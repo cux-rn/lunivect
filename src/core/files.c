@@ -114,7 +114,9 @@ static LnvResult files_path_info_(const wchar_t *path, bool follow, LnvFileInfo 
         /* Nobody can open pagefile.sys and swapfile.sys, but the folder they are in knows about them. */
         const DWORD error = GetLastError();
         WIN32_FIND_DATAW fd;
+        if (error == ERROR_DIRECTORY) return LNV_ERR_NOT_FOUND;     /* a junction that leads to a file */
         if (error != ERROR_SHARING_VIOLATION) return lnv_os_result_(error);
+        if (follow) return LNV_ERR_ACCESS_DENIED;       /* the folder would tell about the link */
         h = FindFirstFileExW(path, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0u);
         if (h == INVALID_HANDLE_VALUE) return LNV_ERR_ACCESS_DENIED;
         (void)FindClose(h);
@@ -153,6 +155,8 @@ static LnvResult files_open_folder_(const wchar_t *path, bool follow, HANDLE *ou
         /* A file that is in use, or that this user may not read: then it matters more that it is no folder. */
         if ((r == LNV_ERR_BUSY || r == LNV_ERR_ACCESS_DENIED) && files_path_info_(path, follow, info) == LNV_OK &&
             info->type != LNV_FILE_TYPE_FOLDER) r = LNV_ERR_PRECONDITION;
+        /* A junction leads to a file: here, or further up. */
+        else if (r == LNV_ERR_PRECONDITION && files_path_info_(path, false, info) != LNV_OK) r = LNV_ERR_NOT_FOUND;
         return r;
     }
     r = files_handle_info_(h, info, &reparse);
@@ -325,6 +329,15 @@ static void files_fill_(LnvFileInfo *info, const struct stat *st, LnvStr name)
     info->id.file[0] = (uint64_t)st->st_ino;
 }
 
+static int files_entry_stat_(DIR *stream, const char *name, struct stat *st)
+{
+    int failed;
+    do {
+        failed = fstatat(dirfd(stream), name, st, AT_SYMLINK_NOFOLLOW);
+    } while (failed != 0 && errno == EINTR);
+    return failed;
+}
+
 LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info)
 {
     char os[LNV_OS_PATH_CHARS_];
@@ -414,7 +427,7 @@ LnvResult lnv_dir_next(LnvDir *dir, LnvDirEntry *entry)
         case DT_DIR: entry->type = LNV_FILE_TYPE_FOLDER; break;
         case DT_LNK: entry->type = LNV_FILE_TYPE_LINK; break;
         case DT_UNKNOWN:        /* not every file system says it here */
-            if (fstatat(dirfd(dir->stream), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0) entry->type = files_type_(st.st_mode);
+            if (files_entry_stat_(dir->stream, e->d_name, &st) == 0) entry->type = files_type_(st.st_mode);
             else if (errno == ENOENT) continue;
             else entry->type = LNV_FILE_TYPE_OTHER;
             break;
@@ -432,15 +445,11 @@ LnvResult lnv_dir_entry_info(LnvDir *dir, LnvFileInfo *info)
     struct stat st;
     LnvFileInfo full;
     LnvResult r = LNV_OK;
-    int failed;
     LNV_VERIFY_ARG(info != NULL && info->size >= FILES_INFO_MIN_SIZE_);
     (void)files_give_(info, &full, LNV_ERR_IO);
     LNV_VERIFY_ARG(dir != NULL);
     if (dir->name == NULL) return LNV_ERR_PRECONDITION;
-    do {
-        failed = fstatat(dirfd(dir->stream), dir->name, &st, AT_SYMLINK_NOFOLLOW);
-    } while (failed != 0 && errno == EINTR);
-    if (failed != 0) r = lnv_os_result_((uint32_t)errno);
+    if (files_entry_stat_(dir->stream, dir->name, &st) != 0) r = lnv_os_result_((uint32_t)errno);
     else files_fill_(&full, &st, lnv_str_from_cstr(dir->name));
     return files_give_(info, &full, r);
 }

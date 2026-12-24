@@ -5,6 +5,7 @@
  * Every test works in a folder of its own among the temporary files, and makes and checks what is in it with its own
  * system calls (files_fixture.h), not with the functions under test.
  */
+#include "files_faults.h"
 #include "files_fixture.h"
 #include "lnv_test.h"
 
@@ -13,6 +14,13 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <windows.h>
+#else
+#  include <errno.h>
+#endif
 
 #define S(text) lnv_str_from_cstr(text)
 
@@ -36,7 +44,7 @@ static void test_long_paths(void)
     FilesFolder f;
     LnvContext *ctx = NULL;
     LnvSettings *s = NULL;
-    LnvSettingsLoadReport rep;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
     LnvPakBuilder *b = NULL;
     LnvPak *pak = NULL;
     LnvFileSystem *dfs = NULL;
@@ -557,6 +565,15 @@ static void test_windows_special(void)
     LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "a"), 0u, LNV_OK).byte_size, 3u);
     LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "a"), 0u, &dir), LNV_ERR_PRECONDITION);
     files_release(held);
+    /* A junction whose folder is a file now. */
+    LNV_CHECK(files_junction(files_in(&f, "a"), files_in(&f, "j")));
+    LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "j"), 0u, LNV_OK).type, LNV_FILE_TYPE_LINK);
+    (void)tf_stat(files_in(&f, "j"), T_FOLLOW, LNV_ERR_NOT_FOUND);
+    (void)tf_stat(files_in(&f, "j/x"), 0u, LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "j"), 0u, &dir), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "j"), T_FOLLOW, &dir), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "j/x"), T_FOLLOW, &dir), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(files_remove(files_in(&f, "j")));
     held = files_hold(files_in(&f, "d"));
     LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "d"), 0u, LNV_OK).type, LNV_FILE_TYPE_FOLDER);
     LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "d"), 0u, &dir), LNV_ERR_BUSY);
@@ -565,7 +582,7 @@ static void test_windows_special(void)
 
     /* Files in the cloud are marked like this. Nobody here handles the mark, so opening them through it fails. */
     LNV_CHECK(files_write(files_in(&f, "d/in"), "1", 1u) && files_make_dir(files_in(&f, "marked")));
-    if (files_mark(files_in(&f, "a")) && files_mark(files_in(&f, "marked"))) {
+    if (files_mark(files_in(&f, "a"), true) && files_mark(files_in(&f, "marked"), true)) {
         LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "a"), 0u, LNV_OK).type, LNV_FILE_TYPE_FILE);
         LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "a"), T_FOLLOW, LNV_OK).byte_size, 3u);
         LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "marked"), T_FOLLOW, LNV_OK).type, LNV_FILE_TYPE_FOLDER);
@@ -608,6 +625,500 @@ static void test_posix_special(void)
 }
 #endif
 
+/* ==== System calls that fail ========================================================= */
+
+typedef enum TfWay { TF_STAT, TF_STAT_LINK, TF_LIST, TF_LIST_LINK, TF_OPEN_FILE, TF_LIST_MARKED, TF_WAYS } TfWay;
+
+/* Does something with the folder that test_faults makes. Adds up what it learns; ids are not in the sum. */
+static LnvResult tf_do(const FilesFolder *f, TfWay way, const LnvAllocator *allocator, uint64_t *sum, unsigned *ids)
+{
+    static const char *const names[TF_WAYS] = {"a", "link", "", "link", "a", "marked"};
+    const char *path = names[way][0] != '\0' ? files_in(f, names[way]) : f->path;
+    LnvFileInfo info = lnv_file_info_default();
+    LnvDir *dir = NULL;
+    LnvDirEntry e;
+    LnvResult r;
+    *sum = 0u;
+    *ids = 0u;
+    if (way <= TF_STAT_LINK) {
+        r = faulty_fs_stat(path, way == TF_STAT ? 0u : T_FOLLOW, &info);
+        if (r == LNV_OK) *sum = info.type * 1000u + info.byte_size;
+        if ((info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u) ++*ids;
+        return r;
+    }
+    r = faulty_dir_open(allocator, path, way == TF_LIST_LINK ? T_FOLLOW : 0u, &dir);
+    if (r != LNV_OK) {
+        LNV_CHECK(dir == NULL);
+        return r;
+    }
+    for (;;) {
+        r = faulty_dir_next(dir, &e);
+        if (r != LNV_OK) LNV_CHECK(e.name == NULL);
+        if (r != LNV_OK || e.name == NULL) break;
+        r = faulty_dir_entry_info(dir, &info);
+        if (r != LNV_OK) break;
+        LNV_CHECK_EQ_U64(info.type, e.type);
+        if ((info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u) ++*ids;
+        *sum += 1000000u + e.type * 1000u + info.byte_size + (uint64_t)(unsigned char)e.name[0] * 10000u;
+    }
+    if (r != LNV_OK) {
+        LNV_CHECK_EQ_INT(faulty_dir_next(dir, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(faulty_dir_next(dir, &e), LNV_OK);         /* one can go on after an error */
+    }
+    LNV_CHECK_EQ_U64(faulty_dir_skipped(dir), 0u);
+    faulty_dir_close(dir);
+    return r;
+}
+
+/* Lets each system call fail with each of these: nothing stays open, and the error comes out, or the call did not matter. */
+static void test_faults(void)
+{
+#if defined(_WIN32)
+    static const uint32_t errors[] = {ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_NOT_ENOUGH_MEMORY, ERROR_INVALID_PARAMETER, ERROR_NO_SYSTEM_RESOURCES};
+#else
+    static const uint32_t errors[] = {EACCES, EIO, ENOMEM, EMFILE, EINTR};
+#endif
+    FilesFolder f;
+    unsigned mode;
+    int way;
+    LNV_REQUIRE(files_folder_begin(&f, "faults"));
+    LNV_CHECK(files_write(files_in(&f, "a"), "12345", 5u) && files_make_dir(files_in(&f, "d")) && files_make_dir(files_in(&f, "marked")));
+    LNV_CHECK(files_write(files_in(&f, "d/x"), "1", 1u) && files_write(files_in(&f, "d/y"), "22", 2u) && files_write(files_in(&f, "marked/m"), "333", 3u));
+    LNV_CHECK(files_junction(files_in(&f, "d"), files_in(&f, "link")));
+#if defined(_WIN32)
+    LNV_CHECK(files_mark(files_in(&f, "marked"), true));
+#endif
+    for (mode = 0u; mode < 2u; ++mode) {
+        for (way = 0; way < TF_WAYS; ++way) {
+            const LnvResult plain = way == TF_OPEN_FILE ? LNV_ERR_PRECONDITION : LNV_OK;
+            uint64_t sum = 0u, other;
+            unsigned ids = 0u, other_ids;
+            int calls, at;
+            size_t k;
+            files_faults_reset(0, 0u);
+            files_faults.no_types = files_faults.no_ids = mode != 0u;
+            files_faults.marks_work = true;
+            LNV_CHECK_EQ_INT(tf_do(&f, (TfWay)way, NULL, &sum, &ids), plain);
+            LNV_CHECK_EQ_INT(files_faults.open, 0);
+            LNV_CHECK(way == TF_OPEN_FILE || sum != 0u);
+#if defined(_WIN32)
+            LNV_CHECK(way == TF_OPEN_FILE || (ids != 0u) == (mode == 0u || way <= TF_STAT_LINK));
+#endif
+            calls = files_faults.calls;
+            for (at = 1; at <= calls; ++at) {
+                for (k = 0u; k < LNV_ARRAY_COUNT(errors); ++k) {
+                    LnvResult r;
+                    bool ok;
+                    files_faults_reset(at, errors[k]);
+                    files_faults.no_types = files_faults.no_ids = mode != 0u;
+                    files_faults.marks_work = true;
+                    r = tf_do(&f, (TfWay)way, NULL, &other, &other_ids);
+                    ok = files_faults.failed != NULL && files_faults.open == 0;
+                    if (r == plain) ok = ok && other == sum && other_ids <= ids;
+                    else ok = ok && r == lnv_os_result_(errors[k]);
+#if defined(_WIN32)
+                    if (errors[k] == ERROR_SHARING_VIOLATION && way == TF_STAT_LINK && r == LNV_ERR_ACCESS_DENIED) ok = files_faults.open == 0;
+#else
+                    if (errors[k] == EINTR && strcmp(files_faults.failed, "fdopendir") != 0) ok = ok && r == plain && other_ids == ids;
+#endif
+                    if (!ok) {
+                        lnv_test_failf(__FILE__, __LINE__, "way %d, mode %u: call %d (%s) failed with %u: %s, %d open, sum %llu not %llu", way, mode, at,
+                                       files_faults.failed != NULL ? files_faults.failed : "-", (unsigned)errors[k], lnv_result_name(r),
+                                       files_faults.open, (unsigned long long)other, (unsigned long long)sum);
+                    }
+                }
+            }
+        }
+    }
+#if defined(_WIN32)
+    /* pagefile.sys: only the folder knows about it. */
+    {
+        LnvFileInfo info = lnv_file_info_default();
+        files_faults_reset(1, ERROR_SHARING_VIOLATION);
+        LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "a"), 0u, &info));
+        LNV_CHECK(info.byte_size == 5u && info.type == LNV_FILE_TYPE_FILE && info.attributes == 0u && info.modified_ns > T_2026 / 2);
+        files_faults_reset(1, ERROR_SHARING_VIOLATION);
+        LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "link"), 0u, &info));
+        LNV_CHECK_EQ_U64(info.type, LNV_FILE_TYPE_LINK);
+    }
+    /* A folder in the cloud is listed the way its driver expects. */
+    {
+        LnvDir *dir = NULL;
+        files_faults_reset(0, 0u);
+        files_faults.marks_work = true;
+        LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "marked"), 0u, &dir));
+        LNV_CHECK_EQ_INT(files_faults.open, 1);
+        LNV_CHECK(files_faults.through != NULL);
+        faulty_dir_close(dir);
+    }
+    LNV_CHECK(files_mark(files_in(&f, "marked"), false));
+#endif
+    /* No memory. */
+    {
+        LnvTrackingAllocator none;
+        uint64_t sum;
+        unsigned ids;
+        files_faults_reset(0, 0u);
+        lnv_tracking_allocator_init(&none, lnv_default_allocator());
+        lnv_tracking_allocator_fail_after(&none, 0);
+        LNV_CHECK_EQ_INT(tf_do(&f, TF_LIST, &none.iface, &sum, &ids), LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_EQ_INT(files_faults.open, 0);
+        lnv_tracking_allocator_destroy(&none);
+    }
+    files_folder_end(&f);
+    LNV_CHECK(!files_exists(f.path));
+}
+
+/* ==== Random contents, compared with a list in memory ================================= */
+
+#define TM_NODES 70
+#define TM_PATH 2000
+
+typedef struct TmNode {
+    LnvFileType type;           /* 0: free */
+    int parent;                 /* -1: the folder of the test */
+    char name[256];
+    uint32_t bytes;
+    int64_t time;
+    bool read_only;
+    char target[TM_PATH];       /* where a link leads to */
+} TmNode;
+
+static TmNode tm_nodes[TM_NODES];
+static uint64_t tm_state;
+
+static uint32_t tm_random(uint32_t below)
+{
+    tm_state = tm_state * 6364136223846793005ull + 1442695040888963407ull;
+    return (uint32_t)((tm_state >> 33) % below);
+}
+
+static void tm_add(char *path, const char *more)
+{
+    const size_t n = strlen(path);
+    (void)snprintf(path + n, TM_PATH - n, "%s", more);
+}
+
+static void tm_path(const FilesFolder *f, int node, char *out)
+{
+    if (node < 0) {
+        out[0] = '\0';
+        tm_add(out, f->path);
+        return;
+    }
+    tm_path(f, tm_nodes[node].parent, out);
+    tm_add(out, "/");
+    tm_add(out, tm_nodes[node].name);
+}
+
+/* What is at this path, or -1. */
+static int tm_find(const FilesFolder *f, const char *path)
+{
+    char other[TM_PATH];
+    int i;
+    for (i = 0; i < TM_NODES; ++i) {
+        if (tm_nodes[i].type == 0u) continue;
+        tm_path(f, i, other);
+        if (strcmp(other, path) == 0) return i;
+    }
+    return -1;
+}
+
+static void tm_separator(char *path)
+{
+#if defined(_WIN32)
+    static const char *const ways[] = {"/", "\\", "//", "/./", "\\.\\", "/", "\\/"};
+#else
+    static const char *const ways[] = {"/", "/", "//", "/./", "/"};
+#endif
+    tm_add(path, ways[tm_random((uint32_t)LNV_ARRAY_COUNT(ways))]);
+}
+
+/* A path to the node in some spelling: with "x/../", or through a link. */
+static void tm_spell(const FilesFolder *f, int node, char *out)
+{
+    int i, start = (int)tm_random(TM_NODES);
+    char path[TM_PATH];
+    if (node < 0) {
+        tm_path(f, node, out);
+        return;
+    }
+    tm_path(f, tm_nodes[node].parent, path);
+    out[0] = '\0';
+    for (i = 0; i < TM_NODES && tm_random(3u) == 0u; ++i) {
+        const int k = (start + i) % TM_NODES;
+        if (tm_nodes[k].type == LNV_FILE_TYPE_LINK && strcmp(tm_nodes[k].target, path) == 0) {
+            tm_path(f, k, out);
+            break;
+        }
+    }
+    if (out[0] == '\0') tm_spell(f, tm_nodes[node].parent, out);
+    if (strlen(out) + 600u > TM_PATH) tm_path(f, tm_nodes[node].parent, out);
+    tm_separator(out);
+    for (i = 0; i < TM_NODES; ++i) {
+        const int k = (start + i) % TM_NODES;
+        if (tm_nodes[k].type == LNV_FILE_TYPE_FOLDER && tm_nodes[k].parent == tm_nodes[node].parent && tm_random(4u) == 0u) {
+            tm_add(out, tm_nodes[k].name);
+            tm_separator(out);
+            tm_add(out, "..");
+            tm_separator(out);
+            break;
+        }
+    }
+    tm_add(out, tm_nodes[node].name);
+}
+
+static void tm_compare(const TmNode *n, const LnvFileInfo *info, const char *where)
+{
+    LnvFileAttributes attributes = LNV_FILE_ATTR_HAS_ID;
+    bool ok = info->type == n->type && info->byte_size == n->bytes;
+    if (n->type == LNV_FILE_TYPE_FILE) ok = ok && info->modified_ns == n->time;
+    if (n->read_only) attributes |= LNV_FILE_ATTR_READ_ONLY;
+#if !defined(_WIN32)
+    if (n->name[0] == '.') attributes |= LNV_FILE_ATTR_HIDDEN;
+#endif
+    if (!ok || info->attributes != attributes) {
+        lnv_test_failf(__FILE__, __LINE__, "'%.300s': type %u not %u, %llu bytes not %u, time %lld not %lld, attributes %u not %u", where, (unsigned)info->type,
+                       (unsigned)n->type, (unsigned long long)info->byte_size, (unsigned)n->bytes, (long long)info->modified_ns, (long long)n->time,
+                       (unsigned)info->attributes, (unsigned)attributes);
+    }
+}
+
+static void tm_check_node(const FilesFolder *f, int node)
+{
+    char path[TM_PATH];
+    LnvFileInfo info;
+    int target;
+    tm_spell(f, node, path);
+    if (tm_random(4u) == 0u) tm_add(path, "/");
+    info = tf_stat(path, 0u, LNV_OK);
+    tm_compare(&tm_nodes[node], &info, path);
+    if (tm_nodes[node].type != LNV_FILE_TYPE_LINK) {
+        info = tf_stat(path, T_FOLLOW, LNV_OK);
+        tm_compare(&tm_nodes[node], &info, path);
+        return;
+    }
+    target = tm_find(f, tm_nodes[node].target);
+#if defined(_WIN32)
+    if (target >= 0 && tm_nodes[target].type == LNV_FILE_TYPE_FILE) target = -1;    /* a junction leads only to folders */
+#endif
+    info = tf_stat(path, T_FOLLOW, target >= 0 ? LNV_OK : LNV_ERR_NOT_FOUND);
+    if (target >= 0) LNV_CHECK(info.type == tm_nodes[target].type && info.byte_size == tm_nodes[target].bytes);
+}
+
+/* Lists a folder, sometimes through a link, and compares every entry. */
+static void tm_check_folder(const FilesFolder *f, int node)
+{
+    char path[TM_PATH], full[TM_PATH];
+    LnvDir *dir = NULL;
+    LnvDirEntry e;
+    LnvFileInfo info = lnv_file_info_default();
+    int i, expected = 0, seen = 0;
+    tm_spell(f, node, path);
+    LNV_CHECK_OK(lnv_dir_open(NULL, path, tm_random(2u) != 0u ? T_FOLLOW : 0u, &dir));
+    while (dir != NULL && lnv_dir_next(dir, &e) == LNV_OK && e.name != NULL) {
+        tm_path(f, node, full);
+        tm_add(full, "/");
+        tm_add(full, e.name);
+        i = tm_find(f, full);
+        if (i < 0) {
+            lnv_test_failf(__FILE__, __LINE__, "'%.300s' should not be there", full);
+            continue;
+        }
+        LNV_CHECK_OK(lnv_dir_entry_info(dir, &info));
+        LNV_CHECK(e.type == info.type);
+        tm_compare(&tm_nodes[i], &info, full);
+        ++seen;
+    }
+    lnv_dir_close(dir);
+    for (i = 0; i < TM_NODES; ++i) {
+        if (tm_nodes[i].type != 0u && tm_nodes[i].parent == node) ++expected;
+    }
+    LNV_CHECK_EQ_INT(seen, expected);
+}
+
+static int tm_random_node(LnvFileType type)
+{
+    const int start = (int)tm_random(TM_NODES);
+    int i;
+    for (i = 0; i < TM_NODES; ++i) {
+        const int k = (start + i) % TM_NODES;
+        if (tm_nodes[k].type != 0u && (type == 0u || tm_nodes[k].type == type)) return k;
+    }
+    return -1;
+}
+
+static void tm_forget(int node)
+{
+    int i;
+    for (i = 0; i < TM_NODES; ++i) {
+        if (tm_nodes[i].type != 0u && tm_nodes[i].parent == node) tm_forget(i);
+    }
+    memset(&tm_nodes[node], 0, sizeof(tm_nodes[node]));
+}
+
+static void tm_make(const FilesFolder *f)
+{
+    static const char *const names[] = {"a", "b.txt", ".c", "NUL", "d.", "e ", "\xE4\xB8\xAD\xE6\x96\x87", "\xF0\x9F\x8E\xB5 x", "a.b.c", "con.txt", "...", "~"};
+    char path[TM_PATH], data[256];
+    TmNode *n;
+    int i, other;
+    for (i = 0; i < TM_NODES && tm_nodes[i].type != 0u; ++i) {}
+    if (i == TM_NODES) return;
+    n = &tm_nodes[i];
+    n->parent = tm_random(3u) == 0u ? -1 : tm_random_node(LNV_FILE_TYPE_FOLDER);
+    (void)snprintf(n->name, sizeof(n->name), "%s", names[tm_random((uint32_t)LNV_ARRAY_COUNT(names))]);
+    if (tm_random(8u) == 0u) {
+        memset(n->name, 'L', 200u);
+        n->name[200] = '\0';
+    }
+    tm_path(f, i, path);
+    if (strlen(path) > 700u || tm_find(f, path) >= 0) return;
+    switch (tm_random(5u)) {
+    case 0:
+    case 1:
+        LNV_CHECK(files_make_dir(path));
+        n->type = LNV_FILE_TYPE_FOLDER;
+        break;
+    case 2:
+#if defined(_WIN32)
+        other = tm_random_node(LNV_FILE_TYPE_FOLDER);       /* where junctions can lead to */
+#else
+        other = tm_random_node(tm_random(2u) != 0u ? LNV_FILE_TYPE_FOLDER : LNV_FILE_TYPE_FILE);
+#endif
+        if (other < 0 || tm_random(5u) == 0u) (void)snprintf(n->target, sizeof(n->target), "%s/nowhere", f->path);
+        else tm_path(f, other, n->target);
+        if (files_junction(n->target, path)) n->type = LNV_FILE_TYPE_LINK;
+        break;
+    default:
+        n->bytes = tm_random(200u);
+        memset(data, 'x', sizeof(data));
+        n->time = T_2026 + (int64_t)tm_random(1000000000u) * 100;
+        LNV_CHECK(files_write(path, data, n->bytes) && files_set_time(path, n->time));
+        n->type = LNV_FILE_TYPE_FILE;
+        break;
+    }
+}
+
+static void test_random(void)
+{
+    static const uint64_t seeds[] = {1u, 20261224u, 0xC0FFEEu};
+    FilesFolder f;
+    char path[TM_PATH], data[256];
+    size_t s;
+    int step, node;
+    memset(data, 'y', sizeof(data));
+    for (s = 0u; s < LNV_ARRAY_COUNT(seeds); ++s) {
+        LNV_REQUIRE(files_folder_begin(&f, "random"));
+        memset(tm_nodes, 0, sizeof(tm_nodes));
+        tm_state = seeds[s];
+        for (step = 0; step < 500 && !lnv_test_current_failed(); ++step) {
+            const uint32_t what = tm_random(20u);
+            node = what < 12u ? -1 : tm_random_node(what < 14u ? 0u : LNV_FILE_TYPE_FILE);
+            if (what < 12u) {
+                tm_make(&f);
+            } else if (node >= 0 && what < 14u) {
+                tm_path(&f, node, path);
+                LNV_CHECK(files_remove(path));
+                tm_forget(node);
+            } else if (node >= 0) {
+                TmNode *n = &tm_nodes[node];
+                tm_path(&f, node, path);
+                if (n->read_only) LNV_CHECK(files_set_read_only(path, false));
+                n->read_only = false;
+                n->bytes = tm_random(200u);
+                n->time = T_2026 - (int64_t)tm_random(1000000000u) * 100;
+                LNV_CHECK(files_write(path, data, n->bytes) && files_set_time(path, n->time));
+                if (tm_random(3u) == 0u) {
+                    n->read_only = true;
+                    LNV_CHECK(files_set_read_only(path, true));
+                }
+            }
+            node = tm_random_node(0u);
+            if (node >= 0) tm_check_node(&f, node);
+            tm_check_folder(&f, tm_random(4u) == 0u ? -1 : tm_random_node(LNV_FILE_TYPE_FOLDER));
+        }
+        for (node = -1; node < TM_NODES; ++node) {
+            if (node >= 0 && tm_nodes[node].type != 0u) tm_check_node(&f, node);
+            if (node < 0 || tm_nodes[node].type == LNV_FILE_TYPE_FOLDER) tm_check_folder(&f, node);
+        }
+        files_folder_end(&f);
+        LNV_CHECK(!files_exists(f.path));
+    }
+}
+
+/* ==== Several threads ================================================================= */
+
+typedef struct TfJob {
+    const char *folder;
+    const char *file;
+    LnvAtomicU32 stop;
+    uint32_t lists, wrong;
+} TfJob;
+
+static int tf_worker(void *user)
+{
+    TfJob *job = (TfJob *)user;
+    while (lnv_atomic_load_u32(&job->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        LnvDir *dir = NULL;
+        LnvDirEntry e;
+        LnvFileInfo info = lnv_file_info_default();
+        uint32_t steady = 0u;
+        LnvResult r;
+        if (lnv_fs_stat(job->file, 0u, &info) != LNV_OK || info.byte_size != 5u) ++job->wrong;
+        if (lnv_dir_open(NULL, job->folder, 0u, &dir) != LNV_OK) {
+            ++job->wrong;
+            continue;
+        }
+        while ((r = lnv_dir_next(dir, &e)) == LNV_OK && e.name != NULL) {
+            if (strncmp(e.name, "steady", 6u) == 0) ++steady;
+            r = lnv_dir_entry_info(dir, &info);
+            if (r != LNV_OK && r != LNV_ERR_NOT_FOUND) ++job->wrong;
+        }
+        lnv_dir_close(dir);
+        if (r != LNV_OK || steady != 20u) ++job->wrong;     /* what does not change is there exactly once */
+        ++job->lists;
+    }
+    return 0;
+}
+
+static void test_threads(void)
+{
+    enum { THREADS = 4 };
+    FilesFolder f;
+    TfJob jobs[THREADS];
+    LnvThread *threads[THREADS];
+    char folder[512], file[512], name[64];
+    int i, round;
+    LNV_REQUIRE(files_folder_begin(&f, "threads"));
+    (void)snprintf(folder, sizeof(folder), "%s", f.path);
+    (void)snprintf(file, sizeof(file), "%s/steady 0", f.path);
+    for (i = 0; i < 20; ++i) {
+        (void)snprintf(name, sizeof(name), "steady %d", i);
+        LNV_CHECK(files_write(files_in(&f, name), "12345", 5u));
+    }
+    memset(jobs, 0, sizeof(jobs));
+    for (i = 0; i < THREADS; ++i) {
+        jobs[i].folder = folder;
+        jobs[i].file = file;
+        LNV_REQUIRE(lnv_thread_create(NULL, tf_worker, &jobs[i], "files", &threads[i]) == LNV_OK);
+    }
+    for (round = 0; round < 40; ++round) {
+        for (i = 0; i < 20; ++i) {
+            (void)snprintf(name, sizeof(name), "moving %d", i);
+            if (round % 2 == 0) (void)files_write(files_in(&f, name), "1", 1u);
+            else (void)files_remove(files_in(&f, name));
+        }
+    }
+    for (i = 0; i < THREADS; ++i) {
+        lnv_atomic_store_u32(&jobs[i].stop, 1u, LNV_ORDER_RELEASE);
+        lnv_thread_join(threads[i]);
+        LNV_CHECK_EQ_U64(jobs[i].wrong, 0u);
+        LNV_CHECK(jobs[i].lists > 0u);
+    }
+    files_folder_end(&f);
+}
+
 LNV_TEST_SUITE(files) = {
     {"files.long_paths", test_long_paths},
     {"files.stat", test_stat},
@@ -617,6 +1128,9 @@ LNV_TEST_SUITE(files) = {
     {"files.relative", test_relative},
     {"files.list", test_list},
     {"files.list_skips", test_list_skips},
+    {"files.faults", test_faults},
+    {"files.random", test_random},
+    {"files.threads", test_threads},
 #if defined(_WIN32)
     {"files.windows_special", test_windows_special},
 #else

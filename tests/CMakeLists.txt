@@ -38,7 +38,8 @@ add_executable(lnv_unit_tests
     unit/file_path_rules_windows.c
     unit/file_path_rules_posix.c
     unit/test_files.c
-    unit/files_fixture.c)
+    unit/files_fixture.c
+    unit/files_faults.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)

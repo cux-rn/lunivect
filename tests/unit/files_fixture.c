@@ -210,17 +210,17 @@ void files_release(void *held)
     if (held != NULL) (void)CloseHandle(held);
 }
 
-bool files_mark(const char *path)
+bool files_mark(const char *path, bool on)
 {
-    /* A tag of nobody (without the bit for Microsoft and the one for links) and an identifier made up here. */
-    static const BYTE raw[8 + 16] = {0x2A, 0, 0, 0, 0, 0, 0, 0, 0x4C, 0x4E, 0x56, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    /* A tag of nobody and an identifier made up here. Of the high bits only the one for folders that are not empty is set. */
+    static const BYTE raw[8 + 16] = {0x2A, 0, 0, 0x10, 0, 0, 0, 0, 0x4C, 0x4E, 0x56, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
     BYTE copy[sizeof(raw)];
     DWORD done = 0u;
     BOOL ok;
     HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     memcpy(copy, raw, sizeof(raw));
-    ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, copy, (DWORD)sizeof(copy), NULL, 0u, &done, NULL);
+    ok = DeviceIoControl(h, on ? FSCTL_SET_REPARSE_POINT : FSCTL_DELETE_REPARSE_POINT, copy, (DWORD)sizeof(copy), NULL, 0u, &done, NULL);
     (void)CloseHandle(h);
     return ok != FALSE;
 }

@@ -52,8 +52,8 @@ int files_write_bad_names(const char *folder);
 /* Opens a file or folder so that nobody else can. */
 void *files_hold(const char *path);
 void files_release(void *held);
-/* Makes it a reparse point that is no link. */
-bool files_mark(const char *path);
+/* Makes it a reparse point that is no link, and takes that back. */
+bool files_mark(const char *path, bool on);
 #else
 bool files_make_pipe(const char *path);
 bool files_set_mode(const char *path, unsigned mode);
