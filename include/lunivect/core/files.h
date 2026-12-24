@@ -45,7 +45,7 @@ typedef uint32_t LnvFileAttributes;
 #define LNV_FILE_ATTR_READ_ONLY 0x1u   /* Windows: the read-only attribute of a file; elsewhere: nobody has write permission.
                                         * Does not say whether this program may write: to know that, try */
 #define LNV_FILE_ATTR_HIDDEN    0x2u   /* Windows: the hidden attribute; elsewhere: the name starts with '.'; macOS: also the hidden flag */
-#define LNV_FILE_ATTR_HAS_ID    0x4u   /* `id` is known; some network folders on Windows have none */
+#define LNV_FILE_ATTR_HAS_ID    0x4u   /* `id` is known; on Windows some network folders have none, and files that this program may not open */
 
 /** Two paths with the same id lead to the same file, for as long as the file exists. */
 typedef struct LnvFileId {

@@ -111,12 +111,14 @@ static LnvResult files_path_info_(const wchar_t *path, bool follow, LnvFileInfo 
     bool reparse;
     HANDLE h = files_open_(path, FILE_READ_ATTRIBUTES, follow);
     if (h == INVALID_HANDLE_VALUE) {
-        /* Nobody can open pagefile.sys and swapfile.sys, but the folder they are in knows about them. */
+        /* Nobody can open pagefile.sys and swapfile.sys, and not everybody every other file, but the folder they are in knows
+         * about them. */
         const DWORD error = GetLastError();
         WIN32_FIND_DATAW fd;
         if (error == ERROR_DIRECTORY) return LNV_ERR_NOT_FOUND;     /* a junction that leads to a file */
-        if (error != ERROR_SHARING_VIOLATION) return lnv_os_result_(error);
-        if (follow) return LNV_ERR_ACCESS_DENIED;       /* the folder would tell about the link */
+        if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED) return lnv_os_result_(error);
+        /* The folder would tell about the link; and about the first name that fits, if this one has placeholders. */
+        if (follow || wcspbrk(path + 4, L"*?<>\"") != NULL) return LNV_ERR_ACCESS_DENIED;
         h = FindFirstFileExW(path, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0u);
         if (h == INVALID_HANDLE_VALUE) return LNV_ERR_ACCESS_DENIED;
         (void)FindClose(h);

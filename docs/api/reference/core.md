@@ -2530,7 +2530,7 @@ typedef uint32_t LnvFileAttributes;
 
 ```c
 #define LNV_FILE_ATTR_HIDDEN    0x2u   /* Windows: the hidden attribute; elsewhere: the name starts with '.'; macOS: also the hidden flag */
-#define LNV_FILE_ATTR_HAS_ID    0x4u   /* `id` is known; some network folders on Windows have none */
+#define LNV_FILE_ATTR_HAS_ID    0x4u   /* `id` is known; on Windows some network folders have none, and files that this program may not open */
 ```
 
 #### `LnvFileId`

@@ -54,9 +54,11 @@ typedef struct LnvOsPath_ {
 
 /*
  * The text itself if the system takes it, that is, up to 259 characters. Otherwise, and if `always`, the path the system
- * would find, with "\\?\" in front; `always` also removes the separators at the end. Allocates nothing for paths of up to
- * LNV_FS_MAX_PATH_BYTES; only a path that already starts with "\\?\" can be longer.
- * LNV_OK, LNV_ERR_INVALID_ARGUMENT (not UTF-8), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY. Do not copy `*out`; release it
+ * would find, with "\\?\" in front; `always` also removes the separators at the end. If that has more than about
+ * LNV_FS_MAX_PATH_BYTES characters: LNV_ERR_LIMIT_EXCEEDED if `always`, else the text without a prefix, for the system to judge.
+ * Allocates nothing for paths of up to LNV_FS_MAX_PATH_BYTES.
+ * LNV_OK, LNV_ERR_INVALID_ARGUMENT (not UTF-8; `always`: no path), LNV_ERR_LIMIT_EXCEEDED (also: more than 32766 characters),
+ * LNV_ERR_OUT_OF_MEMORY. Do not copy `*out`; release it
  * with lnv_os_path_free_, also after a failure.
  */
 LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, bool always, LnvOsPath_ *out);

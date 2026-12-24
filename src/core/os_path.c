@@ -106,7 +106,7 @@ LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, b
     out->len = out->bytes = 0u;
     out->allocator = allocator;
     if (lnv_utf8_to_utf16(path, len, NULL, 0u, &n) != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
-    if (n >= (literal ? 32767u : LNV_OS_PATH_CHARS_)) return LNV_ERR_LIMIT_EXCEEDED;
+    if (n >= 32767u) return LNV_ERR_LIMIT_EXCEEDED;
     if (n >= LNV_OS_PATH_CHARS_) {
         wchar_t *text = (wchar_t *)lnv_alloc_array(allocator, n + 1u, sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
         if (text == NULL) return LNV_ERR_OUT_OF_MEMORY;
@@ -124,14 +124,17 @@ LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, b
     }
     got = GetFullPathNameW(out->text, (DWORD)LNV_ARRAY_COUNT(full), full, NULL);
     if (!always && n < MAX_PATH && got < MAX_PATH) return LNV_OK;       /* also if the system cannot make sense of it (0) */
-    if (got == 0u) return LNV_ERR_INVALID_ARGUMENT;
-    if (got >= LNV_ARRAY_COUNT(full)) return LNV_ERR_LIMIT_EXCEEDED;
-    memcpy(out->room, full, ((size_t)got + 1u) * sizeof(wchar_t));
-    out->len = got;
-    r = LNV_OK;
-    if (full[1] == L':' || (full[2] != L'?' && full[2] != L'.')) r = os_path_prefix_(out->room, &out->len);     /* not a device, or "//?/C:/a" */
+    r = got == 0u ? LNV_ERR_INVALID_ARGUMENT : LNV_ERR_LIMIT_EXCEEDED;
+    if (got > 0u && got < LNV_ARRAY_COUNT(full)) {
+        memcpy(out->text, full, ((size_t)got + 1u) * sizeof(wchar_t));
+        out->len = got;
+        r = LNV_OK;
+        if (full[1] == L':' || (full[2] != L'?' && full[2] != L'.')) r = os_path_prefix_(out->text, &out->len);     /* not a device, or "//?/C:/a" */
+    }
+    /* If there was no room, the system gets it without the prefix. It refuses that, unless the manifest says "longPathAware". */
+    if (!always) return LNV_OK;
     /* Not of the root of a volume, "\\?\C:\" or "\\?\Volume{...}\": without it that would be the volume itself. */
-    while (always && r == LNV_OK && out->len > 7u && out->text[out->len - 1u] == L'\\' &&
+    while (r == LNV_OK && out->len > 7u && out->text[out->len - 1u] == L'\\' &&
            wcschr(out->text + 4, L'\\') != out->text + out->len - 1u) {
         out->text[--out->len] = 0;
     }
