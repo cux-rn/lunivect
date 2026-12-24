@@ -2862,7 +2862,11 @@ static void test_property_changed_without_memory(void)
             LNV_CHECK(updated == LNV_OK || updated == LNV_ERR_OUT_OF_MEMORY);
             LNV_CHECK(events <= set);
             LNV_CHECK(events == set || updated == LNV_ERR_OUT_OF_MEMORY);
-            if (events < set) said++;
+            if (events < set) {
+                int64_t when;
+                said++;
+                LNV_CHECK(lnv_ui_needs_frame(ui, &when)); /* an application that hears of an error draws the next one */
+            }
             /* It is said once, and the next change comes as always. */
             step_frame(ui, 400.0f, 300.0f, 3);
             events = 0u;

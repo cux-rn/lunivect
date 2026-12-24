@@ -1011,8 +1011,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if (r == LNV_OK && ui->ev_prop_changes.count > 0u) {
         lnv_uiev_flush_prop_changes_(ui);
     }
-    if (r == LNV_OK && ui->ev_prop_lost) {
+    if (ui->ev_prop_lost && (r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY)) { /* said once, together with the rest */
         ui->ev_prop_lost = false;
+        ui->tree_dirty |= LNV_UI_DIRTY_RENDER; /* who hears of an error does not draw, so there has to be another frame */
         bound = LNV_ERR_OUT_OF_MEMORY;
     }
     if (r == LNV_OK && ui->split_resized.id != 0u) lnv_w_split_view_flush_resize_(ui);
