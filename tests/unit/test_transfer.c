@@ -19,7 +19,11 @@ static void tr_expect_at(int line, const char *text, size_t size, bool own, cons
     LnvResult r = lnv_transfer_decode_uri_list_(lnv_default_allocator(), (const uint8_t *)text, size, own, &f);
     got[0] = '\0';
     if (r != LNV_OK) lnv_test_failf(__FILE__, line, "returned %d", (int)r);
-    for (i = 0u; i < f.count; ++i) at += (size_t)snprintf(got + at, sizeof(got) - at, "%s|", f.paths[i]);
+    for (i = 0u; i < f.count; ++i) {
+        const int n = snprintf(got + at, sizeof(got) - at, "%s|", f.paths[i]);
+        if (n < 0 || (size_t)n >= sizeof(got) - at) break;      /* cut off, so it is not `want` */
+        at += (size_t)n;
+    }
     if (strcmp(got, want) != 0) lnv_test_failf(__FILE__, line, "\"%s\" gives \"%s\", not \"%s\"", text, got, want);
     if (f.skipped != want_skipped) {
         lnv_test_failf(__FILE__, line, "\"%s\" skips %u, not %u", text, (unsigned)f.skipped, (unsigned)want_skipped);
