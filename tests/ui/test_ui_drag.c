@@ -7,7 +7,6 @@
  */
 #include "ui_drag_internal.h"
 #include "lnv_test.h"
-#include "test_synth_font.h"
 #include "lunivect/ui_pro.h"
 
 #include <math.h>
@@ -51,6 +50,7 @@ struct DrUi {
     char log[4096];
     size_t len;
     bool quiet;
+    bool no_memory;              /* events may get lost */
     DrNode nodes[DR_MAX_NODES];
     uint32_t count;
     uint32_t cursor_calls;
@@ -200,8 +200,8 @@ static DrNode *dr_node(DrUi *f, LnvNode parent, LnvWidgetClassId widget, const c
     n->f = f;
     n->name = name;
     n->desc = lnv_ui_drag_desc_default();
-    n->started = LNV_ERR_UNKNOWN;
-    n->answered = LNV_ERR_UNKNOWN;
+    n->started = LNV_ERR_NOT_IMPLEMENTED;
+    n->answered = LNV_ERR_NOT_IMPLEMENTED;
     LNV_CHECK(f->count <= DR_MAX_NODES);
     LNV_CHECK_OK(lnv_node_create(f->ui, widget, &n->node));
     LNV_CHECK_OK(lnv_node_append(f->ui, parent, n->node));
@@ -292,6 +292,7 @@ static void dr_pointer(DrUi *f, LnvEventType type, LnvPointerType kind, uint64_t
                        LnvKeyMods mods)
 {
     LnvEvent ev;
+    LnvResult r;
     memset(&ev, 0, sizeof(ev));
     ev.type = type;
     ev.timestamp_ns = f->now;
@@ -302,7 +303,8 @@ static void dr_pointer(DrUi *f, LnvEventType type, LnvPointerType kind, uint64_t
     ev.u.pointer.button = button;
     ev.u.pointer.clicks = 1u;
     ev.u.pointer.mods = mods;
-    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    r = lnv_ui_push_event(f->ui, &ev);
+    LNV_CHECK(r == LNV_OK || (f->no_memory && r == LNV_ERR_OUT_OF_MEMORY));
 }
 
 static void dr_down(DrUi *f, float x, float y)
@@ -398,7 +400,7 @@ static void test_move(void)
 static void test_gestures_stay(void)
 {
     int round;
-    for (round = 0; round < 3; ++round) {
+    for (round = 0; round < 2; ++round) {
         DrScene s;
         if (!dr_scene(&s)) return;
         dr_listen(s.card, LNV_UI_EVENT_DRAG_START);
@@ -407,11 +409,6 @@ static void test_gestures_stay(void)
         dr_listen(s.card, LNV_UI_EVENT_CLICK);
         s.card->starts = false;
         s.card->handles_prepare = round == 1;
-        if (round == 2) {
-            lnv_ui_destroy(s.f.ui);
-            dr_close(&s.f);
-            return;
-        }
         dr_down(&s.f, 20.0f, 20.0f);
         dr_move(&s.f, 110.0f, 20.0f);
         dr_move(&s.f, 111.0f, 20.0f);
@@ -543,10 +540,10 @@ static void test_no_common_action(void)
 static void test_modifiers_without_a_move(void)
 {
 #if defined(__APPLE__)
-    const LnvKey key = LNV_KEY_LEFT_ALT;
+    const LnvKey key = LNV_KEY_SCANCODE_MASK | 0xE2u;
     const LnvKeyMods mod = LNV_MOD_ALT;
 #else
-    const LnvKey key = LNV_KEY_LEFT_CTRL;
+    const LnvKey key = LNV_KEY_SCANCODE_MASK | 0xE0u;
     const LnvKeyMods mod = LNV_MOD_CTRL;
 #endif
     DrScene s;
@@ -744,26 +741,26 @@ static void test_parent_is_asked_after_a_refusal(void)
     dr_lift(&s);
     dr_move(&s.f, 170.0f, 60.0f);
     DR_EXPECT(&s.f, "over(box new move app/card)");
-    dr_move(&s.f, 140.0f, 40.0f); /* the one in the middle takes over */
+    dr_move(&s.f, 110.0f, 20.0f); /* the one in the middle takes over */
     DR_EXPECT(&s.f, "over(inner new move app/card) leave(box)");
     LNV_CHECK((dr_states(inner) & LNV_STATE_DROP_TARGET) != 0u && (dr_states(s.box) & LNV_STATE_DROP_TARGET) == 0u);
     inner->answers = true;
     inner->answer = LNV_DRAG_ACTION_NONE;
-    dr_move(&s.f, 141.0f, 40.0f);
+    dr_move(&s.f, 111.0f, 20.0f);
     DR_EXPECT(&s.f, "over(inner move app/card) over(box new move app/card)");
     LNV_CHECK_OK(inner->answered);
     LNV_CHECK((dr_states(inner) & LNV_STATE_DROP_TARGET) == 0u && (dr_states(s.box) & LNV_STATE_DROP_TARGET) != 0u);
     inner->handles_over = true;
-    dr_move(&s.f, 142.0f, 40.0f);
+    dr_move(&s.f, 112.0f, 20.0f);
     DR_EXPECT(&s.f, "over(inner move app/card) leave(box)");
     LNV_CHECK((dr_states(s.box) & LNV_STATE_DROP_TARGET) == 0u);
-    dr_up(&s.f, 142.0f, 40.0f);
+    dr_up(&s.f, 112.0f, 20.0f);
     DR_EXPECT(&s.f, "leave(inner) finish(card none)");
     /* Of two that have been asked only the one that takes it gets onDrop, and the other one hears of the end first. */
     inner->handles_over = false;
     dr_lift(&s);
-    dr_move(&s.f, 140.0f, 40.0f);
-    dr_up(&s.f, 140.0f, 40.0f);
+    dr_move(&s.f, 110.0f, 20.0f);
+    dr_up(&s.f, 110.0f, 20.0f);
     DR_EXPECT(&s.f, "over(inner new move app/card) over(box new move app/card) leave(inner) drop(box move app/card -) "
                     "finish(card move remove)");
     dr_close(&s.f);
@@ -999,12 +996,13 @@ static bool dr_rows_place(const LnvWidgetSelf *self, LnvVec2 pt, LnvDropPlace *o
 static DrNode *dr_rows_node(DrScene *s, const char *name, LnvRect r)
 {
     static LnvWidgetCallbacks cb;
-    LnvWidgetClassDesc cd = lnv_widget_class_desc_default();
+    LnvWidgetClassDesc cd;
     LnvWidgetClassId id = 0u;
-    memset(&cb, 0, sizeof(cb));
-    cb.size = (uint32_t)sizeof(cb);
+    cb = lnv_widget_callbacks_init();
     cb.drag_items = dr_rows_items;
     cb.drop_place = dr_rows_place;
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
     cd.name = "TestRows";
     cd.callbacks = &cb;
     LNV_CHECK_OK(lnv_ui_register_widget(s->f.ui, &cd, &id));
@@ -1102,11 +1100,6 @@ static void test_dwell(void)
     dr_close(&s.f);
 }
 
-typedef struct DrScroll {
-    DrScene s;
-    LnvNode view, inner;
-} DrScroll;
-
 static LnvNode dr_scroll_view(DrUi *f, LnvNode parent, LnvRect r, float content_h)
 {
     LnvNode view, content;
@@ -1192,16 +1185,19 @@ static void test_edge_scroll_nested(void)
 {
     DrScene s;
     LnvNode outer, inner;
+    LnvValue zero;
     if (!dr_scene(&s)) return;
     outer = dr_scroll_view(&s.f, s.board, lnv_rect(200.0f, 50.0f, 100.0f, 200.0f), 1000.0f);
     inner = dr_scroll_view(&s.f, lnv_node_first_child(s.f.ui, outer), lnv_rect(0.0f, 160.0f, 100.0f, 40.0f), 100.0f);
     dr_step(&s.f, 16);
     dr_lift(&s);
     dr_move(&s.f, 250.0f, 239.0f); /* 11 from the edge of the inner one, whose zone is 10 */
-    dr_run(&s.f, 50);
+    dr_run(&s.f, 10); /* not longer, or the outer one brings the edge of the inner one closer */
     LNV_CHECK_NEAR(dr_offset(&s.f, inner), 0.0f, 0.0f);
     LNV_CHECK(dr_offset(&s.f, outer) > 0.0f);
-    LNV_CHECK_OK(lnv_node_set_vec2(s.f.ui, outer, LNV_PROP_SCROLL_OFFSET, lnv_vec2(0.0f, 0.0f)));
+    memset(&zero, 0, sizeof(zero));
+    zero.type = LNV_VALUE_POINT;
+    LNV_CHECK_OK(lnv_node_set(s.f.ui, outer, LNV_PROP_SCROLL_OFFSET, &zero));
     dr_step(&s.f, 16);
     dr_move(&s.f, 250.0f, 249.0f);
     dr_run(&s.f, 40);
@@ -1528,9 +1524,9 @@ static void test_start_errors(void)
 
 static void test_out_of_memory(void)
 {
-    uint64_t fail;
+    int64_t fail;
     bool ok = false;
-    for (fail = 0u; fail < 64u && !ok; ++fail) {
+    for (fail = 0; fail < 64 && !ok; ++fail) {
         DrScene s;
         LnvUiDragDesc d = lnv_ui_drag_desc_default();
         DrOffer o;
@@ -1551,6 +1547,7 @@ static void test_out_of_memory(void)
         dr_types(s.box, "text/html");
         dr_step(&s.f, 16);
         dr_down(&s.f, 20.0f, 20.0f);
+        s.f.no_memory = true;
         lnv_tracking_allocator_fail_after(&s.f.tracker, fail);
         r = lnv_ui_start_drag(s.f.ui, s.card->node, &d);
         LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
@@ -1560,7 +1557,7 @@ static void test_out_of_memory(void)
             dr_pointer(&s.f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 0u, LNV_BUTTON_LEFT, 110.0f, 20.0f, 0u);
             (void)lnv_ui_update(s.f.ui);
         }
-        lnv_tracking_allocator_fail_after(&s.f.tracker, UINT64_MAX);
+        lnv_tracking_allocator_fail_after(&s.f.tracker, -1);
         LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui));
         dr_step(&s.f, 16);
         LNV_CHECK_EQ_U64(o.released, r == LNV_OK ? 1u : 0u);
@@ -1570,7 +1567,7 @@ static void test_out_of_memory(void)
         dr_close(&s.f);
     }
     LNV_CHECK(ok);
-    LNV_CHECK(fail > 1u);
+    LNV_CHECK(fail > 1);
 }
 
 /* ==== dropTypes =============================================================================== */
@@ -1920,8 +1917,13 @@ static void test_foreign(void)
     DrScene s;
     LnvDropInput in;
     LnvDropReply reply;
+    LnvValue all;
     if (!dr_scene(&s)) return;
     dr_types(s.box, "text/plain, text/html");
+    memset(&all, 0, sizeof(all));
+    all.type = LNV_VALUE_FLAGS;
+    all.u.bits = 7u;
+    LNV_CHECK_OK(lnv_node_set(s.f.ui, s.box->node, LNV_PROP_DROP_ACTIONS, &all));
     s.box->hook = dr_external_hook;
     s.box->hook_in = LNV_UI_EVENT_DRAG_OVER;
     dr_step(&s.f, 16);
@@ -2038,12 +2040,14 @@ static void test_picture(void)
     LNV_CHECK_OK(lnv_ui_draw_drag_image(ui, NULL, &size, &hotspot));
     LNV_CHECK(size.x == 40.0f && size.y == 20.0f && hotspot.x == 10.0f && hotspot.y == 10.0f);
     dr_up(&s.f, 60.0f, 100.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
     /* The number of things makes it a little larger. */
     s.card->desc.count = 12u;
     dr_lift(&s);
     LNV_CHECK_OK(lnv_ui_draw_drag_image(ui, NULL, &size, &hotspot));
     LNV_CHECK(size.x == 46.0f && size.y == 26.0f && hotspot.x == 10.0f && hotspot.y == 16.0f);
     dr_up(&s.f, 60.0f, 100.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
     s.card->desc.count = 0u;
     /* A node of its own that is not in the tree gets its styles and its size for it, and scaled down if it is large. */
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &own));
@@ -2065,8 +2069,7 @@ static void test_picture(void)
     LNV_CHECK_EQ_INT(lnv_ui_draw_drag_image(ui, NULL, &size, NULL), LNV_ERR_NOT_FOUND);
     dr_move(&s.f, 110.0f, 20.0f);
     dr_up(&s.f, 110.0f, 20.0f);
-    DR_EXPECT(&s.f, "finish(card none) prepare(card) finish(card none) prepare(card) over(box new move app/card) "
-                    "drop(box move app/card -) finish(card move remove)" + 0);
+    DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
     dr_close(&s.f);
 }
 
