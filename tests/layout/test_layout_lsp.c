@@ -1,6 +1,6 @@
 /*
  * Lunivect Layout v1 LSP core unit tests (T4-LSP-01, ADR-0017 §2.3):
- *   - Restricted C17 RFC 8259 JSON parser (exact int64 IDs, UTF-16 surrogates, hard limits)
+ *   - The JSON reader with its default limits (exact int64 IDs, UTF-16 surrogates, depth)
  *   - LSP 3.17 positionEncoding (utf-8 vs utf-16, emoji & CJK & CRLF round-trips)
  *   - Content-Length framing & untrusted header limit enforcement
  *   - LnvlLspServer lifecycle, incremental didChange, Quick Fix codeAction, formatting, zero leak
@@ -9,7 +9,6 @@
  */
 #include "lnv_test.h"
 
-#include "lnvl_json.h"
 #include "lnvl_lsp_pos.h"
 #include "lnvl_lsp_rpc.h"
 #include "lnvl_lsp_server.h"
@@ -20,11 +19,27 @@
 #include <stdio.h>
 #include <string.h>
 
+static LnvResult append_json_string_(LnvStrBuf *b, const char *s, size_t len)
+{
+    LnvJsonWriter w;
+    LnvResult r = lnv_json_writer_init(&w, b, 0u);
+    if (r != LNV_OK) return r;
+    (void)lnv_json_write_string_n(&w, lnv_str_make(s, len));
+    return lnv_json_writer_finish(&w);
+}
+
+static double json_f64_(const LnvJsonValue *v)
+{
+    double d = 0.0;
+    (void)lnv_json_get_f64(v, &d);
+    return d;
+}
+
 static void test_json_rfc8259(void)
 {
     LnvTrackingAllocator tr;
     const LnvAllocator *al;
-    LnvlJsonDoc doc;
+    LnvJsonDoc *doc = NULL;
     LnvAllocStats st;
 
     lnv_tracking_allocator_init(&tr, NULL);
@@ -36,28 +51,27 @@ static void test_json_rfc8259(void)
                          "\"max\":9223372036854775807,\"min\":-9223372036854775808,"
                          "\"dbl\":1.5,\"emoji\":\"\\uD83D\\uDE00\",\"ok\":true,\"n\":null}";
         int64_t v = 0;
-        const char *es = NULL;
-        uint32_t elen = 0u;
+        LnvStr es;
         bool b = false;
 
-        LNV_REQUIRE(lnvl_json_parse(al, js, strlen(js), &doc) == LNV_OK);
-        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "id"), &v));
+        LNV_REQUIRE(lnv_json_parse(al, js, strlen(js), NULL, &doc, NULL) == LNV_OK);
+        LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_root(doc), "id"), &v) == LNV_OK);
         LNV_CHECK(v == INT64_C(9007199254740993));
-        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "neg"), &v));
+        LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_root(doc), "neg"), &v) == LNV_OK);
         LNV_CHECK(v == INT64_C(-9007199254740993));
-        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "max"), &v));
+        LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_root(doc), "max"), &v) == LNV_OK);
         LNV_CHECK(v == INT64_MAX);
-        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(doc.root, "min"), &v));
+        LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_root(doc), "min"), &v) == LNV_OK);
         LNV_CHECK(v == INT64_MIN);
-        LNV_CHECK(lnvl_json_obj_get(doc.root, "dbl")->kind == LNVL_JSON_DOUBLE);
-        LNV_CHECK(lnvl_json_get_bool(lnvl_json_obj_get(doc.root, "ok"), &b) && b);
-        LNV_CHECK(lnvl_json_obj_get(doc.root, "n")->kind == LNVL_JSON_NULL);
+        LNV_CHECK(lnv_json_type(lnv_json_find(lnv_json_root(doc), "dbl")) == LNV_JSON_DOUBLE);
+        LNV_CHECK(lnv_json_get_bool(lnv_json_find(lnv_json_root(doc), "ok"), &b) == LNV_OK && b);
+        LNV_CHECK(lnv_json_type(lnv_json_find(lnv_json_root(doc), "n")) == LNV_JSON_NULL);
 
         /* \uD83D\uDE00 -> UTF-8 F0 9F 98 80 (U+1F600 GRINNING FACE) */
-        LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(doc.root, "emoji"), &es, &elen));
-        LNV_CHECK_EQ_INT(elen, 4u);
-        LNV_CHECK(elen == 4u && memcmp(es, "\xF0\x9F\x98\x80", 4u) == 0);
-        lnvl_json_doc_destroy(&doc);
+        LNV_CHECK(lnv_json_get_string(lnv_json_find(lnv_json_root(doc), "emoji"), &es) == LNV_OK);
+        LNV_CHECK_EQ_INT(es.len, 4u);
+        LNV_CHECK(es.len == 4u && memcmp(es.ptr, "\xF0\x9F\x98\x80", 4u) == 0);
+        lnv_json_doc_destroy(doc);
     }
 
     /* 2. Strict rejections: unpaired surrogates, leading zero, control char, invalid UTF-8, trailing */
@@ -76,12 +90,12 @@ static void test_json_rfc8259(void)
         };
         size_t i;
         for (i = 0u; i < sizeof(bad_cases) / sizeof(bad_cases[0]); i++) {
-            LNV_CHECK(lnvl_json_parse(al, bad_cases[i], strlen(bad_cases[i]), &doc) == LNV_ERR_PARSE);
+            LNV_CHECK(lnv_json_parse(al, bad_cases[i], strlen(bad_cases[i]), NULL, &doc, NULL) == LNV_ERR_PARSE);
         }
         /* Invalid UTF-8 byte sequence */
         {
             const char bad_utf8[] = "\"\xFF\"";
-            LNV_CHECK(lnvl_json_parse(al, bad_utf8, 3u, &doc) == LNV_ERR_PARSE);
+            LNV_CHECK(lnv_json_parse(al, bad_utf8, 3u, NULL, &doc, NULL) == LNV_ERR_PARSE);
         }
     }
 
@@ -92,14 +106,14 @@ static void test_json_rfc8259(void)
         for (i = 0u; i < 65u; i++) deep[i] = '[';
         for (i = 0u; i < 65u; i++) deep[65u + i] = ']';
         deep[130u] = '\0';
-        LNV_CHECK_EQ_INT(lnvl_json_parse(al, deep, 130u, &doc), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_json_parse(al, deep, 130u, NULL, &doc, NULL), LNV_ERR_LIMIT_EXCEEDED);
 
         /* Depth 64 must succeed. */
         for (i = 0u; i < 64u; i++) deep[i] = '[';
         for (i = 0u; i < 64u; i++) deep[64u + i] = ']';
         deep[128u] = '\0';
-        LNV_CHECK_EQ_INT(lnvl_json_parse(al, deep, 128u, &doc), LNV_OK);
-        lnvl_json_doc_destroy(&doc);
+        LNV_CHECK_EQ_INT(lnv_json_parse(al, deep, 128u, NULL, &doc, NULL), LNV_OK);
+        lnv_json_doc_destroy(doc);
     }
 
     lnv_tracking_allocator_stats(&tr, &st);
@@ -204,7 +218,7 @@ static void test_rpc_framing(void)
 }
 
 static bool extract_last_frame_(const LnvAllocator *alloc, const LnvStrBuf *wire,
-                                LnvlJsonDoc *out_doc, uint32_t *out_frame_count)
+                                LnvJsonDoc **out_doc, uint32_t *out_frame_count)
 {
     LnvlRpcMemIn mem = { lnv_strbuf_cstr(wire), wire->len, 0u };
     LnvlRpcReader rd = lnvl_rpc_mem_reader(&mem);
@@ -224,7 +238,7 @@ static bool extract_last_frame_(const LnvAllocator *alloc, const LnvStrBuf *wire
     if (out_frame_count != NULL) *out_frame_count = count;
     if (last == NULL) return false;
     {
-        LnvResult r = lnvl_json_parse(alloc, last, last_len, out_doc);
+        LnvResult r = lnv_json_parse(alloc, last, last_len, NULL, out_doc, NULL);
         lnv_free(alloc, last, last_len + 1u, 1u);
         return r == LNV_OK;
     }
@@ -237,7 +251,7 @@ static void test_server_protocol(void)
     LnvlLspServer *srv = NULL;
     LnvStrBuf out_buf;
     LnvlRpcWriter wr;
-    LnvlJsonDoc resp;
+    LnvJsonDoc *resp = NULL;
     LnvAllocStats st;
     LnvlLspServerStats sstats;
 
@@ -254,9 +268,9 @@ static void test_server_protocol(void)
         int64_t code = 0;
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "error"), "code"), &code));
+        LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_find(lnv_json_root(resp), "error"), "code"), &code) == LNV_OK);
         LNV_CHECK_EQ_INT(code, -32002);
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
     }
 
     /* 2. Initialize with large int64 ID + utf-8 positionEncoding negotiation */
@@ -265,17 +279,16 @@ static void test_server_protocol(void)
                           "\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]}}}}";
         int64_t rid = 0;
         const char *enc = NULL;
-        uint32_t elen = 0u;
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(resp.root, "id"), &rid));
+        LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_root(resp), "id"), &rid) == LNV_OK);
         LNV_CHECK(rid == INT64_C(9007199254740993));
-        LNV_CHECK(lnvl_json_get_str(
-            lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "capabilities"), "positionEncoding"),
-            &enc, &elen));
+        LNV_CHECK(lnv_json_get_cstr(
+            lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "capabilities"), "positionEncoding"),
+            &enc) == LNV_OK);
         LNV_CHECK(enc != NULL && strcmp(enc, "utf-8") == 0);
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
     }
 
     /* 3. didOpen with typo property -> publishDiagnostics + codeAction Quick Fix */
@@ -284,13 +297,13 @@ static void test_server_protocol(void)
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
             "\"uri\":\"file:///test.lnvl\",\"languageId\":\"lnvl\",\"version\":1,"
             "\"text\":\"--! lnvl 1\\n{ Column; pading = 8; { Text; text = \\\"hi\\\"; }; }\"}}}";
-        const LnvlJsonVal *diags;
+        const LnvJsonValue *diags;
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, open_msg, strlen(open_msg), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        diags = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "params"), "diagnostics");
-        LNV_REQUIRE(diags != NULL && diags->kind == LNVL_JSON_ARRAY && diags->u.arr.count >= 1u);
-        lnvl_json_doc_destroy(&resp);
+        diags = lnv_json_find(lnv_json_find(lnv_json_root(resp), "params"), "diagnostics");
+        LNV_REQUIRE(lnv_json_type(diags) == LNV_JSON_ARRAY && lnv_json_count(diags) >= 1u);
+        lnv_json_doc_destroy(resp);
 
         /* Request codeAction covering "pading" (line 1, chars 10..16) */
         {
@@ -299,16 +312,16 @@ static void test_server_protocol(void)
                 "\"params\":{\"textDocument\":{\"uri\":\"file:///test.lnvl\"},"
                 "\"range\":{\"start\":{\"line\":1,\"character\":10},\"end\":{\"line\":1,\"character\":16}},"
                 "\"context\":{\"diagnostics\":[]}}}";
-            const LnvlJsonVal *res;
+            const LnvJsonValue *res;
             const char *title = NULL;
             lnv_strbuf_clear(&out_buf);
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, ca_req, strlen(ca_req), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-            res = lnvl_json_obj_get(resp.root, "result");
-            LNV_REQUIRE(res != NULL && res->kind == LNVL_JSON_ARRAY && res->u.arr.count >= 1u);
-            LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(res->u.arr.items[0], "title"), &title, NULL));
+            res = lnv_json_find(lnv_json_root(resp), "result");
+            LNV_REQUIRE(lnv_json_type(res) == LNV_JSON_ARRAY && lnv_json_count(res) >= 1u);
+            LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_at(res, 0), "title"), &title) == LNV_OK);
             LNV_CHECK(title != NULL && strstr(title, "padding") != NULL);
-            lnvl_json_doc_destroy(&resp);
+            lnv_json_doc_destroy(resp);
         }
     }
 
@@ -318,14 +331,14 @@ static void test_server_protocol(void)
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{"
             "\"textDocument\":{\"uri\":\"file:///test.lnvl\",\"version\":2},"
             "\"contentChanges\":[{\"range\":{\"start\":{\"line\":1,\"character\":12},\"end\":{\"line\":1,\"character\":12}},\"text\":\"d\"}]}}";
-        const LnvlJsonVal *diags;
+        const LnvJsonValue *diags;
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, chg_msg, strlen(chg_msg), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        diags = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "params"), "diagnostics");
-        LNV_REQUIRE(diags != NULL && diags->kind == LNVL_JSON_ARRAY);
-        LNV_CHECK_EQ_INT(diags->u.arr.count, 0u);
-        lnvl_json_doc_destroy(&resp);
+        diags = lnv_json_find(lnv_json_find(lnv_json_root(resp), "params"), "diagnostics");
+        LNV_REQUIRE(lnv_json_type(diags) == LNV_JSON_ARRAY);
+        LNV_CHECK_EQ_INT(lnv_json_count(diags), 0u);
+        lnv_json_doc_destroy(resp);
     }
 
     /* 5. Formatting produces canonical multi-line TextEdit */
@@ -333,16 +346,16 @@ static void test_server_protocol(void)
         const char *fmt_req =
             "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"textDocument/formatting\","
             "\"params\":{\"textDocument\":{\"uri\":\"file:///test.lnvl\"},\"options\":{\"tabSize\":4}}}";
-        const LnvlJsonVal *res;
+        const LnvJsonValue *res;
         const char *nt = NULL;
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, fmt_req, strlen(fmt_req), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        res = lnvl_json_obj_get(resp.root, "result");
-        LNV_REQUIRE(res != NULL && res->kind == LNVL_JSON_ARRAY && res->u.arr.count == 1u);
-        LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(res->u.arr.items[0], "newText"), &nt, NULL));
+        res = lnv_json_find(lnv_json_root(resp), "result");
+        LNV_REQUIRE(lnv_json_type(res) == LNV_JSON_ARRAY && lnv_json_count(res) == 1u);
+        LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_at(res, 0), "newText"), &nt) == LNV_OK);
         LNV_CHECK(nt != NULL && strstr(nt, "padding = 8") != NULL && strchr(nt, '\n') != NULL);
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
     }
 
     /* 6. didClose + shutdown + exit -> exit_code == 0 */
@@ -410,7 +423,7 @@ static void test_incremental_10k_lines(void)
         &msg_buf,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
         "\"uri\":\"file:///big.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":") == LNV_OK);
-    LNV_REQUIRE(lnvl_json_write_str(&msg_buf, lnv_strbuf_cstr(&src_buf), src_buf.len) == LNV_OK);
+    LNV_REQUIRE(append_json_string_(&msg_buf, lnv_strbuf_cstr(&src_buf), src_buf.len) == LNV_OK);
     LNV_REQUIRE(lnv_strbuf_append_cstr(&msg_buf, "}}}") == LNV_OK);
     lnv_strbuf_clear(&out_buf);
     LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg_buf), msg_buf.len, &wr));
@@ -422,8 +435,8 @@ static void test_incremental_10k_lines(void)
             "\"textDocument\":{\"uri\":\"file:///big.lnvl\",\"version\":2},"
             "\"contentChanges\":[{\"range\":{\"start\":{\"line\":5005,\"character\":20},"
             "\"end\":{\"line\":5005,\"character\":21}},\"text\":\"6\"}]}}";
-        LnvlJsonDoc resp;
-        const LnvlJsonVal *diags;
+        LnvJsonDoc *resp = NULL;
+        const LnvJsonValue *diags;
         lnv_strbuf_clear(&out_buf);
         t0 = lnv_time_now_ns();
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, chg, strlen(chg), &wr));
@@ -434,10 +447,10 @@ static void test_incremental_10k_lines(void)
         LNV_CHECK(sstats.last_inc_stats.cst_reused_green_nodes > 0u);
 
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        diags = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "params"), "diagnostics");
-        LNV_REQUIRE(diags != NULL && diags->kind == LNVL_JSON_ARRAY);
-        LNV_CHECK_EQ_INT(diags->u.arr.count, 0u);
-        lnvl_json_doc_destroy(&resp);
+        diags = lnv_json_find(lnv_json_find(lnv_json_root(resp), "params"), "diagnostics");
+        LNV_REQUIRE(lnv_json_type(diags) == LNV_JSON_ARRAY);
+        LNV_CHECK_EQ_INT(lnv_json_count(diags), 0u);
+        lnv_json_doc_destroy(resp);
 
 #if defined(__has_feature)
 #  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
@@ -465,13 +478,13 @@ static void test_incremental_10k_lines(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
-static bool has_comp_label_(const LnvlJsonVal *arr, const char *label)
+static bool has_comp_label_(const LnvJsonValue *arr, const char *label)
 {
     uint32_t i;
-    if (arr == NULL || arr->kind != LNVL_JSON_ARRAY) return false;
-    for (i = 0u; i < arr->u.arr.count; i++) {
+    if (lnv_json_type(arr) != LNV_JSON_ARRAY) return false;
+    for (i = 0u; i < lnv_json_count(arr); i++) {
         const char *s = NULL;
-        if (lnvl_json_get_str(lnvl_json_obj_get(arr->u.arr.items[i], "label"), &s, NULL)
+        if (lnv_json_get_cstr(lnv_json_find(lnv_json_at(arr, i), "label"), &s) == LNV_OK
             && s != NULL && strcmp(s, label) == 0) {
             return true;
         }
@@ -486,7 +499,7 @@ static void test_ide_features(void)
     LnvlLspServer *srv = NULL;
     LnvStrBuf msg, out_buf;
     LnvlRpcWriter wr;
-    LnvlJsonDoc resp;
+    LnvJsonDoc *resp = NULL;
     LnvAllocStats st;
 
     /* Rich document containing Library, Theme token, Component + params, widget, enum,
@@ -539,7 +552,7 @@ static void test_ide_features(void)
         &msg,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
         "\"uri\":\"file:///app/main.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":") == LNV_OK);
-    LNV_REQUIRE(lnvl_json_write_str(&msg, k_doc, strlen(k_doc)) == LNV_OK);
+    LNV_REQUIRE(append_json_string_(&msg, k_doc, strlen(k_doc)) == LNV_OK);
     LNV_REQUIRE(lnv_strbuf_append_cstr(&msg, "}}}") == LNV_OK);
     lnv_strbuf_clear(&out_buf);
     LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
@@ -553,8 +566,8 @@ static void test_ide_features(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "color.brand"));
-        lnvl_json_doc_destroy(&resp);
+        LNV_CHECK(has_comp_label_(lnv_json_find(lnv_json_root(resp), "result"), "color.brand"));
+        lnv_json_doc_destroy(resp);
     }
 
     /* 2. Completion: param("title") -> local Component param "title" */
@@ -566,8 +579,8 @@ static void test_ide_features(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "title"));
-        lnvl_json_doc_destroy(&resp);
+        LNV_CHECK(has_comp_label_(lnv_json_find(lnv_json_root(resp), "result"), "title"));
+        lnv_json_doc_destroy(resp);
     }
 
     /* 3. Completion: bind("fmt...") -> binding function "fmt" */
@@ -579,8 +592,8 @@ static void test_ide_features(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "fmt"));
-        lnvl_json_doc_destroy(&resp);
+        LNV_CHECK(has_comp_label_(lnv_json_find(lnv_json_root(resp), "result"), "fmt"));
+        lnv_json_doc_destroy(resp);
     }
 
     /* 4. Completion: node type `{ Badge; }` -> includes Button and local Badge */
@@ -592,9 +605,9 @@ static void test_ide_features(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req, strlen(req), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "Badge"));
-        LNV_CHECK(has_comp_label_(lnvl_json_obj_get(resp.root, "result"), "Button"));
-        lnvl_json_doc_destroy(&resp);
+        LNV_CHECK(has_comp_label_(lnv_json_find(lnv_json_root(resp), "result"), "Badge"));
+        LNV_CHECK(has_comp_label_(lnv_json_find(lnv_json_root(resp), "result"), "Button"));
+        lnv_json_doc_destroy(resp);
     }
 
     /* 5. Hover: widget Button, property textAlign, event onClick, bind fn fmt */
@@ -606,11 +619,9 @@ static void test_ide_features(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_w, strlen(req_w), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(lnvl_json_get_str(
-            lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "contents"), "value"),
-            &val, NULL));
+        LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "contents"), "value"), &val) == LNV_OK);
         LNV_CHECK(val != NULL && strstr(val, "widget Button") != NULL);
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
 
         /* Hover on `fmt` inside bind("fmt('{0}', count)") */
         {
@@ -620,11 +631,9 @@ static void test_ide_features(void)
             lnv_strbuf_clear(&out_buf);
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_fn, strlen(req_fn), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-            LNV_CHECK(lnvl_json_get_str(
-                lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "contents"), "value"),
-                &val, NULL));
+            LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "contents"), "value"), &val) == LNV_OK);
             LNV_CHECK(val != NULL && strstr(val, "fmt(template") != NULL);
-            lnvl_json_doc_destroy(&resp);
+            lnv_json_doc_destroy(resp);
         }
     }
 
@@ -637,13 +646,11 @@ static void test_ide_features(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_comp, strlen(req_comp), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(lnvl_json_get_i64(
-            lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "range"), "start")
-                ? lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "range"), "start"), "line")
-                : NULL,
-            &def_line));
+        LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "range"), "start")
+                ? lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "range"), "start"), "line")
+                : NULL, &def_line) == LNV_OK);
         LNV_CHECK_EQ_INT(def_line, 8);
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
 
         /* Definition on `uses = { "shared/icons.lnvl"; }` -> file:///app/shared/icons.lnvl */
         {
@@ -654,9 +661,9 @@ static void test_ide_features(void)
             lnv_strbuf_clear(&out_buf);
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_uses, strlen(req_uses), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-            LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "uri"), &turi, NULL));
+            LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "uri"), &turi) == LNV_OK);
             LNV_CHECK(turi != NULL && strcmp(turi, "file:///app/shared/icons.lnvl") == 0);
-            lnvl_json_doc_destroy(&resp);
+            lnv_json_doc_destroy(resp);
         }
 
         /* Definition on `theme("color.brand")` -> line 5 local Theme token */
@@ -668,11 +675,9 @@ static void test_ide_features(void)
             lnv_strbuf_clear(&out_buf);
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_tok, strlen(req_tok), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-            LNV_CHECK(lnvl_json_get_i64(
-                lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "range"), "start"), "line"),
-                &tok_line));
+            LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "range"), "start"), "line"), &tok_line) == LNV_OK);
             LNV_CHECK_EQ_INT(tok_line, 5);
-            lnvl_json_doc_destroy(&resp);
+            lnv_json_doc_destroy(resp);
         }
     }
 
@@ -685,25 +690,25 @@ static void test_ide_features(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_prep, strlen(req_prep), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "placeholder"), &ph, NULL));
+        LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "placeholder"), &ph) == LNV_OK);
         LNV_CHECK(ph != NULL && strcmp(ph, "Badge") == 0);
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
 
         {
             const char *req_ren =
                 "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"textDocument/rename\",\"params\":{"
                 "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},\"position\":{\"line\":21,\"character\":12},"
                 "\"newName\":\"PillBadge\"}}";
-            const LnvlJsonVal *edits;
+            const LnvJsonValue *edits;
             lnv_strbuf_clear(&out_buf);
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_ren, strlen(req_ren), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-            edits = lnvl_json_obj_get(
-                lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "changes"),
+            edits = lnv_json_find(
+                lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "changes"),
                 "file:///app/main.lnvl");
-            LNV_REQUIRE(edits != NULL && edits->kind == LNVL_JSON_ARRAY);
-            LNV_CHECK_EQ_INT(edits->u.arr.count, 2u);
-            lnvl_json_doc_destroy(&resp);
+            LNV_REQUIRE(lnv_json_type(edits) == LNV_JSON_ARRAY);
+            LNV_CHECK_EQ_INT(lnv_json_count(edits), 2u);
+            lnv_json_doc_destroy(resp);
         }
 
         /* Invalid newName (Lua reserved keyword `return`) -> -32602 */
@@ -716,9 +721,9 @@ static void test_ide_features(void)
             lnv_strbuf_clear(&out_buf);
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_bad, strlen(req_bad), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-            LNV_CHECK(lnvl_json_get_i64(lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "error"), "code"), &code));
+            LNV_CHECK(lnv_json_get_i64(lnv_json_find(lnv_json_find(lnv_json_root(resp), "error"), "code"), &code) == LNV_OK);
             LNV_CHECK_EQ_INT(code, -32602);
-            lnvl_json_doc_destroy(&resp);
+            lnv_json_doc_destroy(resp);
         }
     }
 
@@ -727,14 +732,14 @@ static void test_ide_features(void)
         const char *req_sem =
             "{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"textDocument/semanticTokens/full\",\"params\":{"
             "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"}}}";
-        const LnvlJsonVal *data;
+        const LnvJsonValue *data;
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_sem, strlen(req_sem), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        data = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "data");
-        LNV_REQUIRE(data != NULL && data->kind == LNVL_JSON_ARRAY);
-        LNV_CHECK(data->u.arr.count >= 50u && (data->u.arr.count % 5u) == 0u);
-        lnvl_json_doc_destroy(&resp);
+        data = lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "data");
+        LNV_REQUIRE(lnv_json_type(data) == LNV_JSON_ARRAY);
+        LNV_CHECK(lnv_json_count(data) >= 50u && (lnv_json_count(data) % 5u) == 0u);
+        lnv_json_doc_destroy(resp);
     }
 
     /* 9. documentColor & colorPresentation -> finds #FF8800 and #11223380 */
@@ -742,14 +747,14 @@ static void test_ide_features(void)
         const char *req_col =
             "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"textDocument/documentColor\",\"params\":{"
             "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"}}}";
-        const LnvlJsonVal *cols;
+        const LnvJsonValue *cols;
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_col, strlen(req_col), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        cols = lnvl_json_obj_get(resp.root, "result");
-        LNV_REQUIRE(cols != NULL && cols->kind == LNVL_JSON_ARRAY);
-        LNV_CHECK_EQ_INT(cols->u.arr.count, 2u);
-        lnvl_json_doc_destroy(&resp);
+        cols = lnv_json_find(lnv_json_root(resp), "result");
+        LNV_REQUIRE(lnv_json_type(cols) == LNV_JSON_ARRAY);
+        LNV_CHECK_EQ_INT(lnv_json_count(cols), 2u);
+        lnv_json_doc_destroy(resp);
 
         {
             const char *req_cp =
@@ -757,16 +762,16 @@ static void test_ide_features(void)
                 "\"textDocument\":{\"uri\":\"file:///app/main.lnvl\"},"
                 "\"color\":{\"red\":1.0,\"green\":0.533333,\"blue\":0.0,\"alpha\":1.0},"
                 "\"range\":{\"start\":{\"line\":5,\"character\":38},\"end\":{\"line\":5,\"character\":45}}}}";
-            const LnvlJsonVal *pres;
+            const LnvJsonValue *pres;
             const char *lbl = NULL;
             lnv_strbuf_clear(&out_buf);
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, req_cp, strlen(req_cp), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-            pres = lnvl_json_obj_get(resp.root, "result");
-            LNV_REQUIRE(pres != NULL && pres->kind == LNVL_JSON_ARRAY && pres->u.arr.count >= 1u);
-            LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(pres->u.arr.items[0], "label"), &lbl, NULL));
+            pres = lnv_json_find(lnv_json_root(resp), "result");
+            LNV_REQUIRE(lnv_json_type(pres) == LNV_JSON_ARRAY && lnv_json_count(pres) >= 1u);
+            LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_at(pres, 0), "label"), &lbl) == LNV_OK);
             LNV_CHECK(lbl != NULL && strcmp(lbl, "#FF8800") == 0);
-            lnvl_json_doc_destroy(&resp);
+            lnv_json_doc_destroy(resp);
         }
     }
 
@@ -822,8 +827,8 @@ static void test_effects_completion(void)
         LnvlLspServer *srv = NULL;
         LnvStrBuf msg, text, out_buf;
         LnvlRpcWriter wr;
-        LnvlJsonDoc resp;
-        const LnvlJsonVal *result;
+        LnvJsonDoc *resp = NULL;
+        const LnvJsonValue *result;
         const char *init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
                                "\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}";
         lnv_strbuf_init(&msg, al);
@@ -838,7 +843,7 @@ static void test_effects_completion(void)
         LNV_CHECK_OK(lnv_strbuf_append_cstr(
             &msg, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
                   "\"uri\":\"file:///app/a.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
-        LNV_CHECK_OK(lnvl_json_write_str(&msg, lnv_strbuf_cstr(&text), (uint32_t)text.len));
+        LNV_CHECK_OK(append_json_string_(&msg, lnv_strbuf_cstr(&text), (uint32_t)text.len));
         LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
         lnv_strbuf_clear(&msg);
@@ -848,7 +853,7 @@ static void test_effects_completion(void)
         lnv_strbuf_clear(&out_buf);
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
-        result = lnvl_json_obj_get(resp.root, "result");
+        result = lnv_json_find(lnv_json_root(resp), "result");
         for (k = 0u; k < 3u; k++) {
             if (cases[i].yes[k] != NULL && !has_comp_label_(result, cases[i].yes[k])) {
                 lnv_test_failf(__FILE__, __LINE__, "%s: no '%s'", cases[i].text, cases[i].yes[k]);
@@ -859,11 +864,11 @@ static void test_effects_completion(void)
                 lnv_test_failf(__FILE__, __LINE__, "%s: offers '%s'", cases[i].text, cases[i].no[k]);
             }
         }
-        if (cases[i].count >= 0 && (result == NULL || result->u.arr.count != (uint32_t)cases[i].count)) {
+        if (cases[i].count >= 0 && (result == NULL || lnv_json_count(result) != (uint32_t)cases[i].count)) {
             lnv_test_failf(__FILE__, __LINE__, "%s: %u labels, expected %d", cases[i].text,
-                           result != NULL ? (unsigned)result->u.arr.count : 0u, cases[i].count);
+                           result != NULL ? (unsigned)lnv_json_count(result) : 0u, cases[i].count);
         }
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
         lnvl_lsp_server_destroy(srv);
         lnv_strbuf_destroy(&msg);
         lnv_strbuf_destroy(&text);
@@ -977,17 +982,17 @@ static void test_locale_numeric_json(void)
     {
         static const char k_json[] = "{\"a\":0.5,\"b\":-12.75,\"c\":1.5e-3}";
         LnvTrackingAllocator tr;
-        LnvlJsonDoc doc;
+        LnvJsonDoc *doc = NULL;
         LnvAllocStats st;
         if (lnv_tracking_allocator_init(&tr, NULL) == LNV_OK) {
-            if (lnvl_json_parse(&tr.iface, k_json, strlen(k_json), &doc) == LNV_OK) {
-                const LnvlJsonVal *va = lnvl_json_obj_get(doc.root, "a");
-                const LnvlJsonVal *vb = lnvl_json_obj_get(doc.root, "b");
-                const LnvlJsonVal *vc = lnvl_json_obj_get(doc.root, "c");
-                LNV_CHECK(va != NULL && va->kind == LNVL_JSON_DOUBLE && fabs(va->u.f64 - 0.5) < 1e-12);
-                LNV_CHECK(vb != NULL && vb->kind == LNVL_JSON_DOUBLE && fabs(vb->u.f64 - (-12.75)) < 1e-12);
-                LNV_CHECK(vc != NULL && vc->kind == LNVL_JSON_DOUBLE && fabs(vc->u.f64 - 0.0015) < 1e-12);
-                lnvl_json_doc_destroy(&doc);
+            if (lnv_json_parse(&tr.iface, k_json, strlen(k_json), NULL, &doc, NULL) == LNV_OK) {
+                const LnvJsonValue *va = lnv_json_find(lnv_json_root(doc), "a");
+                const LnvJsonValue *vb = lnv_json_find(lnv_json_root(doc), "b");
+                const LnvJsonValue *vc = lnv_json_find(lnv_json_root(doc), "c");
+                LNV_CHECK(lnv_json_type(va) == LNV_JSON_DOUBLE && fabs(json_f64_(va) - 0.5) < 1e-12);
+                LNV_CHECK(lnv_json_type(vb) == LNV_JSON_DOUBLE && fabs(json_f64_(vb) - (-12.75)) < 1e-12);
+                LNV_CHECK(lnv_json_type(vc) == LNV_JSON_DOUBLE && fabs(json_f64_(vc) - 0.0015) < 1e-12);
+                lnv_json_doc_destroy(doc);
             } else {
                 LNV_CHECK(0);
             }
@@ -1009,7 +1014,7 @@ static void test_qa_definition_relative_uri_bounds(void)
     LnvlLspServer *srv = NULL;
     LnvStrBuf msg, out_buf;
     LnvlRpcWriter wr;
-    LnvlJsonDoc resp;
+    LnvJsonDoc *resp = NULL;
     LnvAllocStats st;
 
     LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
@@ -1039,7 +1044,7 @@ static void test_qa_definition_relative_uri_bounds(void)
         LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg,
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
             "\"uri\":\"file:///proj/ui/main.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
-        LNV_CHECK_OK(lnvl_json_write_str(&msg, k_doc, strlen(k_doc)));
+        LNV_CHECK_OK(append_json_string_(&msg, k_doc, strlen(k_doc)));
         LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
         lnv_strbuf_clear(&out_buf);
@@ -1052,12 +1057,12 @@ static void test_qa_definition_relative_uri_bounds(void)
             LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_def, strlen(k_def), &wr));
             LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
             {
-                const LnvlJsonVal *res = lnvl_json_obj_get(resp.root, "result");
-                LNV_CHECK(res != NULL && res->kind == LNVL_JSON_OBJECT);
-                LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(res, "uri"), &uri, NULL));
+                const LnvJsonValue *res = lnv_json_find(lnv_json_root(resp), "result");
+                LNV_CHECK(lnv_json_type(res) == LNV_JSON_OBJECT);
+                LNV_CHECK(lnv_json_get_cstr(lnv_json_find(res, "uri"), &uri) == LNV_OK);
                 if (uri != NULL) LNV_CHECK(strcmp(uri, "file:///proj/ui/button.lnvl") == 0);
             }
-            lnvl_json_doc_destroy(&resp);
+            lnv_json_doc_destroy(resp);
         }
     }
 
@@ -1077,10 +1082,10 @@ static void test_qa_definition_relative_uri_bounds(void)
         LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_def, strlen(k_def), &wr));
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
         {
-            const LnvlJsonVal *res = lnvl_json_obj_get(resp.root, "result");
-            LNV_CHECK(res != NULL && res->kind == LNVL_JSON_NULL);
+            const LnvJsonValue *res = lnv_json_find(lnv_json_root(resp), "result");
+            LNV_CHECK(lnv_json_type(res) == LNV_JSON_NULL);
         }
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
     }
 
     lnvl_lsp_server_destroy(srv);
@@ -1100,7 +1105,7 @@ static void test_qa_semtok_utf16_linear_single_line(void)
     LnvlLspServer *srv = NULL;
     LnvStrBuf src, msg, out_buf;
     LnvlRpcWriter wr;
-    LnvlJsonDoc resp;
+    LnvJsonDoc *resp = NULL;
     LnvAllocStats st;
     uint32_t i;
     uint64_t scanned = 0u;
@@ -1130,7 +1135,7 @@ static void test_qa_semtok_utf16_linear_single_line(void)
     LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
         "\"uri\":\"file:///single.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
-    LNV_CHECK_OK(lnvl_json_write_str(&msg, lnv_strbuf_cstr(&src), src.len));
+    LNV_CHECK_OK(append_json_string_(&msg, lnv_strbuf_cstr(&src), src.len));
     LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
     LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
     lnv_strbuf_clear(&out_buf);
@@ -1144,11 +1149,11 @@ static void test_qa_semtok_utf16_linear_single_line(void)
         scanned = lnvl_lsp_pos_utf16_bytes_scanned_();
         LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
         {
-            const LnvlJsonVal *data = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "data");
-            LNV_REQUIRE(data != NULL && data->kind == LNVL_JSON_ARRAY);
-            LNV_CHECK(data->u.arr.count >= 800u * 5u);
+            const LnvJsonValue *data = lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "data");
+            LNV_REQUIRE(lnv_json_type(data) == LNV_JSON_ARRAY);
+            LNV_CHECK(lnv_json_count(data) >= 800u * 5u);
         }
-        lnvl_json_doc_destroy(&resp);
+        lnv_json_doc_destroy(resp);
     }
 
     /* Linear rolling cursor scans <= 2 * src.len; O(N^2) rescanning scans > 20,000,000 bytes! */

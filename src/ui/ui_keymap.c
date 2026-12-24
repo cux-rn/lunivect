@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
-#include "../core/core_json_internal.h"
 #include "lunivect/ui_workbench.h"
 
 #include <stdio.h>
@@ -1160,6 +1159,7 @@ LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json)
 {
     const LnvUiKeymapState_ *st;
     LnvStrBuf tmp;
+    LnvJsonWriter w;
     size_t i, j;
     LnvResult r = LNV_OK;
 
@@ -1169,13 +1169,19 @@ LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json)
     st = (const LnvUiKeymapState_ *)ui->keymap_state;
     lnv_strbuf_init(&tmp, ui->alloc);
 
-    r = lnv_strbuf_append_cstr(&tmp, "{\"version\":1,\"bindings\":[");
+    (void)lnv_json_writer_init(&w, &tmp, 0u);
+    (void)lnv_json_begin_object(&w);
+    (void)lnv_json_write_key(&w, "version");
+    (void)lnv_json_write_u64(&w, 1u);
+    (void)lnv_json_write_key(&w, "bindings");
+    (void)lnv_json_begin_array(&w);
     for (i = 0u; r == LNV_OK && i < st->overrides.count; ++i) {
         const LnvKmOverride_ *ov = LNV_VEC_AT(&st->overrides, LnvKmOverride_, i);
-        if (i > 0u) r = lnv_strbuf_append_cstr(&tmp, ",");
-        if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "{\"command\":");
-        if (r == LNV_OK) r = lnv_json_write_str(&tmp, ov->command_name, ov->name_len);
-        if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"keys\":[");
+        (void)lnv_json_begin_object(&w);
+        (void)lnv_json_write_key(&w, "command");
+        (void)lnv_json_write_string_n(&w, lnv_str_make(ov->command_name, ov->name_len));
+        (void)lnv_json_write_key(&w, "keys");
+        (void)lnv_json_begin_array(&w);
         for (j = 0u; r == LNV_OK && j < ov->chord_count; ++j) {
             char s1[64], s2[64], full[140];
             if (!km_format_shortcut_portable_(ov->chords[j].first, true, s1)) {
@@ -1191,15 +1197,19 @@ LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json)
             } else {
                 (void)snprintf(full, sizeof(full), "%s", s1);
             }
-            if (j > 0u) r = lnv_strbuf_append_cstr(&tmp, ",");
-            if (r == LNV_OK) r = lnv_json_write_cstr(&tmp, full);
+            (void)lnv_json_write_string(&w, full);
         }
-        if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "]}");
+        (void)lnv_json_end_array(&w);
+        (void)lnv_json_end_object(&w);
         if (r == LNV_OK && tmp.len > LNV_KEYMAP_MAX_JSON_BYTES) {
             r = LNV_ERR_LIMIT_EXCEEDED;
         }
     }
-    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "]}");
+    if (r == LNV_OK) {
+        (void)lnv_json_end_array(&w);
+        (void)lnv_json_end_object(&w);
+        r = lnv_json_writer_finish(&w);
+    }
     if (r == LNV_OK && tmp.len > LNV_KEYMAP_MAX_JSON_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
     if (r == LNV_OK) {
         LnvStrBuf old = *out_json;
@@ -1214,10 +1224,11 @@ LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json)
 LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
 {
     LnvUiKeymapState_ *st;
-    LnvJsonLimits lim;
-    LnvJsonDoc doc;
+    LnvJsonParseDesc desc;
+    LnvJsonError error;
+    LnvJsonDoc *doc = NULL;
     LnvVec next_overrides;
-    const LnvJsonVal *ver_v, *bind_v;
+    const LnvJsonValue *root, *bind_v;
     int64_t ver = 0;
     uint32_t i, j, m;
     LnvResult r;
@@ -1232,76 +1243,74 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
         return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_keymap_load_json: JSON exceeds 256 KiB");
     }
 
-    memset(&doc, 0, sizeof(doc));
-    lim = lnv_json_limits_default();
-    lim.max_bytes = LNV_KEYMAP_MAX_JSON_BYTES;
-    lim.max_depth = LNV_KEYMAP_MAX_JSON_DEPTH;
-    /* 2048 bindings * (obj + 2 keys + command + keys_arr + 4 chords) + 3 root = 18,435 nodes. */
-    lim.max_nodes = 32768u;
-    lim.max_arena = 4u * 1024u * 1024u;
-    r = lnv_json_parse_ex(ui->alloc, json, len, &lim, &doc);
-    if (r != LNV_OK) return r;
+    desc = lnv_json_parse_desc_default();
+    desc.flags = LNV_JSON_REJECT_DUPLICATE_KEYS;
+    desc.max_bytes = LNV_KEYMAP_MAX_JSON_BYTES;
+    desc.max_depth = LNV_KEYMAP_MAX_JSON_DEPTH;
+    /* 2048 bindings * (obj + 2 keys + command + keys_arr + 4 chords) + 5 for the root = 18,437 values. */
+    desc.max_values = 32768u;
+    r = lnv_json_parse(ui->alloc, json, len, &desc, &doc, &error);
+    if (r != LNV_OK) {
+        return lnv_ui_fail_(ui, r, "lnv_ui_keymap_load_json: line %u, column %u: %s", (unsigned)error.line,
+                            (unsigned)error.column, error.message);
+    }
+    root = lnv_json_root(doc);
 
     lnv_vec_init(&next_overrides, ui->alloc, sizeof(LnvKmOverride_), LNV_ALIGNOF(LnvKmOverride_));
 
-    if (doc.root == NULL || doc.root->kind != LNV_JSON_OBJECT || lnv_json_obj_has_duplicate_keys(doc.root)) {
+    if (lnv_json_type(root) != LNV_JSON_OBJECT) {
         r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: invalid root object");
         goto fail;
     }
-    for (m = 0u; m < doc.root->u.obj.count; ++m) {
-        const LnvJsonMember *mem = &doc.root->u.obj.members[m];
-        if (!(mem->key_len == 7u && memcmp(mem->key, "version", 7u) == 0) &&
-            !(mem->key_len == 8u && memcmp(mem->key, "bindings", 8u) == 0)) {
+    for (m = 0u; m < lnv_json_count(root); ++m) {
+        const LnvStr key = lnv_json_key_at(root, m);
+        if (!lnv_str_eq(key, LNV_STR("version")) && !lnv_str_eq(key, LNV_STR("bindings"))) {
             r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: unknown root key");
             goto fail;
         }
     }
-    ver_v = lnv_json_obj_get(doc.root, "version");
-    bind_v = lnv_json_obj_get(doc.root, "bindings");
-    if (!lnv_json_get_i64(ver_v, &ver) || ver != 1 || bind_v == NULL || bind_v->kind != LNV_JSON_ARRAY) {
+    bind_v = lnv_json_find(root, "bindings");
+    if (lnv_json_get_i64(lnv_json_find(root, "version"), &ver) != LNV_OK || ver != 1 ||
+        lnv_json_type(bind_v) != LNV_JSON_ARRAY) {
         r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: unsupported version or missing bindings");
         goto fail;
     }
-    if (bind_v->u.arr.count > LNV_KEYMAP_MAX_BINDINGS) {
+    if (lnv_json_count(bind_v) > LNV_KEYMAP_MAX_BINDINGS) {
         r = lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_keymap_load_json: too many bindings");
         goto fail;
     }
 
-    for (i = 0u; i < bind_v->u.arr.count; ++i) {
-        const LnvJsonVal *entry = bind_v->u.arr.items[i];
-        const LnvJsonVal *cmd_v, *keys_v;
+    for (i = 0u; i < lnv_json_count(bind_v); ++i) {
+        const LnvJsonValue *entry = lnv_json_at(bind_v, i);
+        const LnvJsonValue *keys_v;
         const char *cmd_s = NULL;
-        uint32_t cmd_len = 0u;
+        size_t cmd_len;
         LnvKmOverride_ ov;
         size_t k;
 
-        if (entry == NULL || entry->kind != LNV_JSON_OBJECT || lnv_json_obj_has_duplicate_keys(entry)) {
+        if (lnv_json_type(entry) != LNV_JSON_OBJECT) {
             r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: invalid binding entry");
             goto fail;
         }
-        for (m = 0u; m < entry->u.obj.count; ++m) {
-            const LnvJsonMember *mem = &entry->u.obj.members[m];
-            if (!(mem->key_len == 7u && memcmp(mem->key, "command", 7u) == 0) &&
-                !(mem->key_len == 4u && memcmp(mem->key, "keys", 4u) == 0)) {
+        for (m = 0u; m < lnv_json_count(entry); ++m) {
+            const LnvStr key = lnv_json_key_at(entry, m);
+            if (!lnv_str_eq(key, LNV_STR("command")) && !lnv_str_eq(key, LNV_STR("keys"))) {
                 r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: unknown binding key");
                 goto fail;
             }
         }
-        cmd_v = lnv_json_obj_get(entry, "command");
-        keys_v = lnv_json_obj_get(entry, "keys");
-        if (!lnv_json_get_str(cmd_v, &cmd_s, &cmd_len) ||
-            cmd_len == 0u || cmd_len > LNV_UI_MAX_COMMAND_STR_BYTES ||
-            memchr(cmd_s, '\0', cmd_len) != NULL ||
-            strlen(cmd_s) != cmd_len ||
+        keys_v = lnv_json_find(entry, "keys");
+        if (lnv_json_get_cstr(lnv_json_find(entry, "command"), &cmd_s) != LNV_OK ||
             !lnv_uiev_clean_str_ok_(cmd_s, 1u, LNV_UI_MAX_COMMAND_STR_BYTES)) {
             r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: invalid command name");
             goto fail;
         }
-        if (keys_v == NULL || keys_v->kind != LNV_JSON_ARRAY) {
+        cmd_len = strlen(cmd_s);
+        if (lnv_json_type(keys_v) != LNV_JSON_ARRAY) {
             r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: keys must be array");
             goto fail;
         }
-        if (keys_v->u.arr.count > LNV_KEYMAP_MAX_CHORDS_PER_COMMAND) {
+        if (lnv_json_count(keys_v) > LNV_KEYMAP_MAX_CHORDS_PER_COMMAND) {
             r = lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_keymap_load_json: too many keys for command");
             goto fail;
         }
@@ -1313,12 +1322,10 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
             }
         }
         memset(&ov, 0, sizeof(ov));
-        for (j = 0u; j < keys_v->u.arr.count; ++j) {
+        for (j = 0u; j < lnv_json_count(keys_v); ++j) {
             const char *ks = NULL;
-            uint32_t klen = 0u;
-            if (!lnv_json_get_str(keys_v->u.arr.items[j], &ks, &klen) ||
-                klen == 0u || memchr(ks, '\0', klen) != NULL || strlen(ks) != klen ||
-                !km_parse_chord_str_(ks, klen, &ov.chords[j])) {
+            if (lnv_json_get_cstr(lnv_json_at(keys_v, j), &ks) != LNV_OK || ks[0] == '\0' ||
+                !km_parse_chord_str_(ks, strlen(ks), &ov.chords[j])) {
                 r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: malformed key string");
                 goto fail;
             }
@@ -1329,7 +1336,7 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
             goto fail;
         }
         ov.name_len = cmd_len;
-        ov.chord_count = keys_v->u.arr.count;
+        ov.chord_count = lnv_json_count(keys_v);
         r = lnv_vec_push(&next_overrides, &ov);
         if (r != LNV_OK) {
             lnv_uival_strfree_(ui->alloc, ov.command_name);
@@ -1342,7 +1349,7 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
         LnvVec old_ovs = st->overrides;
         st->overrides = next_overrides;
         st->index_dirty = true;
-        lnv_json_doc_destroy(&doc);
+        lnv_json_doc_destroy(doc);
         km_notify_changed_overrides_(ui, &old_ovs, &st->overrides);
         km_free_overrides_(ui, &old_ovs);
         lnv_vec_destroy(&old_ovs);
@@ -1352,6 +1359,6 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
 fail:
     km_free_overrides_(ui, &next_overrides);
     lnv_vec_destroy(&next_overrides);
-    lnv_json_doc_destroy(&doc);
+    lnv_json_doc_destroy(doc);
     return r;
 }

@@ -115,13 +115,13 @@ class CheckRepoTest(unittest.TestCase):
         mods = json.loads(json.dumps(MODULES))
         mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
         self.t.write("tools/checks/modules.json", json.dumps(mods))
-        self.t.write("src/core/core_json_internal.h", SPDX)
-        self.t.write("src/ui/widgets/dock.c", SPDX + '#include "../../core/core_json_internal.h"\n')
+        self.t.write("src/core/win32_overlay_bridge.h", SPDX)
+        self.t.write("src/gpu/dxgi.c", SPDX + '#include "../core/win32_overlay_bridge.h"\n')
         self.assertEqual(self.t.errors(), [])
         self.t.write("src/ui/widgets/bad.c", SPDX + '#include "../../core/os.h"\n')
         self.assertFlags("src/ui/widgets/bad.c:2: src/ui includes internal header of src/core")
-        self.t.write("src/gpu/bad_json.c", SPDX + '#include "../core/core_json_internal.h"\n')
-        self.assertFlags("src/gpu/bad_json.c:2: src/gpu includes internal header of src/core")
+        self.t.write("src/ui/bad_bridge.c", SPDX + '#include "../core/win32_overlay_bridge.h"\n')
+        self.assertFlags("src/ui/bad_bridge.c:2: src/ui includes internal header of src/core")
 
     # 3
     def test_poc_include(self):

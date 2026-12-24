@@ -10,24 +10,70 @@
 
 /* ==== Response / Notification Serialization Helpers ========================================== */
 
-static LnvResult write_id_field_(LnvStrBuf *b, const LnvlJsonVal *id)
+/* Messages have a fixed size and can end in the middle of a character; JSON has to be valid UTF-8. */
+static LnvResult append_repaired_text_(LnvStrBuf *b, const char *s, size_t len)
 {
+    LnvStrBuf clean;
+    LnvResult r;
+    lnv_strbuf_init(&clean, b->allocator);
+    r = lnv_utf8_sanitize(s, len, &clean);
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(b, clean.data, clean.len);
+    lnv_strbuf_destroy(&clean);
+    return r;
+}
+
+LnvResult lnvl_lsp_append_text_json_(LnvStrBuf *b, const char *s, size_t len)
+{
+    LnvJsonWriter w;
+    LnvResult r = lnv_json_writer_init(&w, b, 0u);
+    if (r != LNV_OK) return r;
+    (void)lnv_json_write_string_n(&w, lnv_str_make(s, len));
+    r = lnv_json_writer_finish(&w);
+    return r == LNV_ERR_INVALID_ARGUMENT && s != NULL ? append_repaired_text_(b, s, len) : r;
+}
+
+LnvResult lnvl_lsp_append_cstr_json_(LnvStrBuf *b, const char *s)
+{
+    return lnvl_lsp_append_text_json_(b, s != NULL ? s : "", s != NULL ? strlen(s) : 0u);
+}
+
+bool lnvl_lsp_get_text_(const LnvJsonValue *value, const char **out_s, uint32_t *out_len)
+{
+    LnvStr s;
+    if (lnv_json_get_string(value, &s) != LNV_OK) return false;
+    *out_s = s.ptr;
+    *out_len = (uint32_t)s.len;
+    return true;
+}
+
+bool lnvl_lsp_get_u32_(const LnvJsonValue *value, uint32_t *out)
+{
+    uint64_t v = 0u;
+    if (lnv_json_get_u64(value, &v) != LNV_OK || v > UINT32_MAX) return false;
+    *out = (uint32_t)v;
+    return true;
+}
+
+static bool is_request_id_(const LnvJsonValue *id)
+{
+    const LnvJsonType type = lnv_json_type(id);
+    return type == LNV_JSON_INTEGER || type == LNV_JSON_STRING || type == LNV_JSON_NULL;
+}
+
+static LnvResult write_id_field_(LnvStrBuf *b, const LnvJsonValue *id)
+{
+    LnvJsonWriter w;
     LnvResult r = lnv_strbuf_append_cstr(b, "\"id\":");
     if (r != LNV_OK) return r;
-    if (id == NULL || id->kind == LNVL_JSON_NULL) {
-        return lnv_strbuf_append_cstr(b, "null");
-    }
-    if (id->kind == LNVL_JSON_INT64) {
-        return lnvl_json_write_i64(b, id->u.i64);
-    }
-    if (id->kind == LNVL_JSON_STRING) {
-        return lnvl_json_write_str(b, id->u.str.data, id->u.str.len);
-    }
-    return lnv_strbuf_append_cstr(b, "null");
+    if (!is_request_id_(id)) return lnv_strbuf_append_cstr(b, "null");
+    r = lnv_json_writer_init(&w, b, 0u);
+    if (r != LNV_OK) return r;
+    (void)lnv_json_write_value(&w, id);
+    return lnv_json_writer_finish(&w);
 }
 
 LnvResult lnvl_lsp_send_error_(const LnvlLspServer *srv, LnvlRpcWriter *out,
-                               const LnvlJsonVal *id, int code, const char *msg)
+                               const LnvJsonValue *id, int code, const char *msg)
 {
     LnvStrBuf b;
     LnvResult r;
@@ -36,7 +82,7 @@ LnvResult lnvl_lsp_send_error_(const LnvlLspServer *srv, LnvlRpcWriter *out,
     r = lnv_strbuf_append_cstr(&b, "{\"jsonrpc\":\"2.0\",");
     if (r == LNV_OK) r = write_id_field_(&b, id);
     if (r == LNV_OK) r = lnv_strbuf_appendf(&b, ",\"error\":{\"code\":%d,\"message\":", code);
-    if (r == LNV_OK) r = lnvl_json_write_cstr(&b, msg != NULL ? msg : "error");
+    if (r == LNV_OK) r = lnvl_lsp_append_cstr_json_(&b, msg != NULL ? msg : "error");
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "}}");
     if (r == LNV_OK) r = lnvl_rpc_write_frame(out, lnv_strbuf_cstr(&b), b.len);
     lnv_strbuf_destroy(&b);
@@ -44,7 +90,7 @@ LnvResult lnvl_lsp_send_error_(const LnvlLspServer *srv, LnvlRpcWriter *out,
 }
 
 LnvResult lnvl_lsp_send_result_raw_(const LnvlLspServer *srv, LnvlRpcWriter *out,
-                                    const LnvlJsonVal *id, const char *result_json, size_t result_len)
+                                    const LnvJsonValue *id, const char *result_json, size_t result_len)
 {
     LnvStrBuf b;
     LnvResult r;
@@ -165,10 +211,10 @@ static LnvResult publish_diagnostics_(const LnvlLspServer *srv, LnvlRpcWriter *o
 
     lnv_strbuf_init(&b, srv->alloc);
     r = lnv_strbuf_append_cstr(&b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
-    if (r == LNV_OK) r = lnvl_json_write_str(&b, uri, uri_len);
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, uri, uri_len);
     if (r == LNV_OK && include_version && doc != NULL) {
         r = lnv_strbuf_append_cstr(&b, ",\"version\":");
-        if (r == LNV_OK) r = lnvl_json_write_i64(&b, doc->version);
+        if (r == LNV_OK) r = lnv_strbuf_appendf(&b, "%lld", (long long)doc->version);
     }
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"diagnostics\":[");
 
@@ -198,17 +244,17 @@ static LnvResult publish_diagnostics_(const LnvlLspServer *srv, LnvlRpcWriter *o
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "{\"range\":");
             if (r == LNV_OK) r = append_range_json_(&b, sp, ep);
             if (r == LNV_OK) r = lnv_strbuf_appendf(&b, ",\"severity\":%d,\"code\":", lsp_sev);
-            if (r == LNV_OK) r = lnvl_json_write_cstr(&b, d->code);
+            if (r == LNV_OK) r = lnvl_lsp_append_cstr_json_(&b, d->code);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"source\":\"lnvl-ls\",\"message\":");
             if (r == LNV_OK) {
                 if (d->hint[0] != '\0') {
                     LnvStrBuf mb;
                     lnv_strbuf_init(&mb, srv->alloc);
                     r = lnv_strbuf_appendf(&mb, "%s (%s)", d->message, d->hint);
-                    if (r == LNV_OK) r = lnvl_json_write_str(&b, lnv_strbuf_cstr(&mb), mb.len);
+                    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, lnv_strbuf_cstr(&mb), mb.len);
                     lnv_strbuf_destroy(&mb);
                 } else {
-                    r = lnvl_json_write_cstr(&b, d->message);
+                    r = lnvl_lsp_append_cstr_json_(&b, d->message);
                 }
             }
             if (r == LNV_OK) r = lnv_strbuf_append_char(&b, '}');
@@ -223,25 +269,18 @@ static LnvResult publish_diagnostics_(const LnvlLspServer *srv, LnvlRpcWriter *o
 
 /* ==== LSP Handlers =========================================================================== */
 
-static LnvResult handle_initialize_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                    const LnvlJsonVal *params, LnvlRpcWriter *out)
+static LnvResult handle_initialize_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                    const LnvJsonValue *params, LnvlRpcWriter *out)
 {
     LnvlPosEncoding chosen = LNVL_POS_UTF16;
-    if (params != NULL && params->kind == LNVL_JSON_OBJECT) {
-        const LnvlJsonVal *caps = lnvl_json_obj_get(params, "capabilities");
-        const LnvlJsonVal *general = lnvl_json_obj_get(caps, "general");
-        const LnvlJsonVal *encs = lnvl_json_obj_get(general, "positionEncodings");
-        if (encs != NULL && encs->kind == LNVL_JSON_ARRAY) {
-            uint32_t i;
-            for (i = 0u; i < encs->u.arr.count; i++) {
-                const char *es = NULL;
-                uint32_t elen = 0u;
-                if (lnvl_json_get_str(encs->u.arr.items[i], &es, &elen)
-                    && elen == 5u && memcmp(es, "utf-8", 5u) == 0) {
-                    chosen = LNVL_POS_UTF8;
-                    break;
-                }
-            }
+    const LnvJsonValue *encs = lnv_json_find(lnv_json_find(lnv_json_find(params, "capabilities"), "general"),
+                                             "positionEncodings");
+    uint32_t i;
+    for (i = 0u; lnv_json_type(encs) == LNV_JSON_ARRAY && i < lnv_json_count(encs); i++) {
+        const char *es = NULL;
+        if (lnv_json_get_cstr(lnv_json_at(encs, i), &es) == LNV_OK && strcmp(es, "utf-8") == 0) {
+            chosen = LNVL_POS_UTF8;
+            break;
         }
     }
     srv->pos_encoding = chosen;
@@ -276,9 +315,9 @@ static LnvResult handle_initialize_(LnvlLspServer *srv, const LnvlJsonVal *id,
     }
 }
 
-static LnvResult handle_did_open_(LnvlLspServer *srv, const LnvlJsonVal *params, LnvlRpcWriter *out)
+static LnvResult handle_did_open_(LnvlLspServer *srv, const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     const char *text = NULL;
@@ -287,13 +326,13 @@ static LnvResult handle_did_open_(LnvlLspServer *srv, const LnvlJsonVal *params,
     LnvlLspDoc_ *doc;
     LnvResult r;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
         return LNV_OK;
     }
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "text"), &text, &text_len)) {
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "text"), &text, &text_len)) {
         return LNV_OK;
     }
-    (void)lnvl_json_get_i64(lnvl_json_obj_get(td, "version"), &version);
+    (void)lnv_json_get_i64(lnv_json_find(td, "version"), &version);
 
     doc = find_doc_(srv, uri, uri_len, NULL);
     if (doc == NULL) {
@@ -337,22 +376,20 @@ static LnvResult handle_did_open_(LnvlLspServer *srv, const LnvlJsonVal *params,
     return publish_diagnostics_(srv, out, doc->uri, doc->uri_len, doc, true);
 }
 
-bool lnvl_lsp_parse_pos_(const LnvlJsonVal *obj, LnvlLspPos *out_pos)
+bool lnvl_lsp_parse_pos_(const LnvJsonValue *obj, LnvlLspPos *out_pos)
 {
     uint32_t line = 0u, ch = 0u;
-    if (obj == NULL || obj->kind != LNVL_JSON_OBJECT) return false;
-    if (!lnvl_json_get_u32(lnvl_json_obj_get(obj, "line"), &line)) return false;
-    if (!lnvl_json_get_u32(lnvl_json_obj_get(obj, "character"), &ch)) return false;
+    if (!lnvl_lsp_get_u32_(lnv_json_find(obj, "line"), &line)) return false;
+    if (!lnvl_lsp_get_u32_(lnv_json_find(obj, "character"), &ch)) return false;
     out_pos->line = line;
     out_pos->character = ch;
     return true;
 }
 
-bool lnvl_lsp_parse_range_(const LnvlJsonVal *obj, LnvlLspRange *out_range)
+bool lnvl_lsp_parse_range_(const LnvJsonValue *obj, LnvlLspRange *out_range)
 {
-    if (obj == NULL || obj->kind != LNVL_JSON_OBJECT) return false;
-    if (!lnvl_lsp_parse_pos_(lnvl_json_obj_get(obj, "start"), &out_range->start)) return false;
-    if (!lnvl_lsp_parse_pos_(lnvl_json_obj_get(obj, "end"), &out_range->end)) return false;
+    if (!lnvl_lsp_parse_pos_(lnv_json_find(obj, "start"), &out_range->start)) return false;
+    if (!lnvl_lsp_parse_pos_(lnv_json_find(obj, "end"), &out_range->end)) return false;
     return true;
 }
 #define parse_lsp_pos_   lnvl_lsp_parse_pos_
@@ -436,36 +473,37 @@ static LnvResult apply_incremental_edit_(LnvlLspServer *srv, LnvlLspDoc_ *doc,
     return LNV_OK;
 }
 
-static LnvResult handle_did_change_(LnvlLspServer *srv, const LnvlJsonVal *params, LnvlRpcWriter *out)
+static LnvResult handle_did_change_(LnvlLspServer *srv, const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *changes = lnvl_json_obj_get(params, "contentChanges");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *changes = lnv_json_find(params, "contentChanges");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspDoc_ *doc;
+    int64_t version = 0;
     uint32_t i;
     LnvResult r = LNV_OK;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
         return LNV_OK;
     }
-    if (changes == NULL || changes->kind != LNVL_JSON_ARRAY) {
+    if (lnv_json_type(changes) != LNV_JSON_ARRAY) {
         return LNV_OK;
     }
     doc = find_doc_(srv, uri, uri_len, NULL);
     if (doc == NULL) return LNV_OK;
 
-    (void)lnvl_json_get_i64(lnvl_json_obj_get(td, "version"), &doc->version);
+    if (lnv_json_get_i64(lnv_json_find(td, "version"), &version) == LNV_OK) doc->version = version;
 
-    for (i = 0u; i < changes->u.arr.count; i++) {
-        const LnvlJsonVal *chg = changes->u.arr.items[i];
-        const LnvlJsonVal *rng_val = lnvl_json_obj_get(chg, "range");
+    for (i = 0u; i < lnv_json_count(changes); i++) {
+        const LnvJsonValue *chg = lnv_json_at(changes, i);
+        const LnvJsonValue *rng_val = lnv_json_find(chg, "range");
         const char *new_text = NULL;
         uint32_t new_len = 0u;
-        if (!lnvl_json_get_str(lnvl_json_obj_get(chg, "text"), &new_text, &new_len)) {
+        if (!lnvl_lsp_get_text_(lnv_json_find(chg, "text"), &new_text, &new_len)) {
             continue;
         }
-        if (rng_val != NULL && rng_val->kind == LNVL_JSON_OBJECT) {
+        if (lnv_json_type(rng_val) == LNV_JSON_OBJECT) {
             LnvlLspRange rng;
             uint32_t s_off, e_off;
             if (!parse_lsp_range_(rng_val, &rng)) continue;
@@ -494,16 +532,16 @@ static LnvResult handle_did_change_(LnvlLspServer *srv, const LnvlJsonVal *param
     return publish_diagnostics_(srv, out, doc->uri, doc->uri_len, doc, true);
 }
 
-static LnvResult handle_did_close_(LnvlLspServer *srv, const LnvlJsonVal *params, LnvlRpcWriter *out)
+static LnvResult handle_did_close_(LnvlLspServer *srv, const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     uint32_t idx = 0u;
     LnvlLspDoc_ *doc;
     LnvResult r;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
         return LNV_OK;
     }
     /* Clear editor diagnostics for the closed document. */
@@ -519,11 +557,11 @@ static LnvResult handle_did_close_(LnvlLspServer *srv, const LnvlJsonVal *params
     return r;
 }
 
-static LnvResult handle_formatting_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                    const LnvlJsonVal *params, LnvlRpcWriter *out)
+static LnvResult handle_formatting_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                    const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *opts_val = lnvl_json_obj_get(params, "options");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *opts_val = lnv_json_find(params, "options");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspDoc_ *doc;
@@ -533,14 +571,14 @@ static LnvResult handle_formatting_(LnvlLspServer *srv, const LnvlJsonVal *id,
     size_t formatted_len = 0u;
     LnvResult r;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
         return send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "missing textDocument.uri");
     }
     doc = find_doc_(srv, uri, uri_len, NULL);
     if (doc == NULL || doc->cst == NULL || lnvl_cst_has_errors(doc->cst)) {
         return send_result_raw_(srv, out, id, "[]", 2u);
     }
-    if (lnvl_json_get_u32(lnvl_json_obj_get(opts_val, "tabSize"), &tab_size)
+    if (lnvl_lsp_get_u32_(lnv_json_find(opts_val, "tabSize"), &tab_size)
         && tab_size >= 1u && tab_size <= 16u) {
         fopts.indent_width = tab_size;
     }
@@ -566,7 +604,7 @@ static LnvResult handle_formatting_(LnvlLspServer *srv, const LnvlJsonVal *id,
         r = lnv_strbuf_append_cstr(&b, "[{\"range\":");
         if (r == LNV_OK) r = append_range_json_(&b, sp, ep);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"newText\":");
-        if (r == LNV_OK) r = lnvl_json_write_str(&b, formatted, formatted_len);
+        if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, formatted, formatted_len);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "}]");
         lnv_free(srv->alloc, formatted, formatted_len + 1u, 1u);
         if (r == LNV_OK) r = send_result_raw_(srv, out, id, lnv_strbuf_cstr(&b), b.len);
@@ -575,11 +613,11 @@ static LnvResult handle_formatting_(LnvlLspServer *srv, const LnvlJsonVal *id,
     }
 }
 
-static LnvResult handle_code_action_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                     const LnvlJsonVal *params, LnvlRpcWriter *out)
+static LnvResult handle_code_action_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                     const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *rng_val = lnvl_json_obj_get(params, "range");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *rng_val = lnv_json_find(params, "range");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspRange req_rng;
@@ -588,7 +626,7 @@ static LnvResult handle_code_action_(LnvlLspServer *srv, const LnvlJsonVal *id,
     LnvStrBuf b;
     LnvResult r;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u
         || !parse_lsp_range_(rng_val, &req_rng)) {
         return send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "invalid codeAction params");
     }
@@ -631,14 +669,14 @@ static LnvResult handle_code_action_(LnvlLspServer *srv, const LnvlJsonVal *id,
             char title[128];
             int n = snprintf(title, sizeof(title), "Replace with '%s'", d->fix_replacement);
             if (n < 0) n = 0;
-            r = lnvl_json_write_str(&b, title, (size_t)n < sizeof(title) ? (size_t)n : sizeof(title) - 1u);
+            r = lnvl_lsp_append_text_json_(&b, title, (size_t)n < sizeof(title) ? (size_t)n : sizeof(title) - 1u);
         }
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"kind\":\"quickfix\",\"edit\":{\"changes\":{");
-        if (r == LNV_OK) r = lnvl_json_write_str(&b, doc->uri, doc->uri_len);
+        if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, doc->uri, doc->uri_len);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ":[{\"range\":");
         if (r == LNV_OK) r = append_range_json_(&b, sp, ep);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"newText\":");
-        if (r == LNV_OK) r = lnvl_json_write_cstr(&b, d->fix_replacement);
+        if (r == LNV_OK) r = lnvl_lsp_append_cstr_json_(&b, d->fix_replacement);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "}]}}}");
     }
     if (r == LNV_OK) r = lnv_strbuf_append_char(&b, ']');
@@ -682,55 +720,54 @@ void lnvl_lsp_server_destroy(LnvlLspServer *srv)
 LnvResult lnvl_lsp_server_handle_message(LnvlLspServer *srv, const char *json_body, size_t len,
                                          LnvlRpcWriter *out)
 {
-    LnvlJsonDoc doc;
+    LnvJsonDoc *doc = NULL;
     LnvResult r;
-    const LnvlJsonVal *root, *id_val, *method_val, *params_val;
+    const LnvJsonValue *root, *id_val, *method_val, *params_val;
     const char *method = NULL;
     uint32_t method_len = 0u;
     bool has_id = false;
 
     if (srv == NULL || (len > 0u && json_body == NULL)) return LNV_ERR_INVALID_ARGUMENT;
 
-    r = lnvl_json_parse(srv->alloc, json_body, len, &doc);
+    r = lnv_json_parse(srv->alloc, json_body, len, NULL, &doc, NULL);
     if (r != LNV_OK) {
         if (r == LNV_ERR_OUT_OF_MEMORY) return r;
         return send_error_(srv, out, NULL, LNVL_RPC_ERR_PARSE, "invalid JSON");
     }
 
-    root = doc.root;
-    if (root == NULL || root->kind != LNVL_JSON_OBJECT) {
-        lnvl_json_doc_destroy(&doc);
+    root = lnv_json_root(doc);
+    if (lnv_json_type(root) != LNV_JSON_OBJECT) {
+        lnv_json_doc_destroy(doc);
         return send_error_(srv, out, NULL, LNVL_RPC_ERR_INVALID_REQUEST, "expected JSON object");
     }
 
-    id_val = lnvl_json_obj_get(root, "id");
+    id_val = lnv_json_find(root, "id");
     has_id = (id_val != NULL);
-    if (has_id && id_val->kind != LNVL_JSON_INT64 && id_val->kind != LNVL_JSON_STRING
-        && id_val->kind != LNVL_JSON_NULL) {
-        lnvl_json_doc_destroy(&doc);
+    if (has_id && !is_request_id_(id_val)) {
+        lnv_json_doc_destroy(doc);
         return send_error_(srv, out, NULL, LNVL_RPC_ERR_INVALID_REQUEST, "invalid JSON-RPC id type");
     }
 
-    method_val = lnvl_json_obj_get(root, "method");
-    if (!lnvl_json_get_str(method_val, &method, &method_len) || method_len == 0u) {
+    method_val = lnv_json_find(root, "method");
+    if (!lnvl_lsp_get_text_(method_val, &method, &method_len) || method_len == 0u) {
         /* Could be a client response (no method) or invalid request. */
-        if (has_id && lnvl_json_obj_get(root, "result") == NULL
-            && lnvl_json_obj_get(root, "error") == NULL) {
+        if (has_id && lnv_json_find(root, "result") == NULL
+            && lnv_json_find(root, "error") == NULL) {
             r = send_error_(srv, out, id_val, LNVL_RPC_ERR_INVALID_REQUEST, "missing method");
         } else {
             r = LNV_OK;
         }
-        lnvl_json_doc_destroy(&doc);
+        lnv_json_doc_destroy(doc);
         return r;
     }
 
-    params_val = lnvl_json_obj_get(root, "params");
+    params_val = lnv_json_find(root, "params");
 
     /* `exit` notification is always handled regardless of initialized/shutdown state. */
     if (method_len == 4u && memcmp(method, "exit", 4u) == 0) {
         srv->exit_requested = true;
         srv->exit_code = srv->shutdown_requested ? 0 : 1;
-        lnvl_json_doc_destroy(&doc);
+        lnv_json_doc_destroy(doc);
         return LNV_OK;
     }
 
@@ -738,7 +775,7 @@ LnvResult lnvl_lsp_server_handle_message(LnvlLspServer *srv, const char *json_bo
     if (srv->shutdown_requested) {
         r = has_id ? send_error_(srv, out, id_val, LNVL_RPC_ERR_INVALID_REQUEST, "server is shutting down")
                    : LNV_OK;
-        lnvl_json_doc_destroy(&doc);
+        lnv_json_doc_destroy(doc);
         return r;
     }
 
@@ -746,7 +783,7 @@ LnvResult lnvl_lsp_server_handle_message(LnvlLspServer *srv, const char *json_bo
     if (!srv->initialized && !(method_len == 10u && memcmp(method, "initialize", 10u) == 0)) {
         r = has_id ? send_error_(srv, out, id_val, LNVL_RPC_ERR_SERVER_NOT_INIT, "server not initialized")
                    : LNV_OK;
-        lnvl_json_doc_destroy(&doc);
+        lnv_json_doc_destroy(doc);
         return r;
     }
 
@@ -794,7 +831,7 @@ LnvResult lnvl_lsp_server_handle_message(LnvlLspServer *srv, const char *json_bo
                    : LNV_OK;
     }
 
-    lnvl_json_doc_destroy(&doc);
+    lnv_json_doc_destroy(doc);
     return r;
 }
 

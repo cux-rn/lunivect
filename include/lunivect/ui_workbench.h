@@ -458,7 +458,7 @@ LNV_API LnvResult lnv_ui_keymap_save_json(const LnvUi *ui, LnvStrBuf *out_json);
 
 /**
  * Parse and atomically replace user keymap overrides from untrusted UTF-8 JSON.
- * Reuses `core_json_internal` with strict limits (`<= 256 KiB`, depth `<= 8`, bindings `<= 2048`,
+ * Strict limits (`<= 256 KiB`, depth `<= 8`, bindings `<= 2048`,
  * `<= 4` chords per command, duplicate object keys and duplicate command entries rejected,
  * unknown `version != 1` rejected, malformed key strings rejected).
  * On any failure, existing user bindings remain 100% unchanged.

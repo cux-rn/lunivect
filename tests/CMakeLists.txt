@@ -1385,11 +1385,13 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
 set(LNV_FUZZ_LIB_settings_json Lunivect::Core)
+set(LNV_FUZZ_LIB_json_read Lunivect::Core)      # T5-PAR-03
+set(LNV_FUZZ_LIB_json_write Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01

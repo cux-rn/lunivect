@@ -52,6 +52,8 @@ TARGETS = [
     "layout_binary",
     "lnvl_lsp",
     "settings_json",
+    "json_read",
+    "json_write",
     "media_wav",
     "media_flac",
     "media_mp3",
