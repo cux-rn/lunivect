@@ -208,7 +208,7 @@ static void test_properties(void)
 #if !defined(_WIN32)
 /* The copy is in another group than the file, as if this user had it from somebody else. */
 static bool fc_wrong_mode;
-static int fc_seen;
+static int fc_seen, fc_early = -1, fc_earlies;
 static const FilesFolder *fc_group_folder;
 static unsigned fc_group_mode;
 
@@ -223,7 +223,11 @@ static void fc_other_group(int call, const char *name)
     while (dir != NULL && (e = readdir(dir)) != NULL) {
         struct stat st;
         if (strcmp(e->d_name, "a") == 0 || strcmp(e->d_name, "b") == 0 || e->d_name[0] == '.' ||
-            fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || st.st_size == 0) continue;
+            fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (st.st_size == 0) {          /* empty, but who opens it now can read what is written later */
+            if ((st.st_mode & 0777u) != fc_group_mode && fc_early < 0) fc_early = openat(dirfd(dir), e->d_name, O_RDONLY | O_CLOEXEC);
+            continue;
+        }
         ++fc_seen;
         if ((st.st_mode & 0777u) != fc_group_mode) fc_wrong_mode = true;
     }
@@ -249,6 +253,12 @@ static void test_groups(void)
             LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
             LNV_CHECK(files_has(files_in(&f, "b"), "abc") && files_count(f.path) == 2 && files_faults.open == 0);
             LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), modes[i].to);
+            if (fc_early >= 0) {
+                char one;
+                LNV_CHECK(read(fc_early, &one, 1u) == 0 && close(fc_early) == 0);
+                fc_early = -1;
+                ++fc_earlies;
+            }
             /* In the same group nothing is taken away but what umask says. */
             files_faults_reset(0, 0u);
             files_faults.clones = mode == 1;
@@ -272,7 +282,7 @@ static void test_groups(void)
         LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
         LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), 0600u);
     }
-    LNV_CHECK(!fc_wrong_mode && fc_seen >= 2 * (int)LNV_ARRAY_COUNT(modes));
+    LNV_CHECK(!fc_wrong_mode && fc_earlies > 4 && fc_seen >= 2 * (int)LNV_ARRAY_COUNT(modes));
     (void)umask(old);
     LNV_CHECK(files_folder_leave(&f));
 }

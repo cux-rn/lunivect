@@ -23,6 +23,9 @@
 #  include <winternl.h>
 #else
 #  include <dirent.h>
+#  if defined(__linux__)
+#    include <sys/socket.h>
+#  endif
 #  include <stdarg.h>
 #  include <stdio.h>
 #  include <sys/ioctl.h>
@@ -681,6 +684,22 @@ static void guard_open_(int dir, const char *path, int flags)
     guard_path_(dir, path, !(makes && (flags & O_EXCL) != 0) && (flags & O_NOFOLLOW) == 0, makes, false, "open");
 }
 
+#  if defined(__linux__)
+/* A file of /proc as the test wants it: every read gets one piece. */
+static int faulty_proc_text_(const char *text)
+{
+    int ends[2];
+    size_t i;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) != 0) return -1;
+    for (i = 0u; i < strlen(text); i += 5u) {
+        const size_t n = strlen(text) - i;
+        if (send(ends[1], text + i, n < 5u ? n : 5u, MSG_DONTWAIT) < 0) break;
+    }
+    (void)close(ends[1]);
+    return ends[0];
+}
+#  endif
+
 static int faulty_open_(const char *path, int flags, ...)
 {
     int fd, mode = 0;
@@ -696,7 +715,11 @@ static int faulty_open_(const char *path, int flags, ...)
         errno = ENOENT;
         return -1;
     }
-    fd = open(path, flags, mode);
+#  if defined(__linux__)
+    if (files_faults.proc_text[0] != NULL && strncmp(path, "/proc/", 6u) == 0) fd = faulty_proc_text_(files_faults.proc_text[files_faults.by_proc % 2]);
+    else
+#  endif
+        fd = open(path, flags, mode);
     if (fd >= 0) ++files_faults.open;
     if (fd >= 0 && strncmp(path, "/proc/", 6u) == 0) ++files_faults.by_proc;
     if ((flags & O_CLOEXEC) == 0) files_faults.inherited = true;
@@ -848,6 +871,12 @@ static int faulty_statx_(int dir, const char *path, int flags, unsigned mask, st
     if (files_faults.no_statx) {
         errno = ENOSYS;
         return -1;
+    }
+    if (files_faults.silent_statx) {
+        const int r = statx(dir, path, flags, mask & ~(unsigned)STATX_MNT_ID, st);
+        st->stx_mask &= ~(unsigned)STATX_MNT_ID;
+        st->stx_mnt_id = 0u;
+        return r;
     }
     ++files_faults.by_statx;
     return statx(dir, path, flags, mask, st);

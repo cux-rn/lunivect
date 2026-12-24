@@ -1055,8 +1055,9 @@ static int ft_mounts_child(void)
         }
     }
     if (!ft_give_up_rights(root)) return 1;
-    /* 0: as this system does it; 1: without statx; 2: without /proc either, and then another folder of the same volume is not told apart. */
-    for (how = 0; how < 3; ++how) {
+    /* 0: as this system does it; 1: without statx; 2: without /proc either, and then another folder of the same volume is not told
+     * apart; 3: statx does not know it. */
+    for (how = 0; how < 4; ++how) {
         for (i = 0u; i < LNV_ARRAY_COUNT(ft_mounts); ++i) {
             const FtMount *const m = &ft_mounts[i];
             LnvResult r;
@@ -1066,8 +1067,9 @@ static int ft_mounts_child(void)
                 ++bad;
             }
             files_faults_reset(0, 0u);
-            files_faults.no_statx = how > 0;
-            files_faults.no_proc = how > 1;
+            files_faults.no_statx = how == 1 || how == 2;
+            files_faults.no_proc = how == 2;
+            files_faults.silent_statx = how == 3;
             r = lnv_fs_remove_tree(ft_mount_name(m, m->itself ? "/in/v" : ""), NULL, NULL);
             if (r != LNV_ERR_BUSY || !ft_volume_is_whole(m) || files_faults.open != 0 || (!m->itself && files_count(ft_mount_name(m, "")) != 1)) {
                 printf("  \"%s\", way %d: %s; on the volume are %d of 2\n", m->name, how, lnv_result_name(r), files_count(ft_mount_name(m, "/in/v")));
@@ -1099,19 +1101,45 @@ static void test_which_mount(void)
 #  endif
         LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
     }
+#  if defined(__linux__)
+    {
+        /* What /proc says about the folder above, and about this one. If that is not a number, the volume is compared. */
+        static char longer[600] = "pos:\t0\nflags:\t02\nmnt_id:\t31\n";
+        static const struct { const char *above, *in; bool same; } texts[] = {
+            {"pos:\t0\nflags:\t02\nmnt_id:\t31\nino:\t7\n", "pos:\t0\nflags:\t02\nmnt_id:\t31\nino:\t8\n", true},
+            {"mnt_id:\t31\n", "mnt_id:\t41\n", false}, {"mnt_id:\t31\n", "mnt_id:\t32\n", false}, {"mnt_id:\t31\n", "mnt_id:\t310\n", false},
+            {"mnt_id:\t31\n", longer, true}, {"mnt_id:\t32\n", longer, false}, {"pos:\t0\n", "mnt_id:\t31\n", true}, {"mnt_id:\t31\n", "pos:\t0\n", true},
+            {"mnt_id:\t\n", "mnt_id:\t31\n", true}, {"mnt_id:\t31\n", "mnt_id:\tx\n", true}, {"mnt_id:\t3", "mnt_id:\t31\n", true}, {"", "mnt_id:\t31\n", true}};
+        size_t i;
+        memset(longer + strlen(longer), 'x', sizeof(longer) - 1u - strlen(longer));
+        for (i = 0u; i < LNV_ARRAY_COUNT(texts); ++i) {
+            LnvResult r;
+            LNV_CHECK(ft_make_small(&f, false));
+            files_faults_reset(0, 0u);
+            files_faults.no_statx = true;
+            files_faults.proc_text[0] = texts[i].above;
+            files_faults.proc_text[1] = texts[i].in;
+            r = lnv_fs_remove_tree("work/tree", NULL, NULL);
+            if (r != (texts[i].same ? LNV_OK : LNV_ERR_BUSY) || files_faults.open != 0 || files_faults.by_proc < 1) {
+                lnv_test_failf(__FILE__, __LINE__, "text %d: %s, asked %d times", (int)i, lnv_result_name(r), files_faults.by_proc);
+            }
+            files_faults_reset(0, 0u);
+            if (r != LNV_OK) LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+        }
+    }
+#  endif
     /* None of them has an answer: better not. Folders that are empty are deleted without a question. */
     LNV_CHECK(ft_make_small(&f, true) && files_put(files_in(&f, "work/tree/s/doc"), "x"));
-    files_faults_reset(0, 0u);
-    files_faults.no_statx = files_faults.no_proc = true;
-    files_faults.fail_name = "fstat";
-    files_faults.fail_nth = 1;
-    files_faults.fail_many = 1000;
-    files_faults.fail_error = EIO;
-    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
-    LNV_CHECK(files_has(files_in(&f, "work/tree/s/doc"), "x") && files_faults.open == 0);
-    files_faults.fail_nth = 3;          /* not the first folder, but the one in it */
-    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
-    LNV_CHECK(files_has(files_in(&f, "work/tree/s/doc"), "x") && files_count(files_in(&f, "work/tree")) == 1 && files_faults.open == 0);
+    for (how = 1; how <= 4; ++how) {            /* the folder above, this one; then the same for the folder in it */
+        files_faults_reset(0, 0u);
+        files_faults.no_statx = files_faults.no_proc = true;
+        files_faults.fail_name = "fstat";
+        files_faults.fail_nth = how;
+        files_faults.fail_many = 1;
+        files_faults.fail_error = EIO;
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+        LNV_CHECK(files_has(files_in(&f, "work/tree/s/doc"), "x") && files_count(files_in(&f, "work/tree")) == 1 && files_faults.open == 0);
+    }
     files_faults_reset(0, 0u);
     LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
     ft_leave(&f);
