@@ -7,6 +7,7 @@
 #endif
 #include "files_fixture.h"
 #include "lnv_test.h"
+#include "settings_faults.h"
 #include "lunivect/core.h"
 
 #include <math.h>
@@ -2075,57 +2076,154 @@ static void test_settings_corrupt_file_stays_until_written(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
-/* If the broken file cannot get another name, it is not replaced. */
-static void test_settings_corrupt_file_without_backup(void)
+/* The names for broken files, in one second: "<file>.corrupt.<now>", then with ".2" to ".99" behind it. */
+#define ST_NOW 1700000000
+static const char *st_backup_(const FilesFolder *f, int number)
+{
+    char name[64];
+    if (number == 1) (void)snprintf(name, sizeof(name), "s.json.corrupt.%d", ST_NOW);
+    else (void)snprintf(name, sizeof(name), "s.json.corrupt.%d.%d", ST_NOW, number);
+    return files_in(f, name);
+}
+
+static bool st_is_(const char *path, const char *text)
+{
+    char got[64];
+    const size_t n = strlen(text);
+    return files_read(path, got, sizeof(got)) == (int64_t)n && memcmp(got, text, n) == 0;
+}
+
+/* A broken file never replaces another one that was kept before. If it cannot get another name, it is not replaced. */
+static void test_settings_corrupt_file_keeps_all(void)
 {
     const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
-    const long long now = (long long)time(NULL);
     LnvContext *ctx = NULL;
     LnvSettings *s = NULL;
-    char dir[512], p_a[640], p_b[700];
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    FilesFolder f;
+    int i;
+    LNV_REQUIRE(files_folder_begin(&f, "corrupt"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(faulty_settings_create(ctx, NULL, &s) == LNV_OK);
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    settings_faults.now = ST_NOW;
+    for (i = 1; i <= 3; ++i) {
+        const char bad[] = {'{', (char)('0' + i), '\0'};
+        LNV_CHECK(files_write(files_in(&f, "s.json"), bad, 2u));
+        if (i < 3) {
+            LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, files_in(&f, "s.json"), &rep), LNV_ERR_INVALID_DATA);
+            LNV_CHECK(!files_exists(files_in(&f, "s.json")) && st_is_(rep.backup_path, bad));
+        } else {
+            LNV_CHECK_OK(faulty_settings_set_i64(s, U, "a", 1));
+            LNV_CHECK_OK(faulty_settings_save_file(s, U, files_in(&f, "s.json")));
+        }
+    }
+    LNV_CHECK(st_is_(st_backup_(&f, 1), "{1") && st_is_(st_backup_(&f, 2), "{2") && st_is_(st_backup_(&f, 3), "{3") && files_count(f.path) == 4);
+
+    /* All names are taken, by a folder too. */
+    LNV_CHECK(files_write(files_in(&f, "s.json"), "{4", 2u) && files_make_dir(st_backup_(&f, 4)));
+    for (i = 5; i <= 99; ++i) LNV_CHECK(files_write(st_backup_(&f, i), "x", 1u));
+    LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, files_in(&f, "s.json")), LNV_ERR_IO);
+    LNV_CHECK(st_is_(files_in(&f, "s.json"), "{4") && files_count(f.path) == 100);
+    LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, files_in(&f, "s.json"), &rep), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(st_is_(files_in(&f, "s.json"), "{4") && files_count(f.path) == 100 && rep.backup_path[0] == '\0');
+    LNV_CHECK(files_remove(st_backup_(&f, 99)));
+    LNV_CHECK_OK(faulty_settings_save_file(s, U, files_in(&f, "s.json")));
+    LNV_CHECK(st_is_(st_backup_(&f, 99), "{4") && files_count(f.path) == 100);
+
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    faulty_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+
+static FilesFolder st_folder_;
+static bool st_quick_;
+
+static void st_somebody_saves_(void)
+{
+    LNV_CHECK(!files_exists(files_in(&st_folder_, "s.json")) && st_is_(st_backup_(&st_folder_, 1), "{broken"));
+    if (st_quick_) LNV_CHECK(files_write(files_in(&st_folder_, "s.json"), "good", 4u));
+}
+
+/* The new file does not get its name, after the broken one has given that up: it gets it back, unless somebody was quicker. */
+static void test_settings_corrupt_file_comes_back(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
     int i;
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(faulty_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(faulty_settings_set_i64(s, U, "a", 1));
+    for (i = 0; i < 2; ++i) {
+        LNV_REQUIRE(files_folder_begin(&st_folder_, "back"));
+        LNV_CHECK(files_write(files_in(&st_folder_, "s.json"), "{broken", 7u));
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        settings_faults.now = ST_NOW;
+        settings_faults.before_last_step = st_somebody_saves_;
+        settings_faults.last_step_fails = true;
+        st_quick_ = i == 1;
+        LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, files_in(&st_folder_, "s.json")), LNV_ERR_IO);
+        LNV_CHECK(st_is_(files_in(&st_folder_, "s.json"), i == 1 ? "good" : "{broken"));
+        LNV_CHECK(files_exists(st_backup_(&st_folder_, 1)) == (i == 1) && files_count(st_folder_.path) == 1 + i);
+        files_folder_end(&st_folder_);
+    }
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    faulty_settings_destroy(s);
+    lnv_context_destroy(ctx);
+}
+
+#if defined(_WIN32)
+/* "n:s" is a stream of the file "n". Settings cannot be saved there, and then no empty "n" is left either. */
+static void test_settings_no_streams(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    FilesFolder f;
+    LNV_REQUIRE(files_folder_begin(&f, "stream"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
-    st_make_temp_dir_(dir, sizeof(dir), "nobackup");
-    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
-    st_write_raw_(p_a, "{broken", 7u);
-    for (i = -1; i < 20; ++i) {
-        (void)snprintf(p_b, sizeof(p_b), "%s.corrupt.%lld", p_a, now + i);
-        st_mk_dir_(p_b);
-    }
     LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
-    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, p_a), LNV_ERR_IO);
-    LNV_CHECK(st_has_(p_a, "{broken"));
-    for (i = -1; i < 20; ++i) {
-        (void)snprintf(p_b, sizeof(p_b), "%s.corrupt.%lld", p_a, now + i);
-        st_rm_dir_(p_b);
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "n:s")), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(files_count(f.path), 0);
+    if (files_symlink_raw("n:s", true, files_in(&f, "link"))) {
+        LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "link")), LNV_ERR_IO);
+        LNV_CHECK(files_count(f.path) == 1 && files_is_link(files_in(&f, "link")));
     }
-    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
-    LNV_CHECK(st_has_(p_a, "\"a\":1"));
-#if !defined(_WIN32)
-    {
-        /* A new file is for everybody to read, and one that was made private stays private. */
-        const mode_t mask = umask(022);
-        struct stat st;
-        (void)snprintf(p_b, sizeof(p_b), "%s/b.json", dir);
-        LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
-        LNV_CHECK(stat(p_b, &st) == 0 && (st.st_mode & 0777) == 0644);
-        LNV_CHECK(chmod(p_b, 0600) == 0);
-        LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
-        LNV_CHECK(stat(p_b, &st) == 0 && (st.st_mode & 0777) == 0600);
-        (void)umask(mask);
-        st_rm_file_(p_b);
-    }
-#endif
     lnv_settings_destroy(s);
     lnv_context_destroy(ctx);
-    st_rm_file_(p_a);
-    for (i = -1; i < 60; ++i) {        /* of the second save */
-        (void)snprintf(p_b, sizeof(p_b), "%s.corrupt.%lld", p_a, now + i);
-        if (st_file_exists_(p_b)) st_rm_file_(p_b);
-    }
-    st_rm_dir_(dir);
+    files_folder_end(&f);
 }
+#else
+/* A new file is for everybody to read, and for nobody else to write, whatever the program allows; one that was made private stays private. */
+static void test_settings_modes(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    FilesFolder f;
+    mode_t mask;
+    LNV_REQUIRE(files_folder_begin(&f, "modes"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    mask = umask(0);
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "a")));
+    LNV_CHECK_EQ_U64(files_mode(files_in(&f, "a")), 0644u);
+    (void)umask(027);
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "b")));
+    LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), 0640u);
+    LNV_CHECK(files_set_mode(files_in(&f, "a"), 0600u));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "a")));
+    LNV_CHECK_EQ_U64(files_mode(files_in(&f, "a")), 0600u);
+    (void)umask(mask);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+#endif
 
 #if defined(_WIN32)
 static void st_release_soon_(void *file)
@@ -2441,7 +2539,13 @@ LNV_TEST_SUITE(settings) = {
     {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
     {"settings.path_too_long", test_settings_path_too_long},
-    {"settings.corrupt_file_without_backup", test_settings_corrupt_file_without_backup},
+    {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},
+    {"settings.corrupt_file_comes_back", test_settings_corrupt_file_comes_back},
+#if defined(_WIN32)
+    {"settings.no_streams", test_settings_no_streams},
+#else
+    {"settings.modes", test_settings_modes},
+#endif
 #if defined(_WIN32)
     {"settings.save_while_open", test_settings_save_while_open},
     {"settings.through_links", test_settings_through_links},

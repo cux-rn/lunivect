@@ -303,7 +303,12 @@ static int faulty_fchown_(int fd, uid_t user, gid_t group)
 {
     files_faults.owner = (long)(int)user;
     files_faults.group = (long)(int)group;
-    return faulty_fails_("fchown") ? -1 : fchown(fd, user, group);
+    if (faulty_fails_("fchown")) return -1;
+    if (files_faults.no_chown) {
+        errno = EPERM;
+        return -1;
+    }
+    return fchown(fd, user, group);
 }
 
 #  if defined(__linux__)

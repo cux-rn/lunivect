@@ -445,6 +445,12 @@ static void test_make_dir(void)
 
 /* ==== Renaming ======================================================================= */
 
+#if defined(_WIN32)
+#  define FO_INTO_DEEPER LNV_ERR_ACCESS_DENIED
+#else
+#  define FO_INTO_DEEPER LNV_ERR_INVALID_ARGUMENT
+#endif
+
 typedef LnvResult (*FoRename)(const char *from, const char *to, LnvFsFlags flags);
 
 static void fo_rename(FoRename rename_it)
@@ -476,6 +482,12 @@ static void fo_rename(FoRename rename_it)
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "a/c"), files_in(&f, "c"), flags), LNV_ERR_NOT_FOUND);
         LNV_CHECK_OK(rename_it(files_in(&f, "a"), files_in(&f, "a"), flags));
         LNV_CHECK_OK(rename_it(files_in(&f, "dir"), files_in(&f, "dir"), flags));
+        LNV_CHECK(files_make_dir(files_in(&f, "dir/y")));
+        LNV_CHECK_EQ_INT(rename_it(files_in(&f, "dir"), files_in(&f, "dir/y/z"), flags), FO_INTO_DEEPER);
+#if defined(__linux__)
+        LNV_CHECK_EQ_INT(rename_it(files_in(&f, "dir/y/."), files_in(&f, "none"), flags), LNV_ERR_BUSY);
+#endif
+        LNV_CHECK(files_remove(files_in(&f, "dir/y")));
     }
     LNV_CHECK(fo_has(files_in(&f, "a"), "a") && fo_has(files_in(&f, "b"), "b") && fo_has(files_in(&f, "dir/x"), "x"));
     LNV_CHECK_EQ_INT(files_count(f.path), 4);
@@ -812,7 +824,9 @@ static void test_rename_others(void)
     for (round = 0; round < 9; ++round) {
         mode = round % 3;
         left = round / 3;
+        if (mode == 0 && left != 0) continue;       /* needs no temporary names */
         for (kind = 0; kind < 4; ++kind) {
+            if (left != 0 && kind != 0) continue;
             for (other = 0; other < FO_OTHERS; ++other) {
                 for (k = left != 0 ? 1u : 0u; k < LNV_ARRAY_COUNT(errors); ++k) {
                     bool reached = true;
@@ -918,7 +932,7 @@ static void test_rename_others_twice(void)
 {
     static const FoOther acts[] = {FO_NEWER_FROM, FO_NEWER_TO, FO_WRITES_TO, FO_WRITES_FROM, FO_NO_FROM, FO_NO_TO, FO_BACK, FO_MOVES};
     int mode, i, first, second;
-    for (mode = 0; mode < 3; ++mode) {
+    for (mode = 0; mode < 3; ++mode) {      /* links; none; links that are not counted */
         for (i = 0; i < (int)(LNV_ARRAY_COUNT(acts) * LNV_ARRAY_COUNT(acts)); ++i) {
             for (first = 1; first < 40; ++first) {
                 for (second = first;; ++second) {
@@ -1111,7 +1125,9 @@ static void fo_look_at_temp(int call, const char *name)
 }
 
 static char fo_last_temp[600];
-#if !defined(_WIN32)
+#if defined(_WIN32)
+static int fo_tried;
+#else
 static unsigned fo_last_mode;
 #endif
 
@@ -1121,13 +1137,18 @@ static void fo_note_temp(int call, const char *name)
     LnvDir *d = NULL;
     LnvDirEntry e;
     LNV_UNUSED(call);
-    if (strncmp(name, "rename", 6u) != 0 && strcmp(name, "fchmod") != 0) return;
+    if (strncmp(name, "rename", 6u) != 0 && strcmp(name, "fchmod") != 0 && strcmp(name, "FlushFileBuffers") != 0) return;
     LNV_CHECK_OK(lnv_dir_open(NULL, fo_folder.path, 0u, &d));
     while (d != NULL && lnv_dir_next(d, &e) == LNV_OK && e.name != NULL) {
         if (strncmp(e.name, "doc.tmp.", 8u) == 0) (void)snprintf(fo_last_temp, sizeof(fo_last_temp), "%s", e.name);
     }
     lnv_dir_close(d);
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    if (strcmp(name, "FlushFileBuffers") == 0) {        /* nobody else can write into it, or delete it and make another one */
+        LNV_CHECK(files_use(files_in(&fo_folder, fo_last_temp)) == NULL && files_exists(files_in(&fo_folder, fo_last_temp)));
+        ++fo_tried;
+    }
+#else
     if (strcmp(name, "fchmod") == 0) fo_last_mode = files_mode(files_in(&fo_folder, fo_last_temp));
 #endif
 }
@@ -1172,6 +1193,9 @@ static void test_write_temp(void)
     files_faults.before = fo_note_temp;
     fo_last_temp[0] = '\0';
     LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "1", 1u, 0u));
+#if defined(_WIN32)
+    LNV_CHECK_EQ_INT(fo_tried, 1);
+#endif
     number = strrchr(fo_last_temp, '.');
     LNV_REQUIRE(number != NULL && strncmp(fo_last_temp, "doc.tmp.", 8u) == 0);
     n = strtoul(number + 1, NULL, 10);
@@ -1410,7 +1434,8 @@ static void test_write_lists(void)
             FoList old_list, new_list;
             struct stat old, now;
             for (n = 0u; n < 7u && files[i].list[n].tag != 0u; ++n) {}
-            /* -3: everything works; -2: as root, saved by somebody else; -1: counts; then each call fails, with two errors. */
+            /* -3: everything works; -2: as root, saved by somebody else; -1: the new file is in another group, and that cannot be
+             * changed; then each call fails, with two errors. */
             for (at = -3; ; ++at) {
                 LnvResult r = LNV_OK;
                 (void)removexattr(f.path, fo_folder_list);
@@ -1429,11 +1454,19 @@ static void test_write_lists(void)
                     if (!files_is_root()) continue;
                     LNV_CHECK_EQ_INT(fo_save_as_other(doc), 0);
                 } else {
+                    files_faults.other_owner = files_faults.no_chown = at == -1;
                     r = faulty_fs_write_all(doc, fo_new, sizeof(fo_new) - 1u, T_REPLACE);
                 }
                 LNV_CHECK(stat(doc, &now) == 0 && fo_has(doc, r != LNV_OK ? fo_old : at == -2 ? "other" : fo_new));
                 k = fo_get_list(doc, &new_list);
-                if (at == -3 || at == -1) {
+                if (at == -1) {
+                    /* The members of the old group, and those in the list, are everybody now: that may be nothing that any of them may not do. */
+                    unsigned all = ((unsigned)files[i].mode >> 3) & files[i].mode & 7u, each;
+                    for (each = 1u, all = n > 0u ? 7u : all; each < n; ++each) all &= files[i].list[each].may;
+                    LNV_CHECK_OK(r);
+                    LNV_CHECK(k == 0u && (now.st_mode & 0777u) == ((old.st_mode & 0700u) | (all << 3) | all));
+                }
+                if (at == -3) {
                     LNV_CHECK_OK(r);
                     LNV_CHECK(now.st_mode == old.st_mode && now.st_uid == old.st_uid && now.st_gid == old.st_gid);
                     LNV_CHECK(k == n && memcmp(&new_list, &old_list, n == 0u ? 0u : 4u + n * sizeof(FoAce)) == 0);
