@@ -1,0 +1,773 @@
+/*
+ * Lunivect UI tests - what a property shows when the handle of its animation is destroyed, sought or cancelled
+ * (RFC-0011 §4.4, KI-2009).
+ * SPDX-License-Identifier: MIT
+ */
+#include "ui_internal.h"
+#include "lnv_test.h"
+
+#include <math.h>
+#include <string.h>
+
+/* ==== Fixture ================================================================================= */
+
+enum { UA_NOTHING, UA_DESTROY, UA_DESTROY_NODE, UA_ANIMATE, UA_PLAY };
+enum { UA_IN_CHANGED, UA_IN_COMPLETE, UA_IN_MEASURE };
+
+typedef struct AnimUi {
+    LnvTrackingAllocator tracker;
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvAnimDriver *driver;
+    LnvNode node;       /* a "Probe", 100 x 60, opacity 1 */
+    int64_t now;
+    int completed, cancelled;
+    /* of property_changed */
+    int told;
+    float told_opacity;
+    /* what a callback does, once, and which one */
+    int act, act_in, act_after;
+    LnvAnim victim;
+} AnimUi;
+
+static AnimUi *uat_f; /* for the callbacks of the widget */
+
+static void uat_act(AnimUi *f, int in)
+{
+    const int act = f->act;
+    LnvAnimDesc d;
+    if (f->act_in != in || f->act_after-- > 0) return;
+    f->act = UA_NOTHING;
+    switch (act) {
+    case UA_DESTROY: lnv_anim_destroy(f->driver, f->victim); break;
+    case UA_DESTROY_NODE: lnv_node_destroy(f->ui, f->node); break;
+    case UA_PLAY: LNV_CHECK_OK(lnv_anim_play(f->driver, f->victim)); break;
+    case UA_ANIMATE:
+        d = lnv_anim_desc_default();
+        d.from = lnv_anim_value_f32(0.25f);
+        d.to = lnv_anim_value_f32(0.25f);
+        d.duration_ns = 1000000000LL;
+        LNV_CHECK_OK(lnv_node_animate(f->ui, f->node, LNV_PROP_OPACITY, &d, NULL));
+        break;
+    default: break;
+    }
+}
+
+static void uat_changed(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    AnimUi *f = uat_f;
+    if (f == NULL || self->node.id != f->node.id || prop != LNV_PROP_OPACITY) return;
+    f->told++;
+    f->told_opacity = lnv_node_get_float(self->ui, self->node, prop);
+    uat_act(f, UA_IN_CHANGED);
+}
+
+static LnvMeasureResult uat_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult m;
+    LNV_UNUSED(self);
+    LNV_UNUSED(c);
+    if (uat_f != NULL) uat_act(uat_f, UA_IN_MEASURE);
+    m.size = lnv_vec2(10.0f, 10.0f);
+    m.baseline = NAN;
+    return m;
+}
+
+static bool uat_open(AnimUi *f)
+{
+    static LnvWidgetCallbacks cb;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvWidgetClassDesc wd;
+    LnvWidgetClassId id = 0u;
+    memset(f, 0, sizeof(*f));
+    uat_f = NULL;
+    lnv_tracking_allocator_init(&f->tracker, lnv_default_allocator());
+    cd.allocator = &f->tracker.iface;
+    cb = lnv_widget_callbacks_init();
+    cb.property_changed = uat_changed;
+    cb.measure = uat_measure;
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "Probe";
+    wd.base = "Control";
+    wd.callbacks = &cb;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK || lnv_ui_create(f->ctx, NULL, &f->ui) != LNV_OK ||
+        lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) != LNV_OK ||
+        lnv_ui_register_widget(f->ui, &wd, &id) != LNV_OK || lnv_node_create(f->ui, id, &f->node) != LNV_OK ||
+        lnv_node_append(f->ui, lnv_ui_root(f->ui), f->node) != LNV_OK) {
+        lnv_test_failf(__FILE__, __LINE__, "fixture");
+        return false;
+    }
+    f->driver = lnv_ui_anim_driver(f->ui);
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->node, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->node, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    uat_f = f;
+    return true;
+}
+
+static void uat_close(AnimUi *f)
+{
+    LnvAllocStats st;
+    uat_f = NULL;
+    lnv_ui_destroy(f->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f->ctx), 0u);
+    lnv_context_destroy(f->ctx);
+    lnv_tracking_allocator_stats(&f->tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&f->tracker);
+}
+
+static void uat_step(AnimUi *f, int64_t ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    f->now += ms * 1000000LL;
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.time_ns = f->now;
+    LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f->ui));
+}
+
+static void uat_on_complete(const LnvAnimCallbackInfo *info, void *user)
+{
+    AnimUi *f = (AnimUi *)user;
+    LNV_UNUSED(info);
+    f->completed++;
+    uat_act(f, UA_IN_COMPLETE);
+}
+
+static void uat_on_cancel(const LnvAnimCallbackInfo *info, void *user)
+{
+    LNV_UNUSED(info);
+    ((AnimUi *)user)->cancelled++;
+}
+
+/* From 0.8 to 0.2 in 100 ms. */
+static LnvAnimDesc uat_desc(AnimUi *f)
+{
+    LnvAnimDesc d = lnv_anim_desc_default();
+    d.from = lnv_anim_value_f32(0.8f);
+    d.to = lnv_anim_value_f32(0.2f);
+    d.duration_ns = 100 * LNV_NS_PER_MS;
+    d.on_complete = uat_on_complete;
+    d.on_cancel = uat_on_cancel;
+    d.user = f;
+    return d;
+}
+
+static float uat_opacity(const AnimUi *f) { return lnv_node_get_float(f->ui, f->node, LNV_PROP_OPACITY); }
+
+static void uat_shows(const AnimUi *f, float want, LnvValueSource source, int what, int line)
+{
+    if (fabsf(uat_opacity(f) - want) > 1e-4f) {
+        lnv_test_failf(__FILE__, line, "case %d: the opacity is %g, not %g", what, (double)uat_opacity(f), (double)want);
+    }
+    if (lnv_node_value_source(f->ui, f->node, LNV_PROP_OPACITY) != source) {
+        lnv_test_failf(__FILE__, line, "case %d: the value comes from %u", what,
+                       (unsigned)lnv_node_value_source(f->ui, f->node, LNV_PROP_OPACITY));
+    }
+}
+#define UAT_BASE(f, what) uat_shows((f), 1.0f, LNV_SOURCE_LOCAL, (what), __LINE__)
+#define UAT_ANIM(f, want, what) uat_shows((f), (want), LNV_SOURCE_ANIMATION, (what), __LINE__)
+
+typedef struct UatEvents {
+    int count;
+    float old_value, new_value;
+} UatEvents;
+
+static void uat_on_event(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    UatEvents *e = (UatEvents *)user;
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    if (a->property != LNV_PROP_OPACITY) return;
+    e->count++;
+    e->old_value = a->old_value.u.f;
+    e->new_value = a->new_value.u.f;
+}
+
+/* ==== The handle is destroyed ================================================================= */
+
+/* Whatever the animation is at, the property has its own value again as soon as the handle is gone. */
+static void test_destroy(void)
+{
+    static const float k_before[8] = {0.5f, 0.8f, 0.5f, 0.8f, 0.2f, 0.2f, 0.5f, 0.5f};
+    int what;
+    for (what = 0; what < 8; ++what) {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        UatEvents seen;
+        int told;
+        LNV_REQUIRE(uat_open(&f));
+        d = uat_desc(&f);
+        memset(&seen, 0, sizeof(seen));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT, uat_on_event, &seen, NULL));
+        if (what == 3) {
+            d.delay_ns = 1000 * LNV_NS_PER_MS;
+            d.fill_mode = LNV_ANIM_FILL_BACKWARDS;
+        }
+        if (what == 4) d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        if (what == 5) d.fill_mode = LNV_ANIM_FILL_BOTH;
+        if (what == 6) d.flags = LNV_ANIM_AUTO_DESTROY;
+        if (what == 7) d.repeat_count = LNV_ANIM_REPEAT_INFINITE;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        if (what != 1) uat_step(&f, 0);
+        if (what == 4 || what == 5) uat_step(&f, 200);
+        else if (what != 1) uat_step(&f, 50);
+        if (what == 2) LNV_CHECK_OK(lnv_anim_pause(f.driver, h));
+        UAT_ANIM(&f, k_before[what], what);
+        LNV_CHECK_EQ_INT(f.completed, what == 4 || what == 5 ? 1 : 0);
+
+        told = f.told;
+        seen.count = 0;
+        lnv_anim_destroy(f.driver, h);
+        UAT_BASE(&f, what);
+        LNV_CHECK_EQ_INT(f.told, told + 1);
+        LNV_CHECK_NEAR(f.told_opacity, 1.0f, 0.0f);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, h), LNV_ANIM_STATE_INVALID);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL)); /* or the screen would keep the old picture */
+        uat_step(&f, 16);
+        UAT_BASE(&f, what);
+        if (what == 1) {
+            LNV_CHECK_EQ_INT(seen.count, 0); /* begun and gone within one frame: nobody has seen it */
+        } else {
+            LNV_CHECK_EQ_INT(seen.count, 1);
+            LNV_CHECK_NEAR(seen.old_value, k_before[what], 1e-4f);
+            LNV_CHECK_NEAR(seen.new_value, 1.0f, 0.0f);
+        }
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+        lnv_anim_destroy(f.driver, h); /* a handle of before: nothing */
+        uat_step(&f, 2000);
+        UAT_BASE(&f, what);
+        LNV_CHECK_EQ_INT(f.cancelled, 0);
+        LNV_CHECK_EQ_INT(f.completed, what == 4 || what == 5 ? 1 : 0);
+        LNV_CHECK_EQ_INT(f.told, told + 1);
+
+        /* and the property can be animated again, which the handle of before has nothing to do with */
+        d = uat_desc(&f);
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+        uat_step(&f, 0);
+        lnv_anim_destroy(f.driver, h);
+        uat_step(&f, 50);
+        UAT_ANIM(&f, 0.5f, what);
+        uat_step(&f, 100);
+        UAT_BASE(&f, what);
+        LNV_CHECK_EQ_U64(f.ui->anim_slots.count, 1u); /* it had the place of the first one */
+        uat_close(&f);
+    }
+}
+
+/* The layout knows a length by itself, a list belongs to the animation, and a node may have several animations. */
+static void test_destroy_other_values(void)
+{
+    AnimUi f;
+    LnvAnimDesc d;
+    LnvAnim w = {0u}, o = {0u}, s = {0u}, gone = {0u};
+    LnvUiShadow a, b;
+    LnvValue v;
+    LnvNode other = {0u};
+    LNV_REQUIRE(uat_open(&f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+    memset(&a, 0, sizeof(a));
+    a.blur = 4.0f;
+    a.color = lnv_color8(0u, 0u, 0u, 255u);
+    b = a;
+    b.blur = 8.0f;
+    v = lnv_value_shadows(&a, 1u);
+    LNV_CHECK_OK(lnv_node_set(f.ui, f.node, LNV_PROP_BOX_SHADOW, &v));
+    uat_step(&f, 16);
+    d = uat_desc(&f);
+    LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &o));
+    v = lnv_value_shadows(&b, 1u);
+    LNV_CHECK_OK(lnv_node_animate_to(f.ui, f.node, LNV_PROP_BOX_SHADOW, &v, 100 * LNV_NS_PER_MS, d.easing, &s));
+    d.from = lnv_anim_value_f32(200.0f);
+    d.to = lnv_anim_value_f32(300.0f);
+    LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_WIDTH, &d, &w));
+    uat_step(&f, 50);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.node).w, 250.0f, 0.01f);
+
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.node, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK(v.u.shadows.count == 1u && fabsf(v.u.shadows.items[0].blur - 6.0f) < 1e-3f);
+
+    lnv_anim_destroy(f.driver, s); /* the one in the middle */
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.node, LNV_PROP_BOX_SHADOW, &v));
+    LNV_CHECK(v.u.shadows.count == 1u && fabsf(v.u.shadows.items[0].blur - 4.0f) < 1e-6f);
+    uat_step(&f, 0);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.node).w, 250.0f, 0.01f);
+    UAT_ANIM(&f, 0.5f, 0);
+
+    lnv_anim_destroy(f.driver, w);
+    uat_step(&f, 0);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.node).w, 100.0f, 0.01f);
+    UAT_ANIM(&f, 0.5f, 0);
+    LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+
+    /* The node of an animation goes first; and an animation that is of no node at all. */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &other));
+    d = uat_desc(&f);
+    LNV_CHECK_OK(lnv_node_animate(f.ui, other, LNV_PROP_OPACITY, &d, &gone));
+    lnv_node_destroy(f.ui, other);
+    lnv_anim_destroy(f.driver, gone);
+    LNV_CHECK_OK(lnv_anim_create(f.driver, &d, &gone));
+    lnv_anim_destroy(f.driver, gone);
+    UAT_ANIM(&f, 0.5f, 0);
+    uat_step(&f, 60);
+    UAT_BASE(&f, 0);
+    LNV_CHECK_EQ_INT(f.completed, 1);
+    LNV_CHECK_EQ_INT(f.cancelled, 0);
+    uat_close(&f);
+}
+
+/* A handle may be destroyed in any callback, that of its own animation as well. */
+static void test_destroy_in_callbacks(void)
+{
+    int what;
+    for (what = 0; what < 9; ++what) {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        if (what == 1 || what == 2 || what > 6) d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        if (what == 3) d.duration_ns *= 10;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        f.victim = h;
+        uat_step(&f, 0);
+        switch (what) {
+        case 0: /* in property_changed, while it runs */
+            f.act = UA_DESTROY;
+            uat_step(&f, 50);
+            UAT_BASE(&f, what);
+            uat_step(&f, 100);
+            LNV_CHECK_EQ_INT(f.completed, 0);
+            break;
+        case 1: /* in property_changed, of the last step: it does not complete any more */
+            uat_step(&f, 50);
+            f.act = UA_DESTROY;
+            uat_step(&f, 100);
+            LNV_CHECK_EQ_INT(f.completed, 0);
+            break;
+        case 2: /* in on_complete, although the end would stay */
+            uat_step(&f, 50);
+            f.act = UA_DESTROY;
+            f.act_in = UA_IN_COMPLETE;
+            uat_step(&f, 100);
+            LNV_CHECK_EQ_INT(f.completed, 1);
+            break;
+        case 3: { /* in on_complete of another one */
+            LnvNode n = {0u};
+            LnvAnimDesc e = uat_desc(&f);
+            LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &n));
+            LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+            LNV_CHECK_OK(lnv_node_animate(f.ui, n, LNV_PROP_OPACITY, &e, NULL));
+            f.act = UA_DESTROY;
+            f.act_in = UA_IN_COMPLETE;
+            uat_step(&f, 50);
+            UAT_ANIM(&f, 0.77f, what);
+            uat_step(&f, 60);
+            LNV_CHECK_EQ_INT(f.completed, 1);
+            break;
+        }
+        case 7: /* in property_changed, which on_complete of the UI calls: that of the application does not come any more */
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+            f.victim = h;
+            uat_step(&f, 50);
+            f.act = UA_DESTROY;
+            f.act_after = 1;
+            uat_step(&f, 100);
+            LNV_CHECK_EQ_INT(f.completed, 0);
+            break;
+        case 8: /* in on_complete, and the driver would recycle it */
+            d.flags = LNV_ANIM_AUTO_DESTROY;
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+            f.victim = h;
+            f.act = UA_DESTROY;
+            f.act_in = UA_IN_COMPLETE;
+            uat_step(&f, 100);
+            LNV_CHECK_EQ_INT(f.completed, 1);
+            break;
+        case 4: /* property_changed, which it causes, destroys the node */
+            uat_step(&f, 50);
+            f.act = UA_DESTROY_NODE;
+            lnv_anim_destroy(f.driver, h);
+            LNV_CHECK(!lnv_node_is_valid(f.ui, f.node));
+            LNV_CHECK_EQ_U64(f.ui->deferred_destroys.count, 0u);
+            uat_step(&f, 16);
+            uat_close(&f);
+            continue;
+        case 5: /* property_changed, which it causes, destroys it once more */
+            uat_step(&f, 50);
+            f.act = UA_DESTROY;
+            lnv_anim_destroy(f.driver, h);
+            break;
+        default: /* property_changed, which it causes, starts the next one: that one stays */
+            uat_step(&f, 50);
+            f.act = UA_ANIMATE;
+            lnv_anim_destroy(f.driver, h);
+            UAT_ANIM(&f, 0.25f, what);
+            uat_step(&f, 16);
+            UAT_ANIM(&f, 0.25f, what);
+            LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+            uat_close(&f);
+            continue;
+        }
+        UAT_BASE(&f, what);
+        uat_step(&f, 16);
+        UAT_BASE(&f, what);
+        LNV_CHECK_EQ_INT(f.cancelled, 0);
+        LNV_CHECK_EQ_INT(f.act, UA_NOTHING);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, h), LNV_ANIM_STATE_INVALID);
+        uat_close(&f);
+    }
+}
+
+/* property_changed of the last step destroys the node: its other animations go with it. */
+static void test_node_goes_in_the_last_step(void)
+{
+    int first;
+    for (first = 0; first < 2; ++first) {
+        AnimUi f;
+        LnvAnimDesc d, e;
+        LnvAnim h = {0u};
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        e = uat_desc(&f);
+        d.on_complete = NULL;
+        e.duration_ns *= 10;
+        e.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        if (first == 0) LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_WIDTH, &e, &h));
+        if (first == 1) LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+        uat_step(&f, 0);
+        f.act = UA_DESTROY_NODE;
+        uat_step(&f, 100);
+        LNV_CHECK(!lnv_node_is_valid(f.ui, f.node));
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, h), LNV_ANIM_STATE_INVALID);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        uat_step(&f, 1000);
+        LNV_CHECK_EQ_INT(f.completed + f.cancelled, 0);
+        uat_close(&f);
+    }
+}
+
+/* An animation that shows nothing yet goes without a word to the widget. */
+static void test_destroy_while_waiting(void)
+{
+    int cancel;
+    for (cancel = 0; cancel < 2; ++cancel) {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        int told;
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        d.delay_ns = 100 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        uat_step(&f, 50);
+        UAT_BASE(&f, cancel);
+        told = f.told;
+        if (cancel == 1) LNV_CHECK_OK(lnv_anim_cancel(f.driver, h));
+        else lnv_anim_destroy(f.driver, h);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        uat_step(&f, 100);
+        UAT_BASE(&f, cancel);
+        LNV_CHECK_EQ_INT(f.told, told);
+        LNV_CHECK_EQ_INT(f.cancelled, cancel);
+        uat_close(&f);
+    }
+}
+
+/* lnv_anim_finish goes to the end at once: nothing of what lies between is shown on the way. */
+static void test_finish(void)
+{
+    int forwards;
+    for (forwards = 0; forwards < 2; ++forwards) {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        int told;
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        if (forwards == 1) d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        told = f.told;
+        LNV_CHECK_OK(lnv_anim_finish(f.driver, h));
+        LNV_CHECK_EQ_INT(f.completed, 1);
+        if (forwards == 1) {
+            UAT_ANIM(&f, 0.2f, forwards);
+        } else {
+            UAT_BASE(&f, forwards);
+            LNV_CHECK_EQ_INT(f.told, told + 1);
+        }
+        lnv_anim_destroy(f.driver, h);
+        UAT_BASE(&f, forwards);
+        LNV_CHECK_EQ_INT(f.completed, 1);
+        uat_close(&f);
+    }
+}
+
+/* on_complete starts it once more, and the driver, which would have recycled it, does so after the second time. */
+static void test_play_again_in_on_complete(void)
+{
+    AnimUi f;
+    LnvAnimDesc d;
+    LnvAnim h = {0u};
+    LNV_REQUIRE(uat_open(&f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+    uat_step(&f, 16);
+    d = uat_desc(&f);
+    d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+    d.flags = LNV_ANIM_AUTO_DESTROY;
+    LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+    f.victim = h;
+    f.act = UA_PLAY;
+    f.act_in = UA_IN_COMPLETE;
+    uat_step(&f, 100);
+    LNV_CHECK_EQ_INT(f.completed, 1);
+    LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+    uat_step(&f, 50);
+    UAT_ANIM(&f, 0.5f, 1);
+    uat_step(&f, 100);
+    LNV_CHECK_EQ_INT(f.completed, 2);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, h), LNV_ANIM_STATE_INVALID);
+    LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+    UAT_ANIM(&f, 0.2f, 2);
+    lnv_anim_destroy(f.driver, h); /* there is no handle any more: the end stays until the next animation */
+    UAT_ANIM(&f, 0.2f, 3);
+    d.fill_mode = LNV_ANIM_FILL_NONE;
+    LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+    uat_step(&f, 100);
+    UAT_BASE(&f, 4);
+    uat_close(&f);
+}
+
+/* During layout nothing in the UI may change: the value goes in the next update, which is asked for. */
+static void test_destroy_while_read_only(void)
+{
+    AnimUi f;
+    LnvAnimDesc d;
+    LnvAnim h = {0u};
+    LnvValue sixty;
+    int i;
+    memset(&sixty, 0, sizeof(sixty));
+    sixty.type = LNV_VALUE_LENGTH;
+    sixty.u.length = lnv_length_dp(60.0f);
+    for (i = 0; i < 2; ++i) {
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        LNV_CHECK_OK(lnv_node_animate_to(f.ui, f.node, LNV_PROP_HEIGHT, &sixty, 1000 * LNV_NS_PER_MS, d.easing, NULL));
+        uat_step(&f, 0);
+        f.victim = h;
+        f.act = UA_DESTROY;
+        f.act_in = UA_IN_MEASURE;
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.node, LNV_PROP_WIDTH, lnv_length_auto()));
+        uat_step(&f, 50);
+        LNV_CHECK_EQ_INT(f.act, UA_NOTHING); /* it was measured */
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, h), LNV_ANIM_STATE_INVALID);
+        UAT_ANIM(&f, 0.5f, i);
+        LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+        if (i == 0) {
+            uat_step(&f, 0);
+            UAT_BASE(&f, i);
+            LNV_CHECK_EQ_INT(lnv_node_value_source(f.ui, f.node, LNV_PROP_HEIGHT), LNV_SOURCE_ANIMATION); /* the other one goes on */
+            LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+        } /* else: and the UI goes before that */
+        uat_close(&f);
+    }
+}
+
+/* ==== The handle is sought ==================================================================== */
+
+/* As if that much time had passed: what is over, or has not begun, shows nothing. */
+static void test_seek(void)
+{
+    typedef struct Seek { LnvAnimFillMode fill; int64_t ms; float shown; } Seek; /* 0: its own value */
+    /* 100 ms to wait, then 100 ms */
+    static const Seek k_seek[] = {
+        {LNV_ANIM_FILL_NONE, 150, 0.5f},      {LNV_ANIM_FILL_NONE, 200, 0.0f},      {LNV_ANIM_FILL_NONE, 900, 0.0f},
+        {LNV_ANIM_FILL_NONE, 50, 0.0f},       {LNV_ANIM_FILL_NONE, 100, 0.8f},      {LNV_ANIM_FILL_FORWARDS, 200, 0.2f},
+        {LNV_ANIM_FILL_FORWARDS, 900, 0.2f},  {LNV_ANIM_FILL_FORWARDS, 50, 0.0f},   {LNV_ANIM_FILL_BACKWARDS, 50, 0.8f},
+        {LNV_ANIM_FILL_BACKWARDS, 900, 0.0f}, {LNV_ANIM_FILL_BOTH, 50, 0.8f},       {LNV_ANIM_FILL_BOTH, 900, 0.2f},
+    };
+    size_t i;
+    int state;
+    for (i = 0u; i < sizeof(k_seek) / sizeof(k_seek[0]); ++i) {
+        for (state = 0; state < 3; ++state) { /* running, paused, not started */
+            const int what = (int)i * 10 + state;
+            AnimUi f;
+            LnvAnimDesc d;
+            LnvAnim h = {0u};
+            LNV_REQUIRE(uat_open(&f));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+            uat_step(&f, 16);
+            d = uat_desc(&f);
+            d.delay_ns = 100 * LNV_NS_PER_MS;
+            d.fill_mode = k_seek[i].fill;
+            if (state == 2) d.flags = LNV_ANIM_START_PAUSED;
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+            uat_step(&f, 0);
+            uat_step(&f, 125);
+            if (state == 2) UAT_BASE(&f, what);
+            else UAT_ANIM(&f, 0.65f, what);
+            if (state == 1) LNV_CHECK_OK(lnv_anim_pause(f.driver, h));
+
+            LNV_CHECK_OK(lnv_anim_seek(f.driver, h, k_seek[i].ms * LNV_NS_PER_MS));
+            if (k_seek[i].shown == 0.0f) UAT_BASE(&f, what);
+            else UAT_ANIM(&f, k_seek[i].shown, what);
+            LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL) || state == 2);
+            uat_step(&f, 0);
+            if (k_seek[i].shown == 0.0f) UAT_BASE(&f, what);
+            else UAT_ANIM(&f, k_seek[i].shown, what);
+            LNV_CHECK_EQ_INT(f.completed, 0); /* as the module has it: only on_update */
+
+            /* and back into the middle: it is the same animation still */
+            LNV_CHECK_OK(lnv_anim_seek(f.driver, h, 150 * LNV_NS_PER_MS));
+            UAT_ANIM(&f, 0.5f, what);
+            if (state != 0) LNV_CHECK_OK(lnv_anim_resume(f.driver, h));
+            uat_step(&f, 25);
+            UAT_ANIM(&f, 0.35f, what);
+            uat_step(&f, 100);
+            if ((k_seek[i].fill & LNV_ANIM_FILL_FORWARDS) != 0u) UAT_ANIM(&f, 0.2f, what);
+            else UAT_BASE(&f, what);
+            LNV_CHECK_EQ_INT(f.completed, 1);
+            lnv_anim_destroy(f.driver, h);
+            UAT_BASE(&f, what);
+            LNV_CHECK_EQ_INT(f.cancelled, 0);
+            uat_close(&f);
+        }
+    }
+}
+
+/* It shows nothing while it waits again, and then what it begins with, although it has told that value once: with keyframes
+ * that begin alike, nothing changes for a while after it. */
+static void test_seek_back_into_the_delay(void)
+{
+    static const struct { int64_t ms; float shown; } k_steps[] = {
+        {0, 0.0f}, {99, 0.0f}, {1, 0.5f}, {30, 0.5f}, {30, 0.5f}, {20, 0.7f}, {20, 0.0f} /* 0: its own value */
+    };
+    int from, paused;
+    size_t i;
+    for (from = 0; from <= 170; from += 34) {      /* where it has got to before that */
+        for (paused = 0; paused < 2; ++paused) {
+            AnimUi f;
+            LnvAnimDesc d;
+            LnvAnim h = {0u};
+            LnvKeyframe k[3];
+            LNV_REQUIRE(uat_open(&f));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+            uat_step(&f, 16);
+            memset(k, 0, sizeof(k));
+            k[1].time_norm = 0.6f;
+            k[2].time_norm = 1.0f;
+            k[0].value = k[1].value = lnv_anim_value_f32(0.5f);
+            k[2].value = lnv_anim_value_f32(0.9f);
+            k[0].easing = k[1].easing = k[2].easing = lnv_easing_preset(LNV_EASE_LINEAR);
+            d = uat_desc(&f);
+            d.keyframes = k;
+            d.keyframe_count = 3u;
+            d.delay_ns = 100 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+            uat_step(&f, 0);
+            uat_step(&f, from);
+            if (paused != 0) LNV_CHECK_OK(lnv_anim_pause(f.driver, h));
+            LNV_CHECK_OK(lnv_anim_seek(f.driver, h, 0));
+            if (paused != 0) LNV_CHECK_OK(lnv_anim_resume(f.driver, h));
+            for (i = 0u; i < sizeof(k_steps) / sizeof(k_steps[0]); ++i) {
+                uat_step(&f, k_steps[i].ms);
+                if (k_steps[i].shown == 0.0f) UAT_BASE(&f, from * 10 + (int)i);
+                else UAT_ANIM(&f, k_steps[i].shown, from * 10 + (int)i);
+            }
+            LNV_CHECK_EQ_INT(f.completed, 1);
+            uat_close(&f);
+        }
+    }
+}
+
+/* After the end the property is free for the transitions of the theme, as it is when an animation has run to its end;
+ * but not while one waits. */
+static void test_seek_to_the_end_lets_transitions_in(void)
+{
+    LnvStyleSetter s[2];
+    LnvStyleRule rules[2];
+    LnvThemeDesc td = lnv_theme_desc_default();
+    LnvTheme *th = NULL;
+    int sought;
+    memset(s, 0, sizeof(s));
+    memset(rules, 0, sizeof(rules));
+    s[0].property = s[1].property = "opacity";
+    s[0].value = lnv_value_float(1.0f);
+    s[1].value = lnv_value_float(0.5f);
+    s[0].transition_ns = s[1].transition_ns = 100 * LNV_NS_PER_MS;
+    s[0].transition_easing = s[1].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    rules[0].widget = rules[1].widget = "Probe";
+    rules[1].states = LNV_STATE_CHECKED;
+    rules[0].setters = &s[0];
+    rules[1].setters = &s[1];
+    rules[0].setter_count = rules[1].setter_count = 1u;
+    td.rules = rules;
+    td.rule_count = 2u;
+    for (sought = 0; sought < 3; ++sought) {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_theme_create(f.ctx, &td, &th));
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+        lnv_theme_release(th);
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        if (sought == 2) d.delay_ns = 100 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        uat_step(&f, 0);
+        if (sought == 0) uat_step(&f, 100);
+        if (sought == 1) LNV_CHECK_OK(lnv_anim_seek(f.driver, h, 100 * LNV_NS_PER_MS));
+        LNV_CHECK_NEAR(uat_opacity(&f), 1.0f, 1e-6f);
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, f.node, LNV_STATE_CHECKED, true));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        if (sought == 2) {
+            LNV_CHECK_NEAR(uat_opacity(&f), 0.5f, 1e-6f);
+            LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, h), LNV_ANIM_STATE_DELAYED);
+            uat_close(&f);
+            continue;
+        }
+        UAT_ANIM(&f, 0.75f, sought);
+        uat_step(&f, 50);
+        LNV_CHECK_NEAR(uat_opacity(&f), 0.5f, 1e-6f);
+        uat_close(&f);
+    }
+}
+
+LNV_TEST_SUITE(ui_anim) = {
+    {"ui.anim.destroy", test_destroy},
+    {"ui.anim.destroy_other_values", test_destroy_other_values},
+    {"ui.anim.destroy_in_callbacks", test_destroy_in_callbacks},
+    {"ui.anim.node_goes_in_the_last_step", test_node_goes_in_the_last_step},
+    {"ui.anim.destroy_while_waiting", test_destroy_while_waiting},
+    {"ui.anim.finish", test_finish},
+    {"ui.anim.play_again_in_on_complete", test_play_again_in_on_complete},
+    {"ui.anim.destroy_while_read_only", test_destroy_while_read_only},
+    {"ui.anim.seek", test_seek},
+    {"ui.anim.seek_back_into_the_delay", test_seek_back_into_the_delay},
+    {"ui.anim.seek_to_the_end_lets_transitions_in", test_seek_to_the_end_lets_transitions_in},
+};
+LNV_TEST_SUITE_COUNT(ui_anim);

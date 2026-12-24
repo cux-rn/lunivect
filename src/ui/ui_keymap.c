@@ -692,7 +692,7 @@ LnvResult lnv_ui_keymap_set_chord_timeout_ms(LnvUi *ui, uint32_t timeout_ms)
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_keymap_set_chord_timeout_ms");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_keymap_set_chord_timeout_ms");
     if (r != LNV_OK) return r;
     if (timeout_ms < 200u || timeout_ms > 10000u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,

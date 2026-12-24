@@ -328,8 +328,12 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
   - UI 接管描述里的 `target_id`、`prop_id`、`on_update`、`user` 和 `clock`（固定为 UI 时钟）；
   - 调用方的 `on_complete` 和 `user` 保存在 UI 的复用池里，在 UI 自己的完成处理之后调用。
 - **`lnv_node_animate_to`**：从当前有效值出发的简写。
-- **第一个值**（2026-12-24 补充，KI-2010）：动画建立时，属性立刻有动画此刻的值，不等下一次推进；暂停的、还在延迟而没有 `BACKWARDS` 的、已经放完而没有 `FORWARDS` 的除外。控件的 `property_changed` 从第一次推进开始调用。这个值由动画模块的内部函数 `lnv_anim_peek_` 给出，界面模块可以为此包含 `src/animation/anim_peek.h`，里面只有这一个函数。
+- **第一个值**（2026-12-24 补充，KI-2010）：动画建立时，属性立刻有动画此刻的值，不等下一次推进；暂停的、还在延迟而没有 `BACKWARDS` 的、已经放完而没有 `FORWARDS` 的除外。控件的 `property_changed` 从第一次推进开始调用。这个值由动画模块的内部函数 `lnv_anim_peek_` 给出，界面模块可以为此包含 `src/animation/anim_peek.h`，里面只有界面需要、而从回调里得不到的东西。
 - **动画结束**：`fill_mode` 没有 `FORWARDS` 时移除动画层，属性回到下一层的值（RFC-0010 §7）。节点销毁时，它的动画一并销毁。
+- **句柄**（2026-12-24 补充，KI-2009）：
+  - `lnv_anim_destroy`：属性立刻回到下一层的值，不管动画在等待、进行、暂停，还是已经结束、由 `FORWARDS` 保持着；不调用 `on_complete` 和 `on_cancel`。在布局、绘制期间或只读的回调里销毁的，下一次 `lnv_ui_update` 才回去。
+  - `lnv_anim_seek`：属性显示动画在那个时刻的值，暂停的也一样。跳到末尾和放完一样，没有 `FORWARDS` 就是下一层的值；跳回延迟里、没有 `BACKWARDS` 也是。`on_complete` 不因此调用（RFC-0010）。再跳回中间，又是动画的值，除非别的动画已经占用了这个属性。
+  - 没有句柄的动画（`LNV_ANIM_AUTO_DESTROY`，或 `out_anim` 为 NULL）由 `FORWARDS` 保持的值，留到同一属性的下一个动画。
 - **样式过渡**：同样走动画层（§八）。
 
 ### 五、布局

@@ -92,6 +92,16 @@ static LnvResult lnv_wrt_resolve_(const LnvUi *ui, LnvNode node, LnvUiRichTextSt
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wrt_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiRichTextState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wrt_resolve_(ui, node, out_st, out_n) : r;
+}
+
 static void lnv_wrt_free_spans_(const LnvAllocator *alloc, LnvWrtSpan_ *spans, uint32_t count)
 {
     uint32_t i;
@@ -525,7 +535,7 @@ static void lnv_wrt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (engine == NULL) return;
     fg = lnv_w_effective_fg_(self->ui, n);
 
-    lnv_canvas_push_clip_rect(canvas, cr);
+    lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
 
     /* 1. Draw selection highlight behind text. */
     if (st->sel_anchor != st->sel_caret) {
@@ -939,7 +949,7 @@ LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node, const LnvRichTextSpan
 
     if (spans == NULL && count > 0u) return LNV_ERR_INVALID_ARGUMENT;
     if (count > LNV_RICH_TEXT_MAX_SPANS) return LNV_ERR_LIMIT_EXCEEDED;
-    r = lnv_wrt_resolve_(ui, node, &st, &n);
+    r = lnv_wrt_resolve_mutable_(ui, node, "lnv_rich_text_set_spans", &st, &n);
     if (r != LNV_OK) return r;
 
     for (i = 0u; i < count; ++i) {
@@ -1017,7 +1027,7 @@ LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node, const LnvRichTextSpan
 LnvResult lnv_rich_text_set_link_callback(LnvUi *ui, LnvNode node, LnvRichTextLinkFn fn, void *user)
 {
     LnvUiRichTextState_ *st = NULL;
-    LnvResult r = lnv_wrt_resolve_(ui, node, &st, NULL);
+    LnvResult r = lnv_wrt_resolve_mutable_(ui, node, "lnv_rich_text_set_link_callback", &st, NULL);
     if (r != LNV_OK) return r;
     st->link_fn = fn;
     st->link_user = user;

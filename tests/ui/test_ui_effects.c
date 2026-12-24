@@ -1244,6 +1244,7 @@ typedef struct FxDraw {
     LnvLogSink sink;
     int warnings;
     int infos;
+    int clip_warnings;
     char last[256];
     LnvGpuDevice *dev;
     LnvRender2D *r2d;
@@ -1266,6 +1267,7 @@ typedef struct FxDraw {
 static void fxd_log(void *user, const LnvLogRecord *rec)
 {
     FxDraw *f = (FxDraw *)user;
+    if (rec->message != NULL && rec->level == LNV_LOG_WARN && strstr(rec->message, "clip") != NULL) f->clip_warnings++;
     if (rec->message == NULL || strncmp(rec->message, "LNV_ERR_", 8) == 0 || strstr(rec->message, "ilter") == NULL) return;   /* also backdropFilter */
     if (rec->level == LNV_LOG_WARN) f->warnings++;
     if (rec->level == LNV_LOG_INFO) f->infos++;
@@ -2123,6 +2125,260 @@ static void test_draw_depth_of_widgets(void)
     }
 }
 
+/* The same in a tree that is not upright: there a clip with square corners takes a layer as well (KI-2012). */
+static void test_draw_depth_rotated(void)
+{
+    static FxDraw f;
+    uint32_t round, i;
+    for (round = 0u; round < 2u; ++round) {
+        LnvNode parent, n = {0u}, turned;
+        LnvValue r, v;
+        if (!fxd_open(&f)) return;
+        memset(&r, 0, sizeof(r));
+        r.type = LNV_VALUE_CORNER_RADII;
+        r.u.radii = lnv_corner_radii(6.0f);
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_TRANSFORM;
+        v.u.transform = lnv_mat3_rotate(0.7853982f);                      /* 45 degrees around the middle, (64, 48) */
+        turned = fxd_box(&f, f.page, 24.0f, 8.0f, 80.0f, 80.0f, K_CLEAR);
+        LNV_CHECK_OK(lnv_node_set(f.ui, turned, LNV_PROP_TRANSFORM, &v));
+        parent = turned;
+        for (i = 0u; i < 9u; ++i) {                      /* the ninth is the first without a layer */
+            n = fxd_box(&f, parent, i == 0u ? 0.0f : 2.0f, i == 0u ? 0.0f : 2.0f, 80.0f - 4.0f * (float)i, 80.0f - 4.0f * (float)i,
+                        K_BLUE);
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_CLIP, true));
+            if (round != 0u) LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_CORNER_RADIUS, &r));
+            parent = n;
+        }
+        fxd_frame(&f);
+        LNV_CHECK_EQ_INT(f.clip_warnings, 0);            /* nine clips take eight layers */
+        FXD_PX(&f, 64, 48, 0, 0, 255, 0);
+        for (; i < 12u; ++i) {
+            n = fxd_box(&f, parent, 2.0f, 2.0f, 80.0f - 4.0f * (float)i, 80.0f - 4.0f * (float)i, K_BLUE);
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_CLIP, true));
+            if (round != 0u) LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_CORNER_RADIUS, &r));
+            parent = n;
+        }
+        /* The last is 36 wide, so 50.9 from corner to corner: x from 38.5 to 89.5, y from 22.5 to 73.5. */
+        (void)fxd_box(&f, parent, -60.0f, -60.0f, 156.0f, 156.0f, K_RED);
+        fxd_frame(&f);                                   /* checks that nothing failed */
+        fxd_frame(&f);
+        FXD_PX(&f, 64, 48, 255, 0, 0, 0);
+        /* What is too large is cut at the box around the clip, and at the clips further out that have a layer. */
+        FXD_PX(&f, 48, 32, 255, 0, 0, 0);
+        FXD_PX(&f, 36, 48, 0, 0, 255, 0);
+        FXD_PX(&f, 64, 20, 0, 0, 255, 0);
+        FXD_PX(&f, 40, 24, 0, 0, 255, 0);
+        LNV_CHECK_EQ_INT(f.clip_warnings, 1);
+        fxd_close(&f);
+    }
+}
+
+static void fxd_all_layers(LnvCanvas *c)
+{
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    uint32_t i;
+    for (i = 0u; i < LNV_CANVAS_MAX_LAYER_DEPTH; ++i) lnv_canvas_push_layer(c, &l);
+}
+
+/* A clip that needs no layer is exact without one. */
+static void test_draw_depth_without_layers(void)
+{
+    static FxDraw f;
+    LnvNode outer, square, round;
+    LnvValue r;
+    if (!fxd_open(&f)) return;
+    memset(&r, 0, sizeof(r));
+    r.type = LNV_VALUE_CORNER_RADII;
+    r.u.radii = lnv_corner_radii(20.0f);
+    f.before = fxd_all_layers;
+    f.before_pops = LNV_CANVAS_MAX_LAYER_DEPTH;
+    outer = fxd_box(&f, f.page, 0.0f, 0.0f, 120.0f, 90.0f, K_CLEAR);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, outer, LNV_PROP_CLIP, true));
+    LNV_CHECK_OK(lnv_node_set(f.ui, outer, LNV_PROP_CORNER_RADIUS, &r));      /* the first that is round */
+    (void)fxd_box(&f, outer, 0.0f, 0.0f, 120.0f, 90.0f, K_RED);
+    square = fxd_box(&f, outer, 20.0f, 20.0f, 60.0f, 60.0f, K_CLEAR);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, square, LNV_PROP_CLIP, true));       /* upright */
+    (void)fxd_box(&f, square, 0.0f, 0.0f, 100.0f, 100.0f, K_BLUE);
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.clip_warnings, 0);
+    FXD_PX(&f, 2, 2, 0, 0, 0, 0);
+    FXD_PX(&f, 60, 2, 255, 0, 0, 0);
+    FXD_PX(&f, 78, 78, 0, 0, 255, 0);
+    FXD_PX(&f, 82, 78, 255, 0, 0, 0);
+    round = fxd_box(&f, square, 0.0f, 0.0f, 50.0f, 50.0f, K_CLEAR);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, round, LNV_PROP_CLIP, true));
+    LNV_CHECK_OK(lnv_node_set(f.ui, round, LNV_PROP_CORNER_RADIUS, &r));      /* the second */
+    (void)fxd_box(&f, round, 0.0f, 0.0f, 100.0f, 100.0f, K_GREEN);
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.clip_warnings, 1);
+    FXD_PX(&f, 21, 21, 0, 255, 0, 0);
+    FXD_PX(&f, 68, 68, 0, 255, 0, 0);
+    FXD_PX(&f, 72, 68, 0, 0, 255, 0);
+    fxd_close(&f);
+}
+
+/* No layer is left, and one clip that is not upright is open already: the next needs one. */
+static void fxd_no_layers(LnvCanvas *c)
+{
+    const LnvMat3 turn = lnv_mat3_rotate(0.05f);
+    fxd_all_layers(c);
+    lnv_canvas_push_transform(c, &turn);
+    lnv_canvas_push_clip_rect(c, lnv_rect(-50.0f, -50.0f, 300.0f, 300.0f));
+}
+
+static uint32_t fxd_rows(const LnvListModel *model)
+{
+    LNV_UNUSED(model);
+    return 3u;
+}
+
+static LnvResult fxd_subscribe(LnvListModel *model, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void fxd_unsubscribe(LnvListModel *model, uint64_t token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(token);
+}
+
+static uint32_t fxd_tree_rows(const LnvTreeModel *model, uint64_t parent_id)
+{
+    LNV_UNUSED(model);
+    return parent_id == 0u ? 2u : 0u;
+}
+
+static uint64_t fxd_tree_row(const LnvTreeModel *model, uint64_t parent_id, uint32_t index)
+{
+    LNV_UNUSED(model);
+    return parent_id * 2u + index + 1u;
+}
+
+static bool fxd_tree_leaf(const LnvTreeModel *model, uint64_t node_id)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(node_id);
+    return false;
+}
+
+static const LnvListModelVtbl k_fxd_list_vtbl = {(uint32_t)sizeof(LnvListModelVtbl), fxd_rows, NULL, NULL, NULL, fxd_subscribe,
+                                                 fxd_unsubscribe};
+static const LnvTreeModelVtbl k_fxd_tree_vtbl = {(uint32_t)sizeof(LnvTreeModelVtbl), fxd_tree_rows, fxd_tree_row, fxd_tree_leaf,
+                                                 NULL, NULL, NULL};
+static LnvListModel fxd_list_ = {&k_fxd_list_vtbl};
+static LnvTreeModel fxd_tree_ = {&k_fxd_tree_vtbl};
+
+/* Something that each of the widgets that clip has to clip. */
+static LnvNode fxd_clipping(FxDraw *f, uint32_t cls, LnvRender2DImage *image)
+{
+    LnvUi *ui = f->ui;
+    LnvNode n = {0u}, child = {0u};
+    LnvRender2DImageDesc id = lnv_render2d_image_desc_default();
+    LnvTableColumnDesc col = lnv_table_column_desc_default();
+    LnvDockPanelDesc pd = lnv_dock_panel_desc_default();
+    LnvToastDesc td = lnv_toast_desc_default();
+    LnvRichTextSpan span;
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_create(ui, cls, &n));
+    if (cls == LNV_WIDGET_COMMAND_PALETTE) {
+        LNV_CHECK_OK(lnv_command_palette_open(ui, n, LNV_VIEWPORT_MAIN, ""));
+        return n;
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, f->page, n));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(cls == LNV_WIDGET_TEXT ? 6.0f : 70.0f)));
+    switch (cls) {
+    case LNV_WIDGET_IMAGE:
+        id.width = 4u;
+        id.height = 2u;
+        LNV_CHECK_OK(lnv_render2d_image_create(f->r2d, &id, image));
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_IMAGE;
+        v.u.image = *image;
+        LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_SOURCE, &v));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_FIT, 1u /* cover */));
+        break;
+    case LNV_WIDGET_TEXT:
+        LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_TEXT, "abc"));
+        break;
+    case LNV_WIDGET_RICH_TEXT:
+        memset(&span, 0, sizeof(span));
+        span.text_utf8 = "abc";
+        span.text_len = 3u;
+        LNV_CHECK_OK(lnv_rich_text_set_spans(ui, n, &span, 1u));
+        break;
+    case LNV_WIDGET_TABLE_VIEW:
+        col.column_id = 1u;
+        LNV_CHECK_OK(lnv_table_view_set_columns(ui, n, &col, 1u));
+        LNV_CHECK_OK(lnv_table_view_set_model(ui, n, &fxd_list_));
+        break;
+    case LNV_WIDGET_TREE_VIEW:
+        LNV_CHECK_OK(lnv_tree_view_set_model(ui, n, &fxd_tree_));
+        break;
+    case LNV_WIDGET_TOAST:
+        td.title_utf8 = "abc";
+        td.message_utf8 = "abc";
+        LNV_CHECK_OK(lnv_toast_host_push(ui, n, &td, NULL));
+        break;
+    case LNV_WIDGET_DOCK_SPACE:
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &child));
+        pd.panel_id = "p";
+        pd.content = child;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(ui, n, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        break;
+    case LNV_WIDGET_SCROLL_VIEW:
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &child));
+        LNV_CHECK_OK(lnv_node_append(ui, n, child));
+        LNV_CHECK_OK(lnv_node_set_length(ui, child, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_SCROLL_BAR_STYLE, 1u /* classic */)); /* the children have their own clip */
+        break;
+    default:
+        break;
+    }
+    return n;
+}
+
+static void test_draw_depth_of_clipping_widgets(void)
+{
+    static const uint32_t k_classes[] = {
+        LNV_WIDGET_TEXT,      LNV_WIDGET_IMAGE,         LNV_WIDGET_SCROLL_VIEW, LNV_WIDGET_TEXT_FIELD, LNV_WIDGET_TEXT_AREA,
+        LNV_WIDGET_RICH_TEXT, LNV_WIDGET_PROPERTY_GRID, LNV_WIDGET_TREE_VIEW,   LNV_WIDGET_TABLE_VIEW, LNV_WIDGET_TAB_VIEW,
+        LNV_WIDGET_TOAST,     LNV_WIDGET_DOCK_SPACE,    LNV_WIDGET_PROGRESS_BAR, LNV_WIDGET_VIDEO_VIEW, LNV_WIDGET_COMMAND_PALETTE,
+    };
+    static FxDraw f;
+    uint32_t k;
+    for (k = 0u; k < (uint32_t)(sizeof(k_classes) / sizeof(k_classes[0])); ++k) {
+        LnvRender2DImage image = {0u};
+        LnvNode n;
+        if (!fxd_open_with(&f, true)) return;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, lnv_ui_root(f.ui), LNV_PROP_FONT_FAMILY, "LnvTestSans"));
+        f.before = fxd_no_layers;
+        f.before_pops = LNV_CANVAS_MAX_LAYER_DEPTH + 2u;
+        fxd_frame(&f);
+        LNV_CHECK_EQ_INT(f.clip_warnings, 0);
+        n = fxd_clipping(&f, k_classes[k], &image);
+        if (k_classes[k] == LNV_WIDGET_PROGRESS_BAR) LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_INDETERMINATE, true));
+        fxd_frame(&f);
+        fxd_frame(&f);
+        if (f.draw_result != LNV_OK || f.clip_warnings != 1) {
+            lnv_test_failf(__FILE__, __LINE__, "class %u: %s, %d warnings", (unsigned)k_classes[k], lnv_result_name(f.draw_result),
+                           f.clip_warnings);
+        }
+        if (k_classes[k] == LNV_WIDGET_COMMAND_PALETTE) LNV_CHECK_OK(lnv_command_palette_close(f.ui, n));
+        lnv_node_destroy(f.ui, n);
+        if (image.id != 0u) lnv_render2d_image_destroy(f.r2d, image);
+        fxd_close(&f);
+    }
+}
+
 static void test_draw_lut(void)
 {
     static FxDraw f;
@@ -2302,6 +2558,9 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.draw_own_cards", test_draw_own_cards},
     {"ui.effects.draw_palette_corners", test_draw_palette_corners},
     {"ui.effects.draw_depth_of_widgets", test_draw_depth_of_widgets},
+    {"ui.effects.draw_depth_rotated", test_draw_depth_rotated},
+    {"ui.effects.draw_depth_without_layers", test_draw_depth_without_layers},
+    {"ui.effects.draw_depth_of_clipping_widgets", test_draw_depth_of_clipping_widgets},
     {"ui.effects.draw_lut", test_draw_lut},
 };
 LNV_TEST_SUITE_COUNT(ui_effects);

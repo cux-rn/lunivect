@@ -379,7 +379,7 @@ typedef struct LnvKeyChordEventArgs {
  * Configure two-chord timeout in milliseconds (valid range [200, 10000]; default 1500).
  * @thread owner-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_keymap_set_chord_timeout_ms(LnvUi *ui, uint32_t timeout_ms);
