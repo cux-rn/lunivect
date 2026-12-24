@@ -360,6 +360,7 @@ static void test_names(void)
     LnvDir *dir = NULL;
     LnvDirEntry e;
     LnvOsChar_ os[LNV_OS_PATH_CHARS_];
+    static char longest_path[1400];
     size_t i, found = 0u;
     LNV_REQUIRE(files_folder_begin(&f, "names"));
     for (i = 0u; i < LNV_ARRAY_COUNT(odd); ++i) {
@@ -382,6 +383,24 @@ static void test_names(void)
     }
     LNV_CHECK_EQ_U64(found, LNV_ARRAY_COUNT(odd));
     lnv_dir_close(dir);
+    /* The longest name, and one that needs the most bytes. */
+    {
+        static char longest[256 * 3];
+#if defined(_WIN32)
+        const size_t count = 255u;          /* UTF-16 units */
+#else
+        const size_t count = 85u;           /* 255 bytes */
+#endif
+        for (i = 0u; i < count; ++i) memcpy(longest + 3u * i, "\xE4\xB8\xAD", 4u);
+        LNV_CHECK(files_make_dir(files_in(&f, "long")));
+        (void)snprintf(longest_path, sizeof(longest_path), "%s/long/%s", f.path, longest);
+        LNV_CHECK(files_write(longest_path, "12", 2u));
+        LNV_CHECK_EQ_U64(tf_stat(longest_path, 0u, LNV_OK).byte_size, 2u);
+        LNV_CHECK_OK(lnv_dir_open(NULL, files_in(&f, "long"), 0u, &dir));
+        LNV_CHECK(lnv_dir_next(dir, &e) == LNV_OK && e.name != NULL && e.name_len == 3u * count && strcmp(e.name, longest) == 0);
+        LNV_CHECK(lnv_dir_next(dir, &e) == LNV_OK && e.name == NULL && lnv_dir_skipped(dir) == 0u);
+        lnv_dir_close(dir);
+    }
 
 #if defined(_WIN32)
     LNV_CHECK(files_make_dir(files_in(&f, "folder")));
@@ -568,6 +587,18 @@ static void test_system_paths(void)
     text[MAX_PATH - 2] = '\0';
     LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
     LNV_CHECK(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0 && plain.len > MAX_PATH && plain.text[plain.len] == 0);
+    /* What counts is the length together with the current folder: 259 characters are the most without the prefix. */
+    {
+        const DWORD here = GetCurrentDirectoryW(0u, NULL) - 1u;        /* without the zero; a root ends with '\\', but that is not where tests run */
+        LNV_REQUIRE(here > 3u && here < 250u);
+        for (n = 255u; n <= 265u; ++n) {
+            memset(text, 'n', n - here - 1u);
+            text[n - here - 1u] = '\0';
+            LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
+            LNV_CHECK_EQ_INT(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0, n >= 260u);
+            LNV_CHECK_EQ_U64(plain.len, n >= 260u ? n + 4u : n - here - 1u);
+        }
+    }
     {
         static const struct { const char *path; const wchar_t *full; } always[] = {
             {"//server/share/a/", L"\\\\?\\UNC\\server\\share\\a"}, {"C:/a//", L"\\\\?\\C:\\a"}, {"C:/", L"\\\\?\\C:\\"}, {"//?/C:/a", L"\\\\?\\C:\\a"},
@@ -1008,6 +1039,7 @@ static void test_faults(void)
                     else ok = ok && r == lnv_os_result_(errors[k]);
 #if defined(_WIN32)
                     if (errors[k] == ERROR_SHARING_VIOLATION && way == TF_STAT_LINK && r == LNV_ERR_ACCESS_DENIED) ok = files_faults.open == 0;
+                    if (way <= TF_STAT_LINK && files_faults.failed != NULL && strcmp(files_faults.failed, "CreateFileW") == 0) ok = ok && r != LNV_ERR_BUSY;
                     if (at == 1 && way == TF_OPEN_FILE && (errors[k] == ERROR_SHARING_VIOLATION || errors[k] == ERROR_ACCESS_DENIED)) ok = ok && r == plain;
                     /* The last call reads on after the first part: the other way to read could not go on from there. */
                     if (at == calls && (way == TF_LIST || way == TF_LIST_LINK || way == TF_LIST_MARKED)) ok = ok && r != plain;
@@ -1045,6 +1077,19 @@ static void test_faults(void)
         files_faults.then_error = ERROR_ACCESS_DENIED;
         LNV_CHECK_EQ_INT(faulty_fs_stat(files_in(&f, "a"), 0u, &info), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK_EQ_INT(files_faults.open, 0);
+        /* A file that nobody here may open is still no folder. */
+        for (mode = 0u; mode < 2u; ++mode) {
+            LnvDir *dir = NULL;
+            files_faults_reset(1, ERROR_ACCESS_DENIED);
+            files_faults.then_fail_at = 2;
+            files_faults.then_error = ERROR_ACCESS_DENIED;
+            LNV_CHECK_EQ_INT(faulty_dir_open(NULL, files_in(&f, "a"), mode == 0u ? 0u : T_FOLLOW, &dir), LNV_ERR_PRECONDITION);
+            files_faults_reset(1, ERROR_ACCESS_DENIED);
+            files_faults.then_fail_at = 2;
+            files_faults.then_error = ERROR_ACCESS_DENIED;
+            LNV_CHECK_EQ_INT(faulty_dir_open(NULL, files_in(&f, "d"), mode == 0u ? 0u : T_FOLLOW, &dir), LNV_ERR_ACCESS_DENIED);
+            LNV_CHECK(dir == NULL && files_faults.open == 0);
+        }
         LNV_CHECK(files_write(files_in(&f, "large"), "", 0u));
         if (files_set_size(files_in(&f, "large"), 5000000001ll)) {
             files_faults_reset(1, ERROR_SHARING_VIOLATION);
@@ -1172,6 +1217,11 @@ static void test_faults(void)
 
 #define TM_NODES 70
 #define TM_PATH 2000
+#if defined(__APPLE__)
+#  define TM_LONGEST 1023u      /* what the system takes; also of a link in the path and what comes behind it together */
+#else
+#  define TM_LONGEST (TM_PATH - 1u)
+#endif
 
 typedef struct TmNode {
     LnvFileType type;           /* 0: free */
@@ -1252,7 +1302,7 @@ static void tm_spell(const FilesFolder *f, int node, char *out)
         }
     }
     if (out[0] == '\0') tm_spell(f, tm_nodes[node].parent, out);
-    if (strlen(out) + 600u > TM_PATH) tm_path(f, tm_nodes[node].parent, out);
+    if (strlen(out) + 600u > TM_LONGEST) tm_path(f, tm_nodes[node].parent, out);
     tm_separator(out);
     for (i = 0; i < TM_NODES; ++i) {
         const int k = (start + i) % TM_NODES;

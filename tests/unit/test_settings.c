@@ -5,13 +5,16 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
+#include "files_fixture.h"
 #include "lnv_test.h"
+#include "settings_faults.h"
 #include "lunivect/core.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -2073,6 +2076,375 @@ static void test_settings_corrupt_file_stays_until_written(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* The names for broken files, in one second: "<file>.corrupt.<now>", then with ".2" to ".99" behind it. */
+#define ST_NOW 1700000000
+static const char *st_backup_(const FilesFolder *f, int number)
+{
+    char name[64];
+    if (number == 1) (void)snprintf(name, sizeof(name), "s.json.corrupt.%d", ST_NOW);
+    else (void)snprintf(name, sizeof(name), "s.json.corrupt.%d.%d", ST_NOW, number);
+    return files_in(f, name);
+}
+
+static bool st_is_(const char *path, const char *text)
+{
+    char got[64];
+    const size_t n = strlen(text);
+    return files_read(path, got, sizeof(got)) == (int64_t)n && memcmp(got, text, n) == 0;
+}
+
+/* A broken file never replaces another one that was kept before. If it cannot get another name, it is not replaced. */
+static void test_settings_corrupt_file_keeps_all(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    FilesFolder f;
+    int i;
+    LNV_REQUIRE(files_folder_begin(&f, "corrupt"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(faulty_settings_create(ctx, NULL, &s) == LNV_OK);
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    settings_faults.now = ST_NOW;
+    for (i = 1; i <= 3; ++i) {
+        const char bad[] = {'{', (char)('0' + i), '\0'};
+        LNV_CHECK(files_write(files_in(&f, "s.json"), bad, 2u));
+        if (i < 3) {
+            LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, files_in(&f, "s.json"), &rep), LNV_ERR_INVALID_DATA);
+            LNV_CHECK(!files_exists(files_in(&f, "s.json")) && st_is_(rep.backup_path, bad));
+        } else {
+            LNV_CHECK_OK(faulty_settings_set_i64(s, U, "a", 1));
+            LNV_CHECK_OK(faulty_settings_save_file(s, U, files_in(&f, "s.json")));
+        }
+    }
+    LNV_CHECK(st_is_(st_backup_(&f, 1), "{1") && st_is_(st_backup_(&f, 2), "{2") && st_is_(st_backup_(&f, 3), "{3") && files_count(f.path) == 4);
+
+    /* All names are taken, by a folder too. */
+    LNV_CHECK(files_write(files_in(&f, "s.json"), "{4", 2u) && files_make_dir(st_backup_(&f, 4)));
+    for (i = 5; i <= 99; ++i) LNV_CHECK(files_write(st_backup_(&f, i), "x", 1u));
+    LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, files_in(&f, "s.json")), LNV_ERR_IO);
+    LNV_CHECK(st_is_(files_in(&f, "s.json"), "{4") && files_count(f.path) == 100);
+    LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, files_in(&f, "s.json"), &rep), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(st_is_(files_in(&f, "s.json"), "{4") && files_count(f.path) == 100 && rep.backup_path[0] == '\0');
+    LNV_CHECK(files_remove(st_backup_(&f, 99)));
+    LNV_CHECK_OK(faulty_settings_save_file(s, U, files_in(&f, "s.json")));
+    LNV_CHECK(st_is_(st_backup_(&f, 99), "{4") && files_count(f.path) == 100);
+
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    faulty_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+
+static FilesFolder st_folder_;
+static bool st_quick_;
+
+static void st_somebody_saves_(void)
+{
+    LNV_CHECK(!files_exists(files_in(&st_folder_, "s.json")) && st_is_(st_backup_(&st_folder_, 1), "{broken"));
+    if (st_quick_) LNV_CHECK(files_write(files_in(&st_folder_, "s.json"), "good", 4u));
+}
+
+/* The new file does not get its name, after the broken one has given that up: it gets it back, unless somebody was quicker. */
+static void test_settings_corrupt_file_comes_back(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    int i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(faulty_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(faulty_settings_set_i64(s, U, "a", 1));
+    for (i = 0; i < 2; ++i) {
+        LNV_REQUIRE(files_folder_begin(&st_folder_, "back"));
+        LNV_CHECK(files_write(files_in(&st_folder_, "s.json"), "{broken", 7u));
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        settings_faults.now = ST_NOW;
+        settings_faults.before_last_step = st_somebody_saves_;
+        settings_faults.last_step_fails = true;
+        st_quick_ = i == 1;
+        LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, files_in(&st_folder_, "s.json")), LNV_ERR_IO);
+        LNV_CHECK(st_is_(files_in(&st_folder_, "s.json"), i == 1 ? "good" : "{broken"));
+        LNV_CHECK(files_exists(st_backup_(&st_folder_, 1)) == (i == 1) && files_count(st_folder_.path) == 1 + i);
+        files_folder_end(&st_folder_);
+    }
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    faulty_settings_destroy(s);
+    lnv_context_destroy(ctx);
+}
+
+#if defined(_WIN32)
+/* "n:s" is a stream of the file "n". Settings cannot be saved there, and then no empty "n" is left either. */
+static void test_settings_no_streams(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    FilesFolder f;
+    LNV_REQUIRE(files_folder_begin(&f, "stream"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "n:s")), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(files_count(f.path), 0);
+    if (files_symlink_raw("n:s", true, files_in(&f, "link"))) {
+        LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "link")), LNV_ERR_IO);
+        LNV_CHECK(files_count(f.path) == 1 && files_is_link(files_in(&f, "link")));
+    }
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+#else
+/* A new file is for everybody to read, and for nobody else to write, whatever the program allows; one that was made private stays private. */
+static void test_settings_modes(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    FilesFolder f;
+    mode_t mask;
+    LNV_REQUIRE(files_folder_begin(&f, "modes"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    mask = umask(0);
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "a")));
+    LNV_CHECK_EQ_U64(files_mode(files_in(&f, "a")), 0644u);
+    (void)umask(027);
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "b")));
+    LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), 0640u);
+    LNV_CHECK(files_set_mode(files_in(&f, "a"), 0600u));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "a")));
+    LNV_CHECK_EQ_U64(files_mode(files_in(&f, "a")), 0600u);
+    (void)umask(mask);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+#endif
+
+#if defined(_WIN32)
+static void st_release_soon_(void *file)
+{
+    Sleep(25u);
+    CloseHandle((HANDLE)file);
+}
+
+/* [KI-2052] Another program reads the file while it is saved. */
+static void test_settings_save_while_open(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvThread *t = NULL;
+    HANDLE h;
+    DWORD got = 0u;
+    char dir[512], p_a[640], text[8];
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    st_make_temp_dir_(dir, sizeof(dir), "open");
+    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+
+    /* It lets others delete the file, as backup programs do. It may take as long as it likes, and goes on reading the old text. */
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "b", 2));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"b\":2"));
+    LNV_CHECK(SetFilePointer(h, -8, NULL, FILE_END) != INVALID_SET_FILE_POINTER && ReadFile(h, text, 8u, &got, NULL));
+    LNV_CHECK(got == 8u && memcmp(text, "\"a\":1}}\n", 8u) == 0);
+    CloseHandle(h);
+
+    /* It does not: then it is waited for a little, */
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "c", 3));
+    LNV_CHECK_OK(lnv_thread_create(NULL, st_release_soon_, h, NULL, &t));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    lnv_thread_join(t);
+    LNV_CHECK(st_has_(p_a, "\"c\":3"));
+    /* and then the old file stays, and the change is not forgotten. */
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "d", 4));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, p_a), LNV_ERR_IO);
+    LNV_CHECK(st_has_(p_a, "\"c\":3") && !st_has_(p_a, "\"d\""));
+    CloseHandle(h);
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"d\":4"));
+    /* The same if the file is broken and has to get another name first. */
+    st_write_raw_(p_a, "{broken", 7u);
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "e", 5));
+    LNV_CHECK_OK(lnv_thread_create(NULL, st_release_soon_, h, NULL, &t));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    lnv_thread_join(t);
+    LNV_CHECK(st_has_(p_a, "\"e\":5"));
+
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    st_rm_file_(p_a);
+    st_rm_dir_(dir);
+    LNV_CHECK(!st_file_exists_(dir));   /* no temporary file was left behind */
+}
+#endif
+
+#if defined(_WIN32)
+/* Loads and saves through the link: only `file`, where Windows itself would look, is read and made or changed. */
+static void st_check_through_(const FilesFolder *f, const char *link, const char *file, int64_t old)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvTrackingAllocator tr;
+    LnvAllocStats stats;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    char text[200];
+    int64_t v = 0;
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    if (old != 0) {
+        (void)snprintf(text, sizeof(text), "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":%d}}", (int)old);
+        LNV_CHECK(files_write(files_in(f, file), text, strlen(text)));
+    }
+    LNV_CHECK_OK(lnv_settings_load_file(s, U, files_in(f, link), &rep));
+    LNV_CHECK(rep.file_missing == (old == 0));
+    LNV_CHECK(old == 0 || (lnv_settings_get_i64(s, "a", &v) == LNV_OK && v == old));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "b", 7));
+    if (lnv_settings_save_file(s, U, files_in(f, link)) != LNV_OK) lnv_test_failf(__FILE__, __LINE__, "'%s' was not saved", link);
+    memset(text, 0, sizeof(text));
+    if (files_read(files_in(f, file), text, sizeof(text) - 1u) <= 0 || strstr(text, "\"b\":7") == NULL) {
+        lnv_test_failf(__FILE__, __LINE__, "'%s' was not saved to '%s'", link, file);
+    }
+    LNV_CHECK(files_is_link(files_in(f, link)));
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &stats);
+    LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    LNV_CHECK(files_remove(files_in(f, file)));
+}
+
+/* The settings file is a link. Its target can have any form, and need not be there. */
+static void test_settings_through_links(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    static char text[3000];
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    FilesFolder f;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    static const size_t lengths[] = {4000u, 4090u, 4096u, 4097u, 20000u, 32700u};
+    size_t i, n;
+    int left;
+    LNV_REQUIRE(files_folder_begin(&f, "through"));
+    if (f.path[1] != ':' || !files_symlink("none", files_in(&f, "try"), false)) {
+        printf("  SKIP: no right to make symbolic links\n");
+        files_folder_end(&f);
+        return;
+    }
+    LNV_CHECK(files_remove(files_in(&f, "try")) && files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "dir/in")));
+
+    /* "x." is another file than "x", which stays as it is. */
+    LNV_CHECK(files_write(files_in(&f, "x"), "other", 5u) && files_symlink_raw("x.", true, files_in(&f, "dot")));
+    st_check_through_(&f, "dot", "x.", 5);
+    st_check_through_(&f, "dot", "x.", 0);
+    LNV_CHECK(files_read(files_in(&f, "x"), text, 5u) == 5 && memcmp(text, "other", 5u) == 0);
+    /* From the root of the volume. */
+    (void)snprintf(text, sizeof(text), "%s/dir/rooted", f.path + 2);
+    for (i = 0u; text[i] != '\0'; ++i) text[i] = text[i] == '/' ? '\\' : text[i];
+    LNV_CHECK(files_symlink_raw(text, true, files_in(&f, "rooted")));
+    st_check_through_(&f, "rooted", "dir/rooted", 5);
+    st_check_through_(&f, "rooted", "dir/rooted", 0);
+    /* The link is in a folder that is reached through a link, and through a junction: only the first one changes where ".." leads. */
+    LNV_CHECK(files_make_dir(files_in(&f, "far")) && files_junction(files_in(&f, "dir/in"), files_in(&f, "far/jun")));
+    LNV_CHECK(files_symlink("../dir/in", files_in(&f, "far/sym"), true) && files_symlink("../up", files_in(&f, "dir/in/link"), false));
+    st_check_through_(&f, "far/sym/link", "dir/up", 5);
+    st_check_through_(&f, "far/sym/link", "dir/up", 0);
+    st_check_through_(&f, "far/jun/link", "far/up", 5);
+    st_check_through_(&f, "far/jun/link", "far/up", 0);
+    /* The system takes nothing behind a zero. */
+    LNV_CHECK(files_symlink_raw("dir\\zero\1more", true, files_in(&f, "zero")));
+    st_check_through_(&f, "zero", "dir/zero", 5);
+    st_check_through_(&f, "zero", "dir/zero", 0);
+    /* A link to a link to a link. */
+    LNV_CHECK(files_symlink("dir/two", files_in(&f, "one"), false) && files_symlink("in/three", files_in(&f, "dir/two"), false));
+    LNV_CHECK(files_symlink("../last", files_in(&f, "dir/in/three"), false));
+    st_check_through_(&f, "one", "dir/last", 5);
+    st_check_through_(&f, "one", "dir/last", 0);
+    LNV_CHECK(files_is_link(files_in(&f, "dir/two")) && files_is_link(files_in(&f, "dir/in/three")));
+
+    /* The path itself begins with "\\\\?\\", and the target has "..". */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    (void)snprintf(text, sizeof(text), "\\\\?\\%s/dir/in/link", f.path);
+    for (i = 0u; text[i] != '\0'; ++i) text[i] = text[i] == '/' ? '\\' : text[i];
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, text));
+    LNV_CHECK(files_exists(files_in(&f, "dir/up")) && files_is_link(files_in(&f, "dir/in/link")) && files_remove(files_in(&f, "dir/up")));
+    /* Windows finds "dot" for "dot." here: that is the link. */
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "dot.")));
+    LNV_CHECK(files_is_link(files_in(&f, "dot")) && files_exists(files_in(&f, "x.")) && files_remove(files_in(&f, "x.")));
+    /* In a circle, to a name that is none, to a folder: nothing is saved, and nothing is replaced. */
+    LNV_CHECK(files_symlink("c2", files_in(&f, "c1"), false) && files_symlink("c1", files_in(&f, "c2"), false));
+    LNV_CHECK(files_symlink("in", files_in(&f, "dir/folder"), true) && files_junction(files_in(&f, "dir/in"), files_in(&f, "junction")));
+    left = files_count(f.path) + files_count(files_in(&f, "dir")) + files_count(files_in(&f, "dir/in"));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "c1")), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "dir/folder")), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "junction")), LNV_ERR_IO);
+    LNV_CHECK(files_is_link(files_in(&f, "c1")) && files_is_link(files_in(&f, "dir/folder")) && files_is_link(files_in(&f, "junction")));
+    LNV_CHECK_EQ_INT(files_count(f.path) + files_count(files_in(&f, "dir")) + files_count(files_in(&f, "dir/in")), left);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+
+    /* Longer than anything that is saved to; with "\\\\?\\" the system would take it. The folders are not there. */
+    for (n = 0u; n < LNV_ARRAY_COUNT(lengths); ++n) {
+        static char far_away[32767];
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        size_t k = strlen(f.path) + 5u;
+        (void)snprintf(far_away, sizeof(far_away), "\\\\?\\%s\\", f.path);        /* f.path is short */
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+        for (; k < lengths[n]; ++k) far_away[k] = k % 100u == 0u && k + 1u < lengths[n] ? '\\' : 'n';
+        far_away[k] = '\0';
+        for (k = 0u; far_away[k] != '\0'; ++k) far_away[k] = far_away[k] == '/' ? '\\' : far_away[k];
+        LNV_CHECK_OK(lnv_settings_load_file(s, U, far_away, &rep));
+        LNV_CHECK(rep.file_missing);
+        LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+        LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, far_away), LNV_ERR_IO);
+        lnv_settings_destroy(s);
+        lnv_context_destroy(ctx);
+    }
+
+    /* No memory at any point: it says so, and the file is there completely or not at all. */
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    for (i = 0u; r != LNV_OK; ++i) {
+        LNV_REQUIRE(i < 100u);
+        lnv_tracking_allocator_fail_after(&tr, (int64_t)i);
+        r = lnv_settings_save_file(s, U, files_in(&f, "one"));
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK(files_exists(files_in(&f, "dir/last")) == (r == LNV_OK) && files_is_link(files_in(&f, "one")));
+    }
+    LNV_CHECK(i > 3u);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
+    files_folder_end(&f);
+    LNV_CHECK(!files_exists(f.path));
+}
+#endif
+
 /* T5-PAR-03 changed the code that reads and writes JSON. Files of before mean the same; decimals are written shorter. */
 static void test_settings_text_of_before(void)
 {
@@ -2156,7 +2528,6 @@ static void test_settings_path_too_long(void)
 
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
-    {"settings.path_too_long", test_settings_path_too_long},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
     {"settings.multi_instance_merge_and_symlink", test_settings_multi_instance_merge_and_symlink},
     {"settings.listeners_and_oom", test_settings_listeners_and_oom},
@@ -2167,5 +2538,17 @@ LNV_TEST_SUITE(settings) = {
     {"settings.unread_file", test_settings_unread_file},
     {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
+    {"settings.path_too_long", test_settings_path_too_long},
+    {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},
+    {"settings.corrupt_file_comes_back", test_settings_corrupt_file_comes_back},
+#if defined(_WIN32)
+    {"settings.no_streams", test_settings_no_streams},
+#else
+    {"settings.modes", test_settings_modes},
+#endif
+#if defined(_WIN32)
+    {"settings.save_while_open", test_settings_save_while_open},
+    {"settings.through_links", test_settings_through_links},
+#endif
 };
 LNV_TEST_SUITE_COUNT(settings);

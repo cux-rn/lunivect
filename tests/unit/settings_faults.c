@@ -1,0 +1,58 @@
+/*
+ * Lunivect - tests: the settings store once more, for what happens between two of its steps when a file is saved.
+ * SPDX-License-Identifier: MIT
+ */
+#if (defined(__linux__) || defined(__ANDROID__)) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1
+#elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE 1
+#endif
+#define lnv_settings_create faulty_settings_create
+#define lnv_settings_destroy faulty_settings_destroy
+#define lnv_settings_set_bool faulty_settings_set_bool
+#define lnv_settings_set_i64 faulty_settings_set_i64
+#define lnv_settings_set_f64 faulty_settings_set_f64
+#define lnv_settings_set_string faulty_settings_set_string
+#define lnv_settings_set_string_array faulty_settings_set_string_array
+#define lnv_settings_unset faulty_settings_unset
+#define lnv_settings_clear_layer faulty_settings_clear_layer
+#define lnv_settings_get_type faulty_settings_get_type
+#define lnv_settings_get_bool faulty_settings_get_bool
+#define lnv_settings_get_i64 faulty_settings_get_i64
+#define lnv_settings_get_f64 faulty_settings_get_f64
+#define lnv_settings_get_string faulty_settings_get_string
+#define lnv_settings_get_string_array_count faulty_settings_get_string_array_count
+#define lnv_settings_get_string_array_item faulty_settings_get_string_array_item
+#define lnv_settings_load_json faulty_settings_load_json
+#define lnv_settings_save_json faulty_settings_save_json
+#define lnv_settings_load_file faulty_settings_load_file
+#define lnv_settings_save_file faulty_settings_save_file
+#define lnv_settings_add_listener faulty_settings_add_listener
+#define lnv_settings_remove_listener faulty_settings_remove_listener
+#include "settings_faults.h"
+
+#include "../../src/core/os_path.h"
+
+#include <time.h>
+
+SettingsFaults settings_faults;
+
+static time_t faulty_time_(time_t *out)
+{
+    const time_t now = settings_faults.now != 0 ? (time_t)settings_faults.now : time(NULL);
+    if (out != NULL) *out = now;
+    return now;
+}
+
+static LnvResult faulty_last_step_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace)
+{
+    if (settings_faults.before_last_step != NULL) settings_faults.before_last_step();
+    if (!settings_faults.last_step_fails) return lnv_file_save_end_(save, target, replace);
+    (void)lnv_file_save_end_(save, NULL, false);
+    return LNV_ERR_IO;
+}
+
+#define time(out) faulty_time_(out)
+#define lnv_file_save_end_ faulty_last_step_
+
+#include "../../src/core/settings.c"
