@@ -32,8 +32,8 @@ SDL 的拖入帮不上更多忙，四个平台都一样：
 
 查代码时发现两个现有的错误，本文的设计顺带改掉：
 
-- **Windows 上拖出文件并“移动”时，来源可能重复删除**。资源管理器移动文件用的是[“优化的移动”](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#handling-optimized-move-operations)：它自己搬走，并用 `CFSTR_PERFORMEDDROPEFFECT` 告诉来源不要再删。`drag_out_win32.c` 把这个值存下来了，但结束时没有看，应用无从得知。
-- **X11 上读剪贴板超过 1 秒，SDL 会把用户的剪贴板清空**（`SDL_x11clipboard.c:127–145`：超时后用空文字抢走所有权）。SDL 也不会分段发送大数据（`SDL_x11events.c:891` 的 `FIXME`）。
+- **Windows 上拖出文件并“移动”时，应用分不清该不该删原件**。目标可以用[“优化的移动”](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#handling-optimized-move-operations)自己搬走文件，再用 `CFSTR_PERFORMEDDROPEFFECT` 告诉来源不要删。`drag_out_win32.c` 收下了这个值，结束时却只看 `DoDragDrop` 的返回值（`:1360–1382`）：文件已经被搬走，应用可能得到“没有人接受”；也可能得到“移动”，又删一次。
+- **X11 上读剪贴板超过 1 秒，SDL 会把用户的剪贴板清空**（`SDL_x11clipboard.c:134–157`：超时后用空文字抢走所有权）。SDL 也不会分段发送大数据（`SDL_x11events.c:891` 的 `FIXME`）。
 
 ## 2. 总体做法
 
@@ -310,7 +310,7 @@ static void on_card_drag(LnvUi *ui, LnvUiEvent *e, void *user)
 | `dropTypes` | String | 接受的类型，逗号分隔，靠前的优先：`"app/track, text/uri-list, image/*"`。空（默认）就不是目标，拖过它没有任何开销 |
 | `dropActions` | Flags | `copy`、`move`、`link`，默认前两个 |
 
-五个新事件，编号 32–36。16–24 之后的 25、26 已被组合键占用，`RFC-0025` 计划给捏合等手势的 25–27 要改号，所以这里从 32 开始，中间留给它。
+五个新事件，编号 32–36。25、26 已被组合键占用，`RFC-0025` 原定给捏合等手势的 25–27 因此要改号；这里从 32 开始，把 27–31 留给它。
 
 | 事件 | 发给 | 时机 |
 |---|---|---|
@@ -352,7 +352,7 @@ typedef struct LnvDragOverEventArgs {
     const char *const *types;          /* everything on offer */
     uint32_t type_count;
     bool external;                     /* comes from another program */
-    const LnvDragItems *items;         /* the rows, when the drag comes from a list of this program */
+    const LnvDragItems *items;         /* never NULL; items->ui is NULL unless a list of this program is dragged from */
     const char *local_type;            /* NULL when it comes from another program */
     void *local;
 } LnvDragOverEventArgs;
@@ -371,7 +371,7 @@ typedef struct LnvDropEventArgs {
     uint32_t file_count;
     uint32_t skipped;                  /* entries that are not local files, or whose name is not valid Unicode */
     bool external;                     /* untrusted: comes from another program */
-    const LnvDragItems *items;
+    const LnvDragItems *items;         /* never NULL, as in onDragOver */
     const char *local_type;
     void *local;
 } LnvDropEventArgs;
@@ -454,7 +454,7 @@ static void on_folder_drop(LnvUi *ui, LnvUiEvent *e, void *user)
 | `ListView`（含网格）、`TableView`、`TreeView`、`TabView` | `canReorder`：Bool，行（标签）可以在自己里面换位置 | false |
 | 前三个 | `dropPlaces`：`before`、`on`、`both` | 列表、表格 `before`，树 `both` |
 
-`canReorder = true` 后，列表自己会拖起选中的行、画插入线、滚动、处理键盘，最后给应用一个 `onDrop`，`items->list` 就是它自己。**框架不改应用的数据**：行在应用的模型里，只有应用能移动。`both` 时一行的上下各四分之一是“之间”，中间一半是“之上”。
+`canReorder = true` 后，列表自己会拖起选中的行、画插入线、滚动、处理键盘，最后给应用一个 `onDrop`，`items->list` 就是它自己。应用没有另外给内容时，这种拖动只允许 `MOVE`，也不离开窗口。**框架不改应用的数据**：行在应用的模型里，只有应用能移动。`both` 时一行的上下各四分之一是“之间”，中间一半是“之上”。
 
 跨控件不需要另外的开关：来源列表的 `onDragPrepare` 里给出内容，目标列表写 `dropTypes`。同时要重排和拖出去，就两样都写；列表会把 `items` 补上。
 
@@ -519,7 +519,7 @@ static void on_queue_drop(LnvUi *ui, LnvUiEvent *e, void *user)
 ### 5.3 行为
 
 - **多选**：按下已经选中的行时先不动选择，松开且没有拖动才变成单选。现在是按下就变（`widget_list_view.c`），多行拖不动。按下没有选中的行：先选中它，再拖它一行。`selectionMode = "none"` 的列表也能拖。
-- **大列表**：`ranges` 直接借用选择集里的区间，选中 1000 万行仍然只有一个区间，不逐行调用应用。
+- **大列表**：`ranges` 直接借用选择集里的区间，选中 1000 万行仍然只有一个区间，不逐行调用应用。超过 16 个区间的移动以 `RESET` 通知，之后靠键恢复选择，沿用现有的 4096 行上限（`KI-049`）。
 - **数据在拖动中变化**：插入、删除、移动时，区间和插入位置跟着调整，用的是选择集现有的那段代码。`RESET` 后用键找不回来的，取消拖动。
 - **放回原处**（移动后顺序不变）不发 `onDrop`。
 - **树**：拖一个节点就是拖整棵子树，所以同时选中的下级不重复列出。不能放进自己或自己的下级，不用应用检查。放在展开的节点下边缘是“成为第一个孩子”；放在一组最后一行的下边缘时，鼠标越靠左，层级越高。
@@ -645,7 +645,7 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 | Wayland | 扩展 `drag_out_wayland.c` 自己的 `wl_data_device`：它已经收到全部外来的 `offer`，现在只用来认自己的拖动 | 对端不关管道、类型过多；SDL 那一份 `wl_data_device` 也会答复，每次移动都要在它之后再答一次（现有做法） |
 | 宿主后端 | 宿主直接调用 `lnv_ui_drop_input`（§6.5） | 宿主负责，上限照样检查 |
 
-别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 验证过再放开。文字、图片没有这个问题：答复来源之前内容已经在手里。
+别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 验证过再放开。文字、图片没有这个问题：答复来源之前内容已经在手里。
 
 ### 6.4 自己的数据认得出来
 
@@ -938,7 +938,7 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 | 同上：X11 / Wayland / macOS | 4 / 5 / 2 KB |
 | 文字框 | 3 KB |
 
-典型合计（Windows）：只在窗口内重排列表 **约 20 KB**；和别的程序互拖 **约 34 KB**，另外会带上现有的拖出代码 24 KB；只用延迟剪贴板 **约 4 KB**。每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因；第 2 个 PR 加一项检查：最小程序和 `player-demo` 的链接映射里不能出现 `lnv_uidrag_`。
+典型合计（Windows）：只在窗口内重排列表 **约 20 KB**；加上和别的程序互拖 **约 31 KB**，并且要用到现有的拖出代码 24 KB；再加剪贴板和文字框 **约 38 KB**；只用延迟剪贴板 **约 4 KB**。每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因；第 2 个 PR 加一项检查：最小程序和 `player-demo` 的链接映射里不能出现 `lnv_uidrag_`。
 
 运行时：没有拖动时每个指针事件多一次指针判断；拖动时每帧一次命中测试，不分配内存（会话、参数和预览行在开始时分配好）。
 
@@ -964,7 +964,7 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 2. **列表**：`lnv_list_move_items` 对照逐个移动的参照实现，随机 10 万次；每一步的通知重放到另一份数据上结果相同；1000 万行选中一半；拖动中插入、删除、`RESET`；树不能进自己的下级；键盘、`lnv_ui_move_selected`、鼠标三条路得到相同的 `onDrop`。
 3. **两个 `LnvUi` 加一个假宿主**：假宿主实现 `LnvUiDragHost`，把一个界面的拖动送进另一个的 `lnv_ui_drop_input`，覆盖“离开窗口、经过别处、回来、放下”。
 4. **Windows 接收**：测试自己造 `IDataObject`，直接调用 `IDropTarget` 的四个方法，不调用 `DoDragDrop`。包括声称的大小和实际不符、`GetData` 失败、优化的移动的四种返回组合。
-5. **Windows 剪贴板**：测试进程先进入自己新建的窗口站（实测可行，剪贴板是独立的），确认不是 `WinSta0` 才继续，否则跳过并报告。现有的剪贴板测试也搬过去，以后不会再动开发者的剪贴板。
+5. **Windows 剪贴板**：扩展现有的 `win32_clip_iso_helper.c`，它已经在自己新建的窗口站里跑，不碰开发者的剪贴板。加上延迟生成、生成失败、生成很慢、所有者退出、`CF_HDROP`、`HTML Format`。
 6. **X11、Wayland**：CI 已有 Xvfb 和 weston 无界面后端。X11 用第二个连接扮演别的程序，发 `Xdnd*` 消息和选区请求：INCR、中途退出、超时、`SAVE_TARGETS`。Wayland 在 weston 里能不能产生指针按下来启动拖动，没有核实；不能就用现有的 `_for_test_` 入口，特性表写 `implemented (untested on Wayland)`。
 7. **体积和截图**：最小程序检查（§12）；插入线、高亮、角标、叠起的预览各一张 Golden，三套主题。
 8. **真实桌面**：§16.2，由负责人或架构师安排。
@@ -986,7 +986,7 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 
 | PR | 内容 | 另外的完成标准 |
 |---|---|---|
-| 1 | `core/transfer.h`；Windows 的延迟剪贴板、`flush`、不等待的读取；`CF_HDROP`、`HTML Format`；宿主后端 | 慢的提供者存在时，界面线程最长停顿不超过 16 ms；`KI-185` 关闭；剪贴板测试全部在隔离的窗口站里 |
+| 1 | `core/transfer.h`；Windows 的延迟剪贴板、`flush`、不等待的读取；`CF_HDROP`、`HTML Format`；宿主后端 | 慢的提供者存在时，界面线程最长停顿不超过 16 ms；`KI-185` 关闭 |
 | 2 | 界面内拖动：§3、§4、§8.1 的长按、状态和主题 | 没有打开时 `player-demo` 增加不超过 0.5 KB；现有手势测试不改就通过 |
 | 3 | `ListView`、`TableView`：§5、§8.2、§8.3 | 播放器示例的队列可以重排；1000 万行时一次移动不超过 1 ms |
 | 4 | `TreeView`、`TabView` | 同一套测试用例跑四种控件 |
