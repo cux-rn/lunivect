@@ -36,7 +36,9 @@ add_executable(lnv_unit_tests
     unit/test_json.c
     unit/test_file_path.c
     unit/file_path_rules_windows.c
-    unit/file_path_rules_posix.c)
+    unit/file_path_rules_posix.c
+    unit/test_files.c
+    unit/files_fixture.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -45,7 +47,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
