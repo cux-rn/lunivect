@@ -1578,7 +1578,8 @@ static void test_enable_drag_drop(void)
     }
     settle_app_frames(&f);
     ui = lnv_window_ui(w[2]);
-    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &card));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &card) == LNV_OK);
     LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), card));
     LNV_CHECK_OK(lnv_node_on(ui, card, LNV_UI_EVENT_DRAG_FINISH, 0u, drag_finish_count_, &finished, NULL));
     settle_app_frames(&f);

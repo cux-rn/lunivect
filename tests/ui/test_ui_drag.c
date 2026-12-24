@@ -1044,6 +1044,7 @@ static void test_rows(void)
 {
     DrScene s;
     DrNode *rows;
+    LnvVec2 size;
     if (!dr_scene(&s)) return;
     rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
     rows->starts = true;
@@ -1057,6 +1058,8 @@ static void test_rows(void)
     dr_move(&s.f, 210.0f, 121.0f);
     LNV_CHECK_OK(rows->started);
     LNV_CHECK((dr_states(rows) & LNV_STATE_DRAGGED) == 0u); /* the rows are, not the list */
+    LNV_CHECK_OK(lnv_ui_draw_drag_image(s.f.ui, NULL, &size, NULL));
+    LNV_CHECK_NEAR(size.x, 106.0f, 0.0f); /* with their number */
     g_dr_dragged_rows = 1u;
     dr_up(&s.f, 210.0f, 121.0f);
     DR_EXPECT(&s.f, "prepare(rows) over(rows@before1 new move app/row) drop(rows@before1 move app/row -) finish(rows move)");
@@ -1177,6 +1180,93 @@ static void test_edge_scroll(void)
     at = dr_offset(&s.f, view);
     dr_run(&s.f, 200);
     LNV_CHECK_NEAR(dr_offset(&s.f, view), at, 0.0f);
+    dr_close(&s.f);
+}
+
+/* How far `node` is from the start and from the end of its content sideways. */
+static LnvUiScrollRange_ dr_range(DrUi *f, LnvNode node)
+{
+    LnvUiScrollRange_ range;
+    const LnvUiNode_ *n = lnv_ui_get_node_(f->ui, node);
+    memset(&range, 0, sizeof(range));
+    if (n != NULL) lnv_uireg_class_by_slot_(f->ui, n->class_slot)->hooks->scroll_range(f->ui, n, &range);
+    return range;
+}
+
+/* Sideways, and in a table from right to left, where the content goes on to the left. */
+static void test_edge_scroll_sideways(void)
+{
+    int rtl;
+    for (rtl = 0; rtl < 2; ++rtl) {
+        DrScene s;
+        LnvNode view;
+        LnvUiScrollRange_ range;
+        if (!dr_scene(&s)) return;
+        if (rtl == 0) {
+            view = dr_scroll_view(&s.f, s.board, lnv_rect(200.0f, 50.0f, 100.0f, 100.0f), 80.0f);
+            LNV_CHECK_OK(lnv_node_set_length(s.f.ui, lnv_node_first_child(s.f.ui, view), LNV_PROP_WIDTH, lnv_length_dp(1000.0f)));
+            LNV_CHECK_OK(lnv_node_set_enum(s.f.ui, view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
+        } else {
+            LnvTableColumnDesc cols[4];
+            uint32_t i;
+            LNV_REQUIRE(lnv_node_create(s.f.ui, LNV_WIDGET_TABLE_VIEW, &view) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(s.f.ui, view, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(200.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(s.f.ui, view, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(50.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(s.f.ui, view, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(s.f.ui, view, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+            LNV_CHECK_OK(lnv_node_set_enum(s.f.ui, view, LNV_PROP_DIRECTION, 2u));
+            for (i = 0u; i < 4u; ++i) {
+                cols[i] = lnv_table_column_desc_default();
+                cols[i].column_id = i + 1u;
+                cols[i].title_utf8 = "Column";
+                cols[i].width_dip = 250.0f;
+            }
+            LNV_CHECK_OK(lnv_table_view_set_columns(s.f.ui, view, cols, 4u));
+            LNV_CHECK_OK(lnv_node_append(s.f.ui, s.board, view));
+        }
+        dr_step(&s.f, 16);
+        dr_lift(&s);
+        dr_move(&s.f, rtl != 0 ? 299.0f : 201.0f, 100.0f); /* where it is at its start already */
+        dr_run(&s.f, 100);
+        range = dr_range(&s.f, view);
+        LNV_CHECK_NEAR(range.back[0], 0.0, 0.0);
+        LNV_CHECK(range.forward[0] > 500.0);
+        dr_move(&s.f, rtl != 0 ? 201.0f : 299.0f, 100.0f);
+        dr_run(&s.f, 100);
+        range = dr_range(&s.f, view);
+        LNV_CHECK(range.back[0] > 50.0);
+        LNV_CHECK_NEAR(range.back[1], 0.0, 0.0);
+        dr_close(&s.f);
+    }
+}
+
+/* The tree has been moved up for the keyboard on the screen, a popup has not. */
+static void test_keyboard_pan(void)
+{
+    DrScene s;
+    DrNode *rows, *item;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvNode menu;
+    LnvVec2 at;
+    if (!dr_scene(&s)) return;
+    rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
+    dr_types(rows, "app/card");
+    LNV_CHECK_OK(lnv_node_create(s.f.ui, LNV_WIDGET_ABSOLUTE, &menu));
+    LNV_CHECK_OK(lnv_node_set_length(s.f.ui, menu, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(s.f.ui, menu, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    item = dr_node(&s.f, menu, LNV_WIDGET_PANEL, "item", lnv_rect(0.0f, 0.0f, 20.0f, 20.0f));
+    dr_step(&s.f, 16);
+    dr_lift(&s);
+    s.f.ui->ime_pan_y = -50.0f;
+    at = lnv_uidrag_point_(s.f.ui, lnv_ui_get_node_(s.f.ui, rows->node), lnv_vec2(210.0f, 60.0f));
+    LNV_CHECK(at.x == 210.0f && at.y == 110.0f);
+    pd.content = menu;
+    LNV_CHECK_OK(lnv_ui_open_popup(s.f.ui, &pd));
+    at = lnv_uidrag_point_(s.f.ui, lnv_ui_get_node_(s.f.ui, item->node), lnv_vec2(210.0f, 60.0f));
+    LNV_CHECK_NEAR(at.y, 60.0f, 0.0f);
+    s.f.ui->ime_pan_y = 0.0f;
+    LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui));
+    lnv_node_destroy(s.f.ui, menu);
     dr_close(&s.f);
 }
 
@@ -2202,6 +2292,8 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.dwell", test_dwell},
     {"ui.drag.edge_scroll", test_edge_scroll},
     {"ui.drag.edge_scroll_nested", test_edge_scroll_nested},
+    {"ui.drag.edge_scroll_sideways", test_edge_scroll_sideways},
+    {"ui.drag.keyboard_pan", test_keyboard_pan},
     {"ui.drag.touch", test_touch},
     {"ui.drag.pen", test_pen},
     {"ui.drag.controls_in_a_card", test_controls_in_a_card},
