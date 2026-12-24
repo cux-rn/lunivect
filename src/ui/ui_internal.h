@@ -680,6 +680,7 @@ struct LnvUi {
     /* Deferred destroys during re-entrant callbacks */
     LnvVec deferred_destroys;    /* LnvNode */
     bool deferred_overflow;      /* a deferred destroy could not be queued (OOM): the flush scans for it */
+    LnvVec old_themes;           /* LnvTheme *: taken away in a callback, released by the flush */
     LnvVec widget_node_scratch;  /* monotonic LnvNode scratch stack for widgets (e.g. RadioButton groups) */
 
     /* Thread-safe posted tasks (lnv_ui_post) */

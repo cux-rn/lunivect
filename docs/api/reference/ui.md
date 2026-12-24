@@ -2328,7 +2328,8 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);
 Set the root theme of `ui` (RFC-0011 §8). Passing NULL resets to built-in Default Light (regular density).
 When hosted by `LnvApp`, prefer `lnv_app_set_theme()` — otherwise system theme/preference changes overwrite this.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
-@ownership `ui` retains `theme` and releases any previously bound root theme.
+@ownership `ui` retains `theme` and releases any previously bound root theme; one that is replaced in a callback stays
+           until the outermost callback has returned.
 @thread owner-thread
 @stability stable
 
@@ -2340,7 +2341,8 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);
 
 Set or clear a subtree-scoped theme override on `node` (RFC-0011 §8). Passing NULL clears the override.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
-@ownership `node` retains `theme` and releases any previously bound override.
+@ownership `node` retains `theme` and releases any previously bound override; one that is replaced in a callback stays
+           until the outermost callback has returned.
 @thread owner-thread
 @stability stable
 

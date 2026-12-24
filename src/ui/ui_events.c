@@ -2534,16 +2534,19 @@ void lnv_uiev_flush_prop_changes_(LnvUi *ui)
             const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pc.prop_id);
             if (n != NULL && pe != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
                 LnvValue old_pub, new_pub;
+                LnvUiStoredVal_ now; /* a handler can set the property again, and the node then has another list */
+                memset(&now, 0, sizeof(now));
                 lnv_uival_materialize_(ui, &pc.old_val, &old_pub);
                 (void)lnv_uiprop_eval_(ui, n, pe, &new_pub);
-                if (!lnv_uival_pub_equals_(&old_pub, &new_pub)) {
+                if (!lnv_uival_pub_equals_(&old_pub, &new_pub) && lnv_uival_copy_in_(ui, &new_pub, &now) == LNV_OK) {
                     LnvValueChangedEventArgs args;
                     args.property = pc.prop_id;
                     args.old_value = old_pub;
-                    args.new_value = new_pub;
+                    lnv_uival_materialize_(ui, &now, &args.new_value);
                     (void)lnv_uiev_dispatch_internal_(ui, pc.node, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT,
                                                       ui->has_frame ? ui->frame.time_ns : 0, false,
                                                       lnv_vec2(0.0f, 0.0f), NULL, &args);
+                    lnv_uival_free_(ui, &now);
                 }
             }
         }

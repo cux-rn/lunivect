@@ -2227,10 +2227,58 @@ static void test_variant_in_theme_oom(void)
     }
 }
 
+typedef struct StyleSwap_ {
+    LnvTheme *next;
+    bool of_node;
+    int heard;
+    LnvResult without_memory, with_memory;
+} StyleSwap_;
+
+static void style_on_swap_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    StyleSwap_ *s = (StyleSwap_ *)user;
+    s->heard++;
+    style_fail_at_ = 0;
+    s->without_memory = s->of_node ? lnv_node_set_theme(ui, ev->target, s->next) : lnv_ui_set_theme(ui, s->next);
+    style_fail_at_ = -1;
+    if (s->without_memory == LNV_OK) return;
+    LNV_CHECK(lnv_ui_effective_theme_(ui, ev->target) != s->next);
+    s->with_memory = s->of_node ? lnv_node_set_theme(ui, ev->target, s->next) : lnv_ui_set_theme(ui, s->next);
+}
+
+/* A theme that is taken away in a handler stays until that returns; without the memory to note it down nothing changes. */
+static void test_theme_kept_without_memory(void)
+{
+    int of_node;
+    for (of_node = 0; of_node < 2; ++of_node) {
+        StyleMarkUi_ f;
+        StyleSwap_ s;
+        LnvTheme *first = NULL;
+        LNV_REQUIRE(style_mark_open_(&f));
+        memset(&s, 0, sizeof(s));
+        s.of_node = of_node == 1;
+        LNV_CHECK_OK(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &s.next));
+        LNV_CHECK_OK(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &first));
+        LNV_CHECK_OK(s.of_node ? lnv_node_set_theme(f.ui, f.mark, first) : lnv_ui_set_theme(f.ui, first));
+        lnv_theme_release(first);
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.mark, LNV_PROP_FOCUSABLE, true));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.mark, LNV_UI_EVENT_FOCUS_GAINED, 0u, style_on_swap_, &s, NULL));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.mark, LNV_FOCUS_TAB));
+        LNV_CHECK_EQ_INT(s.heard, 1);
+        LNV_CHECK_EQ_INT(s.without_memory, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_OK(s.with_memory);
+        LNV_CHECK(lnv_ui_effective_theme_(f.ui, f.mark) == s.next);
+        LNV_CHECK_EQ_U64(f.ui->old_themes.count, 0u);
+        lnv_theme_release(s.next);
+        style_mark_close_(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
     {"ui.style.states_classes_and_disabled", test_states_classes_and_disabled},
+    {"ui.style.theme_kept_without_memory", test_theme_kept_without_memory},
     {"ui.style.transitions_reduced_motion_and_zero_alloc", test_transitions_reduced_motion_and_zero_alloc},
     {"ui.style.gradient_brush_state_zero_alloc", test_gradient_brush_state_zero_alloc},
     {"ui.style.themed_10k_node_memory_budget", test_themed_10k_node_memory_budget},

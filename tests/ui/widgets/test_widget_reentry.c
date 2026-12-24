@@ -163,6 +163,7 @@ typedef struct ReWorld_ {
     bool tell;          /* the model changes when a row is filled the next time */
     uint32_t moves;     /* what is done to `beside` when a row is filled the next time, 0: nothing */
     LnvNode beside[2];  /* before and after the view */
+    bool goodbye;       /* re_goodbye_ in the next unsubscribe */
     bool log;
 } ReWorld_;
 
@@ -180,6 +181,7 @@ static uint32_t re_rnd_(uint32_t n)
 
 static void re_act_(void);
 static void re_hurt_(void);
+static void re_goodbye_(void);
 
 /* The library is here in the code of the application. */
 static void re_called_(void)
@@ -199,6 +201,16 @@ static void re_called_(void)
     re_.depth++;
     re_act_();
     re_.depth--;
+}
+
+static void re_unsubscribed_(void)
+{
+    if (!re_.goodbye) {
+        re_called_();
+        return;
+    }
+    re_.goodbye = false;
+    re_goodbye_();
 }
 
 static ReModel_ *re_of_list_(const LnvListModel *m)
@@ -294,7 +306,7 @@ static void re_unsubscribe_(LnvListModel *m, uint64_t token)
     ReModel_ *w = re_of_list_(m);
     LNV_CHECK(token >= 1u && token <= RE_SUBS && w->lf[token - 1u] != NULL);
     w->lf[token - 1u] = NULL;
-    re_called_();
+    re_unsubscribed_();
 }
 
 static const LnvListModelVtbl re_list_vtbl_ = {(uint32_t)sizeof(LnvListModelVtbl), re_count_, re_key_, re_view_type_,
@@ -350,7 +362,7 @@ static void re_tree_unsubscribe_(LnvTreeModel *m, uint64_t token)
     ReModel_ *w = re_of_tree_(m);
     LNV_CHECK(token >= 1u && token <= RE_SUBS && w->tf[token - 1u] != NULL);
     w->tf[token - 1u] = NULL;
-    re_called_();
+    re_unsubscribed_();
 }
 
 static const LnvTreeModelVtbl re_tree_vtbl_ = {(uint32_t)sizeof(LnvTreeModelVtbl), re_child_count_, re_child_id_, re_has_children_,
@@ -1228,7 +1240,7 @@ static void test_reentry_random(void)
 
 /* ---- Every call of every function ------------------------------------------------------------ */
 
-enum { H_VIEW, H_PARENT, H_NO_MODEL, H_MODEL, H_NO_DELEGATE, H_CHANGE, H_MOVE, H_INSERT, H_REMOVE, H_CELLS, H_AGAIN, H_OTHER, H_COUNT };
+enum { H_VIEW, H_PARENT, H_NO_MODEL, H_MODEL, H_NO_DELEGATE, H_CHANGE, H_MOVE, H_INSERT, H_REMOVE, H_THEME, H_CELLS, H_AGAIN, H_OTHER, H_COUNT };
 
 typedef struct ReCall_ {
     uint32_t view;
@@ -1269,6 +1281,14 @@ static void re_hurt_(void)
     case H_REMOVE:
         w->count -= 3u;
         re_tell_(w, LNV_LIST_CHANGE_REMOVE, 0u, 3u, 0u);
+        break;
+    case H_THEME: /* the UI and the view get others several times, and nobody but the UI holds them */
+        for (i = 0u; i < 6u; ++i) {
+            LnvTheme *th = NULL;
+            LNV_CHECK_OK(lnv_theme_create_builtin(re_.ctx, i % 2u == 0u ? LNV_BUILTIN_THEME_DARK : LNV_BUILTIN_THEME_LIGHT, NULL, &th));
+            (void)(i < 3u ? lnv_ui_set_theme(ui, th) : lnv_node_set_theme(ui, view, i < 5u ? th : NULL));
+            lnv_theme_release(th);
+        }
         break;
     case H_CELLS:
         for (i = 0u; i < RE_CELLS; ++i) lnv_node_destroy(ui, re_.cell[i]);
@@ -1486,6 +1506,34 @@ static LnvResult rc_menu_open_(LnvUi *ui, LnvNode n) { return lnv_menu_open(ui, 
 static LnvResult rc_menu_close_(LnvUi *ui, LnvNode n) { lnv_menu_close(ui, n); return LNV_OK; }
 static void rb_menu_(LnvUi *ui, LnvNode n) { (void)rc_menu_open_(ui, n); LNV_CHECK_OK(re_step_(16)); rb_child_(ui, n); }
 
+/* The mouse moves over the view and clicks in it, and then come some keys. */
+static LnvResult rc_input_(LnvUi *ui, LnvNode n)
+{
+    static const LnvKey keys[] = {LNV_KEY_DOWN, LNV_KEY_RIGHT, LNV_KEY_RETURN, LNV_KEY_UP, LNV_KEY_ESCAPE, LNV_KEY_END};
+    const LnvRect r = lnv_node_window_bounds(ui, n);
+    LnvEvent ev;
+    uint32_t i;
+    if (ui->callback_depth > 0u) return LNV_OK; /* it is the application that does it again: these come from outside */
+    memset(&ev, 0, sizeof(ev));
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    for (i = 0u; i < 6u; ++i) {
+        ev.u.pointer.x = r.x + 30.0f + (i < 3u ? 0.0f : 25.0f);
+        ev.u.pointer.y = r.y + (i < 3u ? 8.0f : 45.0f);
+        ev.type = i % 3u == 0u ? LNV_EVENT_POINTER_MOVE : (i % 3u == 1u ? LNV_EVENT_POINTER_DOWN : LNV_EVENT_POINTER_UP);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    for (i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        ev.u.key.key = keys[i];
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+    return re_step_(16);
+}
+
+static void rb_grid_new_(LnvUi *ui, LnvNode n) { LNV_CHECK_OK(lnv_property_grid_refresh(ui, n)); } /* it measures its names again */
+
 static const ReCall_ re_calls_of_[] = {
     {V_LIST, "list set_model", rc_set_model_, rb_list_selected_, false},
     {V_LIST, "list set_model(NULL)", rc_no_model_, NULL, false},
@@ -1576,6 +1624,24 @@ static const ReCall_ re_calls_of_[] = {
     {V_DIALOG, "dialog close", rc_dialog_close_, rb_dialog_, true},
     {V_MENU, "menu open", rc_menu_open_, rb_outside_, true},
     {V_MENU, "menu close", rc_menu_close_, rb_menu_, true},
+    {V_LIST, "list input", rc_input_, rb_list_selected_, true},
+    {V_TILES, "tiles input", rc_input_, rb_list_selected_, true},
+    {V_HEIGHTS, "heights input", rc_input_, NULL, true},
+    {V_TREE, "tree input", rc_input_, rb_tree_open_, true},
+    {V_TABLE, "table input", rc_input_, rb_table_selected_, true},
+    {V_GRID, "grid input", rc_input_, rb_grid_new_, true},
+    {V_COMBO, "combo input", rc_input_, rb_combo_open_, true},
+    {V_EDIT, "edit input", rc_input_, rb_combo_open_, true},
+    {V_DOCK, "dock input", rc_input_, NULL, true},
+    {V_TEXT, "text input", rc_input_, rb_text_, true},
+    {V_SPIN, "spin input", rc_input_, NULL, true},
+    {V_RICH, "rich input", rc_input_, NULL, true},
+    {V_TOAST, "toast input", rc_input_, rb_toast_, true},
+    {V_PALETTE, "palette input", rc_input_, rb_palette_, true},
+    {V_MENU_BAR, "menu bar input", rc_input_, NULL, true},
+    {V_TOOL_BAR, "tool bar input", rc_input_, NULL, true},
+    {V_DIALOG, "dialog input", rc_input_, rb_dialog_, true},
+    {V_MENU, "menu input", rc_input_, rb_menu_, true},
 };
 
 static uint32_t re_open_rows_(LnvNode n, uint64_t id)
@@ -1646,7 +1712,7 @@ static void re_tidy_(uint32_t v, LnvNode view)
 
 static const char *const re_harms_[H_COUNT] = {"destroys the view", "destroys its parent", "takes the model", "gives another model",
                                                "takes the delegate", "changes the model", "moves a row", "adds rows",
-                                               "removes rows", "destroys the cells", "calls it again", "calls another function"};
+                                               "removes rows", "changes the themes", "destroys the cells", "calls it again", "calls another function"};
 
 /* The application does each harm in the first call that it gets from this function, in the second and so on. Returns how many
  * calls there are. */
@@ -2091,6 +2157,53 @@ static LnvResult re_refusing_subscribe_(LnvListModel *m, LnvListModelChangedFn f
     return re_refuses_ ? LNV_ERR_OUT_OF_MEMORY : re_subscribe_(m, fn, user, out_token);
 }
 
+static uint32_t re_goodbyes_;
+
+/* A row or a model hears that the UI goes, and the application does with it what it does at any other time. */
+static void re_goodbye_(void)
+{
+    const uint32_t some[2] = {1u, 3u};
+    const LnvNode view = re_.view[re_.target];
+    LnvTheme *th = NULL;
+    re_goodbyes_++;
+    if (re_.target <= V_HEIGHTS) {
+        (void)lnv_list_view_scroll_to_index(re_.ui, view, 11u, 0u, false);
+        (void)lnv_list_view_set_selection(re_.ui, view, some, 2u);
+    } else if (re_.target == V_TREE) {
+        (void)lnv_tree_view_select_node(re_.ui, view, 3u, true);
+        (void)lnv_tree_view_expand(re_.ui, view, 3u);
+    } else {
+        (void)lnv_table_view_set_selected_row(re_.ui, view, 2u, false);
+    }
+    (void)lnv_node_set_float(re_.ui, view, LNV_PROP_OPACITY, 0.5f);
+    LNV_CHECK_OK(lnv_theme_create_builtin(re_.ctx, LNV_BUILTIN_THEME_DARK, NULL, &th));
+    (void)lnv_ui_set_theme(re_.ui, th);
+    (void)lnv_node_set_theme(re_.ui, view, th);
+    lnv_theme_release(th);
+    (void)re_set_model_(re_.target, 1u);
+    (void)re_set_delegate_(re_.target, true);
+}
+
+/* The whole UI goes, and the application uses the view in the unsubscribe that comes from that, the scrolling and the selection
+ * too (KI-2048): nothing is left over (re_close_). */
+static void test_reentry_ui_goes(void)
+{
+    static uint32_t seen;
+    uint32_t v;
+    for (v = V_LIST; v <= V_TABLE; ++v) {
+        LNV_REQUIRE(re_open_(1u, v, v + 1u));
+        re_.target = v;
+        seen = re_goodbyes_;
+        re_.goodbye = true;
+        re_close_();
+        LNV_CHECK(re_goodbyes_ > seen);
+        if (lnv_test_current_failed()) {
+            printf("  view %u\n", (unsigned)v);
+            return;
+        }
+    }
+}
+
 /* A view keeps its model when another one refuses, and has none left over when the same one refuses. */
 static void test_reentry_refused_model(void)
 {
@@ -2150,6 +2263,7 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_removed_by_a_key", test_rows_removed_by_a_key},
     {"ui.pro.reentry_refused_model", test_reentry_refused_model},
     {"ui.pro.reentry_toast_clear", test_reentry_toast_clear},
+    {"ui.pro.reentry_ui_goes", test_reentry_ui_goes},
     {"ui.pro.reentry_every_call", test_reentry_every_call},
     {"ui.pro.reentry_semantic_actions", test_reentry_semantic_actions},
     {"ui.pro.reentry_random", test_reentry_random},

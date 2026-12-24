@@ -2180,6 +2180,23 @@ bool lnv_node_has_class(const LnvUi *ui, LnvNode node, const char *style_class)
     return false;
 }
 
+/* A callback of the application can take a theme away while a widget still has a name out of it: then the theme goes when the
+ * nodes go that were destroyed in there. If that cannot be noted down, the old one stays set. Takes `next` over. */
+static LnvResult lnv_uistyle_swap_theme_(LnvUi *ui, LnvTheme **theme, LnvTheme *next)
+{
+    if (*theme != NULL && ui->callback_depth > 0u) {
+        const LnvResult r = lnv_vec_push(&ui->old_themes, theme);
+        if (r != LNV_OK) {
+            if (next != NULL) lnv_theme_release(next);
+            return r;
+        }
+    } else if (*theme != NULL) {
+        lnv_theme_release(*theme);
+    }
+    *theme = next;
+    return LNV_OK;
+}
+
 LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme)
 {
     LnvTheme *next = NULL;
@@ -2197,8 +2214,8 @@ LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme)
         r = lnv_theme_create_builtin(ui->ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &next);
         if (r != LNV_OK) return r;
     }
-    if (ui->theme != NULL) lnv_theme_release(ui->theme);
-    ui->theme = next;
+    r = lnv_uistyle_swap_theme_(ui, &ui->theme, next);
+    if (r != LNV_OK) return r;
     ui->style_gc_needed = true;
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
     return LNV_OK;
@@ -2221,8 +2238,8 @@ LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme)
         lnv_theme_retain(theme);
     }
     had_theme = (n->theme != NULL);
-    if (n->theme != NULL) lnv_theme_release(n->theme);
-    n->theme = theme;
+    r = lnv_uistyle_swap_theme_(ui, &n->theme, theme);
+    if (r != LNV_OK) return r;
     if (!had_theme && theme != NULL) ui->subtree_theme_node_count++;
     else if (had_theme && theme == NULL && ui->subtree_theme_node_count > 0u) ui->subtree_theme_node_count--;
     ui->style_gc_needed = true;
