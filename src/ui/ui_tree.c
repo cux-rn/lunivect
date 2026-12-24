@@ -605,6 +605,7 @@ void lnv_ui_destroy(LnvUi *ui)
         return;
     }
     lnv_ui_run_late_(ui, false); /* an instance of a layout can wait for its end; the nodes go anyway */
+    if (ui->drag != NULL) ui->drag->hooks->destroy(ui); /* its source hears of the end while everything is still there */
     ctx = ui->ctx;
     alloc = ui->alloc;
 
@@ -970,6 +971,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
 
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
+    if (ui->drag != NULL) ui->drag->hooks->updated(ui);
     return r != LNV_OK ? r : bound;
 }
 
@@ -1113,6 +1115,11 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         (void)lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_destroy: root node cannot be destroyed");
         return;
+    }
+    if (ui->drag != NULL) {
+        ui->drag->hooks->node_leaving(ui, node);
+        n = lnv_ui_get_node_(ui, node);
+        if (n == NULL) return;
     }
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */

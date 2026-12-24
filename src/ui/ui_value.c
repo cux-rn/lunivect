@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "lunivect/ui_drag.h"
 
 #include <math.h>
 #include <string.h>
@@ -284,6 +285,18 @@ LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, cons
             if (!lnv_uitext_parse_features_(val->u.str.ptr, val->u.str.len, features, &count)) {
                 return LNV_ERR_INVALID_ARGUMENT;
             }
+        } else if (prop->id == LNV_PROP_DROP_TYPES) {
+            uint32_t entries = 1u, len = 0u, k;
+            if (val->u.str.len > LNV_UI_MAX_DROP_TYPES_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+            for (k = 0u; k < (uint32_t)val->u.str.len; ++k) {
+                if (val->u.str.ptr[k] == ',') {
+                    entries++;
+                    len = 0u;
+                } else if ((len > 0u || val->u.str.ptr[k] != ' ') && ++len > LNV_TRANSFER_MAX_TYPE_LEN) {
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+            }
+            if (entries > LNV_UI_MAX_DROP_TYPES) return LNV_ERR_LIMIT_EXCEEDED;
         }
         return LNV_OK;
     case LNV_VALUE_ENUM:

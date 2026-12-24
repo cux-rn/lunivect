@@ -981,6 +981,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_events.c
         ui/test_ui_scroll.c
         ui/test_ui_effects.c
+        ui/test_ui_drag.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
@@ -1036,6 +1037,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.effects COMMAND lnv_ui_tests ui.effects.)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
+    set_tests_properties(ui.drag PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
     set_tests_properties(ui.text PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
@@ -1337,6 +1340,7 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_widgets.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pro.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_workbench.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_drag.h")
     endif()
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")

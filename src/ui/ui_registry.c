@@ -220,15 +220,12 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"filter", LNV_PROP_FILTER},
     {"boxShadow", LNV_PROP_BOX_SHADOW},
     {"backdropFilter", LNV_PROP_BACKDROP_FILTER},
+    {"dropTypes", LNV_PROP_DROP_TYPES},
+    {"dropActions", LNV_PROP_DROP_ACTIONS},
 };
 
-typedef struct LnvUiCoreEventSeed_ {
-    const char *name;
-    LnvUiEventType id;
-    uint32_t routing;
-} LnvUiCoreEventSeed_;
-
-static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
+/* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
+static const LnvMetaEvent_ lnv_uireg_core_events_[] = {
     {"onPointerDown", LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_TUNNEL_BUBBLE},
     {"onPointerUp", LNV_UI_EVENT_POINTER_UP, LNV_ROUTING_TUNNEL_BUBBLE},
     {"onPointerMove", LNV_UI_EVENT_POINTER_MOVE, LNV_ROUTING_TUNNEL_BUBBLE},
@@ -242,35 +239,17 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onTextEditing", LNV_UI_EVENT_TEXT_EDITING, LNV_ROUTING_TUNNEL_BUBBLE},
     {"onFocusGained", LNV_UI_EVENT_FOCUS_GAINED, LNV_ROUTING_DIRECT},
     {"onFocusLost", LNV_UI_EVENT_FOCUS_LOST, LNV_ROUTING_DIRECT},
-    {"onClick", LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE},
     {"onDoubleClick", LNV_UI_EVENT_DOUBLE_CLICK, LNV_ROUTING_BUBBLE},
     {"onLongPress", LNV_UI_EVENT_LONG_PRESS, LNV_ROUTING_BUBBLE},
     {"onDragStart", LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE},
     {"onDragMove", LNV_UI_EVENT_DRAG_MOVE, LNV_ROUTING_BUBBLE},
     {"onDragEnd", LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE},
-    {"onScroll", LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE},
     {"onValueChanged", LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE},
     {"onPropertyChanged", LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT},
     {"onTimer", LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT},
     {"onPopupClosed", LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT},
     {"onKeyChordPending", LNV_UI_EVENT_KEY_CHORD_PENDING, LNV_ROUTING_DIRECT},
     {"onKeyChordCancelled", LNV_UI_EVENT_KEY_CHORD_CANCELLED, LNV_ROUTING_DIRECT},
-    {"onChange", LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE},
-    {"onSubmit", LNV_UI_EVENT_SUBMIT, LNV_ROUTING_BUBBLE},
-    {"onValueCommitted", LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE},
-    {"onItemActivate", LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE},
-    {"onResize", LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE},
-    {"onSelectionChange", LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE},
-    {"onClose", LNV_UI_EVENT_CLOSE, LNV_ROUTING_DIRECT},
-    {"onTabChange", LNV_UI_EVENT_TAB_CHANGE, LNV_ROUTING_BUBBLE},
-    {"onTabCloseRequested", LNV_UI_EVENT_TAB_CLOSE_REQUESTED, LNV_ROUTING_BUBBLE},
-    {"onSortRequest", LNV_UI_EVENT_SORT_REQUEST, LNV_ROUTING_BUBBLE},
-    {"onPropertyChange", LNV_UI_EVENT_PROPERTY_CHANGE, LNV_ROUTING_BUBBLE},
-    {"onActivePanelChange", LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, LNV_ROUTING_BUBBLE},
-    {"onLayoutChange", LNV_UI_EVENT_LAYOUT_CHANGE, LNV_ROUTING_BUBBLE},
-    {"onPanelClose", LNV_UI_EVENT_PANEL_CLOSE, LNV_ROUTING_BUBBLE},
-    {"onToastAction", LNV_UI_EVENT_TOAST_ACTION, LNV_ROUTING_BUBBLE},
-    {"onColumnStateChange", LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_ROUTING_BUBBLE},
 };
 
 static uint32_t lnv_uireg_lookup_map_(const LnvUiBuiltinIdMap_ *map, size_t count, const char *name)
@@ -479,44 +458,13 @@ static void lnv_uireg_merge_callbacks_(LnvWidgetCallbacks *dst, const LnvWidgetC
     dst->size = (uint32_t)sizeof(LnvWidgetCallbacks);
     if (base != NULL) *dst = *base;
     if (over != NULL) {
-        if (over->init != NULL) dst->init = over->init;
-        if (over->fini != NULL) dst->fini = over->fini;
-        if (over->measure != NULL) dst->measure = over->measure;
-        if (over->arrange != NULL) dst->arrange = over->arrange;
-        if (over->draw != NULL) dst->draw = over->draw;
-        if (over->event != NULL) dst->event = over->event;
-        if (over->semantics != NULL) dst->semantics = over->semantics;
-        if (over->property_changed != NULL) dst->property_changed = over->property_changed;
-        if (over->hit_test != NULL) dst->hit_test = over->hit_test;
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_virtual_children) &&
-            over->semantic_virtual_children != NULL) {
-            dst->semantic_virtual_children = over->semantic_virtual_children;
-        }
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_info) && over->semantic_info != NULL) {
-            dst->semantic_info = over->semantic_info;
-        }
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_action) && over->semantic_action != NULL) {
-            dst->semantic_action = over->semantic_action;
-        }
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_focused_sub_id) &&
-            over->semantic_focused_sub_id != NULL) {
-            dst->semantic_focused_sub_id = over->semantic_focused_sub_id;
-        }
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_hit_test_sub_id) &&
-            over->semantic_hit_test_sub_id != NULL) {
-            dst->semantic_hit_test_sub_id = over->semantic_hit_test_sub_id;
-        }
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_text_unit_range) &&
-            over->semantic_text_unit_range != NULL) {
-            dst->semantic_text_unit_range = over->semantic_text_unit_range;
-        }
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_text_rects) &&
-            over->semantic_text_rects != NULL) {
-            dst->semantic_text_rects = over->semantic_text_rects;
-        }
-        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_text_hit_test) &&
-            over->semantic_text_hit_test != NULL) {
-            dst->semantic_text_hit_test = over->semantic_text_hit_test;
+        /* From `init` on there are only pointers to functions, as many as `size` says. */
+        size_t at = offsetof(LnvWidgetCallbacks, init);
+        size_t end = over->size < sizeof(*dst) ? over->size : sizeof(*dst);
+        for (; at + sizeof(void (*)(void)) <= end; at += sizeof(void (*)(void))) {
+            void (*fn)(void);
+            memcpy(&fn, (const char *)over + at, sizeof(fn));
+            if (fn != NULL) memcpy((char *)dst + at, &fn, sizeof(fn));
         }
     }
 }
@@ -886,6 +834,16 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
     return LNV_OK;
 }
 
+static LnvResult lnv_uireg_add_events_(LnvUi *ui, const LnvMetaEvent_ *events, uint32_t count)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        LnvResult r = lnv_uireg_add_event_(ui, events[i].name, events[i].routing, events[i].id, NULL);
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+
 LnvResult lnv_uireg_init_(LnvUi *ui)
 {
     size_t i;
@@ -899,11 +857,10 @@ LnvResult lnv_uireg_init_(LnvUi *ui)
     ui->next_custom_prop_id = LNV_UI_CUSTOM_ID_FIRST;
     ui->next_custom_event_id = LNV_UI_CUSTOM_ID_FIRST;
 
-    for (i = 0u; i < sizeof(lnv_uireg_core_events_) / sizeof(lnv_uireg_core_events_[0]); ++i) {
-        r = lnv_uireg_add_event_(ui, lnv_uireg_core_events_[i].name, lnv_uireg_core_events_[i].routing,
-                                 lnv_uireg_core_events_[i].id, NULL);
-        if (r != LNV_OK) return r;
-    }
+    r = lnv_uireg_add_events_(ui, lnv_uireg_core_events_,
+                              (uint32_t)(sizeof(lnv_uireg_core_events_) / sizeof(lnv_uireg_core_events_[0])));
+    if (r == LNV_OK) r = lnv_uireg_add_events_(ui, lnv_meta_events_, lnv_meta_event_count_);
+    if (r != LNV_OK) return r;
 
     /* Built-in base classes registered at UI creation (RFC-0011 §6). */
     r = lnv_uireg_register_internal_(ui, &lnv_meta_widget_node_, true, true, NULL);

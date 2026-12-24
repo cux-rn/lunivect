@@ -13,7 +13,7 @@
 #define LNV_UI_MAX_CLASS_NAME_LEN 128u
 #define LNV_UI_MANAGED_STATES_                                                                    \
     (LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE |          \
-     LNV_STATE_DISABLED)
+     LNV_STATE_DISABLED | LNV_STATE_DROP_TARGET | LNV_STATE_DRAGGED)
 #define LNV_UI_RESERVED_STATES_ 0xFF00u
 
 /* ==== Immutable LnvTheme Storage (Any-Thread, Self-Owned Memory) ============================= */
@@ -1836,6 +1836,13 @@ LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node)
     return lnv_uistyle_reconcile_rec_(ui, node, parent_h, eff_theme, parent_disabled, false);
 }
 
+LnvResult lnv_uistyle_reconcile_root_(LnvUi *ui, LnvNode node, LnvNode from)
+{
+    const LnvUiNode_ *fn = from.id != 0u ? lnv_ui_get_node_(ui, from) : NULL;
+    bool disabled = fn != NULL && (fn->states & LNV_STATE_DISABLED) != 0u;
+    return lnv_uistyle_reconcile_rec_(ui, node, from, lnv_uistyle_effective_theme_(ui, fn), disabled, false);
+}
+
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
 {
     LnvNode no_parent = {0u};
@@ -1847,11 +1854,7 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
     for (i = 0u; r == LNV_OK && i < ui->popups.count; ++i) {
         LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
         if (lnv_ui_get_node_(ui, ph) != NULL) {
-            LnvNode ip_h = lnv_uipop_inherit_parent_(ui, ph);
-            const LnvUiNode_ *ip_n = ip_h.id != 0u ? lnv_ui_get_node_(ui, ip_h) : NULL;
-            const LnvTheme *ip_theme = lnv_uistyle_effective_theme_(ui, ip_n);
-            bool ip_disabled = (ip_n != NULL && (ip_n->states & LNV_STATE_DISABLED) != 0u);
-            r = lnv_uistyle_reconcile_rec_(ui, ph, ip_h, ip_theme, ip_disabled, false);
+            r = lnv_uistyle_reconcile_root_(ui, ph, lnv_uipop_inherit_parent_(ui, ph));
         }
     }
     /* Reconcile detached secondary viewport roots (attached ones are already visited from ui->root). */
@@ -1860,12 +1863,7 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
         {
             LnvNode vr = ui->viewports[i].root;
             const LnvUiNode_ *vn = lnv_ui_get_node_(ui, vr);
-            if (vn != NULL && vn->parent.id == 0u) {
-                const LnvUiNode_ *rn = lnv_ui_get_node_(ui, ui->root);
-                const LnvTheme *rt = lnv_uistyle_effective_theme_(ui, rn);
-                bool rd = (rn != NULL && (rn->states & LNV_STATE_DISABLED) != 0u);
-                r = lnv_uistyle_reconcile_rec_(ui, vr, ui->root, rt, rd, false);
-            }
+            if (vn != NULL && vn->parent.id == 0u) r = lnv_uistyle_reconcile_root_(ui, vr, ui->root);
         }
     }
     return r;

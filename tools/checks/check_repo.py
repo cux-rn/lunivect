@@ -104,6 +104,9 @@ ALLOWED_INTERNAL_INCLUDES = {
     # Accepted RFC-0011 §4.4 (note of 2026-12-24): the UI shows the first value of an animation at once. UI depends on
     # Animation already; the header has nothing but the function that tells this value.
     ("ui", "src/animation/anim_peek.h"),
+    # Accepted RFC-0040 §3.1: Platform and UI read and write lists of files ("text/uri-list") with the same code.
+    ("platform", "src/core/transfer_internal.h"),
+    ("ui", "src/core/transfer_internal.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).

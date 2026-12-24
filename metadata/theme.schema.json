@@ -77,7 +77,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "enum": ["hover", "pressed", "focused", "focusVisible", "disabled", "checked", "selected", "invalid"]
+            "enum": ["hover", "pressed", "focused", "focusVisible", "disabled", "checked", "selected", "invalid", "dropTarget", "dragged"]
           }
         },
         "setters": {

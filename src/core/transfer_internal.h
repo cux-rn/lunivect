@@ -1,0 +1,40 @@
+/*
+ * Lunivect Core - lists of files as "text/uri-list" (RFC 2483), shared by Platform and UI (RFC-0040 §3.1).
+ * SPDX-License-Identifier: MIT
+ *
+ * Internal header: never included in a public one.
+ */
+#ifndef LUNIVECT_CORE_TRANSFER_INTERNAL_H
+#define LUNIVECT_CORE_TRANSFER_INTERNAL_H
+
+#include "lunivect/core.h"
+
+LNV_EXTERN_C_BEGIN
+
+#define LNV_TRANSFER_MAX_PATH_BYTES_ 4096u                  /* one path */
+#define LNV_TRANSFER_MAX_FILE_BYTES_ (16u * 1024u * 1024u)  /* all paths of a list */
+
+/* A POSIX path from the root, a drive with a slash, or a UNC path. */
+bool lnv_transfer_is_abs_path_(const char *path, size_t len);
+
+/* Writes `count` absolute paths as file: URLs, each followed by CRLF, and a NUL. `out_buf` NULL: only measures. */
+LnvResult lnv_transfer_encode_uri_list_(const char *const *paths, uint32_t count, size_t max_bytes,
+                                        char *out_buf, size_t out_cap, size_t *out_len);
+
+typedef struct LnvTransferFiles_ {
+    const char *const *paths;    /* absolute, valid UTF-8, in `block`; NULL without files */
+    uint32_t count;
+    uint32_t skipped;            /* lines that are not local files or cannot be named */
+    void *block;
+    size_t block_size;
+} LnvTransferFiles_;
+
+/* Reads a list from anybody: ends at the first NUL, ignores comments, and counts what it cannot use. After an error
+ * `out` is empty. LNV_ERR_LIMIT_EXCEEDED: more than LNV_TRANSFER_MAX_FILES or _MAX_FILE_BYTES_. */
+LnvResult lnv_transfer_decode_uri_list_(const LnvAllocator *alloc, const uint8_t *data, size_t size,
+                                        LnvTransferFiles_ *out);
+void lnv_transfer_files_free_(const LnvAllocator *alloc, LnvTransferFiles_ *files);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_CORE_TRANSFER_INTERNAL_H */

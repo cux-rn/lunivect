@@ -23,7 +23,8 @@ set(LNV_CORE_SOURCES
     event.c
     context.c
     undo.c
-    settings.c)
+    settings.c
+    transfer.c)
 list(TRANSFORM LNV_CORE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_CORE_SOURCES ${LNV_CORE_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

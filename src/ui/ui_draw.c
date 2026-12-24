@@ -91,7 +91,7 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
     return false;
 }
 
-static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
+void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
     uint32_t pushes = 0u;
     float opacity = 1.0f;
@@ -115,6 +115,7 @@ static void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ 
             if (ov.type == LNV_VALUE_FLOAT) opacity = ov.u.f;
         }
     }
+    if ((n->states & LNV_STATE_DRAGGED) != 0u && ui->drag != NULL) opacity *= ui->drag->source_opacity;
     if (opacity <= 0.0f) return;
     fx = n->layout_cache.flags;
 
@@ -362,6 +363,7 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
         }
         lnv_uidraw_node_rec_(ui, canvas, pn);
     }
+    if (ui->drag != NULL) ui->drag->hooks->draw(ui, viewport, canvas);
 
     ui->in_draw = false;
     ui->draw_active_viewport = LNV_VIEWPORT_MAIN;
