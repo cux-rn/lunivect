@@ -59,8 +59,9 @@ static void re_really_free_(ReFreed_ *k)
 static void *re_alloc_(void *user, size_t size, size_t align)
 {
     const LnvAllocator *a = lnv_default_allocator();
-    void *p = a->alloc(a->user, size, align);
+    void *p;
     LNV_UNUSED(user);
+    p = a->alloc(a->user, size, align);
     if (p != NULL) re_heap_.live++;
     return p;
 }
@@ -151,6 +152,7 @@ typedef struct ReWorld_ {
     uint32_t armed;     /* the call from now on in which the application does `hurt`, 0: none */
     uint32_t hurt;
     uint32_t target;    /* the view that it is done to */
+    bool tell;          /* the model changes when a row is filled the next time */
     bool log;
 } ReWorld_;
 
@@ -400,10 +402,16 @@ static void re_fill_(LnvUi *ui, LnvNode n, float v)
     re_called_();
 }
 
+static LnvResult rc_remove_(LnvUi *ui, LnvNode n);
+
 static void re_bind_item_(LnvUi *ui, LnvNode n, const LnvListModel *m, uint32_t index, void *user)
 {
     LNV_UNUSED(m);
     LNV_UNUSED(user);
+    if (re_.tell) {
+        re_.tell = false;
+        (void)rc_remove_(ui, n);
+    }
     re_fill_(ui, n, (float)index);
 }
 
@@ -1147,7 +1155,7 @@ static void test_reentry_random(void)
 
 /* ---- Every call of every function ------------------------------------------------------------ */
 
-enum { H_VIEW, H_PARENT, H_NO_MODEL, H_MODEL, H_NO_DELEGATE, H_CHANGE, H_CELLS, H_AGAIN, H_COUNT };
+enum { H_VIEW, H_PARENT, H_NO_MODEL, H_MODEL, H_NO_DELEGATE, H_CHANGE, H_CELLS, H_AGAIN, H_OTHER, H_COUNT };
 
 typedef struct ReCall_ {
     uint32_t view;
@@ -1182,7 +1190,31 @@ static void re_hurt_(void)
     case H_CELLS:
         for (i = 0u; i < RE_CELLS; ++i) lnv_node_destroy(ui, re_.cell[i]);
         break;
-    default: if (re_call_ != NULL) (void)re_call_->fn(ui, view); break;
+    case H_AGAIN: if (re_call_ != NULL) (void)re_call_->fn(ui, view); break;
+    default: { /* something else that changes the same view */
+        const uint32_t some[] = {0u, 2u, 4u, 6u, 8u, 10u};
+        const char *const items[] = {"red", "blue"};
+        bool open = false;
+        if (re_.target <= V_HEIGHTS) {
+            (void)lnv_list_view_set_selection(ui, view, some, 6u);
+        } else if (re_.target == V_TREE) {
+            (void)lnv_tree_view_is_expanded(ui, view, 3u, &open);
+            (void)(open ? lnv_tree_view_collapse(ui, view, 3u) : lnv_tree_view_expand(ui, view, 3u));
+        } else if (re_.target == V_TABLE) {
+            (void)re_set_columns_(V_TABLE, 2u);
+            (void)lnv_table_view_set_selected_row(ui, view, 6u, false);
+        } else if (re_.target == V_GRID) {
+            (void)lnv_property_grid_toggle_group(ui, view, "two");
+        } else if (re_.target == V_COMBO || re_.target == V_EDIT) {
+            (void)lnv_combo_box_set_items(ui, view, items, 2u);
+            (void)lnv_node_set_bool(ui, view, LNV_PROP_EDITABLE, re_.target == V_COMBO);
+        } else if (re_.target == V_DOCK) {
+            (void)lnv_dock_space_remove_panel(ui, view, "p0");
+        } else if (re_.target == V_TOAST) {
+            (void)lnv_toast_host_clear(ui, view);
+        }
+        break;
+    }
     }
 }
 
@@ -1248,6 +1280,14 @@ static LnvResult rc_remove_(LnvUi *ui, LnvNode n)
     return LNV_OK;
 }
 
+static LnvResult rc_touch_(LnvUi *ui, LnvNode n)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(n);
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_UPDATE, 1u, 3u, 0u);
+    return LNV_OK;
+}
+
 static LnvResult rc_update_(LnvUi *ui, LnvNode n)
 {
     LNV_UNUSED(n);
@@ -1258,6 +1298,15 @@ static LnvResult rc_list_scroll_(LnvUi *ui, LnvNode n) { return lnv_list_view_sc
 static LnvResult rc_list_select_(LnvUi *ui, LnvNode n) { const uint32_t s[2] = {1u, 3u}; return lnv_list_view_set_selection(ui, n, s, 2u); }
 static LnvResult rc_list_clear_(LnvUi *ui, LnvNode n) { return lnv_list_view_clear_selection(ui, n); }
 static void rb_list_selected_(LnvUi *ui, LnvNode n) { (void)rc_list_select_(ui, n); }
+static void rb_list_told_(LnvUi *ui, LnvNode n) /* the list has been told of a change while it was busy */
+{
+    (void)rc_list_select_(ui, n);
+    (void)re_set_delegate_(re_.target, true);
+    re_.tell = true;
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK(!re_.tell);
+}
+
 static LnvResult rc_tree_expand_(LnvUi *ui, LnvNode n) { return lnv_tree_view_expand(ui, n, 3u); }
 static LnvResult rc_tree_collapse_(LnvUi *ui, LnvNode n) { return lnv_tree_view_collapse(ui, n, 3u); }
 static void rb_tree_open_(LnvUi *ui, LnvNode n) { (void)lnv_tree_view_expand(ui, n, 3u); LNV_CHECK_OK(re_step_(16)); (void)lnv_tree_view_select_node(ui, n, 30u, false); }
@@ -1364,7 +1413,9 @@ static const ReCall_ re_calls_of_[] = {
     {V_LIST, "list model reset", rc_change_, rb_list_selected_, true},
     {V_LIST, "list model insert", rc_insert_, rb_list_selected_, true},
     {V_LIST, "list model remove", rc_remove_, rb_list_selected_, true},
+    {V_LIST, "list model update", rc_touch_, rb_list_selected_, true},
     {V_LIST, "list update", rc_update_, rb_tree_dirty_, true},
+    {V_LIST, "list update, told of a change", rc_update_, rb_list_told_, true},
     {V_TILES, "tiles set_model", rc_set_model_, rb_list_selected_, false},
     {V_TILES, "tiles set_delegate", rc_set_delegate_, NULL, false},
     {V_TILES, "tiles model remove", rc_remove_, rb_list_selected_, true},
@@ -1384,6 +1435,7 @@ static const ReCall_ re_calls_of_[] = {
     {V_TREE, "tree model reset", rc_change_, rb_tree_open_, true},
     {V_TREE, "tree model insert", rc_insert_, rb_tree_open_, true},
     {V_TREE, "tree model remove", rc_remove_, rb_tree_open_, true},
+    {V_TREE, "tree model update", rc_touch_, rb_tree_open_, true},
     {V_TREE, "tree update", rc_update_, rb_tree_dirty_, true},
     {V_TABLE, "table set_columns", rc_table_columns_, NULL, false},
     {V_TABLE, "table set_column_states", rc_table_states_, NULL, false},
@@ -1397,6 +1449,7 @@ static const ReCall_ re_calls_of_[] = {
     {V_TABLE, "table model reset", rc_change_, rb_table_selected_, true},
     {V_TABLE, "table model insert", rc_insert_, rb_table_selected_, true},
     {V_TABLE, "table model remove", rc_remove_, rb_table_selected_, true},
+    {V_TABLE, "table model update", rc_touch_, rb_table_selected_, true},
     {V_TABLE, "table update", rc_update_, rb_tree_dirty_, true},
     {V_GRID, "grid set_source(NULL)", rc_no_model_, NULL, false},
     {V_GRID, "grid refresh", rc_grid_refresh_, NULL, false},
@@ -1455,7 +1508,7 @@ static uint32_t re_open_rows_(LnvNode n, uint64_t id)
 static void re_matches_(uint32_t v, LnvNode n)
 {
     const ReModel_ *w = NULL;
-    uint32_t i, k, subs = 0u, rows, got = 0u;
+    uint32_t i, k, subs = 0u, rows, got = 0u, some[4];
     if (v > V_TABLE) return;
     for (i = 0u; i < RE_MODELS; ++i) {
         for (k = 0u; k < RE_SUBS; ++k) {
@@ -1472,6 +1525,10 @@ static void re_matches_(uint32_t v, LnvNode n)
         LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, n, &got));
         LNV_CHECK_EQ_U64(got, rows);
     } else if (v == V_TABLE) {
+        if (w == &re_.model[1] && re_.hurt != H_OTHER) { /* that one came later than any selection */
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, some, 4u, &got));
+            LNV_CHECK_EQ_U64(got, 0u);
+        }
         LNV_CHECK_EQ_INT(lnv_table_view_set_selected_row(re_.ui, n, rows, true), LNV_ERR_INVALID_ARGUMENT);
         if (rows > 0u) LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, n, rows - 1u, true));
     } else {
@@ -1484,7 +1541,8 @@ static void re_matches_(uint32_t v, LnvNode n)
 static void test_reentry_every_call(void)
 {
     static const char *const harms[H_COUNT] = {"destroys the view", "destroys its parent", "takes the model", "gives another model",
-                                               "takes the delegate", "changes the model", "destroys the cells", "calls it again"};
+                                               "takes the delegate", "changes the model", "destroys the cells", "calls it again",
+                                               "calls another function"};
     const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu), all = re_env_("LNV_REENTRY_ALL", 0u);
     uint32_t c, h, at, worlds = 0u, calling = 0u;
     for (c = 0u; c < sizeof(re_calls_of_) / sizeof(re_calls_of_[0]); ++c) {

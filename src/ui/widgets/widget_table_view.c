@@ -2351,17 +2351,19 @@ static LnvResult lnv_wtb_set_selected_row_(LnvUi *ui, LnvNode table_view,
                                            uint32_t row_index, bool clear_others)
 {
     LnvUiTableViewState_ *st = NULL;
-    const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_set_selected_row", &st, &n);
+    uint64_t key = 0ull;
+    LnvResult r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_set_selected_row", &st, NULL);
     if (r != LNV_OK) return r;
 
-    if (row_index != LNV_LIST_NO_INDEX && row_index >= st->row_count) {
-        return LNV_ERR_INVALID_ARGUMENT;
+    if (row_index != LNV_LIST_NO_INDEX) {
+        const LnvListModel *model = st->model;
+        if (row_index >= st->row_count) return LNV_ERR_INVALID_ARGUMENT;
+        key = lnv_wtb_row_key_(model, row_index);
+        if (st->model != model) return LNV_OK; /* the application has set another one in there: that has no selection */
     }
 
     if (clear_others) {
         if (row_index != LNV_LIST_NO_INDEX) {
-            uint64_t key = lnv_wtb_row_key_(st->model, row_index);
             LnvHashMapU64 next;
             lnv_hashmap_u64_init(&next, ui->alloc);
             r = lnv_hashmap_u64_set(&next, key, 2ull);
@@ -2381,7 +2383,6 @@ static LnvResult lnv_wtb_set_selected_row_(LnvUi *ui, LnvNode table_view,
             st->anchor_row = LNV_LIST_NO_INDEX;
         }
     } else if (row_index != LNV_LIST_NO_INDEX) {
-        uint64_t key = lnv_wtb_row_key_(st->model, row_index);
         uint64_t dummy = 0ull;
         if (st->primary_key != 0ull && st->primary_key != key &&
             lnv_hashmap_u64_get(&st->selected_keys, st->primary_key, &dummy)) {
