@@ -32,7 +32,7 @@ int main(int argc, char **argv)
     r += (int)lnv_fs_disk_space(".", &available, NULL);
     r += (int)lnv_fs_current_dir(&text);
     lnv_strbuf_destroy(&text);
-    r += (int)lnv_fs_stat(argv[0], 0u, &info);
+    r += (int)lnv_fs_stat(".", 0u, &info);
     if (lnv_dir_open(NULL, ".", 0u, &dir) == LNV_OK && lnv_dir_next(dir, &entry) == LNV_OK) r += (int)lnv_dir_entry_info(dir, &info);
     r += (int)lnv_dir_skipped(dir);
     lnv_dir_close(dir);

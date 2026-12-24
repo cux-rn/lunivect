@@ -58,8 +58,9 @@ bool files_remove_here(const char *name);
 /* Files whose names are not valid Unicode; how many were made. */
 int files_write_bad_names(const char *folder);
 #if defined(_WIN32)
-/* Runs this program again, without a window, with only the test `name` and LNV_TEST_CHILD=`text`. Its exit code, or -1. */
-int files_run_child(const char *name, const char *text);
+/* Runs this program again, without a window, in the same current folder, with only the test `name` and LNV_TEST_CHILD=`number`.
+ * Its exit code, or -1. */
+int files_run_child(const char *name, int number);
 /* The target of a symbolic link as the system stores it ("\\??\\..." if it is not `relative`), for targets that files_symlink
  * cannot express. '\1' stands for a zero, '\2' for half of a character. A link to a folder has to be one already. */
 bool files_symlink_raw(const char *target, bool relative, const char *path);

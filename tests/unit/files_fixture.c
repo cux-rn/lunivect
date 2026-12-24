@@ -135,19 +135,21 @@ bool files_is_hidden(const char *path)
 
 bool files_hard_link(const char *file, const char *path) { return CreateHardLinkW(files_wide_(path, 0), files_wide_(file, 1), NULL) != FALSE; }
 
-int files_run_child(const char *name, const char *text)
+int files_run_child(const char *name, int number)
 {
-    WCHAR exe[1024], line[1200], wide[1024];
+    WCHAR exe[1024], line[1200], text[16];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     DWORD code = (DWORD)-1;
     BOOL ok;
     memset(&si, 0, sizeof(si));
     si.cb = (DWORD)sizeof(si);
-    if (GetModuleFileNameW(NULL, exe, 1024u) >= 1024u || MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, 1024) == 0) return -1;
+    if (GetModuleFileNameW(NULL, exe, 1024u) >= 1024u) return -1;
+    (void)_snwprintf(text, 15u, L"%d", number);
+    text[15] = 0;
     (void)_snwprintf(line, 1199u, L"\"%ls\" %hs", exe, name);
     line[1199] = 0;
-    if (!SetEnvironmentVariableW(L"LNV_TEST_CHILD", wide)) return -1;
+    if (!SetEnvironmentVariableW(L"LNV_TEST_CHILD", text)) return -1;
     ok = CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
     (void)SetEnvironmentVariableW(L"LNV_TEST_CHILD", NULL);
     if (!ok) return -1;

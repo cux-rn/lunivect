@@ -279,34 +279,32 @@ static void fo_die(int call, const char *name)
 #endif
 }
 
-/* "<call> <case> <file>": saves, and ends without cleaning up in front of that system call. 7: it was not reached. */
-static int fo_crash(const char *text)
+/* Saves in the current folder, and ends without cleaning up in front of that system call. 7: it was not reached. */
+static int fo_crash(int call, int what)
 {
-    char *file = NULL;
-    const int call = (int)strtol(text, &file, 10);
-    const int what = (int)strtol(file, &file, 10);
     files_faults_reset(0, 0u);
     files_faults.short_writes = true;
     files_faults.before = fo_die;
     fo_dies_at = call;
-    return faulty_fs_write_all(file + 1, fo_new, 9u, what == 2 ? 0u : T_REPLACE | T_FOLLOW) == LNV_OK ? 7 : 1;
+    return faulty_fs_write_all(what == 1 ? "link" : "doc", fo_new, 9u, what == 2 ? 0u : T_REPLACE | T_FOLLOW) == LNV_OK ? 7 : 1;
 }
 
-/* Does nothing, unless test_save_crash started this process on Windows. */
+/* Does nothing, unless test_save_crash started this process on Windows: then the current folder is that of the test. */
 static void test_crash_child(void)
 {
-    const char *const text = getenv("LNV_TEST_CHILD");
-    if (text != NULL) exit(fo_crash(text));
+    const char *const number = getenv("LNV_TEST_CHILD");
+    const int n = number != NULL ? atoi(number) : 0;
+    if (n > 0) exit(fo_crash(n / 3, n % 3));
 }
 
-static int fo_run_crash(const char *text)
+static int fo_run_crash(int call, int what)
 {
 #if defined(_WIN32)
-    return files_run_child("files_ops.crash_child", text);
+    return files_run_child("files_ops.crash_child", call * 3 + what);
 #else
     int status = 0;
     const pid_t child = fork();
-    if (child == 0) _exit(fo_crash(text));
+    if (child == 0) _exit(fo_crash(call, what));
     return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 #endif
 }
@@ -314,11 +312,9 @@ static int fo_run_crash(const char *text)
 /* The process ends in front of every system call: the file is the old one or the new one, and it can be saved again. */
 static void test_save_crash(void)
 {
-    static const char *const names[] = {"doc", "link", "doc"};
-    char text[600];
     FilesFolder f;
     int what, call, code = 0;
-    LNV_REQUIRE(files_folder_begin(&f, "crash"));
+    LNV_REQUIRE(fo_enter(&f, "crash"));
     for (what = 0; what < 3; ++what) {
         const char *const doc = files_in(&f, "doc");
         bool renamed = false;
@@ -330,21 +326,20 @@ static void test_save_crash(void)
         for (call = 1; code == 9 && call < 40; ++call) {
             bool is_new;
             LNV_CHECK(what == 2 ? !files_exists(doc) || files_remove(doc) : fo_put(doc, fo_old));
-            (void)snprintf(text, sizeof(text), "%d %d %s/%s", call, what, f.path, names[what]);
-            code = fo_run_crash(text);
+            code = fo_run_crash(call, what);
             is_new = files_exists(doc) && fo_has(doc, "a new and");
             LNV_CHECK(is_new || (what == 2 ? !files_exists(doc) : fo_has(doc, fo_old)));
             LNV_CHECK(is_new || !renamed);              /* there is one step that changes it */
             LNV_CHECK(is_new || code == 9);
             renamed = is_new;
             /* What a crash has left is in nobody's way. */
-            LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, names[what]), "again", 5u, T_REPLACE | T_FOLLOW));
+            LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, what == 1 ? "link" : "doc"), "again", 5u, T_REPLACE | T_FOLLOW));
             LNV_CHECK(fo_has(doc, "again") && (what != 1 || files_is_link(files_in(&f, "link"))));
         }
         LNV_CHECK_EQ_INT(code, 7);
         LNV_CHECK(call > 8);
     }
-    files_folder_end(&f);
+    fo_leave(&f);
 }
 
 /* ==== Making folders ================================================================= */
@@ -613,17 +608,18 @@ static void test_rename_old_ways(void)
     files_faults_reset(0, 0u);
 }
 
-/* From one volume to another. Windows: only if LNV_TEST_OTHER_VOLUME names a folder there. */
+/* From one volume to another. Windows: only with LNV_TEST_WSL, because this starts the Linux that the tests run in elsewhere. */
 static void test_other_volume(void)
 {
-    const char *other = getenv("LNV_TEST_OTHER_VOLUME");
+#if defined(_WIN32)
+    const char *const other = getenv("LNV_TEST_WSL") != NULL ? "//wsl.localhost/Lunivect-CI/tmp" : NULL;
+#else
+    const char *const other = "/dev/shm";
+#endif
     char there[600];
     LnvFileInfo a = lnv_file_info_default(), b = lnv_file_info_default();
     FilesFolder f;
     int i;
-#if !defined(_WIN32)
-    if (other == NULL) other = "/dev/shm";
-#endif
     LNV_REQUIRE(files_folder_begin(&f, "volume"));
     if (other == NULL || lnv_fs_stat(other, T_FOLLOW, &a) != LNV_OK || lnv_fs_stat(f.path, 0u, &b) != LNV_OK || a.id.volume == b.id.volume) {
         printf("  SKIP: no second volume\n");
@@ -1258,8 +1254,11 @@ static void test_link_forms(void)
         const char *in = forms[i].target;
         LnvResult r;
         for (k = 0u; *in != '\0'; ++in) {
-            if (*in == '$' || *in == '~') k += (size_t)snprintf(target + k, sizeof(target) - k, "%s", base + (*in == '~' ? 2 : 0));
-            else target[k++] = *in;
+            const char *const add = base + (*in == '~' ? 2 : 0);
+            const size_t more = *in == '$' || *in == '~' ? strlen(add) : 1u;
+            LNV_REQUIRE(more < sizeof(target) - k);
+            memcpy(target + k, more == 1u ? in : add, more);
+            k += more;
         }
         target[k] = '\0';
         (void)snprintf(link, sizeof(link), "%s/%s/link%u", f.path, forms[i].folder, (unsigned)i);
@@ -1351,16 +1350,16 @@ static void test_link_forms(void)
 }
 #endif
 
-/* LNV_TEST_SMALL_VOLUME: a folder on a volume with less than 8 MiB, made for this. Never a real disk. */
+/* Only if somebody has mounted a volume with less than 8 MiB in this place, made for this. Never a real disk. */
 static void test_no_space(void)
 {
-    const char *const small = getenv("LNV_TEST_SMALL_VOLUME");
+    static const char small[] = "/tmp/lnv_small_volume";
     const size_t size = (size_t)8u << 20;
     uint64_t available = 0u, total = 0u;
     char folder[500], path[600];
     char *data;
-    if (small == NULL || lnv_fs_disk_space(small, &available, &total) != LNV_OK || total >= size) {
-        printf("  SKIP: LNV_TEST_SMALL_VOLUME\n");
+    if (lnv_fs_disk_space(small, &available, &total) != LNV_OK || total >= size) {
+        printf("  SKIP: no small volume at %s\n", small);
         return;
     }
     LNV_REQUIRE((data = (char *)calloc(size, 1u)) != NULL);

@@ -2299,7 +2299,8 @@ static void test_settings_through_links(void)
     for (n = 0u; n < LNV_ARRAY_COUNT(lengths); ++n) {
         static char far_away[32767];
         LnvSettingsLoadReport rep = lnv_settings_load_report_default();
-        size_t k = (size_t)snprintf(far_away, sizeof(far_away), "\\\\?\\%s\\", f.path);
+        size_t k = strlen(f.path) + 5u;
+        (void)snprintf(far_away, sizeof(far_away), "\\\\?\\%s\\", f.path);        /* f.path is short */
         LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
         for (; k < lengths[n]; ++k) far_away[k] = k % 100u == 0u && k + 1u < lengths[n] ? '\\' : 'n';
         far_away[k] = '\0';
