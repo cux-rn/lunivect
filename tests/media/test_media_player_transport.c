@@ -8144,8 +8144,11 @@ static void rm_step_(const Rm_ *r, RmState_ *s, bool exact)
     rm_edge_(r, s, exact);
 }
 
-/* tm_sample_ names the file on the right only. With one channel each file rises at its own pace. */
-static uint32_t rm_mono_(uint32_t file, uint32_t frame) { return 1u + ((frame * (2u * file + 1u) + file * 1021u) & 0x3fffu); }
+/* tm_sample_ names the file, and which 16384 frames of it, on the right only. With one channel they rise at different paces. */
+static uint32_t rm_mono_(uint32_t file, uint32_t frame)
+{
+    return 1u + ((frame * (2u * file + 1u + (frame >> 14 << 5)) + file * 1021u) & 0x3fffu);
+}
 
 static double rm_sample_(const Rm_ *r, int item, uint32_t frame, uint32_t c)
 {
