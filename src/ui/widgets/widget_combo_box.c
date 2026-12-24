@@ -1306,6 +1306,11 @@ static LnvResult lnv_wcb_sync_mode_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     const bool had = st != NULL && st->tf_node.id != 0u;
     LnvResult r;
     if (cn == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+    if (had && !lnv_wcb_is_input_mode_(ui, cn) && lnv_ui_focused(ui).id == st->tf_node.id) {
+        (void)lnv_node_focus(ui, node, LNV_FOCUS_PROGRAM); /* here, and not while the field is taken down */
+        if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK) return LNV_ERR_STALE_HANDLE;
+        if (lnv_wcb_is_input_mode_(ui, cn)) return LNV_OK; /* a handler has made it a field again, and that is done */
+    }
     r = lnv_wcb_is_input_mode_(ui, cn) ? lnv_wcb_make_input_(ui, node, st) : lnv_wcb_drop_input_(ui, node, st);
     if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK) return LNV_ERR_STALE_HANDLE;
     if (r != LNV_OK) {

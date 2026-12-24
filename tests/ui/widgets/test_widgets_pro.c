@@ -1884,6 +1884,53 @@ static void test_pro_combo_box_not_editable_oom(void)
     LNV_CHECK(done && at > 1);
 }
 
+static void cb_edit_again_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    CbBound_ *b = (CbBound_ *)user;
+    LNV_UNUSED(ev);
+    if (lnv_node_get_bool(ui, b->cb, LNV_PROP_FILTERABLE) || lnv_node_get_bool(ui, b->cb, LNV_PROP_EDITABLE)) return;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, b->cb, LNV_PROP_EDITABLE, true));
+}
+
+/* The box gets the focus of the field that goes, and a handler of that wants a field again: as if the application had set
+ * `editable` first (`k` & 2). The user goes on typing (`k` & 1), and the model has nothing of it yet. */
+static void test_pro_combo_box_editable_again_on_focus(void)
+{
+    static const char *const k_items[] = {"red", "green", "blue"};
+    static CbBound_ b;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const char *shown;
+        LnvNode field;
+        LnvValue v;
+        LNV_REQUIRE(cb_bound_open_(&b, 1, "green"));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+        LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
+        LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+        cb_bound_step_(&b);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(b.f.ui).id, lnv_node_first_child(b.f.ui, b.cb).id);
+        if ((k & 1) != 0) cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "bl", 0u);
+        if ((k & 2) != 0) LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+        else LNV_CHECK_OK(lnv_node_on(b.f.ui, b.cb, LNV_UI_EVENT_FOCUS_GAINED, 0u, cb_edit_again_, &b, NULL));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, false));
+        field = lnv_node_first_child(b.f.ui, b.cb);
+        LNV_CHECK(lnv_node_get_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE) && field.id != 0u);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(b.f.ui).id, field.id);
+        cb_bound_step_(&b);
+        shown = field.id != 0u ? lnv_node_get_string(b.f.ui, field, LNV_PROP_TEXT, NULL) : NULL;
+        LNV_CHECK(shown != NULL && strcmp(shown, (k & 1) != 0 ? "blgreen" : "green") == 0);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), 1);
+        LNV_CHECK_OK(lnv_store_get(b.store, "t", &v));
+        LNV_CHECK(v.u.str.len == 5u && memcmp(v.u.str.ptr, "green", 5u) == 0);
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+        if ((k & 1) == 0) CB_IS("green", 1, 1, "green"); /* else the field is empty: KI-2046 */
+        cb_bound_close_(&b);
+    }
+}
+
 /* An input field would be too deep in the tree. */
 static void test_pro_combo_box_editable_too_deep(void)
 {
@@ -19032,6 +19079,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_return_oom", test_pro_combo_box_return_oom},
     {"ui.pro.combo_box_editable_oom", test_pro_combo_box_editable_oom},
     {"ui.pro.combo_box_not_editable_oom", test_pro_combo_box_not_editable_oom},
+    {"ui.pro.combo_box_editable_again_on_focus", test_pro_combo_box_editable_again_on_focus},
     {"ui.pro.combo_box_editable_too_deep", test_pro_combo_box_editable_too_deep},
     {"ui.pro.combo_box_names_change", test_pro_combo_box_names_change},
     {"ui.pro.combo_box_destroyed_by_a_new_row", test_pro_combo_box_destroyed_by_a_new_row},
