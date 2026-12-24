@@ -4881,7 +4881,7 @@ static void test_queue_over_a_silent_rate(void)
         const TqPart_ both[2] = { { 0u, -1, 96000, 0.0f }, { 1u, 0, 96000, 0.0f } }, second[1] = { { 1u, -1, 96000, 0.0f } };
         TpDesc_ d = {0};
         LnvMediaPosition pos;
-        int64_t first, at_ns, end_ns;
+        int64_t first, at_ns, now, end_ns;
         uint32_t at;
         d.frames = 96000u;
         d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
@@ -4893,7 +4893,8 @@ static void test_queue_over_a_silent_rate(void)
         LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 0.3f));
         if (k % 2 == 1) LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 4.0f));
         end_ns = lnv_time_now_ns() + TP_MS(120);
-        while (lnv_time_now_ns() < end_ns) { /* 36 ms of the item, or 480 */
+        /* 36 ms of the item, or 480 and so into the next one, for which the player's thread has to wake up in time. */
+        while ((now = lnv_time_now_ns()) < end_ns || (k % 2 == 1 && tp_pos_(&q.g).item_id == 0u && now < end_ns + TP_MS(3000))) {
             if (q.g.manual) LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
             lnv_sleep_ns(1000000ULL);
             tp_drain_(&q.g);
