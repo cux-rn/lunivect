@@ -20,7 +20,8 @@ set(LNV_CORE_SOURCES
     time.c
     fs.c
     pak.c
-    core_json_internal.c
+    json_read.c
+    json_write.c
     native.c
     event.c
     context.c

@@ -494,10 +494,10 @@ static void semtok_walk_(SemTokCtx_ *ctx, const LnvlGreenNode *g, uint32_t off,
     }
 }
 
-LnvResult lnvl_lsp_handle_semantic_tokens_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                           const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_semantic_tokens_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                           const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspDoc_ *doc;
@@ -505,7 +505,7 @@ LnvResult lnvl_lsp_handle_semantic_tokens_(LnvlLspServer *srv, const LnvlJsonVal
     SemTokCtx_ ctx;
     LnvResult r;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "missing textDocument.uri");
     }
     doc = lnvl_lsp_find_doc_(srv, uri, uri_len, NULL);
@@ -616,10 +616,10 @@ static void color_walk_(ColorWalkCtx_ *ctx, const LnvlGreenNode *g, uint32_t off
     }
 }
 
-LnvResult lnvl_lsp_handle_document_color_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                          const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_document_color_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                          const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspDoc_ *doc;
@@ -627,7 +627,7 @@ LnvResult lnvl_lsp_handle_document_color_(LnvlLspServer *srv, const LnvlJsonVal 
     ColorWalkCtx_ ctx;
     LnvResult r;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "missing textDocument.uri");
     }
     doc = lnvl_lsp_find_doc_(srv, uri, uri_len, NULL);
@@ -652,14 +652,6 @@ LnvResult lnvl_lsp_handle_document_color_(LnvlLspServer *srv, const LnvlJsonVal 
     return r;
 }
 
-static bool json_get_num_(const LnvlJsonVal *v, double *out_d)
-{
-    if (v == NULL) return false;
-    if (v->kind == LNVL_JSON_DOUBLE) { *out_d = v->u.f64; return true; }
-    if (v->kind == LNVL_JSON_INT64)  { *out_d = (double)v->u.i64; return true; }
-    return false;
-}
-
 static unsigned clamp_u8_(double x)
 {
     double v = floor(x * 255.0 + 0.5);
@@ -668,11 +660,11 @@ static unsigned clamp_u8_(double x)
     return (unsigned)v;
 }
 
-LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                              const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                              const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *col = lnvl_json_obj_get(params, "color");
-    const LnvlJsonVal *rng_val = lnvl_json_obj_get(params, "range");
+    const LnvJsonValue *col = lnv_json_find(params, "color");
+    const LnvJsonValue *rng_val = lnv_json_find(params, "range");
     double cr = 0.0, cg = 0.0, cb = 0.0, ca = 1.0;
     LnvlLspRange rng;
     unsigned ur, ug, ub, ua;
@@ -680,10 +672,10 @@ LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvlJson
     LnvStrBuf b;
     LnvResult r;
 
-    if (!json_get_num_(lnvl_json_obj_get(col, "red"), &cr)
-        || !json_get_num_(lnvl_json_obj_get(col, "green"), &cg)
-        || !json_get_num_(lnvl_json_obj_get(col, "blue"), &cb)
-        || !json_get_num_(lnvl_json_obj_get(col, "alpha"), &ca)
+    if (lnv_json_get_f64(lnv_json_find(col, "red"), &cr) != LNV_OK
+        || lnv_json_get_f64(lnv_json_find(col, "green"), &cg) != LNV_OK
+        || lnv_json_get_f64(lnv_json_find(col, "blue"), &cb) != LNV_OK
+        || lnv_json_get_f64(lnv_json_find(col, "alpha"), &ca) != LNV_OK
         || !lnvl_lsp_parse_range_(rng_val, &rng)) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "invalid colorPresentation params");
     }
@@ -721,15 +713,15 @@ static LnvResult append_comp_item_(LnvStrBuf *b, uint32_t *count, const char *la
     if (*count > 0u) r = lnv_strbuf_append_char(b, ',');
     (*count)++;
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, "{\"label\":");
-    if (r == LNV_OK) r = lnvl_json_write_cstr(b, label);
+    if (r == LNV_OK) r = lnvl_lsp_append_cstr_json_(b, label);
     if (r == LNV_OK) r = lnv_strbuf_appendf(b, ",\"kind\":%d", kind);
     if (r == LNV_OK && detail != NULL && detail[0] != '\0') {
         r = lnv_strbuf_append_cstr(b, ",\"detail\":");
-        if (r == LNV_OK) r = lnvl_json_write_cstr(b, detail);
+        if (r == LNV_OK) r = lnvl_lsp_append_cstr_json_(b, detail);
     }
     if (r == LNV_OK && insert_text != NULL && insert_text[0] != '\0') {
         r = lnv_strbuf_append_cstr(b, ",\"insertText\":");
-        if (r == LNV_OK) r = lnvl_json_write_cstr(b, insert_text);
+        if (r == LNV_OK) r = lnvl_lsp_append_cstr_json_(b, insert_text);
     }
     if (r == LNV_OK) r = lnv_strbuf_append_char(b, '}');
     return r;
@@ -916,11 +908,11 @@ static LnvResult complete_effect_(const LnvlSchemaTable *sc, const LnvlLspDoc_ *
     return r;
 }
 
-LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                      const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                      const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *pos_val = lnvl_json_obj_get(params, "position");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *pos_val = lnv_json_find(params, "position");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspPos pos;
@@ -935,7 +927,7 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvlJsonVal *id,
     bool in_effect = false;
     LnvResult r = LNV_OK;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u
         || !lnvl_lsp_parse_pos_(pos_val, &pos)) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "invalid completion params");
     }
@@ -1169,11 +1161,11 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvlJsonVal *id,
 
 /* ==== 4. Hover (`textDocument/hover`) ======================================================== */
 
-LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                 const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                 const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *pos_val = lnvl_json_obj_get(params, "position");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *pos_val = lnv_json_find(params, "position");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspPos pos;
@@ -1186,7 +1178,7 @@ LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvlJsonVal *id,
     bool found = false;
     LnvResult r = LNV_OK;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u
         || !lnvl_lsp_parse_pos_(pos_val, &pos)) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "invalid hover params");
     }
@@ -1344,7 +1336,7 @@ LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvlJsonVal *id,
                                                       srv->pos_encoding, hl_rng.offset + hl_rng.length);
         lnv_strbuf_init(&b, srv->alloc);
         r = lnv_strbuf_append_cstr(&b, "{\"contents\":{\"kind\":\"markdown\",\"value\":");
-        if (r == LNV_OK) r = lnvl_json_write_str(&b, lnv_strbuf_cstr(&md), md.len);
+        if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, lnv_strbuf_cstr(&md), md.len);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "},\"range\":");
         if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, sp, ep);
         if (r == LNV_OK) r = lnv_strbuf_append_char(&b, '}');
@@ -1401,7 +1393,7 @@ static bool build_relative_uri_(const char *base_uri, size_t base_len,
     return true;
 }
 
-static LnvResult send_location_(const LnvlLspServer *srv, LnvlRpcWriter *out, const LnvlJsonVal *id,
+static LnvResult send_location_(const LnvlLspServer *srv, LnvlRpcWriter *out, const LnvJsonValue *id,
                                 const char *target_uri, size_t target_uri_len,
                                 LnvlLspPos sp, LnvlLspPos ep)
 {
@@ -1409,7 +1401,7 @@ static LnvResult send_location_(const LnvlLspServer *srv, LnvlRpcWriter *out, co
     LnvResult r;
     lnv_strbuf_init(&b, srv->alloc);
     r = lnv_strbuf_append_cstr(&b, "{\"uri\":");
-    if (r == LNV_OK) r = lnvl_json_write_str(&b, target_uri, target_uri_len);
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, target_uri, target_uri_len);
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"range\":");
     if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, sp, ep);
     if (r == LNV_OK) r = lnv_strbuf_append_char(&b, '}');
@@ -1418,11 +1410,11 @@ static LnvResult send_location_(const LnvlLspServer *srv, LnvlRpcWriter *out, co
     return r;
 }
 
-LnvResult lnvl_lsp_handle_definition_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                      const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_definition_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                      const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *pos_val = lnvl_json_obj_get(params, "position");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *pos_val = lnv_json_find(params, "position");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspPos pos;
@@ -1433,7 +1425,7 @@ LnvResult lnvl_lsp_handle_definition_(LnvlLspServer *srv, const LnvlJsonVal *id,
     LnvResult r = LNV_OK;
     bool sent = false;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u
         || !lnvl_lsp_parse_pos_(pos_val, &pos)) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "invalid definition params");
     }
@@ -1744,11 +1736,11 @@ static void collect_rename_edits_rec_(LnvlNodeView n, RenameTarget_ tgt, uint32_
     }
 }
 
-LnvResult lnvl_lsp_handle_prepare_rename_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                          const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_prepare_rename_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                          const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *pos_val = lnvl_json_obj_get(params, "position");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *pos_val = lnv_json_find(params, "position");
     const char *uri = NULL;
     uint32_t uri_len = 0u;
     LnvlLspPos pos;
@@ -1758,7 +1750,7 @@ LnvResult lnvl_lsp_handle_prepare_rename_(LnvlLspServer *srv, const LnvlJsonVal 
     RenameTarget_ tgt;
     LnvResult r = LNV_OK;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u
         || !lnvl_lsp_parse_pos_(pos_val, &pos)) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "invalid prepareRename params");
     }
@@ -1785,7 +1777,7 @@ LnvResult lnvl_lsp_handle_prepare_rename_(LnvlLspServer *srv, const LnvlJsonVal 
         r = lnv_strbuf_append_cstr(&b, "{\"range\":");
         if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, sp, ep);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"placeholder\":");
-        if (r == LNV_OK) r = lnvl_json_write_str(&b, tgt.name, tgt.name_len);
+        if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, tgt.name, tgt.name_len);
         if (r == LNV_OK) r = lnv_strbuf_append_char(&b, '}');
         if (r == LNV_OK) r = lnvl_lsp_send_result_raw_(srv, out, id, lnv_strbuf_cstr(&b), b.len);
         lnv_strbuf_destroy(&b);
@@ -1798,11 +1790,11 @@ LnvResult lnvl_lsp_handle_prepare_rename_(LnvlLspServer *srv, const LnvlJsonVal 
     return r;
 }
 
-LnvResult lnvl_lsp_handle_rename_(LnvlLspServer *srv, const LnvlJsonVal *id,
-                                  const LnvlJsonVal *params, LnvlRpcWriter *out)
+LnvResult lnvl_lsp_handle_rename_(LnvlLspServer *srv, const LnvJsonValue *id,
+                                  const LnvJsonValue *params, LnvlRpcWriter *out)
 {
-    const LnvlJsonVal *td = lnvl_json_obj_get(params, "textDocument");
-    const LnvlJsonVal *pos_val = lnvl_json_obj_get(params, "position");
+    const LnvJsonValue *td = lnv_json_find(params, "textDocument");
+    const LnvJsonValue *pos_val = lnv_json_find(params, "position");
     const char *uri = NULL, *new_name = NULL;
     uint32_t uri_len = 0u, new_len = 0u;
     LnvlLspPos pos;
@@ -1813,9 +1805,9 @@ LnvResult lnvl_lsp_handle_rename_(LnvlLspServer *srv, const LnvlJsonVal *id,
     RenameEditList_ edits;
     LnvResult r = LNV_OK;
 
-    if (!lnvl_json_get_str(lnvl_json_obj_get(td, "uri"), &uri, &uri_len) || uri_len == 0u
+    if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u
         || !lnvl_lsp_parse_pos_(pos_val, &pos)
-        || !lnvl_json_get_str(lnvl_json_obj_get(params, "newName"), &new_name, &new_len)) {
+        || !lnvl_lsp_get_text_(lnv_json_find(params, "newName"), &new_name, &new_len)) {
         return lnvl_lsp_send_error_(srv, out, id, LNVL_RPC_ERR_INVALID_PARAMS, "invalid rename params");
     }
     if (!is_valid_ident_(new_name, new_len)) {
@@ -1863,7 +1855,7 @@ LnvResult lnvl_lsp_handle_rename_(LnvlLspServer *srv, const LnvlJsonVal *id,
         LnvStrBuf b;
         lnv_strbuf_init(&b, srv->alloc);
         r = lnv_strbuf_append_cstr(&b, "{\"changes\":{");
-        if (r == LNV_OK) r = lnvl_json_write_str(&b, doc->uri, doc->uri_len);
+        if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, doc->uri, doc->uri_len);
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ":[");
         for (i = 0u; i < edits.count && r == LNV_OK; i++) {
             LnvlLspPos sp = lnvl_line_index_offset_to_pos(&doc->line_index, doc->text, doc->text_len,
@@ -1875,7 +1867,7 @@ LnvResult lnvl_lsp_handle_rename_(LnvlLspServer *srv, const LnvlJsonVal *id,
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "{\"range\":");
             if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, sp, ep);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, ",\"newText\":");
-            if (r == LNV_OK) r = lnvl_json_write_str(&b, new_name, new_len);
+            if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, new_name, new_len);
             if (r == LNV_OK) r = lnv_strbuf_append_char(&b, '}');
         }
         if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "]}}");

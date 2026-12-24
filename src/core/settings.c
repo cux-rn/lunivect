@@ -4,9 +4,9 @@
  */
 #include "lunivect/core/settings.h"
 #include "lunivect/core/atomic.h"
+#include "lunivect/core/json.h"
 #include "lunivect/core/overflow.h"
 #include "lunivect/core/time.h"
-#include "core_json_internal.h"
 
 #include <errno.h>
 #include <math.h>
@@ -32,8 +32,7 @@
 #define ST_FORMAT_VERSION_    1u
 #define ST_MAX_SYMLINK_HOPS_  32u
 #define ST_JSON_MAX_DEPTH_    8u
-#define ST_JSON_MAX_NODES_    (LNV_SETTINGS_MAX_KEYS * (LNV_SETTINGS_MAX_ARRAY_ITEMS + 1u) + 16u)
-#define ST_JSON_MAX_ARENA_    (16u * 1024u * 1024u)
+#define ST_JSON_MAX_VALUES_   (LNV_SETTINGS_MAX_KEYS * (LNV_SETTINGS_MAX_ARRAY_ITEMS + 2u) + 16u)   /* with the keys */
 #define ST_MAX_PATH_BYTES_    4096u
 
 static LnvAtomicU64 g_st_tmp_counter_ = {0u};
@@ -163,17 +162,6 @@ static char *st_dup_bytes_(const LnvAllocator *alloc, const char *src, size_t le
 static void st_free_bytes_(const LnvAllocator *alloc, char *p, size_t len)
 {
     if (p != NULL) lnv_free(alloc, p, len + 1u, 1u);
-}
-
-static uint64_t st_fnv1a_(const char *s, size_t len)
-{
-    uint64_t h = 14695981039346656037ULL;
-    size_t i;
-    for (i = 0u; i < len; ++i) {
-        h ^= (uint64_t)(unsigned char)s[i];
-        h *= 1099511628211ULL;
-    }
-    return h;
 }
 
 static bool st_validate_key_(const char *key, size_t *out_len)
@@ -680,30 +668,6 @@ static LnvResult st_set_entry_(LnvSettings *s, LnvSettingsLayer layer, const cha
 
 /* ==== JSON serialization & parsing ================================================== */
 
-static LnvResult st_write_f64_(LnvStrBuf *buf, double v)
-{
-    char tmp[64];
-    size_t len = 0u;
-    bool has_dot_or_exp = false;
-    size_t i;
-    LnvResult r;
-    if (!isfinite(v)) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_format_f64(v, 17, tmp, sizeof(tmp), &len);
-    if (r != LNV_OK) return r;
-    for (i = 0u; i < len; ++i) {
-        if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E') {
-            has_dot_or_exp = true;
-            break;
-        }
-    }
-    r = lnv_strbuf_append(buf, lnv_str_make(tmp, len));
-    if (r != LNV_OK) return r;
-    if (!has_dot_or_exp) {
-        r = lnv_strbuf_append_cstr(buf, ".0");
-    }
-    return r;
-}
-
 static LnvResult st_serialize_layer_(const StLayer_ *L, uint32_t app_schema_version, LnvStrBuf *out_json)
 {
     uint32_t out_sv = L->migrate_failed
@@ -711,144 +675,49 @@ static LnvResult st_serialize_layer_(const StLayer_ *L, uint32_t app_schema_vers
                           : ((L->loaded_schema_version > app_schema_version)
                                  ? L->loaded_schema_version
                                  : app_schema_version);
-    size_t start_len = out_json->len;
-    uint32_t i;
-    LnvResult r;
-    if (out_sv == 0u) out_sv = 1u;
-    r = lnv_strbuf_append_cstr(out_json, "{\"version\":");
-    if (r != LNV_OK) goto fail;
-    r = lnv_json_write_u64(out_json, ST_FORMAT_VERSION_);
-    if (r != LNV_OK) goto fail;
-    r = lnv_strbuf_append_cstr(out_json, ",\"schema_version\":");
-    if (r != LNV_OK) goto fail;
-    r = lnv_json_write_u64(out_json, out_sv);
-    if (r != LNV_OK) goto fail;
-    r = lnv_strbuf_append_cstr(out_json, ",\"values\":{");
-    if (r != LNV_OK) goto fail;
-    for (i = 0u; i < L->count; ++i) {
+    const size_t start_len = out_json->len;
+    LnvJsonWriter w;
+    uint32_t i, j;
+    LnvResult r = lnv_json_writer_init(&w, out_json, 0u);
+    if (r != LNV_OK) return r;
+    (void)lnv_json_begin_object(&w);
+    (void)lnv_json_write_key(&w, "version");
+    (void)lnv_json_write_u64(&w, ST_FORMAT_VERSION_);
+    (void)lnv_json_write_key(&w, "schema_version");
+    (void)lnv_json_write_u64(&w, out_sv != 0u ? out_sv : 1u);
+    (void)lnv_json_write_key(&w, "values");
+    (void)lnv_json_begin_object(&w);
+    for (i = 0u; i < L->count && r == LNV_OK; ++i) {
         const StEntry_ *e = &L->entries[i];
-        if (i > 0u) {
-            r = lnv_strbuf_append_cstr(out_json, ",");
-            if (r != LNV_OK) goto fail;
-        }
-        r = lnv_json_write_str(out_json, e->key, e->key_len);
-        if (r != LNV_OK) goto fail;
-        r = lnv_strbuf_append_cstr(out_json, ":");
-        if (r != LNV_OK) goto fail;
+        (void)lnv_json_write_key_n(&w, lnv_str_make(e->key, e->key_len));
         switch (e->type) {
-        case LNV_SETTING_BOOL:
-            r = lnv_strbuf_append_cstr(out_json, e->v.b ? "true" : "false");
-            break;
-        case LNV_SETTING_INT64:
-            r = lnv_json_write_i64(out_json, e->v.i64);
-            break;
-        case LNV_SETTING_DOUBLE:
-            r = st_write_f64_(out_json, e->v.f64);
-            break;
-        case LNV_SETTING_STRING:
-            r = lnv_json_write_str(out_json, e->v.str.data, e->v.str.len);
-            break;
-        case LNV_SETTING_STRING_ARRAY: {
-            uint32_t j;
-            r = lnv_strbuf_append_cstr(out_json, "[");
-            if (r != LNV_OK) goto fail;
+        case LNV_SETTING_BOOL:   (void)lnv_json_write_bool(&w, e->v.b); break;
+        case LNV_SETTING_INT64:  (void)lnv_json_write_i64(&w, e->v.i64); break;
+        case LNV_SETTING_DOUBLE: (void)lnv_json_write_f64(&w, e->v.f64); break;
+        case LNV_SETTING_STRING: (void)lnv_json_write_string_n(&w, lnv_str_make(e->v.str.data, e->v.str.len)); break;
+        case LNV_SETTING_STRING_ARRAY:
+            (void)lnv_json_begin_array(&w);
             for (j = 0u; j < e->v.arr.count; ++j) {
-                if (j > 0u) {
-                    r = lnv_strbuf_append_cstr(out_json, ",");
-                    if (r != LNV_OK) goto fail;
-                }
-                r = lnv_json_write_str(out_json, e->v.arr.items[j].data, e->v.arr.items[j].len);
-                if (r != LNV_OK) goto fail;
+                (void)lnv_json_write_string_n(&w, lnv_str_make(e->v.arr.items[j].data, e->v.arr.items[j].len));
             }
-            r = lnv_strbuf_append_cstr(out_json, "]");
+            (void)lnv_json_end_array(&w);
             break;
+        default: r = LNV_ERR_INVALID_DATA; break;
         }
-        default:
-            r = LNV_ERR_INVALID_DATA;
-            goto fail;
-        }
-        if (r != LNV_OK) goto fail;
-        if (out_json->len - start_len > LNV_SETTINGS_MAX_JSON_BYTES) {
-            r = LNV_ERR_LIMIT_EXCEEDED;
-            goto fail;
-        }
+        if (r == LNV_OK && out_json->len - start_len > LNV_SETTINGS_MAX_JSON_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
     }
-    r = lnv_strbuf_append_cstr(out_json, "}}\n");
-    if (r != LNV_OK) goto fail;
-    if (out_json->len - start_len > LNV_SETTINGS_MAX_JSON_BYTES) {
-        r = LNV_ERR_LIMIT_EXCEEDED;
-        goto fail;
+    if (r == LNV_OK) {
+        (void)lnv_json_end_object(&w);
+        (void)lnv_json_end_object(&w);
+        r = lnv_json_writer_finish(&w);
+        if (r == LNV_OK) r = lnv_strbuf_append_char(out_json, '\n');
+        if (r == LNV_OK && out_json->len - start_len > LNV_SETTINGS_MAX_JSON_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
     }
-    return LNV_OK;
-
-fail:
-    if (out_json->data != NULL && start_len < out_json->capacity) {
+    if (r != LNV_OK && out_json->len > start_len) {
         out_json->len = start_len;
         out_json->data[start_len] = '\0';
     }
     return r;
-}
-
-typedef struct StKeySlot_ {
-    const char *key;
-    uint32_t key_len;
-    bool used;
-} StKeySlot_;
-
-/* O(N) duplicate-key check for JSON objects up to LNV_SETTINGS_MAX_KEYS. */
-static LnvResult st_obj_has_dup_keys_fast_(const LnvAllocator *alloc, const LnvJsonVal *obj,
-                                           bool *out_dup)
-{
-    uint32_t cap = 16u;
-    uint32_t mask;
-    size_t bytes = 0u;
-    StKeySlot_ *slots;
-    uint32_t i;
-
-    *out_dup = false;
-    if (obj == NULL || obj->kind != LNV_JSON_OBJECT || obj->u.obj.count <= 1u) {
-        return LNV_OK;
-    }
-    while (cap < obj->u.obj.count * 2u) {
-        if (cap > (1u << 20)) return LNV_ERR_LIMIT_EXCEEDED;
-        cap *= 2u;
-    }
-    if (lnv_mul_overflow_size((size_t)cap, sizeof(StKeySlot_), &bytes)) {
-        return LNV_ERR_OVERFLOW;
-    }
-    slots = (StKeySlot_ *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(StKeySlot_));
-    if (slots == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    memset(slots, 0, bytes);
-    mask = cap - 1u;
-    for (i = 0u; i < obj->u.obj.count; ++i) {
-        const LnvJsonMember *m = &obj->u.obj.members[i];
-        uint32_t idx = (uint32_t)(st_fnv1a_(m->key, m->key_len) & (uint64_t)mask);
-        while (slots[idx].used) {
-            if (slots[idx].key_len == m->key_len &&
-                (m->key_len == 0u || memcmp(slots[idx].key, m->key, m->key_len) == 0)) {
-                *out_dup = true;
-                lnv_free(alloc, slots, bytes, LNV_ALIGNOF(StKeySlot_));
-                return LNV_OK;
-            }
-            idx = (idx + 1u) & mask;
-        }
-        slots[idx].used = true;
-        slots[idx].key = m->key;
-        slots[idx].key_len = m->key_len;
-    }
-    lnv_free(alloc, slots, bytes, LNV_ALIGNOF(StKeySlot_));
-    return LNV_OK;
-}
-
-static void st_skip_utf8_bom_(const char **p_json, size_t *p_len)
-{
-    if (*p_json != NULL && *p_len >= 3u &&
-        (unsigned char)(*p_json)[0] == 0xEFu &&
-        (unsigned char)(*p_json)[1] == 0xBBu &&
-        (unsigned char)(*p_json)[2] == 0xBFu) {
-        *p_json += 3u;
-        *p_len -= 3u;
-    }
 }
 
 /* Streaming zero-allocation probe for top-level `"version"` > 1 (handles >1 MiB, deep nesting,
@@ -1101,247 +970,147 @@ static bool st_probe_future_version_(const char *json, size_t len, uint32_t *out
     return false;
 }
 
+/* The text cannot be used; `why` goes into the report. */
+static LnvResult st_corrupt_(LnvSettingsLoadReport *report, const char *why)
+{
+    report->corrupt = true;
+    st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), why);
+    return LNV_ERR_INVALID_DATA;
+}
+
+/* Written by a later version of the framework: not wrong, but nothing that can be read or overwritten. */
+static LnvResult st_newer_(LnvSettingsLoadReport *report, uint32_t version)
+{
+    report->loaded_format_version = version;
+    report->newer_version = true;
+    report->read_only = true;
+    report->corrupt = false;
+    report->fell_back_to_defaults = true;
+    st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "newer settings format version");
+    return LNV_ERR_UNSUPPORTED;
+}
+
+/* A version: 1, but not 1.0. */
+static bool st_get_version_(const LnvJsonValue *value, int64_t *out)
+{
+    return lnv_json_type(value) == LNV_JSON_INTEGER && lnv_json_get_i64(value, out) == LNV_OK && *out >= 1;
+}
+
+static bool st_get_text_(const LnvJsonValue *value, StStr_ *out)
+{
+    LnvStr s;
+    if (lnv_json_get_string(value, &s) != LNV_OK || !st_validate_utf8_slice_(s.ptr, s.len)) return false;
+    out->data = st_borrowed_ptr_(s.ptr);
+    out->len = s.len;
+    return true;
+}
+
+static LnvResult st_read_entry_(const LnvAllocator *alloc, LnvStr key, const LnvJsonValue *value,
+                                StLayer_ *out_layer, LnvSettingsLoadReport *report)
+{
+    StEntry_ tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    if (!st_validate_key_slice_(key.ptr, key.len)) return st_corrupt_(report, "invalid setting key");
+    switch (lnv_json_type(value)) {
+    case LNV_JSON_BOOL:
+        tmp.type = LNV_SETTING_BOOL;
+        (void)lnv_json_get_bool(value, &tmp.v.b);
+        break;
+    case LNV_JSON_INTEGER:
+    case LNV_JSON_DOUBLE:
+        tmp.type = LNV_SETTING_INT64;
+        if (lnv_json_type(value) == LNV_JSON_DOUBLE || lnv_json_get_i64(value, &tmp.v.i64) != LNV_OK) {   /* above INT64_MAX */
+            tmp.type = LNV_SETTING_DOUBLE;
+            (void)lnv_json_get_f64(value, &tmp.v.f64);
+        }
+        break;
+    case LNV_JSON_STRING:
+        tmp.type = LNV_SETTING_STRING;
+        if (!st_get_text_(value, &tmp.v.str)) return st_corrupt_(report, "invalid or oversized string");
+        break;
+    case LNV_JSON_ARRAY: {
+        const uint32_t count = lnv_json_count(value);
+        uint32_t j;
+        LnvResult r = LNV_OK;
+        tmp.type = LNV_SETTING_STRING_ARRAY;
+        if (count > LNV_SETTINGS_MAX_ARRAY_ITEMS) return st_corrupt_(report, "string array exceeds limit");
+        if (count > 0u) {
+            tmp.v.arr.items = (StStr_ *)lnv_alloc(alloc, (size_t)count * sizeof(StStr_), LNV_ALIGNOF(StStr_));
+            if (tmp.v.arr.items == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        }
+        tmp.v.arr.count = count;
+        for (j = 0u; j < count && r == LNV_OK; ++j) {
+            if (!st_get_text_(lnv_json_at(value, j), &tmp.v.arr.items[j])) r = st_corrupt_(report, "array item must be valid string");
+        }
+        if (r == LNV_OK) r = st_layer_upsert_raw_(alloc, out_layer, key.ptr, key.len, &tmp);
+        if (count > 0u) lnv_free(alloc, tmp.v.arr.items, (size_t)count * sizeof(StStr_), LNV_ALIGNOF(StStr_));
+        return r;
+    }
+    default:
+        return st_corrupt_(report, "unsupported value type");
+    }
+    return st_layer_upsert_raw_(alloc, out_layer, key.ptr, key.len, &tmp);
+}
+
+static LnvResult st_read_root_(const LnvAllocator *alloc, const LnvJsonValue *root,
+                               StLayer_ *out_layer, LnvSettingsLoadReport *report)
+{
+    const LnvJsonValue *values;
+    int64_t n = 0;
+    uint32_t i;
+    LnvResult r = LNV_OK;
+    if (lnv_json_type(root) != LNV_JSON_OBJECT) return st_corrupt_(report, "root must be an object");
+    if (!st_get_version_(lnv_json_find(root, "version"), &n)) {
+        return st_corrupt_(report, "missing or invalid format version");
+    }
+    report->loaded_format_version = n > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)n;
+    if (n > (int64_t)ST_FORMAT_VERSION_) return st_newer_(report, report->loaded_format_version);
+    if (!st_get_version_(lnv_json_find(root, "schema_version"), &n) || n > (int64_t)UINT32_MAX) {
+        return st_corrupt_(report, "missing or invalid schema_version");
+    }
+    report->loaded_schema_version = (uint32_t)n;
+    out_layer->loaded_schema_version = (uint32_t)n;
+    values = lnv_json_find(root, "values");
+    if (lnv_json_type(values) != LNV_JSON_OBJECT) return st_corrupt_(report, "missing or invalid values object");
+    if (lnv_json_count(values) > LNV_SETTINGS_MAX_KEYS) return st_corrupt_(report, "too many setting keys");
+    for (i = 0u; i < lnv_json_count(values) && r == LNV_OK; ++i) {
+        r = st_read_entry_(alloc, lnv_json_key_at(values, i), lnv_json_at(values, i), out_layer, report);
+    }
+    return r;
+}
+
 static LnvResult st_parse_json_to_layer_(const LnvAllocator *alloc, const char *json, size_t len,
                                          StLayer_ *out_layer, LnvSettingsLoadReport *report)
 {
-    LnvJsonLimits lim;
-    LnvJsonDoc doc;
-    const LnvJsonVal *ver_v, *sv_v, *vals_v;
+    LnvJsonParseDesc desc = lnv_json_parse_desc_default();
+    LnvJsonError error;
+    LnvJsonDoc *doc = NULL;
     uint32_t future_ver = 0u;
-    bool dup = false;
-    uint32_t i;
     LnvResult r;
 
     memset(out_layer, 0, sizeof(*out_layer));
-    memset(&doc, 0, sizeof(doc));
-    if (json == NULL && len > 0u) {
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "null JSON buffer");
-        return LNV_ERR_INVALID_DATA;
-    }
-    st_skip_utf8_bom_(&json, &len);
-    if (len == 0u) {
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "empty JSON document");
-        return LNV_ERR_INVALID_DATA;
-    }
+    if (json == NULL && len > 0u) return st_corrupt_(report, "null JSON buffer");
+    if (len == 0u) return st_corrupt_(report, "empty JSON document");
     /* Probe future format version before enforcing v1 size, depth, or integer limits. */
-    if (st_probe_future_version_(json, len, &future_ver)) {
-        report->loaded_format_version = future_ver;
-        report->newer_version = true;
-        report->read_only = true;
-        report->corrupt = false;
-        report->fell_back_to_defaults = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "newer settings format version");
-        return LNV_ERR_UNSUPPORTED;
-    }
-    if (len > LNV_SETTINGS_MAX_JSON_BYTES) {
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "JSON exceeds 1 MiB limit");
-        return LNV_ERR_INVALID_DATA;
-    }
-    if (!lnv_utf8_validate(json, len, NULL) || memchr(json, '\0', len) != NULL) {
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "invalid UTF-8 or NUL byte");
-        return LNV_ERR_INVALID_DATA;
-    }
+    if (st_probe_future_version_(json, len, &future_ver)) return st_newer_(report, future_ver);
+    if (len > LNV_SETTINGS_MAX_JSON_BYTES) return st_corrupt_(report, "JSON exceeds 1 MiB limit");
 
-    lim.max_bytes = LNV_SETTINGS_MAX_JSON_BYTES;
-    lim.max_depth = ST_JSON_MAX_DEPTH_;
-    lim.max_nodes = ST_JSON_MAX_NODES_;
-    lim.max_arena = ST_JSON_MAX_ARENA_;
-    r = lnv_json_parse_ex(alloc, json, len, &lim, &doc);
+    desc.flags = LNV_JSON_REJECT_DUPLICATE_KEYS;
+    desc.max_bytes = LNV_SETTINGS_MAX_JSON_BYTES;
+    desc.max_depth = ST_JSON_MAX_DEPTH_;
+    desc.max_values = ST_JSON_MAX_VALUES_;
+    r = lnv_json_parse(alloc, json, len, &desc, &doc, &error);
     if (r == LNV_ERR_OUT_OF_MEMORY) return r;
     if (r != LNV_OK) {
+        (void)snprintf(report->diagnostic, sizeof(report->diagnostic), "line %u, column %u: %s",
+                       (unsigned)error.line, (unsigned)error.column, error.message);
         report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "JSON syntax or limit error");
         return LNV_ERR_INVALID_DATA;
     }
-    if (doc.root == NULL || doc.root->kind != LNV_JSON_OBJECT) {
-        lnv_json_doc_destroy(&doc);
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "root must be an object");
-        return LNV_ERR_INVALID_DATA;
-    }
-    r = st_obj_has_dup_keys_fast_(alloc, doc.root, &dup);
-    if (r == LNV_ERR_OUT_OF_MEMORY) {
-        lnv_json_doc_destroy(&doc);
-        return r;
-    }
-    if (r != LNV_OK || dup) {
-        lnv_json_doc_destroy(&doc);
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "duplicate root key");
-        return LNV_ERR_INVALID_DATA;
-    }
-
-    ver_v = lnv_json_obj_get(doc.root, "version");
-    if (ver_v == NULL || ver_v->kind != LNV_JSON_INT64 || ver_v->u.i64 < 1) {
-        lnv_json_doc_destroy(&doc);
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "missing or invalid format version");
-        return LNV_ERR_INVALID_DATA;
-    }
-    report->loaded_format_version = (ver_v->u.i64 > (int64_t)UINT32_MAX)
-                                        ? UINT32_MAX
-                                        : (uint32_t)ver_v->u.i64;
-    if (ver_v->u.i64 > (int64_t)ST_FORMAT_VERSION_) {
-        lnv_json_doc_destroy(&doc);
-        report->newer_version = true;
-        report->read_only = true;
-        report->corrupt = false;
-        report->fell_back_to_defaults = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "newer settings format version");
-        return LNV_ERR_UNSUPPORTED;
-    }
-
-    sv_v = lnv_json_obj_get(doc.root, "schema_version");
-    if (sv_v == NULL || sv_v->kind != LNV_JSON_INT64 || sv_v->u.i64 < 1 || sv_v->u.i64 > (int64_t)UINT32_MAX) {
-        lnv_json_doc_destroy(&doc);
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "missing or invalid schema_version");
-        return LNV_ERR_INVALID_DATA;
-    }
-    report->loaded_schema_version = (uint32_t)sv_v->u.i64;
-    out_layer->loaded_schema_version = (uint32_t)sv_v->u.i64;
-
-    vals_v = lnv_json_obj_get(doc.root, "values");
-    if (vals_v == NULL || vals_v->kind != LNV_JSON_OBJECT) {
-        lnv_json_doc_destroy(&doc);
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "missing or invalid values object");
-        return LNV_ERR_INVALID_DATA;
-    }
-    if (vals_v->u.obj.count > LNV_SETTINGS_MAX_KEYS) {
-        lnv_json_doc_destroy(&doc);
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "too many setting keys");
-        return LNV_ERR_INVALID_DATA;
-    }
-    r = st_obj_has_dup_keys_fast_(alloc, vals_v, &dup);
-    if (r == LNV_ERR_OUT_OF_MEMORY) {
-        lnv_json_doc_destroy(&doc);
-        return r;
-    }
-    if (r != LNV_OK || dup) {
-        lnv_json_doc_destroy(&doc);
-        report->corrupt = true;
-        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "duplicate setting key");
-        return LNV_ERR_INVALID_DATA;
-    }
-
-    for (i = 0u; i < vals_v->u.obj.count; ++i) {
-        const LnvJsonMember *m = &vals_v->u.obj.members[i];
-        StEntry_ tmp;
-        memset(&tmp, 0, sizeof(tmp));
-        if (!st_validate_key_slice_(m->key, m->key_len)) {
-            st_layer_destroy_(alloc, out_layer);
-            lnv_json_doc_destroy(&doc);
-            report->corrupt = true;
-            st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "invalid setting key");
-            return LNV_ERR_INVALID_DATA;
-        }
-        switch (m->val->kind) {
-        case LNV_JSON_BOOL:
-            tmp.type = LNV_SETTING_BOOL;
-            tmp.v.b = m->val->u.b;
-            break;
-        case LNV_JSON_INT64:
-            tmp.type = LNV_SETTING_INT64;
-            tmp.v.i64 = m->val->u.i64;
-            break;
-        case LNV_JSON_DOUBLE:
-            if (!isfinite(m->val->u.f64)) {
-                st_layer_destroy_(alloc, out_layer);
-                lnv_json_doc_destroy(&doc);
-                report->corrupt = true;
-                st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "non-finite double value");
-                return LNV_ERR_INVALID_DATA;
-            }
-            tmp.type = LNV_SETTING_DOUBLE;
-            tmp.v.f64 = m->val->u.f64;
-            break;
-        case LNV_JSON_STRING:
-            if (!st_validate_utf8_slice_(m->val->u.str.data, m->val->u.str.len)) {
-                st_layer_destroy_(alloc, out_layer);
-                lnv_json_doc_destroy(&doc);
-                report->corrupt = true;
-                st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "invalid or oversized string");
-                return LNV_ERR_INVALID_DATA;
-            }
-            tmp.type = LNV_SETTING_STRING;
-            tmp.v.str.data = st_borrowed_ptr_(m->val->u.str.data);
-            tmp.v.str.len = m->val->u.str.len;
-            break;
-        case LNV_JSON_ARRAY: {
-            uint32_t j;
-            StStr_ *arr_items = NULL;
-            size_t arr_bytes = 0u;
-            if (m->val->u.arr.count > LNV_SETTINGS_MAX_ARRAY_ITEMS) {
-                st_layer_destroy_(alloc, out_layer);
-                lnv_json_doc_destroy(&doc);
-                report->corrupt = true;
-                st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "string array exceeds limit");
-                return LNV_ERR_INVALID_DATA;
-            }
-            if (m->val->u.arr.count > 0u) {
-                if (lnv_mul_overflow_size((size_t)m->val->u.arr.count, sizeof(StStr_), &arr_bytes)) {
-                    st_layer_destroy_(alloc, out_layer);
-                    lnv_json_doc_destroy(&doc);
-                    report->corrupt = true;
-                    return LNV_ERR_INVALID_DATA;
-                }
-                arr_items = (StStr_ *)lnv_alloc(alloc, arr_bytes, LNV_ALIGNOF(StStr_));
-                if (arr_items == NULL) {
-                    st_layer_destroy_(alloc, out_layer);
-                    lnv_json_doc_destroy(&doc);
-                    return LNV_ERR_OUT_OF_MEMORY;
-                }
-                for (j = 0u; j < m->val->u.arr.count; ++j) {
-                    const LnvJsonVal *el = m->val->u.arr.items[j];
-                    if (el->kind != LNV_JSON_STRING ||
-                        !st_validate_utf8_slice_(el->u.str.data, el->u.str.len)) {
-                        lnv_free(alloc, arr_items, arr_bytes, LNV_ALIGNOF(StStr_));
-                        st_layer_destroy_(alloc, out_layer);
-                        lnv_json_doc_destroy(&doc);
-                        report->corrupt = true;
-                        st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic),
-                                            "array item must be valid string");
-                        return LNV_ERR_INVALID_DATA;
-                    }
-                    arr_items[j].data = st_borrowed_ptr_(el->u.str.data);
-                    arr_items[j].len = el->u.str.len;
-                }
-            }
-            tmp.type = LNV_SETTING_STRING_ARRAY;
-            tmp.v.arr.items = arr_items;
-            tmp.v.arr.count = m->val->u.arr.count;
-            r = st_layer_upsert_raw_(alloc, out_layer, m->key, m->key_len, &tmp);
-            if (arr_items != NULL) lnv_free(alloc, arr_items, arr_bytes, LNV_ALIGNOF(StStr_));
-            if (r != LNV_OK) {
-                st_layer_destroy_(alloc, out_layer);
-                lnv_json_doc_destroy(&doc);
-                return r;
-            }
-            continue;
-        }
-        default:
-            st_layer_destroy_(alloc, out_layer);
-            lnv_json_doc_destroy(&doc);
-            report->corrupt = true;
-            st_copy_cstr_trunc_(report->diagnostic, sizeof(report->diagnostic), "unsupported value type");
-            return LNV_ERR_INVALID_DATA;
-        }
-        r = st_layer_upsert_raw_(alloc, out_layer, m->key, m->key_len, &tmp);
-        if (r != LNV_OK) {
-            st_layer_destroy_(alloc, out_layer);
-            lnv_json_doc_destroy(&doc);
-            return r;
-        }
-    }
-
-    lnv_json_doc_destroy(&doc);
-    return LNV_OK;
+    r = st_read_root_(alloc, lnv_json_root(doc), out_layer, report);
+    lnv_json_doc_destroy(doc);
+    if (r != LNV_OK) st_layer_destroy_(alloc, out_layer);
+    return r;
 }
 
 static void st_free_notify_list_(const LnvAllocator *alloc, char **keys, size_t *lens,

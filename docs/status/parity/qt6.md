@@ -15,7 +15,7 @@
 
 | Qt 6 模块/类 | 定位说明 | 状态 | 依据 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| Qt Core | 基础类型、内存/容器、线程/同步、文件、日志、撤销、事件与属性系统 | implemented | `LnvContext`, `LnvAllocator`, `LnvVec`, `LnvHashMapU64`, `LnvThread`, `LnvUndoStack` | 核心子系统已覆盖；正则/JSON/URL/MIME/fs 见下方细表 |
+| Qt Core | 基础类型、内存/容器、线程/同步、文件、日志、撤销、事件与属性系统 | implemented | `LnvContext`, `LnvAllocator`, `LnvVec`, `LnvHashMapU64`, `LnvThread`, `LnvUndoStack` | 核心子系统已覆盖；JSON、正则、URL、MIME 与文件见下方细表 |
 | Qt D-Bus | Linux D-Bus 进程间通信封装 | n/a | — | 跨平台 UI 框架不内置 Linux 专属公共 IPC 协议层（平台内部共用一条异步 D-Bus 线程见 `RFC-0031`） |
 | Qt GUI | 窗口、显示、事件、输入法、剪贴板、拖放、字体排版与 2D/3D 图形抽象 | implemented | `LnvPlatform`, `LnvRender2D`, `LnvTextEngine`, `LnvGpuDevice`, `LnvImage` | 窗口/剪贴板/拖放/DPI/排版已具骨架；桌面与移动端细项见 §3 与 §7 |
 | Qt Network | HTTP/HTTPS、TCP/UDP、TLS、代理与下载 | planned | `T7-PAR-01` | 1.0 可选 `Ext::Net`（默认关）：走系统协议栈（WinHTTP/NSURLSession/Android/动态 libcurl），不内置 TLS；需 RFC+ADR |
@@ -48,7 +48,7 @@
 | `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
-| `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | planned | `T5-PAR-03` | 1.0 核心：整理 `core_json_internal` 为公共接口，见 `RFC-0039` §3 |
+| `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | implemented | `lnv_json_parse`, `lnv_json_find`, `LnvJsonWriter` | 读成只读的树（行列号、注释与结尾逗号可选、64 位整数不丢位），流式写出；没有可以就地修改的树，改文件用 `lnv_json_write_value` 边抄边改（`RFC-0039` §3） |
 | `QCborValue` / `QXmlStreamReader` | CBOR 与流式 XML 解析 | n/a | — | 1.0 使用 `.lnvlb` 与 JSON，非必要不引入额外序列化格式（`Ext::Svg` 自带内部 XML 解析或 Expat） |
 | `QUrl` / `QMimeType` | URL 解析与 MIME 类型识别 | planned | `T5-PAR-04` | 1.0 核心：RFC 3986 URL 解析与扩展名+文件头嗅探 MIME 识别，见 `RFC-0039` §6、§7 |
 | `QTimer` / `QElapsedTimer` | 单调时钟、帧定时与延迟回调 | implemented | `lnv_time_now_ns`, `LnvClockMap`, `LnvAnimDriver` | 支持 `next_deadline_ns` 驱动休眠 |
@@ -166,7 +166,7 @@
 ### A. 1.0 框架核心（仅放应用自己做不了的底层能力）
 
 1. `T5-PAR-01` / `T5-REF-01`：目录枚举、文件元信息与文件操作（`Core`，`RFC-0039`）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，Accepted）。
-2. `T5-PAR-03`：公开 JSON 读写 API（整理 `core_json_internal`，`RFC-0039`）。
+2. `T5-PAR-03`：公开 JSON 读写 API（`RFC-0039`，已实现）。
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
 4. `T5-REF-02`：优先级分层任务系统与可取消异步文件 I/O（需 RFC）。
 5. `T5-REF-03` / `T5-REF-11`：加载动态库、辅助进程 + 管道/共享内存 IPC + 崩溃检测；安全解压与 `LnvFileView` 外部截断防护（需 RFC）。

@@ -86,6 +86,58 @@ python tools/amalgamate/amalgamate.py --profile ui --out out/
 2. **用 `*_desc_default()` / `*_init()` 初始化描述符与宿主接口表**：1.0 的全部描述符与宿主接口表均以 `uint32_t size` 开头，严禁把未设 `.size` 的零初始化结构体传给库函数（详见 [0.x 到 1.0 迁移指南](../migration/0.x-to-1.0.md)）。
 3. **显式上下文与零隐式全局状态**：所有对象归属于 `LnvContext`，销毁前 `lnv_context_live_objects(ctx)` 应归零（详见 [Core API 参考](../api/reference/core.md)）。
 
+## 1.6 读写 JSON
+
+`lunivect/core.h` 里有 JSON 的读写，配置、歌单、网络接口的数据都用它，不需要别的库（[RFC-0039](../rfc/0039-core-json-files-urls.md) §3，`@stability experimental`）。
+
+读一次得到一棵只读的树，内存一次分配完。取值的函数接受 `NULL`，所以可以连着写；没有的键返回 `LNV_ERR_NOT_FOUND`，类型不对返回 `LNV_ERR_INVALID_DATA`：
+
+```c
+const char *text = "{ \"width\": 1280, /* by hand */ \"tracks\": [ { \"title\": \"A\" }, ] }";
+LnvJsonParseDesc d = lnv_json_parse_desc_default();
+LnvJsonDoc *doc = NULL;
+LnvJsonError err;
+d.flags = LNV_JSON_ALLOW_COMMENTS | LNV_JSON_ALLOW_TRAILING_COMMAS;   /* a file that people edit by hand */
+if (lnv_json_parse(NULL, text, strlen(text), &d, &doc, &err) != LNV_OK) {
+    fprintf(stderr, "settings.json:%u:%u: %s\n", err.line, err.column, err.message);
+    return;
+}
+
+int64_t width = 0;
+if (lnv_json_get_i64(lnv_json_find(lnv_json_root(doc), "width"), &width) != LNV_OK) width = 1024;
+
+const LnvJsonValue *tracks = lnv_json_find(lnv_json_root(doc), "tracks");
+for (uint32_t i = 0; i < lnv_json_count(tracks); ++i) {
+    const char *title = NULL;
+    if (lnv_json_get_cstr(lnv_json_find(lnv_json_at(tracks, i), "title"), &title) == LNV_OK) puts(title);
+}
+printf("%lld\n", (long long)width);
+lnv_json_doc_destroy(doc);   /* also ends the life of `title` */
+```
+
+写不需要先建树。写入器记住第一个错误，之后的调用什么也不做，所以只检查最后一个结果；出错时缓冲回到开始时的长度：
+
+```c
+LnvStrBuf text;
+LnvJsonWriter w;
+lnv_strbuf_init(&text, NULL);
+lnv_json_writer_init(&w, &text, 2);   /* two spaces per level; 0 = one line */
+lnv_json_begin_object(&w);
+lnv_json_write_key(&w, "title");
+lnv_json_write_string(&w, "A");
+lnv_json_write_key(&w, "seconds");
+lnv_json_write_f64(&w, 215.5);
+lnv_json_write_key(&w, "tags");
+lnv_json_begin_array(&w);
+lnv_json_write_string(&w, "live");
+lnv_json_end_array(&w);
+lnv_json_end_object(&w);
+if (lnv_json_writer_finish(&w) == LNV_OK) puts(lnv_strbuf_cstr(&text));
+lnv_strbuf_destroy(&text);
+```
+
+要改一个现有的文件：读进来，一边遍历一边写，不变的部分用 `lnv_json_write_value` 整块抄过去。
+
 ## 1.7 文件路径与自然排序
 
 `lunivect/core/file_path.h` 取出路径的各部分、拼接、化成统一的写法、求相对路径。它只处理文字，不碰磁盘，规则是当前系统的：Windows 上认 `/`、`\`、盘符和 UNC，别的系统只认 `/`。结果一律用 `/`；显示给用户之前用 `lnv_file_path_to_native`。

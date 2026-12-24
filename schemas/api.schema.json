@@ -2155,6 +2155,7 @@
         "lunivect/core/file_path.h",
         "lunivect/core/fs.h",
         "lunivect/core/job.h",
+        "lunivect/core/json.h",
         "lunivect/core/log.h",
         "lunivect/core/math.h",
         "lunivect/core/memory.h",
@@ -2824,6 +2825,192 @@
           "header": "lunivect/core/job.h",
           "signature": "LNV_API LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, size_t grain, LnvJobRangeFn fn, void *user);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_json_parse",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_parse(const LnvAllocator *allocator, const char *text, size_t len, const LnvJsonParseDesc *desc, LnvJsonDoc **out_doc, LnvJsonError *out_error);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_doc_destroy",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API void lnv_json_doc_destroy(LnvJsonDoc *doc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_root",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API const LnvJsonValue *lnv_json_root(const LnvJsonDoc *doc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_type",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvJsonType lnv_json_type(const LnvJsonValue *value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_count",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API uint32_t lnv_json_count(const LnvJsonValue *value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_at",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API const LnvJsonValue *lnv_json_at(const LnvJsonValue *value, uint32_t index);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_key_at",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvStr lnv_json_key_at(const LnvJsonValue *object, uint32_t index);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_find",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API const LnvJsonValue *lnv_json_find(const LnvJsonValue *object, const char *key);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_get_bool",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_get_bool(const LnvJsonValue *value, bool *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_get_i64",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_get_i64(const LnvJsonValue *value, int64_t *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_get_u64",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_get_u64(const LnvJsonValue *value, uint64_t *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_get_f64",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_get_f64(const LnvJsonValue *value, double *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_get_string",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_get_string(const LnvJsonValue *value, LnvStr *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_get_cstr",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_get_cstr(const LnvJsonValue *value, const char **out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_writer_init",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_writer_init(LnvJsonWriter *w, LnvStrBuf *out, uint32_t indent);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_writer_init_callback",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_writer_init_callback(LnvJsonWriter *w, LnvJsonWriteFn write, void *user, uint32_t indent);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_begin_object",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_begin_object(LnvJsonWriter *w);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_end_object",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_end_object(LnvJsonWriter *w);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_begin_array",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_begin_array(LnvJsonWriter *w);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_end_array",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_end_array(LnvJsonWriter *w);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_key",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_key(LnvJsonWriter *w, const char *key);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_key_n",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_key_n(LnvJsonWriter *w, LnvStr key);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_null",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_null(LnvJsonWriter *w);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_bool",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_bool(LnvJsonWriter *w, bool v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_i64",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_i64(LnvJsonWriter *w, int64_t v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_u64",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_u64(LnvJsonWriter *w, uint64_t v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_f64",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_f64(LnvJsonWriter *w, double v);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_string",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_string(LnvJsonWriter *w, const char *utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_string_n",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_string_n(LnvJsonWriter *w, LnvStr utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_write_value",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_write_value(LnvJsonWriter *w, const LnvJsonValue *value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_json_writer_finish",
+          "header": "lunivect/core/json.h",
+          "signature": "LNV_API LnvResult lnv_json_writer_finish(LnvJsonWriter *w);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_log_default_sink",
@@ -4384,6 +4571,46 @@
           "name": "LnvJobRangeFn",
           "header": "lunivect/core/job.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvJsonDoc",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvJsonValue",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvJsonType",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvJsonParseFlags",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvJsonParseDesc",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvJsonError",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvJsonWriteFn",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvJsonWriter",
+          "header": "lunivect/core/json.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvLogLevel",
@@ -6285,6 +6512,114 @@
           "header": "lunivect/core/job.h",
           "value": "64u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_JSON_NONE",
+          "header": "lunivect/core/json.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_NULL",
+          "header": "lunivect/core/json.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_BOOL",
+          "header": "lunivect/core/json.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_INTEGER",
+          "header": "lunivect/core/json.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_DOUBLE",
+          "header": "lunivect/core/json.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_STRING",
+          "header": "lunivect/core/json.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_ARRAY",
+          "header": "lunivect/core/json.h",
+          "value": "6u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_OBJECT",
+          "header": "lunivect/core/json.h",
+          "value": "7u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_ALLOW_COMMENTS",
+          "header": "lunivect/core/json.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_ALLOW_TRAILING_COMMAS",
+          "header": "lunivect/core/json.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_REJECT_DUPLICATE_KEYS",
+          "header": "lunivect/core/json.h",
+          "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_DEFAULT_MAX_BYTES",
+          "header": "lunivect/core/json.h",
+          "value": "(16u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_DEFAULT_MAX_DEPTH",
+          "header": "lunivect/core/json.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_DEFAULT_MAX_VALUES",
+          "header": "lunivect/core/json.h",
+          "value": "(1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_LIMIT_BYTES",
+          "header": "lunivect/core/json.h",
+          "value": "(1024u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_LIMIT_DEPTH",
+          "header": "lunivect/core/json.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_LIMIT_VALUES",
+          "header": "lunivect/core/json.h",
+          "value": "(64u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_JSON_WRITER_MAX_DEPTH",
+          "header": "lunivect/core/json.h",
+          "value": "64u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_LOG_TRACE",

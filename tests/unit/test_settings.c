@@ -1022,6 +1022,13 @@ static void test_settings_r74_blockers_and_limits(void)
         LNV_CHECK(((unsigned char *)&short_rep)[sizeof(LnvSettingsLoadReport) - 1u] == 0xA5u);
         LNV_CHECK_OK(lnv_settings_get_bool(s, "bom_ok", &bv));
         LNV_CHECK(bv);
+        { /* the look at the version of a format that cannot be read passes the byte order mark as well */
+            static const char k_v2[] = "\xEF\xBB\xBF{\"version\":2,\"x\":[[[[[[[[[[1]]]]]]]]]]}";
+            LnvSettingsLoadReport rep2 = lnv_settings_load_report_default();
+            LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, k_v2, sizeof(k_v2) - 1u, &rep2), LNV_ERR_UNSUPPORTED);
+            LNV_CHECK(rep2.newer_version && !rep2.corrupt);
+            LNV_CHECK_OK(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, k_bom, sizeof(k_bom) - 1u, NULL));
+        }
 
         memset(&big_desc, 0, sizeof(big_desc));
         big_desc.size = (uint32_t)sizeof(big_desc) + 16u;
@@ -2052,6 +2059,68 @@ static void test_settings_corrupt_file_stays_until_written(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* T5-PAR-03 changed the code that reads and writes JSON. Files of before mean the same; decimals are written shorter. */
+static void test_settings_text_of_before(void)
+{
+    static const char before[] =
+        "{\"version\":1,\"schema_version\":3,\"values\":{\"a.bool\":true,\"a.int\":-9223372036854775808,\"a.big\":9007199254740993,"
+        "\"a.whole\":1280.0,\"a.tenth\":0.10000000000000001,\"a.sum\":0.30000000000000004,\"a.small\":4.9406564584124654e-324,"
+        "\"a.unsigned\":18446744073709551615,\"a.text\":\"\xE4\xBD\xA0\\n\\u0001\\\"/\",\"a.list\":[\"x\",\"\"],\"a.none\":[]}}\n";
+    static const char after[] =
+        "{\"version\":1,\"schema_version\":3,\"values\":{\"a.bool\":true,\"a.int\":-9223372036854775808,\"a.big\":9007199254740993,"
+        "\"a.whole\":1280.0,\"a.tenth\":0.1,\"a.sum\":0.30000000000000004,\"a.small\":4.94065645841247e-324,"
+        "\"a.unsigned\":1.8446744073709552e+19,\"a.text\":\"\xE4\xBD\xA0\\n\\u0001\\\"/\",\"a.list\":[\"x\",\"\"],\"a.none\":[]}}\n";
+    static const char *const refused[] = {
+        "{\"version\":1.0,\"schema_version\":1,\"values\":{}}", "{\"version\":1,\"schema_version\":1.0,\"values\":{}}",
+        "{\"version\":0,\"schema_version\":1,\"values\":{}}", "{\"version\":1,\"schema_version\":0,\"values\":{}}",
+        "{\"version\":-1,\"schema_version\":1,\"values\":{}}", "{\"version\":1,\"schema_version\":4294967296,\"values\":{}}",
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":1,\"a\":1}}", "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":1e999}}",
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":null}}", "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":{}}}",
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":\"x\\u0000\"}}", "{\"version\":1,\"schema_version\":1,\"values\":{\"a\\u0000\":1}}",
+        "{\"version\":1,\"schema_version\":1,\"values\":{},}", "{\"version\":1,\"schema_version\":1,/**/\"values\":{}}"};
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep;
+    LnvStrBuf out;
+    double d = 0.0;
+    uint32_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    memset(&rep, 0, sizeof(rep));
+    rep.size = (uint32_t)sizeof(rep);
+    lnv_strbuf_init(&out, NULL);
+    LNV_CHECK_OK(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, before, sizeof(before) - 1u, &rep));
+    LNV_CHECK_EQ_U64(rep.loaded_schema_version, 3u);
+    LNV_CHECK_OK(lnv_settings_get_f64(s, "a.unsigned", &d));   /* no signed integer holds it: a double, as always */
+    LNV_CHECK(d == 18446744073709551615.0);
+    LNV_CHECK_OK(lnv_settings_get_f64(s, "a.small", &d));
+    LNV_CHECK(d == 4.9406564584124654e-324);
+    LNV_CHECK_OK(lnv_settings_save_json(s, LNV_SETTINGS_LAYER_USER, &out));
+    LNV_CHECK(strcmp(lnv_strbuf_cstr(&out), after) == 0);
+    for (i = 0; i < LNV_ARRAY_COUNT(refused); ++i) {
+        LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, refused[i], strlen(refused[i]), &rep), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(rep.corrupt && rep.diagnostic[0] != '\0');
+    }
+    LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, "{\n \"version\":1,\n \"x\" 5}", 23u, &rep), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(strstr(rep.diagnostic, "line 3, column 6") != NULL);   /* where to look */
+    lnv_strbuf_clear(&out);
+    LNV_CHECK_OK(lnv_settings_save_json(s, LNV_SETTINGS_LAYER_USER, &out));
+    LNV_CHECK(strcmp(lnv_strbuf_cstr(&out), after) == 0);   /* none of them changed anything */
+    for (i = 0; i < 2u; ++i) {   /* one key too many, and as many as possible */
+        const uint32_t count = LNV_SETTINGS_MAX_KEYS + 1u - i;
+        uint32_t k;
+        lnv_strbuf_clear(&out);
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&out, "{\"version\":1,\"schema_version\":1,\"values\":{"));
+        for (k = 0; k < count; ++k) (void)lnv_strbuf_appendf(&out, "%s\"k%u\":%u", k == 0u ? "" : ",", k, k);
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&out, "}}"));
+        LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, out.data, out.len, &rep), i == 0u ? LNV_ERR_INVALID_DATA : LNV_OK);
+        LNV_CHECK(rep.corrupt == (i == 0u));
+    }
+    lnv_strbuf_destroy(&out);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
@@ -2062,6 +2131,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.r77_b2_randomized_model", test_settings_r77_b2_randomized_model},
     {"settings.export_keeps_changes", test_settings_export_keeps_changes},
     {"settings.unread_file", test_settings_unread_file},
+    {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
 };
 LNV_TEST_SUITE_COUNT(settings);
