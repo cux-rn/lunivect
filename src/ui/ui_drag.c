@@ -919,7 +919,6 @@ static LnvResult lnv_uidrag_input_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *
     d->mods = lnv_uiev_normalize_mods_(in->mods);
     d->allowed = in->allowed;
     d->asked = in->proposed;
-    d->only = UINT32_MAX;
     if (p == NULL) {
         /* Most of the time there is nothing to copy; a drag that has just come has none yet. */
         r = d->type_count != type_count ? lnv_uidrag_copy_types_(d, in, type_count) : LNV_OK;

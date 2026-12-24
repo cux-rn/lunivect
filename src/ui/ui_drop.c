@@ -415,9 +415,9 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         LnvDragOverFlags flags = 0u;
         bool changed;
         if (n == NULL) continue; /* the entry of a node that is gone goes with the next search */
-        if (i < itself && chain[i].id != d->content->source.id) continue;
         memset(&now_at, 0, sizeof(now_at));
-        if (!lnv_uidrag_wants_(ui, d, n, e, &now_at.allowed, &now_at.offered)) {
+        if ((i < itself && chain[i].id != d->content->source.id) ||
+            !lnv_uidrag_wants_(ui, d, n, e, &now_at.allowed, &now_at.offered)) {
             if (e == NULL) continue;
             if (!ask) return true;
             lnv_uidrag_leave_one_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
