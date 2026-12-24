@@ -379,7 +379,7 @@ float4 ps_filter_bloom(FilterVSOut i) : SV_Target0
             float2 w = 0.625 - 0.25 * away;
             sum.rgb += sample1((mid + side * (away * (22.0 / 15.0) - 0.3)) * f_lim1.zw).rgb * (w.x * w.y);
         }
-        float4 src = sample0(uv) * f_p[0].w;
+        float4 src = f_p[0].w > 0.0 ? sample0(uv) * f_p[0].w : float4(0.0, 0.0, 0.0, 0.0);   // 0 times NaN is not 0
         return float4(min(src.rgb + sum.rgb * f_p[0].rgb, 65504.0), src.a);
     }
     [loop]
