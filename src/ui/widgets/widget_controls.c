@@ -172,7 +172,7 @@ static LnvColor8 lnv_wc_label_color_(const LnvUi *ui, const LnvUiNode_ *n)
     return lnv_w_effective_fg_(ui, n);
 }
 
-static void lnv_wc_draw_cached_label_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect text_r,
+static void lnv_wc_draw_cached_label_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect text_r,
                                       bool rtl, LnvColor8 color)
 {
     float ox, oy;
@@ -900,7 +900,7 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
             }
             if (rtl) phase = 1.0f - phase;
             bx = tr.x - bar_w + (tr.w + bar_w) * phase;
-            lnv_uidraw_push_clip_(canvas, tr, rr);
+            lnv_uidraw_push_clip_(self->ui, canvas, tr, rr);
             lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bx, tr.y, bar_w, tr.h), rr, &fp);
             lnv_canvas_pop(canvas);
         } else {

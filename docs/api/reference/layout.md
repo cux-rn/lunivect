@@ -286,6 +286,9 @@ typedef void (*LnvLayoutEvalErrorFn)(void *user, LnvNode node, LnvPropId prop,
                                      LnvResult error, const char *message);
 ```
 
+A `when` or `Repeat` for which there is no memory is tried again in each update until there is. That there was none is
+told once; errors of what is in it are told each time that it is tried.
+
 #### `LnvLayoutInstantiateDesc`
 
 ```c

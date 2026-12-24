@@ -676,26 +676,35 @@ void lnv_uiprop_mark_changed_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_dirty_from_flags_(prop->flags));
 }
 
-static bool lnv_uiprop_notify_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, uint32_t done)
+static bool lnv_uiprop_notify_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, uint32_t done, LnvResult *out_refused)
 {
     LnvNode node_h = n->self_handle;
     LnvPropId prop_id = prop->id;
     uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags) & ~done;
     if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
     lnv_ui_mark_node_dirty_(ui, n, d);
-    if (!lnv_uiprop_notify_widget_(ui, n, prop_id, NULL)) return false;
+    if (!lnv_uiprop_notify_widget_(ui, n, prop_id, out_refused)) return false;
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, false, 0u);
     return lnv_ui_get_node_(ui, node_h) != NULL;
 }
 
 bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
 {
-    return lnv_uiprop_notify_(ui, n, prop, 0u);
+    return lnv_uiprop_notify_(ui, n, prop, 0u, NULL);
 }
 
 bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
 {
-    return lnv_uiprop_notify_(ui, n, prop, LNV_UI_DIRTY_INHERIT);
+    const LnvNode node = n->self_handle;
+    LnvResult refused = LNV_OK;
+    const bool lives = lnv_uiprop_notify_(ui, n, prop, LNV_UI_DIRTY_INHERIT, &refused);
+    if (lives && refused == LNV_ERR_OUT_OF_MEMORY) {
+        n = lnv_ui_get_node_(ui, node);
+        n->flags |= (uint16_t)LNV_UI_NODE_FLAG_TELL_STYLE;
+        lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE);
+        ui->style_refused = refused;
+    }
+    return lives;
 }
 
 LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
@@ -727,7 +736,7 @@ static void lnv_uiprop_take_back_(LnvUi *ui, LnvNode node, LnvPropId prop_id, ui
         return;
     }
     if (old == NULL) {
-        lnv_uiprop_clear_own_(ui, n, prop, false);
+        (void)lnv_uiprop_clear_own_(ui, n, prop, false);
         return;
     }
     lnv_uival_free_(ui, &slot->value);
@@ -842,7 +851,25 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     return LNV_OK;
 }
 
-void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget)
+/* The widget has refused to be without `removed`. A binding is cancelled by now. */
+static void lnv_uiprop_put_back_(LnvUi *ui, LnvNode node, LnvPropId prop_id, LnvUiOwnPropSlot_ *removed)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiPropEntry_ *prop = lnv_uireg_prop_by_id_(ui, prop_id);
+    LnvUiOwnPropSlot_ *slot = NULL;
+    if (n != NULL && prop != NULL && lnv_uiprop_find_own_(n, prop_id) == NULL) {
+        slot = lnv_uiprop_get_or_create_own_(ui, n, prop_id); /* where it has been: nothing to allocate */
+    }
+    if (slot == NULL) { /* a handler has set it since */
+        lnv_uival_free_(ui, &removed->value);
+        return;
+    }
+    *slot = *removed;
+    slot->source = (uint8_t)LNV_SOURCE_LOCAL;
+    lnv_uiprop_refresh_hot_prop_(ui, n, prop);
+}
+
+LnvResult lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget)
 {
     LnvNode node_h = n->self_handle;
     LnvPropId prop_id = prop->id;
@@ -854,6 +881,8 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
         if (mid_id == prop_id) {
             uint32_t old_sem_states = 0u;
             bool had_old_sem = false;
+            LnvUiOwnPropSlot_ removed;
+            LnvResult r = LNV_OK;
             if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
                 LnvValue old_eff;
                 (void)lnv_uiprop_eval_(ui, n, prop, &old_eff);
@@ -864,7 +893,7 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
                 /* Semantics callback may destroy `n`, grow tables, or mutate `n->own_props`: re-lookup all. */
                 n = lnv_ui_get_node_(ui, node_h);
                 prop = lnv_uireg_prop_by_id_(ui, prop_id);
-                if (n == NULL || prop == NULL) return;
+                if (n == NULL || prop == NULL) return LNV_OK;
                 lo = 0u;
                 hi = (uint32_t)n->own_prop_count;
                 mid = UINT32_MAX;
@@ -878,9 +907,9 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
                     if (id < prop_id) lo = m + 1u;
                     else hi = m;
                 }
-                if (mid == UINT32_MAX) return;
+                if (mid == UINT32_MAX) return LNV_OK;
             }
-            lnv_uival_free_(ui, &n->own_props[mid].value);
+            removed = n->own_props[mid];
             if (mid + 1u < (uint32_t)n->own_prop_count) {
                 memmove(&n->own_props[mid], &n->own_props[mid + 1u],
                         (size_t)((uint32_t)n->own_prop_count - mid - 1u) * sizeof(LnvUiOwnPropSlot_));
@@ -890,13 +919,18 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
             d = lnv_uiprop_dirty_from_flags_(prop->flags);
             if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
             lnv_ui_mark_node_dirty_(ui, n, d);
-            if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id, NULL)) return;
+            if (notify_widget && lnv_uiprop_notify_widget_(ui, n, prop_id, &r) && r != LNV_OK) {
+                lnv_uiprop_put_back_(ui, node_h, prop_id, &removed);
+                return r;
+            }
+            lnv_uival_free_(ui, &removed.value);
             lnv_uisem_on_prop_changed_(ui, node_h, prop_id, had_old_sem, old_sem_states);
-            return;
+            return LNV_OK;
         }
         if (mid_id < prop_id) lo = mid + 1u;
         else hi = mid;
     }
+    return LNV_OK;
 }
 
 /* Reconcile hot layout & inherited caches top-down without copying any slots into descendants.
@@ -969,9 +1003,9 @@ LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
         n = lnv_ui_get_node_(ui, node);
         pe = lnv_uireg_prop_by_id_(ui, prop);
     }
-    if (n != NULL && pe != NULL) lnv_uiprop_clear_own_(ui, n, pe, true);
+    if (n != NULL && pe != NULL) r = lnv_uiprop_clear_own_(ui, n, pe, true);
     lnv_ui_flush_deferred_destroys_(ui);
-    return LNV_OK;
+    return r;
 }
 
 LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out_value)

@@ -1,5 +1,5 @@
 /*
- * Lunivect Animation - what an animation shows before its first step, for the UI (RFC-0011 §4.4).
+ * Lunivect Animation - what the UI has to know of its animations and cannot learn from the callbacks (RFC-0011 §4.4).
  * SPDX-License-Identifier: MIT
  */
 #ifndef LUNIVECT_ANIMATION_ANIM_PEEK_H
@@ -7,9 +7,13 @@
 
 #include "lunivect/animation.h"
 
-/* What `anim` shows at the time that its clock has now, as a step would work it out; nothing is called or changed.
- * Returns false when it shows nothing: not started, paused, waiting without LNV_ANIM_FILL_BACKWARDS, or already over
- * without LNV_ANIM_FILL_FORWARDS (no duration, reduced motion, an absolute start long ago). */
+/* What `anim` shows at the time that it has now, as a step would work it out; nothing is called or changed.
+ * Returns false when it shows nothing: neither started nor sought, waiting without LNV_ANIM_FILL_BACKWARDS, over
+ * without LNV_ANIM_FILL_FORWARDS (sought there, no duration, reduced motion, an absolute start long ago). */
 bool lnv_anim_peek_(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimValue *out_value);
+
+/* `fn` is called by lnv_anim_destroy when `info->anim` is gone, and may do what a callback of an animation may.
+ * It is not called for what the driver recycles by itself (LNV_ANIM_AUTO_DESTROY), nor by lnv_anim_driver_destroy. */
+void lnv_anim_driver_on_destroy_(LnvAnimDriver *driver, LnvAnimCallbackFn fn, void *user);
 
 #endif /* LUNIVECT_ANIMATION_ANIM_PEEK_H */

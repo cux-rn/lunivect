@@ -236,6 +236,16 @@ static LnvResult lnv_wpg_resolve_(const LnvUi *ui, LnvNode node, LnvUiPropertyGr
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wpg_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiPropertyGridState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wpg_resolve_(ui, node, out_st, out_n) : r;
+}
+
 static float lnv_wpg_float_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, float fallback)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
@@ -978,11 +988,8 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         self->ui->in_layout_depth = 0u;
         (void)lnv_node_set_enum(self->ui, st->editor_node, LNV_PROP_VISIBILITY, 0u);
         self->ui->in_layout_depth = saved_lay;
+        (void)lnv_uistyle_reconcile_node_ext_(self->ui, st->editor_node);
         en = lnv_ui_get_node_(self->ui, st->editor_node);
-        if (en != NULL && (en->dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
-            (void)lnv_uistyle_reconcile_node_ext_(self->ui, st->editor_node);
-            en = lnv_ui_get_node_(self->ui, st->editor_node);
-        }
         if (en != NULL) {
             LnvConstraints ic = {0.0f, ew, 0.0f, eh};
             (void)lnv_uilay_measure_node_ext_(self->ui, en, ic);
@@ -1078,9 +1085,9 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     float scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
     float list_bottom = lnv_w_snap_px_(bounds.y + list_h, scale);
-    lnv_canvas_push_clip_rect(canvas, lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f,
-                                               fmaxf(0.0f, bounds.w - 2.0f),
-                                               fmaxf(0.0f, list_bottom - (bounds.y + 1.0f))));
+    lnv_uidraw_push_clip_rect_(self->ui, canvas, lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f,
+                                                          fmaxf(0.0f, bounds.w - 2.0f),
+                                                          fmaxf(0.0f, list_bottom - (bounds.y + 1.0f))));
     for (r = first_row; r < last_row && r < st->row_count; ++r) {
         LnvWpgRow_ *rw = &st->rows[r];
         float ry = first_y + (float)r * row_h - scroll.y;
@@ -2135,7 +2142,7 @@ LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvProp
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    LnvResult r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_set_source", &st, &n);
     if (r != LNV_OK) return r;
     if (source != NULL && (source->vtbl == NULL || source->vtbl->size < (uint32_t)sizeof(LnvPropertySourceVtbl))) {
         return LNV_ERR_INVALID_ARGUMENT;
@@ -2150,7 +2157,7 @@ LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    LnvResult r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_refresh", &st, &n);
     if (r != LNV_OK) return r;
     r = lnv_wpg_reload_source_(ui, property_grid, st->source, false);
     lnv_ui_mark_node_dirty_handle_(ui, property_grid,
@@ -2207,7 +2214,7 @@ LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const
     bool old_collapsed;
     LnvResult r;
     if (group_utf8 == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_toggle_group", &st, &n);
     if (r != LNV_OK) return r;
     gidx = lnv_wpg_find_group_(st, group_utf8);
     if (gidx < 0) return LNV_ERR_NOT_FOUND;
@@ -2234,7 +2241,7 @@ LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
     const LnvPropertyEntry *found = NULL;
     LnvResult r;
     if (val == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_set_value", &st, &n);
     if (r != LNV_OK) return r;
     for (i = 0u; i < st->entry_count; ++i) {
         if (st->entries[i].id == prop_id) {

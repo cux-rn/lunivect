@@ -473,7 +473,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     return res;
 }
 
-void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color)
 {
     LnvTextEngine *engine;
@@ -484,7 +484,7 @@ void lnv_w_text_cache_draw_(const LnvUi *ui, LnvCanvas *canvas, const LnvUiTextC
     if (engine == NULL) return;
 
     if (should_clip) {
-        lnv_canvas_push_clip_rect(canvas, clip_rect);
+        lnv_uidraw_push_clip_rect_(ui, canvas, clip_rect);
     }
 
     run_count = lnv_text_layout_run_count(tc->layout);

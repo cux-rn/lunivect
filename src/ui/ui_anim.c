@@ -73,9 +73,10 @@ static void lnv_uianim_link_slot_(LnvUi *ui, LnvUiNode_ *n, uint32_t slot_idx)
     n->first_anim_slot = slot_idx;
 }
 
-static void lnv_uianim_unlink_slot_(LnvUi *ui, LnvUiNode_ *n, uint32_t slot_idx)
+static void lnv_uianim_unlink_slot_(LnvUi *ui, uint32_t slot_idx)
 {
     LnvUiAnimSlot_ *target = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, slot_idx);
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, target->node); /* a node that goes away has no slots left */
     if (n != NULL) {
         uint32_t *link = &n->first_anim_slot;
         uint32_t guard = 0u;
@@ -130,16 +131,21 @@ const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPr
     return NULL;
 }
 
+/* The value that is there goes, for the event about it: before it is replaced, and an animation may free it. */
+static void lnv_uianim_record_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe)
+{
+    LnvValue cur;
+    if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) == 0u) return;
+    (void)lnv_uiprop_eval_(ui, n, pe, &cur);
+    lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &cur);
+}
+
 /* `val` as lnv_uianim_value_at_ gives it. Returns whether the value was stored. With `notify`, property_changed runs
  * last: `slot` may be invalid after it. */
 static bool lnv_uianim_store_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
                                   const LnvValue *val, bool notify)
 {
-    if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
-        LnvValue old_eff;
-        (void)lnv_uiprop_eval_(ui, n, pe, &old_eff);
-        lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &old_eff);
-    }
+    lnv_uianim_record_(ui, n, pe);
     if (slot->lists != NULL) {
         lnv_uifx_anim_step_(slot->lists, val->u.f, &slot->current_val);
     } else if (lnv_uival_copy_in_(ui, val, &slot->current_val) != LNV_OK) {
@@ -151,20 +157,59 @@ static bool lnv_uianim_store_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, LnvUiNode_ *n
     return true;
 }
 
+/* The property has the value of the next layer again; with `for_good`, the slot is free as well. property_changed runs
+ * last: `slot` may be invalid after it. */
+static void lnv_uianim_drop_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, bool for_good)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, slot->node);
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
+    const bool shown = slot->has_val && n != NULL && pe != NULL;
+    if (shown) lnv_uianim_record_(ui, n, pe);
+    if (for_good) {
+        lnv_uianim_unlink_slot_(ui, lnv_uianim_slot_index_(ui, slot));
+        lnv_uianim_release_slot_val_(ui, slot);
+        slot->active = false;
+        slot->holding = false;
+        slot->anim.id = 0u;
+        if (ui->active_anim_count > 0u) ui->active_anim_count--;
+    }
+    slot->has_val = false;
+    if (shown) {
+        lnv_uiprop_refresh_hot_prop_(ui, n, pe);
+        (void)lnv_uiprop_notify_change_(ui, n, pe);
+    }
+}
+
 static void lnv_uianim_on_update_(const LnvAnimCallbackInfo *info, void *user)
 {
     LnvUi *ui = (LnvUi *)user;
     LnvUiAnimSlot_ *slot = lnv_uianim_find_slot_by_anim_(ui, info->anim);
     LnvUiNode_ *n;
     const LnvUiPropEntry_ *pe;
+    LnvAnimValue now = info->value;
     LnvValue val;
     if (slot == NULL) return;
     n = lnv_ui_get_node_(ui, slot->node);
     if (n == NULL) return;
     pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
     if (pe == NULL) return;
-    val = lnv_uianim_value_at_(slot, pe, &info->value);
+    /* lnv_anim_seek goes where the animation shows nothing, too, and can come back: the slot stays. */
+    if (info->state != LNV_ANIM_STATE_RUNNING && !lnv_anim_peek_(ui->anim_driver, info->anim, &now)) {
+        lnv_uianim_drop_val_(ui, slot, false);
+        return;
+    }
+    val = lnv_uianim_value_at_(slot, pe, &now);
     (void)lnv_uianim_store_val_(ui, slot, n, pe, &val, true);
+}
+
+/* A callback of the application, unless property_changed has destroyed the handle meanwhile: `user` may be gone too. */
+static void lnv_uianim_call_user_(LnvUi *ui, const LnvAnimCallbackInfo *info, LnvAnimCallbackFn fn, void *user)
+{
+    if (fn == NULL || lnv_anim_state(ui->anim_driver, info->anim) == LNV_ANIM_STATE_INVALID) return;
+    ui->callback_depth++;
+    fn(info, user);
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
 }
 
 static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
@@ -173,24 +218,14 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
     LnvUiAnimSlot_ *slot = lnv_uianim_find_slot_by_anim_(ui, info->anim);
     LnvAnimCallbackFn user_cb;
     void *user_data;
+    bool recycled;
     if (slot == NULL) return;
     user_cb = slot->user_on_complete;
     user_data = slot->user_data;
+    recycled = slot->auto_destroy;
 
     if ((slot->fill_mode & LNV_ANIM_FILL_FORWARDS) == 0u) {
-        LnvNode node_h = slot->node;
-        LnvUiNode_ *n = lnv_ui_get_node_(ui, node_h);
-        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
-        uint32_t sidx = lnv_uianim_slot_index_(ui, slot);
-        lnv_uianim_unlink_slot_(ui, n, sidx);
-        lnv_uianim_release_slot_val_(ui, slot);
-        slot->active = false;
-        slot->holding = false;
-        if (ui->active_anim_count > 0u) ui->active_anim_count--;
-        if (n != NULL && pe != NULL) {
-            lnv_uiprop_refresh_hot_prop_(ui, n, pe);
-            (void)lnv_uiprop_notify_change_(ui, n, pe);
-        }
+        lnv_uianim_drop_val_(ui, slot, true);
     } else {
         /* FORWARDS / BOTH holds final value in this pool slot until cancelled, replaced, or node destroyed.
            property_changed (via notify) may start animations and grow anim_slots, so the slot is fully updated
@@ -203,20 +238,16 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
             notify = lnv_uianim_store_val_(ui, slot, n, pe, &val, false);
         }
         slot->holding = true;
-        if (slot->auto_destroy) {
-            slot->active = false;
-            slot->anim.id = 0u;
-            if (ui->active_anim_count > 0u) ui->active_anim_count--;
-        }
         if (notify) (void)lnv_uiprop_notify_change_(ui, n, pe);
     }
-
-    if (user_cb != NULL) {
-        ui->callback_depth++;
-        user_cb(info, user_data);
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
-    }
+    lnv_uianim_call_user_(ui, info, user_cb, user_data);
+    if (!recycled) return;
+    /* What the slot still holds stays without the handle, until another animation takes its place. */
+    slot = lnv_uianim_find_slot_by_anim_(ui, info->anim);
+    if (slot == NULL || lnv_anim_state(ui->anim_driver, info->anim) != LNV_ANIM_STATE_FINISHED) return;
+    slot->active = false;
+    slot->anim.id = 0u;
+    if (ui->active_anim_count > 0u) ui->active_anim_count--;
 }
 
 static void lnv_uianim_on_cancel_(const LnvAnimCallbackInfo *info, void *user)
@@ -225,46 +256,60 @@ static void lnv_uianim_on_cancel_(const LnvAnimCallbackInfo *info, void *user)
     LnvUiAnimSlot_ *slot = lnv_uianim_find_slot_by_anim_(ui, info->anim);
     LnvAnimCallbackFn user_cb;
     void *user_data;
-    LnvUiNode_ *n;
-    const LnvUiPropEntry_ *pe;
     if (slot == NULL) return;
     user_cb = slot->user_on_cancel;
     user_data = slot->user_data;
+    lnv_uianim_drop_val_(ui, slot, true);
+    lnv_uianim_call_user_(ui, info, user_cb, user_data);
+}
 
-    n = lnv_ui_get_node_(ui, slot->node);
-    pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
-    if (n != NULL && pe != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
-        LnvValue old_eff;
-        (void)lnv_uiprop_eval_(ui, n, pe, &old_eff);
-        lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &old_eff);
+/* lnv_anim_destroy, by the application: as if there had never been an animation, and none of its callbacks is called. */
+static void lnv_uianim_on_destroy_(const LnvAnimCallbackInfo *info, void *user)
+{
+    LnvUi *ui = (LnvUi *)user;
+    LnvNode node;
+    const LnvUiNode_ *n;
+    uint32_t idx;
+    node.id = info->target_id;
+    n = lnv_ui_get_node_(ui, node);
+    idx = n != NULL ? n->first_anim_slot : LNV_UI_ANIM_SLOT_NONE;
+    while (idx != LNV_UI_ANIM_SLOT_NONE && idx < ui->anim_slots.count) {
+        LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, idx);
+        if (s->active && s->anim.id == info->anim.id) {
+            if (lnv_ui_late_if_read_only_(ui, &ui->anim_late)) return;
+            lnv_uianim_drop_val_(ui, s, true);
+            lnv_ui_flush_deferred_destroys_(ui);
+            return;
+        }
+        idx = s->next_node_slot;
     }
-    lnv_uianim_unlink_slot_(ui, n, lnv_uianim_slot_index_(ui, slot));
-    lnv_uianim_release_slot_val_(ui, slot);
-    slot->active = false;
-    slot->holding = false;
-    if (ui->active_anim_count > 0u) ui->active_anim_count--;
-    if (n != NULL && pe != NULL) {
-        lnv_uiprop_refresh_hot_prop_(ui, n, pe);
-        (void)lnv_uiprop_notify_change_(ui, n, pe);
-    }
+}
 
-    if (user_cb != NULL) {
-        ui->callback_depth++;
-        user_cb(info, user_data);
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
+static void lnv_uianim_run_late_(void *user)
+{
+    LnvUi *ui = (LnvUi *)user;
+    size_t i;
+    for (i = 0u; i < ui->anim_slots.count; ++i) {
+        LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, i);
+        if (s->active && lnv_anim_state(ui->anim_driver, s->anim) == LNV_ANIM_STATE_INVALID) lnv_uianim_drop_val_(ui, s, true);
     }
 }
 
 LnvResult lnv_uianim_init_(LnvUi *ui)
 {
     LnvAnimDriverDesc dd;
+    LnvResult r;
     memset(&dd, 0, sizeof(dd));
     dd.size = (uint32_t)sizeof(dd);
     dd.initial_capacity = 64u;
     lnv_vec_init(&ui->anim_slots, ui->alloc, sizeof(LnvUiAnimSlot_), LNV_ALIGNOF(LnvUiAnimSlot_));
     (void)lnv_vec_reserve(&ui->anim_slots, 32u);
-    return lnv_anim_driver_create(ui->ctx, &dd, &ui->anim_driver);
+    r = lnv_anim_driver_create(ui->ctx, &dd, &ui->anim_driver);
+    if (r != LNV_OK) return r;
+    ui->anim_late.run = lnv_uianim_run_late_;
+    ui->anim_late.user = ui;
+    lnv_anim_driver_on_destroy_(ui->anim_driver, lnv_uianim_on_destroy_, ui);
+    return LNV_OK;
 }
 
 void lnv_uianim_destroy_(LnvUi *ui)
@@ -387,7 +432,8 @@ static bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, LnvNode node, LnvProp
     idx = n->first_anim_slot;
     while (idx != LNV_UI_ANIM_SLOT_NONE && idx < ui->anim_slots.count) {
         const LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, idx);
-        if (s->active && !s->is_transition && s->prop_id == prop_id) return true;
+        if (s->active && !s->is_transition && s->prop_id == prop_id &&
+            (s->has_val || lnv_anim_state(ui->anim_driver, s->anim) != LNV_ANIM_STATE_FINISHED)) return true;
         idx = s->next_node_slot;
     }
     return false;
@@ -404,12 +450,6 @@ static void lnv_uianim_show_first_(LnvUi *ui, LnvUiAnimSlot_ *slot, const LnvUiP
     if (slot->lists != NULL) lnv_uifx_anim_step_(slot->lists, val.u.f, &slot->current_val);
     else if (lnv_uival_copy_in_(ui, &val, &slot->current_val) != LNV_OK) return;
     slot->has_val = true;
-}
-
-/* The value that is there goes, for the event about it: before an animation starts, which may free it. */
-static void lnv_uianim_record_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *cur)
-{
-    if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, cur);
 }
 
 /* `lists`, or NULL, belongs to the animation then, with the items of `list_val`; if starting fails, still to the caller. */
@@ -574,7 +614,7 @@ LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvAni
         (cur.u.length.unit == LNV_UNIT_DP || cur.u.length.unit == LNV_UNIT_PX)) {
         len_unit = cur.u.length.unit;
     }
-    lnv_uianim_record_(ui, n, pe, &cur);
+    lnv_uianim_record_(ui, n, pe);
     r = lnv_uianim_start_(ui, n, pe, len_unit, desc, NULL, NULL, out_anim, NULL);
     if (r == LNV_OK) lnv_uiprop_mark_changed_(ui, n, pe);
     return r;
@@ -614,7 +654,7 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
     r = lnv_node_get(ui, node, prop, &cur);
     if (r != LNV_OK) return r;
     if (pe->type == LNV_VALUE_SHADOWS || pe->type == LNV_VALUE_FILTERS) {
-        lnv_uianim_record_(ui, n, pe, &cur);
+        lnv_uianim_record_(ui, n, pe);
         r = lnv_uianim_start_lists_(ui, n, pe, &cur, to, &d, out_anim, NULL);
         /* Nothing in between: the end is there from the first step on, for as long as was asked. */
         if (r == LNV_ERR_UNSUPPORTED) r = lnv_uianim_start_lists_(ui, n, pe, to, to, &d, out_anim, NULL);
@@ -632,7 +672,7 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
 
     d.from = from_av;
     d.to = to_av;
-    lnv_uianim_record_(ui, n, pe, &cur);
+    lnv_uianim_record_(ui, n, pe);
     r = lnv_uianim_start_(ui, n, pe, to_unit, &d, NULL, NULL, out_anim, NULL);
     if (r == LNV_OK) lnv_uiprop_mark_changed_(ui, n, pe);
     return r;

@@ -783,37 +783,41 @@ static void r2d_push_analytical_clip(LnvCanvas *c, LnvRect rect, LnvCornerRadii 
     }
 }
 
+/* Clip to the physical box around `rect`: exact if the transform keeps it upright. */
+static void r2d_push_box_clip(LnvCanvas *c, LnvRect rect, const char *fn)
+{
+    LnvMat3 mp;
+    float x0, y0, x1, y1;
+    LnvR2dStackEntry_ *e = r2d_push_slot(c, LNV_R2D_STACK_CLIP_SCISSOR, fn);
+    if (e == NULL) return;
+    memcpy(e->u.scissor.prev_scissor, c->scissor, sizeof(c->scissor));
+    e->u.scissor.prev_scissor_empty = c->scissor_empty;
+
+    if (rect.w <= 0.0f || rect.h <= 0.0f) {
+        c->scissor_empty = true;
+        c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
+        return;
+    }
+    mp = r2d_phys_transform(c);
+    r2d_phys_bounds(&mp, rect, &x0, &y0, &x1, &y1);
+    if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
+        x0 = floorf(x0 + 0.5f);
+        y0 = floorf(y0 + 0.5f);
+        x1 = floorf(x1 + 0.5f);
+        y1 = floorf(y1 + 0.5f);
+    }
+    r2d_intersect_scissor(c, x0, y0, x1, y1);
+}
+
 void lnv_canvas_push_clip_rect(LnvCanvas *c, LnvRect rect)
 {
-    LnvR2dStackEntry_ *e;
-    LnvMat3 mp;
     if (!r2d_usable(c)) return;
     if (!r2d_finite_rect(rect)) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_clip_rect: non-finite rect");
         return;
     }
-
     if (r2d_is_axis_aligned_any(&c->transform)) {
-        float x0, y0, x1, y1;
-        e = r2d_push_slot(c, LNV_R2D_STACK_CLIP_SCISSOR, "lnv_canvas_push_clip_rect");
-        if (e == NULL) return;
-        memcpy(e->u.scissor.prev_scissor, c->scissor, sizeof(c->scissor));
-        e->u.scissor.prev_scissor_empty = c->scissor_empty;
-
-        if (rect.w <= 0.0f || rect.h <= 0.0f) {
-            c->scissor_empty = true;
-            c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
-            return;
-        }
-        mp = r2d_phys_transform(c);
-        r2d_phys_bounds(&mp, rect, &x0, &y0, &x1, &y1);
-        if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
-            x0 = floorf(x0 + 0.5f);
-            y0 = floorf(y0 + 0.5f);
-            x1 = floorf(x1 + 0.5f);
-            y1 = floorf(y1 + 0.5f);
-        }
-        r2d_intersect_scissor(c, x0, y0, x1, y1);
+        r2d_push_box_clip(c, rect, "lnv_canvas_push_clip_rect");
         return;
     }
 
@@ -838,6 +842,21 @@ void lnv_canvas_push_clip_rounded_rect(LnvCanvas *c, LnvRect rect, LnvCornerRadi
         return;
     }
     r2d_push_analytical_clip(c, rect, radii, false, "lnv_canvas_push_clip_rounded_rect");
+}
+
+/* For Lunivect::UI. An SDF clip inside of another one takes a layer. If none is left, clip to the box around it instead of
+ * failing the frame. One entry to pop in either case; false: the clip is larger than it should be. */
+bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii)
+{
+    if (c->layer_depth < LNV_CANVAS_MAX_LAYER_DEPTH || !c->has_analytical_clip || !r2d_usable(c) || !r2d_finite_rect(rect) ||
+        !r2d_finite_radii(radii)) {
+        lnv_canvas_push_clip_rounded_rect(c, rect, radii);
+        return true;
+    }
+    r2d_push_box_clip(c, rect, "lnv_r2d_canvas_push_clip_or_box_");
+    radii = r2d_clamp_radii(radii, rect.w, rect.h);
+    return r2d_is_axis_aligned_any(&c->transform) &&
+           lnv_maxf(lnv_maxf(radii.top_left, radii.top_right), lnv_maxf(radii.bottom_right, radii.bottom_left)) <= 1e-5f;
 }
 
 void lnv_canvas_push_opacity(LnvCanvas *c, float opacity)
