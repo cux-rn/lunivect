@@ -2185,7 +2185,7 @@ static void test_model_changes_with_a_key(void)
     int kind, way;
     uint32_t at, i;
     for (kind = 0; kind < 2; ++kind) {
-        for (way = 0; way < 3; ++way) {
+        for (way = 0; way < 4; ++way) {
             for (at = 1u; at < 24u; ++at) {
                 RlUi f;
                 char got[128];
@@ -2193,11 +2193,19 @@ static void test_model_changes_with_a_key(void)
                 bool all = true;
                 if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
                 rl_select(&f, 2u, 4u);
-                rl_down(&f, rl_at(&f, 3u, 0.5f), 0u);
+                if (way < 3) rl_down(&f, rl_at(&f, 3u, 0.5f), 0u);
                 if (way != 1) f.model.grow_at = at;
-                rl_to(&f, rl_at(&f, 6u, 0.5f));
-                LNV_REQUIRE(rl_dragging(&f));
-                if (way == 0) {
+                if (way < 3) {
+                    rl_to(&f, rl_at(&f, 6u, 0.5f));
+                    LNV_REQUIRE(rl_dragging(&f));
+                }
+                if (way == 3) { /* by one row, whatever their numbers are */
+                    char want[32];
+                    rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+                    f.model.grow_at = 0u;
+                    (void)snprintf(want, sizeof(want), "%s0 1 5 2 3 4 6 7 8", f.model.count == 9u ? "" : "40 ");
+                    RL_ORDER(&f, want);
+                } else if (way == 0) {
                     f.model.grow_at = 0u;
                     rl_step(&f, 16);
                     rl_rows_text(got, &lnv_uidrag_get_(f.ui)->own->items);
