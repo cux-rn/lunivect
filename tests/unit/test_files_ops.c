@@ -391,6 +391,14 @@ static void test_make_dir(void)
 
     LNV_CHECK_OK(lnv_fs_make_dir(".", LNV_FS_PARENTS));
     LNV_CHECK_EQ_INT(lnv_fs_make_dir(".", 0u), LNV_ERR_ALREADY_EXISTS);
+    /* Not even the first folder can be made, and there is no name above it. */
+#if defined(_WIN32)
+    files_faults_reset(2, ERROR_PATH_NOT_FOUND);
+#else
+    files_faults_reset(2, ENOENT);
+#endif
+    LNV_CHECK_EQ_INT(faulty_fs_make_dir("here/there", LNV_FS_PARENTS), LNV_ERR_NOT_FOUND);
+    files_faults_reset(0, 0u);
     LNV_CHECK_OK(lnv_fs_make_dir("here/there", LNV_FS_PARENTS));
     LNV_CHECK(fo_is_folder(files_in(&f, "here/there")));
     LNV_CHECK_EQ_INT(lnv_fs_make_dir(NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
