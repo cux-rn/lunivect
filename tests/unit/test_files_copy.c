@@ -360,6 +360,12 @@ static void test_steps(void)
             LNV_CHECK(files_count(f.path) == 2 && files_faults.open == 0);
         }
     }
+    /* A part of what was read is written. */
+    files_faults_reset(0, 0u);
+    fc_set(1);
+    files_faults.half_writes = true;
+    LNV_CHECK_OK(fc_copy("a", "b", 0u, NULL));
+    LNV_CHECK(fc_has(files_in(&f, "b"), 70000u) && files_remove(files_in(&f, "b")));
     /* Writing that writes nothing. The first reason counts, not what happens when the file is closed after that. */
     files_faults_reset(0, 0u);
     fc_set(1);

@@ -64,6 +64,7 @@ typedef struct FilesFaults {
     bool no_links;          /* POSIX: the file system has no hard links */
     bool one_link;          /* POSIX: lstat says that every file has one name */
     bool short_writes;      /* at most three bytes at once */
+    bool half_writes;       /* POSIX: pwrite at most 20000 bytes */
     bool halfway;           /* Windows: if CopyFileExW is the call that fails, half of the file is there after it */
     bool clones;            /* Linux: the file system can clone a file */
     bool no_holes;          /* POSIX: it cannot say where a file has no data */

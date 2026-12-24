@@ -32,6 +32,7 @@ int main(int argc, char **argv)
     r += (int)lnv_fs_remove("");
     r += remove_tree == NULL;
     r += (int)lnv_fs_write_all("", NULL, 0u, 0u);
+    r += (int)lnv_fs_copy_file("", "", NULL);
     r += (int)lnv_fs_disk_space(".", &available, NULL);
     r += (int)lnv_fs_current_dir(&text);
     lnv_strbuf_destroy(&text);

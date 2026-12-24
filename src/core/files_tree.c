@@ -14,7 +14,6 @@
 #include <string.h>
 
 #if defined(LNV_PLATFORM_WINDOWS)
-#  include <wchar.h>
 #  include <winternl.h>
 typedef NTSTATUS (NTAPI *FilesNtCreateFn_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *, LARGE_INTEGER *, ULONG, ULONG,
                                            ULONG, ULONG, void *, ULONG);
@@ -83,7 +82,10 @@ static uint32_t files_tree_open_(const FilesTree_ *t, HANDLE folder, const wchar
     OBJECT_ATTRIBUTES what;
     IO_STATUS_BLOCK status;
     NTSTATUS r;
-    if (wmemchr(name, L'\\', units) != NULL) return ERROR_INVALID_NAME;     /* a network drive could say "..\a" */
+    size_t i;
+    for (i = 0u; i < units; ++i) {
+        if (name[i] == L'\\') return ERROR_INVALID_NAME;        /* a network drive could say "..\a" */
+    }
     text.Buffer = (wchar_t *)(uintptr_t)name;
     text.Length = text.MaximumLength = (USHORT)(units * sizeof(wchar_t));
     InitializeObjectAttributes(&what, &text, 0u, folder, NULL);

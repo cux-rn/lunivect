@@ -5129,10 +5129,13 @@ LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char 
 ```
 
 Serialize the staged entries directly to a native UTF-8 OS file path (does not use LnvFileSystem).
+Written next to it and moved there when it is complete, as by lnv_fs_write_all: after a failure an archive that was there
+before is as it was. Through a link, what it leads to is replaced.
 
 @thread single-threaded per builder instance
 @ownership Borrows `builder` and `native_path`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED,
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (the folder), LNV_ERR_ACCESS_DENIED (also: a folder or a device
+        has this name; Windows: another program does not let the old file be replaced), LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
 @stability stable
 

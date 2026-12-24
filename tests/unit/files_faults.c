@@ -832,7 +832,7 @@ static ssize_t faulty_pwrite_(int fd, const void *data, size_t size, off_t at)
     for (i = 0u; i < size; ++i) seen = (unsigned char)(seen ^ ((const unsigned char *)data)[i]);     /* all of it is there */
     files_faults.unflushed = true;
     if (files_faults.no_writes) return 0;
-    return faulty_fails_("pwrite") ? -1 : pwrite(fd, data, files_faults.short_writes && size > 3u ? 3u : size, at);
+    return faulty_fails_("pwrite") ? -1 : pwrite(fd, data, files_faults.short_writes && size > 3u ? 3u : files_faults.half_writes && size > 20000u ? 20000u : size, at);
 }
 
 static off_t faulty_lseek_(int fd, off_t at, int whence)
