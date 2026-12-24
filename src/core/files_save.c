@@ -254,10 +254,14 @@ static bool files_is_inside_(LnvOsChar_ c)
 #endif
 }
 
-/* "<target>.tmp.<process>.<number>"; the name is shortened if that would be too long for a name. */
-static void files_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target, uint64_t process)
+void lnv_os_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target)
 {
     static const char mark[] = ".tmp.";
+#if defined(LNV_PLATFORM_WINDOWS)
+    const uint64_t process = GetCurrentProcessId();
+#else
+    const uint64_t process = (uint64_t)getpid();
+#endif
     size_t n = 0u, name = 0u, i;
     for (i = 0u; target[i] != 0; ++i) {
         out[i] = target[i];
@@ -295,7 +299,7 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const 
     uint32_t i;
     LNV_UNUSED(mode);
     for (i = 0u; i < FILES_TRIES_ && h == INVALID_HANDLE_VALUE; ++i) {
-        files_temp_name_(save->temp, target, GetCurrentProcessId());
+        lnv_os_temp_name_(save->temp, target);
         /* DELETE: to rename or delete it as long as it is open, so nobody gets in between. WRITE_THROUGH: the new name is on
          * the disk, too, when that is done, and there is no need to keep the file open, and others out, any longer.
          * READ: writing to a network share sometimes fails without it, says the documentation of CreateFileW. */
@@ -387,7 +391,7 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const char *target, const voi
     if (!old && errno != ENOENT) return lnv_os_result_((uint32_t)errno);        /* it may be a private file: do not guess */
     old = old && S_ISREG(st.st_mode);
     for (i = 0u; i < FILES_TRIES_ && fd < 0; ++i) {
-        files_temp_name_(save->temp, target, (uint64_t)getpid());
+        lnv_os_temp_name_(save->temp, target);
         fd = open(save->temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, old ? 0600 : (mode_t)mode);
         if (fd < 0 && errno != EEXIST && errno != EINTR) return lnv_os_result_((uint32_t)errno);
     }

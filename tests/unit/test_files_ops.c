@@ -579,6 +579,15 @@ static void fo_rename(FoRename rename_it)
         LNV_CHECK(fo_has(files_in(&f, "c"), "r") && files_set_read_only(files_in(&f, "c"), false));
     }
 #else
+    /* A long name next to a long path. */
+    LNV_CHECK(files_make_dir(files_in(&f, "long")) && files_make_long(files_in(&f, "long"), 3930u, text, sizeof(text) - 10u));
+    (void)snprintf(other, sizeof(other), "%s/b", text);
+    (void)snprintf(text, sizeof(text), "%s", files_in(&f, "n"));
+    memset(text + strlen(text), 'n', 249u);
+    text[strlen(files_in(&f, "n")) + 249u] = '\0';
+    LNV_CHECK(fo_put(other, "b") && fo_put(text, "n"));
+    LNV_CHECK_EQ_INT(rename_it(text, other, 0u), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK(fo_has(other, "b") && fo_has(text, "n") && files_remove(text));
     if (!files_is_root()) {
         LNV_CHECK(files_make_dir(files_in(&f, "p")) && files_set_mode(files_in(&f, "p"), 0500u));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "p/c"), 0u), LNV_ERR_ACCESS_DENIED);
@@ -598,15 +607,156 @@ static void test_rename(void)
 /* On an old system, and on a file system that can do less. */
 static void test_rename_old_ways(void)
 {
+#if !defined(_WIN32)
+    FilesFolder f;
+#endif
     files_faults_reset(0, 0u);
     files_faults.old_ways = true;
     fo_rename(faulty_fs_rename);
 #if !defined(_WIN32)
     files_faults.no_links = true;
     fo_rename(faulty_fs_rename);
+    /* Some network file systems have links, but do not count them. */
+    LNV_REQUIRE(files_folder_begin(&f, "count"));
+    files_faults.no_links = false;
+    files_faults.one_link = true;
+    LNV_CHECK(fo_put(files_in(&f, "a"), "a"));
+    LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "a"), files_in(&f, "b"), 0u));
+    LNV_CHECK(fo_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
+    files_folder_end(&f);
 #endif
     files_faults_reset(0, 0u);
 }
+
+static FilesFolder fo_folder;       /* for what is called in front of a system call */
+
+#if !defined(_WIN32)
+/* What somebody else does in front of the call `fo_other_at`. */
+typedef enum FoOther { FO_NOBODY, FO_NEWER_FROM, FO_NEWER_TO, FO_WRITES_TO, FO_FOLDER_FROM, FO_NO_FROM, FO_MOVES, FO_OTHER_LINK, FO_OTHERS } FoOther;
+static FoOther fo_other;
+static int fo_other_at;
+static bool fo_other_done;
+static bool fo_was_there;           /* "one/b", in front of the call that fails */
+
+/* As programs save: a new file takes the place of the old one in one step. */
+static bool fo_save_newer(const char *name)
+{
+    return fo_put(files_in(&fo_folder, "new"), "newer") && files_rename(files_in(&fo_folder, "new"), files_in(&fo_folder, name));
+}
+
+static void fo_do_other(int call, const char *name)
+{
+    LNV_UNUSED(name);
+    if (call == files_faults.fail_at) fo_was_there = files_exists(files_in(&fo_folder, "one/b"));
+    if (call != fo_other_at) return;
+    fo_other_done = true;
+    switch (fo_other) {
+    case FO_NEWER_FROM: LNV_CHECK(fo_save_newer("one/a")); break;
+    case FO_NEWER_TO: LNV_CHECK(fo_save_newer("one/b")); break;
+    case FO_WRITES_TO: LNV_CHECK(fo_put(files_in(&fo_folder, "one/b"), "newer")); break;       /* into the file that is there */
+    case FO_FOLDER_FROM:
+        (void)files_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/moved"));
+        LNV_CHECK(files_make_dir(files_in(&fo_folder, "one/a")) && fo_put(files_in(&fo_folder, "one/a/x"), "newer"));
+        break;
+    case FO_NO_FROM: (void)files_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/moved")); break;
+    case FO_MOVES:                  /* does the same as we do, and has a new "one/a" at once */
+        (void)files_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/b"));
+        LNV_CHECK(fo_save_newer("one/a"));
+        break;
+    case FO_OTHER_LINK:
+        LNV_CHECK(files_symlink("two", files_in(&fo_folder, "new"), true) && files_rename(files_in(&fo_folder, "new"), files_in(&fo_folder, "link")));
+        break;
+    default: break;
+    }
+}
+
+/* In how many files of the folder, and of the folders in it, is this text? */
+static int fo_find(const char *folder, const char *text)
+{
+    LnvDir *d = NULL;
+    LnvDirEntry e;
+    char path[900];
+    int n = 0;
+    LNV_CHECK_OK(lnv_dir_open(NULL, folder, 0u, &d));
+    while (d != NULL && lnv_dir_next(d, &e) == LNV_OK && e.name != NULL) {
+        (void)snprintf(path, sizeof(path), "%s/%s", folder, e.name);
+        if (e.type == LNV_FILE_TYPE_FOLDER) n += fo_find(path, text);
+        else if (e.type == LNV_FILE_TYPE_FILE) n += fo_has(path, text) ? 1 : 0;
+    }
+    lnv_dir_close(d);
+    return n;
+}
+
+/* What must still be there after such a renaming; NULL, or what is wrong. */
+static const char *fo_what_is_lost(int mode, int kind, LnvResult r)
+{
+    const bool taken = fo_other_done && (fo_other == FO_NEWER_TO || fo_other == FO_WRITES_TO || fo_other == FO_MOVES);
+    const bool failed = files_faults.failed != NULL;
+    const char *const names = fo_folder.path;
+    if (files_faults.open != 0) return "something is still open";
+    if (fo_find(names, "two") < 1) return "a file that has nothing to do with it";
+    /* The other one has replaced our file, at its old place or at its new one. */
+    if (fo_find(names, "old") < 1 && !(fo_other_done && (fo_other == FO_NEWER_FROM || fo_other == FO_NEWER_TO || fo_other == FO_WRITES_TO))) return "the file";
+    if (kind == 3 && !taken && !fo_has(files_in(&fo_folder, "one/b"), "there")) return "what has the name already";
+    if (fo_other_done && fo_other >= FO_NEWER_FROM && fo_other <= FO_FOLDER_FROM && fo_find(names, "newer") < 1) return "the newer file";
+    if (fo_other_done && fo_other == FO_MOVES && fo_find(names, "newer") < 1) return "the newer file";
+    if (fo_other_done && fo_other == FO_NEWER_TO && (!failed || fo_was_there) && !fo_has(files_in(&fo_folder, "one/b"), "newer") && (mode != 2 || r != LNV_OK)) return "the name of the newer file";
+    if (fo_other == FO_NOBODY && kind != 3) {
+        if (r == LNV_OK && kind != 2 && files_exists(files_in(&fo_folder, "one/a"))) return "nothing, but it has two names";
+        if (r != LNV_OK && !fo_has(files_in(&fo_folder, "one/a"), "old")) return "the name of the file";
+        if (r != LNV_OK && r != lnv_os_result_(files_faults.error) && (kind != 2 || r != LNV_ERR_ALREADY_EXISTS)) return "the reason";
+        if (files_count(files_in(&fo_folder, "one")) != 1) return "nothing, but something is left behind";
+    }
+    return NULL;
+}
+
+/* Renaming without LNV_FS_REPLACE never loses anything, whatever others do meanwhile, and whatever fails after that. `kind` 0:
+ * "one/a" to "one/b"; 1: the same, "a" through a link; 2: "one/a" to itself, through the link; 3: "one/b" is there already. */
+static void test_rename_others(void)
+{
+    static const uint32_t errors[] = {EACCES, EIO};
+    int mode, kind, other, fails;
+    size_t k;
+    for (mode = 0; mode < 3; ++mode) {
+        for (kind = 0; kind < 4; ++kind) {
+            for (other = 0; other < FO_OTHERS; ++other) {
+                for (k = 0u; k < LNV_ARRAY_COUNT(errors); ++k) {
+                    bool reached = true;
+                    for (fo_other_at = 1; reached; ++fo_other_at) {
+                        for (fails = fo_other_at - 1; fails < fo_other_at + 7; ++fails) {
+                            const char *lost;
+                            LnvResult r;
+                            LNV_REQUIRE(files_folder_begin(&fo_folder, "others"));
+                            LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && files_make_dir(files_in(&fo_folder, "two")));
+                            LNV_CHECK(fo_put(files_in(&fo_folder, "one/a"), "old") && fo_put(files_in(&fo_folder, "two/a"), "two"));
+                            LNV_CHECK(files_symlink("one", files_in(&fo_folder, "link"), true) && (kind != 3 || fo_put(files_in(&fo_folder, "one/b"), "there")));
+                            files_faults_reset(fails >= fo_other_at ? fails : 0, errors[k]);        /* the first time nothing fails */
+                            files_faults.old_ways = mode > 0;
+                            files_faults.no_links = mode == 2;
+                            files_faults.before = fo_do_other;
+                            fo_other = (FoOther)other;
+                            fo_other_done = fo_was_there = false;
+                            r = faulty_fs_rename(files_in(&fo_folder, kind == 1 || kind == 2 ? "link/a" : "one/a"), files_in(&fo_folder, kind == 2 ? "one/a" : "one/b"), 0u);
+                            files_faults.before = NULL;
+                            if (fails < fo_other_at) reached = fo_other_done;
+                            lost = fo_what_is_lost(mode, kind, r);
+                            /* Without links, and without a way that never replaces, one gap is left (RFC-0039 section 4.5). */
+                            if (lost != NULL && mode == 2 && r == LNV_OK && (other == FO_NEWER_TO || other == FO_WRITES_TO || other == FO_MOVES)) lost = NULL;
+                            if (lost != NULL) {
+                                lnv_test_failf(__FILE__, __LINE__, "mode %d, kind %d, other %d in front of call %d, call %d (%s) fails: %s, lost: %s", mode, kind, other,
+                                               fo_other_at, fails, files_faults.failed != NULL ? files_faults.failed : "none", lnv_result_name(r), lost);
+                            }
+                            files_folder_end(&fo_folder);
+                            if (!reached) break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    files_faults_reset(0, 0u);
+}
+#endif
 
 /* From one volume to another. Windows: only with LNV_TEST_WSL, because this starts the Linux that the tests run in elsewhere. */
 static void test_other_volume(void)
@@ -733,7 +883,6 @@ static void test_remove(void)
 
 /* ==== Saving ========================================================================= */
 
-static FilesFolder fo_folder;
 static const char *fo_target_folder;
 static int fo_temps;
 
@@ -759,7 +908,9 @@ static void fo_look_at_temp(int call, const char *name)
 }
 
 static char fo_last_temp[600];
+#if !defined(_WIN32)
 static unsigned fo_last_mode;
+#endif
 
 /* The name of the temporary file, and its permissions when they are about to be changed. */
 static void fo_note_temp(int call, const char *name)
@@ -1271,6 +1422,8 @@ static void test_link_forms(void)
         r = fo_resolve(link, real);
         LNV_CHECK_EQ_U64((size_t)files_count(files_in(&f, "dir")) + (size_t)files_count(f.path), n);        /* only looks */
         fo_let_system_make(link, made, sizeof(made));
+        /* With a separator at the end, Windows 11 26300 makes the file, and the older Windows Server of the CI does not. */
+        if (made[0] == '\0' && target[k - 1u] == '\\') (void)snprintf(made, sizeof(made), "\\\\?\\%s%s", base, forms[i].relative ? "\\dir\\x" : "\\x");
         LNV_CHECK((made[0] == '\0') == (forms[i].wanted != NULL));
         if (forms[i].wanted != NULL && forms[i].wanted[0] != '\0') (void)snprintf(made, sizeof(made), "\\\\?\\%s%s", base, forms[i].wanted + 1);
         if (made[0] == '\0' ? r == LNV_OK : r != LNV_OK || !fo_real_folder(real, sizeof(real)) || strcmp(real, made) != 0) {
@@ -1900,6 +2053,9 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.make_dir", test_make_dir},
     {"files_ops.rename", test_rename},
     {"files_ops.rename_old_ways", test_rename_old_ways},
+#if !defined(_WIN32)
+    {"files_ops.rename_others", test_rename_others},
+#endif
     {"files_ops.other_volume", test_other_volume},
     {"files_ops.remove", test_remove},
     {"files_ops.write_all", test_write_all},

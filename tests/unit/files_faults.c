@@ -241,7 +241,12 @@ static int faulty_close_(int fd)
 }
 
 static int faulty_stat_(const char *path, struct stat *st) { return faulty_fails_("stat") ? -1 : stat(path, st); }
-static int faulty_lstat_(const char *path, struct stat *st) { return faulty_fails_("lstat") ? -1 : lstat(path, st); }
+static int faulty_lstat_(const char *path, struct stat *st)
+{
+    if (faulty_fails_("lstat") || lstat(path, st) != 0) return -1;
+    if (files_faults.one_link) st->st_nlink = 1;
+    return 0;
+}
 
 static int faulty_fstatat_(int dir, const char *path, struct stat *st, int flags)
 {

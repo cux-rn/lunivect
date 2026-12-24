@@ -588,15 +588,17 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
 | 文件信息 | `CreateFileW`（只要属性权限，不进入重解析点）+ `GetFileInformationByHandleEx` | `lstat`、`stat` | 同左，加 `st_flags` 的隐藏位 |
 | 列目录 | `GetFileInformationByHandleEx`（`FileIdExtdDirectoryInfo`） | `open(O_DIRECTORY)`、`fdopendir`、`readdir`、`fstatat` | 同左 |
 | 新建文件夹 | `CreateDirectoryW` | `mkdir` | `mkdir` |
-| 改名，不覆盖 | `MoveFileExW`，标志 0（实测：已存在时错误 183，跨卷错误 17） | `renameat2(RENAME_NOREPLACE)`；文件系统不支持（[`EINVAL`](https://man7.org/linux/man-pages/man2/rename.2.html)）时，文件用 `link` + `unlink`；文件夹，或者没有硬链接的文件系统，先用一个空的占住名字，再 `rename` 盖掉它 | [`renamex_np(RENAME_EXCL)`](https://keith.github.io/xcode-man-pages/rename.2.html)；`ENOTSUP` 时同 Linux |
+| 改名，不覆盖 | `MoveFileExW`，标志 0（实测：已存在时错误 183，跨卷错误 17） | `renameat2(RENAME_NOREPLACE)`；文件系统不支持（[`EINVAL`](https://man7.org/linux/man-pages/man2/rename.2.html)）时，文件用 `link` 再删旧名；文件夹，或者没有硬链接的文件系统，先用一个空的占住名字，再 `rename` 盖掉它 | [`renamex_np(RENAME_EXCL)`](https://keith.github.io/xcode-man-pages/rename.2.html)；`ENOTSUP` 时同 Linux |
 | 改名，覆盖 | `FileRenameInfoEx`，POSIX 语义；不支持时 `FileRenameInfo` | `rename` | `rename` |
 | 删除 | `FileDispositionInfoEx`，POSIX 语义；不支持时 `FileDispositionInfo` | `unlink`、`rmdir` | 同左 |
 
 - “文件夹从不被盖掉”要自己保证：`rename` 和 `FileRenameInfoEx` 都会用一个文件夹盖掉另一个**空**文件夹（两边都实测）。所以源是文件夹时一律走“不覆盖”的那一行。Windows 上用文件去盖文件夹返回错误 5，换成 `LNV_ERR_ALREADY_EXISTS` 要再看一眼目标的种类，只影响错误码。
 - 覆盖不用 `MoveFileExW`：目标正被别的程序打开时，即使对方允许删除也会失败（实测错误 5），`FileRenameInfoEx` 可以（实测）。设置存储原来靠重试 16 次绕过（`KI-2052`），改用同一个函数后重试只留给真正不让删的情况。
-- 后备的做法也不会盖掉别人的东西：占住名字用的是 `mkdir` 和 `open(O_EXCL)`，已经有人用了就失败，所以检查和改名之间没有空隙（2026-12-24 实现时改的；原来的设计是先查再改，有空隙）。代价是别人可能有一瞬间看到一个空的文件或文件夹；正好在这时断电，它会留下来，原来的文件还在原处。
+- 后备的做法也不会盖掉或删掉别人的东西：占住名字用的是 `mkdir` 和 `open(O_EXCL)`，已经有人用了就失败，所以检查和改名之间没有空隙（2026-12-24 实现时改的；原来的设计是先查再改，有空隙）。代价是别人可能有一瞬间看到一个空的文件或文件夹；正好在这时断电，它会留下来，原来的文件还在原处。
+- 后备里要删一个名字（建好链接之后的旧名，或者撤销时的新名）时，不直接 `unlink`：看过它是哪个文件之后，别的程序可能刚好把新版本存到这个名字上，删掉的就是它。先把这个名字改成只有自己用的临时名，再看它是不是原来那个文件，是才删，不是就放回去；撤销时如果它是那个文件的最后一个名字，也放回去。用例 `files_ops.rename_others` 在每一次系统调用之前让别人换掉 `from` 或 `to`，再叠加后面某一步失败，谁写的内容都必须还在；第一版在这里会丢（2026-12-25 改）。
+- 还剩一个空隙：既没有不覆盖的改名、又没有硬链接的文件系统上，别人正好在占位和改名之间换掉那个占位的文件，会被盖掉。没有办法补上。
 - Android 的 `renameat2` 在 NDK 里要 API 30，所以直接发系统调用。不会被 seccomp 拦下：从 Android 8.0（我们支持的最低版本）起它就在[允许的名单](https://android.googlesource.com/platform/bionic/+/refs/tags/android-8.0.0_r1/libc/SECCOMP_WHITELIST.TXT)里。内核或文件系统不认识时走后备。
-- 只改大小写：Windows 实测可以。别的系统在“不覆盖”报“已存在”时比较两边的文件标识，是同一个文件而且只有一个名字，就改用 `rename`。macOS 的 `RENAME_EXCL` 在这种情况下是否报“已存在”没有核实，报不报都能处理。
+- 只改大小写：Windows 实测可以。别的系统在“不覆盖”报“已存在”时比较两边的文件标识，是同一个文件而且只有一个名字，就改用 `rename`。`rename` 的两个名字都放在 `to` 的那个文件夹里、用同一段路径：`from` 的路径中间如果有链接正好被换掉，也不会从别处拿来一个文件盖上去。macOS 的 `RENAME_EXCL` 在这种情况下是否报“已存在”没有核实，报不报都能处理。
 
 实现时量到的（Windows 11 26300；Linux 6.18），都照文档返回：
 
@@ -681,6 +683,7 @@ Windows 怎么走链接（26300 上实测：让系统自己经过链接新建文
 | 链接所在的文件夹经过**目录符号链接** | 先换成它指向的文件夹，再算 `..` | 相同 |
 | 从 `\` 开头 | 从这个卷或共享的根算起 | 相同 |
 | 名字后面有 U+0000 | 到那里为止 | 相同 |
+| 末尾有分隔符（`x\`），那里还没有文件 | 26300 建出 `x`；Windows Server 2025（26100）打不开（CI 上实测） | 到 `x`，两个版本都一样 |
 | `..` 多到越过根；绝对目标没有 `\??\` | 打不开 | `NOT_FOUND` |
 | 绝对目标里有 `..`；用 `/` 分隔 | 打不开（错误 123） | 按意思走，与以前的设置存储相同 |
 | 名字不是合法的 Unicode | 照样能建 | `INVALID_ARGUMENT`，没有 UTF-8 可写 |
