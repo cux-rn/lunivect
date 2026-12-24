@@ -2059,6 +2059,66 @@ static void test_settings_corrupt_file_stays_until_written(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+#if defined(_WIN32)
+static void st_release_soon_(void *file)
+{
+    Sleep(25u);
+    CloseHandle((HANDLE)file);
+}
+
+/* [KI-2052] Another program reads the file while it is saved. */
+static void test_settings_save_while_open(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvThread *t = NULL;
+    HANDLE h;
+    DWORD got = 0u;
+    char dir[512], p_a[640], text[8];
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    st_make_temp_dir_(dir, sizeof(dir), "open");
+    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+
+    /* It lets others delete the file, as backup programs do. It may take as long as it likes, and goes on reading the old text. */
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "b", 2));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"b\":2"));
+    LNV_CHECK(SetFilePointer(h, -8, NULL, FILE_END) != INVALID_SET_FILE_POINTER && ReadFile(h, text, 8u, &got, NULL));
+    LNV_CHECK(got == 8u && memcmp(text, "\"a\":1}}\n", 8u) == 0);
+    CloseHandle(h);
+
+    /* It does not: then it is waited for a little, */
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "c", 3));
+    LNV_CHECK_OK(lnv_thread_create(NULL, st_release_soon_, h, NULL, &t));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    lnv_thread_join(t);
+    LNV_CHECK(st_has_(p_a, "\"c\":3"));
+    /* and then the old file stays, and the change is not forgotten. */
+    h = CreateFileA(p_a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "d", 4));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, p_a), LNV_ERR_IO);
+    LNV_CHECK(st_has_(p_a, "\"c\":3") && !st_has_(p_a, "\"d\""));
+    CloseHandle(h);
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"d\":4"));
+
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    st_rm_file_(p_a);
+    st_rm_dir_(dir);
+    LNV_CHECK(!st_file_exists_(dir));   /* no temporary file was left behind */
+}
+#endif
+
 /* T5-PAR-03 changed the code that reads and writes JSON. Files of before mean the same; decimals are written shorter. */
 static void test_settings_text_of_before(void)
 {
@@ -2133,5 +2193,8 @@ LNV_TEST_SUITE(settings) = {
     {"settings.unread_file", test_settings_unread_file},
     {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
+#if defined(_WIN32)
+    {"settings.save_while_open", test_settings_save_while_open},
+#endif
 };
 LNV_TEST_SUITE_COUNT(settings);
