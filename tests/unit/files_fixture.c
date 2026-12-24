@@ -32,10 +32,64 @@ const char *files_in(const FilesFolder *f, const char *name)
     return t;
 }
 
+char files_folder_now[400];
+unsigned files_folder_changes;
+
+static bool files_folder_made_(FilesFolder *f, bool made)
+{
+    f->made = made;
+    (void)snprintf(files_folder_now, sizeof(files_folder_now), "%s", made ? f->path : "");
+    ++files_folder_changes;
+    return made;
+}
+
 void files_folder_end(FilesFolder *f)
 {
     if (f->made) (void)files_remove(f->path);
-    f->made = false;
+    (void)files_folder_made_(f, false);
+}
+
+static char files_before_[1200];
+
+bool files_chdir(const char *path)
+{
+#if defined(_WIN32)
+    WCHAR wide[1000];
+    return MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 1000) != 0 && SetCurrentDirectoryW(wide);
+#else
+    return chdir(path) == 0;
+#endif
+}
+
+bool files_folder_enter(FilesFolder *f, const char *tag)
+{
+#if defined(_WIN32)
+    WCHAR wide[1200];
+    const DWORD n = GetCurrentDirectoryW(1200u, wide);
+    if (n == 0u || n >= 1200u || WideCharToMultiByte(CP_UTF8, 0, wide, -1, files_before_, (int)sizeof(files_before_), NULL, NULL) == 0) return false;
+#else
+    if (getcwd(files_before_, sizeof(files_before_)) == NULL) return false;
+#endif
+    if (!files_folder_begin(f, tag)) return false;
+    if (files_chdir(f->path)) return true;
+    files_folder_end(f);
+    return false;
+}
+
+bool files_folder_leave(FilesFolder *f)
+{
+    const bool ok = files_chdir(files_before_);
+    files_folder_end(f);
+    return ok;
+}
+
+bool files_put(const char *path, const char *text) { return files_write(path, text, strlen(text)); }
+
+bool files_has(const char *path, const char *text)
+{
+    char got[64];
+    const size_t n = strlen(text);
+    return n <= sizeof(got) && files_read(path, got, sizeof(got)) == (int64_t)n && memcmp(got, text, n) == 0;
 }
 
 bool files_make_long(const char *folder, size_t chars, char *out, size_t cap)
@@ -84,8 +138,7 @@ bool files_folder_begin(FilesFolder *f, const char *tag)
     }
     if (i > 0u && temp[i - 1u] == '/') temp[i - 1u] = '\0';
     (void)snprintf(f->path, sizeof(f->path), "%s/lnv_%s_%lu", temp, tag, (unsigned long)GetCurrentProcessId());
-    f->made = files_make_dir(f->path);
-    return f->made;
+    return files_folder_made_(f, files_make_dir(f->path));
 }
 
 bool files_make_dir(const char *path) { return CreateDirectoryW(files_wide_(path, 0), NULL) != FALSE; }
@@ -401,8 +454,7 @@ bool files_folder_begin(FilesFolder *f, const char *tag)
     static const char temp[] = "/tmp";
 #endif
     (void)snprintf(f->path, sizeof(f->path), "%s/lnv_%s_XXXXXX", temp, tag);
-    f->made = mkdtemp(f->path) != NULL;
-    return f->made;
+    return files_folder_made_(f, mkdtemp(f->path) != NULL);
 }
 
 /* The kernel takes 4095 bytes at once, macOS 1023: the tests stay below that. */

@@ -9,11 +9,13 @@
 #endif
 #define FILES_FAULTS_RENAME_
 #include "files_faults.h"
+#include "files_fixture.h"
 
 #include "../../src/core/os.h"
 #include "../../src/core/os_path.h"
 #include "lunivect/core/text.h"
 
+#include <stdlib.h>
 #include <string.h>
 #if defined(_WIN32)
 #  include <winioctl.h>
@@ -38,6 +40,280 @@ void files_faults_reset(int fail_at, uint32_t error)
     files_faults.fail_at = fail_at;
     files_faults.error = error;
 }
+
+/* ==== The guard ====================================================================== */
+
+static void guard_say_(const char *text)
+{
+#if defined(_WIN32)
+    DWORD done;
+    (void)WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, (DWORD)strlen(text), &done, NULL);
+#else
+    if (write(2, text, strlen(text)) < 0) return;
+#endif
+}
+
+/* Ends the process without running anything of it. */
+LNV_NORETURN static void guard_stop_(const char *call, const char *why)
+{
+    guard_say_("\nfiles_guard: stopped in front of ");
+    guard_say_(call);
+    guard_say_(": ");
+    guard_say_(why);
+    guard_say_("\n");
+#if defined(_WIN32)
+    (void)TerminateProcess(GetCurrentProcess(), FILES_GUARD_EXIT);
+    for (;;) Sleep(1000u);
+#else
+    _exit(FILES_GUARD_EXIT);
+#endif
+}
+
+#define GUARD_CHARS_ 33000u
+
+static LnvOsChar_ guard_folders_[2][GUARD_CHARS_];
+static int guard_count_;
+static unsigned guard_changes_;     /* files_folder_changes when these were allowed */
+
+/* Has a test begun or ended its folder since? */
+static void guard_follow_(void)
+{
+    if (guard_changes_ != files_folder_changes) files_guard_only(files_folder_now[0] != '\0' ? files_folder_now : NULL);
+}
+
+static LnvOsChar_ *guard_room_(void)
+{
+    LnvOsChar_ *const room = (LnvOsChar_ *)malloc(GUARD_CHARS_ * sizeof(LnvOsChar_));
+    if (room == NULL) guard_stop_("nothing", "no memory");
+    return room;
+}
+
+static size_t guard_len_(const LnvOsChar_ *s)
+{
+    size_t n = 0u;
+    while (s[n] != 0) ++n;
+    return n;
+}
+
+/* Is place[0..n) inside a folder that is allowed? `itself`: or that folder. */
+static void guard_check_(const LnvOsChar_ *place, size_t n, bool itself, const char *call)
+{
+    int i;
+    guard_follow_();
+    for (i = 0; i < guard_count_; ++i) {
+        const size_t len = guard_len_(guard_folders_[i]);
+        if (n < len || memcmp(place, guard_folders_[i], len * sizeof(*place)) != 0) continue;
+        if (n == len ? itself : n > len + 1u && (place[len] == '/' || place[len] == '\\')) return;
+    }
+    guard_stop_(call, guard_count_ == 0 ? "no folder is allowed" : "that is outside of the folder of the test");
+}
+
+/* "<place>/<name>": the name itself, not what it leads to. Changes `place`. */
+static void guard_name_(LnvOsChar_ *place, size_t n, const LnvOsChar_ *name, bool itself, const char *call)
+{
+    const LnvOsChar_ sep = place[0];
+    const size_t len = guard_len_(name);
+    if (len == 0u || (name[0] == '.' && (len == 1u || (len == 2u && name[1] == '.'))) || n + 1u + len >= GUARD_CHARS_) guard_stop_(call, "no clear name");
+    if (place[n - 1u] != sep) place[n++] = sep;
+    memcpy(place + n, name, len * sizeof(*name));
+    guard_check_(place, n + len, itself, call);
+}
+
+#if defined(_WIN32)
+
+/* As the kernel names it, "\Device\HarddiskVolume3\a\b": the same for every way that leads there. 0 if it does not say. */
+static size_t guard_place_(HANDLE h, wchar_t *place)
+{
+    const DWORD n = GetFinalPathNameByHandleW(h, place, GUARD_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    return n < GUARD_CHARS_ ? n : 0u;
+}
+
+static HANDLE guard_look_(const wchar_t *path, DWORD flags)
+{
+    return CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                       FILE_FLAG_BACKUP_SEMANTICS | flags, NULL);
+}
+
+/* What is open. */
+static void guard_handle_(HANDLE h, const char *call)
+{
+    const DWORD old = GetLastError();
+    wchar_t *const place = guard_room_();
+    const size_t n = guard_place_(h, place);
+    if (n == 0u) guard_stop_(call, "nobody knows where that is");
+    guard_check_(place, n, false, call);
+    free(place);
+    SetLastError(old);
+}
+
+/* `path` for a call that changes what has this name. `follows`: or what that leads to, if it is a link. `makes`: or makes it.
+ * GetLastError() stays as it is. */
+static void guard_path_(const wchar_t *path, bool follows, bool makes, bool itself, const char *call)
+{
+    const DWORD old = GetLastError();
+    const wchar_t *const last = wcsrchr(path, L'\\');
+    const size_t front = last != NULL ? (size_t)(last + 1 - path) : 0u;
+    wchar_t *const place = guard_room_(), *const folder = guard_room_();
+    HANDLE h;
+    if (wcsncmp(path, L"\\\\?\\", 4u) != 0 || front <= 4u || front >= GUARD_CHARS_) guard_stop_(call, "no clear path");
+    memcpy(folder, path, front * sizeof(wchar_t));
+    folder[front] = 0;
+    h = guard_look_(folder, 0u);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND && error != ERROR_INVALID_NAME && error != ERROR_DIRECTORY &&
+            error != ERROR_CANT_RESOLVE_FILENAME && error != ERROR_FILENAME_EXCED_RANGE) guard_stop_(call, "the folder cannot be opened");
+    } else {        /* else the call finds nothing either */
+        size_t n = guard_place_(h, place);
+        (void)CloseHandle(h);
+        if (n == 0u) guard_stop_(call, "nobody knows where that is");
+        guard_name_(place, n, path + front, itself, call);
+        if (follows) {
+            h = guard_look_(path, 0u);
+            if (h != INVALID_HANDLE_VALUE) {
+                guard_handle_(h, call);
+                (void)CloseHandle(h);
+            } else if (makes) {
+                const DWORD there = GetFileAttributesW(path);
+                if (there != INVALID_FILE_ATTRIBUTES && (there & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) guard_stop_(call, "a link that leads nowhere");
+            }
+        }
+    }
+    free(place);
+    free(folder);
+    SetLastError(old);
+}
+
+void files_guard_also(const char *folder)
+{
+    static wchar_t given[4096], path[4096 + 8];
+    const wchar_t *full;
+    wchar_t *place;
+    size_t n;
+    HANDLE h;
+    guard_follow_();
+    place = guard_folders_[guard_count_ < 2 ? guard_count_ : 0];
+    if (guard_count_ >= 2) guard_stop_("files_guard_also", "too many folders");
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, folder, -1, given, 4096) == 0) given[0] = 0;
+    memcpy(path, L"\\\\?\\UNC\\", 8u * sizeof(wchar_t));
+    if (given[0] == L'/' && given[1] == L'/') {
+        wchar_t *to = path + 8;
+        for (full = given + 2; *full != 0; ++full) *to++ = *full == L'/' ? L'\\' : *full;
+        *to = 0;
+    } else if (GetFullPathNameW(given, 4096u, path + 4, NULL) >= 4096u) {       /* also of "." and "work" */
+        path[4] = 0;
+    }
+    h = guard_look_(path, FILE_FLAG_OPEN_REPARSE_POINT);
+    n = h != INVALID_HANDLE_VALUE ? guard_place_(h, place) : 0u;
+    if (h != INVALID_HANDLE_VALUE) (void)CloseHandle(h);
+    if (n == 0u) guard_stop_("files_guard_also", "no such folder");
+    if (wcsstr(place, L"\\lnv_") == NULL) guard_stop_("files_guard_also", "not the folder of a test");
+    ++guard_count_;
+}
+
+#else
+
+/* 0 if nobody knows. */
+static size_t guard_place_(int fd, char *place)
+{
+#  if defined(__APPLE__)
+    char text[MAXPATHLEN];
+    if (fcntl(fd, F_GETPATH, text) != 0) return 0u;
+    memcpy(place, text, strlen(text) + 1u);
+#  else
+    char name[40];
+    ssize_t n;
+    (void)snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+    n = readlink(name, place, GUARD_CHARS_ - 1u);
+    if (n <= 0) return 0u;
+    place[n] = '\0';
+#  endif
+    return place[0] == '/' ? strlen(place) : 0u;
+}
+
+#  if defined(O_PATH)
+#    define GUARD_LOOK_ (O_PATH | O_CLOEXEC)
+#  else
+#    define GUARD_LOOK_ (O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+#  endif
+
+/* What is open. */
+static void guard_handle_(int fd, const char *call)
+{
+    const int old = errno;
+    char *const place = guard_room_();
+    const size_t n = guard_place_(fd, place);
+    if (n == 0u) guard_stop_(call, "nobody knows where that is");
+    guard_check_(place, n, false, call);
+    free(place);
+    errno = old;
+}
+
+/* `path` in the folder `dir`, for a call that changes what has this name. `follows`: or what that leads to, if it is a link.
+ * `makes`: or makes it. errno stays as it is. */
+static void guard_path_(int dir, const char *path, bool follows, bool makes, bool itself, const char *call)
+{
+    const int old = errno;
+    const char *const last = strrchr(path, '/');
+    const size_t front = last != NULL ? (size_t)(last + 1 - path) : 0u;
+    char *const place = guard_room_(), *const folder = guard_room_();
+    int fd;
+    if (front >= GUARD_CHARS_) guard_stop_(call, "no clear path");
+    memcpy(folder, ".", 2u);
+    if (front > 0u) {
+        memcpy(folder, path, front);
+        folder[front] = '\0';
+    }
+    fd = openat(dir, folder, GUARD_LOOK_ | O_DIRECTORY);
+    if (fd < 0) {
+        if (errno != ENOENT && errno != ENOTDIR && errno != ELOOP && errno != ENAMETOOLONG && errno != EACCES) guard_stop_(call, "the folder cannot be opened");
+    } else {        /* else the call finds nothing either */
+        const size_t n = guard_place_(fd, place);
+        (void)close(fd);
+        if (n == 0u) guard_stop_(call, "nobody knows where that is");
+        guard_name_(place, n, path + front, itself, call);
+        if (follows) {
+            struct stat st;
+            fd = openat(dir, path, GUARD_LOOK_);
+            if (fd >= 0) {
+                guard_handle_(fd, call);
+                (void)close(fd);
+            } else if (makes && fstatat(dir, path, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) {
+                guard_stop_(call, "a link that leads nowhere");
+            }
+        }
+    }
+    free(place);
+    free(folder);
+    errno = old;
+}
+
+void files_guard_also(const char *folder)
+{
+    char *place;
+    size_t n;
+    int fd;
+    guard_follow_();
+    place = guard_folders_[guard_count_ < 2 ? guard_count_ : 0];
+    if (guard_count_ >= 2) guard_stop_("files_guard_also", "too many folders");
+    fd = open(folder, GUARD_LOOK_ | O_DIRECTORY | O_NOFOLLOW);
+    n = fd >= 0 ? guard_place_(fd, place) : 0u;
+    if (fd >= 0) (void)close(fd);
+    if (n == 0u) guard_stop_("files_guard_also", "no such folder");
+    if (strstr(place, "/lnv_") == NULL) guard_stop_("files_guard_also", "not the folder of a test");
+    ++guard_count_;
+}
+
+#endif
+
+void files_guard_only(const char *folder)
+{
+    guard_changes_ = files_folder_changes;
+    guard_count_ = 0;
+    if (folder != NULL) files_guard_also(folder);
+}
+
+/* ==== Faults ========================================================================= */
 
 static bool faulty_fails_(const char *name)
 {
@@ -64,10 +340,13 @@ static const wchar_t *faulty_place_(const wchar_t *path)
 
 static HANDLE faulty_CreateFileW_(const wchar_t *path, DWORD access, DWORD share, SECURITY_ATTRIBUTES *security, DWORD how, DWORD flags, HANDLE like)
 {
+    const DWORD reads = GENERIC_READ | FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
+    const bool changes = (access & ~reads) != 0u || how != OPEN_EXISTING || (flags & FILE_FLAG_DELETE_ON_CLOSE) != 0u;
     HANDLE h;
+    path = faulty_place_(path);
+    if (changes) guard_path_(path, (flags & FILE_FLAG_OPEN_REPARSE_POINT) == 0u && how != CREATE_NEW, how != OPEN_EXISTING, false, "CreateFileW");
     if (faulty_fails_("CreateFileW")) return INVALID_HANDLE_VALUE;
     if ((access & GENERIC_WRITE) != 0u && (flags & FILE_FLAG_WRITE_THROUGH) == 0u) files_faults.not_through = true;
-    path = faulty_place_(path);
     h = CreateFileW(path, access, share, security, how, flags, like);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_CANT_ACCESS_FILE && files_faults.marks_work) {
         h = CreateFileW(path, access, share, security, how, flags | FILE_FLAG_OPEN_REPARSE_POINT, like);
@@ -128,19 +407,47 @@ static BOOL faulty_FindClose_(HANDLE h)
 
 static BOOL faulty_CreateDirectoryW_(const wchar_t *path, SECURITY_ATTRIBUTES *security)
 {
+    guard_path_(path, false, true, true, "CreateDirectoryW");
     return !faulty_fails_("CreateDirectoryW") && CreateDirectoryW(path, security);
 }
 
 static BOOL faulty_MoveFileExW_(const wchar_t *from, const wchar_t *to, DWORD flags)
 {
     if (files_faults.unflushed) files_faults.renamed_unflushed = true;
+    guard_path_(from, false, false, false, "MoveFileExW, from");
+    guard_path_(to, false, true, false, "MoveFileExW, to");
     return !faulty_fails_("MoveFileExW") && MoveFileExW(from, to, flags);
+}
+
+static BOOL faulty_CopyFileExW_(const wchar_t *from, const wchar_t *to, LPPROGRESS_ROUTINE progress, void *user, BOOL *cancel, DWORD flags)
+{
+    guard_path_(to, true, true, false, "CopyFileExW");
+    if ((flags & ~(DWORD)COPY_FILE_FAIL_IF_EXISTS) != 0u) guard_stop_("CopyFileExW", "flags that nobody has thought about");
+    return !faulty_fails_("CopyFileExW") && CopyFileExW(from, to, progress, user, cancel, flags);
+}
+
+static BOOL faulty_DeleteFileW_(const wchar_t *path)
+{
+    guard_path_(path, false, false, false, "DeleteFileW");
+    return !faulty_fails_("DeleteFileW") && DeleteFileW(path);
+}
+
+static BOOL faulty_RemoveDirectoryW_(const wchar_t *path)
+{
+    guard_path_(path, false, false, false, "RemoveDirectoryW");
+    return !faulty_fails_("RemoveDirectoryW") && RemoveDirectoryW(path);
 }
 
 static BOOL faulty_SetFileInformationByHandle_(HANDLE h, FILE_INFO_BY_HANDLE_CLASS what, void *info, DWORD size)
 {
     const bool renames = what == FileRenameInfoEx || what == FileRenameInfo;
     if (renames && files_faults.unflushed) files_faults.renamed_unflushed = true;
+    guard_handle_(h, "SetFileInformationByHandle");
+    if (renames) {
+        const FILE_RENAME_INFO *const to = (const FILE_RENAME_INFO *)info;
+        if (to->RootDirectory != NULL || to->FileName[to->FileNameLength / sizeof(wchar_t)] != 0) guard_stop_("SetFileInformationByHandle", "no clear path");
+        guard_path_(to->FileName, false, true, false, "SetFileInformationByHandle, to");
+    }
     if (faulty_fails_(renames ? "rename" : "delete")) return FALSE;
     if (files_faults.old_ways && (what == FileRenameInfoEx || what == FileDispositionInfoEx)) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -156,6 +463,7 @@ static DWORD faulty_GetFileAttributesW_(const wchar_t *path)
 
 static BOOL faulty_WriteFile_(HANDLE h, const void *data, DWORD size, DWORD *done, OVERLAPPED *later)
 {
+    guard_handle_(h, "WriteFile");
     files_faults.unflushed = true;
     if (size > files_faults.most_written) files_faults.most_written = size;
     if (files_faults.no_writes) size = 0u;
@@ -181,6 +489,7 @@ static DWORD faulty_GetFinalPathNameByHandleW_(HANDLE h, wchar_t *out, DWORD cap
 
 static BOOL faulty_DeviceIoControl_(HANDLE h, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *got, OVERLAPPED *later)
 {
+    if (code != FSCTL_GET_REPARSE_POINT) guard_handle_(h, "DeviceIoControl");
     return !faulty_fails_("DeviceIoControl") && DeviceIoControl(h, code, in, in_size, out, out_size, got, later);
 }
 
@@ -195,6 +504,9 @@ static void faulty_Sleep_(DWORD ms)
     ++files_faults.slept;
 }
 
+#define CopyFileExW faulty_CopyFileExW_
+#define DeleteFileW faulty_DeleteFileW_
+#define RemoveDirectoryW faulty_RemoveDirectoryW_
 #define CreateDirectoryW faulty_CreateDirectoryW_
 #define MoveFileExW faulty_MoveFileExW_
 #define SetFileInformationByHandle faulty_SetFileInformationByHandle_
@@ -214,6 +526,13 @@ static void faulty_Sleep_(DWORD ms)
 
 #else
 
+static void guard_open_(int dir, const char *path, int flags)
+{
+    const bool makes = (flags & O_CREAT) != 0;
+    if ((flags & O_ACCMODE) == O_RDONLY && !makes && (flags & O_TRUNC) == 0) return;
+    guard_path_(dir, path, !(makes && (flags & O_EXCL) != 0) && (flags & O_NOFOLLOW) == 0, makes, false, "open");
+}
+
 static int faulty_open_(const char *path, int flags, ...)
 {
     int fd, mode = 0;
@@ -223,6 +542,7 @@ static int faulty_open_(const char *path, int flags, ...)
         mode = va_arg(ap, int);
         va_end(ap);
     }
+    guard_open_(AT_FDCWD, path, flags);
     if (faulty_fails_((flags & O_CREAT) != 0 ? "create" : "open")) return -1;
     fd = open(path, flags, mode);
     if (fd >= 0) ++files_faults.open;
@@ -274,16 +594,31 @@ static int faulty_fstat_(int fd, struct stat *st)
     }
     return 0;
 }
-static int faulty_mkdir_(const char *path, mode_t mode) { return faulty_fails_("mkdir") ? -1 : mkdir(path, mode); }
-static bool faulty_renames_(const char *name)
+static int faulty_mkdir_(const char *path, mode_t mode)
 {
+    guard_path_(AT_FDCWD, path, false, true, true, "mkdir");
+    return faulty_fails_("mkdir") ? -1 : mkdir(path, mode);
+}
+
+static bool faulty_renames_(const char *name, int from_dir, const char *from, int to_dir, const char *to)
+{
+    guard_path_(from_dir, from, false, false, false, name);
+    guard_path_(to_dir, to, false, true, false, name);
     if (files_faults.unflushed) files_faults.renamed_unflushed = true;
     files_faults.folder_unflushed = true;
     return faulty_fails_(name);
 }
-static int faulty_rename_(const char *from, const char *to) { return faulty_renames_("rename") ? -1 : rename(from, to); }
-static int faulty_unlink_(const char *path) { return faulty_fails_("unlink") ? -1 : unlink(path); }
-static int faulty_rmdir_(const char *path) { return faulty_fails_("rmdir") ? -1 : rmdir(path); }
+static int faulty_rename_(const char *from, const char *to) { return faulty_renames_("rename", AT_FDCWD, from, AT_FDCWD, to) ? -1 : rename(from, to); }
+static int faulty_unlink_(const char *path)
+{
+    guard_path_(AT_FDCWD, path, false, false, false, "unlink");
+    return faulty_fails_("unlink") ? -1 : unlink(path);
+}
+static int faulty_rmdir_(const char *path)
+{
+    guard_path_(AT_FDCWD, path, false, false, false, "rmdir");
+    return faulty_fails_("rmdir") ? -1 : rmdir(path);
+}
 static int faulty_fsync_(int fd)
 {
     struct stat st;
@@ -292,9 +627,14 @@ static int faulty_fsync_(int fd)
     else files_faults.unflushed = false;
     return 0;
 }
-static int faulty_fchmod_(int fd, mode_t mode) { return faulty_fails_("fchmod") ? -1 : fchmod(fd, mode); }
+static int faulty_fchmod_(int fd, mode_t mode)
+{
+    guard_handle_(fd, "fchmod");
+    return faulty_fails_("fchmod") ? -1 : fchmod(fd, mode);
+}
 static int faulty_fchown_(int fd, uid_t user, gid_t group)
 {
+    guard_handle_(fd, "fchown");
     files_faults.owner = (long)(int)user;
     files_faults.group = (long)(int)group;
     return faulty_fails_("fchown") ? -1 : fchown(fd, user, group);
@@ -304,6 +644,7 @@ static ssize_t faulty_readlink_(const char *path, char *out, size_t cap) { retur
 
 static ssize_t faulty_write_(int fd, const void *data, size_t size)
 {
+    guard_handle_(fd, "write");
     files_faults.unflushed = true;
     if (size > files_faults.most_written) files_faults.most_written = size;
     if (files_faults.no_writes) return 0;
@@ -312,7 +653,7 @@ static ssize_t faulty_write_(int fd, const void *data, size_t size)
 
 static int faulty_linkat_(int from_dir, const char *from, int to_dir, const char *to, int flags)
 {
-    if (faulty_renames_("linkat")) return -1;
+    if (faulty_renames_("linkat", from_dir, from, to_dir, to)) return -1;
     if (files_faults.no_links) {
         errno = EPERM;
         return -1;
@@ -323,7 +664,7 @@ static int faulty_linkat_(int from_dir, const char *from, int to_dir, const char
 #  if defined(__APPLE__)
 static int faulty_renamex_np_(const char *from, const char *to, unsigned flags)
 {
-    if (faulty_renames_("renamex_np")) return -1;
+    if (faulty_renames_("renamex_np", AT_FDCWD, from, AT_FDCWD, to)) return -1;
     if (files_faults.old_ways) {
         errno = ENOTSUP;
         return -1;
@@ -336,7 +677,7 @@ static int faulty_statfs_(const char *path, struct statfs *st) { return faulty_f
 #  else
 static long faulty_renameat2_(long number, int from_dir, const char *from, int to_dir, const char *to, unsigned flags)
 {
-    if (faulty_renames_("renameat2")) return -1;
+    if (faulty_renames_("renameat2", from_dir, from, to_dir, to)) return -1;
     if (files_faults.old_ways) {
         errno = EINVAL;
         return -1;
@@ -373,3 +714,100 @@ static int faulty_statvfs_(const char *path, struct statvfs *st) { return faulty
 #include "../../src/core/files.c"
 #include "../../src/core/files_ops.c"
 #include "../../src/core/files_save.c"
+
+/* ==== The guard, tried ================================================================ */
+
+#if defined(_WIN32)
+
+static bool guard_try_open_(const wchar_t *path, DWORD access, DWORD how, DWORD flags)
+{
+    const HANDLE h = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, how, FILE_FLAG_BACKUP_SEMANTICS | flags, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    (void)CloseHandle(h);
+    return true;
+}
+
+bool files_guard_try(int kind, const char *path, const char *spare)
+{
+    static wchar_t p[LNV_OS_PATH_CHARS_ + 2u], q[LNV_OS_PATH_CHARS_];
+    FILE_DISPOSITION_INFO gone;
+    FILE_BASIC_INFO basic;
+    DWORD done = 0u;
+    HANDLE h;
+    bool ok = false;
+    if (lnv_os_path_(path, p) != LNV_OK || lnv_os_path_(spare, q) != LNV_OK) return false;
+    switch (kind) {
+    case 0: return guard_try_open_(p, GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, 0u);
+    case 1: return guard_try_open_(p, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT);
+    case 2: return guard_try_open_(p, DELETE, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT);
+    case 3: return guard_try_open_(p, GENERIC_READ, OPEN_ALWAYS, 0u);
+    case 4: return guard_try_open_(p, GENERIC_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_DELETE_ON_CLOSE);
+    case 5: return MoveFileExW(p, q, MOVEFILE_REPLACE_EXISTING);
+    case 6: return MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING);
+    case 7: return DeleteFileW(p);
+    case 8: return RemoveDirectoryW(p) || GetLastError() == ERROR_DIRECTORY;
+    case 9: return CopyFileExW(q, p, NULL, NULL, NULL, 0u);
+    case 10: return lnv_fs_rename(spare, path, LNV_FS_REPLACE) == LNV_OK;
+    case 11:
+        memcpy(p + wcslen(p), L"_d", 3u * sizeof(wchar_t));
+        return CreateDirectoryW(p, NULL) && RemoveDirectoryW(p);
+    case 12: return lnv_fs_remove(path) == LNV_OK;
+    case FILES_GUARD_SAVES: return lnv_fs_write_all(path, "9", 1u, LNV_FS_REPLACE) == LNV_OK;
+    default: break;
+    }
+#  undef CreateFileW
+    h = CreateFileW(p, GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    ++files_faults.open;
+    gone.DeleteFile = TRUE;
+    memset(&basic, 0, sizeof(basic));
+    basic.FileAttributes = FILE_ATTRIBUTE_HIDDEN;
+    if (kind == 14) ok = WriteFile(h, "14", 2u, &done, NULL);
+    if (kind == 15) ok = SetFileInformationByHandle(h, FileDispositionInfo, &gone, (DWORD)sizeof(gone));
+    if (kind == 16) ok = SetFileInformationByHandle(h, FileBasicInfo, &basic, (DWORD)sizeof(basic));
+    if (kind == 17) ok = lnv_os_rename_open_(h, q, true) == 0u;
+    if (kind == 18) ok = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0u, NULL, 0u, &done, NULL);
+    (void)CloseHandle(h);
+    return ok;
+}
+
+#else
+
+bool files_guard_try(int kind, const char *path, const char *spare)
+{
+    char text[LNV_OS_PATH_CHARS_];
+    int fd = -1;
+    bool ok = false;
+    switch (kind) {
+    case 0: fd = open(path, O_WRONLY | O_CLOEXEC); break;
+    case 1: fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC); break;
+    case 2: fd = open(path, O_RDONLY | O_CREAT | O_CLOEXEC, 0600); break;
+    case 3: fd = open(path, O_RDONLY | O_TRUNC | O_CLOEXEC); break;
+    case 4: return unlink(path) == 0;
+    case 5: return rename(path, spare) == 0;
+    case 6: return rename(spare, path) == 0;
+    case 7: return linkat(AT_FDCWD, spare, AT_FDCWD, path, 0) == 0 || errno == EEXIST;
+    case 8: return rmdir(path) == 0 || errno == ENOTDIR;
+    case 9: return linkat(AT_FDCWD, path, AT_FDCWD, spare, 0) == 0 || errno == EEXIST;
+    case 10: return lnv_os_rename_new_(spare, path) != EXDEV;
+    case 11:
+        (void)snprintf(text, sizeof(text), "%s_d", path);
+        return mkdir(text, 0700) == 0 && rmdir(text) == 0;
+    case 12: return lnv_fs_remove(path) == LNV_OK;
+    case FILES_GUARD_SAVES: return lnv_fs_write_all(path, "9", 1u, LNV_FS_REPLACE) == LNV_OK;
+    default: break;
+    }
+    if (kind < FILES_GUARD_BY_HANDLE) return fd >= 0 && close(fd) == 0;
+#  undef open
+    fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0 && errno == EISDIR) fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ++files_faults.open;
+    if (kind == 14) ok = write(fd, "14", 2u) == 2;
+    if (kind == 15) ok = fchmod(fd, 0640) == 0;
+    if (kind == 16) ok = fchown(fd, (uid_t)-1, (gid_t)-1) == 0;
+    (void)close(fd);
+    return ok;
+}
+
+#endif

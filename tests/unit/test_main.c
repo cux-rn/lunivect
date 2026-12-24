@@ -27,6 +27,7 @@ LNV_DECLARE_SUITE(json)
 LNV_DECLARE_SUITE(file_path)
 LNV_DECLARE_SUITE(files)
 LNV_DECLARE_SUITE(files_ops)
+LNV_DECLARE_SUITE(files_tree)
 LNV_DECLARE_SUITE(transfer)
 
 static const LnvTestSuiteRef g_suites[] = {
@@ -35,7 +36,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(fs),      LNV_SUITE_REF(pak),   LNV_SUITE_REF(context), LNV_SUITE_REF(job),
     LNV_SUITE_REF(logring), LNV_SUITE_REF(diag), LNV_SUITE_REF(undo), LNV_SUITE_REF(settings), LNV_SUITE_REF(fx01), LNV_SUITE_REF(path_ops),
     LNV_SUITE_REF(json),
-    LNV_SUITE_REF(file_path), LNV_SUITE_REF(files), LNV_SUITE_REF(files_ops),
+    LNV_SUITE_REF(file_path), LNV_SUITE_REF(files), LNV_SUITE_REF(files_ops), LNV_SUITE_REF(files_tree),
     LNV_SUITE_REF(transfer),
 };
 

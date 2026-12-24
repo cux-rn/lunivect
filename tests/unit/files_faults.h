@@ -64,6 +64,34 @@ typedef struct FilesFaults {
 extern FilesFaults files_faults;
 void files_faults_reset(int fail_at, uint32_t error);
 
+/*
+ * The guard. lnv_fs_remove_tree with a mistake in it could delete anything, so before every call here that makes, changes,
+ * renames or deletes something, or opens it for that, the system is asked by an open handle where that really is; the text of a
+ * path says nothing about it. If it is not inside a folder that was allowed, the process ends at once, with FILES_GUARD_EXIT,
+ * and the call is not made. After files_faults_reset, too, and even if the call was to fail.
+ * After files_folder_begin the new folder is allowed and nothing else, after files_folder_end nothing.
+ */
+#define FILES_GUARD_EXIT 97
+/* Only this folder from now on; NULL: none. It has to be there, and to be, or to be in, a folder of files_folder_begin. */
+void files_guard_only(const char *folder);
+/* One more folder. */
+void files_guard_also(const char *folder);
+/* Every kind of call that the guard looks at, made with `path` as what it changes; false: it did not work. `spare` is an existing
+ * file to work with, in a folder that is allowed. From FILES_GUARD_BY_HANDLE on they get `path` opened behind the back of the
+ * guard. Kinds FILES_GUARD_FOLLOWS (bits) go through a link at the end of the path. */
+#if defined(_WIN32)
+#  define FILES_GUARD_KINDS 19
+#  define FILES_GUARD_FOLLOWS 0x209u
+#  define FILES_GUARD_MAKES 0x208u         /* those of them that also make what is not there */
+#else
+#  define FILES_GUARD_KINDS 17
+#  define FILES_GUARD_FOLLOWS 0xDu
+#  define FILES_GUARD_MAKES 0x4u
+#endif
+#define FILES_GUARD_BY_HANDLE 14
+#define FILES_GUARD_SAVES 13            /* lnv_fs_write_all: says no to a folder before it changes anything */
+bool files_guard_try(int kind, const char *path, const char *spare);
+
 LnvResult faulty_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info);
 LnvResult faulty_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);
 LnvResult faulty_dir_next(LnvDir *dir, LnvDirEntry *entry);

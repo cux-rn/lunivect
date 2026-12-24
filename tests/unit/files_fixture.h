@@ -23,6 +23,14 @@ typedef struct FilesFolder {
 bool files_folder_begin(FilesFolder *f, const char *tag);
 /* Deletes it with everything in it, and never goes through a link. */
 void files_folder_end(FilesFolder *f);
+/* The folder that was begun last, "" after it has ended; and how often that has changed. For the guard of files_faults.h. */
+extern char files_folder_now[400];
+extern unsigned files_folder_changes;
+/* The same, with the new folder as the current one: if "" or a relative path is taken for something that it is not, it is in
+ * there. A test never passes a path outside of its folder to a function that writes, not even one that must refuse it. */
+bool files_folder_enter(FilesFolder *f, const char *tag);
+bool files_folder_leave(FilesFolder *f);
+bool files_chdir(const char *path);
 /* "<folder>/<name>"; the text is good until the eighth call after this one. */
 const char *files_in(const FilesFolder *f, const char *name);
 
@@ -30,6 +38,9 @@ bool files_make_dir(const char *path);
 bool files_write(const char *path, const void *data, size_t size);
 /* Size of the content, or -1. At most `cap` bytes go to `out`. */
 int64_t files_read(const char *path, void *out, size_t cap);
+/* The same with text; is this the whole content of the file? At most 64 bytes. */
+bool files_put(const char *path, const char *text);
+bool files_has(const char *path, const char *text);
 /* Is there something with this name, a link that leads nowhere included? */
 bool files_exists(const char *path);
 bool files_is_link(const char *path);
