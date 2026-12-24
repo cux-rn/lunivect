@@ -173,6 +173,7 @@ typedef struct ReWorld_ {
     bool refuses;       /* the delegate makes no row of the type 1 */
     bool restless;      /* the tree model says each time it is asked that it has changed */
     bool circle;        /* the first child of the node 30 is the node 3 again */
+    uint32_t primary;   /* what the last SELECTION_CHANGE of a list said */
     bool strict;        /* nobody may ask the tree model for a node that it has not */
     bool log;
 } ReWorld_;
@@ -611,8 +612,10 @@ static void re_execute_(void *user, uint64_t item)
 static void re_on_event_(LnvUi *ui, LnvUiEvent *event, void *user)
 {
     LNV_UNUSED(ui);
-    LNV_UNUSED(event);
     LNV_UNUSED(user);
+    if (event->type == LNV_UI_EVENT_SELECTION_CHANGE && event->args != NULL) {
+        re_.primary = ((const LnvListSelectionEventArgs *)event->args)->primary_index;
+    }
     re_called_();
 }
 
@@ -1732,13 +1735,17 @@ static void re_matches_(uint32_t v, LnvNode n)
     } else {
         uint32_t was[16], is[16], was_n = 0u, is_n = 0u;
         was_n = lnv_list_view_selected_indices(re_.ui, n, was, 16u);
-        /* The same rows are selected after this, found by their keys, which here belong to the places and not to the rows. */
-        if (w != NULL && (re_.hurt == H_OTHER || re_.hurt == H_AGAIN) && re_call_ != NULL && re_call_->fn != rc_insert_ && re_call_->fn != rc_remove_) {
+        /* The same rows are selected after this, found by their keys, which here belong to the places and not to the rows: with
+         * rows put in, as many. */
+        if (w != NULL && (re_.hurt == H_OTHER || re_.hurt == H_AGAIN || re_.hurt == H_INSERT) && re_call_ != NULL &&
+            re_call_->fn != rc_insert_ && re_call_->fn != rc_remove_) {
+            const uint32_t primary = re_.primary;
             re_tell_((ReModel_ *)(uintptr_t)w, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
             LNV_CHECK_OK(re_step_(16));
             is_n = lnv_list_view_selected_indices(re_.ui, n, is, 16u);
             LNV_CHECK_EQ_U64(is_n, was_n);
-            for (i = 0u; i < was_n && i < is_n && i < 16u; ++i) LNV_CHECK_EQ_U64(is[i], was[i]);
+            for (i = 0u; re_.hurt != H_INSERT && i < was_n && i < is_n && i < 16u; ++i) LNV_CHECK_EQ_U64(is[i], was[i]);
+            if (re_.hurt != H_INSERT && re_call_->before != rb_list_told_) LNV_CHECK_EQ_U64(re_.primary, primary);
         }
         LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(re_.ui, n, rows, 0u, false), LNV_ERR_INVALID_ARGUMENT);
         if (rows > 0u) LNV_CHECK_OK(lnv_list_view_scroll_to_index(re_.ui, n, rows - 1u, 0u, false));
@@ -2162,6 +2169,15 @@ static void test_tree_expand_fails(void)
     LNV_CHECK(!open);
     LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, re_.view[V_TREE], &got));
     LNV_CHECK_EQ_U64(got, 14u);
+
+    re_.circle = false; /* a model that has become wrong shows what is right of it */
+    LNV_CHECK_OK(lnv_tree_view_expand(re_.ui, re_.view[V_TREE], 30u));
+    LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, re_.view[V_TREE], &got));
+    LNV_CHECK_EQ_U64(got, 16u);
+    re_.circle = true;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, re_.view[V_TREE], &got));
+    LNV_CHECK_EQ_U64(got, 15u);
     re_close_();
 }
 
@@ -2211,6 +2227,8 @@ static void test_tree_waits_for_memory(void)
     LNV_CHECK_OK(lnv_ui_semantic_info(re_.ui, lnv_semantic_id_node(view), &info));
     LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(re_.ui, lnv_semantic_id_virtual(view, 1u), LNV_SEM_ACTION_SELECT, NULL),
                      LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(re_.ui, lnv_semantic_id_virtual(view, 9u), LNV_SEM_ACTION_SCROLL_INTO_VIEW, NULL),
+                     LNV_ERR_OUT_OF_MEMORY);
     LNV_CHECK_EQ_U64(lnv_ui_semantic_focused(re_.ui).sub_id, 0u);
     LNV_CHECK_EQ_U64(lnv_ui_semantic_hit_test(re_.ui, lnv_vec2(at.x + 20.0f, at.y + 5.0f)).sub_id, 0u);
     got = lnv_ui_semantic_children_ex(re_.ui, lnv_semantic_id_node(view), kids, 32u);
@@ -2239,6 +2257,48 @@ static void test_tree_waits_for_memory(void)
     re_close_();
 }
 
+/* A key goes to a node that is there: wherever the memory ends, none of the model before is selected by it. */
+static void test_tree_key_without_memory(void)
+{
+    uint32_t step, failed = 0u;
+    for (step = 1u; step < 200u; ++step) {
+        uint64_t some[4] = {0u};
+        uint32_t got = 0u;
+        LnvNode view;
+        LnvEvent ev;
+        LnvResult r;
+        bool reached;
+        LNV_REQUIRE(re_open_(1u, V_TREE, V_TREE + 1u));
+        view = re_.view[V_TREE];
+        LNV_CHECK_OK(lnv_node_set_bool(re_.ui, view, LNV_PROP_FOCUSABLE, true));
+        LNV_CHECK_OK(lnv_tree_view_select_node(re_.ui, view, 1u, true));
+        LNV_CHECK_OK(lnv_node_focus(re_.ui, view, LNV_FOCUS_PROGRAM));
+        (void)re_settle_();
+        re_.model[0].first_key = 100u;
+        re_.model[0].count = 5u;
+        re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.u.key.key = LNV_KEY_DOWN;
+        LNV_CHECK_OK(lnv_ui_push_event(re_.ui, &ev));
+        re_heap_.fail_at = step;
+        re_heap_.for_good = true;
+        r = re_step_(16);
+        reached = re_heap_.fail_at == 0u;
+        re_heap_.fail_at = 0u;
+        re_heap_.dry = false;
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        if (r != LNV_OK) failed++;
+        LNV_CHECK_OK(lnv_tree_view_get_selected(re_.ui, view, some, 4u, &got));
+        LNV_CHECK(got == 0u || (got == 1u && (some[0] == 1u || some[0] > 100u)));
+        (void)re_settle_();
+        re_close_();
+        if (lnv_test_current_failed()) printf("  allocation %u\n", (unsigned)step);
+        if (!reached || lnv_test_current_failed()) break;
+    }
+    LNV_CHECK(failed > 0u && step < 200u);
+}
+
 /* A tree as high as its rows: when there is memory for them again, the height follows, too. */
 static void test_tree_height_without_memory(void)
 {
@@ -2261,7 +2321,7 @@ static void test_tree_height_without_memory(void)
     LNV_CHECK_NEAR(n->layout.bounds.h, was, 0.01f);
     re_heap_.fail_at = 0u;
     re_heap_.dry = false;
-    (void)re_settle_();
+    LNV_CHECK_OK(re_step_(16)); /* at once, and not a frame later */
     n = lnv_ui_get_node_(re_.ui, re_.view[V_TREE]);
     LNV_CHECK_NEAR(n->layout.bounds.h, 7.0f * row, 0.01f);
     re_close_();
@@ -2737,6 +2797,7 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.tree_expand_fails", test_tree_expand_fails},
     {"ui.pro.tree_height_without_memory", test_tree_height_without_memory},
     {"ui.pro.tree_waits_for_memory", test_tree_waits_for_memory},
+    {"ui.pro.tree_key_without_memory", test_tree_key_without_memory},
     {"ui.pro.tree_model_never_rests", test_tree_model_never_rests},
     {"ui.pro.rows_move_others", test_rows_move_others},
     {"ui.pro.rows_removed_by_a_key", test_rows_removed_by_a_key},
