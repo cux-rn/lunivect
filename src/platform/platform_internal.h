@@ -423,8 +423,6 @@ void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
 void lnv_platform_drag_on_destroy_(LnvPlatform *p);
 bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev);
 /* Shared outgoing drag-and-drop helpers (src/platform/drag_out.c; RFC-0026 §4.2). */
-LnvResult lnv_drag_encode_uri_list_(const char *const *paths, uint32_t count, size_t max_bytes,
-                                    char *out_buf, size_t out_cap, size_t *out_len);
 LnvDragAction lnv_drag_xdnd_choose_action_(LnvDragAction allowed, LnvDragAction requested);
 
 typedef struct LnvDragShell_ LnvDragShell_;

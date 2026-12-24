@@ -12,6 +12,7 @@
  * Windows destroyed from callbacks are only marked dead and freed at the end of the iteration.
  */
 #include "lunivect/app.h"
+#include "lunivect/ui_drag.h"
 #include "app_internal.h"
 
 #include <limits.h>
@@ -149,6 +150,10 @@ struct LnvApp {
     char *app_name;               /* copied from LnvAppDesc::app_name (optional, for auto macOS app menu) */
     size_t app_name_len;
     LnvAppMenuBridge_ *menu_bridge; /* RFC-0028 §2, NULL until lnv_app_set_menu_model is called */
+    /* lnv_ui_enable_drag_drop once lnv_app_enable_drag_drop has been called: a program that does not call it is linked
+     * without the code (RFC-0040 §12). */
+    LnvResult (*enable_drag)(LnvUi *ui, const LnvUiDragHost *host);
+    LnvAppDragDropFlags drag_flags;
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -3193,6 +3198,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             ud.host = &host;
             r = lnv_ui_create(app->ctx, &ud, &w->ui);
         }
+        if (r == LNV_OK && app->enable_drag != NULL) r = app->enable_drag(w->ui, NULL);
         if (r == LNV_OK) {
             lnv_app_sync_window_insets_(w);
             if (!app->has_sys_prefs) lnv_app_refresh_sys_prefs_(app);
@@ -3437,6 +3443,26 @@ LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack)
     if (r != LNV_OK) return r;
     app->has_back_stack = has_back_stack;
     lnv_app_sync_back_intercept_(app);
+    return LNV_OK;
+}
+
+LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags)
+{
+    LnvWindow *w;
+    LnvResult r;
+    LNV_VERIFY_ARG(app != NULL);
+    r = lnv_app_enter_(app, "lnv_app_enable_drag_drop");
+    if (r != LNV_OK) return r;
+    if ((flags & ~LNV_APP_DRAG_DROP_OLD_EVENTS) != 0u) {
+        return lnv_context_fail(app->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_app_enable_drag_drop: unknown flags");
+    }
+    for (w = app->windows; w != NULL; w = w->next) {
+        if (w->dead || w->is_floating_aux || w->ui == NULL) continue;
+        r = lnv_ui_enable_drag_drop(w->ui, NULL);
+        if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
+    }
+    app->enable_drag = lnv_ui_enable_drag_drop;
+    app->drag_flags = flags;
     return LNV_OK;
 }
 

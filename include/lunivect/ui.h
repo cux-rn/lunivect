@@ -85,6 +85,12 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
 #define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
 #define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
+/* Drag and drop (RFC-0040 §4.1); the types of `args` are in ui_drag.h. 27..31 are for touch gestures (RFC-0025). */
+#define LNV_UI_EVENT_DRAG_PREPARE 32u        /* args: const LnvDragPrepareEventArgs * */
+#define LNV_UI_EVENT_DRAG_OVER 33u           /* args: const LnvDragOverEventArgs * */
+#define LNV_UI_EVENT_DRAG_LEAVE 34u          /* no args */
+#define LNV_UI_EVENT_DROP 35u                /* args: const LnvDropEventArgs * */
+#define LNV_UI_EVENT_DRAG_FINISH 36u         /* args: const LnvDragFinishEventArgs * */
 
 /* ==== Secondary Viewports & Host Services (RFC-0011 §12, RFC-0023 §2.7.1) ==================== */
 
@@ -521,6 +527,8 @@ typedef uint32_t LnvStates;
 #define LNV_STATE_CHECKED 0x20u       /* set by widgets or the application */
 #define LNV_STATE_SELECTED 0x40u
 #define LNV_STATE_INVALID 0x80u
+#define LNV_STATE_DROP_TARGET 0x100u  /* managed by UI: something is dragged over the node, and it will take it */
+#define LNV_STATE_DRAGGED 0x200u      /* managed by UI: the node is being dragged */
 #define LNV_STATE_CUSTOM_FIRST 0x10000u   /* bits 16..31: declared by custom widgets */
 
 typedef uint32_t LnvSemanticRole;
@@ -888,6 +896,9 @@ typedef struct LnvWidgetSelf {
     void *state;                      /* instance state: state_size bytes, zeroed at creation */
 } LnvWidgetSelf;
 
+typedef struct LnvDragItems LnvDragItems; /* ui_drag.h */
+typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
+
 /**
  * Widget class callback table registered via LnvWidgetClassDesc::callbacks.
  * Always initialize with `lnv_widget_callbacks_init()` (portable across C17 and C++17, including
@@ -928,6 +939,13 @@ typedef struct LnvWidgetCallbacks {
                                      uint32_t *out_total);
     LnvResult (*semantic_text_hit_test)(const LnvWidgetSelf *self, uint32_t sub_id,
                                         LnvVec2 point_dip, uint32_t *out_byte_offset);
+    /* Optional drag and drop callbacks of a list (RFC-0040 §5.3, ui_drag.h; checked via LNV_DESC_HAS). They only read. */
+    /* Fill `out` with the rows that a drag from `local_point` would take; the arrays stay valid until the model or the
+     * selection changes. false = not on a row. */
+    bool (*drag_items)(const LnvWidgetSelf *self, LnvVec2 local_point, LnvDragItems *out);
+    /* The place that a drop at `local_point` would go to, and where to draw it (node-local DIP): the row, or for
+     * LNV_DROP_BEFORE a rectangle along whose longer side the insertion line goes. false = the control as a whole. */
+    bool (*drop_place)(const LnvWidgetSelf *self, LnvVec2 local_point, LnvDropPlace *out, LnvRect *out_mark);
 } LnvWidgetCallbacks;
 
 /** Return a zero-initialized LnvWidgetCallbacks with `size = sizeof(LnvWidgetCallbacks)` (C17/C++17). */
@@ -1580,7 +1598,8 @@ LNV_API LnvStates lnv_node_states(const LnvUi *ui, LnvNode node);
 
 /**
  * Set or clear non-UI-managed state bits on `node` (e.g. CHECKED, SELECTED, INVALID, or custom bits >= LNV_STATE_CUSTOM_FIRST).
- * Rejects UI-managed bits (HOVER, PRESSED, FOCUSED, FOCUS_VISIBLE, DISABLED) and reserved bits with LNV_ERR_INVALID_ARGUMENT.
+ * Rejects UI-managed bits (HOVER, PRESSED, FOCUSED, FOCUS_VISIBLE, DISABLED, DROP_TARGET, DRAGGED) and reserved bits with
+ * LNV_ERR_INVALID_ARGUMENT.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
  * @ownership Mutates node state in place; marks the node style-dirty when the bitmask changes.
  * @thread owner-thread

@@ -50,6 +50,8 @@
     "direction",
     "dismissible",
     "displayMode",
+    "dropActions",
+    "dropTypes",
     "editable",
     "enabled",
     "estimatedItemExtent",
@@ -840,6 +842,36 @@
         "iconTextBeside",
         "iconTextBelow"
       ]
+    },
+    "dropActions": {
+      "id": 162,
+      "owner": "Control",
+      "type": "Flags",
+      "default": [
+        "copy",
+        "move"
+      ],
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "copy",
+        "move",
+        "link"
+      ]
+    },
+    "dropTypes": {
+      "id": 163,
+      "owner": "Control",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
     },
     "editable": {
       "id": 127,

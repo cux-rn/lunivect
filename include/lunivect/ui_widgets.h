@@ -225,6 +225,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_BACKDROP_FILTER 159u /* Filters · Control */
 #define LNV_PROP_BOX_SHADOW 160u /* Shadows · Control */
 #define LNV_PROP_FILTER 161u /* Filters · Node */
+#define LNV_PROP_DROP_ACTIONS 162u /* Flags · Control */
+#define LNV_PROP_DROP_TYPES 163u /* String · Control */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -311,6 +313,11 @@ typedef struct LnvUi LnvUi;
 
 #define LNV_UI_EVENT_CLICK 14u
 #define LNV_UI_EVENT_SCROLL 20u
+#define LNV_UI_EVENT_DRAG_PREPARE 32u
+#define LNV_UI_EVENT_DRAG_OVER 33u
+#define LNV_UI_EVENT_DRAG_LEAVE 34u
+#define LNV_UI_EVENT_DROP 35u
+#define LNV_UI_EVENT_DRAG_FINISH 36u
 #define LNV_UI_EVENT_CHANGE 256u
 #define LNV_UI_EVENT_SUBMIT 257u
 #define LNV_UI_EVENT_VALUE_COMMITTED 258u

@@ -2432,7 +2432,7 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     lnv_wlv_sem_info_,
     lnv_wlv_sem_action_,
     NULL,
-    NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,

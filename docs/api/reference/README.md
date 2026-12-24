@@ -5,7 +5,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 
 | Module | Headers | Functions |
 |---|---|---|
-| [core](core.md) | `config.h`, `core.h`, `core/alloc.h`, `core/atomic.h`, `core/base.h`, `core/color_ops.h`, `core/containers.h`, `core/context.h`, `core/diag.h`, `core/event.h`, `core/file_path.h`, `core/fs.h`, `core/job.h`, `core/json.h`, `core/log.h`, `core/math.h`, `core/memory.h`, `core/native.h`, `core/overflow.h`, `core/pak.h`, `core/path.h`, `core/path_ops.h`, `core/settings.h`, `core/shape_params.h`, `core/text.h`, `core/thread.h`, `core/time.h`, `core/undo.h` | 337 |
+| [core](core.md) | `config.h`, `core.h`, `core/alloc.h`, `core/atomic.h`, `core/base.h`, `core/color_ops.h`, `core/containers.h`, `core/context.h`, `core/diag.h`, `core/event.h`, `core/file_path.h`, `core/fs.h`, `core/job.h`, `core/json.h`, `core/log.h`, `core/math.h`, `core/memory.h`, `core/native.h`, `core/overflow.h`, `core/pak.h`, `core/path.h`, `core/path_ops.h`, `core/settings.h`, `core/shape_params.h`, `core/text.h`, `core/thread.h`, `core/time.h`, `core/transfer.h`, `core/undo.h` | 337 |
 | [gpu](gpu.md) | `backend/gpu.h`, `gpu.h`, `gpu_d3d11.h`, `gpu_d3d12.h`, `gpu_gles3.h`, `gpu_metal.h`, `gpu_vulkan.h` | 109 |
 | [render2d](render2d.md) | `render2d.h`, `render2d_text.h` | 47 |
 | [render3d](render3d.md) | `render3d.h` | 30 |
@@ -17,8 +17,8 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [media](media.md) | `media.h`, `media_ui.h` | 71 |
 | [platform](platform.md) | `fs_watch.h`, `media_controls.h`, `platform.h`, `platform_android.h` | 109 |
 | [image](image.md) | `image.h`, `image_provider.h` | 17 |
-| [ui](ui.md) | `ui.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 295 |
+| [ui](ui.md) | `ui.h`, `ui_drag.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 302 |
 | [ext](ext.md) | `ext/ext.h` | 1 |
 | [layout](layout.md) | `layout.h` | 16 |
-| [app](app.md) | `app.h` | 33 |
+| [app](app.md) | `app.h` | 34 |
 | [game2d](game2d.md) | `game2d.h` | 81 |

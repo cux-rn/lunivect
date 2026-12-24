@@ -1547,7 +1547,7 @@ static const LnvWidgetCallbacks lnv_cb_tool_bar_ = {
     lnv_wtlb_sem_action_,
     lnv_wtlb_sem_focused_sub_,
     lnv_wtlb_sem_hit_test_sub_,
-    NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui)

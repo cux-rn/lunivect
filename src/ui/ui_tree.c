@@ -636,6 +636,7 @@ void lnv_ui_destroy(LnvUi *ui)
         return;
     }
     lnv_ui_run_late_(ui, false); /* an instance of a layout can wait for its end; the nodes go anyway */
+    if (ui->drag != NULL) ui->drag->hooks->destroy(ui); /* its source hears of the end while everything is still there */
     ctx = ui->ctx;
     alloc = ui->alloc;
 
@@ -1030,6 +1031,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
 
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
+    if (ui->drag != NULL) ui->drag->hooks->updated(ui);
     return r != LNV_OK ? r : bound;
 }
 
@@ -1053,6 +1055,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
             if (ui->viewports[vi].active && ui->viewports[vi].dirty != 0u) return true;
         }
     }
+    if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -1168,6 +1171,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     LnvUiNode_ *n;
     if (ui == NULL || node.id == 0u) return;
     if (lnv_ui_check_mutable_(ui, "lnv_node_destroy") != LNV_OK) return;
+    if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {

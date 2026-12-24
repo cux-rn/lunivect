@@ -56,6 +56,8 @@ BUILTIN_STATES = (
     ("checked", "LNV_STATE_CHECKED", 0x20),
     ("selected", "LNV_STATE_SELECTED", 0x40),
     ("invalid", "LNV_STATE_INVALID", 0x80),
+    ("dropTarget", "LNV_STATE_DROP_TARGET", 0x100),
+    ("dragged", "LNV_STATE_DRAGGED", 0x200),
 )
 BUILTIN_STATE_MAP = {name: (macro, bit) for name, macro, bit in BUILTIN_STATES}
 
@@ -743,6 +745,11 @@ def check_ids_append_only(old_ids, new_ids):
 CORE_EVENT_IDS = {
     "onClick": 14,
     "onScroll": 20,
+    "onDragPrepare": 32,
+    "onDragOver": 33,
+    "onDragLeave": 34,
+    "onDrop": 35,
+    "onDragFinish": 36,
 }
 WIDGET_EVENT_ID_BASE = 256
 
@@ -1473,18 +1480,12 @@ def gen_widget_tables_c(model):
                     f"{dexpr}, {vnames}, {vcount}, {min_e}, {max_e} }},"
                 )
             lines.append("};")
-        if w.get("events"):
-            lines.append(f"static const LnvEventDesc lnv_meta_{sn}_events_[] = {{")
-            for ev in w["events"]:
-                lines.append(f"    {{ {c_str(ev['name'])}, {ROUTING_C[ev['routing']]} }},")
-            lines.append("};")
         state_macros = [BUILTIN_STATE_MAP[s][0] if s in BUILTIN_STATE_MAP else f"LNV_STATE_{to_upper_snake(s)}"
                         for s in w.get("states", [])]
         sexpr = " | ".join(state_macros) if state_macros else "0u"
         role = ROLE_C[(w.get("semantics") or {}).get("role", "generic")]
         base_expr = c_str(w["_base"]) if w["_base"] is not None else "NULL"
         props_ptr = f"lnv_meta_{sn}_props_" if w["properties"] else "NULL"
-        ev_ptr = f"lnv_meta_{sn}_events_" if w.get("events") else "NULL"
         lines += [
             f"const LnvWidgetClassDesc lnv_meta_widget_{sn}_ = {{",
             "    (uint32_t)sizeof(LnvWidgetClassDesc),",
@@ -1492,7 +1493,7 @@ def gen_widget_tables_c(model):
             f"    {base_expr},",
             f"    {CONTENT_C[w['content']]},",
             f"    {props_ptr}, {len(w['properties'])}u,",
-            f"    {ev_ptr}, {len(w.get('events', []))}u,",
+            "    NULL, 0u,",   # its events are in lnv_meta_events_
             f"    {sexpr},",
             f"    {role},",
             f"    {'true' if w.get('focusable', False) else 'false'},",
@@ -1514,6 +1515,26 @@ def gen_widget_tables_c(model):
     lines += [
         "};",
         f"const uint32_t lnv_meta_builtin_widget_count_ = {len(model['ordered_widgets'])}u;",
+        "",
+        "#ifndef LNV_META_EVENT_DEFINED_",
+        "#define LNV_META_EVENT_DEFINED_",
+        "typedef struct LnvMetaEvent_ {",
+        "    const char *name;",
+        "    LnvUiEventType id;",
+        "    uint32_t routing;",
+        "} LnvMetaEvent_;",
+        "#endif",
+        "",
+        "/* The events of all built-in widgets; ui_registry.c registers them with every UI. */",
+        "extern const LnvMetaEvent_ lnv_meta_events_[];",
+        "extern const uint32_t lnv_meta_event_count_;",
+        "const LnvMetaEvent_ lnv_meta_events_[] = {",
+    ]
+    for name in sorted(ids["events"], key=lambda k: ids["events"][k]):
+        lines.append(f"    {{ {c_str(name)}, {event_macro_name(name)}, {ROUTING_C[model['events'][name]['routing']]} }},")
+    lines += [
+        "};",
+        f"const uint32_t lnv_meta_event_count_ = {len(ids['events'])}u;",
         "",
     ]
     return "\n".join(lines)

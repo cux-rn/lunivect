@@ -303,6 +303,7 @@ typedef struct LnvDragOutEventData {
     LnvDragAction action;         /* accepted action, or LNV_DRAG_ACTION_NONE */
     LnvResult result;             /* LNV_OK (incl. cancel) or platform error */
     bool accepted;
+    bool remove_source;           /* the content was moved, and the source has to delete the original (RFC-0040 §3.3) */
 } LnvDragOutEventData;
 
 typedef struct LnvFileDialogEventData {

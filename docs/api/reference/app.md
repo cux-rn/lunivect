@@ -652,6 +652,36 @@ and updates `lnv_platform_window_set_back_intercept` whenever either term change
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
+#### `LnvAppDragDropFlags`
+
+```c
+typedef uint32_t LnvAppDragDropFlags;
+```
+
+@stability experimental
+
+```c
+#define LNV_APP_DRAG_DROP_OLD_EVENTS 0x1u  /* files and text that no control takes still arrive as LNV_EVENT_DROP_* */
+```
+
+#### `lnv_app_enable_drag_drop`
+
+```c
+LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags);
+```
+
+Turn on drag and drop for every window of the application, also for windows that are created later (RFC-0040, the
+functions are in ui_drag.h). Call it once, before or after creating windows; calling it again changes the flags.
+Programs that never call it (or lnv_ui_enable_drag_drop) do not contain the code, and get LNV_EVENT_DROP_* as before.
+
+What there is now: dragging between the controls of a window. A drag cannot leave the window yet, and nothing arrives
+from other programs at the controls; LNV_EVENT_DROP_* still come as before, with and without the flag.
+@thread main-thread
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (a UI can only be read now), LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD. A platform that cannot exchange drags with other programs is not an error.
+@ownership Borrows `app`.
+@stability experimental
+
 #### `LnvMenuModel`
 
 ```c

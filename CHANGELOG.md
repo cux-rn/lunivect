@@ -7,6 +7,10 @@
 
 Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (which stops at #209), up to #372 (2026-12-21). Periodic `handoff:` summary PRs are omitted. Status words follow `AGENTS.md` §6; per-feature status lives in `docs/status/feature-matrix.md`.
 
+### Compatibility
+
+- Every control has the properties `dropTypes` and `dropActions` and the events `onDragPrepare`, `onDragOver`, `onDragLeave`, `onDrop` and `onDragFinish` now (RFC-0040). A custom widget class that registers one of these names itself with another type or another routing fails to register: rename it.
+
 ### Phase 4S tail & 1.0 scope change
 
 - Performance gate follow-ups: adapter comparison and candidate Release report (#210), MSVC `/MAP` size breakdown (#211), unused backend shader bytecode pruning (#213).
