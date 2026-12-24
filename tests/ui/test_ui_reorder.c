@@ -1078,6 +1078,20 @@ static void test_single_on_release(void)
                 rl_up(&f, rl_at(&f, 2u, 0.5f));
                 RL_SELECTED(&f, want);
             }
+            /* A finger selects at once, as before (RFC-0040 §16.1 no. 4). */
+            rl_select(&f, 1u, 4u);
+            rl_pointer(&f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_TOUCH, rl_at(&f, 2u, 0.5f).x, rl_at(&f, 2u, 0.5f).y, 0u);
+            rl_step(&f, 16);
+            RL_SELECTED(&f, "2");
+            rl_pointer(&f, LNV_EVENT_POINTER_UP, LNV_POINTER_TOUCH, rl_at(&f, 2u, 0.5f).x, rl_at(&f, 2u, 0.5f).y, 0u);
+            rl_step(&f, 16);
+            /* A list that has become one for a single row does not wait. */
+            rl_select(&f, 1u, 4u);
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_SELECTION_MODE, 1u));
+            rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+            RL_SELECTED(&f, "2");
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_SELECTION_MODE, 2u));
             rl_select(&f, 1u, 4u);
             rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
             rl_key(&f, LNV_KEY_DOWN, LNV_MOD_CTRL); /* only the row of the keyboard is another one */
@@ -1374,6 +1388,8 @@ static void test_grid_from_the_right(void)
     RL_PLACE(&f, rl_at(&f, 2u, 0.4f), "2");
     rl_up(&f, rl_at(&f, 2u, 0.4f));
     RL_ORDER(&f, "1 0 2 3 4 5");
+    rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    RL_ORDER(&f, "1 2 0 3 4 5");
     rl_close(&f);
 }
 
@@ -1626,6 +1642,42 @@ static void test_move_selected(void)
     rl_to(&f, rl_at(&f, 0u, 0.1f));
     rl_up(&f, rl_at(&f, 0u, 0.1f));
     RL_ORDER(&f, "3 0 1 2 4");
+    rl_close(&f);
+}
+
+typedef struct RlCall {
+    RlUi *f;
+    LnvResult result;
+} RlCall;
+
+static void rl_move_elsewhere(void *user)
+{
+    RlCall *c = (RlCall *)user;
+    c->result = lnv_ui_move_selected(c->f->ui, c->f->list, 1);
+}
+
+/* Not from another thread, not while the tree can only be read, and not without the widgets. */
+static void test_move_selected_refuses(void)
+{
+    RlUi f;
+    RlCall call;
+    LnvThread *thread = NULL;
+    LnvUi *plain = NULL;
+    if (!rl_open(&f, RL_LIST, 5u)) return;
+    rl_select(&f, 1u, 1u);
+    call.f = &f;
+    call.result = LNV_OK;
+    LNV_REQUIRE(lnv_thread_create(NULL, rl_move_elsewhere, &call, "ui_reorder", &thread) == LNV_OK);
+    lnv_thread_join(thread);
+    LNV_CHECK_EQ_INT(call.result, LNV_ERR_WRONG_THREAD);
+    lnv_ui_begin_read_only_(f.ui);
+    LNV_CHECK_EQ_INT(lnv_ui_move_selected(f.ui, f.list, 1), LNV_ERR_PRECONDITION);
+    lnv_ui_end_read_only_(f.ui);
+    LNV_CHECK_EQ_U64(f.overs + f.drops, 0u);
+    LNV_CHECK_OK(lnv_ui_create(f.ctx, NULL, &plain));
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(plain, NULL));
+    LNV_CHECK_EQ_INT(lnv_ui_move_selected(plain, lnv_ui_root(plain), 1), LNV_ERR_INVALID_ARGUMENT);
+    lnv_ui_destroy(plain);
     rl_close(&f);
 }
 
@@ -2925,6 +2977,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.keys", test_keys},
     {"ui.reorder.keys_in_a_grid", test_keys_in_a_grid},
     {"ui.reorder.move_selected", test_move_selected},
+    {"ui.reorder.move_selected_refuses", test_move_selected_refuses},
     {"ui.reorder.reader_actions", test_reader_actions},
     {"ui.reorder.announcements", test_announcements},
     {"ui.reorder.with_content", test_with_content},

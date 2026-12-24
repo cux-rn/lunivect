@@ -715,7 +715,6 @@ static LnvResult lnv_wlv_take_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t
 static void lnv_wlv_bind_node_(LnvUi *ui, LnvUiListViewState_ *st, LnvNode node, uint32_t idx)
 {
     uint32_t saved_lay = ui->in_layout_depth;
-    if (st->delegate.bind_item == NULL) return;
     ui->in_layout_depth = 0u;
     ui->callback_depth++;
     st->delegate_depth++;
