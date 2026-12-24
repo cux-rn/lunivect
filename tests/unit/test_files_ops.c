@@ -1277,6 +1277,8 @@ static void test_link_forms(void)
     LNV_CHECK_EQ_INT(files_count(f.path), 3);         /* "dir", "far", "try" */
     LNV_REQUIRE(files_symlink_raw("x\2", true, files_in(&f, "odd")));        /* a name that has no UTF-8 */
     LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "odd"), real), LNV_ERR_INVALID_ARGUMENT);
+    LNV_REQUIRE(files_symlink_raw("\\??\\C:\\lnv_none\2", false, files_in(&f, "odd2")));
+    LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "odd2"), real), LNV_ERR_INVALID_ARGUMENT);
     LNV_REQUIRE(files_symlink_raw(".\\odder", true, files_in(&f, "odder")) && files_symlink_raw("odder\\x", true, files_in(&f, "oddest")));
     LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "odder"), real), LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "oddest"), real), LNV_ERR_NOT_FOUND);
