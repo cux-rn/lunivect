@@ -29,6 +29,7 @@ TARGETS = [
     "utf8",
     "path",
     "path_ops",
+    "file_path",
     "lnvpak",
     "image_png",
     "image_jpeg",

@@ -24,6 +24,17 @@ LNV_API LnvStr lnv_str_from_cstr(const char *s);
 LNV_API bool lnv_str_eq(LnvStr a, LnvStr b);
 /** Byte-wise ordering. @thread any-thread @ownership Borrows string views. @return <0, 0, or >0. */
 LNV_API int lnv_str_cmp(LnvStr a, LnvStr b);
+/**
+ * Order for names that people read: "track 2" before "track 10". Runs of the digits 0-9 are compared as numbers of any
+ * length, A-Z like a-z, everything else by code point. Names that are equal by these rules are ordered byte by byte, so
+ * 0 means identical and sorting always gives the same result.
+ * Not the order of a language: Chinese is ordered by code point, not by pinyin.
+ * @thread any-thread
+ * @ownership Borrows both views.
+ * @return <0, 0, or >0.
+ * @stability experimental
+ */
+LNV_API int lnv_str_cmp_natural(LnvStr a, LnvStr b);
 /** @thread any-thread @ownership Borrows string views. @return true if `s` starts with `prefix`. */
 LNV_API bool lnv_str_starts_with(LnvStr s, LnvStr prefix);
 /** @thread any-thread @ownership Borrows string views. @return true if `s` ends with `suffix`. */
