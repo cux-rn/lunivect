@@ -2052,6 +2052,12 @@ static void test_pro_combo_box_set_while_open_oom(void)
             want = r == LNV_OK ? k_long : was;
             LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), r == LNV_OK ? 1 : was_index);
             LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL), want) == 0);
+            if (!typing || r == LNV_OK) {
+                const char *in_field = lnv_node_get_string(b.f.ui, lnv_node_first_child(b.f.ui, b.cb), LNV_PROP_TEXT, NULL);
+                if (strcmp(in_field, want) != 0) {
+                    lnv_test_failf(__FILE__, __LINE__, "%d, allocation %d (%d): the field has \"%.12s\"", k, (int)at, (int)r, in_field);
+                }
+            }
             if (typing && r != LNV_OK) {     /* what the user has typed is still there to be confirmed */
                 cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_RETURN);
                 want = lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL);
