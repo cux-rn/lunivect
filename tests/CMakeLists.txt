@@ -32,7 +32,8 @@ add_executable(lnv_unit_tests
     unit/test_undo.c
     unit/test_settings.c
     unit/test_fx01_core.c
-    unit/test_path_ops.c)
+    unit/test_path_ops.c
+    unit/test_json.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -41,7 +42,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
