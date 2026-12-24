@@ -23,12 +23,14 @@ LNV_DECLARE_SUITE(undo)
 LNV_DECLARE_SUITE(settings)
 LNV_DECLARE_SUITE(fx01)
 LNV_DECLARE_SUITE(path_ops)
+LNV_DECLARE_SUITE(transfer)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(base),    LNV_SUITE_REF(alloc), LNV_SUITE_REF(memory), LNV_SUITE_REF(containers),
     LNV_SUITE_REF(text),    LNV_SUITE_REF(math),  LNV_SUITE_REF(thread), LNV_SUITE_REF(time),
     LNV_SUITE_REF(fs),      LNV_SUITE_REF(pak),   LNV_SUITE_REF(context), LNV_SUITE_REF(job),
     LNV_SUITE_REF(logring), LNV_SUITE_REF(diag), LNV_SUITE_REF(undo), LNV_SUITE_REF(settings), LNV_SUITE_REF(fx01), LNV_SUITE_REF(path_ops),
+    LNV_SUITE_REF(transfer),
 };
 
 int main(int argc, char **argv)
