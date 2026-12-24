@@ -2352,7 +2352,8 @@ LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
 Tell the UI that the user wants less transparency: controls with a `backdropFilter` get an opaque ground instead
 (RFC-0029 §6.4.8). lnv_app does this by itself when it creates a window, and on LNV_EVENT_SYSTEM_PREFS_CHANGED before it
 calls the `event` callback of the application: one that does not want it sets it back in both places.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or
+        LNV_ERR_WRONG_THREAD.
 @ownership Borrows `ui`.
 @thread owner-thread
 @stability experimental
