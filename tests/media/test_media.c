@@ -3096,7 +3096,7 @@ static void test_media_feeder_seek_into_a_full_ring(void)
 {
     OaFeederRig_ r;
     int16_t sink[480];
-    uint32_t spin, room;
+    uint32_t spin, room, silent = 0u, i;
     int64_t t0;
 
     oa_rig_open_ring_(&r, 0u, 8192u);
@@ -3114,8 +3114,11 @@ static void test_media_feeder_seek_into_a_full_ring(void)
     LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, sink, 480u), LNV_OK);
     if (lnv_time_now_ns() - t0 < 80000000LL) { /* else the machine is so slow that the feeder has given up waiting */
         LNV_CHECK_EQ_INT(room, 992);
+        /* The render that discards the old sound can hear the new one already, if the feeder is quick to see the room. */
+        while (silent < 480u && sink[silent] == 0) ++silent;
+        for (i = silent; i < 480u; i++) LNV_CHECK_EQ_INT(sink[i], oa_sample_(0u, 2000u + i - silent));
         for (spin = 0u; spin < 5000u && oa_stats_(&r).current_track_frame < OA_TRACK_FRAMES; spin++) lnv_sleep_ns(1000000);
-        oa_expect_(&r, 0u, 2000u, 4800u);
+        oa_expect_(&r, 0u, 2000u + 480u - silent, 4800u);
     }
     oa_rig_close_(&r);
 }
