@@ -34,6 +34,12 @@
 #  endif
 #endif
 
+#if defined(__APPLE__)
+#  define FO_LONG 850u          /* the system takes paths of less than 1024 bytes */
+#else
+#  define FO_LONG 1000u
+#endif
+
 #define T_REPLACE LNV_FS_REPLACE
 #define T_FOLLOW LNV_FS_FOLLOW_LINKS
 
@@ -388,7 +394,7 @@ static void test_make_dir(void)
     LNV_CHECK(!files_exists(files_in(&f, "gone")));
 
     /* Long, and the whole way at once. */
-    LNV_CHECK(files_make_long(files_in(&f, "a"), 1000u, text, sizeof(text)));
+    LNV_CHECK(files_make_long(files_in(&f, "a"), FO_LONG, text, sizeof(text)));
     memcpy(text + strlen(f.path) + 1u, "c", 1u);
     LNV_CHECK_OK(lnv_fs_make_dir(text, LNV_FS_PARENTS));
     LNV_CHECK(fo_is_folder(text));
@@ -632,6 +638,7 @@ static void fo_rename(FoRename rename_it)
         LNV_CHECK(fo_has(files_in(&f, "c"), "r") && files_set_read_only(files_in(&f, "c"), false));
     }
 #else
+#  if defined(__linux__)
     /* A long name next to a long path. */
     LNV_CHECK(files_make_dir(files_in(&f, "long")) && files_make_long(files_in(&f, "long"), 3930u, text, sizeof(text) - 10u));
     (void)snprintf(other, sizeof(other), "%s/b", text);
@@ -641,7 +648,6 @@ static void fo_rename(FoRename rename_it)
     LNV_CHECK(fo_put(other, "b") && fo_put(text, "n"));
     LNV_CHECK_EQ_INT(rename_it(text, other, 0u), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK(fo_has(other, "b") && fo_has(text, "n") && files_remove(text) && files_remove(other));
-#  if defined(__linux__)
     /* Up to the longest path that the system takes: there is no room for a temporary name next to it. */
     {
         static const size_t lengths[] = {4040u, 4058u, 4059u, 4060u, 4081u, 4085u, 4090u, 4095u};
@@ -704,6 +710,35 @@ static void test_rename_old_ways(void)
     LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "a"), files_in(&f, "b"), 0u));
     LNV_CHECK(fo_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
     files_folder_end(&f);
+#  if defined(__linux__)
+    /* One of the paths is so long that there is no room for a temporary name, and something fails: the file still has one name. */
+    {
+        static char far_away[FILES_PATH_MAX];
+        size_t folder;
+        int way, at;
+        LNV_REQUIRE(files_folder_begin(&f, "long") && files_make_long(f.path, 3930u, far_away, sizeof(far_away)));
+        folder = strlen(far_away);
+        memset(far_away + folder, 'y', 4090u - folder);
+        far_away[folder] = '/';
+        far_away[4090] = '\0';
+        for (way = 0; way < 2; ++way) {
+            const char *const from = way == 0 ? files_in(&f, "a") : far_away, *const to = way == 0 ? far_away : files_in(&f, "a");
+            for (at = 1;; ++at) {
+                LnvResult r;
+                (void)files_remove(to);
+                LNV_CHECK(fo_put(from, "a"));
+                files_faults_reset(at, EIO);
+                files_faults.old_ways = true;
+                r = faulty_fs_rename(from, to, 0u);
+                LNV_CHECK(r == LNV_OK ? fo_has(to, "a") && !files_exists(from) : fo_has(from, "a") && (!files_exists(to) || fo_has(to, "")));
+                LNV_CHECK(files_faults.open == 0);
+                if (files_faults.failed == NULL) break;
+            }
+            LNV_CHECK(at > 3);
+        }
+        files_folder_end(&f);
+    }
+#  endif
 #endif
     files_faults_reset(0, 0u);
 }
@@ -1658,6 +1693,7 @@ static void test_write_links(void)
     LNV_CHECK(files_symlink("no/doc", files_in(&f, "lost"), false));
     LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "lost"), "6", 1u, T_REPLACE | T_FOLLOW), LNV_ERR_NOT_FOUND);
     LNV_CHECK(files_is_link(files_in(&f, "to_dir")) && files_is_link(files_in(&f, "c1")) && files_is_link(files_in(&f, "c2")) && files_is_link(files_in(&f, "lost")));
+#if !defined(__APPLE__)
     /* A target that is too long together with the folder it starts from. */
     {
         static char target[4041], link[FILES_PATH_MAX];
@@ -1670,6 +1706,7 @@ static void test_write_links(void)
         LNV_CHECK_EQ_INT(lnv_fs_write_all(link, "6", 1u, T_REPLACE | T_FOLLOW), LNV_ERR_LIMIT_EXCEEDED);
         LNV_CHECK(files_is_link(link));
     }
+#endif
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "c1"), "7", 1u, T_REPLACE));
     LNV_CHECK(!files_is_link(files_in(&f, "c1")) && fo_has(files_in(&f, "c1"), "7"));
     {
