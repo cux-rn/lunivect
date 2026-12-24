@@ -3048,13 +3048,12 @@ const LnvUiRowsHooks_ lnv_uidrag_rows_table_view_ = {
     lnv_wtb_rows_rect_, lnv_wtb_rows_show_,     lnv_wtb_rows_make_,        lnv_wtb_rows_unmake_
 };
 
-static const LnvWidgetCallbacks lnv_cb_table_view_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wtb_init_, lnv_wtb_fini_, lnv_wtb_measure_, lnv_wtb_arrange_, lnv_wtb_draw_,
     lnv_wtb_event_, lnv_wtb_semantics_, NULL, NULL,
     lnv_wtb_sem_virtual_children_, lnv_wtb_sem_info_, lnv_wtb_sem_action_,
-    lnv_wtb_sem_focused_sub_, lnv_wtb_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wtb_sem_focused_sub_, lnv_wtb_sem_hit_test_sub_
 };
 
 static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, NULL,

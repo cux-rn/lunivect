@@ -2674,8 +2674,8 @@ const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_ = {
     lnv_wlv_rows_rect_, lnv_wlv_rows_show_,     lnv_wlv_rows_make_,        lnv_wlv_rows_unmake_
 };
 
-static const LnvWidgetCallbacks lnv_cb_list_view_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wlv_init_,
     lnv_wlv_fini_,
     lnv_wlv_measure_,
@@ -2689,7 +2689,7 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     lnv_wlv_sem_info_,
     lnv_wlv_sem_action_,
     NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL
+    NULL
 };
 
 static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,

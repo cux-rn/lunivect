@@ -1058,8 +1058,8 @@ static uint32_t lnv_wtab_sem_hit_test_sub_id_(const LnvWidgetSelf *self, LnvVec2
     return 0u;
 }
 
-static const LnvWidgetCallbacks lnv_cb_tab_view_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_tab_view_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wtab_init_,
     lnv_wtab_fini_,
     lnv_wtab_measure_,
@@ -1073,7 +1073,7 @@ static const LnvWidgetCallbacks lnv_cb_tab_view_ = {
     lnv_wtab_sem_info_,
     lnv_wtab_sem_action_,
     lnv_wtab_sem_focused_sub_id_,
-    lnv_wtab_sem_hit_test_sub_id_, NULL, NULL, NULL, NULL, NULL
+    lnv_wtab_sem_hit_test_sub_id_
 };
 
 LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)

@@ -1138,8 +1138,42 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n);
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);
 void lnv_uireg_destroy_(LnvUi *ui);
+/* The tables of callbacks of the built-in widgets end where the rest is empty: `size` says how much there is. The members are
+ * those of LnvWidgetCallbacks up to there (compared in ui_registry.c). */
+typedef struct LnvUiCallbacksShort_ {
+    uint32_t size;
+    LnvResult (*init)(const LnvWidgetSelf *self);
+    void (*fini)(const LnvWidgetSelf *self);
+    LnvMeasureResult (*measure)(const LnvWidgetSelf *self, LnvConstraints constraints);
+    void (*arrange)(const LnvWidgetSelf *self, LnvRect content_rect);
+    void (*draw)(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds);
+    bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *event);
+    void (*semantics)(const LnvWidgetSelf *self, LnvSemantics *out);
+    void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
+    bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);
+} LnvUiCallbacksShort_;
+
+typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are not about text */
+    uint32_t size;
+    LnvResult (*init)(const LnvWidgetSelf *self);
+    void (*fini)(const LnvWidgetSelf *self);
+    LnvMeasureResult (*measure)(const LnvWidgetSelf *self, LnvConstraints constraints);
+    void (*arrange)(const LnvWidgetSelf *self, LnvRect content_rect);
+    void (*draw)(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds);
+    bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *event);
+    void (*semantics)(const LnvWidgetSelf *self, LnvSemantics *out);
+    void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
+    bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);
+    uint32_t (*semantic_virtual_children)(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max);
+    LnvResult (*semantic_info)(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info);
+    LnvResult (*semantic_action)(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg);
+    uint32_t (*semantic_focused_sub_id)(const LnvWidgetSelf *self);
+    uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_point);
+} LnvUiCallbacksSem_;
+
+/* `callbacks`: LnvWidgetCallbacks or one of the two above. */
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
-                                            const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align);
+                                            const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);

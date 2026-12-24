@@ -3711,8 +3711,8 @@ LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock)
 
 /* ==== Registration =========================================================================== */
 
-static const LnvWidgetCallbacks lnv_cb_dock_space_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_dock_space_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wds_init_,
     lnv_wds_fini_,
     lnv_wds_measure_,
@@ -3726,10 +3726,7 @@ static const LnvWidgetCallbacks lnv_cb_dock_space_ = {
     lnv_wds_sem_info_,
     lnv_wds_sem_action_,
     lnv_wds_sem_focused_sub_id_,
-    lnv_wds_sem_hit_test_sub_id_,
-    NULL,
-    NULL,
-    NULL, NULL, NULL
+    lnv_wds_sem_hit_test_sub_id_
 };
 
 LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)

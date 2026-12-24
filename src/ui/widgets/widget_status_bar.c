@@ -821,8 +821,8 @@ static void lnv_wstb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     }
 }
 
-static const LnvWidgetCallbacks lnv_cb_status_bar_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_status_bar_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wstb_init_,
     lnv_wstb_fini_,
     lnv_wstb_measure_,
@@ -836,8 +836,7 @@ static const LnvWidgetCallbacks lnv_cb_status_bar_ = {
     lnv_wstb_sem_info_,
     lnv_wstb_sem_action_,
     NULL,
-    lnv_wstb_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL
+    lnv_wstb_sem_hit_test_sub_
 };
 
 LnvResult lnv_ui_register_widget_status_bar(LnvUi *ui)
