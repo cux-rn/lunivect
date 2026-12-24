@@ -1341,30 +1341,44 @@ static void lnv_stack_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
 /* ==== 5. Absolute Coordinate Layout (No RTL Swap, RFC-0011 §5.2–§5.3) ======================== */
 
+typedef struct LnvUiAbsoluteEdges_ {
+    float left, top, right, bottom; /* DIP; 0 if not given */
+    bool has_l, has_t, has_r, has_b;
+} LnvUiAbsoluteEdges_;
+
+static LnvUiAbsoluteEdges_ lnv_absolute_edges_(const LnvUi *ui, const LnvUiNode_ *cn, float w, float h)
+{
+    const float fs = cn->inherit_cache.font_size, scale = lnv_lay_scale_(ui);
+    LnvUiAbsoluteEdges_ e;
+    memset(&e, 0, sizeof(e));
+    e.has_l = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_LEFT), w, fs, scale, &e.left);
+    e.has_t = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_TOP), h, fs, scale, &e.top);
+    e.has_r = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_RIGHT), w, fs, scale, &e.right);
+    e.has_b = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_BOTTOM), h, fs, scale, &e.bottom);
+    return e;
+}
+
 static LnvMeasureResult lnv_absolute_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvMeasureResult out = {lnv_vec2(0.0f, 0.0f), NAN};
-    float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
-                  : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     LnvNode ch;
-    LnvConstraints cc = {0.0f, c.max_width, 0.0f, c.max_height};
     if (n == NULL) return out;
     ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-        LnvMeasureResult cm;
-        float lv = 0.0f, tv = 0.0f;
         if (cn == NULL) break;
         if (cn->layout_cache.visibility != 2u) {
+            const LnvUiAbsoluteEdges_ e = lnv_absolute_edges_(ui, cn, c.max_width, c.max_height);
+            LnvConstraints cc = {0.0f, c.max_width, 0.0f, c.max_height};
+            LnvMeasureResult cm;
+            /* Between two edges it only gets what is there: the lines of a text depend on that. */
+            if (e.has_l && e.has_r) cc.max_width = fmaxf(0.0f, c.max_width - e.left - e.right);
+            if (e.has_t && e.has_b) cc.max_height = fmaxf(0.0f, c.max_height - e.top - e.bottom);
             cm = lnv_widget_measure_child(self, ch, cc);
-            (void)lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_LEFT), c.max_width,
-                                       cn->inherit_cache.font_size, scale, &lv);
-            (void)lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_TOP), c.max_height,
-                                       cn->inherit_cache.font_size, scale, &tv);
-            if (lv + cm.size.x > out.size.x) out.size.x = lv + cm.size.x;
-            if (tv + cm.size.y > out.size.y) out.size.y = tv + cm.size.y;
+            out.size.x = fmaxf(out.size.x, e.left + cm.size.x + e.right);
+            out.size.y = fmaxf(out.size.y, e.top + cm.size.y + e.bottom);
         }
         ch = cn->next_sibling;
     }
@@ -1375,8 +1389,6 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
-                  : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     LnvNode ch;
     if (n == NULL) return;
     ch = n->first_child;
@@ -1384,37 +1396,32 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
         if (cn->layout_cache.visibility != 2u) {
-            float fs = cn->inherit_cache.font_size;
-            float lv = 0.0f, tv = 0.0f, rv = 0.0f, bv = 0.0f;
-            bool has_l = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_LEFT), r.w, fs, scale, &lv);
-            bool has_t = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_TOP), r.h, fs, scale, &tv);
-            bool has_r = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_RIGHT), r.w, fs, scale, &rv);
-            bool has_b = lnv_lay_resolve_len_(lnv_lay_prop_length_(ui, cn, LNV_PROP_ABSOLUTE_BOTTOM), r.h, fs, scale, &bv);
+            const LnvUiAbsoluteEdges_ e = lnv_absolute_edges_(ui, cn, r.w, r.h);
             float cx, cy, cw, ch_s;
 
-            if (has_l && has_r) {
-                cx = r.x + lv;
-                cw = fmaxf(0.0f, r.w - lv - rv);
-            } else if (has_l) {
-                cx = r.x + lv;
+            if (e.has_l && e.has_r) {
+                cx = r.x + e.left;
+                cw = fmaxf(0.0f, r.w - e.left - e.right);
+            } else if (e.has_l) {
+                cx = r.x + e.left;
                 cw = lnv_lay_taken_(ui, cn, true, r.w);
-            } else if (has_r) {
+            } else if (e.has_r) {
                 cw = lnv_lay_taken_(ui, cn, true, r.w);
-                cx = r.x + r.w - rv - cw;
+                cx = r.x + r.w - e.right - cw;
             } else {
                 cx = r.x;
                 cw = lnv_lay_taken_(ui, cn, true, r.w);
             }
 
-            if (has_t && has_b) {
-                cy = r.y + tv;
-                ch_s = fmaxf(0.0f, r.h - tv - bv);
-            } else if (has_t) {
-                cy = r.y + tv;
+            if (e.has_t && e.has_b) {
+                cy = r.y + e.top;
+                ch_s = fmaxf(0.0f, r.h - e.top - e.bottom);
+            } else if (e.has_t) {
+                cy = r.y + e.top;
                 ch_s = lnv_lay_taken_(ui, cn, false, r.h);
-            } else if (has_b) {
+            } else if (e.has_b) {
                 ch_s = lnv_lay_taken_(ui, cn, false, r.h);
-                cy = r.y + r.h - bv - ch_s;
+                cy = r.y + r.h - e.bottom - ch_s;
             } else {
                 cy = r.y;
                 ch_s = lnv_lay_taken_(ui, cn, false, r.h);
@@ -1422,7 +1429,7 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
             /* Between two edges that are given there is that much room; else it is that of the container. */
             lnv_uilay_arrange_child_(self, ch, lnv_rect(cx, cy, cw, ch_s),
-                                     lnv_vec2(has_l && has_r ? cw : r.w, has_t && has_b ? ch_s : r.h), false);
+                                     lnv_vec2(e.has_l && e.has_r ? cw : r.w, e.has_t && e.has_b ? ch_s : r.h), false);
         }
         ch = cn->next_sibling;
     }

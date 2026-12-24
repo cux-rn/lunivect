@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- `Absolute`: text between two edges that are given, such as `left` and `right`, is as high as all of its lines; it had the height for the whole width of the container. An `Absolute` without a size of its own has room for `right` and `bottom`, too: what is in it was outside of it, or could not be seen (KI-2100).
 - Sizes in percent of what is in a popup, such as a `Dialog`, are of the window, and those in the cells of a `TableView` that are not aligned to the start and in the rows of a `TreeView` are of the cell or row; they were taken twice there: `width = "50%"` gave a quarter (KI-2099).
 - Nodes that touch no longer have a gap or an overlap of one pixel of the display now and then on scales such as 125% and 150%; and the last letter of a text no longer loses a column of pixels when its node was rounded to a little less than its width (KI-2096).
 - `Grid`: an `auto` row is as high as its text is in the final width of the columns. In two `"fill"` columns, text that has to wrap was cut off after the first line. What spans an `auto` and a `"fill"` column, such as a title above a form, no longer makes the `auto` column as wide as itself (KI-2097).

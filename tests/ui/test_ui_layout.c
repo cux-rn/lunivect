@@ -2069,6 +2069,88 @@ static void test_percent_costs_nothing(void)
     one_close(&f);
 }
 
+/* ---- Between two edges of an Absolute (KI-2100) ---- */
+
+static void abs_edge(OneFix *f, LnvPropId prop, float v, LnvLengthUnit u)
+{
+    const LnvValue x = v_len(v, u);
+    LNV_CHECK_OK(lnv_node_set(f->ui, f->child, prop, &x));
+}
+
+static void test_absolute_between(void)
+{
+    static const LnvLengthUnit D = LNV_UNIT_DP, P = LNV_UNIT_PERCENT;
+    OneFix f;
+    /* A text of 200 x 10 in 300: between 20 and 180 there are 100 for it, so it has two lines. */
+    one_open(&f, LNV_WIDGET_ABSOLUTE, true);
+    one_size(&f, true, 300.0f, 200.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, 20.0f, D);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 180.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 0.0f, 100.0f, 20.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 60.0f, P); /* the same */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 0.0f, 100.0f, 20.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 30.0f, D); /* from below, by the height that it has with two lines */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 150.0f, 100.0f, 20.0f);
+    /* A least width in percent is of what is between them. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_WIDTH, lnv_length(50.0f, P)));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 130.0f, 50.0f, 40.0f);
+    /* One edge only says where it is: it is as wide as it wants, even if that is out of the container. */
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_MAX_WIDTH));
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_ABSOLUTE_RIGHT));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, 150.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 150.0f, 160.0f, 200.0f, 10.0f);
+    one_close(&f);
+
+    /* The same downwards: as wide as it may be high. */
+    one_open(&f, LNV_WIDGET_ABSOLUTE, false);
+    one_size(&f, true, 200.0f, 100.0f);
+    LNV_REQUIRE(lnv_node_detach(f.ui, f.child) == LNV_OK);
+    lnv_node_destroy(f.ui, f.child);
+    LNV_REQUIRE(lnv_node_create(f.ui, f.square, &f.child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, f.child));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 30.0f, D);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 30.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 30.0f, 40.0f, 40.0f);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_ABSOLUTE_BOTTOM));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 50.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 50.0f, 60.0f, 60.0f);
+    one_close(&f);
+}
+
+/* An Absolute without a size of its own is large enough for what is in it, with the room that is asked for at each edge. */
+static void test_absolute_own_size(void)
+{
+    static const LnvLengthUnit D = LNV_UNIT_DP;
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        const float l = (i & 1u) != 0u ? 30.0f : 0.0f, r = (i & 2u) != 0u ? 50.0f : 0.0f;
+        OneFix f;
+        LnvRect b;
+        one_open(&f, LNV_WIDGET_ABSOLUTE, false);
+        if (l > 0.0f) {
+            abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, l, D);
+            abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, l, D);
+        }
+        if (r > 0.0f) {
+            abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, r, D);
+            abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, r, D);
+        }
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        b = lnv_node_bounds(f.ui, f.box);
+        if (b.w != l + 20.0f + r || b.h != l + 10.0f + r) lnv_test_failf(__FILE__, __LINE__, "%u: %g x %g", (unsigned)i, (double)b.w, (double)b.h);
+        PCT_AT(&f, f.child, l, l, 20.0f, 10.0f);
+        one_close(&f);
+    }
+}
+
 /* ---- Percentages where a widget looks at the size of a node first and then places it (KI-2099) ---- */
 
 /* What is in a popup, in a window of 400 x 300: `props` are pairs of a property and its length. */
@@ -2803,6 +2885,8 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.grid_own_size", test_grid_own_size},
     {"ui.layout.grid_measures_once", test_grid_measures_once},
     {"ui.layout.percent_same_slot", test_percent_same_slot},
+    {"ui.layout.absolute_between", test_absolute_between},
+    {"ui.layout.absolute_own_size", test_absolute_own_size},
     {"ui.layout.percent_in_popup", test_percent_in_popup},
     {"ui.layout.percent_in_rows", test_percent_in_rows},
     {"ui.layout.percent_in_scroll", test_percent_in_scroll},
