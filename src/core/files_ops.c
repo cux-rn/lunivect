@@ -207,8 +207,9 @@ LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t 
 /* For a kernel or a file system without a rename that never replaces. */
 static int files_rename_by_steps_(const char *from, const char *to)
 {
-    struct stat a, b;
+    struct stat a;
     int error;
+    bool made;
     if (lstat(from, &a) != 0) return errno;
     if (!S_ISDIR(a.st_mode)) {
         if (linkat(AT_FDCWD, from, AT_FDCWD, to, 0) == 0) {
@@ -217,13 +218,22 @@ static int files_rename_by_steps_(const char *from, const char *to)
             (void)unlink(to);
             return error;
         }
-        error = errno;
-        if (error != EPERM && error != ENOTSUP && error != EOPNOTSUPP && error != ENOSYS && error != EMLINK) return error;
+        if (errno == EEXIST) return EEXIST;
     }
-    /* A folder, or a file system without links: what is made at `to` right now can be replaced. */
-    if (lstat(to, &b) == 0) return EEXIST;
-    if (errno != ENOENT) return errno;
-    return rename(from, to) == 0 ? 0 : errno;
+    /* A folder, or a file system without links: something empty of the same kind takes the name, and rename() replaces that. */
+    if (S_ISDIR(a.st_mode)) {
+        made = mkdir(to, 0700) == 0;
+    } else {
+        const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        made = fd >= 0;
+        if (made) (void)close(fd);
+    }
+    if (!made) return errno;
+    if (rename(from, to) == 0) return 0;
+    error = errno;
+    if (S_ISDIR(a.st_mode)) (void)rmdir(to);
+    else (void)unlink(to);
+    return error;
 }
 
 int lnv_os_rename_new_(const char *from, const char *to)

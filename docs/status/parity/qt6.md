@@ -42,8 +42,9 @@
 | `QVector` / `QHash` / `QQueue` | 通用动态数组、哈希表与无锁队列 | implemented | `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue` | 显式分配器与溢出检查 |
 | `QString` / `QStringBuilder` / `QByteArray` | UTF-8 字符串视图、可变缓冲与驻留表 | implemented | `LnvStr`, `LnvStrBuf`, `LnvStrIntern` | 统一 UTF-8，无 UTF-16 隐式转换 |
 | `QThread` / `QMutex` / `QWaitCondition` / `QThreadPool` | 线程、锁、条件变量、信号量与任务池 | implemented | `LnvThread`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvJobPool` | 另有 `LnvAtomicU32` / `LnvAtomicU64`；优先级抢占与异步 I/O 见 `T5-REF-02` |
-| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举和元信息见下一行；新建、改名、删除、复制见 `T5-PAR-01`（`RFC-0039`）。Windows 上不限 260 个字符 |
-| `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。改名、复制、删除还没有，归 `T5-PAR-01`；路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
+| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举和元信息见下一行。新建文件夹、改名、删除已实现（`lnv_fs_make_dir`、`lnv_fs_rename`、`lnv_fs_remove`），复制还没有，归 `T5-PAR-01`（`RFC-0039` §4.6、§4.7）。Windows 上不限 260 个字符 |
+| `QSaveFile` / `QStorageInfo` | 不会弄坏原文件的保存；磁盘空间 | implemented | `lnv_fs_write_all`、`lnv_fs_disk_space` | 一次给出全部内容；边写边存的大文件归 `T5-REF-02`。磁盘的名称、文件系统类型、有哪些卷不提供 |
+| `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
 | `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | planned | `T5-PAR-01` | 1.0 核心 `Platform`，接口见 `RFC-0039` §8 |
 | `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |

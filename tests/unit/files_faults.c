@@ -150,6 +150,7 @@ static DWORD faulty_GetFileAttributesW_(const wchar_t *path)
 static BOOL faulty_WriteFile_(HANDLE h, const void *data, DWORD size, DWORD *done, OVERLAPPED *later)
 {
     files_faults.unflushed = true;
+    if (files_faults.no_writes) size = 0u;
     return !faulty_fails_("WriteFile") && WriteFile(h, data, files_faults.short_writes && size > 3u ? 3u : size, done, later);
 }
 
@@ -277,6 +278,7 @@ static ssize_t faulty_readlink_(const char *path, char *out, size_t cap) { retur
 static ssize_t faulty_write_(int fd, const void *data, size_t size)
 {
     files_faults.unflushed = true;
+    if (files_faults.no_writes) return 0;
     return faulty_fails_("write") ? -1 : write(fd, data, files_faults.short_writes && size > 3u ? 3u : size);
 }
 

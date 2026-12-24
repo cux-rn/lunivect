@@ -235,9 +235,9 @@ bool files_set_size(const char *path, int64_t bytes)
 
 bool files_symlink(const char *target, const char *path, bool folder)
 {
-    WCHAR to[1024];
+    static WCHAR to[FILES_PATH_MAX];
     size_t i;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, to, 1024) == 0) return false;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, to, FILES_PATH_MAX) == 0) return false;
     for (i = 0u; to[i] != 0; ++i) {
         if (to[i] == L'/') to[i] = L'\\';
     }

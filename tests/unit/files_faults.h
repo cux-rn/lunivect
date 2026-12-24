@@ -44,6 +44,7 @@ typedef struct FilesFaults {
     bool old_ways;          /* Windows: no FileRenameInfoEx, no FileDispositionInfoEx; Linux: no renameat2 */
     bool no_links;          /* POSIX: the file system has no hard links */
     bool short_writes;      /* at most three bytes at once */
+    bool no_writes;         /* writing says that all is well, and writes nothing */
     bool unflushed;         /* something was written, and not flushed yet (flushing does nothing here) */
     bool renamed_unflushed; /* a file got its name before that */
     int slept;              /* Windows: Sleep, which does not wait here */
