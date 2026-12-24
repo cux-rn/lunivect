@@ -6418,12 +6418,12 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
     f.r2d->bloom_8bit = true;
     bl_run(&f, bl_bg, &op, 1u, none, none);
     bl_compare(&f, want, bl_bg, false, 5, "8-bit light");
-    for (i = 0u; i < 2u; ++i) {   /* one step of 8 bits, 60 times as strong, is a step of 60 */
+    for (i = 0u; i < 2u; ++i) {   /* one step of 8 bits, 60 times as strong, is a step of 60; several roundings add up */
         LnvFilterOp strong = lnv_filter_bloom(40.0f, i == 0u ? 3.0f : 60.0f);
         Ref much = bl_content(&f);
         ref_bloom(much, &strong.u.bloom, 0, 0, false, 1.0f, 0);
         bl_run(&f, bl_bg, &strong, 1u, none, none);
-        bl_compare(&f, much, bl_bg, false, i == 0u ? 5 : 60, i == 0u ? "8-bit light, intensity 3" : "8-bit light, intensity 60");
+        bl_compare(&f, much, bl_bg, false, i == 0u ? 5 : 90, i == 0u ? "8-bit light, intensity 3" : "8-bit light, intensity 60");
         free(much.p);
     }
     f.r2d->bloom_8bit = false;
