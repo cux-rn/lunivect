@@ -168,4 +168,37 @@ lnv_strbuf_destroy(&entry);
 
 给人看的名字用 `lnv_str_cmp_natural` 排序，数字按大小比，`track 2` 在 `track 10` 前面。其余按码位，中文不是按拼音。
 
+## 1.8 文件信息与列目录
+
+`lunivect/core/files.h` 处理用户自己的文件：`lnv_fs_stat` 查一个文件的种类、大小、修改时间，`lnv_dir_open` 列出一个文件夹里直接有什么。应用自己的资源用 `lunivect/core/fs.h`，它限制在一个文件夹里。
+
+把一个文件夹里的内容列出来：
+
+```c
+LnvDir *dir = NULL;
+LnvDirEntry e;
+LnvResult r = lnv_dir_open(NULL, "/music", LNV_FS_FOLLOW_LINKS, &dir);   /* the user chose it: it may be a link */
+if (r != LNV_OK) {
+    fprintf(stderr, "%s\n", lnv_result_description(r));
+    return;
+}
+while ((r = lnv_dir_next(dir, &e)) == LNV_OK && e.name != NULL) {
+    LnvFileInfo info = lnv_file_info_default();
+    if (e.type == LNV_FILE_TYPE_FOLDER) {
+        printf("%s/\n", e.name);     /* to go in: lnv_file_path_append, then lnv_dir_open with flags 0 */
+    } else if (e.type == LNV_FILE_TYPE_FILE && lnv_dir_entry_info(dir, &info) == LNV_OK) {
+        printf("%s, %llu bytes\n", e.name, (unsigned long long)info.byte_size);
+    }
+}
+if (r != LNV_OK) fprintf(stderr, "stopped early: %s\n", lnv_result_description(r));
+lnv_dir_close(dir);
+```
+
+- 顺序不固定，要排序就先收集起来，用 `lnv_str_cmp_natural`。`e.name` 只在下一次调用之前有效。
+- 列出来的子文件夹再打开时标志用 `0`，不跟随链接，这样不会绕圈。
+- 大小和时间用 `lnv_dir_entry_info` 取，不要对每一项再调用 `lnv_fs_stat`：Windows 上这些信息随目录一起来，一万个文件 4 毫秒，逐个查询要 1.4 秒。
+- 读磁盘和网络文件夹会等，放到工作线程里（`lnv_job_*`）。随时可以停下来，直接 `lnv_dir_close`。
+- 没有“文件存不存在”的函数：等用到答案时它可能已经变了。直接做想做的事，看返回什么。
+- 超过 260 个字符的路径在 Windows 上也能用，包括 `lnv_fs_read_all`、资源包和设置存储，不需要改清单。
+
 下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。

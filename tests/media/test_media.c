@@ -1974,7 +1974,7 @@ static void test_media_long_path(void)
     LnvContext *ctx = tmed_ctx_create_();
     LnvMediaSource *src = NULL;
     FilesFolder f;
-    static const int16_t pcm[2u * 64u];
+    static const int16_t pcm[2u * 64u] = {0};
     size_t size = 0u;
     uint8_t *wav = tmed_make_wav_s16_(48000u, 2u, 64u, pcm, &size);
     char path[900];
