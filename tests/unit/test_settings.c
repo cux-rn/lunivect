@@ -2121,8 +2121,28 @@ static void test_settings_text_of_before(void)
     lnv_context_destroy(ctx);
 }
 
+/* No system can open such a path. Nothing is loaded, and nothing is mistaken for a file that is too large. */
+static void test_settings_path_too_long(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    static char path[6001];
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    memset(path, 'a', sizeof(path) - 1u);
+    LNV_CHECK_EQ_INT(lnv_settings_load_file(s, U, path, &rep), LNV_ERR_IO);
+    LNV_CHECK(!rep.corrupt && !rep.newer_version && !rep.file_missing);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, path), LNV_ERR_IO);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
+    {"settings.path_too_long", test_settings_path_too_long},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
     {"settings.multi_instance_merge_and_symlink", test_settings_multi_instance_merge_and_symlink},
     {"settings.listeners_and_oom", test_settings_listeners_and_oom},

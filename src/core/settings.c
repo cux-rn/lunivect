@@ -1279,6 +1279,13 @@ static size_t st_dir_len_(const char *path)
 }
 
 #if defined(_WIN32)
+/* In this file LNV_ERR_LIMIT_EXCEEDED says that the contents are too large. A path that is too long cannot be opened, that is all. */
+static LnvResult st_win_path_(const LnvAllocator *alloc, const char *path, LnvOsPath_ *out)
+{
+    const LnvResult r = lnv_os_path_system_(alloc, path, false, out);
+    return r == LNV_ERR_LIMIT_EXCEEDED ? LNV_ERR_IO : r;
+}
+
 /* UTF-8 of a path from the system, without the "\\?\" or "\??\" in front. */
 static LnvResult st_win_text_(const LnvAllocator *alloc, const wchar_t *w, size_t n, char **out_text)
 {
@@ -1361,7 +1368,7 @@ static LnvResult st_win_resolve_step_(const LnvAllocator *alloc, const char *pat
     LnvOsPath_ os;
     char *target = NULL;
     HANDLE h;
-    LnvResult r = lnv_os_path_system_(alloc, path, false, &os);
+    LnvResult r = st_win_path_(alloc, path, &os);
     DWORD attr = r == LNV_OK ? GetFileAttributesW(os.text) : INVALID_FILE_ATTRIBUTES;
     *out_next = NULL;
     *out_again = false;
@@ -1422,7 +1429,7 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, DWORD
                               DWORD *out_error)
 {
     LnvOsPath_ os;
-    LnvResult r = lnv_os_path_system_(alloc, path, false, &os);
+    LnvResult r = st_win_path_(alloc, path, &os);
     *out = INVALID_HANDLE_VALUE;
     *out_error = 0u;
     if (r == LNV_OK) {
@@ -1525,8 +1532,8 @@ static BOOL st_win_move_(const char *from, const char *to, DWORD flags)
 {
     LnvOsPath_ a, b;
     BOOL ok = FALSE;
-    const LnvResult ra = lnv_os_path_system_(lnv_default_allocator(), from, false, &a);
-    const LnvResult rb = lnv_os_path_system_(lnv_default_allocator(), to, false, &b);
+    const LnvResult ra = st_win_path_(lnv_default_allocator(), from, &a);
+    const LnvResult rb = st_win_path_(lnv_default_allocator(), to, &b);
     if (ra == LNV_OK && rb == LNV_OK) ok = MoveFileExW(a.text, b.text, flags);
     lnv_os_path_free_(&a);
     lnv_os_path_free_(&b);
@@ -1552,7 +1559,7 @@ static void st_discard_temp_(const LnvAllocator *alloc, const char *tmp_path)
 {
     LnvOsPath_ os;
     if (tmp_path[0] == '\0') return;
-    if (lnv_os_path_system_(alloc, tmp_path, false, &os) == LNV_OK) DeleteFileW(os.text);
+    if (st_win_path_(alloc, tmp_path, &os) == LNV_OK) DeleteFileW(os.text);
     lnv_os_path_free_(&os);
 }
 
