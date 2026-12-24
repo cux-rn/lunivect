@@ -329,9 +329,11 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const char *target, const voi
 {
     const unsigned char *at = (const unsigned char *)data;
     struct stat st;
-    const bool old = lstat(target, &st) == 0 && S_ISREG(st.st_mode);
+    bool old = lstat(target, &st) == 0;
     int fd = -1, error = 0;
     uint32_t i;
+    if (!old && errno != ENOENT) return lnv_os_result_((uint32_t)errno);        /* it may be a private file: do not guess */
+    old = old && S_ISREG(st.st_mode);
     for (i = 0u; i < FILES_TRIES_ && fd < 0; ++i) {
         files_temp_name_(save->temp, target, (uint64_t)getpid());
         fd = open(save->temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, old ? 0600 : (mode_t)mode);

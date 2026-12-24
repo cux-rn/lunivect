@@ -219,7 +219,7 @@ static void test_save_faults(void)
             LNV_CHECK_EQ_INT(files_faults.slept, expected != LNV_OK && what != FO_READ_ONLY ? 15 : 0);
 #endif
             LNV_CHECK_EQ_INT(plain, expected);
-            LNV_CHECK(!files_faults.renamed_unflushed && !files_faults.inherited);
+            LNV_CHECK(!files_faults.renamed_unflushed && !files_faults.folder_unflushed && !files_faults.inherited);
             if (!fo_is_whole(&p, plain, 0)) lnv_test_failf(__FILE__, __LINE__, "case %d, mode %d: %s", what, mode, lnv_result_name(plain));
 #if !defined(_WIN32)
             if (fo_is_there(p.what)) LNV_CHECK_EQ_U64(files_mode(files_in(&p.f, "doc")), what == FO_READ_ONLY ? 0444u : 0640u);
@@ -720,6 +720,7 @@ static void test_remove(void)
 /* ==== Saving ========================================================================= */
 
 static FilesFolder fo_folder;
+static const char *fo_target_folder;
 static int fo_temps;
 
 /* When the temporary file gets its name: is its own name valid, and is it in the same folder? */
@@ -729,7 +730,7 @@ static void fo_look_at_temp(int call, const char *name)
     LnvDirEntry e;
     LNV_UNUSED(call);
     if (strncmp(name, "rename", 6u) != 0) return;
-    LNV_CHECK_OK(lnv_dir_open(NULL, files_in(&fo_folder, "names"), 0u, &d));
+    LNV_CHECK_OK(lnv_dir_open(NULL, fo_target_folder, 0u, &d));
     while (d != NULL && lnv_dir_next(d, &e) == LNV_OK && e.name != NULL) {
         if (strstr(e.name, ".tmp.") != NULL) ++fo_temps;
     }
@@ -757,7 +758,46 @@ static void fo_note_temp(int call, const char *name)
 #endif
 }
 
-/* Files with the names that would come next, perhaps of a program that crashed with the same number. */
+#if !defined(_WIN32)
+static bool fo_created;
+
+static void fo_note_create(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    if (strcmp(name, "create") == 0) fo_created = true;
+}
+#endif
+
+/* Somebody else is quicker: something gets the name just before the last step. */
+static bool fo_quick_folder;
+
+static void fo_be_quick(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    if (strncmp(name, "rename", 6u) != 0) return;
+    files_faults.before = NULL;
+    LNV_CHECK(fo_quick_folder ? files_make_dir(files_in(&fo_folder, "doc")) : fo_put(files_in(&fo_folder, "doc"), "mine"));
+}
+
+static void test_write_race(void)
+{
+    int i;
+    for (i = 0; i < 8; ++i) {
+        LNV_REQUIRE(files_folder_begin(&fo_folder, "quick"));
+        files_faults_reset(0, 0u);
+        files_faults.before = fo_be_quick;
+        files_faults.old_ways = (i & 1) != 0;
+        files_faults.no_links = (i & 2) != 0;
+        fo_quick_folder = (i & 4) != 0;
+        LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "doc"), "yours", 5u, fo_quick_folder ? T_REPLACE : 0u), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_faults.before == NULL && files_count(fo_folder.path) == 1);
+        LNV_CHECK(fo_quick_folder ? files_count(files_in(&fo_folder, "doc")) == 0 : fo_has(files_in(&fo_folder, "doc"), "mine"));
+        files_faults_reset(0, 0u);
+        files_folder_end(&fo_folder);
+    }
+}
+
+/* Files with the last name and those that would come next, perhaps of a program that crashed with the same number. */
 static void test_write_temp(void)
 {
     char *number;
@@ -771,16 +811,16 @@ static void test_write_temp(void)
     number = strrchr(fo_last_temp, '.');
     LNV_REQUIRE(number != NULL && strncmp(fo_last_temp, "doc.tmp.", 8u) == 0);
     n = strtoul(number + 1, NULL, 10);
-    for (i = 1; i <= 3; ++i) {
+    for (i = 0; i <= 3; ++i) {
         (void)snprintf(number + 1, 24u, "%lu", n + (unsigned long)i);
         LNV_CHECK(fo_put(files_in(&fo_folder, fo_last_temp), "not yours"));
     }
     LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "2", 1u, T_REPLACE));
-    LNV_CHECK(fo_has(files_in(&fo_folder, "doc"), "2") && files_count(fo_folder.path) == 4);
+    LNV_CHECK(fo_has(files_in(&fo_folder, "doc"), "2") && files_count(fo_folder.path) == 5);
     (void)snprintf(strrchr(fo_last_temp, '.') + 1, 24u, "%lu", n + 2ul);
     LNV_CHECK(fo_has(files_in(&fo_folder, fo_last_temp), "not yours"));
 
-    for (i = 1; i <= 3; ++i) {
+    for (i = 0; i <= 3; ++i) {
         (void)snprintf(strrchr(fo_last_temp, '.') + 1, 24u, "%lu", n + (unsigned long)i);
         LNV_CHECK(files_remove(files_in(&fo_folder, fo_last_temp)));
     }
@@ -812,6 +852,46 @@ static void test_write_temp(void)
             if (strcmp(files_faults.failed, "create") == 0 || strcmp(files_faults.failed, "write") == 0 || strcmp(files_faults.failed, "close") == 0) LNV_CHECK_OK(r);
         }
         LNV_CHECK(at > 6);
+        /* Some network drives say only now that something went wrong. */
+        for (at = 1;; ++at) {
+            LnvResult r;
+            files_faults_reset(at, EIO);
+            r = faulty_fs_write_all(files_in(&fo_folder, "doc"), "5", 1u, T_REPLACE);
+            LNV_REQUIRE(files_faults.failed != NULL);
+            if (strcmp(files_faults.failed, "close") != 0) continue;
+            LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
+            break;
+        }
+        /* What cannot work is said before anything is made. */
+        files_faults_reset(0, 0u);
+        files_faults.before = fo_note_create;
+        fo_created = false;
+        LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "doc"), "5", 1u, 0u), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_make_dir(files_in(&fo_folder, "dir")));
+        LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "dir"), "5", 1u, T_REPLACE), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(!fo_created && files_remove(files_in(&fo_folder, "dir")));
+        /* The old file belongs to somebody else: the new one shall, too. If that is not allowed, then at least to the group;
+         * and if that is not allowed either, this group may do no more than everybody. */
+        LNV_CHECK(files_set_mode(files_in(&fo_folder, "doc"), 0664u));
+        for (at = 1;; ++at) {
+            files_faults_reset(at, EPERM);
+            files_faults.other_owner = true;
+            LNV_CHECK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "6", 1u, T_REPLACE) == LNV_OK || strcmp(files_faults.failed, "fchown") != 0);
+            LNV_REQUIRE(files_faults.failed != NULL);
+            if (strcmp(files_faults.failed, "fchown") == 0) break;
+        }
+        LNV_CHECK(files_faults.owner == -1 && files_faults.group == (long)(int)getegid());
+        LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0664u);
+        files_faults_reset(at, EPERM);
+        files_faults.other_owner = true;
+        files_faults.then_fail_at = at + 1;
+        files_faults.then_error = EPERM;
+        LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "7", 1u, T_REPLACE));
+        LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0644u);
+        files_faults_reset(0, 0u);
+        files_faults.other_owner = true;
+        LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "8", 1u, T_REPLACE));
+        LNV_CHECK(files_faults.owner == (long)(int)geteuid() && files_faults.group == (long)(int)getegid());
     }
 #endif
     files_faults_reset(0, 0u);
@@ -820,7 +900,7 @@ static void test_write_temp(void)
 
 static void test_write_all(void)
 {
-    static char text[FILES_PATH_MAX], name[1100], big[3u << 20], back[3u << 20];
+    static char text[FILES_PATH_MAX], other[FILES_PATH_MAX], name[1100], big[3u << 20], back[3u << 20];
     FilesFolder f;
     size_t i;
     LNV_REQUIRE(fo_enter(&f, "write"));
@@ -846,14 +926,23 @@ static void test_write_all(void)
 
     /* Long paths. */
     LNV_CHECK(files_make_long(files_in(&f, "dir"), 600u, text, sizeof(text) - 10u));
+    memcpy(name, text, strlen(text) + 1u);
     (void)snprintf(text + strlen(text), 10u, "/new");
-    LNV_CHECK_OK(lnv_fs_write_all(text, "1", 1u, 0u));
+    files_faults_reset(0, 0u);
+    files_faults.before = fo_look_at_temp;
+    fo_target_folder = name;
+    fo_temps = 0;
+    LNV_CHECK_OK(faulty_fs_write_all(text, "1", 1u, 0u));
+    LNV_CHECK_EQ_INT(fo_temps, 1);
+    files_faults_reset(0, 0u);
     LNV_CHECK_OK(lnv_fs_write_all(text, "22", 2u, T_REPLACE | T_FOLLOW));
     LNV_CHECK(fo_has(text, "22"));
 
     /* The longest names there are. That of the temporary file is not longer, and not cut inside a character. */
     LNV_CHECK(files_make_dir(files_in(&f, "names")));
-    fo_folder = f;
+    (void)snprintf(text, sizeof(text), "%s", files_in(&f, "names"));
+    memcpy(other, text, strlen(text) + 1u);
+    fo_target_folder = other;
     fo_temps = 0;
     for (i = 0u; i < 4u; ++i) {
         /* 255 UTF-16 units on Windows, 255 bytes elsewhere: x..., then characters of 4 bytes (or 2 units). */
@@ -971,6 +1060,9 @@ static void test_write_links(void)
     }
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "c1"), "7", 1u, T_REPLACE));
     LNV_CHECK(!files_is_link(files_in(&f, "c1")) && fo_has(files_in(&f, "c1"), "7"));
+#if !defined(_WIN32)
+    LNV_CHECK_EQ_U64(files_mode(files_in(&f, "c1")) & 0111u, 0u);       /* a link may do everything, this is a new file */
+#endif
 #if defined(_WIN32)
     {
         /* Nothing is there, and the target names the volume by its id. Without what is in front it would be a relative path. */
@@ -1555,6 +1647,7 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.remove", test_remove},
     {"files_ops.write_all", test_write_all},
     {"files_ops.write_temp", test_write_temp},
+    {"files_ops.write_race", test_write_race},
     {"files_ops.write_links", test_write_links},
     {"files_ops.no_space", test_no_space},
     {"files_ops.disk_space", test_disk_space},

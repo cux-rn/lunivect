@@ -253,11 +253,20 @@ static int faulty_closedir_(DIR *stream)
     return closedir(stream);
 }
 
-static int faulty_fstat_(int fd, struct stat *st) { return faulty_fails_("fstat") ? -1 : fstat(fd, st); }
+static int faulty_fstat_(int fd, struct stat *st)
+{
+    if (faulty_fails_("fstat") || fstat(fd, st) != 0) return -1;
+    if (files_faults.other_owner) {
+        ++st->st_uid;
+        ++st->st_gid;
+    }
+    return 0;
+}
 static int faulty_mkdir_(const char *path, mode_t mode) { return faulty_fails_("mkdir") ? -1 : mkdir(path, mode); }
 static bool faulty_renames_(const char *name)
 {
     if (files_faults.unflushed) files_faults.renamed_unflushed = true;
+    files_faults.folder_unflushed = true;
     return faulty_fails_(name);
 }
 static int faulty_rename_(const char *from, const char *to) { return faulty_renames_("rename") ? -1 : rename(from, to); }
@@ -265,13 +274,19 @@ static int faulty_unlink_(const char *path) { return faulty_fails_("unlink") ? -
 static int faulty_rmdir_(const char *path) { return faulty_fails_("rmdir") ? -1 : rmdir(path); }
 static int faulty_fsync_(int fd)
 {
-    LNV_UNUSED(fd);
+    struct stat st;
     if (faulty_fails_("fsync")) return -1;
-    files_faults.unflushed = false;
+    if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) files_faults.folder_unflushed = false;
+    else files_faults.unflushed = false;
     return 0;
 }
 static int faulty_fchmod_(int fd, mode_t mode) { return faulty_fails_("fchmod") ? -1 : fchmod(fd, mode); }
-static int faulty_fchown_(int fd, uid_t user, gid_t group) { return faulty_fails_("fchown") ? -1 : fchown(fd, user, group); }
+static int faulty_fchown_(int fd, uid_t user, gid_t group)
+{
+    files_faults.owner = (long)(int)user;
+    files_faults.group = (long)(int)group;
+    return faulty_fails_("fchown") ? -1 : fchown(fd, user, group);
+}
 
 static ssize_t faulty_readlink_(const char *path, char *out, size_t cap) { return faulty_fails_("readlink") ? -1 : readlink(path, out, cap); }
 

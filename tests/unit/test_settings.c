@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -2059,6 +2060,58 @@ static void test_settings_corrupt_file_stays_until_written(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* If the broken file cannot get another name, it is not replaced. */
+static void test_settings_corrupt_file_without_backup(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    const long long now = (long long)time(NULL);
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    char dir[512], p_a[640], p_b[700];
+    int i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    st_make_temp_dir_(dir, sizeof(dir), "nobackup");
+    (void)snprintf(p_a, sizeof(p_a), "%s/a.json", dir);
+    st_write_raw_(p_a, "{broken", 7u);
+    for (i = -1; i < 20; ++i) {
+        (void)snprintf(p_b, sizeof(p_b), "%s.corrupt.%lld", p_a, now + i);
+        st_mk_dir_(p_b);
+    }
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, p_a), LNV_ERR_IO);
+    LNV_CHECK(st_has_(p_a, "{broken"));
+    for (i = -1; i < 20; ++i) {
+        (void)snprintf(p_b, sizeof(p_b), "%s.corrupt.%lld", p_a, now + i);
+        st_rm_dir_(p_b);
+    }
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"a\":1"));
+#if !defined(_WIN32)
+    {
+        /* A new file is for everybody to read, and one that was made private stays private. */
+        const mode_t mask = umask(022);
+        struct stat st;
+        (void)snprintf(p_b, sizeof(p_b), "%s/b.json", dir);
+        LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
+        LNV_CHECK(stat(p_b, &st) == 0 && (st.st_mode & 0777) == 0644);
+        LNV_CHECK(chmod(p_b, 0600) == 0);
+        LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
+        LNV_CHECK(stat(p_b, &st) == 0 && (st.st_mode & 0777) == 0600);
+        (void)umask(mask);
+        st_rm_file_(p_b);
+    }
+#endif
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    st_rm_file_(p_a);
+    for (i = -1; i < 60; ++i) {        /* of the second save */
+        (void)snprintf(p_b, sizeof(p_b), "%s.corrupt.%lld", p_a, now + i);
+        if (st_file_exists_(p_b)) st_rm_file_(p_b);
+    }
+    st_rm_dir_(dir);
+}
+
 #if defined(_WIN32)
 static void st_release_soon_(void *file)
 {
@@ -2213,6 +2266,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
     {"settings.path_too_long", test_settings_path_too_long},
+    {"settings.corrupt_file_without_backup", test_settings_corrupt_file_without_backup},
 #if defined(_WIN32)
     {"settings.save_while_open", test_settings_save_while_open},
 #endif

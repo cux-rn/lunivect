@@ -44,8 +44,11 @@ typedef struct FilesFaults {
     bool old_ways;          /* Windows: no FileRenameInfoEx, no FileDispositionInfoEx; Linux: no renameat2 */
     bool no_links;          /* POSIX: the file system has no hard links */
     bool short_writes;      /* at most three bytes at once */
+    bool other_owner;       /* POSIX: fstat says that a file belongs to somebody else and to another group */
+    long owner, group;      /* POSIX: what fchown was asked for last */
     bool no_writes;         /* writing says that all is well, and writes nothing */
     bool unflushed;         /* something was written, and not flushed yet (flushing does nothing here) */
+    bool folder_unflushed;  /* POSIX: a file got its name, and the folder was not flushed since */
     bool renamed_unflushed; /* a file got its name before that */
     int slept;              /* Windows: Sleep, which does not wait here */
     bool no_ids;            /* Windows: folders cannot be listed with ids, as on some network drives */
