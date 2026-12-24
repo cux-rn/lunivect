@@ -163,8 +163,9 @@ static void lnv_uidrag_leave_one_(LnvUi *ui, LnvUiDrag_ *d, size_t index)
     lnv_uidrag_tell_leave_(ui, node, d->pos);
 }
 
-void lnv_uidrag_enter_(LnvUiDrag_ *d, LnvUiDragPayload_ *content, LnvViewportId viewport, LnvDragAction allowed)
+void lnv_uidrag_enter_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *content, LnvViewportId viewport, LnvDragAction allowed)
 {
+    LNV_ASSERT(!d->over && d->content == NULL);
     d->over = true;
     d->system = false;
     d->over_viewport = viewport;
@@ -177,6 +178,7 @@ void lnv_uidrag_enter_(LnvUiDrag_ *d, LnvUiDragPayload_ *content, LnvViewportId 
     d->scroll_node.id = 0u;
     if (content != NULL) {
         content->refs++;
+        content->over = ui;
         d->types = content->types;
         d->type_count = content->type_count;
     }
@@ -191,6 +193,7 @@ void lnv_uidrag_leave_(LnvUi *ui, LnvUiDrag_ *d)
     d->content = NULL;
     d->look_again = false;
     d->scrolling = false;
+    if (content != NULL && content->over == ui) content->over = NULL;
     serial = ++d->over_serial;
     /* From the inside out. A handler can bring the next drag over the UI: its targets are none of our business. */
     while (d->over_serial == serial && d->asks.count > 0u) lnv_uidrag_leave_one_(ui, d, 0u);
@@ -255,8 +258,8 @@ static const char *lnv_uidrag_type_name_(const LnvUiDrag_ *d, const char *const 
     return type == LNV_UIDRAG_LOCAL_ ? d->content->local_type : types[type];
 }
 
-/* onDragOver at `node`, the entry `index` of `asks`. false: the drag has ended or left in a handler. */
-static bool lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags)
+/* onDragOver at the entry `index` of `asks`. Afterwards the drag may have ended or left. */
+static void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags)
 {
     LnvUiDropAsk_ *e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
     LnvNode node = e->node;
@@ -264,8 +267,8 @@ static bool lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverF
     uint32_t serial = d->over_serial;
     LnvDragOverEventArgs a;
     LnvUiDragPayload_ *content = d->content;
-    bool handled, over;
-    if (n == NULL) return true;
+    bool handled;
+    if (n == NULL) return;
     memset(&a, 0, sizeof(a));
     a.size = (uint32_t)sizeof(a);
     a.flags = flags;
@@ -290,15 +293,28 @@ static bool lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverF
     handled = lnv_uiev_dispatch_internal_(ui, node, LNV_UI_EVENT_DRAG_OVER, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui), true,
                                           lnv_uidrag_point_(ui, n, d->pos), NULL, &a);
     d->asking = 0u;
-    over = d->over_serial == serial;
-    if (over) {
+    if (d->over_serial == serial) {
         e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
         e->action = d->answer;
         e->type = d->answer_type;
         e->stops = d->answer == LNV_DRAG_ACTION_NONE && handled;
     }
     if (content != NULL) lnv_uidrag_payload_release_(content);
-    return over;
+}
+
+bool lnv_uidrag_is_gone_(const LnvUi *ui, const LnvUiDrag_ *d)
+{
+    return (d->content != NULL && d->content->ui == NULL) || !lnv_ui_viewport_exists_(ui, d->over_viewport);
+}
+
+/* After handlers have run: whether the drag `serial` is still over the UI. The source may have had its onDragFinish, and then
+ * nobody is given `local` any more. */
+static bool lnv_uidrag_is_here_(LnvUi *ui, LnvUiDrag_ *d, uint32_t serial)
+{
+    if (d->over_serial != serial) return false;
+    if (!lnv_uidrag_is_gone_(ui, d)) return true;
+    lnv_uidrag_leave_(ui, d);
+    return false;
 }
 
 bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
@@ -311,6 +327,8 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
     LnvNode target = { 0u };
     LnvNode cur = { 0u };
 
+    if (!ask && lnv_uidrag_is_gone_(ui, d)) return true;
+    if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
     if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
     }
@@ -331,7 +349,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         }
         if (!ask) return true;
         lnv_uidrag_leave_one_(ui, d, k);
-        if (d->over_serial != serial) return false;
+        if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
     }
 
     for (i = 0u; i < len; ++i) {
@@ -340,19 +358,13 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         LnvUiDropAsk_ now_at;
         LnvDragOverFlags flags = 0u;
         bool changed;
-        if (d->content != NULL && d->content->ui == NULL) {
-            /* The source has had its onDragFinish, perhaps in the last handler, and what `local` points to may be gone.
-             * (A drag that this UI has started has left by then; one of another UI is here until the system says more.) */
-            if (ask) lnv_uidrag_leave_(ui, d);
-            return !ask;
-        }
         if (n == NULL) continue; /* the entry of a node that is gone goes with the next search */
         memset(&now_at, 0, sizeof(now_at));
         if (!lnv_uidrag_wants_(ui, d, n, e, &now_at.allowed, &now_at.offered)) {
             if (e == NULL) continue;
             if (!ask) return true;
             lnv_uidrag_leave_one_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
-            if (d->over_serial != serial) return false;
+            if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
             continue;
         }
         now_at.node = chain[i];
@@ -385,7 +397,10 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
             now_at.stops = e->stops;
             *e = now_at;
         }
-        if (changed && !lnv_uidrag_ask_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)), flags)) return false;
+        if (changed) {
+            lnv_uidrag_ask_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)), flags);
+            if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
+        }
         e = lnv_uidrag_ask_of_(d, chain[i]);
         if (e == NULL || lnv_ui_get_node_(ui, chain[i]) == NULL) continue;
         if (e->action != LNV_DRAG_ACTION_NONE) {
@@ -405,7 +420,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         if (e == NULL) continue;
         if (!ask) return true;
         lnv_uidrag_leave_one_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
-        if (d->over_serial != serial) return false;
+        if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
     }
     if (ask) lnv_uidrag_set_target_(ui, d, target);
     return false;

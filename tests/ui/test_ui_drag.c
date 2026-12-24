@@ -1926,7 +1926,8 @@ static LnvResult dr_host_start(void *user, LnvViewportId viewport, const LnvData
     *out_drag_id = ++h->id;
     if (h->finish_in_start != NULL) LNV_CHECK_OK(lnv_ui_cancel_drag(h->finish_in_start));
     if (h->run != NULL) h->run(h);
-    return LNV_OK;
+    if (h->result != LNV_OK) h->has_offer = false; /* then it owns nothing */
+    return h->result;
 }
 
 static void dr_host_cancel(void *user, uint64_t drag_id)
@@ -2333,6 +2334,365 @@ static void test_foreign_forgotten(void)
     dr_close(&s.f);
 }
 
+/* ==== One drag comes over the UI while another one is over it ================================= */
+
+/* An offer of `types` that counts its calls in `o`. */
+static LnvDataOffer dr_offer(DrOffer *o, const char *const *types, uint32_t count, DrScene *source)
+{
+    LnvDataOffer offer = lnv_data_offer_default();
+    memset(o, 0, sizeof(*o));
+    o->ui = source->f.ui;
+    o->node = source->box->node;
+    offer.types = types;
+    offer.type_count = count;
+    offer.provide = dr_provide;
+    offer.release = dr_release;
+    offer.user = o;
+    return offer;
+}
+
+static const char *const g_dr_html[] = { "text/html" };
+
+/* A finger has lifted the card and rests, and a drag of the system comes over the UI. When the finger moves, that one
+ * leaves first; the system may go on talking about it. */
+static void test_held_and_another_drag(void)
+{
+    int way;
+    for (way = 0; way < 3; ++way) {
+        DrScene s;
+        LnvDropInput in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+        LnvDropReply reply;
+        if (!dr_scene(&s)) return;
+        dr_types(s.box, "app/card, text/plain");
+        dr_touch(&s.f, LNV_EVENT_POINTER_DOWN, 5u, 20.0f, 20.0f);
+        dr_step(&s.f, 16);
+        dr_step(&s.f, 600);
+        DR_EXPECT(&s.f, "prepare(card)");
+        LNV_CHECK_OK(s.card->started);
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        if (way > 0) { /* the target that is left ends the drag that comes: with a move, or with the release */
+            s.box->hook = dr_cancel_hook;
+            s.box->hook_in = LNV_UI_EVENT_DRAG_LEAVE;
+        }
+        dr_touch(&s.f, way == 2 ? LNV_EVENT_POINTER_UP : LNV_EVENT_POINTER_MOVE, 5u, 120.0f, 30.0f);
+        dr_step(&s.f, 16);
+        if (way == 0) {
+            DR_EXPECT(&s.f, "over(box new copy text/plain) leave(box) over(box new move app/card)");
+            LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+            LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
+            in.phase = LNV_DROP_PHASE_LEAVE;
+            LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+            DR_EXPECT(&s.f, "");
+        } else {
+            DR_EXPECT(&s.f, "over(box new copy text/plain) leave(box) finish(card none cancelled)");
+            s.box->hook = NULL;
+        }
+        if (way != 2) dr_touch(&s.f, LNV_EVENT_POINTER_UP, 5u, 120.0f, 30.0f);
+        dr_step(&s.f, 16);
+        DR_EXPECT(&s.f, way == 0 ? "drop(box move app/card -) finish(card move remove)" : "");
+        /* The next press is a new one. */
+        dr_listen(s.card, LNV_UI_EVENT_CLICK);
+        dr_touch(&s.f, LNV_EVENT_POINTER_DOWN, 5u, 20.0f, 20.0f);
+        dr_step(&s.f, 16);
+        dr_touch(&s.f, LNV_EVENT_POINTER_UP, 5u, 20.0f, 20.0f);
+        dr_step(&s.f, 16);
+        DR_EXPECT(&s.f, "click(card)");
+        dr_close(&s.f);
+    }
+}
+
+/* The same with a drag of another UI, whose content is counted. */
+static void test_held_and_another_ui(void)
+{
+    DrScene a, b;
+    DrHost h;
+    DrOffer o;
+    LnvUiDragHost host = dr_host(&h);
+    LnvDataOffer offer;
+    LnvDragOutEventData end;
+    if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+    offer = dr_offer(&o, g_dr_html, 1u, &a);
+    a.card->desc.offer = &offer;
+    dr_lift(&a);
+    dr_move(&a.f, 500.0f, 20.0f);
+    dr_touch(&b.f, LNV_EVENT_POINTER_DOWN, 5u, 20.0f, 20.0f);
+    dr_step(&b.f, 16);
+    dr_step(&b.f, 600);
+    (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    dr_touch(&b.f, LNV_EVENT_POINTER_MOVE, 5u, 120.0f, 30.0f);
+    dr_step(&b.f, 16);
+    dr_touch(&b.f, LNV_EVENT_POINTER_UP, 5u, 120.0f, 30.0f);
+    dr_step(&b.f, 16);
+    DR_EXPECT(&b.f, "prepare(card) over(box new move app/card) leave(box) over(box new move app/card) "
+                    "drop(box move app/card -) finish(card move remove)");
+    (void)dr_over(&b.f, &h, LNV_DROP_PHASE_LEAVE, 0.0f, 0.0f);
+    end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+    LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+    LNV_CHECK_EQ_U64(o.released, 0u);
+    dr_host_release(&h);
+    LNV_CHECK_EQ_U64(o.released, 1u);
+    DR_EXPECT(&a.f, "finish(card none cancelled)");
+    dr_close(&a.f);
+    dr_close(&b.f);
+}
+
+static void dr_over_in_start(DrHost *h)
+{
+    (void)dr_over(h->to, h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    h->result = LNV_ERR_IO; /* and then it cannot after all */
+}
+
+/* The host brings the drag over the UI and then says that it has not begun one. */
+static void test_host_cannot_after_all(void)
+{
+    int way;
+    for (way = 0; way < 2; ++way) {
+        DrScene s;
+        DrHost h;
+        DrOffer o;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDataOffer offer;
+        if (!dr_scene_with(&s, &host)) return;
+        offer = dr_offer(&o, g_dr_html, 1u, &s);
+        s.card->desc.offer = &offer;
+        h.run = dr_over_in_start;
+        h.to = &s.f;
+        if (way == 1) {
+            s.box->hook = dr_cancel_hook;
+            s.box->hook_in = LNV_UI_EVENT_DRAG_LEAVE;
+        }
+        dr_lift(&s);
+        dr_move(&s.f, 500.0f, 20.0f);
+        if (way == 0) {
+            DR_EXPECT(&s.f, "over(box new move app/card) leave(box)");
+            dr_move(&s.f, 112.0f, 20.0f);
+            dr_up(&s.f, 112.0f, 20.0f);
+            DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
+        } else {
+            DR_EXPECT(&s.f, "over(box new move app/card) leave(box) finish(card none cancelled)");
+            dr_move(&s.f, 112.0f, 20.0f);
+            dr_up(&s.f, 112.0f, 20.0f);
+            DR_EXPECT(&s.f, "");
+        }
+        LNV_CHECK_EQ_U64(h.started, 1u);
+        LNV_CHECK_EQ_U64(h.cancelled, 0u);
+        LNV_CHECK_EQ_U64(o.released, 1u);
+        dr_close(&s.f);
+    }
+}
+
+static LnvUi *g_dr_source_ui;
+
+static void dr_cancel_source_hook(DrNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_ui_cancel_drag(g_dr_source_ui));
+}
+
+static void dr_host_cancel_and_release(void *user, uint64_t drag_id)
+{
+    dr_host_cancel(user, drag_id);
+    dr_host_release((DrHost *)user);
+}
+
+/* A handler in the second UI ends the drag of the first one, and the host lets go of the content at once: nobody else has
+ * it then while lnv_ui_drop_input still works with it. */
+static void test_content_goes_in_a_handler(void)
+{
+    static const struct {
+        LnvUiEventType in;
+        LnvDropPhase phase;
+        float x;
+        const char *want;
+    } k[] = {
+        { LNV_UI_EVENT_DRAG_LEAVE, LNV_DROP_PHASE_LEAVE, 110.0f, "over(box new move app/card) leave(box)" },
+        { LNV_UI_EVENT_DRAG_LEAVE, LNV_DROP_PHASE_OVER, 60.0f, "over(box new move app/card) leave(box)" },
+        { LNV_UI_EVENT_DRAG_LEAVE, LNV_DROP_PHASE_DROP, 60.0f, "over(box new move app/card) leave(box)" },
+        { LNV_UI_EVENT_DRAG_OVER, LNV_DROP_PHASE_OVER, 110.0f, "over(box new move app/card) leave(box)" },
+        { LNV_UI_EVENT_DRAG_OVER, LNV_DROP_PHASE_DROP, 110.0f, "over(box new move app/card) leave(box)" },
+        { LNV_UI_EVENT_DROP, LNV_DROP_PHASE_DROP, 110.0f, "over(box new move app/card) drop(box move app/card -)" },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        DrScene a, b;
+        DrHost h;
+        DrOffer o;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDataOffer offer;
+        host.cancel = dr_host_cancel_and_release;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        offer = dr_offer(&o, g_dr_html, 1u, &a);
+        a.card->desc.offer = &offer;
+        g_dr_source_ui = a.f.ui;
+        b.box->hook = dr_cancel_source_hook;
+        b.box->hook_in = k[i].in;
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        if (k[i].in != LNV_UI_EVENT_DRAG_OVER) (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+        LNV_CHECK_EQ_U64(dr_over(&b.f, &h, k[i].phase, k[i].x, 20.0f).action,
+                         k[i].in == LNV_UI_EVENT_DROP ? LNV_DRAG_ACTION_MOVE : LNV_DRAG_ACTION_NONE);
+        DR_EXPECT(&b.f, k[i].want);
+        DR_EXPECT(&a.f, "finish(card none cancelled)");
+        LNV_CHECK_EQ_U64(h.cancelled, 1u);
+        LNV_CHECK_EQ_U64(o.released, 1u); /* with the end of the call */
+        LNV_CHECK((dr_states(b.box) & LNV_STATE_DROP_TARGET) == 0u);
+        dr_close(&a.f);
+        dr_close(&b.f);
+    }
+}
+
+static DrNode *g_dr_starter;
+
+static void dr_start_hook(DrNode *self, LnvUiEvent *ev)
+{
+    DrNode *n = g_dr_starter;
+    LNV_UNUSED(ev);
+    g_dr_starter = NULL;
+    if (n != NULL) n->started = lnv_ui_start_drag(self->f->ui, n->node, &n->desc);
+}
+
+/* lnv_ui_start_drag lets a drag of the system leave first, and the handlers of that can do anything: whoever is told that
+ * it has begun gets one onDragFinish, and what was offered is released once. */
+static void test_started_while_another_leaves(void)
+{
+    int way;
+    for (way = 0; way < 2; ++way) {
+        DrScene s;
+        DrNode *second;
+        DrOffer o, o2;
+        LnvDataOffer offer, offer2;
+        LnvDropInput in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+        LnvDropReply reply;
+        if (!dr_scene(&s)) return;
+        second = dr_node(&s.f, s.board, LNV_WIDGET_PANEL, "second", lnv_rect(200.0f, 200.0f, 40.0f, 20.0f));
+        offer = dr_offer(&o, g_dr_html, 1u, &s);
+        offer2 = dr_offer(&o2, g_dr_html, 1u, &s);
+        s.card->desc.offer = &offer;
+        second->desc.offer = &offer2;
+        dr_types(s.box, "text/plain");
+        dr_step(&s.f, 16);
+        dr_down(&s.f, 20.0f, 20.0f);
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        g_dr_victim = s.card->node;
+        g_dr_starter = second;
+        s.box->hook = way == 0 ? dr_destroy_hook : dr_start_hook;
+        s.box->hook_in = LNV_UI_EVENT_DRAG_LEAVE;
+        dr_move(&s.f, 60.0f, 100.0f);
+        LNV_CHECK_EQ_INT(s.card->started, way == 0 ? LNV_ERR_STALE_HANDLE : LNV_ERR_BUSY);
+        dr_move(&s.f, 61.0f, 100.0f);
+        dr_up(&s.f, 61.0f, 100.0f);
+        LNV_CHECK_EQ_U64(o.released, 0u); /* it still belongs to the caller */
+        if (way == 0) {
+            DR_EXPECT(&s.f, "over(box new copy text/plain) prepare(card) leave(box)");
+            LNV_CHECK_EQ_U64(o2.released, 0u);
+        } else {
+            DR_EXPECT(&s.f, "over(box new copy text/plain) prepare(card) leave(box) finish(second none)");
+            LNV_CHECK_OK(second->started);
+            LNV_CHECK_EQ_U64(o2.released, 1u);
+        }
+        dr_close(&s.f);
+    }
+}
+
+/* A second start while a drag is over its target changes nothing about that. */
+static void test_started_twice(void)
+{
+    DrScene s;
+    if (!dr_scene(&s)) return;
+    dr_lift(&s);
+    dr_move(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(box new move app/card)");
+    dr_pointer(&s.f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_TOUCH, 9u, LNV_BUTTON_LEFT, 20.0f, 20.0f, 0u);
+    dr_step(&s.f, 16);
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &s.card->desc), LNV_ERR_BUSY);
+    dr_up(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "drop(box move app/card -) finish(card move remove)");
+    dr_close(&s.f);
+}
+
+/* ==== The source ends while its drag is over another UI ======================================= */
+
+/* A drag of `a` over `x`, `y` of the viewport of `b`. */
+static void dr_over_in(DrScene *b, DrHost *h, LnvViewportId viewport, LnvDropPhase phase, float x, float y, LnvResult want)
+{
+    LnvDropInput in = lnv_drop_input_default();
+    LnvDropReply reply;
+    in.phase = phase;
+    in.position = lnv_vec2(x, y);
+    in.allowed = h->allowed;
+    in.types = h->offer.types;
+    in.type_count = h->offer.type_count;
+    in.session = h->session;
+    LNV_CHECK_EQ_INT(lnv_ui_drop_input(b->f.ui, viewport, &in, &reply), want);
+    LNV_CHECK(want == LNV_OK || reply.action == LNV_DRAG_ACTION_NONE);
+}
+
+/* Whatever the other UI does, it does not keep the content: not below nobody, not in a window that is gone. */
+static void test_content_is_released(void)
+{
+    int way;
+    for (way = 0; way < 5; ++way) {
+        DrScene a, b;
+        DrNode *tool, *in_tool;
+        DrHost h;
+        DrOffer o;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDataOffer offer;
+        LnvDragOutEventData end;
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        LnvViewportId viewport = LNV_VIEWPORT_MAIN;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        offer = dr_offer(&o, g_dr_html, 1u, &a);
+        a.card->desc.offer = &offer;
+        tool = dr_node(&b.f, b.board, LNV_WIDGET_ABSOLUTE, "tool", lnv_rect(200.0f, 100.0f, 200.0f, 150.0f));
+        in_tool = dr_node(&b.f, tool->node, LNV_WIDGET_PANEL, "in", lnv_rect(0.0f, 0.0f, 50.0f, 50.0f));
+        dr_types(in_tool, "app/card");
+        m.width = 200.0f;
+        m.height = 150.0f;
+        LNV_REQUIRE(lnv_ui_viewport_create_(b.f.ui, tool->node, "Tool", lnv_rect(0.0f, 0.0f, 200.0f, 150.0f), &m, &viewport) ==
+                    LNV_OK);
+        dr_step(&b.f, 16);
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        switch (way) {
+        case 0: /* over nothing */
+        case 1: /* the same; the first UI ends with its context, and the second one has not had another frame */
+            dr_over_in(&b, &h, LNV_VIEWPORT_MAIN, LNV_DROP_PHASE_OVER, 500.0f, 20.0f, LNV_OK);
+            break;
+        case 2: /* over a target */
+            dr_over_in(&b, &h, LNV_VIEWPORT_MAIN, LNV_DROP_PHASE_OVER, 110.0f, 20.0f, LNV_OK);
+            break;
+        default: /* the window with the target is closed; then the system says that it has left it, or nothing more */
+            dr_over_in(&b, &h, viewport, LNV_DROP_PHASE_OVER, 10.0f, 10.0f, LNV_OK);
+            lnv_node_destroy(b.f.ui, tool->node);
+            dr_step(&b.f, 16);
+            DR_EXPECT(&b.f, "over(in new move app/card)");
+            LNV_CHECK(!lnv_ui_viewport_exists_(b.f.ui, viewport));
+            LNV_CHECK(!lnv_uidrag_get_(b.f.ui)->over);
+            if (way == 3) dr_over_in(&b, &h, viewport, LNV_DROP_PHASE_LEAVE, 0.0f, 0.0f, LNV_OK);
+            dr_over_in(&b, &h, viewport, LNV_DROP_PHASE_OVER, 10.0f, 10.0f, LNV_ERR_NOT_FOUND);
+            break;
+        }
+        LNV_CHECK_EQ_U64(o.released, 0u);
+        if (way == 1) {
+            lnv_ui_destroy(a.f.ui);
+            a.f.ui = NULL;
+            LNV_CHECK_EQ_U64(h.cancelled, 1u);
+        } else {
+            end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+            LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        }
+        dr_host_release(&h);
+        LNV_CHECK_EQ_U64(o.released, 1u);
+        DR_EXPECT(&b.f, way == 2 ? "over(box new move app/card) leave(box)" : "");
+        dr_close(&a.f); /* with its context */
+        dr_step(&b.f, 16);
+        DR_EXPECT(&b.f, "");
+        dr_close(&b.f);
+    }
+}
+
 /* The source has had its onDragFinish, and what `local` points to may be gone: nobody may be given it any more. */
 static void test_source_gone_before_the_drop(void)
 {
@@ -2356,15 +2716,6 @@ static void test_source_gone_before_the_drop(void)
     dr_close(&s.f);
 }
 
-static LnvUi *g_dr_source_ui;
-
-static void dr_cancel_source_hook(DrNode *self, LnvUiEvent *ev)
-{
-    LNV_UNUSED(self);
-    LNV_UNUSED(ev);
-    LNV_CHECK_OK(lnv_ui_cancel_drag(g_dr_source_ui));
-}
-
 static void test_source_gone_while_over_another_ui(void)
 {
     DrScene a, b;
@@ -2378,8 +2729,7 @@ static void test_source_gone_while_over_another_ui(void)
     DR_EXPECT(&b.f, "over(box new move app/card)");
     LNV_CHECK_OK(lnv_ui_cancel_drag(a.f.ui));
     DR_EXPECT(&a.f, "finish(card none cancelled)");
-    dr_step(&b.f, 16);
-    DR_EXPECT(&b.f, "leave(box)");
+    DR_EXPECT(&b.f, "leave(box)"); /* at once, not with its next frame */
     LNV_CHECK((dr_states(b.box) & LNV_STATE_DROP_TARGET) == 0u);
     dr_step(&b.f, 800);
     dr_host_release(&h);
@@ -2736,6 +3086,13 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.cancel_outside", test_cancel_outside},
     {"ui.drag.foreign", test_foreign},
     {"ui.drag.foreign_forgotten", test_foreign_forgotten},
+    {"ui.drag.held_and_another_drag", test_held_and_another_drag},
+    {"ui.drag.held_and_another_ui", test_held_and_another_ui},
+    {"ui.drag.host_cannot_after_all", test_host_cannot_after_all},
+    {"ui.drag.content_goes_in_a_handler", test_content_goes_in_a_handler},
+    {"ui.drag.started_while_another_leaves", test_started_while_another_leaves},
+    {"ui.drag.started_twice", test_started_twice},
+    {"ui.drag.content_is_released", test_content_is_released},
     {"ui.drag.source_gone_before_the_drop", test_source_gone_before_the_drop},
     {"ui.drag.source_gone_while_over_another_ui", test_source_gone_while_over_another_ui},
     {"ui.drag.foreign_other_types", test_foreign_other_types},

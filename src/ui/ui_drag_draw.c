@@ -181,8 +181,8 @@ static void lnv_uidrag_draw_preview_(LnvUi *ui, LnvUiDrag_ *d, LnvCanvas *canvas
     LnvMat3 xf;
     LnvVec2 at;
     if (source == NULL || !lnv_uidrag_picture_(ui, d, &pic)) return;
-    at = lnv_vec2(d->pos.x - pic.hotspot.x, d->pos.y - pic.hotspot.y);
-    if (d->pointer_type == LNV_POINTER_TOUCH) at.y = d->pos.y - LNV_UIDRAG_FINGER_ - pic.size.y;
+    at = lnv_vec2(d->at.x - pic.hotspot.x, d->at.y - pic.hotspot.y);
+    if (d->pointer_type == LNV_POINTER_TOUCH) at.y = d->at.y - LNV_UIDRAG_FINGER_ - pic.size.y;
     xf = lnv_mat3_translate(at.x, at.y);
     lnv_canvas_push_transform(canvas, &xf);
     layer.opacity = LNV_UIDRAG_PREVIEW_OPACITY_;

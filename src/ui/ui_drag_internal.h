@@ -20,6 +20,7 @@ typedef struct LnvUiDragPayload_ {
     uint32_t refs;
     uint64_t thread_id;          /* only UIs of this thread may look at the rest */
     LnvUi *ui;                   /* NULL: the source has had its onDragFinish, and `local` may be gone */
+    LnvUi *over;                 /* the UI that it is over, which has a reference as well; NULL: none */
     LnvNode source;
     LnvDataOffer offer;          /* the application's; its `types` are not used */
     const char *const *types;    /* of the files, the offer and the text, in this order and each only once */
@@ -84,6 +85,7 @@ typedef struct LnvUiDrag_ {
     uint64_t pointer_id;
     LnvPointerType pointer_type;
     LnvVec2 down;
+    LnvVec2 at;                  /* the pointer */
     LnvNode long_press;          /* gets onLongPress if the finger is lifted without a move; id 0: nobody */
     LnvClickEventArgs press;
     LnvNode preview;             /* id 0: the source */
@@ -95,6 +97,7 @@ typedef struct LnvUiDrag_ {
     uint64_t out_id;
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
+    LnvKeyMods keys;             /* the modifier keys in the last event, normalized; also without a drag */
 
     bool dead;                   /* cancelled with the button still down: nobody gets the rest of this press */
     LnvViewportId dead_viewport;
@@ -106,7 +109,7 @@ typedef struct LnvUiDrag_ {
     uint32_t over_serial;        /* changes when it has left */
     LnvUiDragPayload_ *content;  /* a reference; NULL: it comes from another program */
     LnvViewportId over_viewport;
-    LnvVec2 pos;                 /* also of the pointer of `own` while that has not come over anything */
+    LnvVec2 pos;
     LnvKeyMods mods;             /* normalized */
     LnvDragAction allowed;
     LnvDragAction asked;         /* by the system; NONE: the modifier keys decide */
@@ -152,8 +155,10 @@ LnvVec2 lnv_uidrag_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pos);
  * UINT32_MAX: any. false: none. */
 bool lnv_uidrag_match_(const char *drop_types, size_t len, const char *const *types, uint32_t type_count, uint32_t only,
                        const char *local_type, uint32_t *out_type);
-/* `content` comes over the UI; the caller has set `pos` and `mods`. */
-void lnv_uidrag_enter_(LnvUiDrag_ *d, LnvUiDragPayload_ *content, LnvViewportId viewport, LnvDragAction allowed);
+/* `content` comes over the UI, and nothing else is there any more; the caller has set `pos` and `mods`. */
+void lnv_uidrag_enter_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *content, LnvViewportId viewport, LnvDragAction allowed);
+/* What is over the UI has no source any more (or none that says so), or was over a window that is closed. */
+bool lnv_uidrag_is_gone_(const LnvUi *ui, const LnvUiDrag_ *d);
 /* Asks the controls below the pointer, or (`ask` false) only says whether there is something to ask. Runs handlers. */
 bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask);
 /* Tells everybody who has had onDragOver that it is over. Runs handlers. */
