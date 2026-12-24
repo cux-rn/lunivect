@@ -807,7 +807,7 @@ static LnvNode lnv_uiev_find_tooltip_target_(const LnvUi *ui, LnvNode start_h, L
     return lnv_uiev_null_node_();
 }
 
-void lnv_uiev_hide_tooltip_(LnvUi *ui)
+static void lnv_uiev_hide_tooltip_(LnvUi *ui)
 {
     ui->tooltip_deadline_ns = INT64_MAX;
     ui->tooltip_target.id = 0u;

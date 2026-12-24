@@ -778,7 +778,6 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
     if (p->items.count == 0u) lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DRAGGED, true);
 
     /* The controls let go of the pointer. */
-    lnv_uiev_hide_tooltip_(ui);
     lnv_uiev_clear_pointer_(ui, tr);
     {
         LnvEvent ev;

@@ -187,16 +187,15 @@ void lnv_uidrag_enter_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *content, Lnv
 void lnv_uidrag_leave_(LnvUi *ui, LnvUiDrag_ *d)
 {
     LnvUiDragPayload_ *content = d->content;
-    uint32_t serial;
     if (!d->over) return;
     d->over = false;
     d->content = NULL;
     d->look_again = false;
     d->scrolling = false;
     if (content != NULL && content->over == ui) content->over = NULL;
-    serial = ++d->over_serial;
-    /* From the inside out. A handler can bring the next drag over the UI: its targets are none of our business. */
-    while (d->over_serial == serial && d->asks.count > 0u) lnv_uidrag_leave_one_(ui, d, 0u);
+    d->over_serial++;
+    /* From the inside out. A handler can bring the next drag over the UI, but that has no targets before the next look. */
+    while (d->asks.count > 0u) lnv_uidrag_leave_one_(ui, d, 0u);
     if (content != NULL) lnv_uidrag_payload_release_(content);
 }
 

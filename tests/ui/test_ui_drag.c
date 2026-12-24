@@ -1716,7 +1716,11 @@ static void test_pen(void)
     dr_pointer(&s.f, LNV_EVENT_POINTER_UP, LNV_POINTER_PEN, 3u, LNV_BUTTON_LEFT, 60.0f, 100.0f, 0u);
     dr_step(&s.f, 16);
     DR_EXPECT(&s.f, "long(card)");
-    /* That was the last press. */
+    /* That was the last press, also when its release has been lost. */
+    dr_pointer(&s.f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_PEN, 3u, LNV_BUTTON_LEFT, 20.0f, 20.0f, 0u);
+    dr_step(&s.f, 16);
+    dr_step(&s.f, 600);
+    DR_EXPECT(&s.f, "long(card)");
     dr_pointer(&s.f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_PEN, 3u, LNV_BUTTON_LEFT, 20.0f, 20.0f, 0u);
     dr_step(&s.f, 16);
     dr_pointer(&s.f, LNV_EVENT_POINTER_MOVE, LNV_POINTER_PEN, 3u, LNV_BUTTON_NONE, 60.0f, 100.0f, 0u);
@@ -1768,22 +1772,26 @@ static void test_controls_in_a_card(void)
         if (!dr_scene(&s)) return;
         s.card->starts = false;
         LNV_CHECK_OK(lnv_node_set_length(s.f.ui, s.card->node, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
-        LNV_CHECK_OK(lnv_node_set_length(s.f.ui, s.card->node, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
-        in = dr_node(&s.f, s.card->node, busy[i], "in", lnv_rect(0.0f, 0.0f, 80.0f, 40.0f));
+        LNV_CHECK_OK(lnv_node_set_length(s.f.ui, s.card->node, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+        in = dr_node(&s.f, s.card->node, busy[i], "in", lnv_rect(0.0f, 0.0f, 80.0f, 200.0f));
         in->hook = dr_hold_hook;
         in->hook_in = LNV_UI_EVENT_POINTER_DOWN;
         dr_listen(in, LNV_UI_EVENT_POINTER_DOWN);
         dr_step(&s.f, 16);
-        dr_down(&s.f, 30.0f, 28.0f);
-        dr_move(&s.f, 60.0f, 28.0f);
-        dr_up(&s.f, 60.0f, 28.0f);
+        dr_down(&s.f, 30.0f, 190.0f);
+        LNV_CHECK_EQ_U64(s.f.ui->pointers[0].capture_node.id, in->node.id); /* and not something in it */
+        dr_move(&s.f, 60.0f, 190.0f);
+        dr_up(&s.f, 60.0f, 190.0f);
         if (s.f.len != 0u) lnv_test_failf(__FILE__, __LINE__, "widget %u", (unsigned)busy[i]);
         DR_EXPECT(&s.f, "");
         if (busy[i] == LNV_WIDGET_TABLE_VIEW) {
+            in->hook_in = LNV_UI_EVENT_POINTER_DOWN;
+            in->hook = dr_hold_hook;
+            dr_down(&s.f, 30.0f, 190.0f); /* held, and its release is lost */
             in->hook = NULL;
-            dr_down(&s.f, 30.0f, 28.0f);
-            dr_move(&s.f, 60.0f, 28.0f);
-            dr_up(&s.f, 60.0f, 28.0f);
+            dr_down(&s.f, 30.0f, 190.0f);
+            dr_move(&s.f, 60.0f, 190.0f);
+            dr_up(&s.f, 60.0f, 190.0f);
             DR_EXPECT(&s.f, "prepare(in) prepare(card)");
         }
         dr_close(&s.f);
@@ -2596,7 +2604,7 @@ static void test_cursor_outside(void)
 static void test_into_itself(void)
 {
     int way;
-    for (way = 0; way < 4; ++way) {
+    for (way = 0; way < 5; ++way) {
         DrScene s;
         DrNode *group, *part, *in;
         if (!dr_scene(&s)) return;
@@ -2611,15 +2619,21 @@ static void test_into_itself(void)
         group->desc.local_type = part->desc.local_type = "app/card";
         if (way == 2) group->desc.preview = part->node; /* only this part of the group is dragged */
         if (way == 3) part->desc.preview = group->node;
+        if (way == 4) group->desc.preview = s.box->node; /* only a picture: the box is no part of the group */
         dr_types(group, way == 1 || way == 3 ? "app/card" : "");
-        dr_types(part, way >= 2 ? "app/card" : "");
+        dr_types(part, way == 2 || way == 3 ? "app/card" : "");
         dr_step(&s.f, 16);
         dr_down(&s.f, 205.0f, 140.0f);
         dr_move(&s.f, 225.0f, 110.0f); /* in the slot of the part */
         dr_move(&s.f, 270.0f, 110.0f); /* in the one beside */
-        dr_up(&s.f, 270.0f, 110.0f);
+        if (way == 4) dr_move(&s.f, 110.0f, 20.0f);
+        dr_up(&s.f, way == 4 ? 110.0f : 270.0f, way == 4 ? 20.0f : 110.0f);
         switch (way) {
         case 0: DR_EXPECT(&s.f, "prepare(part) prepare(group) finish(group none)"); break;
+        case 4:
+            DR_EXPECT(&s.f, "prepare(part) prepare(group) over(box new move app/card) drop(box move app/card -) "
+                            "finish(group move remove)");
+            break;
         case 1: /* the source itself may be asked, and keeps what it has */
             DR_EXPECT(&s.f, "prepare(part) prepare(group) over(group new move app/card) over(group move app/card) "
                             "drop(group move app/card -) finish(group move)");
@@ -4373,6 +4387,57 @@ static void test_target_becomes_dragged(void)
     dr_close(&s.f);
 }
 
+static DrHost *g_dr_over_host;
+
+static void dr_cancel_other_hook(DrNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_ui_cancel_drag(g_dr_over_host->from->ui));
+    dr_host_release(g_dr_over_host);
+    dr_log(self->f, "through");
+}
+
+/* The drag ends in a handler of the other UI that has nothing to do with it. Nobody is told before that is through, and
+ * nothing is kept after the next frame, which it asks for. */
+static void test_source_ends_in_another_handler(void)
+{
+    int over;
+    for (over = 0; over < 2; ++over) {
+        DrScene a, b;
+        DrHost h;
+        DrOffer o;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDataOffer offer;
+        LnvClickEventArgs click;
+        int64_t deadline = INT64_MAX;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        offer = dr_offer(&o, g_dr_html, 1u, &a);
+        a.card->desc.offer = &offer;
+        dr_listen(b.card, LNV_UI_EVENT_CLICK);
+        b.card->hook = dr_cancel_other_hook;
+        b.card->hook_in = LNV_UI_EVENT_CLICK;
+        h.from = &a.f;
+        g_dr_over_host = &h;
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, over != 0 ? 110.0f : 60.0f, over != 0 ? 20.0f : 100.0f);
+        dr_step(&b.f, 16);
+        b.f.len = 0u;
+        LNV_CHECK(!lnv_ui_needs_frame(b.f.ui, &deadline));
+        memset(&click, 0, sizeof(click));
+        (void)lnv_uiev_dispatch_internal_(b.f.ui, b.card->node, LNV_UI_EVENT_CLICK, LNV_ROUTING_DIRECT, b.f.now, true,
+                                          lnv_vec2(20.0f, 20.0f), NULL, &click);
+        DR_EXPECT(&b.f, "click(card) through");
+        LNV_CHECK_EQ_U64(o.released, 0u);
+        LNV_CHECK(lnv_ui_needs_frame(b.f.ui, &deadline));
+        dr_step(&b.f, 16);
+        DR_EXPECT(&b.f, over != 0 ? "leave(box)" : "");
+        LNV_CHECK_EQ_U64(o.released, 1u);
+        dr_close(&a.f);
+        dr_close(&b.f);
+    }
+}
+
 /* ==== Scrolling, in detail ==================================================================== */
 
 static void test_edge_scroll_details(void)
@@ -4409,6 +4474,7 @@ static void test_edge_scroll_details(void)
 }
 
 LNV_TEST_SUITE(ui_drag) = {
+    {"ui.drag.source_ends_in_another_handler", test_source_ends_in_another_handler},
     {"ui.drag.back_on_its_source", test_back_on_its_source},
     {"ui.drag.foreign_actions", test_foreign_actions},
     {"ui.drag.answers_in_drop", test_answers_in_drop},
