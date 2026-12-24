@@ -1494,6 +1494,49 @@ static void test_one_child_percent(void)
     }
 }
 
+static LnvMeasureResult one_own_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(self);
+    r.size.x = fmaxf(c.min_width, fminf(80.0f, c.max_width));
+    r.size.y = fmaxf(c.min_height, fminf(40.0f, c.max_height));
+    r.baseline = NAN;
+    return r;
+}
+
+/* A kind of button that says how large it is without asking its child: nobody knows how large that wants to be, so it fills. */
+static void test_one_child_not_measured(void)
+{
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId own;
+    const LnvValue none = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+    OneFix f;
+    one_open(&f, LNV_WIDGET_PANEL, false);
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.measure = one_own_measure;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "OneOwnButton";
+    d.base = "Button";
+    d.content = LNV_CONTENT_SINGLE;
+    d.callbacks = &cb;
+    LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &own) == LNV_OK);
+    lnv_node_destroy(f.ui, f.box);
+    LNV_REQUIRE(lnv_node_create(f.ui, own, &f.box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &f.child) == LNV_OK);
+    lnv_node_set_user(f.ui, f.child, (void *)(uintptr_t)&g_one_leaf);
+    LNV_CHECK_OK(lnv_node_set(f.ui, f.box, LNV_PROP_PADDING, &none));
+    LNV_CHECK_OK(lnv_node_set(f.ui, f.box, LNV_PROP_BORDER_THICKNESS, &none));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, f.child));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), f.box));
+    ONE_AT(&f, 0.0f, 0.0f, 80.0f, 40.0f);
+    one_close(&f);
+}
+
 /* In a row that aligns baselines the text in a box stands on the same line as the text beside the box. */
 static void test_one_child_baseline(void)
 {
@@ -1547,5 +1590,6 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.one_child_sizes", test_one_child_sizes},
     {"ui.layout.one_child_baseline", test_one_child_baseline},
     {"ui.layout.one_child_percent", test_one_child_percent},
+    {"ui.layout.one_child_not_measured", test_one_child_not_measured},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);

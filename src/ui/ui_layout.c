@@ -359,7 +359,8 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
 }
 
 /* `stretch_is_center`: hAlign and vAlign = stretch, the default, put the node in the middle at its own size (the child of
- * a Button). A node that is `fill` still takes all the room, and what does not fit still starts at the edge. */
+ * a Button). A node that is `fill`, or that nobody has measured, still takes all the room, and what does not fit still
+ * starts at the edge. */
 static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin, bool stretch_is_center)
 {
     float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
@@ -377,8 +378,9 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     const LnvUiClassEntry_ *cls;
     uint8_t ha = n->layout_cache.h_align;
     uint8_t va = n->layout_cache.v_align;
-    const bool center_w = stretch_is_center && ha == 0u && n->layout_cache.width.unit != LNV_UNIT_FILL;
-    const bool center_h = stretch_is_center && va == 0u && n->layout_cache.height.unit != LNV_UNIT_FILL;
+    const bool can_center = stretch_is_center && n->layout.has_measured != 0u;
+    const bool center_w = can_center && ha == 0u && n->layout_cache.width.unit != LNV_UNIT_FILL;
+    const bool center_h = can_center && va == 0u && n->layout_cache.height.unit != LNV_UNIT_FILL;
 
     /* Secondary viewport roots are excluded from parent/main viewport arrange (RFC-0023 §2.7.1). */
     if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->layout_active_root.id) {

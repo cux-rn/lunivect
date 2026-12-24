@@ -10,7 +10,7 @@
 - `Panel`、`Window`、`Tooltip` 自己有固定大小、最小大小，或者被外面拉伸时，子节点的 `hAlign`、`vAlign` 都起作用。以前总是占满。
 - `Button` 里放子节点时，默认居中，和按钮自己的文字一样。以前按钮有固定大小就靠左上，没有就居中。子节点写了 `hAlign`、`vAlign` 就听它的，写 `fill` 就占满。
 - 宽度写死或有 `maxWidth` 的文字，高度按它真正得到的宽度算。
-- 在按基线对齐的 `Row` 里，盒子里的文字和旁边的文字在同一条线上，`vAlign` 是哪种都一样。例外：子节点写 `height = fill` 又有 `maxHeight`，同时 `vAlign` 是 `center` 或 `end`，这时差几个像素。
+- 在按基线对齐的 `Row` 里，盒子里的文字和旁边的文字在同一条线上，`vAlign` 是哪种都一样。例外：子节点写 `height = fill` 又有 `maxHeight`，同时 `vAlign` 是 `center` 或 `end`，这时差最大高度与自然高度之差的一半（`center`）或全部（`end`），见 `KI-2092`。
 
 ## 需要知道的
 
