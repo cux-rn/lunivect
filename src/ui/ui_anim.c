@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "../animation/anim_peek.h"
 
 #include <limits.h>
 #include <string.h>
@@ -396,14 +397,9 @@ static bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, LnvNode node, LnvProp
  * without any animation (KI-2010). property_changed is told with the first step. */
 static void lnv_uianim_show_first_(LnvUi *ui, LnvUiAnimSlot_ *slot, const LnvUiPropEntry_ *pe)
 {
-    const LnvAnimState state = lnv_anim_state(ui->anim_driver, slot->anim);
     LnvAnimValue av;
     LnvValue val;
-    if (state != LNV_ANIM_STATE_RUNNING &&
-        !(state == LNV_ANIM_STATE_DELAYED && (slot->fill_mode & LNV_ANIM_FILL_BACKWARDS) != 0u)) {
-        return;
-    }
-    if (lnv_anim_get_value(ui->anim_driver, slot->anim, &av) != LNV_OK) return;
+    if (!lnv_anim_peek_(ui->anim_driver, slot->anim, &av)) return;
     val = lnv_uianim_value_at_(slot, pe, &av);
     if (slot->lists != NULL) lnv_uifx_anim_step_(slot->lists, val.u.f, &slot->current_val);
     else if (lnv_uival_copy_in_(ui, &val, &slot->current_val) != LNV_OK) return;

@@ -1247,7 +1247,7 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
 
 /* ==== What property_changed asks for while the styles are worked out (KI-2011) ================ */
 
-enum { SM_CLASS, SM_STATE, SM_CHILD, SM_PARENT, SM_BEFORE, SM_COUNT, SM_TOGGLE, SM_NOTHING };
+enum { SM_CLASS, SM_STATE, SM_CHILD, SM_PARENT, SM_BEFORE, SM_COUNT, SM_AWAY, SM_TOGGLE, SM_NOTHING };
 
 typedef struct StyleMark_ {
     int what;
@@ -1267,6 +1267,7 @@ static void style_mark_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     case SM_CHILD:
     case SM_PARENT:
     case SM_BEFORE: (void)lnv_node_add_class(self->ui, style_mark_.target, "x"); break;
+    case SM_AWAY: (void)lnv_node_append(self->ui, style_mark_.target, self->node); break;
     case SM_TOGGLE:
         if (lnv_node_has_class(self->ui, self->node, "x")) (void)lnv_node_remove_class(self->ui, self->node, "x");
         else (void)lnv_node_add_class(self->ui, self->node, "x");
@@ -1423,6 +1424,21 @@ static void test_marks_while_styling(void)
         LNV_CHECK_EQ_INT(style_mark_.calls, target.id == f.mark.id ? 2 : 1);
         LNV_CHECK(!lnv_ui_needs_frame(f.ui, &when));
         LNV_CHECK_EQ_INT(style_warnings_, 0);
+        style_mark_close_(&f);
+    }
+    {                              /* it goes to another parent: the one after it has its turn all the same */
+        LnvNode after = {0u};
+        LNV_REQUIRE(style_mark_open_(&f));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_CHECK_BOX, &after));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.parent, after));
+        memset(&style_mark_, 0, sizeof(style_mark_));
+        style_mark_.what = SM_AWAY;
+        style_mark_.target = lnv_ui_root(f.ui);
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, f.mark).id, lnv_ui_root(f.ui).id);
+        LNV_CHECK_NEAR(style_opacity_(&f, f.mark), 0.5f, 1e-6f);
+        LNV_CHECK_NEAR(style_opacity_(&f, after), 0.25f, 1e-6f);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &when));
         style_mark_close_(&f);
     }
     for (i = 0; i < 3; ++i) {      /* `variant` and `checked` in a rule of the theme */

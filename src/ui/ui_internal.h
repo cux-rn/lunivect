@@ -1037,9 +1037,9 @@ LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
                               const LnvValue *val, bool notify_widget);
 void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
-/* Marks `n` dirty and calls property_changed. Returns false if the callback destroyed `n` (stop using it). */
 /* Only what lnv_uiprop_notify_change_ marks for the next frame; the widget is not told. */
 void lnv_uiprop_mark_changed_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
+/* Marks `n` dirty and calls property_changed. Returns false if the callback destroyed `n` (stop using it). */
 bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 /* The same for the style pass, which goes on to the children itself: no other round for what they inherit. */
 bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);

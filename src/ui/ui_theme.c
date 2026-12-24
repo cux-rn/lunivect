@@ -1766,7 +1766,12 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
     while (child.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
         LnvNode next;
-        if (cn == NULL) break;
+        if (cn == NULL || cn->parent.id != self_h.id) {
+            /* Moved or destroyed by a callback: the children after it have not had their turn, another round is needed. */
+            lnv_ui_mark_node_dirty_(ui, lnv_ui_get_node_(ui, self_h),
+                                    LNV_UI_DIRTY_SUBTREE_STYLE | (child_cascade ? LNV_UI_DIRTY_INHERIT : 0u));
+            break;
+        }
         next = cn->next_sibling;
         r = lnv_uistyle_reconcile_rec_(ui, child, self_h, eff_theme, eff_disabled, child_cascade);
         if (r != LNV_OK) {
@@ -1779,7 +1784,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         }
         if (lnv_ui_get_node_(ui, self_h) == NULL) return LNV_OK;
         cn = lnv_ui_get_node_(ui, child);
-        if (cn != NULL) next = cn->next_sibling;
+        if (cn != NULL) next = cn->parent.id == self_h.id ? cn->next_sibling : child;
         child = next;
     }
     return LNV_OK;

@@ -2101,7 +2101,8 @@ static void test_draw_lut(void)
 
 typedef struct FxBegin_ {
     FxUi *f;
-    int what;          /* 0: from here to 0.2; 1: 0.3 to 0.9; 2: that later; 3: later, and 0.3 until then; 4: that, paused */
+    int what;          /* 0: from here to 0.2; 1: 0.3 to 0.9; 2: that later; 3: later, and 0.3 until then; 4: that, paused;
+                        * over before it begins: 5: reduced motion, 6: no duration, 7: an absolute start long ago */
     bool done;
     float last;        /* the value of the last event */
     int events, gaps;  /* gaps: the old value of an event was not the last one */
@@ -2135,18 +2136,22 @@ static void fxt_begin_(LnvUi *ui, LnvUiEvent *ev, void *user)
         d.delay_ns = b->what == 2 || b->what == 3 ? 60000000LL : 0;
         d.fill_mode = b->what == 3 ? LNV_ANIM_FILL_BACKWARDS : LNV_ANIM_FILL_NONE;
         if (b->what == 4) d.flags |= LNV_ANIM_START_PAUSED;
+        if (b->what == 5) lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true);
+        if (b->what == 6) d.duration_ns = 0;
+        if (b->what == 7) d.flags |= LNV_ANIM_ABSOLUTE_CLOCK;
+        if (b->what == 7) d.start_time_ns = b->f->now - 500000000LL;
         LNV_CHECK_OK(lnv_node_animate(ui, b->f->panel, LNV_PROP_OPACITY, &d, NULL));
     }
 }
 
 static void test_animation_begins_at_once(void)
 {
-    static const float k_first[5] = {0.5f, 0.3f, 1.0f, 0.3f, 1.0f}; /* in the frame in which it is started */
-    static const float k_later[5] = {0.35f, 0.6f, 1.0f, 0.3f, 1.0f}; /* 50 ms later */
+    static const float k_first[8] = {0.5f, 0.3f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f, 1.0f}; /* in the frame in which it is started */
+    static const float k_later[8] = {0.35f, 0.6f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f, 1.0f}; /* 50 ms later */
     FxBegin_ b;
     FxUi f;
     int what;
-    for (what = 0; what < 5; ++what) {
+    for (what = 0; what < 8; ++what) {
         LnvValue to = lnv_value_float(0.0f);
         LNV_REQUIRE(fxt_open(&f));
         memset(&b, 0, sizeof(b));
