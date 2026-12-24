@@ -9,7 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
-- Nodes that touch no longer have a gap or an overlap of one pixel of the display now and then on scales such as 125% and 150% (KI-2096).
+- Nodes that touch no longer have a gap or an overlap of one pixel of the display now and then on scales such as 125% and 150%; and the last letter of a text no longer loses a column of pixels when its node was rounded to a little less than its width (KI-2096).
 - `Grid`: an `auto` row is as high as its text is in the final width of the columns. In two `"fill"` columns, text that has to wrap was cut off after the first line. What spans an `auto` and a `"fill"` column, such as a title above a form, no longer makes the `auto` column as wide as itself (KI-2097).
 - `Grid`: `"fill"` tracks are as large as what is in them, in proportion, where there is no limit, as in a `Row`, or for rows in a `Column` or a `ScrollView`. They had no size there, and what was in them could not be seen (KI-2098).
 - Sizes in percent are of the room of the container in `Row`, `Column`, `Grid`, `Dock` and `Absolute`, too, as documented; they were taken twice there, or of the child itself: `width = "50%"` in a `Row` of 200 gave 10 for a child that is 20 wide, and gives 100 now. A `"100%"` along a `Row` or `Column`, which did nothing before, takes all of it now and pushes the others out: use `"fill"` for what is left. Text with a least width in percent is at most as wide as the `Row`, and wraps. Where the container has no limit, as in the direction in which a `ScrollView` scrolls, a percentage counts as `auto` (KI-2090).
