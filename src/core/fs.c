@@ -11,7 +11,7 @@
 
 #if !defined(LNV_PLATFORM_WINDOWS)
 #  include <sys/mman.h>
-#  if defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)
+#  if defined(LNV_PLATFORM_LINUX)
 #    include <sys/syscall.h>
 #  elif defined(LNV_PLATFORM_APPLE)
 #    include <dirent.h>
@@ -598,7 +598,14 @@ static bool lnv_fs_apple_path_within_(int root_fd, int file_fd)
 }
 #endif
 
-#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)) && defined(SYS_openat2)
+/* Not on Android: the system ends an application that calls openat2, on every version so far (KI-2053). */
+#if defined(LNV_PLATFORM_LINUX) && defined(SYS_openat2)
+#  define LNV_FS_USE_OPENAT2_ 1
+#else
+#  define LNV_FS_USE_OPENAT2_ 0
+#endif
+
+#if LNV_FS_USE_OPENAT2_
 /* Mirror Linux UAPI struct open_how (kernel 5.6+) without depending on <linux/openat2.h>. */
 typedef struct LnvOpenHow_ {
     uint64_t flags;
@@ -619,7 +626,7 @@ static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, LnvFi
     } while (root_fd < 0 && errno == EINTR);
     if (root_fd < 0) return lnv_fs_errno_(errno);
 
-#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)) && defined(SYS_openat2)
+#if LNV_FS_USE_OPENAT2_
     {
         LnvOpenHow_ how;
         uint32_t polls = 0;

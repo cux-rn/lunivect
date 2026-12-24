@@ -5,6 +5,9 @@
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_DEFAULT_SOURCE)
+#  define _DEFAULT_SOURCE 1   /* syscall */
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
@@ -25,6 +28,16 @@
 #  ifndef F_SETLEASE   /* needs _GNU_SOURCE */
 #    define F_SETLEASE 1024
 #  endif
+#endif
+#if defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)
+#  include <errno.h>
+#  include <linux/filter.h>
+#  include <linux/seccomp.h>
+#  include <signal.h>
+#  include <stddef.h>
+#  include <sys/prctl.h>
+#  include <sys/syscall.h>
+#  include <sys/wait.h>
 #endif
 
 typedef struct PathCase {
@@ -680,6 +693,158 @@ static void test_dir_symlink_intra_root_rejected(void)
 #endif
 }
 
+#if !defined(LNV_PLATFORM_WINDOWS)
+typedef struct SwapJob {
+    char dir[256], link[256], spare[256];
+    LnvAtomicU32 stop;
+} SwapJob;
+
+/* Takes turns at giving the name `dir` to a folder and to a link that leads out of the root. */
+static void swap_thread(void *user)
+{
+    SwapJob *job = (SwapJob *)user;
+    while (lnv_atomic_load_u32(&job->stop, LNV_ORDER_ACQUIRE) == 0u) {
+        (void)rename(job->dir, job->spare);
+        (void)rename(job->link, job->dir);
+        (void)rename(job->dir, job->link);
+        (void)rename(job->spare, job->dir);
+    }
+}
+
+/* KI-008, KI-2053: a folder that turns into a link while a file in it is opened must not lead out of the root either. */
+static void test_dir_symlink_swapped(void)
+{
+    enum { READS = 4000 };
+    char base[128], root[160], out[160], in_file[288], out_file[192], tmp_out[256];
+    uint32_t i, inside = 0, outside = 0;
+    LnvFileSystem *dfs = NULL;
+    LnvThread *thread = NULL;
+    SwapJob job;
+    memset(&job, 0, sizeof(job));
+    (void)snprintf(base, sizeof(base), "lnv_test_swap_%lu", (unsigned long)getpid());
+    (void)snprintf(root, sizeof(root), "%s/root", base);
+    (void)snprintf(out, sizeof(out), "%s/out", base);
+    (void)snprintf(job.dir, sizeof(job.dir), "%s/d", root);
+    (void)snprintf(job.link, sizeof(job.link), "%s/link", root);
+    (void)snprintf(job.spare, sizeof(job.spare), "%s/spare", root);
+    (void)snprintf(in_file, sizeof(in_file), "%s/f", job.dir);
+    (void)snprintf(out_file, sizeof(out_file), "%s/f", out);
+    LNV_REQUIRE(mkdir(base, 0700) == 0 && mkdir(root, 0700) == 0 && mkdir(out, 0700) == 0 && mkdir(job.dir, 0700) == 0);
+    LNV_REQUIRE(write_temp_file(in_file, "in", tmp_out, sizeof(tmp_out)) != NULL);
+    LNV_REQUIRE(write_temp_file(out_file, "SECRET", tmp_out, sizeof(tmp_out)) != NULL);
+    LNV_REQUIRE(symlink("../out", job.link) == 0);
+    LNV_CHECK_OK(lnv_dir_file_system_create(NULL, root, &dfs));
+    LNV_CHECK_OK(lnv_thread_create(NULL, swap_thread, &job, "swap", &thread));
+    for (i = 0; i < READS; ++i) {
+        void *data = NULL;
+        size_t size = 0;
+        LnvResult r = lnv_fs_read_all(dfs, "d/f", NULL, 1024, &data, &size);
+        if (r == LNV_OK) {
+            if (size == 2u && memcmp(data, "in", 2u) == 0) ++inside;
+            else ++outside;
+            lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+        } else {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+        }
+    }
+    lnv_atomic_store_u32(&job.stop, 1u, LNV_ORDER_RELEASE);
+    lnv_thread_join(thread);
+    LNV_CHECK(inside > 0u);
+    LNV_CHECK_EQ_U64(outside, 0u);
+    lnv_dir_file_system_destroy(dfs);
+    (void)unlink(in_file);
+    (void)unlink(out_file);
+    (void)unlink(job.link);
+    (void)rmdir(job.dir);
+    (void)rmdir(out);
+    (void)rmdir(root);
+    (void)rmdir(base);
+}
+#endif
+
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)) && defined(SYS_openat2)
+static volatile sig_atomic_t trapped_calls;
+
+static void on_sigsys(int sig)
+{
+    LNV_UNUSED(sig);
+    ++trapped_calls;
+}
+
+/* From now on openat2 does not reach the kernel in this process; everything else works as before. */
+static bool block_openat2(uint32_t action)
+{
+    struct sock_filter code[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)SYS_openat2, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+    };
+    struct sock_fprog prog;
+    code[2].k = action;
+    prog.len = (unsigned short)LNV_ARRAY_COUNT(code);
+    prog.filter = code;
+    return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0) == 0;
+}
+
+enum { CHILD_OK = 0, CHILD_FAILED = 1, CHILD_NO_FILTER = 2 };
+
+static int child_without_openat2(uint32_t action)
+{
+    if (action == SECCOMP_RET_TRAP) {
+        (void)signal(SIGSYS, on_sigsys);
+        if (!block_openat2(action)) return CHILD_NO_FILTER;
+        (void)syscall(SYS_openat2, -1, "", NULL, (size_t)0);
+        LNV_CHECK(trapped_calls == 1);   /* the filter works */
+        trapped_calls = 0;
+    } else {
+        long r;
+        if (!block_openat2(action)) return CHILD_NO_FILTER;
+        errno = 0;
+        r = syscall(SYS_openat2, -1, "", NULL, (size_t)0);
+        LNV_CHECK(r == -1 && errno == (int)(action & SECCOMP_RET_DATA));
+    }
+    test_dir_file_system();
+    test_dir_opens_regular_files_only();
+    test_dir_exact_names();
+    test_dir_symlink_escape();
+    test_dir_symlink_intra_root_rejected();
+    test_dir_symlink_swapped();
+    LNV_CHECK(trapped_calls == 0);
+    return lnv_test_current_failed() != 0 ? CHILD_FAILED : CHILD_OK;
+}
+
+/* [KI-2053] The cases above, where openat2 cannot be used. Containers and old kernels let it fail. In every process of an
+ * Android application the system answers it with SIGSYS, which ends the process: there it must not be tried at all. */
+static void test_dir_without_openat2(void)
+{
+#if defined(LNV_PLATFORM_ANDROID)
+    static const uint32_t actions[] = {SECCOMP_RET_TRAP};
+#else
+    static const uint32_t actions[] = {SECCOMP_RET_ERRNO | ENOSYS, SECCOMP_RET_ERRNO | EPERM};
+#endif
+    uint32_t i;
+    for (i = 0; i < LNV_ARRAY_COUNT(actions); ++i) {
+        int status = 0;
+        pid_t pid;
+        (void)fflush(NULL);
+        pid = fork();
+        LNV_REQUIRE(pid >= 0);
+        if (pid == 0) {
+            int code = child_without_openat2(actions[i]);
+            (void)fflush(NULL);
+            _exit(code);
+        }
+        LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == CHILD_NO_FILTER) {
+            printf("  SKIP: no seccomp filters here\n");
+            return;
+        }
+        LNV_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == CHILD_OK);
+    }
+}
+#endif
+
 #if defined(LNV_PLATFORM_WINDOWS)
 static void read_all_free_(void *data, size_t size)
 {
@@ -756,6 +921,12 @@ LNV_TEST_SUITE(fs) = {
     {"fs.seek", test_fs_seek},
     {"fs.dir_symlink_escape", test_dir_symlink_escape},
     {"fs.dir_symlink_intra_root_rejected", test_dir_symlink_intra_root_rejected},
+#if !defined(LNV_PLATFORM_WINDOWS)
+    {"fs.dir_symlink_swapped", test_dir_symlink_swapped},
+#endif
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)) && defined(SYS_openat2)
+    {"fs.dir_without_openat2", test_dir_without_openat2},
+#endif
 #if defined(LNV_PLATFORM_WINDOWS)
     {"fs.dir_junction_escape", test_dir_junction_escape},
 #endif
