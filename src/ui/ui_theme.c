@@ -1532,7 +1532,7 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
                     lnv_uiev_record_prop_change_(ui, node_h, pe->id, &diff->old_disp);
                 }
                 /* property_changed may destroy `n` or grow `ui->nodes`: re-lookup by handle. */
-                if (!lnv_uiprop_notify_change_(ui, n, pe)) return LNV_OK;
+                if (!lnv_uiprop_notify_styled_(ui, n, pe)) return LNV_OK;
                 n = lnv_ui_get_node_(ui, node_h);
                 if (n == NULL) return LNV_OK;
             }

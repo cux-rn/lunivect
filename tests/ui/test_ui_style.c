@@ -7,6 +7,7 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_widgets.h"
 
 #include <math.h>
 #include <string.h>
@@ -1244,6 +1245,254 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== What property_changed asks for while the styles are worked out (KI-2011) ================ */
+
+enum { SM_CLASS, SM_STATE, SM_CHILD, SM_PARENT, SM_BEFORE, SM_COUNT, SM_TOGGLE, SM_NOTHING };
+
+typedef struct StyleMark_ {
+    int what;
+    LnvNode target;
+    int calls;
+} StyleMark_;
+
+static StyleMark_ style_mark_;
+
+static void style_mark_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop != LNV_PROP_OPACITY) return;
+    style_mark_.calls++;
+    switch (style_mark_.what) {
+    case SM_CLASS: (void)lnv_node_add_class(self->ui, self->node, "x"); break;
+    case SM_STATE: (void)lnv_node_set_state(self->ui, self->node, LNV_STATE_CHECKED, true); break;
+    case SM_CHILD:
+    case SM_PARENT:
+    case SM_BEFORE: (void)lnv_node_add_class(self->ui, style_mark_.target, "x"); break;
+    case SM_TOGGLE:
+        if (lnv_node_has_class(self->ui, self->node, "x")) (void)lnv_node_remove_class(self->ui, self->node, "x");
+        else (void)lnv_node_add_class(self->ui, self->node, "x");
+        break;
+    default: break;
+    }
+}
+
+static int style_warnings_;
+
+static void style_count_warnings_(void *user, const LnvLogRecord *rec)
+{
+    LNV_UNUSED(user);
+    if (rec->level == LNV_LOG_WARN && strstr(rec->message, "styles") != NULL) style_warnings_++;
+}
+
+typedef struct StyleMarkUi_ {
+    LnvTrackingAllocator tr;
+    LnvLogSink sink;
+    LnvContext *ctx;
+    LnvTheme *theme;
+    LnvUi *ui;
+    LnvNode parent, before, mark, child;
+} StyleMarkUi_;
+
+/* "Marker" is told of its opacity by the theme; a node with the class "x", or checked, has 0.25. */
+static bool style_mark_open_(StyleMarkUi_ *f)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc wd;
+    LnvWidgetClassId id = 0u;
+    LnvValue primary, yes;
+    LnvStyleSetter half[1], quarter[1], variant[1], checked[1];
+    LnvStyleRule rules[9];
+    LnvThemeDesc td = lnv_theme_desc_default();
+    memset(f, 0, sizeof(*f));
+    lnv_tracking_allocator_init(&f->tr, NULL);
+    f->sink = lnv_log_sink_init();
+    f->sink.write = style_count_warnings_;
+    f->sink.min_level = LNV_LOG_WARN;
+    style_warnings_ = 0;
+    cd.allocator = &f->tr.iface;
+    cd.log = &f->sink;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
+    primary = tv_none();
+    primary.type = LNV_VALUE_ENUM; /* 0, the first one in widgets.def */
+    yes = tv_none();
+    yes.type = LNV_VALUE_BOOL;
+    yes.u.b = true;
+    memset(half, 0, sizeof(half));
+    memset(quarter, 0, sizeof(quarter));
+    memset(variant, 0, sizeof(variant));
+    memset(checked, 0, sizeof(checked));
+    memset(rules, 0, sizeof(rules));
+    half[0].property = "opacity";
+    half[0].value = tv_float(0.5f);
+    quarter[0].property = "opacity";
+    quarter[0].value = tv_float(0.25f);
+    variant[0].property = "variant";
+    variant[0].value = primary;
+    checked[0].property = "checked";
+    checked[0].value = yes;
+    rules[0].widget = "Marker";
+    rules[0].setters = half;
+    rules[1].style_class = "x";
+    rules[1].setters = quarter;
+    rules[2].widget = "Marker";
+    rules[2].states = LNV_STATE_CHECKED;
+    rules[2].setters = quarter;
+    rules[3].widget = "Button";
+    rules[3].setters = variant;
+    rules[4].widget = "Button";
+    rules[4].style_class = "primary";
+    rules[4].setters = quarter;
+    rules[5].widget = "CheckBox";
+    rules[5].setters = checked;
+    rules[6].widget = "CheckBox";
+    rules[6].states = LNV_STATE_CHECKED;
+    rules[6].setters = quarter;
+    rules[7].widget = "RadioButton";
+    rules[7].setters = checked;
+    rules[8].widget = "RadioButton";
+    rules[8].states = LNV_STATE_CHECKED;
+    rules[8].setters = quarter;
+    {
+        size_t i;
+        for (i = 0u; i < 9u; ++i) rules[i].setter_count = 1u;
+    }
+    td.rules = rules;
+    td.rule_count = 9u;
+    if (lnv_theme_create(f->ctx, &td, &f->theme) != LNV_OK) return false;
+    ud.theme = f->theme;
+    if (lnv_ui_create(f->ctx, &ud, &f->ui) != LNV_OK) return false;
+    if (lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) != LNV_OK) return false;
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "Marker";
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_MULTIPLE;
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.property_changed = style_mark_changed_;
+    wd.callbacks = &cb;
+    if (lnv_ui_register_widget(f->ui, &wd, &id) != LNV_OK) return false;
+    if (lnv_node_create(f->ui, LNV_WIDGET_COLUMN, &f->parent) != LNV_OK) return false;
+    if (lnv_node_create(f->ui, LNV_WIDGET_PANEL, &f->before) != LNV_OK) return false;
+    if (lnv_node_create(f->ui, id, &f->mark) != LNV_OK) return false;
+    if (lnv_node_create(f->ui, LNV_WIDGET_COLUMN, &f->child) != LNV_OK) return false;
+    return lnv_node_append(f->ui, lnv_ui_root(f->ui), f->parent) == LNV_OK &&
+           lnv_node_append(f->ui, f->parent, f->before) == LNV_OK &&
+           lnv_node_append(f->ui, f->parent, f->mark) == LNV_OK && lnv_node_append(f->ui, f->mark, f->child) == LNV_OK;
+}
+
+static void style_mark_close_(StyleMarkUi_ *f)
+{
+    LnvAllocStats st;
+    lnv_ui_destroy(f->ui);
+    lnv_theme_release(f->theme);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f->ctx), 0u);
+    lnv_context_destroy(f->ctx);
+    lnv_tracking_allocator_stats(&f->tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&f->tr);
+}
+
+static float style_opacity_(const StyleMarkUi_ *f, LnvNode n)
+{
+    LnvValue v = tv_none();
+    LNV_CHECK_OK(lnv_node_get(f->ui, n, LNV_PROP_OPACITY, &v));
+    return v.type == LNV_VALUE_FLOAT ? v.u.f : -1.0f;
+}
+
+/* property_changed may change states and classes of any node. The first frame shows the styles for them, and nothing
+ * is left to do for another frame. */
+static void test_marks_while_styling(void)
+{
+    static const LnvWidgetClassId k_builtin[3] = {LNV_WIDGET_BUTTON, LNV_WIDGET_CHECK_BOX, LNV_WIDGET_RADIO_BUTTON};
+    StyleMarkUi_ f;
+    int64_t when;
+    int what, i;
+    for (what = 0; what < SM_COUNT; ++what) {
+        LnvNode target;
+        LNV_REQUIRE(style_mark_open_(&f));
+        target = what == SM_CHILD ? f.child : what == SM_PARENT ? f.parent : what == SM_BEFORE ? f.before : f.mark;
+        memset(&style_mark_, 0, sizeof(style_mark_));
+        style_mark_.what = what;
+        style_mark_.target = target;
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        if (fabsf(style_opacity_(&f, target) - 0.25f) > 1e-6f) {
+            lnv_test_failf(__FILE__, __LINE__, "case %d: the opacity is %g", what, (double)style_opacity_(&f, target));
+        }
+        LNV_CHECK_EQ_INT(style_mark_.calls, target.id == f.mark.id ? 2 : 1);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &when));
+        LNV_CHECK_EQ_INT(style_warnings_, 0);
+        style_mark_close_(&f);
+    }
+    for (i = 0; i < 3; ++i) {      /* `variant` and `checked` in a rule of the theme */
+        LnvNode n = {0u};
+        LNV_REQUIRE(style_mark_open_(&f));
+        style_mark_.what = SM_NOTHING;
+        LNV_CHECK_OK(lnv_node_create(f.ui, k_builtin[i], &n));
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        if (fabsf(style_opacity_(&f, n) - 0.25f) > 1e-6f) {
+            lnv_test_failf(__FILE__, __LINE__, "widget %d: the opacity is %g", i, (double)style_opacity_(&f, n));
+        }
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &when));
+        style_mark_close_(&f);
+    }
+}
+
+/* A widget and a theme that never agree: each update ends, there is one warning, and it goes on when they do. */
+static void test_marks_that_never_settle(void)
+{
+    StyleMarkUi_ f;
+    int64_t when;
+    int i;
+    LNV_REQUIRE(style_mark_open_(&f));
+    memset(&style_mark_, 0, sizeof(style_mark_));
+    style_mark_.what = SM_TOGGLE;
+    for (i = 0; i < 3; ++i) {
+        const int before = style_mark_.calls;
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        LNV_CHECK(style_mark_.calls > before && style_mark_.calls - before < 20);
+        LNV_CHECK(lnv_ui_needs_frame(f.ui, &when));
+        LNV_CHECK_EQ_INT(style_warnings_, 1);
+    }
+    style_mark_.what = SM_CLASS;
+    LNV_CHECK_OK(lnv_ui_update(f.ui));
+    LNV_CHECK_OK(lnv_ui_update(f.ui));
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &when));
+    LNV_CHECK_NEAR(style_opacity_(&f, f.mark), 0.25f, 1e-6f);
+    style_mark_close_(&f);
+}
+
+/* Without memory in the first or in a later round: the next update does the rest. */
+static void test_marks_while_styling_oom(void)
+{
+    int64_t step;
+    bool done = false;
+    for (step = 0; step < 200 && !done; ++step) {
+        StyleMarkUi_ f;
+        LnvNode n = {0u};
+        LnvResult r;
+        LNV_REQUIRE(style_mark_open_(&f));
+        memset(&style_mark_, 0, sizeof(style_mark_));
+        style_mark_.what = SM_STATE;
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_CHECK_BOX, &n));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.child, n));
+        lnv_tracking_allocator_fail_after(&f.tr, step);
+        r = lnv_ui_update(f.ui);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        done = r == LNV_OK;
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        if (fabsf(style_opacity_(&f, f.mark) - 0.25f) > 1e-6f || fabsf(style_opacity_(&f, n) - 0.25f) > 1e-6f) {
+            lnv_test_failf(__FILE__, __LINE__, "step %d: %g and %g", (int)step, (double)style_opacity_(&f, f.mark),
+                           (double)style_opacity_(&f, n));
+        }
+        style_mark_close_(&f);
+    }
+    LNV_CHECK(done && step > 3);
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
@@ -1254,5 +1503,8 @@ LNV_TEST_SUITE(ui_style) = {
     {"ui.style.cache_gc_themes_registry_and_zero_alloc", test_cache_gc_themes_registry_and_zero_alloc},
     {"ui.style.compile_theme_oom_sweep", test_compile_theme_oom_sweep},
     {"ui.style.builtin_theme_wcag_and_hierarchy", test_builtin_theme_wcag_and_hierarchy},
+    {"ui.style.marks_while_styling", test_marks_while_styling},
+    {"ui.style.marks_that_never_settle", test_marks_that_never_settle},
+    {"ui.style.marks_while_styling_oom", test_marks_while_styling_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_style);

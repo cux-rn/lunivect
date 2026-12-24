@@ -496,7 +496,7 @@ LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
 - **回调里的限制**：
   - `measure` 和 `arrange` 不能修改树、属性或启动动画，否则返回 `LNV_ERR_PRECONDITION` 并记录到画布或日志。理由：布局期间改树会让脏标记失效。允许注册控件类和事件。
   - `draw` 只能读，允许注册控件类和事件。
-  - `event` 和 `property_changed` 可以修改。
+  - `event` 和 `property_changed` 可以修改。`property_changed` 也会在样式计算期间调用；它在那时改的状态、样式类和属性在同一次 `lnv_ui_update` 里生效，最多再算 8 轮，还没有稳定就留到下一帧，并记一次警告日志（2026-12-24 补充，KI-2011）。
 - **失败**：`init` 失败时 `lnv_node_create` 返回同一个错误，节点不创建。
 
 #### Canvas 控件的绘制回调（2026-12-09 修订）

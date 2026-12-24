@@ -671,16 +671,26 @@ static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_i
     return true;
 }
 
-bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+static bool lnv_uiprop_notify_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, uint32_t done)
 {
     LnvNode node_h = n->self_handle;
     LnvPropId prop_id = prop->id;
-    uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
+    uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags) & ~done;
     if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
     lnv_ui_mark_node_dirty_(ui, n, d);
     if (!lnv_uiprop_notify_widget_(ui, n, prop_id, NULL)) return false;
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, false, 0u);
     return lnv_ui_get_node_(ui, node_h) != NULL;
+}
+
+bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+{
+    return lnv_uiprop_notify_(ui, n, prop, 0u);
+}
+
+bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+{
+    return lnv_uiprop_notify_(ui, n, prop, LNV_UI_DIRTY_INHERIT);
 }
 
 LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);

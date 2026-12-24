@@ -732,6 +732,39 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
     return LNV_OK;
 }
 
+#define LNV_UI_STYLE_ROUNDS_ 8u /* as many as for bindings */
+
+/* What property_changed asks for while the styles are worked out, for this node or for one that has had its turn, is done
+ * in another round, so that the first frame is right. A theme and a widget may never agree: the rest is for the next
+ * frame then, as with bindings. */
+static LnvResult lnv_ui_update_styles_(LnvUi *ui)
+{
+    const uint32_t mask = LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE;
+    uint32_t round;
+    for (round = 0u;; ++round) {
+        const uint32_t dirty = ui->tree_dirty & mask; /* a viewport is never dirty alone */
+        uint32_t vi;
+        LnvResult r;
+        if (dirty == 0u) return LNV_OK;
+        if (round == LNV_UI_STYLE_ROUNDS_) break;
+        ui->tree_dirty &= ~mask; /* before: what is asked for in here stays */
+        for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+            if (ui->viewports[vi].active) ui->viewports[vi].dirty &= ~mask;
+        }
+        r = lnv_uistyle_reconcile_(ui);
+        if (r != LNV_OK) {
+            ui->tree_dirty |= dirty; /* the nodes know which of them are left */
+            return r;
+        }
+    }
+    if (!ui->style_cycle_logged) {
+        ui->style_cycle_logged = true;
+        LNV_LOG_WARNF(ui->ctx, "ui", "the styles have not settled after %u rounds: a property_changed changes what the theme "
+                      "sets, and the theme changes it back; going on in the next frame", (unsigned)LNV_UI_STYLE_ROUNDS_);
+    }
+    return LNV_OK;
+}
+
 LnvResult lnv_ui_update(LnvUi *ui)
 {
     LnvResult r;
@@ -795,31 +828,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     }
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
-    if (r == LNV_OK) {
-        const uint32_t style_mask = LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE;
-        bool need_style = (ui->tree_dirty & style_mask) != 0u;
-        if (!need_style && ui->viewport_count > 0u) {
-            uint32_t vi;
-            for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
-                if (ui->viewports[vi].active && (ui->viewports[vi].dirty & style_mask) != 0u) {
-                    need_style = true;
-                    break;
-                }
-            }
-        }
-        if (need_style) {
-            r = lnv_uistyle_reconcile_(ui);
-            if (r == LNV_OK) {
-                uint32_t vi;
-                ui->tree_dirty &= ~style_mask;
-                for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
-                    if (ui->viewports[vi].active) {
-                        ui->viewports[vi].dirty &= ~style_mask;
-                    }
-                }
-            }
-        }
-    }
+    if (r == LNV_OK) r = lnv_ui_update_styles_(ui);
 
     /* 4b. Move focus out if the focused node became hidden/collapsed/disabled during reconcile (RFC-0011 §7.3). */
     if (r == LNV_OK) {

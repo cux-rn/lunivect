@@ -606,6 +606,7 @@ struct LnvUi {
     bool in_draw;
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
+    bool style_cycle_logged;     /* said once per UI: the styles do not settle (lnv_ui_update_styles_) */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
        1. Every call into user or widget code runs with callback_depth raised. While it is > 0, lnv_node_destroy
@@ -1035,6 +1036,8 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
 void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
 /* Marks `n` dirty and calls property_changed. Returns false if the callback destroyed `n` (stop using it). */
 bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
+/* The same for the style pass, which goes on to the children itself: no other round for what they inherit. */
+bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent);
 LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui);
