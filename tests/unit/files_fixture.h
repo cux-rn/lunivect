@@ -38,9 +38,27 @@ bool files_symlink(const char *target, const char *path, bool folder);
 /* A Windows junction, which needs no right; elsewhere a symbolic link. `target` is absolute. */
 bool files_junction(const char *target, const char *path);
 bool files_set_read_only(const char *path, bool read_only);
+/* Windows only; elsewhere hidden files have a name with a dot in front. */
+bool files_set_hidden(const char *path);
 bool files_set_time(const char *path, int64_t unix_ns);
 /* `folder` and names of 50 characters behind it, all of them made, so that `out` has at least `chars` characters. */
 bool files_make_long(const char *folder, size_t chars, char *out, size_t cap);
+/* A folder in the current folder. */
+bool files_make_dir_here(const char *name);
+bool files_remove_here(const char *name);
+/* Files whose names are not valid Unicode; how many were made. */
+int files_write_bad_names(const char *folder);
+#if defined(_WIN32)
+/* Opens a file or folder so that nobody else can. */
+void *files_hold(const char *path);
+void files_release(void *held);
+/* Makes it a reparse point that is no link. */
+bool files_mark(const char *path);
+#else
+bool files_make_pipe(const char *path);
+bool files_set_mode(const char *path, unsigned mode);
+bool files_is_root(void);
+#endif
 /* The number of names directly in a folder, or -1. */
 int files_count(const char *path);
 

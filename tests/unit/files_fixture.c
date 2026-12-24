@@ -117,6 +117,8 @@ bool files_set_read_only(const char *path, bool read_only)
     return SetFileAttributesW(files_wide_(path, 0), read_only ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL) != FALSE;
 }
 
+bool files_set_hidden(const char *path) { return SetFileAttributesW(files_wide_(path, 0), FILE_ATTRIBUTE_HIDDEN) != FALSE; }
+
 bool files_set_time(const char *path, int64_t unix_ns)
 {
     ULARGE_INTEGER t;
@@ -169,6 +171,56 @@ bool files_junction(const char *target, const char *path)
     h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, raw, 8u + (DWORD)head[0], NULL, 0u, &done, NULL);
+    (void)CloseHandle(h);
+    return ok != FALSE;
+}
+
+bool files_make_dir_here(const char *name) { return CreateDirectoryA(name, NULL) != FALSE; }
+bool files_remove_here(const char *name) { return RemoveDirectoryA(name) != FALSE; }
+
+int files_write_bad_names(const char *folder)
+{
+    static const WCHAR *const bad[] = {L"\\bad \xD800", L"\\\xDC00 bad", L"\\bad \xDC00\xD800 bad"};
+    static WCHAR wide[FILES_PATH_MAX + 8];
+    int made = 0;
+    size_t i;
+    for (i = 0u; i < 3u; ++i) {
+        HANDLE h;
+        const WCHAR *w = files_wide_(folder, 0);
+        const size_t n = wcslen(w);
+        memcpy(wide, w, n * sizeof(WCHAR));
+        memcpy(wide + n, bad[i], (wcslen(bad[i]) + 1u) * sizeof(WCHAR));
+        h = CreateFileW(wide, GENERIC_WRITE, 0u, NULL, CREATE_NEW, 0u, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            ++made;
+            (void)CloseHandle(h);
+        }
+    }
+    return made;
+}
+
+void *files_hold(const char *path)
+{
+    HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+
+void files_release(void *held)
+{
+    if (held != NULL) (void)CloseHandle(held);
+}
+
+bool files_mark(const char *path)
+{
+    /* A tag of nobody (without the bit for Microsoft and the one for links) and an identifier made up here. */
+    static const BYTE raw[8 + 16] = {0x2A, 0, 0, 0, 0, 0, 0, 0, 0x4C, 0x4E, 0x56, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    BYTE copy[sizeof(raw)];
+    DWORD done = 0u;
+    BOOL ok;
+    HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    memcpy(copy, raw, sizeof(raw));
+    ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, copy, (DWORD)sizeof(copy), NULL, 0u, &done, NULL);
     (void)CloseHandle(h);
     return ok != FALSE;
 }
@@ -273,6 +325,12 @@ bool files_exists(const char *path)
 
 bool files_set_read_only(const char *path, bool read_only) { return chmod(path, read_only ? 0444 : 0644) == 0; }
 
+bool files_set_hidden(const char *path)
+{
+    (void)path;
+    return false;
+}
+
 bool files_set_time(const char *path, int64_t unix_ns)
 {
     struct timespec t[2];
@@ -290,6 +348,25 @@ bool files_symlink(const char *target, const char *path, bool folder)
 }
 
 bool files_junction(const char *target, const char *path) { return symlink(target, path) == 0; }
+
+bool files_make_dir_here(const char *name) { return mkdir(name, 0700) == 0; }
+bool files_remove_here(const char *name) { return rmdir(name) == 0; }
+bool files_make_pipe(const char *path) { return mkfifo(path, 0600) == 0; }
+bool files_set_mode(const char *path, unsigned mode) { return chmod(path, (mode_t)mode) == 0; }
+bool files_is_root(void) { return geteuid() == 0; }
+
+int files_write_bad_names(const char *folder)
+{
+    static const char *const bad[] = {"bad \xFF", "\xC3", "bad \xED\xA0\x80"};
+    char path[FILES_PATH_MAX];
+    int made = 0;
+    size_t i;
+    for (i = 0u; i < 3u; ++i) {
+        (void)snprintf(path, sizeof(path), "%s/%s", folder, bad[i]);
+        if (files_write(path, "", 0u)) ++made;
+    }
+    return made;
+}
 
 static bool files_remove_at_(int parent, const char *name)
 {
