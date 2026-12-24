@@ -1447,14 +1447,14 @@ LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDe
             lnv_audio_free_stream_rt_(output->alloc, rt);
             return LNV_ERR_OUT_OF_MEMORY;
         }
+        rt->resample_in_cap = LNV_AUDIO_MAX_RT_BLOCK_FRAMES; /* first: one of the two may have to be freed */
+        rt->resample_out_cap = LNV_AUDIO_MAX_RT_BLOCK_FRAMES;
         rt->resample_in_buf = (float *)lnv_alloc(output->alloc, rbuf_bytes, 16u);
         rt->resample_out_buf = (float *)lnv_alloc(output->alloc, rbuf_bytes, 16u);
         if (rt->resample_in_buf == NULL || rt->resample_out_buf == NULL) {
             lnv_audio_free_stream_rt_(output->alloc, rt);
             return LNV_ERR_OUT_OF_MEMORY;
         }
-        rt->resample_in_cap = LNV_AUDIO_MAX_RT_BLOCK_FRAMES;
-        rt->resample_out_cap = LNV_AUDIO_MAX_RT_BLOCK_FRAMES;
     }
 
     new_gen = output->streams[free_slot].last_gen + 1u;
