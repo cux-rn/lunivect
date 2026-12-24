@@ -111,7 +111,7 @@
 | Qt 6 模块/类 | 定位说明 | 状态 | 依据 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | 基础补间、弹簧与时间轴编排 | 缓动、阻尼弹簧、关键帧与串并行时间轴 | implemented | `LnvEasing`, `LnvSpringParams`, `LnvTimeline`, `LnvStoryboard` | 含 `steps` 缓动与 `retarget` |
-| `MultiEffect`（图层模糊/阴影/发光/颜色矩阵/蒙版） | 高斯/Kawase 模糊、内外阴影、发光、4×5 矩阵、亮度蒙版与色调 | planned | `T6-FX-03`、`T6-FX-10a` 已有大部分：`LnvCanvasLayer::filters`；控件上是 `Node.filter`、`Control.boxShadow`，可以动画 | 亮度蒙版与大范围辉光（`T6-FX-04`）还没有 |
+| `MultiEffect`（图层模糊/阴影/发光/颜色矩阵/蒙版） | 高斯/Kawase 模糊、内外阴影、发光、4×5 矩阵、亮度蒙版与色调 | planned | `T6-FX-03`、`T6-FX-10a` 已有大部分：`LnvCanvasLayer::filters`；控件上是 `Node.filter`、`Control.boxShadow`，可以动画；大范围辉光是 `LNV_FILTER_BLOOM`（`T6-FX-04a`） | 亮度蒙版还没有 |
 | 背景滤镜与玻璃材质 | 延迟切分背景模糊、毛玻璃、液态玻璃与原生窗口材质 | planned | `T6-FX-05`、`T6-FX-10a` 已有大部分：`lnv_canvas_draw_backdrop`、`lnv_canvas_draw_glass`；控件上是 `Control.backdropFilter` | 液态玻璃控件（`T6-FX-10`）、原生窗口材质与透明交换链（`T6-FX-09`、`RFC-0030`）还没有 |
 | `Bloom` / 辉光与内置效果库 | 选择性/阈值辉光、暗角、色差、像素化、波浪、故障风、扫描线等 | planned | `T6-PAR-03` | `RFC-0029` 已 Accepted（§3.4、§3.6，内置效果预设默认关） |
 | `Blend` / 完整混合模式与 Porter-Duff | 全部 W3C/Photoshop 混合与合成模式 | planned | `T6-PAR-02` | `RFC-0029` 已 Accepted（§5.1） |

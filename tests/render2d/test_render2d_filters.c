@@ -6108,6 +6108,19 @@ static void run_filter_bloom_float(LnvGpuBackend backend)
     free(img);
 }
 
+/* The backdrop `user` points to, with the transform moved by (13, 7) and its rectangle back again. */
+static void bl_draw_moved_backdrop(LnvCanvas *c, void *user)
+{
+    LnvCanvasBackdrop b = *(const LnvCanvasBackdrop *)user;
+    LnvMat3 m = lnv_mat3_translate(13.0f, 7.0f);
+    ft_content(c, NULL);
+    b.rect.x -= 13.0f;
+    b.rect.y -= 7.0f;
+    lnv_canvas_push_transform(c, &m);
+    lnv_canvas_draw_backdrop(c, &b);
+    lnv_canvas_pop(c);
+}
+
 /* A bloom of what is behind a shape; and the pictures, passes and memory of many of them. */
 static void run_filter_bloom_resources(LnvGpuBackend backend)
 {
@@ -6133,6 +6146,9 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
         LNV_CHECK_OK(ft_render(&f, 1.0f, bl_bg, bd_draw_simple, &b));
         ft_read(&f);
         bl_compare(&f, want, bl_bg, false, 2, "backdrop");
+        LNV_CHECK_OK(ft_render(&f, 1.0f, bl_bg, bl_draw_moved_backdrop, &b));   /* what is behind stays as it is */
+        ft_read(&f);
+        bl_compare(&f, want, bl_bg, false, 2, "moved backdrop");
         free(want.p);
         free(lit.p);
         free(scene.p);

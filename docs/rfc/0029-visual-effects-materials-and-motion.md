@@ -76,7 +76,7 @@
    | 子模块 | 构建开关（暂定，首 PR 定稿） | 默认值 | 体积估算（实现后以 `map_size_breakdown.py` / `nm_size_breakdown.py` 实测回填） |
    | :--- | :--- | :---: | :--- |
    | 背景滤镜与液态玻璃 | `LNV_R2D_BACKDROP` | ON | 待实测回填（目标轻量着色器 + 池按需分配） |
-   | 辉光 Bloom | 随图层滤镜（`LNV_RENDER2D_FILTERS`），不单设开关 | ON | @SIZE@ |
+   | 辉光 Bloom | 随图层滤镜（`LNV_RENDER2D_FILTERS`），不单设开关 | ON | MSVC Release 约 23 KB（不含 GLES3） |
    | 内置效果库与光效预设（含低优散景/景深） | `LNV_R2D_EFFECT_PRESETS` | OFF（可选） | 待实测回填 |
    | 2D UI 粒子系统 | `LNV_R2D_PARTICLES` | OFF（可选） | 待实测回填 |
    | 平台窗口材质 | `LNV_PLAT_WINDOW_MATERIAL` | ON（随平台） | 待实测回填 |

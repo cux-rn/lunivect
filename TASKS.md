@@ -210,7 +210,7 @@
 > 只做各种软件都需要的基础资源、控件和效果；不移植、不重写任何现有软件。
 
 1. 合并已开的 PR，修完第 5 批全仓扫描核实过的问题。
-2. 通用基础里先做的（用真实的播放器 Opus 对照出来的缺口）：效果接到控件（`T6-FX-10a`）、封面网格与平滑滚动（`T5-OPUS-G`）、文本属性（`T5-OPUS-N`）、文件监视（`T5-OPUS-S`）、辉光（`T6-FX-04`）、外部音频引擎验证（`T5-OPUS-U`）。
+2. 通用基础里先做的（用真实的播放器 Opus 对照出来的缺口）：效果接到控件（`T6-FX-10a`）、封面网格与平滑滚动（`T5-OPUS-G`）、文本属性（`T5-OPUS-N`）、文件监视（`T5-OPUS-S`）、辉光（`T6-FX-04a`）、外部音频引擎验证（`T5-OPUS-U`）。
 3. 其余工作台、扩展控件、移动端和 3D 验证任务。
 4. 统一 1.0 发布（Phase R）。
 
@@ -296,7 +296,8 @@
 | T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | done (CI)（Neon，PR #392、#397，2026-12-22；扫描后的修正在待审分支） |
 | T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress（Claude；第 1、2 部分 PR #406、#417 已合入；渐进模糊、方向与缩放模糊、置换、卷积、图层样式、复合蒙版 not started） |
 | T6-FX-03b | `.cube` 调色文件解析器（1D 与 3D）+ `fuzz_cube_lut`，输出 `LNV_FILTER_COLOR_LUT` 的纹理布局（`RFC-0029` §3.2.2） | T6-FX-03 第 2 部分 | done (CI)（Neon，PR #419，经 #435 合入，2026-12-23） |
-| T6-FX-04 | Render2D 辉光 Bloom、帧反馈、网格扭曲、自定义滤镜模式与内置效果/光效预设 + GLES3 接线（`RFC-0029` §3.4–3.6） | T6-FX-03, T7-GPU-01 | not started |
+| T6-FX-04a | Render2D 辉光 `LNV_FILTER_BLOOM`，接到控件的 `filter`、布局文件与动画（`RFC-0029` §3.4） | T6-FX-03, T6-FX-10a | in progress（Claude，2026-12-24；分支 `claude/T6-FX-04-bloom`，等审查和 Metal 参考图） |
+| T6-FX-04b | Render2D 帧反馈、网格扭曲、自定义滤镜模式、内置效果与光效预设、UI 子树离屏纹理源（`RFC-0029` §3.5–3.7） | T6-FX-04a, T7-GPU-01 | not started |
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress（Claude；背景滤镜 PR #418 与液态玻璃 PR #425 已合入；自适应着色、背景放大镜、静态背景复用 not started） |
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
