@@ -13,7 +13,6 @@
     { "stage": "fragment", "entry": "ps_filter_noise" },
     { "stage": "fragment", "entry": "ps_filter_edge" },
     { "stage": "fragment", "entry": "ps_filter_outline" },
-    { "stage": "fragment", "entry": "ps_filter_bloom_down" },
     { "stage": "fragment", "entry": "ps_filter_bloom" }
   ],
   "bindings": {

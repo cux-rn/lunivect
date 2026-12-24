@@ -352,16 +352,38 @@ float3 bloom_light(float4 c, float4 t)
     return rgb * (max(max(soft, b - t.x), 0.0) / max(b, 1e-5));
 }
 
-// Halve the light: 13 averages of 2 x 2 texels (Jimenez, "Next Generation Post Processing in Call of Duty", 2014).
-// The first time it is taken from the image; averages brighter than white then count less, or one very bright pixel
-// would decide alone and flicker. What is no brighter adds up exactly.
+// The two steps of a bloom; one shader, since each has a fixed cost in every binary format.
+//
+// f_p[1].x = 0: halve the light, 13 averages of 2 x 2 texels of tex0 (Jimenez, "Next Generation Post Processing in Call
+// of Duty", 2014). The first time it is taken from the image; averages brighter than white then count less, or one very
+// bright pixel would decide alone and flicker. What is no brighter adds up exactly.
 // f_p[0] = see bloom_light, w = first time?
-float4 ps_filter_bloom_down(FilterVSOut i) : SV_Target0
+//
+// f_p[1].x = 1: add the light in tex1, on a grid twice as coarse, to tex0 (1:1). It is enlarged with a tent of 3 x 3
+// texels. A pixel is always a quarter of a texel off the middle of one, so four bilinear samples read exactly the same.
+// f_p[0] = (colour of the light, share of tex0 that stays)
+float4 ps_filter_bloom(FilterVSOut i) : SV_Target0
 {
     float2 uv = uv0_of(i.px);
     float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    uint k;
+    if (f_p[1].x > 0.5)
+    {
+        float2 at = uv1_of(i.px) / f_lim1.zw;
+        float2 mid = floor(at) + 0.5;
+        float2 side = step(mid, at) * 2.0 - 1.0;
+        [loop]
+        for (k = 0u; k < 4u; ++k)
+        {
+            float2 away = float2(k & 1u, k >> 1u);
+            float2 w = 0.625 - 0.25 * away;
+            sum.rgb += sample1((mid + side * (away * (22.0 / 15.0) - 0.3)) * f_lim1.zw).rgb * (w.x * w.y);
+        }
+        float4 src = sample0(uv) * f_p[0].w;
+        return float4(min(src.rgb + sum.rgb * f_p[0].rgb, 65504.0), src.a);
+    }
     [loop]
-    for (uint k = 0u; k < 13u; ++k)
+    for (k = 0u; k < 13u; ++k)
     {
         float2 at = k < 9u ? float2(k % 3u, k / 3u) * 2.0 - 2.0 : float2((k - 9u) & 1u, (k - 9u) >> 1u) * 2.0 - 1.0;
         float2 w = 2.0 - abs(at) * 0.5;                    // the nine two texels apart: a tent, half of it all
@@ -375,26 +397,6 @@ float4 ps_filter_bloom_down(FilterVSOut i) : SV_Target0
         sum += float4(c.rgb, 1.0) * share;
     }
     return float4(sum.rgb / sum.a, 1.0);
-}
-
-// Add the light in tex1, on a grid twice as coarse, to tex0 (1:1). It is enlarged with a tent of 3 x 3 texels. A pixel
-// is always a quarter of a texel off the middle of one, so four bilinear samples read exactly the same.
-// f_p[0] = (colour of the light, share of tex0 that stays)
-float4 ps_filter_bloom(FilterVSOut i) : SV_Target0
-{
-    float4 src = sample0(uv0_of(i.px)) * f_p[0].w;
-    float2 at = uv1_of(i.px) / f_lim1.zw;
-    float2 mid = floor(at) + 0.5;
-    float2 side = step(mid, at) * 2.0 - 1.0;
-    float3 light = float3(0.0, 0.0, 0.0);
-    [loop]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        float2 away = float2(k & 1u, k >> 1u);
-        float2 w = 0.625 - 0.25 * away;
-        light += sample1((mid + side * (away * (22.0 / 15.0) - 0.3)) * f_lim1.zw).rgb * (w.x * w.y);
-    }
-    return float4(min(src.rgb + light * f_p[0].rgb, 65504.0), src.a);
 }
 
 // Continue an image past its edges. f_p[0] = image (min uv, max uv) in tex0, f_p[1] = (mode, half texel x, y, 0)

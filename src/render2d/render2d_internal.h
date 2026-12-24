@@ -240,9 +240,8 @@ typedef uint32_t LnvR2dFilterShader_;
 #define LNV_R2D_FILTER_PS_NOISE 8u
 #define LNV_R2D_FILTER_PS_EDGE 9u
 #define LNV_R2D_FILTER_PS_OUTLINE 10u
-#define LNV_R2D_FILTER_PS_BLOOM_DOWN 11u
-#define LNV_R2D_FILTER_PS_BLOOM 12u
-#define LNV_R2D_FILTER_PS_COUNT 13u
+#define LNV_R2D_FILTER_PS_BLOOM 11u
+#define LNV_R2D_FILTER_PS_COUNT 12u
 
 typedef struct LnvR2dFilterRows_ {
     float v[11][4];

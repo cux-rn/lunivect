@@ -996,12 +996,12 @@ static LnvR2dFilterImage_ r2d_flt_bloom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIma
     rows.v[0][2] = lnv_r2d_target_is_linear_(color_format) ? 1.0f : 0.0f;
     rows.v[0][3] = 1.0f;
     for (k = 1u; k <= n; ++k) {
-        level[k] = r2d_flt_pass(b, LNV_R2D_FILTER_PS_BLOOM_DOWN, r2d_flt_bloom_cells(need[k], lit[k]), 1 << k, 1 << k, false,
+        level[k] = r2d_flt_pass(b, LNV_R2D_FILTER_PS_BLOOM, r2d_flt_bloom_cells(need[k], lit[k]), 1 << k, 1 << k, false,
                                 &level[k - 1u], NULL, 0.0f, 0.0f, &rows);
         rows.v[0][3] = 0.0f;
     }
     light = n > 0u ? level[n] : image;
-    memset(&rows, 0, sizeof(rows));
+    rows.v[1][0] = 1.0f;         /* from here on the shader enlarges */
     for (k = n; k > 1u; --k) {   /* the mean of the levels from k - 1 on */
         rows.v[0][0] = rows.v[0][1] = rows.v[0][2] = weight / (1.0f + weight);
         rows.v[0][3] = 1.0f / (1.0f + weight);
@@ -1292,7 +1292,6 @@ static LnvResult r2d_flt_pipeline(LnvRender2D *r, LnvR2dFilterShader_ which, Lnv
         case LNV_R2D_FILTER_PS_FADE: found = lnv_shader_render2d_filter_ps_filter_fade(sf, &sd); break;
         case LNV_R2D_FILTER_PS_NOISE: found = lnv_shader_render2d_filter_ps_filter_noise(sf, &sd); break;
         case LNV_R2D_FILTER_PS_EDGE: found = lnv_shader_render2d_filter_ps_filter_edge(sf, &sd); break;
-        case LNV_R2D_FILTER_PS_BLOOM_DOWN: found = lnv_shader_render2d_filter_ps_filter_bloom_down(sf, &sd); break;
         case LNV_R2D_FILTER_PS_BLOOM: found = lnv_shader_render2d_filter_ps_filter_bloom(sf, &sd); break;
         default: found = lnv_shader_render2d_filter_ps_filter_outline(sf, &sd); break;
         }
