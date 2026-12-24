@@ -366,6 +366,8 @@ FILTER_KEYS = {
     "innerShadow": _FILTER_SHADOW_KEYS,
     "outline": {"outer": ("pos", 0.0), "inner": ("pos", 0.0), "color": ("color", None)},
     "noise": {"amount": ("unit", None), "size": ("pos", 1.0), "seed": ("u32", 0), "color": ("bool", False)},
+    "bloom": {"radius": ("pos", None), "intensity": ("pos", 1.0), "threshold": ("unit", 0.0), "soft_knee": ("unit", 0.5),
+              "tint": ("color", (255, 255, 255, 255))},
 }
 MAX_SHADOWS = 8
 MAX_FILTERS = 16
@@ -1066,6 +1068,11 @@ def c_list_decl(ptype, parsed, sym):
             )
         elif kind == "outline":
             items.append(f"LNV_FLT_OUTLINE_({num(a['outer'])}, {num(a['inner'])}, {rgba(a['color'])})")
+        elif kind == "bloom":
+            items.append(
+                f"LNV_FLT_BLOOM_({num(a['radius'])}, {num(a['intensity'])}, {num(a['threshold'])}, {num(a['soft_knee'])}, "
+                f"{rgba(a['tint'])})"
+            )
         else:
             items.append(
                 f"LNV_FLT_NOISE_({num(a['amount'])}, {num(a['size'])}, {a['seed']}u, "
@@ -1197,6 +1204,9 @@ static inline LnvFilterOp lnv_mflt_outline_(float o, float i, uint8_t cr, uint8_
 static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint32_t fl) {
     LnvFilterOp r = {}; r.kind = LNV_FILTER_NOISE; r.u.noise = { a, s, seed, fl }; return r;
 }
+static inline LnvFilterOp lnv_mflt_bloom_(float ra, float in, float th, float kn, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_BLOOM; r.u.bloom = { ra, in, th, kn, { cr, cg, cb, ca }, 0u }; return r;
+}
 #define LNV_VAL_NONE_(t_) lnv_mval_none_(t_)
 #define LNV_VAL_BOOL_(v_) lnv_mval_bool_(v_)
 #define LNV_VAL_INT32_(v_) lnv_mval_int32_(v_)
@@ -1224,6 +1234,7 @@ static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint3
 #define LNV_FLT_MATRIX_(...) lnv_mflt_matrix_(LnvFilterColorMatrix{ { __VA_ARGS__ } })
 #define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) lnv_mflt_outline_((o_), (i_), (r_), (g_), (b_), (a_))
 #define LNV_FLT_NOISE_(a_, s_, seed_, f_) lnv_mflt_noise_((a_), (s_), (seed_), (f_))
+#define LNV_FLT_BLOOM_(ra_, in_, th_, kn_, r_, g_, b_, a_) lnv_mflt_bloom_((ra_), (in_), (th_), (kn_), (r_), (g_), (b_), (a_))
 #else
 #define LNV_VAL_NONE_(t_) { (t_), { false } }
 #define LNV_VAL_BOOL_(v_) { LNV_VALUE_BOOL, { .b = (v_) } }
@@ -1259,6 +1270,8 @@ static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint3
 #define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) \\
     { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u } } }
 #define LNV_FLT_NOISE_(a_, s_, seed_, f_) { LNV_FILTER_NOISE, 0u, { .noise = { (a_), (s_), (seed_), (f_) } } }
+#define LNV_FLT_BLOOM_(ra_, in_, th_, kn_, r_, g_, b_, a_) \\
+    { LNV_FILTER_BLOOM, 0u, { .bloom = { (ra_), (in_), (th_), (kn_), { (r_), (g_), (b_), (a_) }, 0u } } }
 #endif
 #endif /* LNV_META_VAL_HELPERS_DEFINED */
 """
@@ -1889,7 +1902,9 @@ def gen_layout_schema_json(model):
         }
         props = {} if type_name is None else {"type": {"const": type_name}}
         for key, (kind, default) in spec.items():
-            props[key] = kinds[kind] if default is None or kind == "color" else {**kinds[kind], "default": default}
+            if isinstance(default, tuple):
+                default = "#" + "".join(f"{c:02X}" for c in default)
+            props[key] = kinds[kind] if default is None else {**kinds[kind], "default": default}
         required = ([] if type_name is None else ["type"]) + [k for k, (_, d) in spec.items() if d is None]
         if type_name == "matrix":
             props["m"] = {"type": "array", "items": {"type": "number"}, "minItems": 20, "maxItems": 20}

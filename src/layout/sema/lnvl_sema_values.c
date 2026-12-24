@@ -814,6 +814,11 @@ static const LnvlEffectKey k_noise_keys_[] = {
     {"seed", LNVL_EKEY_SEED, false, 0.0f},
     {"color", LNVL_EKEY_BOOL, false, 0.0f},
 };
+static const LnvlEffectKey k_bloom_keys_[] = {
+    {"radius", LNVL_EKEY_POSITIVE, true, 0.0f}, {"intensity", LNVL_EKEY_POSITIVE, false, 1.0f},
+    {"threshold", LNVL_EKEY_UNIT, false, 0.0f}, {"soft_knee", LNVL_EKEY_UNIT, false, 0.5f},
+    {"tint", LNVL_EKEY_COLOR, false, 1.0f},
+};
 
 #define LNVL_EFFECT_KEYS_(array_) (array_), (uint32_t)(sizeof(array_) / sizeof((array_)[0]))
 static const struct {
@@ -831,6 +836,7 @@ static const struct {
     {"innerShadow", LNVL_EFFECT_KEYS_(k_filter_shadow_keys_)},
     {"outline", LNVL_EFFECT_KEYS_(k_outline_keys_)},
     {"noise", LNVL_EFFECT_KEYS_(k_noise_keys_)},
+    {"bloom", LNVL_EFFECT_KEYS_(k_bloom_keys_)},
 };
 #undef LNVL_EFFECT_KEYS_
 
@@ -913,7 +919,7 @@ static bool sema_parse_effect_type_(SemaCtx_ *S, LnvlTableView tb, LnvlRange spa
             (void)snprintf(hint, sizeof(hint), "did you mean '%s'?", near_name);
         } else {
             (void)snprintf(hint, sizeof(hint), "expected blur, saturate, brightness, contrast, matrix, dropShadow, "
-                           "innerShadow, outline or noise");
+                           "innerShadow, outline, noise or bloom");
         }
         sema_diag_(S, "LNVL3005", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(lnvl_field_value(fv)), msg, hint);
         return false;
@@ -982,7 +988,10 @@ static bool sema_parse_effect_(SemaCtx_ *S, LnvlValueView v, bool is_filter, Lnv
     if (is_filter && !sema_parse_effect_type_(S, tb, span, &e->type)) return false;
     keys = lnvl_effect_keys(e->type, &key_count);
     what = is_filter ? lnvl_effect_type_name(e->type) : "shadow";
-    for (k = 0u; k < key_count; k++) e->num[k] = keys[k].def;
+    for (k = 0u; k < key_count; k++) {
+        if (keys[k].kind == LNVL_EKEY_COLOR && keys[k].def > 0.0f) memset(e->rgba, 255, sizeof(e->rgba));
+        else e->num[k] = keys[k].def;
+    }
 
     for (i = 0u; i < cnt; i++) {
         LnvlFieldView fv;

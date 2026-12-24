@@ -77,6 +77,9 @@ static inline LnvFilterOp lnv_mflt_outline_(float o, float i, uint8_t cr, uint8_
 static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint32_t fl) {
     LnvFilterOp r = {}; r.kind = LNV_FILTER_NOISE; r.u.noise = { a, s, seed, fl }; return r;
 }
+static inline LnvFilterOp lnv_mflt_bloom_(float ra, float in, float th, float kn, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
+    LnvFilterOp r = {}; r.kind = LNV_FILTER_BLOOM; r.u.bloom = { ra, in, th, kn, { cr, cg, cb, ca }, 0u }; return r;
+}
 #define LNV_VAL_NONE_(t_) lnv_mval_none_(t_)
 #define LNV_VAL_BOOL_(v_) lnv_mval_bool_(v_)
 #define LNV_VAL_INT32_(v_) lnv_mval_int32_(v_)
@@ -104,6 +107,7 @@ static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint3
 #define LNV_FLT_MATRIX_(...) lnv_mflt_matrix_(LnvFilterColorMatrix{ { __VA_ARGS__ } })
 #define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) lnv_mflt_outline_((o_), (i_), (r_), (g_), (b_), (a_))
 #define LNV_FLT_NOISE_(a_, s_, seed_, f_) lnv_mflt_noise_((a_), (s_), (seed_), (f_))
+#define LNV_FLT_BLOOM_(ra_, in_, th_, kn_, r_, g_, b_, a_) lnv_mflt_bloom_((ra_), (in_), (th_), (kn_), (r_), (g_), (b_), (a_))
 #else
 #define LNV_VAL_NONE_(t_) { (t_), { false } }
 #define LNV_VAL_BOOL_(v_) { LNV_VALUE_BOOL, { .b = (v_) } }
@@ -139,6 +143,8 @@ static inline LnvFilterOp lnv_mflt_noise_(float a, float s, uint32_t seed, uint3
 #define LNV_FLT_OUTLINE_(o_, i_, r_, g_, b_, a_) \
     { LNV_FILTER_OUTLINE, 0u, { .outline = { (o_), (i_), { (r_), (g_), (b_), (a_) }, 0u } } }
 #define LNV_FLT_NOISE_(a_, s_, seed_, f_) { LNV_FILTER_NOISE, 0u, { .noise = { (a_), (s_), (seed_), (f_) } } }
+#define LNV_FLT_BLOOM_(ra_, in_, th_, kn_, r_, g_, b_, a_) \
+    { LNV_FILTER_BLOOM, 0u, { .bloom = { (ra_), (in_), (th_), (kn_), { (r_), (g_), (b_), (a_) }, 0u } } }
 #endif
 #endif /* LNV_META_VAL_HELPERS_DEFINED */
 

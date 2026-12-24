@@ -1775,7 +1775,9 @@ static const char k_fx_all_[] =
     "    { type = \"dropShadow\", x = 1, y = 2, sigma = 3, spread = 4, color = \"#01020304\", intensity = 5 },\n"
     "    { type = \"innerShadow\", color = \"#FFF\" },\n"
     "    { type = \"outline\", outer = 1, inner = 2, color = \"#FF0000\" },\n"
-    "    { type = \"noise\", amount = 1, size = 2, seed = 4294967295, color = true }, { type = \"noise\", amount = 0 } };\n"
+    "    { type = \"noise\", amount = 1, size = 2, seed = 4294967295, color = true }, { type = \"noise\", amount = 0 },\n"
+    "    { type = \"bloom\", radius = 12 },\n"
+    "    { type = \"bloom\", tint = \"#0A141E28\", soft_knee = 0.25, threshold = 0.75, intensity = 3, radius = 0.5 } };\n"
     "  { Panel; boxShadow = {}; filter = { }; backdropFilter = nil; };\n"
     "}\n";
 
@@ -1783,7 +1785,7 @@ static void check_effects_(const LnvlSemaDoc *doc)
 {
     const LnvlSemaEffect *e = doc->effects;
     uint32_t i, shadows = 0u, filters = 0u, empty = 0u;
-    LNV_REQUIRE(doc->effect_count == 12u);
+    LNV_REQUIRE(doc->effect_count == 14u);
     for (i = 0u; i < doc->val_count; i++) {
         const LnvlSemaVal *v = &doc->vals[i];
         if (v->kind != LNVL_VALP_SHADOWS && v->kind != LNVL_VALP_FILTERS) continue;
@@ -1793,7 +1795,7 @@ static void check_effects_(const LnvlSemaDoc *doc)
         else filters += v->u.list.count;
     }
     LNV_CHECK_EQ_INT(shadows, 2u);
-    LNV_CHECK_EQ_INT(filters, 10u);
+    LNV_CHECK_EQ_INT(filters, 12u);
     LNV_CHECK_EQ_INT(empty, 2u);
     LNV_CHECK(e[0].type == LNVL_EFFECT_SHADOW && e[0].num[0] == 0.0f && e[0].num[1] == 4.0f && e[0].num[2] == 12.0f &&
               e[0].num[3] == 0.0f && e[0].rgba[3] == 0x66u && e[0].on == 0u);
@@ -1813,6 +1815,10 @@ static void check_effects_(const LnvlSemaDoc *doc)
     LNV_CHECK(e[10].type == LNVL_EFFECT_NOISE && e[10].num[0] == 1.0f && e[10].num[1] == 2.0f &&
               e[10].seed == UINT32_MAX && e[10].on == 1u);
     LNV_CHECK(e[11].num[0] == 0.0f && e[11].num[1] == 1.0f && e[11].seed == 0u && e[11].on == 0u);
+    LNV_CHECK(e[12].type == LNVL_EFFECT_BLOOM && e[12].num[0] == 12.0f && e[12].num[1] == 1.0f && e[12].num[2] == 0.0f &&
+              e[12].num[3] == 0.5f && e[12].rgba[0] == 255u && e[12].rgba[1] == 255u && e[12].rgba[2] == 255u && e[12].rgba[3] == 255u);
+    LNV_CHECK(e[13].num[0] == 0.5f && e[13].num[1] == 3.0f && e[13].num[2] == 0.75f && e[13].num[3] == 0.25f &&
+              e[13].rgba[0] == 10u && e[13].rgba[1] == 20u && e[13].rgba[2] == 30u && e[13].rgba[3] == 40u);
 }
 
 /* Give the file a CRC that fits, so that what comes after that check is reached. */
@@ -1863,6 +1869,13 @@ static void test_effects_literals(void)
         {"filter = { { type = \"noise\", amount = 1, seed = -1 } }", "LNVL3004", "'seed'", "-1"},
         {"filter = { { type = \"noise\", amount = 1, seed = 4294967296 } }", "LNVL3004", "'seed'", NULL},
         {"filter = { { type = \"noise\", amount = 1, seed = 1.5 } }", "LNVL3003", "'seed'", "1.5"},
+        {"filter = { { type = \"bloom\", intensity = 1 } }", "LNVL3003", "needs 'radius'", NULL},
+        {"filter = { { type = \"bloom\", radius = -1 } }", "LNVL3004", "'radius'", NULL},
+        {"filter = { { type = \"bloom\", radius = 1, intensity = -1 } }", "LNVL3004", "'intensity'", NULL},
+        {"filter = { { type = \"bloom\", radius = 1, threshold = 1.5 } }", "LNVL3004", "'threshold'", NULL},
+        {"filter = { { type = \"bloom\", radius = 1, soft_knee = -0.5 } }", "LNVL3004", "'soft_knee'", NULL},
+        {"filter = { { type = \"bloom\", radius = 1, tint = 4 } }", "LNVL3003", "'tint'", "4"},
+        {"filter = { { type = \"bloom\", radius = 1, color = \"#FFF\" } }", "LNVL3002", "color", NULL},
         {"filter = { { type = \"outline\", outer = -1, color = \"#000\" } }", "LNVL3004", "'outer'", NULL},
         {"filter = { { type = \"matrix\", m = { 1, 2, 3 } } }", "LNVL3003", "20 numbers", "{ 1, 2, 3 }"},
         {"filter = { { type = \"matrix\" } }", "LNVL3003", "needs 'm'", NULL},
@@ -1898,8 +1911,9 @@ static void test_effects_literals(void)
         const struct { uint32_t effect, num; float value; } nums[] = {
             {0u, 0u, (float)NAN}, {0u, 2u, -1.0f}, {2u, 0u, (float)INFINITY}, {3u, 0u, -1.0f}, {6u, 19u, (float)NAN},
             {7u, 2u, -0.5f}, {7u, 4u, -1.0f}, {9u, 1u, -1.0f}, {10u, 0u, 1.5f}, {10u, 1u, -1.0f},
+            {12u, 0u, -1.0f}, {12u, 1u, (float)NAN}, {13u, 2u, 1.5f}, {13u, 3u, -0.5f},
         };
-        for (k = 0u; k < 13u; k++) {
+        for (k = 0u; k < 17u; k++) {
             uint8_t *bytes = NULL;
             size_t n = 0u;
             uint32_t shadows = UINT32_MAX;
@@ -1907,19 +1921,19 @@ static void test_effects_literals(void)
                 if (doc->vals[v].kind == LNVL_VALP_SHADOWS && doc->vals[v].u.list.count == 2u) shadows = v;
             }
             LNV_REQUIRE(shadows != UINT32_MAX);
-            keep = doc->effects[k < 10u ? nums[k].effect : 1u];
-            if (k < 10u) doc->effects[nums[k].effect].num[nums[k].num] = nums[k].value;
-            if (k == 10u) doc->effects[1].on = 2u;
-            if (k == 11u) doc->vals[shadows].kind = LNVL_VALP_FILTERS;      /* shadows where filters should be */
-            if (k == 12u) doc->effects[1].on = 0u;                          /* still fine */
+            keep = doc->effects[k < 14u ? nums[k].effect : 1u];
+            if (k < 14u) doc->effects[nums[k].effect].num[nums[k].num] = nums[k].value;
+            if (k == 14u) doc->effects[1].on = 2u;
+            if (k == 15u) doc->vals[shadows].kind = LNVL_VALP_FILTERS;      /* shadows where filters should be */
+            if (k == 16u) doc->effects[1].on = 0u;                          /* still fine */
             LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bytes, &n));
             back = NULL;
-            if (lnvl_binary_decode(bytes, n, al, &back, err, sizeof(err)) != (k == 12u ? LNV_OK : LNV_ERR_INVALID_DATA)) {
+            if (lnvl_binary_decode(bytes, n, al, &back, err, sizeof(err)) != (k == 16u ? LNV_OK : LNV_ERR_INVALID_DATA)) {
                 lnv_test_failf(__FILE__, __LINE__, "case %u", (unsigned)k);
             }
             lnvl_sema_doc_destroy(back);
             lnv_free(al, bytes, n, 1u);
-            doc->effects[k < 10u ? nums[k].effect : 1u] = keep;
+            doc->effects[k < 14u ? nums[k].effect : 1u] = keep;
             doc->vals[shadows].kind = LNVL_VALP_SHADOWS;
             doc->vals[shadows].u.list.count = 2u;
         }

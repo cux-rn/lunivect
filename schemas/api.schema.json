@@ -14616,6 +14616,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvFilterBloom",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFilterOp",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
@@ -14834,6 +14839,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_FILTER_BLOOM",
+          "header": "lunivect/render2d.h",
+          "value": "10u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_FILTER_TILE_DECAL",
           "header": "lunivect/render2d.h",
           "value": "0u",
@@ -14919,6 +14930,12 @@
         },
         {
           "name": "LNV_FILTER_NOISE_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_BLOOM_ONLY",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
           "stability": "stable"

@@ -696,6 +696,44 @@
               }
             },
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "radius"
+            ],
+            "properties": {
+              "type": {
+                "const": "bloom"
+              },
+              "radius": {
+                "type": "number",
+                "minimum": 0
+              },
+              "intensity": {
+                "type": "number",
+                "minimum": 0,
+                "default": 1.0
+              },
+              "threshold": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "default": 0.0
+              },
+              "soft_knee": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "default": 0.5
+              },
+              "tint": {
+                "$ref": "#/$defs/Color",
+                "default": "#FFFFFFFF"
+              }
+            },
+            "additionalProperties": false
           }
         ]
       }
