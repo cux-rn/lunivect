@@ -300,13 +300,17 @@ static void lnv_uidrag_finish_(LnvUi *ui, LnvUiDrag_ *d, const LnvDragFinishEven
 static void lnv_uidrag_cancel_(LnvUi *ui, LnvUiDrag_ *d, bool button_down)
 {
     LnvDragFinishEventArgs a;
-    uint64_t out_id = d->out_id;
-    bool outside = d->stage == LNV_UIDRAG_OUTSIDE_;
+    uint64_t out_id;
+    uint32_t serial = d->serial;
+    bool outside;
     if (d->own == NULL || d->stage >= LNV_UIDRAG_DROPPING_) return;
+    if (d->head.has_pointer && !d->closing) lnv_uiev_set_cursor_(ui, LNV_CURSOR_DEFAULT);
+    if (d->serial != serial) return; /* the host has ended it in there */
+    out_id = d->out_id;
+    outside = d->stage == LNV_UIDRAG_OUTSIDE_;
     a = lnv_uidrag_end_args_(d);
     a.cancelled = true;
     if (outside) a.position = lnv_vec2(NAN, NAN);
-    if (d->head.has_pointer && !d->closing) lnv_uiev_set_cursor_(ui, LNV_CURSOR_DEFAULT);
     if (button_down && d->head.has_pointer) {
         d->dead = true;
         d->dead_viewport = d->viewport;

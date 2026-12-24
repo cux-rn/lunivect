@@ -55,6 +55,7 @@ struct DrUi {
     uint32_t count;
     uint32_t cursor_calls;
     LnvSystemCursor cursor;
+    void (*on_cursor)(DrUi *f);  /* what the application does when it is told of the cursor */
     LnvViewportId viewport;      /* where dr_pointer happens */
 };
 
@@ -188,6 +189,7 @@ static LnvResult dr_host_cursor(void *user, LnvSystemCursor cursor)
     DrUi *f = (DrUi *)user;
     f->cursor = cursor;
     f->cursor_calls++;
+    if (f->on_cursor != NULL) f->on_cursor(f);
     return LNV_OK;
 }
 
@@ -865,6 +867,169 @@ static void test_destroyed_in_handlers(void)
             dr_close(&s.f);
         }
     }
+}
+
+static float dr_offset(DrUi *f, LnvNode view);
+
+/* The application does something in the hit_test of a control of its own, or when it is told of the cursor (KI-2068). */
+enum { DR_ENDS_SOURCE, DR_ENDS_CANCEL, DR_ENDS_BOX, DR_ENDS_ITSELF, DR_ENDS_ALL, DR_ENDS_ANOTHER, DR_ENDS_COUNT };
+
+typedef struct DrEnds {
+    DrScene *s;
+    LnvNode hit;        /* the control with the hit_test */
+    uint32_t what;
+    uint32_t left;      /* in the call that is so many away, 0: not at all */
+    bool in_cursor;
+    uint32_t finishes, others; /* onDragFinish of the card and of the box */
+    uint32_t started;   /* drags of the box */
+    LnvNode view;       /* a view that scrolls, and where it was then */
+    float offset;
+} DrEnds;
+
+static DrEnds g_dr_ends;
+
+static void dr_ends_now(void)
+{
+    DrScene *s = g_dr_ends.s;
+    LnvUi *ui = s->f.ui;
+    if (g_dr_ends.left == 0u || --g_dr_ends.left != 0u) return;
+    if (g_dr_ends.view.id != 0u) g_dr_ends.offset = dr_offset(&s->f, g_dr_ends.view);
+    switch (g_dr_ends.what) {
+    case DR_ENDS_SOURCE: lnv_node_destroy(ui, s->card->node); break;
+    case DR_ENDS_CANCEL: LNV_CHECK_OK(lnv_ui_cancel_drag(ui)); break;
+    case DR_ENDS_BOX: lnv_node_destroy(ui, s->box->node); break;
+    case DR_ENDS_ITSELF: lnv_node_destroy(ui, g_dr_ends.hit); break;
+    case DR_ENDS_ALL: lnv_node_destroy(ui, s->board); break;
+    default: { /* the source goes, and the next drag begins */
+        LnvUiDragDesc d = lnv_ui_drag_desc_default();
+        d.local_type = "app/card";
+        lnv_node_destroy(ui, s->card->node);
+        if (lnv_ui_start_drag(ui, s->box->node, &d) == LNV_OK) g_dr_ends.started++;
+        break;
+    }
+    }
+}
+
+static bool dr_ends_hit_test(const LnvWidgetSelf *self, LnvVec2 pt)
+{
+    LNV_UNUSED(self);
+    if (!g_dr_ends.in_cursor) dr_ends_now();
+    return pt.x >= 0.0f && pt.y >= 0.0f && pt.x < 80.0f && pt.y < 60.0f;
+}
+
+static void dr_ends_cursor(DrUi *f)
+{
+    LNV_UNUSED(f);
+    if (g_dr_ends.in_cursor) dr_ends_now();
+}
+
+static void dr_ends_finish_hook(DrNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    if (self == g_dr_ends.s->card) g_dr_ends.finishes++;
+    else g_dr_ends.others++;
+}
+
+/* A control of the class with the hit_test at `r`, over everything else. */
+static LnvNode dr_ends_control(DrScene *s, LnvRect r)
+{
+    static LnvWidgetCallbacks callbacks;
+    LnvWidgetClassDesc cd;
+    LnvWidgetClassId id = 0u;
+    LnvNode n = { 0u };
+    callbacks = lnv_widget_callbacks_init();
+    callbacks.hit_test = dr_ends_hit_test;
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.name = "Ends";
+    cd.base = "Control";
+    cd.callbacks = &callbacks;
+    LNV_CHECK_OK(lnv_ui_register_widget(s->f.ui, &cd, &id));
+    LNV_CHECK_OK(lnv_node_create(s->f.ui, id, &n));
+    LNV_CHECK_OK(lnv_node_append(s->f.ui, s->board, n));
+    LNV_CHECK_OK(lnv_node_set_length(s->f.ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(r.x)));
+    LNV_CHECK_OK(lnv_node_set_length(s->f.ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(r.y)));
+    LNV_CHECK_OK(lnv_node_set_length(s->f.ui, n, LNV_PROP_WIDTH, lnv_length_dp(r.w)));
+    LNV_CHECK_OK(lnv_node_set_length(s->f.ui, n, LNV_PROP_HEIGHT, lnv_length_dp(r.h)));
+    LNV_CHECK_OK(lnv_node_set_enum(s->f.ui, n, LNV_PROP_CURSOR, LNV_CURSOR_POINTER));
+    return n;
+}
+
+/* false: the application was not called that often. */
+static bool dr_ends_once(uint32_t script, uint32_t nth)
+{
+    DrScene s;
+    DrUi *f = &s.f;
+    uint32_t i;
+    bool reached;
+    if (!dr_scene(&s)) return false;
+    f->quiet = true;
+    g_dr_ends.s = &s;
+    g_dr_ends.left = 0u;
+    g_dr_ends.finishes = g_dr_ends.others = g_dr_ends.started = 0u;
+    g_dr_ends.view.id = 0u;
+    g_dr_ends.hit = dr_ends_control(&s, lnv_rect(200.0f, 10.0f, 80.0f, 60.0f));
+    f->on_cursor = dr_ends_cursor;
+    s.card->desc.text = "what is dragged"; /* has to be there still when the types are compared */
+    s.card->desc.flags = LNV_UI_DRAG_NO_PREVIEW;
+    s.card->hook = s.box->hook = dr_ends_finish_hook;
+    s.card->hook_in = s.box->hook_in = LNV_UI_EVENT_DRAG_FINISH;
+    dr_types(s.box, "text/plain");
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, s.card->node, LNV_PROP_CURSOR, LNV_CURSOR_POINTER));
+    dr_step(f, 16);
+    dr_down(f, 20.0f, 20.0f);
+    g_dr_ends.left = nth;
+    dr_move(f, 60.0f, 100.0f);
+    dr_move(f, 110.0f, 20.0f);
+    switch (script) {
+    case 0u: /* here and there, and dropped after a while */
+        dr_move(f, 210.0f, 20.0f);
+        dr_step(f, 16);
+        dr_move(f, 120.0f, 30.0f);
+        dr_step(f, 800);
+        dr_up(f, 120.0f, 30.0f);
+        break;
+    case 1u:
+        dr_move(f, 210.0f, 20.0f);
+        dr_key(f, LNV_EVENT_KEY_DOWN, LNV_KEY_ESCAPE, 0u, false);
+        dr_up(f, 210.0f, 20.0f);
+        break;
+    case 2u: dr_up(f, 110.0f, 20.0f); break;
+    default:
+        dr_move(f, 60.0f, 200.0f);
+        dr_window(f, LNV_EVENT_WINDOW_FOCUS_LOST);
+        dr_up(f, 60.0f, 200.0f);
+        break;
+    }
+    reached = g_dr_ends.left == 0u;
+    g_dr_ends.left = 0u;
+    for (i = 0u; i < 3u; ++i) dr_step(f, 16);
+    LNV_CHECK_EQ_U64(g_dr_ends.finishes, s.card->started == LNV_OK ? 1u : 0u); /* each drag is told of its end once */
+    LNV_CHECK_EQ_U64(g_dr_ends.others, g_dr_ends.started);
+    LNV_CHECK(!lnv_uidrag_get_(f->ui)->over && lnv_uidrag_get_(f->ui)->own == NULL);
+    LNV_CHECK_EQ_U64(f->ui->callback_depth, 0u);
+    dr_close(f);
+    return reached;
+}
+
+static void test_ended_while_the_library_asks(void)
+{
+    uint32_t in_cursor, what, script, nth, times = 0u;
+    for (in_cursor = 0u; in_cursor < 2u; ++in_cursor) {
+        for (what = 0u; what < DR_ENDS_COUNT; ++what) {
+            for (script = 0u; script < 4u; ++script) {
+                g_dr_ends.in_cursor = in_cursor != 0u;
+                g_dr_ends.what = what;
+                for (nth = 1u; dr_ends_once(script, nth); ++nth) times++;
+                if (lnv_test_current_failed()) {
+                    printf("  %s, action %u, script %u, call %u\n", in_cursor != 0u ? "set_cursor" : "hit_test", (unsigned)what,
+                           (unsigned)script, (unsigned)nth);
+                    return;
+                }
+            }
+        }
+    }
+    LNV_CHECK(times > 300u);
 }
 
 /* ==== Who is asked ============================================================================ */
@@ -1545,6 +1710,39 @@ static void test_edge_scroll_nested(void)
 }
 
 /* ==== Fingers and pens ======================================================================== */
+
+/* A view does not scroll any more for a drag that the application has ended in the hit test for that (KI-2068). */
+static void test_ended_while_it_scrolls(void)
+{
+    uint32_t nth;
+    for (nth = 1u; nth < 9u; ++nth) {
+        DrScene s;
+        uint32_t i;
+        if (!dr_scene(&s)) return;
+        s.f.quiet = true;
+        g_dr_ends.s = &s;
+        g_dr_ends.in_cursor = false;
+        g_dr_ends.what = DR_ENDS_CANCEL;
+        g_dr_ends.left = 0u;
+        g_dr_ends.view = dr_scroll_view(&s.f, s.board, lnv_rect(200.0f, 100.0f, 100.0f, 100.0f), 1000.0f);
+        g_dr_ends.hit = dr_ends_control(&s, lnv_rect(0.0f, 200.0f, 80.0f, 60.0f));
+        dr_step(&s.f, 16);
+        dr_down(&s.f, 20.0f, 20.0f);
+        dr_move(&s.f, 60.0f, 100.0f);
+        dr_move(&s.f, 250.0f, 198.0f);
+        for (i = 0u; i < 5u; ++i) dr_step(&s.f, 16);
+        LNV_CHECK(dr_offset(&s.f, g_dr_ends.view) > 0.0f);
+        g_dr_ends.left = nth;
+        for (i = 0u; i < 9u && g_dr_ends.left != 0u; ++i) dr_step(&s.f, 16);
+        LNV_CHECK_EQ_U64(g_dr_ends.left, 0u);
+        LNV_CHECK_NEAR(dr_offset(&s.f, g_dr_ends.view), g_dr_ends.offset, 0.0f);
+        dr_close(&s.f);
+        if (lnv_test_current_failed()) {
+            printf("  call %u\n", (unsigned)nth);
+            return;
+        }
+    }
+}
 
 static void dr_touch(DrUi *f, LnvEventType type, uint64_t id, float x, float y)
 {
@@ -4793,6 +4991,8 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.escape", test_escape},
     {"ui.drag.let_go_over_nothing", test_let_go_over_nothing},
     {"ui.drag.destroyed_in_handlers", test_destroyed_in_handlers},
+    {"ui.drag.ended_while_the_library_asks", test_ended_while_the_library_asks},
+    {"ui.drag.ended_while_it_scrolls", test_ended_while_it_scrolls},
     {"ui.drag.parent_is_asked_after_a_refusal", test_parent_is_asked_after_a_refusal},
     {"ui.drag.leave_comes_first", test_leave_comes_first},
     {"ui.drag.layout_changes_below", test_layout_changes_below},

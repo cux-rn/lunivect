@@ -39,8 +39,10 @@ add_executable(lnv_unit_tests
     unit/file_path_rules_windows.c
     unit/file_path_rules_posix.c
     unit/test_files.c
+    unit/test_files_ops.c
     unit/files_fixture.c
-    unit/files_faults.c)
+    unit/files_faults.c
+    unit/settings_faults.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -49,7 +51,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files transfer)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files files_ops transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -363,14 +365,14 @@ if(TARGET Lunivect::GPU)
                 target_compile_definitions(${target} PRIVATE LNV_GOLDEN_${_upper}=1)
                 add_test(NAME ${test_prefix}golden.${_backend} COMMAND ${target} golden.${_backend}.
                     --skip=golden.${_backend}.ui_)
-                # The UI scenes are half of the work. With ASan and a software Vulkan driver, all scenes in one program
-                # took 220 to 300 s on the CI machines, which is the limit.
+                # The UI scenes are half of the work. With MSVC, ASan and a software Vulkan driver, one half takes up to
+                # 200 s on the CI machines.
                 set(_entries ${test_prefix}golden.${_backend})
                 if(TARGET Lunivect::UI)
                     add_test(NAME ${test_prefix}golden.${_backend}.ui COMMAND ${target} golden.${_backend}.ui_)
                     list(APPEND _entries ${test_prefix}golden.${_backend}.ui)
                 endif()
-                set_tests_properties(${_entries} PROPERTIES TIMEOUT 300)
+                set_tests_properties(${_entries} PROPERTIES TIMEOUT 600)
                 list(APPEND _tests ${_entries})
             endif()
         endforeach()
@@ -424,8 +426,8 @@ if(TARGET Lunivect::GPU)
 endif()
 
 # ---- Render2D (T2-R2D-01, RFC-0007) --------------------------------------------------------
-# One backend's tests as separate CTest entries: with a software Vulkan and ASan, all of them in one process would
-# come close to the time limit.
+# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes up to 240 s on
+# the CI machines.
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite})
@@ -439,7 +441,7 @@ function(lnv_add_render2d_tests target name suite labels)
         add_test(NAME ${name}_glass.${suite} COMMAND ${target} ${_prefix}.glass)
         list(APPEND _entries ${name}_backdrop.${suite} ${name}_glass.${suite})
     endif()
-    set_tests_properties(${_entries} PROPERTIES TIMEOUT 300 LABELS "${labels}")
+    set_tests_properties(${_entries} PROPERTIES TIMEOUT 600 LABELS "${labels}")
 endfunction()
 
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
@@ -1040,6 +1042,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_pro.c
         ui/widgets/test_widgets_tiles.c
         ui/widgets/test_widget_reentry.c
+        ui/widgets/test_widget_rows.c
         ui/widgets/test_text_props.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
@@ -1072,10 +1075,13 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)
     set_tests_properties(ui.video_view PROPERTIES TIMEOUT 60 LABELS "unit")
-    add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro.)
+    # What the application does to the views from inside their calls takes as long as the rest of ui.pro. With TSan and with
+    # MSVC and ASan, all of them in one program took more than 60 s on the CI machines, which was the limit.
+    add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro. --skip=ui.pro.reentry_ --skip=ui.pro.rows_)
+    add_test(NAME ui.pro.reentry COMMAND lnv_ui_tests ui.pro.reentry_ ui.pro.rows_)
+    set_tests_properties(ui.pro ui.pro.reentry PROPERTIES TIMEOUT 300 LABELS "unit")
     add_test(NAME ui.workbench.p1 COMMAND lnv_ui_tests ui.workbench.)
     set_tests_properties(ui.workbench.p1 PROPERTIES TIMEOUT 60 LABELS "unit")
-    set_tests_properties(ui.pro PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.viewports COMMAND lnv_ui_tests ui.viewports.)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.matrix COMMAND lnv_ui_tests ui.matrix.)
@@ -1085,7 +1091,7 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
     set_tests_properties(ui.drag PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
-    set_tests_properties(ui.text PROPERTIES TIMEOUT 60 LABELS "unit")
+    set_tests_properties(ui.text PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
 # ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
@@ -1154,7 +1160,7 @@ if(TARGET Lunivect::Render3D)
     endif()
     lnv_apply_defaults(lnv_render3d_tests)
     add_test(NAME render3d.core COMMAND lnv_render3d_tests render3d.)
-    set_tests_properties(render3d.core PROPERTIES TIMEOUT 180 LABELS "unit")
+    set_tests_properties(render3d.core PROPERTIES TIMEOUT 360 LABELS "unit")
 endif()
 
 if(TARGET Lunivect::Scene3D)

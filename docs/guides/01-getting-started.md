@@ -201,4 +201,28 @@ lnv_dir_close(dir);
 - 没有“文件存不存在”的函数：等用到答案时它可能已经变了。直接做想做的事，看返回什么。
 - 超过 260 个字符的路径在 Windows 上也能用，包括 `lnv_fs_read_all`、资源包和设置存储，不需要改清单。
 
+## 1.9 保存、改名、删除
+
+也在 `lunivect/core/files.h` 里。保存用户的文档用 `lnv_fs_write_all`：先写到旁边的临时文件，落盘之后一步换上去，所以断电或者磁盘满都不会弄坏原来的文件。
+
+```c
+const char *text = "track 1\n";
+/* Replace the old file; if the path is a link, keep it and save to the file it leads to. */
+LnvResult r = lnv_fs_make_dir("exports/2026", LNV_FS_PARENTS);
+if (r == LNV_OK) r = lnv_fs_write_all("exports/2026/list.txt", text, strlen(text), LNV_FS_REPLACE | LNV_FS_FOLLOW_LINKS);
+if (r == LNV_ERR_NO_SPACE) fprintf(stderr, "the disk is full; the old file is still there\n");
+
+/* Without LNV_FS_REPLACE nothing is ever lost: */
+r = lnv_fs_rename("exports/2026/list.txt", "exports/2026/songs.txt", 0u);
+if (r == LNV_ERR_ALREADY_EXISTS) printf("ask whether to replace it\n");
+if (r == LNV_ERR_UNSUPPORTED) printf("on another volume: copy it, then delete it\n");
+r = lnv_fs_remove("exports/2026/songs.txt");
+```
+
+- 默认什么也不覆盖，要覆盖就给 `LNV_FS_REPLACE`。文件夹永远不会被盖掉。
+- 用户的文档给 `LNV_FS_REPLACE | LNV_FS_FOLLOW_LINKS`；口令、令牌这类文件加上 `LNV_FS_PRIVATE`（POSIX 上只有自己能读）。
+- `lnv_fs_remove` 直接删除，不进回收站；只删文件、链接和空文件夹。
+- `lnv_fs_disk_space` 查还剩多少空间，`lnv_fs_current_dir` 取当前文件夹。空间只能用来提前提醒：写的时候仍然可能不够，要看 `lnv_fs_write_all` 的结果。
+- 这些函数都要等磁盘，大文件放到工作线程里。
+
 下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。

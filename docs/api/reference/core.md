@@ -2474,7 +2474,8 @@ For the user's own files, anywhere. For resources of the application use fs.h, w
 Everything here waits for the disk or the network: call it from a worker thread if the user interface must not stop.
 
 Paths are UTF-8, at most LNV_FS_MAX_PATH_BYTES long, absolute or relative to the current folder. '/' at the end does not
-count. On Windows they are taken like this, always:
+count. macOS and iOS take 1023 bytes, and a link in the path counts together with what comes behind it: more than that is
+LNV_ERR_LIMIT_EXCEEDED. On Windows paths are taken like this, always:
   - '/' and '\' both work, "." and ".." are resolved in the text, and long paths work without a manifest.
   - Names are taken as they are. "NUL" and "a." are names of files, which exist if a program such as WSL made them; the
     functions that make something new refuse them, because most other programs cannot use them. Files opened with
@@ -2504,6 +2505,9 @@ What a function may do; each function says which ones it takes, and refuses the 
 
 ```c
 #define LNV_FS_FOLLOW_LINKS 0x1u   /* if the path itself is a link, use what it leads to */
+#define LNV_FS_REPLACE      0x2u   /* replace an existing file; without it LNV_ERR_ALREADY_EXISTS. Never replaces a folder */
+#define LNV_FS_PARENTS      0x4u   /* also create the missing folders above; it is fine if the folder exists */
+#define LNV_FS_PRIVATE      0x8u   /* what is created is for this user only (folders 0700, files 0600); no effect on Windows */
 ```
 
 #### `LnvFileType`
@@ -2661,6 +2665,110 @@ LNV_API void lnv_dir_close(LnvDir *dir);
 ```
 
 Accepts NULL. @thread as the LnvDir @ownership Consumes `dir`. @return None. @stability experimental
+
+#### `lnv_fs_make_dir`
+
+```c
+LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);
+```
+
+Create a folder. LNV_FS_PARENTS also makes those above that are missing; they stay if a later one cannot be made.
+"a/b/../c" then makes "a/b" too, except on Windows, where "b/.." is taken out of the text first.
+@thread any-thread (blocks)
+@param flags LNV_FS_PARENTS, LNV_FS_PRIVATE.
+@return LNV_OK, LNV_ERR_ALREADY_EXISTS (without LNV_FS_PARENTS; with it, if something that is not a folder is in the
+        way), LNV_ERR_NOT_FOUND (the folder above is missing), LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE,
+        LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Borrows `path`.
+@stability experimental
+
+#### `lnv_fs_rename`
+
+```c
+LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);
+```
+
+Rename or move a file, a folder with everything in it, or a link (not what it leads to). One step: nobody sees half of it.
+Works within one volume. Between volumes it returns LNV_ERR_UNSUPPORTED and does nothing: copy, then delete.
+Changing only upper and lower case works. Windows: a folder cannot be renamed while a file in it is open
+(LNV_ERR_ACCESS_DENIED). If `from` and `to` are two names of one file (hard links), it can return LNV_OK and leave both.
+@thread any-thread (blocks)
+@param flags LNV_FS_REPLACE: replace an existing file or link (the link itself, not what it leads to). A folder is never
+             replaced, and never replaces anything; a link to a folder is a link.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ALREADY_EXISTS, LNV_ERR_UNSUPPORTED, LNV_ERR_BUSY (Windows: in use by
+        another program; elsewhere: a volume is mounted there, or the path ends with "." or ".."), LNV_ERR_ACCESS_DENIED,
+        LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT (also: a folder into itself; Windows says LNV_ERR_ACCESS_DENIED if that
+        is further down than directly in it), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Borrows both paths.
+@stability experimental
+
+#### `lnv_fs_remove`
+
+```c
+LNV_API LnvResult lnv_fs_remove(const char *path);
+```
+
+Delete a file, a link (not what it leads to) or an empty folder, for good: it does not go to the trash.
+@thread any-thread (blocks)
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (the folder is not empty), LNV_ERR_BUSY (Windows: in use by
+        another program; elsewhere: a volume is mounted there), LNV_ERR_ACCESS_DENIED (Windows: also a read-only file),
+        LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Borrows `path`.
+@stability experimental
+
+#### `lnv_fs_write_all`
+
+```c
+LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
+```
+
+Save a whole file. The data goes to a temporary file in the same folder, is flushed to the disk, and then takes the
+place of `path` in one step: after a crash or a power cut there is either the old file or the new one.
+The new file keeps the permissions of the one it replaces, on Linux and Android with its POSIX access list (not on macOS),
+and its owner and group if this user may give files to them. What cannot be kept is left out, so that nobody else may do
+more than before. On Windows the new file gets the permissions of the folder.
+@thread any-thread (blocks)
+@param data  May be NULL if `size` is 0.
+@param flags LNV_FS_REPLACE: replace an existing file. LNV_FS_FOLLOW_LINKS: if `path` is a link, save to the file it
+             leads to and keep the link; without it the link itself is replaced. Pass both for documents of the user.
+             LNV_FS_PRIVATE: for passwords, tokens and the like. Only for a new file, and not on Windows: what
+             replaces a file gets permissions as above.
+@return LNV_OK, LNV_ERR_ALREADY_EXISTS (also: a folder or a device has this name, or `path` leads to a link that cannot
+        be followed), LNV_ERR_NOT_FOUND (the folder is missing), LNV_ERR_NO_SPACE, LNV_ERR_ACCESS_DENIED (Windows: also a
+        read-only file), LNV_ERR_BUSY (Windows), LNV_ERR_UNSUPPORTED (Windows: a link on a network folder that does not
+        say where links lead, such as a folder of WSL), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+        On failure the old file is unchanged and nothing is left behind (after a crash a file <name>.tmp.* can be).
+@ownership Borrows `path` and `data`.
+@stability experimental
+
+#### `lnv_fs_disk_space`
+
+```c
+LNV_API LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
+```
+
+Space on the volume of an existing file or folder. If the path is a link, on the volume of what it leads to.
+@thread any-thread (blocks)
+@param out_available Bytes this user can still write. macOS can free more than this when it is needed.
+@param out_total     Optional. Both are 0 after a failure.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Writes caller-owned outputs.
+@stability experimental
+
+#### `lnv_fs_current_dir`
+
+```c
+LNV_API LnvResult lnv_fs_current_dir(LnvStrBuf *out);
+```
+
+The current folder, absolute, with '/'. To make a path from the command line absolute: this, then lnv_file_path_append,
+then lnv_file_path_normalize.
+@thread any-thread
+@param out Is replaced; empty after a failure.
+@return LNV_OK, LNV_ERR_NOT_FOUND (it was deleted), LNV_ERR_INVALID_DATA (its name is not valid Unicode),
+        LNV_ERR_ACCESS_DENIED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+@ownership Writes `out`.
+@stability experimental
 
 ## `lunivect/core/fs.h`
 
@@ -5842,8 +5950,8 @@ Loads a versioned JSON settings file into `layer` (USER or WORKSPACE only) and b
 - Missing file: LNV_OK, `file_missing = true`, the layer is empty.
 - Format version > 1: LNV_ERR_UNSUPPORTED, the layer is empty and read-only, the file is not touched.
 - Corrupt file: LNV_ERR_INVALID_DATA, the layer is empty. The file is renamed to
-  `<real_path>.corrupt.<epoch_sec>` if possible; behind a symbolic link it is not touched and the
-  layer is read-only.
+  `<real_path>.corrupt.<epoch_sec>` if possible, with `.2`, `.3`... behind that if the name is
+  taken; behind a symbolic link it is not touched and the layer is read-only.
 - File not read (I/O error or out of memory): the layer stays as it was if it is already bound to
   the same path (a failed reload), otherwise it is emptied and bound to the new path, so one
   project's settings never reach another project's file.
@@ -5869,8 +5977,8 @@ disappears because of `unset`.
 The bound path is the string last passed to `lnv_settings_load_file`, or to the first successful
 save if nothing was loaded; paths are compared as strings. An application that moves its settings
 to a new file calls `lnv_settings_load_file` once for the new path after saving there.
-A corrupt file is renamed to `<real_path>.corrupt.<epoch_sec>` once the new content is written and
-flushed. A failed save changes nothing in the layer.
+A corrupt file is renamed to `<real_path>.corrupt.<epoch_sec>`, or with `.2`, `.3`... behind that,
+once the new content is written and flushed. A failed save changes nothing in the layer.
 @thread owner-thread
 @ownership Borrows `path_utf8`.
 @return LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
