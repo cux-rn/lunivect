@@ -27,6 +27,10 @@ typedef struct LtModel_ {
     LnvModel *inner;
     int gets;
     int gets_plain; /* of the path "plain" */
+    const char *no_memory_for; /* a path */
+    struct LtEnv_ *arm;     /* lt_fail_ from the next question on: lnv_store_set needs memory itself */
+    bool arm_once;
+    int64_t arm_at;
 } LtModel_;
 
 typedef struct LtEnv_ {
@@ -95,6 +99,11 @@ static LnvResult lt_model_get_(LnvModel *m, const char *path, LnvValue *out)
     LtModel_ *lm = (LtModel_ *)m;
     lm->gets++;
     if (strcmp(path, "plain") == 0) lm->gets_plain++;
+    if (lm->arm != NULL) {
+        lt_fail_(lm->arm, lm->arm_once, lm->arm_at);
+        lm->arm = NULL;
+    }
+    if (lm->no_memory_for != NULL && strcmp(path, lm->no_memory_for) == 0) return LNV_ERR_OUT_OF_MEMORY;
     return lm->inner->vtbl->get(lm->inner, path, out);
 }
 
@@ -1550,6 +1559,257 @@ static void test_lt_bindings_out_of_memory(void)
     }
 }
 
+static const char lt_structure_src_[] =
+    "--! lnvl 1\n"
+    "{ Column; id = \"c\";\n"
+    "  { Column; id = \"when\"; when = bind \"show\"; { Text; id = \"t\"; text = bind \"rows[0].name\"; };\n"
+    "    { Text; id = \"inner\"; when = bind \"plain\"; text = \"inner\"; }; };\n"
+    "  { Text; id = \"also\"; when = bind \"show\"; text = \"also\"; };\n"
+    "  { Column; id = \"rows\"; { Repeat; items = bind \"rows\"; key = \"id\"; { Text; text = bind \"item.name\"; }; }; };\n"
+    "}\n";
+
+static LnvValue lt_bool_(bool b)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BOOL;
+    v.u.b = b;
+    return v;
+}
+
+static bool lt_structure_open_(LtEnv_ *e, bool show)
+{
+    if (!lt_init_(e)) return false;
+    lt_main_model_(e);
+    lt_set_(e, "rows[2].id", lt_str_("c"));
+    lt_set_(e, "rows[2].name", lt_str_("C"));
+    lt_set_(e, "rows[3].id", lt_str_("d"));
+    lt_set_(e, "rows[3].name", lt_str_("D"));
+    lt_set_(e, "show", lt_bool_(show));
+    lt_set_(e, "plain", lt_bool_(false));
+    if (lt_load_(e, lt_structure_src_) != LNV_OK || lt_make_(e, true) != LNV_OK) return false;
+    lt_pump_(e);
+    lt_pump_(e);
+    return true;
+}
+
+/* The layout has no memory for what follows from this. Returns whether a request has failed. */
+static bool lt_set_without_memory_(LtEnv_ *e, const char *path, LnvValue v, bool once, int64_t at)
+{
+    LnvAllocStats st0, st1;
+    lnv_tracking_allocator_stats(&e->tr, &st0);
+    e->model.arm = e;
+    e->model.arm_once = once;
+    e->model.arm_at = at;
+    lt_set_(e, path, v);
+    LNV_CHECK(e->model.arm == NULL);
+    lt_fail_(e, once, -1);
+    lnv_tracking_allocator_stats(&e->tr, &st1);
+    return st0.failed_count != st1.failed_count;
+}
+
+/* The names in the rows, one letter each */
+static bool lt_rows_are_(const LtEnv_ *e, const char *want)
+{
+    LnvNode row = lnv_node_first_child(e->ui, lt_find_(e, "c/rows"));
+    char got[8] = "";
+    size_t n = 0u;
+    for (; row.id != 0u && n + 1u < sizeof(got); row = lnv_node_next_sibling(e->ui, row)) {
+        const char *t = lnv_node_get_string(e->ui, row, LNV_PROP_TEXT, NULL);
+        got[n++] = t != NULL && t[0] != '\0' ? t[0] : '?';
+    }
+    if (strcmp(got, want) == 0) return true;
+    printf("  rows \"%s\", not \"%s\"\n", got, want);
+    return false;
+}
+
+/* No memory for the nodes that a `when` or a Repeat needs now: the application is told, the rest is done, and the next update
+ * with memory makes up for it. */
+static void test_lt_structure_out_of_memory(void)
+{
+    enum { NEXT_UPDATE, SECOND_UPDATE, NEVER, HOWS };
+    int kind, once, how;
+    for (kind = 0; kind < 2; ++kind) {
+        for (once = 0; once < 2; ++once) {
+            for (how = 0; how < HOWS; ++how) {
+                int64_t at;
+                bool done = false;
+                int failed = 0;
+                for (at = 0; at < 300 && !done; ++at) {
+                    LtEnv_ e;
+                    int64_t when;
+                    int told;
+                    LNV_REQUIRE(lt_structure_open_(&e, false));
+                    done = !(kind == 0 ? lt_set_without_memory_(&e, "show", lt_bool_(true), once == 1, at)
+                                       : lt_set_without_memory_(&e, "rows.count", lt_int_(4), once == 1, at));
+                    told = e.err.count;
+                    if (told > 0) {
+                        failed++;
+                        LNV_CHECK_EQ_INT(e.err.error, LNV_ERR_OUT_OF_MEMORY);
+                        LNV_CHECK(lnv_ui_needs_frame(e.ui, &when));
+                        if (kind == 0) {
+                            LNV_CHECK(once == 0 || !lnv_node_is_null(lt_find_(&e, "c/when")) || !lnv_node_is_null(lt_find_(&e, "c/also")));
+                        } else {
+                            /* A Repeat hears of a new count twice: the first time can have been enough. */
+                            const bool made = lnv_node_child_count(e.ui, lt_find_(&e, "c/rows")) == 4u;
+                            LNV_CHECK(lt_rows_are_(&e, made ? "ABCD" : "AB"));
+                        }
+                        if (how == SECOND_UPDATE) {     /* still none: it is not told again */
+                            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+                            e.t += 16 * LNV_NS_PER_MS;
+                            fi.width = 400.0f;
+                            fi.height = 300.0f;
+                            fi.content_scale = 1.0f;
+                            fi.time_ns = e.t;
+                            LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+                            lt_fail_(&e, false, 0);
+                            (void)lnv_ui_update(e.ui);
+                            lt_fail_(&e, false, -1);
+                            LNV_CHECK_EQ_INT(e.err.count, told);
+                            LNV_CHECK(once == 1 || lnv_ui_needs_frame(e.ui, &when));
+                        }
+                    }
+                    if (how != NEVER) {
+                        lt_pump_(&e);
+                        if (kind == 0) {
+                            LNV_CHECK(lt_text_is_(&e, "c/when/t", LNV_PROP_TEXT, "A"));
+                            LNV_CHECK(lt_text_is_(&e, "c/also", LNV_PROP_TEXT, "also"));
+                        } else {
+                            LNV_CHECK(lt_rows_are_(&e, "ABCD"));
+                        }
+                        LNV_CHECK_EQ_INT(e.err.count, told);
+                        lt_pump_(&e);
+                        LNV_CHECK(!lnv_ui_needs_frame(e.ui, &when));
+                        if (told > 0) {     /* the next time it is told again */
+                            lt_set_(&e, "show", lt_bool_(false));
+                            lt_set_(&e, "rows.count", lt_int_(0));
+                            (void)lt_set_without_memory_(&e, "show", lt_bool_(true), false, 0);
+                            (void)lt_set_without_memory_(&e, "rows.count", lt_int_(3), false, 0);
+                            LNV_CHECK_EQ_INT(e.err.count, told + 3);
+                            lt_pump_(&e);
+                            LNV_CHECK(lt_rows_are_(&e, "ABC") && lt_text_is_(&e, "c/when/t", LNV_PROP_TEXT, "A"));
+                        }
+                    }
+                    lt_done_(&e);
+                    if (lnv_test_current_failed()) {
+                        printf("  kind %d, once %d, how %d, allocation %d\n", kind, once, how, (int)at);
+                        return;
+                    }
+                }
+                LNV_CHECK(done && failed > 3);
+            }
+        }
+    }
+}
+
+/* What waits for memory goes with the part of the layout that it is in; and a model that has no memory for an answer has not
+ * said that there is nothing. */
+static void test_lt_structure_waits(void)
+{
+    static const char *const no_memory[] = {"rows.count", "rows[1].id"};
+    static const char twice[] = "--! lnvl 1\n{ Column; id = \"c\"; { Text; id = \"t\"; when = bind \"fmt('{0}{0}', other) ~= 'O'\"; text = \"x\"; }; }\n";
+    static const char two[] = "--! lnvl 1\n{ Column; id = \"c\"; { ScrollView; id = \"rows\"; { Repeat; items = bind \"rows\"; key = \"id\";"
+                              " { Text; text = bind \"item.name\"; }; }; }; }\n"; /* but a ScrollView has one child at most */
+    static char longer[700];
+    LtEnv_ e;
+    size_t i;
+    int64_t at;
+    bool made = false;
+    LNV_REQUIRE(lt_structure_open_(&e, true));
+    (void)lt_set_without_memory_(&e, "plain", lt_bool_(true), false, 0);
+    LNV_CHECK_EQ_INT(e.err.count, 1);
+    (void)lt_set_without_memory_(&e, "show", lt_bool_(false), false, 0);    /* and with it goes the one that waits */
+    LNV_CHECK_EQ_INT(e.err.count, 1);
+    LNV_CHECK(lnv_node_is_null(lt_find_(&e, "c/when")));
+    lt_pump_(&e);
+    LNV_CHECK(lnv_node_is_null(lt_find_(&e, "c/when")));
+
+    /* Two wait, and there is no memory for the first one again: the second one is made. */
+    (void)lt_set_without_memory_(&e, "show", lt_bool_(true), false, 0);
+    LNV_CHECK_EQ_INT(e.err.count, 3);
+    LNV_CHECK(lnv_node_is_null(lt_find_(&e, "c/when")) && lnv_node_is_null(lt_find_(&e, "c/also")));
+    e.model.arm = &e;
+    e.model.arm_once = true;
+    e.model.arm_at = 0;
+    lt_pump_(&e);
+    LNV_CHECK(e.model.arm == NULL && lt_once_at_ < 0);
+    LNV_CHECK(lnv_node_is_null(lt_find_(&e, "c/when")) != lnv_node_is_null(lt_find_(&e, "c/also")));
+    lt_pump_(&e);
+    LNV_CHECK_EQ_INT(e.err.count, 3);
+    LNV_CHECK(lt_text_is_(&e, "c/also", LNV_PROP_TEXT, "also"));
+    LNV_CHECK(lt_text_is_(&e, "c/when/inner", LNV_PROP_TEXT, "inner"));
+    for (i = 0u; i < 2u; ++i) {
+        const int told = e.err.count;
+        const LnvNode first = lnv_node_first_child(e.ui, lt_find_(&e, "c/rows"));
+        const LnvNode second = lnv_node_next_sibling(e.ui, first);
+        lt_set_(&e, "rows.count", lt_int_(2));
+        e.model.no_memory_for = no_memory[i];
+        lt_set_(&e, "rows.count", lt_int_(3));
+        e.model.no_memory_for = NULL;
+        LNV_CHECK_EQ_INT(e.err.count, told + 1);
+        LNV_CHECK_EQ_INT(e.err.error, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK(lt_rows_are_(&e, "AB"));
+        lt_pump_(&e);
+        LNV_CHECK(lt_rows_are_(&e, "ABC"));
+        LNV_CHECK_EQ_U64(lnv_node_first_child(e.ui, lt_find_(&e, "c/rows")).id, first.id);
+        LNV_CHECK_EQ_U64(lnv_node_next_sibling(e.ui, first).id, second.id);
+    }
+    lt_done_(&e);
+    for (i = 0u; i < 2u; ++i) {
+        LNV_REQUIRE(lt_init_(&e));
+        lt_main_model_(&e);
+        LNV_REQUIRE(lt_load_(&e, lt_structure_src_) == LNV_OK);
+        e.model.no_memory_for = no_memory[i];
+        LNV_CHECK_EQ_INT(lt_make_(&e, true), LNV_ERR_OUT_OF_MEMORY);
+        e.model.no_memory_for = NULL;
+        LNV_CHECK_OK(lt_make_(&e, true));
+        LNV_CHECK(lt_rows_are_(&e, "AB"));
+        lt_done_(&e);
+    }
+
+    /* Another error is not tried again, and it is told every time: a Repeat hears of a new count twice. */
+    LNV_REQUIRE(lt_init_(&e));
+    lt_main_model_(&e);
+    lt_set_(&e, "rows.count", lt_int_(1));
+    LNV_REQUIRE(lt_load_(&e, two) == LNV_OK);
+    LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+    lt_pump_(&e);
+    lt_pump_(&e);
+    for (i = 1u; i < 3u; ++i) {
+        int64_t when;
+        lt_set_(&e, "rows.count", lt_int_(2));
+        LNV_CHECK_EQ_INT(e.err.count, 2 * (int)i);
+        LNV_CHECK_EQ_INT(e.err.error, LNV_ERR_INVALID_ARGUMENT);
+        lt_pump_(&e);
+        lt_pump_(&e);
+        LNV_CHECK_EQ_INT(e.err.count, 2 * (int)i);
+        LNV_CHECK(!lnv_ui_needs_frame(e.ui, &when) && lt_rows_are_(&e, "A"));
+        lt_set_(&e, "rows.count", lt_int_(1));
+    }
+    lt_done_(&e);
+
+    for (at = 0; at < 2000 && !made; ++at) {
+        LnvResult r;
+        LNV_REQUIRE(lt_init_(&e));
+        lt_main_model_(&e);
+        memset(longer, 'z', sizeof(longer) - 1u);
+        lt_set_(&e, "other", lt_str_(longer));
+        LNV_REQUIRE(lt_load_(&e, twice) == LNV_OK);
+        lt_fail_(&e, true, at);
+        r = lt_make_(&e, true);
+        made = lt_once_at_ >= 0;
+        lt_fail_(&e, true, -1);
+        LNV_CHECK_EQ_INT(r, made ? LNV_OK : LNV_ERR_OUT_OF_MEMORY);
+        if (r == LNV_OK) LNV_CHECK(lt_text_is_(&e, "c/t", LNV_PROP_TEXT, "x"));
+        lt_done_(&e);
+        if (lnv_test_current_failed()) {
+            printf("  allocation %d\n", (int)at);
+            return;
+        }
+    }
+    LNV_CHECK(made && at > 5);
+}
+
 /* A component of which only some of the arrays for the parameters could be allocated. */
 static void test_lt_component_out_of_memory(void)
 {
@@ -2041,6 +2301,8 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.component_out_of_memory", test_lt_component_out_of_memory},
     {"layout.runtime.component_id_and_condition", test_lt_component_id_and_condition},
     {"layout.runtime.bindings_out_of_memory", test_lt_bindings_out_of_memory},
+    {"layout.runtime.structure_out_of_memory", test_lt_structure_out_of_memory},
+    {"layout.runtime.structure_waits", test_lt_structure_waits},
     {"layout.runtime.combo_box_before_its_items", test_lt_combo_box_before_its_items},
     {"layout.runtime.retranslate_after_patch", test_lt_retranslate_after_patch},
     {"layout.runtime.retranslate_with_changes_waiting", test_lt_retranslate_with_changes_waiting},

@@ -97,6 +97,8 @@ struct LnvLayoutInstNode_ {
     uint8_t              kind;
     bool                 when_active;
     bool                 sync_queued;    /* in inst->sync_head..sync_tail deferred queue (KI-299) */
+    bool                 sync_waits;     /* in the queue, for the next update: there was no memory (KI-397) */
+    bool                 sync_told;      /* ... and on_eval_error has said so */
     LnvNode              ui_node;        /* valid for WIDGET */
     LnvWidgetClassId     widget_class;   /* valid for WIDGET */
     char                *stable_key;
@@ -923,6 +925,13 @@ static LnvLayoutInstNode_ *sync_queue_pop_(LnvLayoutInstance *inst)
     return node;
 }
 
+static LnvLayoutInstNode_ *sync_queue_next_(const LnvLayoutInstance *inst)
+{
+    LnvLayoutInstNode_ *node = inst->sync_head;
+    while (node != NULL && node->sync_waits) node = node->sync_next;
+    return node;
+}
+
 static void sync_queue_remove_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *node)
 {
     if (inst == NULL || node == NULL || !node->sync_queued) return;
@@ -946,7 +955,9 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
 {
     uint32_t steps = 0u;
     bool warned_cap = false;
-    while ((inst->sync_head != NULL || (inst->prop_sync_head != NULL && inst->eval_depth == 0u)) &&
+    LnvLayoutInstNode_ *node;
+    for (node = inst->sync_head; node != NULL; node = node->sync_next) node->sync_waits = false;
+    while (((node = sync_queue_next_(inst)) != NULL || (inst->prop_sync_head != NULL && inst->eval_depth == 0u)) &&
            !inst->destroying && !inst->destroy_pending) {
         /* Property-sync callbacks only mark dirty / forward to UI; never count them against
          * the structural when/Repeat cycle cap (PR #373 #6). */
@@ -957,7 +968,7 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
             }
             continue;
         }
-        if (inst->sync_head != NULL) {
+        if (node != NULL) {
             if (lnv_ui_late_if_read_only_(inst->ui, &inst->late)) break; /* the model was changed where the UI only reads */
             if (steps >= LNVL_STRUCT_SYNC_MAX_STEPS) {
                 if (!warned_cap) {
@@ -973,15 +984,23 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
                 break;
             }
             {
-                LnvLayoutInstNode_ *node = sync_queue_pop_(inst);
                 LnvResult sr = LNV_OK;
+                bool told;
+                sync_queue_remove_(inst, node);
                 steps++;
                 if (node->kind == LNV_LAYOUT_INST_KIND_WHEN) {
                     sr = when_sync_(inst, node);
                 } else if (node->kind == LNV_LAYOUT_INST_KIND_REPEAT) {
                     sr = repeat_sync_(inst, node);
                 }
-                if (sr != LNV_OK && !inst->destroying && !inst->destroy_pending) {
+                if (inst->destroying || inst->destroy_pending) break;
+                told = node->sync_told;
+                node->sync_told = sr == LNV_ERR_OUT_OF_MEMORY;
+                if (node->sync_told) { /* what is there stays until there is memory */
+                    sync_queue_push_(inst, node);
+                    node->sync_waits = true;
+                }
+                if (sr != LNV_OK && !(told && node->sync_told)) {
                     lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
                                   "deferred structural sync failed (%d)", (int)sr);
                     if (inst->on_eval_error != NULL) {
@@ -992,6 +1011,9 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
                 }
             }
         }
+    }
+    if (inst->sync_head != NULL && inst->sync_head->sync_waits && !inst->destroying && !inst->destroy_pending) {
+        lnv_ui_late_(inst->ui, &inst->late);
     }
 }
 
@@ -2408,8 +2430,10 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             return LNV_ERR_LIMIT_EXCEEDED;
         }
         memset(&cv, 0, sizeof(cv));
-        if (inst->model->vtbl->get(inst->model, count_path, &cv) == LNV_OK) {
-            if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+        r = inst->model->vtbl->get(inst->model, count_path, &cv);
+        if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+        if (r == LNV_ERR_OUT_OF_MEMORY) return r; /* not an empty list: what is there stays */
+        if (r == LNV_OK) {
             if (cv.type == LNV_VALUE_INT32) {
                 if (cv.u.i > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) {
                     lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
@@ -2429,9 +2453,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
                     count = (uint32_t)cv.u.f;
                 }
             }
-        } else if (inst->destroying || inst->destroy_pending) {
-            return LNV_ERR_PRECONDITION;
         }
+        r = LNV_OK;
     }
 
     if (count == 0u) {
@@ -2477,18 +2500,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
         LnvLayoutInstNode_ *c;
         int sn_pref = snprintf(item_prefix, sizeof(item_prefix), "%s[%u]", items_path, (unsigned)i);
         if (sn_pref < 0 || (size_t)sn_pref > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_pref >= sizeof(item_prefix)) {
-            uint32_t k, oi;
-            for (k = 0u; k < i; ++k) {
-                if (desired[k] != NULL && !is_reused[k]) inst_node_destroy_(inst, desired[k], true);
-            }
-            while (rep->first_child != NULL) inst_unlink_child_(rep->first_child);
-            for (oi = 0u; oi < old_cnt; ++oi) inst_link_child_(rep, old_order[oi], NULL);
-            if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                            LNV_ALIGNOF(LnvLayoutInstNode_ *));
-            lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
-            lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
             r = LNV_ERR_LIMIT_EXCEEDED;
-            goto out;
+            goto undo;
         }
         key_buf[0] = '\0';
         if (key_field != NULL && key_field[0] != '\0' && inst->model != NULL && inst->model->vtbl->get != NULL) {
@@ -2496,21 +2509,13 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             LnvValue kv;
             int sn_kp = snprintf(kpath, sizeof(kpath), "%s.%s", item_prefix, key_field);
             if (sn_kp < 0 || (size_t)sn_kp > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_kp >= sizeof(kpath)) {
-                uint32_t k, oi;
-                for (k = 0u; k < i; ++k) {
-                    if (desired[k] != NULL && !is_reused[k]) inst_node_destroy_(inst, desired[k], true);
-                }
-                while (rep->first_child != NULL) inst_unlink_child_(rep->first_child);
-                for (oi = 0u; oi < old_cnt; ++oi) inst_link_child_(rep, old_order[oi], NULL);
-                if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                                LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
-                lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
                 r = LNV_ERR_LIMIT_EXCEEDED;
-                goto out;
+                goto undo;
             }
             memset(&kv, 0, sizeof(kv));
-            if (inst->model->vtbl->get(inst->model, kpath, &kv) == LNV_OK) {
+            r = inst->model->vtbl->get(inst->model, kpath, &kv);
+            if (r == LNV_ERR_OUT_OF_MEMORY) goto undo; /* with another key it would be another row */
+            if (r == LNV_OK) {
                 if (kv.type == LNV_VALUE_STRING) {
                     int kl = (kv.u.str.len > 120u) ? 120 : (int)kv.u.str.len;
                     snprintf(key_buf, sizeof(key_buf), "key:%.*s", kl, kv.u.str.ptr);
@@ -2547,20 +2552,7 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             sc.depth = inst_node_depth_(rep) + 1u;
             r = inst_build_node_(inst, rep->source_doc, sn->first_child_idx, parent_ui, end_before_ui,
                                  &sc, key_buf, false, &desired[i], NULL);
-            if (r != LNV_OK) {
-                /* Restore exact original instance child order; destroy only newly built items (44-L). */
-                uint32_t k, oi;
-                for (k = 0u; k < i; ++k) {
-                    if (desired[k] != NULL && !is_reused[k]) inst_node_destroy_(inst, desired[k], true);
-                }
-                while (rep->first_child != NULL) inst_unlink_child_(rep->first_child);
-                for (oi = 0u; oi < old_cnt; ++oi) inst_link_child_(rep, old_order[oi], NULL);
-                if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                                LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
-                lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                goto out;
-            }
+            if (r != LNV_OK) goto undo;
         }
     }
 
@@ -2583,6 +2575,18 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
     lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
     lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
     return LNV_OK;
+undo:
+    /* Restore exact original instance child order; destroy only newly built items (44-L). */
+    while (i-- > 0u) {
+        if (desired[i] != NULL && !is_reused[i]) inst_node_destroy_(inst, desired[i], true);
+    }
+    while (rep->first_child != NULL) inst_unlink_child_(rep->first_child);
+    for (i = 0u; i < old_cnt; ++i) inst_link_child_(rep, old_order[i], NULL);
+    if (old_order != NULL) {
+        lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order), LNV_ALIGNOF(LnvLayoutInstNode_ *));
+    }
+    lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
+    lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
 out:
     return r;
 }
@@ -2630,8 +2634,8 @@ static uint32_t count_prior_same_kind_(const LnvlSemaDoc *sd, uint32_t parent_id
 /* ==== Recursive Instantiation (Widget / When / Repeat / Component / Slot) ==================== */
 
 /* Non-recursive leaf helpers keep the recursive stack frame small under 256-deep nesting & ASan. */
-static bool eval_when_initial_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc,
-                               const LnvlSemaNode *sn, const InstScope_ *scope)
+static LnvResult eval_when_initial_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc,
+                                    const LnvlSemaNode *sn, const InstScope_ *scope, bool *out)
 {
     if (sn->when_is_bind) {
         LnvLayoutVmEvalEnv_ env;
@@ -2643,19 +2647,19 @@ static bool eval_when_initial_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc,
         env.repeat_index = scope->repeat_index;
         env.param_vals = scope->param_vals;
         env.param_count = scope->param_count;
-        bool truthy;
+        LnvResult r;
         inst->eval_depth++;
-        truthy = (lnv_layout_vm_eval_(&inst->vm, &env,
-                                      &doc->sema->bcods[sn->when_val_or_bcod], &bv) == LNV_OK) &&
-                 lnv_layout_bval_truthy_(&bv);
+        r = lnv_layout_vm_eval_(&inst->vm, &env, &doc->sema->bcods[sn->when_val_or_bcod], &bv);
         inst->eval_depth--;
-        return truthy;
+        *out = r == LNV_OK && lnv_layout_bval_truthy_(&bv);
+        return r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_OK; /* any other error: no */
     }
+    *out = true;
     if (sn->when_val_or_bcod < doc->sema->val_count) {
         const LnvlSemaVal *sv = &doc->sema->vals[sn->when_val_or_bcod];
-        return (sv->kind == LNVL_VALP_BOOL) ? sv->u.b : (sv->kind != LNVL_VALP_NONE);
+        *out = (sv->kind == LNVL_VALP_BOOL) ? sv->u.b : (sv->kind != LNVL_VALP_NONE);
     }
-    return true;
+    return LNV_OK;
 }
 
 static LnvResult inst_build_when_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t sema_idx,
@@ -2665,6 +2669,7 @@ static LnvResult inst_build_when_node_(LnvLayoutInstance *inst, const LnvLayoutD
 {
     const LnvlSemaNode *sn = &doc->sema->nodes[sema_idx];
     LnvLayoutInstNode_ *in = NULL;
+    bool active = false;
     LnvResult r;
 
     if (inst->live_node_count >= LNVL_SEMA_MAX_NODES) return LNV_ERR_LIMIT_EXCEEDED;
@@ -2703,7 +2708,9 @@ static LnvResult inst_build_when_node_(LnvLayoutInstance *inst, const LnvLayoutD
         r = bind_slot_sub_model_(inst, slot);
         if (r != LNV_OK) { inst_node_destroy_(inst, in, false); return r; }
     }
-    if (eval_when_initial_(inst, doc, sn, scope)) {
+    r = eval_when_initial_(inst, doc, sn, scope, &active);
+    if (r != LNV_OK) { inst_node_destroy_(inst, in, false); return r; }
+    if (active) {
         LnvLayoutInstNode_ *child = NULL;
         r = inst_build_node_(inst, doc, sema_idx, parent_ui, before_ui, scope,
                              stable_key_override, true, &child, stats);
@@ -2814,11 +2821,12 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
         if (inst->model != NULL && inst->model->vtbl != NULL && inst->model->vtbl->get != NULL) {
             LnvValue cv;
             memset(&cv, 0, sizeof(cv));
-            if (inst->model->vtbl->get(inst->model, slot->dep_paths[1], &cv) == LNV_OK) {
-                if (inst->destroying || inst->destroy_pending) {
-                    inst_node_destroy_(inst, in, false);
-                    return LNV_ERR_PRECONDITION;
-                }
+            r = inst->model->vtbl->get(inst->model, slot->dep_paths[1], &cv);
+            if (inst->destroying || inst->destroy_pending || r == LNV_ERR_OUT_OF_MEMORY) {
+                inst_node_destroy_(inst, in, false);
+                return r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_ERR_PRECONDITION;
+            }
+            if (r == LNV_OK) {
                 if (cv.type == LNV_VALUE_INT32) {
                     if (cv.u.i > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
                     else if (cv.u.i > 0) count = (uint32_t)cv.u.i;
@@ -2826,9 +2834,6 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
                     if (cv.u.f > (float)LNV_LAYOUT_MAX_REPEAT_ITEMS) count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
                     else if (cv.u.f >= 1.0f) count = (uint32_t)cv.u.f;
                 }
-            } else if (inst->destroying || inst->destroy_pending) {
-                inst_node_destroy_(inst, in, false);
-                return LNV_ERR_PRECONDITION;
             }
         }
         for (i = 0u; i < count; ++i) {
@@ -2852,7 +2857,9 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
                     return LNV_ERR_LIMIT_EXCEEDED;
                 }
                 memset(&kv, 0, sizeof(kv));
-                if (inst->model->vtbl->get(inst->model, kpath, &kv) == LNV_OK) {
+                r = inst->model->vtbl->get(inst->model, kpath, &kv);
+                if (r == LNV_ERR_OUT_OF_MEMORY) { inst_node_destroy_(inst, in, true); return r; }
+                if (r == LNV_OK) {
                     if (kv.type == LNV_VALUE_STRING) {
                         int kl = (kv.u.str.len > 120u) ? 120 : (int)kv.u.str.len;
                         snprintf(key_buf, sizeof(key_buf), "key:%.*s", kl, kv.u.str.ptr);

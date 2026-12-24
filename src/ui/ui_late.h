@@ -1,5 +1,5 @@
 /*
- * Work on the UI that comes while nothing in it may change: lnv_ui_update does it.
+ * Work on the UI that comes while nothing in it may change, or for which there is no memory now: lnv_ui_update does it.
  * SPDX-License-Identifier: MIT
  */
 #ifndef LUNIVECT_UI_LATE_H
@@ -17,6 +17,8 @@ typedef struct LnvUiLate_ {
     bool after_bindings; /* lnv_ui_update gives the nodes what the models have, and then it is the turn of this one */
 } LnvUiLate_;
 
+/* `late` waits for the next lnv_ui_update. */
+void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late);
 /* If the UI may not change now (layout, draw, a function that only reads), `late` waits for the next lnv_ui_update: true. */
 bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late);
 void lnv_ui_late_forget_(LnvUi *ui, LnvUiLate_ *late);

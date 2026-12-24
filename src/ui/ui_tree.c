@@ -774,14 +774,18 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
     return LNV_OK;
 }
 
+void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
+{
+    if (late->waits) return;
+    late->waits = true;
+    late->next = ui->late;
+    ui->late = late;
+}
+
 bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late)
 {
     if (!lnv_ui_is_read_only_(ui)) return false;
-    if (!late->waits) {
-        late->waits = true;
-        late->next = ui->late;
-        ui->late = late;
-    }
+    lnv_ui_late_(ui, late);
     return true;
 }
 
