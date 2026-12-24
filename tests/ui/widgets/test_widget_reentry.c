@@ -2247,7 +2247,7 @@ static void test_table_range(void)
             re_press_(n, LNV_KEY_UP, LNV_MOD_SHIFT);
             LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
             LNV_CHECK_EQ_U64(got, 3u);
-            re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+            re_tell_(&re_.model[0], LNV_LIST_CHANGE_MOVE, 10u, 1u, 11u); /* the table looks for the key of the primary row */
             (void)re_settle_();
             re_press_(n, LNV_KEY_DOWN, 0u);
         } else {
@@ -2292,7 +2292,8 @@ static void test_rows_primary_changes(void)
         }
         (void)re_settle_();
         LNV_CHECK_EQ_U64(re_.clears, (uint32_t)C_NONE);
-        re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        if (way == 0u) re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u); /* it is looked for by its key */
+        else re_tell_(&re_.model[0], LNV_LIST_CHANGE_MOVE, 9u, 1u, 10u);
         (void)re_settle_();
         LNV_CHECK_EQ_U64(re_.primary, 5u);
         if (way != 0u) { /* in a list the keyboard has a row of its own, which nobody has gone to yet */
@@ -2333,16 +2334,12 @@ static void test_row_actions(void)
             LNV_CHECK_EQ_U64(re_.clears, (uint32_t)C_NONE);
             LNV_CHECK_EQ_INT(r, gone != 0u ? LNV_ERR_STALE_HANDLE : LNV_OK);
             if (gone == 0u) {
+                if (take == 0u) re_press_(n, LNV_KEY_DOWN, 0u);
                 re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
                 (void)re_settle_();
-                LNV_CHECK_EQ_U64(re_.primary, 3u);
+                LNV_CHECK_EQ_U64(re_.primary, take != 0u ? 3u : 4u);
                 LNV_CHECK_EQ_U64(lnv_list_view_selected_indices(re_.ui, n, is, 8u), 1u);
-                LNV_CHECK_EQ_U64(is[0], 3u);
-                if (take == 0u) {
-                    re_press_(n, LNV_KEY_DOWN, 0u);
-                    LNV_CHECK_EQ_U64(lnv_list_view_selected_indices(re_.ui, n, is, 8u), 1u);
-                    LNV_CHECK_EQ_U64(is[0], 4u);
-                }
+                LNV_CHECK_EQ_U64(is[0], take != 0u ? 3u : 4u);
             }
             re_close_();
             if (lnv_test_current_failed()) {
