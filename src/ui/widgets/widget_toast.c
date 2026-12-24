@@ -93,6 +93,16 @@ static LnvResult lnv_wto_resolve_(const LnvUi *ui, LnvNode node, LnvUiToastState
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wto_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiToastState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wto_resolve_(ui, node, out_st, out_n) : r;
+}
+
 static int32_t lnv_wto_max_visible_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_MAX_VISIBLE);
@@ -933,7 +943,7 @@ LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id)
 {
     LnvUiToastState_ *st = NULL;
     uint32_t i;
-    LnvResult r = lnv_wto_resolve_(ui, host, &st, NULL);
+    LnvResult r = lnv_wto_resolve_mutable_(ui, host, "lnv_toast_host_dismiss", &st, NULL);
     if (r != LNV_OK) return r;
     for (i = 0u; i < st->count; ++i) {
         if (st->items[i].id == toast_id) {
@@ -951,7 +961,7 @@ LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host)
 {
     LnvUiToastState_ *st = NULL;
     uint32_t i;
-    LnvResult r = lnv_wto_resolve_(ui, host, &st, NULL);
+    LnvResult r = lnv_wto_resolve_mutable_(ui, host, "lnv_toast_host_clear", &st, NULL);
     if (r != LNV_OK) return r;
     for (i = 0u; i < st->count; ++i) lnv_wto_free_item_(ui, host, &st->items[i]);
     st->count = 0u;

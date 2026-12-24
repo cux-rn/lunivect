@@ -236,6 +236,16 @@ static LnvResult lnv_wpg_resolve_(const LnvUi *ui, LnvNode node, LnvUiPropertyGr
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wpg_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiPropertyGridState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wpg_resolve_(ui, node, out_st, out_n) : r;
+}
+
 static float lnv_wpg_float_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, float fallback)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
@@ -2132,7 +2142,7 @@ LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvProp
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    LnvResult r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_set_source", &st, &n);
     if (r != LNV_OK) return r;
     if (source != NULL && (source->vtbl == NULL || source->vtbl->size < (uint32_t)sizeof(LnvPropertySourceVtbl))) {
         return LNV_ERR_INVALID_ARGUMENT;
@@ -2147,7 +2157,7 @@ LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    LnvResult r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_refresh", &st, &n);
     if (r != LNV_OK) return r;
     r = lnv_wpg_reload_source_(ui, property_grid, st->source, false);
     lnv_ui_mark_node_dirty_handle_(ui, property_grid,
@@ -2204,7 +2214,7 @@ LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const
     bool old_collapsed;
     LnvResult r;
     if (group_utf8 == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_toggle_group", &st, &n);
     if (r != LNV_OK) return r;
     gidx = lnv_wpg_find_group_(st, group_utf8);
     if (gidx < 0) return LNV_ERR_NOT_FOUND;
@@ -2231,7 +2241,7 @@ LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
     const LnvPropertyEntry *found = NULL;
     LnvResult r;
     if (val == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wpg_resolve_(ui, property_grid, &st, &n);
+    r = lnv_wpg_resolve_mutable_(ui, property_grid, "lnv_property_grid_set_value", &st, &n);
     if (r != LNV_OK) return r;
     for (i = 0u; i < st->entry_count; ++i) {
         if (st->entries[i].id == prop_id) {

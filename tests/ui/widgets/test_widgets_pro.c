@@ -12575,7 +12575,7 @@ typedef struct B4PgToggleSrc_ {
     LnvNode           pg;
     bool              in_draw;
     bool             *toggled_ptr;
-    bool             *stale_row_hit_ptr;
+    bool             *b_drawn_ptr;
 } B4PgToggleSrc_;
 
 static uint32_t b4pg_tog_count_(const LnvPropertySource *s) { LNV_UNUSED(s); return 38u; }
@@ -12596,9 +12596,9 @@ static LnvResult b4pg_tog_get_(const LnvPropertySource *s, uint32_t id, LnvValue
     if (p->in_draw) {
         if (id == 1u && p->toggled_ptr != NULL && !*p->toggled_ptr) {
             *p->toggled_ptr = true;
-            (void)lnv_property_grid_toggle_group(p->ui, p->pg, "B");
-        } else if (id > 1u && p->toggled_ptr != NULL && *p->toggled_ptr && p->stale_row_hit_ptr != NULL) {
-            *p->stale_row_hit_ptr = true;
+            LNV_CHECK_EQ_INT(lnv_property_grid_toggle_group(p->ui, p->pg, "B"), LNV_ERR_PRECONDITION);
+        } else if (id > 1u && p->toggled_ptr != NULL && *p->toggled_ptr && p->b_drawn_ptr != NULL) {
+            *p->b_drawn_ptr = true;
         }
     }
     memset(out, 0, sizeof(*out));
@@ -12735,17 +12735,17 @@ static void test_b4_w2_property_grid_reflection_and_get_value_refresh(void)
         LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
         LNV_CHECK(refreshed);
         LNV_CHECK_OK(lnv_property_grid_set_source(gui, gpg, NULL));
-        /* PR #374 #6: get_value calling toggle_group shrinks rows without bumping reload_gen. */
+        /* PR #374 #6, KI-2017: get_value calling toggle_group during draw does not take the rows away that are drawn. */
         {
             B4PgToggleSrc_ ts;
             bool toggled = false;
-            bool stale_row_hit = false;
+            bool b_drawn = false;
             memset(&ts, 0, sizeof(ts));
             ts.base.vtbl = &k_tog_vtbl;
             ts.ui = gui;
             ts.pg = gpg;
             ts.toggled_ptr = &toggled;
-            ts.stale_row_hit_ptr = &stale_row_hit;
+            ts.b_drawn_ptr = &b_drawn;
             LNV_CHECK_OK(lnv_node_set_length(gui, gpg, LNV_PROP_HEIGHT, lnv_length_dp(1200.0f)));
             LNV_CHECK_OK(lnv_node_set_float(gui, gpg, LNV_PROP_NAME_COLUMN_RATIO, 0.42f));
             LNV_CHECK_OK(lnv_property_grid_set_source(gui, gpg, &ts.base));
@@ -12759,7 +12759,7 @@ static void test_b4_w2_property_grid_reflection_and_get_value_refresh(void)
             LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
             LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
             LNV_CHECK(toggled);
-            LNV_CHECK(!stale_row_hit);
+            LNV_CHECK(b_drawn);
             LNV_CHECK_OK(lnv_property_grid_set_source(gui, gpg, NULL));
         }
         lnv_gpu_texture_destroy(dev, tex);

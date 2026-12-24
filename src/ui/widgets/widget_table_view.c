@@ -218,6 +218,16 @@ static LnvResult lnv_wtb_resolve_(const LnvUi *ui, LnvNode node, LnvUiTableViewS
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wtb_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiTableViewState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wtb_resolve_(ui, node, out_st, out_n) : r;
+}
+
 static uint64_t lnv_wtb_row_key_(const LnvListModel *model, uint32_t row_index)
 {
     if (model != NULL && model->vtbl != NULL && model->vtbl->item_key != NULL) {
@@ -1909,7 +1919,7 @@ LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view,
 
     if (count > LNV_WTB_MAX_COLUMNS) return LNV_ERR_LIMIT_EXCEEDED;
     if (count > 0u && columns == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wtb_resolve_(ui, table_view, &st, &n);
+    r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_set_columns", &st, &n);
     if (r != LNV_OK) return r;
 
     for (i = 0u; i < count; ++i) {
@@ -2051,7 +2061,7 @@ LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
     LnvResult r;
 
     if (states == NULL && count > 0u) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wtb_resolve_(ui, node, &st, NULL);
+    r = lnv_wtb_resolve_mutable_(ui, node, "lnv_table_view_set_column_states", &st, NULL);
     if (r != LNV_OK) return r;
 
     for (i = 0u; i < count; ++i) {
@@ -2133,7 +2143,7 @@ LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *
     LnvUiTableViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
     uint64_t new_tok = 0ull;
-    LnvResult r = lnv_wtb_resolve_(ui, table_view, &st, &n);
+    LnvResult r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_set_model", &st, &n);
     if (r != LNV_OK) return r;
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl))) {
         return LNV_ERR_INVALID_ARGUMENT;
@@ -2198,7 +2208,7 @@ LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view,
 {
     LnvUiTableViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wtb_resolve_(ui, table_view, &st, &n);
+    LnvResult r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_set_delegate", &st, &n);
     if (r != LNV_OK) return r;
 
     if (delegate != NULL && delegate->size != 0u && delegate->size < (uint32_t)sizeof(LnvTableCellDelegate)) {
@@ -2232,7 +2242,7 @@ LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view,
     LnvResult r;
 
     if (dir > LNV_SORT_DESC) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wtb_resolve_(ui, table_view, &st, &n);
+    r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_request_sort", &st, &n);
     if (r != LNV_OK) return r;
 
     for (i = 0u; i < st->col_count; ++i) {
@@ -2265,7 +2275,7 @@ LnvResult lnv_table_view_commit_sort(LnvUi *ui, LnvNode table_view,
     const LnvUiNode_ *n = NULL;
     LnvResult r;
     if (dir > LNV_SORT_DESC) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wtb_resolve_(ui, table_view, &st, &n);
+    r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_commit_sort", &st, &n);
     if (r != LNV_OK) return r;
 
     if (sort_epoch == 0ull || !st->sort_pending || sort_epoch != st->sort_epoch ||
@@ -2306,7 +2316,7 @@ LnvResult lnv_table_view_set_selected_row(LnvUi *ui, LnvNode table_view,
 {
     LnvUiTableViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wtb_resolve_(ui, table_view, &st, &n);
+    LnvResult r = lnv_wtb_resolve_mutable_(ui, table_view, "lnv_table_view_set_selected_row", &st, &n);
     if (r != LNV_OK) return r;
 
     if (row_index != LNV_LIST_NO_INDEX && row_index >= st->row_count) {

@@ -275,6 +275,16 @@ static LnvResult lnv_wtv_resolve_(const LnvUi *ui, LnvNode node, LnvUiTreeViewSt
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wtv_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiTreeViewState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wtv_resolve_(ui, node, out_st, out_n) : r;
+}
+
 static float lnv_wtv_float_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, float fallback)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
@@ -1490,7 +1500,7 @@ LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *mo
     LnvUiTreeViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
     uint64_t new_tok = 0ull;
-    LnvResult r = lnv_wtv_resolve_(ui, tree_view, &st, &n);
+    LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_set_model", &st, &n);
     if (r != LNV_OK) return r;
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvTreeModelVtbl) ||
                           model->vtbl->child_count == NULL || model->vtbl->child_id == NULL)) {
@@ -1566,7 +1576,7 @@ LnvResult lnv_tree_view_set_delegate(LnvUi *ui, LnvNode tree_view, const LnvTree
 {
     LnvUiTreeViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wtv_resolve_(ui, tree_view, &st, &n);
+    LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_set_delegate", &st, &n);
     if (r != LNV_OK) return r;
     if (delegate != NULL && delegate->size < sizeof(LnvTreeViewDelegate)) return LNV_ERR_INVALID_ARGUMENT;
     lnv_wtv_destroy_pool_(ui, st);
@@ -1590,7 +1600,7 @@ LnvResult lnv_tree_view_expand(LnvUi *ui, LnvNode tree_view, uint64_t node_id)
 {
     LnvUiTreeViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wtv_resolve_(ui, tree_view, &st, &n);
+    LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_expand", &st, &n);
     uint64_t dummy = 0ull;
     int32_t pos;
     if (r != LNV_OK) return r;
@@ -1675,7 +1685,7 @@ LnvResult lnv_tree_view_collapse(LnvUi *ui, LnvNode tree_view, uint64_t node_id)
 {
     LnvUiTreeViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wtv_resolve_(ui, tree_view, &st, &n);
+    LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_collapse", &st, &n);
     uint64_t dummy = 0ull;
     int32_t pos;
     if (r != LNV_OK) return r;
@@ -1748,7 +1758,7 @@ LnvResult lnv_tree_view_select_node(LnvUi *ui, LnvNode tree_view, uint64_t node_
 {
     LnvUiTreeViewState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wtv_resolve_(ui, tree_view, &st, &n);
+    LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_select_node", &st, &n);
     if (r != LNV_OK) return r;
     if (clear_others) {
         if (node_id != LNV_TREE_ROOT_ID) {

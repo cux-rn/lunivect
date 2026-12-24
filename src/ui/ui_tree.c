@@ -722,7 +722,7 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && info != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_begin_frame");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_begin_frame");
     if (r != LNV_OK) return r;
     if (info->size < sizeof(LnvUiFrameInfo) || !(info->content_scale > 0.0f) ||
         isnan(info->width) || isnan(info->height) || info->width < 0.0f || info->height < 0.0f) {
@@ -830,7 +830,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     LnvResult bound; /* what is there is shown all the same */
     size_t i;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_update");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_update");
     if (r != LNV_OK) return r;
     if (ui->in_update || ui->callback_depth > 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_update: called re-entrantly");
@@ -1630,7 +1630,7 @@ LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name)
     LnvResult r;
     uint32_t new_id = 0u;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_set_name");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_set_name");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
@@ -1756,7 +1756,7 @@ LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries
     LnvResult r;
 
     if (ui == NULL || (entries == NULL && count > 0u)) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_ui_enter_(ui, "lnv_ui_set_string_overrides");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_string_overrides");
     if (r != LNV_OK) return r;
     if (count > LNV_UI_STR_MAX_ENTRIES) return LNV_ERR_LIMIT_EXCEEDED;
 
@@ -1993,7 +1993,7 @@ LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
     LnvUiSafeInsets next;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && insets != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_safe_insets");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_safe_insets");
     if (r != LNV_OK) return r;
     if (insets->size < sizeof(uint32_t)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_safe_insets: size %u too small",
@@ -2046,7 +2046,7 @@ LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode)
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_safe_area_mode");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_safe_area_mode");
     if (r != LNV_OK) return r;
     if (mode != LNV_SAFE_AREA_AUTO && mode != LNV_SAFE_AREA_MANUAL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_safe_area_mode: invalid mode %u",

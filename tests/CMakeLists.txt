@@ -978,6 +978,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_core.c
         ui/test_ui_style.c
         ui/test_ui_anim.c
+        ui/test_ui_read_only.c
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_scroll.c
@@ -1011,6 +1012,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.style PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.anim COMMAND lnv_ui_tests ui.anim.)
     set_tests_properties(ui.anim PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.read_only COMMAND lnv_ui_tests ui.read_only.)
+    set_tests_properties(ui.read_only PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.layout COMMAND lnv_ui_tests ui.layout)
     set_tests_properties(ui.layout PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.events COMMAND lnv_ui_tests ui.events)

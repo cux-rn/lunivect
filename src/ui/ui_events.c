@@ -2888,7 +2888,7 @@ LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id)
     LnvViewportId vp;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_capture_pointer");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_capture_pointer");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
@@ -2901,7 +2901,7 @@ LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id)
 
 void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
 {
-    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    if (ui == NULL || lnv_ui_check_mutable_(ui, "lnv_ui_release_pointer") != LNV_OK) return;
     if (ui->has_in_event_viewport) {
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ui->in_event_viewport, pointer_id, false);
         if (tr != NULL) {
@@ -3240,7 +3240,7 @@ bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
     size_t i, j, cnt;
 
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return false;
-    if (ui->in_layout_depth > 0u) return false;
+    if (lnv_ui_is_read_only_(ui)) return false;
 
     scope_h = lnv_uiev_find_focus_scope_(
         ui, ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport));
@@ -3363,7 +3363,7 @@ LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvComman
     out_command->id = 0u;
     sc2.key = LNV_KEY_UNKNOWN;
     sc2.mods = 0u;
-    r = lnv_ui_enter_(ui, "lnv_ui_command_create");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_command_create");
     if (r != LNV_OK) return r;
     if (desc->size < offsetof(LnvCommandDesc, shortcut_second) || desc->name == NULL || desc->name[0] == '\0' ||
         desc->execute == NULL) {
@@ -3497,7 +3497,7 @@ void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command)
     uint64_t raw;
     LnvUiCmdEntry_ *ce;
     if (ui == NULL || command.id == 0u) return;
-    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    if (lnv_ui_check_mutable_(ui, "lnv_ui_command_destroy") != LNV_OK) return;
     raw = lnv_uiev_decode_cmd_(ui, command.id);
     if (raw == 0u) return;
     ce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
@@ -3518,7 +3518,7 @@ void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled)
 {
     LnvUiCmdEntry_ *ce;
     if (ui == NULL || command.id == 0u) return;
-    if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
+    if (lnv_ui_check_mutable_(ui, "lnv_ui_command_set_enabled") != LNV_OK) return;
     ce = lnv_uiev_get_cmd_(ui, command);
     if (ce == NULL || ce->destroying || ce->enabled == enabled) return;
     ce->enabled = enabled;
