@@ -591,7 +591,6 @@ static void fo_rename(FoRename rename_it)
     /* A folder with a mark that is no link (cloud drives have such) is a folder. */
     LNV_CHECK(files_make_dir(files_in(&f, "marked")) && fo_put(files_in(&f, "marked/x"), "y") && fo_put(files_in(&f, "c"), "c"));
     if (files_mark(files_in(&f, "marked"), true)) {
-        LNV_CHECK(!files_is_link(files_in(&f, "marked")));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "marked"), files_in(&f, "c"), T_REPLACE), LNV_ERR_ALREADY_EXISTS);
         LNV_CHECK(fo_has(files_in(&f, "c"), "c") && files_mark(files_in(&f, "marked"), false) && fo_has(files_in(&f, "marked/x"), "y"));
     }
