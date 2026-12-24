@@ -1076,7 +1076,7 @@ static const LnvWidgetCallbacks lnv_cb_rich_text_ = {
     lnv_wrt_event_, lnv_wrt_semantics_, lnv_wrt_prop_changed_, NULL,
     lnv_wrt_sem_virtual_children_, lnv_wrt_sem_info_, lnv_wrt_sem_action_,
     lnv_wrt_sem_focused_sub_, lnv_wrt_sem_hit_test_sub_,
-    lnv_wrt_sem_unit_range_, lnv_wrt_sem_rects_, lnv_wrt_sem_hit_test_,
+    lnv_wrt_sem_unit_range_, lnv_wrt_sem_rects_, lnv_wrt_sem_hit_test_, NULL, NULL,
 };
 
 LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui)

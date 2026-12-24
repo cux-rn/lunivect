@@ -1571,7 +1571,7 @@ static void test_window_chrome_inherited_prop_and_draw(void)
             uint32_t order_cnt = 0u;
             static const LnvWidgetCallbacks probe_cb = {
                 (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, probe_draw_cb, NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
             };
             memset(&tdesc, 0, sizeof(tdesc));
             tdesc.size = (uint32_t)sizeof(tdesc);

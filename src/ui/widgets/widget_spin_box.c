@@ -726,7 +726,7 @@ static const LnvWidgetCallbacks lnv_cb_spin_box_ = {
     lnv_wsb_event_, lnv_wsb_semantics_, lnv_wsb_prop_changed_, NULL,
     lnv_wsb_sem_virtual_children_, lnv_wsb_sem_info_, lnv_wsb_sem_action_,
     NULL, lnv_wsb_sem_hit_test_sub_,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 
 LnvResult lnv_ui_register_widget_spin_box(LnvUi *ui)

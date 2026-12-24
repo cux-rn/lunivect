@@ -2618,7 +2618,7 @@ static const LnvWidgetCallbacks lnv_cb_property_grid_ = {
     lnv_wpg_event_, lnv_wpg_semantics_, NULL, NULL,
     lnv_wpg_sem_virtual_children_, lnv_wpg_sem_info_, lnv_wpg_sem_action_,
     lnv_wpg_sem_focused_sub_, lnv_wpg_sem_hit_test_sub_,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 
 static void lnv_wpg_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)

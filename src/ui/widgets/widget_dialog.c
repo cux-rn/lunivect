@@ -375,7 +375,7 @@ static const LnvWidgetCallbacks lnv_cb_dialog_ = {
     lnv_wdlg_sem_info_,
     NULL,
     NULL,
-    NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_dialog(LnvUi *ui)

@@ -2694,7 +2694,7 @@ static const LnvWidgetCallbacks lnv_cb_table_view_ = {
     lnv_wtb_event_, lnv_wtb_semantics_, NULL, NULL,
     lnv_wtb_sem_virtual_children_, lnv_wtb_sem_info_, lnv_wtb_sem_action_,
     lnv_wtb_sem_focused_sub_, lnv_wtb_sem_hit_test_sub_,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 
 static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, NULL,

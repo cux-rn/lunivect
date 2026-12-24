@@ -1809,7 +1809,7 @@ static const LnvWidgetCallbacks lnv_cb_tree_view_ = {
     lnv_wtv_event_, lnv_wtv_semantics_, NULL, NULL,
     lnv_wtv_sem_virtual_children_, lnv_wtv_sem_info_, lnv_wtv_sem_action_,
     lnv_wtv_sem_focused_sub_, lnv_wtv_sem_hit_test_sub_,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 
 static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, NULL, NULL,

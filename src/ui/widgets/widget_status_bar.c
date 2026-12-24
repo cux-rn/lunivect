@@ -837,7 +837,7 @@ static const LnvWidgetCallbacks lnv_cb_status_bar_ = {
     lnv_wstb_sem_action_,
     NULL,
     lnv_wstb_sem_hit_test_sub_,
-    NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_status_bar(LnvUi *ui)
