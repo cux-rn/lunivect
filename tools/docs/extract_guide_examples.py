@@ -130,6 +130,10 @@ def extract_guide_snippets(guides_dir):
     return snippets
 
 
+def stays_at_file_scope(body):
+    return FILE_SCOPE_RE.match(body) is not None or body.startswith("typedef ")
+
+
 def build_tu(snippets, is_cpp):
     out = [PREAMBLE]
     seen_inc = set()
@@ -142,7 +146,7 @@ def build_tu(snippets, is_cpp):
 
     handlers = []
     for i, (name, idx, _, body) in enumerate(snippets):
-        if FILE_SCOPE_RE.match(body) or body.startswith("typedef "):
+        if stays_at_file_scope(body):
             handlers.extend(FILE_SCOPE_RE.findall(body))
             out += [f"/* Source: docs/guides/{name} snippet #{idx} */", body, ""]
             continue
@@ -208,7 +212,7 @@ def build_tu(snippets, is_cpp):
     for name in handlers:
         out.append(f"    (void)&{name};")
     for i, (_, _, _, body) in enumerate(snippets):
-        if not FILE_SCOPE_RE.match(body):
+        if not stays_at_file_scope(body):
             out.append(f"    (void)&guide_snippet_{i:02d};")
     out.append("}")
     out.append("")
