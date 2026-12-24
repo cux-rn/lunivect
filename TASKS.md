@@ -243,7 +243,7 @@
 | T5-ADR-01 | `ADR-0021`：Binary Viewer 反汇编库依赖选型（Capstone 等） | T5-RFC-01 | done (CI)（PR #266，Accepted；Capstone 5.0.9） |
 | T5-UI-05 | `TextArea`、`ComboBox`、`Toast`、`SpinBox`、只读 `RichText`、输入框右键菜单、内置文案覆写表、全控件 RTL Golden 与 Windows UIA 富文本补齐（关闭 `#156`） | T5-RFC-01 | in progress (Neon, 2026-12-21；核实发现多项 `RFC-0023` 契约未落地并重开，登记 `KI-280`–`KI-282`；补完 PR 已全部合入：`TextArea` 与共用编辑核心 + `RFC-0023` Rev5 #335、`ComboBox`/`Toast` #338、`RichText`/`SpinBox` 随 #341、可输入/可筛选 `ComboBox` #344；`KI-280`–`KI-282` 的状态文件尚未关闭（#344 审查注明合并后可关闭 `KI-281`），关闭前保持 in progress；`TextArea` 超长单行性能见 `KI-295`) |
 | T5-UI-06 | 虚拟化数据控件：`TreeView`、`TableView`（后台排序）、`PropertyGrid` | T5-UI-05 | done (CI)（Neon, 2026-12-21；首批 #299–#302；重开后按 `RFC-0023` §11 补齐的 `TreeView`/`TableView`/`PropertyGrid` 与 PR H 修复 #341 已合入，`KI-283` fixed；未在真实 Android/iOS/macOS 硬件测试） |
-| T5-UI-07 | 工作区停靠系统：`DockSpace`（多面板、浮动窗、布局序列化与 `fuzz_dock_layout`） | T5-UI-06 | in progress (Neon, 2026-12-20；RFC-0023 Rev4 PR #303、前置 JSON PR #305、Step 1 PR #307、Step 2 布局 JSON 与 fuzz PR #309、Step 3 Part 1 单 UI 多视口 PR #311、Step 3 Part 2 原生浮窗宿主 PR #315、Step 3 Part 3 `load_layout` 浮动窗恢复 PR #318（`KI-403`）已合入；DockSpace/多视口审查修复随 `T5-QA-02` PR C #336；剩余指针拖出成窗、跨窗停靠引导与拖回、次级浮动窗口 UIA；真机多屏混合缩放拖动与重启恢复归 `TR-VAL-01`) |
+| T5-UI-07 | 工作区停靠系统：`DockSpace`（多面板、浮动窗、布局序列化与 `fuzz_dock_layout`） | T5-UI-06 | in progress (Neon, 2026-12-20；RFC-0023 Rev4 PR #303、前置 JSON PR #305、Step 1 PR #307、Step 2 布局 JSON 与 fuzz PR #309、Step 3 Part 1 单 UI 多视口 PR #311、Step 3 Part 2 原生浮窗宿主 PR #315、Step 3 Part 3 `load_layout` 浮动窗恢复 PR #318（`KI-403`）已合入；DockSpace/多视口审查修复随 `T5-QA-02` PR C #336；剩余指针拖出成窗、跨窗停靠引导与拖回（依赖 `T5-REF-01` 的第 2、5 个 PR，`RFC-0040`）、次级浮动窗口 UIA；真机多屏混合缩放拖动与重启恢复归 `TR-VAL-01`) |
 | T5-UI-08 | 默认主题（Dark/Light）与专业控件高颜值视觉升级（Part 1 矢量图标与 `KI-400`；Part 2 主题层级与状态打磨；Part 3 专业控件与 Gallery 视觉升级；Part 4 多 DPI/RTL/焦点验收；纯内部不破 ABI） | T5-UI-06 | done (CI)（Neon, 2026-12-20；Part 1 PR #306、Part 2 PR #310、Part 3 PR #313、Part 4 125%/200% 多 DPI/RTL/Dark/Light Golden 与完整可见性验收 PR #317 均已合入；macOS conformance 偶发超时登记为 KI-402） |
 | T5-UI-08-P5 | `T5-UI-08` Part 5：默认外观再提一档（侧边栏左对齐矢量图标、强调色节制、1–2 px 单层行级焦点框且保留高对比度强度、`PropertyGrid` 按内容自适应列宽与拖动记忆、代码/数值等宽字体、标题栏基线对齐；纯内部不改公共 API） | T5-UI-08 | done (CI)（Neon, 2026-12-20；PR #323 已合入；`#323` 审查遗留的分隔线/边框物理像素对齐 PR #345 已合入） |
 | T5-WB-01 | 命令扩展（`shortcut_second`、勾选/单选/标签/图标、枚举与监听）+ `lnv_ui_icon_register` + `LnvKeymap`（两段连按、AltGr/IME 抑制、`fuzz_keymap_json`）（`RFC-0028` §11 PR 1） | T5-RFC-03 | done (CI)（Neon，PR #421、#428，经 #435 合入，2026-12-23；未在 macOS 上测试） |
@@ -370,7 +370,7 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | not started（1.0 · 核心 `Platform`/`UI` · 需要 RFC） |
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框) |
 | T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
 | T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC） |
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
