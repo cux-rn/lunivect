@@ -1168,6 +1168,52 @@ static void test_qa_semtok_utf16_linear_single_line(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* KI-2054: a message has a fixed size and can end inside a character of the user's text; the answer is still UTF-8. */
+static void test_cut_message(void)
+{
+    uint32_t pad;
+    for (pad = 0u; pad < 3u; pad++) {
+        LnvTrackingAllocator tr;
+        LnvlLspServer *srv = NULL;
+        LnvStrBuf out_buf, text, msg;
+        LnvlRpcWriter wr;
+        LnvJsonDoc *resp = NULL;
+        LnvAllocStats st;
+        const char *said = NULL;
+        const char *init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+        uint32_t i;
+        lnv_tracking_allocator_init(&tr, NULL);
+        lnv_strbuf_init(&out_buf, &tr.iface);
+        lnv_strbuf_init(&text, &tr.iface);
+        lnv_strbuf_init(&msg, &tr.iface);
+        wr = lnvl_rpc_strbuf_writer(&out_buf);
+        LNV_REQUIRE(lnvl_lsp_server_create(&tr.iface, &srv) == LNV_OK);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, init, strlen(init), &wr));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&text, "--! lnvl 1\n{ Text; [\"aa"));
+        text.len -= pad;
+        for (i = 0u; i < 200u; i++) LNV_CHECK_OK(lnv_strbuf_append_cstr(&text, "\xE4\xBD\xA0"));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&text, "\"] = 1; }"));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{"
+                                                  "\"textDocument\":{\"uri\":\"file:///c.lnvl\",\"version\":1,\"text\":"));
+        LNV_CHECK_OK(append_json_string_(&msg, text.data, text.len));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, msg.data, msg.len, &wr));
+        LNV_CHECK(extract_last_frame_(&tr.iface, &out_buf, &resp, NULL));   /* also checks UTF-8 */
+        LNV_CHECK(lnv_json_get_cstr(lnv_json_find(lnv_json_at(lnv_json_find(lnv_json_find(lnv_json_root(resp), "params"),
+                                                                            "diagnostics"), 0u), "message"), &said) == LNV_OK);
+        LNV_CHECK(said != NULL && strstr(said, "\xE4\xBD\xA0\xE4\xBD\xA0") != NULL);
+        lnv_json_doc_destroy(resp);
+        lnvl_lsp_server_destroy(srv);
+        lnv_strbuf_destroy(&msg);
+        lnv_strbuf_destroy(&text);
+        lnv_strbuf_destroy(&out_buf);
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -1179,6 +1225,7 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.effects_completion", test_effects_completion },
     { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
     { "layout.lsp.qa_definition_relative_uri_bounds", test_qa_definition_relative_uri_bounds },
+    { "layout.lsp.cut_message",       test_cut_message },
     { "layout.lsp.qa_semtok_utf16_linear_single_line", test_qa_semtok_utf16_linear_single_line },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);

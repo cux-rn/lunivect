@@ -4945,6 +4945,38 @@ static void test_pro_dock_space_layout_json_roundtrip_and_fallback(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* T5-PAR-03 changed the code that reads and writes JSON. This text was written before; it is read, and written again. */
+static void test_pro_dock_space_layout_json_of_before(void)
+{
+    static const char before[] =
+        "{\"version\":1,\"active\":\"b\",\"default_center\":\"a\",\"root\":{\"type\":\"split\",\"vertical\":false,"
+        "\"ratio\":0.30000001192092896,\"first\":{\"type\":\"tabs\",\"panels\":[\"a\"],\"active\":0},"
+        "\"second\":{\"type\":\"tabs\",\"panels\":[\"\xE4\xBD\xA0\\\"\",\"b\"],\"active\":1}},\"floating\":[]}";
+    static const char *const ids[3] = {"a", "b", "\xE4\xBD\xA0\""};
+    ProFx_ f;
+    LnvNode dock, content;
+    LnvDockPanelDesc d = lnv_dock_panel_desc_default();
+    LnvStrBuf saved;
+    uint32_t i;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+    for (i = 0u; i < 3u; ++i) {
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &content) == LNV_OK);
+        d.panel_id = ids[i];
+        d.content = content;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    }
+    lnv_strbuf_init(&saved, &f.alloc);
+    LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, before, sizeof(before) - 1u));
+    LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+    LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &saved));
+    LNV_CHECK(strcmp(lnv_strbuf_cstr(&saved), before) == 0);
+    lnv_strbuf_destroy(&saved);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 static void test_pro_dock_space_layout_json_malformed_and_atomic_rollback(void)
 {
     ProFx_ f;
@@ -18820,6 +18852,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.dock_space_padding_rtl_geometry_and_pointer_hit", test_pro_dock_space_padding_rtl_geometry_and_pointer_hit},
     {"ui.pro.dock_space_layout_json_roundtrip_and_fallback", test_pro_dock_space_layout_json_roundtrip_and_fallback},
     {"ui.pro.dock_space_layout_json_malformed_and_atomic_rollback", test_pro_dock_space_layout_json_malformed_and_atomic_rollback},
+    {"ui.pro.dock_space_layout_json_of_before", test_pro_dock_space_layout_json_of_before},
     {"ui.pro.dock_space_layout_json_oom_and_reentrancy", test_pro_dock_space_layout_json_oom_and_reentrancy},
     {"ui.pro.dock_space_layout_json_depth_30_31_32_and_33_reject", test_pro_dock_space_layout_json_depth_30_31_32_and_33_reject},
     {"ui.pro.dock_space_layout_json_preserves_default_center_group", test_pro_dock_space_layout_json_preserves_default_center_group},
