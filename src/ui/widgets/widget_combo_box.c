@@ -2001,6 +2001,7 @@ static LnvResult lnv_wcb_init_(const LnvWidgetSelf *self)
     st->ui = self->ui;
     st->rows_late.run = lnv_wcb_rows_late_;
     st->rows_late.user = st;
+    st->rows_late.after_bindings = true;
     st->selected_index = -1;
     st->highlighted_index = -1;
     st->filter_model.base.vtbl = &k_wcb_filter_model_vtbl_;

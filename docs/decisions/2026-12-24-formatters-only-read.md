@@ -6,6 +6,10 @@
 
 模型可以变化。由此要做的事（下拉框重看各行，布局的 `when`、`Repeat` 增删节点，销毁布局实例）排到下一次 `lnv_ui_update`：`lnv_ui_late_if_read_only_`（`src/ui/ui_late.h`）。以前在绘制期间改模型，`when` 和 `Repeat` 会从此对不上，现在一并修了。
 
+在那次更新里，布局的节点先做，然后是绑定，最后才是下拉框：下拉框会把选中项写回模型，应用在这期间设的值要先生效，否则会被盖掉。界面销毁时只处理布局的项，不再改写应用的模型。
+
+`lnv_layout_instance_set_model`、`lnv_layout_apply_patch` 在这类函数里直接被拒绝，和 `lnv_layout_instance_retranslate` 一样；以前会做一半。
+
 **没有选的办法**：允许改动，事后逐处核对。#461 的头三轮就是这样做的，每一轮审查都又查出漏掉的情况，因为“途中的改动和外层的值以谁为准”没有一条处处都对的规则。
 
 以后新增这类回调（格式化、取文字、计数），调用时都用 `lnv_ui_begin_read_only_` / `lnv_ui_end_read_only_` 包住（`src/ui/ui_internal.h`）。通知应用“发生了什么”的事件处理函数不属于这一类，在里面可以改动界面。

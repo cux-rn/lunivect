@@ -588,7 +588,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     return LNV_OK;
 }
 
-static void lnv_ui_run_late_(LnvUi *ui);
+static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings);
 
 void lnv_ui_destroy(LnvUi *ui)
 {
@@ -604,7 +604,7 @@ void lnv_ui_destroy(LnvUi *ui)
         (void)lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_destroy: called re-entrantly");
         return;
     }
-    lnv_ui_run_late_(ui);
+    lnv_ui_run_late_(ui, false); /* an instance of a layout can wait for its end; the nodes go anyway */
     ctx = ui->ctx;
     alloc = ui->alloc;
 
@@ -765,15 +765,20 @@ void lnv_ui_late_forget_(LnvUi *ui, LnvUiLate_ *late)
 }
 
 /* What comes while this runs is for the next time: a model can tell of a change whenever it is asked for a text. */
-static void lnv_ui_run_late_(LnvUi *ui)
+static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings)
 {
-    if (ui->late == NULL) return;
-    while (ui->late != NULL) {
-        LnvUiLate_ *l = ui->late;
-        ui->late = l->next;
+    LnvUiLate_ **at = &ui->late;
+    while (*at != NULL) {
+        LnvUiLate_ *l = *at;
+        if (l->after_bindings != after_bindings) {
+            at = &l->next;
+            continue;
+        }
+        *at = l->next;
         l->next = ui->late_now;
         ui->late_now = l;
     }
+    if (ui->late_now == NULL) return;
     ui->callback_depth++;
     while (ui->late_now != NULL) {
         LnvUiLate_ *l = ui->late_now;
@@ -822,14 +827,18 @@ LnvResult lnv_ui_update(LnvUi *ui)
     }
     ui->post_drain.count = 0u;
 
-    /* 1a. What was asked for while nothing in the UI could change (ui_late.h). */
-    lnv_ui_run_late_(ui);
+    /* 1a. What was asked for while nothing in the UI could change (ui_late.h): first the nodes that a layout has now. */
+    lnv_ui_run_late_(ui, false);
 
     /* 1b. Fire due widget timers (RFC-0011 §2, §6.2). */
     lnv_uiev_fire_timers_(ui);
 
     /* 1c. Flush batched data-binding updates from models before input dispatch (RFC-0011 §2, §9). */
     bound = lnv_uibind_flush_(ui);
+
+    /* The boxes whose rows have changed. They write their selection to the model, so what the application has set there
+       since then comes first, or it would be lost. */
+    lnv_ui_run_late_(ui, true);
 
     /* 1d. Flush batched ListView model-change notifications before input & style reconcile (RFC-0014 §2). */
     lnv_w_list_view_flush_models_(ui);

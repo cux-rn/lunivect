@@ -3960,6 +3960,8 @@ LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model
     if (inst->busy_depth > 0u || inst->destroying || inst->destroy_pending) {
         return LNV_ERR_PRECONDITION;
     }
+    r = lnv_ui_mutable_(inst->ui, "lnv_layout_instance_set_model"); /* before anything is done: half of it would stay */
+    if (r != LNV_OK) return r;
 
     inst->busy_depth++;
     inst->struct_sync_active = true;
@@ -3993,6 +3995,8 @@ LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc,
     if (inst->busy_depth > 0u || inst->destroying || inst->destroy_pending) {
         return LNV_ERR_PRECONDITION;
     }
+    r = lnv_ui_mutable_(inst->ui, "lnv_layout_apply_patch");
+    if (r != LNV_OK) return r;
     if (new_doc->sema->doc_kind != LNVL_DOC_UI || new_doc->sema->root_node_idx >= new_doc->sema->node_count) {
         return LNV_ERR_INVALID_ARGUMENT;
     }

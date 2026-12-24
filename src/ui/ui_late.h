@@ -14,6 +14,7 @@ typedef struct LnvUiLate_ {
     void *user;
     struct LnvUiLate_ *next;
     bool waits;
+    bool after_bindings; /* lnv_ui_update gives the nodes what the models have, and then it is the turn of this one */
 } LnvUiLate_;
 
 /* If the UI may not change now (layout, draw, a function that only reads), `late` waits for the next lnv_ui_update: true. */

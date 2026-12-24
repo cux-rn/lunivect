@@ -10,7 +10,7 @@
 ## 行为变化
 
 - `Esc` 不再写 `text` 和 `selectedIndex` 属性，也就不会触发绑定写回。以前值相同时也会写一次。
-- `lnv_combo_box_set_model`、`set_items`、`set_open` 在布局、绘制期间和 `format_item` 里返回 `LNV_ERR_PRECONDITION`。以前会做一半。`lnv_toast_host_push`、`lnv_spin_box_set_value` 也是，以前返回 `LNV_OK` 而没有做成。
+- `lnv_combo_box_set_model`、`set_items`、`set_open` 在布局、绘制期间和 `format_item` 里返回 `LNV_ERR_PRECONDITION`。以前会做一半。`lnv_toast_host_push`、`lnv_spin_box_set_value` 也是，以前返回 `LNV_OK` 而没有做成。`lnv_layout_instance_set_model`、`lnv_layout_apply_patch` 在这时也被拒绝，以前会做一半。
 
 ## 已知限制
 

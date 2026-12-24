@@ -1302,6 +1302,7 @@ typedef struct CbMeddler_ {
     int calls, allowed;      /* `allowed`: a function did not refuse */
     int fewer_at;            /* in the so many-th call there are only `fewer` rows left, and the model says so; 0 = never */
     uint32_t fewer;
+    bool sets_i;             /* and the application sets the bound index to 0 */
     int past_end;            /* a text was asked for of a row that is not there */
     bool chatty;             /* the model says in each call that all has changed */
     LnvNode popup, menu, dialog, spin; /* others of the application */
@@ -1378,7 +1379,10 @@ static LnvResult cb_meddle_format_(void *user, const LnvListModel *model, uint32
     LNV_UNUSED(model);
     m->past_end += index >= m->count;
     cb_meddle_(m);
-    if (m->fewer_at > 0 && --m->fewer_at == 0) cb_meddle_tell_(m, m->fewer, LNV_LIST_CHANGE_RESET);
+    if (m->fewer_at > 0 && --m->fewer_at == 0) {
+        cb_meddle_tell_(m, m->fewer, LNV_LIST_CHANGE_RESET);
+        if (m->sets_i) cb_bound_set_(m->b, "i", 0, NULL);
+    }
     if (m->chatty) cb_meddle_tell_(m, m->count, LNV_LIST_CHANGE_RESET);
     return lnv_strbuf_appendf(out, "row %u", (unsigned)index);
 }
@@ -1573,6 +1577,45 @@ static void test_pro_combo_box_fewer_rows_in_the_formatter(void)
         }
     }
     LNV_CHECK(late > 20);
+    for (what = 0; what < 2; ++what) {      /* and the application says at once which row it is to be then, or before the next update */
+        CbMeddler_ m;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        cb_bound_set_(&b, "i", 3, NULL);
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        cb_bound_step_(&b);
+        m.fewer = 2u;
+        m.fewer_at = 1;
+        m.sets_i = what == 0;
+        cb_meddle_tell_(&m, 4u, LNV_LIST_CHANGE_UPDATE);
+        LNV_CHECK_EQ_INT(m.fewer_at, 0);
+        if (what == 1) cb_bound_set_(&b, "i", 0, NULL);
+        cb_bound_step_(&b);
+        cb_bound_step_(&b);
+        cb_bound_is_(&b, __LINE__, "row 0", 0, 0, "");
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
+    {                                       /* the UI ends before that update: the model is left alone */
+        CbMeddler_ m;
+        LnvValue v;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        cb_bound_set_(&b, "i", 3, NULL);
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        cb_bound_step_(&b);
+        m.fewer = 2u;
+        m.fewer_at = 1;
+        cb_meddle_tell_(&m, 4u, LNV_LIST_CHANGE_UPDATE);
+        LNV_CHECK_EQ_INT(m.fewer_at, 0);
+        lnv_ui_destroy(b.f.ui);
+        b.f.ui = NULL;
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_store_get(b.store, "i", &v));
+        LNV_CHECK_EQ_INT(v.u.i, 3);
+        LNV_CHECK(m.on_change == NULL);
+        lnv_store_destroy(b.store);
+        pro_fx_destroy_(&b.f);
+        LNV_CHECK(b.f.stats.live_allocs == 0);
+    }
     for (what = 0; what < 4; ++what) {      /* the change waits for a box that has other items, or none, or is gone by then */
         CbMeddler_ m;
         LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
