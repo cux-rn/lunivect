@@ -2097,6 +2097,104 @@ static void test_draw_lut(void)
     fxd_close(&f);
 }
 
+/* An animation started after the step of the frame shows at once what it begins with (KI-2010). */
+
+typedef struct FxBegin_ {
+    FxUi *f;
+    int what;          /* 0: from here to 0.2; 1: 0.3 to 0.9; 2: that later; 3: later, and 0.3 until then; 4: that, paused */
+    bool done;
+    float last;        /* the value of the last event */
+    int events, gaps;  /* gaps: the old value of an event was not the last one */
+} FxBegin_;
+
+static void fxt_begin_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    FxBegin_ *b = (FxBegin_ *)user;
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
+    if (a->property == LNV_PROP_BOX_SHADOW && !b->done) {
+        LnvUiShadow s = fxt_shadow(60.0f, 0.0f, 0.0f, 255u, 0u);
+        b->done = true;
+        LNV_CHECK_OK(fxt_to_shadows(b->f, &s, 1u, linear, NULL));
+    }
+    if (a->property != LNV_PROP_OPACITY) return;
+    b->events++;
+    if (fabsf(a->old_value.u.f - b->last) > 1e-4f) b->gaps++;
+    b->last = a->new_value.u.f;
+    if (b->done || a->new_value.u.f > 0.51f) return;
+    b->done = true;
+    if (b->what == 0) {
+        LnvValue to = lnv_value_float(0.2f);
+        LNV_CHECK_OK(lnv_node_animate_to(ui, b->f->panel, LNV_PROP_OPACITY, &to, 100000000LL, linear, NULL));
+    } else {
+        LnvAnimDesc d = lnv_anim_desc_default();
+        d.from = lnv_anim_value_f32(0.3f);
+        d.to = lnv_anim_value_f32(0.9f);
+        d.duration_ns = 100000000LL;
+        d.easing = linear;
+        d.delay_ns = b->what == 2 || b->what == 3 ? 60000000LL : 0;
+        d.fill_mode = b->what == 3 ? LNV_ANIM_FILL_BACKWARDS : LNV_ANIM_FILL_NONE;
+        if (b->what == 4) d.flags |= LNV_ANIM_START_PAUSED;
+        LNV_CHECK_OK(lnv_node_animate(ui, b->f->panel, LNV_PROP_OPACITY, &d, NULL));
+    }
+}
+
+static void test_animation_begins_at_once(void)
+{
+    static const float k_first[5] = {0.5f, 0.3f, 1.0f, 0.3f, 1.0f}; /* in the frame in which it is started */
+    static const float k_later[5] = {0.35f, 0.6f, 1.0f, 0.3f, 1.0f}; /* 50 ms later */
+    FxBegin_ b;
+    FxUi f;
+    int what;
+    for (what = 0; what < 5; ++what) {
+        LnvValue to = lnv_value_float(0.0f);
+        LNV_REQUIRE(fxt_open(&f));
+        memset(&b, 0, sizeof(b));
+        b.f = &f;
+        b.what = what;
+        b.last = 1.0f;
+        fxt_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.panel, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT, fxt_begin_, &b, NULL));
+        LNV_CHECK_OK(lnv_node_animate_to(f.ui, f.panel, LNV_PROP_OPACITY, &to, 100000000LL,
+                                         lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+        fxt_step(&f, 0);
+        fxt_step(&f, 50);
+        LNV_CHECK(b.done);
+        if (fabsf(fxt_now(&f, LNV_PROP_OPACITY).u.f - k_first[what]) > 1e-3f) {
+            lnv_test_failf(__FILE__, __LINE__, "case %d begins with %g", what, (double)fxt_now(&f, LNV_PROP_OPACITY).u.f);
+        }
+        fxt_step(&f, 50);
+        if (fabsf(fxt_now(&f, LNV_PROP_OPACITY).u.f - k_later[what]) > 1e-3f) {
+            lnv_test_failf(__FILE__, __LINE__, "case %d goes on with %g", what, (double)fxt_now(&f, LNV_PROP_OPACITY).u.f);
+        }
+        fxt_step(&f, 200);
+        LNV_CHECK_NEAR(b.last, 1.0f, 1e-4f);
+        LNV_CHECK_EQ_INT(b.gaps, 0);
+        fxt_close(&f);
+    }
+    {
+        LnvUiShadow s = fxt_shadow(20.0f, 0.0f, 0.0f, 255u, 0u);
+        LNV_REQUIRE(fxt_open(&f));
+        fxt_step(&f, 16);
+        LNV_CHECK_OK(fxt_set_shadows(f.ui, f.panel, &s, 1u));
+        fxt_step(&f, 0);
+        memset(&b, 0, sizeof(b));
+        b.f = &f;
+        b.done = true;
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.panel, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT, fxt_begin_, &b, NULL));
+        s.offset.y = 40.0f;
+        LNV_CHECK_OK(fxt_to_shadows(&f, &s, 1u, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+        fxt_step(&f, 0);
+        b.done = false;
+        fxt_step(&f, 50);
+        LNV_CHECK(b.done);
+        LNV_CHECK_NEAR(fxt_y(&f, f.panel), 30.0f, 0.01f);
+        fxt_step(&f, 50);
+        LNV_CHECK_NEAR(fxt_y(&f, f.panel), 45.0f, 0.01f);
+        fxt_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.values", test_values},
     {"ui.effects.value_errors", test_value_errors},
@@ -2106,6 +2204,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.transition", test_transition},
     {"ui.effects.transition_jump", test_transition_jump},
     {"ui.effects.animate_shadows", test_animate_shadows},
+    {"ui.effects.animation_begins_at_once", test_animation_begins_at_once},
     {"ui.effects.animate_filters", test_animate_filters},
     {"ui.effects.animate_oom", test_animate_oom},
     {"ui.effects.builtin_themes", test_builtin_themes},

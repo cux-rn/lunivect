@@ -176,7 +176,7 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
     user_cb = slot->user_on_complete;
     user_data = slot->user_data;
 
-    if (slot->fill_mode == LNV_ANIM_FILL_NONE) {
+    if ((slot->fill_mode & LNV_ANIM_FILL_FORWARDS) == 0u) {
         LnvNode node_h = slot->node;
         LnvUiNode_ *n = lnv_ui_get_node_(ui, node_h);
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
@@ -392,6 +392,30 @@ static bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, LnvNode node, LnvProp
     return false;
 }
 
+/* What the animation begins with is shown at once: the step of this frame may be over, and the frame would have the value
+ * without any animation (KI-2010). property_changed is told with the first step. */
+static void lnv_uianim_show_first_(LnvUi *ui, LnvUiAnimSlot_ *slot, const LnvUiPropEntry_ *pe)
+{
+    const LnvAnimState state = lnv_anim_state(ui->anim_driver, slot->anim);
+    LnvAnimValue av;
+    LnvValue val;
+    if (state != LNV_ANIM_STATE_RUNNING &&
+        !(state == LNV_ANIM_STATE_DELAYED && (slot->fill_mode & LNV_ANIM_FILL_BACKWARDS) != 0u)) {
+        return;
+    }
+    if (lnv_anim_get_value(ui->anim_driver, slot->anim, &av) != LNV_OK) return;
+    val = lnv_uianim_value_at_(slot, pe, &av);
+    if (slot->lists != NULL) lnv_uifx_anim_step_(slot->lists, val.u.f, &slot->current_val);
+    else if (lnv_uival_copy_in_(ui, &val, &slot->current_val) != LNV_OK) return;
+    slot->has_val = true;
+}
+
+/* The value that is there goes, for the event about it: before an animation starts, which may free it. */
+static void lnv_uianim_record_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe, const LnvValue *cur)
+{
+    if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, cur);
+}
+
 /* `lists`, or NULL, belongs to the animation then, with the items of `list_val`; if starting fails, still to the caller. */
 static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pe, LnvLengthUnit len_unit,
                                    const LnvAnimDesc *desc, LnvUiFxAnim_ *lists, const LnvUiStoredVal_ *list_val,
@@ -455,8 +479,10 @@ static LnvResult lnv_uianim_start_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntr
         slot->current_val = *list_val;
     }
     ui->active_anim_count++;
+    lnv_uianim_show_first_(ui, slot, pe);
     lnv_uianim_link_slot_(ui, n, slot_idx);
     lnv_uianim_replace_existing_(ui, n->self_handle, pe->id, slot_idx);
+    lnv_uiprop_refresh_hot_prop_(ui, n, pe);
     if (out_anim != NULL) *out_anim = handle;
     if (out_slot_idx != NULL) *out_slot_idx = slot_idx;
     return LNV_OK;
@@ -487,7 +513,6 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
     LnvAnimValue av_from, av_to;
     LnvLengthUnit u_from = LNV_UNIT_DP, u_to = LNV_UNIT_DP;
     LnvAnimDesc d;
-    LnvValue first = *from_val;
     LnvResult r;
     bool lists = pe->type == LNV_VALUE_SHADOWS || pe->type == LNV_VALUE_FILTERS;
     uint32_t slot_idx = LNV_UI_ANIM_SLOT_NONE;
@@ -518,16 +543,13 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
     d.flags = LNV_ANIM_AUTO_DESTROY;
 
     if (lists) {
-        first = lnv_value_float(0.0f);
         r = lnv_uianim_start_lists_(ui, n, pe, from_val, to_val, &d, NULL, &slot_idx);
         if (r != LNV_OK) lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);   /* show the end, not the old way */
     } else {
         r = lnv_uianim_start_(ui, n, pe, u_to, &d, NULL, NULL, NULL, &slot_idx);
     }
     if (r == LNV_OK && slot_idx != LNV_UI_ANIM_SLOT_NONE) {
-        LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, slot_idx);
-        s->is_transition = true;
-        (void)lnv_uianim_store_val_(ui, s, n, pe, &first, false);
+        LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, slot_idx)->is_transition = true;
     }
 }
 
@@ -556,7 +578,10 @@ LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvAni
         (cur.u.length.unit == LNV_UNIT_DP || cur.u.length.unit == LNV_UNIT_PX)) {
         len_unit = cur.u.length.unit;
     }
-    return lnv_uianim_start_(ui, n, pe, len_unit, desc, NULL, NULL, out_anim, NULL);
+    lnv_uianim_record_(ui, n, pe, &cur);
+    r = lnv_uianim_start_(ui, n, pe, len_unit, desc, NULL, NULL, out_anim, NULL);
+    if (r == LNV_OK) lnv_uiprop_mark_changed_(ui, n, pe);
+    return r;
 }
 
 LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *to,
@@ -593,9 +618,11 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
     r = lnv_node_get(ui, node, prop, &cur);
     if (r != LNV_OK) return r;
     if (pe->type == LNV_VALUE_SHADOWS || pe->type == LNV_VALUE_FILTERS) {
+        lnv_uianim_record_(ui, n, pe, &cur);
         r = lnv_uianim_start_lists_(ui, n, pe, &cur, to, &d, out_anim, NULL);
         /* Nothing in between: the end is there from the first step on, for as long as was asked. */
         if (r == LNV_ERR_UNSUPPORTED) r = lnv_uianim_start_lists_(ui, n, pe, to, to, &d, out_anim, NULL);
+        if (r == LNV_OK) lnv_uiprop_mark_changed_(ui, n, pe);
         return r;
     }
     if (!lnv_uival_to_anim_(&cur, &from_av, &from_unit) || !lnv_uival_to_anim_(to, &to_av, &to_unit)) {
@@ -609,5 +636,8 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
 
     d.from = from_av;
     d.to = to_av;
-    return lnv_uianim_start_(ui, n, pe, to_unit, &d, NULL, NULL, out_anim, NULL);
+    lnv_uianim_record_(ui, n, pe, &cur);
+    r = lnv_uianim_start_(ui, n, pe, to_unit, &d, NULL, NULL, out_anim, NULL);
+    if (r == LNV_OK) lnv_uiprop_mark_changed_(ui, n, pe);
+    return r;
 }

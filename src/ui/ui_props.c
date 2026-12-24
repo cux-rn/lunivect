@@ -671,6 +671,11 @@ static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_i
     return true;
 }
 
+void lnv_uiprop_mark_changed_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+{
+    lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_dirty_from_flags_(prop->flags));
+}
+
 static bool lnv_uiprop_notify_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, uint32_t done)
 {
     LnvNode node_h = n->self_handle;

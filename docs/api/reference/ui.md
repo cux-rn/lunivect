@@ -2134,6 +2134,8 @@ LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, cons
 
 Start a property animation on `node`'s animation layer using the UI's LnvAnimDriver (RFC-0011 §4.4).
 Only properties marked LNV_PROP_ANIMATABLE with supported types are accepted.
+The property has the first value of the animation when this returns, unless the animation is paused or waits for
+`delay_ns` without LNV_ANIM_FILL_BACKWARDS. The widget's property_changed is called from the first step on.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
 @thread owner-thread
