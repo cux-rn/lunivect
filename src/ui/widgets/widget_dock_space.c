@@ -2482,6 +2482,14 @@ static void lnv_wds_save_panel_id_(LnvJsonWriter *w, const LnvDockPanel_ *p)
     else (void)lnv_json_write_null(w);
 }
 
+/* Whole numbers without ".0", as before. */
+static void lnv_wds_save_coord_(LnvJsonWriter *w, const char *key, float v)
+{
+    (void)lnv_json_write_key(w, key);
+    if (fabsf(v) < 16777216.0f && v == floorf(v)) (void)lnv_json_write_i64(w, (int64_t)v);
+    else (void)lnv_json_write_f64(w, (double)v);
+}
+
 static LnvResult lnv_wds_save_node_rec_(const LnvUiDockSpaceState_ *st, int32_t idx,
                                         uint32_t depth, LnvJsonWriter *w)
 {
@@ -2577,14 +2585,10 @@ LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *o
          * gracefully to the last placement hint (RFC-0023 §2.7). */
         eff = lnv_wds_panel_effective_float_rect_(ui, p);
         (void)lnv_json_begin_object(&w);
-        (void)lnv_json_write_key(&w, "x");
-        (void)lnv_json_write_f64(&w, (double)eff.x);
-        (void)lnv_json_write_key(&w, "y");
-        (void)lnv_json_write_f64(&w, (double)eff.y);
-        (void)lnv_json_write_key(&w, "w");
-        (void)lnv_json_write_f64(&w, (double)eff.w);
-        (void)lnv_json_write_key(&w, "h");
-        (void)lnv_json_write_f64(&w, (double)eff.h);
+        lnv_wds_save_coord_(&w, "x", eff.x);
+        lnv_wds_save_coord_(&w, "y", eff.y);
+        lnv_wds_save_coord_(&w, "w", eff.w);
+        lnv_wds_save_coord_(&w, "h", eff.h);
         (void)lnv_json_write_key(&w, "root");
         (void)lnv_json_begin_object(&w);
         (void)lnv_json_write_key(&w, "type");
@@ -2754,6 +2758,12 @@ static LnvResult lnv_wds_json_check_obj_(const LnvJsonValue *obj, const char *co
     return LNV_OK;
 }
 
+/* 1, but not 1.0: strict, as from the first version of the format on. */
+static LnvResult lnv_wds_json_get_integer_(const LnvJsonValue *v, uint64_t *out)
+{
+    return lnv_json_type(v) == LNV_JSON_INTEGER ? lnv_json_get_u64(v, out) : LNV_ERR_INVALID_DATA;
+}
+
 static LnvResult lnv_wds_json_get_panel_id_(const LnvJsonValue *v, LnvStr *out_id)
 {
     size_t i;
@@ -2854,7 +2864,7 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
 
         v_active = lnv_json_find(val, "active");
         if (v_active != NULL) {
-            if (lnv_json_get_u64(v_active, &active_idx) != LNV_OK) return LNV_ERR_INVALID_DATA;
+            if (lnv_wds_json_get_integer_(v_active, &active_idx) != LNV_OK) return LNV_ERR_INVALID_DATA;
             if (active_idx >= (panel_count > 0u ? panel_count : 1u)) return LNV_ERR_INVALID_DATA;
         }
 
@@ -2927,7 +2937,7 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
     const LnvJsonValue *v_floating = NULL;
     const LnvJsonValue *v = NULL;
     LnvStr active_id = LNV_STR(""), center_id = LNV_STR("");   /* empty: null or missing */
-    int64_t version = 0;
+    uint64_t version = 0u;
     int32_t cand_root = -1;
     int32_t cand_default_center = -1;
     int32_t cand_active_slot = -1;
@@ -2960,7 +2970,7 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
 
     r = lnv_wds_json_check_obj_(top, doc_keys, LNV_ARRAY_COUNT(doc_keys));
     if (r != LNV_OK) goto fail;
-    if (lnv_json_get_i64(lnv_json_find(top, "version"), &version) != LNV_OK || version != 1) {
+    if (lnv_wds_json_get_integer_(lnv_json_find(top, "version"), &version) != LNV_OK || version != 1u) {
         r = LNV_ERR_INVALID_DATA;
         goto fail;
     }

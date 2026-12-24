@@ -1001,6 +1001,12 @@ static LnvResult st_newer_(LnvSettingsLoadReport *report, uint32_t version)
     return LNV_ERR_UNSUPPORTED;
 }
 
+/* A version: 1, but not 1.0. */
+static bool st_get_version_(const LnvJsonValue *value, int64_t *out)
+{
+    return lnv_json_type(value) == LNV_JSON_INTEGER && lnv_json_get_i64(value, out) == LNV_OK && *out >= 1;
+}
+
 static bool st_get_text_(const LnvJsonValue *value, StStr_ *out)
 {
     LnvStr s;
@@ -1065,12 +1071,12 @@ static LnvResult st_read_root_(const LnvAllocator *alloc, const LnvJsonValue *ro
     uint32_t i;
     LnvResult r = LNV_OK;
     if (lnv_json_type(root) != LNV_JSON_OBJECT) return st_corrupt_(report, "root must be an object");
-    if (lnv_json_get_i64(lnv_json_find(root, "version"), &n) != LNV_OK || n < 1) {
+    if (!st_get_version_(lnv_json_find(root, "version"), &n)) {
         return st_corrupt_(report, "missing or invalid format version");
     }
     report->loaded_format_version = n > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)n;
     if (n > (int64_t)ST_FORMAT_VERSION_) return st_newer_(report, report->loaded_format_version);
-    if (lnv_json_get_i64(lnv_json_find(root, "schema_version"), &n) != LNV_OK || n < 1 || n > (int64_t)UINT32_MAX) {
+    if (!st_get_version_(lnv_json_find(root, "schema_version"), &n) || n > (int64_t)UINT32_MAX) {
         return st_corrupt_(report, "missing or invalid schema_version");
     }
     report->loaded_schema_version = (uint32_t)n;

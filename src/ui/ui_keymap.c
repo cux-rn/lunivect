@@ -1228,7 +1228,7 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
     LnvJsonError error;
     LnvJsonDoc *doc = NULL;
     LnvVec next_overrides;
-    const LnvJsonValue *root, *bind_v;
+    const LnvJsonValue *root, *ver_v, *bind_v;
     int64_t ver = 0;
     uint32_t i, j, m;
     LnvResult r;
@@ -1270,7 +1270,8 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
         }
     }
     bind_v = lnv_json_find(root, "bindings");
-    if (lnv_json_get_i64(lnv_json_find(root, "version"), &ver) != LNV_OK || ver != 1 ||
+    ver_v = lnv_json_find(root, "version");
+    if (lnv_json_type(ver_v) != LNV_JSON_INTEGER || lnv_json_get_i64(ver_v, &ver) != LNV_OK || ver != 1 ||
         lnv_json_type(bind_v) != LNV_JSON_ARRAY) {
         r = lnv_ui_fail_(ui, LNV_ERR_INVALID_DATA, "lnv_ui_keymap_load_json: unsupported version or missing bindings");
         goto fail;
