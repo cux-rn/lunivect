@@ -173,6 +173,7 @@ typedef struct ReWorld_ {
     bool refuses;       /* the delegate makes no row of the type 1 */
     bool restless;      /* the tree model says each time it is asked that it has changed */
     bool circle;        /* the first child of the node 30 is the node 3 again */
+    bool strict;        /* nobody may ask the tree model for a node that it has not */
     bool log;
 } ReWorld_;
 
@@ -323,9 +324,16 @@ static void re_unsubscribe_(LnvListModel *m, uint64_t token)
 static const LnvListModelVtbl re_list_vtbl_ = {(uint32_t)sizeof(LnvListModelVtbl), re_count_, re_key_, re_view_type_,
                                                re_index_of_key_, re_subscribe_, re_unsubscribe_};
 
+static void re_known_(const ReModel_ *w, uint64_t id)
+{
+    if (!re_.strict || id == LNV_TREE_ROOT_ID) return;
+    while (id >= 30u && (id / 10u) % 3u == 0u) id /= 10u; /* a child, of a child */
+    LNV_CHECK(id > w->first_key && id <= (uint64_t)w->first_key + w->count);
+}
+
 static bool re_has_children_(const LnvTreeModel *m, uint64_t id)
 {
-    (void)re_of_tree_(m);
+    re_known_(re_of_tree_(m), id);
     re_called_();
     return id == LNV_TREE_ROOT_ID || (id < 100000u && id % 3u == 0u);
 }
@@ -333,6 +341,7 @@ static bool re_has_children_(const LnvTreeModel *m, uint64_t id)
 static uint32_t re_child_count_(const LnvTreeModel *m, uint64_t id)
 {
     const ReModel_ *w = re_of_tree_(m);
+    re_known_(w, id);
     re_called_();
     if (re_.restless) re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
     return id == LNV_TREE_ROOT_ID ? w->count : id < 100000u && id % 3u == 0u ? 2u : 0u;
@@ -348,7 +357,7 @@ static uint64_t re_child_id_(const LnvTreeModel *m, uint64_t id, uint32_t index)
 
 static uint32_t re_tree_view_type_(const LnvTreeModel *m, uint64_t id)
 {
-    (void)re_of_tree_(m);
+    re_known_(re_of_tree_(m), id);
     re_called_();
     return id % 2u == 0u ? 1u : 0u;
 }
@@ -520,7 +529,7 @@ static void re_unbind_item_(LnvUi *ui, LnvNode n, void *user)
 
 static void re_bind_node_(LnvUi *ui, LnvNode n, const LnvTreeModel *m, uint64_t id, uint32_t depth, bool open, bool more, void *user)
 {
-    LNV_UNUSED(m);
+    re_known_(re_of_tree_(m), id);
     LNV_UNUSED(depth);
     LNV_UNUSED(open);
     LNV_UNUSED(more);
@@ -2001,6 +2010,7 @@ static bool re_rows_without_memory_(uint32_t v, uint32_t what, uint32_t step, bo
     LnvResult r;
     bool reached;
     if (!re_open_(1u, v, v + 1u)) return false;
+    re_.strict = true;
     if (what == R_NEW) {
         LNV_CHECK_OK(re_set_delegate_(v, false));
         LNV_CHECK_OK(re_step_(16));
@@ -2152,6 +2162,108 @@ static void test_tree_expand_fails(void)
     LNV_CHECK(!open);
     LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, re_.view[V_TREE], &got));
     LNV_CHECK_EQ_U64(got, 14u);
+    re_close_();
+}
+
+static void re_selected_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ++*(uint32_t *)user;
+}
+
+/* The model has other nodes, and there is no memory to read them: nobody hears of the old ones, or is asked for them. */
+static void test_tree_waits_for_memory(void)
+{
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    LnvSemanticId kids[32];
+    LnvNode view;
+    LnvRect at;
+    LnvEvent ev;
+    uint64_t id = 0u;
+    uint32_t got = 0u, chosen = 0u, i;
+    LNV_REQUIRE(re_open_(1u, V_TREE, V_TREE + 1u));
+    view = re_.view[V_TREE];
+    LNV_CHECK_OK(lnv_node_set_bool(re_.ui, view, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_tree_view_select_node(re_.ui, view, 1u, true));
+    LNV_CHECK_OK(lnv_node_focus(re_.ui, view, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_on(re_.ui, view, LNV_UI_EVENT_SELECTION_CHANGE, 0u, re_selected_, &chosen, NULL));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_DOWN;
+    LNV_CHECK_OK(lnv_ui_push_event(re_.ui, &ev));
+    (void)re_settle_();
+    LNV_CHECK_EQ_U64(chosen, 1u);
+    at = lnv_node_window_bounds(re_.ui, view);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_focused(re_.ui).sub_id, 2u);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_hit_test(re_.ui, lnv_vec2(at.x + 20.0f, at.y + 5.0f)).sub_id, 1u);
+
+    re_.strict = true;
+    re_.model[0].first_key = 100u;
+    re_.model[0].count = 2u;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    LNV_CHECK_OK(lnv_ui_push_event(re_.ui, &ev));
+    re_heap_.fail_at = 1u;
+    re_heap_.for_good = true;
+    LNV_CHECK_EQ_INT(lnv_tree_view_visible_count(re_.ui, view, &got), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_INT(lnv_tree_view_get_visible_node(re_.ui, view, 0u, &id, NULL), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_info(re_.ui, lnv_semantic_id_virtual(view, 1u), &info), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_OK(lnv_ui_semantic_info(re_.ui, lnv_semantic_id_node(view), &info));
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(re_.ui, lnv_semantic_id_virtual(view, 1u), LNV_SEM_ACTION_SELECT, NULL),
+                     LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_focused(re_.ui).sub_id, 0u);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_hit_test(re_.ui, lnv_vec2(at.x + 20.0f, at.y + 5.0f)).sub_id, 0u);
+    got = lnv_ui_semantic_children_ex(re_.ui, lnv_semantic_id_node(view), kids, 32u);
+    for (i = 0u; i < got && i < 32u; ++i) LNV_CHECK_EQ_U64(kids[i].sub_id, 0u);
+    LNV_CHECK_EQ_INT(re_step_(16), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_U64(chosen, 1u);
+
+    re_heap_.fail_at = 0u;
+    re_heap_.dry = false;
+    (void)re_settle_();
+    LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, view, &got));
+    LNV_CHECK_EQ_U64(got, 2u);
+    LNV_CHECK_OK(lnv_tree_view_get_visible_node(re_.ui, view, 0u, &id, NULL));
+    LNV_CHECK_EQ_U64(id, 101u);
+    re_matches_(V_TREE, view);
+
+    re_heap_.fail_at = 1u; /* another model: it is set, and nothing is there of the one before */
+    LNV_CHECK_EQ_INT(lnv_tree_view_set_model(re_.ui, view, &re_.model[1].tree), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_OK(lnv_ui_semantic_info(re_.ui, lnv_semantic_id_node(view), &info));
+    LNV_CHECK_EQ_U64(info.set_size, 0u);
+    re_heap_.fail_at = 0u;
+    re_heap_.dry = false;
+    (void)re_settle_();
+    LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, view, &got));
+    LNV_CHECK_EQ_U64(got, 18u);
+    re_close_();
+}
+
+/* A tree as high as its rows: when there is memory for them again, the height follows, too. */
+static void test_tree_height_without_memory(void)
+{
+    const LnvUiNode_ *n;
+    float row, was;
+    LNV_REQUIRE(re_open_(1u, V_TREE, V_TREE + 1u));
+    re_.model[0].count = 3u;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    LNV_CHECK_OK(lnv_node_set_length(re_.ui, re_.view[V_TREE], LNV_PROP_HEIGHT, lnv_length_auto()));
+    (void)re_settle_();
+    n = lnv_ui_get_node_(re_.ui, re_.view[V_TREE]);
+    was = n->layout.bounds.h;
+    row = was / 3.0f;
+    LNV_CHECK(row > 8.0f);
+    re_.model[0].count = 7u;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_INSERT, 0u, 4u, 0u);
+    re_heap_.fail_at = 1u;
+    re_heap_.for_good = true;
+    LNV_CHECK_EQ_INT(re_step_(16), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_NEAR(n->layout.bounds.h, was, 0.01f);
+    re_heap_.fail_at = 0u;
+    re_heap_.dry = false;
+    (void)re_settle_();
+    n = lnv_ui_get_node_(re_.ui, re_.view[V_TREE]);
+    LNV_CHECK_NEAR(n->layout.bounds.h, 7.0f * row, 0.01f);
     re_close_();
 }
 
@@ -2341,8 +2453,9 @@ static void test_rows_move_others(void)
 
 typedef struct ReClass_ {
     LnvNode node[3];
-    LnvNode doomed;     /* what goes the next time that `where` runs */
-    int where;
+    LnvNode other;
+    int where;          /* the function that destroys them the next time it runs */
+    bool replace;       /* the first of them is a popup, and another popup comes for it */
     uint32_t calls[4];
     LnvResult update;
 } ReClass_;
@@ -2350,6 +2463,15 @@ typedef struct ReClass_ {
 enum { F_HIT, F_CURSOR, F_CHILDREN, F_INFO, F_COUNT };
 
 static ReClass_ re_class_;
+
+static LnvResult re_fn_popup_(LnvUi *ui, LnvNode content, uint32_t flags)
+{
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    pd.content = content;
+    pd.placement = LNV_POPUP_CENTER;
+    pd.flags = flags;
+    return lnv_ui_open_popup(ui, &pd);
+}
 
 /* Nothing of the UI may go or be laid out while the library is in here. */
 static void re_in_function_(LnvUi *ui, int where)
@@ -2361,6 +2483,7 @@ static void re_in_function_(LnvUi *ui, int where)
     if (re_class_.where != where) return;
     re_class_.where = -1;
     for (i = 0u; i < 3u; ++i) lnv_node_destroy(ui, re_class_.node[i]);
+    if (re_class_.replace) LNV_CHECK_OK(re_fn_popup_(ui, re_class_.other, 0u));
 }
 
 static bool re_fn_hit_test_(const LnvWidgetSelf *self, LnvVec2 p)
@@ -2398,7 +2521,10 @@ static void test_reentry_widget_functions(void)
     static LnvWidgetCallbacks cb;
     int where, way;
     for (where = 0; where < F_COUNT; ++where) {
-        for (way = 0; way < (where == F_HIT ? 4 : 2); ++way) { /* 2, 3: the nodes are three popups, closed from outside in 3 */
+        /* 2, 3, 4: the nodes are three popups, which a button inside, a button outside or the mouse outside finds closed */
+        /* 5: the same with one popup, for which another one is there then; 6: a screen reader asks */
+        for (way = 0; way < (where == F_HIT ? 7 : 2); ++way) {
+            const bool popups = way >= 2 && way <= 5;
             LnvTrackingAllocator tracker;
             LnvAllocStats left;
             LnvContextDesc cd = lnv_context_desc_default();
@@ -2439,16 +2565,14 @@ static void test_reentry_widget_functions(void)
                 LNV_CHECK_OK(lnv_node_set_length(ui, re_class_.node[i], LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
                 LNV_CHECK_OK(lnv_node_set_length(ui, re_class_.node[i], LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
                 LNV_CHECK_OK(lnv_node_set_enum(ui, re_class_.node[i], LNV_PROP_CURSOR, LNV_CURSOR_POINTER));
-                if (way < 2) {
-                    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), re_class_.node[i]));
+                if (popups && (way != 5 || i == 0u)) {
+                    LNV_CHECK_OK(re_fn_popup_(ui, re_class_.node[i], LNV_POPUP_LIGHT_DISMISS));
                 } else {
-                    LnvPopupDesc pd = lnv_popup_desc_default();
-                    pd.content = re_class_.node[i];
-                    pd.placement = LNV_POPUP_CENTER;
-                    pd.flags = LNV_POPUP_LIGHT_DISMISS;
-                    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+                    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), re_class_.node[i]));
                 }
             }
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &re_class_.other));
+            re_class_.replace = way == 5;
             fi.width = 200.0f;
             fi.height = 200.0f;
             fi.time_ns = LNV_NS_PER_MS;
@@ -2456,9 +2580,11 @@ static void test_reentry_widget_functions(void)
             LNV_CHECK_OK(lnv_ui_update(ui));
             memset(re_class_.calls, 0, sizeof(re_class_.calls));
             re_class_.where = where;
-            if (way != 1) { /* in an update */
+            if (way == 6) {
+                (void)lnv_ui_semantic_hit_test(ui, lnv_vec2(20.0f, 20.0f));
+            } else if (way != 1) { /* in an update */
                 memset(&ev, 0, sizeof(ev));
-                ev.type = way == 0 ? LNV_EVENT_POINTER_MOVE : LNV_EVENT_POINTER_DOWN;
+                ev.type = way == 0 || way == 4 ? LNV_EVENT_POINTER_MOVE : LNV_EVENT_POINTER_DOWN;
                 ev.u.pointer.x = way == 2 ? 100.0f : 20.0f;
                 ev.u.pointer.y = way == 2 ? 100.0f : 20.0f;
                 LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
@@ -2480,6 +2606,7 @@ static void test_reentry_widget_functions(void)
             }
             LNV_CHECK_EQ_U64(ui->callback_depth, 0u);
             LNV_CHECK_EQ_U64(ui->deferred_destroys.count, 0u);
+            if (way == 5) LNV_CHECK_EQ_U64(ui->popups.count, 1u);
             re_class_.where = -1;
             fi.time_ns += 16 * LNV_NS_PER_MS;
             LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
@@ -2608,6 +2735,8 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_without_memory", test_rows_without_memory},
     {"ui.pro.rows_refused", test_rows_refused},
     {"ui.pro.tree_expand_fails", test_tree_expand_fails},
+    {"ui.pro.tree_height_without_memory", test_tree_height_without_memory},
+    {"ui.pro.tree_waits_for_memory", test_tree_waits_for_memory},
     {"ui.pro.tree_model_never_rests", test_tree_model_never_rests},
     {"ui.pro.rows_move_others", test_rows_move_others},
     {"ui.pro.rows_removed_by_a_key", test_rows_removed_by_a_key},

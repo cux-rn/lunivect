@@ -430,7 +430,8 @@ LNV_INLINE LnvTreeViewDelegate lnv_tree_view_delegate_default(void)
  * @ownership Borrows `ui` and `model` (`model` must outlive attachment or be cleared before destroy).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (cycle or exceeds max depth), LNV_ERR_PRECONDITION
  *         (layout/draw), LNV_ERR_STALE_HANDLE (also if the application destroyed `tree_view` in something that this
- *         called), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ *         called), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD. If `subscribe` fails, the model before stays; if
+ *         reading the nodes fails, `model` is attached, and without memory it is read again at the next update.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *model);
