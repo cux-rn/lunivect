@@ -1389,7 +1389,7 @@ static void test_one_child_alignment(void)
 
 static void test_one_child_sizes(void)
 {
-    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON};
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON, LNV_WIDGET_WINDOW, LNV_WIDGET_TOOLTIP};
     uint32_t b;
     for (b = 0u; b < LNV_ARRAY_COUNT(boxes); ++b) {
         const bool button = boxes[b] == LNV_WIDGET_BUTTON;
@@ -1419,9 +1419,16 @@ static void test_one_child_sizes(void)
         LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_END));
         ONE_AT(&f, 0.0f, 0.0f, 100.0f, 60.0f);
 
-        /* What does not fit starts at the edge, also where a smaller one would be in the middle. */
+        /* As much as it may: from the edge, not in the middle. */
         LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_H_ALIGN));
         LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_V_ALIGN));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_WIDTH, lnv_length_dp(70.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_HEIGHT, lnv_length_dp(40.0f)));
+        ONE_AT(&f, 0.0f, 0.0f, 70.0f, 40.0f);
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_MAX_WIDTH));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_MAX_HEIGHT));
+
+        /* What does not fit starts at the edge, also where a smaller one would be in the middle. */
         LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_WIDTH, lnv_length_dp(140.0f)));
         LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_HEIGHT, lnv_length_dp(90.0f)));
         ONE_AT(&f, 0.0f, 0.0f, 140.0f, 90.0f);
