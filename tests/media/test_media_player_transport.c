@@ -8828,14 +8828,16 @@ static void test_file_without_a_sample(void)
 {
     static TqRig_ q;
     int k;
-    for (k = 0; k < 2; ++k) {
+    for (k = 0; k < 4; ++k) {
         TpDesc_ d = {0};
         int i;
         d.frames = 480u;
-        d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        d.flags = k % 2 == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
         LNV_REQUIRE(tq_open_(&q, &d));
         tq_add_(&q, 1u, 48000u, 0u, false);
+        tq_add_(&q, 2u, 48000u, 0u, false);
         LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.src[1]));
+        if (k >= 2) LNV_CHECK_OK(tq_queue_(&q, 2u)); /* and another one behind it */
         LNV_CHECK_OK(lnv_media_player_play(q.g.player));
         q.hungry = true;
         for (i = 0; i < 1000 && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
@@ -8988,6 +8990,35 @@ static void test_calls_while_items_go(void)
     }
 }
 
+/* The slider is dragged to the end and back again, in a file whose length is an estimate. From the call of seek() on the
+ * position is the target, also while the worker finds that there is no sound at the end. */
+static void test_drag_from_the_end(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    int k, i;
+    d.frames = 480u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 48000u, 48000u, false);
+    q.src[1]->track.duration_ns = TP_MS(10000);
+    q.src[1]->track.total_frames = 480000u;
+    LNV_CHECK_OK(lnv_media_player_open(q.g.player, q.src[1]));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    q.hungry = true;
+    for (k = 0; k < 10; ++k) {
+        lnv_sleep_ns(60000000ULL); /* the next SCRUB runs at once, and the one behind it has to wait for 50 ms */
+        LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(5000), LNV_MEDIA_SEEK_SCRUB));
+        lnv_sleep_ns(10000000ULL);
+        LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(300), LNV_MEDIA_SEEK_SCRUB));
+        for (i = 0; i < 40; ++i) {
+            LNV_CHECK(tp_pos_(&q.g).content_ns < TP_MS(5000));
+            LNV_CHECK_OK(lnv_audio_output_render_offline(q.g.out, q.g.block, 24u)); /* it throws away what the stream held */
+            lnv_sleep_ns(500000ULL);
+        }
+    }
+    tq_close_(&q);
+}
+
 static void test_random_operations(void)
 {
     static const LnvMediaPlayerFlags flags[4] = { LNV_MEDIA_PLAYER_MANUAL, 0u, LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_LOOP,
@@ -9107,6 +9138,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.next_item_that_is_opened_again", test_next_item_that_is_opened_again},
     {"media.player.seek_to_the_end_before_another_stream", test_seek_to_the_end_before_another_stream},
     {"media.player.file_without_a_sample", test_file_without_a_sample},
+    {"media.player.drag_from_the_end", test_drag_from_the_end},
     {"media.player.output_change_between_two_streams", test_output_change_between_two_streams},
     {"media.player.next_shorter_than_its_fade", test_next_shorter_than_its_fade},
     {"media.player.next_begins_without_sound_during_a_read", test_next_begins_without_sound_during_a_read},

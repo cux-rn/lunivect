@@ -2156,8 +2156,8 @@ static bool mp_go_on_locked_(LnvMediaPlayer *p, MpLine_ *l, bool silent)
     /* It got nothing: nothing to play out. But the stream of a next item waits until this one has ended, and for that it has
      * to run. */
     l->phase = l->fed || silent || (it == p->cur && n != NULL) ? MP_AUDIO_DRAINING : MP_AUDIO_DONE;
-    /* The device may not have played a block yet that the clock could go by. */
-    if (l->phase == MP_AUDIO_DONE && l == p->line && it == p->cur) mp_set_anchor_locked_(p, l->end_ns);
+    /* The device may not have played a block yet that the clock could go by. The place stays what it is: a seek may wait. */
+    if (l->phase == MP_AUDIO_DONE && l == p->line) mp_set_anchor_locked_(p, p->anchor_content_ns);
     return false;
 }
 
