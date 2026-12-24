@@ -2059,6 +2059,25 @@ static void test_settings_corrupt_file_stays_until_written(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* No system can open such a path. Nothing is loaded, and nothing is mistaken for a file that is too large. */
+static void test_settings_path_too_long(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    static char path[6001];
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    memset(path, 'a', sizeof(path) - 1u);
+    LNV_CHECK_EQ_INT(lnv_settings_load_file(s, U, path, &rep), LNV_ERR_IO);
+    LNV_CHECK(!rep.corrupt && !rep.newer_version && !rep.file_missing);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, path), LNV_ERR_IO);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+}
+
 #if defined(_WIN32)
 static void st_release_soon_(void *file)
 {
@@ -2193,6 +2212,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.unread_file", test_settings_unread_file},
     {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
+    {"settings.path_too_long", test_settings_path_too_long},
 #if defined(_WIN32)
     {"settings.save_while_open", test_settings_save_while_open},
 #endif

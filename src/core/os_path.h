@@ -30,8 +30,41 @@ typedef char LnvOsChar_;
 LnvResult lnv_os_path_(const char *path, LnvOsChar_ *out);
 LnvResult lnv_os_new_path_(const char *path, LnvOsChar_ *out);
 
+/* The current folder in the form of lnv_file_path_normalize; `out` has LNV_FS_MAX_PATH_BYTES + 1 bytes, no zero is added. */
+LnvResult lnv_os_current_dir_(char *out, size_t *out_len);
+
 /* GetLastError() or errno, for the functions of files.h. */
 LnvResult lnv_os_result_(uint32_t error);
+
+/*
+ * If `path` is a symbolic link, where it leads in the end; nothing needs to be there. Otherwise the path itself. `out` has
+ * LNV_FS_MAX_PATH_BYTES + 1 bytes. `literal`: take the names as lnv_os_path_ does, not as lnv_os_path_system_.
+ * *out_is_link, for a caller who does not want to touch such files, is also set after a failure. (files_save.c)
+ */
+LnvResult lnv_os_resolve_(const char *path, bool literal, char *out, bool *out_is_link);
+
+#if defined(LNV_PLATFORM_WINDOWS)
+/* Renames the open file (DELETE). GetLastError(), or 0. Can replace a folder that is empty, too. (files_ops.c) */
+uint32_t lnv_os_rename_open_(void *file, const wchar_t *to, bool replace);
+#else
+/* rename() that never replaces anything. errno, or 0. (files_ops.c) */
+int lnv_os_rename_new_(const char *from, const char *to);
+#endif
+
+/*
+ * Saving in two steps (files_save.c). The first writes a new file next to `target` and flushes it; `mode` are its
+ * permissions if it does not replace a file (not used on Windows). Nothing is left after a failure, and then the second step
+ * is not needed. The second gives the file its name, or deletes it if that fails or if `target` is NULL.
+ */
+typedef struct LnvFileSave_ {
+    LnvOsChar_ temp[LNV_OS_PATH_CHARS_ + 40u];
+#if defined(LNV_PLATFORM_WINDOWS)
+    void *file;
+#endif
+} LnvFileSave_;
+
+LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode);
+LnvResult lnv_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace);
 
 /* "NUL", "con.txt", "COM1"... (fs.c) */
 bool lnv_fs_is_device_name_(const char *name, size_t len);

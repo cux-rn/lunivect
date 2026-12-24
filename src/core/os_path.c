@@ -94,6 +94,13 @@ LnvResult lnv_os_new_path_(const char *path, wchar_t *out)
     return os_path_widen_(text, n, out);
 }
 
+LnvResult lnv_os_current_dir_(char *out, size_t *out_len)
+{
+    wchar_t folder[LNV_OS_PATH_CHARS_];
+    const LnvResult r = os_path_absolute_(lnv_str_from_cstr("."), out, out_len, folder);
+    return r == LNV_ERR_INVALID_ARGUMENT ? LNV_ERR_INVALID_DATA : r;        /* "." is no invalid argument: its name is */
+}
+
 LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, bool always, LnvOsPath_ *out)
 {
     wchar_t full[LNV_OS_PATH_CHARS_];
@@ -184,6 +191,14 @@ LnvResult lnv_os_path_(const char *path, char *out)
     memcpy(out, path, len);
     out[len] = '\0';
     return LNV_OK;
+}
+
+LnvResult lnv_os_current_dir_(char *out, size_t *out_len)
+{
+    if (getcwd(out, LNV_FS_MAX_PATH_BYTES + 1u) == NULL) return errno == ERANGE ? LNV_ERR_LIMIT_EXCEEDED : lnv_os_result_((uint32_t)errno);
+    if (out[0] != '/') return LNV_ERR_NOT_FOUND;        /* "(unreachable)/a" */
+    *out_len = strlen(out);
+    return lnv_utf8_validate(out, *out_len, NULL) ? LNV_OK : LNV_ERR_INVALID_DATA;
 }
 
 /* Every name can be made here. */

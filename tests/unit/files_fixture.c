@@ -112,6 +112,12 @@ int64_t files_read(const char *path, void *out, size_t cap)
 
 bool files_exists(const char *path) { return GetFileAttributesW(files_wide_(path, 0)) != INVALID_FILE_ATTRIBUTES; }
 
+bool files_is_link(const char *path)
+{
+    const DWORD a = GetFileAttributesW(files_wide_(path, 0));
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;
+}
+
 bool files_set_read_only(const char *path, bool read_only)
 {
     return SetFileAttributesW(files_wide_(path, 0), read_only ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL) != FALSE;
@@ -361,6 +367,12 @@ bool files_exists(const char *path)
     return lstat(path, &st) == 0;
 }
 
+bool files_is_link(const char *path)
+{
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
 bool files_set_read_only(const char *path, bool read_only) { return chmod(path, read_only ? 0444 : 0644) == 0; }
 
 bool files_set_hidden(const char *path)
@@ -406,6 +418,12 @@ bool files_remove_here(const char *name) { return rmdir(name) == 0; }
 bool files_make_pipe(const char *path) { return mkfifo(path, 0600) == 0; }
 bool files_set_mode(const char *path, unsigned mode) { return chmod(path, (mode_t)mode) == 0; }
 bool files_is_root(void) { return geteuid() == 0; }
+
+unsigned files_mode(const char *path)
+{
+    struct stat st;
+    return lstat(path, &st) == 0 ? (unsigned)(st.st_mode & 07777) : 0u;
+}
 
 int files_write_bad_names(const char *folder)
 {

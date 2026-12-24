@@ -1,0 +1,322 @@
+/*
+ * Lunivect Core - making folders, renaming, deleting, and the space on a volume (RFC-0039 sections 4.5, 4.8).
+ * SPDX-License-Identifier: MIT
+ */
+#include "lunivect/core/files.h"
+#include "lunivect/core/text.h"
+#include "os.h"
+#include "os_path.h"
+
+#include <string.h>
+
+#if !defined(LNV_PLATFORM_WINDOWS)
+#  include <stdio.h>
+#  if defined(LNV_PLATFORM_APPLE)
+#    include <sys/mount.h>
+#    include <sys/param.h>
+#  else
+#    include <sys/statvfs.h>
+#    include <sys/syscall.h>
+#  endif
+#endif
+
+/* ==== Making folders ================================================================= */
+
+static bool files_is_folder_(const char *path)
+{
+    LnvFileInfo info = lnv_file_info_default();
+    return lnv_fs_stat(path, LNV_FS_FOLLOW_LINKS, &info) == LNV_OK && info.type == LNV_FILE_TYPE_FOLDER;
+}
+
+static LnvResult files_make_one_(const char *path, LnvFsFlags flags)
+{
+    LnvOsChar_ os[LNV_OS_PATH_CHARS_];
+    LnvFileInfo info = lnv_file_info_default();
+    LnvResult r = lnv_os_new_path_(path, os);
+    if (r != LNV_OK) return r;
+#if defined(LNV_PLATFORM_WINDOWS)
+    LNV_UNUSED(flags);
+    if (CreateDirectoryW(os, NULL)) return LNV_OK;
+    r = lnv_os_result_(GetLastError());
+#else
+    if (mkdir(os, (flags & LNV_FS_PRIVATE) != 0u ? 0700 : 0777) == 0) return LNV_OK;
+    r = lnv_os_result_((uint32_t)errno);
+#endif
+    /* For the root, or on a read-only volume, the system can have another reason. */
+    if (r != LNV_ERR_NOT_FOUND && lnv_fs_stat(path, 0u, &info) == LNV_OK) r = LNV_ERR_ALREADY_EXISTS;
+    return r;
+}
+
+LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags)
+{
+    char text[LNV_FS_MAX_PATH_BYTES + 1u];
+    size_t len, at;
+    LnvResult r;
+    LNV_VERIFY_ARG(path != NULL && (flags & ~(LNV_FS_PARENTS | LNV_FS_PRIVATE)) == 0u);
+    r = files_make_one_(path, flags);
+    if ((flags & LNV_FS_PARENTS) == 0u || (r != LNV_ERR_NOT_FOUND && r != LNV_ERR_ALREADY_EXISTS)) return r;
+    at = len = strlen(path);
+    memcpy(text, path, len + 1u);
+    /* Up, to a folder that is there or can be made; */
+    while (r == LNV_ERR_NOT_FOUND) {
+        at = lnv_file_path_parent(lnv_str_make(text, at)).len;
+        if (at == 0u) return r;
+        text[at] = '\0';
+        r = files_make_one_(text, flags);
+    }
+    /* and down again. */
+    for (;;) {
+        if (r == LNV_ERR_ALREADY_EXISTS && files_is_folder_(text)) r = LNV_OK;
+        if (r != LNV_OK || at == len) return r;
+        text[at] = path[at];
+        at += strlen(text + at);
+        r = files_make_one_(text, flags);
+    }
+}
+
+#if defined(LNV_PLATFORM_WINDOWS)
+
+/* ==== Renaming and deleting, Windows ================================================= */
+
+/* This version of Windows, or the file system, does not know the request. */
+static bool files_is_unknown_(DWORD error)
+{
+    return error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED;
+}
+
+static HANDLE files_open_to_change_(const wchar_t *path)
+{
+    return CreateFileW(path, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+}
+
+uint32_t lnv_os_rename_open_(void *file, const wchar_t *to, bool replace)
+{
+    union { FILE_RENAME_INFO info; unsigned char bytes[sizeof(FILE_RENAME_INFO) + LNV_OS_PATH_CHARS_ * sizeof(wchar_t)]; } u;
+    const size_t bytes = wcslen(to) * sizeof(wchar_t);
+    DWORD error;
+    memset(&u.info, 0, sizeof(u.info));
+    u.info.FileNameLength = (DWORD)bytes;
+    memcpy(u.info.FileName, to, bytes + sizeof(wchar_t));
+    /* The way of POSIX: a file that others have open can be replaced too, if they let it be deleted. */
+    u.info.Flags = FILE_RENAME_FLAG_POSIX_SEMANTICS | (replace ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS : 0u);
+    if (SetFileInformationByHandle(file, FileRenameInfoEx, &u, (DWORD)sizeof(u))) return 0u;
+    error = GetLastError();
+    if (!files_is_unknown_(error)) return error;
+    u.info.Flags = 0u;
+    u.info.ReplaceIfExists = replace;
+    return SetFileInformationByHandle(file, FileRenameInfo, &u, (DWORD)sizeof(u)) ? 0u : GetLastError();
+}
+
+LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags)
+{
+    wchar_t a[LNV_OS_PATH_CHARS_], b[LNV_OS_PATH_CHARS_];
+    FILE_BASIC_INFO basic;
+    DWORD error = 0u, there;
+    bool replace;
+    LnvResult r;
+    LNV_VERIFY_ARG(from != NULL && to != NULL && (flags & ~LNV_FS_REPLACE) == 0u);
+    r = lnv_os_path_(from, a);
+    if (r == LNV_OK) r = lnv_os_new_path_(to, b);
+    if (r != LNV_OK) return r;
+    replace = flags != 0u;
+    if (replace) {
+        HANDLE h = files_open_to_change_(a);
+        if (h == INVALID_HANDLE_VALUE || !GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic))) {
+            error = GetLastError();
+        } else {
+            replace = (basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u;      /* it would replace a folder that is empty */
+            if (replace) error = lnv_os_rename_open_(h, b, true);
+        }
+        if (h != INVALID_HANDLE_VALUE) (void)CloseHandle(h);
+    }
+    if (!replace) error = MoveFileExW(a, b, 0u) ? 0u : GetLastError();
+    if (error == 0u) return LNV_OK;
+    r = lnv_os_result_(error);
+    if (r == LNV_ERR_ACCESS_DENIED && replace) {
+        there = GetFileAttributesW(b);
+        if (there != INVALID_FILE_ATTRIBUTES && (there & FILE_ATTRIBUTE_DIRECTORY) != 0u) r = LNV_ERR_ALREADY_EXISTS;
+    } else if (r == LNV_ERR_INVALID_ARGUMENT) {
+        /* A folder that would go into itself; but the error is the same if the folder above `to` is a file. */
+        wcsrchr(b, L'\\')[1] = 0;
+        there = GetFileAttributesW(b);
+        if (there == INVALID_FILE_ATTRIBUTES || (there & FILE_ATTRIBUTE_DIRECTORY) == 0u) r = LNV_ERR_NOT_FOUND;
+    }
+    return r;
+}
+
+LnvResult lnv_fs_remove(const char *path)
+{
+    wchar_t os[LNV_OS_PATH_CHARS_];
+    FILE_DISPOSITION_INFO_EX ex;
+    FILE_DISPOSITION_INFO old;
+    DWORD error = 0u;
+    HANDLE h;
+    LnvResult r;
+    LNV_VERIFY_ARG(path != NULL);
+    r = lnv_os_path_(path, os);
+    if (r != LNV_OK) return r;
+    h = files_open_to_change_(os);
+    if (h == INVALID_HANDLE_VALUE) return lnv_os_result_(GetLastError());
+    /* The way of POSIX: the name is gone at once, even if others still have the file open. */
+    ex.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+    old.DeleteFile = TRUE;
+    if (!SetFileInformationByHandle(h, FileDispositionInfoEx, &ex, (DWORD)sizeof(ex))) error = GetLastError();
+    if (files_is_unknown_(error)) error = SetFileInformationByHandle(h, FileDispositionInfo, &old, (DWORD)sizeof(old)) ? 0u : GetLastError();
+    (void)CloseHandle(h);
+    return error == 0u ? LNV_OK : lnv_os_result_(error);
+}
+
+/* ==== Space, Windows ================================================================= */
+
+LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total)
+{
+    wchar_t os[LNV_OS_PATH_CHARS_];
+    ULARGE_INTEGER available, total;
+    DWORD error = 0u;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_available != NULL);
+    *out_available = 0u;
+    if (out_total != NULL) *out_total = 0u;
+    LNV_VERIFY_ARG(path != NULL);
+    r = lnv_os_path_(path, os);
+    if (r != LNV_OK) return r;
+    if (!GetDiskFreeSpaceExW(os, &available, &total, NULL)) error = GetLastError();
+    if (error == ERROR_DIRECTORY) {
+        /* It wants a folder: the one of the file, or of the file that a link leads to. */
+        wchar_t real[LNV_OS_PATH_CHARS_];
+        HANDLE h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        const DWORD n = h != INVALID_HANDLE_VALUE ? GetFinalPathNameByHandleW(h, real, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) : 0u;
+        error = GetLastError();
+        if (h != INVALID_HANDLE_VALUE) (void)CloseHandle(h);
+        if (n > 0u && n < LNV_OS_PATH_CHARS_) {
+            wcsrchr(real, L'\\')[1] = 0;
+            error = GetDiskFreeSpaceExW(real, &available, &total, NULL) ? 0u : GetLastError();
+        }
+    }
+    if (error != 0u) return lnv_os_result_(error);
+    *out_available = available.QuadPart;
+    if (out_total != NULL) *out_total = total.QuadPart;
+    return LNV_OK;
+}
+
+#else
+
+/* ==== Renaming and deleting, POSIX =================================================== */
+
+int lnv_os_rename_new_(const char *from, const char *to)
+{
+    struct stat a, b;
+    int error = ENOSYS;
+#if defined(LNV_PLATFORM_APPLE)
+    if (renamex_np(from, to, RENAME_EXCL) == 0) return 0;
+    error = errno;
+#elif defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1u /* RENAME_NOREPLACE */) == 0) return 0;
+    error = errno;
+#endif
+    if (error == EEXIST) {
+        /* The same name, perhaps in other letters where those do not matter. Two names of one file are not the same name. */
+        if (lstat(from, &a) != 0 || lstat(to, &b) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino || (!S_ISDIR(a.st_mode) && a.st_nlink > 1)) return error;
+        return rename(from, to) == 0 ? 0 : errno;
+    }
+    if (error != ENOSYS && error != EINVAL && error != ENOTSUP) return error;
+    /* The kernel or the file system cannot do it. */
+    if (lstat(from, &a) != 0) return errno;
+    if (!S_ISDIR(a.st_mode)) {
+        if (linkat(AT_FDCWD, from, AT_FDCWD, to, 0) == 0) {
+            if (unlink(from) == 0) return 0;
+            error = errno;
+            (void)unlink(to);
+            return error;
+        }
+        error = errno;
+        if (error != EPERM && error != ENOTSUP && error != EOPNOTSUPP && error != ENOSYS && error != EMLINK) return error;
+    }
+    /* A folder, or a file system without links: here something that is made right now can be replaced. */
+    if (lstat(to, &b) == 0) return EEXIST;
+    if (errno != ENOENT) return errno;
+    return rename(from, to) == 0 ? 0 : errno;
+}
+
+LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags)
+{
+    char a[LNV_OS_PATH_CHARS_], b[LNV_OS_PATH_CHARS_];
+    struct stat st;
+    int error;
+    LnvResult r;
+    LNV_VERIFY_ARG(from != NULL && to != NULL && (flags & ~LNV_FS_REPLACE) == 0u);
+    r = lnv_os_path_(from, a);
+    if (r == LNV_OK) r = lnv_os_new_path_(to, b);
+    if (r != LNV_OK) return r;
+    if (flags == 0u) error = lnv_os_rename_new_(a, b);
+    else if (lstat(a, &st) != 0) error = errno;
+    else if (S_ISDIR(st.st_mode)) error = lnv_os_rename_new_(a, b);     /* rename() would replace a folder that is empty */
+    else error = rename(a, b) == 0 ? 0 : errno;
+    if (error == 0) return LNV_OK;
+    return error == EISDIR ? LNV_ERR_ALREADY_EXISTS : lnv_os_result_((uint32_t)error);
+}
+
+LnvResult lnv_fs_remove(const char *path)
+{
+    char os[LNV_OS_PATH_CHARS_];
+    int error;
+    LnvResult r;
+    LNV_VERIFY_ARG(path != NULL);
+    r = lnv_os_path_(path, os);
+    if (r != LNV_OK) return r;
+    if (unlink(os) == 0) return LNV_OK;
+    error = errno;
+    if (error == EISDIR || error == EPERM) {        /* a folder: the first on Linux, the second elsewhere */
+        if (rmdir(os) == 0) return LNV_OK;
+        if (errno != ENOTDIR) error = errno == EEXIST ? ENOTEMPTY : errno;
+    }
+    return lnv_os_result_((uint32_t)error);
+}
+
+/* ==== Space, POSIX =================================================================== */
+
+LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total)
+{
+    char os[LNV_OS_PATH_CHARS_];
+#if defined(LNV_PLATFORM_APPLE)
+    struct statfs st;       /* statvfs counts with 32 bits there */
+#else
+    struct statvfs st;
+#endif
+    uint64_t block;
+    int failed;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_available != NULL);
+    *out_available = 0u;
+    if (out_total != NULL) *out_total = 0u;
+    LNV_VERIFY_ARG(path != NULL);
+    r = lnv_os_path_(path, os);
+    if (r != LNV_OK) return r;
+    do {
+#if defined(LNV_PLATFORM_APPLE)
+        failed = statfs(os, &st);
+        block = (uint64_t)st.f_bsize;
+#else
+        failed = statvfs(os, &st);
+        block = (uint64_t)st.f_frsize;
+#endif
+    } while (failed != 0 && errno == EINTR);
+    if (failed != 0) return lnv_os_result_((uint32_t)errno);
+    *out_available = (uint64_t)st.f_bavail * block;
+    if (out_total != NULL) *out_total = (uint64_t)st.f_blocks * block;
+    return LNV_OK;
+}
+
+#endif
+
+LnvResult lnv_fs_current_dir(LnvStrBuf *out)
+{
+    char text[LNV_FS_MAX_PATH_BYTES + 1u];
+    size_t len = 0u;
+    LnvResult r;
+    LNV_VERIFY_ARG(out != NULL);
+    lnv_strbuf_clear(out);
+    r = lnv_os_current_dir_(text, &len);
+    return r == LNV_OK ? lnv_strbuf_append(out, lnv_str_make(text, len)) : r;
+}

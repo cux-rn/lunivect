@@ -2,7 +2,7 @@
  * Lunivect - tests: the functions of files.h once more, with system calls that fail when they are told to.
  * SPDX-License-Identifier: MIT
  *
- * files_faults.c compiles src/core/files.c again, with other names for the functions and with its own versions of the system
+ * files_faults.c compiles src/core/files.c, files_ops.c and files_save.c again, with other names for the functions and with its own versions of the system
  * calls in it. They count what is open.
  */
 #ifndef LUNIVECT_TESTS_FILES_FAULTS_H
@@ -15,6 +15,17 @@
 #  define lnv_dir_entry_info faulty_dir_entry_info
 #  define lnv_dir_skipped faulty_dir_skipped
 #  define lnv_dir_close faulty_dir_close
+#  define lnv_fs_make_dir faulty_fs_make_dir
+#  define lnv_fs_rename faulty_fs_rename
+#  define lnv_fs_remove faulty_fs_remove
+#  define lnv_fs_write_all faulty_fs_write_all
+#  define lnv_fs_disk_space faulty_fs_disk_space
+#  define lnv_fs_current_dir faulty_fs_current_dir
+#  define lnv_os_rename_open_ faulty_os_rename_open_
+#  define lnv_os_rename_new_ faulty_os_rename_new_
+#  define lnv_os_resolve_ faulty_os_resolve_
+#  define lnv_file_save_begin_ faulty_file_save_begin_
+#  define lnv_file_save_end_ faulty_file_save_end_
 #endif
 
 #include "lunivect/core/files.h"
@@ -30,6 +41,12 @@ typedef struct FilesFaults {
     const char *failed;     /* the call that did */
     bool inherited;         /* POSIX: something was opened that programs started meanwhile would get, too */
     bool no_types;          /* POSIX: readdir does not know the types */
+    bool old_ways;          /* Windows: no FileRenameInfoEx, no FileDispositionInfoEx; Linux: no renameat2 */
+    bool no_links;          /* POSIX: the file system has no hard links */
+    bool short_writes;      /* at most three bytes at once */
+    bool unflushed;         /* something was written, and not flushed yet (flushing does nothing here) */
+    bool renamed_unflushed; /* a file got its name before that */
+    int slept;              /* Windows: Sleep, which does not wait here */
     bool no_ids;            /* Windows: folders cannot be listed with ids, as on some network drives */
     const uint64_t *id;     /* Windows: the two halves of the id that every file has */
     bool marks_work;        /* Windows: somebody handles the reparse points of files_mark */
@@ -45,5 +62,11 @@ LnvResult faulty_dir_next(LnvDir *dir, LnvDirEntry *entry);
 LnvResult faulty_dir_entry_info(LnvDir *dir, LnvFileInfo *info);
 uint64_t faulty_dir_skipped(const LnvDir *dir);
 void faulty_dir_close(LnvDir *dir);
+LnvResult faulty_fs_make_dir(const char *path, LnvFsFlags flags);
+LnvResult faulty_fs_rename(const char *from, const char *to, LnvFsFlags flags);
+LnvResult faulty_fs_remove(const char *path);
+LnvResult faulty_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
+LnvResult faulty_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
+LnvResult faulty_fs_current_dir(LnvStrBuf *out);
 
 #endif

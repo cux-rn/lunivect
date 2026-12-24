@@ -115,6 +115,7 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/file_path_rules_windows.c
     ${_amal_tests}/unit/file_path_rules_posix.c
     ${_amal_tests}/unit/test_files.c
+    ${_amal_tests}/unit/test_files_ops.c
     ${_amal_tests}/unit/files_fixture.c
     ${_amal_tests}/unit/files_faults.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")

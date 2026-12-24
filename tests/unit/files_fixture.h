@@ -32,6 +32,7 @@ bool files_write(const char *path, const void *data, size_t size);
 int64_t files_read(const char *path, void *out, size_t cap);
 /* Is there something with this name, a link that leads nowhere included? */
 bool files_exists(const char *path);
+bool files_is_link(const char *path);
 bool files_remove(const char *path);
 bool files_rename(const char *from, const char *to);
 /* A symbolic link. Windows: false without the right to make one. `folder` matters on Windows only. */
@@ -64,6 +65,7 @@ bool files_mark(const char *path, bool on);
 #else
 bool files_make_pipe(const char *path);
 bool files_set_mode(const char *path, unsigned mode);
+unsigned files_mode(const char *path);
 bool files_is_root(void);
 #endif
 /* The number of names directly in a folder, or -1. */

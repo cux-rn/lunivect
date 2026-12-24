@@ -11,6 +11,8 @@ set(LNV_CORE_SOURCES
     file_path.c
     os_path.c
     files.c
+    files_ops.c
+    files_save.c
     math.c
     shape_params.c
     color_ops.c
