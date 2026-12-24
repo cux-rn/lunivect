@@ -1699,12 +1699,12 @@ static void test_rows_without_memory(void)
 /* ---- Rows that change what has been laid out already ---------------------------------------- */
 
 /* A row changes the panels before and after its view while these are laid out (KI-2047). `where`: 0 the main tree, 1 a popup,
- * 2 another viewport, 3 another viewport whose place in the main tree is not shown. `again`: the row is there and is filled once
- * more, which marks nothing else. */
+ * 2 another viewport, 3 another viewport whose place in the main tree is not shown, 4 a popup of another viewport. `again`: the
+ * row is there and is filled once more, which marks nothing else. */
 static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how, bool again)
 {
     const float before = how == M_HEIGHT ? 50.0f : (how == M_ALIGN ? 10.0f : 0.0f);
-    LnvNode col = {0u};
+    LnvNode col = {0u}, other;
     LnvViewportId vp = LNV_VIEWPORT_MAIN;
     LnvRect col_r, view_r;
     uint32_t i;
@@ -1720,12 +1720,11 @@ static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how, bool 
         LNV_CHECK_OK(lnv_node_append(re_.ui, col, re_.beside[i]));
         if (i == 0u) LNV_CHECK_OK(lnv_node_append(re_.ui, col, re_.view[v]));
     }
-    if (where == 1u) {
-        LnvPopupDesc pd = lnv_popup_desc_default();
-        pd.content = col;
-        pd.placement = LNV_POPUP_CENTER;
-        LNV_CHECK_OK(lnv_ui_open_popup(re_.ui, &pd));
-    } else {
+    other = col;
+    if (where == 4u) {
+        LNV_CHECK_OK(lnv_node_create(re_.ui, LNV_WIDGET_PANEL, &other));
+        LNV_CHECK_OK(lnv_node_append(re_.ui, lnv_ui_root(re_.ui), other));
+    } else if (where != 1u) {
         LnvNode place = lnv_ui_root(re_.ui);
         for (i = 0u; where == 3u && i < 2u; ++i) {
             LnvNode n = {0u};
@@ -1740,7 +1739,15 @@ static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how, bool 
         LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
         m.width = 300.0f;
         m.height = 400.0f;
-        LNV_CHECK_OK(lnv_ui_viewport_create_(re_.ui, col, "Another", lnv_rect(0.0f, 0.0f, 300.0f, 400.0f), &m, &vp));
+        LNV_CHECK_OK(lnv_ui_viewport_create_(re_.ui, other, "Another", lnv_rect(0.0f, 0.0f, 300.0f, 400.0f), &m, &vp));
+    }
+    if (where == 1u || where == 4u) {
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        pd.content = col;
+        pd.placement = LNV_POPUP_CENTER;
+        if (where == 4u) pd.anchor = other;
+        LNV_CHECK_OK(lnv_ui_open_popup(re_.ui, &pd));
+        LNV_CHECK_EQ_U64(LNV_VEC_AT(&re_.ui->popups, LnvUiPopupEntry_, 0u)->viewport, vp);
     }
     if (!again) LNV_CHECK_OK(re_set_delegate_(v, false));
     (void)re_settle_();
@@ -1754,7 +1761,7 @@ static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how, bool 
     col_r = lnv_node_bounds(re_.ui, col);
     view_r = lnv_node_bounds(re_.ui, re_.view[v]);
     same = fabsf(view_r.y - before) < 0.01f && fabsf(view_r.h - 90.0f) < 0.01f;
-    if (where == 1u && fabsf(col_r.h - 90.0f - 2.0f * before) > 0.01f) same = false; /* and the popup is as high as that */
+    if ((where == 1u || where == 4u) && fabsf(col_r.h - 90.0f - 2.0f * before) > 0.01f) same = false; /* and the popup is as high as that */
     if (how == M_HEIGHT || how == M_ALIGN) {
         for (i = 0u; i < 2u; ++i) {
             const LnvRect r = lnv_node_bounds(re_.ui, re_.beside[i]);
@@ -1777,7 +1784,7 @@ static void test_rows_move_others(void)
     static const uint32_t views[] = {V_LIST, V_TILES, V_HEIGHTS, V_TREE, V_TABLE};
     uint32_t i, where, how, wrong = 0u;
     for (i = 0u; i < 5u; ++i) {
-        for (where = 0u; where < 4u; ++where) {
+        for (where = 0u; where < 5u; ++where) {
             for (how = M_HEIGHT; how < M_COUNT; ++how) {
                 wrong += re_rows_move_others_(views[i], where, how, false) ? 0u : 1u;
                 if (views[i] <= V_HEIGHTS) continue; /* a list fills it at once, and not while it is laid out */
