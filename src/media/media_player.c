@@ -885,7 +885,7 @@ static void mp_start_next_locked_(LnvMediaPlayer *p, int64_t content_ns)
         p->line = p->other;
         p->other = l;
         p->line->placed = false;
-        if (p->line->plan_fade > 0u && !mp_audio_is_silent_locked_(p)) { /* it fades out; see mp_other_service_owner_ */
+        if (p->line->seam != UINT64_MAX && !mp_audio_is_silent_locked_(p)) { /* it fades out; see mp_other_service_owner_ */
             old->role = MP_ITEM_LAST;
             p->last = old;
             p->last_end_ns = p->line->base_ns + mp_line_frame_to_ns_(l, p->line->plan_end - p->line->seam);

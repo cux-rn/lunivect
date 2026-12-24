@@ -7486,6 +7486,11 @@ static void test_operations_before_a_fade(void)
             LNV_CHECK_OK(lnv_media_player_seek(q.g.player, TP_MS(980), LNV_MEDIA_SEEK_EXACT));
             tq_run_(&q, 1700);
             LNV_CHECK(tm_check_short_fade_(&q, at, 47040u) <= 960u);
+            {   /* and the old one is not kept for a fade that there was not */
+                const TpItemEvent_ *started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
+                const TpItemEvent_ *released = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_RELEASED, 0u);
+                LNV_CHECK(started != NULL && released != NULL && (k >= 12 || released->out_ns - started->out_ns <= TP_MS(40)));
+            }
             break;
         default:
             LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
@@ -7516,7 +7521,7 @@ static void test_queue_with_a_shorter_fade(void)
         int64_t     says_ns;  /* the length of file 0, if that is not right */
         uint32_t    frames;   /* of file 1 */
         uint32_t    len_from, len_to;
-    } cases[12] = { { "600 ms before the end", 28800u, 0, TM_B, TM_LEN, TM_LEN },
+    } cases[13] = { { "600 ms before the end", 28800u, 0, TM_B, TM_LEN, TM_LEN },
                     { "430 ms before the end", 20640u, 0, TM_B, TM_LEN - 4800u, TM_LEN },
                     { "50 ms before the end", 2400u, 0, TM_B, 0u, 2400u },
                     { "1 ms before the end", 48u, 0, TM_B, 0u, 48u },
@@ -7527,23 +7532,24 @@ static void test_queue_with_a_shorter_fade(void)
                     { "200 frames", 0u, 0, 200u, 100u, 100u },
                     { "one frame", 0u, 0, 1u, 0u, 0u },
                     { "just short enough", 0u, 0, TM_LEN * 2u, TM_LEN, TM_LEN },
-                    { "at a slow server", 0u, 0, TM_B, 14400u - 7200u, 14400u } };
+                    { "at a slow server", 0u, 0, TM_B, 14400u - 7200u, 14400u },
+                    { "at a server that is too slow", 0u, 0, TM_B, 0u, 0u } };
     static TqRig_ q;
     int k;
-    for (k = 0; k < 24; ++k) {
-        const int failed = lnv_test_current_failed(), n = k % 12;
-        const bool worker = k >= 12;
+    for (k = 0; k < 26; ++k) {
+        const int failed = lnv_test_current_failed(), n = k % 13;
+        const bool worker = k >= 13;
         LnvResult r = LNV_OK;
         TpDesc_ d = {0};
         uint32_t len;
-        if (n == 11 && !worker) continue; /* it would wait for itself */
+        if (n >= 11 && !worker) continue; /* it would wait for itself */
         d.frames = TM_A;
         d.flags = worker ? 0u : LNV_MEDIA_PLAYER_MANUAL;
         d.unknown_duration = cases[n].says_ns < 0;
         LNV_REQUIRE(tq_open_(&q, &d));
         if (cases[n].says_ns > 0) q.g.src->track.duration_ns = cases[n].says_ns;
         tq_add_(&q, 1u, 48000u, cases[n].frames, false);
-        if (n == 11) lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
+        if (n >= 11) lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
         if (cases[n].left == 0u) LNV_CHECK_OK(tm_queue_(&q, 1u, TP_MS(400), LNV_AUDIO_FADE_LINEAR));
         LNV_CHECK_OK(lnv_media_player_play(q.g.player));
         if (cases[n].left != 0u) {
@@ -7551,10 +7557,16 @@ static void test_queue_with_a_shorter_fade(void)
             r = tm_queue_(&q, 1u, TP_MS(400), LNV_AUDIO_FADE_LINEAR);
             if (r == LNV_OK) tm_wait_for_next_(&q);
         }
-        if (n == 11) {
-            tm_run_to_(&q, TM_A - 14400u);
+        if (n >= 11) {
+            q.last = TM_A; /* nothing is written behind that before the next item is there */
+            tm_run_to_(&q, TM_A - (n == 11 ? 14400u : 960u));
             lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
             tm_wait_for_next_(&q);
+            q.last = 0u;
+        }
+        if (n == 12) { /* the old one is not kept for a fade that there is not */
+            while (q.count < TM_A + 4800u && q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED] == 0u) tq_render_(&q, 480u);
+            tq_wait_released_(&q, 1u);
         }
         tm_run_to_(&q, TM_A + cases[n].frames + 2400u);
         if (r != LNV_OK) { /* all of it or nothing */
