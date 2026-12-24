@@ -405,6 +405,7 @@ typedef struct LnvUiFxAnim_ {
 typedef struct LnvUiAnimSlot_ {
     bool active;                 /* currently ticking on LnvAnimDriver */
     bool holding;                /* finished with FILL_FORWARDS/BOTH; value retained until cancel/replace */
+    bool over;                   /* has ended and shows nothing; only there for lnv_anim_play and lnv_anim_seek */
     bool has_val;                /* current_val holds a materialized animated value */
     bool auto_destroy;
     bool is_transition;          /* true for style transitions (never clobbers explicit lnv_node_animate) */
@@ -647,7 +648,13 @@ struct LnvUi {
           if it is gone. Code that cannot re-check every pointer it holds raises callback_depth around the
           whole region instead, then looks its objects up again once at the end.
        3. lnv_ui_flush_deferred_destroys_ only runs where no caller can hold raw pointers: at the end of public
-          functions and in the top-level loops of lnv_ui_update and event dispatch, never in internal helpers. */
+          functions and in the top-level loops of lnv_ui_update and event dispatch, never in internal helpers.
+       4. A public function of a widget, and what a model calls in it, is enclosed in lnv_ui_begin_call_ and
+          lnv_ui_end_call_ if it uses the state of the widget after something that may run code of the application.
+          That is more than delegates, models and events: hiding a row sets a property, and the row may be a widget of
+          the application. The state then stays until the end, but not what it points to, as the application can call
+          functions of the same widget: arrays are taken out of the state before they are given up, and looked up
+          again after such a call. */
     uint32_t callback_depth;
     uint32_t tree_dirty;         /* union of dirty flags across tree */
 
@@ -698,6 +705,7 @@ struct LnvUi {
     /* Deferred destroys during re-entrant callbacks */
     LnvVec deferred_destroys;    /* LnvNode */
     bool deferred_overflow;      /* a deferred destroy could not be queued (OOM): the flush scans for it */
+    LnvVec old_themes;           /* LnvTheme *: taken away in a callback, released by the flush */
     LnvVec widget_node_scratch;  /* monotonic LnvNode scratch stack for widgets (e.g. RadioButton groups) */
 
     /* Thread-safe posted tasks (lnv_ui_post) */
@@ -969,6 +977,11 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
+/* Re-entrancy rule 4. Begin fails without a UI or on another thread, and then there is no end. End returns `r`; the second
+ * one returns LNV_ERR_STALE_HANDLE in place of LNV_OK if `widget` is gone. */
+LnvResult lnv_ui_begin_call_(const LnvUi *ui);
+LnvResult lnv_ui_end_call_(const LnvUi *ui, LnvResult r);
+LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
@@ -1135,11 +1148,16 @@ uint64_t lnv_theme_id_(const LnvTheme *theme);
 LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
+/* `node` could not make one of its rows. Without memory the update says so, and the next one arranges `node` again; any other
+ * error is an answer of the application, and stays. */
+void lnv_uilay_failed_(LnvUi *ui, LnvNode node, LnvResult r);
 void lnv_uilay_root_left_(LnvUi *ui); /* a popup or a window of its own is no longer part of the layout */
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
 void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
 void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin);
+/* lnv_widget_arrange_child; `stretch_is_center`: hAlign and vAlign = stretch put the child in the middle, at its own size. */
+void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, bool stretch_is_center);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 
@@ -1449,6 +1467,7 @@ static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)
 bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row,
                                  bool *out_name_truncated, bool *out_tip_truncated, uint32_t *out_tip_lines);
 uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
+void lnv_wtv_set_max_rows_for_test_(LnvUi *ui, LnvNode node, uint32_t max_rows); /* instead of LNV_TREE_MAX_VISIBLE_ROWS */
 uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node);

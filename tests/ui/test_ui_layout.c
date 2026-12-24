@@ -1276,6 +1276,306 @@ static void test_scroll_into_view_model_destroys_view(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- Widgets with one child (KI-2059) ---- */
+
+/* 200 x 10 of text that can be broken anywhere: as wide as it may be, and as high as it then has to be. */
+static LnvMeasureResult one_text_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(self);
+    r.size.x = fminf(200.0f, c.max_width);
+    r.size.y = 10.0f * ceilf(200.0f / fmaxf(1.0f, r.size.x));
+    r.baseline = 8.0f;
+    return r;
+}
+
+static const BaselineLeafSpec g_one_leaf = {20.0f, 10.0f, 8.0f};
+
+typedef struct OneFix {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvWidgetCallbacks leaf_cb, text_cb;
+    LnvWidgetClassId leaf, text;
+    LnvNode box, child;
+    int64_t now;
+} OneFix;
+
+/* `box` with nothing around its child, in the root at its own size. */
+static void one_open(OneFix *f, LnvWidgetClassId box, bool wraps)
+{
+    LnvWidgetClassDesc d;
+    const LnvValue none = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+    memset(f, 0, sizeof(*f));
+    LNV_REQUIRE(lnv_context_create(NULL, &f->ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(f->ctx, NULL, &f->ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.base = "Control";
+    d.content = LNV_CONTENT_NONE;
+    f->leaf_cb.size = f->text_cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
+    f->leaf_cb.measure = baseline_leaf_measure;
+    f->text_cb.measure = one_text_measure;
+    d.name = "OneLeaf";
+    d.callbacks = &f->leaf_cb;
+    LNV_REQUIRE(lnv_ui_register_widget(f->ui, &d, &f->leaf) == LNV_OK);
+    d.name = "OneText";
+    d.callbacks = &f->text_cb;
+    LNV_REQUIRE(lnv_ui_register_widget(f->ui, &d, &f->text) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f->ui, box, &f->box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f->ui, wraps ? f->text : f->leaf, &f->child) == LNV_OK);
+    lnv_node_set_user(f->ui, f->child, (void *)(uintptr_t)&g_one_leaf);
+    LNV_CHECK_OK(lnv_node_set(f->ui, f->box, LNV_PROP_PADDING, &none));
+    LNV_CHECK_OK(lnv_node_set(f->ui, f->box, LNV_PROP_BORDER_THICKNESS, &none));
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, f->box, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, f->box, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(f->ui, f->box, f->child));
+    LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), f->box));
+}
+
+static void one_close(OneFix *f)
+{
+    lnv_ui_destroy(f->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f->ctx), 0u);
+    lnv_context_destroy(f->ctx);
+}
+
+static void one_size(OneFix *f, bool fixed, float w, float h)
+{
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->box, fixed ? LNV_PROP_WIDTH : LNV_PROP_MIN_WIDTH, lnv_length_dp(w)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->box, fixed ? LNV_PROP_HEIGHT : LNV_PROP_MIN_HEIGHT, lnv_length_dp(h)));
+}
+
+static void one_check_at_(OneFix *f, float x, float y, float w, float h, const char *file, int line)
+{
+    LnvRect r;
+    step_frame(f->ui, f->now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    r = lnv_node_bounds(f->ui, f->child);
+    if (r.x != x || r.y != y || r.w != w || r.h != h) {
+        lnv_test_failf(file, line, "the child is at %g %g, %g x %g; expected %g %g, %g x %g", (double)r.x, (double)r.y,
+                       (double)r.w, (double)r.h, (double)x, (double)y, (double)w, (double)h);
+    }
+}
+#define ONE_AT(f, x, y, w, h) one_check_at_((f), (x), (y), (w), (h), __FILE__, __LINE__)
+
+static void test_one_child_alignment(void)
+{
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_PANEL, LNV_WIDGET_WINDOW, LNV_WIDGET_BUTTON, LNV_WIDGET_TOOLTIP};
+    uint32_t b, fixed, rtl, ha, va;
+    for (b = 0u; b < LNV_ARRAY_COUNT(boxes); ++b) {
+        OneFix f;
+        for (fixed = 0u; fixed < 2u; ++fixed) {
+            one_open(&f, boxes[b], false);
+            one_size(&f, fixed != 0u, 100.0f, 60.0f);
+            for (rtl = 0u; rtl < 2u; ++rtl) {
+                LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_DIRECTION, 1u + rtl)); /* ltr, rtl */
+                for (ha = 0u; ha < 4u; ++ha) {
+                    for (va = 0u; va < 4u; ++va) {
+                        /* In a button "stretch", which is the default, means the middle: its own label is there, too. */
+                        const uint32_t rest = boxes[b] == LNV_WIDGET_BUTTON ? 2u : 0u;
+                        const uint32_t h = ha == 0u ? rest : ha, v = va == 0u ? rest : va;
+                        const float x = h == 2u ? 40.0f : (h == 3u) != (rtl != 0u && h != 0u) ? 80.0f : 0.0f;
+                        const float y = v == 2u ? 25.0f : v == 3u ? 50.0f : 0.0f;
+                        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_H_ALIGN, ha));
+                        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, va));
+                        ONE_AT(&f, x, y, h == 0u ? 100.0f : 20.0f, v == 0u ? 60.0f : 10.0f);
+                    }
+                }
+            }
+            one_close(&f);
+        }
+    }
+}
+
+static void test_one_child_sizes(void)
+{
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON, LNV_WIDGET_WINDOW, LNV_WIDGET_TOOLTIP};
+    uint32_t b;
+    for (b = 0u; b < LNV_ARRAY_COUNT(boxes); ++b) {
+        const bool button = boxes[b] == LNV_WIDGET_BUTTON;
+        OneFix f;
+        LnvValue v;
+
+        /* Text is as high as it has to be for the width that it gets. */
+        one_open(&f, boxes[b], true);
+        one_size(&f, true, 100.0f, 60.0f);
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+        ONE_AT(&f, 0.0f, 0.0f, 100.0f, 20.0f);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+        ONE_AT(&f, button ? 25.0f : 0.0f, 0.0f, 50.0f, 40.0f);
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_WIDTH));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_WIDTH, lnv_length_dp(50.0f)));
+        ONE_AT(&f, button ? 25.0f : 0.0f, 0.0f, 50.0f, 40.0f);
+        one_close(&f);
+
+        /* "fill" fills, whatever the alignment says. */
+        one_open(&f, boxes[b], false);
+        one_size(&f, true, 100.0f, 60.0f);
+        v = v_len(1.0f, LNV_UNIT_FILL);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_WIDTH, &v));
+        ONE_AT(&f, 0.0f, button ? 25.0f : 0.0f, 100.0f, button ? 10.0f : 60.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_HEIGHT, &v));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_CENTER));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_END));
+        ONE_AT(&f, 0.0f, 0.0f, 100.0f, 60.0f);
+
+        /* As much as it may: from the edge, not in the middle. */
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_H_ALIGN));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_V_ALIGN));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_WIDTH, lnv_length_dp(70.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_HEIGHT, lnv_length_dp(40.0f)));
+        ONE_AT(&f, 0.0f, 0.0f, 70.0f, 40.0f);
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_MAX_WIDTH));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_MAX_HEIGHT));
+
+        /* What does not fit starts at the edge, also where a smaller one would be in the middle. */
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_WIDTH, lnv_length_dp(140.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_HEIGHT, lnv_length_dp(90.0f)));
+        ONE_AT(&f, 0.0f, 0.0f, 140.0f, 90.0f);
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_CENTER));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_END));
+
+        /* The margin belongs to the child. */
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_WIDTH));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_HEIGHT));
+        v = v_thick(4.0f, 2.0f, 8.0f, 6.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_MARGIN, &v));
+        ONE_AT(&f, 38.0f, 44.0f, 20.0f, 10.0f);
+
+        /* The box is as large as the child needs, if nothing else is said. */
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.box, LNV_PROP_WIDTH));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.box, LNV_PROP_HEIGHT));
+        one_size(&f, false, 0.0f, 0.0f); /* the theme has a least height for buttons */
+        ONE_AT(&f, 4.0f, 2.0f, 20.0f, 10.0f);
+        LNV_CHECK(lnv_node_bounds(f.ui, f.box).w == 32.0f && lnv_node_bounds(f.ui, f.box).h == 18.0f);
+
+        /* Stretched by what is around it, it does the same as with a size of its own. */
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_MARGIN));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_H_ALIGN));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_V_ALIGN));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.box, LNV_PROP_H_ALIGN));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.box, LNV_PROP_V_ALIGN));
+        if (button) ONE_AT(&f, 190.0f, 145.0f, 20.0f, 10.0f);
+        else ONE_AT(&f, 0.0f, 0.0f, 400.0f, 300.0f);
+        v = v_len(1.0f, LNV_UNIT_FILL);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_WIDTH, &v));
+        ONE_AT(&f, 0.0f, button ? 145.0f : 0.0f, 400.0f, button ? 10.0f : 300.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_HEIGHT, &v));
+        ONE_AT(&f, 0.0f, 0.0f, 400.0f, 300.0f);
+        one_close(&f);
+    }
+}
+
+/* A percentage is of all the room of the box, once: also in a Button, which puts a small child in the middle. */
+static void test_one_child_percent(void)
+{
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON};
+    size_t b;
+    for (b = 0u; b < 2u; ++b) {
+        const bool button = boxes[b] == LNV_WIDGET_BUTTON;
+        OneFix f;
+        one_open(&f, boxes[b], false);
+        one_size(&f, true, 100.0f, 60.0f);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_WIDTH, lnv_length(50.0f, LNV_UNIT_PERCENT)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_HEIGHT, lnv_length(50.0f, LNV_UNIT_PERCENT)));
+        ONE_AT(&f, button ? 25.0f : 0.0f, button ? 15.0f : 0.0f, 50.0f, 30.0f);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_WIDTH, lnv_length(40.0f, LNV_UNIT_PERCENT)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_HEIGHT, lnv_length(50.0f, LNV_UNIT_PERCENT)));
+        ONE_AT(&f, button ? 30.0f : 0.0f, button ? 15.0f : 0.0f, 40.0f, 30.0f);
+        /* hAlign alone, after a frame: the child is measured again. */
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_WIDTH, lnv_length_auto()));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_WIDTH, lnv_length_auto()));
+        ONE_AT(&f, button ? 40.0f : 0.0f, button ? 15.0f : 0.0f, button ? 20.0f : 100.0f, 30.0f);
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_END));
+        ONE_AT(&f, 80.0f, button ? 15.0f : 0.0f, 20.0f, 30.0f);
+        one_close(&f);
+    }
+}
+
+static LnvMeasureResult one_own_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(self);
+    r.size.x = fmaxf(c.min_width, fminf(80.0f, c.max_width));
+    r.size.y = fmaxf(c.min_height, fminf(40.0f, c.max_height));
+    r.baseline = NAN;
+    return r;
+}
+
+/* A kind of button that says how large it is without asking its child: nobody knows how large that wants to be, so it fills. */
+static void test_one_child_not_measured(void)
+{
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId own;
+    const LnvValue none = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+    OneFix f;
+    one_open(&f, LNV_WIDGET_PANEL, false);
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.measure = one_own_measure;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "OneOwnButton";
+    d.base = "Button";
+    d.content = LNV_CONTENT_SINGLE;
+    d.callbacks = &cb;
+    LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &own) == LNV_OK);
+    lnv_node_destroy(f.ui, f.box);
+    LNV_REQUIRE(lnv_node_create(f.ui, own, &f.box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &f.child) == LNV_OK);
+    lnv_node_set_user(f.ui, f.child, (void *)(uintptr_t)&g_one_leaf);
+    LNV_CHECK_OK(lnv_node_set(f.ui, f.box, LNV_PROP_PADDING, &none));
+    LNV_CHECK_OK(lnv_node_set(f.ui, f.box, LNV_PROP_BORDER_THICKNESS, &none));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.box, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, f.child));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), f.box));
+    ONE_AT(&f, 0.0f, 0.0f, 80.0f, 40.0f);
+    one_close(&f);
+}
+
+/* In a row that aligns baselines the text in a box stands on the same line as the text beside the box. */
+static void test_one_child_baseline(void)
+{
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON};
+    const LnvValue fill = v_len(1.0f, LNV_UNIT_FILL);
+    uint32_t b, i;
+    for (b = 0u; b < LNV_ARRAY_COUNT(boxes); ++b) {
+        /* 0..3: auto; 4..7: fill; 8, 9: vAlign = stretch, auto and fill, but not higher than 30 */
+        for (i = 0u; i < 10u; ++i) {
+            const uint32_t va = i < 8u ? i % 4u : 0u;
+            OneFix f;
+            LnvNode row, beside;
+            LnvRect in, at;
+            one_open(&f, boxes[b], false);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &beside) == LNV_OK);
+            lnv_node_set_user(f.ui, beside, (void *)(uintptr_t)&g_one_leaf);
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, row, LNV_PROP_CROSS_ALIGN, 4u)); /* baseline */
+            LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), row));
+            LNV_CHECK_OK(lnv_node_append(f.ui, row, f.box));
+            LNV_CHECK_OK(lnv_node_append(f.ui, row, beside));
+            one_size(&f, false, 100.0f, 60.0f);
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, va));
+            if (i >= 4u && i != 8u) LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_HEIGHT, &fill)); /* at the top, then */
+            if (i >= 8u) LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_HEIGHT, lnv_length_dp(30.0f)));
+            step_frame(f.ui, 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+            in = lnv_node_window_bounds(f.ui, f.child);
+            at = lnv_node_window_bounds(f.ui, beside);
+            if (in.y != at.y) {
+                lnv_test_failf(__FILE__, __LINE__, "%s, case %u, vAlign %u: the text is at %g, the one beside it at %g",
+                               boxes[b] == LNV_WIDGET_BUTTON ? "button" : "panel", (unsigned)i, (unsigned)va, (double)in.y,
+                               (double)at.y);
+            }
+            LNV_CHECK(lnv_node_bounds(f.ui, f.box).h == 60.0f);
+            one_close(&f);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -1286,5 +1586,10 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.scroll_1000_zero_alloc_deep_256_and_oom", test_scroll_1000_zero_alloc_deep_256_and_oom},
     {"ui.layout.attached_props_reparent", test_attached_props_reparent},
     {"ui.layout.scroll_into_view_model_destroys_view", test_scroll_into_view_model_destroys_view},
+    {"ui.layout.one_child_alignment", test_one_child_alignment},
+    {"ui.layout.one_child_sizes", test_one_child_sizes},
+    {"ui.layout.one_child_baseline", test_one_child_baseline},
+    {"ui.layout.one_child_percent", test_one_child_percent},
+    {"ui.layout.one_child_not_measured", test_one_child_not_measured},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);

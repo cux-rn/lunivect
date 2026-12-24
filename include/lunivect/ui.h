@@ -1542,12 +1542,14 @@ LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId
  * Only properties marked LNV_PROP_ANIMATABLE with supported types are accepted.
  * The property has the first value of the animation when this returns, unless the animation is paused, waits for
  * `delay_ns` without LNV_ANIM_FILL_BACKWARDS, or is over already (reduced motion, no duration) without
- * LNV_ANIM_FILL_FORWARDS. The widget's property_changed is called from the first step on.
+ * LNV_ANIM_FILL_FORWARDS. If that is another value than before, the widget's property_changed is called before this returns.
  * After lnv_anim_destroy the property has its value of the next layer again, whether the animation was running, paused or
  * held its end with LNV_ANIM_FILL_FORWARDS; neither `on_complete` nor `on_cancel` is called. After lnv_anim_seek it has
  * what the animation shows at that time: sought to its end, it is as if it had run there, except that `on_complete` is not
- * called. What an animation without a handle holds (LNV_ANIM_AUTO_DESTROY, or `out_anim` NULL) stays until another one
- * takes its place.
+ * called. An animation that has ended or was cancelled moves the property again after lnv_anim_play, lnv_anim_seek or
+ * lnv_anim_retarget, until this function has started another one for the same property; its handle stays valid then.
+ * lnv_anim_finish and lnv_anim_cancel do nothing to the property once it has its own value again, and call nobody. What an
+ * animation without a handle holds (LNV_ANIM_AUTO_DESTROY, or `out_anim` NULL) stays until another one takes its place.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
  * @thread owner-thread
@@ -1684,7 +1686,8 @@ LNV_API LnvResult lnv_theme_token(const LnvTheme *theme, const char *name, LnvVa
  * Set the root theme of `ui` (RFC-0011 §8). Passing NULL resets to built-in Default Light (regular density).
  * When hosted by `LnvApp`, prefer `lnv_app_set_theme()` — otherwise system theme/preference changes overwrite this.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
- * @ownership `ui` retains `theme` and releases any previously bound root theme.
+ * @ownership `ui` retains `theme` and releases any previously bound root theme; one that is replaced in a callback stays
+ *            until the outermost callback has returned.
  * @thread owner-thread
  * @stability stable
  */
@@ -1693,7 +1696,8 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);
 /**
  * Set or clear a subtree-scoped theme override on `node` (RFC-0011 §8). Passing NULL clears the override.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
- * @ownership `node` retains `theme` and releases any previously bound override.
+ * @ownership `node` retains `theme` and releases any previously bound override; one that is replaced in a callback stays
+ *            until the outermost callback has returned.
  * @thread owner-thread
  * @stability stable
  */
@@ -1703,7 +1707,8 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);
  * Tell the UI that the user wants less transparency: controls with a `backdropFilter` get an opaque ground instead
  * (RFC-0029 §6.4.8). lnv_app does this by itself when it creates a window, and on LNV_EVENT_SYSTEM_PREFS_CHANGED before it
  * calls the `event` callback of the application: one that does not want it sets it back in both places.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `ui`.
  * @thread owner-thread
  * @stability experimental
@@ -2167,8 +2172,7 @@ LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode
 
 /**
  * Invoke a semantic action (`LNV_SEM_ACTION_*`) on `node` (RFC-0011 §11).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED,
- *         or LNV_ERR_WRONG_THREAD.
+ * @return What lnv_ui_semantic_action_ex returns for `node` itself.
  * @ownership Borrows optional `arg` (required for `LNV_SEM_ACTION_SET_VALUE`) for the duration of the call.
  * @thread owner-thread
  * @stability stable
@@ -2240,8 +2244,12 @@ LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_di
 /**
  * Invoke a single semantic action bit (`LNV_SEM_ACTION_*`) on `id` (real node or virtual child; RFC-0017 §2.3).
  * Disabled or hidden targets return LNV_ERR_PRECONDITION; unsupported action bits return LNV_ERR_UNSUPPORTED.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
- *         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * An action that was carried out returns LNV_OK although a handler of the application then destroyed `id`, as the
+ * click on a button that closes its dialog does.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (`id` is gone, or the application destroyed it before the
+ *         action was done; for an item of a list, a tree or a table also if it destroyed that view in something that this
+ *         called), LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (also during layout/draw), LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows optional `arg` for the duration of the call.
  * @thread owner-thread
  * @stability stable
@@ -2367,6 +2375,12 @@ typedef struct LnvListChange {
 
 typedef void (*LnvListModelChangedFn)(void *user, const LnvListChange *change);
 
+/**
+ * What a view asks its model, at any time on the thread of the UI, also during the layout.
+ * `subscribe`: call `fn` when something has really changed, once for each change. A model that calls it each time it is asked
+ * makes the view ask again, and the UI is drawn for ever.
+ * @stability stable
+ */
 typedef struct LnvListModelVtbl {
     uint32_t size;
     uint32_t (*count)(const LnvListModel *model);
@@ -2403,7 +2417,9 @@ typedef struct LnvSplitResizeEventArgs {
  * Ownership & lifetime rules:
  * - `create_item` (required): allocates and returns a detached subtree root in `*out_node` for `view_type`.
  *   Ownership transfers to the `ListView`, which attaches, recycles, and eventually destroys the node.
- *   Must not fail silently; return a non-OK `LnvResult` on error without setting `*out_node`.
+ *   Must not fail silently; return a non-OK `LnvResult` on error without setting `*out_node`. For
+ *   LNV_ERR_OUT_OF_MEMORY lnv_ui_update returns it, and the next one asks for the item again; after any other error
+ *   the row stays empty until the view is laid out for another reason.
  * - `bind_item` (required): binds `model` row `index` into `item_node`. The `ListView` retains ownership of
  *   `item_node`; `bind_item` must not destroy or reparent `item_node`.
  * - `unbind_item` (optional): called before `item_node` is detached into the recycle pool or destroyed so the
@@ -2437,8 +2453,10 @@ typedef uint32_t LnvListScrollAlign;
 
 /**
  * Attach or clear the borrowed data model of `list_view` (passing NULL detaches and recycles realized items, RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or
- *         LNV_ERR_PRECONDITION (called from a delegate callback of the same `list_view`, or during layout/draw).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (called
+ *         while the same `list_view` gives its rows to the delegate or takes in a change of its model, or during
+ *         layout/draw).
  * @ownership Borrows `model`; caller must keep `model` alive until detached or `list_view` is destroyed.
  * @thread owner-thread
  * @stability stable
@@ -2447,8 +2465,10 @@ LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListM
 
 /**
  * Set or clear the item factory/binder delegate of `list_view` (passing NULL destroys pooled items, RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or
- *         LNV_ERR_PRECONDITION (called from a delegate callback of the same `list_view`, or during layout/draw).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (called
+ *         while the same `list_view` gives its rows to the delegate or takes in a change of its model, or during
+ *         layout/draw).
  * @ownership Copies `*delegate`; `delegate->user` is borrowed until replaced or `list_view` is destroyed.
  * @thread owner-thread
  * @stability stable
@@ -2457,7 +2477,8 @@ LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const
 
 /**
  * Scroll `list_view` so row `index` is aligned per `align` (RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Updates `scrollOffset` directly or via UI clock animation when `animate` is true.
  * @thread owner-thread
  * @stability stable
@@ -2468,7 +2489,8 @@ LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, ui
 /**
  * Replace the selection set of `list_view` (RFC-0014 §3).
  * In `single` mode, `count > 1` returns LNV_ERR_INVALID_ARGUMENT; in `none` mode, `count > 0` returns LNV_ERR_PRECONDITION.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE (also if the application
+ *         destroyed `list_view` in something that this called), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies indices into internal range-compressed storage.
  * @thread owner-thread
  * @stability stable
@@ -2478,7 +2500,8 @@ LNV_API LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view,
 
 /**
  * Clear all selected indices on `list_view` (RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), or LNV_ERR_WRONG_THREAD.
  * @ownership Mutates internal selection state in place.
  * @thread owner-thread
  * @stability stable

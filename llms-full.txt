@@ -133,7 +133,7 @@ Source: `include/lunivect/core/base.h`
 
 ### Button (`LNV_WIDGET_BUTTON` = 4)
 - Base: `Control` | Category: `basic` | Content: `single` | Focusable: `true` | Abstract: `false`
-- Summary: Clickable push button supporting text, optional child content, and command binding.
+- Summary: Clickable push button supporting text, optional centered child content, and command binding.
 - Own properties:
   - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Button label text when no explicit child content is set.
   - `command` (`LNV_PROP_COMMAND`): `CommandRef` default=`null` [flags=bindable] — Command invoked when the button is clicked.

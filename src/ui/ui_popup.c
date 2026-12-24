@@ -241,15 +241,17 @@ LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt,
     if (out_blocked_below != NULL) *out_blocked_below = false;
 
     for (i = ui->popups.count; i > 0u; --i) {
-        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
+        LnvUiPopupEntry_ pe;
         const LnvUiNode_ *cn;
         LnvNode hit;
-        if (pe->viewport != viewport) continue;
-        cn = lnv_ui_get_node_(ui, pe->content);
+        if (i > ui->popups.count) continue; /* the hit_test of a widget has closed some */
+        pe = *LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
+        if (pe.viewport != viewport) continue;
+        cn = lnv_ui_get_node_(ui, pe.content);
         if (cn == NULL) continue;
         hit = lnv_uiev_hit_test_node_(ui, cn, pt);
         if (hit.id != 0u) return hit;
-        if ((pe->flags & LNV_POPUP_MODAL) != 0u) {
+        if ((pe.flags & LNV_POPUP_MODAL) != 0u) {
             if (out_blocked_below != NULL) *out_blocked_below = true;
             return none;
         }
@@ -355,13 +357,16 @@ bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt)
         }
         if (top == SIZE_MAX) break;
         {
-            const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top);
-            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
-            LnvNode hit = cn != NULL ? lnv_uiev_hit_test_node_(ui, cn, pt) : pe->content;
-            bool was_modal = (pe->flags & LNV_POPUP_MODAL) != 0u;
+            const LnvUiPopupEntry_ pe = *LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top);
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe.content);
+            LnvNode hit = cn != NULL ? lnv_uiev_hit_test_node_(ui, cn, pt) : pe.content;
+            bool was_modal = (pe.flags & LNV_POPUP_MODAL) != 0u;
             if (hit.id != 0u) break; /* click landed inside topmost popup of this viewport */
-            if ((pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
-                LnvNode anchor = pe->anchor;
+            if (top >= ui->popups.count || LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top)->content.id != pe.content.id) {
+                continue; /* the hit_test of a widget has closed it, or another one */
+            }
+            if ((pe.flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
+                LnvNode anchor = pe.anchor;
                 lnv_uipop_close_idx_(ui, top, LNV_POPUP_CLOSE_OUTSIDE);
                 if (!was_modal && anchor.id != 0u) {
                     ui->popup_dismiss_anchor = anchor;

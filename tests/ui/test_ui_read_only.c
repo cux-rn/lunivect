@@ -508,6 +508,7 @@ static LnvResult ro_keys_(RoUi_ *f)
     X(node_remove_class, lnv_node_remove_class(f->ui, f->button, "x"))                                         \
     X(set_theme, lnv_ui_set_theme(f->ui, f->theme))                                                            \
     X(node_set_theme, lnv_node_set_theme(f->ui, f->box, f->theme))                                             \
+    X(set_reduced_transparency, lnv_ui_set_reduced_transparency(f->ui, true))                                  \
     X(dispatch, lnv_ui_dispatch(f->ui, f->button, LNV_UI_EVENT_CLICK, NULL))                                   \
     X(capture_pointer, lnv_node_capture_pointer(f->ui, f->button, 8u))                                         \
     X(release_pointer, ro_release_pointer_(f))                                                                 \

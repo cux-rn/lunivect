@@ -363,26 +363,23 @@ if(TARGET Lunivect::GPU)
             target_link_libraries(${target} PRIVATE m)
         endif()
         lnv_apply_defaults(${target})
-        set(_tests)
-        if(test_prefix STREQUAL "")
-            add_test(NAME golden.common COMMAND ${target} golden.compare_rule)
-            set_tests_properties(golden.common PROPERTIES TIMEOUT 60)
-            list(APPEND _tests golden.common)
-        endif()
+        add_test(NAME ${test_prefix}golden.common COMMAND ${target} golden.compare_rule)
+        set_tests_properties(${test_prefix}golden.common PROPERTIES TIMEOUT 60)
+        set(_tests ${test_prefix}golden.common)
         foreach(_backend d3d11 d3d12 vulkan metal gles3)
             string(TOUPPER ${_backend} _upper)
             if(LNV_GPU_${_upper})
                 target_compile_definitions(${target} PRIVATE LNV_GOLDEN_${_upper}=1)
                 add_test(NAME ${test_prefix}golden.${_backend} COMMAND ${target} golden.${_backend}.
                     --skip=golden.${_backend}.ui_)
-                # The UI scenes are half of the work. With ASan and a software Vulkan driver, all scenes in one program
-                # took 220 to 300 s on the CI machines, which is the limit.
+                # The UI scenes are half of the work. With MSVC, ASan and a software Vulkan driver, one half takes up to
+                # 200 s on the CI machines.
                 set(_entries ${test_prefix}golden.${_backend})
                 if(TARGET Lunivect::UI)
                     add_test(NAME ${test_prefix}golden.${_backend}.ui COMMAND ${target} golden.${_backend}.ui_)
                     list(APPEND _entries ${test_prefix}golden.${_backend}.ui)
                 endif()
-                set_tests_properties(${_entries} PROPERTIES TIMEOUT 300)
+                set_tests_properties(${_entries} PROPERTIES TIMEOUT 600)
                 list(APPEND _tests ${_entries})
             endif()
         endforeach()
@@ -399,7 +396,7 @@ if(TARGET Lunivect::GPU)
         lnv_add_golden_tests(lnv_golden_tests Lunivect::GPU "" "${CMAKE_BINARY_DIR}/golden-out")
         if(LNV_BUILD_SHARED)
             lnv_add_golden_tests(lnv_golden_shared_tests Lunivect::Lunivect "shared." "${CMAKE_BINARY_DIR}/golden-out-shared")
-            set(_lnv_shared_tests)
+            set(_lnv_shared_tests shared.golden.common)
             foreach(_lnv_backend d3d11 d3d12 vulkan metal gles3)
                 string(TOUPPER ${_lnv_backend} _lnv_upper)
                 if(LNV_GPU_${_lnv_upper})
@@ -436,13 +433,14 @@ if(TARGET Lunivect::GPU)
 endif()
 
 # ---- Render2D (T2-R2D-01, RFC-0007) --------------------------------------------------------
-# One backend's tests as separate CTest entries: with a software Vulkan and ASan, all of them in one process would
-# come close to the time limit.
+# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes up to 240 s on
+# the CI machines.
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
-    if(NOT suite STREQUAL "gles3")   # layer filters only; the rest of Render2D is covered by golden.gles3
+    # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
+    if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
         add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass)
         list(APPEND _entries ${name}.${suite})
     endif()
@@ -451,7 +449,7 @@ function(lnv_add_render2d_tests target name suite labels)
         add_test(NAME ${name}_glass.${suite} COMMAND ${target} ${_prefix}.glass)
         list(APPEND _entries ${name}_backdrop.${suite} ${name}_glass.${suite})
     endif()
-    set_tests_properties(${_entries} PROPERTIES TIMEOUT 300 LABELS "${labels}")
+    set_tests_properties(${_entries} PROPERTIES TIMEOUT 600 LABELS "${labels}")
 endfunction()
 
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
@@ -1005,6 +1003,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.oom PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.menu COMMAND lnv_app_tests app.menu.)
     set_tests_properties(app.menu PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
+    set_tests_properties(app.single_instance PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
         add_test(NAME conformance.app COMMAND lnv_app_tests conformance.app.)
         set_tests_properties(conformance.app PROPERTIES TIMEOUT 300 LABELS "conformance")
@@ -1051,6 +1051,8 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_video_view.c
         ui/widgets/test_widgets_pro.c
         ui/widgets/test_widgets_tiles.c
+        ui/widgets/test_widget_reentry.c
+        ui/widgets/test_widget_rows.c
         ui/widgets/test_text_props.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
@@ -1081,12 +1083,21 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.extended PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.overlays COMMAND lnv_ui_tests ui.widgets.overlays)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.widgets.tiles COMMAND lnv_ui_tests ui.widgets.tiles.)
+    set_tests_properties(ui.widgets.tiles PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.scroll COMMAND lnv_ui_tests ui.scroll.)
+    set_tests_properties(ui.scroll PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)
+    set_tests_properties(ui.invariants PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)
     set_tests_properties(ui.video_view PROPERTIES TIMEOUT 60 LABELS "unit")
-    add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro.)
+    # What the application does to the views from inside their calls takes as long as the rest of ui.pro. With TSan and with
+    # MSVC and ASan, all of them in one program took more than 60 s on the CI machines, which was the limit.
+    add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro. --skip=ui.pro.reentry_ --skip=ui.pro.rows_)
+    add_test(NAME ui.pro.reentry COMMAND lnv_ui_tests ui.pro.reentry_ ui.pro.rows_)
+    set_tests_properties(ui.pro ui.pro.reentry PROPERTIES TIMEOUT 300 LABELS "unit")
     add_test(NAME ui.workbench.p1 COMMAND lnv_ui_tests ui.workbench.)
     set_tests_properties(ui.workbench.p1 PROPERTIES TIMEOUT 60 LABELS "unit")
-    set_tests_properties(ui.pro PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.viewports COMMAND lnv_ui_tests ui.viewports.)
     set_tests_properties(ui.viewports PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.matrix COMMAND lnv_ui_tests ui.matrix.)
@@ -1096,7 +1107,7 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
     set_tests_properties(ui.drag PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
-    set_tests_properties(ui.text PROPERTIES TIMEOUT 60 LABELS "unit")
+    set_tests_properties(ui.text PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
 # ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
@@ -1165,7 +1176,7 @@ if(TARGET Lunivect::Render3D)
     endif()
     lnv_apply_defaults(lnv_render3d_tests)
     add_test(NAME render3d.core COMMAND lnv_render3d_tests render3d.)
-    set_tests_properties(render3d.core PROPERTIES TIMEOUT 180 LABELS "unit")
+    set_tests_properties(render3d.core PROPERTIES TIMEOUT 360 LABELS "unit")
 endif()
 
 if(TARGET Lunivect::Scene3D)
@@ -1598,6 +1609,10 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
     set_tests_properties(app.player_demo.functional PROPERTIES TIMEOUT 180 LABELS "unit")
     add_test(NAME app.player_demo.opus_bg_storyboard_osu COMMAND lnv_player_demo_tests app.player_demo.opus_bg_storyboard_osu)
     set_tests_properties(app.player_demo.opus_bg_storyboard_osu PROPERTIES TIMEOUT 180 LABELS "unit")
+    add_test(NAME app.player_demo.input_files COMMAND lnv_player_demo_tests
+        app.player_demo.osu_audit_regressions
+        app.player_demo.locale_numeric_osu)
+    set_tests_properties(app.player_demo.input_files PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.player_demo.endurance_short COMMAND lnv_player_demo_tests app.player_demo.endurance_short)
     set_tests_properties(app.player_demo.endurance_short PROPERTIES TIMEOUT 240 LABELS "unit")
     foreach(_pbackend d3d11 vulkan metal)
@@ -1634,6 +1649,10 @@ if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
         app.rhythm.calibration_and_editor_roundtrip
         app.rhythm.failed_chart_load_keeps_session_consistent)
     set_tests_properties(app.rhythm.functional PROPERTIES TIMEOUT 180 LABELS "unit")
+    add_test(NAME app.rhythm.input_files COMMAND lnv_rhythm_tests
+        app.rhythm.parser_and_math_audit_regressions
+        app.rhythm.locale_numeric_chart_roundtrip)
+    set_tests_properties(app.rhythm.input_files PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(_rbackend d3d11 vulkan metal)
         string(TOUPPER ${_rbackend} _rupper)
         if(LNV_GPU_${_rupper})
@@ -1865,4 +1884,15 @@ endif()
 if(ANDROID)
     get_property(_lnv_all_tests DIRECTORY PROPERTY TESTS)
     set_property(TEST ${_lnv_all_tests} APPEND PROPERTY ENVIRONMENT "LNV_TEST_VK_HARDWARE=1" "LNV_GOLDEN_HARDWARE=1")
+endif()
+
+# ---- Every test case is run by one of the entries above --------------------------------------
+if(NOT ANDROID AND NOT IOS)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME tests.registered
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_registered_tests.py"
+                    --ctest "${CMAKE_CTEST_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}" --config "$<CONFIG>")
+        set_tests_properties(tests.registered PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
 endif()

@@ -1358,10 +1358,12 @@ static void test_tiles_known_heights(void)
             int64_t live = 0;
             double known = 0.0;
             tl_size_(&g, 800.0f, 300.0f); /* eight in a row */
+            tl_frame_(&g);
+            n = tl_items_(&g); /* more than it needs: the next frame gives some of those back, and their heights stay known */
+            for (i = 0u; i < n && g_tl_items_[i].index < 400u; i += 8u) known += (double)g_tl_items_[i].r.h - 32.0;
+            LNV_CHECK(known > 150.0);
             (void)tl_settle_(&g);
             at = tl_at_(&g);
-            n = tl_items_(&g);
-            for (i = 0u; i < n && g_tl_items_[i].index < 400u; i += 8u) known += (double)g_tl_items_[i].r.h - 32.0;
             LNV_CHECK_NEAR(at, 50.0 * 42.0 + known, 150.0);
             /* Twice, as the pool for items that are not in view grows the first time. */
             for (i = 0u; i < 2u; ++i) {

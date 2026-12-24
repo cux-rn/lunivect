@@ -1,6 +1,6 @@
 # `Button`
 
-Clickable push button supporting text, optional child content, and command binding.
+Clickable push button supporting text, optional centered child content, and command binding.
 
 - **ID**: `LNV_WIDGET_BUTTON` (`4`)
 - **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
