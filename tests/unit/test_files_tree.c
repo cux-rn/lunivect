@@ -158,8 +158,167 @@ static void test_guard(void)
     ft_leave(&f);
 }
 
+/* ==== Deleting a folder ================================================================ */
+
+typedef struct FtProgress {
+    uint64_t calls, stop_at;
+    bool wrong;
+} FtProgress;
+
+static bool ft_progress(void *user, uint64_t done, uint64_t total)
+{
+    FtProgress *const p = (FtProgress *)user;
+    ++p->calls;
+    if (done != p->calls || total != 0u) p->wrong = true;
+    return p->calls != p->stop_at;
+}
+
+static bool ft_can_link;
+
+/* A folder "work/tree" with everything that can be in one; how many entries it has, itself included, or 0. */
+static uint64_t ft_make_tree(const FilesFolder *f)
+{
+    uint64_t n = 0u;
+    int i;
+    char name[64];
+    static const char *const folders[] = {"work/tree", "work/tree/empty", "work/tree/a", "work/tree/a/b", "work/tree/a/b/c", "work/tree/\xE5\x9B\xBE"};
+    static const char *const files[] = {"work/tree/doc", "work/tree/a/doc", "work/tree/a/b/read_only", "work/tree/a/b/c/doc", "work/tree/\xE5\x9B\xBE/.x"};
+    for (i = 0; i < (int)LNV_ARRAY_COUNT(folders); ++i) n += files_make_dir(files_in(f, folders[i]));
+    for (i = 0; i < (int)LNV_ARRAY_COUNT(files); ++i) n += files_put(files_in(f, files[i]), "in the tree");
+    if (n != LNV_ARRAY_COUNT(folders) + LNV_ARRAY_COUNT(files) || !files_set_read_only(files_in(f, files[2]), true)) return 0u;
+    for (i = 0; i < 40; ++i) {
+        (void)snprintf(name, sizeof(name), "work/tree/a/b/many files, number %d", i);
+        n += files_put(files_in(f, name), "");
+    }
+    /* Links to the bait, and one more name of a file in it. */
+    n += files_junction(files_in(f, "work_bait"), files_in(f, "work/tree/a/away"));
+    n += files_hard_link(files_in(f, "work_bait/doc"), files_in(f, "work/tree/a/also"));
+    ft_can_link = files_symlink("../../work_bait/doc", files_in(f, "work/tree/link"), false);
+    if (ft_can_link) {
+        ++n;
+        n += files_symlink("../../work_bait", files_in(f, "work/tree/folder_link"), true);
+        n += files_symlink("../../nothing", files_in(f, "work/tree/to_nothing"), false);
+        n += files_symlink("..", files_in(f, "work/tree/a/up"), true);
+    }
+    n += (uint64_t)files_write_bad_names(files_in(f, "work/tree/a"));
+#if defined(_WIN32)
+    n += files_put(files_in(f, "work/tree/a."), "x") && files_put(files_in(f, "work/tree/NUL"), "x") ? 2u : 0u;
+#endif
+    return n;
+}
+
+static void test_remove(void)
+{
+    static char deep[FILES_PATH_MAX];
+    FilesFolder f;
+    FtProgress p;
+    uint64_t n;
+    LNV_REQUIRE(ft_enter(&f, "tree"));
+    files_faults_reset(0, 0u);
+    n = ft_make_tree(&f);
+    LNV_REQUIRE(n > 50u);
+    memset(&p, 0, sizeof(p));
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", ft_progress, &p));
+    LNV_CHECK(!files_exists(files_in(&f, "work/tree")) && files_count(files_in(&f, "work")) == 0);
+    LNV_CHECK(p.calls == n && !p.wrong && files_faults.open == 0);
+    LNV_CHECK(ft_bait_is_whole(&f));
+
+    /* An absolute path, '/' at the end, no progress. An empty folder. */
+    LNV_CHECK(ft_make_tree(&f) == n);
+    LNV_CHECK_OK(lnv_fs_remove_tree(files_in(&f, "work/tree///"), NULL, NULL));
+    LNV_CHECK(!files_exists(files_in(&f, "work/tree")));
+    LNV_CHECK(files_make_dir(files_in(&f, "work/tree")));
+    memset(&p, 0, sizeof(p));
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", ft_progress, &p));
+    LNV_CHECK(!files_exists(files_in(&f, "work/tree")) && p.calls == 1u && !p.wrong);
+
+    /* Longer than 260 characters. */
+    LNV_CHECK(files_make_dir(files_in(&f, "work/tree")) && files_make_long(files_in(&f, "work/tree"), 900u, deep, sizeof(deep)));
+    memcpy(deep + strlen(deep), "/doc", 5u);
+    LNV_CHECK(files_put(deep, "x"));
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    LNV_CHECK(!files_exists(files_in(&f, "work/tree")) && files_faults.open == 0);
+    ft_leave(&f);
+}
+
+/* What is no folder, or may not be deleted. */
+static void test_refuses(void)
+{
+    static const char *const refused[] = {
+        "", ".", "./", "..", "../", "../..", "/", "//", "///", "work/.", "work/..", "work/tree/..", "work/tree/../", "work/tree/.",
+#if defined(_WIN32)
+        "\\", "C:", "C:/", "c:\\", "C:/..", "C:\\work\\..", "//server/share", "\\\\server\\share\\", "//server", "\\\\?\\C:\\", "\\\\?\\UNC\\server\\share",
+        "\\\\.\\C:", "\\\\.\\PhysicalDrive0", "work\\tree\\..", "work\\."
+#endif
+    };
+    FilesFolder f;
+    size_t i;
+    LNV_REQUIRE(ft_enter(&f, "refuse"));
+    LNV_CHECK(ft_make_tree(&f) > 50u);
+    for (i = 0u; i < LNV_ARRAY_COUNT(refused); ++i) {
+        files_faults_reset(0, 0u);
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree(refused[i], NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+        if (files_faults.calls != 0) lnv_test_failf(__FILE__, __LINE__, "\"%s\": %d system calls", refused[i], files_faults.calls);
+    }
+    files_faults_reset(0, 0u);
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree(NULL, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(files_faults.calls == 0);
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/nothing", NULL, NULL), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/nothing/at/all", NULL, NULL), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree/doc", NULL, NULL), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree/doc/a", NULL, NULL), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree/a/away", NULL, NULL), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree/a/away/", NULL, NULL), LNV_ERR_PRECONDITION);
+    LNV_CHECK(files_is_link(files_in(&f, "work/tree/a/away")) && files_has(files_in(&f, "work/tree/doc"), "in the tree"));
+    if (ft_can_link) {
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree/folder_link", NULL, NULL), LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree/link", NULL, NULL), LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree/to_nothing", NULL, NULL), LNV_ERR_PRECONDITION);
+        LNV_CHECK(files_is_link(files_in(&f, "work/tree/folder_link")) && files_is_link(files_in(&f, "work/tree/link")));
+    }
+    LNV_CHECK(files_faults.open == 0);
+    ft_leave(&f);
+}
+
+/* A chain of folders with names of one letter, and a file in the last one. */
+static bool ft_make_chain(const FilesFolder *f, int folders)
+{
+    static char path[1000];
+    size_t n = (size_t)snprintf(path, sizeof(path), "%s/work/tree", f->path);
+    int i;
+    if (n >= sizeof(path) - 2u * (size_t)folders - 5u || !files_make_dir(path)) return false;
+    for (i = 1; i < folders; ++i) {
+        memcpy(path + n, "/d", 3u);
+        n += 2u;
+        if (!files_make_dir(path)) return false;
+    }
+    memcpy(path + n, "/x", 3u);
+    return files_put(path, "x");
+}
+
+static void test_depth(void)
+{
+    FilesFolder f;
+    LNV_REQUIRE(ft_enter(&f, "depth"));
+    files_faults_reset(0, 0u);
+    LNV_CHECK(ft_make_chain(&f, (int)LNV_FS_MAX_TREE_DEPTH));
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    LNV_CHECK(files_count(files_in(&f, "work")) == 0);
+    /* One more: the rest is deleted, and that stays. */
+    LNV_CHECK(ft_make_chain(&f, (int)LNV_FS_MAX_TREE_DEPTH + 1) && files_put(files_in(&f, "work/tree/doc"), "x"));
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(files_count(files_in(&f, "work/tree")) == 1 && files_exists(files_in(&f, "work/tree/d/d/d")));
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree/d", NULL, NULL));
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+    ft_leave(&f);
+}
+
 LNV_TEST_SUITE(files_tree) = {
     {"files_tree.guard", test_guard},
     {"files_tree.guard_child", test_guard_child},
+    {"files_tree.remove", test_remove},
+    {"files_tree.refuses", test_refuses},
+    {"files_tree.depth", test_depth},
 };
 LNV_TEST_SUITE_COUNT(files_tree);

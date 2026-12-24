@@ -189,6 +189,29 @@ LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags fla
  */
 LNV_API LnvResult lnv_fs_remove(const char *path);
 
+/** Called on the thread of the caller. `done` and `total` are what the function says; `total` is 0 if nobody knows. @return true to go on, false to cancel. */
+typedef bool (*LnvFsProgressFn)(void *user, uint64_t done, uint64_t total);
+
+#define LNV_FS_MAX_TREE_DEPTH 128u
+
+/**
+ * Delete a folder with everything in it, for folders of the application: caches, temporary files. Nothing goes to the trash.
+ * Never follows a link, not even one that takes the place of a folder meanwhile: links are deleted, and what they lead to stays.
+ * Also deletes read-only files. Deletes as much as it can; what is left after an error stays as it was. Elsewhere than on
+ * Windows the contents of a folder can only be deleted if this user may write to that folder.
+ * @thread any-thread (blocks)
+ * @param path     Refused, LNV_ERR_INVALID_ARGUMENT, before anything is looked at: "", a root ("/", "C:/", "//server/share"), and
+ *                 every path that ends with "." or "..".
+ * @param progress Optional. After every deleted entry, `done` is how many there were; `total` is 0.
+ * @return LNV_OK (nothing is left), else the first error: LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND (there is no such folder),
+ *         LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (something is in use, another volume is
+ *         mounted in there, or others keep putting something into it), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than
+ *         LNV_FS_MAX_TREE_DEPTH folders in one another, this one included), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ * @ownership Borrows all arguments for the call.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress, void *user);
+
 /* ---- Saving -------------------------------------------------------------------------- */
 
 /**

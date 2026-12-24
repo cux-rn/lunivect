@@ -384,6 +384,15 @@ static BOOL faulty_GetFileInformationByHandleEx_(HANDLE h, FILE_INFO_BY_HANDLE_C
         return FALSE;
     }
     if (!GetFileInformationByHandleEx(h, what, info, size)) return FALSE;
+    if (files_faults.name != NULL && (what == FileFullDirectoryRestartInfo || what == FileFullDirectoryInfo)) {
+        FILE_FULL_DIR_INFO *e = (FILE_FULL_DIR_INFO *)info;
+        const size_t bytes = wcslen(files_faults.name) * sizeof(wchar_t);
+        while (e->FileNameLength < bytes && e->NextEntryOffset != 0u) e = (FILE_FULL_DIR_INFO *)(void *)((unsigned char *)e + e->NextEntryOffset);
+        if (e->FileNameLength >= bytes) {
+            memcpy(e->FileName, files_faults.name, bytes);
+            e->FileNameLength = (DWORD)bytes;
+        }
+    }
     if (files_faults.id != NULL && what == FileIdInfo) memcpy(&((FILE_ID_INFO *)info)->FileId, files_faults.id, 16u);
     if (files_faults.id != NULL && what == FileIdExtdDirectoryInfo) {
         FILE_ID_EXTD_DIR_INFO *e = (FILE_ID_EXTD_DIR_INFO *)info;
@@ -432,6 +441,7 @@ static BOOL faulty_CopyFileExW_(const wchar_t *from, const wchar_t *to, LPPROGRE
     return !faulty_fails_("CopyFileExW") && CopyFileExW(from, to, progress, user, cancel, flags);
 }
 
+#define FAULTY_STATUS_ 0xE0070000u         /* with an error of GetLastError() */
 typedef NTSTATUS (NTAPI *FaultyNtCreate_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *, LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, void *, ULONG);
 
 static NTSTATUS NTAPI faulty_NtCreateFile_(HANDLE *out, ACCESS_MASK access, OBJECT_ATTRIBUTES *what, IO_STATUS_BLOCK *status, LARGE_INTEGER *size,
@@ -449,10 +459,11 @@ static NTSTATUS NTAPI faulty_NtCreateFile_(HANDLE *out, ACCESS_MASK access, OBJE
     if (n == 0u || units >= GUARD_CHARS_) guard_stop_("NtCreateFile", "nobody knows where that is");
     memcpy(name, what->ObjectName->Buffer, units * sizeof(wchar_t));
     name[units] = 0;
-    guard_name_(place, n, name, false, "NtCreateFile");
+    if (units == 0u) guard_check_(place, n, false, "NtCreateFile");         /* what is open, once more */
+    else guard_name_(place, n, name, false, "NtCreateFile");
     free(place);
     free(name);
-    if (faulty_fails_("NtCreateFile")) return (NTSTATUS)files_faults.error;
+    if (faulty_fails_("NtCreateFile")) return (NTSTATUS)(FAULTY_STATUS_ | GetLastError());
     r = real(out, access, what, status, size, attributes, share, how, options, more, more_size);
     if (r >= 0) {
         guard_handle_(*out, "NtCreateFile, opened");
@@ -461,11 +472,10 @@ static NTSTATUS NTAPI faulty_NtCreateFile_(HANDLE *out, ACCESS_MASK access, OBJE
     return r;
 }
 
-/* With files_faults, NtCreateFile fails with an error of GetLastError(), which needs no translation. */
 static ULONG NTAPI faulty_RtlNtStatusToDosError_(NTSTATUS status)
 {
     typedef ULONG (NTAPI *Real)(NTSTATUS);
-    if (status > 0) return (ULONG)status;
+    if (((ULONG)status & 0xFFFF0000u) == FAULTY_STATUS_) return (ULONG)status & 0xFFFFu;
     return ((Real)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError"))(status);
 }
 
@@ -796,6 +806,7 @@ static int faulty_statvfs_(const char *path, struct statvfs *st) { return faulty
 
 #include "../../src/core/files.c"
 #include "../../src/core/files_ops.c"
+#include "../../src/core/files_tree.c"
 #include "../../src/core/files_save.c"
 
 /* ==== The guard, tried ================================================================ */

@@ -18,6 +18,7 @@
 #  define lnv_fs_make_dir faulty_fs_make_dir
 #  define lnv_fs_rename faulty_fs_rename
 #  define lnv_fs_remove faulty_fs_remove
+#  define lnv_fs_remove_tree faulty_fs_remove_tree
 #  define lnv_fs_write_all faulty_fs_write_all
 #  define lnv_fs_disk_space faulty_fs_disk_space
 #  define lnv_fs_current_dir faulty_fs_current_dir
@@ -29,6 +30,11 @@
 #endif
 
 #include "lunivect/core/files.h"
+
+#if !defined(FILES_FAULTS_RENAME_)
+/* Never without the guard, not even by mistake. */
+#  define lnv_fs_remove_tree faulty_fs_remove_tree
+#endif
 
 typedef struct FilesFaults {
     int fail_at;            /* the call with this number fails; 0: none does */
@@ -55,6 +61,7 @@ typedef struct FilesFaults {
     int slept;              /* Windows: Sleep, which does not wait here */
     bool no_ids;            /* Windows: folders cannot be listed with ids, as on some network drives */
     const uint64_t *id;     /* Windows: the two halves of the id that every file has */
+    const wchar_t *name;    /* Windows: the first entry of a folder that is long enough has this name instead */
     const wchar_t *at, *really;     /* Windows: what seems to be at the first path is at the second one */
     bool no_final_paths;    /* Windows: GetFinalPathNameByHandleW does not work, as on some RAM disks */
     bool marks_work;        /* Windows: somebody handles the reparse points of files_mark */
@@ -102,6 +109,7 @@ void faulty_dir_close(LnvDir *dir);
 LnvResult faulty_fs_make_dir(const char *path, LnvFsFlags flags);
 LnvResult faulty_fs_rename(const char *from, const char *to, LnvFsFlags flags);
 LnvResult faulty_fs_remove(const char *path);
+LnvResult faulty_fs_remove_tree(const char *path, LnvFsProgressFn progress, void *user);
 LnvResult faulty_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 LnvResult faulty_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
 LnvResult faulty_fs_current_dir(LnvStrBuf *out);

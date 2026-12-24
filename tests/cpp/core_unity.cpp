@@ -14,6 +14,7 @@
 #include "../../src/core/os_path.c"
 #include "../../src/core/files.c"
 #include "../../src/core/files_ops.c"
+#include "../../src/core/files_tree.c"
 #include "../../src/core/files_save.c"
 #include "../../src/core/json_read.c"
 #include "../../src/core/json_write.c"
