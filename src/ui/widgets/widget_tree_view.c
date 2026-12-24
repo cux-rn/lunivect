@@ -60,6 +60,7 @@ typedef struct LnvUiTreeViewState_ {
     LnvWtvPoolSlot_ *pool;
     uint32_t pool_count;
     uint32_t pool_cap;
+    uint32_t max_rows; /* LNV_TREE_MAX_VISIBLE_ROWS, fewer in tests */
 
     LnvNode self_node;
     LnvUi *self_ui;
@@ -305,16 +306,17 @@ static bool lnv_wtv_model_has_children_(const LnvTreeModel *m, uint64_t node_id)
     return false;
 }
 
-static LnvResult lnv_wtv_rows_ensure_(const LnvAllocator *alloc, LnvWtvRow_ **arr, uint32_t *cap, uint32_t need)
+static LnvResult lnv_wtv_rows_ensure_(const LnvAllocator *alloc, uint32_t max_rows, LnvWtvRow_ **arr, uint32_t *cap,
+                                      uint32_t need)
 {
     uint32_t next_cap;
     LnvWtvRow_ *next;
+    if (need > max_rows) return LNV_ERR_LIMIT_EXCEEDED;
     if (need <= *cap) return LNV_OK;
-    if (need > LNV_TREE_MAX_VISIBLE_ROWS) return LNV_ERR_LIMIT_EXCEEDED;
     next_cap = (*cap == 0u) ? 64u : *cap;
     while (next_cap < need) {
-        if (next_cap > LNV_TREE_MAX_VISIBLE_ROWS / 2u) {
-            next_cap = LNV_TREE_MAX_VISIBLE_ROWS;
+        if (next_cap > max_rows / 2u) {
+            next_cap = max_rows;
             break;
         }
         next_cap *= 2u;
@@ -385,7 +387,8 @@ static void lnv_wtv_destroy_pool_(LnvUi *ui, LnvUiTreeViewState_ *st)
     if (pool != NULL) lnv_free(ui->alloc, pool, (size_t)cap * sizeof(LnvWtvPoolSlot_), LNV_ALIGNOF(LnvWtvPoolSlot_));
 }
 
-/* Iterative DFS subtree expansion with cycle & max-depth protection (RFC-0023 §2.4). */
+/* Iterative DFS subtree expansion with cycle & max-depth protection (RFC-0023 §2.4). LNV_ERR_LIMIT_EXCEEDED: there are more
+ * rows than a tree can have, and `*out_rows` are the first of them. */
 static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvUiTreeViewState_ *st,
                                           uint64_t root_id, uint32_t root_depth,
                                           const uint64_t *initial_ancestors, uint32_t initial_anc_count,
@@ -468,9 +471,12 @@ static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvUi
         if (st->model != m) break;
         is_exp = has_kids && lnv_hashmap_u64_get(&st->expanded_set, cid, &dummy);
 
-        if (lnv_wtv_rows_ensure_(alloc, out_rows, out_cap, *out_count + 1u) != LNV_OK) {
-            status = LNV_ERR_OUT_OF_MEMORY;
-            break;
+        {
+            const LnvResult r = lnv_wtv_rows_ensure_(alloc, st->max_rows, out_rows, out_cap, *out_count + 1u);
+            if (r != LNV_OK) {
+                status = r;
+                break;
+            }
         }
         (*out_rows)[*out_count].node_id = cid;
         (*out_rows)[*out_count].depth = d;
@@ -631,6 +637,7 @@ static LnvResult lnv_wtv_init_(const LnvWidgetSelf *self)
     st->self_node = self->node;
     st->self_ui = self->ui;
     st->hovered_row = -1;
+    st->max_rows = LNV_TREE_MAX_VISIBLE_ROWS;
     st->delegate = lnv_tree_view_delegate_default();
     lnv_hashmap_u64_init(&st->expanded_set, self->ui->alloc);
     lnv_hashmap_u64_init(&st->selected_set, self->ui->alloc);
@@ -1071,6 +1078,12 @@ uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)
     LnvUiTreeViewState_ *st = NULL;
     if (lnv_wtv_resolve_(ui, node, &st, NULL) != LNV_OK || st == NULL) return 0u;
     return st->last_focus_ring_mode;
+}
+
+void lnv_wtv_set_max_rows_for_test_(LnvUi *ui, LnvNode node, uint32_t max_rows)
+{
+    LnvUiTreeViewState_ *st = NULL;
+    if (lnv_wtv_resolve_(ui, node, &st, NULL) == LNV_OK && st != NULL) st->max_rows = max_rows;
 }
 
 static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
@@ -1656,7 +1669,7 @@ static LnvResult lnv_wtv_expand_(LnvUi *ui, LnvNode tree_view, uint64_t node_id)
                 st->tree_dirty = true;
             }
             if (sub_count > 0u) {
-                r = lnv_wtv_rows_ensure_(ui->alloc, &st->rows, &st->row_cap, st->row_count + sub_count);
+                r = lnv_wtv_rows_ensure_(ui->alloc, st->max_rows, &st->rows, &st->row_cap, st->row_count + sub_count);
                 if (r != LNV_OK) {
                     lnv_free(ui->alloc, sub, (size_t)sub_cap * sizeof(LnvWtvRow_), LNV_ALIGNOF(LnvWtvRow_));
                     return r;

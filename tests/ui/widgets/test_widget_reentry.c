@@ -2262,6 +2262,64 @@ static void test_tree_expand_fails(void)
     re_close_();
 }
 
+/* How many nodes the tree has, and what the model is asked meanwhile. */
+static void re_tree_has_(LnvNode view, uint32_t count)
+{
+    const uint32_t asked = re_calls_[V_COUNT];
+    uint32_t got = 0u;
+    LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, view, &got));
+    LNV_CHECK_EQ_U64(got, count);
+    LNV_CHECK_EQ_U64(re_calls_[V_COUNT], asked);
+}
+
+/* More nodes than a tree can show: it shows the first ones, says so once, and does not read them again in each update. */
+static void test_tree_more_than_fit(void)
+{
+    LnvNode view;
+    uint64_t id = 0u;
+    bool open = true;
+    LNV_REQUIRE(re_open_(1u, V_TREE, V_TREE + 1u));
+    view = re_.view[V_TREE];
+    lnv_wtv_set_max_rows_for_test_(re_.ui, view, 13u); /* 12 are there, and 3 has two more */
+    LNV_CHECK_EQ_INT(lnv_tree_view_expand(re_.ui, view, 3u), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_tree_view_is_expanded(re_.ui, view, 3u, &open));
+    LNV_CHECK(!open);
+    re_tree_has_(view, 12u);
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u); /* the same, when all are read again */
+    LNV_CHECK_EQ_INT(lnv_tree_view_expand(re_.ui, view, 3u), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_tree_view_is_expanded(re_.ui, view, 3u, &open));
+    LNV_CHECK(!open);
+    LNV_CHECK_OK(re_step_(16));
+    re_tree_has_(view, 12u);
+
+    re_.model[0].count = 20u;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_INSERT, 0u, 8u, 0u);
+    LNV_CHECK_OK(re_step_(16));
+    re_tree_has_(view, 13u);
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK(!lnv_ui_needs_frame(re_.ui, NULL));
+    re_tree_has_(view, 13u);
+    LNV_CHECK(re_rows_shown_(view) > 0u);
+    LNV_CHECK_OK(lnv_tree_view_get_visible_node(re_.ui, view, 12u, &id, NULL));
+    LNV_CHECK_EQ_U64(id, 13u);
+
+    LNV_CHECK_EQ_INT(lnv_tree_view_set_model(re_.ui, view, &re_.model[1].tree), LNV_ERR_LIMIT_EXCEEDED);
+    re_tree_has_(view, 13u);
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK(!lnv_ui_needs_frame(re_.ui, NULL));
+    LNV_CHECK(re_rows_shown_(view) > 0u);
+
+    re_.model[1].count = 13u; /* as many as fit */
+    re_tell_(&re_.model[1], LNV_LIST_CHANGE_REMOVE, 13u, 5u, 0u);
+    (void)re_settle_();
+    re_tree_has_(view, 13u);
+    LNV_CHECK_EQ_INT(lnv_tree_view_set_model(re_.ui, view, &re_.model[0].tree), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_tree_view_set_model(re_.ui, view, &re_.model[1].tree));
+    re_close_();
+}
+
 enum { C_NONE, C_CLEAR, C_MODE, C_MODEL, C_COUNT, C_VIEW, C_OTHER /* + the row that is selected then */ };
 
 static void re_clear_(void)
@@ -3119,6 +3177,7 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_without_memory", test_rows_without_memory},
     {"ui.pro.rows_refused", test_rows_refused},
     {"ui.pro.tree_expand_fails", test_tree_expand_fails},
+    {"ui.pro.tree_more_than_fit", test_tree_more_than_fit},
     {"ui.pro.tree_height_without_memory", test_tree_height_without_memory},
     {"ui.pro.rows_selection_goes", test_selection_goes},
     {"ui.pro.rows_actions", test_row_actions},
