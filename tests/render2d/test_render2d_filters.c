@@ -5916,6 +5916,8 @@ static void run_filter_bloom_motion(LnvGpuBackend backend)
 typedef struct BlRange {
     LnvFilterOp ops[2];
     uint32_t count;
+    float x0, x1;   /* the block, in pixels */
+    float origin;   /* the layer is moved here first */
 } BlRange;
 
 static void bl_draw_columns(LnvCanvas *c, void *user)
@@ -5923,11 +5925,14 @@ static void bl_draw_columns(LnvCanvas *c, void *user)
     const BlRange *t = (const BlRange *)user;
     LnvPaint p = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
     LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvMat3 m = lnv_mat3_translate(t->origin, 0.0f);
     l.filters = t->ops;
     l.filter_count = t->count;
-    l.bounds = lnv_rect(0.0f, 0.0f, 16.0f, (float)FT_H);
+    l.bounds = lnv_rect(t->x0 - t->origin, 0.0f, t->x1 - t->x0, (float)FT_H);
+    lnv_canvas_push_transform(c, &m);
     lnv_canvas_push_layer(c, &l);
     lnv_canvas_fill_rect(c, l.bounds, &p);
+    lnv_canvas_pop(c);
     lnv_canvas_pop(c);
 }
 
@@ -5941,6 +5946,7 @@ static void run_filter_bloom_range(LnvGpuBackend backend)
     uint32_t i, k;
     if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
     memset(&t, 0, sizeof(t));
+    t.x1 = 16.0f;
     for (i = 0u; i < 6u; ++i) {
         Ref want = ref_new();
         char what[48];
@@ -5982,6 +5988,19 @@ static void run_filter_bloom_range(LnvGpuBackend backend)
         LNV_CHECK(most <= limit && most <= 2048u);   /* FT_W + 2 * 762 = 1684; the pool rounds sizes up */
         LNV_CHECK_EQ_INT(f.px[60u * FT_PITCH + 40u * 4u], 255);
     }
+    /* A shadow 300 pixels away asks for more of the bloom than a texture holds: the part on the canvas stays. */
+    lnv_render2d_destroy(f.r2d);
+    LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
+    f.r2d->caps.max_texture_2d = 256u;
+    t.ops[0] = lnv_filter_bloom(20.0f, 1.0f);
+    t.ops[1] = lnv_filter_drop_shadow(lnv_vec2(300.0f, 0.0f), 0.0f, lnv_color8(0u, 0u, 0u, 255u));
+    t.x0 = -300.0f;
+    t.x1 = 158.0f;
+    t.origin = 150.0f;
+    LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), bl_draw_columns, &t));
+    ft_read(&f);
+    LNV_CHECK_EQ_INT(f.px[60u * FT_PITCH + 5u * 4u], 255);
+    LNV_CHECK_EQ_INT(f.px[60u * FT_PITCH + 150u * 4u], 255);
 #else
     (void)k;
 #endif
