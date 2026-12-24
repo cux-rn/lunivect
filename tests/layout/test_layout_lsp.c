@@ -1214,6 +1214,61 @@ static void test_cut_message(void)
     }
 }
 
+/* Messages with a wrong value somewhere: the code of the error, or 0 for a part of the answer ("" = no answer). */
+static void test_wrong_messages(void)
+{
+    static const struct { const char *msg; int code; const char *part; } cases[] = {
+        {"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", 0, "\"id\":1,"},
+        {"{\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\",\"version\":7,"
+         "\"text\":\"--! lnvl 1\\n{ Text }\\n\"}}}", 0, "\"version\":7"},
+        {"[]", -32600, NULL},
+        {"{", -32700, NULL},
+        {"{\"id\":1.5,\"method\":\"shutdown\"}", -32600, NULL},
+        {"{\"id\":true,\"method\":\"shutdown\"}", -32600, NULL},
+        {"{\"id\":18446744073709551615,\"method\":\"no/such\"}", -32601, "\"id\":18446744073709551615,"},
+        {"{\"id\":\"a\\u0000\\\"\",\"method\":\"no/such\"}", -32601, "\"id\":\"a\\u0000\\\"\","},
+        {"{\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"},"
+         "\"position\":{\"line\":4294967296,\"character\":0}}}", -32602, NULL},
+        {"{\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"},"
+         "\"position\":{\"line\":-1,\"character\":0}}}", -32602, NULL},
+        {"{\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"},"
+         "\"position\":{\"line\":1.0,\"character\":3}}}", 0, "\"result\":"},
+        {"{\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\",\"version\":8},"
+         "\"contentChanges\":{\"a\":{\"text\":\"x\"}}}}", 0, ""},
+        {"{\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"},"
+         "\"contentChanges\":[1,{\"text\":2}]}}", 0, "\"version\":7"},   /* keeps the number it had */
+        {"{\"id\":null,\"method\":\"shutdown\"}", 0, "\"result\":null"},
+    };
+    LnvTrackingAllocator tr;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf out;
+    LnvlRpcWriter wr;
+    LnvAllocStats st;
+    uint32_t i;
+    lnv_tracking_allocator_init(&tr, NULL);
+    lnv_strbuf_init(&out, &tr.iface);
+    wr = lnvl_rpc_strbuf_writer(&out);
+    LNV_REQUIRE(lnvl_lsp_server_create(&tr.iface, &srv) == LNV_OK);
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); i++) {
+        LnvJsonDoc *resp = NULL;
+        int64_t code = 0;
+        bool answered, ok;
+        lnv_strbuf_clear(&out);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, cases[i].msg, strlen(cases[i].msg), &wr));
+        answered = extract_last_frame_(&tr.iface, &out, &resp, NULL);
+        (void)lnv_json_get_i64(lnv_json_find(lnv_json_find(lnv_json_root(resp), "error"), "code"), &code);
+        ok = answered == (cases[i].part == NULL || cases[i].part[0] != '\0') && code == cases[i].code &&
+             (cases[i].part == NULL || strstr(lnv_strbuf_cstr(&out), cases[i].part) != NULL);
+        if (!ok) lnv_test_failf(__FILE__, __LINE__, "case %u: %s", (unsigned)i, lnv_strbuf_cstr(&out));
+        lnv_json_doc_destroy(resp);
+    }
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&out);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -1226,6 +1281,7 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
     { "layout.lsp.qa_definition_relative_uri_bounds", test_qa_definition_relative_uri_bounds },
     { "layout.lsp.cut_message",       test_cut_message },
+    { "layout.lsp.wrong_messages",    test_wrong_messages },
     { "layout.lsp.qa_semtok_utf16_linear_single_line", test_qa_semtok_utf16_linear_single_line },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);
