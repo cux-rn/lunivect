@@ -6230,7 +6230,7 @@ static void run_filter_bloom_float(LnvGpuBackend backend)
         BlHdr t;
         int bad = 0;
         t.tex = bl_hdr_texture(&f, i == 4 ? 2 : 0, i == 4 ? (uint16_t)0u : wild[i]);
-        t.op = bl_op(20.0f, 1000.0f, 0.2f, 0.5f, white, LNV_FILTER_BLOOM_ONLY);
+        t.op = bl_op(i == 4 ? 3.0f : 20.0f, 1000.0f, 0.2f, 0.5f, white, LNV_FILTER_BLOOM_ONLY);
         LNV_CHECK_OK(ft_render(&f, 1.0f, clear, bl_draw_hdr, &t));
         ft_read16(&f, rb, img);
         for (k = 0; k < FT_W * FT_H * 4; ++k) {
