@@ -762,7 +762,12 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
 | 复制的时候源变长 | 只复制开始时的长度 |
 | 落盘 | 只在替换已有文件时先落盘再换上去。新的副本不等落盘，断电后可能没有或是空的：源还在，等每个文件落盘会慢很多 |
 | 权限（POSIX） | 源的权限再去掉 `umask` 的，不改所有者。源带 POSIX ACL 时不拷贝 ACL，组和其他人只留各项里最少的权限 |
-| 时间、扩展属性、空洞存不下 | 忽略，照样成功。能存的文件系统上，空洞仍是空洞 |
+| 副本的组和源的组不同（POSIX） | 组和其他人都降到两者共有的权限，和 `lnv_fs_write_all` 同一个规则，从写内容之前就是。`cp` 不降：源是 `secret` 组的 `0640` 时，副本的主组能读到它（2026-12-25 审查后改） |
+| 源是锁定的（macOS 的 `uchg`、`schg`、`uappnd`、`sappnd`） | 不克隆，照普通办法复制，副本不带这些标志。[克隆的属性和源相同](https://keith.github.io/xcode-man-pages/clonefile.2.html)，锁也跟着来的话，就改不了名也删不掉。没有在 macOS 上测试 |
+| 落盘（Windows） | 每个数据流结束时各落盘一次：`FlushFileBuffers` 只管句柄打开的那个流。以前只落最后一个，来自网上的文件落的是 26 字节的 `Zone.Identifier` |
+| 进度 | 克隆和跳过大空洞时一步就到结尾 |
+| 刚写好的副本被别的程序占住（Windows，如杀毒软件） | 试约 80 毫秒。还打不开就返回错误，这时会留下 `<名字>.tmp.*` |
+| 时间、扩展属性、空洞存不下 | 忽略，照样成功。能存的文件系统上，空洞仍是空洞；Windows 上不是：稀疏文件的副本占满全部长度（审查时实测，100 MB 的文件从 64 KB 变成 100 MB） |
 | Windows 上加密的文件复制到不能加密的卷 | 失败，不悄悄变成不加密的（照 [`CopyFileExW`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfileexw) 的说明，没有实测） |
 | 最后一次回调返回“取消” | 算取消，不留下副本。那时 `done` 等于 `total` |
 
@@ -785,7 +790,8 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
  * Also deletes read-only files. Elsewhere than on Windows the contents of a folder can only be deleted if this user may write to
  * that folder: its permissions are not changed.
  * Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
- * folders above it; then the first error is returned, never LNV_OK.
+ * folders above it; then the first error is returned, never LNV_OK. A folder that somebody moves elsewhere while it is being
+ * emptied is emptied all the same: to move it out does not save what is in it.
  * Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
  * the path of that one is too long, move it up with lnv_fs_rename() before.
  * @thread any-thread (blocks)
@@ -793,8 +799,8 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
  *                 every path that ends with "." or "..", such as "a/.."; what that would mean is not worked out.
  * @param progress Optional. After every deleted entry, `done` is how many there were; `total` is 0. To stop after the last one
  *                 is no cancellation: nothing is left.
- * @return LNV_OK (nothing is left), else the first error: LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND (there is no such folder),
- *         LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows: another program has something
+ * @return LNV_OK (nothing is left), else LNV_ERR_CANCELLED, or else the first error: LNV_ERR_NOT_FOUND (there is no such
+ *         folder), LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows: another program has something
  *         open and does not let it be deleted; elsewhere: another volume is mounted on this folder or on one in it; all systems:
  *         others keep putting something into a folder, and after 64 times through it this gives up), LNV_ERR_INVALID_ARGUMENT,
  *         LNV_ERR_LIMIT_EXCEEDED (more than LNV_FS_MAX_TREE_DEPTH folders in one another, this one included),
@@ -822,6 +828,10 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 | 别人不停往里放东西 | 每个文件夹最多走 64 遍，之后返回 `BUSY` |
 | 有好几种错误 | 返回第一个。只要还有东西留下，就不会是 `OK` |
 | 删完最后一项时要求取消 | 什么都不剩了，返回 `OK` |
+| 出过错之后取消 | `CANCELLED` |
+| 别人先把它删掉了 | 打开之后才删的返回 `OK`；之前就删了的是 `NOT_FOUND`。Windows 对已经删掉的句柄报 `ERROR_ACCESS_DENIED`，这时看 `DeletePending` |
+| 正在删的时候，里面的文件夹被移到别处 | 按句柄删，所以里面的东西照样会删掉 |
+| 不认新删除方式的 Windows 或共享上，要删的只读文件在外面还有硬链接 | 先去掉只读才能删，删完把属性放回去，外面那个名字的属性不变 |
 
 超过 128 层的部分留下，其余照删，返回 `LIMIT_EXCEEDED`。应用重复调用就能删干净，两种办法都有用例（`files_tree.deeper`）：
 

@@ -2730,7 +2730,8 @@ Called on the thread of the caller. `done` and `total` are what the function say
 typedef struct LnvFileCopyDesc {
     uint32_t size;               /* = sizeof(LnvFileCopyDesc) */
     LnvFsFlags flags;            /* LNV_FS_REPLACE; LNV_FS_FOLLOW_LINKS: copy what `from` leads to */
-    LnvFsProgressFn progress;    /* optional; in bytes. At least once per 4 MiB, and once at the end, when `done` is `total` */
+    LnvFsProgressFn progress;    /* optional; in bytes. At least once per 4 MiB that are copied, and once at the end, when `done` is
+                                  * `total`: if the file system makes a clone, or passes over a large hole, that is one step */
     void *user;
 } LnvFileCopyDesc;
 ```
@@ -2750,12 +2751,14 @@ LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void)
 LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
 ```
 
-Copy one file: the contents, the time of the last change and the permissions (elsewhere than on Windows without those that the
-umask of the process takes away; an access list is not copied on Linux and Android, and then the group and everybody may do
-only what everybody in the list may). Windows: also the attributes and the extra streams, such as the mark of a downloaded file;
-macOS: also the extended attributes; as far as the file system of `to` has them. Lets the file system copy where it can.
+Copy one file: the contents, the time of the last change and the permissions. Elsewhere than on Windows without those that the
+umask of the process takes away; and unlike `cp`, the group and everybody get only what both had if the copy is in another
+group than `from`, or, on Linux and Android, only what everybody in the access list of `from` may: the list is not copied.
+Windows: also the attributes and the extra streams, such as the mark of a downloaded file; macOS: also the extended attributes,
+but a copy of a locked file is not locked; as far as the file system of `to` has them. Lets the file system copy where it can.
 The copy gets its name when it is complete, so there is never half a file, and nothing is left after a failure or a
-cancellation (after a crash a file <name>.tmp.* can be). A copy that replaces a file is on the disk by then; others get there
+cancellation. A file <name>.tmp.* can be left after a crash, and on Windows if another program, such as a virus scanner, keeps
+the new file open for longer than about 80 ms. A copy that replaces a file is on the disk by then; others get there
 when the system writes them, so after a power cut a new copy can be missing or empty: keep the original until you can check.
 What is added to `from` after the start is not copied.
 @thread any-thread (blocks)
@@ -2781,10 +2784,14 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 
 Delete a folder with everything in it, for folders of the application: caches, temporary files. Nothing goes to the trash.
 Never follows a link, not even one that takes the place of a folder meanwhile: links are deleted, and what they lead to stays.
-Does not go into another volume that is mounted in there either. Also deletes read-only files. Elsewhere than on Windows the
-contents of a folder can only be deleted if this user may write to that folder: its permissions are not changed.
+Does not go into another volume that is mounted there either, nor if `path` is one itself (LNV_ERR_BUSY). On Linux and Android
+another folder of the same volume that is mounted there (a bind mount) counts as one, unless neither the kernel (statx, 5.8) nor
+/proc says where a mount begins; on macOS and iOS it is not told apart.
+Also deletes read-only files. Elsewhere than on Windows the contents of a folder can only be deleted if this user may write to
+that folder: its permissions are not changed.
 Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
-folders above it; then the first error is returned, never LNV_OK.
+folders above it; then the first error is returned, never LNV_OK. A folder that somebody moves elsewhere while it is being
+emptied is emptied all the same: to move it out does not save what is in it.
 Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
 the path of that one is too long, move it up with lnv_fs_rename() before.
 @thread any-thread (blocks)
@@ -2792,8 +2799,8 @@ the path of that one is too long, move it up with lnv_fs_rename() before.
                 every path that ends with "." or "..", such as "a/.."; what that would mean is not worked out.
 @param progress Optional. After every deleted entry, `done` is how many there were; `total` is 0. To stop after the last one
                 is no cancellation: nothing is left.
-@return LNV_OK (nothing is left), else the first error: LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND (there is no such folder),
-        LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows: another program has something
+@return LNV_OK (nothing is left), else LNV_ERR_CANCELLED, or else the first error: LNV_ERR_NOT_FOUND (there is no such
+        folder), LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows: another program has something
         open and does not let it be deleted; elsewhere: another volume is mounted on this folder or on one in it; all systems:
         others keep putting something into a folder, and after 64 times through it this gives up), LNV_ERR_INVALID_ARGUMENT,
         LNV_ERR_LIMIT_EXCEEDED (more than LNV_FS_MAX_TREE_DEPTH folders in one another, this one included),
