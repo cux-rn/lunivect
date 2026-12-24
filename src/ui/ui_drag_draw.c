@@ -90,33 +90,26 @@ static void lnv_uidrag_layout_node_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode node
 
 void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d)
 {
-    LnvUiNode_ *n = d->preview.id != 0u ? lnv_ui_get_node_(ui, d->preview) : NULL;
-    const LnvUiNode_ *source = lnv_ui_get_node_(ui, d->own->source);
+    const LnvUiNode_ *n;
     uint32_t serial = d->serial;
+    size_t i;
+    if (d->preview.id == 0u && d->own->follows && !d->parts_made) {
+        lnv_uidrag_make_parts_(ui, d);
+        if (d->serial != serial) return;
+    }
+    ui->callback_depth++; /* the nodes stay where they are */
+    n = d->preview.id != 0u ? lnv_ui_get_node_(ui, d->preview) : NULL;
     if (n != NULL && n->parent.id == 0u && n->self_handle.id != ui->root.id &&
         (n->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) == 0u) {
-        ui->callback_depth++; /* `n` stays where it is */
         lnv_uidrag_layout_node_(ui, d, d->preview, NULL);
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
     }
-    if (d->preview.id == 0u && d->own->follows) {
-        size_t i;
-        if (!d->parts_made) {
-            lnv_uidrag_make_parts_(ui, d);
-            if (d->own == NULL || d->serial != serial) return;
-        }
-        ui->callback_depth++;
-        for (i = 0u; i < d->parts.count; ++i) {
-            const LnvUiRowPart_ part = *LNV_VEC_AT(&d->parts, LnvUiRowPart_, i);
-            lnv_uidrag_layout_node_(ui, d, part.node, &part.rect);
-        }
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
-        if (d->own == NULL || d->serial != serial) return;
-        source = lnv_ui_get_node_(ui, d->own->source);
+    for (i = 0u; i < d->parts.count; ++i) {
+        const LnvUiRowPart_ part = *LNV_VEC_AT(&d->parts, LnvUiRowPart_, i);
+        lnv_uidrag_layout_node_(ui, d, part.node, &part.rect);
     }
-    if (d->own->shown > 1u && source != NULL) {
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
+    if (d->serial == serial && d->own->shown > 1u) {
         char digits[12];
         LnvUiTextParams_ p;
         uint32_t left = d->own->shown, at = (uint32_t)sizeof(digits);
@@ -130,7 +123,7 @@ void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d)
         p.max_width = INFINITY;
         p.max_lines = 1u;
         p.font_size = 11.0f;
-        (void)lnv_w_text_cache_measure_(ui, source, &d->count_text, &p);
+        (void)lnv_w_text_cache_measure_(ui, lnv_ui_get_node_(ui, d->own->source), &d->count_text, &p);
     }
 }
 

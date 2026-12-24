@@ -2044,6 +2044,7 @@ static void test_picture_of_rows(void)
         LnvVec2 size = { 0.0f, 0.0f }, hot = { 0.0f, 0.0f };
         int32_t made, bound;
         LnvVec2 at;
+        size_t i;
         int pass;
         float w = kind == RL_LIST ? 200.0f : kind == RL_TABLE ? 160.0f : kind == RL_SIDE_GRID ? 20.0f : kind == RL_SIDEWAYS ? 25.0f : 50.0f;
         float h = kind == RL_SIDEWAYS ? 200.0f : kind == RL_SIDE_GRID ? 50.0f : 20.0f;
@@ -2059,6 +2060,12 @@ static void test_picture_of_rows(void)
         LNV_CHECK_NEAR(hot.x, kind == RL_LIST || kind == RL_TABLE ? at.x : w * 0.5f, 0.01f);
         LNV_CHECK_NEAR(hot.y, kind == RL_SIDEWAYS ? at.y : kind == RL_SIDE_GRID ? 25.0f : 10.0f, 0.01f);
         LNV_CHECK_EQ_INT(f.bound, bound + (kind == RL_TABLE ? 2 : 1)); /* one row, not the list */
+        for (i = 0u; i < lnv_uidrag_get_(f.ui)->parts.count; ++i) {
+            const LnvUiRowPart_ *part = LNV_VEC_AT(&lnv_uidrag_get_(f.ui)->parts, LnvUiRowPart_, i);
+            LnvRect got = lnv_ui_get_node_(f.ui, part->node)->layout.bounds;
+            LnvRect want = kind != RL_TABLE ? lnv_rect(0.0f, 0.0f, w, h) : lnv_rect(8.0f + 80.0f * (float)i, 0.0f, 64.0f, 20.0f);
+            LNV_CHECK(memcmp(&got, &want, sizeof(got)) == 0);
+        }
         rl_to(&f, rl_at(&f, 4u, 0.9f));
         rl_step(&f, 16);
         LNV_CHECK_EQ_INT(f.bound, bound + (kind == RL_TABLE ? 2 : 1));
@@ -2084,8 +2091,11 @@ static void test_picture_of_rows(void)
             if (pass > 0) g_rl_desc.hotspot = lnv_vec2(3.0f, 4.0f);
             rl_click(&f, at, 0u);
             f.hook[RL_IN_PREPARE] = rl_start_with_desc;
-            rl_lift(&f, 2u);
+            rl_down(&f, at, 0u);
+            bound = f.bound;
+            rl_to(&f, lnv_vec2(at.x + 9.0f, at.y));
             LNV_CHECK_OK(g_rl_started);
+            LNV_CHECK((f.bound == bound) == (pass < 2)); /* then nobody needs the row */
             LNV_CHECK_OK(lnv_ui_draw_drag_image(f.ui, NULL, &size, &hot));
             LNV_CHECK_NEAR(size.x, pass < 2 ? 80.0f : w, 0.01f);
             LNV_CHECK_NEAR(size.y, pass < 2 ? 80.0f : h, 0.01f);
@@ -2134,6 +2144,33 @@ static void test_picture_follows(void)
 }
 
 /* The rows that are dragged are dimmed, wherever they are, and not any longer than that. */
+static void rl_make_many(RlUi *f) /* so many nodes that the others are somewhere else afterwards */
+{
+    uint32_t i;
+    for (i = 0u; i < 4000u; ++i) {
+        LnvNode n;
+        LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_PANEL, &n));
+    }
+}
+
+static void test_picture_with_many_nodes(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        LnvVec2 size;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u)) return;
+        rl_select(&f, 2u, 3u);
+        rl_down(&f, rl_at(&f, 3u, 0.5f), 0u);
+        f.hook[RL_IN_BIND] = rl_make_many;
+        rl_to(&f, rl_at(&f, 5u, 0.5f));
+        LNV_CHECK(f.hook[RL_IN_BIND] == NULL);
+        LNV_CHECK_OK(lnv_ui_draw_drag_image(f.ui, NULL, &size, NULL));
+        LNV_CHECK_NEAR(size.y, 20.0f + 4.0f + 6.0f, 0.01f);
+        rl_close(&f);
+    }
+}
+
 /* The delegate destroys the list while the picture is being made. It is gone when that update is over, not later. */
 static void test_picture_destroys_the_list(void)
 {
@@ -2545,6 +2582,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.source_scrolls_away", test_source_scrolls_away},
     {"ui.reorder.picture", test_picture_of_rows},
     {"ui.reorder.picture_follows", test_picture_follows},
+    {"ui.reorder.picture_with_many_nodes", test_picture_with_many_nodes},
     {"ui.reorder.picture_destroys_the_list", test_picture_destroys_the_list},
     {"ui.reorder.calls_that_destroy_the_list", test_calls_that_destroy_the_list},
     {"ui.reorder.dimmed_rows", test_dimmed_rows},
