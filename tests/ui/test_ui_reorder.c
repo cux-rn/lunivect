@@ -154,6 +154,21 @@ static void test_move_items_random(void)
     free(items);
 }
 
+/* Many rows from far away on both sides, with more rows that stay in between than rows that are moved. */
+static void test_move_items_far_apart(void)
+{
+    uint32_t list[RO_ITEMS], want[RO_ITEMS], i;
+    LnvListRange r[20];
+    for (i = 0u; i < RO_ITEMS; ++i) list[i] = want[i] = i;
+    for (i = 0u; i < 20u; ++i) {
+        r[i].first = i < 10u ? i * 2u : 150u + i * 2u;
+        r[i].count = 1u;
+    }
+    ro_one_by_one(want, RO_ITEMS, r, 20u, 100u);
+    LNV_CHECK_OK(lnv_list_move_items(list, sizeof(list[0]), RO_ITEMS, r, 20u, 100u, NULL, NULL, NULL));
+    LNV_CHECK(memcmp(list, want, sizeof(list)) == 0);
+}
+
 static void test_move_items_arguments(void)
 {
     uint32_t items[8] = { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u };
@@ -237,6 +252,11 @@ static void test_move_items_out_of_memory(void)
         LNV_CHECK_OK(lnv_list_move_items(items, sizeof(RoBig), 40u, r, ranges, 40u, NULL, NULL, &t.iface));
         LNV_CHECK(ro_is(items[0].b, 40u, 0u, 1u) && ro_is(items[0].b, 40u, 39u * 15u, pass == 0u ? 2u : 38u));
     }
+    lnv_tracking_allocator_fail_after(&t, 0); /* a few rows need none, however long the list is */
+    r[0].first = 0u;
+    r[0].count = 1u;
+    LNV_CHECK_OK(lnv_list_move_items(items, 40u, 40u * 15u, r, 1u, 40u * 15u, NULL, NULL, &t.iface));
+    lnv_tracking_allocator_fail_after(&t, -1);
     lnv_tracking_allocator_stats(&t, &stats);
     LNV_CHECK_EQ_U64(stats.live_bytes, 0u);
     lnv_tracking_allocator_destroy(&t);
@@ -1937,12 +1957,12 @@ static void rl_refuse(LnvUi *ui, LnvUiEvent *ev, void *user)
  * where the application changes the model: the list hears where the place is now, or nothing if nobody knows. */
 static void test_rows_change_before_the_drop(void)
 {
-    static const RlHook hooks[3] = { rl_do_insert, rl_do_remove, rl_do_reverse };
-    static const char *const want[3] = { "drop(6 move '' 3) finish(move 5)", "drop(3 move '' 0) finish(move 2)",
-                                         "leave() finish(none 5)" };
+    static const RlHook hooks[4] = { rl_do_insert, rl_do_remove, rl_do_reverse, rl_do_remove_all };
+    static const char *const want[4] = { "drop(6 move '' 3) finish(move 5)", "drop(3 move '' 0) finish(move 2)",
+                                         "leave() finish(none 5)", "leave() finish(none )" };
     int kind, i;
     for (kind = 0; kind < 2; ++kind) {
-        for (i = 0; i < 3; ++i) {
+        for (i = 0; i < 4; ++i) {
             RlUi f;
             LnvNode inside;
             if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 8u)) return;
@@ -2598,6 +2618,7 @@ static void test_ten_million_rows(void)
 
 LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.move_items_random", test_move_items_random},
+    {"ui.reorder.move_items_far_apart", test_move_items_far_apart},
     {"ui.reorder.move_items_arguments", test_move_items_arguments},
     {"ui.reorder.move_items_ranges_that_change", test_move_items_ranges_that_change},
     {"ui.reorder.move_items_out_of_memory", test_move_items_out_of_memory},

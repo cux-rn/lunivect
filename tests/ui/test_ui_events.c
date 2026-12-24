@@ -2812,6 +2812,68 @@ static void *evl_realloc_(void *user, void *ptr, size_t old_size, size_t new_siz
 
 /* Every allocation fails once, those of the changes and those of the update: all events come, or somebody says that one does not
  * (KI-2045). */
+/* So many handlers that their list needs memory: those that have not been called are said to be lost. An error of another
+ * event is none of this one. */
+static void test_property_changed_many_handlers(void)
+{
+    enum { FEW = 10, MANY = 200 };
+    LnvTrackingAllocator t;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvValueChangedEventArgs args;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode n;
+    LnvResult r;
+    uint32_t i, events = 0u;
+    int64_t when;
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    lnv_tracking_allocator_init(&t, NULL);
+    cd.allocator = &t.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &n));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), n));
+    for (i = 0u; i < FEW; ++i) LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evl_count_, &events, NULL));
+    LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_OPACITY, 0.75f));
+    step_frame(ui, 400.0f, 300.0f, 1);
+    events = 0u;
+    LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_OPACITY, 0.5f));
+    fi.time_ns = 2;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    lnv_tracking_allocator_fail_after(&t, 0);
+    LNV_CHECK_OK(lnv_ui_update(ui)); /* nothing else of this frame needs any */
+    lnv_tracking_allocator_fail_after(&t, -1);
+    LNV_CHECK_EQ_U64(events, FEW);
+
+    for (i = FEW; i < MANY; ++i) LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evl_count_, &events, NULL));
+    events = 0u;
+    LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_OPACITY, 0.25f));
+    fi.time_ns = 3;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    lnv_tracking_allocator_fail_after(&t, 0);
+    r = lnv_ui_update(ui);
+    memset(&args, 0, sizeof(args));
+    args.property = LNV_PROP_OPACITY;
+    LNV_CHECK_EQ_INT(lnv_ui_dispatch(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, &args), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&t, -1);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK(events < 2u * MANY);
+    LNV_CHECK(lnv_ui_needs_frame(ui, &when));
+
+    events = 0u;
+    LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_OPACITY, 1.0f));
+    fi.time_ns = 4;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_EQ_U64(events, MANY);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&t);
+}
+
 static void test_property_changed_without_memory(void)
 {
     uint32_t way;
@@ -2891,6 +2953,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.property_changed_values_stay", test_property_changed_values_stay},
     {"ui.events.property_changed_joins_up", test_property_changed_joins_up},
     {"ui.events.property_changed_without_memory", test_property_changed_without_memory},
+    {"ui.events.property_changed_many_handlers", test_property_changed_many_handlers},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
     {"ui.events.capture_gestures_and_wheel_scroll", test_capture_gestures_and_wheel_scroll},
     {"ui.events.wheel_distance", test_wheel_distance},
