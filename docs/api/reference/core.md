@@ -2339,10 +2339,11 @@ Nothing here touches the disk. The rules are those of the system the program run
 
 Windows: both '/' and '\' separate names. The roots are "C:/", "//server/share" and "/", the root of the current
 drive. A path behind the prefix \\?\ means the same as without it: "\\?\C:\a", "\\?\UNC\server\share\a".
-  - Not paths of files: devices ("\\.\pipe\a", "\\?\Volume{...}\a", "\??\a") and "//server" without a share.
+  - Not paths of files: devices ("\\.\pipe\a", "\\?\Volume{...}\a", "\??\a"), and "//server" without a share directly
+    behind it ("//server", "//server//share", "///server/share").
   - "C:a" and "C:" mean the folder that some program last used on drive C, and "a.txt:b" is a hidden second content of
     the file "a.txt". Almost always this is a mistake.
-  lnv_file_path_append, lnv_file_path_normalize and lnv_file_path_relative refuse all of these.
+  lnv_file_path_normalize and lnv_file_path_relative refuse all of these, lnv_file_path_append most (see there).
 Other systems: only '/' separates names, the only root is "/", every other character can be a part of a name.
 
 The results use '/', as all paths from Lunivect do; lnv_file_path_to_native changes that for display.
@@ -2405,8 +2406,8 @@ LNV_API LnvResult lnv_file_path_append(LnvStrBuf *path, LnvStr name);
 
 Add '/' if needed (not to an empty path), then `name`, to the path in `path`. `name` can have several parts, and ".."
 is allowed: check names that come from outside with lnv_path_normalize first. An empty `name` changes nothing.
-So that joining cannot lead somewhere else entirely, `name` must not start with a separator; on Windows it must not
-contain ':' either ("C:/a", "C:a", "a:b"), and nothing can be added to "C:".
+So that joining cannot lead somewhere else entirely, `name` must not start with a separator. On Windows it must not
+contain ':' either ("C:/a", "C:a", "a:b"), nothing can be added to "C:", and "/" and "??/a" do not become a device.
 @thread owner-thread (`path` is unsynchronized)
 @param path  Not checked, apart from "C:".
 @param name  UTF-8 without U+0000. Can be a part of `path`.
