@@ -179,6 +179,7 @@ struct LnvLayoutInstance {
     bool                  destroy_pending;
     bool                  retranslating;    /* inside lnv_layout_instance_retranslate */
     bool                  retranslate_oom;
+    LnvUiLate_            late;             /* a `when`, a Repeat or the end of the instance waits: nothing in the UI may change now */
 };
 
 typedef struct InstScope_ {
@@ -534,6 +535,18 @@ static void inst_free_param_arrays_(const LnvAllocator *alloc, LnvValue *pvals, 
     }
 }
 
+/* The frame that owns `vals`. A value that is looked up late is LNV_VALUE_NONE in there; only the frame says which it is. */
+static const LnvLayoutParamFrame_ *inst_frame_of_(const LnvLayoutInstNode_ *in, const LnvValue *vals)
+{
+    for (; in != NULL; in = in->parent) {
+        const LnvLayoutParamFrame_ *pf;
+        for (pf = in->param_frames; pf != NULL; pf = pf->next) {
+            if (pf->vals == vals) return pf;
+        }
+    }
+    return NULL;
+}
+
 static void inst_find_params_ex_(const LnvLayoutInstNode_ *in, const LnvValue **out_vals,
                                  const LnvlSemaDoc **out_raw_doc, const uint32_t **out_raw_idxs,
                                  uint32_t *out_cnt)
@@ -550,6 +563,11 @@ static void inst_find_params_ex_(const LnvLayoutInstNode_ *in, const LnvValue **
             return;
         }
         if (cur->scope_param_vals != NULL && cur->scope_param_count > 0u) {
+            const LnvLayoutParamFrame_ *pf = out_raw_idxs != NULL ? inst_frame_of_(cur, cur->scope_param_vals) : NULL;
+            if (pf != NULL) {
+                if (out_raw_doc != NULL) *out_raw_doc = pf->raw_doc;
+                *out_raw_idxs = pf->raw_val_idxs;
+            }
             *out_vals = cur->scope_param_vals;
             *out_cnt = cur->scope_param_count;
             return;
@@ -940,6 +958,7 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
             continue;
         }
         if (inst->sync_head != NULL) {
+            if (lnv_ui_late_if_read_only_(inst->ui, &inst->late)) break; /* the model was changed where the UI only reads */
             if (steps >= LNVL_STRUCT_SYNC_MAX_STEPS) {
                 if (!warned_cap) {
                     const char *doc_name = (inst->doc != NULL && inst->doc->source_name != NULL &&
@@ -973,6 +992,22 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
                 }
             }
         }
+    }
+}
+
+static void inst_run_late_(void *user)
+{
+    LnvLayoutInstance *inst = (LnvLayoutInstance *)user;
+    if (!inst->destroy_pending) {
+        if (inst->struct_sync_active) return; /* whoever is at it goes on with the queue */
+        inst->struct_sync_active = true;
+        inst->busy_depth++;
+        sync_queue_drain_(inst);
+        inst->struct_sync_active = false;
+        inst_leave_busy_(inst);
+    } else if (inst->busy_depth == 0u) {
+        inst->destroy_pending = false;
+        lnv_layout_instance_destroy(inst);
     }
 }
 
@@ -1339,6 +1374,12 @@ static bool sema_val_eq_(const LnvlSemaDoc *da, const LnvlSemaVal *a, const Lnvl
                a->u.easing.step_jump == b->u.easing.step_jump &&
                a->u.easing.step_count == b->u.easing.step_count &&
                memcmp(a->u.easing.bezier, b->u.easing.bezier, sizeof(a->u.easing.bezier)) == 0;
+    case LNVL_VALP_SHADOWS:
+    case LNVL_VALP_FILTERS:
+        return a->u.list.count == b->u.list.count &&
+               (a->u.list.count == 0u ||
+                memcmp(&da->effects[a->u.list.start], &db->effects[b->u.list.start],
+                       (size_t)a->u.list.count * sizeof(LnvlSemaEffect)) == 0);   /* padding is zero */
     default:
         return false; /* BRUSH, TRACKS, TR, PARAM always re-apply cleanly */
     }
@@ -2902,6 +2943,11 @@ static LnvResult comp_eval_params_(LnvLayoutInstance *inst, const LnvLayoutDoc *
                    target property's metadata is used instead of the component param name (PR #388 #5). */
                 pvals[i].type = LNV_VALUE_NONE;
                 praw_idxs[i] = chosen_val;
+            } else if (sv->kind == LNVL_VALP_THEME_TOKEN &&
+                       (cp->vtype == LNVL_VTYPE_SHADOWS || cp->vtype == LNVL_VTYPE_FILTERS)) {
+                /* The items would belong to the theme, which may go before the component does. */
+                pvals[i].type = LNV_VALUE_NONE;
+                praw_idxs[i] = chosen_val;
             } else if (sv->kind == LNVL_VALP_PARAM && scope->param_raw_val_idxs != NULL &&
                        sv->u.param_slot < scope->param_count &&
                        scope->param_raw_val_idxs[sv->u.param_slot] != UINT32_MAX) {
@@ -3804,6 +3850,8 @@ LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
         inst->eval_error_user = desc->user;
     }
 
+    inst->late.run = inst_run_late_;
+    inst->late.user = inst;
     lnv_context_object_created(ctx);
 
     r = lnv_layout_vm_init_(&inst->vm, alloc);
@@ -3850,6 +3898,12 @@ void lnv_layout_instance_destroy(LnvLayoutInstance *inst)
         inst->destroy_pending = true;
         return;
     }
+    if (lnv_ui_late_if_read_only_(inst->ui, &inst->late)) { /* its nodes could not be destroyed now */
+        inst->destroying = true;
+        inst->destroy_pending = true;
+        return;
+    }
+    lnv_ui_late_forget_(inst->ui, &inst->late);
     ctx = inst->ctx;
     alloc = inst->alloc;
     inst->destroying = true;
@@ -3906,6 +3960,8 @@ LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model
     if (inst->busy_depth > 0u || inst->destroying || inst->destroy_pending) {
         return LNV_ERR_PRECONDITION;
     }
+    r = lnv_ui_mutable_(inst->ui, "lnv_layout_instance_set_model"); /* before anything is done: half of it would stay */
+    if (r != LNV_OK) return r;
 
     inst->busy_depth++;
     inst->struct_sync_active = true;
@@ -3939,6 +3995,8 @@ LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc,
     if (inst->busy_depth > 0u || inst->destroying || inst->destroy_pending) {
         return LNV_ERR_PRECONDITION;
     }
+    r = lnv_ui_mutable_(inst->ui, "lnv_layout_apply_patch");
+    if (r != LNV_OK) return r;
     if (new_doc->sema->doc_kind != LNVL_DOC_UI || new_doc->sema->root_node_idx >= new_doc->sema->node_count) {
         return LNV_ERR_INVALID_ARGUMENT;
     }

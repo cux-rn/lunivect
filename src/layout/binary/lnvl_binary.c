@@ -246,6 +246,58 @@ static void enc_symt_(const LnvlSemaDoc *doc, BinBuf_ *B)
     }
 }
 
+/* A filter starts with its type; then the keys in the order of lnvl_effect_keys. */
+static void enc_effect_(const LnvlSemaEffect *e, BinBuf_ *B)
+{
+    uint32_t n = 0u, i, k;
+    const LnvlEffectKey *keys = lnvl_effect_keys(e->type, &n);
+    if (e->type != LNVL_EFFECT_SHADOW) bb_u8_(B, e->type);
+    for (i = 0u; i < n; i++) {
+        switch (keys[i].kind) {
+        case LNVL_EKEY_COLOR: bb_bytes_(B, e->rgba, 4u); break;
+        case LNVL_EKEY_BOOL: bb_u8_(B, e->on); break;
+        case LNVL_EKEY_SEED: bb_u32_(B, e->seed); break;
+        case LNVL_EKEY_MATRIX:
+            for (k = 0u; k < 20u; k++) bb_f32_(B, e->num[k]);
+            break;
+        default: bb_f32_(B, e->num[i]); break;
+        }
+    }
+}
+
+static bool dec_effect_(BinRd_ *R, bool is_filter, LnvlSemaEffect *e)
+{
+    uint32_t n = 0u, i, k;
+    const LnvlEffectKey *keys;
+    memset(e, 0, sizeof(*e));
+    if (is_filter && (!br_u8_(R, &e->type) || e->type == LNVL_EFFECT_SHADOW || e->type >= LNVL_EFFECT_TYPE_COUNT)) return false;
+    keys = lnvl_effect_keys(e->type, &n);
+    for (i = 0u; i < n; i++) {
+        switch (keys[i].kind) {
+        case LNVL_EKEY_COLOR:
+            for (k = 0u; k < 4u; k++) {
+                if (!br_u8_(R, &e->rgba[k])) return false;
+            }
+            break;
+        case LNVL_EKEY_BOOL:
+            if (!br_u8_(R, &e->on) || e->on > 1u) return false;
+            break;
+        case LNVL_EKEY_SEED:
+            if (!br_u32_(R, &e->seed)) return false;
+            break;
+        case LNVL_EKEY_MATRIX:
+            for (k = 0u; k < 20u; k++) {
+                if (!br_f32_(R, &e->num[k])) return false;
+            }
+            break;
+        default:
+            if (!br_f32_(R, &e->num[i])) return false;
+            break;
+        }
+    }
+    return sema_effect_in_range_(e, &k);
+}
+
 static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
 {
     uint32_t i, j;
@@ -325,6 +377,11 @@ static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
                 bb_f32_(B, tr->max_size);
                 bb_u32_(B, tr->group_str);
             }
+            break;
+        case LNVL_VALP_SHADOWS:
+        case LNVL_VALP_FILTERS:
+            bb_u32_(B, v->u.list.count);
+            for (j = 0u; j < v->u.list.count; j++) enc_effect_(&doc->effects[v->u.list.start + j], B);
             break;
         case LNVL_VALP_TR:
             bb_u32_(B, v->u.tr.key_str);
@@ -1019,7 +1076,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 if (!br_u8_(&sr, &sy.kind) || !br_u8_(&sr, &sy.vtype)
                     || !br_u8_(&sr, &sy.is_attached) || !br_u8_(&sr, &sy.reserved)
                     || !br_u32_(&sr, &sy.name_str)) goto fail;
-                if (sy.kind > LNVL_SYM_TOKEN || sy.vtype > 20u || sy.is_attached > 1u || sy.reserved != 0u
+                if (sy.kind > LNVL_SYM_TOKEN || sy.vtype > LNVL_VTYPE_FILTERS || sy.is_attached > 1u || sy.reserved != 0u
                     || !valid_str_idx_(doc, sy.name_str)) goto fail;
                 doc->syms[doc->sym_count++] = sy;
             }
@@ -1035,7 +1092,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             LnvlSemaVal v;
             uint32_t vidx = 0u;
             memset(&v, 0, sizeof(v));
-            if (!br_u8_(&vr, &v.kind) || v.kind > LNVL_VALP_PARAM) goto fail;
+            if (!br_u8_(&vr, &v.kind) || v.kind > LNVL_VALP_FILTERS) goto fail;
             switch (v.kind) {
             case LNVL_VALP_NONE: break;
             case LNVL_VALP_BOOL: {
@@ -1157,6 +1214,21 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                         || tr.size_unit > LNVL_UNIT_AUTO
                         || !valid_str_idx_(doc, tr.group_str)) goto fail;
                     if (!sema_push_track_(doc, &tr)) { res = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+                }
+                break;
+            }
+            case LNVL_VALP_SHADOWS:
+            case LNVL_VALP_FILTERS: {
+                bool is_filter = v.kind == LNVL_VALP_FILTERS;
+                uint32_t ec = 0u;
+                if (!br_u32_(&vr, &ec) || ec > (is_filter ? LNVL_SEMA_MAX_FILTERS : LNVL_SEMA_MAX_SHADOWS)
+                    || ec > LNVL_SEMA_MAX_EFFECTS - doc->effect_count) goto fail;
+                v.u.list.start = doc->effect_count;
+                v.u.list.count = ec;
+                for (j = 0u; j < ec; j++) {
+                    LnvlSemaEffect e;
+                    if (!dec_effect_(&vr, is_filter, &e)) goto fail;
+                    if (!sema_push_effect_(doc, &e)) { res = LNV_ERR_OUT_OF_MEMORY; goto fail; }
                 }
                 break;
             }
@@ -1312,7 +1384,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                     LnvlSemaCompParam cp;
                     if (!br_u32_(&cr, &cp.name_str) || !br_u8_(&cr, &cp.vtype)
                         || !br_u8_(&cr, &cp.has_default) || !br_u32_(&cr, &cp.default_val_idx)) goto fail;
-                    if (!valid_str_idx_(doc, cp.name_str) || cp.vtype > 20u || cp.has_default > 1u) goto fail;
+                    if (!valid_str_idx_(doc, cp.name_str) || cp.vtype > LNVL_VTYPE_FILTERS || cp.has_default > 1u) goto fail;
                     if (cp.has_default && cp.default_val_idx >= doc->val_count) goto fail;
                     if (doc->comp_param_count == doc->comp_param_cap) {
                         uint32_t nc = doc->comp_param_cap == 0u ? 16u : doc->comp_param_cap * 2u;
@@ -1351,7 +1423,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 for (j = 0u; j < tc; j++) {
                     LnvlSemaThemeToken tk;
                     if (!br_u32_(&sr, &tk.name_str) || !br_u8_(&sr, &tk.vtype) || !br_u32_(&sr, &tk.val_idx)) goto fail;
-                    if (!valid_str_idx_(doc, tk.name_str) || tk.vtype > 20u || tk.val_idx >= doc->val_count) goto fail;
+                    if (!valid_str_idx_(doc, tk.name_str) || tk.vtype > LNVL_VTYPE_FILTERS || tk.val_idx >= doc->val_count) goto fail;
                     if (doc->theme_token_count == doc->theme_token_cap) {
                         uint32_t nc = doc->theme_token_cap == 0u ? 16u : doc->theme_token_cap * 2u;
                         LnvlSemaThemeToken *nb = (LnvlSemaThemeToken *)lnv_realloc(

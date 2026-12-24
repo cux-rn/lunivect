@@ -222,6 +222,8 @@ typedef uint32_t LnvValueType;
 #define LNV_VALUE_NODE 18u
 #define LNV_VALUE_COMMAND 19u
 #define LNV_VALUE_TRACKS 20u        /* grid track list */
+#define LNV_VALUE_SHADOWS 21u       /* list of LnvUiShadow */
+#define LNV_VALUE_FILTERS 22u       /* list of LnvFilterOp (render2d.h) */
 ```
 
 #### `LnvLengthUnit`
@@ -266,6 +268,25 @@ typedef struct LnvGridTrack {
 } LnvGridTrack;
 ```
 
+```c
+#define LNV_UI_MAX_SHADOWS 8u
+#define LNV_UI_SHADOW_INSET 0x1u    /* inside the border box, over the background and under the border */
+```
+
+#### `LnvUiShadow`
+
+```c
+typedef struct LnvUiShadow {
+    LnvVec2 offset;                 /* DIP */
+    float blur;                     /* as in LnvBoxShadow: CSS blur radius in DIP, sigma = blur / 2, >= 0 */
+    float spread;                   /* DIP; grows the shape, negative shrinks it; for INSET it narrows the opening */
+    LnvColor8 color;
+    uint32_t flags;                 /* LNV_UI_SHADOW_INSET */
+} LnvUiShadow;
+```
+
+One shadow of a control. Array element, so without a `size`. @stability experimental
+
 #### `LnvValue`
 
 ```c
@@ -296,6 +317,14 @@ typedef struct LnvValue {
             const LnvGridTrack *items;
             uint32_t count;
         } tracks;
+        struct {
+            const LnvUiShadow *items;   /* the first one lies on top, as in CSS; @stability experimental */
+            uint32_t count;             /* 0..LNV_UI_MAX_SHADOWS */
+        } shadows;
+        struct {
+            const LnvFilterOp *items;   /* applied in order; @stability experimental */
+            uint32_t count;             /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
+        } filters;
     } u;
 } LnvValue;
 ```
@@ -414,6 +443,25 @@ LNV_INLINE LnvValue lnv_value_command(LnvCommand cmd)
 LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
 ;
 ```
+
+#### `lnv_value_shadows`
+
+```c
+LNV_INLINE LnvValue lnv_value_shadows(const LnvUiShadow *items, uint32_t count)
+;
+```
+
+Shadows of a control, copied by lnv_node_set; count 0 = none. @stability experimental
+
+#### `lnv_value_filters`
+
+```c
+LNV_INLINE LnvValue lnv_value_filters(const LnvFilterOp *items, uint32_t count)
+;
+```
+
+Filters of a node or of what is behind it, copied by lnv_node_set; count 0 = none. The texture of a
+LNV_FILTER_COLOR_LUT is borrowed: keep it until the value has changed or the node is gone. @stability experimental
 
 #### `LnvPropFlags`
 
@@ -2100,6 +2148,8 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 
 Shorthand to animate `prop` on `node` from its current effective value to `*to` over `duration_ns` (RFC-0011 §4.4).
 Uses LNV_ANIM_FILL_NONE so the animation layer clears on completion unless `desc` overrides via lnv_node_animate.
+Shadows and Filters work here but not in lnv_node_animate: they go from one list to the other as RFC-0029 §6.4.5
+says, the value of the animation itself is how far they are, 0 to 1.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
 @thread owner-thread
@@ -2273,6 +2323,32 @@ Set or clear a subtree-scoped theme override on `node` (RFC-0011 §8). Passing N
 @ownership `node` retains `theme` and releases any previously bound override.
 @thread owner-thread
 @stability stable
+
+#### `lnv_ui_set_reduced_transparency`
+
+```c
+LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
+```
+
+Tell the UI that the user wants less transparency: controls with a `backdropFilter` get an opaque ground instead
+(RFC-0029 §6.4.8). lnv_app does this by itself when it creates a window, and on LNV_EVENT_SYSTEM_PREFS_CHANGED before it
+calls the `event` callback of the application: one that does not want it sets it back in both places.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_reduced_transparency`
+
+```c
+LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);
+```
+
+Whether lnv_ui_set_reduced_transparency has turned that on.
+@return The state; false for NULL.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
 
 ### Events, Hit-Testing, Capture, Focus, Gestures & Commands (RFC-0011 §2, §6.2, §7)
 
@@ -3747,10 +3823,13 @@ Bind a `LnvListModel` data source to a ComboBox (replaces any previous model or 
 What was selected in the previous data is not selected any more. If nothing was, `selectedIndex`, or the text of an
 editable box, that was set before the rows were there selects its row as soon as the model has it. LNV_ERR_OUT_OF_MEMORY
 can come from that too; the model is the new one then, and its next change tries again.
+`format_item` and the `count` of the model only read: while one of them runs, nodes and properties cannot be changed
+(LNV_ERR_PRECONDITION), as during layout and draw. A model may change in them, also this one; what follows from that is
+done in the next lnv_ui_update.
 @thread ui-thread
 @ownership Borrows `ui`, `model`, and `user` (`model` and `user` must outlive binding).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
-        or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_PRECONDITION (layout/draw, or see above), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_combo_box_set_items`
@@ -3768,7 +3847,8 @@ the items are the new ones then.
 @thread ui-thread
 @ownership Borrows `ui` and `utf8_items` (copied into ui-owned storage).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
-        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_PRECONDITION (layout/draw, or in a function that
+        formats an item), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_combo_box_set_open`
@@ -3781,7 +3861,7 @@ Open or close the ComboBox dropdown popup list.
 @thread ui-thread
 @ownership Borrows `ui`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
-        or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ### Toast (RFC-0023 §2.3 & §11)
@@ -4982,7 +5062,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLUMN_GAP 17u /* Float · Grid */
 #define LNV_PROP_COLUMNS 18u /* Tracks · Grid */
 #define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
-#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · Control */
+#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control */
 #define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
 #define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
 #define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
@@ -5121,6 +5201,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FONT_FEATURES 156u /* String · Control */
 #define LNV_PROP_LETTER_SPACING 157u /* Float · Control */
 #define LNV_PROP_MIN_FONT_SIZE 158u /* Float · Text */
+#define LNV_PROP_BACKDROP_FILTER 159u /* Filters · Control */
+#define LNV_PROP_BOX_SHADOW 160u /* Shadows · Control */
+#define LNV_PROP_FILTER 161u /* Filters · Node */
 ```
 
 ### Built-in enum property values

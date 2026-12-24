@@ -17,16 +17,17 @@
 #  include "shaders/generated/render2d_filter.h"
 #endif
 
-LnvResult lnv_r2d_filter_validate_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, const char *fn)
+LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
+                                const char **out_why)
 {
     uint32_t i, k;
-    if (count > LNV_CANVAS_MAX_LAYER_FILTERS) {
-        return lnv_r2d_fail_(r, LNV_ERR_LIMIT_EXCEEDED, "%s: filter_count %u exceeds %u", fn, (unsigned)count,
-                             (unsigned)LNV_CANVAS_MAX_LAYER_FILTERS);
-    }
-    if (count > 0u && ops == NULL) return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "%s: filters is NULL", fn);
+    *out_index = 0u;
+    *out_why = NULL;
+    if (count > LNV_CANVAS_MAX_LAYER_FILTERS) return LNV_ERR_LIMIT_EXCEEDED;
+    if (count > 0u && ops == NULL) return LNV_ERR_INVALID_ARGUMENT;
     for (i = 0u; i < count; ++i) {
         const LnvFilterOp *op = &ops[i];
+        *out_index = i;
         bool ok = op->flags == 0u;
         switch (op->kind) {
         case LNV_FILTER_NONE:
@@ -56,26 +57,27 @@ LnvResult lnv_r2d_filter_validate_(LnvRender2D *r, const LnvFilterOp *ops, uint3
                 LnvGpuTextureDesc td;
                 LnvResult res;
                 if (op->u.lut.texture.id == 0u) {
-                    return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "%s: filter %u: null look-up texture", fn, (unsigned)i);
+                    *out_why = "null look-up texture";
+                    return LNV_ERR_INVALID_ARGUMENT;
                 }
+                if (r == NULL) break;
                 res = lnv_gpu_texture_desc(r->device, op->u.lut.texture, &td);
                 if (res != LNV_OK) {
-                    return lnv_r2d_fail_(r, res, "%s: filter %u: invalid or stale look-up texture", fn, (unsigned)i);
+                    *out_why = "invalid or stale look-up texture";
+                    return res;
                 }
                 if (td.dimension != LNV_GPU_TEXTURE_DIMENSION_2D || (td.usage & LNV_GPU_TEXTURE_SAMPLED) == 0u ||
                     td.width < 2u ||
                     (op->u.lut.mode == LNV_FILTER_LUT_CUBE
                          ? td.height < 2u || td.height > 65u || td.width != td.height * td.height
                          : td.height != 1u)) {
-                    return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
-                                         "%s: filter %u: a look-up texture is 2D, SAMPLED and W x 1, or N*N x N with N <= 65 for a cube",
-                                         fn, (unsigned)i);
+                    *out_why = "a look-up texture is 2D, SAMPLED and W x 1, or N*N x N with N <= 65 for a cube";
+                    return LNV_ERR_INVALID_ARGUMENT;
                 }
                 if (td.format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB || td.format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
                     (lnv_gpu_device_format_features(r->device, td.format) & LNV_GPU_FORMAT_FEATURE_FILTERABLE) == 0u) {
-                    return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
-                                         "%s: filter %u: a look-up texture needs a format that can be filtered and is not _SRGB",
-                                         fn, (unsigned)i);
+                    *out_why = "a look-up texture needs a format that can be filtered and is not _SRGB";
+                    return LNV_ERR_INVALID_ARGUMENT;
                 }
             }
             break;
@@ -96,11 +98,27 @@ LnvResult lnv_r2d_filter_validate_(LnvRender2D *r, const LnvFilterOp *ops, uint3
             break;
         }
         if (!ok) {
-            return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "%s: filter %u (kind %u) has invalid parameters", fn,
-                                 (unsigned)i, (unsigned)op->kind);
+            *out_why = "invalid parameters";
+            return LNV_ERR_INVALID_ARGUMENT;
         }
     }
     return LNV_OK;
+}
+
+LnvResult lnv_r2d_filter_validate_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, const char *fn)
+{
+    uint32_t i;
+    const char *why;
+    LnvResult res = lnv_r2d_filter_check_(r, ops, count, &i, &why);
+    if (res == LNV_OK) return LNV_OK;
+    if (why != NULL) {
+        return lnv_r2d_fail_(r, res, "%s: filter %u (kind %u): %s", fn, (unsigned)i, (unsigned)ops[i].kind, why);
+    }
+    if (res == LNV_ERR_LIMIT_EXCEEDED) {
+        return lnv_r2d_fail_(r, res, "%s: filter_count %u exceeds %u", fn, (unsigned)count,
+                             (unsigned)LNV_CANVAS_MAX_LAYER_FILTERS);
+    }
+    return lnv_r2d_fail_(r, res, "%s: filters is NULL", fn);
 }
 
 #if LNV_RENDER2D_HAS_FILTERS

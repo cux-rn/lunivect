@@ -778,6 +778,101 @@ static void test_ide_features(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* Inside of shadows and filters: the keys and names that fit there, and never a widget. `|` is the cursor. */
+static void test_effects_completion(void)
+{
+    static const struct {
+        const char *text;
+        const char *yes[3];
+        const char *no[4];
+        int count;            /* of all labels; -1: any number */
+    } cases[] = {
+        {"{ Panel; boxShadow = { { | } }; }", {"x", "color", "inset"}, {"sigma", "type", "Button", "id"}, 6},
+        {"{ Panel; boxShadow = { { y = 4, bl| } }; }", {"blur", NULL, NULL}, {"x", "Button", NULL, NULL}, 1},
+        {"{ Panel; boxShadow = { { y = 4, color = \"#000\", inset = | } }; }", {"true", "false", NULL}, {"x", "bind", NULL, NULL}, 2},
+        {"{ Panel; boxShadow = { { y = | } }; }", {NULL, NULL, NULL}, {"x", "theme", "Button", NULL}, 0},
+        {"{ Panel; boxShadow = { | }; }", {NULL, NULL, NULL}, {"x", "Button", NULL, NULL}, 0},
+        {"{ Panel; boxShadow = { {", {NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, -1},
+        {"{ Panel; boxShadow = { { |", {"x", "color", "inset"}, {"Button", NULL, NULL, NULL}, 6},
+        {"{ Panel; boxShadow = { { y = 4 }, { sp|", {"spread", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
+        {"{ Panel; boxShadow = |; }", {"theme", NULL, NULL}, {"x", NULL, NULL, NULL}, -1},
+        {"{ Panel; filter = { { | } }; }", {"type", NULL, NULL}, {"sigma", "Button", NULL, NULL}, 1},
+        {"{ Panel; filter = { { type = \"|\" } }; }", {"blur", "noise", "dropShadow"}, {"x", "Button", NULL, NULL}, 9},
+        {"{ Panel; filter = { { type = \"in|\" } }; }", {"innerShadow", NULL, NULL}, {"blur", NULL, NULL, NULL}, 1},
+        {"{ Panel; backdropFilter = { { type = \"blur\", | } }; }", {"sigma", NULL, NULL}, {"type", "amount", NULL, NULL}, 1},
+        {"{ Panel; backdropFilter = { { type = \"blur\", sigma = 3 }, { type = 'noise', | } }; }", {"seed", "size", "color"},
+         {"sigma", NULL, NULL, NULL}, 4},
+        {"{ Panel; filter = { { type = \"noise\", color = t| } }; }", {"true", NULL, NULL}, {"false", NULL, NULL, NULL}, 1},
+        {"{ Panel; filter = { { type = \"matrix\", m = { 1, | } } }; }", {NULL, NULL, NULL}, {"m", "Button", NULL, NULL}, 0},
+        {"{ Panel; boxShadow = { { inset = { | } } }; }", {NULL, NULL, NULL}, {"true", NULL, NULL, NULL}, 0},
+        {"{ Theme; rules = { [\"Panel\"] = { boxShadow = { { co| } } } }; }", {"color", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
+        /* Not in one any more. */
+        {"{ Panel; boxShadow = { { y = 4 } }; | }", {"width", "id", "filter"}, {"spread", NULL, NULL, NULL}, -1},
+        {"{ Column; boxShadow = { { y = 4 } }; { |", {"Button", NULL, NULL}, {"spread", NULL, NULL, NULL}, -1},
+    };
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    size_t i, k;
+    lnv_tracking_allocator_init(&tr, NULL);
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const LnvAllocator *al = &tr.iface;
+        const char *bar = strchr(cases[i].text, '|');
+        const size_t at = bar != NULL ? (size_t)(bar - cases[i].text) : strlen(cases[i].text);
+        LnvlLspServer *srv = NULL;
+        LnvStrBuf msg, text, out_buf;
+        LnvlRpcWriter wr;
+        LnvlJsonDoc resp;
+        const LnvlJsonVal *result;
+        const char *init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                               "\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}";
+        lnv_strbuf_init(&msg, al);
+        lnv_strbuf_init(&text, al);
+        lnv_strbuf_init(&out_buf, al);
+        wr = lnvl_rpc_strbuf_writer(&out_buf);
+        LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, init_req, strlen(init_req), &wr));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&text, "--! lnvl 1\n"));
+        LNV_CHECK_OK(lnv_strbuf_append(&text, lnv_str_make(cases[i].text, at)));
+        if (bar != NULL) LNV_CHECK_OK(lnv_strbuf_append_cstr(&text, bar + 1));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(
+            &msg, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+                  "\"uri\":\"file:///app/a.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
+        LNV_CHECK_OK(lnvl_json_write_str(&msg, lnv_strbuf_cstr(&text), (uint32_t)text.len));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+        lnv_strbuf_clear(&msg);
+        LNV_CHECK_OK(lnv_strbuf_appendf(&msg,
+            "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/completion\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///app/a.lnvl\"},\"position\":{\"line\":1,\"character\":%u}}}", (unsigned)at));
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        result = lnvl_json_obj_get(resp.root, "result");
+        for (k = 0u; k < 3u; k++) {
+            if (cases[i].yes[k] != NULL && !has_comp_label_(result, cases[i].yes[k])) {
+                lnv_test_failf(__FILE__, __LINE__, "%s: no '%s'", cases[i].text, cases[i].yes[k]);
+            }
+        }
+        for (k = 0u; k < 4u; k++) {
+            if (cases[i].no[k] != NULL && has_comp_label_(result, cases[i].no[k])) {
+                lnv_test_failf(__FILE__, __LINE__, "%s: offers '%s'", cases[i].text, cases[i].no[k]);
+            }
+        }
+        if (cases[i].count >= 0 && (result == NULL || result->u.arr.count != (uint32_t)cases[i].count)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: %u labels, expected %d", cases[i].text,
+                           result != NULL ? (unsigned)result->u.arr.count : 0u, cases[i].count);
+        }
+        lnvl_json_doc_destroy(&resp);
+        lnvl_lsp_server_destroy(srv);
+        lnv_strbuf_destroy(&msg);
+        lnv_strbuf_destroy(&text);
+        lnv_strbuf_destroy(&out_buf);
+    }
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 static void test_server_exit_codes(void)
 {
     LnvTrackingAllocator tr;
@@ -1075,6 +1170,7 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.incremental_10k",   test_incremental_10k_lines },
     { "layout.lsp.ide_features",      test_ide_features },
     { "layout.lsp.exit_codes",        test_server_exit_codes },
+    { "layout.lsp.effects_completion", test_effects_completion },
     { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
     { "layout.lsp.qa_definition_relative_uri_bounds", test_qa_definition_relative_uri_bounds },
     { "layout.lsp.qa_semtok_utf16_linear_single_line", test_qa_semtok_utf16_linear_single_line },

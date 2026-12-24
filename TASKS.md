@@ -301,8 +301,8 @@
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
-| T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质与 `LnvSystemPrefs.reduced_transparency`（`RFC-0029` §7） | T6-RFC-03, T6-FX-05 | not started |
-| T6-FX-10a | 控件的阴影、滤镜与毛玻璃：`boxShadow`、`filter`、`backdropFilter`、令牌、布局写法、减少透明效果（`RFC-0029` §6.4） | T6-FX-03, T6-FX-05 | not started（精确接口已定稿，下一项） |
+| T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质（`RFC-0029` §7；`LnvSystemPrefs.reduced_transparency` 移到 `T6-FX-10a`） | T6-RFC-03, T6-FX-05 | not started |
+| T6-FX-10a | 控件的阴影、滤镜与毛玻璃：`boxShadow`、`filter`、`backdropFilter`、令牌、布局写法、减少透明效果（`RFC-0029` §6.4） | T6-FX-03, T6-FX-05 | in progress (Claude)（2026-12-24 开始；代码、测试与文档写完，待审查；`docs/handoff/2026-12-24-T6-FX-10a.md`） |
 | T6-FX-10 | 其余的 UI 效果：液态玻璃控件、吸顶、动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-10a, T6-FX-02 | not started（精确接口未写） |
 | T6-FX-11 | 图片动态取色、设计令牌导入 CLI（+ `fuzz_design_tokens`）与动图增量解码（+ `fuzz_gif`/`fuzz_apng`/`fuzz_anim_webp`；`RFC-0029` §9.1–9.3） | T6-FX-01 | not started |
 | T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started |

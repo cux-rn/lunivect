@@ -453,7 +453,7 @@ void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result)
     LnvUiDialogState_ *st;
     if (ui == NULL || dialog.id == 0u) return;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return;
-    if (ui->in_layout_depth > 0u || ui->in_draw) return;
+    if (lnv_ui_is_read_only_(ui)) return;
     if (!lnv_uipop_is_open_(ui, dialog)) return;
     dn = lnv_ui_get_node_(ui, dialog);
     if (dn == NULL || !lnv_wdlg_is_dialog_(ui, dn)) return;

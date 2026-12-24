@@ -9,6 +9,7 @@
 #include "../binary/lnvl_binary.h"
 #include "../sema/lnvl_sema.h"
 #include "../syntax/lnvl_syntax.h"
+#include "../../ui/ui_late.h"
 
 #include <stdbool.h>
 #include <stddef.h>

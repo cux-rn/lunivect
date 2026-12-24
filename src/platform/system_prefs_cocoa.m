@@ -206,6 +206,10 @@ LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out)
                 out->reduced_motion = ws.accessibilityDisplayShouldReduceMotion ? true : false;
                 out->known_mask |= LNV_SYS_PREF_REDUCED_MOTION_KNOWN;
             }
+            if ([ws respondsToSelector:@selector(accessibilityDisplayShouldReduceTransparency)]) {
+                out->reduced_transparency = ws.accessibilityDisplayShouldReduceTransparency ? true : false;
+                out->known_mask |= LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN;
+            }
         }
         if (@available(macOS 10.14, *)) {
             NSColor *accent = [NSColor controlAccentColor];

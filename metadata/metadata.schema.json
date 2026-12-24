@@ -132,7 +132,7 @@
           "enum": [
             "Bool", "Int32", "Float", "Length", "Color", "String", "Enum", "Flags",
             "Thickness", "CornerRadii", "Size", "Point", "Transform2D", "ImageRef",
-            "Brush", "Duration", "Easing", "NodeRef", "CommandRef", "Tracks"
+            "Brush", "Duration", "Easing", "NodeRef", "CommandRef", "Tracks", "Shadows", "Filters"
           ]
         },
         "default": {},

@@ -28,7 +28,7 @@
 | 11 | OS 原生无障碍树桥接（UIA/NSAccessibility/AT-SPI2/移动端） | 框架核心 | 8 / 8 | planned | `T7-A11Y-01` | Windows UIA 已落地（`lnv_a11y_win32_create`）；macOS/iOS/Android/Linux 见 `T7-A11Y-01` |
 | 12 | 结构共享/CoW 增量状态、撤销栈与崩溃恢复 | 框架核心（撤销）+ 应用层 | 6 / 8 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | 通用撤销栈已落地；文档级 CoW 树与 WAL 崩溃恢复属领域/应用层（不进 1.0 核心，`T5-REF-05` 标 `n/a`） |
 | 13 | ICC 色彩管理、广色域（P3/Rec.2020）、HDR 交换链与 3D LUT | 框架核心 | 5 / 8 | planned | `T6-REF-01`, `T6-PAR-01`, `T6-PAR-03` | 1.0 核心：单独写色彩管理 RFC（`T6-RFC-04`：ICC、Display P3、HDR 输出，含 Wayland `color-management-v1` / Windows scRGB 80 nits / FP16 scRGB 与 10-bit PQ 取舍 / 线性 vs sRGB 混合）；CMYK 软打样放 1.x |
-| 14 | GPU 矢量路径渲染、背景模糊、复杂蒙版与布尔几何 | 框架核心 + 可选 `Ext` | 5 / 8 | planned | `T6-PAR-01`, `T6-PAR-03`, `T6-PAR-04`, `T6-PAR-11` | `RFC-0029` 已 Accepted（范围与架构，PR #378），精确 C API 按 `T6-FX-*` 逐批文档 PR 定稿；`Ext::Svg` 另写 RFC |
+| 14 | GPU 矢量路径渲染、背景模糊、复杂蒙版与布尔几何 | 框架核心 + 可选 `Ext` | 5 / 8 | planned | `T6-PAR-01`, `T6-PAR-03`, `T6-PAR-04`, `T6-PAR-11` | 背景模糊已有：画布 `T6-FX-05`，控件 `Control.backdropFilter`（`T6-FX-10a`）；其余见 `RFC-0029`（范围与架构已 Accepted，PR #378），精确 C API 按 `T6-FX-*` 逐批文档 PR 定稿；`Ext::Svg` 另写 RFC |
 | 15 | Compute Shader 通用处理与内部 Render Graph | 框架核心 | 5 / 8 | planned | `T6-REF-02` | 1.0 核心：`Render2D`/`Render3D` **内部**实现瞬态纹理复用与通道切分（不对外公开 API）；公开 Render Graph API 与跨队列异步计算放 1.x |
 | 16 | 专业手写笔管线（压感/倾斜/旋转/悬停、预测点与低延迟墨迹） | 框架核心 | 4 / 8 | planned | `T7-REF-01` | 1.0 核心：四平台 + Wayland `tablet-v2`，扩展 `RFC-0018`/`RFC-0025`；加低延迟墨迹模式（Android 前缓冲 + `MotionPredictor` 及各平台对应方案）；需 RFC |
 | 17 | 超大画布分块（Tiled）稀疏纹理、局部脏区与多级金字塔 | 框架核心 | 4 / 8 | planned | `T6-REF-03` | 1.0 核心：`Render2D` 提供“分块图像”原语（按需解码上传、多级金字塔、驻留管理），供图片编辑/PDF/地图/CFG 图使用；需 RFC |

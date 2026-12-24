@@ -83,7 +83,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLUMN_GAP 17u /* Float · Grid */
 #define LNV_PROP_COLUMNS 18u /* Tracks · Grid */
 #define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
-#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · Control */
+#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control */
 #define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
 #define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
 #define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
@@ -222,6 +222,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FONT_FEATURES 156u /* String · Control */
 #define LNV_PROP_LETTER_SPACING 157u /* Float · Control */
 #define LNV_PROP_MIN_FONT_SIZE 158u /* Float · Text */
+#define LNV_PROP_BACKDROP_FILTER 159u /* Filters · Control */
+#define LNV_PROP_BOX_SHADOW 160u /* Shadows · Control */
+#define LNV_PROP_FILTER 161u /* Filters · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

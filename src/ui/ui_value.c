@@ -235,7 +235,9 @@ const char *lnv_uival_str_cstr_(const LnvUiStrPool_ *pool, uint32_t id, size_t *
 
 /* ==== Value Validation, Deep-Copy, Equality ================================================== */
 
-LnvResult lnv_uival_validate_(const LnvUiPropEntry_ *prop, const LnvValue *val)
+LNV_STATIC_ASSERT(sizeof(((LnvValue *)0)->u) == sizeof(LnvPaint), "a new kind of value must not grow LnvValue");
+
+LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, const LnvValue *val)
 {
     uint32_t i;
     if (val == NULL || val->type != prop->type) return LNV_ERR_INVALID_ARGUMENT;
@@ -357,6 +359,9 @@ LnvResult lnv_uival_validate_(const LnvUiPropEntry_ *prop, const LnvValue *val)
             }
         }
         return LNV_OK;
+    case LNV_VALUE_SHADOWS:
+    case LNV_VALUE_FILTERS:
+        return lnv_uifx_validate_(ui, val);
     default:
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -383,6 +388,10 @@ void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v)
             lnv_free(ui->alloc, v->u.tracks.view, (size_t)v->u.tracks.count * sizeof(LnvGridTrack),
                      LNV_ALIGNOF(LnvGridTrack));
         }
+    } else if (v->type == LNV_VALUE_SHADOWS && v->u.shadows.items != NULL) {
+        lnv_free(ui->alloc, v->u.shadows.items, (size_t)v->u.shadows.count * sizeof(LnvUiShadow), LNV_ALIGNOF(LnvUiShadow));
+    } else if (v->type == LNV_VALUE_FILTERS && v->u.filters.items != NULL) {
+        lnv_free(ui->alloc, v->u.filters.items, (size_t)v->u.filters.count * sizeof(LnvFilterOp), LNV_ALIGNOF(LnvFilterOp));
     }
     memset(v, 0, sizeof(*v));
 }
@@ -473,6 +482,24 @@ LnvResult lnv_uival_copy_in_(LnvUi *ui, const LnvValue *src, LnvUiStoredVal_ *ds
             }
         }
         break;
+    case LNV_VALUE_SHADOWS:   /* the counts are small, see lnv_uifx_validate_ */
+        if (src->u.shadows.count > 0u) {
+            size_t bytes = (size_t)src->u.shadows.count * sizeof(LnvUiShadow);
+            tmp.u.shadows.items = (LnvUiShadow *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(LnvUiShadow));
+            if (tmp.u.shadows.items == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            memcpy(tmp.u.shadows.items, src->u.shadows.items, bytes);
+            tmp.u.shadows.count = src->u.shadows.count;
+        }
+        break;
+    case LNV_VALUE_FILTERS:
+        if (src->u.filters.count > 0u) {
+            size_t bytes = (size_t)src->u.filters.count * sizeof(LnvFilterOp);
+            tmp.u.filters.items = (LnvFilterOp *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(LnvFilterOp));
+            if (tmp.u.filters.items == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            memcpy(tmp.u.filters.items, src->u.filters.items, bytes);
+            tmp.u.filters.count = src->u.filters.count;
+        }
+        break;
     default:
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -521,6 +548,14 @@ void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValu
     case LNV_VALUE_TRACKS:
         dst->u.tracks.items = src->u.tracks.view;
         dst->u.tracks.count = src->u.tracks.count;
+        break;
+    case LNV_VALUE_SHADOWS:
+        dst->u.shadows.items = src->u.shadows.items;
+        dst->u.shadows.count = src->u.shadows.count;
+        break;
+    case LNV_VALUE_FILTERS:
+        dst->u.filters.items = src->u.filters.items;
+        dst->u.filters.count = src->u.filters.count;
         break;
     default:
         break;
@@ -604,6 +639,14 @@ bool lnv_uival_equals_(const LnvUiStoredVal_ *a, const LnvUiStoredVal_ *b)
             }
         }
         return true;
+    case LNV_VALUE_SHADOWS:
+    case LNV_VALUE_FILTERS: {
+        LnvValue va = a->type == LNV_VALUE_SHADOWS ? lnv_value_shadows(a->u.shadows.items, a->u.shadows.count)
+                                                   : lnv_value_filters(a->u.filters.items, a->u.filters.count);
+        LnvValue vb = b->type == LNV_VALUE_SHADOWS ? lnv_value_shadows(b->u.shadows.items, b->u.shadows.count)
+                                                   : lnv_value_filters(b->u.filters.items, b->u.filters.count);
+        return lnv_uifx_equals_(&va, &vb);
+    }
     default:
         return false;
     }
@@ -708,6 +751,9 @@ LnvResult lnv_uival_validate_raw_(const LnvValue *val)
             }
         }
         return LNV_OK;
+    case LNV_VALUE_SHADOWS:
+    case LNV_VALUE_FILTERS:
+        return lnv_uifx_validate_(NULL, val);
     default:
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -790,6 +836,9 @@ bool lnv_uival_pub_equals_(const LnvValue *a, const LnvValue *b)
             if (ta->shared_group != NULL && strcmp(ta->shared_group, tb->shared_group) != 0) return false;
         }
         return true;
+    case LNV_VALUE_SHADOWS:
+    case LNV_VALUE_FILTERS:
+        return lnv_uifx_equals_(a, b);
     default:
         return false;
     }

@@ -151,6 +151,7 @@ LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out)
 {
     HIGHCONTRASTW hc;
     BOOL anim_enabled = TRUE;
+    DWORD transparency = 1u;
     DWORD abgr = 0u;
     DWORD cb = (DWORD)sizeof(abgr);
     DWORD argb = 0u;
@@ -170,6 +171,14 @@ LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out)
         out->known_mask |= LNV_SYS_PREF_REDUCED_MOTION_KNOWN;
     }
 
+    /* Settings > Accessibility > Visual effects > Transparency effects. Windows sends WM_SETTINGCHANGE. */
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"EnableTransparency", RRF_RT_REG_DWORD, NULL, &transparency, &cb) == ERROR_SUCCESS) {
+        out->reduced_transparency = (transparency == 0u);
+        out->known_mask |= LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN;
+    }
+
+    cb = (DWORD)sizeof(abgr);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor",
                      RRF_RT_REG_DWORD, NULL, &abgr, &cb) == ERROR_SUCCESS &&
         cb == (DWORD)sizeof(abgr)) {
