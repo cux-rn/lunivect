@@ -548,7 +548,8 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 static void lnv_uidrag_node_leaving_(LnvUi *ui, LnvNode node)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    if (d->own == NULL || !lnv_uiev_is_ancestor_ext_(ui, node, d->own->source)) return;
+    if (d->own == NULL || node.id == ui->root.id) return; /* the root cannot be destroyed */
+    if (!lnv_uiev_is_ancestor_ext_(ui, node, d->own->source)) return;
     if (d->stage >= LNV_UIDRAG_DROPPING_) {
         lnv_uidrag_tell_source_(ui, d);
     } else {

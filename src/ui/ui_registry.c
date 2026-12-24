@@ -834,18 +834,9 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
     return LNV_OK;
 }
 
-static LnvResult lnv_uireg_add_events_(LnvUi *ui, const LnvMetaEvent_ *events, uint32_t count)
-{
-    uint32_t i;
-    for (i = 0u; i < count; ++i) {
-        LnvResult r = lnv_uireg_add_event_(ui, events[i].name, events[i].routing, events[i].id, NULL);
-        if (r != LNV_OK) return r;
-    }
-    return LNV_OK;
-}
-
 LnvResult lnv_uireg_init_(LnvUi *ui)
 {
+    const size_t core_events = sizeof(lnv_uireg_core_events_) / sizeof(lnv_uireg_core_events_[0]);
     size_t i;
     LnvResult r;
     lnv_vec_init(&ui->classes, ui->alloc, sizeof(LnvUiClassEntry_ *), LNV_ALIGNOF(LnvUiClassEntry_ *));
@@ -857,10 +848,11 @@ LnvResult lnv_uireg_init_(LnvUi *ui)
     ui->next_custom_prop_id = LNV_UI_CUSTOM_ID_FIRST;
     ui->next_custom_event_id = LNV_UI_CUSTOM_ID_FIRST;
 
-    r = lnv_uireg_add_events_(ui, lnv_uireg_core_events_,
-                              (uint32_t)(sizeof(lnv_uireg_core_events_) / sizeof(lnv_uireg_core_events_[0])));
-    if (r == LNV_OK) r = lnv_uireg_add_events_(ui, lnv_meta_events_, lnv_meta_event_count_);
-    if (r != LNV_OK) return r;
+    for (i = 0u; i < core_events + lnv_meta_event_count_; ++i) {
+        const LnvMetaEvent_ *e = i < core_events ? &lnv_uireg_core_events_[i] : &lnv_meta_events_[i - core_events];
+        r = lnv_uireg_add_event_(ui, e->name, e->routing, e->id, NULL);
+        if (r != LNV_OK) return r;
+    }
 
     /* Built-in base classes registered at UI creation (RFC-0011 §6). */
     r = lnv_uireg_register_internal_(ui, &lnv_meta_widget_node_, true, true, NULL);

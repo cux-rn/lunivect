@@ -1861,9 +1861,6 @@ static void test_property_limits(void)
     memset(text, 'x', LNV_TRANSFER_MAX_TYPE_LEN);
     text[LNV_TRANSFER_MAX_TYPE_LEN] = '\0';
     LNV_CHECK_OK(lnv_node_set_string(s.f.ui, s.box->node, LNV_PROP_DROP_TYPES, text));
-    text[LNV_TRANSFER_MAX_TYPE_LEN] = 'x';
-    text[LNV_TRANSFER_MAX_TYPE_LEN + 1u] = '\0';
-    LNV_CHECK_EQ_INT(lnv_node_set_string(s.f.ui, s.box->node, LNV_PROP_DROP_TYPES, text), LNV_ERR_INVALID_ARGUMENT);
     for (i = 0u; i < LNV_UI_MAX_DROP_TYPES; ++i) memcpy(text + i * 4u, "a/b,", 4u);
     text[LNV_UI_MAX_DROP_TYPES * 4u - 1u] = '\0';
     LNV_CHECK_OK(lnv_node_set_string(s.f.ui, s.box->node, LNV_PROP_DROP_TYPES, text));

@@ -2263,7 +2263,6 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
             LnvNode target;
             LnvVec2 pt = tr->last_pos;
             LnvClickEventArgs ca;
-            bool handled = false;
             if (ui->drag != NULL && tr->pointer_type == LNV_POINTER_TOUCH && ui->drag->hooks->prepare(ui, tr, now_ns)) continue;
             target = tr->capture_node;
             ca.button = tr->button;
@@ -2271,11 +2270,9 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
             ca.mods = tr->mods;
             tr->long_pressed = true;
             tr->long_press_deadline_ns = INT64_MAX;
-            if (target.id != 0u && lnv_ui_get_node_(ui, target) != NULL) {
-                handled = lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_LONG_PRESS, LNV_ROUTING_BUBBLE, now_ns, true,
-                                                      pt, NULL, &ca);
-            }
-            tr->long_handled = handled; /* DOWN clears it, if the pointer is gone by now */
+            tr->long_handled = /* DOWN clears it, if the pointer is gone by now */
+                target.id != 0u && lnv_ui_get_node_(ui, target) != NULL &&
+                lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_LONG_PRESS, LNV_ROUTING_BUBBLE, now_ns, true, pt, NULL, &ca);
         }
     }
 
@@ -2576,7 +2573,6 @@ bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns)
     if (ui->chord_pending && ui->chord_deadline_ns < earliest) {
         earliest = ui->chord_deadline_ns;
     }
-    if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &earliest)) return true;
     if (ui->has_frame && earliest <= ui->frame.time_ns) return true;
     if (out_deadline_ns != NULL && earliest < *out_deadline_ns) *out_deadline_ns = earliest;
     return false;

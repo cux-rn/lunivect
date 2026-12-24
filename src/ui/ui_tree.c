@@ -995,6 +995,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
             if (ui->viewports[vi].active && ui->viewports[vi].dirty != 0u) return true;
         }
     }
+    if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -1110,16 +1111,12 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     LnvUiNode_ *n;
     if (ui == NULL || node.id == 0u) return;
     if (lnv_ui_check_mutable_(ui, "lnv_node_destroy") != LNV_OK) return;
+    if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         (void)lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_destroy: root node cannot be destroyed");
         return;
-    }
-    if (ui->drag != NULL) {
-        ui->drag->hooks->node_leaving(ui, node);
-        n = lnv_ui_get_node_(ui, node);
-        if (n == NULL) return;
     }
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
