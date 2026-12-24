@@ -24,10 +24,11 @@ typedef char LnvOsChar_;
 
 /*
  * The path for the system, without a separator at the end, in `out` (LNV_OS_PATH_CHARS_ units).
- * `create`: the last name will be made new, so it must not be one that Windows reserves or cuts ("NUL", "a.").
+ * lnv_os_new_path_: for something that is made, so the last name must not be one that Windows reserves or cuts ("NUL", "a.").
  * LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or an error of the current folder.
  */
-LnvResult lnv_os_path_(const char *path, bool create, LnvOsChar_ *out);
+LnvResult lnv_os_path_(const char *path, LnvOsChar_ *out);
+LnvResult lnv_os_new_path_(const char *path, LnvOsChar_ *out);
 
 /* GetLastError() or errno, for the functions of files.h. */
 LnvResult lnv_os_result_(uint32_t error);

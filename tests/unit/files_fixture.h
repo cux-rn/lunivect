@@ -33,6 +33,7 @@ int64_t files_read(const char *path, void *out, size_t cap);
 /* Is there something with this name, a link that leads nowhere included? */
 bool files_exists(const char *path);
 bool files_remove(const char *path);
+bool files_rename(const char *from, const char *to);
 /* A symbolic link. Windows: false without the right to make one. `folder` matters on Windows only. */
 bool files_symlink(const char *target, const char *path, bool folder);
 /* A Windows junction, which needs no right; elsewhere a symbolic link. `target` is absolute. */
@@ -41,6 +42,10 @@ bool files_set_read_only(const char *path, bool read_only);
 /* Windows only; elsewhere hidden files have a name with a dot in front. */
 bool files_set_hidden(const char *path);
 bool files_set_time(const char *path, int64_t unix_ns);
+/* Any time; false if the file system cannot store it. */
+bool files_set_seconds(const char *path, int64_t unix_seconds);
+/* Makes the file larger, without using the space where the file system can do that. */
+bool files_set_size(const char *path, int64_t bytes);
 /* `folder` and names of 50 characters behind it, all of them made, so that `out` has at least `chars` characters. */
 bool files_make_long(const char *folder, size_t chars, char *out, size_t cap);
 /* A folder in the current folder. */
@@ -51,6 +56,8 @@ int files_write_bad_names(const char *folder);
 #if defined(_WIN32)
 /* Opens a file or folder so that nobody else can. */
 void *files_hold(const char *path);
+/* Opens it for writing and deleting, and lets everybody else do the same. */
+void *files_use(const char *path);
 void files_release(void *held);
 /* Makes it a reparse point that is no link, and takes that back. */
 bool files_mark(const char *path, bool on);

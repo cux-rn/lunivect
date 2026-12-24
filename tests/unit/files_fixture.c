@@ -135,6 +135,35 @@ bool files_set_time(const char *path, int64_t unix_ns)
     return ok != FALSE;
 }
 
+bool files_set_seconds(const char *path, int64_t unix_seconds)
+{
+    ULARGE_INTEGER t;
+    FILETIME ft, now;
+    BOOL ok;
+    HANDLE h = CreateFileW(files_wide_(path, 0), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    t.QuadPart = (ULONGLONG)(unix_seconds + 11644473600ll) * 10000000u;
+    ft.dwLowDateTime = t.LowPart;
+    ft.dwHighDateTime = t.HighPart;
+    ok = SetFileTime(h, NULL, NULL, &ft) && GetFileTime(h, NULL, NULL, &now) && CompareFileTime(&ft, &now) == 0;
+    (void)CloseHandle(h);
+    return ok != FALSE;
+}
+
+bool files_set_size(const char *path, int64_t bytes)
+{
+    LARGE_INTEGER to;
+    DWORD done = 0u;
+    BOOL ok;
+    HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, 0u, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    to.QuadPart = bytes;
+    ok = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0u, NULL, 0u, &done, NULL) && SetFilePointerEx(h, to, NULL, FILE_BEGIN) && SetEndOfFile(h);
+    (void)CloseHandle(h);
+    return ok != FALSE;
+}
+
 bool files_symlink(const char *target, const char *path, bool folder)
 {
     WCHAR to[1024];
@@ -202,6 +231,15 @@ int files_write_bad_names(const char *folder)
 void *files_hold(const char *path)
 {
     HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+
+bool files_rename(const char *from, const char *to) { return MoveFileExW(files_wide_(from, 0), files_wide_(to, 1), 0u) != FALSE; }
+
+void *files_use(const char *path)
+{
+    HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     return h == INVALID_HANDLE_VALUE ? NULL : h;
 }
 
@@ -340,6 +378,20 @@ bool files_set_time(const char *path, int64_t unix_ns)
     t[0].tv_nsec = t[1].tv_nsec = (long)ns;
     return utimensat(AT_FDCWD, path, t, AT_SYMLINK_NOFOLLOW) == 0;
 }
+
+bool files_set_seconds(const char *path, int64_t unix_seconds)
+{
+    struct timespec t[2];
+    struct stat st;
+    t[0].tv_sec = t[1].tv_sec = (time_t)unix_seconds;
+    t[0].tv_nsec = t[1].tv_nsec = 0;
+    return (int64_t)t[0].tv_sec == unix_seconds && utimensat(AT_FDCWD, path, t, AT_SYMLINK_NOFOLLOW) == 0 && lstat(path, &st) == 0 &&
+           (int64_t)st.st_mtime == unix_seconds;
+}
+
+bool files_rename(const char *from, const char *to) { return rename(from, to) == 0; }
+
+bool files_set_size(const char *path, int64_t bytes) { return (int64_t)(off_t)bytes == bytes && truncate(path, (off_t)bytes) == 0; }
 
 bool files_symlink(const char *target, const char *path, bool folder)
 {

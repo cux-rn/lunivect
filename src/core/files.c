@@ -138,7 +138,7 @@ LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info)
     LNV_VERIFY_ARG(info != NULL && info->size >= FILES_INFO_MIN_SIZE_);
     (void)files_give_(info, &full, LNV_ERR_IO);
     LNV_VERIFY_ARG(path != NULL && (flags & ~LNV_FS_FOLLOW_LINKS) == 0u);
-    r = lnv_os_path_(path, false, os);
+    r = lnv_os_path_(path, os);
     if (r == LNV_OK) r = files_path_info_(os, false, &full);
     if (r == LNV_OK && full.type == LNV_FILE_TYPE_LINK && flags != 0u) r = files_path_info_(os, true, &full);
     return files_give_(info, &full, r);
@@ -192,7 +192,7 @@ LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFla
     *out_dir = NULL;
     LNV_VERIFY_ARG(path != NULL && (flags & ~LNV_FS_FOLLOW_LINKS) == 0u);
     LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0 && allocator->alloc != NULL && allocator->free != NULL));
-    r = lnv_os_path_(path, false, os);
+    r = lnv_os_path_(path, os);
     if (r == LNV_OK) r = files_open_folder_(os, flags != 0u, &h, &info);
     if (r != LNV_OK) return r;
     if (allocator == NULL) allocator = lnv_default_allocator();
@@ -357,7 +357,7 @@ LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info)
     LNV_VERIFY_ARG(info != NULL && info->size >= FILES_INFO_MIN_SIZE_);
     (void)files_give_(info, &full, LNV_ERR_IO);
     LNV_VERIFY_ARG(path != NULL && (flags & ~LNV_FS_FOLLOW_LINKS) == 0u);
-    r = lnv_os_path_(path, false, os);
+    r = lnv_os_path_(path, os);
     if (r == LNV_OK) {
         const int error = files_stat_(os, flags != 0u, &st);
         if (error != 0) r = lnv_os_result_((uint32_t)error);
@@ -378,7 +378,7 @@ LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFla
     *out_dir = NULL;
     LNV_VERIFY_ARG(path != NULL && (flags & ~LNV_FS_FOLLOW_LINKS) == 0u);
     LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0 && allocator->alloc != NULL && allocator->free != NULL));
-    r = lnv_os_path_(path, false, os);
+    r = lnv_os_path_(path, os);
     if (r != LNV_OK) return r;
     do {
         fd = open(os, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (flags != 0u ? 0 : O_NOFOLLOW));
@@ -386,7 +386,7 @@ LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFla
     if (fd < 0) {
         error = errno;
         /* ENOTDIR: this is no folder, or something in the middle of the path is none. For a link: ENOTDIR or ELOOP. */
-        if ((error == ENOTDIR || (error == ELOOP && flags == 0u)) && files_stat_(os, flags != 0u, &st) == 0) return LNV_ERR_PRECONDITION;
+        if ((error == ENOTDIR || error == ELOOP) && files_stat_(os, flags != 0u, &st) == 0) return LNV_ERR_PRECONDITION;
         return lnv_os_result_((uint32_t)error);
     }
     if (allocator == NULL) allocator = lnv_default_allocator();

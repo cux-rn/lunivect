@@ -30,12 +30,16 @@ void files_faults_reset(int fail_at, uint32_t error)
 
 static bool faulty_fails_(const char *name)
 {
-    if (++files_faults.calls != files_faults.fail_at) return false;
+    uint32_t error;
+    ++files_faults.calls;
+    if (files_faults.before != NULL) files_faults.before(files_faults.calls, name);
+    if (files_faults.calls != files_faults.fail_at && files_faults.calls != files_faults.then_fail_at) return false;
+    error = files_faults.calls == files_faults.fail_at ? files_faults.error : files_faults.then_error;
     files_faults.failed = name;
 #if defined(_WIN32)
-    SetLastError(files_faults.error);
+    SetLastError(error);
 #else
-    errno = (int)files_faults.error;
+    errno = (int)error;
 #endif
     return true;
 }
@@ -76,7 +80,17 @@ static BOOL faulty_GetFileInformationByHandleEx_(HANDLE h, FILE_INFO_BY_HANDLE_C
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    return GetFileInformationByHandleEx(h, what, info, size);
+    if (!GetFileInformationByHandleEx(h, what, info, size)) return FALSE;
+    if (files_faults.id != NULL && what == FileIdInfo) memcpy(&((FILE_ID_INFO *)info)->FileId, files_faults.id, 16u);
+    if (files_faults.id != NULL && what == FileIdExtdDirectoryInfo) {
+        FILE_ID_EXTD_DIR_INFO *e = (FILE_ID_EXTD_DIR_INFO *)info;
+        for (;;) {
+            memcpy(&e->FileId, files_faults.id, 16u);
+            if (e->NextEntryOffset == 0u) break;
+            e = (FILE_ID_EXTD_DIR_INFO *)(void *)((unsigned char *)e + e->NextEntryOffset);
+        }
+    }
+    return TRUE;
 }
 
 static HANDLE faulty_FindFirstFileExW_(const wchar_t *path, FINDEX_INFO_LEVELS level, void *data, FINDEX_SEARCH_OPS what, void *filter, DWORD flags)
@@ -109,6 +123,7 @@ static int faulty_open_(const char *path, int flags)
     if (faulty_fails_("open")) return -1;
     fd = open(path, flags);
     if (fd >= 0) ++files_faults.open;
+    if ((flags & O_CLOEXEC) == 0) files_faults.inherited = true;
     return fd;
 }
 

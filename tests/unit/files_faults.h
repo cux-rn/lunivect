@@ -22,11 +22,16 @@
 typedef struct FilesFaults {
     int fail_at;            /* the call with this number fails; 0: none does */
     uint32_t error;         /* with this: GetLastError(), errno */
+    int then_fail_at;       /* a second one, likewise */
+    uint32_t then_error;
     int calls;              /* until now */
+    void (*before)(int call, const char *name);     /* optional: is called before each one */
     int open;               /* handles, descriptors, streams */
     const char *failed;     /* the call that did */
+    bool inherited;         /* POSIX: something was opened that programs started meanwhile would get, too */
     bool no_types;          /* POSIX: readdir does not know the types */
     bool no_ids;            /* Windows: folders cannot be listed with ids, as on some network drives */
+    const uint64_t *id;     /* Windows: the two halves of the id that every file has */
     bool marks_work;        /* Windows: somebody handles the reparse points of files_mark */
     void *through;          /* Windows: the last handle that was opened to follow reparse points, as long as it is open */
 } FilesFaults;

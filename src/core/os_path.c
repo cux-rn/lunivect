@@ -33,14 +33,17 @@ static LnvResult os_path_prefix_(wchar_t *path, size_t *len)
     return LNV_OK;
 }
 
-/* The normalized absolute path in `text`. `folder`: LNV_OS_PATH_CHARS_ units to work with. */
+/* The normalized absolute path in `text`, LNV_FS_MAX_PATH_BYTES bytes. `folder`: LNV_OS_PATH_CHARS_ units to work with. */
 static LnvResult os_path_absolute_(LnvStr path, char *text, size_t *out_len, wchar_t *folder)
 {
     char joined[LNV_FS_MAX_PATH_BYTES + 1u];
     LnvStr base;
     size_t root = 0u, n = 0u;
     DWORD got;
-    LnvResult r = lnv_file_path_write_(path, true, text, &root, &n);
+    LnvResult r;
+    if (path.len > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+    if (path.len == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_file_path_write_(path, true, text, &root, &n);
     *out_len = n;
     if (r != LNV_OK || root > 1u) return r;
     /* Relative, or "/a": behind the current folder, or behind its root. */
@@ -54,28 +57,35 @@ static LnvResult os_path_absolute_(LnvStr path, char *text, size_t *out_len, wch
     if (base.len + 1u + n > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     joined[base.len] = '/';
     memcpy(joined + base.len + 1u, text, n);
-    r = lnv_file_path_write_(lnv_str_make(joined, base.len + 1u + n), true, text, &root, out_len);
-    return r == LNV_OK && root <= 1u ? LNV_ERR_INVALID_ARGUMENT : r;
+    return lnv_file_path_write_(lnv_str_make(joined, base.len + 1u + n), true, text, &root, out_len);
 }
 
-LnvResult lnv_os_path_(const char *path, bool create, wchar_t *out)
+static LnvResult os_path_widen_(const char *text, size_t n, wchar_t *out)
+{
+    if (lnv_utf8_to_utf16(text, n, (uint16_t *)out, LNV_OS_PATH_CHARS_, &n) != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
+    return os_path_prefix_(out, &n);
+}
+
+LnvResult lnv_os_path_(const char *path, wchar_t *out)
 {
     char text[LNV_FS_MAX_PATH_BYTES + 1u];
-    LnvStr p = lnv_str_from_cstr(path);
     size_t n = 0u;
-    LnvResult r;
-    if (p.len > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
-    if (p.len == 0u || !lnv_utf8_validate(p.ptr, p.len, NULL)) return LNV_ERR_INVALID_ARGUMENT;
-    r = os_path_absolute_(p, text, &n, out);
+    const LnvResult r = os_path_absolute_(lnv_str_from_cstr(path), text, &n, out);
+    return r == LNV_OK ? os_path_widen_(text, n, out) : r;
+}
+
+LnvResult lnv_os_new_path_(const char *path, wchar_t *out)
+{
+    char text[LNV_FS_MAX_PATH_BYTES + 1u];
+    size_t n = 0u;
+    LnvStr name;
+    const LnvResult r = os_path_absolute_(lnv_str_from_cstr(path), text, &n, out);
     if (r != LNV_OK) return r;
-    if (create) {
-        p = lnv_file_path_name(lnv_str_make(text, n));
-        if (p.len > 0u && (p.ptr[p.len - 1u] == '.' || p.ptr[p.len - 1u] == ' ' || lnv_fs_is_device_name_(p.ptr, p.len))) {
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
+    name = lnv_file_path_name(lnv_str_make(text, n));
+    if (name.len > 0u && (name.ptr[name.len - 1u] == '.' || name.ptr[name.len - 1u] == ' ' || lnv_fs_is_device_name_(name.ptr, name.len))) {
+        return LNV_ERR_INVALID_ARGUMENT;
     }
-    (void)lnv_utf8_to_utf16(text, n, (uint16_t *)out, LNV_OS_PATH_CHARS_, &n);
-    return os_path_prefix_(out, &n);
+    return os_path_widen_(text, n, out);
 }
 
 LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, bool always, LnvOsPath_ *out)
@@ -163,10 +173,9 @@ LnvResult lnv_os_result_(uint32_t error)
 
 #else
 
-LnvResult lnv_os_path_(const char *path, bool create, char *out)
+LnvResult lnv_os_path_(const char *path, char *out)
 {
     size_t len = strlen(path);
-    LNV_UNUSED(create);                 /* every name can be made here */
     if (len > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     if (len == 0u || !lnv_utf8_validate(path, len, NULL)) return LNV_ERR_INVALID_ARGUMENT;
     while (len > 1u && path[len - 1u] == '/') --len;    /* lstat("link/") looks at the folder behind the link */
@@ -174,6 +183,9 @@ LnvResult lnv_os_path_(const char *path, bool create, char *out)
     out[len] = '\0';
     return LNV_OK;
 }
+
+/* Every name can be made here. */
+LnvResult lnv_os_new_path_(const char *path, char *out) { return lnv_os_path_(path, out); }
 
 LnvResult lnv_os_result_(uint32_t error)
 {

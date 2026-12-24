@@ -181,6 +181,19 @@ static void test_stat(void)
         a = tf_stat(files_in(&f, "a.txt"), 0u, LNV_OK);
         if (a.modified_ns != times[i]) lnv_test_failf(__FILE__, __LINE__, "time %lld, not %lld", (long long)a.modified_ns, (long long)times[i]);
     }
+    /* Seconds that do not fit into 64 bits of nanoseconds. Not every file system can store them. */
+    if (files_set_seconds(files_in(&f, "a.txt"), 9300000000ll)) LNV_CHECK(tf_stat(files_in(&f, "a.txt"), 0u, LNV_OK).modified_ns == INT64_MAX);
+    if (files_set_seconds(files_in(&f, "a.txt"), -9300000000ll)) LNV_CHECK(tf_stat(files_in(&f, "a.txt"), 0u, LNV_OK).modified_ns == INT64_MIN);
+    if (files_set_seconds(files_in(&f, "a.txt"), 9223372035ll)) {
+        LNV_CHECK(tf_stat(files_in(&f, "a.txt"), 0u, LNV_OK).modified_ns == 9223372035000000000ll);
+    }
+    if (files_set_seconds(files_in(&f, "a.txt"), -9223372035ll)) {
+        LNV_CHECK(tf_stat(files_in(&f, "a.txt"), 0u, LNV_OK).modified_ns == -9223372035000000000ll);
+    }
+    LNV_CHECK(files_write(files_in(&f, "large"), "", 0u));
+    if (files_set_size(files_in(&f, "large"), 5000000001ll)) {
+        LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "large"), 0u, LNV_OK).byte_size, 5000000001u);
+    }
     LNV_CHECK(files_set_read_only(files_in(&f, "a.txt"), true));
     a = tf_stat(files_in(&f, "a.txt"), 0u, LNV_OK);
     LNV_CHECK_EQ_U64(a.attributes, LNV_FILE_ATTR_HAS_ID | LNV_FILE_ATTR_READ_ONLY);
@@ -189,6 +202,9 @@ static void test_stat(void)
     a = tf_stat(files_in(&f, "folder/.dot"), 0u, LNV_OK);
     LNV_CHECK_EQ_U64(a.attributes, LNV_FILE_ATTR_HAS_ID);
     LNV_CHECK(files_set_hidden(files_in(&f, "folder/.dot")));
+    /* Windows marks folders with a picture of their own as read-only; it means nothing. */
+    LNV_CHECK(files_set_read_only(files_in(&f, "folder"), true));
+    LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "folder"), 0u, LNV_OK).attributes, LNV_FILE_ATTR_HAS_ID);
 #endif
     a = tf_stat(files_in(&f, "folder/.dot"), 0u, LNV_OK);
     LNV_CHECK_EQ_U64(a.attributes, LNV_FILE_ATTR_HAS_ID | LNV_FILE_ATTR_HIDDEN);
@@ -209,11 +225,26 @@ static void test_stat_arguments(void)
     static char text[LNV_FS_MAX_PATH_BYTES + 2u];
     struct { LnvFileInfo info; unsigned char behind[32]; } large;
     LnvFileInfo info = lnv_file_info_default();
+    LnvAllocator broken;
+    LnvDir *dir = NULL;
     size_t i;
     LNV_CHECK_EQ_INT(lnv_fs_stat(".", 0u, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_fs_stat(NULL, 0u, &info), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_fs_stat(".", 0x2u, &info), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_fs_stat(".", 0x80000001u, &info), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_dir_open(NULL, ".", 0u, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_dir_open(NULL, NULL, 0u, &dir), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_dir_open(NULL, ".", 0x2u, &dir), LNV_ERR_INVALID_ARGUMENT);
+    broken = *lnv_default_allocator();
+    broken.size = 0u;
+    LNV_CHECK_EQ_INT(lnv_dir_open(&broken, ".", 0u, &dir), LNV_ERR_INVALID_ARGUMENT);
+    broken = *lnv_default_allocator();
+    broken.alloc = NULL;
+    LNV_CHECK_EQ_INT(lnv_dir_open(&broken, ".", 0u, &dir), LNV_ERR_INVALID_ARGUMENT);
+    broken = *lnv_default_allocator();
+    broken.free = NULL;
+    LNV_CHECK_EQ_INT(lnv_dir_open(&broken, ".", 0u, &dir), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(dir == NULL);
     info.size = 0u;
     LNV_CHECK_EQ_INT(lnv_fs_stat(".", 0u, &info), LNV_ERR_INVALID_ARGUMENT);
     info.size = (uint32_t)sizeof(info) - 1u;
@@ -376,24 +407,24 @@ static void test_names(void)
         LNV_CHECK(info.type == LNV_FILE_TYPE_FILE && info.byte_size > 0u && (info.attributes & LNV_FILE_ATTR_HIDDEN) != 0u);
     }
     /* Names that a new file may not have. The last name counts: the folder can be there already. */
-    for (i = 0u; i < 7u; ++i) LNV_CHECK_EQ_INT(lnv_os_path_(files_in(&f, odd[i]), true, os), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_os_path_("NUL", true, os), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_os_path_("NUL/", true, os), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_os_path_("...", true, os), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_OK(lnv_os_path_("NUL/a", true, os));
-    LNV_CHECK_OK(lnv_os_path_(odd[7], true, os));
-    LNV_CHECK_OK(lnv_os_path_(" a", true, os));
-    LNV_CHECK_OK(lnv_os_path_("C:/", true, os));
+    for (i = 0u; i < 7u; ++i) LNV_CHECK_EQ_INT(lnv_os_new_path_(files_in(&f, odd[i]), os), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_os_new_path_("NUL", os), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_os_new_path_("NUL/", os), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_os_new_path_("...", os), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_os_new_path_("NUL/a", os));
+    LNV_CHECK_OK(lnv_os_new_path_(odd[7], os));
+    LNV_CHECK_OK(lnv_os_new_path_(" a", os));
+    LNV_CHECK_OK(lnv_os_new_path_("C:/", os));
     LNV_CHECK(wcscmp(os, L"\\\\?\\C:\\") == 0);
-    LNV_CHECK_OK(lnv_os_path_("//server/share/x/../y", true, os));
+    LNV_CHECK_OK(lnv_os_new_path_("//server/share/x/../y", os));
     LNV_CHECK(wcscmp(os, L"\\\\?\\UNC\\server\\share\\y") == 0);
-    LNV_CHECK_OK(lnv_os_path_("\\\\?\\UNC\\server\\share", false, os));
+    LNV_CHECK_OK(lnv_os_path_("\\\\?\\UNC\\server\\share", os));
     LNV_CHECK(wcscmp(os, L"\\\\?\\UNC\\server\\share") == 0);
 #else
-    for (i = 0u; i < LNV_ARRAY_COUNT(odd); ++i) LNV_CHECK_OK(lnv_os_path_(odd[i], true, os));
-    LNV_CHECK_OK(lnv_os_path_("///", false, os));
+    for (i = 0u; i < LNV_ARRAY_COUNT(odd); ++i) LNV_CHECK_OK(lnv_os_new_path_(odd[i], os));
+    LNV_CHECK_OK(lnv_os_path_("///", os));
     LNV_CHECK(strcmp(os, "/") == 0);
-    LNV_CHECK_OK(lnv_os_path_("a//", false, os));
+    LNV_CHECK_OK(lnv_os_path_("a//", os));
     LNV_CHECK(strcmp(os, "a") == 0);
 #endif
     files_folder_end(&f);
@@ -494,6 +525,24 @@ static void test_system_paths(void)
     LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_OUT_OF_MEMORY);
     lnv_os_path_free_(&plain);
     LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, "a\xFF", false, &plain), LNV_ERR_INVALID_ARGUMENT);
+    memset(text, 'n', 20000u);                  /* refused before anything is allocated */
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, "", true, &plain), LNV_ERR_INVALID_ARGUMENT);
+    /* Fits, but not behind the current folder. */
+    text[LNV_OS_PATH_CHARS_ - 1u] = '\0';
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
+    text[MAX_PATH - 2] = '\0';
+    LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
+    LNV_CHECK(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0 && plain.len > MAX_PATH && plain.text[plain.len] == 0);
+    {
+        static const struct { const char *path; const wchar_t *full; } always[] = {
+            {"//server/share/a/", L"\\\\?\\UNC\\server\\share\\a"}, {"C:/a//", L"\\\\?\\C:\\a"}, {"C:/", L"\\\\?\\C:\\"}, {"//?/C:/a", L"\\\\?\\C:\\a"},
+            {"//./pipe/a", L"\\\\.\\pipe\\a"}, {"C:/a/../b.", L"\\\\?\\C:\\b"}};
+        for (i = 0u; i < LNV_ARRAY_COUNT(always); ++i) {
+            LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, always[i].path, true, &full));
+            if (wcscmp(full.text, always[i].full) != 0 || full.len != wcslen(always[i].full)) lnv_test_failf(__FILE__, __LINE__, "'%s': '%ls'", always[i].path, full.text);
+        }
+    }
     LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&tr, NULL, NULL), 0u);
     lnv_tracking_allocator_destroy(&tr);
     files_folder_end(&f);
@@ -516,6 +565,63 @@ static void test_relative(void)
     LNV_CHECK(tf_same_id(&a, &b));
     LNV_CHECK(files_remove_here("lnv_files_here"));
     (void)tf_stat("lnv_files_here", 0u, LNV_ERR_NOT_FOUND);
+#if defined(_WIN32)
+    /* The limit is for both together. */
+    {
+        static char text[LNV_FS_MAX_PATH_BYTES + 2u];
+        static wchar_t here[LNV_FS_MAX_PATH_BYTES], inner[LNV_FS_MAX_PATH_BYTES];
+        const DWORD units = GetCurrentDirectoryW(LNV_FS_MAX_PATH_BYTES, here);
+        const int bytes = WideCharToMultiByte(CP_UTF8, 0u, here, -1, NULL, 0, NULL, NULL) - 1;
+        const size_t len = LNV_FS_MAX_PATH_BYTES - (size_t)bytes - 1u;
+        size_t i;
+        LNV_REQUIRE(units > 3u && bytes > 3 && len > 1000u);
+        for (i = 0u; i <= len; ++i) text[i] = i % 100u == 99u && i + 1u < len ? '/' : 'n';
+        text[len] = '\0';
+        (void)tf_stat(text, 0u, LNV_ERR_NOT_FOUND);
+        text[len] = 'n';
+        text[len + 1u] = '\0';
+        (void)tf_stat(text, 0u, LNV_ERR_LIMIT_EXCEEDED);
+
+        /* A current folder whose name cannot be said in UTF-8. */
+        _snwprintf_s(inner, LNV_ARRAY_COUNT(inner), _TRUNCATE, L"%ls\\lnv_here_%lu_\xD800", here, (unsigned long)GetCurrentProcessId());
+        LNV_REQUIRE(CreateDirectoryW(inner, NULL));
+        LNV_CHECK(SetCurrentDirectoryW(inner));
+        (void)tf_stat("a", 0u, LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(tf_stat("C:/", 0u, LNV_OK).type, LNV_FILE_TYPE_FOLDER);
+        LNV_CHECK(SetCurrentDirectoryW(here));
+        LNV_CHECK(RemoveDirectoryW(inner));
+    }
+#endif
+}
+
+/* The table of RFC-0039 section 9.1. */
+static void test_results(void)
+{
+    static const struct { uint32_t error; LnvResult result; } table[] = {
+#if defined(_WIN32)
+        {2u, LNV_ERR_NOT_FOUND}, {3u, LNV_ERR_NOT_FOUND}, {53u, LNV_ERR_NOT_FOUND}, {67u, LNV_ERR_NOT_FOUND}, {1921u, LNV_ERR_NOT_FOUND},
+        {5u, LNV_ERR_ACCESS_DENIED}, {19u, LNV_ERR_ACCESS_DENIED},
+        {32u, LNV_ERR_BUSY}, {33u, LNV_ERR_BUSY}, {303u, LNV_ERR_BUSY}, {1224u, LNV_ERR_BUSY},
+        {80u, LNV_ERR_ALREADY_EXISTS}, {183u, LNV_ERR_ALREADY_EXISTS}, {145u, LNV_ERR_PRECONDITION}, {267u, LNV_ERR_PRECONDITION},
+        {1u, LNV_ERR_UNSUPPORTED}, {17u, LNV_ERR_UNSUPPORTED}, {50u, LNV_ERR_UNSUPPORTED},
+        {39u, LNV_ERR_NO_SPACE}, {112u, LNV_ERR_NO_SPACE}, {223u, LNV_ERR_NO_SPACE}, {1295u, LNV_ERR_NO_SPACE},
+        {87u, LNV_ERR_INVALID_ARGUMENT}, {123u, LNV_ERR_INVALID_ARGUMENT}, {4u, LNV_ERR_LIMIT_EXCEEDED}, {206u, LNV_ERR_LIMIT_EXCEEDED},
+        {8u, LNV_ERR_OUT_OF_MEMORY}, {14u, LNV_ERR_OUT_OF_MEMORY}, {1235u, LNV_ERR_CANCELLED}, {0u, LNV_ERR_IO}, {21u, LNV_ERR_IO}, {1117u, LNV_ERR_IO}
+#else
+        {ENOENT, LNV_ERR_NOT_FOUND}, {ENOTDIR, LNV_ERR_NOT_FOUND}, {ELOOP, LNV_ERR_NOT_FOUND},
+        {EACCES, LNV_ERR_ACCESS_DENIED}, {EPERM, LNV_ERR_ACCESS_DENIED}, {EROFS, LNV_ERR_ACCESS_DENIED}, {EBUSY, LNV_ERR_BUSY}, {ETXTBSY, LNV_ERR_BUSY},
+        {EEXIST, LNV_ERR_ALREADY_EXISTS}, {EISDIR, LNV_ERR_PRECONDITION}, {ENOTEMPTY, LNV_ERR_PRECONDITION},
+        {EXDEV, LNV_ERR_UNSUPPORTED}, {ENOTSUP, LNV_ERR_UNSUPPORTED}, {EOPNOTSUPP, LNV_ERR_UNSUPPORTED},
+        {ENOSPC, LNV_ERR_NO_SPACE}, {EDQUOT, LNV_ERR_NO_SPACE}, {EFBIG, LNV_ERR_NO_SPACE}, {EINVAL, LNV_ERR_INVALID_ARGUMENT}, {EILSEQ, LNV_ERR_INVALID_ARGUMENT},
+        {ENAMETOOLONG, LNV_ERR_LIMIT_EXCEEDED}, {EMFILE, LNV_ERR_LIMIT_EXCEEDED}, {ENFILE, LNV_ERR_LIMIT_EXCEEDED}, {ENOMEM, LNV_ERR_OUT_OF_MEMORY},
+        {0, LNV_ERR_IO}, {EIO, LNV_ERR_IO}
+#endif
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(table); ++i) {
+        const LnvResult r = lnv_os_result_(table[i].error);
+        if (r != table[i].result) lnv_test_failf(__FILE__, __LINE__, "%u: %s, not %s", (unsigned)table[i].error, lnv_result_name(r), lnv_result_name(table[i].result));
+    }
 }
 
 /* ==== Listing ======================================================================== */
@@ -675,6 +781,20 @@ static void test_windows_special(void)
     LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "j"), T_FOLLOW, &dir), LNV_ERR_PRECONDITION);
     LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "j/x"), T_FOLLOW, &dir), LNV_ERR_NOT_FOUND);
     LNV_CHECK(files_remove(files_in(&f, "j")));
+    /* What was learned about a link is not said about the folder behind it. */
+    LNV_CHECK(files_junction(files_in(&f, "d"), files_in(&f, "j")) && files_set_hidden(files_in(&f, "j")));
+    LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "j"), 0u, LNV_OK).attributes, LNV_FILE_ATTR_HAS_ID | LNV_FILE_ATTR_HIDDEN);
+    LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "j"), T_FOLLOW, LNV_OK).attributes, LNV_FILE_ATTR_HAS_ID);
+    LNV_CHECK(files_remove(files_in(&f, "j")));
+    /* Listing gets in nobody's way, and nobody who allows others to work gets in its way. */
+    held = files_use(files_in(&f, "d"));
+    LNV_CHECK(held != NULL);
+    LNV_CHECK_OK(lnv_dir_open(NULL, files_in(&f, "d"), 0u, &dir));
+    files_release(held);
+    held = files_use(files_in(&f, "d"));
+    LNV_CHECK(held != NULL);
+    files_release(held);
+    lnv_dir_close(dir);
     held = files_hold(files_in(&f, "d"));
     LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "d"), 0u, LNV_OK).type, LNV_FILE_TYPE_FOLDER);
     LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "d"), 0u, &dir), LNV_ERR_BUSY);
@@ -722,18 +842,21 @@ static void test_posix_special(void)
     if (!files_is_root()) LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "closed"), 0u, &dir), LNV_ERR_ACCESS_DENIED);
     if (!files_is_root()) (void)tf_stat(files_in(&f, "closed/a"), 0u, LNV_ERR_ACCESS_DENIED);
     LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "closed"), 0u, LNV_OK).attributes, LNV_FILE_ATTR_HAS_ID | LNV_FILE_ATTR_READ_ONLY);
+    LNV_CHECK(files_set_mode(files_in(&f, "closed"), 0575u));       /* others may write, so it is not read-only */
+    LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "closed"), 0u, LNV_OK).attributes, LNV_FILE_ATTR_HAS_ID);
+    LNV_CHECK(files_set_mode(files_in(&f, "closed"), 0700u));
     files_folder_end(&f);
 }
 #endif
 
 /* ==== System calls that fail ========================================================= */
 
-typedef enum TfWay { TF_STAT, TF_STAT_LINK, TF_LIST, TF_LIST_LINK, TF_OPEN_FILE, TF_LIST_MARKED, TF_WAYS } TfWay;
+typedef enum TfWay { TF_STAT, TF_STAT_ONLY_LINK, TF_STAT_LINK, TF_LIST, TF_LIST_LINK, TF_OPEN_FILE, TF_LIST_MARKED, TF_WAYS } TfWay;
 
 /* Does something with the folder that test_faults makes. Adds up what it learns; ids are not in the sum. */
 static LnvResult tf_do(const FilesFolder *f, TfWay way, const LnvAllocator *allocator, uint64_t *sum, unsigned *ids)
 {
-    static const char *const names[TF_WAYS] = {"a", "link", "", "link", "a", "marked"};
+    static const char *const names[TF_WAYS] = {"a", "link", "link", "", "link", "a", "marked"};
     const char *path = names[way][0] != '\0' ? files_in(f, names[way]) : f->path;
     LnvFileInfo info = lnv_file_info_default();
     LnvDir *dir = NULL;
@@ -742,9 +865,10 @@ static LnvResult tf_do(const FilesFolder *f, TfWay way, const LnvAllocator *allo
     *sum = 0u;
     *ids = 0u;
     if (way <= TF_STAT_LINK) {
-        r = faulty_fs_stat(path, way == TF_STAT ? 0u : T_FOLLOW, &info);
+        r = faulty_fs_stat(path, way == TF_STAT_LINK ? T_FOLLOW : 0u, &info);
         if (r == LNV_OK) *sum = info.type * 1000u + info.byte_size;
         if ((info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u) ++*ids;
+        LNV_CHECK_EQ_INT(info.id.volume != 0u, (info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u);
         return r;
     }
     r = faulty_dir_open(allocator, path, way == TF_LIST_LINK ? T_FOLLOW : 0u, &dir);
@@ -760,16 +884,43 @@ static LnvResult tf_do(const FilesFolder *f, TfWay way, const LnvAllocator *allo
         if (r != LNV_OK) break;
         LNV_CHECK(info.type == e.type || (e.type == 0u && strcmp(files_faults.failed, "fstatat") == 0));
         if ((info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u) ++*ids;
+        LNV_CHECK_EQ_INT(info.id.volume != 0u, (info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u);
         *sum += 1000000u + info.type * 1000u + info.byte_size + (uint64_t)(unsigned char)e.name[0] * 10000u;
     }
     if (r != LNV_OK) {
         LNV_CHECK_EQ_INT(faulty_dir_next(dir, NULL), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_EQ_INT(faulty_dir_next(dir, &e), LNV_OK);         /* one can go on after an error */
+    } else {
+        const int calls = files_faults.calls;
+        LNV_CHECK_EQ_INT(faulty_dir_next(dir, &e), LNV_OK);
+        LNV_CHECK(e.name == NULL && files_faults.calls == calls);   /* the end stays the end, and the disk is left alone */
+        LNV_CHECK_EQ_INT(faulty_dir_entry_info(dir, &info), LNV_ERR_PRECONDITION);
     }
     LNV_CHECK_EQ_U64(faulty_dir_skipped(dir), 0u);
     faulty_dir_close(dir);
     return r;
 }
+
+#if defined(_WIN32)
+/* When "marked" is opened a second time, it is another folder. */
+static const FilesFolder *tf_swap_in;
+static int tf_swapped, tf_swap_opens;
+
+static void tf_swap(int call, const char *name)
+{
+    if (call == 1) tf_swap_opens = 0;
+    if (strcmp(name, "CreateFileW") != 0 || ++tf_swap_opens != 2) return;
+    if (files_rename(files_in(tf_swap_in, "marked"), files_in(tf_swap_in, "first")) &&
+        files_rename(files_in(tf_swap_in, "other"), files_in(tf_swap_in, "marked"))) ++tf_swapped;
+}
+#else
+static void tf_first_is_gone(int call, const char *name)
+{
+    if (files_faults.fail_at != 0 || strcmp(name, "fstatat") != 0) return;
+    files_faults.fail_at = call;
+    files_faults.error = ENOENT;
+}
+#endif
 
 /* Lets each system call fail with each of these: nothing stays open, and the error comes out, or the call did not matter. */
 static void test_faults(void)
@@ -819,6 +970,9 @@ static void test_faults(void)
                     else ok = ok && r == lnv_os_result_(errors[k]);
 #if defined(_WIN32)
                     if (errors[k] == ERROR_SHARING_VIOLATION && way == TF_STAT_LINK && r == LNV_ERR_ACCESS_DENIED) ok = files_faults.open == 0;
+                    if (at == 1 && way == TF_OPEN_FILE && (errors[k] == ERROR_SHARING_VIOLATION || errors[k] == ERROR_ACCESS_DENIED)) ok = ok && r == plain;
+                    /* The last call reads on after the first part: the other way to read could not go on from there. */
+                    if (at == calls && (way == TF_LIST || way == TF_LIST_LINK || way == TF_LIST_MARKED)) ok = ok && r != plain;
 #else
                     if (errors[k] == EINTR && strcmp(files_faults.failed, "fdopendir") != 0) ok = ok && r == plain && other_ids == ids;
                     else if (way == TF_OPEN_FILE && strcmp(files_faults.failed, "lstat") == 0) ok = files_faults.open == 0 && r == LNV_ERR_NOT_FOUND;
@@ -842,18 +996,117 @@ static void test_faults(void)
         files_faults_reset(1, ERROR_SHARING_VIOLATION);
         LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "link"), 0u, &info));
         LNV_CHECK_EQ_U64(info.type, LNV_FILE_TYPE_LINK);
+        files_faults_reset(1, ERROR_SHARING_VIOLATION);
+        files_faults.then_fail_at = 2;
+        files_faults.then_error = ERROR_ACCESS_DENIED;
+        LNV_CHECK_EQ_INT(faulty_fs_stat(files_in(&f, "a"), 0u, &info), LNV_ERR_ACCESS_DENIED);
+        LNV_CHECK_EQ_INT(files_faults.open, 0);
+        LNV_CHECK(files_write(files_in(&f, "large"), "", 0u));
+        if (files_set_size(files_in(&f, "large"), 5000000001ll)) {
+            files_faults_reset(1, ERROR_SHARING_VIOLATION);
+            LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "large"), 0u, &info));
+            LNV_CHECK_EQ_U64(info.byte_size, 5000000001u);
+        }
+        LNV_CHECK(files_remove(files_in(&f, "large")));
+    }
+    /* File systems that have no ids, or not for this file. */
+    {
+        static const uint64_t halves[][2] = {{0u, 0u}, {UINT64_MAX, UINT64_MAX}, {7u, 0u}, {0u, 8u}, {7u, 7u}, {UINT64_MAX, 0u}};
+        size_t i;
+        for (i = 0u; i < LNV_ARRAY_COUNT(halves); ++i) {
+            LnvFileInfo info = lnv_file_info_default();
+            LnvDir *dir = NULL;
+            LnvDirEntry e;
+            files_faults_reset(0, 0u);
+            files_faults.id = halves[i];
+            LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "a"), 0u, &info));
+            LNV_CHECK_EQ_INT((info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u, i >= 2u);
+            LNV_CHECK(info.id.file[0] == (i >= 2u ? halves[i][0] : 0u) && info.id.file[1] == (i >= 2u ? halves[i][1] : 0u) && (info.id.volume != 0u) == (i >= 2u));
+            LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "d"), 0u, &dir));
+            LNV_CHECK_OK(faulty_dir_next(dir, &e));
+            LNV_CHECK_OK(faulty_dir_entry_info(dir, &info));
+            LNV_CHECK_EQ_INT((info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u, i >= 2u);
+            LNV_CHECK(info.id.file[1] == (i >= 2u ? halves[i][1] : 0u) && (info.id.volume != 0u) == (i >= 2u));
+            faulty_dir_close(dir);
+        }
+    }
+    /* The first part of a folder: the root of an empty volume has none; and both ways to read fail. */
+    {
+        LnvDir *dir = NULL;
+        LnvDirEntry e;
+        int i;
+        files_faults_reset(0, 0u);
+        LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "d"), 0u, &dir));
+        files_faults.fail_at = files_faults.calls + 1;
+        files_faults.error = ERROR_FILE_NOT_FOUND;
+        for (i = 0; i < 2; ++i) {
+            LNV_CHECK_OK(faulty_dir_next(dir, &e));
+            LNV_CHECK(e.name == NULL);
+        }
+        faulty_dir_close(dir);
+        LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "d"), 0u, &dir));
+        files_faults.fail_at = files_faults.calls + 1;
+        files_faults.error = ERROR_INVALID_PARAMETER;
+        files_faults.then_fail_at = files_faults.calls + 2;
+        files_faults.then_error = ERROR_ACCESS_DENIED;
+        LNV_CHECK_EQ_INT(faulty_dir_next(dir, &e), LNV_ERR_ACCESS_DENIED);
+        faulty_dir_close(dir);
     }
     /* A folder in the cloud is listed the way its driver expects. */
     {
+        static const uint64_t none[2] = {0u, 0u};
         LnvDir *dir = NULL;
+        LnvDirEntry e;
         files_faults_reset(0, 0u);
         files_faults.marks_work = true;
         LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "marked"), 0u, &dir));
         LNV_CHECK_EQ_INT(files_faults.open, 1);
         LNV_CHECK(files_faults.through != NULL);
         faulty_dir_close(dir);
+        /* But not if nobody can say whether it still is the same folder, */
+        files_faults_reset(0, 0u);
+        files_faults.marks_work = true;
+        files_faults.id = none;
+        LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "marked"), 0u, &dir));
+        LNV_CHECK(files_faults.open == 1 && files_faults.through == NULL);
+        faulty_dir_close(dir);
+        /* or if it is another one. */
+        LNV_CHECK(files_make_dir(files_in(&f, "other")) && files_write(files_in(&f, "other/o"), "", 0u) && files_mark(files_in(&f, "other"), true));
+        files_faults_reset(0, 0u);
+        files_faults.marks_work = true;
+        files_faults.before = tf_swap;
+        tf_swap_in = &f;
+        tf_swapped = 0;
+        LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "marked"), 0u, &dir));
+        LNV_CHECK_EQ_INT(tf_swapped, 1);
+        LNV_CHECK(files_faults.open == 1 && files_faults.through == NULL);
+        LNV_CHECK_OK(faulty_dir_next(dir, &e));
+        LNV_CHECK(e.name != NULL && strcmp(e.name, "m") == 0);
+        faulty_dir_close(dir);
+        files_faults_reset(0, 0u);
     }
-    LNV_CHECK(files_mark(files_in(&f, "marked"), false));
+    LNV_CHECK(files_mark(files_in(&f, "marked"), false) && files_mark(files_in(&f, "first"), false));
+#else
+    /* A link that is not to be followed: ENOTDIR on Linux, ELOOP elsewhere. */
+    {
+        LnvDir *dir = NULL;
+        LnvDirEntry e;
+        unsigned n = 0u;
+        files_faults_reset(1, ELOOP);
+        LNV_CHECK_EQ_INT(faulty_dir_open(NULL, files_in(&f, "link"), 0u, &dir), LNV_ERR_PRECONDITION);
+        LNV_CHECK(files_symlink("loop", files_in(&f, "loop"), true));
+        LNV_CHECK_EQ_INT(faulty_dir_open(NULL, files_in(&f, "loop"), T_FOLLOW, &dir), LNV_ERR_NOT_FOUND);
+        LNV_CHECK(files_remove(files_in(&f, "loop")));
+        /* Deleted after its name was read, and before anybody asked what it is. */
+        files_faults_reset(0, 0u);
+        files_faults.no_types = true;
+        LNV_CHECK_OK(faulty_dir_open(NULL, files_in(&f, "d"), 0u, &dir));
+        files_faults.before = tf_first_is_gone;
+        while (faulty_dir_next(dir, &e) == LNV_OK && e.name != NULL) ++n;
+        faulty_dir_close(dir);
+        LNV_CHECK(n == 1u && files_faults.fail_at != 0 && !files_faults.inherited);
+        files_faults_reset(0, 0u);
+    }
 #endif
     /* No memory. */
     {
@@ -1227,6 +1480,7 @@ LNV_TEST_SUITE(files) = {
     {"files.links", test_links},
     {"files.names", test_names},
     {"files.relative", test_relative},
+    {"files.results", test_results},
     {"files.list", test_list},
     {"files.list_skips", test_list_skips},
     {"files.faults", test_faults},
