@@ -19,6 +19,7 @@
 #include "../../src/core/shape_params.c"
 #include "../../src/core/color_ops.c"
 #include "../../src/core/path.c"
+#include "../../src/core/path_ops.c"
 #include "../../src/core/log.c"
 #include "../../src/core/thread.c"
 #include "../../src/core/job.c"
