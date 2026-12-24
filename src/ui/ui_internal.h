@@ -470,6 +470,7 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     const LnvUiDragHooks_ *hooks;
     bool has_pointer;                                    /* a drag has taken the pointer away from the controls */
     float source_opacity;                                /* of a node with LNV_STATE_DRAGGED */
+    uint32_t unheard;                                    /* while onDrop runs: see lnv_ui_drop_unheard_ */
 } LnvUiDragHead_;
 
 typedef struct LnvUiQueuedEvent_ {
@@ -1248,7 +1249,10 @@ void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt);
 void lnv_uiev_set_cursor_(LnvUi *ui, LnvSystemCursor cursor);
 float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype);
 /* Whether a handler of lnv_node_on waits for `type` at `node`; the callbacks of its class do not count. */
-bool lnv_uiev_has_handler_(const LnvUi *ui, LnvNode node, LnvUiEventType type);
+/* The handlers of `node` that a direct event reaches: those for the way down (LNV_HANDLER_PREVIEW) never run for one. */
+uint32_t lnv_uiev_count_handlers_(const LnvUi *ui, LnvNode node, LnvUiEventType type);
+/* A handler of onDrop that a layout has put there has found nobody to call: it does not count as one that took the drop. */
+void lnv_ui_drop_unheard_(LnvUi *ui);
 bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
 LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods);
 const char *lnv_uiev_key_name_(LnvKey key, char tmp[16]);

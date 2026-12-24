@@ -1012,6 +1012,7 @@ static void test_nothing_taken(void)
 {
     DrScene s;
     DrNode *deaf;
+    uint32_t previews = 0u;
     if (!dr_scene(&s)) return;
     s.box->hook = dr_refuse_drop_hook;
     s.box->hook_in = LNV_UI_EVENT_DROP;
@@ -1034,6 +1035,20 @@ static void test_nothing_taken(void)
     dr_move(&s.f, 210.0f, 20.0f);
     dr_up(&s.f, 210.0f, 20.0f);
     DR_EXPECT(&s.f, "finish(card none)");
+    /* onDrop does not come down from the root: a handler for that phase never runs, so it takes nothing. */
+    LNV_CHECK_OK(lnv_node_on(s.f.ui, deaf->node, LNV_UI_EVENT_DROP, LNV_HANDLER_PREVIEW, dr_count_event, &previews, NULL));
+    dr_lift(&s);
+    dr_move(&s.f, 210.0f, 20.0f);
+    dr_up(&s.f, 210.0f, 20.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
+    LNV_CHECK_EQ_U64(previews, 0u);
+    /* With another one that does run it does. */
+    LNV_CHECK_OK(lnv_node_on(s.f.ui, deaf->node, LNV_UI_EVENT_DROP, 0u, dr_count_event, &previews, NULL));
+    dr_lift(&s);
+    dr_move(&s.f, 210.0f, 20.0f);
+    dr_up(&s.f, 210.0f, 20.0f);
+    DR_EXPECT(&s.f, "finish(card move remove)");
+    LNV_CHECK_EQ_U64(previews, 1u);
     /* Dropped on itself: it is there already. */
     dr_types(s.card, "app/card");
     dr_step(&s.f, 16);

@@ -2859,18 +2859,24 @@ bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint
                                        lnv_vec2(0.0f, 0.0f), NULL, args);
 }
 
-bool lnv_uiev_has_handler_(const LnvUi *ui, LnvNode node, LnvUiEventType type)
+uint32_t lnv_uiev_count_handlers_(const LnvUi *ui, LnvNode node, LnvUiEventType type)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvSubscription sh = lnv_uiev_null_sub_();
+    uint32_t count = 0u;
     if (n != NULL) sh = n->first_sub;
     while (sh.id != 0u) {
         const LnvUiSubEntry_ *se = lnv_uiev_get_sub_(ui, sh);
         if (se == NULL) break;
-        if (se->type == type) return true;
+        if (se->type == type && (se->flags & LNV_HANDLER_PREVIEW) == 0u) count++;
         sh = se->next_on_node;
     }
-    return false;
+    return count;
+}
+
+void lnv_ui_drop_unheard_(LnvUi *ui)
+{
+    if (ui->drag != NULL) ui->drag->unheard++;
 }
 
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point)

@@ -463,7 +463,8 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     LnvVec2 pos = d->pos;
     LnvNode none = { 0u };
     LnvDragAction done;
-    bool waits, handled;
+    uint32_t handlers;
+    bool handled;
 
     *out_on_source = false;
     if (e == NULL) return LNV_DRAG_ACTION_NONE;
@@ -528,12 +529,13 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     d->asking = 2u;
     d->may = ask.allowed;
     d->answer = ask.action;
-    waits = lnv_uiev_has_handler_(ui, ask.node, LNV_UI_EVENT_DROP);
+    d->head.unheard = 0u;
+    handlers = lnv_uiev_count_handlers_(ui, ask.node, LNV_UI_EVENT_DROP);
     handled = lnv_uiev_dispatch_internal_(ui, ask.node, LNV_UI_EVENT_DROP, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui), true,
                                           lnv_uidrag_point_(ui, n, pos), NULL, &a);
     d->asking = 0u;
     /* Without anybody who takes it nothing has been taken, and the source must not delete its original. */
-    done = a.result == LNV_OK && (waits || handled) ? d->answer : LNV_DRAG_ACTION_NONE;
+    done = a.result == LNV_OK && (handled || handlers > d->head.unheard) ? d->answer : LNV_DRAG_ACTION_NONE;
     lnv_transfer_files_free_(ui->alloc, &files);
     if (d->buf.capacity > 65536u) lnv_strbuf_destroy(&d->buf);
     if (p != NULL) lnv_uidrag_payload_release_(p);

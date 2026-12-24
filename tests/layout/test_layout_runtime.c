@@ -6,6 +6,7 @@
  */
 #include "lnv_test.h"
 #include "lunivect/layout.h"
+#include "lunivect/ui_drag.h"
 #include "lnvl_binary.h"
 #include "lnvl_sema.h"
 #include "lnvl_syntax.h"
@@ -5641,6 +5642,153 @@ static void test_effects_oom(void)
     lnv_free(lnv_default_allocator(), bytes, len, 1u);
 }
 
+/* ==== onDrop in a layout (RFC-0040 §4.4) ====================================================== */
+
+typedef struct DropRec_ {
+    LnvNode source;
+    uint32_t starts, finishes, named, handled, commands;
+    LnvDragAction action;
+    bool remove_source;
+    LnvLayoutInstance *kill;     /* destroyed when the drag leaves or is dropped */
+} DropRec_;
+
+static void drop_pointer_(LnvUi *ui, LnvEventType type, float x, float y, int64_t *t)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    *t += 16 * LNV_NS_PER_MS;
+    ev.type = type;
+    ev.timestamp_ns = *t;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_ui_(ui, 640.0f, 480.0f, *t);
+}
+
+static void drop_source_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DropRec_ *r = (DropRec_ *)user;
+    if (ev->type == LNV_UI_EVENT_DRAG_PREPARE) {
+        LnvUiDragDesc d = lnv_ui_drag_desc_default();
+        d.local_type = "app/card";
+        if (lnv_ui_start_drag(ui, r->source, &d) == LNV_OK) r->starts++;
+    } else {
+        const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)ev->args;
+        r->finishes++;
+        r->action = a->action;
+        r->remove_source = a->remove_source;
+    }
+}
+
+static void drop_named_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_CHECK_EQ_U64(ev->type, LNV_UI_EVENT_DROP);
+    ((DropRec_ *)user)->named++;
+}
+
+static void drop_handled_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((DropRec_ *)user)->handled++;
+}
+
+static void drop_kill_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DropRec_ *r = (DropRec_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    lnv_layout_instance_destroy(r->kill);
+}
+
+static void drop_command_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    ((DropRec_ *)user)->commands++;
+}
+
+/* The source deletes its original after a move. It must not when the layout names a handler or a command that is not
+ * there: then nobody has the content. */
+static void test_drop_without_a_handler(void)
+{
+    static const char by_name[] = "--! lnvl 1\n{ Panel; id = \"box\"; width = 80; height = 60; dropTypes = \"app/card\"; "
+                                  "onDrop = \"onBoxDrop\"; }\n";
+    static const char by_command[] = "--! lnvl 1\n{ Panel; id = \"box\"; width = 80; height = 60; dropTypes = \"app/card\"; "
+                                     "onDrop = cmd \"box.take\"; }\n";
+    enum { NOBODY, NAMED, NO_COMMAND, COMMAND, COMMAND_OFF, ANOTHER, INSTANCE_GONE, CASES };
+    int k;
+    for (k = 0; k < CASES; ++k) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc id = lnv_layout_instantiate_desc_default();
+        LnvCommandDesc cd = lnv_command_desc_default();
+        LnvCommand cmd = { 0u };
+        LnvNode board, box;
+        const char *src = k == NO_COMMAND || k == COMMAND || k == COMMAND_OFF ? by_command : by_name;
+        DropRec_ r;
+        bool taken = k == NAMED || k == COMMAND || k == ANOTHER;
+        int64_t t = 0;
+        memset(&r, 0, sizeof(r));
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(ui, NULL));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &board));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), board));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &r.source));
+        LNV_CHECK_OK(lnv_node_append(ui, board, r.source));
+        LNV_CHECK_OK(lnv_node_set_length(ui, r.source, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, r.source, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        LNV_CHECK_OK(lnv_node_on(ui, r.source, LNV_UI_EVENT_DRAG_PREPARE, 0u, drop_source_, &r, NULL));
+        LNV_CHECK_OK(lnv_node_on(ui, r.source, LNV_UI_EVENT_DRAG_FINISH, 0u, drop_source_, &r, NULL));
+        LNV_REQUIRE(lnv_layout_load_text(ctx, src, strlen(src), NULL, &doc, NULL) == LNV_OK);
+        id.parent = board;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &id, &inst) == LNV_OK);
+        box = lnv_layout_instance_root(inst);
+        LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(100.0f)));
+        if (k == NAMED) LNV_CHECK_OK(lnv_ui_register_handler(ui, "onBoxDrop", drop_named_, &r));
+        if (k == COMMAND || k == COMMAND_OFF) {
+            cd.name = "box.take";
+            cd.execute = drop_command_;
+            cd.user = &r;
+            LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &cmd));
+            lnv_ui_command_set_enabled(ui, cmd, k == COMMAND);
+        }
+        if (k == ANOTHER) LNV_CHECK_OK(lnv_node_on(ui, box, LNV_UI_EVENT_DROP, 0u, drop_handled_, &r, NULL));
+        if (k == INSTANCE_GONE) { /* its handlers are not called any more, and its nodes go when this event is over */
+            LNV_CHECK_OK(lnv_ui_register_handler(ui, "onBoxDrop", drop_named_, &r));
+            r.kill = inst;
+            LNV_CHECK_OK(lnv_node_on(ui, box, LNV_UI_EVENT_DRAG_OVER, 0u, drop_kill_, &r, NULL));
+        }
+        step_ui_(ui, 640.0f, 480.0f, t);
+        drop_pointer_(ui, LNV_EVENT_POINTER_DOWN, 10.0f, 10.0f, &t);
+        drop_pointer_(ui, LNV_EVENT_POINTER_MOVE, 50.0f, 100.0f, &t);
+        LNV_CHECK_EQ_U64(r.starts, 1u);
+        drop_pointer_(ui, LNV_EVENT_POINTER_MOVE, 110.0f, 10.0f, &t);
+        drop_pointer_(ui, LNV_EVENT_POINTER_UP, 110.0f, 10.0f, &t);
+        if (r.finishes != 1u || r.action != (taken ? LNV_DRAG_ACTION_MOVE : LNV_DRAG_ACTION_NONE) || r.remove_source != taken) {
+            lnv_test_failf(__FILE__, __LINE__, "case %d: %u ends, action %u, remove_source %d", k, (unsigned)r.finishes,
+                           (unsigned)r.action, r.remove_source);
+        }
+        LNV_CHECK_EQ_U64(r.named, k == NAMED ? 1u : 0u);
+        LNV_CHECK_EQ_U64(r.commands, k == COMMAND ? 1u : 0u);
+        LNV_CHECK_EQ_U64(r.handled, k == ANOTHER ? 1u : 0u);
+        if (k != INSTANCE_GONE) lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        if (cmd.id != 0u) lnv_ui_command_destroy(ui, cmd);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -5689,6 +5837,7 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.b4_v_theme_unknown_enum_fails", test_b4_v_theme_unknown_enum_fails },
     { "layout.runtime.b4_w_bytes_huge_and_enc_limit", test_b4_w_bytes_huge_and_enc_limit },
     { "layout.runtime.pr388_review_fixes", test_pr388_review_fixes },
+    { "layout.runtime.drop_without_a_handler", test_drop_without_a_handler },
     { "layout.runtime.effects", test_effects },
     { "layout.runtime.effects_param_token", test_effects_param_token },
     { "layout.runtime.effects_amplification", test_effects_amplification },
