@@ -2319,6 +2319,7 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 return true;
             }
         } else if (key == LNV_KEY_SPACE && mode == 2u && st->focused_index < st->cached_count) {
+            st->single_on_release = false; /* a row that is held as well: what the keys select counts */
             if (ctrl) {
                 if (lnv_wlv_sel_contains_(st, st->focused_index)) {
                     lnv_wlv_sel_remove_index_(st, st->focused_index);
@@ -2333,6 +2334,7 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             event->handled = true;
             return true;
         } else if (ctrl && (key == (LnvKey)'a' || key == (LnvKey)'A') && mode == 2u) {
+            st->single_on_release = false;
             st->sel_ranges.count = 0u;
             (void)lnv_wlv_sel_insert_range_(st, 0u, st->cached_count - 1u);
             st->primary_index = 0u;

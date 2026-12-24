@@ -909,6 +909,7 @@ static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTable
     LnvHashMapU64 next;
     LnvResult res;
     if (hi >= st->row_count) return LNV_ERR_INVALID_ARGUMENT;
+    st->single_on_release = false;
     lnv_hashmap_u64_init(&next, ui->alloc);
     res = lnv_hashmap_u64_reserve(&next, (size_t)(hi - lo) + 1u);
     if (res != LNV_OK) {
@@ -942,6 +943,7 @@ static LnvResult lnv_wtb_toggle_row_(LnvUi *ui, LnvNode table_view, LnvUiTableVi
     const LnvListModel *model = st->model;
     uint64_t key, dummy = 0ull;
     if (row_idx >= st->row_count) return LNV_ERR_INVALID_ARGUMENT;
+    st->single_on_release = false; /* a row that is held as well: what the keys select counts */
     key = lnv_wtb_row_key_(model, row_idx);
     if (st->model != model) return LNV_OK; /* as above */
     if (lnv_hashmap_u64_get(&st->selected_keys, key, &dummy)) {
@@ -2032,6 +2034,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (sel_mode == 2u && shift && st->anchor_row < st->row_count) {
                     (void)lnv_wtb_select_range_(self->ui, self->node, st, st->anchor_row, next, next);
                 } else if (sel_mode == 2u && ctrl) {
+                    st->single_on_release = false;
                     st->primary_selected = next;
                     lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
                 } else {

@@ -1012,6 +1012,22 @@ static void test_single_on_release(void)
             }
             rl_up(&f, rl_at(&f, 2u, 0.5f));
             RL_SELECTED(&f, "6-7");
+            /* So does what the keys select. */
+            for (held = 0; held < 3; ++held) {
+                const char *want = held == 0 ? "0-7" : "0-1,3-7";
+                rl_select(&f, 0u, 7u);
+                rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+                rl_key(&f, held == 0 ? (LnvKey)'a' : LNV_KEY_SPACE, LNV_MOD_CTRL);
+                if (held == 2) rl_key(&f, LNV_KEY_DOWN, LNV_MOD_CTRL);
+                RL_SELECTED(&f, want);
+                rl_up(&f, rl_at(&f, 2u, 0.5f));
+                RL_SELECTED(&f, want);
+            }
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+            rl_key(&f, LNV_KEY_DOWN, LNV_MOD_CTRL); /* only the row of the keyboard is another one */
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            RL_SELECTED(&f, "1-4");
             /* The row moves while it is held. */
             rl_select(&f, 1u, 4u);
             rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
