@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define LNV_UIDRAG_MAX_KEYS_ 4096u /* rows that are found again after LNV_LIST_CHANGE_RESET, as in the selection of a list */
+#define LNV_UIDRAG_TRIES_ 4u       /* when a model changes each time it is asked something */
 
 const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n)
 {
@@ -24,18 +25,25 @@ static uint64_t lnv_uidrag_key_(const LnvUiRows_ *rows, uint32_t row)
     return m != NULL && m->vtbl->item_key != NULL && row < rows->count ? m->vtbl->item_key(m, row) : 0u;
 }
 
-uint64_t lnv_uidrag_row_key_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
+void lnv_uidrag_place_key_(LnvUi *ui, const LnvUiNode_ *n, LnvDropPlace *place)
 {
+    const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
-    LnvUiRows_ rows;
-    uint64_t key;
-    if (hooks == NULL) return 0u;
-    memset(&rows, 0, sizeof(rows));
-    hooks->info(ui, n, &rows);
-    lnv_ui_begin_read_only_(ui->self_mut);
-    key = lnv_uidrag_key_(&rows, row);
-    lnv_ui_end_read_only_(ui->self_mut);
-    return key;
+    uint32_t tries;
+    if (hooks == NULL) return;
+    lnv_ui_begin_read_only_(ui);
+    for (tries = 0u; tries < LNV_UIDRAG_TRIES_ && place->where != LNV_DROP_CONTROL && place->key == 0u; ++tries) {
+        uint32_t changes = d->changes;
+        LnvUiRows_ rows;
+        uint64_t key;
+        memset(&rows, 0, sizeof(rows));
+        hooks->info(ui, n, &rows);
+        key = lnv_uidrag_key_(&rows, place->index);
+        if (d->changes != changes) continue;
+        place->key = key;
+        break;
+    }
+    lnv_ui_end_read_only_(ui);
 }
 
 /* ==== Ranges ================================================================================= */
@@ -198,13 +206,19 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
         if (cls == NULL) break;
         at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, pos));
         if (hooks != NULL) {
-            uint32_t row;
+            const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+            uint32_t row = LNV_LIST_NO_INDEX, tries, changes;
             lnv_ui_begin_read_only_(ui->self_mut);
-            row = lnv_uidrag_row_at_(ui, n, hooks, hit, at);
-            if (row != LNV_LIST_NO_INDEX) {
+            for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
+                changes = d->changes;
+                buf->count = 0u;
+                row = lnv_uidrag_row_at_(ui, n, hooks, hit, at);
+                if (row == LNV_LIST_NO_INDEX) break;
                 r = hooks->is_selected(ui, n, row) ? hooks->selected(ui, n, buf) : LNV_OK;
                 /* The model may have answered with something else than before. */
                 if (r == LNV_OK && buf->count == 0u) r = lnv_uidrag_push_row_(buf, row);
+                if (r != LNV_OK || d->changes == changes) break;
+                buf->count = 0u; /* these rows have other numbers now */
             }
             lnv_ui_end_read_only_(ui->self_mut);
             if (r == LNV_OK && buf->count > 0u) {
@@ -282,8 +296,8 @@ static uint32_t lnv_uidrag_places_(const LnvUi *ui, const LnvUiNode_ *n)
     return v.type == LNV_VALUE_ENUM ? v.u.bits : LNV_PROP_DROP_PLACES_BEFORE;
 }
 
-bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiDragPayload_ *p,
-                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark)
+static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks,
+                                       const LnvUiDragPayload_ *p, LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark)
 {
     uint32_t places = lnv_uidrag_places_(ui, n), row;
     LnvUiRows_ rows;
@@ -332,7 +346,47 @@ bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRow
     return true;
 }
 
+bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiDragPayload_ *p,
+                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark)
+{
+    const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    const LnvDropPlace nowhere = *out;
+    const LnvRect all = *out_mark;
+    uint32_t tries;
+    for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
+        uint32_t changes = d->changes;
+        bool fits = lnv_uidrag_rows_place_now_(ui, n, hooks, p, at, out, out_mark);
+        if (d->changes == changes) return fits;
+        *out = nowhere;
+        *out_mark = all;
+    }
+    return false;
+}
+
 /* ==== The model changes meanwhile ============================================================ */
+
+/* Reads the keys of the rows that are dragged. false: the model has changed meanwhile. */
+static bool lnv_uidrag_read_keys_(const LnvUi *ui, LnvUiDrag_ *d, LnvVec *out)
+{
+    const LnvUiDragPayload_ *p = d->own;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->items.list);
+    LnvUiRows_ rows;
+    uint32_t changes = d->changes, i, k;
+    uint64_t pressed;
+    memset(&rows, 0, sizeof(rows));
+    lnv_uidrag_rows_(ui, n)->info(ui, n, &rows);
+    out->count = 0u;
+    pressed = lnv_uidrag_key_(&rows, d->pressed_row);
+    for (i = 0u; d->changes == changes && i < p->items.range_count; ++i) {
+        for (k = 0u; d->changes == changes && k < p->items.ranges[i].count; ++k) {
+            uint64_t key = lnv_uidrag_key_(&rows, p->items.ranges[i].first + k);
+            (void)lnv_vec_push(out, &key);
+        }
+    }
+    if (d->changes != changes) return false;
+    d->pressed_key = pressed;
+    return true;
+}
 
 /* The drag of rows has begun; `row` is the one that was pressed. */
 void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
@@ -341,7 +395,8 @@ void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->items.list);
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
     LnvUiRows_ rows;
-    uint32_t i, k;
+    LnvVec keys;
+    uint32_t tries;
     d->pressed_row = row;
     d->pressed_key = 0u;
     d->rows_lost = false;
@@ -350,18 +405,23 @@ void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
     memset(&rows, 0, sizeof(rows));
     hooks->info(ui, n, &rows);
     if (rows.model == NULL || rows.model->vtbl->item_key == NULL || rows.model->vtbl->index_of_key == NULL ||
-        p->items.count > LNV_UIDRAG_MAX_KEYS_ || lnv_vec_reserve(&p->keys, p->items.count) != LNV_OK) {
+        p->items.count > LNV_UIDRAG_MAX_KEYS_) {
         return;
     }
-    lnv_ui_begin_read_only_(ui);
-    d->pressed_key = lnv_uidrag_key_(&rows, row);
-    for (i = 0u; i < p->items.range_count; ++i) {
-        for (k = 0u; k < p->items.ranges[i].count; ++k) {
-            uint64_t key = lnv_uidrag_key_(&rows, p->items.ranges[i].first + k);
-            (void)lnv_vec_push(&p->keys, &key);
+    /* A RESET that comes meanwhile must not find some of them: they are known when all are read. */
+    lnv_vec_init(&keys, ui->alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+    if (lnv_vec_reserve(&keys, p->items.count) == LNV_OK) {
+        lnv_ui_begin_read_only_(ui);
+        for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
+            if (!lnv_uidrag_read_keys_(ui, d, &keys)) continue;
+            lnv_vec_destroy(&p->keys);
+            p->keys = keys;
+            lnv_vec_init(&keys, ui->alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+            break;
         }
+        lnv_ui_end_read_only_(ui);
     }
-    lnv_ui_end_read_only_(ui);
+    lnv_vec_destroy(&keys);
 }
 
 static void lnv_uidrag_redraw_rows_(LnvUi *ui, LnvNode list)
@@ -447,6 +507,7 @@ void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
     LnvResult r = LNV_OK;
     size_t i;
     if (kind != LNV_LIST_CHANGE_UPDATE) {
+        d->changes++;
         for (i = 0u; i < d->asks.count; ++i) {
             LnvUiDropAsk_ *e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, i);
             if (e->node.id == list.id) lnv_uidrag_follow_place_(e, c);
@@ -627,22 +688,28 @@ static bool lnv_uidrag_step_to_(const LnvUiRows_ *rows, const LnvDragItems *item
 }
 
 /* onDragOver and onDrop for `d->own` at the place `to` of `list`, as if it had been dropped there. */
-static LnvDragAction lnv_uidrag_drop_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, uint32_t to, uint64_t key)
+static LnvDragAction lnv_uidrag_drop_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, uint32_t to)
 {
     uint32_t over;
-    LnvUiDropAsk_ e;
+    LnvUiDropAsk_ e, *asked;
     bool on_source = false;
     memset(&e, 0, sizeof(e));
     e.node = list;
     e.place.where = LNV_DROP_BEFORE;
     e.place.index = to;
-    e.place.key = key;
     e.allowed = e.proposed = e.action = LNV_DRAG_ACTION_MOVE;
     e.offered = e.type = LNV_UIDRAG_NO_TYPE_;
     e.since_ns = lnv_uidrag_now_(ui);
     lnv_uidrag_enter_(ui, d, d->own, lnv_ui_node_viewport_(ui, list), LNV_DRAG_ACTION_MOVE);
     over = d->over_serial;
     if (lnv_vec_push(&d->asks, &e) != LNV_OK) {
+        lnv_uidrag_leave_(ui, d);
+        return LNV_DRAG_ACTION_NONE;
+    }
+    asked = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u);
+    lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, list), &asked->place);
+    if (asked->action == LNV_DRAG_ACTION_NONE) { /* the model has begun anew: nobody knows this place any more */
+        d->asks.count = 0u;
         lnv_uidrag_leave_(ui, d);
         return LNV_DRAG_ACTION_NONE;
     }
@@ -657,6 +724,35 @@ static LnvDragAction lnv_uidrag_drop_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvNode lis
     return lnv_uidrag_deliver_(ui, d, NULL, &on_source);
 }
 
+/* The rows that a command moves, in `buf` (LnvListRange): `row`, or with it all that are selected. */
+static LnvResult lnv_uidrag_command_rows_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row, LnvVec *buf, LnvDragItems *out)
+{
+    const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    LnvUiRows_ rows;
+    LnvResult r = LNV_OK;
+    uint32_t tries;
+    memset(out, 0, sizeof(*out));
+    memset(&rows, 0, sizeof(rows));
+    for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
+        uint32_t changes = d->changes, one = row;
+        buf->count = 0u;
+        hooks->info(ui, n, &rows);
+        if (one == LNV_LIST_NO_INDEX && rows.mode == 0u) one = rows.focused;
+        if (one < rows.count && !hooks->is_selected(ui, n, one)) r = lnv_uidrag_push_row_(buf, one);
+        else if (one < rows.count || row == LNV_LIST_NO_INDEX) r = hooks->selected(ui, n, buf);
+        if (r != LNV_OK || d->changes == changes) break;
+        buf->count = 0u;
+    }
+    if (r != LNV_OK || buf->count == 0u) return r;
+    out->ui = ui->self_mut;
+    out->list = n->self_handle;
+    out->count = lnv_uidrag_sort_out_(buf);
+    out->range_count = (uint32_t)buf->count;
+    out->ranges = LNV_VEC_AT(buf, LnvListRange, 0u);
+    return LNV_OK;
+}
+
 LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
@@ -667,39 +763,24 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     LnvUiRows_ rows;
     LnvDragItems items;
     LnvVec buf;
-    LnvResult r = LNV_OK;
-    uint32_t to = 0u, at = 0u, serial;
-    uint64_t key = 0u;
-    bool moves = false;
+    LnvResult r;
+    uint32_t to = 0u, at, serial;
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     if (hooks == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (d->closing || !lnv_uiev_can_reorder_(ui, n)) return LNV_ERR_PRECONDITION;
     if (d->own != NULL || d->over) return LNV_ERR_BUSY;
-    memset(&rows, 0, sizeof(rows));
-    memset(&items, 0, sizeof(items));
     lnv_vec_init(&buf, ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
     lnv_ui_begin_read_only_(ui);
-    hooks->info(ui, n, &rows);
-    if (row == LNV_LIST_NO_INDEX && rows.mode == 0u) row = rows.focused;
-    if (row < rows.count && !hooks->is_selected(ui, n, row)) r = lnv_uidrag_push_row_(&buf, row);
-    else if (row < rows.count || row == LNV_LIST_NO_INDEX) r = hooks->selected(ui, n, &buf);
-    if (r == LNV_OK && buf.count > 0u) {
-        items.ui = ui;
-        items.list = list;
-        items.count = lnv_uidrag_sort_out_(&buf);
-        items.range_count = (uint32_t)buf.count;
-        items.ranges = LNV_VEC_AT(&buf, LnvListRange, 0u);
-        moves = lnv_uidrag_step_to_(&rows, &items, steps, lines, &to);
-        if (moves) {
-            key = lnv_uidrag_key_(&rows, to);
-            at = lnv_uidrag_new_row_(&items, to);
-        }
-    }
+    r = lnv_uidrag_command_rows_(ui, n, row, &buf, &items);
     lnv_ui_end_read_only_(ui);
+    memset(&rows, 0, sizeof(rows));
+    hooks->info(ui, n, &rows);
     desc.allowed = LNV_DRAG_ACTION_MOVE;
-    if (r == LNV_OK && moves) r = lnv_uidrag_payload_create_(ui, list, &items, &desc, &p);
+    if (r == LNV_OK && items.range_count > 0u && lnv_uidrag_step_to_(&rows, &items, steps, lines, &to)) {
+        r = lnv_uidrag_payload_create_(ui, list, &items, &desc, &p);
+    }
     lnv_vec_destroy(&buf);
-    if (r != LNV_OK || !moves) return r;
+    if (p == NULL) return r;
 
     p->by_key = true;
     p->refs++;
@@ -710,17 +791,21 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     d->mods = 0u;
     ui->callback_depth++;
     lnv_uidrag_begin_rows_(ui, d, LNV_LIST_NO_INDEX);
-    if (lnv_uidrag_drop_rows_(ui, d, list, to, key) != LNV_DRAG_ACTION_NONE && d->serial == serial) {
-        lnv_uidrag_say_moved_(ui, list, p, at);
-        if (p->items.range_count > 0u) {
-            const LnvListRange *last = &p->items.ranges[p->items.range_count - 1u];
-            hooks->show(ui, list, steps < 0 ? p->items.ranges[0].first : last->first + last->count - 1u);
+    hooks->info(ui, n, &rows); /* the model may have changed when it was asked for the keys */
+    if (p->items.range_count > 0u && lnv_uidrag_step_to_(&rows, &p->items, steps, lines, &to)) {
+        at = lnv_uidrag_new_row_(&p->items, to);
+        if (lnv_uidrag_drop_rows_(ui, d, list, to) != LNV_DRAG_ACTION_NONE && d->serial == serial) {
+            lnv_uidrag_say_moved_(ui, list, p, at);
+            if (p->items.range_count > 0u) {
+                const LnvListRange *last = &p->items.ranges[p->items.range_count - 1u];
+                hooks->show(ui, list, steps < 0 ? p->items.ranges[0].first : last->first + last->count - 1u);
+            }
         }
     }
     if (d->serial == serial) lnv_uidrag_tell_source_(ui, d);
     ui->callback_depth--;
     lnv_uidrag_payload_release_(p);
-    return LNV_OK;
+    return lnv_ui_get_node_(ui, list) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
 }
 
 LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps)

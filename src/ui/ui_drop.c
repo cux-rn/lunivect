@@ -535,8 +535,9 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     lnv_vec_remove(&d->asks, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
     lnv_uidrag_set_target_(ui, d, none);
     lnv_uidrag_leave_(ui, d);                        /* those inside of the target that have refused */
-    d->landing = NULL;
     n = lnv_ui_get_node_(ui, ask.node);
+    lnv_uidrag_place_key_(ui, n, &ask.place);
+    d->landing = NULL;
     if (n == NULL || d->over || (p != NULL && p->ui == NULL) || ask.action == LNV_DRAG_ACTION_NONE ||
         (p != NULL && p->follows && p->items.count == 0u)) {
         /* In one of those handlers the target or the source has gone, or another drag has begun. */
@@ -545,7 +546,6 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
         return LNV_DRAG_ACTION_NONE;
     }
 
-    if (ask.place.where != LNV_DROP_CONTROL && ask.place.key == 0u) ask.place.key = lnv_uidrag_row_key_(ui, n, ask.place.index);
     a.size = (uint32_t)sizeof(a);
     a.action = ask.action;
     a.mods = ask.mods;

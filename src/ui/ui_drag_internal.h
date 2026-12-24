@@ -114,6 +114,7 @@ typedef struct LnvUiDrag_ {
     LnvNode parts_of;            /* the list that has made them */
     LnvVec2 parts_size;
     bool parts_made;             /* or tried */
+    uint32_t changes;            /* goes up when rows of any list have other numbers: a model may do that while it is asked */
     bool rows_lost;              /* none is left, or nobody knows where they are: the next update cancels the drag */
     LnvUiTextCache_ count_text;
     bool want_prepare;
@@ -216,8 +217,8 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
 LnvNode lnv_uidrag_reorder_list_(LnvUi *ui, LnvNode hit, LnvVec2 pos);
 /* `p` are rows of `n`, and they change places in it when they are dropped there. */
 bool lnv_uidrag_is_reorder_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiNode_ *n);
-/* The key of a row of ListView or TableView; 0: it has none, or `n` is another control. */
-uint64_t lnv_uidrag_row_key_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row);
+/* Fills in the key of a place in the list `n`. `place` belongs to an entry of `asks`, or to `landing`, and may change. */
+void lnv_uidrag_place_key_(LnvUi *ui, const LnvUiNode_ *n, LnvDropPlace *place);
 /* What is dragged is also at `pos` of the viewport, where `child` of its list or tree is. */
 bool lnv_uidrag_shares_(const LnvUi *ui, const LnvUiDragPayload_ *p, LnvVec2 pos, LnvNode child);
 /* `row` of the list `n` is one of those in `p`. */

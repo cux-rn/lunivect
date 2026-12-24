@@ -581,11 +581,9 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     lnv_uidrag_payload_release_(p);
 }
 
-static void lnv_uidrag_updated_(LnvUi *ui)
+static void lnv_uidrag_after_update_(LnvUi *ui, LnvUiDrag_ *d)
 {
-    LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     uint32_t serial = d->serial;
-    if (d->own == NULL && !d->over) return;
     if (d->own != NULL && d->head.has_pointer && (d->flags & LNV_UI_DRAG_NO_PREVIEW) == 0u) {
         lnv_uidrag_layout_preview_(ui, d);
         if (d->want_prepare && d->stage != LNV_UIDRAG_HELD_) {
@@ -599,6 +597,14 @@ static void lnv_uidrag_updated_(LnvUi *ui)
         return;
     }
     d->look_again = d->over && lnv_uidrag_look_(ui, d, false);
+}
+
+static void lnv_uidrag_updated_(LnvUi *ui)
+{
+    LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    if (d->own == NULL && !d->over) return;
+    lnv_uidrag_after_update_(ui, d);
+    lnv_ui_flush_deferred_destroys_(ui); /* what delegates and handlers have destroyed in there */
 }
 
 static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
@@ -807,8 +813,9 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
     if (row != LNV_LIST_NO_INDEX) {
         d->head.rows_of = source;
         lnv_ui_mark_node_dirty_handle_(ui, source, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-        if (desc->preview.id == 0u && (isnan(desc->hotspot.x) || isnan(desc->hotspot.y))) { /* in the row, not in the list */
-            LnvRect at = lnv_uidrag_rows_(ui, n)->rect(ui, n, row);
+        if (desc->preview.id == 0u && (isnan(desc->hotspot.x) || isnan(desc->hotspot.y)) &&
+            d->pressed_row != LNV_LIST_NO_INDEX) { /* in the row, not in the list */
+            LnvRect at = lnv_uidrag_rows_(ui, n)->rect(ui, n, d->pressed_row);
             d->hotspot = lnv_vec2(d->hotspot.x - at.x, d->hotspot.y - at.y);
         }
     }
@@ -862,6 +869,7 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
                                               ev.timestamp_ns, true, was.last_pos, &ev, &da);
         }
     }
+    lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
 
@@ -872,6 +880,7 @@ LnvResult lnv_ui_cancel_drag(LnvUi *ui)
     r = lnv_ui_check_mutable_(ui, "lnv_ui_cancel_drag");
     if (r != LNV_OK) return r;
     if (ui->drag != NULL) lnv_uidrag_cancel_(ui, lnv_uidrag_get_(ui), true);
+    lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
 
@@ -899,6 +908,7 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         a.cancelled = true; /* the system does not tell whether it was cancelled or let go where nobody wants it */
     }
     lnv_uidrag_finish_(ui, d, &a);
+    lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
 
