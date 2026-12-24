@@ -3,7 +3,7 @@
   "since": "0.1",
   "stability": "stable",
   "category": "basic",
-  "summary": "Clickable push button supporting text, optional child content (in the middle; hAlign and vAlign of the child move it, fill makes it as large as the button), and command binding.",
+  "summary": "Clickable push button supporting text, optional centered child content, and command binding.",
   "base": "Control",
   "content": "single",
   "focusable": true,
