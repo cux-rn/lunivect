@@ -63,7 +63,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `QGuiApplication` / `QScreen` / `QWindow` | 应用循环、多屏信息、混合 DPI 与多窗口 | implemented | `LnvApp`, `LnvPlatform`, `LnvDisplayInfoEx`, `LnvPlatformWindow` | 含浮窗与多视口路由 |
 | `QPlatformIntegration`（移动端） | Android `GameActivity` 与 iOS `UIKit` 平台后端 | planned | `T7-AND-01`, `T7-IOS-01` | Android 骨架/IME/字体已合入主线，其余审定与 iOS 开发中 |
-| `QClipboard` / `QMimeData` / `QDrag` | 多格式剪贴板、图片剪贴板与拖到别的程序 | implemented | `lnv_platform_clipboard_set_data`, `lnv_platform_clipboard_set_image_rgba8`, `LnvDragDesc` | 覆盖 Win32 / macOS / Linux；控件级拖放、拖入时选类型和动作、延迟提供见 `T5-REF-01`（`RFC-0040`） |
+| `QClipboard` / `QMimeData` / `QDrag` | 多格式剪贴板、图片剪贴板与拖到别的程序 | implemented | `lnv_platform_clipboard_set_data`, `lnv_platform_clipboard_set_image_rgba8`, `LnvDragDesc` | 覆盖 Win32 / macOS / Linux；窗口内的控件级拖放（`QDrag`、`dropEvent`、QML `DropArea`）：`lnv_ui_start_drag`、`dropTypes`、`onDrop`；窗口之间、拖入时选类型和动作、延迟提供见 `T5-REF-01`（`RFC-0040`） |
 | `QInputMethod` | 跨窗 IME 组合、候选框定位与退格语义 | implemented | `LnvTextInputConfig`, `LnvTextEditingEventData`, `lnv_platform_window_set_text_input` | 含快速切窗 A→B→A 归属保护 |
 | `QAccessible` | 跨平台屏幕阅读器与语义树 | planned | `T7-A11Y-01` | Windows UIA 已落地（`lnv_a11y_win32_create`）；macOS/iOS/Android 待 `T7-A11Y-01` |
 | `QStyleHints` | 深浅色、高对比度、减少动画与强调色 | implemented | `LnvSystemPrefs`, `LNV_SYS_PREF_REDUCED_MOTION_KNOWN` | 缺少减少透明效果位（见 `T6-PAR-04` / `RFC-0029`） |

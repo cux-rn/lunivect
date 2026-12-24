@@ -274,7 +274,6 @@ static bool lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverF
         content->refs++; /* the arguments have to live until the last handler is through */
     }
     d->asking = 1u;
-    d->answered = false;
     d->may = e->allowed;
     d->answer = e->proposed;
     d->answer_type = e->offered;
@@ -431,7 +430,6 @@ LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type)
         }
     }
     d->answer = action;
-    d->answered = true;
     return LNV_OK;
 }
 
@@ -510,7 +508,6 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     }
 
     d->asking = 2u;
-    d->answered = false;
     d->may = ask.allowed;
     d->answer = ask.action;
     waits = lnv_uiev_has_handler_(ui, ask.node, LNV_UI_EVENT_DROP);

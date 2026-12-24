@@ -129,7 +129,6 @@ typedef struct LnvUiDrag_ {
 
     /* While onDragOver (1) or onDrop (2) runs. */
     uint8_t asking;
-    bool answered;
     LnvDragAction may;
     LnvDragAction answer;
     uint32_t answer_type;

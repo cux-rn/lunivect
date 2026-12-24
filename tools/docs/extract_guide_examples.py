@@ -14,6 +14,8 @@ import sys
 import textwrap
 
 FENCE_C_RE = re.compile(r"^[ \t]*```c[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+# A snippet that begins with a function defines handlers: it stays at file scope, and later snippets can use them.
+FILE_SCOPE_RE = re.compile(r"^static\s[^;=]*?\b(\w+)\([^;]*?\)[^;]*\n\{", re.MULTILINE)
 INCLUDE_LINE_RE = re.compile(r'^\s*#\s*include\s+[<"][^>"]+[>"]\s*$')
 
 PREAMBLE = """\
@@ -26,6 +28,7 @@ PREAMBLE = """\
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/layout.h"
 #include "lunivect/audio.h"
 #include "lunivect/platform.h"
@@ -136,7 +139,12 @@ def build_tu(snippets, is_cpp):
                 out.append(f"{inc} /* cited in {name} #{idx} */")
     out.append("")
 
+    handlers = []
     for i, (name, idx, _, body) in enumerate(snippets):
+        if FILE_SCOPE_RE.match(body):
+            handlers.extend(FILE_SCOPE_RE.findall(body))
+            out += [f"/* Source: docs/guides/{name} snippet #{idx} */", body, ""]
+            continue
         has_try = "TRY(" in body
         # Avoid shadowing local declarations (e.g. `LnvTextEngine *te = NULL;` or `LnvUi *ui = ...`)
         decl_te = bool(re.search(r"\bLnvTextEngine\s*\*\s*te\b", body))
@@ -196,8 +204,11 @@ def build_tu(snippets, is_cpp):
     out.append("    (void)&my_host_set_text_input;")
     out.append("    (void)&my_host_open_url;")
     out.append("    (void)&my_host_request_frame;")
-    for i in range(len(snippets)):
-        out.append(f"    (void)&guide_snippet_{i:02d};")
+    for name in handlers:
+        out.append(f"    (void)&{name};")
+    for i, (_, _, _, body) in enumerate(snippets):
+        if not FILE_SCOPE_RE.match(body):
+            out.append(f"    (void)&guide_snippet_{i:02d};")
     out.append("}")
     out.append("")
     return "\n".join(out)

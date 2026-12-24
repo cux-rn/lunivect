@@ -691,6 +691,13 @@ class CheckRepoTest(unittest.TestCase):
         suite.run(result)
         self.assertTrue(result.wasSuccessful(), f"test_check_ext_zero_link failed: {result.errors + result.failures}")
 
+    def test_drag_zero_link_suite(self):
+        import test_check_drag_zero_link
+        suite = unittest.defaultTestLoader.loadTestsFromModule(test_check_drag_zero_link)
+        result = unittest.TestResult()
+        suite.run(result)
+        self.assertTrue(result.wasSuccessful(), f"test_check_drag_zero_link failed: {result.errors + result.failures}")
+
     # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
     def test_decisions_split_rule(self):

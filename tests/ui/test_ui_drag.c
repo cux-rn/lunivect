@@ -1655,6 +1655,8 @@ typedef struct DrHost {
     LnvResult result;
     uint64_t id;
     LnvUi *finish_in_start;
+    void (*run)(struct DrHost *h); /* the whole drag before `start` returns, as on Windows */
+    DrUi *from, *to;
 } DrHost;
 
 static void dr_host_prepare(void *user, LnvViewportId viewport)
@@ -1676,6 +1678,7 @@ static LnvResult dr_host_start(void *user, LnvViewportId viewport, const LnvData
     h->allowed = allowed;
     *out_drag_id = ++h->id;
     if (h->finish_in_start != NULL) LNV_CHECK_OK(lnv_ui_cancel_drag(h->finish_in_start));
+    if (h->run != NULL) h->run(h);
     return LNV_OK;
 }
 
@@ -1791,6 +1794,44 @@ static void test_two_uis(void)
     dr_host_release(&ha);
     dr_close(&a.f);
     dr_close(&b.f);
+}
+
+/* While the system drags, both windows go on, and the drop comes before the function that has started it returns. */
+static void dr_run_in_start(DrHost *h)
+{
+    LnvDropReply reply = dr_over(h->to, h, LNV_DROP_PHASE_OVER, 60.0f, 100.0f);
+    LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
+    reply = dr_over(h->to, h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_MOVE);
+    dr_step(h->from, 16);
+    dr_step(h->to, 700);
+    (void)dr_over(h->to, h, LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
+}
+
+static void test_inside_start(void)
+{
+    int same;
+    for (same = 0; same < 2; ++same) {
+        DrScene a, b;
+        DrHost h;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDragOutEventData end;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        h.run = dr_run_in_start;
+        h.from = &a.f;
+        h.to = same != 0 ? &a.f : &b.f;
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        LNV_CHECK_EQ_U64(h.started, 1u);
+        DR_EXPECT(h.to, "over(box new move app/card) over(box dwell move app/card) drop(box move app/card -)");
+        dr_step(&a.f, 16);
+        dr_host_release(&h);
+        end = dr_ended(&h, LNV_DRAG_ACTION_MOVE, true);
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        DR_EXPECT(&a.f, "finish(card move remove)");
+        dr_close(&a.f);
+        dr_close(&b.f);
+    }
 }
 
 static void test_other_programs_take_it(void)
@@ -2151,6 +2192,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.matching", test_matching},
     {"ui.drag.property_limits", test_property_limits},
     {"ui.drag.two_uis", test_two_uis},
+    {"ui.drag.inside_start", test_inside_start},
     {"ui.drag.other_programs_take_it", test_other_programs_take_it},
     {"ui.drag.host_cannot", test_host_cannot},
     {"ui.drag.cancel_outside", test_cancel_outside},

@@ -177,4 +177,76 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 
 在 Windows 上，`Lunivect::App` 自动将 UI 语义树桥接到 UI Automation（支持 11 项控件模式、`SplitView`/`TabView` 虚拟子节点、`ListView` 集合位置、`TextField` 文本范围与密码保护、150% DPI 屏幕坐标换算），应用只需为自定义/图标控件设置清晰的 `LNV_PROP_ACCESSIBLE_NAME`（及自定义控件类回调中的 `LnvSemanticInfo` / `LnvSemanticRole`）即可。
 
+## 3.7 拖放
+
+把一个控件拖到另一个上。默认是关的，先打开一次；不打开的程序里没有这部分代码：
+
+```c
+LnvApp *app = (LnvApp *)my_window_ctx;
+(void)lnv_app_enable_drag_drop(app, 0u); /* 所有窗口，包括以后创建的；不用 App 时用 lnv_ui_enable_drag_drop */
+```
+
+要写三件事：来源在 `onDragPrepare` 里说拖的是什么，目标用 `dropTypes` 说收什么，目标在 `onDrop` 里把它加进自己的数据。允许“移动”时，来源再加一个 `onDragFinish`。
+
+```c
+static void on_song_drag(LnvUi *ui, LnvUiEvent *event, void *user) /* onDragPrepare */
+{
+    LnvUiDragDesc d = lnv_ui_drag_desc_default(); /* 复制和移动都允许 */
+    d.local_type = "app/song";                    /* 自己起的名字，目标的 dropTypes 里写同一个 */
+    d.local = user;                               /* 对象本身，不转成文字；要活到 onDragFinish */
+    d.text = (const char *)user;                  /* 给只收文字的目标；这里的对象就是歌名 */
+    (void)lnv_ui_start_drag(ui, event->current, &d);
+}
+
+static void on_playlist_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop */
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)event->args;
+    void **playlist_slot = (void **)user;
+    if (a->result != LNV_OK || a->local == NULL) {
+        (void)lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL); /* 没有收下：来源不会删掉原来的 */
+        return;
+    }
+    *playlist_slot = a->local; /* 目标只管加 */
+}
+
+static void on_song_drag_finish(LnvUi *ui, LnvUiEvent *event, void *user) /* onDragFinish，每次拖动恰好一次 */
+{
+    const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)event->args;
+    LNV_UNUSED(user);
+    if (a->remove_source) lnv_node_destroy(ui, event->current); /* 来源只管删，而且只看这一个标志 */
+}
+```
+
+```c
+static char song[] = "Seven Hills"; /* 应用自己的数据 */
+static void *playlist = NULL;
+LnvNode card = lnv_ui_find(ui, lnv_ui_root(ui), "song");
+LnvNode list = lnv_ui_find(ui, lnv_ui_root(ui), "playlist");
+(void)lnv_node_on(ui, card, LNV_UI_EVENT_DRAG_PREPARE, 0u, on_song_drag, song, NULL);
+(void)lnv_node_on(ui, card, LNV_UI_EVENT_DRAG_FINISH, 0u, on_song_drag_finish, NULL, NULL);
+(void)lnv_node_set_string(ui, list, LNV_PROP_DROP_TYPES, "app/song, text/plain"); /* 靠前的优先 */
+(void)lnv_node_on(ui, list, LNV_UI_EVENT_DROP, 0u, on_playlist_drop, &playlist, NULL);
+```
+
+`.lnvl` 里目标也可以直接写：
+
+```lnvl
+--! lnvl 1
+{ Panel; id = "playlist";
+    dropTypes = "app/song, text/plain";
+    dropActions = { "copy" };
+    onDrop = "on_playlist_drop";
+}
+```
+
+- **不用自己做的**：预览（来源的样子跟着鼠标走）、个数角标、目标的高亮、靠近滚动区边缘时滚动、Esc 取消、触摸时长按才拿起。
+- **动作**：默认是移动。Windows 和 Linux 上按住 Ctrl 是复制，Shift 是移动，两个一起是链接；macOS 上是 Option、Command、Control。目标的 `dropActions` 和来源的 `allowed` 都允许的才会出现。
+- **要按位置决定收不收**，写 `onDragOver`，在里面调用 `lnv_ui_drop_accept`；拒绝之后会继续问外层的容器。松开之前只知道类型，不知道内容。
+- **`onDrop` 里不要等用户**。先记下内容，返回之后再弹对话框。
+- **自定义控件**如果自己要用拖动手势，在 `onDragPrepare` 里设 `event->handled = true`，外面的卡片就不会被拖走。在内置的滑块、分隔条、文本框里按住拖动，本来就不会拖走外面的卡片。
+- **自己的预览**：把一个不在树里的节点交给 `LnvUiDragDesc::preview`。
+- **样子**可以在主题里改：状态 `:dropTarget`（正要放上去的目标）和 `:dragged`（被拖走的来源），令牌 `drag.lineColor`、`drag.lineWidth`、`drag.sourceOpacity`。
+
+现在只能在同一个窗口里拖。拖到别的窗口、和别的程序互相拖、列表换位置还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

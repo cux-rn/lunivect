@@ -97,7 +97,7 @@ LNV_INLINE LnvUiDragDesc lnv_ui_drag_desc_default(void)
  * @thread owner-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (not enabled, no pointer is
  *         down, or the UI can only be read now), LNV_ERR_BUSY (a drag is running), LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Copies `desc`; takes over `desc->offer` on LNV_OK; borrows `desc->local` until onDragFinish.
  * @stability experimental
  */
@@ -162,6 +162,8 @@ typedef uint32_t LnvDragOverFlags;
 /**
  * args of onDragOver, which a control with a matching `dropTypes` gets when the drag enters or moves, when the modifier
  * keys change, and when something else is below the pointer after scrolling. After it either onDragLeave or onDrop follows.
+ * A target that the pointer has left gets onDragLeave before the next one is asked. When a control inside a target takes
+ * over, it has to be asked first: its onDragOver comes before the onDragLeave of the outer one.
  * @stability experimental
  */
 typedef struct LnvDragOverEventArgs {
@@ -205,7 +207,7 @@ typedef struct LnvDropEventArgs {
  * LNV_DRAG_ACTION_NONE. After a refusal the parents are asked, unless the handler also sets `handled`. Without a call
  * the proposed action and type are accepted. The answer holds until the next onDragOver.
  * onDrop: LNV_DRAG_ACTION_NONE says that nothing was taken after all; the source then keeps the original. A control
- * without a handler of onDrop never takes anything.
+ * without a handler of onDrop never takes anything. `type` has to be NULL, the content is there already.
  * @thread owner-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (an action or type that is not on offer), LNV_ERR_PRECONDITION (outside of
  *         those two events), LNV_ERR_WRONG_THREAD.
@@ -226,8 +228,10 @@ typedef struct LnvUiDragHost {
     /* A drag has begun that may leave the window: get its picture ready with lnv_ui_draw_drag_image. Optional. */
     void (*prepare)(void *user, LnvViewportId viewport);
     /* The pointer has left the window: go on as a drag of the system. Called at the end of lnv_ui_update. On LNV_OK the
-     * host takes over `offer`, reports the end with lnv_ui_drag_out_finished, and gives `session` back in LnvDropInput
-     * when the drag comes over a window of this program. After an error it owns nothing, and the drag goes on inside. */
+     * host takes over `offer`, gives `session` back in LnvDropInput when the drag comes over a window of this program,
+     * and reports the end with lnv_ui_drag_out_finished after `start` has returned. It may update and draw the UI and call
+     * lnv_ui_drop_input before that, as Windows wants it, but not destroy the UI. After an error it owns nothing, and the
+     * drag goes on inside. */
     LnvResult (*start)(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed,
                        void *session, uint64_t *out_drag_id);
     /* End the drag. Optional. lnv_ui_drag_out_finished may still be called for it. */
