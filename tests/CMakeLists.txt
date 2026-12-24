@@ -31,6 +31,11 @@ add_executable(lnv_unit_tests
     unit/test_jobs.c
     unit/test_undo.c
     unit/test_transfer.c
+    unit/test_url.c
+    unit/url_rules_windows.c
+    unit/url_rules_posix.c
+    unit/test_mime.c
+    unit/mime_table.c
     unit/test_settings.c
     unit/test_fx01_core.c
     unit/test_path_ops.c
@@ -45,13 +50,16 @@ add_executable(lnv_unit_tests
     unit/settings_faults.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
+if(NOT ANDROID AND NOT IOS)
+    target_compile_definitions(lnv_unit_tests PRIVATE LNV_MIME_SAMPLES_DIR="${PROJECT_SOURCE_DIR}")
+endif()
 if(WIN32)
     target_compile_definitions(lnv_unit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files files_ops transfer)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()

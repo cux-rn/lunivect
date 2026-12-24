@@ -168,7 +168,150 @@ static void test_transfer_round_trip(void)
 #endif
 }
 
+/* The encoder as it was before it shared the characters with lnv_url_append_encoded: what other programs get stays the same. */
+static bool tr_before_is_drive(const char *path, size_t len)
+{
+    return len >= 3u && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+}
+
+static bool tr_before_unreserved(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           c == '-' || c == '.' || c == '_' || c == '~';
+}
+
+static LnvResult tr_before_encode(const char *const *paths, uint32_t count, size_t max_bytes,
+                                  char *out_buf, size_t out_cap, size_t *out_len)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t pos = 0u;
+    uint32_t i;
+
+    if (out_len != NULL) *out_len = 0u;
+    if (count > 0u && paths == NULL) return LNV_ERR_INVALID_ARGUMENT;
+
+    for (i = 0u; i < count; ++i) {
+        const char *fp = paths[i];
+        size_t flen = 0u;
+        size_t k;
+        bool is_drive;
+        bool is_unc;
+        size_t start_idx = 0u;
+        const char *prefix;
+        size_t prefix_len;
+
+        if (fp == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        while (flen <= LNV_TRANSFER_MAX_PATH_BYTES_ && fp[flen] != '\0') ++flen;
+        if (flen == 0u || flen > LNV_TRANSFER_MAX_PATH_BYTES_) return LNV_ERR_INVALID_ARGUMENT;
+        if (!lnv_utf8_validate(fp, flen, NULL)) return LNV_ERR_INVALID_ARGUMENT;
+        for (k = 0u; k < flen; ++k) {
+            unsigned char c = (unsigned char)fp[k];
+            if (c < 0x20u || c == 0x7Fu) return LNV_ERR_INVALID_ARGUMENT;
+        }
+        if (!lnv_transfer_is_abs_path_(fp, flen)) return LNV_ERR_INVALID_ARGUMENT;
+
+        is_drive = tr_before_is_drive(fp, flen);
+        is_unc = flen >= 3u && fp[0] == '\\' && fp[1] == '\\';
+        if (is_drive) {
+            prefix = "file:///";
+            prefix_len = 8u;
+            start_idx = 0u;
+        } else if (is_unc) {
+            prefix = "file://";
+            prefix_len = 7u;
+            start_idx = 2u;
+        } else {
+            prefix = "file://";
+            prefix_len = 7u;
+            start_idx = 0u;
+        }
+
+        if (lnv_add_overflow_size(pos, prefix_len, &pos)) return LNV_ERR_OVERFLOW;
+        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+        if (out_buf != NULL) {
+            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+            memcpy(out_buf + (pos - prefix_len), prefix, prefix_len);
+        }
+
+        for (k = start_idx; k < flen; ++k) {
+            unsigned char c = (unsigned char)fp[k];
+            if ((is_drive || is_unc) && c == '\\') c = '/';
+            if (tr_before_unreserved(c) || c == '/' || (is_drive && k == 1u && c == ':')) {
+                if (lnv_add_overflow_size(pos, 1u, &pos)) return LNV_ERR_OVERFLOW;
+                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+                if (out_buf != NULL) {
+                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+                    out_buf[pos - 1u] = (char)c;
+                }
+            } else {
+                if (lnv_add_overflow_size(pos, 3u, &pos)) return LNV_ERR_OVERFLOW;
+                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+                if (out_buf != NULL) {
+                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+                    out_buf[pos - 3u] = '%';
+                    out_buf[pos - 2u] = hex[(c >> 4u) & 0x0Fu];
+                    out_buf[pos - 1u] = hex[c & 0x0Fu];
+                }
+            }
+        }
+
+        if (lnv_add_overflow_size(pos, 2u, &pos)) return LNV_ERR_OVERFLOW;
+        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+        if (out_buf != NULL) {
+            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+            out_buf[pos - 2u] = '\r';
+            out_buf[pos - 1u] = '\n';
+        }
+    }
+
+    if (out_buf != NULL) {
+        if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+        out_buf[pos] = '\0';
+    }
+    if (out_len != NULL) *out_len = pos;
+    return LNV_OK;
+}
+
+static void test_transfer_same_bytes(void)
+{
+    static const char *const pieces[] = { "/", "\\", "C:", "c", ":", "\\\\", "?", "a", "Z", "0", "-._~", " ", "%", "#", "&", "\xE5\x9B\xBE", "\xFF", "\x01", "\x7F", "!$'()*+,;=@[]", "\"<>^`{|}" };
+    uint64_t state = 7u;
+    unsigned i, good = 0u;
+    for (i = 0u; i < 200000u; ++i) {
+        char text[3][96], now[1024], before[1024];
+        const char *paths[3];
+        const uint32_t count = i % 4u;
+        const size_t cap = i % 5u == 0u ? i / 5u % 300u + 1u : sizeof(now), max = i % 7u == 0u ? i / 7u % 300u : sizeof(now);
+        size_t now_len = 1u, before_len = 2u, k;
+        LnvResult a, b;
+        for (k = 0u; k < 3u; ++k) {
+            static const char *const starts[] = { "/", "C:\\", "\\\\s\\", "d:/", "" };
+            unsigned n;
+            state = state * 6364136223846793005ull + 1442695040888963407ull;
+            (void)snprintf(text[k], sizeof(text[k]), "%s", starts[(state >> 40) % 5u]);
+            for (n = (unsigned)(state >> 50) % 6u; n > 0u; --n) {
+                state = state * 6364136223846793005ull + 1442695040888963407ull;
+                {
+                    const size_t at = strlen(text[k]);
+                    (void)snprintf(text[k] + at, sizeof(text[k]) - at, "%s", pieces[(state >> 40) % LNV_ARRAY_COUNT(pieces)]);
+                }
+            }
+            paths[k] = text[k];
+        }
+        memset(now, 0, sizeof(now));
+        memset(before, 0, sizeof(before));
+        a = lnv_transfer_encode_uri_list_(paths, count, max, i % 3u != 0u ? now : NULL, cap, &now_len);
+        b = tr_before_encode(paths, count, max, i % 3u != 0u ? before : NULL, cap, &before_len);
+        if (a != b || now_len != before_len || (a == LNV_OK && strcmp(now, before) != 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "%u: %s, \"%s\", before %s, \"%s\"", i, lnv_result_name(a), now, lnv_result_name(b), before);
+        }
+        good += a == LNV_OK && count > 0u;
+    }
+    LNV_CHECK(good > 20000u);
+}
+
 LNV_TEST_SUITE(transfer) = {
+    {"transfer.same_bytes", test_transfer_same_bytes},
     {"transfer.round_trip", test_transfer_round_trip},
     {"transfer.decode", test_transfer_decode},
     {"transfer.limits", test_transfer_limits},

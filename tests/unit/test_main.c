@@ -28,6 +28,8 @@ LNV_DECLARE_SUITE(file_path)
 LNV_DECLARE_SUITE(files)
 LNV_DECLARE_SUITE(files_ops)
 LNV_DECLARE_SUITE(transfer)
+LNV_DECLARE_SUITE(url)
+LNV_DECLARE_SUITE(mime)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(base),    LNV_SUITE_REF(alloc), LNV_SUITE_REF(memory), LNV_SUITE_REF(containers),
@@ -37,6 +39,8 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(json),
     LNV_SUITE_REF(file_path), LNV_SUITE_REF(files), LNV_SUITE_REF(files_ops),
     LNV_SUITE_REF(transfer),
+    LNV_SUITE_REF(url),
+    LNV_SUITE_REF(mime),
 };
 
 int main(int argc, char **argv)
