@@ -411,6 +411,7 @@ static void test_names(void)
     LNV_CHECK_EQ_INT(lnv_os_new_path_("NUL", os), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_os_new_path_("NUL/", os), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_os_new_path_("...", os), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_os_path_("C:/a\xFF", os), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_OK(lnv_os_new_path_("NUL/a", os));
     LNV_CHECK_OK(lnv_os_new_path_(odd[7], os));
     LNV_CHECK_OK(lnv_os_new_path_(" a", os));
@@ -569,7 +570,7 @@ static void test_relative(void)
     /* The limit is for both together. */
     {
         static char text[LNV_FS_MAX_PATH_BYTES + 2u];
-        static wchar_t here[LNV_FS_MAX_PATH_BYTES], inner[LNV_FS_MAX_PATH_BYTES];
+        static wchar_t here[LNV_FS_MAX_PATH_BYTES], inner[LNV_OS_PATH_CHARS_];
         const DWORD units = GetCurrentDirectoryW(LNV_FS_MAX_PATH_BYTES, here);
         const int bytes = WideCharToMultiByte(CP_UTF8, 0u, here, -1, NULL, 0, NULL, NULL) - 1;
         const size_t len = LNV_FS_MAX_PATH_BYTES - (size_t)bytes - 1u;
@@ -586,9 +587,10 @@ static void test_relative(void)
         _snwprintf_s(inner, LNV_ARRAY_COUNT(inner), _TRUNCATE, L"%ls\\lnv_here_%lu_\xD800", here, (unsigned long)GetCurrentProcessId());
         LNV_REQUIRE(CreateDirectoryW(inner, NULL));
         LNV_CHECK(SetCurrentDirectoryW(inner));
-        (void)tf_stat("a", 0u, LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_os_path_("a", inner), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_EQ_U64(tf_stat("C:/", 0u, LNV_OK).type, LNV_FILE_TYPE_FOLDER);
         LNV_CHECK(SetCurrentDirectoryW(here));
+        _snwprintf_s(inner, LNV_ARRAY_COUNT(inner), _TRUNCATE, L"%ls\\lnv_here_%lu_\xD800", here, (unsigned long)GetCurrentProcessId());
         LNV_CHECK(RemoveDirectoryW(inner));
     }
 #endif

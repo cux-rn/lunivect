@@ -9,6 +9,12 @@
 
 LNV_STATIC_ASSERT(LNV_FS_MAX_PATH_BYTES == LNV_FILE_PATH_MAX_BYTES, "RFC-0039: one limit for paths");
 
+/* RFC-0039 section 9.1. */
+typedef struct OsPathResult_ {
+    uint16_t error;
+    int16_t result;
+} OsPathResult_;
+
 #if defined(LNV_PLATFORM_WINDOWS)
 
 /* "\\?\": the system takes the rest as it is, except that '/' separates nothing there. */
@@ -135,41 +141,37 @@ void lnv_os_path_free_(LnvOsPath_ *path)
     path->bytes = 0u;
 }
 
-LnvResult lnv_os_result_(uint32_t error)
-{
-    switch (error) {
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-    case ERROR_BAD_NETPATH:
-    case ERROR_BAD_NET_NAME:
-    case ERROR_CANT_RESOLVE_FILENAME: return LNV_ERR_NOT_FOUND;
-    case ERROR_ACCESS_DENIED:
-    case ERROR_WRITE_PROTECT: return LNV_ERR_ACCESS_DENIED;
-    case ERROR_SHARING_VIOLATION:
-    case ERROR_LOCK_VIOLATION:
-    case ERROR_DELETE_PENDING:
-    case ERROR_USER_MAPPED_FILE: return LNV_ERR_BUSY;
-    case ERROR_FILE_EXISTS:
-    case ERROR_ALREADY_EXISTS: return LNV_ERR_ALREADY_EXISTS;
-    case ERROR_DIR_NOT_EMPTY:
-    case ERROR_DIRECTORY: return LNV_ERR_PRECONDITION;
-    case ERROR_INVALID_FUNCTION:
-    case ERROR_NOT_SAME_DEVICE:
-    case ERROR_NOT_SUPPORTED: return LNV_ERR_UNSUPPORTED;
-    case ERROR_HANDLE_DISK_FULL:
-    case ERROR_DISK_FULL:
-    case ERROR_FILE_TOO_LARGE:
-    case ERROR_DISK_QUOTA_EXCEEDED: return LNV_ERR_NO_SPACE;
-    case ERROR_INVALID_PARAMETER:
-    case ERROR_INVALID_NAME: return LNV_ERR_INVALID_ARGUMENT;
-    case ERROR_TOO_MANY_OPEN_FILES:
-    case ERROR_FILENAME_EXCED_RANGE: return LNV_ERR_LIMIT_EXCEEDED;
-    case ERROR_NOT_ENOUGH_MEMORY:
-    case ERROR_OUTOFMEMORY: return LNV_ERR_OUT_OF_MEMORY;
-    case ERROR_REQUEST_ABORTED: return LNV_ERR_CANCELLED;
-    default: return LNV_ERR_IO;
-    }
-}
+static const OsPathResult_ os_path_results_[] = {
+    {ERROR_FILE_NOT_FOUND, LNV_ERR_NOT_FOUND},
+    {ERROR_PATH_NOT_FOUND, LNV_ERR_NOT_FOUND},
+    {ERROR_BAD_NETPATH, LNV_ERR_NOT_FOUND},
+    {ERROR_BAD_NET_NAME, LNV_ERR_NOT_FOUND},
+    {ERROR_CANT_RESOLVE_FILENAME, LNV_ERR_NOT_FOUND},
+    {ERROR_ACCESS_DENIED, LNV_ERR_ACCESS_DENIED},
+    {ERROR_WRITE_PROTECT, LNV_ERR_ACCESS_DENIED},
+    {ERROR_SHARING_VIOLATION, LNV_ERR_BUSY},
+    {ERROR_LOCK_VIOLATION, LNV_ERR_BUSY},
+    {ERROR_DELETE_PENDING, LNV_ERR_BUSY},
+    {ERROR_USER_MAPPED_FILE, LNV_ERR_BUSY},
+    {ERROR_FILE_EXISTS, LNV_ERR_ALREADY_EXISTS},
+    {ERROR_ALREADY_EXISTS, LNV_ERR_ALREADY_EXISTS},
+    {ERROR_DIR_NOT_EMPTY, LNV_ERR_PRECONDITION},
+    {ERROR_DIRECTORY, LNV_ERR_PRECONDITION},
+    {ERROR_INVALID_FUNCTION, LNV_ERR_UNSUPPORTED},
+    {ERROR_NOT_SAME_DEVICE, LNV_ERR_UNSUPPORTED},
+    {ERROR_NOT_SUPPORTED, LNV_ERR_UNSUPPORTED},
+    {ERROR_HANDLE_DISK_FULL, LNV_ERR_NO_SPACE},
+    {ERROR_DISK_FULL, LNV_ERR_NO_SPACE},
+    {ERROR_FILE_TOO_LARGE, LNV_ERR_NO_SPACE},
+    {ERROR_DISK_QUOTA_EXCEEDED, LNV_ERR_NO_SPACE},
+    {ERROR_INVALID_PARAMETER, LNV_ERR_INVALID_ARGUMENT},
+    {ERROR_INVALID_NAME, LNV_ERR_INVALID_ARGUMENT},
+    {ERROR_TOO_MANY_OPEN_FILES, LNV_ERR_LIMIT_EXCEEDED},
+    {ERROR_FILENAME_EXCED_RANGE, LNV_ERR_LIMIT_EXCEEDED},
+    {ERROR_NOT_ENOUGH_MEMORY, LNV_ERR_OUT_OF_MEMORY},
+    {ERROR_OUTOFMEMORY, LNV_ERR_OUT_OF_MEMORY},
+    {ERROR_REQUEST_ABORTED, LNV_ERR_CANCELLED}
+};
 
 #else
 
@@ -187,36 +189,39 @@ LnvResult lnv_os_path_(const char *path, char *out)
 /* Every name can be made here. */
 LnvResult lnv_os_new_path_(const char *path, char *out) { return lnv_os_path_(path, out); }
 
-LnvResult lnv_os_result_(uint32_t error)
-{
-    switch (error) {
-    case ENOENT:
-    case ENOTDIR:
-    case ELOOP: return LNV_ERR_NOT_FOUND;
-    case EACCES:
-    case EPERM:
-    case EROFS: return LNV_ERR_ACCESS_DENIED;
-    case EBUSY:
-    case ETXTBSY: return LNV_ERR_BUSY;
-    case EEXIST: return LNV_ERR_ALREADY_EXISTS;
-    case EISDIR:
-    case ENOTEMPTY: return LNV_ERR_PRECONDITION;
-    case EXDEV:
-#if EOPNOTSUPP != ENOTSUP
-    case EOPNOTSUPP:
-#endif
-    case ENOTSUP: return LNV_ERR_UNSUPPORTED;
-    case ENOSPC:
-    case EDQUOT:
-    case EFBIG: return LNV_ERR_NO_SPACE;
-    case EINVAL:
-    case EILSEQ: return LNV_ERR_INVALID_ARGUMENT;
-    case ENAMETOOLONG:
-    case EMFILE:
-    case ENFILE: return LNV_ERR_LIMIT_EXCEEDED;
-    case ENOMEM: return LNV_ERR_OUT_OF_MEMORY;
-    default: return LNV_ERR_IO;
-    }
-}
+static const OsPathResult_ os_path_results_[] = {
+    {ENOENT, LNV_ERR_NOT_FOUND},
+    {ENOTDIR, LNV_ERR_NOT_FOUND},
+    {ELOOP, LNV_ERR_NOT_FOUND},
+    {EACCES, LNV_ERR_ACCESS_DENIED},
+    {EPERM, LNV_ERR_ACCESS_DENIED},
+    {EROFS, LNV_ERR_ACCESS_DENIED},
+    {EBUSY, LNV_ERR_BUSY},
+    {ETXTBSY, LNV_ERR_BUSY},
+    {EEXIST, LNV_ERR_ALREADY_EXISTS},
+    {EISDIR, LNV_ERR_PRECONDITION},
+    {ENOTEMPTY, LNV_ERR_PRECONDITION},
+    {EXDEV, LNV_ERR_UNSUPPORTED},
+    {EOPNOTSUPP, LNV_ERR_UNSUPPORTED},
+    {ENOTSUP, LNV_ERR_UNSUPPORTED},
+    {ENOSPC, LNV_ERR_NO_SPACE},
+    {EDQUOT, LNV_ERR_NO_SPACE},
+    {EFBIG, LNV_ERR_NO_SPACE},
+    {EINVAL, LNV_ERR_INVALID_ARGUMENT},
+    {EILSEQ, LNV_ERR_INVALID_ARGUMENT},
+    {ENAMETOOLONG, LNV_ERR_LIMIT_EXCEEDED},
+    {EMFILE, LNV_ERR_LIMIT_EXCEEDED},
+    {ENFILE, LNV_ERR_LIMIT_EXCEEDED},
+    {ENOMEM, LNV_ERR_OUT_OF_MEMORY}
+};
 
 #endif
+
+LnvResult lnv_os_result_(uint32_t error)
+{
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(os_path_results_); ++i) {
+        if (os_path_results_[i].error == error) return os_path_results_[i].result;
+    }
+    return LNV_ERR_IO;
+}

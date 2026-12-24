@@ -155,8 +155,6 @@ static LnvResult files_open_folder_(const wchar_t *path, bool follow, HANDLE *ou
         /* A file that is in use, or that this user may not read: then it matters more that it is no folder. */
         if ((r == LNV_ERR_BUSY || r == LNV_ERR_ACCESS_DENIED) && files_path_info_(path, follow, info) == LNV_OK &&
             info->type != LNV_FILE_TYPE_FOLDER) r = LNV_ERR_PRECONDITION;
-        /* A junction leads to a file: here, or further up. */
-        else if (r == LNV_ERR_PRECONDITION && files_path_info_(path, false, info) != LNV_OK) r = LNV_ERR_NOT_FOUND;
         return r;
     }
     r = files_handle_info_(h, info, &reparse);
