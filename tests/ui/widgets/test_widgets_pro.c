@@ -1711,6 +1711,77 @@ static void cb_no_handler_(LnvUi *ui, LnvUiEvent *event, void *user)
     LNV_UNUSED(user);
 }
 
+/* The box becomes editable while the user is typing: it takes over what it had, and leaves the field alone (KI-2046). Then the
+ * user goes back, or on. Without memory it is not editable, and the user types on. */
+static void test_pro_combo_box_editable_while_typing(void)
+{
+    static const char k_long[] = "a name that is longer than any of the buffers that the box has by now, which are of 64 bytes each";
+    static const char *const k_items[] = {"red", k_long, "blue"};
+    enum { ITEM, TEXT_OF_ITEM, OTHER_TEXT, NOTHING, KINDS };
+    static CbBound_ b;
+    int kind, go_on;
+    for (kind = 0; kind < KINDS; ++kind) {
+        const char *had = kind == NOTHING ? "" : kind == OTHER_TEXT ? "a text that is not in the list, and is too long for a buffer in "
+                                                                      "the structure of the box" : k_long;
+        const int32_t index = kind == ITEM || kind == TEXT_OF_ITEM ? 1 : -1;
+        int refused = 0;
+        for (go_on = 0; go_on < 2; ++go_on) {
+            int64_t at;
+            bool done = false;
+            for (at = -1; at < 200 && !done; ++at) {
+                LnvNode field;
+                LnvResult r;
+                LNV_REQUIRE(cb_bound_open_(&b, 0, ""));
+                LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+                LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+                if (kind == ITEM) LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1));
+                else if (kind != NOTHING) LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, had));
+                LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+                cb_bound_step_(&b);
+                field = lnv_node_first_child(b.f.ui, b.cb);
+                LNV_CHECK_OK(lnv_node_set_string(b.f.ui, field, LNV_PROP_TEXT, ""));
+                cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "e", 0u);
+                LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, field, LNV_PROP_TEXT, NULL), "e") == 0);
+                b.f.stats.fail_after = at;
+                r = lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true);
+                done = b.f.stats.fail_after > 0;
+                b.f.stats.fail_after = -1;
+                cb_bound_step_(&b);
+                LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, field, LNV_PROP_TEXT, NULL), "e") == 0);
+                LNV_CHECK_EQ_INT((int)lnv_node_get_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE), (int)(r == LNV_OK));
+                if (r != LNV_OK) {
+                    refused++;
+                    LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+                    LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+                }
+                cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "x", 0u);
+                LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, field, LNV_PROP_TEXT, NULL), "ex") == 0);
+                LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), index);
+                if (go_on != 0) {
+                    cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_RETURN);
+                    LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL), "ex") == 0);
+                    LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), -1);
+                } else {
+                    cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+                    cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+                    LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, field, LNV_PROP_TEXT, NULL), had) == 0);
+                    LNV_CHECK(cb_shows_(b.f.ui, b.cb, had));
+                    LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), index);
+                }
+                cb_bound_close_(&b);
+                if (lnv_test_current_failed()) {
+                    printf("    kind %d, going on %d, allocation %d\n", kind, go_on, (int)at);
+                    return;
+                }
+            }
+            LNV_CHECK(done);
+        }
+        if ((refused > 0) != (kind != NOTHING)) { /* there is nothing to take over then */
+            lnv_test_failf(__FILE__, __LINE__, "kind %d: %d times without memory", kind, refused);
+        }
+    }
+}
+
 /* `editable` or `filterable` without memory: refused, and the box is as it was, or there is a whole input field. */
 static void test_pro_combo_box_editable_oom(void)
 {
@@ -1926,7 +1997,7 @@ static void test_pro_combo_box_editable_again_on_focus(void)
         LNV_CHECK(v.u.str.len == 5u && memcmp(v.u.str.ptr, "green", 5u) == 0);
         cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
         cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
-        if ((k & 1) == 0) CB_IS("green", 1, 1, "green"); /* else the field is empty: KI-2046 */
+        CB_IS("green", 1, 1, "green");
         cb_bound_close_(&b);
     }
 }
@@ -19078,6 +19149,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_changed_by_its_model", test_pro_combo_box_changed_by_its_model},
     {"ui.pro.combo_box_return_oom", test_pro_combo_box_return_oom},
     {"ui.pro.combo_box_editable_oom", test_pro_combo_box_editable_oom},
+    {"ui.pro.combo_box_editable_while_typing", test_pro_combo_box_editable_while_typing},
     {"ui.pro.combo_box_not_editable_oom", test_pro_combo_box_not_editable_oom},
     {"ui.pro.combo_box_editable_again_on_focus", test_pro_combo_box_editable_again_on_focus},
     {"ui.pro.combo_box_editable_too_deep", test_pro_combo_box_editable_too_deep},

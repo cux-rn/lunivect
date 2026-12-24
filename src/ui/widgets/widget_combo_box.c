@@ -1221,14 +1221,16 @@ static LnvResult lnv_wcb_create_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
 }
 
 /* Shows in the input field what the box has: the text that it has taken over, the selected item, or else the property `text`,
- * which was set before `editable`; a layout always does so if it is bound. An editable box takes it over. */
-static LnvResult lnv_wcb_fill_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st)
+ * which was set before `editable`; a layout always does so if it is bound. An editable box takes it over. `typing`: the field
+ * has what the user is typing, and only this is done, to have it when the user goes back. */
+static LnvResult lnv_wcb_fill_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, bool typing)
 {
     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
     const bool editable = lnv_wcb_is_editable_(ui, cn);
     size_t len = 0u;
     const char *txt = "";
     LnvResult r = LNV_OK;
+    if (typing && (!editable || st->editable_text_len > 0u)) return LNV_OK;
     if ((!editable || st->editable_text_len == 0u) && st->selected_index >= 0 &&
         (uint32_t)st->selected_index < lnv_wcb_total_count_(st)) {
         LnvStrBuf sb;
@@ -1242,7 +1244,7 @@ static LnvResult lnv_wcb_fill_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *
                 r = LNV_ERR_OUT_OF_MEMORY;
             }
         }
-        if (r == LNV_OK) r = lnv_wcb_sync_tf_text_(ui, node, st, txt, len);
+        if (r == LNV_OK && !typing) r = lnv_wcb_sync_tf_text_(ui, node, st, txt, len);
         if (r == LNV_OK && !editable && st->model != NULL) { /* it can have changed when there was no memory for it */
             const char *old = st->sem_value_buf != NULL ? st->sem_value_buf : "";
             if (!lnv_wcb_str_eq_(old, strlen(old), txt, len)) {
@@ -1259,10 +1261,12 @@ static LnvResult lnv_wcb_fill_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *
     if (!editable) return lnv_wcb_sync_tf_text_(ui, node, st, "", 0u);
     if (st->editable_text_len > 0u) return lnv_wcb_sync_tf_text_(ui, node, st, st->editable_text, st->editable_text_len);
     txt = lnv_wcb_str_(ui, cn, LNV_PROP_TEXT, &len); /* none: selectedIndex can be waiting for its item */
-    r = lnv_wcb_sync_tf_text_(ui, node, st, txt, len);
+    if (!typing) r = lnv_wcb_sync_tf_text_(ui, node, st, txt, len);
     if (r != LNV_OK || len == 0u) return r;
     r = lnv_wcb_take_text_(ui, node, &st);
-    if (r != LNV_OK && r != LNV_ERR_STALE_HANDLE) (void)lnv_wcb_sync_tf_text_(ui, node, st, "", 0u);
+    if (r == LNV_ERR_STALE_HANDLE) return r;
+    if (typing) st->user_edited_text = true;
+    else if (r != LNV_OK) (void)lnv_wcb_sync_tf_text_(ui, node, st, "", 0u);
     return r;
 }
 
@@ -1290,8 +1294,8 @@ static LnvResult lnv_wcb_make_input_(LnvUi *ui, LnvNode node, LnvUiComboBoxState
         }
     }
     if (created) r = lnv_wcb_create_tf_(ui, node, st);
-    if (r == LNV_OK && (created || !st->user_edited_text)) {
-        r = lnv_wcb_fill_tf_(ui, node, st);
+    if (r == LNV_OK) {
+        r = lnv_wcb_fill_tf_(ui, node, st, !created && st->user_edited_text);
         if (r == LNV_OK) {
             lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
         }
