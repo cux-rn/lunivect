@@ -504,11 +504,13 @@ bool lnv_uidrag_hook_has_row_(const LnvUi *ui, uint32_t row)
 
 /* ==== The picture ============================================================================ */
 
-void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list)
+void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d)
 {
     LnvVec parts = d->parts;
+    LnvNode list = d->parts_of;
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, lnv_ui_get_node_(ui, list));
     size_t i;
+    if (parts.count == 0u) return;
     lnv_vec_init(&d->parts, ui->alloc, sizeof(LnvUiRowPart_), LNV_ALIGNOF(LnvUiRowPart_));
     ui->callback_depth++;
     for (i = 0u; i < parts.count; ++i) {
@@ -526,7 +528,7 @@ void lnv_uidrag_hook_unmake_(LnvUi *ui, LnvNode list)
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     if (d->own == NULL || !d->own->follows || d->own->items.list.id != list.id) return;
     d->parts_made = false;
-    lnv_uidrag_unmake_parts_(ui, d, list);
+    lnv_uidrag_unmake_parts_(ui, d);
 }
 
 void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
@@ -537,7 +539,7 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
     LnvVec parts;
     LnvVec2 size = lnv_vec2(0.0f, 0.0f);
     if (hooks == NULL || d->own->items.range_count == 0u) return;
-    lnv_uidrag_unmake_parts_(ui, d, list);
+    lnv_uidrag_unmake_parts_(ui, d);
     if (d->serial != serial || d->own->items.range_count == 0u) return;
     d->parts_made = true; /* also if it fails: there is a number to be seen then */
     row = d->pressed_row != LNV_LIST_NO_INDEX ? d->pressed_row : d->own->items.ranges[0].first;
@@ -548,10 +550,11 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
     {   /* Whatever has been made belongs to the drag, or goes back at once if that is over. */
         LnvVec old = d->parts;
         d->parts = parts;
+        d->parts_of = list;
         d->parts_size = size;
         lnv_vec_destroy(&old);
     }
-    if (d->serial != serial) lnv_uidrag_unmake_parts_(ui, d, list);
+    if (d->serial != serial) lnv_uidrag_unmake_parts_(ui, d);
 }
 
 /* ==== Telling users of a screen reader ======================================================= */

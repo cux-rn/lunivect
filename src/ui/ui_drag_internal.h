@@ -111,6 +111,7 @@ typedef struct LnvUiDrag_ {
     uint32_t pressed_row;        /* of a list, or LNV_LIST_NO_INDEX */
     uint64_t pressed_key;
     LnvVec parts;                /* LnvUiRowPart_: the picture of that row */
+    LnvNode parts_of;            /* the list that has made them */
     LnvVec2 parts_size;
     bool parts_made;             /* or tried */
     bool rows_lost;              /* none is left, or nobody knows where they are: the next update cancels the drag */
@@ -237,7 +238,7 @@ void lnv_uidrag_hook_unmake_(LnvUi *ui, LnvNode list);
 LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
 /* The picture of the row that was pressed. Both run code of the application. */
 void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d);
-void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list);
+void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d);
 /* Tells users of a screen reader: `text` is LNV_UI_STR_*. */
 void lnv_uidrag_say_(LnvUi *ui, LnvNode node, uint32_t text, uint32_t a, uint32_t b);
 /* The first of `items` when they are dropped in front of row `to`. */

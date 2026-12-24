@@ -704,7 +704,7 @@ void lnv_ui_destroy(LnvUi *ui)
         ui->fonts = NULL;
     }
     lnv_uireg_destroy_(ui);
-    for (cursor = 0u; cursor < 8u; ++cursor) {
+    for (cursor = 0u; cursor < LNV_UI_BUILTIN_STR_COUNT_; ++cursor) {
         if (ui->string_overrides[cursor] != NULL) {
             lnv_free(alloc, ui->string_overrides[cursor], ui->string_override_caps[cursor], 1u);
             ui->string_overrides[cursor] = NULL;

@@ -1156,6 +1156,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
 
     if (c->kind == LNV_LIST_CHANGE_UPDATE) {
         if (c->count == 0u) return;
+        lnv_wlv_tell_drag_(st, c);
         for (i = 0u; i < st->active.count; ++i) {
             LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
             if (!a->pending_recycle && a->index >= c->index && a->index < c->index + c->count) {
