@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "media_internal.h"
+#include "../core/os_path.h"
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -829,28 +830,22 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
     if (fs == NULL || fs == native_fs) {
         /* RFC-0013 §1.1: direct 64-bit random OS file I/O (never mmap), supports RF64 > 4 GiB & Android fd. */
 #if defined(_WIN32)
-        int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-        wchar_t *wpath;
-        HANDLE h;
+        LnvOsPath_ os;
+        HANDLE h = INVALID_HANDLE_VALUE;
         LARGE_INTEGER fsz;
-        if (wlen <= 0) {
-            lnv_free(alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
-            return LNV_ERR_INVALID_ARGUMENT;
+        LnvResult opened = lnv_os_path_system_(alloc, path, false, &os);
+        if (opened == LNV_OK) {
+            h = CreateFileW(os.text, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h == INVALID_HANDLE_VALUE) {
+                const DWORD err = GetLastError();
+                opened = err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ? LNV_ERR_NOT_FOUND : LNV_ERR_IO;
+            }
         }
-        wpath = (wchar_t *)lnv_alloc(alloc, (size_t)wlen * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        if (wpath == NULL) {
+        lnv_os_path_free_(&os);
+        if (opened != LNV_OK) {
             lnv_free(alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wlen);
-        h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        lnv_free(alloc, wpath, (size_t)wlen * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        if (h == INVALID_HANDLE_VALUE) {
-            DWORD err = GetLastError();
-            lnv_free(alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
-            return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
-                 ? LNV_ERR_NOT_FOUND : LNV_ERR_IO;
+            return opened;
         }
         if (!GetFileSizeEx(h, &fsz)) {
             CloseHandle(h);

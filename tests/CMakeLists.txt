@@ -37,7 +37,10 @@ add_executable(lnv_unit_tests
     unit/test_json.c
     unit/test_file_path.c
     unit/file_path_rules_windows.c
-    unit/file_path_rules_posix.c)
+    unit/file_path_rules_posix.c
+    unit/test_files.c
+    unit/files_fixture.c
+    unit/files_faults.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -46,7 +49,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path transfer)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -644,6 +647,7 @@ if(TARGET Lunivect::Media)
         media/test_media_subtitle.c
         media/test_media_player.c
         media/test_media_player_transport.c
+        unit/files_fixture.c
         unit/lnv_test_runner.c)
     if(APPLE)
         list(APPEND _lnv_media_test_srcs media/test_media_video_apple.m)
@@ -970,7 +974,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_menu_windows.c unit/lnv_test_runner.c)
+        app/test_app_menu_windows.c unit/files_fixture.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)

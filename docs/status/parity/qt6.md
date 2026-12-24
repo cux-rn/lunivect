@@ -42,8 +42,8 @@
 | `QVector` / `QHash` / `QQueue` | 通用动态数组、哈希表与无锁队列 | implemented | `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue` | 显式分配器与溢出检查 |
 | `QString` / `QStringBuilder` / `QByteArray` | UTF-8 字符串视图、可变缓冲与驻留表 | implemented | `LnvStr`, `LnvStrBuf`, `LnvStrIntern` | 统一 UTF-8，无 UTF-16 隐式转换 |
 | `QThread` / `QMutex` / `QWaitCondition` / `QThreadPool` | 线程、锁、条件变量、信号量与任务池 | implemented | `LnvThread`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvJobPool` | 另有 `LnvAtomicU32` / `LnvAtomicU64`；优先级抢占与异步 I/O 见 `T5-REF-02` |
-| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举、元信息和文件操作见 `T5-PAR-01`（`RFC-0039`） |
-| `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | planned | `T5-PAR-01` | 1.0 核心：目录枚举、元信息、改名、复制、删除归 `Core`，接口见 `RFC-0039` §4；路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
+| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举和元信息见下一行；新建、改名、删除、复制见 `T5-PAR-01`（`RFC-0039`）。Windows 上不限 260 个字符 |
+| `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。改名、复制、删除还没有，归 `T5-PAR-01`；路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
 | `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | planned | `T5-PAR-01` | 1.0 核心 `Platform`，接口见 `RFC-0039` §8 |
 | `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
@@ -165,7 +165,7 @@
 
 ### A. 1.0 框架核心（仅放应用自己做不了的底层能力）
 
-1. `T5-PAR-01` / `T5-REF-01`：目录枚举、文件元信息与文件操作（`Core`，`RFC-0039`）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现）。
+1. `T5-PAR-01` / `T5-REF-01`：目录枚举与文件元信息（`Core`，`RFC-0039`，已实现）、文件操作（同上）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现）。
 2. `T5-PAR-03`：公开 JSON 读写 API（`RFC-0039`，已实现）。
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
 4. `T5-REF-02`：优先级分层任务系统与可取消异步文件 I/O（需 RFC）。

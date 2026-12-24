@@ -17,6 +17,9 @@ import sys
 PARTS = {
     "JSON, reading": r"\b_?lnv_json_(?:parse|doc|root|type|count|at|key_at|find|get)\w*",
     "JSON, writing": r"\b_?lnv_json_(?:write|begin|end)\w*",
+    "paths as text": r"\b_?lnv_file_path_\w*",
+    "natural order": r"\b_?lnv_str_cmp_natural\b",
+    "files and folders": r"\b_?lnv_(?:fs_stat|dir_(?:open|next|entry_info|skipped|close)|os_path|os_result)\w*",
 }
 
 

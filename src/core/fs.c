@@ -6,6 +6,7 @@
 #include "lunivect/core/text.h"
 #include "lunivect/core/time.h"
 #include "os.h"
+#include "os_path.h"
 
 #include <string.h>
 
@@ -36,7 +37,7 @@ static bool lnv_fs_ieq_(const char *a, size_t len, const char *lit)
 }
 
 /* Windows reserves these device names regardless of extension ("con.txt" opens CON). */
-static bool lnv_fs_is_device_name_(const char *seg, size_t len)
+bool lnv_fs_is_device_name_(const char *seg, size_t len)
 {
     static const char *const names[] = {"con", "prn", "aux", "nul", "conin$", "conout$"};
     size_t base = 0, i;
@@ -159,32 +160,21 @@ static LnvResult lnv_fs_win_error_(DWORD e)
 
 static LnvResult lnv_fs_native_open_(void *user, const char *path, LnvFile **out_file)
 {
-    WCHAR wide_stack[512];
-    WCHAR *wide = wide_stack;
-    size_t len = strlen(path), wlen = 0;
-    HANDLE h;
+    LnvOsPath_ os;
+    HANDLE h = INVALID_HANDLE_VALUE;
     LnvResult r;
-    const LnvAllocator *a = lnv_default_allocator();
     LNV_UNUSED(user);
     *out_file = NULL;
-    r = lnv_utf8_to_utf16(path, len, NULL, 0, &wlen);
-    if (r != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
-    if (wlen >= 32767u) return LNV_ERR_LIMIT_EXCEEDED;
-    if (wlen + 1u > LNV_ARRAY_COUNT(wide_stack)) {
-        wide = (WCHAR *)lnv_alloc_array(a, wlen + 1u, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        if (wide == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    }
-    (void)lnv_utf8_to_utf16(path, len, (uint16_t *)wide, wlen, &wlen);
-    wide[wlen] = 0;
-    h = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
+    r = lnv_os_path_system_(lnv_default_allocator(), path, false, &os);
+    if (r == LNV_OK) h = CreateFileW(os.text, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (r == LNV_OK && h == INVALID_HANDLE_VALUE) {
         /* A directory cannot be opened like this. The other systems call that "not found". */
         const DWORD err = GetLastError();
-        const DWORD attributes = err == ERROR_ACCESS_DENIED ? GetFileAttributesW(wide) : INVALID_FILE_ATTRIBUTES;
+        const DWORD attributes = err == ERROR_ACCESS_DENIED ? GetFileAttributesW(os.text) : INVALID_FILE_ATTRIBUTES;
         const bool folder = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
         r = folder ? LNV_ERR_NOT_FOUND : lnv_fs_win_error_(err);
     }
-    if (wide != wide_stack) lnv_free(a, wide, (wlen + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+    lnv_os_path_free_(&os);
     if (r != LNV_OK) return r;
     *out_file = (LnvFile *)(void *)h;
     return LNV_OK;
@@ -307,26 +297,24 @@ static void lnv_fs_final_path_free_(WCHAR *path, const WCHAR *stack_buf, DWORD c
  * means the request only worked because of case folding, an 8.3 alias or a link (KI-008, KI-080).
  * The root itself may be reached through a link: its final path is resolved on every open.
  */
-static LnvResult lnv_fs_check_exact_name_(HANDLE h, const char *root, size_t root_len, const char *rel,
-                                          size_t rel_len)
+static LnvResult lnv_fs_check_exact_name_(HANDLE h, const char *root, const char *rel, size_t rel_len)
 {
     WCHAR file_stack[1024], root_stack[512];
-    WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u], root_w[LNV_PATH_MAX_BYTES + 1u];
+    WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u];
+    LnvOsPath_ os;
     WCHAR *file_path = file_stack, *root_path = root_stack;
     DWORD file_cap = (DWORD)LNV_ARRAY_COUNT(file_stack), root_cap = (DWORD)LNV_ARRAY_COUNT(root_stack);
     DWORD n = 0, rn = 0;
-    size_t wlen = 0, root_wlen = 0, sep, i;
+    size_t wlen = 0, sep, i;
     HANDLE root_h;
     LnvResult r;
-    if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)rel_w, LNV_ARRAY_COUNT(rel_w), &wlen) != LNV_OK ||
-        lnv_utf8_to_utf16(root, root_len, (uint16_t *)root_w, LNV_ARRAY_COUNT(root_w) - 1u, &root_wlen) != LNV_OK) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-    root_w[root_wlen] = 0;
+    if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)rel_w, LNV_ARRAY_COUNT(rel_w), &wlen) != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
     for (i = 0; i < wlen; ++i) {
         if (rel_w[i] == L'/') rel_w[i] = L'\\';
     }
-    root_h = CreateFileW(root_w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+    r = lnv_os_path_system_(lnv_default_allocator(), root, false, &os);     /* a root is short: this allocates nothing */
+    if (r != LNV_OK) return r;
+    root_h = CreateFileW(os.text, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (root_h == INVALID_HANDLE_VALUE) return lnv_fs_win_error_(GetLastError());
     r = lnv_fs_final_path_(root_h, root_stack, root_cap, &root_path, &root_cap, &rn);
@@ -723,7 +711,7 @@ static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_fi
         memcpy(full + fs->root_len_ + 1u, rel, rel_len + 1u);
         r = lnv_fs_native_open_(NULL, full, out_file);
         if (r == LNV_OK) {
-            r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, fs->root_, fs->root_len_, rel, rel_len);
+            r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, fs->root_, rel, rel_len);
             if (r != LNV_OK) {
                 lnv_fs_native_close_(NULL, *out_file);
                 *out_file = NULL;

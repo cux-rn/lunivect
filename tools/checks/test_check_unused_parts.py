@@ -11,6 +11,9 @@ MSVC_UNUSED = " 0001:00000010       lnv_version                0000000140001010 
 MSVC_USED = MSVC_UNUSED + """\
  0001:00000100       lnv_json_parse             0000000140001100 f   lunivect_core:json_read.c.obj
  0001:00000900       lnv_json_writer_init       0000000140001900 f   lunivect_core:json_write.c.obj
+ 0001:00000a00       lnv_file_path_normalize    0000000140001a00 f   lunivect_core:file_path.c.obj
+ 0001:00000b00       lnv_str_cmp_natural        0000000140001b00 f   lunivect_core:text_natural.c.obj
+ 0001:00000c00       lnv_dir_open               0000000140001c00 f   lunivect_core:files.c.obj
 """
 # GNU ld opened the object files for a function that was thrown away afterwards.
 GNU_UNUSED = """\
@@ -37,6 +40,12 @@ GNU_USED = GNU_UNUSED + """\
                 0x0000000000001140      0x5d2 liblunivect_core.a(json_read.c.o)
  .text.lnv_json_writer_init
                 0x0000000000001720       0x2c liblunivect_core.a(json_write.c.o)
+ .text.lnv_file_path_normalize
+                0x0000000000001750      0x100 liblunivect_core.a(file_path.c.o)
+ .text.lnv_str_cmp_natural
+                0x0000000000001850      0x100 liblunivect_core.a(text_natural.c.o)
+ .text.lnv_os_path_
+                0x0000000000001950      0x100 liblunivect_core.a(os_path.c.o)
 """
 APPLE_UNUSED = """\
 # Symbols:
@@ -46,7 +55,13 @@ APPLE_UNUSED = """\
 <<dead>>\t0x000005D0\t[  3] _lnv_json_parse
 <<dead>>\t0x0000002C\t[  4] _lnv_json_writer_init
 """
-APPLE_USED = "0x100003F30\t0x000005D0\t[  3] _lnv_json_parse\n0x100004500\t0x0000002C\t[  4] _lnv_json_writer_init\n" + APPLE_UNUSED
+APPLE_USED = """\
+0x100003F30\t0x000005D0\t[  3] _lnv_json_parse
+0x100004500\t0x0000002C\t[  4] _lnv_json_writer_init
+0x100004530\t0x00000100\t[  5] _lnv_file_path_normalize
+0x100004630\t0x00000100\t[  6] _lnv_str_cmp_natural
+0x100004730\t0x00000100\t[  7] _lnv_fs_stat
+""" + APPLE_UNUSED
 
 
 class TestCheckUnusedParts(unittest.TestCase):

@@ -7,6 +7,7 @@
 #include "lunivect/core/json.h"
 #include "lunivect/core/overflow.h"
 #include "lunivect/core/time.h"
+#include "os_path.h"
 
 #include <errno.h>
 #include <math.h>
@@ -1246,71 +1247,63 @@ static void st_reset_layer_(LnvSettings *s, LnvSettingsLayer layer, bool read_on
 
 /* ==== Filesystem, symlink resolution & atomic write ================================= */
 
+static bool st_is_sep_(char c)
+{
 #if defined(_WIN32)
-static LnvResult st_utf8_to_wide_(const LnvAllocator *alloc, const char *utf8,
-                                  wchar_t **out_w, size_t *out_chars)
+    if (c == '\\') return true;
+#endif
+    return c == '/';
+}
+
+static LnvResult st_join_(const LnvAllocator *alloc, const char *dir, size_t dir_len, const char *leaf, size_t leaf_len,
+                          char **out_path)
 {
-    size_t len = strlen(utf8);
-    size_t wlen = 0u;
-    LnvResult r = lnv_utf8_to_utf16(utf8, len, NULL, 0u, &wlen);
-    wchar_t *w;
-    if (r != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
-    w = (wchar_t *)lnv_alloc(alloc, (wlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-    if (w == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    r = lnv_utf8_to_utf16(utf8, len, (uint16_t *)w, wlen + 1u, &wlen);
-    if (r != LNV_OK) {
-        lnv_free(alloc, w, (wlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        return r;
-    }
-    w[wlen] = L'\0';
-    *out_w = w;
-    if (out_chars != NULL) *out_chars = wlen;
+    const bool need_sep = dir_len > 0u && !st_is_sep_(dir[dir_len - 1u]);
+    const size_t tot = dir_len + (need_sep ? 1u : 0u) + leaf_len;
+    char *p = (char *)lnv_alloc(alloc, tot + 1u, 1u);
+    if (p == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (dir_len > 0u) memcpy(p, dir, dir_len);
+    if (need_sep) p[dir_len] = '/';
+    if (leaf_len > 0u) memcpy(p + tot - leaf_len, leaf, leaf_len);
+    p[tot] = '\0';
+    *out_path = p;
     return LNV_OK;
 }
 
-static LnvResult st_wide_to_utf8_(const LnvAllocator *alloc, const wchar_t *w, size_t wlen,
-                                  char **out_utf8, size_t *out_len)
+/* Bytes of `path` in front of its last name, without the separator there unless it is the root. */
+static size_t st_dir_len_(const char *path)
 {
-    size_t ulen = 0u;
-    LnvResult r = lnv_utf16_to_utf8((const uint16_t *)w, wlen, NULL, 0u, &ulen);
-    char *u;
-    if (r != LNV_OK) return LNV_ERR_IO;
-    u = (char *)lnv_alloc(alloc, ulen + 1u, 1u);
-    if (u == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    r = lnv_utf16_to_utf8((const uint16_t *)w, wlen, u, ulen + 1u, &ulen);
-    if (r != LNV_OK) {
-        lnv_free(alloc, u, ulen + 1u, 1u);
-        return r;
-    }
-    u[ulen] = '\0';
-    *out_utf8 = u;
-    if (out_len != NULL) *out_len = ulen;
-    return LNV_OK;
+    size_t n = strlen(path);
+    while (n > 0u && !st_is_sep_(path[n - 1u])) --n;
+    return n > 1u ? n - 1u : n;
 }
 
-static LnvResult st_win_strip_ext_prefix_(const LnvAllocator *alloc, wchar_t *raw, DWORD raw_len,
-                                          char **out_utf8)
+#if defined(_WIN32)
+/* In this file LNV_ERR_LIMIT_EXCEEDED says that the contents are too large. A path that is too long cannot be opened, that is all. */
+static LnvResult st_win_path_(const LnvAllocator *alloc, const char *path, LnvOsPath_ *out)
 {
-    const wchar_t *p = raw;
-    size_t n = (size_t)raw_len;
-    if (n >= 8u && wcsncmp(p, L"\\\\?\\UNC\\", 8u) == 0) {
-        size_t need = n - 6u;
-        wchar_t *unc = (wchar_t *)lnv_alloc(alloc, (need + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        LnvResult r;
-        if (unc == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        unc[0] = L'\\';
-        unc[1] = L'\\';
-        memcpy(unc + 2u, p + 8u, (n - 8u) * sizeof(wchar_t));
-        unc[need] = L'\0';
-        r = st_wide_to_utf8_(alloc, unc, need, out_utf8, NULL);
-        lnv_free(alloc, unc, (need + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        return r;
+    const LnvResult r = lnv_os_path_system_(alloc, path, false, out);
+    return r == LNV_ERR_LIMIT_EXCEEDED ? LNV_ERR_IO : r;
+}
+
+/* UTF-8 of a path from the system, without the "\\?\" or "\??\" in front. */
+static LnvResult st_win_text_(const LnvAllocator *alloc, const wchar_t *w, size_t n, char **out_text)
+{
+    size_t len = 0u, share = 0u;
+    char *text;
+    if (n >= 4u && w[0] == L'\\' && (w[1] == L'\\' || w[1] == L'?') && w[2] == L'?' && w[3] == L'\\') {
+        share = n >= 8u && wcsncmp(w + 4u, L"UNC\\", 4u) == 0 ? 1u : 0u;    /* "\\?\UNC\server\a" is "\\server\a" */
+        w += share != 0u ? 7u : 4u;
+        n -= share != 0u ? 7u : 4u;
     }
-    if (n >= 4u && wcsncmp(p, L"\\\\?\\", 4u) == 0) {
-        p += 4u;
-        n -= 4u;
-    }
-    return st_wide_to_utf8_(alloc, p, n, out_utf8, NULL);
+    if (lnv_utf16_to_utf8((const uint16_t *)w, n, NULL, 0u, &len) != LNV_OK) return LNV_ERR_IO;
+    text = (char *)lnv_alloc(alloc, share + len + 1u, 1u);
+    if (text == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    text[0] = '\\';
+    (void)lnv_utf16_to_utf8((const uint16_t *)w, n, text + share, len, &len);
+    text[share + len] = '\0';
+    *out_text = text;
+    return LNV_OK;
 }
 
 static LnvResult st_win_handle_final_path_(const LnvAllocator *alloc, HANDLE h, char **out_utf8)
@@ -1323,11 +1316,7 @@ static LnvResult st_win_handle_final_path_(const LnvAllocator *alloc, HANDLE h, 
     buf = (wchar_t *)lnv_alloc(alloc, ((size_t)cap + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
     if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
     got = GetFinalPathNameByHandleW(h, buf, cap + 1u, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (got == 0u || got > cap) {
-        lnv_free(alloc, buf, ((size_t)cap + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-        return LNV_ERR_IO;
-    }
-    r = st_win_strip_ext_prefix_(alloc, buf, got, out_utf8);
+    r = got == 0u || got > cap ? LNV_ERR_IO : st_win_text_(alloc, buf, got, out_utf8);
     lnv_free(alloc, buf, ((size_t)cap + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
     return r;
 }
@@ -1344,144 +1333,125 @@ typedef struct StWinReparseSymlink_ {
     WCHAR PathBuffer[1];
 } StWinReparseSymlink_;
 
-static bool st_win_is_sep_(wchar_t c)
+/* Where the symbolic link `path` (`wide`) leads to, NULL if it is no symbolic link. */
+static LnvResult st_win_link_target_(const LnvAllocator *alloc, const char *path, const wchar_t *wide, char **out_next)
 {
-    return c == L'\\' || c == L'/';
-}
-
-static LnvResult st_win_join_parent_leaf_(const LnvAllocator *alloc, const wchar_t *parent,
-                                          size_t parent_len, const wchar_t *leaf, size_t leaf_len,
-                                          wchar_t **out_w, size_t *out_len)
-{
-    bool need_sep = (parent_len > 0u && !st_win_is_sep_(parent[parent_len - 1u]));
-    size_t total = parent_len + (need_sep ? 1u : 0u) + leaf_len;
-    wchar_t *p = (wchar_t *)lnv_alloc(alloc, (total + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-    if (p == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    if (parent_len > 0u) memcpy(p, parent, parent_len * sizeof(wchar_t));
-    if (need_sep) p[parent_len] = L'\\';
-    if (leaf_len > 0u) memcpy(p + parent_len + (need_sep ? 1u : 0u), leaf, leaf_len * sizeof(wchar_t));
-    p[total] = L'\0';
-    *out_w = p;
-    *out_len = total;
-    return LNV_OK;
-}
-
-static bool st_win_read_reparse_(const wchar_t *path, unsigned char *rbuf, DWORD *out_got,
-                                 bool *out_is_symlink)
-{
-    HANDLE hl = CreateFileW(path, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            NULL, OPEN_EXISTING,
-                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    unsigned char raw[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+    const StWinReparseSymlink_ *rp = (const StWinReparseSymlink_ *)(const void *)raw;
+    DWORD got = 0u;
     BOOL ok;
-    if (out_is_symlink != NULL) *out_is_symlink = false;
-    if (hl == INVALID_HANDLE_VALUE) return false;
-    ok = DeviceIoControl(hl, FSCTL_GET_REPARSE_POINT, NULL, 0u, rbuf,
-                         MAXIMUM_REPARSE_DATA_BUFFER_SIZE, out_got, NULL);
-    CloseHandle(hl);
-    if (ok && *out_got >= sizeof(ULONG) && out_is_symlink != NULL) {
-        ULONG tag = 0u;
-        memcpy(&tag, rbuf, sizeof(tag));
-        *out_is_symlink = (tag == IO_REPARSE_TAG_SYMLINK);
+    char *text = NULL;
+    LnvResult r;
+    HANDLE h = CreateFileW(wide, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    *out_next = NULL;
+    if (h == INVALID_HANDLE_VALUE) return LNV_ERR_IO;
+    ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0u, raw, (DWORD)sizeof(raw), &got, NULL);
+    CloseHandle(h);
+    if (!ok) return LNV_ERR_IO;
+    if (got < sizeof(StWinReparseSymlink_) || rp->ReparseTag != IO_REPARSE_TAG_SYMLINK) return LNV_OK;
+    r = st_win_text_(alloc, (const wchar_t *)(const void *)((const unsigned char *)rp->PathBuffer + rp->SubstituteNameOffset),
+                     rp->SubstituteNameLength / sizeof(wchar_t), &text);
+    if (r != LNV_OK || rp->Flags != 1u) {
+        *out_next = text;       /* absolute */
+        return r;
     }
-    return ok != FALSE;
+    r = st_join_(alloc, path, st_dir_len_(path), text, strlen(text), out_next);
+    st_free_bytes_(alloc, text, strlen(text));
+    return r;
+}
+
+/* The file behind `path`: *out_next is where it is, or, if *out_again, where to look next. NULL: here. */
+static LnvResult st_win_resolve_step_(const LnvAllocator *alloc, const char *path, bool first, char **out_next, bool *out_again,
+                                      bool *out_is_symlink)
+{
+    LnvOsPath_ os;
+    char *target = NULL;
+    HANDLE h;
+    LnvResult r = st_win_path_(alloc, path, &os);
+    DWORD attr = r == LNV_OK ? GetFileAttributesW(os.text) : INVALID_FILE_ATTRIBUTES;
+    *out_next = NULL;
+    *out_again = false;
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+        r = st_win_link_target_(alloc, path, os.text, &target);
+        if (first) *out_is_symlink = target != NULL;
+        h = r == LNV_ERR_OUT_OF_MEMORY ? INVALID_HANDLE_VALUE :
+            CreateFileW(os.text, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            r = st_win_handle_final_path_(alloc, h, out_next);
+            CloseHandle(h);
+        } else if (target != NULL) {    /* it leads nowhere, or to a link that does */
+            *out_next = target;
+            *out_again = true;
+            target = NULL;
+        } else if (r == LNV_OK) {
+            r = LNV_ERR_IO;
+        }
+        if (target != NULL) st_free_bytes_(alloc, target, strlen(target));
+    }
+    lnv_os_path_free_(&os);
+    return r;
 }
 
 static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_real, bool *out_is_symlink)
 {
-    wchar_t *cur = NULL;
-    size_t cur_len = 0u;
+    char *cur;
     uint32_t hop;
-    LnvResult r;
 
     *out_real = NULL;
     *out_is_symlink = false;
     if (path_utf8 == NULL || path_utf8[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
-    r = st_utf8_to_wide_(alloc, path_utf8, &cur, &cur_len);
-    if (r != LNV_OK) return r;
-
+    cur = st_dup_bytes_(alloc, path_utf8, strlen(path_utf8));
+    if (cur == NULL) return LNV_ERR_OUT_OF_MEMORY;
     for (hop = 0u; hop <= ST_MAX_SYMLINK_HOPS_; ++hop) {
-        DWORD attr = GetFileAttributesW(cur);
-        if (attr != INVALID_FILE_ATTRIBUTES) {
-            bool is_rep = (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;
-            unsigned char rbuf[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
-            DWORD got = 0u;
-            bool got_rp = false;
-            HANDLE h;
-            if (hop == 0u && is_rep) {
-                got_rp = st_win_read_reparse_(cur, rbuf, &got, out_is_symlink);
-            }
-            h = !is_rep ? INVALID_HANDLE_VALUE :
-                CreateFileW(cur, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-            if (h != INVALID_HANDLE_VALUE) {
-                r = st_win_handle_final_path_(alloc, h, out_real);
-                CloseHandle(h);
-                goto done;
-            }
-            if (is_rep) {
-                if (!got_rp) got_rp = st_win_read_reparse_(cur, rbuf, &got, NULL);
-                if (got_rp && hop < ST_MAX_SYMLINK_HOPS_ && got >= sizeof(StWinReparseSymlink_)) {
-                    const StWinReparseSymlink_ *rp = (const StWinReparseSymlink_ *)rbuf;
-                    if (rp->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
-                        const wchar_t *sub = (const wchar_t *)((const unsigned char *)rp->PathBuffer +
-                                                                rp->SubstituteNameOffset);
-                        size_t sub_len = rp->SubstituteNameLength / sizeof(wchar_t);
-                        wchar_t *next = NULL;
-                        size_t next_len = 0u;
-                        if (rp->Flags == 1u) {
-                            size_t sep = cur_len;
-                            while (sep > 0u && !st_win_is_sep_(cur[sep - 1u])) --sep;
-                            r = st_win_join_parent_leaf_(alloc, cur, sep, sub, sub_len, &next, &next_len);
-                        } else {
-                            if (sub_len >= 4u && wcsncmp(sub, L"\\??\\", 4u) == 0) {
-                                sub += 4u;
-                                sub_len -= 4u;
-                            }
-                            next = (wchar_t *)lnv_alloc(alloc, (sub_len + 1u) * sizeof(wchar_t),
-                                                        LNV_ALIGNOF(wchar_t));
-                            r = (next != NULL) ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
-                            if (r == LNV_OK) {
-                                memcpy(next, sub, sub_len * sizeof(wchar_t));
-                                next[sub_len] = L'\0';
-                                next_len = sub_len;
-                            }
-                        }
-                        lnv_free(alloc, cur, (cur_len + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-                        if (r != LNV_OK) return r;
-                        cur = next;
-                        cur_len = next_len;
-                        continue;
-                    }
-                }
-                r = LNV_ERR_IO;
-                goto done;
-            }
-            r = st_wide_to_utf8_(alloc, cur, cur_len, out_real, NULL);
-            goto done;
+        char *next = NULL;
+        bool again = false;
+        const LnvResult r = st_win_resolve_step_(alloc, cur, hop == 0u, &next, &again, out_is_symlink);
+        if (r == LNV_OK && next == NULL) {
+            *out_real = cur;
+            return LNV_OK;
         }
-        r = st_wide_to_utf8_(alloc, cur, cur_len, out_real, NULL);
-        goto done;
+        st_free_bytes_(alloc, cur, strlen(cur));
+        if (r != LNV_OK) return r;
+        if (!again) {
+            *out_real = next;
+            return LNV_OK;
+        }
+        cur = next;
     }
-    r = LNV_ERR_IO;
-done:
-    lnv_free(alloc, cur, (cur_len + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+    st_free_bytes_(alloc, cur, strlen(cur));
+    return LNV_ERR_IO;
+}
+
+static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, DWORD access, DWORD share, DWORD how, HANDLE *out,
+                              DWORD *out_error)
+{
+    LnvOsPath_ os;
+    LnvResult r = st_win_path_(alloc, path, &os);
+    *out = INVALID_HANDLE_VALUE;
+    *out_error = 0u;
+    if (r == LNV_OK) {
+        *out = CreateFileW(os.text, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (*out == INVALID_HANDLE_VALUE) {
+            *out_error = GetLastError();
+            r = LNV_ERR_IO;
+        }
+    }
+    lnv_os_path_free_(&os);
     return r;
 }
 
 static bool st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
                                           uint32_t *out_ver)
 {
-    wchar_t *wpath = NULL;
-    size_t wlen = 0u;
     HANDLE h;
+    DWORD err;
     char buf[4096];
     StVerProbe_ vp;
-    if (st_utf8_to_wide_(alloc, path_utf8, &wpath, &wlen) != LNV_OK) return false;
-    h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    lnv_free(alloc, wpath, (wlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (st_win_open_(alloc, path_utf8, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &h,
+                     &err) != LNV_OK) return false;
     st_vp_init_(&vp);
     while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
         DWORD rd = 0u;
@@ -1503,9 +1473,8 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
                                        char **out_data, size_t *out_len, size_t *out_alloc_len,
                                        bool *out_missing)
 {
-    wchar_t *wpath = NULL;
-    size_t wlen = 0u;
     HANDLE h;
+    DWORD err = 0u;
     LARGE_INTEGER fsz;
     char *buf = NULL;
     size_t total = 0u;
@@ -1515,19 +1484,12 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
     *out_len = 0u;
     *out_alloc_len = 0u;
     *out_missing = false;
-    r = st_utf8_to_wide_(alloc, path_utf8, &wpath, &wlen);
-    if (r != LNV_OK) return r;
-    h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    lnv_free(alloc, wpath, (wlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-    if (h == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-            *out_missing = true;
-            return LNV_OK;
-        }
-        return LNV_ERR_IO;
+    r = st_win_open_(alloc, path_utf8, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &h, &err);
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+        *out_missing = true;
+        return LNV_OK;
     }
+    if (r != LNV_OK) return r;
     if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0) {
         CloseHandle(h);
         return LNV_ERR_IO;
@@ -1564,16 +1526,18 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
     }
 }
 
-/* Converts without allocating, so nothing can fail for lack of memory once the temp file exists. */
-static bool st_wide_path_(const char *utf8, wchar_t out[ST_MAX_PATH_BYTES_])
+/* Paths of up to ST_MAX_PATH_BYTES_ are converted without allocating, so nothing can fail for lack of memory once the temp
+ * file exists. */
+static BOOL st_win_move_(const char *from, const char *to, DWORD flags)
 {
-    size_t n = 0u;
-    if (lnv_utf8_to_utf16(utf8, strlen(utf8), (uint16_t *)out, ST_MAX_PATH_BYTES_, &n) != LNV_OK ||
-        n >= ST_MAX_PATH_BYTES_) {
-        return false;
-    }
-    out[n] = L'\0';
-    return true;
+    LnvOsPath_ a, b;
+    BOOL ok = FALSE;
+    const LnvResult ra = st_win_path_(lnv_default_allocator(), from, &a);
+    const LnvResult rb = st_win_path_(lnv_default_allocator(), to, &b);
+    if (ra == LNV_OK && rb == LNV_OK) ok = MoveFileExW(a.text, b.text, flags);
+    lnv_os_path_free_(&a);
+    lnv_os_path_free_(&b);
+    return ok;
 }
 
 static bool st_rename_corrupt_file_(const LnvAllocator *alloc, const char *real_path,
@@ -1581,23 +1545,22 @@ static bool st_rename_corrupt_file_(const LnvAllocator *alloc, const char *real_
 {
     int64_t sec = (int64_t)time(NULL);
     char backup[ST_MAX_PATH_BYTES_];
-    wchar_t wsrc[ST_MAX_PATH_BYTES_], wdst[ST_MAX_PATH_BYTES_];
     int n;
     LNV_UNUSED(alloc);
     if (sec < 0) sec = 0;
     n = snprintf(backup, sizeof(backup), "%s.corrupt.%lld", real_path, (long long)sec);
     if (n <= 0 || (size_t)n >= sizeof(backup)) return false;
-    if (!st_wide_path_(real_path, wsrc) || !st_wide_path_(backup, wdst)) return false;
-    if (!MoveFileExW(wsrc, wdst, MOVEFILE_REPLACE_EXISTING)) return false;
+    if (!st_win_move_(real_path, backup, MOVEFILE_REPLACE_EXISTING)) return false;
     st_copy_cstr_trunc_(out_backup, out_cap, backup);
     return true;
 }
 
 static void st_discard_temp_(const LnvAllocator *alloc, const char *tmp_path)
 {
-    wchar_t wtmp[ST_MAX_PATH_BYTES_];
-    LNV_UNUSED(alloc);
-    if (tmp_path[0] != '\0' && st_wide_path_(tmp_path, wtmp)) DeleteFileW(wtmp);
+    LnvOsPath_ os;
+    if (tmp_path[0] == '\0') return;
+    if (st_win_path_(alloc, tmp_path, &os) == LNV_OK) DeleteFileW(os.text);
+    lnv_os_path_free_(&os);
 }
 
 static LnvResult st_write_temp_and_flush_(const LnvAllocator *alloc, const char *real_path,
@@ -1605,9 +1568,9 @@ static LnvResult st_write_temp_and_flush_(const LnvAllocator *alloc, const char 
                                           char *out_tmp, size_t out_tmp_cap)
 {
     DWORD pid = GetCurrentProcessId();
-    wchar_t *wtmp = NULL;
-    size_t wtlen = 0u, written = 0u;
+    size_t written = 0u;
     HANDLE h = INVALID_HANDLE_VALUE;
+    DWORD err = 0u;
     uint32_t attempt;
     LnvResult r = LNV_ERR_IO;
 
@@ -1617,25 +1580,11 @@ static LnvResult st_write_temp_and_flush_(const LnvAllocator *alloc, const char 
         int n = snprintf(out_tmp, out_tmp_cap, "%s.tmp.%lu.%llu",
                          real_path, (unsigned long)pid, (unsigned long long)ctr);
         if (n <= 0 || (size_t)n >= out_tmp_cap) goto fail;
-        r = st_utf8_to_wide_(alloc, out_tmp, &wtmp, &wtlen);
-        if (r != LNV_OK) goto fail;
-        h = CreateFileW(wtmp, GENERIC_WRITE, 0u, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h != INVALID_HANDLE_VALUE) break;
-        {
-            DWORD err = GetLastError();
-            lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
-            wtmp = NULL;
-            wtlen = 0u;
-            if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) {
-                r = LNV_ERR_IO;
-                goto fail;
-            }
-        }
+        r = st_win_open_(alloc, out_tmp, GENERIC_WRITE, 0u, CREATE_NEW, &h, &err);
+        if (r == LNV_OK) break;
+        if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) goto fail;
     }
-    if (h == INVALID_HANDLE_VALUE) {
-        r = LNV_ERR_IO;
-        goto fail;
-    }
+    if (h == INVALID_HANDLE_VALUE) goto fail;
     r = LNV_ERR_IO;
     while (written < len) {
         DWORD chunk = (DWORD)((len - written) > 65536u ? 65536u : (len - written));
@@ -1645,13 +1594,11 @@ static LnvResult st_write_temp_and_flush_(const LnvAllocator *alloc, const char 
     }
     if (!FlushFileBuffers(h)) goto fail;
     CloseHandle(h);
-    lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
     return LNV_OK;
 fail:
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    if (wtmp != NULL) {
-        DeleteFileW(wtmp);
-        lnv_free(alloc, wtmp, (wtlen + 1u) * sizeof(wchar_t), LNV_ALIGNOF(wchar_t));
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        st_discard_temp_(alloc, out_tmp);
     }
     out_tmp[0] = '\0';
     return r;
@@ -1660,14 +1607,12 @@ fail:
 static LnvResult st_move_over_(const LnvAllocator *alloc, const char *tmp_path,
                                const char *real_path)
 {
-    wchar_t wtmp[ST_MAX_PATH_BYTES_], wdst[ST_MAX_PATH_BYTES_];
     uint32_t attempt;
     BOOL moved = FALSE;
     LNV_UNUSED(alloc);
-    if (!st_wide_path_(tmp_path, wtmp) || !st_wide_path_(real_path, wdst)) return LNV_ERR_IO;
     /* Retry briefly when another reader transiently holds the target file open. */
     for (attempt = 0u; attempt < 16u; ++attempt) {
-        if (MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (st_win_move_(tmp_path, real_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             moved = TRUE;
             break;
         }
@@ -1681,21 +1626,6 @@ static LnvResult st_move_over_(const LnvAllocator *alloc, const char *tmp_path,
 }
 
 #else /* POSIX */
-
-static LnvResult st_posix_join_(const LnvAllocator *alloc, const char *dir, size_t dir_len,
-                                const char *leaf, size_t leaf_len, char **out_path)
-{
-    bool need_sep = (dir_len > 0u && dir[dir_len - 1u] != '/');
-    size_t tot = dir_len + (need_sep ? 1u : 0u) + leaf_len;
-    char *p = (char *)lnv_alloc(alloc, tot + 1u, 1u);
-    if (p == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    if (dir_len > 0u) memcpy(p, dir, dir_len);
-    if (need_sep) p[dir_len] = '/';
-    if (leaf_len > 0u) memcpy(p + dir_len + (need_sep ? 1u : 0u), leaf, leaf_len);
-    p[tot] = '\0';
-    *out_path = p;
-    return LNV_OK;
-}
 
 static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_real, bool *out_is_symlink)
@@ -1713,7 +1643,6 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
         struct stat lst;
         char linkbuf[ST_MAX_PATH_BYTES_];
         ssize_t llen;
-        const char *slash;
         char *next = NULL;
         LnvResult r;
         if (lstat(cur, &lst) != 0) {
@@ -1729,9 +1658,7 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
         llen = readlink(cur, linkbuf, sizeof(linkbuf) - 1u);
         if (llen < 0) break;
         linkbuf[llen] = '\0';
-        slash = (linkbuf[0] == '/') ? NULL : strrchr(cur, '/');
-        r = st_posix_join_(alloc, cur, (slash == NULL) ? 0u : ((slash == cur) ? 1u : (size_t)(slash - cur)),
-                           linkbuf, (size_t)llen, &next);
+        r = st_join_(alloc, cur, (linkbuf[0] == '/') ? 0u : st_dir_len_(cur), linkbuf, (size_t)llen, &next);
         st_free_bytes_(alloc, cur, strlen(cur));
         if (r != LNV_OK) return r;
         cur = next;

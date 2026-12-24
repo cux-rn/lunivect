@@ -4,8 +4,8 @@
  *
  * Paths are UTF-8 with '/' separators. Resource paths (res://) are relative paths that are
  * normalized and must never escape their root (docs/security/01-threat-model.md T3, T8).
- * Note: LnvFileSystem 1.0 covers read/map/seek only (no directory enumeration or stat);
- * use OS directory APIs when enumerating files.
+ * LnvFileSystem opens files whose names are known: it has no list of what is in a folder, and no times. For files on the
+ * disk use files.h (lnv_fs_stat, lnv_dir_open).
  * @stability stable
  */
 #ifndef LUNIVECT_CORE_FS_H

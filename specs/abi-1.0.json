@@ -3501,6 +3501,10 @@
       "header": "lunivect/core/base.h",
       "value": "-5"
     },
+    "LNV_ERR_NO_SPACE": {
+      "header": "lunivect/core/base.h",
+      "value": "-20"
+    },
     "LNV_ERR_OUT_OF_MEMORY": {
       "header": "lunivect/core/base.h",
       "value": "-2"
