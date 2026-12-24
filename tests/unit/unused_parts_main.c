@@ -15,6 +15,7 @@ int main(int argc, char **argv)
     LnvFileInfo info = lnv_file_info_default();
     LnvDir *dir = NULL;
     LnvDirEntry entry;
+    uint64_t available = 0u;
     r += (int)lnv_json_parse(NULL, argv[0], argc > 0 ? 1u : 0u, NULL, &doc, NULL);
     lnv_json_doc_destroy(doc);
     lnv_strbuf_init(&text, NULL);
@@ -23,6 +24,13 @@ int main(int argc, char **argv)
     r += (int)lnv_json_writer_finish(&w);
     r += (int)lnv_file_path_normalize(lnv_str_from_cstr(argv[0]), &text);
     r += lnv_str_cmp_natural(lnv_strbuf_view(&text), lnv_str_from_cstr("a"));
+    /* None of these changes anything: there is nothing to do it to. */
+    r += (int)lnv_fs_make_dir("", 0u);
+    r += (int)lnv_fs_rename("", "", 0u);
+    r += (int)lnv_fs_remove("");
+    r += (int)lnv_fs_write_all("", NULL, 0u, 0u);
+    r += (int)lnv_fs_disk_space(".", &available, NULL);
+    r += (int)lnv_fs_current_dir(&text);
     lnv_strbuf_destroy(&text);
     r += (int)lnv_fs_stat(argv[0], 0u, &info);
     if (lnv_dir_open(NULL, ".", 0u, &dir) == LNV_OK && lnv_dir_next(dir, &entry) == LNV_OK) r += (int)lnv_dir_entry_info(dir, &info);

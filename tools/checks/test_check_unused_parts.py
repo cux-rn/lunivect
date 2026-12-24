@@ -14,6 +14,8 @@ MSVC_USED = MSVC_UNUSED + """\
  0001:00000a00       lnv_file_path_normalize    0000000140001a00 f   lunivect_core:file_path.c.obj
  0001:00000b00       lnv_str_cmp_natural        0000000140001b00 f   lunivect_core:text_natural.c.obj
  0001:00000c00       lnv_dir_open               0000000140001c00 f   lunivect_core:files.c.obj
+ 0001:00000d00       lnv_fs_make_dir            0000000140001d00 f   lunivect_core:files_ops.c.obj
+ 0001:00000e00       lnv_fs_write_all           0000000140001e00 f   lunivect_core:files_save.c.obj
 """
 # GNU ld opened the object files for a function that was thrown away afterwards.
 GNU_UNUSED = """\
@@ -46,6 +48,10 @@ GNU_USED = GNU_UNUSED + """\
                 0x0000000000001850      0x100 liblunivect_core.a(text_natural.c.o)
  .text.lnv_os_path_
                 0x0000000000001950      0x100 liblunivect_core.a(os_path.c.o)
+ .text.lnv_fs_rename
+                0x0000000000001a50      0x100 liblunivect_core.a(files_ops.c.o)
+ .text.lnv_file_save_begin_
+                0x0000000000001b50      0x100 liblunivect_core.a(files_save.c.o)
 """
 APPLE_UNUSED = """\
 # Symbols:
@@ -61,6 +67,8 @@ APPLE_USED = """\
 0x100004530\t0x00000100\t[  5] _lnv_file_path_normalize
 0x100004630\t0x00000100\t[  6] _lnv_str_cmp_natural
 0x100004730\t0x00000100\t[  7] _lnv_fs_stat
+0x100004830\t0x00000100\t[  8] _lnv_fs_current_dir
+0x100004930\t0x00000100\t[  9] _lnv_os_resolve_
 """ + APPLE_UNUSED
 
 
