@@ -826,7 +826,17 @@ static int faulty_rmdir_(const char *path)
 static int faulty_unlinkat_(int dir, const char *path, int flags)
 {
     guard_path_(dir, path, false, false, false, "unlinkat");
-    return faulty_fails_("unlinkat") ? -1 : unlinkat(dir, path, flags);
+    if (faulty_fails_("unlinkat")) return -1;
+    if (files_faults.keeps_files && flags == 0) {
+        struct stat st;
+        if (fstatat(dir, path, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISDIR(st.st_mode)) {
+            errno = EPERM;
+            return -1;
+        }
+    }
+    if (unlinkat(dir, path, flags) == 0) return 0;
+    if (files_faults.folder_is_eperm && errno == EISDIR) errno = EPERM;
+    return -1;
 }
 static int faulty_ftruncate_(int fd, off_t size)
 {
@@ -955,6 +965,13 @@ static int faulty_linkat_(int from_dir, const char *from, int to_dir, const char
 }
 
 #  if defined(__APPLE__)
+/* "fsync" too, the first of two: if the disk does not take it, fsync() has to do. */
+static int faulty_fcntl_(int fd, int what)
+{
+    if (what != F_FULLFSYNC) guard_stop_("fcntl", "something that nobody has thought about");
+    return faulty_fsync_(fd);
+}
+#    define fcntl(fd, what) faulty_fcntl_(fd, what)
 static int faulty_renamex_np_(const char *from, const char *to, unsigned flags)
 {
     if (faulty_renames_("renamex_np", AT_FDCWD, from, AT_FDCWD, to)) return -1;
@@ -971,7 +988,11 @@ static int faulty_fclonefileat_(int from, int dir, const char *to, unsigned flag
 {
     guard_path_(dir, to, false, true, false, "fclonefileat");
     if (faulty_fails_("fclonefileat")) return -1;
-    if (files_faults.clones) return fclonefileat(from, dir, to, flags);
+    if (files_faults.clones) {
+        const int r = fclonefileat(from, dir, to, flags);
+        files_faults.cloned += r == 0;
+        return r;
+    }
     errno = ENOTSUP;
     return -1;
 }
@@ -993,6 +1014,7 @@ static int faulty_ioctl_(int to, unsigned what, int from)
     guard_handle_(to, "ioctl");
     if (faulty_fails_("ioctl")) return -1;
     if (!files_faults.clones) return ioctl(to, what, from);
+    ++files_faults.cloned;
     files_faults.unflushed = true;
     while ((n = pread(from, data, sizeof(data), at)) > 0 && pwrite(to, data, (size_t)n, at) == n) at += n;
     return n == 0 ? 0 : -1;

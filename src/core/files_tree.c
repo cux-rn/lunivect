@@ -335,7 +335,10 @@ static uint32_t files_tree_delete_in_(FilesTree_ *t, int above, const char *name
     /* A folder: the first on Linux, the second elsewhere. And if nothing may be deleted here, there can be a folder whose contents may. */
     if (error != EISDIR && error != EPERM && error != EACCES) return error;
     other = files_tree_enter_(t, above, name);
-    return other != ENOTDIR ? other : error == EISDIR ? ENOENT : error;         /* the second: it was a folder just now */
+    if (other != ENOTDIR) return other;
+    if (error == EISDIR) return ENOENT;                         /* it was a folder just now: look again */
+    /* It is no folder. Where EPERM says that something is one, it can have been one just now. */
+    return unlinkat(above, name, 0) == 0 ? 0u : (uint32_t)errno;
 }
 
 /* Deletes the next entry of the folder that was entered last. *out_end: there is none. */

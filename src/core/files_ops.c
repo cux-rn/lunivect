@@ -331,7 +331,8 @@ static bool files_is_one_name_(const char *from, const char *to, char *out)
     if (files_look_(from, &a) != 0 || files_look_(to, &b) != 0 || !files_is_same_(&a, &b)) return false;
     memcpy(out, to, folder);
     out[folder] = '\0';
-    if (!S_ISDIR(b.st_mode) && files_has_more_names_(folder != 0u ? out : ".", b.st_ino, name, to + folder)) return false;
+    /* Not in other letters either: then there is nothing to do, and other names of the file do not matter. */
+    if (!S_ISDIR(b.st_mode) && strcmp(name, to + folder) != 0 && files_has_more_names_(folder != 0u ? out : ".", b.st_ino, name, to + folder)) return false;
     memcpy(out + folder, name, len + 1u);
     /* Looked at once more: a second name that somebody has deleted just before is not in the folder. */
     return files_look_(to, &b) == 0 && files_look_(out, &c) == 0 && files_is_same_(&a, &b) && files_is_same_(&b, &c);

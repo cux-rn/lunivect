@@ -2691,7 +2691,8 @@ LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags fla
 Rename or move a file, a folder with everything in it, or a link (not what it leads to). One step: nobody sees half of it.
 Works within one volume. Between volumes it returns LNV_ERR_UNSUPPORTED and does nothing: copy, then delete.
 Changing only upper and lower case works. Windows: a folder cannot be renamed while a file in it is open
-(LNV_ERR_ACCESS_DENIED). If `from` and `to` are two names of one file (hard links), it can return LNV_OK and leave both.
+(LNV_ERR_ACCESS_DENIED). If `to` is the name that it has already, written in another way, nothing changes: LNV_OK. If `from`
+and `to` are two names of one file (hard links), it can return LNV_OK and leave both.
 @thread any-thread (blocks)
 @param flags LNV_FS_REPLACE: replace an existing file or link (the link itself, not what it leads to). A folder is never
              replaced, and never replaces anything; a link to a folder is a link.

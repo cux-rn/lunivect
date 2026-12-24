@@ -185,6 +185,13 @@ static void test_properties(void)
             LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
             LNV_CHECK(files_has(files_in(&f, "b"), "abc"));
             LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), modes[k].to);
+#if defined(__APPLE__)
+            /* A clone has all the permissions of the file from the beginning, so there is none if the copy may have less. */
+            LNV_CHECK_EQ_INT(files_faults.cloned, i % 2u != 0u && modes[k].from == modes[k].to ? 1 : 0);
+#else
+            LNV_CHECK_EQ_INT(files_faults.cloned, i % 2u != 0u ? 1 : 0);
+#endif
+            files_faults.cloned = 0;
             LNV_CHECK(files_set_mode(files_in(&f, "a"), 0600u));
         }
         files_faults.clones = false;
@@ -423,9 +430,12 @@ static int64_t fc_size(const char *path)
 static void test_steps(void)
 {
     static const char *const again[] = {"open", "create", "pread", "pwrite", "close"};
-    static const struct { const char *call; int error; LnvResult fresh, replaces; } steps[] = {
-        {"ftruncate", EIO, LNV_ERR_IO, LNV_ERR_IO}, {"close", EIO, LNV_ERR_IO, LNV_ERR_IO},          /* some network drives say only then that it did not work */
-        {"fsync", EIO, LNV_OK, LNV_ERR_IO}, {"futimens", EPERM, LNV_OK, LNV_OK}};
+    static const struct { const char *call; int many, error; LnvResult fresh, replaces; } steps[] = {
+        {"ftruncate", 1, EIO, LNV_ERR_IO, LNV_ERR_IO}, {"close", 1, EIO, LNV_ERR_IO, LNV_ERR_IO},    /* some network drives say only then that it did not work */
+#if defined(__APPLE__)
+        {"fsync", 1, ENOTSUP, LNV_OK, LNV_OK},          /* F_FULLFSYNC, which not every disk can do: then fsync() */
+#endif
+        {"fsync", 2, EIO, LNV_OK, LNV_ERR_IO}, {"futimens", 1, EPERM, LNV_OK, LNV_OK}};
     FilesFolder f;
     struct stat st;
     size_t i;
@@ -468,8 +478,9 @@ static void test_steps(void)
             const LnvResult wanted = k == 0 ? steps[i].fresh : steps[i].replaces;
             LNV_CHECK(k == 0 || files_put(files_in(&f, "b"), "old"));
             files_faults_reset(0, 0u);
-            fc_fail(steps[i].call, 1, 1, steps[i].error);
+            fc_fail(steps[i].call, 1, steps[i].many, steps[i].error);
             LNV_CHECK_EQ_INT(fc_copy("a", "b", LNV_FS_REPLACE, NULL), wanted);
+            LNV_CHECK(!files_faults.renamed_unflushed || k == 0);
             if (wanted == LNV_OK) LNV_CHECK(fc_has(files_in(&f, "b"), 70000u) && files_remove(files_in(&f, "b")));
             else LNV_CHECK(k == 0 ? !files_exists(files_in(&f, "b")) : files_has(files_in(&f, "b"), "old"));
             LNV_CHECK(k == 0 || files_remove(files_in(&f, "b")) || wanted == LNV_OK);
@@ -852,7 +863,7 @@ static void test_copy_crash(void)
     for (replace = 0; replace < 2; ++replace) {
         for (i = 0u; i < LNV_ARRAY_COUNT(starts); ++i) {
             code = 9;
-            for (at = starts[i]; code == 9 && at < starts[i] + 60; ++at) {
+            for (at = starts[i]; code == 9 && at < starts[i] + 1000; ++at) {       /* where the system copies nothing by itself, there are hundreds of steps */
                 const char *const b = files_in(&f, "b");
                 LNV_CHECK(replace != 0 ? files_put(b, "old") : !files_exists(b) || files_remove(b));
                 code = fc_run_crash(at, replace != 0);

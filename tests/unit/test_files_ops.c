@@ -658,6 +658,38 @@ static void test_rename(void)
     fo_rename(lnv_fs_rename);
 }
 
+/* `to` is the name that the file has already, only written in another way. There is nothing to do, also if it has more names. */
+static void test_rename_same_name(void)
+{
+    FilesFolder f;
+    int mode, what;
+    LNV_REQUIRE(files_folder_begin(&f, "same"));
+    LNV_CHECK(files_junction(f.path, files_in(&f, "here")));
+    for (mode = 0; mode < 2; ++mode) {
+        for (what = 0; what < 3; ++what) {      /* one name, two names, a folder */
+            const int before = what == 1 ? 3 : 2;
+            LnvFsFlags flags;
+            LNV_CHECK(what == 2 ? files_make_dir(files_in(&f, "b")) : files_put(files_in(&f, "b"), "b"));
+            if (what == 1) LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "c")));
+            files_faults_reset(0, 0u);
+            files_faults.old_ways = mode == 1;
+            for (flags = 0u;; flags = LNV_FS_REPLACE) {
+                LnvResult r = faulty_fs_rename(files_in(&f, "b"), files_in(&f, "b"), flags);
+                if (r == LNV_OK) r = faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), flags);
+                if (r == LNV_OK) r = faulty_fs_rename(files_in(&f, "b"), files_in(&f, "here/b"), flags);
+                if (r != LNV_OK || files_count(f.path) != before || (what != 2 && !files_has(files_in(&f, "b"), "b"))) {
+                    lnv_test_failf(__FILE__, __LINE__, "case %d, mode %d, flags %x: %s, %d names", what, mode, (unsigned)flags, lnv_result_name(r), files_count(f.path));
+                }
+                if (flags != 0u) break;
+            }
+            LNV_CHECK(files_remove(files_in(&f, "b")) && (what != 1 || files_remove(files_in(&f, "c"))) && files_faults.open == 0);
+        }
+    }
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_remove(files_in(&f, "here")));
+    files_folder_end(&f);
+}
+
 /* On an old system, and on a file system that can do less. */
 static void test_rename_old_ways(void)
 {
@@ -697,8 +729,8 @@ static void test_rename_old_ways(void)
             LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "c")) && files_symlink(".", files_in(&f, "here"), true));
             LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
             LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
-            /* One name, but there is another one in the folder: "b" in other letters could be that. */
-            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u), LNV_ERR_ALREADY_EXISTS);
+            /* One name: there is nothing to do, however many others the file has. */
+            LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u));
             files_faults.no_numbers = true;
             LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
             files_faults.no_numbers = false;
@@ -1331,6 +1363,7 @@ static void test_write_temp(void)
 #if !defined(_WIN32)
     {
         const mode_t mask = umask(0);
+        struct stat doc;
         int at;
         /* Until it has the owner and the permissions of the old file nobody else may read it. */
         LNV_CHECK(files_set_mode(files_in(&fo_folder, "doc"), 0644u));
@@ -1360,6 +1393,9 @@ static void test_write_temp(void)
             LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
             break;
         }
+        /* What group a new file gets is up to the system: that of the process, or (macOS) that of the folder. The old file has
+         * the same here, and that is what counts. */
+        LNV_REQUIRE(stat(files_in(&fo_folder, "doc"), &doc) == 0);
         /* The old file belongs to somebody else: the new one shall, too. If that is not allowed, then at least to the group;
          * and if that is not allowed either, this group may do no more than everybody. */
         for (at = 1;; ++at) {
@@ -1370,7 +1406,7 @@ static void test_write_temp(void)
             LNV_REQUIRE(files_faults.failed != NULL);
             if (strcmp(files_faults.failed, "fchown") == 0) break;
         }
-        LNV_CHECK(files_faults.owner == -1 && files_faults.group == (long)(int)getegid());
+        LNV_CHECK(files_faults.owner == -1 && files_faults.group == (long)(int)doc.st_gid);
         LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0664u);
         files_faults_reset(at, EPERM);
         files_faults.other_owner = true;
@@ -1413,7 +1449,7 @@ static void test_write_temp(void)
         files_faults_reset(0, 0u);
         files_faults.other_owner = true;
         LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "8", 1u, T_REPLACE));
-        LNV_CHECK(files_faults.owner == (long)(int)geteuid() && files_faults.group == (long)(int)getegid());
+        LNV_CHECK(files_faults.owner == (long)(int)doc.st_uid && files_faults.group == (long)(int)doc.st_gid);
     }
 #endif
     /* A large file goes to the system in parts: Windows and macOS do not take any size at once. */
@@ -1804,7 +1840,17 @@ static void test_write_all(void)
     LNV_CHECK_EQ_INT(fo_temps, 8);
     LNV_CHECK_EQ_INT(files_count(files_in(&f, "names")), 4);
     files_faults_reset(0, 0u);
+    /* A few bytes more. Not every file system counts bytes (APFS: characters), so it can work; then as always. */
     (void)snprintf(text, sizeof(text), "%s/names/%sxxxxx", f.path, name);
+    if (lnv_fs_write_all(text, "a", 1u, 0u) == LNV_OK) {
+        LNV_CHECK_OK(lnv_fs_write_all(text, "ab", 2u, T_REPLACE));
+        LNV_CHECK(files_has(text, "ab") && files_remove(text));
+    }
+    LNV_CHECK_EQ_INT(files_count(files_in(&f, "names")), 4);
+    /* And far too long. */
+    memset(name, 'x', 300u);
+    name[300] = '\0';
+    (void)snprintf(text, sizeof(text), "%s/names/%s", f.path, name);
     LNV_CHECK(lnv_fs_write_all(text, "a", 1u, 0u) != LNV_OK && files_count(files_in(&f, "names")) == 4);
 
     LNV_CHECK_EQ_INT(lnv_fs_write_all(NULL, "x", 1u, 0u), LNV_ERR_INVALID_ARGUMENT);
@@ -2802,6 +2848,7 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.save_crash", test_save_crash},
     {"files_ops.make_dir", test_make_dir},
     {"files_ops.rename", test_rename},
+    {"files_ops.rename_same_name", test_rename_same_name},
     {"files_ops.rename_old_ways", test_rename_old_ways},
 #if !defined(_WIN32)
     {"files_ops.rename_others", test_rename_others},

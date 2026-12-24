@@ -64,6 +64,9 @@ typedef struct FilesFaults {
     bool no_proc;           /* Linux: nothing in /proc can be opened */
     bool silent_statx;      /* Linux: a kernel that knows statx, but not the numbers of mounts */
     const char *proc_text[2];   /* Linux: not NULL: what is read from /proc, in turns, five characters at a time */
+    bool folder_is_eperm;   /* unlinkat() says EPERM for a folder, as macOS does, not EISDIR */
+    bool keeps_files;       /* unlinkat() deletes no file, and says EPERM */
+    int cloned;             /* how many clones have been made */
     int by_statx, by_proc;  /* Linux: how often each of these has answered */
     bool no_types;          /* POSIX: readdir does not know the types */
     bool no_numbers;        /* POSIX: nor the numbers of the files */

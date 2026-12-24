@@ -557,7 +557,8 @@ LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);
  * Rename or move a file, a folder with everything in it, or a link (not what it leads to). One step: nobody sees half of it.
  * Works within one volume. Between volumes it returns LNV_ERR_UNSUPPORTED and does nothing: copy, then delete.
  * Changing only upper and lower case works. Windows: a folder cannot be renamed while a file in it is open
- * (LNV_ERR_ACCESS_DENIED). If `from` and `to` are two names of one file (hard links), it can return LNV_OK and leave both.
+ * (LNV_ERR_ACCESS_DENIED). If `to` is the name that it has already, written in another way, nothing changes: LNV_OK. If `from`
+ * and `to` are two names of one file (hard links), it can return LNV_OK and leave both.
  * @thread any-thread (blocks)
  * @param flags LNV_FS_REPLACE: replace an existing file or link (the link itself, not what it leads to). A folder is never
  *              replaced, and never replaces anything; a link to a folder is a link.
@@ -751,7 +752,7 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
 
 - **Windows**：`CopyFileExW` 复制到临时名字，再改名。实测它保留修改时间、只读和隐藏属性、`Zone.Identifier` 数据流，取消后不留文件。源先用不进入链接、不许别人改名删除的方式打开并一直开着，确认过的文件就换不掉。
 - **Linux、Android**：依次试 `FICLONE`（只在 Linux 上；真机的 `/data` 是 F2FS，实测不支持）、[`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html)、普通读写。内核 5.3–5.18 的 `copy_file_range` 在某些虚拟文件系统上什么也没复制却返回成功，所以没读到结尾就返回 0 时改用普通读写。不复制扩展属性。
-- **macOS**：`fclonefileat` 按打开的源文件克隆，用 `CLONE_NOOWNERCOPY`，不拷贝所有者。[克隆不看 `umask`](https://keith.github.io/xcode-man-pages/clonefile.2.html)，所以先照常建一个空文件，从它看出该有哪些权限；克隆不成（跨卷、不支持的文件系统）就普通读写，再用 `fcopyfile` 带 `COPYFILE_XATTR` 补上扩展属性。没有在 macOS 上测试。
+- **macOS**：`fclonefileat` 按打开的源文件克隆，用 `CLONE_NOOWNERCOPY`，不拷贝所有者。[克隆不看 `umask`](https://keith.github.io/xcode-man-pages/clonefile.2.html)，所以先照常建一个空文件，从它看出该有哪些权限，和源一样才克隆；克隆不成（跨卷、不支持的文件系统）就普通读写，再用 `fcopyfile` 带 `COPYFILE_XATTR` 补上扩展属性。在 macOS 26.7（APFS）上测过。
 
 实现时定下来的（2026-12-25）：
 
@@ -763,7 +764,8 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
 | 落盘 | 只在替换已有文件时先落盘再换上去。新的副本不等落盘，断电后可能没有或是空的：源还在，等每个文件落盘会慢很多 |
 | 权限（POSIX） | 源的权限再去掉 `umask` 的，不改所有者。源带 POSIX ACL 时不拷贝 ACL，组和其他人只留各项里最少的权限 |
 | 副本的组和源的组不同（POSIX） | 组和其他人都降到两者共有的权限，和 `lnv_fs_write_all` 同一个规则，从写内容之前就是。`cp` 不降：源是 `secret` 组的 `0640` 时，副本的主组能读到它（2026-12-25 审查后改） |
-| 源是锁定的（macOS 的 `uchg`、`schg`、`uappnd`、`sappnd`） | 不克隆，照普通办法复制，副本不带这些标志。[克隆的属性和源相同](https://keith.github.io/xcode-man-pages/clonefile.2.html)，锁也跟着来的话，就改不了名也删不掉。没有在 macOS 上测试 |
+| 副本的权限比源少时（macOS） | 不克隆：克隆一出来就有源的全部权限，内容也在里面，`umask` 或组的规则要到下一步才收回来。那一刻别人能打开它，之后写的内容也读得到（2026-12-25 在 macOS 上测试后改） |
+| 源是锁定的（macOS 的 `uchg`、`schg`、`uappnd`、`sappnd`） | 不克隆，照普通办法复制，副本不带这些标志。[克隆的属性和源相同](https://keith.github.io/xcode-man-pages/clonefile.2.html)，锁也跟着来的话，就改不了名也删不掉 |
 | 落盘（Windows） | 每个数据流结束时各落盘一次：`FlushFileBuffers` 只管句柄打开的那个流。以前只落最后一个，来自网上的文件落的是 26 字节的 `Zone.Identifier` |
 | 进度 | 克隆和跳过大空洞时一步就到结尾 |
 | 刚写好的副本被别的程序占住（Windows，如杀毒软件） | 试约 80 毫秒。还打不开就返回错误，这时会留下 `<名字>.tmp.*` |
@@ -831,6 +833,7 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 | 有好几种错误 | 返回第一个。只要还有东西留下，就不会是 `OK` |
 | 删完最后一项时要求取消 | 什么都不剩了，返回 `OK` |
 | 出过错之后取消 | `CANCELLED` |
+| 里面的文件夹刚好被换成文件 | 照样删掉。macOS 对文件夹做 `unlink` 报 `EPERM`，和“不许删”分不开，所以知道不是文件夹以后再试一次 |
 | 别人先把它删掉了 | 打开之后才删的返回 `OK`；之前就删了的是 `NOT_FOUND`。Windows 对已经删掉的句柄报 `ERROR_ACCESS_DENIED`，这时看 `DeletePending` |
 | 正在删的时候，里面的文件夹被移到别处 | 按句柄删，所以里面的东西照样会删掉 |
 | 不认新删除方式的 Windows 或共享上，要删的只读文件在外面还有硬链接 | 先去掉只读才能删，删完把属性放回去，外面那个名字的属性不变。只读的文件夹也一样：去掉之后才知道它空不空，不空就进去 |
