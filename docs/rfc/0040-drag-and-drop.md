@@ -83,18 +83,20 @@ SDL 的拖入帮不上更多忙，四个平台都一样：
 ### 2.4 打开
 
 ```c
+typedef uint32_t LnvAppDragDropFlags;
+#define LNV_APP_DRAG_DROP_OLD_EVENTS 0x1u  /* files and text that no control takes still arrive as LNV_EVENT_DROP_* */
+
 /**
  * Turn on drag and drop for every window of the application, also windows created later: between controls,
  * between windows, and with other programs where the platform can do it. Call once, before or after creating windows.
- * Programs that never call it (or lnv_ui_enable_drag_drop) do not contain the code.
- * LNV_EVENT_DROP_* events keep arriving as before.
+ * Programs that never call it (or lnv_ui_enable_drag_drop) do not contain the code, and get LNV_EVENT_DROP_* as before.
  * @thread main-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD. A platform that cannot
  *         exchange drags with other programs is not an error; see lnv_platform_caps.
  * @ownership Borrows `app`.
  * @stability experimental
  */
-LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app);
+LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags);
 ```
 
 只要窗口内的拖动（例如嵌入式宿主），用 §6.5 的 `lnv_ui_enable_drag_drop`，那样连平台的代码也不会链接进来。
@@ -585,7 +587,7 @@ typedef void (*LnvDropFn)(void *user, const LnvDropInput *in, LnvDropReply *out)
 /**
  * Receive drags from the system on all windows, with types, actions and the possibility to refuse.
  * The answer is given during the call, because Windows and macOS want it at once. Replaces the simpler reception of
- * the windowing library; LNV_EVENT_DROP_* events are still produced, from the same data, for drops that `fn` refuses.
+ * the windowing library: while a handler is set, LNV_EVENT_DROP_* events are not produced.
  * `fn` runs inside lnv_platform_poll / _wait, and on Windows also inside lnv_platform_start_drag.
  * @thread platform-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (no such system, or the host backend),
@@ -604,7 +606,7 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 - **Windows、macOS**：在系统的回调里同步取。对方生成得慢，我们的界面也会等，Qt 同样如此。Windows 允许来源声明[可以在后台线程取](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#dragging-and-dropping-shell-objects-asynchronously)；以后支持它不用改接口，第一版不做。
 - 超过 64 MiB 的内容拒绝，不截断。
 
-旧事件 `LNV_EVENT_DROP_*`：没有调用 `lnv_platform_set_drop_handler` 时完全照旧；调用之后，没有控件接受的文件和文字仍然以旧事件送给应用。现有应用打开拖放以后不用同时改旧代码。
+**旧事件 `LNV_EVENT_DROP_*`**：没有打开拖放的程序完全照旧。打开之后默认不再产生，没有控件接受的内容就拒绝，光标如实显示。还有旧代码的应用带上 `LNV_APP_DRAG_DROP_OLD_EVENTS`：没有控件接受的文件和文字，由 App 答“复制”，松开后按原来的顺序产生旧事件。把 `dropTypes` 写在根控件上是等价的新写法。
 
 ### 6.2 交给系统
 
@@ -824,3 +826,199 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 ### 7.4 文字控件
 
 `TextField`、`TextArea`、`RichText` 的复制粘贴不变，仍走 `LnvUiHostServices` 的文字接口。改两处：粘贴时用 `lnv_ui_begin_read_only_` 包住（内容可能来自本程序自己的 `provide`）；拖动支持见 §8.4。
+
+## 8. 触摸、键盘、读屏、文字
+
+### 8.1 触摸
+
+- 手指**长按 500 ms** 提起，再移动就是拖动；没到时间就移动是滚动（`RFC-0025` §8.2）。长按时先问 `onDragPrepare`：没人提供内容就照旧发 `onLongPress`；有人提供，就提起预览。提起之后没有移动就松开，取消拖动并补发 `onLongPress`，所以同一行可以既能拖又有长按菜单。
+- 预览放在手指上方 24 DIP，不被挡住。拖动期间滚动区不再跟手，只有边缘滚动。第二根手指不影响拖动。
+- 笔按鼠标处理：超过阈值就拖。
+- `TextArea` 里长按仍然是选词。
+- **跨应用拖放不进 1.0**（Android、iOS）。Android 从 7.0 起[只能传 `content:` 地址，接收方要临时申请权限](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/multi-window)，发送方要自带 `ContentProvider`；iOS 要接 [`UIDragInteraction` / `UIDropInteraction`](https://developer.apple.com/documentation/uikit/drag-and-drop)，我们没有 Mac，验证很慢。接口不用变：两个系统都是“先给类型，松开才取内容”，和 `LnvDataOffer`、`LnvDropInput` 对得上。应用内的拖动两个系统都有。
+
+### 8.2 键盘
+
+拖动必须有不拖的办法。[WCAG 2.5.7](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html)（AA）还要求用指针也能不拖着完成，只有键盘不够。
+
+- `canReorder` 的列表：**Alt+↑ / Alt+↓** 移动选中的行；网格和横向列表另有 Alt+← / →；树的 Alt+← / → 改层级（成为上一个兄弟的孩子，或提升一级）；`TabView` 用 Alt+← / →，和 `TableView` 列头现在的键一致。连续多选分散的行时，第一次先合拢成一块。
+- 键盘、`lnv_ui_move_selected`、读屏动作、鼠标都走同一条路，应用只写一个 `onDrop`。
+- 菜单项或按钮“上移、下移”用 `lnv_ui_move_selected`，这是满足 2.5.7 的最简单写法，指南里给例子。
+- 跨控件、跨程序：剪切和粘贴。应用把两边都接到 `LnvDataOffer`，拖放和剪贴板共用一个 `provide`。
+- **不做**“按空格提起、方向键选目标、回车放下”的模式：要在所有目标之间定义顺序，用户也很少知道有它。
+
+### 8.3 读屏
+
+- 两个新的语义动作 `LNV_SEM_ACTION_MOVE_BACKWARD`（`0x800`）、`LNV_SEM_ACTION_MOVE_FORWARD`（`0x1000`），`canReorder` 的行和标签带上它们，效果同 Alt+方向键。
+- 用现有的 `lnv_ui_semantic_announce` 播报（`LNV_LIVE_POLITE`）：移动后的位置、放下的结果、取消。新增 4 条内置文字（`LNV_UI_STR_*` 8–11，可以翻译）：`"Moved to {0} of {1}"`、`"Dropped {0} items"`、`"Cannot drop here"`、`"Drag cancelled"`。鼠标拖动时只播报结果，不逐行播报。
+- [UIA 的 Drag / DropTarget 模式](https://learn.microsoft.com/en-us/windows/win32/winauto/ui-automation-support-for-drag-and-drop)第一版不做：它只描述状态，不能替用户完成拖动。
+
+### 8.4 文字框
+
+最后一个 PR，可以单独砍掉：
+
+- `TextField`、`TextArea` 默认接受 `text/plain`：插入符跟着鼠标走，放在鼠标处，作为一步撤销。只读、禁用、密码框不接受。
+- 从选区里按下并拖动，是拖文字；按下后不动就松开，才取消选区。同一个框里默认移动，拖出去默认复制。密码框不能拖出。
+- 属性 `textDrag`：Bool，默认 true。
+
+## 9. 线程、所有权、重入
+
+| 对象 | 谁拥有 | 何时释放 |
+|---|---|---|
+| `LnvUiDragDesc` 里的字符串、路径 | 复制进会话 | `onDragFinish` 之后 |
+| `LnvDataOffer.user` | 框架（返回 `LNV_OK` 起） | `release`，恰好一次，在平台线程。拖动：`onDragFinish` 之后；剪贴板：失去所有权时 |
+| `LnvUiDragDesc.local` | 应用 | 应用自己，不早于 `onDragFinish` |
+| 事件参数里的全部指针 | 框架 | 事件处理函数返回时 |
+| 收到的内容 | 平台 | `LnvDropFn`、`LnvClipboardReadFn` 返回时 |
+| 系统的外壳对象（COM、AppKit、`wl_data_source`） | 系统 | 随系统；只持有带锁的载荷指针，载荷先走则回答失败（`RFC-0026` §4.2 的协议不变） |
+
+- **全部回调都在平台线程**，也就是界面线程。Wayland 的写管道工作线程不直接调用 `provide`：平台线程先生成好，再交给它写。macOS 会不会在别的线程来要内容，没有核实；会的话同步转回主线程。
+- **`provide` 期间界面只读**：改节点、属性、剪贴板、拖动都返回 `LNV_ERR_PRECONDITION`。
+- **`onDragOver`、`onDrop` 里可以改界面**，和别的事件一样，也可以销毁来源或目标。
+- Windows 的 `DoDragDrop` 占住线程期间，事件从它的回调里进来，不在 `lnv_ui_update` 里面（§6.2 第 2 步）。期间再调用 `lnv_platform_start_drag` 返回 `LNV_ERR_BUSY`（现有行为）。
+- 一个 `LnvPlatform` 同时只有一个对外拖动，一个 `LnvUi` 同时只有一个拖动。
+- 销毁 `LnvUi` 或窗口时正在拖：取消，`onDragFinish` 在销毁之前发出。
+
+## 10. 错误码与上限
+
+不新增错误码。
+
+| 上限 | 值 | 超出时 |
+|---|---|---|
+| 类型个数 | 64 | 自己提供：`LIMIT_EXCEEDED`；外来的：只看前 64 个 |
+| 类型名 | 128 字节 ASCII | 自己：`INVALID_ARGUMENT`；外来的：跳过 |
+| 一份内容 | 64 MiB | 整份拒绝，`result = LIMIT_EXCEEDED`，不截断 |
+| 文件个数，拖出和拖入 | 65 536（现在拖出是 4096） | 同上 |
+| 文件列表总字节 | 16 MiB | 同上 |
+| 一个路径 | 4096 字节 | 跳过，计入 `skipped` |
+| `dropTypes` | 32 项、2 KiB | 设置属性时 `LIMIT_EXCEEDED` |
+| 没有新数据的等待 | 5 秒 | `result = TIMEOUT` |
+| 预览 | 256×256 像素 | 按比例缩小 |
+| 同时进行的剪贴板读取 | 8 | `LIMIT_EXCEEDED` |
+
+**外来内容的检查**，全部在平台层，界面拿到的已经是干净的：文字里非法的 UTF-8 换成 U+FFFD，在第一个 NUL 处结束；文件必须是绝对路径、名字是合法 Unicode，不检查是否存在；带主机名的 `file:` 地址只认空和 `localhost`；图片和其他类型原样给应用，由解码器自己防。来源不可信这件事用 `external` 告诉应用。
+
+## 11. 平台支持
+
+“有”指系统提供、本文会做；标 ? 的没有核实。
+
+| | Windows | macOS | X11 | Wayland | Android、iOS |
+|---|---|---|---|---|---|
+| 窗口内拖动、列表重排 | 有 | 有 | 有 | 有 | 有（长按） |
+| 本程序的窗口之间 | 有 | 有 | 有 | 有 | — |
+| 从别的程序拖入：拖动中知道类型、位置、修饰键 | 有 | 有 | 有；修饰键要自己查 | 有；修饰键由合成器换算成动作 | 1.0 不做 |
+| 来源允许哪些动作 | 有 | 有 | 看来源填不填 `XdndActionList` | 有 | — |
+| 拒绝，光标如实显示 | 有 | 有 | 有 | 有 | — |
+| 拖到别的程序，内容按需生成 | 有 | 有 | 有 | 有 | — |
+| 收大内容不卡界面 | 没有（同步） | 没有（同步） | 有 | 有 | — |
+| 知道对方是否自己搬走了 | 有 | ? | 没有 | 没有 | — |
+| 拖动期间界面照常画 | ?（§6.2） | 有 ? | 有 | 有 | 有 |
+| 用触摸拖出窗口 | 第一版没有 | — | ? | ? | — |
+| 延迟的剪贴板 | 有 | 有 | 有 | 有 | 立即生成 |
+| 退出后内容还在 | 有 | 有 | 有剪贴板管理器时 | 没有 | 有 |
+| 不卡界面地读剪贴板 | 有 | ? | 有 | 有 | 有 |
+
+XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有核实。
+
+## 12. 体积
+
+没有调用 `lnv_app_enable_drag_drop` 或 `lnv_ui_enable_drag_drop` 的程序不包含这些代码：打开函数往 `LnvUi`、`LnvPlatform` 里装一张函数表，界面和平台只在表不为空时调用（和 `text_area_read_prop_text` 相同的办法），链接器去掉没有引用的部分。留下的是判断和属性、事件的登记，预算 0.5 KB。延迟剪贴板的函数也各自只在被调用时链接。
+
+预算（x64、MSVC Release，代码加只读数据）。参照现有的目标文件：`ui_scrollbar.c` 525 行 9.9 KB，`drag_out.c` 1087 行 13.4 KB，`drag_out_win32.c` 1454 行 10.7 KB，`clipboard_win32.c` 1126 行 12.1 KB。
+
+| 部分 | 预算 |
+|---|---|
+| 没有打开的程序 | 0.5 KB |
+| 界面内拖动：会话、找目标、预览、滚动、停留（`ui_drag.c`） | 12 KB |
+| 列表共用部分：插入线、多选、键盘、播报（`ui_drag_list.c`、`list_move.c`） | 7 KB |
+| 每种列表的两个回调（用到该控件就有，不论是否打开） | 各 0.7 KB |
+| App：预览截图、交给系统、`DoDragDrop` 期间出帧 | 4 KB |
+| 平台接收：Windows / macOS / X11 / Wayland | 7 / 5 / 8 / 5 KB |
+| 延迟剪贴板和不等待的读取：Windows | 4 KB |
+| 同上：X11 / Wayland / macOS | 4 / 5 / 2 KB |
+| 文字框 | 3 KB |
+
+典型合计（Windows）：只在窗口内重排列表 **约 20 KB**；和别的程序互拖 **约 34 KB**，另外会带上现有的拖出代码 24 KB；只用延迟剪贴板 **约 4 KB**。每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因；第 2 个 PR 加一项检查：最小程序和 `player-demo` 的链接映射里不能出现 `lnv_uidrag_`。
+
+运行时：没有拖动时每个指针事件多一次指针判断；拖动时每帧一次命中测试，不分配内存（会话、参数和预览行在开始时分配好）。
+
+## 13. 与 Qt 对照
+
+| Qt 6 | 有 | 没有或不同，为什么 |
+|---|---|---|
+| [`QDrag`](https://doc.qt.io/qt-6/qdrag.html) | `lnv_ui_start_drag`：图、热点、允许的动作、取消、结果 | `exec` 要等到结束才返回，在 Windows 上占住事件循环；我们不等，结果用 `onDragFinish`。自定义光标图：预览角标代替。`targetChanged`：来源不需要知道 |
+| [`QMimeData`](https://doc.qt.io/qt-6/qmimedata.html) | `LnvDataOffer`；延迟提供在 Qt 里要继承并重写 `retrieveData` | 颜色、图片的专用取值函数：按 MIME 类型取 |
+| [拖放事件](https://doc.qt.io/qt-6/dnd.html) | 进入、移动、离开、放下；改动作；向上找父控件 | 松开前读内容：§4.4 |
+| `QAbstractItemView` | `canReorder`、`dropPlaces`、插入线、边缘滚动、键盘移动。Qt 没有现成的键盘移动 | Qt 要给模型写 `mimeData`、`dropMimeData`、`removeRows`，行要先序列化再解析；我们直接给下标区间 |
+| `QTabBar::movable` | `TabView` 的 `canReorder` | — |
+| QML [`DropArea`](https://doc.qt.io/qt-6/qml-qtquick-droparea.html)、`DragHandler` | `dropTypes`（相当于 `keys`）、五个事件 | 用手势直接拖动控件本身的 `DragHandler`：现有的 `onDragMove` |
+| 自动展开、弹簧加载 | 树和标签自带 | — |
+| `QWindowsMimeConverter`、`QUtiMimeConverter` | §7.3 的内置表 | 应用自定义的转换：没有需求 |
+| [`QClipboard`](https://doc.qt.io/qt-6/qclipboard.html) | 延迟提供、退出时保留、不等待地读取（Qt 没有最后一项） | X11 的鼠标选区（`Selection`）：另立任务，中键粘贴 |
+
+## 14. 测试
+
+都不碰真实桌面：
+
+1. **界面内**（`tests/ui`，合成指针事件）：状态图的每条边；阈值两侧；每种取消方式之后来源恰好收到一次 `onDragFinish`；拖动中销毁来源、目标、对话框、整个 `LnvUi`；来源行滚出并被回收；目标拒绝后找到父节点；停留、边缘滚动的速度和时间（假时钟）；修饰键不动鼠标就生效；拖动中每帧零分配。
+2. **列表**：`lnv_list_move_items` 对照逐个移动的参照实现，随机 10 万次；每一步的通知重放到另一份数据上结果相同；1000 万行选中一半；拖动中插入、删除、`RESET`；树不能进自己的下级；键盘、`lnv_ui_move_selected`、鼠标三条路得到相同的 `onDrop`。
+3. **两个 `LnvUi` 加一个假宿主**：假宿主实现 `LnvUiDragHost`，把一个界面的拖动送进另一个的 `lnv_ui_drop_input`，覆盖“离开窗口、经过别处、回来、放下”。
+4. **Windows 接收**：测试自己造 `IDataObject`，直接调用 `IDropTarget` 的四个方法，不调用 `DoDragDrop`。包括声称的大小和实际不符、`GetData` 失败、优化的移动的四种返回组合。
+5. **Windows 剪贴板**：测试进程先进入自己新建的窗口站（实测可行，剪贴板是独立的），确认不是 `WinSta0` 才继续，否则跳过并报告。现有的剪贴板测试也搬过去，以后不会再动开发者的剪贴板。
+6. **X11、Wayland**：CI 已有 Xvfb 和 weston 无界面后端。X11 用第二个连接扮演别的程序，发 `Xdnd*` 消息和选区请求：INCR、中途退出、超时、`SAVE_TARGETS`。Wayland 在 weston 里能不能产生指针按下来启动拖动，没有核实；不能就用现有的 `_for_test_` 入口，特性表写 `implemented (untested on Wayland)`。
+7. **体积和截图**：最小程序检查（§12）；插入线、高亮、角标、叠起的预览各一张 Golden，三套主题。
+8. **真实桌面**：§16.2，由负责人或架构师安排。
+
+**fuzz 目标**（ASan + UBSan）：
+
+| 目标 | 检查 |
+|---|---|
+| `drop_uri_list` | 解析文件列表；结果都是合法 UTF-8 的绝对路径，不超过上限 |
+| `drop_hdrop` | `DROPFILES`：任意偏移、宽窄字符、没有结尾 |
+| `clip_html` | `HTML Format` 的偏移；转过去再转回来内容相同 |
+| `xdnd_messages` | 任意顺序的消息、类型列表、INCR 分块；不越界，状态机总能回到空闲 |
+| `ui_drop_input` | 任意顺序的 `OVER`、`LEAVE`、`DROP`、树的增删；进入和离开成对，`onDrop` 之后不再有 `onDragOver` |
+| `drop_types` | `dropTypes` 的匹配，和参照实现相同 |
+
+## 15. 实现顺序
+
+每个 PR 都要：Windows、Linux 的 CI 全绿，头注释齐全，指南加一段示例，更新 `qt6.md` 和 `feature-matrix.md`，附体积增量。
+
+| PR | 内容 | 另外的完成标准 |
+|---|---|---|
+| 1 | `core/transfer.h`；Windows 的延迟剪贴板、`flush`、不等待的读取；`CF_HDROP`、`HTML Format`；宿主后端 | 慢的提供者存在时，界面线程最长停顿不超过 16 ms；`KI-185` 关闭；剪贴板测试全部在隔离的窗口站里 |
+| 2 | 界面内拖动：§3、§4、§8.1 的长按、状态和主题 | 没有打开时 `player-demo` 增加不超过 0.5 KB；现有手势测试不改就通过 |
+| 3 | `ListView`、`TableView`：§5、§8.2、§8.3 | 播放器示例的队列可以重排；1000 万行时一次移动不超过 1 ms |
+| 4 | `TreeView`、`TabView` | 同一套测试用例跑四种控件 |
+| 5 | Windows：接收、交给系统、拖动期间出帧、优化的移动 | 先做 §16.2 第 1 项；文件管理器互拖人工验收 |
+| 6 | X11 的接收和剪贴板 | §1 的两个剪贴板问题有回归测试 |
+| 7 | Wayland 的接收和剪贴板 | 同上 |
+| 8 | macOS | 随每周的 macOS CI |
+| 9 | 文字框（§8.4） | 撤销一步还原 |
+
+依赖：2 → 3 → 4，1 和 2 → 5 → 6、7、8，2 → 9。1 可以立刻开始。`T5-UI-07` 的面板拖动在 5 之后开始，不必等 6–8。
+
+## 16. 要定的问题
+
+### 16.1 决定
+
+1. **改掉三条已有决定**：1.0 提供延迟回调（`RFC-0026` OQ-3）；面板拖动和系统拖动不再互斥（`RFC-0026` §4.1）；面板跨窗口拖动用本文的系统拖动，不再由 App 按全局坐标找窗口（`RFC-0023` §2.7.1 第 6 条）。建议：同意。第三条能少写一套三个平台的命中代码，Wayland 上也有了统一的做法。
+2. **松开之前能不能读内容**（§4.4）。建议：不能。
+3. **事件编号 32–36，`RFC-0025` 的手势事件改到 27–31**。建议：同意，那几个事件还没有实现。
+4. **按下已选中的行，改成松开时才变单选**（§5.3）。这是现有行为的变化，不用拖放的程序也会变。建议：改，桌面系统都是这样。
+5. **别的程序拖来的文件，“移动”只在 Windows 上给**（§6.3）。建议：同意，宁可少一个功能，不能丢文件。
+6. **文件个数上限从 4096 提到 65 536**（§10）。照片管理器里全选很容易超过 4096。建议：提。
+7. **Android、iOS 的跨应用拖放不进 1.0**（§8.1）。建议：不进。
+8. **`KI-185`（HTML 格式）放进第 1 个 PR**。建议：放，类型表本来就要重写。
+9. **文字框默认可以拖文字**（§8.4）。建议：默认打开，和各平台自带的文字框一致。这个 PR 排在最后，时间不够就推迟到 1.0 之后。
+
+### 16.2 要在真实桌面上测的
+
+按重要性排列。需要架构师安排时间，因为会动鼠标：
+
+1. **Windows**：`DoDragDrop` 期间会不会分发 `WM_TIMER`；鼠标不动时 `QueryContinueDrag`、`DragOver` 多久一次；从回调里画一帧会不会让光标卡顿。结果决定 §6.2 的做法。
+2. **Windows**：资源管理器在松开之前会不会来要 `CF_HDROP` 的内容。会的话，“`provide` 里才解压文件”要改成先给临时文件名。
+3. **Windows**：把文件移动到资源管理器（同一个盘、不同的盘）时 `DoDragDrop` 的返回值和 `CFSTR_PERFORMEDDROPEFFECT`，核对 §3.3 的判断。
+4. **Windows**：Win+V 的历史记录会不会在复制后马上读取全部格式。
+5. **X11、Wayland**（GNOME、KDE）：和文件管理器互拖；拖了一段之后再交给系统；慢的来源。
+6. **macOS**：用较早的按下事件启动拖动；覆盖 SDL 的 `NSDraggingDestination`；`NSPasteboardItemDataProvider` 在哪个线程上被调用；在别的线程读 `NSPasteboard`。
