@@ -2841,8 +2841,10 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     }
     sel_mode = lnv_wtb_selection_mode_(self->ui, n);
     if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
+        LnvResult r;
         if (sel_mode == 0u) return LNV_ERR_UNSUPPORTED;
-        return lnv_wtb_select_range_(self->ui, self->node, st, row_idx, row_idx, row_idx);
+        r = lnv_wtb_select_range_(self->ui, self->node, st, row_idx, row_idx, row_idx);
+        return r != LNV_OK || lnv_ui_get_node_(self->ui, self->node) != NULL ? r : LNV_ERR_STALE_HANDLE;
     }
     if (action == LNV_SEM_ACTION_DESELECT) {
         uint64_t key, dummy = 0ull;
@@ -2857,7 +2859,7 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node,
                                            LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
-        return LNV_OK;
+        return lnv_ui_get_node_(self->ui, self->node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
     }
     return LNV_ERR_UNSUPPORTED;
 }

@@ -1538,6 +1538,7 @@ static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)
 bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row,
                                  bool *out_name_truncated, bool *out_tip_truncated, uint32_t *out_tip_lines);
 uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
+void lnv_wtv_set_max_rows_for_test_(LnvUi *ui, LnvNode node, uint32_t max_rows); /* instead of LNV_TREE_MAX_VISIBLE_ROWS */
 uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node);

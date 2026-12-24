@@ -1041,6 +1041,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_pro.c
         ui/widgets/test_widgets_tiles.c
         ui/widgets/test_widget_reentry.c
+        ui/widgets/test_widget_rows.c
         ui/widgets/test_text_props.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")

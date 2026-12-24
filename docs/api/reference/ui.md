@@ -4667,10 +4667,12 @@ LNV_API LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeM
 Attach or detach a hierarchical tree model (`NULL` clears).
 @thread ui-thread
 @ownership Borrows `ui` and `model` (`model` must outlive attachment or be cleared before destroy).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (cycle or exceeds max depth), LNV_ERR_PRECONDITION
-        (layout/draw), LNV_ERR_STALE_HANDLE (also if the application destroyed `tree_view` in something that this
-        called), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD. If `subscribe` fails, the model before stays; if
-        reading the nodes fails, `model` is attached, and without memory it is read again at the next update.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (cycle or exceeds max depth), LNV_ERR_LIMIT_EXCEEDED (more
+        than LNV_TREE_MAX_VISIBLE_ROWS visible nodes), LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also if
+        the application destroyed `tree_view` in something that this called), LNV_ERR_OUT_OF_MEMORY, or
+        LNV_ERR_WRONG_THREAD. If `subscribe` fails, the model before stays; if reading the nodes fails, `model` is
+        attached: the tree shows what is right of it, or the first LNV_TREE_MAX_VISIBLE_ROWS nodes, and without memory it
+        is read again at the next update.
 @stability experimental
 
 #### `lnv_tree_view_set_delegate`
@@ -4695,9 +4697,10 @@ LNV_API LnvResult lnv_tree_view_expand(LnvUi *ui, LnvNode tree_view, uint64_t no
 Expand `node_id` in `tree_view`, incrementally splicing its visible descendants (cycle-safe).
 @thread ui-thread
 @ownership Borrows `ui`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_PRECONDITION (layout/draw),
-        LNV_ERR_STALE_HANDLE (also if the application destroyed `tree_view` in something that this called),
-        LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED (more than
+        LNV_TREE_MAX_VISIBLE_ROWS nodes would be visible), LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also
+        if the application destroyed `tree_view` in something that this called), LNV_ERR_OUT_OF_MEMORY, or
+        LNV_ERR_WRONG_THREAD. After an error `node_id` is as it was.
 @stability experimental
 
 #### `lnv_tree_view_collapse`
