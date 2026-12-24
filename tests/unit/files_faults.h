@@ -47,6 +47,8 @@ typedef struct FilesFaults {
     bool other_owner;       /* POSIX: fstat says that a file belongs to somebody else and to another group */
     long owner, group;      /* POSIX: what fchown was asked for last */
     bool no_writes;         /* writing says that all is well, and writes nothing */
+    size_t most_written;    /* in one call */
+    bool not_through;       /* Windows: a file was opened for writing without FILE_FLAG_WRITE_THROUGH */
     bool unflushed;         /* something was written, and not flushed yet (flushing does nothing here) */
     bool folder_unflushed;  /* POSIX: a file got its name, and the folder was not flushed since */
     bool renamed_unflushed; /* a file got its name before that */

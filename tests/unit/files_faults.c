@@ -66,6 +66,7 @@ static HANDLE faulty_CreateFileW_(const wchar_t *path, DWORD access, DWORD share
 {
     HANDLE h;
     if (faulty_fails_("CreateFileW")) return INVALID_HANDLE_VALUE;
+    if ((access & GENERIC_WRITE) != 0u && (flags & FILE_FLAG_WRITE_THROUGH) == 0u) files_faults.not_through = true;
     path = faulty_place_(path);
     h = CreateFileW(path, access, share, security, how, flags, like);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_CANT_ACCESS_FILE && files_faults.marks_work) {
@@ -156,6 +157,7 @@ static DWORD faulty_GetFileAttributesW_(const wchar_t *path)
 static BOOL faulty_WriteFile_(HANDLE h, const void *data, DWORD size, DWORD *done, OVERLAPPED *later)
 {
     files_faults.unflushed = true;
+    if (size > files_faults.most_written) files_faults.most_written = size;
     if (files_faults.no_writes) size = 0u;
     return !faulty_fails_("WriteFile") && WriteFile(h, data, files_faults.short_writes && size > 3u ? 3u : size, done, later);
 }
@@ -303,6 +305,7 @@ static ssize_t faulty_readlink_(const char *path, char *out, size_t cap) { retur
 static ssize_t faulty_write_(int fd, const void *data, size_t size)
 {
     files_faults.unflushed = true;
+    if (size > files_faults.most_written) files_faults.most_written = size;
     if (files_faults.no_writes) return 0;
     return faulty_fails_("write") ? -1 : write(fd, data, files_faults.short_writes && size > 3u ? 3u : size);
 }

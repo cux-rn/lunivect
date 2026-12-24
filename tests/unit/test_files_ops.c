@@ -222,7 +222,7 @@ static void test_save_faults(void)
             LNV_CHECK_EQ_INT(files_faults.slept, expected != LNV_OK && what != FO_READ_ONLY ? 15 : 0);
 #endif
             LNV_CHECK_EQ_INT(plain, expected);
-            LNV_CHECK(!files_faults.renamed_unflushed && !files_faults.folder_unflushed && !files_faults.inherited);
+            LNV_CHECK(!files_faults.renamed_unflushed && !files_faults.folder_unflushed && !files_faults.inherited && !files_faults.not_through);
             if (!fo_is_whole(&p, plain, 0)) lnv_test_failf(__FILE__, __LINE__, "case %d, mode %d: %s", what, mode, lnv_result_name(plain));
 #if !defined(_WIN32)
             if (fo_is_there(p.what)) LNV_CHECK_EQ_U64(files_mode(files_in(&p.f, "doc")), what == FO_READ_ONLY ? 0444u : 0640u);
@@ -737,16 +737,22 @@ static FilesFolder fo_folder;
 static const char *fo_target_folder;
 static int fo_temps;
 
-/* When the temporary file gets its name: is its own name valid, and is it in the same folder? */
+/* When the temporary file gets its name: is its own name valid, and is it in the same folder? And others may read it, because
+ * for a moment it is open under its new name, too. */
 static void fo_look_at_temp(int call, const char *name)
 {
+    static char path[FILES_PATH_MAX];
+    char first;
     LnvDir *d = NULL;
     LnvDirEntry e;
     LNV_UNUSED(call);
     if (strncmp(name, "rename", 6u) != 0) return;
     LNV_CHECK_OK(lnv_dir_open(NULL, fo_target_folder, 0u, &d));
     while (d != NULL && lnv_dir_next(d, &e) == LNV_OK && e.name != NULL) {
-        if (strstr(e.name, ".tmp.") != NULL) ++fo_temps;
+        if (strstr(e.name, ".tmp.") == NULL) continue;
+        ++fo_temps;
+        (void)snprintf(path, sizeof(path), "%s/%s", fo_target_folder, e.name);
+        LNV_CHECK(files_read(path, &first, 1u) >= 0);
     }
     LNV_CHECK_EQ_U64(lnv_dir_skipped(d), 0u);
     lnv_dir_close(d);
@@ -771,16 +777,6 @@ static void fo_note_temp(int call, const char *name)
     if (strcmp(name, "fchmod") == 0) fo_last_mode = files_mode(files_in(&fo_folder, fo_last_temp));
 #endif
 }
-
-#if !defined(_WIN32)
-static bool fo_created;
-
-static void fo_note_create(int call, const char *name)
-{
-    LNV_UNUSED(call);
-    if (strcmp(name, "create") == 0) fo_created = true;
-}
-#endif
 
 /* Somebody else is quicker: something gets the name just before the last step. */
 static bool fo_quick_folder;
@@ -866,7 +862,7 @@ static void test_write_temp(void)
             if (strcmp(files_faults.failed, "create") == 0 || strcmp(files_faults.failed, "write") == 0 || strcmp(files_faults.failed, "close") == 0) LNV_CHECK_OK(r);
         }
         LNV_CHECK(at > 6);
-        /* Some network drives say only now that something went wrong. */
+        /* Some network drives say only when it is closed that something went wrong. */
         for (at = 1;; ++at) {
             LnvResult r;
             files_faults_reset(at, EIO);
@@ -876,14 +872,6 @@ static void test_write_temp(void)
             LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
             break;
         }
-        /* What cannot work is said before anything is made. */
-        files_faults_reset(0, 0u);
-        files_faults.before = fo_note_create;
-        fo_created = false;
-        LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "doc"), "5", 1u, 0u), LNV_ERR_ALREADY_EXISTS);
-        LNV_CHECK(files_make_dir(files_in(&fo_folder, "dir")));
-        LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "dir"), "5", 1u, T_REPLACE), LNV_ERR_ALREADY_EXISTS);
-        LNV_CHECK(!fo_created && files_remove(files_in(&fo_folder, "dir")));
         /* The old file belongs to somebody else: the new one shall, too. If that is not allowed, then at least to the group;
          * and if that is not allowed either, this group may do no more than everybody. */
         LNV_CHECK(files_set_mode(files_in(&fo_folder, "doc"), 0664u));
@@ -908,6 +896,22 @@ static void test_write_temp(void)
         LNV_CHECK(files_faults.owner == (long)(int)geteuid() && files_faults.group == (long)(int)getegid());
     }
 #endif
+    /* A large file goes to the system in parts: Windows and macOS do not take any size at once. */
+    {
+        static unsigned char large[2500000], got[2500000];
+        size_t k;
+        for (k = 0u; k < sizeof(large); ++k) large[k] = (unsigned char)(k * 7u + (k >> 11));
+        files_faults_reset(0, 0u);
+        LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "large"), large, sizeof(large), 0u));
+        LNV_CHECK(files_faults.most_written == 1048576u);
+        LNV_CHECK(files_read(files_in(&fo_folder, "large"), got, sizeof(got)) == (int64_t)sizeof(large) && memcmp(got, large, sizeof(large)) == 0);
+        /* What cannot work is said before anything is written. */
+        files_faults_reset(0, 0u);
+        LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "large"), large, sizeof(large), 0u), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_make_dir(files_in(&fo_folder, "taken")));
+        LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "taken"), large, sizeof(large), T_REPLACE), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_faults.most_written == 0u);
+    }
     files_faults_reset(0, 0u);
     files_folder_end(&fo_folder);
 }
