@@ -90,6 +90,7 @@ Required sections by `doc_kind`:
     - `6 (dropShadow)`, `7 (innerShadow)`: `f32 x`, `f32 y`, `f32 sigma`, `f32 spread`, `f32 intensity`, `u8 rgba[4]`; `sigma` and `intensity` `>= 0`.
     - `8 (outline)`: `f32 outer`, `f32 inner` (both `>= 0`), `u8 rgba[4]`.
     - `9 (noise)`: `f32 amount` (`0..1`), `f32 size` (`>= 0`), `u32 seed`, `u8 color` (`0` or `1`).
+    - `10 (bloom)`: `f32 radius`, `f32 intensity` (both `>= 0`), `f32 threshold`, `f32 softKnee` (both `0..1`), `u8 rgba[4]` (`tint`). Added with RFC-0029 §3.4; an older reader rejects it as an unknown type.
 - Every number must be finite. A document holds at most 65536 shadows and filters.
 - Kinds `24` and `25` and the value types `21` and `22` that go with them are new in format version 1. A reader from before RFC-0029 §6.4 rejects a file with one of them as invalid data (unknown kind). Nothing that a file could contain before has changed.
 

@@ -4051,12 +4051,68 @@ static void ui_g_fx_content_(LnvUi *ui, LnvNode page, const LnvTheme *th)
     }
 }
 
+static void ui_g_bloom_on_(LnvUi *ui, LnvNode n, LnvFilterOp op)
+{
+    LnvValue v = lnv_value_filters(&op, 1u);
+    LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_FILTER, &v));
+}
+
+/* The same things on the page and on a dark panel: light shows on what is dark, in either theme. */
+static void ui_g_bloom_content_(LnvUi *ui, LnvNode page, const LnvTheme *th)
+{
+    const LnvColor8 night = lnv_color8(16u, 18u, 30u, 255u), white = lnv_color8(255u, 255u, 255u, 255u);
+    const LnvValue pink = lnv_value_color(lnv_color8(255u, 90u, 170u, 255u));
+    LnvFilterOp op;
+    LnvNode n, c;
+    uint32_t i;
+    n = ui_g_fx_card_(ui, page, lnv_rect(0.0f, 100.0f, 400.0f, 100.0f), 0.0f, th, "color.surface");
+    ui_g_fx_fill_(ui, n, LNV_PROP_BACKGROUND, night);
+    ui_g_fx_fill_(ui, n, LNV_PROP_BORDER_BRUSH, night);
+    for (i = 0u; i < 2u; ++i) {
+        const float y = 100.0f * (float)i;
+        n = ui_g_text_box_(ui, page, LNV_WIDGET_TEXT, "Neon", lnv_rect(20.0f, y + 26.0f, 92.0f, 40.0f), 32.0f);
+        LNV_CHECK_OK(lnv_node_clear(ui, n, LNV_PROP_BACKGROUND));
+        LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_FOREGROUND, &pink));
+        ui_g_bloom_on_(ui, n, lnv_filter_bloom(16.0f, 2.5f));
+
+        n = ui_g_text_box_(ui, page, LNV_WIDGET_BUTTON, "Start", lnv_rect(136.0f, y + 32.0f, 72.0f, 32.0f), 14.0f);
+        LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_VARIANT, 0u));
+        op = lnv_filter_bloom(20.0f, 1.5f);
+        op.u.bloom.tint = lnv_color8(120u, 170u, 255u, 255u);
+        ui_g_bloom_on_(ui, n, op);
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &n));
+        LNV_CHECK_OK(lnv_node_append(ui, page, n));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(236.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(y + 30.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(140.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_VALUE, 60.0f));
+        ui_g_bloom_on_(ui, n, lnv_filter_bloom(8.0f, 3.0f));
+
+        /* Only what is brighter than the threshold: the white box gives light, the blue one does not. */
+        n = ui_g_fx_card_(ui, page, lnv_rect(236.0f, y + 54.0f, 140.0f, 30.0f), 6.0f, th, "color.accent");
+        ui_g_fx_fill_(ui, n, LNV_PROP_BACKGROUND, lnv_color8(30u, 50u, 110u, 255u));
+        ui_g_fx_fill_(ui, n, LNV_PROP_BORDER_BRUSH, lnv_color8(30u, 50u, 110u, 255u));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &c));
+        LNV_CHECK_OK(lnv_node_append(ui, n, c));
+        c = ui_g_fx_card_(ui, c, lnv_rect(60.0f, 10.0f, 18.0f, 10.0f), 3.0f, th, "color.accent");
+        ui_g_fx_fill_(ui, c, LNV_PROP_BACKGROUND, white);
+        ui_g_fx_fill_(ui, c, LNV_PROP_BORDER_BRUSH, white);
+        op = lnv_filter_bloom(12.0f, 3.0f);
+        op.u.bloom.threshold = 0.7f;
+        op.u.bloom.soft_knee = 0.2f;
+        ui_g_bloom_on_(ui, n, op);
+    }
+}
+
 static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
 {
-    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[3] = {
+    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[5] = {
         {"ui_effects_light_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_effects_dark_150", 600u, 444u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_effects_reduced_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_DARK, true},
+        {"ui_bloom_light_100", 400u, 200u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
+        {"ui_bloom_dark_150", 600u, 300u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
     };
     const uint32_t w = modes[mode].w, h = modes[mode].h;
     const size_t row_bytes = ((size_t)w * 4u + 255u) & ~(size_t)255u, total_bytes = row_bytes * (size_t)h;
@@ -4147,7 +4203,8 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
     LNV_CHECK_OK(lnv_ui_set_reduced_transparency(ui, modes[mode].reduced));
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &page) == LNV_OK);
     LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), page) == LNV_OK);
-    ui_g_fx_content_(ui, page, theme);
+    if (mode < 3u) ui_g_fx_content_(ui, page, theme);
+    else ui_g_bloom_content_(ui, page, theme);
     lnv_theme_release(theme);
 
     rgba = (unsigned char *)malloc((size_t)w * (size_t)h * 4u);
@@ -5115,6 +5172,8 @@ static void test_golden_ui_d3d11_text_fit(void) { ui_g_run_text_props_scene(LNV_
 static void test_golden_ui_d3d11_effects_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 0u); }
 static void test_golden_ui_d3d11_effects_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 1u); }
 static void test_golden_ui_d3d11_effects_reduced(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 2u); }
+static void test_golden_ui_d3d11_bloom_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 3u); }
+static void test_golden_ui_d3d11_bloom_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 4u); }
 static void test_golden_ui_d3d11_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D11, 0u); }
@@ -5156,6 +5215,8 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_effects_light", test_golden_ui_d3d11_effects_light},
     {"golden.d3d11.ui_effects_dark", test_golden_ui_d3d11_effects_dark},
     {"golden.d3d11.ui_effects_reduced", test_golden_ui_d3d11_effects_reduced},
+    {"golden.d3d11.ui_bloom_light", test_golden_ui_d3d11_bloom_light},
+    {"golden.d3d11.ui_bloom_dark", test_golden_ui_d3d11_bloom_dark},
     {"golden.d3d11.ui_dock_space_100", test_golden_ui_d3d11_dock_space},
     {"golden.d3d11.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d11_ta_light},
     {"golden.d3d11.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d11_ta_dark},
@@ -5199,6 +5260,8 @@ static void test_golden_ui_d3d12_text_fit(void) { ui_g_run_text_props_scene(LNV_
 static void test_golden_ui_d3d12_effects_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 0u); }
 static void test_golden_ui_d3d12_effects_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 1u); }
 static void test_golden_ui_d3d12_effects_reduced(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 2u); }
+static void test_golden_ui_d3d12_bloom_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 3u); }
+static void test_golden_ui_d3d12_bloom_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 4u); }
 static void test_golden_ui_d3d12_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D12, 0u); }
@@ -5240,6 +5303,8 @@ LNV_TEST_SUITE(golden_ui_d3d12) = {
     {"golden.d3d12.ui_effects_light", test_golden_ui_d3d12_effects_light},
     {"golden.d3d12.ui_effects_dark", test_golden_ui_d3d12_effects_dark},
     {"golden.d3d12.ui_effects_reduced", test_golden_ui_d3d12_effects_reduced},
+    {"golden.d3d12.ui_bloom_light", test_golden_ui_d3d12_bloom_light},
+    {"golden.d3d12.ui_bloom_dark", test_golden_ui_d3d12_bloom_dark},
     {"golden.d3d12.ui_dock_space_100", test_golden_ui_d3d12_dock_space},
     {"golden.d3d12.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d12_ta_light},
     {"golden.d3d12.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d12_ta_dark},
@@ -5283,6 +5348,8 @@ static void test_golden_ui_vulkan_text_fit(void) { ui_g_run_text_props_scene(LNV
 static void test_golden_ui_vulkan_effects_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
 static void test_golden_ui_vulkan_effects_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 1u); }
 static void test_golden_ui_vulkan_effects_reduced(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 2u); }
+static void test_golden_ui_vulkan_bloom_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 3u); }
+static void test_golden_ui_vulkan_bloom_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 4u); }
 static void test_golden_ui_vulkan_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
@@ -5324,6 +5391,8 @@ LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_effects_light", test_golden_ui_vulkan_effects_light},
     {"golden.vulkan.ui_effects_dark", test_golden_ui_vulkan_effects_dark},
     {"golden.vulkan.ui_effects_reduced", test_golden_ui_vulkan_effects_reduced},
+    {"golden.vulkan.ui_bloom_light", test_golden_ui_vulkan_bloom_light},
+    {"golden.vulkan.ui_bloom_dark", test_golden_ui_vulkan_bloom_dark},
     {"golden.vulkan.ui_dock_space_100", test_golden_ui_vulkan_dock_space},
     {"golden.vulkan.ui_text_area_wrap_sel_light_100", test_golden_ui_vulkan_ta_light},
     {"golden.vulkan.ui_text_area_wrap_sel_dark_100", test_golden_ui_vulkan_ta_dark},
@@ -5367,6 +5436,8 @@ static void test_golden_ui_metal_text_fit(void) { ui_g_run_text_props_scene(LNV_
 static void test_golden_ui_metal_effects_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 0u); }
 static void test_golden_ui_metal_effects_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 1u); }
 static void test_golden_ui_metal_effects_reduced(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 2u); }
+static void test_golden_ui_metal_bloom_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 3u); }
+static void test_golden_ui_metal_bloom_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 4u); }
 static void test_golden_ui_metal_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_METAL, 0u); }
@@ -5408,6 +5479,8 @@ LNV_TEST_SUITE(golden_ui_metal) = {
     {"golden.metal.ui_effects_light", test_golden_ui_metal_effects_light},
     {"golden.metal.ui_effects_dark", test_golden_ui_metal_effects_dark},
     {"golden.metal.ui_effects_reduced", test_golden_ui_metal_effects_reduced},
+    {"golden.metal.ui_bloom_light", test_golden_ui_metal_bloom_light},
+    {"golden.metal.ui_bloom_dark", test_golden_ui_metal_bloom_dark},
     {"golden.metal.ui_dock_space_100", test_golden_ui_metal_dock_space},
     {"golden.metal.ui_text_area_wrap_sel_light_100", test_golden_ui_metal_ta_light},
     {"golden.metal.ui_text_area_wrap_sel_dark_100", test_golden_ui_metal_ta_dark},
@@ -5478,6 +5551,8 @@ static void test_golden_ui_gles3_text_fit(void) { if (!ui_g_gles3_skip_("ui_text
 static void test_golden_ui_gles3_effects_light(void) { if (!ui_g_gles3_skip_("ui_effects_light_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 0u); }
 static void test_golden_ui_gles3_effects_dark(void) { if (!ui_g_gles3_skip_("ui_effects_dark_150")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 1u); }
 static void test_golden_ui_gles3_effects_reduced(void) { if (!ui_g_gles3_skip_("ui_effects_reduced_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 2u); }
+static void test_golden_ui_gles3_bloom_light(void) { if (!ui_g_gles3_skip_("ui_bloom_light_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 3u); }
+static void test_golden_ui_gles3_bloom_dark(void) { if (!ui_g_gles3_skip_("ui_bloom_dark_150")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 4u); }
 static void test_golden_ui_gles3_t5_08_icons(void) { if (!ui_g_gles3_skip_("ui_t5_08_icons_regression")) ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_dock_space(void) { if (!ui_g_gles3_skip_("ui_dock_space_100")) ui_g_run_dock_space_scene(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_ta_light(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_light_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 0u); }
@@ -5519,6 +5594,8 @@ LNV_TEST_SUITE(golden_ui_gles3) = {
     {"golden.gles3.ui_effects_light", test_golden_ui_gles3_effects_light},
     {"golden.gles3.ui_effects_dark", test_golden_ui_gles3_effects_dark},
     {"golden.gles3.ui_effects_reduced", test_golden_ui_gles3_effects_reduced},
+    {"golden.gles3.ui_bloom_light", test_golden_ui_gles3_bloom_light},
+    {"golden.gles3.ui_bloom_dark", test_golden_ui_gles3_bloom_dark},
     {"golden.gles3.ui_dock_space_100", test_golden_ui_gles3_dock_space},
     {"golden.gles3.ui_text_area_wrap_sel_light_100", test_golden_ui_gles3_ta_light},
     {"golden.gles3.ui_text_area_wrap_sel_dark_100", test_golden_ui_gles3_ta_dark},

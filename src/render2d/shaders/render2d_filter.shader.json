@@ -12,7 +12,8 @@
     { "stage": "fragment", "entry": "ps_filter_fade" },
     { "stage": "fragment", "entry": "ps_filter_noise" },
     { "stage": "fragment", "entry": "ps_filter_edge" },
-    { "stage": "fragment", "entry": "ps_filter_outline" }
+    { "stage": "fragment", "entry": "ps_filter_outline" },
+    { "stage": "fragment", "entry": "ps_filter_bloom" }
   ],
   "bindings": {
     "FilterParams": { "group": 0, "binding": 0 },

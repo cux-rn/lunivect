@@ -119,7 +119,8 @@ static uint32_t fxt_all_filters(LnvFilterOp *ops)
     ops[5] = lnv_filter_outline(2.0f, lnv_color8(255u, 0u, 0u, 255u));
     ops[6] = lnv_filter_fade(lnv_vec2(0.0f, 0.0f), lnv_vec2(0.0f, 10.0f));
     ops[7] = lnv_filter_noise(0.5f);
-    return 8u;
+    ops[8] = lnv_filter_bloom(12.0f, 1.5f);
+    return 9u;
 }
 
 static void test_values(void)
@@ -128,7 +129,7 @@ static void test_values(void)
     LnvValue v;
     LnvNode row = {0u}, sep = {0u};
     LnvUiShadow s[2];
-    LnvFilterOp ops[8], want[8];
+    LnvFilterOp ops[9], want[9];
     uint32_t n, i;
     LNV_REQUIRE(fxt_open(&f));
 
@@ -272,7 +273,7 @@ static void test_value_errors(void)
     v = lnv_value_color(lnv_color8(1u, 2u, 3u, 4u));
     LNV_CHECK_EQ_INT(lnv_node_set(f.ui, f.panel, LNV_PROP_FILTER, &v), LNV_ERR_INVALID_ARGUMENT);
 
-    for (i = 0u; i < 14u; ++i) {
+    for (i = 0u; i < 17u; ++i) {
         LnvFilterOp b[2];
         b[0] = lnv_filter_blur(1.0f);
         b[1] = lnv_filter_blur(2.0f);
@@ -289,6 +290,9 @@ static void test_value_errors(void)
         case 9u: b[1] = lnv_filter_noise(0.5f); b[1].u.noise.size = -1.0f; break;
         case 10u: b[1] = lnv_filter_fade(lnv_vec2((float)NAN, 0.0f), lnv_vec2(0.0f, 0.0f)); break;
         case 11u: b[1].kind = LNV_FILTER_MORPHOLOGY; b[1].u.morphology.radius_x = 1.0f; b[1].u.morphology.radius_y = -1.0f; break;
+        case 13u: b[1] = lnv_filter_bloom((float)NAN, 1.0f); break;
+        case 14u: b[1] = lnv_filter_bloom(4.0f, -1.0f); break;
+        case 15u: b[1] = lnv_filter_bloom(4.0f, 1.0f); b[1].u.bloom.flags = 2u; break;
         case 12u: { LnvGpuTexture none = {0u}; b[1] = lnv_filter_color_lut(none, LNV_FILTER_LUT_CUBE); break; }
         default: b[1] = lnv_filter_inner_shadow(lnv_vec2(0.0f, 0.0f), 1.0f, lnv_color8(0u, 0u, 0u, 1u));
                  b[1].u.shadow.flags = LNV_FILTER_SHADOW_ONLY; break;
@@ -384,7 +388,7 @@ static void test_oom(void)
         for (k = 0; k < 400 && !done; ++k) {
             FxUi f;
             LnvUiShadow s[2];
-            LnvFilterOp ops[8];
+            LnvFilterOp ops[9];
             LnvTheme *th = NULL;
             LnvResult r = LNV_OK;
             uint32_t n = fxt_all_filters(ops);
@@ -905,27 +909,27 @@ static void test_animate_filters(void)
 {
     const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
     FxUi f;
-    LnvFilterOp a[9], b[9];
+    LnvFilterOp a[10], b[10];
     LnvValue v;
     const LnvFilterOp *o;
     uint32_t i, k;
     LNV_REQUIRE(fxt_open(&f));
     fxt_step(&f, 16);
-    LNV_CHECK_EQ_INT(fxt_all_filters(a), 8u);
-    memset(&a[8], 0, sizeof(a[8]));
-    a[8].kind = LNV_FILTER_COLOR_LUT;
-    a[8].u.lut.texture.id = 5u;                   /* there is no device here to check it with */
-    a[8].u.lut.amount = 0.8f;
+    LNV_CHECK_EQ_INT(fxt_all_filters(a), 9u);
+    memset(&a[9], 0, sizeof(a[9]));
+    a[9].kind = LNV_FILTER_COLOR_LUT;
+    a[9].u.lut.texture.id = 5u;                   /* there is no device here to check it with */
+    a[9].u.lut.amount = 0.8f;
     a[6].u.fade.from_opacity = 0.0f;
     a[6].u.fade.to_opacity = 0.5f;
 
     /* To nothing: every step on its way to what it is without effect. */
-    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, a, 9u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, a, 10u));
     LNV_CHECK_OK(fxt_to_filters(&f, NULL, 0u, linear));
     fxt_step(&f, 0);
     fxt_step(&f, 50);
     v = fxt_now(&f, LNV_PROP_FILTER);
-    LNV_REQUIRE(v.u.filters.count == 9u);
+    LNV_REQUIRE(v.u.filters.count == 10u);
     o = v.u.filters.items;
     LNV_CHECK_NEAR(o[0].u.blur.sigma_x, 1.5f, 0.001f);
     LNV_CHECK_NEAR(o[0].u.blur.sigma_y, 1.5f, 0.001f);
@@ -944,8 +948,10 @@ static void test_animate_filters(void)
     LNV_CHECK_NEAR(o[6].u.fade.from_opacity, 0.5f, 0.001f);
     LNV_CHECK_NEAR(o[6].u.fade.to_opacity, 0.75f, 0.001f);
     LNV_CHECK_NEAR(o[7].u.noise.amount, 0.25f, 0.001f);
-    LNV_CHECK_EQ_U64(o[8].u.lut.texture.id, 5u);
-    LNV_CHECK_NEAR(o[8].u.lut.amount, 0.4f, 0.001f);
+    LNV_CHECK_NEAR(o[8].u.bloom.intensity, 0.75f, 0.001f);       /* the light goes out, it does not shrink */
+    LNV_CHECK_NEAR(o[8].u.bloom.radius, 12.0f, 0.001f);
+    LNV_CHECK_EQ_U64(o[9].u.lut.texture.id, 5u);
+    LNV_CHECK_NEAR(o[9].u.lut.amount, 0.4f, 0.001f);
     fxt_step(&f, 60);
 
     /* The same kinds: number by number; what cannot be halved is that of the end. */
@@ -963,12 +969,17 @@ static void test_animate_filters(void)
     b[6].u.fade.from = lnv_vec2(2.0f, 4.0f);
     b[7].u.noise.size = 3.0f;
     b[7].u.noise.seed = 9u;
-    b[8].u.lut.texture.id = 6u;
-    LNV_CHECK_OK(fxt_to_filters(&f, b, 9u, linear));
+    b[8] = lnv_filter_bloom(20.0f, 3.5f);
+    b[8].u.bloom.threshold = 0.6f;
+    b[8].u.bloom.soft_knee = 1.0f;
+    b[8].u.bloom.tint = lnv_color8(255u, 255u, 255u, 101u);
+    b[8].u.bloom.flags = LNV_FILTER_BLOOM_ONLY;
+    b[9].u.lut.texture.id = 6u;
+    LNV_CHECK_OK(fxt_to_filters(&f, b, 10u, linear));
     fxt_step(&f, 0);
     fxt_step(&f, 50);
     v = fxt_now(&f, LNV_PROP_FILTER);
-    LNV_REQUIRE(v.u.filters.count == 9u);
+    LNV_REQUIRE(v.u.filters.count == 10u);
     o = v.u.filters.items;
     LNV_CHECK_NEAR(o[0].u.blur.sigma_x, 5.0f, 0.001f);
     LNV_CHECK_NEAR(o[0].u.blur.sigma_y, 3.0f, 0.001f);
@@ -987,7 +998,13 @@ static void test_animate_filters(void)
     LNV_CHECK_NEAR(o[6].u.fade.to.y, 15.0f, 0.001f);
     LNV_CHECK_NEAR(o[7].u.noise.size, 2.0f, 0.001f);
     LNV_CHECK_EQ_INT(o[7].u.noise.seed, 9u);
-    LNV_CHECK_EQ_U64(o[8].u.lut.texture.id, 6u);
+    LNV_CHECK_NEAR(o[8].u.bloom.radius, 16.0f, 0.001f);
+    LNV_CHECK_NEAR(o[8].u.bloom.intensity, 2.5f, 0.001f);
+    LNV_CHECK_NEAR(o[8].u.bloom.threshold, 0.3f, 0.001f);
+    LNV_CHECK_NEAR(o[8].u.bloom.soft_knee, 0.75f, 0.001f);
+    LNV_CHECK_EQ_INT(o[8].u.bloom.tint.a, 178);
+    LNV_CHECK_EQ_INT(o[8].u.bloom.flags, LNV_FILTER_BLOOM_ONLY);
+    LNV_CHECK_EQ_U64(o[9].u.lut.texture.id, 6u);
     fxt_step(&f, 60);
 
     /* Different ones: at once. */
@@ -1013,14 +1030,15 @@ static void test_animate_filters(void)
     b[4].u.morphology.radius_y = -3.0f;
     b[5].u.outline.outer = 0.0f;
     b[7].u.noise.size = 0.0f;
+    b[8].u.bloom.radius = b[8].u.bloom.intensity = 0.0f;
     b[3].u.matrix.m[2] = 3.0e38f;
     a[3].u.matrix.m[2] = -3.0e38f;
-    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, a, 9u));
-    LNV_CHECK_OK(fxt_to_filters(&f, b, 9u, lnv_easing_cubic_bezier(0.5f, -1.5f, 0.5f, 2.5f)));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, a, 10u));
+    LNV_CHECK_OK(fxt_to_filters(&f, b, 10u, lnv_easing_cubic_bezier(0.5f, -1.5f, 0.5f, 2.5f)));
     fxt_step(&f, 0);
     for (i = 0u; i < 19u; ++i) {
         fxt_step(&f, 5);
-        LNV_CHECK_EQ_INT(fxt_now(&f, LNV_PROP_FILTER).u.filters.count, 9u);
+        LNV_CHECK_EQ_INT(fxt_now(&f, LNV_PROP_FILTER).u.filters.count, 10u);
     }
     fxt_close(&f);
 }
@@ -1713,6 +1731,48 @@ static void test_draw_filter(void)
     fxd_close(&f);
 }
 
+/* Light leaves the control that gives it, and the layers around that one do not cut it off. */
+static void test_draw_bloom(void)
+{
+    static FxDraw f;
+    static unsigned char alone[sizeof(f.px)];
+    LnvNode outer, lamp;
+    LnvFilterOp glow = lnv_filter_bloom(12.0f, 30.0f), same = lnv_filter_noise(0.0f);
+    const float scales[2] = {1.0f, 1.5f};
+    uint32_t i, s;
+    int last, worst = 0;
+    if (!lnv_r2d_has_filters_()) return; /* test_draw_without_filters */
+    if (!fxd_open(&f)) return;
+    outer = fxd_box(&f, f.page, 20.0f, 25.0f, 24.0f, 12.0f, K_CLEAR);
+    lamp = fxd_box(&f, outer, 0.0f, 0.0f, 24.0f, 12.0f, K_WHITE);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, lamp, LNV_PROP_FILTER, &glow, 1u));
+    for (s = 0u; s < 2u; ++s) {
+        f.scale = scales[s];
+        LNV_CHECK_OK(lnv_node_clear(f.ui, outer, LNV_PROP_FILTER));
+        fxd_frame(&f);
+        FXD_PX(&f, (int)(32.0f * f.scale), (int)(31.0f * f.scale), 255, 255, 255, 0);
+        last = 255;                                                  /* it only gets darker on the way out */
+        for (i = (uint32_t)(45.0f * f.scale); i < FXD_W; ++i) {
+            const unsigned char *q = &f.px[((uint32_t)(31.0f * f.scale) * FXD_W + i) * 4u];
+            LNV_CHECK(q[0] == q[1] && q[1] == q[2] && (int)q[0] <= last);
+            last = q[0];
+        }
+        if (s == 0u) LNV_CHECK_EQ_INT(last, 0);
+        LNV_CHECK(f.px[((uint32_t)(31.0f * f.scale) * FXD_W + (uint32_t)(50.0f * f.scale)) * 4u] > 20u);
+        memcpy(alone, f.px, sizeof(alone));
+        LNV_CHECK_OK(fxt_set_filters(f.ui, outer, LNV_PROP_FILTER, &same, 1u));
+        fxd_frame(&f);
+        LNV_CHECK_EQ_INT(f.st.layers, 2u);
+        for (i = 0u; i < sizeof(alone); ++i) {
+            int d = abs((int)alone[i] - (int)f.px[i]);
+            if (d > worst) worst = d;
+        }
+    }
+    LNV_CHECK_EQ_INT(worst, 0);
+    LNV_CHECK_EQ_INT(f.warnings, 0);
+    fxd_close(&f);
+}
+
 static void fxd_two_layers(LnvCanvas *c)
 {
     LnvCanvasLayer l = lnv_canvas_layer_default();
@@ -2235,6 +2295,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.draw_without_filters", test_draw_without_filters},
     {"ui.effects.draw_unused", test_draw_unused},
     {"ui.effects.draw_filter", test_draw_filter},
+    {"ui.effects.draw_bloom", test_draw_bloom},
     {"ui.effects.draw_depth", test_draw_depth},
     {"ui.effects.draw_backdrop", test_draw_backdrop},
     {"ui.effects.draw_card", test_draw_card},

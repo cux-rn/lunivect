@@ -5376,7 +5376,8 @@ static void test_effects(void)
         "      filter = { { type = \"saturate\", amount = 0 }, { type = \"brightness\", amount = 0.5 }, { type = \"contrast\", amount = 2 },\n"
         "        { type = \"dropShadow\", x = 1, y = 2, sigma = 3, spread = 4, color = \"#010203\", intensity = 5 },\n"
         "        { type = \"innerShadow\", sigma = 6, color = \"#010203\" }, { type = \"outline\", outer = 1, inner = 2, color = \"#010203\" },\n"
-        "        { type = \"noise\", amount = 0.5, size = 3, seed = 7, color = true }, { type = \"blur\", sigma = 8 } }; };\n"
+        "        { type = \"noise\", amount = 0.5, size = 3, seed = 7, color = true }, { type = \"blur\", sigma = 8 },\n"
+        "        { type = \"bloom\", radius = 12, intensity = 3, threshold = 0.75, softKnee = 0.25, tint = \"#0A141E28\" } }; };\n"
         "    { Panel; id = \"b\"; class = \"card\"; };\n"
         "    { Panel; id = \"c\"; class = \"card\"; boxShadow = {}; };\n"
         "    { Card; id = \"d\"; };\n"
@@ -5423,7 +5424,7 @@ static void test_effects(void)
                   v.u.shadows.items[0].color.r == 5u && v.u.shadows.items[0].color.a == 8u && v.u.shadows.items[0].flags == 0u);
         LNV_CHECK_EQ_INT(v.u.shadows.items[1].flags, LNV_UI_SHADOW_INSET);
         v = fx_get_(ui, "a", LNV_PROP_FILTER);
-        LNV_REQUIRE(v.type == LNV_VALUE_FILTERS && v.u.filters.count == 8u);
+        LNV_REQUIRE(v.type == LNV_VALUE_FILTERS && v.u.filters.count == 9u);
         o = v.u.filters.items;
         want[0] = lnv_filter_saturate(0.0f);
         want[1] = lnv_filter_gain_offset(0.5f, 0.0f);
@@ -5439,6 +5440,9 @@ static void test_effects(void)
         LNV_CHECK(o[6].kind == LNV_FILTER_NOISE && o[6].u.noise.amount == 0.5f && o[6].u.noise.size == 3.0f &&
                   o[6].u.noise.seed == 7u && o[6].u.noise.flags == LNV_FILTER_NOISE_COLOR);
         LNV_CHECK(o[7].kind == LNV_FILTER_GAUSSIAN_BLUR && o[7].u.blur.sigma_x == 8.0f && o[7].u.blur.sigma_y == 8.0f);
+        LNV_CHECK(o[8].kind == LNV_FILTER_BLOOM && o[8].u.bloom.radius == 12.0f && o[8].u.bloom.intensity == 3.0f &&
+                  o[8].u.bloom.threshold == 0.75f && o[8].u.bloom.soft_knee == 0.25f && o[8].u.bloom.tint.r == 10u &&
+                  o[8].u.bloom.tint.a == 40u && o[8].u.bloom.flags == 0u);
 
         /* Theme, empty on purpose, parameters. */
         LNV_CHECK_NEAR(fx_y_(ui, "b"), 7.0f, 0.0f);

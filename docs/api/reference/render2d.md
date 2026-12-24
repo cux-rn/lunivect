@@ -316,6 +316,7 @@ What a LnvFilterOp does and which member of `u` it uses. @stability experimental
 #define LNV_FILTER_OUTLINE 7u              /* u.outline: a line of even width along the image's shape */
 #define LNV_FILTER_FADE 8u                 /* u.fade: opacity that changes along a line */
 #define LNV_FILTER_NOISE 9u                /* u.noise: grain */
+#define LNV_FILTER_BLOOM 10u               /* u.bloom: light that the image gives off */
 ```
 
 #### `LnvFilterTileMode`
@@ -541,6 +542,38 @@ Parameters of LNV_FILTER_NOISE. The pattern depends only on the seed and moves w
 so it is the same on every backend and in every frame; change the seed to animate it.
 @stability experimental
 
+```c
+#define LNV_FILTER_BLOOM_ONLY 0x1u         /* draw the light without the image */
+```
+
+#### `LnvFilterBloom`
+
+```c
+typedef struct LnvFilterBloom {
+    float radius;                          /* DIP, >= 0: about how far the light is seen (mean scale; more than
+                                            * LNV_FILTER_MAX_SIGMA_PX pixels count as that). A faint rest reaches
+                                            * further, the more so the higher `intensity`. Below two pixels the light
+                                            * gets weaker; 0 = none */
+    float intensity;                       /* 0..1000 (more counts as 1000); 1 = as much light as the image has */
+    float threshold;                       /* 0..1, clamped; 0 = everything gives light */
+    float soft_knee;                       /* 0..1, clamped: how gradually the light sets in around the threshold */
+    LnvColor8 tint;                        /* multiplies the light; white = the colours of the image */
+    uint32_t flags;                        /* LNV_FILTER_BLOOM_ONLY */
+} LnvFilterBloom;
+```
+
+Parameters of LNV_FILTER_BLOOM: what is bright glows. Its light is the image blurred to several widths at once,
+added to the image. Only colours change, alpha does not: beside the image the light is added to whatever is behind
+the layer and never covers or darkens it. To let one thing glow and not the next, draw it into its own layer.
+
+The part of a colour above `threshold` gives light. What counts is the largest of r, g and b, unpremultiplied and
+sRGB-encoded in every target format, so that a pure blue is as bright as white. The light itself adds up as the
+target stores it, like a blur: in sRGB-encoded values, or in linear light if the target is linear. An 8-bit target
+ends at white; a float target keeps what is brighter.
+
+Put filters that work on unpremultiplied colours (matrix, look-up table, noise) before a bloom, not after it: they
+see nothing where alpha is 0 and would remove the light there. @stability experimental
+
 #### `LnvFilterOp`
 
 ```c
@@ -556,6 +589,7 @@ typedef struct LnvFilterOp {
         LnvFilterOutline outline;
         LnvFilterFade fade;
         LnvFilterNoise noise;
+        LnvFilterBloom bloom;
         float reserved[24];
     } u;
 } LnvFilterOp;
@@ -685,6 +719,15 @@ LNV_INLINE LnvFilterOp lnv_filter_noise(float amount)
 ```
 
 Grey grain of one DIP. @stability experimental
+
+#### `lnv_filter_bloom`
+
+```c
+LNV_INLINE LnvFilterOp lnv_filter_bloom(float radius, float intensity)
+;
+```
+
+Light in the image's own colours, given off by all of it; see LnvFilterBloom. @stability experimental
 
 #### `LnvCanvasBackdrop`
 
