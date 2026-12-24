@@ -889,11 +889,8 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                     return;
                 }
             }
+            (void)lnv_uistyle_reconcile_node_ext_(self->ui, item_node);
             in = lnv_ui_get_node_(self->ui, item_node);
-            if (in != NULL && (in->dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
-                (void)lnv_uistyle_reconcile_node_ext_(self->ui, item_node);
-                in = lnv_ui_get_node_(self->ui, item_node);
-            }
             if (in != NULL) {
                 LnvConstraints ic = {0.0f, w, 0.0f, item_ext};
                 LnvMeasureResult im = lnv_uilay_measure_node_ext_(self->ui, in, ic);

@@ -978,11 +978,8 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         self->ui->in_layout_depth = 0u;
         (void)lnv_node_set_enum(self->ui, st->editor_node, LNV_PROP_VISIBILITY, 0u);
         self->ui->in_layout_depth = saved_lay;
+        (void)lnv_uistyle_reconcile_node_ext_(self->ui, st->editor_node);
         en = lnv_ui_get_node_(self->ui, st->editor_node);
-        if (en != NULL && (en->dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
-            (void)lnv_uistyle_reconcile_node_ext_(self->ui, st->editor_node);
-            en = lnv_ui_get_node_(self->ui, st->editor_node);
-        }
         if (en != NULL) {
             LnvConstraints ic = {0.0f, ew, 0.0f, eh};
             (void)lnv_uilay_measure_node_ext_(self->ui, en, ic);

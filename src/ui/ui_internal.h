@@ -1074,7 +1074,10 @@ void lnv_uistyle_free_node_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uistyle_mark_subtree_dirty_(LnvUi *ui, LnvNode root);
 void lnv_uistyle_mark_all_dirty_(LnvUi *ui);
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
+/* The styles of a row that is made or filled during layout, if they are to be worked out. property_changed may change nodes
+ * in here, as the functions that make the rows may; what it destroys goes later. Without memory `ui->layout_error` is set. */
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node);
+#define LNV_UI_STYLE_ROUNDS_ 8u /* as many as for bindings */
 const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
 void lnv_uistyle_gc_(LnvUi *ui);

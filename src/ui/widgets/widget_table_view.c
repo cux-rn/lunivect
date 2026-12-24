@@ -1101,11 +1101,8 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                             return;
                         }
                     }
+                    (void)lnv_uistyle_reconcile_node_ext_(self->ui, cell);
                     cn = lnv_ui_get_node_(self->ui, cell);
-                    if (cn != NULL && (cn->dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
-                        (void)lnv_uistyle_reconcile_node_ext_(self->ui, cell);
-                        cn = lnv_ui_get_node_(self->ui, cell);
-                    }
                     if (cn != NULL) {
                         float cell_pad = fminf(8.0f, cw * 0.25f);
                         float inner_w = fmaxf(0.0f, cw - cell_pad * 2.0f);

@@ -1828,17 +1828,29 @@ const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNod
 
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node)
 {
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    LnvNode parent_h = {0u};
-    const LnvUiNode_ *parent;
-    const LnvTheme *eff_theme;
-    bool parent_disabled;
-    if (n == NULL) return LNV_OK;
-    parent_h = n->parent;
-    parent = parent_h.id != 0u ? lnv_ui_get_node_(ui, parent_h) : NULL;
-    eff_theme = lnv_uistyle_effective_theme_(ui, parent);
-    parent_disabled = (parent != NULL && (parent->states & LNV_STATE_DISABLED) != 0u);
-    return lnv_uistyle_reconcile_rec_(ui, node, parent_h, eff_theme, parent_disabled, false);
+    const uint32_t layout_depth = ui->in_layout_depth;
+    LnvResult r = LNV_OK;
+    uint32_t round;
+    ui->in_layout_depth = 0u;
+    for (round = 0u; r == LNV_OK && round < LNV_UI_STYLE_ROUNDS_; ++round) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+        const LnvUiNode_ *parent;
+        LnvNode parent_h;
+        if (n == NULL || (n->dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE)) == 0u) break;
+        parent_h = n->parent;
+        parent = parent_h.id != 0u ? lnv_ui_get_node_(ui, parent_h) : NULL;
+        ui->style_refused = LNV_OK;
+        r = lnv_uistyle_reconcile_rec_(ui, node, parent_h, lnv_uistyle_effective_theme_(ui, parent),
+                                       parent != NULL && (parent->states & LNV_STATE_DISABLED) != 0u, false);
+        if (r == LNV_OK) r = ui->style_refused;
+    }
+    ui->in_layout_depth = layout_depth;
+    if (r != LNV_OK) { /* the update says so, and the next one goes on here */
+        LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+        if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_SUBTREE_STYLE);
+        ui->layout_error = r;
+    }
+    return r;
 }
 
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui)

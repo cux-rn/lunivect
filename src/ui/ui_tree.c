@@ -740,7 +740,6 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
     return LNV_OK;
 }
 
-#define LNV_UI_STYLE_ROUNDS_ 8u /* as many as for bindings */
 
 /* What property_changed asks for while the styles are worked out, for this node or for one that has had its turn, is done
  * in another round, so that the first frame is right. A theme and a widget may never agree: the rest is for the next
