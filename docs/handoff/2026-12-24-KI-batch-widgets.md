@@ -19,7 +19,8 @@
 - `editable`、`filterable` 会返回 `LNV_ERR_OUT_OF_MEMORY`；输入框会超过树的最大深度时返回 `LNV_ERR_LIMIT_EXCEEDED`。
 - `PropertyGrid` 的 `get_value` 在绘制时折叠分组或刷新，以前生效，现在返回错误。
 - 图层用完、但外面没有别的圆角裁剪时，圆角照样是圆的，以前退成方角。
-- `when`、`Repeat` 因为内存不足失败时，`on_eval_error` 只在第一次失败时调用。
+- `when`、`Repeat` 因为内存不足失败时，`on_eval_error` 只在第一次失败时调用；里面的节点自己的错误，每试一次说一次。
+- 模型的 `get` 一直返回 `LNV_ERR_OUT_OF_MEMORY` 时，用到它的 `when`、`Repeat` 建不出布局实例，返回这个错误；以前当作“没有这个值”。没有这个值应当返回 `LNV_ERR_NOT_FOUND`。
 
 公共接口没有增减，只改了注释里的 `@return`。
 
@@ -65,3 +66,4 @@ KI-2017 主要靠和旧代码比对：表里 96 个函数，39 个在旧代码�
 - KI-2043：`lnv_ui_set_reduced_transparency` 没有 KI-2017 的检查。修 KI-2017 时另有分支在改 `ui_effects.c`，所以没有动。
 - KI-2044：`ComboBox` 下拉列表的圆角设置没有生效。改了会动 Golden 参考图。
 - KI-2045：内存不足时 `PROPERTY_CHANGED` 事件会丢，没有报错（读代码，没有实测）。
+- KI-2046：在 `filterable` 的输入框里打字时设 `editable`，再按 Esc，输入框变空。

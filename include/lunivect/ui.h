@@ -736,6 +736,8 @@ typedef void (*LnvModelChangedFn)(void *user, const char *path);
 
 typedef struct LnvModelVtbl {
     uint32_t size;
+    /* LNV_ERR_NOT_FOUND: there is no such value. LNV_ERR_OUT_OF_MEMORY: there is no telling now; a `when` or `Repeat` of a
+     * layout stays as it is and asks again in the next update, and a layout that is being made is not made. */
     LnvResult (*get)(LnvModel *model, const char *path, LnvValue *out_value);
     LnvResult (*set)(LnvModel *model, const char *path, const LnvValue *value);
     LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);

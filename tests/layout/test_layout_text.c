@@ -1810,6 +1810,47 @@ static void test_lt_structure_waits(void)
     LNV_CHECK(made && at > 5);
 }
 
+/* A great many of them wait: each is tried once in an update, not again with every change of the model, and all of them are
+ * there as soon as there is memory (KI-397). */
+static void test_lt_many_wait_for_memory(void)
+{
+    static const char src[] = "--! lnvl 1\n{ Column; id = \"c\"; { Column; id = \"rows\"; { Repeat; items = bind \"many\";"
+                              " { Column; { Text; text = \"x\"; when = bind \"plain\"; }; { Text; text = \"y\"; when = bind \"plain\"; }; }; }; };"
+                              " { Text; id = \"t\"; text = bind \"other\"; }; }\n";
+    enum { ROWS = 2100 }; /* so that they are more than the limit of a round */
+    LtEnv_ e;
+    LnvNode row;
+    int64_t when;
+    int n = 0, k;
+    LNV_REQUIRE(lt_init_(&e));
+    lt_set_(&e, "plain", lt_bool_(false));
+    lt_set_(&e, "other", lt_str_("O"));
+    lt_set_(&e, "many.count", lt_int_(ROWS));
+    LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+    LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+    lt_pump_(&e);
+    lt_pump_(&e);
+    e.model.no_memory_for = "plain";
+    e.model.gets_plain = 0;
+    lt_set_(&e, "plain", lt_bool_(true));
+    LNV_CHECK_EQ_INT(e.model.gets_plain, 2 * ROWS);
+    for (k = 0; k < 5; ++k) lt_set_(&e, "other", lt_str_(k % 2 == 0 ? "P" : "Q"));
+    LNV_CHECK_EQ_INT(e.model.gets_plain, 2 * ROWS);
+    lt_pump_(&e);
+    LNV_CHECK_EQ_INT(e.model.gets_plain, 4 * ROWS);
+    LNV_CHECK_EQ_INT(e.err.count, 2 * ROWS);
+    LNV_CHECK(lnv_ui_needs_frame(e.ui, &when));
+    e.model.no_memory_for = NULL;
+    lt_pump_(&e);
+    lt_pump_(&e);
+    for (row = lnv_node_first_child(e.ui, lt_find_(&e, "c/rows")); row.id != 0u; row = lnv_node_next_sibling(e.ui, row)) {
+        n += (int)lnv_node_child_count(e.ui, row);
+    }
+    LNV_CHECK_EQ_INT(n, 2 * ROWS);
+    LNV_CHECK(!lnv_ui_needs_frame(e.ui, &when));
+    lt_done_(&e);
+}
+
 /* A component of which only some of the arrays for the parameters could be allocated. */
 static void test_lt_component_out_of_memory(void)
 {
@@ -2298,6 +2339,7 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.retranslate_keeps_typed_text", test_lt_retranslate_keeps_typed_text},
     {"layout.runtime.wrong_text_at_first", test_lt_wrong_text_at_first},
     {"layout.runtime.fallback_out_of_memory_at_first", test_lt_fallback_out_of_memory_at_first},
+    {"layout.runtime.many_wait_for_memory", test_lt_many_wait_for_memory},
     {"layout.runtime.component_out_of_memory", test_lt_component_out_of_memory},
     {"layout.runtime.component_id_and_condition", test_lt_component_id_and_condition},
     {"layout.runtime.bindings_out_of_memory", test_lt_bindings_out_of_memory},

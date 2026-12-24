@@ -97,7 +97,7 @@ struct LnvLayoutInstNode_ {
     uint8_t              kind;
     bool                 when_active;
     bool                 sync_queued;    /* in inst->sync_head..sync_tail deferred queue (KI-299) */
-    bool                 sync_waits;     /* in the queue, for the next update: there was no memory (KI-397) */
+    bool                 sync_waits;     /* in inst->wait_head..wait_tail, for the next update: there was no memory (KI-397) */
     bool                 sync_told;      /* ... and on_eval_error has said so */
     LnvNode              ui_node;        /* valid for WIDGET */
     LnvWidgetClassId     widget_class;   /* valid for WIDGET */
@@ -175,6 +175,8 @@ struct LnvLayoutInstance {
     bool                  struct_sync_active; /* true during structural sync / build / patch / set_model (KI-299) */
     LnvLayoutInstNode_   *sync_head;
     LnvLayoutInstNode_   *sync_tail;
+    LnvLayoutInstNode_   *wait_head;
+    LnvLayoutInstNode_   *wait_tail;
     LnvLayoutBindSlot_   *prop_sync_head;
     LnvLayoutBindSlot_   *prop_sync_tail;
     bool                  destroying;
@@ -899,17 +901,44 @@ static const LnvModelVtbl k_proxy_model_vtbl_ = {
 
 #define LNVL_STRUCT_SYNC_MAX_STEPS 4096u
 
+static void sync_queue_remove_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *node)
+{
+    if (inst == NULL || node == NULL || !node->sync_queued) return;
+    if (node->sync_prev != NULL) node->sync_prev->sync_next = node->sync_next;
+    else if (node->sync_waits) inst->wait_head = node->sync_next;
+    else inst->sync_head = node->sync_next;
+    if (node->sync_next != NULL) node->sync_next->sync_prev = node->sync_prev;
+    else if (node->sync_waits) inst->wait_tail = node->sync_prev;
+    else inst->sync_tail = node->sync_prev;
+    node->sync_prev = NULL;
+    node->sync_next = NULL;
+    node->sync_queued = false;
+    node->sync_waits = false;
+}
+
 static void sync_queue_push_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *node)
 {
-    if (inst == NULL || node == NULL || node->sync_queued || inst->destroying || inst->destroy_pending) {
-        return;
-    }
+    if (inst == NULL || node == NULL || inst->destroying || inst->destroy_pending) return;
+    if (node->sync_queued && !node->sync_waits) return;
+    sync_queue_remove_(inst, node); /* its own part of the model has changed: that is worth another try now */
     node->sync_prev = inst->sync_tail;
     node->sync_next = NULL;
     if (inst->sync_tail != NULL) inst->sync_tail->sync_next = node;
     else inst->sync_head = node;
     inst->sync_tail = node;
     node->sync_queued = true;
+}
+
+/* `node` is in no queue. What waits is tried once in each update, however often the model changes until then. */
+static void sync_wait_push_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *node)
+{
+    node->sync_prev = inst->wait_tail;
+    node->sync_next = NULL;
+    if (inst->wait_tail != NULL) inst->wait_tail->sync_next = node;
+    else inst->wait_head = node;
+    inst->wait_tail = node;
+    node->sync_queued = true;
+    node->sync_waits = true;
 }
 
 static LnvLayoutInstNode_ *sync_queue_pop_(LnvLayoutInstance *inst)
@@ -925,39 +954,20 @@ static LnvLayoutInstNode_ *sync_queue_pop_(LnvLayoutInstance *inst)
     return node;
 }
 
-static LnvLayoutInstNode_ *sync_queue_next_(const LnvLayoutInstance *inst)
-{
-    LnvLayoutInstNode_ *node = inst->sync_head;
-    while (node != NULL && node->sync_waits) node = node->sync_next;
-    return node;
-}
-
-static void sync_queue_remove_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *node)
-{
-    if (inst == NULL || node == NULL || !node->sync_queued) return;
-    if (node->sync_prev != NULL) node->sync_prev->sync_next = node->sync_next;
-    else inst->sync_head = node->sync_next;
-    if (node->sync_next != NULL) node->sync_next->sync_prev = node->sync_prev;
-    else inst->sync_tail = node->sync_prev;
-    node->sync_prev = NULL;
-    node->sync_next = NULL;
-    node->sync_queued = false;
-}
-
 static void sync_queue_clear_(LnvLayoutInstance *inst)
 {
     while (inst->sync_head != NULL) {
         (void)sync_queue_pop_(inst);
     }
+    while (inst->wait_head != NULL) sync_queue_remove_(inst, inst->wait_head);
 }
 
-static void sync_queue_drain_(LnvLayoutInstance *inst)
+/* `known`: so many are in the queue already, which does not mean that the model goes round in circles. */
+static void sync_queue_drain_n_(LnvLayoutInstance *inst, uint32_t known)
 {
     uint32_t steps = 0u;
     bool warned_cap = false;
-    LnvLayoutInstNode_ *node;
-    for (node = inst->sync_head; node != NULL; node = node->sync_next) node->sync_waits = false;
-    while (((node = sync_queue_next_(inst)) != NULL || (inst->prop_sync_head != NULL && inst->eval_depth == 0u)) &&
+    while ((inst->sync_head != NULL || (inst->prop_sync_head != NULL && inst->eval_depth == 0u)) &&
            !inst->destroying && !inst->destroy_pending) {
         /* Property-sync callbacks only mark dirty / forward to UI; never count them against
          * the structural when/Repeat cycle cap (PR #373 #6). */
@@ -968,9 +978,9 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
             }
             continue;
         }
-        if (node != NULL) {
+        if (inst->sync_head != NULL) {
             if (lnv_ui_late_if_read_only_(inst->ui, &inst->late)) break; /* the model was changed where the UI only reads */
-            if (steps >= LNVL_STRUCT_SYNC_MAX_STEPS) {
+            if (steps >= LNVL_STRUCT_SYNC_MAX_STEPS + known) {
                 if (!warned_cap) {
                     const char *doc_name = (inst->doc != NULL && inst->doc->source_name != NULL &&
                                             inst->doc->source_name[0] != '\0')
@@ -984,9 +994,9 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
                 break;
             }
             {
+                LnvLayoutInstNode_ *node = sync_queue_pop_(inst);
                 LnvResult sr = LNV_OK;
                 bool told;
-                sync_queue_remove_(inst, node);
                 steps++;
                 if (node->kind == LNV_LAYOUT_INST_KIND_WHEN) {
                     sr = when_sync_(inst, node);
@@ -997,8 +1007,8 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
                 told = node->sync_told;
                 node->sync_told = sr == LNV_ERR_OUT_OF_MEMORY;
                 if (node->sync_told) { /* what is there stays until there is memory */
-                    sync_queue_push_(inst, node);
-                    node->sync_waits = true;
+                    sync_queue_remove_(inst, node); /* it has changed again meanwhile */
+                    sync_wait_push_(inst, node);
                 }
                 if (sr != LNV_OK && !(told && node->sync_told)) {
                     lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
@@ -1012,19 +1022,26 @@ static void sync_queue_drain_(LnvLayoutInstance *inst)
             }
         }
     }
-    if (inst->sync_head != NULL && inst->sync_head->sync_waits && !inst->destroying && !inst->destroy_pending) {
-        lnv_ui_late_(inst->ui, &inst->late);
-    }
+    if (inst->wait_head != NULL && !inst->destroying && !inst->destroy_pending) lnv_ui_late_(inst->ui, &inst->late);
+}
+
+static void sync_queue_drain_(LnvLayoutInstance *inst)
+{
+    sync_queue_drain_n_(inst, 0u);
 }
 
 static void inst_run_late_(void *user)
 {
     LnvLayoutInstance *inst = (LnvLayoutInstance *)user;
     if (!inst->destroy_pending) {
+        LnvLayoutInstNode_ *node;
+        uint32_t known = 0u;
         if (inst->struct_sync_active) return; /* whoever is at it goes on with the queue */
+        while (inst->wait_head != NULL && !inst->destroying) sync_queue_push_(inst, inst->wait_head);
+        for (node = inst->sync_head; node != NULL; node = node->sync_next) known++;
         inst->struct_sync_active = true;
         inst->busy_depth++;
-        sync_queue_drain_(inst);
+        sync_queue_drain_n_(inst, known);
         inst->struct_sync_active = false;
         inst_leave_busy_(inst);
     } else if (inst->busy_depth == 0u) {
