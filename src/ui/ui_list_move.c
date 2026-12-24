@@ -90,8 +90,8 @@ LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count, con
                               uint32_t to_index, LnvListModelChangedFn changed, void *changed_user, const LnvAllocator *allocator)
 {
     LnvUiListStep_ steps[LNV_UILM_MAX_RANGES_ + 1u]; /* one range can be on both sides */
-    uint8_t small[512];
-    uint8_t *tmp = small;
+    uint8_t on_stack[512];
+    uint8_t *tmp = on_stack;
     size_t bytes, rows = 0u;
     uint32_t i, k, at = 0u, front = 0u, total = 0u, step_count = 0u;
     bool moves = false;
@@ -129,7 +129,7 @@ LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count, con
     if (range_count > LNV_UILM_MAX_RANGES_) rows = total;
     bytes = rows * item_size; /* less than the array */
     if (allocator == NULL) allocator = lnv_default_allocator();
-    if (bytes > sizeof(small)) {
+    if (bytes > sizeof(on_stack)) {
         tmp = (uint8_t *)lnv_alloc(allocator, bytes, 1u);
         if (tmp == NULL) return LNV_ERR_OUT_OF_MEMORY;
     }
@@ -148,6 +148,6 @@ LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count, con
         change.to_index = steps[i].to;
         if (changed != NULL) changed(changed_user, &change);
     }
-    if (tmp != small) lnv_free(allocator, tmp, bytes, 1u);
+    if (tmp != on_stack) lnv_free(allocator, tmp, bytes, 1u);
     return LNV_OK;
 }
