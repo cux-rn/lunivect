@@ -852,8 +852,29 @@ static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings)
     lnv_ui_flush_deferred_destroys_(ui);
 }
 
+/* What was changed while the layout ran, by a function that makes rows for example, and had been laid out by then: the marks
+ * reach the root of what it is in after that one has cleared its own (KI-2047). */
+static uint32_t lnv_ui_marks_after_layout_(const LnvUi *ui)
+{
+    uint32_t marks = 0u, vi;
+    size_t i;
+    const LnvUiNode_ *n = ui->has_frame ? lnv_ui_get_node_(ui, ui->root) : NULL;
+    if (n != NULL) marks |= n->dirty;
+    for (vi = 0u; ui->viewport_count > 0u && vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+        n = ui->viewports[vi].active ? lnv_ui_get_node_(ui, ui->viewports[vi].root) : NULL;
+        if (n != NULL) marks |= n->dirty;
+    }
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        n = pe->viewport != LNV_VIEWPORT_MAIN || ui->has_frame ? lnv_ui_get_node_(ui, pe->content) : NULL;
+        if (n != NULL) marks |= n->dirty;
+    }
+    return marks & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE);
+}
+
 LnvResult lnv_ui_update(LnvUi *ui)
 {
+    bool laid_out = false;
     LnvResult r;
     LnvResult bound; /* what is there is shown all the same */
     size_t i;
@@ -945,6 +966,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
         }
         if (need_layout) {
             r = lnv_uilay_run_(ui);
+            laid_out = true;
             if (r == LNV_OK) {
                 lnv_ui_apply_ime_avoidance_(ui);
                 lnv_uiev_resync_active_ime_rect_(ui);
@@ -966,6 +988,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
                                     LNV_UI_DIRTY_SEMANTICS;
         uint32_t vi;
         ui->tree_dirty &= ~step5_mask;
+        if (laid_out) ui->tree_dirty |= lnv_ui_marks_after_layout_(ui);
         if (ui->viewport_count > 0u) {
             for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
                 if (ui->viewports[vi].active) {

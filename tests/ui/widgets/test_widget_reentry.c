@@ -155,6 +155,8 @@ typedef struct ReWorld_ {
     uint32_t hurt;
     uint32_t target;    /* the view that it is done to */
     bool tell;          /* the model changes when a row is filled the next time */
+    uint32_t moves;     /* what is done to `beside` when a row is filled the next time, 0: nothing */
+    LnvNode beside[2];  /* before and after the view */
     bool log;
 } ReWorld_;
 
@@ -398,9 +400,27 @@ static LnvResult re_create_(LnvUi *ui, uint32_t type, void *user, LnvNode *out)
     return r;
 }
 
+enum { M_NONE, M_HEIGHT, M_ALIGN, M_DESTROY, M_REMOVE, M_COUNT };
+
+static void re_move_(LnvUi *ui)
+{
+    const uint32_t how = re_.moves;
+    uint32_t i;
+    re_.moves = M_NONE;
+    LNV_CHECK(ui->layout_phase != 0u); /* what it is here for */
+    for (i = 0u; i < 2u; ++i) {
+        const LnvNode n = re_.beside[i];
+        if (how == M_HEIGHT) LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+        else if (how == M_ALIGN) LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_H_ALIGN, 3u));
+        else if (how == M_DESTROY) lnv_node_destroy(ui, n);
+        else LNV_CHECK_OK(lnv_node_detach(ui, n));
+    }
+}
+
 static void re_fill_(LnvUi *ui, LnvNode n, float v)
 {
     (void)lnv_node_set_float(ui, n, re_.tag, v);
+    if (re_.moves != M_NONE) re_move_(ui);
     re_called_();
 }
 
@@ -1607,8 +1627,21 @@ static uint32_t re_rows_shown_(LnvNode view)
     return rows;
 }
 
+/* Returns after how many updates nothing asks for another one. */
+static uint32_t re_settle_(void)
+{
+    uint32_t n = 0u;
+    do {
+        LNV_CHECK_OK(re_step_(16));
+        n++;
+    } while (n < 20u && lnv_ui_needs_frame(re_.ui, NULL));
+    LNV_CHECK(n < 20u);
+    return n;
+}
+
 /* An update that has no memory for a row says so, and the next one makes that row (KI-2042). `step`: the allocation that
- * fails, 0: none. Returns whether there was one, and counts the updates that were short of a row. */
+ * fails, 0: none. Returns whether there was one, and counts the updates that were short of a row. `rows`: how many there are
+ * after one update and in the end, which are more where the heights had to be guessed first. */
 static bool re_rows_without_memory_(uint32_t v, uint32_t step, uint32_t *rows, uint32_t *late)
 {
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
@@ -1627,20 +1660,24 @@ static bool re_rows_without_memory_(uint32_t v, uint32_t step, uint32_t *rows, u
     r = lnv_ui_update(re_.ui);
     reached = re_heap_.fail_at == 0u;
     re_heap_.fail_at = 0u;
+    re_.now += 16 * LNV_NS_PER_MS;
     if (step == 0u) {
         LNV_CHECK_OK(r);
-        *rows = re_rows_shown_(re_.view[v]);
-        LNV_CHECK(*rows >= 4u);
+        rows[0] = re_rows_shown_(re_.view[v]);
+        LNV_CHECK(rows[0] >= 4u);
+        (void)re_settle_();
+        rows[1] = re_rows_shown_(re_.view[v]);
     } else {
         LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
-        if (re_rows_shown_(re_.view[v]) != *rows) {
+        if (re_rows_shown_(re_.view[v]) != rows[0]) {
             ++*late;
             LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
         }
-        re_.now += 16 * LNV_NS_PER_MS;
         LNV_CHECK_OK(re_step_(16));
-        LNV_CHECK_EQ_U64(re_rows_shown_(re_.view[v]), *rows);
-        LNV_CHECK_EQ_U64(lnv_node_child_count(re_.ui, re_.view[v]), *rows); /* and none twice */
+        LNV_CHECK(re_rows_shown_(re_.view[v]) >= rows[0]);
+        (void)re_settle_();
+        LNV_CHECK_EQ_U64(re_rows_shown_(re_.view[v]), rows[1]);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(re_.ui, re_.view[v]), rows[1]); /* and none twice */
     }
     if (lnv_test_current_failed()) printf("  view %u, allocation %u\n", (unsigned)v, (unsigned)step);
     re_close_();
@@ -1651,12 +1688,90 @@ static void test_rows_without_memory(void)
 {
     uint32_t v;
     for (v = V_LIST; v <= V_TABLE; ++v) {
-        uint32_t step = 1u, rows = 0u, late = 0u;
-        (void)re_rows_without_memory_(v, 0u, &rows, &late);
-        while (step < 2000u && re_rows_without_memory_(v, step, &rows, &late)) ++step;
+        uint32_t step = 1u, rows[2] = {0u, 0u}, late = 0u;
+        (void)re_rows_without_memory_(v, 0u, rows, &late);
+        while (step < 2000u && re_rows_without_memory_(v, step, rows, &late)) ++step;
         LNV_REQUIRE(!lnv_test_current_failed());
-        LNV_CHECK(late > 0u && step > rows);
+        LNV_CHECK(late > 0u && step > rows[0]);
     }
+}
+
+/* ---- Rows that change what has been laid out already ---------------------------------------- */
+
+/* A row changes the panels before and after its view while these are laid out (KI-2047). `where`: 0 the main tree, 1 a popup,
+ * 2 another viewport. */
+static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how)
+{
+    const float before = how == M_HEIGHT ? 50.0f : (how == M_ALIGN ? 10.0f : 0.0f);
+    LnvNode col = {0u};
+    LnvViewportId vp = LNV_VIEWPORT_MAIN;
+    LnvRect col_r, view_r;
+    uint32_t i;
+    bool same;
+    (void)re_open_(1u, v, v + 1u);
+    if (re_.ui == NULL) return false;
+    LNV_CHECK_OK(lnv_node_create(re_.ui, LNV_WIDGET_COLUMN, &col));
+    LNV_CHECK_OK(lnv_node_set_length(re_.ui, col, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    for (i = 0u; i < 2u; ++i) {
+        LNV_CHECK_OK(lnv_node_create(re_.ui, LNV_WIDGET_PANEL, &re_.beside[i]));
+        LNV_CHECK_OK(lnv_node_set_length(re_.ui, re_.beside[i], LNV_PROP_HEIGHT, lnv_length_dp(10.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(re_.ui, re_.beside[i], LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+        LNV_CHECK_OK(lnv_node_append(re_.ui, col, re_.beside[i]));
+        if (i == 0u) LNV_CHECK_OK(lnv_node_append(re_.ui, col, re_.view[v]));
+    }
+    if (where == 1u) {
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        pd.content = col;
+        pd.placement = LNV_POPUP_CENTER;
+        LNV_CHECK_OK(lnv_ui_open_popup(re_.ui, &pd));
+    } else {
+        LNV_CHECK_OK(lnv_node_append(re_.ui, lnv_ui_root(re_.ui), col));
+    }
+    if (where == 2u) {
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        m.width = 300.0f;
+        m.height = 400.0f;
+        LNV_CHECK_OK(lnv_ui_viewport_create_(re_.ui, col, "Another", lnv_rect(0.0f, 0.0f, 300.0f, 400.0f), &m, &vp));
+    }
+    LNV_CHECK_OK(re_set_delegate_(v, false));
+    (void)re_settle_();
+    LNV_CHECK_NEAR(lnv_node_bounds(re_.ui, re_.view[v]).y, 10.0f, 0.01f);
+
+    re_.moves = how;
+    LNV_CHECK_OK(re_set_delegate_(v, true));
+    (void)re_settle_();
+    LNV_CHECK_EQ_INT((int)re_.moves, (int)M_NONE);
+    col_r = lnv_node_bounds(re_.ui, col);
+    view_r = lnv_node_bounds(re_.ui, re_.view[v]);
+    same = fabsf(view_r.y - before) < 0.01f && fabsf(view_r.h - 90.0f) < 0.01f;
+    if (where == 1u && fabsf(col_r.h - 90.0f - 2.0f * before) > 0.01f) same = false; /* and the popup is as high as that */
+    if (how == M_HEIGHT || how == M_ALIGN) {
+        for (i = 0u; i < 2u; ++i) {
+            const LnvRect r = lnv_node_bounds(re_.ui, re_.beside[i]);
+            if (fabsf(r.x - (how == M_ALIGN ? col_r.w - 20.0f : 0.0f)) > 0.01f || fabsf(r.h - before) > 0.01f ||
+                fabsf(r.y - (i == 0u ? 0.0f : before + 90.0f)) > 0.01f) {
+                same = false;
+            }
+        }
+    }
+    if (!same) printf("  view %u, place %u, change %u: not where they belong\n", (unsigned)v, (unsigned)where, (unsigned)how);
+    if (how == M_REMOVE) {
+        for (i = 0u; i < 2u; ++i) lnv_node_destroy(re_.ui, re_.beside[i]);
+    }
+    re_close_();
+    return same;
+}
+
+static void test_rows_move_others(void)
+{
+    static const uint32_t views[] = {V_LIST, V_TILES, V_HEIGHTS, V_TREE, V_TABLE};
+    uint32_t i, where, how, wrong = 0u;
+    for (i = 0u; i < 5u; ++i) {
+        for (where = 0u; where < 3u; ++where) {
+            for (how = M_HEIGHT; how < M_COUNT; ++how) wrong += re_rows_move_others_(views[i], where, how) ? 0u : 1u;
+        }
+    }
+    LNV_CHECK_EQ_U64(wrong, 0u);
 }
 
 static bool re_refuses_;
@@ -1721,6 +1836,7 @@ static void test_reentry_toast_clear(void)
 
 LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_without_memory", test_rows_without_memory},
+    {"ui.pro.rows_move_others", test_rows_move_others},
     {"ui.pro.reentry_refused_model", test_reentry_refused_model},
     {"ui.pro.reentry_toast_clear", test_reentry_toast_clear},
     {"ui.pro.reentry_every_call", test_reentry_every_call},
