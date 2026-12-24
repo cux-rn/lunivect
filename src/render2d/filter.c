@@ -311,11 +311,11 @@ static void r2d_flt_resolve_bloom(const LnvFilterBloom *b, const LnvMat3 *m, flo
     for (k = 1u; k <= n; ++k) {
         float cells = (float)(1u << k), share = k == n ? s->p.bloom.top : 1.0f;
         float bright = most * share * (float)n / (n > 1u ? (float)(n - 1u) + s->p.bloom.top : 1.0f) / seen;
-        float far = 6.0f * (cells - 1.0f), tail;
+        float end = 6.0f * (cells - 1.0f), tail;
         if (bright <= 1.0f) continue;
         tail = sqrtf(3.0f * (cells * cells - 1.0f) * logf(bright));
-        if (tail < far) far = tail;
-        if ((int32_t)ceilf(far) > s->p.bloom.reach) s->p.bloom.reach = (int32_t)ceilf(far);
+        if (tail < end) end = tail;
+        if ((int32_t)ceilf(end) > s->p.bloom.reach) s->p.bloom.reach = (int32_t)ceilf(end);
     }
     s->p.bloom.grid_x = (int32_t)floorf(r2d_flt_clamp(m->m[6], -(float)LNV_R2D_BOX_LIMIT, (float)LNV_R2D_BOX_LIMIT) + 0.5f);
     s->p.bloom.grid_y = (int32_t)floorf(r2d_flt_clamp(m->m[7], -(float)LNV_R2D_BOX_LIMIT, (float)LNV_R2D_BOX_LIMIT) + 0.5f);
