@@ -42,7 +42,7 @@ RFC 没有说清的 Windows 形式，按“不会悄悄指到别处”定，完�
 | Windows，MSVC Debug | 通过，合并版也通过 |
 | Linux，Clang ASan+UBSan | 通过，合并版也通过；GCC 发布配置通过 |
 | Android 16 真机，arm64 | 通过 |
-| fuzz `file_path`，ASan+UBSan | @FUZZ@ |
+| fuzz `file_path`，ASan+UBSan | 10 分钟，2739 万次，没有问题 |
 | 逐处改坏 | 155 处，全部被发现 |
 
 前两轮改坏有 22 处没有发现：补了用例，或者说明那一行是多余的，删掉了；3 处改了以后结果相同，不计在内。
