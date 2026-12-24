@@ -1458,7 +1458,7 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     nid = st->rows[idx].node_id;
     if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
         lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, idx);
-        return LNV_OK;
+        return lnv_ui_get_node_(self->ui, self->node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
     }
     if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
         return lnv_tree_view_select_node(self->ui, self->node, nid, lnv_wtv_selection_mode_(self->ui, n) != 2u);
@@ -1472,7 +1472,7 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
             lnv_ui_mark_node_dirty_handle_(self->ui, self->node,
                                            LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         }
-        return LNV_OK;
+        return lnv_ui_get_node_(self->ui, self->node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
     }
     if (action == LNV_SEM_ACTION_EXPAND) {
         return lnv_tree_view_expand(self->ui, self->node, nid);
