@@ -746,6 +746,11 @@ void lnv_anim_driver_on_destroy_(LnvAnimDriver *driver, LnvAnimCallbackFn fn, vo
     driver->on_destroy_user = user;
 }
 
+void lnv_anim_driver_on_play_(LnvAnimDriver *driver, LnvAnimCallbackFn fn)
+{
+    driver->on_play = fn;
+}
+
 LnvResult lnv_anim_play(LnvAnimDriver *driver, LnvAnim anim)
 {
     LnvResult err = LNV_OK;
@@ -771,6 +776,13 @@ LnvResult lnv_anim_play(LnvAnimDriver *driver, LnvAnim anim)
         rec->last_sample_time_ns = driver->clocks[rec->clock].last_time_ns;
     } else {
         rec->anchored = false;
+    }
+    if (driver->on_play != NULL) {
+        const LnvAnimCallbackInfo info = anim_info(rec, rec->state);
+        driver->in_step_depth++;
+        driver->on_play(&info, driver->on_destroy_user);
+        driver->in_step_depth--;
+        lnv_anim_driver_flush_pending_(driver);
     }
     return LNV_OK;
 }

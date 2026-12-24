@@ -16,4 +16,8 @@ bool lnv_anim_peek_(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimValue *out
  * It is not called for what the driver recycles by itself (LNV_ANIM_AUTO_DESTROY), nor by lnv_anim_driver_destroy. */
 void lnv_anim_driver_on_destroy_(LnvAnimDriver *driver, LnvAnimCallbackFn fn, void *user);
 
+/* `fn` is called at the end of lnv_anim_play with `user` of the function above: lnv_anim_seek tells the animation's own
+ * on_update where it has gone, and this is the same for the beginning. */
+void lnv_anim_driver_on_play_(LnvAnimDriver *driver, LnvAnimCallbackFn fn);
+
 #endif /* LUNIVECT_ANIMATION_ANIM_PEEK_H */

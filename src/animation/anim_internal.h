@@ -272,6 +272,7 @@ struct LnvAnimDriver {
     uint32_t in_step_depth;
     LnvAnimCallbackFn on_destroy; /* anim_peek.h */
     void *on_destroy_user;
+    LnvAnimCallbackFn on_play;
 
     /* Reusable scratch buffers for LnvAnim stepping & deferred destroys. */
     uint64_t *step_handles;

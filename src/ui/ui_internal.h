@@ -405,6 +405,7 @@ typedef struct LnvUiFxAnim_ {
 typedef struct LnvUiAnimSlot_ {
     bool active;                 /* currently ticking on LnvAnimDriver */
     bool holding;                /* finished with FILL_FORWARDS/BOTH; value retained until cancel/replace */
+    bool over;                   /* has ended and shows nothing; only there for lnv_anim_play and lnv_anim_seek */
     bool has_val;                /* current_val holds a materialized animated value */
     bool auto_destroy;
     bool is_transition;          /* true for style transitions (never clobbers explicit lnv_node_animate) */

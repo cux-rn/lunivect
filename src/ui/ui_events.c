@@ -2497,6 +2497,20 @@ void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, co
     ui->ev_prop_buckets[slot] = (uint32_t)ui->ev_prop_changes.count;
 }
 
+/* The event that is sent now tells of this change, too: what is recorded from here on begins with the value of now. */
+static void lnv_uiev_forget_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    const uint32_t mask = ui->ev_prop_bucket_cap - 1u;
+    uint32_t slot = (uint32_t)lnv_uiev_prop_change_hash_(node.id, prop_id) & mask;
+    for (; ui->ev_prop_buckets[slot] != 0u; slot = (slot + 1u) & mask) {
+        LnvUiPropChange_ *pc = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, ui->ev_prop_buckets[slot] - 1u);
+        if (pc->node.id != node.id || pc->prop_id != prop_id) continue;
+        lnv_uival_free_(ui, &pc->old_val);
+        pc->node.id = 0u;
+        return;
+    }
+}
+
 void lnv_uiev_flush_prop_changes_(LnvUi *ui)
 {
     LnvVec tmp;
@@ -2514,6 +2528,7 @@ void lnv_uiev_flush_prop_changes_(LnvUi *ui)
     for (i = 0u; i < ui->ev_prop_drain.count; ++i) {
         LnvUiPropChange_ pc = *LNV_VEC_AT(&ui->ev_prop_drain, LnvUiPropChange_, i);
         if (pc.node.id == 0u) continue;
+        lnv_uiev_forget_prop_change_(ui, pc.node, pc.prop_id);
         {
             const LnvUiNode_ *n = lnv_ui_get_node_(ui, pc.node);
             const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pc.prop_id);
