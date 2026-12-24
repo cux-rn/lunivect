@@ -231,6 +231,15 @@ static uint32_t lnv_uidrag_push_to_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *c
     return pushes;
 }
 
+LnvRect lnv_uidrag_line_(LnvRect mark, LnvVec2 size, float width, float scale)
+{
+    bool across = mark.w >= mark.h;
+    float at = across ? mark.y + mark.h * 0.5f : mark.x + mark.w * 0.5f;
+    at = fmaxf(0.0f, fminf(at - width * 0.5f, (across ? size.y : size.x) - width));
+    at = lnv_w_snap_px_(at, scale);
+    return across ? lnv_rect(mark.x, at, mark.w, width) : lnv_rect(at, mark.y, width, mark.h);
+}
+
 static void lnv_uidrag_draw_mark_(LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDropAsk_ *e, LnvCanvas *canvas)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, e->node);
@@ -246,13 +255,7 @@ static void lnv_uidrag_draw_mark_(LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDro
     if (!(width > 0.0f) || line.color.a == 0u) return;
     pushes = lnv_uidrag_push_to_(ui, n, canvas);
     if (e->place.where == LNV_DROP_BEFORE) {
-        LnvRect box = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
-        bool across = r.w >= r.h;
-        float at = across ? r.y + r.h * 0.5f : r.x + r.w * 0.5f;
-        float end = across ? box.h : box.w;
-        at = fmaxf(0.0f, fminf(at - width * 0.5f, end - width)); /* all of it in the control, also before the first row */
-        at = lnv_w_snap_px_(at, scale);
-        r = across ? lnv_rect(r.x, at, r.w, width) : lnv_rect(at, r.y, width, r.h);
+        r = lnv_uidrag_line_(r, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h), width, scale);
         lnv_canvas_fill_rounded_rect(canvas, r, lnv_corner_radii(width * 0.5f), &line);
     } else {
         LnvCornerRadii radii = e->place.where == LNV_DROP_CONTROL ? lnv_w_node_radii_(ui, n)

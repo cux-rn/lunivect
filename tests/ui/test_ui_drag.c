@@ -2409,6 +2409,19 @@ static void test_picture(void)
     dr_close(&s.f);
 }
 
+/* The insertion line lies on the edge between two rows, and never half outside of the control. */
+static void test_line(void)
+{
+    LnvVec2 size = lnv_vec2(100.0f, 60.0f);
+    LnvRect r = lnv_uidrag_line_(lnv_rect(4.0f, 20.0f, 92.0f, 0.0f), size, 2.0f, 1.0f);
+    LNV_CHECK(r.x == 4.0f && r.y == 19.0f && r.w == 92.0f && r.h == 2.0f);
+    LNV_CHECK_NEAR(lnv_uidrag_line_(lnv_rect(4.0f, 0.0f, 92.0f, 0.0f), size, 2.0f, 1.0f).y, 0.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_uidrag_line_(lnv_rect(4.0f, 60.0f, 92.0f, 0.0f), size, 2.0f, 1.0f).y, 58.0f, 0.0f);
+    r = lnv_uidrag_line_(lnv_rect(100.0f, 5.0f, 0.0f, 50.0f), size, 3.0f, 1.0f); /* between columns or tabs */
+    LNV_CHECK(r.x == 97.0f && r.y == 5.0f && r.w == 3.0f && r.h == 50.0f);
+    LNV_CHECK_NEAR(lnv_uidrag_line_(lnv_rect(0.0f, 20.3f, 9.0f, 0.0f), size, 2.0f, 1.5f).y * 1.5f, 29.0f, 0.001f);
+}
+
 static float dr_opacity(DrNode *n)
 {
     LnvValue v;
@@ -2550,6 +2563,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.foreign_forgotten", test_foreign_forgotten},
     {"ui.drag.foreign_errors", test_foreign_errors},
     {"ui.drag.picture", test_picture},
+    {"ui.drag.line", test_line},
     {"ui.drag.styles", test_styles},
     {"ui.drag.no_preview", test_no_preview},
     {"ui.drag.no_allocations", test_no_allocations},

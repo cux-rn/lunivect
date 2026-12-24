@@ -167,5 +167,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d);
 void lnv_uidrag_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
 /* Styles and layout of a preview that is not in the tree, and of the number of things. */
 void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d);
+/* The insertion line at `mark` of a control of this size: all of it is in the control, also before the first row. */
+LnvRect lnv_uidrag_line_(LnvRect mark, LnvVec2 size, float width, float scale);
 
 #endif /* LUNIVECT_SRC_UI_DRAG_INTERNAL_H */

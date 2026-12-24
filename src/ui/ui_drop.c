@@ -216,7 +216,8 @@ static void lnv_uidrag_place_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, 
     }
 }
 
-/* Whether `n` would take this drag; then what it can do, and with which type. */
+/* Whether `n` would take this drag; then what it can do, and with which type. (What is disabled is never below the
+ * pointer, nor is anything in it.) */
 static bool lnv_uidrag_wants_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiNode_ *n, LnvDragAction *out_allowed,
                               uint32_t *out_type)
 {
@@ -224,7 +225,6 @@ static bool lnv_uidrag_wants_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiN
     const LnvUiPropEntry_ *actions = lnv_uireg_prop_by_id_(ui, LNV_PROP_DROP_ACTIONS);
     LnvValue v;
     if (types == NULL || actions == NULL || (n->own_prop_count == 0u && n->style_set == NULL)) return false;
-    if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || (n->states & LNV_STATE_DISABLED) != 0u) return false;
     if (!lnv_uiprop_is_applicable_(ui, n, types)) return false;
     (void)lnv_uiprop_eval_(ui, n, actions, &v);
     *out_allowed = d->allowed & (v.type == LNV_VALUE_FLAGS ? v.u.bits : 0u);
@@ -550,7 +550,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
         const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
         const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
         if (n == NULL) break;
-        if (hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL && (n->states & LNV_STATE_DISABLED) == 0u) {
+        if (hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL) {
             LnvRect area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
             LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
             LnvUiScrollRange_ range;
@@ -594,8 +594,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
                 }
                 d->scrolling = true;
                 if (move[0] != 0.0 || move[1] != 0.0) {
-                    lnv_uiscroll_stop_(ui, cur);
-                    hooks->scroll_by(ui, cur, lnv_vec2((float)move[0], (float)move[1]));
+                    hooks->scroll_by(ui, cur, lnv_vec2((float)move[0], (float)move[1])); /* ends a motion that runs */
                 }
                 return;
             }
