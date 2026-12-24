@@ -42,13 +42,15 @@
 | `QVector` / `QHash` / `QQueue` | 通用动态数组、哈希表与无锁队列 | implemented | `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue` | 显式分配器与溢出检查 |
 | `QString` / `QStringBuilder` / `QByteArray` | UTF-8 字符串视图、可变缓冲与驻留表 | implemented | `LnvStr`, `LnvStrBuf`, `LnvStrIntern` | 统一 UTF-8，无 UTF-16 隐式转换 |
 | `QThread` / `QMutex` / `QWaitCondition` / `QThreadPool` | 线程、锁、条件变量、信号量与任务池 | implemented | `LnvThread`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvJobPool` | 另有 `LnvAtomicU32` / `LnvAtomicU64`；优先级抢占与异步 I/O 见 `T5-REF-02` |
-| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举/元信息与文件监听见 `T5-PAR-01` |
-| `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | planned | `T5-PAR-01` | 1.0 核心：目录枚举/元信息归 `Core` fs，文件监听归 `Platform`；需 RFC |
+| `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举、元信息和文件操作见 `T5-PAR-01`（`RFC-0039`） |
+| `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | planned | `T5-PAR-01` | 1.0 核心：目录枚举、元信息、改名、复制、删除归 `Core`，接口见 `RFC-0039` §4；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
+| `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | planned | `T5-PAR-01` | 1.0 核心 `Platform`，接口见 `RFC-0039` §8 |
+| `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序归 `Core`（`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
-| `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | planned | `T5-PAR-03` | 1.0 核心：整理 `core_json_internal` 为公共接口，沿用现有上限与 fuzz；需 RFC |
+| `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | planned | `T5-PAR-03` | 1.0 核心：整理 `core_json_internal` 为公共接口，见 `RFC-0039` §3 |
 | `QCborValue` / `QXmlStreamReader` | CBOR 与流式 XML 解析 | n/a | — | 1.0 使用 `.lnvlb` 与 JSON，非必要不引入额外序列化格式（`Ext::Svg` 自带内部 XML 解析或 Expat） |
-| `QUrl` / `QMimeType` | URL 解析与 MIME 类型识别 | planned | `T5-PAR-04` | 1.0 核心：RFC 3986 URL 解析与扩展名+文件头嗅探 MIME 识别；需 RFC |
+| `QUrl` / `QMimeType` | URL 解析与 MIME 类型识别 | planned | `T5-PAR-04` | 1.0 核心：RFC 3986 URL 解析与扩展名+文件头嗅探 MIME 识别，见 `RFC-0039` §6、§7 |
 | `QTimer` / `QElapsedTimer` | 单调时钟、帧定时与延迟回调 | implemented | `lnv_time_now_ns`, `LnvClockMap`, `LnvAnimDriver` | 支持 `next_deadline_ns` 驱动休眠 |
 | `QLocale` / `QTranslator` | 首选语言列表、文字方向与国际化查表 | implemented | `lnv_locale_text_direction`, `LnvLayoutResolveHooks`, `lnv_layout_instance_retranslate` | 运行时切换语言见 `RFC-0038` §3；多平台首选语言 BCP-47 正在 `T7-AND-01` / `KI-297` 收口 |
 | `QUndoStack` / `QUndoCommand` | 文档级撤销/重做与命令合并 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | `core/undo.h` 已落地，支持分组原子回滚 |
@@ -163,9 +165,9 @@
 
 ### A. 1.0 框架核心（仅放应用自己做不了的底层能力）
 
-1. `T5-PAR-01` / `T5-REF-01`：目录枚举、文件元信息（`Core` fs）、文件监听（`Platform`）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，Accepted）。
-2. `T5-PAR-03`：公开 JSON 读写 API（整理 `core_json_internal`，需 RFC）。
-3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（需 RFC）。
+1. `T5-PAR-01` / `T5-REF-01`：目录枚举、文件元信息与文件操作（`Core`，`RFC-0039`）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现）。
+2. `T5-PAR-03`：公开 JSON 读写 API（整理 `core_json_internal`，`RFC-0039`）。
+3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
 4. `T5-REF-02`：优先级分层任务系统与可取消异步文件 I/O（需 RFC）。
 5. `T5-REF-03` / `T5-REF-11`：加载动态库、辅助进程 + 管道/共享内存 IPC + 崩溃检测；安全解压与 `LnvFileView` 外部截断防护（需 RFC）。
 6. `T5-REF-07`：全局热键、托盘点击事件与原生子窗口嵌入宿主封装（需 RFC）。
@@ -176,7 +178,7 @@
 11. `T6-REF-03`：`Render2D` 超大画布分块图像原语（需 RFC）。
 12. `T5-PAR-06`（打印部分）：系统打印对话框与分页打印（`Platform`，需 RFC）。
 13. `T5-PAR-07` / `T5-PAR-08`：日期时间/日历、颜色与字体选择对话框（优先系统对话框，其余自研，需 RFC）。
-14. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略/自然排序、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
+14. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
 
 ### B. 1.0 可选 `Ext` 模块（默认关闭，关掉不进二进制）
 
