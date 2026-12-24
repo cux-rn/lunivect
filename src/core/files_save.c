@@ -130,15 +130,14 @@ static LnvResult files_resolve_step_(char *path, LnvOsPathFn_ to_os, bool *out_i
     error = GetLastError();
     r = files_link_target_(os, path, out_is_link);
     if (h != INVALID_HANDLE_VALUE) {
-        /* All the way at once. */
+        /* All the way at once; one by one on a volume whose driver cannot say (some RAM disks). */
         size_t len;
         n = GetFinalPathNameByHandleW(h, os, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
         error = GetLastError();
         (void)CloseHandle(h);
-        if (n == 0u) return lnv_os_result_(error);
-        return n < LNV_OS_PATH_CHARS_ ? files_from_system_(os, n, path, &len) : LNV_ERR_LIMIT_EXCEEDED;
+        if (n != 0u) return n < LNV_OS_PATH_CHARS_ ? files_from_system_(os, n, path, &len) : LNV_ERR_LIMIT_EXCEEDED;
     }
-    /* It leads nowhere, or to a link that does. */
+    /* Or it leads nowhere, or to a link that does. */
     *out_again = r == LNV_OK && *out_is_link;
     return r == LNV_OK && !*out_is_link ? lnv_os_result_(error) : r;
 }

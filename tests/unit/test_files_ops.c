@@ -1002,6 +1002,22 @@ static void test_write_links(void)
         /* Now that it is there, the system knows a better name. */
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "by_id"), "8", 1u, T_REPLACE | T_FOLLOW));
         LNV_CHECK(fo_has(files_in(&f, "dir/by_id"), "8") && files_is_link(files_in(&f, "by_id")));
+        /* Some drivers do not know the final path of a file. Then the links are followed one by one. */
+        {
+            int at, seen = 0;
+            for (at = 1;; ++at) {
+                LnvResult r;
+                files_faults_reset(at, ERROR_INVALID_FUNCTION);
+                r = faulty_fs_write_all(files_in(&f, "abs"), "9", 1u, T_REPLACE | T_FOLLOW);
+                if (files_faults.failed == NULL) break;
+                if (strcmp(files_faults.failed, "GetFinalPathNameByHandleW") != 0) continue;
+                ++seen;
+                LNV_CHECK_OK(r);
+                LNV_CHECK(files_is_link(files_in(&f, "abs")) && fo_has(files_in(&f, "dir/doc"), "9") && fo_put(files_in(&f, "dir/doc"), "-"));
+            }
+            LNV_CHECK_EQ_INT(seen, 1);
+            files_faults_reset(0, 0u);
+        }
     }
 #endif
     fo_leave(&f);
