@@ -86,7 +86,7 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
         foreground = "#FF5AAA";
         filter = { { type = "bloom", radius = 16, intensity = 2.5 } };
     };
-    { ProgressBar;
+    { ProgressBar; -- 只适合深色主题，原因见下
         value = 60;
         filter = { { type = "bloom", radius = 8, intensity = 3, tint = "#78AAFF" } };
     };
@@ -102,6 +102,7 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 | `tint` | 白色 | 乘在光的颜色上；白色表示用图像自己的颜色 |
 
 - 光只会让东西变亮，所以在白色或很浅的背景上几乎看不见。浅色界面里想要彩色的光晕，用 `boxShadow` 或 `dropShadow` 加一个彩色。
+- 控件里浅色的部分也会发光：浅色主题里，进度条的空槽、浅灰的边框会连同背景一起变白，看不清轮廓。`threshold` 只看亮度，分不出颜色，去不掉它们。浅色界面用带颜色的 `boxShadow`；一定要用 `bloom` 时，只加在有颜色的那个子节点上，不要加在整个控件上。
 - 颜色矩阵、调色表、噪点要写在 `bloom` 前面，写在后面会去掉图像外面的光。
 - 两个 `bloom` 之间可以过渡；从没有滤镜过渡过来时，光从 0 开始变亮。
 - 要让光亮起来或熄灭，改 `intensity`。`radius` 也能连续变化，但它从 0 到 2 像素这一小段里，光就从没有变到全部。
