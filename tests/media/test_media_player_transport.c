@@ -7631,13 +7631,12 @@ static void test_fade_without_the_worker(void)
     tq_close_(&q);
 }
 
-/* All of file `file` at 0.25. The player goes back to its start: what it has decoded already is not like that. */
-static void tm_level_(TqRig_ *q, uint32_t file, uint32_t frames)
+/* Every sample at 0.25. Not while anybody reads it. */
+static void tm_level_(uint8_t *wav, uint32_t frames)
 {
-    uint8_t *wav = file == 0u ? q->g.wav : q->wav[file];
     uint32_t f;
+    LNV_REQUIRE(wav != NULL);
     for (f = 0u; f < frames; ++f) tp_put32_(wav + 44u + (size_t)f * 4u, 0x20002000u);
-    if (file == 0u) LNV_CHECK_OK(lnv_media_player_seek(q->g.player, 0, LNV_MEDIA_SEEK_EXACT));
 }
 
 /* When a fade is broken off, neither of the two stops from one sample to the next: that clicks. */
@@ -7652,10 +7651,11 @@ static void test_a_broken_fade_does_not_click(void)
         uint32_t i;
         d.frames = TM_A;
         d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        d.file = tq_wav_(0u, 48000u, TM_A, &d.file_size);
+        tm_level_(d.file, TM_A);
         LNV_REQUIRE(tq_open_(&q, &d));
         tq_add_(&q, 1u, 48000u, TM_B, false);
-        tm_level_(&q, 0u, TM_A);
-        tm_level_(&q, 1u, TM_B);
+        tm_level_(q.wav[1], TM_B);
         LNV_CHECK_OK(tm_queue_(&q, 1u, TP_MS(400), LNV_AUDIO_FADE_LINEAR));
         LNV_CHECK_OK(lnv_media_player_play(q.g.player));
         tm_run_to_(&q, TM_SEAM + 9600u);
@@ -7693,10 +7693,11 @@ static void test_fades_at_other_rates(void)
         float low, high;
         d.frames = frames[0];
         d.flags = k == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
+        d.file = tq_wav_(0u, 48000u, frames[0], &d.file_size);
+        tm_level_(d.file, frames[0]);
         LNV_REQUIRE(tq_open_(&q, &d));
         tq_add_(&q, 1u, 48000u, frames[1], false);
-        tm_level_(&q, 0u, frames[0]);
-        tm_level_(&q, 1u, frames[1]);
+        tm_level_(q.wav[1], frames[1]);
         LNV_CHECK_OK(tm_queue_(&q, 1u, TP_MS(250), LNV_AUDIO_FADE_LINEAR));
         LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, rates[k % 2]));
         tm_wait_for_next_(&q);
