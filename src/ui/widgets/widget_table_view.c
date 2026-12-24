@@ -388,6 +388,7 @@ static int32_t lnv_wtb_acquire_cell_idx_(LnvUi *ui, LnvUiTableViewState_ *st, ui
     LnvNode created = {0u};
     LnvNode self_h = st->self_node;
     uint32_t saved_lay = ui->in_layout_depth;
+    LnvResult r;
     ui->in_layout_depth = 0u;
     for (i = 0u; i < st->pool_count; ++i) {
         if (!st->pool[i].in_use && st->pool[i].column_id == col_id) {
@@ -406,7 +407,9 @@ static int32_t lnv_wtb_acquire_cell_idx_(LnvUi *ui, LnvUiTableViewState_ *st, ui
         ui->in_layout_depth = saved_lay;
         return -1;
     }
-    if (st->delegate.create_cell(ui, col_id, st->delegate.user, &created) != LNV_OK || created.id == 0u) {
+    r = st->delegate.create_cell(ui, col_id, st->delegate.user, &created);
+    if (r != LNV_OK || created.id == 0u) {
+        lnv_uilay_failed_(ui, self_h, r);
         ui->in_layout_depth = saved_lay;
         return -1;
     }
@@ -436,6 +439,7 @@ static int32_t lnv_wtb_acquire_cell_idx_(LnvUi *ui, LnvUiTableViewState_ *st, ui
             ui->alloc, st->pool, (size_t)st->pool_cap * sizeof(LnvWtbCellSlot_),
             (size_t)ncap * sizeof(LnvWtbCellSlot_), LNV_ALIGNOF(LnvWtbCellSlot_));
         if (np == NULL) {
+            lnv_uilay_failed_(ui, self_h, LNV_ERR_OUT_OF_MEMORY);
             (void)lnv_node_destroy(ui, created);
             ui->in_layout_depth = saved_lay;
             return -1;

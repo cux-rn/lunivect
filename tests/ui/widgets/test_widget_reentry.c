@@ -37,6 +37,7 @@ typedef struct ReFreed_ {
 
 typedef struct ReHeap_ {
     int64_t live;
+    uint32_t fail_at; /* the allocation from now on that fails, 0: none */
     uint32_t next;
     bool written;
     ReFreed_ kept[RE_KEPT];
@@ -61,6 +62,7 @@ static void *re_alloc_(void *user, size_t size, size_t align)
     const LnvAllocator *a = lnv_default_allocator();
     void *p;
     LNV_UNUSED(user);
+    if (re_heap_.fail_at != 0u && --re_heap_.fail_at == 0u) return NULL;
     p = a->alloc(a->user, size, align);
     if (p != NULL) re_heap_.live++;
     return p;
@@ -1031,6 +1033,7 @@ static bool re_open_(uint64_t seed, uint32_t first_view, uint32_t end_view)
     re_.alloc.free = re_free_;
     re_heap_.live = 0;
     re_heap_.written = false;
+    re_heap_.fail_at = 0u;
     cd.allocator = &re_.alloc;
     LNV_CHECK_OK(lnv_context_create(&cd, &re_.ctx));
     LNV_CHECK_OK(lnv_ui_create(re_.ctx, NULL, &re_.ui));
@@ -1591,6 +1594,71 @@ static void test_reentry_every_call(void)
     if (all != 0u) printf("  %u worlds\n", (unsigned)worlds);
 }
 
+/* ---- Rows without memory -------------------------------------------------------------------- */
+
+static uint32_t re_rows_shown_(LnvNode view)
+{
+    uint32_t rows = 0u;
+    LnvNode c = lnv_node_first_child(re_.ui, view);
+    for (; c.id != 0u; c = lnv_node_next_sibling(re_.ui, c)) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(re_.ui, c);
+        if (n != NULL && n->widget_id == re_.cell_class && n->layout_cache.visibility == 0u && n->layout.bounds.h > 0.0f) rows++;
+    }
+    return rows;
+}
+
+/* An update that has no memory for a row says so, and the next one makes that row (KI-2042). `step`: the allocation that
+ * fails, 0: none. Returns whether there was one, and counts the updates that were short of a row. */
+static bool re_rows_without_memory_(uint32_t v, uint32_t step, uint32_t *rows, uint32_t *late)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvResult r;
+    bool reached;
+    if (!re_open_(1u, v, v + 1u)) return false;
+    LNV_CHECK_OK(re_set_delegate_(v, false));
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK_EQ_U64(re_rows_shown_(re_.view[v]), 0u);
+    LNV_CHECK_OK(re_set_delegate_(v, true));
+    fi.width = 420.0f;
+    fi.height = 900.0f;
+    fi.time_ns = re_.now + 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(re_.ui, &fi));
+    re_heap_.fail_at = step;
+    r = lnv_ui_update(re_.ui);
+    reached = re_heap_.fail_at == 0u;
+    re_heap_.fail_at = 0u;
+    if (step == 0u) {
+        LNV_CHECK_OK(r);
+        *rows = re_rows_shown_(re_.view[v]);
+        LNV_CHECK(*rows >= 4u);
+    } else {
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        if (re_rows_shown_(re_.view[v]) != *rows) {
+            ++*late;
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        }
+        re_.now += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(re_step_(16));
+        LNV_CHECK_EQ_U64(re_rows_shown_(re_.view[v]), *rows);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(re_.ui, re_.view[v]), *rows); /* and none twice */
+    }
+    if (lnv_test_current_failed()) printf("  view %u, allocation %u\n", (unsigned)v, (unsigned)step);
+    re_close_();
+    return reached && !lnv_test_current_failed();
+}
+
+static void test_rows_without_memory(void)
+{
+    uint32_t v;
+    for (v = V_LIST; v <= V_TABLE; ++v) {
+        uint32_t step = 1u, rows = 0u, late = 0u;
+        (void)re_rows_without_memory_(v, 0u, &rows, &late);
+        while (step < 2000u && re_rows_without_memory_(v, step, &rows, &late)) ++step;
+        LNV_REQUIRE(!lnv_test_current_failed());
+        LNV_CHECK(late > 0u && step > rows);
+    }
+}
+
 static bool re_refuses_;
 
 static LnvResult re_refusing_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
@@ -1652,6 +1720,7 @@ static void test_reentry_toast_clear(void)
 }
 
 LNV_TEST_SUITE(ui_widget_reentry) = {
+    {"ui.pro.rows_without_memory", test_rows_without_memory},
     {"ui.pro.reentry_refused_model", test_reentry_refused_model},
     {"ui.pro.reentry_toast_clear", test_reentry_toast_clear},
     {"ui.pro.reentry_every_call", test_reentry_every_call},

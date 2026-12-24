@@ -396,6 +396,7 @@ struct LnvTreeModel {
  * Events: `onSelectionChange` passes `LnvListSelectionEventArgs` (`primary_index` = flattened visible
  * row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemEventArgs` (`index` =
  * flattened visible row index, `key` = `node_id`).
+ * Errors of `create_item` are treated as those of `LnvListViewDelegate`.
  */
 typedef struct LnvTreeViewDelegate {
     uint32_t size;
@@ -550,6 +551,7 @@ LNV_INLINE LnvTableColumnDesc lnv_table_column_desc_default(void)
     return d;
 }
 
+/** Cell factory and binding delegate for `TableView`. Errors of `create_cell` are treated as those of `LnvListViewDelegate`. */
 typedef struct LnvTableCellDelegate {
     uint32_t size;
     LnvResult (*create_cell)(LnvUi *ui, uint32_t column_id, void *user, LnvNode *out_node);

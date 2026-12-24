@@ -1561,7 +1561,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         }
         st->active.count = w;
         st->in_sync_or_flush = false;
-        ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
+        lnv_uilay_failed_(ui, self->node, LNV_ERR_OUT_OF_MEMORY);
         return;
     }
 
@@ -1595,7 +1595,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                 ui->callback_depth--;
                 ui->in_layout_depth = saved_lay;
                 if (cr != LNV_OK || node.id == 0u) {
-                    if (cr == LNV_ERR_OUT_OF_MEMORY) ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
+                    lnv_uilay_failed_(ui, self->node, cr);
                     continue;
                 }
             }

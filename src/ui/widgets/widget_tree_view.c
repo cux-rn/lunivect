@@ -660,6 +660,7 @@ static int32_t lnv_wtv_acquire_slot_idx_(LnvUi *ui, LnvUiTreeViewState_ *st, uin
     LnvNode created = {0u};
     LnvNode self_h = st->self_node;
     uint32_t saved_lay = ui->in_layout_depth;
+    LnvResult r;
     ui->in_layout_depth = 0u;
     for (i = 0u; i < st->pool_count; ++i) {
         if (!st->pool[i].in_use && st->pool[i].view_type == view_type) {
@@ -677,7 +678,9 @@ static int32_t lnv_wtv_acquire_slot_idx_(LnvUi *ui, LnvUiTreeViewState_ *st, uin
         ui->in_layout_depth = saved_lay;
         return -1;
     }
-    if (st->delegate.create_item(ui, view_type, st->delegate.user, &created) != LNV_OK || created.id == 0u) {
+    r = st->delegate.create_item(ui, view_type, st->delegate.user, &created);
+    if (r != LNV_OK || created.id == 0u) {
+        lnv_uilay_failed_(ui, self_h, r);
         ui->in_layout_depth = saved_lay;
         return -1;
     }
@@ -707,6 +710,7 @@ static int32_t lnv_wtv_acquire_slot_idx_(LnvUi *ui, LnvUiTreeViewState_ *st, uin
             ui->alloc, st->pool, (size_t)st->pool_cap * sizeof(LnvWtvPoolSlot_),
             (size_t)ncap * sizeof(LnvWtvPoolSlot_), LNV_ALIGNOF(LnvWtvPoolSlot_));
         if (np == NULL) {
+            lnv_uilay_failed_(ui, self_h, LNV_ERR_OUT_OF_MEMORY);
             (void)lnv_node_destroy(ui, created);
             ui->in_layout_depth = saved_lay;
             return -1;

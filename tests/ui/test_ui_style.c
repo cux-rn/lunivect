@@ -1981,9 +1981,7 @@ static void test_marks_in_rows_oom(void)
                 if (r == LNV_OK) lnv_test_failf(__FILE__, __LINE__, "view %d, step %d: no class, and no error", kind, step);
             }
             LNV_CHECK_OK(style_rows_frame_(&f));
-            if (!lnv_node_is_valid(f.ui, style_rows_.last)) style_rows_changed_(kind); /* no second attempt (KI-2042) */
-            LNV_CHECK_OK(style_rows_frame_(&f));
-            LNV_REQUIRE(style_rows_.last.id != 0u);
+            LNV_REQUIRE(style_rows_.last.id != 0u && lnv_node_is_valid(f.ui, style_rows_.last)); /* KI-2042 */
             if (fabsf(style_opacity_(&f, style_rows_.last) - 0.25f) > 1e-6f) {
                 lnv_test_failf(__FILE__, __LINE__, "view %d, step %d: the opacity is %g", kind, step,
                                (double)style_opacity_(&f, style_rows_.last));

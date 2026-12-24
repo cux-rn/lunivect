@@ -3288,7 +3288,9 @@ Item factory and binding delegate for `ListView` (RFC-0014 §3.2).
 Ownership & lifetime rules:
 - `create_item` (required): allocates and returns a detached subtree root in `*out_node` for `view_type`.
   Ownership transfers to the `ListView`, which attaches, recycles, and eventually destroys the node.
-  Must not fail silently; return a non-OK `LnvResult` on error without setting `*out_node`.
+  Must not fail silently; return a non-OK `LnvResult` on error without setting `*out_node`. For
+  LNV_ERR_OUT_OF_MEMORY lnv_ui_update returns it, and the next one asks for the item again; after any other error
+  the row stays empty until the view is laid out for another reason.
 - `bind_item` (required): binds `model` row `index` into `item_node`. The `ListView` retains ownership of
   `item_node`; `bind_item` must not destroy or reparent `item_node`.
 - `unbind_item` (optional): called before `item_node` is detached into the recycle pool or destroyed so the
@@ -4220,6 +4222,7 @@ Item factory and binding delegate for `TreeView` (RFC-0023 §2.4).
 Events: `onSelectionChange` passes `LnvListSelectionEventArgs` (`primary_index` = flattened visible
 row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemEventArgs` (`index` =
 flattened visible row index, `key` = `node_id`).
+Errors of `create_item` are treated as those of `LnvListViewDelegate`.
 
 #### `lnv_tree_view_delegate_default`
 
@@ -4404,6 +4407,8 @@ typedef struct LnvTableCellDelegate {
     void *user;
 } LnvTableCellDelegate;
 ```
+
+Cell factory and binding delegate for `TableView`. Errors of `create_cell` are treated as those of `LnvListViewDelegate`.
 
 #### `lnv_table_cell_delegate_default`
 

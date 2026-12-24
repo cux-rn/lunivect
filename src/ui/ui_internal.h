@@ -1104,6 +1104,9 @@ uint64_t lnv_theme_id_(const LnvTheme *theme);
 LnvResult lnv_uilay_init_(LnvUi *ui);
 void lnv_uilay_destroy_(LnvUi *ui);
 LnvResult lnv_uilay_run_(LnvUi *ui);
+/* `node` could not make one of its rows. Without memory the update says so, and the next one arranges `node` again; any other
+ * error is an answer of the application, and stays. */
+void lnv_uilay_failed_(LnvUi *ui, LnvNode node, LnvResult r);
 void lnv_uilay_root_left_(LnvUi *ui); /* a popup or a window of its own is no longer part of the layout */
 void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
 void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node);
