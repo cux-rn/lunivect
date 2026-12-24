@@ -436,13 +436,14 @@ static void test_names(void)
 static void test_system_paths(void)
 {
     static const char *const texts[] = {"a.txt", "a.txt.", "a.txt ", "a.txt. .", "d/../a.txt", "d./a.txt", "d/./a.txt", "d//a.txt", "d\\a.txt", "none", "d/none",
-                                        "a.txt/", "d/a.txt:s", "d/NUL", "d/nul.txt", "x*", "d/..", ".../a.txt", "a.txt/x", "../d/a.txt"};
+                                        "d/", "d/a.txt:s", "d/NUL", "d/nul.txt", "x*", "d/..", ".../a.txt", "a.txt/x", "../d/a.txt"};
     static const char *const others[] = {"NUL", "//./NUL", "C:/Windows/win.ini", "C:/Windows/../Windows/win.ini", "C:/../../Windows/win.ini", "/Windows", "C:",
                                          "//?/C:/Windows/win.ini", "\\\\?\\C:\\Windows\\win.ini", "\\\\?\\C:\\Windows\\..\\Windows\\win.ini", ""};
     static LnvOsPath_ plain, full;
     static char text[33000 * 2];
     LnvTrackingAllocator tr;
     FilesFolder f;
+    LnvResult with_separator;
     size_t i, n;
     LNV_REQUIRE(files_folder_begin(&f, "system"));
     lnv_tracking_allocator_init(&tr, lnv_default_allocator());
@@ -472,6 +473,8 @@ static void test_system_paths(void)
         lnv_os_path_free_(&plain);
         lnv_os_path_free_(&full);
     }
+    /* Whether "a.txt/" is the file depends on the version of Windows; a long path must not change the answer. */
+    with_separator = tf_read(lnv_native_file_system(), files_in(&f, "a.txt/"), "1");
     /* Exactly at the limit: Windows takes 259 characters, and counts those of the text too, even if ".." makes it shorter. */
     for (n = 255u; n <= 264u; ++n) {
         const size_t begin = strlen(f.path) + 1u;
@@ -484,6 +487,9 @@ static void test_system_paths(void)
         LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
         LNV_CHECK_EQ_INT(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0, n >= 260u);
         LNV_CHECK_EQ_U64(tf_stat(text, 0u, LNV_OK).byte_size, 4u);
+        memcpy(text + n, "/", 2u);
+        LNV_CHECK_EQ_INT(tf_read(lnv_native_file_system(), text, "long"), with_separator);
+        text[n] = '\0';
         memmove(text + begin + 5u, text + begin, n - begin + 1u);
         memcpy(text + begin, "d/../", 5u);
         LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
@@ -493,6 +499,10 @@ static void test_system_paths(void)
         (void)snprintf(text, sizeof(text), "//?/%s/", f.path);
         memset(text + begin + 4u, 'n', n - begin);
         text[n + 4u] = '\0';
+        LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
+        /* The prefix of the kernel itself: Windows takes it like "\\?\", at any length. */
+        for (i = 0u; i < n + 4u; ++i) text[i] = text[i] == '/' ? '\\' : text[i];
+        text[1] = '?';
         LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
     }
     /* With the prefix '/' would separate nothing; it cannot be a part of a name, so it separates here. */
@@ -538,7 +548,10 @@ static void test_system_paths(void)
     {
         static const struct { const char *path; const wchar_t *full; } always[] = {
             {"//server/share/a/", L"\\\\?\\UNC\\server\\share\\a"}, {"C:/a//", L"\\\\?\\C:\\a"}, {"C:/", L"\\\\?\\C:\\"}, {"//?/C:/a", L"\\\\?\\C:\\a"},
-            {"//./pipe/a", L"\\\\.\\pipe\\a"}, {"C:/a/../b.", L"\\\\?\\C:\\b"}};
+            {"//./pipe/a", L"\\\\.\\pipe\\a"}, {"C:/a/../b.", L"\\\\?\\C:\\b"},
+            /* Without the '\' at the end this would be the volume, not the folder in it. */
+            {"//?/Volume{0a1b2c3d-0000-0000-0000-100000000000}/", L"\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\"},
+            {"//?/Volume{0a1b2c3d-0000-0000-0000-100000000000}/a/", L"\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\a"}};
         for (i = 0u; i < LNV_ARRAY_COUNT(always); ++i) {
             LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, always[i].path, true, &full));
             if (wcscmp(full.text, always[i].full) != 0 || full.len != wcslen(always[i].full)) lnv_test_failf(__FILE__, __LINE__, "'%s': '%ls'", always[i].path, full.text);

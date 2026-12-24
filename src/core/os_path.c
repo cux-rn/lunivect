@@ -17,10 +17,10 @@ typedef struct OsPathResult_ {
 
 #if defined(LNV_PLATFORM_WINDOWS)
 
-/* "\\?\": the system takes the rest as it is, except that '/' separates nothing there. */
+/* "\\?\", or "\??\" as the kernel writes it: the system takes the rest as it is, except that '/' separates nothing there. */
 static bool os_path_is_literal_(const char *path)
 {
-    return path[0] == '\\' && path[1] == '\\' && path[2] == '?' && path[3] == '\\';
+    return path[0] == '\\' && (path[1] == '\\' || path[1] == '?') && path[2] == '?' && path[3] == '\\';
 }
 
 /* Puts the prefix in front of an absolute path of *len units, "C:/a" or "//server/share/a" with either separator. */
@@ -130,7 +130,11 @@ LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, b
     out->len = got;
     r = LNV_OK;
     if (full[1] == L':' || (full[2] != L'?' && full[2] != L'.')) r = os_path_prefix_(out->room, &out->len);     /* not a device, or "//?/C:/a" */
-    while (always && r == LNV_OK && out->len > 7u && out->text[out->len - 1u] == L'\\') out->text[--out->len] = 0;  /* not of "\\?\C:\" */
+    /* Not of the root of a volume, "\\?\C:\" or "\\?\Volume{...}\": without it that would be the volume itself. */
+    while (always && r == LNV_OK && out->len > 7u && out->text[out->len - 1u] == L'\\' &&
+           wcschr(out->text + 4, L'\\') != out->text + out->len - 1u) {
+        out->text[--out->len] = 0;
+    }
     return r;
 }
 
