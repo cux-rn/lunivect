@@ -7706,6 +7706,10 @@ static void test_fades_at_other_rates(void)
         while (q.count < 48000u * 13u / 10u) tq_render_(&q, 480u);
         started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
         LNV_CHECK(started != NULL && started->out_ns >= TP_MS(740) && started->out_ns <= TP_MS(980)); /* the stretcher takes a moment */
+        if (started != NULL) { /* the new one goes at that rate, too */
+            const double ran = (double)(q.g.out_ns - started->out_ns), at = (double)tp_pos_(&q.g).content_ns;
+            LNV_CHECK(at > ran * (1.0 + (double)rates[k % 2]) / 2.0);
+        }
         /* What the stretcher makes of 0.25; that is not the same every time. */
         low = high = q.heard[2u * 24000u];
         if (q.heard[2u * (q.count - 1u)] < low) low = q.heard[2u * (q.count - 1u)];
