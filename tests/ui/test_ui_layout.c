@@ -2147,6 +2147,14 @@ static void test_absolute_own_size(void)
         b = lnv_node_bounds(f.ui, f.box);
         if (b.w != l + 20.0f + r || b.h != l + 10.0f + r) lnv_test_failf(__FILE__, __LINE__, "%u: %g x %g", (unsigned)i, (double)b.w, (double)b.h);
         PCT_AT(&f, f.child, l, l, 20.0f, 10.0f);
+        if (i == 0u) { /* and also after one of them alone has changed */
+            abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, 40.0f, D);
+            step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+            LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 60.0f, 0.0f);
+            abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 40.0f, D);
+            step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+            LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).h, 50.0f, 0.0f);
+        }
         one_close(&f);
     }
 }
