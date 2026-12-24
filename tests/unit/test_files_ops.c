@@ -629,6 +629,7 @@ static void test_other_volume(void)
         printf("  SKIP: no second volume\n");
     } else {
         char folder[500];
+        uint64_t available = 0u, total = 0u, again = 0u;
         (void)snprintf(folder, sizeof(folder), "%s/%s", other, strrchr(f.path, '/') + 1);
         LNV_REQUIRE(files_make_dir(folder));
         (void)snprintf(there, sizeof(there), "%s/x", folder);
@@ -645,6 +646,12 @@ static void test_other_volume(void)
         LNV_CHECK(lnv_fs_rename(files_in(&f, "a"), there, 0u) != LNV_OK && fo_has(there, "b") && fo_has(files_in(&f, "a"), "a"));
         LNV_CHECK_OK(lnv_fs_write_all(there, "c", 1u, T_REPLACE));
         LNV_CHECK(fo_has(there, "c"));
+        /* The space is that of the volume the file is on, not of the one the link is on. */
+        LNV_CHECK_OK(lnv_fs_disk_space(there, &available, &total));
+        if (files_symlink(there, files_in(&f, "link"), false)) {
+            LNV_CHECK_OK(lnv_fs_disk_space(files_in(&f, "link"), &available, &again));
+            LNV_CHECK_EQ_U64(again, total);
+        }
         LNV_CHECK_OK(lnv_fs_remove(there));
         LNV_CHECK_OK(lnv_fs_make_dir(there, 0u));
         LNV_CHECK_OK(lnv_fs_remove(there));
@@ -1389,7 +1396,17 @@ static void test_current_dir(void)
     LNV_CHECK_OK(lnv_fs_stat(lnv_strbuf_cstr(&now), 0u, &a));
     LNV_CHECK_OK(lnv_fs_stat(files_in(&f, "\xE5\x9B\xBE"), 0u, &b));
     LNV_CHECK(a.id.volume == b.id.volume && a.id.file[0] == b.id.file[0] && a.id.file[1] == b.id.file[1]);
-#if !defined(_WIN32)
+    /* Its name is not Unicode. */
+#if defined(_WIN32)
+    if (CreateDirectoryW(L"x\xD800", NULL) && SetCurrentDirectoryW(L"x\xD800")) {
+        LNV_CHECK_EQ_INT(lnv_fs_current_dir(&now), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(now.len == 0u && SetCurrentDirectoryW(L"..") && RemoveDirectoryW(L"x\xD800"));
+    }
+#else
+    if (mkdir("x\xFF", 0700) == 0 && chdir("x\xFF") == 0) {
+        LNV_CHECK_EQ_INT(lnv_fs_current_dir(&now), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(now.len == 0u && chdir("..") == 0 && rmdir("x\xFF") == 0);
+    }
     LNV_CHECK(files_remove(files_in(&f, "\xE5\x9B\xBE")));
     LNV_CHECK_EQ_INT(lnv_fs_current_dir(&now), LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_U64(now.len, 0u);
