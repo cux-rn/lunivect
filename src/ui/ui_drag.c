@@ -667,20 +667,28 @@ static LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source)
     return best;
 }
 
-/* The child of a built-in list `source` that has `node` in it. */
-static LnvNode lnv_uidrag_row_of_(const LnvUi *ui, LnvNode source, LnvNode node)
+/* The child of a built-in list `source` that has `node` in it, or that the pointer is beside. */
+static LnvNode lnv_uidrag_row_of_(const LnvUi *ui, LnvNode source, LnvNode node, LnvVec2 pos)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, source);
     const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+    LnvNode row = { 0u };
     uint32_t guard = 0u;
-    if (cls != NULL && (cls->id == LNV_WIDGET_LIST_VIEW || cls->id == LNV_WIDGET_TABLE_VIEW || cls->id == LNV_WIDGET_TREE_VIEW)) {
-        while ((n = lnv_ui_get_node_(ui, node)) != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-            if (n->parent.id == source.id) return node;
-            node = n->parent;
+    if (cls == NULL || (cls->id != LNV_WIDGET_LIST_VIEW && cls->id != LNV_WIDGET_TABLE_VIEW && cls->id != LNV_WIDGET_TREE_VIEW)) {
+        return row;
+    }
+    if (node.id == source.id && cls->id != LNV_WIDGET_LIST_VIEW) { /* in the indentation, or beside the columns */
+        float y = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, pos)).y;
+        for (row = n->first_child; (n = lnv_ui_get_node_(ui, row)) != NULL; row = n->next_sibling) {
+            if (y >= n->layout.bounds.y && y < n->layout.bounds.y + n->layout.bounds.h) return row;
         }
     }
-    node.id = 0u;
-    return node;
+    while ((n = lnv_ui_get_node_(ui, node)) != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        if (n->parent.id == source.id) return node;
+        node = n->parent;
+    }
+    row.id = 0u;
+    return row;
 }
 
 /* Whether a drag of `source` can begin now, and with which pointer. */
@@ -746,7 +754,7 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
         d->hotspot = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, was.down_pos));
     }
     d->row.id = 0u;
-    if (p->items.count == 0u) d->row = lnv_uidrag_row_of_(ui, source, was.pressed_node);
+    if (p->items.count == 0u) d->row = lnv_uidrag_row_of_(ui, source, was.pressed_node, was.down_pos);
     d->count = desc->count > 0u ? desc->count : p->items.count;
     d->no_out = false;
     d->want_prepare = d->has_host && d->host.prepare != NULL && (desc->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u;

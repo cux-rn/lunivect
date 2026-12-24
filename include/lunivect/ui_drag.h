@@ -239,7 +239,10 @@ typedef struct LnvUiDragHost {
      * host takes over `offer`, gives `session` back in LnvDropInput when the drag comes over a window of this program,
      * and reports the end with lnv_ui_drag_out_finished after `start` has returned. It may update and draw the UI and call
      * lnv_ui_drop_input before that, as Windows wants it, but not destroy the UI. After an error it owns nothing, and the
-     * drag goes on inside. */
+     * drag goes on inside.
+     * The content is in the memory of the context of this UI, which has to outlive the last `offer.release`. Another UI
+     * that the drag is over lets go of it when the drag ends; if it is inside an update or a handler then, with its next
+     * update. */
     LnvResult (*start)(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed,
                        void *session, uint64_t *out_drag_id);
     /* End the drag. Optional. lnv_ui_drag_out_finished may still be called for it. */

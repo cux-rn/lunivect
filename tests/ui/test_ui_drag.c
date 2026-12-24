@@ -1178,14 +1178,23 @@ typedef struct DrRows {
 
 static uint32_t g_dr_dragged_rows;
 
+static bool g_dr_rows_have_ids; /* as a tree does */
+
 static bool dr_rows_items(const LnvWidgetSelf *self, LnvVec2 pt, LnvDragItems *out)
 {
     static LnvListRange range;
+    static uint64_t ids[8];
     LNV_CHECK_EQ_INT(lnv_node_set_bool(self->ui, self->node, LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
     if (g_dr_dragged_rows == 0u) return false;
     range.first = (uint32_t)(pt.y / 20.0f);
     range.count = g_dr_dragged_rows;
     out->count = range.count;
+    if (g_dr_rows_have_ids) {
+        uint32_t i;
+        for (i = 0u; i < range.count; ++i) ids[i] = 100u + range.first + range.count - 1u - i;
+        out->ids = ids;
+        return true;
+    }
     out->range_count = 1u;
     out->ranges = &range;
     return true;
@@ -2689,10 +2698,12 @@ static void test_rows_into_rows(void)
     };
     static const char *const names[] = { "slot0", "slot1", "slot2", "slot3" };
     size_t i;
-    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+    for (i = 0u; i < 2u * sizeof(k) / sizeof(k[0]); ++i) {
+        const size_t c = i % (sizeof(k) / sizeof(k[0]));
         DrScene s;
         DrNode *rows;
         uint32_t r;
+        g_dr_rows_have_ids = c != i;
         if (!dr_scene(&s)) return;
         rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
         rows->starts = true;
@@ -2702,14 +2713,15 @@ static void test_rows_into_rows(void)
             dr_types(slot, "app/row");
         }
         dr_step(&s.f, 16);
-        g_dr_dragged_rows = k[i].rows;
+        g_dr_dragged_rows = k[c].rows;
         dr_down(&s.f, 210.0f, 130.0f);
         dr_move(&s.f, 260.0f, 130.0f); /* its own slot */
         g_dr_dragged_rows = 1u;        /* at another place the list would take that row only */
-        dr_move(&s.f, 260.0f, 110.0f + k[i].to * 20.0f);
-        dr_up(&s.f, 260.0f, 110.0f + k[i].to * 20.0f);
-        DR_EXPECT(&s.f, k[i].want);
+        dr_move(&s.f, 260.0f, 110.0f + k[c].to * 20.0f);
+        dr_up(&s.f, 260.0f, 110.0f + k[c].to * 20.0f);
+        DR_EXPECT(&s.f, k[c].want);
         g_dr_dragged_rows = 0u;
+        g_dr_rows_have_ids = false;
         dr_close(&s.f);
     }
 }
@@ -2746,12 +2758,62 @@ static void dr_no_unsubscribe(LnvListModel *model, uint64_t token)
 static const LnvListModelVtbl g_dr_ten_vtbl = { (uint32_t)sizeof(LnvListModelVtbl), dr_ten, dr_ten_key, NULL, NULL,
                                                 dr_no_subscribe, dr_no_unsubscribe };
 
+/* Ten nodes without any below them. */
+static uint32_t dr_tree_count(const LnvTreeModel *model, uint64_t parent_id)
+{
+    LNV_UNUSED(model);
+    return parent_id == LNV_TREE_ROOT_ID ? 10u : 0u;
+}
+
+static uint64_t dr_tree_id(const LnvTreeModel *model, uint64_t parent_id, uint32_t child_index)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(parent_id);
+    return 1000u + child_index;
+}
+
+static bool dr_tree_has_children(const LnvTreeModel *model, uint64_t node_id)
+{
+    return dr_tree_count(model, node_id) > 0u;
+}
+
+static LnvResult dr_tree_subscribe(LnvTreeModel *model, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void dr_tree_unsubscribe(LnvTreeModel *model, uint64_t token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(token);
+}
+
+static const LnvTreeModelVtbl g_dr_tree_vtbl = { (uint32_t)sizeof(LnvTreeModelVtbl), dr_tree_count, dr_tree_id,
+                                                 dr_tree_has_children, NULL, dr_tree_subscribe, dr_tree_unsubscribe };
+
 /* What a slot in a row hears; its x is the column. */
 static void dr_slot_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvRect at = lnv_node_window_bounds(ui, ev->current);
     dr_log((DrUi *)user, "%s(%d,%d)", ev->type == LNV_UI_EVENT_DROP ? "drop" : ev->type == LNV_UI_EVENT_DRAG_LEAVE ? "leave" : "over",
            (int)at.x, (int)at.y);
+}
+
+static void dr_tree_bind(LnvUi *ui, LnvNode item, const LnvTreeModel *model, uint64_t id, uint32_t depth, bool expanded,
+                         bool has_children, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(item);
+    LNV_UNUSED(model);
+    LNV_UNUSED(id);
+    LNV_UNUSED(depth);
+    LNV_UNUSED(expanded);
+    LNV_UNUSED(has_children);
+    LNV_UNUSED(user);
 }
 
 static LnvResult dr_item_with_slot(LnvUi *ui, void *user, LnvNode *out)
@@ -2801,16 +2863,28 @@ static void dr_table_bind(LnvUi *ui, LnvNode cell, const LnvListModel *model, ui
 /* From one row into the slot of another one, and not into its own, in any column of it. */
 static void test_built_in_rows_into_rows(void)
 {
+    static const LnvWidgetClassId widgets[] = { LNV_WIDGET_LIST_VIEW, LNV_WIDGET_TABLE_VIEW, LNV_WIDGET_TREE_VIEW };
+    static const char *const want[] = { "over(201,141) drop(201,141) finish(list move remove)",
+                                        "over(288,170) drop(288,170) finish(list move remove)",
+                                        "over(226,140) drop(226,140) finish(list move remove)" };
     int table;
-    for (table = 0; table < 2; ++table) {
+    for (table = 0; table < 3; ++table) {
         static LnvListModel model = { &g_dr_ten_vtbl };
+        static LnvTreeModel tree = { &g_dr_tree_vtbl };
         DrScene s;
         DrNode *list;
         float top = 100.0f;
         if (!dr_scene(&s)) return;
-        list = dr_node(&s.f, s.board, table != 0 ? LNV_WIDGET_TABLE_VIEW : LNV_WIDGET_LIST_VIEW, "list",
-                       lnv_rect(200.0f, 100.0f, 160.0f, 150.0f));
-        if (table != 0) {
+        list = dr_node(&s.f, s.board, widgets[table], "list", lnv_rect(200.0f, 100.0f, 160.0f, 150.0f));
+        if (table == 2) {
+            LnvTreeViewDelegate dg = lnv_tree_view_delegate_default();
+            dg.create_item = dr_list_item;
+            dg.bind_item = dr_tree_bind;
+            dg.user = &s.f;
+            LNV_CHECK_OK(lnv_tree_view_set_delegate(s.f.ui, list->node, &dg));
+            LNV_CHECK_OK(lnv_tree_view_set_model(s.f.ui, list->node, &tree));
+            LNV_CHECK_OK(lnv_node_set_float(s.f.ui, list->node, LNV_PROP_ITEM_EXTENT, 20.0f));
+        } else if (table != 0) {
             LnvTableCellDelegate dg = lnv_table_cell_delegate_default();
             LnvTableColumnDesc cols[2];
             LnvValue v;
@@ -2844,15 +2918,14 @@ static void test_built_in_rows_into_rows(void)
         dr_step(&s.f, 16);
         dr_step(&s.f, 16);
         s.f.len = 0u;
-        dr_down(&s.f, 210.0f, top + 30.0f); /* the second row */
+        dr_down(&s.f, 210.0f, top + 30.0f); /* the second row; in the tree that is the indentation */
         dr_move(&s.f, 220.0f, top + 30.0f);
         dr_move(&s.f, 320.0f, top + 30.0f);
         LNV_CHECK_OK(list->started);
         DR_EXPECT(&s.f, "prepare(list)");
         dr_move(&s.f, 320.0f, top + 50.0f);
         dr_up(&s.f, 320.0f, top + 50.0f);
-        DR_EXPECT(&s.f, table != 0 ? "over(288,170) drop(288,170) finish(list move remove)"
-                                   : "over(201,141) drop(201,141) finish(list move remove)");
+        DR_EXPECT(&s.f, want[table]);
         dr_close(&s.f);
     }
 }

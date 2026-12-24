@@ -242,6 +242,9 @@ LnvNode list = lnv_ui_find(ui, lnv_ui_root(ui), "playlist");
 - **不用自己做的**：预览（来源的样子跟着鼠标走）、个数角标、目标的高亮、靠近滚动区边缘时滚动、Esc 取消、触摸时长按才拿起。
 - **动作**：默认是移动。Windows 和 Linux 上按住 Ctrl 是复制，Shift 是移动，两个一起是链接；macOS 上是 Option、Command、Control。目标的 `dropActions` 和来源的 `allowed` 都允许的才会出现。
 - **要按位置决定收不收**，写 `onDragOver`，在里面调用 `lnv_ui_drop_accept`；拒绝之后会继续问外层的容器。松开之前只知道类型，不知道内容。
+- **放不进自己里面**：目标在被拖的卡片（或被拖的行）里面时不会被问，外层的照常。放回卡片本身可以收到，原来的不会被删。
+- **列表里的行**：行的控件会被回收再用，所以用列表本身当来源，要删哪一项记在 `local` 里。
+- **文件没有全收下时**（`skipped` 不为 0）要不要保留原件由你定：调用 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)` 就保留。
 - **`onDrop` 里不要等用户**。先记下内容，返回之后再弹对话框。
 - **自定义控件**如果自己要用拖动手势，在 `onDragPrepare` 里设 `event->handled = true`，外面的卡片就不会被拖走。在内置的滑块、分隔条、文本框里按住拖动，本来就不会拖走外面的卡片。
 - **自己的预览**：把一个不在树里的节点交给 `LnvUiDragDesc::preview`。
