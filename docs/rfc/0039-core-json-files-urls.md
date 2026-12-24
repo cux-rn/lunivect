@@ -714,61 +714,87 @@ LNV_API LnvResult lnv_fs_current_dir(LnvStrBuf *out);
 
 ### 5.1 规则
 
-只做字符串计算，不碰磁盘，不分配内存（写入 `LnvStrBuf` 的两个除外）。按当前系统的规则分隔：Windows 上认 `/`、`\`、盘符和 UNC，别的系统只认 `/`。内部实现带一个“按哪种规则”的参数，测试和 fuzz 在每个系统上把两种都跑一遍。
+只做字符串计算，不碰磁盘，不分配内存（写入 `LnvStrBuf` 的三个除外）。按当前系统的规则分隔：Windows 上认 `/`、`\`、盘符和 UNC，别的系统只认 `/`。用哪种规则在编译 `file_path.c` 时定下来，程序里只有一种；测试和 fuzz 把同一个源文件按两种规则各编一次（`tests/unit/file_path_rules.h`），所以每个系统上两种都跑。
 
 框架给出的路径一律用 `/`（`fs.h` 的约定）。显示给用户或交给别的程序时用 `lnv_file_path_to_native`。
+
+Windows 上容易弄错的形式，按“不会悄悄指到别处”处理。“系统的行为”都在 Windows 11 26300 上用 `GetFullPathNameW`、`CreateFileW` 实测过，Windows 10 上没有核实：
+
+| 形式 | 系统的行为 | 这里 |
+|---|---|---|
+| `\\?\C:\a`、`\\?\UNC\server\share\a` | 原样交给文件系统，`.`、`..`、`/` 都当作名字，所以带这些的打不开；名字结尾的点和空格保留，`NUL` 是文件。写成 `//?/` 时系统先化简，`..` 会越过盘符或共享（实测） | 当作 `C:/a`、`//server/share/a`；`normalize` 去掉前缀。去掉以后会变成别的文件的拒绝：以点或空格结尾的名字、越过根的 `..`。`NUL` 去掉前缀后是设备，头文件里写明，不查。`append` 加的是 `/`，前缀后面系统不认，所以先 `normalize` 再接 |
+| `\\.\…`、`\\?\Volume{…}\…`、`\??\…`、`//server/pipe/…`、`//server/mailslot/…` | 设备。`\??\C:\a` 能直接打开 `C:\a`；`//localhost/pipe/a` 打开的是命名管道（实测），这两个名字不能用作共享名 | 不是文件路径：各部分为空，不是绝对路径，`normalize`、`relative` 拒绝。`append` 不会拼出这样的路径（`/` 加 `??/a`），`normalize` 也不会（`/a/../??/b`） |
+| `//server`、`///a/b`、`//server/../a`；服务器名以 `.` 或 `?` 开头 | 没有共享名或服务器名，不能当文件用 | 同上。`append` 可以给 `//server` 接上共享名 |
+| `//server//share/a` | 能打开，但再接 `/../b` 会得到 `//server/b`，离开了共享 | 同上：拒绝比猜好 |
+| `//server/share` 的上一级 | `..` 不能越过共享 | 它是根：名字和上一级都为空，和 `C:/`、`/` 一样 |
+| `C:a`、`C:` | 相对 C 盘的当前文件夹，由进程里最后一次切换决定 | 不是绝对路径。`parent("C:a")` 是 `"C:"`；`normalize`、`relative`、`append` 拒绝。不能把 `C:` 当成 `C:/` |
+| `/a` | 当前盘的根下 | 不是绝对路径，但有根：`normalize` 照常处理，`relative` 的两个都是这种才行 |
+| 名字里的 `:`（`a.txt:b`） | 文件 `a.txt` 里看不见的另一份内容 | 扩展名为空（`a.exe:b.txt` 不是文本文件）；`normalize`、`relative`、`append` 拒绝。`./C:/a` 因此也被拒绝，不会化简成 `C:/a` |
+| 名字以点或空格结尾、`NUL`、`a?` | 去掉结尾的点和空格；`.. ` 不会变成 `..`，不能借此往上走 | 不检查，原样保留。新建时由 §4.2 拒绝，外来的名字先用 `lnv_path_normalize` 检查 |
 
 ### 5.2 接口
 
 ```c
-/** The last part: "a/b.txt" -> "b.txt", "a/b/" -> "b"; empty for a root ("/", "C:/", "//server/share") and for "". @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. */
+#define LNV_FILE_PATH_MAX_BYTES 4096u
+
+/*
+ * The parts of a path. They look at the text only: the parent of "a/.." is "a". Use lnv_file_path_normalize first if
+ * the path can contain "..". '/' at the end does not count: "a/b/" is "a/b".
+ */
+
+/** The last part: "a/b.txt" -> "b.txt", "a/b/" -> "b"; empty for a root ("/", "C:/", "//server/share"), for "", and on Windows for "C:" and what is not a path of a file. @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. @stability experimental */
 LNV_API LnvStr lnv_file_path_name(LnvStr path);
-/** Without the dot: "a.tar.gz" -> "gz"; empty for "a", "a." and ".profile". @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. */
+/** Without the dot: "a.tar.gz" -> "gz"; empty for "a", "a." and ".profile" (dots at the start of a name do not count), and on Windows for a name with ':', whose ending says nothing about the file. @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. @stability experimental */
 LNV_API LnvStr lnv_file_path_extension(LnvStr path);
-/** The name without the extension and its dot: "a.tar.gz" -> "a.tar", ".profile" -> ".profile". @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. */
+/** The name without the extension and its dot: "a.tar.gz" -> "a.tar". The whole name if the extension is empty: "a." -> "a.", ".profile" -> ".profile". @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. @stability experimental */
 LNV_API LnvStr lnv_file_path_stem(LnvStr path);
-/** The folder above: "a/b.txt" -> "a", "/a" -> "/", "C:/a" -> "C:/"; empty if `path` names none ("a", "/"). @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. */
+/** The path without its last part: "a/b.txt" -> "a", "/a" -> "/", "C:/a" -> "C:/", "//server/share/a" -> "//server/share", "C:a" -> "C:"; empty if that leaves nothing ("a") and if lnv_file_path_name is empty ("/"). @thread any-thread @ownership Borrowed from `path`. @return Part of `path`. @stability experimental */
 LNV_API LnvStr lnv_file_path_parent(LnvStr path);
-/** Windows: "C:/x" and "//server/share/x" are absolute, "/x" and "C:x" are not. Elsewhere: starts with '/'. @thread any-thread @ownership Borrows `path`. @return true if absolute. */
+/** Windows: "C:/a" and "//server/share/a" are absolute; "/a", "C:a", "//server" and devices are not. Elsewhere: starts with '/'. @thread any-thread @ownership Borrows `path`. @return true if absolute. @stability experimental */
 LNV_API bool lnv_file_path_is_absolute(LnvStr path);
 
 /**
- * Add `/` if needed (not to an empty path), then `name`, to the path in `path`. `name` can have several parts; it must not be absolute, so
- * that joining cannot lead somewhere else entirely. ".." is allowed: check names that come from outside with
- * lnv_path_normalize first.
+ * Add '/' if needed (not to an empty path), then `name`, to the path in `path`. `name` can have several parts, and ".."
+ * is allowed: check names that come from outside with lnv_path_normalize first. An empty `name` changes nothing.
+ * So that joining cannot lead somewhere else entirely, `name` must not start with a separator. On Windows it must not
+ * contain ':' either ("C:/a", "C:a", "a:b"), nothing can be added to "C:", and "/" and "??/a" do not become a device.
  * @thread owner-thread (`path` is unsynchronized)
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY. On failure `path` is unchanged.
- * @ownership Borrows `name`, which may be a part of `path`.
+ * @param path  Not checked, apart from "C:".
+ * @param name  UTF-8 without U+0000. Can be a part of `path`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW. On failure `path` is unchanged.
+ * @ownership Borrows `name`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_file_path_append(LnvStrBuf *path, LnvStr name);
 
 /**
- * The same path in one spelling: '/' only, no "." or empty parts, ".." resolved where possible, no '/' at the end, on
- * Windows an upper-case drive letter and no \\?\ prefix. "" becomes ".". ".." above a root is dropped; at the start of a
- * relative path it stays.
+ * The same path in one spelling: '/' only, no "." or empty parts, ".." resolved where possible, no '/' at the end (but
+ * "/" and "C:/"), on Windows an upper-case drive letter and no \\?\ prefix. "" becomes ".". ".." above a root is
+ * dropped; at the start of a relative path it stays: "a/../../b" -> "../b".
  * Works on the text alone: if a part before ".." is a link, the result can be another place than what the system finds.
  * @thread any-thread
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (invalid UTF-8, U+0000, a device path), LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_OUT_OF_MEMORY.
- * @ownership Writes `out`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (invalid UTF-8, U+0000; on Windows a device, "//server", "C:a", ':' in a
+ *         name), LNV_ERR_LIMIT_EXCEEDED (longer than LNV_FILE_PATH_MAX_BYTES), LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Replaces the content of `out`; on failure it is empty. `path` must not be a part of `out`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_file_path_normalize(LnvStr path, LnvStrBuf *out);
 
 /**
  * How to get from the folder `from` to `path`: ("/a/b", "/a/c/d") -> "../c/d"; "." if they are the same.
- * Both must be absolute, or both relative to the same folder. Names are compared exactly; on Windows the drive letter,
- * server and share without regard to case.
+ * Both must be absolute, or both relative to the same folder, or both start at the root of the current drive ("/a" on
+ * Windows). Names are compared exactly, so on a disk that ignores case the way can be longer than needed, but it
+ * leads there; on Windows the drive letter, server and share are compared without regard to the case of A-Z.
  * @thread any-thread
- * @return LNV_OK, LNV_ERR_NOT_FOUND (there is no way: other drive or share, or "from" starts with more ".."),
- *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
- * @ownership Writes `out`.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND (there is no way: another drive or share, or `from` starts with more ".."),
+ *         LNV_ERR_INVALID_ARGUMENT (one absolute and one not, or as lnv_file_path_normalize), LNV_ERR_LIMIT_EXCEEDED
+ *         (a path or the result is longer than LNV_FILE_PATH_MAX_BYTES), LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Replaces the content of `out`; on failure it is empty. Neither path may be a part of `out`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_file_path_relative(LnvStr from, LnvStr path, LnvStrBuf *out);
 
-/** Replace '/' by '\' on Windows, for display and for other programs; does nothing elsewhere. @thread owner-thread @ownership Borrows `path`. @return None. */
+/** Replace '/' by '\' on Windows, for display and for other programs; does nothing elsewhere. @thread owner-thread (`path` is unsynchronized) @ownership Changes `path` in place. @return None. @stability experimental */
 LNV_API void lnv_file_path_to_native(LnvStrBuf *path);
 ```
 
@@ -785,7 +811,10 @@ else
 lnv_strbuf_destroy(&rel);
 ```
 
-- 相对路径比较名字时区分大小写：结果可能绕一段（`../../Users/…`），但一定对。NTFS 的大小写规则在磁盘上，字符串计算里不知道。
+- 名字开头的点不算扩展名：`.profile`、`..a` 都没有扩展名。
+- `normalize`、`relative` 的输入不能是 `out` 的一部分，写错了返回 `INVALID_ARGUMENT`，不会得到乱掉的结果。`append` 可以，与 `lnv_strbuf_append` 相同。
+- `append` 不限长度，和 `lnv_strbuf_append` 一样；上限在用这个路径的函数里查。
+- 相对路径比较名字时区分大小写：结果可能绕一段（`../../Users/…`），但能走到。NTFS 的大小写规则在磁盘上，字符串计算里不知道。`from` 里有链接时，系统从链接指向的地方算起，就走不到了（实测）；macOS 的 `/tmp`、`/var` 本身就是链接。
 - 不做“解析出真实路径”（`realpath`）：判断是不是同一个文件用文件标识（§4.3）。
 
 ### 5.3 自然排序
@@ -795,8 +824,8 @@ lnv_strbuf_destroy(&rel);
 ```c
 /**
  * Order for names that people read: "track 2" before "track 10". Runs of the digits 0-9 are compared as numbers of any
- * length, ASCII letters without regard to case, everything else by code point. Names that are equal by these rules are
- * ordered byte by byte, so 0 means identical and sorting always gives the same result.
+ * length, A-Z like a-z, everything else by code point. Names that are equal by these rules are ordered byte by byte, so
+ * 0 means identical and sorting always gives the same result.
  * Not the order of a language: Chinese is ordered by code point, not by pinyin.
  * @thread any-thread
  * @ownership Borrows both views.
@@ -1141,7 +1170,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | `lnv_fs_write_all` | 2 KB | 从设置存储搬来，用设置存储的程序净增约 0 |
 | 复制文件 | 2.5 KB | |
 | 删除整个文件夹 | 2 KB | |
-| 路径字符串、自然排序 | 3 KB | |
+| 路径字符串、自然排序 | 3 KB | 实测 4.7 KB（路径 4.3，排序 0.4）。Windows 的各种路径形式（§5.1 的表）占 1.3 KB，参数检查的文字和调用占 0.3 KB，定预算时都没有算进去 |
 | URL | 5 KB | 拖放改用它之后减少约 0.7 KB |
 | MIME | 1.5 KB + 表 3 KB | 表超过 3 KB 就要删条目 |
 | 常用文件夹 | 2.5 KB | |
@@ -1181,7 +1210,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 4. **文件**：参照模型加真实文件夹的随机操作（`RFC-0035` 的办法），固定种子。脚本用例：长路径、保留名、结尾的点和空格、`a:b`、只读、被占用、链接和目录联接、只改大小写、跨卷（Linux 用 `/dev/shm`；Windows 用 WSL 共享，CI 上没有就注明跳过原因）、名字不合法的条目、磁盘满（Linux 用小的 tmpfs）、取消复制后没有残留。每个系统调用的失败注入。
 5. **中途换掉**：一个线程不停地把子文件夹和链接对调，另一个线程反复 `lnv_fs_remove_tree`、`lnv_fs_copy_file`；外面的哨兵文件必须一个不少。
 6. **断电**：`lnv_fs_write_all` 在每一步之后强行结束进程，文件要么是旧的要么是新的，临时文件不影响下次保存。
-7. **路径**：两种规则在每个系统上都跑。`normalize` 做两次与一次相同；`relative` 的结果接回去等于原路径；自然排序的反对称和传递性用随机三元组检查。
+7. **路径**：两种规则在每个系统上都跑，结果与另写的一份简单实现相同（15 种片段的全部 4 段组合，加 20 万个随机路径）。Windows 上普通的绝对路径与 `GetFullPathNameW` 的结果相同。`normalize` 做两次与一次相同；`relative` 的结果接回去等于原路径；自然排序的反对称和传递性用随机三元组检查。
 8. **URL**：RFC 3986 §5.4 的全部例子；路径 → URL → 路径不变；与 `drag_out.c` 现有的编码测试结果相同。
 9. **类型**：图片和媒体测试里的样例全部认得出；每个文件头截短到 0..n 字节不越界。
 

@@ -25,6 +25,7 @@ LNV_EXTERN_C_BEGIN
  *    : * ? " < > |, segments ending in '.' or ' ', Windows device names (CON, NUL, COM1, ...),
  *    invalid UTF-8, and inputs longer than LNV_PATH_MAX_BYTES or LNV_PATH_MAX_SEGMENTS.
  * The output is never longer than the input, never starts with '/', and contains no "..".
+ * This is a check for names from outside; lnv_file_path_normalize (file_path.h) only gives any path one spelling.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (malformed), LNV_ERR_ACCESS_DENIED (escapes root),
  *         LNV_ERR_LIMIT_EXCEEDED (too long, or out_cap too small).
  * @thread any-thread
