@@ -385,12 +385,12 @@ static void lnv_wtv_destroy_pool_(LnvUi *ui, LnvUiTreeViewState_ *st)
 }
 
 /* Iterative DFS subtree expansion with cycle & max-depth protection (RFC-0023 §2.4). */
-static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvTreeModel *m,
-                                          const LnvHashMapU64 *expanded_set,
+static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvUiTreeViewState_ *st,
                                           uint64_t root_id, uint32_t root_depth,
                                           const uint64_t *initial_ancestors, uint32_t initial_anc_count,
                                           LnvWtvRow_ **out_rows, uint32_t *out_count, uint32_t *out_cap)
 {
+    const LnvTreeModel *m = st->model;
     LnvWtvWalkFrame_ *stack = NULL;
     uint64_t *ancestors = NULL;
     uint32_t sp = 0u, i;
@@ -430,7 +430,9 @@ static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvTr
     ancestors[root_depth] = root_id;
     sp = 1u;
 
-    while (sp > 0u) {
+    /* In each of its functions the application can give the tree another model and free this one: then nothing more is
+     * asked, and the caller, who sees that, reads the other one. */
+    while (sp > 0u && st->model == m) {
         LnvWtvWalkFrame_ *fr = &stack[sp - 1u];
         uint64_t cid;
         uint32_t d;
@@ -444,6 +446,7 @@ static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvTr
         }
         cid = m->vtbl->child_id(m, fr->parent_id, fr->child_idx);
         fr->child_idx++;
+        if (st->model != m) break;
         if (cid == LNV_TREE_ROOT_ID) {
             status = LNV_ERR_INVALID_DATA;
             continue;
@@ -461,7 +464,8 @@ static LnvResult lnv_wtv_collect_subtree_(const LnvAllocator *alloc, const LnvTr
         }
 
         has_kids = lnv_wtv_model_has_children_(m, cid);
-        is_exp = has_kids && lnv_hashmap_u64_get(expanded_set, cid, &dummy);
+        if (st->model != m) break;
+        is_exp = has_kids && lnv_hashmap_u64_get(&st->expanded_set, cid, &dummy);
 
         if (lnv_wtv_rows_ensure_(alloc, out_rows, out_cap, *out_count + 1u) != LNV_OK) {
             status = LNV_ERR_OUT_OF_MEMORY;
@@ -512,8 +516,7 @@ static LnvResult lnv_wtv_rebuild_(LnvUi *ui, LnvUiTreeViewState_ *st, bool atomi
         const LnvTreeModel *model = st->model;
         const uint64_t ver = st->struct_version;
         st->tree_dirty = false;
-        r = lnv_wtv_collect_subtree_(ui->alloc, model, &st->expanded_set, LNV_TREE_ROOT_ID, 0u,
-                                     NULL, 0u, &next, &next_count, &next_cap);
+        r = lnv_wtv_collect_subtree_(ui->alloc, st, LNV_TREE_ROOT_ID, 0u, NULL, 0u, &next, &next_count, &next_cap);
         if (st->struct_version != ver) st->tree_dirty = true;
         if (st->model != model || (atomic && r != LNV_OK)) {
             lnv_wtv_free_rows_(ui->alloc, next, next_cap);
@@ -1602,6 +1605,7 @@ static LnvResult lnv_wtv_expand_(LnvUi *ui, LnvNode tree_view, uint64_t node_id)
             LnvWtvRow_ *sub = NULL;
             uint32_t sub_count = 0u, sub_cap = 0u;
             const uint64_t ver = st->struct_version;
+            const LnvTreeModel *model = st->model;
             int32_t walk = pos;
             uint32_t cur_d = target_d;
             memset(anc, 0, sizeof(anc));
@@ -1616,9 +1620,11 @@ static LnvResult lnv_wtv_expand_(LnvUi *ui, LnvNode tree_view, uint64_t node_id)
             if (target_d + 1u >= LNV_TREE_MAX_DEPTH) {
                 return LNV_ERR_INVALID_DATA;
             }
-            r = lnv_wtv_collect_subtree_(ui->alloc, st->model, &st->expanded_set,
-                                         node_id, target_d + 1u, anc, target_d + 1u,
-                                         &sub, &sub_count, &sub_cap);
+            r = lnv_wtv_collect_subtree_(ui->alloc, st, node_id, target_d + 1u, anc, target_d + 1u, &sub, &sub_count, &sub_cap);
+            if (st->model != model) { /* `node_id` was a node of the one before */
+                lnv_wtv_free_rows_(ui->alloc, sub, sub_cap);
+                return LNV_OK;
+            }
             if (r != LNV_OK) {
                 if (sub != NULL) {
                     lnv_free(ui->alloc, sub, (size_t)sub_cap * sizeof(LnvWtvRow_), LNV_ALIGNOF(LnvWtvRow_));

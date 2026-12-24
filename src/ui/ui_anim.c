@@ -319,12 +319,15 @@ static void lnv_uianim_on_destroy_(const LnvAnimCallbackInfo *info, void *user)
 /* lnv_anim_play: as if it were sought to its beginning. */
 static void lnv_uianim_on_play_(const LnvAnimCallbackInfo *info, void *user)
 {
+    LnvAnimCallbackInfo now = *info;
     LnvUi *ui = (LnvUi *)user;
     LnvUiAnimSlot_ *slot = lnv_uianim_slot_of_(ui, info);
     if (slot == NULL) return;
     lnv_uianim_set_over_(ui, slot, false);
     if (lnv_ui_late_if_read_only_(ui, &ui->anim_late)) return;
-    lnv_uianim_on_update_(info, user);
+    /* Not the beginning in every case: without motion, or without a duration, it is at its end already. */
+    if (lnv_anim_peek_(ui->anim_driver, info->anim, &now.value)) lnv_uianim_on_update_(&now, user);
+    else lnv_uianim_drop_val_(ui, slot, false);
     lnv_ui_flush_deferred_destroys_(ui);
 }
 

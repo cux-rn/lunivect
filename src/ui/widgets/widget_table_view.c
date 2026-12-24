@@ -236,6 +236,21 @@ static uint64_t lnv_wtb_row_key_(const LnvListModel *model, uint32_t row_index)
     return (uint64_t)row_index + 1ull;
 }
 
+/* The model can change the rows or the selection while it is asked: then it is asked for the row that is it now. */
+static void lnv_wtb_ask_primary_key_(LnvUiTableViewState_ *st)
+{
+    uint32_t tries;
+    for (tries = 0u; tries < 4u; ++tries) {
+        const LnvListModel *model = st->model;
+        const uint32_t row = st->primary_selected;
+        const uint64_t key = row != LNV_LIST_NO_INDEX ? lnv_wtb_row_key_(model, row) : 0ull;
+        if (st->model != model || st->primary_selected != row) continue;
+        st->primary_key = key;
+        return;
+    }
+    st->primary_key = 0ull;
+}
+
 static uint32_t lnv_wtb_model_count_(const LnvListModel *model)
 {
     uint32_t c;
@@ -573,9 +588,7 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
             st->anchor_row = (next < (uint64_t)st->row_count) ? (uint32_t)next
                            : ((st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX);
         }
-        if (st->primary_selected != LNV_LIST_NO_INDEX) {
-            st->primary_key = lnv_wtb_row_key_(st->model, st->primary_selected);
-        }
+        if (st->primary_selected != LNV_LIST_NO_INDEX) lnv_wtb_ask_primary_key_(st);
     } else if (change->kind == LNV_LIST_CHANGE_MOVE) {
         lnv_wtb_rows_shifted_(st, change->index < change->to_index ? change->index : change->to_index);
         if (st->model != NULL && st->model->vtbl != NULL && st->model->vtbl->index_of_key != NULL &&
@@ -620,9 +633,7 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
             if (st->primary_selected >= st->row_count) {
                 st->primary_selected = (st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX;
             }
-            st->primary_key = (st->primary_selected != LNV_LIST_NO_INDEX)
-                                  ? lnv_wtb_row_key_(st->model, st->primary_selected)
-                                  : 0ull;
+            lnv_wtb_ask_primary_key_(st);
         }
         if (st->anchor_row != LNV_LIST_NO_INDEX) {
             uint64_t rem_end = (uint64_t)change->index + (uint64_t)change->count;
@@ -830,6 +841,8 @@ static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTable
 {
     uint32_t lo = from_row < to_row ? from_row : to_row;
     uint32_t hi = from_row > to_row ? from_row : to_row;
+    const LnvListModel *model = st->model;
+    uint64_t primary_key = 0ull;
     uint32_t r;
     LnvHashMapU64 next;
     LnvResult res;
@@ -841,9 +854,13 @@ static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTable
         return res;
     }
     for (r = lo; r <= hi; ++r) {
-        uint64_t key = lnv_wtb_row_key_(st->model, r);
-        uint64_t val = (r == primary_row) ? 2ull : 1ull;
-        res = lnv_hashmap_u64_set(&next, key, val);
+        const uint64_t key = lnv_wtb_row_key_(model, r);
+        if (st->model != model) { /* the application has set another one in there: that has no selection */
+            lnv_hashmap_u64_destroy(&next);
+            return LNV_OK;
+        }
+        if (r == primary_row) primary_key = key;
+        res = lnv_hashmap_u64_set(&next, key, r == primary_row ? 2ull : 1ull);
         if (res != LNV_OK) {
             lnv_hashmap_u64_destroy(&next);
             return res;
@@ -852,7 +869,7 @@ static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTable
     lnv_hashmap_u64_destroy(&st->selected_keys);
     st->selected_keys = next;
     st->primary_selected = primary_row;
-    st->primary_key = lnv_wtb_row_key_(st->model, primary_row);
+    st->primary_key = primary_key;
     lnv_wtb_emit_selection_change_(ui, table_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
@@ -860,9 +877,11 @@ static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTable
 
 static LnvResult lnv_wtb_toggle_row_(LnvUi *ui, LnvNode table_view, LnvUiTableViewState_ *st, uint32_t row_idx)
 {
+    const LnvListModel *model = st->model;
     uint64_t key, dummy = 0ull;
     if (row_idx >= st->row_count) return LNV_ERR_INVALID_ARGUMENT;
-    key = lnv_wtb_row_key_(st->model, row_idx);
+    key = lnv_wtb_row_key_(model, row_idx);
+    if (st->model != model) return LNV_OK; /* as above */
     if (lnv_hashmap_u64_get(&st->selected_keys, key, &dummy)) {
         (void)lnv_hashmap_u64_remove(&st->selected_keys, key, &dummy);
         if (st->primary_key == key) {

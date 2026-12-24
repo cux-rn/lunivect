@@ -2150,8 +2150,7 @@ LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode
 
 /**
  * Invoke a semantic action (`LNV_SEM_ACTION_*`) on `node` (RFC-0011 §11).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED,
- *         or LNV_ERR_WRONG_THREAD.
+ * @return What lnv_ui_semantic_action_ex returns for `node` itself.
  * @ownership Borrows optional `arg` (required for `LNV_SEM_ACTION_SET_VALUE`) for the duration of the call.
  * @thread owner-thread
  * @stability stable
@@ -2223,8 +2222,12 @@ LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_di
 /**
  * Invoke a single semantic action bit (`LNV_SEM_ACTION_*`) on `id` (real node or virtual child; RFC-0017 §2.3).
  * Disabled or hidden targets return LNV_ERR_PRECONDITION; unsupported action bits return LNV_ERR_UNSUPPORTED.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
- *         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * An action that was carried out returns LNV_OK although a handler of the application then destroyed `id`, as the
+ * click on a button that closes its dialog does.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (`id` is gone, or the application destroyed it before the
+ *         action was done; for an item of a list, a tree or a table also if it destroyed that view in something that this
+ *         called), LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (also during layout/draw), LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows optional `arg` for the duration of the call.
  * @thread owner-thread
  * @stability stable

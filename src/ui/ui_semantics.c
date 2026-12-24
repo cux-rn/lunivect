@@ -728,14 +728,13 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
 
 /* ==== Semantic Actions (RFC-0011 §11 & RFC-0017 §2.3) ======================================== */
 
-LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg)
+static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg)
 {
     LnvUiNode_ *n;
     const LnvUiClassEntry_ *cls;
     LnvSemanticInfo info;
     LnvResult r;
 
-    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_semantic_action_ex");
     if (r != LNV_OK) return r;
     if (id.reserved != 0u || action == 0u || (action & (action - 1u)) != 0u) {
@@ -774,11 +773,7 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
             self.ui = ui;
             self.node = id.node;
             self.state = n->widget_state;
-            ui->callback_depth++;
-            r = cls->resolved_cb.semantic_action(&self, id.sub_id, action, arg);
-            ui->callback_depth--;
-            lnv_ui_flush_deferred_destroys_(ui);
-            return r;
+            return cls->resolved_cb.semantic_action(&self, id.sub_id, action, arg);
         }
     }
 
@@ -788,19 +783,11 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
         self.ui = ui;
         self.node = id.node;
         self.state = n->widget_state;
-        ui->callback_depth++;
         r = cls->resolved_cb.semantic_action(&self, 0u, action, arg);
-        ui->callback_depth--;
-        if (r != LNV_ERR_UNSUPPORTED) {
-            lnv_ui_flush_deferred_destroys_(ui);
-            return r;
-        }
+        if (r != LNV_ERR_UNSUPPORTED) return r;
         /* Re-lookup node after semantic_action callback; stop if destroyed. */
         n = lnv_ui_get_node_(ui, id.node);
-        if (n == NULL) {
-            lnv_ui_flush_deferred_destroys_(ui);
-            return LNV_ERR_STALE_HANDLE;
-        }
+        if (n == NULL) return LNV_ERR_STALE_HANDLE;
     }
 
     /* ListView realized row actions (SELECT / DESELECT / SCROLL_INTO_VIEW). */
@@ -919,6 +906,13 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
         return LNV_OK;
     }
     return LNV_ERR_UNSUPPORTED;
+}
+
+/* Widgets, models and handlers of the application run in here: what they destroy stays until the action is done. */
+LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg)
+{
+    const LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_uisem_action_(ui, id, action, arg)) : r;
 }
 
 LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg)

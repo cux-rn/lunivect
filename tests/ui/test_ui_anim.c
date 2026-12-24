@@ -1271,6 +1271,40 @@ static void test_events_of_values_in_between(void)
     uat_close(&f);
 }
 
+/* Without motion an animation is over as soon as it is played, and shows from the start on what it does then. */
+static void test_play_without_motion(void)
+{
+    int what, k;
+    for (what = 0; what < 8; ++what) {
+        const bool holds = (what & 1) != 0, reduced = (what & 2) != 0, inside = (what & 4) != 0;
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim h = {0u};
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        if (holds) d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        if (reduced) lnv_anim_driver_set_reduced_motion(f.driver, true);
+        else d.duration_ns = 0;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+        f.victim = h;
+        for (k = 0; k < 4; ++k) {
+            if (inside) {
+                f.act = UA_PLAY;
+                f.act_in = UA_IN_COMPLETE;
+            }
+            uat_step(&f, 16);
+            LNV_CHECK_EQ_INT(f.completed, k + 1);
+            if (!inside) LNV_CHECK_OK(lnv_anim_play(f.driver, h));
+            if (holds) UAT_ANIM(&f, 0.2f, what);
+            else UAT_BASE(&f, what);
+            LNV_CHECK_NEAR(f.told_opacity, uat_opacity(&f), 1e-4f); /* and the widget has heard of nothing else */
+        }
+        uat_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.destroy", test_destroy},
     {"ui.anim.destroy_other_values", test_destroy_other_values},
@@ -1289,6 +1323,7 @@ LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.play_again_recycled", test_play_again_recycled},
     {"ui.anim.play_again_waits", test_play_again_waits},
     {"ui.anim.play_while_read_only", test_play_while_read_only},
+    {"ui.anim.play_without_motion", test_play_without_motion},
     {"ui.anim.told_of_the_start", test_told_of_the_start},
     {"ui.anim.told_of_the_start_of_lists", test_told_of_the_start_of_lists},
     {"ui.anim.events_of_values_in_between", test_events_of_values_in_between},

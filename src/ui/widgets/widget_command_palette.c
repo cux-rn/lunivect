@@ -1267,7 +1267,10 @@ static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiComman
                                        LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         /* rv430 B8: retain query across provider callback so self-close/remove/destroy keeps `q` valid. */
         lnv_palette_query_retain(q);
+        ui->callback_depth++; /* it may be somebody's call to lnv_command_palette_open that has come here */
         qfn(quser, q);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
         lnv_palette_query_release(q);
     }
     return LNV_OK;

@@ -26,6 +26,10 @@
 #define RE_SANITIZED 1
 #endif
 #endif
+#if defined(RE_SANITIZED)
+void __asan_poison_memory_region(void const volatile *addr, size_t size);
+void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
+#endif
 #define RE_KEPT 2048u
 #define RE_FILL 0xDDu
 
@@ -124,6 +128,8 @@ typedef struct ReModel_ {
     void *tu[RE_SUBS];
     uint32_t count;
     uint32_t first_key;
+    bool used;
+    bool gone; /* the application has freed it: nobody may ask it any more */
 } ReModel_;
 
 typedef struct ReWorld_ {
@@ -178,6 +184,9 @@ static void re_hurt_(void);
 /* The library is here in the code of the application. */
 static void re_called_(void)
 {
+    if (re_.ui != NULL && re_.ui->callback_depth == 0u && !re_.ui->ui_destroying) { /* lnv_ui_update would run in here */
+        LNV_CHECK(re_.ui->callback_depth > 0u);
+    }
     re_calls_[re_.inside]++;
     if (re_.armed != 0u && --re_.armed == 0u) {
         re_.depth++;
@@ -194,29 +203,64 @@ static void re_called_(void)
 
 static ReModel_ *re_of_list_(const LnvListModel *m)
 {
-    return (ReModel_ *)((char *)(uintptr_t)m - offsetof(ReModel_, list));
+    ReModel_ *w = (ReModel_ *)((char *)(uintptr_t)m - offsetof(ReModel_, list));
+    LNV_CHECK(!w->gone);
+    return w;
 }
 
 static ReModel_ *re_of_tree_(const LnvTreeModel *m)
 {
-    return (ReModel_ *)((char *)(uintptr_t)m - offsetof(ReModel_, tree));
+    ReModel_ *w = (ReModel_ *)((char *)(uintptr_t)m - offsetof(ReModel_, tree));
+    LNV_CHECK(!w->gone);
+    return w;
 }
 
+/* The application frees the models that nobody listens to any more. */
+static void re_free_models_(void)
+{
+    uint32_t i, k;
+    for (i = 0u; i < RE_MODELS; ++i) {
+        ReModel_ *w = &re_.model[i];
+        bool heard = !w->used || w->gone;
+        for (k = 0u; k < RE_SUBS; ++k) heard = heard || w->lf[k] != NULL || w->tf[k] != NULL;
+        if (heard) continue;
+        w->gone = true;
+#if defined(RE_SANITIZED)
+        __asan_poison_memory_region(&w->list, sizeof(w->list));
+        __asan_poison_memory_region(&w->tree, sizeof(w->tree));
+#endif
+    }
+}
+
+static void re_unfree_models_(void)
+{
+#if defined(RE_SANITIZED)
+    uint32_t i;
+    for (i = 0u; i < RE_MODELS; ++i) {
+        __asan_unpoison_memory_region(&re_.model[i].list, sizeof(re_.model[i].list));
+        __asan_unpoison_memory_region(&re_.model[i].tree, sizeof(re_.model[i].tree));
+    }
+#endif
+}
+
+/* The answers are worked out before the application does what it likes, which may be to free the model. */
 static uint32_t re_count_(const LnvListModel *m)
 {
+    const ReModel_ *w = re_of_list_(m);
     re_called_();
-    return re_of_list_(m)->count;
+    return w->count;
 }
 
 static uint64_t re_key_(const LnvListModel *m, uint32_t index)
 {
+    const ReModel_ *w = re_of_list_(m);
     re_called_();
-    return (uint64_t)re_of_list_(m)->first_key + index + 1u;
+    return (uint64_t)w->first_key + index + 1u;
 }
 
 static uint32_t re_view_type_(const LnvListModel *m, uint32_t index)
 {
-    LNV_UNUSED(m);
+    (void)re_of_list_(m);
     re_called_();
     return index % 3u == 0u ? 1u : 0u;
 }
@@ -237,6 +281,7 @@ static LnvResult re_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *
         if (w->lf[i] != NULL) continue;
         w->lf[i] = fn;
         w->lu[i] = user;
+        w->used = true;
         *out_token = (uint64_t)i + 1u;
         re_called_();
         return LNV_OK;
@@ -257,26 +302,28 @@ static const LnvListModelVtbl re_list_vtbl_ = {(uint32_t)sizeof(LnvListModelVtbl
 
 static bool re_has_children_(const LnvTreeModel *m, uint64_t id)
 {
-    LNV_UNUSED(m);
+    (void)re_of_tree_(m);
     re_called_();
     return id == LNV_TREE_ROOT_ID || (id < 100000u && id % 3u == 0u);
 }
 
 static uint32_t re_child_count_(const LnvTreeModel *m, uint64_t id)
 {
+    const ReModel_ *w = re_of_tree_(m);
     re_called_();
-    return id == LNV_TREE_ROOT_ID ? re_of_tree_(m)->count : id < 100000u && id % 3u == 0u ? 2u : 0u;
+    return id == LNV_TREE_ROOT_ID ? w->count : id < 100000u && id % 3u == 0u ? 2u : 0u;
 }
 
 static uint64_t re_child_id_(const LnvTreeModel *m, uint64_t id, uint32_t index)
 {
+    const ReModel_ *w = re_of_tree_(m);
     re_called_();
-    return id == LNV_TREE_ROOT_ID ? (uint64_t)re_of_tree_(m)->first_key + index + 1u : id * 10u + index;
+    return id == LNV_TREE_ROOT_ID ? (uint64_t)w->first_key + index + 1u : id * 10u + index;
 }
 
 static uint32_t re_tree_view_type_(const LnvTreeModel *m, uint64_t id)
 {
-    LNV_UNUSED(m);
+    (void)re_of_tree_(m);
     re_called_();
     return id % 2u == 0u ? 1u : 0u;
 }
@@ -290,6 +337,7 @@ static LnvResult re_tree_subscribe_(LnvTreeModel *m, LnvTreeModelChangedFn fn, v
         if (w->tf[i] != NULL) continue;
         w->tf[i] = fn;
         w->tu[i] = user;
+        w->used = true;
         *out_token = (uint64_t)i + 1u;
         re_called_();
         return LNV_OK;
@@ -1033,6 +1081,7 @@ static bool re_open_(uint64_t seed, uint32_t first_view, uint32_t end_view)
     LnvCommandListenerId listener;
     uint32_t i;
     const bool log = re_.log;
+    re_unfree_models_(); /* a test that failed may have left them so */
     memset(&re_, 0, sizeof(re_));
     re_.log = log;
     re_.seed = 0x9E3779B97F4A7C15ull * (seed + 1u);
@@ -1096,6 +1145,7 @@ static void re_close_(void)
 {
     uint32_t i, k;
     lnv_ui_destroy(re_.ui);
+    re_unfree_models_();
     re_.ui = NULL;
     lnv_menu_model_destroy(re_.menus);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(re_.ctx), 0u);
@@ -1178,7 +1228,7 @@ static void test_reentry_random(void)
 
 /* ---- Every call of every function ------------------------------------------------------------ */
 
-enum { H_VIEW, H_PARENT, H_NO_MODEL, H_MODEL, H_NO_DELEGATE, H_CHANGE, H_CELLS, H_AGAIN, H_OTHER, H_COUNT };
+enum { H_VIEW, H_PARENT, H_NO_MODEL, H_MODEL, H_NO_DELEGATE, H_CHANGE, H_MOVE, H_INSERT, H_REMOVE, H_CELLS, H_AGAIN, H_OTHER, H_COUNT };
 
 typedef struct ReCall_ {
     uint32_t view;
@@ -1189,6 +1239,7 @@ typedef struct ReCall_ {
 } ReCall_;
 
 static const ReCall_ *re_call_;
+static bool re_acts_; /* the call is an action of a screen reader, which looks at the node first and then acts on what is there */
 
 static void re_hurt_(void)
 {
@@ -1199,8 +1250,8 @@ static void re_hurt_(void)
     switch (re_.hurt) {
     case H_VIEW: lnv_node_destroy(ui, view); break;
     case H_PARENT: lnv_node_destroy(ui, re_.box[re_.target % RE_BOXES]); break;
-    case H_NO_MODEL: (void)re_set_model_(re_.target, RE_MODELS); break;
-    case H_MODEL: (void)re_set_model_(re_.target, 1u); break;
+    case H_NO_MODEL: if (re_set_model_(re_.target, RE_MODELS) == LNV_OK) re_free_models_(); break;
+    case H_MODEL: if (re_set_model_(re_.target, 1u) == LNV_OK) re_free_models_(); break;
     case H_NO_DELEGATE: (void)re_set_delegate_(re_.target, false); break;
     case H_CHANGE:
         w->count = 3u;
@@ -1209,6 +1260,15 @@ static void re_hurt_(void)
         re_tell_(w, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
         if (re_.target == V_GRID) (void)lnv_property_grid_refresh(ui, view);
         if (re_.target == V_MENU_BAR) re_give_menus_(1u);
+        break;
+    case H_MOVE: re_tell_(w, LNV_LIST_CHANGE_MOVE, 0u, 1u, w->count - 1u); break;
+    case H_INSERT:
+        w->count += 3u;
+        re_tell_(w, LNV_LIST_CHANGE_INSERT, 1u, 3u, 0u);
+        break;
+    case H_REMOVE:
+        w->count -= 3u;
+        re_tell_(w, LNV_LIST_CHANGE_REMOVE, 0u, 3u, 0u);
         break;
     case H_CELLS:
         for (i = 0u; i < RE_CELLS; ++i) lnv_node_destroy(ui, re_.cell[i]);
@@ -1340,7 +1400,7 @@ static void rb_tree_dirty_(LnvUi *ui, LnvNode n) { (void)rc_change_(ui, n); }
 static LnvResult rc_table_columns_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_set_columns_(V_TABLE, 4u); }
 static LnvResult rc_table_select_(LnvUi *ui, LnvNode n) { return lnv_table_view_set_selected_row(ui, n, 4u, false); }
 static LnvResult rc_table_rows_(LnvUi *ui, LnvNode n) { uint32_t s[4], c = 0u; return lnv_table_view_get_selected_rows(ui, n, s, 4u, &c); }
-static void rb_table_selected_(LnvUi *ui, LnvNode n) { (void)rc_table_select_(ui, n); }
+static void rb_table_selected_(LnvUi *ui, LnvNode n) { (void)rc_table_select_(ui, n); (void)lnv_table_view_set_selected_row(ui, n, 1u, false); (void)lnv_table_view_set_selected_row(ui, n, 7u, false); }
 static LnvResult rc_table_sort_(LnvUi *ui, LnvNode n) { uint64_t id = 0u; return lnv_table_view_request_sort(ui, n, 1u, LNV_SORT_ASC, &id); }
 static uint64_t re_sort_;
 static void rb_table_sorting_(LnvUi *ui, LnvNode n) { (void)lnv_table_view_set_selected_row(ui, n, 4u, false); (void)lnv_table_view_request_sort(ui, n, 1u, LNV_SORT_ASC, &re_sort_); }
@@ -1547,8 +1607,13 @@ static void re_matches_(uint32_t v, LnvNode n)
         for (i = rows = 0u; i < count; ++i) rows += re_open_rows_(n, (uint64_t)w->first_key + i + 1u);
         LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, n, &got));
         LNV_CHECK_EQ_U64(got, rows);
+        if (w == &re_.model[1] && re_.hurt == H_MODEL && !re_acts_) { /* that one came later than any call that opens a node */
+            bool open = true;
+            LNV_CHECK_OK(lnv_tree_view_is_expanded(re_.ui, n, 3u, &open));
+            LNV_CHECK(!open);
+        }
     } else if (v == V_TABLE) {
-        if (w == &re_.model[1] && re_.hurt != H_OTHER) { /* that one came later than any selection */
+        if (w == &re_.model[1] && re_.hurt != H_OTHER && !re_acts_) { /* that one came later than any selection */
             LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, some, 4u, &got));
             LNV_CHECK_EQ_U64(got, 0u);
         }
@@ -1560,58 +1625,218 @@ static void re_matches_(uint32_t v, LnvNode n)
     }
 }
 
-/* In each function the application does each harm in the first call, in the second and so on. */
-static void test_reentry_every_call(void)
+/* No row lies on another one, or stays for ever. */
+static void re_tidy_(uint32_t v, LnvNode view)
 {
-    static const char *const harms[H_COUNT] = {"destroys the view", "destroys its parent", "takes the model", "gives another model",
-                                               "takes the delegate", "changes the model", "destroys the cells", "calls it again",
-                                               "calls another function"};
-    const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu), all = re_env_("LNV_REENTRY_ALL", 0u);
-    uint32_t c, h, at, worlds = 0u, calling = 0u;
-    for (c = 0u; c < sizeof(re_calls_of_) / sizeof(re_calls_of_[0]); ++c) {
-        const ReCall_ *call = &re_calls_of_[c];
-        uint32_t most = 0u;
-        if (only != 0xFFFFFFFFu && only != c) continue;
-        for (h = 0u; h < H_COUNT; ++h) {
-            bool there = true;
-            for (at = 1u; there; at += all != 0u ? 1u : 1u + at / 6u) {
-                LnvNode n;
-                LnvResult r;
-                LNV_REQUIRE(re_open_(1u, call->view, call->view + 1u));
-                worlds++;
-                n = re_.view[call->view];
-                re_.target = call->view;
-                re_.inside = (int)call->view;
-                re_.hurt = h;
-                re_call_ = call;
-                if (call->before != NULL) call->before(re_.ui, n);
-                if (all != 0u) {
-                    printf("  %u %s: %s in call %u\n", (unsigned)c, call->name, harms[h], (unsigned)at);
-                    fflush(stdout);
-                }
-                re_.armed = at;
-                r = call->fn(re_.ui, n);
-                there = re_.armed == 0u;
-                re_.armed = 0u;
-                if (there && at > most) most = at;
-                LNV_CHECK_EQ_U64(re_.ui->callback_depth, 0u);
-                LNV_CHECK_EQ_U64(re_.ui->deferred_destroys.count, 0u);
-                if (!call->own) LNV_CHECK_EQ_INT((int)(r == LNV_ERR_STALE_HANDLE), (int)!lnv_node_is_valid(re_.ui, n));
+    static LnvRect at[RE_CELLS];
+    uint32_t n = 0u, i;
+    LnvNode c = lnv_node_first_child(re_.ui, view);
+    if (v > V_TABLE) return;
+    for (; c.id != 0u; c = lnv_node_next_sibling(re_.ui, c)) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(re_.ui, c);
+        if (cn == NULL || cn->widget_id != re_.cell_class || cn->layout_cache.visibility != 0u || !(cn->layout.bounds.h > 0.0f)) continue;
+        for (i = 0u; i < n; ++i) {
+            const LnvRect a = at[i], b = cn->layout.bounds;
+            if (a.x < b.x + b.w - 0.5f && b.x < a.x + a.w - 0.5f && a.y < b.y + b.h - 0.5f && b.y < a.y + a.h - 0.5f) break;
+        }
+        LNV_CHECK_EQ_U64(i, n);
+        if (n < RE_CELLS) at[n++] = cn->layout.bounds;
+    }
+}
+
+static const char *const re_harms_[H_COUNT] = {"destroys the view", "destroys its parent", "takes the model", "gives another model",
+                                               "takes the delegate", "changes the model", "moves a row", "adds rows",
+                                               "removes rows", "destroys the cells", "calls it again", "calls another function"};
+
+/* The application does each harm in the first call that it gets from this function, in the second and so on. Returns how many
+ * calls there are. */
+static uint32_t re_every_harm_(const ReCall_ *call, bool all, uint32_t *worlds)
+{
+    uint32_t h, at, most = 0u;
+    for (h = 0u; h < H_COUNT; ++h) {
+        bool there = true;
+        for (at = 1u; there; at += all ? 1u : 1u + at / 6u) {
+            LnvNode n;
+            LnvResult r;
+            if (!re_open_(1u, call->view, call->view + 1u)) return most;
+            ++*worlds;
+            n = re_.view[call->view];
+            re_.target = call->view;
+            re_.inside = (int)call->view;
+            re_.hurt = h;
+            re_call_ = call;
+            if (call->before != NULL) call->before(re_.ui, n);
+            if (all) {
+                printf("  %s: %s in call %u\n", call->name, re_harms_[h], (unsigned)at);
+                fflush(stdout);
+            }
+            re_.armed = at;
+            r = call->fn(re_.ui, n);
+            there = re_.armed == 0u;
+            re_.armed = 0u;
+            if (there && at > most) most = at;
+            LNV_CHECK_EQ_U64(re_.ui->callback_depth, 0u);
+            LNV_CHECK_EQ_U64(re_.ui->deferred_destroys.count, 0u);
+            if (!call->own) LNV_CHECK_EQ_INT((int)(r == LNV_ERR_STALE_HANDLE), (int)!lnv_node_is_valid(re_.ui, n));
+            LNV_CHECK_OK(re_step_(16));
+            LNV_CHECK_OK(re_step_(300));
+            if (lnv_node_is_valid(re_.ui, n)) {
+                re_tidy_(call->view, n);
+                re_matches_(call->view, n);
                 LNV_CHECK_OK(re_step_(16));
-                LNV_CHECK_OK(re_step_(300));
-                if (lnv_node_is_valid(re_.ui, n)) re_matches_(call->view, n);
-                re_close_();
-                if (lnv_test_current_failed()) {
-                    printf("  %s: the application %s in call %u, the result is %s\n", call->name, harms[h], (unsigned)at, lnv_result_name(r));
-                    return;
-                }
+                LNV_CHECK_OK(re_step_(16));
+                re_tidy_(call->view, n);
+            }
+            re_close_();
+            if (lnv_test_current_failed()) {
+                printf("  %s: the application %s in call %u, the result is %s\n", call->name, re_harms_[h], (unsigned)at, lnv_result_name(r));
+                return most;
             }
         }
-        if (only != 0xFFFFFFFFu || all != 0u) printf("  %u %s calls the application %u times\n", (unsigned)c, call->name, (unsigned)most);
+    }
+    return most;
+}
+
+static void test_reentry_every_call(void)
+{
+    const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu), all = re_env_("LNV_REENTRY_ALL", 0u);
+    uint32_t c, worlds = 0u, calling = 0u;
+    for (c = 0u; c < sizeof(re_calls_of_) / sizeof(re_calls_of_[0]); ++c) {
+        uint32_t most;
+        if (only != 0xFFFFFFFFu && only != c) continue;
+        most = re_every_harm_(&re_calls_of_[c], all != 0u, &worlds);
+        if (lnv_test_current_failed()) return;
+        if (only != 0xFFFFFFFFu || all != 0u) printf("  %u %s calls the application %u times\n", (unsigned)c, re_calls_of_[c].name, (unsigned)most);
         if (most > 0u) calling++;
     }
     if (only == 0xFFFFFFFFu) LNV_CHECK(calling >= 60u); /* a few do not call it now */
     if (all != 0u) printf("  %u worlds\n", (unsigned)worlds);
+}
+
+/* ---- Every action of a screen reader --------------------------------------------------------- */
+
+#define RE_ACTIONS 11u /* LNV_SEM_ACTION_CLICK to LNV_SEM_ACTION_SCROLL */
+
+typedef struct RePick_ {
+    uint32_t want;  /* the first of a kind has the number 0; UINT32_MAX: only count them */
+    uint32_t count;
+    uint32_t seen[128];
+    uint32_t seen_n;
+    LnvSemanticId id;
+    uint32_t action;
+    LnvSemanticRole role;
+    bool there;
+} RePick_;
+
+static RePick_ re_pick_;
+
+static void re_pick_in_(LnvUi *ui, LnvSemanticId id, uint32_t depth)
+{
+    LnvSemanticId kids[64];
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    uint32_t n, i, b;
+    if (depth > 12u || lnv_ui_semantic_info(ui, id, &info) != LNV_OK) return;
+    for (b = 0u; b < RE_ACTIONS; ++b) {
+        /* one of each: the role, whether it is a node, the action, and whether it is selected already */
+        const uint32_t kind = info.base.role << 8 | (id.sub_id != 0u ? 0x80u : 0u) | ((info.base.states & LNV_SEM_STATE_SELECTED) != 0u ? 0x40u : 0u) | b;
+        if ((info.base.actions & (1u << b)) == 0u) continue;
+        for (i = 0u; i < re_pick_.seen_n && re_pick_.seen[i] != kind; ++i) {}
+        if (i < re_pick_.seen_n || re_pick_.seen_n >= 128u) continue;
+        re_pick_.seen[re_pick_.seen_n++] = kind;
+        if (re_pick_.count++ != re_pick_.want) continue;
+        re_pick_.id = id;
+        re_pick_.action = 1u << b;
+        re_pick_.role = info.base.role;
+        re_pick_.there = true;
+    }
+    n = lnv_ui_semantic_children_ex(ui, id, kids, 64u);
+    for (i = 0u; i < n && i < 64u; ++i) re_pick_in_(ui, kids[i], depth + 1u);
+}
+
+static void re_pick_from_(LnvUi *ui, LnvNode view, uint32_t want)
+{
+    size_t i;
+    memset(&re_pick_, 0, sizeof(re_pick_));
+    re_pick_.want = want;
+    re_pick_in_(ui, lnv_semantic_id_node(view), 0u);
+    for (i = 0u; i < ui->popups.count; ++i) re_pick_in_(ui, lnv_semantic_id_node(LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content), 0u);
+}
+
+static uint32_t re_want_;
+
+static LnvResult rc_act_(LnvUi *ui, LnvNode n)
+{
+    LnvValue v;
+    LNV_UNUSED(n);
+    memset(&v, 0, sizeof(v));
+    if (re_pick_.action == LNV_SEM_ACTION_SCROLL) {
+        v.type = LNV_VALUE_POINT;
+        v.u.vec2 = lnv_vec2(-1.0f, 100.0f);
+    } else if (re_pick_.role == LNV_ROLE_TEXT_FIELD || re_pick_.role == LNV_ROLE_TEXT_AREA || re_pick_.role == LNV_ROLE_COMBO_BOX) {
+        v.type = LNV_VALUE_STRING;
+        v.u.str.ptr = "9";
+        v.u.str.len = 1u;
+    } else {
+        v = lnv_value_float(2.0f);
+    }
+    return lnv_ui_semantic_action_ex(ui, re_pick_.id, re_pick_.action, &v);
+}
+
+static void (*re_before_act_)(LnvUi *ui, LnvNode n);
+
+static void rb_act_(LnvUi *ui, LnvNode n)
+{
+    if (re_before_act_ != NULL) re_before_act_(ui, n);
+    LNV_CHECK_OK(re_step_(16));
+    re_pick_from_(ui, n, re_want_);
+    LNV_CHECK(re_pick_.there);
+}
+
+static void test_reentry_semantic_actions(void)
+{
+    static const struct { uint32_t view; void (*before)(LnvUi *ui, LnvNode n); } ways[] = {
+        {V_LIST, rb_list_selected_}, {V_TILES, rb_list_selected_}, {V_HEIGHTS, rb_list_selected_}, {V_TREE, rb_tree_open_},
+        {V_TABLE, rb_table_selected_}, {V_GRID, NULL}, {V_COMBO, rb_combo_open_}, {V_EDIT, rb_combo_open_}, {V_DOCK, NULL},
+        {V_TEXT, rb_text_}, {V_SPIN, NULL}, {V_RICH, NULL}, {V_TOAST, rb_toast_}, {V_PALETTE, rb_palette_}, {V_MENU_BAR, NULL},
+        {V_TOOL_BAR, NULL}, {V_STATUS, NULL}, {V_DIALOG, rb_dialog_}, {V_MENU, rb_menu_},
+    };
+    const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu), all = re_env_("LNV_REENTRY_ALL", 0u);
+    uint32_t w, worlds = 0u, kinds = 0u;
+    for (w = 0u; w < sizeof(ways) / sizeof(ways[0]); ++w) {
+        uint32_t count, k;
+        if (only != 0xFFFFFFFFu && only != ways[w].view) continue;
+        LNV_REQUIRE(re_open_(1u, ways[w].view, ways[w].view + 1u));
+        re_.target = ways[w].view;
+        if (ways[w].before != NULL) ways[w].before(re_.ui, re_.view[ways[w].view]);
+        LNV_CHECK_OK(re_step_(16));
+        re_pick_from_(re_.ui, re_.view[ways[w].view], 0xFFFFFFFFu);
+        count = re_pick_.count;
+        re_close_();
+        re_before_act_ = ways[w].before;
+        for (k = 0u; k < count; ++k) {
+            char name[96];
+            ReCall_ call;
+            uint32_t most;
+            re_want_ = k;
+            call.view = ways[w].view;
+            call.name = name;
+            call.fn = rc_act_;
+            call.before = rb_act_;
+            call.own = true;
+            (void)snprintf(name, sizeof(name), "view %u, action %u", (unsigned)call.view, (unsigned)k);
+            re_acts_ = true;
+            most = re_every_harm_(&call, all != 0u, &worlds);
+            re_acts_ = false;
+            kinds++;
+            if (only != 0xFFFFFFFFu || all != 0u || lnv_test_current_failed()) {
+                printf("  view %u: action 0x%x on a node of role %u, sub_id %u, calls the application %u times\n", (unsigned)call.view,
+                       (unsigned)re_pick_.action, (unsigned)re_pick_.role, (unsigned)re_pick_.id.sub_id, (unsigned)most);
+            }
+            if (lnv_test_current_failed()) return;
+        }
+    }
+    if (only == 0xFFFFFFFFu) LNV_CHECK(kinds >= 60u);
+    if (all != 0u) printf("  %u kinds of actions, %u worlds\n", (unsigned)kinds, (unsigned)worlds);
 }
 
 /* ---- Rows without memory -------------------------------------------------------------------- */
@@ -1861,6 +2086,7 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.reentry_refused_model", test_reentry_refused_model},
     {"ui.pro.reentry_toast_clear", test_reentry_toast_clear},
     {"ui.pro.reentry_every_call", test_reentry_every_call},
+    {"ui.pro.reentry_semantic_actions", test_reentry_semantic_actions},
     {"ui.pro.reentry_random", test_reentry_random},
 };
 LNV_TEST_SUITE_COUNT(ui_widget_reentry);
