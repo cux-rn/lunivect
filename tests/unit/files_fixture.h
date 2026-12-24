@@ -82,6 +82,8 @@ void *files_use(const char *path);
 void files_release(void *held);
 /* Makes it a reparse point that is no link, and takes that back. */
 bool files_mark(const char *path, bool on);
+/* The same with a tag that says it is a link, of a program that nobody knows. */
+bool files_mark_link(const char *path, bool on);
 #else
 bool files_make_pipe(const char *path);
 bool files_set_mode(const char *path, unsigned mode);

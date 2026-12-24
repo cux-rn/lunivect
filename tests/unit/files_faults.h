@@ -62,6 +62,8 @@ typedef struct FilesFaults {
     bool no_holes;          /* POSIX: it cannot say where a file has no data */
     int range;              /* Linux: copy_file_range 1: does not work here, 2: says that the file ends, 3: does so after one part */
     bool other_owner;       /* POSIX: fstat says that a file belongs to somebody else and to another group */
+    bool other_user;        /* fstat() says that the file belongs to somebody else in the same group */
+    bool no_chown;          /* POSIX: no file can be given to anybody */
     long owner, group;      /* POSIX: what fchown was asked for last */
     bool no_writes;         /* writing says that all is well, and writes nothing */
     size_t most_written;    /* in one call */
@@ -106,7 +108,7 @@ extern LnvMutex *files_guard_lock;
 #  define FILES_GUARD_SAVES 14              /* lnv_fs_write_all, which says no to a folder before it changes anything */
 #  define FILES_GUARD_BY_HANDLE 15          /* from here on they get `path` opened behind the back of the guard */
 #else
-#  define FILES_GUARD_KINDS 25
+#  define FILES_GUARD_KINDS 27
 #  define FILES_GUARD_FOLLOWS 0x800Du
 #  define FILES_GUARD_MAKES 0x4u
 #  define FILES_GUARD_SAVES 16
@@ -128,6 +130,9 @@ LnvResult faulty_fs_copy_file(const char *from, const char *to, const LnvFileCop
 LnvResult faulty_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 LnvResult faulty_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
 LnvResult faulty_fs_current_dir(LnvStrBuf *out);
+#if !defined(_WIN32)
+void faulty_os_temp_name_(char *out, const char *target);
+#endif
 #if defined(_WIN32)
 LnvResult faulty_os_resolve_(const char *path, LnvResult (*to_os)(const char *path, wchar_t *out), char *out, bool *out_is_link);
 #endif

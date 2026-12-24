@@ -1470,36 +1470,44 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
 
 #endif
 
-/* Replaces `to`. Neither path is longer than LNV_FS_MAX_PATH_BYTES, so nothing is allocated. */
-static bool st_move_(const char *from, const char *to)
+/* Replaces nothing (LNV_ERR_ALREADY_EXISTS). Neither path is longer than LNV_FS_MAX_PATH_BYTES, so nothing is allocated. */
+static LnvResult st_move_(const char *from, const char *to)
 {
 #if defined(_WIN32)
     LnvOsPath_ a, b;
     uint32_t attempt;
+    DWORD err = 0u;
     if (lnv_os_path_system_(lnv_default_allocator(), from, false, &a) != LNV_OK ||
-        lnv_os_path_system_(lnv_default_allocator(), to, false, &b) != LNV_OK) return false;
+        lnv_os_path_system_(lnv_default_allocator(), to, false, &b) != LNV_OK) return LNV_ERR_IO;
     /* A program that looks at new files, such as a virus scanner, is done soon. */
     for (attempt = 0u; attempt < 16u; ++attempt) {
-        DWORD err;
-        if (MoveFileExW(a.text, b.text, MOVEFILE_REPLACE_EXISTING)) return true;
+        if (MoveFileExW(a.text, b.text, 0u)) return LNV_OK;
         err = GetLastError();
-        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) return false;
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
         Sleep(5u);
     }
-    return false;
+    return lnv_os_result_(err);
 #else
-    return rename(from, to) == 0;
+    const int err = lnv_os_rename_new_(from, to);
+    return err == 0 ? LNV_OK : lnv_os_result_((uint32_t)err);
 #endif
 }
 
+/* Gives a broken file another name. It does not take that of one that was kept in the same second. */
 static bool st_rename_corrupt_file_(const char *real_path, char *out_backup, size_t out_cap)
 {
     int64_t sec = (int64_t)time(NULL);
     char backup[LNV_FS_MAX_PATH_BYTES + 1u];
-    int n;
+    LnvResult r = LNV_ERR_ALREADY_EXISTS;
+    int number;
     if (sec < 0) sec = 0;
-    n = snprintf(backup, sizeof(backup), "%s.corrupt.%lld", real_path, (long long)sec);
-    if (n <= 0 || (size_t)n >= sizeof(backup) || !st_move_(real_path, backup)) return false;
+    for (number = 1; number < 100 && r == LNV_ERR_ALREADY_EXISTS; ++number) {
+        const int n = number == 1 ? snprintf(backup, sizeof(backup), "%s.corrupt.%lld", real_path, (long long)sec)
+                                  : snprintf(backup, sizeof(backup), "%s.corrupt.%lld.%d", real_path, (long long)sec, number);
+        if (n <= 0 || (size_t)n >= sizeof(backup)) return false;
+        r = st_move_(real_path, backup);
+    }
+    if (r != LNV_OK) return false;
     st_copy_cstr_trunc_(out_backup, out_cap, backup);
     return true;
 }
@@ -1517,6 +1525,8 @@ static LnvResult st_write_file_(const char *real_path, const char *data, size_t 
 #if defined(_WIN32)
     if (lnv_os_path_system_(lnv_default_allocator(), real_path, true, &os) != LNV_OK) return LNV_ERR_IO;     /* allocates nothing */
     target = os.text;
+    /* A stream of a file ("name:stream"). A new one next to it would make the file, and could not get this name. */
+    if (wcschr(wcsrchr(target, L'\\'), L':') != NULL) return LNV_ERR_IO;
 #else
     target = real_path;
 #endif
@@ -1524,7 +1534,7 @@ static LnvResult st_write_file_(const char *real_path, const char *data, size_t 
     if (lnv_file_save_begin_(&save, target, data, len, 0644u) != LNV_OK) return LNV_ERR_IO;
     if (backup_corrupt && !st_rename_corrupt_file_(real_path, backup, sizeof(backup))) target = NULL;
     if (lnv_file_save_end_(&save, target, true) == LNV_OK) return LNV_OK;
-    /* Never leave the settings file missing: put the broken one back. */
+    /* Never leave the settings file missing: put the broken one back, unless somebody has saved a good one by now. */
     if (backup[0] != '\0') (void)st_move_(backup, real_path);
     return LNV_ERR_IO;
 }

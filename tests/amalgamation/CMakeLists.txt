@@ -120,7 +120,8 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_files_copy.c
     ${_amal_tests}/unit/test_files_tree.c
     ${_amal_tests}/unit/files_fixture.c
-    ${_amal_tests}/unit/files_faults.c)
+    ${_amal_tests}/unit/files_faults.c
+    ${_amal_tests}/unit/settings_faults.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)
 lnv_apply_defaults(lnv_amal_unit_tests)
