@@ -425,7 +425,7 @@ static bool files_remove_at_(int parent, const char *name)
     struct stat st;
     if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return false;
     if (!S_ISDIR(st.st_mode)) return unlinkat(parent, name, 0) == 0;
-    (void)fchmodat(parent, name, 0700, 0);
+    if (fchmodat(parent, name, 0700, 0) != 0) return false;
     {
         const int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         DIR *d = fd >= 0 ? fdopendir(fd) : NULL;

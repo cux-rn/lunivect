@@ -1145,7 +1145,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | `CANCELLED` | 1235 | — |
 | `IO` | 其余 | 其余 |
 
-`ENOTDIR` 有两种意思：路径中间有一段不是文件夹，或者要打开的本身不是文件夹（带 `O_NOFOLLOW` 时链接也报它，实测）。后一种要再看一次路径本身，存在就换成 `PRECONDITION`。
+`ENOTDIR` 有两种意思：路径中间有一段不是文件夹，或者要打开的本身不是文件夹（带 `O_NOFOLLOW` 时链接也报它，Linux 实测；别的系统可能报 `ELOOP`，同样处理）。后一种要再看一次路径本身，存在就换成 `PRECONDITION`。
 
 已有的 `lnv_fs_read_all` 等函数保持原来的换算（“正被别的程序使用”是 `ACCESS_DENIED`），它们的头注释已经是稳定承诺。`EINTR` 在内部重试。
 
@@ -1200,6 +1200,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | JSON 读 | 6.5 KB | 6.8 KB | 超 0.3 KB：参数检查的文字和出错说明占 0.7 KB |
 | JSON 写 | 3 KB | 3.6 KB | 超 0.6 KB：抄写已有的值 0.6 KB，检查调用顺序 0.6 KB |
 | 用设置存储的程序，净增 | 2.5 KB | 2.1 KB | 含展开表；设置存储自己的代码和只读数据少了 1.3 KB |
+| 路径转换、文件信息、列目录 | 4 KB | 4.5 KB | 超 0.5 KB：参数检查的文字和调用占 0.4 KB。另外用到路径化简 2.1 KB（算在“路径字符串”里）。长路径让只用 `lnv_fs_read_all` 的程序多 0.7 KB；用设置存储的少 0.7 KB |
 
 每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因。第一个 PR 加一项检查：最小程序的链接映射里不能出现这些新函数。
 

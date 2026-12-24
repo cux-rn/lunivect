@@ -637,7 +637,7 @@ static void test_list(void)
     LnvDir *dir = NULL;
     LnvDirEntry e;
     LnvFileInfo info = lnv_file_info_default(), direct;
-    char path[600], name[260];
+    char path[700], name[260] = {0};
     size_t i, folders = 0u, files = 0u;
     LNV_REQUIRE(files_folder_begin(&f, "list"));
     lnv_tracking_allocator_init(&tr, lnv_default_allocator());
