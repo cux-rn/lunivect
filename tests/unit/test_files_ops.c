@@ -1013,7 +1013,8 @@ static void test_write_all(void)
         LNV_CHECK(files_set_mode(files_in(&f, "m"), 0666u));
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "m"), "y", 1u, T_REPLACE | LNV_FS_PRIVATE));
         LNV_CHECK_EQ_U64(files_mode(files_in(&f, "m")), 0666u);
-        LNV_CHECK(files_set_mode(files_in(&f, "p"), 04755u));
+        LNV_CHECK(files_set_mode(files_in(&f, "p"), 04755u));       /* writing takes this one away, unless root does it */
+        (void)files_set_mode(files_in(&f, "p"), 05755u);            /* but not this one; some systems do not let everybody set it */
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "p"), "y", 1u, T_REPLACE));
         LNV_CHECK_EQ_U64(files_mode(files_in(&f, "p")), 0755u);     /* it was allowed to run as its owner; not with new contents */
         (void)umask(mask);
@@ -1078,6 +1079,16 @@ static void test_write_links(void)
     }
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "c1"), "7", 1u, T_REPLACE));
     LNV_CHECK(!files_is_link(files_in(&f, "c1")) && fo_has(files_in(&f, "c1"), "7"));
+    {
+        /* The settings store asks this directly. */
+        static char longer[LNV_FS_MAX_PATH_BYTES + 2u], real[LNV_FS_MAX_PATH_BYTES + 1u];
+        bool is_link = true;
+        memset(longer, 'n', sizeof(longer) - 1u);
+        LNV_CHECK_EQ_INT(lnv_os_resolve_(longer, lnv_os_path_, real, &is_link), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(!is_link);
+        LNV_CHECK_OK(lnv_os_resolve_(files_in(&f, "dir/doc"), lnv_os_path_, real, &is_link));
+        LNV_CHECK(!is_link && strcmp(real, files_in(&f, "dir/doc")) == 0);
+    }
 #if !defined(_WIN32)
     LNV_CHECK_EQ_U64(files_mode(files_in(&f, "c1")) & 0111u, 0u);       /* a link may do everything, this is a new file */
 #endif
