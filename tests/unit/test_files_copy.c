@@ -379,7 +379,7 @@ static void test_steps(void)
     fc_becomes = 3;
     LNV_CHECK_EQ_INT(fc_copy("a", "b", 0u, NULL), LNV_ERR_NO_SPACE);
     LNV_CHECK(fc_when == NULL && files_count(f.path) == 2 && files_faults.open == 0);
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     /* A file system that can clone does nothing else. */
     for (k = 0; k < 2; ++k) {
         files_faults_reset(0, 0u);
