@@ -964,7 +964,7 @@ Key verification targets shipped in Phase 3:
 | `Control` | `LNV_WIDGET_CONTROL` | `Node` | — | `basic` | `none` | no | Abstract base class for styled controls, adding box model, brush, and inherited typography properties. |
 | `MenuSeparator` | `LNV_WIDGET_MENU_SEPARATOR` | `Node` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Non-focusable horizontal rule separating groups of items inside a Menu. |
 | `Absolute` | `LNV_WIDGET_ABSOLUTE` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Coordinate layout container positioning children by attached left, top, right, and bottom offsets. |
-| `Button` | `LNV_WIDGET_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | yes | Clickable push button supporting text, optional child content, and command binding. |
+| `Button` | `LNV_WIDGET_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | yes | Clickable push button supporting text, optional centered child content, and command binding. |
 | `Canvas` | `LNV_WIDGET_CANVAS` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Custom Render2D drawing surface participating in UI layout and clipping. |
 | `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |

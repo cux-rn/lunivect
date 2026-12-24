@@ -3,7 +3,7 @@
   "since": "0.1",
   "stability": "stable",
   "category": "basic",
-  "summary": "Clickable push button supporting text, optional child content, and command binding.",
+  "summary": "Clickable push button supporting text, optional centered child content, and command binding.",
   "base": "Control",
   "content": "single",
   "focusable": true,

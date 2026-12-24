@@ -1156,6 +1156,8 @@ void lnv_uilay_invalidate_all_measure_ext_(LnvUi *ui);
 void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
 void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin);
+/* lnv_widget_arrange_child; `stretch_is_center`: hAlign and vAlign = stretch put the child in the middle, at its own size. */
+void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, bool stretch_is_center);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 

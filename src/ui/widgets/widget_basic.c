@@ -12,7 +12,7 @@
 
 static LnvMeasureResult lnv_wb_panel_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
 {
-    return lnv_w_measure_single_child_(self, constraints);
+    return lnv_w_measure_single_child_(self, constraints, false);
 }
 
 static void lnv_wb_panel_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
@@ -30,7 +30,7 @@ static const LnvWidgetCallbacks lnv_cb_panel_ = {
 
 static LnvMeasureResult lnv_wb_window_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
 {
-    return lnv_w_measure_single_child_(self, constraints);
+    return lnv_w_measure_single_child_(self, constraints, false);
 }
 
 static void lnv_wb_window_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
@@ -413,17 +413,7 @@ static LnvMeasureResult lnv_wb_button_measure_(const LnvWidgetSelf *self, LnvCon
     m.baseline = NAN;
     if (st == NULL || n == NULL) return m;
 
-    if (n->first_child.id != 0u) {
-        LnvMeasureResult cm = lnv_widget_measure_child(self, n->first_child, constraints);
-        m.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
-        m.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
-        m.baseline = cm.baseline;
-        /* Shift baseline to match vertical centering performed in lnv_wb_button_arrange_. */
-        if (!isnan(m.baseline) && m.size.y > cm.size.y) {
-            m.baseline += (m.size.y - cm.size.y) * 0.5f;
-        }
-        return m;
-    }
+    if (n->first_child.id != 0u) return lnv_w_measure_single_child_(self, constraints, true);
 
     p_text = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT);
     if (p_text != NULL) {
