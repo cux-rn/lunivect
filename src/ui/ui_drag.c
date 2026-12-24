@@ -84,6 +84,7 @@ static LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, LnvVec2 d
     const char *types[LNV_TRANSFER_MAX_TYPES + 2u];
     uint32_t type_count = 0u, i, k;
     size_t bytes = sizeof(LnvUiDragPayload_), text_len = 0u, local_len = 0u, list_len = 0u;
+    bool has_text = false;
     LnvDragItems items = lnv_uidrag_find_items_(ui, source, down, false);
     LnvUiDragPayload_ *p;
     char *at;
@@ -131,6 +132,7 @@ static LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, LnvVec2 d
             text_len = 0u; /* the offer has a text of its own */
         } else {
             types[type_count++] = lnv_uidrag_text_type_;
+            has_text = true;
         }
     }
     if (type_count > LNV_TRANSFER_MAX_TYPES) {
@@ -159,7 +161,7 @@ static LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, LnvVec2 d
     p->source = source;
     p->type_count = type_count;
     p->has_files = desc->file_count > 0u;
-    p->has_text = type_count > 0u && types[type_count - 1u] == lnv_uidrag_text_type_;
+    p->has_text = has_text;
     p->file_count = desc->file_count;
     p->local = desc->local;
     p->items = items;

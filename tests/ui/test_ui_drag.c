@@ -1371,10 +1371,11 @@ static void dr_release(void *user) { ((DrOffer *)user)->released++; }
 
 static void test_offer(void)
 {
-    static const char *const types[] = { "image/png", "text/html", "image/png", "text/uri-list" };
+    static const char *const types[] = { "image/png", "text/html", "image/png", "text/uri-list", "text/plain" };
     DrScene s;
     DrOffer o;
     LnvDataOffer offer = lnv_data_offer_default();
+    int i;
     if (!dr_scene(&s)) return;
     memset(&o, 0, sizeof(o));
     o.ui = s.f.ui;
@@ -1417,6 +1418,24 @@ static void test_offer(void)
     DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [/\xC3\xA4 b.txt] [/c] 1 skipped) "
                     "finish(card move remove)");
 #endif
+    /* An offer with a text of its own is asked for it, also when the description has another one. */
+    dr_types(s.box, "text/plain");
+    offer.types = &types[4];
+    offer.type_count = 1u;
+    for (i = 0; i < 2; ++i) {
+        o.provided = 0u;
+        s.card->desc.text = i == 0 ? "plain" : NULL;
+        dr_lift(&s);
+        dr_move(&s.f, 110.0f, 20.0f);
+        dr_up(&s.f, 110.0f, 20.0f);
+        DR_EXPECT(&s.f, "over(box new move text/plain) drop(box move text/plain 'text/plain') finish(card move remove)");
+        LNV_CHECK_EQ_U64(o.provided, 1u);
+    }
+    LNV_CHECK_EQ_U64(o.released, 5u);
+    dr_types(s.box, "text/uri-list");
+    offer.types = types;
+    offer.type_count = 4u;
+    o.released = 3u;
     /* It cannot be made: the target is told, and the original stays. */
     o.result = LNV_ERR_IO;
     dr_lift(&s);
