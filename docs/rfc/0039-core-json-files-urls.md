@@ -751,7 +751,7 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
 
 - **Windows**：`CopyFileExW` 复制到临时名字，再改名。实测它保留修改时间、只读和隐藏属性、`Zone.Identifier` 数据流，取消后不留文件。源先用不进入链接、不许别人改名删除的方式打开并一直开着，确认过的文件就换不掉。
 - **Linux、Android**：依次试 `FICLONE`（只在 Linux 上；真机的 `/data` 是 F2FS，实测不支持）、[`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html)、普通读写。内核 5.3–5.18 的 `copy_file_range` 在某些虚拟文件系统上什么也没复制却返回成功，所以没读到结尾就返回 0 时改用普通读写。不复制扩展属性。
-- **macOS**：`fclonefileat` 按打开的源文件克隆；克隆不成（跨卷、不支持的文件系统）就普通读写，再用 `fcopyfile` 带 `COPYFILE_XATTR` 补上扩展属性。没有在 macOS 上测试。
+- **macOS**：`fclonefileat` 按打开的源文件克隆，用 `CLONE_NOOWNERCOPY`，不拷贝所有者。[克隆不看 `umask`](https://keith.github.io/xcode-man-pages/clonefile.2.html)，所以先照常建一个空文件，从它看出该有哪些权限；克隆不成（跨卷、不支持的文件系统）就普通读写，再用 `fcopyfile` 带 `COPYFILE_XATTR` 补上扩展属性。没有在 macOS 上测试。
 
 实现时定下来的（2026-12-25）：
 

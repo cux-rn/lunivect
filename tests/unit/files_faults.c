@@ -879,7 +879,7 @@ static int faulty_fclonefileat_(int from, int dir, const char *to, unsigned flag
 {
     guard_path_(dir, to, false, true, false, "fclonefileat");
     if (faulty_fails_("fclonefileat")) return -1;
-    if (!files_faults.old_ways) return fclonefileat(from, dir, to, flags);
+    if (files_faults.clones) return fclonefileat(from, dir, to, flags);
     errno = ENOTSUP;
     return -1;
 }

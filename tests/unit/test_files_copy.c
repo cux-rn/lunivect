@@ -177,13 +177,16 @@ static void test_properties(void)
         const mode_t old = umask(022);
         static const struct { unsigned from, to; } modes[] = {{0600u, 0600u}, {0644u, 0644u}, {0755u, 0755u}, {0666u, 0644u}, {0777u, 0755u}, {0444u, 0444u}, {04755u, 0755u}};
         size_t i;
-        for (i = 0u; i < LNV_ARRAY_COUNT(modes); ++i) {
-            LNV_CHECK(files_put(files_in(&f, "a"), "abc") && files_set_mode(files_in(&f, "a"), modes[i].from));
+        for (i = 0u; i < 2u * LNV_ARRAY_COUNT(modes); ++i) {
+            const size_t k = i / 2u;
+            files_faults.clones = i % 2u != 0u;
+            LNV_CHECK(files_put(files_in(&f, "a"), "abc") && files_set_mode(files_in(&f, "a"), modes[k].from));
             LNV_CHECK_OK(fc_copy("a", "b", LNV_FS_REPLACE, NULL));
             LNV_CHECK(files_has(files_in(&f, "b"), "abc"));
-            LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), modes[i].to);
+            LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), modes[k].to);
             LNV_CHECK(files_set_mode(files_in(&f, "a"), 0600u));
         }
+        files_faults.clones = false;
         (void)umask(old);
     }
 #endif

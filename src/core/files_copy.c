@@ -212,6 +212,33 @@ static int files_copy_contents_(FilesCopy_ *c, int to)
     return ftruncate(to, at) == 0 ? 0 : errno;
 }
 
+#if defined(LNV_PLATFORM_APPLE)
+/* The system makes the file, with everything that belongs to it, and the clone takes the place of the empty new one, `*to`. Not on
+ * every file system, nor from one volume to another. The empty one is needed all the same: a clone has all the permissions of the
+ * file, and what the umask leaves of them can only be seen at a new one. */
+static bool files_copy_clone_(FilesCopy_ *c, int *to)
+{
+    char clone[LNV_OS_TEMP_CHARS_];
+    struct stat fresh, st;
+    int fd;
+    if (fstat(*to, &fresh) != 0) return false;
+    lnv_os_temp_name_(clone, c->to);
+    if (fclonefileat(c->source, AT_FDCWD, clone, CLONE_NOOWNERCOPY) != 0) return false;
+    fd = open(clone, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0 || fstat(fd, &st) != 0 || fchmod(fd, fresh.st_mode & 0777u) != 0) {
+        if (fd >= 0) (void)close(fd);
+        (void)unlink(clone);
+        return false;
+    }
+    (void)close(*to);
+    (void)unlink(c->save.temp);
+    memcpy(c->save.temp, clone, sizeof(clone));
+    c->total = (uint64_t)st.st_size;
+    *to = fd;
+    return true;
+}
+#endif
+
 /* Everything but the name. Nothing is left after a failure. */
 static LnvResult files_copy_data_(FilesCopy_ *c)
 {
@@ -219,15 +246,9 @@ static LnvResult files_copy_data_(FilesCopy_ *c)
     int to = -1, error = 0;
     mode_t mode = c->info.st_mode & 0777u;
 #if defined(LNV_PLATFORM_APPLE)
-    /* The system makes the file, with everything that belongs to it. Not on every file system, nor from one volume to another. */
-    lnv_os_temp_name_(c->save.temp, c->to);
-    if (fclonefileat(c->source, AT_FDCWD, c->save.temp, 0) == 0) {
-        to = open(c->save.temp, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (to < 0) (void)unlink(c->save.temp);
-    }
-    if (to < 0) {
-        to = lnv_os_temp_open_(c->save.temp, c->to, mode);
-        if (to < 0) return lnv_os_result_((uint32_t)errno);
+    to = lnv_os_temp_open_(c->save.temp, c->to, mode);
+    if (to < 0) return lnv_os_result_((uint32_t)errno);
+    if (!files_copy_clone_(c, &to)) {
         error = files_copy_contents_(c, to);
         if (error == 0) (void)fcopyfile(c->source, to, NULL, COPYFILE_XATTR);
     }

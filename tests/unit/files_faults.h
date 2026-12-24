@@ -67,7 +67,7 @@ typedef struct FilesFaults {
     bool short_writes;      /* at most three bytes at once */
     bool half_writes;       /* POSIX: pwrite at most 20000 bytes */
     bool halfway;           /* Windows: if CopyFileExW is the call that fails, half of the file is there after it */
-    bool clones;            /* Linux: the file system can clone a file */
+    bool clones;            /* Linux: the file system can clone a file; macOS: it is asked to */
     bool no_holes;          /* POSIX: it cannot say where a file has no data */
     int range;              /* Linux: copy_file_range 1: does not work here, 2: says that the file ends, 3: does so after one part */
     bool other_owner;       /* POSIX: fstat says that a file belongs to somebody else and to another group */
