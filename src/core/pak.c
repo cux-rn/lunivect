@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/core/pak.h"
+#include "lunivect/core/files.h"
 #include "lunivect/core/overflow.h"
 #include "lunivect/core/text.h"
 #include "lunivect/core/thread.h"
@@ -1416,225 +1417,78 @@ LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocato
     return LNV_OK;
 }
 
-/* ---- Native OS streaming writer for lnv_pak_builder_write_file -------------------------- */
+/* ---- lnv_pak_builder_write_file ----------------------------------------------------------- */
 
-#if defined(LNV_PLATFORM_WINDOWS)
-
-static LnvResult pak_os_win_err_(DWORD e)
+/* Only results that this function has always had. */
+static LnvResult pak_os_result_(LnvResult r)
 {
-    switch (e) {
-    case ERROR_ACCESS_DENIED:
-    case ERROR_SHARING_VIOLATION: return LNV_ERR_ACCESS_DENIED;
-    case ERROR_PATH_NOT_FOUND:
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_INVALID_NAME: return LNV_ERR_NOT_FOUND;
-    case ERROR_NOT_ENOUGH_MEMORY:
-    case ERROR_OUTOFMEMORY: return LNV_ERR_OUT_OF_MEMORY;
+    switch (r) {
+    case LNV_OK:
+    case LNV_ERR_INVALID_ARGUMENT:
+    case LNV_ERR_NOT_FOUND:
+    case LNV_ERR_ACCESS_DENIED:
+    case LNV_ERR_LIMIT_EXCEEDED:
+    case LNV_ERR_OUT_OF_MEMORY: return r;
+    case LNV_ERR_ALREADY_EXISTS:        /* a folder, a device */
+    case LNV_ERR_BUSY: return LNV_ERR_ACCESS_DENIED;
     default: return LNV_ERR_IO;
     }
 }
 
-static LnvResult pak_os_write_all_(HANDLE h, const void *src, size_t len)
+/* Where the archive goes: if that is a link, to where it leads. */
+static LnvResult pak_os_target_(const char *path, LnvOsChar_ *out)
 {
-    size_t total = 0u;
-    const uint8_t *p = (const uint8_t *)src;
-    while (total < len) {
-        DWORD chunk = (DWORD)((len - total) > 0x40000000u ? 0x40000000u : (len - total));
-        DWORD wrote = 0u;
-        if (!WriteFile(h, p + total, chunk, &wrote, NULL) || wrote == 0u) {
-            return pak_os_win_err_(GetLastError());
-        }
-        total += (size_t)wrote;
-    }
-    return LNV_OK;
+    char real[LNV_FS_MAX_PATH_BYTES + 1u];
+    LnvFileInfo info = lnv_file_info_default();
+    bool is_link;
+    LnvResult r = lnv_os_resolve_(path, lnv_os_system_path_, real, &is_link);
+    if (r == LNV_OK && is_link && lnv_fs_stat(real, 0u, &info) == LNV_OK && info.type == LNV_FILE_TYPE_LINK) r = LNV_ERR_ALREADY_EXISTS;      /* one that cannot be followed */
+    return r == LNV_OK ? lnv_os_system_path_(real, out) : r;
 }
 
 LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path)
 {
-    LnvOsPath_ os;
-    HANDLE h = INVALID_HANDLE_VALUE;
+    static const uint8_t zeros[8] = {0u};
+    LnvOsChar_ target[LNV_OS_PATH_CHARS_];
+    LnvFileSave_ save;
     PakBuildLayout_ L;
-    uint8_t hdr[PAK_HEADER_SIZE_];
-    static const uint8_t pad_zeros[8] = {0u};
+    uint8_t hdr[PAK_HEADER_SIZE_], rec[PAK_TOC_ENTRY_SIZE_];
     uint32_t i, toc_crc = 0u;
-    LARGE_INTEGER zero_pos;
     LnvResult r;
 
     if (builder == NULL || native_path == NULL || native_path[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
-
     r = pak_compute_layout_(builder, LNV_PAK_MAX_FILE_BYTES, &L);
     if (r != LNV_OK) return r;
-    r = lnv_os_path_system_(builder->alloc, native_path, false, &os);
-    if (r != LNV_OK) goto cleanup;
-
-    h = CreateFileW(os.text, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        r = pak_os_win_err_(GetLastError());
-        goto cleanup;
-    }
-
-    /* Placeholder header */
-    memset(hdr, 0, sizeof(hdr));
-    r = pak_os_write_all_(h, hdr, sizeof(hdr));
-    if (r != LNV_OK) goto cleanup;
-
-    /* Entry payloads with 8-byte zero padding */
-    for (i = 0u; i < builder->count; ++i) {
-        const PakBuildItem_ *it = &builder->items[L.order[i]];
-        size_t pad = (8u - (it->size & 7u)) & 7u;
-        if (it->size > 0u) {
-            r = pak_os_write_all_(h, it->data, it->size);
-            if (r != LNV_OK) goto cleanup;
+    r = pak_os_target_(native_path, target);
+    if (r == LNV_OK) r = lnv_file_save_open_(&save, target, 0666u);
+    if (r == LNV_OK) {
+        /* The header, which comes first, has the checksum of the table and of the paths. */
+        for (i = 0u; i < builder->count; ++i) {
+            pak_encode_toc_entry_(rec, &builder->items[L.order[i]], L.path_offsets[i], L.data_offsets[i]);
+            toc_crc = lnv_crc32c_update(toc_crc, rec, sizeof(rec));
         }
-        if (pad > 0u) {
-            r = pak_os_write_all_(h, pad_zeros, pad);
-            if (r != LNV_OK) goto cleanup;
+        for (i = 0u; i < builder->count; ++i) {
+            const PakBuildItem_ *it = &builder->items[L.order[i]];
+            toc_crc = lnv_crc32c_update(toc_crc, it->path, (size_t)it->path_len + 1u);
         }
-    }
-
-    /* TOC table + streaming toc_crc32c */
-    for (i = 0u; i < builder->count; ++i) {
-        const PakBuildItem_ *it = &builder->items[L.order[i]];
-        uint8_t rec[PAK_TOC_ENTRY_SIZE_];
-        pak_encode_toc_entry_(rec, it, L.path_offsets[i], L.data_offsets[i]);
-        toc_crc = lnv_crc32c_update(toc_crc, rec, sizeof(rec));
-        r = pak_os_write_all_(h, rec, sizeof(rec));
-        if (r != LNV_OK) goto cleanup;
-    }
-
-    /* Path pool + streaming toc_crc32c */
-    for (i = 0u; i < builder->count; ++i) {
-        const PakBuildItem_ *it = &builder->items[L.order[i]];
-        size_t plen1 = (size_t)it->path_len + 1u;
-        toc_crc = lnv_crc32c_update(toc_crc, it->path, plen1);
-        r = pak_os_write_all_(h, it->path, plen1);
-        if (r != LNV_OK) goto cleanup;
-    }
-
-    /* Finalize header at offset 0 */
-    zero_pos.QuadPart = 0;
-    if (!SetFilePointerEx(h, zero_pos, NULL, FILE_BEGIN)) {
-        r = pak_os_win_err_(GetLastError());
-        goto cleanup;
-    }
-    pak_encode_header_(hdr, builder->count, toc_crc, &L);
-    r = pak_os_write_all_(h, hdr, sizeof(hdr));
-
-cleanup:
-    if (h != INVALID_HANDLE_VALUE) {
-        (void)CloseHandle(h);
-        if (r != LNV_OK) (void)DeleteFileW(os.text);
-    }
-    lnv_os_path_free_(&os);
-    pak_layout_free_(builder->alloc, builder->count, &L);
-    return r;
-}
-
-#else
-
-static LnvResult pak_os_errno_(int e)
-{
-    switch (e) {
-    case ENOENT:
-    case ENOTDIR: return LNV_ERR_NOT_FOUND;
-    case EACCES:
-    case EPERM: return LNV_ERR_ACCESS_DENIED;
-    case ENOMEM: return LNV_ERR_OUT_OF_MEMORY;
-    case ENAMETOOLONG: return LNV_ERR_LIMIT_EXCEEDED;
-    default: return LNV_ERR_IO;
-    }
-}
-
-static LnvResult pak_os_write_all_(int fd, const void *src, size_t len)
-{
-    size_t total = 0u;
-    const uint8_t *p = (const uint8_t *)src;
-    while (total < len) {
-        size_t chunk = (len - total) > 0x40000000u ? 0x40000000u : (len - total);
-        ssize_t wrote = write(fd, p + total, chunk);
-        if (wrote < 0) {
-            if (errno == EINTR) continue;
-            return pak_os_errno_(errno);
+        pak_encode_header_(hdr, builder->count, toc_crc, &L);
+        lnv_file_save_write_(&save, hdr, sizeof(hdr));
+        for (i = 0u; i < builder->count; ++i) {
+            const PakBuildItem_ *it = &builder->items[L.order[i]];
+            lnv_file_save_write_(&save, it->data, it->size);
+            lnv_file_save_write_(&save, zeros, (8u - (it->size & 7u)) & 7u);
         }
-        if (wrote == 0) return LNV_ERR_IO;
-        total += (size_t)wrote;
-    }
-    return LNV_OK;
-}
-
-LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path)
-{
-    int fd = -1;
-    PakBuildLayout_ L;
-    uint8_t hdr[PAK_HEADER_SIZE_];
-    static const uint8_t pad_zeros[8] = {0u};
-    uint32_t i, toc_crc = 0u;
-    LnvResult r;
-
-    if (builder == NULL || native_path == NULL || native_path[0] == '\0') {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-
-    r = pak_compute_layout_(builder, LNV_PAK_MAX_FILE_BYTES, &L);
-    if (r != LNV_OK) return r;
-
-    do {
-        fd = open(native_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-    } while (fd < 0 && errno == EINTR);
-    if (fd < 0) {
-        r = pak_os_errno_(errno);
-        pak_layout_free_(builder->alloc, builder->count, &L);
-        return r;
-    }
-
-    memset(hdr, 0, sizeof(hdr));
-    r = pak_os_write_all_(fd, hdr, sizeof(hdr));
-    if (r != LNV_OK) goto cleanup;
-
-    for (i = 0u; i < builder->count; ++i) {
-        const PakBuildItem_ *it = &builder->items[L.order[i]];
-        size_t pad = (8u - (it->size & 7u)) & 7u;
-        if (it->size > 0u) {
-            r = pak_os_write_all_(fd, it->data, it->size);
-            if (r != LNV_OK) goto cleanup;
+        for (i = 0u; i < builder->count; ++i) {
+            pak_encode_toc_entry_(rec, &builder->items[L.order[i]], L.path_offsets[i], L.data_offsets[i]);
+            lnv_file_save_write_(&save, rec, sizeof(rec));
         }
-        if (pad > 0u) {
-            r = pak_os_write_all_(fd, pad_zeros, pad);
-            if (r != LNV_OK) goto cleanup;
+        for (i = 0u; i < builder->count; ++i) {
+            const PakBuildItem_ *it = &builder->items[L.order[i]];
+            lnv_file_save_write_(&save, it->path, (size_t)it->path_len + 1u);
         }
-    }
-
-    for (i = 0u; i < builder->count; ++i) {
-        const PakBuildItem_ *it = &builder->items[L.order[i]];
-        uint8_t rec[PAK_TOC_ENTRY_SIZE_];
-        pak_encode_toc_entry_(rec, it, L.path_offsets[i], L.data_offsets[i]);
-        toc_crc = lnv_crc32c_update(toc_crc, rec, sizeof(rec));
-        r = pak_os_write_all_(fd, rec, sizeof(rec));
-        if (r != LNV_OK) goto cleanup;
-    }
-
-    for (i = 0u; i < builder->count; ++i) {
-        const PakBuildItem_ *it = &builder->items[L.order[i]];
-        size_t plen1 = (size_t)it->path_len + 1u;
-        toc_crc = lnv_crc32c_update(toc_crc, it->path, plen1);
-        r = pak_os_write_all_(fd, it->path, plen1);
-        if (r != LNV_OK) goto cleanup;
-    }
-
-    if (lseek(fd, 0, SEEK_SET) == (off_t)-1) {
-        r = pak_os_errno_(errno);
-        goto cleanup;
-    }
-    pak_encode_header_(hdr, builder->count, toc_crc, &L);
-    r = pak_os_write_all_(fd, hdr, sizeof(hdr));
-
-cleanup:
-    if (fd >= 0) {
-        (void)close(fd);
-        if (r != LNV_OK) (void)unlink(native_path);
+        r = lnv_file_save_written_(&save);
+        if (r == LNV_OK) r = lnv_file_save_end_(&save, target, true);
     }
     pak_layout_free_(builder->alloc, builder->count, &L);
-    return r;
+    return pak_os_result_(r);
 }
-
-#endif

@@ -63,16 +63,24 @@ void lnv_os_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target);
  * Saving in two steps (files_save.c). The first writes a new file next to `target` and flushes it; `mode` are its
  * permissions if it does not replace a file (not used on Windows). Nothing is left after a failure, and then the second step
  * is not needed. The second gives the file its name, or deletes it if that fails or if `target` is NULL.
+ * For a file that is not in the memory as a whole the first step is: open; write as often as necessary, which does nothing any
+ * more after a failure; written, which says whether all of that has worked, and has to follow if open did.
  */
 typedef struct LnvFileSave_ {
     LnvOsChar_ temp[LNV_OS_TEMP_CHARS_];
 #if defined(LNV_PLATFORM_WINDOWS)
     void *file;                         /* DELETE and FILE_WRITE_ATTRIBUTES, and FILE_FLAG_WRITE_THROUGH if the name is to be flushed */
+#else
+    int file;                           /* in the first step */
 #endif
+    uint32_t error;                     /* the first one of write */
     bool flush;                         /* the name, too, in the second step (not used there on Windows) */
 } LnvFileSave_;
 
 LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode);
+LnvResult lnv_file_save_open_(LnvFileSave_ *save, const LnvOsChar_ *target, unsigned mode);
+void lnv_file_save_write_(LnvFileSave_ *save, const void *data, size_t size);
+LnvResult lnv_file_save_written_(LnvFileSave_ *save);
 LnvResult lnv_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace);
 
 #if !defined(LNV_PLATFORM_WINDOWS)
@@ -124,5 +132,8 @@ typedef struct LnvOsPath_ {
 LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, bool always, LnvOsPath_ *out);
 void lnv_os_path_free_(LnvOsPath_ *path);
 #endif
+
+/* lnv_os_path_system_ with `always`, for lnv_os_resolve_. Elsewhere than on Windows the same as lnv_os_path_. */
+LnvResult lnv_os_system_path_(const char *path, LnvOsChar_ *out);
 
 #endif /* LUNIVECT_SRC_CORE_OS_PATH_H */

@@ -297,16 +297,20 @@ static void files_discard_(HANDLE h)
     (void)CloseHandle(h);
 }
 
-LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const void *data, size_t size, unsigned mode)
+LnvResult lnv_file_save_open_(LnvFileSave_ *save, const wchar_t *target, unsigned mode)
 {
-    const unsigned char *at = (const unsigned char *)data;
+    const wchar_t *name = wcsrchr(target, L'\\');
     const DWORD old = GetFileAttributesW(target);
     const DWORD attributes = old != INVALID_FILE_ATTRIBUTES && (old & FILE_ATTRIBUTE_HIDDEN) != 0u ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL;
     DWORD error = 0u;
     HANDLE h = INVALID_HANDLE_VALUE;
     uint32_t i;
     LNV_UNUSED(mode);
+    /* A stream of a file ("name:stream"). A new one next to it would make the file, and could not get this name. */
+    if (name != NULL && wcschr(name, L':') != NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (old != INVALID_FILE_ATTRIBUTES && (old & FILE_ATTRIBUTE_DIRECTORY) != 0u) return LNV_ERR_ALREADY_EXISTS;
     save->flush = true;
+    save->error = 0u;
     for (i = 0u; i < FILES_TRIES_ && h == INVALID_HANDLE_VALUE; ++i) {
         lnv_os_temp_name_(save->temp, target);
         /* DELETE: to rename or delete it as long as it is open, so nobody gets in between. WRITE_THROUGH: the new name is on
@@ -317,21 +321,28 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const 
         error = GetLastError();
         if (h == INVALID_HANDLE_VALUE && error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return lnv_os_result_(error);
     }
-    if (h == INVALID_HANDLE_VALUE) return LNV_ERR_IO;
-    for (error = 0u; error == 0u && size > 0u;) {
+    save->file = h;
+    return h != INVALID_HANDLE_VALUE ? LNV_OK : LNV_ERR_IO;
+}
+
+void lnv_file_save_write_(LnvFileSave_ *save, const void *data, size_t size)
+{
+    const unsigned char *at = (const unsigned char *)data;
+    while (save->error == 0u && size > 0u) {
         DWORD done = 0u;
-        if (!WriteFile(h, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : (DWORD)size, &done, NULL)) error = GetLastError();
-        else if (done == 0u) error = ERROR_DISK_FULL;
+        if (!WriteFile(save->file, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : (DWORD)size, &done, NULL)) save->error = GetLastError();
+        else if (done == 0u) save->error = ERROR_DISK_FULL;
         at += done;
         size -= done;
     }
-    if (error == 0u && !FlushFileBuffers(h)) error = GetLastError();
-    if (error != 0u) {
-        files_discard_(h);
-        return lnv_os_result_(error);
-    }
-    save->file = h;
-    return LNV_OK;
+}
+
+LnvResult lnv_file_save_written_(LnvFileSave_ *save)
+{
+    if (save->error == 0u && !FlushFileBuffers(save->file)) save->error = GetLastError();
+    if (save->error == 0u) return LNV_OK;
+    files_discard_(save->file);
+    return lnv_os_result_(save->error);
 }
 
 LnvResult lnv_file_save_end_(LnvFileSave_ *save, const wchar_t *target, bool replace)
@@ -451,32 +462,42 @@ static void files_flush_folder_(char *path)
     (void)close(fd);
 }
 
-LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const char *target, const void *data, size_t size, unsigned mode)
+LnvResult lnv_file_save_open_(LnvFileSave_ *save, const char *target, unsigned mode)
 {
-    const unsigned char *at = (const unsigned char *)data;
     struct stat st;
     bool old = lstat(target, &st) == 0;
-    int fd, error = 0;
     if (!old && errno != ENOENT) return lnv_os_result_((uint32_t)errno);        /* it may be a private file: do not guess */
+    if (old && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) return LNV_ERR_ALREADY_EXISTS;     /* a device, a pipe, a folder */
     old = old && S_ISREG(st.st_mode);
     save->flush = true;
-    fd = lnv_os_temp_open_(save->temp, target, old ? 0600 : (mode_t)mode);
-    if (fd < 0) return lnv_os_result_((uint32_t)errno);
-    if (old) files_keep_mode_(fd, target, &st);
-    while (error == 0 && size > 0u) {
-        const ssize_t done = write(fd, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : size);
-        if (done < 0 && errno != EINTR) error = errno;
-        else if (done == 0) error = ENOSPC;
+    save->error = 0u;
+    save->file = lnv_os_temp_open_(save->temp, target, old ? 0600 : (mode_t)mode);
+    if (save->file < 0) return lnv_os_result_((uint32_t)errno);
+    if (old) files_keep_mode_(save->file, target, &st);
+    return LNV_OK;
+}
+
+void lnv_file_save_write_(LnvFileSave_ *save, const void *data, size_t size)
+{
+    const unsigned char *at = (const unsigned char *)data;
+    while (save->error == 0u && size > 0u) {
+        const ssize_t done = write(save->file, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : size);
+        if (done < 0 && errno != EINTR) save->error = (uint32_t)errno;
+        else if (done == 0) save->error = ENOSPC;
         if (done > 0) {
             at += done;
             size -= (size_t)done;
         }
     }
-    if (error == 0 && lnv_os_flush_(fd) != 0) error = errno;
-    if (close(fd) != 0 && error == 0 && errno != EINTR) error = errno;
-    if (error == 0) return LNV_OK;
+}
+
+LnvResult lnv_file_save_written_(LnvFileSave_ *save)
+{
+    if (save->error == 0u && lnv_os_flush_(save->file) != 0) save->error = (uint32_t)errno;
+    if (close(save->file) != 0 && save->error == 0u && errno != EINTR) save->error = (uint32_t)errno;
+    if (save->error == 0u) return LNV_OK;
     (void)unlink(save->temp);
-    return lnv_os_result_((uint32_t)error);
+    return lnv_os_result_(save->error);
 }
 
 LnvResult lnv_file_save_end_(LnvFileSave_ *save, const char *target, bool replace)
@@ -492,6 +513,14 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const char *target, bool replac
 }
 
 #endif
+
+LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode)
+{
+    const LnvResult r = lnv_file_save_open_(save, target, mode);
+    if (r != LNV_OK) return r;
+    lnv_file_save_write_(save, data, size);
+    return lnv_file_save_written_(save);
+}
 
 LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags)
 {

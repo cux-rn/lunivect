@@ -1247,21 +1247,6 @@ static LnvResult st_path_result_(LnvResult r)
     return r == LNV_OK || r == LNV_ERR_INVALID_ARGUMENT || r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_ERR_IO;
 }
 
-/* The file that the system finds for this text, as always here, with "\\?\" in front. */
-static LnvResult st_os_path_(const char *path, LnvOsChar_ *out)
-{
-#if defined(_WIN32)
-    LnvOsPath_ os;
-    LnvResult r = lnv_os_path_system_(lnv_default_allocator(), path, true, &os);
-    if (r == LNV_OK && os.len >= LNV_OS_PATH_CHARS_) r = LNV_ERR_LIMIT_EXCEEDED;
-    if (r == LNV_OK) memcpy(out, os.text, (os.len + 1u) * sizeof(wchar_t));
-    lnv_os_path_free_(&os);
-    return r;
-#else
-    return lnv_os_path_(path, out);
-#endif
-}
-
 static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_real, bool *out_is_symlink)
 {
@@ -1271,7 +1256,7 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
     *out_is_symlink = false;
     /* Windows can read some files with longer paths, so that is for the system to judge. Nothing is saved there. */
     if (strlen(path_utf8) <= LNV_FS_MAX_PATH_BYTES) {
-        const LnvResult r = lnv_os_resolve_(path_utf8, st_os_path_, real, out_is_symlink);
+        const LnvResult r = lnv_os_resolve_(path_utf8, lnv_os_system_path_, real, out_is_symlink);
         if (r != LNV_OK) return st_path_result_(r);
         found = real;
     }
@@ -1525,8 +1510,6 @@ static LnvResult st_write_file_(const char *real_path, const char *data, size_t 
 #if defined(_WIN32)
     if (lnv_os_path_system_(lnv_default_allocator(), real_path, true, &os) != LNV_OK) return LNV_ERR_IO;     /* allocates nothing */
     target = os.text;
-    /* A stream of a file ("name:stream"). A new one next to it would make the file, and could not get this name. */
-    if (wcschr(wcsrchr(target, L'\\'), L':') != NULL) return LNV_ERR_IO;
 #else
     target = real_path;
 #endif
