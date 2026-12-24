@@ -80,7 +80,7 @@ KI-2048 另外的数据：
 
 KI-2047 会不会让界面一直要更新：在每个不开窗口的界面测试和 `golden.d3d11.ui_` 的每个界面销毁前，用临时代码空跑更新，共 8805 次，最多 6 次更新后停下。
 
-复核意见改完之后，在 `772ccc58b` 上跑的（已含 `origin/main` 的 `f76fa1572`）：
+复核意见改完之后跑的。MSVC ASan、TSan、Windows 的 Render2D 和各项编译检查在 `772ccc58b` 上；其余在合并 `origin/main`（`0f31465ea`，含 #479、#480，没有动界面代码）之后的 `855b3fef9` 上又跑了一遍：
 
 - Windows（MSVC）：完整构建通过。不开窗口的界面测试 742 个（其中 `ui.drag.` 101 个）、`lnv_anim_tests` 21 个、`lnv_layout_runtime_tests` 82 个，0 失败。
 - Windows：`golden.d3d11.ui_`、`golden.d3d12.ui_` 各 42 个，`golden.d3d11.r2d` 16 个，`render2d.d3d11`、`render2d.d3d12` 各 76 个，0 失败。审查之后参考图没有变。
