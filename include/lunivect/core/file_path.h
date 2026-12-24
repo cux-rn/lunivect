@@ -5,9 +5,13 @@
  * Nothing here touches the disk. The rules are those of the system the program runs on:
  *
  * Windows: both '/' and '\' separate names. The roots are "C:/", "//server/share" and "/", the root of the current
- * drive. A path behind the prefix \\?\ means the same as without it: "\\?\C:\a", "\\?\UNC\server\share\a".
- *   - Not paths of files: devices ("\\.\pipe\a", "\\?\Volume{...}\a", "\??\a"), and "//server" without a share directly
- *     behind it ("//server", "//server//share", "///server/share").
+ * drive.
+ *   - "\\?\C:\a" and "\\?\UNC\server\share\a" are "C:/a" and "//server/share/a". Windows takes what is behind this prefix
+ *     more literally: '/' does not separate names there, so use lnv_file_path_normalize, which removes it, before you add
+ *     something; and "NUL" is a file there, but a device without it. Where the path without the prefix would be another
+ *     file (names that end with '.' or ' ', and ".." above the root), lnv_file_path_normalize refuses it.
+ *   - Not paths of files: devices ("\\.\pipe\a", "//server/pipe/a", "\\?\Volume{...}\a", "\??\a"), and "//server" without
+ *     a share directly behind it ("//server", "//server//share", "///server/share").
  *   - "C:a" and "C:" mean the folder that some program last used on drive C, and "a.txt:b" is a hidden second content of
  *     the file "a.txt". Almost always this is a mistake.
  *   lnv_file_path_normalize and lnv_file_path_relative refuse all of these, lnv_file_path_append most (see there).
@@ -16,7 +20,9 @@
  * The results use '/', as all paths from Lunivect do; lnv_file_path_to_native changes that for display.
  *
  * Names are not checked: a path can still contain "..", or a name that Windows does not allow ("NUL", "a?", "a."). Use
- * lnv_path_normalize for a name that comes from a file or from the network.
+ * lnv_path_normalize for a name that comes from a file or from the network. If such a name may contain "..", append it to
+ * the folder, normalize the result, and see whether that is still inside the normalized folder ("/music2/a" is not inside
+ * "/music"). Then open the normalized path, not the text that you began with.
  *
  * lnv_path_* (without "file") are vector paths, except lnv_path_normalize.
  * @stability experimental
@@ -76,8 +82,10 @@ LNV_API LnvResult lnv_file_path_normalize(LnvStr path, LnvStrBuf *out);
 /**
  * How to get from the folder `from` to `path`: ("/a/b", "/a/c/d") -> "../c/d"; "." if they are the same.
  * Both must be absolute, or both relative to the same folder, or both start at the root of the current drive ("/a" on
- * Windows). Names are compared exactly, so on a disk that ignores case the way can be longer than needed, but it is
- * right; on Windows the drive letter, server and share are compared without regard to the case of A-Z.
+ * Windows). Names are compared exactly, so on a disk that ignores case the way can be longer than needed, but it
+ * leads there; on Windows the drive letter, server and share are compared without regard to the case of A-Z.
+ * Works on the text alone, as lnv_file_path_normalize does: if `from` is or contains a link, the system can start from
+ * another place, and does not get to `path`.
  * @thread any-thread
  * @return LNV_OK, LNV_ERR_NOT_FOUND (there is no way: another drive or share, or `from` starts with more ".."),
  *         LNV_ERR_INVALID_ARGUMENT (one absolute and one not, or as lnv_file_path_normalize), LNV_ERR_LIMIT_EXCEEDED

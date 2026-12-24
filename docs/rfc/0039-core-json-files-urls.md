@@ -717,8 +717,8 @@ Windows 上容易弄错的形式，按“不会悄悄指到别处”处理。“
 
 | 形式 | 系统的行为 | 这里 |
 |---|---|---|
-| `\\?\C:\a`、`\\?\UNC\server\share\a` | 原样交给文件系统，`.`、`..`、`/` 都当作名字，所以打不开 | 当作 `C:/a`、`//server/share/a`；`normalize` 去掉前缀 |
-| `\\.\…`、`\\?\Volume{…}\…`、`\??\…` | 设备。`\??\C:\a` 能直接打开 `C:\a` | 不是文件路径：各部分为空，不是绝对路径，`normalize`、`relative` 拒绝。`append` 不会拼出这样的路径（`/` 加 `??/a`），`normalize` 也不会（`/a/../??/b`） |
+| `\\?\C:\a`、`\\?\UNC\server\share\a` | 原样交给文件系统，`.`、`..`、`/` 都当作名字，所以带这些的打不开；名字结尾的点和空格保留，`NUL` 是文件。写成 `//?/` 时系统先化简，`..` 会越过盘符或共享（实测） | 当作 `C:/a`、`//server/share/a`；`normalize` 去掉前缀。去掉以后会变成别的文件的拒绝：以点或空格结尾的名字、越过根的 `..`。`NUL` 去掉前缀后是设备，头文件里写明，不查。`append` 加的是 `/`，前缀后面系统不认，所以先 `normalize` 再接 |
+| `\\.\…`、`\\?\Volume{…}\…`、`\??\…`、`//server/pipe/…`、`//server/mailslot/…` | 设备。`\??\C:\a` 能直接打开 `C:\a`；`//localhost/pipe/a` 打开的是命名管道（实测），这两个名字不能用作共享名 | 不是文件路径：各部分为空，不是绝对路径，`normalize`、`relative` 拒绝。`append` 不会拼出这样的路径（`/` 加 `??/a`），`normalize` 也不会（`/a/../??/b`） |
 | `//server`、`///a/b`、`//server/../a`；服务器名以 `.` 或 `?` 开头 | 没有共享名或服务器名，不能当文件用 | 同上。`append` 可以给 `//server` 接上共享名 |
 | `//server//share/a` | 能打开，但再接 `/../b` 会得到 `//server/b`，离开了共享 | 同上：拒绝比猜好 |
 | `//server/share` 的上一级 | `..` 不能越过共享 | 它是根：名字和上一级都为空，和 `C:/`、`/` 一样 |
@@ -778,8 +778,8 @@ LNV_API LnvResult lnv_file_path_normalize(LnvStr path, LnvStrBuf *out);
 /**
  * How to get from the folder `from` to `path`: ("/a/b", "/a/c/d") -> "../c/d"; "." if they are the same.
  * Both must be absolute, or both relative to the same folder, or both start at the root of the current drive ("/a" on
- * Windows). Names are compared exactly, so on a disk that ignores case the way can be longer than needed, but it is
- * right; on Windows the drive letter, server and share are compared without regard to the case of A-Z.
+ * Windows). Names are compared exactly, so on a disk that ignores case the way can be longer than needed, but it
+ * leads there; on Windows the drive letter, server and share are compared without regard to the case of A-Z.
  * @thread any-thread
  * @return LNV_OK, LNV_ERR_NOT_FOUND (there is no way: another drive or share, or `from` starts with more ".."),
  *         LNV_ERR_INVALID_ARGUMENT (one absolute and one not, or as lnv_file_path_normalize), LNV_ERR_LIMIT_EXCEEDED
@@ -809,7 +809,7 @@ lnv_strbuf_destroy(&rel);
 - 名字开头的点不算扩展名：`.profile`、`..a` 都没有扩展名。
 - `normalize`、`relative` 的输入不能是 `out` 的一部分，写错了返回 `INVALID_ARGUMENT`，不会得到乱掉的结果。`append` 可以，与 `lnv_strbuf_append` 相同。
 - `append` 不限长度，和 `lnv_strbuf_append` 一样；上限在用这个路径的函数里查。
-- 相对路径比较名字时区分大小写：结果可能绕一段（`../../Users/…`），但一定对。NTFS 的大小写规则在磁盘上，字符串计算里不知道。
+- 相对路径比较名字时区分大小写：结果可能绕一段（`../../Users/…`），但能走到。NTFS 的大小写规则在磁盘上，字符串计算里不知道。`from` 里有链接时，系统从链接指向的地方算起，就走不到了（实测）；macOS 的 `/tmp`、`/var` 本身就是链接。
 - 不做“解析出真实路径”（`realpath`）：判断是不是同一个文件用文件标识（§4.3）。
 
 ### 5.3 自然排序
@@ -1165,7 +1165,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | `lnv_fs_write_all` | 2 KB | 从设置存储搬来，用设置存储的程序净增约 0 |
 | 复制文件 | 2.5 KB | |
 | 删除整个文件夹 | 2 KB | |
-| 路径字符串、自然排序 | 3 KB | 实测 4.5 KB（路径 4.0，排序 0.4）。Windows 的各种路径形式（§5.1 的表）占 1.1 KB，参数检查的文字和调用占 0.3 KB，定预算时都没有算进去 |
+| 路径字符串、自然排序 | 3 KB | 实测 4.7 KB（路径 4.3，排序 0.4）。Windows 的各种路径形式（§5.1 的表）占 1.3 KB，参数检查的文字和调用占 0.3 KB，定预算时都没有算进去 |
 | URL | 5 KB | 拖放改用它之后减少约 0.7 KB |
 | MIME | 1.5 KB + 表 3 KB | 表超过 3 KB 就要删条目 |
 | 常用文件夹 | 2.5 KB | |

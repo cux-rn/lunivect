@@ -23,6 +23,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 static bool separator(const FilePathRules *r, char c) { return c == '/' || (r->windows && c == '\\'); }
 
+static bool has_prefix(const FilePathRules *r, LnvStr path)
+{
+    return path.len > 3u && separator(r, path.ptr[0]) && separator(r, path.ptr[1]) && path.ptr[2] == '?' && separator(r, path.ptr[3]);
+}
+
 static bool text_is(LnvStr s, const char *text) { return lnv_str_eq(s, lnv_str_from_cstr(text)); }
 
 static void check_parts(const FilePathRules *r, LnvStr path)
@@ -131,8 +136,9 @@ static void check_rules(const FilePathRules *r, LnvStr from, LnvStr path)
         if (from_ok == LNV_OK) {
             ENSURE(r->is_absolute(lnv_strbuf_view(&c)) == r->is_absolute(from));
             result = r->normalize(lnv_strbuf_view(&c), &d);
-            /* "/a" and "../??/b" are a device, which only shows when the ".." is gone */
-            ENSURE(result == LNV_OK || result == LNV_ERR_LIMIT_EXCEEDED || (r->windows && root_of(r, lnv_strbuf_view(&a)) == 1u));
+            /* "/a" and "../??/b" are a device, which only shows when the ".." is gone; behind "\\?\" more is refused */
+            ENSURE(result == LNV_OK || result == LNV_ERR_LIMIT_EXCEEDED ||
+                   (r->windows && (root_of(r, lnv_strbuf_view(&a)) == 1u || has_prefix(r, from))));
             ENSURE(result != LNV_OK || root_of(r, lnv_strbuf_view(&d)) == root_of(r, lnv_strbuf_view(&a)));
         }
     }

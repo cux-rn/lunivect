@@ -112,7 +112,7 @@ lnv_strbuf_destroy(&path);
 lnv_strbuf_destroy(&entry);
 ```
 
-`lnv_file_path_append` 不接受绝对路径，在 Windows 上也不接受带 `:` 的名字（`C:x`、`a.txt:流`），所以拼接不会悄悄指到别处。它允许 `..`：来自文件或网络的名字先用 `lnv_path_normalize` 检查。
+`lnv_file_path_append` 不接受绝对路径，在 Windows 上也不接受带 `:` 的名字（`C:x`、`a.txt:流`），所以拼接不会悄悄指到别处。它允许 `..`，所以来自文件或网络的名字要先检查：不该有 `..` 的用 `lnv_path_normalize`（它拒绝越界的路径）；像上面的播放列表这样本来就可以有 `..` 的，拼接、化简之后看结果是否还在允许的文件夹里（比较时文件夹后面要有 `/`，`/music2` 不在 `/music` 里），并且只打开化简出来的路径。
 
 给人看的名字用 `lnv_str_cmp_natural` 排序，数字按大小比，`track 2` 在 `track 10` 前面。其余按码位，中文不是按拼音。
 

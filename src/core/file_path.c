@@ -74,9 +74,18 @@ static LNV_FILE_PATH_NOINLINE_ bool file_path_is_device_(LnvStr path)
     return s[1] == '?' && s[2] == '?';
 }
 
+/* `word` in lower case. */
+static LNV_FILE_PATH_NOINLINE_ bool file_path_is_word_(LnvStr name, const char *word)
+{
+    size_t i;
+    for (i = 0u; i < name.len && word[i] != '\0' && (name.ptr[i] | 0x20) == word[i]; ++i) {}
+    return i == name.len && word[i] == '\0';
+}
+
 static void file_path_root_(LnvStr path, FilePathRoot_ *root)
 {
     const char *s = path.ptr;
+    LnvStr share;
     const bool device = file_path_is_device_(path);
     size_t at = device ? 4u : 0u;           /* "\\?\C:\a" is "C:\a" */
     root->kind = device ? FILE_PATH_NONE_ : FILE_PATH_PLAIN_;
@@ -105,7 +114,9 @@ static void file_path_root_(LnvStr path, FilePathRoot_ *root)
     if (at >= path.len || file_path_is_separator_(s[at]) || s[at] == '.' || s[at] == '?') return;
     (void)file_path_next_(path, &at);
     if (at + 1u >= path.len || file_path_is_separator_(s[at + 1u])) return;
-    if (file_path_dots_(file_path_next_(path, &at)) != 0u) return;
+    share = file_path_next_(path, &at);
+    /* "//server/pipe/a" is the device "\\.\pipe\a" of that computer. */
+    if (file_path_dots_(share) != 0u || file_path_is_word_(share, "pipe") || file_path_is_word_(share, "mailslot")) return;
     root->kind = FILE_PATH_SHARE_;
     root->end = at;
 }
@@ -241,6 +252,10 @@ static LnvResult file_path_write_(LnvStr path, char *out, size_t *out_root, size
         const LnvStr name = file_path_next_(path, &at);
         const size_t dots = file_path_dots_(name);
         if (name.len == 0u) break;
+#if LNV_FILE_PATH_WINDOWS_
+        /* Behind "\\?\" Windows leaves the drive or the share with "..", and "a." is another file than "a". */
+        if (root.begin > 1u && (dots == 2u ? names == 0u : dots == 0u && (name.ptr[name.len - 1u] == '.' || name.ptr[name.len - 1u] == ' '))) return LNV_ERR_INVALID_ARGUMENT;
+#endif
         if (dots == 1u || (dots == 2u && names == 0u && start > 0u)) continue;
         if (dots == 2u && names > 0u) {
             --names;

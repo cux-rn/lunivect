@@ -46,11 +46,18 @@ typedef struct RefPath {
     int count;
     char names[REF_NAMES][REF_BYTES];
     bool colon;             /* where Windows does not allow it */
+    bool other;             /* behind the prefix "\\\\?\\", and something else than the same path without it */
 } RefPath;
 
 static void ref_add(char *text, const char *more) { memcpy(text + strlen(text), more, strlen(more) + 1u); }
 static bool ref_letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 static char ref_upper(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 32) : c; }
+
+static bool ref_word(const char *text, const char *upper)
+{
+    while (*upper != '\0' && ref_upper(*text) == *upper) { ++text; ++upper; }
+    return *text == *upper;
+}
 
 /* Take one name from the front of `*rest`; false if there is none. */
 static bool ref_take(const char **rest, char *out)
@@ -68,7 +75,7 @@ static void ref_share(RefPath *p, const char **rest)
     p->kind = 'x';
     if (**rest == '/' || !ref_take(rest, server) || strncmp(*rest, "//", 2) == 0 || !ref_take(rest, share)) return;
     if (server[0] == '.' || server[0] == '?') return;
-    if (strcmp(share, ".") == 0 || strcmp(share, "..") == 0) return;
+    if (strcmp(share, ".") == 0 || strcmp(share, "..") == 0 || ref_word(share, "PIPE") || ref_word(share, "MAILSLOT")) return;
     p->kind = 's';
     p->colon = strchr(server, ':') != NULL || strchr(share, ':') != NULL;
     (void)snprintf(p->root, sizeof(p->root), "//%s/%s", server, share);
@@ -86,6 +93,7 @@ static void ref_split(bool windows, const char *text, RefPath *p)
     char copy[4 * REF_BYTES];
     const char *rest = copy;
     size_t i;
+    int depth = 0;
     memset(p, 0, sizeof(*p));
     p->kind = 'r';
     for (i = 0; text[i] != '\0'; ++i) copy[i] = windows && text[i] == '\\' ? '/' : text[i];
@@ -116,8 +124,16 @@ static void ref_split(bool windows, const char *text, RefPath *p)
     if (p->kind == '/') p->root[0] = '/';
     if (p->kind == 'x') return;
     while (ref_take(&rest, p->names[p->count])) {
-        if (windows && strchr(p->names[p->count], ':') != NULL) p->colon = true;
-        ++p->count;
+        const char *name = p->names[p->count++];
+        const char last = name[strlen(name) - 1u];
+        if (windows && strchr(name, ':') != NULL) p->colon = true;
+        if (!windows || strncmp(copy, "//?/", 4) != 0 || strcmp(name, ".") == 0) continue;
+        if (strcmp(name, "..") != 0) {
+            ++depth;
+            if (last == '.' || last == ' ') p->other = true;
+        } else if (--depth < 0) {
+            p->other = true;
+        }
     }
 }
 
@@ -137,7 +153,7 @@ static void ref_resolve(RefPath *p)
 
 static bool ref_valid(const RefPath *p)
 {
-    return p->kind != 'x' && p->kind != 'c' && !p->colon;
+    return p->kind != 'x' && p->kind != 'c' && !p->colon && !p->other;
 }
 
 static void ref_join(char *out, const char *root, int up, char (*names)[REF_BYTES], int count)
@@ -261,6 +277,10 @@ static void test_file_path_parts(void)
         {"C:/", true, "", "", "", ""},
         {"C:\\\\", true, "", "", "", ""},
         {"C:/a", true, "C:/", "a", "a", ""},
+        {"A:/a", true, "A:/", "a", "a", ""},
+        {"Z:/a", true, "Z:/", "a", "a", ""},
+        {"a:/a", true, "a:/", "a", "a", ""},
+        {"z:/a", true, "z:/", "a", "a", ""},
         {"c:\\\\a\\", true, "c:\\", "a", "a", ""},
         {"C:/a/b.c", true, "C:/a", "b.c", "b", "c"},
         {"//server/share", true, "", "", "", ""},
@@ -279,6 +299,10 @@ static void test_file_path_parts(void)
         {"C:a/b", false, "C:a", "b", "b", ""},
         {"CC:/a", false, "CC:", "a", "a", ""},
         {"1:/a", false, "1:", "a", "a", ""},
+        {"@:/a", false, "@:", "a", "a", ""},
+        {"[:/a", false, "[:", "a", "a", ""},
+        {"`:/a", false, "`:", "a", "a", ""},
+        {"{:/a", false, "{:", "a", "a", ""},
         /* a second content of a file */
         {"a.exe:b.txt", false, "", "a.exe:b.txt", "a.exe:b.txt", ""},
         {"C:/a.b/c.d:e", true, "C:/a.b", "c.d:e", "c.d:e", ""},
@@ -294,6 +318,10 @@ static void test_file_path_parts(void)
         {"//../share/a", false, "", "", "", ""},
         {"//server/./a", false, "", "", "", ""},
         {"\\\\.\\pipe\\a", false, "", "", "", ""},
+        {"\\\\server\\pipe\\a", false, "", "", "", ""},
+        {"//server/Pipe", false, "", "", "", ""},
+        {"//server/MAILSLOT/a", false, "", "", "", ""},
+        {"\\\\?\\UNC\\server\\PIPE\\a", false, "", "", "", ""},
         {"//./C:/a", false, "", "", "", ""},
         {"//.", false, "", "", "", ""},
         {"\\\\?\\", false, "", "", "", ""},
@@ -316,6 +344,9 @@ static void test_file_path_parts(void)
         {"/?" "?/C:/a", false, "", "", "", ""},
         {"\\?" "?", false, "", "", "", ""},
         /* but these are */
+        {"//server/pipes/a", true, "//server/pipes", "a", "a", ""},
+        {"//server/pip/a", true, "//server/pip", "a", "a", ""},
+        {"//pipe/server/a", true, "//pipe/server", "a", "a", ""},
         {"/?" "?a/b", false, "/?" "?a", "b", "b", ""},
         {"/?/a", false, "/?", "a", "a", ""},
     };
@@ -455,14 +486,18 @@ static void test_file_path_normalize(void)
         {"a\\b/c\\", "a/b/c"}, {"\\a\\..\\b", "/b"}, {"c:\\", "C:/"}, {"c:\\a", "C:/a"}, {"C:/a/../..", "C:/"}, {"C://a", "C:/a"},
         {"\\\\server\\share", "//server/share"}, {"//server/share/", "//server/share"}, {"//server/share//a/..", "//server/share"},
         {"//server/share/../../a", "//server/share/a"}, {"//Server/Share/a", "//Server/Share/a"},
-        {"\\\\?\\c:\\a\\", "C:/a"}, {"\\\\?\\C:\\", "C:/"}, {"\\\\?\\C:\\a\\..\\..\\b", "C:/b"}, {"//?/C:/a", "C:/a"},
-        {"\\\\?\\UNC\\server\\share\\a", "//server/share/a"}, {"\\\\?\\Unc\\server\\share\\..", "//server/share"},
+        {"\\\\?\\c:\\a\\", "C:/a"}, {"\\\\?\\C:\\", "C:/"}, {"\\\\?\\C:\\a\\..\\b\\.", "C:/b"}, {"//?/C:/a", "C:/a"},
+        {"\\\\?\\UNC\\server\\share\\a", "//server/share/a"}, {"\\\\?\\Unc\\server\\share\\a\\..", "//server/share"},
         {"C:/con", "C:/con"}, {"a?", "a?"}, {"C:/a. ", "C:/a. "}, {"/a?" "?/b", "/a?" "?/b"}, {"a/?" "?/b", "a/?" "?/b"},
         /* the current folder of a drive, and names that would become a drive */
         {"C:", NULL}, {"C:a", NULL}, {"C:..", NULL}, {"a/../C:/b", NULL}, {"./C:/b", NULL}, {"./C:", NULL}, {"/C:/b", NULL}, {"C:/a/../D:/b", NULL},
         /* the second content of a file */
         {"a:b", NULL}, {"C:/a:b/c", NULL}, {"a.txt::$DATA", NULL}, {"//server:80/share/a", NULL}, {"//server/C:/a", NULL}, {"a:b/..", NULL},
+        /* behind the prefix ".." leaves the drive or the share, and "a." is another file than "a" */
+        {"\\\\?\\C:\\..", NULL}, {"\\\\?\\C:\\a\\..\\..\\b", NULL}, {"//?/UNC/server/share/../../other/a", NULL}, {"\\\\?\\UNC\\server\\share\\..", NULL},
+        {"\\\\?\\C:\\a.", NULL}, {"\\\\?\\C:\\a \\b", NULL}, {"\\\\?\\C:\\...", NULL}, {"\\\\?\\C:\\a.\\..\\b", NULL}, {"//?/UNC/server/share/a.", NULL},
         /* devices and what is not complete */
+        {"//server/pipe/a", NULL}, {"\\\\localhost\\Mailslot\\a", NULL}, {"//?/UNC/localhost/pipe/a", NULL},
         {"\\\\.\\pipe\\a", NULL}, {"\\\\?\\C:", NULL}, {"\\\\?\\C:a", NULL}, {"\\\\?\\Volume{0}\\a", NULL}, {"\\\\?\\UNC\\server", NULL},
         {"\\\\?\\UNC\\?\\C:\\a", NULL}, {"\\\\?\\UNC\\.\\pipe\\a", NULL}, {"//server", NULL}, {"//", NULL}, {"///a/b", NULL}, {"//server//share/a", NULL}, {"//server/../a", NULL},
         {"\\?" "?\\C:\\a", NULL}, {"\\?" "?\\pipe\\a", NULL}, {"/a/../?" "?/pipe/a", NULL}, {"/./?" "?", NULL},
@@ -537,7 +572,7 @@ static void test_file_path_relative(void)
         {"C:/a", "D:/a", LNV_ERR_NOT_FOUND, ""}, {"C:/a", "//server/share/a", LNV_ERR_NOT_FOUND, ""}, {"//server/share", "C:/", LNV_ERR_NOT_FOUND, ""},
         {"//server/share/a", "\\\\SERVER\\Share\\b", LNV_OK, "../b"}, {"//server/share", "//server/share/a", LNV_OK, "a"},
         {"//server/share/a", "//server/share", LNV_OK, ".."}, {"//server/share", "//server/share2/a", LNV_ERR_NOT_FOUND, ""},
-        {"//server/a/b", "//server/c/b", LNV_ERR_NOT_FOUND, ""}, {"//s/\xC3\xA4", "//s/\xC3\x84", LNV_ERR_NOT_FOUND, ""}, {"//s/@", "//s/`", LNV_ERR_NOT_FOUND, ""}, {"//s/{", "//s/[", LNV_ERR_NOT_FOUND, ""},
+        {"//server/a/b", "//server/c/b", LNV_ERR_NOT_FOUND, ""}, {"//s/\xC3\xA4", "//s/\xC3\x84", LNV_ERR_NOT_FOUND, ""}, {"//s/@", "//s/`", LNV_ERR_NOT_FOUND, ""}, {"//a/Z", "//A/z", LNV_OK, "."}, {"Z:/", "z:/", LNV_OK, "."}, {"//s/{", "//s/[", LNV_ERR_NOT_FOUND, ""},
         {"\\\\?\\C:\\a", "C:/a/b", LNV_OK, "b"}, {"C:/A", "C:/a", LNV_OK, "../a"},
         {"/a", "C:/a", NS, ""}, {"C:/a", "/a", NS, ""}, {"a", "C:/a", NS, ""}, {"C:/a", "a", NS, ""},
         {"C:", "C:/a", NS, ""}, {"C:/a", "C:b", NS, ""}, {"C:/a", "C:/a/D:/b", NS, ""}, {"//server", "//server/share", NS, ""}, {"C:/a", "\\\\.\\pipe\\a", NS, ""},
@@ -556,6 +591,12 @@ static void test_file_path_relative(void)
         LNV_CHECK_EQ_INT(r->relative(S("a"), S("a"), NULL), NS);
         LNV_CHECK_EQ_INT(r->relative(lnv_str_make(NULL, 1u), S("a"), &b), NS);
         LNV_CHECK_EQ_INT(r->relative(S("a"), lnv_str_make(NULL, 1u), &b), NS);
+        LNV_CHECK_OK(lnv_strbuf_append(&b, S("a/b")));      /* neither can be a part of the result */
+        LNV_CHECK_EQ_INT(r->relative(lnv_strbuf_view(&b), S("a"), &b), NS);
+        LNV_CHECK_EQ_U64(b.len, 0u);
+        LNV_CHECK_OK(lnv_strbuf_append(&b, S("a/b")));
+        LNV_CHECK_EQ_INT(r->relative(S("a"), lnv_str_make(b.data + 2, 1u), &b), NS);
+        LNV_CHECK_EQ_U64(b.len, 0u);
         for (i = 0; i < 2u; ++i) {   /* 1365 times "../" and one letter are 4096 bytes, one more folder is too much */
             const size_t folders = 1365u + i;
             size_t k;
@@ -696,8 +737,8 @@ static void test_file_path_random(void)
             ok = result == expected && strcmp(lnv_strbuf_cstr(&a), want) == 0;
             if (ok && result == LNV_OK) {   /* go there: from the folder along the result is the path */
                 ++found;
-                lnv_strbuf_clear(&b);
-                ok = lnv_strbuf_append_cstr(&b, from) == LNV_OK && r->append(&b, lnv_strbuf_view(&a)) == LNV_OK &&
+                /* `from` in one spelling: behind the prefix of Windows nothing may be added to it as it is. */
+                ok = r->normalize(S(from), &b) == LNV_OK && r->append(&b, lnv_strbuf_view(&a)) == LNV_OK &&
                      r->normalize(lnv_strbuf_view(&b), &c) == LNV_OK && ref_normalize(r->windows, path, full) == LNV_OK &&
                      !r->is_absolute(lnv_strbuf_view(&a));
                 if (ok) ok = r->windows && (full[0] == '/' && full[1] == '/') ? ref_same_root(lnv_strbuf_cstr(&c), full) : strcmp(lnv_strbuf_cstr(&c), full) == 0;
@@ -854,7 +895,7 @@ static void test_file_path_as_windows_says(void)
         ref_add(text, start);
         while (count-- > 0u) {
             const uint32_t pick = fpt_random(&seed, (uint32_t)LNV_ARRAY_COUNT(names));
-            /* Windows takes server and share away with ".." behind the prefix; we do not. */
+            /* Behind the prefix Windows takes server and share away with ".."; we refuse that (see the examples). */
             if (pick == 3u) { if (up == 0u && start[2] == '?') continue; if (up > 0u) --up; } else if (pick != 4u) ++up;
             ref_add(text, fpt_random(&seed, 3u) == 0u ? "\\" : "/");
             ref_add(text, names[pick]);
