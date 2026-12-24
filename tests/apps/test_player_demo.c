@@ -19,6 +19,7 @@
 #include "lunivect/render2d.h"
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_widgets.h"
 
 #include <locale.h>
@@ -76,6 +77,7 @@ static void test_player_demo_functional(void)
         cd.flags |= LNV_CONTEXT_CHECK_THREAD;
         LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
         LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(ui, NULL));
 
         memset(&po, 0, sizeof(po));
         po.use_binary = (pass == 1);
@@ -135,6 +137,29 @@ static void test_player_demo_functional(void)
         LNV_CHECK(st.filtered_count > 1000u && st.filtered_count < 10000u);
         LNV_CHECK_OK(lnv_player_set_filter(&st, "", &search_ms));
         LNV_CHECK_EQ_U64(st.filtered_count, 20000u);
+
+        /* A track changes places, and the one that is playing is the same as before. The search finds some, and then none can. */
+        {
+            const uint32_t row = 2u;
+            step_ui_frame_(ui, 1120.0f, 700.0f, 20);
+            LNV_CHECK_OK(lnv_list_view_set_selection(ui, st.n_list, &row, 1u)); /* and plays */
+            step_ui_frame_(ui, 1120.0f, 700.0f, 22);
+            LNV_CHECK_EQ_U64(st.current_track_idx, 2u);
+            LNV_CHECK_OK(lnv_ui_move_selected(ui, st.n_list, 2));
+            step_ui_frame_(ui, 1120.0f, 700.0f, 24);
+            LNV_CHECK_EQ_U64(st.tracks[2].id, 3u);
+            LNV_CHECK_EQ_U64(st.tracks[3].id, 4u);
+            LNV_CHECK_EQ_U64(st.tracks[4].id, 2u);
+            LNV_CHECK_EQ_U64(st.current_track_idx, 4u);
+            LNV_CHECK(lnv_list_view_is_selected(ui, st.n_list, 4u));
+            LNV_CHECK_OK(lnv_player_set_filter(&st, "Opus", &search_ms));
+            step_ui_frame_(ui, 1120.0f, 700.0f, 26);
+            LNV_CHECK_EQ_INT(lnv_ui_move_selected(ui, st.n_list, 1), LNV_ERR_PRECONDITION);
+            LNV_CHECK_OK(lnv_player_set_filter(&st, "", &search_ms));
+            step_ui_frame_(ui, 1120.0f, 700.0f, 28);
+            LNV_CHECK_OK(lnv_ui_move_selected(ui, st.n_list, -2));
+            LNV_CHECK_EQ_U64(st.tracks[2].id, 2u);
+        }
 
         /* Waveform peak pyramid built via real Media decode -> LnvAudioWaveformBuilder. */
         LNV_REQUIRE(st.waveform != NULL);

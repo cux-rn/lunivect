@@ -40,7 +40,6 @@ if(TARGET Lunivect::App AND TARGET lunivect_player_demo_core)
         target_link_libraries(lunivect-player-demo PRIVATE m)
     endif()
     lnv_apply_defaults(lunivect-player-demo)
-    lnv_test_drag_zero_link(lunivect-player-demo)
 
     if(LNV_BUILD_TESTS AND TARGET SDL3::SDL3-static)
         if(APPLE)
