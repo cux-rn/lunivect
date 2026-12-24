@@ -1364,7 +1364,8 @@ LNV_API LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSo
 
 /**
  * Take back the item from lnv_media_player_queue_next. Its source is free after `LNV_MEDIA_EVENT_ITEM_RELEASED`, which
- * waits for a read in progress.
+ * waits for a read in progress. In the last moments of the current item, `LNV_MEDIA_PLAYER_LOOP` may then need a short gap
+ * for its next round.
  *
  * @thread owner-thread
  * @ownership Does not free the source at once; see lnv_media_player_queue_next.

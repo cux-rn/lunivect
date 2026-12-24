@@ -1631,7 +1631,6 @@ static LnvResult mp_place_next_locked_(LnvMediaPlayer *p)
     o->seam = fd.prev_frame;
     o->plan_end = end;
     o->plan_fade = fade;
-    o->cmd = LNV_AUDIO_STREAM_STOPPED; /* whether it is paused has to be said again */
     return LNV_OK;
 }
 

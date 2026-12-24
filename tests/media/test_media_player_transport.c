@@ -7427,7 +7427,7 @@ static void test_operations_before_a_fade(void)
             const TpItemEvent_ *started, *released;
             LNV_CHECK_OK(lnv_media_player_seek(q.g.player, 0, LNV_MEDIA_SEEK_EXACT));
             LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.25f));
-            (void)tp_pos_(&q.g); /* the stream of the next item has a stretcher now */
+            tq_run_(&q, 50); /* the stream of the next item has a stretcher now */
             LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 2.0f));
             tq_run_(&q, 1700);
             started = tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u);
