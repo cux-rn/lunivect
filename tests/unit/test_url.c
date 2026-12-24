@@ -395,6 +395,7 @@ static void test_resolve(void)
     UT_RESOLVE("http://a", "g", "http://a/g");
     UT_RESOLVE("http://a", "", "http://a");
     UT_RESOLVE("http://a?q", "g", "http://a/g");
+    UT_RESOLVE("http://a-long-name-for-a-computer.example", "g", "http://a-long-name-for-a-computer.example/g");      /* longer than both */
     UT_RESOLVE("http://a?", "", "http://a?");
     UT_RESOLVE("http://a/b?q#f", "", "http://a/b?q");
     UT_RESOLVE("http://a/b?q", "?", "http://a/b?");

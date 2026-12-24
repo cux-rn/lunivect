@@ -210,6 +210,7 @@ static const MimeData mm_data[] = {
     {MM_BYTES("PK\3\4\x14\0"), "application/zip", "odp", ODF "presentation"},
     {MM_BYTES("PK\3\4\x14\0"), "application/zip", "epub", "application/epub+zip"},
     {MM_BYTES(ZIP_MIMETYPE "application/epub+zipPK\3\4"), "application/epub+zip", "zip", "application/epub+zip"},
+    {MM_BYTES("PK\3\4\x14\0\0\0\0\0\0\0\0\0\1\2\3\4\x14\0\0\0\x14\0\0\0\x08\0\0\0type.txt" "application/epub+zipPK\3\4"), "application/zip", "zip", "application/zip"},
     {MM_BYTES(ZIP_MIMETYPE ODF "textPK\3\4"), ODF "text", "odt", ODF "text"},
     {MM_BYTES(ZIP_MIMETYPE ODF "spreadsheetPK\3\4"), ODF "spreadsheet", "docx", ODF "spreadsheet"},
     {MM_BYTES(ZIP_MIMETYPE ODF "presentationPK\3\4"), ODF "presentation", "odp", ODF "presentation"},
