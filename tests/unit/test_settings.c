@@ -2065,6 +2065,8 @@ static void test_settings_text_of_before(void)
         "\"a.unsigned\":1.8446744073709552e+19,\"a.text\":\"\xE4\xBD\xA0\\n\\u0001\\\"/\",\"a.list\":[\"x\",\"\"],\"a.none\":[]}}\n";
     static const char *const refused[] = {
         "{\"version\":1.0,\"schema_version\":1,\"values\":{}}", "{\"version\":1,\"schema_version\":1.0,\"values\":{}}",
+        "{\"version\":0,\"schema_version\":1,\"values\":{}}", "{\"version\":1,\"schema_version\":0,\"values\":{}}",
+        "{\"version\":-1,\"schema_version\":1,\"values\":{}}", "{\"version\":1,\"schema_version\":4294967296,\"values\":{}}",
         "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":1,\"a\":1}}", "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":1e999}}",
         "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":null}}", "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":{}}}",
         "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":\"x\\u0000\"}}", "{\"version\":1,\"schema_version\":1,\"values\":{\"a\\u0000\":1}}",
@@ -2097,6 +2099,16 @@ static void test_settings_text_of_before(void)
     lnv_strbuf_clear(&out);
     LNV_CHECK_OK(lnv_settings_save_json(s, LNV_SETTINGS_LAYER_USER, &out));
     LNV_CHECK(strcmp(lnv_strbuf_cstr(&out), after) == 0);   /* none of them changed anything */
+    for (i = 0; i < 2u; ++i) {   /* one key too many, and as many as possible */
+        const uint32_t count = LNV_SETTINGS_MAX_KEYS + 1u - i;
+        uint32_t k;
+        lnv_strbuf_clear(&out);
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&out, "{\"version\":1,\"schema_version\":1,\"values\":{"));
+        for (k = 0; k < count; ++k) (void)lnv_strbuf_appendf(&out, "%s\"k%u\":%u", k == 0u ? "" : ",", k, k);
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&out, "}}"));
+        LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, out.data, out.len, &rep), i == 0u ? LNV_ERR_INVALID_DATA : LNV_OK);
+        LNV_CHECK(rep.corrupt == (i == 0u));
+    }
     lnv_strbuf_destroy(&out);
     lnv_settings_destroy(s);
     lnv_context_destroy(ctx);
