@@ -419,8 +419,8 @@ static void re_move_(LnvUi *ui)
 
 static void re_fill_(LnvUi *ui, LnvNode n, float v)
 {
-    (void)lnv_node_set_float(ui, n, re_.tag, v);
-    if (re_.moves != M_NONE) re_move_(ui);
+    if (re_.moves != M_NONE) re_move_(ui); /* and nothing else, so that this is all that is left */
+    else (void)lnv_node_set_float(ui, n, re_.tag, v);
     re_called_();
 }
 
@@ -1699,8 +1699,9 @@ static void test_rows_without_memory(void)
 /* ---- Rows that change what has been laid out already ---------------------------------------- */
 
 /* A row changes the panels before and after its view while these are laid out (KI-2047). `where`: 0 the main tree, 1 a popup,
- * 2 another viewport. */
-static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how)
+ * 2 another viewport, 3 another viewport whose place in the main tree is not shown. `again`: the row is there and is filled once
+ * more, which marks nothing else. */
+static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how, bool again)
 {
     const float before = how == M_HEIGHT ? 50.0f : (how == M_ALIGN ? 10.0f : 0.0f);
     LnvNode col = {0u};
@@ -1725,20 +1726,29 @@ static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how)
         pd.placement = LNV_POPUP_CENTER;
         LNV_CHECK_OK(lnv_ui_open_popup(re_.ui, &pd));
     } else {
-        LNV_CHECK_OK(lnv_node_append(re_.ui, lnv_ui_root(re_.ui), col));
+        LnvNode place = lnv_ui_root(re_.ui);
+        for (i = 0u; where == 3u && i < 2u; ++i) {
+            LnvNode n = {0u};
+            LNV_CHECK_OK(lnv_node_create(re_.ui, LNV_WIDGET_COLUMN, &n));
+            if (i == 0u) LNV_CHECK_OK(lnv_node_set_enum(re_.ui, n, LNV_PROP_VISIBILITY, 2u));
+            LNV_CHECK_OK(lnv_node_append(re_.ui, place, n));
+            place = n;
+        }
+        LNV_CHECK_OK(lnv_node_append(re_.ui, place, col));
     }
-    if (where == 2u) {
+    if (where >= 2u) {
         LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
         m.width = 300.0f;
         m.height = 400.0f;
         LNV_CHECK_OK(lnv_ui_viewport_create_(re_.ui, col, "Another", lnv_rect(0.0f, 0.0f, 300.0f, 400.0f), &m, &vp));
     }
-    LNV_CHECK_OK(re_set_delegate_(v, false));
+    if (!again) LNV_CHECK_OK(re_set_delegate_(v, false));
     (void)re_settle_();
     LNV_CHECK_NEAR(lnv_node_bounds(re_.ui, re_.view[v]).y, 10.0f, 0.01f);
 
     re_.moves = how;
-    LNV_CHECK_OK(re_set_delegate_(v, true));
+    if (again) re_tell_(&re_.model[0], LNV_LIST_CHANGE_UPDATE, 1u, 1u, 0u);
+    else LNV_CHECK_OK(re_set_delegate_(v, true));
     (void)re_settle_();
     LNV_CHECK_EQ_INT((int)re_.moves, (int)M_NONE);
     col_r = lnv_node_bounds(re_.ui, col);
@@ -1754,7 +1764,7 @@ static bool re_rows_move_others_(uint32_t v, uint32_t where, uint32_t how)
             }
         }
     }
-    if (!same) printf("  view %u, place %u, change %u: not where they belong\n", (unsigned)v, (unsigned)where, (unsigned)how);
+    if (!same) printf("  view %u, place %u, change %u, again %u: not where they belong\n", (unsigned)v, (unsigned)where, (unsigned)how, (unsigned)again);
     if (how == M_REMOVE) {
         for (i = 0u; i < 2u; ++i) lnv_node_destroy(re_.ui, re_.beside[i]);
     }
@@ -1767,8 +1777,12 @@ static void test_rows_move_others(void)
     static const uint32_t views[] = {V_LIST, V_TILES, V_HEIGHTS, V_TREE, V_TABLE};
     uint32_t i, where, how, wrong = 0u;
     for (i = 0u; i < 5u; ++i) {
-        for (where = 0u; where < 3u; ++where) {
-            for (how = M_HEIGHT; how < M_COUNT; ++how) wrong += re_rows_move_others_(views[i], where, how) ? 0u : 1u;
+        for (where = 0u; where < 4u; ++where) {
+            for (how = M_HEIGHT; how < M_COUNT; ++how) {
+                wrong += re_rows_move_others_(views[i], where, how, false) ? 0u : 1u;
+                if (views[i] <= V_HEIGHTS) continue; /* a list fills it at once, and not while it is laid out */
+                wrong += re_rows_move_others_(views[i], where, how, true) ? 0u : 1u;
+            }
         }
     }
     LNV_CHECK_EQ_U64(wrong, 0u);

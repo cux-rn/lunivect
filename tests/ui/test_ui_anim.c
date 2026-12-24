@@ -1061,6 +1061,23 @@ static void test_play_while_read_only(void)
     LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
     LNV_CHECK_OK(lnv_anim_cancel(f.driver, h)); /* it was waiting */
     LNV_CHECK_EQ_INT(f.cancelled, 1);
+
+    /* One that shows its first value while it waits goes there at once, and not by the value without it. */
+    d.fill_mode = LNV_ANIM_FILL_BACKWARDS;
+    LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+    uat_step(&f, 0);
+    uat_step(&f, 150);
+    UAT_ANIM(&f, 0.5f, 3);
+    f.victim = h;
+    f.act = UA_PLAY;
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.node, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.node, LNV_PROP_WIDTH, lnv_length_auto()));
+    uat_step(&f, 0);
+    LNV_CHECK_EQ_INT(f.act, UA_NOTHING);
+    told = f.told;
+    uat_step(&f, 10);
+    UAT_ANIM(&f, 0.8f, 4);
+    LNV_CHECK_EQ_INT(f.told, told + 1);
     uat_close(&f);
 }
 
@@ -1185,7 +1202,7 @@ static void test_told_of_the_start_of_lists(void)
 
 /* ==== Events of values that a handler changes meanwhile (KI-2049) ============================= */
 
-enum { UAT_CHAIN = 24 };
+enum { UAT_CHAIN = 100 }; /* enough for some to meet in the table of the queue */
 
 typedef struct UatChain {
     LnvNode node[UAT_CHAIN];

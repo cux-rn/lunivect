@@ -2674,7 +2674,53 @@ static void test_shared_grid_converges_in_popup_and_viewport(void)
     lnv_context_destroy(ctx);
 }
 
+/* What waits for a size asks for no frames meanwhile: the main tree and its popups before the first lnv_ui_begin_frame, with a
+ * viewport that has its size already. */
+static void test_vp_without_a_main_frame(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvUiHostServices host;
+    VpHostState_ hs;
+    LnvUi *ui = NULL;
+    LnvNode panel = {0u}, content = {0u};
+    LnvViewportId vp = LNV_VIEWPORT_MAIN;
+    int pass, i;
+    memset(&hs, 0, sizeof(hs));
+    host = vp_make_host_(&hs);
+    ud.host = &host;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &content));
+    LNV_CHECK_OK(lnv_node_set_length(ui, content, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    pd.content = content;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    for (pass = 0; pass < 2; ++pass) { /* with nothing to lay out, and with a viewport */
+        for (i = 0; i < 4; ++i) LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+        if (pass == 1) break;
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &panel));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), panel));
+        m.width = 200.0f;
+        m.height = 100.0f;
+        LNV_CHECK_OK(lnv_ui_viewport_create_(ui, panel, "First", lnv_rect(0.0f, 0.0f, 200.0f, 100.0f), &m, &vp));
+    }
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, panel).w, 200.0f, 0.01f);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, content).h, 0.0f, 0.01f);
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, content).h, 30.0f, 0.01f);
+    vp_step_frame_(ui, 400.0f, 300.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_viewports) = {
+    {"ui.viewports.without_a_main_frame", test_vp_without_a_main_frame},
     {"ui.viewports.lifecycle_cap_and_node_destroy", test_vp_lifecycle_cap_and_node_destroy},
     {"ui.viewports.mixed_dpi_layout_and_exclusion", test_vp_mixed_dpi_layout_and_exclusion},
     {"ui.viewports.input_routing_focus_and_tab_scoping", test_vp_input_routing_focus_and_tab_scoping},
