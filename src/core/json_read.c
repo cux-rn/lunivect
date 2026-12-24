@@ -17,7 +17,6 @@
 #include <math.h>
 #include <string.h>
 
-#define JSON_MAX_NUMBER_BYTES_ 127u   /* what lnv_parse_f64 takes */
 #define JSON_SMALL_OBJECT_ 32u        /* members; finding duplicate keys in a larger object needs memory. A power of two */
 #define JSON_NO_PARENT_ UINT32_MAX
 #define JSON_MAX_EXACT_ 9007199254740992.0   /* 2^53 */
@@ -30,7 +29,7 @@
 #endif
 
 struct LnvJsonValue {
-    uint32_t type;                    /* LnvJsonType; a key of an object that is still open: its place in the text */
+    uint32_t type;                    /* LnvJsonType; a key: its place in the text, for duplicate keys */
     uint32_t len;                     /* bytes of a string, items, members; an integer: 1 if only uint64_t holds it */
     union {
         bool b;
@@ -153,7 +152,6 @@ static LnvResult json_measure_(JsonReader_ *r, uint32_t *out_values, size_t *out
             for (++i; i < len && s[i] != '"'; ++i) {
                 if (s[i] == '\\') ++i;
             }
-            if (i > len) i = len;
             bytes += i - start;   /* without the quotes, with NUL */
             ++i;
         } else {
@@ -302,10 +300,9 @@ static LnvResult json_read_number_(JsonReader_ *r)
         ok = json_pass_digits_(r);
     }
     if (!ok) return json_fail_(r, LNV_ERR_PARSE, r->pos, "expected a digit");
-    if (r->pos - start > JSON_MAX_NUMBER_BYTES_) return json_fail_(r, LNV_ERR_LIMIT_EXCEEDED, start, "number too long");
     integer = integer && !(negative && n == 0u);
-    if (!integer && (lnv_parse_f64(r->text + start, r->pos - start, &d, NULL) != LNV_OK || !isfinite(d))) {
-        return json_fail_(r, LNV_ERR_LIMIT_EXCEEDED, start, "number too large");
+    if (!integer && lnv_parse_f64(r->text + start, r->pos - start, &d, NULL) != LNV_OK) {
+        return json_fail_(r, LNV_ERR_LIMIT_EXCEEDED, start, "number too large or too long");
     }
     v = json_push_(r, integer ? LNV_JSON_INTEGER : LNV_JSON_DOUBLE);
     if (integer) {
@@ -403,15 +400,10 @@ static LnvResult json_close_(JsonReader_ *r)
     const uint32_t count = r->used - r->open - 1u;
     const uint32_t parent = (uint32_t)v->u.parent;
     ++r->pos;
-    v->len = count;
-    if (v->type == LNV_JSON_OBJECT) {
-        uint32_t i;
-        v->len = count / 2u;
-        if ((r->flags & LNV_JSON_REJECT_DUPLICATE_KEYS) != 0u) {
-            LnvResult result = json_check_keys_(r, v + 1, v->len);
-            if (result != LNV_OK) return result;
-        }
-        for (i = 1; i < count; i += 2u) v[i].type = LNV_JSON_STRING;
+    v->len = v->type == LNV_JSON_OBJECT ? count / 2u : count;
+    if (v->type == LNV_JSON_OBJECT && (r->flags & LNV_JSON_REJECT_DUPLICATE_KEYS) != 0u) {
+        LnvResult result = json_check_keys_(r, v + 1, v->len);
+        if (result != LNV_OK) return result;
     }
     r->done -= count;
     r->used -= count;

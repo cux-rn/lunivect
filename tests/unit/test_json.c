@@ -306,6 +306,7 @@ static void test_json_errors(void)
         {"\"\\x41\"", 0u, P, 1u, 2u, 1u}, {"\"\\u12\"", 0u, P, 1u, 2u, 1u}, {"\"\\u12G4\"", 0u, P, 1u, 2u, 1u},
         {"\"\\u", 0u, P, 1u, 2u, 1u}, {"\"\\ud800\"", 0u, P, 1u, 2u, 1u}, {"\"\\ud800x\"", 0u, P, 1u, 2u, 1u},
         {"\"\\udc00\"", 0u, P, 1u, 2u, 1u}, {"\"\\ud800\\n\"", 0u, P, 1u, 2u, 1u}, {"\"\\ud800\\ud800\"", 0u, P, 1u, 2u, 1u},
+        {"\"\\udfff\"", 0u, P, 1u, 2u, 1u}, {"\"\\udc00\\udc00\"", 0u, P, 1u, 2u, 1u},
         {"\"\\ud83d\\u0041\"", 0u, P, 1u, 2u, 1u}, {"\"\xE4\xBD\xA0\\q\"", 0u, P, 1u, 3u, 4u},
         /* invalid UTF-8, anywhere */
         {"\"\xFF\"", 0u, P, 1u, 2u, 1u}, {"[1,\n \"\xE4\xBD\xA0\xE4\xBD\"]", 0u, P, 2u, 4u, 9u}, {"\"\xC0\x80\"", 0u, P, 1u, 2u, 1u},
@@ -547,7 +548,7 @@ static void test_json_memory(void)
     lnv_strbuf_destroy(&big);
 }
 
-/* Objects of every size around the change from comparing to hashing, and one that would take minutes with n * n steps. */
+/* Objects of the sizes around the one that needs memory, and one that would take minutes with n * n steps. */
 static void test_json_duplicate_keys(void)
 {
     static const uint32_t sizes[] = {2u, 31u, 32u, 33u, 34u, 200u, 200000u};
@@ -580,6 +581,21 @@ static void test_json_duplicate_keys(void)
             lnv_json_doc_destroy(doc);
             lnv_strbuf_destroy(&b);
         }
+    }
+    /* A key that is the start of an earlier one is another key. Which keys are compared differs from time to time. */
+    for (i = 0; i < 20u; ++i) {
+        static const char as[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        LnvStrBuf b;
+        LnvJsonDoc *doc = NULL;
+        LnvJsonParseDesc d = lnv_json_parse_desc_default();
+        d.flags = LNV_JSON_REJECT_DUPLICATE_KEYS;
+        lnv_strbuf_init(&b, NULL);
+        for (k = 0; k < sizeof(as); ++k) (void)lnv_strbuf_appendf(&b, "%c\"%s\":0", k == 0u ? '{' : ',', as + k);
+        (void)lnv_strbuf_append_cstr(&b, "}");
+        LNV_CHECK_OK(lnv_json_parse(NULL, b.data, b.len, &d, &doc, NULL));
+        LNV_CHECK_EQ_U64(lnv_json_count(lnv_json_root(doc)), sizeof(as));
+        lnv_json_doc_destroy(doc);
+        lnv_strbuf_destroy(&b);
     }
 }
 
