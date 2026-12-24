@@ -2193,6 +2193,23 @@ static void test_animation_begins_at_once(void)
         LNV_CHECK_NEAR(fxt_y(&f, f.panel), 45.0f, 0.01f);
         fxt_close(&f);
     }
+    {                                        /* one that waits takes the place of one that runs: the layout knows it too */
+        LnvAnimDesc d = lnv_anim_desc_default();
+        LNV_REQUIRE(fxt_open(&f));
+        fxt_step(&f, 16);
+        d.from = lnv_anim_value_f32(100.0f);
+        d.to = lnv_anim_value_f32(40.0f);
+        d.duration_ns = 100000000LL;
+        d.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.panel, LNV_PROP_WIDTH, &d, NULL));
+        fxt_step(&f, 50);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.panel).w, 70.0f, 0.01f);
+        d.delay_ns = 1000000000LL;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.panel, LNV_PROP_WIDTH, &d, NULL));
+        fxt_step(&f, 16);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.panel).w, 100.0f, 0.01f);
+        fxt_close(&f);
+    }
 }
 
 LNV_TEST_SUITE(ui_effects) = {
