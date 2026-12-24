@@ -149,8 +149,9 @@ static void dr_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
         LNV_CHECK(a->size == sizeof(*a) && a->items != NULL);
         LNV_CHECK(!a->remove_source || a->action == LNV_DRAG_ACTION_MOVE);
         LNV_CHECK(!(a->cancelled && a->action != LNV_DRAG_ACTION_NONE));
-        dr_log(f, "finish(%s %s%s%s%s%s)", self->name, dr_action(a->action), a->remove_source ? " remove" : "",
-               a->cancelled ? " cancelled" : "", a->external ? " external" : "", a->outside ? " outside" : "");
+        dr_log(f, "finish(%s %s%s%s%s%s%s)", self->name, dr_action(a->action), a->remove_source ? " remove" : "",
+               a->cancelled ? " cancelled" : "", a->external ? " external" : "", a->outside ? " outside" : "",
+               a->result != LNV_OK ? " failed" : "");
         break;
     }
     case LNV_UI_EVENT_DRAG_START: dr_log(f, "start(%s)", self->name); break;
@@ -591,6 +592,29 @@ static void test_modifiers_without_a_move(void)
     dr_close(&s.f);
 }
 
+/* The keys count as they are when the drag begins, not as they were when the button went down. */
+static void test_modifiers_at_the_start(void)
+{
+#if defined(__APPLE__)
+    const LnvKeyMods mod = LNV_MOD_ALT;
+#else
+    const LnvKeyMods mod = LNV_MOD_CTRL;
+#endif
+    int way;
+    for (way = 0; way < 4; ++way) {
+        DrScene s;
+        bool before = (way & 1) != 0, now = (way & 2) != 0;
+        if (!dr_scene(&s)) return;
+        dr_pointer(&s.f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 0u, LNV_BUTTON_LEFT, 20.0f, 20.0f, before ? mod : 0u);
+        dr_step(&s.f, 16);
+        dr_pointer(&s.f, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 0u, LNV_BUTTON_NONE, 110.0f, 20.0f, now ? mod : 0u);
+        dr_step(&s.f, 16);
+        dr_step(&s.f, 16);
+        DR_EXPECT(&s.f, now ? "prepare(card) over(box new copy app/card)" : "prepare(card) over(box new move app/card)");
+        dr_close(&s.f);
+    }
+}
+
 /* ==== Ends without a drop ===================================================================== */
 
 static void dr_cancel_hook(DrNode *self, LnvUiEvent *ev)
@@ -700,6 +724,92 @@ static void test_let_go_over_nothing(void)
     DR_EXPECT(&s.f, "finish(card none outside)");
     LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_DEFAULT);
     dr_close(&s.f);
+}
+
+/* The cursor says "not here" only as long as there is a drag, however it ends. */
+static void test_cursor(void)
+{
+    int way;
+    for (way = 0; way < 6; ++way) {
+        DrScene s;
+        if (!dr_scene(&s)) return;
+        s.card->desc.flags = LNV_UI_DRAG_NO_PREVIEW;
+        dr_lift(&s);
+        LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_NOT_ALLOWED);
+        dr_move(&s.f, 110.0f, 20.0f);
+        LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_DEFAULT);
+        dr_move(&s.f, 60.0f, 100.0f);
+        LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_NOT_ALLOWED);
+        switch (way) {
+        case 0:
+            dr_pointer(&s.f, LNV_EVENT_POINTER_CANCEL, LNV_POINTER_MOUSE, 0u, LNV_BUTTON_NONE, 60.0f, 100.0f, 0u);
+            dr_step(&s.f, 16);
+            break;
+        case 1: LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui)); break;
+        case 2: dr_key(&s.f, LNV_EVENT_KEY_DOWN, LNV_KEY_ESCAPE, 0u, false); break;
+        case 3: dr_window(&s.f, LNV_EVENT_WINDOW_FOCUS_LOST); break;
+        case 4: lnv_node_destroy(s.f.ui, s.card->node); break;
+        default: dr_up(&s.f, 60.0f, 100.0f); break;
+        }
+        LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_DEFAULT);
+        dr_close(&s.f);
+    }
+}
+
+/* Cancelled by a handler while the release is dealt with: no button is down any more, so nothing is waited for. */
+static void test_cancelled_with_the_release(void)
+{
+    DrScene s;
+    if (!dr_scene(&s)) return;
+    dr_lift(&s);
+    s.box->hook = dr_cancel_hook;
+    s.box->hook_in = LNV_UI_EVENT_DRAG_OVER;
+    dr_up(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(box new move app/card) leave(box) finish(card none cancelled)");
+    LNV_CHECK((dr_states(s.box) & LNV_STATE_HOVER) != 0u);
+    dr_move(&s.f, 60.0f, 100.0f);
+    LNV_CHECK((dr_states(s.box) & LNV_STATE_HOVER) == 0u);
+    dr_close(&s.f);
+}
+
+static void dr_buttons(DrUi *f, LnvEventType type, float x, float y, uint32_t buttons)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = f->now;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = buttons;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    dr_step(f, 16);
+}
+
+/* After a cancel the rest of the press belongs to nobody. The release may never come, if it was in another window: a host
+ * that tells which buttons are down says so with the next move. Without that it takes the next press. */
+static void test_release_that_never_comes(void)
+{
+    int tells;
+    for (tells = 0; tells < 2; ++tells) {
+        DrScene s;
+        uint32_t left = tells != 0 ? LNV_BUTTON_MASK(LNV_BUTTON_LEFT) : 0u;
+        if (!dr_scene(&s)) return;
+        dr_buttons(&s.f, LNV_EVENT_POINTER_DOWN, 20.0f, 20.0f, left);
+        dr_buttons(&s.f, LNV_EVENT_POINTER_MOVE, 60.0f, 100.0f, left);
+        dr_window(&s.f, LNV_EVENT_WINDOW_FOCUS_LOST);
+        DR_EXPECT(&s.f, "prepare(card) finish(card none cancelled)");
+        dr_buttons(&s.f, LNV_EVENT_POINTER_MOVE, 110.0f, 20.0f, left); /* still down */
+        LNV_CHECK((dr_states(s.box) & LNV_STATE_HOVER) == 0u);
+        dr_buttons(&s.f, LNV_EVENT_POINTER_MOVE, 111.0f, 20.0f, 0u);
+        LNV_CHECK(((dr_states(s.box) & LNV_STATE_HOVER) != 0u) == (tells != 0));
+        dr_buttons(&s.f, LNV_EVENT_POINTER_DOWN, 111.0f, 20.0f, left);
+        LNV_CHECK((dr_states(s.box) & LNV_STATE_HOVER) != 0u);
+        dr_buttons(&s.f, LNV_EVENT_POINTER_UP, 111.0f, 20.0f, 0u);
+        DR_EXPECT(&s.f, "");
+        dr_close(&s.f);
+    }
 }
 
 /* ==== Nodes that go away ====================================================================== */
@@ -1677,7 +1787,7 @@ static void test_offer(void)
     o.ui = s.f.ui;
     o.node = s.box->node;
 #if defined(_WIN32)
-    o.list = "# comment\r\nfile:///C:/%C3%A4%20b.txt\r\nhttp://example.com/x\r\nfile://localhost/D:/c";
+    o.list = "# comment\r\nfile:///C:/%C3%A4%20b.txt\r\nhttp://example.com/x\r\nfile://localhost/D:/c\r\nfile://nas/s/d";
 #else
     o.list = "# comment\r\nfile:///%C3%A4%20b.txt\r\nhttp://example.com/x\r\nfile://localhost/c";
 #endif
@@ -1711,7 +1821,7 @@ static void test_offer(void)
     dr_move(&s.f, 110.0f, 20.0f);
     dr_up(&s.f, 110.0f, 20.0f);
 #if defined(_WIN32)
-    DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [C:\\\xC3\xA4 b.txt] [D:\\c] 1 skipped) "
+    DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [C:\\\xC3\xA4 b.txt] [D:\\c] [\\\\nas\\s\\d] 1 skipped) "
                     "finish(card move remove)");
 #else
     DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [/\xC3\xA4 b.txt] [/c] 1 skipped) "
@@ -2197,12 +2307,18 @@ static void test_other_programs_take_it(void)
     static const struct {
         LnvDragAction action;
         bool accepted, remove;
+        LnvResult result;
         const char *want;
     } k[] = {
-        { LNV_DRAG_ACTION_COPY, true, false, "finish(card copy external)" },
-        { LNV_DRAG_ACTION_MOVE, true, true, "finish(card move remove external)" },
-        { LNV_DRAG_ACTION_MOVE, true, false, "finish(card move external)" }, /* the other one has moved it already */
-        { LNV_DRAG_ACTION_NONE, false, false, "finish(card none cancelled)" },
+        { LNV_DRAG_ACTION_COPY, true, false, LNV_OK, "finish(card copy external)" },
+        { LNV_DRAG_ACTION_MOVE, true, true, LNV_OK, "finish(card move remove external)" },
+        { LNV_DRAG_ACTION_MOVE, true, false, LNV_OK, "finish(card move external)" }, /* the other one has moved it already */
+        { LNV_DRAG_ACTION_NONE, false, false, LNV_OK, "finish(card none cancelled)" },
+        /* Only what has been moved is deleted, whatever else the host says. */
+        { LNV_DRAG_ACTION_COPY, true, true, LNV_OK, "finish(card copy external)" },
+        { LNV_DRAG_ACTION_NONE, true, true, LNV_OK, "finish(card none external)" },
+        { LNV_DRAG_ACTION_MOVE, true, true, LNV_ERR_IO, "finish(card move external failed)" },
+        { LNV_DRAG_ACTION_MOVE, false, true, LNV_ERR_IO, "finish(card none cancelled failed)" },
     };
     size_t i;
     for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
@@ -2217,6 +2333,7 @@ static void test_other_programs_take_it(void)
         LNV_CHECK(strcmp(h.offer.types[0], "application/x-lunivect-drag") == 0); /* nothing for others */
         end = dr_ended(&h, k[i].action, k[i].accepted);
         end.remove_source = k[i].remove;
+        end.result = k[i].result;
         dr_host_release(&h);
         LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
         DR_EXPECT(&s.f, k[i].want);
@@ -2400,6 +2517,23 @@ static void test_foreign_forgotten(void)
     dr_up(&s.f, 110.0f, 20.0f);
     DR_EXPECT(&s.f, "over(box new copy text/plain) prepare(card) leave(box) over(box new move app/card) drop(box move app/card -) "
                     "finish(card move remove)");
+    dr_close(&s.f);
+}
+
+/* Outside of the window the system shows what can be done, not this cursor. */
+static void test_cursor_outside(void)
+{
+    DrScene s;
+    DrHost h;
+    LnvUiDragHost host = dr_host(&h);
+    if (!dr_scene_with(&s, &host)) return;
+    s.card->desc.flags = LNV_UI_DRAG_NO_PREVIEW;
+    dr_lift(&s);
+    LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_NOT_ALLOWED);
+    dr_move(&s.f, 500.0f, 20.0f);
+    LNV_CHECK_EQ_U64(h.started, 1u);
+    LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_DEFAULT);
+    dr_host_release(&h);
     dr_close(&s.f);
 }
 
@@ -2940,6 +3074,35 @@ static void test_started_while_another_leaves(void)
     }
 }
 
+/* The UI is going: whoever is told of the end of its drag cannot begin another one with a second finger. */
+static void test_started_while_destroyed(void)
+{
+    DrScene s;
+    DrOffer o, o2;
+    LnvDataOffer offer, offer2;
+    DrNode *second;
+    if (!dr_scene(&s)) return;
+    second = dr_node(&s.f, s.board, LNV_WIDGET_PANEL, "second", lnv_rect(200.0f, 200.0f, 40.0f, 20.0f));
+    offer = dr_offer(&o, g_dr_html, 1u, &s);
+    offer2 = dr_offer(&o2, g_dr_html, 1u, &s);
+    s.card->desc.offer = &offer;
+    second->desc.offer = &offer2;
+    dr_step(&s.f, 16);
+    dr_lift(&s);
+    dr_touch(&s.f, LNV_EVENT_POINTER_DOWN, 7u, 210.0f, 210.0f);
+    dr_step(&s.f, 16);
+    g_dr_starter = second;
+    s.card->hook = dr_start_hook;
+    s.card->hook_in = LNV_UI_EVENT_DRAG_FINISH;
+    lnv_ui_destroy(s.f.ui);
+    s.f.ui = NULL;
+    DR_EXPECT(&s.f, "finish(card none cancelled)");
+    LNV_CHECK_EQ_INT(second->started, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(o.released, 1u);
+    LNV_CHECK_EQ_U64(o2.released, 0u); /* it still belongs to the caller */
+    dr_close(&s.f);
+}
+
 /* A second start while a drag is over its target changes nothing about that. */
 static void test_started_twice(void)
 {
@@ -3140,6 +3303,7 @@ static void test_foreign_other_types(void)
         LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
         LNV_CHECK_EQ_U64(reply.type, next[i].type);
         in.phase = LNV_DROP_PHASE_DROP;
+        in.type = in.types[reply.type];
         in.data = (const uint8_t *)"<b>";
         in.data_size = 3u;
         LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
@@ -3191,6 +3355,54 @@ static void test_foreign_asked_for(void)
     dr_close(&s.f);
 }
 
+/* A drop is the last thing that is heard of a drag: also when it is refused, the target must not go on waiting. */
+static void test_refused_drop(void)
+{
+    static const char *const null_type[] = { NULL };
+    int way;
+    for (way = 0; way < 7; ++way) {
+        DrScene s;
+        LnvDropInput in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+        LnvDropReply reply;
+        LnvResult want = LNV_ERR_INVALID_ARGUMENT;
+        LnvViewportId viewport = LNV_VIEWPORT_MAIN;
+        if (!dr_scene(&s)) return;
+        dr_types(s.box, "text/plain");
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        dr_step(&s.f, 16);
+        DR_EXPECT(&s.f, "over(box new copy text/plain)");
+        in = dr_foreign(LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
+        in.type = "text/plain";
+        in.data = (const uint8_t *)"abc";
+        in.data_size = 3u;
+        switch (way) {
+        case 0:
+            in.data_size = LNV_TRANSFER_MAX_BYTES + 1u;
+            want = LNV_ERR_LIMIT_EXCEEDED;
+            break;
+        case 1: in.type = "image/png"; break;
+        case 2: in.position.x = NAN; break;
+        case 3: in.data = NULL; break;
+        case 4: in.type = NULL; break;
+        case 5:
+            in.type = "text/uri-list";
+            in.files = null_type;
+            in.file_count = 1u;
+            break;
+        default:
+            viewport = 99u;
+            want = LNV_ERR_NOT_FOUND;
+            break;
+        }
+        LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, viewport, &in, &reply), want);
+        LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
+        DR_EXPECT(&s.f, "leave(box)");
+        dr_step(&s.f, 16);
+        DR_EXPECT(&s.f, "");
+        dr_close(&s.f);
+    }
+}
+
 static void test_foreign_errors(void)
 {
     static const char *const null_type[] = { NULL };
@@ -3217,6 +3429,17 @@ static void test_foreign_errors(void)
     in.data = (const uint8_t *)"";
     in.data_size = LNV_TRANSFER_MAX_BYTES + 1u;
     LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply), LNV_ERR_LIMIT_EXCEEDED);
+    in = dr_foreign(LNV_DROP_PHASE_DROP, 110.0f, 20.0f); /* what is it? */
+    in.type = NULL;
+    LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply), LNV_ERR_INVALID_ARGUMENT);
+    in.result = LNV_ERR_IO; /* it could not be read, so nothing is missing */
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    in = dr_foreign(LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
+    in.type = "text/uri-list";
+    in.files = null_type;
+    in.file_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply), LNV_ERR_INVALID_ARGUMENT);
+    s.f.len = 0u;
     /* Not in a handler. */
     s.card->hook = dr_input_hook;
     s.card->hook_in = LNV_UI_EVENT_DRAG_PREPARE;
@@ -3267,6 +3490,21 @@ static void test_picture(void)
     LNV_CHECK_NEAR(size.y, 50.0f, 0.01f);
     LNV_CHECK_NEAR(hotspot.x, 128.0f, 0.01f);
     LNV_CHECK_NEAR(hotspot.y, 25.0f, 0.01f);
+    /* With the number it is not larger, and the pointer always holds a point of the preview. */
+    dr_up(&s.f, 60.0f, 100.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
+    s.card->desc.count = 2u;
+    s.card->desc.hotspot = lnv_vec2(1000.0f, -5.0f);
+    dr_lift(&s);
+    LNV_CHECK_OK(lnv_ui_draw_drag_image(ui, NULL, &size, &hotspot));
+    LNV_CHECK_NEAR(size.x, 256.0f, 0.01f);
+    LNV_CHECK_NEAR(size.y, 100.0f * 250.0f / 512.0f + 6.0f, 0.01f);
+    LNV_CHECK_NEAR(hotspot.x, 250.0f, 0.01f);
+    LNV_CHECK_NEAR(hotspot.y, 6.0f, 0.01f);
+    s.card->desc.count = 0u;
+    dr_up(&s.f, 60.0f, 100.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
+    dr_lift(&s);
     LNV_CHECK_OK(lnv_node_set_length(ui, own, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
     dr_step(&s.f, 16);
     LNV_CHECK_OK(lnv_ui_draw_drag_image(ui, NULL, &size, NULL));
@@ -3395,7 +3633,12 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.actions", test_actions},
     {"ui.drag.no_common_action", test_no_common_action},
     {"ui.drag.modifiers_without_a_move", test_modifiers_without_a_move},
+    {"ui.drag.modifiers_at_the_start", test_modifiers_at_the_start},
     {"ui.drag.cancel", test_cancel},
+    {"ui.drag.cursor", test_cursor},
+    {"ui.drag.cursor_outside", test_cursor_outside},
+    {"ui.drag.cancelled_with_the_release", test_cancelled_with_the_release},
+    {"ui.drag.release_that_never_comes", test_release_that_never_comes},
     {"ui.drag.escape", test_escape},
     {"ui.drag.let_go_over_nothing", test_let_go_over_nothing},
     {"ui.drag.destroyed_in_handlers", test_destroyed_in_handlers},
@@ -3442,12 +3685,14 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.host_cannot_after_all", test_host_cannot_after_all},
     {"ui.drag.content_goes_in_a_handler", test_content_goes_in_a_handler},
     {"ui.drag.started_while_another_leaves", test_started_while_another_leaves},
+    {"ui.drag.started_while_destroyed", test_started_while_destroyed},
     {"ui.drag.started_twice", test_started_twice},
     {"ui.drag.content_is_released", test_content_is_released},
     {"ui.drag.source_gone_before_the_drop", test_source_gone_before_the_drop},
     {"ui.drag.source_gone_while_over_another_ui", test_source_gone_while_over_another_ui},
     {"ui.drag.foreign_other_types", test_foreign_other_types},
     {"ui.drag.foreign_asked_for", test_foreign_asked_for},
+    {"ui.drag.refused_drop", test_refused_drop},
     {"ui.drag.foreign_errors", test_foreign_errors},
     {"ui.drag.picture", test_picture},
     {"ui.drag.line", test_line},

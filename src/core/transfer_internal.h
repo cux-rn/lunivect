@@ -30,8 +30,11 @@ typedef struct LnvTransferFiles_ {
 } LnvTransferFiles_;
 
 /* Reads a list from anybody: ends at the first NUL, ignores comments, and counts what it cannot use. After an error
- * `out` is empty. LNV_ERR_LIMIT_EXCEEDED: more than LNV_TRANSFER_MAX_FILES or _MAX_FILE_BYTES_. */
-LnvResult lnv_transfer_decode_uri_list_(const LnvAllocator *alloc, const uint8_t *data, size_t size,
+ * `out` is empty. LNV_ERR_LIMIT_EXCEEDED: more than LNV_TRANSFER_MAX_FILES or _MAX_FILE_BYTES_.
+ * `own`: this program has made the list itself. Then "file://server/share/a" is \\server\share\a on Windows, as
+ * lnv_transfer_encode_uri_list_ writes it. From another program nothing with the name of a computer is taken
+ * (RFC-0040 §10): Windows logs on to that computer when such a path is opened. */
+LnvResult lnv_transfer_decode_uri_list_(const LnvAllocator *alloc, const uint8_t *data, size_t size, bool own,
                                         LnvTransferFiles_ *out);
 void lnv_transfer_files_free_(const LnvAllocator *alloc, LnvTransferFiles_ *files);
 

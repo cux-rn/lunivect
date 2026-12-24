@@ -13,7 +13,7 @@
         if (!(c)) abort(); \
     } while (0)
 
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+static void fuzz_uri_list(const uint8_t *data, size_t size, bool own)
 {
     const LnvAllocator *alloc = lnv_default_allocator();
     LnvTransferFiles_ a, b;
@@ -21,8 +21,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     size_t need = 0u, wrote = 0u;
     uint32_t i;
     LnvResult r;
-    if (size > 65536u) return 0;
-    if (lnv_transfer_decode_uri_list_(alloc, data, size, &a) != LNV_OK) return 0;
+    if (lnv_transfer_decode_uri_list_(alloc, data, size, own, &a) != LNV_OK) return;
     FUZZ_URI_CHECK(a.count <= LNV_TRANSFER_MAX_FILES && (a.count > 0u) == (a.paths != NULL));
     for (i = 0u; i < a.count; ++i) {
         size_t len = strlen(a.paths[i]);
@@ -36,7 +35,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         if (text != NULL) {
             FUZZ_URI_CHECK(lnv_transfer_encode_uri_list_(a.paths, a.count, SIZE_MAX / 2u, text, need + 1u, &wrote) == LNV_OK);
             FUZZ_URI_CHECK(wrote == need && strlen(text) == need);
-            FUZZ_URI_CHECK(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)text, wrote, &b) == LNV_OK);
+            FUZZ_URI_CHECK(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)text, wrote, own, &b) == LNV_OK);
             FUZZ_URI_CHECK(b.count == a.count && b.skipped == 0u);
             for (i = 0u; i < a.count; ++i) FUZZ_URI_CHECK(strcmp(a.paths[i], b.paths[i]) == 0);
             lnv_transfer_files_free_(alloc, &b);
@@ -46,5 +45,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         FUZZ_URI_CHECK(r == LNV_ERR_INVALID_ARGUMENT);
     }
     lnv_transfer_files_free_(alloc, &a);
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    if (size > 65536u) return 0;
+    fuzz_uri_list(data, size, false);
+    fuzz_uri_list(data, size, true);
     return 0;
 }

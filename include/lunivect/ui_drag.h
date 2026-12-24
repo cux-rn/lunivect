@@ -63,7 +63,8 @@ typedef struct LnvUiDragDesc {
     uint32_t file_count;
     const LnvDataOffer *offer;             /* more types, made on demand; or NULL */
     LnvNode preview;                       /* what the picture shows: a control, or a node that is not in the tree and
-                                            * that stays yours; zero: the source itself */
+                                            * that stays yours; zero: the source itself. It is shown as it is laid out,
+                                            * without its own transform or those around it. */
     LnvVec2 hotspot;                       /* the pointer in the preview, DIP; NAN: where the source was pressed */
     uint32_t count;                        /* > 1 shows a badge with the number; 0: the number of dragged rows */
 } LnvUiDragDesc;
@@ -89,14 +90,19 @@ LNV_INLINE LnvUiDragDesc lnv_ui_drag_desc_default(void)
 /**
  * Start dragging. Call it in a handler of onDragPrepare, onDragStart or onLongPress, while the pointer is still down.
  * The pressed control gets POINTER_CANCEL (and onDragEnd after an onDragStart), and the drag has the pointer from then
- * on. `source` gets onDragFinish exactly once, whatever happens, also if it is destroyed.
+ * on. `source` gets onDragFinish exactly once, whatever happens, also if it is destroyed. It has to live as long as the
+ * drag, which ends with it: for a row of a list that reuses its controls take the list as `source` (LnvUiEvent.current of
+ * its own onDragPrepare), and put what is to be deleted into `local`.
  * A drag ends when the pointer is released, and is cancelled by Escape, by POINTER_CANCEL, when the window loses the
  * focus, when the source is destroyed, and by lnv_ui_cancel_drag.
+ * Nothing is dropped into itself: controls inside of what is dragged are not asked, as if they were not there. What is
+ * dragged is `preview` if that is in the tree, inside `source` or around it; else the dragged rows if `source` is a list,
+ * a tree or a table; else `source`. `source` itself can still be a target, and then `remove_source` is false.
  * Without text, files and offer the content can still go to other windows of this program, unless
  * LNV_UI_DRAG_STAY_INSIDE is set.
  * @thread owner-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (not enabled, no pointer is
- *         down, or the UI can only be read now), LNV_ERR_BUSY (a drag is running), LNV_ERR_LIMIT_EXCEEDED,
+ *         down, the UI can only be read now, or it is being destroyed), LNV_ERR_BUSY (a drag is running), LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Copies `desc`; takes over `desc->offer` on LNV_OK; borrows `desc->local` until onDragFinish.
  * @stability experimental
@@ -194,7 +200,9 @@ typedef struct LnvDropEventArgs {
     size_t data_size;
     const char *const *files;              /* "text/uri-list": the local files in it, absolute UTF-8 paths */
     uint32_t file_count;
-    uint32_t skipped;                      /* entries that are not local files, or whose name is not valid Unicode */
+    uint32_t skipped;                      /* entries that are not local files, or whose name is not valid Unicode. If
+                                            * that is not 0 and the source is to keep its originals, call
+                                            * lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL). */
     bool external;                         /* untrusted: comes from another program */
     const LnvDragItems *items;             /* never NULL, as in onDragOver */
     const char *local_type;

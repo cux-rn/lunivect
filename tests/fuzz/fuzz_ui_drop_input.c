@@ -262,6 +262,7 @@ static void fuzz_drop_input(FuzzDrop *f, LnvDropPhase phase)
     LnvDropInput in = lnv_drop_input_default();
     LnvDropReply reply;
     const char *types[8];
+    LnvResult r;
     uint8_t mask = fuzz_drop_byte(f), more = fuzz_drop_byte(f);
     uint32_t i;
     in.phase = phase;
@@ -289,11 +290,12 @@ static void fuzz_drop_input(FuzzDrop *f, LnvDropPhase phase)
             in.data_size = 4u;
         }
         if ((more & 1u) != 0u) in.result = LNV_ERR_IO;
-        if ((more & 2u) != 0u) in.type = NULL; /* then the type is the one that the target has chosen */
+        if ((more & 2u) != 0u) in.type = NULL; /* only right when there is no content */
     }
     f->in = &in;
-    (void)lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply);
+    r = lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply);
     f->in = NULL;
+    FUZZ_DROP_CHECK(r == LNV_OK || reply.action == LNV_DRAG_ACTION_NONE);
     FUZZ_DROP_CHECK((reply.action & (reply.action - 1u)) == 0u && (reply.action & ~in.allowed) == 0u);
     FUZZ_DROP_CHECK(reply.type == 0u || reply.type < in.type_count);
 }
@@ -310,6 +312,7 @@ static void fuzz_drop_pointer(FuzzDrop *f, LnvEventType type)
     ev.u.pointer.pointer_id = who % 3u;
     ev.u.pointer.button = (who & 0x30u) == 0x30u ? LNV_BUTTON_RIGHT : LNV_BUTTON_LEFT;
     if (type == LNV_EVENT_POINTER_MOVE) ev.u.pointer.button = LNV_BUTTON_NONE;
+    ev.u.pointer.buttons = (who & 8u) != 0u ? LNV_BUTTON_MASK(LNV_BUTTON_LEFT) : 0u;
     ev.u.pointer.mods = (LnvKeyMods)(who >> 6u);
     ev.u.pointer.x = at.x;
     ev.u.pointer.y = at.y;

@@ -99,6 +99,8 @@ typedef struct LnvUiDrag_ {
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
     LnvKeyMods keys;             /* the modifier keys in the last event, normalized; also without a drag */
+    bool tells_buttons;          /* the host fills LnvPointerEventData.buttons */
+    bool closing;                /* the UI is being destroyed */
 
     bool dead;                   /* cancelled with the button still down: nobody gets the rest of this press */
     LnvViewportId dead_viewport;

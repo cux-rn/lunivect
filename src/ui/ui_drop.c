@@ -577,7 +577,7 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
                 a.file_count = p->file_count;
             } else if (a.result == LNV_OK && lnv_uidrag_fits_("text/uri-list", 13u, a.type)) {
                 a.result = lnv_transfer_decode_uri_list_(ui->alloc, (const uint8_t *)lnv_strbuf_cstr(&d->buf), d->buf.len,
-                                                         &files);
+                                                         true, &files);
                 a.files = files.paths;
                 a.file_count = files.count;
                 a.skipped = files.skipped;

@@ -85,7 +85,7 @@ typedef struct LnvDropInput {
                                         * drag itself; NULL: the drag comes from another program */
     /* DROP: the content of the type that the last reply asked for */
     LnvResult result;                  /* not LNV_OK: it could not be fetched, there is no data */
-    const char *type;
+    const char *type;                  /* one of `types`; not NULL when `result` is LNV_OK, unless `session` is set */
     const uint8_t *data;
     size_t data_size;
     const char *const *files;          /* "text/uri-list": the local files, checked, absolute UTF-8 paths */

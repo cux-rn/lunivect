@@ -145,21 +145,27 @@ static bool lnv_transfer_starts_(const uint8_t *s, size_t n, const char *word)
 }
 
 /* The path in one line; its length, or 0 if it is not a local file that can be named here. */
-static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, char out[LNV_TRANSFER_MAX_PATH_BYTES_ + 1u])
+static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char out[LNV_TRANSFER_MAX_PATH_BYTES_ + 1u])
 {
     size_t i, len = 0u;
+    bool host = false; /* `out` begins with the name of a computer */
     if (!lnv_transfer_starts_(s, n, "file:")) return 0u;
     s += 5;
     n -= 5u;
     if (n >= 2u && s[0] == '/' && s[1] == '/') {
         s += 2;
         n -= 2u;
-        if (lnv_transfer_starts_(s, n, "localhost/")) {
+#if defined(_WIN32)
+        host = own && n > 0u && s[0] != '/';
+#else
+        LNV_UNUSED(own); /* such a path has no name here */
+#endif
+        if (!host && lnv_transfer_starts_(s, n, "localhost/")) {
             s += 9;
             n -= 9u;
         }
     }
-    if (n == 0u || s[0] != '/') return 0u; /* on another computer, or not absolute */
+    if (n == 0u || (s[0] != '/' && !host)) return 0u; /* on another computer, or not absolute */
     for (i = 0u; i < n; ++i) {
         uint8_t c = s[i];
         if (c == '?' || c == '#') break;
@@ -174,18 +180,28 @@ static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, char out[LNV_TR
         out[len++] = (char)c;
     }
 #if defined(_WIN32)
-    if (!lnv_transfer_uri_is_drive_(out + 1, len - 1u)) return 0u;
-    len--;
-    memmove(out, out + 1, len);
     for (i = 0u; i < len; ++i) {
         if (out[i] == '/') out[i] = '\\';
+    }
+    if (host && !(lnv_transfer_starts_((const uint8_t *)out, len, "localhost\\") && lnv_transfer_uri_is_drive_(out + 10, len - 10u))) {
+        const char *share = (const char *)memchr(out, '\\', len);
+        if (share == NULL || share == out || share + 1 == out + len || share[1] == '\\') return 0u;
+        if (len + 2u > LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;
+        memmove(out + 2, out, len);
+        out[0] = out[1] = '\\';
+        len += 2u;
+    } else {
+        size_t skip = host ? 10u : 1u;
+        if (!lnv_transfer_uri_is_drive_(out + skip, len - skip)) return 0u;
+        len -= skip;
+        memmove(out, out + skip, len);
     }
 #endif
     out[len] = '\0';
     return lnv_utf8_validate(out, len, NULL) ? len : 0u;
 }
 
-LnvResult lnv_transfer_decode_uri_list_(const LnvAllocator *alloc, const uint8_t *data, size_t size,
+LnvResult lnv_transfer_decode_uri_list_(const LnvAllocator *alloc, const uint8_t *data, size_t size, bool own,
                                         LnvTransferFiles_ *out)
 {
     char path[LNV_TRANSFER_MAX_PATH_BYTES_ + 1u];
@@ -203,7 +219,7 @@ LnvResult lnv_transfer_decode_uri_list_(const LnvAllocator *alloc, const uint8_t
             size_t end = at, len;
             while (end < size && data[end] != 0u && data[end] != '\r' && data[end] != '\n') end++;
             if (end > at && data[at] != '#') {
-                len = lnv_transfer_uri_path_(data + at, end - at, path);
+                len = lnv_transfer_uri_path_(data + at, end - at, own, path);
                 if (len == 0u) {
                     skipped++;
                 } else if (pass == 0) {

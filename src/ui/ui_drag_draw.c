@@ -114,8 +114,11 @@ static void lnv_uidrag_draw_picture_(LnvUi *ui, LnvUiDrag_ *d, LnvCanvas *canvas
     const LnvUiNode_ *n = pic->node;
     LnvRect box = lnv_rect(0.0f, 0.0f, pic->size.x, pic->size.y);
     float dim = d->head.source_opacity;
-    LnvMat3 xf = lnv_mat3_mul(lnv_mat3_scale(pic->scale, pic->scale),
-                              lnv_mat3_translate(-n->layout.bounds.x, -n->layout.bounds.y));
+    LnvMat3 own, xf = lnv_mat3_translate(-n->layout.bounds.x, -n->layout.bounds.y);
+    /* As it is laid out, whatever transform it has: `size` and `hotspot` are of that. One that leaves nothing to see cannot
+     * be undone, and then there is no need to. */
+    if (lnv_uidraw_node_xform_(ui, n, &own)) (void)lnv_mat3_invert(own, &xf);
+    xf = lnv_mat3_mul(lnv_mat3_scale(pic->scale, pic->scale), xf);
     if (n->parent.id != 0u) { /* one of the tree has perhaps no ground of its own; one made for this looks as it should */
         LnvPaint ground = lnv_uidrag_paint_(ui, n, "color.surface", lnv_color8(255u, 255u, 255u, 255u), 1.0f);
         LnvCornerRadii radii = lnv_w_node_radii_(ui, n);
