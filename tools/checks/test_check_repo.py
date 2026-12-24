@@ -742,5 +742,47 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertFlags("DECISIONS.md:4: decision entry dated 2026-12-23")
 
+    # ---- check 20: a property is set with its own type (KI-2044) -------------------------------
+
+    def test_property_types(self):
+        mods = json.loads(json.dumps(MODULES))
+        mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
+        self.t.write("tools/checks/modules.json", json.dumps(mods))
+        self.t.write(
+            "include/lunivect/ui_widgets.h",
+            SPDX + "#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · Control */\n"
+                   "#define LNV_PROP_FOREGROUND 32u /* Color · Control */\n"
+                   "#define LNV_PROP_OPACITY 21u /* Float · Node */\n",
+        )
+        self.t.write(
+            "src/ui/ok.c",
+            SPDX + "void f(LnvUi *ui, LnvNode n) {\n"
+                   "    (void)lnv_node_set_float(ui, g(n, 1), LNV_PROP_OPACITY, 1.0f);\n"
+                   "    (void)lnv_node_set_float(ui, n, prop, 1.0f); /* lnv_node_set_int(ui, n, LNV_PROP_OPACITY, 1) */\n"
+                   "    v.type = LNV_VALUE_BRUSH;\n"
+                   "    v.type = LNV_VALUE_CORNER_RADII;\n"
+                   "    (void)lnv_node_set(ui, n, LNV_PROP_CORNER_RADIUS, &v);\n"
+                   "    v = lnv_value_float(1.0f);\n"
+                   "    (void)lnv_node_set(ui, n, LNV_PROP_OPACITY, &v);\n"
+                   "    v = other;\n"
+                   "    (void)lnv_node_set(ui, n, LNV_PROP_CORNER_RADIUS, &v);\n}\n"
+                   "void h(LnvUi *ui, LnvNode n, LnvValue v) {\n"
+                   "    (void)lnv_node_set(ui, n, LNV_PROP_CORNER_RADIUS, &v);\n}\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+        self.t.write(
+            "src/ui/bad.c",
+            SPDX + "void f(LnvUi *ui, LnvNode n) {\n"
+                   "    (void)lnv_node_set_float(ui, g(n, 1),\n        LNV_PROP_CORNER_RADIUS, 4.0f);\n"
+                   "    v.type = LNV_VALUE_BRUSH;\n"
+                   "    v.u.brush = lnv_paint_solid(c);\n"
+                   "    (void)lnv_node_set(ui, n, LNV_PROP_FOREGROUND, &v);\n"
+                   "    v = lnv_value_float(1.0f);\n"
+                   "    (void)lnv_node_set(ui, n, LNV_PROP_FOREGROUND, &v);\n}\n",
+        )
+        self.assertFlags("src/ui/bad.c:3: LNV_PROP_CORNER_RADIUS is a CornerRadii, and is never set to a Float")
+        self.assertFlags("src/ui/bad.c:7: LNV_PROP_FOREGROUND is a Color, and is never set to a Brush")
+        self.assertFlags("src/ui/bad.c:9: LNV_PROP_FOREGROUND is a Color, and is never set to a Float")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

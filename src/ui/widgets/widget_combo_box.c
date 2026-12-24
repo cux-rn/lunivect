@@ -1332,14 +1332,13 @@ static void lnv_wcb_apply_row_style_(LnvUi *ui, LnvNode combo_node, const LnvUiC
                                      const LnvWcbRowCtx_ *rctx)
 {
     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, combo_node);
-    LnvValue bgv, fgv;
-    LnvColor8 accent, fg, bg;
+    LnvValue bgv, crv;
+    LnvColor8 accent, bg;
     if (cn == NULL || rctx == NULL || rctx->src_idx == UINT32_MAX ||
         lnv_ui_get_node_(ui, rctx->panel_node) == NULL) {
         return;
     }
     accent = lnv_w_theme_color_(ui, cn, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
-    fg = lnv_w_effective_fg_(ui, cn);
     if ((int32_t)rctx->src_idx == st->highlighted_index) {
         bg = lnv_w_theme_color_(ui, cn, "color.accentSubtle",
                                 lnv_color8(accent.r, accent.g, accent.b, 48u));
@@ -1353,12 +1352,10 @@ static void lnv_wcb_apply_row_style_(LnvUi *ui, LnvNode combo_node, const LnvUiC
     bgv.type = LNV_VALUE_BRUSH;
     bgv.u.brush = lnv_paint_solid(bg);
     (void)lnv_node_set(ui, rctx->panel_node, LNV_PROP_BACKGROUND, &bgv);
-    if (lnv_ui_get_node_(ui, rctx->text_node) != NULL) {
-        memset(&fgv, 0, sizeof(fgv));
-        fgv.type = LNV_VALUE_BRUSH;
-        fgv.u.brush = lnv_paint_solid(fg);
-        (void)lnv_node_set(ui, rctx->text_node, LNV_PROP_FOREGROUND, &fgv);
-    }
+    memset(&crv, 0, sizeof(crv)); /* as an item of a menu; the popup has the corners of a Panel, which are those of a menu */
+    crv.type = LNV_VALUE_CORNER_RADII;
+    crv.u.radii = lnv_w_theme_radii_(ui, cn, "radius.sm", 5.0f);
+    (void)lnv_node_set(ui, rctx->panel_node, LNV_PROP_CORNER_RADIUS, &crv);
 }
 
 static void lnv_wcb_refresh_row_styles_(LnvUi *ui, LnvNode combo_node, const LnvUiComboBoxState_ *st)
@@ -1407,11 +1404,7 @@ static void lnv_wcb_sync_popup_theme_(LnvUi *ui, const LnvUiNode_ *cn, const Lnv
     }
     (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BACKDROP_FILTER, &fx);
     if (st->empty_node.id != 0u && lnv_ui_get_node_(ui, st->empty_node) != NULL) {
-        LnvValue fgv;
-        memset(&fgv, 0, sizeof(fgv));
-        fgv.type = LNV_VALUE_BRUSH;
-        fgv.u.brush = lnv_paint_solid(lnv_w_color_with_alpha_(fg, 0.6f));
-        (void)lnv_node_set(ui, st->empty_node, LNV_PROP_FOREGROUND, &fgv);
+        (void)lnv_node_set_color(ui, st->empty_node, LNV_PROP_FOREGROUND, lnv_w_color_with_alpha_(fg, 0.6f));
     }
 }
 
@@ -1716,7 +1709,6 @@ static LnvResult lnv_wcb_delegate_create_(LnvUi *ui, uint32_t view_type, void *u
         return r;
     }
     (void)lnv_node_set_length(ui, panel, LNV_PROP_HEIGHT, lnv_length_dp(LNV_WCB_ROW_HEIGHT));
-    (void)lnv_node_set_float(ui, panel, LNV_PROP_CORNER_RADIUS, 4.0f);
     memset(&pv, 0, sizeof(pv));
     pv.type = LNV_VALUE_THICKNESS;
     pv.u.thickness = lnv_thickness_all(0.0f);
@@ -1891,7 +1883,6 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
         lnv_wcb_destroy_popup_nodes_(ui, st);
         return r;
     }
-    (void)lnv_node_set_float(ui, st->popup_node, LNV_PROP_CORNER_RADIUS, 6.0f);
     memset(&pv, 0, sizeof(pv));
     pv.type = LNV_VALUE_THICKNESS;
     pv.u.thickness = lnv_thickness_all(LNV_WCB_POPUP_PAD);
@@ -1903,13 +1894,15 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
     (void)lnv_node_set(ui, st->list_node, LNV_PROP_SELECTION_MODE, &ev);
     (void)lnv_node_set_float(ui, st->list_node, LNV_PROP_ITEM_EXTENT, LNV_WCB_ROW_HEIGHT);
     {
-        LnvValue lv_zero_th, lv_bg;
+        LnvValue lv_zero_th, lv_square, lv_bg;
         memset(&lv_zero_th, 0, sizeof(lv_zero_th));
         lv_zero_th.type = LNV_VALUE_THICKNESS;
         lv_zero_th.u.thickness = lnv_thickness_all(0.0f);
         (void)lnv_node_set(ui, st->list_node, LNV_PROP_BORDER_THICKNESS, &lv_zero_th);
         (void)lnv_node_set(ui, st->list_node, LNV_PROP_PADDING, &lv_zero_th);
-        (void)lnv_node_set_float(ui, st->list_node, LNV_PROP_CORNER_RADIUS, 0.0f);
+        memset(&lv_square, 0, sizeof(lv_square));
+        lv_square.type = LNV_VALUE_CORNER_RADII;
+        (void)lnv_node_set(ui, st->list_node, LNV_PROP_CORNER_RADIUS, &lv_square);
         memset(&lv_bg, 0, sizeof(lv_bg));
         lv_bg.type = LNV_VALUE_BRUSH;
         lv_bg.u.brush = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));

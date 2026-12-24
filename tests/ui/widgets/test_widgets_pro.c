@@ -1091,6 +1091,65 @@ static bool cb_row_is_marked_(const CbBound_ *b, const char *text)
            v.u.brush.color.a == 48u;      /* the accent colour, thin; the selected row is thinner */
 }
 
+static float cb_corner_(const LnvUi *ui, LnvNode node)
+{
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(ui, node, LNV_PROP_CORNER_RADIUS, &v));
+    LNV_CHECK(v.type == LNV_VALUE_CORNER_RADII && v.u.radii.top_left == v.u.radii.bottom_right);
+    return v.u.radii.top_left;
+}
+
+/* The popup has the corners and the colours of a menu, in every theme; the list in it has none of its own (KI-2044). */
+static void test_pro_combo_box_popup_looks_like_a_menu(void)
+{
+    static const LnvBuiltinTheme k_themes[] = {LNV_BUILTIN_THEME_LIGHT, LNV_BUILTIN_THEME_DARK, LNV_BUILTIN_THEME_HIGH_CONTRAST};
+    static const char *const k_items[] = {"red", "green", "blue"};
+    static CbBound_ b;
+    const LnvColor8 own = lnv_color8(200u, 10u, 20u, 255u);
+    uint32_t i;
+    LNV_REQUIRE(cb_bound_open_(&b, 0, ""));
+    LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+    LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+    LNV_CHECK_OK(lnv_node_set_color(b.f.ui, b.cb, LNV_PROP_FOREGROUND, own));
+    LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+    for (i = 0u; i < 3u; ++i) {
+        LnvTheme *th = NULL;
+        LnvValue sm, md, v;
+        LnvNode content, row, text;
+        LNV_CHECK_OK(lnv_theme_create_builtin(b.f.ctx, k_themes[i], NULL, &th));
+        LNV_CHECK_OK(lnv_ui_set_theme(b.f.ui, th));
+        LNV_CHECK_OK(lnv_theme_token(th, "radius.sm", &sm)); /* a MenuItem has these */
+        LNV_CHECK_OK(lnv_theme_token(th, "radius.md", &md)); /* and a Menu these */
+        cb_bound_step_(&b);
+        LNV_CHECK_OK(lnv_combo_box_set_open(b.f.ui, b.cb, true));
+        cb_bound_step_(&b);
+        LNV_REQUIRE(b.f.ui->popups.count == 1u);
+        content = LNV_VEC_AT(&b.f.ui->popups, LnvUiPopupEntry_, 0u)->content;
+        row = cb_around_(b.f.ui, content, "green");
+        LNV_REQUIRE(row.id != 0u);
+        LNV_CHECK_NEAR(cb_corner_(b.f.ui, content), md.u.radii.top_left, 1e-6f);
+        LNV_CHECK_NEAR(cb_corner_(b.f.ui, row), sm.u.radii.top_left, 1e-6f);
+        LNV_CHECK_NEAR(cb_corner_(b.f.ui, lnv_node_parent(b.f.ui, row)), 0.0f, 1e-6f);
+        text = lnv_node_first_child(b.f.ui, row);
+        LNV_CHECK_OK(lnv_node_get(b.f.ui, text, LNV_PROP_FOREGROUND, &v));
+        LNV_CHECK(memcmp(&v.u.color, &own, sizeof(own)) == 0);
+
+        cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "none of them", 0u);
+        LNV_REQUIRE(b.f.ui->popups.count == 1u);
+        for (text = lnv_node_first_child(b.f.ui, content); text.id != 0u && lnv_node_widget(b.f.ui, text) != LNV_WIDGET_TEXT;) {
+            text = lnv_node_next_sibling(b.f.ui, text);
+        }
+        LNV_REQUIRE(text.id != 0u);
+        LNV_CHECK_OK(lnv_node_get(b.f.ui, text, LNV_PROP_FOREGROUND, &v)); /* what it says then is fainter */
+        LNV_CHECK(v.u.color.r == own.r && v.u.color.g == own.g && v.u.color.a == 153u);
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+        LNV_CHECK(b.f.ui->popups.count == 0u);
+        lnv_theme_release(th);
+    }
+    cb_bound_close_(&b);
+}
+
 /* The application sets another value while the popup is open or the user types: that is what Escape goes back to. */
 static void test_pro_combo_box_set_while_open(void)
 {
@@ -19149,6 +19208,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_changed_by_its_model", test_pro_combo_box_changed_by_its_model},
     {"ui.pro.combo_box_return_oom", test_pro_combo_box_return_oom},
     {"ui.pro.combo_box_editable_oom", test_pro_combo_box_editable_oom},
+    {"ui.pro.combo_box_popup_looks_like_a_menu", test_pro_combo_box_popup_looks_like_a_menu},
     {"ui.pro.combo_box_editable_while_typing", test_pro_combo_box_editable_while_typing},
     {"ui.pro.combo_box_not_editable_oom", test_pro_combo_box_not_editable_oom},
     {"ui.pro.combo_box_editable_again_on_focus", test_pro_combo_box_editable_again_on_focus},
