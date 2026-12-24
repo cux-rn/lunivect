@@ -2236,7 +2236,8 @@ static void test_settings_through_links(void)
     LnvSettings *s = NULL;
     FilesFolder f;
     LnvResult r = LNV_ERR_OUT_OF_MEMORY;
-    size_t i;
+    static const size_t lengths[] = {4000u, 4090u, 4096u, 4097u, 20000u, 32700u};
+    size_t i, n;
     int left;
     LNV_REQUIRE(files_folder_begin(&f, "through"));
     if (f.path[1] != ':' || !files_symlink("none", files_in(&f, "try"), false)) {
@@ -2293,6 +2294,23 @@ static void test_settings_through_links(void)
     LNV_CHECK_EQ_INT(files_count(f.path) + files_count(files_in(&f, "dir")) + files_count(files_in(&f, "dir/in")), left);
     lnv_settings_destroy(s);
     lnv_context_destroy(ctx);
+
+    /* Longer than anything that is saved to; with "\\\\?\\" the system would take it. The folders are not there. */
+    for (n = 0u; n < LNV_ARRAY_COUNT(lengths); ++n) {
+        static char far_away[32767];
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        size_t k = (size_t)snprintf(far_away, sizeof(far_away), "\\\\?\\%s\\", f.path);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+        for (; k < lengths[n]; ++k) far_away[k] = k % 100u == 0u && k + 1u < lengths[n] ? '\\' : 'n';
+        far_away[k] = '\0';
+        for (k = 0u; far_away[k] != '\0'; ++k) far_away[k] = far_away[k] == '/' ? '\\' : far_away[k];
+        LNV_CHECK_OK(lnv_settings_load_file(s, U, far_away, &rep));
+        LNV_CHECK(rep.file_missing);
+        LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+        LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, far_away), LNV_ERR_IO);
+        lnv_settings_destroy(s);
+        lnv_context_destroy(ctx);
+    }
 
     /* No memory at any point: it says so, and the file is there completely or not at all. */
     lnv_tracking_allocator_init(&tr, lnv_default_allocator());

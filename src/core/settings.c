@@ -1266,10 +1266,16 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
                                        char **out_real, bool *out_is_symlink)
 {
     char real[LNV_FS_MAX_PATH_BYTES + 1u];
-    const LnvResult r = lnv_os_resolve_(path_utf8, st_os_path_, real, out_is_symlink);
+    const char *found = path_utf8;
     *out_real = NULL;
-    if (r != LNV_OK) return st_path_result_(r);
-    *out_real = st_dup_bytes_(alloc, real, strlen(real));
+    *out_is_symlink = false;
+    /* Windows can read some files with longer paths, so that is for the system to judge. Nothing is saved there. */
+    if (strlen(path_utf8) <= LNV_FS_MAX_PATH_BYTES) {
+        const LnvResult r = lnv_os_resolve_(path_utf8, st_os_path_, real, out_is_symlink);
+        if (r != LNV_OK) return st_path_result_(r);
+        found = real;
+    }
+    *out_real = st_dup_bytes_(alloc, found, strlen(found));
     return *out_real != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
 }
 
@@ -1506,6 +1512,9 @@ static LnvResult st_write_file_(const char *real_path, const char *data, size_t 
     const LnvOsChar_ *target;
 #if defined(_WIN32)
     LnvOsPath_ os;
+#endif
+    if (strlen(real_path) > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_IO;       /* there is no room for the name of the new file */
+#if defined(_WIN32)
     if (lnv_os_path_system_(lnv_default_allocator(), real_path, true, &os) != LNV_OK) return LNV_ERR_IO;     /* allocates nothing */
     target = os.text;
 #else
