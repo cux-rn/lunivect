@@ -25,3 +25,4 @@
 #include "../../src/core/context.c"
 #include "../../src/core/undo.c"
 #include "../../src/core/settings.c"
+#include "../../src/core/transfer.c"
