@@ -612,13 +612,12 @@ static bool lnv_wtv_rows_are_there_(LnvUi *ui, LnvUiTreeViewState_ *st)
     return !st->tree_dirty || lnv_wtv_rebuild_all_(ui, st) != LNV_ERR_OUT_OF_MEMORY;
 }
 
-/* In the layout: if not, this update says so, and the next one reads them. */
+/* In the layout: if not, this update says so, and the next one reads them (a node that could not be measured stays marked). */
 static bool lnv_wtv_rows_for_layout_(LnvUi *ui, LnvUiTreeViewState_ *st)
 {
     const LnvNode self = st->self_node;
     if (lnv_wtv_rows_are_there_(ui, st)) return true;
     lnv_uilay_failed_(ui, self, LNV_ERR_OUT_OF_MEMORY);
-    lnv_ui_mark_node_dirty_handle_(ui, self, LNV_UI_DIRTY_MEASURE);
     return false;
 }
 

@@ -174,6 +174,7 @@ typedef struct ReWorld_ {
     bool restless;      /* the tree model says each time it is asked that it has changed */
     bool circle;        /* the first child of the node 30 is the node 3 again */
     uint32_t primary;   /* what the last SELECTION_CHANGE of a list said */
+    uint32_t clears;    /* what happens to the selection when the list asks for the key of the row 2 (re_clear_) */
     bool strict;        /* nobody may ask the tree model for a node that it has not */
     bool log;
 } ReWorld_;
@@ -276,9 +277,12 @@ static uint32_t re_count_(const LnvListModel *m)
     return w->count;
 }
 
+static void re_clear_(void);
+
 static uint64_t re_key_(const LnvListModel *m, uint32_t index)
 {
     const ReModel_ *w = re_of_list_(m);
+    if (re_.clears != 0u && index == 2u) re_clear_();
     re_called_();
     return (uint64_t)w->first_key + index + 1u;
 }
@@ -2181,6 +2185,204 @@ static void test_tree_expand_fails(void)
     re_close_();
 }
 
+enum { C_NONE, C_CLEAR, C_MODE, C_MODEL, C_COUNT, C_VIEW, C_OTHER /* + the row that is selected then */ };
+
+static void re_clear_(void)
+{
+    const LnvNode list = re_.view[re_.target];
+    const uint32_t how = re_.clears;
+    re_.clears = C_NONE;
+    if (how == C_CLEAR) LNV_CHECK_OK(lnv_list_view_clear_selection(re_.ui, list));
+    else if (how == C_MODE) LNV_CHECK_OK(lnv_node_set_enum(re_.ui, list, LNV_PROP_SELECTION_MODE, 0u));
+    else if (how == C_MODEL) LNV_CHECK_OK(re_set_model_(re_.target, 1u));
+    else if (how == C_VIEW) lnv_node_destroy(re_.ui, list);
+    else {
+        const uint32_t row = how - C_OTHER;
+        if (re_.target == V_TABLE) LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, list, row, true));
+        else LNV_CHECK_OK(lnv_list_view_set_selection(re_.ui, list, &row, 1u));
+    }
+}
+
+static LnvSemanticId re_row_(LnvNode list, uint32_t index)
+{
+    LnvNode c = lnv_node_first_child(re_.ui, list);
+    for (; c.id != 0u; c = lnv_node_next_sibling(re_.ui, c)) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(re_.ui, c);
+        LnvValue v;
+        if (n->widget_id != re_.cell_class || n->layout_cache.visibility != 0u) continue;
+        LNV_CHECK_OK(lnv_node_get(re_.ui, c, re_.tag, &v));
+        if (v.u.f == (float)index) break;
+    }
+    LNV_CHECK(c.id != 0u);
+    return lnv_semantic_id_node(c);
+}
+
+static void re_press_(LnvNode n, LnvKey key, LnvKeyMods mods)
+{
+    LnvEvent ev;
+    LNV_CHECK_OK(lnv_node_focus(re_.ui, n, LNV_FOCUS_PROGRAM));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(re_.ui, &ev));
+    (void)re_settle_();
+}
+
+/* Several rows of a table: the primary one is where the keyboard is, and none is selected in a model that comes meanwhile. */
+static void test_table_range(void)
+{
+    uint32_t way;
+    for (way = 0u; way < 3u; ++way) {
+        uint32_t is[8], got = 0u;
+        LnvNode n;
+        LNV_REQUIRE(re_open_(1u, V_TABLE, V_TABLE + 1u));
+        n = re_.view[V_TABLE];
+        re_.target = V_TABLE;
+        LNV_CHECK_OK(lnv_node_set_bool(re_.ui, n, LNV_PROP_FOCUSABLE, true));
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, n, way == 0u ? 3u : way, true));
+        (void)re_settle_();
+        if (way == 0u) {
+            re_press_(n, LNV_KEY_UP, LNV_MOD_SHIFT);
+            re_press_(n, LNV_KEY_UP, LNV_MOD_SHIFT);
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
+            LNV_CHECK_EQ_U64(got, 3u);
+            re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+            (void)re_settle_();
+            re_press_(n, LNV_KEY_DOWN, 0u);
+        } else {
+            re_.clears = C_MODEL;
+            re_press_(n, way == 1u ? LNV_KEY_DOWN : LNV_KEY_SPACE, way == 1u ? LNV_MOD_SHIFT : LNV_MOD_CTRL);
+            LNV_CHECK_EQ_U64(re_.clears, (uint32_t)C_NONE);
+        }
+        LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
+        LNV_CHECK_EQ_U64(got, way == 0u ? 1u : 0u);
+        if (way == 0u) LNV_CHECK_EQ_U64(is[0], 2u);
+        re_close_();
+        if (lnv_test_current_failed()) {
+            printf("  way %u\n", (unsigned)way);
+            return;
+        }
+    }
+}
+
+/* The application selects another row while the view asks for the key of the primary one: the keyboard goes on from the other. */
+static void test_rows_primary_changes(void)
+{
+    uint32_t way;
+    for (way = 0u; way < 3u; ++way) { /* a list with one row selected; a table with a row put in; with one taken away */
+        const uint32_t v = way == 0u ? V_LIST : V_TABLE, two = 2u;
+        uint32_t is[8], got = 0u;
+        LnvNode n;
+        LNV_REQUIRE(re_open_(1u, v, v + 1u));
+        n = re_.view[v];
+        re_.target = v;
+        LNV_CHECK_OK(lnv_node_set_bool(re_.ui, n, LNV_PROP_FOCUSABLE, true));
+        if (way != 0u) LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, n, way == 1u ? 1u : 3u, true));
+        (void)re_settle_();
+        re_.clears = C_OTHER + 5u;
+        if (way == 0u) {
+            LNV_CHECK_OK(lnv_list_view_set_selection(re_.ui, n, &two, 1u));
+        } else if (way == 1u) {
+            re_.model[0].count++;
+            re_tell_(&re_.model[0], LNV_LIST_CHANGE_INSERT, 0u, 1u, 0u);
+        } else {
+            re_.model[0].count--;
+            re_tell_(&re_.model[0], LNV_LIST_CHANGE_REMOVE, 0u, 1u, 0u);
+        }
+        (void)re_settle_();
+        LNV_CHECK_EQ_U64(re_.clears, (uint32_t)C_NONE);
+        re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        (void)re_settle_();
+        LNV_CHECK_EQ_U64(re_.primary, 5u);
+        if (way != 0u) { /* in a list the keyboard has a row of its own, which nobody has gone to yet */
+            re_press_(n, LNV_KEY_DOWN, 0u);
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
+            LNV_CHECK_EQ_U64(got, 1u);
+            LNV_CHECK_EQ_U64(is[0], 6u);
+        }
+        re_close_();
+        if (lnv_test_current_failed()) {
+            printf("  way %u\n", (unsigned)way);
+            return;
+        }
+    }
+}
+
+/* A screen reader selects a row, or takes one away, and the application selects another one or destroys the list when it is asked
+ * for a key: the primary row and the row of the keyboard are the other one, and the result says that the list has gone. */
+static void test_row_actions(void)
+{
+    const uint32_t two[] = {2u, 4u};
+    uint32_t take, gone, is[8];
+    for (take = 0u; take < 2u; ++take) {
+        for (gone = 0u; gone < 2u; ++gone) {
+            const uint32_t action = take != 0u ? LNV_SEM_ACTION_DESELECT : LNV_SEM_ACTION_SELECT;
+            LnvSemanticId row;
+            LnvNode n;
+            LnvResult r;
+            LNV_REQUIRE(re_open_(1u, V_LIST, V_LIST + 1u));
+            n = re_.view[V_LIST];
+            re_.target = V_LIST;
+            LNV_CHECK_OK(lnv_node_set_bool(re_.ui, n, LNV_PROP_FOCUSABLE, true));
+            if (take != 0u) LNV_CHECK_OK(lnv_list_view_set_selection(re_.ui, n, two, 2u));
+            (void)re_settle_();
+            row = re_row_(n, take != 0u ? 4u : 2u); /* without the row 4 the row 2 is the primary one */
+            re_.clears = gone != 0u ? C_VIEW : C_OTHER + 3u;
+            r = lnv_ui_semantic_action_ex(re_.ui, row, action, NULL);
+            LNV_CHECK_EQ_U64(re_.clears, (uint32_t)C_NONE);
+            LNV_CHECK_EQ_INT(r, gone != 0u ? LNV_ERR_STALE_HANDLE : LNV_OK);
+            if (gone == 0u) {
+                re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+                (void)re_settle_();
+                LNV_CHECK_EQ_U64(re_.primary, 3u);
+                LNV_CHECK_EQ_U64(lnv_list_view_selected_indices(re_.ui, n, is, 8u), 1u);
+                LNV_CHECK_EQ_U64(is[0], 3u);
+                if (take == 0u) {
+                    re_press_(n, LNV_KEY_DOWN, 0u);
+                    LNV_CHECK_EQ_U64(lnv_list_view_selected_indices(re_.ui, n, is, 8u), 1u);
+                    LNV_CHECK_EQ_U64(is[0], 4u);
+                }
+            }
+            re_close_();
+            if (lnv_test_current_failed()) {
+                printf("  %s, the list %s\n", take != 0u ? "deselect" : "select", gone != 0u ? "goes" : "stays");
+                return;
+            }
+        }
+    }
+}
+
+/* The selection goes while the list asks the model for its keys: it does not come back with the next RESET. */
+static void test_selection_goes(void)
+{
+    const uint32_t some[] = {1u, 2u, 3u, 6u};
+    uint32_t how, v, is[8];
+    for (v = V_LIST; v <= V_HEIGHTS; ++v) {
+        for (how = C_CLEAR; how < C_COUNT; ++how) {
+            LnvNode n;
+            LNV_REQUIRE(re_open_(1u, v, v + 1u));
+            n = re_.view[v];
+            re_.target = v;
+            (void)re_settle_();
+            re_.clears = how;
+            LNV_CHECK_OK(lnv_list_view_set_selection(re_.ui, n, some, 4u));
+            LNV_CHECK_EQ_U64(re_.clears, (uint32_t)C_NONE);
+            LNV_CHECK_EQ_U64(lnv_list_view_selected_indices(re_.ui, n, is, 8u), 0u);
+            (void)re_settle_();
+            LNV_CHECK_OK(lnv_node_set_enum(re_.ui, n, LNV_PROP_SELECTION_MODE, 2u));
+            re_tell_(&re_.model[how == C_MODEL ? 1 : 0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+            (void)re_settle_();
+            LNV_CHECK_EQ_U64(lnv_list_view_selected_indices(re_.ui, n, is, 8u), 0u);
+            re_close_();
+            if (lnv_test_current_failed()) {
+                printf("  view %u, way %u\n", (unsigned)v, (unsigned)how);
+                return;
+            }
+        }
+    }
+}
+
 static void re_selected_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LNV_UNUSED(ui);
@@ -2257,11 +2459,11 @@ static void test_tree_waits_for_memory(void)
     re_close_();
 }
 
-/* A key goes to a node that is there: wherever the memory ends, none of the model before is selected by it. */
+/* A key goes to a node that is there: wherever the memory ends, for once or for good, none of the model before is selected. */
 static void test_tree_key_without_memory(void)
 {
     uint32_t step, failed = 0u;
-    for (step = 1u; step < 200u; ++step) {
+    for (step = 2u; step < 400u; ++step) {
         uint64_t some[4] = {0u};
         uint32_t got = 0u;
         LnvNode view;
@@ -2281,8 +2483,8 @@ static void test_tree_key_without_memory(void)
         ev.type = LNV_EVENT_KEY_DOWN;
         ev.u.key.key = LNV_KEY_DOWN;
         LNV_CHECK_OK(lnv_ui_push_event(re_.ui, &ev));
-        re_heap_.fail_at = step;
-        re_heap_.for_good = true;
+        re_heap_.fail_at = step / 2u;
+        re_heap_.for_good = step % 2u != 0u;
         r = re_step_(16);
         reached = re_heap_.fail_at == 0u;
         re_heap_.fail_at = 0u;
@@ -2293,10 +2495,10 @@ static void test_tree_key_without_memory(void)
         LNV_CHECK(got == 0u || (got == 1u && (some[0] == 1u || some[0] > 100u)));
         (void)re_settle_();
         re_close_();
-        if (lnv_test_current_failed()) printf("  allocation %u\n", (unsigned)step);
+        if (lnv_test_current_failed()) printf("  allocation %u%s\n", (unsigned)step / 2u, step % 2u != 0u ? " and all after it" : "");
         if (!reached || lnv_test_current_failed()) break;
     }
-    LNV_CHECK(failed > 0u && step < 200u);
+    LNV_CHECK(failed > 0u && step < 400u);
 }
 
 /* A tree as high as its rows: when there is memory for them again, the height follows, too. */
@@ -2796,6 +2998,10 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_refused", test_rows_refused},
     {"ui.pro.tree_expand_fails", test_tree_expand_fails},
     {"ui.pro.tree_height_without_memory", test_tree_height_without_memory},
+    {"ui.pro.rows_selection_goes", test_selection_goes},
+    {"ui.pro.rows_actions", test_row_actions},
+    {"ui.pro.rows_primary_changes", test_rows_primary_changes},
+    {"ui.pro.table_range", test_table_range},
     {"ui.pro.tree_waits_for_memory", test_tree_waits_for_memory},
     {"ui.pro.tree_key_without_memory", test_tree_key_without_memory},
     {"ui.pro.tree_model_never_rests", test_tree_model_never_rests},

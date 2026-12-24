@@ -457,9 +457,6 @@ static void lnv_wlv_sel_snapshot_keys_(LnvUiListViewState_ *st)
 {
     uint32_t tries;
     for (tries = 0u; tries < 4u && !lnv_wlv_sel_read_keys_(st); ++tries) {}
-    if (tries < 4u) return;
-    st->sel_keys.count = 0u;
-    st->sel_keys_complete = false;
 }
 
 static void lnv_wlv_sel_sync_realized_states_(LnvUi *ui, LnvUiListViewState_ *st)
