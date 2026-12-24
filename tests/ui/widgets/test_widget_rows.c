@@ -701,8 +701,13 @@ static void test_rows_change_while_selected(void)
                 rw_select_by_(way);
                 rw_step_();
                 if (nth == 4u && how == RW_REMOVE && way <= RW_BY_TOGGLE) { /* that row goes: nothing was clicked */
+                    const uint64_t next = rw_.row[7].key; /* the keyboard is there now */
                     rw_.selections = 1u;
                     rw_.selected[0] = rw_.primary = first;
+                    rw_matches_(true);
+                    LNV_REQUIRE(rw_find_(next) + 1u < rw_.rows);
+                    rw_press_(LNV_KEY_DOWN, 0u);
+                    rw_expect_(rw_find_(next) + 1u, 1u, LNV_LIST_NO_INDEX);
                 }
                 rw_matches_(true);
                 if (!lnv_test_current_failed()) continue;
@@ -713,6 +718,42 @@ static void test_rows_change_while_selected(void)
     }
     LNV_CHECK(rw_.done[RW_KEY] > 100u);
     rw_.before = false;
+
+    /* The keyboard goes to the row that a screen reader has selected, and on from there. */
+    rw_go_to_(5u);
+    rw_select_by_(RW_BY_ACTION);
+    rw_rest_();
+    first = rw_.primary;
+    rw_change_(RW_RESET, 0u);
+    rw_rest_();
+    LNV_REQUIRE(rw_find_(first) + 1u < rw_.rows);
+    rw_press_(LNV_KEY_DOWN, 0u);
+    rw_expect_(rw_find_(first) + 1u, 1u, LNV_LIST_NO_INDEX);
+    rw_matches_(true);
+
+    /* The application selects others when it is asked for the key of the row that the arrow goes to: that one is selected after them. */
+    rw_go_to_(5u);
+    rw_.place = RW_KEY;
+    rw_.nth = 1u;
+    rw_.how = RW_UPDATE;
+    rw_.selects = true;
+    rw_press_(LNV_KEY_DOWN, 0u);
+    rw_step_();
+    rw_.selects = false;
+    LNV_CHECK_EQ_U64(rw_.nth, 0u);
+    rw_expect_(6u, 1u, LNV_LIST_NO_INDEX);
+    rw_matches_(true);
+
+    /* A selected row goes, and the application selects others while the keys of the rest are read. */
+    rw_select_(rw_some_, 3u);
+    rw_rest_();
+    rw_.place = RW_KEY;
+    rw_.nth = 1u;
+    rw_.selects = true;
+    rw_change_(RW_REMOVE, 8u);
+    rw_.selects = false;
+    LNV_CHECK_EQ_U64(rw_.nth, 0u);
+    rw_matches_(true);
 
     /* The rows are turned round before the first key is there: nobody knows any more which row was meant, and none is taken for it. */
     for (way = RW_BY_CLICK; way <= RW_BY_ARROW; ++way) {
@@ -789,24 +830,45 @@ static void test_rows_more_than_keys(void)
     rw_close_();
 }
 
-/* A selected row goes with a RESET and comes back with another: it is a new one, and not selected. */
+/* This row goes, and comes back with a RESET. */
+static void rw_goes_and_comes_(uint32_t row, uint32_t how)
+{
+    const RwRow_ gone = rw_.row[row];
+    if (how == RW_REMOVE) {
+        rw_change_(RW_REMOVE, row);
+    } else {
+        memmove(&rw_.row[row], &rw_.row[row + 1u], (rw_.rows - row - 1u) * sizeof(gone));
+        rw_.rows--;
+        rw_tell_(LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    }
+    rw_rest_();
+    memmove(&rw_.row[row + 1u], &rw_.row[row], (rw_.rows - row) * sizeof(gone));
+    rw_.row[row] = gone;
+    rw_.rows++;
+    rw_tell_(LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+}
+
+/* A row that comes back is a new one: neither selected, nor the primary one, nor that of the keyboard. */
 static void test_rows_come_back(void)
 {
-    RwRow_ gone;
     LNV_REQUIRE(rw_open_(RW_FIXED));
     rw_select_(rw_some_, 3u);
     rw_rest_();
-    gone = rw_.row[8];
-    memmove(&rw_.row[8], &rw_.row[9], (rw_.rows - 9u) * sizeof(gone));
-    rw_.rows--;
-    rw_tell_(LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
-    rw_rest_();
-    memmove(&rw_.row[9], &rw_.row[8], (rw_.rows - 8u) * sizeof(gone));
-    rw_.row[8] = gone;
-    rw_.rows++;
-    rw_tell_(LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    rw_goes_and_comes_(9u, RW_RESET);
     rw_.selections = 2u;
-    rw_.selected[1] = rw_.selected[2];
+    rw_.primary = 0u;
+    rw_matches_(true);
+
+    rw_select_(rw_some_, 1u); /* the only one */
+    rw_rest_();
+    rw_goes_and_comes_(3u, RW_REMOVE);
+    rw_.selections = 0u;
+    rw_matches_(true);
+
+    rw_go_to_(5u);
+    rw_goes_and_comes_(5u, RW_RESET);
+    rw_press_(LNV_KEY_DOWN, 0u);
+    rw_expect_(0u, 1u, LNV_LIST_NO_INDEX);
     rw_matches_(true);
     rw_close_();
 }
@@ -871,17 +933,22 @@ static void test_rows_keyboard_goes_on(void)
 static void test_rows_anchor_goes_on(void)
 {
     uint32_t way;
-    for (way = 0u; way < 4u; ++way) {
+    for (way = 0u; way < 5u; ++way) {
         LnvValue at;
         uint64_t first;
         LNV_REQUIRE(rw_open_(RW_FIXED));
         LNV_CHECK_OK(lnv_list_view_scroll_to_index(rw_.ui, rw_.view, 20u, LNV_LIST_SCROLL_START, false));
         rw_rest_();
-        first = rw_.row[way < 2u ? 20u : way == 2u ? 21u : 22u].key;
+        first = rw_.row[way < 2u ? 20u : way == 2u ? 21u : way == 3u ? 22u : 25u].key;
         if (way == 0u) rw_change_(RW_INSERT, 3u);
         else if (way == 1u) rw_change_(RW_REMOVE, 3u);
         else if (way == 2u) rw_change_(RW_REMOVE, 20u);
-        else rw_change_(RW_MOVE, 20u); /* both this one and the next */
+        else if (way == 3u) rw_change_(RW_MOVE, 20u); /* both this one and the next */
+        if (way == 4u) { /* and those around it */
+            memmove(&rw_.row[15], &rw_.row[25], (rw_.rows - 25u) * sizeof(rw_.row[0]));
+            rw_.rows -= 10u;
+            rw_tell_(LNV_LIST_CHANGE_REMOVE, 15u, 10u, 0u);
+        }
         rw_change_(RW_RESET, 0u);
         rw_rest_();
         LNV_CHECK_OK(lnv_node_get(rw_.ui, rw_.view, LNV_PROP_SCROLL_OFFSET, &at));
