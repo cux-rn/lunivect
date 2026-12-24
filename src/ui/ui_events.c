@@ -659,7 +659,9 @@ void lnv_uiev_set_cursor_(LnvUi *ui, LnvSystemCursor cursor)
     if (!ui->has_active_cursor || ui->active_cursor != cursor) {
         ui->active_cursor = cursor;
         ui->has_active_cursor = true;
+        ui->callback_depth++;
         (void)ui->host.set_cursor(ui->host.user, cursor);
+        ui->callback_depth--;
     }
 }
 
@@ -2514,6 +2516,20 @@ void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, co
     ui->ev_prop_buckets[slot] = (uint32_t)ui->ev_prop_changes.count;
 }
 
+/* The event that is sent now tells of this change, too: what is recorded from here on begins with the value of now. */
+static void lnv_uiev_forget_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    const uint32_t mask = ui->ev_prop_bucket_cap - 1u;
+    uint32_t slot = (uint32_t)lnv_uiev_prop_change_hash_(node.id, prop_id) & mask;
+    for (; ui->ev_prop_buckets[slot] != 0u; slot = (slot + 1u) & mask) {
+        LnvUiPropChange_ *pc = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, ui->ev_prop_buckets[slot] - 1u);
+        if (pc->node.id != node.id || pc->prop_id != prop_id) continue;
+        lnv_uival_free_(ui, &pc->old_val);
+        pc->node.id = 0u;
+        return;
+    }
+}
+
 void lnv_uiev_flush_prop_changes_(LnvUi *ui)
 {
     LnvVec tmp;
@@ -2531,21 +2547,25 @@ void lnv_uiev_flush_prop_changes_(LnvUi *ui)
     for (i = 0u; i < ui->ev_prop_drain.count; ++i) {
         LnvUiPropChange_ pc = *LNV_VEC_AT(&ui->ev_prop_drain, LnvUiPropChange_, i);
         if (pc.node.id == 0u) continue;
+        lnv_uiev_forget_prop_change_(ui, pc.node, pc.prop_id);
         {
             const LnvUiNode_ *n = lnv_ui_get_node_(ui, pc.node);
             const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pc.prop_id);
             if (n != NULL && pe != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
                 LnvValue old_pub, new_pub;
+                LnvUiStoredVal_ now; /* a handler can set the property again, and the node then has another list */
+                memset(&now, 0, sizeof(now));
                 lnv_uival_materialize_(ui, &pc.old_val, &old_pub);
                 (void)lnv_uiprop_eval_(ui, n, pe, &new_pub);
-                if (!lnv_uival_pub_equals_(&old_pub, &new_pub)) {
+                if (!lnv_uival_pub_equals_(&old_pub, &new_pub) && lnv_uival_copy_in_(ui, &new_pub, &now) == LNV_OK) {
                     LnvValueChangedEventArgs args;
                     args.property = pc.prop_id;
                     args.old_value = old_pub;
-                    args.new_value = new_pub;
+                    lnv_uival_materialize_(ui, &now, &args.new_value);
                     (void)lnv_uiev_dispatch_internal_(ui, pc.node, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT,
                                                       ui->has_frame ? ui->frame.time_ns : 0, false,
                                                       lnv_vec2(0.0f, 0.0f), NULL, &args);
+                    lnv_uival_free_(ui, &now);
                 }
             }
         }
@@ -2839,10 +2859,15 @@ LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const 
     return ui->ev_dispatch_error;
 }
 
+/* The hit_test of a widget is code of the application: the nodes stay until all have been asked (the caller flushes). */
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
 {
     bool on_bar = false;
-    return lnv_uiev_hit_test_rec_(ui, n, parent_pt, &on_bar);
+    LnvNode hit;
+    ui->self_mut->callback_depth++;
+    hit = lnv_uiev_hit_test_rec_(ui, n, parent_pt, &on_bar);
+    ui->self_mut->callback_depth--;
+    return hit;
 }
 
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node)
@@ -2886,7 +2911,7 @@ LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, Lnv
     LnvNode none = {0u};
     LnvNode root_h;
     const LnvUiNode_ *root;
-    bool blocked_below = false, on_bar = false;
+    bool blocked_below = false;
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return none;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
     if (ui->popups.count > 0u) {
@@ -2900,12 +2925,16 @@ LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, Lnv
     if (viewport == LNV_VIEWPORT_MAIN && ui->ime_pan_y != 0.0f) {
         point.y -= ui->ime_pan_y;
     }
-    return lnv_uiev_hit_test_rec_(ui, root, point, &on_bar);
+    return lnv_uiev_hit_test_node_(ui, root, point);
 }
 
 LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point)
 {
-    return lnv_uiev_hit_test_viewport_(ui, LNV_VIEWPORT_MAIN, point);
+    LnvNode hit = lnv_uiev_hit_test_viewport_(ui, LNV_VIEWPORT_MAIN, point);
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return hit;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    if (lnv_ui_get_node_(ui, hit) == NULL) hit.id = 0u;
+    return hit;
 }
 
 bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id)

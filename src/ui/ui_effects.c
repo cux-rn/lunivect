@@ -529,7 +529,7 @@ LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced)
     LnvResult r;
     uint32_t i;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_reduced_transparency");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_reduced_transparency");
     if (r != LNV_OK || ui->reduced_transparency == reduced) return r;
     ui->reduced_transparency = reduced;
     lnv_ui_mark_node_dirty_handle_(ui, ui->root, LNV_UI_DIRTY_RENDER);

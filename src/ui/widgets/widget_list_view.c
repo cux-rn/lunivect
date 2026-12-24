@@ -57,7 +57,7 @@ typedef struct LnvUiListViewState_ {
 
     LnvListViewDelegate delegate;
     bool has_delegate;
-    uint32_t delegate_depth; /* > 0 while a delegate callback runs: set_model/set_delegate refuse (rows in flux) */
+    uint32_t delegate_depth; /* > 0 while the rows are in flux or a delegate runs: set_model/set_delegate refuse */
 
     /* Realized active rows (sorted ascending by index) & per-view-type recycle pools. */
     LnvVec active;     /* LnvUiListActive_ */
@@ -109,6 +109,7 @@ typedef struct LnvUiListViewState_ {
     LnvVec sel_ranges_tmp; /* LnvUiListRange_ (reused scratch for MOVE) */
     LnvVec sel_keys;       /* uint64_t (cached when selected_count <= LNV_WLV_KEY_CACHE_CAP) */
     bool sel_keys_complete;
+    uint32_t sel_gen;      /* counts what changes the selected rows or their numbers (lnv_wlv_sel_snapshot_keys_) */
     uint32_t primary_index;
     uint64_t primary_key;
     uint32_t focused_index;
@@ -413,30 +414,49 @@ static bool lnv_wlv_sel_contains_(const LnvUiListViewState_ *st, uint32_t idx)
     return false;
 }
 
-static void lnv_wlv_sel_snapshot_keys_(LnvUiListViewState_ *st)
+/* The model can change the rows or the selection while it is asked: then it is asked for the row that is it now. */
+static void lnv_wlv_ask_primary_key_(LnvUiListViewState_ *st)
 {
-    uint32_t total = lnv_wlv_sel_count_(st);
-    st->sel_keys.count = 0u;
-    st->sel_keys_complete = false;
-    if (total == 0u) {
-        st->sel_keys_complete = true;
+    uint32_t tries;
+    for (tries = 0u; tries < 4u; ++tries) {
+        const LnvListModel *model = st->model;
+        const uint32_t index = st->primary_index;
+        const uint64_t key = index != LNV_LIST_NO_INDEX ? lnv_wlv_model_key_(st, index) : 0u;
+        if (st->model != model || st->primary_index != index) continue;
+        st->primary_key = key;
         return;
     }
-    if (st->model == NULL || total > LNV_WLV_KEY_CACHE_CAP) return;
-    if (lnv_vec_reserve(&st->sel_keys, total) != LNV_OK) return;
-    {
-        size_t i;
-        uint32_t k;
-        for (i = 0u; i < st->sel_ranges.count; ++i) {
-            const LnvUiListRange_ *r = LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, i);
-            for (k = r->start; k <= r->end; ++k) {
-                uint64_t key = lnv_wlv_model_key_(st, k);
-                (void)lnv_vec_push(&st->sel_keys, &key);
-                if (k == r->end) break;
-            }
+    st->primary_key = 0u;
+}
+
+/* Returns false if the model has changed the selection while it was asked. */
+static bool lnv_wlv_sel_read_keys_(LnvUiListViewState_ *st)
+{
+    const uint32_t gen = ++st->sel_gen;
+    const uint32_t total = lnv_wlv_sel_count_(st);
+    size_t i;
+    uint32_t k;
+    st->sel_keys.count = 0u;
+    st->sel_keys_complete = total == 0u;
+    if (total == 0u || st->model == NULL || total > LNV_WLV_KEY_CACHE_CAP) return true;
+    if (lnv_vec_reserve(&st->sel_keys, total) != LNV_OK) return true;
+    for (i = 0u; i < st->sel_ranges.count; ++i) {
+        const LnvUiListRange_ r = *LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, i);
+        for (k = r.start; k <= r.end; ++k) {
+            const uint64_t key = lnv_wlv_model_key_(st, k);
+            if (st->sel_gen != gen) return false;
+            (void)lnv_vec_push(&st->sel_keys, &key);
+            if (k == r.end) break;
         }
-        st->sel_keys_complete = true;
     }
+    st->sel_keys_complete = true;
+    return true;
+}
+
+static void lnv_wlv_sel_snapshot_keys_(LnvUiListViewState_ *st)
+{
+    uint32_t tries;
+    for (tries = 0u; tries < 4u && !lnv_wlv_sel_read_keys_(st); ++tries) {}
 }
 
 static void lnv_wlv_sel_sync_realized_states_(LnvUi *ui, LnvUiListViewState_ *st)
@@ -589,6 +609,9 @@ static void lnv_wlv_recycle_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t v
 static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool destroy_nodes)
 {
     size_t i;
+    const bool synced = st->in_sync_or_flush;
+    st->in_sync_or_flush = true; /* what the model says in here is for later: it would put the rows into another order */
+    st->delegate_depth++; /* for the handlers that hear of a row that loses the focus */
     for (i = 0u; i < st->active.count; ++i) {
         LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
         if (destroy_nodes) {
@@ -606,6 +629,8 @@ static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool
         }
     }
     st->active.count = 0u;
+    st->delegate_depth--;
+    st->in_sync_or_flush = synced;
 }
 
 static void lnv_wlv_destroy_all_pools_(LnvUi *ui, LnvUiListViewState_ *st)
@@ -926,6 +951,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
         st->sel_ranges.count = 0u;
         st->sel_keys.count = 0u;
         st->sel_keys_complete = true;
+        st->sel_gen++;
         st->primary_index = LNV_LIST_NO_INDEX;
         st->primary_key = 0u;
         st->focused_index = LNV_LIST_NO_INDEX;
@@ -936,6 +962,10 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
         if (old_sel_count > 0u) {
             st->pending_sel_event = true;
         }
+    }
+    if (st->pending_count > 0u) { /* the model has changed while it was asked: some of its answers have that in them already */
+        st->pending_count = 0u;
+        st->pending_reset = true;
     }
 }
 
@@ -957,6 +987,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         return;
     }
     st->goal_index = LNV_LIST_NO_INDEX; /* rows have other numbers now; what is left of the way stays right */
+    st->sel_gen++;
 
     if (c->kind == LNV_LIST_CHANGE_INSERT) {
         uint32_t idx = c->index;
@@ -1058,6 +1089,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
                 a->index -= cnt;
             }
         }
+        lnv_wlv_sort_active_by_index_(st); /* the layout may be next, and looks for the rows that are left */
         {
             size_t w = 0u;
             for (i = 0u; i < st->sel_ranges.count; ++i) {
@@ -1291,12 +1323,9 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
     lnv_wlv_apply_reset_state_(ui, n, st);
 }
 
-static void lnv_wlv_on_model_changed_(void *user, const LnvListChange *change)
+static void lnv_wlv_model_changed_(LnvUiListViewState_ *st, const LnvListChange *change)
 {
-    LnvUiListViewState_ *st = (LnvUiListViewState_ *)user;
-    LnvUiNode_ *n;
-    if (st == NULL || st->ui == NULL || change == NULL) return;
-    n = lnv_ui_get_node_(st->ui, st->self_node);
+    LnvUiNode_ *n = lnv_ui_get_node_(st->ui, st->self_node);
     if (n == NULL) return;
 
     /* Update index-based state immediately while model reflects this exact change (RFC-0014 §2);
@@ -1310,11 +1339,24 @@ static void lnv_wlv_on_model_changed_(void *user, const LnvListChange *change)
             st->pending[st->pending_count++] = *change;
         }
     } else {
+        st->in_sync_or_flush = true; /* what the model says while it is asked is for later */
+        st->delegate_depth++;
         lnv_wlv_apply_change_state_(st->ui, n, st, change);
+        st->delegate_depth--;
+        st->in_sync_or_flush = false;
     }
 
     lnv_ui_mark_node_dirty_(st->ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
                                            LNV_UI_DIRTY_SEMANTICS);
+}
+
+static void lnv_wlv_on_model_changed_(void *user, const LnvListChange *change)
+{
+    LnvUiListViewState_ *st = (LnvUiListViewState_ *)user;
+    LnvUi *ui = st != NULL ? st->ui : NULL;
+    if (ui == NULL || change == NULL || lnv_ui_begin_call_(ui) != LNV_OK) return;
+    lnv_wlv_model_changed_(st, change);
+    (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 
 static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
@@ -1327,6 +1369,7 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
     if (!st->pending_reset && st->pending_count == 0u && !st->pending_work && !st->pending_sel_event) return;
 
     st->in_sync_or_flush = true;
+    st->delegate_depth++;
 
     /* 1. Drain any re-entrant queued model changes. */
     if (st->pending_reset) {
@@ -1375,6 +1418,7 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
         st->active.count = w;
         lnv_wlv_sort_active_by_index_(st);
     }
+    st->delegate_depth--;
 
     /* 3. Emit deferred selection-change event safely on owner thread in update step 1d. */
     if (st->pending_sel_event) {
@@ -1396,7 +1440,9 @@ void lnv_w_list_view_flush_models_(LnvUi *ui)
     size_t i;
     for (i = 0u; i < ui->list_views.count; ++i) {
         LnvNode h = *LNV_VEC_AT(&ui->list_views, LnvNode, i);
+        if (lnv_ui_begin_call_(ui) != LNV_OK) return;
         lnv_wlv_flush_one_(ui, h);
+        (void)lnv_ui_end_call_(ui, LNV_OK);
     }
 }
 
@@ -1545,7 +1591,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         }
         st->active.count = w;
         st->in_sync_or_flush = false;
-        ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
+        lnv_uilay_failed_(ui, self->node, LNV_ERR_OUT_OF_MEMORY);
         return;
     }
 
@@ -1579,7 +1625,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                 ui->callback_depth--;
                 ui->in_layout_depth = saved_lay;
                 if (cr != LNV_OK || node.id == 0u) {
-                    if (cr == LNV_ERR_OUT_OF_MEMORY) ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
+                    lnv_uilay_failed_(ui, self->node, cr);
                     continue;
                 }
             }
@@ -2183,6 +2229,7 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         if (mode == 0u && st->sel_ranges.count > 0u) {
             st->sel_ranges.count = 0u;
             st->sel_keys.count = 0u;
+            st->sel_gen++;
             st->primary_index = LNV_LIST_NO_INDEX;
             st->primary_key = 0u;
             lnv_wlv_emit_selection_change_(ui, st);
@@ -2341,13 +2388,13 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
             LnvResult r = lnv_wlv_sel_insert_range_(st, row_idx, row_idx);
             if (r != LNV_OK) return r;
             st->primary_index = row_idx;
-            st->primary_key = lnv_wlv_model_key_(st, row_idx);
-            st->focused_index = row_idx;
+            lnv_wlv_ask_primary_key_(st);
+            st->focused_index = st->primary_index;
             st->focused_key = st->primary_key;
             lnv_wlv_sel_snapshot_keys_(st);
             lnv_wlv_emit_selection_change_(ui, st);
         }
-        return LNV_OK;
+        return lnv_ui_get_node_(ui, lv_node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
     }
     if (action == LNV_SEM_ACTION_DESELECT) {
         if (sel_mode != 2u) return LNV_ERR_UNSUPPORTED;
@@ -2357,14 +2404,12 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
                 st->primary_index = st->sel_ranges.count > 0u
                                         ? LNV_VEC_AT(&st->sel_ranges, LnvUiListRange_, 0u)->start
                                         : LNV_LIST_NO_INDEX;
-                st->primary_key = st->primary_index != LNV_LIST_NO_INDEX
-                                      ? lnv_wlv_model_key_(st, st->primary_index)
-                                      : 0u;
+                lnv_wlv_ask_primary_key_(st);
             }
             lnv_wlv_sel_snapshot_keys_(st);
             lnv_wlv_emit_selection_change_(ui, st);
         }
-        return LNV_OK;
+        return lnv_ui_get_node_(ui, lv_node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
     }
     return LNV_ERR_UNSUPPORTED;
 }
@@ -2420,10 +2465,13 @@ static LnvResult lnv_wlv_get_state_(const LnvUi *ui, LnvNode list_view, const ch
     return LNV_OK;
 }
 
-LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model)
+static LnvResult lnv_wlv_set_model_(LnvUi *ui, LnvNode list_view, LnvListModel *model)
 {
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
+    LnvListModel *old;
+    uint64_t tok = 0u, old_tok;
+    uint32_t count = 0u;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_model");
@@ -2440,64 +2488,61 @@ LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *mo
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_set_model: invalid LnvListModelVtbl");
     }
 
-    if (st->has_model_sub && st->model != NULL && st->model->vtbl != NULL && st->model->vtbl->unsubscribe != NULL) {
-        LnvListModel *old_m = st->model;
-        uint64_t old_tok = st->model_sub_token;
-        st->has_model_sub = false;
-        st->model = NULL;
-        ui->callback_depth++;
-        old_m->vtbl->unsubscribe(old_m, old_tok);
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
-        r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_model", &n, &st);
-        if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_STALE_HANDLE;
+    if (model != NULL && st->has_model_sub && st->model == model) {
+        /* The same again, to have it read anew: a model that keeps a single listener would drop the new one with the old. */
+        r = lnv_wlv_set_model_(ui, list_view, NULL);
+        if (r == LNV_OK) r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_model", &n, &st);
+        if (r != LNV_OK) return r;
     }
-    st->has_model_sub = false;
-    st->model = NULL;
+    /* As with the other views: the new model first, so that the list keeps the old one if it refuses, and the old one hears
+     * of it last. The application can set a model in each of these calls, and the list then has one or the other. */
+    if (model != NULL) {
+        r = model->vtbl->subscribe(model, lnv_wlv_on_model_changed_, st, &tok);
+        if (r != LNV_OK) return r;
+    }
+    lnv_wlv_recycle_all_active_(ui, st, false);
+    if (model != NULL) {
+        count = model->vtbl->count(model);
+        if (count > LNV_LIST_MAX_ITEMS) count = LNV_LIST_MAX_ITEMS;
+    }
+    old = st->has_model_sub ? st->model : NULL;
+    old_tok = st->model_sub_token;
+    st->model = model;
+    st->model_sub_token = tok;
+    st->has_model_sub = model != NULL;
     st->pending_count = 0u;
     st->pending_reset = false;
     st->pending_work = false;
     st->pending_sel_event = false;
-    lnv_wlv_recycle_all_active_(ui, st, false);
     lnv_wlv_fenwick_free_(ui, st);
     st->sel_ranges.count = 0u;
     st->sel_keys.count = 0u;
     st->sel_keys_complete = true;
+    st->sel_gen++;
     st->primary_index = LNV_LIST_NO_INDEX;
     st->primary_key = 0u;
     st->focused_index = LNV_LIST_NO_INDEX;
     st->focused_key = 0u;
     st->has_anchor = false;
     st->scroll_pos_d = 0.0;
-    st->cached_count = 0u;
-
-    if (model != NULL) {
-        uint64_t tok = 0u;
-        ui->callback_depth++;
-        r = model->vtbl->subscribe(model, lnv_wlv_on_model_changed_, st, &tok);
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
-        if (r != LNV_OK) return r;
-        if (lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_model", &n, &st) != LNV_OK ||
-            n == NULL || st == NULL) {
-            model->vtbl->unsubscribe(model, tok);
-            return LNV_ERR_STALE_HANDLE;
-        }
-        st->model = model;
-        st->model_sub_token = tok;
-        st->has_model_sub = true;
-        st->cached_count = lnv_wlv_model_count_(st);
-    }
+    st->cached_count = count;
     st->needs_rebind_all = true;
     lnv_uiscroll_stop_(ui, list_view);
     lnv_wlv_set_scroll_d_(ui, n, st, 0.0, false);
     lnv_ui_mark_node_dirty_handle_(ui, list_view,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
                                        LNV_UI_DIRTY_SEMANTICS);
+    if (old != NULL) old->vtbl->unsubscribe(old, old_tok);
     return LNV_OK;
 }
 
-LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate)
+LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, list_view, lnv_wlv_set_model_(ui, list_view, model)) : r;
+}
+
+static LnvResult lnv_wlv_set_delegate_(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate)
 {
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
@@ -2516,8 +2561,10 @@ LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvList
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_set_delegate: invalid delegate");
     }
 
+    st->delegate_depth++;
     lnv_wlv_recycle_all_active_(ui, st, true);
     lnv_wlv_destroy_all_pools_(ui, st);
+    st->delegate_depth--;
     if (delegate != NULL) {
         st->delegate = *delegate;
         st->has_delegate = true;
@@ -2532,8 +2579,14 @@ LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvList
     return LNV_OK;
 }
 
-LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t index, LnvListScrollAlign align,
-                                        bool animate)
+LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, list_view, lnv_wlv_set_delegate_(ui, list_view, delegate)) : r;
+}
+
+static LnvResult lnv_wlv_scroll_to_index_(LnvUi *ui, LnvNode list_view, uint32_t index, LnvListScrollAlign align,
+                                          bool animate)
 {
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
@@ -2560,7 +2613,15 @@ LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t i
     return LNV_OK;
 }
 
-LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32_t *indices, uint32_t count)
+LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t index, LnvListScrollAlign align,
+                                        bool animate)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, list_view,
+                                                 lnv_wlv_scroll_to_index_(ui, list_view, index, align, animate)) : r;
+}
+
+static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint32_t *indices, uint32_t count)
 {
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
@@ -2590,7 +2651,7 @@ LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32
         r = lnv_wlv_sel_insert_range_(st, indices[0], indices[0]);
         if (r != LNV_OK) return r;
         st->primary_index = indices[0];
-        st->primary_key = lnv_wlv_model_key_(st, indices[0]);
+        lnv_wlv_ask_primary_key_(st);
     } else {
         uint32_t *sorted = (uint32_t *)lnv_alloc(ui->alloc, (size_t)count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
         uint32_t rs, re;
@@ -2616,7 +2677,7 @@ LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32
         lnv_free(ui->alloc, sorted, (size_t)count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
         if (r != LNV_OK) return r;
         st->primary_index = indices[count - 1u];
-        st->primary_key = lnv_wlv_model_key_(st, st->primary_index);
+        lnv_wlv_ask_primary_key_(st);
     }
 
     lnv_wlv_sel_snapshot_keys_(st);
@@ -2625,7 +2686,13 @@ LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32
     return LNV_OK;
 }
 
-LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
+LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32_t *indices, uint32_t count)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, list_view, lnv_wlv_set_selection_(ui, list_view, indices, count)) : r;
+}
+
+static LnvResult lnv_wlv_clear_selection_(LnvUi *ui, LnvNode list_view)
 {
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
@@ -2639,6 +2706,7 @@ LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
     st->sel_ranges.count = 0u;
     st->sel_keys.count = 0u;
     st->sel_keys_complete = true;
+    st->sel_gen++;
     st->primary_index = LNV_LIST_NO_INDEX;
     st->primary_key = 0u;
     if (had) {
@@ -2646,6 +2714,12 @@ LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
         lnv_node_invalidate_render(ui, list_view);
     }
     return LNV_OK;
+}
+
+LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, list_view, lnv_wlv_clear_selection_(ui, list_view)) : r;
 }
 
 bool lnv_list_view_is_selected(const LnvUi *ui, LnvNode list_view, uint32_t index)

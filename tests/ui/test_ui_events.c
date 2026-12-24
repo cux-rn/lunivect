@@ -9,6 +9,7 @@
 #include <lunivect/ui_pro.h>
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2524,8 +2525,249 @@ static void test_window_focus_lost_closes_light_dismiss_only(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== The values that PROPERTY_CHANGED tells ================================================== */
+
+enum { EVP_TEXT, EVP_SHADOW, EVP_FILTER, EVP_BRUSH, EVP_OPACITY, EVP_COUNT };
+
+static LnvPropId evp_prop_(uint32_t p)
+{
+    static const LnvPropId props[EVP_COUNT] = {LNV_PROP_TEXT, LNV_PROP_BOX_SHADOW, LNV_PROP_FILTER, LNV_PROP_BACKGROUND, LNV_PROP_OPACITY};
+    return props[p];
+}
+
+/* The value number `k` of each property, which can be told from the others (evp_number_). */
+static void evp_set_(LnvUi *ui, LnvNode n, uint32_t p, uint32_t k)
+{
+    LnvUiShadow sh[3];
+    LnvFilterOp op[2];
+    LnvGradientStop stops[2];
+    LnvPaint paint;
+    char text[64];
+    LnvValue v;
+    memset(sh, 0, sizeof(sh));
+    memset(stops, 0, sizeof(stops));
+    memset(&v, 0, sizeof(v));
+    switch (p) {
+    case EVP_TEXT:
+        memset(text, 'a', sizeof(text));
+        text[0] = (char)('0' + (int)k);
+        v = lnv_value_string(text, sizeof(text));
+        break;
+    case EVP_SHADOW:
+        sh[0].blur = (float)k;
+        sh[0].color = sh[1].color = sh[2].color = lnv_color8(1, 2, 3, 255);
+        v = lnv_value_shadows(sh, 3u);
+        break;
+    case EVP_FILTER:
+        op[0] = lnv_filter_blur((float)k);
+        op[1] = lnv_filter_blur(1.0f);
+        v = lnv_value_filters(op, 2u);
+        break;
+    case EVP_BRUSH:
+        stops[1].offset = 1.0f;
+        stops[0].color = stops[1].color = lnv_color8((uint8_t)k, 2, 3, 255);
+        paint = lnv_paint_solid(stops[0].color);
+        paint.kind = LNV_PAINT_LINEAR_GRADIENT;
+        paint.p1.x = 1.0f;
+        paint.stops = stops;
+        paint.stop_count = 2u;
+        v = lnv_value_brush(paint);
+        break;
+    default: v = lnv_value_float((float)k / 16.0f); break;
+    }
+    LNV_CHECK_OK(lnv_node_set(ui, n, evp_prop_(p), &v));
+}
+
+static uint32_t evp_number_(uint32_t p, const LnvValue *v)
+{
+    switch (p) {
+    case EVP_TEXT: return v->u.str.len > 0u ? (uint32_t)(v->u.str.ptr[0] - '0') : 0u;
+    case EVP_SHADOW: return v->u.shadows.count > 0u ? (uint32_t)v->u.shadows.items[0].blur : 0u;
+    case EVP_FILTER: return v->u.filters.count > 0u ? (uint32_t)v->u.filters.items[0].u.blur.sigma_x : 0u;
+    case EVP_BRUSH: return v->u.brush.stop_count > 0u ? v->u.brush.stops[0].color.r : 0u;
+    default: return (uint32_t)(v->u.f * 16.0f + 0.5f);
+    }
+}
+
+typedef struct EvpLog {
+    uint32_t p;          /* the property that the first handler sets again */
+    uint32_t again;      /* to this, 0: no more */
+    uint32_t others;     /* when it hears of one property it sets the others: how many times still */
+    uint32_t next;
+    uint32_t count[EVP_COUNT];
+    uint32_t last[EVP_COUNT];
+    uint32_t old_was[EVP_COUNT], new_was[EVP_COUNT]; /* as the first handler was told */
+} EvpLog;
+
+static uint32_t evp_of_(LnvPropId prop)
+{
+    uint32_t p;
+    for (p = 0u; p < EVP_COUNT && evp_prop_(p) != prop; ++p) {}
+    return p;
+}
+
+static void evp_first_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    EvpLog *log = (EvpLog *)user;
+    const uint32_t p = evp_of_(a->property);
+    uint32_t q;
+    if (p == EVP_COUNT) return;
+    log->old_was[p] = evp_number_(p, &a->old_value);
+    log->new_was[p] = evp_number_(p, &a->new_value);
+    if (log->again != 0u && p == log->p) {
+        const uint32_t k = log->again;
+        log->again = 0u;
+        evp_set_(ui, ev->target, p, k);
+        LNV_CHECK_EQ_U64(evp_number_(p, &a->new_value), log->new_was[p]); /* the values stay as long as the event */
+        LNV_CHECK_EQ_U64(evp_number_(p, &a->old_value), log->old_was[p]);
+    }
+    if (log->others > 0u) {
+        log->others--;
+        for (q = 0u; q < EVP_COUNT; ++q) {
+            if (q != p) evp_set_(ui, ev->target, q, 1u + log->next++ % 9u);
+        }
+    }
+}
+
+static void evp_second_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    const LnvValueChangedEventArgs *a = (const LnvValueChangedEventArgs *)ev->args;
+    EvpLog *log = (EvpLog *)user;
+    const uint32_t p = evp_of_(a->property);
+    LNV_UNUSED(ui);
+    if (p == EVP_COUNT) return;
+    LNV_CHECK_EQ_U64(evp_number_(p, &a->old_value), log->old_was[p]);
+    LNV_CHECK_EQ_U64(evp_number_(p, &a->new_value), log->new_was[p]);
+    LNV_CHECK_EQ_U64(evp_number_(p, &a->old_value), log->last[p]); /* it goes on from what the last event has told */
+    log->last[p] = evp_number_(p, &a->new_value);
+    log->count[p]++;
+}
+
+static LnvUi *evp_open_(EvCountAlloc *counts, LnvAllocator *alloc, LnvContext **out_ctx, LnvNode *out_node, EvpLog *log)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    uint32_t p;
+    memset(counts, 0, sizeof(*counts));
+    memset(log, 0, sizeof(*log));
+    *alloc = lnv_allocator_init();
+    alloc->user = counts;
+    alloc->alloc = ev_alloc;
+    alloc->realloc = ev_realloc;
+    alloc->free = ev_free;
+    cd.allocator = alloc;
+    LNV_CHECK_OK(lnv_context_create(&cd, out_ctx));
+    LNV_CHECK_OK(lnv_ui_create(*out_ctx, NULL, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, out_node));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), *out_node));
+    for (p = 0u; p < EVP_COUNT; ++p) evp_set_(ui, *out_node, p, log->last[p] = 1u);
+    step_frame(ui, 400.0f, 300.0f, 1);
+    LNV_CHECK_OK(lnv_node_on(ui, *out_node, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evp_first_, log, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, *out_node, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evp_second_, log, NULL));
+    return ui;
+}
+
+static void evp_close_(EvCountAlloc *counts, LnvContext *ctx, LnvUi *ui)
+{
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(counts->live_bytes, 0u);
+}
+
+/* A handler sets the property again that it hears of: the values of the event stay what they were for the next one (KI-2064). */
+static void test_property_changed_values_stay(void)
+{
+    uint32_t p, k;
+    for (p = 0u; p < EVP_COUNT; ++p) {
+        EvCountAlloc counts;
+        LnvAllocator alloc;
+        LnvContext *ctx = NULL;
+        LnvNode n = {0u};
+        EvpLog log;
+        LnvUi *ui = evp_open_(&counts, &alloc, &ctx, &n, &log);
+        log.p = p;
+        log.again = 3u;
+        evp_set_(ui, n, p, 2u);
+        for (k = 2u; k < 5u; ++k) step_frame(ui, 400.0f, 300.0f, (int64_t)k);
+        LNV_CHECK_EQ_U64(log.count[p], 2u);
+        LNV_CHECK_EQ_U64(log.last[p], 3u);
+        evp_close_(&counts, ctx, ui);
+        if (lnv_test_current_failed()) {
+            printf("  property %u\n", (unsigned)p);
+            return;
+        }
+    }
+}
+
+/* The same for one more node after the other: where the changes are kept depends on the handle of the node and on the property, and
+ * with so many of them some share a place. */
+static void evp_join_up_other_nodes_(LnvUi *ui, uint32_t now)
+{
+    uint32_t i, round, p, k;
+    for (i = 0u; i < 96u && !lnv_test_current_failed(); ++i) {
+        LnvNode n = {0u};
+        EvpLog log;
+        memset(&log, 0, sizeof(log));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &n));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), n));
+        for (p = 0u; p < EVP_COUNT; ++p) evp_set_(ui, n, p, log.last[p] = 1u);
+        step_frame(ui, 400.0f, 300.0f, (int64_t)now++);
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evp_first_, &log, NULL));
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evp_second_, &log, NULL));
+        for (round = 0u; round < 4u; ++round) {
+            log.others = 1u + round;
+            for (p = 0u; p < EVP_COUNT; ++p) evp_set_(ui, n, p, 1u + (i + round + 2u * p) % 9u);
+            for (k = 0u; k < 3u; ++k) step_frame(ui, 400.0f, 300.0f, (int64_t)now++);
+            for (p = 0u; p < EVP_COUNT; ++p) {
+                LnvValue v;
+                LNV_CHECK_OK(lnv_node_get(ui, n, evp_prop_(p), &v));
+                LNV_CHECK_EQ_U64(evp_number_(p, &v), log.last[p]);
+            }
+        }
+        if (lnv_test_current_failed()) printf("  node %u\n", (unsigned)i);
+        lnv_node_destroy(ui, n);
+    }
+}
+
+/* Several properties of one node change at once, and again while the events of that are told: for each one the events join up, and
+ * the last one tells what is there. */
+static void test_property_changed_joins_up(void)
+{
+    EvCountAlloc counts;
+    LnvAllocator alloc;
+    LnvContext *ctx = NULL;
+    LnvNode n = {0u};
+    EvpLog log;
+    LnvUi *ui = evp_open_(&counts, &alloc, &ctx, &n, &log);
+    uint32_t round, p, k, now = 2u;
+    for (round = 0u; round < 12u; ++round) {
+        log.others = round % 6u;
+        for (p = 0u; p < EVP_COUNT; ++p) {
+            if (round < 6u || (round + p) % 2u == 0u) evp_set_(ui, n, p, 1u + (round + 2u * p) % 9u);
+        }
+        for (k = 0u; k < 4u; ++k) step_frame(ui, 400.0f, 300.0f, (int64_t)now++);
+        LNV_CHECK_EQ_U64(log.others, 0u);
+        for (p = 0u; p < EVP_COUNT; ++p) {
+            LnvValue v;
+            LNV_CHECK_OK(lnv_node_get(ui, n, evp_prop_(p), &v));
+            LNV_CHECK_EQ_U64(evp_number_(p, &v), log.last[p]);
+        }
+        if (lnv_test_current_failed()) {
+            printf("  round %u\n", (unsigned)round);
+            break;
+        }
+    }
+    for (p = 0u; p < EVP_COUNT; ++p) LNV_CHECK(log.count[p] >= 8u);
+    evp_join_up_other_nodes_(ui, now);
+    evp_close_(&counts, ctx, ui);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
+    {"ui.events.property_changed_values_stay", test_property_changed_values_stay},
+    {"ui.events.property_changed_joins_up", test_property_changed_joins_up},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
     {"ui.events.capture_gestures_and_wheel_scroll", test_capture_gestures_and_wheel_scroll},
     {"ui.events.wheel_distance", test_wheel_distance},

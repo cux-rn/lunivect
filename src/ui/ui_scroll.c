@@ -99,12 +99,12 @@ static bool lnv_uiscroll_may_move_(const LnvUi *ui)
     return ui->has_frame && (ui->anim_driver == NULL || !lnv_anim_driver_reduced_motion(ui->anim_driver));
 }
 
-/* The motion of `node`, or a new one at rest. NULL: out of memory. */
+/* The motion of `node`, or a new one at rest. NULL: out of memory, or lnv_ui_destroy has dropped them all. */
 static LnvUiScrollMotion_ *lnv_uiscroll_get_(LnvUi *ui, LnvNode node)
 {
     LnvUiScrollMotion_ fresh;
     LnvUiScrollMotion_ *m = lnv_uiscroll_find_(ui, node);
-    if (m != NULL) return m;
+    if (m != NULL || ui->ui_destroying) return m;
     memset(&fresh, 0, sizeof(fresh));
     fresh.node = node;
     fresh.time_ns = INT64_MIN;

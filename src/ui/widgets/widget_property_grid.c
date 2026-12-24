@@ -2138,7 +2138,7 @@ static void lnv_wpg_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 
 /* ==== Public PropertyGrid API ================================================================ */
 
-LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvPropertySource *source)
+static LnvResult lnv_wpg_set_source_(LnvUi *ui, LnvNode property_grid, LnvPropertySource *source)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2153,7 +2153,13 @@ LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvProp
     return r;
 }
 
-LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid)
+LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvPropertySource *source)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, property_grid, lnv_wpg_set_source_(ui, property_grid, source)) : r;
+}
+
+static LnvResult lnv_wpg_refresh_(LnvUi *ui, LnvNode property_grid)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2165,7 +2171,13 @@ LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid)
     return r;
 }
 
-LnvResult lnv_property_grid_visible_count(const LnvUi *ui, LnvNode property_grid, uint32_t *out_count)
+LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, property_grid, lnv_wpg_refresh_(ui, property_grid)) : r;
+}
+
+static LnvResult lnv_wpg_visible_count_(const LnvUi *ui, LnvNode property_grid, uint32_t *out_count)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2183,10 +2195,16 @@ LnvResult lnv_property_grid_visible_count(const LnvUi *ui, LnvNode property_grid
     return LNV_OK;
 }
 
-LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode property_grid,
-                                              uint32_t visible_index,
-                                              LnvPropertyEntry *out_entry,
-                                              bool *out_is_group_header)
+LnvResult lnv_property_grid_visible_count(const LnvUi *ui, LnvNode property_grid, uint32_t *out_count)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, property_grid, lnv_wpg_visible_count_(ui, property_grid, out_count)) : r;
+}
+
+static LnvResult lnv_wpg_get_visible_entry_(const LnvUi *ui, LnvNode property_grid,
+                                            uint32_t visible_index,
+                                            LnvPropertyEntry *out_entry,
+                                            bool *out_is_group_header)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2206,7 +2224,17 @@ LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode property_
     return LNV_OK;
 }
 
-LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const char *group_utf8)
+LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode property_grid,
+                                              uint32_t visible_index,
+                                              LnvPropertyEntry *out_entry,
+                                              bool *out_is_group_header)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, property_grid,
+                                                 lnv_wpg_get_visible_entry_(ui, property_grid, visible_index, out_entry, out_is_group_header)) : r;
+}
+
+static LnvResult lnv_wpg_toggle_group_(LnvUi *ui, LnvNode property_grid, const char *group_utf8)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2231,8 +2259,14 @@ LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const
     return LNV_OK;
 }
 
-LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
-                                      uint32_t prop_id, const LnvValue *val)
+LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const char *group_utf8)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, property_grid, lnv_wpg_toggle_group_(ui, property_grid, group_utf8)) : r;
+}
+
+static LnvResult lnv_wpg_set_value_(LnvUi *ui, LnvNode property_grid,
+                                    uint32_t prop_id, const LnvValue *val)
 {
     LnvUiPropertyGridState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2290,6 +2324,13 @@ LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
     }
     lnv_ui_mark_node_dirty_handle_(ui, property_grid, LNV_UI_DIRTY_RENDER);
     return LNV_OK;
+}
+
+LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
+                                      uint32_t prop_id, const LnvValue *val)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wpg_set_value_(ui, property_grid, prop_id, val)) : r;
 }
 
 /* ==== Built-in UI Node Reflection Adapter ==================================================== */

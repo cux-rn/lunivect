@@ -1692,9 +1692,9 @@ static uint32_t lnv_wds_sem_hit_test_sub_id_(const LnvWidgetSelf *self, LnvVec2 
 
 /* ==== Public DockSpace API (RFC-0023 §2.7 Step 1) ============================================ */
 
-LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
-                                   const char *anchor_panel_id, LnvDockDropZone zone,
-                                   float split_ratio)
+static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
+                                    const char *anchor_panel_id, LnvDockDropZone zone,
+                                    float split_ratio)
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -1859,7 +1859,16 @@ LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDe
     return LNV_OK;
 }
 
-LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
+                                   const char *anchor_panel_id, LnvDockDropZone zone,
+                                   float split_ratio)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
+    return lnv_ui_end_call_(ui, lnv_wds_add_panel_(ui, dock, desc, anchor_panel_id, zone, split_ratio));
+}
+
+static LnvResult lnv_wds_remove_panel_(LnvUi *ui, LnvNode dock, const char *panel_id)
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -1982,6 +1991,12 @@ LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel
     return LNV_OK;
 }
 
+LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_remove_panel_(ui, dock, panel_id)) : r;
+}
+
 static LnvResult lnv_wds_activate_panel_internal_(LnvUi *ui, LnvNode dock, const char *panel_id,
                                                   bool transfer_focus, LnvFocusReason focus_reason)
 {
@@ -2078,9 +2093,15 @@ static LnvResult lnv_wds_activate_panel_internal_(LnvUi *ui, LnvNode dock, const
     return LNV_OK;
 }
 
-LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+static LnvResult lnv_wds_activate_panel_(LnvUi *ui, LnvNode dock, const char *panel_id)
 {
     return lnv_wds_activate_panel_internal_(ui, dock, panel_id, false, LNV_FOCUS_PROGRAM);
+}
+
+LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_activate_panel_(ui, dock, panel_id)) : r;
 }
 
 static LnvRect lnv_wds_normalize_float_rect_(const LnvDockPanel_ *p, LnvRect hint)
@@ -2126,8 +2147,8 @@ static LnvRect lnv_wds_panel_effective_float_rect_(const LnvUi *ui, const LnvDoc
     return lnv_wds_normalize_float_rect_(p, eff);
 }
 
-LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
-                                     LnvRect placement_hint)
+static LnvResult lnv_wds_float_panel_(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                      LnvRect placement_hint)
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2238,6 +2259,13 @@ LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_
     return LNV_OK;
 }
 
+LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                     LnvRect placement_hint)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_float_panel_(ui, dock, panel_id, placement_hint)) : r;
+}
+
 LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, const char *panel_id,
                                      bool *out_floating)
 {
@@ -2257,9 +2285,9 @@ LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, const char *
     return LNV_OK;
 }
 
-LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
-                                    const char *anchor_panel_id, LnvDockDropZone zone,
-                                    float split_ratio)
+static LnvResult lnv_wds_dock_panel_(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                     const char *anchor_panel_id, LnvDockDropZone zone,
+                                     float split_ratio)
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2421,6 +2449,14 @@ LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_i
         lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE, id_snap, id_len);
     }
     return LNV_OK;
+}
+
+LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                    const char *anchor_panel_id, LnvDockDropZone zone,
+                                    float split_ratio)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_dock_panel_(ui, dock, panel_id, anchor_panel_id, zone, split_ratio)) : r;
 }
 
 LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count)
@@ -2922,7 +2958,7 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
     return LNV_ERR_INVALID_DATA;
 }
 
-LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len)
+static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json, size_t len)
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -3528,6 +3564,12 @@ fail:
     lnv_wds_builder_destroy_(&b);
     lnv_json_doc_destroy(doc);
     return r;
+}
+
+LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_load_layout_(ui, dock, json, len)) : r;
 }
 
 /* Secondary viewport close hook: when an OS floating window receives WINDOW_CLOSE_REQUESTED,

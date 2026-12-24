@@ -42,6 +42,12 @@ Checks:
  19. new decision records live in `docs/decisions/<YYYY-MM-DD>-<task>-<short-name>.md` with a
      first non-empty line matching `<YYYY-MM-DD> · <who>：<decision>` (or `:` / `·`), and root
      `DECISIONS.md` contains no entries dated 2026-12-23 or later.
+ 20. C code in src/, examples/ and apps/ gives lnv_node_set and lnv_node_set_<type> a value of the
+     property's type (KI-2044): another one is refused every time, and nobody looks at the result. The types are those
+     in the comments of ui_widgets.h, and a property without one is an error itself. Left out, because the script does
+     not see the type: a property that is not named in the call, `{.type = ...}`, an element of an array, a compound
+     literal, a macro around the call, and lnv_node_animate_to. A variable counts with what was written to it last
+     before the call in the text of the function, whichever branch that was in.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -747,6 +753,75 @@ def check_desc_defaults(root, errors):
                 )
 
 
+# ---- check 20: a property is set with its own type (KI-2044) -----------------------------------
+
+_PROP_TYPE_RE = re.compile(r"#define\s+(LNV_PROP_\w+)\s+\d+u\s*/\*\s*(\w+)\s*·")
+_PROP_DEFINE_RE = re.compile(r"#define\s+(LNV_PROP_\w+)\s+\d+u")
+_NODE_SET_RE = re.compile(r"\blnv_node_set(?:_(bool|int|float|length|color|string|string_n|enum))?\s*\(")
+_VALUE_TYPES = {"BOOL": "Bool", "INT": "Int32", "INT32": "Int32", "FLOAT": "Float", "LENGTH": "Length", "COLOR": "Color",
+                "STRING": "String", "STRING_N": "String", "ENUM": "Enum", "FLAGS": "Flags", "THICKNESS": "Thickness",
+                "CORNER_RADII": "CornerRadii", "SIZE": "Size", "POINT": "Point", "TRANSFORM": "Transform2D",
+                "IMAGE": "ImageRef", "BRUSH": "Brush", "DURATION": "Duration", "EASING": "Easing", "NODE": "NodeRef",
+                "COMMAND": "CommandRef", "TRACKS": "Tracks", "SHADOWS": "Shadows", "FILTERS": "Filters"}
+
+
+def _call_arguments(text, start):
+    """The arguments of the call whose parenthesis has been opened before `start`, or [] if it does not end."""
+    args, depth, begin = [], 0, start
+    for i in range(start, len(text)):
+        c = text[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return args + [text[begin:i].strip()]
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append(text[begin:i].strip())
+            begin = i + 1
+    return []
+
+
+def _type_of_value(text, end, value):
+    """The type that `&variable` was given last before `end` in the text of the same function, or None."""
+    if not re.fullmatch(r"&\w+", value):
+        return None
+    v = re.escape(value[1:])
+    begin = text.rfind("\n}", 0, end) + 1
+    found = list(re.finditer(rf"\b{v}\.type\s*=\s*LNV_VALUE_(\w+)|\b{v}\s*=\s*(?:lnv_value_(\w+)\s*\()?", text[begin:end]))
+    kind = (found[-1].group(1) or found[-1].group(2) or "").upper() if found else ""
+    return _VALUE_TYPES.get(kind)
+
+
+def check_property_types(root, errors):
+    """Rule 20: see the list at the top."""
+    header = root / "include" / "lunivect" / "ui_widgets.h"
+    if not header.is_file():
+        return
+    text = header.read_text(encoding="utf-8")
+    types = dict(_PROP_TYPE_RE.findall(text))
+    for m in _PROP_DEFINE_RE.finditer(text.split("Built-in enum property values")[0]):
+        if m.group(1) not in types:
+            errors.append(f"include/lunivect/ui_widgets.h:{text.count(chr(10), 0, m.start()) + 1}: {m.group(1)} has no type in a "
+                          "comment behind it (KI-2044; tools/metagen/metagen.py writes them)")
+    paths = [p for top in ("src", "examples", "apps") if (root / top).is_dir() for p in sorted((root / top).rglob("*"))]
+    for path in paths:
+        if path.suffix not in (".c", ".h", ".cpp", ".hpp"):
+            continue
+        text = strip_c_comments(path.read_text(encoding="utf-8"))
+        for m in _NODE_SET_RE.finditer(text):
+            args = _call_arguments(text, m.end())
+            if len(args) < 4 or args[2] not in types:
+                continue
+            given = _VALUE_TYPES[m.group(1).upper()] if m.group(1) else _type_of_value(text, m.start(), args[3])
+            lineno = text.count("\n", 0, m.start()) + 1
+            if types[args[2]] == "Unused":
+                errors.append(f"{path.relative_to(root).as_posix()}:{lineno}: no widget has {args[2]} (KI-2044)")
+            elif given is not None and given != types[args[2]]:
+                errors.append(f"{path.relative_to(root).as_posix()}:{lineno}: {args[2]} is a {types[args[2]]}, "
+                              f"and is never set to a {given} (KI-2044)")
+
+
 # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
 DECISIONS_SPLIT_DATE = "2026-12-23"
@@ -943,6 +1018,7 @@ def run_checks(root, allow_missing_configs=False):
     check_stable_doc_tags(root, errors)
     check_desc_defaults(root, errors)
     check_decisions(root, errors)
+    check_property_types(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))
