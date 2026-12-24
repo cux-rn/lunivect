@@ -601,7 +601,7 @@ static void rw_expect_(uint32_t from, uint32_t count, uint32_t and_then)
 }
 
 /* The ways to select rows, all of which ask the model for keys. */
-enum { RW_BY_CLICK, RW_BY_ARROW, RW_BY_SPACE, RW_BY_ALL, RW_BY_MODE, RW_BY_ACTION, RW_BY_CALL, RW_WAYS };
+enum { RW_BY_CLICK, RW_BY_TOGGLE, RW_BY_ARROW, RW_BY_SPACE, RW_BY_ALL, RW_BY_MODE, RW_BY_ACTION, RW_BY_CALL, RW_WAYS };
 
 static void rw_select_by_(uint32_t way)
 {
@@ -610,13 +610,16 @@ static void rw_select_by_(uint32_t way)
     LnvRect r;
     switch (way) {
     case RW_BY_CLICK:
-        rw_expect_(7u, 1u, LNV_LIST_NO_INDEX);
+    case RW_BY_TOGGLE:
+        if (way == RW_BY_CLICK) rw_expect_(7u, 1u, LNV_LIST_NO_INDEX);
+        else rw_expect_(5u, 1u, 7u);
         r = lnv_node_window_bounds(rw_.ui, rw_node_(7u));
         memset(&ev, 0, sizeof(ev));
         ev.u.pointer.x = r.x + 0.5f * r.w;
         ev.u.pointer.y = r.y + 0.5f * r.h;
         ev.u.pointer.pointer_id = 1u;
         ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.mods = way == RW_BY_TOGGLE ? LNV_MOD_CTRL : 0u;
         ev.type = LNV_EVENT_POINTER_DOWN;
         LNV_CHECK_OK(lnv_ui_push_event(rw_.ui, &ev));
         ev.type = LNV_EVENT_POINTER_UP;
@@ -652,6 +655,7 @@ static void test_rows_change_while_selected(void)
 {
     static const uint32_t some[] = {3u, 8u, 9u};
     uint32_t way, how, nth;
+    uint64_t first;
     LNV_REQUIRE(rw_open_(RW_FIXED));
     for (way = 0u; way < RW_WAYS; ++way) {
         for (how = 0u; how < RW_RESET; ++how) { /* whose keys were not known before that one, nobody can find */
@@ -674,6 +678,25 @@ static void test_rows_change_while_selected(void)
         }
     }
     LNV_CHECK(rw_.done[RW_KEY] > 50u);
+
+    /* The rows are turned round before the first key is there: nobody knows any more which row was meant, and none is taken for it. */
+    for (way = RW_BY_CLICK; way <= RW_BY_ARROW; ++way) {
+        rw_go_to_(5u);
+        rw_.place = RW_KEY;
+        rw_.nth = 1u;
+        rw_.how = RW_RESET;
+        rw_expect_(5u, 1u, LNV_LIST_NO_INDEX);
+        first = rw_.primary;
+        rw_select_by_(way);
+        rw_step_();
+        LNV_CHECK_EQ_U64(rw_.nth, 0u);
+        rw_.selections = 1u;
+        rw_.selected[0] = rw_.primary = first;
+        rw_matches_(true);
+        if (!lnv_test_current_failed()) continue;
+        printf("  selected in the way %u, all rows turned round\n", (unsigned)way);
+        return;
+    }
     rw_close_();
 }
 

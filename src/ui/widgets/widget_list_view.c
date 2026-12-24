@@ -425,31 +425,22 @@ static bool lnv_wlv_model_is_ahead_(const LnvUiListViewState_ *st)
     return st->pending_reset || st->pending_count > 0u;
 }
 
-/* The key of a row; 0 if the model has changed while it was asked, as nobody knows then whose key it is. If the model is ahead
- * before that, someone in one of its functions means the row that has this number there. In both cases it is read again later. */
-static uint64_t lnv_wlv_row_key_(LnvUiListViewState_ *st, uint32_t index, uint32_t whose)
-{
-    const bool ahead = lnv_wlv_model_is_ahead_(st);
-    const uint64_t key = lnv_wlv_model_key_(st, index);
-    st->late_keys &= ~whose;
-    if (!lnv_wlv_model_is_ahead_(st)) return key;
-    st->late_keys |= whose;
-    return ahead ? key : 0u;
-}
-
-/* Asks for the key of the row `*index`. The model can change the rows or the selection meanwhile: then it is asked for the row that
- * is that one now. */
+/* Asks for the key of the row `*index`. The model can change the rows or the selection meanwhile. If the list takes that in at once,
+ * the model is asked for the row that is that one now. If it waits for the next update, nobody knows whose key this is: it is 0, and
+ * read again later. When the model is ahead before that, someone in one of its functions means the row that has this number there:
+ * the key is good for a RESET, and is read again later as well. */
 static void lnv_wlv_ask_key_(LnvUiListViewState_ *st, const uint32_t *index, uint64_t *out_key, uint32_t whose)
 {
+    const bool ahead = lnv_wlv_model_is_ahead_(st);
     uint32_t tries;
     *out_key = 0u; /* that of another row, which a RESET must not find now */
+    st->late_keys |= whose;
     for (tries = 0u; tries < 4u; ++tries) {
         const uint32_t gen = st->sel_gen, at = *index;
-        uint64_t key = 0u;
-        st->late_keys &= ~whose;
-        if (at != LNV_LIST_NO_INDEX) key = lnv_wlv_row_key_(st, at, whose);
+        const uint64_t key = at != LNV_LIST_NO_INDEX ? lnv_wlv_model_key_(st, at) : 0u;
         if (st->sel_gen != gen || *index != at) continue;
-        *out_key = key;
+        if (ahead || !lnv_wlv_model_is_ahead_(st)) *out_key = key;
+        if (!lnv_wlv_model_is_ahead_(st)) st->late_keys &= ~whose;
         return;
     }
 }
@@ -755,7 +746,6 @@ static void lnv_wlv_recycle_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t v
 static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool destroy_nodes)
 {
     size_t i;
-    const bool synced = st->in_sync_or_flush;
     st->in_sync_or_flush = true; /* what the model says in here is for later: it would put the rows into another order */
     st->delegate_depth++; /* for the handlers that hear of a row that loses the focus */
     for (i = 0u; i < st->active.count; ++i) {
@@ -776,7 +766,7 @@ static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool
     }
     st->active.count = 0u;
     st->delegate_depth--;
-    st->in_sync_or_flush = synced;
+    st->in_sync_or_flush = false; /* nobody comes here from where it is set */
 }
 
 static void lnv_wlv_destroy_all_pools_(LnvUi *ui, LnvUiListViewState_ *st)
@@ -949,7 +939,7 @@ static void lnv_wlv_capture_anchor_(LnvUiListViewState_ *st, const LnvUiListGeo_
     st->anchor_stale = false;
     st->has_anchor = true;
     if (lnv_wlv_model_is_ahead_(st)) lnv_wlv_anchor_key_later_(st);
-    else st->anchor_key = lnv_wlv_row_key_(st, st->anchor_index, LNV_WLV_KEY_ANCHOR);
+    else lnv_wlv_ask_key_(st, &st->anchor_index, &st->anchor_key, LNV_WLV_KEY_ANCHOR);
     st->anchor_offset = st->scroll_pos_d - lnv_wlv_offset_of_(st, g, row);
     st->anchor_pos = st->scroll_pos_d;
 }

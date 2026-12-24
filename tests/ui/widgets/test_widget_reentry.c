@@ -2206,6 +2206,12 @@ static void rb_act_(LnvUi *ui, LnvNode n)
     LNV_CHECK_OK(re_step_(16));
     re_pick_from_(ui, n, re_want_);
     LNV_CHECK(re_pick_.there);
+    if (re_pick_.action == LNV_SEM_ACTION_SCROLL_INTO_VIEW && re_.target <= V_TABLE) { /* the last row, which is out of view */
+        LnvSemanticId kids[64];
+        const uint32_t count = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(n), kids, 64u);
+        LNV_CHECK(count > 0u && count <= 64u);
+        if (count > 0u && count <= 64u) re_pick_.id = kids[count - 1u];
+    }
     re_acts_on_row_ = re_.target <= V_TABLE && re_pick_.id.node.id != 0u &&
                       (re_pick_.id.sub_id != 0u || re_pick_.role == LNV_ROLE_LIST_ITEM);
 }
@@ -2235,18 +2241,20 @@ static uint32_t re_every_action_(const ReWay_ *ways, uint32_t way_count)
         for (k = 0u; k < count; ++k) {
             char name[96];
             ReCall_ call;
-            uint32_t most;
+            uint32_t most, said;
             re_want_ = k;
             call.view = ways[w].view;
             call.name = name;
             call.fn = rc_act_;
             call.before = rb_act_;
             call.own = true;
+            said = re_said_gone_[call.view];
             (void)snprintf(name, sizeof(name), "view %u, action %u", (unsigned)call.view, (unsigned)k);
             re_acts_ = true;
             most = re_every_harm_(&call, all != 0u, &worlds);
             re_acts_ = false;
             kinds++;
+            LNV_CHECK(!re_acts_on_row_ || most == 0u || re_said_gone_[call.view] > said);
             if (only != 0xFFFFFFFFu || all != 0u || lnv_test_current_failed()) {
                 printf("  view %u: action 0x%x on a node of role %u, sub_id %u, calls the application %u times\n", (unsigned)call.view,
                        (unsigned)re_pick_.action, (unsigned)re_pick_.role, (unsigned)re_pick_.id.sub_id, (unsigned)most);
