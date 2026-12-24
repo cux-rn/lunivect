@@ -1899,11 +1899,16 @@ static void test_picture_follows(void)
 static void test_dimmed_rows(void)
 {
     int kind;
-    for (kind = 0; kind < 2; ++kind) {
+    for (kind = 0; kind < 4; ++kind) {
         RlUi f;
         uint32_t row, pass;
-        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u)) return;
+        if (!rl_open(&f, kind % 2 == 0 ? RL_LIST : RL_TABLE, 7u)) return;
         rl_select(&f, 2u, 3u);
+        if (kind >= 2) { /* the application shows something else */
+            g_rl_desc = lnv_ui_drag_desc_default();
+            g_rl_desc.preview = f.slot;
+            f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        }
         rl_lift(&f, 3u);
         for (pass = 0u; pass < 3u; ++pass) {
             rl_step(&f, 16);
@@ -1914,7 +1919,10 @@ static void test_dimmed_rows(void)
             }
             LNV_CHECK((lnv_node_states(f.ui, f.list) & LNV_STATE_DRAGGED) == 0u);
             if (pass == 0u) rl_insert(&f.model, 0u, 40u);
-            if (pass == 1u) LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+            if (pass == 1u) {
+                rl_to(&f, lnv_vec2(250.0f, 200.0f)); /* away from the list: it is not drawn again for that */
+                LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+            }
         }
         rl_close(&f);
     }
