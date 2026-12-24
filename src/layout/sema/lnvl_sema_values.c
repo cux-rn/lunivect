@@ -1008,7 +1008,8 @@ static bool sema_parse_effect_(SemaCtx_ *S, LnvlValueView v, bool is_filter, Lnv
             size_t at = 0u;
             for (k = 0u; k < key_count; k++) {
                 int w = snprintf(hint + at, sizeof(hint) - at, "%s%s", k == 0u ? "expected " : ", ", keys[k].name);
-                if (w > 0) at += (size_t)w;
+                if (w < 0 || (size_t)w >= sizeof(hint) - at) break; /* cut, but not written past the end */
+                at += (size_t)w;
             }
             (void)snprintf(msg, sizeof(msg), "unknown key '%.*s' of '%s'", key.len > 80u ? 80 : (int)key.len, key.data, what);
             sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, hint);

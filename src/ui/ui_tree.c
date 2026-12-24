@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "ui_late.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -34,6 +35,10 @@ LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn)
     if (ui->in_layout_depth > 0u || ui->in_draw) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: cannot mutate UI tree or properties during layout or draw",
                             fn);
+    }
+    if (ui->read_only_depth > 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "%s: cannot mutate UI tree or properties in a function that formats an item or counts them", fn);
     }
     return LNV_OK;
 }
@@ -583,6 +588,8 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     return LNV_OK;
 }
 
+static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings);
+
 void lnv_ui_destroy(LnvUi *ui)
 {
     LnvContext *ctx;
@@ -597,6 +604,7 @@ void lnv_ui_destroy(LnvUi *ui)
         (void)lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_destroy: called re-entrantly");
         return;
     }
+    lnv_ui_run_late_(ui, false); /* an instance of a layout can wait for its end; the nodes go anyway */
     ctx = ui->ctx;
     alloc = ui->alloc;
 
@@ -765,6 +773,56 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
     return LNV_OK;
 }
 
+bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late)
+{
+    if (!lnv_ui_is_read_only_(ui)) return false;
+    if (!late->waits) {
+        late->waits = true;
+        late->next = ui->late;
+        ui->late = late;
+    }
+    return true;
+}
+
+void lnv_ui_late_forget_(LnvUi *ui, LnvUiLate_ *late)
+{
+    LnvUiLate_ **at = &ui->late;
+    if (!late->waits) return;
+    while (*at != NULL && *at != late) at = &(*at)->next;
+    if (*at == NULL) {
+        at = &ui->late_now;
+        while (*at != NULL && *at != late) at = &(*at)->next;
+    }
+    if (*at == late) *at = late->next;
+    late->waits = false;
+}
+
+/* What comes while this runs is for the next time: a model can tell of a change whenever it is asked for a text. */
+static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings)
+{
+    LnvUiLate_ **at = &ui->late;
+    while (*at != NULL) {
+        LnvUiLate_ *l = *at;
+        if (l->after_bindings != after_bindings) {
+            at = &l->next;
+            continue;
+        }
+        *at = l->next;
+        l->next = ui->late_now;
+        ui->late_now = l;
+    }
+    if (ui->late_now == NULL) return;
+    ui->callback_depth++;
+    while (ui->late_now != NULL) {
+        LnvUiLate_ *l = ui->late_now;
+        ui->late_now = l->next;
+        l->waits = false;
+        l->run(l->user);
+    }
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
+}
+
 LnvResult lnv_ui_update(LnvUi *ui)
 {
     LnvResult r;
@@ -802,11 +860,18 @@ LnvResult lnv_ui_update(LnvUi *ui)
     }
     ui->post_drain.count = 0u;
 
+    /* 1a. What was asked for while nothing in the UI could change (ui_late.h): first the nodes that a layout has now. */
+    lnv_ui_run_late_(ui, false);
+
     /* 1b. Fire due widget timers (RFC-0011 §2, §6.2). */
     lnv_uiev_fire_timers_(ui);
 
     /* 1c. Flush batched data-binding updates from models before input dispatch (RFC-0011 §2, §9). */
     bound = lnv_uibind_flush_(ui);
+
+    /* The boxes whose rows have changed. They write their selection to the model, so what the application has set there
+       since then comes first, or it would be lost. */
+    lnv_ui_run_late_(ui, true);
 
     /* 1d. Flush batched ListView model-change notifications before input & style reconcile (RFC-0014 §2). */
     lnv_w_list_view_flush_models_(ui);
@@ -918,8 +983,8 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) || lnv_w_list_view_needs_frame_(ui) ||
-        lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
+    if (ui->tree_dirty != 0u || has_posted || ui->late != NULL || lnv_uibind_needs_frame_(ui) ||
+        lnv_w_list_view_needs_frame_(ui) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
     }
     if (ui->viewport_count > 0u) {

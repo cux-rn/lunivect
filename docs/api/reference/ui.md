@@ -3825,10 +3825,13 @@ Bind a `LnvListModel` data source to a ComboBox (replaces any previous model or 
 What was selected in the previous data is not selected any more. If nothing was, `selectedIndex`, or the text of an
 editable box, that was set before the rows were there selects its row as soon as the model has it. LNV_ERR_OUT_OF_MEMORY
 can come from that too; the model is the new one then, and its next change tries again.
+`format_item` and the `count` of the model only read: while one of them runs, nodes and properties cannot be changed
+(LNV_ERR_PRECONDITION), as during layout and draw. A model may change in them, also this one; what follows from that is
+done in the next lnv_ui_update.
 @thread ui-thread
 @ownership Borrows `ui`, `model`, and `user` (`model` and `user` must outlive binding).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
-        or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_PRECONDITION (layout/draw, or see above), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_combo_box_set_items`
@@ -3846,7 +3849,8 @@ the items are the new ones then.
 @thread ui-thread
 @ownership Borrows `ui` and `utf8_items` (copied into ui-owned storage).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
-        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_PRECONDITION (layout/draw, or in a function that
+        formats an item), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_combo_box_set_open`
@@ -3859,7 +3863,7 @@ Open or close the ComboBox dropdown popup list.
 @thread ui-thread
 @ownership Borrows `ui`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
-        or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ### Toast (RFC-0023 §2.3 & §11)

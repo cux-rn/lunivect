@@ -1059,6 +1059,31 @@ static float cb_popup_height_(const CbBound_ *b)
     return lnv_node_bounds(b->f.ui, LNV_VEC_AT(all, LnvUiPopupEntry_, all->count - 1u)->content).h;
 }
 
+/* The node around the text `text` below `under`, {0} if there is none. */
+static LnvNode cb_around_(const LnvUi *ui, LnvNode under, const char *text)
+{
+    LnvNode c, hit = {0u};
+    for (c = lnv_node_first_child(ui, under); c.id != 0u && hit.id == 0u; c = lnv_node_next_sibling(ui, c)) {
+        const char *t = lnv_node_widget(ui, c) == LNV_WIDGET_TEXT ? lnv_node_get_string(ui, c, LNV_PROP_TEXT, NULL) : NULL;
+        if (t != NULL && strcmp(t, text) == 0) return under;
+        hit = cb_around_(ui, c, text);
+    }
+    return hit;
+}
+
+/* Whether the row with this text is the highlighted one in the popup. */
+static bool cb_row_is_marked_(const CbBound_ *b, const char *text)
+{
+    const LnvVec *all = &b->f.ui->popups;
+    LnvValue v;
+    LnvNode row = {0u};
+    if (all->count > 0u) row = cb_around_(b->f.ui, LNV_VEC_AT(all, LnvUiPopupEntry_, all->count - 1u)->content, text);
+    LNV_CHECK(row.id != 0u);
+    memset(&v, 0, sizeof(v));
+    return row.id != 0u && lnv_node_get(b->f.ui, row, LNV_PROP_BACKGROUND, &v) == LNV_OK && v.type == LNV_VALUE_BRUSH &&
+           v.u.brush.color.a == 48u;      /* the accent colour, thin; the selected row is thinner */
+}
+
 /* The application sets another value while the popup is open or the user types: that is what Escape goes back to. */
 static void test_pro_combo_box_set_while_open(void)
 {
@@ -1105,6 +1130,7 @@ static void test_pro_combo_box_set_while_open(void)
         cb_bound_set_(&b, "t", 0, k == 0 ? "custom" : "blue");
         cb_bound_step_(&b);
         CB_IS(k == 0 ? "custom" : "blue", k == 0 ? -1 : 2, k == 0 ? -1 : 2, k == 0 ? "custom" : "blue");
+        LNV_CHECK(!cb_row_is_marked_(&b, "red") && !cb_row_is_marked_(&b, "green") && cb_row_is_marked_(&b, "blue") == (k == 1));
         cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
         CB_IS(k == 0 ? "custom" : "blue", k == 0 ? -1 : 2, k == 0 ? -1 : 2, k == 0 ? "custom" : "blue");
         cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "x", 0u);
@@ -1168,6 +1194,592 @@ static void test_pro_combo_box_set_while_open(void)
     }
 }
 
+/* Escape drops what the user has not confirmed. Whatever else has changed the selection since the popup opened or the field
+ * got the focus stays: rows that go, other rows, the Down key while it was closed. */
+static void test_pro_combo_box_escape_keeps_the_selection(void)
+{
+    static const char *const k_items[] = {"red", "green", "blue"};
+    static CbBound_ b;
+    LnvListModelVtbl vt = k_cb_model_vtbl_;
+    CbGrowModel_ m, other;
+    int k;
+    vt.count = cb_grow_count_;
+    vt.subscribe = cb_grow_subscribe_;
+    vt.unsubscribe = cb_grow_unsubscribe_;
+    for (k = 0; k < 4; ++k) {      /* the last row goes; the application gives other rows. Only a choice; with a filter */
+        const int32_t want = k < 2 ? 2 : -1;
+        memset(&m, 0, sizeof(m));
+        m.base.vtbl = &vt;
+        m.count = 4u;
+        other = m;
+        LNV_REQUIRE(cb_bound_open_(&b, 3, ""));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, k % 2 == 1));
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, &m.base, cb_grow_format_, NULL));
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+        cb_bound_step_(&b);
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_OPEN, true));
+        cb_bound_step_(&b);
+        if (k < 2) cb_grow_to_(&m, 3u, LNV_LIST_CHANGE_RESET);
+        else LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, &other.base, cb_grow_format_, NULL));
+        cb_bound_step_(&b);
+        CB_IS(k < 2 ? "row 2" : "", want, want, "");
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_UP);         /* only the highlight */
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+        LNV_CHECK(!lnv_node_get_bool(b.f.ui, b.cb, LNV_PROP_OPEN));
+        CB_IS(k < 2 ? "row 2" : "", want, want, "");
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
+    for (k = 0; k < 2; ++k) {      /* Down selects the next item while it is closed; a box that becomes editable */
+        LNV_REQUIRE(cb_bound_open_(&b, 0, "red"));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, k == 0));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+        LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        cb_bound_step_(&b);
+        LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+        cb_bound_step_(&b);
+        if (k == 0) {
+            cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_DOWN);
+        } else {
+            cb_bound_set_(&b, "i", 1, NULL);
+            cb_bound_step_(&b);
+            LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+        }
+        CB_IS("green", 1, 1, "red");
+        cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "x", 0u);
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_OPEN, false));
+        cb_bound_step_(&b);
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+        CB_IS("green", 1, 1, "red");
+        cb_bound_close_(&b);
+    }
+    for (k = 0; k < 2; ++k) {      /* the filter goes with what has been typed */
+        float all_rows;
+        LNV_REQUIRE(cb_bound_open_(&b, 0, "red"));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, k == 1));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+        LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+        LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_OPEN, true));
+        cb_bound_step_(&b);
+        all_rows = cb_popup_height_(&b);
+        cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "re", 0u);
+        LNV_CHECK(cb_popup_height_(&b) < all_rows);
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_OPEN, true));
+        cb_bound_step_(&b);
+        LNV_CHECK(cb_popup_height_(&b) == all_rows);
+        cb_bound_close_(&b);
+    }
+    for (k = 0; k < 2; ++k) {      /* a box that can be edited no more says what is selected: by its index, by its text */
+        memset(&m, 0, sizeof(m));
+        m.base.vtbl = &vt;
+        m.count = 4u;
+        LNV_REQUIRE(cb_bound_open_(&b, 0, ""));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, &m.base, cb_grow_format_, NULL));
+        LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1));
+        if (k == 0) LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 2));
+        else LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, "row 2"));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, false));
+        cb_bound_step_(&b);
+        LNV_CHECK(cb_shows_(b.f.ui, b.cb, "row 2"));
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
+}
+
+/* The formatter and the counter of the application only read. Here they try whatever could change the box. */
+typedef struct CbMeddler_ {
+    LnvListModel base;       /* first: the counter gets nothing else */
+    CbBound_ *b;
+    uint32_t count;
+    LnvListModelChangedFn on_change;
+    void *user;
+    bool on, busy;
+    int calls, allowed;      /* `allowed`: a function did not refuse */
+    int fewer_at;            /* in the so many-th call there are only `fewer` rows left, and the model says so; 0 = never */
+    uint32_t fewer;
+    bool sets_i;             /* and the application sets the bound index to 0 */
+    int past_end;            /* a text was asked for of a row that is not there */
+    bool chatty;             /* the model says in each call that all has changed */
+    LnvNode popup, menu, dialog, spin; /* others of the application */
+} CbMeddler_;
+
+static void cb_meddle_(CbMeddler_ *m)
+{
+    static const char *const k_blue[] = {"blue"};
+    LnvUi *ui = m->b->f.ui;
+    const LnvNode cb = m->b->cb;
+    const bool open = lnv_node_get_bool(ui, cb, LNV_PROP_OPEN);
+    if (!m->on || m->busy) return;
+    m->busy = true;
+    m->calls++;
+    m->allowed += lnv_node_set_int(ui, cb, LNV_PROP_SELECTED_INDEX, 0) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_node_set_string(ui, cb, LNV_PROP_TEXT, "a text that is too long for any buffer in a structure of ours, so it is on the heap") != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_node_set_bool(ui, cb, LNV_PROP_EDITABLE, !lnv_node_get_bool(ui, cb, LNV_PROP_EDITABLE)) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, !open) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_node_clear(ui, cb, LNV_PROP_TEXT) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_combo_box_set_open(ui, cb, !open) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_combo_box_set_items(ui, cb, k_blue, 1u) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_combo_box_set_model(ui, cb, NULL, NULL, NULL) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_node_focus(ui, m->b->f.root, LNV_FOCUS_PROGRAM) != LNV_ERR_PRECONDITION;
+    m->allowed += lnv_ui_update(ui) != LNV_ERR_PRECONDITION;
+    if (m->popup.id != 0u) lnv_ui_close_popup(ui, m->popup);
+    if (m->spin.id != 0u) m->allowed += lnv_spin_box_set_value(ui, m->spin, 3.0) != LNV_ERR_PRECONDITION;
+    if (m->menu.id != 0u) lnv_menu_close(ui, m->menu);
+    if (m->dialog.id != 0u) lnv_dialog_close(ui, m->dialog, 0);
+    lnv_node_destroy(ui, cb);
+    m->allowed += !lnv_node_is_valid(ui, cb);
+    m->busy = false;
+}
+
+static uint32_t cb_meddle_count_(const LnvListModel *model)
+{
+    CbMeddler_ *m = (CbMeddler_ *)(uintptr_t)model;
+    cb_meddle_(m);
+    return m->count;
+}
+
+static LnvResult cb_meddle_subscribe_(LnvListModel *model, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    CbMeddler_ *m = (CbMeddler_ *)model;
+    m->on_change = fn;
+    m->user = user;
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void cb_meddle_unsubscribe_(LnvListModel *model, uint64_t token)
+{
+    LNV_UNUSED(token);
+    ((CbMeddler_ *)model)->on_change = NULL;
+}
+
+static void cb_meddle_tell_(CbMeddler_ *m, uint32_t count, LnvListChangeKind kind)
+{
+    LnvListChange ch;
+    memset(&ch, 0, sizeof(ch));
+    ch.kind = kind;
+    if (kind == LNV_LIST_CHANGE_INSERT) {
+        ch.index = m->count;
+        ch.count = count - m->count;
+    } else if (kind == LNV_LIST_CHANGE_UPDATE) {
+        ch.count = count;
+    }
+    m->count = count;
+    if (m->on_change != NULL) m->on_change(m->user, &ch);
+}
+
+static LnvResult cb_meddle_format_(void *user, const LnvListModel *model, uint32_t index, LnvStrBuf *out)
+{
+    CbMeddler_ *m = (CbMeddler_ *)user;
+    LNV_UNUSED(model);
+    m->past_end += index >= m->count;
+    cb_meddle_(m);
+    if (m->fewer_at > 0 && --m->fewer_at == 0) {
+        cb_meddle_tell_(m, m->fewer, LNV_LIST_CHANGE_RESET);
+        if (m->sets_i) cb_bound_set_(m->b, "i", 0, NULL);
+    }
+    if (m->chatty) cb_meddle_tell_(m, m->count, LNV_LIST_CHANGE_RESET);
+    return lnv_strbuf_appendf(out, "row %u", (unsigned)index);
+}
+
+/* `mode`: 0 = only a choice, 1 = with a filter, 2 = editable */
+static bool cb_meddle_open_(CbMeddler_ *m, CbBound_ *b, int mode)
+{
+    static LnvListModelVtbl vt;
+    vt = k_cb_model_vtbl_;
+    vt.count = cb_meddle_count_;
+    vt.subscribe = cb_meddle_subscribe_;
+    vt.unsubscribe = cb_meddle_unsubscribe_;
+    memset(m, 0, sizeof(*m));
+    m->base.vtbl = &vt;
+    m->b = b;
+    m->count = 4u;
+    if (!cb_bound_open_(b, -1, "")) return false;
+    LNV_CHECK_OK(lnv_node_set_bool(b->f.ui, b->cb, LNV_PROP_FILTERABLE, mode == 1));
+    LNV_CHECK_OK(lnv_node_set_bool(b->f.ui, b->cb, LNV_PROP_EDITABLE, mode == 2));
+    LNV_CHECK_OK(lnv_combo_box_set_model(b->f.ui, b->cb, &m->base, cb_meddle_format_, m));
+    LNV_CHECK_OK(lnv_node_focus(b->f.ui, b->cb, LNV_FOCUS_TAB));
+    cb_bound_step_(b);
+    return true;
+}
+
+typedef struct CbEnd_ {
+    char text[64], shown[64], typed[64];
+    int32_t index;
+    bool open;
+} CbEnd_;
+
+static void cb_end_get_(CbBound_ *b, CbEnd_ *e)
+{
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    const LnvNode field = lnv_node_first_child(b->f.ui, b->cb);
+    memset(e, 0, sizeof(*e));
+    snprintf(e->text, sizeof(e->text), "%s", lnv_node_get_string(b->f.ui, b->cb, LNV_PROP_TEXT, NULL));
+    if (field.id != 0u) snprintf(e->typed, sizeof(e->typed), "%s", lnv_node_get_string(b->f.ui, field, LNV_PROP_TEXT, NULL));
+    LNV_CHECK_OK(lnv_ui_semantic_info(b->f.ui, lnv_semantic_id_node(b->cb), &info));
+    snprintf(e->shown, sizeof(e->shown), "%s", info.base.value_text != NULL ? info.base.value_text : "");
+    e->index = lnv_node_get_int(b->f.ui, b->cb, LNV_PROP_SELECTED_INDEX);
+    e->open = lnv_node_get_bool(b->f.ui, b->cb, LNV_PROP_OPEN);
+}
+
+static void cb_do_(CbBound_ *b, CbMeddler_ *m, int what)
+{
+    LnvUi *ui = b->f.ui;
+    switch (what) {
+    case 0: LNV_CHECK_OK(lnv_node_set_int(ui, b->cb, LNV_PROP_SELECTED_INDEX, 1)); break;
+    case 1: LNV_CHECK_OK(lnv_node_set_string(ui, b->cb, LNV_PROP_TEXT, "row 2")); break;
+    case 2: cb_bound_event_(b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_DOWN); break;
+    case 3: cb_bound_event_(b, LNV_EVENT_TEXT_INPUT, "row", 0u); break;
+    case 4:
+        cb_bound_event_(b, LNV_EVENT_TEXT_INPUT, "row 3", 0u);
+        cb_bound_event_(b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_RETURN);
+        break;
+    case 5: cb_meddle_tell_(m, 5u, LNV_LIST_CHANGE_INSERT); break;
+    case 6: cb_meddle_tell_(m, 4u, LNV_LIST_CHANGE_UPDATE); break;
+    case 7: cb_meddle_tell_(m, 2u, LNV_LIST_CHANGE_RESET); break;
+    case 8: LNV_CHECK_OK(lnv_combo_box_set_model(ui, b->cb, &m->base, cb_meddle_format_, m)); break;
+    case 9: LNV_CHECK_OK(lnv_node_set_bool(ui, b->cb, LNV_PROP_EDITABLE, !lnv_node_get_bool(ui, b->cb, LNV_PROP_EDITABLE))); break;
+    default: LNV_CHECK_OK(lnv_combo_box_set_open(ui, b->cb, true)); break;
+    }
+}
+
+/* KI-2014. All that the formatter tries is refused, and the box ends as if it had not tried. */
+static void test_pro_combo_box_formatter_only_reads(void)
+{
+    static CbBound_ b;
+    int mode, what, first, silent = 0;
+    for (mode = 0; mode < 3; ++mode) {
+        for (what = 0; what <= 10; ++what) {
+            for (first = 0; first < 3; ++first) {        /* nothing is selected before; a row is; the popup is open */
+                CbEnd_ end[2];
+                int meddling;
+                for (meddling = 0; meddling < 2; ++meddling) {
+                    CbMeddler_ m;
+                    LNV_REQUIRE(cb_meddle_open_(&m, &b, mode));
+                    m.on = meddling == 1;
+                    if (first > 0) LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 3));
+                    if (first > 1) LNV_CHECK_OK(lnv_combo_box_set_open(b.f.ui, b.cb, true));
+                    cb_bound_step_(&b);
+                    cb_do_(&b, &m, what);
+                    cb_bound_step_(&b);
+                    m.on = false;
+                    silent += meddling == 1 && m.calls == 0;
+                    if (m.allowed + m.past_end > 0) {
+                        lnv_test_failf(__FILE__, __LINE__, "mode %d, %d, %d: %d not refused, %d past the end", mode, what, first, m.allowed, m.past_end);
+                    }
+                    cb_end_get_(&b, &end[meddling]);
+                    LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+                    cb_bound_close_(&b);
+                }
+                if (memcmp(&end[0], &end[1], sizeof(end[0])) != 0) {
+                    lnv_test_failf(__FILE__, __LINE__, "mode %d, %d, %d: \"%s\" \"%s\" \"%s\" %d %d, but \"%s\" \"%s\" \"%s\" %d %d", mode, what, first,
+                                   end[0].text, end[0].shown, end[0].typed, (int)end[0].index, end[0].open,
+                                   end[1].text, end[1].shown, end[1].typed, (int)end[1].index, end[1].open);
+                }
+            }
+        }
+    }
+    for (what = 0; what < 3; ++what) {      /* another popup, a menu, a dialog: none of them is closed */
+        CbMeddler_ m;
+        LnvNode other = {0u};
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        if (what == 1) {
+            LNV_CHECK_OK(lnv_ui_register_widget_menu(b.f.ui));
+            LNV_CHECK_OK(lnv_ui_register_widget_menu_item(b.f.ui));
+        }
+        if (what == 2) LNV_CHECK_OK(lnv_ui_register_widget_dialog(b.f.ui));
+        LNV_CHECK_OK(lnv_node_create(b.f.ui, what == 0 ? LNV_WIDGET_PANEL : what == 1 ? LNV_WIDGET_MENU : LNV_WIDGET_DIALOG, &other));
+        if (what == 0) {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            pd.content = other;
+            pd.anchor = b.cb;
+            LNV_CHECK_OK(lnv_ui_open_popup(b.f.ui, &pd));
+            m.popup = other;
+            LNV_CHECK_OK(lnv_node_create(b.f.ui, LNV_WIDGET_SPIN_BOX, &m.spin));
+        } else if (what == 1) {
+            LnvNode item = {0u};
+            LNV_CHECK_OK(lnv_node_create(b.f.ui, LNV_WIDGET_MENU_ITEM, &item));
+            LNV_CHECK_OK(lnv_node_append(b.f.ui, other, item));
+            LNV_CHECK_OK(lnv_menu_open_context(b.f.ui, other, b.cb, lnv_vec2(10.0f, 10.0f)));
+            m.menu = other;
+        } else {
+            LNV_CHECK_OK(lnv_dialog_open(b.f.ui, other, b.cb));
+            m.dialog = other;
+        }
+        cb_bound_step_(&b);
+        LNV_CHECK(lnv_uipop_is_open_(b.f.ui, other));
+        m.on = true;
+        LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1));
+        LNV_CHECK(m.calls > 0 && m.allowed == 0);
+        LNV_CHECK(lnv_uipop_is_open_(b.f.ui, other));
+        m.on = false;
+        if (what == 0) lnv_ui_close_popup(b.f.ui, other);
+        else if (what == 1) lnv_menu_close(b.f.ui, other);
+        else lnv_dialog_close(b.f.ui, other, 0);
+        LNV_CHECK(!lnv_uipop_is_open_(b.f.ui, other));
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
+    LNV_CHECK_EQ_INT(silent, 3);    /* `text`, or typing, when only a choice can be made and none is */
+}
+
+/* The model finds out in the formatter that it has fewer rows, and says so. The box looks at it in the next update, and what
+ * the application or the user has just given it is not lost. */
+static void test_pro_combo_box_fewer_rows_in_the_formatter(void)
+{
+    static CbBound_ b;
+    uint32_t fewer;
+    int what, at, late = 0;
+    for (what = 0; what < 4; ++what) {      /* a text of the application, one of the user, an index, only a change */
+        for (fewer = 0u; fewer < 4u; ++fewer) {
+            for (at = 1; at <= 5; ++at) {
+                CbMeddler_ m;
+                CbEnd_ e;
+                bool told;
+                LNV_REQUIRE(cb_meddle_open_(&m, &b, what == 3 ? 0 : 2));
+                LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 2));
+                cb_bound_step_(&b);
+                if (what == 1) cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, " of the user", 0u);
+                m.fewer = fewer;
+                m.fewer_at = at;
+                if (what == 0) LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, "a text of its own"));
+                else if (what == 1) cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_RETURN);
+                else if (what == 2) LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 3));
+                else cb_meddle_tell_(&m, 4u, LNV_LIST_CHANGE_UPDATE);
+                told = m.fewer_at == 0;
+                if (told && what != 1) {
+                    int64_t when;
+                    LNV_CHECK(lnv_ui_needs_frame(b.f.ui, &when));
+                }
+                m.fewer_at = 0;
+                cb_bound_step_(&b);
+                cb_bound_step_(&b);
+                LNV_CHECK_EQ_INT(m.past_end, 0);
+                cb_end_get_(&b, &e);
+                if (what == 0) LNV_CHECK(strcmp(e.text, "a text of its own") == 0);
+                if (what == 1) LNV_CHECK(strstr(e.text, " of the user") != NULL);
+                /* While there are no rows at all, selectedIndex stays as it is, for those to come (KI-2000). */
+                if (what < 2) LNV_CHECK(e.index == -1 || (what == 0 && told && fewer == 0u));
+                if (told) {
+                    late++;
+                    if (what >= 2) LNV_CHECK_EQ_INT(e.index, what == 3 && fewer == 3u ? 2 : (int32_t)fewer - 1);
+                }
+                if (what < 3) LNV_CHECK(strcmp(e.typed, e.text) == 0);
+                LNV_CHECK(what == 3 || strcmp(e.shown, e.text) == 0);
+                LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+                cb_bound_close_(&b);
+            }
+        }
+    }
+    LNV_CHECK(late > 20);
+    for (what = 0; what < 2; ++what) {      /* and the application says at once which row it is to be then, or before the next update */
+        CbMeddler_ m;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        cb_bound_set_(&b, "i", 3, NULL);
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        cb_bound_step_(&b);
+        m.fewer = 2u;
+        m.fewer_at = 1;
+        m.sets_i = what == 0;
+        cb_meddle_tell_(&m, 4u, LNV_LIST_CHANGE_UPDATE);
+        LNV_CHECK_EQ_INT(m.fewer_at, 0);
+        if (what == 1) cb_bound_set_(&b, "i", 0, NULL);
+        cb_bound_step_(&b);
+        cb_bound_step_(&b);
+        cb_bound_is_(&b, __LINE__, "row 0", 0, 0, "");
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
+    {                                       /* the UI ends before that update: the model is left alone */
+        CbMeddler_ m;
+        LnvValue v;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        cb_bound_set_(&b, "i", 3, NULL);
+        cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+        cb_bound_step_(&b);
+        m.fewer = 2u;
+        m.fewer_at = 1;
+        cb_meddle_tell_(&m, 4u, LNV_LIST_CHANGE_UPDATE);
+        LNV_CHECK_EQ_INT(m.fewer_at, 0);
+        lnv_ui_destroy(b.f.ui);
+        b.f.ui = NULL;
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_store_get(b.store, "i", &v));
+        LNV_CHECK_EQ_INT(v.u.i, 3);
+        LNV_CHECK(m.on_change == NULL);
+        lnv_store_destroy(b.store);
+        pro_fx_destroy_(&b.f);
+        LNV_CHECK(b.f.stats.live_allocs == 0);
+    }
+    for (what = 0; what < 4; ++what) {      /* the change waits for a box that has other items, or none, or is gone by then */
+        CbMeddler_ m;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        m.fewer = 2u;
+        m.fewer_at = 1;
+        LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 3));
+        LNV_CHECK_EQ_INT(m.fewer_at, 0);
+        if (what == 0 || what == 2) LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        if (what == 1) LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, NULL, 0u));
+        if (what >= 2) lnv_node_destroy(b.f.ui, b.cb);
+        cb_bound_step_(&b);
+        LNV_CHECK(m.on_change == NULL);
+        cb_bound_close_(&b);
+    }
+    {                                       /* a model that never stops: the box looks once in each update */
+        CbMeddler_ m;
+        LNV_REQUIRE(cb_meddle_open_(&m, &b, 0));
+        m.chatty = true;
+        LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 3));
+        cb_bound_step_(&b);
+        cb_bound_step_(&b);
+        m.chatty = false;
+        cb_bound_step_(&b);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), 3);
+        LNV_CHECK_OK(lnv_combo_box_set_model(b.f.ui, b.cb, NULL, NULL, NULL));
+        cb_bound_close_(&b);
+    }
+}
+
+/* Return without memory: the text that the user has typed is confirmed, or it is still there. It is never lost. */
+static void test_pro_combo_box_return_oom(void)
+{
+    static const char k_typed[] = "what the user has typed is longer than any buffer in a structure of ours, so it needs memory";
+    static CbBound_ b;
+    int64_t at;
+    int kept = 0;
+    bool done = false;
+    for (at = 0; at < 60 && !done; ++at) {
+        const char *t;
+        LNV_REQUIRE(cb_bound_open_(&b, 0, "red"));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+        LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, "red"));
+        LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+        cb_bound_step_(&b);
+        cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, k_typed, 0u);
+        b.f.stats.fail_after = at;
+        {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.u.key.key = LNV_KEY_RETURN;
+            b.now += 1000000LL;
+            fi.width = 800.0f;
+            fi.height = 600.0f;
+            fi.time_ns = b.now;
+            (void)lnv_ui_push_event(b.f.ui, &ev);
+            (void)lnv_ui_begin_frame(b.f.ui, &fi);
+            (void)lnv_ui_update(b.f.ui);
+        }
+        done = b.f.stats.fail_after > 0;
+        b.f.stats.fail_after = -1;
+        t = lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL);
+        LNV_CHECK(t[0] != '\0');
+        cb_bound_step_(&b);
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_RETURN);     /* once more */
+        cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_RETURN);
+        t = lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL);
+        kept += strstr(t, k_typed) != NULL ? 1 : 0;
+        cb_bound_close_(&b);
+    }
+    LNV_CHECK(done);
+    LNV_CHECK_EQ_INT(kept, (int)at);
+}
+
+typedef struct CbTextModel_ {
+    LnvModel base;
+    CbBound_ *b;
+    char got[96];
+} CbTextModel_;
+
+static LnvResult cb_text_get_(LnvModel *model, const char *path, LnvValue *out)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(path);
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_STRING;
+    out->u.str.ptr = "";
+    return LNV_OK;
+}
+
+/* Gives the box other items and another selection, and only then looks at the text. */
+static LnvResult cb_text_set_(LnvModel *model, const char *path, const LnvValue *value)
+{
+    static const char *const k_other[] = {"one", "two"};
+    CbTextModel_ *m = (CbTextModel_ *)model;
+    CbBound_ *b = m->b;
+    LNV_UNUSED(path);
+    m->b = NULL;
+    if (b != NULL) {
+        LNV_CHECK_OK(lnv_combo_box_set_items(b->f.ui, b->cb, NULL, 0u));
+        LNV_CHECK_OK(lnv_combo_box_set_items(b->f.ui, b->cb, k_other, 2u));
+        LNV_CHECK_OK(lnv_node_set_int(b->f.ui, b->cb, LNV_PROP_SELECTED_INDEX, 1));
+        LNV_CHECK(value->u.str.len < sizeof(m->got));
+        if (value->u.str.len < sizeof(m->got)) memcpy(m->got, value->u.str.ptr, value->u.str.len); /* not snprintf: ASan does not see that read */
+    }
+    return LNV_OK;
+}
+
+static LnvResult cb_text_subscribe_(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(path);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void cb_text_unsubscribe_(LnvModel *model, uint64_t token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(token);
+}
+
+/* The text that a model is given stays good while the model does something to the box. */
+static void test_pro_combo_box_changed_by_its_model(void)
+{
+    static const LnvModelVtbl k_vt = {(uint32_t)sizeof(LnvModelVtbl), cb_text_get_, cb_text_set_, cb_text_subscribe_, cb_text_unsubscribe_};
+    static const char k_long[] = "an item whose text is too long for any buffer in a structure of ours, so it is on the heap";
+    static const char *const k_items[] = {"red", k_long};
+    static CbBound_ b;
+    CbTextModel_ m;
+    int k;
+    for (k = 0; k < 3; ++k) {      /* the application sets the index; the user selects the item; the user types the text */
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        memset(&m, 0, sizeof(m));
+        m.base.vtbl = &k_vt;
+        LNV_REQUIRE(cb_bound_open_(&b, 0, ""));
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+        LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 2u));
+        bd.model = &m.base;
+        bd.path = "t";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(b.f.ui, b.cb, LNV_PROP_TEXT, &bd, NULL));
+        if (k > 0) {
+            LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 0));
+            LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
+        }
+        cb_bound_step_(&b);
+        if (k == 2) {
+            LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, ""));
+            cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, k_long, 0u);
+        }
+        m.b = &b;
+        if (k == 0) (void)lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1);
+        else cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, k == 1 ? LNV_KEY_DOWN : LNV_KEY_RETURN);
+        LNV_CHECK(m.b == NULL);
+        if (strcmp(m.got, k_long) != 0) lnv_test_failf(__FILE__, __LINE__, "%d: the model has read \"%.20s\"", k, m.got);
+        cb_bound_step_(&b);
+        cb_bound_close_(&b);
+    }
+}
+
 /* No memory for a part of it: the box has the old value or the new one, and Escape keeps that one, whole. */
 static void test_pro_combo_box_set_while_open_oom(void)
 {
@@ -1175,7 +1787,15 @@ static void test_pro_combo_box_set_while_open_oom(void)
     static const char *const k_items[] = {"red", k_long, "blue"};
     static CbBound_ b;
     int k;
-    for (k = 0; k < 2; ++k) {      /* by its text; by its index */
+    /* By its text; by its index; both also in a box that has never been open; the text while nothing has ever been selected;
+     * the text while the user is typing. */
+    for (k = 0; k < 22; ++k) {      /* from 4 on with 0 to 8 other properties, so that the node has no room for one more */
+        static const LnvPropId k_other[] = {LNV_PROP_WIDTH, LNV_PROP_HEIGHT, LNV_PROP_MIN_WIDTH, LNV_PROP_MIN_HEIGHT,
+                                            LNV_PROP_MAX_WIDTH, LNV_PROP_MAX_HEIGHT, LNV_PROP_ABSOLUTE_LEFT, LNV_PROP_ABSOLUTE_TOP};
+        const bool typing = k >= 4 && k % 2 == 1;
+        const char *const was = k >= 4 ? "" : "red";
+        const int32_t was_index = k >= 4 ? -1 : 0;
+        int other;
         int64_t at;
         int refused = 0;
         bool done = false;
@@ -1185,31 +1805,44 @@ static void test_pro_combo_box_set_while_open_oom(void)
             LNV_REQUIRE(cb_bound_open_(&b, 0, "red"));
             LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
             LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
-            LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 0));
+            for (other = 0; other < (k - 4) / 2; ++other) {
+                LNV_CHECK_OK(lnv_node_set_length(b.f.ui, b.cb, k_other[other], lnv_length_dp(120.0f)));
+            }
+            if (k < 4) LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 0));
             LNV_CHECK_OK(lnv_node_focus(b.f.ui, b.cb, LNV_FOCUS_TAB));
             cb_bound_step_(&b);
-            LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_OPEN, true));
+            if (k < 2) LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_OPEN, true));
             cb_bound_step_(&b);
+            if (typing) cb_bound_event_(&b, LNV_EVENT_TEXT_INPUT, "x", 0u);
             b.f.stats.fail_after = at;
-            r = k == 0 ? lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, k_long)
+            r = k % 2 == 0 || typing ? lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, k_long)
                        : lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1);
             done = b.f.stats.fail_after > 0;
             b.f.stats.fail_after = -1;
             LNV_CHECK(r == LNV_OK || (r == LNV_ERR_OUT_OF_MEMORY && !done));
             if (r != LNV_OK) refused++;
             cb_bound_step_(&b);
-            want = r == LNV_OK ? k_long : "red";
-            LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), r == LNV_OK ? 1 : 0);
+            want = r == LNV_OK ? k_long : was;
+            LNV_CHECK_EQ_INT(lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX), r == LNV_OK ? 1 : was_index);
+            LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL), want) == 0);
+            if (typing && r != LNV_OK) {     /* what the user has typed is still there to be confirmed */
+                cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_RETURN);
+                want = lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL);
+                LNV_CHECK(strchr(want, 'x') != NULL && strcmp(want, k_long) != 0);
+                cb_bound_close_(&b);
+                continue;
+            }
             cb_bound_event_(&b, LNV_EVENT_KEY_DOWN, NULL, LNV_KEY_ESCAPE);
             if (strcmp(lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL), want) != 0 || !cb_shows_(b.f.ui, b.cb, want) ||
-                lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX) != (r == LNV_OK ? 1 : 0)) {
+                lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX) != (r == LNV_OK ? 1 : was_index)) {
                 lnv_test_failf(__FILE__, __LINE__, "%d, allocation %d (%d): \"%.12s\", %d", k, (int)at, (int)r,
                                lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL),
                                (int)lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX));
             }
             cb_bound_close_(&b);
         }
-        LNV_CHECK(done && refused >= 3);
+        LNV_CHECK(done);
+        LNV_CHECK(refused >= (k < 2 || k >= 4 ? 1 : 2));     /* less if the popup is open */
     }
 }
 
@@ -18159,6 +18792,11 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_bound_and_late_rows", test_pro_combo_box_bound_and_late_rows},
     {"ui.pro.combo_box_set_while_open", test_pro_combo_box_set_while_open},
     {"ui.pro.combo_box_set_while_open_oom", test_pro_combo_box_set_while_open_oom},
+    {"ui.pro.combo_box_escape_keeps_the_selection", test_pro_combo_box_escape_keeps_the_selection},
+    {"ui.pro.combo_box_formatter_only_reads", test_pro_combo_box_formatter_only_reads},
+    {"ui.pro.combo_box_fewer_rows_in_the_formatter", test_pro_combo_box_fewer_rows_in_the_formatter},
+    {"ui.pro.combo_box_changed_by_its_model", test_pro_combo_box_changed_by_its_model},
+    {"ui.pro.combo_box_return_oom", test_pro_combo_box_return_oom},
     {"ui.pro.combo_box_names_change", test_pro_combo_box_names_change},
     {"ui.pro.combo_box_destroyed_by_a_new_row", test_pro_combo_box_destroyed_by_a_new_row},
     {"ui.pro.combo_box_items_replaced_by_a_choice", test_pro_combo_box_items_replaced_by_a_choice},

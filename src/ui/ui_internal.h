@@ -604,6 +604,9 @@ struct LnvUi {
     bool has_frame;
     bool in_update;
     bool in_draw;
+    uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */
+    struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
+    struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     bool style_cycle_logged;     /* said once per UI: the styles do not settle (lnv_ui_update_styles_) */
@@ -1341,6 +1344,26 @@ void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewpo
 
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+
+/* Around a function of the application that only gives something to read, such as the text of a row. The caller is in the
+ * middle of its work, so nothing in the UI may change until the function returns: as during layout and draw, whatever would
+ * change it is refused. The caller need not look anything up again afterwards. */
+static inline void lnv_ui_begin_read_only_(LnvUi *ui)
+{
+    ui->callback_depth++; /* no lnv_ui_update and no lnv_ui_destroy either */
+    ui->read_only_depth++;
+}
+
+static inline void lnv_ui_end_read_only_(LnvUi *ui)
+{
+    ui->read_only_depth--;
+    ui->callback_depth--;
+}
+
+static inline bool lnv_ui_is_read_only_(const LnvUi *ui)
+{
+    return ui->in_layout_depth > 0u || ui->in_draw || ui->read_only_depth > 0u;
+}
 
 /* Saturating signed int64 addition for nanosecond deadlines (prevents UB/negative wrap near INT64_MAX). */
 static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)
