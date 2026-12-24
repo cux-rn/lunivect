@@ -2792,7 +2792,7 @@ static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
             io_info->base.actions |= LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_CLICK;
             if (sel_mode == 2u) io_info->base.actions |= LNV_SEM_ACTION_DESELECT;
         }
-        if (self->ui->drag != NULL && lnv_uiev_can_reorder_(self->ui, n)) {
+        if (lnv_uiev_can_reorder_(self->ui, n)) {
             io_info->base.actions |= LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD;
         }
         if (n->layout.has_arranged) {

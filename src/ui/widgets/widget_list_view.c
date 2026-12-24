@@ -2515,7 +2515,7 @@ bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_no
                 io_info->base.actions |= LNV_SEM_ACTION_SELECT;
                 if (sel_mode == 2u) io_info->base.actions |= LNV_SEM_ACTION_DESELECT;
             }
-            if (ui->drag != NULL && lnv_uiev_can_reorder_(ui->self_mut, lv_node)) {
+            if (lnv_uiev_can_reorder_(ui->self_mut, lv_node)) {
                 io_info->base.actions |= LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD;
             }
             return true;

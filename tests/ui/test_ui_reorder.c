@@ -496,6 +496,7 @@ static LnvResult rl_make_node(RlUi *f, LnvNode *out)
 static void rl_bind_node(RlUi *f, LnvNode node, const LnvListModel *model, uint32_t row)
 {
     char text[16];
+    LNV_CHECK(model != NULL && row < model->vtbl->count(model));
     (void)snprintf(text, sizeof(text), "%u", row < RL_ROWS ? (unsigned)((const RlModel *)model)->ids[row] : (unsigned)row);
     f->bound++;
     f->binds++;
@@ -1228,6 +1229,7 @@ static void test_places_of_rows(void)
         RL_PLACE(&f, rl_at(&f, 2u, 0.9f), "3");
         RL_PLACE(&f, blank, "6");
         LNV_CHECK_EQ_U64(f.place.key, 0u);
+        if (kind == RL_GRID) RL_PLACE(&f, lnv_vec2(200.5f, 10.0f), "4"); /* on the border: the last tile of the line */
         LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_DROP_PLACES, LNV_PROP_DROP_PLACES_BOTH));
         RL_PLACE(&f, rl_at(&f, 1u, 0.2f), "1");
         RL_PLACE(&f, rl_at(&f, 1u, 0.3f), "on1");
@@ -1704,6 +1706,14 @@ static void test_reader_actions(void)
             rl_step(&f, 16);
         }
         RL_ORDER(&f, "1 2 0 3 5 4 6");
+        {   /* the other actions are what they were */
+            LnvSemanticId id = lnv_semantic_id_node(f.list);
+            if (kind == 1) id.sub_id = 4u;
+            else id = lnv_semantic_id_node(lnv_ui_hit_test(f.ui, rl_at(&f, 3u, 0.5f)));
+            LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SELECT, NULL));
+            RL_SELECTED(&f, kind == 0 ? "0-1,3" : "3");
+            RL_ORDER(&f, "1 2 0 3 5 4 6");
+        }
         LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.list, LNV_PROP_CAN_REORDER, false));
         {
             LnvSemanticId id = lnv_semantic_id_node(f.list);
@@ -2461,6 +2471,18 @@ static void test_picture_of_rows(void)
         LNV_CHECK_EQ_INT(f.bound, bound);
         LNV_CHECK(f.made - made <= (kind == RL_TABLE ? 4 : 1)); /* a list keeps its node for the next time */
         rl_up(&f, at);
+        if (kind == RL_SIDEWAYS) { /* it can be cut off at the end of a line, but not where the next column begins */
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_ITEM_EXTENT, 300.0f));
+            rl_step(&f, 16);
+            rl_lift(&f, 0u);
+            LNV_CHECK_OK(lnv_ui_draw_drag_image(f.ui, NULL, &size, NULL));
+            LNV_CHECK_NEAR(size.x, 256.0f, 0.01f);
+            LNV_CHECK(size.y < 171.0f && size.y > 150.0f); /* as much smaller as it is less wide; there is a scroll bar */
+            LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_ITEM_EXTENT, 25.0f));
+            rl_step(&f, 16);
+            rl_up(&f, at);
+        }
         /* The application shows something else: the pointer is where it was in the list, or where the application says. */
         for (pass = 0; pass < 3; ++pass) {
             g_rl_desc = lnv_ui_drag_desc_default();
