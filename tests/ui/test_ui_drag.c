@@ -2318,6 +2318,169 @@ static void test_foreign_forgotten(void)
     dr_close(&s.f);
 }
 
+/* The source has had its onDragFinish, and what `local` points to may be gone: nobody may be given it any more. */
+static void test_source_gone_before_the_drop(void)
+{
+    DrScene s;
+    DrNode *inner;
+    if (!dr_scene(&s)) return;
+    inner = dr_node(&s.f, s.box->node, LNV_WIDGET_PANEL, "inner", lnv_rect(0.0f, 0.0f, 30.0f, 30.0f));
+    dr_types(inner, "app/card");
+    inner->answers = true;
+    inner->answer = LNV_DRAG_ACTION_NONE;
+    inner->hook = dr_destroy_hook;
+    inner->hook_in = LNV_UI_EVENT_DRAG_LEAVE;
+    g_dr_victim = s.card->node;
+    dr_step(&s.f, 16);
+    dr_lift(&s);
+    dr_move(&s.f, 110.0f, 20.0f);
+    dr_up(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(inner new move app/card) over(box new move app/card) leave(inner) finish(card none) "
+                    "leave(box)");
+    LNV_CHECK((dr_states(s.box) & LNV_STATE_DROP_TARGET) == 0u);
+    dr_close(&s.f);
+}
+
+static LnvUi *g_dr_source_ui;
+
+static void dr_cancel_source_hook(DrNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_ui_cancel_drag(g_dr_source_ui));
+}
+
+static void test_source_gone_while_over_another_ui(void)
+{
+    DrScene a, b;
+    DrNode *inner;
+    DrHost h;
+    LnvUiDragHost host = dr_host(&h);
+    if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+    dr_lift(&a);
+    dr_move(&a.f, 500.0f, 20.0f);
+    (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    DR_EXPECT(&b.f, "over(box new move app/card)");
+    LNV_CHECK_OK(lnv_ui_cancel_drag(a.f.ui));
+    DR_EXPECT(&a.f, "finish(card none cancelled)");
+    dr_step(&b.f, 16);
+    DR_EXPECT(&b.f, "leave(box)");
+    LNV_CHECK((dr_states(b.box) & LNV_STATE_DROP_TARGET) == 0u);
+    dr_step(&b.f, 800);
+    dr_host_release(&h);
+    /* The first one that is asked ends the drag; the one around it is not asked any more. */
+    inner = dr_node(&b.f, b.box->node, LNV_WIDGET_PANEL, "inner", lnv_rect(0.0f, 0.0f, 30.0f, 30.0f));
+    dr_types(inner, "app/card");
+    inner->answers = true;
+    inner->answer = LNV_DRAG_ACTION_NONE;
+    inner->hook = dr_cancel_source_hook;
+    inner->hook_in = LNV_UI_EVENT_DRAG_OVER;
+    g_dr_source_ui = a.f.ui;
+    dr_step(&b.f, 16);
+    dr_up(&a.f, 500.0f, 20.0f);
+    dr_lift(&a);
+    dr_move(&a.f, 500.0f, 20.0f);
+    (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    DR_EXPECT(&b.f, "over(inner new move app/card) leave(inner)");
+    DR_EXPECT(&a.f, "finish(card none cancelled)");
+    dr_host_release(&h);
+    dr_close(&a.f);
+    dr_close(&b.f);
+}
+
+/* Another drag comes without a good-bye of the last one: the answer of a target was about types that are gone. */
+static void test_foreign_other_types(void)
+{
+    static const char *const first[] = { "text/html", "text/plain", "application/c" };
+    static const char *const longer[] = {
+        "text/html", "application/a-name-that-is-long-enough-for-the-characters-of-all-types-to-need-another-block-of-memory"
+    };
+    static const char *const only_the_first_differs[] = { "text/htm", "text/plain", "application/c" };
+    static const struct {
+        const char *const *types;
+        uint32_t count;
+        uint32_t type;
+        const char *want;
+    } next[] = {
+        { longer, 2u, 0u, "over(box new copy text/html) leave(box) over(box new copy text/html) drop(box copy text/html '<b>')" },
+        { first, 2u, 0u, "over(box new copy text/html) leave(box) over(box new copy text/html) drop(box copy text/html '<b>')" },
+        { only_the_first_differs, 3u, 2u,
+          "over(box new copy text/html) leave(box) over(box new copy application/c) drop(box copy application/c '<b>')" },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(next) / sizeof(next[0]); ++i) {
+        DrScene s;
+        LnvDropInput in;
+        LnvDropReply reply;
+        if (!dr_scene(&s)) return;
+        dr_types(s.box, "text/html, application/c");
+        dr_step(&s.f, 16);
+        s.box->answers = true;
+        s.box->answer = LNV_DRAG_ACTION_COPY;
+        s.box->answer_type = "application/c";
+        in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+        in.types = first;
+        in.type_count = 3u;
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_OK(s.box->answered);
+        LNV_CHECK_EQ_U64(reply.type, 2u);
+        s.box->answers = false;
+        in.types = next[i].types;
+        in.type_count = next[i].count;
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_U64(reply.type, next[i].type);
+        in.phase = LNV_DROP_PHASE_DROP;
+        in.data = (const uint8_t *)"<b>";
+        in.data_size = 3u;
+        LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        DR_EXPECT(&s.f, next[i].want);
+        dr_close(&s.f);
+    }
+}
+
+/* A target may ask for any type on offer, also for one that `dropTypes` does not name; then that is what comes. */
+static void test_foreign_asked_for(void)
+{
+    DrScene s;
+    LnvDropInput in;
+    LnvDropReply reply;
+    if (!dr_scene(&s)) return;
+    dr_types(s.box, "text/html");
+    dr_step(&s.f, 16);
+    s.box->answers = true;
+    s.box->answer = LNV_DRAG_ACTION_COPY;
+    s.box->answer_type = "text/plain";
+    in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    LNV_CHECK_OK(s.box->answered);
+    LNV_CHECK_EQ_U64(reply.type, 2u);
+    s.box->answers = false; /* the content is there: this is what is proposed now */
+    in.phase = LNV_DROP_PHASE_DROP;
+    in.type = "text/plain";
+    in.data = (const uint8_t *)"abc";
+    in.data_size = 3u;
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_COPY);
+    DR_EXPECT(&s.f, "over(box new copy text/html) over(box copy text/plain) drop(box copy text/plain 'abc')");
+    /* Content that nobody has asked for goes to nobody. */
+    in.phase = LNV_DROP_PHASE_OVER;
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    in.phase = LNV_DROP_PHASE_DROP;
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
+    DR_EXPECT(&s.f, "over(box new copy text/html) leave(box)");
+    /* A target that has refused has not asked for anything, whatever it has named. */
+    s.box->answers = true;
+    s.box->answer = LNV_DRAG_ACTION_NONE;
+    in.phase = LNV_DROP_PHASE_OVER;
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    LNV_CHECK_OK(s.box->answered);
+    in.phase = LNV_DROP_PHASE_DROP;
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    DR_EXPECT(&s.f, "over(box new copy text/html) leave(box)");
+    dr_close(&s.f);
+}
+
 static void test_foreign_errors(void)
 {
     static const char *const null_type[] = { NULL };
@@ -2558,6 +2721,10 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.cancel_outside", test_cancel_outside},
     {"ui.drag.foreign", test_foreign},
     {"ui.drag.foreign_forgotten", test_foreign_forgotten},
+    {"ui.drag.source_gone_before_the_drop", test_source_gone_before_the_drop},
+    {"ui.drag.source_gone_while_over_another_ui", test_source_gone_while_over_another_ui},
+    {"ui.drag.foreign_other_types", test_foreign_other_types},
+    {"ui.drag.foreign_asked_for", test_foreign_asked_for},
     {"ui.drag.foreign_errors", test_foreign_errors},
     {"ui.drag.picture", test_picture},
     {"ui.drag.line", test_line},

@@ -40,6 +40,7 @@ typedef struct FuzzDrop {
     uint32_t started, finished;
     uint32_t offered, released;
     uint32_t depth;
+    const LnvDropInput *in;          /* what is going on in lnv_ui_drop_input */
     /* the made-up system */
     LnvDataOffer out;
     void *session;
@@ -67,8 +68,10 @@ static LnvVec2 fuzz_drop_point(FuzzDrop *f)
     return lnv_vec2(x, (float)fuzz_drop_byte(f) * 1.1f - 10.0f);
 }
 
+/* Longer than all of the others together, so that the characters of the types need another block. */
+static const char g_fuzz_drop_long[] = "a/b; a-name-that-is-longer-than-all-of-the-others-together-and-still-can-be-a-type";
 static const char *const g_fuzz_drop_types[] = { "text/plain", "text/uri-list", "image/png", "text/html", "app/x",
-                                                 "no type",    "",              "a/b;c" };
+                                                 "no type",    "",              g_fuzz_drop_long };
 static const char *const g_fuzz_drop_lists[] = { "",        "text/plain",           "app/x, text/*",
                                                  "*/*",     "text/uri-list,app/x",  "image/*" };
 #if defined(_WIN32)
@@ -80,7 +83,7 @@ static const char *const g_fuzz_drop_files[] = { "/a", "/b c" };
 static LnvResult fuzz_drop_provide(void *user, const char *type, LnvStrBuf *out)
 {
     FuzzDrop *f = (FuzzDrop *)user;
-    FUZZ_DROP_CHECK(strlen(type) < 100u);
+    FUZZ_DROP_CHECK(strlen(type) <= LNV_TRANSFER_MAX_TYPE_LEN);
     if ((f->finished & 3u) == 3u) return LNV_ERR_IO;
     return lnv_strbuf_append_cstr(out, "file:///C:/x\r\nabc");
 }
@@ -159,6 +162,13 @@ static void fuzz_drop_destroy(FuzzDrop *f, uint32_t i)
     }
 }
 
+static bool fuzz_drop_has(const char *const *types, uint32_t count, const char *type)
+{
+    uint32_t i;
+    for (i = 0u; i < count && strcmp(types[i], type) != 0; ++i) {}
+    return i < count;
+}
+
 static void fuzz_drop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     FuzzDrop *f = &g_fuzz_drop;
@@ -172,6 +182,9 @@ static void fuzz_drop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
         FUZZ_DROP_CHECK(((a->flags & LNV_DRAG_OVER_ENTERED) != 0u) == !n->inside);
         FUZZ_DROP_CHECK(a->proposed != 0u && (a->proposed & (a->proposed - 1u)) == 0u && (a->proposed & ~a->allowed) == 0u);
         FUZZ_DROP_CHECK(a->type != NULL && a->items != NULL);
+        FUZZ_DROP_CHECK(a->local == (a->local_type != NULL ? f : NULL) && (!a->external || a->local_type == NULL));
+        FUZZ_DROP_CHECK(fuzz_drop_has(a->types, a->type_count, a->type) ||
+                        (a->local_type != NULL && strcmp(a->local_type, a->type) == 0));
         n->inside = true;
         which = 1u;
         break;
@@ -186,6 +199,9 @@ static void fuzz_drop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
         uint32_t i;
         FUZZ_DROP_CHECK(n->inside);
         n->inside = false;
+        FUZZ_DROP_CHECK(a->local == (a->local_type != NULL ? f : NULL) && (!a->external || a->local_type == NULL));
+        FUZZ_DROP_CHECK(!a->external || (f->in != NULL && fuzz_drop_has(f->in->types, f->in->type_count, a->type)));
+        FUZZ_DROP_CHECK(strlen(a->type) > 0u);
         for (i = 0u; i < a->file_count; ++i) FUZZ_DROP_CHECK(a->files[i][0] != '\0');
         FUZZ_DROP_CHECK(a->result == LNV_OK || (a->data == NULL && a->file_count == 0u));
         which = 3u;
@@ -273,8 +289,11 @@ static void fuzz_drop_input(FuzzDrop *f, LnvDropPhase phase)
             in.data_size = 4u;
         }
         if ((more & 1u) != 0u) in.result = LNV_ERR_IO;
+        if ((more & 2u) != 0u) in.type = NULL; /* then the type is the one that the target has chosen */
     }
+    f->in = &in;
     (void)lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply);
+    f->in = NULL;
     FUZZ_DROP_CHECK((reply.action & (reply.action - 1u)) == 0u && (reply.action & ~in.allowed) == 0u);
     FUZZ_DROP_CHECK(reply.type == 0u || reply.type < in.type_count);
 }

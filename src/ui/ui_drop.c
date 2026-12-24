@@ -143,19 +143,24 @@ static void lnv_uidrag_set_target_(LnvUi *ui, LnvUiDrag_ *d, LnvNode target)
     if (n != NULL) lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DROP_TARGET, true);
 }
 
+static void lnv_uidrag_tell_leave_(LnvUi *ui, LnvNode node, LnvVec2 pos)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return;
+    (void)lnv_uiev_dispatch_internal_(ui, node, LNV_UI_EVENT_DRAG_LEAVE, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui), true,
+                                      lnv_uidrag_point_(ui, n, pos), NULL, NULL);
+}
+
 /* onDragLeave for one of `asks`, which is taken off first. */
 static void lnv_uidrag_leave_one_(LnvUi *ui, LnvUiDrag_ *d, size_t index)
 {
     LnvNode node = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index)->node;
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     lnv_vec_remove(&d->asks, index);
     if (d->target.id == node.id) {
         LnvNode none = { 0u };
         lnv_uidrag_set_target_(ui, d, none);
     }
-    if (n == NULL) return;
-    (void)lnv_uiev_dispatch_internal_(ui, node, LNV_UI_EVENT_DRAG_LEAVE, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui), true,
-                                      lnv_uidrag_point_(ui, n, d->pos), NULL, NULL);
+    lnv_uidrag_tell_leave_(ui, node, d->pos);
 }
 
 void lnv_uidrag_enter_(LnvUiDrag_ *d, LnvUiDragPayload_ *content, LnvViewportId viewport, LnvDragAction allowed)
@@ -216,10 +221,10 @@ static void lnv_uidrag_place_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, 
     }
 }
 
-/* Whether `n` would take this drag; then what it can do, and with which type. (What is disabled is never below the
- * pointer, nor is anything in it.) */
-static bool lnv_uidrag_wants_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiNode_ *n, LnvDragAction *out_allowed,
-                              uint32_t *out_type)
+/* Whether `n` would take this drag; then what it can do, and with which type. `asked`: what it has said before, or NULL.
+ * (What is disabled is never below the pointer, nor is anything in it.) */
+static bool lnv_uidrag_wants_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiNode_ *n, const LnvUiDropAsk_ *asked,
+                              LnvDragAction *out_allowed, uint32_t *out_type)
 {
     const LnvUiPropEntry_ *types = lnv_uireg_prop_by_id_(ui, LNV_PROP_DROP_TYPES);
     const LnvUiPropEntry_ *actions = lnv_uireg_prop_by_id_(ui, LNV_PROP_DROP_ACTIONS);
@@ -231,8 +236,13 @@ static bool lnv_uidrag_wants_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiN
     if (*out_allowed == 0u) return false;
     (void)lnv_uiprop_eval_(ui, n, types, &v);
     if (v.type != LNV_VALUE_STRING || v.u.str.len == 0u) return false;
-    return lnv_uidrag_match_(v.u.str.ptr, v.u.str.len, d->types, d->type_count, d->only,
-                             d->content != NULL ? d->content->local_type : NULL, out_type);
+    if (lnv_uidrag_match_(v.u.str.ptr, v.u.str.len, d->types, d->type_count, d->only,
+                          d->content != NULL ? d->content->local_type : NULL, out_type)) {
+        return true;
+    }
+    /* It has asked for this type with lnv_ui_drop_accept, which may be one that dropTypes does not name. */
+    *out_type = d->only;
+    return d->only != UINT32_MAX && asked != NULL && asked->action != LNV_DRAG_ACTION_NONE && asked->type == d->only;
 }
 
 static const LnvDragItems *lnv_uidrag_items_(const LnvUiDrag_ *d)
@@ -330,9 +340,15 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         LnvUiDropAsk_ now_at;
         LnvDragOverFlags flags = 0u;
         bool changed;
+        if (d->content != NULL && d->content->ui == NULL) {
+            /* The source has had its onDragFinish, perhaps in the last handler, and what `local` points to may be gone.
+             * (A drag that this UI has started has left by then; one of another UI is here until the system says more.) */
+            if (ask) lnv_uidrag_leave_(ui, d);
+            return !ask;
+        }
         if (n == NULL) continue; /* the entry of a node that is gone goes with the next search */
         memset(&now_at, 0, sizeof(now_at));
-        if (!lnv_uidrag_wants_(ui, d, n, &now_at.allowed, &now_at.offered)) {
+        if (!lnv_uidrag_wants_(ui, d, n, e, &now_at.allowed, &now_at.offered)) {
             if (e == NULL) continue;
             if (!ask) return true;
             lnv_uidrag_leave_one_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
@@ -462,7 +478,9 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     lnv_uidrag_set_target_(ui, d, none);
     lnv_uidrag_leave_(ui, d);                        /* those inside of the target that have refused */
     n = lnv_ui_get_node_(ui, ask.node);
-    if (n == NULL || d->over) { /* gone in one of those handlers, or another drag is here */
+    if (n == NULL || d->over || (p != NULL && p->ui == NULL)) {
+        /* In one of those handlers the target or the source has gone, or another drag has begun. */
+        lnv_uidrag_tell_leave_(ui, ask.node, pos);
         if (p != NULL) lnv_uidrag_payload_release_(p);
         return LNV_DRAG_ACTION_NONE;
     }

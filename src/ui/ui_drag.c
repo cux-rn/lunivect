@@ -773,20 +773,26 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
     return LNV_OK;
 }
 
-/* The types of a drag that another program has started; what cannot be a type is left out. */
-static LnvResult lnv_uidrag_take_types_(LnvUiDrag_ *d, const LnvDropInput *in)
+/* Which of `in->types` can be types, in `d->foreign_index`. false: a drag of another program is over the UI, and it had
+ * others. */
+static bool lnv_uidrag_index_types_(LnvUiDrag_ *d, const LnvDropInput *in, uint32_t *out_count)
 {
+    bool known = d->over && d->content == NULL, same = true;
     uint32_t i, count = 0u;
-    size_t at = 0u, bytes = 0u;
-    bool same = true;
     for (i = 0u; i < in->type_count && i < LNV_TRANSFER_MAX_TYPES; ++i) {
         if (!lnv_uidrag_type_ok_(in->types[i], false)) continue;
-        same = same && count < d->type_count && strcmp(d->foreign[count], in->types[i]) == 0;
+        if (known) same = same && count < d->type_count && strcmp(d->foreign[count], in->types[i]) == 0;
         d->foreign_index[count++] = (uint8_t)i;
-        bytes += strlen(in->types[i]) + 1u;
     }
-    if (same && count == d->type_count) return LNV_OK; /* most of the time: nothing to copy */
-    d->type_count = 0u;
+    *out_count = count;
+    return !known || (same && count == d->type_count);
+}
+
+static LnvResult lnv_uidrag_copy_types_(LnvUiDrag_ *d, const LnvDropInput *in, uint32_t count)
+{
+    uint32_t i;
+    size_t at = 0u, bytes = 0u;
+    for (i = 0u; i < count; ++i) bytes += strlen(in->types[d->foreign_index[i]]) + 1u;
     d->foreign_text.count = 0u;
     if (lnv_vec_reserve(&d->foreign_text, bytes) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
     for (i = 0u; i < count; ++i) {
@@ -822,7 +828,8 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
 {
     LnvUiDrag_ *d;
     LnvUiDragPayload_ *p;
-    uint32_t serial;
+    uint32_t serial, type_count = 0u;
+    bool same = true;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && in != NULL && out != NULL);
     out->action = LNV_DRAG_ACTION_NONE;
@@ -845,7 +852,8 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
         lnv_uidrag_leave_(ui, d);
         return LNV_OK;
     }
-    if (d->over && (d->content != p || d->over_viewport != viewport || in->phase == LNV_DROP_PHASE_LEAVE)) {
+    if (p == NULL) same = lnv_uidrag_index_types_(d, in, &type_count);
+    if (d->over && (d->content != p || d->over_viewport != viewport || in->phase == LNV_DROP_PHASE_LEAVE || !same)) {
         lnv_uidrag_leave_(ui, d);
         if (d->over || (p != NULL && p->ui == NULL)) return LNV_OK; /* a handler has begun or ended a drag */
     }
@@ -860,7 +868,8 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
     d->asked = in->proposed;
     d->only = UINT32_MAX;
     if (p == NULL) {
-        r = lnv_uidrag_take_types_(d, in);
+        /* Most of the time there is nothing to copy; a drag that has just come has none yet. */
+        r = d->type_count != type_count ? lnv_uidrag_copy_types_(d, in, type_count) : LNV_OK;
         if (r != LNV_OK) {
             lnv_uidrag_leave_(ui, d);
             return lnv_ui_fail_(ui, r, "lnv_ui_drop_input: out of memory");
