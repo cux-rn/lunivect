@@ -104,10 +104,13 @@ typedef struct LnvJsonError {
 
 /**
  * Parse a complete JSON text (RFC 8259) into a document. A UTF-8 byte order mark at the start is skipped.
- * Makes one allocation, whose size is known before it is made: at most 64 + 16 * (values + keys) + len bytes.
+ * The document is one block of memory, whose size is known before it is allocated: at most
+ * 64 + 16 * (values + keys) + len bytes. LNV_JSON_REJECT_DUPLICATE_KEYS needs more for a moment, if an object has
+ * more than 32 members.
  * Does not recurse: a deep document cannot overflow the stack.
  * Rejected besides wrong syntax: invalid UTF-8, a \u escape that is half of a surrogate pair, control characters
  * inside strings.
+ * The limits are checked first: a text that is over a limit and also has wrong syntax gives LNV_ERR_LIMIT_EXCEEDED.
  * @thread any-thread
  * @param allocator  NULL = default allocator. Must outlive the document.
  * @param text       Not kept after the call; need not end with NUL.
@@ -116,7 +119,8 @@ typedef struct LnvJsonError {
  * @param out_error  Optional; where and why it failed.
  * @return LNV_OK, LNV_ERR_PARSE (not valid JSON), LNV_ERR_INVALID_DATA (duplicate key, with
  *         LNV_JSON_REJECT_DUPLICATE_KEYS), LNV_ERR_LIMIT_EXCEEDED (a limit of `desc`; or a number outside the range of
- *         double or longer than 127 characters), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
+ *         double or longer than 127 characters), LNV_ERR_INVALID_ARGUMENT (also: unknown flags, a limit above
+ *         LNV_JSON_LIMIT_*), LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns *out_doc; release it with lnv_json_doc_destroy.
  * @since 0.1  @stability experimental
  */
@@ -204,7 +208,7 @@ lnv_json_doc_destroy(doc);
 
 - **每个值 16 字节**（类型、长度、8 字节的数或指针），一个对象成员是键和值两个。数组和对象的内容连续存放，所以按下标取是一步。
 - **先扫一遍**：检查 UTF-8，数出值的个数和字符串的字节数，超限就在这里返回，还没有分配内存。然后一次分配，再解析。转义之后的字符串不会比原文长，所以上限是准的。
-- **不递归**。没有结束的数组和对象的内容先堆在同一块内存的末尾，结束时移到前面，父子关系也记在里面，不需要别的内存。
+- **不递归**。没有结束的数组和对象的内容先从同一块内存的前面往后排，结束时移到后面，父子关系也记在里面，不需要别的内存。
 - 与现在的内存比较（实测现状，新的按上式计算）：
 
 | 内容 | 原文 | 现在 | 新的 |
@@ -213,7 +217,7 @@ lnv_json_doc_destroy(doc);
 | 100 万个小数 | 7.8 MB | 48 MB，2444 次 | 不超过 24 MB，1 次 |
 | 200 万个 `1` | 4.0 MB | 96 MB，4886 次 | 不超过 36 MB，1 次 |
 
-- **重复键的检查**用 `LnvHashMapU64`，随机种子，期望时间与成员数成正比。现在的写法是 n²，靠别处的上限保护。
+- **重复键的检查**用一张开放寻址的小表，种子取自时钟和地址，期望时间与成员数成正比。32 个成员以内的对象用栈上的表，更大的临时分配一张。以前的写法是 n²，靠别处的上限保护。
 - 出错的行列在出错之后才从头数，正常情况没有开销。`\n`、`\r\n`、单独的 `\r` 都算一次换行。
 - 速度：现在 49–129 MB/s，瓶颈是 `lnv_parse_f64`。验收要求不比现在慢，提速不在本文范围。
 
@@ -241,7 +245,7 @@ typedef struct LnvJsonWriter {
 
 /**
  * Start writing one JSON value at the end of `out`. If anything fails, lnv_json_writer_finish cuts `out` back to the
- * length it had here.
+ * length it had here. The text is complete only after lnv_json_writer_finish.
  * @thread owner-thread (`out` is unsynchronized)
  * @param indent Spaces per level, 0..8; 0 writes everything on one line without spaces.
  * @ownership Borrows `out` until lnv_json_writer_finish.
@@ -255,15 +259,16 @@ LNV_API LnvResult lnv_json_writer_init_callback(LnvJsonWriter *w, LnvJsonWriteFn
 
 /**
  * Write the next part. In an object every value needs a key before it; elsewhere a key is an error.
- *  - f64 writes the shortest text that reads back as the same double, always with a '.' or an exponent (1.0), so that
- *    it is read back as LNV_JSON_DOUBLE.
+ *  - f64 writes 15 digits if that reads back as the same double, otherwise 16 or 17, always with a '.' or an exponent
+ *    (1.0), so that it is read back as LNV_JSON_DOUBLE.
  *  - value copies a value of a parsed document with everything in it. This is how to change a document: go through it,
  *    write the new values, copy the rest.
  * @thread owner-thread (as the writer)
- * @ownership Borrows all arguments for the call.
+ * @ownership Borrows all arguments for the call. Texts must not be a part of the buffer that is written to.
  * @return LNV_OK; the first error of this writer: LNV_ERR_INVALID_ARGUMENT (invalid UTF-8, NaN, infinity, NULL),
- *         LNV_ERR_PRECONDITION (a key, value or end that cannot stand here), LNV_ERR_LIMIT_EXCEEDED (deeper than
- *         LNV_JSON_WRITER_MAX_DEPTH), LNV_ERR_OUT_OF_MEMORY, or what the callback returned.
+ *         LNV_ERR_PRECONDITION (a key, value or end that cannot stand here, or a writer without init),
+ *         LNV_ERR_LIMIT_EXCEEDED (deeper than LNV_JSON_WRITER_MAX_DEPTH), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW,
+ *         or what the callback returned.
  * @stability experimental
  */
 LNV_API LnvResult lnv_json_begin_object(LnvJsonWriter *w);
@@ -319,7 +324,7 @@ lnv_strbuf_destroy(&text);
 
 `core_json_internal.{h,c}` 删除，设置存储、快捷键表、停靠布局、`lnvl-ls` 都改用上面的函数，`check_repo.py` 里允许 UI 包含它的例外也删掉。仓库里只剩一份 JSON。
 
-- 文件格式不变，旧文件照样能读。写出的小数变短，停靠布局里整数值的小数多出 `.0`。
+- 文件格式不变，旧文件照样能读。写出的小数变短。停靠布局里整数值的坐标照旧不带 `.0`（按整数写），各处的版本号等整数也照旧必须写成整数，`1.0` 不接受。
 - `lnv_json_str_is_clean_id` 只有停靠布局用，搬过去作静态函数。
 - `lnv_json_obj_has_duplicate_keys` 改用 `LNV_JSON_REJECT_DUPLICATE_KEYS`。它检查整篇而不只是问过的对象，迁移时逐处核对有没有变严。
 - 各处原有的上限（设置 1 MiB、快捷键 256 KiB 等）照旧，从 `LnvJsonParseDesc` 传入。

@@ -783,6 +783,9 @@ static void test_json_write_errors(void)
     LnvStrBuf b;
     LnvJsonWriter w;
     uint32_t i;
+    char text[401];
+    memset(text, 'x', 400u);
+    text[400] = '\0';
     lnv_strbuf_init(&b, NULL);
     for (i = 0; i < 9u; ++i) {
         LnvResult want = LNV_ERR_INVALID_ARGUMENT, r;
@@ -790,6 +793,8 @@ static void test_json_write_errors(void)
         LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, "kept"));
         LNV_CHECK_OK(lnv_json_writer_init(&w, &b, 0u));
         LNV_CHECK_OK(lnv_json_begin_array(&w));
+        LNV_CHECK_OK(lnv_json_write_string(&w, text));   /* is in the buffer before the error */
+        LNV_CHECK(b.len > 400u);
         switch (i) {
         case 0: r = lnv_json_write_f64(&w, (double)NAN); break;
         case 1: r = lnv_json_write_f64(&w, (double)INFINITY); break;
