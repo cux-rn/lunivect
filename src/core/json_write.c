@@ -6,7 +6,6 @@
  */
 #include "lunivect/core/json.h"
 
-#include <math.h>
 #include <string.h>
 
 #define JSON_READY_ 1u   /* init was called */
@@ -212,9 +211,9 @@ static JSON_SHARED_ LnvResult json_fraction_(LnvJsonWriter *w, double v)
     char text[40];
     size_t len = 0;
     int digits;
-    for (digits = 15; digits <= 17 && isfinite(v); ++digits) {
+    for (digits = 15; digits <= 17; ++digits) {
         double back = 0.0;
-        if (lnv_format_f64(v, digits, text, sizeof(text) - 2u, &len) != LNV_OK) len = 0;
+        if (lnv_format_f64(v, digits, text, sizeof(text) - 2u, &len) != LNV_OK) len = 0;   /* NaN, infinity */
         if (lnv_parse_f64(text, len, &back, NULL) == LNV_OK && back == v) break;
     }
     if (len > 0u && memchr(text, '.', len) == NULL && memchr(text, 'e', len) == NULL) {
