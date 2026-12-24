@@ -260,6 +260,158 @@ static void test_lists(void)
 }
 #endif
 
+#if !defined(_WIN32)
+/* "a" is something else all at once, in front of the first call of this name. */
+static const FilesFolder *fc_now;
+static const char *fc_when;
+static int fc_becomes;
+
+static void fc_change(int call, const char *name)
+{
+    if (fc_when == NULL || strcmp(name, fc_when) != 0) return;
+    fc_when = NULL;
+    if (fc_becomes == 0) LNV_CHECK(files_remove(files_in(fc_now, "a")) && files_symlink("other", files_in(fc_now, "a"), false));
+    if (fc_becomes == 1) LNV_CHECK(files_remove(files_in(fc_now, "a")) && files_make_pipe(files_in(fc_now, "a")));
+    if (fc_becomes == 2) {          /* longer, and the new part has something in it */
+        const int fd = open(files_in(fc_now, "a"), O_WRONLY | O_CLOEXEC);
+        LNV_CHECK(fd >= 0 && pwrite(fd, "new", 3u, 3 * (off_t)FC_MIB) == 3 && close(fd) == 0);
+    }
+    if (fc_becomes == 3) {          /* this call fails, and an earlier one has already */
+        files_faults.fail_at = call;
+        files_faults.error = EIO;
+    }
+}
+
+static void fc_fail(const char *name, int nth, int many, int error)
+{
+    files_faults.fail_name = name;
+    files_faults.fail_nth = nth;
+    files_faults.fail_many = many;
+    files_faults.fail_error = (uint32_t)error;
+}
+
+/* The space that it takes. */
+static int64_t fc_occupied(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (int64_t)st.st_blocks * 512 : -1;
+}
+
+static int64_t fc_size(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (int64_t)st.st_size : -1;
+}
+
+/* One certain call fails, or something happens in front of it, where that must have a certain result. */
+static void test_steps(void)
+{
+    static const char *const again[] = {"open", "create", "pread", "pwrite", "close"};
+    static const struct { const char *call; int error; LnvResult fresh, replaces; } steps[] = {
+        {"ftruncate", EIO, LNV_ERR_IO, LNV_ERR_IO}, {"close", EIO, LNV_ERR_IO, LNV_ERR_IO},          /* some network drives say only then that it did not work */
+        {"fsync", EIO, LNV_OK, LNV_ERR_IO}, {"futimens", EPERM, LNV_OK, LNV_OK}};
+    FilesFolder f;
+    struct stat st;
+    size_t i;
+    int k;
+    fc_fill();
+    LNV_REQUIRE(files_folder_enter(&f, "steps"));
+    fc_now = &f;
+    LNV_CHECK(files_put(files_in(&f, "other"), "other"));
+    /* A link or a pipe has taken the place of the file since it was looked at. Nothing is copied, and nobody waits for the pipe. */
+    for (k = 0; k < 2; ++k) {
+        LNV_CHECK(files_put(files_in(&f, "a"), "abc"));
+        files_faults_reset(0, 0u);
+        files_faults.before = fc_change;
+        fc_when = "open";
+        fc_becomes = k;
+        LNV_CHECK_EQ_INT(fc_copy("a", "b", 0u, NULL), LNV_ERR_PRECONDITION);
+        LNV_CHECK(fc_when == NULL && !files_exists(files_in(&f, "b")) && files_faults.open == 0 && files_remove(files_in(&f, "a")));
+    }
+    /* What is no file is not opened at all: for a device that could do something. And if the target cannot be replaced, nothing is copied. */
+    LNV_CHECK(files_make_pipe(files_in(&f, "pipe")) && files_make_dir(files_in(&f, "dir")) && files_put(files_in(&f, "a"), "abc"));
+    files_faults_reset(0, 0u);
+    fc_fail("open", 1, 99, EIO);
+    LNV_CHECK_EQ_INT(fc_copy("pipe", "b", 0u, NULL), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(fc_copy("dir", "b", 0u, NULL), LNV_ERR_PRECONDITION);
+    fc_fail("create", 1, 99, EIO);
+    LNV_CHECK_EQ_INT(fc_copy("a", "pipe", LNV_FS_REPLACE, NULL), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK_EQ_INT(fc_copy("a", "dir", LNV_FS_REPLACE, NULL), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK(files_remove(files_in(&f, "pipe")) && files_remove(files_in(&f, "dir")));
+    /* A signal is no reason to stop. */
+    for (i = 0u; i < LNV_ARRAY_COUNT(again); ++i) {
+        LNV_CHECK(files_write(files_in(&f, "a"), fc_data, 70000u));
+        files_faults_reset(0, 0u);
+        fc_set(1);
+        fc_fail(again[i], 1, 1, EINTR);
+        LNV_CHECK_OK(fc_copy("a", "b", 0u, NULL));
+        LNV_CHECK(files_faults.failed != NULL && fc_has(files_in(&f, "b"), 70000u) && files_remove(files_in(&f, "b")));
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(steps); ++i) {
+        for (k = 0; k < 2; ++k) {
+            const LnvResult wanted = k == 0 ? steps[i].fresh : steps[i].replaces;
+            LNV_CHECK(k == 0 || files_put(files_in(&f, "b"), "old"));
+            files_faults_reset(0, 0u);
+            fc_fail(steps[i].call, 1, 1, steps[i].error);
+            LNV_CHECK_EQ_INT(fc_copy("a", "b", LNV_FS_REPLACE, NULL), wanted);
+            if (wanted == LNV_OK) LNV_CHECK(fc_has(files_in(&f, "b"), 70000u) && files_remove(files_in(&f, "b")));
+            else LNV_CHECK(k == 0 ? !files_exists(files_in(&f, "b")) : files_has(files_in(&f, "b"), "old"));
+            LNV_CHECK(k == 0 || files_remove(files_in(&f, "b")) || wanted == LNV_OK);
+            LNV_CHECK(files_count(f.path) == 2 && files_faults.open == 0);
+        }
+    }
+    /* Writing that writes nothing. The first reason counts, not what happens when the file is closed after that. */
+    files_faults_reset(0, 0u);
+    fc_set(1);
+    files_faults.no_writes = true;
+    LNV_CHECK_EQ_INT(fc_copy("a", "b", 0u, NULL), LNV_ERR_NO_SPACE);
+    files_faults_reset(0, 0u);
+    fc_set(1);
+    fc_fail("pwrite", 1, 1, ENOSPC);
+    files_faults.before = fc_change;
+    fc_when = "close";
+    fc_becomes = 3;
+    LNV_CHECK_EQ_INT(fc_copy("a", "b", 0u, NULL), LNV_ERR_NO_SPACE);
+    LNV_CHECK(fc_when == NULL && files_count(f.path) == 2 && files_faults.open == 0);
+#if defined(__linux__)
+    /* A file system that can clone does nothing else. */
+    for (k = 0; k < 2; ++k) {
+        files_faults_reset(0, 0u);
+        fc_set(6);
+        fc_fail(k == 0 ? "copy_file_range" : "pread", 1, 99, EIO);
+        LNV_CHECK_OK(fc_copy("a", "b", 0u, NULL));
+        LNV_CHECK(files_faults.failed == NULL && fc_has(files_in(&f, "b"), 70000u) && files_remove(files_in(&f, "b")));
+    }
+#endif
+    /* Not more rights than the permissions can say, and the time of the last use is now. */
+    LNV_CHECK(chmod(files_in(&f, "a"), 04755) == 0);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(fc_copy("a", "b", 0u, NULL));
+    LNV_CHECK(stat(files_in(&f, "b"), &st) == 0 && (st.st_mode & 07000u) == 0u && st.st_mtime > 1000000000 && st.st_atime > 1000000000);
+    LNV_CHECK(files_remove(files_in(&f, "b")));
+    /* 8 MiB, of which 4 KiB are there: at the start, in the middle, at the end. */
+    for (k = 0; k < 3; ++k) {
+        const int fd = open(files_in(&f, "a"), O_WRONLY | O_TRUNC | O_CLOEXEC);
+        LNV_CHECK(fd >= 0 && ftruncate(fd, 8 * (off_t)FC_MIB) == 0 && pwrite(fd, fc_data, 4096u, k * 4 * (off_t)FC_MIB - (k == 2 ? 4096 : 0)) == 4096 && close(fd) == 0);
+        LNV_CHECK_OK(fc_copy("a", "b", 0u, NULL));
+        LNV_CHECK(fc_size(files_in(&f, "b")) == 8 * (int64_t)FC_MIB);
+        if (fc_occupied(files_in(&f, "a")) >= FC_MIB) printf("  SKIP: no holes in files here\n");
+        else LNV_CHECK(fc_occupied(files_in(&f, "b")) < FC_MIB);
+        LNV_CHECK(files_remove(files_in(&f, "b")));
+    }
+    /* Only a hole; and while it is copied something is added behind it. */
+    LNV_CHECK(truncate(files_in(&f, "a"), 0) == 0 && truncate(files_in(&f, "a"), 2 * (off_t)FC_MIB) == 0);
+    files_faults_reset(0, 0u);
+    files_faults.before = fc_change;
+    fc_when = "lseek";
+    fc_becomes = 2;
+    LNV_CHECK_OK(fc_copy("a", "b", 0u, NULL));
+    LNV_CHECK(fc_when == NULL && fc_size(files_in(&f, "b")) == 2 * (int64_t)FC_MIB && files_faults.open == 0);
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_folder_leave(&f));
+}
+#endif
+
 /* ==== What is refused ================================================================ */
 
 static void test_refuses(void)
@@ -902,6 +1054,9 @@ LNV_TEST_SUITE(files_copy) = {
     {"files_copy.properties", test_properties},
 #if defined(__linux__)
     {"files_copy.lists", test_lists},
+#endif
+#if !defined(_WIN32)
+    {"files_copy.steps", test_steps},
 #endif
     {"files_copy.refuses", test_refuses},
     {"files_copy.links", test_links},

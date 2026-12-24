@@ -47,6 +47,9 @@ typedef struct FilesFaults {
     uint32_t error;         /* with this: GetLastError(), errno */
     int then_fail_at;       /* a second one, likewise */
     uint32_t then_error;
+    const char *fail_name;  /* besides these: from the `fail_nth` call of this name on `fail_many` of them (0: one) fail with `fail_error` */
+    int fail_nth, fail_many;
+    uint32_t fail_error;
     int calls;              /* until now */
     void (*before)(int call, const char *name);     /* optional: is called before each one */
     int open;               /* handles, descriptors, streams */
@@ -106,12 +109,14 @@ extern LnvMutex *files_guard_lock;
 #  define FILES_GUARD_KINDS 20
 #  define FILES_GUARD_FOLLOWS 0x2209u       /* these (bits) go through a link at the end of the path */
 #  define FILES_GUARD_MAKES 0x208u          /* these of them also make what is not there */
+#  define FILES_GUARD_MAKES_DIR -1           /* mkdir of "<path>_d" */
 #  define FILES_GUARD_SAVES 14              /* lnv_fs_write_all, which says no to a folder before it changes anything */
 #  define FILES_GUARD_BY_HANDLE 15          /* from here on they get `path` opened behind the back of the guard */
 #else
 #  define FILES_GUARD_KINDS 27
 #  define FILES_GUARD_FOLLOWS 0x800Du
 #  define FILES_GUARD_MAKES 0x4u
+#  define FILES_GUARD_MAKES_DIR 11
 #  define FILES_GUARD_SAVES 16
 #  define FILES_GUARD_BY_HANDLE 17
 #endif

@@ -230,12 +230,19 @@ static uint32_t files_tree_enter_(FilesTree_ *t, int above, const char *name)
     int error, fd;
     /* This also says whether another volume begins here (EBUSY): what is on that does not belong to this folder. */
     if (unlinkat(above, name, AT_REMOVEDIR) == 0) return 0u;
-    if (errno == ENOTDIR || errno == ENOENT || errno == EBUSY) return (uint32_t)errno;
-    if (t->depth == LNV_FS_MAX_TREE_DEPTH) return ENAMETOOLONG;
+    error = errno;
+    if (error == ENOTDIR || error == ENOENT || error == EBUSY) return (uint32_t)error;
     do {
         fd = openat(above, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     } while (fd < 0 && errno == EINTR);
-    if (fd < 0) return errno == ENOTDIR || errno == ELOOP ? ENOENT : (uint32_t)errno;       /* it was a folder just now */
+    if (fd < 0) {
+        if (errno != ENOTDIR && errno != ELOOP) return (uint32_t)errno;
+        return error == ENOTEMPTY || error == EEXIST ? ENOENT : ENOTDIR;        /* the first: it was a folder just now */
+    }
+    if (t->depth == LNV_FS_MAX_TREE_DEPTH) {
+        (void)close(fd);
+        return ENAMETOOLONG;
+    }
     l->stream = fdopendir(fd);
     if (l->stream == NULL) {
         error = errno;
@@ -253,9 +260,10 @@ static uint32_t files_tree_delete_in_(FilesTree_ *t, int above, const char *name
     uint32_t error, other;
     if (unlinkat(above, name, 0) == 0) return 0u;
     error = (uint32_t)errno;
-    if (error != EISDIR && error != EPERM) return error;        /* a folder: the first on Linux, the second elsewhere */
+    /* A folder: the first on Linux, the second elsewhere. And if nothing may be deleted here, there can be a folder whose contents may. */
+    if (error != EISDIR && error != EPERM && error != EACCES) return error;
     other = files_tree_enter_(t, above, name);
-    return other == ENOTDIR ? error : other;
+    return other != ENOTDIR ? other : error == EISDIR ? ENOENT : error;         /* the second: it was a folder just now */
 }
 
 /* Deletes the next entry of the folder that was entered last. *out_end: there is none. */
@@ -359,7 +367,7 @@ LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress, void *u
             files_tree_note_(&t, in, error);
         } else {
             t.changed[in] = true;
-            if (!files_tree_gone_(&t) && !whole) {
+            if (!files_tree_gone_(&t)) {                /* after the last one nothing is left: LNV_OK all the same */
                 t.first = LNV_ERR_CANCELLED;
                 break;
             }

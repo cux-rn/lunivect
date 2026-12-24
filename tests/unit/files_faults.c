@@ -341,8 +341,14 @@ static bool faulty_fails_(const char *name)
     uint32_t error;
     ++files_faults.calls;
     if (files_faults.before != NULL) files_faults.before(files_faults.calls, name);
-    if (files_faults.calls != files_faults.fail_at && files_faults.calls != files_faults.then_fail_at) return false;
-    error = files_faults.calls == files_faults.fail_at ? files_faults.error : files_faults.then_error;
+    if (files_faults.fail_name != NULL && strcmp(name, files_faults.fail_name) == 0 && --files_faults.fail_nth <= 0 &&
+        files_faults.fail_nth > (files_faults.fail_many > 1 ? -files_faults.fail_many : -1)) {
+        error = files_faults.fail_error;
+    } else if (files_faults.calls == files_faults.fail_at || files_faults.calls == files_faults.then_fail_at) {
+        error = files_faults.calls == files_faults.fail_at ? files_faults.error : files_faults.then_error;
+    } else {
+        return false;
+    }
     files_faults.failed = name;
 #if defined(_WIN32)
     SetLastError(error);
@@ -820,7 +826,10 @@ static ssize_t faulty_pread_(int fd, void *out, size_t size, off_t at)
 
 static ssize_t faulty_pwrite_(int fd, const void *data, size_t size, off_t at)
 {
+    size_t i;
+    volatile unsigned char seen = 0u;
     guard_handle_(fd, "pwrite");
+    for (i = 0u; i < size; ++i) seen = (unsigned char)(seen ^ ((const unsigned char *)data)[i]);     /* all of it is there */
     files_faults.unflushed = true;
     if (files_faults.no_writes) return 0;
     return faulty_fails_("pwrite") ? -1 : pwrite(fd, data, files_faults.short_writes && size > 3u ? 3u : size, at);
