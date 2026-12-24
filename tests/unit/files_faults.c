@@ -278,6 +278,7 @@ static int faulty_fstat_(int fd, struct stat *st)
         ++st->st_uid;
         ++st->st_gid;
     }
+    if (files_faults.other_user) ++st->st_uid;
     return 0;
 }
 static int faulty_mkdir_(const char *path, mode_t mode) { return faulty_fails_("mkdir") ? -1 : mkdir(path, mode); }

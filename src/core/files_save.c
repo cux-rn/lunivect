@@ -392,8 +392,9 @@ static bool files_keep_list_(int fd, const char *path, bool same_group, mode_t *
 
 #endif
 
-/* The new file gets the owner, the group and the permissions of the old one, as far as this user may do that. Nobody but the owner
- * may do more than before: not even for a moment, there is nothing in the file yet. */
+/* The new file gets the owner, the group and the permissions of the old one, as far as this user may do that. Nobody may do more
+ * than before, except the owner, and the old one, who could change the permissions at any time: not even for a moment, there is
+ * nothing in the file yet. */
 static void files_keep_mode_(int fd, const char *path, const struct stat *old)
 {
     mode_t mode = old->st_mode & 0777u;
