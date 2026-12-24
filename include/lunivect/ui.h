@@ -1456,8 +1456,10 @@ LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const Ln
 
 /**
  * Remove the local value (and any binding) of `prop` on `node` so lower priority layers apply (RFC-0011 §4.3).
- * If the widget has no memory for the value that applies then, the one that was there stays, as a local value.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * If the widget cannot take the value that applies then, the one that was there stays, as a local value; a binding is gone
+ * all the same.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Releases local storage for `prop`.
  * @thread owner-thread
  * @stability stable

@@ -854,7 +854,7 @@ LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_
     LnvResult err = LNV_OK;
     AnimRec_ *rec = anim_get_checked(driver, anim, &err);
     LnvAnimState saved_state;
-    bool dummy_u = false, dummy_c = false;
+    bool dummy_u = false, dummy_c = false, shows;
     if (rec == NULL) return err;
     if (local_time_ns < 0) return LNV_ERR_INVALID_ARGUMENT;
     if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) return LNV_ERR_UNSUPPORTED;
@@ -863,6 +863,7 @@ LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_
     rec->mutation_seq++;
     rec->local_ns = (double)local_time_ns;
     anim_evaluate_rec(driver, rec, &dummy_u, &dummy_c);
+    shows = rec->state != LNV_ANIM_STATE_DELAYED || (rec->fill_mode & LNV_ANIM_FILL_BACKWARDS) != 0u;
     /* Preserve PAUSED/IDLE state when scrubbing a paused animation. */
     if (saved_state == LNV_ANIM_STATE_PAUSED || saved_state == LNV_ANIM_STATE_IDLE) {
         rec->state = saved_state;
@@ -872,7 +873,7 @@ LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_
         rec->last_sample_time_ns = driver->clocks[rec->clock].last_time_ns;
     }
     /* RFC-0010 §6: seek synchronously triggers on_update so scrubbing always delivers the new value. */
-    rec->has_emitted = true;
+    rec->has_emitted = shows; /* if not, the first value after the delay is news, even if it is the initial one */
     anim_fire_cb(driver, rec, rec->on_update, rec->state);
     lnv_anim_driver_flush_pending_(driver);
     return LNV_OK;

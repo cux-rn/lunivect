@@ -67,3 +67,10 @@ KI-2017 主要靠和旧代码比对：表里 96 个函数，39 个在旧代码�
 - KI-2044：`ComboBox` 下拉列表的圆角设置没有生效。改了会动 Golden 参考图。
 - KI-2045：内存不足时 `PROPERTY_CHANGED` 事件会丢，没有报错（读代码，没有实测）。
 - KI-2046：在 `filterable` 的输入框里打字时设 `editable`，再按 Esc，输入框变空。
+- 独立审查时发现、以前就有的：KI-2047（行在布局途中改了排在前面的节点，要等下一次布局）、KI-2048（表格和树在自己的公共函数里被单元格销毁，用到已释放的内存）、KI-2049（动画和事件的三个小毛病）。
+
+## 独立审查后改的
+
+- KI-2009：`lnv_anim_seek` 跳回延迟段，延迟过完了属性仍是底值，直到动画的值变化（`ui.anim.seek_back_into_the_delay`）。
+- KI-397：等着内存的 `when`、`Repeat` 多了，每次模型变化都全部重试（4000 个要 5 秒）；多于 4096 个时内存恢复后也不出现（`layout.runtime.many_wait_for_memory`）。
+- KI-399：焦点处理函数在关掉 `filterable` 的途中又设 `editable`，没有输入框（`ui.pro.combo_box_editable_again_on_focus`）。

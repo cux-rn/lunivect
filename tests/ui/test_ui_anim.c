@@ -657,6 +657,51 @@ static void test_seek(void)
     }
 }
 
+/* It shows nothing while it waits again, and then what it begins with, although it has told that value once: with keyframes
+ * that begin alike, nothing changes for a while after it. */
+static void test_seek_back_into_the_delay(void)
+{
+    static const struct { int64_t ms; float shown; } k_steps[] = {
+        {0, 0.0f}, {99, 0.0f}, {1, 0.5f}, {30, 0.5f}, {30, 0.5f}, {20, 0.7f}, {20, 0.0f} /* 0: its own value */
+    };
+    int from, paused;
+    size_t i;
+    for (from = 0; from <= 170; from += 34) {      /* where it has got to before that */
+        for (paused = 0; paused < 2; ++paused) {
+            AnimUi f;
+            LnvAnimDesc d;
+            LnvAnim h = {0u};
+            LnvKeyframe k[3];
+            LNV_REQUIRE(uat_open(&f));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+            uat_step(&f, 16);
+            memset(k, 0, sizeof(k));
+            k[1].time_norm = 0.6f;
+            k[2].time_norm = 1.0f;
+            k[0].value = k[1].value = lnv_anim_value_f32(0.5f);
+            k[2].value = lnv_anim_value_f32(0.9f);
+            k[0].easing = k[1].easing = k[2].easing = lnv_easing_preset(LNV_EASE_LINEAR);
+            d = uat_desc(&f);
+            d.keyframes = k;
+            d.keyframe_count = 3u;
+            d.delay_ns = 100 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &h));
+            uat_step(&f, 0);
+            uat_step(&f, from);
+            if (paused != 0) LNV_CHECK_OK(lnv_anim_pause(f.driver, h));
+            LNV_CHECK_OK(lnv_anim_seek(f.driver, h, 0));
+            if (paused != 0) LNV_CHECK_OK(lnv_anim_resume(f.driver, h));
+            for (i = 0u; i < sizeof(k_steps) / sizeof(k_steps[0]); ++i) {
+                uat_step(&f, k_steps[i].ms);
+                if (k_steps[i].shown == 0.0f) UAT_BASE(&f, from * 10 + (int)i);
+                else UAT_ANIM(&f, k_steps[i].shown, from * 10 + (int)i);
+            }
+            LNV_CHECK_EQ_INT(f.completed, 1);
+            uat_close(&f);
+        }
+    }
+}
+
 /* After the end the property is free for the transitions of the theme, as it is when an animation has run to its end;
  * but not while one waits. */
 static void test_seek_to_the_end_lets_transitions_in(void)
@@ -722,6 +767,7 @@ LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.play_again_in_on_complete", test_play_again_in_on_complete},
     {"ui.anim.destroy_while_read_only", test_destroy_while_read_only},
     {"ui.anim.seek", test_seek},
+    {"ui.anim.seek_back_into_the_delay", test_seek_back_into_the_delay},
     {"ui.anim.seek_to_the_end_lets_transitions_in", test_seek_to_the_end_lets_transitions_in},
 };
 LNV_TEST_SUITE_COUNT(ui_anim);
