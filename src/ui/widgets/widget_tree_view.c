@@ -334,7 +334,7 @@ static bool lnv_wtv_unbind_slots_(LnvUi *ui, LnvUiTreeViewState_ *st, bool only_
     uint32_t saved_lay = ui->in_layout_depth;
     bool live = true;
     ui->in_layout_depth = 0u;
-    for (i = 0u; i < st->pool_count && live; ++i) {
+    for (i = 0u; live && i < st->pool_count; ++i) {
         if (st->pool[i].in_use && (!only_unkept || !st->pool[i].keep)) {
             LnvNode item_h = st->pool[i].node;
             uint64_t bound_id = st->pool[i].bound_id;
@@ -379,7 +379,7 @@ static void lnv_wtv_destroy_pool_(LnvUi *ui, LnvUiTreeViewState_ *st)
     ui->in_layout_depth = saved_lay;
     for (i = 0u; i < count; ++i) {
         lnv_uitree_detach_internal_(ui, pool[i].node);
-        lnv_node_destroy(ui, pool[i].node);
+        (void)lnv_node_destroy(ui, pool[i].node);
     }
     if (pool != NULL) lnv_free(ui->alloc, pool, (size_t)cap * sizeof(LnvWtvPoolSlot_), LNV_ALIGNOF(LnvWtvPoolSlot_));
 }
