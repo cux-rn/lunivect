@@ -521,7 +521,9 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
         LnvUiDragDesc desc = lnv_ui_drag_desc_default();
         desc.allowed = LNV_DRAG_ACTION_MOVE;
         desc.flags = LNV_UI_DRAG_STAY_INSIDE;
+        d->by_list = true;
         (void)lnv_ui_start_drag(ui, list, &desc);
+        d->by_list = false;
     }
     d->preparing = NULL;
     return d->own != NULL || d->serial != serial || !pressed;
@@ -782,6 +784,10 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
     was = *tr;
     lnv_vec_init(&buf, ui->alloc, sizeof(LnvListRange), LNV_ALIGNOF(LnvListRange));
     r = lnv_uidrag_find_items_(ui, source, was.pressed_node, was.down_pos, false, &buf, &items, &row);
+    if (d->by_list && items.count == 0u) { /* the row has gone while the model was asked */
+        lnv_vec_destroy(&buf);
+        return r;
+    }
     if (r == LNV_OK) r = lnv_uidrag_payload_create_(ui, source, &items, desc, &p);
     else (void)lnv_ui_fail_(ui, r, "%s: out of memory", fn);
     lnv_vec_destroy(&buf);

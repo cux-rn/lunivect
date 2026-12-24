@@ -244,7 +244,6 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
             lnv_ui_begin_read_only_(ui->self_mut);
             for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
                 changes = d->changes;
-                buf->count = 0u;
                 row = lnv_uidrag_row_pressed_(ui, n, hooks, hit, at);
                 if (row == LNV_LIST_NO_INDEX) break;
                 r = hooks->is_selected(ui, n, row) ? hooks->selected(ui, n, buf) : LNV_OK;
@@ -252,6 +251,10 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
                 if (r == LNV_OK && buf->count == 0u) r = lnv_uidrag_push_row_(buf, row);
                 if (r != LNV_OK || d->changes == changes) break;
                 buf->count = 0u; /* these rows have other numbers now */
+            }
+            if (tries == LNV_UIDRAG_TRIES_) { /* nobody knows what is selected, but the one that was pressed is known */
+                row = lnv_uidrag_row_pressed_(ui, n, hooks, hit, at);
+                if (row != LNV_LIST_NO_INDEX) r = lnv_uidrag_push_row_(buf, row);
             }
             lnv_ui_end_read_only_(ui->self_mut);
             if (r == LNV_OK && buf->count > 0u) {
@@ -588,7 +591,6 @@ void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
     }
     lnv_vec_init(&v, ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
     lnv_vec_init(&tmp, ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
-    r = lnv_vec_reserve(&v, p->items.range_count);
     for (i = 0u; r == LNV_OK && i < p->items.range_count; ++i) {
         LnvUiListRange_ one;
         one.start = p->items.ranges[i].first;

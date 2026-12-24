@@ -126,6 +126,7 @@ typedef struct LnvUiDrag_ {
     uint64_t out_id;
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
+    bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
     LnvKeyMods keys;             /* the modifier keys in the last event, normalized; also without a drag */
     bool tells_buttons;          /* the host fills LnvPointerEventData.buttons */
     bool closing;                /* the UI is being destroyed */
