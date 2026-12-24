@@ -125,6 +125,67 @@ bool files_set_read_only(const char *path, bool read_only)
 
 bool files_set_hidden(const char *path) { return SetFileAttributesW(files_wide_(path, 0), FILE_ATTRIBUTE_HIDDEN) != FALSE; }
 
+bool files_is_hidden(const char *path)
+{
+    const DWORD a = GetFileAttributesW(files_wide_(path, 0));
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_HIDDEN) != 0u;
+}
+
+bool files_hard_link(const char *file, const char *path) { return CreateHardLinkW(files_wide_(path, 0), files_wide_(file, 1), NULL) != FALSE; }
+
+int files_run_child(const char *name, const char *text)
+{
+    WCHAR exe[1024], line[1200], wide[1024];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = (DWORD)-1;
+    BOOL ok;
+    memset(&si, 0, sizeof(si));
+    si.cb = (DWORD)sizeof(si);
+    if (GetModuleFileNameW(NULL, exe, 1024u) >= 1024u || MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, 1024) == 0) return -1;
+    (void)_snwprintf(line, 1199u, L"\"%ls\" %hs", exe, name);
+    line[1199] = 0;
+    if (!SetEnvironmentVariableW(L"LNV_TEST_CHILD", wide)) return -1;
+    ok = CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    (void)SetEnvironmentVariableW(L"LNV_TEST_CHILD", NULL);
+    if (!ok) return -1;
+    (void)WaitForSingleObject(pi.hProcess, INFINITE);
+    (void)GetExitCodeProcess(pi.hProcess, &code);
+    (void)CloseHandle(pi.hThread);
+    (void)CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
+bool files_symlink_raw(const char *target, const char *path)
+{
+    static BYTE raw[20 + 2 * sizeof(WCHAR) * 1024];
+    WCHAR to[1024];
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, to, 1024) - 1;
+    const USHORT bytes = (USHORT)((unsigned)n * sizeof(WCHAR));
+    DWORD tag = IO_REPARSE_TAG_SYMLINK, done = 0u;
+    USHORT head[6];
+    BOOL ok;
+    HANDLE h;
+    /* A real link first, because that needs a right which FSCTL_SET_REPARSE_POINT does not say it is missing. */
+    if (n <= 0 || !files_symlink("nothing", path, false)) return false;
+    memset(raw, 0, sizeof(raw));
+    head[0] = (USHORT)(12u + 2u * bytes);
+    head[1] = 0u;
+    head[2] = 0u;
+    head[3] = bytes;
+    head[4] = bytes;
+    head[5] = bytes;
+    memcpy(raw, &tag, 4u);
+    memcpy(raw + 4, head, 12u);                 /* then the flags: 0, absolute */
+    memcpy(raw + 20, to, bytes);
+    memcpy(raw + 20 + bytes, to, bytes);
+    h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, raw, 8u + (DWORD)head[0], NULL, 0u, &done, NULL);
+    (void)CloseHandle(h);
+    return ok != FALSE;
+}
+
 bool files_set_time(const char *path, int64_t unix_ns)
 {
     ULARGE_INTEGER t;
@@ -380,6 +441,14 @@ bool files_set_hidden(const char *path)
     (void)path;
     return false;
 }
+
+bool files_is_hidden(const char *path)
+{
+    (void)path;
+    return false;
+}
+
+bool files_hard_link(const char *file, const char *path) { return link(file, path) == 0; }
 
 bool files_set_time(const char *path, int64_t unix_ns)
 {

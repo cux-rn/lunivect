@@ -204,24 +204,11 @@ LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t 
 
 /* ==== Renaming and deleting, POSIX =================================================== */
 
-int lnv_os_rename_new_(const char *from, const char *to)
+/* For a kernel or a file system without a rename that never replaces. */
+static int files_rename_by_steps_(const char *from, const char *to)
 {
     struct stat a, b;
-    int error = ENOSYS;
-#if defined(LNV_PLATFORM_APPLE)
-    if (renamex_np(from, to, RENAME_EXCL) == 0) return 0;
-    error = errno;
-#elif defined(SYS_renameat2)
-    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1u /* RENAME_NOREPLACE */) == 0) return 0;
-    error = errno;
-#endif
-    if (error == EEXIST) {
-        /* The same name, perhaps in other letters where those do not matter. Two names of one file are not the same name. */
-        if (lstat(from, &a) != 0 || lstat(to, &b) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino || (!S_ISDIR(a.st_mode) && a.st_nlink > 1)) return error;
-        return rename(from, to) == 0 ? 0 : errno;
-    }
-    if (error != ENOSYS && error != EINVAL && error != ENOTSUP) return error;
-    /* The kernel or the file system cannot do it. */
+    int error;
     if (lstat(from, &a) != 0) return errno;
     if (!S_ISDIR(a.st_mode)) {
         if (linkat(AT_FDCWD, from, AT_FDCWD, to, 0) == 0) {
@@ -233,9 +220,28 @@ int lnv_os_rename_new_(const char *from, const char *to)
         error = errno;
         if (error != EPERM && error != ENOTSUP && error != EOPNOTSUPP && error != ENOSYS && error != EMLINK) return error;
     }
-    /* A folder, or a file system without links: here something that is made right now can be replaced. */
+    /* A folder, or a file system without links: what is made at `to` right now can be replaced. */
     if (lstat(to, &b) == 0) return EEXIST;
     if (errno != ENOENT) return errno;
+    return rename(from, to) == 0 ? 0 : errno;
+}
+
+int lnv_os_rename_new_(const char *from, const char *to)
+{
+    struct stat a, b;
+    int error = ENOSYS;
+#if defined(LNV_PLATFORM_APPLE)
+    if (renamex_np(from, to, RENAME_EXCL) == 0) return 0;
+    error = errno;
+#elif defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1u /* RENAME_NOREPLACE */) == 0) return 0;
+    error = errno;
+#endif
+    /* EINVAL also means a folder that would go into itself. Then rename() says so again. */
+    if (error == ENOSYS || error == EINVAL || error == ENOTSUP) error = files_rename_by_steps_(from, to);
+    if (error != EEXIST || lstat(from, &a) != 0 || lstat(to, &b) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino ||
+        (!S_ISDIR(a.st_mode) && a.st_nlink > 1)) return error;
+    /* The same name, perhaps in other letters where those do not matter. (Two links to one file are two names.) */
     return rename(from, to) == 0 ? 0 : errno;
 }
 
@@ -254,7 +260,8 @@ LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags)
     else if (S_ISDIR(st.st_mode)) error = lnv_os_rename_new_(a, b);     /* rename() would replace a folder that is empty */
     else error = rename(a, b) == 0 ? 0 : errno;
     if (error == 0) return LNV_OK;
-    return error == EISDIR ? LNV_ERR_ALREADY_EXISTS : lnv_os_result_((uint32_t)error);
+    /* The second is for the folder that the file is in. */
+    return error == EISDIR || error == ENOTEMPTY ? LNV_ERR_ALREADY_EXISTS : lnv_os_result_((uint32_t)error);
 }
 
 LnvResult lnv_fs_remove(const char *path)

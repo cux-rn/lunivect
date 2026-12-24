@@ -42,6 +42,9 @@ bool files_junction(const char *target, const char *path);
 bool files_set_read_only(const char *path, bool read_only);
 /* Windows only; elsewhere hidden files have a name with a dot in front. */
 bool files_set_hidden(const char *path);
+bool files_is_hidden(const char *path);
+/* A second name for a file. */
+bool files_hard_link(const char *file, const char *path);
 bool files_set_time(const char *path, int64_t unix_ns);
 /* Any time; false if the file system cannot store it. */
 bool files_set_seconds(const char *path, int64_t unix_seconds);
@@ -55,6 +58,10 @@ bool files_remove_here(const char *name);
 /* Files whose names are not valid Unicode; how many were made. */
 int files_write_bad_names(const char *folder);
 #if defined(_WIN32)
+/* Runs this program again, without a window, with only the test `name` and LNV_TEST_CHILD=`text`. Its exit code, or -1. */
+int files_run_child(const char *name, const char *text);
+/* The target of a symbolic link as the system stores it ("\\??\\..."), for targets that files_symlink cannot express. */
+bool files_symlink_raw(const char *target, const char *path);
 /* Opens a file or folder so that nobody else can. */
 void *files_hold(const char *path);
 /* Opens it for writing and deleting, and lets everybody else do the same. */

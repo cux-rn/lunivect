@@ -245,15 +245,17 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const 
 {
     const unsigned char *at = (const unsigned char *)data;
     const DWORD old = GetFileAttributesW(target);
+    const DWORD attributes = old != INVALID_FILE_ATTRIBUTES && (old & FILE_ATTRIBUTE_HIDDEN) != 0u ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL;
     DWORD error = 0u;
     HANDLE h = INVALID_HANDLE_VALUE;
     uint32_t i;
     LNV_UNUSED(mode);
     for (i = 0u; i < FILES_TRIES_ && h == INVALID_HANDLE_VALUE; ++i) {
         files_temp_name_(save->temp, target, GetCurrentProcessId());
-        /* DELETE, to rename or delete it as long as it is open: nobody else gets in between. */
-        h = CreateFileW(save->temp, GENERIC_WRITE | DELETE, 0u, NULL, CREATE_NEW,
-                        old != INVALID_FILE_ATTRIBUTES && (old & FILE_ATTRIBUTE_HIDDEN) != 0u ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL, NULL);
+        /* DELETE: to rename or delete it as long as it is open, so nobody gets in between. WRITE_THROUGH: the new name is on
+         * the disk, too, when that is done, and there is no need to keep the file open, and others out, any longer. */
+        h = CreateFileW(save->temp, GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_NEW,
+                        attributes | FILE_FLAG_WRITE_THROUGH, NULL);
         error = GetLastError();
         if (h == INVALID_HANDLE_VALUE && error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return lnv_os_result_(error);
     }
@@ -291,7 +293,6 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const wchar_t *target, bool rep
         files_discard_(save->file);
         return lnv_os_result_(error);
     }
-    (void)FlushFileBuffers(save->file);         /* the name, too */
     (void)CloseHandle(save->file);
     return LNV_OK;
 }
