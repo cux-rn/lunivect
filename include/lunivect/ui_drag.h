@@ -225,6 +225,24 @@ typedef struct LnvDropEventArgs {
  */
 LNV_API LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type);
 
+/* ==== Rows that change places ================================================================ */
+
+/**
+ * Move rows of an array the way a drop asks for, and report every step so that lists keep selection and position.
+ * `to_index` counts rows before the move, as LnvDropPlace does. With more than 16 ranges the array is rebuilt in
+ * one go and reported as LNV_LIST_CHANGE_RESET.
+ * `changed` is called when the array is as the report says, and must not change the array or its size itself. Pass on to the
+ * lists what they have subscribed with.
+ * @thread any-thread (the thread that owns the model)
+ * @return LNV_OK (also when nothing changes), LNV_ERR_INVALID_ARGUMENT (ranges not ascending or outside `count`),
+ *         LNV_ERR_OUT_OF_MEMORY (nothing was moved), LNV_ERR_OVERFLOW.
+ * @ownership Borrows all arguments; `allocator` NULL = default, used for a temporary copy.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count, const LnvListRange *ranges, uint32_t range_count,
+                                      uint32_t to_index, LnvListModelChangedFn changed, void *changed_user,
+                                      const LnvAllocator *allocator);
+
 /* ==== Turning it on, and the connection to the system ======================================== */
 
 /**
