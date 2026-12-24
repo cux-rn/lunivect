@@ -19,7 +19,7 @@ typedef struct FilesFolder {
     bool made;
 } FilesFolder;
 
-/* A new empty folder "<temporary files>/lnv_<tag>_<process>". */
+/* A new empty folder "<temporary files>/lnv_<tag>_<process, or something random>". */
 bool files_folder_begin(FilesFolder *f, const char *tag);
 /* Deletes it with everything in it, and never goes through a link. */
 void files_folder_end(FilesFolder *f);
