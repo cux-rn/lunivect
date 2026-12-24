@@ -1563,6 +1563,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
     const LnvTheme *eff_theme;
     const LnvUiPropEntry_ *p_enabled;
     LnvUiHotInherited_ prev_inh;
+    LnvNode place;
     uint8_t prev_dir;
     uint16_t prev_ext;
     bool track_inh_prop;
@@ -1580,6 +1581,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
 
     if (n == NULL) return LNV_OK;
     eff_theme = n->theme != NULL ? n->theme : inherited_theme;
+    place = n->parent;
     prev_inh = n->inherit_cache;
     prev_dir = n->layout_cache.direction;
     track_inh_prop = (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u;
@@ -1631,7 +1633,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         n = lnv_ui_get_node_(ui, self_h);
         if (n == NULL) goto release_inh;
         n->states = (n->states & ~LNV_STATE_DISABLED) | desired_disabled_bit;
-        n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
+        n->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT); /* for the children, should this fail */
         need_style = (eff_theme != NULL);
         child_cascade = true;
         if (had_old) {
@@ -1662,7 +1664,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
                 if (n == NULL) goto release_inh;
                 eff_disabled = new_eff_disabled;
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
-                n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
+                n->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT);
                 child_cascade = true;
                 if (had_old) {
                     lnv_uisem_notify_state_from_old_(ui, self_h, true, old_sem);
@@ -1678,7 +1680,9 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         parent = parent_h.id != 0u ? lnv_ui_get_node_(ui, parent_h) : NULL;
         lnv_uiprop_refresh_node_caches_(ui, n, parent);
     }
-    n->dirty &= (uint16_t)(0xFFFFu ^ (LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE));
+    /* If a callback has moved it, the marks from that stay: another round does it and its children, with the values of the
+     * new place. */
+    if (n->parent.id == place.id) n->dirty &= (uint16_t)(0xFFFFu ^ (LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE));
 
     {
         bool ext_changed = prev_ext != n->layout_cache.text_ext || prev_ext == LNV_UI_TEXT_EXT_LOST;
@@ -1770,14 +1774,14 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
     child = n->first_child;
     while (child.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
-        LnvNode next;
+        LnvNode next, after;
         if (cn == NULL || cn->parent.id != self_h.id) {
             /* Moved or destroyed by a callback: the children after it have not had their turn, another round is needed. */
             lnv_ui_mark_node_dirty_(ui, lnv_ui_get_node_(ui, self_h),
                                     LNV_UI_DIRTY_SUBTREE_STYLE | (child_cascade ? LNV_UI_DIRTY_INHERIT : 0u));
             break;
         }
-        next = cn->next_sibling;
+        next = after = cn->next_sibling;
         r = lnv_uistyle_reconcile_rec_(ui, child, self_h, eff_theme, eff_disabled, child_cascade);
         if (r != LNV_OK) {
             /* Restore subtree/inherit dirty flags on ancestors so the next update retries the failed child (N1). */
@@ -1790,6 +1794,11 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         if (lnv_ui_get_node_(ui, self_h) == NULL) return LNV_OK;
         cn = lnv_ui_get_node_(ui, child);
         if (cn != NULL) next = cn->parent.id == self_h.id ? cn->next_sibling : child;
+        if (cn != NULL && cn->parent.id == self_h.id && next.id != after.id) {
+            /* It may have been put behind the children after it. */
+            lnv_ui_mark_node_dirty_(ui, lnv_ui_get_node_(ui, self_h),
+                                    LNV_UI_DIRTY_SUBTREE_STYLE | (child_cascade ? LNV_UI_DIRTY_INHERIT : 0u));
+        }
         child = next;
     }
     return LNV_OK;
