@@ -968,6 +968,422 @@ static void test_current_dir(void)
     files_folder_end(&f);
 }
 
+/* ==== Everything at random, against a model ========================================== */
+
+/* The places are the paths of up to three names, "a" or "b" each; and "l0" to "l3", where links lead: never a folder. */
+#define FM_TREE 14
+#define FM_PLACES 18
+
+typedef enum FmType { FM_NONE, FM_FILE, FM_FOLDER, FM_LINK } FmType;
+
+typedef struct FmModel {
+    uint8_t type[FM_PLACES];
+    uint8_t value[FM_PLACES];       /* a file: its text; a link: the place it leads to */
+} FmModel;
+
+static uint32_t fm_state;
+
+static uint32_t fm_random(uint32_t below)
+{
+    fm_state = fm_state * 1664525u + 1013904223u;
+    return (fm_state >> 8) % below;
+}
+
+/* 0 "a", 1 "b", 2 "a/a", 3 "a/b", ..., 13 "b/b/b". -1: the folder of the test. */
+static int fm_parent(int place) { return place < 2 || place >= FM_TREE ? -1 : (place - 2) / 2; }
+
+static bool fm_is_in(int place, int folder)
+{
+    while (place > folder) place = fm_parent(place);
+    return place == folder;
+}
+
+static const char *fm_path(const FilesFolder *f, int place)
+{
+    char name[16];
+    size_t n = sizeof(name) - 1u;
+    if (place >= FM_TREE) {
+        (void)snprintf(name, sizeof(name), "l%d", place - FM_TREE);
+        return files_in(f, name);
+    }
+    name[n] = '\0';
+    for (; place >= 0; place = fm_parent(place)) {
+        name[--n] = (place & 1) != 0 ? 'b' : 'a';
+        if (fm_parent(place) >= 0) name[--n] = '/';
+    }
+    return files_in(f, name + n);
+}
+
+static bool fm_has_parent(const FmModel *m, int place)
+{
+    const int p = fm_parent(place);
+    return p < 0 || m->type[p] == FM_FOLDER;
+}
+
+static void fm_move(FmModel *m, int from, int to)
+{
+    int i;
+    m->type[to] = m->type[from];
+    m->value[to] = m->value[from];
+    m->type[from] = FM_NONE;
+    for (i = 0; from < FM_TREE && from < 6 && i < 2; ++i) {
+        const int child = from * 2 + 2 + i;
+        if (m->type[child] != FM_NONE) fm_move(m, child, to * 2 + 2 + i);
+    }
+}
+
+static int fm_depth(int place) { return place < 2 || place >= FM_TREE ? 1 : place < 6 ? 2 : 3; }
+
+/* How many levels are below. */
+static int fm_height(const FmModel *m, int place)
+{
+    int i, h = 0;
+    for (i = 0; place < 6 && i < 2; ++i) {
+        const int child = place * 2 + 2 + i;
+        const int below = m->type[child] != FM_NONE ? 1 + fm_height(m, child) : 0;
+        if (below > h) h = below;
+    }
+    return h;
+}
+
+static LnvResult fm_make_dir(FmModel *m, int place, bool parents)
+{
+    if (!fm_has_parent(m, place)) {
+        LnvResult r;
+        if (!parents) return LNV_ERR_NOT_FOUND;
+        r = fm_make_dir(m, fm_parent(place), true);
+        if (r != LNV_OK) return r;
+    }
+    if (m->type[place] != FM_NONE) return parents && m->type[place] == FM_FOLDER ? LNV_OK : LNV_ERR_ALREADY_EXISTS;
+    m->type[place] = FM_FOLDER;
+    return LNV_OK;
+}
+
+/* `other`: what may be said as well, because two things are wrong at once. */
+static LnvResult fm_rename(FmModel *m, int from, int to, bool replace, LnvResult *other)
+{
+    if (!fm_has_parent(m, from) || m->type[from] == FM_NONE) return LNV_ERR_NOT_FOUND;
+    if (from != to && fm_is_in(to, from)) {
+        if (m->type[from] != FM_FOLDER || !fm_has_parent(m, to)) *other = LNV_ERR_INVALID_ARGUMENT;
+        if (m->type[from] != FM_FOLDER) return LNV_ERR_NOT_FOUND;
+        if (m->type[to] != FM_NONE) *other = LNV_ERR_ALREADY_EXISTS;
+        return fm_has_parent(m, to) ? LNV_ERR_INVALID_ARGUMENT : LNV_ERR_NOT_FOUND;
+    }
+    if (!fm_has_parent(m, to)) return LNV_ERR_NOT_FOUND;
+    if (from == to) return LNV_OK;
+    if (m->type[to] != FM_NONE && (!replace || m->type[from] == FM_FOLDER || m->type[to] == FM_FOLDER)) return LNV_ERR_ALREADY_EXISTS;
+    fm_move(m, from, to);
+    return LNV_OK;
+}
+
+static LnvResult fm_remove(FmModel *m, int place)
+{
+    if (!fm_has_parent(m, place) || m->type[place] == FM_NONE) return LNV_ERR_NOT_FOUND;
+    if (m->type[place] == FM_FOLDER && fm_height(m, place) > 0) return LNV_ERR_PRECONDITION;
+    m->type[place] = FM_NONE;
+    return LNV_OK;
+}
+
+static LnvResult fm_write(FmModel *m, int place, uint8_t value, LnvFsFlags flags)
+{
+    int hops;
+    if (!fm_has_parent(m, place)) return LNV_ERR_NOT_FOUND;
+    for (hops = 0; (flags & T_FOLLOW) != 0u && m->type[place] == FM_LINK; ++hops) {
+        if (hops > FM_PLACES) return LNV_ERR_NOT_FOUND;
+        place = m->value[place];
+    }
+    if (m->type[place] == FM_FOLDER || (m->type[place] != FM_NONE && (flags & T_REPLACE) == 0u)) return LNV_ERR_ALREADY_EXISTS;
+    m->type[place] = FM_FILE;
+    m->value[place] = value;
+    return LNV_OK;
+}
+
+static void fm_text(uint8_t value, char out[16]) { (void)snprintf(out, 16u, "text %u", (unsigned)value); }
+
+/* Is the folder exactly like the model, except for `left` names more in it? */
+static bool fm_is_like(const FilesFolder *f, const FmModel *m, int left)
+{
+    char text[16];
+    int place, names[FM_TREE + 1];
+    memset(names, 0, sizeof(names));
+    for (place = 0; place < FM_PLACES; ++place) {
+        const char *const path = fm_path(f, place);
+        const bool there = fm_has_parent(m, place) && m->type[place] != FM_NONE;
+        if (files_exists(path) != there) return false;
+        if (!there) continue;
+        ++names[fm_parent(place) + 1];
+        if (files_is_link(path) != (m->type[place] == FM_LINK)) return false;
+        fm_text(m->value[place], text);
+        if (m->type[place] == FM_FILE && !fo_has(path, text)) return false;
+        if (m->type[place] == FM_FOLDER && files_count(path) < 0) return false;
+    }
+    for (place = -1; place < 6; ++place) {
+        const int count = place < 0 ? files_count(f->path) : m->type[place] == FM_FOLDER && fm_has_parent(m, place) ? files_count(fm_path(f, place)) : 0;
+        if (count != names[place + 1]) {
+            if (count != names[place + 1] + left) return false;
+            left = 0;
+        }
+    }
+    return true;
+}
+
+static void fm_run(uint32_t seed, int steps, bool links)
+{
+    static const char *const names[] = {"make_dir", "rename", "remove", "write_all", "link"};
+#if defined(_WIN32)
+    static const uint32_t errors[] = {ERROR_GEN_FAILURE, ERROR_ACCESS_DENIED, ERROR_DISK_FULL};
+#else
+    static const uint32_t errors[] = {EIO, EACCES, ENOSPC};
+#endif
+    FmModel m, next;
+    FilesFolder f;
+    int step, failures = 0;
+    memset(&m, 0, sizeof(m));
+    fm_state = seed;
+    LNV_REQUIRE(files_folder_begin(&f, "model"));
+    for (step = 0; step < steps && failures < 5; ++step) {
+        const uint32_t what = fm_random(20u);
+        const int a = (int)fm_random(FM_PLACES), b = (int)fm_random(fm_random(4u) != 0u ? FM_PLACES : 6u);
+        const LnvFsFlags replace = fm_random(2u) != 0u ? T_REPLACE : 0u;
+        const uint8_t value = (uint8_t)fm_random(250u);
+        const bool fails = fm_random(4u) == 0u;
+        char text[16];
+        LnvResult r, expected, other;
+        int kind, left;
+        bool changed;
+        next = m;
+        files_faults_reset(fails ? 1 + (int)fm_random(14u) : 0, errors[fm_random(3u)]);
+        files_faults.old_ways = fm_random(4u) == 0u;
+        other = LNV_OK;
+        if (what < 6u) {
+            const LnvFsFlags parents = fm_random(2u) != 0u ? LNV_FS_PARENTS : 0u;
+            if (a >= FM_TREE) continue;
+            kind = 0;
+            expected = fm_make_dir(&next, a, parents != 0u);
+            r = faulty_fs_make_dir(fm_path(&f, a), parents);
+        } else if (what < 11u) {
+            if ((b >= FM_TREE && m.type[a] == FM_FOLDER) || (m.type[a] == FM_FOLDER && fm_has_parent(&m, a) && fm_depth(b) + fm_height(&m, a) > 3)) continue;
+            kind = 1;
+            expected = fm_rename(&next, a, b, replace != 0u, &other);
+            r = faulty_fs_rename(fm_path(&f, a), fm_path(&f, b), replace);
+        } else if (what < 14u) {
+            kind = 2;
+            expected = fm_remove(&next, a);
+            r = faulty_fs_remove(fm_path(&f, a));
+        } else if (what < 18u) {
+            const LnvFsFlags flags = replace | (fm_random(2u) != 0u ? T_FOLLOW : 0u);
+            kind = 3;
+            expected = fm_write(&next, a, value, flags);
+            fm_text(value, text);
+            r = faulty_fs_write_all(fm_path(&f, a), text, strlen(text), flags);
+        } else {
+            const int to = FM_TREE + (int)fm_random(4u);
+            char target[FILES_PATH_MAX];
+            if (!links || !fm_has_parent(&m, a) || m.type[a] != FM_NONE) continue;
+            kind = 4;
+            (void)snprintf(target, sizeof(target), "%s", fm_path(&f, to));
+            next.type[a] = FM_LINK;
+            next.value[a] = (uint8_t)to;
+            expected = LNV_OK;
+            r = files_symlink(target, fm_path(&f, a), false) ? LNV_OK : LNV_ERR_IO;
+        }
+        left = files_faults.failed != NULL ? fo_left() : 0;
+        if (files_faults.failed == NULL) {
+            changed = true;
+            if (r != expected && (other == LNV_OK || r != other)) changed = false;
+            if (!changed || !fm_is_like(&f, &next, 0)) {
+                lnv_test_failf(__FILE__, __LINE__, "seed %u, step %d: %s %d %d, flags %u: %s, expected %s", (unsigned)seed, step, names[kind], a, b,
+                               (unsigned)replace, lnv_result_name(r), lnv_result_name(expected));
+                ++failures;
+                break;
+            }
+            if (expected == LNV_OK) m = next;
+            else if (kind == 0) m = next;       /* the folders above can be there now */
+        } else if (kind == 0) {
+            /* Some of the folders can be there. All that exists is a folder that was wanted. */
+            int i;
+            FmModel some = m;
+            for (i = 0; i < FM_TREE; ++i) {
+                if (next.type[i] != m.type[i] && files_exists(fm_path(&f, i))) some.type[i] = next.type[i];
+            }
+            LNV_CHECK(r != LNV_OK || memcmp(&some, &next, sizeof(some)) == 0);
+            LNV_CHECK(fm_is_like(&f, &some, 0));
+            m = some;
+        } else {
+            /* All or nothing. */
+            if (r == LNV_OK && expected == LNV_OK) m = next;
+            if ((r == LNV_OK && expected != LNV_OK) || !fm_is_like(&f, &m, left)) {
+                lnv_test_failf(__FILE__, __LINE__, "seed %u, step %d: %s %d %d, call %d (%s) failed: %s, expected %s", (unsigned)seed, step, names[kind], a, b,
+                               files_faults.fail_at, files_faults.failed, lnv_result_name(r), lnv_result_name(expected));
+                ++failures;
+                break;
+            }
+            if (left != 0 && !fm_is_like(&f, &m, 0)) break;     /* a temporary file could not be deleted: a new start */
+        }
+        LNV_CHECK_EQ_INT(files_faults.open, 0);
+    }
+    files_faults_reset(0, 0u);
+    files_folder_end(&f);
+}
+
+static void test_random(void)
+{
+    FilesFolder f;
+    uint32_t seed;
+    bool links;
+    LNV_REQUIRE(files_folder_begin(&f, "canlink"));
+    links = files_symlink("a", files_in(&f, "b"), false);
+    files_folder_end(&f);
+    if (!links) printf("  SKIP: no right to make symbolic links\n");
+    for (seed = 1u; seed <= 24u; ++seed) fm_run(seed, 150, links);
+}
+
+/* ==== The small ones, with failures ================================================== */
+
+static void test_small_faults(void)
+{
+    FilesFolder f;
+    LnvStrBuf now;
+    uint64_t available, total;
+    int at;
+    LNV_REQUIRE(files_folder_begin(&f, "small"));
+    LNV_CHECK(fo_put(files_in(&f, "a"), "a"));
+    for (at = 1;; ++at) {
+        LnvResult r;
+        available = total = 7u;
+#if defined(_WIN32)
+        files_faults_reset(at, ERROR_GEN_FAILURE);
+#else
+        files_faults_reset(at, EIO);
+#endif
+        r = faulty_fs_disk_space(files_in(&f, "a"), &available, &total);
+        LNV_CHECK_EQ_INT(files_faults.open, 0);
+        if (files_faults.failed == NULL) {
+            LNV_CHECK(r == LNV_OK && total > 0u);
+            break;
+        }
+        LNV_CHECK(r == LNV_ERR_IO && available == 0u && total == 0u);
+    }
+    LNV_CHECK(at > 1);
+#if !defined(_WIN32)
+    /* A signal, and the call is made again. */
+    files_faults_reset(1, EINTR);
+    LNV_CHECK_OK(faulty_fs_disk_space(files_in(&f, "a"), &available, &total));
+    /* A folder without the right to change it, on a system that says EPERM; and one with something in it that says EEXIST. */
+    LNV_CHECK(files_make_dir(files_in(&f, "d")));
+    files_faults_reset(1, EPERM);
+    files_faults.then_fail_at = 2;
+    files_faults.then_error = EEXIST;
+    LNV_CHECK_EQ_INT(faulty_fs_remove(files_in(&f, "d")), LNV_ERR_PRECONDITION);
+    files_faults_reset(1, EPERM);
+    LNV_CHECK_OK(faulty_fs_remove(files_in(&f, "d")));
+    files_faults_reset(1, EPERM);
+    LNV_CHECK_EQ_INT(faulty_fs_remove(files_in(&f, "a")), LNV_ERR_ACCESS_DENIED);
+    LNV_CHECK(fo_has(files_in(&f, "a"), "a"));
+#endif
+    /* No memory for the text. */
+    files_faults_reset(0, 0u);
+    {
+        LnvTrackingAllocator t;
+        LNV_REQUIRE(lnv_tracking_allocator_init(&t, NULL) == LNV_OK);
+        lnv_tracking_allocator_fail_after(&t, 0);
+        lnv_strbuf_init(&now, &t.iface);
+        LNV_CHECK_EQ_INT(lnv_fs_current_dir(&now), LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_EQ_U64(now.len, 0u);
+        lnv_strbuf_destroy(&now);
+        lnv_tracking_allocator_destroy(&t);
+    }
+    files_folder_end(&f);
+}
+
+/* ==== Several threads ================================================================ */
+
+#define FO_THREADS 4
+#define FO_ROUNDS 40
+
+typedef struct FoWorker {
+    const FilesFolder *f;
+    LnvAtomicU32 *go;           /* the round; each thread adds itself to `done` at its end */
+    LnvAtomicU32 *done;
+    int index;
+    LnvResult made[FO_ROUNDS], parents[FO_ROUNDS], renamed[FO_ROUNDS], saved[FO_ROUNDS];
+} FoWorker;
+
+static void fo_worker(void *user)
+{
+    FoWorker *const w = (FoWorker *)user;
+    char from[600], to[600], dir[600], deep[600], doc[600], text[64];
+    int round;
+    (void)snprintf(from, sizeof(from), "%s/from%d", w->f->path, w->index);
+    (void)snprintf(doc, sizeof(doc), "%s/doc", w->f->path);
+    for (round = 0; round < FO_ROUNDS; ++round) {
+        (void)snprintf(to, sizeof(to), "%s/to%d", w->f->path, round);
+        (void)snprintf(dir, sizeof(dir), "%s/dir%d", w->f->path, round);
+        (void)snprintf(deep, sizeof(deep), "%s/deep%d/a/b", w->f->path, round);
+        memset(text, 'a' + w->index, sizeof(text));
+        (void)lnv_atomic_fetch_add_u32(w->done, 1u, LNV_ORDER_ACQ_REL);
+        while (lnv_atomic_load_u32(w->go, LNV_ORDER_ACQUIRE) <= (uint32_t)round) lnv_thread_yield();
+        w->made[round] = lnv_fs_make_dir(dir, 0u);
+        w->parents[round] = lnv_fs_make_dir(deep, LNV_FS_PARENTS);
+        w->saved[round] = lnv_fs_write_all(doc, text, sizeof(text), T_REPLACE);
+        w->renamed[round] = lnv_fs_write_all(from, text, 1u, T_REPLACE);
+        if (w->renamed[round] == LNV_OK) w->renamed[round] = lnv_fs_rename(from, to, 0u);
+    }
+    (void)lnv_atomic_fetch_add_u32(w->done, 1u, LNV_ORDER_ACQ_REL);
+}
+
+/* Of those who make or name the same thing at the same time, one wins; and a file that is being saved is always whole. */
+static void test_race(void)
+{
+    static FoWorker workers[FO_THREADS];
+    LnvThread *threads[FO_THREADS];
+    LnvAtomicU32 go = {0u}, done = {0u};
+    FilesFolder f;
+    int i, round, reads = 0;
+    LNV_REQUIRE(files_folder_begin(&f, "race"));
+    LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "doc"), "0000000000000000000000000000000000000000000000000000000000000000", 64u, 0u));
+    for (i = 0; i < FO_THREADS; ++i) {
+        workers[i].f = &f;
+        workers[i].go = &go;
+        workers[i].done = &done;
+        workers[i].index = i;
+        threads[i] = NULL;
+        LNV_REQUIRE(lnv_thread_create(NULL, fo_worker, &workers[i], NULL, &threads[i]) == LNV_OK);
+    }
+    for (round = 0; round < FO_ROUNDS; ++round) {
+        while (lnv_atomic_load_u32(&done, LNV_ORDER_ACQUIRE) < (uint32_t)(FO_THREADS * (round + 1))) lnv_thread_yield();
+        lnv_atomic_store_u32(&go, (uint32_t)round + 1u, LNV_ORDER_RELEASE);
+        do {
+            char got[64];
+            const int64_t n = files_read(files_in(&f, "doc"), got, sizeof(got));
+            bool whole = n == 64;
+            for (i = 1; whole && i < 64; ++i) whole = got[i] == got[0];
+#if defined(_WIN32)
+            if (n < 0 && GetLastError() == ERROR_SHARING_VIOLATION) whole = true;       /* it cannot be read for a moment */
+#endif
+            LNV_CHECK(whole);
+            ++reads;
+        } while (lnv_atomic_load_u32(&done, LNV_ORDER_ACQUIRE) < (uint32_t)(FO_THREADS * (round + 2)));
+    }
+    for (i = 0; i < FO_THREADS; ++i) lnv_thread_join(threads[i]);
+    LNV_CHECK(reads >= FO_ROUNDS);
+    for (round = 0; round < FO_ROUNDS; ++round) {
+        int made = 0, renamed = 0;
+        for (i = 0; i < FO_THREADS; ++i) {
+            const FoWorker *const w = &workers[i];
+            made += w->made[round] == LNV_OK ? 1 : 0;
+            renamed += w->renamed[round] == LNV_OK ? 1 : 0;
+            LNV_CHECK(w->made[round] == LNV_OK || w->made[round] == LNV_ERR_ALREADY_EXISTS);
+            LNV_CHECK(w->renamed[round] == LNV_OK || w->renamed[round] == LNV_ERR_ALREADY_EXISTS);
+            LNV_CHECK_OK(w->parents[round]);
+            LNV_CHECK_OK(w->saved[round]);
+        }
+        LNV_CHECK_EQ_INT(made, 1);
+        LNV_CHECK_EQ_INT(renamed, 1);
+    }
+    files_folder_end(&f);
+}
+
 LNV_TEST_SUITE(files_ops) = {
     {"files_ops.save_faults", test_save_faults},
     {"files_ops.crash_child", test_crash_child},
@@ -982,5 +1398,8 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.no_space", test_no_space},
     {"files_ops.disk_space", test_disk_space},
     {"files_ops.current_dir", test_current_dir},
+    {"files_ops.random", test_random},
+    {"files_ops.small_faults", test_small_faults},
+    {"files_ops.race", test_race},
 };
 LNV_TEST_SUITE_COUNT(files_ops);

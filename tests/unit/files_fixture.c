@@ -60,9 +60,11 @@ static const WCHAR *files_wide_(const char *path, int slot)
 {
     static WCHAR wide[2][FILES_PATH_MAX + 8];
     WCHAR *w = wide[slot];
+    const bool share = path[0] == '/' && path[1] == '/';        /* "//server/share/a" is "\\?\UNC\server\share\a" */
+    const size_t front = share ? 7u : 4u;
     size_t i;
-    memcpy(w, L"\\\\?\\", 4u * sizeof(WCHAR));
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w + 4, FILES_PATH_MAX) == 0) w[4] = 0;
+    memcpy(w, L"\\\\?\\UNC", 7u * sizeof(WCHAR));
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path + (share ? 1 : 0), -1, w + front, FILES_PATH_MAX) == 0) w[front] = 0;
     for (i = 4u; w[i] != 0; ++i) {
         if (w[i] == L'/') w[i] = L'\\';
     }
