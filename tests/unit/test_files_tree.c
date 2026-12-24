@@ -732,6 +732,79 @@ static void test_others_meanwhile(void)
     ft_leave(&f);
 }
 
+/* Somebody else deletes all of it, or the folder in it, in front of any one call. */
+static int ft_gone_at;
+static bool ft_gone_whole;
+
+static void ft_delete_first(int call, const char *name)
+{
+    static const char *const names[] = {"work/tree/s/doc", "work/tree/s", "work/tree/doc", "work/tree"};
+    size_t i;
+    LNV_UNUSED(name);
+    if (call != ft_gone_at) return;
+    for (i = 0u; i < (ft_gone_whole ? 4u : 2u); ++i) (void)files_remove(files_in(ft_folder, names[i]));
+}
+
+static void test_others_first(void)
+{
+    FilesFolder f;
+    int mode, reached = 0;
+    LNV_REQUIRE(ft_enter(&f, "first"));
+    ft_folder = &f;
+    for (mode = 0; mode < 4; ++mode) {
+        ft_gone_whole = mode % 2 == 0;
+        for (ft_gone_at = 1;; ++ft_gone_at) {
+            LnvResult r;
+            bool more;
+            LNV_REQUIRE(ft_make_small(&f, true) && files_put(files_in(&f, "work/tree/s/doc"), "x") && files_put(files_in(&f, "work/tree/doc"), "x"));
+            files_faults_reset(0, 0u);
+            files_faults.old_ways = mode >= 2;
+            files_faults.before = ft_delete_first;
+            r = lnv_fs_remove_tree("work/tree", NULL, NULL);
+            more = files_faults.calls >= ft_gone_at;
+            reached += more;
+            /* Before the folder was opened there is none, and nobody knows that there was one. */
+            if ((r != LNV_OK && (r != LNV_ERR_NOT_FOUND || !ft_gone_whole || ft_gone_at > 3)) || files_faults.open != 0 || files_count(files_in(&f, "work")) != 0) {
+                lnv_test_failf(__FILE__, __LINE__, "mode %d, in front of call %d: %s, %d are open, %d left", mode, ft_gone_at, lnv_result_name(r), files_faults.open, files_count(files_in(&f, "work")));
+                files_faults_reset(0, 0u);
+                (void)lnv_fs_remove_tree("work/tree", NULL, NULL);
+            }
+            if (!more) break;
+        }
+    }
+    LNV_CHECK(reached > 40);
+    files_faults_reset(0, 0u);
+    ft_leave(&f);
+}
+
+/* A read-only file with another name elsewhere: there it stays as it was. */
+static void test_other_names(void)
+{
+    FilesFolder f;
+    int mode;
+    LNV_REQUIRE(ft_enter(&f, "names"));
+    for (mode = 0; mode < 2; ++mode) {
+        const char *const other = files_in(&f, "work_bait/other");
+        LnvFileInfo before = lnv_file_info_default(), after = lnv_file_info_default();
+        LNV_REQUIRE(ft_make_small(&f, true) && files_put(other, "other") && files_set_time(other, 1700000000ll * 1000000000ll) &&
+                    files_hard_link(other, files_in(&f, "work/tree/s/other")) && files_set_read_only(other, true));
+        (void)files_set_hidden(other);
+        LNV_CHECK_OK(lnv_fs_stat(other, 0u, &before));
+        files_faults_reset(0, 0u);
+        files_faults.old_ways = mode == 1;
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+        LNV_CHECK_OK(lnv_fs_stat(other, 0u, &after));
+        if ((before.attributes & LNV_FILE_ATTR_READ_ONLY) == 0u || after.attributes != before.attributes || after.modified_ns != before.modified_ns) {
+            lnv_test_failf(__FILE__, __LINE__, "mode %d: attributes %x, before %x; time %lld, before %lld", mode, (unsigned)after.attributes, (unsigned)before.attributes,
+                           (long long)after.modified_ns, (long long)before.modified_ns);
+        }
+        LNV_CHECK(files_has(other, "other") && files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+        LNV_CHECK(files_set_read_only(other, false) && files_remove(other));
+    }
+    files_faults_reset(0, 0u);
+    ft_leave(&f);
+}
+
 /* Something in there cannot be deleted: everything else is. */
 static void test_in_use(void)
 {
@@ -1217,6 +1290,8 @@ LNV_TEST_SUITE(files_tree) = {
     {"files_tree.passes", test_passes},
 #endif
     {"files_tree.others_meanwhile", test_others_meanwhile},
+    {"files_tree.others_first", test_others_first},
+    {"files_tree.other_names", test_other_names},
     {"files_tree.in_use", test_in_use},
     {"files_tree.mounted", test_mounted},
     {"files_tree.mounted_read_only", test_mounted_read_only},

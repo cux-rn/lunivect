@@ -96,27 +96,42 @@ static uint32_t files_tree_open_(const FilesTree_ *t, HANDLE folder, const wchar
     return r >= 0 ? 0u : t->to_error(r);
 }
 
+/* `error` came from deleting what is open. The system also says ERROR_ACCESS_DENIED if somebody else has deleted it already. */
+static uint32_t files_tree_why_(HANDLE h, uint32_t error)
+{
+    FILE_STANDARD_INFO info;
+    if (error != ERROR_ACCESS_DENIED || !GetFileInformationByHandleEx(h, FileStandardInfo, &info, (DWORD)sizeof(info)) || !info.DeletePending) return error;
+    return ERROR_FILE_NOT_FOUND;
+}
+
 /* Deletes what is open: a file, a link, or a folder that is empty. */
 static uint32_t files_tree_delete_open_(const FilesTree_ *t, HANDLE h)
 {
     FILE_DISPOSITION_INFO_EX ex;
     FILE_DISPOSITION_INFO old;
     FILE_BASIC_INFO basic;
+    DWORD attributes;
     HANDLE again;
     uint32_t error;
     ex.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
     if (SetFileInformationByHandle(h, FileDispositionInfoEx, &ex, (DWORD)sizeof(ex))) return 0u;
     error = GetLastError();
-    if (error != ERROR_INVALID_PARAMETER && error != ERROR_INVALID_FUNCTION && error != ERROR_NOT_SUPPORTED) return error;
+    if (error != ERROR_INVALID_PARAMETER && error != ERROR_INVALID_FUNCTION && error != ERROR_NOT_SUPPORTED) return files_tree_why_(h, error);
     /* This version of Windows, or the file system, does not know that. The old way does not delete what is read-only. */
     old.DeleteFile = TRUE;
     if (SetFileInformationByHandle(h, FileDispositionInfo, &old, (DWORD)sizeof(old))) return 0u;
-    error = GetLastError();
+    error = files_tree_why_(h, GetLastError());
     if (error != ERROR_ACCESS_DENIED || files_tree_open_(t, h, L"", 0u, FILE_WRITE_ATTRIBUTES, &again) != 0u) return error;
-    memset(&basic, 0, sizeof(basic));
-    basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-    if (SetFileInformationByHandle(again, FileBasicInfo, &basic, (DWORD)sizeof(basic)) &&
-        SetFileInformationByHandle(h, FileDispositionInfo, &old, (DWORD)sizeof(old))) error = 0u;
+    if (GetFileInformationByHandleEx(again, FileBasicInfo, &basic, (DWORD)sizeof(basic)) && (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0u) {
+        attributes = basic.FileAttributes;
+        memset(&basic, 0, sizeof(basic));                       /* the times stay */
+        basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        if (SetFileInformationByHandle(again, FileBasicInfo, &basic, (DWORD)sizeof(basic))) {
+            if (SetFileInformationByHandle(h, FileDispositionInfo, &old, (DWORD)sizeof(old))) error = 0u;
+            basic.FileAttributes = attributes;                  /* the file can have another name elsewhere, or is still here */
+            (void)SetFileInformationByHandle(again, FileBasicInfo, &basic, (DWORD)sizeof(basic));
+        }
+    }
     (void)CloseHandle(again);
     return error;
 }
@@ -173,7 +188,8 @@ static uint32_t files_tree_next_(FilesTree_ *t, bool *out_end)
 static uint32_t files_tree_leave_(FilesTree_ *t, bool again)
 {
     FilesLevel_ *const l = t->levels[t->depth - 1u];
-    const uint32_t error = files_tree_delete_open_(t, l->handle);
+    uint32_t error = files_tree_delete_open_(t, l->handle);
+    if (error == ERROR_FILE_NOT_FOUND) error = 0u;              /* somebody else has done it */
     if (error == ERROR_DIR_NOT_EMPTY && again) {
         l->next = FILES_LEVEL_BYTES_;
         l->again = true;

@@ -178,7 +178,11 @@ bool files_set_read_only(const char *path, bool read_only)
     return SetFileAttributesW(files_wide_(path, 0), read_only ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL) != FALSE;
 }
 
-bool files_set_hidden(const char *path) { return SetFileAttributesW(files_wide_(path, 0), FILE_ATTRIBUTE_HIDDEN) != FALSE; }
+bool files_set_hidden(const char *path)
+{
+    const DWORD a = GetFileAttributesW(files_wide_(path, 0));
+    return a != INVALID_FILE_ATTRIBUTES && SetFileAttributesW(files_wide_(path, 0), a | FILE_ATTRIBUTE_HIDDEN) != FALSE;
+}
 
 bool files_is_hidden(const char *path)
 {

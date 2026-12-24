@@ -155,6 +155,16 @@ static HANDLE guard_look_(const wchar_t *path, DWORD flags)
                        FILE_FLAG_BACKUP_SEMANTICS | flags, NULL);
 }
 
+/* Deleted already, by somebody else: it has no place any more, nothing can be made in it, and to delete it again does nothing. */
+static bool guard_is_gone_(HANDLE h)
+{
+    const DWORD old = GetLastError();
+    FILE_STANDARD_INFO info;
+    const bool gone = GetFileInformationByHandleEx(h, FileStandardInfo, &info, (DWORD)sizeof(info)) && info.DeletePending;
+    SetLastError(old);
+    return gone;
+}
+
 /* What is open. */
 static void guard_handle_(HANDLE h, const char *call)
 {
@@ -529,18 +539,20 @@ static NTSTATUS NTAPI faulty_NtCreateFile_(HANDLE *out, ACCESS_MASK access, OBJE
     /* One name in a folder that is open, and nothing is made. */
     if (what->RootDirectory == NULL || how != FILE_OPEN || (options & FILE_DELETE_ON_CLOSE) != 0u) guard_stop_("NtCreateFile", "flags that nobody has thought about");
     if (wmemchr(what->ObjectName->Buffer, L'\\', units) != NULL) guard_stop_("NtCreateFile", "no clear name");
-    n = guard_place_(what->RootDirectory, place);
-    if (n == 0u || units >= GUARD_CHARS_) guard_stop_("NtCreateFile", "nobody knows where that is");
-    memcpy(name, what->ObjectName->Buffer, units * sizeof(wchar_t));
-    name[units] = 0;
-    if (units == 0u) guard_check_(place, n, false, "NtCreateFile");         /* what is open, once more */
-    else guard_name_(place, n, name, false, "NtCreateFile");
+    if (!guard_is_gone_(what->RootDirectory)) {
+        n = guard_place_(what->RootDirectory, place);
+        if (n == 0u || units >= GUARD_CHARS_) guard_stop_("NtCreateFile", "nobody knows where that is");
+        memcpy(name, what->ObjectName->Buffer, units * sizeof(wchar_t));
+        name[units] = 0;
+        if (units == 0u) guard_check_(place, n, false, "NtCreateFile");         /* what is open, once more */
+        else guard_name_(place, n, name, false, "NtCreateFile");
+    }
     free(place);
     free(name);
     if (faulty_fails_("NtCreateFile")) return (NTSTATUS)(FAULTY_STATUS_ | GetLastError());
     r = real(out, access, what, status, size, attributes, share, how, options, more, more_size);
     if (r >= 0) {
-        guard_handle_(*out, "NtCreateFile, opened");
+        if (units != 0u || !guard_is_gone_(*out)) guard_handle_(*out, "NtCreateFile, opened");
         ++files_faults.open;
     }
     return r;
@@ -577,7 +589,7 @@ static BOOL faulty_SetFileInformationByHandle_(HANDLE h, FILE_INFO_BY_HANDLE_CLA
 {
     const bool renames = what == FileRenameInfoEx || what == FileRenameInfo;
     if (renames && files_faults.unflushed) files_faults.renamed_unflushed = true;
-    guard_handle_(h, "SetFileInformationByHandle");
+    if ((what != FileDispositionInfoEx && what != FileDispositionInfo) || !guard_is_gone_(h)) guard_handle_(h, "SetFileInformationByHandle");
     if (renames) {
         const FILE_RENAME_INFO *const to = (const FILE_RENAME_INFO *)info;
         if (to->RootDirectory != NULL || to->FileName[to->FileNameLength / sizeof(wchar_t)] != 0) guard_stop_("SetFileInformationByHandle", "no clear path");
