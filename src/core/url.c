@@ -11,6 +11,15 @@
 
 #include <string.h>
 
+/* Used in several places here: kept out of line, which makes this file a quarter smaller. */
+#if defined(_MSC_VER)
+#  define URL_SHARED_ __declspec(noinline)
+#elif defined(__GNUC__)
+#  define URL_SHARED_ __attribute__((noinline))
+#else
+#  define URL_SHARED_
+#endif
+
 /* ==== Characters ====================================================================== */
 
 #define URL_PLAIN_    0x01u     /* A-Z a-z 0-9 - . _ ~ ("unreserved"), which are never encoded */
@@ -52,14 +61,14 @@ static int url_hex_(char c)
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
-int lnv_url_hex_byte_(const char *text, size_t len)
+URL_SHARED_ int lnv_url_hex_byte_(const char *text, size_t len)
 {
     const int high = len >= 2u ? url_hex_(text[0]) : -1, low = high >= 0 ? url_hex_(text[1]) : -1;
     return low >= 0 ? high * 16 + low : -1;
 }
 
 /* Only characters of these kinds. */
-static bool url_is_(LnvStr part, unsigned kinds)
+static URL_SHARED_ bool url_is_(LnvStr part, unsigned kinds)
 {
     size_t i;
     for (i = 0u; i < part.len; ++i) {
@@ -72,7 +81,7 @@ static bool url_is_(LnvStr part, unsigned kinds)
 
 static char url_lower_(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
 
-static bool url_is_word_(LnvStr a, const char *b)
+static URL_SHARED_ bool url_is_word_(LnvStr a, const char *b)
 {
     size_t i;
     for (i = 0u; i < a.len && b[i] != '\0' && url_lower_(a.ptr[i]) == url_lower_(b[i]); ++i) {}
@@ -82,7 +91,7 @@ static bool url_is_word_(LnvStr a, const char *b)
 /* ==== Splitting ======================================================================= */
 
 /* The text from `*at` up to the first of these characters or to the end; `*at` moves there. */
-static LnvStr url_until_(LnvStr text, size_t *at, const char *stops)
+static URL_SHARED_ LnvStr url_until_(LnvStr text, size_t *at, const char *stops)
 {
     const size_t begin = *at;
     while (*at < text.len && (text.ptr[*at] == '\0' || strchr(stops, text.ptr[*at]) == NULL)) ++*at;
@@ -162,7 +171,7 @@ static bool url_split_(LnvStr text, LnvUrl *u, LnvStr *authority)
     return url_is_(u->path, URL_IN_PATH_) && url_is_(u->query, URL_IN_QUERY_) && url_is_(u->fragment, URL_IN_QUERY_);
 }
 
-static LnvResult url_parse_(LnvStr text, LnvUrl *u, LnvStr *authority)
+static URL_SHARED_ LnvResult url_parse_(LnvStr text, LnvUrl *u, LnvStr *authority)
 {
     memset(u, 0, sizeof(*u));
     *authority = lnv_str_make("", 0u);
@@ -194,7 +203,7 @@ static bool url_is_apart_(LnvStr text, const LnvStrBuf *out)
     return text.len == 0u || (uintptr_t)text.ptr - (uintptr_t)out->data >= out->capacity;
 }
 
-static char *url_put_(char *p, LnvStr text)
+static URL_SHARED_ char *url_put_(char *p, LnvStr text)
 {
     if (text.len > 0u) memcpy(p, text.ptr, text.len);
     return p + text.len;
@@ -232,7 +241,7 @@ LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out)
     const LnvResult r_base = url_parse_(base, &b, &b_authority);
     LnvResult r = url_parse_(reference, &u, &authority);
     char *p, *path;
-    bool host;
+    bool relative, host;        /* the reference has neither a scheme nor a host; the result has a host */
     LNV_VERIFY_ARG(out != NULL);
     if (r_base != LNV_OK) r = r_base;
     if (!url_is_apart_(base, out) || !url_is_apart_(reference, out) || (r_base == LNV_OK && b.scheme.len == 0u)) r = LNV_ERR_INVALID_ARGUMENT;
@@ -241,29 +250,34 @@ LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out)
     lnv_strbuf_clear(out);
     if (r != LNV_OK) return r;
 
+    relative = u.scheme.len == 0u && (u.flags & LNV_URL_HAS_AUTHORITY) == 0u;
+    if (relative) {
+        authority = b_authority;
+        u.flags |= b.flags & LNV_URL_HAS_AUTHORITY;
+    }
+    host = (u.flags & LNV_URL_HAS_AUTHORITY) != 0u;
     p = url_put_(out->data, u.scheme.len > 0u ? u.scheme : b.scheme);
     *p++ = ':';
-    host = ((u.scheme.len > 0u ? u.flags : u.flags | b.flags) & LNV_URL_HAS_AUTHORITY) != 0u;
     if (host) {
         *p++ = '/';
         *p++ = '/';
-        p = url_put_(p, u.scheme.len > 0u || (u.flags & LNV_URL_HAS_AUTHORITY) != 0u ? authority : b_authority);
+        p = url_put_(p, authority);
     }
     path = p;
-    if (u.scheme.len > 0u || (u.flags & LNV_URL_HAS_AUTHORITY) != 0u || u.path.len > 0u) {
-        if (u.scheme.len == 0u && (u.flags & LNV_URL_HAS_AUTHORITY) == 0u && u.path.ptr[0] != '/') {
+    if (relative && u.path.len == 0u) {
+        p = url_put_(p, b.path);
+        if ((u.flags & LNV_URL_HAS_QUERY) == 0u) {
+            u.flags |= b.flags & LNV_URL_HAS_QUERY;
+            u.query = b.query;
+        }
+    } else {
+        if (relative && u.path.ptr[0] != '/') {
             if (host && b.path.len == 0u) *p++ = '/';
             while (b.path.len > 0u && b.path.ptr[b.path.len - 1u] != '/') --b.path.len;
             p = url_put_(p, b.path);
         }
         p = url_put_(p, u.path);
         p = path + url_remove_dots_(path, (size_t)(p - path));
-    } else {
-        p = url_put_(p, b.path);
-        if ((u.flags & LNV_URL_HAS_QUERY) == 0u) {
-            u.flags |= b.flags & LNV_URL_HAS_QUERY;
-            u.query = b.query;
-        }
     }
     if (!host && p - path >= 2 && path[0] == '/' && path[1] == '/') {    /* the next one who reads it would take the path for a host */
         memmove(path + 2, path, (size_t)(p - path));
@@ -285,24 +299,24 @@ LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out)
 
 /* ==== Percent-encoding ================================================================ */
 
-size_t lnv_url_encode_(LnvStr text, uint32_t flags, char *out)
+URL_SHARED_ size_t lnv_url_encode_(LnvStr text, uint32_t flags, char *out)
 {
     static const char hex[] = "0123456789ABCDEF";
+    char nowhere[3];
     size_t i, n = 0u;
     for (i = 0u; i < text.len; ++i) {
+        char *const p = out != NULL ? out + n : nowhere;
         char c = text.ptr[i];
         if (c == '\\' && (flags & LNV_URL_BACKSLASH_IS_SLASH_) != 0u) c = '/';
         if ((url_kind_(c) & URL_PLAIN_) != 0u || (c == '/' && (flags & LNV_URL_KEEP_SLASH) != 0u)) {
-            if (out != NULL) out[n] = c;
+            p[0] = c;
             ++n;
-            continue;
+        } else {
+            p[0] = '%';
+            p[1] = hex[(unsigned char)c >> 4];
+            p[2] = hex[(unsigned char)c & 15u];
+            n += 3u;
         }
-        if (out != NULL) {
-            out[n] = '%';
-            out[n + 1u] = hex[(unsigned char)c >> 4];
-            out[n + 2u] = hex[(unsigned char)c & 15u];
-        }
-        n += 3u;
     }
     return n;
 }
@@ -334,7 +348,7 @@ static bool url_is_separator_(char c)
 }
 
 /* `*len`: how much is in `out`, which has room for `size` bytes. */
-static LnvResult url_decode_(LnvStr text, uint32_t flags, char *out, size_t size, size_t *len)
+static URL_SHARED_ LnvResult url_decode_(LnvStr text, uint32_t flags, char *out, size_t size, size_t *len)
 {
     size_t i;
     for (i = 0u; i < text.len; ++i) {
@@ -385,7 +399,8 @@ bool lnv_url_next_param(LnvStr *query, LnvStr *out_name, LnvStr *out_value)
     param = url_until_(all, &at, "&");
     *query = lnv_str_make(all.ptr + at, all.len - at);
     *out_name = url_until_(param, &k, "=");
-    *out_value = lnv_str_slice(param, k + 1u, param.len);
+    if (k < param.len) ++k;
+    *out_value = lnv_str_make(param.ptr + k, param.len - k);
     return more;
 }
 

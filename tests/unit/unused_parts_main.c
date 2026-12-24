@@ -16,6 +16,9 @@ int main(int argc, char **argv)
     LnvDir *dir = NULL;
     LnvDirEntry entry;
     uint64_t available = 0u;
+    LnvUrl url;
+    LnvStr query, name, value;
+    const char *type;
     r += (int)lnv_json_parse(NULL, argv[0], argc > 0 ? 1u : 0u, NULL, &doc, NULL);
     lnv_json_doc_destroy(doc);
     lnv_strbuf_init(&text, NULL);
@@ -24,6 +27,16 @@ int main(int argc, char **argv)
     r += (int)lnv_json_writer_finish(&w);
     r += (int)lnv_file_path_normalize(lnv_str_from_cstr(argv[0]), &text);
     r += lnv_str_cmp_natural(lnv_strbuf_view(&text), lnv_str_from_cstr("a"));
+    r += (int)lnv_url_parse(lnv_str_from_cstr(argv[0]), &url) + (int)lnv_url_scheme_is(&url, "file");
+    r += (int)lnv_url_resolve(lnv_str_from_cstr(argv[0]), lnv_str_from_cstr("a"), &text);
+    r += (int)lnv_url_append_encoded(&text, lnv_str_from_cstr(argv[0]), 0u);
+    r += (int)lnv_url_decode(lnv_str_from_cstr(argv[0]), 0u, &text);
+    query = url.query;
+    r += (int)lnv_url_next_param(&query, &name, &value);
+    r += (int)lnv_url_from_file_path(lnv_str_from_cstr(argv[0]), &text);
+    r += (int)lnv_url_to_file_path(lnv_str_from_cstr(argv[0]), 0u, &text);
+    type = lnv_mime_detect(lnv_str_from_cstr(argv[0]), argv[0], 1u);
+    r += type != NULL ? type[0] : 0;
     /* Nobody runs this program, and it would change nothing: "" is no path. */
     r += (int)lnv_fs_make_dir("", 0u);
     r += (int)lnv_fs_rename("", "", 0u);
