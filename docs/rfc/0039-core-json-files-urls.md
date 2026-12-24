@@ -49,6 +49,7 @@
 - 字符串输入是 UTF-8。路径用 `const char *`（要交给系统，必须以 NUL 结尾）；只做字符串计算的函数用 `LnvStr`。
 - 结果长度不定的函数写进 `LnvStrBuf *out`：**替换**原内容，失败时清空。输入不能是 `out` 的一部分。例外写在各函数的注释里。
 - 失败时输出参数置零。
+- 本文把同类函数的注释合成一段；头文件里每个函数各写一份，`metagen` 才读得到。
 - 标志位里有不认识的位，或这个函数不用的位，返回 `LNV_ERR_INVALID_ARGUMENT`。
 
 ## 3. JSON
@@ -66,7 +67,7 @@ typedef uint32_t LnvJsonType;
 #define LNV_JSON_NULL    1u
 #define LNV_JSON_BOOL    2u
 #define LNV_JSON_INTEGER 3u   /* written without fraction and exponent, and int64_t or uint64_t holds it */
-#define LNV_JSON_DOUBLE  4u   /* every other number */
+#define LNV_JSON_DOUBLE  4u   /* every other number, also -0 */
 #define LNV_JSON_STRING  5u
 #define LNV_JSON_ARRAY   6u
 #define LNV_JSON_OBJECT  7u
@@ -356,7 +357,7 @@ typedef uint32_t LnvFsFlags;
 #define LNV_FS_FOLLOW_LINKS 0x1u   /* if the path itself is a link, use what it leads to */
 #define LNV_FS_REPLACE      0x2u   /* replace an existing file; without it LNV_ERR_ALREADY_EXISTS. Never replaces a folder */
 #define LNV_FS_PARENTS      0x4u   /* also create the missing folders above; it is fine if the folder exists */
-#define LNV_FS_PRIVATE      0x8u   /* new folders are for this user only (mode 0700); no effect on Windows */
+#define LNV_FS_PRIVATE      0x8u   /* what is created is for this user only (folders 0700, files 0600); no effect on Windows */
 ```
 
 ### 4.2 名字和长路径
@@ -533,7 +534,8 @@ LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);
 /**
  * Rename or move a file, a folder with everything in it, or a link (not what it leads to). One step: nobody sees half of it.
  * Works within one volume. Between volumes it returns LNV_ERR_UNSUPPORTED and does nothing: copy, then delete.
- * Changing only upper and lower case works.
+ * Changing only upper and lower case works. Windows: a folder cannot be renamed while a file in it is open
+ * (LNV_ERR_ACCESS_DENIED).
  * @thread any-thread (blocks)
  * @param flags LNV_FS_REPLACE: replace an existing file. A folder is never replaced.
  * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ALREADY_EXISTS, LNV_ERR_UNSUPPORTED, LNV_ERR_BUSY (in use by another
@@ -557,12 +559,18 @@ LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags fla
 LNV_API LnvResult lnv_fs_remove(const char *path);
 ```
 
+各系统用什么：
+
 | | Windows | Linux、Android | macOS |
 |---|---|---|---|
+| 文件信息 | `CreateFileW`（只要属性权限，不进入重解析点）+ `GetFileInformationByHandleEx` | `lstat`、`stat` | 同左，加 `st_flags` 的隐藏位 |
+| 列目录 | `GetFileInformationByHandleEx`（`FileIdExtdDirectoryInfo`） | `open(O_DIRECTORY)`、`fdopendir`、`readdir`、`fstatat` | 同左 |
+| 新建文件夹 | `CreateDirectoryW` | `mkdir` | `mkdir` |
 | 改名，不覆盖 | `MoveFileExW`，标志 0（实测：已存在时错误 183，跨卷错误 17） | `renameat2(RENAME_NOREPLACE)`；文件系统不支持（[`EINVAL`](https://man7.org/linux/man-pages/man2/rename.2.html)）时，文件用 `link` + `unlink`，文件夹先查再 `rename` | [`renamex_np(RENAME_EXCL)`](https://keith.github.io/xcode-man-pages/rename.2.html)；`ENOTSUP` 时同 Linux |
 | 改名，覆盖 | `FileRenameInfoEx`，POSIX 语义；不支持时 `MoveFileExW` | `rename` | `rename` |
 | 删除 | `FileDispositionInfoEx`，POSIX 语义；不支持时 `FileDispositionInfo` | `unlink`、`rmdir` | 同左 |
 
+- “文件夹从不被盖掉”要自己保证：`rename` 和 `FileRenameInfoEx` 都会用一个文件夹盖掉另一个**空**文件夹（两边都实测）。所以源是文件夹时一律走“不覆盖”的那一行。Windows 上用文件去盖文件夹返回错误 5，换成 `LNV_ERR_ALREADY_EXISTS` 要再看一眼目标的种类，只影响错误码。
 - 覆盖不用 `MoveFileExW`：目标正被别的程序打开时，即使对方允许删除也会失败（实测错误 5），`FileRenameInfoEx` 可以（实测）。设置存储现在靠重试 16 次绕过，改用同一个函数后重试只留给真正不让删的情况。
 - 唯一有空隙的是不支持 `RENAME_NOREPLACE` 的文件系统上给文件夹改名：检查之后刚好有人建了同名的**空**文件夹，它会被盖掉（实测 `rename` 盖空文件夹成功，盖有内容的报 `ENOTEMPTY`）。不会丢内容。
 - Android 的 `renameat2` 要 API 30（NDK 头文件），最低支持 26，所以运行时判断，没有就走上面的后备。
@@ -580,9 +588,10 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
  * @thread any-thread (blocks)
  * @param flags LNV_FS_REPLACE: replace an existing file. LNV_FS_FOLLOW_LINKS: if `path` is a link, save to the file it
  *              leads to and keep the link; without it the link itself is replaced. Pass both for documents of the user.
+ *              LNV_FS_PRIVATE: for passwords, tokens and the like; a replaced file keeps its permissions.
  * @return LNV_OK, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND (the folder is missing), LNV_ERR_NO_SPACE,
  *         LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
- *         On failure the old file is unchanged and nothing is left behind.
+ *         On failure the old file is unchanged and nothing is left behind (after a crash a file <name>.tmp.* can be).
  * @ownership Borrows `path` and `data`.
  * @stability experimental
  */
@@ -619,6 +628,22 @@ LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void);
 LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
 ```
 
+```c
+static bool on_copy(void *user, uint64_t done, uint64_t total)
+{
+    ImportJob *job = (ImportJob *)user;
+    lnv_atomic_store_u32(&job->percent, total != 0u ? (uint32_t)(done * 100u / total) : 0u, LNV_ORDER_RELAXED);
+    return lnv_atomic_load_u32(&job->cancel, LNV_ORDER_RELAXED) == 0u;
+}
+/* on a worker thread: */
+LnvFileCopyDesc d = lnv_file_copy_desc_default();
+d.flags = LNV_FS_FOLLOW_LINKS;      /* the user picked this file */
+d.progress = on_copy;
+d.user = job;
+LnvResult r = lnv_fs_copy_file(from, to, &d);
+if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
+```
+
 复制用什么：
 
 - **Windows**：`CopyFileExW` 复制到临时名字，再改名。实测它保留修改时间、只读和隐藏属性、`Zone.Identifier` 数据流，取消后不留文件。源先用不进入链接、不许别人改名删除的方式打开并一直开着，确认过的文件就换不掉。
@@ -633,6 +658,8 @@ LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFi
 - 坏处：一个传错的路径就能删掉很多东西。所以单独一个函数，不做成 `lnv_fs_remove` 的标志；拒绝空路径、`.`、`..`、根目录、盘符和共享的根；用户要删的东西走回收站（§8.2）。
 
 ```c
+#define LNV_FS_MAX_TREE_DEPTH 128u
+
 /**
  * Delete a folder with everything in it. Never follows links: they are deleted, what they lead to stays.
  * For folders of the application (caches, temporary files); not to the trash. Also deletes read-only files.
@@ -645,7 +672,6 @@ LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFi
  * @ownership Borrows all arguments for the call.
  * @stability experimental
  */
-#define LNV_FS_MAX_TREE_DEPTH 128u
 LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress, void *user);
 ```
 
@@ -702,7 +728,7 @@ LNV_API LnvStr lnv_file_path_parent(LnvStr path);
 LNV_API bool lnv_file_path_is_absolute(LnvStr path);
 
 /**
- * Add `/` if needed, then `name`, to the path in `path`. `name` can have several parts; it must not be absolute, so
+ * Add `/` if needed (not to an empty path), then `name`, to the path in `path`. `name` can have several parts; it must not be absolute, so
  * that joining cannot lead somewhere else entirely. ".." is allowed: check names that come from outside with
  * lnv_path_normalize first.
  * @thread owner-thread (`path` is unsynchronized)
@@ -844,7 +870,7 @@ LNV_API LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out)
 **原样保留，并置 `LNV_URL_HOST_UNICODE`；不做 Punycode。**
 
 - 显示、编辑、交给浏览器打开都不需要转换。需要转换的只有真正去连接的一方，`Ext::Net` 用的是系统的网络库，由它转换或拒绝。
-- 自己做要带 IDNA 的映射表（几十 KB）并随 Unicode 更新，不符合“按需付体积”。
+- 自己做要带 IDNA 的映射表，并随 Unicode 更新，只有联网的程序用得上。
 - 长得像的字符（西里尔字母的 `а`）是显示安全问题。标志位让应用知道这个主机名要小心。
 
 ### 6.3 百分号编码与查询串
@@ -925,6 +951,7 @@ LNV_API const char *lnv_mime_from_data(const void *data, size_t size);
  * By both. The contents decide; the name only picks the exact type where the contents cannot tell (a .docx is a ZIP
  * file, JSON is text, audio and video share the MP4 container). A file whose contents contradict its name gets the type
  * of its contents: "photo.png" with JPEG data is "image/jpeg", with unknown data NULL.
+ * An empty file gets the type of its name.
  * A hint for icons, filters and choosing a reader. Not a safety check: the reader still has to validate the file.
  * @thread any-thread
  * @ownership Borrows both; the result has static storage.
@@ -988,6 +1015,16 @@ typedef uint32_t LnvFolder;
 LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const char *app_id, LnvStrBuf *out);
 ```
 
+```c
+LnvStrBuf path;
+lnv_strbuf_init(&path, NULL);
+LnvResult r = lnv_folder_path(platform, LNV_FOLDER_CONFIG, "com.example.player", &path);
+if (r == LNV_OK) r = lnv_fs_make_dir(lnv_strbuf_cstr(&path), LNV_FS_PARENTS | LNV_FS_PRIVATE);
+if (r == LNV_OK) r = lnv_file_path_append(&path, LNV_STR("settings.json"));
+if (r == LNV_OK) r = lnv_settings_load_file(settings, LNV_SETTINGS_LAYER_USER, lnv_strbuf_cstr(&path), NULL);
+lnv_strbuf_destroy(&path);
+```
+
 `app_id` 由函数拼进去，不留给应用拼：Windows 上 `DATA` 和 `CACHE` 的上级是同一个文件夹，各自拼名字会混在一起。
 
 | | Windows（`SHGetKnownFolderPath`） | macOS（[`sysdir`](https://keith.github.io/xcode-man-pages/sysdir.3.html)，不需要额外的框架） | Linux | Android |
@@ -1045,11 +1082,11 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 
 | 结果 | Windows | POSIX |
 |---|---|---|
-| `NOT_FOUND` | 2、3、53、67 | `ENOENT` |
+| `NOT_FOUND` | 2、3、53、67、1921 | `ENOENT`、`ENOTDIR`；跟随链接时的 `ELOOP`（链接绕圈） |
 | `ACCESS_DENIED` | 5、19 | `EACCES`、`EPERM`、`EROFS` |
 | `BUSY` | 32、33、303、1224 | `EBUSY`、`ETXTBSY` |
 | `ALREADY_EXISTS` | 80、183 | `EEXIST` |
-| `PRECONDITION`（种类不对，文件夹不空） | 145、267 | `ENOTDIR`、`EISDIR`、`ENOTEMPTY`、`ELOOP` |
+| `PRECONDITION`（种类不对，文件夹不空） | 145、267 | `EISDIR`、`ENOTEMPTY`；不跟随链接时的 `ELOOP` |
 | `UNSUPPORTED` | 1、17、50 | `EXDEV`、`ENOTSUP`、`EOPNOTSUPP` |
 | `NO_SPACE` | 39、112、223、1295 | `ENOSPC`、`EDQUOT`、`EFBIG` |
 | `INVALID_ARGUMENT` | 87、123 | `EINVAL`、`EILSEQ` |
@@ -1057,6 +1094,8 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | `OUT_OF_MEMORY` | 8、14 | `ENOMEM` |
 | `CANCELLED` | 1235 | — |
 | `IO` | 其余 | 其余 |
+
+`ENOTDIR` 有两种意思：路径中间有一段不是文件夹，或者要打开的本身不是文件夹（带 `O_NOFOLLOW` 时链接也报它，实测）。后一种要再看一次路径本身，存在就换成 `PRECONDITION`。
 
 已有的 `lnv_fs_read_all` 等函数保持原来的换算（“正被别的程序使用”是 `ACCESS_DENIED`），它们的头注释已经是稳定承诺。`EINTR` 在内部重试。
 
@@ -1079,7 +1118,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 
 **没用到的部分为零**，靠四条，都已经是仓库的规矩：
 
-1. 每个函数单独成段，发布版由链接器去掉没有引用的（MSVC `/Gy` + `/OPT:REF`，ELF `--gc-sections`，Apple `-dead_strip`）。实测：只调用 `lnv_version` 的程序静态链接现在的 `lunivect_core.lib`，10.5 KB，里面没有任何 `lnv_json`、`lnv_settings`、`lnv_fs` 符号；用了 `lnv_fs_read_all` 的是 16.5 KB，仍然没有 JSON。
+1. 每个函数单独成段，发布版由链接器去掉没有引用的（MSVC `/Gy` + `/OPT:REF`，ELF `--gc-sections`，Apple `-dead_strip`）。实测（动态 CRT）：只调用 `lnv_version` 的程序静态链接现在的 `lunivect_core.lib`，10.5 KB，里面没有任何 `lnv_json`、`lnv_settings`、`lnv_fs` 符号；用了 `lnv_fs_read_all` 的是 16.5 KB，仍然没有 JSON。
 2. 没有启动时初始化，没有把所有功能登记在一起的表。MIME 表只有 `mime.c` 引用。
 3. 读和写、复制和删除文件夹分成不同的源文件，互不引用。
 4. `shell32`、`ole32` 只由 Platform 的 `folders.c`、`trash_win32.c` 引用。
@@ -1118,7 +1157,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | `QStandardPaths`、`QStorageInfo` | 12 个常用文件夹、可用空间 | 多个候选位置、查找可执行文件、列出所有卷 |
 | `QFile::moveToTrash` | 有 | 不返回在回收站里的位置 |
 | `QUrl`、`QUrlQuery` | 拆分、相对引用、编码解码、参数遍历、`file:` 互转 | 逐项修改：用 §6.3 拼。Punycode：§6.2。猜测用户输入（`fromUserInput`）：每个应用的规则不同 |
-| `QMimeDatabase` | 按名字、按内容、两者结合 | 类型的继承关系、说明文字、图标名、通配规则、系统数据库：Qt 内置的库有几 MB |
+| `QMimeDatabase` | 按名字、按内容、两者结合 | 类型的继承关系、说明文字、图标名、通配规则、系统数据库：框架用不到，表会大很多 |
 | `QCollator`（数字模式） | 数字排序 | 按语言排序：§5.3 |
 
 ## 12. 测试
