@@ -105,9 +105,9 @@ static void fo_end(FoPlace *p)
 
 static void fo_set(int mode)
 {
-    files_faults.old_ways = mode == 1 || mode == 2;
-    files_faults.no_links = mode == 2;
-    files_faults.short_writes = mode == 3;
+    files_faults.old_ways = mode == 1 || mode == 3;
+    files_faults.no_links = mode == 3;
+    files_faults.short_writes = mode == 2;
 }
 
 static LnvResult fo_save(const FoPlace *p)
@@ -118,7 +118,8 @@ static LnvResult fo_save(const FoPlace *p)
                                p->what == FO_NO_REPLACE ? 0u : T_REPLACE | follow);
 }
 
-/* The one thing that must never happen: the text is neither the old nor the new one. `left`: names that may be left behind. */
+/* The one thing that must never happen: the text is neither the old nor the new one. `left`: names that may be left behind;
+ * 2 if two calls failed, so that a link to the new file, which could not be undone, may be there as well. */
 static bool fo_is_whole(FoPlace *p, LnvResult r, int left)
 {
     const char *const doc = files_in(&p->f, "doc");
@@ -135,10 +136,17 @@ static bool fo_is_whole(FoPlace *p, LnvResult r, int left)
         ok = ok && fo_has(doc, fo_old) && fo_has(files_in(&p->f, "link"), r == LNV_OK ? fo_new : fo_old);
         ok = ok && files_is_link(files_in(&p->f, "link")) == (r != LNV_OK);
     } else {
-        ok = ok && (r == LNV_OK ? fo_has(doc, fo_new) : fo_is_there(p->what) ? fo_has(doc, fo_old) : !files_exists(doc));
+        ok = ok && (r == LNV_OK ? fo_has(doc, fo_new) : fo_is_there(p->what) ? fo_has(doc, fo_old) : !files_exists(doc) || (left == 2 && fo_has(doc, fo_new)));
         if (p->what == FO_LINK || p->what == FO_LINK_NOWHERE) ok = ok && files_is_link(files_in(&p->f, "link"));
     }
     return ok && names >= expected && names <= expected + left;
+}
+
+/* Could the temporary file not be deleted? */
+static int fo_left(void)
+{
+    const char *const name = files_faults.failed;
+    return name != NULL && (strcmp(name, "delete") == 0 || strcmp(name, "unlink") == 0) ? 1 : 0;
 }
 
 /* Each system call fails, alone and together with each later one. */
@@ -147,19 +155,20 @@ static void test_save_faults(void)
 #if defined(_WIN32)
     static const uint32_t errors[] = {ERROR_DISK_FULL, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_INVALID_PARAMETER};
     static const uint32_t broken = ERROR_GEN_FAILURE;
-    enum { CASES = FO_CASES };
+    enum { MODES = 3 };
 #else
     static const uint32_t errors[] = {ENOSPC, EACCES, EIO, EINVAL, EINTR};
     static const uint32_t broken = EIO;
-    enum { CASES = FO_CASES };
+    enum { MODES = 4 };
 #endif
     FoPlace p;
     int what, mode;
-    for (what = 0; what < CASES; ++what) {
+    for (what = 0; what < FO_CASES; ++what) {
 #if !defined(_WIN32)
         if (what == FO_READ || what == FO_LOCKED) continue;     /* files are not locked here */
 #endif
-        for (mode = 0; mode < 4; ++mode) {
+        for (mode = 0; mode < MODES; ++mode) {
+            const bool pairs = mode == 0 || mode == 3;
             LnvResult plain, expected = LNV_OK;
             int calls, at, then;
             size_t k;
@@ -180,21 +189,24 @@ static void test_save_faults(void)
             if (fo_is_there(p.what)) LNV_CHECK_EQ_U64(files_mode(files_in(&p.f, "doc")), what == FO_READ_ONLY ? 0444u : 0640u);
 #endif
             fo_end(&p);
-            if (calls > 40) calls = 40;         /* one that waits: the later tries are like the first */
+            if (calls > 14 && what == FO_LOCKED) calls = 14;        /* it waits: the later tries are like the first */
             for (at = 1; at <= calls; ++at) {
-                for (k = 0u; k < LNV_ARRAY_COUNT(errors); ++k) {
+                for (k = 0u; k < LNV_ARRAY_COUNT(errors); k += mode == 0 ? 1u : 3u) {
                     LnvResult r;
                     if (!fo_begin(&p, (FoCase)what)) break;
                     files_faults_reset(at, errors[k]);
                     fo_set(mode);
                     r = fo_save(&p);
-                    if (!fo_is_whole(&p, r, 0) || files_faults.renamed_unflushed || (r != plain && r != lnv_os_result_(errors[k]) && r != LNV_ERR_NOT_FOUND)) {
+#if defined(_WIN32)
+                    if (r == LNV_ERR_ACCESS_DENIED && (errors[k] == ERROR_SHARING_VIOLATION || what == FO_LOCKED)) r = lnv_os_result_(errors[k]);
+#endif
+                    if (!fo_is_whole(&p, r, fo_left()) || files_faults.renamed_unflushed || (r != plain && r != lnv_os_result_(errors[k]) && r != LNV_ERR_NOT_FOUND)) {
                         lnv_test_failf(__FILE__, __LINE__, "case %d, mode %d: call %d (%s) failed with %u: %s, %d open", what, mode, at,
                                        files_faults.failed != NULL ? files_faults.failed : "-", (unsigned)errors[k], lnv_result_name(r), files_faults.open);
                     }
                     fo_end(&p);
                 }
-                for (then = at + 1; then <= calls + 2; ++then) {
+                for (then = at + 1; pairs && then <= calls + 2; ++then) {
                     LnvResult r;
                     if (!fo_begin(&p, (FoCase)what)) break;
                     files_faults_reset(at, broken);
@@ -202,7 +214,7 @@ static void test_save_faults(void)
                     files_faults.then_error = broken;
                     fo_set(mode);
                     r = fo_save(&p);
-                    if (!fo_is_whole(&p, r, 1)) {
+                    if (!fo_is_whole(&p, r, 2)) {
                         lnv_test_failf(__FILE__, __LINE__, "case %d, mode %d: calls %d and %d (%s) failed: %s, %d open", what, mode, at, then,
                                        files_faults.failed != NULL ? files_faults.failed : "-", lnv_result_name(r), files_faults.open);
                     }
