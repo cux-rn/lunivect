@@ -37,8 +37,9 @@ LnvResult lnv_os_current_dir_(char *out, size_t *out_len);
 LnvResult lnv_os_result_(uint32_t error);
 
 /*
- * If `path` is a symbolic link, where it leads in the end; nothing needs to be there. Otherwise the path itself. `out` has
- * LNV_FS_MAX_PATH_BYTES + 1 bytes. `to_os` makes the path for the system, as lnv_os_path_ does; only Windows needs it.
+ * If `path` is a symbolic link, where it leads in the end; nothing needs to be there. Otherwise the path itself. On Windows
+ * the target begins with "\\?\", because its names are literal ("x." is not "x"). `out` has LNV_FS_MAX_PATH_BYTES + 1 bytes.
+ * `to_os` makes the path for the system, with "\\?\" in front if it is one of a file, as lnv_os_path_ does; only for Windows.
  * *out_is_link, for a caller who does not want to touch such files, is also set after a failure. (files_save.c)
  */
 typedef LnvResult (*LnvOsPathFn_)(const char *path, LnvOsChar_ *out);

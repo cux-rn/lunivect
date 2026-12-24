@@ -5,6 +5,7 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
+#include "files_fixture.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
@@ -2172,6 +2173,135 @@ static void test_settings_save_while_open(void)
 }
 #endif
 
+#if defined(_WIN32)
+/* Loads and saves through the link: only `file`, where Windows itself would look, is read and made or changed. */
+static void st_check_through_(const FilesFolder *f, const char *link, const char *file, int64_t old)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvTrackingAllocator tr;
+    LnvAllocStats stats;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    char text[200];
+    int64_t v = 0;
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    if (old != 0) {
+        (void)snprintf(text, sizeof(text), "{\"version\":1,\"schema_version\":1,\"values\":{\"a\":%d}}", (int)old);
+        LNV_CHECK(files_write(files_in(f, file), text, strlen(text)));
+    }
+    LNV_CHECK_OK(lnv_settings_load_file(s, U, files_in(f, link), &rep));
+    LNV_CHECK(rep.file_missing == (old == 0));
+    LNV_CHECK(old == 0 || (lnv_settings_get_i64(s, "a", &v) == LNV_OK && v == old));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "b", 7));
+    if (lnv_settings_save_file(s, U, files_in(f, link)) != LNV_OK) lnv_test_failf(__FILE__, __LINE__, "'%s' was not saved", link);
+    memset(text, 0, sizeof(text));
+    if (files_read(files_in(f, file), text, sizeof(text) - 1u) <= 0 || strstr(text, "\"b\":7") == NULL) {
+        lnv_test_failf(__FILE__, __LINE__, "'%s' was not saved to '%s'", link, file);
+    }
+    LNV_CHECK(files_is_link(files_in(f, link)));
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &stats);
+    LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    LNV_CHECK(files_remove(files_in(f, file)));
+}
+
+/* The settings file is a link. Its target can have any form, and need not be there. */
+static void test_settings_through_links(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    static char text[3000];
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    FilesFolder f;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    size_t i;
+    int left;
+    LNV_REQUIRE(files_folder_begin(&f, "through"));
+    if (f.path[1] != ':' || !files_symlink("none", files_in(&f, "try"), false)) {
+        printf("  SKIP: no right to make symbolic links\n");
+        files_folder_end(&f);
+        return;
+    }
+    LNV_CHECK(files_remove(files_in(&f, "try")) && files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "dir/in")));
+
+    /* "x." is another file than "x", which stays as it is. */
+    LNV_CHECK(files_write(files_in(&f, "x"), "other", 5u) && files_symlink_raw("x.", true, files_in(&f, "dot")));
+    st_check_through_(&f, "dot", "x.", 5);
+    st_check_through_(&f, "dot", "x.", 0);
+    LNV_CHECK(files_read(files_in(&f, "x"), text, 5u) == 5 && memcmp(text, "other", 5u) == 0);
+    /* From the root of the volume. */
+    (void)snprintf(text, sizeof(text), "%s/dir/rooted", f.path + 2);
+    for (i = 0u; text[i] != '\0'; ++i) text[i] = text[i] == '/' ? '\\' : text[i];
+    LNV_CHECK(files_symlink_raw(text, true, files_in(&f, "rooted")));
+    st_check_through_(&f, "rooted", "dir/rooted", 5);
+    st_check_through_(&f, "rooted", "dir/rooted", 0);
+    /* The link is in a folder that is reached through a link, and through a junction: only the first one changes where ".." leads. */
+    LNV_CHECK(files_make_dir(files_in(&f, "far")) && files_junction(files_in(&f, "dir/in"), files_in(&f, "far/jun")));
+    LNV_CHECK(files_symlink("../dir/in", files_in(&f, "far/sym"), true) && files_symlink("../up", files_in(&f, "dir/in/link"), false));
+    st_check_through_(&f, "far/sym/link", "dir/up", 5);
+    st_check_through_(&f, "far/sym/link", "dir/up", 0);
+    st_check_through_(&f, "far/jun/link", "far/up", 5);
+    st_check_through_(&f, "far/jun/link", "far/up", 0);
+    /* The system takes nothing behind a zero. */
+    LNV_CHECK(files_symlink_raw("dir\\zero\1more", true, files_in(&f, "zero")));
+    st_check_through_(&f, "zero", "dir/zero", 5);
+    st_check_through_(&f, "zero", "dir/zero", 0);
+    /* A link to a link to a link. */
+    LNV_CHECK(files_symlink("dir/two", files_in(&f, "one"), false) && files_symlink("in/three", files_in(&f, "dir/two"), false));
+    LNV_CHECK(files_symlink("../last", files_in(&f, "dir/in/three"), false));
+    st_check_through_(&f, "one", "dir/last", 5);
+    st_check_through_(&f, "one", "dir/last", 0);
+    LNV_CHECK(files_is_link(files_in(&f, "dir/two")) && files_is_link(files_in(&f, "dir/in/three")));
+
+    /* The path itself begins with "\\\\?\\", and the target has "..". */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    (void)snprintf(text, sizeof(text), "\\\\?\\%s/dir/in/link", f.path);
+    for (i = 0u; text[i] != '\0'; ++i) text[i] = text[i] == '/' ? '\\' : text[i];
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, text));
+    LNV_CHECK(files_exists(files_in(&f, "dir/up")) && files_is_link(files_in(&f, "dir/in/link")) && files_remove(files_in(&f, "dir/up")));
+    /* In a circle, to a name that is none, to a folder: nothing is saved, and nothing is replaced. */
+    LNV_CHECK(files_symlink("c2", files_in(&f, "c1"), false) && files_symlink("c1", files_in(&f, "c2"), false));
+    LNV_CHECK(files_symlink("in", files_in(&f, "dir/folder"), true) && files_junction(files_in(&f, "dir/in"), files_in(&f, "junction")));
+    left = files_count(f.path) + files_count(files_in(&f, "dir")) + files_count(files_in(&f, "dir/in"));
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "c1")), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "dir/folder")), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "junction")), LNV_ERR_IO);
+    LNV_CHECK(files_is_link(files_in(&f, "c1")) && files_is_link(files_in(&f, "dir/folder")) && files_is_link(files_in(&f, "junction")));
+    LNV_CHECK_EQ_INT(files_count(f.path) + files_count(files_in(&f, "dir")) + files_count(files_in(&f, "dir/in")), left);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+
+    /* No memory at any point: it says so, and the file is there completely or not at all. */
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK && lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "a", 1));
+    for (i = 0u; r != LNV_OK; ++i) {
+        LNV_REQUIRE(i < 100u);
+        lnv_tracking_allocator_fail_after(&tr, (int64_t)i);
+        r = lnv_settings_save_file(s, U, files_in(&f, "one"));
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK(files_exists(files_in(&f, "dir/last")) == (r == LNV_OK) && files_is_link(files_in(&f, "one")));
+    }
+    LNV_CHECK(i > 3u);
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tr);
+    files_folder_end(&f);
+    LNV_CHECK(!files_exists(f.path));
+}
+#endif
+
 /* T5-PAR-03 changed the code that reads and writes JSON. Files of before mean the same; decimals are written shorter. */
 static void test_settings_text_of_before(void)
 {
@@ -2269,6 +2399,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.corrupt_file_without_backup", test_settings_corrupt_file_without_backup},
 #if defined(_WIN32)
     {"settings.save_while_open", test_settings_save_while_open},
+    {"settings.through_links", test_settings_through_links},
 #endif
 };
 LNV_TEST_SUITE_COUNT(settings);

@@ -60,8 +60,9 @@ int files_write_bad_names(const char *folder);
 #if defined(_WIN32)
 /* Runs this program again, without a window, with only the test `name` and LNV_TEST_CHILD=`text`. Its exit code, or -1. */
 int files_run_child(const char *name, const char *text);
-/* The target of a symbolic link as the system stores it ("\\??\\..."), for targets that files_symlink cannot express. */
-bool files_symlink_raw(const char *target, const char *path);
+/* The target of a symbolic link as the system stores it ("\\??\\..." if it is not `relative`), for targets that files_symlink
+ * cannot express. '\1' stands for a zero, '\2' for half of a character. */
+bool files_symlink_raw(const char *target, bool relative, const char *path);
 /* Opens a file or folder so that nobody else can. */
 void *files_hold(const char *path);
 /* Opens it for writing and deleting, and lets everybody else do the same. */

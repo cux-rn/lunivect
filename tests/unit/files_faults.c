@@ -57,10 +57,16 @@ static bool faulty_fails_(const char *name)
 
 #if defined(_WIN32)
 
+static const wchar_t *faulty_place_(const wchar_t *path)
+{
+    return files_faults.at != NULL && wcscmp(path, files_faults.at) == 0 ? files_faults.really : path;
+}
+
 static HANDLE faulty_CreateFileW_(const wchar_t *path, DWORD access, DWORD share, SECURITY_ATTRIBUTES *security, DWORD how, DWORD flags, HANDLE like)
 {
     HANDLE h;
     if (faulty_fails_("CreateFileW")) return INVALID_HANDLE_VALUE;
+    path = faulty_place_(path);
     h = CreateFileW(path, access, share, security, how, flags, like);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_CANT_ACCESS_FILE && files_faults.marks_work) {
         h = CreateFileW(path, access, share, security, how, flags | FILE_FLAG_OPEN_REPARSE_POINT, like);
@@ -144,7 +150,7 @@ static BOOL faulty_SetFileInformationByHandle_(HANDLE h, FILE_INFO_BY_HANDLE_CLA
 
 static DWORD faulty_GetFileAttributesW_(const wchar_t *path)
 {
-    return faulty_fails_("GetFileAttributesW") ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(path);
+    return faulty_fails_("GetFileAttributesW") ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(faulty_place_(path));
 }
 
 static BOOL faulty_WriteFile_(HANDLE h, const void *data, DWORD size, DWORD *done, OVERLAPPED *later)
@@ -164,7 +170,10 @@ static BOOL faulty_FlushFileBuffers_(HANDLE h)
 
 static DWORD faulty_GetFinalPathNameByHandleW_(HANDLE h, wchar_t *out, DWORD cap, DWORD flags)
 {
-    return faulty_fails_("GetFinalPathNameByHandleW") ? 0u : GetFinalPathNameByHandleW(h, out, cap, flags);
+    if (faulty_fails_("GetFinalPathNameByHandleW")) return 0u;
+    if (!files_faults.no_final_paths) return GetFinalPathNameByHandleW(h, out, cap, flags);
+    SetLastError(ERROR_INVALID_FUNCTION);
+    return 0u;
 }
 
 static BOOL faulty_DeviceIoControl_(HANDLE h, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *got, OVERLAPPED *later)

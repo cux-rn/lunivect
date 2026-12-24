@@ -33,39 +33,52 @@ static bool files_is_sep_(LnvOsChar_ c)
 
 /* ==== Links ========================================================================== */
 
-/* `target`, relative to the folder of `path`, in the place of `path`. */
-static LnvResult files_join_(char *path, const char *target, size_t len)
+#if defined(LNV_PLATFORM_WINDOWS)
+
+/* UTF-8 of a path from the system, which begins with "\\?\" or, in a link, with "\??\". Always with the first of these, because
+ * all names are literal there: without it the system would take "x." for "x". */
+static LnvResult files_from_system_(const wchar_t *w, size_t n, char *out, size_t *out_len)
 {
-    size_t n = strlen(path);
-    while (n > 0u && !files_is_sep_((LnvOsChar_)(unsigned char)path[n - 1u])) --n;       /* with the separator */
-    if (n + len > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
-    memcpy(path + n, target, len);
-    path[n + len] = '\0';
+    LnvResult r;
+    if (n < 4u || w[0] != L'\\' || w[2] != L'?' || w[3] != L'\\') return LNV_ERR_NOT_FOUND;
+    r = lnv_utf16_to_utf8((const uint16_t *)w, n, out, LNV_FS_MAX_PATH_BYTES, out_len);
+    if (r != LNV_OK) return r == LNV_ERR_LIMIT_EXCEEDED ? r : LNV_ERR_INVALID_ARGUMENT;
+    out[1] = '\\';
+    out[*out_len] = '\0';
     return LNV_OK;
 }
 
-#if defined(LNV_PLATFORM_WINDOWS)
-
-/* UTF-8 of a path from the system. "\\?\C:\a" and "\??\C:\a" lose what is in front of the drive, "\\?\UNC\server\a" is
- * "\\server\a"; everything else, as "\??\Volume{...}\a", stays a path that begins with "\\?\". */
-static LnvResult files_from_system_(const wchar_t *w, size_t n, char *out, size_t *out_len)
+/* Length of the root of such a path, without the separator: "\\?\C:", "\\?\Volume{...}", "\\?\UNC\server\share". */
+static size_t files_root_(const char *path)
 {
-    size_t front = 0u;
-    if (n >= 4u && w[0] == L'\\' && (w[1] == L'\\' || w[1] == L'?') && w[2] == L'?' && w[3] == L'\\') {
-        w += 4;
-        n -= 4u;
-        if (n >= 4u && memcmp(w, L"UNC\\", 4u * sizeof(wchar_t)) == 0) {
-            w += 3;
-            n -= 3u;
-            front = 1u;
-        } else if (n < 2u || w[1] != L':') {
-            front = 4u;
-        }
-        memcpy(out, front == 1u ? "\\" : "\\\\?\\", front);
+    size_t n = 4u, more = strncmp(path + 4, "UNC\\", 4u) == 0 ? 2u : 0u;
+    for (; path[n] != '\0'; ++n) {
+        if (path[n] == '\\' && more-- == 0u) break;
     }
-    if (lnv_utf16_to_utf8((const uint16_t *)w, n, out + front, LNV_FS_MAX_PATH_BYTES - front, out_len) != LNV_OK) return LNV_ERR_LIMIT_EXCEEDED;
-    *out_len += front;
-    out[*out_len] = '\0';
+    return n;
+}
+
+/* Goes on from the folder path[0..n) along `target`, as the system does in a link: "." and ".." are taken out of the text, every
+ * other name is literal. `root`: length of what ".." cannot leave. */
+static LnvResult files_walk_(char *path, size_t root, size_t n, const char *target, size_t len)
+{
+    size_t i, end;
+    for (i = 0u; i < len; i = end + 1u) {
+        const char *name = target + i;
+        for (end = i; end < len && !files_is_sep_((LnvOsChar_)(unsigned char)target[end]); ++end) {}
+        if (end == i || (end - i == 1u && name[0] == '.')) continue;
+        if (end - i == 2u && name[0] == '.' && name[1] == '.') {
+            if (n <= root) return LNV_ERR_NOT_FOUND;
+            while (path[--n] != '\\') {}
+            continue;
+        }
+        if (n + 1u + (end - i) > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+        path[n++] = '\\';
+        memcpy(path + n, name, end - i);
+        n += end - i;
+    }
+    if (n == root && n < LNV_FS_MAX_PATH_BYTES) path[n++] = '\\';
+    path[n] = '\0';
     return LNV_OK;
 }
 
@@ -77,106 +90,145 @@ typedef struct FilesSymlink_ {
     WCHAR text[1];
 } FilesSymlink_;
 
-/* Puts the target of the link `os` in the place of `path`; the text in `os` is lost. *out_is_link: it is a symbolic link. */
-static LnvResult files_link_target_(wchar_t *os, char *path, bool *out_is_link)
+typedef enum FilesLinkKind_ {
+    FILES_NO_LINK_,             /* or nothing is there */
+    FILES_OTHER_LINK_,          /* a junction, or a file that is somewhere else */
+    FILES_RELATIVE_LINK_,       /* symbolic links */
+    FILES_ABSOLUTE_LINK_
+} FilesLinkKind_;
+
+/* The target of a symbolic link, as in files_from_system_ if it is absolute. `target`: LNV_FS_MAX_PATH_BYTES + 1 bytes. */
+static LnvResult files_read_link_(const wchar_t *os, char *target, size_t *out_len, FilesLinkKind_ *out_kind)
 {
     union { FilesSymlink_ link; unsigned char bytes[MAXIMUM_REPARSE_DATA_BUFFER_SIZE]; } u;
-    char target[LNV_FS_MAX_PATH_BYTES + 1u];
-    size_t len = 0u;
-    DWORD got = 0u, error = 0u, n = 1u;
-    LnvResult r;
-    HANDLE h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    const wchar_t *text;
+    const DWORD attributes = GetFileAttributesW(os);
+    size_t n = 0u;
+    DWORD got = 0u;
+    LnvResult r = LNV_OK;
+    HANDLE h;
+    *out_kind = FILES_NO_LINK_;
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        r = lnv_os_result_(GetLastError());
+        return r == LNV_ERR_NOT_FOUND ? LNV_OK : r;     /* after anything else it may be a link */
+    }
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u) return LNV_OK;
+    *out_kind = FILES_OTHER_LINK_;
+    h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return lnv_os_result_(GetLastError());
-    if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0u, &u, (DWORD)sizeof(u), &got, NULL)) error = GetLastError();
-    *out_is_link = error == 0u && got >= sizeof(FilesSymlink_) && u.link.tag == IO_REPARSE_TAG_SYMLINK &&
-                   offsetof(FilesSymlink_, text) + u.link.target_offset + (size_t)u.link.target_bytes <= got;
-    /* ".." in a target goes up from where the link really is, not from the folder it was reached through. */
-    if (*out_is_link && (u.link.flags & 1u) != 0u) {
-        n = GetFinalPathNameByHandleW(h, os, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-        if (n == 0u) error = GetLastError();
-    }
+    if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0u, &u, (DWORD)sizeof(u), &got, NULL)) r = lnv_os_result_(GetLastError());
     (void)CloseHandle(h);
-    if (error != 0u) return lnv_os_result_(error);
-    if (!*out_is_link) return LNV_OK;
-    if ((u.link.flags & 1u) != 0u) {
-        if (n >= LNV_OS_PATH_CHARS_) return LNV_ERR_LIMIT_EXCEEDED;
-        r = files_from_system_(os, n, path, &len);
+    if (r != LNV_OK || got < sizeof(FilesSymlink_) || u.link.tag != IO_REPARSE_TAG_SYMLINK ||
+        offsetof(FilesSymlink_, text) + u.link.target_offset + (size_t)u.link.target_bytes > got) return r;
+    text = (const wchar_t *)(const void *)(u.bytes + offsetof(FilesSymlink_, text) + u.link.target_offset);
+    while (n < u.link.target_bytes / sizeof(wchar_t) && text[n] != 0) ++n;      /* the system stops there, too */
+    *out_kind = (u.link.flags & 1u) != 0u ? FILES_RELATIVE_LINK_ : FILES_ABSOLUTE_LINK_;
+    if (*out_kind == FILES_ABSOLUTE_LINK_) return files_from_system_(text, n, target, out_len);
+    r = lnv_utf16_to_utf8((const uint16_t *)text, n, target, LNV_FS_MAX_PATH_BYTES, out_len);
+    return r == LNV_OK || r == LNV_ERR_LIMIT_EXCEEDED ? r : LNV_ERR_INVALID_ARGUMENT;
+}
+
+/* Follows all symbolic links in `path`, which begins with "\\?\", in its place; the text in `os` is lost. The folders matter
+ * for "..", and as in Windows itself a junction is a folder like any other there: ".." leads back to where the junction is. */
+static LnvResult files_follow_(char *path, wchar_t *os)
+{
+    char target[LNV_FS_MAX_PATH_BYTES + 1u];
+    size_t root = files_root_(path), n = root, end, len = 0u, rest;
+    uint32_t links = 0u;
+    while (path[n] != '\0') {
+        FilesLinkKind_ kind;
+        LnvResult r;
+        for (end = n + 1u; path[end] != '\0' && path[end] != '\\'; ++end) {}
+        (void)lnv_utf8_to_utf16(path, end, (uint16_t *)os, LNV_OS_PATH_CHARS_ - 1u, &len);
+        os[len] = 0;
+        r = files_read_link_(os, target, &len, &kind);
         if (r != LNV_OK) return r;
+        if (kind < FILES_RELATIVE_LINK_) {
+            n = end;
+            continue;
+        }
+        if (++links > FILES_LINKS_MAX_) return LNV_ERR_NOT_FOUND;       /* in a circle */
+        rest = strlen(path + end);
+        if (len + rest > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+        memcpy(target + len, path + end, rest + 1u);
+        len += rest;
+        if (kind == FILES_ABSOLUTE_LINK_) {
+            root = files_root_(target);
+            memcpy(path, target, root);
+            r = files_walk_(path, root, root, target + root, len - root);
+        } else {
+            r = files_walk_(path, root, target[0] == '\\' ? root : n, target, len);      /* from the root of the volume, or from here */
+        }
+        if (r != LNV_OK) return r;
+        n = root;
     }
-    r = files_from_system_((const wchar_t *)(const void *)(u.bytes + offsetof(FilesSymlink_, text) + u.link.target_offset),
-                           u.link.target_bytes / sizeof(wchar_t), target, &len);
-    if (r != LNV_OK) return r;
-    if ((u.link.flags & 1u) != 0u) return files_join_(path, target, len);
-    memcpy(path, target, len + 1u);
     return LNV_OK;
 }
 
-/* One step on the way, in the place of `path`. *out_again: there can be more. */
-static LnvResult files_resolve_step_(char *path, LnvOsPathFn_ to_os, bool *out_is_link, bool *out_again)
+LnvResult lnv_os_resolve_(const char *path, LnvOsPathFn_ to_os, char *out, bool *out_is_link)
 {
     wchar_t os[LNV_OS_PATH_CHARS_];
-    DWORD attributes, n, error;
+    const size_t size = strlen(path) + 1u;
+    size_t len = 0u;
+    FilesLinkKind_ kind = FILES_NO_LINK_;
+    DWORD n = 0u, error;
     HANDLE h;
-    LnvResult r = to_os(path, os);
+    LnvResult r = size > LNV_FS_MAX_PATH_BYTES + 1u ? LNV_ERR_LIMIT_EXCEEDED : to_os(path, os);
+    *out_is_link = false;
     if (r != LNV_OK) return r;
-    attributes = GetFileAttributesW(os);
-    if (attributes == INVALID_FILE_ATTRIBUTES) {
-        r = lnv_os_result_(GetLastError());         /* not found is fine; after anything else it may be a link */
-        return r == LNV_ERR_NOT_FOUND ? LNV_OK : r;
+    r = files_read_link_(os, out, &len, &kind);
+    if (kind == FILES_NO_LINK_) {
+        memcpy(out, path, size);
+        return r;
     }
-    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u) return LNV_OK;
+    *out_is_link = kind != FILES_OTHER_LINK_;
+    /* If it leads to something, the system says where that is; not on a volume whose driver cannot (some RAM disks). */
     h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     error = GetLastError();
-    r = files_link_target_(os, path, out_is_link);
     if (h != INVALID_HANDLE_VALUE) {
-        /* All the way at once; one by one on a volume whose driver cannot say (some RAM disks). */
-        size_t len;
         n = GetFinalPathNameByHandleW(h, os, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
         error = GetLastError();
         (void)CloseHandle(h);
-        if (n != 0u) return n < LNV_OS_PATH_CHARS_ ? files_from_system_(os, n, path, &len) : LNV_ERR_LIMIT_EXCEEDED;
+        if (n != 0u) return n < LNV_OS_PATH_CHARS_ ? files_from_system_(os, n, out, &len) : LNV_ERR_LIMIT_EXCEEDED;
     }
-    /* Or it leads nowhere, or to a link that does. */
-    *out_again = r == LNV_OK && *out_is_link;
-    return r == LNV_OK && !*out_is_link ? lnv_os_result_(error) : r;
+    if (r == LNV_OK && kind == FILES_OTHER_LINK_) r = lnv_os_result_(error);
+    if (r == LNV_OK) r = to_os(path, os);
+    if (r == LNV_OK) r = files_from_system_(os, wcslen(os), out, &len);
+    return r == LNV_OK ? files_follow_(out, os) : r;
 }
 
 #else
 
-static LnvResult files_resolve_step_(char *path, LnvOsPathFn_ to_os, bool *out_is_link, bool *out_again)
-{
-    char target[LNV_FS_MAX_PATH_BYTES + 1u];
-    struct stat st;
-    ssize_t n;
-    LNV_UNUSED(to_os);
-    if (lstat(path, &st) != 0) return errno == ENOENT ? LNV_OK : lnv_os_result_((uint32_t)errno);
-    if (!S_ISLNK(st.st_mode)) return LNV_OK;
-    *out_is_link = *out_again = true;
-    n = readlink(path, target, sizeof(target));
-    if (n < 0) return lnv_os_result_((uint32_t)errno);
-    if ((size_t)n == sizeof(target)) return LNV_ERR_LIMIT_EXCEEDED;
-    if (target[0] == '/') path[0] = '\0';
-    return files_join_(path, target, (size_t)n);
-}
-
-#endif
-
 LnvResult lnv_os_resolve_(const char *path, LnvOsPathFn_ to_os, char *out, bool *out_is_link)
 {
-    const size_t len = strlen(path);
+    char target[LNV_FS_MAX_PATH_BYTES + 1u];
+    size_t len = strlen(path);
     uint32_t i;
+    LNV_UNUSED(to_os);
     *out_is_link = false;
     if (len > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     memcpy(out, path, len + 1u);
     for (i = 0u; i <= FILES_LINKS_MAX_; ++i) {
-        bool is_link = false, again = false;
-        const LnvResult r = files_resolve_step_(out, to_os, &is_link, &again);
-        if (i == 0u) *out_is_link = is_link;
-        if (r != LNV_OK || !again) return r;
+        struct stat st;
+        ssize_t n;
+        if (lstat(out, &st) != 0) return errno == ENOENT ? LNV_OK : lnv_os_result_((uint32_t)errno);
+        if (!S_ISLNK(st.st_mode)) return LNV_OK;
+        *out_is_link = true;
+        n = readlink(out, target, sizeof(target));
+        if (n < 0) return lnv_os_result_((uint32_t)errno);
+        if ((size_t)n == sizeof(target)) return LNV_ERR_LIMIT_EXCEEDED;
+        /* Relative to the folder of the link. The system looks after "..". */
+        len = target[0] == '/' ? 0u : strlen(out);
+        while (len > 0u && out[len - 1u] != '/') --len;
+        if (len + (size_t)n > LNV_FS_MAX_PATH_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+        memcpy(out + len, target, (size_t)n);
+        out[len + (size_t)n] = '\0';
     }
     return LNV_ERR_NOT_FOUND;       /* in a circle */
 }
+
+#endif
 
 /* ==== Saving ========================================================================= */
 

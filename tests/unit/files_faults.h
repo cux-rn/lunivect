@@ -53,6 +53,8 @@ typedef struct FilesFaults {
     int slept;              /* Windows: Sleep, which does not wait here */
     bool no_ids;            /* Windows: folders cannot be listed with ids, as on some network drives */
     const uint64_t *id;     /* Windows: the two halves of the id that every file has */
+    const wchar_t *at, *really;     /* Windows: what seems to be at the first path is at the second one */
+    bool no_final_paths;    /* Windows: GetFinalPathNameByHandleW does not work, as on some RAM disks */
     bool marks_work;        /* Windows: somebody handles the reparse points of files_mark */
     void *through;          /* Windows: the last handle that was opened to follow reparse points, as long as it is open */
 } FilesFaults;
@@ -72,5 +74,8 @@ LnvResult faulty_fs_remove(const char *path);
 LnvResult faulty_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 LnvResult faulty_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
 LnvResult faulty_fs_current_dir(LnvStrBuf *out);
+#if defined(_WIN32)
+LnvResult faulty_os_resolve_(const char *path, LnvResult (*to_os)(const char *path, wchar_t *out), char *out, bool *out_is_link);
+#endif
 
 #endif

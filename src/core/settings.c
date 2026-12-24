@@ -1247,12 +1247,12 @@ static LnvResult st_path_result_(LnvResult r)
     return r == LNV_OK || r == LNV_ERR_INVALID_ARGUMENT || r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_ERR_IO;
 }
 
-/* The file that the system finds for this text, as always here. */
+/* The file that the system finds for this text, as always here, with "\\?\" in front. */
 static LnvResult st_os_path_(const char *path, LnvOsChar_ *out)
 {
 #if defined(_WIN32)
     LnvOsPath_ os;
-    LnvResult r = lnv_os_path_system_(lnv_default_allocator(), path, false, &os);
+    LnvResult r = lnv_os_path_system_(lnv_default_allocator(), path, true, &os);
     if (r == LNV_OK && os.len >= LNV_OS_PATH_CHARS_) r = LNV_ERR_LIMIT_EXCEEDED;
     if (r == LNV_OK) memcpy(out, os.text, (os.len + 1u) * sizeof(wchar_t));
     lnv_os_path_free_(&os);

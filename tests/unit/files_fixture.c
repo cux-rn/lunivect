@@ -158,19 +158,21 @@ int files_run_child(const char *name, const char *text)
     return (int)code;
 }
 
-bool files_symlink_raw(const char *target, const char *path)
+bool files_symlink_raw(const char *target, bool relative, const char *path)
 {
     static BYTE raw[20 + 2 * sizeof(WCHAR) * 1024];
     WCHAR to[1024];
     const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, to, 1024) - 1;
     const USHORT bytes = (USHORT)((unsigned)n * sizeof(WCHAR));
-    DWORD tag = IO_REPARSE_TAG_SYMLINK, done = 0u;
+    const DWORD tag = IO_REPARSE_TAG_SYMLINK, flags = relative ? 1u : 0u;
+    DWORD done = 0u;
     USHORT head[6];
     BOOL ok;
     HANDLE h;
+    int i;
     /* A real link first, because that needs a right which FSCTL_SET_REPARSE_POINT does not say it is missing. */
     if (n <= 0 || !files_symlink("nothing", path, false)) return false;
-    memset(raw, 0, sizeof(raw));
+    for (i = 0; i < n; ++i) to[i] = to[i] == 1 ? 0 : to[i] == 2 ? (WCHAR)0xD800 : to[i];
     head[0] = (USHORT)(12u + 2u * bytes);
     head[1] = 0u;
     head[2] = 0u;
@@ -178,7 +180,8 @@ bool files_symlink_raw(const char *target, const char *path)
     head[4] = bytes;
     head[5] = bytes;
     memcpy(raw, &tag, 4u);
-    memcpy(raw + 4, head, 12u);                 /* then the flags: 0, absolute */
+    memcpy(raw + 4, head, 12u);
+    memcpy(raw + 16, &flags, 4u);
     memcpy(raw + 20, to, bytes);
     memcpy(raw + 20 + bytes, to, bytes);
     h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);

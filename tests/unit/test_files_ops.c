@@ -1045,7 +1045,7 @@ static void test_write_links(void)
     LNV_CHECK(fo_has(files_in(&f, "dir/doc"), "4") && files_is_link(files_in(&f, "chain")) && files_is_link(files_in(&f, "dir/in/rel")));
     /* The same through a folder that is a link: ".." goes up from where the link is. */
     LNV_CHECK(files_make_dir(files_in(&f, "far")) && files_make_dir(files_in(&f, "far/away")));
-    LNV_CHECK(files_junction(files_in(&f, "dir/in"), files_in(&f, "far/away/in")) && files_remove(files_in(&f, "dir/doc")));
+    LNV_CHECK(files_symlink("../../dir/in", files_in(&f, "far/away/in"), true) && files_remove(files_in(&f, "dir/doc")));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "far/away/in/rel"), "5", 1u, T_FOLLOW));
     LNV_CHECK(fo_has(files_in(&f, "dir/doc"), "5") && files_count(files_in(&f, "far/away")) == 1);
 
@@ -1091,7 +1091,7 @@ static void test_write_links(void)
         for (i = 0u; target[i] != '\0'; ++i) {
             if (target[i] == '/') target[i] = '\\';
         }
-        LNV_CHECK(files_symlink_raw(target, files_in(&f, "by_id")));
+        LNV_CHECK(files_symlink_raw(target, false, files_in(&f, "by_id")));
         LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "by_id"), "8", 1u, T_REPLACE | T_FOLLOW), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK(files_is_link(files_in(&f, "by_id")) && !files_exists(files_in(&f, "dir/by_id")));
         LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
@@ -1106,25 +1106,211 @@ static void test_write_links(void)
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "by_id"), "8", 1u, T_REPLACE | T_FOLLOW));
         LNV_CHECK(fo_has(files_in(&f, "dir/by_id"), "8") && files_is_link(files_in(&f, "by_id")));
         /* Some drivers do not know the final path of a file. Then the links are followed one by one. */
-        {
-            int at, seen = 0;
-            for (at = 1;; ++at) {
-                LnvResult r;
-                files_faults_reset(at, ERROR_INVALID_FUNCTION);
-                r = faulty_fs_write_all(files_in(&f, "abs"), "9", 1u, T_REPLACE | T_FOLLOW);
-                if (files_faults.failed == NULL) break;
-                if (strcmp(files_faults.failed, "GetFinalPathNameByHandleW") != 0) continue;
-                ++seen;
-                LNV_CHECK_OK(r);
-                LNV_CHECK(files_is_link(files_in(&f, "abs")) && fo_has(files_in(&f, "dir/doc"), "9") && fo_put(files_in(&f, "dir/doc"), "-"));
-            }
-            LNV_CHECK_EQ_INT(seen, 1);
-            files_faults_reset(0, 0u);
-        }
+        files_faults_reset(0, 0u);
+        files_faults.no_final_paths = true;
+        LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "abs"), "9", 1u, T_REPLACE | T_FOLLOW));
+        LNV_CHECK(files_is_link(files_in(&f, "abs")) && fo_has(files_in(&f, "dir/doc"), "9"));
+        LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "far/away/in/rel"), "10", 2u, T_REPLACE | T_FOLLOW));
+        LNV_CHECK(files_is_link(files_in(&f, "dir/in/rel")) && fo_has(files_in(&f, "dir/doc"), "10"));
+        LNV_CHECK(files_faults.open == 0);
+        /* A junction is no link to a file, even if it leads nowhere: it is not replaced. */
+        LNV_CHECK(files_make_dir(files_in(&f, "gone")) && files_junction(files_in(&f, "gone"), files_in(&f, "jun")));
+        LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "jun"), "9", 1u, T_REPLACE | T_FOLLOW), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_remove(files_in(&f, "gone")));
+        LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "jun"), "9", 1u, T_REPLACE | T_FOLLOW), LNV_ERR_NOT_FOUND);
+        LNV_CHECK(files_is_link(files_in(&f, "jun")) && !files_exists(files_in(&f, "gone")));
+        files_faults_reset(0, 0u);
     }
 #endif
     fo_leave(&f);
 }
+
+#if defined(_WIN32)
+static LnvResult fo_resolve(const char *link, char *out)
+{
+    bool is_link = false;
+    const LnvResult r = lnv_os_resolve_(link, lnv_os_path_, out, &is_link);
+    LNV_CHECK(is_link);
+    return r;
+}
+
+/* Where Windows itself makes the file if it is opened through the link: "\\\\?\\...", or "" if it does not take the link. */
+static void fo_let_system_make(const char *link, char *out, size_t cap)
+{
+    static WCHAR wide[FILES_PATH_MAX];
+    FILE_DISPOSITION_INFO gone;
+    DWORD n = 0u;
+    HANDLE h;
+    out[0] = '\0';
+    (void)lnv_os_path_(link, wide);
+    h = CreateFileW(wide, GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0u, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    n = GetFinalPathNameByHandleW(h, wide, FILES_PATH_MAX, 0u);
+    gone.DeleteFile = TRUE;
+    LNV_CHECK(n > 0u && n < FILES_PATH_MAX && WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)cap, NULL, NULL) > 0);
+    LNV_CHECK(SetFileInformationByHandle(h, FileDispositionInfo, &gone, (DWORD)sizeof(gone)));
+    LNV_CHECK(CloseHandle(h));
+}
+
+/* `path` with the name of its folder as the system writes it: the same file has only one such path. */
+static bool fo_real_folder(char *path, size_t cap)
+{
+    static WCHAR wide[FILES_PATH_MAX];
+    char *const name = strrchr(path, '\\');
+    char last[80];
+    DWORD n;
+    HANDLE h;
+    if (name == NULL || strlen(name) >= sizeof(last)) return false;
+    memcpy(last, name, strlen(name) + 1u);
+    name[0] = '\0';
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, FILES_PATH_MAX) == 0) return false;
+    h = CreateFileW(wide, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    n = GetFinalPathNameByHandleW(h, wide, FILES_PATH_MAX, 0u);
+    (void)CloseHandle(h);
+    if (n == 0u || n >= FILES_PATH_MAX || WideCharToMultiByte(CP_UTF8, 0, wide, -1, path, (int)(cap - sizeof(last)), NULL, NULL) == 0) return false;
+    memcpy(path + strlen(path), last, strlen(last) + 1u);
+    return true;
+}
+
+/* All forms of targets, for files that are not there: a file is saved where Windows itself would make it. Only Windows makes
+ * files here, in the folder of the test. '$' stands for this folder, '~' for the same without the drive. */
+static void test_link_forms(void)
+{
+    static const struct { const char *folder, *target; bool relative; const char *wanted; } forms[] = {
+        {"dir", "x", true, NULL},
+        {"dir", "x.", true, NULL},              /* another file than "x" */
+        {"dir", "x ", true, NULL},
+        {"dir", "NUL", true, NULL},             /* a file, too */
+        {"dir", ".\\x", true, NULL},
+        {"dir", "..\\x", true, NULL},
+        {"dir", "..\\no\\..\\x", true, NULL},
+        {"dir", "in\\..\\x", true, NULL},       /* the text counts, not where "in" leads */
+        {"dir", "..\\far\\in\\..\\x", true, NULL},
+        {"dir", "in\\\\x", true, NULL},
+        {"dir", "in\\...", true, NULL},
+        {"dir", "x\\", true, NULL},
+        {"dir", "x\\.", true, NULL},
+        {"dir", "x\1z", true, NULL},
+        {"dir", "~\\x", true, NULL},
+        {"dir", "\\~\\dir\\..\\x.", true, NULL},
+        {"dir/in", "..\\x", true, NULL},
+        {"far/in", "..\\x", true, NULL},        /* "far/in" is a junction: up from there is "far" */
+        {"far/in", "..\\..\\x", true, NULL},
+        {"far/rel", "..\\x", true, NULL},       /* a link to "dir/in": up from there is "dir" */
+        {"far/rel", "..\\..\\x", true, NULL},
+        {"far/abs", "..\\x", true, NULL},
+        {"far/in/deep", "..\\x", true, NULL},   /* "dir/in/deep", another junction */
+        {"far/in/up", "..\\x", true, NULL},     /* a link to "..\\far" there: as it is reached through "far/in", not the same */
+        {"dir", "..\\far\\rel\\x", true, NULL},
+        {"dir", "~\\far\\abs\\x", true, NULL},
+        {"dir", "\\??\\$\\x", false, NULL},
+        {"dir", "\\??\\$\\x.", false, NULL},
+        {"dir", "\\??\\$\\x\\", false, NULL},
+        /* Windows does not take these; what they mean is clear. */
+        {"dir", "../x", true, "$\\x"},
+        {"dir", "\\??\\$\\dir\\..\\x", false, "$\\x"},
+        {"dir", "\\??\\$/dir/./x", false, "$\\dir\\x"},
+        {"dir", "\\\\?\\$\\x", false, "$\\x"},
+        /* And here it is not. */
+        {"dir", "..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\x", true, ""},
+        {"dir", "\\??\\$\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\x", false, ""},
+        {"dir", "$\\x", false, ""}};
+    static char base[1200], target[1400], link[FILES_PATH_MAX], real[LNV_FS_MAX_PATH_BYTES + 1u], made[FILES_PATH_MAX];
+    static WCHAR wide[LNV_OS_PATH_CHARS_];
+    FilesFolder f;
+    HANDLE h;
+    size_t i, k, n;
+    LNV_REQUIRE(fo_enter(&f, "forms"));
+    LNV_CHECK(files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "dir/in")) && files_make_dir(files_in(&f, "far")));
+    LNV_CHECK(files_make_dir(files_in(&f, "far/far")) && files_junction(files_in(&f, "dir/in"), files_in(&f, "far/in")));
+    LNV_CHECK(files_junction(files_in(&f, "far"), files_in(&f, "dir/in/deep")));
+    /* The name of the folder as Windows writes it, which "..." from the environment need not be: "D:\\...". */
+    h = CreateFileW(L".", 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE && GetFinalPathNameByHandleW(h, wide, 1200u, 0u) - 7u < 1000u && wide[5] == L':');
+    LNV_CHECK(CloseHandle(h) && WideCharToMultiByte(CP_UTF8, 0, wide + 4, -1, base, (int)sizeof(base), NULL, NULL) > 0);
+    if (!files_symlink("x", files_in(&f, "try"), false)) {
+        printf("  SKIP: no right to make symbolic links\n");
+        fo_leave(&f);
+        return;
+    }
+    LNV_CHECK(files_symlink("../dir/in", files_in(&f, "far/rel"), true) && files_symlink("../far", files_in(&f, "dir/in/up"), true));
+    LNV_CHECK(files_symlink(files_in(&f, "dir/in"), files_in(&f, "far/abs"), true));
+    for (i = 0u; i < LNV_ARRAY_COUNT(forms); ++i) {
+        const char *in = forms[i].target;
+        LnvResult r;
+        for (k = 0u; *in != '\0'; ++in) {
+            if (*in == '$' || *in == '~') k += (size_t)snprintf(target + k, sizeof(target) - k, "%s", base + (*in == '~' ? 2 : 0));
+            else target[k++] = *in;
+        }
+        target[k] = '\0';
+        (void)snprintf(link, sizeof(link), "%s/%s/link%u", f.path, forms[i].folder, (unsigned)i);
+        LNV_REQUIRE(files_symlink_raw(target, forms[i].relative, link));
+        n = (size_t)files_count(files_in(&f, "dir")) + (size_t)files_count(f.path);
+        r = fo_resolve(link, real);
+        LNV_CHECK_EQ_U64((size_t)files_count(files_in(&f, "dir")) + (size_t)files_count(f.path), n);        /* only looks */
+        fo_let_system_make(link, made, sizeof(made));
+        LNV_CHECK((made[0] == '\0') == (forms[i].wanted != NULL));
+        if (forms[i].wanted != NULL && forms[i].wanted[0] != '\0') (void)snprintf(made, sizeof(made), "\\\\?\\%s%s", base, forms[i].wanted + 1);
+        if (made[0] == '\0' ? r == LNV_OK : r != LNV_OK || !fo_real_folder(real, sizeof(real)) || strcmp(real, made) != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "'%s' in %s: %d, '%s' instead of '%s'", target, forms[i].folder, (int)r, r == LNV_OK ? real : "", made);
+        }
+    }
+    LNV_CHECK_EQ_INT(files_count(f.path), 3);         /* "dir", "far", "try" */
+    LNV_REQUIRE(files_symlink_raw("x\2", true, files_in(&f, "odd")));        /* a name that has no UTF-8 */
+    LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "odd"), real), LNV_ERR_INVALID_ARGUMENT);
+    LNV_REQUIRE(files_symlink_raw(".\\odder", true, files_in(&f, "odder")) && files_symlink_raw("odder\\x", true, files_in(&f, "oddest")));
+    LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "odder"), real), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "oddest"), real), LNV_ERR_NOT_FOUND);
+
+    /* The link seems to be somewhere else: directly in a root, on a share. Nothing is made. */
+    {
+        static const struct { const wchar_t *link; const char *target, *wanted; } places[] = {
+            {L"\\\\?\\C:\\lnv_link", "lnv_none", "\\\\?\\C:\\lnv_none"},
+            {L"\\\\?\\C:\\lnv_link", ".", "\\\\?\\C:\\"},
+            {L"\\\\?\\C:\\lnv_link", "..\\lnv_none", NULL},
+            {L"\\\\?\\C:\\lnv_a\\link", "..\\lnv_none", "\\\\?\\C:\\lnv_none"},
+            {L"\\\\?\\C:\\lnv_a\\link", "\\lnv_none", "\\\\?\\C:\\lnv_none"},
+            {L"\\\\?\\UNC\\localhost\\lnv_none\\a\\link", "\\x", "\\\\?\\UNC\\localhost\\lnv_none\\x"},
+            {L"\\\\?\\UNC\\localhost\\lnv_none\\a\\link", "..\\x", "\\\\?\\UNC\\localhost\\lnv_none\\x"},
+            {L"\\\\?\\UNC\\localhost\\lnv_none\\a\\link", "..\\..\\x", NULL}};
+        for (i = 0u; i < LNV_ARRAY_COUNT(places); ++i) {
+            LnvResult r;
+            bool is_link = false;
+            (void)snprintf(link, sizeof(link), "%s/place%u", f.path, (unsigned)i);
+            LNV_REQUIRE(files_symlink_raw(places[i].target, true, link) && lnv_os_path_(link, wide) == LNV_OK);
+            LNV_REQUIRE(WideCharToMultiByte(CP_UTF8, 0, places[i].link, -1, target, (int)sizeof(target), NULL, NULL) > 0);
+            files_faults_reset(0, 0u);
+            files_faults.at = places[i].link;
+            files_faults.really = wide;
+            files_faults.no_final_paths = true;
+            r = faulty_os_resolve_(target, lnv_os_path_, real, &is_link);
+            LNV_CHECK(is_link && files_faults.open == 0);
+            if (places[i].wanted == NULL ? r != LNV_ERR_NOT_FOUND : r != LNV_OK || strcmp(real, places[i].wanted) != 0) {
+                lnv_test_failf(__FILE__, __LINE__, "place %u: %d, '%s'", (unsigned)i, (int)r, real);
+            }
+        }
+    }
+    /* The longest path, and one more character. */
+    for (i = 0u; i < 2u; ++i) {
+        static WCHAR at[LNV_FS_MAX_PATH_BYTES + 1u];
+        static char far_away[LNV_FS_MAX_PATH_BYTES + 1u];
+        bool is_link = false;
+        for (k = 0u; k < LNV_FS_MAX_PATH_BYTES - 6u; ++k) far_away[k] = k < 7u ? "\\\\?\\C:\\"[k] : k % 100u == 0u ? '\\' : 'n';
+        memcpy(far_away + k, "\\l", 3u);
+        for (k = 0u; k <= strlen(far_away); ++k) at[k] = (WCHAR)far_away[k];
+        (void)snprintf(link, sizeof(link), "%s/long%u", f.path, (unsigned)i);
+        LNV_REQUIRE(files_symlink_raw(i == 0u ? "12345" : "123456", true, link) && lnv_os_path_(link, wide) == LNV_OK);
+        files_faults_reset(0, 0u);
+        files_faults.at = at;
+        files_faults.really = wide;
+        LNV_CHECK_EQ_INT(faulty_os_resolve_(far_away, lnv_os_path_, real, &is_link), i == 0u ? LNV_OK : LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(i == 1u || strlen(real) == LNV_FS_MAX_PATH_BYTES);
+    }
+    files_faults_reset(0, 0u);
+    fo_leave(&f);
+}
+#endif
 
 /* LNV_TEST_SMALL_VOLUME: a folder on a volume with less than 8 MiB, made for this. Never a real disk. */
 static void test_no_space(void)
@@ -1668,6 +1854,9 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.write_temp", test_write_temp},
     {"files_ops.write_race", test_write_race},
     {"files_ops.write_links", test_write_links},
+#if defined(_WIN32)
+    {"files_ops.link_forms", test_link_forms},
+#endif
     {"files_ops.no_space", test_no_space},
     {"files_ops.disk_space", test_disk_space},
     {"files_ops.current_dir", test_current_dir},
