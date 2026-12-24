@@ -234,9 +234,8 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     d->long_press.id = 0u;
     p->ui = NULL; /* before the source hears of it: that can free what `local` points to, and then let more input in */
     p->local = NULL;
-    d->landing = NULL;
     d->head.rows_of.id = 0u;
-    if (n != NULL && p->follows) lnv_ui_mark_node_dirty_handle_(ui, p->source, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    if (p->follows) lnv_ui_mark_node_dirty_handle_(ui, p->source, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     if (n != NULL && !p->by_key) {
         lnv_uiev_set_managed_state_(ui, lnv_ui_get_node_(ui, p->source), LNV_STATE_DRAGGED, false);
         (void)lnv_uiev_dispatch_internal_(ui, p->source, LNV_UI_EVENT_DRAG_FINISH, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
@@ -534,7 +533,7 @@ static void lnv_uidrag_step_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     if (d->head.has_pointer && !lnv_ui_viewport_exists_(ui, d->viewport)) lnv_uidrag_cancel_(ui, d, false);
-    if (d->own != NULL && d->rows_lost) lnv_uidrag_cancel_(ui, d, true);
+    if (d->rows_lost) lnv_uidrag_cancel_(ui, d, true);
     if (d->over) {
         uint32_t serial = d->over_serial;
         lnv_uidrag_scroll_(ui, d);
@@ -625,9 +624,6 @@ static void lnv_uidrag_node_leaving_(LnvUi *ui, LnvNode node)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     if (node.id == ui->root.id) return; /* the root cannot be destroyed */
-    if (d->parts.count > 0u && d->own == NULL && lnv_uiev_is_ancestor_ext_(ui, node, d->parts_of)) {
-        lnv_uidrag_unmake_parts_(ui, d); /* in a handler of onDragFinish */
-    }
     /* Its onDragFinish can begin again, with another pointer that is down. */
     while (d->own != NULL && lnv_uiev_is_ancestor_ext_(ui, node, d->own->source)) {
         if (d->stage >= LNV_UIDRAG_DROPPING_) {

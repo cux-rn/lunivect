@@ -685,6 +685,7 @@ static LnvResult rl_set_model(RlUi *f, LnvListModel *m)
 }
 
 static void (*g_rl_log)(void *user, const LnvLogRecord *record); /* for the next context, or NULL */
+static const LnvUiDragHost *g_rl_host;                           /* for the next UI, or NULL */
 
 /* A list of `count` rows at (0, 0). Rows are 20 high (a table: below a header of 20) and 200 wide; tiles of a grid 50 by 20;
  * columns of a list that goes sideways 25 wide. */
@@ -707,7 +708,7 @@ static bool rl_open_with(RlUi *f, RlKind kind, uint32_t count, bool enable)
     LNV_CHECK_OK(lnv_ui_create(f->ctx, NULL, &f->ui));
     if (f->ui == NULL) return false;
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
-    if (enable) LNV_CHECK_OK(lnv_ui_enable_drag_drop(f->ui, NULL));
+    if (enable) LNV_CHECK_OK(lnv_ui_enable_drag_drop(f->ui, g_rl_host));
     LNV_CHECK_OK(lnv_ui_set_semantic_observer(f->ui, rl_heard, f));
     rl_model_init(&f->model, count, 0u);
     rl_model_init(&f->other, 5u, 50u);
@@ -1462,6 +1463,7 @@ static void test_announcements(void)
     RlUi f;
     LnvUiDragDesc desc = lnv_ui_drag_desc_default();
     LnvUiStringEntry words[2];
+    LnvVec2 at;
     if (!rl_open(&f, RL_LIST, 6u)) return;
     f.said[0] = '\0';
     rl_select(&f, 1u, 2u);
@@ -1489,6 +1491,16 @@ static void test_announcements(void)
     rl_key(&f, LNV_KEY_ESCAPE, 0u);
     rl_up(&f, rl_at(&f, 0u, 0.5f));
     RL_SAID(&f, "Drag cancelled");
+    /* A finger that has only pressed long has not dragged anything. */
+    at = rl_at(&f, 2u, 0.5f);
+    rl_pointer(&f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_TOUCH, at.x, at.y, 0u);
+    rl_step(&f, 16);
+    rl_step(&f, 600);
+    LNV_CHECK(rl_dragging(&f));
+    rl_pointer(&f, LNV_EVENT_POINTER_UP, LNV_POINTER_TOUCH, at.x, at.y, 0u);
+    rl_step(&f, 16);
+    LNV_CHECK(!rl_dragging(&f));
+    RL_SAID(&f, "");
     /* Something else, elsewhere. */
     rl_select(&f, 2u, 4u);
     rl_down(&f, rl_at(&f, 3u, 0.5f), 0u);
@@ -1606,11 +1618,33 @@ static void rl_handle_prepare(LnvUi *ui, LnvUiEvent *ev, void *user)
 }
 
 /* Who gets onDragPrepare: everybody up to the list, and nobody around it. */
+static int g_rl_errors;
+
+static void rl_count_errors(void *user, const LnvLogRecord *record)
+{
+    LNV_UNUSED(user);
+    if (record->level >= LNV_LOG_ERROR) g_rl_errors++;
+}
+
+static void rl_bad_start(RlUi *f);
+static void rl_bad_off(RlUi *f);
+static void rl_bad_destroy(RlUi *f);
+
+static void rl_start_and_cancel(RlUi *f)
+{
+    rl_bad_start(f);
+    LNV_CHECK_OK(lnv_ui_cancel_drag(f->ui));
+}
+
 static void test_who_starts(void)
 {
     RlUi f;
     LnvSubscription sub = { 0u };
+    int i;
+    g_rl_errors = 0;
+    g_rl_log = rl_count_errors;
     if (!rl_open(&f, RL_LIST, 6u)) return;
+    g_rl_log = NULL;
     rl_listen(&f, f.board);
     rl_lift(&f, 1u);
     LNV_CHECK(rl_dragging(&f));
@@ -1630,16 +1664,150 @@ static void test_who_starts(void)
     LNV_CHECK(!rl_dragging(&f));
     rl_up(&f, rl_at(&f, 1u, 0.5f));
     lnv_ui_unsubscribe(f.ui, sub);
-    f.len = 0u;
+    for (i = 0; i < 4; ++i) { /* a handler of onDragPrepare that begins a drag, begins and ends one, or changes the list */
+        static const RlHook hooks[4] = { rl_bad_start, rl_start_and_cancel, rl_bad_off, rl_bad_destroy };
+        f.hook[RL_IN_PREPARE] = hooks[i];
+        f.finishes = 0u;
+        rl_lift(&f, 1u);
+        LNV_CHECK(rl_dragging(&f) == (i == 0));
+        LNV_CHECK_EQ_U64(f.finishes, i == 1 ? 1u : 0u);
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        rl_up(&f, rl_at(&f, 1u, 0.5f));
+        if (i == 2) LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.list, LNV_PROP_CAN_REORDER, true));
+    }
+    rl_close(&f);
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    rl_listen(&f, f.board);
     /* A list that nobody can put in order is as before. */
     LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.list, LNV_PROP_CAN_REORDER, false));
     rl_lift(&f, 1u);
     LNV_CHECK(!rl_dragging(&f));
     RL_EXPECT(&f, "prepare(1) prepare(board 1)");
     rl_close(&f);
+    LNV_CHECK_EQ_INT(g_rl_errors, 0); /* nothing has been tried that cannot work */
 }
 
 /* ==== The rows change while they are dragged ================================================= */
+
+/* ---- a host */
+
+typedef struct RlHost {
+    LnvDataOffer offer;
+    uint32_t prepared, started, cancelled;
+} RlHost;
+
+static void rl_host_prepare(void *user, LnvViewportId viewport)
+{
+    LNV_UNUSED(viewport);
+    ((RlHost *)user)->prepared++;
+}
+
+static LnvResult rl_host_start(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed, void *session,
+                               uint64_t *out_drag_id)
+{
+    RlHost *h = (RlHost *)user;
+    LNV_UNUSED(viewport);
+    LNV_UNUSED(allowed);
+    LNV_UNUSED(session);
+    h->offer = *offer;
+    h->started++;
+    *out_drag_id = 1u;
+    return LNV_OK;
+}
+
+static void rl_host_cancel(void *user, uint64_t drag_id)
+{
+    LNV_UNUSED(drag_id);
+    ((RlHost *)user)->cancelled++;
+}
+
+/* Rows without content are of no use in another window. With content they are like any other drag, and once the system has it
+ * there is nothing to be said to users of a screen reader. */
+static void test_leaves_the_window(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        RlHost h;
+        LnvUiDragHost host = lnv_ui_drag_host_default();
+        bool opened;
+        memset(&h, 0, sizeof(h));
+        host.user = &h;
+        host.prepare = rl_host_prepare;
+        host.start = rl_host_start;
+        host.cancel = rl_host_cancel;
+        g_rl_host = &host;
+        opened = rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u);
+        g_rl_host = NULL;
+        if (!opened) return;
+        rl_lift(&f, 2u);
+        rl_to(&f, lnv_vec2(-50.0f, -50.0f));
+        rl_step(&f, 16);
+        LNV_CHECK(rl_dragging(&f) && h.started == 0u && h.prepared == 0u);
+        rl_to(&f, rl_at(&f, 4u, 0.9f)); /* and back */
+        rl_up(&f, rl_at(&f, 4u, 0.9f));
+        RL_ORDER(&f, "0 1 3 4 2 5 6");
+        g_rl_desc = lnv_ui_drag_desc_default();
+        g_rl_desc.text = "row";
+        f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        rl_lift(&f, 2u);
+        LNV_CHECK_EQ_U64(h.prepared, 1u);
+        f.said[0] = '\0';
+        rl_to(&f, lnv_vec2(-50.0f, -50.0f));
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_U64(h.started, 1u);
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_U64(h.cancelled, 1u);
+        LNV_CHECK(!rl_dragging(&f));
+        RL_SAME(f.said, "");
+        if (h.offer.release != NULL) h.offer.release(h.offer.user);
+        rl_close(&f);
+    }
+}
+
+/* The places of another list have nothing to do with the numbers of the dragged rows. */
+static void test_to_another_list(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        LnvNode mine, there;
+        LnvVec2 at;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u)) return;
+        mine = f.list;
+        there = rl_child(&f, kind == 0 ? LNV_WIDGET_LIST_VIEW : LNV_WIDGET_TABLE_VIEW, lnv_rect(210.0f, 100.0f, 80.0f, 180.0f));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, there, LNV_PROP_DROP_TYPES, "text/plain"));
+        if (kind == 0) {
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, there, LNV_PROP_ITEM_EXTENT, RL_ROW_H));
+        } else {
+            LnvTableColumnDesc col = lnv_table_column_desc_default();
+            col.column_id = 1u;
+            col.title_utf8 = "a";
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, there, LNV_PROP_ROW_HEIGHT, RL_ROW_H));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, there, LNV_PROP_HEADER_HEIGHT, RL_ROW_H));
+            LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, there, &col, 1u));
+        }
+        rl_listen(&f, there);
+        f.list = there;
+        rl_set_delegate(&f);
+        LNV_CHECK_OK(rl_set_model(&f, &f.other.base));
+        f.list = mine;
+        rl_step(&f, 16);
+        g_rl_desc = lnv_ui_drag_desc_default();
+        g_rl_desc.text = "row";
+        f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        rl_lift(&f, 2u);
+        at = lnv_vec2(250.0f, 100.0f + (kind == 0 ? 0.0f : RL_ROW_H) + 2.1f * RL_ROW_H); /* before the third row there, too */
+        rl_to(&f, at);
+        f.len = 0u;
+        f.said[0] = '\0';
+        rl_up(&f, at);
+        RL_EXPECT(&f, "drop(board 2 move 'text/plain' 2) finish(move remove 2)");
+        RL_SAME(f.said, "Dropped 1 items");
+        rl_close(&f);
+    }
+}
 
 static void rl_do_insert(RlUi *f) { rl_insert(&f->model, 1u, 40u); }
 static void rl_do_insert_inside(RlUi *f) { rl_insert(&f->model, 4u, 40u); }
@@ -1733,6 +1901,25 @@ static void test_changes_while_dragging(void)
 }
 
 /* Without keys nobody knows where the rows are after a RESET. */
+/* The release is somewhere else than the last movement. In that onDragOver all the dragged rows go. */
+static void test_rows_go_at_the_end(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+        rl_select(&f, 2u, 5u);
+        rl_lift(&f, 3u);
+        rl_to(&f, rl_at(&f, 7u, 0.9f));
+        f.len = 0u;
+        f.hook[RL_IN_OVER] = rl_do_remove_all;
+        rl_up(&f, rl_at(&f, 0u, 0.1f));
+        RL_EXPECT(&f, "over(0 move '' 2-5) leave() finish(none cancelled )");
+        RL_ORDER(&f, "0 1 6 7 8");
+        rl_close(&f);
+    }
+}
+
 static void test_reset_without_keys(void)
 {
     static const LnvListModelVtbl *const vtbls[2] = { &rl_without_keys, &rl_one_way_keys };
@@ -1757,6 +1944,15 @@ static void test_reset_without_keys(void)
             LNV_CHECK_EQ_U64(f.finishes, 1u);
             rl_up(&f, rl_at(&f, 0u, 0.1f));
             LNV_CHECK_EQ_U64(f.drops, 0u);
+            /* In onDrop it is too late to stop, and still known where they should be now. */
+            rl_select(&f, 2u, 3u);
+            rl_lift(&f, 3u);
+            f.hook[RL_IN_DROP] = rl_do_reverse;
+            rl_to(&f, rl_at(&f, 5u, 0.9f));
+            f.said[0] = '\0';
+            rl_up(&f, rl_at(&f, 5u, 0.9f));
+            LNV_CHECK_EQ_U64(f.drops, 1u);
+            RL_SAME(f.said, "Moved to 5 of 10");
             rl_close(&f);
         }
     }
@@ -1896,6 +2092,24 @@ static void test_picture_follows(void)
 }
 
 /* The rows that are dragged are dimmed, wherever they are, and not any longer than that. */
+/* The delegate destroys the list while the picture is being made. It is gone when that update is over, not later. */
+static void test_picture_destroys_the_list(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u)) return;
+        rl_down(&f, rl_at(&f, 3u, 0.5f), 0u);
+        f.hook[RL_IN_BIND] = rl_bad_destroy;
+        rl_to(&f, rl_at(&f, 5u, 0.5f));
+        LNV_CHECK(f.hook[RL_IN_BIND] == NULL);
+        LNV_CHECK(lnv_ui_get_node_(f.ui, f.list) == NULL);
+        LNV_CHECK(!rl_dragging(&f) && lnv_uidrag_get_(f.ui)->parts.count == 0u);
+        LNV_CHECK_EQ_U64(f.finishes, 1u);
+        rl_close(&f);
+    }
+}
+
 static void test_dimmed_rows(void)
 {
     int kind;
@@ -1921,7 +2135,9 @@ static void test_dimmed_rows(void)
             if (pass == 0u) rl_insert(&f.model, 0u, 40u);
             if (pass == 1u) {
                 rl_to(&f, lnv_vec2(250.0f, 200.0f)); /* away from the list: it is not drawn again for that */
+                LNV_CHECK(f.ui->drag->rows_of.id == f.list.id);
                 LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+                LNV_CHECK(f.ui->drag->rows_of.id == 0u);
             }
         }
         rl_close(&f);
@@ -2248,12 +2464,16 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.with_content", test_with_content},
     {"ui.reorder.asking_for_a_type", test_asking_for_a_type},
     {"ui.reorder.who_starts", test_who_starts},
+    {"ui.reorder.leaves_the_window", test_leaves_the_window},
+    {"ui.reorder.to_another_list", test_to_another_list},
     {"ui.reorder.changes_while_dragging", test_changes_while_dragging},
+    {"ui.reorder.rows_go_at_the_end", test_rows_go_at_the_end},
     {"ui.reorder.reset_without_keys", test_reset_without_keys},
     {"ui.reorder.selection_without_keys", test_selection_without_keys},
     {"ui.reorder.source_scrolls_away", test_source_scrolls_away},
     {"ui.reorder.picture", test_picture_of_rows},
     {"ui.reorder.picture_follows", test_picture_follows},
+    {"ui.reorder.picture_destroys_the_list", test_picture_destroys_the_list},
     {"ui.reorder.dimmed_rows", test_dimmed_rows},
     {"ui.reorder.not_enabled", test_not_enabled},
     {"ui.reorder.the_worst_handlers", test_the_worst_handlers},
