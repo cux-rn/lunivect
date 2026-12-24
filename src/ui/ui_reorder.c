@@ -422,11 +422,6 @@ void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
     lnv_vec_destroy(&keys);
 }
 
-static void lnv_uidrag_redraw_rows_(LnvUi *ui, LnvNode list)
-{
-    lnv_ui_mark_node_dirty_handle_(ui, list, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-}
-
 /* A place in the list moves with the row that it belongs to; one that is gone is no place any more. */
 static void lnv_uidrag_follow_place_(LnvUiDropAsk_ *e, const LnvListChange *c)
 {
@@ -450,7 +445,7 @@ static void lnv_uidrag_follow_place_(LnvUiDropAsk_ *e, const LnvListChange *c)
     }
 }
 
-/* What is left of the rows, in `v` (LnvUiListRange_). */
+/* What is left of the rows, in `v` (LnvUiListRange_). The list draws them again: its model has changed. */
 static void lnv_uidrag_put_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvVec *v)
 {
     LnvUiDragPayload_ *p = d->own;
@@ -461,7 +456,6 @@ static void lnv_uidrag_put_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvVec *v)
     }
     lnv_uidrag_set_ranges_(p, ranges);
     if (ranges == NULL) d->rows_lost = true;
-    lnv_uidrag_redraw_rows_(ui, p->items.list);
 }
 
 /* After LNV_LIST_CHANGE_RESET. The model is asked, and can do anything meanwhile. */
@@ -522,7 +516,6 @@ void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
         p->keys.count = 0u;
         lnv_uidrag_set_ranges_(p, NULL);
         d->rows_lost = true;
-        lnv_uidrag_redraw_rows_(ui, list);
         return;
     }
     if (kind == LNV_LIST_CHANGE_RESET) {
