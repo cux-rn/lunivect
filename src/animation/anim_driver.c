@@ -6,6 +6,7 @@
  * Does NOT call lnv_time_now_ns() anywhere; callers feed explicit timestamps per clock slot.
  */
 #include "anim_internal.h"
+#include "anim_peek.h"
 
 #include "lunivect/core/overflow.h"
 
@@ -971,6 +972,21 @@ LnvResult lnv_anim_get_value(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimV
     if (rec == NULL || rec->destroyed) return LNV_ERR_STALE_HANDLE;
     *out_value = rec->current_value;
     return LNV_OK;
+}
+
+bool lnv_anim_peek_(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimValue *out_value)
+{
+    const AnimRec_ *rec = (const AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
+    AnimRec_ now;
+    bool update, complete;
+    if (rec == NULL || rec->destroyed) return false;
+    if (rec->state != LNV_ANIM_STATE_RUNNING && rec->state != LNV_ANIM_STATE_DELAYED) return false;
+    now = *rec;
+    anim_evaluate_rec(driver, &now, &update, &complete);
+    if (now.state == LNV_ANIM_STATE_DELAYED && (now.fill_mode & LNV_ANIM_FILL_BACKWARDS) == 0u) return false;
+    if (now.state == LNV_ANIM_STATE_FINISHED && (now.fill_mode & LNV_ANIM_FILL_FORWARDS) == 0u) return false;
+    *out_value = now.current_value;
+    return true;
 }
 
 float lnv_anim_progress(const LnvAnimDriver *driver, LnvAnim anim)

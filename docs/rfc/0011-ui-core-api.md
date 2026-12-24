@@ -328,7 +328,8 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
   - UI 接管描述里的 `target_id`、`prop_id`、`on_update`、`user` 和 `clock`（固定为 UI 时钟）；
   - 调用方的 `on_complete` 和 `user` 保存在 UI 的复用池里，在 UI 自己的完成处理之后调用。
 - **`lnv_node_animate_to`**：从当前有效值出发的简写。
-- **动画结束**：`fill_mode` 为 `NONE` 时移除动画层，属性回到下一层的值（RFC-0010 §7）。节点销毁时，它的动画一并销毁。
+- **第一个值**（2026-12-24 补充，KI-2010）：动画建立时，属性立刻有动画此刻的值，不等下一次推进；暂停的、还在延迟而没有 `BACKWARDS` 的、已经放完而没有 `FORWARDS` 的除外。控件的 `property_changed` 从第一次推进开始调用。这个值由动画模块的内部函数 `lnv_anim_peek_` 给出，界面模块可以为此包含 `src/animation/anim_peek.h`，里面只有这一个函数。
+- **动画结束**：`fill_mode` 没有 `FORWARDS` 时移除动画层，属性回到下一层的值（RFC-0010 §7）。节点销毁时，它的动画一并销毁。
 - **样式过渡**：同样走动画层（§八）。
 
 ### 五、布局
@@ -496,7 +497,7 @@ LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
 - **回调里的限制**：
   - `measure` 和 `arrange` 不能修改树、属性或启动动画，否则返回 `LNV_ERR_PRECONDITION` 并记录到画布或日志。理由：布局期间改树会让脏标记失效。允许注册控件类和事件。
   - `draw` 只能读，允许注册控件类和事件。
-  - `event` 和 `property_changed` 可以修改。
+  - `event` 和 `property_changed` 可以修改。`property_changed` 也会在样式计算期间调用；它在那时改的状态、样式类和属性在同一次 `lnv_ui_update` 里生效，最多再算 8 轮，还没有稳定就留到下一帧，并记一次警告日志（2026-12-24 补充，KI-2011）。
 - **失败**：`init` 失败时 `lnv_node_create` 返回同一个错误，节点不创建。
 
 #### Canvas 控件的绘制回调（2026-12-09 修订）
