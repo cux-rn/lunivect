@@ -32,7 +32,8 @@ add_executable(lnv_unit_tests
     unit/test_undo.c
     unit/test_settings.c
     unit/test_fx01_core.c
-    unit/test_path_ops.c)
+    unit/test_path_ops.c
+    unit/test_json.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
 if(WIN32)
@@ -41,7 +42,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -52,6 +53,32 @@ target_link_libraries(lnv_numfmt_exit_test PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_numfmt_exit_test)
 add_test(NAME core.numfmt_exit COMMAND lnv_numfmt_exit_test)
 set_tests_properties(core.numfmt_exit PROPERTIES TIMEOUT 60 LABELS "unit")
+
+# What a program does not use of Core is not linked into it (RFC-0039 section 10).
+if(NOT ANDROID AND NOT IOS)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        foreach(_part_test unused used)
+            set(_map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_${_part_test}.map")
+            add_executable(lnv_parts_${_part_test} unit/unused_parts_main.c)
+            target_link_libraries(lnv_parts_${_part_test} PRIVATE Lunivect::Core)
+            lnv_apply_defaults(lnv_parts_${_part_test})
+            if(MSVC)
+                target_link_options(lnv_parts_${_part_test} PRIVATE "/MAP:${_map}" /INCREMENTAL:NO /OPT:REF)
+            elseif(APPLE)
+                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-map,${_map}" -Wl,-dead_strip)
+            else()
+                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-Map=${_map}" -Wl,--gc-sections)
+            endif()
+        endforeach()
+        target_compile_definitions(lnv_parts_used PRIVATE LNV_TEST_USE_ALL_PARTS)
+        add_test(NAME core.unused_parts
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py"
+                    --unused-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_unused.map"
+                    --used-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_used.map")
+        set_tests_properties(core.unused_parts PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
+endif()
 
 # ---- C++17 compatibility -------------------------------------------------------------
 # All Core sources as one C++ translation unit (also catches static-name clashes that would
@@ -1392,11 +1419,13 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
 set(LNV_FUZZ_LIB_settings_json Lunivect::Core)
+set(LNV_FUZZ_LIB_json_read Lunivect::Core)      # T5-PAR-03
+set(LNV_FUZZ_LIB_json_write Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01

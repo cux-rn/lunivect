@@ -91,9 +91,6 @@ MIGRATION_OLD_COL = re.compile(r"(0\.x|旧|old|before|removed|deprecated)", re.I
 # Explicitly approved cross-module internal headers (must cite an Accepted RFC/ADR).
 # All other cross-module internal includes remain forbidden (check #2).
 ALLOWED_INTERNAL_INCLUDES = {
-    # Accepted RFC-0023 §2.7 (PR #303 / #305): restricted internal JSON parser promoted into Core
-    # for DockSpace layout serialization without exposing any public JSON ABI.
-    ("ui", "src/core/core_json_internal.h"),
     # Accepted RFC-0030 (PR #395): internal Win32 overlay opacity bridge shared by Platform and GPU
     # with SRWLOCK synchronization and zero Platform <-> GPU dependency edge.
     ("gpu", "src/core/win32_overlay_bridge.h"),

@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Parts of Core that a program does not use must not be in it (RFC-0039 section 10, T5-PAR-03).
+
+Reads the link maps of two small programs (tests/unit/unused_parts_main.c): one that uses nothing of these parts, and one
+that uses all of them. The second one proves that the names are found if they are there.
+
+    check_unused_parts.py --unused-map MAP --used-map MAP
+
+SPDX-License-Identifier: MIT
+"""
+import argparse
+import pathlib
+import re
+import sys
+
+# part -> its public functions. Not the object files: GNU ld names one that it opened even if nothing of it stays.
+PARTS = {
+    "JSON, reading": r"\b_?lnv_json_(?:parse|doc|root|type|count|at|key_at|find|get)\w*",
+    "JSON, writing": r"\b_?lnv_json_(?:write|begin|end)\w*",
+}
+
+
+def in_program(map_text):
+    """The map without the lists of why files were opened and what was thrown away (GNU ld), or of what was stripped (ld64)."""
+    text = re.sub(r"\A.*^Memory Configuration$", "", map_text, flags=re.M | re.S)
+    return re.sub(r"^# Dead Stripped Symbols:.*", "", text, flags=re.M | re.S)
+
+
+def check(unused, used):
+    errors = []
+    for name, text in (("the program without them", unused), ("the program with them", used)):
+        if not re.search(r"\b_?lnv_version\b", text):
+            errors.append(f"{name}: lnv_version is not in the map; is this the right file?")
+    for part, pattern in PARTS.items():
+        found = re.search(pattern, in_program(unused))
+        if found:
+            errors.append(f"{part}: '{found.group(0)}' is linked into a program that does not use it")
+        if not re.search(pattern, in_program(used)):
+            errors.append(f"{part}: not found in the program that uses it; the check cannot see it")
+    return errors
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--unused-map", type=pathlib.Path, required=True)
+    ap.add_argument("--used-map", type=pathlib.Path, required=True)
+    a = ap.parse_args(argv)
+    errors = check(a.unused_map.read_text(encoding="utf-8", errors="replace"), a.used_map.read_text(encoding="utf-8", errors="replace"))
+    for e in errors:
+        print(f"check_unused_parts: {e}", file=sys.stderr)
+    if not errors:
+        print(f"check_unused_parts: {len(PARTS)} parts stay out of a program that does not use them")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

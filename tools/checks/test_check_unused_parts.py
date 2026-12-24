@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/checks/check_unused_parts.py (T5-PAR-03)."""
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import check_unused_parts as guard
+
+MSVC_UNUSED = " 0001:00000010       lnv_version                0000000140001010 f   lunivect_core:base.c.obj\n"
+MSVC_USED = MSVC_UNUSED + """\
+ 0001:00000100       lnv_json_parse             0000000140001100 f   lunivect_core:json_read.c.obj
+ 0001:00000900       lnv_json_writer_init       0000000140001900 f   lunivect_core:json_write.c.obj
+"""
+# GNU ld opened the object files for a function that was thrown away afterwards.
+GNU_UNUSED = """\
+Archive member included to satisfy reference by file (symbol)
+
+liblunivect_core.a(json_read.c.o)
+                              liblunivect_core.a(settings.c.o) (lnv_json_parse)
+
+Discarded input sections
+
+ .text.lnv_json_parse
+                0x0000000000000000      0x5d2 liblunivect_core.a(json_read.c.o)
+ .text.lnv_json_writer_init
+                0x0000000000000000       0x2c liblunivect_core.a(json_write.c.o)
+
+Memory Configuration
+
+ .text.lnv_version
+                0x0000000000001139        0x6 liblunivect_core.a(base.c.o)
+ .text          0x000000000000113f        0x0 liblunivect_core.a(json_read.c.o)
+"""
+GNU_USED = GNU_UNUSED + """\
+ .text.lnv_json_parse
+                0x0000000000001140      0x5d2 liblunivect_core.a(json_read.c.o)
+ .text.lnv_json_writer_init
+                0x0000000000001720       0x2c liblunivect_core.a(json_write.c.o)
+"""
+APPLE_UNUSED = """\
+# Symbols:
+0x100003F20\t0x00000008\t[  2] _lnv_version
+
+# Dead Stripped Symbols:
+<<dead>>\t0x000005D0\t[  3] _lnv_json_parse
+<<dead>>\t0x0000002C\t[  4] _lnv_json_writer_init
+"""
+APPLE_USED = "0x100003F30\t0x000005D0\t[  3] _lnv_json_parse\n0x100004500\t0x0000002C\t[  4] _lnv_json_writer_init\n" + APPLE_UNUSED
+
+
+class TestCheckUnusedParts(unittest.TestCase):
+    def test_parts_that_stay_out(self) -> None:
+        for unused, used in ((MSVC_UNUSED, MSVC_USED), (GNU_UNUSED, GNU_USED), (APPLE_UNUSED, APPLE_USED)):
+            self.assertEqual(guard.check(unused, used), [])
+
+    def test_part_that_is_linked_anyway(self) -> None:
+        for used in (MSVC_USED, GNU_USED, APPLE_USED):
+            errors = guard.check(used, used)
+            self.assertEqual(len(errors), len(guard.PARTS), errors)
+            self.assertTrue(all("does not use it" in e for e in errors), errors)
+
+    def test_part_that_cannot_be_seen(self) -> None:
+        for unused in (MSVC_UNUSED, GNU_UNUSED, APPLE_UNUSED):
+            errors = guard.check(unused, unused)
+            self.assertEqual(len(errors), len(guard.PARTS), errors)
+            self.assertTrue(all("cannot see it" in e for e in errors), errors)
+
+    def test_wrong_file(self) -> None:
+        self.assertTrue(any("right file" in e for e in guard.check("", MSVC_USED)))
+        self.assertTrue(any("right file" in e for e in guard.check(MSVC_UNUSED, "")))
+
+
+if __name__ == "__main__":
+    unittest.main()
