@@ -218,7 +218,7 @@ LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, Lnv
         return r;
     }
     if (type + 1u == p->type_count && p->has_text) return lnv_strbuf_append(out, lnv_str_make(p->text, p->text_len));
-    if (p->offer.provide == NULL) return LNV_ERR_NOT_FOUND;
+    LNV_ASSERT(p->offer.provide != NULL); /* every other type comes from the offer */
     if (p->ui != NULL) lnv_ui_begin_read_only_(p->ui);
     r = p->offer.provide(p->offer.user, p->types[type], out);
     if (p->ui != NULL) lnv_ui_end_read_only_(p->ui);
@@ -411,29 +411,27 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
     }
 }
 
-/* Built-in widgets that do something of their own with the movement when they hold the pointer. */
+/* Built-in widgets that do something of their own with the movement when they hold the pointer. (A class derived from one
+ * of them has another state and so none of its behaviour; it is asked like any other.) */
 static bool lnv_uidrag_is_busy_(const LnvUi *ui, const LnvUiPointerTrack_ *tr)
 {
     const LnvUiNode_ *n = tr->held ? lnv_ui_get_node_(ui, tr->capture_node) : NULL;
     const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
-    while (cls != NULL) {
-        switch (cls->id) {
-        case LNV_WIDGET_SLIDER:
-        case LNV_WIDGET_SPLIT_VIEW:
-        case LNV_WIDGET_TABLE_VIEW: /* its header; the rows do not hold the pointer */
-        case LNV_WIDGET_DOCK_SPACE:
-        case LNV_WIDGET_TEXT_FIELD:
-        case LNV_WIDGET_TEXT_AREA:
-        case LNV_WIDGET_RICH_TEXT:
-        case LNV_WIDGET_PROPERTY_GRID:
-        case LNV_WIDGET_COMMAND_PALETTE:
-            return true;
-        default:
-            break;
-        }
-        cls = cls->base_slot != UINT32_MAX ? lnv_uireg_class_by_slot_(ui, cls->base_slot) : NULL;
+    if (cls == NULL) return false;
+    switch (cls->id) {
+    case LNV_WIDGET_SLIDER:
+    case LNV_WIDGET_SPLIT_VIEW:
+    case LNV_WIDGET_TABLE_VIEW: /* its header; the rows do not hold the pointer */
+    case LNV_WIDGET_DOCK_SPACE:
+    case LNV_WIDGET_TEXT_FIELD:
+    case LNV_WIDGET_TEXT_AREA:
+    case LNV_WIDGET_RICH_TEXT:
+    case LNV_WIDGET_PROPERTY_GRID:
+    case LNV_WIDGET_COMMAND_PALETTE:
+        return true;
+    default:
+        return false;
     }
-    return false;
 }
 
 static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_ns)

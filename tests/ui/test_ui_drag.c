@@ -55,6 +55,7 @@ struct DrUi {
     uint32_t count;
     uint32_t cursor_calls;
     LnvSystemCursor cursor;
+    LnvViewportId viewport;      /* where dr_pointer happens */
 };
 
 static void dr_log(DrUi *f, const char *fmt, ...) LNV_PRINTF_FORMAT(2, 3);
@@ -165,6 +166,22 @@ static void dr_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (self->hook != NULL && self->hook_in == ev->type) self->hook(self, ev);
 }
 
+static LnvResult dr_host_open(void *user, const char *title_utf8, LnvRect placement_hint, LnvViewportId viewport,
+                              uint64_t *out_host_win_id)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(title_utf8);
+    LNV_UNUSED(placement_hint);
+    *out_host_win_id = viewport;
+    return LNV_OK;
+}
+
+static void dr_host_close(void *user, uint64_t host_win_id)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(host_win_id);
+}
+
 static LnvResult dr_host_cursor(void *user, LnvSystemCursor cursor)
 {
     DrUi *f = (DrUi *)user;
@@ -228,6 +245,8 @@ static bool dr_open_with(DrUi *f, const LnvUiDragHost *host)
     services.size = (uint32_t)sizeof(services);
     services.user = f;
     services.set_cursor = dr_host_cursor;
+    services.create_floating_window = dr_host_open;
+    services.destroy_floating_window = dr_host_close;
     ud.host = &services;
     f->now = 1000000000LL;
     lnv_tracking_allocator_init(&f->tracker, lnv_default_allocator());
@@ -303,7 +322,7 @@ static void dr_pointer(DrUi *f, LnvEventType type, LnvPointerType kind, uint64_t
     ev.u.pointer.button = button;
     ev.u.pointer.clicks = 1u;
     ev.u.pointer.mods = mods;
-    r = lnv_ui_push_event(f->ui, &ev);
+    r = lnv_ui_push_event_viewport(f->ui, f->viewport, &ev);
     LNV_CHECK(r == LNV_OK || (f->no_memory && r == LNV_ERR_OUT_OF_MEMORY));
 }
 
@@ -458,10 +477,19 @@ static void test_prepare_bubbles(void)
     dr_close(&s.f);
 }
 
+static void dr_count_event(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ++*(uint32_t *)user;
+}
+
 static void test_start_in_gestures(void)
 {
     DrScene s;
+    uint32_t moves = 0u;
     if (!dr_scene(&s)) return;
+    LNV_CHECK_OK(lnv_node_on(s.f.ui, s.card->node, LNV_UI_EVENT_POINTER_MOVE, 0u, dr_count_event, &moves, NULL));
     dr_listen(s.card, LNV_UI_EVENT_DRAG_START);
     dr_listen(s.card, LNV_UI_EVENT_DRAG_END);
     dr_listen(s.card, LNV_UI_EVENT_DRAG_MOVE);
@@ -471,6 +499,7 @@ static void test_start_in_gestures(void)
     dr_move(&s.f, 60.0f, 100.0f);
     DR_EXPECT(&s.f, "prepare(card) start(card) cancel(card) end(card)");
     LNV_CHECK_OK(s.card->started);
+    LNV_CHECK_EQ_U64(moves, 0u);
     dr_move(&s.f, 110.0f, 20.0f);
     dr_up(&s.f, 110.0f, 20.0f);
     DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
@@ -851,6 +880,68 @@ static void test_popups(void)
     dr_close(&s.f);
 }
 
+/* A tool window of the same UI: its own coordinates, its own targets, and it can be closed with a drag in it. */
+static void test_viewports(void)
+{
+    int closes;
+    for (closes = 0; closes < 2; ++closes) {
+        DrScene s;
+        DrNode *tool, *a, *b;
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        LnvViewportId viewport = LNV_VIEWPORT_MAIN;
+        if (!dr_scene(&s)) return;
+        tool = dr_node(&s.f, s.board, LNV_WIDGET_ABSOLUTE, "tool", lnv_rect(200.0f, 100.0f, 200.0f, 150.0f));
+        a = dr_node(&s.f, tool->node, LNV_WIDGET_PANEL, "a", lnv_rect(10.0f, 10.0f, 40.0f, 20.0f));
+        b = dr_node(&s.f, tool->node, LNV_WIDGET_PANEL, "b", lnv_rect(100.0f, 10.0f, 80.0f, 60.0f));
+        a->starts = true;
+        a->desc.local_type = "app/card";
+        dr_types(b, "app/card");
+        m.width = 200.0f;
+        m.height = 150.0f;
+        LNV_REQUIRE(lnv_ui_viewport_create_(s.f.ui, tool->node, "Tool", lnv_rect(0.0f, 0.0f, 200.0f, 150.0f), &m, &viewport) ==
+                    LNV_OK);
+        dr_step(&s.f, 16);
+        s.f.viewport = viewport;
+        dr_down(&s.f, 20.0f, 20.0f);
+        dr_move(&s.f, 60.0f, 100.0f);
+        dr_move(&s.f, 110.0f, 20.0f);
+        DR_EXPECT(&s.f, "prepare(a) prepare(tool) over(b new move app/card)");
+        if (closes != 0) {
+            LNV_CHECK_OK(lnv_ui_viewport_destroy_(s.f.ui, viewport, true));
+            dr_step(&s.f, 16);
+            DR_EXPECT(&s.f, "leave(b) finish(a none cancelled)");
+        } else {
+            dr_up(&s.f, 110.0f, 20.0f);
+            DR_EXPECT(&s.f, "drop(b move app/card -) finish(a move remove)");
+        }
+        dr_close(&s.f);
+    }
+}
+
+/* Neither a disabled control nor one in a disabled group is asked. */
+static void test_disabled_targets(void)
+{
+    DrScene s;
+    DrNode *group;
+    if (!dr_scene(&s)) return;
+    group = dr_node(&s.f, s.board, LNV_WIDGET_ABSOLUTE, "group", lnv_rect(200.0f, 100.0f, 100.0f, 100.0f));
+    dr_types(dr_node(&s.f, group->node, LNV_WIDGET_PANEL, "in", lnv_rect(0.0f, 0.0f, 50.0f, 50.0f)), "app/card");
+    dr_step(&s.f, 16);
+    dr_lift(&s);
+    dr_move(&s.f, 210.0f, 110.0f);
+    DR_EXPECT(&s.f, "over(in new move app/card)");
+    LNV_CHECK_OK(lnv_node_set_bool(s.f.ui, group->node, LNV_PROP_ENABLED, false));
+    dr_step(&s.f, 16);
+    dr_step(&s.f, 16);
+    DR_EXPECT(&s.f, "leave(in)");
+    LNV_CHECK_OK(lnv_node_set_bool(s.f.ui, s.box->node, LNV_PROP_ENABLED, false));
+    dr_step(&s.f, 16);
+    dr_move(&s.f, 110.0f, 20.0f);
+    dr_up(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
+    dr_close(&s.f);
+}
+
 /* ==== Answers ================================================================================= */
 
 static void test_answers(void)
@@ -1183,6 +1274,24 @@ static void test_edge_scroll(void)
     dr_close(&s.f);
 }
 
+/* The user is stronger than an animation that runs. */
+static void test_edge_scroll_stops_animations(void)
+{
+    DrScene s;
+    LnvNode view;
+    if (!dr_scene(&s)) return;
+    view = dr_scroll_view(&s.f, s.board, lnv_rect(200.0f, 50.0f, 100.0f, 200.0f), 4000.0f);
+    dr_step(&s.f, 16);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(s.f.ui, view, lnv_vec2(0.0f, 1000.0f), false));
+    dr_step(&s.f, 16);
+    dr_lift(&s);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(s.f.ui, view, lnv_vec2(0.0f, 3000.0f), true));
+    dr_move(&s.f, 210.0f, 51.0f); /* at the top edge: back */
+    dr_run(&s.f, 500);
+    LNV_CHECK(dr_offset(&s.f, view) < 1000.0f);
+    dr_close(&s.f);
+}
+
 /* How far `node` is from the start and from the end of its content sideways. */
 static LnvUiScrollRange_ dr_range(DrUi *f, LnvNode node)
 {
@@ -1443,6 +1552,8 @@ typedef struct DrOffer {
     LnvResult result;
     LnvUi *ui;
     LnvNode node;
+    LnvUi *other;                /* the UI that it is dropped in, if that is another one */
+    LnvNode other_node;
     const char *list;
 } DrOffer;
 
@@ -1452,12 +1563,23 @@ static LnvResult dr_provide(void *user, const char *type, LnvStrBuf *out)
     o->provided++;
     LNV_CHECK_EQ_INT(lnv_node_set_bool(o->ui, o->node, LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
     LNV_CHECK_EQ_INT(lnv_ui_cancel_drag(o->ui), LNV_ERR_PRECONDITION);
+    if (o->other != NULL) {
+        LNV_CHECK_EQ_INT(lnv_node_set_bool(o->other, o->other_node, LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
+    }
     if (o->result != LNV_OK) return o->result;
     if (strcmp(type, "text/uri-list") == 0) return lnv_strbuf_append_cstr(out, o->list);
     return lnv_strbuf_append_cstr(out, type);
 }
 
 static void dr_release(void *user) { ((DrOffer *)user)->released++; }
+
+static uint32_t g_dr_type_count_;
+
+static void dr_type_count_hook(DrNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(self);
+    g_dr_type_count_ = ((const LnvDragOverEventArgs *)ev->args)->type_count;
+}
 
 static void test_offer(void)
 {
@@ -1483,9 +1605,12 @@ static void test_offer(void)
     s.card->desc.offer = &offer;
     s.card->desc.text = "plain";
     dr_types(s.box, "text/html, image/*");
+    s.box->hook = dr_type_count_hook;
+    s.box->hook_in = LNV_UI_EVENT_DRAG_OVER;
     dr_lift(&s);
     dr_move(&s.f, 110.0f, 20.0f);
-    LNV_CHECK_EQ_U64(o.provided, 0u); /* only when it is dropped */
+    LNV_CHECK_EQ_U64(g_dr_type_count_, 4u); /* the picture once, and the text */
+    LNV_CHECK_EQ_U64(o.provided, 0u);       /* only when it is dropped */
     dr_up(&s.f, 110.0f, 20.0f);
     DR_EXPECT(&s.f, "over(box new move text/html) drop(box move text/html 'text/html') finish(card move remove)");
     LNV_CHECK_EQ_U64(o.provided, 1u);
@@ -1519,6 +1644,7 @@ static void test_offer(void)
         dr_move(&s.f, 110.0f, 20.0f);
         dr_up(&s.f, 110.0f, 20.0f);
         DR_EXPECT(&s.f, "over(box new move text/plain) drop(box move text/plain 'text/plain') finish(card move remove)");
+        LNV_CHECK_EQ_U64(g_dr_type_count_, 1u);
         LNV_CHECK_EQ_U64(o.provided, 1u);
     }
     LNV_CHECK_EQ_U64(o.released, 5u);
@@ -1905,6 +2031,47 @@ static void test_two_uis(void)
     dr_close(&b.f);
 }
 
+/* Content for another UI is made while neither of the two can be changed. The target has the same handle as the source
+ * there, and is another control all the same. */
+static void test_offer_for_another_ui(void)
+{
+    static const char *const types[] = { "text/html" };
+    DrScene a, b;
+    DrHost h;
+    DrOffer o;
+    LnvUiDragHost host = dr_host(&h);
+    LnvDataOffer offer = lnv_data_offer_default();
+    LnvDragOutEventData end;
+    if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+    memset(&o, 0, sizeof(o));
+    o.ui = a.f.ui;
+    o.node = a.box->node;
+    o.other = b.f.ui;
+    o.other_node = b.box->node;
+    LNV_CHECK_EQ_U64(a.card->node.id, b.card->node.id);
+    offer.types = types;
+    offer.type_count = 1u;
+    offer.provide = dr_provide;
+    offer.release = dr_release;
+    offer.user = &o;
+    a.card->desc.offer = &offer;
+    dr_types(b.card, "text/html");
+    dr_lift(&a);
+    dr_move(&a.f, 500.0f, 20.0f);
+    (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 20.0f, 20.0f);
+    (void)dr_over(&b.f, &h, LNV_DROP_PHASE_DROP, 20.0f, 20.0f);
+    DR_EXPECT(&b.f, "over(card new move text/html) drop(card move text/html 'text/html')");
+    LNV_CHECK_EQ_U64(o.provided, 1u);
+    end = dr_ended(&h, LNV_DRAG_ACTION_MOVE, true);
+    LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+    DR_EXPECT(&a.f, "finish(card move remove)");
+    LNV_CHECK_EQ_U64(o.released, 0u); /* the system has it still */
+    dr_host_release(&h);
+    LNV_CHECK_EQ_U64(o.released, 1u);
+    dr_close(&a.f);
+    dr_close(&b.f);
+}
+
 /* While the system drags, both windows go on, and the drop comes before the function that has started it returns. */
 static void dr_run_in_start(DrHost *h)
 {
@@ -2135,6 +2302,25 @@ static void dr_input_hook(DrNode *self, LnvUiEvent *ev)
     LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
 }
 
+/* A drag of the system has not said good-bye when the user begins one here: its target hears of the end first. */
+static void test_foreign_forgotten(void)
+{
+    DrScene s;
+    LnvDropInput in;
+    LnvDropReply reply;
+    if (!dr_scene(&s)) return;
+    dr_types(s.box, "app/card, text/plain");
+    dr_step(&s.f, 16);
+    in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    LNV_CHECK_OK(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    dr_down(&s.f, 20.0f, 20.0f);
+    dr_move(&s.f, 110.0f, 20.0f);
+    dr_up(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(box new copy text/plain) prepare(card) leave(box) over(box new move app/card) drop(box move app/card -) "
+                    "finish(card move remove)");
+    dr_close(&s.f);
+}
+
 static void test_foreign_errors(void)
 {
     static const char *const null_type[] = { NULL };
@@ -2223,6 +2409,55 @@ static void test_picture(void)
     dr_close(&s.f);
 }
 
+static float dr_opacity(DrNode *n)
+{
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(n->f->ui, n->node, LNV_PROP_OPACITY, &v));
+    return v.u.f;
+}
+
+/* A theme can give both states a look. */
+static void test_styles(void)
+{
+    DrScene s;
+    LnvThemeDesc td = lnv_theme_desc_default();
+    LnvStyleRule rules[2];
+    LnvStyleSetter half, quarter;
+    LnvTheme *theme = NULL;
+    if (!dr_scene(&s)) return;
+    memset(rules, 0, sizeof(rules));
+    memset(&half, 0, sizeof(half));
+    memset(&quarter, 0, sizeof(quarter));
+    half.property = quarter.property = "opacity";
+    half.value.type = quarter.value.type = LNV_VALUE_FLOAT;
+    half.value.u.f = 0.5f;
+    quarter.value.u.f = 0.25f;
+    rules[0].widget = rules[1].widget = "Panel";
+    rules[0].states = LNV_STATE_DROP_TARGET;
+    rules[0].setters = &half;
+    rules[1].states = LNV_STATE_DRAGGED;
+    rules[1].setters = &quarter;
+    rules[0].setter_count = rules[1].setter_count = 1u;
+    td.rules = rules;
+    td.rule_count = 2u;
+    LNV_REQUIRE(lnv_theme_create(s.f.ctx, &td, &theme) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(s.f.ui, theme));
+    lnv_theme_release(theme);
+    dr_step(&s.f, 16);
+    dr_lift(&s);
+    LNV_CHECK_NEAR(dr_opacity(s.card), 0.25f, 1e-6f);
+    LNV_CHECK_NEAR(dr_opacity(s.box), 1.0f, 1e-6f);
+    dr_move(&s.f, 110.0f, 20.0f);
+    dr_step(&s.f, 16);
+    LNV_CHECK_NEAR(dr_opacity(s.box), 0.5f, 1e-6f);
+    dr_up(&s.f, 110.0f, 20.0f);
+    dr_step(&s.f, 16);
+    LNV_CHECK_NEAR(dr_opacity(s.card), 1.0f, 1e-6f);
+    LNV_CHECK_NEAR(dr_opacity(s.box), 1.0f, 1e-6f);
+    DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
+    dr_close(&s.f);
+}
+
 static void test_no_preview(void)
 {
     DrScene s;
@@ -2285,6 +2520,8 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.leave_comes_first", test_leave_comes_first},
     {"ui.drag.layout_changes_below", test_layout_changes_below},
     {"ui.drag.popups", test_popups},
+    {"ui.drag.viewports", test_viewports},
+    {"ui.drag.disabled_targets", test_disabled_targets},
     {"ui.drag.answers", test_answers},
     {"ui.drag.nothing_taken", test_nothing_taken},
     {"ui.drag.places", test_places},
@@ -2292,6 +2529,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.dwell", test_dwell},
     {"ui.drag.edge_scroll", test_edge_scroll},
     {"ui.drag.edge_scroll_nested", test_edge_scroll_nested},
+    {"ui.drag.edge_scroll_stops_animations", test_edge_scroll_stops_animations},
     {"ui.drag.edge_scroll_sideways", test_edge_scroll_sideways},
     {"ui.drag.keyboard_pan", test_keyboard_pan},
     {"ui.drag.touch", test_touch},
@@ -2304,12 +2542,15 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.property_limits", test_property_limits},
     {"ui.drag.two_uis", test_two_uis},
     {"ui.drag.inside_start", test_inside_start},
+    {"ui.drag.offer_for_another_ui", test_offer_for_another_ui},
     {"ui.drag.other_programs_take_it", test_other_programs_take_it},
     {"ui.drag.host_cannot", test_host_cannot},
     {"ui.drag.cancel_outside", test_cancel_outside},
     {"ui.drag.foreign", test_foreign},
+    {"ui.drag.foreign_forgotten", test_foreign_forgotten},
     {"ui.drag.foreign_errors", test_foreign_errors},
     {"ui.drag.picture", test_picture},
+    {"ui.drag.styles", test_styles},
     {"ui.drag.no_preview", test_no_preview},
     {"ui.drag.no_allocations", test_no_allocations},
 };
