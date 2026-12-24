@@ -166,6 +166,7 @@ typedef struct LnvR2dLayerTex_ {
 /* ---- Layer filters (filter.c, RFC-0029 §3.2) ------------------------------------------------- */
 
 #define LNV_R2D_BOX_LIMIT (1 << 20)   /* coordinates of boxes, in pixels */
+#define LNV_R2D_BLOOM_LEVELS 7u       /* the coarsest cells of a bloom are 128 pixels wide */
 
 /* Half-open integer box in main-canvas pixels; may lie partly or wholly outside the canvas. */
 typedef struct LnvR2dBox_ {
@@ -180,7 +181,7 @@ typedef struct LnvR2dFilterStep_ {
     float sigma_x, sigma_y;
     float radius_x, radius_y;  /* spread or morphology radius, >= 0 */
     float offset_x, offset_y;
-    float color[4];            /* shadow or line colour: premultiplied, in the target's encoding, times intensity */
+    float color[4];            /* of the shadow, line or light: premultiplied, in the target's encoding, times intensity */
     union {
         float matrix[20];
         struct {
@@ -200,6 +201,13 @@ typedef struct LnvR2dFilterStep_ {
             float origin_x, origin_y;
             uint32_t seed;
         } noise;
+        struct {
+            uint32_t levels;       /* of the pyramid, 0..LNV_R2D_BLOOM_LEVELS */
+            float top;             /* weight of the coarsest one; the others have 1 */
+            int32_t reach;         /* pixels that the light is seen beside its source */
+            float threshold, knee;
+            int32_t grid_x, grid_y;   /* where the cells begin, so that light moves with its layer */
+        } bloom;
     } p;
     LnvR2dBox_ extent;         /* everything the input can cover */
     LnvR2dBox_ need;           /* the part of the result that is visible or read by later steps */
@@ -232,7 +240,8 @@ typedef uint32_t LnvR2dFilterShader_;
 #define LNV_R2D_FILTER_PS_NOISE 8u
 #define LNV_R2D_FILTER_PS_EDGE 9u
 #define LNV_R2D_FILTER_PS_OUTLINE 10u
-#define LNV_R2D_FILTER_PS_COUNT 11u
+#define LNV_R2D_FILTER_PS_BLOOM 11u
+#define LNV_R2D_FILTER_PS_COUNT 12u
 
 typedef struct LnvR2dFilterRows_ {
     float v[11][4];
@@ -538,6 +547,7 @@ struct LnvRender2D {
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
+    bool bloom_8bit;           /* tests: as if the device could not draw into RGBA16_FLOAT */
 
     /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */
     LnvHandleTable shaders;

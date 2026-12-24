@@ -74,6 +74,49 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 - 毛玻璃只看得到同一张画布上、在它之前画的内容。父节点有 `filter` 时，只看得到父节点里面的。
 - `filter` 一层套一层最多 6 层，再深的不生效，内容照画，并记一次警告日志。应用自己在画布上开的图层、一层套一层的圆角裁剪也占层数。
 
+#### 发光的文字和按钮
+
+`filter` 里的 `bloom` 让控件发出自己颜色的光。光会伸出控件的边框，加在背后的内容上：
+
+```lnvl
+--! lnvl 1
+{ Column;
+    { Text;
+        text = "ON AIR";
+        foreground = "#FF5AAA";
+        filter = { { type = "bloom", radius = 16, intensity = 2.5 } };
+    };
+    { ProgressBar; -- 只适合深色主题，原因见下
+        value = 60;
+        filter = { { type = "bloom", radius = 8, intensity = 3, tint = "#78AAFF" } };
+    };
+}
+```
+
+| 键 | 默认 | 作用 |
+| :--- | :--- | :--- |
+| `radius` | 必填 | 光大约能看到多远（DIP） |
+| `intensity` | 1 | 光的多少。1 是和图像本身一样多，散开后通常很淡；明显的效果用 2～4 |
+| `threshold` | 0 | 0..1，只有更亮的部分发光；0 是全部 |
+| `softKnee` | 0.5 | 0..1，光在阈值附近出现得多平缓 |
+| `tint` | 白色 | 乘在光的颜色上；白色表示用图像自己的颜色 |
+
+- 光只会让东西变亮，所以在白色或很浅的背景上几乎看不见。浅色界面里想要彩色的光晕，用 `boxShadow` 或 `dropShadow` 加一个彩色。
+- 控件里浅色的部分也会发光：浅色主题里，进度条的空槽、浅灰的边框会连同背景一起变白，看不清轮廓。`threshold` 只看亮度，分不出颜色，去不掉它们。浅色界面用带颜色的 `boxShadow`；一定要用 `bloom` 时，只加在有颜色的那个子节点上，不要加在整个控件上。
+- 颜色矩阵、调色表、噪点要写在 `bloom` 前面，写在后面会去掉图像外面的光。
+- 两个 `bloom` 之间可以过渡；从没有滤镜过渡过来时，光从 0 开始变亮。
+- 要让光亮起来或熄灭，改 `intensity`。`radius` 也能连续变化，但它从 0 到 2 像素这一小段里，光就从没有变到全部。
+
+C 里用 `lnv_filter_bloom`，画布的图层滤镜（`LnvCanvasLayer::filters`）也是它：
+
+```c
+LnvNode play = lnv_ui_find(ui, lnv_ui_root(ui), "play");
+LnvFilterOp glow = lnv_filter_bloom(20.0f, 2.0f);
+glow.u.bloom.threshold = 0.6f; /* 只有亮的部分发光 */
+LnvValue filter = lnv_value_filters(&glow, 1u);
+(void)lnv_node_animate_to(ui, play, LNV_PROP_FILTER, &filter, 200 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_EASE_OUT), NULL);
+```
+
 #### 悬停时抬起的卡片
 
 两级阴影加一段过渡。朝外的阴影画在边框盒外面，不受自己的 `clip` 影响，但会被祖先裁掉，所以滚动区里的卡片四周要留出空隙：

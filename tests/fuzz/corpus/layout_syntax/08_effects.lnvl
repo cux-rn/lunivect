@@ -59,6 +59,14 @@
             seed = 7,
             color = true,
         },
+        {
+            type = "bloom",
+            radius = 12,
+            intensity = 1.5,
+            threshold = 0.5,
+            softKnee = 0.25,
+            tint = "#FFE0C0",
+        },
     };
     { Panel;
         boxShadow = {};

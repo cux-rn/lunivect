@@ -54,6 +54,7 @@ static size_t lnv_uifx_param_bytes_(LnvFilterKind kind)
     case LNV_FILTER_OUTLINE: return sizeof(LnvFilterOutline);
     case LNV_FILTER_FADE: return sizeof(LnvFilterFade);
     case LNV_FILTER_NOISE: return sizeof(LnvFilterNoise);
+    case LNV_FILTER_BLOOM: return sizeof(LnvFilterBloom);
     default: return 0u;
     }
 }
@@ -123,6 +124,7 @@ static LnvFilterOp lnv_uifx_neutral_(const LnvFilterOp *op)
     case LNV_FILTER_OUTLINE: n.u.outline.color.a = 0u; break;
     case LNV_FILTER_FADE: n.u.fade.from_opacity = n.u.fade.to_opacity = 1.0f; break;
     case LNV_FILTER_NOISE: n.u.noise.amount = 0.0f; break;
+    case LNV_FILTER_BLOOM: n.u.bloom.intensity = 0.0f; break;
     default: break;
     }
     return n;
@@ -258,6 +260,13 @@ static void lnv_uifx_mix_filter_(const LnvFilterOp *a, const LnvFilterOp *b, flo
         out->u.noise.amount = lnv_uifx_mix_(a->u.noise.amount, b->u.noise.amount, t);
         out->u.noise.size = lnv_uifx_mix_size_(a->u.noise.size, b->u.noise.size, t);
         break;
+    case LNV_FILTER_BLOOM:
+        out->u.bloom.radius = lnv_uifx_mix_size_(a->u.bloom.radius, b->u.bloom.radius, t);
+        out->u.bloom.intensity = lnv_uifx_mix_size_(a->u.bloom.intensity, b->u.bloom.intensity, t);
+        out->u.bloom.threshold = lnv_uifx_mix_(a->u.bloom.threshold, b->u.bloom.threshold, t);
+        out->u.bloom.soft_knee = lnv_uifx_mix_(a->u.bloom.soft_knee, b->u.bloom.soft_knee, t);
+        out->u.bloom.tint = lnv_uifx_mix_color_(a->u.bloom.tint, b->u.bloom.tint, t);
+        break;
     default:
         break;
     }
@@ -347,6 +356,8 @@ static float lnv_uifx_filter_reach_(const LnvValue *v)
             reach += fmaxf(fmaxf(op->u.morphology.radius_x, op->u.morphology.radius_y), 0.0f);
         } else if (op->kind == LNV_FILTER_OUTLINE) {
             reach += op->u.outline.outer;
+        } else if (op->kind == LNV_FILTER_BLOOM) {
+            reach += 6.0f * (op->u.bloom.radius + 1.0f);      /* where even its widest blur ends */
         }
     }
     return lnv_uifx_limit_(reach);
