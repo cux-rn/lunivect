@@ -544,6 +544,11 @@ static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd
         }
         memcpy(seg, p, seg_len);
         seg[seg_len] = '\0';
+        /* The caller has normalized the path. Here nothing else would stop "..": O_NOFOLLOW does not. */
+        if (strcmp(seg, ".") == 0 || strcmp(seg, "..") == 0) {
+            if (cur_fd != root_fd) (void)close(cur_fd);
+            return LNV_ERR_ACCESS_DENIED;
+        }
 #if defined(LNV_PLATFORM_APPLE)
         {
             LnvResult cr = lnv_fs_apple_dir_has_exact_(cur_fd, seg, seg_len);

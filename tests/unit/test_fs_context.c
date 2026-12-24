@@ -715,8 +715,8 @@ static void swap_thread(void *user)
 static void test_dir_symlink_swapped(void)
 {
     enum { READS = 4000 };
-    char base[128], root[160], out[160], in_file[288], out_file[192], tmp_out[256];
-    uint32_t i, inside = 0, outside = 0;
+    char base[128], root[160], out[160], in_file[288], out_file[192], tmp_out[288];
+    uint32_t i, inside = 0, missing = 0, outside = 0;
     LnvFileSystem *dfs = NULL;
     LnvThread *thread = NULL;
     SwapJob job;
@@ -735,7 +735,8 @@ static void test_dir_symlink_swapped(void)
     LNV_REQUIRE(symlink("../out", job.link) == 0);
     LNV_CHECK_OK(lnv_dir_file_system_create(NULL, root, &dfs));
     LNV_CHECK_OK(lnv_thread_create(NULL, swap_thread, &job, "swap", &thread));
-    for (i = 0; i < READS; ++i) {
+    /* On a busy machine the other thread may not run for a while: until both states have been seen. */
+    for (i = 0; i < READS || ((inside == 0u || missing == 0u) && i < 500u * READS); ++i) {
         void *data = NULL;
         size_t size = 0;
         LnvResult r = lnv_fs_read_all(dfs, "d/f", NULL, 1024, &data, &size);
@@ -745,11 +746,12 @@ static void test_dir_symlink_swapped(void)
             lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
         } else {
             LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+            ++missing;
         }
     }
     lnv_atomic_store_u32(&job.stop, 1u, LNV_ORDER_RELEASE);
     lnv_thread_join(thread);
-    LNV_CHECK(inside > 0u);
+    LNV_CHECK(inside > 0u && missing > 0u);
     LNV_CHECK_EQ_U64(outside, 0u);
     lnv_dir_file_system_destroy(dfs);
     (void)unlink(in_file);
@@ -791,6 +793,7 @@ enum { CHILD_OK = 0, CHILD_FAILED = 1, CHILD_NO_FILTER = 2 };
 
 static int child_without_openat2(uint32_t action)
 {
+    (void)alarm(60); /* the parent waits for it */
     if (action == SECCOMP_RET_TRAP) {
         (void)signal(SIGSYS, on_sigsys);
         if (!block_openat2(action)) return CHILD_NO_FILTER;
