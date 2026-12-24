@@ -393,14 +393,13 @@ int files_count(const char *path)
 
 bool files_folder_begin(FilesFolder *f, const char *tag)
 {
-    const char *temp = getenv("TMPDIR");
 #if defined(__ANDROID__)
-    if (temp == NULL || temp[0] == '\0') temp = "/data/local/tmp";
+    static const char temp[] = "/data/local/tmp";
 #else
-    if (temp == NULL || temp[0] == '\0') temp = "/tmp";
+    static const char temp[] = "/tmp";
 #endif
-    (void)snprintf(f->path, sizeof(f->path), "%s/lnv_%s_%ld", temp, tag, (long)getpid());
-    f->made = files_make_dir(f->path);
+    (void)snprintf(f->path, sizeof(f->path), "%s/lnv_%s_XXXXXX", temp, tag);
+    f->made = mkdtemp(f->path) != NULL;
     return f->made;
 }
 
