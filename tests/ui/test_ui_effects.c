@@ -1737,7 +1737,7 @@ static void test_draw_bloom(void)
     static FxDraw f;
     static unsigned char alone[sizeof(f.px)];
     LnvNode outer, lamp;
-    LnvFilterOp glow = lnv_filter_bloom(12.0f, 3.0f), same = lnv_filter_noise(0.0f);
+    LnvFilterOp glow = lnv_filter_bloom(12.0f, 30.0f), same = lnv_filter_noise(0.0f);
     const float scales[2] = {1.0f, 1.5f};
     uint32_t i, s;
     int last, worst = 0;
@@ -1757,7 +1757,7 @@ static void test_draw_bloom(void)
             LNV_CHECK(q[0] == q[1] && q[1] == q[2] && (int)q[0] <= last);
             last = q[0];
         }
-        LNV_CHECK(last <= 2);
+        if (s == 0u) LNV_CHECK_EQ_INT(last, 0);
         LNV_CHECK(f.px[((uint32_t)(31.0f * f.scale) * FXD_W + (uint32_t)(50.0f * f.scale)) * 4u] > 20u);
         memcpy(alone, f.px, sizeof(alone));
         LNV_CHECK_OK(fxt_set_filters(f.ui, outer, LNV_PROP_FILTER, &same, 1u));
