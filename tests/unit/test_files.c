@@ -399,6 +399,107 @@ static void test_names(void)
     files_folder_end(&f);
 }
 
+#if defined(_WIN32)
+/* The stable functions must open what Windows itself finds for the text, however long it is. */
+static void test_system_paths(void)
+{
+    static const char *const texts[] = {"a.txt", "a.txt.", "a.txt ", "a.txt. .", "d/../a.txt", "d./a.txt", "d/./a.txt", "d//a.txt", "d\\a.txt", "none", "d/none",
+                                        "a.txt/", "d/a.txt:s", "d/NUL", "d/nul.txt", "x*", "d/..", ".../a.txt", "a.txt/x", "../d/a.txt"};
+    static const char *const others[] = {"NUL", "//./NUL", "C:/Windows/win.ini", "C:/Windows/../Windows/win.ini", "C:/../../Windows/win.ini", "/Windows", "C:",
+                                         "//?/C:/Windows/win.ini", "\\\\?\\C:\\Windows\\win.ini", "\\\\?\\C:\\Windows\\..\\Windows\\win.ini", ""};
+    static LnvOsPath_ plain, full;
+    static char text[33000 * 2];
+    LnvTrackingAllocator tr;
+    FilesFolder f;
+    size_t i, n;
+    LNV_REQUIRE(files_folder_begin(&f, "system"));
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    LNV_CHECK(files_write(files_in(&f, "a.txt"), "1", 1u) && files_make_dir(files_in(&f, "d")) && files_write(files_in(&f, "d/a.txt"), "2", 1u) &&
+              files_write(files_in(&f, "d/a.txt:s"), "3", 1u));
+    for (i = 0u; i < LNV_ARRAY_COUNT(texts) + LNV_ARRAY_COUNT(others); ++i) {
+        const char *path = i < LNV_ARRAY_COUNT(texts) ? files_in(&f, texts[i]) : others[i - LNV_ARRAY_COUNT(texts)];
+        BY_HANDLE_FILE_INFORMATION a, b;
+        wchar_t wide[600];
+        HANDLE ha, hb;
+        LnvResult r;
+        memset(&a, 0, sizeof(a));
+        memset(&b, 0, sizeof(b));
+        (void)MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 600);
+        LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, path, false, &plain));
+        LNV_CHECK(wcscmp(wide, plain.text) == 0 && plain.len == wcslen(wide));      /* short: not touched */
+        r = lnv_os_path_system_(&tr.iface, path, true, &full);
+        ha = CreateFileW(wide, 0u, 7u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        hb = r == LNV_OK ? CreateFileW(full.text, 0u, 7u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL) : INVALID_HANDLE_VALUE;
+        if (ha != INVALID_HANDLE_VALUE) (void)GetFileInformationByHandle(ha, &a);
+        if (hb != INVALID_HANDLE_VALUE) (void)GetFileInformationByHandle(hb, &b);
+        if ((ha == INVALID_HANDLE_VALUE) != (hb == INVALID_HANDLE_VALUE) || a.nFileIndexLow != b.nFileIndexLow || a.nFileIndexHigh != b.nFileIndexHigh) {
+            lnv_test_failf(__FILE__, __LINE__, "'%s' and '%ls' are not the same", path, full.text);
+        }
+        if (ha != INVALID_HANDLE_VALUE) (void)CloseHandle(ha);
+        if (hb != INVALID_HANDLE_VALUE) (void)CloseHandle(hb);
+        lnv_os_path_free_(&plain);
+        lnv_os_path_free_(&full);
+    }
+    /* Exactly at the limit: Windows takes 259 characters, and counts those of the text too, even if ".." makes it shorter. */
+    for (n = 255u; n <= 264u; ++n) {
+        const size_t begin = strlen(f.path) + 1u;
+        LNV_CHECK(n > begin);
+        (void)snprintf(text, sizeof(text), "%s/", f.path);
+        memset(text + begin, 'n', n - begin);
+        text[n] = '\0';
+        LNV_CHECK(files_write(text, "long", 4u));
+        LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
+        LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
+        LNV_CHECK_EQ_INT(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0, n >= 260u);
+        LNV_CHECK_EQ_U64(tf_stat(text, 0u, LNV_OK).byte_size, 4u);
+        memmove(text + begin + 5u, text + begin, n - begin + 1u);
+        memcpy(text + begin, "d/../", 5u);
+        LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
+        LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
+        LNV_CHECK_EQ_INT(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0, n + 5u >= 260u);
+        /* "//?/C:/..." is a path like any other; Windows shortens it first. */
+        (void)snprintf(text, sizeof(text), "//?/%s/", f.path);
+        memset(text + begin + 4u, 'n', n - begin);
+        text[n + 4u] = '\0';
+        LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
+    }
+    /* With the prefix '/' would separate nothing; it cannot be a part of a name, so it separates here. */
+    (void)snprintf(text, sizeof(text), "\\\\?\\%s/d/a.txt", f.path);
+    LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "2"));
+
+    /* Longer than the memory on the stack: only possible with the prefix. */
+    (void)snprintf(text, sizeof(text), "C:\\");
+    memset(text + 3, 'n', LNV_OS_PATH_CHARS_);
+    text[3u + LNV_OS_PATH_CHARS_] = '\0';
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
+    lnv_os_path_free_(&plain);
+    text[LNV_OS_PATH_CHARS_ - 4u] = '\0';       /* fits, but not with the prefix */
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
+    lnv_os_path_free_(&plain);
+    text[LNV_OS_PATH_CHARS_ - 5u] = '\0';
+    LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
+    LNV_CHECK_EQ_U64(plain.len, LNV_OS_PATH_CHARS_ - 1u);
+    lnv_os_path_free_(&plain);
+    memcpy(text, "\\\\?\\C:\\", 7u);
+    for (i = 0u; i < 6u; ++i) {
+        n = i < 3u ? LNV_OS_PATH_CHARS_ - 1u + i : 32765u + i - 3u;
+        memset(text + 7, 'n', n - 7u);
+        text[n] = '\0';
+        LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), n < 32767u ? LNV_OK : LNV_ERR_LIMIT_EXCEEDED);
+        if (n < 32767u) LNV_CHECK(plain.len == n && plain.text[n] == 0 && plain.text[n - 1u] == L'n' && (plain.bytes != 0u) == (n >= LNV_OS_PATH_CHARS_));
+        lnv_os_path_free_(&plain);
+    }
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    text[20000] = '\0';
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_OUT_OF_MEMORY);
+    lnv_os_path_free_(&plain);
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, "a\xFF", false, &plain), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&tr, NULL, NULL), 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    files_folder_end(&f);
+}
+#endif
+
 /* Paths from the current folder. Other tests rely on that folder too, so it is not changed. */
 static void test_relative(void)
 {
@@ -1132,6 +1233,7 @@ LNV_TEST_SUITE(files) = {
     {"files.random", test_random},
     {"files.threads", test_threads},
 #if defined(_WIN32)
+    {"files.system_paths", test_system_paths},
     {"files.windows_special", test_windows_special},
 #else
     {"files.posix_special", test_posix_special},
