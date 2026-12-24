@@ -2337,6 +2337,166 @@ static void test_rows_move_others(void)
     LNV_CHECK_EQ_U64(wrong, 0u);
 }
 
+/* ---- The functions of a widget class and of the host ----------------------------------------- */
+
+typedef struct ReClass_ {
+    LnvNode node[3];
+    LnvNode doomed;     /* what goes the next time that `where` runs */
+    int where;
+    uint32_t calls[4];
+    LnvResult update;
+} ReClass_;
+
+enum { F_HIT, F_CURSOR, F_CHILDREN, F_INFO, F_COUNT };
+
+static ReClass_ re_class_;
+
+/* Nothing of the UI may go or be laid out while the library is in here. */
+static void re_in_function_(LnvUi *ui, int where)
+{
+    uint32_t i;
+    re_class_.calls[where]++;
+    LNV_CHECK(ui->callback_depth > 0u);
+    LNV_CHECK_EQ_INT(lnv_ui_update(ui), LNV_ERR_PRECONDITION);
+    if (re_class_.where != where) return;
+    re_class_.where = -1;
+    for (i = 0u; i < 3u; ++i) lnv_node_destroy(ui, re_class_.node[i]);
+}
+
+static bool re_fn_hit_test_(const LnvWidgetSelf *self, LnvVec2 p)
+{
+    re_in_function_(self->ui, F_HIT);
+    return p.x >= 0.0f && p.y >= 0.0f && p.x < 100.0f && p.y < 40.0f;
+}
+
+static uint32_t re_fn_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    if (out_sub_ids != NULL && max > 0u) out_sub_ids[0] = 1u;
+    re_in_function_(self->ui, F_CHILDREN);
+    return 1u;
+}
+
+static LnvResult re_fn_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    io_info->base.role = sub_id == 0u ? LNV_ROLE_LIST : LNV_ROLE_LIST_ITEM;
+    re_in_function_(self->ui, F_INFO);
+    return LNV_OK;
+}
+
+static LnvResult re_fn_cursor_(void *user, LnvSystemCursor cursor)
+{
+    LNV_UNUSED(cursor);
+    re_in_function_(*(LnvUi **)user, F_CURSOR);
+    return LNV_OK;
+}
+
+/* A widget of the application and the host destroy three nodes in each of their functions, in an update and in the functions
+ * that only ask: the nodes stay until the library is done with them. */
+static void test_reentry_widget_functions(void)
+{
+    static LnvUi *ui;
+    static LnvWidgetCallbacks cb;
+    int where, way;
+    for (where = 0; where < F_COUNT; ++where) {
+        for (way = 0; way < (where == F_HIT ? 4 : 2); ++way) { /* 2, 3: the nodes are three popups, closed from outside in 3 */
+            LnvTrackingAllocator tracker;
+            LnvAllocStats left;
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvUiDesc ud = lnv_ui_desc_default();
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvUiHostServices host;
+            LnvWidgetClassDesc d;
+            LnvWidgetClassId id = 0u;
+            LnvContext *ctx = NULL;
+            LnvSemanticInfo info = lnv_semantic_info_init();
+            LnvSemanticId kids[4];
+            LnvEvent ev;
+            uint32_t i;
+            memset(&re_class_, 0, sizeof(re_class_));
+            re_class_.where = -1;
+            lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+            cd.allocator = &tracker.iface;
+            LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+            memset(&host, 0, sizeof(host));
+            host.size = (uint32_t)sizeof(host);
+            host.user = &ui;
+            host.set_cursor = re_fn_cursor_;
+            ud.host = &host;
+            LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+            LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+            cb = lnv_widget_callbacks_init();
+            cb.hit_test = re_fn_hit_test_;
+            cb.semantic_virtual_children = re_fn_children_;
+            cb.semantic_info = re_fn_info_;
+            memset(&d, 0, sizeof(d));
+            d.size = (uint32_t)sizeof(d);
+            d.name = "ReClass";
+            d.base = "Control";
+            d.callbacks = &cb;
+            LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &id));
+            for (i = 0u; i < 3u; ++i) {
+                LNV_CHECK_OK(lnv_node_create(ui, id, &re_class_.node[i]));
+                LNV_CHECK_OK(lnv_node_set_length(ui, re_class_.node[i], LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+                LNV_CHECK_OK(lnv_node_set_length(ui, re_class_.node[i], LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+                LNV_CHECK_OK(lnv_node_set_enum(ui, re_class_.node[i], LNV_PROP_CURSOR, LNV_CURSOR_POINTER));
+                if (way < 2) {
+                    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), re_class_.node[i]));
+                } else {
+                    LnvPopupDesc pd = lnv_popup_desc_default();
+                    pd.content = re_class_.node[i];
+                    pd.placement = LNV_POPUP_CENTER;
+                    pd.flags = LNV_POPUP_LIGHT_DISMISS;
+                    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+                }
+            }
+            fi.width = 200.0f;
+            fi.height = 200.0f;
+            fi.time_ns = LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            memset(re_class_.calls, 0, sizeof(re_class_.calls));
+            re_class_.where = where;
+            if (way != 1) { /* in an update */
+                memset(&ev, 0, sizeof(ev));
+                ev.type = way == 0 ? LNV_EVENT_POINTER_MOVE : LNV_EVENT_POINTER_DOWN;
+                ev.u.pointer.x = way == 2 ? 100.0f : 20.0f;
+                ev.u.pointer.y = way == 2 ? 100.0f : 20.0f;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                fi.time_ns += 16 * LNV_NS_PER_MS;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+            } else if (where == F_HIT) {
+                const LnvNode hit = lnv_ui_hit_test(ui, lnv_vec2(20.0f, 20.0f));
+                LNV_CHECK(hit.id == 0u || lnv_node_is_valid(ui, hit));
+            } else if (where == F_CHILDREN) {
+                (void)lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(re_class_.node[0]), kids, 4u);
+            } else if (where == F_INFO) {
+                (void)lnv_ui_semantic_info(ui, lnv_semantic_id_node(re_class_.node[0]), &info);
+            }
+            if (re_class_.where == where) {
+                LNV_CHECK(way == 1 ? where == F_CURSOR : where > F_CURSOR); /* nobody asks for that then */
+            } else {
+                for (i = 0u; i < 3u; ++i) LNV_CHECK(!lnv_node_is_valid(ui, re_class_.node[i]));
+            }
+            LNV_CHECK_EQ_U64(ui->callback_depth, 0u);
+            LNV_CHECK_EQ_U64(ui->deferred_destroys.count, 0u);
+            re_class_.where = -1;
+            fi.time_ns += 16 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            lnv_ui_destroy(ui);
+            lnv_context_destroy(ctx);
+            lnv_tracking_allocator_stats(&tracker, &left);
+            LNV_CHECK_EQ_U64(left.live_count, 0u);
+            lnv_tracking_allocator_destroy(&tracker);
+            if (lnv_test_current_failed()) {
+                printf("  function %d, way %d\n", where, way);
+                return;
+            }
+        }
+    }
+}
+
 static bool re_refuses_;
 
 static LnvResult re_refusing_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
@@ -2454,6 +2614,7 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.reentry_refused_model", test_reentry_refused_model},
     {"ui.pro.reentry_toast_clear", test_reentry_toast_clear},
     {"ui.pro.reentry_ui_goes", test_reentry_ui_goes},
+    {"ui.pro.reentry_widget_functions", test_reentry_widget_functions},
     {"ui.pro.reentry_every_call", test_reentry_every_call},
     {"ui.pro.reentry_semantic_actions", test_reentry_semantic_actions},
     {"ui.pro.reentry_random", test_reentry_random},

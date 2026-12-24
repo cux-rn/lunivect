@@ -695,6 +695,7 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
             hit = lnv_uiev_hit_test_node_(ui, root_n, point_dip);
         }
     }
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
     if (hit.id == 0u) return none;
 
     /* Check hit node and ancestors for virtual child hit-test (e.g. TabView header, SplitView splitter). */

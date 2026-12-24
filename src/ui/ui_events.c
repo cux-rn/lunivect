@@ -681,7 +681,9 @@ static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h)
     if (!ui->has_active_cursor || ui->active_cursor != desired) {
         ui->active_cursor = desired;
         ui->has_active_cursor = true;
+        ui->callback_depth++;
         (void)ui->host.set_cursor(ui->host.user, desired);
+        ui->callback_depth--;
     }
 }
 
@@ -2840,10 +2842,15 @@ LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const 
     return ui->ev_dispatch_error;
 }
 
+/* The hit_test of a widget is code of the application: the nodes stay until all have been asked (the caller flushes). */
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt)
 {
     bool on_bar = false;
-    return lnv_uiev_hit_test_rec_(ui, n, parent_pt, &on_bar);
+    LnvNode hit;
+    ui->self_mut->callback_depth++;
+    hit = lnv_uiev_hit_test_rec_(ui, n, parent_pt, &on_bar);
+    ui->self_mut->callback_depth--;
+    return hit;
 }
 
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node)
@@ -2867,7 +2874,7 @@ LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, Lnv
     LnvNode none = {0u};
     LnvNode root_h;
     const LnvUiNode_ *root;
-    bool blocked_below = false, on_bar = false;
+    bool blocked_below = false;
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return none;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
     if (ui->popups.count > 0u) {
@@ -2881,12 +2888,16 @@ LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, Lnv
     if (viewport == LNV_VIEWPORT_MAIN && ui->ime_pan_y != 0.0f) {
         point.y -= ui->ime_pan_y;
     }
-    return lnv_uiev_hit_test_rec_(ui, root, point, &on_bar);
+    return lnv_uiev_hit_test_node_(ui, root, point);
 }
 
 LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point)
 {
-    return lnv_uiev_hit_test_viewport_(ui, LNV_VIEWPORT_MAIN, point);
+    LnvNode hit = lnv_uiev_hit_test_viewport_(ui, LNV_VIEWPORT_MAIN, point);
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return hit;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    if (lnv_ui_get_node_(ui, hit) == NULL) hit.id = 0u;
+    return hit;
 }
 
 bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id)
