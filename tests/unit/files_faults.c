@@ -783,6 +783,8 @@ static ssize_t faulty_lgetxattr_(const char *path, const char *name, void *out, 
     return faulty_fails_("lgetxattr") ? -1 : lgetxattr(path, name, out, cap);
 }
 
+static ssize_t faulty_fgetxattr_(int fd, const char *name, void *out, size_t cap) { return faulty_fails_("fgetxattr") ? -1 : fgetxattr(fd, name, out, cap); }
+
 static int faulty_fsetxattr_(int fd, const char *name, const void *value, size_t size, int flags)
 {
     guard_handle_(fd, "fsetxattr");
@@ -795,6 +797,7 @@ static int faulty_fremovexattr_(int fd, const char *name)
     return faulty_fails_("fremovexattr") ? -1 : fremovexattr(fd, name);
 }
 #    define lgetxattr(path, name, out, cap) faulty_lgetxattr_(path, name, out, cap)
+#    define fgetxattr(fd, name, out, cap) faulty_fgetxattr_(fd, name, out, cap)
 #    define fsetxattr(fd, name, value, size, flags) faulty_fsetxattr_(fd, name, value, size, flags)
 #    define fremovexattr(fd, name) faulty_fremovexattr_(fd, name)
 #  endif

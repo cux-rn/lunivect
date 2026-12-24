@@ -366,32 +366,31 @@ static mode_t files_least_(mode_t mode, unsigned may)
 
 #if defined(__linux__)
 
-#define FILES_LIST_ "system.posix_acl_access"
-#define FILES_LIST_MAX_ 4092u       /* 511 entries; ext4 has room for fewer */
+mode_t lnv_os_list_mode_(const unsigned char *list, ssize_t size, int error, mode_t mode)
+{
+    ssize_t i;
+    if (size < 0) return error == ENODATA || error == ENOTSUP || error == ENOSYS ? mode : mode & 0700u;
+    /* linux/posix_acl_xattr.h: 4 bytes of version, then 2 of kind (1: the owner), 2 of permissions (the first has them), 4 of user or group. */
+    for (i = 4; i + 8 <= size; i += 8) {
+        if (list[i] != 1u) mode = files_least_(mode, list[i + 2]);
+    }
+    return mode;
+}
 
 /*
  * The new file gets the access list of the old one, instead of what the folder gives to new files. false: there is no list, or it
  * could not be done, and `*mode` has less if necessary, so that nobody may do more than before.
- * linux/posix_acl_xattr.h: 4 bytes of version, then 2 of kind, 2 of permissions (the first has them), 4 of user or group.
  */
 static bool files_keep_list_(int fd, const char *path, bool same_group, mode_t *mode)
 {
-    unsigned char list[FILES_LIST_MAX_];
-    const ssize_t n = lgetxattr(path, FILES_LIST_, list, sizeof(list));
+    unsigned char list[LNV_OS_LIST_BYTES_];
+    const ssize_t n = lgetxattr(path, LNV_OS_LIST_, list, sizeof(list));
     const int error = n < 0 ? errno : 0;
-    ssize_t i;
     if (error == ENOTSUP || error == ENOSYS) return false;      /* so the folder has given none either */
-    if (n > 0 && same_group && fsetxattr(fd, FILES_LIST_, list, (size_t)n, 0) == 0) return true;
-    if (n > 0) {
-        /* With a list, the permissions of the group are not what the group may, but the most that anybody in the list may. */
-        for (i = 4; i + 8 <= n; i += 8) {
-            if (list[i] != 1u) *mode = files_least_(*mode, list[i + 2]);        /* 1: the owner */
-        }
-    } else if (error != 0 && error != ENODATA) {
-        *mode &= 0700u;         /* nobody knows what is in it */
-    }
+    if (n > 0 && same_group && fsetxattr(fd, LNV_OS_LIST_, list, (size_t)n, 0) == 0) return true;
+    *mode = lnv_os_list_mode_(list, n, error, *mode);
     /* Of a list that stays, the permissions of the group are the most again. */
-    if (fremovexattr(fd, FILES_LIST_) != 0 && errno != ENODATA) *mode &= 0707u;
+    if (fremovexattr(fd, LNV_OS_LIST_) != 0 && errno != ENODATA) *mode &= 0707u;
     return false;
 }
 

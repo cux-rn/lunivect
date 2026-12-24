@@ -214,7 +214,8 @@ LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void)
 
 /**
  * Copy one file: the contents, the time of the last change and the permissions (elsewhere than on Windows without those that the
- * umask of the process takes away). Windows: also the attributes and the extra streams, such as the mark of a downloaded file;
+ * umask of the process takes away; an access list is not copied on Linux and Android, and then the group and everybody may do
+ * only what everybody in the list may). Windows: also the attributes and the extra streams, such as the mark of a downloaded file;
  * macOS: also the extended attributes; as far as the file system of `to` has them. Lets the file system copy where it can.
  * The copy gets its name when it is complete, so there is never half a file, and nothing is left after a failure or a
  * cancellation (after a crash a file <name>.tmp.* can be). A copy that replaces a file is on the disk by then; others get there

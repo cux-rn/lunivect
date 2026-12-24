@@ -27,6 +27,9 @@
 #  include <fcntl.h>
 #  include <sys/stat.h>
 #  include <sys/wait.h>
+#  if defined(__linux__)
+#    include <sys/xattr.h>
+#  endif
 #  include <unistd.h>
 #endif
 
@@ -197,6 +200,65 @@ static void test_properties(void)
     LNV_CHECK(files_set_read_only(files_in(&f, "r"), false));
     LNV_CHECK(files_folder_leave(&f));
 }
+
+#if defined(__linux__)
+/* A file with an access list: its permissions of the group are the most that anybody in the list may, and not what the group
+ * may. The copy has no list, so the group and everybody get only what all of them may. */
+static void test_lists(void)
+{
+    /* What the owner, one user, the group, the most and everybody may; and what the copy gets. */
+    static const struct { unsigned char may[5]; unsigned mode; } files[] = {
+        {{6, 4, 0, 4, 0}, 0600u}, {{6, 6, 4, 6, 4}, 0644u}, {{6, 0, 6, 6, 4}, 0600u}, {{4, 6, 6, 6, 6}, 0466u}, {{7, 5, 7, 7, 5}, 0755u}};
+    const mode_t old = umask(0);
+    FilesFolder f;
+    size_t i, k;
+    int at, error, unread = 0;
+    LNV_REQUIRE(files_folder_enter(&f, "lists"));
+    for (i = 0u; i < LNV_ARRAY_COUNT(files); ++i) {
+        unsigned char list[44] = {2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0xD1, 7, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0};
+        for (k = 0u; k < 5u; ++k) list[6u + 8u * k] = files[i].may[k];
+        LNV_CHECK(files_put(files_in(&f, "a"), "abc"));
+        if (setxattr(files_in(&f, "a"), "system.posix_acl_access", list, sizeof(list), 0) != 0) {
+            printf("  SKIP: no access lists here\n");
+            break;
+        }
+        /* Nothing fails; then each call, with an error that says nothing about lists. */
+        for (at = 0;; ++at) {
+            files_faults_reset(at, ERANGE);
+            LNV_CHECK(files_put(files_in(&f, "b"), "old"));
+            error = (int)fc_copy("a", "b", LNV_FS_REPLACE, NULL);
+            if (at == 0) LNV_CHECK_OK((LnvResult)error);
+            if (error == LNV_OK && files_faults.failed != NULL && strcmp(files_faults.failed, "fgetxattr") == 0) {
+                ++unread;
+                LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), files[i].mode & 0700u);        /* nobody knows what is in it */
+            } else if (error == LNV_OK) {
+                LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), files[i].mode);
+            }
+            LNV_CHECK(files_remove(files_in(&f, "b")));
+            if (at > 0 && files_faults.failed == NULL) break;
+        }
+        LNV_CHECK(files_remove(files_in(&f, "a")));
+    }
+    LNV_CHECK(i < LNV_ARRAY_COUNT(files) || unread == (int)LNV_ARRAY_COUNT(files));
+    /* A file system without lists. */
+    for (k = 0u; k < 3u; ++k) {
+        static const int none[] = {ENOTSUP, ENOSYS, ENODATA};
+        LNV_CHECK(files_put(files_in(&f, "a"), "abc") && files_set_mode(files_in(&f, "a"), 0664u));
+        for (at = 1;; ++at) {
+            files_faults_reset(at, (uint32_t)none[k]);
+            error = (int)fc_copy("a", "b", LNV_FS_REPLACE, NULL);
+            LNV_REQUIRE(files_faults.failed != NULL);
+            if (strcmp(files_faults.failed, "fgetxattr") != 0) continue;
+            LNV_CHECK_OK((LnvResult)error);
+            LNV_CHECK_EQ_U64(files_mode(files_in(&f, "b")), 0664u);
+            break;
+        }
+    }
+    (void)umask(old);
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_folder_leave(&f));
+}
+#endif
 
 /* ==== What is refused ================================================================ */
 
@@ -838,6 +900,9 @@ static void test_no_space(void)
 LNV_TEST_SUITE(files_copy) = {
     {"files_copy.contents", test_contents},
     {"files_copy.properties", test_properties},
+#if defined(__linux__)
+    {"files_copy.lists", test_lists},
+#endif
     {"files_copy.refuses", test_refuses},
     {"files_copy.links", test_links},
     {"files_copy.faults", test_copy_faults},

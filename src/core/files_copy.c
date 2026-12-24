@@ -16,6 +16,7 @@
 #elif !defined(LNV_PLATFORM_WINDOWS)
 #  include <sys/ioctl.h>
 #  include <sys/syscall.h>
+#  include <sys/xattr.h>
 #endif
 
 #define FILES_COPY_TRIES_ 16u
@@ -216,6 +217,7 @@ static LnvResult files_copy_data_(FilesCopy_ *c)
 {
     struct timespec times[2];
     int to = -1, error = 0;
+    mode_t mode = c->info.st_mode & 0777u;
 #if defined(LNV_PLATFORM_APPLE)
     /* The system makes the file, with everything that belongs to it. Not on every file system, nor from one volume to another. */
     lnv_os_temp_name_(c->save.temp, c->to);
@@ -224,14 +226,20 @@ static LnvResult files_copy_data_(FilesCopy_ *c)
         if (to < 0) (void)unlink(c->save.temp);
     }
     if (to < 0) {
-        to = lnv_os_temp_open_(c->save.temp, c->to, c->info.st_mode & 0777);
+        to = lnv_os_temp_open_(c->save.temp, c->to, mode);
         if (to < 0) return lnv_os_result_((uint32_t)errno);
         error = files_copy_contents_(c, to);
         if (error == 0) (void)fcopyfile(c->source, to, NULL, COPYFILE_XATTR);
     }
     times[1] = c->info.st_mtimespec;
 #else
-    to = lnv_os_temp_open_(c->save.temp, c->to, c->info.st_mode & 0777);
+    {
+        /* An access list is not copied: it names users and groups that have nothing to do with the owner of the copy. */
+        unsigned char list[LNV_OS_LIST_BYTES_];
+        const ssize_t size = fgetxattr(c->source, LNV_OS_LIST_, list, sizeof(list));
+        mode = lnv_os_list_mode_(list, size, size < 0 ? errno : 0, mode);
+    }
+    to = lnv_os_temp_open_(c->save.temp, c->to, mode);
     if (to < 0) return lnv_os_result_((uint32_t)errno);
     error = files_copy_contents_(c, to);
     times[1] = c->info.st_mtim;

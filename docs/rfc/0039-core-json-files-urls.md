@@ -651,7 +651,8 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
 LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 
 /**
- * Called on the calling thread, at least once per 4 MiB and once at the end. `total` is 0 if it is not known.
+ * Called on the calling thread. `total` is 0 if it is not known. For a copy: in bytes, at least once per 4 MiB and once at
+ * the end, when `done` is `total`.
  * @return true to go on, false to cancel.
  */
 typedef bool (*LnvFsProgressFn)(void *user, uint64_t done, uint64_t total);
@@ -667,14 +668,22 @@ typedef struct LnvFileCopyDesc {
 LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void);
 
 /**
- * Copy one file: the contents, the modification time and the permissions (Windows: attributes and extra streams, such
- * as the mark of a downloaded file; macOS: extended attributes). Uses the fast copy of the file system where there is one.
- * The copy gets its name only when it is complete; after a failure or cancellation nothing is left behind.
+ * Copy one file: the contents, the time of the last change and the permissions (elsewhere than on Windows without those that the
+ * umask of the process takes away; an access list is not copied on Linux and Android, and then the group and everybody may do
+ * only what everybody in the list may). Windows: also the attributes and the extra streams, such as the mark of a downloaded file;
+ * macOS: also the extended attributes; as far as the file system of `to` has them. Lets the file system copy where it can.
+ * The copy gets its name when it is complete, so there is never half a file, and nothing is left after a failure or a
+ * cancellation (after a crash a file <name>.tmp.* can be). A copy that replaces a file is on the disk by then; others get there
+ * when the system writes them, so after a power cut a new copy can be missing or empty: keep the original until you can check.
+ * What is added to `from` after the start is not copied.
  * @thread any-thread (blocks)
+ * @param to   The new file. If it is a link, LNV_FS_REPLACE replaces the link itself.
  * @param desc NULL = defaults.
- * @return LNV_OK, LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (`from` is a folder, or a link without
- *         LNV_FS_FOLLOW_LINKS), LNV_ERR_ALREADY_EXISTS, LNV_ERR_NO_SPACE, LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows),
- *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+ * @return LNV_OK, LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (`from` is a folder or a device, or a link without
+ *         LNV_FS_FOLLOW_LINKS; or with LNV_FS_REPLACE: both are the same file), LNV_ERR_ALREADY_EXISTS (with LNV_FS_REPLACE: a
+ *         folder or a device has this name), LNV_ERR_NO_SPACE, LNV_ERR_ACCESS_DENIED (Windows: also if a read-only file would
+ *         be replaced), LNV_ERR_BUSY (`from` got shorter meanwhile; Windows: also if another program does not let it be read,
+ *         or the other file be replaced), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
  * @ownership Borrows all arguments for the call.
  * @stability experimental
  */
@@ -739,7 +748,20 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
 
 - **Windows**：`CopyFileExW` 复制到临时名字，再改名。实测它保留修改时间、只读和隐藏属性、`Zone.Identifier` 数据流，取消后不留文件。源先用不进入链接、不许别人改名删除的方式打开并一直开着，确认过的文件就换不掉。
 - **Linux、Android**：依次试 `FICLONE`、[`copy_file_range`](https://man7.org/linux/man-pages/man2/copy_file_range.2.html)、普通读写。内核 5.3–5.18 的 `copy_file_range` 在某些虚拟文件系统上什么也没复制却返回成功，所以没读到结尾就返回 0 时改用普通读写。不复制扩展属性。
-- **macOS**：[`copyfile`](https://keith.github.io/xcode-man-pages/copyfile.3.html) 带 `COPYFILE_CLONE`，克隆不成自动改为复制。克隆时没有进度回调，由我们在结束时补一次。没有在 macOS 上核实。
+- **macOS**：`fclonefileat` 按打开的源文件克隆；克隆不成（跨卷、不支持的文件系统）就普通读写，再用 `fcopyfile` 带 `COPYFILE_XATTR` 补上扩展属性。没有在 macOS 上测试。
+
+实现时定下来的（2026-12-25）：
+
+| 情况 | 结果 |
+|---|---|
+| `from` 和 `to` 是同一个文件（同一个名字、硬链接、只差大小写） | 带 `REPLACE` 是 `PRECONDITION`，不带是 `ALREADY_EXISTS`，文件不动。`to` 是指向 `from` 的链接时，替换的是链接本身 |
+| 复制的时候源变短 | `BUSY`，不留下副本 |
+| 复制的时候源变长 | 只复制开始时的长度 |
+| 落盘 | 只在替换已有文件时先落盘再换上去。新的副本不等落盘，断电后可能没有或是空的：源还在，等每个文件落盘会慢很多 |
+| 权限（POSIX） | 源的权限再去掉 `umask` 的，不改所有者。源带 POSIX ACL 时不拷贝 ACL，组和其他人只留各项里最少的权限 |
+| 时间、扩展属性、空洞存不下 | 忽略，照样成功。能存的文件系统上，空洞仍是空洞 |
+| Windows 上加密的文件复制到不能加密的卷 | 失败，不悄悄变成不加密的（照 [`CopyFileExW`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-copyfileexw) 的说明，没有实测） |
+| 最后一次回调返回“取消” | 算取消，不留下副本。那时 `done` 等于 `total` |
 
 ### 4.7 删除整个文件夹
 

@@ -80,6 +80,17 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool 
 int lnv_os_temp_open_(char *temp, const char *target, mode_t mode);
 /* Puts what was written on the disk. 0, or -1 and errno. (files_save.c) */
 int lnv_os_flush_(int fd);
+
+#  if defined(__linux__)
+#    define LNV_OS_LIST_ "system.posix_acl_access"
+#    define LNV_OS_LIST_BYTES_ 4092u        /* 511 entries; ext4 has room for fewer */
+/*
+ * What a file without this access list may have of `mode`, that of the file with the list. The permissions of the group in there
+ * are not what the group may, but the most that anybody in the list may; so the group and everybody get what all of them may.
+ * `size` and `error` (errno) are from getxattr: if there is a list that could not be read, only the owner is left. (files_save.c)
+ */
+mode_t lnv_os_list_mode_(const unsigned char *list, ssize_t size, int error, mode_t mode);
+#  endif
 #endif
 
 /* "NUL", "con.txt", "COM1"... (fs.c) */
