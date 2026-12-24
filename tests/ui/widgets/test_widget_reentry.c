@@ -2769,6 +2769,31 @@ static void test_row_actions(void)
     }
 }
 
+/* A screen reader selects a row of a table, and there is no memory for that: it hears so, and the row before stays selected. */
+static void test_table_action_without_memory(void)
+{
+    uint32_t is[4] = {0u}, got = 0u;
+    LnvNode n;
+    LNV_REQUIRE(re_open_(1u, V_TABLE, V_TABLE + 1u));
+    n = re_.view[V_TABLE];
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, n, 3u, true));
+    (void)re_settle_();
+    re_heap_.fail_at = 1u;
+    re_heap_.for_good = true;
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(re_.ui, lnv_semantic_id_virtual(n, 2u), LNV_SEM_ACTION_SELECT, NULL), LNV_ERR_OUT_OF_MEMORY);
+    re_heap_.fail_at = 0u;
+    re_heap_.dry = false;
+    LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 4u, &got));
+    LNV_CHECK_EQ_U64(got, 1u);
+    LNV_CHECK_EQ_U64(is[0], 3u);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(re_.ui, lnv_semantic_id_virtual(n, 2u), LNV_SEM_ACTION_SELECT, NULL));
+    LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 4u, &got));
+    LNV_CHECK_EQ_U64(got, 1u);
+    LNV_CHECK_EQ_U64(is[0], 1u);
+    (void)re_settle_();
+    re_close_();
+}
+
 /* The selection goes while the list asks the model for its keys: it does not come back with the next RESET. */
 static void test_selection_goes(void)
 {
@@ -3427,6 +3452,7 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_actions", test_row_actions},
     {"ui.pro.rows_primary_changes", test_rows_primary_changes},
     {"ui.pro.table_range", test_table_range},
+    {"ui.pro.table_action_without_memory", test_table_action_without_memory},
     {"ui.pro.table_looks_for_its_rows", test_table_looks_for_its_rows},
     {"ui.pro.tree_waits_for_memory", test_tree_waits_for_memory},
     {"ui.pro.tree_key_without_memory", test_tree_key_without_memory},

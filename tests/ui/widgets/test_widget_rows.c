@@ -16,7 +16,7 @@
 
 /* ==== The application ======================================================================== */
 
-#define RW_ROWS 128u
+#define RW_ROWS 4300u
 #define RW_CELLS 512u
 #define RW_ROW_H 18.0f
 #define RW_HEAD_H 20.0f
@@ -53,6 +53,7 @@ typedef struct Rw_ {
     uint64_t next_key;
     RwCell_ cell[RW_CELLS];
     uint32_t cells;
+    bool many;      /* more rows than the list keeps the keys of */
     bool nothing;   /* the model says first that no row has come, */
 
     uint32_t place; /* here the model changes, */
@@ -62,6 +63,8 @@ typedef struct Rw_ {
     uint32_t odds;  /* > 0: anywhere and anyhow instead, once in so many calls */
     uint32_t left;  /* and so many times yet */
     uint32_t done[RW_PLACES]; /* how often it has changed in each of them */
+    bool before;              /* a key is that of the row that was there before `nth` changed it */
+    bool selects;             /* after `nth` it selects rows there as well, by the numbers that they have then */
     uint64_t seed;
 
     uint64_t selected[RW_ROWS]; /* the keys that the application has selected */
@@ -144,6 +147,9 @@ static void rw_change_(uint32_t how, uint32_t at)
     }
 }
 
+static const uint32_t rw_some_[] = {3u, 8u, 9u};
+static void rw_select_(const uint32_t *rows, uint32_t count);
+
 static void rw_called_(uint32_t place)
 {
     if (rw_.odds != 0u) {
@@ -157,6 +163,7 @@ static void rw_called_(uint32_t place)
     rw_.done[place]++;
     if (rw_.nothing) rw_tell_(LNV_LIST_CHANGE_INSERT, 0u, 0u, 0u);
     rw_change_(rw_.how, rw_.at);
+    if (rw_.selects) rw_select_(rw_some_, 3u);
 }
 
 static uint32_t rw_count_(const LnvListModel *m)
@@ -168,9 +175,10 @@ static uint32_t rw_count_(const LnvListModel *m)
 
 static uint64_t rw_key_(const LnvListModel *m, uint32_t index)
 {
+    const uint64_t was = index < rw_.rows ? rw_.row[index].key : 0u;
     LNV_UNUSED(m);
     rw_called_(RW_KEY);
-    return index < rw_.rows ? rw_.row[index].key : 0u;
+    return rw_.before ? was : index < rw_.rows ? rw_.row[index].key : 0u;
 }
 
 static uint32_t rw_type_(const LnvListModel *m, uint32_t index)
@@ -309,8 +317,8 @@ static void rw_rest_(void)
 {
     uint32_t n = 0u;
     rw_.nth = rw_.odds = 0u;
-    while (rw_.rows < 50u) rw_change_(RW_INSERT, 0u);
-    while (rw_.rows > 90u) rw_change_(RW_REMOVE, rw_.rows - 2u);
+    while (!rw_.many && rw_.rows < 50u) rw_change_(RW_INSERT, 0u);
+    while (!rw_.many && rw_.rows > 90u) rw_change_(RW_REMOVE, rw_.rows - 2u);
     do {
         rw_step_();
         n++;
@@ -365,6 +373,8 @@ static void rw_close_(void)
     lnv_context_destroy(rw_.ctx);
     LNV_CHECK(rw_.changed == NULL);
 }
+
+static uint32_t rw_is_[RW_ROWS]; /* the rows that are selected */
 
 static uint32_t rw_selected_rows_(uint32_t *out)
 {
@@ -601,29 +611,35 @@ static void rw_expect_(uint32_t from, uint32_t count, uint32_t and_then)
 }
 
 /* The ways to select rows, all of which ask the model for keys. */
-enum { RW_BY_CLICK, RW_BY_TOGGLE, RW_BY_ARROW, RW_BY_SPACE, RW_BY_ALL, RW_BY_MODE, RW_BY_ACTION, RW_BY_CALL, RW_WAYS };
+enum { RW_BY_CLICK, RW_BY_TOGGLE, RW_BY_ARROW, RW_BY_SPACE, RW_BY_ALL, RW_EVENTS, RW_BY_MODE = RW_EVENTS, RW_BY_ACTION, RW_BY_CALL,
+       RW_BY_CALL_AND_RESET, RW_WAYS };
+
+static void rw_click_(uint32_t row, uint32_t mods)
+{
+    const LnvRect r = lnv_node_window_bounds(rw_.ui, rw_node_(row));
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.u.pointer.x = r.x + 0.5f * r.w;
+    ev.u.pointer.y = r.y + 0.5f * r.h;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.mods = mods;
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    LNV_CHECK_OK(lnv_ui_push_event(rw_.ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(rw_.ui, &ev));
+}
 
 static void rw_select_by_(uint32_t way)
 {
-    static const uint32_t some[] = {3u, 8u, 9u};
-    LnvEvent ev;
-    LnvRect r;
     switch (way) {
     case RW_BY_CLICK:
+        rw_expect_(7u, 1u, LNV_LIST_NO_INDEX);
+        rw_click_(7u, 0u);
+        break;
     case RW_BY_TOGGLE:
-        if (way == RW_BY_CLICK) rw_expect_(7u, 1u, LNV_LIST_NO_INDEX);
-        else rw_expect_(5u, 1u, 7u);
-        r = lnv_node_window_bounds(rw_.ui, rw_node_(7u));
-        memset(&ev, 0, sizeof(ev));
-        ev.u.pointer.x = r.x + 0.5f * r.w;
-        ev.u.pointer.y = r.y + 0.5f * r.h;
-        ev.u.pointer.pointer_id = 1u;
-        ev.u.pointer.button = LNV_BUTTON_LEFT;
-        ev.u.pointer.mods = way == RW_BY_TOGGLE ? LNV_MOD_CTRL : 0u;
-        ev.type = LNV_EVENT_POINTER_DOWN;
-        LNV_CHECK_OK(lnv_ui_push_event(rw_.ui, &ev));
-        ev.type = LNV_EVENT_POINTER_UP;
-        LNV_CHECK_OK(lnv_ui_push_event(rw_.ui, &ev));
+        rw_expect_(5u, 1u, 7u);
+        rw_click_(7u, LNV_MOD_CTRL);
         break;
     case RW_BY_ARROW:
         rw_expect_(6u, 1u, LNV_LIST_NO_INDEX);
@@ -645,31 +661,49 @@ static void rw_select_by_(uint32_t way)
         rw_expect_(5u, 1u, 8u);
         LNV_CHECK_OK(lnv_ui_semantic_action_ex(rw_.ui, lnv_semantic_id_node(rw_node_(8u)), LNV_SEM_ACTION_SELECT, NULL));
         break;
-    default: rw_select_(some, 3u); break;
+    default:
+        rw_select_(rw_some_, 3u);
+        if (way == RW_BY_CALL_AND_RESET) rw_change_(RW_RESET, 0u); /* at once: the keys have to be there */
+        break;
     }
+}
+
+/* Whichever rows are selected now, those are the ones. */
+static void rw_expect_these_(void)
+{
+    uint32_t i;
+    rw_.selections = rw_selected_rows_(rw_is_);
+    for (i = 0u; i < rw_.selections; ++i) rw_.selected[i] = rw_.row[rw_is_[i]].key;
+    LNV_CHECK(rw_.said_primary < rw_.rows);
+    if (rw_.said_primary < rw_.rows) rw_.primary = rw_.row[rw_.said_primary].key;
 }
 
 /* The model changes when it is asked for a key by something that selects rows: those rows are selected all the same, wherever
  * they are then, and the list knows their keys. */
 static void test_rows_change_while_selected(void)
 {
-    static const uint32_t some[] = {3u, 8u, 9u};
     uint32_t way, how, nth;
     uint64_t first;
     LNV_REQUIRE(rw_open_(RW_FIXED));
     for (way = 0u; way < RW_WAYS; ++way) {
         for (how = 0u; how < RW_RESET; ++how) { /* whose keys were not known before that one, nobody can find */
-            for (nth = 1u; nth <= 3u; ++nth) {
+            for (nth = 1u; nth <= 6u; ++nth) {
+                rw_.before = nth > 3u;
                 LNV_CHECK_OK(lnv_node_set_enum(rw_.ui, rw_.view, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_MULTIPLE));
                 rw_go_to_(5u);
-                if (way == RW_BY_MODE) rw_select_(some, 3u);
+                if (way == RW_BY_MODE) rw_select_(rw_some_, 3u);
                 rw_rest_();
                 rw_.place = RW_KEY;
-                rw_.nth = nth;
+                rw_.nth = (nth - 1u) % 3u + 1u;
                 rw_.how = how;
                 rw_.at = nth % 2u == 0u ? 7u : 0u; /* before all of them, or among them */
+                first = rw_.row[5].key;
                 rw_select_by_(way);
                 rw_step_();
+                if (nth == 4u && how == RW_REMOVE && way <= RW_BY_TOGGLE) { /* that row goes: nothing was clicked */
+                    rw_.selections = 1u;
+                    rw_.selected[0] = rw_.primary = first;
+                }
                 rw_matches_(true);
                 if (!lnv_test_current_failed()) continue;
                 printf("  selected in the way %u, change %u when asked for the key %u\n", (unsigned)way, (unsigned)how, (unsigned)nth);
@@ -677,7 +711,8 @@ static void test_rows_change_while_selected(void)
             }
         }
     }
-    LNV_CHECK(rw_.done[RW_KEY] > 50u);
+    LNV_CHECK(rw_.done[RW_KEY] > 100u);
+    rw_.before = false;
 
     /* The rows are turned round before the first key is there: nobody knows any more which row was meant, and none is taken for it. */
     for (way = RW_BY_CLICK; way <= RW_BY_ARROW; ++way) {
@@ -697,6 +732,82 @@ static void test_rows_change_while_selected(void)
         printf("  selected in the way %u, all rows turned round\n", (unsigned)way);
         return;
     }
+
+    /* The application selects three, and they are turned round between the keys: the primary one, whose key is read first, stays
+     * selected, and the list knows the keys of all that do. */
+    for (nth = 1u; nth <= 8u; ++nth) {
+        rw_go_to_(5u);
+        rw_.before = nth > 4u;
+        rw_.place = RW_KEY;
+        rw_.nth = (nth - 1u) % 4u + 1u;
+        rw_.how = RW_RESET;
+        rw_select_(rw_some_, 3u);
+        first = rw_.primary;
+        LNV_CHECK_EQ_U64(rw_.nth, 0u);
+        rw_rest_();
+        if (nth != 1u && nth != 5u) {
+            rw_expect_these_();
+            LNV_CHECK_EQ_U64(rw_.primary, first);
+            rw_matches_(true);
+        }
+        if (!lnv_test_current_failed()) continue;
+        printf("  selected by the application, all rows turned round when asked for the key %u\n", (unsigned)nth);
+        return;
+    }
+    rw_close_();
+}
+
+/* More rows are selected than the list keeps the keys of. After a RESET the primary one is, if it was selected. */
+static void test_rows_more_than_keys(void)
+{
+    uint64_t first;
+    LNV_REQUIRE(rw_open_(RW_FIXED));
+    rw_.many = true;
+    while (rw_.rows < RW_ROWS - 10u) rw_.row[rw_.rows++].key = ++rw_.next_key;
+    rw_tell_(LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    rw_go_to_(5u);
+    first = rw_.row[0].key;
+    rw_press_((LnvKey)'a', LNV_MOD_CTRL);
+    rw_rest_();
+    LNV_CHECK_EQ_U64(rw_.said_primary, 0u);
+    rw_change_(RW_RESET, 0u);
+    rw_rest_();
+    rw_expect_these_();
+    LNV_CHECK_EQ_U64(rw_.selections, 1u);
+    LNV_CHECK_EQ_U64(rw_.primary, first);
+
+    rw_go_to_(5u);
+    rw_press_((LnvKey)'a', LNV_MOD_CTRL);
+    rw_rest_();
+    rw_click_(0u, LNV_MOD_CTRL); /* this one not */
+    rw_step_();
+    rw_expect_these_();
+    LNV_CHECK_EQ_U64(rw_.selections, rw_.rows - 1u);
+    rw_change_(RW_RESET, 0u);
+    rw_rest_();
+    LNV_CHECK_EQ_U64(rw_selected_rows_(rw_is_), 0u);
+    rw_close_();
+}
+
+/* A selected row goes with a RESET and comes back with another: it is a new one, and not selected. */
+static void test_rows_come_back(void)
+{
+    RwRow_ gone;
+    LNV_REQUIRE(rw_open_(RW_FIXED));
+    rw_select_(rw_some_, 3u);
+    rw_rest_();
+    gone = rw_.row[8];
+    memmove(&rw_.row[8], &rw_.row[9], (rw_.rows - 9u) * sizeof(gone));
+    rw_.rows--;
+    rw_tell_(LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    rw_rest_();
+    memmove(&rw_.row[9], &rw_.row[8], (rw_.rows - 8u) * sizeof(gone));
+    rw_.row[8] = gone;
+    rw_.rows++;
+    rw_tell_(LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    rw_.selections = 2u;
+    rw_.selected[1] = rw_.selected[2];
+    rw_matches_(true);
     rw_close_();
 }
 
@@ -729,6 +840,29 @@ static void test_rows_keyboard_goes_on(void)
             return;
         }
     }
+
+    /* A row comes while the keys are asked for, those of the two rows that are still selected and that of the keyboard, and all are
+     * turned round before the next update. The key that the model gave last is that of another row, to which the keyboard does not
+     * go: it starts at the first one. */
+    for (nth = 1u; nth <= 3u; ++nth) {
+        static const uint32_t rows[] = {5u, 8u, 9u};
+        rw_go_to_(5u);
+        rw_select_(rows, 3u);
+        rw_.place = RW_KEY;
+        rw_.nth = nth;
+        rw_.how = RW_INSERT;
+        rw_.at = 2u;
+        rw_change_(RW_REMOVE, 5u);
+        LNV_CHECK_EQ_U64(rw_.nth, 0u);
+        rw_change_(RW_RESET, 0u);
+        rw_rest_();
+        rw_press_(LNV_KEY_DOWN, 0u);
+        rw_expect_(0u, 1u, LNV_LIST_NO_INDEX);
+        rw_matches_(true);
+        if (!lnv_test_current_failed()) continue;
+        printf("  turned round after the key %u\n", (unsigned)nth);
+        return;
+    }
     rw_close_();
 }
 
@@ -757,6 +891,106 @@ static void test_rows_anchor_goes_on(void)
         printf("  way %u\n", (unsigned)way);
         return;
     }
+
+    /* The list is scrolled, a row comes while others are filled, and all are turned round before the next update: which row is the
+     * first one is not known, so the list stays where it is, and does not go to another row. */
+    LNV_REQUIRE(rw_open_(RW_FIXED));
+    for (way = 0u; way < 2u; ++way) {
+        LnvValue at;
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(rw_.ui, rw_.view, 5u, LNV_LIST_SCROLL_START, false));
+        rw_rest_();
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(rw_.ui, rw_.view, 20u, LNV_LIST_SCROLL_START, false));
+        rw_.place = way == 0u ? RW_BIND : RW_UNBIND;
+        rw_.nth = 1u;
+        rw_.how = RW_INSERT;
+        rw_.at = 0u;
+        rw_step_();
+        LNV_CHECK_EQ_U64(rw_.nth, 0u);
+        rw_change_(RW_RESET, 0u);
+        rw_rest_();
+        LNV_CHECK_OK(lnv_node_get(rw_.ui, rw_.view, LNV_PROP_SCROLL_OFFSET, &at));
+        LNV_CHECK_EQ_U64((uint32_t)(at.u.vec2.y / RW_ROW_H + 0.5f), 20u);
+        rw_cells_match_();
+    }
+    rw_close_();
+}
+
+/* The model changes while a row is filled, and in the same update the user selects rows by what is in view: they are selected. After
+ * a RESET the rows that were in view are none any more, so that a click does nothing, and the keyboard goes on from its row. */
+static void test_rows_clicked_while_ahead(void)
+{
+    uint32_t way, how;
+    uint64_t first;
+    LNV_REQUIRE(rw_open_(RW_FIXED));
+    for (way = 0u; way < RW_EVENTS; ++way) {
+        for (how = 0u; how < RW_CHANGES; ++how) {
+            rw_go_to_(5u);
+            first = rw_.row[5].key;
+            rw_change_(RW_UPDATE, 4u);
+            rw_.place = RW_BIND;
+            rw_.nth = 1u;
+            rw_.how = how;
+            rw_.at = 0u;
+            rw_select_by_(way);
+            rw_step_();
+            LNV_CHECK_EQ_U64(rw_.nth, 0u);
+            if (way == RW_BY_ALL) rw_expect_(1u, rw_.rows - 1u, 0u); /* with a new one */
+            else if (how == RW_RESET) rw_expect_(rw_find_(first) + (way == RW_BY_ARROW ? 1u : 0u), 1u, LNV_LIST_NO_INDEX);
+            rw_matches_(true);
+            if (!lnv_test_current_failed()) continue;
+            printf("  selected in the way %u, change %u\n", (unsigned)way, (unsigned)how);
+            return;
+        }
+    }
+    rw_close_();
+}
+
+/* The delegate is another one, and nothing has been laid out since: what the model says is taken in at once, as always. */
+static void test_rows_change_after_delegate(void)
+{
+    const uint32_t *is = rw_is_;
+    LNV_REQUIRE(rw_open_(RW_FIXED));
+    rw_select_(rw_some_, 3u);
+    LNV_CHECK_OK(rw_give_delegate_());
+    rw_change_(RW_INSERT, 0u);
+    LNV_CHECK_EQ_U64(rw_selected_rows_(rw_is_), 3u);
+    LNV_CHECK_EQ_U64(is[0], 4u);
+    LNV_CHECK_EQ_U64(is[1], 9u);
+    LNV_CHECK_EQ_U64(is[2], 10u);
+    rw_matches_(true);
+    rw_close_();
+}
+
+/* The application changes the model while a row is filled, and selects rows there. After a RESET they are those that have these
+ * numbers in the model. After the others the list counts them as it did before; whichever they are, it knows their keys. */
+static void test_rows_selected_while_ahead(void)
+{
+    static const uint32_t shift[] = {1u, UINT32_MAX, 0u, 0u}; /* that of the last one of them when the list has taken it in */
+    uint32_t how;
+    LNV_REQUIRE(rw_open_(RW_FIXED));
+    for (how = RW_INSERT; how <= RW_RESET; ++how) {
+        rw_go_to_(5u);
+        rw_change_(RW_UPDATE, 4u);
+        rw_.place = RW_BIND;
+        rw_.nth = 1u;
+        rw_.how = how;
+        rw_.at = 0u;
+        rw_.selects = true;
+        rw_step_();
+        rw_.selects = false;
+        LNV_CHECK_EQ_U64(rw_.nth, 0u);
+        rw_rest_();
+        if (how != RW_RESET) {
+            rw_.said_primary += shift[how];
+            rw_expect_these_();
+        }
+        LNV_CHECK_EQ_U64(rw_.selections, 3u);
+        rw_matches_(true);
+        if (!lnv_test_current_failed()) continue;
+        printf("  change %u\n", (unsigned)how);
+        return;
+    }
+    rw_close_();
 }
 
 /* A change of no rows makes the list read them all again; what the model says right after it is in that already. */
@@ -812,6 +1046,11 @@ LNV_TEST_SUITE(ui_widget_rows) = {
     {"ui.pro.rows_change_at_random", test_rows_change_at_random},
     {"ui.pro.rows_change_while_selected", test_rows_change_while_selected},
     {"ui.pro.rows_keyboard_goes_on", test_rows_keyboard_goes_on},
+    {"ui.pro.rows_selected_while_ahead", test_rows_selected_while_ahead},
+    {"ui.pro.rows_clicked_while_ahead", test_rows_clicked_while_ahead},
+    {"ui.pro.rows_change_after_delegate", test_rows_change_after_delegate},
+    {"ui.pro.rows_more_than_keys", test_rows_more_than_keys},
+    {"ui.pro.rows_come_back", test_rows_come_back},
     {"ui.pro.rows_anchor_goes_on", test_rows_anchor_goes_on},
 };
 LNV_TEST_SUITE_COUNT(ui_widget_rows);
