@@ -1372,6 +1372,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
                                                             : LNV_LIST_NO_INDEX;
                 st->focused_key = 0u;
                 st->focus_gone = true;
+                st->single_on_release = false; /* the row that was pressed */
                 st->late_keys |= LNV_WLV_KEY_FOCUS;
             } else if (st->focused_index >= end_excl) {
                 st->focused_index -= cnt;
@@ -2196,8 +2197,9 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     /* The user means the rows in view, which a model that has changed since the list was brought up to date has under other numbers.
      * That is taken in first; a row that was in view before a RESET is none any more. */
-    if ((event->type == LNV_UI_EVENT_POINTER_DOWN || event->type == LNV_UI_EVENT_KEY_DOWN) && lnv_wlv_model_is_ahead_(st) &&
-        !st->in_sync_or_flush) {
+    if ((event->type == LNV_UI_EVENT_POINTER_DOWN || event->type == LNV_UI_EVENT_KEY_DOWN ||
+         (event->type == LNV_UI_EVENT_POINTER_UP && st->single_on_release)) &&
+        lnv_wlv_model_is_ahead_(st) && !st->in_sync_or_flush) {
         lnv_wlv_flush_one_(ui, self->node);
         n = lnv_ui_get_node_(ui, self->node);
         if (n == NULL) return false;

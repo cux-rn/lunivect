@@ -258,6 +258,7 @@ typedef struct RlModel {
         void *user;
     } subs[4];
     uint32_t key_calls;
+    bool turn;                       /* once, when it is asked where a row is: all are turned round */
 } RlModel;
 
 typedef struct RlUi RlUi;
@@ -341,10 +342,16 @@ static uint64_t rl_model_key(const LnvListModel *m, uint32_t index)
     return 1000u + ((const RlModel *)m)->ids[index];
 }
 
+static void rl_reverse(RlModel *m);
+
 static uint32_t rl_model_find(const LnvListModel *m, uint64_t key)
 {
-    const RlModel *q = (const RlModel *)m;
+    RlModel *q = (RlModel *)(uintptr_t)m;
     uint32_t i;
+    if (q->turn) {
+        q->turn = false;
+        rl_reverse(q);
+    }
     for (i = 0u; i < q->count; ++i) {
         if (1000u + (uint64_t)q->ids[i] == key) return i;
     }
@@ -960,7 +967,7 @@ static void test_several_rows(void)
 
 static void test_single_on_release(void)
 {
-    int kind, on;
+    int kind, on, held;
     for (kind = 0; kind < 2; ++kind) {
         for (on = 0; on < 2; ++on) { /* it is the same in lists whose rows stay where they are */
             RlUi f;
@@ -1011,6 +1018,35 @@ static void test_single_on_release(void)
             rl_insert(&f.model, 0u, 30u);
             rl_up(&f, rl_at(&f, 2u, 0.5f));
             RL_SELECTED(&f, "3");
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+            rl_reverse(&f.model); /* 9 rows: it is row 6 now */
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            RL_SELECTED(&f, "6");
+            /* It is removed while it is held: the row that has come into its place was not pressed. */
+            for (held = 0; held < 2; ++held) {
+                rl_select(&f, 1u, 4u);
+                rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+                rl_remove(&f.model, 2u, 1u);
+                if (held == 1) rl_step(&f, 16);
+                rl_up(&f, rl_at(&f, 2u, 0.5f));
+                RL_SELECTED(&f, "1-3");
+            }
+            /* All are turned round again while the list asks where they are, and the button is up before the next update. */
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+            held = (int)f.model.ids[2];
+            f.model.turn = true;
+            rl_reverse(&f.model);
+            LNV_CHECK(!f.model.turn);
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            {
+                char want[16];
+                uint32_t i;
+                for (i = 0u; i < f.model.count && f.model.ids[i] != (uint32_t)held; ++i) {}
+                (void)snprintf(want, sizeof(want), "%u", (unsigned)i);
+                RL_SELECTED(&f, want);
+            }
             /* Cancelled: nothing changes. */
             rl_select(&f, 1u, 4u);
             rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);

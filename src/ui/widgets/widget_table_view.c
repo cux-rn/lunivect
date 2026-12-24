@@ -688,6 +688,7 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
                 st->primary_selected = (st->row_count > 0u)
                     ? (change->index < st->row_count ? change->index : (st->row_count - 1u))
                     : LNV_LIST_NO_INDEX;
+                st->single_on_release = false; /* the row that was pressed */
             }
             if (st->primary_selected >= st->row_count) {
                 st->primary_selected = (st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX;
