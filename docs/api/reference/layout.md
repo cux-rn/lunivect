@@ -379,7 +379,8 @@ LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvMode
 Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions so bindings
 keep their fallback/default values) and re-evaluate all bindings, `when`, and `Repeat` blocks.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
-deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
+deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
+during layout and draw and in a function that formats an item.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
         LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_WRONG_THREAD.
@@ -416,7 +417,8 @@ properties, bindings, and subtrees (RFC-0015 §6.3).
 On partial failure (e.g. OOM), `inst` remains valid, consistent, convergent on retry, and retains
 all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases `new_doc`.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
-deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
+deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
+during layout and draw and in a function that formats an item.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
         LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_WRONG_THREAD.
