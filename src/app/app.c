@@ -14,6 +14,7 @@
 #include "lunivect/app.h"
 #include "lunivect/ui_drag.h"
 #include "app_internal.h"
+#include "../core/os_path.h"
 
 #include <limits.h>
 #include <math.h>
@@ -3024,15 +3025,10 @@ uint32_t lnv_app_frame_stats(const LnvApp *app, LnvFrameStats *out, uint32_t max
 static FILE *lnv_app_open_write_(const LnvApp *app, const char *path)
 {
 #if defined(_WIN32)
-    wchar_t wide[1024];
-    size_t wlen = 0;
+    LnvOsPath_ os;
     FILE *f = NULL;
-    size_t len = strlen(path);
-    if (lnv_utf8_to_utf16(path, len, NULL, 0, &wlen) != LNV_OK || wlen + 1u > LNV_ARRAY_COUNT(wide)) return NULL;
-    (void)lnv_utf8_to_utf16(path, len, (uint16_t *)wide, wlen, &wlen);
-    wide[wlen] = 0;
-    LNV_UNUSED(app);
-    if (_wfopen_s(&f, wide, L"wb") != 0) return NULL;
+    if (lnv_os_path_system_(lnv_context_allocator(app->ctx), path, false, &os) == LNV_OK && _wfopen_s(&f, os.text, L"wb") != 0) f = NULL;
+    lnv_os_path_free_(&os);
     return f;
 #else
     LNV_UNUSED(app);

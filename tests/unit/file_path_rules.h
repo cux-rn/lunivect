@@ -20,6 +20,7 @@
 #  define lnv_file_path_normalize   FILE_PATH_JOIN_(FILE_PATH_RULES_PREFIX_, normalize)
 #  define lnv_file_path_relative    FILE_PATH_JOIN_(FILE_PATH_RULES_PREFIX_, relative)
 #  define lnv_file_path_to_native   FILE_PATH_JOIN_(FILE_PATH_RULES_PREFIX_, to_native)
+#  define lnv_file_path_write_      FILE_PATH_JOIN_(FILE_PATH_RULES_PREFIX_, write_)
 #endif
 
 #include "lunivect/core/file_path.h"

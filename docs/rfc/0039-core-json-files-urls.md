@@ -13,7 +13,7 @@
 | 能力 | 仓库里已有 | 缺什么 |
 |---|---|---|
 | JSON | `src/core/core_json_internal.{h,c}`：解析成树，写字符串和数字。设置存储、快捷键表、停靠布局和 `lnvl-ls` 在用 | 没有公开；大于 `INT64_MAX` 的整数悄悄变成 `double`；`-0` 丢了符号；出错不知道在哪一行；写的时候逗号和括号靠手拼；查重复键要比较 n² 次；每个数组元素占 48 字节 |
-| 读文件 | `LnvFileSystem`、`lnv_fs_read_all`、`lnv_fs_view_open` | Windows 上打不开 260 个字符以上的路径（见下） |
+| 读文件 | `LnvFileSystem`、`lnv_fs_read_all`、`lnv_fs_view_open` | Windows 上打不开 260 个字符以上的路径（见下；第 3 个 PR 已修，`KI-2050`） |
 | 写文件 | 设置存储内部有“写临时文件 → 落盘 → 改名替换” | 没有公开。应用只能用 `fopen`，而它在 Windows 上不认 UTF-8 路径 |
 | 目录、文件信息、改名、删除、复制 | 没有；`fs.h` 让应用自己调系统接口 | 全部 |
 | 常用文件夹 | 只有 `lnv_platform_android_app_data_dir` | 桌面系统 |
@@ -380,7 +380,17 @@ typedef uint32_t LnvFsFlags;
 
 新建时要不要顾及别的系统，由应用决定：`lnv_path_normalize` 对单个名字返回 `LNV_OK`，就表示所有系统都能用。
 
-已有的 `lnv_native_file_system`、`lnv_dir_file_system_create`、`lnv_pak_builder_write_file`、设置存储和文件监视改用同一个内部转换函数（`src/core/os_path.c`）。前两个是稳定接口，只在路径放不进 260 个字符时才转换，别的情况行为不变。
+已有的 `lnv_native_file_system`、`lnv_dir_file_system_create`、`lnv_pak_builder_write_file`、设置存储、文件监视、帧统计的 CSV 和媒体文件改用同一个内部转换函数（`src/core/os_path.c`）。前两个是稳定接口，只在路径放不进 260 个字符时才转换，别的情况行为不变。
+
+所以有两种规则（2026-12-24 实现时补）：
+
+| | `files.h` 的函数 | 以前就有的函数 |
+|---|---|---|
+| 名字 | 按原样：`a.` 就是 `a.`，`NUL` 是文件 | 与系统相同：`a.` 是 `a`，`NUL` 是设备；路径多长都一样，长的由 `GetFullPathNameW` 化简后再加前缀 |
+| `C:a`、设备、名字里的 `:` | 拒绝 | 与系统相同 |
+| 什么算“放得下” | — | 文字本身和化简后的完整路径都不超过 259 个字符。实测系统也看文字本身：化简后 257 个字符、写出来 264 个的打不开 |
+| 恰好以 `\\?\` 开头 | 与没有前缀时相同 | 原样交给系统（`\??\` 开头也是），只把 `/` 换成 `\`（系统不认，本来必定失败），最长 32766 个字符 |
+| 没有前缀，超过 4096 个字符 | `LIMIT_EXCEEDED` | 不加前缀，原样交给系统，与以前相同：清单里声明了 `longPathAware` 的程序能打开，别的程序是 `NOT_FOUND`。文件监视的上限是 4096 字节 |
 
 ### 4.3 文件信息
 
@@ -429,7 +439,8 @@ LNV_API LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *i
 ```
 
 - 文件标识：Windows 用 `FileIdInfo`（128 位，加卷序列号），POSIX 用设备号和 inode。实测 WSL 的网络共享不支持 `FileIdInfo`（错误 50），所以有 `HAS_ID` 位。
-- Windows 上被系统独占的文件（如 `pagefile.sys`）打不开时，改从所在文件夹的目录项里取（没有核实，实现时先写测试）。
+- Windows 上被系统独占的文件（如 `pagefile.sys`，错误 32）和没有权限打开的文件（错误 5），改从所在文件夹的目录项里取，没有文件标识。实测 `swapfile.sys` 可以。跟随链接时不这样做，因为目录项说的是链接，返回 `ACCESS_DENIED`。
+- Windows 的目录联接指向的文件夹后来变成了文件时，系统报 267；当作链接指向的东西不存在，`NOT_FOUND`。
 
 ### 4.4 列目录
 
@@ -441,7 +452,8 @@ typedef struct LnvDir LnvDir;
 typedef struct LnvDirEntry {
     const char *name;      /* without the folder; valid until the next call for this LnvDir; NULL at the end */
     size_t name_len;
-    LnvFileType type;      /* a link is LNV_FILE_TYPE_LINK, whatever it leads to */
+    LnvFileType type;      /* a link is LNV_FILE_TYPE_LINK, whatever it leads to. 0 (rare, never on Windows): the system did not
+                            * say, and may not be asked; lnv_dir_entry_info tells why */
 } LnvDirEntry;
 
 /**
@@ -451,8 +463,9 @@ typedef struct LnvDirEntry {
  * @thread any-thread (blocks); the LnvDir belongs to one thread at a time
  * @param allocator NULL = default allocator.
  * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (not a folder, or a link without LNV_FS_FOLLOW_LINKS),
- *         LNV_ERR_ACCESS_DENIED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
- * @ownership Caller owns *out_dir; release it with lnv_dir_close.
+ *         LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (another program has the folder for itself; Windows), LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_LIMIT_EXCEEDED (path too long, too many open files), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ * @ownership Caller owns *out_dir; release it with lnv_dir_close. `allocator` must outlive it.
  * @stability experimental
  */
 LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);
@@ -520,6 +533,9 @@ static LnvResult scan(LnvStrBuf *path, LnvFsFlags flags, uint32_t depth)
 | Linux，`readdir`，再逐个 `fstatat` | 1.4 ms | 7 ms |
 
 所以 `lnv_dir_entry_info` 是单独的函数，而且不能用 `lnv_fs_stat` 代替。不支持 `FileIdExtdDirectoryInfo` 的网络共享（实测 WSL 的共享返回错误 87）退回 `FileFullDirectoryInfo`，没有文件标识。
+
+- 有的 Linux 文件系统在 `readdir` 里不给种类，这时补一次 `fstatat`；连它也失败（没有权限）时照样返回名字，`type` 是 0，不让整个目录列不下去。
+- 云盘的文件夹是重解析点但不是链接。先不进入重解析点地打开、确认不是链接，再按平常的方式打开一次来列（文件标识要相同），因为管理云盘的驱动可能只在这样打开时才补齐内容（没有在云盘上核实）。
 
 ### 4.5 新建文件夹、改名、删除
 
@@ -1129,7 +1145,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | `CANCELLED` | 1235 | — |
 | `IO` | 其余 | 其余 |
 
-`ENOTDIR` 有两种意思：路径中间有一段不是文件夹，或者要打开的本身不是文件夹（带 `O_NOFOLLOW` 时链接也报它，实测）。后一种要再看一次路径本身，存在就换成 `PRECONDITION`。
+`ENOTDIR` 有两种意思：路径中间有一段不是文件夹，或者要打开的本身不是文件夹（带 `O_NOFOLLOW` 时链接也报它，Linux 实测；别的系统可能报 `ELOOP`，同样处理）。后一种要再看一次路径本身，存在就换成 `PRECONDITION`。
 
 已有的 `lnv_fs_read_all` 等函数保持原来的换算（“正被别的程序使用”是 `ACCESS_DENIED`），它们的头注释已经是稳定承诺。`EINTR` 在内部重试。
 
@@ -1184,6 +1200,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | JSON 读 | 6.5 KB | 6.8 KB | 超 0.3 KB：参数检查的文字和出错说明占 0.7 KB |
 | JSON 写 | 3 KB | 3.6 KB | 超 0.6 KB：抄写已有的值 0.6 KB，检查调用顺序 0.6 KB |
 | 用设置存储的程序，净增 | 2.5 KB | 2.1 KB | 含展开表；设置存储自己的代码和只读数据少了 1.3 KB |
+| 路径转换、文件信息、列目录 | 4 KB | 4.5 KB | 超 0.5 KB：参数检查的文字和调用占 0.4 KB。另外用到路径化简 2.1 KB（算在“路径字符串”里）。长路径让只用 `lnv_fs_read_all` 的程序多 0.7 KB；用设置存储的少 0.7 KB |
 
 每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因。第一个 PR 加一项检查：最小程序的链接映射里不能出现这些新函数。
 

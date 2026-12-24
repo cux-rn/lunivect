@@ -12,13 +12,22 @@ int main(int argc, char **argv)
     LnvJsonDoc *doc = NULL;
     LnvStrBuf text;
     LnvJsonWriter w;
+    LnvFileInfo info = lnv_file_info_default();
+    LnvDir *dir = NULL;
+    LnvDirEntry entry;
     r += (int)lnv_json_parse(NULL, argv[0], argc > 0 ? 1u : 0u, NULL, &doc, NULL);
     lnv_json_doc_destroy(doc);
     lnv_strbuf_init(&text, NULL);
     r += (int)lnv_json_writer_init(&w, &text, 0u);
     r += (int)lnv_json_write_null(&w);
     r += (int)lnv_json_writer_finish(&w);
+    r += (int)lnv_file_path_normalize(lnv_str_from_cstr(argv[0]), &text);
+    r += lnv_str_cmp_natural(lnv_strbuf_view(&text), lnv_str_from_cstr("a"));
     lnv_strbuf_destroy(&text);
+    r += (int)lnv_fs_stat(argv[0], 0u, &info);
+    if (lnv_dir_open(NULL, ".", 0u, &dir) == LNV_OK && lnv_dir_next(dir, &entry) == LNV_OK) r += (int)lnv_dir_entry_info(dir, &info);
+    r += (int)lnv_dir_skipped(dir);
+    lnv_dir_close(dir);
 #else
     LNV_UNUSED(argc);
     LNV_UNUSED(argv);

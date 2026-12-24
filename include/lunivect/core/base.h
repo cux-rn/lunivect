@@ -65,7 +65,8 @@ typedef int32_t LnvResult;
     X(LNV_ERR_ACCESS_DENIED, -16, "access denied")                                          \
     X(LNV_ERR_ALREADY_EXISTS, -17, "already exists")                                        \
     X(LNV_ERR_INVALID_DATA, -18, "invalid or corrupt data")                                 \
-    X(LNV_ERR_CANCELLED, -19, "operation cancelled")
+    X(LNV_ERR_CANCELLED, -19, "operation cancelled")                                        \
+    X(LNV_ERR_NO_SPACE, -20, "no space left on the volume")
 
 enum {
 #define LNV_RESULT_ENUM_(name, value, desc) name = (value),

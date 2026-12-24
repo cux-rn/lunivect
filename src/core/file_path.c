@@ -5,7 +5,7 @@
  * The rules are those of the system this file is compiled for. The tests compile it once more for each of the two sets
  * of rules (tests/unit/file_path_rules.h), so both are tested everywhere.
  */
-#include "lunivect/core/file_path.h"
+#include "os_path.h"
 
 #include <string.h>
 
@@ -227,16 +227,13 @@ static LnvResult file_path_check_(LnvStr *path, const LnvStrBuf *out)
     return LNV_OK;
 }
 
-/*
- * Write the normalized path, "" for ".", to `out`: at most path.len bytes. *out_root is the length of the root there: 0,
- * 1 ("/"), 3 ("C:/") or more ("//s/t").
- */
-static LnvResult file_path_write_(LnvStr path, char *out, size_t *out_root, size_t *out_len)
+LNV_FILE_PATH_NOINLINE_ LnvResult lnv_file_path_write_(LnvStr path, bool literal, char *out, size_t *out_root, size_t *out_len)
 {
     FilePathRoot_ root;
     size_t at, n = 0u, start, names = 0u;       /* `names`: that ".." can take away */
     file_path_root_(path, &root);
     at = root.end;
+    LNV_UNUSED(literal);
 #if LNV_FILE_PATH_WINDOWS_
     if (root.kind == FILE_PATH_NONE_) return LNV_ERR_INVALID_ARGUMENT;
     /* In a name, and in "C:a". */
@@ -254,7 +251,7 @@ static LnvResult file_path_write_(LnvStr path, char *out, size_t *out_root, size
         if (name.len == 0u) break;
 #if LNV_FILE_PATH_WINDOWS_
         /* Behind "\\?\" Windows leaves the drive or the share with "..", and "a." is another file than "a". */
-        if (root.begin > 1u && (dots == 2u ? names == 0u : dots == 0u && (name.ptr[name.len - 1u] == '.' || name.ptr[name.len - 1u] == ' '))) return LNV_ERR_INVALID_ARGUMENT;
+        if (root.begin > 1u && (dots == 2u ? names == 0u : !literal && dots == 0u && (name.ptr[name.len - 1u] == '.' || name.ptr[name.len - 1u] == ' '))) return LNV_ERR_INVALID_ARGUMENT;
 #endif
         if (dots == 1u || (dots == 2u && names == 0u && start > 0u)) continue;
         if (dots == 2u && names > 0u) {
@@ -282,7 +279,7 @@ LnvResult lnv_file_path_normalize(LnvStr path, LnvStrBuf *out)
     LNV_VERIFY_ARG(out != NULL);
     r = file_path_check_(&path, out);
     if (r == LNV_OK) r = lnv_strbuf_reserve(out, path.len + 1u);
-    if (r == LNV_OK) r = file_path_write_(path, out->data, &root, &len);
+    if (r == LNV_OK) r = lnv_file_path_write_(path, false, out->data, &root, &len);
     if (r != LNV_OK) {
         lnv_strbuf_clear(out);
         return r;
@@ -299,10 +296,10 @@ static LnvResult file_path_way_(LnvStr from, LnvStr path, LnvStrBuf *out)
     char *const f = out->data;
     size_t from_root, root, i, k, before, up = 0u;
     LnvStr name;
-    LnvResult r = file_path_write_(from, f, &from_root, &from.len);
+    LnvResult r = lnv_file_path_write_(from, false, f, &from_root, &from.len);
     if (r != LNV_OK) return r;
     from.ptr = f;
-    r = file_path_write_(path, f + from.len, &root, &path.len);
+    r = lnv_file_path_write_(path, false, f + from.len, &root, &path.len);
     if (r != LNV_OK) return r;
     path.ptr = f + from.len;
     for (i = 0u; i < from_root && i < root; ++i) {
