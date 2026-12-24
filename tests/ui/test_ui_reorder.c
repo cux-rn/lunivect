@@ -1601,6 +1601,12 @@ static void test_with_content(void)
 static void rl_ask_for_text(RlUi *f) { LNV_CHECK_OK(lnv_ui_drop_accept(f->ui, LNV_DRAG_ACTION_MOVE, "text/plain")); }
 static void rl_ask_for_nothing(RlUi *f) { LNV_CHECK_OK(lnv_ui_drop_accept(f->ui, LNV_DRAG_ACTION_MOVE, "")); }
 
+static void rl_ask_for_both(RlUi *f) /* the last word counts */
+{
+    rl_ask_for_text(f);
+    rl_ask_for_nothing(f);
+}
+
 static void rl_ask_wrongly(RlUi *f)
 {
     LNV_CHECK_EQ_INT(lnv_ui_drop_accept(f->ui, LNV_DRAG_ACTION_COPY, NULL), LNV_ERR_INVALID_ARGUMENT);
@@ -1609,11 +1615,11 @@ static void rl_ask_wrongly(RlUi *f)
 
 static void test_asking_for_a_type(void)
 {
-    static const RlHook hooks[3] = { rl_ask_for_text, rl_ask_for_nothing, rl_ask_wrongly };
-    static const char *const want[3] = { "drop(4 move 'text/plain' 1) finish(move 3)", "drop(4 move '' 1) finish(move 3)",
-                                         "drop(4 move '' 1) finish(move 3)" };
+    static const RlHook hooks[4] = { rl_ask_for_text, rl_ask_for_nothing, rl_ask_wrongly, rl_ask_for_both };
+    static const char *const want[4] = { "drop(4 move 'text/plain' 1) finish(move 3)", "drop(4 move '' 1) finish(move 3)",
+                                         "drop(4 move '' 1) finish(move 3)", "drop(4 move '' 1) finish(move 3)" };
     int i;
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 4; ++i) {
         RlUi f;
         if (!rl_open(&f, RL_LIST, 6u)) return;
         g_rl_desc = lnv_ui_drag_desc_default();
@@ -1920,6 +1926,45 @@ static void test_changes_while_dragging(void)
 }
 
 /* Without keys nobody knows where the rows are after a RESET. */
+static void rl_refuse(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    RlUi *f = (RlUi *)user;
+    if (ev->type == LNV_UI_EVENT_DRAG_OVER) LNV_CHECK_OK(lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL));
+    else rl_hook(f, RL_IN_LEAVE);
+}
+
+/* Something in a row has refused the content, and the list takes the rows. Before its onDrop the other one gets onDragLeave,
+ * where the application changes the model: the list hears where the place is now, or nothing if nobody knows. */
+static void test_rows_change_before_the_drop(void)
+{
+    static const RlHook hooks[3] = { rl_do_insert, rl_do_remove, rl_do_reverse };
+    static const char *const want[3] = { "drop(6 move '' 3) finish(move 5)", "drop(3 move '' 0) finish(move 2)",
+                                         "leave() finish(none 5)" };
+    int kind, i;
+    for (kind = 0; kind < 2; ++kind) {
+        for (i = 0; i < 3; ++i) {
+            RlUi f;
+            LnvNode inside;
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 8u)) return;
+            inside = lnv_ui_hit_test(f.ui, rl_at(&f, 4u, 0.5f));
+            LNV_REQUIRE(inside.id != f.list.id);
+            LNV_CHECK_OK(lnv_node_set_string(f.ui, inside, LNV_PROP_DROP_TYPES, "text/plain"));
+            LNV_CHECK_OK(lnv_node_on(f.ui, inside, LNV_UI_EVENT_DRAG_OVER, 0u, rl_refuse, &f, NULL));
+            LNV_CHECK_OK(lnv_node_on(f.ui, inside, LNV_UI_EVENT_DRAG_LEAVE, 0u, rl_refuse, &f, NULL));
+            g_rl_desc = lnv_ui_drag_desc_default();
+            g_rl_desc.text = "row";
+            f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+            rl_lift(&f, 2u);
+            rl_to(&f, rl_at(&f, 4u, 0.8f));
+            f.len = 0u;
+            f.hook[RL_IN_LEAVE] = hooks[i];
+            rl_up(&f, rl_at(&f, 4u, 0.8f));
+            RL_EXPECT(&f, want[i]);
+            rl_close(&f);
+        }
+    }
+}
+
 /* The release is somewhere else than the last movement. In that onDragOver all the dragged rows go. */
 static void test_rows_go_at_the_end(void)
 {
@@ -2576,6 +2621,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.leaves_the_window", test_leaves_the_window},
     {"ui.reorder.to_another_list", test_to_another_list},
     {"ui.reorder.changes_while_dragging", test_changes_while_dragging},
+    {"ui.reorder.rows_change_before_the_drop", test_rows_change_before_the_drop},
     {"ui.reorder.rows_go_at_the_end", test_rows_go_at_the_end},
     {"ui.reorder.reset_without_keys", test_reset_without_keys},
     {"ui.reorder.selection_without_keys", test_selection_without_keys},
