@@ -1,6 +1,6 @@
 # RFC-0039 · Core 基础：JSON、目录与文件信息、路径、URL 与文件类型
 
-- **状态**：Draft（2026-12-24，Claude 起草，待首席架构师定案）
+- **状态**：Accepted（2026-12-24，Claude）
 - **任务**：`T5-PAR-01`（目录与文件信息）、`T5-PAR-03`（JSON）、`T5-PAR-04`（URL 与 MIME）；§5.3 取走 `T5-REF-12` 里的自然数字排序
 - **关联文档**：`docs/api/01-c-api-conventions.md`、`docs/architecture/06-core.md` §7、`07-memory-and-lifetime.md`、`08-threading.md`、`docs/security/01-threat-model.md`、`RFC-0021`、`RFC-0028` §7（设置存储）、`RFC-0035`（文件监视）、`docs/decisions/2026-12-23-base-only-scope.md`
 
@@ -802,7 +802,7 @@ LNV_API int lnv_str_cmp_natural(LnvStr a, LnvStr b);
 ```
 
 - 数字串先去掉前导零，再比长度，再逐位比，不会溢出。
-- 资源管理器（`StrCmpLogicalW`）把“李”排在“张”前面（实测，按拼音），这里按码位，“张”在前。按语言排序对应 Qt 的 `QCollator`，要用系统的排序函数，每个系统不同，应当放在 Platform。它不在本文范围，见 §14 第 8 条。
+- 资源管理器（`StrCmpLogicalW`）把“李”排在“张”前面（实测，按拼音），这里按码位，“张”在前。按语言排序对应 Qt 的 `QCollator`，要用系统的排序函数，每个系统不同，应当放在 Platform。它不在本文范围，另立为 `T5-PAR-10`。
 
 ## 6. URL
 
@@ -934,7 +934,7 @@ LNV_API LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *ou
 
 - 依据 [RFC 8089](https://www.rfc-editor.org/rfc/rfc8089.html)。旧写法 `file:////server/share` 当作网络共享；`file:///C|/x` 拒绝。
 - 查询和片段忽略：文件名里的 `?`、`#` 必须已经编码。
-- 拖放的 `text/uri-list` 改用这个编码函数，编码的字符集合与现在相同。`lnv_image_fetch_file` 改为先解析再解码：`file:///my%20cover.png` 现在找的是名字里真的有 `%20` 的文件。
+- 拖放的 `text/uri-list` 改用这个编码函数，编码的字符集合与现在相同。`lnv_image_fetch_file` 加上 `lnv_url_decode`：`file:///my%20cover.png` 现在找的是名字里真的有 `%20` 的文件（`KI-2051`）。它的地址是相对资源根的（`file://cover.png`），不是本地路径，所以不能换成 `lnv_url_to_file_path`。
 
 ## 7. 文件类型
 
@@ -1193,7 +1193,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 |---|---|---|
 | 1 | JSON（§3），四处迁移，删除 `core_json_internal` | 仓库里没有第二份 JSON；内存符合 §3.1 的表；速度不低于现在；最小程序的体积检查 |
 | 2 | 路径字符串与自然排序（§5） | 两种规则的 fuzz |
-| 3 | `os_path.c`、`LNV_ERR_NO_SPACE`、文件信息、列目录、新建、改名、删除、保存、空间、当前文件夹（§4.2–§4.6、§4.8，不含复制） | 335 个字符的路径能被 `lnv_fs_read_all`、设置存储、文件监视和本 PR 的每个函数使用；设置存储和文件监视各自的转换代码删掉；改正 `RFC-0035` §4 的那句话 |
+| 3 | `os_path.c`、`LNV_ERR_NO_SPACE`、文件信息、列目录、新建、改名、删除、保存、空间、当前文件夹（§4.2–§4.6、§4.8，不含复制） | 335 个字符的路径能被 `lnv_fs_read_all`、设置存储、文件监视和本 PR 的每个函数使用；设置存储和文件监视各自的转换代码删掉；改正 `RFC-0035` §4 的那句话、`fs.h` 开头“让应用自己调系统接口”的注释、`docs/architecture/06-core.md` §7（写着 `LnvFileSystem` 有 `stat`、`list`，其实没有） |
 | 4 | 复制文件、删除整个文件夹（§4.6、§4.7） | “中途换掉”的测试在 Windows 和 Linux 上各跑 60 秒 |
 | 5 | URL 与文件类型（§6、§7） | `drag_out.c`、`image_fetch_file.c` 改用它，删掉原来的编码代码 |
 | 6 | 常用文件夹（§8.1） | Android 在真机上验证 |
@@ -1205,13 +1205,15 @@ macOS 的部分随每周一次的 macOS CI 验证，本文里写着“没有核�
 
 完成后 `T5-REF-11` 还剩：限定根目录的写入、安全解压、`LnvFileView` 被截断时的保护。`T5-REF-12` 还剩：NFC/NFD、路径中间省略。
 
-## 14. 未决问题
+## 14. 已定
 
-1. **新增 `LNV_ERR_NO_SPACE`**（§9.1）？建议加。否则磁盘满只能报 `LNV_ERR_IO`，应用没法告诉用户该怎么办。
-2. **`lnv_fs_write_all`**（§4.6，任务书没有）？建议加，代码已经在设置存储里。
-3. **`lnv_fs_remove_tree`**（§4.7）？建议做。应用自己写既删不干净又不安全。
-4. **回收站进 1.0 吗**（§8.2）？建议进，放最后，时间不够就砍它。
-5. **多出来的五个常用文件夹**（§8.1）？建议都要；要减的话先减 `VIDEOS`，`PROGRAM` 最该留。
-6. **JSON 大整数取 `double`**：现在的写法是取最近的值，`i64`、`u64` 才严格报错。另一种是超过 2^53 也报错。建议用现在的写法：`double` 本来就是近似值，报错会让“坐标写成大整数”这类正常文件读不进来。
-7. **名字不合法的文件**：跳过并计数（§4.2），应用看不到也打不开。另一种是转义成特殊的 UTF-8（Python 的做法），能打开，但这种字符串在别处会被当成非法。建议跳过，与文件监视一致。
-8. **按语言排序（中文按拼音）**：不在本文。建议另立一项放在 Platform，用系统的排序函数；曲库、文件列表、联系人都要用到。
+2026-12-24 定案，记录在 `docs/decisions/2026-12-24-rfc-0039-core-basics.md`。
+
+1. **新增 `LNV_ERR_NO_SPACE`**（§9.1）。没有它，磁盘满只能报 `LNV_ERR_IO`，应用没法告诉用户该怎么办。
+2. **做 `lnv_fs_write_all`**（§4.6）。代码已经在设置存储里。
+3. **做 `lnv_fs_remove_tree`**（§4.7）。应用自己写既删不干净又不安全。
+4. **回收站进 1.0**（§8.2），最后做。
+5. **`HOME`、`MUSIC`、`PICTURES`、`VIDEOS`、`PROGRAM` 五个文件夹都做**（§8.1）。
+6. **JSON 大整数取 `double` 得到最近的值**，不报错；`i64`、`u64` 才严格。`double` 本来就是近似值，报错会让“坐标写成大整数”这类正常文件读不进来。
+7. **名字不合法的文件跳过并计数**（§4.2），与文件监视一致。不转义成特殊的 UTF-8（Python 的做法）：那种字符串在别处会被当成非法。
+8. **按语言排序不在本文**，另立 `T5-PAR-10`，放在 Platform，用系统的排序函数。

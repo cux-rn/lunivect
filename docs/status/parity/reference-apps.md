@@ -85,7 +85,7 @@
 | 安全解压与路径工具 | `Core` / `Platform`（1.0，`T5-REF-11`） | 限定目标目录、默认拒绝外部符号链接、先校验后原子打开防 TOCTOU（对应 7-Zip `CVE-2025-11001`、WinRAR `CVE-2025-8088`） |
 | `LnvFileView` 外部截断防护 | `Core`（1.0，`T5-REF-11`） | 核查文件被外部截断时的保护（POSIX `SIGBUS`、Windows `EXCEPTION_IN_PAGE_ERROR`）；不安全则登记 KI |
 | Unicode 规范化（NFC/NFD） | `Core`（1.0 可选开关，`T5-REF-12`） | 文件名比较与搜索共用，按构建开关裁剪 |
-| 文本工具（中间省略与自然排序） | `Core` / `Text`（1.0，`T5-REF-12`） | 路径中间省略截断模式、自然数字排序（文件管理器与曲库共用） |
+| 文本工具（中间省略与自然排序） | `Core` / `Text`（1.0，中间省略 `T5-REF-12`，自然排序 `T5-PAR-01`） | 路径中间省略截断模式、自然数字排序（文件管理器与曲库共用） |
 | Wayland `wp_fractional_scale_v1` | `Platform`（1.0，`T5-REF-13`） | 核对当前内置 SDL3 3.4.22 是否已处理 |
 | 彩色 emoji（COLRv1） | `Text`（1.0，`T5-REF-13`） | 核对 `Text` 现有字形管线支持状态 |
 | Render3D GLES3 Reversed-Z | `Render3D` / `GPU`（1.0，`T5-REF-13`） | 依赖 `EXT_clip_control`，无则退回标准深度；新增能力位并在 Adreno 650 实机核验 |
