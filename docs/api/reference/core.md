@@ -2715,6 +2715,90 @@ Delete a file, a link (not what it leads to) or an empty folder, for good: it do
 @ownership Borrows `path`.
 @stability experimental
 
+#### `LnvFsProgressFn`
+
+```c
+typedef bool (*LnvFsProgressFn)(void *user, uint64_t done, uint64_t total);
+```
+
+Called on the thread of the caller. `done` and `total` are what the function says; `total` is 0 if nobody knows. @return true to go on, false to cancel.
+
+#### `LnvFileCopyDesc`
+
+```c
+typedef struct LnvFileCopyDesc {
+    uint32_t size;               /* = sizeof(LnvFileCopyDesc) */
+    LnvFsFlags flags;            /* LNV_FS_REPLACE; LNV_FS_FOLLOW_LINKS: copy what `from` leads to */
+    LnvFsProgressFn progress;    /* optional; in bytes. At least once per 4 MiB, and once at the end, when `done` is `total` */
+    void *user;
+} LnvFileCopyDesc;
+```
+
+#### `lnv_file_copy_desc_default`
+
+```c
+LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void)
+;
+```
+
+@thread any-thread @ownership None. @return Defaults: no flags, no callback.
+
+#### `lnv_fs_copy_file`
+
+```c
+LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
+```
+
+Copy one file: the contents, the time of the last change and the permissions (elsewhere than on Windows without those that the
+umask of the process takes away). Windows: also the attributes and the extra streams, such as the mark of a downloaded file;
+macOS: also the extended attributes; as far as the file system of `to` has them. Lets the file system copy where it can.
+The copy gets its name when it is complete, so there is never half a file, and nothing is left after a failure or a
+cancellation (after a crash a file <name>.tmp.* can be). A copy that replaces a file is on the disk by then; others get there
+when the system writes them, so after a power cut a new copy can be missing or empty: keep the original until you can check.
+What is added to `from` after the start is not copied.
+@thread any-thread (blocks)
+@param to   The new file. If it is a link, LNV_FS_REPLACE replaces the link itself.
+@param desc NULL = defaults.
+@return LNV_OK, LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (`from` is a folder or a device, or a link without
+        LNV_FS_FOLLOW_LINKS; or with LNV_FS_REPLACE: both are the same file), LNV_ERR_ALREADY_EXISTS (with LNV_FS_REPLACE: a
+        folder or a device has this name), LNV_ERR_NO_SPACE, LNV_ERR_ACCESS_DENIED (Windows: also if a read-only file would
+        be replaced), LNV_ERR_BUSY (`from` got shorter meanwhile; Windows: also if another program does not let it be read,
+        or the other file be replaced), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Borrows all arguments for the call.
+@stability experimental
+
+```c
+#define LNV_FS_MAX_TREE_DEPTH 128u
+```
+
+#### `lnv_fs_remove_tree`
+
+```c
+LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress, void *user);
+```
+
+Delete a folder with everything in it, for folders of the application: caches, temporary files. Nothing goes to the trash.
+Never follows a link, not even one that takes the place of a folder meanwhile: links are deleted, and what they lead to stays.
+Does not go into another volume that is mounted in there either. Also deletes read-only files. Elsewhere than on Windows the
+contents of a folder can only be deleted if this user may write to that folder: its permissions are not changed.
+Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
+folders above it; then the first error is returned, never LNV_OK.
+Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
+the path of that one is too long, move it up with lnv_fs_rename() before.
+@thread any-thread (blocks)
+@param path     Refused, LNV_ERR_INVALID_ARGUMENT, before anything is looked at: "", a root ("/", "C:/", "//server/share"), and
+                every path that ends with "." or "..", such as "a/.."; what that would mean is not worked out.
+@param progress Optional. After every deleted entry, `done` is how many there were; `total` is 0. To stop after the last one
+                is no cancellation: nothing is left.
+@return LNV_OK (nothing is left), else the first error: LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND (there is no such folder),
+        LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows: another program has something
+        open and does not let it be deleted; elsewhere: another volume is mounted on this folder or on one in it; all systems:
+        others keep putting something into a folder, and after 64 times through it this gives up), LNV_ERR_INVALID_ARGUMENT,
+        LNV_ERR_LIMIT_EXCEEDED (more than LNV_FS_MAX_TREE_DEPTH folders in one another, this one included),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+@ownership Borrows all arguments for the call.
+@stability experimental
+
 #### `lnv_fs_write_all`
 
 ```c

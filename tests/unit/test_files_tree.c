@@ -329,6 +329,131 @@ static void test_depth(void)
     ft_leave(&f);
 }
 
+/* A chain of any length, made from its end: no path to it has to be longer than what the system takes. */
+static bool ft_make_deep(const FilesFolder *f, int folders, const char *name)
+{
+    char inner[256];
+    int i;
+    (void)snprintf(inner, sizeof(inner), "work/next/%s", name);
+    if (!files_make_dir(files_in(f, "work/tree")) || !files_put(files_in(f, "work/tree/x"), "x")) return false;
+    for (i = 1; i < folders; ++i) {
+        if (!files_make_dir(files_in(f, "work/next")) || !files_rename(files_in(f, "work/tree"), files_in(f, inner)) ||
+            !files_rename(files_in(f, "work/next"), files_in(f, "work/tree"))) return false;
+    }
+    return true;
+}
+
+/* "work/tree", and `levels` folders further down. */
+static const char *ft_further_down(int levels, const char *name)
+{
+    static char path[LNV_FS_MAX_PATH_BYTES + 1u];
+    const size_t len = strlen(name);
+    size_t n = strlen("work/tree");
+    memcpy(path, "work/tree", n + 1u);
+    for (; levels > 0 && n + len + 2u < sizeof(path); --levels) {
+        path[n] = '/';
+        memcpy(path + n + 1u, name, len + 1u);
+        n += len + 1u;
+    }
+    return path;
+}
+
+/* What files.h says about folders that are deeper. */
+static void test_deeper(void)
+{
+    static const struct { int folders, step; size_t name; } chains[] = {
+        {300, 100, 1u},
+#if defined(_WIN32)
+        {200, 30, 100u}         /* elsewhere the guard cannot tell where something is whose path has more than 4096 bytes */
+#endif
+    };
+    FilesFolder f;
+    size_t i;
+    LNV_REQUIRE(ft_enter(&f, "deeper"));
+    files_faults_reset(0, 0u);
+    for (i = 0u; i < LNV_ARRAY_COUNT(chains); ++i) {
+        char name[101];
+        int calls = 0, level = 0;
+        LnvResult r;
+        memset(name, 'd', chains[i].name);
+        name[chains[i].name] = '\0';
+        /* First a folder further down, then this one. That needs a path to the other one. */
+        if (chains[i].name == 1u) {
+            LNV_REQUIRE(ft_make_deep(&f, chains[i].folders, name));
+            while ((r = lnv_fs_remove_tree(ft_further_down(level, name), NULL, NULL)) == LNV_ERR_LIMIT_EXCEEDED && ++calls < 20) level += chains[i].step;
+            LNV_CHECK_OK(r);
+            LNV_CHECK(calls == 2 && files_exists(files_in(&f, "work/tree")));
+            while (level > 0 && r == LNV_OK) {
+                level -= chains[i].step;
+                r = lnv_fs_remove_tree(ft_further_down(level, name), NULL, NULL);
+            }
+            LNV_CHECK_OK(r);
+            LNV_CHECK(files_count(files_in(&f, "work")) == 0);
+        }
+        /* Or the other one is moved up. */
+        LNV_REQUIRE(ft_make_deep(&f, chains[i].folders, name));
+        for (calls = 0; (r = lnv_fs_remove_tree("work/tree", NULL, NULL)) == LNV_ERR_LIMIT_EXCEEDED && calls < 20; ++calls) {
+            LNV_CHECK_OK(faulty_fs_rename(ft_further_down(chains[i].step, name), "work/up", 0u));
+            LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+            LNV_CHECK_OK(faulty_fs_rename("work/up", "work/tree", 0u));
+        }
+        LNV_CHECK_OK(r);
+        LNV_CHECK(calls == (chains[i].folders - (int)LNV_FS_MAX_TREE_DEPTH + chains[i].step - 1) / chains[i].step);
+        LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+        LNV_CHECK(ft_bait_is_whole(&f));
+    }
+    ft_leave(&f);
+}
+
+/* Every attempt to delete something fails, but for the first `ft_skip`; the first one that fails with an error of its own. */
+static uint32_t ft_first_error, ft_other_error;
+static int ft_skip;
+
+static void ft_fail_all(int call, const char *name)
+{
+#if defined(_WIN32)
+    if (strcmp(name, "delete") != 0) return;
+#else
+    if (strcmp(name, "unlinkat") != 0) return;
+#endif
+    if (ft_skip-- > 0) return;
+    files_faults.fail_at = call;
+    files_faults.error = ft_first_error != 0u ? ft_first_error : ft_other_error;
+    ft_first_error = 0u;
+}
+
+/* Of several errors the first one is returned, whatever the others are; and nothing is left without an error. */
+static void test_first_error(void)
+{
+#if defined(_WIN32)
+    static const uint32_t errors[] = {ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_GEN_FAILURE};
+#else
+    static const uint32_t errors[] = {EACCES, EBUSY, EIO};
+#endif
+    FilesFolder f;
+    size_t i, k;
+    LNV_REQUIRE(ft_enter(&f, "first"));
+    LNV_CHECK(files_make_dir(files_in(&f, "work/tree")) && files_put(files_in(&f, "work/tree/a"), "a") && files_put(files_in(&f, "work/tree/b"), "b"));
+    for (i = 0u; i < LNV_ARRAY_COUNT(errors); ++i) {
+        for (k = 0u; k < LNV_ARRAY_COUNT(errors); ++k) {
+            files_faults_reset(0, 0u);
+            files_faults.before = ft_fail_all;
+            ft_first_error = errors[i];
+            ft_other_error = errors[k];
+#if defined(_WIN32)
+            ft_skip = 0;
+#else
+            ft_skip = 1;            /* the folder itself: that it is not empty is no error yet */
+#endif
+            LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), lnv_os_result_(errors[i]));
+            LNV_CHECK(ft_first_error == 0u && files_count(files_in(&f, "work/tree")) == 2 && files_faults.open == 0);
+        }
+    }
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    ft_leave(&f);
+}
+
 /* The caller stops after every number of entries: exactly so many are gone. */
 static void test_cancel(void)
 {
@@ -494,6 +619,18 @@ static void test_in_use(void)
         files_release(held);
         LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));      /* the other one lets it be deleted */
         files_release(used);
+    }
+    /* A folder that another program does not let us open is passed over, with everything in it. That is an error, too. */
+    LNV_CHECK(ft_make_tree(&f, 40) > 50u);
+    {
+        const int inside = files_count(files_in(&f, "work/tree/a"));
+        void *held = files_hold(files_in(&f, "work/tree/a"));
+        LNV_CHECK(held != NULL && inside > 3);
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+        LNV_CHECK(files_count(files_in(&f, "work/tree")) == 1);
+        files_release(held);
+        LNV_CHECK(files_count(files_in(&f, "work/tree/a")) == inside && files_has(files_in(&f, "work/tree/a/b/c/doc"), "in the tree"));
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
     }
     /* A name that would lead out of the folder: no file system of this computer has one, but a network drive can say anything. */
     LNV_CHECK(ft_make_tree(&f, 40) > 50u);
@@ -760,6 +897,8 @@ LNV_TEST_SUITE(files_tree) = {
     {"files_tree.remove", test_remove},
     {"files_tree.refuses", test_refuses},
     {"files_tree.depth", test_depth},
+    {"files_tree.deeper", test_deeper},
+    {"files_tree.first_error", test_first_error},
     {"files_tree.cancel", test_cancel},
     {"files_tree.faults", test_tree_faults},
     {"files_tree.others_meanwhile", test_others_meanwhile},

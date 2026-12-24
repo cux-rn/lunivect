@@ -238,16 +238,23 @@ LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFi
 /**
  * Delete a folder with everything in it, for folders of the application: caches, temporary files. Nothing goes to the trash.
  * Never follows a link, not even one that takes the place of a folder meanwhile: links are deleted, and what they lead to stays.
- * Also deletes read-only files. Deletes as much as it can; what is left after an error stays as it was. Elsewhere than on
- * Windows the contents of a folder can only be deleted if this user may write to that folder.
+ * Does not go into another volume that is mounted in there either. Also deletes read-only files. Elsewhere than on Windows the
+ * contents of a folder can only be deleted if this user may write to that folder: its permissions are not changed.
+ * Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
+ * folders above it; then the first error is returned, never LNV_OK.
+ * Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
+ * the path of that one is too long, move it up with lnv_fs_rename() before.
  * @thread any-thread (blocks)
  * @param path     Refused, LNV_ERR_INVALID_ARGUMENT, before anything is looked at: "", a root ("/", "C:/", "//server/share"), and
- *                 every path that ends with "." or "..".
- * @param progress Optional. After every deleted entry, `done` is how many there were; `total` is 0.
+ *                 every path that ends with "." or "..", such as "a/.."; what that would mean is not worked out.
+ * @param progress Optional. After every deleted entry, `done` is how many there were; `total` is 0. To stop after the last one
+ *                 is no cancellation: nothing is left.
  * @return LNV_OK (nothing is left), else the first error: LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND (there is no such folder),
- *         LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (something is in use, another volume is
- *         mounted in there, or others keep putting something into it), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than
- *         LNV_FS_MAX_TREE_DEPTH folders in one another, this one included), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ *         LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows: another program has something
+ *         open and does not let it be deleted; elsewhere: another volume is mounted on this folder or on one in it; all systems:
+ *         others keep putting something into a folder, and after 64 times through it this gives up), LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_LIMIT_EXCEEDED (more than LNV_FS_MAX_TREE_DEPTH folders in one another, this one included),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
  * @ownership Borrows all arguments for the call.
  * @stability experimental
  */

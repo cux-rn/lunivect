@@ -752,14 +752,25 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
 #define LNV_FS_MAX_TREE_DEPTH 128u
 
 /**
- * Delete a folder with everything in it. Never follows links: they are deleted, what they lead to stays.
- * For folders of the application (caches, temporary files); not to the trash. Also deletes read-only files.
- * Deletes as much as it can and returns the first error.
+ * Delete a folder with everything in it, for folders of the application: caches, temporary files. Nothing goes to the trash.
+ * Never follows a link, not even one that takes the place of a folder meanwhile: links are deleted, and what they lead to stays.
+ * Does not go into another volume that is mounted in there either. Also deletes read-only files. Elsewhere than on Windows the
+ * contents of a folder can only be deleted if this user may write to that folder: its permissions are not changed.
+ * Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
+ * folders above it; then the first error is returned, never LNV_OK.
+ * Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
+ * the path of that one is too long, move it up with lnv_fs_rename() before.
  * @thread any-thread (blocks)
- * @param progress Optional; `done` counts deleted entries, `total` is 0.
- * @return LNV_OK, LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (not a folder), LNV_ERR_ACCESS_DENIED,
- *         LNV_ERR_BUSY (Windows), LNV_ERR_INVALID_ARGUMENT (also the paths that are refused), LNV_ERR_LIMIT_EXCEEDED
- *         (more than LNV_FS_MAX_TREE_DEPTH folders deep), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ * @param path     Refused, LNV_ERR_INVALID_ARGUMENT, before anything is looked at: "", a root ("/", "C:/", "//server/share"), and
+ *                 every path that ends with "." or "..", such as "a/.."; what that would mean is not worked out.
+ * @param progress Optional. After every deleted entry, `done` is how many there were; `total` is 0. To stop after the last one
+ *                 is no cancellation: nothing is left.
+ * @return LNV_OK (nothing is left), else the first error: LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND (there is no such folder),
+ *         LNV_ERR_PRECONDITION (it is not a folder), LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows: another program has something
+ *         open and does not let it be deleted; elsewhere: another volume is mounted on this folder or on one in it; all systems:
+ *         others keep putting something into a folder, and after 64 times through it this gives up), LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_LIMIT_EXCEEDED (more than LNV_FS_MAX_TREE_DEPTH folders in one another, this one included),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
  * @ownership Borrows all arguments for the call.
  * @stability experimental
  */
@@ -768,6 +779,24 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 
 - **POSIX**：`openat(O_NOFOLLOW | O_DIRECTORY)`、`fdopendir`、`unlinkat`。每一级占一个文件描述符，所以深度有上限；macOS 的图形程序默认只有 256 个（没有核实）。一边列一边删会漏项的文件系统，重新列到一项都没有为止。
 - **Windows**：`NtCreateFile`，`RootDirectory` 填已打开的上一级，不进入重解析点，再用 `FileDispositionInfoEx` 删打开的句柄。实测 2023 项（含只读文件、名字不合法的文件、目录联接）全部删掉，联接的目标没有动；打开之后把子文件夹换成联接，目标也没有动。
+
+实现时定下来的（2026-12-25）：
+
+| 情况 | 结果 |
+|---|---|
+| 里面挂载了别的卷（POSIX，包括同一个卷的绑定挂载） | 不进去，也不删，返回 `BUSY`。先 `rmdir`，系统对挂载点总是报 `EBUSY`。给出的文件夹自己是挂载点也一样 |
+| 里面挂载了别的卷（Windows） | 那是一个重解析点，按链接处理：删掉挂载点，不进到卷里（没有实测，要管理员才能挂） |
+| 路径以 `.` 或 `..` 结尾，包括 `a/..`、`a/.` | 一律拒绝，不去化简。这时一次系统调用也还没有做 |
+| POSIX 上没有写权限的文件夹 | 不改它的权限，里面的留下，返回 `ACCESS_DENIED`，和 `rm -rf` 一样 |
+| 打不开的子文件夹（Windows 上正被占用，或者没有权限） | 整个跳过，连同里面的都留下，返回打开时的错误：被占用是 `BUSY`，没有权限是 `ACCESS_DENIED` |
+| 别人不停往里放东西 | 每个文件夹最多走 64 遍，之后返回 `BUSY` |
+| 有好几种错误 | 返回第一个。只要还有东西留下，就不会是 `OK` |
+| 删完最后一项时要求取消 | 什么都不剩了，返回 `OK` |
+
+超过 128 层的部分留下，其余照删，返回 `LIMIT_EXCEEDED`。应用重复调用就能删干净，两种办法都有用例（`files_tree.deeper`）：
+
+- 先对更深处的文件夹调用，再对它自己调用。300 层、名字一个字母的，Windows 和 Linux 上都删干净了。
+- 更深处的路径超过 4096 字节时写不出来，先用 `lnv_fs_rename` 把它移到上面，再分别删。300 层的在两个系统上都行；名字 100 个字母、200 层的只在 Windows 上测过，因为 Linux 上测试的护栏认不出这么长的位置，不让跑。
 
 ### 4.8 其他
 
