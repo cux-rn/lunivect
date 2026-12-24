@@ -24,7 +24,7 @@ int main(int argc, char **argv)
     r += (int)lnv_json_writer_finish(&w);
     r += (int)lnv_file_path_normalize(lnv_str_from_cstr(argv[0]), &text);
     r += lnv_str_cmp_natural(lnv_strbuf_view(&text), lnv_str_from_cstr("a"));
-    /* None of these changes anything: there is nothing to do it to. */
+    /* Nobody runs this program, and it would change nothing: "" is no path. */
     r += (int)lnv_fs_make_dir("", 0u);
     r += (int)lnv_fs_rename("", "", 0u);
     r += (int)lnv_fs_remove("");
