@@ -2,7 +2,7 @@
  * Lunivect - tests: the functions of files.h once more, with system calls that fail when they are told to.
  * SPDX-License-Identifier: MIT
  *
- * files_faults.c compiles src/core/files.c, files_ops.c and files_save.c again, with other names for the functions and with its own versions of the system
+ * files_faults.c compiles src/core/files*.c again, with other names for the functions and with its own versions of the system
  * calls in it. They count what is open.
  */
 #ifndef LUNIVECT_TESTS_FILES_FAULTS_H
@@ -19,6 +19,7 @@
 #  define lnv_fs_rename faulty_fs_rename
 #  define lnv_fs_remove faulty_fs_remove
 #  define lnv_fs_remove_tree faulty_fs_remove_tree
+#  define lnv_fs_copy_file faulty_fs_copy_file
 #  define lnv_fs_write_all faulty_fs_write_all
 #  define lnv_fs_disk_space faulty_fs_disk_space
 #  define lnv_fs_current_dir faulty_fs_current_dir
@@ -26,6 +27,8 @@
 #  define lnv_os_rename_new_ faulty_os_rename_new_
 #  define lnv_os_resolve_ faulty_os_resolve_
 #  define lnv_os_temp_name_ faulty_os_temp_name_
+#  define lnv_os_temp_open_ faulty_os_temp_open_
+#  define lnv_os_flush_ faulty_os_flush_
 #  define lnv_file_save_begin_ faulty_file_save_begin_
 #  define lnv_file_save_end_ faulty_file_save_end_
 #endif
@@ -54,6 +57,10 @@ typedef struct FilesFaults {
     bool no_links;          /* POSIX: the file system has no hard links */
     bool one_link;          /* POSIX: lstat says that every file has one name */
     bool short_writes;      /* at most three bytes at once */
+    bool halfway;           /* Windows: if CopyFileExW is the call that fails, half of the file is there after it */
+    bool clones;            /* Linux: the file system can clone a file */
+    bool no_holes;          /* POSIX: it cannot say where a file has no data */
+    int range;              /* Linux: copy_file_range 1: does not work here, 2: says that the file ends, 3: does so after one part */
     bool other_owner;       /* POSIX: fstat says that a file belongs to somebody else and to another group */
     long owner, group;      /* POSIX: what fchown was asked for last */
     bool no_writes;         /* writing says that all is well, and writes nothing */
@@ -99,7 +106,7 @@ extern LnvMutex *files_guard_lock;
 #  define FILES_GUARD_SAVES 14              /* lnv_fs_write_all, which says no to a folder before it changes anything */
 #  define FILES_GUARD_BY_HANDLE 15          /* from here on they get `path` opened behind the back of the guard */
 #else
-#  define FILES_GUARD_KINDS 22
+#  define FILES_GUARD_KINDS 25
 #  define FILES_GUARD_FOLLOWS 0x800Du
 #  define FILES_GUARD_MAKES 0x4u
 #  define FILES_GUARD_SAVES 16
@@ -117,6 +124,7 @@ LnvResult faulty_fs_make_dir(const char *path, LnvFsFlags flags);
 LnvResult faulty_fs_rename(const char *from, const char *to, LnvFsFlags flags);
 LnvResult faulty_fs_remove(const char *path);
 LnvResult faulty_fs_remove_tree(const char *path, LnvFsProgressFn progress, void *user);
+LnvResult faulty_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
 LnvResult faulty_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
 LnvResult faulty_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
 LnvResult faulty_fs_current_dir(LnvStrBuf *out);

@@ -192,6 +192,45 @@ LNV_API LnvResult lnv_fs_remove(const char *path);
 /** Called on the thread of the caller. `done` and `total` are what the function says; `total` is 0 if nobody knows. @return true to go on, false to cancel. */
 typedef bool (*LnvFsProgressFn)(void *user, uint64_t done, uint64_t total);
 
+typedef struct LnvFileCopyDesc {
+    uint32_t size;               /* = sizeof(LnvFileCopyDesc) */
+    LnvFsFlags flags;            /* LNV_FS_REPLACE; LNV_FS_FOLLOW_LINKS: copy what `from` leads to */
+    LnvFsProgressFn progress;    /* optional; in bytes. At least once per 4 MiB, and once at the end, when `done` is `total` */
+    void *user;
+} LnvFileCopyDesc;
+
+/** @thread any-thread @ownership None. @return Defaults: no flags, no callback. */
+LNV_INLINE LnvFileCopyDesc lnv_file_copy_desc_default(void)
+{
+    LnvFileCopyDesc desc;
+    desc.size = (uint32_t)sizeof(desc);
+    desc.flags = 0u;
+    desc.progress = NULL;
+    desc.user = NULL;
+    return desc;
+}
+
+/**
+ * Copy one file: the contents, the time of the last change and the permissions (elsewhere than on Windows without those that the
+ * umask of the process takes away). Windows: also the attributes and the extra streams, such as the mark of a downloaded file;
+ * macOS: also the extended attributes; as far as the file system of `to` has them. Lets the file system copy where it can.
+ * The copy gets its name when it is complete, so there is never half a file, and nothing is left after a failure or a
+ * cancellation (after a crash a file <name>.tmp.* can be). A copy that replaces a file is on the disk by then; others get there
+ * when the system writes them, so after a power cut a new copy can be missing or empty: keep the original until you can check.
+ * What is added to `from` after the start is not copied.
+ * @thread any-thread (blocks)
+ * @param to   The new file. If it is a link, LNV_FS_REPLACE replaces the link itself.
+ * @param desc NULL = defaults.
+ * @return LNV_OK, LNV_ERR_CANCELLED, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (`from` is a folder or a device, or a link without
+ *         LNV_FS_FOLLOW_LINKS; or with LNV_FS_REPLACE: both are the same file), LNV_ERR_ALREADY_EXISTS (with LNV_FS_REPLACE: a
+ *         folder or a device has this name), LNV_ERR_NO_SPACE, LNV_ERR_ACCESS_DENIED (Windows: also if a read-only file would
+ *         be replaced), LNV_ERR_BUSY (`from` got shorter meanwhile; Windows: also if another program does not let it be read,
+ *         or the other file be replaced), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+ * @ownership Borrows all arguments for the call.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);
+
 #define LNV_FS_MAX_TREE_DEPTH 128u
 
 /**

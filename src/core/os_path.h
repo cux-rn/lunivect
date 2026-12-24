@@ -16,6 +16,7 @@
 #if defined(LNV_PLATFORM_WINDOWS)
 typedef wchar_t LnvOsChar_;
 #else
+#  include <sys/types.h>
 typedef char LnvOsChar_;
 #endif
 
@@ -66,12 +67,20 @@ void lnv_os_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target);
 typedef struct LnvFileSave_ {
     LnvOsChar_ temp[LNV_OS_TEMP_CHARS_];
 #if defined(LNV_PLATFORM_WINDOWS)
-    void *file;
+    void *file;                         /* DELETE and FILE_WRITE_ATTRIBUTES, and FILE_FLAG_WRITE_THROUGH if the name is to be flushed */
 #endif
+    bool flush;                         /* the name, too, in the second step (not used there on Windows) */
 } LnvFileSave_;
 
 LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode);
 LnvResult lnv_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace);
+
+#if !defined(LNV_PLATFORM_WINDOWS)
+/* A new file with such a name, opened for writing; -1 and errno if there is none. (files_save.c) */
+int lnv_os_temp_open_(char *temp, const char *target, mode_t mode);
+/* Puts what was written on the disk. 0, or -1 and errno. (files_save.c) */
+int lnv_os_flush_(int fd);
+#endif
 
 /* "NUL", "con.txt", "COM1"... (fs.c) */
 bool lnv_fs_is_device_name_(const char *name, size_t len);

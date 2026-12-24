@@ -13,6 +13,7 @@
 #include "../../src/core/file_path.c"
 #include "../../src/core/os_path.c"
 #include "../../src/core/files.c"
+#include "../../src/core/files_copy.c"
 #include "../../src/core/files_ops.c"
 #include "../../src/core/files_tree.c"
 #include "../../src/core/files_save.c"

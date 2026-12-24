@@ -542,9 +542,9 @@ static void fo_rename(FoRename rename_it)
     (void)snprintf(text, sizeof(text), "%s", files_in(&f, "n"));
     memset(text + strlen(text), 'n', 249u);
     text[strlen(files_in(&f, "n")) + 249u] = '\0';
-    LNV_CHECK(fo_put(other, "b") && fo_put(text, "n"));
+    LNV_CHECK(files_put(other, "b") && files_put(text, "n"));
     LNV_CHECK_EQ_INT(rename_it(text, other, 0u), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(fo_has(other, "b") && fo_has(text, "n") && files_remove(text));
+    LNV_CHECK(files_has(other, "b") && files_has(text, "n") && files_remove(text));
     if (!files_is_root()) {
         LNV_CHECK(files_make_dir(files_in(&f, "p")) && files_set_mode(files_in(&f, "p"), 0500u));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "p/c"), 0u), LNV_ERR_ACCESS_DENIED);
@@ -577,9 +577,9 @@ static void test_rename_old_ways(void)
     LNV_REQUIRE(files_folder_begin(&f, "count"));
     files_faults.no_links = false;
     files_faults.one_link = true;
-    LNV_CHECK(fo_put(files_in(&f, "a"), "a"));
+    LNV_CHECK(files_put(files_in(&f, "a"), "a"));
     LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "a"), files_in(&f, "b"), 0u));
-    LNV_CHECK(fo_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
+    LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
     files_folder_end(&f);
 #endif
     files_faults_reset(0, 0u);
@@ -598,7 +598,7 @@ static bool fo_was_there;           /* "one/b", in front of the call that fails 
 /* As programs save: a new file takes the place of the old one in one step. */
 static bool fo_save_newer(const char *name)
 {
-    return fo_put(files_in(&fo_folder, "new"), "newer") && files_rename(files_in(&fo_folder, "new"), files_in(&fo_folder, name));
+    return files_put(files_in(&fo_folder, "new"), "newer") && files_rename(files_in(&fo_folder, "new"), files_in(&fo_folder, name));
 }
 
 static void fo_do_other(int call, const char *name)
@@ -610,10 +610,10 @@ static void fo_do_other(int call, const char *name)
     switch (fo_other) {
     case FO_NEWER_FROM: LNV_CHECK(fo_save_newer("one/a")); break;
     case FO_NEWER_TO: LNV_CHECK(fo_save_newer("one/b")); break;
-    case FO_WRITES_TO: LNV_CHECK(fo_put(files_in(&fo_folder, "one/b"), "newer")); break;       /* into the file that is there */
+    case FO_WRITES_TO: LNV_CHECK(files_put(files_in(&fo_folder, "one/b"), "newer")); break;       /* into the file that is there */
     case FO_FOLDER_FROM:
         (void)files_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/moved"));
-        LNV_CHECK(files_make_dir(files_in(&fo_folder, "one/a")) && fo_put(files_in(&fo_folder, "one/a/x"), "newer"));
+        LNV_CHECK(files_make_dir(files_in(&fo_folder, "one/a")) && files_put(files_in(&fo_folder, "one/a/x"), "newer"));
         break;
     case FO_NO_FROM: (void)files_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/moved")); break;
     case FO_MOVES:                  /* does the same as we do, and has a new "one/a" at once */
@@ -638,7 +638,7 @@ static int fo_find(const char *folder, const char *text)
     while (d != NULL && lnv_dir_next(d, &e) == LNV_OK && e.name != NULL) {
         (void)snprintf(path, sizeof(path), "%s/%s", folder, e.name);
         if (e.type == LNV_FILE_TYPE_FOLDER) n += fo_find(path, text);
-        else if (e.type == LNV_FILE_TYPE_FILE) n += fo_has(path, text) ? 1 : 0;
+        else if (e.type == LNV_FILE_TYPE_FILE) n += files_has(path, text) ? 1 : 0;
     }
     lnv_dir_close(d);
     return n;
@@ -654,13 +654,13 @@ static const char *fo_what_is_lost(int mode, int kind, LnvResult r)
     if (fo_find(names, "two") < 1) return "a file that has nothing to do with it";
     /* The other one has replaced our file, at its old place or at its new one. */
     if (fo_find(names, "old") < 1 && !(fo_other_done && (fo_other == FO_NEWER_FROM || fo_other == FO_NEWER_TO || fo_other == FO_WRITES_TO))) return "the file";
-    if (kind == 3 && !taken && !fo_has(files_in(&fo_folder, "one/b"), "there")) return "what has the name already";
+    if (kind == 3 && !taken && !files_has(files_in(&fo_folder, "one/b"), "there")) return "what has the name already";
     if (fo_other_done && fo_other >= FO_NEWER_FROM && fo_other <= FO_FOLDER_FROM && fo_find(names, "newer") < 1) return "the newer file";
     if (fo_other_done && fo_other == FO_MOVES && fo_find(names, "newer") < 1) return "the newer file";
-    if (fo_other_done && fo_other == FO_NEWER_TO && (!failed || fo_was_there) && !fo_has(files_in(&fo_folder, "one/b"), "newer") && (mode != 2 || r != LNV_OK)) return "the name of the newer file";
+    if (fo_other_done && fo_other == FO_NEWER_TO && (!failed || fo_was_there) && !files_has(files_in(&fo_folder, "one/b"), "newer") && (mode != 2 || r != LNV_OK)) return "the name of the newer file";
     if (fo_other == FO_NOBODY && kind != 3) {
         if (r == LNV_OK && kind != 2 && files_exists(files_in(&fo_folder, "one/a"))) return "nothing, but it has two names";
-        if (r != LNV_OK && !fo_has(files_in(&fo_folder, "one/a"), "old")) return "the name of the file";
+        if (r != LNV_OK && !files_has(files_in(&fo_folder, "one/a"), "old")) return "the name of the file";
         if (r != LNV_OK && r != lnv_os_result_(files_faults.error) && (kind != 2 || r != LNV_ERR_ALREADY_EXISTS)) return "the reason";
         if (files_count(files_in(&fo_folder, "one")) != 1) return "nothing, but something is left behind";
     }
@@ -685,8 +685,8 @@ static void test_rename_others(void)
                             LnvResult r;
                             LNV_REQUIRE(files_folder_begin(&fo_folder, "others"));
                             LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && files_make_dir(files_in(&fo_folder, "two")));
-                            LNV_CHECK(fo_put(files_in(&fo_folder, "one/a"), "old") && fo_put(files_in(&fo_folder, "two/a"), "two"));
-                            LNV_CHECK(files_symlink("one", files_in(&fo_folder, "link"), true) && (kind != 3 || fo_put(files_in(&fo_folder, "one/b"), "there")));
+                            LNV_CHECK(files_put(files_in(&fo_folder, "one/a"), "old") && files_put(files_in(&fo_folder, "two/a"), "two"));
+                            LNV_CHECK(files_symlink("one", files_in(&fo_folder, "link"), true) && (kind != 3 || files_put(files_in(&fo_folder, "one/b"), "there")));
                             files_faults_reset(fails >= fo_other_at ? fails : 0, errors[k]);        /* the first time nothing fails */
                             files_faults.old_ways = mode > 0;
                             files_faults.no_links = mode == 2;

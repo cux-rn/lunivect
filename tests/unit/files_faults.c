@@ -448,12 +448,32 @@ static BOOL faulty_MoveFileExW_(const wchar_t *from, const wchar_t *to, DWORD fl
     return !faulty_fails_("MoveFileExW") && MoveFileExW(from, to, flags);
 }
 
+static LPPROGRESS_ROUTINE faulty_progress_;
+
+/* Stops at once, and leaves what is there: the system deletes that only if it can. */
+static DWORD CALLBACK faulty_halfway_(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER stream, LARGE_INTEGER stream_done, DWORD number, DWORD reason,
+                                      HANDLE from, HANDLE to, void *user)
+{
+    if (faulty_progress_ != NULL) (void)faulty_progress_(total, done, stream, stream_done, number, reason, from, to, user);
+    return PROGRESS_STOP;
+}
+
 static BOOL faulty_CopyFileExW_(const wchar_t *from, const wchar_t *to, LPPROGRESS_ROUTINE progress, void *user, BOOL *cancel, DWORD flags)
 {
     guard_path_(to, true, true, false, "CopyFileExW");
     if ((flags & ~(DWORD)COPY_FILE_FAIL_IF_EXISTS) != 0u) guard_stop_("CopyFileExW", "flags that nobody has thought about");
-    return !faulty_fails_("CopyFileExW") && CopyFileExW(from, to, progress, user, cancel, flags);
+    files_faults.unflushed = true;
+    if (faulty_fails_("CopyFileExW")) {
+        const DWORD error = GetLastError();
+        faulty_progress_ = progress;
+        if (files_faults.halfway) (void)CopyFileExW(from, to, faulty_halfway_, user, cancel, flags);
+        SetLastError(error);
+        return FALSE;
+    }
+    return CopyFileExW(from, to, progress, user, cancel, flags);
 }
+
+static BOOL faulty_GetFileSizeEx_(HANDLE h, LARGE_INTEGER *size) { return !faulty_fails_("GetFileSizeEx") && GetFileSizeEx(h, size); }
 
 #define FAULTY_STATUS_ 0xE0070000u         /* with an error of GetLastError() */
 typedef NTSTATUS (NTAPI *FaultyNtCreate_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *, LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, void *, ULONG);
@@ -581,6 +601,7 @@ static void faulty_Sleep_(DWORD ms)
 
 #define GetProcAddress faulty_GetProcAddress_
 #define CopyFileExW faulty_CopyFileExW_
+#define GetFileSizeEx faulty_GetFileSizeEx_
 #define DeleteFileW faulty_DeleteFileW_
 #define RemoveDirectoryW faulty_RemoveDirectoryW_
 #define CreateDirectoryW faulty_CreateDirectoryW_
@@ -760,6 +781,27 @@ static ssize_t faulty_write_(int fd, const void *data, size_t size)
     return faulty_fails_("write") ? -1 : write(fd, data, files_faults.short_writes && size > 3u ? 3u : size);
 }
 
+static ssize_t faulty_pread_(int fd, void *out, size_t size, off_t at)
+{
+    return faulty_fails_("pread") ? -1 : pread(fd, out, files_faults.short_writes && size > 5u ? 5u : size, at);
+}
+
+static ssize_t faulty_pwrite_(int fd, const void *data, size_t size, off_t at)
+{
+    guard_handle_(fd, "pwrite");
+    files_faults.unflushed = true;
+    if (files_faults.no_writes) return 0;
+    return faulty_fails_("pwrite") ? -1 : pwrite(fd, data, files_faults.short_writes && size > 3u ? 3u : size, at);
+}
+
+static off_t faulty_lseek_(int fd, off_t at, int whence)
+{
+    if (faulty_fails_("lseek")) return -1;
+    if (!files_faults.no_holes) return lseek(fd, at, whence);
+    errno = EINVAL;
+    return -1;
+}
+
 static int faulty_linkat_(int from_dir, const char *from, int to_dir, const char *to, int flags)
 {
     if (faulty_renames_("linkat", from_dir, from, to_dir, to)) return -1;
@@ -783,7 +825,48 @@ static int faulty_renamex_np_(const char *from, const char *to, unsigned flags)
 static int faulty_statfs_(const char *path, struct statfs *st) { return faulty_fails_("statfs") ? -1 : statfs(path, st); }
 #    define renamex_np(from, to, flags) faulty_renamex_np_(from, to, flags)
 #    define statfs(path, st) faulty_statfs_(path, st)
+static int faulty_fclonefileat_(int from, int dir, const char *to, unsigned flags)
+{
+    guard_path_(dir, to, false, true, false, "fclonefileat");
+    if (faulty_fails_("fclonefileat")) return -1;
+    if (!files_faults.old_ways) return fclonefileat(from, dir, to, flags);
+    errno = ENOTSUP;
+    return -1;
+}
+static int faulty_fcopyfile_(int from, int to, copyfile_state_t state, copyfile_flags_t what)
+{
+    guard_handle_(to, "fcopyfile");
+    files_faults.unflushed = true;
+    return faulty_fails_("fcopyfile") ? -1 : fcopyfile(from, to, state, what);
+}
+#    define fclonefileat(from, dir, to, flags) faulty_fclonefileat_(from, dir, to, flags)
+#    define fcopyfile(from, to, state, what) faulty_fcopyfile_(from, to, state, what)
 #  else
+/* FICLONE. */
+static int faulty_ioctl_(int to, unsigned long what, int from)
+{
+    char data[4096];
+    off_t at = 0;
+    ssize_t n;
+    guard_handle_(to, "ioctl");
+    if (faulty_fails_("ioctl")) return -1;
+    if (!files_faults.clones) return ioctl(to, what, from);
+    files_faults.unflushed = true;
+    while ((n = pread(from, data, sizeof(data), at)) > 0 && pwrite(to, data, (size_t)n, at) == n) at += n;
+    return n == 0 ? 0 : -1;
+}
+
+static long faulty_copy_file_range_(long number, int from, off_t *from_at, int to, off_t *to_at, size_t size, unsigned flags)
+{
+    guard_handle_(to, "copy_file_range");
+    files_faults.unflushed = true;
+    if (faulty_fails_("copy_file_range")) return -1;
+    if (files_faults.range >= 2 && (files_faults.range == 2 || *from_at > 0)) return 0;
+    if (files_faults.range != 1) return syscall(number, from, from_at, to, to_at, files_faults.short_writes && size > 7u ? 7u : size, flags);
+    errno = EXDEV;
+    return -1;
+}
+
 static long faulty_renameat2_(long number, int from_dir, const char *from, int to_dir, const char *to, unsigned flags)
 {
     if (faulty_renames_("renameat2", from_dir, from, to_dir, to)) return -1;
@@ -812,6 +895,9 @@ static int faulty_statvfs_(const char *path, struct statvfs *st) { return faulty
 #define fchown(fd, user, group) faulty_fchown_(fd, user, group)
 #define readlink(path, out, cap) faulty_readlink_(path, out, cap)
 #define write(fd, data, size) faulty_write_(fd, data, size)
+#define pread(fd, out, size, at) faulty_pread_(fd, out, size, at)
+#define pwrite(fd, data, size, at) faulty_pwrite_(fd, data, size, at)
+#define lseek(fd, at, whence) faulty_lseek_(fd, at, whence)
 #define linkat(from_dir, from, to_dir, to, flags) faulty_linkat_(from_dir, from, to_dir, to, flags)
 #define open faulty_open_
 #define close(fd) faulty_close_(fd)
@@ -828,6 +914,12 @@ static int faulty_statvfs_(const char *path, struct statvfs *st) { return faulty
 #include "../../src/core/files_ops.c"
 #include "../../src/core/files_tree.c"
 #include "../../src/core/files_save.c"
+#if !defined(_WIN32) && !defined(__APPLE__)
+#  undef syscall
+#  define syscall(number, from, from_at, to, to_at, size, flags) faulty_copy_file_range_(number, from, from_at, to, to_at, size, flags)
+#  define ioctl(to, what, from) faulty_ioctl_(to, what, from)
+#endif
+#include "../../src/core/files_copy.c"
 
 /* ==== The guard, tried ================================================================ */
 
@@ -972,6 +1064,18 @@ bool files_guard_try(int kind, const char *path, const char *spare)
     if (kind == 19) ok = fchown(fd, (uid_t)-1, (gid_t)-1) == 0;
     if (kind == 20) ok = ftruncate(fd, 1) == 0;
     if (kind == 21) ok = futimens(fd, NULL) == 0;
+    if (kind == 22) ok = pwrite(fd, "22", 2u, 0) == 2;
+#if defined(__APPLE__)
+    if (kind > 22) ok = pwrite(fd, "23", 2u, 0) == 2;
+#else
+    if (kind > 22) {
+        off_t a = 0, b = 0;
+        const int from = open(spare, O_RDONLY | O_CLOEXEC);
+        if (kind == 23) ok = ioctl(fd, _IOW(0x94, 9, int), from) == 0 || errno == EOPNOTSUPP;
+        else ok = syscall(SYS_copy_file_range, from, &a, fd, &b, (size_t)2u, 0u) >= 0;
+        if (from >= 0) (void)(close)(from);
+    }
+#endif
     (void)close(fd);
     return ok;
 }

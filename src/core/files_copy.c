@@ -1,0 +1,286 @@
+/*
+ * Lunivect Core - copying a file (RFC-0039 section 4.6).
+ * SPDX-License-Identifier: MIT
+ *
+ * The copy is made under a name of its own next to `to`, and gets the right one when it is complete, as in files_save.c.
+ */
+#include "lunivect/core/files.h"
+#include "os.h"
+#include "os_path.h"
+
+#include <string.h>
+
+#if defined(LNV_PLATFORM_APPLE)
+#  include <copyfile.h>
+#  include <sys/clonefile.h>
+#elif !defined(LNV_PLATFORM_WINDOWS)
+#  include <sys/ioctl.h>
+#  include <sys/syscall.h>
+#endif
+
+#define FILES_COPY_TRIES_ 16u
+#define FILES_PIECE_ 1048576            /* between two calls of the function of the caller */
+#define FILES_BLOCK_ 32768u             /* where the system cannot copy by itself */
+
+typedef struct FilesCopy_ {
+    LnvFsProgressFn progress;
+    void *user;
+    uint64_t told, total;
+#if defined(LNV_PLATFORM_WINDOWS)
+    HANDLE source;
+    DWORD error;                        /* why the function that is called between the pieces has stopped the copy */
+    bool begun;                         /* the new file is there */
+#else
+    int source;
+    struct stat info;
+#endif
+    LnvOsChar_ from[LNV_OS_PATH_CHARS_], to[LNV_OS_PATH_CHARS_];
+    LnvFileSave_ save;                  /* `flush`: it replaces a file, which is only given up for one that is on the disk */
+} FilesCopy_;
+
+/* false: the caller wants to stop. */
+static bool files_copy_tell_(FilesCopy_ *c, uint64_t done)
+{
+    c->told = done;
+    return c->progress == NULL || c->progress(c->user, done, c->total);
+}
+
+#if defined(LNV_PLATFORM_WINDOWS)
+
+/* Opens the file, and keeps it: as long as it is open nobody can rename or delete it, so nothing else takes its place. */
+static LnvResult files_copy_open_(FilesCopy_ *c, const char *from, bool follow, LnvFileInfo *info)
+{
+    DWORD error;
+    LnvResult r;
+    c->source = CreateFileW(c->from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                            FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0u : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
+    error = GetLastError();
+    r = lnv_fs_stat(from, follow ? LNV_FS_FOLLOW_LINKS : 0u, info);
+    if (r == LNV_OK && info->type != LNV_FILE_TYPE_FILE) r = LNV_ERR_PRECONDITION;
+    if (r == LNV_OK && c->source == INVALID_HANDLE_VALUE) r = lnv_os_result_(error);
+    if (r != LNV_OK && c->source != INVALID_HANDLE_VALUE) (void)CloseHandle(c->source);
+    return r;
+}
+
+static void files_copy_close_(FilesCopy_ *c) { (void)CloseHandle(c->source); }
+
+static DWORD CALLBACK files_copy_step_(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER stream, LARGE_INTEGER stream_done, DWORD number,
+                                       DWORD reason, HANDLE from, HANDLE to, void *user)
+{
+    FilesCopy_ *const c = (FilesCopy_ *)user;
+    LNV_UNUSED(stream);
+    LNV_UNUSED(stream_done);
+    LNV_UNUSED(number);
+    LNV_UNUSED(reason);
+    LNV_UNUSED(from);
+    c->begun = true;
+    c->total = (uint64_t)total.QuadPart;        /* with the other streams of the file */
+    if (done.QuadPart < total.QuadPart) {
+        if ((uint64_t)done.QuadPart > c->told && !files_copy_tell_(c, (uint64_t)done.QuadPart)) c->error = ERROR_REQUEST_ABORTED;
+    } else if (c->save.flush && !FlushFileBuffers(to)) {
+        c->error = GetLastError();
+    }
+    return c->error == 0u ? PROGRESS_CONTINUE : PROGRESS_CANCEL;
+}
+
+/* The new file, to rename or delete it. A virus scanner may look at it first. Without this it would stay, so try whatever the error is. */
+static uint32_t files_copy_take_(FilesCopy_ *c)
+{
+    uint32_t error = 0u, i;
+    for (i = 0u; i < FILES_COPY_TRIES_; ++i) {
+        HANDLE h = CreateFileW(c->save.temp, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (c->save.flush ? FILE_FLAG_WRITE_THROUGH : 0u), NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            c->save.file = h;
+            return 0u;
+        }
+        error = GetLastError();
+        Sleep(5u);
+    }
+    return error;
+}
+
+/* Everything but the name. Nothing is left after a failure. */
+static LnvResult files_copy_data_(FilesCopy_ *c)
+{
+    LARGE_INTEGER now, copied;
+    uint32_t error = ERROR_FILE_EXISTS, i;
+    c->error = 0u;
+    c->begun = false;
+    for (i = 0u; i < FILES_COPY_TRIES_ && (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS); ++i) {
+        lnv_os_temp_name_(c->save.temp, c->to);
+        error = CopyFileExW(c->from, c->save.temp, files_copy_step_, c, NULL, COPY_FILE_FAIL_IF_EXISTS) ? 0u : GetLastError();
+    }
+    if (c->error != 0u) error = c->error;
+    if (error == 0u) {
+        error = files_copy_take_(c);
+        if (error != 0u) return lnv_os_result_(error);
+        /* A file that got shorter meanwhile: behind its new end the copy has zeros. */
+        if (GetFileSizeEx(c->source, &now) && GetFileSizeEx(c->save.file, &copied) && now.QuadPart < copied.QuadPart) error = ERROR_SHARING_VIOLATION;
+        if (error == 0u) return LNV_OK;
+        (void)lnv_file_save_end_(&c->save, NULL, false);
+    } else if (c->begun && files_copy_take_(c) == 0u) {
+        (void)lnv_file_save_end_(&c->save, NULL, false);        /* the system has deleted it already, as a rule */
+    }
+    return lnv_os_result_(error);
+}
+
+#else
+
+static LnvResult files_copy_open_(FilesCopy_ *c, const char *from, bool follow, LnvFileInfo *info)
+{
+    int error = 0;
+    /* To open a device can do something, so look first. */
+    LnvResult r = lnv_fs_stat(from, follow ? LNV_FS_FOLLOW_LINKS : 0u, info);
+    if (r == LNV_OK && info->type != LNV_FILE_TYPE_FILE) r = LNV_ERR_PRECONDITION;
+    if (r != LNV_OK) return r;
+    do {
+        c->source = open(c->from, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | (follow ? 0 : O_NOFOLLOW));
+    } while (c->source < 0 && errno == EINTR);
+    if (c->source < 0) return errno == ELOOP && !follow ? LNV_ERR_PRECONDITION : lnv_os_result_((uint32_t)errno);
+    if (fstat(c->source, &c->info) != 0) error = errno;
+    else if (S_ISREG(c->info.st_mode)) return LNV_OK;
+    (void)close(c->source);
+    return error != 0 ? lnv_os_result_((uint32_t)error) : LNV_ERR_PRECONDITION;       /* something else has taken its place */
+}
+
+static void files_copy_close_(FilesCopy_ *c) { (void)close(c->source); }
+
+/* Copies from `at` on. How many bytes, 0 at the end of the file, or -1. */
+static ssize_t files_copy_block_(int from, int to, off_t at, size_t size)
+{
+    unsigned char block[FILES_BLOCK_];
+    ssize_t n, done = 0;
+    do {
+        n = pread(from, block, size < sizeof(block) ? size : sizeof(block), at);
+    } while (n < 0 && errno == EINTR);
+    while (done < n) {
+        const ssize_t written = pwrite(to, block + done, (size_t)(n - done), at + done);
+        if (written == 0) errno = ENOSPC;
+        if (written == 0 || (written < 0 && errno != EINTR)) return -1;
+        if (written > 0) done += written;
+    }
+    return n;
+}
+
+/* The contents. Parts of the file that are not on the disk are not made in the copy either. errno, or 0. */
+static int files_copy_contents_(FilesCopy_ *c, int to)
+{
+    const off_t size = c->info.st_size;         /* what is added later is not copied; 0 is also said by the files of /proc */
+    off_t at = 0, end = 0;                      /* there is data up to `end` */
+    bool holes = true;
+    struct stat now;
+#if !defined(LNV_PLATFORM_APPLE)
+    bool fast = true;
+#endif
+    c->total = (uint64_t)size;
+#if defined(LNV_PLATFORM_LINUX)
+    if (size > 0 && ioctl(to, _IOW(0x94, 9, int) /* FICLONE */, c->source) == 0) return 0;
+#endif
+    while (size == 0 || at < size) {
+        ssize_t n = 0;
+        off_t want = FILES_PIECE_;
+        if (size > 0 && at == end) {
+            const off_t data = holes ? lseek(c->source, at, SEEK_DATA) : at;
+            end = size;
+            if (data < 0) holes = errno == ENXIO;               /* this one: there is no more data */
+            if (data > at || (data < 0 && holes)) at = data > 0 && data < size ? data : size;
+            if (at == size) break;
+            if (holes) end = lseek(c->source, at, SEEK_HOLE);
+            if (end <= at || end > size) end = size;
+        }
+        if (size > 0 && want > end - at) want = end - at;
+#if !defined(LNV_PLATFORM_APPLE)
+        /* Old kernels say 0 for files of some file systems, as if they ended there. */
+        if (fast) {
+            off_t a = at, b = at;
+            n = (ssize_t)syscall(SYS_copy_file_range, c->source, &a, to, &b, (size_t)want, 0u);
+            fast = n > 0;
+        }
+        if (!fast)
+#endif
+            n = files_copy_block_(c->source, to, at, (size_t)want);
+        if (n < 0) return errno;
+        if (n == 0) break;
+        at += n;
+        if ((uint64_t)at - c->told >= FILES_PIECE_ && (size == 0 || at < size) && !files_copy_tell_(c, (uint64_t)at)) return ECANCELED;
+    }
+    if (fstat(c->source, &now) != 0) return errno;
+    if (now.st_size < size) return EBUSY;                       /* it got shorter: what is behind its new end is lost */
+    c->total = (uint64_t)at;
+    return ftruncate(to, at) == 0 ? 0 : errno;
+}
+
+/* Everything but the name. Nothing is left after a failure. */
+static LnvResult files_copy_data_(FilesCopy_ *c)
+{
+    struct timespec times[2];
+    int to = -1, error = 0;
+#if defined(LNV_PLATFORM_APPLE)
+    /* The system makes the file, with everything that belongs to it. Not on every file system, nor from one volume to another. */
+    lnv_os_temp_name_(c->save.temp, c->to);
+    if (fclonefileat(c->source, AT_FDCWD, c->save.temp, 0) == 0) {
+        to = open(c->save.temp, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (to < 0) (void)unlink(c->save.temp);
+    }
+    if (to < 0) {
+        to = lnv_os_temp_open_(c->save.temp, c->to, c->info.st_mode & 0777);
+        if (to < 0) return lnv_os_result_((uint32_t)errno);
+        error = files_copy_contents_(c, to);
+        if (error == 0) (void)fcopyfile(c->source, to, NULL, COPYFILE_XATTR);
+    }
+    times[1] = c->info.st_mtimespec;
+#else
+    to = lnv_os_temp_open_(c->save.temp, c->to, c->info.st_mode & 0777);
+    if (to < 0) return lnv_os_result_((uint32_t)errno);
+    error = files_copy_contents_(c, to);
+    times[1] = c->info.st_mtim;
+#endif
+    if (error == 0) {
+        times[0].tv_sec = 0;
+        times[0].tv_nsec = UTIME_OMIT;
+        (void)futimens(to, times);                              /* not every file system can store it */
+        if (c->save.flush && lnv_os_flush_(to) != 0) error = errno;
+    }
+    if (close(to) != 0 && error == 0 && errno != EINTR) error = errno;
+    if (error == 0) return LNV_OK;
+    (void)unlink(c->save.temp);
+    return lnv_os_result_((uint32_t)error);
+}
+
+#endif
+
+LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc)
+{
+    FilesCopy_ c;
+    LnvFileInfo a = lnv_file_info_default(), b = lnv_file_info_default();
+    LnvFsFlags flags;
+    LnvResult r;
+    LNV_VERIFY_ARG(from != NULL && to != NULL && (desc == NULL || desc->size >= (uint32_t)LNV_SIZE_THROUGH(LnvFileCopyDesc, user)));
+    flags = desc != NULL ? desc->flags : 0u;
+    LNV_VERIFY_ARG((flags & ~(LNV_FS_REPLACE | LNV_FS_FOLLOW_LINKS)) == 0u);
+    c.progress = desc != NULL ? desc->progress : NULL;
+    c.user = desc != NULL ? desc->user : NULL;
+    c.told = c.total = 0u;
+    r = lnv_os_path_(from, c.from);
+    if (r == LNV_OK) r = lnv_os_new_path_(to, c.to);
+    if (r == LNV_OK) r = files_copy_open_(&c, from, (flags & LNV_FS_FOLLOW_LINKS) != 0u, &a);
+    if (r != LNV_OK) return r;
+    /* To say so before anything is written. If it changes meanwhile, the last step says it. */
+    r = lnv_fs_stat(to, 0u, &b);
+    c.save.flush = r == LNV_OK;
+    if (r == LNV_ERR_NOT_FOUND) {
+        r = LNV_OK;
+    } else if (r == LNV_OK) {
+        if ((flags & LNV_FS_REPLACE) == 0u || b.type == LNV_FILE_TYPE_FOLDER || b.type == LNV_FILE_TYPE_OTHER) r = LNV_ERR_ALREADY_EXISTS;
+        else if ((a.attributes & b.attributes & LNV_FILE_ATTR_HAS_ID) != 0u && memcmp(&a.id, &b.id, sizeof(a.id)) == 0) r = LNV_ERR_PRECONDITION;
+    }
+    if (r == LNV_OK) r = files_copy_data_(&c);
+    files_copy_close_(&c);
+    if (r != LNV_OK) return r;
+    if (!files_copy_tell_(&c, c.total)) {
+        (void)lnv_file_save_end_(&c.save, NULL, false);
+        return LNV_ERR_CANCELLED;
+    }
+    return lnv_file_save_end_(&c.save, c.to, (flags & LNV_FS_REPLACE) != 0u);
+}

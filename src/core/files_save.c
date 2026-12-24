@@ -283,8 +283,12 @@ void lnv_os_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target)
 
 static void files_discard_(HANDLE h)
 {
+    FILE_BASIC_INFO basic;
     FILE_DISPOSITION_INFO d;
+    memset(&basic, 0, sizeof(basic));
+    basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
     d.DeleteFile = TRUE;
+    (void)SetFileInformationByHandle(h, FileBasicInfo, &basic, (DWORD)sizeof(basic));       /* a copy can be read-only */
     (void)SetFileInformationByHandle(h, FileDispositionInfo, &d, (DWORD)sizeof(d));
     (void)CloseHandle(h);
 }
@@ -298,6 +302,7 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const 
     HANDLE h = INVALID_HANDLE_VALUE;
     uint32_t i;
     LNV_UNUSED(mode);
+    save->flush = true;
     for (i = 0u; i < FILES_TRIES_ && h == INVALID_HANDLE_VALUE; ++i) {
         lnv_os_temp_name_(save->temp, target);
         /* DELETE: to rename or delete it as long as it is open, so nobody gets in between. WRITE_THROUGH: the new name is on
@@ -360,7 +365,20 @@ static void files_keep_mode_(int fd, const struct stat *old)
     (void)fchmod(fd, mode);
 }
 
-static int files_flush_(int fd)
+int lnv_os_temp_open_(char *temp, const char *target, mode_t mode)
+{
+    uint32_t i;
+    for (i = 0u; i < FILES_TRIES_; ++i) {
+        int fd;
+        lnv_os_temp_name_(temp, target);
+        fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+        if (fd >= 0 || (errno != EEXIST && errno != EINTR)) return fd;
+    }
+    errno = EIO;
+    return -1;
+}
+
+int lnv_os_flush_(int fd)
 {
 #if defined(LNV_PLATFORM_APPLE)
     if (fcntl(fd, F_FULLFSYNC) == 0) return 0;      /* fsync leaves the data in the memory of the disk */
@@ -377,7 +395,7 @@ static void files_flush_folder_(char *path)
     if (name != NULL) *name = '\0';
     fd = open(name != NULL ? path : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
-    (void)files_flush_(fd);
+    (void)lnv_os_flush_(fd);
     (void)close(fd);
 }
 
@@ -386,16 +404,12 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const char *target, const voi
     const unsigned char *at = (const unsigned char *)data;
     struct stat st;
     bool old = lstat(target, &st) == 0;
-    int fd = -1, error = 0;
-    uint32_t i;
+    int fd, error = 0;
     if (!old && errno != ENOENT) return lnv_os_result_((uint32_t)errno);        /* it may be a private file: do not guess */
     old = old && S_ISREG(st.st_mode);
-    for (i = 0u; i < FILES_TRIES_ && fd < 0; ++i) {
-        lnv_os_temp_name_(save->temp, target);
-        fd = open(save->temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, old ? 0600 : (mode_t)mode);
-        if (fd < 0 && errno != EEXIST && errno != EINTR) return lnv_os_result_((uint32_t)errno);
-    }
-    if (fd < 0) return LNV_ERR_IO;
+    save->flush = true;
+    fd = lnv_os_temp_open_(save->temp, target, old ? 0600 : (mode_t)mode);
+    if (fd < 0) return lnv_os_result_((uint32_t)errno);
     if (old) files_keep_mode_(fd, &st);
     while (error == 0 && size > 0u) {
         const ssize_t done = write(fd, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : size);
@@ -406,7 +420,7 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const char *target, const voi
             size -= (size_t)done;
         }
     }
-    if (error == 0 && files_flush_(fd) != 0) error = errno;
+    if (error == 0 && lnv_os_flush_(fd) != 0) error = errno;
     if (close(fd) != 0 && error == 0 && errno != EINTR) error = errno;
     if (error == 0) return LNV_OK;
     (void)unlink(save->temp);
@@ -418,7 +432,7 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const char *target, bool replac
     int error = ECANCELED;
     if (target != NULL) error = !replace ? lnv_os_rename_new_(save->temp, target) : rename(save->temp, target) == 0 ? 0 : errno;
     if (error == 0) {
-        files_flush_folder_(save->temp);
+        if (save->flush) files_flush_folder_(save->temp);
         return LNV_OK;
     }
     (void)unlink(save->temp);
