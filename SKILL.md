@@ -1031,7 +1031,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `layout` | `lunivect/layout.h` | 16 | 11 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
 | `platform` | `lunivect/fs_watch.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 109 | 59 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 47 | 36 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 47 | 37 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |

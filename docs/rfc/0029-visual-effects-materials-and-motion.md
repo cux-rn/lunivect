@@ -1,6 +1,6 @@
 # RFC-0029 · 视觉效果、材质与动效补齐
 
-- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1、2 部分的精确 API 见 §3.2.1、§3.2.2，`T6-FX-05` 第 1 部分见 §4.1、§4.2，2026-12-22 由 Claude 审定**）
+- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1、2 部分的精确 API 见 §3.2.1、§3.2.2，`T6-FX-05` 第 1 部分见 §4.1、§4.2，2026-12-22 由 Claude 审定；`T6-FX-04a` 见 §3.4，2026-12-24**）
 - **任务**：`T6-RFC-03`（Rev 2 / `T6-FX-01` 已合入；`T6-FX-02` 精确 API 文档 PR）
 - **起草**：Neon（2026-12-21）
 - **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11，Rev 2 / `T6-FX-01` 已定案；`T6-FX-02` 精确 API 待审）
@@ -61,7 +61,7 @@
 - **C. 液态玻璃留 1.0（Rev 2 修订；精确接口与算法以 §4.3 为准，2026-12-22）**：**液态玻璃（`draw_glass`）永远不采样别的玻璃**——背景快照取在玻璃组绘制之前，同容器内多块玻璃靠 SDF smooth-min 融合；短边 `< 110 dp` 的小控件斜面宽度和折射高度按短边比例的平方缩小；提供 **Clear / Tinted** 两种变体（Clear 用于照片/视频上并加底暗化；小控件按背后亮度翻转亮暗外观）；高光随倾斜/触点移动 `<= 6 px`（减少动画时取消移动）；增加 `splay`（边缘高光展开）参数；OQ-2 默认值在 `T6-FX-05` 精确 API 文档 PR 统一参数化后重定（参考：IOR ≈ 1.52，色散默认 ≈ 0.10、超过 0.25 显廉价）。
 - **D. 阴影与发光（Rev 2 补充）**：平滑圆角矩形走 Raph Levien（2020）超椭圆距离场**解析阴影快路径**（无分支、无离屏，补内阴影、扩展与多层）；任意形状用 `R8` 单通道掩膜降采样模糊，按 `(形状哈希, 缩放, σ)` 缓存；内阴影/内发光复用反转掩膜，且**纹理边界外按 `1.0` 填充**，避免假亮边。
 - **E. 颜色矩阵与工作色彩空间（Rev 2 补充）**：采用 W3C `feColorMatrix` 亮度权重（`0.213 / 0.715 / 0.072`）及 CSS 亮度/对比度/饱和度/色相旋转定义；运算前解预乘、运算后重新预乘并截断。**滤镜链工作色彩空间**：默认按 CSS 滤镜函数规定（核对中，默认 sRGB），可选 `linearRGB`（SVG 默认 `color-interpolation-filters: linearRGB`，SVG 导入路径使用后者）；默认滤镜外扩参照 SVG `-10% / 120%`。单图元内联着色器计算，子树级才走离屏图层。
-- **F. 辉光（Bloom）留 1.0（Rev 2 补充）**：默认**选择性辉光**（仅声明发光的节点/图元绘制进半分辨率发光缓冲，避免误伤普通白字），允许强度 `> 1.0`；**缓冲格式优先级：`R11G11B10F`（32 位，优先）→ `RGBA16F` → `RGBA8` + 强度编码**（GLES3 上 `R11G11B10F`/`RGBA16F` 需 `EXT_color_buffer_float`）。算法为 Jimenez SIGGRAPH 2014 多级金字塔。“减少透明效果”不影响辉光，“减少动画”仅影响辉光动画。
+- **F. 辉光（Bloom）留 1.0（Rev 2 补充；2026-12-24 修订：做成一种图层滤镜，没有逐图元的发光标记，中间格式只用 `RGBA16F` 和 `RGBA8`，精确接口与算法见 §3.4；下面是当时的方案）**：默认**选择性辉光**（仅声明发光的节点/图元绘制进半分辨率发光缓冲，避免误伤普通白字），允许强度 `> 1.0`；**缓冲格式优先级：`R11G11B10F`（32 位，优先）→ `RGBA16F` → `RGBA8` + 强度编码**（GLES3 上 `R11G11B10F`/`RGBA16F` 需 `EXT_color_buffer_float`）。算法为 Jimenez SIGGRAPH 2014 多级金字塔。“减少透明效果”不影响辉光，“减少动画”仅影响辉光动画。
 - **G. 窗口材质平台约束（Rev 2 修正 macOS 视图层级）**：Windows 需 Win11 22621+、`WS_EX_NOREDIRECTIONBITMAP` + DirectComposition + `DXGI_ALPHA_MODE_PREMULTIPLIED` 交换链 + `DwmExtendFrameIntoClientArea`（Vulkan Windows 报告不支持；**GL/GLES3 透明窗与 Vulkan 外部内存 DComp 共享表面均放 1.x**）；**macOS Metal 视图必须放在 `NSVisualEffectView` 的 `contentView` 内，禁止作为同级兄弟（否则材质失效，见 winit#4205）**，macOS 26.0+ 探测 `NSGlassEffectView`；iOS 用 `UIVisualEffectView` + `CAMetalLayer.isOpaque = NO`（EDR 需 `wantsExtendedDynamicRangeContent = YES`）；Android 12+ 监听 `addCrossWindowBlurEnabledListener`；**Linux Wayland 模糊半径由合成器决定、客户端不可指定（API 半径参数在 Wayland 无效；KWin/Mutter 裁剪语义不同）**，X11 不支持。
 - **H. 减少透明效果查询（Rev 2 补充）**：Windows 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency` 并监听 `WM_SETTINGCHANGE`；macOS 用 `accessibilityDisplayShouldReduceTransparency`（注意核对 macOS 26.1+ 优先于 Liquid Glass 开关与 iOS 27 全局透明度滑块语义）；iOS 用 `UIAccessibility.isReduceTransparencyEnabled`；Android 与 Linux 无对应开关，known 位不置。
 - **I. 减少动画与 WCAG 2.2.2（Rev 2 补充）**：调度器分 **`FULL` / `REDUCED` / `INSTANT`** 三态；被关掉的动画一步跳到终值并**照常派发完成回调**，**禁止把 `dt` 乘 0**（否则弹簧失稳、退场节点永不回收）。大幅位移/缩放/视差/共享元素在 `REDUCED` 下改为 ~150 ms 淡入淡出（修订 `src/ui/ui_anim.c:448`）。**Android `ANIMATOR_DURATION_SCALE`**：非 0 时乘到所有动画时长上，仅 0 映射为 `REDUCED`。**WCAG 2.2 SC 2.2.2**：自动播放超过 5 秒的装饰性动画（Lottie、跑马灯、粒子、循环光效）无论是否开启减少动画都必须可暂停/停止（提供全局开关与单动画暂停接口）。
@@ -76,7 +76,7 @@
    | 子模块 | 构建开关（暂定，首 PR 定稿） | 默认值 | 体积估算（实现后以 `map_size_breakdown.py` / `nm_size_breakdown.py` 实测回填） |
    | :--- | :--- | :---: | :--- |
    | 背景滤镜与液态玻璃 | `LNV_R2D_BACKDROP` | ON | 待实测回填（目标轻量着色器 + 池按需分配） |
-   | 辉光 Bloom | `LNV_R2D_BLOOM` | ON | 待实测回填 |
+   | 辉光 Bloom | 随图层滤镜（`LNV_RENDER2D_FILTERS`），不单设开关 | ON | MSVC Release 约 23 KB（不含 GLES3） |
    | 内置效果库与光效预设（含低优散景/景深） | `LNV_R2D_EFFECT_PRESETS` | OFF（可选） | 待实测回填 |
    | 2D UI 粒子系统 | `LNV_R2D_PARTICLES` | OFF（可选） | 待实测回填 |
    | 平台窗口材质 | `LNV_PLAT_WINDOW_MATERIAL` | ON（随平台） | 待实测回填 |
@@ -555,7 +555,6 @@ LNV_EXTERN_C_END
 /* Appended tail fields on LnvCanvasLayer (guarded by layer->size):
  *   const LnvFilterOp *filters;                 // NULL = none (#1, #34-#37, #40, #49, #50, #55)
  *   uint32_t filter_count;                      // 0..LNV_CANVAS_MAX_LAYER_FILTERS
- *   const struct LnvBloomDesc *bloom;           // NULL = none (Decision F, #4, #33)
  *   const struct LnvLayerMaskDesc *masks;       // NULL = none (#1, #15, #53)
  *   uint32_t mask_count;                        // 0..8
  *   uint64_t feedback_key;                      // 0 = none; persistent trail key (#41)
@@ -567,7 +566,7 @@ LNV_EXTERN_C_END
 ```
 
 **借用指针与 GPU 资源生命周期**：
-- `LnvCanvasLayer` 尾部的 `filters` / `bloom` / `masks` / `transform3d` / `mesh_warp` 以及 `LnvCanvasBackdrop.filters` 均为调用期借用指针，**在 `push_layer` / `draw_backdrop` 调用当下即深拷贝参数阵列进命令缓冲**，调用返回后调用方即可释放栈/临时内存。
+- `LnvCanvasLayer` 尾部的 `filters` / `masks` / `transform3d` / `mesh_warp` 以及 `LnvCanvasBackdrop.filters` 均为调用期借用指针，**在 `push_layer` / `draw_backdrop` 调用当下即深拷贝参数阵列进命令缓冲**，调用返回后调用方即可释放栈/临时内存。
 - 滤镜引用的 GPU 资源（置换贴图、3D LUT 纹理、自定义着色器、图案图片）**必须存活至该帧提交（`lnv_render2d_end` / `lnv_gpu_end_frame`）结束**；若帧提交前资源句柄已失效/销毁，以 canvas 粘性错误报告（`LNV_ERR_STALE_HANDLE`）并跳过对应绘制，严禁悬空解引用或崩溃。
 
 ### 3.2 统一滤镜操作 `LnvFilterOp`
@@ -865,32 +864,47 @@ LNV_INLINE LnvFilterOp lnv_filter_noise(float amount);
 - `composite_op`（多层蒙版 1..8）：`UNION`（默认）/ `DIFF` / `INTERSECT` / `XOR`（对齐 CSS `mask-composite`）；
 - `feather_px`：矢量解析羽化（#56），沿圆角/路径边缘直接计算解析软边，避免大量柔边图元走离屏模糊。
 
-### 3.4 辉光（Bloom，决策 F / #4 / #33）
+### 3.4 辉光（`T6-FX-04a`，决策 F / #4 / #33；精确 C API，2026-12-24 审定）
+
+辉光是图层滤镜的一种，和模糊、阴影排在同一条链里，不是 `LnvCanvasLayer` 上单独的指针（`docs/decisions/2026-12-24-T6-FX-04-bloom-is-a-filter.md`）。
 
 ```c
-typedef uint32_t LnvBloomMode;
-#define LNV_BLOOM_SELECTIVE 0u   /* default: only nodes/primitives with emissive > 0 */
-#define LNV_BLOOM_THRESHOLD 1u   /* luminance threshold over layer/canvas (games/creative) */
+#define LNV_FILTER_BLOOM 10u               /* u.bloom: light that the image gives off */
 
-typedef struct LnvBloomDesc {
-    LnvBloomMode mode;
-    float intensity;             /* >= 0; may exceed 1.0 for HDR/EDR headroom (#33) */
-    float threshold;             /* used in LNV_BLOOM_THRESHOLD (linear luminance) */
-    float soft_knee;             /* [0, 1] smooth transition */
-    uint32_t levels;             /* 1..7 mip pyramid levels (mobile may clamp to 4..5) */
-    LnvColor tint;               /* linear RGBA float (core/math.h); RGB may exceed 1.0 for HDR */
-    uint32_t flags;
-} LnvBloomDesc;
+#define LNV_FILTER_BLOOM_ONLY 0x1u         /* draw the light without the image */
+typedef struct LnvFilterBloom {
+    float radius;                          /* DIP, >= 0: about how far the light is seen */
+    float intensity;                       /* 0..1000 (more counts as 1000); 1 = as much light as the image has */
+    float threshold;                       /* 0..1, clamped; 0 = everything gives light */
+    float soft_knee;                       /* 0..1, clamped: how gradually the light sets in around the threshold */
+    LnvColor8 tint;                        /* multiplies the light; white = the colours of the image */
+    uint32_t flags;                        /* LNV_FILTER_BLOOM_ONLY */
+} LnvFilterBloom;
 
-/** Initialize LnvBloomDesc with default selective bloom parameters. @thread any @ownership Pure value. */
-LNV_INLINE LnvBloomDesc lnv_bloom_desc_default(void);
+LNV_INLINE LnvFilterOp lnv_filter_bloom(float radius, float intensity);   /* threshold 0, soft_knee 0.5, white */
 ```
 
-实现步骤：
-1. 默认选择性模式将标记了发光强度（`emissive_color` 浮点强度允许 `> 1.0`）的图元绘制进半分辨率 `RGBA16_FLOAT` 缓冲（GLES3 无浮点渲染目标时退回 `RGBA8_UNORM` + 固定比例强度编码，如最大 4.0× 归一化）；
-2. Jimenez SIGGRAPH 2014 13-tap 降采样（首级含 Karis 防闪烁加权）生成金字塔，再以 3×3 tent 滤波器逐级升采样相加；
-3. 按加色混合（`LNV_BLEND_ADD`）回混到目标缓冲；
-4. 与 §4 背景滤镜共用纹理池与设备丢失重建逻辑；为未来 EDR/HDR 输出（#25/#33）复用线性浮点 `LnvColor`（`core/math.h:26`，允许 RGB `> 1.0`，不在公共接口提前截断）。
+**含义**
+
+- **选择性辉光**：应用把要发光的内容画进带这个滤镜的图层，控件则设置 `filter`。没有逐图元的 `emissive`，也没有单独的“选择性”模式；`threshold` 为 0 时层里的内容全部发光。
+- **亮度**是 r、g、b 里最大的一个，未预乘、sRGB 编码，在所有目标格式上含义相同，所以纯蓝和白色一样亮。只有高出阈值的部分发光。`soft_knee` 让光在阈值上下 `threshold · soft_knee` 的范围内逐渐出现。
+- **光按目标存储的数值相加**，与模糊、混合一致（§3.2.1）：UNORM 目标是 sRGB 编码值，线性目标是线性光。8 位目标到白色为止，浮点目标保留更亮的值。
+- **alpha 不变**：图像旁边的光加在图层背后的内容上，不会把它盖住或变暗。因此在接近白色的背景上几乎看不到光。
+- **强度** 1 表示光的总量和图像发光部分的总量相等，散开之后通常显得很淡；霓虹一类的效果用 2～4。
+- **半径**按变换的平均缩放换成像素，超过 `LNV_FILTER_MAX_SIGMA_PX` 的按它算。不等比缩放时光仍然是圆的（与描边、噪点一致）。小于 2 像素时光逐渐变弱，0 没有光，所以半径可以连续变化而不跳。
+- 需要解预乘的滤镜（颜色矩阵、调色表、噪点）应放在辉光前面：图像旁边的光所在处 alpha 为 0，放在后面会把那里的光去掉。
+
+**算法**（Jimenez，SIGGRAPH 2014）
+
+1. 图像每次缩小一半，共 `n = ceil(log2(1 + R / 2))` 级，`R` 是像素半径，最多 7 级。每级 13 次采样。第一级同时做阈值，并给亮度大于 1 的 2×2 平均值加权 `1 / 亮度`，单个极亮的像素不会引起闪烁。
+2. 从最小的一级开始，每级用 3×3 帐篷滤波放大一倍，与上一级求加权平均。最粗的一级按 `log2(1 + R / 2)` 的小数部分加权，其余各级权重相同。求平均而不是求和，所以中间值不超过图像里最亮的值。
+3. 最后一遍乘以颜色和强度，加到图像上。一共 `2n` 个通道，第一级以后都在缩小的尺寸上。
+
+中间结果用 `RGBA16_FLOAT`；设备不能对它渲染或线性过滤时用 `RGBA8_UNORM`，目标存线性值时用 `RGBA8_UNORM_SRGB`。
+
+**图层的范围**像投影一样自动增大，增大的量按每一级的高斯尾部算到看不见为止（8 位的半级），强度越高越大。这样光不会在一个方框的边上断掉。它有硬上限：第 `k` 级到 `6 (2^k - 1)` 像素为止恰好是 0，所以任何强度都不超过 762 像素。实际用到的部分还受画布可见范围和 `max_texture_2d` 限制，装不下时保留可见的部分（与模糊相同）。
+
+**移动**：金字塔的格子从图层变换的原点开始，图层移动整数个像素时光完全不变。内容在图层里移动一个像素时有小的变化，实测见交接文件，测试按它设了上限。
 
 ### 3.5 帧反馈（#41）、网格扭曲（#54）与粘液融合（#65）
 
@@ -1205,7 +1219,7 @@ LNV_API void lnv_canvas_draw_inset_shadow(LnvCanvas *canvas, LnvRect rect, LnvCo
 #### 6.4.5 动画
 
 - `Shadows`：两边逐层对应插值 `offset`、`blur`、`spread` 和颜色（和 `Color` 属性的动画用同一种插值）。层数不同时，少的一边补上 alpha 为 0、其余参数（包括 RGB）和对面相同的层，于是阴影淡入淡出。对应的两层一个朝内一个朝外时，两层都当作和“没有”之间插值（总层数超过上限时直接跳到终点）。
-- `Filters`：种类序列相同就逐参数插值；一边为空时，另一边的每一步都和它“没有作用”的参数插值（模糊 σ=0、阴影与描边颜色透明、矩阵为单位阵、噪点 0、查表 `amount` 0、渐隐两端不透明度 1、膨胀半径 0）；其余情况直接跳到终点。整数、枚举和 `flags` 取终点的值。
+- `Filters`：种类序列相同就逐参数插值；一边为空时，另一边的每一步都和它“没有作用”的参数插值（模糊 σ=0、阴影与描边颜色透明、矩阵为单位阵、噪点 0、辉光强度 0、查表 `amount` 0、渐隐两端不透明度 1、膨胀半径 0）；其余情况直接跳到终点。整数、枚举和 `flags` 取终点的值。
 - 中途换目标时，从当前显示的值开始。
 - `animation.h` 不变：`LnvUi` 自己保存起点和终点，动画驱动只推进一个 0..1 的进度。主题过渡和 `lnv_node_animate_to` 都支持；`lnv_node_animate` 的关键帧是 `LnvAnimValue`，装不下这两种值，按现有的类型不符规则返回 `LNV_ERR_INVALID_ARGUMENT`。
 
@@ -1233,6 +1247,7 @@ filter = { { type = "saturate", amount = 0 } }   -- 灰掉一整块
 | `dropShadow`、`innerShadow` | `x`、`y`（0）、`sigma`（0）、`spread`（0）、`color`（必填）、`intensity`（1） | `u.shadow` |
 | `outline` | `outer`、`inner`（0）、`color`（必填） | `u.outline` |
 | `noise` | `amount`（必填）、`size`（1）、`seed`（0）、`color`（`false`） | `u.noise` |
+| `bloom` | `radius`（必填）、`intensity`（1）、`threshold`（0）、`softKnee`（0.5）、`tint`（白色） | `u.bloom`（§3.4） |
 
 - 滤镜用 σ 而阴影用 `blur`，是照搬 C 接口和 CSS 的习惯：CSS 的 `blur(8px)` 的 8 就是 σ，`box-shadow` 的 8 是 2σ。键名不同，免得有人以为是一回事。
 - 未知的键、重复的键、超出范围的数是编译错误，沿用 `LNVL` 现有的错误码。`null`／`nil` 清除本地值。
@@ -1430,7 +1445,7 @@ OS 查询与变更监听：
 | 单层 σ=12 dual-Kawase 模糊 | ≤ 0.6 ms | ≤ 1.8 ms | 降采样起始倍率 0.5× → 0.25× |
 | 8 个背景模糊区域（分组后，1080p 60 FPS） | ≤ 3.5 ms 总计 | ≤ 7.0 ms 总计 | 超过预算档自动降为低采样 / 关噪点 |
 | 液态玻璃（单导航条） | ≤ 1.2 ms | ≤ 2.8 ms | 低端关闭色散（3→1 采样）与折返 |
-| 选择性辉光（半分辨率 5 级） | ≤ 1.0 ms | ≤ 2.2 ms | 金字塔级数 5 → 3–4 |
+| 辉光（全屏图层，半径 24） | ≤ 1.0 ms | ≤ 2.2 ms | 减小半径（每减半少一级） |
 | 稳态静态背景复用 | ≤ 0.1 ms（跳过重算） | ≤ 0.2 ms | 脏区哈希未变则零重绘 |
 
 ### 10.2 全后端 Golden 与实机验证硬要求
@@ -1464,7 +1479,7 @@ OS 查询与变更监听：
     - `T6-FX-01`：Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（#10, #51；HCT 按公开算法自研）
     - `T6-FX-02`：Core 路径运算 `path_ops.h`（#57）
     - `T6-FX-03`：Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（#1, #14, #34–#37, #40, #49, #50, #53, #55, #56）
-    - `T6-FX-04`：Render2D 辉光 Bloom、帧反馈、网格扭曲、UI 子树离屏纹理源（§3.7，按 `max_texture_2d` + 总显存预算）、自定义滤镜模式与内置效果/光效预设（含 #69 低优散景/景深）+ GLES3 接线（#4, #31–#33, #41, #42, #54, #65, #69）
+    - `T6-FX-04`（2026-12-24 拆成两项：`T6-FX-04a` 辉光，`T6-FX-04b` 其余）：Render2D 辉光 Bloom、帧反馈、网格扭曲、UI 子树离屏纹理源（§3.7，按 `max_texture_2d` + 总显存预算）、自定义滤镜模式与内置效果/光效预设（含 #69 低优散景/景深）+ GLES3 接线（#4, #31–#33, #41, #42, #54, #65, #69）
     - `T6-FX-05`：Render2D 背景滤镜、Backdrop Root、液态玻璃（含多玻璃融合）与全后端设备丢失恢复（#2, #3, OQ-1/OQ-2）
     - `T6-FX-06`：完整混合模式/Porter-Duff、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（#11–#13, #15, #39, #52, #58）
     - `T6-FX-07`：文字装饰扩展、文字效果与逐字形动画（#16, #59, #60）

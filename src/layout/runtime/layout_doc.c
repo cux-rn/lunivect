@@ -173,6 +173,12 @@ static LnvFilterOp ui_filter_of_(const LnvlSemaEffect *e)
         op.u.noise.seed = e->seed;
         op.u.noise.flags = e->on != 0u ? LNV_FILTER_NOISE_COLOR : 0u;
         return op;
+    case LNVL_EFFECT_BLOOM:
+        op = lnv_filter_bloom(e->num[0], e->num[1]);
+        op.u.bloom.threshold = e->num[2];
+        op.u.bloom.soft_knee = e->num[3];
+        op.u.bloom.tint = color;
+        return op;
     default: return lnv_filter_blur(e->num[0]);
     }
 }

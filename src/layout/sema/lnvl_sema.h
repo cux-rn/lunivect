@@ -139,7 +139,8 @@ typedef uint8_t LnvlEffectType;
 #define LNVL_EFFECT_INNER_SHADOW 7u
 #define LNVL_EFFECT_OUTLINE      8u
 #define LNVL_EFFECT_NOISE        9u
-#define LNVL_EFFECT_TYPE_COUNT   10u
+#define LNVL_EFFECT_BLOOM        10u
+#define LNVL_EFFECT_TYPE_COUNT   11u
 
 typedef struct LnvlSemaEffect {
     LnvlEffectType type;
@@ -162,7 +163,7 @@ typedef struct LnvlEffectKey {
     const char       *name;
     LnvlEffectKeyKind kind;
     bool              required;
-    float             def;
+    float             def;      /* of a Color: 1 = white, 0 = transparent */
 } LnvlEffectKey;
 
 /* The keys of a type, numbers first; also the order in the binary format. The name is what `type` says, NULL for
