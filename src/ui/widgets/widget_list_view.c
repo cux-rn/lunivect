@@ -2606,7 +2606,7 @@ static void lnv_wlv_rows_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ 
     out->grid = g.grid;
     out->horizontal = lnv_wlv_is_horizontal_(ui, n);
     out->gap = (float)(g.grid ? g.cross_gap : g.gap);
-    out->area = st->last_content;
+    out->area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h); /* rows are seen in the padding as well */
 }
 
 static LnvResult lnv_wlv_rows_selected_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec *out)

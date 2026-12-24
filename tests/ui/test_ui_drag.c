@@ -1344,10 +1344,12 @@ typedef struct DrRows {
 static uint32_t g_dr_dragged_rows;
 
 static bool g_dr_rows_have_ids; /* as a tree does */
+static bool g_dr_rows_no_keys;
+static bool g_dr_rows_in_pieces; /* the one at the pointer and the one after the next */
 
 static bool dr_rows_items(const LnvWidgetSelf *self, LnvVec2 pt, LnvDragItems *out)
 {
-    static LnvListRange range;
+    static LnvListRange range, pieces[2];
     static uint64_t ids[8];
     LNV_CHECK_EQ_INT(lnv_node_set_bool(self->ui, self->node, LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
     if (g_dr_dragged_rows == 0u) return false;
@@ -1358,6 +1360,14 @@ static bool dr_rows_items(const LnvWidgetSelf *self, LnvVec2 pt, LnvDragItems *o
         uint32_t i;
         for (i = 0u; i < range.count; ++i) ids[i] = 100u + range.first + range.count - 1u - i;
         out->ids = ids;
+        return true;
+    }
+    if (g_dr_rows_in_pieces) {
+        pieces[0].first = range.first;
+        pieces[1].first = range.first + 2u;
+        pieces[0].count = pieces[1].count = 1u;
+        out->count = out->range_count = 2u;
+        out->ranges = pieces;
         return true;
     }
     out->range_count = 1u;
@@ -1379,7 +1389,7 @@ static bool dr_rows_place(const LnvWidgetSelf *self, LnvVec2 pt, LnvDropPlace *o
         out->index = row + (in >= 15.0f ? 1u : 0u);
         *out_mark = lnv_rect(0.0f, (float)out->index * 20.0f, 100.0f, 0.0f);
     }
-    out->key = 100u + out->index;
+    out->key = g_dr_rows_no_keys ? 0u : 100u + out->index;
     return true;
 }
 
@@ -1403,22 +1413,27 @@ static DrNode *dr_rows_node(DrScene *s, const char *name, LnvRect r)
 
 static void test_places(void)
 {
-    DrScene s;
-    DrNode *rows;
-    if (!dr_scene(&s)) return;
-    rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
-    dr_types(rows, "app/card");
-    dr_step(&s.f, 16);
-    dr_lift(&s);
-    dr_move(&s.f, 210.0f, 102.0f);
-    dr_move(&s.f, 210.0f, 110.0f);
-    dr_move(&s.f, 210.0f, 118.0f);
-    dr_move(&s.f, 210.0f, 215.0f);
-    dr_up(&s.f, 210.0f, 121.0f);
-    DR_EXPECT(&s.f, "over(rows@before0 new move app/card) over(rows@on0 move app/card) over(rows@before1 move app/card) "
-                    "over(rows move app/card) over(rows@before1 move app/card) drop(rows@before1 move app/card -) "
-                    "finish(card move remove)");
-    dr_close(&s.f);
+    int pass;
+    for (pass = 0; pass < 2; ++pass) { /* with and without keys */
+        DrScene s;
+        DrNode *rows;
+        g_dr_rows_no_keys = pass == 1;
+        if (!dr_scene(&s)) return;
+        rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
+        dr_types(rows, "app/card");
+        dr_step(&s.f, 16);
+        dr_lift(&s);
+        dr_move(&s.f, 210.0f, 102.0f);
+        dr_move(&s.f, 210.0f, 110.0f);
+        dr_move(&s.f, 210.0f, 118.0f);
+        dr_move(&s.f, 210.0f, 215.0f);
+        dr_up(&s.f, 210.0f, 121.0f);
+        DR_EXPECT(&s.f, "over(rows@before0 new move app/card) over(rows@on0 move app/card) over(rows@before1 move app/card) "
+                        "over(rows move app/card) over(rows@before1 move app/card) drop(rows@before1 move app/card -) "
+                        "finish(card move remove)");
+        dr_close(&s.f);
+    }
+    g_dr_rows_no_keys = false;
 }
 
 static void dr_items_hook(DrNode *self, LnvUiEvent *ev)
@@ -1456,6 +1471,43 @@ static void test_rows(void)
     dr_up(&s.f, 210.0f, 121.0f);
     DR_EXPECT(&s.f, "prepare(rows) over(rows@before1 new move app/row) drop(rows@before1 move app/row -) finish(rows move)");
     dr_close(&s.f);
+}
+
+/* Rows 2 and 4 are dragged. What is in row 0 would take rows 0 and 2 along, so it goes with them; what is in row 1 does not. */
+static void test_rows_in_pieces(void)
+{
+    static const char *const names[] = { "slot0", "slot1", "slot2", "slot3" };
+    uint32_t to;
+    for (to = 0u; to < 4u; ++to) {
+        DrScene s;
+        DrNode *rows;
+        uint32_t r;
+        char want[128];
+        if (!dr_scene(&s)) return;
+        rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
+        rows->starts = true;
+        rows->desc.local_type = "app/row";
+        for (r = 0u; r < 4u; ++r) {
+            DrNode *slot = dr_node(&s.f, rows->node, LNV_WIDGET_PANEL, names[r], lnv_rect(50.0f, (float)r * 20.0f, 50.0f, 20.0f));
+            dr_types(slot, "app/row");
+        }
+        dr_step(&s.f, 16);
+        g_dr_dragged_rows = 1u;
+        g_dr_rows_in_pieces = true;
+        dr_down(&s.f, 210.0f, 150.0f);
+        dr_move(&s.f, 260.0f, 110.0f + (float)to * 20.0f);
+        dr_up(&s.f, 260.0f, 110.0f + (float)to * 20.0f);
+        g_dr_rows_in_pieces = false;
+        g_dr_dragged_rows = 0u;
+        if (to % 2u == 0u) {
+            DR_EXPECT(&s.f, "prepare(rows) finish(rows none)");
+        } else {
+            (void)snprintf(want, sizeof(want), "prepare(rows) over(%s new move app/row) drop(%s move app/row -) finish(rows move remove)",
+                           names[to], names[to]);
+            DR_EXPECT(&s.f, want);
+        }
+        dr_close(&s.f);
+    }
 }
 
 static void test_dwell(void)
@@ -5004,6 +5056,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.into_itself", test_into_itself},
     {"ui.drag.into_itself_and_around", test_into_itself_and_around},
     {"ui.drag.rows_into_rows", test_rows_into_rows},
+    {"ui.drag.rows_in_pieces", test_rows_in_pieces},
     {"ui.drag.built_in_rows_into_rows", test_built_in_rows_into_rows},
     {"ui.drag.places", test_places},
     {"ui.drag.rows", test_rows},

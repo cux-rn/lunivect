@@ -568,6 +568,19 @@ static void rl_place_text(char out[24], const LnvDropPlace *p)
     (void)snprintf(out, 24u, p->where == LNV_DROP_CONTROL ? "all" : p->where == LNV_DROP_ON ? "on%u" : "%u", (unsigned)p->index);
 }
 
+/* What every handler can rely on. */
+static void rl_check_items(RlUi *f, const LnvDragItems *items)
+{
+    uint32_t i, count = 0u;
+    for (i = 0u; i < items->range_count; ++i) {
+        LNV_CHECK(items->ranges[i].count > 0u);
+        LNV_CHECK(i == 0u || items->ranges[i].first > items->ranges[i - 1u].first + items->ranges[i - 1u].count);
+        count += items->ranges[i].count;
+    }
+    if (items->ids == NULL) LNV_CHECK_EQ_U64(items->count, count);
+    LNV_CHECK(count == 0u || (items->ui == f->ui && items->list.id == f->list.id));
+}
+
 static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     RlUi *f = (RlUi *)user;
@@ -576,6 +589,7 @@ static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     switch (ev->type) {
     case LNV_UI_EVENT_DRAG_PREPARE:
         f->prepares++;
+        rl_check_items(f, ((const LnvDragPrepareEventArgs *)ev->args)->items);
         rl_rows_text(rows, ((const LnvDragPrepareEventArgs *)ev->args)->items);
         rl_log(f, "prepare(%s%s)", who, rows);
         rl_hook(f, RL_IN_PREPARE);
@@ -583,6 +597,7 @@ static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     case LNV_UI_EVENT_DRAG_OVER: {
         const LnvDragOverEventArgs *a = (const LnvDragOverEventArgs *)ev->args;
         f->overs++;
+        rl_check_items(f, a->items);
         f->place = a->place;
         rl_place_text(place, &a->place);
         rl_rows_text(rows, a->items);
@@ -600,6 +615,7 @@ static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     case LNV_UI_EVENT_DROP: {
         const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
         f->drops++;
+        rl_check_items(f, a->items);
         f->place = a->place;
         rl_place_text(place, &a->place);
         rl_rows_text(f->rows, a->items);
@@ -626,6 +642,7 @@ static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     case LNV_UI_EVENT_DRAG_FINISH: {
         const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)ev->args;
         f->finishes++;
+        rl_check_items(f, a->items);
         rl_rows_text(rows, a->items);
         rl_log(f, "finish(%s%s%s %s)", rl_action(a->action), a->remove_source ? " remove" : "", a->cancelled ? " cancelled" : "",
                rows);
@@ -1103,9 +1120,7 @@ static void test_single_on_release(void)
 static void rl_place_is(RlUi *f, int line, LnvVec2 at, const char *want)
 {
     char got[24];
-    uint32_t overs = f->overs, leaves = f->leaves;
     rl_to(f, at);
-    if (f->overs == overs && f->leaves == leaves) { /* the same place: nothing new to be asked */ }
     rl_place_text(got, &f->place);
     if (lnv_uidrag_get_(f->ui)->target.id != f->list.id) (void)snprintf(got, sizeof(got), "-");
     if (strcmp(got, want) != 0) lnv_test_failf(__FILE__, line, "the place at %.0f, %.0f is %s, not %s", (double)at.x, (double)at.y, got, want);
@@ -1148,6 +1163,112 @@ static void test_places_of_rows(void)
         LNV_CHECK_EQ_U64(f.place.index, 1u);
         rl_close(&f);
     }
+}
+
+/* Rows that are scrolled below a header are not there: they cannot be taken, and nothing goes in front of them. Rows in the
+ * padding of a list are seen, and are like the others. */
+static void test_rows_that_are_hidden(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        LnvValue v;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 40u)) return;
+        memset(&v, 0, sizeof(v));
+        if (kind == 0) {
+            v.type = LNV_VALUE_THICKNESS;
+            v.u.thickness.top = 20.0f;
+            LNV_CHECK_OK(lnv_node_set(f.ui, f.list, LNV_PROP_PADDING, &v));
+        }
+        rl_step(&f, 16);
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_POINT;
+        v.u.vec2 = lnv_vec2(0.0f, 60.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.list, LNV_PROP_SCROLL_OFFSET, &v));
+        rl_step(&f, 16);
+        rl_down(&f, lnv_vec2(30.0f, 8.0f), 0u);
+        rl_to(&f, lnv_vec2(60.0f, 9.0f));
+        LNV_CHECK(rl_dragging(&f) == (kind == 0));
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        rl_up(&f, lnv_vec2(60.0f, 9.0f));
+        rl_down(&f, lnv_vec2(30.0f, 110.0f), 0u);
+        rl_to(&f, lnv_vec2(60.0f, 110.0f));
+        LNV_CHECK(rl_dragging(&f));
+        RL_PLACE(&f, lnv_vec2(60.0f, 5.0f), kind == 0 ? "2" : "3");
+        rl_close(&f);
+    }
+}
+
+/* ---- controls of the application around the list */
+
+static uint32_t g_rl_wrap_count;
+
+static bool rl_wrap_items(const LnvWidgetSelf *self, LnvVec2 pt, LnvDragItems *out)
+{
+    static uint64_t id;
+    LNV_UNUSED(pt);
+    id = self->node.id;
+    out->ids = &id;
+    out->count = g_rl_wrap_count;
+    return true;
+}
+
+static void rl_note_items(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvDragItems *out = (LnvDragItems *)user;
+    LNV_UNUSED(ui);
+    *out = *((const LnvDragPrepareEventArgs *)ev->args)->items;
+    if (out->ids != NULL && out->count > 0u) out->range_count = out->ids[0] == out->list.id ? 1u : 0u; /* `ids` ends here */
+}
+
+/* What is dragged is told by the nearest control that has rows or things, by no other, and by none if it has nothing there. */
+static void test_nearest_control(void)
+{
+    RlUi f;
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassDesc cd;
+    LnvWidgetClassId id = 0u;
+    LnvNode outer, inner;
+    LnvDragItems got;
+    if (!rl_open(&f, RL_LIST, 4u)) return;
+    cb.drag_items = rl_wrap_items;
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.name = "TestWrap";
+    cd.base = "Absolute";
+    cd.content = LNV_CONTENT_MULTIPLE;
+    cd.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &cd, &id));
+    outer = rl_child(&f, id, lnv_rect(0.0f, 0.0f, 300.0f, 250.0f));
+    LNV_CHECK_OK(lnv_node_create(f.ui, id, &inner));
+    LNV_CHECK_OK(lnv_node_append(f.ui, outer, inner));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, inner, LNV_PROP_WIDTH, lnv_length_dp(250.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, inner, LNV_PROP_HEIGHT, lnv_length_dp(250.0f)));
+    LNV_CHECK_OK(lnv_node_detach(f.ui, f.list));
+    LNV_CHECK_OK(lnv_node_append(f.ui, inner, f.list));
+    LNV_CHECK_OK(lnv_node_on(f.ui, outer, LNV_UI_EVENT_DRAG_PREPARE, 0u, rl_note_items, &got, NULL));
+    rl_step(&f, 16);
+    f.len = 0u;
+    g_rl_wrap_count = 1u;
+    rl_lift(&f, 1u);
+    RL_EXPECT(&f, "prepare(1) over(2 new move '' 1)");
+    LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+    rl_up(&f, rl_at(&f, 1u, 0.5f));
+    memset(&got, 0xA5, sizeof(got));
+    rl_down(&f, lnv_vec2(30.0f, 180.0f), 0u); /* the blank space of the list */
+    rl_to(&f, lnv_vec2(60.0f, 180.0f));
+    rl_up(&f, lnv_vec2(60.0f, 180.0f));
+    LNV_CHECK(got.count == 0u && got.ids == NULL && got.ui == NULL && got.list.id == 0u);
+    rl_down(&f, lnv_vec2(230.0f, 180.0f), 0u); /* beside the list */
+    rl_to(&f, lnv_vec2(230.0f, 200.0f));
+    rl_up(&f, lnv_vec2(230.0f, 200.0f));
+    LNV_CHECK(got.count == 1u && got.list.id == inner.id && got.range_count == 1u);
+    g_rl_wrap_count = 0u;
+    rl_down(&f, lnv_vec2(230.0f, 180.0f), 0u);
+    rl_to(&f, lnv_vec2(230.0f, 200.0f));
+    rl_up(&f, lnv_vec2(230.0f, 200.0f));
+    LNV_CHECK(got.count == 0u && got.ids == NULL && got.ui == NULL && got.list.id == 0u);
+    rl_close(&f);
 }
 
 /* From right to left the first tile of a line is on the right. */
@@ -2292,6 +2413,8 @@ static void test_dimmed_rows(void)
         uint32_t row, pass;
         if (!rl_open(&f, kind % 2 == 0 ? RL_LIST : RL_TABLE, 7u)) return;
         rl_select(&f, 2u, 3u);
+        rl_click(&f, rl_at(&f, 0u, 0.5f), LNV_MOD_CTRL);
+        rl_click(&f, rl_at(&f, 5u, 0.5f), LNV_MOD_CTRL);
         if (kind >= 2) { /* the application shows something else */
             g_rl_desc = lnv_ui_drag_desc_default();
             g_rl_desc.preview = f.slot;
@@ -2303,7 +2426,8 @@ static void test_dimmed_rows(void)
             for (row = 0u; row < 7u; ++row) {
                 LnvNode n = lnv_ui_hit_test(f.ui, rl_at(&f, row, 0.5f));
                 bool dim = (lnv_node_states(f.ui, n) & LNV_STATE_DRAGGED) != 0u;
-                LNV_CHECK(dim == (pass == 0u ? row == 2u || row == 3u : pass == 1u && (row == 3u || row == 4u)));
+                uint32_t was = row - pass; /* a row has come in front of them after the first pass */
+                LNV_CHECK(dim == (pass < 2u && (was == 0u || was == 2u || was == 3u || was == 5u)));
             }
             LNV_CHECK((lnv_node_states(f.ui, f.list) & LNV_STATE_DRAGGED) == 0u);
             if (pass == 0u) rl_insert(&f.model, 0u, 40u);
@@ -2626,6 +2750,8 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.several_rows", test_several_rows},
     {"ui.reorder.single_on_release", test_single_on_release},
     {"ui.reorder.places", test_places_of_rows},
+    {"ui.reorder.rows_that_are_hidden", test_rows_that_are_hidden},
+    {"ui.reorder.nearest_control", test_nearest_control},
     {"ui.reorder.grid_from_the_right", test_grid_from_the_right},
     {"ui.reorder.uneven_rows", test_uneven_rows},
     {"ui.reorder.empty_list", test_empty_list},

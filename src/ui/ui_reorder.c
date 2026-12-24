@@ -124,7 +124,6 @@ bool lnv_uidrag_shares_(const LnvUi *ui, const LnvUiDragPayload_ *p, LnvVec2 pos
     LnvVec buf;
     uint32_t i, k;
     bool found = false;
-    if (n == NULL) return false;
     if (hooks != NULL) {
         uint32_t row;
         lnv_ui_begin_read_only_(ui->self_mut);
