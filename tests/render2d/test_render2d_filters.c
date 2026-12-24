@@ -6144,12 +6144,17 @@ static LnvGpuTexture bl_hdr_texture(FtFx *f, int bright, uint16_t wild)
 /* Linear targets: the light adds up in linear light, and the threshold means the same as elsewhere. */
 static void run_filter_bloom_linear(LnvGpuBackend backend)
 {
-    static const float params[4][4] = {{6.0f, 1.0f, 0.0f, 0.5f}, {15.0f, 3.0f, 0.0f, 0.5f}, {9.0f, 2.0f, 0.7f, 0.4f}, {0.8f, 1.0f, 0.3f, 1.0f}};
+    static const float params[5][4] = {
+        {6.0f, 1.0f, 0.0f, 0.5f}, {15.0f, 3.0f, 0.0f, 0.5f}, {9.0f, 2.0f, 0.7f, 0.4f}, {0.8f, 1.0f, 0.3f, 1.0f}, {40.0f, 60.0f, 0.0f, 0.5f},
+    };
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    const LnvGpuFormatFeatures need = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_FILTERABLE | LNV_GPU_FORMAT_FEATURE_SAMPLED;
+#endif
     FtFx f;
     uint32_t i;
     int x, y, k;
     if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM_SRGB)) return;
-    for (i = 0u; i < 4u; ++i) {
+    for (i = 0u; i < 5u; ++i) {
         BlShapes t;
         Ref want;
         char what[48];
@@ -6170,6 +6175,16 @@ static void run_filter_bloom_linear(LnvGpuBackend backend)
         ft_read(&f);
         snprintf(what, sizeof(what), "linear target %u", (unsigned)i);
         bl_compare(&f, want, lnv_color8(0u, 0u, 0u, 255u), true, 3, what);
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+        /* Without half floats, too: 8 bits of linear light would have hardly any steps where it is dark. */
+        f.r2d->bloom_8bit = true;
+        LNV_CHECK_OK(ft_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 255u), bl_draw_shapes, &t));
+        ft_read(&f);
+        f.r2d->bloom_8bit = false;
+        LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA8_UNORM_SRGB) & need) == need);
+        snprintf(what, sizeof(what), "linear target %u, 8-bit light", (unsigned)i);
+        bl_compare(&f, want, lnv_color8(0u, 0u, 0u, 255u), true, i == 4u ? 24 : 4, what);   /* the last one: intensity 60 */
+#endif
         free(want.p);
     }
     ft_destroy(&f);
@@ -6257,6 +6272,19 @@ static void run_filter_bloom_float(LnvGpuBackend backend)
             if (!(ft_half(img[k]) >= 0.0f) || ft_half(img[k]) > (i == 2 || i == 4 ? 65504.0f : 500.0f)) bad++;
         }
         if (bad != 0) lnv_test_failf(__FILE__, __LINE__, "wild pixel %d: %d components are out of range", i, bad);
+        lnv_gpu_texture_destroy(f.dev, t.tex);
+    }
+    for (i = 0; i < 8; ++i) {   /* the light alone, and there is none: nothing at all, whatever the image holds */
+        BlHdr t;
+        int bad = 0;
+        t.tex = bl_hdr_texture(&f, 1, wild[i % 4]);
+        t.op = bl_op(i < 4 ? 20.0f : 0.0f, i < 4 ? 0.0f : 1000.0f, 0.0f, 0.5f, white, LNV_FILTER_BLOOM_ONLY);
+        LNV_CHECK_OK(ft_render(&f, 1.0f, clear, bl_draw_hdr, &t));
+        ft_read16(&f, rb, img);
+        for (k = 0; k < FT_W * FT_H * 4; ++k) bad += (img[k] & 0x7FFFu) != 0u;
+        if (bad != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "no light, %s 0, wild pixel %d: %d components are not 0", i < 4 ? "intensity" : "radius", i % 4, bad);
+        }
         lnv_gpu_texture_destroy(f.dev, t.tex);
     }
     lnv_gpu_buffer_destroy(f.dev, rb);
@@ -6390,6 +6418,14 @@ static void run_filter_bloom_resources(LnvGpuBackend backend)
     f.r2d->bloom_8bit = true;
     bl_run(&f, bl_bg, &op, 1u, none, none);
     bl_compare(&f, want, bl_bg, false, 5, "8-bit light");
+    for (i = 0u; i < 2u; ++i) {   /* one step of 8 bits, 60 times as strong, is a step of 60 */
+        LnvFilterOp strong = lnv_filter_bloom(40.0f, i == 0u ? 3.0f : 60.0f);
+        Ref much = bl_content(&f);
+        ref_bloom(much, &strong.u.bloom, 0, 0, false, 1.0f, 0);
+        bl_run(&f, bl_bg, &strong, 1u, none, none);
+        bl_compare(&f, much, bl_bg, false, i == 0u ? 5 : 60, i == 0u ? "8-bit light, intensity 3" : "8-bit light, intensity 60");
+        free(much.p);
+    }
     f.r2d->bloom_8bit = false;
 #endif
     /* An error or the right picture, never a crash or a leak. */

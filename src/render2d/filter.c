@@ -965,8 +965,9 @@ static LnvR2dFilterImage_ r2d_flt_bloom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIma
     uint32_t k;
 
     /* The light lives in half floats if the device can: it is mostly dim, and `intensity` multiplies every rounding.
-     * In 8 bits it fits as well, since a mean of colours is never more than 1. */
-    b->color_format = LNV_GPU_FORMAT_RGBA8_UNORM;
+     * In 8 bits it fits as well, since a mean of colours is never more than 1; linear light is stored sRGB-encoded
+     * then, like in the target itself, or there would be hardly any steps where it is dark. */
+    b->color_format = lnv_r2d_target_is_linear_(color_format) ? LNV_GPU_FORMAT_RGBA8_UNORM_SRGB : LNV_GPU_FORMAT_RGBA8_UNORM;
     if (!b->r->bloom_8bit && (lnv_gpu_device_format_features(b->r->device, LNV_GPU_FORMAT_RGBA16_FLOAT) & half) == half) {
         b->color_format = LNV_GPU_FORMAT_RGBA16_FLOAT;
     }
