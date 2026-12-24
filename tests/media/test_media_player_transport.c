@@ -8144,10 +8144,14 @@ static void rm_step_(const Rm_ *r, RmState_ *s, bool exact)
     rm_edge_(r, s, exact);
 }
 
+/* tm_sample_ names the file on the right only. With one channel each file rises at its own pace. */
+static uint32_t rm_mono_(uint32_t file, uint32_t frame) { return 1u + ((frame * (2u * file + 1u) + file * 1021u) & 0x3fffu); }
+
 static double rm_sample_(const Rm_ *r, int item, uint32_t frame, uint32_t c)
 {
     const RmItem_ *it = &r->it[item];
-    return (double)it->gain * tm_sample_(it->file, frame, r->file[it->file].mono ? 0u : c);
+    if (r->file[it->file].mono) return (double)it->gain * (double)rm_mono_(it->file, frame) * TM_SCALE;
+    return (double)it->gain * tm_sample_(it->file, frame, c);
 }
 
 static bool rm_match_(const Rm_ *r, const RmState_ *s, const float *p)
@@ -8434,7 +8438,7 @@ static uint32_t rm_new_item_(Rm_ *r, LnvMediaPlayerItemDesc *d, bool on)
 {
     RmItem_ *it = &r->it[r->items];
     const RmItem_ *cur = &r->it[r->s.item];
-    uint32_t i = cur->file;
+    uint32_t i = cur->file, n;
     memset(it, 0, sizeof(*it));
     if (on && cur->b + 9600u <= r->file[i].frames) {
         it->a = cur->b;
@@ -8448,6 +8452,11 @@ static uint32_t rm_new_item_(Rm_ *r, LnvMediaPlayerItemDesc *d, bool on)
         f->mono = rm_rand_(r, 4u) == 0u;
         f->wav = tm_wav_(i, 48000u, f->mono ? 1u : 2u, f->frames, &f->mem.size);
         LNV_CHECK(f->wav != NULL);
+        for (n = 0u; f->mono && f->wav != NULL && n < f->frames; ++n) {
+            const uint32_t v = rm_mono_(i, n);
+            f->wav[44u + n * 2u] = (uint8_t)v;
+            f->wav[45u + n * 2u] = (uint8_t)(v >> 8);
+        }
         memset(&f->mem.pos, 0, sizeof(f->mem.pos));
         f->mem.data = f->wav;
         f->src = tq_source_(r->g.ctx, &f->mem, false);
