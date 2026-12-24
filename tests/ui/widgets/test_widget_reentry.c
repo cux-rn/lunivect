@@ -1760,8 +1760,8 @@ static void rb_moves_(LnvUi *ui, LnvNode n) /* two rows that are not next to eac
 {
     const uint32_t rows[2] = {1u, 3u};
     if (re_.target == V_TABLE) {
-        LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, n, 1u, false));
-        LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, n, 3u, true));
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, n, 1u, true));
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, n, 3u, false));
     } else {
         LNV_CHECK_OK(lnv_list_view_set_selection(ui, n, rows, 2u));
     }
