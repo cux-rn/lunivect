@@ -858,6 +858,26 @@ static void test_pak_write_file_fails(void)
     LNV_CHECK(files_make_dir(files_in(&f, "dir")));
     LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "dir"), LNV_ERR_ACCESS_DENIED);
     LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "none/doc"), LNV_ERR_NOT_FOUND);
+#if defined(_WIN32)
+    /* The last step: somebody has the old file open, and does not let it be replaced. */
+    {
+        const int n = files_count(f.path);
+        void *held;
+        LNV_CHECK(files_put(files_in(&f, path), "old"));
+        held = files_hold(files_in(&f, path));
+        LNV_CHECK(held != NULL);
+        LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_ACCESS_DENIED);
+        files_release(held);
+        LNV_CHECK(files_has(files_in(&f, path), "old") && files_count(f.path) == n);
+        /* A link that only another program can follow is not replaced. */
+        LNV_CHECK(files_put(files_in(&f, "far"), "x"));
+        if (files_mark_link(files_in(&f, "far"), true) && files_symlink("far", files_in(&f, "to_far"), false)) {
+            LNV_CHECK(lnv_pak_builder_write_file(b, "far") != LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "to_far"), LNV_ERR_ACCESS_DENIED);
+            LNV_CHECK(files_is_link(files_in(&f, "far")) && files_is_link(files_in(&f, "to_far")) && files_count(f.path) == n + 2);
+        }
+    }
+#endif
 #if !defined(_WIN32)
     LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
     LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "pipe"), LNV_ERR_ACCESS_DENIED);

@@ -299,8 +299,8 @@ static int files_rename_by_steps_(const char *from, const char *to)
     return error;
 }
 
-/* Does the folder have more than one name for the file with this number? Not every file system counts them. "a" and "b" count
- * whatever number it says there. Also true if the folder cannot be read. */
+/* Does the folder have more than one name for the file with this number? Not every file system counts them, and names in other
+ * folders do not matter. "a" and "b" count whatever number it says there. Also true if the folder cannot be read. */
 static bool files_has_more_names_(const char *folder, ino_t file, const char *a, const char *b)
 {
     DIR *const stream = opendir(folder);
@@ -331,7 +331,7 @@ static bool files_is_one_name_(const char *from, const char *to, char *out)
     if (files_look_(from, &a) != 0 || files_look_(to, &b) != 0 || !files_is_same_(&a, &b)) return false;
     memcpy(out, to, folder);
     out[folder] = '\0';
-    if (!S_ISDIR(b.st_mode) && (b.st_nlink > 1 || files_has_more_names_(folder != 0u ? out : ".", b.st_ino, name, to + folder))) return false;
+    if (!S_ISDIR(b.st_mode) && files_has_more_names_(folder != 0u ? out : ".", b.st_ino, name, to + folder)) return false;
     memcpy(out + folder, name, len + 1u);
     /* Looked at once more: a second name that somebody has deleted just before is not in the folder. */
     return files_look_(to, &b) == 0 && files_look_(out, &c) == 0 && files_is_same_(&a, &b) && files_is_same_(&b, &c);

@@ -60,6 +60,7 @@ typedef struct FilesFaults {
     bool inherited;         /* POSIX: something was opened that programs started meanwhile would get, too */
     int not_followed;       /* POSIX: openat found a link in the place of a folder */
     bool no_types;          /* POSIX: readdir does not know the types */
+    bool no_numbers;        /* POSIX: nor the numbers of the files */
     bool old_ways;          /* Windows: no FileRenameInfoEx, no FileDispositionInfoEx; Linux: no renameat2 */
     bool no_links;          /* POSIX: the file system has no hard links */
     bool one_link;          /* POSIX: lstat says that every file has one name */

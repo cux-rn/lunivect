@@ -705,6 +705,7 @@ static struct dirent *faulty_readdir_(DIR *stream)
     if (faulty_fails_("readdir")) return NULL;
     e = readdir(stream);
     if (e != NULL && files_faults.no_types) e->d_type = DT_UNKNOWN;
+    if (e != NULL && files_faults.no_numbers) e->d_ino = 1u;
     return e;
 }
 

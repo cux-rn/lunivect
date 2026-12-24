@@ -558,13 +558,24 @@ static bool ft_make_small(const FilesFolder *f, bool folder)
            files_put(files_in(f, folder ? "work/tree/s/doc" : "work/tree/doc"), "x");
 }
 
-#if !defined(_WIN32)
 /* One certain call fails, where that must have a certain result. */
 static void test_steps(void)
 {
     /* With one file, unlinkat is called for the folder, the file, the folder. With a folder: for the outer one, the inner one twice,
      * the file, the inner one, the outer one. `many` as in files_faults.h. */
     static const struct { bool folder; const char *call; int nth, many, error; LnvResult result; } steps[] = {
+#if defined(_WIN32)
+        /* Here a folder is deleted once before and once after what is in it, too, and GetFileInformationByHandleEx is called for the
+         * kind of the outer one, then to begin and to end each list. */
+        {false, "GetFileInformationByHandleEx", 1, 1, ERROR_GEN_FAILURE, LNV_ERR_IO},
+        {false, "GetFileInformationByHandleEx", 2, 1, ERROR_GEN_FAILURE, LNV_ERR_IO},                       /* and not only that something is left */
+        {false, "GetFileInformationByHandleEx", 3, 1, ERROR_GEN_FAILURE, LNV_OK},                           /* there was nothing more */
+        {true, "NtCreateFile", 1, 1, ERROR_FILE_NOT_FOUND, LNV_OK},                                         /* somebody else has deleted it, so look again */
+        {true, "NtCreateFile", 1, 1, ERROR_SHARING_VIOLATION, LNV_ERR_BUSY},
+        {true, "delete", 1, 1, ERROR_GEN_FAILURE, LNV_ERR_IO},
+        {true, "delete", 3, 1, ERROR_ACCESS_DENIED, LNV_ERR_ACCESS_DENIED},
+        {false, "delete", 2, 1, ERROR_ACCESS_DENIED, LNV_ERR_ACCESS_DENIED}
+#else
         {false, "open", 1, 1, EINTR, LNV_OK}, {false, "openat", 1, 1, EINTR, LNV_OK}, {false, "readdir", 1, 1, EINTR, LNV_OK},
         {false, "readdir", 1, 1, EIO, LNV_ERR_IO},                      /* and not only that something is left */
         {true, "openat", 2, 1, ENOTDIR, LNV_OK}, {true, "openat", 2, 1, ELOOP, LNV_OK}, {true, "unlinkat", 3, 1, ENOTDIR, LNV_OK},     /* not a folder any more: look again */
@@ -573,6 +584,7 @@ static void test_steps(void)
         {false, "unlinkat", 1, 1, EEXIST, LNV_OK}, {false, "unlinkat", 3, 1, EEXIST, LNV_OK},           /* the other way to say "not empty" */
         {false, "unlinkat", 2, 1, ENOENT, LNV_OK},                      /* somebody else has deleted it, so look again */
         {false, "unlinkat", 3, 1, ENOENT, LNV_OK}                       /* also the folder itself; not true here, so it is still there */
+#endif
     };
     FilesFolder f;
     size_t i;
@@ -593,6 +605,7 @@ static void test_steps(void)
         files_faults_reset(0, 0u);
         if (files_exists(files_in(&f, "work/tree"))) LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
     }
+#if !defined(_WIN32)
     /* One of two files stays. That is no reason to go through the folder again and again. */
     LNV_CHECK(ft_make_small(&f, false) && files_put(files_in(&f, "work/tree/doc2"), "x"));
     files_faults.fail_name = "unlinkat";
@@ -603,9 +616,11 @@ static void test_steps(void)
     LNV_CHECK(files_count(files_in(&f, "work/tree")) == 1 && files_faults.calls < 40);
     files_faults_reset(0, 0u);
     LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+#endif
     ft_leave(&f);
 }
 
+#if !defined(_WIN32)
 /* In each folder something new appears once. More of them than the times that one folder is gone through. */
 static int ft_unlinks;
 
@@ -725,7 +740,17 @@ static void test_in_use(void)
         files_release(held);
         LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));      /* the other one lets it be deleted */
         files_release(used);
+        LNV_CHECK(ft_make_small(&f, true));
+        used = files_use(files_in(&f, "work/tree"));                    /* a program that shows it, for example */
+        LNV_CHECK(used != NULL);
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+        LNV_CHECK(!files_exists(files_in(&f, "work/tree")));
+        files_release(used);
     }
+    /* A folder of a program that keeps its files elsewhere, as OneDrive does, has a mark, but is no link. */
+    LNV_CHECK(ft_make_small(&f, true) && files_mark(files_in(&f, "work/tree/s"), true) && files_mark(files_in(&f, "work/tree"), true));
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    LNV_CHECK(!files_exists(files_in(&f, "work/tree")));
     /* A folder that another program does not let us open is passed over, with everything in it. That is an error, too. */
     LNV_CHECK(ft_make_tree(&f, 40) > 50u);
     {
@@ -1014,8 +1039,8 @@ LNV_TEST_SUITE(files_tree) = {
     {"files_tree.first_error", test_first_error},
     {"files_tree.cancel", test_cancel},
     {"files_tree.faults", test_tree_faults},
-#if !defined(_WIN32)
     {"files_tree.steps", test_steps},
+#if !defined(_WIN32)
     {"files_tree.passes", test_passes},
 #endif
     {"files_tree.others_meanwhile", test_others_meanwhile},

@@ -670,6 +670,16 @@ static void test_rename_old_ways(void)
 #if !defined(_WIN32)
     files_faults.no_links = true;
     fo_rename(faulty_fs_rename);
+    /* A name without a folder in front of it. */
+    {
+        FilesFolder here;
+        LNV_REQUIRE(files_folder_enter(&here, "here"));
+        LNV_CHECK(files_put(files_in(&here, "a"), "a") && files_symlink(".", files_in(&here, "here"), true));
+        files_faults_reset(0, 0u);
+        files_faults.old_ways = true;
+        LNV_CHECK_OK(faulty_fs_rename("here/a", "a", 0u));
+        LNV_CHECK(files_has(files_in(&here, "a"), "a") && files_folder_leave(&here));
+    }
     /* Some network file systems have links, but do not count them. */
     LNV_REQUIRE(files_folder_begin(&f, "count"));
     files_faults.no_links = false;
@@ -687,10 +697,29 @@ static void test_rename_old_ways(void)
             LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "c")) && files_symlink(".", files_in(&f, "here"), true));
             LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
             LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            /* One name, but there is another one in the folder: "b" in other letters could be that. */
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u), LNV_ERR_ALREADY_EXISTS);
+            files_faults.no_numbers = true;
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            files_faults.no_numbers = false;
+            /* If the folder cannot be read, nobody knows. */
+            files_faults.fail_name = "opendir";
+            files_faults.fail_nth = 1;
+            files_faults.fail_error = EACCES;
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            files_faults.fail_name = "readdir";
+            files_faults.fail_nth = 1;
+            files_faults.fail_error = EIO;
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            files_faults.fail_name = NULL;
             LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_has(files_in(&f, "c"), "a") && files_count(f.path) == 3);
-            LNV_CHECK(files_remove(files_in(&f, "c")));
+            /* Names in another folder do not matter, whether they are counted or not. */
+            LNV_CHECK(files_make_dir(files_in(&f, "dir")) && files_rename(files_in(&f, "c"), files_in(&f, "dir/c")));
             LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u));
-            LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "here")) && files_count(f.path) == 1 && files_faults.open == 0);
+            files_faults.one_link = false;
+            LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u));
+            LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "here")) && files_remove(files_in(&f, "dir")));
+            LNV_CHECK(files_count(f.path) == 1 && files_faults.open == 0);
         }
     }
     /* A signal is no reason to stop. */
@@ -1641,6 +1670,69 @@ static void test_write_lists(void)
     files_folder_end(&f);
 }
 #endif
+
+/* As in os_path.h; see files_faults.h. */
+LnvResult faulty_file_save_open_(LnvFileSave_ *save, const LnvOsChar_ *target, unsigned mode);
+void faulty_file_save_write_(LnvFileSave_ *save, const void *data, size_t size);
+LnvResult faulty_file_save_written_(LnvFileSave_ *save);
+LnvResult faulty_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace);
+
+/* Saving in parts, for what is not in memory in one piece. The first error counts, and nothing after it makes that good. */
+static void test_write_parts(void)
+{
+    static const LnvResult results[] = {LNV_ERR_NO_SPACE, LNV_ERR_IO};
+#if defined(_WIN32)
+    static const uint32_t full = ERROR_DISK_FULL, broken = ERROR_GEN_FAILURE;
+    static const char write_name[] = "WriteFile";
+#else
+    static const uint32_t full = ENOSPC, broken = EIO;
+    static const char write_name[] = "write";
+#endif
+    static LnvOsChar_ target[LNV_OS_PATH_CHARS_];
+    LnvFileSave_ save;
+    FilesFolder f;
+    int nth, at, both = 0;
+    LNV_REQUIRE(files_folder_begin(&f, "parts"));
+    LNV_REQUIRE(lnv_os_path_(files_in(&f, "doc"), target) == LNV_OK);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(faulty_file_save_open_(&save, target, 0600u));
+    LNV_CHECK_OK(faulty_file_save_written_(&save));
+    LNV_CHECK(!files_exists(files_in(&f, "doc")) && files_count(f.path) == 1);
+    LNV_CHECK_OK(faulty_file_save_end_(&save, target, false));
+    LNV_CHECK(files_has(files_in(&f, "doc"), ""));
+    for (nth = 0; nth < 4; ++nth) {         /* this part cannot be written, or, 0, all of them can; and then something else fails */
+        for (at = 0;; ++at) {
+            LnvResult r;
+            LNV_CHECK(files_put(files_in(&f, "doc"), "old"));
+            files_faults_reset(at, broken);
+            files_faults.fail_name = nth > 0 ? write_name : NULL;
+            files_faults.fail_nth = nth;
+            files_faults.fail_error = full;
+            r = faulty_file_save_open_(&save, target, 0600u);
+            if (r == LNV_OK) {
+                const bool later = nth > 0 && at > files_faults.calls + nth;        /* after that part */
+                faulty_file_save_write_(&save, "one", 3u);
+                faulty_file_save_write_(&save, "", 0u);
+                faulty_file_save_write_(&save, "two", 3u);
+                faulty_file_save_write_(&save, "three", 5u);
+                r = faulty_file_save_written_(&save);
+                LNV_CHECK(nth == 0 || (at != 0 && !later) || r == LNV_ERR_NO_SPACE);
+                LNV_CHECK(r == LNV_OK || r == results[0] || r == results[1]);
+                if (nth > 0 && r == LNV_ERR_NO_SPACE && at > 0) ++both;
+                LNV_CHECK(files_has(files_in(&f, "doc"), "old") && files_count(f.path) >= (r == LNV_OK ? 2 : 1));
+                LNV_CHECK(files_count(f.path) <= (r == LNV_OK ? 2 : 1 + fo_left()));
+                if (r == LNV_OK) r = faulty_file_save_end_(&save, target, true);
+                LNV_CHECK(files_has(files_in(&f, "doc"), r == LNV_OK ? "onetwothree" : "old") || files_faults.failed != NULL);
+            }
+            LNV_CHECK(files_faults.open == 0 && (at > 0 || nth > 0 || r == LNV_OK));
+            if (at > files_faults.calls) break;
+            if (files_count(f.path) != 1) LNV_CHECK(files_faults.failed != NULL && files_remove(f.path) && files_make_dir(f.path));      /* it could not be deleted */
+        }
+    }
+    LNV_CHECK(both > 0);
+    files_faults_reset(0, 0u);
+    files_folder_end(&f);
+}
 
 static void test_write_all(void)
 {
@@ -2717,6 +2809,7 @@ LNV_TEST_SUITE(files_ops) = {
 #endif
     {"files_ops.other_volume", test_other_volume},
     {"files_ops.remove", test_remove},
+    {"files_ops.write_parts", test_write_parts},
     {"files_ops.write_all", test_write_all},
     {"files_ops.write_temp", test_write_temp},
 #if defined(__linux__)

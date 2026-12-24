@@ -820,6 +820,70 @@ static void fc_be_quick(int call, const char *name)
     LNV_CHECK(files_put(files_in(fc_folder, "b"), "mine"));
 }
 
+/* The name of the new file before it is complete. */
+static char fc_temp[80];
+
+static void fc_note_temp(int call, const char *name)
+{
+    LnvDir *dir = NULL;
+    LnvDirEntry e;
+    LNV_UNUSED(call);
+    LNV_UNUSED(name);
+    LNV_CHECK_OK(lnv_dir_open(NULL, fc_folder->path, 0u, &dir));
+    while (lnv_dir_next(dir, &e) == LNV_OK && e.name != NULL) {
+        if (strstr(e.name, ".tmp.") != NULL) (void)snprintf(fc_temp, sizeof(fc_temp), "%s", e.name);
+    }
+    lnv_dir_close(dir);
+}
+
+/* The names that come next are taken: by what a crash has left, or by the same program in another container. */
+static void test_taken(void)
+{
+    FilesFolder f;
+    int mode, i;
+    fc_fill();
+    for (mode = 0; mode < FC_MODES; ++mode) {
+        unsigned long n;
+        char *number;
+        LNV_REQUIRE(fc_begin(&f, FC_NEW, 20u));
+        fc_folder = &f;
+        fc_temp[0] = '\0';
+        files_faults_reset(0, 0u);
+        fc_set(mode);
+        files_faults.before = fc_note_temp;
+        LNV_CHECK_OK(fc_copy(files_in(&f, "a"), files_in(&f, "b"), 0u, NULL));
+        files_faults.before = NULL;
+        number = strrchr(fc_temp, '.');
+        LNV_REQUIRE(number != NULL && strncmp(fc_temp, "b.tmp.", 6u) == 0);
+        n = strtoul(number + 1, NULL, 10);
+        for (i = 1; i <= 4; ++i) {
+            (void)snprintf(number + 1, 24u, "%lu", n + (unsigned long)i);
+            LNV_CHECK(files_put(files_in(&f, fc_temp), "not yours"));
+        }
+        LNV_CHECK_OK(fc_copy(files_in(&f, "a"), files_in(&f, "b"), LNV_FS_REPLACE, NULL));
+        LNV_CHECK(fc_has(files_in(&f, "b"), 20u) && files_count(f.path) == 6 && files_faults.open == 0);
+        for (i = 1; i <= 4; ++i) {
+            (void)snprintf(number + 1, 24u, "%lu", n + (unsigned long)i);
+            LNV_CHECK(files_has(files_in(&f, fc_temp), "not yours"));
+        }
+        files_folder_end(&f);
+    }
+    files_faults_reset(0, 0u);
+}
+
+#if defined(_WIN32)
+/* Nor can anybody give the file that was looked at another name, or put something else there, before the system copies it. */
+static int fc_attempts;
+
+static void fc_take_source(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    if (strcmp(name, "CopyFileExW") != 0) return;
+    ++fc_attempts;
+    LNV_CHECK(!files_rename(files_in(fc_folder, "a"), files_in(fc_folder, "taken")) && !files_rename(files_in(fc_folder, "other"), files_in(fc_folder, "a")));
+}
+#endif
+
 static void test_others(void)
 {
     FilesFolder f;
@@ -837,6 +901,13 @@ static void test_others(void)
         LNV_CHECK(files_remove(files_in(&f, "b")));
         LNV_CHECK_OK(fc_copy(files_in(&f, "a"), files_in(&f, "b"), LNV_FS_REPLACE, NULL));
         LNV_CHECK(fc_has(files_in(&f, "b"), 20u) && files_count(f.path) == 2);
+#if defined(_WIN32)
+        files_faults.before = fc_take_source;
+        fc_attempts = 0;
+        LNV_CHECK(files_remove(files_in(&f, "b")) && files_put(files_in(&f, "other"), "other"));
+        LNV_CHECK_OK(fc_copy(files_in(&f, "a"), files_in(&f, "b"), 0u, NULL));
+        LNV_CHECK(fc_attempts == 1 && fc_has(files_in(&f, "b"), 20u) && fc_has(files_in(&f, "a"), 20u) && files_count(f.path) == 3);
+#endif
         files_folder_end(&f);
     }
     files_faults_reset(0, 0u);
@@ -1072,6 +1143,7 @@ LNV_TEST_SUITE(files_copy) = {
     {"files_copy.crash", test_copy_crash},
     {"files_copy.changes", test_changes},
     {"files_copy.others", test_others},
+    {"files_copy.taken", test_taken},
     {"files_copy.large", test_large},
     {"files_copy.holes", test_holes},
 #if defined(__linux__)
