@@ -2153,6 +2153,7 @@
         "lunivect/core/diag.h",
         "lunivect/core/event.h",
         "lunivect/core/file_path.h",
+        "lunivect/core/files.h",
         "lunivect/core/fs.h",
         "lunivect/core/job.h",
         "lunivect/core/json.h",
@@ -2704,6 +2705,42 @@
           "name": "lnv_file_path_to_native",
           "header": "lunivect/core/file_path.h",
           "signature": "LNV_API void lnv_file_path_to_native(LnvStrBuf *path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_stat",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dir_open",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFlags flags, LnvDir **out_dir);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dir_next",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_dir_next(LnvDir *dir, LnvDirEntry *entry);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dir_entry_info",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_dir_entry_info(LnvDir *dir, LnvFileInfo *info);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dir_skipped",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API uint64_t lnv_dir_skipped(const LnvDir *dir);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dir_close",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API void lnv_dir_close(LnvDir *dir);",
           "stability": "experimental"
         },
         {
@@ -4518,6 +4555,41 @@
           "stability": "stable"
         },
         {
+          "name": "LnvFsFlags",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFileType",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFileAttributes",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFileId",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFileInfo",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDir",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDirEntry",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFile",
           "header": "lunivect/core/fs.h",
           "stability": "stable"
@@ -5143,6 +5215,12 @@
           "name": "LNV_ERR_CANCELLED",
           "header": "lunivect/core/base.h",
           "value": "-19",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ERR_NO_SPACE",
+          "header": "lunivect/core/base.h",
+          "value": "-20",
           "stability": "stable"
         },
         {
@@ -6457,6 +6535,60 @@
           "name": "LNV_FILE_PATH_MAX_BYTES",
           "header": "lunivect/core/file_path.h",
           "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_MAX_PATH_BYTES",
+          "header": "lunivect/core/files.h",
+          "value": "4096u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_FOLLOW_LINKS",
+          "header": "lunivect/core/files.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_TYPE_FILE",
+          "header": "lunivect/core/files.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_TYPE_FOLDER",
+          "header": "lunivect/core/files.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_TYPE_LINK",
+          "header": "lunivect/core/files.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_TYPE_OTHER",
+          "header": "lunivect/core/files.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_ATTR_READ_ONLY",
+          "header": "lunivect/core/files.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_ATTR_HIDDEN",
+          "header": "lunivect/core/files.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_ATTR_HAS_ID",
+          "header": "lunivect/core/files.h",
+          "value": "0x4u",
           "stability": "experimental"
         },
         {

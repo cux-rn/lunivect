@@ -17,6 +17,7 @@
  *                     attached_to_feeder BUSY guard.
  *   - media.platform.*: runtime audio caps probe + Windows STA/MTA concurrent MF test (RPC_E_CHANGED_MODE).
  */
+#include "files_fixture.h"
 #include "lnv_test.h"
 #include "lunivect/media.h"
 #include "media_internal.h" /* the feeder test puts silence before a WAV file */
@@ -1966,6 +1967,29 @@ static void test_media_qa_unseekable_prefix_free_size(void)
 #ifndef LNV_MEDIA_FIXTURES_DIR
 #  define LNV_MEDIA_FIXTURES_DIR "tests/media/fixtures"
 #endif
+
+/* [KI-2050] A file whose path is longer than the 260 characters that Windows takes without help. */
+static void test_media_long_path(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    LnvMediaSource *src = NULL;
+    FilesFolder f;
+    static const int16_t pcm[2u * 64u];
+    size_t size = 0u;
+    uint8_t *wav = tmed_make_wav_s16_(48000u, 2u, 64u, pcm, &size);
+    char path[900];
+    LNV_REQUIRE(files_folder_begin(&f, "media"));
+    LNV_REQUIRE(files_make_long(f.path, 335u, path, sizeof(path) - 20u));
+    (void)snprintf(path + strlen(path), 20u, "/none.wav");
+    LNV_CHECK_EQ_INT(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src), LNV_ERR_NOT_FOUND);
+    (void)snprintf(strrchr(path, '/'), 20u, "/a.wav");
+    LNV_CHECK(files_write(path, wav, size));
+    LNV_CHECK_OK(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src));
+    lnv_media_source_destroy(src);
+    files_folder_end(&f);
+    free(wav);
+    lnv_context_destroy(ctx);
+}
 
 /* [12#1] Chained Ogg Vorbis whose second logical stream has fewer channels (2 -> 1): the decoder's
    output layout is fixed by the first stream, so it must stop with INVALID_DATA at the new stream
@@ -5117,6 +5141,7 @@ static void test_media_ki310_read_error_mp3(void)
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
+    { "media.decode.long_path", test_media_long_path },
     { "media.decode.m4a_seek_is_exact", test_media_m4a_seek_is_exact },
     { "media.decode.m4a_many_seeks", test_media_m4a_many_seeks },
     { "media.decode.m4a_seek_with_a_failing_read", test_media_m4a_seek_with_a_failing_read },

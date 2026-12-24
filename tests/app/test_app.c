@@ -9,6 +9,7 @@
  * The GPU is the software rasterizer (WARP, lavapipe). LNV_TEST_PLATFORM_OPTIONAL=1 turns "no
  * display" into a printed SKIP.
  */
+#include "files_fixture.h"
 #include "lnv_test.h"
 #include "lunivect/app.h"
 #include "lunivect/ui_pro.h"
@@ -803,6 +804,16 @@ static void test_frame_stats(void)
     }
     (void)remove(csv);
     LNV_CHECK_EQ_INT(lnv_app_write_frame_stats_csv(f.app, ""), LNV_ERR_INVALID_ARGUMENT);
+    {   /* [KI-2050] longer than the 260 characters that Windows takes without help */
+        FilesFolder folder;
+        char path[900], first[8];
+        LNV_REQUIRE(files_folder_begin(&folder, "stats"));
+        LNV_REQUIRE(files_make_long(folder.path, 335u, path, sizeof(path) - 20u));
+        (void)snprintf(path + strlen(path), 20u, "/stats.csv");
+        LNV_CHECK_OK(lnv_app_write_frame_stats_csv(f.app, path));
+        LNV_CHECK(files_read(path, first, sizeof(first)) > 100 && memcmp(first, "window_i", 8u) == 0);
+        files_folder_end(&folder);
+    }
     wd_step_("destroy w & fx_destroy");
     lnv_window_destroy(w);
     fx_destroy(&f);

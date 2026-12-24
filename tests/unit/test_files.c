@@ -758,9 +758,9 @@ static LnvResult tf_do(const FilesFolder *f, TfWay way, const LnvAllocator *allo
         if (r != LNV_OK || e.name == NULL) break;
         r = faulty_dir_entry_info(dir, &info);
         if (r != LNV_OK) break;
-        LNV_CHECK_EQ_U64(info.type, e.type);
+        LNV_CHECK(info.type == e.type || (e.type == 0u && strcmp(files_faults.failed, "fstatat") == 0));
         if ((info.attributes & LNV_FILE_ATTR_HAS_ID) != 0u) ++*ids;
-        *sum += 1000000u + e.type * 1000u + info.byte_size + (uint64_t)(unsigned char)e.name[0] * 10000u;
+        *sum += 1000000u + info.type * 1000u + info.byte_size + (uint64_t)(unsigned char)e.name[0] * 10000u;
     }
     if (r != LNV_OK) {
         LNV_CHECK_EQ_INT(faulty_dir_next(dir, NULL), LNV_ERR_INVALID_ARGUMENT);
@@ -821,6 +821,7 @@ static void test_faults(void)
                     if (errors[k] == ERROR_SHARING_VIOLATION && way == TF_STAT_LINK && r == LNV_ERR_ACCESS_DENIED) ok = files_faults.open == 0;
 #else
                     if (errors[k] == EINTR && strcmp(files_faults.failed, "fdopendir") != 0) ok = ok && r == plain && other_ids == ids;
+                    else if (way == TF_OPEN_FILE && strcmp(files_faults.failed, "lstat") == 0) ok = files_faults.open == 0 && r == LNV_ERR_NOT_FOUND;
 #endif
                     if (!ok) {
                         lnv_test_failf(__FILE__, __LINE__, "way %d, mode %u: call %d (%s) failed with %u: %s, %d open, sum %llu not %llu", way, mode, at,
@@ -1157,7 +1158,7 @@ typedef struct TfJob {
     uint32_t lists, wrong;
 } TfJob;
 
-static int tf_worker(void *user)
+static void tf_worker(void *user)
 {
     TfJob *job = (TfJob *)user;
     while (lnv_atomic_load_u32(&job->stop, LNV_ORDER_ACQUIRE) == 0u) {
@@ -1180,7 +1181,6 @@ static int tf_worker(void *user)
         if (r != LNV_OK || steady != 20u) ++job->wrong;     /* what does not change is there exactly once */
         ++job->lists;
     }
-    return 0;
 }
 
 static void test_threads(void)

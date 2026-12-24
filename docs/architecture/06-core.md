@@ -44,6 +44,7 @@ typedef int32_t LnvResult;          /* 0 = LNV_OK；负数为错误；正数保�
 #define LNV_ERR_ALREADY_EXISTS   -17
 #define LNV_ERR_INVALID_DATA     -18
 #define LNV_ERR_CANCELLED        -19
+#define LNV_ERR_NO_SPACE         -20   /* 磁盘或配额满：用户自己能解决，所以不并入 LNV_ERR_IO */
 /* 完整权威定义见 include/lunivect/core/base.h 的 LNV_RESULT_LIST */
 /* 各模块错误码区段：Core -1..-99, GPU -100..-199, Text -200.. 等 */
 
@@ -103,7 +104,9 @@ LNV_API const char *lnv_context_last_error(const LnvContext *ctx); /* 本线程�
 
 ## 7. 文件系统与资源
 
-- `LnvFileSystem` 接口：`open/read/size/close/mmap(可选)/stat/list`，路径为 UTF-8、`/` 分隔。
+- `LnvFileSystem` 接口：`open_read/read/file_size/close`，可选 `map/unmap`、`seek`；路径为 UTF-8、`/` 分隔。它只读一个已知名字的文件，没有文件信息和列目录：资源包和 `res://` 里有什么，打包时就知道。
+- 磁盘上的文件信息和列目录是单独的函数，不经过 `LnvFileSystem`：`lnv_fs_stat`、`lnv_dir_open` 等（`lunivect/core/files.h`，`RFC-0039` §4）。
+- **路径转成系统的形式**只有一份代码：`src/core/os_path.c`。Windows 上放不进 260 个字符的路径加 `\\?\` 前缀，不靠清单和注册表。
 - 资源 URI：`res://`（应用资源包或资源目录）、`file://`（原生路径，需显式授权）、`mem://`（内存注册）。
 - **路径安全**：`res://` 下的路径规范化后不得逃逸根目录（拒绝 `..` 越界、绝对路径、Windows 盘符、设备名如 `CON`、NT 路径前缀 `\\?\`）。见安全文档。
 - **资源名区分大小写**：在所有平台上都区分大小写（实现于 2026-12-02）。Windows 上目录文件系统打开文件后比对磁盘上的最终路径，大小写不同、8.3 短名、经根内链接解析的请求都按"找不到"处理。这样在 NTFS 上能打开、在 Linux/Android 上找不到的资源在开发机上就会暴露。macOS 尚未实现。

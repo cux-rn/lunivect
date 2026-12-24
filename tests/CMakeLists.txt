@@ -646,6 +646,7 @@ if(TARGET Lunivect::Media)
         media/test_media_subtitle.c
         media/test_media_player.c
         media/test_media_player_transport.c
+        unit/files_fixture.c
         unit/lnv_test_runner.c)
     if(APPLE)
         list(APPEND _lnv_media_test_srcs media/test_media_video_apple.m)
@@ -972,7 +973,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_menu_windows.c unit/lnv_test_runner.c)
+        app/test_app_menu_windows.c unit/files_fixture.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)

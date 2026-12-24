@@ -329,13 +329,23 @@ static void files_fill_(LnvFileInfo *info, const struct stat *st, LnvStr name)
     info->id.file[0] = (uint64_t)st->st_ino;
 }
 
+/* errno, or 0. */
+static int files_stat_(const char *path, bool follow, struct stat *st)
+{
+    int failed;
+    do {
+        failed = follow ? stat(path, st) : lstat(path, st);
+    } while (failed != 0 && errno == EINTR);
+    return failed != 0 ? errno : 0;
+}
+
 static int files_entry_stat_(DIR *stream, const char *name, struct stat *st)
 {
     int failed;
     do {
         failed = fstatat(dirfd(stream), name, st, AT_SYMLINK_NOFOLLOW);
     } while (failed != 0 && errno == EINTR);
-    return failed;
+    return failed != 0 ? errno : 0;
 }
 
 LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info)
@@ -344,16 +354,13 @@ LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info)
     struct stat st;
     LnvFileInfo full;
     LnvResult r;
-    int failed = 0;
     LNV_VERIFY_ARG(info != NULL && info->size >= FILES_INFO_MIN_SIZE_);
     (void)files_give_(info, &full, LNV_ERR_IO);
     LNV_VERIFY_ARG(path != NULL && (flags & ~LNV_FS_FOLLOW_LINKS) == 0u);
     r = lnv_os_path_(path, false, os);
     if (r == LNV_OK) {
-        do {
-            failed = flags != 0u ? stat(os, &st) : lstat(os, &st);
-        } while (failed != 0 && errno == EINTR);
-        if (failed != 0) r = lnv_os_result_((uint32_t)errno);
+        const int error = files_stat_(os, flags != 0u, &st);
+        if (error != 0) r = lnv_os_result_((uint32_t)error);
         else files_fill_(&full, &st, lnv_file_path_name(lnv_str_from_cstr(os)));
     }
     return files_give_(info, &full, r);
@@ -379,7 +386,7 @@ LnvResult lnv_dir_open(const LnvAllocator *allocator, const char *path, LnvFsFla
     if (fd < 0) {
         error = errno;
         /* ENOTDIR: this is no folder, or something in the middle of the path is none. For a link: ENOTDIR or ELOOP. */
-        if ((error == ENOTDIR || (error == ELOOP && flags == 0u)) && (flags != 0u ? stat(os, &st) : lstat(os, &st)) == 0) return LNV_ERR_PRECONDITION;
+        if ((error == ENOTDIR || (error == ELOOP && flags == 0u)) && files_stat_(os, flags != 0u, &st) == 0) return LNV_ERR_PRECONDITION;
         return lnv_os_result_((uint32_t)error);
     }
     if (allocator == NULL) allocator = lnv_default_allocator();
@@ -407,10 +414,11 @@ LnvResult lnv_dir_next(LnvDir *dir, LnvDirEntry *entry)
         const struct dirent *e;
         struct stat st;
         size_t len;
+        int error;
         errno = 0;
         e = readdir(dir->stream);
         if (e == NULL) {
-            const int error = errno;
+            error = errno;
             if (error == EINTR) continue;
             if (error != 0) return lnv_os_result_((uint32_t)error);
             dir->ended = true;
@@ -427,9 +435,9 @@ LnvResult lnv_dir_next(LnvDir *dir, LnvDirEntry *entry)
         case DT_DIR: entry->type = LNV_FILE_TYPE_FOLDER; break;
         case DT_LNK: entry->type = LNV_FILE_TYPE_LINK; break;
         case DT_UNKNOWN:        /* not every file system says it here */
-            if (files_entry_stat_(dir->stream, e->d_name, &st) == 0) entry->type = files_type_(st.st_mode);
-            else if (errno == ENOENT) continue;
-            else entry->type = LNV_FILE_TYPE_OTHER;
+            error = files_entry_stat_(dir->stream, e->d_name, &st);
+            if (error == ENOENT) continue;
+            if (error == 0) entry->type = files_type_(st.st_mode);      /* else 0 */
             break;
         default: entry->type = LNV_FILE_TYPE_OTHER; break;
         }
@@ -445,11 +453,13 @@ LnvResult lnv_dir_entry_info(LnvDir *dir, LnvFileInfo *info)
     struct stat st;
     LnvFileInfo full;
     LnvResult r = LNV_OK;
+    int error;
     LNV_VERIFY_ARG(info != NULL && info->size >= FILES_INFO_MIN_SIZE_);
     (void)files_give_(info, &full, LNV_ERR_IO);
     LNV_VERIFY_ARG(dir != NULL);
     if (dir->name == NULL) return LNV_ERR_PRECONDITION;
-    if (files_entry_stat_(dir->stream, dir->name, &st) != 0) r = lnv_os_result_((uint32_t)errno);
+    error = files_entry_stat_(dir->stream, dir->name, &st);
+    if (error != 0) r = lnv_os_result_((uint32_t)error);
     else files_fill_(&full, &st, lnv_str_from_cstr(dir->name));
     return files_give_(info, &full, r);
 }

@@ -96,7 +96,8 @@ typedef struct LnvDir LnvDir;
 typedef struct LnvDirEntry {
     const char *name;      /* without the folder; valid until the next call for this LnvDir; NULL at the end */
     size_t name_len;
-    LnvFileType type;      /* a link is LNV_FILE_TYPE_LINK, whatever it leads to */
+    LnvFileType type;      /* a link is LNV_FILE_TYPE_LINK, whatever it leads to. 0 (rare, never on Windows): the system did not
+                            * say, and may not be asked; lnv_dir_entry_info tells why */
 } LnvDirEntry;
 
 /**
