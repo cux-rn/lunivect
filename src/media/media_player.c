@@ -115,6 +115,7 @@ typedef struct MpItem_ {
     bool            eof;          /* the decoder has nothing behind that */
     LnvResult       error;        /* of the decoder, kept until the item is heard */
     bool            ready;        /* the next item can follow */
+    int64_t         ready_ns;     /* since then, on the monotonic clock */
     bool            preparing;
     LnvThread      *thread;       /* it prepares, or has done so and is to be joined */
     bool            want_native;  /* for it: the samples as they are in the file, and */
@@ -619,11 +620,12 @@ static int64_t mp_content_at_locked_(const LnvMediaPlayer *p, int64_t line_ns)
 }
 
 #if defined(LNV_HAS_AUDIO)
-/* The line on which the next item begins is not the one of the current item. */
+/* The line on which the next item begins is not the one of the current item. Not known while its decoder is being opened:
+ * that belongs to the thread which does it. */
 static bool mp_next_apart_locked_(const LnvMediaPlayer *p)
 {
     const MpItem_ *n = p->next;
-    if (n == NULL || n->shared || n->d.dec == NULL || p->cur->d.dec == NULL) return false;
+    if (n == NULL || n->shared || n->preparing || n->d.dec == NULL || p->cur->d.dec == NULL) return false;
     return n->overlap_ns > 0 || n->d.dec->output_spec.sample_rate != p->line->spec.sample_rate ||
            n->d.dec->output_spec.channels != p->line->spec.channels;
 }
@@ -699,13 +701,17 @@ static uint64_t mp_fade_frames_locked_(const LnvMediaPlayer *p)
     return mp_frames_in_(p, ns);
 }
 
-/* Without sound: whether the clock is where the next item begins on a line of its own, and since when. */
+/* Without sound: whether the clock is where the next item begins on a line of its own, and since when. If the clock was
+ * further already when the item got ready, or jumped there, it begins at once, and nothing of it is left out. */
 static bool mp_next_is_due_locked_(const LnvMediaPlayer *p, int64_t line_ns, int64_t *out_seam_ns)
 {
     uint64_t end = 0u, fade;
+    int64_t soonest_ns;
     if (!mp_next_apart_locked_(p) || !mp_line_end_locked_(p, &end)) return false;
     fade = mp_fade_frames_locked_(p);
     *out_seam_ns = p->line->base_ns + mp_audio_frame_to_ns_(p, end > fade ? end - fade : 0u);
+    soonest_ns = mp_silent_line_locked_(p, p->next->ready_ns > p->anchor_host_ns ? p->next->ready_ns : p->anchor_host_ns);
+    if (*out_seam_ns < soonest_ns) *out_seam_ns = soonest_ns;
     return line_ns >= *out_seam_ns;
 }
 
@@ -2322,11 +2328,12 @@ static void mp_prepare_(void *user)
     it->pre_used = 0u;
     it->pre_raw = true;
     it->preparing = false;
-    if (it->role == MP_ITEM_NEXT) {
-        if (r != LNV_OK) {
-            mp_next_fail_locked_(p, r, detail);
-        } else { /* the output may have changed meanwhile; then again */
+    if (it->role == MP_ITEM_NEXT) { /* the output may have changed meanwhile; then again */
+        if (r == LNV_OK) {
             it->ready = !p->audio_output_bitperfect || d.dec->output_spec.format == native;
+            it->ready_ns = lnv_time_now_ns();
+        } else if (!it->want_native || p->audio_output_bitperfect || !mp_source_goes_back_(it->source)) {
+            mp_next_fail_locked_(p, r, detail);
         }
     }
     lnv_cond_broadcast(&p->cv_worker);

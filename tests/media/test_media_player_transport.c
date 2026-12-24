@@ -7961,12 +7961,13 @@ static void test_overlap_without_sound(void)
 {
     static TqRig_ q;
     int k;
-    for (k = 0; k < 4; ++k) {
+    for (k = 0; k < 5; ++k) {
         const int failed = lnv_test_current_failed();
         const bool other = k % 2 != 0;        /* another format, and no overlap */
-        const bool decoded = k == 1 || k == 2; /* there was an output, so there are decoders */
+        const bool late = k == 4;             /* it is ready only when it should have begun long ago */
+        const bool decoded = k == 1 || k == 2 || late; /* there was an output, so there are decoders */
         const int64_t seam = TP_MS(other ? 100 : 60);
-        int64_t began, last = 0, seen = -1;
+        int64_t began, from, last = 0, seen = -1;
         TpDesc_ d = {0};
         LnvMediaPosition pos;
         int i;
@@ -7975,36 +7976,81 @@ static void test_overlap_without_sound(void)
         d.flags = k < 2 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
         LNV_REQUIRE(tq_open_(&q, &d));
         tm_add_(&q, 1u, other ? 44100u : 48000u, 2u, other ? 4410u : 4800u, false);
+        if (late) lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
         LNV_CHECK_OK(tm_queue_(&q, 1u, other ? 0 : TP_MS(40), LNV_AUDIO_FADE_LINEAR));
         if (decoded) {
             LnvAudioOutput *old = q.g.out;
-            tm_wait_for_next_(&q);
+            if (!late) tm_wait_for_next_(&q);
             LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
             lnv_audio_output_close(old);
             tp_listen_(&q.g, NULL);
         }
         LNV_CHECK_OK(lnv_media_player_play(q.g.player));
         began = lnv_time_now_ns();
+        from = began + seam;
         for (i = 0; i < 3000 && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; ++i) {
             if (q.g.manual) (void)lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX);
             pos = tp_pos_(&q.g);
             if (pos.item_id == 0u) {
-                LNV_CHECK(pos.content_ns >= last && pos.content_ns <= seam && seen < 0);
+                LNV_CHECK(pos.content_ns >= last && pos.content_ns <= (late ? TP_MS(100) : seam) && seen < 0);
                 last = pos.content_ns;
+                if (late && last >= TP_MS(80) && lnv_atomic_load_u32(&q.mem[1].hold_at, LNV_ORDER_RELAXED) != 0u) {
+                    from = lnv_time_now_ns();
+                    lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
+                }
             } else if (seen < 0) {
                 seen = pos.content_ns; /* not earlier than there; how much later, that is up to the machine */
-                LNV_CHECK(seen <= lnv_time_now_ns() - began - seam + TP_MS(1));
+                LNV_CHECK(seen <= lnv_time_now_ns() - from + TP_MS(1));
             }
             tp_drain_(&q.g);
             lnv_sleep_ns(1000000ULL);
         }
         LNV_CHECK(seen >= 0);
-        LNV_CHECK(lnv_time_now_ns() - began >= seam + TP_MS(99));
+        LNV_CHECK(lnv_time_now_ns() - from >= TP_MS(99));
         LNV_CHECK_EQ_INT(tp_pos_(&q.g).content_ns, TP_MS(100));
         tq_check_handover_(&q);
         tq_close_(&q);
         if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
     }
+}
+
+/* While the decoder of the next item is closed and opened again, on a thread of its own, nobody else looks at it. What it was
+ * opened for may be over by then: that is not an error. */
+static void test_next_item_that_is_opened_again(void)
+{
+    static TqRig_ q;
+    TpDesc_ d = {0};
+    int64_t from, last;
+    int i;
+    d.frames = 48000u;
+    LNV_REQUIRE(tq_open_(&q, &d));
+    tq_add_(&q, 1u, 44100u, 22050u, false);
+    LNV_CHECK_OK(tq_queue_(&q, 1u));
+    LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+    tq_run_(&q, 100);
+    tm_wait_for_next_(&q);
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
+    tp_change_output_(&q.g, tp_new_output_(&q.g, LNV_AUDIO_MODE_BITPERFECT, LNV_AUDIO_FMT_S16, 48000u, 0));
+    for (i = 0; i < 5000 && lnv_atomic_load_u32(&q.mem[1].held, LNV_ORDER_ACQUIRE) == 0u; ++i) {
+        (void)tp_pos_(&q.g);
+        lnv_sleep_ns(1000000ULL);
+    }
+    LNV_CHECK(i < 5000); /* the old one is closed, and the new one is not there yet */
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(q.g.player, NULL, K_TP_MASTER_));
+    from = last = tp_pos_(&q.g).content_ns;
+    for (i = 0; i < 5000 && last < from + TP_MS(20); ++i) { /* until the clock has gone on for a while */
+        const LnvMediaPosition pos = tp_pos_(&q.g);
+        LNV_CHECK(pos.item_id == 0u && pos.content_ns >= last);
+        last = pos.content_ns;
+        lnv_sleep_ns(1000000ULL);
+    }
+    LNV_CHECK(i < 5000);
+    lnv_atomic_store_u32(&q.mem[1].hold_at, 0u, LNV_ORDER_RELEASE);
+    tp_change_output_(&q.g, tp_standard_(&q.g, 0));
+    tq_run_(&q, 1700);
+    LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_FAILED, 1u) == NULL);
+    LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u) != NULL);
+    tq_close_(&q);
 }
 
 /* ---- Random operations against a model that knows every sample ---- */
@@ -8841,6 +8887,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.errors_around_a_fade", test_errors_around_a_fade},
     {"media.player.fade_on_a_late_output", test_fade_on_a_late_output},
     {"media.player.overlap_without_sound", test_overlap_without_sound},
+    {"media.player.next_item_that_is_opened_again", test_next_item_that_is_opened_again},
     {"media.player.random_operations", test_random_operations},
     {"media.player.queue_of_many", test_queue_of_many},
     {"media.player.queue_parts_of_one_file", test_queue_parts_of_one_file},
