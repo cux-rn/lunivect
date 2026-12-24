@@ -96,6 +96,9 @@ void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect
 void lnv_w_text_cache_fini_(LnvUi *ui, LnvUiTextCache_ *tc);
 LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextCache_ *tc,
                                            const LnvUiTextParams_ *p);
+/* The text is larger than its room by more than a pixel of the display. Less comes from rounding both edges of the room, and
+ * cutting that off would take a piece of the last letter. */
+bool lnv_w_text_too_large_(const LnvUi *ui, const LnvUiTextCache_ *tc, LnvRect room);
 void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color);
 

@@ -66,10 +66,12 @@ static bool lnv_lay_constraints_eq_(LnvConstraints a, LnvConstraints b)
            lnv_lay_f_eq_(a.min_height, b.min_height) && lnv_lay_f_eq_(a.max_height, b.max_height);
 }
 
+/* To the next pixel of the display. An edge often is in the middle of one, and comes out a little above or below it, depending
+ * on what it was added up from: a little more than half makes it the same pixel for both nodes that meet there (KI-2096). */
 static float lnv_lay_snap_edge_(float dip, float scale)
 {
     if (!(scale > 0.0f) || !isfinite(dip)) return dip;
-    return floorf(dip * scale + 0.5f) / scale;
+    return floorf(dip * scale + (0.5f + 1.0f / 64.0f)) / scale;
 }
 
 /* Resolve a Length to DIP if definite (dp/px/%/em). Percent against INFINITY degrades to auto (RFC §5.2). */

@@ -487,6 +487,13 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     return res;
 }
 
+bool lnv_w_text_too_large_(const LnvUi *ui, const LnvUiTextCache_ *tc, LnvRect room)
+{
+    const float scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    const float pixel = 1.0f / scale + 0.05f; /* and what the measured size itself was rounded by */
+    return tc->measured_w > room.w + pixel || tc->measured_h > room.h + pixel;
+}
+
 void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color)
 {

@@ -2297,13 +2297,14 @@ static void test_percent_after_change(void)
 }
 
 /* Quarters meet, and end where the container ends, on every display scale and at every width; they never need a second line.
- * A pixel of the display is allowed: where an edge is in the middle of one, its two sides can be rounded apart (KI-2096). */
+ * An edge is often in the middle of a pixel then, and must be rounded to the same side for both that meet there (KI-2096). */
 static void test_percent_edges(void)
 {
     static const float scales[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
     uint32_t test, s, step, i;
-    for (test = 0u; test < 12u; ++test) {
-        const uint32_t mode = test % 4u, kind = test / 4u; /* Row, Row with wrap, Column, Column with wrap; the size, the largest, the least */
+    for (test = 0u; test < 16u; ++test) {
+        /* Row, Row with wrap, Column, Column with wrap; percentages as the size, the largest, the least, or "fill" */
+        const uint32_t mode = test % 4u, kind = test / 4u;
         const bool horiz = mode < 2u;
         const uint32_t count = 4u;
         OneFix f;
@@ -2320,6 +2321,10 @@ static void test_percent_edges(void)
             LNV_CHECK_OK(lnv_node_set_length(f.ui, n[i], horiz ? (kind == 0u ? LNV_PROP_WIDTH : kind == 1u ? LNV_PROP_MAX_WIDTH : LNV_PROP_MIN_WIDTH)
                                                                : (kind == 0u ? LNV_PROP_HEIGHT : kind == 1u ? LNV_PROP_MAX_HEIGHT : LNV_PROP_MIN_HEIGHT),
                                              lnv_length(25.0f, LNV_UNIT_PERCENT)));
+            if (kind == 3u) {
+                LNV_CHECK_OK(lnv_node_clear(f.ui, n[i], horiz ? LNV_PROP_MIN_WIDTH : LNV_PROP_MIN_HEIGHT));
+                LNV_CHECK_OK(lnv_node_set_length(f.ui, n[i], horiz ? LNV_PROP_WIDTH : LNV_PROP_HEIGHT, lnv_length(1.0f, LNV_UNIT_FILL)));
+            }
             LNV_CHECK_OK(lnv_node_append(f.ui, inner, n[i]));
         }
         LNV_CHECK_OK(lnv_node_append(f.ui, inner, f.child));
@@ -2338,14 +2343,14 @@ static void test_percent_edges(void)
                 for (i = 0u; i < count; ++i) {
                     const LnvRect r = lnv_node_bounds(f.ui, n[i]);
                     const float at = horiz ? r.x : r.y, size = horiz ? r.w : r.h, across = horiz ? r.y : r.x;
-                    if (fabsf(at - end) > pixel || fabsf(size - room * 0.25f) > pixel || across != 0.0f) {
+                    if (fabsf(at - end) > 1e-3f || fabsf(size - room * 0.25f) > pixel || across != 0.0f) {
                         lnv_test_failf(__FILE__, __LINE__, "test %u, scale %g, step %u, child %u: at %g (after %g), across %g, size %g of %g",
                                        (unsigned)test, (double)scales[s], (unsigned)step, (unsigned)i, (double)at, (double)end,
                                        (double)across, (double)size, (double)room);
                     }
                     end = at + size;
                 }
-                if (fabsf(end - room) > pixel) {
+                if (fabsf(end - room) > 1e-3f) {
                     lnv_test_failf(__FILE__, __LINE__, "test %u, scale %g, step %u: they end at %g of %g", (unsigned)test,
                                    (double)scales[s], (unsigned)step, (double)end, (double)room);
                 }

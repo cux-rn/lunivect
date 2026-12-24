@@ -247,7 +247,7 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
     {
-        bool clip_it = (tc->measured_w > cr.w + 0.5f || tc->measured_h > cr.h + 0.5f);
+        bool clip_it = lnv_w_text_too_large_(self->ui, tc, cr);
         lnv_w_text_cache_draw_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, clip_it,
                                lnv_w_effective_fg_(self->ui, n));
     }
@@ -463,7 +463,7 @@ static void lnv_wb_button_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, Ln
         LnvRect cr = lnv_w_content_rect_(n, bounds);
         float tx = cr.x + fmaxf(0.0f, (cr.w - st->label_cache.measured_w) * 0.5f);
         float ty = cr.y + fmaxf(0.0f, (cr.h - st->label_cache.measured_h) * 0.5f);
-        bool clip_it = (st->label_cache.measured_w > cr.w + 0.5f || st->label_cache.measured_h > cr.h + 0.5f);
+        bool clip_it = lnv_w_text_too_large_(self->ui, &st->label_cache, cr);
         lnv_w_text_cache_draw_(self->ui, canvas, &st->label_cache, lnv_vec2(tx, ty), cr, clip_it,
                                lnv_w_effective_fg_(self->ui, n));
     }
