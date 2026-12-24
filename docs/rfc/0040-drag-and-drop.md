@@ -1,0 +1,1026 @@
+# RFC-0040 · 控件级拖放与延迟提供的剪贴板
+
+- **状态**：Accepted（2026-12-24，Claude）
+- **任务**：`T5-REF-01`；为 `T5-UI-07` 剩下的面板拖动提供底层
+- **关联文档**：`docs/api/01-c-api-conventions.md`、`docs/architecture/07-memory-and-lifetime.md`、`08-threading.md`、`RFC-0014`（列表）、`RFC-0023` §2.7.1（多视口）、`RFC-0025` §8（触摸）、`RFC-0026` §3–§4（剪贴板、对外拖放）、`RFC-0039` §6–§7（URL、文件类型）、`docs/decisions/2026-12-24-formatters-only-read.md`、`KI-185`
+- **修改已有决定**：`RFC-0026` 的 OQ-3（1.0 不提供延迟回调）和 §4.1 的“互斥”，`RFC-0023` §2.7.1 第 6 条。见 §16.1。
+
+标着“实测”的是 2026-12-24 在 Windows 11（10.0.26300）上用小程序测的，程序跑在自己新建的窗口站里：[窗口站各有各的剪贴板，只有 `WinSta0` 收得到用户输入](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations)，所以不碰用户的剪贴板和桌面。“SDL”指 `third_party/SDL3`（3.4.22）的源码。标着“没有核实”的只是推断，实现那一步要先写测试；其中要在真实桌面上测的列在 §16.2。
+
+---
+
+## 1. 现状
+
+| 能力 | 仓库里已有 | 缺什么 |
+|---|---|---|
+| 控件之间拖放 | 手势事件 `onDragStart/Move/End`（`ui_events.c`），阈值鼠标 4 DIP、触摸 8 DIP | 拖着“内容”的概念、放置目标、预览、边缘滚动 |
+| 列表重排 | 只有 `TableView` 的列头 | `ListView`、`TreeView`、`TabView` 和表格的行都没有。按下已选中的行会立刻变成单选，多行根本拖不动 |
+| 从别的程序拖进来 | `LNV_EVENT_DROP_*`：位置、文件、文字 | 不知道是什么类型，不能拒绝，不能选动作；界面层（`LnvUi`）完全不处理 |
+| 拖到别的程序 | `lnv_platform_start_drag`，四个桌面平台（`src/platform/drag_out*`，约 7200 行） | 内容必须先全部准备好；和控件没有关系；拖动期间 Windows 上不画新的帧 |
+| 剪贴板 | 多种格式，立即复制（`lnv_platform_clipboard_set_data`） | 复制时就要生成每一种格式；读别的程序的大数据会卡住界面 |
+
+SDL 的拖入帮不上更多忙，四个平台都一样：
+
+| | SDL 的做法 | 出处 |
+|---|---|---|
+| Windows | 有 `IDropTarget`，但不管落在哪里都回答 `DROPEFFECT_COPY`；文字按行拆成多个事件 | `video/windows/SDL_windowswindow.c:1771–2175` |
+| macOS | 固定回答复制；只登记文件和文字 | `video/cocoa/SDL_cocoawindow.m:164–325` |
+| X11 | 固定回答 `XdndActionCopy`；进入时就选定一种类型 | `video/x11/SDL_x11events.c:1763–1853` |
+| Wayland | 固定 `COPY`；只认文件和文字；每段数据最多等 14 ms，慢的来源会被截断 | `video/wayland/SDL_waylandevents.c:2587–3021`、`SDL_waylanddatamanager.c:46` |
+
+所以拖入要自己接收。拖出的代码已经有一半：COM 对象、XDND 的 INCR 发送、Wayland 自己的 `wl_data_device` 都在，本文沿用并补上另一半。
+
+查代码时发现两个现有的错误，本文的设计顺带改掉：
+
+- **Windows 上拖出文件并“移动”时，应用分不清该不该删原件**。目标可以用[“优化的移动”](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#handling-optimized-move-operations)自己搬走文件，再用 `CFSTR_PERFORMEDDROPEFFECT` 告诉来源不要删。`drag_out_win32.c` 收下了这个值，结束时却只看 `DoDragDrop` 的返回值（`:1360–1382`）：文件已经被搬走，应用可能得到“没有人接受”；也可能得到“移动”，又删一次。
+- **X11 上读剪贴板超过 1 秒，SDL 会把用户的剪贴板清空**（`SDL_x11clipboard.c:134–157`：超时后用空文字抢走所有权）。SDL 也不会分段发送大数据（`SDL_x11events.c:891` 的 `FIXME`）。
+
+## 2. 总体做法
+
+### 2.1 一次拖动
+
+```
+                      没有人提供内容 → 仍是普通手势（onDragStart… / onLongPress）
+                     ↑
+ 空闲 ──按下──▶ 按住 ──超过阈值（鼠标、笔）或长按（触摸）──▶ 问来源：onDragPrepare
+                                                             │ lnv_ui_start_drag
+                                                             ▼
+        ┌────────────────────────── 界面内拖动 ───────────────────────────┐
+        │ 每次移动：onDragOver 问目标 → 高亮、插入线、边缘滚动、停留展开  │
+        └──┬──────────────────────┬──────────────────────────┬────────────┘
+     松开  │     Esc、失去捕获、  │     指针离开窗口，         │
+           │     来源被销毁       │     并且内容可以带出去     ▼
+           ▼                      │                   系统拖动（OLE、AppKit、XDND、Wayland）
+     目标：onDrop                 │                    经过本程序的窗口：同样的 onDragOver / onDrop
+           │                      │                    经过别的程序：由那个程序决定
+           ▼                      ▼                          │ 系统报告结果
+     来源：onDragFinish ◀─────────┴──────────────────────────┘
+```
+
+别的程序拖进来时没有左边一半，直接从 `onDragOver` 开始。应用写的 `dropTypes` 和 `onDrop` 不区分内容来自哪里。
+
+- **先在界面内拖，离开窗口才交给系统。** 列表重排、标签换位这些最常见的拖动从不离开窗口：没有模态循环，预览是活的控件，测试只要合成的指针事件。交出去之后就不再收回，指针回到自己的窗口也由系统送事件，平台认出这是自己的拖动，直接用原来的对象，不经过序列化。
+- **不选“一开始就交给系统”**（Qt 的做法）：Windows 上 `DoDragDrop` 会占住线程，触摸和 Android 用不了，而且每次重排都要先截图等 GPU 读回。
+- **不选“应用自己找鼠标下的窗口”**（`RFC-0023` §2.7.1 第 6 条）：别的程序的窗口可能盖在上面，Wayland 没有全局坐标，DPI 要自己换算。系统拖动本来就解决了这些。
+- 指针由拖动会话持有，不由被按下的那一行持有。来源行滚出屏幕、被回收、重新绑定都不影响。
+
+### 2.2 谁负责什么
+
+**目标只管加进来，来源只管删掉。** `onDrop` 里把内容插入自己的数据；`onDragFinish` 里如果 `remove_source` 为真就删掉原来的。同一个列表内的重排只有 `onDrop`，不会再叫来源删除。这样在控件之间、窗口之间、程序之间都是同一段代码。
+
+### 2.3 放在哪里
+
+| 位置 | 内容 |
+|---|---|
+| `lunivect/core/transfer.h`（新） | `LnvDataOffer`、`LnvDropInput`、`LnvDropReply`：平台和界面都要用，两个模块互不依赖，所以放在 Core |
+| `lunivect/ui_drag.h`（新） | 事件参数、`lnv_ui_start_drag` 等（§3、§4、§5） |
+| `lunivect/ui.h` | 事件号、两个状态位、`LnvWidgetCallbacks` 末尾两个可选回调 |
+| `lunivect/platform.h` | 接收拖入、`LnvDragDesc` 末尾两个字段、延迟的剪贴板（§6、§7） |
+| `lunivect/app.h` | `lnv_app_enable_drag_drop` |
+
+不加第三方依赖，不加模块依赖边，不加 `LnvEvent` 类型；`LnvEvent` 仍是 72 字节。全部 `@stability experimental`。本文把同类函数的注释合成一段，头文件里每个函数各写一份。
+
+### 2.4 打开
+
+```c
+typedef uint32_t LnvAppDragDropFlags;
+#define LNV_APP_DRAG_DROP_OLD_EVENTS 0x1u  /* files and text that no control takes still arrive as LNV_EVENT_DROP_* */
+
+/**
+ * Turn on drag and drop for every window of the application, also windows created later: between controls,
+ * between windows, and with other programs where the platform can do it. Call once, before or after creating windows.
+ * Programs that never call it (or lnv_ui_enable_drag_drop) do not contain the code, and get LNV_EVENT_DROP_* as before.
+ * @thread main-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD. A platform that cannot
+ *         exchange drags with other programs is not an error; see lnv_platform_caps.
+ * @ownership Borrows `app`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags);
+```
+
+只要窗口内的拖动（例如嵌入式宿主），用 §6.5 的 `lnv_ui_enable_drag_drop`，那样连平台的代码也不会链接进来。
+
+## 3. 拖动来源
+
+### 3.1 内容
+
+```c
+/* lunivect/core/transfer.h */
+
+#define LNV_TRANSFER_MAX_TYPES    64u                    /* more types than this: the first 64 count */
+#define LNV_TRANSFER_MAX_TYPE_LEN 128u
+#define LNV_TRANSFER_MAX_BYTES    (64u * 1024u * 1024u)  /* one content */
+
+/**
+ * Content that is made when somebody asks for it. Used for the clipboard and for dragging.
+ * `types` are MIME types, best first. Two have a meaning on every platform:
+ *   "text/plain"    UTF-8 text
+ *   "text/uri-list" files, as file: URLs separated by CRLF (RFC 2483)
+ * Other types reach other programs under the name the platform uses (RFC-0026 §3.2) or under their own name.
+ * `provide` appends the content of one type to `out`. It runs on the platform thread, possibly in the middle of
+ * an event of the application: it may read application data, but not change the UI, the clipboard or a drag, and not
+ * wait for the user. It may run several times or never. After a failure the receiver gets nothing for that type.
+ * `release` (optional) runs exactly once, when nobody can ask any more.
+ * @stability experimental
+ */
+typedef struct LnvDataOffer {
+    uint32_t size;
+    uint32_t type_count;
+    const char *const *types;
+    LnvResult (*provide)(void *user, const char *type, LnvStrBuf *out);
+    void (*release)(void *user);
+    void *user;
+} LnvDataOffer;
+
+LNV_INLINE LnvDataOffer lnv_data_offer_default(void)
+{
+    LnvDataOffer o;
+    o.size = (uint32_t)sizeof(LnvDataOffer);
+    o.type_count = 0u;
+    o.types = NULL;
+    o.provide = NULL;
+    o.release = NULL;
+    o.user = NULL;
+    return o;
+}
+```
+
+接收 `LnvDataOffer` 的函数都遵守同一条规则：返回 `LNV_OK` 就接管它，以后由框架调用 `release`；返回错误则没有接管，`release` 不会被调用。`types` 数组和字符串在调用时复制。
+
+`text/uri-list` 也可以延迟：`provide` 里才把压缩包里的文件解到临时文件夹。这代替了各平台不一样的“虚拟文件”机制（`CFSTR_FILECONTENTS`、`NSFilePromiseProvider`），第一版不做那些。资源管理器会不会在松手之前就来要文件列表，没有核实（§16.2）。
+
+### 3.2 开始拖动
+
+```c
+/* lunivect/ui_drag.h */
+
+typedef uint32_t LnvUiDragFlags;
+#define LNV_UI_DRAG_STAY_INSIDE 0x1u   /* never leaves this LnvUi: no system drag */
+#define LNV_UI_DRAG_NO_PREVIEW  0x2u
+
+/** Rows [first, first + count) of a list. @stability experimental */
+typedef struct LnvListRange {
+    uint32_t first;
+    uint32_t count;
+} LnvListRange;
+
+/**
+ * The rows that are being dragged. A ListView or TableView fills `ranges` (ascending, not touching), a TreeView fills
+ * `ids` (without items whose parent is dragged too), a TabView one range. Borrowed for the duration of the event.
+ * @stability experimental
+ */
+typedef struct LnvDragItems {
+    LnvUi *ui;                         /* with `list`: the list they come from; NULL: no rows are dragged */
+    LnvNode list;
+    uint32_t count;                    /* rows or ids in total */
+    uint32_t range_count;
+    const LnvListRange *ranges;
+    const uint64_t *ids;               /* `count` ids, or NULL */
+} LnvDragItems;
+
+/** What is dragged. Every pointer except `local` is copied. @stability experimental */
+typedef struct LnvUiDragDesc {
+    uint32_t size;
+    LnvUiDragFlags flags;
+    LnvDragAction allowed;             /* default COPY | MOVE */
+    const char *local_type;            /* a name for `local`, such as "app/track"; targets list it in dropTypes */
+    void *local;                       /* given to targets of this program; must live until onDragFinish */
+    const char *text;                  /* UTF-8 text, or NULL */
+    const char *const *files;          /* absolute UTF-8 paths, or NULL */
+    uint32_t file_count;
+    const LnvDataOffer *offer;         /* more types, made on demand; or NULL */
+    LnvNode preview;                   /* zero: the source itself, or the first dragged rows of a list */
+    LnvVec2 hotspot;                   /* pointer position in the preview, DIP; NAN = where the source was pressed */
+    uint32_t count;                    /* > 1 shows a badge with the number; 0 = the number of dragged rows */
+} LnvUiDragDesc;
+
+LNV_INLINE LnvUiDragDesc lnv_ui_drag_desc_default(void)
+{
+    LnvUiDragDesc d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(LnvUiDragDesc);
+    d.allowed = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    d.hotspot.x = NAN;
+    d.hotspot.y = NAN;
+    return d;
+}
+
+/**
+ * Start dragging. Call it in a handler of onDragPrepare, onDragStart or onLongPress, while the pointer is still down.
+ * The pressed control gets POINTER_CANCEL. `source` gets onDragFinish exactly once, whatever happens.
+ * Without text, files and offer the content can still go to other windows of this program, unless
+ * LNV_UI_DRAG_STAY_INSIDE is set.
+ * @thread owner-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (not enabled, or no pointer is
+ *         down), LNV_ERR_BUSY (a drag is running), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `desc`; takes over `desc->offer` on LNV_OK; borrows `desc->local` until onDragFinish.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc);
+
+/**
+ * Cancel the running drag of this program. Does nothing when there is none.
+ * @thread owner-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @ownership None.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_cancel_drag(LnvUi *ui);
+```
+
+- **`onDragPrepare` 从被按下的节点向上冒泡**，第一个调用 `lnv_ui_start_drag` 的成为来源。没有人调用，就照旧发手势事件，现有应用不受影响。自己要用拖动手势的控件（滑块、分隔条、滚动条、列头、文字选区、`DockSpace` 的分隔线）把它标成已处理，外层的容器就抢不走。自定义控件同样写一行。
+- **阈值**用现有的 `gesture.dragThresholdMouse` 和 `gesture.dragThresholdTouch`。
+- **取消**：Esc、`POINTER_CANCEL`、窗口失去焦点、来源节点被销毁、`lnv_ui_cancel_drag`。Esc 在分发给控件之前截住，不会顺便关掉对话框。
+- **修饰键**：默认动作是同一程序内 `MOVE`、跨程序 `COPY`，来源不允许时取另一个。Windows、Linux：Ctrl 复制，Shift 移动，Ctrl+Shift 链接（[微软的约定](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-dragenter)）。macOS：Option 复制，Command 移动，Control 链接（没有核实）。拖动中按下或松开立即生效，不用移动鼠标。界面内由本框架判断；系统拖动时以系统给的为准。
+
+### 3.3 结束
+
+```c
+/** args of onDragPrepare. @stability experimental */
+typedef struct LnvDragPrepareEventArgs {
+    uint32_t size;
+    LnvPointerType pointer;            /* touch: the finger has rested, see §8 */
+    const LnvDragItems *items;         /* the rows a list would drag; items->list is zero elsewhere */
+} LnvDragPrepareEventArgs;
+
+/** args of onDragFinish. @stability experimental */
+typedef struct LnvDragFinishEventArgs {
+    uint32_t size;
+    LnvDragAction action;              /* what the target did; NONE: nobody took it, or it was cancelled */
+    bool remove_source;                /* the content was copied to its new place: delete the original now */
+    bool cancelled;
+    bool external;                     /* another program took it */
+    bool outside;                      /* released outside every window of this program and not taken */
+    LnvVec2 position;                  /* where it was released, in the source's viewport, DIP; NAN = unknown */
+    LnvResult result;                  /* LNV_OK, or why the system drag failed */
+    const LnvDragItems *items;         /* as the rows are now */
+    const char *local_type;
+    void *local;                       /* may be freed after the handler */
+} LnvDragFinishEventArgs;
+```
+
+`remove_source` 为真要同时满足：动作是 `MOVE`；目标不是同一个列表；目标没有自己搬走。最后一条在 Windows 上按微软的规定判断：`DoDragDrop` 的返回值和 `CFSTR_PERFORMEDDROPEFFECT` 都是 `DROPEFFECT_MOVE` 才由来源删除，否则目标已经搬走了，只报告 `action = MOVE`，应用刷新显示即可。
+
+`outside` 和 `position` 供面板“拖出去变成新窗口”使用（`T5-UI-07`）。Wayland 上位置未知，新窗口由系统放。
+
+### 3.4 预览
+
+- **界面内**：直接画 `preview` 指向的活节点，不截图。列表画前 3 行叠在一起，加数字角标。来源行滚走后，列表多保留这几行不回收。右下角的小图标表示复制、移动、链接或不能放。
+- **系统拖动**：开始拖动时 App 就把预览画进一张不超过 256×256 像素的离屏图，异步读回（读回缓冲已有，`gpu.h`）。鼠标到达窗口边缘时通常已经好了；没好就不带图，不等。Wayland、macOS、Windows 都把图交给系统画，X11 用现有的预览窗口。
+- 应用想画自己的样子：把一个不在树里的节点交给 `preview`。
+
+### 3.5 例子：把图片卡片拖到别的程序
+
+```c
+static LnvResult provide_photo(void *user, const char *type, LnvStrBuf *out)
+{
+    const Photo *photo = (const Photo *)user;
+    if (strcmp(type, "image/png") == 0) return photo_encode_png(photo, out);     /* only now, only if asked */
+    return photo_append_uri(photo, out);                                        /* "text/uri-list" */
+}
+
+static void on_card_drag(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    static const char *const types[] = { "text/uri-list", "image/png" };
+    LnvUiDragDesc d = lnv_ui_drag_desc_default();
+    LnvDataOffer offer = lnv_data_offer_default();
+    offer.types = types;
+    offer.type_count = 2u;
+    offer.provide = provide_photo;
+    offer.user = user;
+    d.offer = &offer;
+    d.allowed = LNV_DRAG_ACTION_COPY;
+    d.local_type = "app/photo";                                                /* the album panel accepts this one */
+    d.local = user;
+    (void)lnv_ui_start_drag(ui, e->current, &d);
+}
+```
+
+`provide` 运行时界面只读（`lnv_ui_begin_read_only_`），和格式化文字的回调同一条规则（2026-12-24 决定）：它可能在粘贴做到一半时被调用。
+
+## 4. 放置目标
+
+### 4.1 属性和事件
+
+所有控件都有两个新属性：
+
+| 属性 | 类型 | 意思 |
+|---|---|---|
+| `dropTypes` | String | 接受的类型，逗号分隔，靠前的优先：`"app/track, text/uri-list, image/*"`。空（默认）就不是目标，拖过它没有任何开销 |
+| `dropActions` | Flags | `copy`、`move`、`link`，默认前两个 |
+
+五个新事件，编号 32–36。25、26 已被组合键占用，`RFC-0025` 原定给捏合等手势的 25–27 因此要改号；这里从 32 开始，把 27–31 留给它。
+
+| 事件 | 发给 | 时机 |
+|---|---|---|
+| `onDragPrepare` | 被按下的节点，向上冒泡 | 要开始拖动 |
+| `onDragOver` | 目标 | 进入、移动、修饰键变化，或者脚下的内容因为滚动变了 |
+| `onDragLeave` | 目标 | 离开、取消、换了目标 |
+| `onDrop` | 目标 | 松开，并且内容已经取到 |
+| `onDragFinish` | 来源 | 结束，恰好一次 |
+
+只写 `dropTypes` 和 `onDrop` 就够用：类型对得上就接受，动作按修饰键。要按位置改变主意，才写 `onDragOver`。
+
+```c
+/** Where in a control something is dropped. @stability experimental */
+typedef uint32_t LnvDropWhere;
+#define LNV_DROP_CONTROL 0u            /* the control as a whole; also a list without rows below the pointer */
+#define LNV_DROP_BEFORE  1u            /* between rows: in front of row `index`; index == row count: at the end */
+#define LNV_DROP_ON      2u            /* on row `index` */
+
+typedef struct LnvDropPlace {
+    LnvDropWhere where;
+    uint32_t index;                    /* row; TreeView: position among the children of `parent` */
+    uint64_t key;                      /* key or id of that row; 0 when there is none */
+    uint64_t parent;                   /* TreeView: id of the parent (LNV_TREE_ROOT_ID = top level) */
+} LnvDropPlace;
+
+typedef uint32_t LnvDragOverFlags;
+#define LNV_DRAG_OVER_ENTERED 0x1u     /* first event for this target */
+#define LNV_DRAG_OVER_DWELL   0x2u     /* the pointer has stayed at this place for 700 ms; sent once per place */
+
+/** args of onDragOver. @stability experimental */
+typedef struct LnvDragOverEventArgs {
+    uint32_t size;
+    LnvDragOverFlags flags;
+    LnvDragAction allowed;             /* what the source and dropActions both allow */
+    LnvDragAction proposed;            /* one of them: from the modifier keys, else the default */
+    LnvKeyMods mods;
+    LnvDropPlace place;
+    const char *type;                  /* the type that will be delivered: first match in dropTypes */
+    const char *const *types;          /* everything on offer */
+    uint32_t type_count;
+    bool external;                     /* comes from another program */
+    const LnvDragItems *items;         /* never NULL; items->ui is NULL unless a list of this program is dragged from */
+    const char *local_type;            /* NULL when it comes from another program */
+    void *local;
+} LnvDragOverEventArgs;
+
+/** args of onDrop. All pointers are valid during the event. @stability experimental */
+typedef struct LnvDropEventArgs {
+    uint32_t size;
+    LnvResult result;                  /* not LNV_OK: the content could not be fetched, there is no data */
+    LnvDragAction action;
+    LnvKeyMods mods;
+    LnvDropPlace place;
+    const char *type;
+    const uint8_t *data;               /* the content; NULL for `local_type` and for rows */
+    size_t data_size;
+    const char *const *files;          /* "text/uri-list": the local files in it, absolute UTF-8 paths */
+    uint32_t file_count;
+    uint32_t skipped;                  /* entries that are not local files, or whose name is not valid Unicode */
+    bool external;                     /* untrusted: comes from another program */
+    const LnvDragItems *items;         /* never NULL, as in onDragOver */
+    const char *local_type;
+    void *local;
+} LnvDropEventArgs;
+
+/**
+ * Decide in a handler of onDragOver or onDrop.
+ * onDragOver: take the drop with `action` (one of `allowed`) and ask for `type` (NULL = as proposed), or refuse it
+ * with LNV_DRAG_ACTION_NONE. After a refusal the parents are asked, unless the handler also sets `handled`.
+ * Without a call the proposed action and type are accepted.
+ * onDrop: LNV_DRAG_ACTION_NONE says that nothing was taken after all; the source then keeps the original.
+ * @thread owner-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (an action or type that is not on offer), LNV_ERR_PRECONDITION (outside
+ *         those two events), LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `type`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type);
+```
+
+`LnvUiEvent.position` 是目标自己坐标系里的位置，和指针事件一样。
+
+### 4.2 找目标
+
+1. 从鼠标下最深的节点往上找，跳过没有 `dropTypes` 的、被禁用的。类型对得上就问 `onDragOver`；拒绝就继续往上。命中测试和指针事件是同一套，弹出层、模态对话框的遮挡规则不变。
+2. `local_type` 参加匹配时排在所有类型前面：同一程序内优先给对象，不经过序列化。
+3. 目标变了，先发旧目标的 `onDragLeave`，再发新目标的带 `ENTERED` 的 `onDragOver`。
+4. 界面在静止的鼠标下变了（滚动、展开、数据变化），下一帧重新找一次。每帧最多一次；松开之前再找一次，保证 `onDrop` 和最后显示的一致。
+
+### 4.3 拖动时的帮助
+
+- **边缘滚动**：鼠标在滚动区边缘 24 DIP 内（区域小于 96 DIP 时取四分之一）开始滚，越靠边越快，最快每秒 1200 DIP。最里层、还能往那个方向滚的先滚。没有目标的滚动区也滚：用户要去的地方可能在下面。滚轮照常可用。
+- **停留**：`TreeView` 上停 700 ms 展开折叠的节点，`TabView` 的标签上停 700 ms 切过去，即使它们自己不接受。应用用 `DWELL` 标志做别的。
+- **高亮**：目标带状态 `LNV_STATE_DROP_TARGET`（`0x100`，主题里叫 `dropTarget`），正被拖走的来源和行带 `LNV_STATE_DRAGGED`（`0x200`，`dragged`）。插入线由拖放的代码统一画，令牌 `drag.lineColor`、`drag.lineWidth`。三套内置主题都给默认样子，应用不用画任何东西。
+- 只在需要时请求帧：滚动中、停留计时中、预览移动时。鼠标不动就不画。
+
+### 4.4 不提供
+
+- **松开之前读内容。** X11、Wayland 上要另走一轮数据传输，慢的来源会让拖动卡顿；浏览器也不允许。`onDragOver` 里能知道类型，不知道文件名。扩展名不对的文件在 `onDrop` 里说明（§16.1 第 2 条）。
+- **松开后弹菜单选动作**（右键拖动）。应用可以在 `onDrop` 里自己开菜单。
+
+### 4.5 例子：文件夹树接受照片和外部文件
+
+```lua
+{ TreeView; id = "folders";
+    dropTypes = "app/photo, text/uri-list";
+    onDragOver = "onFolderOver";
+    onDrop = "onFolderDrop"; };
+```
+
+```c
+static void on_folder_over(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    const LnvDragOverEventArgs *a = (const LnvDragOverEventArgs *)e->args;
+    if (a->place.where != LNV_DROP_ON || album_is_read_only((Album *)user, a->place.key)) {
+        (void)lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL);
+    }
+}
+
+static void on_folder_drop(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)e->args;
+    LnvResult r = a->result;
+    if (r == LNV_OK && a->local != NULL) {
+        r = album_add((Album *)user, a->place.key, (Photo *)a->local);          /* the source removes its own copy */
+    } else if (r == LNV_OK) {
+        r = album_import((Album *)user, a->place.key, a->files, a->file_count); /* start a job; do not block here */
+    }
+    if (r != LNV_OK) (void)lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL);  /* a move must not delete anything */
+}
+```
+
+`onDrop` 里不要等用户（弹对话框再决定）：系统拖动时别的程序正等着答复。先记下内容，返回之后再问。
+
+## 5. 列表
+
+### 5.1 开关
+
+| 控件 | 属性 | 默认 |
+|---|---|---|
+| `ListView`（含网格）、`TableView`、`TreeView`、`TabView` | `canReorder`：Bool，行（标签）可以在自己里面换位置 | false |
+| 前三个 | `dropPlaces`：`before`、`on`、`both` | 列表、表格 `before`，树 `both` |
+
+`canReorder = true` 后，列表自己会拖起选中的行、画插入线、滚动、处理键盘，最后给应用一个 `onDrop`，`items->list` 就是它自己。应用没有另外给内容时，这种拖动只允许 `MOVE`，也不离开窗口。**框架不改应用的数据**：行在应用的模型里，只有应用能移动。`both` 时一行的上下各四分之一是“之间”，中间一半是“之上”。
+
+跨控件不需要另外的开关：来源列表的 `onDragPrepare` 里给出内容，目标列表写 `dropTypes`。同时要重排和拖出去，就两样都写；列表会把 `items` 补上。
+
+```c
+/**
+ * Move rows of an array the way a drop asks for, and report every step so that lists keep selection and position.
+ * `to_index` counts rows before the move, as LnvDropPlace does. With more than 16 ranges the array is rebuilt in
+ * one go and reported as LNV_LIST_CHANGE_RESET.
+ * @thread any-thread (the thread that owns the model)
+ * @return LNV_OK (also when nothing changes), LNV_ERR_INVALID_ARGUMENT (ranges not ascending or outside `count`),
+ *         LNV_ERR_OUT_OF_MEMORY (nothing was moved), LNV_ERR_OVERFLOW.
+ * @ownership Borrows all arguments; `allocator` NULL = default, used for a temporary copy.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count,
+                                      const LnvListRange *ranges, uint32_t range_count, uint32_t to_index,
+                                      LnvListModelChangedFn changed, void *changed_user,
+                                      const LnvAllocator *allocator);
+
+/**
+ * Move the selected rows by `steps` places (negative: up), exactly as a drop would: the list gets onDrop. For buttons
+ * and menu items "move up / move down", which users who cannot drag need. TabView: the selected tab.
+ * @thread owner-thread
+ * @return LNV_OK (also at the end, where nothing moves), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION (canReorder is off), LNV_ERR_BUSY (a drag is running), LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps);
+```
+
+`lnv_list_move_items` 存在的理由：多个区间一起移动时，每一步都会改变后面的下标，而模型的 `MOVE` 用的是“拿走之后”的下标。这段换算每个应用都会写错一次。
+
+### 5.2 例子：播放列表
+
+```lua
+{ ListView; id = "queue";
+    selectionMode = "multiple";
+    canReorder = true;
+    dropTypes = "app/track, text/uri-list";
+    onDrop = "onQueueDrop"; };
+```
+
+```c
+static void on_queue_drop(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)e->args;
+    Queue *q = (Queue *)user;
+    uint32_t at = a->place.where == LNV_DROP_BEFORE ? a->place.index : q->count;
+    if (a->result != LNV_OK) return;
+    if (a->items->ui == ui && a->items->list.id == e->current.id) {             /* reorder: mouse, keyboard or menu */
+        (void)lnv_list_move_items(q->tracks, sizeof(q->tracks[0]), q->count, a->items->ranges,
+                                  a->items->range_count, at, q->changed, q->changed_user, NULL);
+    } else if (a->file_count > 0u) {                                            /* from the file manager */
+        (void)queue_insert_files(q, at, a->files, a->file_count);
+    } else if (a->items->range_count > 0u) {                                    /* from the library list */
+        (void)queue_insert_tracks(q, at, (const Library *)a->local, a->items);
+    }
+}
+```
+
+### 5.3 行为
+
+- **多选**：按下已经选中的行时先不动选择，松开且没有拖动才变成单选。现在是按下就变（`widget_list_view.c`），多行拖不动。只限鼠标、没有按修饰键的时候；触摸和键盘不变。按下没有选中的行：先选中它，再拖它一行。`selectionMode = "none"` 的列表也能拖。
+- **大列表**：`ranges` 直接借用选择集里的区间，选中 1000 万行仍然只有一个区间，不逐行调用应用。超过 16 个区间的移动以 `RESET` 通知，之后靠键恢复选择，沿用现有的 4096 行上限（`KI-049`）。
+- **数据在拖动中变化**：插入、删除、移动时，区间和插入位置跟着调整，用的是选择集现有的那段代码。`RESET` 后用键找不回来的，取消拖动。
+- **放回原处**（移动后顺序不变）不发 `onDrop`。
+- **树**：拖一个节点就是拖整棵子树，所以同时选中的下级不重复列出。不能放进自己或自己的下级，不用应用检查。放在展开的节点下边缘是“成为第一个孩子”；放在一组最后一行的下边缘时，鼠标越靠左，层级越高。
+- **标签**：`TabView` 在自己的标签栏里换位置，拖动的标签跟着鼠标，别的标签让开。拖到另一组、拖出去成为窗口是 `DockSpace` 的事（`T5-UI-07`），它用本文的机制：`local_type` 加 `outside`。
+- 网格里“之间”按阅读顺序算，插入线是竖的。
+
+自定义的列表控件也能用同一套：
+
+```c
+/* lunivect/ui.h, at the end of LnvWidgetCallbacks (checked via LNV_DESC_HAS) */
+
+    /* Fill `out` with the rows a drag from `local_point` would take; the arrays stay valid until the model or the
+     * selection changes. false = not on a row. */
+    bool (*drag_items)(const LnvWidgetSelf *self, LnvVec2 local_point, LnvDragItems *out);
+    /* The place a drop at `local_point` would go to, and where to draw the insertion line or the highlight
+     * (node-local DIP). false = the control as a whole. */
+    bool (*drop_place)(const LnvWidgetSelf *self, LnvVec2 local_point, LnvDropPlace *out, LnvRect *out_mark);
+```
+
+## 6. 和系统连接
+
+### 6.1 接收：平台到界面
+
+```c
+/* lunivect/core/transfer.h */
+
+typedef uint32_t LnvDropPhase;
+#define LNV_DROP_PHASE_OVER  0u        /* entered, moved, or the modifier keys changed */
+#define LNV_DROP_PHASE_LEAVE 1u        /* left the window, or cancelled */
+#define LNV_DROP_PHASE_DROP  2u        /* released, and the content is here (or has failed) */
+
+/** A drag of the system over a window. Pointers are valid during the call. @stability experimental */
+typedef struct LnvDropInput {
+    uint32_t size;
+    LnvDropPhase phase;
+    uint64_t window_id;
+    LnvVec2 position;                  /* in the window, DIP */
+    LnvKeyMods mods;
+    LnvDragAction allowed;             /* by the source; COPY when the system does not tell */
+    LnvDragAction proposed;
+    const char *const *types;          /* MIME types, best first */
+    uint32_t type_count;
+    void *session;                     /* LnvDragDesc.session when this program started the drag, else NULL */
+    /* DROP: the content of the type that the last reply asked for */
+    LnvResult result;
+    const char *type;
+    const uint8_t *data;
+    size_t data_size;
+    const char *const *files;          /* "text/uri-list": local files, checked, absolute UTF-8 paths */
+    uint32_t file_count;
+    uint32_t skipped;
+} LnvDropInput;
+
+/** The answer. OVER: action NONE refuses; `type` is an index into types. DROP: what was done. @stability experimental */
+typedef struct LnvDropReply {
+    LnvDragAction action;
+    uint32_t type;
+} LnvDropReply;
+
+/** @stability experimental */
+typedef void (*LnvDropFn)(void *user, const LnvDropInput *in, LnvDropReply *out);
+
+/* lunivect/platform.h */
+
+/**
+ * Receive drags from the system on all windows, with types, actions and the possibility to refuse.
+ * The answer is given during the call, because Windows and macOS want it at once. Replaces the simpler reception of
+ * the windowing library: while a handler is set, LNV_EVENT_DROP_* events are not produced.
+ * `fn` runs inside lnv_platform_poll / _wait, and on Windows also inside lnv_platform_start_drag.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (no such system, or the host backend),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `user` until `fn` is NULL or the platform is destroyed.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn fn, void *user);
+```
+
+用同步回调而不是 `LnvEvent`，因为 `IDropTarget::DragOver` 和 `draggingUpdated:` 必须在返回时给出答案；排进队列再答，光标总是慢一步，SDL 固定回答“复制”就是这个原因。应用一般看不到这个接口，由 App 接到 `LnvUi`。
+
+松手之后平台自己取内容，取到（或失败）才以 `DROP` 通知，应用不用写异步代码：
+
+- **X11、Wayland**：不阻塞，在事件循环里分段收（X11 的 INCR，Wayland 的非阻塞管道）。连续 5 秒没有新数据就放弃，`result = LNV_ERR_TIMEOUT`。这期间插入位置跟着列表变化调整；目标被销毁就拒绝。
+- **Windows、macOS**：在系统的回调里同步取。对方生成得慢，我们的界面也会等，Qt 同样如此。Windows 允许来源声明[可以在后台线程取](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#dragging-and-dropping-shell-objects-asynchronously)；以后支持它不用改接口，第一版不做。
+- 超过 64 MiB 的内容拒绝，不截断。
+
+**旧事件 `LNV_EVENT_DROP_*`**：没有打开拖放的程序完全照旧。打开之后默认不再产生，没有控件接受的内容就拒绝，光标如实显示。还有旧代码的应用带上 `LNV_APP_DRAG_DROP_OLD_EVENTS`：没有控件接受的文件和文字，由 App 答“复制”，松开后按原来的顺序产生旧事件。把 `dropTypes` 写在根控件上是等价的新写法。
+
+### 6.2 交给系统
+
+在 `LnvDragDesc` 末尾加两个字段（按 `size` 判断有没有，旧程序不受影响）：
+
+```c
+    const LnvDataOffer *offer;            /* default NULL; content made on demand, taken over on LNV_OK */
+    void *session;                        /* default NULL; comes back in LnvDropInput.session */
+```
+
+`LnvDragOutEventData` 的尾部填充里加一个 `bool remove_source`，意思同 §3.3，大小仍是 24 字节。
+
+过程：
+
+1. 指针离开客户区，或者系统能告诉我们鼠标下是别的窗口（Windows、X11、macOS；Wayland 不能）。
+2. 等本次 `lnv_ui_update` 结束，App 才调用 `lnv_platform_start_drag`：`DoDragDrop` 会一直占住线程，不能在事件处理函数中间进去。
+3. 没有给别的程序的内容时，用私有类型 `application/x-lunivect-drag` 占位，别的程序不认识，自己的其他窗口靠 `session` 认出来。带 `STAY_INSIDE` 的不走这一步，光标显示“不能放”。
+4. 启动失败（没有这个能力、X11 上抢不到指针）就留在界面内继续拖，不报错。
+
+| | 需要什么 | 说明 |
+|---|---|---|
+| Windows | OLE 单线程套间，鼠标键按着 | [触摸和笔不能从自己的处理函数里启动](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-dodragdrop)，要等系统合成的鼠标消息；第一版触摸和笔留在窗口内 |
+| macOS | 按下时的 `NSEvent` | 现有代码已经保存（`drag_out_cocoa.m:698`）。拖了一段之后再用它启动，没有核实 |
+| X11 | 指针捕获 | 现有代码；先放开 SDL 的捕获再抢，没有核实 |
+| Wayland | [按下时的序号，并且按键还按着](https://wayland.app/protocols/wayland#wl_data_device:request:start_drag) | 现有代码已经跟踪真实的按下序号 |
+
+**Windows 上拖动期间继续画。** 现在 `DoDragDrop` 期间整个程序不出新帧，插入线和边缘滚动就看不到。做法：复用缩放窗口时的那条路（`lnv_platform_set_live_resize_callback`），由定时器以及 `QueryContinueDrag`、`GiveFeedback`、`DragOver` 三个回调驱动，每个刷新周期最多一帧。`DoDragDrop` 的循环会不会分发定时器消息、鼠标不动时多久回调一次，没有核实：微软只写了鼠标和按键变化时回调，在没有输入的窗口站里它根本不进入回调（实测）。这是第 5 个 PR 的第一个探针（§16.2）。
+
+### 6.3 各平台怎么接收
+
+| | 做法 | 来源不可信时要防的 |
+|---|---|---|
+| Windows | 自己的 `IDropTarget`，关掉 SDL 的（`SDL_SetEventEnabled(SDL_EVENT_DROP_FILE / DROP_TEXT, false)`）。COM 的写法沿用 `drag_out_win32.c` | `CF_HDROP` 的偏移和结尾、`HTML Format` 的偏移、`HGLOBAL` 的实际大小、非法 UTF-16 |
+| macOS | 给窗口的内容视图接上 `NSDraggingDestination`。SDL 的窗口类已经实现了一份，覆盖它的办法（运行时子类，或在内容视图上登记）没有核实 | 类型数量和长度、URL 指向的位置 |
+| X11 | 用现有的事件钩子先于 SDL 处理 `Xdnd*` 消息。和对外拖放共用 INCR 与超时代码 | 窗口随时消失、类型列表过长、`XdndTypeList` 不是 `ATOM`、伪造的 `ClientMessage`、INCR 声称的大小 |
+| Wayland | 扩展 `drag_out_wayland.c` 自己的 `wl_data_device`：它已经收到全部外来的 `offer`，现在只用来认自己的拖动 | 对端不关管道、类型过多；SDL 那一份 `wl_data_device` 也会答复，每次移动都要在它之后再答一次（现有做法） |
+| 宿主后端 | 宿主直接调用 `lnv_ui_drop_input`（§6.5） | 宿主负责，上限照样检查 |
+
+别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 验证过再放开。文字、图片没有这个问题：答复来源之前内容已经在手里。
+
+### 6.4 自己的数据认得出来
+
+拖动从本程序的一个窗口到另一个窗口时，`session` 不为空，目标直接得到 `local`、`items` 和 `provide`，不经过系统传数据，也不受 64 MiB 限制。两个窗口的 `LnvUi` 在同一线程时才这样；不在同一线程就按外来的处理。
+
+### 6.5 给宿主的接口
+
+App 用的就是这些，嵌入式宿主可以自己接：
+
+```c
+/* lunivect/ui_drag.h */
+
+/** What the system can do for a drag. All functions run on the owner thread. @stability experimental */
+typedef struct LnvUiDragHost {
+    uint32_t size;
+    void *user;
+    /* A drag has begun that may leave the window: get its picture ready with lnv_ui_draw_drag_image. Optional. */
+    void (*prepare)(void *user, LnvViewportId viewport);
+    /* The pointer has left the window: go on as a drag of the system. Called after lnv_ui_update. The host takes over
+     * `offer`; it owns nothing after an error, and the drag then goes on inside. */
+    LnvResult (*start)(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed,
+                       void *session, uint64_t *out_drag_id);
+    void (*cancel)(void *user, uint64_t drag_id);
+} LnvUiDragHost;
+
+/**
+ * Turn on drag and drop inside `ui`; with `host` also to other windows and programs.
+ * @thread owner-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `host` (may be NULL); borrows `host->user` until the UI is destroyed.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host);
+
+/**
+ * Give the UI a drag of the system over one of its viewports. `in->position` is relative to the viewport.
+ * @thread owner-thread (not inside lnv_ui_update or lnv_ui_draw)
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (viewport), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION (not enabled, or called inside an update), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ *         `out` is NONE after an error.
+ * @ownership Borrows `in`; writes `out`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInput *in, LnvDropReply *out);
+
+/**
+ * Tell the UI how the drag ended that LnvUiDragHost.start began. The source gets onDragFinish.
+ * @thread owner-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (no such drag), LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `end`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end);
+
+/**
+ * Draw the picture of the running drag with its top left corner at the origin. `canvas` NULL only measures.
+ * @thread owner-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (no drag, or no picture), LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `canvas`; writes `out_size` and `out_hotspot` in DIP.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size, LnvVec2 *out_hotspot);
+```
+
+## 7. 剪贴板
+
+### 7.1 复制时只登记类型
+
+```c
+/* lunivect/platform.h */
+
+/**
+ * Put content on the clipboard that is made when somebody pastes it. Replaces the clipboard.
+ * Ownership ends, and offer->release runs, when another program copies something, at the next clipboard_set_* or
+ * _clear, or when the platform is destroyed. lnv_platform_destroy first makes the content that has not been asked for,
+ * as lnv_platform_clipboard_flush does. Where the system or host cannot ask later, everything is made at once.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_BUSY (another program holds the clipboard),
+ *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
+ * @ownership Copies the type names; takes over `offer` on LNV_OK, else leaves it to the caller.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataOffer *offer);
+
+/**
+ * Make all content of the offer on the clipboard now, so that it stays when the program ends. Does nothing when the
+ * clipboard belongs to somebody else. Types that fail or pass 64 MiB in total are dropped, the others stay.
+ * @thread platform-thread (blocks while the content is made; on X11 up to 1 s for the clipboard manager)
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (Wayland; X11 without a clipboard manager: nothing can keep it),
+ *         LNV_ERR_TIMEOUT, LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_WRONG_THREAD.
+ * @ownership None.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_flush(LnvPlatform *platform);
+
+/** `data` is valid during the call. result is LNV_OK, or why there is no data. @stability experimental */
+typedef void (*LnvClipboardReadFn)(void *user, LnvResult result, const char *type, const uint8_t *data, size_t size);
+
+/**
+ * Read the clipboard without waiting: `fn` runs exactly once from a later lnv_platform_poll / _wait, also after
+ * lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is destroyed.
+ * `type` may end in "/" + "*", such as "image/" + "*": the first one on the clipboard is read.
+ * `fn` gets LNV_ERR_NOT_FOUND, LNV_ERR_TIMEOUT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_CANCELLED or LNV_ERR_IO on failure.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `type`; borrows `user` until `fn` has run. `out_read_id` may be NULL.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *type,
+                                                    LnvClipboardReadFn fn, void *user, uint64_t *out_read_id);
+
+/** @thread platform-thread @ownership None. @return LNV_OK, LNV_ERR_NOT_FOUND (it has already ended),
+ *  LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD. @stability experimental */
+LNV_API LnvResult lnv_platform_clipboard_cancel_read(LnvPlatform *platform, uint64_t read_id);
+```
+
+```c
+static LnvResult provide_cells(void *user, const char *type, LnvStrBuf *out)
+{
+    const CellCopy *c = (const CellCopy *)user;      /* an immutable copy of the selection, made when copying */
+    if (strcmp(type, "text/html") == 0) return cells_write_html(c, out);
+    if (strcmp(type, "text/csv") == 0) return cells_write_csv(c, out);
+    return cells_write_text(c, out);
+}
+
+static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
+{
+    static const char *const types[] = { "text/html", "text/csv", "text/plain" };
+    LnvDataOffer o = lnv_data_offer_default();
+    LnvResult r;
+    o.types = types;
+    o.type_count = 3u;
+    o.provide = provide_cells;
+    o.release = cells_free;
+    o.user = cells_copy(sheet);
+    if (o.user == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    r = lnv_platform_clipboard_set_offer(platform, &o);
+    if (r != LNV_OK) cells_free(o.user);
+    return r;
+}
+```
+
+粘贴可能在几分钟以后，那时用户已经改了文档。所以 `user` 里要放复制那一刻的内容（或者能还原它的版本号），不能直接指向正在编辑的数据。指南里把这一条放在第一句。
+
+`lnv_platform_clipboard_set_data` 保留：内容小、已经是成品时用它更快。微软测得[100 KiB 以下的成品数据，延迟提供反而更慢](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-operations#delayed-rendering)。两者在平台里是同一条路：`set_data` 就是“内容已经准备好的 offer”。
+
+### 7.2 各平台
+
+| | 按需生成 | 退出后还在吗 | 不卡界面地读 |
+|---|---|---|---|
+| Windows | `SetClipboardData(格式, NULL)`，收到 `WM_RENDERFORMAT` 时生成。现有的纯消息窗口就能收到（实测） | 在。销毁窗口时系统发 `WM_RENDERALLFORMATS`，那时全部生成（实测可行）；我们在 `lnv_platform_destroy` 里主动做 | 工作线程打开剪贴板读。对方生成得慢时最多等 30 秒，然后得到 `ERROR_TIMEOUT`（实测 30.0 秒） |
+| macOS | `NSPasteboardItemDataProvider`，SDL 已经在用（`SDL_cocoaclipboard.m:31–264`） | 主动写入全部内容后在。苹果只说[经 `terminate:` 退出时可能会来要](https://developer.apple.com/documentation/objectivec/nsobject-swift.class/pasteboard:providedatafortype:)，所以不依赖它 | `NSPasteboard` 能不能在别的线程读，没有核实；不能就仍在主线程读，仅此平台会等 |
+| X11 | 协议本来如此 | 要有剪贴板管理器接手（[`SAVE_TARGETS`](https://www.freedesktop.org/specifications/clipboard-manager-spec/)）；SDL 没有做，自己做 | 自己收，INCR，5 秒没有进展才放弃 |
+| Wayland | 协议本来如此 | 协议没有办法；有的桌面自带管理器会提前读走 | 自己的 `wl_data_offer`，非阻塞管道 |
+| Android | 第一版立即生成 | 在 | 同步读，系统服务很快 |
+| 宿主后端 | 立即生成，调用现有的 `set_clipboard_data` | 由宿主决定 | 调用现有的 `get_clipboard_data`，下一次 poll 通知 |
+
+- **生成失败**：Windows 上对方得到空结果，格式仍然列着，下次还会再来要（实测）。所以 `provide` 失败不清空剪贴板。
+- **生成太慢**：Windows 上 30 秒后对方放弃；别的平台由对方决定。`provide` 占着我们的界面线程。要花几秒的内容，应用应该在复制时就用工作线程准备。
+- **剪贴板历史、远程桌面**这类程序会在复制之后马上把常见格式都读一遍，那时延迟提供省不了时间（Win+V 读哪些格式，没有核实）。
+- **X11 不再经过 SDL**：用 `drag_out_x11.c` 的选区收发代码处理 `CLIPBOARD`，§1 的两个问题（清空别人的剪贴板、大数据不分段）随之消失。Wayland 同理。
+
+### 7.3 文件和 HTML
+
+剪贴板和拖放共用一张“类型 ↔ 系统格式”的表。现在拖出有 `CF_HDROP`，剪贴板没有，所以从资源管理器复制的文件粘贴不进来。这次补齐：
+
+| 类型 | Windows | macOS | X11、Wayland |
+|---|---|---|---|
+| `text/plain` | `CF_UNICODETEXT` | `public.utf8-plain-text` | 原样，另加 `UTF8_STRING` |
+| `text/uri-list` | `CF_HDROP`（只含本地文件时） | `public.file-url` | 原样 |
+| `text/html` | `HTML Format`，解决 `KI-185` | `public.html` | 原样 |
+| 图片 | 现有的 PNG、BMP 规则 | 现有 | 原样 |
+
+`text/uri-list` 的编码、解码用 `RFC-0039` 的 `lunivect/core/url.h`。
+
+### 7.4 文字控件
+
+`TextField`、`TextArea`、`RichText` 的复制粘贴不变，仍走 `LnvUiHostServices` 的文字接口。改两处：粘贴时用 `lnv_ui_begin_read_only_` 包住（内容可能来自本程序自己的 `provide`）；拖动支持见 §8.4。
+
+## 8. 触摸、键盘、读屏、文字
+
+### 8.1 触摸
+
+- 手指**长按 500 ms** 提起，再移动就是拖动；没到时间就移动是滚动（`RFC-0025` §8.2）。长按时先问 `onDragPrepare`：没人提供内容就照旧发 `onLongPress`；有人提供，就提起预览。提起之后没有移动就松开，取消拖动并补发 `onLongPress`，所以同一行可以既能拖又有长按菜单。
+- 预览放在手指上方 24 DIP，不被挡住。拖动期间滚动区不再跟手，只有边缘滚动。第二根手指不影响拖动。
+- 笔按鼠标处理：超过阈值就拖。
+- `TextArea` 里长按仍然是选词。
+- **跨应用拖放不进 1.0**（Android、iOS）。Android 从 7.0 起[只能传 `content:` 地址，接收方要临时申请权限](https://developer.android.com/develop/ui/views/touch-and-input/drag-drop/multi-window)，发送方要自带 `ContentProvider`；iOS 要接 [`UIDragInteraction` / `UIDropInteraction`](https://developer.apple.com/documentation/uikit/drag-and-drop)，我们没有 Mac，验证很慢。接口不用变：两个系统都是“先给类型，松开才取内容”，和 `LnvDataOffer`、`LnvDropInput` 对得上。应用内的拖动两个系统都有。
+
+### 8.2 键盘
+
+拖动必须有不拖的办法。[WCAG 2.5.7](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html)（AA）还要求用指针也能不拖着完成，只有键盘不够。
+
+- `canReorder` 的列表：**Alt+↑ / Alt+↓** 移动选中的行；网格和横向列表另有 Alt+← / →；树的 Alt+← / → 改层级（成为上一个兄弟的孩子，或提升一级）；`TabView` 用 Alt+← / →，和 `TableView` 列头现在的键一致。连续多选分散的行时，第一次先合拢成一块。
+- 键盘、`lnv_ui_move_selected`、读屏动作、鼠标都走同一条路，应用只写一个 `onDrop`。
+- 菜单项或按钮“上移、下移”用 `lnv_ui_move_selected`，这是满足 2.5.7 的最简单写法，指南里给例子。
+- 跨控件、跨程序：剪切和粘贴。应用把两边都接到 `LnvDataOffer`，拖放和剪贴板共用一个 `provide`。
+- **不做**“按空格提起、方向键选目标、回车放下”的模式：要在所有目标之间定义顺序，用户也很少知道有它。
+
+### 8.3 读屏
+
+- 两个新的语义动作 `LNV_SEM_ACTION_MOVE_BACKWARD`（`0x800`）、`LNV_SEM_ACTION_MOVE_FORWARD`（`0x1000`），`canReorder` 的行和标签带上它们，效果同 Alt+方向键。
+- 用现有的 `lnv_ui_semantic_announce` 播报（`LNV_LIVE_POLITE`）：移动后的位置、放下的结果、取消。新增 4 条内置文字（`LNV_UI_STR_*` 8–11，可以翻译）：`"Moved to {0} of {1}"`、`"Dropped {0} items"`、`"Cannot drop here"`、`"Drag cancelled"`。鼠标拖动时只播报结果，不逐行播报。
+- [UIA 的 Drag / DropTarget 模式](https://learn.microsoft.com/en-us/windows/win32/winauto/ui-automation-support-for-drag-and-drop)第一版不做：它只描述状态，不能替用户完成拖动。
+
+### 8.4 文字框
+
+最后一个 PR，可以单独砍掉：
+
+- `TextField`、`TextArea` 默认接受 `text/plain`：插入符跟着鼠标走，放在鼠标处，作为一步撤销。只读、禁用、密码框不接受。
+- 从选区里按下并拖动，是拖文字；按下后不动就松开，才取消选区。同一个框里默认移动，拖出去默认复制。密码框不能拖出。
+- 属性 `textDrag`：Bool，默认 true。
+
+## 9. 线程、所有权、重入
+
+| 对象 | 谁拥有 | 何时释放 |
+|---|---|---|
+| `LnvUiDragDesc` 里的字符串、路径 | 复制进会话 | `onDragFinish` 之后 |
+| `LnvDataOffer.user` | 框架（返回 `LNV_OK` 起） | `release`，恰好一次，在平台线程。拖动：`onDragFinish` 之后；剪贴板：失去所有权时 |
+| `LnvUiDragDesc.local` | 应用 | 应用自己，不早于 `onDragFinish` |
+| 事件参数里的全部指针 | 框架 | 事件处理函数返回时 |
+| 收到的内容 | 平台 | `LnvDropFn`、`LnvClipboardReadFn` 返回时 |
+| 系统的外壳对象（COM、AppKit、`wl_data_source`） | 系统 | 随系统；只持有带锁的载荷指针，载荷先走则回答失败（`RFC-0026` §4.2 的协议不变） |
+
+- **全部回调都在平台线程**，也就是界面线程。Wayland 的写管道工作线程不直接调用 `provide`：平台线程先生成好，再交给它写。macOS 会不会在别的线程来要内容，没有核实；会的话同步转回主线程。
+- **`provide` 期间界面只读**：改节点、属性、剪贴板、拖动都返回 `LNV_ERR_PRECONDITION`。
+- **`onDragOver`、`onDrop` 里可以改界面**，和别的事件一样，也可以销毁来源或目标。
+- Windows 的 `DoDragDrop` 占住线程期间，事件从它的回调里进来，不在 `lnv_ui_update` 里面（§6.2 第 2 步）。期间再调用 `lnv_platform_start_drag` 返回 `LNV_ERR_BUSY`（现有行为）。
+- 一个 `LnvPlatform` 同时只有一个对外拖动，一个 `LnvUi` 同时只有一个拖动。
+- 销毁 `LnvUi` 或窗口时正在拖：取消，`onDragFinish` 在销毁之前发出。
+
+## 10. 错误码与上限
+
+不新增错误码。
+
+| 上限 | 值 | 超出时 |
+|---|---|---|
+| 类型个数 | 64 | 自己提供：`LIMIT_EXCEEDED`；外来的：只看前 64 个 |
+| 类型名 | 128 字节 ASCII | 自己：`INVALID_ARGUMENT`；外来的：跳过 |
+| 一份内容 | 64 MiB | 整份拒绝，`result = LIMIT_EXCEEDED`，不截断 |
+| 文件个数，拖出和拖入 | 65 536（现在拖出是 4096） | 同上 |
+| 文件列表总字节 | 16 MiB | 同上 |
+| 一个路径 | 4096 字节 | 跳过，计入 `skipped` |
+| `dropTypes` | 32 项、2 KiB | 设置属性时 `LIMIT_EXCEEDED` |
+| 没有新数据的等待 | 5 秒 | `result = TIMEOUT` |
+| 预览 | 256×256 像素 | 按比例缩小 |
+| 同时进行的剪贴板读取 | 8 | `LIMIT_EXCEEDED` |
+
+**外来内容的检查**，全部在平台层，界面拿到的已经是干净的：文字里非法的 UTF-8 换成 U+FFFD，在第一个 NUL 处结束；文件必须是绝对路径、名字是合法 Unicode，不检查是否存在；带主机名的 `file:` 地址只认空和 `localhost`；图片和其他类型原样给应用，由解码器自己防。来源不可信这件事用 `external` 告诉应用。
+
+## 11. 平台支持
+
+“有”指系统提供、本文会做；标 ? 的没有核实。
+
+| | Windows | macOS | X11 | Wayland | Android、iOS |
+|---|---|---|---|---|---|
+| 窗口内拖动、列表重排 | 有 | 有 | 有 | 有 | 有（长按） |
+| 本程序的窗口之间 | 有 | 有 | 有 | 有 | — |
+| 从别的程序拖入：拖动中知道类型、位置、修饰键 | 有 | 有 | 有；修饰键要自己查 | 有；修饰键由合成器换算成动作 | 1.0 不做 |
+| 来源允许哪些动作 | 有 | 有 | 看来源填不填 `XdndActionList` | 有 | — |
+| 拒绝，光标如实显示 | 有 | 有 | 有 | 有 | — |
+| 拖到别的程序，内容按需生成 | 有 | 有 | 有 | 有 | — |
+| 收大内容不卡界面 | 没有（同步） | 没有（同步） | 有 | 有 | — |
+| 知道对方是否自己搬走了 | 有 | ? | 没有 | 没有 | — |
+| 拖动期间界面照常画 | ?（§6.2） | 有 ? | 有 | 有 | 有 |
+| 用触摸拖出窗口 | 第一版没有 | — | ? | ? | — |
+| 延迟的剪贴板 | 有 | 有 | 有 | 有 | 立即生成 |
+| 退出后内容还在 | 有 | 有 | 有剪贴板管理器时 | 没有 | 有 |
+| 不卡界面地读剪贴板 | 有 | ? | 有 | 有 | 有 |
+
+XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有核实。
+
+## 12. 体积
+
+没有调用 `lnv_app_enable_drag_drop` 或 `lnv_ui_enable_drag_drop` 的程序不包含这些代码：打开函数往 `LnvUi`、`LnvPlatform` 里装一张函数表，界面和平台只在表不为空时调用（和 `text_area_read_prop_text` 相同的办法），链接器去掉没有引用的部分。留下的是判断和属性、事件的登记，预算 0.5 KB。延迟剪贴板的函数也各自只在被调用时链接。
+
+预算（x64、MSVC Release，代码加只读数据）。参照现有的目标文件：`ui_scrollbar.c` 525 行 9.9 KB，`drag_out.c` 1087 行 13.4 KB，`drag_out_win32.c` 1454 行 10.7 KB，`clipboard_win32.c` 1126 行 12.1 KB。
+
+| 部分 | 预算 |
+|---|---|
+| 没有打开的程序 | 0.5 KB |
+| 界面内拖动：会话、找目标、预览、滚动、停留（`ui_drag.c`） | 12 KB |
+| 列表共用部分：插入线、多选、键盘、播报（`ui_drag_list.c`、`list_move.c`） | 7 KB |
+| 每种列表的两个回调（用到该控件就有，不论是否打开） | 各 0.7 KB |
+| App：预览截图、交给系统、`DoDragDrop` 期间出帧 | 4 KB |
+| 平台接收：Windows / macOS / X11 / Wayland | 7 / 5 / 8 / 5 KB |
+| 延迟剪贴板和不等待的读取：Windows | 4 KB |
+| 同上：X11 / Wayland / macOS | 4 / 5 / 2 KB |
+| 文字框 | 3 KB |
+
+典型合计（Windows）：只在窗口内重排列表 **约 20 KB**；加上和别的程序互拖 **约 31 KB**，并且要用到现有的拖出代码 24 KB；再加剪贴板和文字框 **约 38 KB**；只用延迟剪贴板 **约 4 KB**。每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因；第 2 个 PR 加一项检查：最小程序和 `player-demo` 的链接映射里不能出现 `lnv_uidrag_`。
+
+运行时：没有拖动时每个指针事件多一次指针判断；拖动时每帧一次命中测试，不分配内存（会话、参数和预览行在开始时分配好）。
+
+## 13. 与 Qt 对照
+
+| Qt 6 | 有 | 没有或不同，为什么 |
+|---|---|---|
+| [`QDrag`](https://doc.qt.io/qt-6/qdrag.html) | `lnv_ui_start_drag`：图、热点、允许的动作、取消、结果 | `exec` 要等到结束才返回，在 Windows 上占住事件循环；我们不等，结果用 `onDragFinish`。自定义光标图：预览角标代替。`targetChanged`：来源不需要知道 |
+| [`QMimeData`](https://doc.qt.io/qt-6/qmimedata.html) | `LnvDataOffer`；延迟提供在 Qt 里要继承并重写 `retrieveData` | 颜色、图片的专用取值函数：按 MIME 类型取 |
+| [拖放事件](https://doc.qt.io/qt-6/dnd.html) | 进入、移动、离开、放下；改动作；向上找父控件 | 松开前读内容：§4.4 |
+| `QAbstractItemView` | `canReorder`、`dropPlaces`、插入线、边缘滚动、键盘移动。Qt 没有现成的键盘移动 | Qt 要给模型写 `mimeData`、`dropMimeData`、`removeRows`，行要先序列化再解析；我们直接给下标区间 |
+| `QTabBar::movable` | `TabView` 的 `canReorder` | — |
+| QML [`DropArea`](https://doc.qt.io/qt-6/qml-qtquick-droparea.html)、`DragHandler` | `dropTypes`（相当于 `keys`）、五个事件 | 用手势直接拖动控件本身的 `DragHandler`：现有的 `onDragMove` |
+| 自动展开、弹簧加载 | 树和标签自带 | — |
+| `QWindowsMimeConverter`、`QUtiMimeConverter` | §7.3 的内置表 | 应用自定义的转换：没有需求 |
+| [`QClipboard`](https://doc.qt.io/qt-6/qclipboard.html) | 延迟提供、退出时保留、不等待地读取（Qt 没有最后一项） | X11 的鼠标选区（`Selection`）：另立任务，中键粘贴 |
+
+## 14. 测试
+
+都不碰真实桌面：
+
+1. **界面内**（`tests/ui`，合成指针事件）：状态图的每条边；阈值两侧；每种取消方式之后来源恰好收到一次 `onDragFinish`；拖动中销毁来源、目标、对话框、整个 `LnvUi`；来源行滚出并被回收；目标拒绝后找到父节点；停留、边缘滚动的速度和时间（假时钟）；修饰键不动鼠标就生效；拖动中每帧零分配。
+2. **列表**：`lnv_list_move_items` 对照逐个移动的参照实现，随机 10 万次；每一步的通知重放到另一份数据上结果相同；1000 万行选中一半；拖动中插入、删除、`RESET`；树不能进自己的下级；键盘、`lnv_ui_move_selected`、鼠标三条路得到相同的 `onDrop`。
+3. **两个 `LnvUi` 加一个假宿主**：假宿主实现 `LnvUiDragHost`，把一个界面的拖动送进另一个的 `lnv_ui_drop_input`，覆盖“离开窗口、经过别处、回来、放下”。
+4. **Windows 接收**：测试自己造 `IDataObject`，直接调用 `IDropTarget` 的四个方法，不调用 `DoDragDrop`。包括声称的大小和实际不符、`GetData` 失败、优化的移动的四种返回组合。
+5. **Windows 剪贴板**：扩展现有的 `win32_clip_iso_helper.c`，它已经在自己新建的窗口站里跑，不碰开发者的剪贴板。加上延迟生成、生成失败、生成很慢、所有者退出、`CF_HDROP`、`HTML Format`。
+6. **X11、Wayland**：CI 已有 Xvfb 和 weston 无界面后端。X11 用第二个连接扮演别的程序，发 `Xdnd*` 消息和选区请求：INCR、中途退出、超时、`SAVE_TARGETS`。Wayland 在 weston 里能不能产生指针按下来启动拖动，没有核实；不能就用现有的 `_for_test_` 入口，特性表写 `implemented (untested on Wayland)`。
+7. **体积和截图**：最小程序检查（§12）；插入线、高亮、角标、叠起的预览各一张 Golden，三套主题。
+8. **真实桌面**：§16.2，由负责人或架构师安排。
+
+**fuzz 目标**（ASan + UBSan）：
+
+| 目标 | 检查 |
+|---|---|
+| `drop_uri_list` | 解析文件列表；结果都是合法 UTF-8 的绝对路径，不超过上限 |
+| `drop_hdrop` | `DROPFILES`：任意偏移、宽窄字符、没有结尾 |
+| `clip_html` | `HTML Format` 的偏移；转过去再转回来内容相同 |
+| `xdnd_messages` | 任意顺序的消息、类型列表、INCR 分块；不越界，状态机总能回到空闲 |
+| `ui_drop_input` | 任意顺序的 `OVER`、`LEAVE`、`DROP`、树的增删；进入和离开成对，`onDrop` 之后不再有 `onDragOver` |
+| `drop_types` | `dropTypes` 的匹配，和参照实现相同 |
+
+## 15. 实现顺序
+
+每个 PR 都要：Windows、Linux 的 CI 全绿，头注释齐全，指南加一段示例，更新 `qt6.md` 和 `feature-matrix.md`，附体积增量。
+
+| PR | 内容 | 另外的完成标准 |
+|---|---|---|
+| 2 | `core/transfer.h`；界面内拖动：§3、§4、§8.1 的长按、状态和主题 | 没有打开时 `player-demo` 增加不超过 0.5 KB；现有手势测试不改就通过 |
+| 3 | `ListView`、`TableView`：§5、§8.2、§8.3 | 播放器示例的队列可以重排；1000 万行时一次移动不超过 1 ms |
+| 4 | `TreeView`、`TabView` | 同一套测试用例跑四种控件 |
+| 1 | Windows 的延迟剪贴板、`flush`、不等待的读取；`CF_HDROP`、`HTML Format`；宿主后端 | 慢的提供者存在时，界面线程最长停顿不超过 16 ms；`KI-185` 关闭 |
+| 5 | Windows：接收、交给系统、拖动期间出帧、优化的移动 | 先做 §16.2 第 1 项；文件管理器互拖人工验收 |
+| 6 | X11 的接收和剪贴板 | §1 的两个剪贴板问题有回归测试 |
+| 7 | Wayland 的接收和剪贴板 | 同上 |
+| 8 | macOS | 随每周的 macOS CI |
+| 9 | 文字框（§8.4） | 撤销一步还原 |
+
+按表里从上到下的顺序做：**2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9**。窗口内的拖动和列表重排用得到的软件最多，所以排在剪贴板前面。编号沿用起草时的，别处的引用不用改。`T5-UI-07` 的面板拖动依赖 2 和 5，不必等 6–8。
+
+## 16. 已定
+
+### 16.1 决定
+
+2026-12-24 定案，记录在 `docs/decisions/2026-12-24-rfc-0040-drag-and-drop.md`。
+
+1. **改掉三条已有决定**：1.0 提供延迟回调（`RFC-0026` OQ-3）；面板拖动和系统拖动不再互斥（`RFC-0026` §4.1）；面板跨窗口拖动用本文的系统拖动，不由 App 按全局坐标找窗口（`RFC-0023` §2.7.1 第 6 条）。
+2. **松开之前不能读内容**，只知道类型（§4.4）。
+3. **新事件编号 32–36**，`RFC-0025` 的手势事件改到 27–31（§4.1）。
+4. **按下已选中的行，松开时才变单选**（§5.3）。只限没有按修饰键、也没有开始拖动的时候；触摸和键盘的行为不变。写进头文件和更新说明。
+5. **别的程序拖来的文件，“移动”只在 Windows 上给**（§6.3）。
+6. **文件个数上限从 4096 提到 65 536**（§10）。
+7. **Android、iOS 的跨应用拖放不进 1.0**（§8.1）。
+8. **`KI-185`（HTML 格式）放进第 1 个 PR**（§7.3）。
+9. **文字框默认可以拖文字**（§8.4），最后做，可以推迟。
+
+### 16.2 要在真实桌面上测的
+
+按重要性排列。会动负责人的鼠标，做到第 5 个 PR 时由架构师去问，之前不做：
+
+1. **Windows**：`DoDragDrop` 期间会不会分发 `WM_TIMER`；鼠标不动时 `QueryContinueDrag`、`DragOver` 多久一次；从回调里画一帧会不会让光标卡顿。结果决定 §6.2 的做法。
+2. **Windows**：资源管理器在松开之前会不会来要 `CF_HDROP` 的内容。会的话，“`provide` 里才解压文件”要改成先给临时文件名。
+3. **Windows**：把文件移动到资源管理器（同一个盘、不同的盘）时 `DoDragDrop` 的返回值和 `CFSTR_PERFORMEDDROPEFFECT`，核对 §3.3 的判断。
+4. **Windows**：Win+V 的历史记录会不会在复制后马上读取全部格式。
+5. **X11、Wayland**（GNOME、KDE）：和文件管理器互拖；拖了一段之后再交给系统；慢的来源。
+6. **macOS**：用较早的按下事件启动拖动；覆盖 SDL 的 `NSDraggingDestination`；`NSPasteboardItemDataProvider` 在哪个线程上被调用；在别的线程读 `NSPasteboard`。
