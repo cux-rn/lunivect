@@ -10,7 +10,7 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (33 functions, 16 types)
+  - [Module app](#module-app) (34 functions, 17 types)
   - [Module audio](#module-audio) (47 functions, 38 types)
   - [Module core](#module-core) (297 functions, 148 types)
   - [Module ext](#module-ext) (1 functions, 0 types)
@@ -816,7 +816,7 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 
 Headers: `lunivect/app.h`
 
-Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowDesc`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvMenuModel`
+Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowDesc`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvAppDragDropFlags`, `LnvMenuModel`
 
 ```c
 LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);;
@@ -851,6 +851,7 @@ LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridg
 LNV_API intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t wparam, intptr_t lparam);;
 LNV_API void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);;
 LNV_API LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack);;
+LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags);;
 LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model);;
 ```
 

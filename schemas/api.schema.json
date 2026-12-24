@@ -1224,6 +1224,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_app_enable_drag_drop",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_app_set_menu_model",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model);",
@@ -1307,6 +1313,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvAppDragDropFlags",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvMenuModel",
           "header": "lunivect/app.h",
           "stability": "stable"
@@ -1383,6 +1394,12 @@
           "name": "LNV_PRESENT_INFO_DROPPED",
           "header": "lunivect/app.h",
           "value": "(1u << 1)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_DRAG_DROP_OLD_EVENTS",
+          "header": "lunivect/app.h",
+          "value": "0x1u",
           "stability": "experimental"
         }
       ]
