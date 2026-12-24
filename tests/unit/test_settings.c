@@ -1340,6 +1340,7 @@ static void test_settings_r74_blockers_and_limits(void)
             fprintf(stdout, "[SKIP] settings.r74_blockers_and_limits (win32 symlink privilege): err=%lu\n",
                     (unsigned long)GetLastError());
         } else {
+            int way;
             /* WORKSPACE dangling symlink cannot create target file. */
             rep = lnv_settings_load_report_default();
             LNV_CHECK_OK(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_WORKSPACE, dangling, &rep));
@@ -1348,6 +1349,19 @@ static void test_settings_r74_blockers_and_limits(void)
                              LNV_ERR_PRECONDITION);
             LNV_CHECK(!st_file_exists_(rel_target));
             st_rm_file_(dangling);
+            /* USER: the target is made where the link says, and the link stays one; written absolute, and from the folder of the link. */
+            for (way = 0; way < 2; ++way) {
+                LNV_CHECK(CreateSymbolicLinkA(dangling, way == 0 ? rel_target : strrchr(rel_target, '/') + 1, 0x2u));
+                rep = lnv_settings_load_report_default();
+                LNV_CHECK_OK(lnv_settings_load_file(s, LNV_SETTINGS_LAYER_USER, dangling, &rep));
+                LNV_CHECK(rep.file_missing);
+                LNV_CHECK_OK(lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "created", 1));
+                LNV_CHECK_OK(lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, dangling));
+                LNV_CHECK(st_file_exists_(rel_target));
+                LNV_CHECK((GetFileAttributesA(dangling) & FILE_ATTRIBUTE_REPARSE_POINT) != 0u);
+                st_rm_file_(dangling);
+                st_rm_file_(rel_target);
+            }
             /* Corrupt target through symlink in subdir: never rename/overwrite. */
             st_write_raw_(target, "{bad!", 5u);
             LNV_CHECK(CreateSymbolicLinkA(slink, target, 0x2u));
@@ -2364,11 +2378,11 @@ static void test_settings_text_of_before(void)
     lnv_context_destroy(ctx);
 }
 
-/* No system can open such a path. Nothing is loaded, and nothing is mistaken for a file that is too large. */
+/* No system can open such a path, and 32767 characters are the most that Windows can be asked for. Nothing is loaded, and nothing is mistaken for a file that is too large. */
 static void test_settings_path_too_long(void)
 {
     const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
-    static char path[6001];
+    static char path[40001];
     LnvContext *ctx = NULL;
     LnvSettings *s = NULL;
     LnvSettingsLoadReport rep = lnv_settings_load_report_default();

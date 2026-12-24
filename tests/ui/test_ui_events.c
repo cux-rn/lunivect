@@ -209,7 +209,7 @@ static void test_routing_handled_and_reentrancy(void)
 
     static const LnvWidgetCallbacks route_cb = {
         (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, routing_widget_class_event, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);
@@ -377,7 +377,7 @@ static void test_hit_test_zindex_transform_clip_hover_cursor(void)
 
     static const LnvWidgetCallbacks circle_cb = {
         (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, circle_hit_test,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);
@@ -782,7 +782,7 @@ static void test_focus_tab_scope_arrow_ime_and_timers(void)
 
     static const LnvWidgetCallbacks focus_cb = {
         (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, focus_widget_event, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
     memset(&wd, 0, sizeof(wd));
     wd.size = (uint32_t)sizeof(wd);
@@ -980,7 +980,7 @@ static void test_timer_rerequested_when_due_waits_for_next_frame(void)
     int64_t deadline = INT64_MAX;
     static const LnvWidgetCallbacks ticker_cb = {
         (uint32_t)sizeof(LnvWidgetCallbacks), ticker_init, NULL, NULL, NULL, NULL, ticker_event, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
 
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);

@@ -191,7 +191,7 @@ const LnvWidgetClassDesc lnv_meta_widget_node_ = {
     LNV_CONTENT_NONE,
     lnv_meta_node_props_, 28u,
     NULL, 0u,
-    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_DROP_TARGET | LNV_STATE_DRAGGED,
     LNV_ROLE_GENERIC,
     false,
     NULL, 0u, 0u
@@ -199,6 +199,7 @@ const LnvWidgetClassDesc lnv_meta_widget_node_ = {
 
 static const char *const lnv_meta_control_font_style_vals_[] = { "normal", "italic", "oblique" };
 static const char *const lnv_meta_control_accessible_live_region_vals_[] = { "off", "polite", "assertive" };
+static const char *const lnv_meta_control_drop_actions_vals_[] = { "copy", "move", "link" };
 static const LnvPropertyDesc lnv_meta_control_props_[] = {
     { "padding", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "background", LNV_VALUE_BRUSH, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BRUSH_SOLID_(0u, 0u, 0u, 0u), NULL, 0u, -INFINITY, INFINITY },
@@ -216,13 +217,15 @@ static const LnvPropertyDesc lnv_meta_control_props_[] = {
     { "letterSpacing", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, -100.0f, 100.0f },
     { "fontFeatures", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "accessibleLiveRegion", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_control_accessible_live_region_vals_, 3u, -INFINITY, INFINITY },
+    { "dropTypes", LNV_VALUE_STRING, LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "dropActions", LNV_VALUE_FLAGS, LNV_PROP_BINDABLE, LNV_VAL_FLAGS_(3u), lnv_meta_control_drop_actions_vals_, 3u, -INFINITY, INFINITY },
 };
 const LnvWidgetClassDesc lnv_meta_widget_control_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Control",
     "Node",
     LNV_CONTENT_NONE,
-    lnv_meta_control_props_, 16u,
+    lnv_meta_control_props_, 18u,
     NULL, 0u,
     0u,
     LNV_ROLE_GENERIC,
@@ -268,16 +271,13 @@ static const LnvPropertyDesc lnv_meta_button_props_[] = {
     { "command", LNV_VALUE_COMMAND, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_NONE_(LNV_VALUE_COMMAND), NULL, 0u, -INFINITY, INFINITY },
     { "variant", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_button_variant_vals_, 4u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_button_events_[] = {
-    { "onClick", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_button_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Button",
     "Control",
     LNV_CONTENT_SINGLE,
     lnv_meta_button_props_, 3u,
-    lnv_meta_button_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_BUTTON,
     true,
@@ -302,16 +302,13 @@ static const LnvPropertyDesc lnv_meta_check_box_props_[] = {
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "indeterminate", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_check_box_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_check_box_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "CheckBox",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_check_box_props_, 3u,
-    lnv_meta_check_box_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_CHECKED,
     LNV_ROLE_CHECKBOX,
     true,
@@ -348,17 +345,13 @@ static const LnvPropertyDesc lnv_meta_combo_box_props_[] = {
     { "maxDropdownHeight", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE, LNV_VAL_LENGTH_(280.0f, LNV_UNIT_DP), NULL, 0u, -INFINITY, INFINITY },
     { "open", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_combo_box_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-    { "onSelectionChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_combo_box_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "ComboBox",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_combo_box_props_, 7u,
-    lnv_meta_combo_box_events_, 2u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_COMBO_BOX,
     true,
@@ -387,16 +380,13 @@ static const LnvPropertyDesc lnv_meta_dialog_props_[] = {
     { "dismissible", LNV_VALUE_BOOL, 0u, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "showCloseButton", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_dialog_events_[] = {
-    { "onClose", LNV_ROUTING_DIRECT },
-};
 const LnvWidgetClassDesc lnv_meta_widget_dialog_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Dialog",
     "Control",
     LNV_CONTENT_SINGLE,
     lnv_meta_dialog_props_, 4u,
-    lnv_meta_dialog_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_DIALOG,
     true,
@@ -427,18 +417,13 @@ static const LnvPropertyDesc lnv_meta_dock_space_props_[] = {
     { "allowFloating", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "allowClose", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_dock_space_events_[] = {
-    { "onLayoutChange", LNV_ROUTING_BUBBLE },
-    { "onPanelClose", LNV_ROUTING_BUBBLE },
-    { "onActivePanelChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_dock_space_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "DockSpace",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_dock_space_props_, 4u,
-    lnv_meta_dock_space_events_, 3u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_DOCK_SPACE,
     true,
@@ -526,18 +511,13 @@ static const LnvPropertyDesc lnv_meta_list_view_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_list_view_events_[] = {
-    { "onSelectionChange", LNV_ROUTING_BUBBLE },
-    { "onItemActivate", LNV_ROUTING_BUBBLE },
-    { "onScroll", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_list_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "ListView",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_list_view_props_, 14u,
-    lnv_meta_list_view_events_, 3u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_LIST,
     true,
@@ -588,16 +568,13 @@ static const LnvPropertyDesc lnv_meta_menu_item_props_[] = {
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "submenu", LNV_VALUE_NODE, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS, LNV_VAL_NONE_(LNV_VALUE_NODE), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_menu_item_events_[] = {
-    { "onClick", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_menu_item_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "MenuItem",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_menu_item_props_, 7u,
-    lnv_meta_menu_item_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_SELECTED | LNV_STATE_CHECKED | LNV_STATE_DISABLED,
     LNV_ROLE_MENU_ITEM,
     true,
@@ -649,16 +626,13 @@ static const LnvPropertyDesc lnv_meta_property_grid_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_property_grid_events_[] = {
-    { "onPropertyChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_property_grid_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "PropertyGrid",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_property_grid_props_, 9u,
-    lnv_meta_property_grid_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TABLE,
     true,
@@ -670,16 +644,13 @@ static const LnvPropertyDesc lnv_meta_radio_button_props_[] = {
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "groupName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_radio_button_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_radio_button_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "RadioButton",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_radio_button_props_, 3u,
-    lnv_meta_radio_button_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_CHECKED,
     LNV_ROLE_RADIO,
     true,
@@ -689,16 +660,13 @@ const LnvWidgetClassDesc lnv_meta_widget_radio_button_ = {
 static const LnvPropertyDesc lnv_meta_rich_text_props_[] = {
     { "selectable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_rich_text_events_[] = {
-    { "onSelectionChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_rich_text_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "RichText",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_rich_text_props_, 1u,
-    lnv_meta_rich_text_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TEXT,
     false,
@@ -750,16 +718,13 @@ static const LnvPropertyDesc lnv_meta_scroll_view_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_scroll_view_events_[] = {
-    { "onScroll", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_scroll_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "ScrollView",
     "Control",
     LNV_CONTENT_SINGLE,
     lnv_meta_scroll_view_props_, 6u,
-    lnv_meta_scroll_view_events_, 1u,
+    NULL, 0u,
     0u,
     LNV_ROLE_SCROLL_VIEW,
     false,
@@ -774,17 +739,13 @@ static const LnvPropertyDesc lnv_meta_slider_props_[] = {
     { "step", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
     { "orientation", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_slider_orientation_vals_, 2u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_slider_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-    { "onValueCommitted", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_slider_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Slider",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_slider_props_, 5u,
-    lnv_meta_slider_events_, 2u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_SLIDER,
     true,
@@ -798,17 +759,13 @@ static const LnvPropertyDesc lnv_meta_spin_box_props_[] = {
     { "step", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(1.0f), NULL, 0u, -INFINITY, INFINITY },
     { "decimals", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, 15.0f },
 };
-static const LnvEventDesc lnv_meta_spin_box_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-    { "onValueCommitted", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_spin_box_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "SpinBox",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_spin_box_props_, 5u,
-    lnv_meta_spin_box_events_, 2u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_SPIN_BUTTON,
     true,
@@ -827,16 +784,13 @@ static const LnvPropertyDesc lnv_meta_split_view_props_[] = {
     { "SplitView.collapsible", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "SplitView.collapsed", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_split_view_events_[] = {
-    { "onResize", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_split_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "SplitView",
     "Control",
     LNV_CONTENT_MULTIPLE,
     lnv_meta_split_view_props_, 9u,
-    lnv_meta_split_view_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_GROUP,
     true,
@@ -873,16 +827,13 @@ static const LnvPropertyDesc lnv_meta_switch_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_switch_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_switch_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Switch",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_switch_props_, 2u,
-    lnv_meta_switch_events_, 1u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_CHECKED,
     LNV_ROLE_SWITCH,
     true,
@@ -902,17 +853,13 @@ static const LnvPropertyDesc lnv_meta_tab_view_props_[] = {
     { "TabView.closable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "TabView.disabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_tab_view_events_[] = {
-    { "onTabChange", LNV_ROUTING_BUBBLE },
-    { "onTabCloseRequested", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_tab_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "TabView",
     "Control",
     LNV_CONTENT_MULTIPLE,
     lnv_meta_tab_view_props_, 8u,
-    lnv_meta_tab_view_events_, 2u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TAB_LIST,
     true,
@@ -933,20 +880,13 @@ static const LnvPropertyDesc lnv_meta_table_view_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_table_view_events_[] = {
-    { "onSelectionChange", LNV_ROUTING_BUBBLE },
-    { "onItemActivate", LNV_ROUTING_BUBBLE },
-    { "onScroll", LNV_ROUTING_BUBBLE },
-    { "onSortRequest", LNV_ROUTING_BUBBLE },
-    { "onColumnStateChange", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_table_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "TableView",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_table_view_props_, 9u,
-    lnv_meta_table_view_events_, 5u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TABLE,
     true,
@@ -999,18 +939,13 @@ static const LnvPropertyDesc lnv_meta_text_area_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_text_area_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-    { "onSelectionChange", LNV_ROUTING_BUBBLE },
-    { "onScroll", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_text_area_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "TextArea",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_text_area_props_, 14u,
-    lnv_meta_text_area_events_, 3u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_INVALID,
     LNV_ROLE_TEXT_AREA,
     true,
@@ -1024,17 +959,13 @@ static const LnvPropertyDesc lnv_meta_text_field_props_[] = {
     { "password", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "maxLength", LNV_VALUE_INT32, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(65536), NULL, 0u, 0.0f, INFINITY },
 };
-static const LnvEventDesc lnv_meta_text_field_events_[] = {
-    { "onChange", LNV_ROUTING_BUBBLE },
-    { "onSubmit", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_text_field_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "TextField",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_text_field_props_, 5u,
-    lnv_meta_text_field_events_, 2u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_INVALID,
     LNV_ROLE_TEXT_FIELD,
     true,
@@ -1046,18 +977,13 @@ static const LnvPropertyDesc lnv_meta_toast_props_[] = {
     { "placement", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_toast_placement_vals_, 4u, -INFINITY, INFINITY },
     { "maxVisible", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(5), NULL, 0u, 1.0f, 32.0f },
 };
-static const LnvEventDesc lnv_meta_toast_events_[] = {
-    { "onClick", LNV_ROUTING_BUBBLE },
-    { "onClose", LNV_ROUTING_DIRECT },
-    { "onToastAction", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_toast_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Toast",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_toast_props_, 2u,
-    lnv_meta_toast_events_, 3u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_DISABLED,
     LNV_ROLE_TOAST,
     false,
@@ -1114,18 +1040,13 @@ static const LnvPropertyDesc lnv_meta_tree_view_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-static const LnvEventDesc lnv_meta_tree_view_events_[] = {
-    { "onSelectionChange", LNV_ROUTING_BUBBLE },
-    { "onItemActivate", LNV_ROUTING_BUBBLE },
-    { "onScroll", LNV_ROUTING_BUBBLE },
-};
 const LnvWidgetClassDesc lnv_meta_widget_tree_view_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "TreeView",
     "Control",
     LNV_CONTENT_NONE,
     lnv_meta_tree_view_props_, 8u,
-    lnv_meta_tree_view_events_, 3u,
+    NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TREE,
     true,
@@ -1226,3 +1147,42 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
 const uint32_t lnv_meta_builtin_widget_count_ = 45u;
+
+#ifndef LNV_META_EVENT_DEFINED_
+#define LNV_META_EVENT_DEFINED_
+typedef struct LnvMetaEvent_ {
+    const char *name;
+    LnvUiEventType id;
+    uint32_t routing;
+} LnvMetaEvent_;
+#endif
+
+/* The events of all built-in widgets; ui_registry.c registers them with every UI. */
+extern const LnvMetaEvent_ lnv_meta_events_[];
+extern const uint32_t lnv_meta_event_count_;
+const LnvMetaEvent_ lnv_meta_events_[] = {
+    { "onClick", LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE },
+    { "onScroll", LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE },
+    { "onDragPrepare", LNV_UI_EVENT_DRAG_PREPARE, LNV_ROUTING_BUBBLE },
+    { "onDragOver", LNV_UI_EVENT_DRAG_OVER, LNV_ROUTING_DIRECT },
+    { "onDragLeave", LNV_UI_EVENT_DRAG_LEAVE, LNV_ROUTING_DIRECT },
+    { "onDrop", LNV_UI_EVENT_DROP, LNV_ROUTING_DIRECT },
+    { "onDragFinish", LNV_UI_EVENT_DRAG_FINISH, LNV_ROUTING_DIRECT },
+    { "onChange", LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE },
+    { "onSubmit", LNV_UI_EVENT_SUBMIT, LNV_ROUTING_BUBBLE },
+    { "onValueCommitted", LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE },
+    { "onItemActivate", LNV_UI_EVENT_ITEM_ACTIVATE, LNV_ROUTING_BUBBLE },
+    { "onResize", LNV_UI_EVENT_RESIZE, LNV_ROUTING_BUBBLE },
+    { "onSelectionChange", LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE },
+    { "onClose", LNV_UI_EVENT_CLOSE, LNV_ROUTING_DIRECT },
+    { "onTabChange", LNV_UI_EVENT_TAB_CHANGE, LNV_ROUTING_BUBBLE },
+    { "onTabCloseRequested", LNV_UI_EVENT_TAB_CLOSE_REQUESTED, LNV_ROUTING_BUBBLE },
+    { "onSortRequest", LNV_UI_EVENT_SORT_REQUEST, LNV_ROUTING_BUBBLE },
+    { "onPropertyChange", LNV_UI_EVENT_PROPERTY_CHANGE, LNV_ROUTING_BUBBLE },
+    { "onActivePanelChange", LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, LNV_ROUTING_BUBBLE },
+    { "onLayoutChange", LNV_UI_EVENT_LAYOUT_CHANGE, LNV_ROUTING_BUBBLE },
+    { "onPanelClose", LNV_UI_EVENT_PANEL_CLOSE, LNV_ROUTING_BUBBLE },
+    { "onToastAction", LNV_UI_EVENT_TOAST_ACTION, LNV_ROUTING_BUBBLE },
+    { "onColumnStateChange", LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_ROUTING_BUBBLE },
+};
+const uint32_t lnv_meta_event_count_ = 23u;

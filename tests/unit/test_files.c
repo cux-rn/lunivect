@@ -406,6 +406,10 @@ static void test_names(void)
         info = tf_stat(system_files[i], 0u, LNV_OK);
         LNV_CHECK(info.type == LNV_FILE_TYPE_FILE && info.byte_size > 0u && (info.attributes & LNV_FILE_ATTR_HIDDEN) != 0u);
     }
+    if (files_exists("C:/System Volume Information")) {     /* only the system may look into it */
+        info = tf_stat("C:/System Volume Information", 0u, LNV_OK);
+        LNV_CHECK(info.type == LNV_FILE_TYPE_FOLDER && (info.attributes & LNV_FILE_ATTR_HIDDEN) != 0u);
+    }
     /* Names that a new file may not have. The last name counts: the folder can be there already. */
     for (i = 0u; i < 7u; ++i) LNV_CHECK_EQ_INT(lnv_os_new_path_(files_in(&f, odd[i]), os), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_os_new_path_("NUL", os), LNV_ERR_INVALID_ARGUMENT);
@@ -432,17 +436,30 @@ static void test_names(void)
 }
 
 #if defined(_WIN32)
+/* The text is too long to get the prefix. */
+static void tf_not_prefixed(const LnvAllocator *alloc, const char *text)
+{
+    static LnvOsPath_ p;
+    const size_t len = strlen(text);
+    LNV_CHECK_OK(lnv_os_path_system_(alloc, text, false, &p));
+    LNV_CHECK(wcsncmp(p.text, L"\\\\?\\", 4u) != 0 && p.len >= len && p.text[p.len] == 0 && p.text[p.len - 1u] == (wchar_t)text[len - 1u]);
+    lnv_os_path_free_(&p);
+    LNV_CHECK_EQ_INT(lnv_os_path_system_(alloc, text, true, &p), LNV_ERR_LIMIT_EXCEEDED);
+    lnv_os_path_free_(&p);
+}
+
 /* The stable functions must open what Windows itself finds for the text, however long it is. */
 static void test_system_paths(void)
 {
     static const char *const texts[] = {"a.txt", "a.txt.", "a.txt ", "a.txt. .", "d/../a.txt", "d./a.txt", "d/./a.txt", "d//a.txt", "d\\a.txt", "none", "d/none",
-                                        "a.txt/", "d/a.txt:s", "d/NUL", "d/nul.txt", "x*", "d/..", ".../a.txt", "a.txt/x", "../d/a.txt"};
+                                        "d/", "d/a.txt:s", "d/NUL", "d/nul.txt", "x*", "d/..", ".../a.txt", "a.txt/x", "../d/a.txt"};
     static const char *const others[] = {"NUL", "//./NUL", "C:/Windows/win.ini", "C:/Windows/../Windows/win.ini", "C:/../../Windows/win.ini", "/Windows", "C:",
                                          "//?/C:/Windows/win.ini", "\\\\?\\C:\\Windows\\win.ini", "\\\\?\\C:\\Windows\\..\\Windows\\win.ini", ""};
     static LnvOsPath_ plain, full;
     static char text[33000 * 2];
     LnvTrackingAllocator tr;
     FilesFolder f;
+    LnvResult with_separator;
     size_t i, n;
     LNV_REQUIRE(files_folder_begin(&f, "system"));
     lnv_tracking_allocator_init(&tr, lnv_default_allocator());
@@ -472,6 +489,8 @@ static void test_system_paths(void)
         lnv_os_path_free_(&plain);
         lnv_os_path_free_(&full);
     }
+    /* Whether "a.txt/" is the file depends on the version of Windows; a long path must not change the answer. */
+    with_separator = tf_read(lnv_native_file_system(), files_in(&f, "a.txt/"), "1");
     /* Exactly at the limit: Windows takes 259 characters, and counts those of the text too, even if ".." makes it shorter. */
     for (n = 255u; n <= 264u; ++n) {
         const size_t begin = strlen(f.path) + 1u;
@@ -484,6 +503,9 @@ static void test_system_paths(void)
         LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
         LNV_CHECK_EQ_INT(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0, n >= 260u);
         LNV_CHECK_EQ_U64(tf_stat(text, 0u, LNV_OK).byte_size, 4u);
+        memcpy(text + n, "/", 2u);
+        LNV_CHECK_EQ_INT(tf_read(lnv_native_file_system(), text, "long"), with_separator);
+        text[n] = '\0';
         memmove(text + begin + 5u, text + begin, n - begin + 1u);
         memcpy(text + begin, "d/../", 5u);
         LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
@@ -494,20 +516,30 @@ static void test_system_paths(void)
         memset(text + begin + 4u, 'n', n - begin);
         text[n + 4u] = '\0';
         LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
+        /* The prefix of the kernel itself: Windows takes it like "\\?\", at any length. */
+        for (i = 0u; i < n + 4u; ++i) text[i] = text[i] == '/' ? '\\' : text[i];
+        text[1] = '?';
+        LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
+        text[begin + 3u] = '/';
+        LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "long"));
     }
     /* With the prefix '/' would separate nothing; it cannot be a part of a name, so it separates here. */
     (void)snprintf(text, sizeof(text), "\\\\?\\%s/d/a.txt", f.path);
     LNV_CHECK_OK(tf_read(lnv_native_file_system(), text, "2"));
 
-    /* Longer than the memory on the stack: only possible with the prefix. */
+    /* Longer than what gets the prefix: the system is asked for the text itself, as before there was a prefix. A program with
+     * "longPathAware" in its manifest can open that. */
     (void)snprintf(text, sizeof(text), "C:\\");
     memset(text + 3, 'n', LNV_OS_PATH_CHARS_);
     text[3u + LNV_OS_PATH_CHARS_] = '\0';
-    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
-    lnv_os_path_free_(&plain);
+    tf_not_prefixed(&tr.iface, text);
     text[LNV_OS_PATH_CHARS_ - 4u] = '\0';       /* fits, but not with the prefix */
-    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
-    lnv_os_path_free_(&plain);
+    tf_not_prefixed(&tr.iface, text);
+    LNV_CHECK_EQ_INT(tf_read(lnv_native_file_system(), text, ""), LNV_ERR_NOT_FOUND);
+    for (i = 0u; i < 3000u; ++i) memcpy(text + 3u + 2u * i, "./", 2u);      /* a short path, but GetFullPathNameW looks at the text first */
+    memcpy(text + 6003u, "Windows", 8u);
+    tf_not_prefixed(&tr.iface, text);
+    memset(text + 3, 'n', LNV_OS_PATH_CHARS_);
     text[LNV_OS_PATH_CHARS_ - 5u] = '\0';
     LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
     LNV_CHECK_EQ_U64(plain.len, LNV_OS_PATH_CHARS_ - 1u);
@@ -526,19 +558,23 @@ static void test_system_paths(void)
     LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_OUT_OF_MEMORY);
     lnv_os_path_free_(&plain);
     LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, "a\xFF", false, &plain), LNV_ERR_INVALID_ARGUMENT);
-    memset(text, 'n', 20000u);                  /* refused before anything is allocated */
+    memset(text, 'n', 32767u);                  /* refused before anything is allocated */
+    text[32767] = '\0';
     LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
     LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, "", true, &plain), LNV_ERR_INVALID_ARGUMENT);
     /* Fits, but not behind the current folder. */
     text[LNV_OS_PATH_CHARS_ - 1u] = '\0';
-    LNV_CHECK_EQ_INT(lnv_os_path_system_(&tr.iface, text, false, &plain), LNV_ERR_LIMIT_EXCEEDED);
+    tf_not_prefixed(&tr.iface, text);
     text[MAX_PATH - 2] = '\0';
     LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, text, false, &plain));
     LNV_CHECK(wcsncmp(plain.text, L"\\\\?\\", 4u) == 0 && plain.len > MAX_PATH && plain.text[plain.len] == 0);
     {
         static const struct { const char *path; const wchar_t *full; } always[] = {
             {"//server/share/a/", L"\\\\?\\UNC\\server\\share\\a"}, {"C:/a//", L"\\\\?\\C:\\a"}, {"C:/", L"\\\\?\\C:\\"}, {"//?/C:/a", L"\\\\?\\C:\\a"},
-            {"//./pipe/a", L"\\\\.\\pipe\\a"}, {"C:/a/../b.", L"\\\\?\\C:\\b"}};
+            {"//./pipe/a", L"\\\\.\\pipe\\a"}, {"C:/a/../b.", L"\\\\?\\C:\\b"},
+            /* Without the '\' at the end this would be the volume, not the folder in it. */
+            {"//?/Volume{0a1b2c3d-0000-0000-0000-100000000000}/", L"\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\"},
+            {"//?/Volume{0a1b2c3d-0000-0000-0000-100000000000}/a/", L"\\\\?\\Volume{0a1b2c3d-0000-0000-0000-100000000000}\\a"}};
         for (i = 0u; i < LNV_ARRAY_COUNT(always); ++i) {
             LNV_CHECK_OK(lnv_os_path_system_(&tr.iface, always[i].path, true, &full));
             if (wcscmp(full.text, always[i].full) != 0 || full.len != wcslen(always[i].full)) lnv_test_failf(__FILE__, __LINE__, "'%s': '%ls'", always[i].path, full.text);
@@ -995,6 +1031,12 @@ static void test_faults(void)
         files_faults_reset(1, ERROR_SHARING_VIOLATION);
         LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "a"), 0u, &info));
         LNV_CHECK(info.byte_size == 5u && info.type == LNV_FILE_TYPE_FILE && info.attributes == 0u && info.modified_ns > T_2026 / 2);
+        files_faults_reset(1, ERROR_ACCESS_DENIED);         /* a file of somebody else */
+        LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "a"), 0u, &info));
+        LNV_CHECK(info.byte_size == 5u && info.type == LNV_FILE_TYPE_FILE && info.attributes == 0u && info.modified_ns > T_2026 / 2);
+        LNV_CHECK_EQ_INT(files_faults.open, 0);
+        files_faults_reset(1, ERROR_ACCESS_DENIED);
+        LNV_CHECK_EQ_INT(faulty_fs_stat(files_in(&f, "?"), 0u, &info), LNV_ERR_ACCESS_DENIED);     /* not: the first name that fits */
         files_faults_reset(1, ERROR_SHARING_VIOLATION);
         LNV_CHECK_OK(faulty_fs_stat(files_in(&f, "link"), 0u, &info));
         LNV_CHECK_EQ_U64(info.type, LNV_FILE_TYPE_LINK);

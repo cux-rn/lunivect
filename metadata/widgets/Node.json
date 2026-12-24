@@ -39,5 +39,5 @@
     { "name": "accessibleName", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Explicit accessible name overriding the widget's nameFrom property." },
     { "name": "accessibleDescription", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Accessible description for assistive technologies." }
   ],
-  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled", "dropTarget", "dragged"]
 }

@@ -13,6 +13,7 @@
 #include "lunivect/media_controls.h"
 #include "lunivect/platform_android.h"
 #include "platform_internal.h"
+#include "../../src/core/transfer_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -5008,24 +5009,24 @@ static void test_host_drag_uri_list_and_shell_concurrency(void)
     size_t out_n = 0u;
 
     /* 1. RFC 2483 text/uri-list encoding & validation. */
-    LNV_CHECK_OK(lnv_drag_encode_uri_list_(posix_paths, 2u, sizeof(buf), NULL, 0u, &needed));
+    LNV_CHECK_OK(lnv_transfer_encode_uri_list_(posix_paths, 2u, sizeof(buf), NULL, 0u, &needed));
     LNV_CHECK_EQ_U64(needed, strlen(want_posix));
-    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(posix_paths, 2u, needed - 1u, NULL, 0u, &written),
+    LNV_CHECK_EQ_INT(lnv_transfer_encode_uri_list_(posix_paths, 2u, needed - 1u, NULL, 0u, &written),
                      LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(posix_paths, 2u, sizeof(buf), buf, needed, &written),
+    LNV_CHECK_EQ_INT(lnv_transfer_encode_uri_list_(posix_paths, 2u, sizeof(buf), buf, needed, &written),
                      LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK_OK(lnv_drag_encode_uri_list_(posix_paths, 2u, sizeof(buf), buf, needed + 1u, &written));
+    LNV_CHECK_OK(lnv_transfer_encode_uri_list_(posix_paths, 2u, sizeof(buf), buf, needed + 1u, &written));
     LNV_CHECK_EQ_U64(written, needed);
     LNV_CHECK(strcmp(buf, want_posix) == 0);
 
-    LNV_CHECK_OK(lnv_drag_encode_uri_list_(win_paths, 2u, sizeof(buf), buf, sizeof(buf), &written));
+    LNV_CHECK_OK(lnv_transfer_encode_uri_list_(win_paths, 2u, sizeof(buf), buf, sizeof(buf), &written));
     LNV_CHECK(strcmp(buf, want_win) == 0);
 
-    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(rel_path, 1u, sizeof(buf), NULL, 0u, &written),
+    LNV_CHECK_EQ_INT(lnv_transfer_encode_uri_list_(rel_path, 1u, sizeof(buf), NULL, 0u, &written),
                      LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(ctrl_path, 1u, sizeof(buf), NULL, 0u, &written),
+    LNV_CHECK_EQ_INT(lnv_transfer_encode_uri_list_(ctrl_path, 1u, sizeof(buf), NULL, 0u, &written),
                      LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_drag_encode_uri_list_(bad_utf8, 1u, sizeof(buf), NULL, 0u, &written),
+    LNV_CHECK_EQ_INT(lnv_transfer_encode_uri_list_(bad_utf8, 1u, sizeof(buf), NULL, 0u, &written),
                      LNV_ERR_INVALID_ARGUMENT);
 
     /* 2. XDND action selection helper. */

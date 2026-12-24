@@ -1187,7 +1187,7 @@ static const LnvWidgetCallbacks lnv_cb_menu_ = {
     NULL,
     NULL,
     NULL,
-    NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvWidgetCallbacks lnv_cb_menu_item_ = {
@@ -1205,7 +1205,7 @@ static const LnvWidgetCallbacks lnv_cb_menu_item_ = {
     NULL,
     lnv_wmi_sem_action_,
     NULL,
-    NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
@@ -1223,7 +1223,7 @@ static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
     NULL,
     NULL,
     NULL,
-    NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvUiClassHooks_ lnv_hooks_menu_ = {true, lnv_wmenu_child_area_, lnv_wmenu_post_draw_, NULL,

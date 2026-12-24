@@ -389,8 +389,8 @@ typedef uint32_t LnvFsFlags;
 | 名字 | 按原样：`a.` 就是 `a.`，`NUL` 是文件 | 与系统相同：`a.` 是 `a`，`NUL` 是设备；路径多长都一样，长的由 `GetFullPathNameW` 化简后再加前缀 |
 | `C:a`、设备、名字里的 `:` | 拒绝 | 与系统相同 |
 | 什么算“放得下” | — | 文字本身和化简后的完整路径都不超过 259 个字符。实测系统也看文字本身：化简后 257 个字符、写出来 264 个的打不开 |
-| 恰好以 `\\?\` 开头 | 与没有前缀时相同 | 原样交给系统，只把 `/` 换成 `\`（系统不认，本来必定失败），最长 32766 个字符 |
-| 没有前缀，超过 4096 个字符 | `LIMIT_EXCEEDED` | `LIMIT_EXCEEDED`（以前是 `NOT_FOUND`） |
+| 恰好以 `\\?\` 开头 | 与没有前缀时相同 | 原样交给系统（`\??\` 开头也是），只把 `/` 换成 `\`（系统不认，本来必定失败），最长 32766 个字符 |
+| 没有前缀，超过 4096 个字符 | `LIMIT_EXCEEDED` | 不加前缀，原样交给系统，与以前相同：清单里声明了 `longPathAware` 的程序能打开，别的程序是 `NOT_FOUND`。文件监视的上限是 4096 字节 |
 
 ### 4.3 文件信息
 
@@ -439,7 +439,7 @@ LNV_API LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *i
 ```
 
 - 文件标识：Windows 用 `FileIdInfo`（128 位，加卷序列号），POSIX 用设备号和 inode。实测 WSL 的网络共享不支持 `FileIdInfo`（错误 50），所以有 `HAS_ID` 位。
-- Windows 上被系统独占的文件（如 `pagefile.sys`）打不开时（错误 32），改从所在文件夹的目录项里取，没有文件标识。实测 `swapfile.sys` 可以。跟随链接时不这样做，因为目录项说的是链接，返回 `ACCESS_DENIED`。
+- Windows 上被系统独占的文件（如 `pagefile.sys`，错误 32）和没有权限打开的文件（错误 5），改从所在文件夹的目录项里取，没有文件标识。实测 `swapfile.sys` 可以。跟随链接时不这样做，因为目录项说的是链接，返回 `ACCESS_DENIED`。
 - Windows 的目录联接指向的文件夹后来变成了文件时，系统报 267；当作链接指向的东西不存在，`NOT_FOUND`。
 
 ### 4.4 列目录

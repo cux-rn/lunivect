@@ -26,3 +26,15 @@ Abstract base class for styled controls, adding box model, brush, and inherited 
 | `letterSpacing` | `LNV_PROP_LETTER_SPACING` | `Float` | `0.0` | inherits, bindable, animatable | Inherited space added after every grapheme cluster, in DIP; may be negative. Not added inside cursive joins. Experimental. |
 | `fontFeatures` | `LNV_PROP_FONT_FEATURES` | `String` | `""` | inherits, bindable | Inherited OpenType features: names of 4 letters or digits separated by commas, each with an optional value from 0 to 65535 (1 if left out), for example "tnum" or "ss01=2, liga=0". At most 16; of two with the same name the later one counts. A value set on a child replaces the inherited one. Experimental. |
 | `accessibleLiveRegion` | `LNV_PROP_ACCESSIBLE_LIVE_REGION` | `Enum` | `"off"` | bindable | Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5). |
+| `dropTypes` | `LNV_PROP_DROP_TYPES` | `String` | `""` | bindable | What can be dropped here: up to 32 types separated by commas, the preferred one first, such as "app/track, text/uri-list, image/*". A name that a source of this program gives as local_type hands over the object itself. Empty: not a target. Works after lnv_app_enable_drag_drop. Experimental. |
+| `dropActions` | `LNV_PROP_DROP_ACTIONS` | `Flags` | `["copy", "move"]` | bindable | What a drop here can do with the content. Experimental. |
+
+## Events
+
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onDragPrepare` | `LNV_UI_EVENT_DRAG_PREPARE` | `bubble` | `LnvDragPrepareEventArgs` | The pointer wants to drag something from here: call lnv_ui_start_drag, or do nothing. Experimental. |
+| `onDragOver` | `LNV_UI_EVENT_DRAG_OVER` | `direct` | `LnvDragOverEventArgs` | Something with a type in dropTypes is dragged over this control; lnv_ui_drop_accept can refuse it or change the action. Experimental. |
+| `onDragLeave` | `LNV_UI_EVENT_DRAG_LEAVE` | `direct` | — | The drag has left this control or was cancelled. Experimental. |
+| `onDrop` | `LNV_UI_EVENT_DROP` | `direct` | `LnvDropEventArgs` | Released over this control: add the content. Experimental. |
+| `onDragFinish` | `LNV_UI_EVENT_DRAG_FINISH` | `direct` | `LnvDragFinishEventArgs` | The drag that this control has started is over; delete the original if remove_source is true. Experimental. |

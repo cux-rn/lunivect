@@ -12,6 +12,7 @@
 #include "files_fixture.h"
 #include "lnv_test.h"
 #include "lunivect/app.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "app_internal.h"
 #include "../platform/platform_internal.h"
@@ -1322,7 +1323,7 @@ static void test_ui_idle_deadline_and_wake(void)
     {
         static const LnvWidgetCallbacks tcb = {
             (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, ui_spy_widget_event, NULL, NULL, NULL,
-            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
         };
         LnvWidgetClassDesc cls;
         memset(&cls, 0, sizeof(cls));
@@ -1557,6 +1558,69 @@ static void test_window_background(void)
     lnv_window_destroy(w);
     lnv_theme_release(light);
     lnv_theme_release(dark);
+    fx_destroy(&f);
+    wd_end_();
+}
+
+static void drag_finish_count_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_CHECK(((const LnvDragFinishEventArgs *)ev->args)->cancelled);
+    ++*(uint32_t *)user;
+}
+
+/* Drag and drop is on in the windows there are and in those that come later (RFC-0040 §2.4); a window that is destroyed
+ * during a drag ends it. */
+static void test_enable_drag_drop(void)
+{
+    AppFx f;
+    WinState s;
+    LnvWindow *w[3];
+    LnvUiDragDesc dd = lnv_ui_drag_desc_default();
+    LnvEvent ev;
+    LnvNode card;
+    LnvUi *ui;
+    uint32_t i, finished = 0u;
+    memset(&s, 0, sizeof(s));
+    wd_begin_("conformance.app.enable_drag_drop");
+    FX_INIT(&f);
+    w[0] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    w[1] = mk_window(&f, &s, LNV_FRAME_ON_DEMAND, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE); /* has no UI */
+    LNV_REQUIRE(w[0] != NULL && w[1] != NULL);
+    LNV_CHECK_EQ_INT(lnv_app_enable_drag_drop(NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_app_enable_drag_drop(f.app, 2u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(lnv_window_ui(w[0]), NULL)); /* by the program itself: no reason to complain */
+    LNV_CHECK_OK(lnv_app_enable_drag_drop(f.app, 0u));
+    w[2] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    LNV_REQUIRE(w[2] != NULL);
+    LNV_CHECK_OK(lnv_app_enable_drag_drop(f.app, LNV_APP_DRAG_DROP_OLD_EVENTS));
+    for (i = 0u; i < 3u; i += 2u) {
+        LNV_CHECK_EQ_INT(lnv_ui_enable_drag_drop(lnv_window_ui(w[i]), NULL), LNV_ERR_ALREADY_EXISTS);
+    }
+    settle_app_frames(&f);
+    ui = lnv_window_ui(w[2]);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &card) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), card));
+    LNV_CHECK_OK(lnv_node_on(ui, card, LNV_UI_EVENT_DRAG_FINISH, 0u, drag_finish_count_, &finished, NULL));
+    settle_app_frames(&f);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = 5.0f;
+    ev.u.pointer.y = 5.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    settle_app_frames(&f);
+    LNV_CHECK_OK(lnv_ui_start_drag(ui, card, &dd));
+    settle_app_frames(&f);
+    LNV_CHECK_EQ_U64(finished, 0u);
+    lnv_window_destroy(w[2]);
+    LNV_CHECK_EQ_U64(finished, 1u);
+    settle_app_frames(&f);
+    lnv_window_destroy(w[1]);
+    lnv_window_destroy(w[0]);
     fx_destroy(&f);
     wd_end_();
 }
@@ -6556,6 +6620,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.live_resize", test_live_resize},
     {"conformance.app.live_resize_vulkan", test_live_resize_vulkan},
     {"conformance.app.window_background", test_window_background},
+    {"conformance.app.enable_drag_drop", test_enable_drag_drop},
 #endif
     {"conformance.app.device_loss", test_device_loss},
     {"conformance.app.ui_input_layout_and_chrome", test_ui_input_layout_and_chrome},

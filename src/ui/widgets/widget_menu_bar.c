@@ -1317,7 +1317,7 @@ static const LnvWidgetCallbacks lnv_cb_menu_bar_ = {
     lnv_wmb_sem_action_,
     lnv_wmb_sem_focused_sub_,
     lnv_wmb_sem_hit_test_sub_,
-    NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui)

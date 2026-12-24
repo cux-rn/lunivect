@@ -66,9 +66,17 @@
         "lang",
         "letterSpacing",
         "fontFeatures",
-        "accessibleLiveRegion"
+        "accessibleLiveRegion",
+        "dropTypes",
+        "dropActions"
       ],
-      "events": []
+      "events": [
+        "onDragPrepare",
+        "onDragOver",
+        "onDragLeave",
+        "onDrop",
+        "onDragFinish"
+      ]
     },
     {
       "name": "MenuSeparator",
