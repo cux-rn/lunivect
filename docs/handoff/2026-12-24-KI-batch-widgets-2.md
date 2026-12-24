@@ -66,17 +66,17 @@ KI-2044 的任务书写的是照代码里的数字设 6、4、0。实际上设�
 
 KI-2048 另外的数据：
 
-- 89 种调用，每种让应用在第 1、2、3……次被调用时做 9 种破坏，共 5985 种情况，ASan 下 0 错。
+- 107 种调用（审查之前是 89 种），每种让应用在第 1、2、3……次被调用时做 13 种破坏，共 11271 种情况，ASan 下 0 错；19 种控件的无障碍操作同样 0 错。
 - 随机测试 3000 段，ASan 下 0 错；修之前 300 段里有 79 段出错。
 
 KI-2047 会不会让界面一直要更新：在每个不开窗口的界面测试和 `golden.d3d11.ui_` 的每个界面销毁前，用临时代码空跑更新，共 8805 次，最多 6 次更新后停下。
 
-合并 `origin/main`（`e4b0ffcdd`）之后跑的：
+审查意见改完、合并 `origin/main`（`f76fa1572`，含 #473、#478）之后跑的：
 
-- Windows（MSVC）：完整构建通过。不开窗口的界面测试 605 个、`lnv_anim_tests` 21 个、`lnv_layout_runtime_tests` 81 个，0 失败。
-- Windows：`golden.d3d11.ui_`、`golden.d3d12.ui_` 各 39 个，`golden.d3d11.r2d` 16 个，`render2d.d3d11`、`render2d.d3d12` 各 76 个，0 失败。
-- Linux（WSL，clang，ASan+UBSan，设置同 CI）：同样的界面、动画、布局测试 0 失败；`render2d.vulkan` 76 个、`golden.vulkan.ui_` 39 个（lavapipe）、`golden.gles3.ui_` 39 个（llvmpipe，没有开泄漏检查）0 失败。
-- gcc `-O2` 对改过的模块和测试没有警告。`check_repo.py`、`known_issues.py check`、ABI 检查通过，生成文件没有变化。
+- Windows（MSVC）：完整构建通过。不开窗口的界面测试 726 个（其中 `ui.drag.` 99 个）、`lnv_anim_tests` 21 个、`lnv_layout_runtime_tests` 82 个，0 失败。
+- Windows：`golden.d3d11.ui_`、`golden.d3d12.ui_` 各 42 个，`golden.d3d11.r2d` 16 个，`render2d.d3d11`、`render2d.d3d12` 各 76 个，0 失败。审查之后参考图没有变。
+- Linux（WSL，clang，ASan+UBSan，设置同 CI）：同样的界面、动画、布局测试 0 失败；`render2d.vulkan` 76 个、`golden.vulkan.ui_` 42 个（lavapipe）、`golden.gles3.ui_` 42 个（llvmpipe，没有开泄漏检查）0 失败。
+- gcc `-O2` 对改过的模块和测试没有警告；NDK r30 的 clang（arm64）对改过的文件没有警告，库的源文件也按 C++17 编译过。`check_repo.py`、`known_issues.py check`、ABI 检查通过，生成文件已更新。
 
 没有测：macOS、Android、iOS；Linux 的 TSan；会开窗口的测试（平台、应用、剪贴板、拖放、托盘、对话框）；Metal。
 
