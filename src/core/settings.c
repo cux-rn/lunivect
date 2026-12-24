@@ -1247,11 +1247,26 @@ static LnvResult st_path_result_(LnvResult r)
     return r == LNV_OK || r == LNV_ERR_INVALID_ARGUMENT || r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_ERR_IO;
 }
 
+/* The file that the system finds for this text, as always here. */
+static LnvResult st_os_path_(const char *path, LnvOsChar_ *out)
+{
+#if defined(_WIN32)
+    LnvOsPath_ os;
+    LnvResult r = lnv_os_path_system_(lnv_default_allocator(), path, false, &os);
+    if (r == LNV_OK && os.len >= LNV_OS_PATH_CHARS_) r = LNV_ERR_LIMIT_EXCEEDED;
+    if (r == LNV_OK) memcpy(out, os.text, (os.len + 1u) * sizeof(wchar_t));
+    lnv_os_path_free_(&os);
+    return r;
+#else
+    return lnv_os_path_(path, out);
+#endif
+}
+
 static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_real, bool *out_is_symlink)
 {
     char real[LNV_FS_MAX_PATH_BYTES + 1u];
-    const LnvResult r = lnv_os_resolve_(path_utf8, false, real, out_is_symlink);
+    const LnvResult r = lnv_os_resolve_(path_utf8, st_os_path_, real, out_is_symlink);
     *out_real = NULL;
     if (r != LNV_OK) return st_path_result_(r);
     *out_real = st_dup_bytes_(alloc, real, strlen(real));

@@ -77,15 +77,15 @@ typedef struct FilesSymlink_ {
     WCHAR text[1];
 } FilesSymlink_;
 
-/* Puts the target of the link `os` in the place of `path`; `os->room` is lost. *out_is_link: it is a symbolic link. */
-static LnvResult files_link_target_(LnvOsPath_ *os, char *path, bool *out_is_link)
+/* Puts the target of the link `os` in the place of `path`; the text in `os` is lost. *out_is_link: it is a symbolic link. */
+static LnvResult files_link_target_(wchar_t *os, char *path, bool *out_is_link)
 {
     union { FilesSymlink_ link; unsigned char bytes[MAXIMUM_REPARSE_DATA_BUFFER_SIZE]; } u;
     char target[LNV_FS_MAX_PATH_BYTES + 1u];
     size_t len = 0u;
     DWORD got = 0u, error = 0u, n = 1u;
     LnvResult r;
-    HANDLE h = CreateFileW(os->text, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+    HANDLE h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return lnv_os_result_(GetLastError());
     if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0u, &u, (DWORD)sizeof(u), &got, NULL)) error = GetLastError();
@@ -93,7 +93,7 @@ static LnvResult files_link_target_(LnvOsPath_ *os, char *path, bool *out_is_lin
                    offsetof(FilesSymlink_, text) + u.link.target_offset + (size_t)u.link.target_bytes <= got;
     /* ".." in a target goes up from where the link really is, not from the folder it was reached through. */
     if (*out_is_link && (u.link.flags & 1u) != 0u) {
-        n = GetFinalPathNameByHandleW(h, os->room, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        n = GetFinalPathNameByHandleW(h, os, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
         if (n == 0u) error = GetLastError();
     }
     (void)CloseHandle(h);
@@ -101,7 +101,7 @@ static LnvResult files_link_target_(LnvOsPath_ *os, char *path, bool *out_is_lin
     if (!*out_is_link) return LNV_OK;
     if ((u.link.flags & 1u) != 0u) {
         if (n >= LNV_OS_PATH_CHARS_) return LNV_ERR_LIMIT_EXCEEDED;
-        r = files_from_system_(os->room, n, path, &len);
+        r = files_from_system_(os, n, path, &len);
         if (r != LNV_OK) return r;
     }
     r = files_from_system_((const wchar_t *)(const void *)(u.bytes + offsetof(FilesSymlink_, text) + u.link.target_offset),
@@ -113,37 +113,30 @@ static LnvResult files_link_target_(LnvOsPath_ *os, char *path, bool *out_is_lin
 }
 
 /* One step on the way, in the place of `path`. *out_again: there can be more. */
-static LnvResult files_resolve_step_(char *path, bool literal, bool *out_is_link, bool *out_again)
+static LnvResult files_resolve_step_(char *path, LnvOsPathFn_ to_os, bool *out_is_link, bool *out_again)
 {
-    LnvOsPath_ os;
-    LnvResult r = LNV_OK;
+    wchar_t os[LNV_OS_PATH_CHARS_];
     DWORD attributes, n, error;
     HANDLE h;
-    /* Allocates nothing: `path` is never longer than LNV_FS_MAX_PATH_BYTES. */
-    if (literal) {
-        os.text = os.room;
-        r = lnv_os_path_(path, os.room);
-    } else {
-        r = lnv_os_path_system_(lnv_default_allocator(), path, false, &os);
-    }
+    LnvResult r = to_os(path, os);
     if (r != LNV_OK) return r;
-    attributes = GetFileAttributesW(os.text);
+    attributes = GetFileAttributesW(os);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         r = lnv_os_result_(GetLastError());         /* not found is fine; after anything else it may be a link */
         return r == LNV_ERR_NOT_FOUND ? LNV_OK : r;
     }
     if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u) return LNV_OK;
-    h = CreateFileW(os.text, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     error = GetLastError();
-    r = files_link_target_(&os, path, out_is_link);
+    r = files_link_target_(os, path, out_is_link);
     if (h != INVALID_HANDLE_VALUE) {
         /* All the way at once. */
         size_t len;
-        n = GetFinalPathNameByHandleW(h, os.room, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        n = GetFinalPathNameByHandleW(h, os, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
         error = GetLastError();
         (void)CloseHandle(h);
         if (n == 0u) return lnv_os_result_(error);
-        return n < LNV_OS_PATH_CHARS_ ? files_from_system_(os.room, n, path, &len) : LNV_ERR_LIMIT_EXCEEDED;
+        return n < LNV_OS_PATH_CHARS_ ? files_from_system_(os, n, path, &len) : LNV_ERR_LIMIT_EXCEEDED;
     }
     /* It leads nowhere, or to a link that does. */
     *out_again = r == LNV_OK && *out_is_link;
@@ -152,12 +145,12 @@ static LnvResult files_resolve_step_(char *path, bool literal, bool *out_is_link
 
 #else
 
-static LnvResult files_resolve_step_(char *path, bool literal, bool *out_is_link, bool *out_again)
+static LnvResult files_resolve_step_(char *path, LnvOsPathFn_ to_os, bool *out_is_link, bool *out_again)
 {
     char target[LNV_FS_MAX_PATH_BYTES + 1u];
     struct stat st;
     ssize_t n;
-    LNV_UNUSED(literal);
+    LNV_UNUSED(to_os);
     if (lstat(path, &st) != 0) return errno == ENOENT ? LNV_OK : lnv_os_result_((uint32_t)errno);
     if (!S_ISLNK(st.st_mode)) return LNV_OK;
     *out_is_link = *out_again = true;
@@ -170,7 +163,7 @@ static LnvResult files_resolve_step_(char *path, bool literal, bool *out_is_link
 
 #endif
 
-LnvResult lnv_os_resolve_(const char *path, bool literal, char *out, bool *out_is_link)
+LnvResult lnv_os_resolve_(const char *path, LnvOsPathFn_ to_os, char *out, bool *out_is_link)
 {
     const size_t len = strlen(path);
     uint32_t i;
@@ -179,7 +172,7 @@ LnvResult lnv_os_resolve_(const char *path, bool literal, char *out, bool *out_i
     memcpy(out, path, len + 1u);
     for (i = 0u; i <= FILES_LINKS_MAX_; ++i) {
         bool is_link = false, again = false;
-        const LnvResult r = files_resolve_step_(out, literal, &is_link, &again);
+        const LnvResult r = files_resolve_step_(out, to_os, &is_link, &again);
         if (i == 0u) *out_is_link = is_link;
         if (r != LNV_OK || !again) return r;
     }
@@ -253,8 +246,9 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const 
     for (i = 0u; i < FILES_TRIES_ && h == INVALID_HANDLE_VALUE; ++i) {
         files_temp_name_(save->temp, target, GetCurrentProcessId());
         /* DELETE: to rename or delete it as long as it is open, so nobody gets in between. WRITE_THROUGH: the new name is on
-         * the disk, too, when that is done, and there is no need to keep the file open, and others out, any longer. */
-        h = CreateFileW(save->temp, GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_NEW,
+         * the disk, too, when that is done, and there is no need to keep the file open, and others out, any longer.
+         * READ: writing to a network share sometimes fails without it, says the documentation of CreateFileW. */
+        h = CreateFileW(save->temp, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_NEW,
                         attributes | FILE_FLAG_WRITE_THROUGH, NULL);
         error = GetLastError();
         if (h == INVALID_HANDLE_VALUE && error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return lnv_os_result_(error);
@@ -390,9 +384,9 @@ LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvF
         char real[LNV_FS_MAX_PATH_BYTES + 1u];
         bool is_link;
 #if defined(LNV_PLATFORM_WINDOWS)
-        r = lnv_os_resolve_(path, true, real, &is_link);
+        r = lnv_os_resolve_(path, lnv_os_path_, real, &is_link);
 #else
-        r = lnv_os_resolve_(os, true, real, &is_link);          /* without '/' at the end */
+        r = lnv_os_resolve_(os, lnv_os_path_, real, &is_link);          /* without '/' at the end */
 #endif
         if (r == LNV_OK) r = lnv_os_new_path_(real, os);
         if (r != LNV_OK) return r;

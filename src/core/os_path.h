@@ -38,10 +38,11 @@ LnvResult lnv_os_result_(uint32_t error);
 
 /*
  * If `path` is a symbolic link, where it leads in the end; nothing needs to be there. Otherwise the path itself. `out` has
- * LNV_FS_MAX_PATH_BYTES + 1 bytes. `literal`: take the names as lnv_os_path_ does, not as lnv_os_path_system_.
+ * LNV_FS_MAX_PATH_BYTES + 1 bytes. `to_os` makes the path for the system, as lnv_os_path_ does; only Windows needs it.
  * *out_is_link, for a caller who does not want to touch such files, is also set after a failure. (files_save.c)
  */
-LnvResult lnv_os_resolve_(const char *path, bool literal, char *out, bool *out_is_link);
+typedef LnvResult (*LnvOsPathFn_)(const char *path, LnvOsChar_ *out);
+LnvResult lnv_os_resolve_(const char *path, LnvOsPathFn_ to_os, char *out, bool *out_is_link);
 
 #if defined(LNV_PLATFORM_WINDOWS)
 /* Renames the open file (DELETE). GetLastError(), or 0. Can replace a folder that is empty, too. (files_ops.c) */
