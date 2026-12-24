@@ -269,6 +269,9 @@ static void test_move_items_out_of_memory(void)
 
 typedef enum RlKind { RL_LIST = 0, RL_GRID, RL_SIDEWAYS, RL_SIDE_GRID, RL_TABLE, RL_KINDS } RlKind;
 
+typedef struct RlUi RlUi;
+typedef void (*RlHook)(RlUi *f);
+
 typedef struct RlModel {
     LnvListModel base;               /* first */
     uint32_t ids[RL_ROWS];
@@ -280,10 +283,9 @@ typedef struct RlModel {
     uint32_t key_calls;
     bool turn;                       /* once, when it is asked where a row is: all are turned round */
     uint32_t grow_at;                /* with this one of the next questions for a key a row comes in front; 0: never */
+    RlHook act;                      /* or this happens */
+    RlUi *act_on;
 } RlModel;
-
-typedef struct RlUi RlUi;
-typedef void (*RlHook)(RlUi *f);
 
 struct RlUi {
     LnvTrackingAllocator tracker;
@@ -365,7 +367,10 @@ static uint64_t rl_model_key(const LnvListModel *m, uint32_t index)
 {
     RlModel *q = (RlModel *)(uintptr_t)m;
     q->key_calls++;
-    if (q->grow_at > 0u && --q->grow_at == 0u) rl_insert(q, 0u, 40u);
+    if (q->grow_at > 0u && --q->grow_at == 0u) {
+        if (q->act != NULL) q->act(q->act_on);
+        else rl_insert(q, 0u, 40u);
+    }
     return 1000u + q->ids[index];
 }
 
@@ -2365,6 +2370,74 @@ static void test_reset_without_keys(void)
 }
 
 /* A row is known by its number, and that changes: the selection goes with the rows all the same. */
+/* One row after the other is pressed, and all stay selected, because each time a drag is cancelled. The last one is the one
+ * where the keys go on, also when the rows have been put in another order. */
+static void test_last_pressed_row(void)
+{
+    int kind;
+    uint32_t a, b;
+    for (kind = 0; kind < 2; ++kind) {
+        for (a = 1u; a < 5u; ++a) {
+            for (b = 1u; b < 5u; ++b) {
+                RlUi f;
+                char want[8];
+                if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+                rl_select(&f, 1u, 4u);
+                rl_lift(&f, a);
+                LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+                rl_up(&f, rl_at(&f, a, 0.5f));
+                rl_lift(&f, b);
+                LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+                rl_up(&f, rl_at(&f, b, 0.5f));
+                RL_SELECTED(&f, "1-4");
+                rl_reverse(&f.model);
+                rl_step(&f, 16);
+                RL_SELECTED(&f, "4-7");
+                rl_key(&f, LNV_KEY_DOWN, 0u);
+                (void)snprintf(want, sizeof(want), "%u", 9u - b);
+                RL_SELECTED(&f, want);
+                rl_close(&f);
+            }
+        }
+    }
+}
+
+/* The application sets another model when the list asks for the key of the row that is pressed: nothing is selected there. */
+static void rl_bad_model(RlUi *f);
+
+static void test_model_changes_with_a_press(void)
+{
+    int kind;
+    uint32_t at;
+    for (kind = 0; kind < 2; ++kind) {
+        for (at = 1u; at < 8u; ++at) {
+            RlUi f;
+            LnvUiRows_ now;
+            bool other;
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+            rl_select(&f, 1u, 4u);
+            f.model.grow_at = at;
+            f.model.act = rl_bad_model; /* it is refused where nothing can be changed */
+            f.model.act_on = &f;
+            rl_pointer(&f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, rl_at(&f, 2u, 0.5f).x, rl_at(&f, 2u, 0.5f).y, 0u);
+            rl_step(&f, 16);
+            f.model.grow_at = 0u;
+            memset(&now, 0, sizeof(now));
+            lnv_uidrag_rows_(f.ui, lnv_ui_get_node_(f.ui, f.list))->info(f.ui, lnv_ui_get_node_(f.ui, f.list), &now);
+            other = now.model == &f.other.base;
+            RL_SELECTED(&f, other ? "" : "1-4");
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            RL_SELECTED(&f, other ? "" : "2");
+            if (lnv_test_current_failed()) {
+                printf("  kind %d, question %u, other %d\n", kind, (unsigned)at, (int)other);
+                rl_close(&f);
+                return;
+            }
+            rl_close(&f);
+        }
+    }
+}
+
 static void test_selection_without_keys(void)
 {
     int kind, i;
@@ -2383,6 +2456,11 @@ static void test_selection_without_keys(void)
             RL_SELECTED(&f, "4-5");
             RL_ORDER(&f, "0 1 4 5 2 3 6 7 8");
             rl_insert(&f.model, 5u, 40u);
+            RL_SELECTED(&f, "4,6");
+            if (kind == 1) { /* that says nothing about the rows there are; for a list it is a RESET */
+                rl_change(&f.model, LNV_LIST_CHANGE_UPDATE, 100u, 5u, 0u);
+                rl_change(&f.model, LNV_LIST_CHANGE_INSERT, 4u, 0u, 0u);
+            }
             RL_SELECTED(&f, "4,6");
             rl_remove(&f.model, 0u, 3u);
             RL_SELECTED(&f, "1,3");
@@ -3012,6 +3090,8 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.model_changes_with_a_key", test_model_changes_with_a_key},
     {"ui.reorder.rows_go_at_the_end", test_rows_go_at_the_end},
     {"ui.reorder.reset_without_keys", test_reset_without_keys},
+    {"ui.reorder.last_pressed_row", test_last_pressed_row},
+    {"ui.reorder.model_changes_with_a_press", test_model_changes_with_a_press},
     {"ui.reorder.selection_without_keys", test_selection_without_keys},
     {"ui.reorder.source_scrolls_away", test_source_scrolls_away},
     {"ui.reorder.picture", test_picture_of_rows},

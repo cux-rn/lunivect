@@ -589,17 +589,6 @@ static void lnv_wtb_renumber_selection_(LnvUiTableViewState_ *st, const LnvListC
     lnv_vec_destroy(&tmp);
 }
 
-/* After the renumbering: the primary row has its number again. */
-static void lnv_wtb_renumber_primary_(LnvUiTableViewState_ *st)
-{
-    uint64_t v = 0ull;
-    if (st->model == NULL || st->model->vtbl->item_key != NULL || st->primary_selected == LNV_LIST_NO_INDEX) return;
-    st->primary_key = (uint64_t)st->primary_selected + 1ull;
-    if (lnv_hashmap_u64_get(&st->selected_keys, st->primary_key, &v)) {
-        (void)lnv_hashmap_u64_set(&st->selected_keys, st->primary_key, 2ull);
-    }
-}
-
 static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange *change)
 {
     LnvUiNode_ *n;
@@ -705,7 +694,9 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
             }
         }
     }
-    lnv_wtb_renumber_primary_(st);
+    if (st->model != NULL && st->model->vtbl->item_key == NULL && st->primary_selected != LNV_LIST_NO_INDEX) { /* its number is its key */
+        st->primary_key = (uint64_t)st->primary_selected + 1ull;
+    }
     if (st->self_ui->drag != NULL) st->self_ui->drag->hooks->rows_changed(st->self_ui, st->self_node, change);
     n = lnv_ui_get_node_(st->self_ui, st->self_node);
     if (n != NULL) {
