@@ -1541,6 +1541,11 @@ static void test_keys(void)
         rl_key(&f, LNV_KEY_DOWN, (LnvKeyMods)(LNV_MOD_ALT | LNV_MOD_CTRL));
         rl_key(&f, LNV_KEY_DOWN, 0u);
         RL_ORDER(&f, "3 4 0 1 2 6 5");
+        if (kind == 1) { /* and other keys do not move rows */
+            rl_key(&f, LNV_KEY_HOME, LNV_MOD_ALT);
+            rl_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT);
+            RL_ORDER(&f, "3 4 0 1 2 6 5");
+        }
         /* Not without canReorder, where Alt is as before. */
         LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.list, LNV_PROP_CAN_REORDER, false));
         rl_select(&f, 2u, 2u);
@@ -1722,9 +1727,14 @@ static void test_reader_actions(void)
         LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.list, LNV_PROP_CAN_REORDER, false));
         {
             LnvSemanticId id = lnv_semantic_id_node(f.list);
+            LnvSemanticInfo info;
             if (kind == 1) id.sub_id = 2u;
             else id = lnv_semantic_id_node(lnv_ui_hit_test(f.ui, rl_at(&f, 1u, 0.5f)));
             LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_MOVE_BACKWARD, NULL) != LNV_OK);
+            memset(&info, 0, sizeof(info));
+            info.size = (uint32_t)sizeof(info);
+            LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, id, &info));
+            LNV_CHECK_EQ_U64(info.base.actions & (LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD), 0u);
         }
         rl_close(&f);
     }
@@ -2119,6 +2129,11 @@ static void rl_do_remove(RlUi *f) { rl_remove(&f->model, 0u, 2u); }
 static void rl_do_remove_some(RlUi *f) { rl_remove(&f->model, 2u, 2u); }
 static void rl_do_remove_all(RlUi *f) { rl_remove(&f->model, 2u, 4u); }
 static void rl_do_remove_next(RlUi *f) { rl_remove(&f->model, 5u, 1u); }
+static void rl_do_front(RlUi *f) /* row 3 */
+{
+    const LnvListRange one = { 3u, 1u };
+    rl_move_rows(&f->model, &one, 1u, 0u);
+}
 static void rl_do_reverse(RlUi *f) { rl_reverse(&f->model); }
 static void rl_do_update(RlUi *f) { rl_change(&f->model, LNV_LIST_CHANGE_UPDATE, 0u, f->model.count, 0u); }
 
@@ -2397,6 +2412,57 @@ static void test_last_pressed_row(void)
                 (void)snprintf(want, sizeof(want), "%u", 9u - b);
                 RL_SELECTED(&f, want);
                 rl_close(&f);
+            }
+        }
+    }
+}
+
+/* Rows come, go and move between the press and the first movement: the row that was pressed is dragged, not the one that is now
+ * at that place; none if it has gone. */
+static void test_model_changes_after_the_press(void)
+{
+    static const struct {
+        RlHook change;
+        uint32_t row;               /* 9: none */
+        const char *order;
+    } cases[] = {
+        { rl_do_insert, 4u, "0 40 1 2 4 5 3 6 7 8" }, { rl_do_remove, 1u, "2 4 5 6 7 8 3" },   { rl_do_remove_some, 9u, "0 1 4 5 6 7 8" },
+        { rl_do_remove_next, 3u, "0 1 2 4 6 7 3 8" }, { rl_do_reverse, 5u, "8 7 6 5 4 2 3 1 0" }, { rl_do_front, 0u, "0 1 2 4 5 6 3 7 8" },
+        { rl_do_other_model, 9u, "0 1 2 3 4 5 6 7 8" },
+    };
+    int kind;
+    size_t i;
+    for (kind = 0; kind < 2; ++kind) {
+        for (i = 0u; i < 2u * sizeof(cases) / sizeof(cases[0]); ++i) {
+            const size_t c = i % (sizeof(cases) / sizeof(cases[0]));
+            RlUi f;
+            LnvVec2 at;
+            char want[8];
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+            if (i != c) LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_SELECTION_MODE, 0u)); /* nor does the selection tell it */
+            at = rl_at(&f, 3u, 0.5f);
+            if (kind == 1 && i % 2u == 1u) at.x = 2.0f; /* beside the cell */
+            rl_down(&f, at, 0u);
+            cases[c].change(&f);
+            rl_step(&f, 16);
+            f.len = 0u;
+            rl_to(&f, rl_at(&f, 6u, 0.9f));
+            rl_up(&f, rl_at(&f, 6u, 0.9f));
+            if (kind == 0 && cases[c].change == rl_do_reverse) { /* a RESET takes the nodes away from the rows, and ends the press */
+                LNV_CHECK_EQ_U64(f.drops, 0u);
+                rl_close(&f);
+                continue;
+            }
+            LNV_CHECK_EQ_U64(f.drops, cases[c].row < 9u ? 1u : 0u);
+            if (cases[c].row < 9u) {
+                (void)snprintf(want, sizeof(want), "%u", (unsigned)cases[c].row);
+                RL_SAME(f.rows, want);
+            }
+            RL_ORDER(&f, cases[c].order);
+            rl_close(&f);
+            if (lnv_test_current_failed()) {
+                printf("  kind %d, case %u\n", kind, (unsigned)i);
+                return;
             }
         }
     }
@@ -2803,6 +2869,8 @@ static void test_not_enabled(void)
         if (kind == 1) id.sub_id = 2u;
         LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, id, &info));
         LNV_CHECK_EQ_U64(info.base.actions & (LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD), 0u);
+        LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_MOVE_FORWARD, NULL) != LNV_OK);
+        RL_ORDER(&f, "0 1 2 3 4 5 6");
         rl_close(&f);
     }
 }
@@ -3092,6 +3160,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.reset_without_keys", test_reset_without_keys},
     {"ui.reorder.last_pressed_row", test_last_pressed_row},
     {"ui.reorder.model_changes_with_a_press", test_model_changes_with_a_press},
+    {"ui.reorder.model_changes_after_the_press", test_model_changes_after_the_press},
     {"ui.reorder.selection_without_keys", test_selection_without_keys},
     {"ui.reorder.source_scrolls_away", test_source_scrolls_away},
     {"ui.reorder.picture", test_picture_of_rows},

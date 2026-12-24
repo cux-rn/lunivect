@@ -1711,6 +1711,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     } else {
                         tr->long_press_deadline_ns = INT64_MAX;
                     }
+                    if (ui->drag != NULL) ui->drag->hooks->pressed(ui, tr);
                 }
                 /* Apply LNV_STATE_PRESSED to hit node and its entire ancestor chain (RFC-0011 §7.2). */
                 lnv_uiev_set_chain_state_(ui, hit, LNV_STATE_PRESSED, true);

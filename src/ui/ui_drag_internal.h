@@ -108,7 +108,11 @@ typedef struct LnvUiDrag_ {
     LnvNode preview;             /* id 0: the source */
     LnvNode row;                 /* the source is a tree, which does not say what is dragged: the child that was pressed */
     LnvVec2 hotspot;             /* in the preview at its own size */
-    uint32_t pressed_row;        /* of a list, or LNV_LIST_NO_INDEX */
+    /* The row that was pressed, from the press on, not only from the beginning of the drag: the nodes of a table show other
+     * rows when some have come or gone. */
+    LnvNode pressed_hit;         /* what was below the pointer; id 0: nobody has looked for its row */
+    LnvNode pressed_list;
+    uint32_t pressed_row;        /* of `pressed_list`, or LNV_LIST_NO_INDEX: none, or it has gone */
     uint64_t pressed_key;
     LnvVec parts;                /* LnvUiRowPart_: the picture of that row */
     LnvNode parts_of;            /* the list that has made them */
@@ -181,6 +185,8 @@ void lnv_uidrag_give_back_(LnvUiDragPayload_ *p, const LnvDragItems *lent);
 /* The content of a drag of `source`, which takes `items` with it. */
 LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragItems *items, const LnvUiDragDesc *desc,
                                      LnvUiDragPayload_ **out);
+/* The pointer that is down in `source`, else any; NULL: none. */
+LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source);
 /* The end of the drag that this UI has started; nobody is asked any more. */
 void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d);
 
@@ -233,6 +239,7 @@ bool lnv_uidrag_stays_(const LnvUiDragPayload_ *p, const LnvDropPlace *place);
 void lnv_uidrag_set_ranges_(LnvUiDragPayload_ *p, LnvUiDragRanges_ *ranges);
 LnvResult lnv_uidrag_make_ranges_(const LnvAllocator *alloc, const LnvListRange *ranges, uint32_t count, LnvUiDragRanges_ **out);
 void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row);
+void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
 bool lnv_uidrag_hook_has_row_(const LnvUi *ui, uint32_t row);
 void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *change);
 void lnv_uidrag_hook_unmake_(LnvUi *ui, LnvNode list);

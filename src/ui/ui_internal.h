@@ -266,6 +266,7 @@ typedef struct LnvUiRows_ {
     bool horizontal;             /* scrolls sideways: the rows, or the lines of a grid, follow each other to the right */
     float gap;                   /* between two that follow each other, DIP */
     LnvRect area;                /* where rows are seen, in the control */
+    bool ahead;                  /* the model has changed, and the list still has the old numbers: do not ask it for a row */
 } LnvUiRows_;
 
 typedef struct LnvUiRowPart_ {   /* of the picture of a row: a node that is not in the tree and shows it */
@@ -509,6 +510,8 @@ typedef struct LnvUiPointerTrack_ {
 typedef struct LnvUiDragHooks_ {
     /* true: the event belongs to the drag, the controls do not get it. */
     bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
+    /* `tr` has been pressed on `tr->pressed_node`, and nobody has heard of it yet. */
+    void (*pressed)(LnvUi *ui, const LnvUiPointerTrack_ *tr);
     /* The pressed pointer wants to drag: raise onDragPrepare. true: there is nothing left to do for this press. */
     bool (*prepare)(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_ns);
     void (*step)(LnvUi *ui);                             /* after the events of an update, before styles and layout */

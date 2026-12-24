@@ -235,6 +235,7 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     p->ui = NULL; /* before the source hears of it: that can free what `local` points to, and then let more input in */
     p->local = NULL;
     d->head.rows_of.id = 0u;
+    d->pressed_list.id = 0u;
     if (p->follows) lnv_ui_mark_node_dirty_handle_(ui, p->source, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     if (n != NULL && !p->by_key) {
         lnv_uiev_set_managed_state_(ui, lnv_ui_get_node_(ui, p->source), LNV_STATE_DRAGGED, false);
@@ -650,8 +651,8 @@ static void lnv_uidrag_destroy_(LnvUi *ui)
 }
 
 static const LnvUiDragHooks_ lnv_uidrag_hooks_ = {
-    lnv_uidrag_event_,       lnv_uidrag_prepare_, lnv_uidrag_step_, lnv_uidrag_updated_, lnv_uidrag_needs_frame_,
-    lnv_uidrag_node_leaving_, lnv_uidrag_draw_,   lnv_uidrag_destroy_, lnv_uidrag_hook_has_row_,
+    lnv_uidrag_event_,       lnv_uidrag_hook_pressed_, lnv_uidrag_prepare_, lnv_uidrag_step_, lnv_uidrag_updated_,
+    lnv_uidrag_needs_frame_, lnv_uidrag_node_leaving_, lnv_uidrag_draw_,    lnv_uidrag_destroy_, lnv_uidrag_hook_has_row_,
     lnv_uidrag_hook_changed_, lnv_uidrag_hook_unmake_, lnv_uidrag_hook_move_
 };
 
@@ -693,7 +694,7 @@ LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host)
 }
 
 /* The pointer that has pressed `source`: the latest one if there are several, and any other one if there is none. */
-static LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source)
+LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source)
 {
     LnvUiPointerTrack_ *best = NULL;
     bool best_on = false;

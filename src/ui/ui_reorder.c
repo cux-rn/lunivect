@@ -22,7 +22,7 @@ const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n)
 static uint64_t lnv_uidrag_key_(const LnvUiRows_ *rows, uint32_t row)
 {
     const LnvListModel *m = rows->model;
-    return m != NULL && m->vtbl->item_key != NULL && row < rows->count ? m->vtbl->item_key(m, row) : 0u;
+    return m != NULL && m->vtbl->item_key != NULL && row < rows->count && !rows->ahead ? m->vtbl->item_key(m, row) : 0u;
 }
 
 void lnv_uidrag_place_key_(LnvUi *ui, const LnvUiNode_ *n, LnvDropPlace *place)
@@ -164,6 +164,40 @@ uint32_t lnv_uidrag_row_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRow
     return row < rows.count ? row : LNV_LIST_NO_INDEX;
 }
 
+/* The same for the node that is pressed: the row that it was then. */
+static uint32_t lnv_uidrag_row_pressed_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvNode hit, LnvVec2 at)
+{
+    const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    if (hit.id == d->pressed_hit.id && d->pressed_list.id == n->self_handle.id && d->own == NULL) return d->pressed_row;
+    return lnv_uidrag_row_at_(ui, n, hooks, hit, at);
+}
+
+void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr)
+{
+    LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, tr->pressed_node);
+    const LnvUiRowsHooks_ *hooks;
+    uint32_t tries;
+    if (d->own != NULL) return; /* that has its own row */
+    while ((hooks = lnv_uidrag_rows_(ui, n)) == NULL && n != NULL) n = lnv_ui_get_node_(ui, n->parent);
+    d->pressed_hit = tr->pressed_node;
+    d->pressed_list.id = 0u;
+    if (hooks == NULL) return;
+    d->pressed_list = n->self_handle;
+    lnv_ui_begin_read_only_(ui);
+    d->pressed_row = lnv_uidrag_row_at_(ui, n, hooks, tr->pressed_node, lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, tr->down_pos)));
+    for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
+        uint32_t changes = d->changes;
+        LnvUiRows_ rows;
+        memset(&rows, 0, sizeof(rows));
+        hooks->info(ui, n, &rows);
+        d->pressed_key = lnv_uidrag_key_(&rows, d->pressed_row);
+        if (d->changes == changes) break;
+        d->pressed_key = 0u;
+    }
+    lnv_ui_end_read_only_(ui);
+}
+
 static LnvResult lnv_uidrag_push_row_(LnvVec *buf, uint32_t row)
 {
     LnvUiListRange_ one;
@@ -211,7 +245,7 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
             for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
                 changes = d->changes;
                 buf->count = 0u;
-                row = lnv_uidrag_row_at_(ui, n, hooks, hit, at);
+                row = lnv_uidrag_row_pressed_(ui, n, hooks, hit, at);
                 if (row == LNV_LIST_NO_INDEX) break;
                 r = hooks->is_selected(ui, n, row) ? hooks->selected(ui, n, buf) : LNV_OK;
                 /* The model may have answered with something else than before. */
@@ -263,7 +297,7 @@ LnvNode lnv_uidrag_reorder_list_(LnvUi *ui, LnvNode hit, LnvVec2 pos)
         if (n == NULL) break;
         if (hooks != NULL && (n->states & LNV_STATE_DISABLED) == 0u && lnv_uiev_can_reorder_(ui, n)) {
             LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, pos));
-            if (lnv_uidrag_row_at_(ui, n, hooks, hit, at) != LNV_LIST_NO_INDEX) return node;
+            if (lnv_uidrag_row_pressed_(ui, n, hooks, hit, at) != LNV_LIST_NO_INDEX) return node;
         }
         node = n->parent;
     }
@@ -395,6 +429,7 @@ void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
     LnvUiRows_ rows;
     LnvVec keys;
     uint32_t tries;
+    d->pressed_list = p->items.list;
     d->pressed_row = row;
     d->pressed_key = 0u;
     d->rows_lost = false;
@@ -491,6 +526,34 @@ static void lnv_uidrag_find_again_(LnvUi *ui, LnvUiDrag_ *d)
     lnv_uidrag_payload_release_(p);
 }
 
+/* The row that was pressed has another number, or has gone. */
+static void lnv_uidrag_follow_pressed_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, const LnvListChange *c)
+{
+    if (d->pressed_list.id != list.id || d->pressed_row == LNV_LIST_NO_INDEX) return;
+    if (c != NULL && c->kind == LNV_LIST_CHANGE_INSERT) {
+        if (d->pressed_row >= c->index) d->pressed_row += c->count;
+    } else if (c != NULL && c->kind == LNV_LIST_CHANGE_MOVE) {
+        d->pressed_row = lnv_wlv_map_move_index_(d->pressed_row, c->index, c->count, c->to_index);
+    } else if (c != NULL && c->kind == LNV_LIST_CHANGE_REMOVE) {
+        if (d->pressed_row >= c->index) d->pressed_row = d->pressed_row - c->index < c->count ? LNV_LIST_NO_INDEX : d->pressed_row - c->count;
+    } else {
+        d->pressed_row = LNV_LIST_NO_INDEX;
+        if (c != NULL && d->own == NULL && d->pressed_key != 0u && lnv_uidrag_pressed_(ui, list) != NULL) { /* else see lnv_uidrag_find_again_ */
+            const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
+            const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+            uint32_t changes = d->changes, row;
+            LnvUiRows_ rows;
+            memset(&rows, 0, sizeof(rows));
+            hooks->info(ui, n, &rows);
+            if (rows.model != NULL && rows.model->vtbl->index_of_key != NULL) {
+                row = rows.model->vtbl->index_of_key(rows.model, d->pressed_key);
+                if (d->changes == changes && row < rows.count) d->pressed_row = row;
+            }
+        }
+    }
+    if (d->pressed_row == LNV_LIST_NO_INDEX) d->parts_made = false;
+}
+
 void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
@@ -506,6 +569,7 @@ void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
             if (e->node.id == list.id) lnv_uidrag_follow_place_(e, c);
         }
         if (d->landing != NULL && d->landing->node.id == list.id) lnv_uidrag_follow_place_(d->landing, c);
+        lnv_uidrag_follow_pressed_(ui, d, list, c);
     }
     if (p == NULL || !p->follows || p->items.list.id != list.id || d->rows_lost) return;
     if (kind == LNV_LIST_CHANGE_UPDATE) {
@@ -533,17 +597,6 @@ void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
     }
     if (r != LNV_OK) v.count = 0u;
     (void)lnv_w_list_ranges_change_(&v, &tmp, c);
-    if (d->pressed_row != LNV_LIST_NO_INDEX) {
-        if (kind == LNV_LIST_CHANGE_INSERT) {
-            if (d->pressed_row >= c->index) d->pressed_row += c->count;
-        } else if (kind == LNV_LIST_CHANGE_MOVE) {
-            d->pressed_row = lnv_wlv_map_move_index_(d->pressed_row, c->index, c->count, c->to_index);
-        } else if (d->pressed_row >= c->index) {
-            bool gone = d->pressed_row - c->index < c->count;
-            d->pressed_row = gone ? LNV_LIST_NO_INDEX : d->pressed_row - c->count;
-            if (gone) d->parts_made = false;
-        }
-    }
     lnv_uidrag_put_rows_(ui, d, &v);
     lnv_vec_destroy(&v);
     lnv_vec_destroy(&tmp);

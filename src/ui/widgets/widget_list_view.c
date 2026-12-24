@@ -2599,6 +2599,7 @@ static void lnv_wlv_rows_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ 
     LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
     out->model = st->model;
     out->count = st->cached_count;
+    out->ahead = lnv_wlv_model_is_ahead_(st);
     out->across = g.cols;
     out->mode = lnv_wlv_sel_mode_(ui, n);
     out->focused = st->focused_index;
