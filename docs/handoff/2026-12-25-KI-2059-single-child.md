@@ -26,8 +26,8 @@
 | 新用例 `ui.layout.one_child_alignment`（三种控件 × 固定或最小大小 × 两个方向 × 16 种对齐）、`one_child_sizes` | 旧代码上都失败；`one_child_baseline` 在旧代码上通过，防止基线以后走样 |
 | Windows，MSVC Debug | `ui.*` 各组和 `layout.*` 82 个，0 失败；完整构建通过 |
 | Linux，Clang ASan+UBSan+LSan | `ui.layout`、`ui.widgets`、`ui.pro`、`ui.drag`、`ui.style`、`ui.scroll`、`ui.events`、`ui.viewports`，0 失败 |
-| Golden | 四个后端各 42 张界面图，只有 `ui_combo_toast_*` 三张变了（下拉列表的文字在行里居中），已更新；四个后端之间最多差 3/255 |
+| Golden | 四个后端各 42 张界面图，只有 `ui_combo_toast_*` 三张变了（下拉列表的文字在行里居中），已更新；四个后端之间最多差 3/255。画廊的 `gallery_selection_hc_100` 也变了：顶上按钮里的文字下移 2 像素，到了正中间；D3D11、Vulkan 已更新，播放器和节奏示例没有变化 |
 | 独立审查 | 48000 个穷举布局和 5000 棵随机树，新旧对照；发现百分比算两遍，已改，用例 `one_child_percent` |
 | 故意改坏 | 16 处，发现 15 处。没发现的一处只在外边距比整个框还大时才有区别 |
 
-没有测：macOS（三张 Metal 参考图要从 macOS 的 CI 取，和 #476 的一起）、Android、iOS。
+没有测：macOS（三张 `ui_combo_toast_*` 和 `gallery_selection_hc_100` 的 Metal 参考图要从 macOS 的 CI 取）、Android、iOS。
