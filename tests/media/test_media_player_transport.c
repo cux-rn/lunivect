@@ -7603,7 +7603,8 @@ static void test_both_of_a_fade_are_fed(void)
     q.hungry = true;
     tq_run_(&q, 300);
     for (k = 0u; k < 2u; ++k) {
-        st[k].id = tq_rt_(&q, k) != NULL ? tq_rt_(&q, k)->handle_id : 0u;
+        const LnvAudioStreamRt_ *rt = tq_rt_(&q, k);
+        st[k].id = rt != NULL ? rt->handle_id : 0u;
         room[k] = lnv_audio_stream_writable_frames(q.g.out, st[k]);
     }
     LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, 8192u));
