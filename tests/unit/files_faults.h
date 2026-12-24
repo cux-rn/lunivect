@@ -77,19 +77,20 @@ void files_guard_only(const char *folder);
 /* One more folder. */
 void files_guard_also(const char *folder);
 /* Every kind of call that the guard looks at, made with `path` as what it changes; false: it did not work. `spare` is an existing
- * file to work with, in a folder that is allowed. From FILES_GUARD_BY_HANDLE on they get `path` opened behind the back of the
- * guard. Kinds FILES_GUARD_FOLLOWS (bits) go through a link at the end of the path. */
+ * file to work with, in a folder that is allowed. */
 #if defined(_WIN32)
-#  define FILES_GUARD_KINDS 19
-#  define FILES_GUARD_FOLLOWS 0x209u
-#  define FILES_GUARD_MAKES 0x208u         /* those of them that also make what is not there */
+#  define FILES_GUARD_KINDS 20
+#  define FILES_GUARD_FOLLOWS 0x2209u       /* these (bits) go through a link at the end of the path */
+#  define FILES_GUARD_MAKES 0x208u          /* these of them also make what is not there */
+#  define FILES_GUARD_SAVES 14              /* lnv_fs_write_all, which says no to a folder before it changes anything */
+#  define FILES_GUARD_BY_HANDLE 15          /* from here on they get `path` opened behind the back of the guard */
 #else
-#  define FILES_GUARD_KINDS 17
-#  define FILES_GUARD_FOLLOWS 0xDu
+#  define FILES_GUARD_KINDS 22
+#  define FILES_GUARD_FOLLOWS 0x800Du
 #  define FILES_GUARD_MAKES 0x4u
+#  define FILES_GUARD_SAVES 16
+#  define FILES_GUARD_BY_HANDLE 17
 #endif
-#define FILES_GUARD_BY_HANDLE 14
-#define FILES_GUARD_SAVES 13            /* lnv_fs_write_all: says no to a folder before it changes anything */
 bool files_guard_try(int kind, const char *path, const char *spare);
 
 LnvResult faulty_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info);

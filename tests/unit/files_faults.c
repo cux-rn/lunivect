@@ -18,15 +18,21 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(_WIN32)
+#  include <wchar.h>
 #  include <winioctl.h>
+#  include <winternl.h>
 #else
 #  include <dirent.h>
 #  include <stdarg.h>
 #  include <stdio.h>
+#  include <sys/ioctl.h>
 #  if defined(__APPLE__)
+#    include <copyfile.h>
+#    include <sys/clonefile.h>
 #    include <sys/mount.h>
 #    include <sys/param.h>
 #  else
+#    include <linux/fs.h>
 #    include <sys/statvfs.h>
 #    include <sys/syscall.h>
 #  endif
@@ -426,6 +432,51 @@ static BOOL faulty_CopyFileExW_(const wchar_t *from, const wchar_t *to, LPPROGRE
     return !faulty_fails_("CopyFileExW") && CopyFileExW(from, to, progress, user, cancel, flags);
 }
 
+typedef NTSTATUS (NTAPI *FaultyNtCreate_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *, LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, void *, ULONG);
+
+static NTSTATUS NTAPI faulty_NtCreateFile_(HANDLE *out, ACCESS_MASK access, OBJECT_ATTRIBUTES *what, IO_STATUS_BLOCK *status, LARGE_INTEGER *size,
+                                           ULONG attributes, ULONG share, ULONG how, ULONG options, void *more, ULONG more_size)
+{
+    const FaultyNtCreate_ real = (FaultyNtCreate_)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateFile");
+    const size_t units = what->ObjectName->Length / sizeof(wchar_t);
+    wchar_t *const name = guard_room_(), *const place = guard_room_();
+    size_t n;
+    NTSTATUS r;
+    /* One name in a folder that is open, and nothing is made. */
+    if (what->RootDirectory == NULL || how != FILE_OPEN || (options & FILE_DELETE_ON_CLOSE) != 0u) guard_stop_("NtCreateFile", "flags that nobody has thought about");
+    if (wmemchr(what->ObjectName->Buffer, L'\\', units) != NULL) guard_stop_("NtCreateFile", "no clear name");
+    n = guard_place_(what->RootDirectory, place);
+    if (n == 0u || units >= GUARD_CHARS_) guard_stop_("NtCreateFile", "nobody knows where that is");
+    memcpy(name, what->ObjectName->Buffer, units * sizeof(wchar_t));
+    name[units] = 0;
+    guard_name_(place, n, name, false, "NtCreateFile");
+    free(place);
+    free(name);
+    if (faulty_fails_("NtCreateFile")) return (NTSTATUS)files_faults.error;
+    r = real(out, access, what, status, size, attributes, share, how, options, more, more_size);
+    if (r >= 0) {
+        guard_handle_(*out, "NtCreateFile, opened");
+        ++files_faults.open;
+    }
+    return r;
+}
+
+/* With files_faults, NtCreateFile fails with an error of GetLastError(), which needs no translation. */
+static ULONG NTAPI faulty_RtlNtStatusToDosError_(NTSTATUS status)
+{
+    typedef ULONG (NTAPI *Real)(NTSTATUS);
+    if (status > 0) return (ULONG)status;
+    return ((Real)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlNtStatusToDosError"))(status);
+}
+
+static FARPROC faulty_GetProcAddress_(HMODULE module, const char *name)
+{
+    LNV_UNUSED(module);
+    if (strcmp(name, "NtCreateFile") == 0) return (FARPROC)(void *)faulty_NtCreateFile_;
+    if (strcmp(name, "RtlNtStatusToDosError") == 0) return (FARPROC)(void *)faulty_RtlNtStatusToDosError_;
+    guard_stop_(name, "a function that nobody has thought about");
+}
+
 static BOOL faulty_DeleteFileW_(const wchar_t *path)
 {
     guard_path_(path, false, false, false, "DeleteFileW");
@@ -504,6 +555,7 @@ static void faulty_Sleep_(DWORD ms)
     ++files_faults.slept;
 }
 
+#define GetProcAddress faulty_GetProcAddress_
 #define CopyFileExW faulty_CopyFileExW_
 #define DeleteFileW faulty_DeleteFileW_
 #define RemoveDirectoryW faulty_RemoveDirectoryW_
@@ -545,6 +597,18 @@ static int faulty_open_(const char *path, int flags, ...)
     guard_open_(AT_FDCWD, path, flags);
     if (faulty_fails_((flags & O_CREAT) != 0 ? "create" : "open")) return -1;
     fd = open(path, flags, mode);
+    if (fd >= 0) ++files_faults.open;
+    if ((flags & O_CLOEXEC) == 0) files_faults.inherited = true;
+    return fd;
+}
+
+static int faulty_openat_(int dir, const char *path, int flags)
+{
+    int fd;
+    if ((flags & O_CREAT) != 0) guard_stop_("openat", "flags that nobody has thought about");
+    guard_open_(dir, path, flags);
+    if (faulty_fails_("openat")) return -1;
+    fd = openat(dir, path, flags);
     if (fd >= 0) ++files_faults.open;
     if ((flags & O_CLOEXEC) == 0) files_faults.inherited = true;
     return fd;
@@ -619,6 +683,21 @@ static int faulty_rmdir_(const char *path)
     guard_path_(AT_FDCWD, path, false, false, false, "rmdir");
     return faulty_fails_("rmdir") ? -1 : rmdir(path);
 }
+static int faulty_unlinkat_(int dir, const char *path, int flags)
+{
+    guard_path_(dir, path, false, false, false, "unlinkat");
+    return faulty_fails_("unlinkat") ? -1 : unlinkat(dir, path, flags);
+}
+static int faulty_ftruncate_(int fd, off_t size)
+{
+    guard_handle_(fd, "ftruncate");
+    return faulty_fails_("ftruncate") ? -1 : ftruncate(fd, size);
+}
+static int faulty_futimens_(int fd, const struct timespec *times)
+{
+    guard_handle_(fd, "futimens");
+    return faulty_fails_("futimens") ? -1 : futimens(fd, times);
+}
 static int faulty_fsync_(int fd)
 {
     struct stat st;
@@ -689,6 +768,10 @@ static int faulty_statvfs_(const char *path, struct statvfs *st) { return faulty
 #    define statvfs(path, st) faulty_statvfs_(path, st)
 #  endif
 
+#define openat(dir, path, flags) faulty_openat_(dir, path, flags)
+#define unlinkat(dir, path, flags) faulty_unlinkat_(dir, path, flags)
+#define ftruncate(fd, size) faulty_ftruncate_(fd, size)
+#define futimens(fd, times) faulty_futimens_(fd, times)
 #define fstat(fd, st) faulty_fstat_(fd, st)
 #define mkdir(path, mode) faulty_mkdir_(path, mode)
 #define rename(from, to) faulty_rename_(from, to)
@@ -727,6 +810,30 @@ static bool guard_try_open_(const wchar_t *path, DWORD access, DWORD how, DWORD 
     return true;
 }
 
+/* The last name of the path, in its folder, which is open. */
+static bool guard_try_nt_(wchar_t *path)
+{
+    const FaultyNtCreate_ create = (FaultyNtCreate_)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateFile");
+    wchar_t *const last = wcsrchr(path, L'\\');
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES what;
+    IO_STATUS_BLOCK status;
+    HANDLE h = NULL;
+    NTSTATUS r;
+    HANDLE folder;
+    *last = 0;
+    folder = guard_look_(path, 0u);
+    name.Buffer = last + 1;
+    name.Length = name.MaximumLength = (USHORT)(wcslen(last + 1) * sizeof(wchar_t));
+    InitializeObjectAttributes(&what, &name, OBJ_CASE_INSENSITIVE, folder, NULL);
+    r = create(&h, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &what, &status, NULL, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+               FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0u);
+    if (r >= 0) (void)CloseHandle(h);
+    ++files_faults.open;
+    (void)CloseHandle(folder);
+    return r >= 0;
+}
+
 bool files_guard_try(int kind, const char *path, const char *spare)
 {
     static wchar_t p[LNV_OS_PATH_CHARS_ + 2u], q[LNV_OS_PATH_CHARS_];
@@ -752,6 +859,7 @@ bool files_guard_try(int kind, const char *path, const char *spare)
         memcpy(p + wcslen(p), L"_d", 3u * sizeof(wchar_t));
         return CreateDirectoryW(p, NULL) && RemoveDirectoryW(p);
     case 12: return lnv_fs_remove(path) == LNV_OK;
+    case 13: return guard_try_nt_(p);
     case FILES_GUARD_SAVES: return lnv_fs_write_all(path, "9", 1u, LNV_FS_REPLACE) == LNV_OK;
     default: break;
     }
@@ -762,16 +870,38 @@ bool files_guard_try(int kind, const char *path, const char *spare)
     gone.DeleteFile = TRUE;
     memset(&basic, 0, sizeof(basic));
     basic.FileAttributes = FILE_ATTRIBUTE_HIDDEN;
-    if (kind == 14) ok = WriteFile(h, "14", 2u, &done, NULL);
-    if (kind == 15) ok = SetFileInformationByHandle(h, FileDispositionInfo, &gone, (DWORD)sizeof(gone));
-    if (kind == 16) ok = SetFileInformationByHandle(h, FileBasicInfo, &basic, (DWORD)sizeof(basic));
-    if (kind == 17) ok = lnv_os_rename_open_(h, q, true) == 0u;
-    if (kind == 18) ok = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0u, NULL, 0u, &done, NULL);
+    if (kind == 15) ok = WriteFile(h, "15", 2u, &done, NULL);
+    if (kind == 16) ok = SetFileInformationByHandle(h, FileDispositionInfo, &gone, (DWORD)sizeof(gone));
+    if (kind == 17) ok = SetFileInformationByHandle(h, FileBasicInfo, &basic, (DWORD)sizeof(basic));
+    if (kind == 18) ok = lnv_os_rename_open_(h, q, true) == 0u;
+    if (kind == 19) ok = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0u, NULL, 0u, &done, NULL);
     (void)CloseHandle(h);
     return ok;
 }
 
 #else
+
+/* The last name of the path, in its folder, which is open: unlinkat, or, with -1 for the flags, openat for writing. */
+static bool guard_try_at_(const char *path, int flags)
+{
+    char folder[LNV_OS_PATH_CHARS_];
+    const char *const last = strrchr(path, '/');
+    int dir, fd, error;
+    bool ok;
+    (void)snprintf(folder, sizeof(folder), "%.*s", last != NULL ? (int)(last - path) : 1, last != NULL ? path : ".");
+    dir = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (flags >= 0) {
+        ok = unlinkat(dir, last != NULL ? last + 1 : path, flags) == 0;
+        error = errno;
+    } else {
+        fd = openat(dir, last != NULL ? last + 1 : path, O_WRONLY | O_CLOEXEC);
+        error = errno;
+        ok = fd >= 0 && close(fd) == 0;
+    }
+    (void)close(dir);
+    errno = error;
+    return ok;
+}
 
 bool files_guard_try(int kind, const char *path, const char *spare)
 {
@@ -794,6 +924,9 @@ bool files_guard_try(int kind, const char *path, const char *spare)
         (void)snprintf(text, sizeof(text), "%s_d", path);
         return mkdir(text, 0700) == 0 && rmdir(text) == 0;
     case 12: return lnv_fs_remove(path) == LNV_OK;
+    case 13: return guard_try_at_(path, 0);
+    case 14: return guard_try_at_(path, AT_REMOVEDIR) || errno == ENOTDIR;
+    case 15: return guard_try_at_(path, -1);
     case FILES_GUARD_SAVES: return lnv_fs_write_all(path, "9", 1u, LNV_FS_REPLACE) == LNV_OK;
     default: break;
     }
@@ -803,9 +936,11 @@ bool files_guard_try(int kind, const char *path, const char *spare)
     if (fd < 0 && errno == EISDIR) fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     ++files_faults.open;
-    if (kind == 14) ok = write(fd, "14", 2u) == 2;
-    if (kind == 15) ok = fchmod(fd, 0640) == 0;
-    if (kind == 16) ok = fchown(fd, (uid_t)-1, (gid_t)-1) == 0;
+    if (kind == 17) ok = write(fd, "17", 2u) == 2;
+    if (kind == 18) ok = fchmod(fd, 0640) == 0;
+    if (kind == 19) ok = fchown(fd, (uid_t)-1, (gid_t)-1) == 0;
+    if (kind == 20) ok = ftruncate(fd, 1) == 0;
+    if (kind == 21) ok = futimens(fd, NULL) == 0;
     (void)close(fd);
     return ok;
 }
