@@ -28,8 +28,13 @@
 #  include <errno.h>
 #  if defined(__linux__)
 #    include <fcntl.h>
+#    include <grp.h>
+#    include <linux/capability.h>
 #    include <sched.h>
 #    include <sys/mount.h>
+#    include <sys/prctl.h>
+#    include <sys/stat.h>
+#    include <sys/syscall.h>
 #  endif
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -622,11 +627,12 @@ static void test_steps(void)
 
 #if !defined(_WIN32)
 /* In each folder something new appears once. More of them than the times that one folder is gone through. */
-static int ft_unlinks;
+static int ft_unlinks, ft_all_unlinks;
 
 static void ft_not_empty_once(int call, const char *name)
 {
     if (strcmp(name, "openat") == 0) ft_unlinks = 0;
+    ft_all_unlinks += strcmp(name, "unlinkat") == 0;
     if (strcmp(name, "unlinkat") != 0 || ++ft_unlinks != 2) return;
     files_faults.fail_at = call;
     files_faults.error = ENOTEMPTY;
@@ -638,6 +644,7 @@ static void test_passes(void)
     char name[64];
     int i;
     LNV_REQUIRE(ft_enter(&f, "passes"));
+    ft_all_unlinks = 0;
     LNV_CHECK(files_make_dir(files_in(&f, "work/tree")));
     for (i = 0; i < 150; ++i) {
         (void)snprintf(name, sizeof(name), "work/tree/%d", i);
@@ -649,6 +656,8 @@ static void test_passes(void)
     files_faults.before = ft_not_empty_once;
     LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
     LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+    /* No folder is given up and tried again from the one above: that would be two more calls each. */
+    LNV_CHECK_EQ_INT(ft_all_unlinks, 2 + 150 * 5);
     files_faults_reset(0, 0u);
     ft_leave(&f);
 }
@@ -794,7 +803,7 @@ static void test_in_use(void)
     ft_leave(&f);
 }
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
 static bool ft_tell_system(const char *path, const char *text)
 {
     const int fd = open(path, O_WRONLY | O_CLOEXEC);
@@ -836,7 +845,7 @@ static int ft_mount_child(const FilesFolder *f)
 /* What is mounted in the folder does not belong to it: not even the contents of another folder of the same volume. */
 static void test_mounted(void)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
     FilesFolder f;
     int status = 0;
     pid_t child;
@@ -848,6 +857,170 @@ static void test_mounted(void)
     LNV_REQUIRE(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status));
     if (WEXITSTATUS(status) == 2) printf("  SKIP: no right to mount something\n");
     else LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    ft_leave(&f);
+#endif
+}
+
+/*
+ * The same where the folder above a mount may not be written to: the system says that first (EACCES, EPERM, EROFS), and not that
+ * something is mounted there. Everything is on volumes that this process makes for itself, and that go away with it.
+ */
+#if defined(__linux__)
+#define FT_NOBODY 65534
+
+typedef struct FtMount {
+    const char *name;
+    bool itself;            /* the mounted folder is what is to be deleted, else the one that has it in it */
+    bool foreign;           /* the folder above belongs to somebody else */
+    unsigned mode;          /* of the folder above; without `foreign` or if there is nobody else: 0555 */
+    char kind;              /* 'v': a volume, 'r': likewise, and the folder above is on one that is read-only, 'b': another folder of the same volume */
+} FtMount;
+static const FtMount ft_mounts[] = {
+    {"plain", false, false, 0755u, 'v'}, {"foreign", false, true, 0755u, 'v'}, {"stick", true, true, 0755u, 'v'}, {"sticky", false, true, 01777u, 'v'},
+    {"mine", false, false, 0555u, 'v'}, {"read_only", true, false, 0755u, 'r'}, {"bound", false, true, 0755u, 'b'}, {"bound_itself", true, true, 0755u, 'b'}};
+
+static const char *ft_mount_name(const FtMount *m, const char *more)
+{
+    static char text[16][96];                /* the text is good until the 16th call after this one */
+    static unsigned next;
+    char *const out = text[next++ % 16u];
+    (void)snprintf(out, sizeof(text[0]), "work/tree/%s%s", m->name, more);
+    return out;
+}
+
+static bool ft_fill_volume(const FtMount *m)
+{
+    return files_put(ft_mount_name(m, "/in/v/doc"), "on the volume") && files_make_dir(ft_mount_name(m, "/in/v/sub")) && files_set_mode(ft_mount_name(m, "/in/v/sub"), 0777u) &&
+           files_set_mode(ft_mount_name(m, "/in/v"), 0777u);
+}
+static bool ft_volume_is_whole(const FtMount *m)
+{
+    return files_count(ft_mount_name(m, "/in/v")) == 2 && files_has(ft_mount_name(m, "/in/v/doc"), "on the volume");
+}
+
+static bool ft_make_mount(const FtMount *m, bool root)
+{
+    const char *const in = ft_mount_name(m, "/in");
+    if (!files_make_dir(ft_mount_name(m, "")) || !files_make_dir(in)) return false;
+    if (m->kind == 'r' && mount("lnv_test", in, "tmpfs", 0u, "size=64k") != 0) return false;
+    if (!files_make_dir(ft_mount_name(m, "/in/v")) || !files_put(ft_mount_name(m, "/doc"), "x")) return false;
+    if (m->kind == 'b') {
+        if (!files_make_dir(ft_mount_name(m, "_else")) || mount(ft_mount_name(m, "_else"), ft_mount_name(m, "/in/v"), NULL, MS_BIND, NULL) != 0) return false;
+    } else if (mount("lnv_test", ft_mount_name(m, "/in/v"), "tmpfs", 0u, "size=64k") != 0) {
+        return false;
+    }
+    if (!ft_fill_volume(m)) return false;
+    if (root && (chown(ft_mount_name(m, ""), FT_NOBODY, FT_NOBODY) != 0 || (!m->foreign && chown(in, FT_NOBODY, FT_NOBODY) != 0))) return false;
+    if (!files_set_mode(in, m->foreign && !root ? 0555u : m->mode)) return false;
+    return m->kind != 'r' || mount(NULL, in, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY, NULL) == 0;
+}
+
+/* From now on the permissions count. */
+static bool ft_give_up_rights(bool root)
+{
+    struct __user_cap_header_struct head;
+    struct __user_cap_data_struct none[2];
+    if (root && (setgroups(0u, NULL) != 0 || setresgid(FT_NOBODY, FT_NOBODY, FT_NOBODY) != 0 || setresuid(FT_NOBODY, FT_NOBODY, FT_NOBODY) != 0)) return false;
+    memset(&head, 0, sizeof(head));
+    memset(none, 0, sizeof(none));
+    head.version = _LINUX_CAPABILITY_VERSION_3;
+    return syscall(SYS_capset, &head, none) == 0 && prctl(PR_SET_DUMPABLE, 1L, 0L, 0L, 0L) == 0;    /* the second: to be let into /proc/self */
+}
+
+/* In a process of its own. 0; 1: something is wrong; 2: no right to do this. */
+static int ft_mounts_child(void)
+{
+    const bool root = files_is_root();
+    int bad = 0, how;
+    size_t i;
+    if (!ft_own_mounts() || mount("lnv_test", "work/tree", "tmpfs", 0u, "size=1m") != 0 || !files_set_mode("work/tree", 0777u)) return 2;
+    for (i = 0u; i < LNV_ARRAY_COUNT(ft_mounts); ++i) {
+        if (!ft_make_mount(&ft_mounts[i], root)) {
+            printf("  cannot make \"%s\"\n", ft_mounts[i].name);
+            return 1;
+        }
+    }
+    if (!ft_give_up_rights(root)) return 1;
+    /* 0: as this system does it; 1: without statx; 2: without /proc either, and then another folder of the same volume is not told apart. */
+    for (how = 0; how < 3; ++how) {
+        for (i = 0u; i < LNV_ARRAY_COUNT(ft_mounts); ++i) {
+            const FtMount *const m = &ft_mounts[i];
+            LnvResult r;
+            if ((how == 2 && m->kind == 'b') || (m->mode == 01777u && !root)) continue;
+            if (m->mode != 01777u && strcmp(m->name, "plain") != 0 && files_make_dir(ft_mount_name(m, "/in/new"))) {
+                printf("  \"%s\" can be written to\n", m->name);
+                ++bad;
+            }
+            files_faults_reset(0, 0u);
+            files_faults.no_statx = how > 0;
+            files_faults.no_proc = how > 1;
+            r = lnv_fs_remove_tree(ft_mount_name(m, m->itself ? "/in/v" : ""), NULL, NULL);
+            if (r != LNV_ERR_BUSY || !ft_volume_is_whole(m) || files_faults.open != 0 || (!m->itself && files_count(ft_mount_name(m, "")) != 1)) {
+                printf("  \"%s\", way %d: %s; on the volume are %d of 2\n", m->name, how, lnv_result_name(r), files_count(ft_mount_name(m, "/in/v")));
+                ++bad;
+            }
+        }
+    }
+    (void)fflush(stdout);
+    return bad != 0;
+}
+#endif
+
+/* Which volume a folder is on is asked in three ways; where nothing is mounted all of them delete everything. */
+static void test_which_mount(void)
+{
+#if !defined(_WIN32)
+    FilesFolder f;
+    int how;
+    LNV_REQUIRE(ft_enter(&f, "which"));
+    for (how = 0; how < 3; ++how) {
+        LNV_CHECK(ft_make_tree(&f, 40) > 50u);
+        files_faults_reset(0, 0u);
+        files_faults.no_statx = how > 0;
+        files_faults.no_proc = how > 1;
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+#  if defined(__linux__)
+        if (how == 0) printf("  asked %s\n", files_faults.by_statx > 0 ? "statx" : files_faults.by_proc > 0 ? "/proc" : "for the volume only");
+        LNV_CHECK(how == 2 ? files_faults.by_statx + files_faults.by_proc == 0 : how == 1 ? files_faults.by_statx == 0 && files_faults.by_proc > 0 : files_faults.by_statx == 0 || files_faults.by_proc == 0);
+#  endif
+        LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+    }
+    /* None of them has an answer: better not. Folders that are empty are deleted without a question. */
+    LNV_CHECK(ft_make_small(&f, true) && files_put(files_in(&f, "work/tree/s/doc"), "x"));
+    files_faults_reset(0, 0u);
+    files_faults.no_statx = files_faults.no_proc = true;
+    files_faults.fail_name = "fstat";
+    files_faults.fail_nth = 1;
+    files_faults.fail_many = 1000;
+    files_faults.fail_error = EIO;
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+    LNV_CHECK(files_has(files_in(&f, "work/tree/s/doc"), "x") && files_faults.open == 0);
+    files_faults.fail_nth = 3;          /* not the first folder, but the one in it */
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+    LNV_CHECK(files_has(files_in(&f, "work/tree/s/doc"), "x") && files_count(files_in(&f, "work/tree")) == 1 && files_faults.open == 0);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    ft_leave(&f);
+#endif
+}
+
+static void test_mounted_read_only(void)
+{
+#if defined(__linux__)
+    FilesFolder f;
+    int status = 0;
+    pid_t child;
+    LNV_REQUIRE(ft_enter(&f, "mounts"));
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_make_dir(files_in(&f, "work/tree")) && files_set_mode(f.path, 0755u) && files_set_mode(files_in(&f, "work"), 0755u));   /* for nobody, too */
+    (void)fflush(stdout);
+    child = fork();
+    if (child == 0) _exit(ft_mounts_child());
+    LNV_REQUIRE(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status));
+    if (WEXITSTATUS(status) == 2) printf("  SKIP: no right to mount something\n");
+    else LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
+    LNV_CHECK(files_count(files_in(&f, "work/tree")) == 0);     /* it was all on the volumes of the other process */
     LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
     ft_leave(&f);
 #endif
@@ -1046,6 +1219,8 @@ LNV_TEST_SUITE(files_tree) = {
     {"files_tree.others_meanwhile", test_others_meanwhile},
     {"files_tree.in_use", test_in_use},
     {"files_tree.mounted", test_mounted},
+    {"files_tree.mounted_read_only", test_mounted_read_only},
+    {"files_tree.which_mount", test_which_mount},
     {"files_tree.swapped_once", test_swapped_once},
     {"files_tree.swapped", test_swapped},
 };

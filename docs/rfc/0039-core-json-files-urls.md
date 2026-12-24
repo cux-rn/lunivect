@@ -779,8 +779,11 @@ if (r == LNV_ERR_ALREADY_EXISTS) ask_whether_to_replace(job);
 /**
  * Delete a folder with everything in it, for folders of the application: caches, temporary files. Nothing goes to the trash.
  * Never follows a link, not even one that takes the place of a folder meanwhile: links are deleted, and what they lead to stays.
- * Does not go into another volume that is mounted in there either. Also deletes read-only files. Elsewhere than on Windows the
- * contents of a folder can only be deleted if this user may write to that folder: its permissions are not changed.
+ * Does not go into another volume that is mounted there either, nor if `path` is one itself (LNV_ERR_BUSY). On Linux and Android
+ * another folder of the same volume that is mounted there (a bind mount) counts as one, unless neither the kernel (statx, 5.8) nor
+ * /proc says where a mount begins; on macOS and iOS it is not told apart.
+ * Also deletes read-only files. Elsewhere than on Windows the contents of a folder can only be deleted if this user may write to
+ * that folder: its permissions are not changed.
  * Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
  * folders above it; then the first error is returned, never LNV_OK.
  * Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
@@ -809,7 +812,9 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 
 | 情况 | 结果 |
 |---|---|
-| 里面挂载了别的卷（POSIX，包括同一个卷的绑定挂载） | 不进去，也不删，返回 `BUSY`。先 `rmdir`，系统对挂载点总是报 `EBUSY`。给出的文件夹自己是挂载点也一样 |
+| 里面挂载了别的卷（POSIX，包括同一个卷的绑定挂载） | 不进去，也不删，返回 `BUSY`；给出的文件夹自己是挂载点也一样。每打开一个文件夹都和上一级比较是不是同一个挂载（2026-12-25 审查后改）。只靠 `rmdir` 的 `EBUSY` 不行：系统先查权限，上一级不可写时报的是 `EACCES`、`EPERM` 或 `EROFS`，以前就会进到 `/media/<用户>/<U 盘>` 里把它清空 |
+| 怎样比较（Linux、Android） | 先用 [`statx`](https://man7.org/linux/man-pages/man2/statx.2.html) 的 `STATX_MNT_ID`（内核 5.8），再用 `/proc/self/fdinfo/<fd>` 里的 `mnt_id`，都没有才比 `st_dev`。只剩 `st_dev` 时认不出同一个卷的绑定挂载，btrfs 的子卷会被当成别的卷。什么都问不到就当作别的卷。Android 上不用 `statx`：应用的系统调用名单从 Android 11 才有它，之前会结束进程 |
+| 怎样比较（macOS、iOS） | `st_dev`。没有在 macOS 上测试 |
 | 里面挂载了别的卷（Windows） | 那是一个重解析点，按链接处理：删掉挂载点，不进到卷里（没有实测，要管理员才能挂） |
 | 路径以 `.` 或 `..` 结尾，包括 `a/..`、`a/.` | 一律拒绝，不去化简。这时一次系统调用也还没有做 |
 | POSIX 上没有写权限的文件夹 | 不改它的权限，里面的各项留下，返回 `ACCESS_DENIED`；其中能写的子文件夹照样清空。和 `rm -rf` 一样 |

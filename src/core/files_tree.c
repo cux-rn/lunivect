@@ -21,6 +21,8 @@ typedef ULONG (NTAPI *FilesNtErrorFn_)(NTSTATUS);
 #  define FILES_LEVEL_BYTES_ 16384u         /* for names; one of them has at most 510 bytes */
 #else
 #  include <dirent.h>
+#  include <stdio.h>
+#  include <stdlib.h>
 #endif
 
 #define FILES_ENTERED_ UINT32_MAX           /* no error of a system */
@@ -225,12 +227,57 @@ static void files_tree_end_(FilesTree_ *t)
 
 #else
 
+#  if defined(__linux__)
+/* The number of the mount that an open folder was reached through. false: this system does not tell. */
+static bool files_tree_mount_(int fd, uint64_t *out)
+{
+    static const char key[] = "mnt_id:\t";
+    char text[400], *at, *end;
+    size_t have = 0u;
+    ssize_t n = 1;
+    int info;
+#    if defined(STATX_MNT_ID) && !defined(__ANDROID__)      /* Linux 5.8. Old versions of Android end an app that asks for it. */
+    struct statx st;
+    if (statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &st) == 0 && (st.stx_mask & STATX_MNT_ID) != 0u) {
+        *out = st.stx_mnt_id;
+        return true;
+    }
+#    endif
+    (void)snprintf(text, sizeof(text), "/proc/self/fdinfo/%d", fd);
+    info = open(text, O_RDONLY | O_CLOEXEC);
+    if (info < 0) return false;
+    while (have < sizeof(text) - 1u && n != 0) {
+        n = read(info, text + have, sizeof(text) - 1u - have);
+        if (n > 0) have += (size_t)n;
+        else if (n < 0 && errno != EINTR) break;
+    }
+    (void)close(info);
+    text[have] = '\0';
+    at = strstr(text, key);
+    if (at == NULL) return false;
+    at += sizeof(key) - 1u;
+    *out = strtoull(at, &end, 10);
+    return end != at && *end == '\n';
+}
+#  endif
+
+/* Nothing is mounted between the two folders. If the numbers of the mounts are not known, the volumes are compared, and another
+ * folder of the same volume that is mounted there is not noticed. If nothing is known: false. */
+static bool files_tree_same_mount_(int above, int fd)
+{
+    struct stat a, b;
+#  if defined(__linux__)
+    uint64_t m, n;
+    if (files_tree_mount_(above, &m) && files_tree_mount_(fd, &n)) return m == n;
+#  endif
+    return fstat(above, &a) == 0 && fstat(fd, &b) == 0 && a.st_dev == b.st_dev;
+}
+
 /* Deletes the folder `name` in an open folder if it is empty, else goes in. */
 static uint32_t files_tree_enter_(FilesTree_ *t, int above, const char *name)
 {
     FilesLevel_ *const l = &t->levels[t->depth < LNV_FS_MAX_TREE_DEPTH ? t->depth : 0u];
     int error, fd;
-    /* This also says whether another volume begins here (EBUSY): what is on that does not belong to this folder. */
     if (unlinkat(above, name, AT_REMOVEDIR) == 0) return 0u;
     error = errno;
     if (error == ENOTDIR || error == ENOENT || error == EBUSY) return (uint32_t)error;
@@ -240,6 +287,12 @@ static uint32_t files_tree_enter_(FilesTree_ *t, int above, const char *name)
     if (fd < 0) {
         if (errno != ENOTDIR && errno != ELOOP) return (uint32_t)errno;
         return error == ENOTEMPTY || error == EEXIST ? ENOENT : ENOTDIR;        /* the first: it was a folder just now */
+    }
+    /* What is mounted here does not belong to the folder. The first call does not always say so (EBUSY): to those who may not write
+     * to the folder above it says that. */
+    if (!files_tree_same_mount_(above, fd)) {
+        (void)close(fd);
+        return EBUSY;
     }
     if (t->depth == LNV_FS_MAX_TREE_DEPTH) {
         (void)close(fd);

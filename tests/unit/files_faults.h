@@ -59,6 +59,9 @@ typedef struct FilesFaults {
     const char *failed;     /* the call that did */
     bool inherited;         /* POSIX: something was opened that programs started meanwhile would get, too */
     int not_followed;       /* POSIX: openat found a link in the place of a folder */
+    bool no_statx;          /* Linux: an old kernel */
+    bool no_proc;           /* Linux: nothing in /proc can be opened */
+    int by_statx, by_proc;  /* Linux: how often each of these has answered */
     bool no_types;          /* POSIX: readdir does not know the types */
     bool no_numbers;        /* POSIX: nor the numbers of the files */
     bool old_ways;          /* Windows: no FileRenameInfoEx, no FileDispositionInfoEx; Linux: no renameat2 */

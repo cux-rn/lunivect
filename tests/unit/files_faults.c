@@ -648,8 +648,13 @@ static int faulty_open_(const char *path, int flags, ...)
     }
     guard_open_(AT_FDCWD, path, flags);
     if (faulty_fails_((flags & O_CREAT) != 0 ? "create" : "open")) return -1;
+    if (files_faults.no_proc && strncmp(path, "/proc/", 6u) == 0) {
+        errno = ENOENT;
+        return -1;
+    }
     fd = open(path, flags, mode);
     if (fd >= 0) ++files_faults.open;
+    if (fd >= 0 && strncmp(path, "/proc/", 6u) == 0) ++files_faults.by_proc;
     if ((flags & O_CLOEXEC) == 0) files_faults.inherited = true;
     return fd;
 }
@@ -791,6 +796,20 @@ static int faulty_fchown_(int fd, uid_t user, gid_t group)
     }
     return fchown(fd, user, group);
 }
+
+#  if defined(__linux__) && !defined(__ANDROID__) && defined(STATX_MNT_ID)
+static int faulty_statx_(int dir, const char *path, int flags, unsigned mask, struct statx *st)
+{
+    if (faulty_fails_("statx")) return -1;
+    if (files_faults.no_statx) {
+        errno = ENOSYS;
+        return -1;
+    }
+    ++files_faults.by_statx;
+    return statx(dir, path, flags, mask, st);
+}
+#    define statx(dir, path, flags, mask, st) faulty_statx_(dir, path, flags, mask, st)
+#  endif
 
 #  if defined(__linux__)
 static ssize_t faulty_lgetxattr_(const char *path, const char *name, void *out, size_t cap)

@@ -240,8 +240,11 @@ LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFi
 /**
  * Delete a folder with everything in it, for folders of the application: caches, temporary files. Nothing goes to the trash.
  * Never follows a link, not even one that takes the place of a folder meanwhile: links are deleted, and what they lead to stays.
- * Does not go into another volume that is mounted in there either. Also deletes read-only files. Elsewhere than on Windows the
- * contents of a folder can only be deleted if this user may write to that folder: its permissions are not changed.
+ * Does not go into another volume that is mounted there either, nor if `path` is one itself (LNV_ERR_BUSY). On Linux and Android
+ * another folder of the same volume that is mounted there (a bind mount) counts as one, unless neither the kernel (statx, 5.8) nor
+ * /proc says where a mount begins; on macOS and iOS it is not told apart.
+ * Also deletes read-only files. Elsewhere than on Windows the contents of a folder can only be deleted if this user may write to
+ * that folder: its permissions are not changed.
  * Deletes as much as it can. What cannot be deleted stays, a folder that cannot be opened with everything in it, and so do the
  * folders above it; then the first error is returned, never LNV_OK.
  * Folders deeper than LNV_FS_MAX_TREE_DEPTH stay. For those: call this for a folder further down first, then again for `path`. If
