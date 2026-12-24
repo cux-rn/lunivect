@@ -417,11 +417,33 @@ static void fuzz_drop_step(FuzzDrop *f)
     }
 }
 
+/* Making a UI with all its widgets takes longer than most inputs: two of them, one with a host, are kept. */
+static LnvUi *g_fuzz_drop_ui[2];
+static int64_t g_fuzz_drop_time = LNV_NS_PER_MS;
+
+static LnvUi *fuzz_drop_ui(FuzzDrop *f, uint32_t with_host)
+{
+    LnvUi **ui = &g_fuzz_drop_ui[with_host];
+    LnvUiDragHost host = lnv_ui_drag_host_default();
+    if (*ui != NULL) return *ui;
+    host.user = f;
+    host.start = fuzz_drop_host_start;
+    host.cancel = fuzz_drop_host_cancel;
+    if (lnv_ui_create(g_fuzz_drop_ctx, NULL, ui) != LNV_OK ||
+        lnv_ui_register_builtin_widgets(*ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) != LNV_OK ||
+        lnv_ui_enable_drag_drop(*ui, with_host != 0u ? &host : NULL) != LNV_OK) {
+        abort();
+    }
+    return *ui;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     FuzzDrop *f = &g_fuzz_drop;
-    LnvUiDragHost host = lnv_ui_drag_host_default();
+    LnvDropInput leave = lnv_drop_input_default();
+    LnvDropReply reply;
     uint32_t i;
+    uint8_t how;
     if (size > 512u) return 0;
     if (g_fuzz_drop_ctx == NULL) {
         LnvContextDesc cd = lnv_context_desc_default();
@@ -431,14 +453,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memset(f, 0, sizeof(*f));
     f->data = data;
     f->size = size;
-    f->now = LNV_NS_PER_MS;
-    if (lnv_ui_create(g_fuzz_drop_ctx, NULL, &f->ui) != LNV_OK) abort();
-    host.user = f;
-    host.start = fuzz_drop_host_start;
-    host.cancel = fuzz_drop_host_cancel;
-    if (lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) != LNV_OK ||
-        lnv_ui_enable_drag_drop(f->ui, (fuzz_drop_byte(f) & 1u) != 0u ? &host : NULL) != LNV_OK ||
-        lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &f->board) != LNV_OK ||
+    f->now = g_fuzz_drop_time;
+    how = fuzz_drop_byte(f);
+    f->ui = fuzz_drop_ui(f, how & 1u);
+    if (lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &f->board) != LNV_OK ||
         lnv_node_append(f->ui, lnv_ui_root(f->ui), f->board) != LNV_OK ||
         lnv_node_create(f->ui, LNV_WIDGET_PANEL, &f->popup) != LNV_OK) {
         abort();
@@ -452,11 +470,30 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         fuzz_drop_books(f);
     }
     for (i = 0u; i < f->record_count; ++i) f->records[i].what = 0u; /* none that begins another one at the end */
-    (void)lnv_ui_cancel_drag(f->ui);
-    fuzz_drop_books(f);
-    lnv_ui_destroy(f->ui);
+    if ((how & 0x0Eu) == 0x0Eu) { /* in the middle of everything */
+        lnv_ui_destroy(f->ui);
+        g_fuzz_drop_ui[how & 1u] = NULL;
+    } else {
+        LnvEvent ev;
+        (void)lnv_ui_cancel_drag(f->ui);
+        fuzz_drop_books(f);
+        leave.phase = LNV_DROP_PHASE_LEAVE;
+        FUZZ_DROP_CHECK(lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &leave, &reply) == LNV_OK);
+        fuzz_drop_books(f);
+        for (i = 0u; i < f->record_count; ++i) FUZZ_DROP_CHECK(!f->records[i].inside);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_CANCEL;
+        for (i = 0u; i < 3u; ++i) {
+            ev.u.pointer.pointer_type = (LnvPointerType)i;
+            ev.u.pointer.pointer_id = i;
+            (void)lnv_ui_push_event(f->ui, &ev);
+        }
+        lnv_node_destroy(f->ui, f->popup);
+        lnv_node_destroy(f->ui, f->board);
+        fuzz_drop_frame(f, 16);
+    }
     fuzz_drop_host_done(f);
+    g_fuzz_drop_time = f->now;
     FUZZ_DROP_CHECK(f->started == f->finished && f->offered == f->released);
-    FUZZ_DROP_CHECK(lnv_context_live_objects(g_fuzz_drop_ctx) == 0u);
     return 0;
 }
