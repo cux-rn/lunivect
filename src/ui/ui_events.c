@@ -568,6 +568,13 @@ bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type,
                                  int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt,
                                  const LnvEvent *input_ev, const void *args)
 {
+    return lnv_uiev_dispatch_up_to_(ui, target, lnv_uiev_null_node_(), type, routing, timestamp_ns, has_vp_pt, vp_pt,
+                                    input_ev, args);
+}
+
+bool lnv_uiev_dispatch_up_to_(LnvUi *ui, LnvNode target, LnvNode last, LnvUiEventType type, uint32_t routing,
+                              int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args)
+{
     LnvNode chain[LNV_UI_MAX_DEPTH + 2u];
     uint32_t len = 0u, i;
     LnvNode cur_h = target;
@@ -579,6 +586,7 @@ bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type,
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
         chain[len++] = cur_h;
+        if (cur_h.id == last.id) break;
         cur_h = cn->parent;
     }
     if (len == 0u) return false;
@@ -2899,6 +2907,21 @@ uint32_t lnv_uiev_count_handlers_(const LnvUi *ui, LnvNode node, LnvUiEventType 
         sh = se->next_on_node;
     }
     return count;
+}
+
+bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_CAN_REORDER);
+    LnvValue v;
+    if (p == NULL || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
+    (void)lnv_uiprop_eval_(ui, n, p, &v);
+    if (v.type != LNV_VALUE_BOOL || !v.u.b) return false;
+    if (ui->drag != NULL) return true;
+    if (!ui->reorder_logged) {
+        ui->reorder_logged = true;
+        LNV_LOG_WARNF(ui->ctx, "ui", "canReorder needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop");
+    }
+    return false;
 }
 
 void lnv_ui_drop_unheard_(LnvUi *ui)

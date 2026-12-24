@@ -791,10 +791,10 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         if (n == NULL) return LNV_ERR_STALE_HANDLE;
     }
 
-    /* ListView realized row actions (SELECT / DESELECT / SCROLL_INTO_VIEW). */
+    /* ListView realized row actions (SELECT / DESELECT / SCROLL_INTO_VIEW / MOVE_*). */
     if (info.base.role == LNV_ROLE_LIST_ITEM &&
-        (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_DESELECT ||
-         action == LNV_SEM_ACTION_SCROLL_INTO_VIEW)) {
+        (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_DESELECT || action == LNV_SEM_ACTION_SCROLL_INTO_VIEW ||
+         action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD)) {
         const LnvUiNode_ *lv_parent = NULL;
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, &lv_parent)) {
             r = lnv_w_list_view_row_semantic_action_(ui, lv_parent->self_handle, id.node, action, arg);

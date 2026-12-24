@@ -1793,6 +1793,10 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Dismiss",    /* LNV_UI_STR_TOAST_DISMISS */
     "Increment",  /* LNV_UI_STR_SPIN_INCREMENT */
     "Decrement",  /* LNV_UI_STR_SPIN_DECREMENT */
+    "Moved to {0} of {1}", /* LNV_UI_STR_DRAG_MOVED */
+    "Dropped {0} items",   /* LNV_UI_STR_DRAG_DROPPED */
+    "Cannot drop here",    /* LNV_UI_STR_DRAG_REFUSED */
+    "Drag cancelled",      /* LNV_UI_STR_DRAG_CANCELLED */
 };
 
 typedef char lnv_builtin_str_count_check_[

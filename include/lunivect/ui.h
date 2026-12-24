@@ -597,6 +597,8 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_SEM_ACTION_SELECT 0x100u    /* Select a ListItem / Tab / RadioButton (RFC-0017 §2.2) */
 #define LNV_SEM_ACTION_DESELECT 0x200u  /* Remove from multi-selection (RFC-0017 §2.2) */
 #define LNV_SEM_ACTION_SCROLL 0x400u    /* Scroll container; arg = Vec2(h_pct, v_pct) in [0,100] or -1 = unchanged */
+#define LNV_SEM_ACTION_MOVE_BACKWARD 0x800u /* A row of a list with canReorder: one place towards the start (RFC-0040 §8.3) */
+#define LNV_SEM_ACTION_MOVE_FORWARD 0x1000u /* One place towards the end; both move the whole selection if it is in that */
 
 typedef struct LnvSemantics {
     LnvSemanticRole role;
@@ -2327,6 +2329,11 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_TOAST_DISMISS  5u /* "Dismiss"    — Toast dismiss button label & accessible name */
 #define LNV_UI_STR_SPIN_INCREMENT 6u /* "Increment"  — SpinBox increment button accessible name */
 #define LNV_UI_STR_SPIN_DECREMENT 7u /* "Decrement"  — SpinBox decrement button accessible name */
+/* Told to users of a screen reader when something has been dragged, or moved with the keyboard (RFC-0040 §8.3) */
+#define LNV_UI_STR_DRAG_MOVED     8u /* "Moved to {0} of {1}" — rows of a list: where the first of them is now, how many there are */
+#define LNV_UI_STR_DRAG_DROPPED   9u /* "Dropped {0} items" */
+#define LNV_UI_STR_DRAG_REFUSED  10u /* "Cannot drop here" */
+#define LNV_UI_STR_DRAG_CANCELLED 11u /* "Drag cancelled" */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

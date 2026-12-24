@@ -227,6 +227,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FILTER 161u /* Filters · Node */
 #define LNV_PROP_DROP_ACTIONS 162u /* Flags · Control */
 #define LNV_PROP_DROP_TYPES 163u /* String · Control */
+#define LNV_PROP_CAN_REORDER 164u /* Bool · ListView, TableView */
+#define LNV_PROP_DROP_PLACES 165u /* Enum · ListView, TableView */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -245,6 +247,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DISPLAY_MODE_TEXT_ONLY 1u
 #define LNV_PROP_DISPLAY_MODE_ICON_TEXT_BESIDE 2u
 #define LNV_PROP_DISPLAY_MODE_ICON_TEXT_BELOW 3u
+#define LNV_PROP_DROP_PLACES_BEFORE 0u
+#define LNV_PROP_DROP_PLACES_ON 1u
+#define LNV_PROP_DROP_PLACES_BOTH 2u
 #define LNV_PROP_FIT_CONTAIN 0u
 #define LNV_PROP_FIT_COVER 1u
 #define LNV_PROP_FIT_FILL 2u

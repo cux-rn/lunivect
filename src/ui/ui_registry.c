@@ -222,6 +222,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"backdropFilter", LNV_PROP_BACKDROP_FILTER},
     {"dropTypes", LNV_PROP_DROP_TYPES},
     {"dropActions", LNV_PROP_DROP_ACTIONS},
+    {"canReorder", LNV_PROP_CAN_REORDER},
+    {"dropPlaces", LNV_PROP_DROP_PLACES},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */

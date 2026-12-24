@@ -25,7 +25,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (302 functions, 163 types)
+  - [Module ui](#module-ui) (303 functions, 163 types)
 
 ## Error Codes
 
@@ -268,6 +268,8 @@ Source: `include/lunivect/core/base.h`
   - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `contentInsets` (`LNV_PROP_CONTENT_INSETS`): `Thickness` default=`0` [flags=bindable,animatable] — Room around the content in DIP, for something that floats over the widget, such as a translucent toolbar. The content is drawn there as well, and can be scrolled out of it to both ends; moving with the keyboard and scrolling to an item keep out of it, and the scrollbars end where it begins. In TableView the top one is below the header, in PropertyGrid the bottom one is above the descriptions. Left and right are not swapped from right to left, as with padding.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
+  - `canReorder` (`LNV_PROP_CAN_REORDER`): `Bool` default=`false` [flags=bindable] — Whether the user can move rows to another place in this list: by dragging, with Alt and the arrow keys, and with a screen reader. The list only asks: it gets onDrop with its own rows in `items`, and the application moves them in its model, for example with lnv_list_move_items. Needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop. dropTypes and dropActions do not matter for this. Experimental.
+  - `dropPlaces` (`LNV_PROP_DROP_PLACES`): `Enum` default=`"before"` [values=before/on/both; flags=bindable] — Where something can be dropped: between rows (before), on them (on), or both; then the first and the last quarter of a row are between. LnvDropEventArgs.place tells. Experimental.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected index set changes.
   - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when an item is activated by double-click or Enter.
@@ -475,6 +477,8 @@ Source: `include/lunivect/core/base.h`
   - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
   - `contentInsets` (`LNV_PROP_CONTENT_INSETS`): `Thickness` default=`0` [flags=bindable,animatable] — Room around the content in DIP, for something that floats over the widget, such as a translucent toolbar. The content is drawn there as well, and can be scrolled out of it to both ends; moving with the keyboard and scrolling to an item keep out of it, and the scrollbars end where it begins. In TableView the top one is below the header, in PropertyGrid the bottom one is above the descriptions. Left and right are not swapped from right to left, as with padding.
   - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
+  - `canReorder` (`LNV_PROP_CAN_REORDER`): `Bool` default=`false` [flags=bindable] — Whether the user can move rows to another place in this table: by dragging, with Alt and the arrow keys, and with a screen reader. The table only asks: it gets onDrop with its own rows in `items`, and the application moves them in its model, for example with lnv_list_move_items. Needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop. dropTypes and dropActions do not matter for this. Experimental.
+  - `dropPlaces` (`LNV_PROP_DROP_PLACES`): `Enum` default=`"before"` [values=before/on/both; flags=bindable] — Where something can be dropped: between rows (before), on them (on), or both; then the first and the last quarter of a row are between. LnvDropEventArgs.place tells. Experimental.
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected row set changes.
   - `onItemActivate` (`LNV_UI_EVENT_ITEM_ACTIVATE`, routing=`bubble`): Raised when a row is activated by Enter.
@@ -2084,6 +2088,7 @@ LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);;
 LNV_API LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc);;
 LNV_API LnvResult lnv_ui_cancel_drag(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type);;
+LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count, const LnvListRange *ranges, uint32_t range_count, uint32_t to_index, LnvListModelChangedFn changed, void *changed_user, const LnvAllocator *allocator);;
 LNV_API LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host);;
 LNV_API LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInput *in, LnvDropReply *out);;
 LNV_API LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end);;
