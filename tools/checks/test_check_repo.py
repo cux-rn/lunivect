@@ -691,6 +691,13 @@ class CheckRepoTest(unittest.TestCase):
         suite.run(result)
         self.assertTrue(result.wasSuccessful(), f"test_check_ext_zero_link failed: {result.errors + result.failures}")
 
+    def test_unused_parts_suite(self):
+        import test_check_unused_parts
+        result = unittest.TestResult()
+        unittest.defaultTestLoader.loadTestsFromModule(test_check_unused_parts).run(result)
+        self.assertGreater(result.testsRun, 0)
+        self.assertTrue(result.wasSuccessful(), f"test_check_unused_parts failed: {result.errors + result.failures}")
+
     # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
     def test_decisions_split_rule(self):

@@ -16,8 +16,10 @@
 /* All functions here end in the same few steps. Copied into each of them these would be most of the code. */
 #if defined(_MSC_VER) && !defined(__clang__)
 #  define JSON_SHARED_ __declspec(noinline)
-#else
+#elif defined(__GNUC__)
 #  define JSON_SHARED_ __attribute__((noinline))
+#else
+#  define JSON_SHARED_
 #endif
 
 /* Keep the first error. */

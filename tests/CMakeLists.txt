@@ -54,6 +54,32 @@ lnv_apply_defaults(lnv_numfmt_exit_test)
 add_test(NAME core.numfmt_exit COMMAND lnv_numfmt_exit_test)
 set_tests_properties(core.numfmt_exit PROPERTIES TIMEOUT 60 LABELS "unit")
 
+# What a program does not use of Core is not linked into it (RFC-0039 section 10).
+if(NOT ANDROID AND NOT IOS)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        foreach(_part_test unused used)
+            set(_map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_${_part_test}.map")
+            add_executable(lnv_parts_${_part_test} unit/unused_parts_main.c)
+            target_link_libraries(lnv_parts_${_part_test} PRIVATE Lunivect::Core)
+            lnv_apply_defaults(lnv_parts_${_part_test})
+            if(MSVC)
+                target_link_options(lnv_parts_${_part_test} PRIVATE "/MAP:${_map}" /INCREMENTAL:NO /OPT:REF)
+            elseif(APPLE)
+                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-map,${_map}" -Wl,-dead_strip)
+            else()
+                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-Map=${_map}" -Wl,--gc-sections)
+            endif()
+        endforeach()
+        target_compile_definitions(lnv_parts_used PRIVATE LNV_TEST_USE_ALL_PARTS)
+        add_test(NAME core.unused_parts
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py"
+                    --unused-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_unused.map"
+                    --used-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_used.map")
+        set_tests_properties(core.unused_parts PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
+endif()
+
 # ---- C++17 compatibility -------------------------------------------------------------
 # All Core sources as one C++ translation unit (also catches static-name clashes that would
 # break the amalgamated distribution).

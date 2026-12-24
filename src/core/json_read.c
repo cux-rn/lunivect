@@ -24,9 +24,9 @@
 
 /* Larger functions that are called from several places; copies of them would only make the program larger. */
 #if defined(_MSC_VER) && !defined(__clang__)
-#  define JSON_SHARED_ __declspec(noinline)
+#  define JSON_ONCE_ __declspec(noinline)
 #else
-#  define JSON_SHARED_
+#  define JSON_ONCE_
 #endif
 
 struct LnvJsonValue {
@@ -108,7 +108,7 @@ static size_t json_comment_end_(const JsonReader_ *r, size_t i)
 }
 
 /* Skip white space and, if allowed, comments. A comment without an end stays; the next step fails there. */
-static JSON_SHARED_ void json_skip_(JsonReader_ *r)
+static JSON_ONCE_ void json_skip_(JsonReader_ *r)
 {
     for (;;) {
         size_t end;
@@ -223,7 +223,7 @@ static LnvResult json_read_escape_(JsonReader_ *r, char **io_out)
 }
 
 /* The string at `r->pos` (a quote) becomes the next value. */
-static JSON_SHARED_ LnvResult json_read_string_(JsonReader_ *r)
+static JSON_ONCE_ LnvResult json_read_string_(JsonReader_ *r)
 {
     const size_t start = r->pos;
     char *const text = r->strings;
@@ -261,7 +261,7 @@ static JSON_SHARED_ LnvResult json_read_string_(JsonReader_ *r)
 }
 
 /* Pass the digits at `r->pos`; there has to be one. */
-static JSON_SHARED_ bool json_pass_digits_(JsonReader_ *r)
+static JSON_ONCE_ bool json_pass_digits_(JsonReader_ *r)
 {
     const size_t start = r->pos;
     while (json_is_digit_(json_peek_(r))) ++r->pos;
@@ -626,7 +626,7 @@ LnvResult lnv_json_get_bool(const LnvJsonValue *value, bool *out)
 }
 
 /* A whole number in two's complement. */
-static JSON_SHARED_ LnvResult json_whole_(const LnvJsonValue *value, uint64_t *out, bool *out_negative)
+static JSON_ONCE_ LnvResult json_whole_(const LnvJsonValue *value, uint64_t *out, bool *out_negative)
 {
     int64_t n;
     LnvResult r;
