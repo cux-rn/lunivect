@@ -1409,6 +1409,7 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
     LnvUiStyleSet_ *old_set;
     LnvUiStyleSet_ *new_set;
     bool states_changed;
+    bool tell_all; /* the widget has missed something the last time */
     uint32_t oi = 0u, ni = 0u;
     uint32_t oc;
     uint32_t nc = 0u;
@@ -1417,13 +1418,14 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
     if (n == NULL) return LNV_OK;
     old_set = n->style_set;
     states_changed = (old_set != NULL) && (n->states != n->styled_states);
+    tell_all = (n->flags & LNV_UI_NODE_FLAG_TELL_STYLE) != 0u;
     oc = old_set != NULL ? old_set->entry_count : 0u;
 
     new_set = lnv_uistyle_get_or_build_set_(ui, eff_theme, n->class_slot, n->style_classes, (uint32_t)n->style_class_count,
                                             n->states);
     if (new_set == NULL) return LNV_ERR_OUT_OF_MEMORY;
 
-    if (new_set == old_set) {
+    if (new_set == old_set && !tell_all) {
         n->styled_states = n->states;
         n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
         lnv_uiprop_refresh_node_caches_(ui, n, parent);
@@ -1463,7 +1465,7 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
             break;
         }
 
-        if (same) continue;
+        if (same && !tell_all) continue;
         if (lnv_uiprop_has_own_(n, pid)) continue;
 
         {
@@ -1506,6 +1508,7 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
         lnv_uistyle_set_node_style_(ui, n, new_set);
         n->styled_states = n->states;
         n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
+        n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_TELL_STYLE);
 
         /* Trigger transitions where states changed and notify widgets of effective value changes. */
         for (i = 0u; i < ui->style_diff_scratch.count; ++i) {
@@ -1513,6 +1516,7 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
             const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, diff->prop_slot);
             LnvValue new_base, new_disp;
             LnvValueSource new_base_src;
+            bool changed;
             if (pe == NULL) continue;
 
             new_base_src = lnv_uiprop_eval_base_(ui, n, pe, &new_base);
@@ -1527,8 +1531,9 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
             }
 
             (void)lnv_uiprop_eval_(ui, n, pe, &new_disp);
-            if (!lnv_uival_pub_equals_(&diff->old_disp, &new_disp)) {
-                if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+            changed = !lnv_uival_pub_equals_(&diff->old_disp, &new_disp);
+            if (changed || tell_all) {
+                if (changed && (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
                     lnv_uiev_record_prop_change_(ui, node_h, pe->id, &diff->old_disp);
                 }
                 /* property_changed may destroy `n` or grow `ui->nodes`: re-lookup by handle. */

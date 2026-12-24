@@ -1140,13 +1140,18 @@ static void test_tp_text_area_refusal_is_its_own(void)
             tp_nest_.clear = clear == 1;
             LNV_CHECK_OK(lnv_node_set_float(e.ui, outer, LNV_PROP_OPACITY, 0.5f));
             tp_nest_.tr = NULL;
-            if (tp_nest_.seen != LNV_OK) refused++;
+            if (tp_nest_.seen != LNV_OK) {
+                refused++;
+                LNV_CHECK_EQ_INT(tp_nest_.seen, LNV_ERR_OUT_OF_MEMORY);
+                LNV_CHECK(strcmp(lnv_node_get_string(e.ui, tp_nest_.area, LNV_PROP_TEXT, NULL), "old") == 0);
+                LNV_CHECK_EQ_INT((int)lnv_node_value_source(e.ui, tp_nest_.area, LNV_PROP_TEXT), LNV_SOURCE_LOCAL);
+            }
             LNV_CHECK_NEAR(lnv_node_get_float(e.ui, outer, LNV_PROP_OPACITY), 0.5f, 1e-6f);
             LNV_CHECK_EQ_INT(e.ui->prop_refused, LNV_OK);
             lnv_theme_release(theme);
             tp_done_(&e);
         }
-        LNV_CHECK(clear == 1 ? refused == 0 : (refused >= 2 && refused < 12));
+        LNV_CHECK(refused >= 1 && refused < 12);
     }
 }
 

@@ -756,6 +756,7 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
         if (dirty == 0u) return LNV_OK;
         if (round == LNV_UI_STYLE_ROUNDS_) break;
         ui->tree_dirty &= ~mask; /* before: what is asked for in here stays */
+        ui->style_refused = LNV_OK;
         for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
             if (ui->viewports[vi].active) ui->viewports[vi].dirty &= ~mask;
         }
@@ -764,6 +765,7 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
             ui->tree_dirty |= dirty; /* the nodes know which of them are left */
             return r;
         }
+        if (ui->style_refused != LNV_OK) return ui->style_refused; /* the rest is done, and this is asked for */
     }
     if (!ui->style_cycle_logged) {
         ui->style_cycle_logged = true;

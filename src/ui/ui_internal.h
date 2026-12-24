@@ -35,6 +35,7 @@
 #define LNV_UI_NODE_FLAG_INIT_FAILED 0x100u /* widget init failed: reclaim without calling fini */
 #define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
+#define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 
@@ -634,7 +635,9 @@ struct LnvUi {
     LnvVec layout_grid_tracks;   /* monotonic LnvUiGridTrackCalc_ scratch stack (mark/rewind) */
     LnvVec layout_grid_cells;    /* monotonic LnvUiGridCell_ scratch stack (mark/rewind) */
     LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
-    LnvResult prop_refused;      /* set by property_changed of a widget that cannot take the value: lnv_node_set undoes it */
+    LnvResult prop_refused;      /* set by property_changed of a widget that cannot take the value: lnv_node_set and
+                                    lnv_node_clear undo it; the styles tell it once more if there was no memory */
+    LnvResult style_refused;     /* LNV_ERR_OUT_OF_MEMORY of such a widget in this round of the styles */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
     bool layout_shared_dirty;    /* set when a Grid with shared_group tracks was dirtied */
     float layout_last_scale;     /* last content_scale used for main viewport layout measure cache */
@@ -1038,12 +1041,14 @@ LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const
                                      LnvValue *out_value);
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
                               const LnvValue *val, bool notify_widget);
-void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
+/* Fails only if the widget refuses what applies then: the value stays, as a local one. */
+LnvResult lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
 /* Only what lnv_uiprop_notify_change_ marks for the next frame; the widget is not told. */
 void lnv_uiprop_mark_changed_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 /* Marks `n` dirty and calls property_changed. Returns false if the callback destroyed `n` (stop using it). */
 bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
-/* The same for the style pass, which goes on to the children itself: no other round for what they inherit. */
+/* The same for the style pass, which goes on to the children itself: no other round for what they inherit. If the widget
+ * has no memory for the value, another one is needed, and `ui->style_refused` is set. */
 bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent);
