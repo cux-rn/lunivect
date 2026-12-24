@@ -470,6 +470,7 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     const LnvUiDragHooks_ *hooks;
     bool has_pointer;                                    /* a drag has taken the pointer away from the controls */
     float source_opacity;                                /* of a node with LNV_STATE_DRAGGED */
+    uint32_t taken;                                      /* how many pointers the drags have taken so far */
     uint32_t unheard;                                    /* while onDrop runs: see lnv_ui_drop_unheard_ */
 } LnvUiDragHead_;
 

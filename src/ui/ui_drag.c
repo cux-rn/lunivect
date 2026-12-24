@@ -43,8 +43,7 @@ static const char *lnv_uidrag_copy_(char **at, const char *s, size_t len)
     return to;
 }
 
-/* The rows that a drag at `pos` of the viewport would take from `node` or the nearest list around it (`up`). */
-static LnvDragItems lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvVec2 pos, bool up)
+LnvDragItems lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvVec2 pos, bool up)
 {
     LnvDragItems items;
     uint32_t guard = 0u;
@@ -657,6 +656,22 @@ static LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source)
     return best;
 }
 
+/* The child of a built-in list `source` that has `node` in it. */
+static LnvNode lnv_uidrag_row_of_(const LnvUi *ui, LnvNode source, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, source);
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+    uint32_t guard = 0u;
+    if (cls != NULL && (cls->id == LNV_WIDGET_LIST_VIEW || cls->id == LNV_WIDGET_TABLE_VIEW || cls->id == LNV_WIDGET_TREE_VIEW)) {
+        while ((n = lnv_ui_get_node_(ui, node)) != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+            if (n->parent.id == source.id) return node;
+            node = n->parent;
+        }
+    }
+    node.id = 0u;
+    return node;
+}
+
 /* Whether a drag of `source` can begin now, and with which pointer. */
 static LnvResult lnv_uidrag_can_start_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode source, const LnvUiDragDesc *desc,
                                        LnvUiPointerTrack_ **out)
@@ -718,12 +733,15 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
     if (isnan(d->hotspot.x) || isnan(d->hotspot.y)) {
         d->hotspot = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, was.down_pos));
     }
+    d->row.id = 0u;
+    if (p->items.count == 0u) d->row = lnv_uidrag_row_of_(ui, source, was.pressed_node);
     d->count = desc->count > 0u ? desc->count : p->items.count;
     d->no_out = false;
     d->want_prepare = d->has_host && d->host.prepare != NULL && (desc->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u;
     d->dead = false;
     d->long_press.id = 0u;
     d->head.has_pointer = true;
+    d->head.taken++;
     if (was.pointer_type == LNV_POINTER_TOUCH && !was.dragging) {
         d->stage = LNV_UIDRAG_HELD_;
         if (d->preparing != NULL) { /* else the application has started it in onLongPress itself */
@@ -734,6 +752,7 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
         }
     } else {
         (void)lnv_uidrag_come_in_(ui, d);
+        (void)lnv_uidrag_moved_(ui, d); /* it can be outside already */
     }
     d->head.source_opacity = lnv_w_theme_float_(ui, n, "drag.sourceOpacity", 0.5f);
     if (p->items.count == 0u) lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DRAGGED, true);

@@ -1538,6 +1538,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             tr->last_pos = pt;
             tr->has_last_pos = true;
             if (tr->pressed) {
+                uint32_t taken = ui->drag != NULL ? ui->drag->taken : 0u;
                 float dx = pt.x - tr->down_pos.x;
                 float dy = pt.y - tr->down_pos.y;
                 float dist = sqrtf(dx * dx + dy * dy);
@@ -1567,7 +1568,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_MOVE, LNV_ROUTING_BUBBLE,
                                                       ev->timestamp_ns, true, pt, ev, &da);
                 }
-                if (ui->drag != NULL && ui->drag->has_pointer) break; /* a handler has started a drag */
+                /* A handler has started a drag with this pointer; it may have ended again. */
+                if (ui->drag != NULL && ui->drag->taken != taken && !tr->pressed) break;
             }
         } else {
             target = lnv_uiev_hit_test_viewport_(ui, viewport, pt);

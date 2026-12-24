@@ -317,10 +317,65 @@ static bool lnv_uidrag_is_here_(LnvUi *ui, LnvUiDrag_ *d, uint32_t serial)
     return false;
 }
 
+/* Whether both have a row in common. */
+static bool lnv_uidrag_share_rows_(const LnvDragItems *a, const LnvDragItems *b)
+{
+    uint32_t i = 0u, k;
+    if (a->ids != NULL && b->ids != NULL) {
+        for (; i < a->count; ++i) {
+            for (k = 0u; k < b->count; ++k) {
+                if (a->ids[i] == b->ids[k]) return true;
+            }
+        }
+        return false;
+    }
+    for (k = 0u; i < a->range_count && k < b->range_count;) { /* both ascending */
+        const LnvListRange *x = &a->ranges[i], *y = &b->ranges[k];
+        if (x->first < y->first ? y->first - x->first < x->count : x->first - y->first < y->count) return true;
+        if (x->first < y->first) i++;
+        else k++;
+    }
+    return false;
+}
+
+/* How many of `chain`, which begins with the innermost, belong to what is dragged: a drop on one of these would put it into
+ * itself, and then it would be deleted. The source can be among them; it may be asked all the same (see `on_source`). */
+static uint32_t lnv_uidrag_dragged_part_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvNode *chain, uint32_t len)
+{
+    const LnvUiDragPayload_ *p = d->content;
+    const LnvUiNode_ *row, *here;
+    uint32_t i, source = len, preview = len;
+    bool shown;
+    if (p == NULL || p->ui != ui) return 0u;
+    for (i = 0u; i < len; ++i) {
+        if (chain[i].id == p->source.id) source = i;
+        if (chain[i].id == d->preview.id) preview = i;
+    }
+    /* The picture shows what is dragged, if it is a part of the source, or the source is a handle on it. */
+    shown = d->preview.id != 0u && (lnv_uiev_is_ancestor_ext_(ui, p->source, d->preview) ||
+                                    lnv_uiev_is_ancestor_ext_(ui, d->preview, p->source));
+    if (shown && preview < len) return preview + 1u;
+    if (source == len || source == 0u) return 0u;
+    if (p->items.count > 0u) {
+        LnvDragItems at = lnv_uidrag_find_items_(ui, p->source, d->pos, false);
+        return lnv_uidrag_share_rows_(&at, &p->items) ? source : 0u;
+    }
+    if (shown) return 0u;
+    if (d->row.id == 0u) return source;
+    if (chain[source - 1u].id == d->row.id) return source;
+    /* The cells of a table are its children, each for itself. */
+    row = lnv_ui_get_node_(ui, d->row);
+    here = lnv_ui_get_node_(ui, chain[source - 1u]);
+    return row != NULL && here != NULL && row->parent.id == p->source.id && here->layout.bounds.y == row->layout.bounds.y &&
+                   lnv_ui_get_node_(ui, p->source)->widget_id == LNV_WIDGET_TABLE_VIEW
+               ? source
+               : 0u;
+}
+
 bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
 {
     LnvNode chain[LNV_UI_MAX_DEPTH + 2u];
-    uint32_t len = 0u, i;
+    uint32_t len = 0u, itself, i;
     size_t k = 0u;
     uint32_t serial = d->over_serial;
     int64_t now = lnv_uidrag_now_(ui);
@@ -352,6 +407,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         if (!lnv_uidrag_is_here_(ui, d, serial)) return false;
     }
 
+    itself = lnv_uidrag_dragged_part_(ui, d, chain, len);
     for (i = 0u; i < len; ++i) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, chain[i]);
         LnvUiDropAsk_ *e = lnv_uidrag_ask_of_(d, chain[i]);
@@ -359,6 +415,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         LnvDragOverFlags flags = 0u;
         bool changed;
         if (n == NULL) continue; /* the entry of a node that is gone goes with the next search */
+        if (i < itself && chain[i].id != d->content->source.id) continue;
         memset(&now_at, 0, sizeof(now_at));
         if (!lnv_uidrag_wants_(ui, d, n, e, &now_at.allowed, &now_at.offered)) {
             if (e == NULL) continue;

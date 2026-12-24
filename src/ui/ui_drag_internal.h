@@ -89,6 +89,7 @@ typedef struct LnvUiDrag_ {
     LnvNode long_press;          /* gets onLongPress if the finger is lifted without a move; id 0: nobody */
     LnvClickEventArgs press;
     LnvNode preview;             /* id 0: the source */
+    LnvNode row;                 /* the source is a list that does not say what is dragged: the child that was pressed */
     LnvVec2 hotspot;             /* in the preview at its own size */
     uint32_t count;
     LnvUiTextCache_ count_text;
@@ -146,6 +147,8 @@ void lnv_uidrag_payload_release_(LnvUiDragPayload_ *p);
 /* The content of p->types[type]. While it is made, the UI that has started the drag can only be read. */
 LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, LnvStrBuf *out);
 bool lnv_uidrag_type_ok_(const char *type, bool mime);
+/* The rows that a drag at `pos` of the viewport would take from `node` or the nearest list around it (`up`). */
+LnvDragItems lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvVec2 pos, bool up);
 
 /* ui_drop.c */
 bool lnv_uidrag_in_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pos);
