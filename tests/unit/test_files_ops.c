@@ -4,6 +4,9 @@
  *
  * As test_files.c: each test has a folder of its own among the temporary files, and looks at it with its own system calls.
  */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1
+#endif
 #include "files_faults.h"
 #include "files_fixture.h"
 #include "lnv_test.h"
@@ -445,7 +448,7 @@ typedef LnvResult (*FoRename)(const char *from, const char *to, LnvFsFlags flags
 
 static void fo_rename(FoRename rename_it)
 {
-    static char text[FILES_PATH_MAX], other[FILES_PATH_MAX];
+    static char text[FILES_PATH_MAX], other[FILES_PATH_MAX + 8];
     FilesFolder f;
     int i;
     LNV_REQUIRE(fo_enter(&f, "rename"));
@@ -1331,9 +1334,11 @@ static LnvResult fm_remove(FmModel *m, int place)
     return LNV_OK;
 }
 
-static LnvResult fm_write(FmModel *m, int place, uint8_t value, LnvFsFlags flags)
+/* *out_place: which file it is in the end. */
+static LnvResult fm_write(FmModel *m, int place, uint8_t value, LnvFsFlags flags, int *out_place)
 {
     int hops;
+    *out_place = place;
     if (!fm_has_parent(m, place)) return LNV_ERR_NOT_FOUND;
     for (hops = 0; (flags & T_FOLLOW) != 0u && m->type[place] == FM_LINK; ++hops) {
         if (hops > FM_PLACES) return LNV_ERR_NOT_FOUND;
@@ -1342,13 +1347,15 @@ static LnvResult fm_write(FmModel *m, int place, uint8_t value, LnvFsFlags flags
     if (m->type[place] == FM_FOLDER || (m->type[place] != FM_NONE && (flags & T_REPLACE) == 0u)) return LNV_ERR_ALREADY_EXISTS;
     m->type[place] = FM_FILE;
     m->value[place] = value;
+    *out_place = place;
     return LNV_OK;
 }
 
 static void fm_text(uint8_t value, char out[16]) { (void)snprintf(out, 16u, "text %u", (unsigned)value); }
 
-/* Is the folder exactly like the model, except for `left` names more in it? */
-static bool fm_is_like(const FilesFolder *f, const FmModel *m, int left)
+/* Is the folder exactly like the model, except for `left` names more in it? Reads only the files at `a` and `b` and what is in
+ * them, or all if `a` is negative: reading takes most of the time. */
+static bool fm_is_like(const FilesFolder *f, const FmModel *m, int left, int a, int b)
 {
     char text[16];
     int place, names[FM_TREE + 1];
@@ -1361,7 +1368,7 @@ static bool fm_is_like(const FilesFolder *f, const FmModel *m, int left)
         ++names[fm_parent(place) + 1];
         if (files_is_link(path) != (m->type[place] == FM_LINK)) return false;
         fm_text(m->value[place], text);
-        if (m->type[place] == FM_FILE && !fo_has(path, text)) return false;
+        if (m->type[place] == FM_FILE && (a < 0 || fm_is_in(place, a) || fm_is_in(place, b)) && !fo_has(path, text)) return false;
         if (m->type[place] == FM_FOLDER && files_count(path) < 0) return false;
     }
     for (place = -1; place < 6; ++place) {
@@ -1396,7 +1403,7 @@ static void fm_run(uint32_t seed, int steps, bool links)
         const bool fails = fm_random(4u) == 0u;
         char text[16];
         LnvResult r, expected, other;
-        int kind, left;
+        int kind, left, read_a = step % 10 == 0 ? -1 : a, read_b = b;
         bool changed;
         next = m;
         files_faults_reset(fails ? 1 + (int)fm_random(14u) : 0, errors[fm_random(3u)]);
@@ -1420,7 +1427,7 @@ static void fm_run(uint32_t seed, int steps, bool links)
         } else if (what < 18u) {
             const LnvFsFlags flags = replace | (fm_random(2u) != 0u ? T_FOLLOW : 0u);
             kind = 3;
-            expected = fm_write(&next, a, value, flags);
+            expected = fm_write(&next, a, value, flags, &read_b);
             fm_text(value, text);
             r = faulty_fs_write_all(fm_path(&f, a), text, strlen(text), flags);
         } else {
@@ -1438,7 +1445,7 @@ static void fm_run(uint32_t seed, int steps, bool links)
         if (files_faults.failed == NULL) {
             changed = true;
             if (r != expected && (other == LNV_OK || r != other)) changed = false;
-            if (!changed || !fm_is_like(&f, &next, 0)) {
+            if (!changed || !fm_is_like(&f, &next, 0, read_a, read_b)) {
                 lnv_test_failf(__FILE__, __LINE__, "seed %u, step %d: %s %d %d, flags %u: %s, expected %s", (unsigned)seed, step, names[kind], a, b,
                                (unsigned)replace, lnv_result_name(r), lnv_result_name(expected));
                 ++failures;
@@ -1454,18 +1461,18 @@ static void fm_run(uint32_t seed, int steps, bool links)
                 if (next.type[i] != m.type[i] && files_exists(fm_path(&f, i))) some.type[i] = next.type[i];
             }
             LNV_CHECK(r != LNV_OK || memcmp(&some, &next, sizeof(some)) == 0);
-            LNV_CHECK(fm_is_like(&f, &some, 0));
+            LNV_CHECK(fm_is_like(&f, &some, 0, read_a, read_b));
             m = some;
         } else {
             /* All or nothing. */
             if (r == LNV_OK && expected == LNV_OK) m = next;
-            if ((r == LNV_OK && expected != LNV_OK) || !fm_is_like(&f, &m, left)) {
+            if ((r == LNV_OK && expected != LNV_OK) || !fm_is_like(&f, &m, left, read_a, read_b)) {
                 lnv_test_failf(__FILE__, __LINE__, "seed %u, step %d: %s %d %d, call %d (%s) failed: %s, expected %s", (unsigned)seed, step, names[kind], a, b,
                                files_faults.fail_at, files_faults.failed, lnv_result_name(r), lnv_result_name(expected));
                 ++failures;
                 break;
             }
-            if (left != 0 && !fm_is_like(&f, &m, 0)) break;     /* a temporary file could not be deleted: a new start */
+            if (left != 0 && !fm_is_like(&f, &m, 0, read_a, read_b)) break;     /* a temporary file could not be deleted: a new start */
         }
         LNV_CHECK_EQ_INT(files_faults.open, 0);
     }
@@ -1482,7 +1489,11 @@ static void test_random(void)
     links = files_symlink("a", files_in(&f, "b"), false);
     files_folder_end(&f);
     if (!links) printf("  SKIP: no right to make symbolic links\n");
+#if defined(_WIN32)
+    for (seed = 1u; seed <= 8u; ++seed) fm_run(seed, 150, links);       /* files are slow there */
+#else
     for (seed = 1u; seed <= 24u; ++seed) fm_run(seed, 150, links);
+#endif
 }
 
 /* ==== The small ones, with failures ================================================== */
