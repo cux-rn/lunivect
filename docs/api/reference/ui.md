@@ -1943,6 +1943,8 @@ LNV_API void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, 
 ```
 
 Arrange a direct child of `self->node` inside `rect` (in `self->node`'s local DIP coordinates).
+Percentages in the size of the child are of `rect`: a child that may be smaller than the room gets all of the room here,
+and is placed in it by its hAlign and vAlign. Without a limit (INFINITY) in lnv_widget_measure_child they count as auto.
 Callable ONLY inside `self->node`'s `arrange` callback.
 @return None.
 @ownership Updates `child`'s arranged bounds and recurses into `child`'s `arrange` callback.
