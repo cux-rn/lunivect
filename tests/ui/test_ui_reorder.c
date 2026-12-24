@@ -1387,6 +1387,16 @@ static void test_grid_from_the_right(void)
     rl_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT);
     RL_ORDER(&f, "1 0 2 3 4 5");
     rl_close(&f);
+    /* The cells of the picture are as they are in the table: the first column is on the right. */
+    if (!rl_open(&f, RL_TABLE, 6u)) return;
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_DIRECTION, 2u));
+    rl_step(&f, 16);
+    rl_down(&f, lnv_vec2(150.0f, 50.0f), 0u);
+    rl_to(&f, lnv_vec2(150.0f, 70.0f));
+    LNV_REQUIRE(lnv_uidrag_get_(f.ui)->parts.count == 2u);
+    LNV_CHECK_NEAR(LNV_VEC_AT(&lnv_uidrag_get_(f.ui)->parts, LnvUiRowPart_, 0u)->rect.x, 88.0f, 0.01f);
+    LNV_CHECK_NEAR(LNV_VEC_AT(&lnv_uidrag_get_(f.ui)->parts, LnvUiRowPart_, 1u)->rect.x, 8.0f, 0.01f);
+    rl_close(&f);
     /* In a list the direction changes nothing. */
     if (!rl_open(&f, RL_LIST, 6u)) return;
     LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_DIRECTION, 2u));
