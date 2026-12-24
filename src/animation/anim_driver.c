@@ -260,15 +260,22 @@ static LnvAnimValue anim_initial_value(const AnimRec_ *rec)
     }
 }
 
-static void anim_fire_cb(LnvAnimDriver *d, AnimRec_ *rec, LnvAnimCallbackFn fn, LnvAnimState st)
+static LnvAnimCallbackInfo anim_info(const AnimRec_ *rec, LnvAnimState st)
 {
     LnvAnimCallbackInfo info;
-    if (fn == NULL || rec->destroyed) return;
     info.anim.id = rec->handle_id;
     info.target_id = rec->target_id;
     info.prop_id = rec->prop_id;
     info.state = st;
     info.value = rec->current_value;
+    return info;
+}
+
+static void anim_fire_cb(LnvAnimDriver *d, AnimRec_ *rec, LnvAnimCallbackFn fn, LnvAnimState st)
+{
+    LnvAnimCallbackInfo info;
+    if (fn == NULL || rec->destroyed) return;
+    info = anim_info(rec, st);
     d->in_step_depth++;
     fn(&info, rec->user);
     d->in_step_depth--;
@@ -717,12 +724,26 @@ LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAni
 void lnv_anim_destroy(LnvAnimDriver *driver, LnvAnim anim)
 {
     AnimRec_ *rec;
+    LnvAnimCallbackInfo info;
     if (driver == NULL) return;
     if (!lnv_anim_check_owner_thread_(driver, "lnv_anim_destroy")) return;
     if (anim.id == 0u) return;
     rec = (AnimRec_ *)lnv_handle_table_get(&driver->anims, anim.id);
-    if (rec == NULL) return;
+    if (rec == NULL || rec->destroyed) return;
+    info = anim_info(rec, rec->state);
     anim_schedule_destroy(driver, rec);
+    if (driver->on_destroy != NULL) {
+        driver->in_step_depth++;
+        driver->on_destroy(&info, driver->on_destroy_user);
+        driver->in_step_depth--;
+        lnv_anim_driver_flush_pending_(driver);
+    }
+}
+
+void lnv_anim_driver_on_destroy_(LnvAnimDriver *driver, LnvAnimCallbackFn fn, void *user)
+{
+    driver->on_destroy = fn;
+    driver->on_destroy_user = user;
 }
 
 LnvResult lnv_anim_play(LnvAnimDriver *driver, LnvAnim anim)
@@ -980,9 +1001,9 @@ bool lnv_anim_peek_(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimValue *out
     AnimRec_ now;
     bool update, complete;
     if (rec == NULL || rec->destroyed) return false;
-    if (rec->state != LNV_ANIM_STATE_RUNNING && rec->state != LNV_ANIM_STATE_DELAYED) return false;
+    if (rec->state == LNV_ANIM_STATE_IDLE && !rec->has_emitted) return false;
     now = *rec;
-    anim_evaluate_rec(driver, &now, &update, &complete);
+    if (now.state != LNV_ANIM_STATE_FINISHED) anim_evaluate_rec(driver, &now, &update, &complete);
     if (now.state == LNV_ANIM_STATE_DELAYED && (now.fill_mode & LNV_ANIM_FILL_BACKWARDS) == 0u) return false;
     if (now.state == LNV_ANIM_STATE_FINISHED && (now.fill_mode & LNV_ANIM_FILL_FORWARDS) == 0u) return false;
     *out_value = now.current_value;

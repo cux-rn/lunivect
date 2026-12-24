@@ -7,6 +7,7 @@
 #define LUNIVECT_SRC_UI_INTERNAL_H
 
 #include "lunivect/ui.h"
+#include "ui_late.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -679,6 +680,7 @@ struct LnvUi {
     /* Animation driver & reusable binding slots */
     LnvAnimDriver *anim_driver;
     LnvVec anim_slots;           /* LnvUiAnimSlot_ */
+    LnvUiLate_ anim_late;        /* handles were destroyed where the UI only reads */
     uint32_t active_anim_count;
 
     /* Scrolling on its way (ui_scroll.c) */

@@ -1514,6 +1514,11 @@ LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId
  * The property has the first value of the animation when this returns, unless the animation is paused, waits for
  * `delay_ns` without LNV_ANIM_FILL_BACKWARDS, or is over already (reduced motion, no duration) without
  * LNV_ANIM_FILL_FORWARDS. The widget's property_changed is called from the first step on.
+ * After lnv_anim_destroy the property has its value of the next layer again, whether the animation was running, paused or
+ * held its end with LNV_ANIM_FILL_FORWARDS; neither `on_complete` nor `on_cancel` is called. After lnv_anim_seek it has
+ * what the animation shows at that time: sought to its end, it is as if it had run there, except that `on_complete` is not
+ * called. What an animation without a handle holds (LNV_ANIM_AUTO_DESTROY, or `out_anim` NULL) stays until another one
+ * takes its place.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
  * @thread owner-thread
