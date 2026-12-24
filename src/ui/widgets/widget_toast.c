@@ -304,14 +304,16 @@ static LnvResult lnv_wto_ensure_cap_(LnvUi *ui, LnvUiToastState_ *st)
 static void lnv_wto_remove_at_(LnvUi *ui, LnvNode host, LnvUiToastState_ *st, uint32_t idx,
                                bool emit_close, uint32_t close_reason)
 {
+    LnvWtoItem_ item;
     uint64_t tid;
     if (idx >= st->count) return;
-    tid = st->items[idx].id;
-    lnv_wto_free_item_(ui, host, &st->items[idx]);
+    item = st->items[idx];
+    tid = item.id;
     if (idx + 1u < st->count) {
         memmove(&st->items[idx], &st->items[idx + 1u], (size_t)(st->count - idx - 1u) * sizeof(LnvWtoItem_));
     }
     --st->count;
+    lnv_wto_free_item_(ui, host, &item); /* last: the focus may leave a button of it, and its handler finds the rest in order */
     if (emit_close) {
         LnvToastEventArgs args;
         memset(&args, 0, sizeof(args));
@@ -812,7 +814,7 @@ static void lnv_wto_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 
 /* ==== Public C API (ui_pro.h) ================================================================ */
 
-LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc, uint64_t *out_toast_id)
+static LnvResult lnv_wto_push_(LnvUi *ui, LnvNode host, const LnvToastDesc *desc, uint64_t *out_toast_id)
 {
     LnvUiToastState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -939,7 +941,13 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
     return LNV_OK;
 }
 
-LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id)
+LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc, uint64_t *out_toast_id)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wto_push_(ui, host, desc, out_toast_id)) : r;
+}
+
+static LnvResult lnv_wto_dismiss_(LnvUi *ui, LnvNode host, uint64_t toast_id)
 {
     LnvUiToastState_ *st = NULL;
     uint32_t i;
@@ -957,16 +965,28 @@ LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id)
     return LNV_ERR_NOT_FOUND;
 }
 
-LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host)
+LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wto_dismiss_(ui, host, toast_id)) : r;
+}
+
+static LnvResult lnv_wto_clear_(LnvUi *ui, LnvNode host)
 {
     LnvUiToastState_ *st = NULL;
-    uint32_t i;
+    uint64_t end;
     LnvResult r = lnv_wto_resolve_mutable_(ui, host, "lnv_toast_host_clear", &st, NULL);
     if (r != LNV_OK) return r;
-    for (i = 0u; i < st->count; ++i) lnv_wto_free_item_(ui, host, &st->items[i]);
-    st->count = 0u;
+    end = st->next_id; /* one that a handler pushes meanwhile stays */
+    while (st->count > 0u && st->items[0].id < end) lnv_wto_remove_at_(ui, host, st, 0u, false, 0u);
     lnv_ui_mark_node_dirty_handle_(ui, host, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
+}
+
+LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wto_clear_(ui, host)) : r;
 }
 
 /* ==== Registration =========================================================================== */

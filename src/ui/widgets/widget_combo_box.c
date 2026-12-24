@@ -426,14 +426,15 @@ static void lnv_wcb_clear_items_(const LnvAllocator *alloc, LnvUiComboBoxState_ 
 
 static void lnv_wcb_clear_model_(LnvUiComboBoxState_ *st)
 {
-    if (st->model != NULL) {
-        if (st->model_sub_token != 0u && st->model->vtbl != NULL && st->model->vtbl->unsubscribe != NULL) {
-            st->model->vtbl->unsubscribe(st->model, st->model_sub_token);
-        }
-        st->model = NULL;
-        st->format_item = NULL;
-        st->format_user = NULL;
-        st->model_sub_token = 0u;
+    LnvListModel *model = st->model;
+    const uint64_t token = st->model_sub_token;
+    st->model = NULL;
+    st->format_item = NULL;
+    st->format_user = NULL;
+    st->model_sub_token = 0u;
+    /* The application can set another model in this call. */
+    if (model != NULL && token != 0u && model->vtbl != NULL && model->vtbl->unsubscribe != NULL) {
+        model->vtbl->unsubscribe(model, token);
     }
 }
 
@@ -2026,11 +2027,9 @@ static void lnv_wcb_on_model_changed_(void *user, const LnvListChange *change)
     LnvUi *ui = ctx != NULL ? ctx->ui : NULL;
     LnvUiComboBoxState_ *st = NULL;
     if (ui == NULL || lnv_wcb_resolve_(ui, ctx->combo_node, &st, NULL) != LNV_OK) return;
-    if (lnv_ui_late_if_read_only_(ui, &st->rows_late)) return;
-    ui->callback_depth++; /* a handler can have the box destroyed: its state stays until this is over */
+    if (lnv_ui_late_if_read_only_(ui, &st->rows_late) || lnv_ui_begin_call_(ui) != LNV_OK) return;
     lnv_wcb_model_changed_(user, change);
-    ui->callback_depth--;
-    lnv_ui_flush_deferred_destroys_(ui);
+    (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 
 static void lnv_wcb_rows_late_(void *user)
@@ -2607,15 +2606,11 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
 {
     LnvResult r = lnv_wcb_resolve_(ui, node, NULL, NULL);
     if (r == LNV_OK) r = lnv_ui_check_mutable_(ui, "lnv_combo_box_set_model");
-    if (r != LNV_OK) return r;
-    ui->callback_depth++; /* a handler can have the box destroyed: its state stays until this is over */
-    r = lnv_wcb_set_model_(ui, node, model, format_item, user);
-    ui->callback_depth--;
-    lnv_ui_flush_deferred_destroys_(ui);
-    return r == LNV_OK && lnv_ui_get_node_(ui, node) == NULL ? LNV_ERR_STALE_HANDLE : r;
+    if (r == LNV_OK) r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, node, lnv_wcb_set_model_(ui, node, model, format_item, user)) : r;
 }
 
-LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *utf8_items, uint32_t count)
+static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *utf8_items, uint32_t count)
 {
     LnvUiComboBoxState_ *st = NULL;
     char **new_items = NULL;
@@ -2686,7 +2681,13 @@ LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *ut
     return r != LNV_OK ? r : lnv_wcb_items_changed_(ui, node, st, 0u, UINT32_MAX);
 }
 
-LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open)
+LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *utf8_items, uint32_t count)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, node, lnv_wcb_set_items_(ui, node, utf8_items, count)) : r;
+}
+
+static LnvResult lnv_wcb_set_open_(LnvUi *ui, LnvNode node, bool open)
 {
     LnvUiComboBoxState_ *st = NULL;
     LnvResult r = lnv_wcb_resolve_(ui, node, &st, NULL);
@@ -2695,6 +2696,12 @@ LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open)
     if (open) return lnv_wcb_open_popup_internal_(ui, node, st);
     lnv_wcb_close_popup_internal_(ui, node, st);
     return LNV_OK;
+}
+
+LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_widget_call_(ui, node, lnv_wcb_set_open_(ui, node, open)) : r;
 }
 
 /* ==== Registration =========================================================================== */

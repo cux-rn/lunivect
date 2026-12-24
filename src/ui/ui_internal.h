@@ -622,7 +622,13 @@ struct LnvUi {
           if it is gone. Code that cannot re-check every pointer it holds raises callback_depth around the
           whole region instead, then looks its objects up again once at the end.
        3. lnv_ui_flush_deferred_destroys_ only runs where no caller can hold raw pointers: at the end of public
-          functions and in the top-level loops of lnv_ui_update and event dispatch, never in internal helpers. */
+          functions and in the top-level loops of lnv_ui_update and event dispatch, never in internal helpers.
+       4. A public function of a widget, and what a model calls in it, is enclosed in lnv_ui_begin_call_ and
+          lnv_ui_end_call_ if it uses the state of the widget after something that may run code of the application.
+          That is more than delegates, models and events: hiding a row sets a property, and the row may be a widget of
+          the application. The state then stays until the end, but not what it points to, as the application can call
+          functions of the same widget: arrays are taken out of the state before they are given up, and looked up
+          again after such a call. */
     uint32_t callback_depth;
     uint32_t tree_dirty;         /* union of dirty flags across tree */
 
@@ -931,6 +937,11 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
+/* Re-entrancy rule 4. Begin fails without a UI or on another thread, and then there is no end. End returns `r`; the second
+ * one returns LNV_ERR_STALE_HANDLE in place of LNV_OK if `widget` is gone. */
+LnvResult lnv_ui_begin_call_(const LnvUi *ui);
+LnvResult lnv_ui_end_call_(const LnvUi *ui, LnvResult r);
+LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);

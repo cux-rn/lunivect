@@ -1,0 +1,1602 @@
+/*
+ * Lunivect UI tests - the application changes and destroys the views from inside what they call (KI-2048).
+ * SPDX-License-Identifier: MIT
+ *
+ * The rows, the models, the delegates and the handlers belong to the application, and a function of a view calls them at any
+ * time. They do here what they like: destroy the view, its parent, other rows, or give the view something else.
+ */
+#include "lnv_test.h"
+#include "lunivect/ui_pro.h"
+#include "lunivect/ui_workbench.h"
+#include "ui_internal.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ==== An allocator that shows the use of freed memory ======================================== */
+
+/* What has been freed is filled and kept for a while: reading a pointer there goes wrong at once, and writing there is found when
+ * its turn comes. A sanitizer does that better, so that nothing is kept for it. */
+#if defined(__SANITIZE_ADDRESS__)
+#define RE_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define RE_SANITIZED 1
+#endif
+#endif
+#define RE_KEPT 2048u
+#define RE_FILL 0xDDu
+
+typedef struct ReFreed_ {
+    unsigned char *ptr;
+    size_t size;
+    size_t align;
+} ReFreed_;
+
+typedef struct ReHeap_ {
+    int64_t live;
+    uint32_t next;
+    bool written;
+    ReFreed_ kept[RE_KEPT];
+} ReHeap_;
+
+static ReHeap_ re_heap_;
+
+static void re_really_free_(ReFreed_ *k)
+{
+    const LnvAllocator *a = lnv_default_allocator();
+    size_t i;
+    if (k->ptr == NULL) return;
+    for (i = 0u; i < k->size; ++i) {
+        if (k->ptr[i] != RE_FILL) re_heap_.written = true;
+    }
+    a->free(a->user, k->ptr, k->size, k->align);
+    k->ptr = NULL;
+}
+
+static void *re_alloc_(void *user, size_t size, size_t align)
+{
+    const LnvAllocator *a = lnv_default_allocator();
+    void *p = a->alloc(a->user, size, align);
+    LNV_UNUSED(user);
+    if (p != NULL) re_heap_.live++;
+    return p;
+}
+
+static void re_free_(void *user, void *ptr, size_t size, size_t align)
+{
+#if defined(RE_SANITIZED)
+    const LnvAllocator *a = lnv_default_allocator();
+#endif
+    LNV_UNUSED(user);
+    if (ptr == NULL) return;
+    re_heap_.live--;
+#if defined(RE_SANITIZED)
+    a->free(a->user, ptr, size, align);
+#else
+    {
+        ReFreed_ *k = &re_heap_.kept[re_heap_.next % RE_KEPT];
+        re_heap_.next++;
+        re_really_free_(k);
+        memset(ptr, (int)RE_FILL, size);
+        k->ptr = (unsigned char *)ptr;
+        k->size = size;
+        k->align = align;
+    }
+#endif
+}
+
+static void *re_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    void *p = re_alloc_(user, new_size, align);
+    if (p == NULL) return NULL;
+    if (ptr != NULL) {
+        memcpy(p, ptr, old_size < new_size ? old_size : new_size);
+        re_free_(user, ptr, old_size, align);
+    }
+    return p;
+}
+
+/* ==== The application ======================================================================== */
+
+/* A history has the views, or the other widgets that call the application: with all at once, two of them would seldom meet. */
+enum {
+    V_LIST, V_TILES, V_HEIGHTS, V_TREE, V_TABLE, V_GRID, V_COMBO, V_EDIT, V_DOCK, V_OTHERS,
+    V_TEXT = V_OTHERS, V_SPIN, V_RICH, V_TOAST, V_PALETTE, V_MENU_BAR, V_TOOL_BAR, V_STATUS, V_DIALOG, V_MENU, V_COUNT
+};
+#define RE_COMMANDS 4u
+#define RE_BOXES 2u
+#define RE_CELLS 64u
+#define RE_SUBS 32u
+#define RE_MODELS 2u
+
+typedef struct ReModel_ {
+    LnvListModel list;
+    LnvTreeModel tree;
+    LnvListModelChangedFn lf[RE_SUBS];
+    LnvTreeModelChangedFn tf[RE_SUBS];
+    void *lu[RE_SUBS];
+    void *tu[RE_SUBS];
+    uint32_t count;
+    uint32_t first_key;
+} ReModel_;
+
+typedef struct ReWorld_ {
+    LnvAllocator alloc;
+    LnvContext *ctx;
+    LnvUi *ui;
+    ReModel_ model[RE_MODELS];
+    LnvPropertySource source;
+    uint32_t source_count;
+    LnvNode box[RE_BOXES];
+    LnvNode view[V_COUNT];
+    uint32_t first_view, end_view; /* those of this history */
+    LnvMenuModel *menus;
+    LnvCommand command[RE_COMMANDS];
+    LnvPaletteProviderId provider;
+    LnvNode cell[RE_CELLS];
+    uint32_t next_cell;
+    uint32_t next_panel;
+    LnvWidgetClassId cell_class;
+    LnvPropId tag;
+    int64_t now;
+    uint64_t seed;
+    uint32_t depth;
+    uint32_t budget;    /* so that it ends */
+    uint32_t odds;      /* the application does something one time in so many */
+    uint32_t acts;
+    int inside;         /* the function of a view that is running, V_COUNT: none */
+    uint32_t armed;     /* the call from now on in which the application does `hurt`, 0: none */
+    uint32_t hurt;
+    uint32_t target;    /* the view that it is done to */
+    bool log;
+} ReWorld_;
+
+static ReWorld_ re_;
+static uint32_t re_calls_[V_COUNT + 1u]; /* how often the application was called while a function of this view was running */
+static uint32_t re_gone_[V_COUNT + 1u];  /* how often the view went then */
+
+static uint32_t re_rnd_(uint32_t n)
+{
+    re_.seed ^= re_.seed << 13;
+    re_.seed ^= re_.seed >> 7;
+    re_.seed ^= re_.seed << 17;
+    return (uint32_t)((re_.seed >> 11) % n);
+}
+
+static void re_act_(void);
+static void re_hurt_(void);
+
+/* The library is here in the code of the application. */
+static void re_called_(void)
+{
+    re_calls_[re_.inside]++;
+    if (re_.armed != 0u && --re_.armed == 0u) {
+        re_.depth++;
+        re_hurt_();
+        re_.depth--;
+        return;
+    }
+    if (re_.budget == 0u || re_.depth > 2u || re_rnd_(re_.odds) != 0u) return;
+    re_.budget--;
+    re_.depth++;
+    re_act_();
+    re_.depth--;
+}
+
+static ReModel_ *re_of_list_(const LnvListModel *m)
+{
+    return (ReModel_ *)((char *)(uintptr_t)m - offsetof(ReModel_, list));
+}
+
+static ReModel_ *re_of_tree_(const LnvTreeModel *m)
+{
+    return (ReModel_ *)((char *)(uintptr_t)m - offsetof(ReModel_, tree));
+}
+
+static uint32_t re_count_(const LnvListModel *m)
+{
+    re_called_();
+    return re_of_list_(m)->count;
+}
+
+static uint64_t re_key_(const LnvListModel *m, uint32_t index)
+{
+    re_called_();
+    return (uint64_t)re_of_list_(m)->first_key + index + 1u;
+}
+
+static uint32_t re_view_type_(const LnvListModel *m, uint32_t index)
+{
+    LNV_UNUSED(m);
+    re_called_();
+    return index % 3u == 0u ? 1u : 0u;
+}
+
+static uint32_t re_index_of_key_(const LnvListModel *m, uint64_t key)
+{
+    const ReModel_ *w = re_of_list_(m);
+    re_called_();
+    return key > w->first_key && key <= (uint64_t)w->first_key + w->count ? (uint32_t)(key - w->first_key - 1u) : LNV_LIST_NO_INDEX;
+}
+
+static LnvResult re_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    ReModel_ *w = re_of_list_(m);
+    uint32_t i;
+    re_called_();
+    for (i = 0u; i < RE_SUBS; ++i) {
+        if (w->lf[i] != NULL) continue;
+        w->lf[i] = fn;
+        w->lu[i] = user;
+        *out_token = (uint64_t)i + 1u;
+        re_called_();
+        return LNV_OK;
+    }
+    return LNV_ERR_LIMIT_EXCEEDED;
+}
+
+static void re_unsubscribe_(LnvListModel *m, uint64_t token)
+{
+    ReModel_ *w = re_of_list_(m);
+    LNV_CHECK(token >= 1u && token <= RE_SUBS && w->lf[token - 1u] != NULL);
+    w->lf[token - 1u] = NULL;
+    re_called_();
+}
+
+static const LnvListModelVtbl re_list_vtbl_ = {(uint32_t)sizeof(LnvListModelVtbl), re_count_, re_key_, re_view_type_,
+                                               re_index_of_key_, re_subscribe_, re_unsubscribe_};
+
+static bool re_has_children_(const LnvTreeModel *m, uint64_t id)
+{
+    LNV_UNUSED(m);
+    re_called_();
+    return id == LNV_TREE_ROOT_ID || (id < 100000u && id % 3u == 0u);
+}
+
+static uint32_t re_child_count_(const LnvTreeModel *m, uint64_t id)
+{
+    re_called_();
+    return id == LNV_TREE_ROOT_ID ? re_of_tree_(m)->count : id < 100000u && id % 3u == 0u ? 2u : 0u;
+}
+
+static uint64_t re_child_id_(const LnvTreeModel *m, uint64_t id, uint32_t index)
+{
+    re_called_();
+    return id == LNV_TREE_ROOT_ID ? (uint64_t)re_of_tree_(m)->first_key + index + 1u : id * 10u + index;
+}
+
+static uint32_t re_tree_view_type_(const LnvTreeModel *m, uint64_t id)
+{
+    LNV_UNUSED(m);
+    re_called_();
+    return id % 2u == 0u ? 1u : 0u;
+}
+
+static LnvResult re_tree_subscribe_(LnvTreeModel *m, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    ReModel_ *w = re_of_tree_(m);
+    uint32_t i;
+    re_called_();
+    for (i = 0u; i < RE_SUBS; ++i) {
+        if (w->tf[i] != NULL) continue;
+        w->tf[i] = fn;
+        w->tu[i] = user;
+        *out_token = (uint64_t)i + 1u;
+        re_called_();
+        return LNV_OK;
+    }
+    return LNV_ERR_LIMIT_EXCEEDED;
+}
+
+static void re_tree_unsubscribe_(LnvTreeModel *m, uint64_t token)
+{
+    ReModel_ *w = re_of_tree_(m);
+    LNV_CHECK(token >= 1u && token <= RE_SUBS && w->tf[token - 1u] != NULL);
+    w->tf[token - 1u] = NULL;
+    re_called_();
+}
+
+static const LnvTreeModelVtbl re_tree_vtbl_ = {(uint32_t)sizeof(LnvTreeModelVtbl), re_child_count_, re_child_id_, re_has_children_,
+                                               re_tree_view_type_, re_tree_subscribe_, re_tree_unsubscribe_};
+
+static uint32_t re_source_count_(const LnvPropertySource *s)
+{
+    LNV_UNUSED(s);
+    re_called_();
+    return re_.source_count;
+}
+
+static LnvResult re_describe_(const LnvPropertySource *s, uint32_t index, LnvPropertyEntry *out)
+{
+    static const char *const names[] = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"};
+    static const char *const groups[] = {"one", "two"};
+    static const LnvValueType types[] = {LNV_VALUE_FLOAT, LNV_VALUE_BOOL, LNV_VALUE_STRING, LNV_VALUE_INT32};
+    LNV_UNUSED(s);
+    re_called_();
+    if (index >= re_.source_count) return LNV_ERR_NOT_FOUND;
+    *out = lnv_property_entry_default();
+    out->id = index + 1u;
+    out->name_utf8 = names[index % 6u];
+    out->group_utf8 = groups[index % 2u];
+    out->type = types[index % 4u];
+    out->max_value = 100.0f;
+    return LNV_OK;
+}
+
+static LnvResult re_get_value_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    LNV_UNUSED(s);
+    re_called_();
+    memset(out, 0, sizeof(*out));
+    switch ((id - 1u) % 4u) {
+    case 0u: *out = lnv_value_float(1.0f); break;
+    case 1u: out->type = LNV_VALUE_BOOL; break;
+    case 2u:
+        out->type = LNV_VALUE_STRING;
+        out->u.str.ptr = "text";
+        out->u.str.len = 4u;
+        break;
+    default: out->type = LNV_VALUE_INT32; break;
+    }
+    return LNV_OK;
+}
+
+static LnvResult re_set_value_(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{
+    LNV_UNUSED(s);
+    LNV_UNUSED(id);
+    LNV_UNUSED(v);
+    re_called_();
+    return LNV_OK;
+}
+
+static const LnvPropertySourceVtbl re_source_vtbl_ = {(uint32_t)sizeof(LnvPropertySourceVtbl), re_source_count_, re_describe_,
+                                                      re_get_value_, re_set_value_};
+
+static LnvResult re_format_(void *user, const LnvListModel *m, uint32_t index, LnvStrBuf *out)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(m);
+    re_called_();
+    return lnv_strbuf_appendf(out, "row %u", (unsigned)index);
+}
+
+/* ---- A cell of the application -------------------------------------------------------------- */
+
+static void re_cell_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    LNV_UNUSED(prop);
+    if (self->ui == re_.ui) re_called_();
+}
+
+static LnvResult re_new_cell_(LnvUi *ui, LnvNode *out)
+{
+    LnvResult r = lnv_node_create(ui, re_.cell_class, out);
+    if (r != LNV_OK) return r;
+    (void)lnv_node_set_bool(ui, *out, LNV_PROP_FOCUSABLE, true);
+    (void)lnv_node_set_length(ui, *out, LNV_PROP_HEIGHT, lnv_length_dp(14.0f));
+    if (!lnv_node_is_valid(ui, *out)) return LNV_ERR_STALE_HANDLE;
+    re_.cell[re_.next_cell++ % RE_CELLS] = *out;
+    return LNV_OK;
+}
+
+static LnvResult re_create_(LnvUi *ui, uint32_t type, void *user, LnvNode *out)
+{
+    LnvResult r;
+    LNV_UNUSED(type);
+    LNV_UNUSED(user);
+    r = re_new_cell_(ui, out);
+    re_called_();
+    if (r == LNV_OK && !lnv_node_is_valid(ui, *out)) return LNV_ERR_STALE_HANDLE;
+    return r;
+}
+
+static void re_fill_(LnvUi *ui, LnvNode n, float v)
+{
+    (void)lnv_node_set_float(ui, n, re_.tag, v);
+    re_called_();
+}
+
+static void re_bind_item_(LnvUi *ui, LnvNode n, const LnvListModel *m, uint32_t index, void *user)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(user);
+    re_fill_(ui, n, (float)index);
+}
+
+static void re_unbind_item_(LnvUi *ui, LnvNode n, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(n);
+    LNV_UNUSED(user);
+    re_called_();
+}
+
+static void re_bind_node_(LnvUi *ui, LnvNode n, const LnvTreeModel *m, uint64_t id, uint32_t depth, bool open, bool more, void *user)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(depth);
+    LNV_UNUSED(open);
+    LNV_UNUSED(more);
+    LNV_UNUSED(user);
+    re_fill_(ui, n, (float)(id % 1000u));
+}
+
+static void re_unbind_node_(LnvUi *ui, LnvNode n, uint64_t id, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(n);
+    LNV_UNUSED(id);
+    LNV_UNUSED(user);
+    re_called_();
+}
+
+static void re_bind_cell_(LnvUi *ui, LnvNode n, const LnvListModel *m, uint32_t row, uint32_t column, void *user)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(user);
+    re_fill_(ui, n, (float)(row * 10u + column));
+}
+
+static void re_unbind_cell_(LnvUi *ui, LnvNode n, uint32_t column, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(n);
+    LNV_UNUSED(column);
+    LNV_UNUSED(user);
+    re_called_();
+}
+
+static void re_on_command_(LnvUi *ui, LnvCommand command, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(command);
+    LNV_UNUSED(user);
+    re_called_();
+}
+
+static void re_on_command_change_(LnvUi *ui, LnvCommand command, LnvCommandChangeFlags what, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(command);
+    LNV_UNUSED(what);
+    LNV_UNUSED(user);
+    re_called_();
+}
+
+static void re_on_link_(void *user, LnvUi *ui, LnvNode node, uint64_t link)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(ui);
+    LNV_UNUSED(node);
+    LNV_UNUSED(link);
+    re_called_();
+}
+
+static void re_query_(void *user, LnvPaletteQuery *query)
+{
+    LnvPaletteItem item;
+    LNV_UNUSED(user);
+    re_called_();
+    memset(&item, 0, sizeof(item));
+    item.item_id = 7u;
+    item.label_utf8 = "an item";
+    item.enabled = true;
+    (void)lnv_command_palette_submit_results(re_.ui, re_.view[V_PALETTE], query, &item, 1u, true, NULL);
+    re_called_();
+}
+
+static void re_execute_(void *user, uint64_t item)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(item);
+    re_called_();
+}
+
+static void re_on_event_(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(event);
+    LNV_UNUSED(user);
+    re_called_();
+}
+
+/* ---- What it does --------------------------------------------------------------------------- */
+
+static LnvResult re_set_columns_(uint32_t v, uint32_t count)
+{
+    LnvTableColumnDesc c[5];
+    uint32_t i;
+    for (i = 0u; i < 5u; ++i) {
+        c[i] = lnv_table_column_desc_default();
+        c[i].column_id = i + 1u;
+        c[i].title_utf8 = "Column";
+        c[i].width_dip = 50.0f;
+    }
+    return lnv_table_view_set_columns(re_.ui, re_.view[v], c, count);
+}
+
+static LnvResult re_set_delegate_(uint32_t v, bool some)
+{
+    LnvListViewDelegate l = lnv_list_view_delegate_default();
+    LnvTreeViewDelegate t = lnv_tree_view_delegate_default();
+    LnvTableCellDelegate c = lnv_table_cell_delegate_default();
+    l.create_item = re_create_;
+    l.bind_item = re_bind_item_;
+    l.unbind_item = re_unbind_item_;
+    t.create_item = re_create_;
+    t.bind_item = re_bind_node_;
+    t.unbind_item = re_unbind_node_;
+    c.create_cell = re_create_;
+    c.bind_cell = re_bind_cell_;
+    c.unbind_cell = re_unbind_cell_;
+    if (v <= V_HEIGHTS) return lnv_list_view_set_delegate(re_.ui, re_.view[v], some ? &l : NULL);
+    if (v == V_TREE) return lnv_tree_view_set_delegate(re_.ui, re_.view[v], some ? &t : NULL);
+    if (v == V_TABLE) return lnv_table_view_set_delegate(re_.ui, re_.view[v], some ? &c : NULL);
+    return LNV_OK;
+}
+
+static LnvResult re_set_model_(uint32_t v, uint32_t m)
+{
+    LnvListModel *l = m < RE_MODELS ? &re_.model[m].list : NULL;
+    if (v <= V_HEIGHTS) return lnv_list_view_set_model(re_.ui, re_.view[v], l);
+    if (v == V_TREE) return lnv_tree_view_set_model(re_.ui, re_.view[v], m < RE_MODELS ? &re_.model[m].tree : NULL);
+    if (v == V_TABLE) return lnv_table_view_set_model(re_.ui, re_.view[v], l);
+    if (v == V_GRID) return lnv_property_grid_set_source(re_.ui, re_.view[v], m < RE_MODELS ? &re_.source : NULL);
+    if (v == V_COMBO || v == V_EDIT) return lnv_combo_box_set_model(re_.ui, re_.view[v], l, re_format_, NULL);
+    if (v == V_MENU_BAR) return lnv_menu_bar_set_model(re_.ui, re_.view[v], m < RE_MODELS ? re_.menus : NULL);
+    return LNV_OK;
+}
+
+static LnvResult re_add_panel_(uint32_t zone)
+{
+    LnvDockPanelDesc d = lnv_dock_panel_desc_default();
+    LnvNode c = {0u};
+    char id[24];
+    LnvResult r = re_new_cell_(re_.ui, &c);
+    if (r != LNV_OK) return r;
+    (void)snprintf(id, sizeof(id), "p%u", (unsigned)(re_.next_panel++ % 6u));
+    d.panel_id = id;
+    d.content = c;
+    r = lnv_dock_space_add_panel(re_.ui, re_.view[V_DOCK], &d, NULL, zone, 0.4f);
+    if (r != LNV_OK) lnv_node_destroy(re_.ui, c);
+    return r;
+}
+
+static void re_tell_(ReModel_ *w, LnvListChangeKind kind, uint32_t index, uint32_t count, uint32_t to)
+{
+    LnvListChange l;
+    LnvTreeChange t;
+    uint32_t i;
+    memset(&l, 0, sizeof(l));
+    memset(&t, 0, sizeof(t));
+    l.kind = kind;
+    l.index = t.index = index;
+    l.count = t.count = count;
+    l.to_index = to;
+    t.kind = kind == LNV_LIST_CHANGE_INSERT ? LNV_TREE_CHANGE_CHILDREN_INSERT
+             : kind == LNV_LIST_CHANGE_REMOVE ? LNV_TREE_CHANGE_CHILDREN_REMOVE
+             : kind == LNV_LIST_CHANGE_UPDATE ? LNV_TREE_CHANGE_NODE_UPDATE : LNV_TREE_CHANGE_RESET;
+    for (i = 0u; i < RE_SUBS; ++i) {
+        if (w->lf[i] != NULL) w->lf[i](w->lu[i], &l);
+        if (w->tf[i] != NULL) w->tf[i](w->tu[i], &t);
+    }
+}
+
+static void re_change_model_(void)
+{
+    ReModel_ *w = &re_.model[re_rnd_(RE_MODELS)];
+    const uint32_t n = 1u + re_rnd_(3u);
+    uint32_t at;
+    switch (re_rnd_(5u)) {
+    case 0u:
+        w->count = re_rnd_(30u);
+        w->first_key = re_rnd_(4u);
+        re_tell_(w, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        break;
+    case 1u:
+        at = re_rnd_(w->count + 1u);
+        w->count += n;
+        re_tell_(w, LNV_LIST_CHANGE_INSERT, at, n, 0u);
+        break;
+    case 2u:
+        if (w->count <= n) break;
+        at = re_rnd_(w->count - n + 1u);
+        w->count -= n;
+        re_tell_(w, LNV_LIST_CHANGE_REMOVE, at, n, 0u);
+        break;
+    case 3u:
+        if (w->count <= n) break;
+        re_tell_(w, LNV_LIST_CHANGE_MOVE, re_rnd_(w->count - n + 1u), n, re_rnd_(w->count - n + 1u));
+        break;
+    default:
+        if (w->count <= n) break;
+        re_tell_(w, LNV_LIST_CHANGE_UPDATE, re_rnd_(w->count - n + 1u), n, 0u);
+        break;
+    }
+}
+
+static const char *const re_command_names_[RE_COMMANDS] = {"a.one", "a.two", "a.three", "a.four"};
+
+static void re_give_menus_(uint32_t count)
+{
+    LnvMenuModelItem items[3], tops[3];
+    uint32_t i;
+    memset(items, 0, sizeof(items));
+    memset(tops, 0, sizeof(tops));
+    for (i = 0u; i < 3u; ++i) {
+        items[i].kind = LNV_MENU_MODEL_COMMAND;
+        items[i].command_name = re_command_names_[i];
+        tops[i].kind = LNV_MENU_MODEL_SUBMENU;
+        tops[i].label_utf8 = "&Menu";
+        tops[i].children = items;
+        tops[i].child_count = 1u + i;
+    }
+    if (re_.menus == NULL) LNV_CHECK_OK(lnv_menu_model_create(re_.ctx, tops, count, &re_.menus));
+    else LNV_CHECK_OK(lnv_menu_model_set_items(re_.menus, tops, count));
+}
+
+static LnvResult re_set_tools_(void)
+{
+    LnvToolBarItemDesc d[5];
+    LnvNode c = {0u};
+    LnvResult r;
+    uint32_t i;
+    memset(d, 0, sizeof(d));
+    for (i = 0u; i < 5u; ++i) d[i].command_name = re_command_names_[i % RE_COMMANDS];
+    r = re_new_cell_(re_.ui, &c);
+    if (r != LNV_OK) return r;
+    (void)lnv_node_set_length(re_.ui, c, LNV_PROP_WIDTH, lnv_length_dp(12.0f));
+    i = re_rnd_(3u);
+    d[i].kind = LNV_TOOLBAR_ITEM_CUSTOM;
+    d[i].command_name = NULL;
+    d[i].custom_node = c;
+    r = lnv_tool_bar_set_items(re_.ui, re_.view[V_TOOL_BAR], d, 5u);
+    if (r != LNV_OK) lnv_node_destroy(re_.ui, c);
+    return r;
+}
+
+static LnvResult re_set_sections_(void)
+{
+    static const char *const ids[] = {"s0", "s1", "s2", "s3"};
+    LnvStatusSectionDesc d[4];
+    LnvNode c = {0u};
+    LnvResult r;
+    uint32_t i;
+    memset(d, 0, sizeof(d));
+    for (i = 0u; i < 4u; ++i) {
+        d[i].section_id = ids[i];
+        d[i].kind = i;
+        d[i].text_utf8 = "text";
+        d[i].visible = true;
+    }
+    r = re_new_cell_(re_.ui, &c);
+    if (r != LNV_OK) return r;
+    (void)lnv_node_set_length(re_.ui, c, LNV_PROP_WIDTH, lnv_length_dp(12.0f));
+    d[1].command_name = re_command_names_[0];
+    d[3].text_utf8 = NULL;
+    d[3].custom_node = c;
+    d[3].priority = 5; /* the last to go when there is no room */
+    r = lnv_status_bar_set_sections(re_.ui, re_.view[V_STATUS], d, 4u);
+    if (r != LNV_OK) lnv_node_destroy(re_.ui, c);
+    return r;
+}
+
+static LnvResult re_set_spans_(void)
+{
+    LnvRichTextSpan s[3];
+    uint32_t i;
+    memset(s, 0, sizeof(s));
+    for (i = 0u; i < 3u; ++i) {
+        s[i].text_utf8 = "some text ";
+        s[i].text_len = 10u;
+        s[i].link_id = i;
+    }
+    return lnv_rich_text_set_spans(re_.ui, re_.view[V_RICH], s, re_rnd_(4u));
+}
+
+static void re_set_provider_(bool some)
+{
+    LnvPaletteProviderDesc d = lnv_palette_provider_desc_default();
+    d.query = re_query_;
+    d.execute = re_execute_;
+    if (some) (void)lnv_command_palette_add_provider(re_.ui, re_.view[V_PALETTE], &d, &re_.provider);
+    else lnv_command_palette_remove_provider(re_.ui, re_.view[V_PALETTE], re_.provider);
+}
+
+static void re_use_other_(uint32_t v)
+{
+    LnvUi *ui = re_.ui;
+    const LnvNode n = re_.view[v];
+    const LnvNode none = {0u};
+    const uint32_t k = re_rnd_(8u);
+    if (v == V_TEXT) {
+        LnvTextRange r;
+        r.start_byte = re_rnd_(4u);
+        r.end_byte = r.start_byte + re_rnd_(4u);
+        switch (k) {
+        case 0u: (void)lnv_text_area_set_text(ui, n, "one\ntwo\nthree\nfour\nfive\nsix\nseven", 33u); break;
+        case 1u: case 2u: (void)lnv_text_area_replace_range(ui, n, r, "xy\nz", re_rnd_(5u)); break;
+        case 3u: (void)lnv_text_area_undo(ui, n); break;
+        case 4u: (void)lnv_text_area_redo(ui, n); break;
+        case 5u: (void)lnv_text_area_scroll_to_line(ui, n, re_rnd_(6u)); break;
+        case 6u: (void)lnv_node_set_string(ui, n, LNV_PROP_TEXT, "a\nb"); break;
+        default: (void)lnv_text_area_set_selection(ui, n, r); break;
+        }
+    } else if (v == V_SPIN) {
+        if (k < 4u) (void)lnv_spin_box_set_value(ui, n, (double)re_rnd_(20u));
+        else if (k < 6u) (void)lnv_spin_box_set_range(ui, n, 0.0, 1.0 + (double)re_rnd_(20u), 1.0, 0);
+        else (void)lnv_node_set_float(ui, n, LNV_PROP_VALUE, (float)re_rnd_(20u));
+    } else if (v == V_RICH) {
+        if (k < 6u) (void)re_set_spans_();
+        else (void)lnv_rich_text_set_link_callback(ui, n, re_on_link_, NULL);
+    } else if (v == V_TOAST) {
+        LnvToastDesc d = lnv_toast_desc_default();
+        uint64_t id = 0u;
+        d.message_utf8 = "message";
+        d.action_label = re_rnd_(2u) == 0u ? "Undo" : NULL;
+        d.severity = re_rnd_(4u);
+        d.duration_ms = re_rnd_(40u);
+        if (k < 5u) (void)lnv_toast_host_push(ui, n, &d, &id);
+        else if (k < 7u) (void)lnv_toast_host_dismiss(ui, n, 1u + re_rnd_(8u));
+        else (void)lnv_toast_host_clear(ui, n);
+    } else if (v == V_PALETTE) {
+        switch (k) {
+        case 0u: case 1u: case 2u: (void)lnv_command_palette_open(ui, n, LNV_VIEWPORT_MAIN, re_rnd_(2u) == 0u ? "a" : NULL); break;
+        case 3u: case 4u: (void)lnv_command_palette_close(ui, n); break;
+        default: re_set_provider_(k != 5u); break;
+        }
+    } else if (v == V_MENU_BAR) {
+        if (k < 3u) re_give_menus_(1u + re_rnd_(3u));
+        else if (k < 6u) (void)lnv_menu_bar_set_model(ui, n, k == 3u ? NULL : re_.menus);
+        else (void)lnv_ui_semantic_action_ex(ui, lnv_semantic_id_virtual(n, 1u + re_rnd_(3u)), LNV_SEM_ACTION_CLICK, NULL);
+    } else if (v == V_TOOL_BAR) {
+        if (k < 5u) (void)re_set_tools_();
+        else (void)lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp((float)(20u + re_rnd_(200u))));
+    } else if (v == V_STATUS) {
+        if (k < 4u) (void)re_set_sections_();
+        else if (k == 4u) (void)lnv_status_bar_set_text(ui, n, "s0", "other");
+        else if (k == 5u) (void)lnv_status_bar_set_visible(ui, n, "s3", re_rnd_(2u) == 0u);
+        else (void)lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp((float)(20u + re_rnd_(200u))));
+    } else if (v == V_DIALOG) {
+        if (k < 5u) (void)lnv_dialog_open(ui, n, re_.box[0]);
+        else lnv_dialog_close(ui, n, 1);
+    } else {
+        if (k < 3u) (void)lnv_menu_open(ui, n, re_.box[0], LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f));
+        else if (k < 5u) (void)lnv_menu_open_context(ui, n, none, lnv_vec2(20.0f, 30.0f));
+        else lnv_menu_close(ui, n);
+    }
+}
+
+static void re_use_command_(void)
+{
+    const LnvCommand c = re_.command[re_rnd_(RE_COMMANDS)];
+    switch (re_rnd_(4u)) {
+    case 0u: lnv_ui_command_set_enabled(re_.ui, c, re_rnd_(3u) != 0u); break;
+    case 1u: (void)lnv_ui_command_set_label(re_.ui, c, re_rnd_(2u) == 0u ? "Short" : "A much longer label"); break;
+    case 2u: (void)lnv_ui_command_execute(re_.ui, c); break;
+    default: (void)lnv_ui_command_set_checked(re_.ui, c, re_rnd_(2u) == 0u); break;
+    }
+}
+
+/* What only one kind of view has */
+static void re_use_view_(uint32_t v)
+{
+    LnvUi *ui = re_.ui;
+    const LnvNode n = re_.view[v];
+    uint32_t some[4], got = 0u, k = re_rnd_(8u);
+    uint64_t ids[4], id = 0u;
+    if (v >= V_OTHERS) {
+        re_use_other_(v);
+    } else if (v <= V_HEIGHTS) {
+        switch (k) {
+        case 0u: case 1u: (void)lnv_list_view_scroll_to_index(ui, n, re_rnd_(40u), re_rnd_(4u), re_rnd_(2u) == 0u); break;
+        case 2u: case 3u: some[0] = re_rnd_(20u); some[1] = re_rnd_(20u); (void)lnv_list_view_set_selection(ui, n, some, 1u + re_rnd_(2u)); break;
+        case 4u: (void)lnv_list_view_clear_selection(ui, n); break;
+        case 5u: (void)lnv_list_view_selected_indices(ui, n, some, 4u); break;
+        case 6u: (void)lnv_list_view_is_selected(ui, n, re_rnd_(20u)); break;
+        default: (void)lnv_list_view_focused_index(ui, n); break;
+        }
+    } else if (v == V_TREE) {
+        const uint64_t node = re_rnd_(4u) == 0u ? 0u : re_rnd_(24u);
+        switch (k) {
+        case 0u: case 1u: (void)lnv_tree_view_expand(ui, n, 3u * (1u + re_rnd_(6u))); break;
+        case 2u: (void)lnv_tree_view_collapse(ui, n, 3u * (1u + re_rnd_(6u))); break;
+        case 3u: (void)lnv_tree_view_visible_count(ui, n, &got); break;
+        case 4u: (void)lnv_tree_view_get_visible_node(ui, n, re_rnd_(20u), &id, NULL); break;
+        case 5u: (void)lnv_tree_view_get_selected(ui, n, ids, 4u, &got); break;
+        default: (void)lnv_tree_view_select_node(ui, n, node, re_rnd_(2u) == 0u); break;
+        }
+    } else if (v == V_TABLE) {
+        LnvTableColumnState cs[2];
+        switch (k) {
+        case 0u: (void)re_set_columns_(v, re_rnd_(6u)); break;
+        case 1u: (void)lnv_table_view_request_sort(ui, n, 1u + re_rnd_(4u), re_rnd_(3u), &id); break;
+        case 2u: if (lnv_table_view_request_sort(ui, n, 1u, LNV_SORT_ASC, &id) == LNV_OK) (void)lnv_table_view_commit_sort(ui, n, id, 1u, LNV_SORT_ASC, NULL); break;
+        case 3u: (void)lnv_table_view_get_selected_rows(ui, n, some, 4u, &got); break;
+        case 4u:
+            cs[0] = cs[1] = lnv_table_column_state_default();
+            cs[0].column_id = 2u;
+            cs[1].column_id = 1u;
+            cs[0].width_dip = cs[1].width_dip = 70.0f;
+            cs[0].hidden = re_rnd_(2u) == 0u;
+            (void)lnv_table_view_set_column_states(ui, n, cs, 2u);
+            break;
+        default: (void)lnv_table_view_set_selected_row(ui, n, re_rnd_(20u), re_rnd_(2u) == 0u); break;
+        }
+    } else if (v == V_GRID) {
+        LnvValue val = lnv_value_float((float)re_rnd_(9u));
+        LnvPropertyEntry e;
+        switch (k) {
+        case 0u: re_.source_count = re_rnd_(12u); (void)lnv_property_grid_refresh(ui, n); break;
+        case 1u: case 2u: (void)lnv_property_grid_toggle_group(ui, n, re_rnd_(2u) == 0u ? "one" : "two"); break;
+        case 3u: case 4u: (void)lnv_property_grid_set_value(ui, n, 1u + 4u * re_rnd_(3u), &val); break;
+        case 5u: (void)lnv_property_grid_get_visible_entry(ui, n, re_rnd_(10u), &e, NULL); break;
+        case 6u: (void)lnv_property_grid_visible_count(ui, n, &got); break;
+        default: (void)lnv_node_set_string(ui, n, LNV_PROP_FILTER_TEXT, re_rnd_(2u) == 0u ? "a" : ""); break;
+        }
+    } else if (v == V_COMBO || v == V_EDIT) {
+        static const char *const items[] = {"row 1", "red", "a longer name that needs more room than the others"};
+        switch (k) {
+        case 0u: case 1u: (void)lnv_combo_box_set_open(ui, n, re_rnd_(3u) != 0u); break;
+        case 2u: (void)lnv_combo_box_set_items(ui, n, items, re_rnd_(4u)); break;
+        case 3u: (void)lnv_node_set_bool(ui, n, LNV_PROP_EDITABLE, re_rnd_(2u) == 0u); break;
+        case 4u: (void)lnv_node_set_bool(ui, n, LNV_PROP_FILTERABLE, re_rnd_(2u) == 0u); break;
+        case 5u: (void)lnv_node_set_string(ui, n, LNV_PROP_TEXT, items[re_rnd_(3u)]); break;
+        default: (void)lnv_node_set_int(ui, n, LNV_PROP_SELECTED_INDEX, (int32_t)re_rnd_(12u) - 1); break;
+        }
+    } else {
+        static const char *const panels[] = {"p0", "p1", "p2", "p3", "p4", "p5"};
+        const char *p = panels[re_rnd_(6u)];
+        switch (k) {
+        case 0u: case 1u: case 2u: (void)re_add_panel_(re_rnd_(5u)); break;
+        case 3u: (void)lnv_dock_space_remove_panel(ui, n, p); break;
+        case 4u: (void)lnv_dock_space_activate_panel(ui, n, p); break;
+        case 5u: (void)lnv_dock_space_dock_panel(ui, n, p, panels[re_rnd_(6u)], re_rnd_(5u), 0.5f); break;
+        case 6u: {
+            LnvStrBuf sb;
+            lnv_strbuf_init(&sb, &re_.alloc);
+            if (lnv_dock_space_save_layout(ui, n, &sb) == LNV_OK) (void)lnv_dock_space_load_layout(ui, n, lnv_strbuf_cstr(&sb), sb.len);
+            lnv_strbuf_destroy(&sb);
+            break;
+        }
+        default: (void)lnv_dock_space_panel_count(ui, n, &got); break;
+        }
+    }
+}
+
+static void re_act_(void)
+{
+    LnvUi *ui = re_.ui;
+    const int inside = re_.inside;
+    const bool same = inside < V_COUNT && re_rnd_(3u) == 0u; /* what is going on: that is where it hurts */
+    const uint32_t v = same ? (uint32_t)inside : re_.first_view + re_rnd_(re_.end_view - re_.first_view);
+    const uint32_t k = same && re_rnd_(3u) == 0u ? 0u : re_rnd_(24u);
+    const LnvNode view = re_.view[v], cell = re_.cell[re_rnd_(RE_CELLS)], box = re_.box[re_rnd_(RE_BOXES)];
+    re_.acts++;
+    if (re_.log) printf("%*s action %u, view %u\n", (int)re_.depth * 2, "", (unsigned)k, (unsigned)v);
+    if (re_.inside == V_COUNT) re_.inside = (int)v;
+    switch (k) {
+    case 0u: lnv_node_destroy(ui, view); break;
+    case 1u: re_use_view_(v); (void)lnv_node_focus(ui, view, LNV_FOCUS_TAB); break;
+    case 2u: if (re_rnd_(3u) == 0u) lnv_node_destroy(ui, box); break;
+    case 3u: lnv_node_destroy(ui, cell); break;
+    case 4u: case 5u: if (v < V_OTHERS) re_change_model_(); else re_use_command_(); break;
+    case 6u: case 7u: (void)re_set_model_(v, re_rnd_(RE_MODELS + 1u)); break;
+    case 8u: (void)re_set_delegate_(v, re_rnd_(4u) != 0u); break;
+    case 9u: (void)lnv_node_append(ui, box, view); break;
+    case 10u: lnv_node_detach(ui, view); break;
+    case 11u: { /* the view, one of its children (its own buttons and fields as well), or any cell */
+        LnvNode n = re_rnd_(3u) == 0u ? cell : view;
+        uint32_t i;
+        if (n.id == view.id) {
+            const uint32_t at = re_rnd_(5u);
+            for (i = 0u; i < at && n.id != 0u; ++i) n = i == 0u ? lnv_node_first_child(ui, n) : lnv_node_next_sibling(ui, n);
+            if (at > 0u && n.id != 0u) { /* the application may listen to what the view has made for itself */
+                static const LnvUiEventType events[] = {LNV_UI_EVENT_FOCUS_LOST, LNV_UI_EVENT_FOCUS_GAINED,
+                                                        LNV_UI_EVENT_PROPERTY_CHANGED, LNV_UI_EVENT_CHANGE};
+                (void)lnv_node_on(ui, n, events[re_rnd_(4u)], LNV_HANDLER_HANDLED_TOO, re_on_event_, NULL, NULL);
+                (void)lnv_node_on(ui, n, LNV_UI_EVENT_FOCUS_LOST, LNV_HANDLER_HANDLED_TOO, re_on_event_, NULL, NULL);
+            }
+        }
+        (void)lnv_node_focus(ui, n, LNV_FOCUS_TAB);
+        break;
+    }
+    case 12u: (void)lnv_node_set_enum(ui, re_rnd_(4u) == 0u ? box : view, LNV_PROP_VISIBILITY, re_rnd_(3u)); break;
+    case 13u: (void)lnv_node_set_length(ui, view, LNV_PROP_HEIGHT, lnv_length_dp((float)(20u + re_rnd_(100u)))); break;
+    case 14u: (void)lnv_node_set_float(ui, cell, re_.tag, (float)re_rnd_(100u)); break;
+    default: re_use_view_(v); break;
+    }
+    if (re_.depth > 0u && inside < V_COUNT && !lnv_node_is_valid(ui, re_.view[inside])) re_gone_[inside]++;
+    re_.inside = inside;
+}
+
+/* ==== The world ============================================================================== */
+
+static LnvResult re_step_(int64_t ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    re_.now += ms * LNV_NS_PER_MS;
+    fi.width = 420.0f;
+    fi.height = 900.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = re_.now;
+    LNV_CHECK_OK(lnv_ui_begin_frame(re_.ui, &fi));
+    return lnv_ui_update(re_.ui);
+}
+
+static void re_open_view_(uint32_t v)
+{
+    static const LnvWidgetClassId kinds[V_COUNT] = {LNV_WIDGET_LIST_VIEW, LNV_WIDGET_LIST_VIEW, LNV_WIDGET_LIST_VIEW,
+                                                    LNV_WIDGET_TREE_VIEW, LNV_WIDGET_TABLE_VIEW, LNV_WIDGET_PROPERTY_GRID,
+                                                    LNV_WIDGET_COMBO_BOX, LNV_WIDGET_COMBO_BOX, LNV_WIDGET_DOCK_SPACE,
+                                                    LNV_WIDGET_TEXT_AREA, LNV_WIDGET_SPIN_BOX, LNV_WIDGET_RICH_TEXT,
+                                                    LNV_WIDGET_TOAST, LNV_WIDGET_COMMAND_PALETTE, LNV_WIDGET_MENU_BAR,
+                                                    LNV_WIDGET_TOOL_BAR, LNV_WIDGET_STATUS_BAR, LNV_WIDGET_DIALOG, LNV_WIDGET_MENU};
+    static const LnvUiEventType events[] = {LNV_UI_EVENT_SELECTION_CHANGE, LNV_UI_EVENT_SCROLL, LNV_UI_EVENT_SORT_REQUEST,
+                                            LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_UI_EVENT_FOCUS_LOST, LNV_UI_EVENT_FOCUS_GAINED,
+                                            LNV_UI_EVENT_CHANGE, LNV_UI_EVENT_VALUE_CHANGED, LNV_UI_EVENT_PROPERTY_CHANGED,
+                                            LNV_UI_EVENT_VALUE_COMMITTED, LNV_UI_EVENT_PROPERTY_CHANGE, LNV_UI_EVENT_CLOSE,
+                                            LNV_UI_EVENT_POPUP_CLOSED, LNV_UI_EVENT_TOAST_ACTION, LNV_UI_EVENT_LAYOUT_CHANGE,
+                                            LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, LNV_UI_EVENT_ITEM_ACTIVATE};
+    LnvUi *ui = re_.ui;
+    LnvNode n = {0u};
+    size_t k;
+    LNV_CHECK_OK(lnv_node_create(ui, kinds[v], &n));
+    re_.view[v] = n;
+    for (k = 0u; k < sizeof(events) / sizeof(events[0]); ++k) {
+        LNV_CHECK_OK(lnv_node_on(ui, n, events[k], LNV_HANDLER_HANDLED_TOO, re_on_event_, NULL, NULL));
+    }
+    if (v == V_DIALOG || v == V_MENU || v == V_PALETTE) { /* these are opened, and have no parent */
+        LnvNode c = {0u};
+        if (v == V_PALETTE) re_set_provider_(true);
+        else if (v == V_DIALOG) LNV_CHECK_OK(re_new_cell_(ui, &c));
+        else LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &c));
+        if (c.id != 0u) LNV_CHECK_OK(lnv_node_append(ui, n, c));
+        return;
+    }
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(v == V_COMBO || v == V_EDIT ? 28.0f : 90.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    if (v == V_LIST || v == V_TILES || v == V_TREE) LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_ITEM_EXTENT, 18.0f));
+    if (v == V_TILES) LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_MIN_TILE_EXTENT, 50.0f));
+    if (v == V_EDIT) LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_EDITABLE, true));
+    if (v <= V_TABLE) LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_SELECTION_MODE, 2u));
+    LNV_CHECK_OK(lnv_node_append(ui, re_.box[v % RE_BOXES], n));
+    if (v == V_TABLE) LNV_CHECK_OK(re_set_columns_(v, 3u));
+    LNV_CHECK_OK(re_set_delegate_(v, true));
+    LNV_CHECK_OK(re_set_model_(v, 0u));
+    if (v == V_DOCK) {
+        LNV_CHECK_OK(re_add_panel_(LNV_DOCK_DROP_CENTER));
+        LNV_CHECK_OK(re_add_panel_(LNV_DOCK_DROP_CENTER));
+    }
+    if (v == V_TOOL_BAR) LNV_CHECK_OK(re_set_tools_());
+    if (v == V_STATUS) LNV_CHECK_OK(re_set_sections_());
+    if (v == V_RICH) LNV_CHECK_OK(re_set_spans_());
+}
+
+/* What has gone comes again; the application is quiet meanwhile. */
+static void re_mend_(void)
+{
+    const uint32_t budget = re_.budget;
+    uint32_t i;
+    re_.budget = 0u;
+    for (i = 0u; i < RE_BOXES; ++i) {
+        if (lnv_node_is_valid(re_.ui, re_.box[i])) continue;
+        LNV_CHECK_OK(lnv_node_create(re_.ui, LNV_WIDGET_COLUMN, &re_.box[i]));
+        LNV_CHECK_OK(lnv_node_append(re_.ui, lnv_ui_root(re_.ui), re_.box[i]));
+    }
+    for (i = re_.first_view; i < re_.end_view; ++i) {
+        if (!lnv_node_is_valid(re_.ui, re_.view[i])) re_open_view_(i);
+    }
+    re_.budget = budget;
+}
+
+static bool re_open_(uint64_t seed, uint32_t first_view, uint32_t end_view)
+{
+    static LnvWidgetCallbacks cb;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvWidgetClassDesc d;
+    LnvPropertyDesc p;
+    LnvCommandListenerId listener;
+    uint32_t i;
+    const bool log = re_.log;
+    memset(&re_, 0, sizeof(re_));
+    re_.log = log;
+    re_.seed = 0x9E3779B97F4A7C15ull * (seed + 1u);
+    re_.first_view = first_view;
+    re_.end_view = end_view;
+    re_.odds = 6u;
+    re_.inside = V_COUNT;
+    re_.source.vtbl = &re_source_vtbl_;
+    re_.source_count = 8u;
+    for (i = 0u; i < RE_MODELS; ++i) {
+        re_.model[i].list.vtbl = &re_list_vtbl_;
+        re_.model[i].tree.vtbl = &re_tree_vtbl_;
+        re_.model[i].count = 12u + 6u * i;
+    }
+    re_.alloc = lnv_allocator_init();
+    re_.alloc.alloc = re_alloc_;
+    re_.alloc.realloc = re_realloc_;
+    re_.alloc.free = re_free_;
+    re_heap_.live = 0;
+    re_heap_.written = false;
+    cd.allocator = &re_.alloc;
+    LNV_CHECK_OK(lnv_context_create(&cd, &re_.ctx));
+    LNV_CHECK_OK(lnv_ui_create(re_.ctx, NULL, &re_.ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(re_.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    memset(&p, 0, sizeof(p));
+    p.name = "reTag";
+    p.type = LNV_VALUE_FLOAT;
+    p.flags = LNV_PROP_AFFECTS_MEASURE;
+    p.default_value = lnv_value_float(0.0f);
+    p.min_value = -INFINITY;
+    p.max_value = INFINITY;
+    cb = lnv_widget_callbacks_init();
+    cb.property_changed = re_cell_changed_;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "ReCell";
+    d.base = "Column";
+    d.callbacks = &cb;
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.properties = &p;
+    d.property_count = 1u;
+    LNV_CHECK_OK(lnv_ui_register_widget(re_.ui, &d, &re_.cell_class));
+    LNV_CHECK_OK(lnv_ui_find_property(re_.ui, "reTag", &re_.tag));
+    for (i = 0u; i < RE_COMMANDS; ++i) {
+        LnvCommandDesc c = lnv_command_desc_default();
+        c.name = re_command_names_[i];
+        c.label = "Command";
+        c.execute = re_on_command_;
+        c.checkable = i == 0u;
+        LNV_CHECK_OK(lnv_ui_command_create(re_.ui, &c, &re_.command[i]));
+    }
+    LNV_CHECK_OK(lnv_ui_command_add_listener(re_.ui, re_on_command_change_, NULL, &listener));
+    re_give_menus_(3u);
+    re_mend_();
+    LNV_CHECK_OK(re_step_(16));
+    return !lnv_test_current_failed();
+}
+
+static void re_close_(void)
+{
+    uint32_t i, k;
+    lnv_ui_destroy(re_.ui);
+    re_.ui = NULL;
+    lnv_menu_model_destroy(re_.menus);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(re_.ctx), 0u);
+    lnv_context_destroy(re_.ctx);
+    for (i = 0u; i < RE_KEPT; ++i) re_really_free_(&re_heap_.kept[i]);
+    LNV_CHECK_EQ_INT((int)re_heap_.live, 0);
+    LNV_CHECK(!re_heap_.written);
+    for (i = 0u; i < RE_MODELS; ++i) {
+        for (k = 0u; k < RE_SUBS; ++k) LNV_CHECK(re_.model[i].lf[k] == NULL && re_.model[i].tf[k] == NULL);
+    }
+}
+
+/* ==== Tests ================================================================================== */
+
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996) /* getenv */
+#endif
+static uint32_t re_env_(const char *name, uint32_t otherwise)
+{
+    const char *s = getenv(name);
+    return s != NULL ? (uint32_t)strtoul(s, NULL, 10) : otherwise;
+}
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+/* The random histories. `LNV_REENTRY_ROUNDS`, `LNV_REENTRY_FIRST` and `LNV_REENTRY_LOG` are for longer runs by hand. */
+static void test_reentry_random(void)
+{
+    const uint32_t rounds = re_env_("LNV_REENTRY_ROUNDS", 120u), first = re_env_("LNV_REENTRY_FIRST", 0u);
+    uint32_t t, k, acts = 0u;
+    memset(re_calls_, 0, sizeof(re_calls_));
+    memset(re_gone_, 0, sizeof(re_gone_));
+    re_.log = re_env_("LNV_REENTRY_LOG", 0u) != 0u;
+    for (t = first; t < first + rounds; ++t) {
+        LNV_REQUIRE(t % 3u == 2u ? re_open_(t, V_OTHERS, V_COUNT) : re_open_(t, 0u, V_OTHERS));
+        if (t % 3u == 2u) re_.odds = 2u; /* these call the application less */
+        for (k = 0u; k < 16u && !lnv_test_current_failed(); ++k) {
+            uint32_t j;
+            re_.budget = 10u;
+            for (j = 1u + re_rnd_(3u); j > 0u; --j) re_act_();
+            if (re_rnd_(3u) == 0u) {
+                LnvEvent ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.type = re_rnd_(2u) == 0u ? LNV_EVENT_POINTER_DOWN : LNV_EVENT_POINTER_UP;
+                ev.u.pointer.x = (float)re_rnd_(200u);
+                ev.u.pointer.y = (float)re_rnd_(600u);
+                ev.u.pointer.button = LNV_BUTTON_LEFT;
+                (void)lnv_ui_push_event(re_.ui, &ev);
+            }
+            if (re_rnd_(3u) == 0u) {
+                static const LnvKey keys[] = {LNV_KEY_DOWN, LNV_KEY_UP, LNV_KEY_RIGHT, LNV_KEY_LEFT, LNV_KEY_END, LNV_KEY_RETURN, LNV_KEY_ESCAPE};
+                LnvEvent ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.type = LNV_EVENT_KEY_DOWN;
+                ev.u.key.key = keys[re_rnd_(7u)];
+                (void)lnv_ui_push_event(re_.ui, &ev);
+            }
+            LNV_CHECK_OK(re_step_(16));
+            LNV_CHECK_EQ_U64(re_.ui->callback_depth, 0u);
+            LNV_CHECK_EQ_U64(re_.ui->in_layout_depth, 0u);
+            LNV_CHECK_EQ_U64(re_.ui->deferred_destroys.count, 0u);
+            LNV_CHECK(!re_heap_.written);
+            re_mend_();
+        }
+        acts += re_.acts;
+        re_.budget = 4u;
+        re_close_();
+        if (lnv_test_current_failed()) {
+            printf("  history %u, step %u\n", (unsigned)t, (unsigned)k);
+            return;
+        }
+    }
+    if (rounds != 120u) printf("  %u histories, %u actions\n", (unsigned)rounds, (unsigned)acts);
+    for (k = 0u; k < (uint32_t)V_COUNT && rounds != 120u; ++k) {
+        printf("  view %u: %u calls from its functions, gone in %u\n", (unsigned)k, (unsigned)re_calls_[k], (unsigned)re_gone_[k]);
+    }
+}
+
+/* ---- Every call of every function ------------------------------------------------------------ */
+
+enum { H_VIEW, H_PARENT, H_NO_MODEL, H_MODEL, H_NO_DELEGATE, H_CHANGE, H_CELLS, H_AGAIN, H_COUNT };
+
+typedef struct ReCall_ {
+    uint32_t view;
+    const char *name;
+    LnvResult (*fn)(LnvUi *ui, LnvNode n);
+    void (*before)(LnvUi *ui, LnvNode n); /* or NULL */
+    bool own; /* the call keeps the result of its work although the view is gone; the others say LNV_ERR_STALE_HANDLE */
+} ReCall_;
+
+static const ReCall_ *re_call_;
+
+static void re_hurt_(void)
+{
+    LnvUi *ui = re_.ui;
+    const LnvNode view = re_.view[re_.target];
+    ReModel_ *w = &re_.model[0];
+    uint32_t i;
+    switch (re_.hurt) {
+    case H_VIEW: lnv_node_destroy(ui, view); break;
+    case H_PARENT: lnv_node_destroy(ui, re_.box[re_.target % RE_BOXES]); break;
+    case H_NO_MODEL: (void)re_set_model_(re_.target, RE_MODELS); break;
+    case H_MODEL: (void)re_set_model_(re_.target, 1u); break;
+    case H_NO_DELEGATE: (void)re_set_delegate_(re_.target, false); break;
+    case H_CHANGE:
+        w->count = 3u;
+        w->first_key = 5u;
+        re_.source_count = 2u;
+        re_tell_(w, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        if (re_.target == V_GRID) (void)lnv_property_grid_refresh(ui, view);
+        if (re_.target == V_MENU_BAR) re_give_menus_(1u);
+        break;
+    case H_CELLS:
+        for (i = 0u; i < RE_CELLS; ++i) lnv_node_destroy(ui, re_.cell[i]);
+        break;
+    default: if (re_call_ != NULL) (void)re_call_->fn(ui, view); break;
+    }
+}
+
+static void re_listen_(LnvUi *ui, LnvNode n)
+{
+    LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_FOCUS_LOST, 0u, re_on_event_, NULL, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, re_on_event_, NULL, NULL));
+}
+
+/* The focus is in the view, on one of its children, and the application listens there. */
+static void rb_child_(LnvUi *ui, LnvNode n)
+{
+    LnvNode c = lnv_node_first_child(ui, n);
+    while (c.id != 0u && lnv_node_focus(ui, c, LNV_FOCUS_TAB) != LNV_OK) c = lnv_node_next_sibling(ui, c);
+    LNV_CHECK(c.id != 0u);
+    if (c.id != 0u) re_listen_(ui, c);
+}
+
+static void rb_focus_(LnvUi *ui, LnvNode n) { (void)lnv_node_focus(ui, n, LNV_FOCUS_TAB); }
+
+/* The focus is elsewhere, on a node that listens */
+static void rb_outside_(LnvUi *ui, LnvNode n)
+{
+    LnvNode c = {0u};
+    LNV_UNUSED(n);
+    LNV_CHECK_OK(re_new_cell_(ui, &c));
+    LNV_CHECK_OK(lnv_node_append(ui, re_.box[1u - re_.target % RE_BOXES], c));
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK_OK(lnv_node_focus(ui, c, LNV_FOCUS_TAB));
+    re_listen_(ui, c);
+}
+
+static LnvResult rc_set_model_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_set_model_(re_.target, 1u); }
+static LnvResult rc_no_model_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_set_model_(re_.target, RE_MODELS); }
+static LnvResult rc_set_delegate_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_set_delegate_(re_.target, true); }
+
+static LnvResult rc_change_(LnvUi *ui, LnvNode n)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(n);
+    re_.model[0].count = 9u;
+    re_.model[0].first_key = 2u;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    return LNV_OK;
+}
+
+static LnvResult rc_insert_(LnvUi *ui, LnvNode n)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(n);
+    re_.model[0].count += 2u;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_INSERT, 1u, 2u, 0u);
+    return LNV_OK;
+}
+
+static LnvResult rc_remove_(LnvUi *ui, LnvNode n)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(n);
+    if (re_.model[0].count < 3u) return LNV_OK;
+    re_.model[0].count -= 2u;
+    re_tell_(&re_.model[0], LNV_LIST_CHANGE_REMOVE, 1u, 2u, 0u);
+    return LNV_OK;
+}
+
+static LnvResult rc_update_(LnvUi *ui, LnvNode n)
+{
+    LNV_UNUSED(n);
+    return lnv_ui_update(ui);
+}
+
+static LnvResult rc_list_scroll_(LnvUi *ui, LnvNode n) { return lnv_list_view_scroll_to_index(ui, n, 11u, 0u, false); }
+static LnvResult rc_list_select_(LnvUi *ui, LnvNode n) { const uint32_t s[2] = {1u, 3u}; return lnv_list_view_set_selection(ui, n, s, 2u); }
+static LnvResult rc_list_clear_(LnvUi *ui, LnvNode n) { return lnv_list_view_clear_selection(ui, n); }
+static void rb_list_selected_(LnvUi *ui, LnvNode n) { (void)rc_list_select_(ui, n); }
+static LnvResult rc_tree_expand_(LnvUi *ui, LnvNode n) { return lnv_tree_view_expand(ui, n, 3u); }
+static LnvResult rc_tree_collapse_(LnvUi *ui, LnvNode n) { return lnv_tree_view_collapse(ui, n, 3u); }
+static void rb_tree_open_(LnvUi *ui, LnvNode n) { (void)lnv_tree_view_expand(ui, n, 3u); LNV_CHECK_OK(re_step_(16)); (void)lnv_tree_view_select_node(ui, n, 30u, false); }
+static LnvResult rc_tree_select_(LnvUi *ui, LnvNode n) { return lnv_tree_view_select_node(ui, n, 5u, false); }
+static LnvResult rc_tree_count_(LnvUi *ui, LnvNode n) { uint32_t c = 0u; return lnv_tree_view_visible_count(ui, n, &c); }
+static LnvResult rc_tree_node_(LnvUi *ui, LnvNode n) { uint64_t id = 0u; return lnv_tree_view_get_visible_node(ui, n, 1u, &id, NULL); }
+static void rb_tree_dirty_(LnvUi *ui, LnvNode n) { (void)rc_change_(ui, n); }
+static LnvResult rc_table_columns_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_set_columns_(V_TABLE, 4u); }
+static LnvResult rc_table_select_(LnvUi *ui, LnvNode n) { return lnv_table_view_set_selected_row(ui, n, 4u, false); }
+static LnvResult rc_table_rows_(LnvUi *ui, LnvNode n) { uint32_t s[4], c = 0u; return lnv_table_view_get_selected_rows(ui, n, s, 4u, &c); }
+static void rb_table_selected_(LnvUi *ui, LnvNode n) { (void)rc_table_select_(ui, n); }
+static LnvResult rc_table_sort_(LnvUi *ui, LnvNode n) { uint64_t id = 0u; return lnv_table_view_request_sort(ui, n, 1u, LNV_SORT_ASC, &id); }
+static uint64_t re_sort_;
+static void rb_table_sorting_(LnvUi *ui, LnvNode n) { (void)lnv_table_view_set_selected_row(ui, n, 4u, false); (void)lnv_table_view_request_sort(ui, n, 1u, LNV_SORT_ASC, &re_sort_); }
+static LnvResult rc_table_commit_(LnvUi *ui, LnvNode n) { return lnv_table_view_commit_sort(ui, n, re_sort_, 1u, LNV_SORT_ASC, NULL); }
+
+static LnvResult rc_table_states_(LnvUi *ui, LnvNode n)
+{
+    LnvTableColumnState cs[2];
+    cs[0] = cs[1] = lnv_table_column_state_default();
+    cs[0].column_id = 2u;
+    cs[1].column_id = 1u;
+    cs[0].width_dip = cs[1].width_dip = 70.0f;
+    return lnv_table_view_set_column_states(ui, n, cs, 2u);
+}
+
+static LnvResult rc_grid_refresh_(LnvUi *ui, LnvNode n) { return lnv_property_grid_refresh(ui, n); }
+static LnvResult rc_grid_toggle_(LnvUi *ui, LnvNode n) { return lnv_property_grid_toggle_group(ui, n, "one"); }
+static LnvResult rc_grid_value_(LnvUi *ui, LnvNode n) { const LnvValue v = lnv_value_float(3.0f); return lnv_property_grid_set_value(ui, n, 1u, &v); }
+static LnvResult rc_grid_count_(LnvUi *ui, LnvNode n) { uint32_t c = 0u; return lnv_property_grid_visible_count(ui, n, &c); }
+static LnvResult rc_grid_entry_(LnvUi *ui, LnvNode n) { LnvPropertyEntry e; return lnv_property_grid_get_visible_entry(ui, n, 1u, &e, NULL); }
+static void rb_grid_filter_(LnvUi *ui, LnvNode n) { LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_FILTER_TEXT, "a")); }
+static LnvResult rc_combo_open_(LnvUi *ui, LnvNode n) { return lnv_combo_box_set_open(ui, n, true); }
+static LnvResult rc_combo_close_(LnvUi *ui, LnvNode n) { return lnv_combo_box_set_open(ui, n, false); }
+static void rb_combo_open_(LnvUi *ui, LnvNode n) { (void)lnv_combo_box_set_open(ui, n, true); LNV_CHECK_OK(re_step_(16)); }
+static LnvResult rc_combo_items_(LnvUi *ui, LnvNode n) { const char *const items[] = {"red", "blue"}; return lnv_combo_box_set_items(ui, n, items, 2u); }
+static LnvResult rc_dock_add_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_add_panel_(LNV_DOCK_DROP_LEFT); }
+static LnvResult rc_dock_remove_(LnvUi *ui, LnvNode n) { return lnv_dock_space_remove_panel(ui, n, "p1"); }
+static LnvResult rc_dock_activate_(LnvUi *ui, LnvNode n) { return lnv_dock_space_activate_panel(ui, n, "p0"); }
+static LnvResult rc_dock_move_(LnvUi *ui, LnvNode n) { return lnv_dock_space_dock_panel(ui, n, "p1", "p0", LNV_DOCK_DROP_LEFT, 0.5f); }
+
+static LnvResult rc_dock_layout_(LnvUi *ui, LnvNode n)
+{
+    LnvStrBuf sb;
+    LnvResult r;
+    lnv_strbuf_init(&sb, &re_.alloc);
+    r = lnv_dock_space_save_layout(ui, n, &sb);
+    if (r == LNV_OK) r = lnv_dock_space_load_layout(ui, n, lnv_strbuf_cstr(&sb), sb.len);
+    lnv_strbuf_destroy(&sb);
+    return r;
+}
+
+static LnvResult rc_toast_push_(LnvUi *ui, LnvNode n)
+{
+    LnvToastDesc d = lnv_toast_desc_default();
+    uint64_t id = 0u;
+    d.message_utf8 = "message";
+    d.action_label = "Undo";
+    return lnv_toast_host_push(ui, n, &d, &id);
+}
+
+static void rb_toast_(LnvUi *ui, LnvNode n)
+{
+    (void)lnv_node_set_int(ui, n, LNV_PROP_MAX_VISIBLE, 2);
+    LNV_CHECK_OK(rc_toast_push_(ui, n));
+    LNV_CHECK_OK(rc_toast_push_(ui, n));
+    LNV_CHECK_OK(re_step_(16));
+    rb_child_(ui, n);
+}
+
+static LnvResult rc_toast_dismiss_(LnvUi *ui, LnvNode n) { return lnv_toast_host_dismiss(ui, n, 1u); }
+static LnvResult rc_toast_clear_(LnvUi *ui, LnvNode n) { return lnv_toast_host_clear(ui, n); }
+static LnvResult rc_text_set_(LnvUi *ui, LnvNode n) { return lnv_text_area_set_text(ui, n, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine", 44u); }
+static void rb_text_(LnvUi *ui, LnvNode n) { const LnvTextRange r = {2u, 5u}; (void)rc_text_set_(ui, n); LNV_CHECK_OK(re_step_(16)); (void)lnv_text_area_replace_range(ui, n, r, "x", 1u); (void)lnv_text_area_scroll_to_line(ui, n, 8u); LNV_CHECK_OK(re_step_(16)); }
+static void rb_text_undone_(LnvUi *ui, LnvNode n) { rb_text_(ui, n); (void)lnv_text_area_undo(ui, n); (void)lnv_text_area_scroll_to_line(ui, n, 8u); }
+static LnvResult rc_text_replace_(LnvUi *ui, LnvNode n) { const LnvTextRange r = {0u, 3u}; return lnv_text_area_replace_range(ui, n, r, "abc\nd", 5u); }
+static LnvResult rc_text_select_(LnvUi *ui, LnvNode n) { const LnvTextRange r = {0u, 3u}; return lnv_text_area_set_selection(ui, n, r); }
+static LnvResult rc_text_undo_(LnvUi *ui, LnvNode n) { return lnv_text_area_undo(ui, n); }
+static LnvResult rc_text_redo_(LnvUi *ui, LnvNode n) { return lnv_text_area_redo(ui, n); }
+static LnvResult rc_text_scroll_(LnvUi *ui, LnvNode n) { return lnv_text_area_scroll_to_line(ui, n, 1u); }
+static LnvResult rc_spin_value_(LnvUi *ui, LnvNode n) { return lnv_spin_box_set_value(ui, n, 7.0); }
+static LnvResult rc_spin_range_(LnvUi *ui, LnvNode n) { return lnv_spin_box_set_range(ui, n, 2.0, 9.0, 0.5, 2); }
+static LnvResult rc_rich_spans_(LnvUi *ui, LnvNode n) { return lnv_rich_text_set_spans(ui, n, NULL, 0u); }
+static LnvResult rc_palette_open_(LnvUi *ui, LnvNode n) { return lnv_command_palette_open(ui, n, LNV_VIEWPORT_MAIN, "a"); }
+static LnvResult rc_palette_close_(LnvUi *ui, LnvNode n) { return lnv_command_palette_close(ui, n); }
+static void rb_palette_(LnvUi *ui, LnvNode n) { LNV_CHECK_OK(rc_palette_open_(ui, n)); LNV_CHECK_OK(re_step_(16)); rb_child_(ui, n); }
+static LnvResult rc_tools_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_set_tools_(); }
+static LnvResult rc_sections_(LnvUi *ui, LnvNode n) { LNV_UNUSED(ui); LNV_UNUSED(n); return re_set_sections_(); }
+static LnvResult rc_section_text_(LnvUi *ui, LnvNode n) { return lnv_status_bar_set_text(ui, n, "s0", "another"); }
+static LnvResult rc_dialog_open_(LnvUi *ui, LnvNode n) { return lnv_dialog_open(ui, n, re_.box[0]); }
+static LnvResult rc_dialog_close_(LnvUi *ui, LnvNode n) { lnv_dialog_close(ui, n, 1); return LNV_OK; }
+static void rb_dialog_(LnvUi *ui, LnvNode n) { (void)rc_dialog_open_(ui, n); LNV_CHECK_OK(re_step_(16)); rb_child_(ui, n); }
+static LnvResult rc_menu_open_(LnvUi *ui, LnvNode n) { return lnv_menu_open(ui, n, re_.box[0], LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f)); }
+static LnvResult rc_menu_close_(LnvUi *ui, LnvNode n) { lnv_menu_close(ui, n); return LNV_OK; }
+static void rb_menu_(LnvUi *ui, LnvNode n) { (void)rc_menu_open_(ui, n); LNV_CHECK_OK(re_step_(16)); rb_child_(ui, n); }
+
+static const ReCall_ re_calls_of_[] = {
+    {V_LIST, "list set_model", rc_set_model_, rb_list_selected_, false},
+    {V_LIST, "list set_model(NULL)", rc_no_model_, NULL, false},
+    {V_LIST, "list set_delegate", rc_set_delegate_, NULL, false},
+    {V_LIST, "list scroll_to_index", rc_list_scroll_, NULL, false},
+    {V_LIST, "list set_selection", rc_list_select_, NULL, false},
+    {V_LIST, "list clear_selection", rc_list_clear_, rb_list_selected_, false},
+    {V_LIST, "list model reset", rc_change_, rb_list_selected_, true},
+    {V_LIST, "list model insert", rc_insert_, rb_list_selected_, true},
+    {V_LIST, "list model remove", rc_remove_, rb_list_selected_, true},
+    {V_LIST, "list update", rc_update_, rb_tree_dirty_, true},
+    {V_TILES, "tiles set_model", rc_set_model_, rb_list_selected_, false},
+    {V_TILES, "tiles set_delegate", rc_set_delegate_, NULL, false},
+    {V_TILES, "tiles model remove", rc_remove_, rb_list_selected_, true},
+    {V_TILES, "tiles update", rc_update_, rb_tree_dirty_, true},
+    {V_HEIGHTS, "heights set_model", rc_set_model_, rb_list_selected_, false},
+    {V_HEIGHTS, "heights scroll_to_index", rc_list_scroll_, NULL, false},
+    {V_HEIGHTS, "heights model insert", rc_insert_, rb_list_selected_, true},
+    {V_HEIGHTS, "heights update", rc_update_, rb_tree_dirty_, true},
+    {V_TREE, "tree set_model", rc_set_model_, rb_tree_open_, false},
+    {V_TREE, "tree set_model(NULL)", rc_no_model_, NULL, false},
+    {V_TREE, "tree set_delegate", rc_set_delegate_, NULL, false},
+    {V_TREE, "tree expand", rc_tree_expand_, NULL, false},
+    {V_TREE, "tree collapse", rc_tree_collapse_, rb_tree_open_, false},
+    {V_TREE, "tree select_node", rc_tree_select_, NULL, false},
+    {V_TREE, "tree visible_count", rc_tree_count_, rb_tree_dirty_, false},
+    {V_TREE, "tree get_visible_node", rc_tree_node_, rb_tree_dirty_, false},
+    {V_TREE, "tree model reset", rc_change_, rb_tree_open_, true},
+    {V_TREE, "tree model insert", rc_insert_, rb_tree_open_, true},
+    {V_TREE, "tree model remove", rc_remove_, rb_tree_open_, true},
+    {V_TREE, "tree update", rc_update_, rb_tree_dirty_, true},
+    {V_TABLE, "table set_columns", rc_table_columns_, NULL, false},
+    {V_TABLE, "table set_column_states", rc_table_states_, NULL, false},
+    {V_TABLE, "table set_model", rc_set_model_, rb_table_selected_, false},
+    {V_TABLE, "table set_model(NULL)", rc_no_model_, NULL, false},
+    {V_TABLE, "table set_delegate", rc_set_delegate_, NULL, false},
+    {V_TABLE, "table set_selected_row", rc_table_select_, NULL, false},
+    {V_TABLE, "table get_selected_rows", rc_table_rows_, rb_table_selected_, false},
+    {V_TABLE, "table request_sort", rc_table_sort_, NULL, false},
+    {V_TABLE, "table commit_sort", rc_table_commit_, rb_table_sorting_, false},
+    {V_TABLE, "table model reset", rc_change_, rb_table_selected_, true},
+    {V_TABLE, "table model insert", rc_insert_, rb_table_selected_, true},
+    {V_TABLE, "table model remove", rc_remove_, rb_table_selected_, true},
+    {V_TABLE, "table update", rc_update_, rb_tree_dirty_, true},
+    {V_GRID, "grid set_source(NULL)", rc_no_model_, NULL, false},
+    {V_GRID, "grid refresh", rc_grid_refresh_, NULL, false},
+    {V_GRID, "grid toggle_group", rc_grid_toggle_, NULL, false},
+    {V_GRID, "grid set_value", rc_grid_value_, NULL, true},
+    {V_GRID, "grid visible_count", rc_grid_count_, rb_grid_filter_, false},
+    {V_GRID, "grid get_visible_entry", rc_grid_entry_, rb_grid_filter_, false},
+    {V_COMBO, "combo set_model", rc_set_model_, NULL, false},
+    {V_COMBO, "combo set_model, open", rc_set_model_, rb_combo_open_, false},
+    {V_COMBO, "combo set_items", rc_combo_items_, NULL, false},
+    {V_COMBO, "combo set_items, open", rc_combo_items_, rb_combo_open_, false},
+    {V_COMBO, "combo set_open", rc_combo_open_, rb_outside_, false},
+    {V_COMBO, "combo set_open(false)", rc_combo_close_, rb_combo_open_, false},
+    {V_COMBO, "combo model reset", rc_change_, rb_combo_open_, true},
+    {V_EDIT, "edit set_model", rc_set_model_, rb_child_, false},
+    {V_EDIT, "edit set_open", rc_combo_open_, rb_child_, false},
+    {V_DOCK, "dock add_panel", rc_dock_add_, rb_child_, true},
+    {V_DOCK, "dock remove_panel", rc_dock_remove_, rb_child_, true},
+    {V_DOCK, "dock activate_panel", rc_dock_activate_, rb_child_, true},
+    {V_DOCK, "dock dock_panel", rc_dock_move_, rb_child_, true},
+    {V_DOCK, "dock load_layout", rc_dock_layout_, rb_child_, true},
+    {V_TEXT, "text set_text", rc_text_set_, NULL, true},
+    {V_TEXT, "text replace_range", rc_text_replace_, rb_text_, true},
+    {V_TEXT, "text set_selection", rc_text_select_, rb_text_, true},
+    {V_TEXT, "text undo", rc_text_undo_, rb_text_, true},
+    {V_TEXT, "text redo", rc_text_redo_, rb_text_undone_, true},
+    {V_TEXT, "text scroll_to_line", rc_text_scroll_, rb_text_, true},
+    {V_SPIN, "spin set_value", rc_spin_value_, NULL, true},
+    {V_SPIN, "spin set_range", rc_spin_range_, NULL, true},
+    {V_RICH, "rich set_spans", rc_rich_spans_, rb_focus_, true},
+    {V_TOAST, "toast push", rc_toast_push_, rb_toast_, true},
+    {V_TOAST, "toast dismiss", rc_toast_dismiss_, rb_toast_, true},
+    {V_TOAST, "toast clear", rc_toast_clear_, rb_toast_, true},
+    {V_PALETTE, "palette open", rc_palette_open_, rb_outside_, true},
+    {V_PALETTE, "palette close", rc_palette_close_, rb_palette_, true},
+    {V_MENU_BAR, "menu bar set_model(NULL)", rc_no_model_, rb_focus_, true},
+    {V_TOOL_BAR, "tool bar set_items", rc_tools_, rb_child_, true},
+    {V_STATUS, "status bar set_sections", rc_sections_, rb_child_, true},
+    {V_STATUS, "status bar set_text", rc_section_text_, NULL, true},
+    {V_DIALOG, "dialog open", rc_dialog_open_, rb_outside_, true},
+    {V_DIALOG, "dialog close", rc_dialog_close_, rb_dialog_, true},
+    {V_MENU, "menu open", rc_menu_open_, rb_outside_, true},
+    {V_MENU, "menu close", rc_menu_close_, rb_menu_, true},
+};
+
+static uint32_t re_open_rows_(LnvNode n, uint64_t id)
+{
+    uint32_t rows = 1u;
+    bool open = false;
+    LNV_CHECK_OK(lnv_tree_view_is_expanded(re_.ui, n, id, &open));
+    if (open && id < 100000u && id % 3u == 0u) rows += re_open_rows_(n, id * 10u) + re_open_rows_(n, id * 10u + 1u);
+    return rows;
+}
+
+/* The view has what the model that it listens to has now, and listens to no other. */
+static void re_matches_(uint32_t v, LnvNode n)
+{
+    const ReModel_ *w = NULL;
+    uint32_t i, k, subs = 0u, rows, got = 0u;
+    if (v > V_TABLE) return;
+    for (i = 0u; i < RE_MODELS; ++i) {
+        for (k = 0u; k < RE_SUBS; ++k) {
+            if (re_.model[i].lf[k] == NULL && re_.model[i].tf[k] == NULL) continue;
+            subs++;
+            w = &re_.model[i];
+        }
+    }
+    LNV_CHECK(subs <= 1u);
+    rows = w != NULL ? w->count : 0u;
+    if (v == V_TREE) {
+        const uint32_t count = rows;
+        for (i = rows = 0u; i < count; ++i) rows += re_open_rows_(n, (uint64_t)w->first_key + i + 1u);
+        LNV_CHECK_OK(lnv_tree_view_visible_count(re_.ui, n, &got));
+        LNV_CHECK_EQ_U64(got, rows);
+    } else if (v == V_TABLE) {
+        LNV_CHECK_EQ_INT(lnv_table_view_set_selected_row(re_.ui, n, rows, true), LNV_ERR_INVALID_ARGUMENT);
+        if (rows > 0u) LNV_CHECK_OK(lnv_table_view_set_selected_row(re_.ui, n, rows - 1u, true));
+    } else {
+        LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(re_.ui, n, rows, 0u, false), LNV_ERR_INVALID_ARGUMENT);
+        if (rows > 0u) LNV_CHECK_OK(lnv_list_view_scroll_to_index(re_.ui, n, rows - 1u, 0u, false));
+    }
+}
+
+/* In each function the application does each harm in the first call, in the second and so on. */
+static void test_reentry_every_call(void)
+{
+    static const char *const harms[H_COUNT] = {"destroys the view", "destroys its parent", "takes the model", "gives another model",
+                                               "takes the delegate", "changes the model", "destroys the cells", "calls it again"};
+    const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu), all = re_env_("LNV_REENTRY_ALL", 0u);
+    uint32_t c, h, at, worlds = 0u, calling = 0u;
+    for (c = 0u; c < sizeof(re_calls_of_) / sizeof(re_calls_of_[0]); ++c) {
+        const ReCall_ *call = &re_calls_of_[c];
+        uint32_t most = 0u;
+        if (only != 0xFFFFFFFFu && only != c) continue;
+        for (h = 0u; h < H_COUNT; ++h) {
+            bool there = true;
+            for (at = 1u; there; at += all != 0u ? 1u : 1u + at / 6u) {
+                LnvNode n;
+                LnvResult r;
+                LNV_REQUIRE(re_open_(1u, call->view, call->view + 1u));
+                worlds++;
+                n = re_.view[call->view];
+                re_.target = call->view;
+                re_.inside = (int)call->view;
+                re_.hurt = h;
+                re_call_ = call;
+                if (call->before != NULL) call->before(re_.ui, n);
+                if (all != 0u) {
+                    printf("  %u %s: %s in call %u\n", (unsigned)c, call->name, harms[h], (unsigned)at);
+                    fflush(stdout);
+                }
+                re_.armed = at;
+                r = call->fn(re_.ui, n);
+                there = re_.armed == 0u;
+                re_.armed = 0u;
+                if (there && at > most) most = at;
+                LNV_CHECK_EQ_U64(re_.ui->callback_depth, 0u);
+                LNV_CHECK_EQ_U64(re_.ui->deferred_destroys.count, 0u);
+                if (!call->own) LNV_CHECK_EQ_INT((int)(r == LNV_ERR_STALE_HANDLE), (int)!lnv_node_is_valid(re_.ui, n));
+                LNV_CHECK_OK(re_step_(16));
+                LNV_CHECK_OK(re_step_(300));
+                if (lnv_node_is_valid(re_.ui, n)) re_matches_(call->view, n);
+                re_close_();
+                if (lnv_test_current_failed()) {
+                    printf("  %s: the application %s in call %u, the result is %s\n", call->name, harms[h], (unsigned)at, lnv_result_name(r));
+                    return;
+                }
+            }
+        }
+        if (only != 0xFFFFFFFFu || all != 0u) printf("  %u %s calls the application %u times\n", (unsigned)c, call->name, (unsigned)most);
+        if (most > 0u) calling++;
+    }
+    if (only == 0xFFFFFFFFu) LNV_CHECK(calling >= 60u); /* a few do not call it now */
+    if (all != 0u) printf("  %u worlds\n", (unsigned)worlds);
+}
+
+static bool re_refuses_;
+
+static LnvResult re_refusing_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    return re_refuses_ ? LNV_ERR_OUT_OF_MEMORY : re_subscribe_(m, fn, user, out_token);
+}
+
+/* A view keeps its model when another one refuses, and has none left over when the same one refuses. */
+static void test_reentry_refused_model(void)
+{
+    static const uint32_t views[] = {V_LIST, V_TABLE};
+    LnvListModelVtbl vtbl = re_list_vtbl_;
+    uint32_t i;
+    vtbl.subscribe = re_refusing_subscribe_;
+    for (i = 0u; i < 2u; ++i) {
+        LNV_REQUIRE(re_open_(1u, views[i], views[i] + 1u));
+        re_.model[1].list.vtbl = &vtbl;
+        re_refuses_ = true;
+        LNV_CHECK_EQ_INT(re_set_model_(views[i], 1u), LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_OK(re_step_(16));
+        LNV_CHECK(re_.model[0].lf[0] != NULL);
+        re_matches_(views[i], re_.view[views[i]]);
+        re_refuses_ = false;
+        LNV_CHECK_OK(re_set_model_(views[i], 1u));
+        LNV_CHECK_OK(re_set_model_(views[i], 1u)); /* the same again */
+        LNV_CHECK_OK(re_step_(16));
+        LNV_CHECK(re_.model[0].lf[0] == NULL);
+        re_matches_(views[i], re_.view[views[i]]);
+        re_close_();
+    }
+}
+
+static void re_push_once_(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    uint32_t *count = (uint32_t *)user;
+    LNV_UNUSED(event);
+    if ((*count)++ == 0u) LNV_CHECK_OK(rc_toast_push_(ui, re_.view[V_TOAST]));
+}
+
+/* A toast that the application pushes while the others are cleared is a new one, and stays. */
+static void test_reentry_toast_clear(void)
+{
+    LnvNode n, c;
+    uint32_t count = 0u;
+    LNV_REQUIRE(re_open_(1u, V_TOAST, V_TOAST + 1u));
+    n = re_.view[V_TOAST];
+    LNV_CHECK_OK(rc_toast_push_(re_.ui, n));
+    LNV_CHECK_OK(rc_toast_push_(re_.ui, n));
+    LNV_CHECK_OK(re_step_(16));
+    c = lnv_node_first_child(re_.ui, n);
+    LNV_CHECK_OK(lnv_node_focus(re_.ui, c, LNV_FOCUS_TAB));
+    LNV_CHECK_OK(lnv_node_on(re_.ui, c, LNV_UI_EVENT_FOCUS_LOST, 0u, re_push_once_, &count, NULL));
+    LNV_CHECK_OK(lnv_toast_host_clear(re_.ui, n));
+    LNV_CHECK_EQ_U64(count, 1u);
+    LNV_CHECK_EQ_INT(lnv_toast_host_dismiss(re_.ui, n, 1u), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_toast_host_dismiss(re_.ui, n, 2u), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_toast_host_dismiss(re_.ui, n, 3u));
+    re_close_();
+}
+
+LNV_TEST_SUITE(ui_widget_reentry) = {
+    {"ui.pro.reentry_refused_model", test_reentry_refused_model},
+    {"ui.pro.reentry_toast_clear", test_reentry_toast_clear},
+    {"ui.pro.reentry_every_call", test_reentry_every_call},
+    {"ui.pro.reentry_random", test_reentry_random},
+};
+LNV_TEST_SUITE_COUNT(ui_widget_reentry);

@@ -2418,8 +2418,10 @@ typedef uint32_t LnvListScrollAlign;
 
 /**
  * Attach or clear the borrowed data model of `list_view` (passing NULL detaches and recycles realized items, RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or
- *         LNV_ERR_PRECONDITION (called from a delegate callback of the same `list_view`, or during layout/draw).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (called
+ *         while the same `list_view` gives its rows to the delegate or takes in a change of its model, or during
+ *         layout/draw).
  * @ownership Borrows `model`; caller must keep `model` alive until detached or `list_view` is destroyed.
  * @thread owner-thread
  * @stability stable
@@ -2428,8 +2430,10 @@ LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListM
 
 /**
  * Set or clear the item factory/binder delegate of `list_view` (passing NULL destroys pooled items, RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or
- *         LNV_ERR_PRECONDITION (called from a delegate callback of the same `list_view`, or during layout/draw).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (called
+ *         while the same `list_view` gives its rows to the delegate or takes in a change of its model, or during
+ *         layout/draw).
  * @ownership Copies `*delegate`; `delegate->user` is borrowed until replaced or `list_view` is destroyed.
  * @thread owner-thread
  * @stability stable
@@ -2438,7 +2442,8 @@ LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const
 
 /**
  * Scroll `list_view` so row `index` is aligned per `align` (RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Updates `scrollOffset` directly or via UI clock animation when `animate` is true.
  * @thread owner-thread
  * @stability stable
@@ -2449,7 +2454,8 @@ LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, ui
 /**
  * Replace the selection set of `list_view` (RFC-0014 §3).
  * In `single` mode, `count > 1` returns LNV_ERR_INVALID_ARGUMENT; in `none` mode, `count > 0` returns LNV_ERR_PRECONDITION.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE (also if the application
+ *         destroyed `list_view` in something that this called), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies indices into internal range-compressed storage.
  * @thread owner-thread
  * @stability stable
@@ -2459,7 +2465,8 @@ LNV_API LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view,
 
 /**
  * Clear all selected indices on `list_view` (RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
+ *         something that this called), or LNV_ERR_WRONG_THREAD.
  * @ownership Mutates internal selection state in place.
  * @thread owner-thread
  * @stability stable

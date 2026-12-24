@@ -196,6 +196,8 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
         lnv_uitree_reclaim_rec_(ui, child);
         child = next;
     }
+    /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
+    n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.fini != NULL && (n->flags & LNV_UI_NODE_FLAG_INIT_FAILED) == 0u) {
         LnvWidgetSelf self;
@@ -245,6 +247,28 @@ void lnv_ui_flush_deferred_destroys_(LnvUi *ui)
             break;
         }
     }
+}
+
+LnvResult lnv_ui_begin_call_(const LnvUi *ui)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_enter_(ui, "a function of a widget");
+    if (r == LNV_OK) ui->self_mut->callback_depth++;
+    return r;
+}
+
+LnvResult lnv_ui_end_call_(const LnvUi *ui, LnvResult r)
+{
+    ui->self_mut->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    return r;
+}
+
+LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r)
+{
+    r = lnv_ui_end_call_(ui, r);
+    return r == LNV_OK && lnv_ui_get_node_(ui, widget) == NULL ? LNV_ERR_STALE_HANDLE : r;
 }
 
 static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls, bool is_root, LnvNode *out_node)
