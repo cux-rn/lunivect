@@ -1458,6 +1458,15 @@ static size_t fo_get_list(const char *path, FoList *out)
     return n > 4 ? ((size_t)n - 4u) / sizeof(FoAce) : 0u;
 }
 
+/* The file itself belongs to them from now on, whatever has this name by then. */
+static bool fo_give(const char *path, uid_t user, gid_t group)
+{
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    const bool ok = fd >= 0 && fchown(fd, user, group) == 0;
+    if (fd >= 0) (void)close(fd);
+    return ok;
+}
+
 /* What this user may do with the file, as the system decides it; `group2`: another group of the user, or -1. */
 static unsigned fo_may(const char *path, long user, long group, long group2)
 {
@@ -1566,7 +1575,7 @@ static void test_write_lists(void)
                 LnvResult r = LNV_OK;
                 (void)removexattr(f.path, fo_folder_list);
                 (void)files_remove(doc);
-                LNV_CHECK(fo_put(doc, fo_old) && files_set_mode(doc, files[i].mode) && (!files_is_root() || chown(doc, 1234, 3000) == 0));
+                LNV_CHECK(fo_put(doc, fo_old) && files_set_mode(doc, files[i].mode) && (!files_is_root() || fo_give(doc, 1234u, 3000u)));
                 LNV_CHECK(n == 0u || fo_set_list(doc, fo_list, files[i].list, n));
                 LNV_CHECK(with_folder == 0 || fo_set_list(f.path, fo_folder_list, folder, 5u));
                 LNV_CHECK(stat(doc, &old) == 0 && fo_get_list(doc, &old_list) == n);
