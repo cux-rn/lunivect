@@ -611,6 +611,7 @@ struct LnvUi {
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
+    bool clip_logged;            /* said once per UI: no layer is left for a clip (lnv_uidraw_push_clip_) */
     bool style_cycle_logged;     /* said once per UI: the styles do not settle (lnv_ui_update_styles_) */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
@@ -913,6 +914,8 @@ extern const uint32_t lnv_meta_builtin_theme_count_;
 /* Cross-module internal helpers from Lunivect::Render2D (same UI -> Render2D edge). */
 extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
+/* false: no layer was left, and the clip is the box around it */
+extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
 extern LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
                                        const char **out_why);
@@ -1009,9 +1012,11 @@ void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
-/* Always one clip to pop. The corners stay square if the canvas has no layer left for round ones: widgets clip with
- * this, or a deep tree would lose the whole frame. In a rotated subtree square ones need a layer as well (KI-2012). */
-void lnv_uidraw_push_clip_(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
+/* Always one clip to pop. A round clip, or any in a rotated subtree, takes a layer inside of another such clip. If the
+ * canvas has none left, the clip is the upright box around it, which is said once per UI: everything in src/ui clips with
+ * these, or a deep tree would lose the whole frame (KI-2012). */
+void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
+void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
 
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);

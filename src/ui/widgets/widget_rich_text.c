@@ -535,7 +535,7 @@ static void lnv_wrt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (engine == NULL) return;
     fg = lnv_w_effective_fg_(self->ui, n);
 
-    lnv_canvas_push_clip_rect(canvas, cr);
+    lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
 
     /* 1. Draw selection highlight behind text. */
     if (st->sel_anchor != st->sel_caret) {

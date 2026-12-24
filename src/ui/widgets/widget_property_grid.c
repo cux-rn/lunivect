@@ -1085,9 +1085,9 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     float scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
     float list_bottom = lnv_w_snap_px_(bounds.y + list_h, scale);
-    lnv_canvas_push_clip_rect(canvas, lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f,
-                                               fmaxf(0.0f, bounds.w - 2.0f),
-                                               fmaxf(0.0f, list_bottom - (bounds.y + 1.0f))));
+    lnv_uidraw_push_clip_rect_(self->ui, canvas, lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f,
+                                                          fmaxf(0.0f, bounds.w - 2.0f),
+                                                          fmaxf(0.0f, list_bottom - (bounds.y + 1.0f))));
     for (r = first_row; r < last_row && r < st->row_count; ++r) {
         LnvWpgRow_ *rw = &st->rows[r];
         float ry = first_y + (float)r * row_h - scroll.y;

@@ -972,7 +972,7 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         float right = cr.x + cr.w - bar_w;
         (void)focus_c;
         lnv_wtv_row_range_(scroll_y - (cr.y - view.y), bounds.h, item_ext, st->row_count, &first_row, &last_row);
-        lnv_canvas_push_clip_rect(canvas, view);
+        lnv_uidraw_push_clip_rect_(self->ui, canvas, view);
         for (i = first_row; i < last_row; ++i) {
             const LnvWtvRow_ *rw = &st->rows[i];
             float ry = cr.y + (float)i * item_ext - scroll_y;

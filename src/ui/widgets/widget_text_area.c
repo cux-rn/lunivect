@@ -2113,7 +2113,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     lnv_wta_clamp_scroll_(self->ui, n, st);
     est_lh = lnv_wta_line_height_px_(self->ui, n);
-    lnv_canvas_push_clip_rect(canvas, view);
+    lnv_uidraw_push_clip_rect_(self->ui, canvas, view);
 
     if (st->len == 0u && st->preedit.len == 0u) {
         size_t ph_len = 0u;

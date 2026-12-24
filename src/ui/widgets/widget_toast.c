@@ -664,7 +664,7 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 if (eng != NULL) {
                     uint32_t rc = lnv_text_layout_run_count(it->title_layout);
                     uint32_t ri;
-                    lnv_canvas_push_clip_rect(canvas, tclip);
+                    lnv_uidraw_push_clip_rect_(self->ui, canvas, tclip);
                     for (ri = 0u; ri < rc; ++ri) {
                         LnvGlyphRun run;
                         if (lnv_text_layout_run(it->title_layout, ri, &run)) {

@@ -1220,7 +1220,8 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         bool focus_visible = (n->states & LNV_STATE_FOCUS_VISIBLE) != 0u;
         bool drew_row_focus = false;
         (void)focus_c;
-        lnv_canvas_push_clip_rect(canvas, lnv_rect(bounds.x + 1.0f, body_y, fmaxf(0.0f, bounds.w - 2.0f), fmaxf(0.0f, body_h - 1.0f)));
+        lnv_uidraw_push_clip_rect_(self->ui, canvas, lnv_rect(bounds.x + 1.0f, body_y, fmaxf(0.0f, bounds.w - 2.0f),
+                                                              fmaxf(0.0f, body_h - 1.0f)));
         for (r = first_row; r < last_row; ++r) {
             float ry = body_y + ins.top + (float)r * row_h - scroll.y;
             LnvRect rr = lnv_rect(bounds.x + 1.0f, ry, fmaxf(0.0f, bounds.w - 2.0f), row_h);
@@ -1259,7 +1260,7 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         if (hdr_h > 0.0f) {
             float col_x = bounds.x + lnv_wtb_first_col_x_(self->ui, n, bounds.w, scroll.x);
             LnvRect hr = lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f, fmaxf(0.0f, bounds.w - 2.0f), fmaxf(0.0f, hdr_h - 1.0f));
-            lnv_canvas_push_clip_rect(canvas, hr);
+            lnv_uidraw_push_clip_rect_(self->ui, canvas, hr);
             lnv_canvas_fill_rect(canvas, hr, &p_hdr);
             for (c = 0u; c < st->col_count; ++c) {
                 float cw, cx, cell_pad;
