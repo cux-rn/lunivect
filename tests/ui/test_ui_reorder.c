@@ -1742,13 +1742,13 @@ static void test_announcements(void)
     RL_SAID(&f, "");
     /* In another language, and with the numbers the other way round. */
     words[0].id = LNV_UI_STR_DRAG_MOVED;
-    words[0].utf8 = "{1} Zeilen, jetzt {0}{2}";
+    words[0].utf8 = "{1} Zeilen (1}, jetzt {0}{2}";
     words[1].id = LNV_UI_STR_DRAG_CANCELLED;
     words[1].utf8 = "";
     LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, words, 2u));
     rl_select(&f, 1u, 1u);
     rl_key(&f, LNV_KEY_UP, LNV_MOD_ALT);
-    RL_SAID(&f, "6 Zeilen, jetzt 1{2}");
+    RL_SAID(&f, "6 Zeilen (1}, jetzt 1{2}");
     rl_close(&f);
 }
 
@@ -2240,6 +2240,18 @@ static void test_rows_go_at_the_end(void)
         rl_up(&f, rl_at(&f, 0u, 0.1f));
         RL_EXPECT(&f, "over(0 move '' 2-5) leave() finish(none cancelled )");
         RL_ORDER(&f, "0 1 6 7 8");
+        rl_close(&f);
+        /* They go in the very first one: there never was a picture of them. */
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+        rl_select(&f, 2u, 5u);
+        rl_down(&f, rl_at(&f, 3u, 0.5f), 0u);
+        f.len = 0u;
+        f.hook[RL_IN_OVER] = rl_do_remove_all;
+        rl_to(&f, rl_at(&f, 7u, 0.9f));
+        LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->parts.count, 0u);
+        rl_step(&f, 16);
+        LNV_CHECK(!rl_dragging(&f));
+        RL_EXPECT(&f, "prepare(2-5) over(8 new move '' 2-5) leave() finish(none cancelled )");
         rl_close(&f);
     }
 }

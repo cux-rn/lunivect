@@ -591,7 +591,7 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
     uint32_t serial = d->serial, row;
     LnvVec parts;
     LnvVec2 size = lnv_vec2(0.0f, 0.0f);
-    if (hooks == NULL || d->own->items.range_count == 0u) return;
+    if (hooks == NULL) return;
     lnv_uidrag_unmake_parts_(ui, d);
     if (d->serial != serial || d->own->items.range_count == 0u) return;
     d->parts_made = true; /* also if it fails: there is a number to be seen then */
