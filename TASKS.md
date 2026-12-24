@@ -342,15 +342,16 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-PAR-01 | Core 文件系统扩展（目录枚举、`stat`）与 Platform 文件监听 | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC） |
+| T5-PAR-01 | Core 目录与文件信息、文件操作、路径与自然排序，Platform 常用文件夹与回收站（`RFC-0039` §4、§5、§8）；文件监听已由 `T5-OPUS-S` 完成 | — | in progress (Claude)（1.0 · 核心 `Core`/`Platform` · 2026-12-24 起；RFC 的 7 个 PR 里归这一项的：2 路径与自然排序；3 文件信息、列目录、新建、改名、删除、保存，长路径；4 复制、删除整个文件夹；6 常用文件夹；7 回收站。依次依赖，都未开始） |
 | T5-PAR-02 | `Ext::Regex` 线性时间正则引擎（防灾难性回溯；`CodeEditor` 正则查找仍 1.x） | — | not started（1.0 · 可选 `Ext::Regex` 默认关 · 需要 ADR） |
-| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz） | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
-| T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探） | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
+| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz；`RFC-0039` §3） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 1，不依赖其他几个） |
+| T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探；`RFC-0039` §6、§7） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 5，依赖 PR 2，未开始） |
 | T5-PAR-05 | `Ext::Document` 可编辑富文本段落/格式文档模型（与 `T5-REF-10` 分页合并设计） | T5-UI-05 | not started（1.0 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
 | T5-PAR-06 | 系统打印对话框/分页（`Platform`）与 `Ext::Pdf` 矢量 PDF 写出（Tagged PDF/PDF/UA、`hb-subset`；SVG 导出 1.x） | — | not started（1.0 · 核心 `Platform` + 可选 `Ext::Pdf` 默认关 · 需要 RFC/ADR，候选 `libHaru`） |
 | T5-PAR-07 | 日历与日期时间选择控件（优先系统对话框，其余自研） | T5-UI-06 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
 | T5-PAR-08 | 可视化颜色与字体选择对话框（优先系统对话框，其余自研） | T5-UI-05 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
 | T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
+| T5-PAR-10 | 按语言排序字符串（中文按拼音等），用系统的排序函数：曲库、文件列表、联系人共用；`RFC-0039` 的自然排序只按码位 | — | not started（1.0 · 核心 `Platform` · 需要 RFC） |
 | T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` 已 Accepted 范围与架构） | T6-R3D-02 | not started（1.0 · `Core` · 精确 API 随 `T6-FX-01`/`02` 文档 PR 定稿） |
 | T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D` · 精确 API 随 `T6-FX-06` 文档 PR 定稿） |
 | T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D`/`Text` · 精确 API 随 `T6-FX-03`/`04`/`07` 文档 PR 定稿） |
@@ -385,7 +386,7 @@
 | T5-REF-08 | （2/8）`Ext::System` 进程列表/性能计数器、外壳图标/缩略图、系统右键菜单与提权辅助（向资源管理器提供我方扩展 1.x） | T5-PLAT-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::System` 默认关 · 需要 RFC） |
 | T5-REF-09 | （2/8）`Ext::PluginHost` 音频插件宿主（CLAP/VST3[3.8+ MIT]/AU，延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；LV2 1.x） | T5-REF-03, T5-REF-07 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PluginHost` 默认关 · 需要 RFC + ADR） |
 | T5-REF-10 | （2/8）`Ext::Document` 分页排版（表格、浮动图文绕排、脚注；数学公式 1.x） | T5-PAR-05 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
-| T5-REF-11 | （DR 补充）安全解压与路径防 TOCTOU 工具（禁外链/限目录）+ `LnvFileView` 外部截断防护（`SIGBUS`/`EXCEPTION_IN_PAGE_ERROR`）核查 | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC / 核查 KI） |
-| T5-REF-12 | （DR 补充）可选 Unicode 规范化（NFC/NFD 开关）+ 路径中间省略截断与自然数字排序 | — | not started（1.0 · 核心 `Core`/`Text` · 可选构建开关 · 需要 RFC） |
+| T5-REF-11 | （DR 补充）限定根目录的写入与安全解压（路径中间各段也不能经链接逃出）+ `LnvFileView` 外部截断防护（`SIGBUS`/`EXCEPTION_IN_PAGE_ERROR`）核查；单个路径的防替换归 `RFC-0039` | T5-PAR-01 | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC / 核查 KI） |
+| T5-REF-12 | （DR 补充）可选 Unicode 规范化（NFC/NFD 开关）+ 路径中间省略截断；自然数字排序已并入 `T5-PAR-01`（`RFC-0039` §5.3） | — | not started（1.0 · 核心 `Core`/`Text` · 可选构建开关 · 需要 RFC） |
 | T5-REF-13 | （DR 补充）核查项：Wayland `wp_fractional_scale_v1`（SDL3）、`Text` 彩色 emoji COLRv1、GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 验证、自定义标题栏 `HTMAXBUTTON`/`DWMWA_USE_IMMERSIVE_DARK_MODE` | — | not started（1.0 · 核查与能力位补齐） |
 | T5-REF-14 | （DR 补充）Apple 音频工作线程接入 Audio Workgroup（`os_workgroup_join`，防能效核爆音）与 Media 音画同步预算（ITU-R BT.1359） | — | not started（1.0 · `Audio`/`Media`） |
