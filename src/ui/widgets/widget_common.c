@@ -233,8 +233,11 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
         res.baseline = cm.baseline;
         /* Where the child will be, if the widget gets the size that it asks for. */
         spare = fmaxf(0.0f, res.size.y - cm.size.y);
-        if (v_align == 2u || (v_align == 0u && center_if_smaller)) res.baseline += spare * 0.5f;
-        else if (v_align == 3u) res.baseline += spare;
+        if (v_align == 3u) {
+            res.baseline += spare;
+        } else if (v_align == 2u || (v_align == 0u && center_if_smaller && cn->layout_cache.height.unit != LNV_UNIT_FILL)) {
+            res.baseline += spare * 0.5f;
+        }
     }
     return res;
 }
@@ -243,20 +246,8 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
 void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect, bool center_if_smaller)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    const LnvUiNode_ *cn = n != NULL ? lnv_ui_get_node_(self->ui, n->first_child) : NULL;
-    LnvRect slot = content_rect;
-    if (cn == NULL) return;
-    if (center_if_smaller && cn->layout.has_measured) {
-        if (cn->layout_cache.h_align == 0u && cn->layout_cache.width.unit != LNV_UNIT_FILL) {
-            slot.w = fminf(cn->layout.measured.size.x, content_rect.w);
-            slot.x += (content_rect.w - slot.w) * 0.5f;
-        }
-        if (cn->layout_cache.v_align == 0u && cn->layout_cache.height.unit != LNV_UNIT_FILL) {
-            slot.h = fminf(cn->layout.measured.size.y, content_rect.h);
-            slot.y += (content_rect.h - slot.h) * 0.5f;
-        }
-    }
-    lnv_widget_arrange_child(self, n->first_child, slot);
+    /* All of the room, also for a child that will be smaller: its percentages are of that, as when it was measured. */
+    if (n != NULL) lnv_uilay_arrange_child_(self, n->first_child, content_rect, center_if_smaller);
 }
 
 /* ==== Cached LnvTextLayout Builder =========================================================== */

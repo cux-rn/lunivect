@@ -342,7 +342,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 
 | 属性 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `width`、`height` | Length | `auto` | `fill`/权重只在父容器分配剩余空间时有意义，其余容器按 `auto` 处理 |
+| `width`、`height` | Length | `auto` | `Row`、`Column`、`Grid` 按 `fill`/权重分配剩余空间；在只按格子摆放子节点的容器里（`Stack`、`Panel`、`Window`、`Tooltip`、`Button` 等），`fill` 占满格子，不看 `hAlign`/`vAlign`（2026-12-25 改，`KI-2059`） |
 | `minWidth`、`minHeight` | Length | 0 | 只允许 `dp`、`px`、`%`、`em` |
 | `maxWidth`、`maxHeight` | Length | `auto`（不限） | 同上；`auto` 表示不限（2026-12-08 修订） |
 | `margin` | Thickness | 0 | |
