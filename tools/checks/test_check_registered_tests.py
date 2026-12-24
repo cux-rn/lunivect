@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Tests of check_registered_tests.py."""
+import os
 import pathlib
 import sys
 import unittest
@@ -40,6 +41,14 @@ class TestCheckRegisteredTests(unittest.TestCase):
         started = []
         self.assertEqual(guard.check(tests, lambda exe: started.append(exe) or ["ui.a"]), [])
         self.assertEqual(started, ["/b/lnv_ui_tests"])
+
+    def test_folder_of_the_shared_library(self):
+        tests = listing(["/b/lnv_golden_tests", "golden."], ["/b/lnv_golden_shared_tests", "golden."])
+        tests["tests"][1]["properties"] = [{"name": "LABELS", "value": ["golden"]},
+                                           {"name": "ENVIRONMENT_MODIFICATION", "value": ["PATH=path_list_prepend:/lib", "A=set:b"]}]
+        base = {"Path": "/usr/bin", "X": "1"}
+        self.assertEqual(guard.environment(tests, "/b/lnv_golden_tests", base), {"PATH": "/usr/bin", "X": "1"})
+        self.assertEqual(guard.environment(tests, "/b/lnv_golden_shared_tests", base), {"PATH": "/lib" + os.pathsep + "/usr/bin", "X": "1"})
 
     def test_nothing_to_check(self):
         self.assertEqual(len(guard.check(listing(), lambda exe: [])), 1)

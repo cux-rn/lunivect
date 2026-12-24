@@ -7,7 +7,7 @@
 
 ## 现在的样子
 
-- 77 个用例登记到了 CTest，以前 CI 从来没有跑过它们，清单在 `docs/known-issues/KI-2094.md`。
+- 78 个用例登记到了 CTest，以前 CI 从来没有跑过它们，清单在 `docs/known-issues/KI-2094.md`。
 - 新的一项 `tests.registered`：有用例没有任何一项会跑就失败，并列出名字。约 5 秒，不需要显示器和显卡。
 - 新加一组用例时，仍要在 `tests/CMakeLists.txt` 里写 `add_test`；忘了写，这一项会提醒。
 
@@ -16,7 +16,8 @@
 | | 结果 |
 |---|---|
 | 检查脚本自己的测试 | `tools/checks/test_check_registered_tests.py`，6 个通过 |
-| 旧的登记 | Windows 上报出 72 个，退出码 1；Linux 的 CI 上又报出 5 个 GLES3 的 |
+| 旧的登记 | Windows 上报出 72 个，退出码 1；Linux 的 CI 上又报出 5 个 GLES3 的和 1 个动态库版的 |
+| Windows 发布配置（动态库） | 检查启动测试程序时要带上 CTest 里给它的 `PATH`，否则找不到 `lunivect.dll`；已处理，在 `lnv_golden_shared_tests` 上跑过 |
 | Windows，MSVC Debug | 新登记的 6 项和 `tests.registered` 通过；`app.single_instance` 没有在 Windows 上跑 |
 | Linux，Clang ASan+UBSan+LSan | `ui.scroll`、`ui.widgets.tiles`、`ui.invariants`、`app.single_instance`、两个示例程序的 `input_files`、GLES3 的 5 个通过 |
 

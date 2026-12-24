@@ -3,7 +3,7 @@
 """Every test case of a test program is run by some CTest entry.
 
 CI runs the tests with ctest, and an entry names the cases it runs by their first letters ("lnv_ui_tests ui.drag.").
-A suite that no entry names is compiled, passes when somebody runs it by hand, and is never run by CI: 77 cases were
+A suite that no entry names is compiled, passes when somebody runs it by hand, and is never run by CI: 78 cases were
 found like that on 2026-12-25 (KI-2094). This asks ctest for its commands and every test program for its cases.
 
 Usage: check_registered_tests.py --ctest <ctest> --build-dir <dir> [--config <name>]
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -42,6 +43,23 @@ def programs(ctest_json: dict) -> dict[str, list[list[str]]]:
     return {exe: args for exe, args in found.items() if all(args)}
 
 
+def environment(ctest_json: dict, exe: str, base: dict[str, str]) -> dict[str, str]:
+    """`base` with the folders that an entry of this program puts in front of PATH: a test of the shared library needs its folder."""
+    env = {(k.upper() if k.upper() == "PATH" else k): v for k, v in base.items()}
+    for test in ctest_json.get("tests", []):
+        if (test.get("command") or [""])[0] != exe:
+            continue
+        for prop in test.get("properties", []):
+            if prop["name"] != "ENVIRONMENT_MODIFICATION":
+                continue
+            value = prop["value"]
+            for change in value if isinstance(value, list) else [value]:
+                if change.startswith("PATH=path_list_prepend:"):
+                    env["PATH"] = change[len("PATH=path_list_prepend:"):] + os.pathsep + env.get("PATH", "")
+        break
+    return env
+
+
 def check(ctest_json: dict, cases_of) -> list[str]:
     errors: list[str] = []
     found = programs(ctest_json)
@@ -65,11 +83,14 @@ def main(argv: list[str]) -> int:
     command = [args.ctest, "--show-only=json-v1"] + (["-C", args.config] if args.config else [])
     listing = subprocess.run(command, cwd=args.build_dir, capture_output=True, encoding="utf-8", timeout=60, check=True)
 
+    tests = json.loads(listing.stdout)
+
     def cases_of(exe: str) -> list[str]:
-        out = subprocess.run([exe, "--list"], capture_output=True, encoding="utf-8", timeout=60, check=True)
+        out = subprocess.run([exe, "--list"], capture_output=True, encoding="utf-8", timeout=60, check=True,
+                             env=environment(tests, exe, dict(os.environ)))
         return out.stdout.split()
 
-    errors = check(json.loads(listing.stdout), cases_of)
+    errors = check(tests, cases_of)
     for error in errors:
         print(error, file=sys.stderr)
     if errors:
