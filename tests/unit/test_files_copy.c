@@ -916,6 +916,67 @@ static void test_others(void)
     files_faults_reset(0, 0u);
 }
 
+/* In front of the call `fc_swap_at`, and back in front of the one `fc_swap_back`, a link takes the place of the file, or of the
+ * folder that it is in: somebody wants us to copy "secret". (Windows does not let them as long as we have the file open.) */
+static int fc_swap_at, fc_swap_back, fc_swaps;
+static bool fc_swap_folder;
+
+static void fc_swap(int call, const char *name)
+{
+    const char *const place = files_in(fc_folder, fc_swap_folder ? "in" : "in/a"), *const aside = files_in(fc_folder, "aside"), *const link = files_in(fc_folder, "link");
+    LNV_UNUSED(name);
+    if (call == fc_swap_at && files_rename(place, aside)) {
+        LNV_CHECK(files_rename(link, place));
+        ++fc_swaps;
+    }
+    if (call == fc_swap_back && files_exists(aside) && files_rename(place, link)) LNV_CHECK(files_rename(aside, place));
+}
+
+static void test_swapped(void)
+{
+    FilesFolder f;
+    int mode, folder, stay;
+    fc_fill();
+    for (mode = 0; mode < FC_MODES; ++mode) {
+        for (folder = 0; folder < 2; ++folder) {
+            for (stay = 1; stay < 4; ++stay) {
+                fc_swaps = 0;
+                for (fc_swap_at = 1;; ++fc_swap_at) {
+                    bool reached;
+                    LnvResult r;
+                    LNV_REQUIRE(files_folder_begin(&f, "swap"));
+                    fc_folder = &f;
+                    fc_swap_folder = folder != 0;
+                    fc_swap_back = fc_swap_at + stay;
+                    LNV_CHECK(files_make_dir(files_in(&f, "in")) && files_write(files_in(&f, "in/a"), fc_data, 40u) && files_make_dir(files_in(&f, "out")));
+                    LNV_CHECK(files_put(files_in(&f, "out/a"), "secret"));
+                    if (folder != 0 ? !files_junction(files_in(&f, "out"), files_in(&f, "link")) : !files_symlink(files_in(&f, "out/a"), files_in(&f, "link"), false)) {
+                        printf("  SKIP: no right to make symbolic links\n");
+                        files_folder_end(&f);
+                        break;
+                    }
+                    files_faults_reset(0, 0u);
+                    fc_set(mode);
+                    files_faults.before = fc_swap;
+                    r = fc_copy(files_in(&f, "in/a"), files_in(&f, "b"), 0u, NULL);
+                    files_faults.before = NULL;
+                    reached = files_faults.calls >= fc_swap_at;
+                    /* Through a folder that has become a link the system leads there, as for every program. But what is copied is one of
+                     * the files, never a part of each; and a link itself is not followed. */
+                    if (r == LNV_OK ? !fc_has(files_in(&f, "b"), 40u) && !(folder != 0 && files_has(files_in(&f, "b"), "secret")) : files_exists(files_in(&f, "b"))) {
+                        lnv_test_failf(__FILE__, __LINE__, "mode %d, folder %d: link from call %d to %d: %s, and a wrong copy", mode, folder, fc_swap_at, fc_swap_back, lnv_result_name(r));
+                    }
+                    LNV_CHECK(files_has(files_in(&f, "out/a"), "secret") && files_faults.open == 0);
+                    files_folder_end(&f);
+                    if (!reached) break;
+                }
+                LNV_CHECK(fc_swaps > 0 || fc_swap_at == 1);
+            }
+        }
+    }
+    files_faults_reset(0, 0u);
+}
+
 /* ==== Large files, holes, other volumes ============================================== */
 
 /* 5 GiB that are not on the disk. */
@@ -1147,6 +1208,7 @@ LNV_TEST_SUITE(files_copy) = {
     {"files_copy.changes", test_changes},
     {"files_copy.others", test_others},
     {"files_copy.taken", test_taken},
+    {"files_copy.swapped", test_swapped},
     {"files_copy.large", test_large},
     {"files_copy.holes", test_holes},
 #if defined(__linux__)
