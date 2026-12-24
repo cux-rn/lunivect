@@ -1221,10 +1221,6 @@ LNV_INLINE LnvMediaPlayerDesc lnv_media_player_desc_default(void)
     return d;
 }
 
-typedef uint32_t LnvAudioFadeCurve;
-#define LNV_AUDIO_FADE_EQUAL_POWER 0u /* constant loudness for unrelated material */
-#define LNV_AUDIO_FADE_LINEAR      1u /* constant level for material that is the same on both sides */
-
 /* What to play of a source, and how (RFC-0036 §3.1). Times are rounded to the nearest frame: 1/75 s of a CUE sheet are 588
  * frames at 44100 Hz. */
 typedef struct LnvMediaPlayerItemDesc {

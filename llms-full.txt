@@ -11,7 +11,7 @@
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (33 functions, 16 types)
-  - [Module audio](#module-audio) (46 functions, 36 types)
+  - [Module audio](#module-audio) (47 functions, 38 types)
   - [Module core](#module-core) (297 functions, 143 types)
   - [Module ext](#module-ext) (1 functions, 0 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
@@ -19,7 +19,7 @@
   - [Module gpu](#module-gpu) (109 functions, 100 types)
   - [Module image](#module-image) (17 functions, 18 types)
   - [Module layout](#module-layout) (16 functions, 11 types)
-  - [Module media](#module-media) (71 functions, 59 types)
+  - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (109 functions, 59 types)
   - [Module render2d](#module-render2d) (47 functions, 36 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
@@ -850,7 +850,7 @@ LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
 
 Headers: `lunivect/audio.h`
 
-Types: `LnvAudioEngine`, `LnvAudioOutput`, `LnvAudioStream`, `LnvAudioBus`, `LnvAudioDsp`, `LnvAudioTap`, `LnvAudioFormat`, `LnvAudioSpec`, `LnvAudioMode`, `LnvAudioChainInfo`, `LnvAudioStreamState`, `LnvAudioPosition`, `LnvAudioEngineFlags`, `LnvAudioEngineDesc`, `LnvAudioDeviceInfo`, `LnvAudioDisconnectPolicy`, `LnvAudioEventKind`, `LnvAudioEvent`, `LnvAudioEventFn`, `LnvAudioOutputDesc`, `LnvAudioStreamDesc`, `LnvAudioBusDesc`, `LnvAudioDspKind`, `LnvAudioEqBandType`, `LnvAudioEqBand`, `LnvAudioLimiterParams`, `LnvAudioDspDesc`, `LnvAudioFftWindow`, `LnvAudioTapDesc`, `LnvAudioMeter`, `LnvAudioStretchParams`, `LnvAudioWaveform`, `LnvAudioWaveformBuilder`, `LnvAudioPeak`, `LnvAudioWaveformDesc`, `LnvAudioBpmResult`
+Types: `LnvAudioEngine`, `LnvAudioOutput`, `LnvAudioStream`, `LnvAudioBus`, `LnvAudioDsp`, `LnvAudioTap`, `LnvAudioFormat`, `LnvAudioSpec`, `LnvAudioMode`, `LnvAudioChainInfo`, `LnvAudioStreamState`, `LnvAudioPosition`, `LnvAudioEngineFlags`, `LnvAudioEngineDesc`, `LnvAudioDeviceInfo`, `LnvAudioDisconnectPolicy`, `LnvAudioEventKind`, `LnvAudioEvent`, `LnvAudioEventFn`, `LnvAudioOutputDesc`, `LnvAudioStreamDesc`, `LnvAudioFadeCurve`, `LnvAudioStreamFollowDesc`, `LnvAudioBusDesc`, `LnvAudioDspKind`, `LnvAudioEqBandType`, `LnvAudioEqBand`, `LnvAudioLimiterParams`, `LnvAudioDspDesc`, `LnvAudioFftWindow`, `LnvAudioTapDesc`, `LnvAudioMeter`, `LnvAudioStretchParams`, `LnvAudioWaveform`, `LnvAudioWaveformBuilder`, `LnvAudioPeak`, `LnvAudioWaveformDesc`, `LnvAudioBpmResult`
 
 ```c
 LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc, LnvAudioEngine **out_engine);;
@@ -877,6 +877,7 @@ LNV_API LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAud
 LNV_API uint32_t lnv_audio_stream_writable_frames(const LnvAudioOutput *output, LnvAudioStream stream);;
 LNV_API LnvResult lnv_audio_stream_write_pcm(LnvAudioOutput *output, LnvAudioStream stream, const void *pcm, uint32_t frame_count, uint32_t *out_written);;
 LNV_API LnvResult lnv_audio_stream_mark_eos(LnvAudioOutput *output, LnvAudioStream stream);;
+LNV_API LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, LnvAudioStream prev, const LnvAudioStreamFollowDesc *desc);;
 LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc, LnvAudioBus *out_bus);;
 LNV_API void lnv_audio_bus_destroy(LnvAudioOutput *output, LnvAudioBus bus);;
 LNV_API LnvResult lnv_audio_bus_set_gain(LnvAudioOutput *output, LnvAudioBus bus, float linear_gain);;
@@ -1492,7 +1493,7 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 
 Headers: `lunivect/media.h`, `lunivect/media_ui.h`
 
-Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaVideoDecoder`, `LnvMediaVideoFrame`, `LnvMediaSubtitleTrack`, `LnvMediaPlayer`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaVideoCapsQuery`, `LnvMediaVideoCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaSourceInfo`, `LnvMediaVideoTrackInfo`, `LnvMediaSubtitleTrackRef`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaHwFallbackReason`, `LnvMediaVideoDecoderDesc`, `LnvMediaVideoDecodeInfo`, `LnvMediaVideoFrameInfo`, `LnvMediaVideoCpuPlanes`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaAudioFeederStats`, `LnvMediaSubtitleFormat`, `LnvMediaSubtitleStyleFlags`, `LnvMediaSubtitleAlign`, `LnvMediaSubtitleTruncFlags`, `LnvMediaSubtitleSpan`, `LnvMediaSubtitleCue`, `LnvMediaSubtitleTrackInfo`, `LnvMediaPlayerState`, `LnvMediaClockSource`, `LnvMediaPosition`, `LnvMediaPlayerEventType`, `LnvMediaPlayerEvent`, `LnvMediaPlayerFlags`, `LnvMediaPlayerDesc`, `LnvAudioFadeCurve`, `LnvMediaPlayerItemDesc`, `LnvMediaPresentedFrame`
+Types: `LnvMediaSource`, `LnvMediaMetadata`, `LnvMediaAudioDecoder`, `LnvMediaAudioFeeder`, `LnvMediaVideoDecoder`, `LnvMediaVideoFrame`, `LnvMediaSubtitleTrack`, `LnvMediaPlayer`, `LnvMediaLimits`, `LnvMediaCodec`, `LnvMediaBackendLayer`, `LnvMediaCodecCaps`, `LnvMediaVideoCapsQuery`, `LnvMediaVideoCaps`, `LnvMediaSeekOrigin`, `LnvMediaReaderFd`, `LnvMediaReader`, `LnvMediaSourceDesc`, `LnvMediaTrackKind`, `LnvMediaAudioTrackInfo`, `LnvMediaSourceInfo`, `LnvMediaVideoTrackInfo`, `LnvMediaSubtitleTrackRef`, `LnvMediaMetaSourceFormat`, `LnvMediaMetaTruncatedFlags`, `LnvMediaTextField`, `LnvMediaTagPair`, `LnvMediaCoverType`, `LnvMediaCoverArt`, `LnvMediaReplayGain`, `LnvMediaMetadataView`, `LnvMediaMetaReadDesc`, `LnvMediaSeekMode`, `LnvMediaAudioDecoderDesc`, `LnvMediaHwFallbackReason`, `LnvMediaVideoDecoderDesc`, `LnvMediaVideoDecodeInfo`, `LnvMediaVideoFrameInfo`, `LnvMediaVideoCpuPlanes`, `LnvMediaFeederFlags`, `LnvMediaAudioFeederDesc`, `LnvMediaAudioFeederStats`, `LnvMediaSubtitleFormat`, `LnvMediaSubtitleStyleFlags`, `LnvMediaSubtitleAlign`, `LnvMediaSubtitleTruncFlags`, `LnvMediaSubtitleSpan`, `LnvMediaSubtitleCue`, `LnvMediaSubtitleTrackInfo`, `LnvMediaPlayerState`, `LnvMediaClockSource`, `LnvMediaPosition`, `LnvMediaPlayerEventType`, `LnvMediaPlayerEvent`, `LnvMediaPlayerFlags`, `LnvMediaPlayerDesc`, `LnvMediaPlayerItemDesc`, `LnvMediaPresentedFrame`
 
 ```c
 LNV_API LnvResult lnv_media_audio_caps(LnvContext *ctx, LnvMediaCodecCaps *out_caps, uint32_t max, uint32_t *out_count);;

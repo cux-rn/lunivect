@@ -26,6 +26,7 @@ LNV_EXTERN_C_BEGIN
 #define LNV_AUDIO_SNAPSHOT_POOL_SIZE    8u     /* pre-allocated snapshots so destroy paths never allocate */
 #define LNV_AUDIO_GAIN_RAMP_MS          5.0f   /* 5 ms linear ramp to prevent zipper noise */
 #define LNV_AUDIO_RESAMPLER_QUALITY     8      /* SpeexDSP Q8 default (ADR-0016) */
+#define LNV_AUDIO_MAX_OVERLAP_NS        30000000000LL /* lnv_audio_stream_follow (RFC-0036 §3.1, §4) */
 
 #define LNV_AUDIO_PLATFORM_WIN32   0u
 #define LNV_AUDIO_PLATFORM_MACOS   1u
@@ -201,6 +202,13 @@ typedef struct LnvAudioClockEntry_ {
     LnvAtomicU32 generation;
 } LnvAudioClockEntry_;
 
+/* One side of an overlap (RFC-0036 §4). In time rather than in frames, so that it stays as long on another device. */
+typedef struct LnvAudioFollowFade_ {
+    double            pos_ns;
+    double            len_ns; /* 0 = there is none */
+    LnvAudioFadeCurve curve;
+} LnvAudioFollowFade_;
+
 typedef struct LnvAudioStreamRt_ {
     /* Intrusive epoch-retirement links (owner-thread only; zero heap alloc on destroy). */
     struct LnvAudioStreamRt_ *retire_next;
@@ -247,6 +255,10 @@ typedef struct LnvAudioStreamRt_ {
     uint32_t            owner_pending_seek_gen;
     int64_t             owner_pending_seek_ns;
     bool                owner_disconnected_paused;
+    uint64_t            owner_count_base;  /* ring position of the last seek_reset or stop: frame 0 of the count */
+    uint64_t            owner_follow_prev; /* the stream this one was told to wait for; 0 = none */
+    uint32_t            owner_follow_seq;  /* how often it was told; it still waits while follow_done is less */
+    uint32_t            owner_resets;      /* how many seek_resets and stops were posted */
 
     /* Owner-only copy of the last consistent RT summary snapshot (used when the seqlock read gives up). */
     LnvAudioStreamState owner_last_state;
@@ -278,6 +290,28 @@ typedef struct LnvAudioStreamRt_ {
     double              rt_tail_frames;      /* device frames of silence fed to the stream DSPs after EOS */
     uint64_t            rt_underrun_count;
     uint32_t            rt_generation;
+
+    /* Where the content is: `rt_dev_frames` frames at the device rate came out since the resampler was last empty,
+     * at ring position `rt_dev_base`. Also written by the owner while a device change keeps the RT thread out. */
+    uint64_t            rt_dev_base;
+    uint64_t            rt_dev_frames;
+
+    /* lnv_audio_stream_follow: this stream waits for `rt_follow_prev`, and `rt_follow_next` waits for this one. The
+     * other side is looked up by its handle in every block, so it may be gone. */
+    uint64_t            rt_follow_prev;    /* 0 = does not wait */
+    uint64_t            rt_follow_next;    /* a hint: that stream says itself whether it still waits */
+    uint64_t            rt_follow_frame;   /* ring position in `prev`; UINT64_MAX = its end */
+    int64_t             rt_follow_overlap_ns;
+    LnvAudioFadeCurve   rt_follow_curve;
+    uint32_t            rt_follow_at;      /* frame from the start of this block at which it begins, from `prev` */
+    uint32_t            rt_follow_seq;
+    bool                rt_follow_hold;    /* was paused while it waits */
+    bool                rt_follow_over;    /* its follower has taken its place: ENDED until a reset */
+    LnvAudioFollowFade_ rt_follow_in;
+    LnvAudioFollowFade_ rt_follow_out;
+    LnvAtomicU32        follow_done;       /* the last rt_follow_seq that has begun or was called off (RT -> owner) */
+    uint32_t            rt_resets;         /* how many of owner_resets have arrived */
+    LnvAtomicU32        ended_in;          /* rt_resets + 1 when it last came to ENDED; 0 = never (RT -> owner) */
 
     /* Single-writer (RT ONLY!) seqlock summary snapshot with relaxed-atomic payload fields. */
     LnvAtomicU64        snap_seq;
@@ -494,14 +528,16 @@ typedef uint32_t LnvAudioCmdKind_;
 #define LNV_AUDIO_CMD_BUS_GAIN      8u
 #define LNV_AUDIO_CMD_BUS_MUTED     9u
 #define LNV_AUDIO_CMD_STREAM_RATE   10u /* offline variable-rate clock test hook */
+#define LNV_AUDIO_CMD_FOLLOW        11u
 
 typedef struct LnvAudioCmd_ {
     LnvAudioCmdKind_ kind;
     uint64_t         target_id;
-    uint64_t         u64_arg; /* STOP, SEEK_FLUSH: drop the ring up to this write position */
-    int64_t          i64_arg; /* seek content_ns */
-    float            f32_arg; /* gain / pan / rate */
-    uint32_t         u32_arg; /* bool / new generation */
+    uint64_t         other_id; /* FOLLOW: the stream before */
+    uint64_t         u64_arg;  /* STOP, SEEK_FLUSH: drop the ring up to this write position; FOLLOW: ring position */
+    int64_t          i64_arg;  /* seek content_ns / overlap_ns */
+    float            f32_arg;  /* gain / pan / rate */
+    uint32_t         u32_arg;  /* bool / new generation / curve; PLAY: it still waits for another stream */
 } LnvAudioCmd_;
 
 /* Lock-free event sent RT -> owner (drained only in lnv_audio_output_poll). */

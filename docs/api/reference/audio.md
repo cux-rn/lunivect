@@ -9,7 +9,8 @@ Lunivect Audio - device output, four playback modes, content clock, mixing graph
 SPDX-License-Identifier: MIT
 
 Depends ONLY on Core (04-modules); does NOT depend on GPU, Platform, UI, or Media.
-@stability stable (basic playback, clock, bus, EQ, limiter & FFT tap; Stretch, Waveform & BPM section below is @stability experimental)
+@stability stable (basic playback, clock, bus, EQ, limiter & FFT tap; lnv_audio_stream_follow and the Stretch,
+           Waveform & BPM section below are @stability experimental)
 
 ### Limits, Handle Tags & Objects (RFC-0012 §1, §3.1)
 
@@ -651,6 +652,73 @@ Mark end-of-stream on `stream` so playback drains remaining buffered frames and 
 @ownership Atomic state update.
 @thread feeder-thread
 @stability stable
+
+#### `LnvAudioFadeCurve`
+
+```c
+typedef uint32_t LnvAudioFadeCurve;
+```
+
+```c
+#define LNV_AUDIO_FADE_EQUAL_POWER 0u /* constant loudness for unrelated material */
+#define LNV_AUDIO_FADE_LINEAR      1u /* constant level for material that is the same on both sides */
+```
+
+#### `LnvAudioStreamFollowDesc`
+
+```c
+typedef struct LnvAudioStreamFollowDesc {
+    uint32_t          size;
+    uint64_t          prev_frame; /* source frame of `prev`, counted since its last seek_reset or stop, at which `next`
+                                     begins; UINT64_MAX = after the last sound of `prev` */
+    int64_t           overlap_ns; /* on the output clock, [0, 30 s]; 0 with UINT64_MAX */
+    LnvAudioFadeCurve curve;
+} LnvAudioStreamFollowDesc;
+```
+
+#### `lnv_audio_stream_follow_desc_default`
+
+```c
+LNV_INLINE LnvAudioStreamFollowDesc lnv_audio_stream_follow_desc_default(void)
+;
+```
+
+#### `lnv_audio_stream_follow`
+
+```c
+LNV_API LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, LnvAudioStream prev,
+                                          const LnvAudioStreamFollowDesc *desc);
+```
+
+Let `next` begin exactly where `prev` has come to a given frame, or after its last sound (RFC-0036 §4). The two may
+differ in sample rate and channel count, and may overlap: over `overlap_ns` one fades out while the other fades in.
+
+`next` begins on the right output frame, to within one, also in the middle of a callback block. Write to it before: it
+is PAUSED until then, and an empty ring at that moment is an underrun. With a limiter or Stretch on it, it is fed
+earlier by what they hold back, as far as there is time. UINT64_MAX needs lnv_audio_stream_mark_eos on `prev`; an end
+that comes before `prev_frame` counts as `prev_frame`. After the overlap, at once without one, `prev` is ENDED; the
+rest of its ring is not heard, and it stays ENDED until its next seek_reset or stop. `next` has begun by then, so
+`prev` can be used again: lnv_audio_stream_stop it, write to it, and let it follow. (A seek_reset would make it
+PLAYING at once, and what is written then could be heard before its turn.) A `next` that has ENDED, by itself or like
+this, and was not reset is refused; one that ends while the call is on its way stays ENDED, and nothing follows.
+
+While `next` waits:
+  - seek_reset, stop or destroy of `prev` call it off, as does stop of `next`; `next` stays PAUSED. A seek_reset of
+    `next` only changes what it will play.
+  - pausing `prev` makes it wait longer. To pause and resume an app may treat both streams alike at any moment: a
+    `next` that was paused begins without a sound and is heard from lnv_audio_stream_play on.
+  - another call for the same `next` takes the place of the one before.
+A seek_reset or stop during the overlap takes that stream out of its fade; the other goes on.
+@param next Begins; is paused first if it is playing. Both streams belong to `output`.
+@param prev May itself wait for another stream. Only one stream can wait for it.
+@param desc NULL = after the last sound of `prev`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION
+        (BITPERFECT; `prev_frame` was already read from the ring of `prev`; `prev` waits for `next`; `next` has ENDED
+        since its last seek_reset or stop), or LNV_ERR_BUSY (another stream waits for `prev`, or the command queue is
+        full). After an error nothing has changed.
+@ownership Non-blocking command post; copies `*desc`.
+@thread owner-thread
+@stability experimental
 
 ### Mixing Buses, DSP Nodes & Read-Only Analysis Taps (RFC-0012 §5.4)
 

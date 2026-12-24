@@ -247,6 +247,13 @@ static LnvAudioBusRt_ *lnv_rt_find_bus_(const LnvAudioGraphSnapshot_ *snap, uint
     return NULL;
 }
 
+/* `s` begins, or will not: either way it waits no longer. */
+static void lnv_rt_unfollow_(LnvAudioStreamRt_ *s)
+{
+    s->rt_follow_prev = 0u;
+    lnv_atomic_store_u32(&s->follow_done, s->rt_follow_seq, LNV_ORDER_RELEASE);
+}
+
 static void lnv_rt_reset_stream_dsps_(const LnvAudioGraphSnapshot_ *snap, uint64_t stream_id)
 {
     uint32_t si;
@@ -258,6 +265,11 @@ static void lnv_rt_reset_stream_dsps_(const LnvAudioGraphSnapshot_ *snap, uint64
             snap->streams[si]->rt_tail_frames = 0.0;
             snap->streams[si]->rt_dsps_empty = true;
             if (snap->streams[si]->resampler != NULL) lnv_audio_resampler_reset_(snap->streams[si]->resampler);
+            snap->streams[si]->rt_dev_base = lnv_atomic_load_u64(&snap->streams[si]->read_pos, LNV_ORDER_RELAXED);
+            snap->streams[si]->rt_dev_frames = 0u;
+            snap->streams[si]->rt_follow_in.len_ns = 0.0;
+            snap->streams[si]->rt_follow_out.len_ns = 0.0;
+            snap->streams[si]->rt_follow_over = false;
             for (di = 0u; di < snap->stream_dsp_counts[si]; di++) {
                 LnvAudioDspRt_ *dsp = snap->stream_dsps[si][di];
                 if (dsp == NULL) continue;
@@ -289,34 +301,49 @@ static void lnv_rt_cut_stream_(LnvAudioStreamRt_ *s, bool fade_in)
     s->rt_fade_in = fade_in ? 0.0f : 1.0f;
 }
 
-static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSnapshot_ *snap)
+static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSnapshot_ *snap, size_t count)
 {
     LnvAudioCmd_ cmd;
-    while (lnv_spsc_ring_pop(&output->cmd_ring, &cmd)) {
+    for (; count > 0u && lnv_spsc_ring_pop(&output->cmd_ring, &cmd); count--) {
+        LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id); /* NULL for the commands of a bus */
+        if (cmd.kind == LNV_AUDIO_CMD_STOP || cmd.kind == LNV_AUDIO_CMD_SEEK_FLUSH) {
+            /* What follows this stream had its place in the sound that is thrown away here. */
+            uint32_t i;
+            for (i = 0u; i < snap->stream_count; i++) {
+                if (snap->streams[i] != NULL && snap->streams[i]->rt_follow_prev == cmd.target_id) {
+                    lnv_rt_unfollow_(snap->streams[i]);
+                }
+            }
+        }
         switch (cmd.kind) {
         case LNV_AUDIO_CMD_PLAY: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
-            if (s != NULL) {
+            if (s != NULL && s->rt_follow_prev != 0u && cmd.u32_arg != 0u) {
+                s->rt_follow_hold = false;
+            } else if (s != NULL && !s->rt_follow_over) {
+                /* The stream before was destroyed, which only the next block would notice. */
+                if (s->rt_follow_prev != 0u) lnv_rt_unfollow_(s);
                 s->rt_state = LNV_AUDIO_STREAM_PLAYING;
                 s->rt_ended_notified = false;
             }
             break;
         }
         case LNV_AUDIO_CMD_PAUSE: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL && (s->rt_state == LNV_AUDIO_STREAM_PLAYING || s->rt_state == LNV_AUDIO_STREAM_DRAINING)) {
                 s->rt_state = LNV_AUDIO_STREAM_PAUSED;
                 lnv_rt_cut_stream_(s, true);
             }
+            /* The stream before may come to the seam ahead of its own pause: this one must not start then. */
+            if (s != NULL) s->rt_follow_hold = true;
             break;
         }
         case LNV_AUDIO_CMD_STOP: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL) {
                 if (lnv_atomic_load_u64(&s->read_pos, LNV_ORDER_RELAXED) < cmd.u64_arg) {
                     lnv_atomic_store_u64(&s->read_pos, cmd.u64_arg, LNV_ORDER_RELEASE);
                 }
+                s->rt_resets++;
                 s->rt_state = LNV_AUDIO_STREAM_STOPPED;
+                if (s->rt_follow_prev != 0u) lnv_rt_unfollow_(s);
                 lnv_rt_cut_stream_(s, false);
                 s->rt_frames_played = 0u;
                 s->rt_content_ns_exact = 0.0;
@@ -327,7 +354,6 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
             break;
         }
         case LNV_AUDIO_CMD_SEEK_FLUSH: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL) {
                 uint64_t cur_rp = lnv_atomic_load_u64(&s->read_pos, LNV_ORDER_RELAXED);
                 uint64_t flush_to = cmd.u64_arg;
@@ -338,6 +364,7 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
                 s->rt_content_ns_exact = (double)cmd.i64_arg;
                 s->rt_audible_ns = s->rt_content_ns_exact;
                 s->rt_generation = cmd.u32_arg;
+                s->rt_resets++;
                 lnv_rt_cut_stream_(s, cmd.i64_arg > 0);
                 s->rt_ended_notified = false;
                 if (s->rt_state == LNV_AUDIO_STREAM_DRAINING || s->rt_state == LNV_AUDIO_STREAM_ENDED) {
@@ -347,23 +374,44 @@ static void lnv_rt_drain_commands_(LnvAudioOutput *output, const LnvAudioGraphSn
             }
             break;
         }
+        case LNV_AUDIO_CMD_FOLLOW: {
+            LnvAudioStreamRt_ *prev = lnv_rt_find_stream_(snap, cmd.other_id);
+            if (s != NULL && lnv_atomic_load_u32(&s->ended_in, LNV_ORDER_RELAXED) == s->rt_resets + 1u) {
+                /* It came to its end after the owner had looked: nothing of it may be heard any more. */
+                s->rt_follow_seq++;
+                lnv_rt_unfollow_(s);
+            } else if (s != NULL) {
+                if (s->rt_state == LNV_AUDIO_STREAM_PLAYING || s->rt_state == LNV_AUDIO_STREAM_DRAINING) {
+                    lnv_rt_cut_stream_(s, true);
+                }
+                s->rt_state = LNV_AUDIO_STREAM_PAUSED;
+                s->rt_ended_notified = false;
+                s->rt_follow_in.len_ns = 0.0;
+                s->rt_follow_out.len_ns = 0.0;
+                s->rt_follow_prev = cmd.other_id;
+                s->rt_follow_at = UINT32_MAX;
+                s->rt_follow_frame = cmd.u64_arg;
+                s->rt_follow_overlap_ns = cmd.i64_arg;
+                s->rt_follow_curve = cmd.u32_arg;
+                s->rt_follow_hold = false;
+                s->rt_follow_seq++;
+                if (prev != NULL) prev->rt_follow_next = s->handle_id;
+            }
+            break;
+        }
         case LNV_AUDIO_CMD_STREAM_GAIN: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL) s->rt_gain_target = cmd.f32_arg;
             break;
         }
         case LNV_AUDIO_CMD_STREAM_PAN: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL) s->rt_pan = cmd.f32_arg;
             break;
         }
         case LNV_AUDIO_CMD_STREAM_MUTED: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL) s->rt_muted = (cmd.u32_arg != 0u);
             break;
         }
         case LNV_AUDIO_CMD_STREAM_RATE: {
-            LnvAudioStreamRt_ *s = lnv_rt_find_stream_(snap, cmd.target_id);
             if (s != NULL && cmd.f32_arg >= 0.25f && cmd.f32_arg <= 4.0f) {
                 s->rt_sim_rate = cmd.f32_arg;
             }
@@ -474,6 +522,7 @@ static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
 static void lnv_rt_end_stream_(LnvAudioOutput *output, LnvAudioStreamRt_ *s)
 {
     s->rt_state = LNV_AUDIO_STREAM_ENDED;
+    lnv_atomic_store_u32(&s->ended_in, s->rt_resets + 1u, LNV_ORDER_RELEASE); /* before the owner can see the end */
     if (!s->rt_ended_notified) {
         s->rt_ended_notified = true;
         lnv_rt_post_event_(output, LNV_AUDIO_EVENT_STREAM_ENDED, s->handle_id, 0u);
@@ -623,6 +672,8 @@ static uint32_t lnv_rt_pull_stream_dev_rate_(LnvAudioStreamRt_ *s,
             uint32_t out_got;
             bool flush = false;
 
+            /* The first frame out needs half a filter in: with a few frames wanted, the loop would run out first. */
+            if (s->rt_dev_frames == 0u && out_done == 0u) est_in += s->resampler_latency_frames;
             if (est_in > s->resample_in_cap) est_in = s->resample_in_cap;
             got_in = lnv_rt_peek_stream_f32_(s, s->resample_in_buf, est_in, &rp, &eos_pos);
             if (got_in == 0u) {
@@ -659,6 +710,7 @@ static uint32_t lnv_rt_pull_stream_dev_rate_(LnvAudioStreamRt_ *s,
         produced = out_done;
     }
 
+    s->rt_dev_frames += produced;
     *out_consumed_src = consumed;
     *out_reached_eos = eos;
     return produced;
@@ -737,100 +789,250 @@ static uint32_t lnv_rt_bus_chain_latency_frames_(const LnvAudioGraphSnapshot_ *s
     return total_frames;
 }
 
-static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
-                                       const LnvAudioGraphSnapshot_ *snap,
-                                       unsigned char *dst_bytes,
-                                       uint32_t chunk_frames,
-                                       uint64_t device_frame_start)
+/* Device frames of sound that the DSPs of stream `i` hold back. Also finds its Stretch and the tempo (NULL and 1). */
+static double lnv_rt_stream_held_(const LnvAudioGraphSnapshot_ *snap, uint32_t i, LnvAudioDspRt_ **out_stretch,
+                                  float *out_tempo)
 {
-    LnvAudioSpec dev = output->chain_info.device_spec;
-    uint32_t dev_ch = dev.channels;
-    uint32_t dev_samples = chunk_frames * dev_ch;
-    float ramp_frames = (float)dev.sample_rate * (LNV_AUDIO_GAIN_RAMP_MS * 0.001f);
-    uint32_t i;
-
-    if (ramp_frames < 1.0f) ramp_frames = 1.0f;
-
-    /* 1. Zero active bus scratch buffers. */
-    for (i = 0u; i < snap->bus_count; i++) {
-        uint32_t bidx = snap->bus_order[i];
-        if (output->bus_scratch[bidx] != NULL) {
-            memset(output->bus_scratch[bidx], 0, (size_t)dev_samples * sizeof(float));
+    double held = 0.0;
+    uint32_t di;
+    *out_stretch = NULL;
+    *out_tempo = 1.0f;
+    for (di = 0u; di < snap->stream_dsp_counts[i]; di++) {
+        LnvAudioDspRt_ *dsp = snap->stream_dsps[i][di];
+        if (dsp == NULL || lnv_atomic_load_u32(&dsp->bypass, LNV_ORDER_ACQUIRE) != 0u) continue;
+        if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
+            held += (double)lnv_atomic_load_u32(&dsp->limiter->lookahead_frames, LNV_ORDER_RELAXED);
         }
-    }
-
-    /* 2. Pull, resample (if needed), apply stream DSP chain (Stretch / EQ / Limiter), ramp gain & pan. */
-    for (i = 0u; i < snap->stream_count; i++) {
-        LnvAudioStreamRt_ *s = snap->streams[i];
-        float *bus_buf;
-        float *src_f32 = output->stream_scratch;
-        uint32_t src_ch;
-        uint32_t sb = 0u;
-        uint32_t produced = 0u;
-        uint32_t content_frames = 0u; /* frames of this block that may have content in them */
-        float last_frame[LNV_AUDIO_MAX_CHANNELS] = { 0.0f };
-        uint32_t consumed_src_frames = 0u;
-        bool reached_eos = false;
-        double start_content_ns;
-        float rate = 1.0f;          /* content per device time while there is content */
-        float eff_rate = 0.0f;
-        double extra_dsp_lat_ns = 0.0;
-        double silent_frames;       /* device frames of this block that the ring had no content for */
-        double held_frames = 0.0;   /* device frames of sound that the stream DSPs hold back */
 #if defined(LNV_AUDIO_HAS_STRETCH)
-        LnvAudioDspRt_ *stretch_dsp = NULL;
-#endif
-        uint32_t di;
-        uint32_t f;
-        float g_cur;
-        float g_step;
-        float pan_l = 1.0f;
-        float pan_r = 1.0f;
-
-        if (s == NULL) continue;
-        start_content_ns = s->rt_content_ns_exact;
-        sb = lnv_atomic_load_u32(&s->bus_index, LNV_ORDER_RELAXED);
-        bus_buf = (sb < LNV_AUDIO_MAX_BUSES) ? output->bus_scratch[sb] : NULL;
-
-        if (s->rt_state != LNV_AUDIO_STREAM_PLAYING && s->rt_state != LNV_AUDIO_STREAM_DRAINING) {
-            lnv_rt_publish_audible_block_(s, device_frame_start, chunk_frames, dev.sample_rate,
-                                          s->rt_audible_ns, 0.0f);
-            if (bus_buf != NULL) lnv_rt_mix_cut_(s, bus_buf, chunk_frames, dev_ch, ramp_frames, last_frame);
-            continue;
-        }
-
-        if (lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX
-            && s->rt_state == LNV_AUDIO_STREAM_PLAYING) {
-            s->rt_state = LNV_AUDIO_STREAM_DRAINING;
-        }
-
-        src_ch = s->source_spec.channels;
-
-        /* Check for an active (non-bypassed) Stretch DSP attached to this stream. */
-#if defined(LNV_AUDIO_HAS_STRETCH)
-        for (di = 0u; di < snap->stream_dsp_counts[i]; di++) {
-            LnvAudioDspRt_ *dsp = snap->stream_dsps[i][di];
-            if (dsp != NULL && dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL
-                && lnv_atomic_load_u32(&dsp->bypass, LNV_ORDER_ACQUIRE) == 0u) {
-                stretch_dsp = dsp;
-                break;
+        else if (dsp->kind == LNV_AUDIO_DSP_STRETCH && dsp->stretch != NULL && *out_stretch == NULL
+                 && snap->streams[i]->stretch_in_buf != NULL) {
+            const LnvAudioStretchInst_ *inst = (const LnvAudioStretchInst_ *)lnv_atomic_load_ptr(
+                &dsp->stretch->active_inst, LNV_ORDER_ACQUIRE);
+            float tempo = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&dsp->stretch->tempo_bits, LNV_ORDER_ACQUIRE));
+            if (tempo < 0.5f || tempo > 2.0f || !isfinite(tempo)) tempo = 1.0f;
+            *out_stretch = dsp;
+            *out_tempo = tempo;
+            if (inst != NULL) {
+                held += (double)lnv_audio_stretch_inst_input_latency_(inst) / (double)tempo
+                      + (double)lnv_audio_stretch_inst_output_latency_(inst);
             }
         }
 #endif
+    }
+    return held;
+}
 
+/* ==== One Stream After Another (RFC-0036 §4) ================================================= */
+
+static uint32_t lnv_rt_overlap_frames_(double ns, uint32_t device_rate)
+{
+    return (uint32_t)(ns * (double)device_rate / 1e9 + 0.5);
+}
+
+/* Multiply the next `frames` by one side of the overlap. The middle of each frame counts, so that the two sides add up
+ * to 1, or their squares do. The place is worked out once per block and turned on from frame to frame. */
+static void lnv_rt_follow_fade_(LnvAudioFollowFade_ *fade, bool out, float *pcm, uint32_t channels, uint32_t frames,
+                                uint32_t device_rate)
+{
+    uint32_t left = lnv_rt_overlap_frames_(fade->len_ns - fade->pos_ns, device_rate);
+    uint32_t n = frames < left ? frames : left;
+    double step = 1e9 / (double)device_rate / fade->len_ns;
+    double v = fade->pos_ns / fade->len_ns + 0.5 * step;
+    double w = 0.0;
+    double turn_c = 1.0;
+    double turn_s = 0.0;
+    bool power = fade->curve == LNV_AUDIO_FADE_EQUAL_POWER;
+    uint32_t f;
+    uint32_t c;
+
+    if (out) {
+        v = 1.0 - v;
+        step = -step;
+    }
+    if (power) {
+        const double quarter = 1.57079632679489661923;
+        w = cos(v * quarter);
+        v = sin(v * quarter);
+        turn_c = cos(step * quarter);
+        turn_s = sin(step * quarter);
+        step = 0.0;
+    }
+    for (f = 0u; f < n; f++) {
+        double was = v;
+        for (c = 0u; c < channels; c++) pcm[(size_t)f * (size_t)channels + (size_t)c] *= (float)v;
+        v = v * turn_c + w * turn_s + step;
+        w = w * turn_c - was * turn_s;
+    }
+    fade->pos_ns += (double)n * 1e9 / (double)device_rate;
+    if (n == left) fade->len_ns = 0.0;
+}
+
+/* In how many frames `need` device frames of content have come out of the DSPs, which hold `held` back. */
+static uint32_t lnv_rt_frames_until_(const LnvAudioStreamRt_ *s, uint64_t need, double held, float tempo)
+{
+    double at = ((double)(int64_t)(need - s->rt_dev_frames) - s->stretch_in_accum) / (double)tempo + held
+              - s->rt_tail_frames;
+    at = ceil(at - 1e-6);
+    return at <= 0.0 ? 0u : at < 4e9 ? (uint32_t)at : UINT32_MAX;
+}
+
+/* The frame, from here on, at which the stream that waits for `s` begins, UINT32_MAX = unknown or far away.
+ * `*out_need` device frames must have come out of the ring and the resampler of `s` for that to be true. */
+static uint32_t lnv_rt_follow_at_(const LnvAudioStreamRt_ *s, uint64_t frame, uint32_t device_rate, double held,
+                                  float tempo, uint64_t *out_need)
+{
+    uint64_t eos = lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE);
+    if (eos < frame) frame = eos;
+    *out_need = UINT64_MAX;
+    if (frame == UINT64_MAX) return UINT32_MAX;
+    frame = frame > s->rt_dev_base ? frame - s->rt_dev_base : 0u;
+    if (frame > ((uint64_t)1u << 40)) return UINT32_MAX;
+    /* The first device frame that is not before it. */
+    *out_need = (frame * device_rate + s->source_spec.sample_rate - 1u) / s->source_spec.sample_rate;
+    return lnv_rt_frames_until_(s, *out_need, held, tempo);
+}
+
+/* ==== One Block of One Stream ================================================================ */
+
+static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSnapshot_ *snap, uint32_t index,
+                                  uint32_t chunk_frames, uint64_t device_frame_start, float ramp_frames)
+{
+    LnvAudioStreamRt_ *s = snap->streams[index];
+    LnvAudioStreamRt_ *next = NULL; /* the stream that waits for this one */
+    LnvAudioDspRt_ *stretch_dsp = NULL;
+    uint32_t dev_ch = output->chain_info.device_spec.channels;
+    uint32_t dev_rate = output->chain_info.device_spec.sample_rate;
+    uint32_t sb = lnv_atomic_load_u32(&s->bus_index, LNV_ORDER_RELAXED);
+    float *bus_buf = (sb < LNV_AUDIO_MAX_BUSES) ? output->bus_scratch[sb] : NULL;
+    float *src_f32 = output->stream_scratch;
+    uint32_t src_ch = s->source_spec.channels;
+    /* It renders `frames` frames from `begin` on: the whole block, unless it begins or ends in the middle of it after
+     * or before another stream. The first `mute` of them are not heard. */
+    uint32_t begin = 0u;
+    uint32_t idle = 0u; /* where it would begin, when that is in a later block */
+    uint32_t frames = chunk_frames;
+    uint32_t full; /* all from `begin` to the end of the block */
+    uint32_t mute = 0u;
+    uint32_t next_at = UINT32_MAX;  /* these two count from `begin` */
+    uint32_t fade_end = UINT32_MAX; /* here the fade out is over */
+    uint32_t fade_from = 0u;
+    uint64_t need = 0u;
+    bool fading;
+    uint32_t produced = 0u;
+    uint32_t content_frames = 0u; /* frames of this block that may have content in them */
+    float last_frame[LNV_AUDIO_MAX_CHANNELS] = { 0.0f };
+    uint32_t consumed_src_frames = 0u;
+    bool reached_eos = false;
+    bool ended;
+    bool active = s->rt_state == LNV_AUDIO_STREAM_PLAYING || s->rt_state == LNV_AUDIO_STREAM_DRAINING;
+    double heard_ns = s->rt_audible_ns; /* the content that is heard at frame `begin`, and how fast it goes on */
+    float heard_rate = 0.0f;
+    double start_content_ns = s->rt_content_ns_exact;
+    float tempo = 1.0f;
+    float rate = 1.0f;          /* content per device time while there is content */
+    float eff_rate = 0.0f;
+    double extra_dsp_lat_ns;
+    double silent_frames = 0.0; /* device frames of this block that the ring had no content for */
+    double held_frames = 0.0;   /* device frames of sound that the stream DSPs hold back */
+    uint32_t di;
+    uint32_t f;
+    float g_cur;
+    float g_step;
+    float pan_l = 1.0f;
+    float pan_r = 1.0f;
+
+    if (active || s->rt_follow_prev != 0u) held_frames = lnv_rt_stream_held_(snap, index, &stretch_dsp, &tempo);
+
+    if (s->rt_follow_prev != 0u) {
+        uint32_t at = s->rt_follow_at;
+        s->rt_follow_at = UINT32_MAX; /* to be told anew in every block */
+        if (lnv_rt_find_stream_(snap, s->rt_follow_prev) == NULL) {
+            lnv_rt_unfollow_(s);
+        } else if (at != UINT32_MAX) {
+            /* What its DSPs hold back goes in before, and they give out silence for as long. It can be ahead of that: the
+             * stream before ran dry, or the tempo changed. */
+            uint32_t lead = lnv_rt_frames_until_(s, 0u, held_frames, tempo);
+            begin = at > lead ? at - lead : 0u;
+            /* A seam between two blocks belongs to the first: once the stream before has ended, this one has begun. */
+            if (at <= chunk_frames) {
+                lnv_rt_unfollow_(s);
+                s->rt_follow_in.pos_ns = 0.0;
+                s->rt_follow_in.len_ns = (double)s->rt_follow_overlap_ns;
+                s->rt_follow_in.curve = s->rt_follow_curve;
+                /* Nothing was heard of it before, so there is no step to smooth. */
+                s->rt_gain_current = s->rt_muted ? 0.0f : s->rt_gain_target;
+                s->rt_fade_in = 1.0f;
+                if (!s->rt_follow_hold) s->rt_state = LNV_AUDIO_STREAM_PLAYING;
+            }
+            /* With no frame at all when it begins at the very end: it may end there as well, for the one after it. */
+            if ((begin < chunk_frames || at == chunk_frames) && !s->rt_follow_hold) {
+                active = true;
+                frames = chunk_frames - begin;
+                mute = (at < chunk_frames ? at : chunk_frames) - begin;
+            } else {
+                idle = s->rt_follow_hold ? 0u : begin;
+                begin = 0u;
+            }
+        }
+    }
+
+    if (s->rt_follow_next != 0u) {
+        next = lnv_rt_find_stream_(snap, s->rt_follow_next);
+        if (next != NULL && next->rt_follow_prev != s->handle_id) next = NULL;
+        if (next == NULL) s->rt_follow_next = 0u;
+        else next->rt_follow_at = UINT32_MAX;
+        if (next != NULL && s->rt_state == LNV_AUDIO_STREAM_ENDED) {
+            next->rt_follow_at = 0u;
+            s->rt_follow_over = true;
+        }
+    }
+
+    if (!active) {
+        /* It waits, and nothing of it is due in this block. But the one after it may have to be fed already, if that
+         * one holds back more than this one lasts. It never begins here: `at` > the block, and this one comes first. */
+        if (next != NULL && idle > 0u) {
+            next_at = lnv_rt_follow_at_(s, next->rt_follow_frame, dev_rate, held_frames, tempo, &need);
+            if (next_at < UINT32_MAX - idle) next->rt_follow_at = idle + next_at;
+        }
+        goto done;
+    }
+    full = frames;
+
+    if (lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX
+        && s->rt_state == LNV_AUDIO_STREAM_PLAYING) {
+        s->rt_state = LNV_AUDIO_STREAM_DRAINING;
+    }
+
+    fading = s->rt_follow_out.len_ns > 0.0;
+    if (fading) fade_end = lnv_rt_overlap_frames_(s->rt_follow_out.len_ns - s->rt_follow_out.pos_ns, dev_rate);
+    if (next != NULL) {
+        next_at = lnv_rt_follow_at_(s, next->rt_follow_frame, dev_rate, held_frames, tempo, &need);
+        if (next_at >= fade_end) {
+            next_at = fade_end; /* it ends before it comes to that frame */
+            need = 0u;
+        }
+        if (next_at <= frames && !fading) {
+            fade_end = next_at + lnv_rt_overlap_frames_((double)next->rt_follow_overlap_ns, dev_rate);
+        }
+    }
+    if (fade_end < frames) frames = fade_end;
+
+    /* `next_at` supposes that the ring has the content up to there. If it runs dry before, `next` has to wait, at most
+     * until this stream has faded out, and this one goes on to the end of the block: its ramps, its fade in and its DSPs
+     * do not stop for the silence. */
+    if (frames > 0u) {
+        /* Pull the content; an active Stretch takes `tempo` as much of it. */
 #if defined(LNV_AUDIO_HAS_STRETCH)
-        if (stretch_dsp != NULL && s->stretch_in_buf != NULL) {
+        if (stretch_dsp != NULL) {
             LnvAudioStretchState_ *st = stretch_dsp->stretch;
             LnvAudioStretchInst_ *inst = (LnvAudioStretchInst_ *)lnv_atomic_load_ptr(
                 &st->active_inst, LNV_ORDER_ACQUIRE);
-            float tempo = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&st->tempo_bits, LNV_ORDER_ACQUIRE));
             float pitch = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&st->pitch_bits, LNV_ORDER_ACQUIRE));
             uint32_t rgen = lnv_atomic_load_u32(&st->reset_req_gen, LNV_ORDER_ACQUIRE);
             double exact_in;
             uint32_t want_in;
             uint32_t got_in;
 
-            if (tempo < 0.5f || tempo > 2.0f || !isfinite(tempo)) tempo = 1.0f;
             if (pitch < -12.0f || pitch > 12.0f || !isfinite(pitch)) pitch = 0.0f;
 
             if (inst != NULL) {
@@ -848,13 +1050,23 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                 }
             }
 
-            exact_in = (double)chunk_frames * (double)tempo + s->stretch_in_accum;
+            exact_in = (double)frames * (double)tempo + s->stretch_in_accum;
             want_in = (uint32_t)floor(exact_in);
             if (want_in > s->stretch_in_cap) want_in = s->stretch_in_cap;
-            s->stretch_in_accum = exact_in - (double)want_in;
 
-            got_in = lnv_rt_pull_stream_dev_rate_(s, dev.sample_rate, s->stretch_in_buf, want_in,
+            got_in = lnv_rt_pull_stream_dev_rate_(s, dev_rate, s->stretch_in_buf, want_in,
                                                   &consumed_src_frames, &reached_eos);
+            if (next_at <= full && s->rt_dev_frames < need) {
+                if (!fading) {
+                    frames = full;
+                    fade_end = UINT32_MAX;
+                    exact_in = (double)frames * (double)tempo + s->stretch_in_accum;
+                    want_in = (uint32_t)floor(exact_in);
+                    if (want_in > s->stretch_in_cap) want_in = s->stretch_in_cap;
+                }
+                next_at = fade_end;
+            }
+            s->stretch_in_accum = exact_in - (double)want_in;
             if (got_in < want_in) {
                 memset(s->stretch_in_buf + (size_t)got_in * (size_t)src_ch, 0,
                        (size_t)(want_in - got_in) * (size_t)src_ch * sizeof(float));
@@ -863,22 +1075,16 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
             silent_frames = (double)(want_in - got_in) / (double)tempo;
 
             if (inst != NULL) {
-                uint32_t in_lat = lnv_audio_stretch_inst_input_latency_(inst);
-                uint32_t out_lat = lnv_audio_stretch_inst_output_latency_(inst);
-                lnv_audio_stretch_inst_process_rt_(inst, s->stretch_in_buf, want_in, src_f32, chunk_frames);
-                /* Stretch latency on source-content timeline = inputLatency + outputLatency * tempo. */
-                extra_dsp_lat_ns += (((double)in_lat + (double)out_lat * (double)tempo) * 1e9)
-                                  / (double)dev.sample_rate;
-                held_frames += (double)in_lat / (double)tempo + (double)out_lat;
+                lnv_audio_stretch_inst_process_rt_(inst, s->stretch_in_buf, want_in, src_f32, frames);
             } else {
-                memset(src_f32, 0, (size_t)chunk_frames * (size_t)src_ch * sizeof(float));
+                memset(src_f32, 0, (size_t)frames * (size_t)src_ch * sizeof(float));
             }
 
-            produced = chunk_frames;
+            produced = frames;
             s->rt_frames_played += (uint64_t)consumed_src_frames;
             if (got_in > 0u) {
-                content_frames = chunk_frames;
-                s->rt_content_ns_exact += ((double)got_in * 1e9) / (double)dev.sample_rate;
+                content_frames = frames;
+                s->rt_content_ns_exact += ((double)got_in * 1e9) / (double)dev_rate;
                 eff_rate = (want_in > 0u) ? (tempo * ((float)got_in / (float)want_in)) : tempo;
             } else {
                 eff_rate = 0.0f;
@@ -886,15 +1092,21 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         } else
 #endif
         {
-            produced = lnv_rt_pull_stream_dev_rate_(s, dev.sample_rate, src_f32, chunk_frames,
+            produced = lnv_rt_pull_stream_dev_rate_(s, dev_rate, src_f32, frames,
                                                     &consumed_src_frames, &reached_eos);
-
-            if (produced < chunk_frames) {
+            if (next_at <= full && s->rt_dev_frames < need) {
+                if (!fading) {
+                    frames = full;
+                    fade_end = UINT32_MAX;
+                }
+                next_at = fade_end;
+            }
+            if (produced < frames) {
                 memset(src_f32 + (size_t)produced * (size_t)src_ch, 0,
-                       (size_t)(chunk_frames - produced) * (size_t)src_ch * sizeof(float));
+                       (size_t)(frames - produced) * (size_t)src_ch * sizeof(float));
             }
             if (s->rt_sim_rate > 0.0f) rate = s->rt_sim_rate;
-            silent_frames = (double)(chunk_frames - produced);
+            silent_frames = (double)(frames - produced);
             content_frames = produced;
 
             if (produced > 0u) {
@@ -902,103 +1114,208 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
                 if (s->resampler == NULL) {
                     s->rt_content_ns_exact += ((double)produced * 1e9 * (double)rate) / (double)s->source_spec.sample_rate;
                 } else {
-                    s->rt_content_ns_exact += ((double)produced * 1e9 * (double)rate) / (double)dev.sample_rate;
+                    s->rt_content_ns_exact += ((double)produced * 1e9 * (double)rate) / (double)dev_rate;
                 }
-                eff_rate = (produced == chunk_frames) ? rate : (rate * ((float)produced / (float)chunk_frames));
+                eff_rate = (produced == frames) ? rate : (rate * ((float)produced / (float)frames));
             }
         }
 
         /* Run stream-attached in-place DSPs (EQ, Limiter) in creation order. */
-        for (di = 0u; di < snap->stream_dsp_counts[i]; di++) {
-            LnvAudioDspRt_ *dsp = snap->stream_dsps[i][di];
+        for (di = 0u; di < snap->stream_dsp_counts[index]; di++) {
+            LnvAudioDspRt_ *dsp = snap->stream_dsps[index][di];
             if (dsp == NULL || lnv_atomic_load_u32(&dsp->bypass, LNV_ORDER_ACQUIRE) != 0u) continue;
             if (dsp->kind == LNV_AUDIO_DSP_EQ && dsp->eq != NULL) {
-                lnv_audio_eq_process_rt_(dsp->eq, src_f32, chunk_frames);
+                lnv_audio_eq_process_rt_(dsp->eq, src_f32, frames);
             } else if (dsp->kind == LNV_AUDIO_DSP_LIMITER && dsp->limiter != NULL) {
-                uint32_t la = lnv_atomic_load_u32(&dsp->limiter->lookahead_frames, LNV_ORDER_RELAXED);
-                lnv_audio_limiter_process_rt_(dsp->limiter, src_f32, chunk_frames);
-                extra_dsp_lat_ns += ((double)la * 1e9 * (double)rate) / (double)dev.sample_rate;
-                held_frames += (double)la;
+                lnv_audio_limiter_process_rt_(dsp->limiter, src_f32, frames);
             }
-        }
-
-        /* 5 ms linear gain ramp & stereo pan. */
-        g_cur = s->rt_gain_current;
-        if (s->rt_muted) {
-            g_step = (0.0f - g_cur) / ramp_frames;
-        } else {
-            g_step = (s->rt_gain_target - g_cur) / ramp_frames;
-        }
-        if (s->rt_pan > 0.0f) {
-            pan_l = 1.0f - s->rt_pan;
-            pan_r = 1.0f;
-        } else if (s->rt_pan < 0.0f) {
-            pan_l = 1.0f;
-            pan_r = 1.0f + s->rt_pan;
-        }
-
-        if (bus_buf != NULL) {
-            float target_g = s->rt_muted ? 0.0f : s->rt_gain_target;
-            float fade = 0.0f;
-            if (s->rt_dsps_empty && content_frames > 0u) {
-                s->rt_dsps_empty = false;
-                if (s->rt_fade_in < 1.0f) {
-                    double wait = held_frames + ((double)s->resampler_latency_frames * (double)dev.sample_rate)
-                                              / (double)s->source_spec.sample_rate;
-                    s->rt_fade_in = -(float)wait / ramp_frames;
-                }
-            }
-            for (f = 0u; f < chunk_frames; f++) {
-                if (g_step > 0.0f) {
-                    g_cur += g_step;
-                    if (g_cur > target_g) g_cur = target_g;
-                } else if (g_step < 0.0f) {
-                    g_cur += g_step;
-                    if (g_cur < target_g) g_cur = target_g;
-                }
-
-                /* The data after a seek may come some blocks later: the fade waits for it. After the end the DSPs
-                 * still give out what they hold. */
-                if (s->rt_fade_in < 1.0f && (f < content_frames || reached_eos)) {
-                    s->rt_fade_in += 1.0f / ramp_frames;
-                    if (s->rt_fade_in > 1.0f) s->rt_fade_in = 1.0f;
-                }
-                fade = s->rt_fade_in > 0.0f ? s->rt_fade_in : 0.0f;
-                lnv_rt_mix_frame_(src_f32 + (size_t)f * (size_t)src_ch, src_ch,
-                                  bus_buf + (size_t)f * (size_t)dev_ch, dev_ch,
-                                  g_cur * fade, pan_l, pan_r);
-            }
-            lnv_rt_mix_frame_(src_f32 + (size_t)(chunk_frames - 1u) * (size_t)src_ch, src_ch,
-                              last_frame, dev_ch, g_cur * fade, pan_l, pan_r);
-            lnv_rt_mix_cut_(s, bus_buf, chunk_frames, dev_ch, ramp_frames, last_frame);
-            s->rt_gain_current = g_cur;
-        }
-
-        /* Subtract resampler + stream DSP + downstream bus DSP latency from audible content_ns. */
-        {
-            double total_lat_ns = extra_dsp_lat_ns;
-            /* The silence after the end moves the clock on as if it were content. */
-            double tail_ns = (s->rt_tail_frames * 1e9 * (double)rate) / (double)dev.sample_rate;
-            uint32_t bus_lat_frames = lnv_rt_bus_chain_latency_frames_(snap, sb);
-            if (s->resampler_latency_frames > 0u) {
-                total_lat_ns += ((double)s->resampler_latency_frames * 1e9) / (double)s->source_spec.sample_rate;
-            }
-            if (bus_lat_frames > 0u) {
-                total_lat_ns += ((double)bus_lat_frames * 1e9 * (double)rate) / (double)dev.sample_rate;
-            }
-            if (reached_eos) {
-                /* The end is heard once enough silence has gone in to push out what the DSPs held. */
-                s->rt_tail_frames += silent_frames;
-                if (s->rt_tail_frames >= held_frames) lnv_rt_end_stream_(output, s);
-            } else if (silent_frames > 0.0) {
-                lnv_rt_count_underrun_(output, s);
-            }
-            lnv_rt_publish_audible_block_(s, device_frame_start, chunk_frames, dev.sample_rate,
-                                          start_content_ns + tail_ns - total_lat_ns,
-                                          reached_eos ? rate : eff_rate);
-            if (s->rt_state == LNV_AUDIO_STREAM_ENDED) s->rt_audible_ns = s->rt_content_ns_exact;
         }
     }
+    /* Stretch latency on the source-content timeline is inputLatency + outputLatency * tempo, the same thing. */
+    extra_dsp_lat_ns = (held_frames * (double)rate * 1e9) / (double)dev_rate;
+
+    if (next != NULL) {
+        /* If that is in a later block, its DSPs may have to start now all the same. */
+        next->rt_follow_at = next_at == UINT32_MAX ? UINT32_MAX : begin + next_at;
+        if (next_at <= full && !fading) {
+            s->rt_follow_out.pos_ns = 0.0;
+            s->rt_follow_out.len_ns = (double)next->rt_follow_overlap_ns;
+            s->rt_follow_out.curve = next->rt_follow_curve;
+            fade_from = next_at;
+        }
+    }
+    ended = fade_end <= full;
+    /* No frame comes out before the first one: `mute` <= `lead` <= `next_at`. */
+    LNV_ASSERT(mute <= frames && fade_from <= frames && begin + frames <= chunk_frames);
+
+    if (mute > 0u) memset(src_f32, 0, (size_t)mute * (size_t)src_ch * sizeof(float));
+    if (s->rt_follow_in.len_ns > 0.0) {
+        lnv_rt_follow_fade_(&s->rt_follow_in, false, src_f32 + (size_t)mute * (size_t)src_ch, src_ch, frames - mute, dev_rate);
+    }
+    if (s->rt_follow_out.len_ns > 0.0) {
+        lnv_rt_follow_fade_(&s->rt_follow_out, true, src_f32 + (size_t)fade_from * (size_t)src_ch, src_ch, frames - fade_from,
+                            dev_rate);
+    }
+
+    /* 5 ms linear gain ramp & stereo pan. */
+    g_cur = s->rt_gain_current;
+    if (s->rt_muted) {
+        g_step = (0.0f - g_cur) / ramp_frames;
+    } else {
+        g_step = (s->rt_gain_target - g_cur) / ramp_frames;
+    }
+    if (s->rt_pan > 0.0f) {
+        pan_l = 1.0f - s->rt_pan;
+        pan_r = 1.0f;
+    } else if (s->rt_pan < 0.0f) {
+        pan_l = 1.0f;
+        pan_r = 1.0f + s->rt_pan;
+    }
+
+    if (bus_buf != NULL) {
+        float *row = bus_buf + (size_t)begin * (size_t)dev_ch;
+        float target_g = s->rt_muted ? 0.0f : s->rt_gain_target;
+        float fade = 0.0f;
+        if (s->rt_dsps_empty && content_frames > 0u) {
+            s->rt_dsps_empty = false;
+            if (s->rt_fade_in < 1.0f) {
+                double wait = held_frames + ((double)s->resampler_latency_frames * (double)dev_rate)
+                                          / (double)s->source_spec.sample_rate;
+                s->rt_fade_in = -(float)wait / ramp_frames;
+            }
+        }
+        for (f = 0u; f < frames; f++) {
+            if (g_step > 0.0f) {
+                g_cur += g_step;
+                if (g_cur > target_g) g_cur = target_g;
+            } else if (g_step < 0.0f) {
+                g_cur += g_step;
+                if (g_cur < target_g) g_cur = target_g;
+            }
+
+            /* The data after a seek may come some blocks later: the fade waits for it. After the end the DSPs
+             * still give out what they hold. */
+            if (s->rt_fade_in < 1.0f && (f < content_frames || reached_eos)) {
+                s->rt_fade_in += 1.0f / ramp_frames;
+                if (s->rt_fade_in > 1.0f) s->rt_fade_in = 1.0f;
+            }
+            fade = s->rt_fade_in > 0.0f ? s->rt_fade_in : 0.0f;
+            lnv_rt_mix_frame_(src_f32 + (size_t)f * (size_t)src_ch, src_ch,
+                              row + (size_t)f * (size_t)dev_ch, dev_ch,
+                              g_cur * fade, pan_l, pan_r);
+        }
+        if (frames == full && frames > 0u && !ended) {
+            lnv_rt_mix_frame_(src_f32 + (size_t)(frames - 1u) * (size_t)src_ch, src_ch,
+                              last_frame, dev_ch, g_cur * fade, pan_l, pan_r);
+        }
+        s->rt_gain_current = g_cur;
+    }
+
+    /* Subtract resampler + stream DSP + downstream bus DSP latency from audible content_ns. */
+    {
+        double total_lat_ns = extra_dsp_lat_ns;
+        /* The silence after the end moves the clock on as if it were content. */
+        double tail_ns = (s->rt_tail_frames * 1e9 * (double)rate) / (double)dev_rate;
+        uint32_t bus_lat_frames = lnv_rt_bus_chain_latency_frames_(snap, sb);
+        if (s->resampler_latency_frames > 0u) {
+            total_lat_ns += ((double)s->resampler_latency_frames * 1e9) / (double)s->source_spec.sample_rate;
+        }
+        if (bus_lat_frames > 0u) {
+            total_lat_ns += ((double)bus_lat_frames * 1e9 * (double)rate) / (double)dev_rate;
+        }
+        if (reached_eos) {
+            /* The end is heard once enough silence has gone in to push out what the DSPs held. */
+            s->rt_tail_frames += silent_frames;
+            if (s->rt_tail_frames >= held_frames) lnv_rt_end_stream_(output, s);
+        } else if (silent_frames > 0.0) {
+            lnv_rt_count_underrun_(output, s);
+        }
+        if (ended) {
+            /* What the DSPs still hold is not heard any more. */
+            double behind_ns = extra_dsp_lat_ns - (s->rt_tail_frames * 1e9 * (double)rate) / (double)dev_rate;
+            if (behind_ns > 0.0) s->rt_content_ns_exact -= behind_ns;
+            if (s->rt_content_ns_exact < s->rt_audible_ns) s->rt_content_ns_exact = s->rt_audible_ns;
+            lnv_rt_end_stream_(output, s);
+        }
+        if (s->rt_state == LNV_AUDIO_STREAM_ENDED) {
+            if (next != NULL || ended || s->rt_follow_out.len_ns > 0.0) {
+                s->rt_follow_over = true;
+                memset(last_frame, 0, sizeof(last_frame)); /* a stop has nothing left to fade out */
+            }
+            if (next != NULL && next->rt_follow_at > chunk_frames) next->rt_follow_at = chunk_frames;
+        }
+        heard_ns = start_content_ns + tail_ns - total_lat_ns;
+        heard_rate = reached_eos ? rate : eff_rate;
+    }
+
+done:
+    lnv_rt_publish_audible_block_(s, device_frame_start + begin, frames > 0u ? frames : 1u, dev_rate, heard_ns, heard_rate);
+    if (s->rt_state == LNV_AUDIO_STREAM_ENDED) s->rt_audible_ns = s->rt_content_ns_exact;
+    if (bus_buf != NULL) lnv_rt_mix_cut_(s, bus_buf, chunk_frames, dev_ch, ramp_frames, last_frame);
+}
+
+/* The streams of `waiting` (bits of snap->streams), each after the one it waits for, whose own word on that is taken
+ * and not the hint of the other side. All of them come up once, unless they wait for each other in a ring, which the
+ * owner refuses: those stay silent. */
+static void lnv_rt_render_waiting_(LnvAudioOutput *output, const LnvAudioGraphSnapshot_ *snap, uint64_t waiting,
+                                   uint32_t chunk_frames, uint64_t device_frame_start, float ramp_frames)
+{
+    uint8_t order[LNV_AUDIO_MAX_STREAMS];
+    uint8_t first[LNV_AUDIO_MAX_STREAMS] = { 0u }; /* what waits for a stream: index + 1, */
+    uint8_t other[LNV_AUDIO_MAX_STREAMS];          /* and what waits for the same one */
+    uint32_t count = 0u;
+    uint32_t i;
+    uint32_t k;
+    for (i = 0u; i < snap->stream_count; i++) {
+        if (((waiting >> i) & 1u) == 0u) continue;
+        for (k = 0u; k < snap->stream_count; k++) {
+            if (snap->streams[k] != NULL && snap->streams[k]->handle_id == snap->streams[i]->rt_follow_prev) break;
+        }
+        if (k < snap->stream_count && ((waiting >> k) & 1u) != 0u) {
+            other[i] = first[k];
+            first[k] = (uint8_t)(i + 1u);
+        } else {
+            order[count++] = (uint8_t)i;
+        }
+    }
+    for (i = 0u; i < count; i++) {
+        lnv_rt_render_stream_(output, snap, order[i], chunk_frames, device_frame_start, ramp_frames);
+        for (k = first[order[i]]; k != 0u; k = other[k - 1u]) order[count++] = (uint8_t)(k - 1u);
+    }
+}
+
+static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
+                                       const LnvAudioGraphSnapshot_ *snap,
+                                       unsigned char *dst_bytes,
+                                       uint32_t chunk_frames,
+                                       uint64_t device_frame_start)
+{
+    LnvAudioSpec dev = output->chain_info.device_spec;
+    uint32_t dev_ch = dev.channels;
+    uint32_t dev_samples = chunk_frames * dev_ch;
+    float ramp_frames = (float)dev.sample_rate * (LNV_AUDIO_GAIN_RAMP_MS * 0.001f);
+    uint64_t waiting = 0u; /* bits of snap->streams */
+    LNV_STATIC_ASSERT(LNV_AUDIO_MAX_STREAMS <= 64u, "one bit for each stream");
+    uint32_t i;
+
+    if (ramp_frames < 1.0f) ramp_frames = 1.0f;
+
+    /* 1. Zero active bus scratch buffers. */
+    for (i = 0u; i < snap->bus_count; i++) {
+        uint32_t bidx = snap->bus_order[i];
+        if (output->bus_scratch[bidx] != NULL) {
+            memset(output->bus_scratch[bidx], 0, (size_t)dev_samples * sizeof(float));
+        }
+    }
+
+    /* 2. Render every stream into its bus. One that waits for another comes after it, because that one says at which
+     * frame it begins, and because a stream shorter than this block may have a follower of its own. */
+    for (i = 0u; i < snap->stream_count; i++) {
+        if (snap->streams[i] == NULL) continue;
+        if (snap->streams[i]->rt_follow_prev != 0u) waiting |= (uint64_t)1u << i;
+        else lnv_rt_render_stream_(output, snap, i, chunk_frames, device_frame_start, ramp_frames);
+    }
+    if (waiting != 0u) lnv_rt_render_waiting_(output, snap, waiting, chunk_frames, device_frame_start, ramp_frames);
 
     /* 3. Process buses in topological child -> parent order (master bus 0 is always last). */
     for (i = 0u; i < snap->bus_count; i++) {
@@ -1112,11 +1429,15 @@ void lnv_audio_rt_render_(LnvAudioOutput *output,
     uint32_t dev_frame_bytes;
     uint32_t offset = 0u;
     uint64_t cseq;
+    size_t cmd_count;
 
     if (output == NULL || out_pcm == NULL || frame_count == 0u) return;
 
     lnv_audio_rt_thread_enter_();
 
+    /* Counted before the graph is read: the streams of these commands are in it. One that is sent in between, for a
+     * stream made in between, would find none and be lost; it waits for the next block. */
+    cmd_count = lnv_spsc_ring_count(&output->cmd_ring);
     snap = (const LnvAudioGraphSnapshot_ *)lnv_atomic_load_ptr(&output->active_graph, LNV_ORDER_ACQUIRE);
     dev = output->chain_info.device_spec;
     dev_frame_bytes = lnv_audio_format_bytes_(dev.format) * dev.channels;
@@ -1131,7 +1452,7 @@ void lnv_audio_rt_render_(LnvAudioOutput *output,
         return;
     }
 
-    lnv_rt_drain_commands_(output, snap);
+    lnv_rt_drain_commands_(output, snap, cmd_count);
 
     while (offset < frame_count) {
         uint32_t chunk = frame_count - offset;

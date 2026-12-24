@@ -1537,6 +1537,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_audio_stream_follow",
+          "header": "lunivect/audio.h",
+          "signature": "LNV_API LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, LnvAudioStream prev, const LnvAudioStreamFollowDesc *desc);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_audio_bus_create",
           "header": "lunivect/audio.h",
           "signature": "LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc, LnvAudioBus *out_bus);",
@@ -1772,6 +1778,16 @@
         },
         {
           "name": "LnvAudioStreamDesc",
+          "header": "lunivect/audio.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvAudioFadeCurve",
+          "header": "lunivect/audio.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvAudioStreamFollowDesc",
           "header": "lunivect/audio.h",
           "stability": "stable"
         },
@@ -2048,6 +2064,18 @@
           "name": "LNV_AUDIO_EVENT_STREAM_ENDED",
           "header": "lunivect/audio.h",
           "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_AUDIO_FADE_EQUAL_POWER",
+          "header": "lunivect/audio.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_AUDIO_FADE_LINEAR",
+          "header": "lunivect/audio.h",
+          "value": "1u",
           "stability": "stable"
         },
         {
@@ -11707,11 +11735,6 @@
           "stability": "experimental"
         },
         {
-          "name": "LnvAudioFadeCurve",
-          "header": "lunivect/media.h",
-          "stability": "experimental"
-        },
-        {
           "name": "LnvMediaPlayerItemDesc",
           "header": "lunivect/media.h",
           "stability": "experimental"
@@ -12525,18 +12548,6 @@
           "name": "LNV_MEDIA_PLAYER_LOOP",
           "header": "lunivect/media.h",
           "value": "(1u << 2)",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_AUDIO_FADE_EQUAL_POWER",
-          "header": "lunivect/media.h",
-          "value": "0u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_AUDIO_FADE_LINEAR",
-          "header": "lunivect/media.h",
-          "value": "1u",
           "stability": "experimental"
         }
       ]

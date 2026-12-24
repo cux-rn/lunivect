@@ -572,6 +572,7 @@ if(TARGET Lunivect::Audio)
         audio/audio_main.c
         audio/test_audio.c
         audio/test_audio_dsp.c
+        audio/test_audio_follow.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_audio_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/audio")
     target_link_libraries(lnv_audio_tests PRIVATE Lunivect::Audio)
@@ -588,6 +589,10 @@ if(TARGET Lunivect::Audio)
         add_test(NAME audio.${suite} COMMAND lnv_audio_tests audio.${suite}.)
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
     endforeach()
+    # Two entries: under a sanitizer all of it in one process could come close to the time limit.
+    add_test(NAME audio.follow COMMAND lnv_audio_tests audio.follow. --skip=audio.follow.random)
+    add_test(NAME audio.follow_random COMMAND lnv_audio_tests audio.follow.random)
+    set_tests_properties(audio.follow audio.follow_random PROPERTIES TIMEOUT 120 LABELS "unit")
 
     # Dedicated C++17 real-time callback safety probe (global operator new/delete + LnvAllocator + log sink).
     add_executable(lnv_audio_rt_probe audio/test_audio_rt_probe.cpp)

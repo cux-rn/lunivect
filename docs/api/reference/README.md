@@ -13,7 +13,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [ext_model_import](ext_model_import.md) | `ext/model_import.h` | 5 |
 | [text](text.md) | `text.h` | 30 |
 | [animation](animation.md) | `animation.h` | 59 |
-| [audio](audio.md) | `audio.h` | 46 |
+| [audio](audio.md) | `audio.h` | 47 |
 | [media](media.md) | `media.h`, `media_ui.h` | 71 |
 | [platform](platform.md) | `fs_watch.h`, `media_controls.h`, `platform.h`, `platform_android.h` | 109 |
 | [image](image.md) | `image.h`, `image_provider.h` | 17 |
