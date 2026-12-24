@@ -629,7 +629,7 @@ LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFi
 
 不在任务书的必做项里，**建议做**。
 
-- 应用自己写不出正确的：名字不合法的条目列目录时看不到，文件夹就永远不空；先查“是不是链接”再进去删，中间被换成链接就会删到别处。这个漏洞 Rust 标准库出过（[CVE-2022-21658](https://blog.rust-lang.org/2022/01/20/cve-2022-21658.html)）。实测 Windows 上文件夹打开之后仍然可以被改名、原处换成目录联接；按路径删就删到了联接的目标，相对句柄删没有事。
+- 应用自己写不出正确的：名字不合法的条目列目录时看不到，文件夹就永远不空；先查“是不是链接”再进去删，中间被换成链接就会删到别处。这个漏洞 Rust 标准库出过（[CVE-2022-21658](https://github.com/rust-lang/rust/security/advisories/GHSA-r9cc-f5pr-p3j2)）。实测 Windows 上文件夹打开之后仍然可以被改名、原处换成目录联接；按路径删就删到了联接的目标，相对句柄删没有事。
 - 坏处：一个传错的路径就能删掉很多东西。所以单独一个函数，不做成 `lnv_fs_remove` 的标志；拒绝空路径、`.`、`..`、根目录、盘符和共享的根；用户要删的东西走回收站（§8.2）。
 
 ```c
@@ -777,3 +777,402 @@ LNV_API int lnv_str_cmp_natural(LnvStr a, LnvStr b);
 
 - 数字串先去掉前导零，再比长度，再逐位比，不会溢出。
 - 资源管理器（`StrCmpLogicalW`）把“李”排在“张”前面（实测，按拼音），这里按码位，“张”在前。按语言排序对应 Qt 的 `QCollator`，要用系统的排序函数，每个系统不同，应当放在 Platform。它不在本文范围，见 §14 第 8 条。
+
+## 6. URL
+
+### 6.1 拆分
+
+按 [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986.html) 的语法，不分配内存，结果是指向原串的片段，都没有解码。
+
+```c
+#define LNV_URL_MAX_BYTES (1024u * 1024u)
+
+typedef uint32_t LnvUrlFlags;
+#define LNV_URL_HAS_AUTHORITY 0x01u   /* "//" was there, even if the host is empty (file:///a) */
+#define LNV_URL_HAS_USERINFO  0x02u
+#define LNV_URL_HAS_PORT      0x04u   /* `port` is a number; "host:" has none */
+#define LNV_URL_HAS_QUERY     0x08u   /* "a?" has an empty query, "a" has none */
+#define LNV_URL_HAS_FRAGMENT  0x10u
+#define LNV_URL_HOST_IPV6     0x20u   /* `host` was in brackets, which are not part of it */
+#define LNV_URL_HOST_UNICODE  0x40u   /* `host` contains letters outside ASCII, see 6.2 */
+
+typedef struct LnvUrl {
+    LnvUrlFlags flags;
+    LnvStr scheme;       /* without ':'; empty: a relative reference */
+    LnvStr userinfo;
+    LnvStr host;
+    LnvStr path;
+    LnvStr query;        /* without '?' */
+    LnvStr fragment;     /* without '#' */
+    uint16_t port;       /* 0 without LNV_URL_HAS_PORT; the usual port of a scheme is not filled in */
+} LnvUrl;
+
+/**
+ * Split a URL or a relative reference. Nothing is decoded or changed.
+ * Characters outside ASCII are accepted if they are valid UTF-8 (people paste them); everything else the RFC forbids is
+ * an error: spaces, control characters, '\', '%' without two hex digits, a port above 65535.
+ * "C:/music" is a valid URL with the scheme "C": when a text can be a path or a URL, test for a path first
+ * (lnv_file_path_is_absolute).
+ * @thread any-thread
+ * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_LIMIT_EXCEEDED (longer than LNV_URL_MAX_BYTES), LNV_ERR_INVALID_ARGUMENT.
+ * @ownership The parts are borrowed from `text`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);
+
+/** Compare the scheme without regard to case: lnv_url_scheme_is(&u, "https"). @thread any-thread @ownership Borrows both. @return true if equal. */
+LNV_API bool lnv_url_scheme_is(const LnvUrl *url, const char *scheme);
+
+/**
+ * The address that `reference` means on the page `base` (RFC 3986 section 5.2, strict): ("http://a/b/c?x", "../g") ->
+ * "http://a/g".
+ * @thread any-thread
+ * @param base Must have a scheme.
+ * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (`base` has no scheme), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Writes `out`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out);
+```
+
+- **拒绝 `\`**：浏览器把 `https://good.com\@evil.com` 里的 `\` 当 `/`，按 RFC 写的解析器不这么看，两边看到的主机不同，检查就会被绕过。报错最安全。
+- 方括号里只检查字符，是不是有效的 IPv6 地址由联网的一方判断。
+
+### 6.2 国际化域名
+
+**原样保留，并置 `LNV_URL_HOST_UNICODE`；不做 Punycode。**
+
+- 显示、编辑、交给浏览器打开都不需要转换。需要转换的只有真正去连接的一方，`Ext::Net` 用的是系统的网络库，由它转换或拒绝。
+- 自己做要带 IDNA 的映射表（几十 KB）并随 Unicode 更新，不符合“按需付体积”。
+- 长得像的字符（西里尔字母的 `а`）是显示安全问题。标志位让应用知道这个主机名要小心。
+
+### 6.3 百分号编码与查询串
+
+```c
+#define LNV_URL_KEEP_SLASH    0x1u   /* encode: leave '/' as it is, for a whole path */
+#define LNV_URL_PLUS_IS_SPACE 0x2u   /* decode: '+' means a space, as in the query of a web form */
+
+/** Append `text` to `out` with everything but A-Z a-z 0-9 - . _ ~ written as %XX. Good for any part of a URL. @thread owner-thread (`out` is unsynchronized) @ownership Borrows `text`, appends to `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW; on failure `out` is unchanged. @stability experimental */
+LNV_API LnvResult lnv_url_append_encoded(LnvStrBuf *out, LnvStr text, uint32_t flags);
+
+/** Replace %XX by the byte it stands for. @thread any-thread @ownership Borrows `text`, writes `out`. @return LNV_OK, LNV_ERR_PARSE ('%' without two hex digits), LNV_ERR_INVALID_DATA (the result is not valid UTF-8 or contains U+0000), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY. @stability experimental */
+LNV_API LnvResult lnv_url_decode(LnvStr text, uint32_t flags, LnvStrBuf *out);
+
+/** Take the next "name=value" off the front of `*query`, not decoded; empty ones ("a&&b") are skipped, "a" has an empty value. @thread any-thread @ownership The parts are borrowed from `*query`. @return false when there is no more. @stability experimental */
+LNV_API bool lnv_url_next_param(LnvStr *query, LnvStr *out_name, LnvStr *out_value);
+```
+
+例子：
+
+```c
+LnvUrl u;
+LnvStr name, value, rest;
+if (lnv_url_parse(lnv_str_from_cstr(link), &u) != LNV_OK || !lnv_url_scheme_is(&u, "https")) return;
+rest = u.query;
+while (lnv_url_next_param(&rest, &name, &value)) {
+    if (lnv_str_eq(name, LNV_STR("q")) && lnv_url_decode(value, LNV_URL_PLUS_IS_SPACE, &text) == LNV_OK)
+        search(lnv_strbuf_cstr(&text));
+}
+```
+
+### 6.4 `file:` 与本地路径
+
+```c
+#define LNV_URL_ALLOW_NETWORK 0x4u
+
+/**
+ * "C:/a b.txt" -> "file:///C:/a%20b.txt"; "//server/share/x" -> "file://server/share/x"; "/a" -> "file:///a".
+ * @thread any-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not absolute, invalid UTF-8, U+0000), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `path`, writes `out`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);
+
+/**
+ * The reverse, normalized and with '/'. The host may be missing, empty or "localhost".
+ * Windows: another host is a network share ("//server/share/x"). Opening one sends the user's sign-in to that server, so
+ * it is refused unless `flags` has LNV_URL_ALLOW_NETWORK; do not set it for addresses that come from a document.
+ * The result can be any file of this computer: whether the URL may be used at all is for the caller to decide.
+ * @thread any-thread
+ * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (not a file: URL, or the path is not absolute),
+ *         LNV_ERR_UNSUPPORTED (another host), LNV_ERR_INVALID_DATA (an encoded '/', on Windows also '\', U+0000, or not
+ *         UTF-8 after decoding), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `url`, writes `out`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out);
+```
+
+- 依据 [RFC 8089](https://www.rfc-editor.org/rfc/rfc8089.html)。旧写法 `file:////server/share` 当作网络共享；`file:///C|/x` 拒绝。
+- 查询和片段忽略：文件名里的 `?`、`#` 必须已经编码。
+- 拖放的 `text/uri-list` 改用这个编码函数，编码的字符集合与现在相同。`lnv_image_fetch_file` 改为先解析再解码：`file:///my%20cover.png` 现在找的是名字里真的有 `%20` 的文件。
+
+## 7. 文件类型
+
+```c
+#define LNV_MIME_SNIFF_BYTES 512u   /* the start of a file that lnv_mime_from_data can make use of */
+
+/** By the extension of a file name or path, without regard to case: "a.JPG" -> "image/jpeg". @thread any-thread @ownership Borrows `name`; the result has static storage. @return A MIME type, or NULL if the extension is not in the table. @stability experimental */
+LNV_API const char *lnv_mime_from_name(LnvStr name);
+
+/** By the first bytes; pass LNV_MIME_SNIFF_BYTES or the whole file if it is shorter. Text is "text/plain" in any encoding without binary bytes. @thread any-thread @ownership Borrows `data`; the result has static storage. @return A MIME type, or NULL for unknown binary data and for no data. @stability experimental */
+LNV_API const char *lnv_mime_from_data(const void *data, size_t size);
+
+/**
+ * By both. The contents decide; the name only picks the exact type where the contents cannot tell (a .docx is a ZIP
+ * file, JSON is text, audio and video share the MP4 container). A file whose contents contradict its name gets the type
+ * of its contents: "photo.png" with JPEG data is "image/jpeg", with unknown data NULL.
+ * A hint for icons, filters and choosing a reader. Not a safety check: the reader still has to validate the file.
+ * @thread any-thread
+ * @ownership Borrows both; the result has static storage.
+ * @return A MIME type or NULL.
+ * @stability experimental
+ */
+LNV_API const char *lnv_mime_detect(LnvStr name, const void *data, size_t size);
+```
+
+例子：
+
+```c
+if (e.type == LNV_FILE_TYPE_FILE) {
+    const char *mime = lnv_mime_from_name(lnv_str_make(e.name, e.name_len));   /* for a long list: no file is opened */
+    icon = mime == NULL ? ICON_FILE : strncmp(mime, "image/", 6) == 0 ? ICON_IMAGE : strncmp(mime, "audio/", 6) == 0 ? ICON_AUDIO : ICON_FILE;
+}
+```
+
+- **表里有什么**（约 70 个扩展名、30 个文件头）：框架自己能读的（PNG、JPEG、WAV、FLAC、MP3、Ogg、MP4/M4A、AAC、IVF、SRT、VTT、TTF/OTF/TTC、glTF、OBJ），计划要读的（GIF、WebP、BMP、ICO、TIFF、AVIF、HEIC、SVG），以及到处都会碰到的（MKV/WebM、MOV、AVI、WOFF/WOFF2、ZIP、7z、RAR、gzip、xz、bzip2、zstd、tar、PDF、Office 和 EPUB、纯文本、Markdown、CSV、JSON、XML、HTML、CSS、JS、YAML）。新的条目要有框架内的读者，或者在至少两类软件里用得到。
+- 判断文本用 [WHATWG](https://mimesniff.spec.whatwg.org/) §3 的“二进制字节”定义，并认 UTF-8、UTF-16 的字节顺序标记。所以 GBK 的歌词文件也是 `text/plain`，编码是另一回事。
+- **不从内容判断 HTML、XML、脚本**，只认扩展名。同一份规范 §7.2 也要求这样：把普通文本当网页打开有安全风险。
+- MP3 没有 ID3 标签时只有 11 位同步标记，太容易认错，名字也是 `.mp3` 才算。
+- 没有 `is_image` 之类的函数，比较 `image/` 前缀即可。
+- 表是只读数据，不含指针，不需要启动时初始化。图片和媒体模块仍用自己的判断来选解码器；加一个测试，保证它们能解码的样例在这里也认得出。
+
+不读系统注册表和 `/usr/share/mime`：结果会随机器而变，而且启动时要读文件。
+
+## 8. 常用文件夹与回收站（Platform）
+
+### 8.1 常用文件夹
+
+```c
+/* include/lunivect/folders.h */
+typedef uint32_t LnvFolder;
+#define LNV_FOLDER_CONFIG     1u    /* settings of the application */
+#define LNV_FOLDER_DATA       2u    /* everything else it keeps: databases, downloaded models */
+#define LNV_FOLDER_CACHE      3u    /* can be deleted at any time */
+#define LNV_FOLDER_TEMP       4u
+#define LNV_FOLDER_HOME       5u
+#define LNV_FOLDER_DESKTOP    6u
+#define LNV_FOLDER_DOCUMENTS  7u
+#define LNV_FOLDER_DOWNLOADS  8u
+#define LNV_FOLDER_MUSIC      9u
+#define LNV_FOLDER_PICTURES   10u
+#define LNV_FOLDER_VIDEOS     11u
+#define LNV_FOLDER_PROGRAM    12u   /* where the executable is; macOS: the Resources folder of the application bundle */
+
+/**
+ * Path of a well-known folder: absolute, with '/', none at the end. The folder may not exist yet; before writing to
+ * CONFIG, DATA or CACHE call lnv_fs_make_dir with LNV_FS_PARENTS | LNV_FS_PRIVATE.
+ * @thread any-thread (Android: platform thread)
+ * @param platform Needed on Android only; may be NULL elsewhere.
+ * @param app_id   The app_id of LnvAppDesc ("com.example.player"). CONFIG, DATA and CACHE get a folder of this name;
+ *                 ignored for the others. One plain folder name.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND (the user has no such folder), LNV_ERR_UNSUPPORTED (this system has none),
+ *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (the path is not valid Unicode), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_IO.
+ * @ownership Borrows `platform` and `app_id`, writes `out`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const char *app_id, LnvStrBuf *out);
+```
+
+`app_id` 由函数拼进去，不留给应用拼：Windows 上 `DATA` 和 `CACHE` 的上级是同一个文件夹，各自拼名字会混在一起。
+
+| | Windows（`SHGetKnownFolderPath`） | macOS（[`sysdir`](https://keith.github.io/xcode-man-pages/sysdir.3.html)，不需要额外的框架） | Linux | Android |
+|---|---|---|---|---|
+| `CONFIG` | `RoamingAppData/<id>` | `~/Library/Application Support/<id>` | [`$XDG_CONFIG_HOME`](https://specifications.freedesktop.org/basedir/latest/) 或 `~/.config`，加 `/<id>` | `internalDataPath` |
+| `DATA` | `LocalAppData/<id>/data` | 同上 | `$XDG_DATA_HOME` 或 `~/.local/share` | `internalDataPath` |
+| `CACHE` | `LocalAppData/<id>/cache` | `~/Library/Caches/<id>` | `$XDG_CACHE_HOME` 或 `~/.cache` | `Context.getCacheDir()` |
+| `TEMP` | `GetTempPath2W`，没有时 `GetTempPathW` | `confstr(_CS_DARWIN_USER_TEMP_DIR)` | `$TMPDIR` 或 `/tmp` | 同 `CACHE` |
+| 桌面、文档、下载等 | 对应的已知文件夹 | `sysdir` | `user-dirs.dirs` | `LNV_ERR_UNSUPPORTED`，用文件选择框 |
+| `PROGRAM` | `GetModuleFileNameW` | `_NSGetExecutablePath`，在 `.app` 里换成 `Resources` | `/proc/self/exe` | `LNV_ERR_UNSUPPORTED` |
+
+- XDG 变量里的相对路径按规范当作没有设置。`user-dirs.dirs` 自己解析：只认 `XDG_…_DIR="$HOME/…"` 和 `="/…"` 两种行，不执行脚本；指向家目录本身表示用户关掉了这一项，返回 `LNV_ERR_NOT_FOUND`。文件的确切写法[项目页面](https://wiki.freedesktop.org/Software/xdg-user-dirs/)没有写全，实现时以 `xdg-user-dirs` 的源码为准。
+- 任务书没有列的 `HOME`、`MUSIC`、`PICTURES`、`VIDEOS`、`PROGRAM`：前四个每个系统只多一行表；`PROGRAM` 是应用找自己资源文件的起点，现在每个应用都要自己写三份。
+- `lnv_platform_android_app_data_dir` 保留，这里调用它。
+- macOS、iOS 的各项都没有核实；iOS 随 `T7-IOS-01` 验证。
+
+### 8.2 回收站
+
+**建议做，放在最后一个 PR**，可以单独砍掉。
+
+- 好处：用户在应用里点“删除”时应该能找回来，播放器、图片、笔记、IDE 都需要。每个系统的做法不同，Linux 上要按规范写三步文件操作，应用很难写对。
+- 坏处：约 3 KB 代码；Windows 要用 COM；Linux 只能自己实现规范。
+
+```c
+/**
+ * Move a file or folder to the trash of the user. Never deletes for good: where there is no trash (many network
+ * drives, Android) it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the application can then ask the user.
+ * Shows no dialog.
+ * @thread any-thread (blocks)
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows),
+ *         LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ * @ownership Borrows `path`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_move_to_trash(const char *path);
+```
+
+- **Windows**：[`IFileOperation`](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags)，`FOFX_RECYCLEONDELETE`、`FOFX_ADDUNDORECORD`、`FOFX_EARLYFAILURE`、`FOF_NO_UI`，在自己的 STA 线程上。放不进回收站时系统默认会直接删除；用进度接收器的 `PreDeleteItem` 能不能在那之前拦下来，**没有核实**，这是动手前的第一个探针。拦不住就先查这个卷有没有回收站，没有就返回 `LNV_ERR_UNSUPPORTED`。
+- **macOS**：`NSFileManager trashItemAtURL:`（没有核实）。
+- **Linux**：[freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)：先独占新建 `.trashinfo`，再改名移入；别的卷用该卷顶层的 `.Trash/$uid`（检查不是链接、有粘滞位）或 `.Trash-$uid`，都不行就返回 `LNV_ERR_UNSUPPORTED`，不跨卷复制。
+
+## 9. 错误码与上限
+
+### 9.1 错误码
+
+新增一个：
+
+```c
+    X(LNV_ERR_NO_SPACE, -20, "no space left on the volume")
+```
+
+磁盘满是用户自己能解决的错误，必须和别的读写错误分开说。现有的码里没有合适的：`LNV_ERR_IO` 太笼统，`LNV_ERR_LIMIT_EXCEEDED` 在同一个函数里已经表示路径太长。只在列表末尾加一项，不影响已有的值。
+
+文件函数的换算（Windows 错误号；POSIX errno）：
+
+| 结果 | Windows | POSIX |
+|---|---|---|
+| `NOT_FOUND` | 2、3、53、67 | `ENOENT` |
+| `ACCESS_DENIED` | 5、19 | `EACCES`、`EPERM`、`EROFS` |
+| `BUSY` | 32、33、303、1224 | `EBUSY`、`ETXTBSY` |
+| `ALREADY_EXISTS` | 80、183 | `EEXIST` |
+| `PRECONDITION`（种类不对，文件夹不空） | 145、267 | `ENOTDIR`、`EISDIR`、`ENOTEMPTY`、`ELOOP` |
+| `UNSUPPORTED` | 1、17、50 | `EXDEV`、`ENOTSUP`、`EOPNOTSUPP` |
+| `NO_SPACE` | 39、112、223、1295 | `ENOSPC`、`EDQUOT`、`EFBIG` |
+| `INVALID_ARGUMENT` | 87、123 | `EINVAL`、`EILSEQ` |
+| `LIMIT_EXCEEDED` | 4、206 | `ENAMETOOLONG`、`EMFILE`、`ENFILE` |
+| `OUT_OF_MEMORY` | 8、14 | `ENOMEM` |
+| `CANCELLED` | 1235 | — |
+| `IO` | 其余 | 其余 |
+
+已有的 `lnv_fs_read_all` 等函数保持原来的换算（“正被别的程序使用”是 `ACCESS_DENIED`），它们的头注释已经是稳定承诺。`EINTR` 在内部重试。
+
+### 9.2 上限
+
+| 上限 | 默认 | 可以调到 | 超出时 |
+|---|---|---|---|
+| JSON 原文 | 16 MiB | 1 GiB | `LIMIT_EXCEEDED`，分配之前 |
+| JSON 深度（读） | 64 | 1024 | 同上，带位置 |
+| JSON 值和键的总数 | 1 048 576 | 67 108 864 | 同上，分配之前 |
+| JSON 数字的长度 | 127 字符 | — | `LIMIT_EXCEEDED`，带位置 |
+| JSON 深度（写） | 64 | — | `LIMIT_EXCEEDED` |
+| 路径 | 4096 字节 | — | `LIMIT_EXCEEDED` |
+| 删除文件夹的深度 | 128 | — | `LIMIT_EXCEEDED`，已经删掉的不恢复 |
+| URL | 1 MiB | — | `LIMIT_EXCEEDED` |
+| 识别类型时看的字节 | 512 | — | 后面的不看 |
+| `user-dirs.dirs` | 64 KiB | — | 当作没有 |
+
+## 10. 体积
+
+**没用到的部分为零**，靠四条，都已经是仓库的规矩：
+
+1. 每个函数单独成段，发布版由链接器去掉没有引用的（MSVC `/Gy` + `/OPT:REF`，ELF `--gc-sections`，Apple `-dead_strip`）。实测：只调用 `lnv_version` 的程序静态链接现在的 `lunivect_core.lib`，10.5 KB，里面没有任何 `lnv_json`、`lnv_settings`、`lnv_fs` 符号；用了 `lnv_fs_read_all` 的是 16.5 KB，仍然没有 JSON。
+2. 没有启动时初始化，没有把所有功能登记在一起的表。MIME 表只有 `mime.c` 引用。
+3. 读和写、复制和删除文件夹分成不同的源文件，互不引用。
+4. `shell32`、`ole32` 只由 Platform 的 `folders.c`、`trash_win32.c` 引用。
+
+动态库 `liblunivect` 导出全部函数，会增加下表的总和。
+
+预算（x64、MSVC Release，代码加只读数据）。参照：现在的 `core_json_internal.c` 775 行是 7.2 KB 代码，`fs.c` 的 Windows 部分是 7.0 KB。
+
+| 部分 | 预算 | 说明 |
+|---|---|---|
+| JSON 读 | 6.5 KB | 取代现有的 7.2 KB（读写合计） |
+| JSON 写 | 3 KB | 已经用设置存储的程序，读写合计净增不超过 2.5 KB |
+| 路径转换、文件信息、列目录 | 4 KB | 路径转换从文件监视搬来 |
+| 新建、改名、删除、空间、当前文件夹 | 3 KB | |
+| `lnv_fs_write_all` | 2 KB | 从设置存储搬来，用设置存储的程序净增约 0 |
+| 复制文件 | 2.5 KB | |
+| 删除整个文件夹 | 2 KB | |
+| 路径字符串、自然排序 | 3 KB | |
+| URL | 5 KB | 拖放改用它之后减少约 0.7 KB |
+| MIME | 1.5 KB + 表 3 KB | 表超过 3 KB 就要删条目 |
+| 常用文件夹 | 2.5 KB | |
+| 回收站 | 3 KB | |
+| **全部都用** | **41 KB** | |
+
+每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因。第一个 PR 加一项检查：最小程序的链接映射里不能出现这些新函数。
+
+## 11. 与 Qt 对照
+
+| Qt | 有 | 没有，为什么 |
+|---|---|---|
+| `QJsonDocument`、`QJsonObject`、`QJsonValue` | 解析（带位置）、取值、遍历、紧凑和缩进输出 | 可以修改的树、`QVariant` 转换：§3.4。比 Qt 多：注释和尾逗号、重复键检查、`uint64_t`、写到回调 |
+| `QCborValue` | — | `qt6.md` 已定不做 |
+| `QDir`、`QDirIterator`、`QDirListing` | 列目录、建、删、改名、当前文件夹、整个文件夹删除 | 名字过滤和排序：应用在循环里自己比较，排序用 §5.3。递归遍历：§4.4 的例子。更改当前文件夹：影响整个进程，不提供 |
+| `QFileInfo` | 类型、大小、修改时间、隐藏、只读、链接、是否同一文件；名字的各部分 | 所有者、组、创建和访问时间、可执行、链接目标、真实路径：少数软件用 |
+| `QFile::copy/rename/remove`、`QSaveFile` | 有，另有进度、取消和一步替换 | 边写边存：`T5-REF-02` |
+| `QStandardPaths`、`QStorageInfo` | 12 个常用文件夹、可用空间 | 多个候选位置、查找可执行文件、列出所有卷 |
+| `QFile::moveToTrash` | 有 | 不返回在回收站里的位置 |
+| `QUrl`、`QUrlQuery` | 拆分、相对引用、编码解码、参数遍历、`file:` 互转 | 逐项修改：用 §6.3 拼。Punycode：§6.2。猜测用户输入（`fromUserInput`）：每个应用的规则不同 |
+| `QMimeDatabase` | 按名字、按内容、两者结合 | 类型的继承关系、说明文字、图标名、通配规则、系统数据库：Qt 内置的库有几 MB |
+| `QCollator`（数字模式） | 数字排序 | 按语言排序：§5.3 |
+
+## 12. 测试
+
+1. **JSON 读**：RFC 8259 每条规则的正例和反例，每个错误核对行列（含 `\r\n`、多字节字符、BOM）；数字的边界（`INT64_MIN`、`UINT64_MAX` 及其 ±1、2^53 ±1、`-0`、`1e400`、127 和 128 个字符）；每个上限的临界值；逐个失败的内存分配；1024 层深；多线程同时读（TSan）。
+2. **JSON 写**：每种不允许的调用顺序；错误之后全部调用无效，缓冲回到原长；随机 `double` 100 万个写出再读回逐位相同；`LC_NUMERIC` 换成逗号小数的地区结果不变。
+3. **迁移**：设置、快捷键、停靠布局现有的测试全部不改就通过；用旧版写出的文件做样本，读入结果相同。
+4. **文件**：参照模型加真实文件夹的随机操作（`RFC-0035` 的办法），固定种子。脚本用例：长路径、保留名、结尾的点和空格、`a:b`、只读、被占用、链接和目录联接、只改大小写、跨卷（Linux 用 `/dev/shm`；Windows 用 WSL 共享，CI 上没有就注明跳过原因）、名字不合法的条目、磁盘满（Linux 用小的 tmpfs）、取消复制后没有残留。每个系统调用的失败注入。
+5. **中途换掉**：一个线程不停地把子文件夹和链接对调，另一个线程反复 `lnv_fs_remove_tree`、`lnv_fs_copy_file`；外面的哨兵文件必须一个不少。
+6. **断电**：`lnv_fs_write_all` 在每一步之后强行结束进程，文件要么是旧的要么是新的，临时文件不影响下次保存。
+7. **路径**：两种规则在每个系统上都跑。`normalize` 做两次与一次相同；`relative` 的结果接回去等于原路径；自然排序的反对称和传递性用随机三元组检查。
+8. **URL**：RFC 3986 §5.4 的全部例子；路径 → URL → 路径不变；与 `drag_out.c` 现有的编码测试结果相同。
+9. **类型**：图片和媒体测试里的样例全部认得出；每个文件头截短到 0..n 字节不越界。
+
+**fuzz 目标**（ASan + UBSan）：
+
+| 目标 | 检查 |
+|---|---|
+| `json_read` | 不崩溃、内存不超过 §3.1 的公式；读到的树用写入器写出、再读，两棵树相同 |
+| `json_write` | 随机的调用顺序；`finish` 成功则结果一定能被读回 |
+| `url` | 拆分后各部分按顺序覆盖原串；`resolve` 的结果能再拆分；`to_file_path` 的结果再转回得到等价的 URL |
+| `file_path` | 两种规则；上面第 7 条的性质 |
+| `mime` | 不越界，返回值在表里 |
+| `user_dirs` | `user-dirs.dirs` 的解析 |
+
+现有的 `settings_json`、`keymap_json`、`dock_layout`、`lnvl_lsp` 目标继续覆盖迁移后的调用方。
+
+## 13. 实现顺序
+
+每个 PR 都要：Windows、Linux 的 CI 全绿，头注释齐全，指南里各加一段示例，更新 `qt6.md` 和 `feature-matrix.md`，附体积增量。
+
+| PR | 内容 | 另外的完成标准 |
+|---|---|---|
+| 1 | JSON（§3），四处迁移，删除 `core_json_internal` | 仓库里没有第二份 JSON；内存符合 §3.1 的表；速度不低于现在；最小程序的体积检查 |
+| 2 | 路径字符串与自然排序（§5） | 两种规则的 fuzz |
+| 3 | `os_path.c`、`LNV_ERR_NO_SPACE`、文件信息、列目录、新建、改名、删除、保存、空间、当前文件夹（§4.2–§4.6、§4.8，不含复制） | 335 个字符的路径能被 `lnv_fs_read_all`、设置存储、文件监视和本 PR 的每个函数使用；设置存储和文件监视各自的转换代码删掉；改正 `RFC-0035` §4 的那句话 |
+| 4 | 复制文件、删除整个文件夹（§4.6、§4.7） | “中途换掉”的测试在 Windows 和 Linux 上各跑 60 秒 |
+| 5 | URL 与文件类型（§6、§7） | `drag_out.c`、`image_fetch_file.c` 改用它，删掉原来的编码代码 |
+| 6 | 常用文件夹（§8.1） | Android 在真机上验证 |
+| 7 | 回收站（§8.2） | 先做探针；没有回收站的卷上文件必须还在 |
+
+依赖：2 → 3 → 4，5 依赖 2，6 依赖 3，7 依赖 6。1 是独立的，可以先做。
+
+macOS 的部分随每周一次的 macOS CI 验证，本文里写着“没有核实”的几条在第一次运行时确认。
+
+完成后 `T5-REF-11` 还剩：限定根目录的写入、安全解压、`LnvFileView` 被截断时的保护。`T5-REF-12` 还剩：NFC/NFD、路径中间省略。
+
+## 14. 未决问题
+
+1. **新增 `LNV_ERR_NO_SPACE`**（§9.1）？建议加。否则磁盘满只能报 `LNV_ERR_IO`，应用没法告诉用户该怎么办。
+2. **`lnv_fs_write_all`**（§4.6，任务书没有）？建议加，代码已经在设置存储里。
+3. **`lnv_fs_remove_tree`**（§4.7）？建议做。应用自己写既删不干净又不安全。
+4. **回收站进 1.0 吗**（§8.2）？建议进，放最后，时间不够就砍它。
+5. **多出来的五个常用文件夹**（§8.1）？建议都要；要减的话先减 `VIDEOS`，`PROGRAM` 最该留。
+6. **JSON 大整数取 `double`**：现在的写法是取最近的值，`i64`、`u64` 才严格报错。另一种是超过 2^53 也报错。建议用现在的写法：`double` 本来就是近似值，报错会让“坐标写成大整数”这类正常文件读不进来。
+7. **名字不合法的文件**：跳过并计数（§4.2），应用看不到也打不开。另一种是转义成特殊的 UTF-8（Python 的做法），能打开，但这种字符串在别处会被当成非法。建议跳过，与文件监视一致。
+8. **按语言排序（中文按拼音）**：不在本文。建议另立一项放在 Platform，用系统的排序函数；曲库、文件列表、联系人都要用到。
