@@ -173,7 +173,7 @@ LnvResult lnv_file_path_append(LnvStrBuf *path, LnvStr name)
 {
     size_t old;
     LnvResult r;
-    if (path == NULL || (name.ptr == NULL && name.len != 0u)) return LNV_ERR_INVALID_ARGUMENT;
+    LNV_VERIFY_ARG(path != NULL && (name.ptr != NULL || name.len == 0u));
     if (name.len == 0u) return LNV_OK;
     if (file_path_is_separator_(name.ptr[0]) || lnv_str_find_char(name, '\0') != SIZE_MAX ||
         !lnv_utf8_validate(name.ptr, name.len, NULL)) return LNV_ERR_INVALID_ARGUMENT;
@@ -209,7 +209,8 @@ LnvResult lnv_file_path_append(LnvStrBuf *path, LnvStr name)
 static LnvResult file_path_check_(LnvStr *path, const LnvStrBuf *out)
 {
     if (path->len == 0u) path->ptr = "";
-    if (path->ptr == NULL || (uintptr_t)path->ptr - (uintptr_t)out->data < out->capacity) return LNV_ERR_INVALID_ARGUMENT;
+    LNV_VERIFY_ARG(path->ptr != NULL);
+    LNV_VERIFY_ARG((uintptr_t)path->ptr - (uintptr_t)out->data >= out->capacity);   /* the path is a part of `out` */
     if (path->len > LNV_FILE_PATH_MAX_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     if (lnv_str_find_char(*path, '\0') != SIZE_MAX || !lnv_utf8_validate(path->ptr, path->len, NULL)) return LNV_ERR_INVALID_ARGUMENT;
     return LNV_OK;
@@ -263,7 +264,7 @@ LnvResult lnv_file_path_normalize(LnvStr path, LnvStrBuf *out)
 {
     size_t root, len = 0u;
     LnvResult r;
-    if (out == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    LNV_VERIFY_ARG(out != NULL);
     r = file_path_check_(&path, out);
     if (r == LNV_OK) r = lnv_strbuf_reserve(out, path.len + 1u);
     if (r == LNV_OK) r = file_path_write_(path, out->data, &root, &len);
@@ -319,7 +320,7 @@ static LnvResult file_path_way_(LnvStr from, LnvStr path, LnvStrBuf *out)
 LnvResult lnv_file_path_relative(LnvStr from, LnvStr path, LnvStrBuf *out)
 {
     LnvResult r;
-    if (out == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    LNV_VERIFY_ARG(out != NULL);
     r = file_path_check_(&from, out);
     if (r == LNV_OK) r = file_path_check_(&path, out);
     /* The result: "../" for two bytes ("a/") of `from`, and `path`. */
