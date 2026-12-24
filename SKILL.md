@@ -1021,9 +1021,9 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | Module | Headers | Functions | Types |
 |---|---|---|---|
 | `animation` | `lunivect/animation.h` | 59 | 40 |
-| `app` | `lunivect/app.h` | 33 | 16 |
+| `app` | `lunivect/app.h` | 34 | 17 |
 | `audio` | `lunivect/audio.h` | 47 | 38 |
-| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/undo.h` | 344 | 158 |
+| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h` | 344 | 163 |
 | `ext` | `lunivect/ext/ext.h` | 1 | 0 |
 | `ext_model_import` | `lunivect/ext/model_import.h` | 5 | 2 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
@@ -1036,4 +1036,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 295 | 151 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 302 | 163 |

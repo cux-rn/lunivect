@@ -1918,6 +1918,8 @@ static bool sema_parse_selector_(const char *sel, size_t len,
         { "checked",      0x20u },
         { "selected",     0x40u },
         { "invalid",      0x80u },
+        { "dropTarget",   0x100u },
+        { "dragged",      0x200u },
     };
     size_t i = 0u;
     *out_w = NULL; *out_wlen = 0u;

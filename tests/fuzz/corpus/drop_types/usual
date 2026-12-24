@@ -1,0 +1,4 @@
+app/track, text/uri-list, image/*
+app/track
+text/uri-list
+text/plain

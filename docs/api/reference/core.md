@@ -1985,6 +1985,7 @@ typedef struct LnvDragOutEventData {
     LnvDragAction action;         /* accepted action, or LNV_DRAG_ACTION_NONE */
     LnvResult result;             /* LNV_OK (incl. cancel) or platform error */
     bool accepted;
+    bool remove_source;           /* the content was moved, and the source has to delete the original (RFC-0040 §3.3) */
 } LnvDragOutEventData;
 ```
 
@@ -6836,6 +6837,138 @@ LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);
 ```
 
 Host time at which X reaches x. @thread owner-thread (unsynchronized) @ownership Borrows `m`. @return Mapped host timestamp in nanoseconds.
+
+## `lunivect/core/transfer.h`
+
+Lunivect Core - content that goes from one place to another: dragging and the clipboard (RFC-0040).
+SPDX-License-Identifier: MIT
+
+Shared by Platform and UI, which do not depend on each other. An offer names the types that somebody can have and
+makes the content when it is asked for. A drop input is a drag of the system over a window.
+@stability experimental
+
+```c
+#define LNV_TRANSFER_MAX_TYPES    64u                    /* more types than this: the first 64 count */
+#define LNV_TRANSFER_MAX_TYPE_LEN 128u                   /* bytes of a type name */
+#define LNV_TRANSFER_MAX_BYTES    (64u * 1024u * 1024u)  /* one content */
+#define LNV_TRANSFER_MAX_FILES    65536u                 /* files in one content */
+```
+
+#### `LnvDataOffer`
+
+```c
+typedef struct LnvDataOffer {
+    uint32_t size;                     /* = sizeof(LnvDataOffer) */
+    uint32_t type_count;               /* 1 .. LNV_TRANSFER_MAX_TYPES */
+    const char *const *types;
+    LnvResult (*provide)(void *user, const char *type, LnvStrBuf *out);
+    void (*release)(void *user);
+    void *user;
+} LnvDataOffer;
+```
+
+Content that is made when somebody asks for it. Used for dragging and for the clipboard.
+`types` are MIME types, best first. Two have a meaning on every platform:
+  "text/plain"    UTF-8 text
+  "text/uri-list" files, as file: URLs separated by CRLF (RFC 2483)
+`provide` appends the content of one type to `out`. It runs on the platform thread, possibly in the middle of an
+event of the application: it may read application data, but not change the UI, the clipboard or a drag, and not
+wait for the user. It may run several times or never. After a failure the receiver gets nothing for that type.
+`release` (optional) runs exactly once, when nobody can ask any more.
+A function that takes an offer owns it after LNV_OK and calls `release` later; after an error it does not own it
+and `release` does not run. The array `types` and its strings are copied.
+@stability experimental
+
+#### `lnv_data_offer_default`
+
+```c
+LNV_INLINE LnvDataOffer lnv_data_offer_default(void)
+;
+```
+
+Return an empty LnvDataOffer with `size = sizeof(LnvDataOffer)`.
+@thread any-thread
+@ownership None.
+@return The offer by value.
+@stability experimental
+
+#### `LnvDropPhase`
+
+```c
+typedef uint32_t LnvDropPhase;
+```
+
+What happens to a drag of the system over a window. @stability experimental
+
+```c
+#define LNV_DROP_PHASE_OVER  0u        /* entered, moved, or the modifier keys changed */
+#define LNV_DROP_PHASE_LEAVE 1u        /* left the window, or cancelled */
+#define LNV_DROP_PHASE_DROP  2u        /* released, and the content is here (or has failed) */
+```
+
+#### `LnvDropInput`
+
+```c
+typedef struct LnvDropInput {
+    uint32_t size;                     /* = sizeof(LnvDropInput) */
+    LnvDropPhase phase;
+    uint64_t window_id;
+    LnvVec2 position;                  /* in the window, DIP */
+    LnvKeyMods mods;
+    LnvDragAction allowed;             /* by the source; COPY when the system does not tell */
+    LnvDragAction proposed;            /* by the system, one of `allowed`; NONE: it does not tell */
+    const char *const *types;          /* MIME types, best first */
+    uint32_t type_count;
+    void *session;                     /* what the program that receives it gave the system when it started this very
+                                        * drag itself; NULL: the drag comes from another program */
+    /* DROP: the content of the type that the last reply asked for */
+    LnvResult result;                  /* not LNV_OK: it could not be fetched, there is no data */
+    const char *type;                  /* one of `types`; not NULL when `result` is LNV_OK, unless `session` is set */
+    const uint8_t *data;
+    size_t data_size;
+    const char *const *files;          /* "text/uri-list": the local files, checked, absolute UTF-8 paths */
+    uint32_t file_count;
+    uint32_t skipped;                  /* entries that are not local files, or whose name is not valid Unicode */
+} LnvDropInput;
+```
+
+A drag of the system over a window. Pointers are valid during the call that gets it.
+@stability experimental
+
+#### `lnv_drop_input_default`
+
+```c
+LNV_INLINE LnvDropInput lnv_drop_input_default(void)
+;
+```
+
+Return an empty LnvDropInput (OVER, no types) with `size = sizeof(LnvDropInput)`.
+@thread any-thread
+@ownership None.
+@return The input by value.
+@stability experimental
+
+#### `LnvDropReply`
+
+```c
+typedef struct LnvDropReply {
+    LnvDragAction action;
+    uint32_t type;
+} LnvDropReply;
+```
+
+The answer to an LnvDropInput.
+OVER: `action` NONE refuses; `type` is an index into `types`, the content to fetch when it is released.
+DROP: `action` is what was done with the content; NONE: nothing.
+@stability experimental
+
+#### `LnvDropFn`
+
+```c
+typedef void (*LnvDropFn)(void *user, const LnvDropInput *in, LnvDropReply *out);
+```
+
+Receives drags of the system. Answer in `out` before returning. @stability experimental
 
 ## `lunivect/core/undo.h`
 

@@ -41,4 +41,4 @@ Abstract base class of every UI node, providing layout, visibility, transform, i
 
 ## States
 
-`hover`, `pressed`, `focused`, `focusVisible`, `disabled`
+`hover`, `pressed`, `focused`, `focusVisible`, `disabled`, `dropTarget`, `dragged`

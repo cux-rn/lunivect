@@ -1073,7 +1073,7 @@ static const LnvWidgetCallbacks lnv_cb_tab_view_ = {
     lnv_wtab_sem_info_,
     lnv_wtab_sem_action_,
     lnv_wtab_sem_focused_sub_id_,
-    lnv_wtab_sem_hit_test_sub_id_, NULL, NULL, NULL
+    lnv_wtab_sem_hit_test_sub_id_, NULL, NULL, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)

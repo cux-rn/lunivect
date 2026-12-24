@@ -1224,6 +1224,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_app_enable_drag_drop",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_app_set_menu_model",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model);",
@@ -1307,6 +1313,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvAppDragDropFlags",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvMenuModel",
           "header": "lunivect/app.h",
           "stability": "stable"
@@ -1383,6 +1394,12 @@
           "name": "LNV_PRESENT_INFO_DROPPED",
           "header": "lunivect/app.h",
           "value": "(1u << 1)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_DRAG_DROP_OLD_EVENTS",
+          "header": "lunivect/app.h",
+          "value": "0x1u",
           "stability": "experimental"
         }
       ]
@@ -2170,6 +2187,7 @@
         "lunivect/core/text.h",
         "lunivect/core/thread.h",
         "lunivect/core/time.h",
+        "lunivect/core/transfer.h",
         "lunivect/core/undo.h"
       ],
       "functions": [
@@ -4995,6 +5013,31 @@
           "stability": "stable"
         },
         {
+          "name": "LnvDataOffer",
+          "header": "lunivect/core/transfer.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDropPhase",
+          "header": "lunivect/core/transfer.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDropInput",
+          "header": "lunivect/core/transfer.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDropReply",
+          "header": "lunivect/core/transfer.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDropFn",
+          "header": "lunivect/core/transfer.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvUndoStack",
           "header": "lunivect/core/undo.h",
           "stability": "experimental"
@@ -7292,6 +7335,48 @@
           "header": "lunivect/core/time.h",
           "value": "256",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_TRANSFER_MAX_TYPES",
+          "header": "lunivect/core/transfer.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRANSFER_MAX_TYPE_LEN",
+          "header": "lunivect/core/transfer.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRANSFER_MAX_BYTES",
+          "header": "lunivect/core/transfer.h",
+          "value": "(64u * 1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TRANSFER_MAX_FILES",
+          "header": "lunivect/core/transfer.h",
+          "value": "65536u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DROP_PHASE_OVER",
+          "header": "lunivect/core/transfer.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DROP_PHASE_LEAVE",
+          "header": "lunivect/core/transfer.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DROP_PHASE_DROP",
+          "header": "lunivect/core/transfer.h",
+          "value": "2u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_UNDO_MAX_GROUP_DEPTH",
@@ -17291,6 +17376,7 @@
     "ui": {
       "headers": [
         "lunivect/ui.h",
+        "lunivect/ui_drag.h",
         "lunivect/ui_pro.h",
         "lunivect/ui_widgets.h",
         "lunivect/ui_workbench.h"
@@ -18224,6 +18310,48 @@
           "name": "lnv_ui_set_safe_area_mode",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_start_drag",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_cancel_drag",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_cancel_drag(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_drop_accept",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_enable_drag_drop",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_drop_input",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInput *in, LnvDropReply *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_drag_out_finished",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_draw_drag_image",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size, LnvVec2 *out_hotspot);",
           "stability": "experimental"
         },
         {
@@ -19404,6 +19532,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvDragItems",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvDropPlace",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvWidgetCallbacks",
           "header": "lunivect/ui.h",
           "stability": "stable"
@@ -19542,6 +19680,56 @@
           "name": "LnvUiSafeInsets",
           "header": "lunivect/ui.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvUiDragFlags",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvListRange",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUiDragDesc",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDragPrepareEventArgs",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDragFinishEventArgs",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDropWhere",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDragOverFlags",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDragOverEventArgs",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDropEventArgs",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUiDragHost",
+          "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvTextRange",
@@ -20072,6 +20260,36 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_EVENT_DRAG_PREPARE",
+          "header": "lunivect/ui.h",
+          "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DRAG_OVER",
+          "header": "lunivect/ui.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DRAG_LEAVE",
+          "header": "lunivect/ui.h",
+          "value": "34u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DROP",
+          "header": "lunivect/ui.h",
+          "value": "35u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DRAG_FINISH",
+          "header": "lunivect/ui.h",
+          "value": "36u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_VIEWPORT_MAIN",
           "header": "lunivect/ui.h",
           "value": "0ull",
@@ -20543,6 +20761,18 @@
           "name": "LNV_STATE_INVALID",
           "header": "lunivect/ui.h",
           "value": "0x80u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STATE_DROP_TARGET",
+          "header": "lunivect/ui.h",
+          "value": "0x100u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_STATE_DRAGGED",
+          "header": "lunivect/ui.h",
+          "value": "0x200u",
           "stability": "stable"
         },
         {
@@ -21414,6 +21644,60 @@
           "header": "lunivect/ui.h",
           "value": "1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_MAX_DROP_TYPES",
+          "header": "lunivect/ui_drag.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_MAX_DROP_TYPES_BYTES",
+          "header": "lunivect/ui_drag.h",
+          "value": "2048u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_DRAG_STAY_INSIDE",
+          "header": "lunivect/ui_drag.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_UI_DRAG_NO_PREVIEW",
+          "header": "lunivect/ui_drag.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DROP_CONTROL",
+          "header": "lunivect/ui_drag.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DROP_BEFORE",
+          "header": "lunivect/ui_drag.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DROP_ON",
+          "header": "lunivect/ui_drag.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_OVER_ENTERED",
+          "header": "lunivect/ui_drag.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DRAG_OVER_DWELL",
+          "header": "lunivect/ui_drag.h",
+          "value": "0x2u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_TEXT_AREA_MAX_BYTES",
@@ -22874,6 +23158,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_DROP_ACTIONS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "162u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DROP_TYPES",
+          "header": "lunivect/ui_widgets.h",
+          "value": "163u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -23345,6 +23641,36 @@
           "name": "LNV_UI_EVENT_SCROLL",
           "header": "lunivect/ui_widgets.h",
           "value": "20u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DRAG_PREPARE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DRAG_OVER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DRAG_LEAVE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "34u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DROP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "35u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_DRAG_FINISH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "36u",
           "stability": "stable"
         },
         {

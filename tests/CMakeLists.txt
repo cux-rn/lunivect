@@ -30,6 +30,7 @@ add_executable(lnv_unit_tests
     unit/test_pak.c
     unit/test_jobs.c
     unit/test_undo.c
+    unit/test_transfer.c
     unit/test_settings.c
     unit/test_fx01_core.c
     unit/test_path_ops.c
@@ -48,7 +49,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -1019,6 +1020,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_events.c
         ui/test_ui_scroll.c
         ui/test_ui_effects.c
+        ui/test_ui_drag.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
@@ -1042,6 +1044,7 @@ if(TARGET Lunivect::UI)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
     lnv_apply_defaults(lnv_ui_tests)
+    lnv_test_drag_zero_link(lnv_ui_tests EXPECT_PRESENT)
     add_test(NAME ui.core COMMAND lnv_ui_tests ui.core)
     set_tests_properties(ui.core PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.style COMMAND lnv_ui_tests ui.style)
@@ -1078,6 +1081,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.effects COMMAND lnv_ui_tests ui.effects.)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
+    set_tests_properties(ui.drag PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
     set_tests_properties(ui.text PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
@@ -1379,6 +1384,7 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_widgets.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pro.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_workbench.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_drag.h")
     endif()
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
@@ -1426,7 +1432,7 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path drop_uri_list)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
@@ -1435,6 +1441,7 @@ set(LNV_FUZZ_LIB_settings_json Lunivect::Core)
 set(LNV_FUZZ_LIB_json_read Lunivect::Core)      # T5-PAR-03
 set(LNV_FUZZ_LIB_json_write Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
+set(LNV_FUZZ_LIB_drop_uri_list Lunivect::Core)   # T5-REF-01 (RFC-0040)
 if(TARGET Lunivect::Image)
     list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)
@@ -1464,6 +1471,9 @@ if(TARGET Lunivect::Core)
 endif()
 if(TARGET Lunivect::UI)
     list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout keymap_json)   # T2-UI-02, T5-UI-05, T5-UI-07, T5-WB-01
+    list(APPEND LNV_FUZZ_TARGETS drop_types ui_drop_input)   # T5-REF-01 (RFC-0040)
+    set(LNV_FUZZ_LIB_drop_types Lunivect::UI)
+    set(LNV_FUZZ_LIB_ui_drop_input Lunivect::UI)
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
     set(LNV_FUZZ_LIB_text_area Lunivect::UI)
     set(LNV_FUZZ_LIB_dock_layout Lunivect::UI)

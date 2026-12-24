@@ -1952,7 +1952,7 @@ static const LnvWidgetCallbacks lnv_cb_command_palette_ = {
     lnv_wcp_sem_action_,
     lnv_wcp_sem_focused_sub_,
     lnv_wcp_sem_hit_test_sub_,
-    NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui)

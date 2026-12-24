@@ -3687,7 +3687,7 @@ static const LnvWidgetCallbacks lnv_cb_dock_space_ = {
     lnv_wds_sem_hit_test_sub_id_,
     NULL,
     NULL,
-    NULL
+    NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)

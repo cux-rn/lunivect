@@ -3,23 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 #include "platform_internal.h"
+#include "../core/transfer_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
-
-static bool lnv_drag_is_abs_path_(const char *path, size_t len)
-{
-    if (len == 0u) return false;
-    /* POSIX absolute path or Windows UNC / drive-letter path. */
-    if (path[0] == '/') return true;
-    if (len >= 3u &&
-        ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
-        path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
-        return true;
-    }
-    if (len >= 3u && path[0] == '\\' && path[1] == '\\') return true;
-    return false;
-}
 
 static bool lnv_drag_valid_text_utf8_(const char *s, size_t max_bytes, size_t *out_len)
 {
@@ -213,7 +200,7 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
                                           "%s: file_paths_utf8[%u] contains control character", fn, (unsigned)i);
             }
         }
-        if (!lnv_drag_is_abs_path_(fp, flen)) {
+        if (!lnv_transfer_is_abs_path_(fp, flen)) {
             return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT,
                                       "%s: file_paths_utf8[%u] must be an absolute path", fn, (unsigned)i);
         }
@@ -419,6 +406,7 @@ void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction a
     ev.u.drag_out.action = action;
     ev.u.drag_out.result = result;
     ev.u.drag_out.accepted = accepted;
+    ev.u.drag_out.remove_source = accepted && action == LNV_DRAG_ACTION_MOVE;
     (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
     lnv_platform_wake(p);
 }
@@ -563,116 +551,6 @@ LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id)
 }
 
 /* ==== Shared pure helpers & OS-heap shell (RFC-0026 §4.2 #2) =================================== */
-
-static bool lnv_drag_uri_unreserved_(unsigned char c)
-{
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-           c == '-' || c == '.' || c == '_' || c == '~';
-}
-
-static bool lnv_drag_uri_is_drive_(const char *path, size_t len)
-{
-    return len >= 3u &&
-           ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
-           path[1] == ':' && (path[2] == '\\' || path[2] == '/');
-}
-
-static bool lnv_drag_uri_is_unc_(const char *path, size_t len)
-{
-    return len >= 3u && path[0] == '\\' && path[1] == '\\';
-}
-
-LnvResult lnv_drag_encode_uri_list_(const char *const *paths, uint32_t count, size_t max_bytes,
-                                    char *out_buf, size_t out_cap, size_t *out_len)
-{
-    static const char hex[] = "0123456789ABCDEF";
-    size_t pos = 0u;
-    uint32_t i;
-
-    if (out_len != NULL) *out_len = 0u;
-    if (count > 0u && paths == NULL) return LNV_ERR_INVALID_ARGUMENT;
-
-    for (i = 0u; i < count; ++i) {
-        const char *fp = paths[i];
-        size_t flen = 0u;
-        size_t k;
-        bool is_drive;
-        bool is_unc;
-        size_t start_idx = 0u;
-        const char *prefix;
-        size_t prefix_len;
-
-        if (fp == NULL) return LNV_ERR_INVALID_ARGUMENT;
-        while (flen <= LNV_DRAG_MAX_PATH_BYTES && fp[flen] != '\0') ++flen;
-        if (flen == 0u || flen > LNV_DRAG_MAX_PATH_BYTES) return LNV_ERR_INVALID_ARGUMENT;
-        if (!lnv_utf8_validate(fp, flen, NULL)) return LNV_ERR_INVALID_ARGUMENT;
-        for (k = 0u; k < flen; ++k) {
-            unsigned char c = (unsigned char)fp[k];
-            if (c < 0x20u || c == 0x7Fu) return LNV_ERR_INVALID_ARGUMENT;
-        }
-        if (!lnv_drag_is_abs_path_(fp, flen)) return LNV_ERR_INVALID_ARGUMENT;
-
-        is_drive = lnv_drag_uri_is_drive_(fp, flen);
-        is_unc = lnv_drag_uri_is_unc_(fp, flen);
-        if (is_drive) {
-            prefix = "file:///";
-            prefix_len = 8u;
-            start_idx = 0u;
-        } else if (is_unc) {
-            prefix = "file://";
-            prefix_len = 7u;
-            start_idx = 2u;
-        } else {
-            prefix = "file://";
-            prefix_len = 7u;
-            start_idx = 0u;
-        }
-
-        if (lnv_add_overflow_size(pos, prefix_len, &pos)) return LNV_ERR_OVERFLOW;
-        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-        if (out_buf != NULL) {
-            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-            memcpy(out_buf + (pos - prefix_len), prefix, prefix_len);
-        }
-
-        for (k = start_idx; k < flen; ++k) {
-            unsigned char c = (unsigned char)fp[k];
-            if ((is_drive || is_unc) && c == '\\') c = '/';
-            if (lnv_drag_uri_unreserved_(c) || c == '/' || (is_drive && k == 1u && c == ':')) {
-                if (lnv_add_overflow_size(pos, 1u, &pos)) return LNV_ERR_OVERFLOW;
-                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-                if (out_buf != NULL) {
-                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-                    out_buf[pos - 1u] = (char)c;
-                }
-            } else {
-                if (lnv_add_overflow_size(pos, 3u, &pos)) return LNV_ERR_OVERFLOW;
-                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-                if (out_buf != NULL) {
-                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-                    out_buf[pos - 3u] = '%';
-                    out_buf[pos - 2u] = hex[(c >> 4u) & 0x0Fu];
-                    out_buf[pos - 1u] = hex[c & 0x0Fu];
-                }
-            }
-        }
-
-        if (lnv_add_overflow_size(pos, 2u, &pos)) return LNV_ERR_OVERFLOW;
-        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-        if (out_buf != NULL) {
-            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-            out_buf[pos - 2u] = '\r';
-            out_buf[pos - 1u] = '\n';
-        }
-    }
-
-    if (out_buf != NULL) {
-        if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-        out_buf[pos] = '\0';
-    }
-    if (out_len != NULL) *out_len = pos;
-    return LNV_OK;
-}
 
 LnvDragAction lnv_drag_xdnd_choose_action_(LnvDragAction allowed, LnvDragAction requested)
 {
@@ -860,14 +738,14 @@ bool lnv_drag_shell_copy_format_malloc_(LnvDragShell_ *shell, const char *mime,
         if (!found && has_canon && strcmp(canon, "text/uri-list") == 0 && pl->file_count > 0u) {
             size_t needed = 0u;
             const char *const *ro_paths = (const char *const *)pl->file_paths;
-            if (lnv_drag_encode_uri_list_(ro_paths, pl->file_count,
+            if (lnv_transfer_encode_uri_list_(ro_paths, pl->file_count,
                                           (size_t)LNV_DRAG_MAX_TOTAL_BYTES,
                                           NULL, 0u, &needed) == LNV_OK &&
                 needed < (size_t)LNV_DRAG_MAX_TOTAL_BYTES) {
                 char *buf = (char *)malloc(needed + 1u);
                 if (buf != NULL) {
                     size_t written = 0u;
-                    if (lnv_drag_encode_uri_list_(ro_paths, pl->file_count,
+                    if (lnv_transfer_encode_uri_list_(ro_paths, pl->file_count,
                                                   (size_t)LNV_DRAG_MAX_TOTAL_BYTES,
                                                   buf, needed + 1u, &written) == LNV_OK) {
                         *out_data = (uint8_t *)buf;

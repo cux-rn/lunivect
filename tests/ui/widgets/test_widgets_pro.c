@@ -4303,7 +4303,7 @@ static void test_pro_dock_space_layout_draw_mutability_guard(void)
         NULL,
         NULL,
         NULL,
-        NULL
+        NULL, NULL, NULL
     };
     LnvWidgetClassId probe_cls = 0u;
     LnvWidgetClassDesc cd;

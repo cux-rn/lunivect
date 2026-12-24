@@ -21,7 +21,7 @@
 | 4 | 低延迟指针/键盘管线、快捷键/手势路由与高回报率采样合并 | 框架核心 | 8 / 8 | implemented | `LnvPlatformRawInputCaps`, `lnv_ui_shortcut_text`, `LnvUiEvent` | 触控手势与精确滚动见 `T7-TOUCH-01`；运行时改键 `LnvKeymap` 见 `T5-WB-01` |
 | 5 | 虚拟化列表/树/表格/大视口底座（变高行与 64 位偏移） | 框架核心 | 8 / 8 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW`, `LnvFileView` | 百万行表格已落地；虚拟化网格与 64 位偏移 Hex/反汇编见 `T5-EXT-02` |
 | 6 | 多窗口、多标签、停靠面板与跨屏独立 DPI/刷新率 | 框架核心 | 8 / 8 | implemented | `LnvPlatformWindow`, `LNV_WIDGET_TAB_VIEW`, `LNV_WIDGET_DOCK_SPACE`, `LnvDisplayInfoEx` | 已覆盖虚拟桌面坐标与混合 DPI 浮窗；Wayland `wp_fractional_scale_v1` 核查见 `T5-REF-13` |
-| 7 | 多格式与延迟渲染剪贴板、拖放、原生文件框、文件监听与系统主题 | 框架核心 | 8 / 8 | planned | `T5-PAR-01`, `T5-REF-01`, `docs/rfc/0040-drag-and-drop.md` | 1.0 核心：目录枚举/文件元信息（`Core` fs）、文件监听（`Platform`）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，Accepted） |
+| 7 | 多格式与延迟渲染剪贴板、拖放、原生文件框、文件监听与系统主题 | 框架核心 | 8 / 8 | planned | `T5-PAR-01`, `T5-REF-01`, `docs/rfc/0040-drag-and-drop.md` | 1.0 核心：目录枚举/文件元信息（`Core` fs）、文件监听（`Platform`）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，Accepted；窗口内的拖放已实现，其余未开始） |
 | 8 | 优先级分层作业系统、异步 I/O 与毫秒级任务取消 | 框架核心 | 8 / 8 | planned | `T5-REF-02` | 1.0 核心：在 `LnvJobPool` 基础上补优先级抢占与可取消异步文件 I/O；需 RFC |
 | 9 | 大文件流式/`mmap`、边界防护、安全解压与进程外隔离 | 框架核心 | 8 / 8 | planned | `T5-REF-03`, `T5-REF-11` | 1.0 核心：启动工作进程、管道+共享内存 IPC 与崩溃检测（各系统沙箱 AppContainer/seccomp/sandbox-exec 放 1.x）；安全解压与 `LnvFileView` 外部截断防护见 `T5-REF-11`；需 RFC |
 | 10 | 稳定 C ABI 扩展、沙箱脚本宿主（QuickJS-NG）与 UI 注入点 | 框架核心（C ABI）+ 可选 `Ext::Script` | 8 / 8 | planned | `T5-REF-04` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。加载动态库并入 `T5-REF-03`，留在 1.0。原定：核心不放脚本 VM，提供稳定插件 C ABI 与 UI 注入点；可选 `Ext::Script`（默认关）先做 QuickJS-NG（MIT，配额+工作线程+权限桥），WAMR 放 1.x；需 RFC + ADR |

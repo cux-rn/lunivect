@@ -114,13 +114,14 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_file_path.c
     ${_amal_tests}/unit/file_path_rules_windows.c
     ${_amal_tests}/unit/file_path_rules_posix.c
+    ${_amal_tests}/unit/test_transfer.c
     ${_amal_tests}/unit/test_files.c
     ${_amal_tests}/unit/files_fixture.c
     ${_amal_tests}/unit/files_faults.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)
 lnv_apply_defaults(lnv_amal_unit_tests)
-foreach(suite base alloc memory containers text math thread time fs context job logring diag undo pak settings fx01 path_ops json file_path files)
+foreach(suite base alloc memory containers text math thread time fs context job logring diag undo pak settings fx01 path_ops json file_path files transfer)
     add_test(NAME amal.core.${suite} COMMAND lnv_amal_unit_tests ${suite}.)
     set_tests_properties(amal.core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endforeach()

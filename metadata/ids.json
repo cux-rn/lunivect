@@ -207,7 +207,9 @@
     "minFontSize": 158,
     "backdropFilter": 159,
     "boxShadow": 160,
-    "filter": 161
+    "filter": 161,
+    "dropActions": 162,
+    "dropTypes": 163
   },
   "events": {
     "onChange": 256,
@@ -227,7 +229,12 @@
     "onLayoutChange": 268,
     "onPanelClose": 269,
     "onToastAction": 270,
-    "onColumnStateChange": 271
+    "onColumnStateChange": 271,
+    "onDragFinish": 36,
+    "onDragLeave": 34,
+    "onDragOver": 33,
+    "onDragPrepare": 32,
+    "onDrop": 35
   },
   "custom_states": {}
 }
