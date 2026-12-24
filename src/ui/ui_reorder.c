@@ -366,15 +366,14 @@ bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRow
 /* ==== The model changes meanwhile ============================================================ */
 
 /* Reads the keys of the rows that are dragged. false: the model has changed meanwhile. */
-static bool lnv_uidrag_read_keys_(const LnvUi *ui, LnvUiDrag_ *d, LnvVec *out)
+static bool lnv_uidrag_read_keys_(const LnvUi *ui, LnvUiDrag_ *d, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvVec *out)
 {
     const LnvUiDragPayload_ *p = d->own;
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->items.list);
     LnvUiRows_ rows;
     uint32_t changes = d->changes, i, k;
     uint64_t pressed;
     memset(&rows, 0, sizeof(rows));
-    lnv_uidrag_rows_(ui, n)->info(ui, n, &rows);
+    hooks->info(ui, n, &rows);
     out->count = 0u;
     pressed = lnv_uidrag_key_(&rows, d->pressed_row);
     for (i = 0u; d->changes == changes && i < p->items.range_count; ++i) {
@@ -413,7 +412,7 @@ void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
     if (lnv_vec_reserve(&keys, p->items.count) == LNV_OK) {
         lnv_ui_begin_read_only_(ui);
         for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
-            if (!lnv_uidrag_read_keys_(ui, d, &keys)) continue;
+            if (!lnv_uidrag_read_keys_(ui, d, n, hooks, &keys)) continue;
             lnv_vec_destroy(&p->keys);
             p->keys = keys;
             lnv_vec_init(&keys, ui->alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
@@ -479,10 +478,11 @@ static void lnv_uidrag_find_again_(LnvUi *ui, LnvUiDrag_ *d)
     for (i = 0u; i < p->keys.count; ++i) {
         uint64_t key = *LNV_VEC_AT(&p->keys, uint64_t, i);
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
+        const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
         LnvUiRows_ rows;
         uint32_t row;
         memset(&rows, 0, sizeof(rows));
-        if (n != NULL) lnv_uidrag_rows_(ui, n)->info(ui, n, &rows);
+        if (hooks != NULL) hooks->info(ui, n, &rows);
         if (rows.model == NULL || rows.model->vtbl->index_of_key == NULL) break;
         row = rows.model->vtbl->index_of_key(rows.model, key);
         if (row >= rows.count) continue;
