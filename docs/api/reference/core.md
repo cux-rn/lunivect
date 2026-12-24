@@ -2503,6 +2503,9 @@ What a function may do; each function says which ones it takes, and refuses the 
 
 ```c
 #define LNV_FS_FOLLOW_LINKS 0x1u   /* if the path itself is a link, use what it leads to */
+#define LNV_FS_REPLACE      0x2u   /* replace an existing file; without it LNV_ERR_ALREADY_EXISTS. Never replaces a folder */
+#define LNV_FS_PARENTS      0x4u   /* also create the missing folders above; it is fine if the folder exists */
+#define LNV_FS_PRIVATE      0x8u   /* what is created is for this user only (folders 0700, files 0600); no effect on Windows */
 ```
 
 #### `LnvFileType`
@@ -2660,6 +2663,104 @@ LNV_API void lnv_dir_close(LnvDir *dir);
 ```
 
 Accepts NULL. @thread as the LnvDir @ownership Consumes `dir`. @return None. @stability experimental
+
+#### `lnv_fs_make_dir`
+
+```c
+LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);
+```
+
+Create a folder.
+@thread any-thread (blocks)
+@param flags LNV_FS_PARENTS, LNV_FS_PRIVATE.
+@return LNV_OK, LNV_ERR_ALREADY_EXISTS (without LNV_FS_PARENTS; with it, if something that is not a folder is in the
+        way), LNV_ERR_NOT_FOUND (the folder above is missing), LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE,
+        LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Borrows `path`.
+@stability experimental
+
+#### `lnv_fs_rename`
+
+```c
+LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);
+```
+
+Rename or move a file, a folder with everything in it, or a link (not what it leads to). One step: nobody sees half of it.
+Works within one volume. Between volumes it returns LNV_ERR_UNSUPPORTED and does nothing: copy, then delete.
+Changing only upper and lower case works. Windows: a folder cannot be renamed while a file in it is open
+(LNV_ERR_ACCESS_DENIED). If `from` and `to` are two names of one file (hard links), it can return LNV_OK and leave both.
+@thread any-thread (blocks)
+@param flags LNV_FS_REPLACE: replace an existing file or link (the link itself, not what it leads to). A folder is never
+             replaced, and never replaces anything.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ALREADY_EXISTS, LNV_ERR_UNSUPPORTED, LNV_ERR_BUSY (in use by another
+        program; Windows), LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT (also: a folder into
+        itself), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Borrows both paths.
+@stability experimental
+
+#### `lnv_fs_remove`
+
+```c
+LNV_API LnvResult lnv_fs_remove(const char *path);
+```
+
+Delete a file, a link (not what it leads to) or an empty folder, for good: it does not go to the trash.
+@thread any-thread (blocks)
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (the folder is not empty), LNV_ERR_BUSY (Windows),
+        LNV_ERR_ACCESS_DENIED (Windows: also a read-only file), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_IO.
+@ownership Borrows `path`.
+@stability experimental
+
+#### `lnv_fs_write_all`
+
+```c
+LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);
+```
+
+Save a whole file. The data goes to a temporary file in the same folder, is flushed to the disk, and then takes the
+place of `path` in one step: after a crash or a power cut there is either the old file or the new one.
+Keeps the permissions of the replaced file on POSIX. On Windows the new file gets the permissions of the folder.
+@thread any-thread (blocks)
+@param data  May be NULL if `size` is 0.
+@param flags LNV_FS_REPLACE: replace an existing file. LNV_FS_FOLLOW_LINKS: if `path` is a link, save to the file it
+             leads to and keep the link; without it the link itself is replaced. Pass both for documents of the user.
+             LNV_FS_PRIVATE: for passwords, tokens and the like; a replaced file keeps its permissions.
+@return LNV_OK, LNV_ERR_ALREADY_EXISTS (also: a folder or a device has this name), LNV_ERR_NOT_FOUND (the folder is
+        missing), LNV_ERR_NO_SPACE, LNV_ERR_ACCESS_DENIED (Windows: also a read-only file), LNV_ERR_BUSY (Windows),
+        LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+        On failure the old file is unchanged and nothing is left behind (after a crash a file <name>.tmp.* can be).
+@ownership Borrows `path` and `data`.
+@stability experimental
+
+#### `lnv_fs_disk_space`
+
+```c
+LNV_API LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);
+```
+
+Space on the volume of an existing file or folder. If the path is a link, on the volume of what it leads to.
+@thread any-thread (blocks)
+@param out_available Bytes this user can still write. macOS can free more than this when it is needed.
+@param out_total     Optional. Both are 0 after a failure.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_IO.
+@ownership Writes caller-owned outputs.
+@stability experimental
+
+#### `lnv_fs_current_dir`
+
+```c
+LNV_API LnvResult lnv_fs_current_dir(LnvStrBuf *out);
+```
+
+The current folder, absolute, with '/'. To make a path from the command line absolute: this, then lnv_file_path_append,
+then lnv_file_path_normalize.
+@thread any-thread
+@param out Is replaced; empty after a failure.
+@return LNV_OK, LNV_ERR_NOT_FOUND (it was deleted), LNV_ERR_INVALID_DATA (its name is not valid Unicode),
+        LNV_ERR_ACCESS_DENIED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+@ownership Writes `out`.
+@stability experimental
 
 ## `lunivect/core/fs.h`
 

@@ -2744,6 +2744,42 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_fs_make_dir",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_rename",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_remove",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_remove(const char *path);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_write_all",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_disk_space",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_current_dir",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_current_dir(LnvStrBuf *out);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_path_normalize",
           "header": "lunivect/core/fs.h",
           "signature": "LNV_API LnvResult lnv_path_normalize(const char *path, size_t len, char *out, size_t out_cap, size_t *out_len);",
@@ -6547,6 +6583,24 @@
           "name": "LNV_FS_FOLLOW_LINKS",
           "header": "lunivect/core/files.h",
           "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_REPLACE",
+          "header": "lunivect/core/files.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_PARENTS",
+          "header": "lunivect/core/files.h",
+          "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_PRIVATE",
+          "header": "lunivect/core/files.h",
+          "value": "0x8u",
           "stability": "experimental"
         },
         {

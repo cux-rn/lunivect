@@ -12,7 +12,7 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (33 functions, 16 types)
   - [Module audio](#module-audio) (47 functions, 38 types)
-  - [Module core](#module-core) (344 functions, 158 types)
+  - [Module core](#module-core) (350 functions, 158 types)
   - [Module ext](#module-ext) (1 functions, 0 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
@@ -1005,6 +1005,12 @@ LNV_API LnvResult lnv_dir_next(LnvDir *dir, LnvDirEntry *entry);;
 LNV_API LnvResult lnv_dir_entry_info(LnvDir *dir, LnvFileInfo *info);;
 LNV_API uint64_t lnv_dir_skipped(const LnvDir *dir);;
 LNV_API void lnv_dir_close(LnvDir *dir);;
+LNV_API LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags);;
+LNV_API LnvResult lnv_fs_rename(const char *from, const char *to, LnvFsFlags flags);;
+LNV_API LnvResult lnv_fs_remove(const char *path);;
+LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);;
+LNV_API LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t *out_total);;
+LNV_API LnvResult lnv_fs_current_dir(LnvStrBuf *out);;
 LNV_API LnvResult lnv_path_normalize(const char *path, size_t len, char *out, size_t out_cap, size_t *out_len);;
 LNV_API LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, size_t out_cap, size_t *out_len);;
 LNV_API const LnvFileSystem *lnv_native_file_system(void);;
