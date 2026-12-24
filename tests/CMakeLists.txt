@@ -45,6 +45,8 @@ add_executable(lnv_unit_tests
     unit/file_path_rules_posix.c
     unit/test_files.c
     unit/test_files_ops.c
+    unit/test_files_copy.c
+    unit/test_files_tree.c
     unit/files_fixture.c
     unit/files_faults.c
     unit/settings_faults.c)
@@ -59,7 +61,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops transfer)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops files_copy files_tree transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()

@@ -38,7 +38,8 @@
 | Core | URL（`lunivect/core/url.h`，`T5-PAR-04`，RFC-0039 §6）：RFC 3986 拆分（不分配内存）、相对引用、百分号编码、查询参数、`file:` 与本地路径互转（Windows 的共享默认拒绝）；不联网，不做 Punycode；拖放的文件列表和图片的 `file:` 地址用同一份编解码；`fuzz_url`（两种规则） | implemented（Windows x64、Linux x64、Android arm64 真机；untested on macOS、iOS） | 5 |
 | Core | 文件类型 `lnv_mime_*`（`lunivect/core/mime.h`，`T5-PAR-04`，RFC-0039 §7）：76 个扩展名加文件头，不读系统的登记；`fuzz_mime` | implemented（Windows x64、Linux x64、Android arm64 真机；untested on macOS、iOS） | 5 |
 | Core | 文件信息 `lnv_fs_stat` 与列目录 `LnvDir`（`lunivect/core/files.h`，`T5-PAR-01`，RFC-0039 §4.3、§4.4）：链接默认不跟随，文件标识，名字不是合法 Unicode 的跳过并计数；Windows 上所有路径不限 260 个字符（`src/core/os_path.c`，`KI-2050`） | implemented（Windows x64、Linux x64；untested on macOS、iOS） | 5 |
-| Core | 新建文件夹、改名、删除、保存、磁盘空间、当前文件夹（`lunivect/core/files.h`，`T5-PAR-01`，RFC-0039 §4.5、§4.6、§4.8）：默认不覆盖，文件夹从不被盖掉；`lnv_fs_write_all` 写临时文件、落盘、一步换上去，设置存储用同一份代码（`KI-2052`）。复制文件与删除整个文件夹 not started | implemented（Windows x64、Linux x64；untested on macOS、iOS） | 5 |
+| Core | 新建文件夹、改名、删除、保存、磁盘空间、当前文件夹（`lunivect/core/files.h`，`T5-PAR-01`，RFC-0039 §4.5、§4.6、§4.8）：默认不覆盖，文件夹从不被盖掉；`lnv_fs_write_all` 写临时文件、落盘、一步换上去，设置存储用同一份代码（`KI-2052`） | implemented（Windows x64、Linux x64；untested on macOS、iOS） | 5 |
+| Core | 复制文件、删除整个文件夹（`lunivect/core/files.h`，`T5-PAR-01`，RFC-0039 §4.6、§4.7）：`lnv_fs_copy_file` 完整之后才有名字，有进度、可取消，Linux 依次试克隆、`copy_file_range`、普通读写；`lnv_fs_remove_tree` 从不跟随链接，能删多少删多少。写资源包（`lnv_pak_builder_write_file`）也改成一步换上去 | implemented（Windows x64、Linux x64、Android arm64；untested on macOS、iOS） | 5 |
 | Core | 文件内存映射与 `LnvFileView` | done (CI) | 1 |
 | Core | `res://` 目录文件系统大小写严格（Windows 最终路径比对、macOS APFS 逐级 `fdopendir`/`readdir` 目录项比对、Linux 原生区分大小写） | done (CI)（Windows NTFS、Linux、macOS APFS `fs.dir_exact_names` 与冷缓存 `hdiutil` 镜像挂载测试 `fs.dir_exact_names_apfs_cold_cache` 均严格拒绝单层及嵌套子目录大小写不匹配） | 1 / 4S |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器、`lnv_context_next_id` 每上下文原子递增编号） | done（PR #1、#2、#67，CI） | 1 / 2 |

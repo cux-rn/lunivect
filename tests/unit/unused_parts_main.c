@@ -19,6 +19,8 @@ int main(int argc, char **argv)
     LnvUrl url;
     LnvStr query, name, value;
     const char *type;
+    /* Not even with "": this program is without the guard that the tests have (tests/unit/files_faults.h). */
+    LnvResult (*volatile remove_tree)(const char *, LnvFsProgressFn, void *) = lnv_fs_remove_tree;
     r += (int)lnv_json_parse(NULL, argv[0], argc > 0 ? 1u : 0u, NULL, &doc, NULL);
     lnv_json_doc_destroy(doc);
     lnv_strbuf_init(&text, NULL);
@@ -41,7 +43,9 @@ int main(int argc, char **argv)
     r += (int)lnv_fs_make_dir("", 0u);
     r += (int)lnv_fs_rename("", "", 0u);
     r += (int)lnv_fs_remove("");
+    r += remove_tree == NULL;
     r += (int)lnv_fs_write_all("", NULL, 0u, 0u);
+    r += (int)lnv_fs_copy_file("", "", NULL);
     r += (int)lnv_fs_disk_space(".", &available, NULL);
     r += (int)lnv_fs_current_dir(&text);
     lnv_strbuf_destroy(&text);
