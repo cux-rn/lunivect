@@ -722,7 +722,7 @@
                 "maximum": 1,
                 "default": 0.0
               },
-              "soft_knee": {
+              "softKnee": {
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1,

@@ -5377,7 +5377,7 @@ static void test_effects(void)
         "        { type = \"dropShadow\", x = 1, y = 2, sigma = 3, spread = 4, color = \"#010203\", intensity = 5 },\n"
         "        { type = \"innerShadow\", sigma = 6, color = \"#010203\" }, { type = \"outline\", outer = 1, inner = 2, color = \"#010203\" },\n"
         "        { type = \"noise\", amount = 0.5, size = 3, seed = 7, color = true }, { type = \"blur\", sigma = 8 },\n"
-        "        { type = \"bloom\", radius = 12, intensity = 3, threshold = 0.75, soft_knee = 0.25, tint = \"#0A141E28\" } }; };\n"
+        "        { type = \"bloom\", radius = 12, intensity = 3, threshold = 0.75, softKnee = 0.25, tint = \"#0A141E28\" } }; };\n"
         "    { Panel; id = \"b\"; class = \"card\"; };\n"
         "    { Panel; id = \"c\"; class = \"card\"; boxShadow = {}; };\n"
         "    { Card; id = \"d\"; };\n"

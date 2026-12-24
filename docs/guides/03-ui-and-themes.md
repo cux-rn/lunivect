@@ -98,12 +98,13 @@ if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_
 | `radius` | 必填 | 光大约能看到多远（DIP） |
 | `intensity` | 1 | 光的多少。1 是和图像本身一样多，散开后通常很淡；明显的效果用 2～4 |
 | `threshold` | 0 | 0..1，只有更亮的部分发光；0 是全部 |
-| `soft_knee` | 0.5 | 0..1，光在阈值附近出现得多平缓 |
+| `softKnee` | 0.5 | 0..1，光在阈值附近出现得多平缓 |
 | `tint` | 白色 | 乘在光的颜色上；白色表示用图像自己的颜色 |
 
 - 光只会让东西变亮，所以在白色或很浅的背景上几乎看不见。浅色界面里想要彩色的光晕，用 `boxShadow` 或 `dropShadow` 加一个彩色。
 - 颜色矩阵、调色表、噪点要写在 `bloom` 前面，写在后面会去掉图像外面的光。
 - 两个 `bloom` 之间可以过渡；从没有滤镜过渡过来时，光从 0 开始变亮。
+- 要让光亮起来或熄灭，改 `intensity`。`radius` 也能连续变化，但它从 0 到 2 像素这一小段里，光就从没有变到全部。
 
 C 里用 `lnv_filter_bloom`，画布的图层滤镜（`LnvCanvasLayer::filters`）也是它：
 

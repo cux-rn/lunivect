@@ -307,7 +307,7 @@ def test_negative_rules():
     assert metagen.parse_shadows([], "test") == [] and metagen.parse_filters([], "test") == []
     assert len(metagen.parse_filters([{"type": "blur", "sigma": 1}] * 16, "test")) == 16
     bloom = metagen.parse_filters([{"type": "bloom", "radius": 12}], "test")
-    assert bloom == [("bloom", {"radius": 12.0, "intensity": 1.0, "threshold": 0.0, "soft_knee": 0.5, "tint": (255, 255, 255, 255)})]
+    assert bloom == [("bloom", {"radius": 12.0, "intensity": 1.0, "threshold": 0.0, "softKnee": 0.5, "tint": (255, 255, 255, 255)})]
     assert "LNV_FLT_BLOOM_(12.0f, 1.0f, 0.0f, 0.5f, 255u, 255u, 255u, 255u)" in metagen.c_list_decl("Filters", bloom, "sym")
 
     # 11. animatable on unsupported type

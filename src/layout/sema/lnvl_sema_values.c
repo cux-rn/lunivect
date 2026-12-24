@@ -816,7 +816,7 @@ static const LnvlEffectKey k_noise_keys_[] = {
 };
 static const LnvlEffectKey k_bloom_keys_[] = {
     {"radius", LNVL_EKEY_POSITIVE, true, 0.0f}, {"intensity", LNVL_EKEY_POSITIVE, false, 1.0f},
-    {"threshold", LNVL_EKEY_UNIT, false, 0.0f}, {"soft_knee", LNVL_EKEY_UNIT, false, 0.5f},
+    {"threshold", LNVL_EKEY_UNIT, false, 0.0f}, {"softKnee", LNVL_EKEY_UNIT, false, 0.5f},
     {"tint", LNVL_EKEY_COLOR, false, 1.0f},
 };
 

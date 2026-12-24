@@ -902,7 +902,7 @@ LNV_INLINE LnvFilterOp lnv_filter_bloom(float radius, float intensity);   /* thr
 
 中间结果用 `RGBA16_FLOAT`；设备不能对它渲染或线性过滤时用 `RGBA8_UNORM`。
 
-**图层的范围**像投影一样自动增大，增大的量按每一级的高斯尾部算到看不见为止（8 位的半级），强度越高越大。这样光不会在一个方框的边上断掉。
+**图层的范围**像投影一样自动增大，增大的量按每一级的高斯尾部算到看不见为止（8 位的半级），强度越高越大。这样光不会在一个方框的边上断掉。它有硬上限：第 `k` 级到 `6 (2^k - 1)` 像素为止恰好是 0，所以任何强度都不超过 762 像素。实际用到的部分还受画布可见范围和 `max_texture_2d` 限制，装不下时保留可见的部分（与模糊相同）。
 
 **移动**：金字塔的格子从图层变换的原点开始，图层移动整数个像素时光完全不变。内容在图层里移动一个像素时有小的变化，实测见交接文件，测试按它设了上限。
 
@@ -1247,7 +1247,7 @@ filter = { { type = "saturate", amount = 0 } }   -- 灰掉一整块
 | `dropShadow`、`innerShadow` | `x`、`y`（0）、`sigma`（0）、`spread`（0）、`color`（必填）、`intensity`（1） | `u.shadow` |
 | `outline` | `outer`、`inner`（0）、`color`（必填） | `u.outline` |
 | `noise` | `amount`（必填）、`size`（1）、`seed`（0）、`color`（`false`） | `u.noise` |
-| `bloom` | `radius`（必填）、`intensity`（1）、`threshold`（0）、`soft_knee`（0.5）、`tint`（白色） | `u.bloom`（§3.4） |
+| `bloom` | `radius`（必填）、`intensity`（1）、`threshold`（0）、`softKnee`（0.5）、`tint`（白色） | `u.bloom`（§3.4） |
 
 - 滤镜用 σ 而阴影用 `blur`，是照搬 C 接口和 CSS 的习惯：CSS 的 `blur(8px)` 的 8 就是 σ，`box-shadow` 的 8 是 2σ。键名不同，免得有人以为是一回事。
 - 未知的键、重复的键、超出范围的数是编译错误，沿用 `LNVL` 现有的错误码。`null`／`nil` 清除本地值。

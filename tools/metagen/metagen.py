@@ -366,7 +366,7 @@ FILTER_KEYS = {
     "innerShadow": _FILTER_SHADOW_KEYS,
     "outline": {"outer": ("pos", 0.0), "inner": ("pos", 0.0), "color": ("color", None)},
     "noise": {"amount": ("unit", None), "size": ("pos", 1.0), "seed": ("u32", 0), "color": ("bool", False)},
-    "bloom": {"radius": ("pos", None), "intensity": ("pos", 1.0), "threshold": ("unit", 0.0), "soft_knee": ("unit", 0.5),
+    "bloom": {"radius": ("pos", None), "intensity": ("pos", 1.0), "threshold": ("unit", 0.0), "softKnee": ("unit", 0.5),
               "tint": ("color", (255, 255, 255, 255))},
 }
 MAX_SHADOWS = 8
@@ -1070,7 +1070,7 @@ def c_list_decl(ptype, parsed, sym):
             items.append(f"LNV_FLT_OUTLINE_({num(a['outer'])}, {num(a['inner'])}, {rgba(a['color'])})")
         elif kind == "bloom":
             items.append(
-                f"LNV_FLT_BLOOM_({num(a['radius'])}, {num(a['intensity'])}, {num(a['threshold'])}, {num(a['soft_knee'])}, "
+                f"LNV_FLT_BLOOM_({num(a['radius'])}, {num(a['intensity'])}, {num(a['threshold'])}, {num(a['softKnee'])}, "
                 f"{rgba(a['tint'])})"
             )
         else:

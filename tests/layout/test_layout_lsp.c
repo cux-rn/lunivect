@@ -803,7 +803,7 @@ static void test_effects_completion(void)
         {"{ Panel; backdropFilter = { { type = \"blur\", sigma = 3 }, { type = 'noise', | } }; }", {"seed", "size", "color"},
          {"sigma", NULL, NULL, NULL}, 4},
         {"{ Panel; filter = { { type = \"noise\", color = t| } }; }", {"true", NULL, NULL}, {"false", NULL, NULL, NULL}, 1},
-        {"{ Panel; filter = { { type = \"bloom\", radius = 4, | } }; }", {"intensity", "soft_knee", "tint"}, {"color", NULL, NULL, NULL}, 5},
+        {"{ Panel; filter = { { type = \"bloom\", radius = 4, | } }; }", {"intensity", "softKnee", "tint"}, {"color", NULL, NULL, NULL}, 5},
         {"{ Panel; filter = { { type = \"matrix\", m = { 1, | } } }; }", {NULL, NULL, NULL}, {"m", "Button", NULL, NULL}, 0},
         {"{ Panel; boxShadow = { { inset = { | } } }; }", {NULL, NULL, NULL}, {"true", NULL, NULL, NULL}, 0},
         {"{ Theme; rules = { [\"Panel\"] = { boxShadow = { { co| } } } }; }", {"color", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},

@@ -1777,7 +1777,7 @@ static const char k_fx_all_[] =
     "    { type = \"outline\", outer = 1, inner = 2, color = \"#FF0000\" },\n"
     "    { type = \"noise\", amount = 1, size = 2, seed = 4294967295, color = true }, { type = \"noise\", amount = 0 },\n"
     "    { type = \"bloom\", radius = 12 },\n"
-    "    { type = \"bloom\", tint = \"#0A141E28\", soft_knee = 0.25, threshold = 0.75, intensity = 3, radius = 0.5 } };\n"
+    "    { type = \"bloom\", tint = \"#0A141E28\", softKnee = 0.25, threshold = 0.75, intensity = 3, radius = 0.5 } };\n"
     "  { Panel; boxShadow = {}; filter = { }; backdropFilter = nil; };\n"
     "}\n";
 
@@ -1873,7 +1873,8 @@ static void test_effects_literals(void)
         {"filter = { { type = \"bloom\", radius = -1 } }", "LNVL3004", "'radius'", NULL},
         {"filter = { { type = \"bloom\", radius = 1, intensity = -1 } }", "LNVL3004", "'intensity'", NULL},
         {"filter = { { type = \"bloom\", radius = 1, threshold = 1.5 } }", "LNVL3004", "'threshold'", NULL},
-        {"filter = { { type = \"bloom\", radius = 1, soft_knee = -0.5 } }", "LNVL3004", "'soft_knee'", NULL},
+        {"filter = { { type = \"bloom\", radius = 1, softKnee = -0.5 } }", "LNVL3004", "'softKnee'", NULL},
+        {"filter = { { type = \"bloom\", radius = 1, soft_knee = 0.5 } }", "LNVL3002", "soft_knee", NULL},
         {"filter = { { type = \"bloom\", radius = 1, tint = 4 } }", "LNVL3003", "'tint'", "4"},
         {"filter = { { type = \"bloom\", radius = 1, color = \"#FFF\" } }", "LNVL3002", "color", NULL},
         {"filter = { { type = \"outline\", outer = -1, color = \"#000\" } }", "LNVL3004", "'outer'", NULL},
