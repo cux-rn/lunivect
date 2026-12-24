@@ -10,6 +10,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 ### Compatibility
 
 - Every control has the properties `dropTypes` and `dropActions` and the events `onDragPrepare`, `onDragOver`, `onDragLeave`, `onDrop` and `onDragFinish` now (RFC-0040). A custom widget class that registers one of these names itself with another type or another routing fails to register: rename it.
+- `ListView` and `TableView` with `selectionMode = "multiple"`: a press with the mouse or a pen on a row that is one of several selected ones no longer selects only that row at once, but when the button is released, so that all of them can be dragged (RFC-0040 §5.3). This holds with and without `canReorder`. A press on another row, a press with a modifier key, touch and the keyboard are as before.
+- `TableView` with a model without `item_key`: the selected rows stay selected when rows are inserted, removed or moved; until now the numbers stayed, and with them other rows were selected (KI-2080).
+- `ListView` and `TableView` have the new properties `canReorder` and `dropPlaces`. A class derived from them that registers one of these names itself with another type fails to register.
 
 ### Phase 4S tail & 1.0 scope change
 

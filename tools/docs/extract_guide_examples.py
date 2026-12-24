@@ -14,7 +14,8 @@ import sys
 import textwrap
 
 FENCE_C_RE = re.compile(r"^[ \t]*```c[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
-# A snippet that begins with a function defines handlers: it stays at file scope, and later snippets can use them.
+# A snippet that begins with a function (or a type for it) defines handlers: it stays at file scope, and later snippets can use
+# them.
 FILE_SCOPE_RE = re.compile(r"^static\s[^;=]*?\b(\w+)\([^;]*?\)[^;]*\n\{", re.MULTILINE)
 INCLUDE_LINE_RE = re.compile(r'^\s*#\s*include\s+[<"][^>"]+[>"]\s*$')
 
@@ -141,7 +142,7 @@ def build_tu(snippets, is_cpp):
 
     handlers = []
     for i, (name, idx, _, body) in enumerate(snippets):
-        if FILE_SCOPE_RE.match(body):
+        if FILE_SCOPE_RE.match(body) or body.startswith("typedef "):
             handlers.extend(FILE_SCOPE_RE.findall(body))
             out += [f"/* Source: docs/guides/{name} snippet #{idx} */", body, ""]
             continue
