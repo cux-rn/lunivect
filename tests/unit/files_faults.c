@@ -77,6 +77,8 @@ LNV_NORETURN static void guard_stop_(const char *call, const char *why)
 
 #define GUARD_CHARS_ 33000u
 
+LnvMutex *files_guard_lock;
+
 static LnvOsChar_ guard_folders_[2][GUARD_CHARS_];
 static int guard_count_;
 static unsigned guard_changes_;     /* files_folder_changes when these were allowed */
@@ -111,6 +113,15 @@ static void guard_check_(const LnvOsChar_ *place, size_t n, bool itself, const c
         if (n < len || memcmp(place, guard_folders_[i], len * sizeof(*place)) != 0) continue;
         if (n == len ? itself : n > len + 1u && (place[len] == '/' || place[len] == '\\')) return;
     }
+    if (guard_count_ > 0) {
+        char text[2] = {0, 0};
+        size_t k;
+        guard_say_("\nfiles_guard: ");
+        for (k = 0u; k < n; ++k) {
+            text[0] = place[k] > 0 && place[k] < 127 ? (char)place[k] : '?';
+            guard_say_(text);
+        }
+    }
     guard_stop_(call, guard_count_ == 0 ? "no folder is allowed" : "that is outside of the folder of the test");
 }
 
@@ -130,7 +141,10 @@ static void guard_name_(LnvOsChar_ *place, size_t n, const LnvOsChar_ *name, boo
 /* As the kernel names it, "\Device\HarddiskVolume3\a\b": the same for every way that leads there. 0 if it does not say. */
 static size_t guard_place_(HANDLE h, wchar_t *place)
 {
-    const DWORD n = GetFinalPathNameByHandleW(h, place, GUARD_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    DWORD n;
+    if (files_guard_lock != NULL) lnv_mutex_lock(files_guard_lock);
+    n = GetFinalPathNameByHandleW(h, place, GUARD_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    if (files_guard_lock != NULL) lnv_mutex_unlock(files_guard_lock);
     return n < GUARD_CHARS_ ? n : 0u;
 }
 
@@ -620,6 +634,7 @@ static int faulty_openat_(int dir, const char *path, int flags)
     if (faulty_fails_("openat")) return -1;
     fd = openat(dir, path, flags);
     if (fd >= 0) ++files_faults.open;
+    else if (errno == ELOOP || errno == ENOTDIR) ++files_faults.not_followed;
     if ((flags & O_CLOEXEC) == 0) files_faults.inherited = true;
     return fd;
 }

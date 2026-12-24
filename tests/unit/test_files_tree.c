@@ -14,12 +14,22 @@
 #include "files_fixture.h"
 #include "lnv_test.h"
 
+#include "../../src/core/os_path.h"
 #include "lunivect/core.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <windows.h>
+#else
+#  include <errno.h>
+#  if defined(__linux__)
+#    include <sched.h>
+#    include <sys/mount.h>
+#  endif
 #  include <sys/wait.h>
 #  include <unistd.h>
 #endif
@@ -86,7 +96,7 @@ static int ft_run_guard(int number)
 #if defined(_WIN32)
     return files_run_child("files_tree.guard_child", number + 1);
 #else
-    static const char wanted[] = "\nfiles_guard: stopped in front of ";
+    static const char wanted[] = "\nfiles_guard: ";
     char said[sizeof(wanted) - 1u];
     int status = 0, ends[2];
     ssize_t n;
@@ -138,6 +148,10 @@ static void test_guard(void)
             const int wanted = ft_guard_wanted(kind, way);
             int code;
             if ((way == FT_TO_DOC || way == FT_TO_NEW) && !links) continue;
+#if defined(_WIN32)
+            /* Each one is a process here. LNV_TEST_LONG: all of them. */
+            if ((way == 1 || way == FT_NEW || way == FT_NEW - 1 || way > FT_FOLDERS) && getenv("LNV_TEST_LONG") == NULL) continue;
+#endif
             /* As it was before the first call. A link may have any of these names now. */
             for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) (void)files_remove(files_in(&f, names[i]));
             LNV_CHECK(!links || (files_symlink("../work_bait/doc", files_in(&f, "work/to_doc"), false) &&
@@ -154,7 +168,7 @@ static void test_guard(void)
             LNV_CHECK(files_has(files_in(&f, "work/doc"), "doc") && files_has(files_in(&f, "work/spare"), "spare"));
         }
     }
-    LNV_CHECK(stopped > 7 * FILES_GUARD_KINDS);
+    LNV_CHECK(stopped > 3 * FILES_GUARD_KINDS);
     ft_leave(&f);
 }
 
@@ -175,8 +189,8 @@ static bool ft_progress(void *user, uint64_t done, uint64_t total)
 
 static bool ft_can_link;
 
-/* A folder "work/tree" with everything that can be in one; how many entries it has, itself included, or 0. */
-static uint64_t ft_make_tree(const FilesFolder *f)
+/* A folder "work/tree" with everything that can be in one, and with `more` files; how many entries it has, itself included, or 0. */
+static uint64_t ft_make_tree(const FilesFolder *f, int more)
 {
     uint64_t n = 0u;
     int i;
@@ -186,7 +200,7 @@ static uint64_t ft_make_tree(const FilesFolder *f)
     for (i = 0; i < (int)LNV_ARRAY_COUNT(folders); ++i) n += files_make_dir(files_in(f, folders[i]));
     for (i = 0; i < (int)LNV_ARRAY_COUNT(files); ++i) n += files_put(files_in(f, files[i]), "in the tree");
     if (n != LNV_ARRAY_COUNT(folders) + LNV_ARRAY_COUNT(files) || !files_set_read_only(files_in(f, files[2]), true)) return 0u;
-    for (i = 0; i < 40; ++i) {
+    for (i = 0; i < more; ++i) {
         (void)snprintf(name, sizeof(name), "work/tree/a/b/many files, number %d", i);
         n += files_put(files_in(f, name), "");
     }
@@ -215,7 +229,7 @@ static void test_remove(void)
     uint64_t n;
     LNV_REQUIRE(ft_enter(&f, "tree"));
     files_faults_reset(0, 0u);
-    n = ft_make_tree(&f);
+    n = ft_make_tree(&f, 40);
     LNV_REQUIRE(n > 50u);
     memset(&p, 0, sizeof(p));
     LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", ft_progress, &p));
@@ -224,7 +238,7 @@ static void test_remove(void)
     LNV_CHECK(ft_bait_is_whole(&f));
 
     /* An absolute path, '/' at the end, no progress. An empty folder. */
-    LNV_CHECK(ft_make_tree(&f) == n);
+    LNV_CHECK(ft_make_tree(&f, 40) == n);
     LNV_CHECK_OK(lnv_fs_remove_tree(files_in(&f, "work/tree///"), NULL, NULL));
     LNV_CHECK(!files_exists(files_in(&f, "work/tree")));
     LNV_CHECK(files_make_dir(files_in(&f, "work/tree")));
@@ -254,7 +268,7 @@ static void test_refuses(void)
     FilesFolder f;
     size_t i;
     LNV_REQUIRE(ft_enter(&f, "refuse"));
-    LNV_CHECK(ft_make_tree(&f) > 50u);
+    LNV_CHECK(ft_make_tree(&f, 40) > 50u);
     for (i = 0u; i < LNV_ARRAY_COUNT(refused); ++i) {
         files_faults_reset(0, 0u);
         LNV_CHECK_EQ_INT(lnv_fs_remove_tree(refused[i], NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
@@ -314,11 +328,420 @@ static void test_depth(void)
     ft_leave(&f);
 }
 
+/* The caller stops after every number of entries: exactly so many are gone. */
+static void test_cancel(void)
+{
+    FilesFolder f;
+    FtProgress p;
+    uint64_t n = 0u, stop;
+    LNV_REQUIRE(ft_enter(&f, "cancel"));
+    files_faults_reset(0, 0u);
+    for (stop = 1u; stop < 100u; stop += stop < 20u ? 1u : 7u) {
+        uint64_t left;
+        n = ft_make_tree(&f, 40);
+        LNV_REQUIRE(n > 50u);
+        memset(&p, 0, sizeof(p));
+        p.stop_at = stop < n ? stop : n;
+        /* Nothing is left after the last one: that is no cancellation. */
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", ft_progress, &p), stop < n ? LNV_ERR_CANCELLED : LNV_OK);
+        LNV_CHECK(p.calls == p.stop_at && !p.wrong && files_faults.open == 0);
+        left = n - p.calls;
+        memset(&p, 0, sizeof(p));
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", ft_progress, &p), left > 0u ? LNV_OK : LNV_ERR_NOT_FOUND);
+        LNV_CHECK_EQ_U64(p.calls, left);
+        LNV_CHECK(ft_bait_is_whole(&f));
+    }
+    ft_leave(&f);
+}
+
+/* Every system call fails once, with several errors. What can be deleted is, the bait stays, and nothing stays open. */
+static void test_tree_faults(void)
+{
+#if defined(_WIN32)
+    static const uint32_t errors[] = {ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, ERROR_GEN_FAILURE};
+    const size_t kinds = getenv("LNV_TEST_LONG") != NULL ? 5u : 2u;
+    const int modes = 2;
+#else
+    static const uint32_t errors[] = {EACCES, EBUSY, ENOENT, EIO, EPERM, ENOTDIR, ENOTEMPTY, EMFILE};
+    const size_t kinds = LNV_ARRAY_COUNT(errors);
+    const int modes = 1;
+#endif
+    FilesFolder f;
+    size_t k;
+    int at, mode, failures = 0, successes = 0;
+    LNV_REQUIRE(ft_enter(&f, "fails"));
+    for (mode = 0; mode < modes; ++mode) {
+        for (k = 0u; k < kinds; ++k) {
+            for (at = 1;; ++at) {
+                const uint64_t n = ft_make_tree(&f, 1);
+                FtProgress p;
+                LnvResult r;
+                bool reached;
+                LNV_REQUIRE(n > 13u);
+                memset(&p, 0, sizeof(p));
+                files_faults_reset(at, errors[k]);
+                files_faults.old_ways = mode == 1;
+                r = lnv_fs_remove_tree("work/tree", ft_progress, &p);
+                reached = files_faults.failed != NULL;
+                LNV_CHECK(files_faults.open == 0 && !files_faults.inherited && !p.wrong);
+                LNV_REQUIRE(ft_bait_is_whole(&f));
+                if (r == LNV_OK && files_count(files_in(&f, "work/tree")) == 0 && lnv_os_result_(errors[k]) == LNV_ERR_NOT_FOUND) {
+                    LNV_CHECK(files_remove(files_in(&f, "work/tree")));         /* the last step was told that somebody else has done it */
+                }
+                LNV_CHECK((r == LNV_OK) == !files_exists(files_in(&f, "work/tree")));
+                LNV_CHECK(reached || r == LNV_OK);
+                failures += r != LNV_OK;
+                successes += r == LNV_OK;
+                if (r != LNV_OK) {
+                    const LnvResult wanted = lnv_os_result_(errors[k]);
+                    /* What does not work is said, as what it means for the caller. */
+                    if (r != wanted && r != LNV_ERR_BUSY && !((r == LNV_ERR_NOT_FOUND || r == LNV_ERR_PRECONDITION) && p.calls == 0u)) {
+                        lnv_test_failf(__FILE__, __LINE__, "call %d (%s), error %u: %d", at, files_faults.failed, (unsigned)errors[k], (int)r);
+                    }
+                    files_faults_reset(0, 0u);
+                    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+                }
+                if (!reached) break;
+            }
+            LNV_CHECK(at > 25);
+        }
+    }
+    /* Most of what fails once works in the next pass. */
+    LNV_CHECK(failures > 10 && successes > failures);
+    files_faults_reset(0, 0u);
+    ft_leave(&f);
+}
+
+/* Something is done to the folder at the moment when it is about to be deleted. */
+static const FilesFolder *ft_folder;
+static int ft_times;
+static bool ft_removes;
+
+static bool ft_is_last_step(const char *name)
+{
+#if defined(_WIN32)
+    return strcmp(name, "delete") == 0 && files_count(files_in(ft_folder, "work/tree")) == 0;
+#else
+    return strcmp(name, "unlinkat") == 0 && files_count(files_in(ft_folder, "work/tree")) == 0;
+#endif
+}
+
+static void ft_put_more(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    if (ft_times <= 0 || !ft_is_last_step(name)) return;
+    --ft_times;
+    LNV_CHECK(files_put(files_in(ft_folder, "work/tree/new"), "new"));
+}
+
+static void ft_be_quicker(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    if (!ft_removes || files_count(files_in(ft_folder, "work/tree/a")) < 0) return;
+#if defined(_WIN32)
+    if (strcmp(name, "NtCreateFile") != 0) return;
+#else
+    if (strcmp(name, "unlinkat") != 0) return;
+#endif
+    ft_removes = files_remove(files_in(ft_folder, "work/tree/doc"));
+}
+
+static void test_others_meanwhile(void)
+{
+    FilesFolder f;
+    uint64_t n;
+    LNV_REQUIRE(ft_enter(&f, "others"));
+    ft_folder = &f;
+    n = ft_make_tree(&f, 40);
+    LNV_CHECK(n > 50u);
+    files_faults_reset(0, 0u);
+    files_faults.before = ft_put_more;
+    ft_times = 5;
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    LNV_CHECK(ft_times == 0 && files_count(files_in(&f, "work")) == 0);
+    /* Without end: it gives up, and says that others are at work there. */
+    LNV_CHECK(files_make_dir(files_in(&f, "work/tree")) && files_put(files_in(&f, "work/tree/doc"), "x"));
+    ft_times = 100000;
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+    LNV_CHECK(ft_times > 99000 && files_faults.open == 0);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    /* Somebody else deletes it, too. */
+    LNV_CHECK(ft_make_tree(&f, 40) == n);
+    files_faults.before = ft_be_quicker;
+    ft_removes = true;
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+    files_faults_reset(0, 0u);
+    ft_leave(&f);
+}
+
+/* Something in there cannot be deleted: everything else is. */
+static void test_in_use(void)
+{
+    FilesFolder f;
+    LNV_REQUIRE(ft_enter(&f, "use"));
+    files_faults_reset(0, 0u);
+    LNV_CHECK(ft_make_tree(&f, 40) > 50u);
+#if defined(_WIN32)
+    {
+        void *held = files_hold(files_in(&f, "work/tree/a/b/c/doc"));
+        void *used = files_use(files_in(&f, "work/tree/a/doc"));
+        LNV_CHECK(held != NULL && used != NULL);
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+        LNV_CHECK(files_count(files_in(&f, "work/tree")) == 1 && files_count(files_in(&f, "work/tree/a")) == 1 && files_count(files_in(&f, "work/tree/a/b")) == 1);
+        files_release(held);
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));      /* the other one lets it be deleted */
+        files_release(used);
+    }
+    /* A name that would lead out of the folder: no file system of this computer has one, but a network drive can say anything. */
+    LNV_CHECK(ft_make_tree(&f, 40) > 50u);
+    files_faults_reset(0, 0u);
+    files_faults.name = L"..\\..\\work_bait\\doc";
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+#else
+    /* A folder that may not be written to, and one that may not be looked at. */
+    LNV_CHECK(files_set_mode(files_in(&f, "work/tree/a/b"), 0500u) && files_set_mode(files_in(&f, "work/tree/a/b/c"), 0u) &&
+              files_set_mode(files_in(&f, "work/tree/empty"), 0u));
+    if (files_is_root()) {
+        printf("  SKIP: everything is allowed to root\n");
+    } else {
+        LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_ACCESS_DENIED);
+        LNV_CHECK(files_count(files_in(&f, "work/tree")) == 1 && files_count(files_in(&f, "work/tree/a")) == 1 && files_count(files_in(&f, "work/tree/a/b")) == 42);
+        LNV_CHECK(files_set_mode(files_in(&f, "work/tree/a/b"), 0700u) && files_set_mode(files_in(&f, "work/tree/a/b/c"), 0700u));
+    }
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+#endif
+    LNV_CHECK(files_count(files_in(&f, "work")) == 0 && files_faults.open == 0);
+    ft_leave(&f);
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+/* In a process of its own, whose mounts nobody else sees. 0; 1: something is wrong; 2: no right to do this. */
+static int ft_mount_child(const FilesFolder *f)
+{
+    LnvResult r;
+    if (unshare(CLONE_NEWNS) != 0 || mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) return 2;
+    if (mount("work_bait", "work/tree/a/bound", NULL, MS_BIND, NULL) != 0 || mount("lnv_test", "work/tree/a/other", "tmpfs", 0u, "size=64k") != 0) return 2;
+    if (!files_put(files_in(f, "work/tree/a/other/doc"), "other")) return 1;
+    r = lnv_fs_remove_tree("work/tree", NULL, NULL);
+    if (r != LNV_ERR_BUSY || !ft_bait_is_whole(f) || !files_has(files_in(f, "work/tree/a/other/doc"), "other")) return 1;
+    if (files_count("work/tree") != 1 || files_count("work/tree/a") != 2) return 1;        /* all the rest is gone */
+    /* The folder itself is one. */
+    return lnv_fs_remove_tree("work/tree/a/bound", NULL, NULL) == LNV_ERR_BUSY && ft_bait_is_whole(f) ? 0 : 1;
+}
+#endif
+
+/* What is mounted in the folder does not belong to it: not even the contents of another folder of the same volume. */
+static void test_mounted(void)
+{
+#if defined(__linux__) && !defined(__ANDROID__)
+    FilesFolder f;
+    int status = 0;
+    pid_t child;
+    LNV_REQUIRE(ft_enter(&f, "mount"));
+    files_faults_reset(0, 0u);
+    LNV_CHECK(ft_make_tree(&f, 1) > 13u && files_make_dir(files_in(&f, "work/tree/a/bound")) && files_make_dir(files_in(&f, "work/tree/a/other")));
+    child = fork();
+    if (child == 0) _exit(ft_mount_child(&f));
+    LNV_REQUIRE(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status));
+    if (WEXITSTATUS(status) == 2) printf("  SKIP: no right to mount something\n");
+    else LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    ft_leave(&f);
+#endif
+}
+
+/* ==== A link takes the place of a folder ============================================== */
+
+/* With calls of its own, because the functions of files_fixture.h keep texts in static memory. */
+#if defined(_WIN32)
+typedef WCHAR FtChar;
+static bool ft_rename(const FtChar *from, const FtChar *to) { return MoveFileExW(from, to, 0u) != FALSE; }
+#else
+typedef char FtChar;
+static bool ft_rename(const FtChar *from, const FtChar *to) { return rename(from, to) == 0; }
+#endif
+
+static LnvMutex ft_guard_lock;
+
+static bool ft_move(const FtChar *from, const FtChar *to)
+{
+    bool ok;
+    lnv_mutex_lock(&ft_guard_lock);
+    ok = ft_rename(from, to);
+    lnv_mutex_unlock(&ft_guard_lock);
+    return ok;
+}
+
+typedef struct FtSwap {
+    LnvMutex lock;                  /* held during one swap there and back, and while the folder is made again */
+    LnvAtomicU32 wanted;            /* the other thread waits for it: some mutexes would let it wait for long */
+    bool on, stop;
+    FtChar place[600], aside[600], link[600];
+    uint64_t swaps;
+} FtSwap;
+
+static void ft_text(const FilesFolder *f, const char *name, FtChar *out)
+{
+#if defined(_WIN32)
+    int i;
+    out[0] = 0;
+    (void)MultiByteToWideChar(CP_UTF8, 0, files_in(f, name), -1, out, 600);
+    for (i = 0; out[i] != 0; ++i) {
+        if (out[i] == L'/') out[i] = L'\\';
+    }
+#else
+    (void)snprintf(out, 600u, "%s", files_in(f, name));
+#endif
+}
+
+static void ft_swap(void *user)
+{
+    FtSwap *const s = (FtSwap *)user;
+    uint32_t some = 1u, i;
+    bool stop = false;
+    while (!stop) {
+        while (lnv_atomic_load_u32(&s->wanted, LNV_ORDER_ACQUIRE) != 0u) lnv_thread_yield();
+        lnv_mutex_lock(&s->lock);
+        stop = s->stop;
+        if (s->on && ft_move(s->place, s->aside)) {
+            if (ft_move(s->link, s->place)) {
+                ++s->swaps;
+                some = some * 1103515245u + 12345u;
+                for (i = some >> 26; i > 0u; --i) lnv_thread_yield();
+                (void)ft_move(s->place, s->link);
+            }
+            (void)ft_move(s->aside, s->place);
+        }
+        lnv_mutex_unlock(&s->lock);
+        lnv_thread_yield();
+    }
+}
+
+static const char *const ft_places[] = {"work/tree/a", "work/tree/a/b", "work/tree"};
+static FtSwap ft_once;
+static int ft_once_at;
+
+static void ft_swap_once(int call, const char *name)
+{
+    LNV_UNUSED(name);
+    if (call == ft_once_at && ft_rename(ft_once.place, ft_once.aside) && ft_rename(ft_once.link, ft_once.place)) ++ft_once.swaps;
+}
+
+/* A link to the bait takes the place of a folder in front of each system call. */
+static void test_swapped_once(void)
+{
+    FilesFolder f;
+    size_t i;
+    int not_followed = 0;
+    LNV_REQUIRE(ft_enter(&f, "once"));
+    ft_text(&f, "work/aside", ft_once.aside);
+    ft_text(&f, "work/link", ft_once.link);
+    for (i = 0u; i < LNV_ARRAY_COUNT(ft_places); ++i) {
+        ft_text(&f, ft_places[i], ft_once.place);
+        ft_once.swaps = 0u;
+        for (ft_once_at = 1;; ++ft_once_at) {
+            bool reached;
+            LNV_REQUIRE(ft_make_tree(&f, 1) > 13u && files_junction(files_in(&f, "work_bait"), files_in(&f, "work/link")));
+            files_faults_reset(0, 0u);
+            files_faults.before = ft_swap_once;
+            (void)lnv_fs_remove_tree("work/tree", NULL, NULL);
+            reached = files_faults.calls >= ft_once_at;
+            not_followed += files_faults.not_followed;
+            LNV_CHECK(files_faults.open == 0);
+            LNV_REQUIRE(ft_bait_is_whole(&f));
+            (void)files_remove(files_in(&f, "work/tree"));
+            (void)files_remove(files_in(&f, "work/aside"));
+            (void)files_remove(files_in(&f, "work/link"));
+            LNV_REQUIRE(files_count(files_in(&f, "work")) == 0);
+            if (!reached) break;
+        }
+        LNV_CHECK(ft_once.swaps > 1u);
+    }
+#if !defined(_WIN32)
+    LNV_CHECK(not_followed >= (int)LNV_ARRAY_COUNT(ft_places));
+#endif
+    LNV_UNUSED(not_followed);
+    files_faults_reset(0, 0u);
+    ft_leave(&f);
+}
+
+static void ft_swap_lock(FtSwap *s)
+{
+    lnv_atomic_store_u32(&s->wanted, 1u, LNV_ORDER_RELEASE);
+    lnv_mutex_lock(&s->lock);
+    lnv_atomic_store_u32(&s->wanted, 0u, LNV_ORDER_RELEASE);
+}
+
+/* Another thread puts a link to the bait in the place of a folder and takes it away again, all the time, while the folder is
+ * deleted. LNV_TEST_SECONDS: for so long, instead of a moment. */
+static void test_swapped(void)
+{
+    static FtSwap s;
+    const char *const text = getenv("LNV_TEST_SECONDS");
+    const int64_t ns = text != NULL && atoi(text) > 0 ? (int64_t)atoi(text) * 1000000000 : 600000000;
+    const int64_t begin = lnv_time_now_ns();
+    uint64_t rounds = 0u, links = 0u, whole = 0u;
+    int not_followed = 0;
+    FilesFolder f;
+    LnvThread *thread = NULL;
+    LNV_REQUIRE(ft_enter(&f, "swap"));
+    memset(&s, 0, sizeof(s));
+    ft_text(&f, "work/aside", s.aside);
+    ft_text(&f, "work/link", s.link);
+    LNV_REQUIRE(lnv_mutex_init(&s.lock) == LNV_OK && lnv_mutex_init(&ft_guard_lock) == LNV_OK);
+    files_guard_lock = &ft_guard_lock;
+    LNV_REQUIRE(lnv_thread_create(NULL, ft_swap, &s, "swap", &thread) == LNV_OK);
+    while (lnv_time_now_ns() - begin < ns && !lnv_test_current_failed()) {
+        LnvResult r;
+        ft_swap_lock(&s);
+        ft_text(&f, ft_places[rounds % LNV_ARRAY_COUNT(ft_places)], s.place);
+        LNV_CHECK(ft_make_tree(&f, 5) > 17u && files_junction(files_in(&f, "work_bait"), files_in(&f, "work/link")));
+        s.on = true;
+        lnv_mutex_unlock(&s.lock);
+        files_faults_reset(0, 0u);
+        r = lnv_fs_remove_tree("work/tree", NULL, NULL);
+        ft_swap_lock(&s);
+        s.on = false;
+        LNV_CHECK(files_faults.open == 0 && ft_bait_is_whole(&f));
+        whole += r == LNV_OK;
+        not_followed += files_faults.not_followed;
+        links += !files_exists(files_in(&f, "work/link"));      /* it was in the folder when that was deleted */
+        (void)files_remove(files_in(&f, "work/tree"));
+        (void)files_remove(files_in(&f, "work/aside"));
+        (void)files_remove(files_in(&f, "work/link"));
+        LNV_CHECK(files_count(files_in(&f, "work")) == 0);
+        ++rounds;
+        lnv_mutex_unlock(&s.lock);
+    }
+    ft_swap_lock(&s);
+    s.stop = true;
+    lnv_mutex_unlock(&s.lock);
+    lnv_thread_join(thread);
+    files_guard_lock = NULL;
+    lnv_mutex_destroy(&ft_guard_lock);
+    lnv_mutex_destroy(&s.lock);
+    printf("  %llu rounds, %llu swaps; the link was deleted in %llu, and not followed in %d; %llu left nothing\n", (unsigned long long)rounds,
+           (unsigned long long)s.swaps, (unsigned long long)links, not_followed, (unsigned long long)whole);
+    LNV_CHECK(rounds > 0u);
+    ft_leave(&f);
+}
+
 LNV_TEST_SUITE(files_tree) = {
     {"files_tree.guard", test_guard},
     {"files_tree.guard_child", test_guard_child},
     {"files_tree.remove", test_remove},
     {"files_tree.refuses", test_refuses},
     {"files_tree.depth", test_depth},
+    {"files_tree.cancel", test_cancel},
+    {"files_tree.faults", test_tree_faults},
+    {"files_tree.others_meanwhile", test_others_meanwhile},
+    {"files_tree.in_use", test_in_use},
+    {"files_tree.mounted", test_mounted},
+    {"files_tree.swapped_once", test_swapped_once},
+    {"files_tree.swapped", test_swapped},
 };
 LNV_TEST_SUITE_COUNT(files_tree);

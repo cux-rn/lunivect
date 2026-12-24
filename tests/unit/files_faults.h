@@ -30,6 +30,7 @@
 #endif
 
 #include "lunivect/core/files.h"
+#include "lunivect/core/thread.h"
 
 #if !defined(FILES_FAULTS_RENAME_)
 /* Never without the guard, not even by mistake. */
@@ -46,6 +47,7 @@ typedef struct FilesFaults {
     int open;               /* handles, descriptors, streams */
     const char *failed;     /* the call that did */
     bool inherited;         /* POSIX: something was opened that programs started meanwhile would get, too */
+    int not_followed;       /* POSIX: openat found a link in the place of a folder */
     bool no_types;          /* POSIX: readdir does not know the types */
     bool old_ways;          /* Windows: no FileRenameInfoEx, no FileDispositionInfoEx; Linux: no renameat2 */
     bool no_links;          /* POSIX: the file system has no hard links */
@@ -83,6 +85,9 @@ void files_faults_reset(int fail_at, uint32_t error);
 void files_guard_only(const char *folder);
 /* One more folder. */
 void files_guard_also(const char *folder);
+/* Optional: is held while the guard asks where something is. GetFinalPathNameByHandleW puts its answer together from several
+ * questions, and says nonsense if a folder gets another name meanwhile. A thread that renames folders takes it, too. */
+extern LnvMutex *files_guard_lock;
 /* Every kind of call that the guard looks at, made with `path` as what it changes; false: it did not work. `spare` is an existing
  * file to work with, in a folder that is allowed. */
 #if defined(_WIN32)
