@@ -188,8 +188,10 @@ static void test_properties(void)
 #if defined(__APPLE__)
             /* A clone has all the permissions of the file from the beginning, so there is none if the copy may have less. */
             LNV_CHECK_EQ_INT(files_faults.cloned, i % 2u != 0u && modes[k].from == modes[k].to ? 1 : 0);
-#else
+#elif defined(LNV_PLATFORM_LINUX)
             LNV_CHECK_EQ_INT(files_faults.cloned, i % 2u != 0u ? 1 : 0);
+#else
+            LNV_CHECK_EQ_INT(files_faults.cloned, 0);           /* Android: not even tried */
 #endif
             files_faults.cloned = 0;
             LNV_CHECK(files_set_mode(files_in(&f, "a"), 0600u));
