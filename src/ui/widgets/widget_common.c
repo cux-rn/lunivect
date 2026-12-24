@@ -213,8 +213,7 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     const LnvUiNode_ *cn = n != NULL ? lnv_ui_get_node_(self->ui, n->first_child) : NULL;
     LnvMeasureResult res;
-    res.size = lnv_vec2(isfinite(constraints.min_width) ? constraints.min_width : 0.0f,
-                        isfinite(constraints.min_height) ? constraints.min_height : 0.0f);
+    res.size = lnv_vec2(0.0f, 0.0f);
     res.baseline = NAN;
     if (cn != NULL) {
         const uint32_t v_align = cn->layout_cache.v_align;

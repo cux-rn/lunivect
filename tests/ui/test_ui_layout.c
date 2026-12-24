@@ -1441,6 +1441,11 @@ static void test_one_child_sizes(void)
         LNV_CHECK_OK(lnv_node_clear(f.ui, f.box, LNV_PROP_V_ALIGN));
         if (button) ONE_AT(&f, 190.0f, 145.0f, 20.0f, 10.0f);
         else ONE_AT(&f, 0.0f, 0.0f, 400.0f, 300.0f);
+        v = v_len(1.0f, LNV_UNIT_FILL);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_WIDTH, &v));
+        ONE_AT(&f, 0.0f, button ? 145.0f : 0.0f, 400.0f, button ? 10.0f : 300.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_HEIGHT, &v));
+        ONE_AT(&f, 0.0f, 0.0f, 400.0f, 300.0f);
         one_close(&f);
     }
 }
@@ -1449,9 +1454,11 @@ static void test_one_child_sizes(void)
 static void test_one_child_baseline(void)
 {
     static const LnvWidgetClassId boxes[] = {LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON};
-    uint32_t b, va;
+    const LnvValue fill = v_len(1.0f, LNV_UNIT_FILL);
+    uint32_t b, i;
     for (b = 0u; b < LNV_ARRAY_COUNT(boxes); ++b) {
-        for (va = 0u; va < 4u; ++va) {
+        for (i = 0u; i < 8u; ++i) {
+            const uint32_t va = i % 4u;
             OneFix f;
             LnvNode row, beside;
             LnvRect in, at;
@@ -1465,12 +1472,14 @@ static void test_one_child_baseline(void)
             LNV_CHECK_OK(lnv_node_append(f.ui, row, beside));
             one_size(&f, false, 100.0f, 60.0f);
             LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, va));
+            if (i >= 4u) LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_HEIGHT, &fill)); /* at the top, then */
             step_frame(f.ui, 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
             in = lnv_node_window_bounds(f.ui, f.child);
             at = lnv_node_window_bounds(f.ui, beside);
             if (in.y != at.y) {
-                lnv_test_failf(__FILE__, __LINE__, "%s, vAlign %u: the text is at %g, the one beside it at %g",
-                               boxes[b] == LNV_WIDGET_BUTTON ? "button" : "panel", (unsigned)va, (double)in.y, (double)at.y);
+                lnv_test_failf(__FILE__, __LINE__, "%s, vAlign %u, %s: the text is at %g, the one beside it at %g",
+                               boxes[b] == LNV_WIDGET_BUTTON ? "button" : "panel", (unsigned)va, i >= 4u ? "fill" : "auto",
+                               (double)in.y, (double)at.y);
             }
             LNV_CHECK(lnv_node_bounds(f.ui, f.box).h == 60.0f);
             one_close(&f);
