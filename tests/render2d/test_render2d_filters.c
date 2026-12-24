@@ -6266,6 +6266,7 @@ static void run_filter_bloom_float(LnvGpuBackend backend)
     free(img);
 }
 
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
 /* *user glowing cards of the same size. */
 static void bl_draw_cards(LnvCanvas *c, void *user)
 {
@@ -6282,6 +6283,7 @@ static void bl_draw_cards(LnvCanvas *c, void *user)
         lnv_canvas_pop(c);
     }
 }
+#endif
 
 /* The backdrop `user` points to, with the transform moved by (13, 7) and its rectangle back again. */
 static void bl_draw_moved_backdrop(LnvCanvas *c, void *user)
