@@ -1082,6 +1082,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
                 a->index -= cnt;
             }
         }
+        lnv_wlv_sort_active_by_index_(st); /* the layout may be next, and looks for the rows that are left */
         {
             size_t w = 0u;
             for (i = 0u; i < st->sel_ranges.count; ++i) {

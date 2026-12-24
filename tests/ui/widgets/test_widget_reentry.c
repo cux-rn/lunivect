@@ -1921,6 +1921,70 @@ static void test_rows_without_memory(void)
     }
 }
 
+/* ---- Rows that a key removes ----------------------------------------------------------------- */
+
+typedef struct ReKeyed_ {
+    LnvListChangeKind kind;
+    uint32_t index, count;
+    uint32_t heard;
+} ReKeyed_;
+
+static void re_on_delete_(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    ReKeyed_ *k = (ReKeyed_ *)user;
+    ReModel_ *w = &re_.model[0];
+    LNV_UNUSED(ui);
+    LNV_UNUSED(event);
+    k->heard++;
+    if (k->kind == LNV_LIST_CHANGE_REMOVE) w->count -= k->count;
+    if (k->kind == LNV_LIST_CHANGE_INSERT) w->count += k->count;
+    re_tell_(w, k->kind, k->index, k->count, k->kind == LNV_LIST_CHANGE_MOVE ? w->count - k->count : 0u);
+}
+
+/* The Delete key takes rows out: this is between what an update does with the model and the layout, which has to find the rows
+ * that are left (KI-2063). */
+static void test_rows_removed_by_a_key(void)
+{
+    static const LnvListChangeKind kinds[] = {LNV_LIST_CHANGE_REMOVE, LNV_LIST_CHANGE_INSERT, LNV_LIST_CHANGE_MOVE, LNV_LIST_CHANGE_UPDATE};
+    const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu);
+    uint32_t v, k, count, index;
+    for (v = V_LIST; v <= V_TABLE; ++v) {
+        if (only != 0xFFFFFFFFu && only != v) continue;
+        for (k = 0u; k < 4u; ++k) {
+            for (count = 1u; count <= 3u; ++count) {
+                for (index = 0u; index <= 12u - count; ++index) {
+                    ReKeyed_ keyed;
+                    LnvEvent ev;
+                    LNV_REQUIRE(re_open_(1u, v, v + 1u));
+                    keyed.kind = kinds[k];
+                    keyed.index = index;
+                    keyed.count = count;
+                    keyed.heard = 0u;
+                    LNV_CHECK_OK(lnv_node_on(re_.ui, lnv_ui_root(re_.ui), LNV_UI_EVENT_KEY_DOWN, LNV_HANDLER_HANDLED_TOO, re_on_delete_, &keyed, NULL));
+                    LNV_CHECK_OK(lnv_node_focus(re_.ui, re_.view[v], LNV_FOCUS_TAB));
+                    (void)re_settle_();
+                    memset(&ev, 0, sizeof(ev));
+                    ev.type = LNV_EVENT_KEY_DOWN;
+                    ev.u.key.key = LNV_KEY_DELETE;
+                    (void)lnv_ui_push_event(re_.ui, &ev);
+                    LNV_CHECK_OK(re_step_(16));
+                    LNV_CHECK_EQ_U64(keyed.heard, 1u);
+                    re_tidy_(v, re_.view[v]);
+                    (void)re_settle_();
+                    re_tidy_(v, re_.view[v]);
+                    re_matches_(v, re_.view[v]);
+                    (void)re_settle_();
+                    re_tidy_(v, re_.view[v]);
+                    re_close_();
+                    if (!lnv_test_current_failed()) continue;
+                    printf("  view %u, change %u of %u rows at %u\n", (unsigned)v, (unsigned)k, (unsigned)count, (unsigned)index);
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /* ---- Rows that change what has been laid out already ---------------------------------------- */
 
 /* A row changes the panels before and after its view while these are laid out (KI-2047). `where`: 0 the main tree, 1 a popup,
@@ -2083,6 +2147,7 @@ static void test_reentry_toast_clear(void)
 LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.rows_without_memory", test_rows_without_memory},
     {"ui.pro.rows_move_others", test_rows_move_others},
+    {"ui.pro.rows_removed_by_a_key", test_rows_removed_by_a_key},
     {"ui.pro.reentry_refused_model", test_reentry_refused_model},
     {"ui.pro.reentry_toast_clear", test_reentry_toast_clear},
     {"ui.pro.reentry_every_call", test_reentry_every_call},
