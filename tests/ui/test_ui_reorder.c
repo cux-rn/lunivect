@@ -2338,6 +2338,7 @@ static void test_rows_go_at_the_end(void)
         f.len = 0u;
         f.hook[RL_IN_OVER] = rl_do_remove_all;
         rl_up(&f, rl_at(&f, 0u, 0.1f));
+        LNV_CHECK(!lnv_uidrag_get_(f.ui)->dead); /* the button is up: there is no rest of this press */
         RL_EXPECT(&f, "over(0 move '' 2-5) leave() finish(none cancelled )");
         RL_ORDER(&f, "0 1 6 7 8");
         rl_close(&f);
@@ -2475,6 +2476,30 @@ static void test_model_changes_after_the_press(void)
                 return;
             }
         }
+    }
+}
+
+/* A finger comes down where the mouse was pressed before, while that drags a row. When the drag is over the finger takes the
+ * row that it has pressed. */
+static void test_finger_after_the_mouse(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        LnvVec2 at;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+        at = rl_at(&f, 1u, 0.5f);
+        rl_lift(&f, 1u);
+        rl_insert(&f.model, 0u, 40u);
+        rl_step(&f, 16);
+        rl_pointer(&f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_TOUCH, at.x, at.y, 0u);
+        rl_step(&f, 16);
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        f.len = 0u;
+        rl_step(&f, 600);
+        rl_step(&f, 16);
+        RL_EXPECT(&f, "prepare(1)");
+        rl_close(&f);
     }
 }
 
@@ -2981,7 +3006,7 @@ static void test_out_of_memory(void)
                 if (way == 0u) {
                     r = lnv_ui_move_selected(f.ui, f.list, 1);
                     LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
-                    LNV_CHECK(r == LNV_OK || f.drops == 0u);
+                    LNV_CHECK_EQ_U64(f.drops, r == LNV_OK ? 1u : 0u); /* it does not keep quiet about it */
                 } else if (way == 1u) {
                     rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
                 } else {
@@ -3171,6 +3196,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.last_pressed_row", test_last_pressed_row},
     {"ui.reorder.model_changes_with_a_press", test_model_changes_with_a_press},
     {"ui.reorder.model_changes_after_the_press", test_model_changes_after_the_press},
+    {"ui.reorder.finger_after_the_mouse", test_finger_after_the_mouse},
     {"ui.reorder.selection_without_keys", test_selection_without_keys},
     {"ui.reorder.source_scrolls_away", test_source_scrolls_away},
     {"ui.reorder.picture", test_picture_of_rows},

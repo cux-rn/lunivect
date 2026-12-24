@@ -517,8 +517,7 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     /* A handler may have destroyed what was pressed. */
     pressed = tr->active && tr->pressed && tr->pointer_id == was.pointer_id && tr->viewport == was.viewport &&
               lnv_ui_get_node_(ui, tr->capture_node) != NULL;
-    if (list.id != 0u && !handled && pressed && d->own == NULL && d->serial == serial &&
-        lnv_uidrag_reorder_list_(ui, node, tr->down_pos).id == list.id) {
+    if (list.id != 0u && !handled && pressed && lnv_uidrag_reorder_list_(ui, node, tr->down_pos).id == list.id) {
         LnvUiDragDesc desc = lnv_ui_drag_desc_default();
         desc.allowed = LNV_DRAG_ACTION_MOVE;
         desc.flags = LNV_UI_DRAG_STAY_INSIDE;
