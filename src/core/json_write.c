@@ -142,6 +142,7 @@ static JSON_SHARED_ LnvResult json_text_(LnvJsonWriter *w, LnvStr s, char part)
     LnvResult r = json_next_(w, part);
     if (r != LNV_OK) return r;
     if ((s.ptr == NULL && s.len > 0u) || !lnv_utf8_validate(s.ptr, s.len, NULL)) return json_stop_(w, LNV_ERR_INVALID_ARGUMENT);
+    if (s.ptr == NULL) s.ptr = "";
     for (;;) {
         const size_t run = i;
         unsigned char c = 0;
