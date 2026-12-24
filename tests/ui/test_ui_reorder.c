@@ -279,6 +279,7 @@ struct RlUi {
     LnvLogSink sink;
     bool quiet;
     bool uneven;                     /* rows are 10, 20, 30 or 40 high, by their id */
+    bool no_memory;                  /* a frame may fail for that */
     char said[128];                  /* to users of a screen reader */
     LnvDragAction answer;            /* 0xFF: does not answer */
     int32_t made;                    /* nodes that the delegate has made and that still are */
@@ -629,12 +630,14 @@ static void rl_heard(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, 
 static void rl_step(RlUi *f, int64_t ms)
 {
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvResult r;
     f->now += ms * 1000000LL;
     fi.width = 400.0f;
     fi.height = 300.0f;
     fi.time_ns = f->now;
     LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
-    LNV_CHECK_OK(lnv_ui_update(f->ui));
+    r = lnv_ui_update(f->ui);
+    LNV_CHECK(r == LNV_OK || (f->no_memory && r == LNV_ERR_OUT_OF_MEMORY));
 }
 
 static LnvNode rl_child(RlUi *f, LnvWidgetClassId widget, LnvRect r)
@@ -2040,6 +2043,53 @@ static void test_the_worst_handlers(void)
     }
 }
 
+/* ==== Without memory ========================================================================= */
+
+/* Memory runs out at every single point of a move. The handler gets all the rows or is not called. */
+static void test_out_of_memory(void)
+{
+    uint32_t kind, way;
+    for (kind = 0u; kind < 2u; ++kind) {
+        for (way = 0u; way < 3u; ++way) { /* a command, a key, a drag */
+            bool enough = false;
+            int64_t k;
+            for (k = 0; !enough && k < 2000; ++k) {
+                RlUi f;
+                LnvResult r = LNV_OK;
+                if (!rl_open(&f, kind == 0u ? RL_LIST : RL_TABLE, 9u)) return;
+                rl_select(&f, 1u, 2u);
+                rl_click(&f, rl_at(&f, 4u, 0.5f), LNV_MOD_CTRL);
+                f.no_memory = true;
+                f.len = 0u;
+                lnv_tracking_allocator_fail_after(&f.tracker, k);
+                if (way == 0u) {
+                    r = lnv_ui_move_selected(f.ui, f.list, 1);
+                    LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+                    LNV_CHECK(r == LNV_OK || f.drops == 0u);
+                } else if (way == 1u) {
+                    rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+                } else {
+                    rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+                    rl_to(&f, rl_at(&f, 4u, 0.9f));
+                    rl_up(&f, rl_at(&f, 4u, 0.9f));
+                }
+                enough = f.tracker.fail_after_ > 0;
+                lnv_tracking_allocator_fail_after(&f.tracker, -1);
+                LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+                rl_step(&f, 16);
+                f.no_memory = false;
+                rl_step(&f, 16);
+                LNV_CHECK(f.drops <= 1u && !lnv_uidrag_get_(f.ui)->over);
+                if (f.drops == 1u) RL_SAME(f.rows, "1-2,4");
+                RL_ORDER(&f, f.drops == 0u ? "0 1 2 3 4 5 6 7 8" : "0 3 1 2 4 5 6 7 8");
+                LNV_CHECK(!enough || (f.drops == 1u && r == LNV_OK));
+                rl_close(&f);
+            }
+            LNV_CHECK(enough && k > 3);
+        }
+    }
+}
+
 /* ==== At random ============================================================================== */
 
 /* A drag, with changes in between, compared with moving the rows by hand: whatever is dragged goes where it was dropped, in
@@ -2199,6 +2249,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.dimmed_rows", test_dimmed_rows},
     {"ui.reorder.not_enabled", test_not_enabled},
     {"ui.reorder.the_worst_handlers", test_the_worst_handlers},
+    {"ui.reorder.out_of_memory", test_out_of_memory},
     {"ui.reorder.random_drags", test_random_drags},
     {"ui.reorder.ten_million_rows", test_ten_million_rows},
 };
