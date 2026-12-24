@@ -382,6 +382,8 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
     - `Dock`：轮到这个子节点时还剩下的空间；
     - `Grid`：所在的格子；格子跨到 `auto` 轨道时，这一轴是整个 `Grid`，因为 `auto` 轨道的大小由内容决定；
     - `Absolute`：两边都给了距离时，是两边之间的空间；
+    - 弹出层（包括 `Dialog`）：窗口去掉安全区和键盘之后的大小；拖动预览：1024×1024 dp；
+    - `ListView`、`TreeView`、`TableView` 的一行或一个单元格：这一行或单元格去掉留白的大小（2026-12-25 补，`KI-2099`）；
     - 写了 `fill` 的子节点，`minWidth`、`maxWidth` 等的 `%` 相对它分到的那一份。
     - 父容器自己的大小由内容决定时，`%` 在测量时按能用的最大空间算，摆放时按父容器最后的大小算，两次可能不同；要确定的结果，给父容器一个大小。
   - `em` 用节点自己的有效字号。

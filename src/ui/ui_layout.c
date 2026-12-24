@@ -2295,9 +2295,14 @@ LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstr
     return lnv_uilay_measure_node_(ui, n, outer_c);
 }
 
-void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin)
+void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 percent_of)
 {
-    lnv_uilay_arrange_node_(ui, n, slot_rect, parent_win_origin);
+    lnv_uilay_place_node_(ui, n, slot_rect, percent_of, lnv_vec2(0.0f, 0.0f), false);
+}
+
+bool lnv_uilay_has_percent_(const LnvUiNode_ *n, bool horiz)
+{
+    return lnv_lay_has_percent_(n, horiz);
 }
 
 /* ==== Public Layout Query & Helper APIs (RFC-0011 §5.2, §5.3, §6.2) ========================== */

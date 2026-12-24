@@ -3843,6 +3843,11 @@ static void test_picture(void)
     dr_step(&s.f, 16);
     LNV_CHECK_OK(lnv_ui_draw_drag_image(ui, NULL, &size, NULL));
     LNV_CHECK_NEAR(size.x, 50.0f, 0.01f);
+    /* A percentage is of the 1024 that a preview may have, once. */
+    LNV_CHECK_OK(lnv_node_set_length(ui, own, LNV_PROP_WIDTH, lnv_length(12.5f, LNV_UNIT_PERCENT)));
+    dr_step(&s.f, 16);
+    LNV_CHECK_OK(lnv_ui_draw_drag_image(ui, NULL, &size, NULL));
+    LNV_CHECK_NEAR(size.x, 128.0f, 0.01f);
     lnv_node_destroy(ui, own); /* then there is none, and the drag goes on */
     LNV_CHECK_EQ_INT(lnv_ui_draw_drag_image(ui, NULL, &size, NULL), LNV_ERR_NOT_FOUND);
     dr_move(&s.f, 110.0f, 20.0f);
