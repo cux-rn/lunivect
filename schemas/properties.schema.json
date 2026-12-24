@@ -1155,7 +1155,7 @@
       "bindable": true,
       "animatable": false,
       "affects": [
-        "arrange"
+        "measure"
       ],
       "values": [
         "stretch",
@@ -2501,7 +2501,7 @@
       "bindable": true,
       "animatable": false,
       "affects": [
-        "arrange"
+        "measure"
       ],
       "values": [
         "stretch",

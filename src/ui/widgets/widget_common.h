@@ -89,7 +89,7 @@ void lnv_w_draw_row_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas 
                                 LnvCornerRadii radii);
 
 /* Single-child container measure & arrange helpers (Panel, Window, Button, Tooltip). */
-LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConstraints constraints);
+LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConstraints constraints, bool center_if_smaller);
 void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect, bool center_if_smaller);
 
 /* Cached LnvTextLayout builder, drawer, and cleanup (0 steady-state allocations). */

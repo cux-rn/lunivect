@@ -387,7 +387,8 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
 |---|---|---|
 | `Row`、`Column` | `gap`（Float）、`mainAlign`（`start`/`center`/`end`/`spaceBetween`/`spaceAround`/`spaceEvenly`）、`crossAlign`（`stretch`/`start`/`center`/`end`/`baseline`，只对 Row 有 `baseline`）、`wrap`（Bool） | — |
 | `Grid` | `columns`、`rows`（Tracks）、`columnGap`、`rowGap` | `Grid.row`、`Grid.column`、`Grid.rowSpan`、`Grid.columnSpan` |
-| `Stack` | — | —（用子节点自己的 `hAlign`/`vAlign`） |
+| `Stack`，以及只放一个子节点的 `Panel`、`Window`、`Tooltip` | — | —（用子节点自己的 `hAlign`/`vAlign`） |
+| `Button`（里面放了子节点时） | — | 同上，但 `stretch`（默认）在这里是居中，和按钮自己的文字一样；要占满写 `fill`（2026-12-25 补，`KI-2059`） |
 | `Absolute` | — | `Absolute.left`、`top`、`right`、`bottom`（Length，`auto` = 不设） |
 | `Dock` | `lastChildFill`（Bool，默认 `true`） | `Dock.side`（`left`/`top`/`right`/`bottom`/`fill`） |
 | `ScrollView` | `scrollX`、`scrollY`（`none`/`auto`/`always`）、`scrollOffset`（Point） | — |

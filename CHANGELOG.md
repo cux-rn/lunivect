@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- `hAlign` and `vAlign` of the child of a `Panel`, `Window` or `Tooltip` work also if that has a size of its own or a least size; the child filled it before. The content of a `Button` with such a size is in the middle now, as in any other button; give it `hAlign = start`, or a width of `fill`, to have it as before (KI-2059).
 - Every control has the properties `dropTypes` and `dropActions` and the events `onDragPrepare`, `onDragOver`, `onDragLeave`, `onDrop` and `onDragFinish` now (RFC-0040). A custom widget class that registers one of these names itself with another type or another routing fails to register: rename it.
 
 ### Phase 4S tail & 1.0 scope change

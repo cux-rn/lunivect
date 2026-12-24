@@ -201,40 +201,63 @@ void lnv_w_draw_row_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas 
     lnv_canvas_stroke_rounded_rect(canvas, row_rect, radii, &st, &paint);
 }
 
-LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConstraints constraints)
+/* Whether the child gets as large as the room it is given; `align`: its hAlign or vAlign, 0 = stretch. */
+static bool lnv_w_child_fills_(LnvLength size, LnvLength max, uint32_t align, bool center_if_smaller)
+{
+    if (max.unit != LNV_UNIT_AUTO) return false;
+    return size.unit == LNV_UNIT_FILL || (size.unit == LNV_UNIT_AUTO && align == 0u && !center_if_smaller);
+}
+
+LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConstraints constraints, bool center_if_smaller)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiNode_ *cn = n != NULL ? lnv_ui_get_node_(self->ui, n->first_child) : NULL;
     LnvMeasureResult res;
-    res.size = lnv_vec2(0.0f, 0.0f);
+    res.size = lnv_vec2(isfinite(constraints.min_width) ? constraints.min_width : 0.0f,
+                        isfinite(constraints.min_height) ? constraints.min_height : 0.0f);
     res.baseline = NAN;
-    if (n != NULL && n->first_child.id != 0u) {
-        LnvMeasureResult cm = lnv_widget_measure_child(self, n->first_child, constraints);
+    if (cn != NULL) {
+        const uint32_t v_align = cn->layout_cache.v_align;
+        LnvConstraints cc = constraints;
+        LnvMeasureResult cm;
+        float spare;
+        /* A child that does not fill the room must say how large it is: it is placed by that. */
+        if (!lnv_w_child_fills_(cn->layout_cache.width, cn->layout_cache.max_width, cn->layout_cache.h_align, center_if_smaller)) {
+            cc.min_width = 0.0f;
+        }
+        if (!lnv_w_child_fills_(cn->layout_cache.height, cn->layout_cache.max_height, v_align, center_if_smaller)) {
+            cc.min_height = 0.0f;
+        }
+        cm = lnv_widget_measure_child(self, n->first_child, cc);
         res.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
         res.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
         res.baseline = cm.baseline;
-    } else {
-        res.size.x = isfinite(constraints.min_width) ? constraints.min_width : 0.0f;
-        res.size.y = isfinite(constraints.min_height) ? constraints.min_height : 0.0f;
+        /* Where the child will be, if the widget gets the size that it asks for. */
+        spare = fmaxf(0.0f, res.size.y - cm.size.y);
+        if (v_align == 2u || (v_align == 0u && center_if_smaller)) res.baseline += spare * 0.5f;
+        else if (v_align == 3u) res.baseline += spare;
     }
     return res;
 }
 
+/* `center_if_smaller`: what hAlign and vAlign = stretch mean here. The other values do what they do everywhere. */
 void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect, bool center_if_smaller)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    if (n == NULL || n->first_child.id == 0u) return;
-    if (center_if_smaller) {
-        const LnvUiNode_ *cn = lnv_ui_get_node_(self->ui, n->first_child);
-        if (cn != NULL && cn->layout.has_measured) {
-            float cw = fminf(cn->layout.measured.size.x, content_rect.w);
-            float ch = fminf(cn->layout.measured.size.y, content_rect.h);
-            float cx = content_rect.x + (content_rect.w - cw) * 0.5f;
-            float cy = content_rect.y + (content_rect.h - ch) * 0.5f;
-            lnv_widget_arrange_child(self, n->first_child, lnv_rect(cx, cy, cw, ch));
-            return;
+    const LnvUiNode_ *cn = n != NULL ? lnv_ui_get_node_(self->ui, n->first_child) : NULL;
+    LnvRect slot = content_rect;
+    if (cn == NULL) return;
+    if (center_if_smaller && cn->layout.has_measured) {
+        if (cn->layout_cache.h_align == 0u && cn->layout_cache.width.unit != LNV_UNIT_FILL) {
+            slot.w = fminf(cn->layout.measured.size.x, content_rect.w);
+            slot.x += (content_rect.w - slot.w) * 0.5f;
+        }
+        if (cn->layout_cache.v_align == 0u && cn->layout_cache.height.unit != LNV_UNIT_FILL) {
+            slot.h = fminf(cn->layout.measured.size.y, content_rect.h);
+            slot.y += (content_rect.h - slot.h) * 0.5f;
         }
     }
-    lnv_widget_arrange_child(self, n->first_child, content_rect);
+    lnv_widget_arrange_child(self, n->first_child, slot);
 }
 
 /* ==== Cached LnvTextLayout Builder =========================================================== */
