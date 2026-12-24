@@ -2764,10 +2764,129 @@ static void test_property_changed_joins_up(void)
     evp_close_(&counts, ctx, ui);
 }
 
+static void evl_count_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ++*(uint32_t *)user;
+}
+
+static LnvResult evl_set_(LnvUi *ui, LnvNode n, float offset)
+{
+    LnvGradientStop stops[2];
+    LnvValue v;
+    memset(stops, 0, sizeof(stops));
+    stops[0].color.a = 255u;
+    stops[1].offset = offset;
+    stops[1].color.a = 255u;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BRUSH;
+    v.u.brush.kind = LNV_PAINT_LINEAR_GRADIENT;
+    v.u.brush.p1 = lnv_vec2(10.0f, 10.0f);
+    v.u.brush.stops = stops;
+    v.u.brush.stop_count = 2u;
+    return lnv_node_set(ui, n, LNV_PROP_BACKGROUND, &v);
+}
+
+#define EVL_NODES 40u /* more than the hash table has room for at first */
+
+typedef struct EvlAlloc {
+    EvCountAlloc counts; /* first: the functions above take it for `user` */
+    int64_t left;        /* the allocation after so many fails, that one only; < 0: none */
+} EvlAlloc;
+
+static bool evl_fails_(EvlAlloc *s)
+{
+    return s->left >= 0 && s->left-- == 0;
+}
+
+static void *evl_alloc_(void *user, size_t size, size_t align)
+{
+    return evl_fails_((EvlAlloc *)user) ? NULL : ev_alloc(user, size, align);
+}
+
+static void *evl_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    return evl_fails_((EvlAlloc *)user) ? NULL : ev_realloc(user, ptr, old_size, new_size, align);
+}
+
+/* Every allocation fails once, those of the changes and those of the update: all events come, or somebody says that one does not
+ * (KI-2045). */
+static void test_property_changed_without_memory(void)
+{
+    uint32_t way;
+    for (way = 0u; way < 2u; ++way) {
+        uint32_t said = 0u;
+        int64_t fail;
+        for (fail = 0;; ++fail) {
+            EvlAlloc memory;
+            LnvAllocator iface = lnv_allocator_init();
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvContext *ctx = NULL;
+            LnvUi *ui = NULL;
+            LnvNode n[EVL_NODES];
+            LnvResult updated;
+            uint32_t i, events = 0u, set = 0u;
+            bool enough = false;
+            memset(&memory, 0, sizeof(memory));
+            memory.left = -1;
+            iface.user = &memory;
+            iface.alloc = evl_alloc_;
+            iface.realloc = evl_realloc_;
+            iface.free = ev_free;
+            cd.allocator = &iface;
+            LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+            for (i = 0u; i < EVL_NODES; ++i) {
+                LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &n[i]));
+                LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), n[i]));
+                LNV_CHECK_OK(evl_set_(ui, n[i], 0.5f));
+            }
+            step_frame(ui, 400.0f, 300.0f, 1);
+            for (i = 0u; i < EVL_NODES; ++i) {
+                LNV_CHECK_OK(lnv_node_on(ui, n[i], LNV_UI_EVENT_PROPERTY_CHANGED, 0u, evl_count_, &events, NULL));
+            }
+            if (way == 0u) memory.left = fail;
+            for (i = 0u; i < EVL_NODES; ++i) set += evl_set_(ui, n[i], 0.75f) == LNV_OK ? 1u : 0u;
+            if (way == 0u) enough = memory.left >= 0;
+            memory.left = way == 0u ? -1 : fail;
+            fi.width = 400.0f;
+            fi.height = 300.0f;
+            fi.time_ns = 2;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            updated = lnv_ui_update(ui);
+            if (way == 1u) enough = memory.left >= 0;
+            memory.left = -1;
+            LNV_CHECK(updated == LNV_OK || updated == LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK(events <= set);
+            LNV_CHECK(events == set || updated == LNV_ERR_OUT_OF_MEMORY);
+            if (events < set) said++;
+            /* It is said once, and the next change comes as always. */
+            step_frame(ui, 400.0f, 300.0f, 3);
+            events = 0u;
+            for (i = 0u; i < EVL_NODES; ++i) LNV_CHECK_OK(evl_set_(ui, n[i], 0.25f));
+            step_frame(ui, 400.0f, 300.0f, 4);
+            LNV_CHECK_EQ_U64(events, EVL_NODES);
+            lnv_ui_destroy(ui);
+            lnv_context_destroy(ctx);
+            LNV_CHECK_EQ_U64(memory.counts.live_bytes, 0u);
+            if (lnv_test_current_failed()) {
+                printf("  way %u, allocation %d\n", (unsigned)way, (int)fail);
+                return;
+            }
+            if (enough) break;
+        }
+        LNV_CHECK(said > 0u);
+    }
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.property_changed_values_stay", test_property_changed_values_stay},
     {"ui.events.property_changed_joins_up", test_property_changed_joins_up},
+    {"ui.events.property_changed_without_memory", test_property_changed_without_memory},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
     {"ui.events.capture_gestures_and_wheel_scroll", test_capture_gestures_and_wheel_scroll},
     {"ui.events.wheel_distance", test_wheel_distance},

@@ -1011,6 +1011,10 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if (r == LNV_OK && ui->ev_prop_changes.count > 0u) {
         lnv_uiev_flush_prop_changes_(ui);
     }
+    if (r == LNV_OK && ui->ev_prop_lost) {
+        ui->ev_prop_lost = false;
+        bound = LNV_ERR_OUT_OF_MEMORY;
+    }
     if (r == LNV_OK && ui->split_resized.id != 0u) lnv_w_split_view_flush_resize_(ui);
 
     /* 6. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */

@@ -2492,36 +2492,43 @@ static bool lnv_uiev_prop_buckets_grow_(LnvUi *ui, uint32_t min_cap)
     return true;
 }
 
-void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val)
+/* false: no memory for it. */
+static bool lnv_uiev_queue_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val)
 {
     LnvUiPropChange_ pc;
     uint64_t h;
     uint32_t mask, slot;
 
-    if (node.id == 0u) return;
+    if (node.id == 0u) return true;
     /* O(1) coalescing via open-addressing hash index (#86 review #5). */
     if (ui->ev_prop_bucket_cap == 0u || (ui->ev_prop_changes.count + 1u) * 2u > (size_t)ui->ev_prop_bucket_cap) {
         uint32_t need = ui->ev_prop_bucket_cap == 0u ? 64u : ui->ev_prop_bucket_cap * 2u;
-        if (!lnv_uiev_prop_buckets_grow_(ui, need)) return;
+        if (!lnv_uiev_prop_buckets_grow_(ui, need)) return false;
     }
     h = lnv_uiev_prop_change_hash_(node.id, prop_id);
     mask = ui->ev_prop_bucket_cap - 1u;
     slot = (uint32_t)h & mask;
     while (ui->ev_prop_buckets[slot] != 0u) {
         const LnvUiPropChange_ *ex = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, ui->ev_prop_buckets[slot] - 1u);
-        if (ex->node.id == node.id && ex->prop_id == prop_id) return;
+        if (ex->node.id == node.id && ex->prop_id == prop_id) return true;
         slot = (slot + 1u) & mask;
     }
 
     memset(&pc, 0, sizeof(pc));
     pc.node = node;
     pc.prop_id = prop_id;
-    if (lnv_uival_copy_in_(ui, old_val, &pc.old_val) != LNV_OK) return;
+    if (lnv_uival_copy_in_(ui, old_val, &pc.old_val) != LNV_OK) return false;
     if (lnv_vec_push(&ui->ev_prop_changes, &pc) != LNV_OK) {
         lnv_uival_free_(ui, &pc.old_val);
-        return;
+        return false;
     }
     ui->ev_prop_buckets[slot] = (uint32_t)ui->ev_prop_changes.count;
+    return true;
+}
+
+void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val)
+{
+    if (!lnv_uiev_queue_prop_change_(ui, node, prop_id, old_val)) ui->ev_prop_lost = true;
 }
 
 /* The event that is sent now tells of this change, too: what is recorded from here on begins with the value of now. */
@@ -2565,14 +2572,20 @@ void lnv_uiev_flush_prop_changes_(LnvUi *ui)
                 memset(&now, 0, sizeof(now));
                 lnv_uival_materialize_(ui, &pc.old_val, &old_pub);
                 (void)lnv_uiprop_eval_(ui, n, pe, &new_pub);
-                if (!lnv_uival_pub_equals_(&old_pub, &new_pub) && lnv_uival_copy_in_(ui, &new_pub, &now) == LNV_OK) {
+                if (lnv_uival_pub_equals_(&old_pub, &new_pub)) {
+                    /* it is as it was */
+                } else if (lnv_uival_copy_in_(ui, &new_pub, &now) != LNV_OK) {
+                    ui->ev_prop_lost = true;
+                } else {
                     LnvValueChangedEventArgs args;
                     args.property = pc.prop_id;
                     args.old_value = old_pub;
                     lnv_uival_materialize_(ui, &now, &args.new_value);
+                    ui->ev_dispatch_error = LNV_OK;
                     (void)lnv_uiev_dispatch_internal_(ui, pc.node, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT,
                                                       ui->has_frame ? ui->frame.time_ns : 0, false,
                                                       lnv_vec2(0.0f, 0.0f), NULL, &args);
+                    if (ui->ev_dispatch_error != LNV_OK) ui->ev_prop_lost = true;
                     lnv_uival_free_(ui, &now);
                 }
             }

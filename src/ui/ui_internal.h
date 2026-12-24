@@ -810,6 +810,7 @@ struct LnvUi {
     LnvVec ev_prop_drain;        /* reused drain buffer for re-entrancy-safe PROPERTY_CHANGED flush */
     uint32_t *ev_prop_buckets;   /* open-addressing hash index into ev_prop_changes (0 = empty, else idx + 1) */
     uint32_t ev_prop_bucket_cap;
+    bool ev_prop_lost;           /* no memory for a PROPERTY_CHANGED: the next update says so */
     LnvResult ev_dispatch_error; /* sticky OOM error during handler snapshot */
     LnvVec timers;               /* LnvUiTimerEntry_ */
     LnvNode focused_node;

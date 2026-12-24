@@ -1085,7 +1085,8 @@ LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
 /**
  * Run posted tasks, advance the UI animation clock, and reconcile dirty inherited/effective properties (RFC-0011 §2).
  * Must not be called re-entrantly from inside a widget or task callback.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY (also if there
+ *         was no memory for an LNV_UI_EVENT_PROPERTY_CHANGED since the last update; that event is lost then).
  * @ownership Borrows `ui`.
  * @thread owner-thread
  * @stability stable
