@@ -1328,6 +1328,25 @@ static void test_link_forms(void)
         LNV_CHECK(i == 1u || strlen(real) == LNV_FS_MAX_PATH_BYTES);
     }
     files_faults_reset(0, 0u);
+    /* A junction is no symbolic link, and leads to something. */
+    {
+        bool is_link = true;
+        LNV_CHECK_OK(lnv_os_resolve_(files_in(&f, "far/in"), lnv_os_path_, real, &is_link));
+        (void)snprintf(made, sizeof(made), "\\\\?\\%s\\dir\\in", base);
+        LNV_CHECK(!is_link && strcmp(real, made) == 0);
+    }
+    /* There is no room for the target of a folder and all that comes behind it. */
+    {
+        bool is_link = false;
+        for (k = 0u; k < 900u; k += 2u) memcpy(target + k, ".\\", 2u);
+        memcpy(target + k, "dir", 4u);
+        LNV_CHECK(files_symlink("dir", files_in(&f, "wide"), true) && files_symlink_raw(target, true, files_in(&f, "wide")));
+        LNV_CHECK(files_make_long(files_in(&f, "wide"), 3400u, link, sizeof(link) - 6u));
+        memcpy(link + strlen(link), "/link", 6u);
+        LNV_CHECK(files_symlink("none", link, false));
+        LNV_CHECK_EQ_INT(lnv_os_resolve_(link, lnv_os_path_, real, &is_link), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(is_link);
+    }
     fo_leave(&f);
 }
 #endif

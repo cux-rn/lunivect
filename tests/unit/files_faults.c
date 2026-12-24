@@ -172,6 +172,7 @@ static DWORD faulty_GetFinalPathNameByHandleW_(HANDLE h, wchar_t *out, DWORD cap
 {
     if (faulty_fails_("GetFinalPathNameByHandleW")) return 0u;
     if (!files_faults.no_final_paths) return GetFinalPathNameByHandleW(h, out, cap, flags);
+    out[0] = 0;
     SetLastError(ERROR_INVALID_FUNCTION);
     return 0u;
 }

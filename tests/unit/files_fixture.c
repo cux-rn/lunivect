@@ -171,7 +171,7 @@ bool files_symlink_raw(const char *target, bool relative, const char *path)
     HANDLE h;
     int i;
     /* A real link first, because that needs a right which FSCTL_SET_REPARSE_POINT does not say it is missing. */
-    if (n <= 0 || !files_symlink("nothing", path, false)) return false;
+    if (n <= 0 || (!files_is_link(path) && !files_symlink("nothing", path, false))) return false;
     for (i = 0; i < n; ++i) to[i] = to[i] == 1 ? 0 : to[i] == 2 ? (WCHAR)0xD800 : to[i];
     head[0] = (USHORT)(12u + 2u * bytes);
     head[1] = 0u;
