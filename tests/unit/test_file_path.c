@@ -237,6 +237,8 @@ static void test_file_path_parts(void)
         {".", false, "", ".", ".", ""},
         {"a/..", false, "a", "..", "..", ""},
         {"...", false, "", "...", "...", ""},
+        {"...a", false, "", "...a", "...a", ""},
+        {"...a.b", false, "", "...a.b", "...a", "b"},
         {"/", true, "", "", "", ""},
         {"/a", true, "/", "a", "a", ""},
         {"/a/", true, "/", "a", "a", ""},
@@ -815,10 +817,17 @@ static void test_file_path_memory(void)
             LNV_CHECK(result == LNV_OK || left < 7u);
             lnv_strbuf_destroy(&b);
             lnv_strbuf_init(&b, &a.iface);
+            a.left = 0u;
+            LNV_CHECK_EQ_INT(r->append(&b, S("a")), LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_EQ_U64(b.len, 0u);
             a.left = 1u;
             LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, "a"));
             LNV_CHECK_EQ_INT(r->append(&b, S(longer)), LNV_ERR_OUT_OF_MEMORY);
             LNV_CHECK(strcmp(lnv_strbuf_cstr(&b), "a") == 0);
+            /* the name fits into the 32 bytes of the first allocation, the separator does not */
+            LNV_CHECK_EQ_INT(r->append(&b, lnv_str_make(longer, 30u)), LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK(strcmp(lnv_strbuf_cstr(&b), "a") == 0 && b.len == 1u);
+            LNV_CHECK_OK(r->append(&b, lnv_str_make(longer, 20u)));
             lnv_strbuf_destroy(&b);
         }
     }

@@ -25,8 +25,7 @@
 #endif
 
 typedef enum FilePathKind_ {
-    FILE_PATH_RELATIVE_,
-    FILE_PATH_ROOTED_,          /* "/a"; on Windows on the current drive */
+    FILE_PATH_PLAIN_,           /* "a", "/a" */
     FILE_PATH_DRIVE_,           /* "C:/a" */
     FILE_PATH_SHARE_,           /* "//server/share/a" */
     FILE_PATH_DRIVE_FOLDER_,    /* "C:a": relative to the current folder of the drive */
@@ -35,8 +34,8 @@ typedef enum FilePathKind_ {
 
 typedef struct FilePathRoot_ {
     FilePathKind_ kind;
-    size_t begin;               /* the root is path[begin, end): "/", "C:/", "C:", and "/server/share" without the first '/' */
-    size_t end;
+    size_t begin;               /* the root is path[begin, end): "", "/", "C:/", "C:", and "/server/share" without the first '/' */
+    size_t end;                 /* no meaning for FILE_PATH_NONE_ */
 } FilePathRoot_;
 
 static bool file_path_is_separator_(char c)
@@ -80,7 +79,7 @@ static void file_path_root_(LnvStr path, FilePathRoot_ *root)
     const char *s = path.ptr;
     const bool device = file_path_is_device_(path);
     size_t at = device ? 4u : 0u;           /* "\\?\C:\a" is "C:\a" */
-    root->kind = device ? FILE_PATH_NONE_ : FILE_PATH_RELATIVE_;
+    root->kind = device ? FILE_PATH_NONE_ : FILE_PATH_PLAIN_;
     root->begin = root->end = 0u;
     if (path.len == 0u || (device && (s[1] == '?' || s[2] == '.'))) return;
     if (path.len >= at + 2u && s[at + 1u] == ':' && (s[at] & 0xDF) >= 'A' && (s[at] & 0xDF) <= 'Z') {
@@ -93,7 +92,6 @@ static void file_path_root_(LnvStr path, FilePathRoot_ *root)
     }
     if (!device) {
         if (!file_path_is_separator_(s[0])) return;
-        root->kind = FILE_PATH_ROOTED_;
         root->end = 1u;
         if (path.len == 1u || !file_path_is_separator_(s[1])) return;
         at = 2u;
@@ -103,7 +101,6 @@ static void file_path_root_(LnvStr path, FilePathRoot_ *root)
     }
     root->kind = FILE_PATH_NONE_;
     root->begin = at - 1u;
-    root->end = 0u;
     /* The server and the share, one separator in front of each: in "//server//a/.." Windows leaves "a". */
     if (at >= path.len || file_path_is_separator_(s[at]) || s[at] == '.' || s[at] == '?') return;
     (void)file_path_next_(path, &at);
@@ -115,9 +112,9 @@ static void file_path_root_(LnvStr path, FilePathRoot_ *root)
 #else
 static void file_path_root_(LnvStr path, FilePathRoot_ *root)
 {
-    root->end = path.len > 0u && path.ptr[0] == '/' ? 1u : 0u;
+    root->kind = FILE_PATH_PLAIN_;
     root->begin = 0u;
-    root->kind = root->end > 0u ? FILE_PATH_ROOTED_ : FILE_PATH_RELATIVE_;
+    root->end = path.len > 0u && path.ptr[0] == '/' ? 1u : 0u;
 }
 #endif
 
@@ -130,11 +127,11 @@ static LNV_FILE_PATH_NOINLINE_ LnvStr file_path_part_(LnvStr path, FilePathPart_
     FilePathRoot_ root;
     size_t begin, end = path.len, first, dot;
     file_path_root_(path, &root);
-    if (path.len == 0u || root.kind == FILE_PATH_NONE_) return lnv_str_make("", 0u);
+    if (root.kind == FILE_PATH_NONE_) return lnv_str_make("", 0u);
     while (end > root.end && file_path_is_separator_(path.ptr[end - 1u])) --end;
     begin = end;
     while (begin > root.end && !file_path_is_separator_(path.ptr[begin - 1u])) --begin;
-    if (begin == end) return lnv_str_make("", 0u);     /* a root */
+    if (begin == end) return lnv_str_make("", 0u);     /* a root, or "" */
     if (part == FILE_PATH_PARENT_) {
         while (begin > root.end && file_path_is_separator_(path.ptr[begin - 1u])) --begin;
         return lnv_str_make(path.ptr, begin);
@@ -166,7 +163,7 @@ bool lnv_file_path_is_absolute(LnvStr path)
 #if LNV_FILE_PATH_WINDOWS_
     return root.kind == FILE_PATH_DRIVE_ || root.kind == FILE_PATH_SHARE_;
 #else
-    return root.kind == FILE_PATH_ROOTED_;
+    return root.end > 0u;
 #endif
 }
 
