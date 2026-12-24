@@ -560,6 +560,8 @@ LnvResult (*set_app_menu_item_state)(void *user, uint32_t item_id, bool enabled,
 
 两者**互斥**：同一指针手势不得同时启动 `DockSpace` 进程内停靠与 OS 对外拖放。
 
+> **被 `RFC-0040` 取代（2026-12-24）**：不再互斥。拖动先在窗口内进行，离开窗口后交给系统拖动，面板停靠也走这条路（`RFC-0040` §2.1、§16.1）。
+
 ### 4.2 同步/异步平台模型与严格资源生命周期（OQ-3 原则同意方案 A）
 
 SDL3 3.4.22 仅支持拖入（`SDL_EVENT_DROP_*`），不提供拖出 API。`T5-PLAT-01` 在 `src/platform/` 内封装薄原生桥：Windows（OLE `DoDragDrop`，同步嵌套模态循环，要求调用线程为 COM STA，MTA 返回 `LNV_ERR_PRECONDITION`）、macOS（`[NSView beginDraggingSessionWithItems:event:source:]`，异步）、Linux Wayland（`wl_data_device.start_drag`，异步，需有效触发 serial）、Linux X11（XDND v5，异步）。
@@ -1294,7 +1296,7 @@ LNV_EXTERN_C_END
 |---|---|---|---|---|
 | **OQ-1** | **macOS 原生全局 `NSMenu` 是否提前至 1.0？**（§7） | 1.0 保持统一窗口内 `MenuBar`，全局 `NSMenu` 延后至 1.1。 | 提前至 1.0 `T5-PLAT-01`，新增声明式 `lnv_platform_set_app_menu` → macOS `NSMenu` 桥（非 macOS 诚实降级 `UNSUPPORTED`）。 | **选 B（负责人决定，记入 `DECISIONS.md`，已定案 Accepted）** |
 | **OQ-2** | **剪贴板图片便捷封装与 `platform -> image` 模块边**（§3.2） | `Platform` 仅保留完整 BMP（`image/bmp`）RGBA8 便捷函数（配 `fuzz_clipboard_bmp`），不新增 `platform -> image` 边；PNG 走 `get_data("image/png")` + `Lunivect::Image`。 | 新增可选边 `platform -> image`（需另立 ADR）。 | **选 A**（GPT/Codex，2026-12-19） |
-| **OQ-3** | **多格式剪贴板与对外拖放的 1.0 载荷提供模式**（§3.1、§4.2） | 1.0 统一发起时有界深拷贝快照（上限 64 MiB），无外部延迟提供回调；1.x 按需增量增加 provider 接口。 | 1.0 同时提供延迟回调型 provider。 | **选 A**（GPT/Codex，2026-12-19） |
+| **OQ-3** | **多格式剪贴板与对外拖放的 1.0 载荷提供模式**（§3.1、§4.2） | 1.0 统一发起时有界深拷贝快照（上限 64 MiB），无外部延迟提供回调；1.x 按需增量增加 provider 接口。 | 1.0 同时提供延迟回调型 provider。 | **选 A**（GPT/Codex，2026-12-19）。**被 `RFC-0040` 取代（2026-12-24）**：1.0 就提供延迟回调 `LnvDataOffer`，立即复制的接口保留 |
 | **OQ-4** | **`T5-DEV-01`（1.0 `Lunivect::Inspect`）是否包含本地 IPC 服务？**（§8.1） | 1.0 仅交付进程内 C API、调试叠加层、JSON 快照与 Lint；本地 IPC 随 1.x `lunivect inspect` CLI 交付。 | 1.0 即内置仅本地 + 随机令牌的 IPC 服务端。 | **选 A**（GPT/Codex，2026-12-19） |
 
 ---
