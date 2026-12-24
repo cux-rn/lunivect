@@ -720,17 +720,6 @@ static LnvResult st_serialize_layer_(const StLayer_ *L, uint32_t app_schema_vers
     return r;
 }
 
-static void st_skip_utf8_bom_(const char **p_json, size_t *p_len)
-{
-    if (*p_json != NULL && *p_len >= 3u &&
-        (unsigned char)(*p_json)[0] == 0xEFu &&
-        (unsigned char)(*p_json)[1] == 0xBBu &&
-        (unsigned char)(*p_json)[2] == 0xBFu) {
-        *p_json += 3u;
-        *p_len -= 3u;
-    }
-}
-
 /* Streaming zero-allocation probe for top-level `"version"` > 1 (handles >1 MiB, deep nesting,
  * fractional versions like 2.5, and huge integers like 99999999999999999999). */
 typedef enum StVpState_ {
@@ -1101,7 +1090,6 @@ static LnvResult st_parse_json_to_layer_(const LnvAllocator *alloc, const char *
 
     memset(out_layer, 0, sizeof(*out_layer));
     if (json == NULL && len > 0u) return st_corrupt_(report, "null JSON buffer");
-    st_skip_utf8_bom_(&json, &len);
     if (len == 0u) return st_corrupt_(report, "empty JSON document");
     /* Probe future format version before enforcing v1 size, depth, or integer limits. */
     if (st_probe_future_version_(json, len, &future_ver)) return st_newer_(report, future_ver);

@@ -378,7 +378,7 @@ static LnvResult json_check_keys_(JsonReader_ *r, const LnvJsonValue *members, u
     memset(table, 0, (size_t)size * sizeof(uint32_t));
     for (i = 0; i < count && result == LNV_OK; ++i) {
         const LnvJsonValue *key = &members[2u * i];
-        /* Nobody who writes the text can know the seed, so nobody can choose keys that all end up in one place. */
+        /* Nobody who writes the text knows the seed, which makes it hard to choose keys that all end up in one place. */
         uint32_t at = (uint32_t)lnv_hash_bytes(key->u.text, key->len, r->seed) & (size - 1u);
         for (; table[at] != 0u; at = (at + 1u) & (size - 1u)) {
             const LnvJsonValue *other = &members[2u * (table[at] - 1u)];

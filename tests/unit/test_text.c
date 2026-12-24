@@ -167,6 +167,14 @@ static void test_hash(void)
     LNV_CHECK(lnv_hash_bytes("abc", 3, 1) != h1);
     LNV_CHECK(lnv_hash_bytes("", 0, 0) != lnv_hash_bytes("\0", 1, 0));
     LNV_CHECK(lnv_hash_bytes("12345678abc", 11, 0) == lnv_hash_bytes("12345678abc", 11, 0));
+    /* These two had the same hash with every seed: the seed was not mixed together with the blocks. Whoever writes a text
+     * could so choose any number of keys that all end up in one place of a table. */
+    {
+        uint64_t seed;
+        for (seed = 0; seed < 1000u; ++seed) {
+            LNV_CHECK(lnv_hash_bytes(".?B@N?G.SQ?%M5&;", 16, seed) != lnv_hash_bytes("A)0tYyW4GCuE1&_[", 16, seed));
+        }
+    }
 }
 
 static void test_crc32c(void)

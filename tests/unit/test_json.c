@@ -492,6 +492,8 @@ static void test_json_limits(void)
     d = lnv_json_parse_desc_default();
     d.size = 4u;
     LNV_CHECK_EQ_INT(lnv_json_parse(NULL, "1", 1u, &d, &doc, &e), LNV_ERR_INVALID_ARGUMENT);
+    d.size = (uint32_t)offsetof(LnvJsonParseDesc, max_values);
+    LNV_CHECK_EQ_INT(lnv_json_parse(NULL, "1", 1u, &d, &doc, &e), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_json_parse(NULL, NULL, 1u, NULL, &doc, &e), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_json_parse(NULL, "1", 1u, NULL, NULL, &e), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_json_parse(NULL, NULL, 0u, NULL, &doc, &e), LNV_ERR_PARSE);

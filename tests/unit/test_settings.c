@@ -1022,6 +1022,13 @@ static void test_settings_r74_blockers_and_limits(void)
         LNV_CHECK(((unsigned char *)&short_rep)[sizeof(LnvSettingsLoadReport) - 1u] == 0xA5u);
         LNV_CHECK_OK(lnv_settings_get_bool(s, "bom_ok", &bv));
         LNV_CHECK(bv);
+        { /* the look at the version of a format that cannot be read passes the byte order mark as well */
+            static const char k_v2[] = "\xEF\xBB\xBF{\"version\":2,\"x\":[[[[[[[[[[1]]]]]]]]]]}";
+            LnvSettingsLoadReport rep2 = lnv_settings_load_report_default();
+            LNV_CHECK_EQ_INT(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, k_v2, sizeof(k_v2) - 1u, &rep2), LNV_ERR_UNSUPPORTED);
+            LNV_CHECK(rep2.newer_version && !rep2.corrupt);
+            LNV_CHECK_OK(lnv_settings_load_json(s, LNV_SETTINGS_LAYER_USER, k_bom, sizeof(k_bom) - 1u, NULL));
+        }
 
         memset(&big_desc, 0, sizeof(big_desc));
         big_desc.size = (uint32_t)sizeof(big_desc) + 16u;
