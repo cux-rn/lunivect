@@ -220,11 +220,11 @@ static uint32_t lnv_uidrag_push_to_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *c
         lnv_canvas_push_transform(canvas, &xf);
         pushes++;
         if ((c->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) {
-            lnv_uidraw_push_clip_(canvas, box, lnv_w_node_radii_(ui, c));
+            lnv_uidraw_push_clip_(ui, canvas, box, lnv_w_node_radii_(ui, c));
             pushes++;
         }
         if (len > 0u && hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, c, &box)) {
-            lnv_canvas_push_clip_rect(canvas, box);
+            lnv_uidraw_push_clip_rect_(ui, canvas, box);
             pushes++;
         }
     }

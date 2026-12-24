@@ -802,7 +802,7 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     if (cr.w > 0.0f && cr.h > 0.0f) {
         lnv_wtf_ensure_caret_visible_(self->ui, n, st);
-        lnv_canvas_push_clip_rect(canvas, cr);
+        lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
 
         if (tlen == 0u && st->preedit.len == 0u) {
             if (st->placeholder_cache.layout != NULL) {

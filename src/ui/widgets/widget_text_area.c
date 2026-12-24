@@ -2113,7 +2113,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     lnv_wta_clamp_scroll_(self->ui, n, st);
     est_lh = lnv_wta_line_height_px_(self->ui, n);
-    lnv_canvas_push_clip_rect(canvas, view);
+    lnv_uidraw_push_clip_rect_(self->ui, canvas, view);
 
     if (st->len == 0u && st->preedit.len == 0u) {
         size_t ph_len = 0u;
@@ -3073,6 +3073,16 @@ static LnvResult lnv_wta_resolve_(const LnvUi *ui, LnvNode node, LnvUiTextAreaSt
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wta_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiTextAreaState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wta_resolve_(ui, node, out_st, out_n) : r;
+}
+
 LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len)
 {
     LnvUiTextAreaState_ *st = NULL;
@@ -3082,7 +3092,7 @@ LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size
     int32_t max_len;
     LnvResult r;
     if (utf8 == NULL && len > 0u) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wta_resolve_(ui, node, &st, &n);
+    r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_set_text", &st, &n);
     if (r != LNV_OK) return r;
     max_len = lnv_te_prop_int_(ui, n, LNV_PROP_MAX_LENGTH, 0);
     r = lnv_te_sanitize_utf8_alloc_(ui->alloc, utf8 != NULL ? utf8 : "", len,
@@ -3166,7 +3176,7 @@ LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRang
 LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range)
 {
     LnvUiTextAreaState_ *st = NULL;
-    LnvResult r = lnv_wta_resolve_(ui, node, &st, NULL);
+    LnvResult r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_set_selection", &st, NULL);
     if (r != LNV_OK) return r;
     if (range.start_byte > range.end_byte ||
         !lnv_wta_is_cp_boundary_(st, range.start_byte) ||
@@ -3194,7 +3204,7 @@ LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange rang
     uint32_t max_cps, next_c;
     LnvResult r;
     if (utf8 == NULL && len > 0u) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wta_resolve_(ui, node, &st, &n);
+    r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_replace_range", &st, &n);
     if (r != LNV_OK) return r;
     if (range.start_byte > range.end_byte ||
         !lnv_wta_is_cp_boundary_(st, range.start_byte) ||
@@ -3235,7 +3245,7 @@ LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line_in
     LnvUiTextAreaState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
     float est_lh;
-    LnvResult r = lnv_wta_resolve_(ui, node, &st, &n);
+    LnvResult r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_scroll_to_line", &st, &n);
     if (r != LNV_OK) return r;
     if (line_index >= st->line_count) return LNV_ERR_INVALID_ARGUMENT;
     est_lh = lnv_wta_line_height_px_(ui, n);
@@ -3247,7 +3257,7 @@ LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node)
 {
     LnvUiTextAreaState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wta_resolve_(ui, node, &st, &n);
+    LnvResult r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_undo", &st, &n);
     if (r != LNV_OK) return r;
     if (st->undo_pos == 0u) return LNV_OK;
     {
@@ -3269,7 +3279,7 @@ LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node)
 {
     LnvUiTextAreaState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvResult r = lnv_wta_resolve_(ui, node, &st, &n);
+    LnvResult r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_redo", &st, &n);
     if (r != LNV_OK) return r;
     if (st->undo_pos >= st->undo_count) return LNV_OK;
     {

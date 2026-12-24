@@ -2041,6 +2041,7 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     ui->layout_grid_cells.count = 0u;
 
     ui->in_layout_depth++;
+    ui->callback_depth++; /* what the functions that make rows destroy, maybe the view itself, goes when nobody is in there */
 
     if (ui->has_frame) {
         ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
@@ -2169,6 +2170,8 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     ui->layout_active_root.id = 0u;
     ui->layout_active_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
     ui->in_layout_depth--;
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
     ui->layout_flex_scratch.count = 0u;
     ui->layout_grid_tracks.count = 0u;
     ui->layout_grid_cells.count = 0u;
@@ -2501,8 +2504,11 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
         (void)lnv_uilay_run_(ui);
     } else if (pan_changed && ui->popups.count > 0u) {
         ui->in_layout_depth++;
+        ui->callback_depth++; /* as in lnv_uilay_run_ */
         lnv_uipop_layout_all_(ui);
         ui->in_layout_depth--;
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
     }
     if (pan_changed) {
         lnv_ui_mark_node_dirty_handle_(ui, ui->root, LNV_UI_DIRTY_RENDER);

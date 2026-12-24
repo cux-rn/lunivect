@@ -149,6 +149,16 @@ static LnvResult lnv_wsb_resolve_(const LnvUi *ui, LnvNode node, LnvUiSpinBoxSta
     return LNV_OK;
 }
 
+/* The same for a function that changes something. */
+static LnvResult lnv_wsb_resolve_mutable_(LnvUi *ui, LnvNode node, const char *fn,
+                                          LnvUiSpinBoxState_ **out_st, const LnvUiNode_ **out_n)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, fn);
+    return r == LNV_OK ? lnv_wsb_resolve_(ui, node, out_st, out_n) : r;
+}
+
 static void lnv_wsb_sync_props_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
 {
     double min_v = st->min_val, max_v = st->max_val, step_v = st->step, val_v = st->value;
@@ -707,7 +717,7 @@ LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node,
         !isfinite(step) || step <= 0.0 || decimals < 0 || decimals > 15) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    r = lnv_wsb_resolve_(ui, node, &st, NULL);
+    r = lnv_wsb_resolve_mutable_(ui, node, "lnv_spin_box_set_range", &st, NULL);
     if (r != LNV_OK) return r;
     st->min_val = min_val;
     st->max_val = max_val;

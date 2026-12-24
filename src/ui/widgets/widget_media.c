@@ -167,7 +167,7 @@ static void lnv_wm_img_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRe
     }
     }
 
-    if (need_clip) lnv_canvas_push_clip_rect(canvas, cr);
+    if (need_clip) lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
     lnv_canvas_draw_image(canvas, src, NULL, dst, tint, LNV_CANVAS_SAMPLING_LINEAR);
     if (need_clip) lnv_canvas_pop(canvas);
 }

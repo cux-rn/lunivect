@@ -744,6 +744,8 @@ typedef void (*LnvModelChangedFn)(void *user, const char *path);
 
 typedef struct LnvModelVtbl {
     uint32_t size;
+    /* LNV_ERR_NOT_FOUND: there is no such value. LNV_ERR_OUT_OF_MEMORY: there is no telling now; a `when` or `Repeat` of a
+     * layout stays as it is and asks again in the next update, and a layout that is being made is not made. */
     LnvResult (*get)(LnvModel *model, const char *path, LnvValue *out_value);
     LnvResult (*set)(LnvModel *model, const char *path, const LnvValue *value);
     LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);
@@ -904,6 +906,11 @@ typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
  *   C:   static const LnvWidgetCallbacks cb = { .size = sizeof(LnvWidgetCallbacks), .draw = my_draw };
  *   C++: LnvWidgetCallbacks cb = lnv_widget_callbacks_init(); cb.draw = my_draw;
  * Avoid positional initializer lists so optional trailing callbacks stay NULL across ABI extensions.
+ *
+ * `measure`, `arrange` and `draw` cannot change the UI: whatever creates, changes or removes nodes, values, models,
+ * commands or popups returns LNV_ERR_PRECONDITION in there (where a comment says "layout/draw"), and does nothing. The same
+ * goes for functions that only format or count something, such as `format_item` of a ComboBox. The functions of a list, tree
+ * or table that create and bind its rows may change them, although they run during layout.
  */
 typedef struct LnvWidgetCallbacks {
     uint32_t size;
@@ -1247,7 +1254,8 @@ LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
 /**
  * Set or clear (`name == NULL` or `""`) a node's lookup name (copied, valid UTF-8, must not contain '/';
  * RFC-0011 §3, RFC-0015 §5.1).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `name`.
  * @thread owner-thread
  * @stability stable
@@ -1466,7 +1474,10 @@ LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const Ln
 
 /**
  * Remove the local value (and any binding) of `prop` on `node` so lower priority layers apply (RFC-0011 §4.3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * If the widget cannot take the value that applies then, the one that was there stays, as a local value; a binding is gone
+ * all the same.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Releases local storage for `prop`.
  * @thread owner-thread
  * @stability stable
@@ -1532,6 +1543,11 @@ LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId
  * The property has the first value of the animation when this returns, unless the animation is paused, waits for
  * `delay_ns` without LNV_ANIM_FILL_BACKWARDS, or is over already (reduced motion, no duration) without
  * LNV_ANIM_FILL_FORWARDS. The widget's property_changed is called from the first step on.
+ * After lnv_anim_destroy the property has its value of the next layer again, whether the animation was running, paused or
+ * held its end with LNV_ANIM_FILL_FORWARDS; neither `on_complete` nor `on_cancel` is called. After lnv_anim_seek it has
+ * what the animation shows at that time: sought to its end, it is as if it had run there, except that `on_complete` is not
+ * called. What an animation without a handle holds (LNV_ANIM_AUTO_DESTROY, or `out_anim` NULL) stays until another one
+ * takes its place.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
  * @thread owner-thread
@@ -1787,7 +1803,8 @@ LNV_API LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point);
 /**
  * Capture pointer `pointer_id` onto `node` so all subsequent events for that pointer route directly
  * to `node` without hit-testing until released or pointer up/cancel (RFC-0011 §7.2).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `node` handle; automatically released if `node` is destroyed, hidden, or disabled.
  * @thread owner-thread
  * @stability stable
@@ -1796,6 +1813,7 @@ LNV_API LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t poi
 
 /**
  * Release pointer capture for `pointer_id` (RFC-0011 §7.2). No-op if not captured.
+ * Does nothing during layout and draw but log an error.
  * @return None.
  * @ownership Releases internal capture entry.
  * @thread owner-thread
@@ -1855,6 +1873,7 @@ LNV_API LnvNode lnv_ui_focused(const LnvUi *ui);
 /**
  * Move focus relative to the currently focused node by Tab order (NEXT/PREV) or geometry (LEFT/RIGHT/UP/DOWN)
  * within the active focus scope (RFC-0011 §7.3).
+ * Does nothing during layout and draw, and returns false.
  * @return true if focus moved to a valid focusable node, false otherwise.
  * @ownership Updates UI focus state in place.
  * @thread owner-thread
@@ -1864,7 +1883,8 @@ LNV_API bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move);
 
 /**
  * Register a scoped or global UI command with optional keyboard shortcut (RFC-0011 §7.4).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_PRECONDITION (layout/draw),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Writes command handle to `*out_command`; destroy via lnv_ui_command_destroy or let `ui` reclaim on destroy.
  * @thread owner-thread
  * @stability stable
@@ -1873,6 +1893,7 @@ LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, L
 
 /**
  * Destroy a registered command (RFC-0011 §7.4). Stale/null handle is a no-op.
+ * Does nothing during layout and draw but log an error.
  * @return None.
  * @ownership Releases the command owned by `ui`.
  * @thread owner-thread
@@ -1882,6 +1903,7 @@ LNV_API void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command);
 
 /**
  * Enable or disable a command (RFC-0011 §7.4). Stale/null handle is a no-op.
+ * Does nothing during layout and draw but log an error.
  * @return None.
  * @ownership Mutates command state in place; nodes bound to the command reflect disabled state on next update.
  * @thread owner-thread
@@ -2315,8 +2337,8 @@ typedef struct LnvUiStringEntry {
  * On validation or allocation failure, the previous override table remains intact.
  * @thread ui-thread
  * @ownership Copies all UTF-8 strings into ui-owned storage; caller may free entries immediately.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_set_string_overrides(LnvUi *ui,
@@ -2678,7 +2700,7 @@ LNV_INLINE LnvUiSafeInsets lnv_ui_safe_insets_default(void)
  * Called by `LnvApp` on `LNV_EVENT_INSETS_CHANGED` or by embedded hosts.
  * @thread owner-thread
  * @ownership Borrows `ui` and `insets`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);
@@ -2696,7 +2718,7 @@ LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_i
  * Select automatic (default) or manual safe-area layout mode on `ui` (RFC-0025 §4.3).
  * @thread owner-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);

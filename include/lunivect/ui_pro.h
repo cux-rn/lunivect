@@ -30,8 +30,8 @@ typedef struct LnvTextRange {
  * Invalid UTF-8 bytes are sanitized to U+FFFD; truncates at code-point boundaries if maxLength > 0.
  * @thread ui-thread
  * @ownership Borrows `ui` and `utf8` (copied into internal line storage).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);
@@ -73,7 +73,8 @@ LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, Lnv
  * Set the current selection/caret UTF-8 byte range (must lie on valid code-point boundaries).
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
@@ -82,8 +83,8 @@ LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRa
  * Replace the UTF-8 byte range `range` with `utf8[0..len-1]` as a single undoable edit.
  * @thread ui-thread
  * @ownership Borrows `ui` and `utf8` (copied into internal line storage).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange range,
@@ -93,7 +94,8 @@ LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRa
  * Scroll the TextArea viewport so logical `line_index` is visible.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line_index);
@@ -102,7 +104,8 @@ LNV_API LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t
  * Undo the most recent edit in the TextArea undo stack.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node);
@@ -111,7 +114,8 @@ LNV_API LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node);
  * Redo the most recently undone edit in the TextArea undo stack.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node);
@@ -229,8 +233,8 @@ LNV_API LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDes
  * with `LnvToastEventArgs::reason == 3` (API dismiss).
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
- *         or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id);
@@ -239,7 +243,8 @@ LNV_API LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast
  * Dismiss and clear all active and queued toast notifications in `host`.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host);
@@ -272,7 +277,8 @@ LNV_API LnvResult lnv_spin_box_get_value(const LnvUi *ui, LnvNode node, double *
  * mutating state. Re-clamps current value to `[min_val, max_val]` without dispatching `onChange`.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node,
@@ -308,8 +314,8 @@ typedef void (*LnvRichTextLinkFn)(void *user, LnvUi *ui, LnvNode node, uint64_t 
  * Passing `(ui, node, NULL, 0)` clears the content.
  * @thread ui-thread
  * @ownership Copies all span text and metadata into ui-owned storage; caller retains ownership of `spans`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_PRECONDITION (layout/draw),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node,
@@ -320,7 +326,8 @@ LNV_API LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node,
  * Callback obeys UI reentry rules (may destroy node or mutate spans).
  * @thread ui-thread
  * @ownership Borrows `ui` and `user` (`user` must outlive callback registration or be cleared with `fn=NULL`).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_rich_text_set_link_callback(LnvUi *ui, LnvNode node,
@@ -410,8 +417,8 @@ LNV_INLINE LnvTreeViewDelegate lnv_tree_view_delegate_default(void)
  * Attach or detach a hierarchical tree model (`NULL` clears).
  * @thread ui-thread
  * @ownership Borrows `ui` and `model` (`model` must outlive attachment or be cleared before destroy).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (cycle or exceeds max depth),
- *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (cycle or exceeds max depth), LNV_ERR_PRECONDITION
+ *         (layout/draw), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *model);
@@ -420,7 +427,8 @@ LNV_API LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeM
  * Set or clear the item recycling delegate (`NULL` clears).
  * @thread ui-thread
  * @ownership Borrows `ui` and copies `delegate` struct; caller retains ownership of `delegate->user`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_set_delegate(LnvUi *ui, LnvNode tree_view, const LnvTreeViewDelegate *delegate);
@@ -429,8 +437,8 @@ LNV_API LnvResult lnv_tree_view_set_delegate(LnvUi *ui, LnvNode tree_view, const
  * Expand `node_id` in `tree_view`, incrementally splicing its visible descendants (cycle-safe).
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_PRECONDITION (layout/draw),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_expand(LnvUi *ui, LnvNode tree_view, uint64_t node_id);
@@ -439,7 +447,8 @@ LNV_API LnvResult lnv_tree_view_expand(LnvUi *ui, LnvNode tree_view, uint64_t no
  * Collapse `node_id` in `tree_view`, incrementally removing its visible descendants.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_collapse(LnvUi *ui, LnvNode tree_view, uint64_t node_id);
@@ -478,7 +487,8 @@ LNV_API LnvResult lnv_tree_view_get_visible_node(const LnvUi *ui, LnvNode tree_v
  * Select `node_id` in `tree_view` (0 clears selection when `clear_others` is true).
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_tree_view_select_node(LnvUi *ui, LnvNode tree_view, uint64_t node_id, bool clear_others);
@@ -582,8 +592,8 @@ LNV_INLINE LnvTableColumnState lnv_table_column_state_default(void)
  * titles longer than `LNV_TABLE_MAX_TITLE_BYTES` are truncated on code-point boundaries).
  * @thread ui-thread
  * @ownership Borrows `ui` and copies `columns[0..count-1]`; caller retains ownership.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
- *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION
+ *         (layout/draw), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view,
@@ -606,7 +616,8 @@ LNV_API LnvResult lnv_table_view_get_column_states(const LnvUi *ui, LnvNode node
  * after the listed columns. On validation or allocation failure, existing state is unchanged.
  * @thread ui-thread
  * @ownership Borrows `ui` and `states`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
@@ -616,7 +627,8 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
  * Attach or detach the underlying `LnvListModel` row source (`NULL` clears).
  * @thread ui-thread
  * @ownership Borrows `ui` and `model`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *model);
@@ -625,7 +637,8 @@ LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvLis
  * Set or clear the cell recycling delegate (`NULL` clears).
  * @thread ui-thread
  * @ownership Borrows `ui` and copies `delegate`; caller retains `delegate->user`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view,
@@ -640,7 +653,8 @@ LNV_API LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view,
  * `sort_epoch` (stale epochs are safely ignored).
  * @thread ui-thread
  * @ownership Borrows `ui`; writes optional `*out_sort_epoch`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (layout/draw),
+ *         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view,
@@ -652,7 +666,8 @@ LNV_API LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view,
  * Stale epochs are ignored cleanly (`LNV_OK` returned, `*out_committed = false`).
  * @thread ui-thread
  * @ownership Borrows `ui`; writes optional `*out_committed`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_commit_sort(LnvUi *ui, LnvNode table_view,
@@ -674,7 +689,8 @@ LNV_API LnvResult lnv_table_view_get_sort_state(const LnvUi *ui, LnvNode table_v
  * Select or clear rows on `table_view`.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_set_selected_row(LnvUi *ui, LnvNode table_view,
@@ -774,7 +790,8 @@ struct LnvPropertySource {
  * Attach or detach a metadata-driven property source (`NULL` clears).
  * @thread ui-thread
  * @ownership Borrows `ui` and `source` (`source` must outlive attachment or be cleared before destroy).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvPropertySource *source);
@@ -783,7 +800,8 @@ LNV_API LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid,
  * Rebuild visible rows from the attached property source and active filter.
  * @thread ui-thread
  * @ownership Borrows `ui`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid);
@@ -813,8 +831,8 @@ LNV_API LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode p
  * Toggle collapsed/expanded state of `group_utf8` in `property_grid`.
  * @thread ui-thread
  * @ownership Borrows `ui` and `group_utf8`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION (layout/draw),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const char *group_utf8);
@@ -823,8 +841,8 @@ LNV_API LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_gri
  * Edit property `prop_id` through `property_grid`, validating read-only/range and raising `onPropertyChange`.
  * @thread ui-thread
  * @ownership Borrows `ui` and `val`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_UNSUPPORTED, LNV_ERR_STALE_HANDLE,
- *         or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION
+ *         (layout/draw), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,

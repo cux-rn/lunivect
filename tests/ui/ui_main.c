@@ -6,6 +6,8 @@
 
 LNV_DECLARE_SUITE(ui_core)
 LNV_DECLARE_SUITE(ui_style)
+LNV_DECLARE_SUITE(ui_anim)
+LNV_DECLARE_SUITE(ui_read_only)
 LNV_DECLARE_SUITE(ui_layout)
 LNV_DECLARE_SUITE(ui_events)
 LNV_DECLARE_SUITE(ui_scroll)
@@ -37,6 +39,8 @@ LNV_DECLARE_SUITE(ui_workbench_p4)
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_core),
     LNV_SUITE_REF(ui_style),
+    LNV_SUITE_REF(ui_anim),
+    LNV_SUITE_REF(ui_read_only),
     LNV_SUITE_REF(ui_layout),
     LNV_SUITE_REF(ui_events),
     LNV_SUITE_REF(ui_scroll),

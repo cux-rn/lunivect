@@ -723,7 +723,7 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && info != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_begin_frame");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_begin_frame");
     if (r != LNV_OK) return r;
     if (info->size < sizeof(LnvUiFrameInfo) || !(info->content_scale > 0.0f) ||
         isnan(info->width) || isnan(info->height) || info->width < 0.0f || info->height < 0.0f) {
@@ -741,7 +741,6 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
     return LNV_OK;
 }
 
-#define LNV_UI_STYLE_ROUNDS_ 8u /* as many as for bindings */
 
 /* What property_changed asks for while the styles are worked out, for this node or for one that has had its turn, is done
  * in another round, so that the first frame is right. A theme and a widget may never agree: the rest is for the next
@@ -757,6 +756,7 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
         if (dirty == 0u) return LNV_OK;
         if (round == LNV_UI_STYLE_ROUNDS_) break;
         ui->tree_dirty &= ~mask; /* before: what is asked for in here stays */
+        ui->style_refused = LNV_OK;
         for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
             if (ui->viewports[vi].active) ui->viewports[vi].dirty &= ~mask;
         }
@@ -765,6 +765,7 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
             ui->tree_dirty |= dirty; /* the nodes know which of them are left */
             return r;
         }
+        if (ui->style_refused != LNV_OK) return ui->style_refused; /* the rest is done, and this is asked for */
     }
     if (!ui->style_cycle_logged) {
         ui->style_cycle_logged = true;
@@ -774,14 +775,18 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
     return LNV_OK;
 }
 
+void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
+{
+    if (late->waits) return;
+    late->waits = true;
+    late->next = ui->late;
+    ui->late = late;
+}
+
 bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late)
 {
     if (!lnv_ui_is_read_only_(ui)) return false;
-    if (!late->waits) {
-        late->waits = true;
-        late->next = ui->late;
-        ui->late = late;
-    }
+    lnv_ui_late_(ui, late);
     return true;
 }
 
@@ -830,7 +835,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     LnvResult bound; /* what is there is shown all the same */
     size_t i;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_update");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_update");
     if (r != LNV_OK) return r;
     if (ui->in_update || ui->callback_depth > 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_update: called re-entrantly");
@@ -1633,7 +1638,7 @@ LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name)
     LnvResult r;
     uint32_t new_id = 0u;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_node_set_name");
+    r = lnv_ui_check_mutable_(ui, "lnv_node_set_name");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
@@ -1759,7 +1764,7 @@ LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries
     LnvResult r;
 
     if (ui == NULL || (entries == NULL && count > 0u)) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_ui_enter_(ui, "lnv_ui_set_string_overrides");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_string_overrides");
     if (r != LNV_OK) return r;
     if (count > LNV_UI_STR_MAX_ENTRIES) return LNV_ERR_LIMIT_EXCEEDED;
 
@@ -1996,7 +2001,7 @@ LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
     LnvUiSafeInsets next;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && insets != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_safe_insets");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_safe_insets");
     if (r != LNV_OK) return r;
     if (insets->size < sizeof(uint32_t)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_safe_insets: size %u too small",
@@ -2049,7 +2054,7 @@ LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode)
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_safe_area_mode");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_safe_area_mode");
     if (r != LNV_OK) return r;
     if (mode != LNV_SAFE_AREA_AUTO && mode != LNV_SAFE_AREA_MANUAL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_safe_area_mode: invalid mode %u",

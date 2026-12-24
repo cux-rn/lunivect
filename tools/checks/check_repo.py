@@ -101,8 +101,8 @@ ALLOWED_INTERNAL_INCLUDES = {
     # Accepted RFC-0023 §2.2 (note of 2026-12-24): the Layout runtime queues structural changes and the end of an
     # instance while the UI can only be read. Layout depends on UI already; the header has nothing but that queue.
     ("layout", "src/ui/ui_late.h"),
-    # Accepted RFC-0011 §4.4 (note of 2026-12-24): the UI shows the first value of an animation at once. UI depends on
-    # Animation already; the header has nothing but the function that tells this value.
+    # Accepted RFC-0011 §4.4 (notes of 2026-12-24): the UI shows the first value of an animation at once, and its own value
+    # again when the handle is destroyed. UI depends on Animation already; the header has only what no callback tells it.
     ("ui", "src/animation/anim_peek.h"),
     # Accepted RFC-0040 §3.1: Platform and UI read and write lists of files ("text/uri-list") with the same code.
     ("platform", "src/core/transfer_internal.h"),

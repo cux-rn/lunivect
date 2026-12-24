@@ -1625,12 +1625,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         }
 
         /* Ensure newly attached / state-changed item subtree has reconciled styles before measure/arrange. */
-        {
-            const LnvUiNode_ *in = lnv_ui_get_node_(ui, entry.node);
-            if (in != NULL && (in->dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
-                (void)lnv_uistyle_reconcile_node_ext_(ui, entry.node);
-            }
-        }
+        st->delegate_depth++; /* property_changed must not take the rows away in here either */
+        (void)lnv_uistyle_reconcile_node_ext_(ui, entry.node);
+        st->delegate_depth--;
 
         (void)lnv_vec_push(&st->active_tmp, &entry);
         if (idx == last_idx) break;

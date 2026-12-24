@@ -52,14 +52,17 @@ static bool lnv_uidraw_radii_nonzero_(LnvCornerRadii r)
     return r.top_left > 0.0f || r.top_right > 0.0f || r.bottom_right > 0.0f || r.bottom_left > 0.0f;
 }
 
-void lnv_uidraw_push_clip_(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii)
+void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii)
 {
-    /* A round clip inside another one takes a layer. Rather square corners than none of the UI. */
-    if (lnv_uidraw_radii_nonzero_(radii) && lnv_r2d_canvas_layer_depth_(canvas) < LNV_CANVAS_MAX_LAYER_DEPTH) {
-        lnv_canvas_push_clip_rounded_rect(canvas, rect, radii);
-    } else {
-        lnv_canvas_push_clip_rect(canvas, rect);
-    }
+    if (lnv_r2d_canvas_push_clip_or_box_(canvas, rect, radii) || ui->clip_logged) return;
+    ui->clip_logged = true;
+    lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                  "too many clips with round corners or in rotated nodes inside of each other: some clip to the box around them");
+}
+
+void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect)
+{
+    lnv_uidraw_push_clip_(ui, canvas, rect, lnv_corner_radii(0.0f));
 }
 
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
@@ -154,7 +157,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     hooks = cls != NULL ? cls->hooks : NULL;
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) {
-        lnv_uidraw_push_clip_(canvas, local_r, radii);
+        lnv_uidraw_push_clip_(ui, canvas, local_r, radii);
         pushes++;
     }
 
@@ -221,7 +224,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         LnvRect area = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
         bool pushed_child_clip = hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, n, &area);
         if (pushed_child_clip) {
-            lnv_canvas_push_clip_rect(canvas, area);
+            lnv_uidraw_push_clip_rect_(ui, canvas, area);
         }
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             LnvNode ch = n->first_child;

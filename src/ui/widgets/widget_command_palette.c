@@ -1612,7 +1612,7 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     list_clip = lnv_rect(bounds.x + 1.0f, bounds.y + st->list_rect_y,
                          fmaxf(0.0f, bounds.w - 2.0f), fmaxf(0.0f, st->list_rect_h));
-    lnv_canvas_push_clip_rect(canvas, list_clip);
+    lnv_uidraw_push_clip_rect_(ui, canvas, list_clip);
 
     if (st->item_count == 0u) {
         LnvUiTextParams_ tp;

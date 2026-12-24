@@ -360,34 +360,38 @@ static uint32_t lnv_wb_button_variant_(const LnvUi *ui, const LnvUiNode_ *n)
     return LNV_BTN_VARIANT_SECONDARY;
 }
 
-static void lnv_wb_button_sync_variant_(const LnvWidgetSelf *self)
+/* The new class first: without memory the button keeps the old one, and `applied_variant` says so. */
+static LnvResult lnv_wb_button_sync_variant_(const LnvWidgetSelf *self)
 {
     LnvUiButtonState_ *st = (LnvUiButtonState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     uint32_t next_v;
     const char *old_cls, *new_cls;
-    if (st == NULL || n == NULL) return;
+    if (st == NULL || n == NULL) return LNV_OK;
     next_v = lnv_wb_button_variant_(self->ui, n);
-    if (next_v == (uint32_t)st->applied_variant) return;
+    if (next_v == (uint32_t)st->applied_variant) return LNV_OK;
     old_cls = lnv_wb_button_variant_class_(st->applied_variant);
     new_cls = lnv_wb_button_variant_class_(next_v);
+    if (new_cls != NULL) {
+        LnvResult r = lnv_node_add_class(self->ui, self->node, new_cls);
+        if (r != LNV_OK) return r;
+    }
     if (old_cls != NULL) (void)lnv_node_remove_class(self->ui, self->node, old_cls);
-    if (new_cls != NULL) (void)lnv_node_add_class(self->ui, self->node, new_cls);
     st->applied_variant = (uint8_t)next_v;
+    return LNV_OK;
 }
 
 static LnvResult lnv_wb_button_init_(const LnvWidgetSelf *self)
 {
     LnvUiButtonState_ *st = (LnvUiButtonState_ *)self->state;
     if (st != NULL) st->applied_variant = (uint8_t)LNV_BTN_VARIANT_SECONDARY;
-    lnv_wb_button_sync_variant_(self);
-    return LNV_OK;
+    return lnv_wb_button_sync_variant_(self);
 }
 
 static void lnv_wb_button_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 {
     if (prop == LNV_PROP_VARIANT) {
-        lnv_wb_button_sync_variant_(self);
+        self->ui->prop_refused = lnv_wb_button_sync_variant_(self);
     }
 }
 

@@ -648,7 +648,7 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
         }
     }
 
-    lnv_canvas_push_clip_rect(canvas, tabs_clip);
+    lnv_uidraw_push_clip_rect_(ui, canvas, tabs_clip);
     cnt = n->child_count;
     if (cnt > (uint32_t)st->slots.count) cnt = (uint32_t)st->slots.count;
     for (i = 0u; i < cnt; ++i) {
