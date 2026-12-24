@@ -27,6 +27,7 @@
 #else
 #  include <errno.h>
 #  if defined(__linux__)
+#    include <fcntl.h>
 #    include <sched.h>
 #    include <sys/mount.h>
 #  endif
@@ -519,11 +520,34 @@ static void test_in_use(void)
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)
+static bool ft_tell_system(const char *path, const char *text)
+{
+    const int fd = open(path, O_WRONLY | O_CLOEXEC);
+    const bool ok = fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+    if (fd >= 0) (void)close(fd);
+    return ok;
+}
+
+/* Mounts that only this process sees. For somebody who is not root, together with a view of its own of the users, where it is
+ * root; not every system allows that. */
+static bool ft_own_mounts(void)
+{
+    if (unshare(CLONE_NEWNS) != 0) {
+        const unsigned user = (unsigned)geteuid(), group = (unsigned)getegid();
+        char users[40], groups[40];
+        (void)snprintf(users, sizeof(users), "0 %u 1", user);
+        (void)snprintf(groups, sizeof(groups), "0 %u 1", group);
+        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 || !ft_tell_system("/proc/self/uid_map", users)) return false;
+        if (!ft_tell_system("/proc/self/setgroups", "deny") || !ft_tell_system("/proc/self/gid_map", groups)) return false;
+    }
+    return mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0;
+}
+
 /* In a process of its own, whose mounts nobody else sees. 0; 1: something is wrong; 2: no right to do this. */
 static int ft_mount_child(const FilesFolder *f)
 {
     LnvResult r;
-    if (unshare(CLONE_NEWNS) != 0 || mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) return 2;
+    if (!ft_own_mounts()) return 2;
     if (mount("work_bait", "work/tree/a/bound", NULL, MS_BIND, NULL) != 0 || mount("lnv_test", "work/tree/a/other", "tmpfs", 0u, "size=64k") != 0) return 2;
     if (!files_put(files_in(f, "work/tree/a/other/doc"), "other")) return 1;
     r = lnv_fs_remove_tree("work/tree", NULL, NULL);

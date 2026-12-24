@@ -843,7 +843,7 @@ static int faulty_fcopyfile_(int from, int to, copyfile_state_t state, copyfile_
 #    define fcopyfile(from, to, state, what) faulty_fcopyfile_(from, to, state, what)
 #  else
 /* FICLONE. */
-static int faulty_ioctl_(int to, unsigned long what, int from)
+static int faulty_ioctl_(int to, unsigned what, int from)
 {
     char data[4096];
     off_t at = 0;
