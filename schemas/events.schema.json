@@ -10,6 +10,11 @@
     "onClick",
     "onClose",
     "onColumnStateChange",
+    "onDragFinish",
+    "onDragLeave",
+    "onDragOver",
+    "onDragPrepare",
+    "onDrop",
     "onItemActivate",
     "onLayoutChange",
     "onPanelClose",
@@ -84,6 +89,56 @@
         "TableView": null
       },
       "doc": "Raised after user changes column order, width, or visibility."
+    },
+    "onDragFinish": {
+      "id": 36,
+      "macro": "LNV_UI_EVENT_DRAG_FINISH",
+      "routing": "direct",
+      "args": "LnvDragFinishEventArgs",
+      "argsByWidget": {
+        "Control": "LnvDragFinishEventArgs"
+      },
+      "doc": "The drag that this control has started is over; delete the original if remove_source is true. Experimental."
+    },
+    "onDragLeave": {
+      "id": 34,
+      "macro": "LNV_UI_EVENT_DRAG_LEAVE",
+      "routing": "direct",
+      "args": null,
+      "argsByWidget": {
+        "Control": null
+      },
+      "doc": "The drag has left this control or was cancelled. Experimental."
+    },
+    "onDragOver": {
+      "id": 33,
+      "macro": "LNV_UI_EVENT_DRAG_OVER",
+      "routing": "direct",
+      "args": "LnvDragOverEventArgs",
+      "argsByWidget": {
+        "Control": "LnvDragOverEventArgs"
+      },
+      "doc": "Something with a type in dropTypes is dragged over this control; lnv_ui_drop_accept can refuse it or change the action. Experimental."
+    },
+    "onDragPrepare": {
+      "id": 32,
+      "macro": "LNV_UI_EVENT_DRAG_PREPARE",
+      "routing": "bubble",
+      "args": "LnvDragPrepareEventArgs",
+      "argsByWidget": {
+        "Control": "LnvDragPrepareEventArgs"
+      },
+      "doc": "The pointer wants to drag something from here: call lnv_ui_start_drag, or do nothing. Experimental."
+    },
+    "onDrop": {
+      "id": 35,
+      "macro": "LNV_UI_EVENT_DROP",
+      "routing": "direct",
+      "args": "LnvDropEventArgs",
+      "argsByWidget": {
+        "Control": "LnvDropEventArgs"
+      },
+      "doc": "Released over this control: add the content. Experimental."
     },
     "onItemActivate": {
       "id": 259,

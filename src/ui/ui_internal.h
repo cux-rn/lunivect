@@ -445,9 +445,34 @@ typedef struct LnvUiPointerTrack_ {
     LnvVec2 down_pos;
     LnvVec2 last_pos;
     bool has_last_pos;
+    bool held;                  /* captured by a widget or a handler since it is down */
+    bool long_handled;          /* somebody has done something for the long press */
     int64_t down_time_ns;
     int64_t long_press_deadline_ns;
 } LnvUiPointerTrack_;
+
+/* What the rest of the UI asks of ui_drag.c. LnvUi has it only after lnv_ui_enable_drag_drop: a program that never calls
+ * that is linked without ui_drag.c (RFC-0040 §12), so nothing else may call it directly. */
+typedef struct LnvUiDragHooks_ {
+    /* true: the event belongs to the drag, the controls do not get it. */
+    bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
+    /* The pressed pointer wants to drag: raise onDragPrepare. true: there is nothing left to do for this press. */
+    bool (*prepare)(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_ns);
+    void (*step)(LnvUi *ui);                             /* after the events of an update, before styles and layout */
+    void (*updated)(LnvUi *ui);                          /* the update is over; may destroy nodes */
+    bool (*needs_frame)(const LnvUi *ui, int64_t *io_deadline_ns);
+    void (*node_leaving)(LnvUi *ui, LnvNode node);       /* it is about to be destroyed; may destroy it, or others */
+    void (*draw)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+    void (*destroy)(LnvUi *ui);
+} LnvUiDragHooks_;
+
+typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */
+    const LnvUiDragHooks_ *hooks;
+    bool has_pointer;                                    /* a drag has taken the pointer away from the controls */
+    float source_opacity;                                /* of a node with LNV_STATE_DRAGGED */
+    uint32_t taken;                                      /* how many pointers the drags have taken so far */
+    uint32_t unheard;                                    /* while onDrop runs: see lnv_ui_drop_unheard_ */
+} LnvUiDragHead_;
 
 typedef struct LnvUiQueuedEvent_ {
     LnvEvent ev;
@@ -723,6 +748,7 @@ struct LnvUi {
     LnvVec2 last_pointer_pos;
     bool has_last_pointer_pos;
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
+    LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
 
     /* Data bindings (RFC-0011 §9) */
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
@@ -909,6 +935,18 @@ typedef struct LnvMetaBuiltinTheme_ {
 
 extern const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[];
 extern const uint32_t lnv_meta_builtin_theme_count_;
+
+#ifndef LNV_META_EVENT_DEFINED_
+#define LNV_META_EVENT_DEFINED_
+typedef struct LnvMetaEvent_ {
+    const char *name;
+    LnvUiEventType id;
+    uint32_t routing;
+} LnvMetaEvent_;
+#endif
+
+extern const LnvMetaEvent_ lnv_meta_events_[];   /* every event in metadata/widgets */
+extern const uint32_t lnv_meta_event_count_;
 #endif
 
 /* Cross-module internal helpers from Lunivect::Render2D (same UI -> Render2D edge). */
@@ -1017,6 +1055,8 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
  * these, or a deep tree would lose the whole frame (KI-2012). */
 void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
+/* `n` with everything in it, at the place that its parent gives it. */
+void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n);
 
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);
@@ -1082,6 +1122,8 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui);
 /* The styles of a row that is made or filled during layout, if they are to be worked out. property_changed may change nodes
  * in here, as the functions that make the rows may; what it destroys goes later. Without memory `ui->layout_error` is set. */
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node);
+/* The styles of a node without a parent, which inherits from `from`. */
+LnvResult lnv_uistyle_reconcile_root_(LnvUi *ui, LnvNode node, LnvNode from);
 #define LNV_UI_STYLE_ROUNDS_ 8u /* as many as for bindings */
 const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
@@ -1196,6 +1238,21 @@ LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId view
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
+/* The same with a point of the viewport for LnvUiEvent.position, and with the event of the platform behind it. */
+bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, int64_t timestamp_ns,
+                                 bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args);
+/* From the viewport to `node`, without the shift for the on-screen keyboard (ime_pan_y). */
+LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt);
+void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on);
+void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev);
+void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt);
+void lnv_uiev_set_cursor_(LnvUi *ui, LnvSystemCursor cursor);
+float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype);
+/* The handlers of lnv_node_on that a direct event reaches at `node`: those for the way down (LNV_HANDLER_PREVIEW) never run
+ * for one, and the callbacks of its class do not count. */
+uint32_t lnv_uiev_count_handlers_(const LnvUi *ui, LnvNode node, LnvUiEventType type);
+/* A handler of onDrop that a layout has put there has found nobody to call: it does not count as one that took the drop. */
+void lnv_ui_drop_unheard_(LnvUi *ui);
 bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
 LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods);
 const char *lnv_uiev_key_name_(LnvKey key, char tmp[16]);

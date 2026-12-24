@@ -2705,7 +2705,7 @@ static const LnvWidgetCallbacks lnv_cb_combo_box_ = {
     lnv_wcb_event_, lnv_wcb_semantics_, lnv_wcb_prop_changed_, NULL,
     lnv_wcb_sem_virtual_children_, lnv_wcb_sem_info_, lnv_wcb_sem_action_,
     lnv_wcb_sem_focused_sub_id_, NULL,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 
 bool lnv_wcb_row_v_align_for_test_(const LnvUi *ui, LnvNode cb, uint32_t *out_v_align)

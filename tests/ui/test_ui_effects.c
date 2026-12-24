@@ -5,6 +5,7 @@
 #include "ui_internal.h"
 #include "lnv_test.h"
 #include "test_synth_font.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_workbench.h"
 
@@ -2533,7 +2534,70 @@ static void test_animation_begins_at_once(void)
     }
 }
 
+/* ==== The picture of a drag (ui_drag_draw.c) ================================================== */
+
+static void fxd_drag_start(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvUiDragDesc d = lnv_ui_drag_desc_default();
+    LNV_UNUSED(user);
+    d.local_type = "app/card";
+    LNV_CHECK_OK(lnv_ui_start_drag(ui, ev->current, &d));
+}
+
+static void fxd_pointer(FxDraw *f, LnvEventType type, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = f->now;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    fxd_frame(f);
+}
+
+/* The picture shows the source as it is laid out: a transform of its own neither moves it out of its frame nor makes it
+ * another size than lnv_ui_draw_drag_image tells the system. */
+static void test_drag_picture_of_transformed(void)
+{
+    static FxDraw f;
+    int way;
+    for (way = 0; way < 4; ++way) {
+        LnvNode card;
+        LnvValue v;
+        LnvVec2 size, hotspot;
+        if (!fxd_open(&f)) return;
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(f.ui, NULL));
+        card = fxd_box(&f, f.page, 10.0f, 10.0f, 40.0f, 40.0f, K_GREEN);
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_TRANSFORM;
+        v.u.transform = way == 1 ? lnv_mat3_scale(2.0f, 2.0f) : way == 2 ? lnv_mat3_rotate(0.785398f) : lnv_mat3_translate(15.0f, 0.0f);
+        if (way != 0) LNV_CHECK_OK(lnv_node_set(f.ui, card, LNV_PROP_TRANSFORM, &v));
+        LNV_CHECK_OK(lnv_node_on(f.ui, card, LNV_UI_EVENT_DRAG_PREPARE, 0u, fxd_drag_start, NULL, NULL));
+        fxd_frame(&f);
+        fxd_pointer(&f, LNV_EVENT_POINTER_DOWN, way == 3 ? 45.0f : 30.0f, 30.0f); /* its middle */
+        fxd_pointer(&f, LNV_EVENT_POINTER_MOVE, 95.0f, 60.0f);
+        LNV_CHECK_OK(lnv_ui_draw_drag_image(f.ui, NULL, &size, &hotspot));
+        LNV_CHECK(size.x == 40.0f && size.y == 40.0f);
+        LNV_CHECK_NEAR(hotspot.x, 20.0f, 0.01f);
+        LNV_CHECK_NEAR(hotspot.y, 20.0f, 0.01f);
+        /* 40 x 40 around the pointer; the sign of the action is at the bottom right corner. */
+        FXD_PX(&f, 77, 42, 0, 217, 0, 3);
+        FXD_PX(&f, 113, 42, 0, 217, 0, 3);
+        FXD_PX(&f, 77, 78, 0, 217, 0, 3);
+        FXD_PX(&f, 95, 60, 0, 217, 0, 3);
+        FXD_PX(&f, 117, 42, 0, 0, 0, 3);
+        FXD_PX(&f, 95, 38, 0, 0, 0, 3);
+        FXD_PX(&f, 77, 84, 0, 0, 0, 3);
+        fxd_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_effects) = {
+    {"ui.drag.picture_of_transformed", test_drag_picture_of_transformed},
     {"ui.effects.values", test_values},
     {"ui.effects.value_errors", test_value_errors},
     {"ui.effects.oom", test_oom},

@@ -1,0 +1,5 @@
+http://example.com/a
+file://server/share/a
+file:relative
+file:///C:/a%zz
+file:///C:/a?q#f

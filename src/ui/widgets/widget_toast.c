@@ -976,7 +976,7 @@ static const LnvWidgetCallbacks lnv_cb_toast_ = {
     lnv_wto_init_, lnv_wto_fini_, lnv_wto_measure_, lnv_wto_arrange_, lnv_wto_draw_,
     lnv_wto_event_, lnv_wto_semantics_, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 
 LnvResult lnv_ui_register_widget_toast(LnvUi *ui)

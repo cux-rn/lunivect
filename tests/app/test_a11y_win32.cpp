@@ -814,7 +814,7 @@ static LnvWidgetCallbacks g_masked_pwd_cb = {
     masked_pwd_sem_info,
     nullptr,
     nullptr,
-    nullptr, NULL, NULL, NULL
+    nullptr, NULL, NULL, NULL, NULL, NULL
 };
 
 static LnvResult many_rect_sem_info(const LnvWidgetSelf *, uint32_t sub_id, LnvSemanticInfo *io_info)
@@ -845,7 +845,7 @@ static LnvWidgetCallbacks g_many_rect_cb = {
     static_cast<uint32_t>(sizeof(LnvWidgetCallbacks)),
     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
     nullptr, many_rect_sem_info, nullptr, nullptr, nullptr,
-    nullptr, many_rect_sem_rects, nullptr
+    nullptr, many_rect_sem_rects, nullptr, NULL, NULL
 };
 
 static void test_a11y_text_units_and_password(void)

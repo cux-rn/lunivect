@@ -32,5 +32,6 @@
 #include "lunivect/core/diag.h"
 #include "lunivect/core/undo.h"
 #include "lunivect/core/settings.h"
+#include "lunivect/core/transfer.h"
 
 #endif /* LUNIVECT_CORE_H */

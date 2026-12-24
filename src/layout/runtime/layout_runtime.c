@@ -1333,25 +1333,30 @@ static LnvResult bind_slot_populate_deps_(LnvLayoutInstance *inst, LnvLayoutBind
 
 /* ==== Named Event & Command Forwarder ======================================================== */
 
-static void layout_event_forwarder_(LnvUi *ui, LnvUiEvent *event, void *user)
+/* false: the layout names something that is not there, or that is off. */
+static bool layout_forward_event_(LnvUi *ui, LnvUiEvent *event, const LnvLayoutEventSub_ *es)
 {
-    const LnvLayoutEventSub_ *es = (const LnvLayoutEventSub_ *)user;
     const char *tname;
     LnvNode ui_node;
     bool is_cmd;
-    if (es == NULL || es->doc == NULL) return;
-    if (es->inst != NULL && (es->inst->destroying || es->inst->destroy_pending)) return;
+    if (es == NULL || es->doc == NULL) return false;
+    if (es->inst != NULL && (es->inst->destroying || es->inst->destroy_pending)) return false;
     tname = rt_doc_str_(es->doc, es->target_str);
     ui_node = es->ui_node;
     is_cmd = es->is_cmd;
     if (is_cmd) {
         LnvCommand cmd = {0u};
-        if (lnv_ui_find_command(ui, tname, ui_node, &cmd) == LNV_OK && cmd.id != 0u) {
-            (void)lnv_ui_command_execute(ui, cmd);
-        }
-    } else {
-        (void)lnv_ui_dispatch_named_handler_(ui, tname, event);
+        return lnv_ui_find_command(ui, tname, ui_node, &cmd) == LNV_OK && cmd.id != 0u &&
+               lnv_ui_command_execute(ui, cmd) == LNV_OK;
     }
+    return lnv_ui_dispatch_named_handler_(ui, tname, event);
+}
+
+static void layout_event_forwarder_(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    bool heard = layout_forward_event_(ui, event, (const LnvLayoutEventSub_ *)user);
+    /* Otherwise the source of a move would delete the only copy. */
+    if (!heard && event->type == LNV_UI_EVENT_DROP) lnv_ui_drop_unheard_(ui);
 }
 
 static void inst_node_clear_events_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in)
