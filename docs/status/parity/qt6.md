@@ -51,7 +51,8 @@
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
 | `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | implemented | `lnv_json_parse`, `lnv_json_find`, `LnvJsonWriter` | 读成只读的树（行列号、注释与结尾逗号可选、64 位整数不丢位），流式写出；没有可以就地修改的树，改文件用 `lnv_json_write_value` 边抄边改（`RFC-0039` §3） |
 | `QCborValue` / `QXmlStreamReader` | CBOR 与流式 XML 解析 | n/a | — | 1.0 使用 `.lnvlb` 与 JSON，非必要不引入额外序列化格式（`Ext::Svg` 自带内部 XML 解析或 Expat） |
-| `QUrl` / `QMimeType` | URL 解析与 MIME 类型识别 | planned | `T5-PAR-04` | 1.0 核心：RFC 3986 URL 解析与扩展名+文件头嗅探 MIME 识别，见 `RFC-0039` §6、§7 |
+| `QUrl` / `QUrlQuery` | URL 解析、相对地址、编码与本地路径互转 | implemented | `lnv_url_parse`, `lnv_url_resolve`, `lnv_url_next_param`, `lnv_url_to_file_path` | RFC 3986，结果是指向原文的片段。不做 Punycode：非 ASCII 主机名原样保留并置标志；没有能逐项修改的 URL 对象，`RFC-0039` §6 |
+| `QMimeDatabase` / `QMimeType` | 文件类型识别 | implemented | `lnv_mime_from_name`, `lnv_mime_from_data`, `lnv_mime_detect` | 自带 76 个扩展名和文件头，结果不随机器而变；不读系统登记，没有给人看的类型名称和图标名，`RFC-0039` §7 |
 | `QTimer` / `QElapsedTimer` | 单调时钟、帧定时与延迟回调 | implemented | `lnv_time_now_ns`, `LnvClockMap`, `LnvAnimDriver` | 支持 `next_deadline_ns` 驱动休眠 |
 | `QLocale` / `QTranslator` | 首选语言列表、文字方向与国际化查表 | implemented | `lnv_locale_text_direction`, `LnvLayoutResolveHooks`, `lnv_layout_instance_retranslate` | 运行时切换语言见 `RFC-0038` §3；多平台首选语言 BCP-47 正在 `T7-AND-01` / `KI-297` 收口 |
 | `QUndoStack` / `QUndoCommand` | 文档级撤销/重做与命令合并 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | `core/undo.h` 已落地，支持分组原子回滚 |

@@ -2177,6 +2177,7 @@
         "lunivect/core/log.h",
         "lunivect/core/math.h",
         "lunivect/core/memory.h",
+        "lunivect/core/mime.h",
         "lunivect/core/native.h",
         "lunivect/core/overflow.h",
         "lunivect/core/pak.h",
@@ -2188,7 +2189,8 @@
         "lunivect/core/thread.h",
         "lunivect/core/time.h",
         "lunivect/core/transfer.h",
-        "lunivect/core/undo.h"
+        "lunivect/core/undo.h",
+        "lunivect/core/url.h"
       ],
       "functions": [
         {
@@ -3476,6 +3478,24 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_mime_from_name",
+          "header": "lunivect/core/mime.h",
+          "signature": "LNV_API const char *lnv_mime_from_name(LnvStr name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_mime_from_data",
+          "header": "lunivect/core/mime.h",
+          "signature": "LNV_API const char *lnv_mime_from_data(const void *data, size_t size);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_mime_detect",
+          "header": "lunivect/core/mime.h",
+          "signature": "LNV_API const char *lnv_mime_detect(LnvStr name, const void *data, size_t size);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_native_surface_is_valid",
           "header": "lunivect/core/native.h",
           "signature": "LNV_API bool lnv_native_surface_is_valid(const LnvNativeSurface *surface);",
@@ -4289,6 +4309,54 @@
           "name": "lnv_undo_stack_set_listener",
           "header": "lunivect/core/undo.h",
           "signature": "LNV_API LnvResult lnv_undo_stack_set_listener(LnvUndoStack *stack, LnvUndoListenerFn fn, void *user);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_parse",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_scheme_is",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API bool lnv_url_scheme_is(const LnvUrl *url, const char *scheme);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_resolve",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_append_encoded",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API LnvResult lnv_url_append_encoded(LnvStrBuf *out, LnvStr text, uint32_t flags);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_decode",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API LnvResult lnv_url_decode(LnvStr text, uint32_t flags, LnvStrBuf *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_next_param",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API bool lnv_url_next_param(LnvStr *query, LnvStr *out_name, LnvStr *out_value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_from_file_path",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_url_to_file_path",
+          "header": "lunivect/core/url.h",
+          "signature": "LNV_API LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out);",
           "stability": "experimental"
         }
       ],
@@ -5106,6 +5174,16 @@
         {
           "name": "LnvUndoStackDesc",
           "header": "lunivect/core/undo.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUrlFlags",
+          "header": "lunivect/core/url.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvUrl",
+          "header": "lunivect/core/url.h",
           "stability": "experimental"
         }
       ],
@@ -6911,6 +6989,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_MIME_SNIFF_BYTES",
+          "header": "lunivect/core/mime.h",
+          "value": "512u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_NATIVE_SURFACE_NONE",
           "header": "lunivect/core/native.h",
           "value": "0u",
@@ -7466,6 +7550,72 @@
           "name": "LNV_UNDO_PUSH_ALREADY_APPLIED",
           "header": "lunivect/core/undo.h",
           "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_MAX_BYTES",
+          "header": "lunivect/core/url.h",
+          "value": "(1024u * 1024u)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_HAS_AUTHORITY",
+          "header": "lunivect/core/url.h",
+          "value": "0x01u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_HAS_USERINFO",
+          "header": "lunivect/core/url.h",
+          "value": "0x02u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_HAS_PORT",
+          "header": "lunivect/core/url.h",
+          "value": "0x04u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_HAS_QUERY",
+          "header": "lunivect/core/url.h",
+          "value": "0x08u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_HAS_FRAGMENT",
+          "header": "lunivect/core/url.h",
+          "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_HOST_IPV6",
+          "header": "lunivect/core/url.h",
+          "value": "0x20u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_HOST_UNICODE",
+          "header": "lunivect/core/url.h",
+          "value": "0x40u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_KEEP_SLASH",
+          "header": "lunivect/core/url.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_PLUS_IS_SPACE",
+          "header": "lunivect/core/url.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_URL_ALLOW_NETWORK",
+          "header": "lunivect/core/url.h",
+          "value": "0x4u",
           "stability": "experimental"
         }
       ]
