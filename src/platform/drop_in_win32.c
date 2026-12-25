@@ -213,7 +213,7 @@ static void lnv_w32i_leave_(LnvPlatform *p, const LnvW32DropTarget_ *t)
 
 /* ==== Fetching ===================================================================================================== */
 
-/* The content is that of another program: lnv_w32_decode_ checks all of it. */
+/* The content is that of another program: lnv_w32_decode_ checks all of it. The caller frees `bytes` and `files`, also after an error. */
 static LnvResult lnv_w32i_fetch_(LnvPlatform *p, IDataObject *data, const LnvW32DropType_ *type, LnvW32Bytes_ *bytes,
                                  LnvTransferFiles_ *files, const char **why)
 {
@@ -233,7 +233,6 @@ static LnvResult lnv_w32i_fetch_(LnvPlatform *p, IDataObject *data, const LnvW32
         if (r == LNV_OK && type->kind == LNV_W32_BYTES_ && strcmp(type->name, "text/uri-list") == 0) {
             r = p->clip_conv->list_decode(p->allocator, bytes->data, bytes->size, false, files);
             *why = "no list of files";
-            if (r != LNV_OK) lnv_w32_bytes_free_(p->allocator, bytes);
         }
     }
     ReleaseStgMedium(&m);

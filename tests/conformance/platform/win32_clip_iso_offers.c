@@ -173,7 +173,7 @@ typedef struct IsoOffer {
     const uint8_t *bmp;
     size_t bmp_size;
     const char *fail;
-    bool big;                            /* one byte too much */
+    size_t zeros;                        /* "x-..." is so many bytes of nothing */
     void (*during)(struct IsoOffer *o);
     bool in_it;
 } IsoOffer;
@@ -191,10 +191,9 @@ static LnvResult iso_provide_(void *user, const char *type, LnvStrBuf *out)
         o->in_it = false;
     }
     if (o->fail != NULL && strstr(o->fail, type) != NULL) return LNV_ERR_IO;
-    if (o->big) {
-        const size_t n = (size_t)LNV_CLIPBOARD_MAX_BYTES + 1u;
-        char *block = (char *)calloc(1u, n);
-        const LnvResult r = block != NULL ? lnv_strbuf_append(out, lnv_str_make(block, n)) : LNV_ERR_OUT_OF_MEMORY;
+    if (o->zeros > 0u && type[0] == 'x') {
+        char *block = (char *)calloc(1u, o->zeros);
+        const LnvResult r = block != NULL ? lnv_strbuf_append(out, lnv_str_make(block, o->zeros)) : LNV_ERR_OUT_OF_MEMORY;
         free(block);
         return r;
     }
@@ -291,7 +290,10 @@ static LnvPlatform *iso_platform_(LnvContext *ctx)
 static int iso_offers_basic_(LnvPlatform *p, const wchar_t *desktop)
 {
     static const char *const types[4] = { "text/html", "text/plain", "text/uri-list", "x-iso/bytes" };
+    static const char *const two_big[2] = { "x-iso/bytes", "x-iso/more" };
     IsoOffer o, second;
+    uint8_t *data = NULL;
+    size_t size = 0u;
     DWORD seq;
     memset(&o, 0, sizeof(o));
     o.html = "<i>h</i>";
@@ -362,10 +364,26 @@ static int iso_offers_basic_(LnvPlatform *p, const wchar_t *desktop)
     /* More than anybody gets. */
     ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
     memset(&o, 0, sizeof(o));
-    o.big = true;
+    o.zeros = (size_t)LNV_CLIPBOARD_MAX_BYTES + 1u;
     ISO_CHECK(iso_offer_(&o, p, types + 3, 1u) == LNV_OK);
     ISO_CHECK(iso_peer_does_(p, desktop, "paste x-iso/bytes -") && o.provides == 1u && o.releases == 0u);
     ISO_CHECK(lnv_platform_clipboard_flush(p) == LNV_OK && o.provides == 2u && o.releases == 0u);
+    /* Each of them is allowed, but not both together. */
+    ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
+    memset(&o, 0, sizeof(o));
+    o.zeros = 40u * 1024u * 1024u;
+    ISO_CHECK(iso_offer_(&o, p, two_big, 2u) == LNV_OK && lnv_platform_clipboard_flush(p) == LNV_OK);
+    ISO_CHECK(o.provides == 2u && o.releases == 0u);           /* the second one has not been made */
+    /* One byte that is 0 is not the same as nothing, also when there is nothing beside it. */
+    ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
+    memset(&o, 0, sizeof(o));
+    o.zeros = 1u;
+    ISO_CHECK(iso_offer_(&o, p, types + 2, 2u) == LNV_OK && lnv_platform_clipboard_flush(p) == LNV_OK && o.releases == 1u);
+    ISO_CHECK(iso_own_(p, "text/uri-list", ""));
+    ISO_CHECK(lnv_platform_clipboard_get_data(p, "x-iso/bytes", &data, &size) == LNV_OK && size == 1u && data != NULL && data[0] == 0u);
+    lnv_platform_clipboard_free(p, data);
+    memset(&o, 0, sizeof(o));
+    ISO_CHECK(iso_offer_(&o, p, types + 3, 1u) == LNV_OK);
 
     /* It does not get onto the clipboard: it stays with the application, and nothing half is left. */
     memset(&second, 0, sizeof(second));

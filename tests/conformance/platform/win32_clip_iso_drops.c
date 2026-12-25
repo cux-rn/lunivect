@@ -453,7 +453,7 @@ static int iso_drops_formats_(IsoDrops *o)
     const UINT id_html = RegisterClipboardFormatW(L"HTML Format"), id_png = RegisterClipboardFormatW(L"PNG");
     const UINT id_list = RegisterClipboardFormatW(L"text/uri-list"), id_own = RegisterClipboardFormatW(L"Application/X-Iso");
     const UINT id_utf8 = RegisterClipboardFormatW(L"text/plain;charset=utf-8"), id_name = RegisterClipboardFormatW(L"FileNameW");
-    IsoItem items[11];
+    IsoItem items[11], reversed[11];
     IsoItem lists[2];
     IsoData d = iso_data_(items, 11u);
     uint32_t i;
@@ -499,6 +499,13 @@ static int iso_drops_formats_(IsoDrops *o)
     o->answer = o->done = LNV_DRAG_ACTION_MOVE;
     ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_NONE);
     o->answer = o->done = LNV_DRAG_ACTION_COPY;
+    /* The same if they are listed the other way round. */
+    for (i = 0u; i < 11u; ++i) reversed[i] = items[10u - i];
+    d = iso_data_(reversed, 11u);
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && strstr(o->log, "| text/uri-list:0:file:///C:/a%20b\r\n") != NULL);
+    o->want = "text/plain";
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && strstr(o->log, "| text/plain:0:x\r\ny") != NULL);
+    o->want = "text/uri-list";
     /* Only the list: nothing on another computer. */
     lists[0] = items[6];
     d = iso_data_(lists, 1u);
@@ -722,6 +729,7 @@ static int iso_drops_on_and_off_(LnvPlatform *p)
     IUnknown_Release(unknown);
     IDropTarget_Release(target);
     ISO_CHECK(IDropTarget_QueryInterface(o.t[0], &IID_IDataObject, (void **)&target) == E_NOINTERFACE && target == NULL);
+    ISO_CHECK(IDropTarget_QueryInterface(o.t[0], &IID_IDropTarget, NULL) == E_POINTER);
 
     /* Somebody else is to be told from now on. */
     o.answer = o.done = other.answer = other.done = LNV_DRAG_ACTION_COPY;

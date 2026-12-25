@@ -548,6 +548,8 @@ static void test_clip_files_encode(void)
     static const char *const want[3] = { "C:\\a b.txt", "d:\\dir\\\xE4\xB8\xAD\xF0\x9F\x98\x80", "\\\\nas\\s\\x" };
     static const char *const bad[1] = { "C:\\\xFF" };
     static const char *const real[1] = { "C:\\\xEF\xBF\xBD" };
+    static const char *const first[1] = { "C:\\\xF0\x90\x80\x80" };   /* U+10000, the first one with two units */
+    uint8_t two_units[34];
     static const char *const none[1] = { "" };
     LnvTransferFiles_ f;
     uint8_t *block;
@@ -575,6 +577,8 @@ static void test_clip_files_encode(void)
     free(block);
     LNV_CHECK_EQ_INT(lnv_clip_files_encode_(bad, 1u, NULL, 0u, &need), LNV_ERR_INVALID_DATA);
     LNV_CHECK_OK(lnv_clip_files_encode_(real, 1u, NULL, 0u, &need));
+    LNV_CHECK_OK(lnv_clip_files_encode_(first, 1u, two_units, sizeof(two_units), &need));
+    LNV_CHECK(need == 34u && two_units[26] == 0x00u && two_units[27] == 0xD8u && two_units[28] == 0x00u && two_units[29] == 0xDCu);
     LNV_CHECK_EQ_INT(lnv_clip_files_encode_(none, 1u, NULL, 0u, &need), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_OK(lnv_clip_files_encode_(NULL, 0u, NULL, 0u, &need));
     LNV_CHECK_EQ_INT(need, 22);
@@ -637,6 +641,8 @@ static void test_clip_bitmaps(void)
         bmp[1] = 'M';
         if (c->prefix > 0u) {
             clip_u32(bmp + 10u, (uint32_t)(14u + c->prefix));
+            got_head = 0u;
+            prefix = 0u;
             LNV_CHECK_OK(lnv_clip_bmp_inspect_(bmp, c->size + 14u, &got_head, &prefix, &pixels, NULL));
             LNV_CHECK(pixels == 14u + c->prefix && got_head == c->head && prefix == c->prefix);
             clip_u32(bmp + 10u, (uint32_t)(13u + c->prefix));

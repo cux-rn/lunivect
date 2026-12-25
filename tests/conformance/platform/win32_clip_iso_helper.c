@@ -103,7 +103,15 @@ bool iso_enter_private_winsta_(wchar_t out_desktop[256], HWINSTA *out_ws, HDESK 
     HDESK desk;
     wchar_t ws_name[128];
     DWORD needed = 0;
+    /* Only administrators may choose the name of a station. Without one, Windows makes it out of the logon session, so two runs of the
+     * tests at the same time get the same station, and the same clipboard: the second one waits here until the first has ended. */
+    const HANDLE turn = CreateMutexW(NULL, FALSE, L"Local\\LunivectClipboardTests");
+    const DWORD got = turn != NULL ? WaitForSingleObject(turn, 100000u) : WAIT_FAILED;
 
+    if (got != WAIT_OBJECT_0 && got != WAIT_ABANDONED) {
+        fprintf(stderr, "win32_clip_iso_helper: another run of these tests does not end\n");
+        return false;
+    }
     ws = CreateWindowStationW(NULL, 0, GENERIC_ALL, NULL);
     if (ws == NULL) {
         fprintf(stderr, "win32_clip_iso_helper: CreateWindowStationW failed (err=%lu)\n",
