@@ -903,6 +903,7 @@ static void lnv_wfont_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 void lnv_wfont_no_threads_for_test_(LnvUi *ui, LnvNode node, int64_t budget_ns)
 {
     LnvUiFontPickerState_ *st = lnv_wfont_state_(ui, node);
+    if (st == NULL) return;
     st->no_threads = true;
     st->budget_ns = budget_ns;
 }
@@ -912,6 +913,7 @@ bool lnv_wfont_preview_for_test_(const LnvUi *ui, LnvNode node, const char *fami
     LnvUiFontPickerState_ *st = lnv_wfont_state_(ui, node);
     bool done = false;
     size_t i;
+    if (st == NULL) return false;
     lnv_mutex_lock(&st->mu);
     for (i = 0u; i < st->previews.count; ++i) {
         const LnvWfontPreview_ *p = *LNV_VEC_AT(&st->previews, LnvWfontPreview_ *, i);
@@ -925,7 +927,8 @@ bool lnv_wfont_preview_for_test_(const LnvUi *ui, LnvNode node, const char *fami
 
 uint32_t lnv_wfont_places_for_test_(const LnvUi *ui, LnvNode node)
 {
-    return (uint32_t)lnv_wfont_state_(ui, node)->previews.count;
+    const LnvUiFontPickerState_ *st = lnv_wfont_state_(ui, node);
+    return st != NULL ? (uint32_t)st->previews.count : UINT32_MAX;
 }
 
 uint32_t lnv_wfont_pending_for_test_(const LnvUi *ui, LnvNode node)
@@ -933,6 +936,7 @@ uint32_t lnv_wfont_pending_for_test_(const LnvUi *ui, LnvNode node)
     LnvUiFontPickerState_ *st = lnv_wfont_state_(ui, node);
     uint32_t count = 0u;
     size_t i;
+    if (st == NULL) return UINT32_MAX;
     lnv_mutex_lock(&st->mu);
     for (i = 0u; i < st->previews.count; ++i) {
         if ((*LNV_VEC_AT(&st->previews, LnvWfontPreview_ *, i))->phase != LNV_WFONT_IDLE_) ++count;
