@@ -1146,6 +1146,57 @@ static void test_well_model_answers_at_once(void)
     pk_close(&f);
 }
 
+static char cw_order[8];
+
+static void cw_note_order(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    const size_t len = strlen(cw_order);
+    (void)ui;
+    (void)user;
+    if (len + 1u >= sizeof(cw_order)) return;
+    cw_order[len] = ev->type == LNV_UI_EVENT_CHANGE ? 'c' : 'v';
+    cw_order[len + 1u] = '\0';
+}
+
+static void cw_then_close(PkUi *f)
+{
+    LNV_CHECK_OK(lnv_node_set_bool(f->ui, f->node, LNV_PROP_OPEN, false));
+}
+
+static void cw_then_destroy(PkUi *f)
+{
+    lnv_node_destroy(f->ui, f->node);
+}
+
+/* A model that ends the choosing from inside the write: onValueCommitted still comes once, and after onChange. */
+static void test_well_model_ends_the_choosing(void)
+{
+    int destroy;
+    for (destroy = 0; destroy < 2; ++destroy) {
+        PkUi f;
+        PkAnswer color;
+        if (!cw_open(&f, LNV_WIDGET_COLOR_WELL, 0xFF0000u)) return;
+        pk_bind_answer(&f, &color, LNV_PROP_COLOR);
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_CHANGE, 0u, cw_note_order, NULL, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_VALUE_COMMITTED, 0u, cw_note_order, NULL, NULL));
+        cw_order[0] = '\0';
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+        cw_do(&f, "s");
+        color.then = destroy != 0 ? cw_then_destroy : cw_then_close;
+        cw_do(&f, "l");
+        PK_CHECK_STR(cw_order, destroy != 0 ? "" : "cv");
+        if (destroy == 0) {   /* nothing of it is left for the next change */
+            CW_CHECK_WELL("#FF1A1A", false, 1u, 1u);
+            LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+            cw_do(&f, "sl");
+            PK_CHECK_STR(cw_order, "cvc");
+            cw_do(&f, "\n");
+            PK_CHECK_STR(cw_order, "cvcv");
+        }
+        pk_close(&f);
+    }
+}
+
 /* `open = true` that is refused leaves nothing behind. */
 static void test_well_open_refused(void)
 {
@@ -1528,6 +1579,7 @@ LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.well_commit", test_well_commit},
     {"ui.widgets.color.well_text", test_well_text},
     {"ui.widgets.color.well_model_answers_at_once", test_well_model_answers_at_once},
+    {"ui.widgets.color.well_model_ends_the_choosing", test_well_model_ends_the_choosing},
     {"ui.widgets.color.well_open_refused", test_well_open_refused},
     {"ui.widgets.color.well_popup_destroyed", test_well_popup_destroyed},
     {"ui.widgets.color.escape_text_first", test_escape_text_first},

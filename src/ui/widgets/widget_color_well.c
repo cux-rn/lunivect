@@ -27,6 +27,8 @@ typedef struct LnvUiColorWellState_ {
     bool replaced;               /* ... and the program has put something else in its place */
     bool show_alpha, wants_open;
     bool own_write;              /* of `color` */
+    bool writing;                /* onChange for it is still to come ... */
+    bool commit_waits;           /* ... and onValueCommitted, because the popup has closed in between, after it */
     bool is_open;
     char hex[LNV_WCLR_HEX_BYTES_];   /* for a screen reader */
 } LnvUiColorWellState_;
@@ -41,18 +43,31 @@ static LnvUiColorWellState_ *lnv_wwell_state_(const LnvUi *ui, LnvNode node)
 static LnvResult lnv_wwell_write_(LnvUi *ui, LnvNode node, LnvColor8 color)
 {
     LnvUiColorWellState_ *st = lnv_wwell_state_(ui, node);
-    bool had_changed;
+    bool had_changed, outer;
     LnvResult r;
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     had_changed = st->user_changed;
+    outer = st->writing;
+    st->writing = true;
     st->user_changed = true;   /* before a model that is bound can put something else in its place */
     st->own_write = true;
     r = lnv_node_set_color(ui, node, LNV_PROP_COLOR, color);
     st = lnv_wwell_state_(ui, node);
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     st->own_write = false;
+    st->writing = outer;
     if (r != LNV_OK) st->user_changed = had_changed;
     return r;
+}
+
+static void lnv_wwell_written_(LnvUi *ui, LnvNode node)
+{
+    LnvUiColorWellState_ *st;
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    st = lnv_wwell_state_(ui, node);
+    if (st == NULL || !st->commit_waits || st->writing) return;
+    st->commit_waits = false;
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
 }
 
 /* The property follows; the program may have bound it. */
@@ -78,7 +93,6 @@ static void lnv_wwell_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     const LnvPopupClosedEventArgs *args = (const LnvPopupClosedEventArgs *)ev->args;
     const bool escaped = args != NULL && args->reason == LNV_POPUP_CLOSE_ESCAPE;
     LnvUiColorWellState_ *st = lnv_wwell_state_(ui, node);
-    LnvUiEventType type = LNV_UI_EVENT_VALUE_COMMITTED;
     bool tell;
     if (st == NULL || !st->is_open) return;
     st->is_open = false;
@@ -90,7 +104,6 @@ static void lnv_wwell_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     lnv_wclr_leave_hosted_(ui, st->swatches.picker);   /* a text that was being typed has counted when the focus left it */
     tell = !lnv_wclr_same_(st->color, st->base);
     if (escaped) {
-        type = LNV_UI_EVENT_CHANGE;
         tell = tell && lnv_wwell_write_(ui, node, st->base) == LNV_OK;
         st = lnv_wwell_state_(ui, node);
         if (st == NULL) return;
@@ -98,7 +111,10 @@ static void lnv_wwell_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
         tell = tell || st->replaced;
     }
     st->user_changed = st->replaced = false;
-    if (tell) (void)lnv_uiev_dispatch_ext_(ui, node, type, LNV_ROUTING_BUBBLE, NULL);
+    if (!tell) return;
+    if (escaped) lnv_wwell_written_(ui, node);
+    else if (st->writing) st->commit_waits = true;
+    else (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
 }
 
 static bool lnv_wwell_is_open_key_(LnvKey key, LnvKeyMods mods)
@@ -136,7 +152,7 @@ static void lnv_wwell_destroy_popup_(LnvUi *ui, LnvUiColorWellState_ *st)
     const LnvNode popup = st->popup;
     const LnvNode none = {0u};
     st->is_open = false;   /* nobody is told */
-    lnv_wclr_set_host_(ui, st->swatches.picker, none, NULL);
+    lnv_wclr_set_host_(ui, st->swatches.picker, none, NULL, NULL);
     st->popup = st->swatches.picker = none;
     if (popup.id == 0u) return;
     lnv_ui_close_popup(ui, popup);
@@ -170,7 +186,7 @@ static LnvResult lnv_wwell_make_popup_(LnvUi *ui, LnvNode node, LnvUiColorWellSt
         return r;
     }
     st->swatches.picker = picker;
-    lnv_wclr_set_host_(ui, picker, node, lnv_wwell_write_);
+    lnv_wclr_set_host_(ui, picker, node, lnv_wwell_write_, lnv_wwell_written_);
     return LNV_OK;
 }
 
@@ -193,7 +209,7 @@ static LnvResult lnv_wwell_open_(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     if (r != LNV_OK) return r;
     st->is_open = true;
     st->base = st->color;
-    st->user_changed = st->replaced = false;
+    st->user_changed = st->replaced = st->commit_waits = false;
     r = lnv_wwell_write_open_(ui, node, st, true);
     st = lnv_wwell_state_(ui, node);
     if (st == NULL) return LNV_ERR_STALE_HANDLE;

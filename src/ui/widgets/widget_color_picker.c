@@ -45,6 +45,7 @@ typedef struct LnvUiColorPickerState_ {
     LnvNode field;
     LnvNode host;                /* of a picker in the popup of a ColorWell */
     LnvResult (*write)(LnvUi *ui, LnvNode host, LnvColor8 color);
+    void (*written)(LnvUi *ui, LnvNode host);
 
     /* 2x2 pixels: white, the hue, and black twice. Stretched they are the plane. */
     LnvRender2DImage plane;
@@ -331,6 +332,7 @@ static bool lnv_wclr_apply_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st,
     const LnvWclrHsva_ old = st->is;
     const LnvColor8 was = lnv_wclr_rgba_(old), color = lnv_wclr_rgba_(to);
     const LnvNode host = st->host;
+    void (*const written)(LnvUi *ui, LnvNode host) = st->written;   /* the popup can be taken apart during the write */
     char hex[LNV_WCLR_HEX_BYTES_];
     uint32_t text = 0u;
     LnvResult r;
@@ -359,7 +361,8 @@ static bool lnv_wclr_apply_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st,
         return false;
     }
     lnv_wclr_changed_(ui, node, st, old);
-    (void)lnv_uiev_dispatch_ext_(ui, host.id != 0u ? host : node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    if (host.id != 0u) written(ui, host);
+    else (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
     return true;
 }
 
@@ -963,12 +966,14 @@ static uint32_t lnv_wclr_sem_hit_(const LnvWidgetSelf *self, LnvVec2 local_point
 
 /* ==== For a ColorWell ======================================================================== */
 
-void lnv_wclr_set_host_(LnvUi *ui, LnvNode picker, LnvNode host, LnvResult (*write)(LnvUi *ui, LnvNode host, LnvColor8 color))
+void lnv_wclr_set_host_(LnvUi *ui, LnvNode picker, LnvNode host, LnvResult (*write)(LnvUi *ui, LnvNode host, LnvColor8 color),
+                        void (*written)(LnvUi *ui, LnvNode host))
 {
     LnvUiColorPickerState_ *st = lnv_wclr_state_(ui, picker);
     if (st == NULL) return;
     st->host = host;
     st->write = write;
+    st->written = written;
 }
 
 LnvResult lnv_wclr_show_hosted_(LnvUi *ui, LnvNode picker, LnvColor8 color, bool show_alpha)

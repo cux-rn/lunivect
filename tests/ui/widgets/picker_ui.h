@@ -280,6 +280,7 @@ typedef struct PkAnswer {
     LnvPropId prop;
     LnvValue has;                /* a string is not copied: the tests bind only what they compare in the control */
     const LnvValue *answer;      /* once, for the next thing that is written; NULL: it takes that as it is */
+    void (*then)(PkUi *f);       /* the same, for something else */
 } PkAnswer;
 
 static inline LnvResult pk_answer_get(LnvModel *model, const char *path, LnvValue *out)
@@ -293,10 +294,13 @@ static inline LnvResult pk_answer_set(LnvModel *model, const char *path, const L
 {
     PkAnswer *a = (PkAnswer *)(void *)model;
     const LnvValue *answer = a->answer;
+    void (*then)(PkUi *) = a->then;
     (void)path;
     (void)value;
     a->answer = NULL;
+    a->then = NULL;
     if (answer != NULL) LNV_CHECK_OK(lnv_node_set(a->f->ui, a->f->node, a->prop, answer));
+    if (then != NULL) then(a->f);
     return LNV_OK;
 }
 

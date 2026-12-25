@@ -41,10 +41,12 @@ LnvWclrHsva_ lnv_wclr_hsva_(LnvColor8 c, LnvWclrHsva_ keep);
 #define LNV_WCLR_SWATCH_     16u  /* the first */
 
 /*
- * A picker in a popup. It has nothing in its properties: `write` puts what the user chooses into those of `host`, whose events
- * it then raises, and lnv_wclr_show_hosted_ says what is to be seen. The colours to choose from are those of the host.
+ * A picker in a popup. It has nothing in its properties: `write` puts what the user chooses into those of `host`, `written` is
+ * called after that and raises the events, and lnv_wclr_show_hosted_ says what is to be seen. The colours to choose from are
+ * those of the host.
  */
-void lnv_wclr_set_host_(LnvUi *ui, LnvNode picker, LnvNode host, LnvResult (*write)(LnvUi *ui, LnvNode host, LnvColor8 color));
+void lnv_wclr_set_host_(LnvUi *ui, LnvNode picker, LnvNode host, LnvResult (*write)(LnvUi *ui, LnvNode host, LnvColor8 color),
+                        void (*written)(LnvUi *ui, LnvNode host));
 /* LNV_ERR_OUT_OF_MEMORY: it shows what it has shown before. */
 LnvResult lnv_wclr_show_hosted_(LnvUi *ui, LnvNode picker, LnvColor8 color, bool show_alpha);
 /* The popup has closed: no drag goes on. */
