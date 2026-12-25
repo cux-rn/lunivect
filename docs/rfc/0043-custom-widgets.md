@@ -74,6 +74,8 @@
 
 `lnv_ui_register_widget` 现在要求 `desc->size >= sizeof(LnvWidgetClassDesc)`（`ui_registry.c:641`），直接加字段会让老程序登记失败。改成不小于**现在的**大小，也就是 `offsetof(LnvWidgetClassDesc, flags)`，新字段用 `LNV_DESC_HAS` 判断。`LnvLayoutLoadDesc` 同样处理（`layout_doc.c:294`、`:397`、`:449`）。先例：`LnvUiDesc.fonts`（`ui_tree.c:458`）。
 
+`check_abi.py` 的规则都满足：不改已有的函数和常量，稳定的函数不引用试验的类型，稳定结构里的试验成员在注释里标明（`LnvLayoutLoadDesc.schema`）。它不比较结构的大小，所以老大小另有测试（§14.1“老程序”）。新字段的起点等于旧结构的大小，这一点在 x64 上用编译器核对过。
+
 `LnvWidgetSelf`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvStyleSetter`、`LnvStyleRule`、`LnvScrollEventArgs` 没有 `size`，而且应用自己会建 `LnvWidgetSelf`，所以一个字段都不能加。要给控件的新东西一律用函数。
 
 ### 3.3 线程和时机
@@ -143,7 +145,7 @@
 
 ### 4.4 接口
 
-`metadata/widgets/ScrollArea.json`：抽象类，基类 `Control`，内容模型 `none`，角色 `scroll_view`，属性 `smoothScroll`、`scrollBarStyle`、`scrollBarVisibility`、`contentInsets`，事件 `onScroll`。登记函数照例生成在 `ui_widgets.h`：`lnv_ui_register_widget_scroll_area`，放进 `LNV_WIDGETS_LAYOUT` 组。
+`metadata/widgets/ScrollArea.json`：抽象类，基类 `Control`，内容模型 `none`，角色 `scroll_view`，属性 `smoothScroll`、`scrollBarStyle`、`scrollBarVisibility`、`contentInsets`，事件 `onScroll`。登记函数照例生成在 `ui_widgets.h`：`lnv_ui_register_widget_scroll_area`。它**不进任何一组**，和 `Calendar`、`ColorPicker` 一样：`lnv_ui_register_builtin_widgets` 一个函数引用了所有组的控件，放进去的话几乎每个程序都会带上它。自定义控件的登记函数里先调一次，重复调用返回 `LNV_ERR_ALREADY_EXISTS`。忘了的话，错误文字直接说出该调哪个函数。
 
 `ui_custom.h`：
 
@@ -302,12 +304,12 @@ LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const 
 1. `onScroll` 只在位置真的变了时发；`set_content` 引起的不发，和现有控件一致。
 2. `onScroll` 会冒泡，子节点里的滚动控件也会发到这里来。控件的 `event` 要先看 `event->target` 是不是自己。
 3. `LnvScrollEventArgs` 是 `float`，不能改（§3.2）。要准的位置用 `lnv_scroll_area_state`，头注释写明。
-4. 没有 `scrollOffset` 属性：`float` 过了 839 万 DIP 就不到一个 DIP 的精度。需要绑定时再说。
+4. 没有 `scrollOffset` 属性：`float` 过了 839 万 DIP，相邻两个数就差 1 DIP。需要绑定时再说。
 
 **坐标起点**
 1. 节点图：`x`、`y` 是最左上的节点，可以是负数。
 2. 终端：行的坐标用“从开始到现在的第几行 × 行高”。丢掉最旧的 1000 行，就把 `y` 加上 1000 行。画面不动，正在进行的滚动也不断。
-3. 上面的内容量出来比估计的高：把 `y` 往前移同样多，下面的一切都不用动。
+3. 上面的内容量出来比估计的高：把 `y` 减掉同样多，下面的一切都不用动。
 
 **冻结的部分**：`area` 之外的由控件自己在 `draw` 里画，横向的表头用 `state.x` 对齐。子节点一律裁剪到 `view`；冻结区里要放子节点时，做成旁边的另一个控件。滚轮和手指在整个节点上都有效，包括冻结的部分。
 
@@ -409,7 +411,7 @@ lnv_ui_register_widget: 'MyField' cannot extend 'TextField'. Put a TextField ins
 
 **同时修**：`lnv_list_view_*`、`lnv_video_view_*` 等取状态时改用一个函数，它只在状态真的是这个类的时候给指针，否则返回 `LNV_ERR_INVALID_ARGUMENT`（§2.2）。
 
-**会受影响的程序**：没填满回调、靠把 `state_size` 填得很大碰巧能跑的。它们以后在登记时得到错误，写进 `CHANGELOG.md`。仓库里的两个测试就是这样写的，改成写标志。
+**会受影响的程序**：没填满回调、碰巧能跑的（`state_size` 填得很大，或者父类是 `ScrollView`）。它们以后在登记时得到错误，写进 `CHANGELOG.md`。仓库里的两个测试就是这样写的，改成写标志。
 
 **要记在 `ui_registry.c` 注释里的一条**：以后给内置控件补一个它从前没有的回调时，填满了回调的老派生类会因此“没填满”。这种回调只对写了标志的类继承，不参与检查。
 
@@ -706,7 +708,7 @@ LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, Ln
 
 ```c
     LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only
-                                       * (check with LNV_DESC_HAS) */
+                                       * (check with LNV_DESC_HAS). @stability experimental */
 ```
 
 用法，后台线程加载也行：
@@ -783,7 +785,7 @@ layoutc build ui/main.lnvl --widgets ui/widgets.json -o main.lnvlb
 | 描述的 `*_default()` | 只给有 `size` 的 `LnvWidgetClassDesc` | 其余三个没有 `size`，改成**清零就对**（§10.2），比再加三个函数好：静态表里也能用 |
 | 类描述的 `user` | 做 | `lnv_ui_widget_user`（§6.2），给别的语言的绑定用 |
 | 64 位整数属性 | **不做** | 要动值类型、绑定、动画、`.lnvl` 和 `.lnvlb`。盲测里只有数据长度需要，它本来就和数据回调一起用 C 函数设 |
-| `LNV_TEXT_INPUT_ASCII` | **不做** | 各系统没有同一件事可调；Windows 上关掉输入法就是 `lnv_widget_set_text_input(self, false, …)` 加 `KEY_DOWN`。指南写明什么时候用哪一种 |
+| `LNV_TEXT_INPUT_ASCII` | **不做** | 没有找到每个平台都能保证的做法（没有逐个核实）。不要输入法的控件可以不开文字输入，只用 `KEY_DOWN`；指南写明什么时候用哪一种 |
 | 继承的属性变了也调 `property_changed` | **不做** | §6.3 |
 | 从子类调用父类的 `draw` | **不做** | 接在后面的类现在的用途是加行为。要画在上面时用一个内部子节点。以后加不影响已有接口 |
 
@@ -1172,14 +1174,14 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 |---|---|---|
 | 登记：派生规则、串起来的调用、默认规则、错误文字 | 每个有界面的程序 | 2.2 KB |
 | 定时器编号、隐藏节点、`touch_drag`、内部移动量改 `double` | 同上 | 0.6 KB |
-| `ScrollArea`，含自动滚动 | 用到的程序；`lnv_ui_register_builtin_widgets` 会带上所有内置控件，它也在内 | 3.5 KB |
+| `ScrollArea`，含自动滚动 | 调用了它的登记函数的程序 | 3.5 KB |
 | §6、§8、§10 的函数 | 各自只在被调用时 | 合计 1.5 KB |
 | 布局：`schema` 字段、错误文字 | 用布局的程序 | 0.3 KB |
 | `lnv_layout_schema_create` | 只在被调用时 | 2 KB |
 | `lnv_layout_schema_write_json` | 同上 | 1.5 KB |
 | 读 JSON | 只有 `layoutc`、`lnvl-ls` | 3 KB |
 
-**不用就不带**：没有用本文任何东西的程序最多多 3 KB。靠三件事：`ScrollArea` 有自己的登记函数；读写 JSON 在单独的源文件；登记代码不直接引用 `ScrollArea` 的表。PR 1 在链接映射检查里加一项：`hello-ui` 里不能出现 `lnv_uiarea_`，`layout-demo` 里不能出现写 JSON 的函数。
+**不用就不带**：没有用本文任何东西的程序最多多 3 KB。靠三件事：`ScrollArea` 有自己的登记函数，不在组里（§4.4）；读写 JSON 在单独的源文件；登记代码不直接引用 `ScrollArea` 的表。PR 1 在链接映射检查里加一项：`hello-ui` 里不能出现 `lnv_uiarea_`，`layout-demo` 里不能出现写 JSON 的函数。
 
 内存：每个类多约 60 字节；每个 `ScrollArea` 节点约 200 字节；`LnvUiNode_` 不变。`schema` 约 25 KB，只在创建后。
 
@@ -1262,4 +1264,5 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 4. 节点图里用 `transform` 放大真的控件，文字是否清楚（§11.4）。
 5. 每帧一次 `lnv_node_invalidate_layout` 在大界面里要多久（终端，§11.2）。要量；不行就加一个只重新排列的。
 6. Qt、WPF、GTK、Flutter 的做法来自官方文档，没有写程序试。
-7. 数字 0043 没有被占用：只查了 2026-12-26 远端的 `main` 和分支名。
+7. “只输入 ASCII”在各平台的输入法接口里能不能做到（§10）。
+8. 数字 0043 没有被占用：只查了 2026-12-26 远端的 `main` 和分支名。
