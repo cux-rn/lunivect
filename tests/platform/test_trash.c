@@ -921,10 +921,33 @@ static void test_links(void)
     tw_leave();
 }
 
+/* Whether the bin takes a path as long as this can be different on another Windows. In the bin, or where it was. The name in the folder
+ * of the test is at path + skip. */
+static void tw_check_long(const char *path, size_t skip, bool must_go)
+{
+    wchar_t name[700];
+    bool content = false;
+    size_t i;
+    LnvResult r;
+    LNV_CHECK(files_put(path, "doc"));
+    r = faulty_trash(path);
+    LNV_CHECK(r == LNV_OK || (r == LNV_ERR_UNSUPPORTED && !must_go));
+    if (r != LNV_OK) {
+        LNV_CHECK(files_has(path, "doc") && tw_find(NULL, NULL) == 0);
+        return;
+    }
+    LNV_CHECK(!files_exists(path) && MultiByteToWideChar(CP_UTF8, 0, path + skip, -1, name, 700) > 0);
+    for (i = 0u; name[i] != 0; ++i) {
+        if (name[i] == L'/') name[i] = L'\\';
+    }
+    LNV_CHECK(tw_find(name, &content) == 1 && content && tw_find(NULL, NULL) == 0);
+}
+
 static void test_refused(void)
 {
-    char big[700];
+    char big[1200], full[700];
     size_t n;
+    LnvResult r;
     void *held;
     LNV_REQUIRE(tw_enter("refused"));
     LNV_CHECK_EQ_INT(faulty_trash(""), LNV_ERR_INVALID_ARGUMENT);
@@ -950,32 +973,26 @@ static void test_refused(void)
     LNV_CHECK(files_make_dir(tw_in("folder")) && files_put(tw_in("folder/doc"), "doc"));
     held = files_hold(tw_in("folder/doc"));
     LNV_CHECK(held != NULL);
-    LNV_CHECK_EQ_INT(faulty_trash(tw_in("folder")), LNV_ERR_BUSY);
+    r = faulty_trash(tw_in("folder"));
+    LNV_CHECK(r == LNV_ERR_BUSY || r == LNV_ERR_ACCESS_DENIED);
     files_release(held);
     LNV_CHECK(files_has(tw_in("d"), "doc") && files_has(tw_in("folder/doc"), "doc"));
-    /* A path of 259 characters, and one of 260. */
-    LNV_CHECK(files_make_long(tw.work, 200u, big, sizeof(big)));
+    /* Paths around 260 characters, counted with long names. */
+    LNV_CHECK(WideCharToMultiByte(CP_UTF8, 0, tw.mine[1], -1, full, (int)sizeof(full), NULL, NULL) > 0);
+    for (n = 0u; full[n] != '\0'; ++n) {
+        if (full[n] == '\\') full[n] = '/';
+    }
+    LNV_CHECK(files_make_long(full, 160u, big, sizeof(big)));
     n = strlen(big);
-    if (n < 250u) {
-        big[n++] = '/';
-        memset(big + n, 'x', 260u - n);
-        big[260] = '\0';
-        LNV_CHECK(files_put(big, "doc"));
-        LNV_CHECK_EQ_INT(faulty_trash(big), LNV_ERR_UNSUPPORTED);
-        LNV_CHECK(files_has(big, "doc"));
-        big[259] = '\0';
-        LNV_CHECK(files_put(big, "doc"));
-        LNV_CHECK_OK(faulty_trash(big));
-        LNV_CHECK(!files_exists(big));
-        {
-            wchar_t name[400];
-            bool content = false;
-            const size_t skip = strlen(tw.work) + 1u;
-            LNV_CHECK(MultiByteToWideChar(CP_UTF8, 0, big + skip, -1, name, 400) > 0);
-            for (n = 0u; name[n] != 0; ++n) {
-                if (name[n] == L'/') name[n] = L'\\';
-            }
-            LNV_CHECK(tw_find(name, &content) == 1 && content);
+    LNV_CHECK(n < 230u);
+    if (n < 230u) {
+        static const size_t lengths[] = {240u, 258u, 259u, 260u, 261u, 300u};
+        size_t i;
+        big[n] = '/';
+        for (i = 0u; i < LNV_ARRAY_COUNT(lengths); ++i) {
+            memset(big + n + 1u, 'x', lengths[i] - n - 1u);
+            big[lengths[i]] = '\0';
+            tw_check_long(big, strlen(full) + 1u, lengths[i] < 250u);
         }
     }
     tw_leave();

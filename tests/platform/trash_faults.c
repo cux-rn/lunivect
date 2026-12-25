@@ -191,17 +191,36 @@ static int faulty_rename_new_(const char *from, const char *to)
 #include <sherrors.h>
 #include <shlobj.h>
 
+static bool faulty_is_in_(const char *path, const char *folder)
+{
+    const size_t n = strlen(folder);
+    return n >= 10u && strncmp(path, folder, n) == 0 && path[n] == '/' && strstr(path, "/../") == NULL;
+}
+
+/* files_folder_now with long names instead of "RUNNER~1". */
+static void faulty_long_folder_(char *out, int cap)
+{
+    wchar_t given[500], full[500];
+    char *p;
+    out[0] = '\0';
+    if (MultiByteToWideChar(CP_UTF8, 0, files_folder_now, -1, given, 500) <= 0) return;
+    if (GetLongPathNameW(given, full, 500u) - 1u >= 499u || WideCharToMultiByte(CP_UTF8, 0, full, -1, out, cap, NULL, NULL) <= 0) out[0] = '\0';
+    for (p = out; *p != '\0'; ++p) {
+        if (*p == '\\') *p = '/';
+    }
+}
+
 /* The shell gets nothing to see that is not below the folder of the test. */
 static HRESULT faulty_parse_(const wchar_t *path, IBindCtx *bind, REFIID id, void **out)
 {
-    char text[3u * LNV_OS_PATH_CHARS_];
-    const size_t n = strlen(files_folder_now);
+    char text[3u * LNV_OS_PATH_CHARS_], folder[1500];
     char *p;
+    faulty_long_folder_(folder, (int)sizeof(folder));
     if (WideCharToMultiByte(CP_UTF8, 0, path, -1, text, (int)sizeof(text), NULL, NULL) <= 0) text[0] = '\0';
     for (p = text; *p != '\0'; ++p) {
         if (*p == '\\') *p = '/';
     }
-    if (n < 10u || strncmp(text, files_folder_now, n) != 0 || text[n] != '/' || strstr(text, "/../") != NULL) {
+    if (!faulty_is_in_(text, files_folder_now) && !faulty_is_in_(text, folder)) {
         fprintf(stderr, "\ntrash_guard: stopped in front of the shell: %s\n", text);
         (void)fflush(stderr);
         ExitProcess(TRASH_GUARD_EXIT);

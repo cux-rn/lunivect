@@ -292,6 +292,8 @@ printf("%s\n", type != NULL ? type : "unknown");
 `lunivect/folders.h`（在 `Lunivect::Platform` 里）说出设置、数据、缓存该放在哪，用户的桌面、下载、音乐在哪，还能把文件移到回收站。
 
 ```c
+#include "lunivect/folders.h"
+
 const char *app_id = "com.example.player";      /* the same as for lnv_single_instance_acquire; do not change it later */
 LnvPlatform *platform = NULL;                   /* the one of your application; only Android looks at it */
 const char *song = "/music/old.flac";

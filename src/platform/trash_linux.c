@@ -56,8 +56,11 @@ static bool trash_set_place_(Trash_ *t, const char *text, size_t len, const char
 /* "<place>/<folder>/<name><ending>". `name_len` and the ending have at most TRASH_NAME_MAX_ bytes together. */
 static const char *trash_in_(Trash_ *t, const char *folder, const char *name, size_t name_len, const char *ending)
 {
+    const size_t folder_len = strlen(folder);
     char *p = t->place + t->place_len;
-    p += snprintf(p, 8u, "/%s", folder);
+    *p++ = '/';
+    memcpy(p, folder, folder_len);
+    p += folder_len;
     if (name_len > 0u) *p++ = '/';
     memcpy(p, name, name_len);
     memcpy(p + name_len, ending, strlen(ending) + 1u);
@@ -112,7 +115,8 @@ static void trash_name_(const Trash_ *t, unsigned try_number, size_t max, char *
         /* After some tries one that nobody has counted up to. */
         struct timespec now = {0, 0};
         if (try_number > 20u) (void)clock_gettime(CLOCK_REALTIME, &now);
-        n = (size_t)snprintf(number, sizeof(number), ".%lu", (unsigned long)try_number + (unsigned long)now.tv_nsec);
+        (void)snprintf(number, sizeof(number), ".%lu", (unsigned long)try_number + (unsigned long)now.tv_nsec);
+        n = strlen(number);
     }
     if (stem + n + end > max) {
         stem = max - n - end;
