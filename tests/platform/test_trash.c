@@ -200,8 +200,10 @@ static void test_names(void)
         {"100% a b", "100% a b.2", "100%25%20a%20b"}, {"\xE4\xB8\xAD.m", "\xE4\xB8\xAD.2.m", "%E4%B8%AD.m"}, {"a\nb=[x]", "a\nb=[x].2", "a%0Ab%3D%5Bx%5D"},
         {"a.no ending, too long", "a.no ending, too long.2", "a.no%20ending%2C%20too%20long"}, {"..a", "..2.a", "..a"}, {"~-_.x", "~-_.2.x", "~-_.x"}};
     char name[300], path[600], was[1200];
+    LnvDir *dir = NULL;
+    LnvDirEntry entry;
     size_t i;
-    int k;
+    int k, listed = 0, as_long = 0;
     LNV_REQUIRE(tr_enter("names"));
     for (i = 0u; i < LNV_ARRAY_COUNT(rows); ++i) {
         (void)snprintf(path, sizeof(path), "work/%s", rows[i].name);
@@ -227,17 +229,24 @@ static void test_names(void)
         LNV_CHECK(!files_exists(tr_in(path)));
     }
     LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 6));
+    LNV_CHECK_OK(lnv_dir_open(NULL, tr_in(TR_HOME "/files"), 0u, &dir));
+    while (lnv_dir_next(dir, &entry) == LNV_OK && entry.name != NULL) {
+        ++listed;
+        if (entry.name_len >= 240u && entry.name_len <= 245u && strcmp(entry.name + entry.name_len - 4u, ".txt") == 0) ++as_long;
+    }
+    LNV_CHECK(lnv_dir_skipped(dir) == 0u && listed == 2 * (int)LNV_ARRAY_COUNT(rows) + 6 && as_long == 6);     /* skipped: not UTF-8 any more */
+    lnv_dir_close(dir);
     /* The same name very often. */
-    for (k = 0; k < 60; ++k) {
+    for (k = 0; k < 110; ++k) {
         LNV_CHECK(files_put(tr_in("work/same.txt"), "same"));
         LNV_CHECK_OK(faulty_trash(tr_in("work/same.txt")));
     }
-    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 66) && files_exists(tr_at(TR_HOME, "files", "same.20.txt", "")));
+    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 116) && files_exists(tr_at(TR_HOME, "files", "same.20.txt", "")));
     /* Where names can only be shorter. */
     trash_faults.short_names = 143u;
     LNV_CHECK(files_put(tr_in(path), "long"));
     LNV_CHECK_OK(faulty_trash(tr_in(path)));
-    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 67));
+    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 117));
     trash_faults.short_names = 20u;
     LNV_CHECK(files_put(tr_in(path), "long"));
     LNV_CHECK_EQ_INT(faulty_trash(tr_in(path)), LNV_ERR_UNSUPPORTED);
@@ -293,6 +302,17 @@ static void test_refused(void)
     LNV_CHECK(files_make_dir(tr_in("work/files")) && files_put(tr_in("work/files/a"), "2"));
     LNV_CHECK_OK(faulty_trash("files/a"));
     LNV_CHECK(tr_holds(TR_HOME, 2));
+    LNV_CHECK(files_make_dir(tr_in("work/other")) && files_make_dir(tr_in("work/info")) && files_put(tr_in("work/other/b"), "3") && files_put(tr_in("work/info/b.trashinfo"), "x"));
+    LNV_CHECK_OK(faulty_trash("other/b"));
+    LNV_CHECK(tr_holds(TR_HOME, 3));
+    /* Where it really is, the path is too long. */
+    LNV_CHECK(files_make_long(tr_in("work/d"), 3990u, big, LNV_FS_MAX_PATH_BYTES + 3u) && files_symlink(big, tr_in("work/short"), true));
+    memcpy(big, "short/", 6u);
+    memset(big + 6, 'z', 200u);
+    big[206] = '\0';
+    LNV_CHECK(files_put(big, "far"));
+    LNV_CHECK_EQ_INT(faulty_trash(big), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(files_has(big, "far") && files_remove(big) && files_remove(tr_in("work/d")) && files_make_dir(tr_in("work/d")));
     LNV_CHECK(files_chdir(tr_folder.path));
     if (files_is_root()) {
         printf("  SKIP: everything is allowed to root\n");
@@ -300,7 +320,7 @@ static void test_refused(void)
         LNV_CHECK(files_put(tr_in("work/d/a"), "3") && files_set_mode(tr_in("work/d"), 0500u));
         LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/d/a")), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/d")), LNV_ERR_ACCESS_DENIED);        /* to move a folder is to change its ".." */
-        LNV_CHECK(files_has(tr_in("work/d/a"), "3") && tr_holds(TR_HOME, 2));
+        LNV_CHECK(files_has(tr_in("work/d/a"), "3") && tr_holds(TR_HOME, 3));
         LNV_CHECK(files_set_mode(tr_in("work/d"), 0700u) && files_set_mode(tr_in("work/d/a"), 0u));
         LNV_CHECK_OK(faulty_trash(tr_in("work/d/a")));      /* what is in the file does not matter */
     }
@@ -348,7 +368,7 @@ static void tr_check_volume(const char *trash, int before)
         LNV_CHECK(files_has(tr_at(trash, "files", "top 1", ""), "top") && files_has(tr_at(trash, "files", "deep", ""), "deep"));
         LNV_CHECK(strcmp(tr_was(trash, "top 1"), "top%201") == 0 && strcmp(tr_was(trash, "deep"), "d/deep") == 0);
     }
-    LNV_CHECK(tr_count(TR_HOME, "files") <= 0);
+    LNV_CHECK(!files_exists(tr_in("home/.local")));
 }
 
 static void test_other_volume(void)
@@ -455,6 +475,15 @@ static void tr_empty(const char *trash)
     LNV_CHECK((!files_exists(tr_in("home/.local")) || files_remove(tr_in("home/.local"))) && files_count(tr_in("home")) == 0);
 }
 
+/* What the caller has to know when one of the last steps has failed with this. 1: that it has worked all the same. */
+static LnvResult tr_expected(const char *failed, int error)
+{
+    if (strcmp(failed, "open") != 0 && strcmp(failed, "write") != 0 && strcmp(failed, "close") != 0 && strcmp(failed, "rename") != 0) return 0;
+    if (error == EINTR && strcmp(failed, "rename") != 0) return 1;
+    if (error == 0 || error == ENOSPC || error == EDQUOT) return LNV_ERR_NO_SPACE;
+    return error == ENOMEM ? LNV_ERR_OUT_OF_MEMORY : error == EIO ? LNV_ERR_IO : 0;
+}
+
 /* Each system call fails once, with each of these. */
 static void test_faults(void)
 {
@@ -463,21 +492,27 @@ static void test_faults(void)
     int volume, at, failures = 0, successes = 0;
     LNV_REQUIRE(tr_enter("faults"));
     LNV_CHECK(files_make_dir(tr_in(TR_VOLUME)));
-    for (volume = 0; volume < 2; ++volume) {
+    for (volume = 0; volume < 3; ++volume) {        /* in the home; .Trash-<user>; .Trash/<user>, where the other one must not be tried after every error */
         const char *const item = volume != 0 ? TR_VOLUME "/doc" : "work/doc";
+        if (volume == 2) LNV_CHECK(files_make_dir(tr_in(TR_VOLUME "/.Trash")) && files_set_mode(tr_in(TR_VOLUME "/.Trash"), 01777u));
         for (e = 0u; e < LNV_ARRAY_COUNT(errors); ++e) {
             for (at = 1;; ++at) {
                 const char *trash;
                 LnvResult r;
                 bool reached;
-                int where;
+                int where, expected;
                 LNV_CHECK(files_put(tr_in(item), "doc"));
                 trash_faults_reset(at, (uint32_t)errors[e]);
                 if (volume != 0) tr_volume();
-                trash = volume != 0 ? tr_own[0] : TR_HOME;
+                trash = volume != 0 ? tr_own[volume - 1] : TR_HOME;
                 r = faulty_trash(tr_in(item));
                 reached = trash_faults.calls >= at;
+                if (volume == 2 && files_exists(tr_in(tr_own[0]))) trash = tr_own[0];
                 where = tr_where(item, trash);
+                expected = trash_faults.failed != NULL ? tr_expected(trash_faults.failed, errors[e]) : 0;
+                if (expected != 0 && r != (expected == 1 ? LNV_OK : expected)) {
+                    lnv_test_failf(__FILE__, __LINE__, "volume %d, call %d (%s), error %d: %s", volume, at, trash_faults.failed, errors[e], lnv_result_name(r));
+                }
                 if (where != (r == LNV_OK ? 1 : 0) || trash_faults.open != 0) {
                     lnv_test_failf(__FILE__, __LINE__, "volume %d, call %d (%s), error %d: %s, but %d, %d open", volume, at, trash_faults.failed, errors[e], lnv_result_name(r), where, trash_faults.open);
                     if (where != 0 && files_exists(tr_in(item))) LNV_REQUIRE(files_remove(tr_in(item)));
@@ -490,6 +525,7 @@ static void test_faults(void)
                 trash_faults_reset(0, 0u);
                 if (volume != 0) tr_volume();
                 tr_empty(trash);
+                if (volume == 2 && files_exists(tr_in(tr_own[1]))) LNV_CHECK(files_remove(tr_in(tr_own[1])));
                 if (!reached) break;
             }
             LNV_CHECK(at > (volume != 0 ? 20 : 12));
@@ -625,7 +661,7 @@ static int tr_mounted_child(void)
     tr_folder.path[0] = '\0';
     tr_volume();
     trash_faults.volume = NULL;
-#define TR_NEED(x) do { if (!(x)) return __LINE__ - 500; } while (0)
+#define TR_NEED(x) do { if (!(x)) return __LINE__ % 200 + 10; } while (0)
     TR_NEED(setenv("HOME", "/home", 1) == 0 && setenv("TZ", "UTC0", 1) == 0);       /* the file with the time zone is not in here */
     tzset();
     TR_NEED(files_make_dir("/work/volume/d") && files_put("/work/volume/d/a", "a"));
@@ -633,10 +669,11 @@ static int tr_mounted_child(void)
     TR_NEED(files_has(tr_at(tr_own[0], "files", "a", ""), "a") && strcmp(tr_was(tr_own[0], "a"), "d/a") == 0 && tr_count(TR_HOME, "files") <= 0);
     /* The root, and what something is mounted on. */
     TR_NEED(faulty_trash("/") == LNV_ERR_INVALID_ARGUMENT);
+    TR_NEED(files_put("/r", "r") && faulty_trash("/r") == LNV_OK && strcmp(tr_was(TR_HOME, "r"), "/r") == 0 && tr_holds(TR_HOME, 1));
     TR_NEED(faulty_trash("/work/volume") == LNV_ERR_BUSY && files_exists("/work/volume/d"));
     /* A folder of the same volume that is mounted at another place: a rename does not go across. */
     TR_NEED(files_put("/work/shown/b", "b"));
-    TR_NEED(faulty_trash("/work/shown/b") == LNV_ERR_UNSUPPORTED && files_has("/work/shown/b", "b") && tr_count(TR_HOME, "info") == 0);
+    TR_NEED(faulty_trash("/work/shown/b") == LNV_ERR_UNSUPPORTED && files_has("/work/shown/b", "b") && tr_holds(TR_HOME, 1));
     /* No room for the text. */
     TR_NEED(files_put("/work/volume/c", "c"));
     (void)files_write("/work/volume/full", full, sizeof(full));

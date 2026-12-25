@@ -135,7 +135,7 @@ static int trash_write_(int fd, const char *text, size_t size)
 /* Into the trash at t->place. `was`: where it is, as the text says it. LNV_ERR_UNSUPPORTED: another trash may be able to take it. */
 static LnvResult trash_put_(Trash_ *t, const char *was)
 {
-    static const char *const folders[] = {"info", "files"};
+    static const char *const folders[] = {"info", "files"};     /* on another volume: the rename says it */
     static const char head[] = "[Trash Info]\nPath=";
     char text[3u * LNV_OS_PATH_CHARS_ + 80u], name[TRASH_NAME_MAX_ + 1u];
     size_t size = sizeof(head) - 1u, max = TRASH_NAME_MAX_ - (sizeof(TRASH_ENDING_) - 1u);
@@ -143,8 +143,6 @@ static LnvResult trash_put_(Trash_ *t, const char *was)
     struct tm local;
     struct stat st;
     unsigned i;
-    if (stat(t->place, &st) != 0) return trash_unusable_(errno);
-    if (st.st_dev != t->volume) return LNV_ERR_UNSUPPORTED;
     for (i = 0u; i < 2u; ++i) {
         const char *const folder = trash_in_(t, folders[i], "", 0u, "");
         if (mkdir(folder, 0700) != 0 && errno != EEXIST) return trash_unusable_(errno);

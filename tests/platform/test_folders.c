@@ -122,36 +122,41 @@ static void test_program(void)
     lnv_strbuf_destroy(&out);
 }
 
-static void test_no_memory(void)
+/* Every allocation fails once: the answer is that, or the right one. */
+static void dir_check_no_memory(LnvFolder folder)
 {
     LnvTrackingAllocator t;
     LnvAllocStats st;
-    LnvFolder folder;
+    LnvStrBuf wanted;
+    LnvResult expected;
+    int fail;
     LNV_CHECK_OK(lnv_tracking_allocator_init(&t, lnv_default_allocator()));
-    for (folder = LNV_FOLDER_CONFIG; folder <= LNV_FOLDER_PROGRAM; ++folder) {
-        LnvStrBuf wanted;
-        LnvResult expected;
-        int fail;
-        lnv_strbuf_init(&wanted, NULL);
-        expected = lnv_folder_path(NULL, folder, APP, &wanted);
-        for (fail = 0; fail < 12; ++fail) {
-            LnvStrBuf out;
-            LnvResult r;
-            lnv_strbuf_init(&out, &t.iface);
-            lnv_tracking_allocator_fail_after(&t, fail);
-            r = lnv_folder_path(NULL, folder, APP, &out);
-            lnv_tracking_allocator_fail_after(&t, -1);
-            LNV_CHECK(r == expected || r == LNV_ERR_OUT_OF_MEMORY);
-            LNV_CHECK(dir_is(&out, r == LNV_OK ? lnv_strbuf_cstr(&wanted) : ""));
-            lnv_strbuf_destroy(&out);
-            if (r == expected) break;
+    lnv_strbuf_init(&wanted, NULL);
+    expected = lnv_folder_path(NULL, folder, APP, &wanted);
+    for (fail = 0; fail < 12; ++fail) {
+        LnvStrBuf out;
+        LnvResult r;
+        lnv_strbuf_init(&out, &t.iface);
+        lnv_tracking_allocator_fail_after(&t, fail);
+        r = lnv_folder_path(NULL, folder, APP, &out);
+        lnv_tracking_allocator_fail_after(&t, -1);
+        if ((r != expected && r != LNV_ERR_OUT_OF_MEMORY) || !dir_is(&out, r == LNV_OK ? lnv_strbuf_cstr(&wanted) : "")) {
+            lnv_test_failf(__FILE__, __LINE__, "folder %u, allocation %d: %s, not %s", (unsigned)folder, fail, lnv_result_name(r), lnv_result_name(expected));
         }
-        LNV_CHECK(fail < 12 && (fail > 0 || expected != LNV_OK));
-        lnv_strbuf_destroy(&wanted);
+        lnv_strbuf_destroy(&out);
+        if (r == expected) break;
     }
+    LNV_CHECK(fail < 12 && (fail > 0 || expected != LNV_OK));
+    lnv_strbuf_destroy(&wanted);
     lnv_tracking_allocator_stats(&t, &st);
     LNV_CHECK_EQ_U64(st.live_count, 0u);
     lnv_tracking_allocator_destroy(&t);
+}
+
+static void test_no_memory(void)
+{
+    LnvFolder folder;
+    for (folder = LNV_FOLDER_CONFIG; folder <= LNV_FOLDER_PROGRAM; ++folder) dir_check_no_memory(folder);
 }
 #endif
 
@@ -330,11 +335,11 @@ static void test_user_dirs_text(void)
     lnv_strbuf_init(&out, NULL);
     for (i = 0u; i < LNV_ARRAY_COUNT(rows); ++i) {
         const size_t len = strlen(rows[i].text);
-        char *const copy = (char *)malloc(len + 1u);        /* its own block: nothing behind it may be read */
+        char *const copy = (char *)malloc(len > 0u ? len : 1u);        /* its own block: nothing behind it may be read */
         LnvResult r;
         LNV_REQUIRE(copy != NULL);
         memcpy(copy, rows[i].text, len);
-        r = lnv_user_dir_(lnv_str_make(copy + 0, len), "MUSIC", LNV_STR("/home/u"), &out);
+        r = lnv_user_dir_(lnv_str_make(copy, len), "MUSIC", LNV_STR("/home/u"), &out);
         if (r != (rows[i].path != NULL ? LNV_OK : LNV_ERR_NOT_FOUND) || !dir_is(&out, rows[i].path != NULL ? rows[i].path : "")) {
             lnv_test_failf(__FILE__, __LINE__, "row %u: %s, %s", (unsigned)i, lnv_result_name(r), lnv_strbuf_cstr(&out));
         }
@@ -381,8 +386,14 @@ static void test_user_dirs(void)
                 lnv_test_failf(__FILE__, __LINE__, "folder %u: %s, %s", (unsigned)rows[i].folder, lnv_result_name(r), lnv_strbuf_cstr(&out));
             }
         }
+        dir_check_no_memory(LNV_FOLDER_MUSIC);
+        dir_check_no_memory(LNV_FOLDER_DESKTOP);
         LNV_CHECK(files_remove(files_in(&f, file)));
     }
+    /* The file is there, but no home that it could mean. */
+    LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), "XDG_MUSIC_DIR=\"$HOME/a\"\n") && unsetenv("HOME") == 0);
+    LNV_CHECK_EQ_INT(lnv_folder_path(NULL, LNV_FOLDER_MUSIC, NULL, &out), LNV_ERR_NOT_FOUND);
+    dir_set("HOME", f.path);
     /* The user wants no desktop: that is not the same as not having said it. */
     LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), "XDG_DESKTOP_DIR=\"$HOME/\"\n"));
     LNV_CHECK_EQ_INT(lnv_folder_path(NULL, LNV_FOLDER_DESKTOP, NULL, &out), LNV_ERR_NOT_FOUND);
