@@ -47,6 +47,8 @@
 #include "../../src/platform/app_menu.c"
 #include "../../src/platform/clipboard_bmp.c"
 #include "../../src/platform/fs_watch.c"
+#include "../../src/platform/folders.c"
+#include "../../src/platform/trash.c"
 #include "../../src/platform/backend_host.c"
 #include "../../src/platform/backend_android.c"
 #if defined(_WIN32)

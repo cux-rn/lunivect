@@ -1406,9 +1406,11 @@ lnv_strbuf_destroy(&path);
 ```c
 /**
  * Move a file, a link (not what it leads to) or a folder with everything in it to the trash of the user. Never deletes for
- * good: where there is no trash (many network drives, Android), or it does not take this (larger than the whole trash;
- * Windows: a path of more than 259 characters; what is in the trash already), it returns LNV_ERR_UNSUPPORTED and leaves the
- * file alone; the application can then ask the user. Shows no dialog.
+ * good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
+ * application can then ask the user. That is so for: Android; many network drives; Flatpak and Snap, whose trash the user would
+ * never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a user who has turned
+ * the recycle bin off; a path of more than 259 characters; a name in it that ends with '.' or ' '.
+ * Shows no dialog. Windows: Explorer cannot undo it, but the user can restore the file from the recycle bin.
  * @thread any-thread (blocks)
  * @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (another program uses it, or
  *         something is mounted there), LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT (also: the root of a volume),
@@ -1434,12 +1436,14 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
   | 目录联接、符号链接 | 只移走链接 | 只移走链接 |
   | 文件夹，用时 | 约 700 毫秒 | 约 10 毫秒 |
 
-  `FOF_WANTNUKEWARNING` 会弹对话框，不能用。代价：资源管理器里不能用 Ctrl+Z 撤销，用户要从回收站还原。用户设了“不将文件移到回收站”时的结果没有核实，预计是 `COPYENGINE_E_RECYCLE_FORCE_NUKE`。
+  `FOF_WANTNUKEWARNING` 会弹对话框，不能用。代价：资源管理器里不能用 Ctrl+Z 撤销，用户要从回收站还原。
 
-  外壳把 `d.` 当成 `d`，会移走另一个文件；所以先用 §4.3 的文件号核对外壳找到的是不是同一个，不是就返回 `LNV_ERR_UNSUPPORTED`。
+  用户设了“不将文件移到回收站”时 `RecycleItem` 怎样做，没有核实，预计是 `COPYENGINE_E_RECYCLE_FORCE_NUKE`。按最坏的情况写：动手前先查这个卷的设置（注册表 `Explorer\BitBucket\Volume\{卷}` 的 `NukeOnDelete`，策略 `NoRecycleFiles`），设了就返回 `LNV_ERR_UNSUPPORTED`。有一个用例真的改这项设置，只在 GitHub 的 CI 机器上跑。
+
+  外壳把 `d.`、`d `（末尾是空格）当成 `d`，会移走另一个文件；所以先用 §4.3 的文件号核对外壳找到的是不是同一个，不是就返回 `LNV_ERR_UNSUPPORTED`。
 - **macOS**：[`NSFileManager trashItemAtURL:`](https://developer.apple.com/documentation/foundation/filemanager/trashitem(at:resultingitemurl:))，没有在 macOS 上测试。
 - **Linux**：[freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)：先独占新建 `.trashinfo`，再改名移入；别的卷用该卷顶层的 `.Trash/$uid`（检查不是链接、有粘滞位）或 `.Trash-$uid`，都不行就返回 `LNV_ERR_UNSUPPORTED`，不跨卷复制。改名不成就删掉 `.trashinfo`。突然断电可能丢掉刚写的 `.trashinfo`，文件仍在回收站的 `files` 里，所以不为它落盘。规范里的 `directorysizes` 是可有可无的缓存，不写。
-- **Flatpak 里不对**：沙箱的 `XDG_DATA_HOME` 是应用私有的，文件会进到用户看不见的回收站。要改走桌面门户（`org.freedesktop.portal.Trash`），另立一项。
+- **Flatpak 和 Snap**（有 `/.flatpak-info`，或设了环境变量 `SNAP`）：返回 `LNV_ERR_UNSUPPORTED`。沙箱的 `XDG_DATA_HOME` 是应用私有的，文件会进到用户看不见的回收站。要改走桌面门户（`org.freedesktop.portal.Trash`），见 KI-2056。
 
 ## 9. 错误码与上限
 

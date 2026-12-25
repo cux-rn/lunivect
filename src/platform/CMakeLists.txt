@@ -12,6 +12,8 @@ set(LNV_PLATFORM_SOURCES
     single_instance.c
     clipboard_bmp.c
     fs_watch.c
+    folders.c
+    trash.c
     raw_input.c
     backend_host.c)
 if(WIN32)

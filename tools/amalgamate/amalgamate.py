@@ -48,7 +48,8 @@ PROFILES = {
 PUBLIC = {
     "core": ["include/lunivect/core.h"],
     "image": ["include/lunivect/image.h", "include/lunivect/image_provider.h"],
-    "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h", "include/lunivect/media_controls.h", "include/lunivect/fs_watch.h"],
+    "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h", "include/lunivect/media_controls.h", "include/lunivect/fs_watch.h",
+                 "include/lunivect/folders.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
     "render2d": ["include/lunivect/render2d.h"],
     "text": ["include/lunivect/text.h"],
