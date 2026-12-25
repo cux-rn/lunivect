@@ -935,6 +935,7 @@ typedef struct SemReentryState {
 
 typedef struct SemReentryCtrl {
     bool destroy_self;
+    LnvNode destroy;             /* this one, in the next call */
     bool grow_tables;
     uint32_t calls;
     uint32_t grow_tag;
@@ -949,6 +950,12 @@ static void sem_reentry_cb(const LnvWidgetSelf *self, LnvSemantics *io_sem)
     if (g_sem_reentry.destroy_self) {
         g_sem_reentry.destroy_self = false;
         lnv_node_destroy(self->ui, self->node);
+        return;
+    }
+    if (g_sem_reentry.destroy.id != 0u) {
+        const LnvNode gone = g_sem_reentry.destroy;
+        g_sem_reentry.destroy.id = 0u;
+        lnv_node_destroy(self->ui, gone);
         return;
     }
     if (g_sem_reentry.grow_tables) {
@@ -1288,6 +1295,7 @@ typedef struct SemInfoActionReentry_ {
     bool destroy_in_info_virtual;
     bool destroy_in_action_real_fallthrough;
     bool destroy_in_action_virtual;
+    LnvNode instead;             /* what goes in semantic_info, if not the node itself */
 } SemInfoActionReentry_;
 
 static SemInfoActionReentry_ g_sem_ia_reentry;
@@ -1306,7 +1314,7 @@ static LnvResult sem_ia_info(const LnvWidgetSelf *self, uint32_t sub_id, LnvSema
         out_info->base.actions |= LNV_SEM_ACTION_CLICK | LNV_SEM_ACTION_SET_VALUE;
         if (g_sem_ia_reentry.destroy_in_info_real) {
             g_sem_ia_reentry.destroy_in_info_real = false;
-            lnv_node_destroy(self->ui, self->node);
+            lnv_node_destroy(self->ui, g_sem_ia_reentry.instead.id != 0u ? g_sem_ia_reentry.instead : self->node);
         } else if (g_sem_ia_reentry.replace_name_in_info_real) {
             uint32_t i;
             g_sem_ia_reentry.replace_name_in_info_real = false;
@@ -1327,7 +1335,7 @@ static LnvResult sem_ia_info(const LnvWidgetSelf *self, uint32_t sub_id, LnvSema
         out_info->base.actions |= LNV_SEM_ACTION_CLICK;
         if (g_sem_ia_reentry.destroy_in_info_virtual) {
             g_sem_ia_reentry.destroy_in_info_virtual = false;
-            lnv_node_destroy(self->ui, self->node);
+            lnv_node_destroy(self->ui, g_sem_ia_reentry.instead.id != 0u ? g_sem_ia_reentry.instead : self->node);
         }
         return LNV_OK;
     }
@@ -2003,6 +2011,167 @@ static void test_popup_root_visibility_notifies_structure(void)
     lnv_context_destroy(ctx);
 }
 
+/* The container of a control goes while the control is asked: at once, or because something else goes that holds it (`fini` of that
+ * one runs when the question is through). The strings of the answer would be gone with it. */
+static LnvNode g_sem_held;
+static void sem_holder_fini(const LnvWidgetSelf *self)
+{
+    if (g_sem_held.id != 0u) lnv_node_destroy(self->ui, g_sem_held);
+    g_sem_held.id = 0u;
+}
+
+static void test_reentry_semantics_destroy_around(void)
+{
+    static LnvWidgetCallbacks cbs, holds, plain_cbs;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc wc;
+    LnvWidgetClassId plain = 0u, extended = 0u, holder = 0u;
+    int how;
+    memset(&g_sem_reentry, 0, sizeof(g_sem_reentry));
+    memset(&g_sem_ia_reentry, 0, sizeof(g_sem_ia_reentry));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    memset(&plain_cbs, 0, sizeof(plain_cbs));
+    plain_cbs.size = (uint32_t)sizeof(plain_cbs);
+    plain_cbs.semantics = sem_reentry_cb;
+    memset(&wc, 0, sizeof(wc));
+    wc.size = (uint32_t)sizeof(wc);
+    wc.name = "SemAroundWidget";
+    wc.base = "Control";
+    wc.content = LNV_CONTENT_SINGLE;
+    wc.callbacks = &plain_cbs;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wc, &plain) == LNV_OK);
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.semantic_virtual_children = sem_ia_virtual_children;
+    cbs.semantic_info = sem_ia_info;
+    wc.name = "SemInfoAroundWidget";
+    wc.callbacks = &cbs;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wc, &extended) == LNV_OK);
+    memset(&holds, 0, sizeof(holds));
+    holds.size = (uint32_t)sizeof(holds);
+    holds.fini = sem_holder_fini;
+    wc.name = "SemHolder";
+    wc.callbacks = &holds;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wc, &holder) == LNV_OK);
+    for (how = 0; how < 12; ++how) {
+        const int what = how % 6;
+        LnvNode box, w, in, other, gone;
+        LnvRect at;
+        LnvSemantics sem;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, what < 4 ? plain : extended, &w) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &in) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, holder, &other) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(ui, w, LNV_PROP_ACCESSIBLE_NAME, "A name that is long enough to have memory of its own"));
+        LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        if (what == 3) LNV_CHECK_OK(lnv_node_append(ui, w, in));
+        LNV_CHECK_OK(lnv_node_append(ui, box, w));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), other));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+        semex_step(ui, 400.0f, 300.0f, 16000000LL * (how + 1));
+        at = lnv_node_window_bounds(ui, w);
+        gone = how < 6 ? box : other;
+        g_sem_held.id = how < 6 ? 0u : box.id;
+        if (what < 4) g_sem_reentry.destroy = gone;
+        else g_sem_ia_reentry.instead = gone;
+        g_sem_ia_reentry.destroy_in_info_real = what == 4;
+        g_sem_ia_reentry.destroy_in_info_virtual = what == 5;
+        switch (what) {
+        case 0: LNV_CHECK_EQ_INT(lnv_ui_semantics(ui, w, &sem), LNV_ERR_STALE_HANDLE); break;
+        case 1: LNV_CHECK_EQ_INT(lnv_ui_semantic_info(ui, lnv_semantic_id_node(w), &info), LNV_ERR_STALE_HANDLE); break;
+        case 2:
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_hit_test(ui, lnv_vec2(at.x + at.w * 0.5f, at.y + at.h * 0.5f)).node.id, 0u);
+            break;
+        case 3: LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(ui, lnv_semantic_id_node(in)).node.id, 0u); break;
+        default:
+            LNV_CHECK_EQ_INT(lnv_ui_semantic_info(ui, what == 4 ? lnv_semantic_id_node(w) : lnv_semantic_id_virtual(w, 1u), &info),
+                             LNV_ERR_STALE_HANDLE);
+            LNV_CHECK(info.base.name == NULL);
+            break;
+        }
+        LNV_CHECK(!lnv_node_is_valid(ui, w) && !lnv_node_is_valid(ui, box));
+        LNV_CHECK(g_sem_reentry.destroy.id == 0u && !g_sem_ia_reentry.destroy_in_info_real && !g_sem_ia_reentry.destroy_in_info_virtual);
+        LNV_CHECK_EQ_U64(ui->deferred_destroys.count, 0u);
+        g_sem_reentry.destroy.id = 0u;
+        g_sem_held.id = 0u;
+        lnv_node_destroy(ui, box);
+        lnv_node_destroy(ui, other);
+        if (what != 3) lnv_node_destroy(ui, in);
+    }
+    memset(&g_sem_ia_reentry, 0, sizeof(g_sem_ia_reentry));
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+/* A control sets its own strings while it is asked. */
+static void sem_sets_strings(const LnvWidgetSelf *self, LnvSemantics *io_sem)
+{
+    LNV_UNUSED(io_sem);
+    if (!g_sem_reentry.destroy_self) return;
+    g_sem_reentry.destroy_self = false;
+    LNV_CHECK_OK(lnv_node_set_string(self->ui, self->node, LNV_PROP_TEXT, "The new text, which is long enough to have memory of its own"));
+    LNV_CHECK_OK(lnv_node_set_string(self->ui, self->node, LNV_PROP_ACCESSIBLE_DESCRIPTION, "The new description, and it is just as long as the text"));
+}
+static LnvResult sem_info_sets_strings(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *out_info)
+{
+    LNV_UNUSED(sub_id);
+    if (out_info->base.name != NULL) g_sem_reentry.calls++;
+    sem_sets_strings(self, &out_info->base);
+    return LNV_OK;
+}
+
+static void test_reentry_semantics_sets_strings(void)
+{
+    static LnvWidgetCallbacks cbs;
+    static const uint32_t roles[] = { LNV_ROLE_BUTTON, LNV_ROLE_TEXT_FIELD };
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    int how;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    for (how = 0; how < 4; ++how) {
+        const bool field = (how & 1) != 0;
+        char name[32];
+        LnvWidgetClassDesc wc;
+        LnvWidgetClassId cid = 0u;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        LnvNode w;
+        memset(&g_sem_reentry, 0, sizeof(g_sem_reentry));
+        memset(&cbs, 0, sizeof(cbs));
+        cbs.size = (uint32_t)sizeof(cbs);
+        if (how < 2) cbs.semantics = sem_sets_strings;
+        else cbs.semantic_info = sem_info_sets_strings;
+        memset(&wc, 0, sizeof(wc));
+        wc.size = (uint32_t)sizeof(wc);
+        snprintf(name, sizeof(name), "SemSetsStrings%d", how);
+        wc.name = name;
+        wc.base = "Text";
+        wc.semantic_role = roles[field ? 1 : 0];
+        wc.callbacks = &cbs;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wc, &cid) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), w));
+        LNV_CHECK_OK(lnv_node_set_string(ui, w, LNV_PROP_TEXT, "The old text, which is long enough to have memory of its own"));
+        LNV_CHECK_OK(lnv_node_set_string(ui, w, LNV_PROP_ACCESSIBLE_DESCRIPTION, "The old description, and it is just as long as the text"));
+        g_sem_reentry.destroy_self = true;
+        LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(w), &info));
+        LNV_CHECK(!g_sem_reentry.destroy_self);
+        LNV_REQUIRE((field ? info.base.value_text : info.base.name) != NULL && info.base.description != NULL);
+        LNV_CHECK(strncmp(field ? info.base.value_text : info.base.name, "The new text", 12u) == 0);
+        LNV_CHECK(strncmp(info.base.description, "The new description", 19u) == 0);
+        lnv_node_destroy(ui, w);
+    }
+    memset(&g_sem_reentry, 0, sizeof(g_sem_reentry));
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 typedef struct AnnFloodCtx_ {
     LnvNode nodes[10];
     bool done;
@@ -2072,6 +2241,8 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.qa_destroy_many_virtual_children", test_qa_destroy_many_virtual_children},
     {"ui.semantics.ex.qa_announce_dedup_and_overflow_bounded", test_qa_announce_dedup_and_overflow_bounded},
     {"ui.semantics.ex.reentry_semantic_info_and_action_destroy", test_reentry_semantic_info_and_action_destroy},
+    {"ui.semantics.ex.reentry_semantics_destroy_around", test_reentry_semantics_destroy_around},
+    {"ui.semantics.ex.reentry_semantics_sets_strings", test_reentry_semantics_sets_strings},
     {"ui.semantics.ex.prE_set_value_old_string_password_live_and_popup",
      test_prE_set_value_old_string_password_live_and_popup},
     {"ui.semantics.ex.prI_readonly_text_area_live_utf8_password_oom",
