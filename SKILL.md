@@ -1021,7 +1021,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | Module | Headers | Functions | Types |
 |---|---|---|---|
 | `animation` | `lunivect/animation.h` | 59 | 40 |
-| `app` | `lunivect/app.h` | 34 | 17 |
+| `app` | `lunivect/app.h` | 35 | 17 |
 | `audio` | `lunivect/audio.h` | 47 | 38 |
 | `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/date.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h` | 366 | 171 |
 | `ext` | `lunivect/ext/ext.h` | 1 | 0 |
@@ -1031,9 +1031,9 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `image` | `lunivect/image.h`, `lunivect/image_provider.h` | 17 | 18 |
 | `layout` | `lunivect/layout.h` | 16 | 11 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
-| `platform` | `lunivect/fs_watch.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 109 | 59 |
+| `platform` | `lunivect/fs_watch.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 110 | 59 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 47 | 37 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 302 | 163 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 303 | 163 |

@@ -1230,6 +1230,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_app_set_date_language",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_date_language(LnvApp *app, const char *language);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_app_set_menu_model",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model);",
@@ -13989,6 +13995,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_date_style",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_date_style(LnvPlatform *platform, const char *language, LnvDateStyle *out_style, LnvStrBuf *out_text);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_default_text_direction",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvLocaleTextDirection lnv_platform_default_text_direction(LnvPlatform *platform);",
@@ -17646,6 +17658,7 @@
       "headers": [
         "lunivect/ui.h",
         "lunivect/ui_drag.h",
+        "lunivect/ui_pickers.h",
         "lunivect/ui_pro.h",
         "lunivect/ui_widgets.h",
         "lunivect/ui_workbench.h"
@@ -18621,6 +18634,12 @@
           "name": "lnv_ui_draw_drag_image",
           "header": "lunivect/ui_drag.h",
           "signature": "LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size, LnvVec2 *out_hotspot);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_date_style",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_date_style(LnvUi *ui, const LnvDateStyle *style);",
           "stability": "experimental"
         },
         {

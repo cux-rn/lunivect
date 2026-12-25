@@ -248,6 +248,12 @@ typedef struct LnvUiClassHooks_ {
     bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
+/* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
+typedef struct LnvUiDateStyle_ {
+    size_t bytes;                /* of the block */
+    LnvDateStyle style;
+} LnvUiDateStyle_;
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -259,6 +265,7 @@ typedef struct LnvUiClassEntry_ {
     uint32_t semantic_role;
     bool focusable;
     bool uses_builtin_strs;
+    bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
     size_t state_size;
@@ -814,6 +821,10 @@ struct LnvUi {
 #define LNV_UI_BUILTIN_STR_COUNT_ 8u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
+
+    /* How the date controls write dates (ui_date_style.c, RFC-0041 §5); NULL: lnv_date_style_default(). */
+    LnvUiDateStyle_ *date_style;
+    LnvUiDateStyle_ *date_style_next;   /* only between the two steps of setting it */
 
     /* Optional lazy LNV_PROP_TEXT materializer & stale flag registered by TextArea (RFC-0023 §2.1 / §11, 33#19).
      * Avoids per-keystroke whole-document copies and keeps linker dead-stripping intact. */

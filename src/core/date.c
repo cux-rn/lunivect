@@ -336,6 +336,42 @@ LnvDateToken_ lnv_date_pattern_next_(LnvDatePattern_ *p, LnvStr *out_text)
     return LNV_DATE_TOKEN_BAD_;
 }
 
+uint32_t lnv_date_pattern_parts_(const char *pattern)
+{
+    LnvDatePattern_ p;
+    LnvStr text;
+    LnvDateToken_ token;
+    uint32_t parts = 0u;
+    p.at = pattern;
+    p.quoted = false;
+    while ((token = lnv_date_pattern_next_(&p, &text)) != LNV_DATE_TOKEN_END_) {
+        if (token == LNV_DATE_TOKEN_BAD_ || (parts & (1u << token)) != 0u) return 0u;
+        if (token != LNV_DATE_TOKEN_TEXT_) parts |= 1u << token;
+    }
+    return parts;
+}
+
+bool lnv_date_style_string_ok_(uint32_t index, const char *s)
+{
+    const uint32_t month = LNV_DATE_HAS_(MONTH) | LNV_DATE_HAS_(MONTH_NAME), time = LNV_DATE_HAS_(HOUR) | LNV_DATE_HAS_(MINUTE);
+    const size_t len = s != NULL ? strnlen(s, LNV_DATE_STR_MAX_BYTES_ + 1u) : 0u;
+    uint32_t parts;
+    if (s == NULL || len > LNV_DATE_STR_MAX_BYTES_ || !lnv_utf8_validate(s, len, NULL)) return false;
+    if (index < LNV_DATE_STR_DATE_) return true;
+    parts = lnv_date_pattern_parts_(s);
+    if (index == LNV_DATE_STR_DATE_) return parts == (LNV_DATE_HAS_(YEAR) | LNV_DATE_HAS_(MONTH) | LNV_DATE_HAS_(DAY));
+    if (index == LNV_DATE_STR_MONTH_YEAR_) return (parts & ~month) == LNV_DATE_HAS_(YEAR) && (parts & month) != 0u;
+    if (index == LNV_DATE_STR_FULL_DATE_) {
+        return (parts & ~month) == (LNV_DATE_HAS_(YEAR) | LNV_DATE_HAS_(DAY) | LNV_DATE_HAS_(WEEKDAY)) && (parts & month) != 0u;
+    }
+    if (index == LNV_DATE_STR_TIME_SECONDS_) {
+        if ((parts & LNV_DATE_HAS_(SECOND)) == 0u) return false;
+        parts &= ~LNV_DATE_HAS_(SECOND);
+    }
+    /* The clock of 24 hours needs no "am", but may have it. */
+    return parts == time || parts == (time | LNV_DATE_HAS_(AM_PM)) || parts == (LNV_DATE_HAS_(HOUR12) | LNV_DATE_HAS_(MINUTE) | LNV_DATE_HAS_(AM_PM));
+}
+
 LnvResult lnv_date_time_format(LnvDateTime value, const char *pattern, const LnvDateStyle *style, char *buf, size_t cap, size_t *out_len)
 {
     LnvDatePattern_ p;

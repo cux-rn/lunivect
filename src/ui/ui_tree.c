@@ -711,6 +711,7 @@ void lnv_ui_destroy(LnvUi *ui)
             ui->string_override_caps[cursor] = 0u;
         }
     }
+    if (ui->date_style != NULL) lnv_free(alloc, ui->date_style, ui->date_style->bytes, LNV_ALIGNOF(LnvUiDateStyle_));
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uitext_ext_table_destroy_(ui);
     lnv_uival_pool_destroy_(&ui->strings);

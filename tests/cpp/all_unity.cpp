@@ -41,6 +41,7 @@
 #endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/locale.c"
+#include "../../src/platform/date_style.c"
 #include "../../src/platform/system_prefs.c"
 #include "../../src/platform/tray.c"
 #include "../../src/platform/drag_out.c"
@@ -103,6 +104,7 @@
 #  include "../../src/ui/ui_drag.c"
 #  include "../../src/ui/ui_drop.c"
 #  include "../../src/ui/ui_drag_draw.c"
+#  include "../../src/ui/ui_date_style.c"
 #  include "../../src/ui/widgets/widget_common.c"
 #  include "../../src/ui/widgets/widget_basic.c"
 #  include "../../src/ui/widgets/widget_controls.c"

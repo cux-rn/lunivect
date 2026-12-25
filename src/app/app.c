@@ -13,6 +13,7 @@
  */
 #include "lunivect/app.h"
 #include "lunivect/ui_drag.h"
+#include "lunivect/ui_pickers.h"
 #include "app_internal.h"
 #include "../core/os_path.h"
 
@@ -34,6 +35,9 @@ void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desk
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
+/* The two steps of lnv_ui_set_date_style (ui_date_style.c). */
+LnvResult lnv_ui_date_style_prepare_(LnvUi *ui, const LnvDateStyle *style, const char *fn);
+void lnv_ui_date_style_finish_(LnvUi *ui, bool use);
 bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
                                           float *out_top_dip, float *out_left_dip,
                                           float *out_bottom_dip, float *out_right_dip);
@@ -155,6 +159,9 @@ struct LnvApp {
      * without the code (RFC-0040 §12). */
     LnvResult (*enable_drag)(LnvUi *ui, const LnvUiDragHost *host);
     LnvAppDragDropFlags drag_flags;
+    /* lnv_app_apply_date_style_ once lnv_app_set_date_language has been called, for the same reason (RFC-0041 §5). */
+    LnvResult (*apply_date_style)(LnvApp *app, const char *language, LnvWindow *only);
+    char *date_language;          /* NULL: the regional settings of the user */
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -1974,6 +1981,9 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             lnv_app_apply_direction_to_window_(it, dir);
         }
     }
+    if (ev->type == LNV_EVENT_LOCALE_CHANGED && app->apply_date_style != NULL) {
+        (void)app->apply_date_style(app, app->date_language, NULL);   /* fails: the windows keep what they have; it is in the log */
+    }
     if (app->cb.event != NULL) {
         app->depth++;
         handled = app->cb.event(app->cb.user, app, ev);
@@ -2761,6 +2771,7 @@ static void lnv_app_create_undo_(LnvApp *app)
         lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
     }
     if (app->app_name != NULL) lnv_free(app->allocator, app->app_name, app->app_name_len + 1u, 1u);
+    if (app->date_language != NULL) lnv_free(app->allocator, app->date_language, strlen(app->date_language) + 1u, 1u);
     lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
 }
 
@@ -3195,6 +3206,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             r = lnv_ui_create(app->ctx, &ud, &w->ui);
         }
         if (r == LNV_OK && app->enable_drag != NULL) r = app->enable_drag(w->ui, NULL);
+        if (r == LNV_OK && app->apply_date_style != NULL) r = app->apply_date_style(app, app->date_language, w);
         if (r == LNV_OK) {
             lnv_app_sync_window_insets_(w);
             if (!app->has_sys_prefs) lnv_app_refresh_sys_prefs_(app);
@@ -3459,6 +3471,55 @@ LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags)
     }
     app->enable_drag = lnv_ui_enable_drag_drop;
     app->drag_flags = flags;
+    return LNV_OK;
+}
+
+/* Give the date controls of `only`, or of all windows, the style of the system for `language`: all of them or, on error, none. */
+static LnvResult lnv_app_apply_date_style_(LnvApp *app, const char *language, LnvWindow *only)
+{
+    LnvDateStyle style;
+    LnvStrBuf text;
+    LnvWindow *w;
+    LnvResult r;
+    memset(&style, 0, sizeof(style));
+    style.size = (uint32_t)sizeof(style);
+    lnv_strbuf_init(&text, app->allocator);
+    r = lnv_platform_date_style(app->platform, language, &style, &text);
+    if (r == LNV_ERR_NOT_FOUND || r == LNV_ERR_UNSUPPORTED) r = LNV_OK;   /* `style` is the default then, and it is in the log */
+    if (r == LNV_ERR_IO && only != NULL) {   /* no reason to do without the new window */
+        style = *lnv_date_style_default();
+        r = LNV_OK;
+    }
+    for (w = only != NULL ? only : app->windows; r == LNV_OK && w != NULL; w = only != NULL ? NULL : w->next) {
+        if (!w->dead && !w->is_floating_aux && w->ui != NULL) r = lnv_ui_date_style_prepare_(w->ui, &style, "lnv_app_set_date_language");
+    }
+    for (w = only != NULL ? only : app->windows; w != NULL; w = only != NULL ? NULL : w->next) {
+        if (!w->dead && !w->is_floating_aux && w->ui != NULL) lnv_ui_date_style_finish_(w->ui, r == LNV_OK);
+    }
+    lnv_strbuf_destroy(&text);
+    return r;
+}
+
+LnvResult lnv_app_set_date_language(LnvApp *app, const char *language)
+{
+    char *copy = NULL;
+    LnvResult r;
+    LNV_VERIFY_ARG(app != NULL);
+    r = lnv_app_enter_(app, "lnv_app_set_date_language");
+    if (r != LNV_OK) return r;
+    if (language != NULL) {
+        copy = (char *)lnv_alloc(app->allocator, strlen(language) + 1u, 1u);
+        if (copy == NULL) return lnv_context_fail(app->ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_app_set_date_language: out of memory");
+        memcpy(copy, language, strlen(language) + 1u);
+    }
+    r = lnv_app_apply_date_style_(app, copy, NULL);
+    if (r != LNV_OK) {
+        if (copy != NULL) lnv_free(app->allocator, copy, strlen(copy) + 1u, 1u);
+        return r;
+    }
+    if (app->date_language != NULL) lnv_free(app->allocator, app->date_language, strlen(app->date_language) + 1u, 1u);
+    app->date_language = copy;
+    app->apply_date_style = lnv_app_apply_date_style_;
     return LNV_OK;
 }
 

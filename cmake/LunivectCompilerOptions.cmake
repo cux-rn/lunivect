@@ -90,8 +90,9 @@ function(lnv_configure_section_gc)
 endfunction()
 
 # lnv_test_drag_zero_link(<target> [EXPECT_PRESENT])
-#   A test that the program was linked without the code of drag and drop, which it does not turn on (RFC-0040 §12);
-#   with EXPECT_PRESENT that it is there. Only builds that remove unused functions can tell.
+#   A test that the program was linked without the code of drag and drop, which it does not turn on (RFC-0040 §12), and
+#   without the controls that choose dates (RFC-0041 §11); with EXPECT_PRESENT that all of it is there. Only builds that
+#   remove unused functions can tell.
 function(lnv_test_drag_zero_link target)
     if(NOT LNV_BUILD_TESTS OR NOT LNV_DEAD_STRIP OR ANDROID OR LNV_SANITIZE OR NOT CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
         return()
