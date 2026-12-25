@@ -23,6 +23,7 @@
 #include "lunivect/core/log.h"
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
+#include "lunivect/core/date.h"
 #include "lunivect/core/fs.h"
 #include "lunivect/core/files.h"
 #include "lunivect/core/url.h"

@@ -8,6 +8,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_drag_zero_link as guard
 
 MSVC = " 0001:00004000       lnv_ui_create              0000000140005000 f   lunivect_ui:ui_tree.c.obj\n"
+MSVC_DATE = " 0001:00006000       lnv_platform_date_style    0000000140007000 f   lunivect_platform:date_style.c.obj\n"
 MSVC_DRAG = " 0001:00005000       lnv_uidrag_step_           0000000140006000 f   lunivect_ui:ui_drag.c.obj\n"
 GNU_GONE = (
     "Archive member included to satisfy reference by file (symbol)\n\n"
@@ -23,14 +24,25 @@ class TestCheckDragZeroLink(unittest.TestCase):
     def test_absent(self):
         for text in (MSVC, GNU_GONE, APPLE_GONE):
             self.assertEqual(guard.check(text, False), [])
-            self.assertEqual(len(guard.check(text, True)), 1)
+            self.assertEqual(len(guard.check(text, True)), len(guard.PARTS))
 
     def test_present(self):
         gnu = GNU_GONE + " .text.lnv_uidrag_step_\n                0x0000000000402000      0x1f2 libui.a(ui_drag.c.o)\n"
         apple = APPLE_GONE.replace("\n# Dead", "0x100002000\t0x00000100\t[  9] _lnv_uidrag_step_\n\n# Dead")
         for text in (MSVC + MSVC_DRAG, gnu, apple):
             self.assertIn("lnv_uidrag_step_", guard.check(text, False)[0])
-            self.assertEqual(guard.check(text, True), [])
+            self.assertEqual(len(guard.check(text, False)), 1)
+            self.assertEqual(guard.check(text, True), ["no name of choosing dates is in the map of a program that uses it"])
+        self.assertEqual(guard.check(MSVC + MSVC_DRAG + MSVC_DATE, True), [])
+
+    def test_each_part_by_itself(self):
+        self.assertEqual(guard.check(MSVC + MSVC_DATE, False),
+                         ["choosing dates is linked into a program that does not use it: lnv_platform_date_style"])
+        self.assertEqual(guard.check(MSVC + MSVC_DATE, True), ["no name of drag and drop is in the map of a program that uses it"])
+        for name in ("lnv_date_time_format", "lnv_uidate_copy_", "lnv_wcal_measure_", "lnv_wdtp_key_", "lnv_calendar_set_date"):
+            self.assertEqual(len(guard.check(MSVC + MSVC_DATE.replace("lnv_platform_date_style", name), False)), 1, name)
+        for name in ("lnv_app_set_date_language_x", "lnv_update_", "xlnv_date_is_valid"):   # not these
+            self.assertEqual(guard.check(MSVC + MSVC_DATE.replace("lnv_platform_date_style", name), False), [], name)
 
     def test_wrong_map(self):
         for present in (False, True):

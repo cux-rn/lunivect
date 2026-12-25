@@ -33,6 +33,7 @@ typedef struct LnvWin32SysPrefs_ {
     uint32_t wake_type;
     LnvAtomicU32 alive;
     LnvAtomicU32 dirty;
+    LnvAtomicU32 locale_changed;
 } LnvWin32SysPrefs_;
 
 static const WCHAR LNV_WIN32_SYSPREFS_CLASS_[] = L"LunivectSysPrefsListener";
@@ -45,6 +46,10 @@ static LRESULT CALLBACK lnv_win32_sysprefs_wndproc_(HWND hwnd, UINT msg, WPARAM 
     LnvWin32SysPrefs_ *st = (LnvWin32SysPrefs_ *)(uintptr_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (st != NULL && (msg == WM_SETTINGCHANGE || msg == WM_DWMCOLORIZATIONCOLORCHANGED)) {
         lnv_atomic_store_u32(&st->dirty, 1u, LNV_ORDER_RELEASE);
+        /* The regional settings: Windows says so several times for one change. */
+        if (msg == WM_SETTINGCHANGE && lParam != 0 && lstrcmpiW((LPCWSTR)(uintptr_t)lParam, L"intl") == 0) {
+            lnv_atomic_store_u32(&st->locale_changed, 1u, LNV_ORDER_RELEASE);
+        }
         if (lnv_atomic_load_u32(&st->alive, LNV_ORDER_ACQUIRE) != 0u && st->wake_type != 0u) {
             SDL_Event e;
             SDL_zero(e);
@@ -145,6 +150,13 @@ bool lnv_win32_system_prefs_take_dirty_(void *state)
     LnvWin32SysPrefs_ *st = (LnvWin32SysPrefs_ *)state;
     if (st == NULL) return false;
     return lnv_atomic_exchange_u32(&st->dirty, 0u, LNV_ORDER_ACQ_REL) != 0u;
+}
+
+bool lnv_win32_system_prefs_take_locale_changed_(void *state)
+{
+    LnvWin32SysPrefs_ *st = (LnvWin32SysPrefs_ *)state;
+    if (st == NULL) return false;
+    return lnv_atomic_exchange_u32(&st->locale_changed, 0u, LNV_ORDER_ACQ_REL) != 0u;
 }
 
 LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out)

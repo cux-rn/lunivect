@@ -215,6 +215,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    (void)lnv_app_set_date_language(ga.app, NULL); /* dates as the user has them; without it, ISO 8601 */
     for (w = 0u; w < init_windows; ++w) {
         LnvGalleryPageId page = (w == 0u) ? ga.initial_page : (LnvGalleryPageId)(w % (uint32_t)LNV_GAL_PAGE_COUNT);
         if (!gal_app_open_window(&ga, page)) break;

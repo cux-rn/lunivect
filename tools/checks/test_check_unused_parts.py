@@ -20,6 +20,7 @@ MSVC_USED = MSVC_UNUSED + """\
  0001:00000e00       lnv_fs_write_all           0000000140001e00 f   lunivect_core:files_save.c.obj
  0001:00000f00       lnv_fs_copy_file           0000000140001f00 f   lunivect_core:files_copy.c.obj
  0001:00001000       lnv_fs_remove_tree         0000000140002000 f   lunivect_core:files_tree.c.obj
+ 0001:00001100       lnv_date_time_format       0000000140002100 f   lunivect_core:date.c.obj
 """
 # GNU ld opened the object files for a function that was thrown away afterwards.
 GNU_UNUSED = """\
@@ -64,6 +65,8 @@ GNU_USED = GNU_UNUSED + """\
                 0x0000000000001c50      0x100 liblunivect_core.a(files_copy.c.o)
  .text.lnv_fs_remove_tree
                 0x0000000000001d50      0x100 liblunivect_core.a(files_tree.c.o)
+ .text.lnv_date_time_format
+                0x0000000000001e50      0x100 liblunivect_core.a(date.c.o)
 """
 APPLE_UNUSED = """\
 # Symbols:
@@ -85,6 +88,7 @@ APPLE_USED = """\
 0x100004930\t0x00000100\t[  9] _lnv_os_resolve_
 0x100004A30\t0x00000100\t[ 10] _lnv_fs_copy_file
 0x100004B30\t0x00000100\t[ 11] _lnv_fs_remove_tree
+0x100004C30\t0x00000100\t[ 12] _lnv_date_time_format
 """ + APPLE_UNUSED
 
 

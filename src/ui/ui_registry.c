@@ -58,6 +58,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"ToolBar", LNV_WIDGET_TOOL_BAR},
     {"CommandPalette", LNV_WIDGET_COMMAND_PALETTE},
     {"MenuBar", LNV_WIDGET_MENU_BAR},
+    {"Calendar", LNV_WIDGET_CALENDAR},
+    {"DateTimePicker", LNV_WIDGET_DATE_TIME_PICKER},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -224,6 +226,18 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"dropActions", LNV_PROP_DROP_ACTIONS},
     {"canReorder", LNV_PROP_CAN_REORDER},
     {"dropPlaces", LNV_PROP_DROP_PLACES},
+    {"date", LNV_PROP_DATE},
+    {"firstDayOfWeek", LNV_PROP_FIRST_DAY_OF_WEEK},
+    {"maxDate", LNV_PROP_MAX_DATE},
+    {"minDate", LNV_PROP_MIN_DATE},
+    {"showWeekNumbers", LNV_PROP_SHOW_WEEK_NUMBERS},
+    {"today", LNV_PROP_TODAY},
+    {"allowEmpty", LNV_PROP_ALLOW_EMPTY},
+    {"dateTime", LNV_PROP_DATE_TIME},
+    {"maxDateTime", LNV_PROP_MAX_DATE_TIME},
+    {"minDateTime", LNV_PROP_MIN_DATE_TIME},
+    {"parts", LNV_PROP_PARTS},
+    {"showSeconds", LNV_PROP_SHOW_SECONDS},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -950,9 +964,10 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc 
         if (c != NULL &&
             (c->id == LNV_WIDGET_TEXT_FIELD || c->id == LNV_WIDGET_TEXT_AREA ||
              c->id == LNV_WIDGET_COMBO_BOX || c->id == LNV_WIDGET_TOAST ||
-             c->id == LNV_WIDGET_SPIN_BOX)) {
+             c->id == LNV_WIDGET_SPIN_BOX || c->id == LNV_WIDGET_CALENDAR || c->id == LNV_WIDGET_DATE_TIME_PICKER)) {
             LnvUiClassEntry_ *entry = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot);
             entry->uses_builtin_strs = true;
+            entry->uses_date_style = c->id == LNV_WIDGET_CALENDAR || c->id == LNV_WIDGET_DATE_TIME_PICKER;
         }
     }
     return r;

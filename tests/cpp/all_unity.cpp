@@ -41,6 +41,7 @@
 #endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/locale.c"
+#include "../../src/platform/date_style.c"
 #include "../../src/platform/system_prefs.c"
 #include "../../src/platform/tray.c"
 #include "../../src/platform/drag_out.c"
@@ -103,6 +104,7 @@
 #  include "../../src/ui/ui_drag.c"
 #  include "../../src/ui/ui_drop.c"
 #  include "../../src/ui/ui_drag_draw.c"
+#  include "../../src/ui/ui_date_style.c"
 #  include "../../src/ui/ui_reorder.c"
 #  include "../../src/ui/ui_list_move.c"
 #  include "../../src/ui/widgets/widget_common.c"
@@ -115,6 +117,8 @@
 #  include "../../src/ui/widgets/widget_menu.c"
 #  include "../../src/ui/widgets/widget_dialog.c"
 #  include "../../src/ui/widgets/widget_tab_view.c"
+#  include "../../src/ui/widgets/widget_calendar.c"
+#  include "../../src/ui/widgets/widget_date_time_picker.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

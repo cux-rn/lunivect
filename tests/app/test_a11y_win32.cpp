@@ -29,6 +29,9 @@
  *        Password, ScrollView, ListView 200 rows + SizeOfSet/PositionInSet, SplitView virtual Thumb,
  *        TabView virtual TabItem + ElementFromPoint, MenuItem submenu ExpandCollapse, LiveSetting,
  *        Image, Canvas).
+ *   7. a11y.win32.date_controls:
+ *        The same with a window that is never shown: the name, the selection and the disabled state of the days of
+ *        a Calendar, and the value, the text and the list of a DateTimePicker (RFC-0041 §10.3).
  */
 #if defined(_WIN32)
 
@@ -51,6 +54,7 @@
 #include <string.h>
 
 #include "a11y_win32_internal.h"
+#include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
 extern "C" {
 #include "lnv_test.h"
@@ -3396,6 +3400,270 @@ static void test_a11y_workbench_toolbar_statusbar(void)
     OleUninitialize();
 }
 
+/* ---- Dates (RFC-0041 §10.3) -------------------------------------------------------------------------------- */
+
+struct DateClientArgs {
+    HWND     hwnd;
+    HANDLE   done_event;
+    HRESULT  last_hr;
+    /* a day of the calendar */
+    bool     found_chosen, chosen_selected, chosen_enabled;
+    bool     found_today;
+    bool     found_disabled, disabled_enabled, disabled_refused, disabled_selected;
+    bool     found_other, other_selected_before, other_select_ok, other_selected, chosen_selected_after;
+    int      selection_count;
+    /* the box */
+    bool     found_box, value_ok, value_set, value_after_ok, rubbish_refused, text_ok, expanded, collapsed;
+    wchar_t  value[64], value_after[64], text[64];
+};
+
+static bool date_day_is_selected(IUIAutomationElement *el)
+{
+    IUIAutomationSelectionItemPattern *si = nullptr;
+    BOOL on = FALSE;
+    if (SUCCEEDED(el->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                          reinterpret_cast<void **>(&si))) &&
+        si != nullptr) {
+        (void)si->get_CurrentIsSelected(&on);
+        si->Release();
+    }
+    return on == TRUE;
+}
+
+static bool date_day_select(IUIAutomationElement *el)
+{
+    IUIAutomationSelectionItemPattern *si = nullptr;
+    HRESULT hr = E_FAIL;
+    if (SUCCEEDED(el->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern,
+                                          reinterpret_cast<void **>(&si))) &&
+        si != nullptr) {
+        hr = si->Select();
+        si->Release();
+    }
+    return SUCCEEDED(hr);
+}
+
+static void date_take_bstr(BSTR s, wchar_t *out, size_t cap)
+{
+    if (s != nullptr) (void)wcsncpy_s(out, cap, s, _TRUNCATE);
+    SysFreeString(s);
+}
+
+static DWORD WINAPI date_uia_client_thread(LPVOID param)
+{
+    DateClientArgs *a = static_cast<DateClientArgs *>(param);
+    IUIAutomation *uia = nullptr;
+    IUIAutomationElement *root = nullptr;
+    bool init_ok = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+
+    a->last_hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation,
+                                  reinterpret_cast<void **>(&uia));
+    if (SUCCEEDED(a->last_hr) && uia != nullptr) a->last_hr = uia->ElementFromHandle(a->hwnd, &root);
+    if (FAILED(a->last_hr) || root == nullptr) goto done;
+
+    if (IUIAutomationElement *cal = find_by_ct_and_name(uia, root, UIA_ListControlTypeId, L"December 2026")) {
+        IUIAutomationElement *chosen = find_by_ct_and_name(uia, cal, UIA_ListItemControlTypeId, L"Friday, 25 December 2026");
+        IUIAutomationElement *other = find_by_ct_and_name(uia, cal, UIA_ListItemControlTypeId, L"Thursday, 24 December 2026");
+        IUIAutomationElement *off = find_by_ct_and_name(uia, cal, UIA_ListItemControlTypeId, L"Saturday, 26 December 2026");
+        IUIAutomationElement *today = find_by_ct_and_name(uia, cal, UIA_ListItemControlTypeId, L"Wednesday, 23 December 2026, Today");
+        BOOL on = FALSE;
+        a->found_chosen = chosen != nullptr;
+        a->found_other = other != nullptr;
+        a->found_disabled = off != nullptr;
+        a->found_today = today != nullptr;
+        if (chosen != nullptr) {
+            a->chosen_selected = date_day_is_selected(chosen);
+            a->chosen_enabled = SUCCEEDED(chosen->get_CurrentIsEnabled(&on)) && on == TRUE;
+        }
+        if (off != nullptr) {
+            a->disabled_enabled = SUCCEEDED(off->get_CurrentIsEnabled(&on)) && on == TRUE;
+            a->disabled_refused = !date_day_select(off);
+            a->disabled_selected = date_day_is_selected(off);
+        }
+        if (other != nullptr) {
+            a->other_selected_before = date_day_is_selected(other);
+            a->other_select_ok = date_day_select(other);
+            a->other_selected = date_day_is_selected(other);
+            if (chosen != nullptr) a->chosen_selected_after = date_day_is_selected(chosen);
+        }
+        {
+            IUIAutomationSelectionPattern *sp = nullptr;
+            IUIAutomationElementArray *arr = nullptr;
+            if (SUCCEEDED(cal->GetCurrentPatternAs(UIA_SelectionPatternId, IID_IUIAutomationSelectionPattern,
+                                                   reinterpret_cast<void **>(&sp))) &&
+                sp != nullptr) {
+                if (SUCCEEDED(sp->GetCurrentSelection(&arr)) && arr != nullptr) {
+                    (void)arr->get_Length(&a->selection_count);
+                    arr->Release();
+                }
+                sp->Release();
+            }
+        }
+        if (chosen != nullptr) chosen->Release();
+        if (other != nullptr) other->Release();
+        if (off != nullptr) off->Release();
+        if (today != nullptr) today->Release();
+        cal->Release();
+    }
+
+    if (IUIAutomationElement *box = find_by_ct_and_name(uia, root, UIA_EditControlTypeId, L"When")) {
+        IUIAutomationValuePattern *vp = nullptr;
+        IUIAutomationTextPattern *tp = nullptr;
+        IUIAutomationExpandCollapsePattern *ec = nullptr;
+        a->found_box = true;
+        if (SUCCEEDED(box->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern,
+                                               reinterpret_cast<void **>(&vp))) &&
+            vp != nullptr) {
+            BSTR s = nullptr;
+            BSTR good = SysAllocString(L"2026-07-08");
+            BSTR bad = SysAllocString(L"next week");
+            a->value_ok = SUCCEEDED(vp->get_CurrentValue(&s));
+            date_take_bstr(s, a->value, 64u);
+            a->rubbish_refused = FAILED(vp->SetValue(bad));
+            a->value_set = SUCCEEDED(vp->SetValue(good));
+            s = nullptr;
+            a->value_after_ok = SUCCEEDED(vp->get_CurrentValue(&s));
+            date_take_bstr(s, a->value_after, 64u);
+            SysFreeString(good);
+            SysFreeString(bad);
+            vp->Release();
+        }
+        if (SUCCEEDED(box->GetCurrentPatternAs(UIA_TextPatternId, IID_IUIAutomationTextPattern,
+                                               reinterpret_cast<void **>(&tp))) &&
+            tp != nullptr) {
+            IUIAutomationTextRange *rg = nullptr;
+            if (SUCCEEDED(tp->get_DocumentRange(&rg)) && rg != nullptr) {
+                BSTR s = nullptr;
+                a->text_ok = SUCCEEDED(rg->GetText(-1, &s));
+                date_take_bstr(s, a->text, 64u);
+                rg->Release();
+            }
+            tp->Release();
+        }
+        if (SUCCEEDED(box->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, IID_IUIAutomationExpandCollapsePattern,
+                                               reinterpret_cast<void **>(&ec))) &&
+            ec != nullptr) {
+            ExpandCollapseState s0 = ExpandCollapseState_LeafNode, s1 = ExpandCollapseState_LeafNode;
+            if (SUCCEEDED(ec->get_CurrentExpandCollapseState(&s0)) && s0 == ExpandCollapseState_Collapsed &&
+                SUCCEEDED(ec->Expand()) && SUCCEEDED(ec->get_CurrentExpandCollapseState(&s1))) {
+                a->expanded = s1 == ExpandCollapseState_Expanded;
+            }
+            if (SUCCEEDED(ec->Collapse()) && SUCCEEDED(ec->get_CurrentExpandCollapseState(&s1))) {
+                a->collapsed = s1 == ExpandCollapseState_Collapsed;
+            }
+            ec->Release();
+        }
+        box->Release();
+    }
+
+done:
+    if (root != nullptr) root->Release();
+    if (uia != nullptr) uia->Release();
+    if (init_ok) CoUninitialize();
+    SetEvent(a->done_event);
+    return 0;
+}
+
+static LnvCalendarDayFlags date_day_flags(void *user, LnvDate date)
+{
+    (void)user;
+    return date.month == 12u && date.day == 26u ? LNV_CALENDAR_DAY_DISABLED : 0u;
+}
+
+static void test_a11y_date_controls(void)
+{
+    ensure_uia_outer_sta();
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_date_time_picker(ui) == LNV_OK);   /* registers Calendar too */
+    HWND hwnd = create_test_hwnd(20, 20, 480, 360, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    LnvNode col = {0u}, cal = {0u}, box = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_CALENDAR, &cal) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DATE_TIME_PICKER, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, cal, LNV_PROP_TODAY, "2026-12-23"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, cal, LNV_PROP_DATE, "2026-12-25"));
+    LNV_CHECK_OK(lnv_calendar_set_day_flags(ui, cal, date_day_flags, nullptr));
+    LNV_CHECK_OK(lnv_node_set_string(ui, box, LNV_PROP_ACCESSIBLE_NAME, "When"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, box, LNV_PROP_DATE_TIME, "2026-12-25"));
+    LNV_CHECK_OK(lnv_node_append(ui, col, cal));
+    LNV_CHECK_OK(lnv_node_append(ui, col, box));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+    int64_t t = 16000000LL;
+    prI_step_frame(ui, 480.0f, 360.0f, t);
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(bridge));
+
+    DateClientArgs a = {};
+    a.hwnd = hwnd;
+    a.done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    LNV_REQUIRE(a.done_event != nullptr);
+    HANDLE th = CreateThread(nullptr, 0, date_uia_client_thread, &a, 0, nullptr);
+    LNV_REQUIRE(th != nullptr);
+    HANDLE both[2] = {a.done_event, th};
+    bool finished = false;
+    for (ULONGLONG start = GetTickCount64(); GetTickCount64() - start < 25000u;) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        t += 16000000LL;
+        prI_step_frame(ui, 480.0f, 360.0f, t);
+        if (WaitForMultipleObjects(2u, both, TRUE, 0u) == WAIT_OBJECT_0) {
+            finished = true;
+            break;
+        }
+        (void)MsgWaitForMultipleObjects(1u, &th, FALSE, 20u, QS_ALLINPUT);
+    }
+    LNV_REQUIRE(finished);   /* otherwise the thread still uses `a` */
+    CloseHandle(th);
+    CloseHandle(a.done_event);
+    if (FAILED(a.last_hr)) printf("IUIAutomation: 0x%08lx\n", static_cast<unsigned long>(a.last_hr));
+    LNV_CHECK(SUCCEEDED(a.last_hr));
+
+    LNV_CHECK(a.found_chosen);
+    LNV_CHECK(a.chosen_selected);
+    LNV_CHECK(a.chosen_enabled);
+    LNV_CHECK(a.found_today);
+    LNV_CHECK(a.found_disabled);
+    LNV_CHECK(!a.disabled_enabled);
+    LNV_CHECK(a.disabled_refused);
+    LNV_CHECK(!a.disabled_selected);
+    LNV_CHECK(a.found_other);
+    LNV_CHECK(!a.other_selected_before);
+    LNV_CHECK(a.other_select_ok);
+    LNV_CHECK(a.other_selected);
+    LNV_CHECK(!a.chosen_selected_after);
+    LNV_CHECK_EQ_INT(a.selection_count, 1);
+    LnvDate now = {};
+    LNV_CHECK_OK(lnv_calendar_get_date(ui, cal, &now));
+    LNV_CHECK(now.year == 2026 && now.month == 12u && now.day == 24u);
+
+    LNV_CHECK(a.found_box);
+    LNV_CHECK(a.value_ok);
+    LNV_CHECK(wcscmp(a.value, L"2026-12-25") == 0);
+    LNV_CHECK(a.rubbish_refused);
+    LNV_CHECK(a.value_set);
+    LNV_CHECK(a.value_after_ok);
+    LNV_CHECK(wcscmp(a.value_after, L"2026-07-08") == 0);
+    LNV_CHECK(a.text_ok);
+    LNV_CHECK(wcscmp(a.text, L"2026-07-08") == 0);
+    LNV_CHECK(a.expanded);
+    LNV_CHECK(a.collapsed);
+
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -3415,6 +3683,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.prI_fixes", test_a11y_prI_fixes},
     {"a11y.win32.prI_2000_children_traverse_and_destroy", test_a11y_prI_2000_children_traverse_and_destroy},
     {"a11y.win32.workbench_toolbar_statusbar", test_a11y_workbench_toolbar_statusbar},
+    {"a11y.win32.date_controls", test_a11y_date_controls},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

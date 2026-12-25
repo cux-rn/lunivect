@@ -1230,6 +1230,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_app_set_date_language",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_date_language(LnvApp *app, const char *language);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_app_set_menu_model",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model);",
@@ -2167,6 +2173,7 @@
         "lunivect/core/color_ops.h",
         "lunivect/core/containers.h",
         "lunivect/core/context.h",
+        "lunivect/core/date.h",
         "lunivect/core/diag.h",
         "lunivect/core/event.h",
         "lunivect/core/file_path.h",
@@ -2636,6 +2643,90 @@
           "header": "lunivect/core/context.h",
           "signature": "LNV_API uint32_t lnv_context_next_id(LnvContext *ctx);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_date_is_valid",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API bool lnv_date_is_valid(LnvDate date);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_time_is_valid",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API bool lnv_time_is_valid(LnvTime time);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_days_in_month",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API uint32_t lnv_date_days_in_month(int32_t year, uint32_t month);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_weekday",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvWeekday lnv_date_weekday(LnvDate date);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_add_days",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvResult lnv_date_add_days(LnvDate date, int32_t days, LnvDate *out_date);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_add_months",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvResult lnv_date_add_months(LnvDate date, int32_t months, LnvDate *out_date);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_compare",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API int lnv_date_time_compare(LnvDateTime a, LnvDateTime b);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_days_between",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API int32_t lnv_date_days_between(LnvDate from, LnvDate to);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_iso_week",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API uint32_t lnv_date_iso_week(LnvDate date, int32_t *out_year);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_parse",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvResult lnv_date_time_parse(const char *text, size_t len, LnvDateTime *out_value, LnvDateParts *out_parts);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_to_iso",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvResult lnv_date_time_to_iso(LnvDateTime value, LnvDateParts parts, char *buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_now",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvResult lnv_date_time_now(LnvDateTime *out_now);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_style_default",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API const LnvDateStyle *lnv_date_style_default(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_format",
+          "header": "lunivect/core/date.h",
+          "signature": "LNV_API LnvResult lnv_date_time_format(LnvDateTime value, const char *pattern, const LnvDateStyle *style, char *buf, size_t cap, size_t *out_len);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_diag_counter_register",
@@ -4484,6 +4575,36 @@
           "stability": "stable"
         },
         {
+          "name": "LnvDate",
+          "header": "lunivect/core/date.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTime",
+          "header": "lunivect/core/date.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDateTime",
+          "header": "lunivect/core/date.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvWeekday",
+          "header": "lunivect/core/date.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDateParts",
+          "header": "lunivect/core/date.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDateStyle",
+          "header": "lunivect/core/date.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvDiagCounter",
           "header": "lunivect/core/diag.h",
           "stability": "stable"
@@ -5449,6 +5570,78 @@
           "header": "lunivect/core/context.h",
           "value": "0x8u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_DATE_MIN_YEAR",
+          "header": "lunivect/core/date.h",
+          "value": "1",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DATE_MAX_YEAR",
+          "header": "lunivect/core/date.h",
+          "value": "9999",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WEEKDAY_SUNDAY",
+          "header": "lunivect/core/date.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WEEKDAY_MONDAY",
+          "header": "lunivect/core/date.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WEEKDAY_TUESDAY",
+          "header": "lunivect/core/date.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WEEKDAY_WEDNESDAY",
+          "header": "lunivect/core/date.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WEEKDAY_THURSDAY",
+          "header": "lunivect/core/date.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WEEKDAY_FRIDAY",
+          "header": "lunivect/core/date.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WEEKDAY_SATURDAY",
+          "header": "lunivect/core/date.h",
+          "value": "6u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DATE_PARTS_DATE",
+          "header": "lunivect/core/date.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DATE_PARTS_TIME",
+          "header": "lunivect/core/date.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DATE_PARTS_SECONDS",
+          "header": "lunivect/core/date.h",
+          "value": "0x4u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_DIAG_MAX_COUNTERS",
@@ -13952,6 +14145,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_date_style",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_date_style(LnvPlatform *platform, const char *language, LnvDateStyle *out_style, LnvStrBuf *out_text);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_default_text_direction",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvLocaleTextDirection lnv_platform_default_text_direction(LnvPlatform *platform);",
@@ -17666,6 +17865,7 @@
       "headers": [
         "lunivect/ui.h",
         "lunivect/ui_drag.h",
+        "lunivect/ui_pickers.h",
         "lunivect/ui_pro.h",
         "lunivect/ui_widgets.h",
         "lunivect/ui_workbench.h"
@@ -18656,6 +18856,48 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_ui_set_date_style",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_date_style(LnvUi *ui, const LnvDateStyle *style);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_calendar_set_day_flags",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_calendar_set_day_flags(LnvUi *ui, LnvNode node, LnvCalendarDayFlagsFn fn, void *user);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_calendar_days_changed",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_calendar_days_changed(LnvUi *ui, LnvNode node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_calendar_set_date",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_calendar_set_date(LnvUi *ui, LnvNode node, const LnvDate *date);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_calendar_get_date",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *out_date);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_picker_set_value",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_date_time_picker_set_value(LnvUi *ui, LnvNode node, const LnvDateTime *value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_picker_get_value",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_date_time_picker_get_value(const LnvUi *ui, LnvNode node, LnvDateTime *out_value, bool *out_has_value);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_text_area_set_text",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);",
@@ -19028,6 +19270,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_register_widget_calendar",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_calendar(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_canvas",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_canvas(LnvUi *ui);",
@@ -19055,6 +19303,12 @@
           "name": "lnv_ui_register_widget_command_palette",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_register_widget_date_time_picker",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui);",
           "stability": "experimental"
         },
         {
@@ -20030,6 +20284,16 @@
         {
           "name": "LnvUiDragHost",
           "header": "lunivect/ui_drag.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCalendarDayFlags",
+          "header": "lunivect/ui_pickers.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCalendarDayFlagsFn",
+          "header": "lunivect/ui_pickers.h",
           "stability": "experimental"
         },
         {
@@ -21827,6 +22091,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_TODAY",
+          "header": "lunivect/ui.h",
+          "value": "12u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_PREVIOUS",
+          "header": "lunivect/ui.h",
+          "value": "13u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_NEXT",
+          "header": "lunivect/ui.h",
+          "value": "14u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
@@ -22034,6 +22316,36 @@
           "name": "LNV_DRAG_OVER_DWELL",
           "header": "lunivect/ui_drag.h",
           "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CALENDAR_DAY_DISABLED",
+          "header": "lunivect/ui_pickers.h",
+          "value": "0x01u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CALENDAR_DAY_MARKED",
+          "header": "lunivect/ui_pickers.h",
+          "value": "0x02u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CALENDAR_DAY_IN_RANGE",
+          "header": "lunivect/ui_pickers.h",
+          "value": "0x04u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CALENDAR_DAY_RANGE_START",
+          "header": "lunivect/ui_pickers.h",
+          "value": "0x08u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_CALENDAR_DAY_RANGE_END",
+          "header": "lunivect/ui_pickers.h",
+          "value": "0x10u",
           "stability": "experimental"
         },
         {
@@ -22526,6 +22838,18 @@
           "name": "LNV_WIDGET_MENU_BAR",
           "header": "lunivect/ui_widgets.h",
           "value": "45u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_CALENDAR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "46u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_DATE_TIME_PICKER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "47u",
           "stability": "stable"
         },
         {
@@ -23519,6 +23843,78 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_DATE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "166u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK",
+          "header": "lunivect/ui_widgets.h",
+          "value": "167u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAX_DATE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "168u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MIN_DATE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "169u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_WEEK_NUMBERS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "170u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TODAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "171u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ALLOW_EMPTY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "172u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "173u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAX_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "174u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MIN_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "175u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "176u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_SECONDS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "177u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -23618,6 +24014,54 @@
           "name": "LNV_PROP_DROP_PLACES_BOTH",
           "header": "lunivect/ui_widgets.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_AUTO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_SUNDAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_MONDAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_TUESDAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_WEDNESDAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_THURSDAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_FRIDAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FIRST_DAY_OF_WEEK_SATURDAY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "7u",
           "stability": "stable"
         },
         {
@@ -23738,6 +24182,24 @@
           "name": "LNV_PROP_ORIENTATION_VERTICAL",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS_DATE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
           "stability": "stable"
         },
         {

@@ -24,6 +24,7 @@ set(LNV_CORE_SOURCES
     thread.c
     job.c
     time.c
+    date.c
     fs.c
     pak.c
     json_read.c
