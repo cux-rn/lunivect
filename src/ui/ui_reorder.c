@@ -14,12 +14,13 @@
 
 const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n)
 {
-    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
-    if (cls != NULL && cls->id == LNV_WIDGET_LIST_VIEW) return &lnv_uidrag_rows_list_view_;
-    if (cls != NULL && cls->id == LNV_WIDGET_TABLE_VIEW) return &lnv_uidrag_rows_table_view_;
-    if (cls != NULL && cls->id == LNV_WIDGET_TREE_VIEW) return &lnv_uidrag_rows_tree_view_;
-    if (cls != NULL && cls->id == LNV_WIDGET_TAB_VIEW) return &lnv_uidrag_rows_tab_view_;
-    return NULL;
+    switch (lnv_ui_kind_(ui, n)) {
+    case LNV_WIDGET_LIST_VIEW: return &lnv_uidrag_rows_list_view_;
+    case LNV_WIDGET_TABLE_VIEW: return &lnv_uidrag_rows_table_view_;
+    case LNV_WIDGET_TREE_VIEW: return &lnv_uidrag_rows_tree_view_;
+    case LNV_WIDGET_TAB_VIEW: return &lnv_uidrag_rows_tab_view_;
+    default: return NULL;
+    }
 }
 
 static void lnv_uidrag_info_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvUiRows_ *out)
@@ -102,7 +103,7 @@ static uint32_t lnv_uidrag_tab_of_(const LnvUi *ui, const LnvUiNode_ *n, const L
 static uint64_t lnv_uidrag_key_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRows_ *rows, uint32_t row)
 {
     const LnvListModel *m = rows->model;
-    if (n->widget_id == LNV_WIDGET_TAB_VIEW) return lnv_uidrag_page_(ui, n, row);
+    if (lnv_ui_kind_(ui, n) == LNV_WIDGET_TAB_VIEW) return lnv_uidrag_page_(ui, n, row);
     if (rows->tree != NULL) return row < rows->count ? rows->nodes[row].node_id : 0u; /* the node that the user sees, whatever its place is now */
     return m != NULL && m->vtbl->item_key != NULL && row < rows->count && !rows->ahead ? m->vtbl->item_key(m, row) : 0u;
 }
@@ -584,9 +585,7 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
         if (cls->resolved_cb.drag_items != NULL) {
             LnvWidgetSelf self;
             bool found;
-            self.ui = ui->self_mut;
-            self.node = node;
-            self.state = n->widget_state;
+            self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(drag_items));
             lnv_ui_begin_read_only_(ui->self_mut);
             found = cls->resolved_cb.drag_items(&self, at, out);
             lnv_ui_end_read_only_(ui->self_mut);

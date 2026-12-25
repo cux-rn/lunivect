@@ -329,15 +329,9 @@ static bool lnv_wmb_text_takes_role_(const LnvUi *ui, LnvNode node, uint32_t rol
  * The key goes to the control alone: through the event queue a command shortcut could run as well. */
 static bool lnv_wmb_text_edit_(LnvUi *ui, LnvNode node, uint32_t role)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    const LnvUiClassEntry_ *cls;
-    LnvWidgetSelf self;
     LnvEvent in;
     LnvUiEvent ev;
-    bool taken;
     if (!lnv_wmb_text_takes_role_(ui, node, role) || !lnv_uiev_node_is_focusable_ext_(ui, node)) return false;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    if (cls == NULL || cls->resolved_cb.event == NULL) return false;
     memset(&in, 0, sizeof(in));
     in.type = LNV_EVENT_KEY_DOWN;
     in.timestamp_ns = ui->has_frame ? ui->frame.time_ns : 0;
@@ -350,14 +344,7 @@ static bool lnv_wmb_text_edit_(LnvUi *ui, LnvNode node, uint32_t role)
     ev.current = node;
     ev.timestamp_ns = in.timestamp_ns;
     ev.input = &in;
-    self.ui = ui;
-    self.node = node;
-    self.state = n->widget_state;
-    ui->callback_depth++;
-    taken = cls->resolved_cb.event(&self, &ev);
-    ui->callback_depth--;
-    lnv_ui_flush_deferred_destroys_(ui);
-    return taken;
+    return lnv_uiev_ask_class_(ui, node, &ev);
 }
 
 /* ==== Dropdown =============================================================================== */

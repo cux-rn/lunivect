@@ -361,9 +361,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
         LnvWidgetSelf self;
         uint8_t prev_phase = ui->layout_phase;
         LnvNode prev_node = ui->layout_active_node;
-        self.ui = ui;
-        self.node = n->self_handle;
-        self.state = n->widget_state;
+        self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(measure));
         ui->layout_phase = 1u;
         ui->layout_active_node = n->self_handle;
         content_m = cls->resolved_cb.measure(&self, inner_c);
@@ -524,9 +522,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         uint8_t prev_phase = ui->layout_phase;
         LnvNode prev_node = ui->layout_active_node;
         LnvVec2 prev_origin = ui->layout_parent_origin;
-        self.ui = ui;
-        self.node = n->self_handle;
-        self.state = n->widget_state;
+        self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(arrange));
         ui->layout_phase = 2u;
         ui->layout_active_node = n->self_handle;
         ui->layout_parent_origin = self_win_origin;
@@ -1599,17 +1595,17 @@ static LnvVec2 lnv_scroll_get_offset_(const LnvUi *ui, const LnvUiNode_ *n)
     return v.type == LNV_VALUE_POINT ? v.u.vec2 : lnv_vec2(0.0f, 0.0f);
 }
 
-/* A class derived from ScrollView has a state of its own in the place of this one. */
-static LnvUiScrollViewState_ *lnv_scroll_state_(const LnvUiNode_ *n)
+/* NULL: not that of a ScrollView. */
+static LnvUiScrollViewState_ *lnv_scroll_state_(const LnvUi *ui, const LnvUiNode_ *n)
 {
-    return n != NULL && n->widget_id == LNV_WIDGET_SCROLL_VIEW ? (LnvUiScrollViewState_ *)n->widget_state : NULL;
+    return (LnvUiScrollViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_SCROLL_VIEW);
 }
 
 static LnvMeasureResult lnv_scroll_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    LnvUiScrollViewState_ *sv = lnv_scroll_state_(n);
+    LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, n);
     LnvMeasureResult out = {lnv_vec2(0.0f, 0.0f), NAN};
     uint32_t sx, sy;
     LnvConstraints cc;
@@ -1655,18 +1651,14 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    LnvUiScrollViewState_ *sv = lnv_scroll_state_(n), derived;
+    LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, n);
     LnvUiNode_ *cn;
     uint32_t sx, sy;
     LnvVec2 off, size, avail;
     LnvThickness ins;
     float space, pad = 0.0f, max_x, max_y;
     LnvVec2 over;
-    if (n == NULL) return;
-    if (sv == NULL) { /* no bars, but the content is laid out */
-        memset(&derived, 0, sizeof(derived));
-        sv = &derived;
-    }
+    if (sv == NULL) return;
     sx = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_X, 0u);
     sy = lnv_lay_prop_enum_(ui, n, LNV_PROP_SCROLL_Y, 1u);
     cn = lnv_ui_get_node_(ui, n->first_child);
@@ -1674,7 +1666,7 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     if (ui->ime_scroll_node.id == n->self_handle.id && ui->ime_scroll_pad_bottom > 0.0f) pad = ui->ime_scroll_pad_bottom;
 
     sv->inner = r;
-    sv->overlay = sv == &derived || lnv_uisb_overlay_(ui, n, true);
+    sv->overlay = lnv_uisb_overlay_(ui, n, true);
     if (sv->overlay) {
         LnvThickness border = lnv_scroll_border_(ui, n);
         sv->inner = lnv_rect(border.left, border.top, fmaxf(0.0f, n->layout.bounds.w - border.left - border.right),
@@ -1822,7 +1814,7 @@ static LnvResult lnv_scroll_semantic_info_(const LnvWidgetSelf *self, uint32_t s
 {
     const LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    const LnvUiScrollViewState_ *sv = lnv_scroll_state_(n);
+    const LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, n);
     uint32_t sx, sy;
     float cw = 0.0f, ch = 0.0f, vw = 0.0f, vh = 0.0f, max_x, max_y;
     LnvVec2 off;
@@ -1870,7 +1862,7 @@ static LnvResult lnv_scroll_semantic_action_(const LnvWidgetSelf *self, uint32_t
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    const LnvUiScrollViewState_ *sv = lnv_scroll_state_(n);
+    const LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, n);
     uint32_t sx, sy;
     float max_x, max_y;
     LnvVec2 off;
@@ -1879,7 +1871,7 @@ static LnvResult lnv_scroll_semantic_action_(const LnvWidgetSelf *self, uint32_t
     if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
     if (action != LNV_SEM_ACTION_SCROLL) return LNV_ERR_UNSUPPORTED;
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    if (sv == NULL) return LNV_ERR_UNSUPPORTED; /* a derived class */
+    if (sv == NULL) return LNV_ERR_UNSUPPORTED;
     if (arg == NULL || arg->type != LNV_VALUE_POINT || !isfinite(arg->u.vec2.x) || !isfinite(arg->u.vec2.y)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
                             "ScrollView semantic SCROLL: expected LNV_VALUE_POINT (h_pct, v_pct)");
@@ -2409,12 +2401,12 @@ LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offs
     }
     n = lnv_ui_get_node_(ui, scroll_view);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    if (n->widget_id != LNV_WIDGET_SCROLL_VIEW) {
+    sv = lnv_scroll_state_(ui, n);
+    if (sv == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_view_scroll_to: node is not a ScrollView");
     }
 
-    sv = (const LnvUiScrollViewState_ *)n->widget_state;
-    if (sv != NULL && (sv->viewport_size.x > 0.0f || sv->viewport_size.y > 0.0f)) {
+    if (sv->viewport_size.x > 0.0f || sv->viewport_size.y > 0.0f) {
         float max_x = fmaxf(0.0f, sv->content_size.x - sv->viewport_size.x);
         float max_y = fmaxf(0.0f, sv->content_size.y - sv->viewport_size.y);
         clamped.x = lnv_lay_clamp_(offset.x, 0.0f, max_x);
@@ -2455,8 +2447,8 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
         LnvNode next_h;
         if (anc == NULL) break;
         next_h = anc->parent; /* onScroll handlers may destroy `anc` */
-        if (anc->widget_id == LNV_WIDGET_SCROLL_VIEW && anc->layout.has_arranged) {
-            const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)anc->widget_state;
+        if (lnv_scroll_state_(ui, anc) != NULL && anc->layout.has_arranged) {
+            const LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, anc);
             LnvThickness inset;
             LnvRect awb, vp;
             LnvVec2 cur_off, next_off, clamped_off, most = {FLT_MAX, FLT_MAX};
@@ -2553,9 +2545,9 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
                     while (anc_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH) {
                         LnvUiNode_ *anc = lnv_ui_get_node_(ui, anc_h);
                         if (anc == NULL) break;
-                        if (anc->widget_id == LNV_WIDGET_SCROLL_VIEW && anc->layout.has_arranged &&
+                        if (lnv_scroll_state_(ui, anc) != NULL && anc->layout.has_arranged &&
                             lnv_lay_prop_enum_(ui, anc, LNV_PROP_SCROLL_Y, 1u) != 0u) {
-                            const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)anc->widget_state;
+                            const LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, anc);
                             if (sv != NULL) {
                                 LnvVec2 cur_off = lnv_scroll_get_offset_(ui, anc);
                                 float pad = ui->safe_insets.ime.bottom;
@@ -2602,8 +2594,8 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
             LnvUiNode_ *osv = lnv_ui_get_node_(ui, old_sv);
             if (osv != NULL) {
                 /* Clamp scroll offset back into non-IME range when releasing temporary padding (RFC-0025 §5.4). */
-                if (old_sv.id != target_sv.id && osv->widget_id == LNV_WIDGET_SCROLL_VIEW && osv->widget_state != NULL) {
-                    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)osv->widget_state;
+                const LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, osv);
+                if (old_sv.id != target_sv.id && sv != NULL) {
                     LnvVec2 cur_off = lnv_scroll_get_offset_(ui, osv);
                     float base_max_y = fmaxf(0.0f, (sv->content_size.y - old_pad) - sv->viewport_size.y);
                     if (cur_off.y > base_max_y) {

@@ -22328,6 +22328,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_TOUCH_DRAG_X",
+          "header": "lunivect/ui.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TOUCH_DRAG_Y",
+          "header": "lunivect/ui.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_CONTENT_NONE",
           "header": "lunivect/ui.h",
           "value": "0u",
@@ -22343,6 +22355,12 @@
           "name": "LNV_CONTENT_MULTIPLE",
           "header": "lunivect/ui.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_CLASS_EXTENDS_BASE",
+          "header": "lunivect/ui.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {

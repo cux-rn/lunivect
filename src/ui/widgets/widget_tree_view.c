@@ -275,8 +275,7 @@ static LnvResult lnv_wtv_resolve_(const LnvUi *ui, LnvNode node, LnvUiTreeViewSt
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    if (n->widget_id != LNV_WIDGET_TREE_VIEW) return LNV_ERR_INVALID_ARGUMENT;
-    st = (LnvUiTreeViewState_ *)n->widget_state;
+    st = (LnvUiTreeViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TREE_VIEW);
     if (st == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (out_st != NULL) *out_st = st;
     if (out_n != NULL) *out_n = n;

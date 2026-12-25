@@ -458,15 +458,32 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_HIT_TEST) == 0u) return none;
     if (cls != NULL && cls->resolved_cb.hit_test != NULL) {
         LnvWidgetSelf self;
-        self.ui = ui->self_mut;
-        self.node = n->self_handle;
-        self.state = n->widget_state;
+        self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(hit_test));
         return cls->resolved_cb.hit_test(&self, local_pt) ? n->self_handle : none;
     }
     return in_box ? n->self_handle : none;
 }
 
 /* ==== Core Event Routing (Tunnel -> Target -> Bubble, RFC-0011 §7.1) ========================= */
+
+bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+    bool handled = false;
+    ui->callback_depth++;
+    while (cls != NULL) {
+        if (cls->resolved_cb.event != NULL && (!cls->extends || (cls->own_cb & LNV_UI_CB_(event)) != 0u)) {
+            LnvWidgetSelf self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(event));
+            handled = cls->resolved_cb.event(&self, ev) || ev->handled;
+            n = lnv_ui_get_node_(ui, node);
+        }
+        cls = cls->extends && !handled && n != NULL ? lnv_uireg_class_by_slot_(ui, cls->base_slot) : NULL;
+    }
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
+    return handled;
+}
 
 static void lnv_uiev_invoke_node_handlers_(LnvUi *ui, LnvNode cur_h, LnvUiEvent *ev, bool preview_only,
                                            bool call_class_cb)
@@ -491,16 +508,7 @@ static void lnv_uiev_invoke_node_handlers_(LnvUi *ui, LnvNode cur_h, LnvUiEvent 
             if (n == NULL) return;
         }
         if (cls != NULL && cls->resolved_cb.event != NULL && !ev->handled) {
-            LnvWidgetSelf self;
-            bool handled;
-            self.ui = ui;
-            self.node = cur_h;
-            self.state = n->widget_state;
-            ui->callback_depth++;
-            handled = cls->resolved_cb.event(&self, ev);
-            ui->callback_depth--;
-            if (handled) ev->handled = true;
-            lnv_ui_flush_deferred_destroys_(ui);
+            ev->handled = lnv_uiev_ask_class_(ui, cur_h, ev);
             n = lnv_ui_get_node_(ui, cur_h);
             if (n == NULL) return;
         }
@@ -1386,7 +1394,7 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEven
     while (cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
-        if (cn->widget_id == LNV_WIDGET_SCROLL_VIEW) {
+        if (lnv_ui_kind_(ui, cn) == LNV_WIDGET_SCROLL_VIEW) {
             LnvVec2 wheel = lnv_uiev_wheel_delta_(ev, lnv_uiscroll_wheel_view_(ui, cn));
             if (lnv_uiscroll_add_(ui, cur_h, wheel, ev)) return;
         }
@@ -3097,8 +3105,9 @@ bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_CAN_REORDER);
     LnvValue v;
-    /* A class derived from one of these controls has the property as well, but tells nobody about its rows. */
-    if (p == NULL || n->widget_id >= LNV_UI_CUSTOM_ID_FIRST || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
+    /* A class derived from one of these controls that does not extend it has the property as well, but tells nobody about its
+     * rows. */
+    if (p == NULL || lnv_ui_kind_(ui, n) >= LNV_UI_CUSTOM_ID_FIRST || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
     (void)lnv_uiprop_eval_(ui, n, p, &v);
     if (v.type != LNV_VALUE_BOOL || !v.u.b) return false;
     if (ui->drag != NULL) return true;

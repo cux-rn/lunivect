@@ -222,8 +222,8 @@ bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out)
     const LnvUiTextCache_ *tc;
     LnvTextMetrics tm;
     memset(out, 0, sizeof(*out));
-    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT || n->widget_state == NULL) return false;
-    st = (const LnvUiTextState_ *)n->widget_state;
+    st = (const LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT);
+    if (st == NULL) return false;
     tc = lnv_wb_text_shown_cache_(st);
     lnv_text_layout_metrics(tc->layout, &tm);
     out->font_size = tc->font_size;
@@ -236,12 +236,13 @@ bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out)
 float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiTextState_ *st = (const LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT);
     const LnvUiTextCache_ *tc;
     LnvTextLine ln;
-    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT || n->widget_state == NULL) return NAN;
-    tc = lnv_wb_text_shown_cache_((const LnvUiTextState_ *)n->widget_state);
+    if (st == NULL) return NAN;
+    tc = lnv_wb_text_shown_cache_(st);
     if (!lnv_text_layout_line(tc->layout, line, &ln)) return NAN;
-    if (((const LnvUiTextState_ *)n->widget_state)->cache.fitted) return ln.x;
+    if (st->cache.fitted) return ln.x;
     return ln.x + lnv_w_text_line_shift_(tc, line, lnv_w_content_rect_(n, n->layout.bounds).w);
 }
 

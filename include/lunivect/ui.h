@@ -15,6 +15,7 @@
 #include "lunivect/text.h"
 #include "lunivect/ui_widgets.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -951,6 +952,10 @@ typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
  * commands or popups returns LNV_ERR_PRECONDITION in there (where a comment says "layout/draw"), and does nothing. The same
  * goes for functions that only format or count something, such as `format_item` of a ComboBox. The functions of a list, tree
  * or table that create and bind its rows may change them, although they run during layout.
+ *
+ * What the class does not fill in is that of its base class. With LNV_WIDGET_CLASS_EXTENDS_BASE both have their say: `init` and
+ * `property_changed` of the base run before those of the class, `fini` after it, and `event` of the base gets what that of the
+ * class has not handled.
  */
 typedef struct LnvWidgetCallbacks {
     uint32_t size;
@@ -986,7 +991,15 @@ typedef struct LnvWidgetCallbacks {
     /* The place that a drop at `local_point` would go to, and where to draw it (node-local DIP): the row, or for
      * LNV_DROP_BEFORE a rectangle along whose longer side the insertion line goes. false = the control as a whole. */
     bool (*drop_place)(const LnvWidgetSelf *self, LnvVec2 local_point, LnvDropPlace *out, LnvRect *out_mark);
+    /* Optional (RFC-0043 §4.5; checked via LNV_DESC_HAS): a finger comes down at `local_point`, in a widget that can be
+     * scrolled or is inside of one. Return the directions in which a drag from there is for the widget itself, such as a
+     * handle or an item that can be moved; the others scroll. It only reads. NULL = every drag scrolls. */
+    uint32_t (*touch_drag)(const LnvWidgetSelf *self, LnvVec2 local_point);        /* LNV_TOUCH_DRAG_X | _Y */
 } LnvWidgetCallbacks;
+
+/* What `touch_drag` returns. @stability experimental */
+#define LNV_TOUCH_DRAG_X 0x1u
+#define LNV_TOUCH_DRAG_Y 0x2u
 
 /** Return a zero-initialized LnvWidgetCallbacks with `size = sizeof(LnvWidgetCallbacks)` (C17/C++17). */
 LNV_INLINE LnvWidgetCallbacks lnv_widget_callbacks_init(void)
@@ -1002,14 +1015,16 @@ typedef uint32_t LnvWidgetContent;
 #define LNV_CONTENT_SINGLE 1u
 #define LNV_CONTENT_MULTIPLE 2u
 
+/* What is left at 0 is a sensible default, except for `name` and `type`. */
 typedef struct LnvPropertyDesc {
-    const char *name;
+    const char *name;                 /* letters, digits and '_', or a layout cannot use it */
     LnvValueType type;
     LnvPropFlags flags;
-    LnvValue default_value;
+    LnvValue default_value;           /* type 0 (LNV_VALUE_NONE): 0 of `type`, such as the first of the names, "", transparent or no
+                                       * transform; the default that a property of this name already has if there is one */
     const char *const *value_names;   /* ENUM / FLAGS: names, index = value */
     uint32_t value_name_count;
-    float min_value, max_value;       /* numeric; use -INFINITY / INFINITY for none */
+    float min_value, max_value;       /* numeric; both 0, or -INFINITY and INFINITY: no limits */
 } LnvPropertyDesc;
 
 typedef struct LnvEventDesc {
@@ -1017,10 +1032,19 @@ typedef struct LnvEventDesc {
     uint32_t routing;                 /* LNV_ROUTING_DIRECT / _BUBBLE / _TUNNEL_BUBBLE */
 } LnvEventDesc;
 
+/* The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
+ * written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
+ * and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
+ * built-in ones without a state, and for Button, ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView.
+ * Not needed for a class without callbacks and state, which only adds properties or other defaults. */
+#define LNV_WIDGET_CLASS_EXTENDS_BASE 0x1u
+
 typedef struct LnvWidgetClassDesc {
-    uint32_t size;
-    const char *name;                 /* PascalCase, unique in the UI */
-    const char *base;                 /* base class name; NULL = "Control" */
+    uint32_t size;                    /* sizeof(LnvWidgetClassDesc); lnv_widget_class_desc_default */
+    const char *name;                 /* PascalCase, unique in the UI; letters, digits and '_', or a layout cannot use it */
+    const char *base;                 /* base class name; NULL = "Control". Its properties, the rules that a theme has for it, and
+                                       * the callbacks that are not filled in here are those of this class as well; `content`,
+                                       * `semantic_role` and `focusable` are not */
     LnvWidgetContent content;
     const LnvPropertyDesc *properties;
     uint32_t property_count;
@@ -1030,8 +1054,23 @@ typedef struct LnvWidgetClassDesc {
     uint32_t semantic_role;           /* LNV_ROLE_* */
     bool focusable;                   /* default of the focusable property */
     const LnvWidgetCallbacks *callbacks;   /* borrowed; must outlive the UI */
-    size_t state_size, state_align;
+    size_t state_size, state_align;   /* only what this class adds; align 0 = enough for every type */
+    /* From here on read only if `size` covers it (RFC-0043). */
+    uint32_t flags;                   /* LNV_WIDGET_CLASS_* */
+    const LnvStyleRule *default_rules;     /* must be NULL for now: LNV_ERR_NOT_IMPLEMENTED (RFC-0043 §7) */
+    uint32_t default_rule_count;
+    void *user;                       /* borrowed; for the application */
 } LnvWidgetClassDesc;
+
+/** @return `size` set, the rest 0, which is a class without properties, children and state. @ownership Value return.
+ * @thread any-thread @stability experimental */
+LNV_INLINE LnvWidgetClassDesc lnv_widget_class_desc_default(void)
+{
+    LnvWidgetClassDesc d;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(LnvWidgetClassDesc);
+    return d;
+}
 
 /* ==== UI Creation & Frame Protocol (RFC-0011 §2) ============================================= */
 
@@ -1278,9 +1317,9 @@ LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
  * Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 §12.1 / Rev6, §12.6 errata).
  * Restricted to dynamically registered classes (`>= LNV_UI_CUSTOM_ID_FIRST`); built-in widget state
  * layouts are private to `src/ui` and always fail with LNV_ERR_INVALID_ARGUMENT.
- * Performs an exact class match (`lnv_node_widget(ui, node) == expected_class`): subclasses in
- * Lunivect replace `state_size` / `state_align` rather than extending the base class state struct,
- * so subclass matching is intentionally rejected to prevent type confusion.
+ * `expected_class` is the class of `node`, or one that it extends (LNV_WIDGET_CLASS_EXTENDS_BASE), directly or through
+ * others: each has a state of its own, and this returns that of `expected_class`. A class that is only derived from
+ * another, without that flag, has no state of the other one, so that fails.
  * On any failure, writes NULL to `*out_state` (when non-NULL).
  * For classes registered with `state_size == 0`, returns LNV_OK with `*out_state = NULL`.
  * The returned pointer is valid ONLY during the current synchronous call; NEVER cache it across
@@ -1348,8 +1387,9 @@ LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);
 /* ==== Widget Class, Property & Event Registry (RFC-0011 §4.2, §6, §7.1) ====================== */
 
 /**
- * Register a custom (or built-in) widget class on `ui` (RFC-0011 §6).
- * Base class must already be registered; same-name properties must have matching types.
+ * Register a custom widget class on `ui` (RFC-0011 §6).
+ * Base class must already be registered; same-name properties must have matching types. A property or event with the name of a
+ * built-in one is that one, with its id. When this fails, lnv_context_last_error says which class and property it is about.
  * Allowed inside layout (`measure`/`arrange`) and `draw` callbacks (entry pointers stay stable across growth).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.

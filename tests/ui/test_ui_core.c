@@ -183,12 +183,10 @@ static LnvResult register_test_classes(LnvUi *ui, LnvWidgetClassId *out_box, Lnv
 
     memset(&d, 0, sizeof(d));
     d.size = (uint32_t)sizeof(d);
-    d.name = "TestSingle";
+    d.name = "TestSingle"; /* no code of its own: it has the callbacks of TestBox, and their state */
     d.base = "TestBox";
     d.content = LNV_CONTENT_SINGLE;
     d.semantic_role = LNV_ROLE_GROUP;
-    d.state_size = sizeof(BoxState);
-    d.state_align = LNV_ALIGNOF(BoxState);
     r = lnv_ui_register_widget(ui, &d, out_single);
     if (r != LNV_OK) return r;
 
@@ -1983,6 +1981,8 @@ static void test_node_widget_state(void)
     cdesc.callbacks = &k_c_cb;
     cdesc.state_size = sizeof(WsChildState_);
     cdesc.state_align = LNV_ALIGNOF(WsChildState_);
+    LNV_CHECK_EQ_INT(lnv_ui_register_widget(ui1, &cdesc, &cid), LNV_ERR_INVALID_ARGUMENT); /* `init` of the base would get that state */
+    cdesc.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
     LNV_REQUIRE(lnv_ui_register_widget(ui1, &cdesc, &cid) == LNV_OK);
 
     memset(&zdesc, 0, sizeof(zdesc));
@@ -2034,13 +2034,18 @@ static void test_node_widget_state(void)
                      LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(out == NULL);
 
-    /* Subclass mismatch MUST be rejected (replaces state_size/align rather than extending). */
+    /* A class that extends another one has the state of both, each for itself. */
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, pid, &out), LNV_OK);
+    LNV_REQUIRE(out != NULL);
+    LNV_CHECK_EQ_U64(((WsParentState_ *)out)->value, 42u);
+    ps = (WsParentState_ *)out;
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, cid, &out), LNV_OK);
+    LNV_CHECK(out != NULL && (char *)out >= (char *)(ps + 1));
+    /* Not the other way round. */
     lnv_context_clear_error(ctx);
-    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, pid, &out), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, pn, cid, &out), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(out == NULL);
     LNV_CHECK(lnv_context_last_error(ctx)[0] != '\0');
-    LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, cn, cid, &out), LNV_OK);
-    LNV_CHECK(out != NULL);
 
     /* Zero-sized state class returns LNV_OK with NULL pointer. */
     LNV_CHECK_EQ_INT(lnv_node_widget_state(ui1, zn, zid, &out), LNV_OK);

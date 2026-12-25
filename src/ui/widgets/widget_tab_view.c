@@ -1372,7 +1372,7 @@ bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t in
     const LnvUiTabSlot_ *sl;
     if (ui == NULL) return false;
     n = lnv_ui_get_node_(ui, tab_view);
-    if (n == NULL || n->widget_id != LNV_WIDGET_TAB_VIEW || n->widget_state == NULL) return false;
+    if (lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TAB_VIEW) == NULL) return false;
     st = (const LnvUiTabViewState_ *)n->widget_state;
     if (index >= (uint32_t)st->slots.count) return false;
     sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, index);

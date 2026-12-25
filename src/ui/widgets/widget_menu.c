@@ -68,8 +68,7 @@ static bool lnv_wmenu_is_item_(const LnvUi *ui, const LnvUiNode_ *n)
 static LnvUiMenuState_ *lnv_wmenu_state_(const LnvUi *ui, LnvNode menu)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, menu);
-    if (n == NULL || !lnv_wmenu_is_menu_(ui, n)) return NULL;
-    return (LnvUiMenuState_ *)n->widget_state;
+    return (LnvUiMenuState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_MENU);
 }
 
 static bool lnv_wmenu_bool_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, bool def_v)
@@ -210,7 +209,7 @@ static LnvNode lnv_wmenu_root_menu_(const LnvUi *ui, LnvNode menu)
 static bool lnv_wmenu_set_scroll_(LnvUi *ui, LnvNode menu, float next_y)
 {
     LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
-    LnvUiMenuState_ *ms = mn != NULL && lnv_wmenu_is_menu_(ui, mn) ? (LnvUiMenuState_ *)mn->widget_state : NULL;
+    LnvUiMenuState_ *ms = (LnvUiMenuState_ *)lnv_ui_builtin_state_(ui, mn, LNV_WIDGET_MENU);
     float clamped;
     lnv_uiscroll_moved_(ui, menu);
     if (ms == NULL || !ms->overflowing) return false;
@@ -250,7 +249,7 @@ static void lnv_wmenu_reset_scroll_(LnvUiMenuState_ *ms)
 static void lnv_wmenu_ensure_item_visible_(LnvUi *ui, LnvNode menu, LnvNode item)
 {
     const LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
-    LnvUiMenuState_ *ms = mn != NULL && lnv_wmenu_is_menu_(ui, mn) ? (LnvUiMenuState_ *)mn->widget_state : NULL;
+    LnvUiMenuState_ *ms = (LnvUiMenuState_ *)lnv_ui_builtin_state_(ui, mn, LNV_WIDGET_MENU);
     LnvNode ch;
     float y = 0.0f;
     float item_top = 0.0f;
@@ -502,7 +501,7 @@ static LnvMeasureResult lnv_wmenu_measure_(const LnvWidgetSelf *self, LnvConstra
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
         if (cn->layout_cache.visibility == 0u && lnv_wmenu_is_item_(ui, cn)) {
-            LnvUiMenuItemState_ *ist = (LnvUiMenuItemState_ *)cn->widget_state;
+            LnvUiMenuItemState_ *ist = (LnvUiMenuItemState_ *)lnv_ui_builtin_state_(ui, cn, LNV_WIDGET_MENU_ITEM);
             size_t llen = 0u, ilen = 0u, slen = 0u;
             const char *lbl = lnv_wmenu_item_label_(ui, cn, &llen);
             const char *sc = ist != NULL ? lnv_wmenu_item_shortcut_(ui, cn, ist, &slen) : "";
@@ -1274,7 +1273,7 @@ static LnvResult lnv_wmenu_open_impl_(LnvUi *ui, LnvNode menu, LnvNode anchor, L
     if (r != LNV_OK) return r;
 
     {
-        LnvUiMenuState_ *ms = (LnvUiMenuState_ *)mn->widget_state;
+        LnvUiMenuState_ *ms = (LnvUiMenuState_ *)lnv_ui_builtin_state_(ui, mn, LNV_WIDGET_MENU);
         if (ms != NULL) {
             ms->parent_menu.id = 0u;
             ms->parent_item.id = 0u;
@@ -1328,7 +1327,6 @@ const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item)
 {
     const LnvUiNode_ *n = (ui != NULL) ? lnv_ui_get_node_(ui, item) : NULL;
     const LnvUiMenuItemState_ *st;
-    if (n == NULL || !lnv_wmenu_is_item_(ui, n) || n->widget_state == NULL) return "";
-    st = (const LnvUiMenuItemState_ *)n->widget_state;
-    return st->shortcut_buf;
+    st = (const LnvUiMenuItemState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_MENU_ITEM);
+    return st != NULL ? st->shortcut_buf : "";
 }

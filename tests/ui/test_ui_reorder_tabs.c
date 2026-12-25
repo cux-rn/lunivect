@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_drag_internal.h"
+#include "ui_derived.h"
 #include "lnv_test.h"
 
 #include <math.h>

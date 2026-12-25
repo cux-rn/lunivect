@@ -60,11 +60,11 @@ static LNV_UITOUCH_NOINLINE_ const LnvUiClassHooks_ *lnv_uitouch_scrolls_(const 
     return hooks != NULL && hooks->scroll_range != NULL && n->layout.has_arranged ? hooks : NULL;
 }
 
-/* A class of the application that gets events itself. */
+/* A class of the application that gets events itself. One that extends a control of ours is like that control. */
 static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_is_custom_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    return cls != NULL && cls->id >= LNV_UI_CUSTOM_ID_FIRST && cls->resolved_cb.event != NULL;
+    return cls != NULL && cls->kind >= LNV_UI_CUSTOM_ID_FIRST && cls->resolved_cb.event != NULL;
 }
 
 /* ==== How fast =============================================================================== */
@@ -520,9 +520,9 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
     uint32_t guard = 0u;
     memset(&none, 0, sizeof(none));
     fits = none;
-    if (tr->held && n != NULL) { /* a widget of our own says below what it wants */
+    if (tr->held && n != NULL) { /* a widget of our own says below what it wants, and so does a class that extends it */
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-        if (cls != NULL && (cls->id >= LNV_UI_CUSTOM_ID_FIRST || cls->resolved_cb.event == NULL)) {
+        if (cls != NULL && (cls->kind >= LNV_UI_CUSTOM_ID_FIRST || cls->kind == LNV_WIDGET_SCROLL_VIEW || cls->resolved_cb.event == NULL)) {
             none.by = LNV_UITOUCH_BY_APP_;
             return none;
         }

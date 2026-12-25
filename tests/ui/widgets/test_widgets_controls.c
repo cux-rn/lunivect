@@ -3,6 +3,7 @@
  * (CheckBox, RadioButton, Switch, ProgressBar, Slider, Tooltip; T2-UI-02 PR 2).
  * SPDX-License-Identifier: MIT
  */
+#include "../ui_derived.h"
 #include "lnv_test.h"
 #include "test_synth_font.h"
 #include "lunivect/core.h"

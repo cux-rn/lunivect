@@ -222,9 +222,7 @@ static bool lnv_uidrag_place_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiN
         LnvRect mark = *out_mark;
         bool found;
         memset(&place, 0, sizeof(place));
-        self.ui = ui->self_mut;
-        self.node = n->self_handle;
-        self.state = n->widget_state;
+        self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(drop_place));
         lnv_ui_begin_read_only_(ui->self_mut);
         found = cls->resolved_cb.drop_place(&self, at, &place, &mark);
         lnv_ui_end_read_only_(ui->self_mut);

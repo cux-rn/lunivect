@@ -647,6 +647,22 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 
 /* ==== Mutation, Notifications & Inherited Reconciliation ===================================== */
 
+/* First of the class that `cls` extends, then its own. Whoever refuses the value has the last word. */
+static void lnv_uiprop_tell_class_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, LnvPropId prop_id)
+{
+    if (cls->extends) {
+        lnv_uiprop_tell_class_(ui, n, lnv_uireg_class_by_slot_(ui, cls->base_slot), prop_id);
+        if ((cls->own_cb & LNV_UI_CB_(property_changed)) == 0u || ui->prop_refused != LNV_OK ||
+            (n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) {
+            return;
+        }
+    }
+    if (cls->resolved_cb.property_changed != NULL) {
+        LnvWidgetSelf self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(property_changed));
+        cls->resolved_cb.property_changed(&self, prop_id);
+    }
+}
+
 /* Calls the widget's property_changed callback. Returns false if the callback destroyed the node: `n` is then a
    DESTROYING record that the next flush reclaims, and the caller must stop using it. This helper does not flush
    (its callers hold `n` and, in the style pass, the ancestors' records; ui_internal.h, re-entrancy rules). */
@@ -656,17 +672,14 @@ static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_i
     if (out_refused != NULL) *out_refused = LNV_OK;
     if (cls != NULL && cls->resolved_cb.property_changed != NULL) {
         const LnvResult outer = ui->prop_refused; /* a handler may set or clear properties in here */
-        LnvWidgetSelf self;
-        self.ui = ui;
-        self.node = n->self_handle;
-        self.state = n->widget_state;
+        const LnvNode node = n->self_handle;
         ui->prop_refused = LNV_OK;
         ui->callback_depth++;
-        cls->resolved_cb.property_changed(&self, prop_id);
+        lnv_uiprop_tell_class_(ui, n, cls, prop_id);
         ui->callback_depth--;
         if (out_refused != NULL) *out_refused = ui->prop_refused;
         ui->prop_refused = outer;
-        return lnv_ui_get_node_(ui, self.node) != NULL;
+        return lnv_ui_get_node_(ui, node) != NULL;
     }
     return true;
 }
@@ -964,6 +977,16 @@ LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui)
 
 /* ==== Public Property APIs (RFC-0011 §4.3) =================================================== */
 
+LnvResult lnv_uiprop_not_here_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop, const char *fn)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop);
+    const LnvUiClassEntry_ *owner = pe != NULL ? lnv_uireg_class_by_id_(ui, pe->owner) : NULL;
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (owner == NULL || cls == NULL) return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: no property %u", fn, (unsigned)prop);
+    return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: property %u '%s' (of %s) does not apply to %s", fn, (unsigned)prop,
+                        pe->name, owner->name, cls->name);
+}
+
 LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *value)
 {
     LnvUiNode_ *n;
@@ -976,7 +999,7 @@ LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     pe = lnv_uireg_prop_by_id_(ui, prop);
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_set: property %u not applicable to node", (unsigned)prop);
+        return lnv_uiprop_not_here_(ui, n, prop, "lnv_node_set");
     }
     r = lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_LOCAL, value, true);
     lnv_ui_flush_deferred_destroys_(ui);
@@ -1021,7 +1044,7 @@ LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     pe = lnv_uireg_prop_by_id_(ui, prop);
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_get: property %u not applicable to node", (unsigned)prop);
+        return lnv_uiprop_not_here_(ui, n, prop, "lnv_node_get");
     }
     if (n->widget_id == LNV_WIDGET_TEXT_AREA && prop == LNV_PROP_TEXT &&
         ui->text_area_read_prop_text != NULL) {
