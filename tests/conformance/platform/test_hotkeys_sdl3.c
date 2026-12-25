@@ -110,7 +110,7 @@ static uint32_t wait_hotkey(Hx *f, int ms)
 }
 #endif
 
-#if !defined(__ANDROID__) && !(defined(__APPLE__) && !defined(LNV_PLATFORM_MACOS))
+#if defined(_WIN32) || (defined(LNV_PLATFORM_LINUX) && !defined(__ANDROID__))
 /* A program with a window that waits must wake up, although SDL has no event for a hotkey. Call it when one has been pressed. */
 static void check_wakes(Hx *f, uint32_t id)
 {
