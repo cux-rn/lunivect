@@ -274,7 +274,12 @@ static void test_move_items_out_of_memory(void)
 #define RL_ROWS 64u
 #define RL_ROW_H 20.0f
 
-typedef enum RlKind { RL_LIST = 0, RL_GRID, RL_SIDEWAYS, RL_SIDE_GRID, RL_TABLE, RL_TREE, RL_KINDS } RlKind;
+typedef enum RlKind {
+    RL_LIST = 0, RL_GRID, RL_SIDEWAYS, RL_SIDE_GRID, RL_TABLE, RL_TREE,
+    RL_KINDS,                        /* those above have rows of a model, and one or more of them are selected */
+    RL_TABS = RL_KINDS,              /* a row is a tab, and its number is the title of the page */
+    RL_ALL_KINDS
+} RlKind;
 #define RL_IS_COLUMN(kind) ((kind) == RL_LIST || (kind) == RL_TABLE || (kind) == RL_TREE) /* one row below the other, as wide as it */
 
 typedef struct RlUi RlUi;
@@ -554,11 +559,22 @@ static void rl_reverse(RlModel *m) /* and a RESET */
     rl_change(m, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
 }
 
+static LnvNode rl_page(const RlUi *f, uint32_t row)
+{
+    LnvNode page = lnv_node_first_child(f->ui, f->list);
+    while (page.id != 0u && row-- > 0u) page = lnv_node_next_sibling(f->ui, page);
+    return page;
+}
+
 static void rl_order_at(RlUi *f, int line, const char *want)
 {
     char got[RL_ROWS * 4u];
     size_t len = 0u;
     uint32_t i;
+    for (i = 0u; f->kind == RL_TABS && i < f->model.count; ++i) {
+        const char *title = lnv_node_get_string(f->ui, rl_page(f, i), LNV_PROP_TAB_VIEW_TITLE, NULL);
+        f->model.ids[i] = title != NULL ? (uint32_t)atoi(title) : 99u;
+    }
     got[0] = '\0';
     for (i = 0u; i < f->model.count && len + 8u < sizeof(got); ++i) {
         int n = snprintf(got + len, sizeof(got) - len, i > 0u ? " %u" : "%u", (unsigned)f->model.ids[i]);
@@ -791,7 +807,8 @@ static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
                 LnvListRange ranges[RL_ROWS];
                 LnvDragItems items = *a->items;
                 rl_as_ranges(f, &items, ranges);
-                rl_move_rows(&f->model, items.ranges, items.range_count, a->place.index);
+                if (f->kind != RL_TABS) rl_move_rows(&f->model, items.ranges, items.range_count, a->place.index);
+                else LNV_CHECK_OK(lnv_node_insert_before(ui, f->list, rl_page(f, items.ranges[0].first), rl_page(f, a->place.index)));
             }
         }
         rl_hook(f, RL_IN_DROP);
@@ -881,6 +898,7 @@ static void rl_unbind_tree(LnvUi *ui, LnvNode node, uint64_t id, void *user)
 
 static void rl_set_delegate(RlUi *f)
 {
+    if (f->kind == RL_TABS) return;
     if (f->kind == RL_TREE) {
         LnvTreeViewDelegate dg = lnv_tree_view_delegate_default();
         dg.create_item = rl_create_item;
@@ -907,6 +925,7 @@ static void rl_set_delegate(RlUi *f)
 
 static LnvResult rl_set_model(RlUi *f, LnvListModel *m)
 {
+    if (f->kind == RL_TABS) return LNV_OK;
     if (f->kind == RL_TREE) return lnv_tree_view_set_model(f->ui, f->list, m != NULL ? &((RlModel *)m)->tree : NULL);
     return f->kind == RL_TABLE ? lnv_table_view_set_model(f->ui, f->list, m) : lnv_list_view_set_model(f->ui, f->list, m);
 }
@@ -944,13 +963,26 @@ static bool rl_open_with(RlUi *f, RlKind kind, uint32_t count, bool enable)
     LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), f->board));
     LNV_CHECK_OK(lnv_node_set_length(f->ui, f->board, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
     LNV_CHECK_OK(lnv_node_set_length(f->ui, f->board, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
-    f->list = rl_child(f, kind == RL_TREE ? LNV_WIDGET_TREE_VIEW : kind == RL_TABLE ? LNV_WIDGET_TABLE_VIEW : LNV_WIDGET_LIST_VIEW,
-                       lnv_rect(-edge, -edge, 200.0f + 2.0f * edge, 200.0f + 2.0f * edge));
+    f->list = kind == RL_TABS ? rl_child(f, LNV_WIDGET_TAB_VIEW, lnv_rect(0.0f, 100.0f, 400.0f, 200.0f))
+                              : rl_child(f, kind == RL_TREE    ? LNV_WIDGET_TREE_VIEW
+                                            : kind == RL_TABLE ? LNV_WIDGET_TABLE_VIEW
+                                                               : LNV_WIDGET_LIST_VIEW,
+                                         lnv_rect(-edge, -edge, 200.0f + 2.0f * edge, 200.0f + 2.0f * edge));
     f->slot = rl_child(f, LNV_WIDGET_PANEL, lnv_rect(300.0f, 0.0f, 80.0f, 80.0f));
     LNV_CHECK_OK(lnv_node_set_string(f->ui, f->slot, LNV_PROP_DROP_TYPES, "app/row, text/plain"));
-    LNV_CHECK_OK(lnv_node_set_enum(f->ui, f->list, LNV_PROP_SELECTION_MODE, 2u));
+    if (kind != RL_TABS) LNV_CHECK_OK(lnv_node_set_enum(f->ui, f->list, LNV_PROP_SELECTION_MODE, 2u));
     LNV_CHECK_OK(lnv_node_set_bool(f->ui, f->list, LNV_PROP_CAN_REORDER, true));
-    if (kind == RL_TABLE) {
+    if (kind == RL_TABS) {
+        uint32_t i;
+        for (i = 0u; i < count; ++i) {
+            LnvNode page = { 0u };
+            char title[8];
+            (void)snprintf(title, sizeof(title), "%u", (unsigned)i);
+            LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_PANEL, &page));
+            LNV_CHECK_OK(lnv_node_set_string(f->ui, page, LNV_PROP_TAB_VIEW_TITLE, title));
+            LNV_CHECK_OK(lnv_node_append(f->ui, f->list, page));
+        }
+    } else if (kind == RL_TABLE) {
         LnvTableColumnDesc cols[2];
         cols[0] = lnv_table_column_desc_default();
         cols[0].column_id = 1u;
@@ -1050,6 +1082,14 @@ static void rl_key(RlUi *f, LnvKey key, LnvKeyMods mods)
 /* In the middle of a row; `part`: how far along the rows, 0 .. 1. Nothing is scrolled. */
 static LnvVec2 rl_at(const RlUi *f, uint32_t row, float part)
 {
+    if (f->kind == RL_TABS) {
+        LnvSemanticInfo tab;
+        memset(&tab, 0, sizeof(tab));
+        tab.size = (uint32_t)sizeof(tab);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f->ui, lnv_semantic_id_virtual(f->list, row + 1u), &tab));
+        LNV_CHECK(tab.bounds_dip.w > 20.0f);
+        return lnv_vec2(tab.bounds_dip.x + part * tab.bounds_dip.w, tab.bounds_dip.y + 0.5f * tab.bounds_dip.h);
+    }
     switch (f->kind) {
     case RL_GRID: return lnv_vec2(((float)(row % 4u) + part) * 50.0f, ((float)(row / 4u) + 0.5f) * RL_ROW_H);
     case RL_SIDEWAYS: return lnv_vec2(((float)row + part) * 25.0f, 60.0f);
@@ -1081,6 +1121,10 @@ static const char *rl_selected(RlUi *f, char out[128])
     LnvDragItems items;
     LnvVec found;
     size_t i;
+    if (f->kind == RL_TABS) {
+        (void)snprintf(out, 128u, "%d", (int)lnv_node_get_int(f->ui, f->list, LNV_PROP_SELECTED_INDEX));
+        return out;
+    }
     lnv_vec_init(&found, f->ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
     LNV_CHECK_OK(lnv_uidrag_rows_(f->ui, n)->selected(f->ui, n, &found));
     lnv_w_list_ranges_sort_(&found);
@@ -1111,7 +1155,7 @@ static void test_every_way(void)
 {
     enum { MOUSE, PEN, TOUCH, KEY, COMMAND, READER, WAYS };
     int kind, way;
-    for (kind = 0; kind < RL_KINDS; ++kind) {
+    for (kind = 0; kind < RL_ALL_KINDS; ++kind) {
         for (way = 0; way < WAYS; ++way) {
             RlUi f;
             LnvVec2 from, to;
@@ -1142,7 +1186,7 @@ static void test_every_way(void)
                     LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
                 } else {
                     LnvSemanticId id = lnv_semantic_id_node(f.list);
-                    if (kind == RL_TABLE || kind == RL_TREE) {
+                    if (kind == RL_TABLE || kind == RL_TREE || kind == RL_TABS) {
                         id.sub_id = 3u;
                     } else {
                         LnvVec2 at = rl_at(&f, 2u, 0.5f);
@@ -1739,7 +1783,7 @@ static void rl_do_two_down(RlUi *f) { LNV_CHECK_OK(lnv_ui_move_selected(f->ui, f
 static void test_command_before_the_drag(void)
 {
     int kind;
-    for (kind = 0; kind < RL_KINDS; ++kind) {
+    for (kind = 0; kind < RL_ALL_KINDS; ++kind) {
         RlUi f;
         if (!rl_open(&f, (RlKind)kind, 6u)) return;
         f.hook[RL_IN_PREPARE] = rl_do_two_down;
@@ -1792,24 +1836,58 @@ static void test_put_back(void)
 
 static void test_refused(void)
 {
-    RlUi f;
-    if (!rl_open(&f, RL_LIST, 6u)) return;
-    f.answer = LNV_DRAG_ACTION_NONE;
-    rl_lift(&f, 1u);
-    rl_to(&f, rl_at(&f, 3u, 0.9f));
-    rl_up(&f, rl_at(&f, 3u, 0.9f));
-    LNV_CHECK_EQ_U64(f.drops, 0u);
-    f.len = 0u;
-    rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
-    RL_EXPECT(&f, "over(3 new move '' 1) leave()");
-    RL_ORDER(&f, "0 1 2 3 4 5");
-    /* One that says nothing about the rows it does not want: nobody has to move them. */
-    f.answer = 0xFFu;
-    f.moves = false;
-    rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
-    RL_EXPECT(&f, "over(3 new move '' 1) drop(3 move '' 1)");
-    RL_ORDER(&f, "0 1 2 3 4 5");
-    rl_close(&f);
+    int kind;
+    for (kind = 0; kind < RL_ALL_KINDS; ++kind) {
+        const LnvKey next = RL_IS_COLUMN(kind) || kind == RL_SIDE_GRID ? LNV_KEY_DOWN : LNV_KEY_RIGHT;
+        RlUi f;
+        if (!rl_open(&f, (RlKind)kind, 6u)) return;
+        f.answer = LNV_DRAG_ACTION_NONE;
+        rl_lift(&f, 1u);
+        rl_to(&f, rl_at(&f, 3u, 0.9f));
+        rl_up(&f, rl_at(&f, 3u, 0.9f));
+        LNV_CHECK_EQ_U64(f.drops, 0u);
+        LNV_CHECK_EQ_U64(f.finishes, 1u);
+        f.len = 0u;
+        rl_key(&f, next, LNV_MOD_ALT);
+        RL_EXPECT(&f, "over(3 new move '' 1) leave()");
+        RL_ORDER(&f, "0 1 2 3 4 5");
+        /* One that says nothing about the rows it does not want: nobody has to move them. */
+        f.answer = 0xFFu;
+        f.moves = false;
+        rl_key(&f, next, LNV_MOD_ALT);
+        RL_EXPECT(&f, "over(3 new move '' 1) drop(3 move '' 1)");
+        RL_ORDER(&f, "0 1 2 3 4 5");
+        rl_close(&f);
+    }
+}
+
+/* One row stays where it is, also when there is nowhere to go. */
+static void test_nowhere_to_go(void)
+{
+    int kind;
+    for (kind = 0; kind < RL_ALL_KINDS; ++kind) {
+        const LnvKey next = RL_IS_COLUMN(kind) || kind == RL_SIDE_GRID ? LNV_KEY_DOWN : LNV_KEY_RIGHT;
+        RlUi f;
+        if (!rl_open(&f, (RlKind)kind, 6u)) return;
+        rl_lift(&f, 2u);
+        rl_to(&f, rl_at(&f, 3u, 0.9f));
+        rl_to(&f, rl_at(&f, 2u, 0.6f));
+        rl_up(&f, rl_at(&f, 2u, 0.6f));
+        LNV_CHECK_EQ_U64(f.drops, 0u);
+        LNV_CHECK(strstr(f.log, "leave() finish(none 2)") != NULL);
+        RL_SELECTED(&f, "2");
+        rl_select(&f, 5u, 5u);
+        f.len = 0u;
+        f.log[0] = '\0';
+        rl_key(&f, next, LNV_MOD_ALT);
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 0));
+        RL_EXPECT(&f, "");
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, -9)); /* as far as it goes */
+        RL_EXPECT(&f, "over(0 new move '' 5) drop(0 move '' 5)");
+        RL_ORDER(&f, "5 0 1 2 3 4");
+        rl_close(&f);
+    }
 }
 
 /* ==== The keyboard, commands and readers ===================================================== */
@@ -5733,6 +5811,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.empty_list", test_empty_list},
     {"ui.reorder.put_back", test_put_back},
     {"ui.reorder.refused", test_refused},
+    {"ui.reorder.nowhere_to_go", test_nowhere_to_go},
     {"ui.reorder.keys", test_keys},
     {"ui.reorder.keys_in_a_grid", test_keys_in_a_grid},
     {"ui.reorder.move_selected", test_move_selected},
