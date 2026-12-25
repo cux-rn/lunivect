@@ -4328,6 +4328,26 @@ static void test_rows_come_while_they_are_found(void)
         LNV_CHECK_EQ_U64(f.model.ids[lnv_uidrag_get_(f.ui)->pressed_row], 1u);
         rl_close(&f);
     }
+    /* It is the last row, and with one more in front its number is one that the list does not have yet. */
+    for (at = 1u; at <= 16u; ++at) {
+        RlUi f;
+        const RlKind kind = (at & 1u) != 0u ? RL_LIST : RL_TABLE;
+        if (!rl_open(&f, kind, 6u)) return;
+        LNV_CHECK_OK(rl_set_model(&f, NULL));
+        f.model.base.vtbl = &v;
+        LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+        rl_step(&f, 16);
+        rl_lift(&f, 5u);
+        f.model.grow_at = (at + 1u) / 2u;
+        rl_change(&f.model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        f.model.grow_at = 0u;
+        rl_step(&f, 16);
+        LNV_REQUIRE(rl_dragging(&f) && !lnv_uidrag_get_(f.ui)->rows_lost);
+        RL_PLACE(&f, rl_at(&f, 1u, 0.1f), "1");
+        rl_up(&f, rl_at(&f, 1u, 0.1f));
+        LNV_CHECK(f.drops == 1u && f.model.ids[1] == 5u);
+        rl_close(&f);
+    }
 }
 
 /* The list is destroyed, and once more in what this calls: afterwards it is gone, and its delegate is not called any more. */
