@@ -262,6 +262,8 @@ static void test_macos(void)
 #define XK_CAPS  0xFFE5ul
 #define XK_F9    0xFFC6ul
 
+typedef struct ModifierMap { int per; unsigned char *codes; } ModifierMap;
+
 /* The user, or another program: a connection of its own. */
 typedef struct User {
     void *dpy;
@@ -281,6 +283,12 @@ typedef struct User {
     unsigned long (*atom)(void *, const char *, int);
     int (*fake)(void *, unsigned int, int, unsigned long);
     int (*focus)(void *, unsigned long, int, unsigned long);
+    unsigned long (*window)(void *, unsigned long, int, int, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long);
+    int (*map)(void *, unsigned long);
+    int (*lock_group)(void *, unsigned int, unsigned int);
+    ModifierMap *(*modifiers)(void *);
+    int (*set_modifiers)(void *, ModifierMap *);
+    int (*free_modifiers)(ModifierMap *);
 } User;
 
 static int g_x_error;
@@ -306,7 +314,8 @@ static bool user_open(User *u)
     if (!sym(x, "XOpenDisplay", &u->open) || !sym(x, "XCloseDisplay", &u->close) || !sym(x, "XSync", &u->sync) || !sym(x, "XDefaultRootWindow", &u->root_of) ||
         !sym(x, "XKeysymToKeycode", &u->keycode) || !sym(x, "XGrabKey", &u->grab) || !sym(x, "XUngrabKey", &u->ungrab) || !sym(x, "XSetErrorHandler", &u->on_error) ||
         !sym(x, "XChangeKeyboardMapping", &u->change) || !sym(x, "XGetKeyboardMapping", &u->mapping) || !sym(x, "XFree", &u->free_) || !sym(x, "XSendEvent", &u->send) ||
-        !sym(x, "XInternAtom", &u->atom) || !sym(x, "XSetInputFocus", &u->focus) || !sym(t, "XTestFakeKeyEvent", &u->fake)) {
+        !sym(x, "XInternAtom", &u->atom) || !sym(x, "XSetInputFocus", &u->focus) || !sym(x, "XCreateSimpleWindow", &u->window) || !sym(x, "XMapWindow", &u->map) || !sym(x, "XkbLockGroup", &u->lock_group) ||
+        !sym(x, "XGetModifierMapping", &u->modifiers) || !sym(x, "XSetModifierMapping", &u->set_modifiers) || !sym(x, "XFreeModifiermap", &u->free_modifiers) || !sym(t, "XTestFakeKeyEvent", &u->fake)) {
         return false;
     }
     u->dpy = u->open(NULL);
@@ -646,6 +655,129 @@ static void test_x11_layout(void)
     x11_close(&f, &u);
 }
 
+/* What most programs do with a hotkey: it shows and hides the window. SDL ends the grab of the key when the focus goes, so the other
+ * program gets the release, and the next press must count all the same. */
+static void test_x11_focus(void)
+{
+    const LnvHotkey h = hk(1u, F(9), 0u, "toggle");
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *window = NULL;
+    unsigned long ours = 0ul, other;
+    SDL_Window **list;
+    int count = 0, i;
+    User u;
+    Hx f;
+    if (!x11_open(&f, &u)) return;
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "toggle";
+    wd.width = wd.height = 100;
+    LNV_CHECK_OK(lnv_platform_window_create(f.p, &wd, &window));
+    list = SDL_GetWindows(&count);
+    LNV_REQUIRE(list != NULL && count == 1);
+    ours = (unsigned long)SDL_GetNumberProperty(SDL_GetWindowProperties(list[0]), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    SDL_free(list);
+    other = u.window(u.dpy, u.root, 300, 300, 50u, 50u, 0u, 0ul, 0ul);
+    (void)u.map(u.dpy, other);
+    (void)u.sync(u.dpy, 0);
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 200), 0);
+    for (i = 0; i < 6; ++i) {
+        user_key(&u, XK_F9, true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 400), 1);
+        (void)u.focus(u.dpy, i % 2 == 0 ? ours : other, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, i == 5 ? 1200 : 50), 0);   /* the last one is held: it still counts once */
+        user_key(&u, XK_F9, false);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 50), 0);
+    }
+    lnv_platform_window_destroy(window);
+    x11_close(&f, &u);
+}
+
+/* Two layouts at once, as with "setxkbmap us,de": Y and Z change places when the user goes to the second. And a letter that the
+ * layouts write with a number from before Unicode. */
+static void test_x11_second_layout(void)
+{
+    static const unsigned char codes[3] = {29, 52, 34};
+    static const unsigned long two[3][4] = {{'y', 'Y', 'z', 'Z'}, {'z', 'Z', 'y', 'Y'}, {'[', '{', 0x2BBul, 0x2ABul}};   /* gbreve */
+    unsigned long *old[3];
+    int per[3], i;
+    LnvHotkey list[2];
+    User u;
+    Hx f;
+    if (!x11_open(&f, &u)) return;
+    user_tap(&u, XK_SHIFT);
+    for (i = 0; i < 3; ++i) {
+        old[i] = u.mapping(u.dpy, codes[i], 1, &per[i]);
+        LNV_REQUIRE(old[i] != NULL && per[i] >= 4);
+        (void)u.change(u.dpy, codes[i], 4, (unsigned long *)(uintptr_t)two[i], 1);
+    }
+    (void)u.sync(u.dpy, 0);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 300), 0);
+    list[0] = hk(1u, 'z', CA, "z");
+    list[1] = hk(2u, 0x11Fu, CA, "g");
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 2u));
+    for (i = 0; i < 2; ++i) {
+        (void)u.lock_group(u.dpy, 0x100u, (unsigned int)i);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 300), i == 0 ? 0 : 1000);
+        LNV_CHECK_EQ_INT(state_of(&f, 1u), LNV_OK);
+        LNV_CHECK_EQ_INT(state_of(&f, 2u), i == 0 ? LNV_ERR_UNSUPPORTED : LNV_OK);
+        user_key(&u, XK_CTRL, true);
+        user_key(&u, XK_ALT, true);
+        (void)u.fake(u.dpy, codes[i == 0 ? 1 : 0], 1, 0ul);
+        (void)u.fake(u.dpy, codes[i == 0 ? 1 : 0], 0, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 1000), 1);
+        (void)u.fake(u.dpy, codes[2], 1, 0ul);
+        (void)u.fake(u.dpy, codes[2], 0, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, i == 0 ? 200 : 1000), i == 0 ? 0 : 2);
+        user_key(&u, XK_ALT, false);
+        user_key(&u, XK_CTRL, false);
+    }
+    (void)u.lock_group(u.dpy, 0x100u, 0u);
+    for (i = 0; i < 3; ++i) {
+        (void)u.change(u.dpy, codes[i], per[i], old[i], 1);
+        (void)u.free_(old[i]);
+    }
+    (void)u.sync(u.dpy, 0);
+    x11_close(&f, &u);
+}
+
+/* Num Lock becomes another modifier while there are hotkeys: nothing may stay behind of what was grabbed for the old one. */
+static void test_x11_num_lock_moves(void)
+{
+    const LnvHotkey h = hk(1u, 'j', CA, "a");
+    ModifierMap *map, *old;
+    unsigned char num;
+    User u;
+    Hx f;
+    int i;
+    if (!x11_open(&f, &u)) return;
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    num = u.keycode(u.dpy, XK_NUM);
+    old = u.modifiers(u.dpy);
+    map = u.modifiers(u.dpy);
+    LNV_REQUIRE(old != NULL && map != NULL && num != 0);
+    for (i = 0; i < 8 * map->per; ++i) {
+        if (map->codes[i] == num || i / map->per == 5) map->codes[i] = 0;
+    }
+    map->codes[5 * map->per] = num;                        /* Mod3 instead of Mod2 */
+    LNV_CHECK_EQ_INT(u.set_modifiers(u.dpy, map), 0);
+    (void)u.sync(u.dpy, 0);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 300), 0);
+    LNV_CHECK(!user_grab(&u, 'j', 0x0Cu | 0x20u));
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
+    LNV_CHECK(free_for_others(&u, 'j', 0x0Cu));
+    LNV_CHECK_EQ_INT(u.set_modifiers(u.dpy, old), 0);
+    (void)u.sync(u.dpy, 0);
+    (void)u.free_modifiers(map);
+    (void)u.free_modifiers(old);
+    x11_close(&f, &u);
+}
+
 /* In a Wayland session it says that it cannot, and does not grab keys on XWayland, where they would come only now and then. */
 static void test_wayland_session(void)
 {
@@ -833,6 +965,9 @@ LNV_TEST_SUITE(platform_hotkeys_sdl3) = {
     {"conformance.platform.hotkeys_x11_missing", test_x11_missing},
     {"conformance.platform.hotkeys_x11_keys", test_x11_keys},
     {"conformance.platform.hotkeys_x11_layout", test_x11_layout},
+    {"conformance.platform.hotkeys_x11_focus", test_x11_focus},
+    {"conformance.platform.hotkeys_x11_second_layout", test_x11_second_layout},
+    {"conformance.platform.hotkeys_x11_num_lock_moves", test_x11_num_lock_moves},
     {"conformance.platform.hotkeys_x11_after", test_x11_after},
     {"conformance.platform.hotkeys_wayland_session", test_wayland_session},
 #endif

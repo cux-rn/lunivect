@@ -190,6 +190,7 @@ static void test_hotkeys_refused(void)
         {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_ESCAPE), 0u}, {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_BACKSPACE), 0u},
         {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LCTRL), LNV_MOD_ALT}, {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_RSUPER), 0u}, {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LSHIFT), CA},
         {F9, LNV_MOD_CAPS}, {'r', CA | LNV_MOD_NUM}, {'r', CA | 0x40u}, {0x01u, CA}, {0x1Fu, CA}, {0x85u, CA}, {0xD800u, CA}, {0xDFFFu, CA}, {0x110000u, CA}, {0x20000001u, CA},
+        {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_A), 0u}, {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_A), LNV_MOD_SHIFT}, {LNV_KEY_FROM_SCANCODE(56u), 0u}, {LNV_KEY_FROM_SCANCODE(100u), 0u},
         {LNV_KEY_SCANCODE_MASK, 0u}, {LNV_KEY_FROM_SCANCODE(512u), 0u}, {0xFFFFFFFFu, 0u},
     };
     static const char *const bad_names[] = {NULL, "", "a b", "a.b", "a/b", "\xC3\xA4", "a\n"};
@@ -629,6 +630,7 @@ static void test_hotkeys_state(void)
     LnvContext *ctx = NULL;
     LnvPlatform *p = NULL;
     LnvHotkeyState s = lnv_hotkey_state_default();
+    struct { LnvHotkeyState s; char more[16]; } later;
     LnvThread *t = NULL;
     OtherThread other;
     Fake fake;
@@ -652,6 +654,10 @@ static void test_hotkeys_state(void)
     memset(s.trigger, 'x', sizeof(s.trigger));
     LNV_CHECK_OK(lnv_platform_hotkey_state(p, 1u, &s));
     LNV_CHECK(s.size == 12u && s.result == LNV_OK && s.trigger[0] == '\0' && s.trigger[4] == 'x');
+    memset(&later, 'x', sizeof(later));                    /* a program that was built with a later version: the rest is its own */
+    later.s.size = (uint32_t)sizeof(later);
+    LNV_CHECK_OK(lnv_platform_hotkey_state(p, 1u, &later.s));
+    LNV_CHECK(later.s.size == sizeof(later) && later.s.result == LNV_OK && later.more[0] == 'x' && later.more[15] == 'x');
     s.result = LNV_ERR_IO;
     LNV_CHECK_EQ_INT(lnv_platform_hotkey_state(p, 2u, &s), LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_INT(s.result, LNV_ERR_IO);

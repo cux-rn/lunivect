@@ -23,6 +23,8 @@
 #define LNV_X11_MOD2_MASK_    0x10u
 #define LNV_X11_MOD4_MASK_    0x40u
 #define LNV_X11_BAD_ACCESS_   10
+#define LNV_X11_FOCUS_IN_     9
+#define LNV_X11_FOCUS_OUT_    10
 
 typedef struct LnvX11ModifierKeymap_ {
     int max_keypermod;
@@ -39,7 +41,18 @@ typedef struct LnvX11HotkeyApi_ {
     LnvX11ErrorHandlerFn_ (*set_error_handler)(LnvX11ErrorHandlerFn_ handler);
     LnvX11ModifierKeymap_ *(*get_modifier_mapping)(void *dpy);
     int (*free_modifier_map)(LnvX11ModifierKeymap_ *map);
+    int (*repeat_rate)(void *dpy, unsigned int device, unsigned int *out_delay_ms, unsigned int *out_interval_ms);
 } LnvX11HotkeyApi_;
+
+typedef struct LnvX11FocusEvent_ {
+    int type;
+    unsigned long serial;
+    int send_event;
+    void *display;
+    LnvX11Xid_ window;
+    int mode;                        /* 1 and 2: only because of a grab. SDL does nothing then */
+    int detail;
+} LnvX11FocusEvent_;
 
 typedef struct LnvX11Hotkeys_ {
     LnvPlatform *p;
@@ -47,14 +60,24 @@ typedef struct LnvX11Hotkeys_ {
     void *dpy;
     unsigned int num_mask, alt_mask, super_mask;   /* which of Mod1 to Mod5 they are; `num_mask` is 0 if there is no such key */
     uint32_t count;
-    struct { uint32_t serial, code; unsigned int mods; bool down; } grabs[LNV_HOTKEYS_MAX];
+    struct {
+        uint32_t serial, code;
+        unsigned int mods, num_mask; /* `num_mask` as it was then: the keyboard can get another one */
+        unsigned int pressed_ms;     /* when it came last, by the clock of the server */
+        bool down;                   /* pressed, and no release seen */
+        bool repeats;                /* it came more than once since */
+        bool unsure;                 /* the release may have gone to another program */
+    } grabs[LNV_HOTKEYS_MAX];
 } LnvX11Hotkeys_;
 
 static int lnv_x11_hotkeys_error_;   /* the first error code since it was set to 0 */
+static void *lnv_x11_hotkeys_trap_dpy_;
+static LnvX11ErrorHandlerFn_ lnv_x11_hotkeys_before_;
 
 static int lnv_x11_hotkeys_trap_(void *dpy, LnvX11ErrorEvent_ *ev)
 {
-    LNV_UNUSED(dpy);
+    /* There is one handler in a process: this can be the error of another library on its own connection, in another thread. */
+    if (dpy != lnv_x11_hotkeys_trap_dpy_) return lnv_x11_hotkeys_before_ != NULL ? lnv_x11_hotkeys_before_(dpy, ev) : 0;
     if (lnv_x11_hotkeys_error_ == 0) lnv_x11_hotkeys_error_ = ev->error_code;
     return 0;
 }
@@ -77,11 +100,35 @@ static unsigned long lnv_x11_hotkeys_keysym_(LnvKey key)
     return key <= 0xFFu ? key : 0x01000000ul + key;        /* Latin-1, else Unicode */
 }
 
+/* The scancode of the key that LnvKeyEventData calls `key` with the layout of now, else of one that types it with Shift; 0: none. */
+static uint32_t lnv_x11_hotkeys_scancode_(LnvKey key)
+{
+    SDL_Keymod mods = SDL_KMOD_NONE;
+    uint32_t sc;
+    for (sc = LNV_SCANCODE_A; sc <= 100u; ++sc) {
+        if (SDL_GetKeyFromScancode((SDL_Scancode)sc, SDL_KMOD_NONE, true) == (SDL_Keycode)key) return sc;
+    }
+    sc = (uint32_t)SDL_GetScancodeFromKey((SDL_Keycode)key, &mods);   /* for a character that is not there, its place on a US keyboard */
+    return SDL_GetKeyFromScancode((SDL_Scancode)sc, mods, false) == (SDL_Keycode)key ? sc : 0u;
+}
+
 /* 0 is AnyKey for XGrabKey: a key that is not there must never get to it. */
 static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
 {
+    /* The keycodes of the main block, by scancode from A (4) to / (56). They are the same on all PC keyboards. */
+    static const uint8_t main_block[53] = {
+        38, 56, 54, 40, 26, 41, 42, 43, 31, 44, 45, 46, 58, 57, 32, 33, 24, 27, 39, 28, 30, 55, 25, 53, 29, 52, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+        36, 9, 22, 23, 65, 20, 21, 34, 35, 51, 51, 47, 48, 49, 59, 60, 61,
+    };
     const LnvX11Hotkeys_ *const h = (const LnvX11Hotkeys_ *)state;
     const unsigned long keysym = lnv_x11_hotkeys_keysym_(key);
+    /* A character: SDL knows on which key the layout of now has it. XKeysymToKeycode takes the first layout that the user has set
+     * up, also while another one is in use, and knows many letters only by older numbers than Unicode. */
+    if ((key & LNV_KEY_SCANCODE_MASK) == 0u && h->api.keysym_to_keycode(h->dpy, 0xFF0Dul) == 36 && h->api.keysym_to_keycode(h->dpy, ' ') == 65) {
+        const uint32_t scancode = lnv_x11_hotkeys_scancode_(key);
+        if (scancode >= LNV_SCANCODE_A && scancode < LNV_SCANCODE_A + LNV_ARRAY_COUNT(main_block)) return main_block[scancode - LNV_SCANCODE_A];
+        if (scancode == 100u) return 94u;                  /* next to the left Shift */
+    }
     return keysym != 0ul ? h->api.keysym_to_keycode(h->dpy, keysym) : 0u;
 }
 
@@ -114,14 +161,14 @@ static bool lnv_x11_hotkeys_find_modifiers_(LnvX11Hotkeys_ *h)
 }
 
 /* A grab is for exactly these modifiers, so there is one for each state of Caps Lock and Num Lock, on every screen. */
-static void lnv_x11_hotkeys_each_(const LnvX11Hotkeys_ *h, uint32_t code, unsigned int mods, bool grab)
+static void lnv_x11_hotkeys_each_(const LnvX11Hotkeys_ *h, uint32_t code, unsigned int mods, unsigned int num_mask, bool grab)
 {
     const int screens = h->api.screen_count(h->dpy);
     int s;
     unsigned int locks;
     for (s = 0; s < screens; ++s) {
-        for (locks = 0u; locks < (h->num_mask != 0u ? 4u : 2u); ++locks) {
-            const unsigned int m = mods | ((locks & 1u) != 0u ? LNV_X11_LOCK_MASK_ : 0u) | ((locks & 2u) != 0u ? h->num_mask : 0u);
+        for (locks = 0u; locks < (num_mask != 0u ? 4u : 2u); ++locks) {
+            const unsigned int m = mods | ((locks & 1u) != 0u ? LNV_X11_LOCK_MASK_ : 0u) | ((locks & 2u) != 0u ? num_mask : 0u);
             if (grab) (void)h->api.grab_key(h->dpy, (int)code, m, h->api.root_window(h->dpy, s), 0, 1, 1);   /* GrabModeAsync */
             else (void)h->api.ungrab_key(h->dpy, (int)code, m, h->api.root_window(h->dpy, s));
         }
@@ -133,26 +180,28 @@ static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t cod
     LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
     const unsigned int m = ((mods & LNV_MOD_SHIFT) != 0u ? LNV_X11_SHIFT_MASK_ : 0u) | ((mods & LNV_MOD_CTRL) != 0u ? LNV_X11_CONTROL_MASK_ : 0u) |
                            ((mods & LNV_MOD_ALT) != 0u ? h->alt_mask : 0u) | ((mods & LNV_MOD_SUPER) != 0u ? h->super_mask : 0u);
-    LnvX11ErrorHandlerFn_ before;
     int error;
     (void)h->api.sync(h->dpy, 0);                          /* errors of others are not ours */
-    before = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
     lnv_x11_hotkeys_error_ = 0;
-    lnv_x11_hotkeys_each_(h, code, m, true);
+    lnv_x11_hotkeys_trap_dpy_ = h->dpy;
+    lnv_x11_hotkeys_before_ = NULL;
+    lnv_x11_hotkeys_before_ = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
+    lnv_x11_hotkeys_each_(h, code, m, h->num_mask, true);
     (void)h->api.sync(h->dpy, 0);
     error = lnv_x11_hotkeys_error_;
-    if (error != 0) lnv_x11_hotkeys_each_(h, code, m, false);   /* all or nothing: with Caps Lock it would work, without it not */
+    if (error != 0) lnv_x11_hotkeys_each_(h, code, m, h->num_mask, false);   /* all or nothing: with Caps Lock it would work, without it not */
     (void)h->api.sync(h->dpy, 0);
-    (void)h->api.set_error_handler(before);
+    (void)h->api.set_error_handler(lnv_x11_hotkeys_before_);
     if (error == LNV_X11_BAD_ACCESS_) return LNV_ERR_ALREADY_EXISTS;
     if (error != 0) {
         LNV_LOG_WARNF(h->p->ctx, "platform", "XGrabKey failed with X11 error %d", error);
         return LNV_ERR_IO;
     }
+    memset(&h->grabs[h->count], 0, sizeof(h->grabs[0]));
     h->grabs[h->count].serial = serial;
     h->grabs[h->count].code = code;
     h->grabs[h->count].mods = m;
-    h->grabs[h->count].down = false;
+    h->grabs[h->count].num_mask = h->num_mask;
     ++h->count;
     return LNV_OK;
 }
@@ -165,12 +214,24 @@ static void lnv_x11_hotkeys_remove_(void *state, uint32_t serial, uint32_t code,
     LNV_UNUSED(mods);
     for (i = 0u; i < h->count && h->grabs[i].serial != serial; ++i) {}
     if (i == h->count) return;
-    lnv_x11_hotkeys_each_(h, h->grabs[i].code, h->grabs[i].mods, false);
+    lnv_x11_hotkeys_each_(h, h->grabs[i].code, h->grabs[i].mods, h->grabs[i].num_mask, false);
     (void)h->api.sync(h->dpy, 0);
     h->grabs[i] = h->grabs[--h->count];
 }
 
 static bool lnv_x11_hotkeys_layout_(void *state) { return lnv_x11_hotkeys_find_modifiers_((LnvX11Hotkeys_ *)state); }
+
+/* A press of a key whose release has not come. Usually the server repeats a key that is held. But SDL ends every grab of the
+ * keyboard when a window gets or loses the focus, and then the release goes to the program that has it: that happens each time
+ * a hotkey hides the window. The server repeats at fixed times, so another time is another press. */
+static bool lnv_x11_hotkeys_repeated_(const LnvX11Hotkeys_ *h, uint32_t i, unsigned int now_ms)
+{
+    const unsigned int gap = now_ms - h->grabs[i].pressed_ms;
+    unsigned int delay = 660u, interval = 40u;
+    if (!h->grabs[i].unsure) return true;
+    (void)h->api.repeat_rate(h->dpy, 0x100u, &delay, &interval);   /* XkbUseCoreKbd */
+    return h->grabs[i].repeats ? gap <= interval + 60u : gap + 20u >= delay && gap <= delay + 60u;
+}
 
 /* The key comes to the root window, or to ours if SDL has grabbed the keyboard for it: the hotkey works then as well, as on
  * Windows. What is a hotkey is not for SDL, which would tell the window about it. */
@@ -181,6 +242,11 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
     unsigned int mods;
     uint32_t i;
     bool ours = false;
+    if (ev->type == LNV_X11_FOCUS_IN_ || ev->type == LNV_X11_FOCUS_OUT_) {
+        const int mode = ((const LnvX11FocusEvent_ *)xevent)->mode;
+        for (i = 0u; i < h->count && mode != 1 && mode != 2; ++i) h->grabs[i].unsure = h->grabs[i].down;
+        return true;
+    }
     if (ev->type != LNV_X11_KEY_PRESS_ && ev->type != LNV_X11_KEY_RELEASE_) return true;
     mods = ev->state & 0xFFu & ~(LNV_X11_LOCK_MASK_ | h->num_mask);
     for (i = 0u; i < h->count; ++i) {
@@ -189,9 +255,15 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
             ours = ours || h->grabs[i].down;
             h->grabs[i].down = false;
         } else if (h->grabs[i].mods == mods) {
+            const unsigned int now_ms = (unsigned int)ev->time;
             ours = true;
-            if (!h->grabs[i].down) (void)lnv_hotkeys_pressed_(h->p, h->grabs[i].serial);
+            h->grabs[i].repeats = h->grabs[i].down && lnv_x11_hotkeys_repeated_(h, i, now_ms);
+            if (!h->grabs[i].repeats) {
+                h->grabs[i].unsure = false;
+                (void)lnv_hotkeys_pressed_(h->p, h->grabs[i].serial);
+            }
             h->grabs[i].down = true;
+            h->grabs[i].pressed_ms = now_ms;
         }
     }
     return !ours;
@@ -232,7 +304,7 @@ static bool lnv_x11_hotkeys_load_(LnvX11HotkeyApi_ *a)
            lnv_x11_hotkeys_symbol_(lib, "XGrabKey", &a->grab_key) && lnv_x11_hotkeys_symbol_(lib, "XUngrabKey", &a->ungrab_key) &&
            lnv_x11_hotkeys_symbol_(lib, "XSync", &a->sync) && lnv_x11_hotkeys_symbol_(lib, "XKeysymToKeycode", &a->keysym_to_keycode) &&
            lnv_x11_hotkeys_symbol_(lib, "XSetErrorHandler", &a->set_error_handler) && lnv_x11_hotkeys_symbol_(lib, "XGetModifierMapping", &a->get_modifier_mapping) &&
-           lnv_x11_hotkeys_symbol_(lib, "XFreeModifiermap", &a->free_modifier_map);
+           lnv_x11_hotkeys_symbol_(lib, "XFreeModifiermap", &a->free_modifier_map) && lnv_x11_hotkeys_symbol_(lib, "XkbGetAutoRepeatRate", &a->repeat_rate);
 }
 
 LnvResult lnv_x11_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state)

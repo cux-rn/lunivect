@@ -16,7 +16,7 @@ typedef struct LnvCollator LnvCollator;
 ```
 
 ```c
-#define LNV_COLLATE_DIGITS_AS_TEXT 0x1u   /* "10" before "2"; without it numbers are ordered by their value */
+#define LNV_COLLATE_DIGITS_AS_TEXT 0x1u   /* "10" before "2"; without it numbers are ordered by their value (Windows: up to 19 digits) */
 #define LNV_COLLATE_MAX_BYTES      1024u  /* the language decides by this much of a string; see lnv_collator_compare */
 ```
 
@@ -491,7 +491,8 @@ Hotkeys that are in the old list too, with the same key, keep working without a 
 everywhere; lnv_platform_destroy does it as well. LNV_OK means that the list was taken: one hotkey can still fail alone,
 see lnv_platform_hotkey_state. Set the same list again to try those once more that another program had.
 A key is a character, wherever the keyboard layout has it; when the user changes the layout, the hotkeys move with it, and
-LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now.
+LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now. If the user does that in another program, they
+may move only when a window of this one gets a key next: on macOS all of them, on Windows those with punctuation.
 Wayland (see above; when it is done): the desktop may show a dialog. Call it once after the start and when the user has
 changed something, not more often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id
 should be set.

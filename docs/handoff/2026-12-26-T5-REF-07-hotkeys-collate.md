@@ -63,7 +63,19 @@ Windows 上在别的程序里真的按一次热键，再换一个被占用的组
 
 - 单文件合并版在 Android 上漏了 `date_style_android.c`，那里的 `lnv_platform_date_style` 链接不上。
 
-没有登记新的 KI（分给这次的 2150–2159 都没有用）。
+### 审查之后改的
+
+| 问题 | 改法 | 用例 |
+|---|---|---|
+| X11：热键把自己的窗口藏起来以后，下一次按键没有反应，三次丢一次 | 焦点变化以后，按重复的延迟和间隔区分“按住不放”和“又按了一次”；还剩很小的机会丢（KI-2128） | `hotkeys_x11_focus` |
+| X11：装了几种键盘布局时，热键落在第一种布局的键上 | 问 SDL 现在的布局里哪个键给出这个字符 | `hotkeys_x11_second_layout` |
+| X11：ğ、ş 这类字母报“没有这个键” | 同上 | 没有；审查者用脚本在 13 种布局组合上验证过 |
+| X11：数字锁换了修饰位以后，旧的组合没有放开 | 每个热键记住登记时的那一位 | `hotkeys_x11_num_lock_moves` |
+| 不带修饰键的字母键，用扫描码给时能通过检查，macOS 上会占住这个字母 | 和字符一样要求修饰键 | `platform.hotkeys.*` |
+| X11：登记的那一刻，别的库在自己连接上出的错会算成我们的 | 不是自己的连接就交给原来的处理函数 | 没有 |
+| 头文件和实际不一样：在别的程序里换布局；Windows 上超过 19 位的数字 | 头文件、指南写明；KI-2127 | — |
+
+另外登记了 KI-2129（Windows 的 Ctrl+Pause）。审查者列的、还缺的用例在它的报告里：X11 的 F13 到 F24、松开事件不给 SDL、Windows 上只有 Alt 或只有 Ctrl 的热键、小键盘 5。
 
 ## 测试
 
@@ -87,9 +99,11 @@ Windows 上在别的程序里真的按一次热键，再换一个被占用的组
 - **手工改坏** 136 处：133 处被测试发现。剩下 3 处不影响结果：`hotkeys.c` 里“只沿用注册着的”（没注册的随后反正重新注册）；glibc 取键时 `n < cap` 改成 `n <= cap`（glibc 刚好写满时内容也对）；`app_id` 是 NULL 的检查（调用的地方都先查过）。`hotkeys_win32.c` 和 `hotkeys_macos.c` 没有改坏过。
 - **速度和内存**，10 万个短名字：Windows 20–30 ms、最多 6 MB；glibc 中文 73–78 ms、8.4 MB，拉丁字母 27–32 ms、15 MB。
 
-**没有跑**：Windows 上真的注册热键；iOS；Android 上的单元测试；几个 X11 屏幕。
+macOS CI（Debug、Release）在 `dedc75ce3` 上全部通过，真的注册热键的用例也开着；审查之后的修改没有在 macOS 上跑。审查之后在 Windows 上重跑了 `platform.` 的四组，Linux（ASan+UBSan）上重跑了 `platform.hotkeys` 和 Xvfb 里的 12 个真热键用例，全部通过。
+
+**没有跑**：Windows 上真的注册热键（只在 CI）；iOS；Android 上的单元测试；几个 X11 屏幕。
 
 ## 接下来
 
-1. 审查；macOS 的那次运行（`gh workflow run macos.yml --ref claude/T5-REF-07-hotkeys-collate`）。
+1. 负责人在 Windows 上试一次。
 2. PR 3：`KI-1096`、`Registry.Register`、Wayland 的 portal。`hotkeys.c` 里接的地方是 `lnv_hotkeys_open_system_`；portal 一次绑定整张表，回答来得晚，所以系统的函数表要加一个“整张表换好了”和一个“状态变了”。

@@ -140,7 +140,7 @@ static LnvResult coll_open_(LnvCollator *c, const LnvCollatorDesc *desc)
         if (tag != NULL) CFRelease(tag);
     }
     c->has_language = true;
-    return c->locale != NULL ? LNV_OK : LNV_ERR_IO;
+    return c->locale != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;   /* nothing else can go wrong: the tag is checked */
 }
 
 static void coll_close_(LnvCollator *c)

@@ -351,14 +351,14 @@ while (r == LNV_OK && lnv_platform_poll_event(platform, &ev)) {
 
 - 返回 `LNV_OK` 只表示表收下了。每个热键能不能用要单独问，在设置里显示出来，让用户换一个。
 - 字母、数字、标点、空格、回车、退格之类要带 Ctrl、Alt 或 Super（macOS 上是 Command），不然用户就打不了字了；F1 到 F24、Print Screen、小键盘可以单独用。
-- 键是字符，不是位置：用户换了键盘布局，热键跟着字符走。
+- 键是字符，不是位置：用户换了键盘布局，热键跟着字符走。在别的程序里换的，macOS 上要等我们的窗口下一次收到按键才跟过来，Windows 上标点也是（KI-2127）。
 - 不要写死，要让用户能改、能关。Windows 上 Ctrl+Alt 就是很多键盘的 AltGr，会挡住打字；F12 留给调试器。
 - 支持 Windows、macOS、X11。**Wayland 会话里还没有做**，每个热键的状态是 `LNV_ERR_UNSUPPORTED`；Android、iOS 上 `lnv_platform_hotkeys_set` 返回这个错误（清空除外）。
 - 播放、暂停这些媒体键不用注册，见 `lunivect/media_controls.h`。
 
 ## 1.13 按语言排序
 
-`lnv_str_cmp_natural`（§1.7）按码位排，“李”和“张”谁在前没有道理。给用户看的列表用 `lunivect/collate.h`（在 `Lunivect::Platform` 里）：中文按拼音，德语的 ä 挨着 a，数字按大小。
+`lnv_str_cmp_natural`（§1.7）按码位排，“李”和“张”谁在前没有道理。给用户看的列表用 `lunivect/collate.h`（在 `Lunivect::Platform` 里）：中文按拼音，德语的 ä 挨着 a，数字按大小（Windows 上不超过 19 位）。
 
 ```c
 #include "lunivect/collate.h"

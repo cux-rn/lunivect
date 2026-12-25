@@ -14,7 +14,7 @@ LNV_EXTERN_C_BEGIN
 
 typedef struct LnvCollator LnvCollator;
 
-#define LNV_COLLATE_DIGITS_AS_TEXT 0x1u   /* "10" before "2"; without it numbers are ordered by their value */
+#define LNV_COLLATE_DIGITS_AS_TEXT 0x1u   /* "10" before "2"; without it numbers are ordered by their value (Windows: up to 19 digits) */
 #define LNV_COLLATE_MAX_BYTES      1024u  /* the language decides by this much of a string; see lnv_collator_compare */
 
 /** @stability experimental */

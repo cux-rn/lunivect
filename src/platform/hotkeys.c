@@ -56,7 +56,11 @@ static const char *lnv_hotkeys_key_error_(LnvKey key, LnvKeyMods mods)
     if ((key & LNV_KEY_SCANCODE_MASK) != 0u) {
         const uint32_t scancode = key & ~LNV_KEY_SCANCODE_MASK;
         if (scancode >= LNV_SCANCODE_LCTRL && scancode <= LNV_SCANCODE_RSUPER) return "the key is a modifier key";
-        return scancode > 0u && scancode < 512u ? NULL : "that is not a key";
+        if (scancode == 0u || scancode >= 512u) return "that is not a key";
+        if (((scancode >= LNV_SCANCODE_A && scancode <= 56u) || scancode == 100u) && (mods & (LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER)) == 0u) {
+            return "a key that one types with needs CTRL, ALT or SUPER";   /* A to /, and the one next to the left Shift */
+        }
+        return NULL;
     }
     if (key == LNV_KEY_UNKNOWN || key > 0x10FFFFu || (key >= 0xD800u && key <= 0xDFFFu) || (key >= 0x80u && key < 0xA0u) ||
         (key < 0x20u && key != LNV_KEY_RETURN && key != LNV_KEY_ESCAPE && key != LNV_KEY_BACKSPACE && key != LNV_KEY_TAB)) {

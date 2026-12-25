@@ -351,7 +351,7 @@
 | T5-PAR-07 | 日历与日期时间选择控件（自己的控件，不用系统对话框；`RFC-0041` §3～§7） | T5-UI-06 | done (CI)（1.0 · `Core`/`UI`/`Platform`/`App` · Claude，PR #494，2026-12-26；macOS 运行 51796858348；未在 iOS 上测试；`docs/handoff/2026-12-25-T5-PAR-07-dates.md`；推翻 phase5-7 §8） |
 | T5-PAR-08 | 颜色与字体的选择控件（自己的控件，不用系统对话框；`RFC-0041` §8、§9） | T5-UI-05 | done (CI)（1.0 · `UI`/`Text` · Claude，PR #495，2026-12-26；macOS 运行 51796858348；未在 Android 真机、iOS 上测试；`docs/handoff/2026-12-25-T5-PAR-08-colors-fonts.md`；推翻 phase5-7 §8） |
 | T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
-| T5-PAR-10 | 按语言排序字符串（中文按拼音等），用系统的排序函数：曲库、文件列表、联系人共用；`RFC-0039` 的自然排序只按码位 | — | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042` §7；写完，待审查，未在 macOS、iOS、Android 上测试；`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`） |
+| T5-PAR-10 | 按语言排序字符串（中文按拼音等），用系统的排序函数：曲库、文件列表、联系人共用；`RFC-0039` 的自然排序只按码位 | — | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042` §7；写完，审查过，macOS CI 和 Android 真机上通过，未在 iOS 上测试；`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`） |
 | T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` 已 Accepted 范围与架构） | T6-R3D-02 | not started（1.0 · `Core` · 精确 API 随 `T6-FX-01`/`02` 文档 PR 定稿） |
 | T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D` · 精确 API 随 `T6-FX-06` 文档 PR 定稿） |
 | T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D`/`Text` · 精确 API 随 `T6-FX-03`/`04`/`07` 文档 PR 定稿） |
@@ -381,7 +381,7 @@
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（1.0 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（1.0 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |
-| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，待审查，未在 macOS 上测试，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；还差 Wayland 的热键和托盘点击，后者等 SDL 3.6.0 正式版） |
+| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，审查过，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；还差 Wayland 的热键和托盘点击，后者等 SDL 3.6.0 正式版） |
 | T7-REF-02 | （3/8）`Ext::Midi` MIDI 1.0/2.0/UMP I/O（OSC 与其他 HID 1.x） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Midi` 默认关 · 需要 RFC） |
 | T5-REF-08 | （2/8）`Ext::System` 进程列表/性能计数器、外壳图标/缩略图、系统右键菜单与提权辅助（向资源管理器提供我方扩展 1.x） | T5-PLAT-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::System` 默认关 · 需要 RFC） |
 | T5-REF-09 | （2/8）`Ext::PluginHost` 音频插件宿主（CLAP/VST3[3.8+ MIT]/AU，延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；LV2 1.x） | T5-REF-03, T5-REF-07 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PluginHost` 默认关 · 需要 RFC + ADR） |
