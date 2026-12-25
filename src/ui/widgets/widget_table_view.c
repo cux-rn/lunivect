@@ -654,6 +654,7 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
             } else if (change->to_index < change->index && p >= change->to_index && p < change->index) {
                 st->primary_selected = p + change->count;
             }
+            lnv_wtb_ask_primary_key_(st); /* without item_key it is the number */
         }
         if (st->anchor_row != LNV_LIST_NO_INDEX && change->count > 0u) {
             uint32_t a = st->anchor_row;
@@ -693,9 +694,6 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
                     : LNV_LIST_NO_INDEX;
             }
         }
-    }
-    if (st->model != NULL && st->model->vtbl->item_key == NULL && st->primary_selected != LNV_LIST_NO_INDEX) { /* its number is its key */
-        st->primary_key = (uint64_t)st->primary_selected + 1ull;
     }
     if (st->self_ui->drag != NULL) st->self_ui->drag->hooks->rows_changed(st->self_ui, st->self_node, change);
     n = lnv_ui_get_node_(st->self_ui, st->self_node);

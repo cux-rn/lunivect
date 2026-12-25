@@ -311,11 +311,7 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
     bool reorder = false, stays = false;
     size_t i;
     if (!d->rows_lost) (void)lnv_uidrag_look_(ui, d, true); /* what is there now, not what was there in the last frame */
-    if (d->serial != serial) return;
-    if (d->rows_lost) { /* also in a handler just now */
-        lnv_uidrag_cancel_(ui, d, false);
-        return;
-    }
+    if (d->serial != serial || d->rows_lost) return; /* also in a handler just now; this update cancels it at its end */
     a = lnv_uidrag_end_args_(d);
     target = d->target;
     for (i = 0u; i < d->asks.count && target.id != 0u && e == NULL; ++i) {
