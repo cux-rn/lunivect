@@ -782,6 +782,7 @@ static bool rl_open_with(RlUi *f, RlKind kind, uint32_t count, bool enable)
     f->moves = true;
     lnv_tracking_allocator_init(&f->tracker, NULL);
     desc.allocator = &f->tracker.iface;
+    desc.flags |= LNV_CONTEXT_CHECK_THREAD; /* in a release build as well */
     LNV_CHECK_OK(lnv_context_create(&desc, &f->ctx));
     if (f->ctx == NULL) return false;
     LNV_CHECK_OK(lnv_ui_create(f->ctx, NULL, &f->ui));
