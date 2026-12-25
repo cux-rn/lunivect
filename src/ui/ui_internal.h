@@ -277,7 +277,8 @@ typedef struct LnvUiRows_ {
     bool horizontal;             /* scrolls sideways: the rows, or the lines of a grid, follow each other to the right */
     float gap;                   /* between two that follow each other, DIP */
     LnvRect area;                /* where rows are seen, in the control */
-    bool ahead;                  /* the model has changed, and the list still has the old numbers: do not ask it for a row */
+    bool ahead;                  /* the model has changed, and the control has the old numbers or is just taking in the new ones: do not
+                                  * ask the model for a row, and give nobody these numbers */
 } LnvUiRows_;
 
 typedef struct LnvUiRowPart_ {   /* of the picture of a row: a node that is not in the tree and shows it */
@@ -1099,6 +1100,8 @@ LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
 LnvViewportId lnv_ui_node_viewport_(const LnvUi *ui, LnvNode node);
+/* `node` or something around it is just being destroyed (or gone): what begins here has nothing left in a moment. */
+bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node);
 LnvNode lnv_ui_viewport_root_(const LnvUi *ui, LnvViewportId viewport);
 bool lnv_ui_viewport_exists_(const LnvUi *ui, LnvViewportId viewport);
 float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
@@ -1507,6 +1510,8 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
+/* Takes in what the models have told, and nothing else, until no list is behind; gives up if one never is up to date. */
+void lnv_w_list_view_catch_up_(LnvUi *ui);
 void lnv_w_split_view_flush_resize_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,
