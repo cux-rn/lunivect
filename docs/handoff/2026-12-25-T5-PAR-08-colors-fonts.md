@@ -40,22 +40,41 @@
 
 **`LnvWcbExtra_` 比 RFC 起草时多四个成员**（`count`、`text`、`before_open`、`open_changed`），RFC §9.3 已更新：条目不用再复制一份给 `ComboBox`，不需要另外的 `items`。
 
+- 颜色的文字框固定从左到右：在从右到左的界面里，`#A855F7C8` 会显示成 `A855F7C8#`。
+
 ## 顺便修的和登记的
 
 - **KI-2120**（修了，**会改变现有程序的样子**）：Linux 上按名字找字体，只拿 fontconfig 给的第一个名字比较。用户语言是中文、日文、韩文时，第一个是本地名字，所以按英文名写的 `fontFamily` 找不到，换成了别的字体。现在任何一个名字相同就算找到：以前没有生效的字体名字会开始生效。
 - **KI-2113** 第 1 条（修了）：集合释放时，把只剩缓存在用的字体文件放掉。
 - **KI-2121**（没有修，低）：Windows 上同一个可变字体文件里的几个字族画出来一样。
 - **KI-2122**（没有修，低）：可以打字的 `ComboBox` 的 `tabIndex` 不起作用。
+- **KI-2123**（没有修，低）：`ComboBox` 打开期间改变宽度，列表保持原来的宽度；第一次布局之前就打开时是 180 DIP。
 
 ## 代价
 
-@@SIZE@@
+MSVC Release x64，代码加只读数据：
 
-内存：Windows 上 297 个字族逐个加载、全都留着时峰值 150.2 MB，释放后剩 0.4 MB，这是没有分集合时会一直占着的量。`FontPicker` 滚过 200 个各 575 KB 的字族（共 114.9 MB）时最多占 28.6 MB，同时最多两个集合；关上后剩 1.5 MB，和字体大小无关（弹出层、行、字形图）。
+| | 预算 | 实测 |
+|---|---|---|
+| 不用这些控件的界面程序（`hello-ui.exe`） | 和日期那一半合计约 1 KB | 0.5 KB，合计 2 KB |
+| 列出字族 | 3 KB | 6.1 KB |
+| `ColorPicker` | 20 KB | 19.5 KB |
+| `ColorWell`（不算 `ColorPicker`） | 8 KB | 5.0 KB |
+| `FontPicker`（不算 `ComboBox` 和列出字族） | 11 KB | 12.4 KB |
+
+- 列出字族超出一倍，是选语言和读应用字体里本地名字的代码，用到才链接。
+- `ComboBox` 开了口子，反而小了 1.4 KB：取条目的两个函数以前在二十来处内联，现在只有一份。
+- 第一次量的时候 `hello-ui` 大了 6.8 KB，几乎都是内联造成的（`dw_extract_font_blob` 出现了两份）。以后改 `platform_win.cpp` 和 `widget_combo_box.c` 时留意链接映射。
+
+内存：Windows 上 297 个字族逐个加载、全都留着时峰值 150.2 MB，释放后剩 0.4 MB，这是没有分集合时会一直占着的量。`FontPicker` 滚过 200 个各 575 KB 的字族（共 114.9 MB）时最多占 25.1 MB，同时最多两个集合；关上后剩 1.5 MB，和字体大小无关（弹出层、行、字形图）。
 
 ## 测试
 
-@@TESTS@@
+- **通过的平台**：Windows 11（MSVC Debug 完整构建，会开窗口的测试没有跑）；Linux（ASan+UBSan+LSan；TSan 只跑了 `ui.widgets.font.`）；GCC 单文件版、clang-cl 和 NDK clang 的语法检查。
+- **用例**：`ui.widgets.color.` 21 个，`ui.widgets.font.` 16 个（200 个字族占的内存只在 Linux 上量），`text.font_list.` 10 个，`layout.runtime.color_and_font`，`a11y.win32.color_and_font_controls`（隐藏窗口，用真的 UI Automation）。没有内存时的用例让每一次分配各失败一次。
+- **打散的事件**：`ui.matrix.*`（在每一种事件里销毁自己）和 `ui.events.invariants` 里加了这三个控件。
+- **参考图**：D3D11、D3D12、Vulkan（lavapipe）、GLES3（llvmpipe）各 6 张，四种后端最多差 2/255。**Metal 的还没有**，只能取自 macOS CI 的产物，在那之前 macOS 的 Golden 会失败。
+- **故意改坏**：第 1 步 15 处、第 2 步 44 处、`FontPicker` 40 处，在 WSL 里用没有权限的用户跑。留下来的每一处都有用例会失败；5 处证明是多余的代码，已删。其间发现一个真的错误：预览的位置没有被重新用，每打开一次列表就多出一些，已修。
 
 ## 没有做的、没有测的
 

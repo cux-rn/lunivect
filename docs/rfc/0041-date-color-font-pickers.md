@@ -902,18 +902,20 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 
 | 部分 | 预算 | 实测（2026-12-25，链接映射） |
 |---|---|---|
-| 有界面、但不注册任何一个控件的程序 | **约 1 KB** | `hello-ui.exe` 大了 1.5 KB |
+| 有界面、但不注册任何一个控件的程序 | **约 1 KB** | `hello-ui.exe` 大了 2 KB：日期 1.5 KB，颜色和字体 0.5 KB |
 | Core 日期和写法 | 6 KB，各函数用到才链接 | 6.6 KB |
 | Platform 的写法 | 4 KB，调用了才链接 | 9.8 KB，另有界面里存写法的 1.8 KB |
-| 列出字族 | 3 KB | |
+| 列出字族 | 3 KB | 6.1 KB |
 | `Calendar` | 24 KB | 20.7 KB |
 | `DateTimePicker` | 24 KB，加 `Calendar` | 26.5 KB |
-| `ColorPicker` | 20 KB，加 `TextField` | |
-| `ColorWell` | 8 KB，加 `ColorPicker` | |
-| `FontPicker` | 11 KB，加 `ComboBox` | |
-| 五个全部注册 | **约 100 KB**，另外是它们带上的 `ComboBox`、`ListView`、`TextField` | |
+| `ColorPicker` | 20 KB，加 `TextField` | 19.5 KB |
+| `ColorWell` | 8 KB，加 `ColorPicker` | 5.0 KB |
+| `FontPicker` | 11 KB，加 `ComboBox` | 12.4 KB |
+| 五个全部注册 | **约 100 KB**，另外是它们带上的 `ComboBox`、`ListView`、`TextField` | 97 KB，含 Core 日期和列出字族 |
 
-实测里超过预算的有三项。Platform 的写法超得最多：把系统的格式文字转成 §3.1 的记号，再逐个核对名字，起草时没有算进去；只有调用 `lnv_app_set_date_language` 的程序才有这一份。`hello-ui` 加上两个日期控件和系统的写法，`.exe` 一共大 73 KB。
+列出字族超出一倍：按读者的语言选名字（语言、地区、简繁）和从应用自己的字体文件里读本地名字，起草时没有算进去，只有用到 `FontPicker` 或者调用 `lnv_font_family_list_create` 的程序才有。`FontPicker` 多出的是预览换集合、取消和没有线程时的那一条路。`ComboBox` 开了内部的口子，但取条目的两个函数不再到处内联，反而小了 1.4 KB。
+
+日期那一半超过预算的有三项。Platform 的写法超得最多：把系统的格式文字转成 §3.1 的记号，再逐个核对名字，起草时没有算进去；只有调用 `lnv_app_set_date_language` 的程序才有这一份。`hello-ui` 加上两个日期控件和系统的写法，`.exe` 一共大 73 KB。
 
 0 做不到，差在现有的登记方式上：`ui_registry.c` 有一张所有内置控件和属性的名字表，每个有界面的程序都带着。5 个控件、15 个新属性名是 20 项，约 520 字节；8 段内置文字约 140 字节；App 里的几个判断和 Windows 上补发的事件约 200 字节。没有新事件，没有新主题规则。每个 `LnvUi` 在堆上多 136 字节（文字的覆写表和写法的指针）。要到 0 得让名字表按控件拆开，那会改动每个控件的登记，不放在这里。
 

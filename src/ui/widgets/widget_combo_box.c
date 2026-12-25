@@ -240,7 +240,16 @@ static bool lnv_wcb_str_eq_(const char *a, size_t alen, const char *b, size_t bl
     return memcmp(a, b, alen) == 0;
 }
 
-static uint32_t lnv_wcb_total_count_(const LnvUiComboBoxState_ *st)
+/* Called from everywhere: inlined, the choice between items, model and `extra` is there 20 times. */
+#if defined(_MSC_VER)
+#  define LNV_WCB_ONCE_ __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#  define LNV_WCB_ONCE_ __attribute__((noinline))
+#else
+#  define LNV_WCB_ONCE_
+#endif
+
+static LNV_WCB_ONCE_ uint32_t lnv_wcb_total_count_(const LnvUiComboBoxState_ *st)
 {
     uint32_t c = st->item_count;
     if (st->extra != NULL) return st->extra->count(st->extra->user);
@@ -287,8 +296,8 @@ static uint32_t lnv_wcb_vis_row_for_src_(const LnvUiComboBoxState_ *st, uint32_t
 }
 
 /* The text of an item, and "" with the error of the formatter in `*out_r` if there is none */
-static const char *lnv_wcb_item_text_or_(const LnvUiComboBoxState_ *st, uint32_t index,
-                                         LnvStrBuf *scratch, size_t *out_len, LnvResult *out_r)
+static LNV_WCB_ONCE_ const char *lnv_wcb_item_text_or_(const LnvUiComboBoxState_ *st, uint32_t index,
+                                                       LnvStrBuf *scratch, size_t *out_len, LnvResult *out_r)
 {
     *out_r = LNV_OK;
     if (st->extra != NULL) return st->extra->text(st->extra->user, index, out_len);

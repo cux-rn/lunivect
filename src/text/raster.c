@@ -71,7 +71,7 @@ void lnv_text_raster_flush_borrowed_(LnvTextEngine *engine)
     }
 }
 
-uint32_t lnv_text_raster_uses_(const LnvTextEngine *engine, const LnvTextBlob_ *blob)
+LNV_TEXT_ONCE_ uint32_t lnv_text_raster_uses_(const LnvTextEngine *engine, const LnvTextBlob_ *blob)
 {
     uint32_t i, n = 0u;
     for (i = 0u; i < LNV_TEXT_FT_CACHE_CAP; ++i) {

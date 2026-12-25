@@ -221,9 +221,9 @@ static void dw_get_name(IDWriteLocalizedStrings *names, UINT32 idx, char *out, s
     if (SUCCEEDED(names->GetString(idx, wname, LNV_TEXT_FAMILY_NAME_CAP))) wide_to_utf8(wname, out, static_cast<int>(cap));
 }
 
-static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFont *font,
-                                 LnvTextBlob_ **out_blob, uint32_t *out_face_index,
-                                 char *out_family, size_t family_cap)
+static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFont *font,
+                                                LnvTextBlob_ **out_blob, uint32_t *out_face_index,
+                                                char *out_family, size_t family_cap)
 {
     IDWriteFontFace *dw_face = nullptr;
     IDWriteFontFile *dw_file = nullptr;

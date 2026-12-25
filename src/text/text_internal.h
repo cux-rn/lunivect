@@ -33,6 +33,15 @@ LNV_EXTERN_C_BEGIN
 #define LNV_TEXT_FAMILY_NAME_CAP 128u          /* of a family name with its NUL; longer ones are not used */
 #define LNV_TEXT_MAX_FAMILIES 65536u           /* in a list (RFC-0041 §10.8) */
 
+/* A function with several callers that would only make the program larger if it were inlined. */
+#if defined(_MSC_VER)
+#  define LNV_TEXT_ONCE_ __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#  define LNV_TEXT_ONCE_ __attribute__((noinline))
+#else
+#  define LNV_TEXT_ONCE_
+#endif
+
 /* Internal COLRv1/COLRv0 pixel workload budget (KI-068): caps per-glyph shading/compositing
  * work to max(2^24, 256 * canvas_area) without altering frozen public constants in text.h. */
 #define LNV_TEXT_COLOR_PIXEL_BUDGET_MIN (16777216ull) /* 2^24 */
