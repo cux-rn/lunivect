@@ -48,7 +48,8 @@
     "Calendar": 46,
     "DateTimePicker": 47,
     "ColorPicker": 48,
-    "ColorWell": 49
+    "ColorWell": 49,
+    "FontPicker": 50
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -229,7 +230,8 @@
     "parts": 176,
     "showSeconds": 177,
     "color": 178,
-    "showAlpha": 179
+    "showAlpha": 179,
+    "family": 180
   },
   "events": {
     "onChange": 256,

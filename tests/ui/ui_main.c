@@ -29,6 +29,7 @@ LNV_DECLARE_SUITE(ui_widgets_pro)
 LNV_DECLARE_SUITE(ui_widgets_tiles)
 LNV_DECLARE_SUITE(ui_widgets_date)
 LNV_DECLARE_SUITE(ui_widgets_color)
+LNV_DECLARE_SUITE(ui_widgets_font)
 LNV_DECLARE_SUITE(ui_widget_reentry)
 LNV_DECLARE_SUITE(ui_widget_rows)
 LNV_DECLARE_SUITE(ui_text_props)
@@ -67,6 +68,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_widgets_tiles),
     LNV_SUITE_REF(ui_widgets_date),
     LNV_SUITE_REF(ui_widgets_color),
+    LNV_SUITE_REF(ui_widgets_font),
     LNV_SUITE_REF(ui_widget_reentry),
     LNV_SUITE_REF(ui_widget_rows),
     LNV_SUITE_REF(ui_text_props),

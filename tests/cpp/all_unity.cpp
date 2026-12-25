@@ -122,6 +122,7 @@
 #  include "../../src/ui/widgets/widget_date_time_picker.c"
 #  include "../../src/ui/widgets/widget_color_picker.c"
 #  include "../../src/ui/widgets/widget_color_well.c"
+#  include "../../src/ui/widgets/widget_font_picker.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

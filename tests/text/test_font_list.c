@@ -19,9 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(__linux__) && !defined(__ANDROID__)
-#  include <dirent.h>
-#  include <unistd.h>
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_FONTCONFIG)
+#  include "test_font_folder.h"
 #endif
 
 #define FL_EN 0x0409u
@@ -358,24 +357,13 @@ static void test_font_list_android_table(void)
 /* On Linux the tests bring their own fonts, so that they do not depend on what is installed. */
 typedef struct FlSystem {
     const char *families[3]; /* three that the system has */
-    char folder[64];
-    char *old_file;
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_FONTCONFIG)
+    LnvTestFontFolder own;
+#endif
     bool ready;
 } FlSystem;
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_FONTCONFIG)
-
-static void fl_write(const FlSystem *s, const char *name, const void *data, size_t size)
-{
-    char path[128];
-    FILE *file;
-    int n = snprintf(path, sizeof(path), "%s/%s", s->folder, name);
-    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(path));
-    file = fopen(path, "wb");
-    LNV_REQUIRE(file != NULL);
-    LNV_CHECK(fwrite(data, 1u, size, file) == size);
-    LNV_CHECK(fclose(file) == 0);
-}
 
 static void fl_system_open(FlSystem *s)
 {
@@ -388,74 +376,32 @@ static void fl_system_open(FlSystem *s)
                             "FONTBOUNDINGBOX 8 8 0 0\nSTARTPROPERTIES 3\nFAMILY_NAME \"Dots\"\nFONT_ASCENT 8\nFONT_DESCENT 0\n"
                             "ENDPROPERTIES\nCHARS 1\nSTARTCHAR A\nENCODING 65\nSWIDTH 1000 0\nDWIDTH 8 0\nBBX 8 8 0 0\n"
                             "BITMAP\nFF\n81\n81\n81\n81\n81\n81\nFF\nENDCHAR\nENDFONT\n";
-    char conf[512];
-    const char *old = getenv("FONTCONFIG_FILE");
     uint8_t *font;
     size_t size;
-    int n;
 
     memset(s, 0, sizeof(*s));
     s->families[0] = "Listed Hei";
     s->families[1] = "another";
     s->families[2] = "Zed";
-    (void)snprintf(s->folder, sizeof(s->folder), "/tmp/lnv-fonts-XXXXXX");
-    LNV_REQUIRE(mkdtemp(s->folder) != NULL);
+    lnv_test_fonts_open(&s->own);
     font = fl_font(a, 4u, 0u, &size);
-    fl_write(s, "a.ttf", font, size);
+    lnv_test_fonts_add(&s->own, "a.ttf", font, size);
     free(font);
     font = fl_font(b, 2u, 0u, &size);
-    fl_write(s, "b.ttf", font, size);
+    lnv_test_fonts_add(&s->own, "b.ttf", font, size);
     free(font);
     font = fl_font(c, 1u, 0u, &size);
-    fl_write(s, "c.ttf", font, size);
+    lnv_test_fonts_add(&s->own, "c.ttf", font, size);
     free(font);
     font = fl_font(e, 1u, 0u, &size);
-    fl_write(s, "e.ttf", font, size);
+    lnv_test_fonts_add(&s->own, "e.ttf", font, size);
     free(font);
-    fl_write(s, "d.bdf", d, sizeof(d) - 1u); /* a font that the engine cannot use */
-    n = snprintf(conf, sizeof(conf),
-                 "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
-                 "<dir>%s</dir><cachedir>%s/cache</cachedir></fontconfig>\n", s->folder, s->folder);
-    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(conf));
-    fl_write(s, "fonts.conf", conf, (size_t)n);
-    if (old != NULL) {
-        s->old_file = strdup(old);
-        LNV_REQUIRE(s->old_file != NULL);
-    }
-    n = snprintf(conf, sizeof(conf), "%s/fonts.conf", s->folder);
-    LNV_REQUIRE(n > 0 && (size_t)n < sizeof(conf));
-    LNV_REQUIRE(setenv("FONTCONFIG_FILE", conf, 1) == 0);
+    lnv_test_fonts_add(&s->own, "d.bdf", d, sizeof(d) - 1u); /* a font that the engine cannot use */
+    lnv_test_fonts_use(&s->own);
     s->ready = true;
 }
 
-/* The files in `folder`, which hold no folders, and the folder. */
-static void fl_remove_folder(const char *folder)
-{
-    DIR *dir = opendir(folder);
-    if (dir != NULL) {
-        const struct dirent *entry;
-        while ((entry = readdir(dir)) != NULL) {
-            if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0) {
-                (void)unlinkat(dirfd(dir), entry->d_name, 0);
-            }
-        }
-        (void)closedir(dir);
-    }
-    (void)rmdir(folder);
-}
-
-static void fl_system_close(FlSystem *s)
-{
-    char cache[128];
-    int n;
-    if (s->old_file != NULL) (void)setenv("FONTCONFIG_FILE", s->old_file, 1);
-    else (void)unsetenv("FONTCONFIG_FILE");
-    free(s->old_file);
-    n = snprintf(cache, sizeof(cache), "%s/cache", s->folder); /* of fontconfig */
-    if (n > 0 && (size_t)n < sizeof(cache)) fl_remove_folder(cache);
-    fl_remove_folder(s->folder);
-    LNV_CHECK(access(s->folder, F_OK) != 0);
-}
+static void fl_system_close(FlSystem *s) { lnv_test_fonts_close(&s->own); }
 
 /* Also run with FC_LANG=zh-cn: fontconfig then puts the Chinese name first in what it finds. */
 static void test_font_list_fontconfig(void)

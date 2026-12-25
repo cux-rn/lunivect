@@ -514,6 +514,25 @@ const LnvWidgetClassDesc lnv_meta_widget_dock_space_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_font_picker_props_[] = {
+    { "family", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "placeholder", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "maxDropdownHeight", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE, LNV_VAL_LENGTH_(280.0f, LNV_UNIT_DP), NULL, 0u, -INFINITY, INFINITY },
+    { "open", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvWidgetClassDesc lnv_meta_widget_font_picker_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "FontPicker",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_font_picker_props_, 4u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_COMBO_BOX,
+    true,
+    NULL, 0u, 0u
+};
+
 static const LnvGridTrack lnv_meta_grid_columns_tracks_[] = { { { 1.0f, LNV_UNIT_FILL }, 0.0f, INFINITY, NULL } };
 static const LnvGridTrack lnv_meta_grid_rows_tracks_[] = { { { 0.0f, LNV_UNIT_AUTO }, 0.0f, INFINITY, NULL } };
 static const LnvPropertyDesc lnv_meta_grid_props_[] = {
@@ -1207,6 +1226,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_DIALOG, &lnv_meta_widget_dialog_ },
     { LNV_WIDGET_DOCK, &lnv_meta_widget_dock_ },
     { LNV_WIDGET_DOCK_SPACE, &lnv_meta_widget_dock_space_ },
+    { LNV_WIDGET_FONT_PICKER, &lnv_meta_widget_font_picker_ },
     { LNV_WIDGET_GRID, &lnv_meta_widget_grid_ },
     { LNV_WIDGET_ICON, &lnv_meta_widget_icon_ },
     { LNV_WIDGET_IMAGE, &lnv_meta_widget_image_ },
@@ -1240,7 +1260,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 49u;
+const uint32_t lnv_meta_builtin_widget_count_ = 50u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

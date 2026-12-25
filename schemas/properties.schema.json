@@ -61,6 +61,7 @@
     "editable",
     "enabled",
     "estimatedItemExtent",
+    "family",
     "filter",
     "filterText",
     "filterable",
@@ -1019,6 +1020,20 @@
         "arrange"
       ],
       "min": 1.0
+    },
+    "family": {
+      "id": 180,
+      "owner": "FontPicker",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
     },
     "filter": {
       "id": 161,

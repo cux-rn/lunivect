@@ -5789,6 +5789,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_DATE_TIME_PICKER 47u
 #define LNV_WIDGET_COLOR_PICKER 48u
 #define LNV_WIDGET_COLOR_WELL 49u
+#define LNV_WIDGET_FONT_PICKER 50u
 ```
 
 ### Built-in property IDs
@@ -5852,7 +5853,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ORIENTATION 56u /* Enum · ListView, Slider, SplitView, ToolBar */
 #define LNV_PROP_PADDING 57u /* Thickness · Control */
 #define LNV_PROP_PASSWORD 58u /* Bool · TextField */
-#define LNV_PROP_PLACEHOLDER 59u /* String · ComboBox, TextArea, TextField */
+#define LNV_PROP_PLACEHOLDER 59u /* String · ComboBox, FontPicker, TextArea, TextField */
 #define LNV_PROP_READ_ONLY 60u /* Bool · TextArea, TextField */
 #define LNV_PROP_ROW_GAP 61u /* Float · Grid */
 #define LNV_PROP_ROWS 62u /* Tracks · Grid */
@@ -5922,9 +5923,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DURATION_MS 126u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_EDITABLE 127u /* Bool · ComboBox */
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
-#define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
+#define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox, FontPicker */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
-#define LNV_PROP_OPEN 131u /* Bool · ColorWell, ComboBox, DateTimePicker */
+#define LNV_PROP_OPEN 131u /* Bool · ColorWell, ComboBox, DateTimePicker, FontPicker */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
 #define LNV_PROP_SEVERITY 133u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
@@ -5973,6 +5974,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SHOW_SECONDS 177u /* Bool · DateTimePicker */
 #define LNV_PROP_COLOR 178u /* Color · ColorPicker, ColorWell */
 #define LNV_PROP_SHOW_ALPHA 179u /* Bool · ColorPicker, ColorWell */
+#define LNV_PROP_FAMILY 180u /* String · FontPicker */
 ```
 
 ### Built-in enum property values
@@ -6276,6 +6278,18 @@ LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);
 ```
 
 Register the built-in `DockSpace` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_font_picker`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);
+```
+
+Register the built-in `FontPicker` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.

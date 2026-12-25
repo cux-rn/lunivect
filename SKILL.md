@@ -977,6 +977,7 @@ Key verification targets shipped in Phase 3:
 | `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
+| `FontPicker` | `LNV_WIDGET_FONT_PICKER` | `Control` | — | `input` | `none` | yes | A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own. |
 | `Grid` | `LNV_WIDGET_GRID` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
 | `Icon` | `LNV_WIDGET_ICON` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
 | `Image` | `LNV_WIDGET_IMAGE` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
@@ -1040,4 +1041,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 35 | 38 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 316 | 165 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 317 | 165 |

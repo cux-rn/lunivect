@@ -35,7 +35,8 @@ typedef struct PkUi {
     uint32_t changes, commits, inner;   /* inner: events of what is inside of it, which nobody must see */
 } PkUi;
 
-static inline bool pk_open(PkUi *f, bool gpu)
+/* `fonts`: for the text; NULL: one font of the tests with `gpu`, and else no text engine. The caller keeps what they are in. */
+static inline bool pk_open_fonts(PkUi *f, bool gpu, const LnvFontCollectionDesc *fonts)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     LnvUiDesc ud = lnv_ui_desc_default();
@@ -50,9 +51,6 @@ static inline bool pk_open(PkUi *f, bool gpu)
     if (gpu) {
         LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
         LnvGpuTextureDesc td;
-        LnvFontSource src;
-        LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
-        size_t size = 0u;
 #if !defined(__APPLE__) && !defined(__ANDROID__)
         gd.flags = LNV_GPU_DEVICE_SOFTWARE;
 #endif
@@ -71,15 +69,21 @@ static inline bool pk_open(PkUi *f, bool gpu)
         td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
         td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
         LNV_CHECK_OK(lnv_gpu_texture_create(f->dev, &td, NULL, &f->tex));
+    }
+    if (gpu || fonts != NULL) {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
         memset(&src, 0, sizeof(src));
-        f->ttf = lnv_build_synth_features_ttf("LnvFeatures", &size);
-        src.data = f->ttf;
-        src.data_size = size;
-        fcd.sources = &src;
-        fcd.source_count = 1u;
-        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        if (fonts == NULL) {
+            f->ttf = lnv_build_synth_features_ttf("LnvFeatures", &src.data_size);
+            src.data = f->ttf;
+            fcd.sources = &src;
+            fcd.source_count = 1u;
+            fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+            fonts = &fcd;
+        }
         LNV_CHECK_OK(lnv_text_engine_create(f->ctx, NULL, &f->te));
-        LNV_CHECK_OK(lnv_font_collection_create(f->te, &fcd, &f->fc));
+        LNV_CHECK_OK(lnv_font_collection_create(f->te, fonts, &f->fc));
         ud.text = f->te;
         ud.fonts = f->fc;
     }
@@ -88,6 +92,11 @@ static inline bool pk_open(PkUi *f, bool gpu)
         return false;
     }
     return true;
+}
+
+static inline bool pk_open(PkUi *f, bool gpu)
+{
+    return pk_open_fonts(f, gpu, NULL);
 }
 
 static inline void pk_close(PkUi *f)

@@ -19348,6 +19348,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_ui_register_widget_font_picker",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_grid",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_grid(LnvUi *ui);",
@@ -22919,6 +22925,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_FONT_PICKER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "50u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -23990,6 +24002,12 @@
           "name": "LNV_PROP_SHOW_ALPHA",
           "header": "lunivect/ui_widgets.h",
           "value": "179u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FAMILY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "180u",
           "stability": "stable"
         },
         {

@@ -22,6 +22,7 @@
     "Dialog",
     "Dock",
     "DockSpace",
+    "FontPicker",
     "Grid",
     "Icon",
     "Image",
@@ -467,6 +468,32 @@
       ],
       "states": [
         "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "FontPicker": {
+      "id": 50,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own.",
+      "properties": [
+        "family",
+        "placeholder",
+        "maxDropdownHeight",
+        "open"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ],
+      "states": [
+        "hover",
+        "pressed",
         "focused",
         "focusVisible",
         "disabled"

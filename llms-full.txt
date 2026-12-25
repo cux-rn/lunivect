@@ -25,7 +25,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (35 functions, 38 types)
-  - [Module ui](#module-ui) (316 functions, 165 types)
+  - [Module ui](#module-ui) (317 functions, 165 types)
 
 ## Error Codes
 
@@ -278,6 +278,19 @@ Source: `include/lunivect/core/base.h`
   - `onPanelClose` (`LNV_UI_EVENT_PANEL_CLOSE`, routing=`bubble`): Raised when the user requests closing a closable panel; does not auto-remove the panel.
   - `onActivePanelChange` (`LNV_UI_EVENT_ACTIVE_PANEL_CHANGE`, routing=`bubble`): Raised when the active panel changes.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
+
+### FontPicker (`LNV_WIDGET_FONT_PICKER` = 50)
+- Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
+- Summary: A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own.
+- Own properties:
+  - `family` (`LNV_PROP_FAMILY`): `String` default=`""` [flags=bindable] — The chosen font family (two-way bindable): LnvFontFamilyInfo::name, which does not depend on the language. Empty = none. One that this computer does not have is shown and kept. In fontFamily write it in quotation marks, because that is a list.
+  - `placeholder` (`LNV_PROP_PLACEHOLDER`): `String` default=`""` [flags=bindable] — Text shown when no family is chosen.
+  - `maxDropdownHeight` (`LNV_PROP_MAX_DROPDOWN_HEIGHT`): `Length` default=`"280dp"` [flags=bindable] — Maximum height of the list in DIP.
+  - `open` (`LNV_PROP_OPEN`): `Bool` default=`false` [flags=bindable] — Whether the list is open (two-way bindable).
+- Events:
+  - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when the user has chosen another family, not while the arrow keys move through the open list.
+  - `onValueCommitted` (`LNV_UI_EVENT_VALUE_COMMITTED`, routing=`bubble`): Raised after onChange: every choice is one step to undo.
+- States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
 
 ### Grid (`LNV_WIDGET_GRID` = 9)
 - Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
@@ -2273,6 +2286,7 @@ LNV_API LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_grid(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_icon(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_image(LnvUi *ui);;

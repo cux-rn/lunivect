@@ -52,6 +52,7 @@
         "ColorWell": null,
         "ComboBox": null,
         "DateTimePicker": null,
+        "FontPicker": null,
         "RadioButton": null,
         "Slider": null,
         "SpinBox": null,
@@ -285,6 +286,7 @@
         "ColorPicker": null,
         "ColorWell": null,
         "DateTimePicker": null,
+        "FontPicker": null,
         "Slider": null,
         "SpinBox": null
       },

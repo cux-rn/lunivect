@@ -315,9 +315,7 @@ static LnvResult lnv_wclr_show_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ 
 {
     const LnvWclrHsva_ old = st->is;
     LnvColor8 is = lnv_wclr_rgba_(old);
-    LnvResult r;
-    if (lnv_wclr_same_(is, color)) return LNV_OK;
-    r = lnv_wclr_set_field_(ui, st, color);
+    const LnvResult r = lnv_wclr_set_field_(ui, st, color);
     if (r != LNV_OK) return r;
     is.a = color.a;
     if (lnv_wclr_same_(is, color)) st->is.a = (float)color.a / 255.0f;

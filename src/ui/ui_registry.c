@@ -62,6 +62,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"DateTimePicker", LNV_WIDGET_DATE_TIME_PICKER},
     {"ColorPicker", LNV_WIDGET_COLOR_PICKER},
     {"ColorWell", LNV_WIDGET_COLOR_WELL},
+    {"FontPicker", LNV_WIDGET_FONT_PICKER},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -242,6 +243,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"showSeconds", LNV_PROP_SHOW_SECONDS},
     {"color", LNV_PROP_COLOR},
     {"showAlpha", LNV_PROP_SHOW_ALPHA},
+    {"family", LNV_PROP_FAMILY},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */

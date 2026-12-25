@@ -35,6 +35,7 @@
 #define LNV_UI_NODE_FLAG_INIT_FAILED 0x100u /* widget init failed: reclaim without calling fini */
 #define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
+#define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader finds that, and never this node */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -988,6 +989,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_calendar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_date_time_picker_;
 extern const LnvWidgetClassDesc lnv_meta_widget_color_picker_;
 extern const LnvWidgetClassDesc lnv_meta_widget_color_well_;
+extern const LnvWidgetClassDesc lnv_meta_widget_font_picker_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {
@@ -1548,6 +1550,11 @@ typedef struct LnvUiTextShown_ {
     const LnvTextLayout *layout;
 } LnvUiTextShown_;
 bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out);
+/* The FontPicker works as where there are no threads, for `budget_ns` in a frame; before its list is opened. */
+void lnv_wfont_no_threads_for_test_(LnvUi *ui, LnvNode node, int64_t budget_ns);
+/* True: the preview is made. `*out_layout` (borrowed) stays as it is if there is none. */
+bool lnv_wfont_preview_for_test_(const LnvUi *ui, LnvNode node, const char *family, const LnvTextLayout **out_layout);
+uint32_t lnv_wfont_pending_for_test_(const LnvUi *ui, LnvNode node);
 float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line); /* in the content box of the Text */
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);

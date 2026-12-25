@@ -186,6 +186,8 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
     LnvSemantics sem;
     const LnvUiNode_ *n;
     const LnvUiClassEntry_ *cls;
+    n = lnv_ui_get_node_(ui, h);
+    if (n != NULL && (n->flags & LNV_UI_NODE_FLAG_FRAME) != 0u) return true;
     if (lnv_ui_semantics(ui, h, &sem) != LNV_OK) return true;
     if (sem.role != LNV_ROLE_GENERIC) return false;
     if (sem.name != NULL && sem.name[0] != '\0') return false;
