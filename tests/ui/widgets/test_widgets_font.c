@@ -381,6 +381,10 @@ static void test_font_program(void)
     FP_CHECK("New", "New", false, 2u);
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
     FP_CHECK("Another \"Hand\"", "Another \"Hand\"", false, 3u);
+    fp_type(&f, "e");   /* this opens the list, too, but the text and the items stay as they are while the user types */
+    PK_CHECK_STR(fp_text(&f), "e");
+    PK_CHECK_STR(fp_items(&f), "New|Another \"Hand\"|Base|New Hei|New Hei Light|Zed");
+    pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
     pk_key(&f.ui, LNV_KEY_RETURN, 0u);
     PK_CHECK_STR(fp_items(&f), FP_ALL_);
     PK_CHECK_STR(fp_at(&f), "Another \"Hand\"");
@@ -525,16 +529,27 @@ static void fp_run_previews(bool threads)
     lnv_tracking_allocator_stats(&f.ui.tr, &st);
     LNV_CHECK_EQ_U64(st.total_count, before);
 
-    /* Another width: made again, and the old one is there until then. */
-    LNV_CHECK_OK(lnv_node_set_length(ui, f.ui.node, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
-    LNV_CHECK_OK(lnv_node_set_bool(ui, f.ui.node, LNV_PROP_OPEN, false));
-    pk_step(&f.ui);
-    LNV_CHECK_OK(lnv_node_set_bool(ui, f.ui.node, LNV_PROP_OPEN, true));
-    fp_wait(&f);
-    PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "Zed");
+    /* Another size or width: made again, and the old one is there until then. */
+    LNV_CHECK_OK(lnv_node_focus(ui, f.ui.node, LNV_FOCUS_TAB));
+    for (i = 0u; i < 2u; ++i) {
+        const LnvTextLayout *old = NULL, *made = NULL;
+        LNV_CHECK(lnv_wfont_preview_for_test_(ui, f.ui.node, "Zed", &old));
+        if (i == 0u) {
+            LNV_CHECK_OK(lnv_node_set_float(ui, lnv_node_parent(ui, f.ui.node), LNV_PROP_FONT_SIZE, 19.0f));
+            pk_step(&f.ui);
+        } else {
+            LNV_CHECK_OK(lnv_node_set_length(ui, f.ui.node, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+            pk_step(&f.ui);
+            fp_type(&f, "e");   /* the list takes the width of the box over whenever its items change */
+        }
+        pk_draw(&f.ui);
+        (void)lnv_wfont_preview_for_test_(ui, f.ui.node, "Zed", &made);
+        LNV_CHECK(made == old && lnv_wfont_pending_for_test_(ui, f.ui.node) > 0u);
+        fp_wait(&f);
+        PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "Zed");
+    }
 
     /* Typing leaves the rows that stay as they are. */
-    LNV_CHECK_OK(lnv_node_focus(ui, f.ui.node, LNV_FOCUS_TAB));
     fp_type(&f, "ed");
     PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "Zed");
     pk_draw(&f.ui);
@@ -553,9 +568,9 @@ static void fp_run_previews(bool threads)
     LNV_CHECK_OK(lnv_node_set_length(ui, f.ui.node, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(80.0f)));
     pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
     fp_wait(&f);
-    LNV_CHECK(fp_row(&f, "Zed").id != 0u);
+    LNV_CHECK(fp_row(&f, "New Hei Light").id != 0u);
     PK_CHECK_STR(fp_drawn_with(&f, "Another \"Hand\""), "Another \"Hand\"");
-    PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "?");
+    PK_CHECK_STR(fp_drawn_with(&f, "New Hei Light"), "?");
     fp_close(&f);
 }
 
@@ -590,7 +605,80 @@ static void test_font_previews_without_threads(void)
         ++frames;
     }
     LNV_CHECK_EQ_INT(frames, 7);
+    /* Gone while there is still something to do. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, false));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, true));
+    pk_step(&f.ui);
+    pk_draw(&f.ui);
+    LNV_CHECK_EQ_INT(lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node), 7);
+    lnv_node_destroy(f.ui.ui, f.ui.node);
+    pk_step(&f.ui);
     fp_close(&f);
+}
+
+/* From right to left the names begin at the right, also those in their own letters. */
+static void test_font_previews_rtl(void)
+{
+    FpUi f;
+    const LnvTextLayout *layout = NULL;
+    LnvGlyphRun run;
+    LnvValue v;
+    uint32_t rtl;
+    if (!fp_open(&f, true)) return;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, true));
+    for (rtl = 0u; rtl < 2u; ++rtl) {
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_ENUM;
+        v.u.bits = 1u + rtl;
+        LNV_CHECK_OK(lnv_node_set(f.ui.ui, lnv_ui_root(f.ui.ui), LNV_PROP_DIRECTION, &v));
+        fp_wait(&f);
+        LNV_CHECK(lnv_wfont_preview_for_test_(f.ui.ui, f.ui.node, "Zed", &layout));
+        LNV_REQUIRE(layout != NULL && lnv_text_layout_run(layout, 0u, &run) && run.glyph_count == 3u);
+        if (rtl == 0u) LNV_CHECK_NEAR(run.positions[0].x, 0.0f, 0.01f);
+        else LNV_CHECK(run.positions[0].x > 150.0f);
+    }
+    fp_close(&f);
+}
+
+/* What was asked for and has gone out of sight is not read any more. */
+static void test_font_scrolled_away(void)
+{
+    enum { COUNT = 60 };
+    static char names[COUNT][16];
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvFontSource sources[COUNT];
+    uint8_t *data[COUNT];
+    FpUi f;
+    uint32_t i, frames, asked;
+    memset(&f, 0, sizeof(f));
+    memset(sources, 0, sizeof(sources));
+    for (i = 0u; i < COUNT; ++i) {
+        FpFont font = {NULL, NULL, 0u};
+        (void)snprintf(names[i], sizeof(names[i]), "Family %03u", (unsigned)i);
+        font.name = names[i];
+        data[i] = fp_make_font(&font, &sources[i].data_size);
+        sources[i].data = data[i];
+    }
+    cd.sources = sources;
+    cd.source_count = COUNT;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    if (pk_open_fonts(&f.ui, true, &cd)) {
+        fp_add(&f, NULL);
+        lnv_wfont_no_threads_for_test_(f.ui.ui, f.ui.node, 0);
+        pk_step(&f.ui);
+        LNV_CHECK_OK(lnv_node_focus(f.ui.ui, f.ui.node, LNV_FOCUS_TAB));
+        pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
+        pk_draw(&f.ui);
+        asked = lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node);
+        LNV_CHECK(asked >= 5u && asked <= 10u);   /* the rows that are seen */
+        for (i = 0u; i < 12u; ++i) pk_key(&f.ui, LNV_KEY_PAGEDOWN, 0u);
+        pk_draw(&f.ui);
+        for (frames = 0u; frames < 60u && lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node) > 0u; ++frames) pk_step(&f.ui);
+        LNV_CHECK(frames <= asked + 1u);
+        PK_CHECK_STR(fp_drawn_with(&f, names[COUNT - 1]), names[COUNT - 1]);
+        pk_close(&f.ui);
+    }
+    for (i = 0u; i < COUNT; ++i) free(data[i]);
 }
 
 /* Closed, opened again and destroyed while the thread is at work. */
@@ -813,6 +901,45 @@ static void test_font_out_of_memory(void)
     fp_close(&f);
 }
 
+/* The arrow keys in the closed control: no row has the name of what was chosen before, which has to come back. */
+static void test_font_out_of_memory_closed(void)
+{
+    FpUi f;
+    LnvUi *ui;
+    LnvEvent ev;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    int64_t n;
+    bool done;
+    if (!fp_open(&f, false)) return;
+    ui = f.ui.ui;
+    LNV_CHECK_OK(lnv_node_set_string(ui, lnv_node_parent(ui, f.ui.node), LNV_PROP_LANG, "zh-Hans"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, f.ui.node, LNV_PROP_FAMILY, "Zed"));
+    pk_step(&f.ui);
+    pk_step(&f.ui);
+    LNV_CHECK_OK(lnv_node_focus(ui, f.ui.node, LNV_FOCUS_TAB));
+    pk_key(&f.ui, LNV_KEY_DOWN, 0u);
+    FP_CHECK("Old Song", FP_ZH_SONG, false, 1u);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_DOWN;
+    fi.width = (float)PK_W_;
+    fi.height = (float)PK_H_;
+    fi.content_scale = 1.0f;
+    FP_WITHOUT_MEMORY(1000, {
+        lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
+        fi.time_ns = ev.timestamp_ns = f.ui.t += LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        lnv_tracking_allocator_fail_after(&f.ui.tr, n);
+        (void)lnv_ui_update(ui);   /* the event has its turn here */
+        lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
+        done = f.ui.changes > 1u;
+        pk_step(&f.ui);
+        FP_CHECK(done ? "New Hei" : "Old Song", done ? FP_ZH_HEI : FP_ZH_SONG, false, done ? 2u : 1u);
+    });
+    fp_close(&f);
+}
+
 static void fp_destroy_it(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     const LnvNode node = *(const LnvNode *)user;
@@ -859,9 +986,12 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.semantics", test_font_semantics},
     {"ui.widgets.font.previews", test_font_previews},
     {"ui.widgets.font.previews_without_threads", test_font_previews_without_threads},
+    {"ui.widgets.font.previews_rtl", test_font_previews_rtl},
+    {"ui.widgets.font.scrolled_away", test_font_scrolled_away},
     {"ui.widgets.font.closed_while_loading", test_font_closed_while_loading},
     {"ui.widgets.font.system_memory", test_font_system_memory},
     {"ui.widgets.font.out_of_memory", test_font_out_of_memory},
+    {"ui.widgets.font.out_of_memory_closed", test_font_out_of_memory_closed},
     {"ui.widgets.font.destroyed_in_a_handler", test_font_destroyed_in_a_handler},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_font);

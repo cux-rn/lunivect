@@ -773,14 +773,22 @@ LNV_API bool lnv_font_face_is_symbol(const LnvFontFace *face);
 ```c
 typedef struct LnvWcbExtra_ {
     void *user;
+    /* Instead of the items of the box. The text stays until the next lnv_wcb_set_extra_. */
+    uint32_t (*count)(void *user);
+    const char *(*text)(void *user, uint32_t index, size_t *out_len);
     /* Instead of the prefix comparison. */
     bool (*matches)(void *user, uint32_t index, const char *typed, size_t len);
-    /* Instead of the Text in a row: a node that the owner draws. */
+    /* Instead of the Text in a row: a node that the owner draws. `index` UINT32_MAX: the row shows nothing now. */
     LnvResult (*row_create)(void *user, LnvUi *ui, LnvNode *out_node);
     void (*row_bind)(void *user, LnvUi *ui, LnvNode node, uint32_t index);
+    void (*before_open)(void *user, LnvUi *ui);   /* not while the user is typing */
+    void (*open_changed)(void *user, LnvUi *ui, bool open);
 } LnvWcbExtra_;
-LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra);
+/* `index`: the chosen item. Call it again when the items are others. */
+LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra, int32_t index);
 ```
+
+（实现时加的：`count` 和 `text`，因为给 `ComboBox` 设 `items` 要把所有名字再复制一份，应用的事件里还会看到它；`before_open` 用来重新列字体，`open_changed` 用来开始和放掉预览。）
 
 - 筛选：`name` 或 `local_name` 里任意位置出现打的字，不分大小写。`ComboBox` 现在只比开头，`Yahei` 找不到 `Microsoft YaHei`。大小写折叠用 `CommandPalette` 已有的函数，挪到 `widget_common.c`。
 - 行里的节点是 `Canvas`，画自己的排版结果。普通的 `Text` 不行：它总是用整个界面的字体集合，字体就留在引擎里了。
@@ -796,6 +804,9 @@ LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra
 - 键盘、触摸、Esc 都和可以筛选的 `ComboBox` 相同。
 - `family` 不在这台电脑上：照样显示名字，不清空也不改写，打开别人的文档不会丢掉设置。
 - 每行高 32 DIP，字太高的字体按行裁剪，不缩小。
+- 这台电脑没有的 `family` 排在列表最前面，选了别的以后还能选回来；下次打开列表时去掉。
+- 读屏看到的是里面的 `ComboBox`（`accessibleName` 等交给它），`FontPicker` 自己的节点不在语义树里（`LNV_UI_NODE_FLAG_FRAME`）。
+- `lang` 改变时，或者设 `family` 时还没有挂到有 `lang` 的地方：下一帧换成那种语言的名字。
 - 列表在每次打开时重新列。Windows 的字体集合在引擎创建时取一次，程序运行中新装的字体要重启才有，匹配也是如此。
 
 没有控件专用的 C 函数。

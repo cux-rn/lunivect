@@ -458,7 +458,7 @@ static LnvTextLayout *lnv_wfont_want_(LnvUi *ui, LnvUiFontPickerState_ *st, uint
     LnvWfontPreview_ *p;
     LnvTextLayout *ready;
     bool submit;
-    if (!st->is_open || ui->text == NULL || !lnv_wfont_family_(st, item, &info) || strlen(info.name) >= LNV_WFONT_NAME_CAP_ ||
+    if (ui->text == NULL || !lnv_wfont_family_(st, item, &info) || strlen(info.name) >= LNV_WFONT_NAME_CAP_ ||
         strlen(info.local_name) >= LNV_WFONT_NAME_CAP_) {
         return NULL;
     }

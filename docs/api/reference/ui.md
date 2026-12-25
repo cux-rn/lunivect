@@ -4205,7 +4205,7 @@ if there are several. `canvas` NULL only measures. It is at most 256 x 256 DIP.
 
 ## `lunivect/ui_pickers.h`
 
-Lunivect UI - choosing dates, times and colors (RFC-0041 §5..§8).
+Lunivect UI - choosing dates, times and colors (RFC-0041 §5..§8). FontPicker has only properties, and needs nothing from here.
 SPDX-License-Identifier: MIT
 
 How a language writes dates is not known here: call lnv_app_set_date_language once (or lnv_ui_set_date_style with your own
