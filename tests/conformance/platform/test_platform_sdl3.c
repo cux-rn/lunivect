@@ -113,6 +113,33 @@ static void sfx_destroy(SdlFx *f)
         }                                                                                   \
     } while (0)
 
+/* The desktop learns name and identifier from SDL. */
+static void test_app_id_sdl3(void)
+{
+    static const struct { const char *name, *id; } cases[] = {{NULL, "org.example.lnv-test"}, {"Name", "org.example.other"}, {"Name", NULL}, {NULL, NULL}};
+    LnvContext *ctx = NULL;
+    size_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); ++i) {
+        LnvPlatformDesc pd = lnv_platform_desc_default();
+        LnvPlatform *p = NULL;
+        const char *name, *id;
+        pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+        pd.app_name = cases[i].name;
+        pd.app_id = cases[i].id;
+        if (lnv_platform_create(ctx, &pd, &p) != LNV_OK) {
+            if (!env_on("LNV_TEST_PLATFORM_OPTIONAL")) lnv_test_failf(__FILE__, __LINE__, "no SDL3 platform: %s", lnv_context_last_error(ctx));
+            break;
+        }
+        name = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING);
+        id = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
+        if (cases[i].name != NULL) LNV_CHECK(name != NULL && strcmp(name, cases[i].name) == 0);
+        LNV_CHECK(cases[i].id == NULL ? id == NULL : id != NULL && strcmp(id, cases[i].id) == 0);
+        lnv_platform_destroy(p);
+    }
+    lnv_context_destroy(ctx);
+}
+
 static LnvPlatformWindow *mk_window(SdlFx *f, int32_t w, int32_t h, LnvPlatformWindowFlags flags)
 {
     LnvPlatformWindowDesc d;
@@ -7154,6 +7181,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.timer_resolution_and_wait", test_timer_resolution_and_wait},
     {"conformance.platform.dialog_callback_wakes_wait", test_dialog_callback_wakes_wait},
     {"conformance.platform.overlay_window_sdl3", test_overlay_window_sdl3},
+    {"conformance.platform.app_id", test_app_id_sdl3},
     {"conformance.platform.media_controls", test_media_controls_sdl3},
 #if defined(_WIN32)
     {"conformance.platform.media_controls_wake_no_deadlock", test_media_controls_wake_no_deadlock},

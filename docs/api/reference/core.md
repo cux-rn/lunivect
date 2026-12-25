@@ -1969,11 +1969,21 @@ drag and drop onto a window (LnvDropEventData)
 #define LNV_EVENT_APP_MENU_ACTIVATED 0x604u  /* LnvAppMenuEventData; window_id is always 0 (RFC-0026 §7) */
 #define LNV_EVENT_MEDIA_CONTROL 0x605u       /* LnvMediaControlEventData; window_id is always 0 (RFC-0031 §2.1) */
 #define LNV_EVENT_OPEN_FILES 0x606u          /* LnvOpenFilesEventData; window_id is always 0 (RFC-0032 §2.1) */
-#define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
-#define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 ```
 
 other
+
+```c
+#define LNV_EVENT_HOTKEY 0x608u              /* LnvHotkeyEventData, see lunivect/hotkeys.h: pressed; not repeated while the keys
+```
+
+0x607 is reserved for clicks on the tray icon (RFC-0042 §4)
+
+```c
+#define LNV_EVENT_HOTKEYS_CHANGED 0x609u     /* the state of some hotkey has changed: ask lnv_platform_hotkey_state; window_id is always 0 */
+#define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
+#define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
+```
 
 ```c
 #define LNV_EVENT_USER 0x8000u
@@ -2583,6 +2593,17 @@ Entries from OS open-file events (Finder, Android Intent, iOS URL contexts) cont
 file paths or URIs.
 @stability experimental
 
+#### `LnvHotkeyEventData`
+
+```c
+typedef struct LnvHotkeyEventData {
+    uint32_t id;                  /* LnvHotkey::id */
+    const char *activation_token; /* nullable; for lnv_platform_window_raise. Valid until the next poll or wait */
+} LnvHotkeyEventData;             /* 16 B, align 8 */
+```
+
+A global hotkey was pressed (RFC-0042 §5.2). @stability experimental
+
 #### `LnvUserEventData`
 
 ```c
@@ -2616,6 +2637,7 @@ typedef struct LnvEvent {
         LnvAppMenuEventData app_menu;         /* @stability experimental */
         LnvMediaControlEventData media_control; /* @stability experimental (RFC-0031 §2.1) */
         LnvOpenFilesEventData open_files;     /* @stability experimental (RFC-0032 §2.1) */
+        LnvHotkeyEventData hotkey;            /* @stability experimental (RFC-0042 §5.2) */
         LnvUserEventData user;
     } u;
 } LnvEvent;

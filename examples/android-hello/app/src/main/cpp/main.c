@@ -6,6 +6,7 @@
  * GPU device preservation, Pause != Background, multi-touch/key input, and 16 KB ELF alignment.
  */
 #include "lunivect/app.h"
+#include "lunivect/collate.h"
 #include "lunivect/core.h"
 #include "lunivect/folders.h"
 #include "lunivect/gpu.h"
@@ -22,6 +23,7 @@
 #include <jni.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -623,6 +625,88 @@ static bool hello_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     return true;
 }
 
+typedef struct HelloSort {
+    const LnvCollator *collator;
+    const LnvStr *items;
+    uint32_t count;
+    uint32_t *order;
+    LnvResult result;
+    int64_t ns;
+} HelloSort;
+
+static void hello_sort(void *user)
+{
+    HelloSort *s = (HelloSort *)user;
+    const int64_t begin = lnv_time_now_ns();
+    s->result = lnv_collator_sort(s->collator, s->items, s->count, s->order, NULL);
+    s->ns = lnv_time_now_ns() - begin;
+}
+
+/* The order of a few names in some languages, and how long many names take, here and on a thread that Java does not know. */
+static void hello_log_collation(LnvPlatform *p)
+{
+    static const char *const languages[] = {"zh-CN", "zh-TW", "de-DE", "sv-SE", NULL};
+    const LnvStr names[] = {
+        LNV_STR("\xE5\xBC\xA0\xE4\xB8\x89"), LNV_STR("\xE6\x9D\x8E\xE5\x9B\x9B"), LNV_STR("\xE9\x87\x8D\xE5\xBA\x86"), LNV_STR("\xE9\x98\xBF\xE6\x98\x8E"),
+        LNV_STR("Zoe"), LNV_STR("\xC3\x84rger"), LNV_STR("bob"), LNV_STR("Alice"), LNV_STR("Teil 10"), LNV_STR("Teil 2"),
+    };
+    enum { NAMES = 10, MANY = 100000, NAME_BYTES = 24 };
+    LnvCollatorDesc d = lnv_collator_desc_default();
+    char *text = (char *)malloc((size_t)MANY * NAME_BYTES);
+    LnvStr *items = (LnvStr *)malloc((size_t)MANY * sizeof(LnvStr));
+    uint32_t *order = (uint32_t *)malloc((size_t)MANY * 2u * sizeof(uint32_t)), few[NAMES], i, k, wrong = 0u, bad;
+    d.platform = p;
+    for (i = 0u; i < sizeof(languages) / sizeof(languages[0]); ++i) {
+        LnvCollator *c = NULL;
+        LnvResult r;
+        char line[256];
+        size_t n = 0u;
+        d.language = languages[i];
+        r = lnv_collator_create(&d, &c);
+        if (r == LNV_OK) r = lnv_collator_sort(c, names, NAMES, few, NULL);
+        bad = 0u;
+        for (k = 0u; r == LNV_OK && k < NAMES; ++k) {
+            const LnvStr s = names[few[k]];
+            if (k > 0u && lnv_collator_compare(c, names[few[k - 1u]], s) >= 0) ++bad;
+            if (n + s.len + 3u > sizeof(line)) break;
+            memcpy(line + n, s.ptr, s.len);
+            memcpy(line + n + s.len, ", ", 2u);
+            n += s.len + 2u;
+        }
+        line[n] = '\0';
+        LOGI("COLLATE %s rc=%d disagree=%u: %s", languages[i] != NULL ? languages[i] : "(user)", (int)r, (unsigned)bad, line);
+        if (i == 0u && r == LNV_OK && text != NULL && items != NULL && order != NULL) {
+            HelloSort here, there;
+            LnvThread *thread = NULL;
+            for (k = 0u; k < MANY; ++k) {
+                char *const at = text + (size_t)k * NAME_BYTES;
+                const uint32_t x = k * 2654435761u;
+                const int len = snprintf(at, NAME_BYTES, "%s%s%u", names[x >> 30].ptr, names[(x >> 28) & 3u].ptr, (unsigned)(x >> 8) % 1000u);
+                items[k] = lnv_str_make(at, len > 0 && len < NAME_BYTES ? (size_t)len : 0u);
+            }
+            memset(&here, 0, sizeof(here));
+            here.collator = c;
+            here.items = items;
+            here.count = MANY;
+            here.order = order;
+            there = here;
+            there.order = order + MANY;
+            hello_sort(&here);
+            r = lnv_thread_create(NULL, hello_sort, &there, "collate", &thread);
+            if (r == LNV_OK) lnv_thread_join(thread);
+            for (k = 0u; k < MANY; ++k) {
+                if (order[k] != order[MANY + k]) ++wrong;
+            }
+            LOGI("COLLATE %u names: rc=%d %lld ms; other thread rc=%d %lld ms, %u places differ", (unsigned)MANY, (int)here.result, (long long)(here.ns / LNV_NS_PER_MS),
+                 r != LNV_OK ? (int)r : (int)there.result, (long long)(there.ns / LNV_NS_PER_MS), (unsigned)wrong);
+        }
+        lnv_collator_destroy(c);
+    }
+    free(order);
+    free(items);
+    free(text);
+}
+
 void lnv_android_main(void *game_activity, const void *saved_state, size_t saved_state_size)
 {
     LnvContextDesc cd = lnv_context_desc_default();
@@ -719,6 +803,7 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
             LOGI("FOLDER %u rc=%d path='%s'", (unsigned)folder, (int)fr, lnv_strbuf_cstr(&locs));
         }
         lnv_strbuf_destroy(&locs);
+        hello_log_collation(p);
         spr = lnv_platform_system_prefs(p, &sp);
         LOGI("SYSTEM_PREFS rc=%d theme=%d sys_theme=%d known=0x%x hc=%d rm=%d",
              (int)spr, (int)sp.theme, (int)lnv_platform_system_theme(p),

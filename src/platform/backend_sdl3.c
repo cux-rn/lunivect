@@ -606,6 +606,9 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     case SDL_EVENT_TERMINATING: ev.type = LNV_EVENT_TERMINATING; break;
     case SDL_EVENT_SYSTEM_THEME_CHANGED: ev.type = LNV_EVENT_THEME_CHANGED; break;
     case SDL_EVENT_LOCALE_CHANGED: ev.type = LNV_EVENT_LOCALE_CHANGED; break;
+    case SDL_EVENT_KEYMAP_CHANGED:
+        if (p->hotkeys != NULL) p->hotkeys_layout_changed(p);
+        return;
     case SDL_EVENT_CLIPBOARD_UPDATE: ev.type = LNV_EVENT_CLIPBOARD_CHANGED; break;
     case SDL_EVENT_DISPLAY_ADDED:
     case SDL_EVENT_DISPLAY_REMOVED:
@@ -3696,7 +3699,8 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
     if (!lnv_atomic_cas_u32(&lnv_sdl_in_use_, &expected, 1u, LNV_ORDER_ACQ_REL)) {
         return lnv_platform_fail_(p, LNV_ERR_BUSY, "lnv_platform_create: an SDL3 platform already exists in this process");
     }
-    if (desc->app_name != NULL) (void)SDL_SetAppMetadata(desc->app_name, NULL, NULL);
+    /* The identifier becomes the app_id of Wayland windows and the class of X11 windows. */
+    if (desc->app_name != NULL || desc->app_id != NULL) (void)SDL_SetAppMetadata(desc->app_name, NULL, desc->app_id);
     /*
      * Enable inline IME composition events (SDL_EVENT_TEXT_EDITING) while keeping the OS candidate
      * window (KI-047, ADR-0004). Must be set before SDL_Init / window creation: verified on Windows

@@ -2879,6 +2879,8 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     }
 #endif
     pd.app_name = desc->app_name;
+    if (LNV_DESC_HAS(desc, LnvAppDesc, app_id)) pd.app_id = desc->app_id;
+    if (pd.app_id == NULL && app->single_instance != NULL) pd.app_id = desc->single_instance->app_id;
     r = lnv_platform_create(ctx, &pd, &app->platform);
     if (r == LNV_OK) {
         lnv_platform_android_set_app_owns_acks_(app->platform, true);

@@ -565,6 +565,48 @@ static void test_platform_create_args(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_platform_app_id(void)
+{
+    static const char *const bad[] = {"", "com.example.my player", "com/example", "com.example.\xC3\xA4", "a\n"};
+    char longest[LNV_SINGLE_INSTANCE_MAX_APP_ID_BYTES + 2u];
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    size_t i;
+    LNV_CHECK(pd.app_id == NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad); ++i) {
+        pd.app_id = bad[i];
+        LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(p == NULL);
+    }
+    memset(longest, 'a', sizeof(longest));
+    longest[sizeof(longest) - 1u] = '\0';
+    pd.app_id = longest;                                   /* one too many */
+    LNV_CHECK_EQ_INT(lnv_platform_create(ctx, &pd, &p), LNV_ERR_INVALID_ARGUMENT);
+    longest[sizeof(longest) - 2u] = '\0';
+    LNV_CHECK_OK(lnv_platform_create(ctx, &pd, &p));
+    lnv_platform_destroy(p);
+    {   /* a program that was built before there was this field: nothing behind its struct is read */
+        const size_t old = LNV_SIZE_THROUGH(LnvPlatformDesc, app_name);
+        LnvPlatformDesc whole = lnv_platform_desc_default();
+        void *const part = malloc(old);
+        LNV_REQUIRE(part != NULL);
+        whole.size = (uint32_t)old;
+        whole.backend = LNV_PLATFORM_BACKEND_HOST;
+        memcpy(part, &whole, old);
+        LNV_CHECK_OK(lnv_platform_create(ctx, (const LnvPlatformDesc *)part, &p));
+        lnv_platform_destroy(p);
+        free(part);
+    }
+    pd.app_id = "bad id";                                  /* the size says that it is not there */
+    pd.size = (uint32_t)LNV_SIZE_THROUGH(LnvPlatformDesc, app_name);
+    LNV_CHECK_OK(lnv_platform_create(ctx, &pd, &p));
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 static LnvWindowHit dummy_hit_test(void *user, uint32_t window_id, float x_dip, float y_dip)
 {
     LNV_UNUSED(user);
@@ -8131,6 +8173,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.set_title_wrong_thread", test_host_set_title_wrong_thread},
     {"platform.host.set_title_failure_keeps_cached", test_host_set_title_failure_keeps_cached},
     {"platform.host.create_args", test_platform_create_args},
+    {"platform.host.app_id", test_platform_app_id},
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
     {"platform.host.raw_input", test_host_raw_input},
     {"platform.host.rfc0021_services_versioning", test_rfc0021_services_versioning},

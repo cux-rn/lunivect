@@ -4805,6 +4805,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvHotkeyEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvUserEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -6022,6 +6027,18 @@
           "name": "LNV_EVENT_OPEN_FILES",
           "header": "lunivect/core/event.h",
           "value": "0x606u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_HOTKEY",
+          "header": "lunivect/core/event.h",
+          "value": "0x608u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_HOTKEYS_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x609u",
           "stability": "stable"
         },
         {
@@ -13685,13 +13702,45 @@
     },
     "platform": {
       "headers": [
+        "lunivect/collate.h",
         "lunivect/folders.h",
         "lunivect/fs_watch.h",
+        "lunivect/hotkeys.h",
         "lunivect/media_controls.h",
         "lunivect/platform.h",
         "lunivect/platform_android.h"
       ],
       "functions": [
+        {
+          "name": "lnv_collator_create",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_destroy",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API void lnv_collator_destroy(LnvCollator *collator);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_has_language",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API bool lnv_collator_has_language(const LnvCollator *collator);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_compare",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_sort",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *items, uint32_t count, uint32_t *out_order, uint32_t *out_rank);",
+          "stability": "experimental"
+        },
         {
           "name": "lnv_folder_path",
           "header": "lunivect/folders.h",
@@ -13732,6 +13781,18 @@
           "name": "lnv_fs_watch_poll",
           "header": "lunivect/fs_watch.h",
           "signature": "LNV_API LnvResult lnv_fs_watch_poll(LnvFsWatch *watch, LnvFsWatchEvent *out_events, uint32_t max_events, uint32_t *out_count, int64_t *out_next_deadline_ns);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_hotkeys_set",
+          "header": "lunivect/hotkeys.h",
+          "signature": "LNV_API LnvResult lnv_platform_hotkeys_set(LnvPlatform *platform, const LnvHotkey *hotkeys, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_hotkey_state",
+          "header": "lunivect/hotkeys.h",
+          "signature": "LNV_API LnvResult lnv_platform_hotkey_state(const LnvPlatform *platform, uint32_t id, LnvHotkeyState *out_state);",
           "stability": "experimental"
         },
         {
@@ -14367,6 +14428,16 @@
       ],
       "types": [
         {
+          "name": "LnvCollator",
+          "header": "lunivect/collate.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCollatorDesc",
+          "header": "lunivect/collate.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFolder",
           "header": "lunivect/folders.h",
           "stability": "experimental"
@@ -14404,6 +14475,16 @@
         {
           "name": "LnvFsWatchDesc",
           "header": "lunivect/fs_watch.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvHotkey",
+          "header": "lunivect/hotkeys.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvHotkeyState",
+          "header": "lunivect/hotkeys.h",
           "stability": "experimental"
         },
         {
@@ -14669,6 +14750,18 @@
       ],
       "constants": [
         {
+          "name": "LNV_COLLATE_DIGITS_AS_TEXT",
+          "header": "lunivect/collate.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLLATE_MAX_BYTES",
+          "header": "lunivect/collate.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_FOLDER_CONFIG",
           "header": "lunivect/folders.h",
           "value": "1u",
@@ -14816,6 +14909,30 @@
           "name": "LNV_FS_WATCH_MAX_DEBOUNCE_MS",
           "header": "lunivect/fs_watch.h",
           "value": "5000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEYS_MAX",
+          "header": "lunivect/hotkeys.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEY_MAX_NAME_BYTES",
+          "header": "lunivect/hotkeys.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEY_MAX_DESCRIPTION_BYTES",
+          "header": "lunivect/hotkeys.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEY_MAX_TRIGGER_BYTES",
+          "header": "lunivect/hotkeys.h",
+          "value": "128u",
           "stability": "experimental"
         },
         {

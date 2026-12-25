@@ -121,6 +121,7 @@ typedef struct LnvAppDesc {
                                                   * REGULAR elsewhere; copied during create */
     LnvAppPrefsFlags prefs_flags;       /* tail extension (RFC-0026 §6.2, default 0; @stability experimental) */
     const LnvSingleInstanceDesc *single_instance; /* tail extension (RFC-0032 §2.2, NULL = disabled; @stability experimental) */
+    const char *app_id;                 /* as LnvPlatformDesc::app_id; NULL = single_instance->app_id, if there is one (@stability experimental) */
 } LnvAppDesc;
 ```
 
@@ -141,7 +142,7 @@ Create the platform (SDL3) and the GPU device.
 If `desc->single_instance` is non-NULL, acquires the lock before initializing SDL or GPU; when a
 primary instance is already running and forwarding succeeds, returns LNV_ERR_ALREADY_EXISTS with
 `*out_app = NULL` so main() can exit 0 cleanly (RFC-0032 §2.2).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (desc->size too small), LNV_ERR_ALREADY_EXISTS (secondary
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (desc->size too small, or a bad app_id), LNV_ERR_ALREADY_EXISTS (secondary
         single-instance forwarded to primary),
         LNV_ERR_TIMEOUT / LNV_ERR_ACCESS_DENIED / LNV_ERR_IO / LNV_ERR_LIMIT_EXCEEDED
         (propagated from lnv_single_instance_acquire when desc->single_instance is non-NULL),

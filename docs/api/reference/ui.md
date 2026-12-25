@@ -659,7 +659,7 @@ typedef struct LnvPinchEventArgs {
 ```
 
 LNV_UI_EVENT_PINCH: two fingers move apart or together, on a touch screen or a touchpad (RFC-0025 §8.3).
-A handler for it, or for ROTATE, on a node takes the fingers away from what they were scrolling around that node.
+A handler for it, or for ROTATE, on a node takes the fingers away from what they were scrolling around or inside that node.
 @stability experimental
 
 #### `LnvRotateEventArgs`
