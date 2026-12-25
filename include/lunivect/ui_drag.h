@@ -262,8 +262,9 @@ LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t co
  * In a TreeView the nodes move among their siblings, with everything below them; those of different parents come together
  * first, where the first one is, or the last one if they go down. In a TabView it is the tab of the page in view.
  * @thread owner-thread
- * @return LNV_OK (also at the end, where nothing moves, and without a row to move), LNV_ERR_INVALID_ARGUMENT,
- *         LNV_ERR_STALE_HANDLE (also if the application destroyed `list` in something that this called),
+ * @return LNV_OK (also at the end, where nothing moves, and without a row to move), LNV_ERR_INVALID_ARGUMENT (also for a class
+ *         that is derived from one of these controls: canReorder does nothing there), LNV_ERR_STALE_HANDLE (also if the
+ *         application destroyed `list` in something that this called),
  *         LNV_ERR_PRECONDITION (canReorder is off, drag and drop is not enabled, or the UI can only be read now),
  *         LNV_ERR_BUSY (a drag is running, or the list has not taken in a change of its model yet: called from a delegate or a
  *         model), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.

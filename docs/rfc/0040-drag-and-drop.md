@@ -914,6 +914,7 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
   - 树的 Alt+↑、Alt+↓ 只在同一个上级里移动，跳过整棵子树；到头了什么也不发。Alt+→ 放到上一个兄弟的最后，那一项收着就展开；Alt+← 放到上级的后面。选中的几项要是相连的兄弟，Alt+←、Alt+→ 才动；上级不同时，Alt+↑、Alt+↓ 先把它们合拢到第一项（向下是最后一项）那里。`lnv_ui_move_selected` 是同一个上级里的上下移动。
   - 树从右到左时 Alt+←、Alt+→ 不对调，因为树的左右键现在也不对调（KI-2134）。标签页对调：Alt+← 是往屏幕左边。
   - 竖的标签条用 Alt+↑、Alt+↓。
+  - **从这四种控件派生的自定义类不能换位置**：它们也有 `canReorder` 属性，但设成 `true` 不起作用，键照旧往上传，读屏也不提供这两个动作，`lnv_ui_move_selected` 返回 `LNV_ERR_INVALID_ARGUMENT`。原因和派生的 `ScrollView` 不能滚动一样，要一起改（KI-329）。
   - **没有调用过 `lnv_app_enable_drag_drop` 或 `lnv_ui_enable_drag_drop` 时**，这些键和读屏动作都没有，`lnv_ui_move_selected` 返回 `LNV_ERR_PRECONDITION`。`canReorder = true` 而没有打开，第一次按下行或 Alt+方向键时记一条警告，写明要调用哪个函数，每个 `LnvUi` 只记一次。
 - 菜单项或按钮“上移、下移”用 `lnv_ui_move_selected`，这是满足 2.5.7 的最简单写法，指南里给例子。
 - 跨控件、跨程序：剪切和粘贴。应用把两边都接到 `LnvDataOffer`，拖放和剪贴板共用一个 `provide`。
