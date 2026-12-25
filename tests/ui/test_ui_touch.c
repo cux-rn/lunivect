@@ -593,6 +593,12 @@ static void test_touch_reduced_motion(void)
     tt_do_(TT_UP, 1u, 100.0f, 50.0f, 0);
     (void)tt_settle_();
     LNV_CHECK_NEAR(tt_at_(view).y - from, (1000.0 - 12.0) / (4.0 * TT_DECAY), 1.0); /* a quarter of the way */
+    tt_drag_(1u, lnv_vec2(100.0f, 190.0f), lnv_vec2(100.0f, 50.0f), 7, 10 * TT_MS); /* and it ends where the content does */
+    LNV_CHECK_OK(lnv_node_set_length(tt_.ui, content, LNV_PROP_HEIGHT, lnv_length_dp(ceilf(tt_at_(view).y) + 220.0f)));
+    tt_do_(TT_UP, 1u, 100.0f, 50.0f, 0);
+    LNV_CHECK(tt_settle_() < 5);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(tt_.ui, content).y + lnv_node_window_bounds(tt_.ui, content).h, 200.0f, 0.01f);
+    LNV_CHECK_OK(lnv_node_set_length(tt_.ui, content, LNV_PROP_HEIGHT, lnv_length_dp(5000.0f)));
     /* It is asked for while the content is out there. */
     lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(tt_.ui), false);
     LNV_CHECK_OK(lnv_scroll_view_scroll_to(tt_.ui, view, lnv_vec2(0.0f, 0.0f), false));
@@ -1385,6 +1391,47 @@ static void test_touch_pinch_target_leaves(void)
         LNV_CHECK_EQ_INT(tt_settle_(), 0);
         tt_close_();
     }
+}
+
+/* The application lets go of one finger; and two fingers that have nothing in common are not a pair. */
+static void test_touch_pinch_without_a_pair(void)
+{
+    LnvNode page, dialog;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvRect r;
+    LNV_REQUIRE(tt_open_(600.0f, 400.0f));
+    page = tt_photo_(0.0f, 0.0f, 600.0f, 400.0f);
+    tt_listen_(page, LNV_UI_EVENT_PINCH);
+    tt_frame_(0);
+    tt_do_(TT_DOWN, 1u, 100.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 2u, 200.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 2u, 220.0f, 200.0f, 10 * TT_MS);
+    lnv_ui_release_pointer(tt_.ui, 1u);
+    tt_do_(TT_MOVE, 2u, 260.0f, 200.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 2u);
+    LNV_CHECK_EQ_U64(tt_last_(LNV_UI_EVENT_PINCH)->phase, LNV_GESTURE_CANCEL);
+    tt_do_(TT_UP, 2u, 260.0f, 200.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_INT(tt_settle_(), 0);
+
+    LNV_CHECK_OK(lnv_node_create(tt_.ui, LNV_WIDGET_PANEL, &dialog));
+    LNV_CHECK_OK(lnv_node_set_length(tt_.ui, dialog, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(tt_.ui, dialog, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    tt_listen_(dialog, LNV_UI_EVENT_PINCH);
+    pd.content = dialog;
+    pd.placement = LNV_POPUP_CENTER;
+    LNV_CHECK_OK(lnv_ui_open_popup(tt_.ui, &pd));
+    tt_frame_(TT_FRAME_60);
+    r = lnv_node_window_bounds(tt_.ui, dialog);
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, r.x + 50.0f, r.y + 50.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 2u, 20.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 2u, 90.0f, 200.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
+    tt_do_(TT_UP, 1u, r.x + 50.0f, r.y + 50.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 2u, 90.0f, 200.0f, 10 * TT_MS);
+    lnv_ui_close_popup(tt_.ui, dialog);
+    lnv_node_destroy(tt_.ui, dialog);
+    tt_close_();
 }
 
 /* What a touchpad reports is the same events. */
@@ -2585,6 +2632,7 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.rotate", test_touch_rotate},
     {"ui.touch.pinch_takes_the_scroll", test_touch_pinch_takes_the_scroll},
     {"ui.touch.pinch_target_leaves", test_touch_pinch_target_leaves},
+    {"ui.touch.pinch_without_a_pair", test_touch_pinch_without_a_pair},
     {"ui.touch.touchpad", test_touch_touchpad},
     {"ui.touch.custom_widget_pinch", test_touch_custom_widget_pinch},
     {"ui.touch.swipe", test_touch_swipe},
