@@ -778,6 +778,71 @@ static void test_x11_num_lock_moves(void)
     x11_close(&f, &u);
 }
 
+/* Xlib has one error handler for the whole process. Another library can make an error on its own connection while we register, and it
+ * can put its handler there and take it away again. Both happen here after a request of ours, where another thread could do it. */
+static User *g_other;
+static LnvX11ErrorHandlerFn_ g_other_found;
+static bool g_other_error;
+
+static int after_request(void *dpy)
+{
+    const LnvX11ErrorHandlerFn_ now = g_other->on_error(on_x_error);
+    LNV_UNUSED(dpy);
+    (void)g_other->on_error(now);
+    if (now == on_x_error) return 0;                       /* not while a hotkey is registered */
+    g_other_found = now;
+    if (g_other_error) {
+        g_other_error = false;
+        (void)g_other->map(g_other->dpy, 0x1FFFFFFFul);    /* there is no such window */
+        (void)g_other->sync(g_other->dpy, 0);
+    }
+    return 0;
+}
+
+static void test_x11_other_library(void)
+{
+    const LnvHotkey h = hk(1u, 'j', CA, "a");
+    int (*(*set_after)(void *, int (*)(void *)))(void *);
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *window = NULL;
+    LnvX11ErrorHandlerFn_ before;
+    SDL_Window **list;
+    void *dpy;
+    int count = 0, i;
+    User u;
+    Hx f;
+    if (!x11_open(&f, &u)) return;
+    LNV_REQUIRE(sym(dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL), "XSetAfterFunction", &set_after));
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "other";
+    wd.width = wd.height = 100;
+    LNV_CHECK_OK(lnv_platform_window_create(f.p, &wd, &window));
+    list = SDL_GetWindows(&count);
+    LNV_REQUIRE(list != NULL && count == 1);
+    dpy = SDL_GetPointerProperty(SDL_GetWindowProperties(list[0]), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    SDL_free(list);
+    LNV_REQUIRE(dpy != NULL);
+    before = u.on_error(on_x_error);
+    g_other = &u;
+    g_other_found = NULL;
+    for (i = 0; i < 2; ++i) {
+        g_x_error = 0;
+        g_other_error = true;
+        (void)set_after(dpy, after_request);
+        LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+        (void)set_after(dpy, NULL);
+        LNV_CHECK(!g_other_error && g_x_error == 3);       /* BadWindow, and it came to the handler of the other library */
+        LNV_CHECK_EQ_INT(state_of(&f, 1u), LNV_OK);
+        LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
+        LNV_REQUIRE(g_other_found != NULL);
+        (void)u.on_error(g_other_found);                   /* the other library puts back what it found: ours */
+    }
+    (void)u.on_error(before);
+    lnv_platform_window_destroy(window);
+    x11_close(&f, &u);
+}
+
 /* In a Wayland session it says that it cannot, and does not grab keys on XWayland, where they would come only now and then. */
 static void test_wayland_session(void)
 {
@@ -968,6 +1033,7 @@ LNV_TEST_SUITE(platform_hotkeys_sdl3) = {
     {"conformance.platform.hotkeys_x11_focus", test_x11_focus},
     {"conformance.platform.hotkeys_x11_second_layout", test_x11_second_layout},
     {"conformance.platform.hotkeys_x11_num_lock_moves", test_x11_num_lock_moves},
+    {"conformance.platform.hotkeys_x11_other_library", test_x11_other_library},
     {"conformance.platform.hotkeys_x11_after", test_x11_after},
     {"conformance.platform.hotkeys_wayland_session", test_wayland_session},
 #endif

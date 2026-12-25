@@ -77,7 +77,8 @@ static LnvX11ErrorHandlerFn_ lnv_x11_hotkeys_before_;
 static int lnv_x11_hotkeys_trap_(void *dpy, LnvX11ErrorEvent_ *ev)
 {
     /* There is one handler in a process: this can be the error of another library on its own connection, in another thread. */
-    if (dpy != lnv_x11_hotkeys_trap_dpy_) return lnv_x11_hotkeys_before_ != NULL ? lnv_x11_hotkeys_before_(dpy, ev) : 0;
+    const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_before_;
+    if (dpy != lnv_x11_hotkeys_trap_dpy_) return before != NULL ? before(dpy, ev) : 0;
     if (lnv_x11_hotkeys_error_ == 0) lnv_x11_hotkeys_error_ = ev->error_code;
     return 0;
 }
@@ -180,18 +181,20 @@ static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t cod
     LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
     const unsigned int m = ((mods & LNV_MOD_SHIFT) != 0u ? LNV_X11_SHIFT_MASK_ : 0u) | ((mods & LNV_MOD_CTRL) != 0u ? LNV_X11_CONTROL_MASK_ : 0u) |
                            ((mods & LNV_MOD_ALT) != 0u ? h->alt_mask : 0u) | ((mods & LNV_MOD_SUPER) != 0u ? h->super_mask : 0u);
+    LnvX11ErrorHandlerFn_ before;
     int error;
     (void)h->api.sync(h->dpy, 0);                          /* errors of others are not ours */
     lnv_x11_hotkeys_error_ = 0;
     lnv_x11_hotkeys_trap_dpy_ = h->dpy;
-    lnv_x11_hotkeys_before_ = NULL;
-    lnv_x11_hotkeys_before_ = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
+    before = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
+    /* It is there already if another thread has put back what it found while we were here: never call ourselves. */
+    if (before != lnv_x11_hotkeys_trap_) lnv_x11_hotkeys_before_ = before;
     lnv_x11_hotkeys_each_(h, code, m, h->num_mask, true);
     (void)h->api.sync(h->dpy, 0);
     error = lnv_x11_hotkeys_error_;
     if (error != 0) lnv_x11_hotkeys_each_(h, code, m, h->num_mask, false);   /* all or nothing: with Caps Lock it would work, without it not */
     (void)h->api.sync(h->dpy, 0);
-    (void)h->api.set_error_handler(lnv_x11_hotkeys_before_);
+    (void)h->api.set_error_handler(lnv_x11_hotkeys_before_ != NULL ? lnv_x11_hotkeys_before_ : before);
     if (error == LNV_X11_BAD_ACCESS_) return LNV_ERR_ALREADY_EXISTS;
     if (error != 0) {
         LNV_LOG_WARNF(h->p->ctx, "platform", "XGrabKey failed with X11 error %d", error);
