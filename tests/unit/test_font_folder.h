@@ -24,9 +24,11 @@ static void lnv_test_fonts_add(const LnvTestFontFolder *s, const char *name, con
 {
     char path[128];
     FILE *file;
-    int n = snprintf(path, sizeof(path), "%s/%s", s->folder, name);
+    int fd, n = snprintf(path, sizeof(path), "%s/%s", s->folder, name);
     LNV_REQUIRE(n > 0 && (size_t)n < sizeof(path));
-    file = fopen(path, "wb");
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    LNV_REQUIRE(fd >= 0);
+    file = fdopen(fd, "wb");
     LNV_REQUIRE(file != NULL);
     LNV_CHECK(fwrite(data, 1u, size, file) == size);
     LNV_CHECK(fclose(file) == 0);
