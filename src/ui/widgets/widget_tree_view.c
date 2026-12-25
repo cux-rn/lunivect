@@ -808,6 +808,7 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     st->sb_overlay = lnv_uisb_overlay_(self->ui, n, false);
     rows = lnv_uiscroll_inside_(content_rect, lnv_uiscroll_insets_(self->ui, n));
     lnv_wtv_row_range_(scroll_y - (rows.y - content_rect.y), content_rect.h, item_ext, st->row_count, &first_row, &last_row);
+    scroll_y += lnv_uiscroll_over_(self->ui, self->node).y;
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
     if (st->bound_rtl != (n->layout_cache.direction == 2u)) {
         st->bound_rtl = !st->bound_rtl;
@@ -1008,6 +1009,7 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         float right = cr.x + cr.w - bar_w;
         (void)focus_c;
         lnv_wtv_row_range_(scroll_y - (cr.y - view.y), bounds.h, item_ext, st->row_count, &first_row, &last_row);
+        scroll_y += lnv_uiscroll_over_(self->ui, self->node).y;
         lnv_uidraw_push_clip_rect_(self->ui, canvas, view);
         for (i = first_row; i < last_row; ++i) {
             const LnvWtvRow_ *rw = &st->rows[i];

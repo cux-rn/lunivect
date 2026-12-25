@@ -908,7 +908,7 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         return;
     }
     rows = lnv_wpg_rows_rect_(self->ui, n, lnv_rect(content_rect.x, content_rect.y, content_rect.w, list_h));
-    ry = rows.y + (float)st->editor_row * row_h - scroll.y;
+    ry = rows.y + (float)st->editor_row * row_h - scroll.y - lnv_uiscroll_over_(self->ui, self->node).y;
     if (ry + row_h <= content_rect.y || ry >= content_rect.y + list_h) {
         uint32_t saved_lay = self->ui->in_layout_depth;
         self->ui->in_layout_depth = 0u;
@@ -1040,6 +1040,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     st->last_list_h = list_h;
 
     lnv_wpg_row_range_(scroll.y - ins.top, list_h, row_h, st->row_count, &first_row, &last_row);
+    scroll.y += lnv_uiscroll_over_(self->ui, self->node).y;
 
     float scale = lnv_ui_effective_content_scale_(self->ui, n->self_handle);
     float list_bottom = lnv_w_snap_px_(bounds.y + list_h, scale);
@@ -2652,12 +2653,24 @@ static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_ar
                                                            lnv_wpg_scroll_range_, lnv_wpg_scroll_by_,
                                                            NULL, lnv_wpg_scroll_bars_, NULL, NULL, NULL, NULL};
 
+/* The line between the columns can be moved. */
+static bool lnv_wpg_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+{
+    LnvUiPropertyGridState_ *st = (LnvUiPropertyGridState_ *)n->widget_state;
+    LnvRect rows = lnv_wpg_rows_rect_(ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, st->last_list_h));
+    float ratio = lnv_wpg_effective_ratio_(ui->self_mut, n, st, rows.w); /* it may measure the names */
+    if (n->layout_cache.direction == 2u) ratio = 1.0f - ratio;
+    if (fabsf(at.x - (rows.x + rows.w * ratio)) <= 3.0f) out->axes = LNV_UITOUCH_X_;
+    return true;
+}
+
 LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_property_grid_, &lnv_cb_property_grid_,
                                                     sizeof(LnvUiPropertyGridState_),
                                                     LNV_ALIGNOF(LnvUiPropertyGridState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_PROPERTY_GRID, &lnv_hooks_property_grid_);
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_PROPERTY_GRID, lnv_wpg_touch_part_);
     return r;
 }
 

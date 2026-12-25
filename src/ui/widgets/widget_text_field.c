@@ -1491,8 +1491,10 @@ static const LnvWidgetCallbacks lnv_cb_text_field_ = {
 
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_field_, &lnv_cb_text_field_,
-                                             sizeof(LnvUiTextFieldState_), LNV_ALIGNOF(LnvUiTextFieldState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_field_, &lnv_cb_text_field_,
+                                                    sizeof(LnvUiTextFieldState_), LNV_ALIGNOF(LnvUiTextFieldState_));
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TEXT_FIELD, lnv_uitouch_part_x_); /* it selects */
+    return r;
 }
 
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)

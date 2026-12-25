@@ -1661,6 +1661,7 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     LnvVec2 off, size, avail;
     LnvThickness ins;
     float space, pad = 0.0f, max_x, max_y;
+    LnvVec2 over;
     if (n == NULL) return;
     if (sv == NULL) { /* no bars, but the content is laid out */
         memset(&derived, 0, sizeof(derived));
@@ -1718,8 +1719,10 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     off = lnv_scroll_get_offset_(ui, n);
     off.x = lnv_lay_clamp_(off.x, 0.0f, max_x);
     off.y = lnv_lay_clamp_(off.y, 0.0f, max_y);
+    over = lnv_uiscroll_over_(ui, n->self_handle);
 
-    lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x + ins.left - off.x, r.y + ins.top - off.y, size.x, size.y));
+    lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x + ins.left - off.x - over.x, r.y + ins.top - off.y - over.y,
+                                                            size.x, size.y));
 }
 
 static void lnv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
@@ -1959,6 +1962,7 @@ LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_scroll_view_, &lnv_cb_scroll_,
                                              sizeof(LnvUiScrollViewState_), LNV_ALIGNOF(LnvUiScrollViewState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SCROLL_VIEW, &lnv_hooks_scroll_view_);
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_SCROLL_VIEW, lnv_uitouch_no_part_);
     return r;
 }
 

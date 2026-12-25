@@ -1065,6 +1065,17 @@ static const LnvUiCallbacksSem_ lnv_cb_color_picker_ = {
 static const LnvUiClassHooks_ lnv_hooks_color_picker_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                                          NULL, lnv_wclr_wants_escape_};
 
+/* The plane follows a finger everywhere, the bars along their length. */
+static bool lnv_wclr_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+{
+    const LnvUiColorPickerState_ *st = (const LnvUiColorPickerState_ *)n->widget_state;
+    const LnvWclrGeom_ g = lnv_wclr_local_geom_(ui, n, st);
+    const uint32_t hit = lnv_wclr_hit_(ui, st, &g, at);
+    if (hit == LNV_WCLR_HUE_ || hit == LNV_WCLR_OPACITY_) out->axes = LNV_UITOUCH_X_;
+    else if (hit != LNV_WCLR_NONE_ && hit < LNV_WCLR_SWATCH_) out->axes = LNV_UITOUCH_X_ | LNV_UITOUCH_Y_;
+    return true;
+}
+
 LnvResult lnv_ui_register_widget_color_picker(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
@@ -1075,5 +1086,6 @@ LnvResult lnv_ui_register_widget_color_picker(LnvUi *ui)
                                               sizeof(LnvUiColorPickerState_), LNV_ALIGNOF(LnvUiColorPickerState_));
     }
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_COLOR_PICKER, &lnv_hooks_color_picker_);
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_COLOR_PICKER, lnv_wclr_touch_part_);
     return r;
 }

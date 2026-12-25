@@ -1277,6 +1277,9 @@ extern const uint32_t lnv_meta_event_count_;
 const LnvMetaEvent_ lnv_meta_events_[] = {
     { "onClick", LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE },
     { "onScroll", LNV_UI_EVENT_SCROLL, LNV_ROUTING_BUBBLE },
+    { "onPinch", LNV_UI_EVENT_PINCH, LNV_ROUTING_TUNNEL_BUBBLE },
+    { "onRotate", LNV_UI_EVENT_ROTATE, LNV_ROUTING_TUNNEL_BUBBLE },
+    { "onSwipe", LNV_UI_EVENT_SWIPE, LNV_ROUTING_TUNNEL_BUBBLE },
     { "onDragPrepare", LNV_UI_EVENT_DRAG_PREPARE, LNV_ROUTING_BUBBLE },
     { "onDragOver", LNV_UI_EVENT_DRAG_OVER, LNV_ROUTING_DIRECT },
     { "onDragLeave", LNV_UI_EVENT_DRAG_LEAVE, LNV_ROUTING_DIRECT },
@@ -1299,4 +1302,4 @@ const LnvMetaEvent_ lnv_meta_events_[] = {
     { "onToastAction", LNV_UI_EVENT_TOAST_ACTION, LNV_ROUTING_BUBBLE },
     { "onColumnStateChange", LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_ROUTING_BUBBLE },
 };
-const uint32_t lnv_meta_event_count_ = 23u;
+const uint32_t lnv_meta_event_count_ = 26u;

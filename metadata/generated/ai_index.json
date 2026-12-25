@@ -71,6 +71,9 @@
         "dropActions"
       ],
       "events": [
+        "onPinch",
+        "onRotate",
+        "onSwipe",
         "onDragPrepare",
         "onDragOver",
         "onDragLeave",

@@ -2142,6 +2142,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         LnvPaint sel_p = lnv_paint_solid(sel_c);
         LnvPaint caret_p = lnv_paint_solid(accent_c);
         uint32_t pass;
+        const LnvVec2 over = lnv_uiscroll_over_(self->ui, self->node);
         lnv_te_selection_bounds_(st->caret, st->anchor, &sel_s, &sel_e);
         /* First measure the lines above the position, which are drawn where the inset is: one that turns out to be higher or
          * lower than expected moves the position, and with it the lines before it, and another line may be the first. */
@@ -2164,7 +2165,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
             float lh_actual = est_lh;
             const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, true, &lh_actual);
-            LnvVec2 origin = lnv_vec2(cr.x - st->scroll_x, (float)((double)cr.y + (line_top - st->scroll_y)));
+            LnvVec2 origin = lnv_vec2(cr.x - st->scroll_x - over.x, (float)((double)cr.y + (line_top - st->scroll_y) - (double)over.y));
             lnv_wta_line_bounds_(st, li, &ls, &le);
             line_len = le - ls;
             (void)lnv_wta_preedit_range_on_line_(st, ls, le, &has_pre, &pre_off, &sel_hi);

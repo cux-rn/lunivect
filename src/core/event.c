@@ -48,6 +48,9 @@ const char *lnv_event_type_name(LnvEventType type)
     case LNV_EVENT_POINTER_UP: return "POINTER_UP";
     case LNV_EVENT_POINTER_MOVE: return "POINTER_MOVE";
     case LNV_EVENT_POINTER_WHEEL: return "POINTER_WHEEL";
+    case LNV_EVENT_GESTURE_PINCH: return "GESTURE_PINCH";
+    case LNV_EVENT_GESTURE_ROTATE: return "GESTURE_ROTATE";
+    case LNV_EVENT_GESTURE_SWIPE: return "GESTURE_SWIPE";
     case LNV_EVENT_POINTER_CANCEL: return "POINTER_CANCEL";
     case LNV_EVENT_DROP_BEGIN: return "DROP_BEGIN";
     case LNV_EVENT_DROP_FILE: return "DROP_FILE";

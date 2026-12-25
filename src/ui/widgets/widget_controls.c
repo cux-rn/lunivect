@@ -1236,14 +1236,25 @@ LnvResult lnv_ui_register_widget_switch(LnvUi *ui)
 
 LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_progress_bar_, &lnv_cb_progress_bar_,
-                                             sizeof(LnvUiProgressState_), LNV_ALIGNOF(LnvUiProgressState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_progress_bar_, &lnv_cb_progress_bar_,
+                                                    sizeof(LnvUiProgressState_), LNV_ALIGNOF(LnvUiProgressState_));
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_PROGRESS_BAR, lnv_uitouch_no_part_);
+    return r;
+}
+
+static bool lnv_wc_sl_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+{
+    LNV_UNUSED(at);
+    out->axes = lnv_wc_enum_prop_(ui, n, LNV_PROP_ORIENTATION, 0u) == 0u ? LNV_UITOUCH_X_ : LNV_UITOUCH_Y_;
+    return true;
 }
 
 LnvResult lnv_ui_register_widget_slider(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_slider_, &lnv_cb_slider_,
-                                             sizeof(LnvUiSliderState_), LNV_ALIGNOF(LnvUiSliderState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_slider_, &lnv_cb_slider_,
+                                                    sizeof(LnvUiSliderState_), LNV_ALIGNOF(LnvUiSliderState_));
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_SLIDER, lnv_wc_sl_touch_part_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui)

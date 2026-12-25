@@ -1678,6 +1678,7 @@ static LnvResult lnv_wcb_delegate_create_(LnvUi *ui, uint32_t view_type, void *u
     LnvUiComboBoxState_ *st = NULL;
     LnvNode panel = {0u}, txt = {0u};
     LnvWcbRowCtx_ *rctx;
+    LnvSubscription pressed;
     LnvValue pv, ev;
     LnvResult r;
     LNV_UNUSED(view_type);
@@ -1740,8 +1741,9 @@ static LnvResult lnv_wcb_delegate_create_(LnvUi *ui, uint32_t view_type, void *u
         return LNV_ERR_OUT_OF_MEMORY;
     }
     r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_DIRECT,
-                    lnv_wcb_on_row_pointer_down_, rctx, NULL);
+                    lnv_wcb_on_row_pointer_down_, rctx, &pressed);
     if (r == LNV_OK) {
+        lnv_uiev_may_wait_(ui, pressed);
         r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT,
                         lnv_wcb_on_row_pointer_enter_, rctx, NULL);
     }

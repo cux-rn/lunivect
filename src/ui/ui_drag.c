@@ -884,7 +884,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
         da.pointer_type = was.pointer_type;
         da.pointer_id = was.pointer_id;
         lnv_uiev_update_hover_(ui, none, ev.timestamp_ns, was.last_pos, &ev);
-        if (lnv_ui_get_node_(ui, was.capture_node) != NULL) {
+        if (lnv_ui_get_node_(ui, was.capture_node) != NULL && was.touch.mode == LNV_UITOUCH_TOLD_) {
             (void)lnv_uiev_dispatch_internal_(ui, was.capture_node, LNV_UI_EVENT_POINTER_CANCEL, LNV_ROUTING_TUNNEL_BUBBLE,
                                               ev.timestamp_ns, true, was.last_pos, &ev, NULL);
         }

@@ -18,12 +18,15 @@
     "onItemActivate",
     "onLayoutChange",
     "onPanelClose",
+    "onPinch",
     "onPropertyChange",
     "onResize",
+    "onRotate",
     "onScroll",
     "onSelectionChange",
     "onSortRequest",
     "onSubmit",
+    "onSwipe",
     "onTabChange",
     "onTabCloseRequested",
     "onToastAction",
@@ -177,6 +180,16 @@
       },
       "doc": "Raised when the user requests closing a closable panel; does not auto-remove the panel."
     },
+    "onPinch": {
+      "id": 27,
+      "macro": "LNV_UI_EVENT_PINCH",
+      "routing": "tunnelBubble",
+      "args": "LnvPinchEventArgs",
+      "argsByWidget": {
+        "Control": "LnvPinchEventArgs"
+      },
+      "doc": "Two fingers move apart or together, on a touch screen or a touchpad. Experimental."
+    },
     "onPropertyChange": {
       "id": 266,
       "macro": "LNV_UI_EVENT_PROPERTY_CHANGE",
@@ -196,6 +209,16 @@
         "SplitView": "LnvSplitResizeEventArgs"
       },
       "doc": "Raised when a splitter drag, keyboard adjustment, or double-click collapse/reset changes adjacent pane sizes."
+    },
+    "onRotate": {
+      "id": 28,
+      "macro": "LNV_UI_EVENT_ROTATE",
+      "routing": "tunnelBubble",
+      "args": "LnvRotateEventArgs",
+      "argsByWidget": {
+        "Control": "LnvRotateEventArgs"
+      },
+      "doc": "Two fingers turn on a touch screen. Experimental."
     },
     "onScroll": {
       "id": 20,
@@ -245,6 +268,16 @@
         "TextField": null
       },
       "doc": "Raised when the user presses Enter."
+    },
+    "onSwipe": {
+      "id": 29,
+      "macro": "LNV_UI_EVENT_SWIPE",
+      "routing": "tunnelBubble",
+      "args": "LnvSwipeEventArgs",
+      "argsByWidget": {
+        "Control": "LnvSwipeEventArgs"
+      },
+      "doc": "A quick stroke of one finger that nothing has scrolled or dragged with. Experimental."
     },
     "onTabChange": {
       "id": 263,

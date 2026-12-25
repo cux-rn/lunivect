@@ -1076,10 +1076,21 @@ static const LnvUiCallbacksSem_ lnv_cb_tab_view_ = {
     lnv_wtab_sem_hit_test_sub_id_
 };
 
+/* The tabs; the page is not a control. */
+static bool lnv_wtab_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(at);
+    out->rect = ((const LnvUiTabViewState_ *)n->widget_state)->bar_rect;
+    return true;
+}
+
 LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tab_view_, &lnv_cb_tab_view_,
-                                             sizeof(LnvUiTabViewState_), LNV_ALIGNOF(LnvUiTabViewState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tab_view_, &lnv_cb_tab_view_,
+                                                    sizeof(LnvUiTabViewState_), LNV_ALIGNOF(LnvUiTabViewState_));
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TAB_VIEW, lnv_wtab_touch_part_);
+    return r;
 }
 
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
