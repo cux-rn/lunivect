@@ -359,4 +359,64 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 
 现在只能在同一个窗口里拖。拖到别的窗口、和别的程序互相拖还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
 
+## 3.8 日期和时间
+
+先调用一次 `lnv_app_set_date_language`，日期才会按用户的习惯写。不调用就是英文月份加 `2026-12-25` 这种次序：
+
+```c
+LnvApp *app = (LnvApp *)my_window_ctx;
+(void)lnv_app_set_date_language(app, NULL);   /* 用户的区域设置；界面语言由用户在程序里选时，传那个语言，例如 "de-DE" */
+(void)lnv_ui_register_widget_date_time_picker(ui); /* 连同 Calendar；不在 LNV_WIDGETS_* 任何一组里 */
+```
+
+- `DateTimePicker` 是一个框，按段编辑，点开是日历。`parts` 决定要日期、时间还是两样都要。
+- `Calendar` 是一直摊开的月历。
+
+值是 ISO 8601 的文本，和显示的写法无关，可以直接存进文件或绑定到模型：
+
+```lnvl
+--! lnvl 1
+{ Column; gap = 8;
+    { DateTimePicker; parts = "dateTime"; dateTime = bind { "reminder", mode = "twoway" };
+        minDateTime = "2026-01-01"; allowEmpty = true; onValueCommitted = "on_reminder"; };
+    { Calendar; id = "days"; date = "2026-12-25"; showWeekNumbers = true; };
+}
+```
+
+在 C 里也可以直接拿数字：
+
+```c
+static void on_reminder(LnvUi *ui, LnvUiEvent *event, void *user) /* onValueCommitted：用户改完了，只来一次 */
+{
+    LnvDateTime *reminder = (LnvDateTime *)user;
+    bool has_value = false;
+    LnvDateTime at;
+    if (lnv_date_time_picker_get_value(ui, event->current, &at, &has_value) == LNV_OK && has_value) *reminder = at;
+}
+
+static LnvCalendarDayFlags day_flags(void *user, LnvDate date) /* 每翻一页问 42 天；这里只能读，不能改界面 */
+{
+    const LnvDate *first_free = (const LnvDate *)user;
+    if (lnv_date_days_between(*first_free, date) < 0) return LNV_CALENDAR_DAY_DISABLED;
+    return lnv_date_weekday(date) == LNV_WEEKDAY_MONDAY ? LNV_CALENDAR_DAY_MARKED : 0u; /* 数字下面一个点 */
+}
+```
+
+```c
+static LnvDateTime reminder;
+static LnvDate first_free = {2026, 12u, 7u};
+LnvNode at = lnv_ui_find(ui, lnv_ui_root(ui), "at");
+LnvNode days = lnv_ui_find(ui, lnv_ui_root(ui), "days");
+(void)lnv_node_on(ui, at, LNV_UI_EVENT_VALUE_COMMITTED, 0u, on_reminder, &reminder, NULL);
+(void)lnv_calendar_set_day_flags(ui, days, day_flags, &first_free); /* DateTimePicker 也可以，用在它的日历上 */
+(void)lnv_calendar_days_changed(ui, days);                          /* 数据变了，再问一遍 */
+```
+
+- **两个事件**：`onChange` 每改一次来一次，`onValueCommitted` 在用户改完时来一次，适合存盘和记一步撤销。程序自己设值时两个都不来。
+- **没有打完的内容不会进属性**：`dateTime` 里永远是完整、合法、在 `minDateTime`–`maxDateTime` 之间的值，或者是空的。程序可以设范围以外的值，用户不改就保持原样。
+- **选一段日期**：没有单独的控件。用一个 `Calendar`，在 `onChange` 里记下第一天和最后一天，由上面那个函数返回 `LNV_CALENDAR_DAY_RANGE_START`、`IN_RANGE`、`RANGE_END`。
+- **自己排日期文字**用 `lnv_date_time_format`；加减日子、月份、算星期和周数的函数都在 `lunivect/core/date.h`，不带任何界面。
+- 不用 App 时，用 `lnv_platform_date_style` 取得写法，交给 `lnv_ui_set_date_style`。也可以自己写一份 `LnvDateStyle`。
+- 只有公历，没有时区。
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

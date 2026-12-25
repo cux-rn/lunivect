@@ -7849,6 +7849,7 @@ static void test_errors_around_a_fade(void)
             break;
         case 1: case 2: { /* 2048 frames of it are there from the beginning; the next piece fails, or the tenth one */
             const uint32_t good = k % 7 == 1 ? 0u : 5u;
+            int t;
             tm_wait_for_next_(&q);
             tp_wrap_source_(q.src[1], TM_B);
             g_tp_faults_.reads_left = good;
@@ -7866,6 +7867,10 @@ static void test_errors_around_a_fade(void)
             }
             (void)tm_check_fade_(&q, 0u, 0u, 0u, TM_A - TM_LEN + 2048u, TM_LEN, 1u, 0u, LNV_AUDIO_FADE_LINEAR);
             LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ITEM_STARTED], 1);
+            for (t = 0; t < 5000 && !q.g.manual && q.g.ev[LNV_MEDIA_EVENT_ERROR] == 0u; ++t) { /* another thread says so */
+                tp_drain_(&q.g);
+                lnv_sleep_ns(1000000ULL);
+            }
             LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 1); /* when it is heard */
             LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ERROR);
             LNV_CHECK_EQ_INT(tq_number_(&q, q.count - 1u, 1.0f), TQ_SILENT);

@@ -21,7 +21,7 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_BUTTONS, "buttons", "Buttons, Text & Icons", "Buttons & Text", "buttons"},
     {LNV_GAL_PAGE_SELECTION, "selection", "CheckBox, RadioButton & Switch", "Selection", "selection"},
     {LNV_GAL_PAGE_RANGE, "range", "Slider & ProgressBar", "Slider & Progress", "sliders"},
-    {LNV_GAL_PAGE_INPUT, "input", "TextField & Tooltip", "Input & Tooltip", "input"},
+    {LNV_GAL_PAGE_INPUT, "input", "TextField, Tooltip & Dates", "Input & Tooltip", "input"},
     {LNV_GAL_PAGE_MEDIA, "media", "Image & Canvas", "Image & Canvas", "image"},
     {LNV_GAL_PAGE_TEXT, "text", "Text Multi-Script Showcase", "Multi-Script Text", "type"},
     {LNV_GAL_PAGE_DPI_THEME, "dpi_theme", "DPI, Density & Themes", "DPI & Themes", "palette"},
@@ -598,7 +598,7 @@ static void gal_build_range_page(LnvGalleryState *st, LnvNode page)
 static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
 {
     LnvUi *ui = st->ui;
-    LnvNode c_body = {0u}, tf = {0u}, row = {0u}, tt = {0u};
+    LnvNode c_body = {0u}, tf = {0u}, row = {0u}, tt = {0u}, cal = {0u};
 
     (void)lnv_node_append(ui, page, gal_make_card(ui, "TextField States (Normal / Placeholder / Password / Invalid / ReadOnly / Disabled)", &c_body));
 
@@ -652,6 +652,29 @@ static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
     if (lnv_node_create(ui, LNV_WIDGET_TOOLTIP, &tt) == LNV_OK) {
         (void)lnv_node_set_string(ui, tt, LNV_PROP_TEXT, "Tooltip popup surface: inherits theme and density.");
         (void)lnv_node_append(ui, c_body, tt);
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "DateTimePicker (Date / Time / Both) & Calendar", &c_body));
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        static const struct { uint32_t parts; const char *value; } boxes[3] = {
+            {LNV_PROP_PARTS_DATE, "2026-12-25"}, {LNV_PROP_PARTS_TIME, "09:05"}, {LNV_PROP_PARTS_DATE_TIME, "2026-12-25T14:30"},
+        };
+        uint32_t i;
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f);
+        for (i = 0u; i < 3u; ++i) {
+            LnvNode box = {0u};
+            if (lnv_node_create(ui, LNV_WIDGET_DATE_TIME_PICKER, &box) != LNV_OK) break;
+            (void)lnv_node_set_enum(ui, box, LNV_PROP_PARTS, boxes[i].parts);
+            (void)lnv_node_set_string(ui, box, LNV_PROP_DATE_TIME, boxes[i].value);
+            (void)lnv_node_append(ui, row, box);
+        }
+        (void)lnv_node_append(ui, c_body, row);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_CALENDAR, &cal) == LNV_OK) {
+        (void)lnv_node_set_string(ui, cal, LNV_PROP_DATE, "2026-12-25");
+        (void)lnv_node_set_bool(ui, cal, LNV_PROP_SHOW_WEEK_NUMBERS, true);
+        (void)lnv_node_set_enum(ui, cal, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START);
+        (void)lnv_node_append(ui, c_body, cal);
     }
 }
 
@@ -1878,6 +1901,7 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
 
     r = lnv_ui_register_builtin_widgets(
         ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO);
+    if (r == LNV_OK) r = lnv_ui_register_widget_date_time_picker(ui); /* with Calendar; not in any of the groups */
     if (r != LNV_OK) return r;
 
     /* Create procedural 64x32 RGBA test pattern for the Image page. */

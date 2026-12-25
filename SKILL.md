@@ -965,11 +965,13 @@ Key verification targets shipped in Phase 3:
 | `MenuSeparator` | `LNV_WIDGET_MENU_SEPARATOR` | `Node` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Non-focusable horizontal rule separating groups of items inside a Menu. |
 | `Absolute` | `LNV_WIDGET_ABSOLUTE` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Coordinate layout container positioning children by attached left, top, right, and bottom offsets. |
 | `Button` | `LNV_WIDGET_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | yes | Clickable push button supporting text, optional centered child content, and command binding. |
+| `Calendar` | `LNV_WIDGET_CALENDAR` | `Control` | — | `input` | `none` | yes | The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h. |
 | `Canvas` | `LNV_WIDGET_CANVAS` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Custom Render2D drawing surface participating in UI layout and clipping. |
 | `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
 | `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
 | `CommandPalette` | `LNV_WIDGET_COMMAND_PALETTE` | `Control` | — | `advanced` | `multiple` | no | Command palette overlay with multi-field fuzzy matching and async query cancellation. |
+| `DateTimePicker` | `LNV_WIDGET_DATE_TIME_PICKER` | `Control` | — | `input` | `none` | yes | A box for a date, a time or both, edited part by part; it opens a calendar. Include lunivect/ui_pickers.h. |
 | `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
@@ -1021,9 +1023,9 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | Module | Headers | Functions | Types |
 |---|---|---|---|
 | `animation` | `lunivect/animation.h` | 59 | 40 |
-| `app` | `lunivect/app.h` | 34 | 17 |
+| `app` | `lunivect/app.h` | 35 | 17 |
 | `audio` | `lunivect/audio.h` | 47 | 38 |
-| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/mime.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h`, `lunivect/core/url.h` | 363 | 167 |
+| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/date.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/mime.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h`, `lunivect/core/url.h` | 377 | 173 |
 | `ext` | `lunivect/ext/ext.h` | 1 | 0 |
 | `ext_model_import` | `lunivect/ext/model_import.h` | 5 | 2 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
@@ -1031,9 +1033,9 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `image` | `lunivect/image.h`, `lunivect/image_provider.h` | 17 | 18 |
 | `layout` | `lunivect/layout.h` | 16 | 11 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
-| `platform` | `lunivect/fs_watch.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 109 | 59 |
+| `platform` | `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 112 | 60 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 47 | 37 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 304 | 163 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 313 | 165 |

@@ -24,6 +24,7 @@ add_executable(lnv_unit_tests
     unit/test_containers.c
     unit/test_text.c
     unit/test_math_thread_time.c
+    unit/test_date.c
     unit/test_fs_context.c
     unit/test_rfc0021_deprecated.c
     unit/test_rfc0021_compat.c
@@ -61,7 +62,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops files_copy files_tree transfer)
+foreach(suite base alloc memory containers text math thread time date fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops files_copy files_tree transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -538,7 +539,9 @@ endif()
 # conformance.platform: the SDL3 backend; needs a display (CI: Windows, Linux under Xvfb and weston),
 # so it carries the "conformance" label for CI to run it where one exists.
 if(TARGET Lunivect::Platform)
-    add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c unit/lnv_test_runner.c)
+    add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
+        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c unit/files_fixture.c
+        unit/lnv_test_runner.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
     if(TARGET SDL3::SDL3-static)
@@ -569,6 +572,12 @@ if(TARGET Lunivect::Platform)
     set_tests_properties(platform.host PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.fswatch COMMAND lnv_platform_tests platform.fswatch.)
     set_tests_properties(platform.fswatch PROPERTIES TIMEOUT 300 LABELS "unit")
+    add_test(NAME platform.date_style COMMAND lnv_platform_tests platform.date_style.)
+    set_tests_properties(platform.date_style PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME platform.folders COMMAND lnv_platform_tests platform.folders.)
+    set_tests_properties(platform.folders PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME platform.trash COMMAND lnv_platform_tests platform.trash.)
+    set_tests_properties(platform.trash PROPERTIES TIMEOUT 300 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
         add_test(NAME conformance.platform COMMAND lnv_platform_tests conformance.platform.)
         set_tests_properties(conformance.platform PROPERTIES TIMEOUT 300 LABELS "conformance")
@@ -1054,6 +1063,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_video_view.c
         ui/widgets/test_widgets_pro.c
         ui/widgets/test_widgets_tiles.c
+        ui/widgets/test_widgets_date.c
         ui/widgets/test_widget_reentry.c
         ui/widgets/test_widget_rows.c
         ui/widgets/test_text_props.c
@@ -1088,6 +1098,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.widgets.tiles COMMAND lnv_ui_tests ui.widgets.tiles.)
     set_tests_properties(ui.widgets.tiles PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.widgets.date COMMAND lnv_ui_tests ui.widgets.date.)
+    set_tests_properties(ui.widgets.date PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.scroll COMMAND lnv_ui_tests ui.scroll.)
     set_tests_properties(ui.scroll PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)
@@ -1383,7 +1395,8 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/platform_android.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/media_controls.h"
-                                     "${PROJECT_SOURCE_DIR}/include/lunivect/fs_watch.h")
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/fs_watch.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/folders.h")
     endif()
     if(LNV_ENABLE_IMAGE)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/image.h")
@@ -1413,6 +1426,7 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pro.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_workbench.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_drag.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pickers.h")
     endif()
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
@@ -1460,13 +1474,14 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path url mime drop_uri_list)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path url mime date_text drop_uri_list)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
 set(LNV_FUZZ_LIB_file_path Lunivect::Core)
 set(LNV_FUZZ_LIB_url Lunivect::Core)
 set(LNV_FUZZ_LIB_mime Lunivect::Core)
+set(LNV_FUZZ_LIB_date_text Lunivect::Core)
 set(LNV_FUZZ_LIB_settings_json Lunivect::Core)
 set(LNV_FUZZ_LIB_json_read Lunivect::Core)      # T5-PAR-03
 set(LNV_FUZZ_LIB_json_write Lunivect::Core)
@@ -1478,11 +1493,12 @@ if(TARGET Lunivect::Image)
     set(LNV_FUZZ_LIB_image_jpeg Lunivect::Image)
 endif()
 if(TARGET Lunivect::Platform)
-    list(APPEND LNV_FUZZ_TARGETS clipboard_bmp locale_tag single_instance_ipc fs_watch_queue)  # T5-PLAT-01 / RFC-0032 / RFC-0035
+    list(APPEND LNV_FUZZ_TARGETS clipboard_bmp locale_tag single_instance_ipc fs_watch_queue user_dirs)  # T5-PLAT-01 / RFC-0032 / RFC-0035 / RFC-0039
     set(LNV_FUZZ_LIB_clipboard_bmp Lunivect::Platform)
     set(LNV_FUZZ_LIB_locale_tag Lunivect::Platform)
     set(LNV_FUZZ_LIB_single_instance_ipc Lunivect::Platform)
     set(LNV_FUZZ_LIB_fs_watch_queue Lunivect::Platform)
+    set(LNV_FUZZ_LIB_user_dirs Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
     list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut)      # T2-R2D-02, T6-FX-03b
@@ -1789,7 +1805,7 @@ foreach(t ${LNV_FUZZ_TARGETS})
     target_link_libraries(lnv_fuzz_${t}_replay PRIVATE ${LNV_FUZZ_LIB_${t}})
     if(t STREQUAL "r2d_path")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
-    elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc")
+    elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc" OR t STREQUAL "user_dirs")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")
     elseif(t STREQUAL "fs_watch_queue")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/platform" platform)
@@ -1824,7 +1840,7 @@ foreach(t ${LNV_FUZZ_TARGETS})
         target_link_libraries(lnv_fuzz_${t} PRIVATE ${LNV_FUZZ_LIB_${t}})
         if(t STREQUAL "r2d_path")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
-        elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc")
+        elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc" OR t STREQUAL "user_dirs")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")
         elseif(t STREQUAL "fs_watch_queue")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform" platform)

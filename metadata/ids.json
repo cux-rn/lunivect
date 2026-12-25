@@ -44,7 +44,9 @@
     "StatusBar": 42,
     "ToolBar": 43,
     "CommandPalette": 44,
-    "MenuBar": 45
+    "MenuBar": 45,
+    "Calendar": 46,
+    "DateTimePicker": 47
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -211,7 +213,19 @@
     "dropActions": 162,
     "dropTypes": 163,
     "canReorder": 164,
-    "dropPlaces": 165
+    "dropPlaces": 165,
+    "date": 166,
+    "firstDayOfWeek": 167,
+    "maxDate": 168,
+    "minDate": 169,
+    "showWeekNumbers": 170,
+    "today": 171,
+    "allowEmpty": 172,
+    "dateTime": 173,
+    "maxDateTime": 174,
+    "minDateTime": 175,
+    "parts": 176,
+    "showSeconds": 177
   },
   "events": {
     "onChange": 256,

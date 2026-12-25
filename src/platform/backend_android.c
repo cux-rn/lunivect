@@ -13,6 +13,7 @@
  *   - Deadlock prevention: Lunivect thread NEVER waits synchronously on the Java main thread.
  *   - Non-Android builds compile the bottom stub so platform_android.h links cleanly everywhere.
  */
+#include "folders_internal.h"
 #include "platform_internal.h"
 #include "lunivect/platform_android.h"
 
@@ -2769,6 +2770,46 @@ LnvResult lnv_platform_android_attach_activity(void *game_activity)
     return lnv_platform_android_attach_activity_ex(game_activity, NULL);
 }
 
+LnvResult lnv_android_cache_dir_(LnvPlatform *platform, LnvStrBuf *out)
+{
+    LnvAndroidState_ *st;
+    GameActivity *act;
+    bool attached = false;
+    JNIEnv *env;
+    jclass act_cls, file_cls;
+    jmethodID get_dir, get_path;
+    jobject dir;
+    jstring text;
+    LnvResult r = LNV_ERR_IO;
+    if (lnv_context_check_thread(platform->ctx) != LNV_OK) return LNV_ERR_WRONG_THREAD;
+    if (platform->kind != LNV_PLATFORM_BACKEND_ANDROID || platform->be_state == NULL) return LNV_ERR_PRECONDITION;
+    st = (LnvAndroidState_ *)platform->be_state;
+    if (st->bridge == NULL || st->bridge->activity == NULL) return LNV_ERR_PRECONDITION;
+    act = st->bridge->activity;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return LNV_ERR_IO;
+    act_cls = (*env)->GetObjectClass(env, act->javaGameActivity);
+    get_dir = act_cls != NULL ? (*env)->GetMethodID(env, act_cls, "getCacheDir", "()Ljava/io/File;") : NULL;
+    dir = get_dir != NULL ? (*env)->CallObjectMethod(env, act->javaGameActivity, get_dir) : NULL;
+    lnv_and_jni_clear_exc_(env);
+    file_cls = dir != NULL ? (*env)->GetObjectClass(env, dir) : NULL;
+    get_path = file_cls != NULL ? (*env)->GetMethodID(env, file_cls, "getAbsolutePath", "()Ljava/lang/String;") : NULL;
+    text = get_path != NULL ? (jstring)(*env)->CallObjectMethod(env, dir, get_path) : NULL;
+    lnv_and_jni_clear_exc_(env);
+    if (text != NULL) {
+        const char *const path = (*env)->GetStringUTFChars(env, text, NULL);
+        r = path != NULL ? lnv_strbuf_append_cstr(out, path) : LNV_ERR_OUT_OF_MEMORY;
+        if (path != NULL) (*env)->ReleaseStringUTFChars(env, text, path);
+        (*env)->DeleteLocalRef(env, text);
+    }
+    if (file_cls != NULL) (*env)->DeleteLocalRef(env, file_cls);
+    if (dir != NULL) (*env)->DeleteLocalRef(env, dir);
+    if (act_cls != NULL) (*env)->DeleteLocalRef(env, act_cls);
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+    return r;
+}
+
 LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, size_t cap, size_t *out_len)
 {
     LnvAndroidState_ *st;
@@ -2793,7 +2834,40 @@ LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, si
     return LNV_OK;
 }
 
+void *lnv_android_jni_enter_(LnvPlatform *p, void **out_activity, bool *out_attached)
+{
+    const LnvAndroidState_ *st = p->be == &k_lnv_android_be_ ? (const LnvAndroidState_ *)p->be_state : NULL;
+    JNIEnv *env;
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return NULL;
+    env = lnv_and_jni_attach_(st->bridge->activity->vm, out_attached);
+    if (env != NULL) *out_activity = st->bridge->activity->javaGameActivity;
+    return env;
+}
+
+void lnv_android_jni_leave_(LnvPlatform *p, bool attached)
+{
+    const LnvAndroidState_ *st = (const LnvAndroidState_ *)p->be_state;
+    JavaVM *vm = st->bridge->activity->vm;
+    if (attached) (*vm)->DetachCurrentThread(vm);
+}
+
 #else /* !LNV_PLATFORM_HAS_ANDROID */
+
+#if defined(__ANDROID__)
+void *lnv_android_jni_enter_(LnvPlatform *p, void **out_activity, bool *out_attached)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(out_activity);
+    LNV_UNUSED(out_attached);
+    return NULL;
+}
+
+void lnv_android_jni_leave_(LnvPlatform *p, bool attached)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(attached);
+}
+#endif
 
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns)
 {
@@ -2829,6 +2903,15 @@ LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, si
     if (out_len != NULL) *out_len = 0u;
     return LNV_ERR_UNSUPPORTED;
 }
+
+#  if defined(LNV_PLATFORM_ANDROID)
+LnvResult lnv_android_cache_dir_(LnvPlatform *platform, LnvStrBuf *out)
+{
+    LNV_UNUSED(platform);
+    LNV_UNUSED(out);
+    return LNV_ERR_UNSUPPORTED;
+}
+#  endif
 
 LnvResult lnv_platform_android_entry_start(void *game_activity,
                                            const void *saved_state,

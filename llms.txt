@@ -42,11 +42,13 @@
 - [MenuSeparator](docs/api/widgets/MenuSeparator.md): Non-focusable horizontal rule separating groups of items inside a Menu.
 - [Absolute](docs/api/widgets/Absolute.md): Coordinate layout container positioning children by attached left, top, right, and bottom offsets.
 - [Button](docs/api/widgets/Button.md): Clickable push button supporting text, optional centered child content, and command binding.
+- [Calendar](docs/api/widgets/Calendar.md): The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h.
 - [Canvas](docs/api/widgets/Canvas.md): Custom Render2D drawing surface participating in UI layout and clipping.
 - [CheckBox](docs/api/widgets/CheckBox.md): Boolean or tri-state toggle control with an optional text label.
 - [Column](docs/api/widgets/Column.md): Vertical flex-like linear layout container with optional wrapping.
 - [ComboBox](docs/api/widgets/ComboBox.md): Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.
 - [CommandPalette](docs/api/widgets/CommandPalette.md): Command palette overlay with multi-field fuzzy matching and async query cancellation.
+- [DateTimePicker](docs/api/widgets/DateTimePicker.md): A box for a date, a time or both, edited part by part; it opens a calendar. Include lunivect/ui_pickers.h.
 - [Dialog](docs/api/widgets/Dialog.md): Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.
 - [Dock](docs/api/widgets/Dock.md): Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area.
 - [DockSpace](docs/api/widgets/DockSpace.md): Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles.

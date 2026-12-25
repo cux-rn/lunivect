@@ -592,6 +592,9 @@ LnvResult lnv_locale_from_bcp47_csv_(const char *csv, LnvStrBuf *out_nul_separat
 #if defined(__ANDROID__)
 /* Queries LocaleList.getDefault().toLanguageTags() (API 24+), falling back to Locale.getDefault().toLanguageTag(). */
 LnvResult lnv_locale_android_jni_(void *jni_env, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+/* The JNIEnv of this thread, for code that only some programs have (date_style_android.c). NULL: there is no activity. */
+void *lnv_android_jni_enter_(LnvPlatform *p, void **out_activity, bool *out_attached);
+void lnv_android_jni_leave_(LnvPlatform *p, bool attached);
 #endif
 
 /* Internal system preferences helpers (src/platform/system_prefs*.c/.m; RFC-0026 §6.1). */
@@ -605,6 +608,7 @@ void lnv_system_prefs_emit_if_changed_(LnvPlatform *p, LnvSystemPrefs *last_pref
 void *lnv_win32_system_prefs_init_(LnvPlatform *p, bool headless, uint32_t wake_type);
 void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_win32_system_prefs_take_dirty_(void *state);
+bool lnv_win32_system_prefs_take_locale_changed_(void *state);   /* WM_SETTINGCHANGE "intl", which SDL does not report */
 LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
 LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
                                           const char *fn, uint32_t *out_bi_size,

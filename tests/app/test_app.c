@@ -16,6 +16,7 @@
 #include "lunivect/ui_pro.h"
 #include "app_internal.h"
 #include "../platform/platform_internal.h"
+#include "../ui/ui_date_style.h"
 
 #if defined(LNV_TEST_APP_SDL3)
 #  include <SDL3/SDL.h>
@@ -1501,6 +1502,100 @@ static LnvWindow *mk_ui_window_(AppFx *f, WinState *ws, LnvFrameMode mode)
 }
 
 #if defined(LNV_TEST_APP_SDL3)
+/* How dates are written follows the system in every window (RFC-0041 §5). What the system says is not known here, so each
+ * window first gets a style of its own, which must be gone afterwards. */
+static bool date_style_set_own_(LnvWindow *w)
+{
+    LnvDateStyle own = *lnv_date_style_default();
+    own.date = "'own' yyyy.M.d";
+    return lnv_ui_set_date_style(lnv_window_ui(w), &own) == LNV_OK;
+}
+
+static bool date_style_is_own_(const LnvWindow *w)
+{
+    return strcmp(lnv_ui_date_style_(lnv_window_ui(w))->date, "'own' yyyy.M.d") == 0;
+}
+
+static void test_date_language(void)
+{
+    AppFx f;
+    WinState s;
+    LnvWindow *w[4];
+    LnvEvent ev;
+    LnvTrackingAllocator tr;
+    int64_t n;
+    bool done = false, skipped = false;
+    memset(&s, 0, sizeof(s));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_LOCALE_CHANGED;
+    wd_begin_("conformance.app.date_language");
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    if (!fx_init_alloc(&f, &skipped, &tr.iface)) {
+        LNV_CHECK(skipped);
+        lnv_tracking_allocator_destroy(&tr);
+        wd_end_();
+        return;
+    }
+    wd_set_app_(f.app);
+    w[0] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    w[1] = mk_window(&f, &s, LNV_FRAME_ON_DEMAND, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE); /* has no UI */
+    w[2] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    LNV_REQUIRE(w[0] != NULL && w[1] != NULL && w[2] != NULL);
+    LNV_REQUIRE(date_style_set_own_(w[0]) && date_style_set_own_(w[2]));
+
+    /* Nothing happens before the call, and nothing changes if it fails. */
+    lnv_app_dispatch_event_for_test_(f.app, &ev);
+    LNV_CHECK(date_style_is_own_(w[0]) && date_style_is_own_(w[2]));
+    LNV_CHECK_EQ_INT(lnv_app_set_date_language(NULL, "de"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_app_set_date_language(f.app, "not a language"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_app_set_date_language(f.app, ""), LNV_ERR_INVALID_ARGUMENT);
+    lnv_app_dispatch_event_for_test_(f.app, &ev);
+    LNV_CHECK(date_style_is_own_(w[0]) && date_style_is_own_(w[2]));
+    for (n = 0; n < 64 && !done; ++n) {   /* out of memory: both windows or none */
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_app_set_date_language(f.app, "de-DE");
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        done = r != LNV_ERR_OUT_OF_MEMORY;
+        LNV_CHECK(date_style_is_own_(w[0]) == !done && date_style_is_own_(w[2]) == !done);
+        if (!done) lnv_app_dispatch_event_for_test_(f.app, &ev);
+        LNV_CHECK(date_style_is_own_(w[0]) == !done);
+        if (done) LNV_CHECK_OK(r);
+    }
+    LNV_CHECK(done && n > 2);
+
+    /* A later window has it from the start; when the system changes, all of them follow. */
+    w[3] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    LNV_REQUIRE(w[3] != NULL);
+    LNV_CHECK(lnv_window_ui(w[3])->date_style != NULL);
+    LNV_CHECK(strcmp(lnv_ui_date_style_(lnv_window_ui(w[3]))->months[2], lnv_ui_date_style_(lnv_window_ui(w[0]))->months[2]) == 0);
+    LNV_REQUIRE(date_style_set_own_(w[0]) && date_style_set_own_(w[2]) && date_style_set_own_(w[3]));
+    lnv_app_dispatch_event_for_test_(f.app, &ev);
+    LNV_CHECK(!date_style_is_own_(w[0]) && !date_style_is_own_(w[2]) && !date_style_is_own_(w[3]));
+
+    /* Without memory they keep what they have; the next change is another chance. */
+    LNV_REQUIRE(date_style_set_own_(w[0]) && date_style_set_own_(w[2]) && date_style_set_own_(w[3]));
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    lnv_app_dispatch_event_for_test_(f.app, &ev);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    LNV_CHECK(date_style_is_own_(w[0]) && date_style_is_own_(w[2]) && date_style_is_own_(w[3]));
+    LNV_CHECK_OK(lnv_app_set_date_language(f.app, NULL));   /* the settings of the user */
+    LNV_CHECK(!date_style_is_own_(w[0]) && !date_style_is_own_(w[2]) && !date_style_is_own_(w[3]));
+
+    lnv_window_destroy(w[3]);
+    lnv_window_destroy(w[2]);
+    lnv_window_destroy(w[1]);
+    lnv_window_destroy(w[0]);
+    fx_destroy(&f);
+    {
+        LnvAllocStats st;
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+    wd_end_();
+}
+
 static LnvColor8 platform_bg_(const LnvWindow *w)
 {
     return lnv_window_platform(w)->background;
@@ -5597,6 +5692,18 @@ static void wait_for_present_cb_(LnvApp *app, const PresentCbSpy_ *spy, uint32_t
     }
 }
 
+/* Until the callback has done what `flag` asks for. */
+static void wait_for_present_flag_(LnvApp *app, const bool *flag)
+{
+    int64_t t0 = lnv_time_now_ns();
+    while (*flag && (lnv_time_now_ns() - t0) < 5000 * LNV_NS_PER_MS) {
+        LNV_CHECK_OK(lnv_app_poll(app, NULL));
+        if (*flag) lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(!*flag);
+}
+
+/* The system can want a frame of its own meanwhile (KI-2107), so the calls are not counted from the requests. */
 static void test_present_callback_api_and_reentrancy(void)
 {
     AppFx f;
@@ -5604,7 +5711,7 @@ static void test_present_callback_api_and_reentrancy(void)
     PresentCbSpy_ spy;
     LnvWindow *w = NULL;
     LnvFrameStats stats[16];
-    uint32_t n_stats, i, wid;
+    uint32_t n_stats, i, wid, calls;
     bool found_match = false;
     memset(&ws, 0, sizeof(ws));
     memset(&spy, 0, sizeof(spy));
@@ -5622,7 +5729,7 @@ static void test_present_callback_api_and_reentrancy(void)
         LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
     }
     wait_for_present_cb_(f.app, &spy, 3u);
-    LNV_CHECK_EQ_U64(spy.calls, 3u);
+    LNV_CHECK(spy.calls >= 3u);
     LNV_CHECK_EQ_U64(spy.last_size, 48u);
     LNV_CHECK_EQ_U64(spy.last_win_id, wid);
     LNV_CHECK_EQ_U64(spy.last_reserved, 0u);
@@ -5647,22 +5754,22 @@ static void test_present_callback_api_and_reentrancy(void)
     spy.clear_in_cb = true;
     lnv_window_request_frame(w);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
-    wait_for_present_cb_(f.app, &spy, 4u);
+    wait_for_present_flag_(f.app, &spy.clear_in_cb);
     LNV_CHECK_OK(spy.reent_res);
-    LNV_CHECK_EQ_U64(spy.calls, 4u);
+    calls = spy.calls;
     lnv_window_request_frame(w);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
     lnv_sleep_ns(30 * LNV_NS_PER_MS);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
-    LNV_CHECK_EQ_U64(spy.calls, 4u);
+    LNV_CHECK_EQ_U64(spy.calls, calls);
 
     /* Re-register and destroy inside callback -> deferred destroy via app->depth, PRECONDITION after. */
     LNV_CHECK_OK(lnv_window_set_present_callback(w, present_cb_spy_, &spy));
     spy.destroy_in_cb = true;
     lnv_window_request_frame(w);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
-    wait_for_present_cb_(f.app, &spy, 5u);
-    LNV_CHECK_EQ_U64(spy.calls, 5u);
+    wait_for_present_flag_(f.app, &spy.destroy_in_cb);
+    LNV_CHECK_EQ_U64(spy.calls, calls + 1u);
     LNV_CHECK_EQ_INT(spy.reent_res, LNV_ERR_PRECONDITION);
 
     fx_destroy(&f);
@@ -6621,6 +6728,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.live_resize_vulkan", test_live_resize_vulkan},
     {"conformance.app.window_background", test_window_background},
     {"conformance.app.enable_drag_drop", test_enable_drag_drop},
+    {"conformance.app.date_language", test_date_language},
 #endif
     {"conformance.app.device_loss", test_device_loss},
     {"conformance.app.ui_input_layout_and_chrome", test_ui_input_layout_and_chrome},

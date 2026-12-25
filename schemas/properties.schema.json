@@ -28,6 +28,7 @@
     "accessibleLiveRegion",
     "accessibleName",
     "allowClose",
+    "allowEmpty",
     "allowFloating",
     "autoHideOnNativeAppMenu",
     "backdropFilter",
@@ -47,6 +48,8 @@
     "crossAlign",
     "crossGap",
     "cursor",
+    "date",
+    "dateTime",
     "decimals",
     "direction",
     "dismissible",
@@ -60,6 +63,7 @@
     "filter",
     "filterText",
     "filterable",
+    "firstDayOfWeek",
     "fit",
     "fitMode",
     "focusScope",
@@ -89,6 +93,8 @@
     "mainAlign",
     "margin",
     "max",
+    "maxDate",
+    "maxDateTime",
     "maxDropdownHeight",
     "maxHeight",
     "maxLength",
@@ -97,6 +103,8 @@
     "maxVisibleLines",
     "maxWidth",
     "min",
+    "minDate",
+    "minDateTime",
     "minFontSize",
     "minHeight",
     "minLines",
@@ -111,6 +119,7 @@
     "overflowEnabled",
     "overscan",
     "padding",
+    "parts",
     "password",
     "placeholder",
     "placement",
@@ -132,7 +141,9 @@
     "showDescriptions",
     "showHeader",
     "showMnemonics",
+    "showSeconds",
     "showSubtitles",
+    "showWeekNumbers",
     "smoothScroll",
     "source",
     "splitterHitThickness",
@@ -156,6 +167,7 @@
     "tileAspect",
     "tint",
     "title",
+    "today",
     "toolTip",
     "transform",
     "transformOrigin",
@@ -508,6 +520,19 @@
         "semantics"
       ]
     },
+    "allowEmpty": {
+      "id": 172,
+      "owner": "DateTimePicker",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
     "allowFloating": {
       "id": 143,
       "owner": "DockSpace",
@@ -793,6 +818,34 @@
         "hidden"
       ]
     },
+    "date": {
+      "id": 166,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "dateTime": {
+      "id": 173,
+      "owner": "DateTimePicker",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
     "decimals": {
       "id": 134,
       "owner": "SpinBox",
@@ -991,6 +1044,30 @@
       "affects": [
         "render",
         "semantics"
+      ]
+    },
+    "firstDayOfWeek": {
+      "id": 167,
+      "owner": "Calendar",
+      "type": "Enum",
+      "default": "auto",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ],
+      "values": [
+        "auto",
+        "sunday",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday"
       ]
     },
     "fit": {
@@ -1438,6 +1515,33 @@
         "semantics"
       ]
     },
+    "maxDate": {
+      "id": 168,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "maxDateTime": {
+      "id": 174,
+      "owner": "DateTimePicker",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
     "maxDropdownHeight": {
       "id": 129,
       "owner": "ComboBox",
@@ -1549,6 +1653,33 @@
       "affects": [
         "render",
         "semantics"
+      ]
+    },
+    "minDate": {
+      "id": 169,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "minDateTime": {
+      "id": 175,
+      "owner": "DateTimePicker",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
       ]
     },
     "minFontSize": {
@@ -1755,6 +1886,26 @@
       "affects": [
         "measure",
         "arrange"
+      ]
+    },
+    "parts": {
+      "id": 176,
+      "owner": "DateTimePicker",
+      "type": "Enum",
+      "default": "date",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
+      ],
+      "values": [
+        "date",
+        "time",
+        "dateTime"
       ]
     },
     "password": {
@@ -2103,6 +2254,21 @@
         "never"
       ]
     },
+    "showSeconds": {
+      "id": 177,
+      "owner": "DateTimePicker",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
+      ]
+    },
     "showSubtitles": {
       "id": 116,
       "owner": "VideoView",
@@ -2113,6 +2279,20 @@
       "bindable": true,
       "animatable": false,
       "affects": [
+        "render"
+      ]
+    },
+    "showWeekNumbers": {
+      "id": 170,
+      "owner": "Calendar",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
         "render"
       ]
     },
@@ -2473,6 +2653,20 @@
       "animatable": false,
       "affects": [
         "measure",
+        "render",
+        "semantics"
+      ]
+    },
+    "today": {
+      "id": 171,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
         "render",
         "semantics"
       ]

@@ -61,6 +61,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TOOL_BAR 43u
 #define LNV_WIDGET_COMMAND_PALETTE 44u
 #define LNV_WIDGET_MENU_BAR 45u
+#define LNV_WIDGET_CALENDAR 46u
+#define LNV_WIDGET_DATE_TIME_PICKER 47u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -194,7 +196,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
 #define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
-#define LNV_PROP_OPEN 131u /* Bool · ComboBox */
+#define LNV_PROP_OPEN 131u /* Bool · ComboBox, DateTimePicker */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
 #define LNV_PROP_SEVERITY 133u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
@@ -229,6 +231,18 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DROP_TYPES 163u /* String · Control */
 #define LNV_PROP_CAN_REORDER 164u /* Bool · ListView, TabView, TableView, TreeView */
 #define LNV_PROP_DROP_PLACES 165u /* Enum · ListView, TableView, TreeView */
+#define LNV_PROP_DATE 166u /* String · Calendar */
+#define LNV_PROP_FIRST_DAY_OF_WEEK 167u /* Enum · Calendar, DateTimePicker */
+#define LNV_PROP_MAX_DATE 168u /* String · Calendar */
+#define LNV_PROP_MIN_DATE 169u /* String · Calendar */
+#define LNV_PROP_SHOW_WEEK_NUMBERS 170u /* Bool · Calendar, DateTimePicker */
+#define LNV_PROP_TODAY 171u /* String · Calendar, DateTimePicker */
+#define LNV_PROP_ALLOW_EMPTY 172u /* Bool · DateTimePicker */
+#define LNV_PROP_DATE_TIME 173u /* String · DateTimePicker */
+#define LNV_PROP_MAX_DATE_TIME 174u /* String · DateTimePicker */
+#define LNV_PROP_MIN_DATE_TIME 175u /* String · DateTimePicker */
+#define LNV_PROP_PARTS 176u /* Enum · DateTimePicker */
+#define LNV_PROP_SHOW_SECONDS 177u /* Bool · DateTimePicker */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -250,6 +264,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DROP_PLACES_BEFORE 0u
 #define LNV_PROP_DROP_PLACES_ON 1u
 #define LNV_PROP_DROP_PLACES_BOTH 2u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_AUTO 0u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_SUNDAY 1u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_MONDAY 2u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_TUESDAY 3u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_WEDNESDAY 4u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_THURSDAY 5u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_FRIDAY 6u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_SATURDAY 7u
 #define LNV_PROP_FIT_CONTAIN 0u
 #define LNV_PROP_FIT_COVER 1u
 #define LNV_PROP_FIT_FILL 2u
@@ -270,6 +292,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MAIN_ALIGN_SPACE_EVENLY 5u
 #define LNV_PROP_ORIENTATION_HORIZONTAL 0u
 #define LNV_PROP_ORIENTATION_VERTICAL 1u
+#define LNV_PROP_PARTS_DATE 0u
+#define LNV_PROP_PARTS_TIME 1u
+#define LNV_PROP_PARTS_DATE_TIME 2u
 #define LNV_PROP_PLACEMENT_TOP_RIGHT 0u
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
@@ -367,6 +392,14 @@ LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);
  */
 LNV_API LnvResult lnv_ui_register_widget_button(LnvUi *ui);
 /**
+ * Register the built-in `Calendar` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_calendar(LnvUi *ui);
+/**
  * Register the built-in `Canvas` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
  * @ownership Borrows `ui`; static class metadata is owned by the library.
@@ -406,6 +439,14 @@ LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);
+/**
+ * Register the built-in `DateTimePicker` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui);
 /**
  * Register the built-in `Dialog` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

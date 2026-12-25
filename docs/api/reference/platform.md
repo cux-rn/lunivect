@@ -2,6 +2,80 @@
 
 Generated from the headers below; do not edit.
 
+## `lunivect/folders.h`
+
+Lunivect Platform - the well-known folders of the user, and the trash (RFC-0039 section 8).
+SPDX-License-Identifier: MIT
+
+Paths are UTF-8 as in lunivect/core/files.h: '/' on every system, any length up to LNV_FS_MAX_PATH_BYTES.
+
+@stability experimental
+
+#### `LnvFolder`
+
+```c
+typedef uint32_t LnvFolder;
+```
+
+```c
+#define LNV_FOLDER_CONFIG     1u    /* settings of the application */
+#define LNV_FOLDER_DATA       2u    /* everything else it keeps: databases, downloaded models */
+#define LNV_FOLDER_CACHE      3u    /* can be deleted at any time */
+#define LNV_FOLDER_TEMP       4u
+#define LNV_FOLDER_HOME       5u
+#define LNV_FOLDER_DESKTOP    6u
+#define LNV_FOLDER_DOCUMENTS  7u
+#define LNV_FOLDER_DOWNLOADS  8u
+#define LNV_FOLDER_MUSIC      9u
+#define LNV_FOLDER_PICTURES   10u
+#define LNV_FOLDER_VIDEOS     11u
+#define LNV_FOLDER_PROGRAM    12u   /* where the executable is; macOS: the Resources folder of the application bundle */
+```
+
+#### `lnv_folder_path`
+
+```c
+LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const char *app_id, LnvStrBuf *out);
+```
+
+Path of a well-known folder: absolute, with '/', none at the end. The folder may not exist yet; before writing to
+CONFIG, DATA or CACHE call lnv_fs_make_dir with LNV_FS_PARENTS | LNV_FS_PRIVATE.
+Linux: DESKTOP to VIDEOS are what the user has set in user-dirs.dirs. Android has CONFIG, DATA, CACHE and TEMP only;
+use a file dialog for the files of the user.
+@thread any-thread (Android: platform-thread)
+@param platform Needed on Android only; may be NULL elsewhere.
+@param app_id   As in LnvSingleInstanceDesc ("com.example.player"): 1 to 128 letters, digits, '.', '_' and '-', no '.' at
+                the end, and no name that Windows reserves ("con", "con.x"). CONFIG, DATA and CACHE get a folder of this
+                name; ignored for the others.
+@return LNV_OK, LNV_ERR_NOT_FOUND (the user has no such folder), LNV_ERR_UNSUPPORTED (this system has none),
+        LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (the path is not valid Unicode), LNV_ERR_LIMIT_EXCEEDED (it is
+        longer than LNV_FS_MAX_PATH_BYTES), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO. Android also: LNV_ERR_WRONG_THREAD,
+        LNV_ERR_PRECONDITION (`platform` is not one of an activity).
+@ownership Borrows `platform` and `app_id`; replaces the text in `out`, which is empty after a failure.
+@stability experimental
+
+#### `lnv_move_to_trash`
+
+```c
+LNV_API LnvResult lnv_move_to_trash(const char *path);
+```
+
+Move a file, a link (not what it leads to) or a folder with everything in it to the trash of the user. Never deletes for
+good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
+application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash
+the user would never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a
+user who has turned the recycle bin off; a name in the path that ends with '.' or ' '; on many volumes a path of more
+than 259 characters.
+Linux: only what the trash itself lists counts as in it already. A file in a folder that is there is taken out of that
+folder, and without the records in the folder "info" the user cannot restore anything: do not pass paths in there.
+Shows no dialog. Windows: Explorer cannot undo it, but the user can restore the file from the recycle bin.
+@thread any-thread (blocks)
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (another program uses it, or
+        something is mounted there), LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT (also: the root of a volume),
+        LNV_ERR_LIMIT_EXCEEDED (longer than LNV_FS_MAX_PATH_BYTES), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+@ownership Borrows `path`.
+@stability experimental
+
 ## `lunivect/fs_watch.h`
 
 Lunivect Platform - cross-platform directory watcher (RFC-0035, T5-OPUS-S).
@@ -2330,6 +2404,25 @@ to `out_nul_separated` (capped at 64 tags / 4 KiB; RFC-0026 §6.1).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY,
         LNV_ERR_WRONG_THREAD, LNV_ERR_IO, or LNV_ERR_UNSUPPORTED.
         On error `out_nul_separated` is rolled back to its original length and `*out_count` = 0.
+@stability experimental
+
+#### `lnv_platform_date_style`
+
+```c
+LNV_API LnvResult lnv_platform_date_style(LnvPlatform *platform, const char *language, LnvDateStyle *out_style,
+                                          LnvStrBuf *out_text);
+```
+
+How the system writes dates in a language, always in the Gregorian calendar.
+@param language BCP 47 ("de", "zh-CN"), or NULL for the regional settings of the user, which may be of another language
+       than the one that the desktop is in.
+@param out_style `size` set by the caller. Its strings are in `out_text` and live until that changes or is destroyed.
+@param out_text Initialised by the caller; its content is replaced.
+@return LNV_OK; LNV_ERR_NOT_FOUND (the system does not know the language) and LNV_ERR_UNSUPPORTED (the backend cannot
+        ask), both with what lnv_date_style_default() has in `*out_style`; LNV_ERR_INVALID_ARGUMENT,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, which leave the outputs as they were.
+@ownership Borrows `platform` and `language`; writes to the outputs of the caller.
+@thread platform-thread
 @stability experimental
 
 #### `lnv_platform_default_text_direction`

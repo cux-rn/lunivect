@@ -294,14 +294,17 @@ static void rt_notify_eval_error_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *s
 
 /* Whether a value that a binding or resolve_tr has yielded can be set. The UI would only refuse it: it has no way to call
  * on_eval_error. (Numbers out of range are not checked here, as before.) */
-static bool rt_bound_value_ok_(LnvPropId prop_id, const LnvValue *v)
+static bool rt_bound_value_ok_(const LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *v)
 {
-    return prop_id != LNV_PROP_FONT_FEATURES || v->type != LNV_VALUE_STRING ||
-           lnv_ui_font_features_ok_(v->u.str.ptr, v->u.str.len);
+    return v->type != LNV_VALUE_STRING || lnv_ui_text_ok_(ui, node, prop_id, v->u.str.ptr, v->u.str.len);
+}
+
+static const char *rt_bad_text_msg_(LnvPropId prop_id)
+{
+    return prop_id == LNV_PROP_FONT_FEATURES ? "not a value for fontFeatures (RFC-0038)" : "the property does not take this text";
 }
 
 #define LNV_LAYOUT_TR_FAILED_MSG_ "resolve_tr failed; the text stays as it is"
-#define LNV_LAYOUT_BAD_FONT_FEATURES_MSG_ "not a value for fontFeatures (RFC-0038)"
 #define LNV_LAYOUT_NOT_SETTABLE_MSG_ "the property does not take the text; skipped (RFC-0015 §4.3)"
 
 /* ==== Tree Insertion Helper ================================================================== */
@@ -590,11 +593,11 @@ static void inst_find_params_(const LnvLayoutInstNode_ *in, const LnvValue **out
 /* LNV_OK, or LNV_ERR_NOT_FOUND, which keeps the value that the property has, after on_eval_error. */
 static LnvResult slot_accept_value_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *slot, const LnvValue *val)
 {
-    if (rt_bound_value_ok_(slot->prop_id, val)) {
+    if (rt_bound_value_ok_(inst->ui, slot->ui_node, slot->prop_id, val)) {
         slot->last_eval_err = LNV_OK;
         return LNV_OK;
     }
-    rt_notify_eval_error_(inst, slot, LNV_ERR_INVALID_ARGUMENT, LNV_LAYOUT_BAD_FONT_FEATURES_MSG_);
+    rt_notify_eval_error_(inst, slot, LNV_ERR_INVALID_ARGUMENT, rt_bad_text_msg_(slot->prop_id));
     return LNV_ERR_NOT_FOUND;
 }
 
@@ -749,7 +752,7 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
             if (inst->retranslating && fr != LNV_OK && fr != LNV_ERR_NOT_FOUND) {
                 layout_emit_prop_diag_(inst, slot->ui_node, slot->prop_id, fr, LNV_LAYOUT_TR_FAILED_MSG_);
             }
-            if (fr == LNV_OK && rt_bound_value_ok_(slot->prop_id, out_val)) return LNV_OK;
+            if (fr == LNV_OK && rt_bound_value_ok_(inst->ui, slot->ui_node, slot->prop_id, out_val)) return LNV_OK;
         }
         /* Returning LNV_ERR_NOT_FOUND tells ui_binding.c to keep the previous property value untouched! */
         return LNV_ERR_NOT_FOUND;
@@ -1500,9 +1503,9 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
     r = lnv_layout_vm_eval_(&inst->vm, &env, bc, &bv);
     if (r == LNV_OK) {
         r = lnv_layout_bval_to_ui_(&inst->vm, &bv, pinfo->type, pinfo, &val);
-        if (r == LNV_OK && !rt_bound_value_ok_(prop_id, &val)) {
+        if (r == LNV_OK && !rt_bound_value_ok_(inst->ui, in->ui_node, prop_id, &val)) {
             r = LNV_ERR_INVALID_ARGUMENT;
-            err_msg = LNV_LAYOUT_BAD_FONT_FEATURES_MSG_;
+            err_msg = rt_bad_text_msg_(prop_id);
         }
         if (r == LNV_OK) {
             const uint32_t hash = rt_text_hash_(&val);
@@ -1530,7 +1533,7 @@ static LnvResult apply_onetime_binding_(LnvLayoutInstance *inst, LnvLayoutInstNo
                                           inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
                                           &inst->tr_scratch, &val);
         if (r == LNV_ERR_OUT_OF_MEMORY) return r;
-        if (r == LNV_OK && rt_bound_value_ok_(prop_id, &val)) {
+        if (r == LNV_OK && rt_bound_value_ok_(inst->ui, in->ui_node, prop_id, &val)) {
             const uint32_t hash = rt_text_hash_(&val);
             r = lnv_node_set(inst->ui, in->ui_node, prop_id, &val);
             if (r == LNV_OK) out_applied->text_hash = hash;

@@ -30,6 +30,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `TabView`: when `lnv_node_insert_before` or `lnv_node_append` moves a page within the same `TabView`, the page in view stays in view, with its focus, scroll positions and open popups; `selectedIndex` follows it, and `onTabChange` comes once if that is another number now. Until now the page beside it came into view and the focus was lost. Code that set `selectedIndex` again after such a move can go, or stay: it does nothing. Moving pages of other containers, and inserting and removing pages, is as before.
 - `TabView`: when a press on a close button is cancelled, or the pages are moved meanwhile, the next release does not close a page any more. When a handler of `onFocusLost` removes a page or selects another one while a page comes into view, `onTabChange` no longer comes a second time with an index that may not exist.
 - `ListView`, `TableView` and `TreeView` have the new properties `canReorder` and `dropPlaces`, `TabView` has `canReorder`. A class derived from them that registers one of these names itself with another type fails to register.
+- From right to left, a popup below or above a control (`LNV_POPUP_BELOW`, `LNV_POPUP_ABOVE`) begins at the right edge of the control now and reaches to the left; it began at the left edge, as from left to right. This shows where the popup is not as wide as the control: menus of buttons, the list of a `ComboBox`, the "more" menu and the tooltips of a tool bar. `LnvPopupDesc.offset.x` counts to the left then (KI-2110).
+- Windows: `LNV_EVENT_LOCALE_CHANGED` comes when the user changes the regional settings; it never came before (KI-2111).
+- `metadata`: the names of the properties `date`, `minDate`, `maxDate`, `today`, `firstDayOfWeek`, `showWeekNumbers`, `dateTime`, `minDateTime`, `maxDateTime`, `parts`, `showSeconds` and `allowEmpty` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
 
 ### Phase 4S tail & 1.0 scope change
 
@@ -66,6 +69,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - System high-contrast / reduced-motion / accent preferences with `LnvApp` auto-follow (#349); optional system tray (#350).
 - Outgoing OS drag-and-drop: Win32 OLE (#351), macOS / X11 XDND v5 / Wayland with pointer cancel (#357), flaky X11 test fix (#371, KI-1002).
 - macOS native global application menu bar (`NSMenu`) (#352).
+- Well-known folders and the trash, `lunivect/folders.h` (`T5-PAR-01`, RFC-0039 section 8): `lnv_folder_path` and `lnv_move_to_trash`, which never deletes for good (`implemented (untested on macOS)`; KI-2056: nothing for applications in Flatpak and Snap yet).
 
 ### UI widgets & DockSpace
 

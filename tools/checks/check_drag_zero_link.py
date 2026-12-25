@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""A program that does not turn on drag and drop does not contain its code (RFC-0040 §12, T5-REF-01).
+"""A program does not contain the code of what it does not use: drag and drop (RFC-0040 §12, T5-REF-01) and the controls that
+choose dates (RFC-0041 §11, T5-PAR-07).
 
 Reads the link maps of MSVC and lld-link (/MAP), GNU ld and lld (-Wl,-Map) and Apple's linkers (-Wl,-map) and looks for
-the names of ui_drag.c, ui_drop.c and ui_drag_draw.c, which all begin with lnv_uidrag_, and for the reader of file lists.
-CTest runs it over programs built with optimisation; with --expect-present over one that does use drag and drop.
+names. Those of ui_drag.c, ui_drop.c and ui_drag_draw.c all begin with lnv_uidrag_; the reader of file lists belongs to them.
+CTest runs it over programs built with optimisation; with --expect-present over one that does use all of it, with
+--reads-layouts over one that reads .lnvl: that checks the dates which are written in a layout.
 
 SPDX-License-Identifier: MIT
 """
@@ -12,7 +14,12 @@ import pathlib
 import re
 import sys
 
-DRAG = re.compile(r"(?<![A-Za-z0-9_])_?(lnv_uidrag_\w+|lnv_transfer_decode_uri_list_)")
+PARTS = {
+    "drag and drop": r"lnv_uidrag_\w+|lnv_transfer_decode_uri_list_",
+    "choosing dates": r"lnv_date_\w+|lnv_platform_date_style|lnv_dpat_\w+|lnv_uidate_\w+|lnv_wcal_\w+|lnv_wdtp_\w+|lnv_calendar_\w+",
+}
+# What the check of a date in a layout needs (lnvl_sema_values.c).
+IN_LAYOUTS = {"lnv_date_time_parse", "lnv_date_is_valid", "lnv_date_days_in_month"}
 UI = re.compile(r"(?<![A-Za-z0-9_])_?lnv_ui_create(?![A-Za-z0-9_])")
 
 
@@ -25,30 +32,35 @@ def linked_part(text):
     return text[:at] if at >= 0 else text
 
 
-def check(text, expect_present):
+def check(text, expect_present, reads_layouts=False):
     part = linked_part(text)
     if not UI.search(part):
         return ["lnv_ui_create is not in the map: this is not the map of a program with a UI"]
-    names = sorted(set(DRAG.findall(part)))
-    if expect_present:
-        return [] if names else ["no name of drag and drop is in the map of a program that uses it"]
-    if names:
-        more = "" if len(names) <= 5 else f" and {len(names) - 5} more"
-        return [f"drag and drop is linked into a program that does not turn it on: {', '.join(names[:5])}{more}"]
-    return []
+    errors = []
+    for what, pattern in PARTS.items():
+        names = sorted(set(re.findall(rf"(?<![A-Za-z0-9_])_?({pattern})", part)))
+        if reads_layouts:
+            names = [n for n in names if n not in IN_LAYOUTS]
+        if expect_present and not names:
+            errors.append(f"no name of {what} is in the map of a program that uses it")
+        if names and not expect_present:
+            more = "" if len(names) <= 5 else f" and {len(names) - 5} more"
+            errors.append(f"{what} is linked into a program that does not use it: {', '.join(names[:5])}{more}")
+    return errors
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Check that drag and drop is only linked into programs that use it")
+    ap = argparse.ArgumentParser(description="Check that parts are only linked into programs that use them")
     ap.add_argument("map", type=pathlib.Path)
     ap.add_argument("--expect-present", action="store_true")
+    ap.add_argument("--reads-layouts", action="store_true")
     args = ap.parse_args(argv)
     try:
         text = args.map.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         print(f"check_drag_zero_link: {e}", file=sys.stderr)
         return 1
-    errors = check(text, args.expect_present)
+    errors = check(text, args.expect_present, args.reads_layouts)
     for e in errors:
         print(f"{args.map}: {e}", file=sys.stderr)
     if not errors:

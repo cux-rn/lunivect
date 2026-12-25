@@ -4,6 +4,7 @@
 set(LNV_PLATFORM_SOURCES
     platform.c
     locale.c
+    date_style.c
     system_prefs.c
     tray.c
     drag_out.c
@@ -12,18 +13,20 @@ set(LNV_PLATFORM_SOURCES
     single_instance.c
     clipboard_bmp.c
     fs_watch.c
+    folders.c
+    trash.c
     raw_input.c
     backend_host.c)
 if(WIN32)
-    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c)
+    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c clipboard_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c trash_win32.c)
 elseif(ANDROID)
-    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c fs_watch_stub.c)
+    list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c date_style_android.c fs_watch_stub.c)
 elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
     list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c)
 elseif(APPLE)
-    list(APPEND LNV_PLATFORM_SOURCES fs_watch_macos.c)
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_macos.c trash_macos.c)
 elseif(UNIX)
-    list(APPEND LNV_PLATFORM_SOURCES fs_watch_linux.c)
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_linux.c trash_linux.c)
 else()
     list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c)
 endif()
@@ -53,7 +56,9 @@ function(lnv_platform_setup target sdl_link)
     if(WIN32)
         target_link_libraries(${target} PRIVATE ole32 shell32 advapi32)
     elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        target_link_libraries(${target} PRIVATE "-framework CoreServices" "-framework CoreFoundation")
+        target_link_libraries(${target} PRIVATE "-framework CoreServices" "-framework CoreFoundation" "-framework Foundation" "-lobjc")
+    elseif(APPLE)
+        target_link_libraries(${target} PRIVATE "-framework CoreFoundation")
     endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)

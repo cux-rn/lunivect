@@ -1379,6 +1379,13 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEven
 
 /* ==== Process Single Queued Platform Event =================================================== */
 
+static bool lnv_uiev_focused_wants_escape_(const LnvUi *ui)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, ui->focused_node);
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_id_(ui, n->widget_id) : NULL;
+    return cls != NULL && cls->hooks != NULL && cls->hooks->wants_escape != NULL && cls->hooks->wants_escape(ui, n);
+}
+
 static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *qe)
 {
     LnvViewportId viewport = qe->viewport;
@@ -1865,7 +1872,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             }
             target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         }
-        if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui, ui->active_viewport)) {
+        if (ev->u.key.key == LNV_KEY_ESCAPE && !lnv_uiev_focused_wants_escape_(ui) &&
+            lnv_uipop_on_escape_(ui, ui->active_viewport)) {
             break;
         }
         handled = lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
@@ -2316,7 +2324,7 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
                 pd.anchor = ui->tooltip_target;
                 pd.placement = LNV_POPUP_BELOW;
                 if (has_sub) {
-                    pd.offset = lnv_vec2(sub_rect.x, (sub_rect.y + sub_rect.h) - tn->layout.bounds.h + 4.0f);
+                    pd.offset = lnv_vec2(lnv_uipop_leading_(tn, sub_rect), (sub_rect.y + sub_rect.h) - tn->layout.bounds.h + 4.0f);
                 } else {
                     pd.offset = lnv_vec2(0.0f, 4.0f);
                 }

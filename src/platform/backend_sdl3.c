@@ -869,6 +869,13 @@ static void lnv_sdl_pump_drag_and_prefs_(LnvPlatform *p)
     bool dirty = false;
 #if defined(_WIN32)
     dirty = lnv_win32_system_prefs_take_dirty_(s->sys_prefs_state);
+    if (lnv_win32_system_prefs_take_locale_changed_(s->sys_prefs_state)) {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_LOCALE_CHANGED;
+        ev.timestamp_ns = lnv_time_now_ns();
+        (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+    }
     if (p->mc_pump != NULL) p->mc_pump(p);
 #elif defined(__APPLE__)
     lnv_cocoa_app_menu_end_pump_(s->app_menu_state);

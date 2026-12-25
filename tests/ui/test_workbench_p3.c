@@ -1232,6 +1232,85 @@ static void test_rv429_tooltips_and_mnemonics(void)
     rv_env_done_(&e);
 }
 
+/* KI-2110: the menu of what does not fit and the tooltip of one item begin at the leading edge of that item in both
+ * directions, the menu of a button at that of the button. The bar is in the middle, so nothing is pushed back by an edge. */
+static void test_popups_of_items_in_both_directions(void)
+{
+    uint32_t rtl;
+    for (rtl = 0u; rtl < 2u; ++rtl) {
+        RvEnv_ e;
+        LnvNode ab = {0u}, tb = {0u}, btn = {0u}, menu = {0u}, mi = {0u};
+        LnvCommand c = {0u};
+        LnvCommandDesc cd;
+        LnvToolBarItemDesc items[4];
+        LnvSemanticInfo si;
+        LnvRect at, pop;
+        Wb3Counter_ cnt;
+        uint32_t i;
+        memset(&cnt, 0, sizeof(cnt));
+        LNV_REQUIRE(rv_env_init_(&e));
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, lnv_ui_root(e.ui), LNV_PROP_DIRECTION, rtl != 0u ? 2u : 1u));
+        cd = lnv_command_desc_default();
+        cd.execute = wb3_exec_; cd.user = &cnt;
+        cd.name = "dir.a"; cd.label = "A label that is wider than the button"; cd.icon_name = "plus";
+        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c));
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_ABSOLUTE, &ab));
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb));
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &btn));
+        LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), ab));
+        LNV_CHECK_OK(lnv_node_append(e.ui, ab, tb));
+        LNV_CHECK_OK(lnv_node_append(e.ui, ab, btn));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, tb, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(500.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, tb, LNV_PROP_WIDTH, lnv_length_dp(110.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, btn, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(500.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, btn, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, btn, LNV_PROP_WIDTH, lnv_length_dp(30.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, tb, LNV_PROP_DISPLAY_MODE, LNV_TOOLBAR_DISPLAY_ICON_ONLY));
+        memset(items, 0, sizeof(items));
+        for (i = 0u; i < 4u; ++i) {
+            items[i].kind = LNV_TOOLBAR_ITEM_COMMAND;
+            items[i].command_name = "dir.a";
+        }
+        items[1].tooltip_utf8 = "A tooltip that is wider than the item";
+        LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, items, 4u));
+        rv_pump_(&e, 1000.0f, 400.0f, 16000000LL);
+
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, 2u), &si));
+        at = si.bounds_dip;
+        rv_ptr_(&e, LNV_EVENT_POINTER_MOVE, at.x + at.w * 0.5f, at.y + at.h * 0.5f, LNV_BUTTON_NONE);
+        rv_pump_(&e, 1000.0f, 400.0f, 16000000LL);
+        rv_pump_(&e, 1000.0f, 400.0f, 600000000LL);
+        LNV_REQUIRE(rv_active_tooltip_text_(e.ui) != NULL);
+        pop = lnv_node_window_bounds(e.ui, e.ui->tooltip_node);
+        LNV_CHECK(pop.w > at.w);
+        LNV_CHECK_NEAR(rtl != 0u ? pop.x + pop.w : pop.x, rtl != 0u ? at.x + at.w : at.x, 0.5f);
+
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, LNV_TOOLBAR_MAX_ITEMS + 1u), &si));
+        at = si.bounds_dip;
+        rv_click_b_(&e, at.x + at.w * 0.5f, at.y + at.h * 0.5f, LNV_BUTTON_LEFT, 1000.0f, 400.0f);
+        LNV_REQUIRE(e.ui->popups.count == 1u);
+        pop = lnv_node_window_bounds(e.ui, LNV_VEC_AT(&e.ui->popups, LnvUiPopupEntry_, 0u)->content);
+        LNV_CHECK(pop.w > at.w);
+        LNV_CHECK_NEAR(rtl != 0u ? pop.x + pop.w : pop.x, rtl != 0u ? at.x + at.w : at.x, 0.5f);
+        rv_click_b_(&e, at.x + at.w * 0.5f, at.y + at.h * 0.5f, LNV_BUTTON_LEFT, 1000.0f, 400.0f);
+        LNV_REQUIRE(e.ui->popups.count == 0u);
+
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_MENU, &menu));
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_MENU_ITEM, &mi));
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, mi, LNV_PROP_TEXT, "An item"));
+        LNV_CHECK_OK(lnv_node_append(e.ui, menu, mi));
+        LNV_CHECK_OK(lnv_menu_open(e.ui, menu, btn, LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f)));
+        rv_pump_(&e, 1000.0f, 400.0f, 16000000LL);
+        at = lnv_node_window_bounds(e.ui, btn);
+        pop = lnv_node_window_bounds(e.ui, menu);
+        LNV_CHECK(pop.w > at.w);
+        LNV_CHECK_NEAR(rtl != 0u ? pop.x + pop.w : pop.x, rtl != 0u ? at.x + at.w : at.x, 0.5f);
+        rv_env_done_(&e);
+    }
+}
+
 /* B2, B3, NB1, NB17, NB18 + mut(overflow command & text): overflow custom move, menu placement, re-click close. */
 static void test_rv429_overflow_custom_and_placement(void)
 {
@@ -3944,6 +4023,7 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.rv429b_nb13_init_listener_oom_propagates", test_rv429b_nb13_init_listener_oom_propagates},
     {"ui.workbench.rv429c_overflow_custom_focus_lost_reentrancy", test_rv429c_overflow_custom_focus_lost_reentrancy},
     {"ui.workbench.rv429c_sb_parent_hide_restore_anim", test_rv429c_sb_parent_hide_restore_anim},
+    {"ui.workbench.popups_of_items_in_both_directions", test_popups_of_items_in_both_directions},
     {"ui.workbench.overflow_menu_keeps_the_focus", test_overflow_menu_keeps_the_focus},
     {"ui.workbench.overflow_menus_do_not_pile_up", test_overflow_menus_do_not_pile_up},
     {"ui.workbench.new_items_keep_a_custom_node", test_new_items_keep_a_custom_node},

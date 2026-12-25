@@ -89,9 +89,10 @@ function(lnv_configure_section_gc)
     endif()
 endfunction()
 
-# lnv_test_drag_zero_link(<target> [EXPECT_PRESENT])
-#   A test that the program was linked without the code of drag and drop, which it does not turn on (RFC-0040 §12);
-#   with EXPECT_PRESENT that it is there. Only builds that remove unused functions can tell.
+# lnv_test_drag_zero_link(<target> [EXPECT_PRESENT | READS_LAYOUTS])
+#   A test that the program was linked without the code of drag and drop, which it does not turn on (RFC-0040 §12), and
+#   without the controls that choose dates (RFC-0041 §11); with EXPECT_PRESENT that all of it is there. READS_LAYOUTS:
+#   the program reads .lnvl, and with that has what checks a date in it. Only builds that remove unused functions can tell.
 function(lnv_test_drag_zero_link target)
     if(NOT LNV_BUILD_TESTS OR NOT LNV_DEAD_STRIP OR ANDROID OR LNV_SANITIZE OR NOT CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
         return()
@@ -108,12 +109,14 @@ function(lnv_test_drag_zero_link target)
     else()
         target_link_options(${target} PRIVATE "-Wl,-Map=${map}")
     endif()
-    set(present "")
+    set(option "")
     if("${ARGN}" STREQUAL "EXPECT_PRESENT")
-        set(present "--expect-present")
+        set(option "--expect-present")
+    elseif("${ARGN}" STREQUAL "READS_LAYOUTS")
+        set(option "--reads-layouts")
     endif()
     add_test(NAME size.drag_zero_link.${target}
-        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_drag_zero_link.py" "${map}" ${present})
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_drag_zero_link.py" "${map}" ${option})
     set_tests_properties(size.drag_zero_link.${target} PROPERTIES TIMEOUT 60 LABELS "unit")
 endfunction()
 
