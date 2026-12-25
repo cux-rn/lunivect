@@ -21,7 +21,9 @@ PARTS = {
     "natural order": r"\b_?lnv_str_cmp_natural\b",
     "files and folders": r"\b_?lnv_(?:fs_stat|dir_(?:open|next|entry_info|skipped|close)|os_path|os_result)\w*",
     "making, renaming, deleting": r"\b_?lnv_fs_(?:make_dir|rename|remove|disk_space|current_dir)\b",
-    "saving a file": r"\b_?lnv_(?:fs_write_all|file_save_|os_resolve_)\w*",
+    "saving a file": r"\b_?lnv_(?:fs_write_all|file_save_|os_resolve_|os_temp_)\w*",
+    "copying a file": r"\b_?lnv_fs_copy_file\b",
+    "deleting a folder with all in it": r"\b_?lnv_fs_remove_tree\b",
 }
 
 
