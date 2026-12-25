@@ -283,15 +283,15 @@ static bool lnv_uidrag_up_to_date_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDr
     LnvUiDropAsk_ *e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
     LnvNode node = e->node;
     LnvUiDragPayload_ *p = d->content;
-    uint32_t serial = d->over_serial;
+    uint32_t serial = d->over_serial, changes = d->changes;
     lnv_ui_flush_deferred_destroys_(ui); /* calls the application, too: not between here and the handler */
-    if (d->over_serial != serial) return false;
-    if (!lnv_uidrag_is_late_(ui, p, node)) return true;
-    lnv_uidrag_take_in_(ui, p);
-    lnv_ui_flush_deferred_destroys_(ui);
+    if (d->over_serial == serial && lnv_uidrag_is_late_(ui, p, node)) {
+        lnv_uidrag_take_in_(ui, p);
+        lnv_ui_flush_deferred_destroys_(ui);
+    }
     if (d->over_serial != serial || lnv_uidrag_is_gone_(ui, d) || lnv_ui_get_node_(ui, node) == NULL) return false;
     e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
-    lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, node), &e->place);
+    if (d->changes != changes) lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, node), &e->place);
     if (!lnv_uidrag_is_late_(ui, p, node) && (e->place.where == LNV_DROP_CONTROL || e->place.index != LNV_LIST_NO_INDEX) &&
         (p == NULL || !p->follows || p->items.count > 0u)) {
         return true;

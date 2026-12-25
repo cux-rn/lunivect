@@ -4561,6 +4561,64 @@ static void test_a_list_goes_in_between(void)
     }
 }
 
+/* The same in the hit test: the list is not behind when its place is looked up, and begins anew without keys before anybody hears of it.
+ * Then nobody knows the place or the rows. */
+static void rl_unsubscribe_and_reset(LnvListModel *m, uint64_t token)
+{
+    rl_model_unsubscribe(m, token);
+    rl_change(&((RlModel *)m)->act_on->model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+}
+
+static RlUi *g_rl_of_hit;
+static bool rl_hit_and_destroy(const LnvWidgetSelf *self, LnvVec2 p)
+{
+    RlUi *f = g_rl_of_hit;
+    LNV_UNUSED(self);
+    LNV_UNUSED(p);
+    g_rl_of_hit = NULL;
+    if (f != NULL) rl_do_destroy_there(f);
+    return false; /* the list below is there as well */
+}
+
+static void test_a_list_goes_in_the_hit_test(void)
+{
+    LnvListModelVtbl v = rl_with_keys;
+    LnvWidgetClassDesc desc;
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassId id = 0u;
+    RlUi f;
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    rl_drop_keys(&f);
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.hit_test = rl_hit_and_destroy;
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.name = "RlHit";
+    desc.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &desc, &id));
+    v.unsubscribe = rl_unsubscribe_and_reset;
+    f.other.base.vtbl = &v;
+    f.other.act_on = &f;
+    g_rl_there = rl_child(&f, LNV_WIDGET_LIST_VIEW, lnv_rect(210.0f, 100.0f, 80.0f, 180.0f));
+    LNV_CHECK_OK(lnv_list_view_set_model(f.ui, g_rl_there, &f.other.base));
+    rl_step(&f, 16);
+    rl_lift(&f, 1u);
+    (void)rl_child(&f, id, lnv_rect(0.0f, 0.0f, 200.0f, 200.0f));
+    rl_step(&f, 16);
+    f.len = 0u;
+    rl_to(&f, rl_at(&f, 3u, 0.8f));
+    f.len = 0u;
+    g_rl_of_hit = &f;
+    rl_to(&f, rl_at(&f, 3u, 0.9f));
+    LNV_CHECK(g_rl_of_hit == NULL && !lnv_node_is_valid(f.ui, g_rl_there));
+    RL_EXPECT(&f, "");
+    rl_step(&f, 16);
+    RL_EXPECT(&f, "leave() finish(none cancelled )");
+    LNV_CHECK(!rl_dragging(&f));
+    rl_close(&f);
+}
+
 /* The model changes whenever a row is filled, and each change has all of them filled again: the list never has its numbers. Then
  * nothing is moved, rather than another row. */
 static bool g_rl_restless;
@@ -5214,6 +5272,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.said_where_they_went", test_said_where_they_went},
     {"ui.reorder.numbers_of_the_model", test_numbers_of_the_model},
     {"ui.reorder.a_list_goes_in_between", test_a_list_goes_in_between},
+    {"ui.reorder.a_list_goes_in_the_hit_test", test_a_list_goes_in_the_hit_test},
     {"ui.reorder.never_up_to_date", test_never_up_to_date},
     {"ui.reorder.commands_inside_the_model", test_commands_inside_the_model},
     {"ui.reorder.rows_from_another_ui", test_rows_from_another_ui},
