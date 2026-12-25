@@ -342,14 +342,14 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-PAR-01 | Core 目录与文件信息、文件操作、路径与自然排序，Platform 常用文件夹与回收站（`RFC-0039` §4、§5、§8）；文件监听已由 `T5-OPUS-S` 完成 | — | in progress (Claude)（1.0 · 核心 `Core`/`Platform` · 2026-12-24 起；RFC 的 7 个 PR 里归这一项的：2 路径与自然排序；3 文件信息、列目录、新建、改名、删除、保存，长路径；4 复制、删除整个文件夹；6 常用文件夹；7 回收站。依次依赖；PR 2 已合入（#475，未在 macOS 上测试；`docs/handoff/2026-12-24-T5-PAR-01-file-paths.md`）；PR 3 分成两半，前一半（文件信息、列目录、长路径，#478）写完，待审查（`docs/handoff/2026-12-24-T5-PAR-01-fs-info.md`），后一半（新建、改名、删除、保存、空间、当前文件夹）写完，待审查（`docs/handoff/2026-12-24-T5-PAR-01-fs-ops.md`，#479）；PR 4 写完，待审查（`docs/handoff/2026-12-25-T5-PAR-01-fs-copy.md`）；PR 6 和 7 合成一个，写完，待审查，未在 macOS 上测试（`docs/handoff/2026-12-25-T5-PAR-01-folders-trash.md`）） |
+| T5-PAR-01 | Core 目录与文件信息、文件操作、路径与自然排序，Platform 常用文件夹与回收站（`RFC-0039` §4、§5、§8）；文件监听已由 `T5-OPUS-S` 完成 | — | done (CI)（1.0 · 核心 `Core`/`Platform` · Claude，2026-12-25；PR #475、#478、#479、#482、#491；macOS 运行 51796858348；未在 iOS 上测试；`docs/handoff/2026-12-24-T5-PAR-01-*.md`、`2026-12-25-T5-PAR-01-*.md`） |
 | T5-PAR-02 | `Ext::Regex` 线性时间正则引擎（防灾难性回溯；`CodeEditor` 正则查找仍 1.x） | — | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Regex` 默认关 · 需要 ADR） |
-| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz；`RFC-0039` §3） | — | implemented (untested on macOS)（1.0 · 核心 `Core` · Claude，PR #471，2026-12-24；`docs/handoff/2026-12-24-T5-PAR-03.md`） |
-| T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探；`RFC-0039` §6、§7） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 5；写完，待审查；`docs/handoff/2026-12-25-T5-PAR-01-url-mime.md`） |
+| T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz；`RFC-0039` §3） | — | done (CI)（1.0 · 核心 `Core` · Claude，PR #471，2026-12-24；macOS 运行 51796858348；`docs/handoff/2026-12-24-T5-PAR-03.md`） |
+| T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探；`RFC-0039` §6、§7） | — | done (CI)（1.0 · 核心 `Core` · Claude，PR #489，2026-12-25；macOS 运行 51796858348；`docs/handoff/2026-12-25-T5-PAR-01-url-mime.md`） |
 | T5-PAR-05 | `Ext::Document` 可编辑富文本段落/格式文档模型（与 `T5-REF-10` 分页合并设计） | T5-UI-05 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
 | T5-PAR-06 | 系统打印对话框/分页（`Platform`）与 `Ext::Pdf` 矢量 PDF 写出（Tagged PDF/PDF/UA、`hb-subset`；SVG 导出 1.x） | — | not started（不进 1.0，1.0 之后再做 · 核心 `Platform` + 可选 `Ext::Pdf` 默认关 · 需要 RFC/ADR，候选 `libHaru`） |
-| T5-PAR-07 | 日历与日期时间选择控件（自己的控件，不用系统对话框；`RFC-0041` §3～§7） | T5-UI-06 | in progress (Claude, 2026-12-25)（1.0 · `Core`/`UI`/`Platform`/`App`；写完，待审查，未在 macOS、iOS 上测试；`docs/handoff/2026-12-25-T5-PAR-07-dates.md`；推翻 phase5-7 §8） |
-| T5-PAR-08 | 颜色与字体的选择控件（自己的控件，不用系统对话框；`RFC-0041` §8、§9） | T5-UI-05 | in progress (Claude, 2026-12-25)（1.0 · `UI`/`Text`；写完，待审查，未在 macOS、Android、iOS 上测试；`docs/handoff/2026-12-25-T5-PAR-08-colors-fonts.md`；推翻 phase5-7 §8） |
+| T5-PAR-07 | 日历与日期时间选择控件（自己的控件，不用系统对话框；`RFC-0041` §3～§7） | T5-UI-06 | done (CI)（1.0 · `Core`/`UI`/`Platform`/`App` · Claude，PR #494，2026-12-26；macOS 运行 51796858348；未在 iOS 上测试；`docs/handoff/2026-12-25-T5-PAR-07-dates.md`；推翻 phase5-7 §8） |
+| T5-PAR-08 | 颜色与字体的选择控件（自己的控件，不用系统对话框；`RFC-0041` §8、§9） | T5-UI-05 | done (CI)（1.0 · `UI`/`Text` · Claude，PR #495，2026-12-26；macOS 运行 51796858348；未在 Android 真机、iOS 上测试；`docs/handoff/2026-12-25-T5-PAR-08-colors-fonts.md`；推翻 phase5-7 §8） |
 | T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
 | T5-PAR-10 | 按语言排序字符串（中文按拼音等），用系统的排序函数：曲库、文件列表、联系人共用；`RFC-0039` 的自然排序只按码位 | — | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042` §7；写完，待审查，未在 macOS、iOS、Android 上测试；`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`） |
 | T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` 已 Accepted 范围与架构） | T6-R3D-02 | not started（1.0 · `Core` · 精确 API 随 `T6-FX-01`/`02` 文档 PR 定稿） |
@@ -371,7 +371,7 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR 已合并（#473）；第 3 个 PR 的代码已完成，分支 `claude/T5-REF-01-list-reorder`，见 `docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`) |
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR 的代码已完成并审查过，见 `docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`) |
 | T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
 | T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC） |
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
