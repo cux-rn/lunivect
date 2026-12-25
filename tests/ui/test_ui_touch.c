@@ -368,7 +368,7 @@ static void test_touch_tap_is_a_click(void)
     LNV_CHECK_NEAR(tt_.log[0].at.x, 95.0f, 0.0f); /* all where it began */
     LNV_CHECK_NEAR(tt_.log[2].at.x, 95.0f, 0.0f);
     LNV_CHECK_EQ_U64(lnv_ui_focused(tt_.ui).id, button.id);
-    LNV_CHECK((lnv_node_states(tt_.ui, button) & LNV_STATE_PRESSED) == 0u);
+    LNV_CHECK((lnv_node_states(tt_.ui, button) & (LNV_STATE_PRESSED | LNV_STATE_HOVER)) == 0u); /* no finger, nothing over it */
     /* Both in one update. */
     tt_.heard = 0u;
     tt_push_(TT_DOWN, 1u, 50.0f, 20.0f, tt_.t + 1 * TT_MS);
@@ -376,6 +376,19 @@ static void test_touch_tap_is_a_click(void)
     tt_frame_(16 * TT_MS);
     LNV_CHECK(tt_heard_(click));
     LNV_CHECK(tt_settle_() < 20); /* the colours of the button */
+    /* Where nothing scrolls it is the same, but the button hears where the finger is. */
+    button = tt_node_(LNV_WIDGET_BUTTON, lnv_ui_root(tt_.ui), 100.0f, 40.0f);
+    tt_listen_gestures_(button);
+    tt_frame_(TT_FRAME_60);
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, 95.0f, 20.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 102.0f, 20.0f, 10 * TT_MS);
+    LNV_CHECK(tt_heard_(click));
+    LNV_CHECK_NEAR(tt_.log[1].at.x, 102.0f, 0.0f);
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, 95.0f, 20.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 104.0f, 20.0f, 10 * TT_MS); /* further than 8, without a move before that */
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_CLICK), 0u);
     tt_close_();
 }
 
@@ -2412,6 +2425,7 @@ static void test_touch_interruptions(void)
         tt_frame_(0);
         tt_do_(TT_DOWN, 1u, 100.0f, 50.0f, 10 * TT_MS);
         if (how == 0) tt_do_(LNV_EVENT_POINTER_CANCEL, 1u, 100.0f, 50.0f, 10 * TT_MS);
+        if (how == 0) LNV_CHECK((lnv_node_states(tt_.ui, button) & (LNV_STATE_PRESSED | LNV_STATE_HOVER)) == 0u);
         if (how == 1) {
             memset(&ev, 0, sizeof(ev));
             ev.type = LNV_EVENT_WINDOW_FOCUS_LOST;
@@ -2427,7 +2441,7 @@ static void test_touch_interruptions(void)
         LNV_CHECK_EQ_U64(tt_.heard, 0u);
         tt_do_(TT_UP, 1u, 100.0f, 50.0f, 10 * TT_MS);
         LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_CLICK), 0u);
-        if (how < 2) LNV_CHECK((lnv_node_states(tt_.ui, button) & LNV_STATE_PRESSED) == 0u);
+        if (how < 2) LNV_CHECK((lnv_node_states(tt_.ui, button) & (LNV_STATE_PRESSED | LNV_STATE_HOVER)) == 0u);
         (void)tt_settle_();
         tt_close_();
     }
@@ -2580,6 +2594,35 @@ static void test_touch_with_the_keyboard_open(void)
     tt_close_();
 }
 
+/* Nothing around the field scrolls: the keyboard moves the whole tree. The parts of a widget are where they are seen. */
+static void test_touch_with_the_tree_moved(void)
+{
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    LnvNode column, view, content, slider, field, small;
+    LNV_REQUIRE(tt_open_(300.0f, 600.0f));
+    column = tt_node_(LNV_WIDGET_COLUMN, lnv_ui_root(tt_.ui), 300.0f, 600.0f);
+    view = tt_view_(column, 300.0f, 500.0f, 300.0f, 2000.0f, &content);
+    (void)tt_node_(LNV_WIDGET_PANEL, content, 300.0f, 400.0f);
+    slider = tt_node_(LNV_WIDGET_SLIDER, content, 300.0f, 60.0f);
+    LNV_CHECK_OK(lnv_node_set_float(tt_.ui, slider, LNV_PROP_MAX, 100.0f));
+    field = tt_node_(LNV_WIDGET_TEXT_FIELD, column, 300.0f, 40.0f);
+    small = tt_small_(LNV_WIDGET_BUTTON, column, 100.0f, 20.0f, 20.0f, 20.0f);
+    tt_frame_(0);
+    LNV_CHECK_OK(lnv_node_focus(tt_.ui, field, LNV_FOCUS_POINTER));
+    in.ime.bottom = 300.0f;
+    in.ime_visible = true;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(tt_.ui, &in));
+    tt_frame_(TT_FRAME_60);
+    tt_frame_(TT_FRAME_60);
+    LNV_REQUIRE(tt_.ui->ime_pan_y < -200.0f);
+    LNV_CHECK_EQ_U64(tt_tapped_(95.0f, 570.0f + tt_.ui->ime_pan_y), small.id);
+    tt_drag_(1u, lnv_vec2(100.0f, 430.0f + tt_.ui->ime_pan_y), lnv_vec2(200.0f, 440.0f + tt_.ui->ime_pan_y), 4, 10 * TT_MS);
+    LNV_CHECK_NEAR(tt_float_(slider, LNV_PROP_VALUE), 67.0f, 3.0f);
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    tt_do_(TT_UP, 1u, 200.0f, 440.0f + tt_.ui->ime_pan_y, 10 * TT_MS);
+    tt_close_();
+}
+
 /* Names in a layout file, and what the functions of an application can do with them. */
 static void test_touch_event_names(void)
 {
@@ -2650,6 +2693,7 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.scroll_bar", test_touch_scroll_bar},
     {"ui.touch.drag_and_drop", test_touch_drag_and_drop},
     {"ui.touch.with_the_keyboard_open", test_touch_with_the_keyboard_open},
+    {"ui.touch.with_the_tree_moved", test_touch_with_the_tree_moved},
     {"ui.touch.event_names", test_touch_event_names},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);

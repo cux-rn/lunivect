@@ -502,6 +502,7 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
 {
     LnvUiTouchOwner_ none, fits;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, tr->capture_node);
+    LnvVec2 down = tr->down_pos;
     uint32_t guard = 0u;
     memset(&none, 0, sizeof(none));
     fits = none;
@@ -512,10 +513,11 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
             return none;
         }
     }
+    if (lnv_uiev_is_ancestor_ext_(ui, ui->root, tr->touch.hit)) down.y -= ui->ime_pan_y; /* the keyboard has moved the tree */
     n = lnv_ui_get_node_(ui, tr->touch.hit);
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiClassHooks_ *hooks = lnv_uitouch_scrolls_(ui, n);
-        const LnvVec2 local = lnv_uiev_vp_to_local_(ui, n, tr->down_pos);
+        const LnvVec2 local = lnv_uiev_vp_to_local_(ui, n, down);
         LnvUiTouchPart_ part;
         int axis = -1;
         const double by = lnv_uitouch_along_(ui, n, tr->down_pos, pt, &axis);

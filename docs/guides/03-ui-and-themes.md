@@ -399,3 +399,65 @@ LnvNode fill = lnv_ui_find(ui, lnv_ui_root(ui), "fill");
 - 应用自己带的字体（`LnvUiDesc.fonts` 里的）排在同一个列表里，和电脑上的字体一样能选。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。
+
+## 3.10 触摸和手势
+
+**滚动不用写代码**。手指在 `ScrollView`、`ListView`（含网格、横向）、`TreeView`、`TableView`、`PropertyGrid`、`TextArea` 和长菜单里拖动就会滚动，松手继续滑行，到头弹回。鼠标和笔的行为不变。
+
+- **轻点才算点击**。外面有能滚动的容器时，按下的手指先等着：松手前没有移动才发按下、松开和点击；用来滚动了，控件什么也不会收到。按下态马上显示。
+- **小按钮容易点中**：小于 48 × 48 DIP 的控件，手指落在旁边也算，条件是手指下面没有别的控件。
+- **长按 500 ms** 发 `onLongPress`；能拖放的卡片这时才拿起；文本框选中一个词。长按之前移动就是滚动。
+- **滑块、分隔条**沿自己的方向跟着手指，另一个方向归外面的滚动容器。
+- `scrollX = "none"` 或 `scrollY = "none"` 的方向不接受拖动，留给外层；内容比视口小的容器也一样。
+- **Android 和 iOS 上默认用宽松的密度**（`LNV_DENSITY_COMFORTABLE`）。自己传 `theme_options` 时，密度按你写的来。
+
+### 双指缩放图片
+
+`onPinch`、`onRotate`、`onSwipe` 和别的事件一样用。桌面触控板的捏合也发 `onPinch`（macOS、Linux；Windows 上还没有）。
+
+把处理函数放在图片外面的框上：框不变形，`center` 就一直是同一套坐标。
+
+```c
+typedef struct PhotoView { /* 应用自己的状态 */
+    LnvNode image;
+    float scale, x, y;
+    LnvVec2 center; /* 两根手指的中点，上一次的 */
+} PhotoView;
+
+static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch */
+{
+    const LnvPinchEventArgs *a = (const LnvPinchEventArgs *)event->args;
+    PhotoView *v = (PhotoView *)user;
+    LnvValue m;
+    float by;
+    if (a->phase == LNV_GESTURE_BEGIN) v->center = a->center;
+    by = v->scale * a->scale; /* `scale` 是和上一次相比，`total_scale` 是和开始时相比 */
+    by = (by < 1.0f ? 1.0f : by > 8.0f ? 8.0f : by) / v->scale;
+    v->x = a->center.x - (v->center.x - v->x) * by; /* 手指下面的那一点一直在手指下面 */
+    v->y = a->center.y - (v->center.y - v->y) * by;
+    v->scale *= by;
+    v->center = a->center;
+    memset(&m, 0, sizeof(m));
+    m.type = LNV_VALUE_TRANSFORM;
+    m.u.transform = lnv_mat3_mul(lnv_mat3_translate(v->x, v->y), lnv_mat3_scale(v->scale, v->scale));
+    (void)lnv_node_set(ui, v->image, LNV_PROP_TRANSFORM, &m);
+}
+```
+
+```lnvl
+--! lnvl 1
+{ Panel; id = "frame"; clip = true; onPinch = "on_photo_pinch";
+    { Image; id = "photo"; transformOrigin = { 0.0, 0.0 }; };
+}
+```
+
+- **阶段**：`BEGIN`、若干次 `UPDATE`，最后是 `END` 或 `CANCEL`（系统收走了手指、窗口失去焦点）。`BEGIN` 时 `scale` 是 1。
+- **在滚动容器里也能用**：一根手指滚动，第二根落下就改成缩放；没有人写 `onPinch` 或 `onRotate` 时，第二根手指不影响滚动。
+- `rotation_rad` 以逆时针为正；`lnv_mat3_rotate` 在向下为正的坐标里以顺时针为正，所以转图片要减去它。
+- **轻扫**（`onSwipe`）只在这次拖动没有被别的东西用掉时才有：横向轻扫写在只能纵向滚动的页面上没有问题。
+
+### 自己处理手指
+
+- **要留住一次拖动**，在 `onDragStart` 里设 `event->handled = true`，外面就不滚动，后面照常收到 `onDragMove` 和 `onDragEnd`。
+- **画布一类从按下就开始画的控件**：写了 `onPointerDown` 的节点和自定义控件类不用等，按下马上收到。手指移动后外面要滚动时，它会收到 `onPointerCancel`；不想被打断就在按下时调用 `lnv_node_capture_pointer`。
+- **自定义控件类**在 `event` 里收到 `LNV_UI_EVENT_PINCH` 或 `LNV_UI_EVENT_ROTATE` 的 `BEGIN` 时返回 `true`，就接管这两根手指，不用另外订阅。

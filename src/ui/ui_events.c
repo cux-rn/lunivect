@@ -1881,6 +1881,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 }
             } else if (was_pressed && !was_long) {
                 LnvNode up_hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
+                /* A finger that has stayed where it was means the control, also if that has moved: the soft keyboard goes away
+                 * when a button takes the focus. */
+                if (finger && sqrtf(da.delta.x * da.delta.x + da.delta.y * da.delta.y) <= lnv_uiev_drag_threshold_(ui, da.pointer_type) &&
+                    lnv_uiev_node_is_interactable_(ui, lnv_ui_get_node_(ui, target))) {
+                    up_hit = target;
+                }
                 if (up_hit.id != 0u && lnv_uiev_is_ancestor_(ui, target, up_hit)) {
                     (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE,
                                                       ev->timestamp_ns, true, pt, ev, &ca);
@@ -1891,8 +1897,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 }
             }
         }
-        if (lnv_ui_viewport_exists_(ui, viewport)) {
-            lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns, pt, ev);
+        if (lnv_ui_viewport_exists_(ui, viewport)) { /* a finger that is lifted is over nothing */
+            lnv_uiev_update_hover_(ui, finger ? lnv_uiev_null_node_() : lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns,
+                                   pt, ev);
         }
         break;
     }
@@ -1930,6 +1937,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                                                   ev->timestamp_ns, true, pt, ev, &da);
             }
         }
+        if (finger) lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, pt, ev);
         break;
     }
 

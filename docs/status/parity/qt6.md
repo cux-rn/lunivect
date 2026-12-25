@@ -82,7 +82,7 @@
 | `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后，可选 `Ext::Document`（默认关）：可编辑的段落与格式；分页排版（`T5-REF-10`）等有项目需要时再做；需 RFC |
 | `QRhi` / 后端抽象 | D3D11/D3D12/Vulkan/Metal/GLES3 统一渲染接口 | implemented | `LnvGpuDevice`, `LnvGpuCommandBuffer`, `LnvGpuPipeline`, `LnvGpuComputePipeline` | GLES3 嵌入接口 `gpu_gles3.h` 已合入；`examples/embed-gles3` 待 `T7-GPU-01` |
 | `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件与全局热键补齐见 `T5-REF-07` |
-| `QTouchEvent` / 高级手势 | 多点触控与 Pinch/Rotate/Swipe 手势 | planned | `T7-TOUCH-01` | 手势识别与惯性滚动按 `RFC-0025` 待实施 |
+| `QTouchEvent` / `QGesture` / `QScroller` | 多点触控，捏合、旋转、轻扫手势，触摸滚动与惯性 | implemented | `LNV_UI_EVENT_PINCH`, `LNV_UI_EVENT_ROTATE`, `LNV_UI_EVENT_SWIPE`, `LnvPinchEventArgs` | 滚动控件不用写代码（`T7-TOUCH-01`，`RFC-0025` §8）；没有在真机上试过。桌面触控板只有捏合，在 macOS、Wayland、X11 上，Windows 没有；没有 `QTapAndHoldGesture` 那样可调的时长，也不能注册自己的手势识别器 |
 | `QPrinter` / `QPdfWriter` | 系统打印对话框、分页打印与矢量 PDF 输出 | planned | `T5-PAR-06` | 1.0 之后：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA，`hb-subset`）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；SVG 导出放 1.x |
 
 ---
