@@ -175,6 +175,7 @@ static void tb_log_place(TbUi *f, const char *what, LnvNode target, const LnvDra
     f->place = *place;
     LNV_CHECK(place->key == 0u && place->parent == 0u && place->where != LNV_DROP_ON);
     if (place->where == LNV_DROP_CONTROL) {
+        LNV_CHECK_EQ_U64(place->index, 0u);
         tb_log(f, "%s(%sall%s%s)", what, who, tab[0] != 0 ? " " : "", tab);
     } else {
         LnvNode before = tb_child_at(f, place->index);
@@ -1089,6 +1090,14 @@ static void test_tabs_spring(void)
     tb_close(&f);
 }
 
+static void tb_do_add(TbUi *f) /* in front of all others */
+{
+    const char letter = f->page[5].id == 0u ? 'F' : f->page[6].id == 0u ? 'G' : 0;
+    if (letter != 0 && lnv_node_is_valid(f->ui, f->tabs)) {
+        LNV_CHECK_OK(lnv_node_insert_before(f->ui, f->tabs, tb_make_page(f, letter), lnv_node_first_child(f->ui, f->tabs)));
+    }
+}
+
 /* Text for the TabView itself is for the whole control, wherever it is. */
 static void test_tabs_take_other_things(void)
 {
@@ -1102,6 +1111,13 @@ static void test_tabs_take_other_things(void)
     tb_up(&f, 90.0f, 150.0f);
     TB_EXPECT(&f, "over(all) over(all) drop(all) finish(move remove)");
     TB_IS(&f, "aBC");
+    /* It stays the control when a page comes in at the last moment. */
+    tb_start_text(&f);
+    tb_to(&f, 90.0f, 16.0f);
+    f.len = 0u;
+    f.hook[TB_IN_OVER] = tb_do_add;
+    tb_up(&f, 90.0f, 150.0f);
+    TB_EXPECT(&f, "over(all) drop(all) finish(move remove)");
     tb_close(&f);
 }
 
@@ -1316,13 +1332,6 @@ static void test_tabs_not_switched_on(void)
 
 static void tb_do_nothing(TbUi *f) { LNV_UNUSED(f); }
 static void tb_do_cancel(TbUi *f) { LNV_CHECK_OK(lnv_ui_cancel_drag(f->ui)); }
-static void tb_do_add(TbUi *f) /* in front of all others */
-{
-    const char letter = f->page[5].id == 0u ? 'F' : f->page[6].id == 0u ? 'G' : 0;
-    if (letter != 0 && lnv_node_is_valid(f->ui, f->tabs)) {
-        LNV_CHECK_OK(lnv_node_insert_before(f->ui, f->tabs, tb_make_page(f, letter), lnv_node_first_child(f->ui, f->tabs)));
-    }
-}
 static void tb_do_move_last(TbUi *f)
 {
     if (lnv_node_is_valid(f->ui, f->tabs)) {

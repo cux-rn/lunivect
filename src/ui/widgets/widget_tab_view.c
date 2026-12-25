@@ -1207,7 +1207,7 @@ static void lnv_wtab_drag_scroll_to_(LnvUi *ui, LnvUiNode_ *n, float to)
 {
     LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)n->widget_state;
     to = fmaxf(0.0f, fminf(to, st->bar_content_extent - st->bar_viewport_extent));
-    if (!st->has_arrows || to == st->bar_scroll) return;
+    if (to == st->bar_scroll) return; /* also when all tabs have room: both are 0 */
     st->bar_scroll = to;
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
 }

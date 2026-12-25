@@ -616,6 +616,7 @@ static float tr_y(const TrUi *f, char node, float part)
 }
 
 #define TR_X 150.0f /* right of all that is indented */
+#define TR_WIDTH 200.0f
 
 static void tr_click(TrUi *f, char node, LnvKeyMods mods)
 {
@@ -1218,6 +1219,12 @@ static float tr_scrolled(const TrUi *f)
     return v.u.vec2.y;
 }
 
+static void tr_do_move_c_last(TrUi *f)
+{
+    const uint64_t c = 'c';
+    tr_move(&f->model, &c, 1u, 0u, f->model.count[0]);
+}
+
 /* What was dropped is to be seen: a node that a command has put somewhere is scrolled to. */
 static void test_tree_seen_after(void)
 {
@@ -1232,6 +1239,35 @@ static void test_tree_seen_after(void)
     tr_step(&f, 16);
     LNV_CHECK_NEAR(tr_scrolled(&f), 0.0f, 0.01f);
     tr_close(&f);
+}
+
+/* One that is dropped where the first row is half hidden is scrolled to, but only if the application has put it there. */
+static void test_tree_seen_after_a_drop(void)
+{
+    int pass;
+    for (pass = 0; pass < 3; ++pass) {
+        TrUi f;
+        LnvValue v;
+        if (!tr_open(&f, "a b c d", "")) return;
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.tree, LNV_PROP_ITEM_EXTENT, 80.0f)); /* 200 of 320 are in view */
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tree, LNV_PROP_DROP_PLACES, LNV_PROP_DROP_PLACES_BEFORE));
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_POINT;
+        v.u.vec2 = lnv_vec2(0.0f, 90.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.tree, LNV_PROP_SCROLL_OFFSET, &v));
+        tr_step(&f, 16);
+        if (pass == 1) f.moves = false;
+        if (pass == 2) f.hook[TR_IN_DROP] = tr_do_move_c_last;
+        tr_down(&f, TR_X, 110.0f, 0u); /* c */
+        tr_to(&f, TR_X, 26.0f);        /* in front of b: too far from the edge to scroll */
+        TR_IS(&f, "a b c d");
+        LNV_CHECK_EQ_U64(f.place.key, 'b');
+        tr_up(&f, TR_X, 26.0f);
+        tr_step(&f, 16);
+        TR_IS(&f, pass == 0 ? "a c b d" : pass == 1 ? "a b c d" : "a b d c");
+        LNV_CHECK_NEAR(tr_scrolled(&f), pass == 0 ? 80.0f : 90.0f, 0.01f);
+        tr_close(&f);
+    }
 }
 
 /* ==== Selecting and opening ================================================================== */
@@ -1291,24 +1327,30 @@ static void test_tree_single_on_release(void)
 /* The arrow in front of a node is for opening it: whoever presses there does not drag. */
 static void test_tree_arrow(void)
 {
-    TrUi f;
-    if (!tr_open(&f, "a(b(c) d) e", "a")) return;
-    tr_down(&f, tr_lead(1u) + 10.0f, tr_y(&f, 'b', 0.5f), 0u);
-    tr_to(&f, tr_lead(1u) + 30.0f, tr_y(&f, 'b', 0.5f));
-    LNV_CHECK(!tr_dragging(&f));
-    TR_EXPECT(&f, "prepare()");
-    LNV_CHECK(tr_row(&f, 'c') == 2u);
-    tr_up(&f, tr_lead(1u) + 30.0f, tr_y(&f, 'b', 0.5f));
-    /* One without children has none, and the place in front of the arrow belongs to the row as well. */
-    tr_down(&f, tr_lead(1u) + 10.0f, tr_y(&f, 'd', 0.5f), 0u);
-    tr_to(&f, tr_lead(1u) + 30.0f, tr_y(&f, 'd', 0.5f));
-    LNV_CHECK(tr_dragging(&f));
-    LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
-    tr_up(&f, 0.0f, 0.0f);
-    tr_down(&f, 3.0f, tr_y(&f, 'b', 0.5f), 0u);
-    tr_to(&f, 30.0f, tr_y(&f, 'b', 0.5f));
-    LNV_CHECK(tr_dragging(&f));
-    tr_close(&f);
+    int rtl;
+    for (rtl = 0; rtl < 2; ++rtl) {
+        const float by = rtl != 0 ? -1.0f : 1.0f, from = rtl != 0 ? TR_WIDTH : 0.0f; /* from the side where the arrows are */
+        TrUi f;
+        if (!tr_open(&f, "a(b(c) d) e", "a")) return;
+        if (rtl != 0) LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tree, LNV_PROP_DIRECTION, 2u));
+        tr_step(&f, 16);
+        tr_down(&f, from + by * (tr_lead(1u) + 10.0f), tr_y(&f, 'b', 0.5f), 0u);
+        tr_to(&f, from + by * (tr_lead(1u) + 30.0f), tr_y(&f, 'b', 0.5f));
+        LNV_CHECK(!tr_dragging(&f));
+        TR_EXPECT(&f, "prepare()");
+        LNV_CHECK(tr_row(&f, 'c') == 2u);
+        tr_up(&f, from + by * (tr_lead(1u) + 30.0f), tr_y(&f, 'b', 0.5f));
+        /* One without children has none, and the place in front of the arrow belongs to the row as well. */
+        tr_down(&f, from + by * (tr_lead(1u) + 10.0f), tr_y(&f, 'd', 0.5f), 0u);
+        tr_to(&f, from + by * (tr_lead(1u) + 30.0f), tr_y(&f, 'd', 0.5f));
+        LNV_CHECK(tr_dragging(&f));
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        tr_up(&f, 0.0f, 0.0f);
+        tr_down(&f, from + by * 3.0f, tr_y(&f, 'b', 0.5f), 0u);
+        tr_to(&f, from + by * 30.0f, tr_y(&f, 'b', 0.5f));
+        LNV_CHECK(tr_dragging(&f));
+        tr_close(&f);
+    }
 }
 
 /* Resting on a node that is closed opens it, whether the tree takes the drag or not (RFC-0040 §4.3), and it stays open. */
@@ -1556,6 +1598,20 @@ static void test_tree_place_follows(void)
         }
         tr_close(&f);
     }
+}
+
+/* The place in a node without children is the first one, also when the tree has been read again. */
+static void test_tree_place_in_an_empty_node(void)
+{
+    TrUi f;
+    if (!tr_open(&f, "a b", "")) return;
+    tr_click(&f, 'b', 0u);
+    f.len = 0u;
+    f.hook[TR_IN_OVER] = tr_do_insert_first;
+    tr_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT);
+    TR_EXPECT(&f, "over(a:0 b) drop(a:0 b)");
+    TR_IS(&f, "z a(b)");
+    tr_close(&f);
 }
 
 /* Anything can happen in every function of the model that is called while a node is dragged. */
@@ -2021,12 +2077,14 @@ LNV_TEST_SUITE(ui_reorder_tree) = {
     { "ui.reorder.tree_keys_with_several", test_tree_keys_with_several },
     { "ui.reorder.tree_command_results", test_tree_command_results },
     { "ui.reorder.tree_seen_after", test_tree_seen_after },
+    { "ui.reorder.tree_seen_after_a_drop", test_tree_seen_after_a_drop },
     { "ui.reorder.tree_single_on_release", test_tree_single_on_release },
     { "ui.reorder.tree_arrow", test_tree_arrow },
     { "ui.reorder.tree_opens", test_tree_opens },
     { "ui.reorder.tree_changes_while_dragging", test_tree_changes_while_dragging },
     { "ui.reorder.tree_changes_at_the_end", test_tree_changes_at_the_end },
     { "ui.reorder.tree_place_follows", test_tree_place_follows },
+    { "ui.reorder.tree_place_in_an_empty_node", test_tree_place_in_an_empty_node },
     { "ui.reorder.tree_changes_when_asked", test_tree_changes_when_asked },
     { "ui.reorder.tree_changes_in_handlers", test_tree_changes_in_handlers },
     { "ui.reorder.tree_somebody_hears_first", test_tree_somebody_hears_first },
