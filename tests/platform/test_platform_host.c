@@ -7911,6 +7911,38 @@ static void test_host_wheel_units(void)
     LNV_CHECK(pe.wheel_x == 0.0f && pe.wheel_y == 0.0f);
 }
 
+static float pinch_measure_(LnvGesturePhase phase, float scale, bool since_begin, float *total)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_GESTURE_PINCH;
+    ev.u.gesture.phase = phase;
+    lnv_platform_measure_pinch_(&ev, scale, since_begin, total);
+    return ev.u.gesture.scale;
+}
+
+/* Wayland and X11 count from the beginning, macOS from the last event; the event always says the latter. */
+static void test_host_pinch_scale(void)
+{
+    float total = 0.0f;
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_BEGIN, 0.0f, true, &total), 1.0f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 1.5f, true, &total), 1.5f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 3.0f, true, &total), 2.0f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 0.0f, true, &total), 1.0f, 0.0f); /* that says nothing */
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, NAN, true, &total), 1.0f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 0.75f, true, &total), 0.25f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_END, 0.0f, true, &total), 1.0f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_BEGIN, 0.0f, true, &total), 1.0f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 1.5f, true, &total), 1.5f, 0.0f); /* from the start again */
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 1e-30f, true, &total), 1e-30f / 1.5f, 1e-36f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 1e30f, true, &total), 1.0f, 0.0f); /* too much for a float */
+
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_BEGIN, 0.0f, false, &total), 1.0f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 1.5f, false, &total), 1.5f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, 1.5f, false, &total), 1.5f, 0.0f);
+    LNV_CHECK_NEAR(pinch_measure_(LNV_GESTURE_UPDATE, -1.0f, false, &total), 1.0f, 0.0f);
+}
+
 /* KI-1111: lnv_si_enqueue_msg_ must not hold inst->mu across lnv_platform_wake, otherwise a
  * live-resize EventWatch callback calling lnv_si_drain_to_platform_ forms an AB-BA deadlock;
  * and lnv_si_clear_attached_platform_ must wait until any in-flight wake returns. */
@@ -8135,6 +8167,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
     {"platform.host.media_controls", test_host_media_controls},
     {"platform.host.wheel_units", test_host_wheel_units},
+    {"platform.host.pinch_scale", test_host_pinch_scale},
     {"platform.host.ki1111_si_wake_outside_lock", test_host_ki1111_si_wake_outside_lock},
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},

@@ -368,6 +368,9 @@ typedef struct LnvWheelUnits_ {
 /* Fill in wheel_unit_dip and wheel_flags from wheel_x, wheel_y and the event's time. `last_precise_ns` is the caller's,
  * 0 at first. */
 void lnv_platform_measure_wheel_(LnvEvent *ev, const LnvWheelUnits_ *units, int64_t *last_precise_ns);
+/* Fill in `scale` of a pinch from what the system says. `since_begin`: that counts from the beginning of the gesture and not
+ * from its last event. `total` is the caller's; BEGIN sets it. */
+void lnv_platform_measure_pinch_(LnvEvent *ev, float scale, bool since_begin, float *total);
 LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const char *const *strings, uint32_t count);
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
