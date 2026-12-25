@@ -342,7 +342,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 
 | 属性 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `width`、`height` | Length | `auto` | `fill`/权重只在父容器分配剩余空间时有意义，其余容器按 `auto` 处理 |
+| `width`、`height` | Length | `auto` | `Row`、`Column` 按 `fill`/权重分配剩余空间；在只按格子摆放子节点的容器里（`Grid`、`Stack`、`Panel`、`Window`、`Tooltip`、`Button` 等），`fill` 占满格子，不看 `hAlign`/`vAlign`；`Grid` 分配空间的权重写在 `columns`、`rows` 上（2026-12-25 改，`KI-2059`） |
 | `minWidth`、`minHeight` | Length | 0 | 只允许 `dp`、`px`、`%`、`em` |
 | `maxWidth`、`maxHeight` | Length | `auto`（不限） | 同上；`auto` 表示不限（2026-12-08 修订） |
 | `margin` | Thickness | 0 | |
@@ -387,7 +387,8 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
 |---|---|---|
 | `Row`、`Column` | `gap`（Float）、`mainAlign`（`start`/`center`/`end`/`spaceBetween`/`spaceAround`/`spaceEvenly`）、`crossAlign`（`stretch`/`start`/`center`/`end`/`baseline`，只对 Row 有 `baseline`）、`wrap`（Bool） | — |
 | `Grid` | `columns`、`rows`（Tracks）、`columnGap`、`rowGap` | `Grid.row`、`Grid.column`、`Grid.rowSpan`、`Grid.columnSpan` |
-| `Stack` | — | —（用子节点自己的 `hAlign`/`vAlign`） |
+| `Stack`，以及只放一个子节点的 `Panel`、`Window`、`Tooltip` | — | —（用子节点自己的 `hAlign`/`vAlign`） |
+| `Button`（里面放了子节点时） | — | 同上，但 `stretch`（默认）在这里是居中，和按钮自己的文字一样；要占满写 `fill`（2026-12-25 补，`KI-2059`） |
 | `Absolute` | — | `Absolute.left`、`top`、`right`、`bottom`（Length，`auto` = 不设） |
 | `Dock` | `lastChildFill`（Bool，默认 `true`） | `Dock.side`（`left`/`top`/`right`/`bottom`/`fill`） |
 | `ScrollView` | `scrollX`、`scrollY`（`none`/`auto`/`always`）、`scrollOffset`（Point） | — |

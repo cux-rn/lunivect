@@ -105,7 +105,7 @@ LNV_API const char *lnv_context_last_error(const LnvContext *ctx); /* 本线程�
 ## 7. 文件系统与资源
 
 - `LnvFileSystem` 接口：`open_read/read/file_size/close`，可选 `map/unmap`、`seek`；路径为 UTF-8、`/` 分隔。它只读一个已知名字的文件，没有文件信息和列目录：资源包和 `res://` 里有什么，打包时就知道。
-- 磁盘上的文件信息和列目录是单独的函数，不经过 `LnvFileSystem`：`lnv_fs_stat`、`lnv_dir_open` 等（`lunivect/core/files.h`，`RFC-0039` §4）。
+- 磁盘上的文件信息和列目录是单独的函数，不经过 `LnvFileSystem`：`lnv_fs_stat`、`lnv_dir_open` 等。新建、改名、删除和保存也在这里；保存（`lnv_fs_write_all`）先写临时文件再一步换上去，设置存储用的是同一份代码（`lunivect/core/files.h`，`RFC-0039` §4）。
 - **路径转成系统的形式**只有一份代码：`src/core/os_path.c`。Windows 上放不进 260 个字符的路径加 `\\?\` 前缀，不靠清单和注册表。
 - 资源 URI：`res://`（应用资源包或资源目录）、`file://`（原生路径，需显式授权）、`mem://`（内存注册）。
 - **路径安全**：`res://` 下的路径规范化后不得逃逸根目录（拒绝 `..` 越界、绝对路径、Windows 盘符、设备名如 `CON`、NT 路径前缀 `\\?\`）。见安全文档。

@@ -60,9 +60,11 @@ static const WCHAR *files_wide_(const char *path, int slot)
 {
     static WCHAR wide[2][FILES_PATH_MAX + 8];
     WCHAR *w = wide[slot];
+    const bool share = path[0] == '/' && path[1] == '/';        /* "//server/share/a" is "\\?\UNC\server\share\a" */
+    const size_t front = share ? 7u : 4u;
     size_t i;
-    memcpy(w, L"\\\\?\\", 4u * sizeof(WCHAR));
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w + 4, FILES_PATH_MAX) == 0) w[4] = 0;
+    memcpy(w, L"\\\\?\\UNC", 7u * sizeof(WCHAR));
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path + (share ? 1 : 0), -1, w + front, FILES_PATH_MAX) == 0) w[front] = 0;
     for (i = 4u; w[i] != 0; ++i) {
         if (w[i] == L'/') w[i] = L'\\';
     }
@@ -112,12 +114,84 @@ int64_t files_read(const char *path, void *out, size_t cap)
 
 bool files_exists(const char *path) { return GetFileAttributesW(files_wide_(path, 0)) != INVALID_FILE_ATTRIBUTES; }
 
+bool files_is_link(const char *path)
+{
+    const DWORD a = GetFileAttributesW(files_wide_(path, 0));
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;
+}
+
 bool files_set_read_only(const char *path, bool read_only)
 {
     return SetFileAttributesW(files_wide_(path, 0), read_only ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL) != FALSE;
 }
 
 bool files_set_hidden(const char *path) { return SetFileAttributesW(files_wide_(path, 0), FILE_ATTRIBUTE_HIDDEN) != FALSE; }
+
+bool files_is_hidden(const char *path)
+{
+    const DWORD a = GetFileAttributesW(files_wide_(path, 0));
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_HIDDEN) != 0u;
+}
+
+bool files_hard_link(const char *file, const char *path) { return CreateHardLinkW(files_wide_(path, 0), files_wide_(file, 1), NULL) != FALSE; }
+
+int files_run_child(const char *name, int number)
+{
+    WCHAR exe[1024], line[1200], text[16];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = (DWORD)-1;
+    BOOL ok;
+    memset(&si, 0, sizeof(si));
+    si.cb = (DWORD)sizeof(si);
+    if (GetModuleFileNameW(NULL, exe, 1024u) >= 1024u) return -1;
+    (void)_snwprintf(text, 15u, L"%d", number);
+    text[15] = 0;
+    (void)_snwprintf(line, 1199u, L"\"%ls\" %hs", exe, name);
+    line[1199] = 0;
+    if (!SetEnvironmentVariableW(L"LNV_TEST_CHILD", text)) return -1;
+    ok = CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    (void)SetEnvironmentVariableW(L"LNV_TEST_CHILD", NULL);
+    if (!ok) return -1;
+    (void)WaitForSingleObject(pi.hProcess, INFINITE);
+    (void)GetExitCodeProcess(pi.hProcess, &code);
+    (void)CloseHandle(pi.hThread);
+    (void)CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
+bool files_symlink_raw(const char *target, bool relative, const char *path)
+{
+    static BYTE raw[20 + 2 * sizeof(WCHAR) * 1024];
+    WCHAR to[1024];
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, to, 1024) - 1;
+    const USHORT bytes = (USHORT)((unsigned)n * sizeof(WCHAR));
+    const DWORD tag = IO_REPARSE_TAG_SYMLINK, flags = relative ? 1u : 0u;
+    DWORD done = 0u;
+    USHORT head[6];
+    BOOL ok;
+    HANDLE h;
+    int i;
+    /* A real link first, because that needs a right which FSCTL_SET_REPARSE_POINT does not say it is missing. */
+    if (n <= 0 || (!files_is_link(path) && !files_symlink("nothing", path, false))) return false;
+    for (i = 0; i < n; ++i) to[i] = to[i] == 1 ? 0 : to[i] == 2 ? (WCHAR)0xD800 : to[i];
+    head[0] = (USHORT)(12u + 2u * bytes);
+    head[1] = 0u;
+    head[2] = 0u;
+    head[3] = bytes;
+    head[4] = bytes;
+    head[5] = bytes;
+    memcpy(raw, &tag, 4u);
+    memcpy(raw + 4, head, 12u);
+    memcpy(raw + 16, &flags, 4u);
+    memcpy(raw + 20, to, bytes);
+    memcpy(raw + 20 + bytes, to, bytes);
+    h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, raw, 8u + (DWORD)head[0], NULL, 0u, &done, NULL);
+    (void)CloseHandle(h);
+    return ok != FALSE;
+}
 
 bool files_set_time(const char *path, int64_t unix_ns)
 {
@@ -166,9 +240,9 @@ bool files_set_size(const char *path, int64_t bytes)
 
 bool files_symlink(const char *target, const char *path, bool folder)
 {
-    WCHAR to[1024];
+    static WCHAR to[FILES_PATH_MAX];
     size_t i;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, to, 1024) == 0) return false;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, target, -1, to, FILES_PATH_MAX) == 0) return false;
     for (i = 0u; to[i] != 0; ++i) {
         if (to[i] == L'/') to[i] = L'\\';
     }
@@ -248,20 +322,25 @@ void files_release(void *held)
     if (held != NULL) (void)CloseHandle(held);
 }
 
-bool files_mark(const char *path, bool on)
+/* `kind`: the high bits of the tag; 0x20 is a link, 0x10 a folder that need not be empty. */
+static bool files_mark_as_(const char *path, bool on, BYTE kind)
 {
-    /* A tag of nobody and an identifier made up here. Of the high bits only the one for folders that are not empty is set. */
-    static const BYTE raw[8 + 16] = {0x2A, 0, 0, 0x10, 0, 0, 0, 0, 0x4C, 0x4E, 0x56, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    /* A tag of nobody and an identifier made up here. */
+    static const BYTE raw[8 + 16] = {0x2A, 0, 0, 0, 0, 0, 0, 0, 0x4C, 0x4E, 0x56, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
     BYTE copy[sizeof(raw)];
     DWORD done = 0u;
     BOOL ok;
     HANDLE h = CreateFileW(files_wide_(path, 0), GENERIC_WRITE, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return false;
     memcpy(copy, raw, sizeof(raw));
+    copy[3] = kind;
     ok = DeviceIoControl(h, on ? FSCTL_SET_REPARSE_POINT : FSCTL_DELETE_REPARSE_POINT, copy, (DWORD)sizeof(copy), NULL, 0u, &done, NULL);
     (void)CloseHandle(h);
     return ok != FALSE;
 }
+
+bool files_mark(const char *path, bool on) { return files_mark_as_(path, on, 0x10u); }
+bool files_mark_link(const char *path, bool on) { return files_mark_as_(path, on, 0x20u); }
 
 /* `at` is the end of the path in `wide`, which has room for one more name. */
 static bool files_remove_wide_(WCHAR *wide, size_t at)
@@ -360,6 +439,12 @@ bool files_exists(const char *path)
     return lstat(path, &st) == 0;
 }
 
+bool files_is_link(const char *path)
+{
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
 bool files_set_read_only(const char *path, bool read_only) { return chmod(path, read_only ? 0444 : 0644) == 0; }
 
 bool files_set_hidden(const char *path)
@@ -367,6 +452,14 @@ bool files_set_hidden(const char *path)
     (void)path;
     return false;
 }
+
+bool files_is_hidden(const char *path)
+{
+    (void)path;
+    return false;
+}
+
+bool files_hard_link(const char *file, const char *path) { return link(file, path) == 0; }
 
 bool files_set_time(const char *path, int64_t unix_ns)
 {
@@ -405,6 +498,12 @@ bool files_remove_here(const char *name) { return rmdir(name) == 0; }
 bool files_make_pipe(const char *path) { return mkfifo(path, 0600) == 0; }
 bool files_set_mode(const char *path, unsigned mode) { return chmod(path, (mode_t)mode) == 0; }
 bool files_is_root(void) { return geteuid() == 0; }
+
+unsigned files_mode(const char *path)
+{
+    struct stat st;
+    return lstat(path, &st) == 0 ? (unsigned)(st.st_mode & 07777) : 0u;
+}
 
 int files_write_bad_names(const char *folder)
 {

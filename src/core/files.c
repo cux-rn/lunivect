@@ -132,6 +132,13 @@ static LnvResult files_path_info_(const wchar_t *path, bool follow, LnvFileInfo 
     return r;
 }
 
+/* First what is there itself: the folder also tells about files that nobody here may open, but not about what a link leads to. */
+static LnvResult files_info_(const wchar_t *path, bool follow, LnvFileInfo *info)
+{
+    const LnvResult r = files_path_info_(path, false, info);
+    return r == LNV_OK && follow && info->type == LNV_FILE_TYPE_LINK ? files_path_info_(path, true, info) : r;
+}
+
 LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info)
 {
     wchar_t os[LNV_OS_PATH_CHARS_];
@@ -141,8 +148,7 @@ LnvResult lnv_fs_stat(const char *path, LnvFsFlags flags, LnvFileInfo *info)
     (void)files_give_(info, &full, LNV_ERR_IO);
     LNV_VERIFY_ARG(path != NULL && (flags & ~LNV_FS_FOLLOW_LINKS) == 0u);
     r = lnv_os_path_(path, os);
-    if (r == LNV_OK) r = files_path_info_(os, false, &full);
-    if (r == LNV_OK && full.type == LNV_FILE_TYPE_LINK && flags != 0u) r = files_path_info_(os, true, &full);
+    if (r == LNV_OK) r = files_info_(os, flags != 0u, &full);
     return files_give_(info, &full, r);
 }
 
@@ -155,7 +161,7 @@ static LnvResult files_open_folder_(const wchar_t *path, bool follow, HANDLE *ou
     if (h == INVALID_HANDLE_VALUE) {
         r = lnv_os_result_(GetLastError());
         /* A file that is in use, or that this user may not read: then it matters more that it is no folder. */
-        if ((r == LNV_ERR_BUSY || r == LNV_ERR_ACCESS_DENIED) && files_path_info_(path, follow, info) == LNV_OK &&
+        if ((r == LNV_ERR_BUSY || r == LNV_ERR_ACCESS_DENIED) && files_info_(path, follow, info) == LNV_OK &&
             info->type != LNV_FILE_TYPE_FOLDER) r = LNV_ERR_PRECONDITION;
         return r;
     }

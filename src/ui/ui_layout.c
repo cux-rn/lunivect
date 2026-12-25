@@ -358,7 +358,10 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     return outer_m;
 }
 
-static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin)
+/* `stretch_is_center`: hAlign and vAlign = stretch, the default, put the node in the middle at its own size (the child of
+ * a Button). A node that is `fill`, or that nobody has measured, still takes all the room, and what does not fit still
+ * starts at the edge. */
+static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin, bool stretch_is_center)
 {
     float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
                   : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
@@ -375,6 +378,9 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
     const LnvUiClassEntry_ *cls;
     uint8_t ha = n->layout_cache.h_align;
     uint8_t va = n->layout_cache.v_align;
+    const bool can_center = stretch_is_center && n->layout.has_measured != 0u;
+    const bool center_w = can_center && ha == 0u && n->layout_cache.width.unit != LNV_UNIT_FILL;
+    const bool center_h = can_center && va == 0u && n->layout_cache.height.unit != LNV_UNIT_FILL;
 
     /* Secondary viewport roots are excluded from parent/main viewport arrange (RFC-0023 §2.7.1). */
     if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->layout_active_root.id) {
@@ -395,6 +401,9 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
         lnv_lay_rect_eq_(slot_rect, n->layout.last_slot)) {
         return;
     }
+
+    if (center_w) ha = 2u;
+    if (center_h) va = 2u;
 
     avail_x = slot_rect.x + m.left;
     avail_y = slot_rect.y + m.top;
@@ -439,6 +448,8 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
     if (va == 2u) ly = avail_y + (avail_h - bh) * 0.5f;
     else if (va == 3u) ly = avail_y + (avail_h - bh);
     else ly = avail_y;
+    if (center_w) lx = fmaxf(lx, avail_x);
+    if (center_h) ly = fmaxf(ly, avail_y);
 
     /* Physical-pixel edge snapping on both corners (RFC-0011 §5.2). */
     wx0 = parent_win_origin.x + lx;
@@ -481,6 +492,11 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
     } else {
         lnv_uilay_default_arrange_(ui, n, content_rect, self_win_origin);
     }
+}
+
+static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin)
+{
+    lnv_uilay_place_node_(ui, n, slot_rect, parent_win_origin, false);
 }
 
 /* ==== 1 & 2. Row / Column Flex-Line Layout (RFC-0011 §5.3) =================================== */
@@ -2261,7 +2277,7 @@ LnvMeasureResult lnv_widget_measure_child(const LnvWidgetSelf *self, LnvNode chi
     return lnv_uilay_measure_node_(self->ui, cn, c);
 }
 
-void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect rect)
+void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, bool stretch_is_center)
 {
     LnvUiNode_ *cn;
     if (self == NULL || self->ui == NULL) return;
@@ -2271,7 +2287,12 @@ void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect 
     }
     cn = lnv_ui_get_node_(self->ui, child);
     if (cn == NULL || cn->parent.id != self->node.id) return;
-    lnv_uilay_arrange_node_(self->ui, cn, rect, self->ui->layout_parent_origin);
+    lnv_uilay_place_node_(self->ui, cn, rect, self->ui->layout_parent_origin, stretch_is_center);
+}
+
+void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect rect)
+{
+    lnv_uilay_arrange_child_(self, child, rect, false);
 }
 
 LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offset, bool animate)

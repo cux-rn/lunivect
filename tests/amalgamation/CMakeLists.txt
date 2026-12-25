@@ -116,12 +116,14 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/file_path_rules_posix.c
     ${_amal_tests}/unit/test_transfer.c
     ${_amal_tests}/unit/test_files.c
+    ${_amal_tests}/unit/test_files_ops.c
     ${_amal_tests}/unit/files_fixture.c
-    ${_amal_tests}/unit/files_faults.c)
+    ${_amal_tests}/unit/files_faults.c
+    ${_amal_tests}/unit/settings_faults.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)
 lnv_apply_defaults(lnv_amal_unit_tests)
-foreach(suite base alloc memory containers text math thread time fs context job logring diag undo pak settings fx01 path_ops json file_path files transfer)
+foreach(suite base alloc memory containers text math thread time fs context job logring diag undo pak settings fx01 path_ops json file_path files files_ops transfer)
     add_test(NAME amal.core.${suite} COMMAND lnv_amal_unit_tests ${suite}.)
     set_tests_properties(amal.core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endforeach()
@@ -196,6 +198,8 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
         list(APPEND _amal_r2d_suites metal)
     endif()
     lnv_apply_defaults(lnv_amal_render2d_tests)
+    add_test(NAME amal.render2d.cube_lut COMMAND lnv_amal_render2d_tests render2d.cube_lut.)
+    set_tests_properties(amal.render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit;amalgamation")
     foreach(suite ${_amal_r2d_suites})
         lnv_add_render2d_tests(lnv_amal_render2d_tests amal.render2d ${suite} "unit;amalgamation")
     endforeach()

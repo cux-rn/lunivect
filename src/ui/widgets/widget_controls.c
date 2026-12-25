@@ -1168,7 +1168,7 @@ static LnvMeasureResult lnv_wc_tt_measure_(const LnvWidgetSelf *self, LnvConstra
     const char *txt;
     if (st == NULL || n == NULL) return zero;
     if (n->first_child.id != 0u) {
-        return lnv_w_measure_single_child_(self, c);
+        return lnv_w_measure_single_child_(self, c, false);
     }
     txt = lnv_wc_str_prop_(self->ui, n, LNV_PROP_TEXT, &tlen);
     if (txt != NULL && tlen > 0u) {

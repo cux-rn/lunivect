@@ -633,6 +633,7 @@ static void test_panel_min_height_baseline_alignment(void)
     /* Identical font & size => equal visual top Y implies equal text baselines. */
     LNV_CHECK(fabsf(b_panel_txt.y - b_plain_txt.y) < 0.5f);
     LNV_CHECK(fabsf(b_btn_txt.y - b_plain_txt.y) < 0.5f);
+    LNV_CHECK(b_btn_txt.h < 30.0f && b_btn_txt.y > lnv_node_window_bounds(ui, btn).y + 15.0f);
 
     lnv_ui_destroy(ui);
     lnv_font_collection_release(fc);

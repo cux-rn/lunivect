@@ -174,7 +174,7 @@
       "category": "basic",
       "content": "single",
       "focusable": true,
-      "summary": "Clickable push button supporting text, optional child content, and command binding.",
+      "summary": "Clickable push button supporting text, optional centered child content, and command binding.",
       "properties": [
         "text",
         "command",

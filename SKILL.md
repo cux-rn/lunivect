@@ -964,7 +964,7 @@ Key verification targets shipped in Phase 3:
 | `Control` | `LNV_WIDGET_CONTROL` | `Node` | — | `basic` | `none` | no | Abstract base class for styled controls, adding box model, brush, and inherited typography properties. |
 | `MenuSeparator` | `LNV_WIDGET_MENU_SEPARATOR` | `Node` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Non-focusable horizontal rule separating groups of items inside a Menu. |
 | `Absolute` | `LNV_WIDGET_ABSOLUTE` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Coordinate layout container positioning children by attached left, top, right, and bottom offsets. |
-| `Button` | `LNV_WIDGET_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | yes | Clickable push button supporting text, optional child content, and command binding. |
+| `Button` | `LNV_WIDGET_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | yes | Clickable push button supporting text, optional centered child content, and command binding. |
 | `Canvas` | `LNV_WIDGET_CANVAS` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Custom Render2D drawing surface participating in UI layout and clipping. |
 | `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
@@ -1023,7 +1023,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `animation` | `lunivect/animation.h` | 59 | 40 |
 | `app` | `lunivect/app.h` | 34 | 17 |
 | `audio` | `lunivect/audio.h` | 47 | 38 |
-| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h` | 344 | 163 |
+| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h` | 350 | 163 |
 | `ext` | `lunivect/ext/ext.h` | 1 | 0 |
 | `ext_model_import` | `lunivect/ext/model_import.h` | 5 | 2 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
