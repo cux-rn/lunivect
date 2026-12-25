@@ -2156,6 +2156,17 @@ static void test_picker_model_answers_at_once(void)
     DW_CHECK_BOX("2026-12-31T09:00", true, 1u, 0u);
     dw_do(&f, "\033");
     DW_CHECK_BOX("2026-12-31T09:00", false, 1u, 0u);
+
+    /* The user has finished something, whatever has become of it: in the box, and in the popup. */
+    a.correct = true;
+    dw_do(&f, "^");
+    DW_CHECK_BOX("2026-12-31T09:00", false, 2u, 1u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    a.correct = true;
+    dw_do(&f, "<\n");
+    DW_CHECK_BOX("2026-12-31T09:00", true, 3u, 1u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-31T09:00", false, 3u, 2u);
     dw_close(&f);
 }
 

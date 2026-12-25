@@ -482,6 +482,7 @@ static void lnv_wdtp_commit_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ 
 /* Write a value and tell the program. While the popup is open the user has not finished. Get the state again after this. */
 static void lnv_wdtp_put_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, bool has, LnvDateTime v, bool commit)
 {
+    const bool had_changed = st->user_changed;
     bool changed = !lnv_wdtp_is_(has, v, st->has, st->value);
     if (changed && st->told != NULL) {
         st->told(ui, st->host, v.time);   /* this control then gets what it has to show */
@@ -489,15 +490,20 @@ static void lnv_wdtp_put_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st
         if (st == NULL) return;
         changed = false;
     }
-    if (changed && lnv_wdtp_write_(ui, node, st, has, v) != LNV_OK) {   /* no memory: as if nothing had been done */
+    if (changed) {
+        LnvResult r;
+        st->user_changed = true;   /* before a model that is bound can put something else in its place */
+        r = lnv_wdtp_write_(ui, node, st, has, v);
         st = lnv_wdtp_state_(ui, node);
         if (st == NULL) return;
-        changed = false;
+        if (r != LNV_OK) {   /* no memory: as if nothing had been done */
+            st->user_changed = had_changed;
+            changed = false;
+        }
     }
     lnv_wdtp_drop_draft_(st);
     lnv_wdtp_redraw_(ui, node, st);
     if (changed) {
-        st->user_changed = true;
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         st = lnv_wdtp_state_(ui, node);
         if (st == NULL) return;
