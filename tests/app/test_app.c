@@ -5597,6 +5597,18 @@ static void wait_for_present_cb_(LnvApp *app, const PresentCbSpy_ *spy, uint32_t
     }
 }
 
+/* Until the callback has done what `flag` asks for. */
+static void wait_for_present_flag_(LnvApp *app, const bool *flag)
+{
+    int64_t t0 = lnv_time_now_ns();
+    while (*flag && (lnv_time_now_ns() - t0) < 5000 * LNV_NS_PER_MS) {
+        LNV_CHECK_OK(lnv_app_poll(app, NULL));
+        if (*flag) lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(!*flag);
+}
+
+/* The system can want a frame of its own meanwhile (KI-2107), so the calls are not counted from the requests. */
 static void test_present_callback_api_and_reentrancy(void)
 {
     AppFx f;
@@ -5604,7 +5616,7 @@ static void test_present_callback_api_and_reentrancy(void)
     PresentCbSpy_ spy;
     LnvWindow *w = NULL;
     LnvFrameStats stats[16];
-    uint32_t n_stats, i, wid;
+    uint32_t n_stats, i, wid, calls;
     bool found_match = false;
     memset(&ws, 0, sizeof(ws));
     memset(&spy, 0, sizeof(spy));
@@ -5622,7 +5634,7 @@ static void test_present_callback_api_and_reentrancy(void)
         LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
     }
     wait_for_present_cb_(f.app, &spy, 3u);
-    LNV_CHECK_EQ_U64(spy.calls, 3u);
+    LNV_CHECK(spy.calls >= 3u);
     LNV_CHECK_EQ_U64(spy.last_size, 48u);
     LNV_CHECK_EQ_U64(spy.last_win_id, wid);
     LNV_CHECK_EQ_U64(spy.last_reserved, 0u);
@@ -5647,22 +5659,22 @@ static void test_present_callback_api_and_reentrancy(void)
     spy.clear_in_cb = true;
     lnv_window_request_frame(w);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
-    wait_for_present_cb_(f.app, &spy, 4u);
+    wait_for_present_flag_(f.app, &spy.clear_in_cb);
     LNV_CHECK_OK(spy.reent_res);
-    LNV_CHECK_EQ_U64(spy.calls, 4u);
+    calls = spy.calls;
     lnv_window_request_frame(w);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
     lnv_sleep_ns(30 * LNV_NS_PER_MS);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
-    LNV_CHECK_EQ_U64(spy.calls, 4u);
+    LNV_CHECK_EQ_U64(spy.calls, calls);
 
     /* Re-register and destroy inside callback -> deferred destroy via app->depth, PRECONDITION after. */
     LNV_CHECK_OK(lnv_window_set_present_callback(w, present_cb_spy_, &spy));
     spy.destroy_in_cb = true;
     lnv_window_request_frame(w);
     LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
-    wait_for_present_cb_(f.app, &spy, 5u);
-    LNV_CHECK_EQ_U64(spy.calls, 5u);
+    wait_for_present_flag_(f.app, &spy.destroy_in_cb);
+    LNV_CHECK_EQ_U64(spy.calls, calls + 1u);
     LNV_CHECK_EQ_INT(spy.reent_res, LNV_ERR_PRECONDITION);
 
     fx_destroy(&f);
