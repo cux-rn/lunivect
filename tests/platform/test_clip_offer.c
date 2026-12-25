@@ -138,6 +138,7 @@ static bool offer_fx_begin(OfferFx *f, OfferClip clip)
     memset(f, 0, sizeof(*f));
     if (lnv_tracking_allocator_init(&f->tr, lnv_default_allocator()) != LNV_OK) return false;
     cd.allocator = &f->tr.iface;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;                      /* also in Release */
     hs.user = &f->host;
     if (clip == OFFER_ALL) {
         hs.set_clipboard_data = offer_host_set;

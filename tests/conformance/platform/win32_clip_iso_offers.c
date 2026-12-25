@@ -423,13 +423,18 @@ static int iso_offers_bitmaps_(LnvPlatform *p, const wchar_t *desktop)
         const uint32_t head = kinds[i][0], masks = head == 40u && kinds[i][1] == 3u ? 12u : 0u;
         uint8_t bmp[14u + 124u + 16u + 16u];
         const size_t size = 14u + head + masks + 16u;
-        const unsigned red = kinds[i][1] == 3u ? 0xFF0000u : 0u;
+        /* Not the same as before in the last one: a block that is not written can still have that in it. */
+        const unsigned red = kinds[i][1] != 3u ? 0u : i == 3u ? 0xFFu : 0xFF0000u;
         char want[96];
         IsoOffer o;
         LnvClipboardImage image;
         iso_bmp_(bmp, head, kinds[i][1], size);
         bmp[size - 16u] = 6u;
         if (head >= 108u) bmp[14u + 56u] = 5u;                  /* the color space that it says it has */
+        if (red == 0xFFu) {
+            bmp[14u + 40u] = bmp[14u + 50u] = 0xFFu;
+            bmp[14u + 42u] = bmp[14u + 48u] = 0u;
+        }
         memset(&o, 0, sizeof(o));
         o.bmp = bmp;
         o.bmp_size = size;
