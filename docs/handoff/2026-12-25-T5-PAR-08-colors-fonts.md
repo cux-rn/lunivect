@@ -54,7 +54,7 @@
 
 都有先失败的测试：
 
-- **`FontPicker`：换掉界面的字体以后仍然引用旧字体**。应用用内存里的字体、列表开着（或刚关上，后台线程还在读）时换字体并释放旧的，会读到已经释放的内存。现在 `fonts_version` 变了就等线程停下、放掉全部预览和集合，再重新列字体（`font.other_fonts`）。换字体的那一帧最多等一个字体读完。
+- **`FontPicker`：换掉界面的字体以后仍然引用旧字体**。应用用内存里的字体、列表开着（或刚关上，后台线程还在读）时换字体并释放旧的，会读到已经释放的内存。现在 `lnv_ui_set_fonts` 直接通知控件：等线程停下、放掉全部预览和集合，再重新列字体（`font.other_fonts`，12 种情况）。`lnv_ui_set_fonts` 因此最多等一个字体读完。第一次的改法靠测量时发现字体换了，被折叠或拿下树的控件不测量，仍然会读到；复核时查出，已改。
 - **双向绑定的模型在 `set` 里当场写回的值被当成控件自己写的**：`FontPicker` 显示的和属性不一样，`ColorWell` 按 Esc 会盖掉它（`*_model_answers_at_once`）。模型在 `set` 里关掉弹出层时，`onValueCommitted` 等 `onChange` 发完再发（`well_model_ends_the_choosing`）。旧控件里同样的写法登记为 **KI-2108**。
 - `ColorWell`：`open = true` 因为内存不够被拒绝以后，用户再打开时 `open` 停在 `false`；弹出层被程序销毁以后打不开。
 - **`FontPicker` 上写 `tabIndex = -1` 不起作用**：控件把自己的 `tabIndex` 先写成 −1，应用再写 −1 就不是一次改变。现在 Tab 跳过带 `LNV_UI_NODE_FLAG_FRAME` 的节点，控件不改写自己的 `tabIndex`，应用读回来的就是写进去的（`font.tab_order`）。审查者的补丁是把控件自己的值换成 `INT32_MIN`；没有用它，因为应用会读到这个值。
@@ -62,6 +62,8 @@
 - **打字打到一半时销毁控件会发事件**，绑定的模型也会被写：`ColorPicker` 和 `FontPicker` 都是。销毁一开始整个子树就带上 `LNV_UI_NODE_FLAG_TEARDOWN`，看到它就不当作“离开”（`*.destroyed_while_typing`）。例外：控件在程序自己的弹出层里、销毁的是弹出层的内容时，`lnv_node_destroy` 会先关弹出层，那仍然算离开。这个例外和旧控件里同样的问题登记为 **KI-2125**。
 - 审查者改坏 62 处，原有的用例发现 38 处。只有审查者的探针能发现的 8 处现在都有用例，改坏时失败，还原后通过（`font.destroyed_by_a_task`、`font.closed_in_a_system_font`、`text.font_list.names_outside`、`color.other_finger`、`color.swatches`、`color.well_composing`、`color.semantics`）。**剩下 16 处仍然没有用例会失败**：8 处是多余的保险或只影响快慢；6 处会有差别（正在读时又要了新宽度；后台任务投递失败、交不出去；没有内存时新列表留了下来；看不见的行留住旧集合；很短的 `OS/2` 表）；2 处审查时没有判定（销毁以后还发确认事件；别的线程看光栅化的缓存，要用 TSan）。
 - 这次新写的代码另外改坏 7 处，全部有用例会失败。
+- 最后一轮复核（`367a3cb50`）又查出三处，用审查者的补丁改掉，都有先失败的用例：另一根手指按在透明度条上、而前一根的 `onValueCommitted` 处理函数收起了它时，看不见的透明度会被改（`color.other_finger`）；`ColorWell` 的弹出层被关掉又当场打开，或者模型拒绝关闭时，选的颜色永远不确认（`color.well_opened_again`）；没有内存给行名排版、预览却还在时，整帧作废（`font.drawn_without_memory`）。
+- 上面“没有判定”的 2 处查清了：销毁以后还发确认事件是多余的保险，没有差别；别的线程看光栅化的缓存，`text.font_list.threads` 现在让界面线程同时光栅化，TSan 下能发现。
 - 登记没有修的：**KI-2109**（销毁有焦点的节点时，处理函数把它挂回去；以前就有）、**KI-2124**（没有内存时两处不重试；两种葡萄牙语、两种塞尔维亚文字分不开；先注册 `ColorWell` 再注册 `LNV_WIDGETS_BASIC` 时的两条日志）。
 
 ## 代价

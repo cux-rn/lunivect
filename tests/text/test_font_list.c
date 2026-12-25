@@ -822,6 +822,7 @@ typedef struct FlWorker {
     LnvTextEngine *engine;
     LnvFontCollection *fonts; /* a reference of the thread */
     const FlSystem *sys;
+    LnvAtomicU32 *done;
     uint32_t seed;
 } FlWorker;
 
@@ -834,9 +835,11 @@ static void fl_worker(void *arg)
         lnv_text_layout_destroy(layout);
     }
     lnv_font_collection_release(w->fonts);
+    (void)lnv_atomic_fetch_add_u32(w->done, 1u, LNV_ORDER_RELEASE);
 }
 
-/* What a font picker does: threads lay out with collections that the owner makes, lets go and lists meanwhile. For TSan. */
+/* What a font picker does: threads lay out with collections that the owner makes, lets go and lists meanwhile. The last user of each is
+ * a thread, while the owner draws: it may not look into the rasterizer for files that nobody uses. For TSan. */
 static void test_font_list_threads(void)
 {
     enum { THREADS = 3, ROUNDS = 4 };
@@ -857,8 +860,11 @@ static void test_font_list_threads(void)
             LnvFontCollection *own = fl_own_collection(f.engine);
             LnvTextLayout *mine;
             LnvFontFamilyList *list = NULL;
+            LnvAtomicU32 done;
+            lnv_atomic_store_u32(&done, 0u, LNV_ORDER_RELAXED);
             for (i = 0; i < THREADS; ++i) {
                 w[i].engine = f.engine;
+                w[i].done = &done;
                 w[i].fonts = own;
                 w[i].sys = &sys;
                 w[i].seed = (uint32_t)(i + round);
@@ -871,8 +877,10 @@ static void test_font_list_threads(void)
             LNV_CHECK_OK(lnv_font_family_list_create(own, "ja", &list));
             lnv_font_family_list_destroy(list);
             lnv_font_collection_release(own);
-            fl_rasterize(f.engine, ui);
             lnv_text_layout_destroy(mine);
+            do {
+                fl_rasterize(f.engine, ui);
+            } while (lnv_atomic_load_u32(&done, LNV_ORDER_ACQUIRE) < (uint32_t)THREADS);
             for (i = 0; i < THREADS; ++i) lnv_thread_join(threads[i]);
         }
         fl_rasterize(f.engine, ui);
