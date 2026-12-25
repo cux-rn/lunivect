@@ -47,8 +47,8 @@ LnvWclrHsva_ lnv_wclr_hsva_(LnvColor8 c, LnvWclrHsva_ keep);
 void lnv_wclr_set_host_(LnvUi *ui, LnvNode picker, LnvNode host, LnvResult (*write)(LnvUi *ui, LnvNode host, LnvColor8 color));
 /* LNV_ERR_OUT_OF_MEMORY: it shows what it has shown before. */
 LnvResult lnv_wclr_show_hosted_(LnvUi *ui, LnvNode picker, LnvColor8 color, bool show_alpha);
-/* The popup has closed: no drag goes on, and a text that is still being typed counts, or is dropped. */
-void lnv_wclr_leave_hosted_(LnvUi *ui, LnvNode picker, bool take_text);
+/* The popup has closed: no drag goes on. */
+void lnv_wclr_leave_hosted_(LnvUi *ui, LnvNode picker);
 
 static inline bool lnv_wclr_same_(LnvColor8 a, LnvColor8 b)
 {

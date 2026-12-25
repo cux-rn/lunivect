@@ -26,7 +26,7 @@ typedef struct LnvUiColorWellState_ {
     bool user_changed;           /* since then, by the user */
     bool replaced;               /* ... and the program has put something else in its place */
     bool show_alpha, wants_open;
-    bool own_write;
+    bool own_write;              /* of `color` */
     bool is_open;
     char hex[LNV_WCLR_HEX_BYTES_];   /* for a screen reader */
 } LnvUiColorWellState_;
@@ -57,12 +57,8 @@ static LnvResult lnv_wwell_write_open_(LnvUi *ui, LnvNode node, LnvUiColorWellSt
 {
     LnvResult r;
     if (st->wants_open == open) return LNV_OK;
-    st->own_write = true;
     r = lnv_node_set_bool(ui, node, LNV_PROP_OPEN, open);
-    st = lnv_wwell_state_(ui, node);
-    if (st == NULL) return LNV_ERR_STALE_HANDLE;
-    st->own_write = false;
-    return r;
+    return lnv_wwell_state_(ui, node) != NULL ? r : LNV_ERR_STALE_HANDLE;
 }
 
 /* ==== The popup ============================================================================== */
@@ -88,9 +84,7 @@ static void lnv_wwell_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     (void)lnv_wwell_write_open_(ui, node, st, false);
     st = lnv_wwell_state_(ui, node);
     if (st == NULL || st->is_open) return;
-    lnv_wclr_leave_hosted_(ui, st->swatches.picker, !escaped);
-    st = lnv_wwell_state_(ui, node);
-    if (st == NULL || st->is_open) return;
+    lnv_wclr_leave_hosted_(ui, st->swatches.picker);   /* a text that was being typed has counted when the focus left it */
     tell = !lnv_wclr_same_(st->color, st->base);
     if (escaped) {
         type = LNV_UI_EVENT_CHANGE;
@@ -98,7 +92,7 @@ static void lnv_wwell_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
         st = lnv_wwell_state_(ui, node);
         if (st == NULL) return;
     } else {
-        tell = st->user_changed && (tell || st->replaced);
+        tell = tell || st->replaced;
     }
     st->user_changed = st->replaced = false;
     if (tell) (void)lnv_uiev_dispatch_ext_(ui, node, type, LNV_ROUTING_BUBBLE, NULL);
@@ -331,7 +325,6 @@ static void lnv_wwell_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         if (r == LNV_OK) st->show_alpha = v.u.b;
     } else {
         st->wants_open = v.u.b;
-        if (st->own_write) return;
         if (v.u.b) r = lnv_wwell_open_(ui, self->node, LNV_FOCUS_PROGRAM);
         else lnv_wwell_close_(ui, self->node);
     }

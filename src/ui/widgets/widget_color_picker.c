@@ -985,13 +985,10 @@ LnvResult lnv_wclr_show_hosted_(LnvUi *ui, LnvNode picker, LnvColor8 color, bool
     return r;
 }
 
-void lnv_wclr_leave_hosted_(LnvUi *ui, LnvNode picker, bool take_text)
+void lnv_wclr_leave_hosted_(LnvUi *ui, LnvNode picker)
 {
     LnvUiColorPickerState_ *st = lnv_wclr_state_(ui, picker);
-    if (st == NULL) return;
-    lnv_wclr_end_drag_(ui, st);
-    if (take_text) lnv_wclr_take_text_(ui, picker, st);
-    else (void)lnv_wclr_set_field_(ui, st, lnv_wclr_rgba_(st->is));
+    if (st != NULL) lnv_wclr_end_drag_(ui, st);
 }
 
 /* ==== API ==================================================================================== */

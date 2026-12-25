@@ -204,6 +204,7 @@ static void test_color_keys(void)
         {0xFF0000u, 0u, false, true, "+rr", "#FF5500", LNV_WCLR_HUE_, 2u, 2u},
         /* the opacity */
         {0xFF0000u, 0u, true, false, "++<", "#FF0000FC", LNV_WCLR_OPACITY_, 1u, 1u},
+        {0xFF0000u, 0u, true, false, "++<<", "#FF0000FA", LNV_WCLR_OPACITY_, 2u, 2u},   /* 98 %, not 1 % less than FC */
         {0xFF0000u, 0u, true, false, "++ll", "#FF0000CC", LNV_WCLR_OPACITY_, 2u, 2u},
         {0xFF0000u, 0u, true, false, "++NNNP", "#FF0000CC", LNV_WCLR_OPACITY_, 4u, 4u},
         {0xFF0000u, 0u, true, false, "++H", "#FF000000", LNV_WCLR_OPACITY_, 1u, 1u},
@@ -521,6 +522,14 @@ static void test_color_program(void)
     LNV_CHECK_OK(lnv_node_clear(f.ui, f.node, LNV_PROP_COLOR));
     PK_CHECK_STR(cw_text(&f, f.node), "#000000");
     LNV_CHECK_NEAR(pk_info(&f, f.node, LNV_WCLR_SATURATION_).base.value, 100.0f, 0.0f);
+    /* So dark that there is no other hue near it: not lost when only the opacity is another one. */
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, f.node, LNV_PROP_COLOR, cw_rgb(0x020000u)));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    cw_do(&f, "+>>>>>");
+    LNV_CHECK_NEAR(pk_info(&f, f.node, LNV_WCLR_HUE_).base.value, 5.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, f.node, LNV_PROP_COLOR, lnv_color8(2u, 0u, 0u, 0x80u)));
+    LNV_CHECK_NEAR(pk_info(&f, f.node, LNV_WCLR_HUE_).base.value, 5.0f, 0.0f);
+    CW_CHECK_COUNTS(0u, 0u);
     pk_close(&f);
 }
 
@@ -812,7 +821,7 @@ static void cw_check_plane(PkUi *f, float hue, int line)
             c.s = ((float)x + 0.5f) / r.w;
             c.v = 1.0f - ((float)y + 0.5f) / r.h;
             c.a = 1.0f;
-            if (y < 14 && x > (int32_t)r.w - 14) continue;   /* the handle is there: the colour is a pure one */
+            if (y < 14 && (x > (int32_t)r.w - 14 || x < 14)) continue;   /* the handle: the colour is a pure one, or white */
             want = lnv_wclr_rgba_(c);
             d = abs((int32_t)p[0] - want.r);
             if (d > worst) worst = d;
@@ -856,6 +865,14 @@ static void test_color_plane(void)
     cw_check_plane(&f, 270.0f, __LINE__);
     pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x, at.y);
     LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    /* Nothing else changes with the hue of white, not even the text. */
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, f.node, LNV_PROP_COLOR, cw_rgb(0xFFFFFFu)));
+    pk_step(&f);
+    pk_draw(&f);
+    at = cw_at(&f, f.node, LNV_WCLR_HUE_, 0.25f, 0.0f);
+    pk_pointer(&f, LNV_EVENT_POINTER_DOWN, at.x, at.y);
+    pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x, at.y);
+    cw_check_plane(&f, 90.0f, __LINE__);
 
     /* Drawing the same again allocates nothing. */
     cw_set_swatches(&f, f.node, 12u);
@@ -1079,12 +1096,17 @@ static void test_well_text(void)
     CW_CHECK_WELL("#0000FF", false, 5u, 2u);
     LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
     cw_do(&f, "s++");
+    cw_type(&f, "0f0");
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, false));
+    CW_CHECK_WELL("#00FF00", false, 6u, 3u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    cw_do(&f, "s++");
     cw_type(&f, "00");
     LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, false));
-    CW_CHECK_WELL("#0000FF", false, 5u, 2u);
+    CW_CHECK_WELL("#00FF00", false, 6u, 3u);
     LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
     cw_do(&f, "s");
-    PK_CHECK_STR(cw_text(&f, picker), "#0000FF");
+    PK_CHECK_STR(cw_text(&f, picker), "#00FF00");
     pk_close(&f);
 }
 
