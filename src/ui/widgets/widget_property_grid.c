@@ -127,48 +127,6 @@ static LnvWidgetClassId lnv_wpg_editor_kind_for_(const LnvPropertyEntry *e)
     return 0u;
 }
 
-static int lnv_wpg_hex_digit_(char c)
-{
-    if (c >= '0' && c <= '9') return (int)(c - '0');
-    if (c >= 'a' && c <= 'f') return 10 + (int)(c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (int)(c - 'A');
-    return -1;
-}
-
-static bool lnv_wpg_parse_hex_color_(const char *s, size_t len, LnvColor8 *out)
-{
-    uint8_t d[8];
-    size_t i;
-    if (s == NULL || out == NULL) return false;
-    if (len > 0u && s[0] == '#') {
-        s++;
-        len--;
-    }
-    if (len != 3u && len != 6u && len != 8u) return false;
-    for (i = 0u; i < len; ++i) {
-        int v = lnv_wpg_hex_digit_(s[i]);
-        if (v < 0) return false;
-        d[i] = (uint8_t)v;
-    }
-    if (len == 3u) {
-        out->r = (uint8_t)(d[0] * 17u);
-        out->g = (uint8_t)(d[1] * 17u);
-        out->b = (uint8_t)(d[2] * 17u);
-        out->a = 255u;
-    } else if (len == 6u) {
-        out->r = (uint8_t)((d[0] << 4) | d[1]);
-        out->g = (uint8_t)((d[2] << 4) | d[3]);
-        out->b = (uint8_t)((d[4] << 4) | d[5]);
-        out->a = 255u;
-    } else {
-        out->r = (uint8_t)((d[0] << 4) | d[1]);
-        out->g = (uint8_t)((d[2] << 4) | d[3]);
-        out->b = (uint8_t)((d[4] << 4) | d[5]);
-        out->a = (uint8_t)((d[6] << 4) | d[7]);
-    }
-    return true;
-}
-
 static LnvResult lnv_wpg_resolve_(const LnvUi *ui, LnvNode node, LnvUiPropertyGridState_ **out_st,
                                   const LnvUiNode_ **out_n);
 
@@ -1583,7 +1541,7 @@ static void lnv_wpg_commit_editor_(LnvUi *ui, LnvNode pg_node, bool close_after,
             size_t tlen = (tv.u.str.ptr != NULL) ? tv.u.str.len : 0u;
             if (etype == LNV_VALUE_COLOR) {
                 LnvColor8 col;
-                if (lnv_wpg_parse_hex_color_(tptr, tlen, &col)) {
+                if (lnv_w_parse_hex_color_(tptr, tlen, &col)) {
                     out_v.type = LNV_VALUE_COLOR;
                     out_v.u.color = col;
                     have_val = true;

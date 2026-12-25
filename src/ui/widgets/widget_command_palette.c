@@ -155,11 +155,6 @@ static uint32_t lnv_wcp_decode_cp_(const char *s, size_t len, size_t pos, size_t
     return 0xFFFFFFFFu;
 }
 
-static uint32_t lnv_wcp_fold_cp_(uint32_t cp)
-{
-    return (cp >= 'A' && cp <= 'Z') ? (cp + ('a' - 'A')) : cp;
-}
-
 static bool lnv_wcp_is_lower_ascii_(unsigned char c) { return c >= 'a' && c <= 'z'; }
 static bool lnv_wcp_is_upper_ascii_(unsigned char c) { return c >= 'A' && c <= 'Z'; }
 
@@ -211,7 +206,7 @@ static bool lnv_wcp_token_match_(const char *tok, size_t tok_len,
         size_t nt = tp;
         uint32_t cp = lnv_wcp_decode_cp_(tok, tok_len, tp, &nt);
         if (cp == 0xFFFFFFFFu) return false;
-        tok_cps[tok_n++] = lnv_wcp_fold_cp_(cp);
+        tok_cps[tok_n++] = lnv_w_fold_cp_(cp);
         tp = nt;
     }
     if (tok_n == 0u) return false;
@@ -219,13 +214,13 @@ static bool lnv_wcp_token_match_(const char *tok, size_t tok_len,
     /* Pass 1: contiguous codepoint substring match (earliest word-boundary hit wins). */
     while (ci < cand_len) {
         size_t next_ci = ci;
-        uint32_t c0 = lnv_wcp_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, ci, &next_ci));
+        uint32_t c0 = lnv_w_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, ci, &next_ci));
         if (c0 == tok_cps[0]) {
             size_t scan = next_ci;
             uint32_t k = 1u;
             while (k < tok_n && scan < cand_len) {
                 size_t ns = scan;
-                uint32_t ck = lnv_wcp_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, scan, &ns));
+                uint32_t ck = lnv_w_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, scan, &ns));
                 if (ck != tok_cps[k]) break;
                 scan = ns;
                 k++;
@@ -265,7 +260,7 @@ static bool lnv_wcp_token_match_(const char *tok, size_t tok_len,
         ci = 0u;
         while (ti < tok_n && ci < cand_len) {
             size_t next_ci = ci;
-            uint32_t cc = lnv_wcp_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, ci, &next_ci));
+            uint32_t cc = lnv_w_fold_cp_(lnv_wcp_decode_cp_(cand, cand_len, ci, &next_ci));
             if (cc == tok_cps[ti]) {
                 uint32_t cp_bytes = (uint32_t)(next_ci - ci);
                 if (!got_first) {

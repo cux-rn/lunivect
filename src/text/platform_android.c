@@ -990,6 +990,44 @@ const LnvAndFontEntry_ *lnv_and_fonts_table_match_family_(const LnvAndFontsTable
     return NULL;
 }
 
+/* "NotoSansCJK-Regular.ttc" as "Noto Sans CJK": without the spaces it is what and_norm_stem_ makes of both. */
+static void and_name_of_file_(const char *filename, char *out, size_t cap)
+{
+    size_t i, o = 0u;
+    for (i = 0u; filename[i] != '\0'; ++i) {
+        unsigned char c = (unsigned char)filename[i];
+        if (c == '-' || c == '_' || c == '.') break;
+        if (i > 0u && isupper(c) &&
+            (!isupper((unsigned char)filename[i - 1u]) || islower((unsigned char)filename[i + 1u])) && o + 1u < cap) {
+            out[o++] = ' ';
+        }
+        if (o + 1u >= cap) break;
+        out[o++] = (char)c;
+    }
+    out[o] = '\0';
+}
+
+/* The families that have a name, and those that are only found by the names of their files. */
+LnvResult lnv_and_fonts_table_list_families_(const LnvAndFontsTable_ *tbl, LnvFontFamilyList *list)
+{
+    uint32_t i, k;
+    for (i = 0u; i < tbl->family_count; ++i) {
+        const LnvAndFontFamily_ *fam = &tbl->families[i];
+        LnvResult r = LNV_OK;
+        if (!fam->is_fallback && fam->name[0] != '\0') {
+            if (fam->font_count > 0u) r = lnv_text_family_list_add_(list, fam->name, NULL, 0u);
+        } else {
+            for (k = 0u; r == LNV_OK && k < fam->font_count; ++k) {
+                char name[LNV_TEXT_FAMILY_NAME_CAP];
+                and_name_of_file_(tbl->fonts[fam->first_font + k].filename, name, sizeof(name));
+                r = lnv_text_family_list_add_(list, name, NULL, 0u);
+            }
+        }
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+
 typedef struct AndFbCandidate_ {
     const LnvAndFontEntry_ *entry;
     int score;
@@ -1177,15 +1215,10 @@ typedef void (*AndUbrkSetTextFn_)(struct AndUBreakIterator_ *, const uint16_t *,
 typedef int32_t (*AndUbrkNextFn_)(struct AndUBreakIterator_ *);
 typedef void (*AndUbrkCloseFn_)(struct AndUBreakIterator_ *);
 
-typedef struct AndCachedFile_ {
-    uint64_t path_hash;
-    LnvTextBlob_ *blob;
-} AndCachedFile_;
-
 struct LnvTextPlat_ {
     const LnvAllocator *alloc;
     LnvMutex lock;
-    AndCachedFile_ *files;
+    LnvTextCachedFile_ *files;
     uint32_t file_count;
     uint32_t file_cap;
 
@@ -1408,14 +1441,14 @@ static bool and_load_blob_by_path_(LnvTextPlat_ *plat, const LnvAllocator *alloc
     if (winner == NULL) {
         if (plat->file_count == plat->file_cap) {
             uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
-            size_t ob = (size_t)plat->file_cap * sizeof(AndCachedFile_);
+            size_t ob = (size_t)plat->file_cap * sizeof(LnvTextCachedFile_);
             size_t nb = 0u;
-            if (nc > plat->file_cap && !lnv_mul_overflow_size((size_t)nc, sizeof(AndCachedFile_), &nb)) {
-                AndCachedFile_ *na = (AndCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(AndCachedFile_));
+            if (nc > plat->file_cap && !lnv_mul_overflow_size((size_t)nc, sizeof(LnvTextCachedFile_), &nb)) {
+                LnvTextCachedFile_ *na = (LnvTextCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                 if (na != NULL) {
                     if (plat->files != NULL && ob > 0u) {
                         memcpy(na, plat->files, ob);
-                        lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(AndCachedFile_));
+                        lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                     }
                     plat->files = na;
                     plat->file_cap = nc;
@@ -1455,14 +1488,14 @@ static void and_cache_blob_by_path_(LnvTextPlat_ *plat, const LnvAllocator *allo
     }
     if (plat->file_count == plat->file_cap) {
         uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
-        size_t ob = (size_t)plat->file_cap * sizeof(AndCachedFile_);
+        size_t ob = (size_t)plat->file_cap * sizeof(LnvTextCachedFile_);
         size_t nb = 0u;
-        if (nc > plat->file_cap && !lnv_mul_overflow_size((size_t)nc, sizeof(AndCachedFile_), &nb)) {
-            AndCachedFile_ *na = (AndCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(AndCachedFile_));
+        if (nc > plat->file_cap && !lnv_mul_overflow_size((size_t)nc, sizeof(LnvTextCachedFile_), &nb)) {
+            LnvTextCachedFile_ *na = (LnvTextCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
             if (na != NULL) {
                 if (plat->files != NULL && ob > 0u) {
                     memcpy(na, plat->files, ob);
-                    lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(AndCachedFile_));
+                    lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                 }
                 plat->files = na;
                 plat->file_cap = nc;
@@ -1738,8 +1771,8 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
         lnv_text_blob_release_(plat->files[i].blob);
     }
     if (plat->files != NULL) {
-        lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(AndCachedFile_),
-                 LNV_TEXT_ALIGNOF(AndCachedFile_));
+        lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(LnvTextCachedFile_),
+                 LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
     }
     if (plat->libicu_h != NULL) {
         (void)dlclose(plat->libicu_h);
@@ -1751,6 +1784,20 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
     }
     lnv_mutex_destroy(&plat->lock);
     lnv_free(alloc, plat, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+}
+
+LnvResult lnv_text_plat_list_families_(LnvTextPlat_ *plat, const char *lang, LnvFontFamilyList *list)
+{
+    (void)lang; /* the table has no names in languages */
+    if (plat == NULL || !plat->has_fonts_tbl) return LNV_ERR_IO;
+    return lnv_and_fonts_table_list_families_(&plat->fonts_tbl, list);
+}
+
+void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine)
+{
+    lnv_mutex_lock(&plat->lock);
+    plat->file_count = lnv_text_trim_files_(engine, plat->files, plat->file_count);
+    lnv_mutex_unlock(&plat->lock);
 }
 
 bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,

@@ -655,7 +655,7 @@ LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const L
 | Home、End | 饱和度 0、100% | 两端 | 第一个、最后一个 |
 | 回车、空格 | — | — | 选这个颜色 |
 
-- 拖动时每次变化发 `onChange`，松开发一次 `onValueCommitted`；键盘每一步两个都发，和 `Slider` 相同。拖动中按 Esc 回到按下时的颜色。
+- 拖动时每次变化发 `onChange`，松开发一次 `onValueCommitted`；键盘每一步两个都发，和 `Slider` 相同。拖动中按 Esc 回到按下时的颜色。拖动中控件被停用，或者程序把 `showAlpha` 改成假时，已经改掉的留着，照样确认一次：停用时在下一次更新里（框架取消拖动），`showAlpha` 时在松开时。另一根手指接着拖别的滑块时，前一根的先确认。
 - 十六进制接受 `#RGB`、`#RRGGBB`，`showAlpha` 时还有 `#RRGGBBAA`，`#` 可以省略。回车或失去焦点时确认，写错就恢复原来的文字。读十六进制的函数从 `PropertyGrid` 挪到 `widget_common.c`，两处共用。
 
 ### 8.5 `ColorWell`
@@ -741,7 +741,7 @@ LNV_API bool lnv_font_face_is_symbol(const LnvFontFace *face);
 | Android | 引擎已经读好的 `fonts.xml` 表：有名字的字族，加上只能按文件名找的那些 | 在内存里，没有测 | 表建好后只读 |
 | 桩 | 只有应用的字体 | — | 可以 |
 
-- `name` 必须能找回同一个字体，所以各后端给的是自己能匹配的名字：Windows 是英文名；Linux 是第一个 `FC_FAMILY`，现有的匹配只认它；Android 是表里的名字，不是字体文件里写的。
+- `name` 必须能找回同一个字体，所以各后端给的是自己能匹配的名字：Windows 是英文名；Linux 也是英文名，没有英文名时是第一个 `FC_FAMILY`（起草时匹配只认第一个，修好 KI-2120 以后任何一个名字都能匹配）；Android 是表里的名字，不是字体文件里写的。
 - 297 个里有 21 个另有中文名（`Microsoft YaHei` / `微软雅黑`）。文档里存英文名，换一台语言不同的电脑也能打开；列表显示和筛选两个都用。
 - 等宽、符号这些性质不放进列表：实测全部问一遍要 61 ms，是列名字的一百多倍。符号字体在加载之后判断，不用再读文件：有 (3,0) 字符表，或 PANOSE 的族类是 5。实测和 DirectWrite 的 `IsSymbolFont` 一致：同样的 12 个字族，不多不少。
 - `fontFamily` 属性是一个列表（`"A, B"`），名字里有逗号或等于 `serif` 这类通用名时要加引号。总是写成 `"\"名字\""` 就不会错；297 个里没有带引号的名字。
@@ -774,14 +774,22 @@ LNV_API bool lnv_font_face_is_symbol(const LnvFontFace *face);
 ```c
 typedef struct LnvWcbExtra_ {
     void *user;
+    /* Instead of the items of the box. The text stays until the next lnv_wcb_set_extra_. */
+    uint32_t (*count)(void *user);
+    const char *(*text)(void *user, uint32_t index, size_t *out_len);
     /* Instead of the prefix comparison. */
     bool (*matches)(void *user, uint32_t index, const char *typed, size_t len);
-    /* Instead of the Text in a row: a node that the owner draws. */
+    /* Instead of the Text in a row: a node that the owner draws. `index` UINT32_MAX: the row shows nothing now. */
     LnvResult (*row_create)(void *user, LnvUi *ui, LnvNode *out_node);
     void (*row_bind)(void *user, LnvUi *ui, LnvNode node, uint32_t index);
+    void (*before_open)(void *user, LnvUi *ui);   /* not while the user is typing */
+    void (*open_changed)(void *user, LnvUi *ui, bool open);
 } LnvWcbExtra_;
-LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra);
+/* `index`: the chosen item. Call it again when the items are others. */
+LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra, int32_t index);
 ```
+
+（实现时加的：`count` 和 `text`，因为给 `ComboBox` 设 `items` 要把所有名字再复制一份，应用的事件里还会看到它；`before_open` 用来重新列字体，`open_changed` 用来开始和放掉预览。）
 
 - 筛选：`name` 或 `local_name` 里任意位置出现打的字，不分大小写。`ComboBox` 现在只比开头，`Yahei` 找不到 `Microsoft YaHei`。大小写折叠用 `CommandPalette` 已有的函数，挪到 `widget_common.c`。
 - 行里的节点是 `Canvas`，画自己的排版结果。普通的 `Text` 不行：它总是用整个界面的字体集合，字体就留在引擎里了。
@@ -797,6 +805,9 @@ LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra
 - 键盘、触摸、Esc 都和可以筛选的 `ComboBox` 相同。
 - `family` 不在这台电脑上：照样显示名字，不清空也不改写，打开别人的文档不会丢掉设置。
 - 每行高 32 DIP，字太高的字体按行裁剪，不缩小。
+- 这台电脑没有的 `family` 排在列表最前面，选了别的以后还能选回来；下次打开列表时去掉。
+- 读屏看到的是里面的 `ComboBox`（`accessibleName` 等交给它），`FontPicker` 自己的节点不在语义树里（`LNV_UI_NODE_FLAG_FRAME`）。
+- `lang` 改变时，或者设 `family` 时还没有挂到有 `lang` 的地方：下一帧换成那种语言的名字。
 - 列表在每次打开时重新列。Windows 的字体集合在引擎创建时取一次，程序运行中新装的字体要重启才有，匹配也是如此。
 
 没有控件专用的 C 函数。
@@ -805,7 +816,7 @@ LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra
 
 ### 10.1 事件
 
-- 只有用户操作才发事件；程序写属性、调用函数都不发。
+- 只有用户操作才发事件；程序写属性、调用函数都不发。销毁也不发：打了一半的字跟着控件一起没了，不写进绑定的模型（还有一个例外，见 KI-2125 第 3 点）。
 - 处理函数里可以销毁节点、关闭弹出层、改属性。每次派发之后都重新取节点和状态。
 - 弹出层和里面的子控件（日历、时间框、颜色面板、`ComboBox`、输入框）的事件不冒到应用；应用只收到外面那个控件的。
 - 写入属性时不发自己的通知（现有的 `internal_prop_write` 办法）。
@@ -892,18 +903,20 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 
 | 部分 | 预算 | 实测（2026-12-25，链接映射） |
 |---|---|---|
-| 有界面、但不注册任何一个控件的程序 | **约 1 KB** | `hello-ui.exe` 大了 1.5 KB |
+| 有界面、但不注册任何一个控件的程序 | **约 1 KB** | `hello-ui.exe` 大了 2 KB：日期 1.5 KB，颜色和字体 0.5 KB |
 | Core 日期和写法 | 6 KB，各函数用到才链接 | 6.6 KB |
 | Platform 的写法 | 4 KB，调用了才链接 | 9.8 KB，另有界面里存写法的 1.8 KB |
-| 列出字族 | 3 KB | |
+| 列出字族 | 3 KB | 6.1 KB |
 | `Calendar` | 24 KB | 20.8 KB |
 | `DateTimePicker` | 24 KB，加 `Calendar` | 26.6 KB |
-| `ColorPicker` | 20 KB，加 `TextField` | |
-| `ColorWell` | 8 KB，加 `ColorPicker` | |
-| `FontPicker` | 11 KB，加 `ComboBox` | |
-| 五个全部注册 | **约 100 KB**，另外是它们带上的 `ComboBox`、`ListView`、`TextField` | |
+| `ColorPicker` | 20 KB，加 `TextField` | 19.5 KB |
+| `ColorWell` | 8 KB，加 `ColorPicker` | 5.0 KB |
+| `FontPicker` | 11 KB，加 `ComboBox` | 12.4 KB |
+| 五个全部注册 | **约 100 KB**，另外是它们带上的 `ComboBox`、`ListView`、`TextField` | 97 KB，含 Core 日期和列出字族 |
 
-实测里超过预算的有三项。Platform 的写法超得最多：把系统的格式文字转成 §3.1 的记号，再逐个核对名字，起草时没有算进去；只有调用 `lnv_app_set_date_language` 的程序才有这一份。`hello-ui` 加上两个日期控件和系统的写法，`.exe` 一共大 74 KB。
+列出字族超出一倍：按读者的语言选名字（语言、地区、简繁）和从应用自己的字体文件里读本地名字，起草时没有算进去，只有用到 `FontPicker` 或者调用 `lnv_font_family_list_create` 的程序才有。`FontPicker` 多出的是预览换集合、取消和没有线程时的那一条路。`ComboBox` 开了内部的口子，但取条目的两个函数不再到处内联，反而小了 1.4 KB。
+
+日期那一半超过预算的有三项。Platform 的写法超得最多：把系统的格式文字转成 §3.1 的记号，再逐个核对名字，起草时没有算进去；只有调用 `lnv_app_set_date_language` 的程序才有这一份。`hello-ui` 加上两个日期控件和系统的写法，`.exe` 一共大 74 KB。
 
 0 做不到，差在现有的登记方式上：`ui_registry.c` 有一张所有内置控件和属性的名字表，每个有界面的程序都带着。5 个控件、15 个新属性名是 20 项，约 520 字节；8 段内置文字约 140 字节；App 里的几个判断和 Windows 上补发的事件约 200 字节。没有新事件，没有新主题规则。每个 `LnvUi` 在堆上多 136 字节（文字的覆写表和写法的指针）。要到 0 得让名字表按控件拆开，那会改动每个控件的登记，不放在这里。
 

@@ -1,0 +1,22 @@
+{
+  "name": "FontPicker",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "combo_box" },
+  "properties": [
+    { "name": "family", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "The chosen font family (two-way bindable): LnvFontFamilyInfo::name, which does not depend on the language. Empty = none. One that this computer does not have is shown and kept. In fontFamily write it in quotation marks, because that is a list." },
+    { "name": "placeholder", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "Text shown when no family is chosen." },
+    { "name": "maxDropdownHeight", "type": "Length", "default": "280dp", "affects": ["measure"], "bindable": true, "doc": "Maximum height of the list in DIP." },
+    { "name": "open", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the list is open (two-way bindable)." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when the user has chosen another family, not while the arrow keys move through the open list." },
+    { "name": "onValueCommitted", "args": null, "routing": "bubble", "doc": "Raised after onChange: every choice is one step to undo." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+}

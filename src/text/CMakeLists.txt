@@ -4,6 +4,7 @@
 set(LNV_TEXT_SOURCES
     text_engine.c
     font_match.c
+    font_list.c
     boundaries.c
     layout.c
     caret.c

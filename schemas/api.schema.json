@@ -17258,6 +17258,30 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_font_family_list_create",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang, LnvFontFamilyList **out_list);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_font_family_list_count",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API uint32_t lnv_font_family_list_count(const LnvFontFamilyList *list);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_font_family_list_get",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API LnvResult lnv_font_family_list_get(const LnvFontFamilyList *list, uint32_t index, LnvFontFamilyInfo *out_info);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_font_family_list_destroy",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API void lnv_font_family_list_destroy(LnvFontFamilyList *list);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_font_face_metrics",
           "header": "lunivect/text.h",
           "signature": "LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);",
@@ -17274,6 +17298,12 @@
           "header": "lunivect/text.h",
           "signature": "LNV_API const char *lnv_font_face_family(const LnvFontFace *face);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_font_face_is_symbol",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API bool lnv_font_face_is_symbol(const LnvFontFace *face);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_text_layout_create",
@@ -17426,6 +17456,21 @@
           "name": "LnvFontCollectionDesc",
           "header": "lunivect/text.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvFontFamilyList",
+          "header": "lunivect/text.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFontFamilyFlags",
+          "header": "lunivect/text.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFontFamilyInfo",
+          "header": "lunivect/text.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvFontStyle",
@@ -17587,10 +17632,22 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS",
+          "header": "lunivect/text.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_TEXT_MAX_FONT_BYTES",
           "header": "lunivect/text.h",
           "value": "(256u << 20)",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_FONT_FAMILY_APP",
+          "header": "lunivect/text.h",
+          "value": "0x1u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_FONT_STYLE_NORMAL",
@@ -18931,6 +18988,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_color_picker_set_swatches",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const LnvColor8 *colors, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_text_area_set_text",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);",
@@ -19321,6 +19384,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_register_widget_color_picker",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_color_picker(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_register_widget_color_well",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_color_well(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_column",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);",
@@ -19360,6 +19435,12 @@
           "name": "lnv_ui_register_widget_dock_space",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_register_widget_font_picker",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);",
           "stability": "experimental"
         },
         {
@@ -22142,6 +22223,36 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_SATURATION",
+          "header": "lunivect/ui.h",
+          "value": "15u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_BRIGHTNESS",
+          "header": "lunivect/ui.h",
+          "value": "16u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_HUE",
+          "header": "lunivect/ui.h",
+          "value": "17u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_OPACITY",
+          "header": "lunivect/ui.h",
+          "value": "18u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_HEX_COLOR",
+          "header": "lunivect/ui.h",
+          "value": "19u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
@@ -22379,6 +22490,12 @@
           "name": "LNV_CALENDAR_DAY_RANGE_END",
           "header": "lunivect/ui_pickers.h",
           "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLOR_PICKER_MAX_SWATCHES",
+          "header": "lunivect/ui_pickers.h",
+          "value": "64u",
           "stability": "experimental"
         },
         {
@@ -22883,6 +23000,24 @@
           "name": "LNV_WIDGET_DATE_TIME_PICKER",
           "header": "lunivect/ui_widgets.h",
           "value": "47u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_COLOR_PICKER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "48u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_COLOR_WELL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "49u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_FONT_PICKER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "50u",
           "stability": "stable"
         },
         {
@@ -23945,6 +24080,24 @@
           "name": "LNV_PROP_SHOW_SECONDS",
           "header": "lunivect/ui_widgets.h",
           "value": "177u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_COLOR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "178u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_ALPHA",
+          "header": "lunivect/ui_widgets.h",
+          "value": "179u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FAMILY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "180u",
           "stability": "stable"
         },
         {

@@ -4,6 +4,8 @@
  */
 #include "gallery_pages.h"
 
+#include "lunivect/ui_pickers.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -595,6 +597,40 @@ static void gal_build_range_page(LnvGalleryState *st, LnvNode page)
     }
 }
 
+/* What an editor offers for a drawing: two buttons that open the panel, the panel itself, and the fonts. */
+static void gal_build_colors_and_fonts(LnvUi *ui, LnvNode page)
+{
+    static const LnvColor8 swatches[6] = {
+        {15u, 23u, 42u, 255u}, {239u, 68u, 68u, 255u}, {234u, 179u, 8u, 255u}, {34u, 197u, 94u, 255u}, {59u, 130u, 246u, 255u}, {168u, 85u, 247u, 128u},
+    };
+    LnvNode c_body = {0u}, row = {0u}, n = {0u};
+    uint32_t i;
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "ColorWell, ColorPicker & FontPicker", &c_body));
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f);
+        for (i = 0u; i < 2u; ++i) {
+            if (lnv_node_create(ui, LNV_WIDGET_COLOR_WELL, &n) != LNV_OK) break;
+            (void)lnv_node_set_bool(ui, n, LNV_PROP_SHOW_ALPHA, i == 1u);
+            (void)lnv_node_set_color(ui, n, LNV_PROP_COLOR, i == 0u ? swatches[1] : swatches[5]);
+            (void)lnv_color_picker_set_swatches(ui, n, swatches, 6u);
+            (void)lnv_node_append(ui, row, n);
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_FONT_PICKER, &n) == LNV_OK) {
+            (void)lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(220.0f));
+            (void)lnv_node_set_string(ui, n, LNV_PROP_PLACEHOLDER, "Font");
+            (void)lnv_node_append(ui, row, n);
+        }
+        (void)lnv_node_append(ui, c_body, row);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_COLOR_PICKER, &n) == LNV_OK) {
+        (void)lnv_node_set_bool(ui, n, LNV_PROP_SHOW_ALPHA, true);
+        (void)lnv_node_set_color(ui, n, LNV_PROP_COLOR, swatches[4]);
+        (void)lnv_color_picker_set_swatches(ui, n, swatches, 6u);
+        (void)lnv_node_set_enum(ui, n, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START);
+        (void)lnv_node_append(ui, c_body, n);
+    }
+}
+
 static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
 {
     LnvUi *ui = st->ui;
@@ -676,6 +712,7 @@ static void gal_build_input_page(LnvGalleryState *st, LnvNode page)
         (void)lnv_node_set_enum(ui, cal, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START);
         (void)lnv_node_append(ui, c_body, cal);
     }
+    gal_build_colors_and_fonts(ui, page);
 }
 
 static void gal_build_media_page(LnvGalleryState *st, LnvNode page)
@@ -1902,6 +1939,8 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
     r = lnv_ui_register_builtin_widgets(
         ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO);
     if (r == LNV_OK) r = lnv_ui_register_widget_date_time_picker(ui); /* with Calendar; not in any of the groups */
+    if (r == LNV_OK) r = lnv_ui_register_widget_color_well(ui);       /* with ColorPicker */
+    if (r == LNV_OK) r = lnv_ui_register_widget_font_picker(ui);
     if (r != LNV_OK) return r;
 
     /* Create procedural 64x32 RGBA test pattern for the Image page. */

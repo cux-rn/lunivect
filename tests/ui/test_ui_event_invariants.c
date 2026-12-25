@@ -9,6 +9,7 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
 #include "ui_internal.h"
 
@@ -47,6 +48,7 @@ typedef struct InvEnv_ {
     uint32_t cb_calls;
     uint32_t cb_budget;
     bool in_reentrant_burst;
+    bool pickers;   /* also ColorPicker, ColorWell and FontPicker */
 } InvEnv_;
 
 static bool inv_is_live_(const LnvUi *ui, LnvNode h)
@@ -227,6 +229,9 @@ static LnvNode inv_spawn_widget_(InvEnv_ *e, LnvNode parent, bool attach_cbs)
         LNV_WIDGET_COLUMN,
         LNV_WIDGET_COMBO_BOX,
         LNV_WIDGET_TEXT_AREA,
+        LNV_WIDGET_COLOR_PICKER, /* from here on only with `pickers`: the other seeds stay what they were */
+        LNV_WIDGET_COLOR_WELL,
+        LNV_WIDGET_FONT_PICKER,
     };
     static const LnvUiEventType k_ev_types[] = {
         LNV_UI_EVENT_POINTER_DOWN,
@@ -240,7 +245,7 @@ static LnvNode inv_spawn_widget_(InvEnv_ *e, LnvNode parent, bool attach_cbs)
         LNV_UI_EVENT_TEXT_INPUT,
     };
     LnvNode n = {0u};
-    uint32_t cls = k_classes[inv_u32_(&e->rng, (uint32_t)(sizeof(k_classes) / sizeof(k_classes[0])))];
+    uint32_t cls = k_classes[inv_u32_(&e->rng, (uint32_t)(sizeof(k_classes) / sizeof(k_classes[0])) - (e->pickers ? 0u : 3u))];
     if (lnv_node_create(e->ui, cls, &n) != LNV_OK) return n;
     (void)lnv_node_set_float(e->ui, n, LNV_PROP_WIDTH, 40.0f + (float)inv_u32_(&e->rng, 180u));
     (void)lnv_node_set_float(e->ui, n, LNV_PROP_HEIGHT, 24.0f + (float)inv_u32_(&e->rng, 80u));
@@ -284,6 +289,8 @@ static bool inv_env_init_(InvEnv_ *e, uint64_t seed)
     if (lnv_ui_create(e->ctx, &ud, &e->ui) != LNV_OK) return false;
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(
         e->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_ui_register_widget_color_well(e->ui));   /* with ColorPicker */
+    LNV_CHECK_OK(lnv_ui_register_widget_font_picker(e->ui));
     return true;
 }
 
@@ -325,13 +332,14 @@ static void test_ui_event_dispatch_fuzz(void)
         0x0F1E2D3C4B5A6978ULL,
     };
     uint32_t trial;
-    for (trial = 0u; trial < 9u; ++trial) {
+    for (trial = 0u; trial < 18u; ++trial) {
         InvEnv_ env;
         LnvNode col = {0u};
         int64_t ts = 1000 * LNV_NS_PER_MS;
         uint32_t step, i;
 
-        LNV_CHECK(inv_env_init_(&env, k_seeds[trial]));
+        LNV_CHECK(inv_env_init_(&env, k_seeds[trial % 9u]));
+        env.pickers = trial >= 9u;
         LNV_CHECK_OK(lnv_node_create(env.ui, LNV_WIDGET_COLUMN, &col));
         LNV_CHECK_OK(lnv_node_append(env.ui, lnv_ui_root(env.ui), col));
         for (i = 0u; i < 16u; ++i) {

@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
+#include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
 #include "ui_internal.h"
 
@@ -351,6 +352,16 @@ static void matrix_exercise_widget_mutators_(LnvUi *ui, LnvNode root, LnvWidgetC
                 sp.text_len = 4u;
                 sp.link_id = 1u;
                 (void)lnv_rich_text_set_spans(ui, w, &sp, 1u);
+            } else if (cid == LNV_WIDGET_COLOR_PICKER) {
+                /* The brightness, as a screen reader changes it (another hue leaves black as it is): onChange destroys `w`. */
+                memset(&v, 0, sizeof(v));
+                v.type = LNV_VALUE_FLOAT;
+                v.u.f = 50.0f;
+                (void)lnv_ui_semantic_action_ex(ui, lnv_semantic_id_virtual(w, 2u), LNV_SEM_ACTION_SET_VALUE, &v);
+                LNV_CHECK(dctx.fired);
+            } else if (cid == LNV_WIDGET_COLOR_WELL || cid == LNV_WIDGET_FONT_PICKER) {
+                (void)lnv_node_set_bool(ui, w, LNV_PROP_OPEN, true);
+                if (lnv_node_is_valid(ui, w)) (void)lnv_node_set_bool(ui, w, LNV_PROP_OPEN, false);
             }
         } else if (step == 5u) {
             /* Model/source callback self-destroy pass for widgets exposing external callbacks. */
@@ -440,6 +451,8 @@ static void test_ui_reentrancy_matrix_all_builtin_widgets(void)
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(
                     ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_color_well(ui) == LNV_OK);   /* with ColorPicker */
+    LNV_REQUIRE(lnv_ui_register_widget_font_picker(ui) == LNV_OK);
     root = lnv_ui_root(ui);
     LNV_REQUIRE(root.id != 0u);
 

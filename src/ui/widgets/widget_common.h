@@ -138,8 +138,38 @@ void lnv_w_text_fit_arrange_(LnvUi *ui, LnvUiNode_ *n, LnvUiTextFit_ *f, const L
                              LnvVec2 box, float scale);
 void lnv_w_text_fit_destroy_(LnvUi *ui, LnvUiTextFit_ *f);
 
+/* Lower case, of ASCII only. */
+static inline uint32_t lnv_w_fold_cp_(uint32_t cp)
+{
+    return cp >= 'A' && cp <= 'Z' ? cp + ('a' - 'A') : cp;
+}
+
+/* What a control that has a ComboBox inside (FontPicker) does in its place. Nothing here runs a handler of the application
+ * that could take the box away; writing a property of the owner can, and that waits until the call has ended. */
+typedef struct LnvWcbExtra_ {
+    void *user;
+    /* The items, instead of those that a box is given. A text stays until lnv_wcb_set_extra_ is called again. */
+    uint32_t (*count)(void *user);
+    const char *(*text)(void *user, uint32_t index, size_t *out_len);
+    /* Instead of the comparison with the start of the text. */
+    bool (*matches)(void *user, uint32_t index, const char *typed, size_t len);
+    /* Instead of the Text in a row: a node that the owner draws. UINT32_MAX: the row shows nothing now. */
+    LnvResult (*row_create)(void *user, LnvUi *ui, LnvNode *out_node);
+    void (*row_bind)(void *user, LnvUi *ui, LnvNode node, uint32_t index);
+    /* The list is about to open; the items may change now. Not while the user is typing. */
+    void (*before_open)(void *user, LnvUi *ui);
+    void (*open_changed)(void *user, LnvUi *ui, bool open);
+} LnvWcbExtra_;
+
+/* The items of `extra` are others now, and `index` is the chosen one (-1: none); a text that was being typed is gone. Raises no
+ * event. `combo` borrows `extra`. LNV_ERR_OUT_OF_MEMORY: the box is as it was, and the caller puts the old items back. */
+LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra, int32_t index);
+
 /* Crisp vector icon renderer (DPI-independent, uses inherited foreground). */
 void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
+
+/* "#RGB", "#RRGGBB" or "#RRGGBBAA"; the "#" may be missing. */
+bool lnv_w_parse_hex_color_(const char *s, size_t len, LnvColor8 *out);
 
 /* Strip UI mnemonic markers (`&x` -> `x`, `&&` -> `&`, trailing single `&` dropped).
  * Always null-terminates `dst` when `dst_cap > 0`. Returns written byte length (excl. NUL). */
