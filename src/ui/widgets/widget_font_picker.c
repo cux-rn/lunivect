@@ -68,7 +68,6 @@ typedef struct LnvUiFontPickerState_ {
     int32_t index;               /* the chosen item */
     uint32_t text_ref;           /* what the text field shows, held so that it can come back without memory */
     uint32_t lang_ref;           /* of the names in `list` */
-    uint32_t fonts_version;      /* of the UI, of `list` and `app_fonts` */
     bool own_write;
     bool is_open;
     LnvVec rows;                 /* LnvWfontRow_ * */
@@ -529,7 +528,7 @@ static void lnv_wfont_draw_row_(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvR
     (void)lnv_w_text_cache_measure_(ui, n, &row->name, &tp);
     y = bounds.y + (bounds.h - row->name.measured_h) * 0.5f;
     preview = lnv_wfont_want_(ui, row->owner, row->item, bounds.w, row->name.font_size, n->layout_cache.direction == 2u);
-    if (preview == NULL) {
+    if (preview == NULL || row->name.layout == NULL) {   /* without memory for the name nobody knows where its line is */
         lnv_w_text_cache_draw_(ui, canvas, &row->name, lnv_vec2(bounds.x, y), clip, true, color);
     } else {   /* on the same line: some fonts are twice as high as others */
         LnvUiTextCache_ own;
@@ -719,9 +718,10 @@ static void lnv_wfont_stop_thread_(LnvUiFontPickerState_ *st)
 }
 
 /* The UI has other fonts. The program may now free those that it had before, so nothing here refers to them any more. */
-static void lnv_wfont_other_fonts_(LnvUi *ui, LnvUiFontPickerState_ *st)
+static void lnv_wfont_other_fonts_(LnvUi *ui, const LnvUiNode_ *n)
 {
-    st->fonts_version = ui->fonts_version;
+    LnvUiFontPickerState_ *st = (LnvUiFontPickerState_ *)n->widget_state;
+    if (st == NULL) return;
     lnv_wfont_stop_thread_(st);
     st->stopping = false;
     lnv_wfont_drop_all_(st);
@@ -786,7 +786,6 @@ static LnvResult lnv_wfont_init_(const LnvWidgetSelf *self)
     st->self = self->node;
     st->index = -1;
     st->budget_ns = LNV_WFONT_BUDGET_NS_;
-    st->fonts_version = ui->fonts_version;
     st->extra.user = st;
     st->extra.count = lnv_wfont_count_;
     st->extra.text = lnv_wfont_text_;
@@ -858,7 +857,6 @@ static LnvMeasureResult lnv_wfont_measure_(const LnvWidgetSelf *self, LnvConstra
 {
     LnvUiFontPickerState_ *st = (LnvUiFontPickerState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    if (st->fonts_version != self->ui->fonts_version) lnv_wfont_other_fonts_(self->ui, st);
     if (st->list != NULL && n != NULL && n->inherit_cache.lang_str != st->lang_ref) {   /* the names are in another one */
         st->relist = true;
         lnv_ui_late_(self->ui, &st->late);
@@ -998,5 +996,6 @@ LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui)
         r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_font_picker_, &lnv_cb_font_picker_,
                                               sizeof(LnvUiFontPickerState_), LNV_ALIGNOF(LnvUiFontPickerState_));
     }
+    if (r == LNV_OK) lnv_uireg_set_fonts_changed_(ui, LNV_WIDGET_FONT_PICKER, lnv_wfont_other_fonts_);
     return r;
 }

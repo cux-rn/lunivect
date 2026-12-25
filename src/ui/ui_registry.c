@@ -299,6 +299,12 @@ void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_
     if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->hooks = hooks;
 }
 
+void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n))
+{
+    const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
+    if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->fonts_changed = fonts_changed;
+}
+
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot)
 {
     if (slot >= ui->classes.count) return NULL;

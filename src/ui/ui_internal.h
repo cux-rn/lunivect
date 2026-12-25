@@ -330,6 +330,10 @@ typedef struct LnvUiClassEntry_ {
     bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
+    /* The UI has other fonts, and the program can free those from before after the next lnv_ui_update; NULL: none. For a widget
+     * that uses them while it is not measured: in another thread, or in a popup, which stays open when its anchor is collapsed
+     * or taken out of the tree. Called for every node inside lnv_ui_set_fonts; it runs no handlers. */
+    void (*fonts_changed)(LnvUi *ui, const struct LnvUiNode_ *n);
     size_t state_size;
     size_t state_align;
     LnvPropId *own_props;
@@ -1206,6 +1210,7 @@ typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are 
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
+void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);

@@ -957,7 +957,8 @@ static void test_font_closed_while_loading(void)
 
 /* The program gives the UI other fonts, shows a frame, and frees the old ones, which it may (LnvFontSource::data). `busy`: the
  * thread is in the middle of one of them, and the list has been closed, which does not wait for it. */
-static void fp_other_fonts(bool busy)
+/* `where`: the control, which is 1 collapsed, 2 out of the tree. Then nothing measures it, and its list stays open. */
+static void fp_other_fonts(bool busy, bool closes, uint32_t where)
 {
     static const FpFont font = {"Added", NULL, 0u};
     LnvAllocator gated = *lnv_default_allocator();
@@ -967,6 +968,7 @@ static void fp_other_fonts(bool busy)
     LnvThread *opener = NULL;
     uint8_t *data;
     FpUi f;
+    LnvNode area;
     size_t i;
     bool opened;
     gated.alloc = fp_gated_alloc;
@@ -992,16 +994,25 @@ static void fp_other_fonts(bool busy)
         pk_draw(&f.ui);
         for (i = 0u; i < 20000u && lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(LNV_NS_PER_MS);
         LNV_CHECK(lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE) != 0u);
-        LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, false));
     } else {
         fp_wait(&f);
         PK_CHECK_STR(fp_items(&f), FP_ALL_);
     }
-    LNV_CHECK_OK(lnv_ui_set_fonts(f.ui.ui, fonts));
-    lnv_font_collection_release(f.ui.fc);
-    f.ui.fc = fonts;
+    if (closes) LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, false));
+    area = lnv_node_parent(f.ui.ui, f.ui.node);
+    if (where == 1u) LNV_CHECK_OK(lnv_node_set_enum(f.ui.ui, f.ui.node, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_COLLAPSED));
+    if (where == 2u) LNV_CHECK_OK(lnv_node_detach(f.ui.ui, f.ui.node));
+    pk_step(&f.ui);
     /* The UI waits for the thread now, so somebody else has to let it go on. */
     if (busy) LNV_CHECK_OK(lnv_thread_create(NULL, fp_open_gate, NULL, "gate", &opener));
+    LNV_CHECK_OK(lnv_ui_set_fonts(f.ui.ui, fonts));
+    for (i = 0u; i < FP_FONTS_; ++i) {   /* gone at once: the new fonts could have the same names, and then the list stays */
+        const LnvTextLayout *old = NULL;
+        (void)lnv_wfont_preview_for_test_(f.ui.ui, f.ui.node, fp_fonts[i].name, &old);
+        LNV_CHECK(old == NULL);
+    }
+    lnv_font_collection_release(f.ui.fc);
+    f.ui.fc = fonts;
     pk_step(&f.ui);
     pk_draw(&f.ui);
     for (i = 0u; i < FP_FONTS_; ++i) {
@@ -1011,7 +1022,10 @@ static void fp_other_fonts(bool busy)
     lnv_thread_join(opener);
     pk_step(&f.ui);
     pk_draw(&f.ui);
-    if (!busy) PK_CHECK_STR(fp_items(&f), "Added");
+    if (where == 1u) LNV_CHECK_OK(lnv_node_set_enum(f.ui.ui, f.ui.node, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_VISIBLE));
+    if (where == 2u) LNV_CHECK_OK(lnv_node_append(f.ui.ui, area, f.ui.node));
+    pk_step(&f.ui);
+    if (!closes) PK_CHECK_STR(fp_items(&f), "Added");
     LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, true));
     fp_wait(&f);
     PK_CHECK_STR(fp_items(&f), "Added");
@@ -1022,8 +1036,8 @@ static void fp_other_fonts(bool busy)
 
 static void test_font_other_fonts(void)
 {
-    fp_other_fonts(false);
-    fp_other_fonts(true);
+    uint32_t i;
+    for (i = 0u; i < 12u; ++i) fp_other_fonts(i % 2u != 0u, (i / 2u) % 2u != 0u, i / 4u);
 }
 
 /* Every preview is made of the fonts of the system: from collections that go again. */
@@ -1214,6 +1228,41 @@ static void test_font_out_of_memory(void)
     fp_close(&f);
 }
 
+/* There is no memory for the name of a row while its preview is there: a few letters are missing in that frame, not all of it. */
+static void test_font_drawn_without_memory(void)
+{
+    FpUi f;
+    LnvNode area;
+    int64_t n;
+    if (!fp_open(&f, true)) return;
+    area = lnv_node_parent(f.ui.ui, f.ui.node);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, true));
+    fp_wait(&f);
+    for (n = 0; n < 60; ++n) {
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        LnvResult r;
+        LNV_CHECK_OK(lnv_node_set_float(f.ui.ui, area, LNV_PROP_FONT_SIZE, n % 2 != 0 ? 13.0f : 15.0f));   /* all are laid out again */
+        pk_step(&f.ui);
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = f.ui.tex;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.content_scale = 1.0f;
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.ui.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(f.ui.r2d, &rt, &canvas) == LNV_OK);
+        lnv_tracking_allocator_fail_after(&f.ui.tr, n);
+        (void)lnv_ui_draw(f.ui.ui, canvas);
+        lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
+        r = lnv_render2d_end(f.ui.r2d, canvas, NULL);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.ui.dev));
+        pk_step(&f.ui);
+        fp_wait(&f);
+    }
+    fp_close(&f);
+}
+
 /* Chosen by typing: nothing shows the name of what was chosen before any more, and it has to come back. */
 static void test_font_out_of_memory_typed(void)
 {
@@ -1313,6 +1362,7 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.system_memory", test_font_system_memory},
     {"ui.widgets.font.out_of_memory", test_font_out_of_memory},
     {"ui.widgets.font.out_of_memory_typed", test_font_out_of_memory_typed},
+    {"ui.widgets.font.drawn_without_memory", test_font_drawn_without_memory},
     {"ui.widgets.font.destroyed_in_a_handler", test_font_destroyed_in_a_handler},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_font);

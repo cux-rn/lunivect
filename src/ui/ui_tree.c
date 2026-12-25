@@ -730,6 +730,9 @@ void lnv_ui_destroy(LnvUi *ui)
 
 LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts)
 {
+    uint32_t cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_set_fonts");
@@ -748,6 +751,11 @@ LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts)
     if (ui->fonts != NULL) lnv_font_collection_release(ui->fonts);
     ui->fonts = fonts;
     ui->fonts_version++;
+    while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+        const LnvUiNode_ *n = (const LnvUiNode_ *)payload;
+        const LnvUiClassEntry_ *cls = (n->flags & (LNV_UI_NODE_FLAG_DESTROYING | LNV_UI_NODE_FLAG_INIT_FAILED)) == 0u ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+        if (cls != NULL && cls->fonts_changed != NULL) cls->fonts_changed(ui, n);
+    }
     lnv_uilay_invalidate_all_measure_ext_(ui);
     ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
     return LNV_OK;
