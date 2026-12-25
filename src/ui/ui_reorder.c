@@ -25,7 +25,7 @@ const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n)
 static void lnv_uidrag_info_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvUiRows_ *out)
 {
     memset(out, 0, sizeof(*out));
-    hooks->info(ui, n, out);
+    if (hooks != NULL) hooks->info(ui, n, out);
 }
 
 static void lnv_uidrag_read_(LnvUi *ui, LnvNode node, bool again)
@@ -788,9 +788,11 @@ LnvVec2 lnv_uidrag_hook_shift_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t ro
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
     const uint32_t up = d->head.lift_row;
-    const LnvRect r = hooks->rect(ui, n, up);
     LnvUiRows_ rows;
+    LnvRect r;
     float by = 0.0f;
+    if (hooks == NULL) return lnv_vec2(0.0f, 0.0f);
+    r = hooks->rect(ui, n, up);
     lnv_uidrag_info_(ui, n, hooks, &rows);
     if (row == up) by = d->lift_at - (rows.horizontal ? r.x : r.y);
     else if ((row > up) != (row >= d->lift_to)) by = rows.horizontal ? r.w : r.h; /* between the two */
@@ -1544,6 +1546,7 @@ bool lnv_uidrag_hook_key_(LnvUi *ui, const LnvUiNode_ *n, LnvKey key)
     const bool upright = key == LNV_KEY_UP || key == LNV_KEY_DOWN, mirrored = n->layout_cache.direction == 2u;
     bool forward = key == LNV_KEY_DOWN || key == LNV_KEY_RIGHT, lines;
     LnvUiRows_ rows;
+    if (hooks == NULL) return false;
     lnv_uidrag_info_(ui, n, hooks, &rows);
     lines = upright != rows.horizontal; /* to the next row, or line of a grid; in a tree the others go to another level */
     if (rows.tree != NULL) {

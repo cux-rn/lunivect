@@ -354,9 +354,12 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
 LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
-    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)n->widget_state;
+    const LnvUiNode_ *moved = lnv_ui_get_node_(ui, page);
+    LnvUiTabViewState_ *st;
     int32_t now;
-    if (lnv_ui_get_node_(ui, page)->next_sibling.id == before.id) return LNV_OK; /* it is there already */
+    if (n == NULL || moved == NULL) return LNV_ERR_STALE_HANDLE;
+    if (moved->next_sibling.id == before.id) return LNV_OK; /* it is there already */
+    st = (LnvUiTabViewState_ *)n->widget_state;
     lnv_uitree_move_child_before_(ui, tab_view, page, before);
     st->hovered_tab = st->hovered_close = -1; /* they are other tabs now */
     st->pressed_tab = st->pressed_close = -1;
@@ -1220,7 +1223,10 @@ static void lnv_wtab_drag_show_(LnvUi *ui, LnvNode tab_view, uint32_t row)
     const LnvUiTabSlot_ *slot = n != NULL ? lnv_wtab_slot_(n, row) : NULL;
     float from = 0.0f;
     if (slot == NULL) return;
-    while (row-- > 0u) from += lnv_wtab_slot_(n, row)->natural_extent;
+    while (row-- > 0u) {
+        const LnvUiTabSlot_ *ahead = lnv_wtab_slot_(n, row);
+        if (ahead != NULL) from += ahead->natural_extent;
+    }
     if (!st->vertical_bar && n->layout_cache.direction == 2u) from = st->bar_content_extent - from - slot->natural_extent;
     lnv_wtab_drag_scroll_to_(ui, n, fminf(from, fmaxf(st->bar_scroll, from + slot->natural_extent - st->bar_viewport_extent)));
 }
@@ -1285,9 +1291,10 @@ static void lnv_wtab_drag_open_(LnvUi *ui, LnvNode tab_view, uint64_t what)
 /* The slots go along with their pages, so that it is known how wide the tabs are. */
 static void lnv_wtab_drag_moved_(LnvUi *ui, LnvNode tab_view, uint32_t from, uint32_t to)
 {
-    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)lnv_ui_get_node_(ui, tab_view)->widget_state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
+    LnvUiTabViewState_ *st = n != NULL ? (LnvUiTabViewState_ *)n->widget_state : NULL;
     LnvUiTabSlot_ keep;
-    if ((size_t)from >= st->slots.count || (size_t)to >= st->slots.count) return;
+    if (st == NULL || (size_t)from >= st->slots.count || (size_t)to >= st->slots.count) return;
     keep = *LNV_VEC_AT(&st->slots, LnvUiTabSlot_, from);
     for (; from < to; ++from) *LNV_VEC_AT(&st->slots, LnvUiTabSlot_, from) = *LNV_VEC_AT(&st->slots, LnvUiTabSlot_, from + 1u);
     for (; from > to; --from) *LNV_VEC_AT(&st->slots, LnvUiTabSlot_, from) = *LNV_VEC_AT(&st->slots, LnvUiTabSlot_, from - 1u);
@@ -1314,7 +1321,8 @@ static void lnv_wtab_drag_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, LnvVec2 delta)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    const LnvUiTabViewState_ *st = (const LnvUiTabViewState_ *)n->widget_state;
+    const LnvUiTabViewState_ *st = n != NULL ? (const LnvUiTabViewState_ *)n->widget_state : NULL;
+    if (st == NULL) return;
     lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (st->vertical_bar ? delta.y : delta.x));
 }
 
