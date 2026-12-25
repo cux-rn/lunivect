@@ -18,7 +18,7 @@
 | Qt Core | 基础类型、内存/容器、线程/同步、文件、日志、撤销、事件与属性系统 | implemented | `LnvContext`, `LnvAllocator`, `LnvVec`, `LnvHashMapU64`, `LnvThread`, `LnvUndoStack` | 核心子系统已覆盖；JSON、正则、URL、MIME 与文件见下方细表 |
 | Qt D-Bus | Linux D-Bus 进程间通信封装 | n/a | — | 跨平台 UI 框架不内置 Linux 专属公共 IPC 协议层（平台内部共用一条异步 D-Bus 线程见 `RFC-0031`） |
 | Qt GUI | 窗口、显示、事件、输入法、剪贴板、拖放、字体排版与 2D/3D 图形抽象 | implemented | `LnvPlatform`, `LnvRender2D`, `LnvTextEngine`, `LnvGpuDevice`, `LnvImage` | 窗口/剪贴板/拖放/DPI/排版已具骨架；桌面与移动端细项见 §3 与 §7 |
-| Qt Network | HTTP/HTTPS、TCP/UDP、TLS、代理与下载 | planned | `T7-PAR-01` | 1.0 可选 `Ext::Net`（默认关）：走系统协议栈（WinHTTP/NSURLSession/Android/动态 libcurl），不内置 TLS；需 RFC+ADR |
+| Qt Network | HTTP/HTTPS、TCP/UDP、TLS、代理与下载 | planned | `T7-PAR-01` | 1.0 之后，可选 `Ext::Net`（默认关）：走系统协议栈（WinHTTP/NSURLSession/Android/动态 libcurl），不内置 TLS；需 RFC+ADR |
 | Qt Qml | 声明式语言解析、编译、表达式绑定与运行时 | implemented | `LnvLayoutDoc`, `LnvLayoutInstance`, `lnv_layout_apply_patch` | 对应 `.lnvl` / `.lnvlb` 布局与字节码绑定运行时（`RFC-0015`） |
 | Qt Qml Core | 声明式层面的基础设置、标准路径与工具类型 | planned | `T5-WB-05` | 声明式设置存储由 `RFC-0028` `LnvSettings` 覆盖 |
 | Qt Qml Models | 声明式列表/表格/树数据模型 | implemented | `LnvListModel`, `LnvTreeModel`, `LnvPropertySource` | 支持百万行虚拟化与后台排序 |
@@ -48,7 +48,7 @@
 | `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | planned | `T5-PAR-01` | 1.0 核心 `Platform`，接口见 `RFC-0039` §8 |
 | `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
-| `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
+| `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 之后，可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
 | `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | implemented | `lnv_json_parse`, `lnv_json_find`, `LnvJsonWriter` | 读成只读的树（行列号、注释与结尾逗号可选、64 位整数不丢位），流式写出；没有可以就地修改的树，改文件用 `lnv_json_write_value` 边抄边改（`RFC-0039` §3） |
 | `QCborValue` / `QXmlStreamReader` | CBOR 与流式 XML 解析 | n/a | — | 1.0 使用 `.lnvlb` 与 JSON，非必要不引入额外序列化格式（`Ext::Svg` 自带内部 XML 解析或 Expat） |
 | `QUrl` / `QUrlQuery` | URL 解析、相对地址、编码与本地路径互转 | implemented | `lnv_url_parse`, `lnv_url_resolve`, `lnv_url_next_param`, `lnv_url_to_file_path` | RFC 3986，结果是指向原文的片段。不做 Punycode：非 ASCII 主机名原样保留并置标志；没有能逐项修改的 URL 对象，`RFC-0039` §6 |
@@ -79,11 +79,11 @@
 | `QImage` / `QImageReader`（静态） | PNG/JPEG 头探测、解码与预乘转换 | implemented | `LnvImage`, `lnv_image_info`, `lnv_image_decode`, `lnv_image_premultiply_rgba8` | APNG 仅解首帧；WebP/TIFF/BMP/ICO/TGA 与动图见 `T6-PAR-06` |
 | `QMovie`（GIF / APNG / 动画 WebP） | 多帧动图增量解码与播放 | planned | `T6-PAR-06` | 1.0 可选构建开关（`RFC-0029` §9.2，纯 C17 归 `Lunivect::Image`） |
 | `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline`, `LNV_PROP_LETTER_SPACING`, `LNV_PROP_FONT_FEATURES` | 控件的字距、OpenType 特性和自动缩字号见 `RFC-0038`；缺波浪/虚线/双线/上划线与逐字形动画（`RFC-0029` §5.5 覆盖） |
-| `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 可选 `Ext::Document`（默认关）：可编辑的段落与格式；分页排版（`T5-REF-10`）不进 1.0；需 RFC |
+| `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后，可选 `Ext::Document`（默认关）：可编辑的段落与格式；分页排版（`T5-REF-10`）等有项目需要时再做；需 RFC |
 | `QRhi` / 后端抽象 | D3D11/D3D12/Vulkan/Metal/GLES3 统一渲染接口 | implemented | `LnvGpuDevice`, `LnvGpuCommandBuffer`, `LnvGpuPipeline`, `LnvGpuComputePipeline` | GLES3 嵌入接口 `gpu_gles3.h` 已合入；`examples/embed-gles3` 待 `T7-GPU-01` |
 | `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件与全局热键补齐见 `T5-REF-07` |
 | `QTouchEvent` / 高级手势 | 多点触控与 Pinch/Rotate/Swipe 手势 | planned | `T7-TOUCH-01` | 手势识别与惯性滚动按 `RFC-0025` 待实施 |
-| `QPrinter` / `QPdfWriter` | 系统打印对话框、分页打印与矢量 PDF 输出 | planned | `T5-PAR-06` | 1.0：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA，`hb-subset`）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；SVG 导出放 1.x |
+| `QPrinter` / `QPdfWriter` | 系统打印对话框、分页打印与矢量 PDF 输出 | planned | `T5-PAR-06` | 1.0 之后：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA，`hb-subset`）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；SVG 导出放 1.x |
 
 ---
 
@@ -133,12 +133,12 @@
 | Qt Bluetooth | 低功耗/经典蓝牙通信 | n/a | — | 物联网外设层，不在 UI/渲染框架职责内 |
 | Qt Concurrent | 并行 `map`/`filter`/`reduce` 与线程池 | implemented | `LnvJobPool`, `lnv_job_parallel_for`, `lnv_job_group_wait` | 已由 Core 任务池覆盖 |
 | Qt CoAP / MQTT / OPC UA | 物联网与工业通信协议栈 | n/a | — | 领域专属网络协议，应用层按需选库 |
-| Qt Data Visualization / Qt Graphs | 2D/3D 图表与数据可视化 | planned | `T6-PAR-08` | 1.0 可选 `Ext::Charts`（默认关）：2D 图表（折线/柱状/面积/散点/实时滚动曲线）；3D 图表放 1.x；需 RFC |
+| Qt Data Visualization / Qt Graphs | 2D/3D 图表与数据可视化 | planned | `T6-PAR-08` | 1.0 之后，可选 `Ext::Charts`（默认关）：2D 图表（折线/柱状/面积/散点/实时滚动曲线）；3D 图表放 1.x；需 RFC |
 | Qt GRPC / Qt Protobuf | RPC 与 Protocol Buffers 序列化 | n/a | — | 分布式服务通信协议，不属 UI 框架 |
 | Qt Help | QCH 离线帮助浏览器与索引 | n/a | — | 应用层文档工具，可用 `RichText` / `Markdown` 视图构建 |
 | Qt HTTP Server | 嵌入式 HTTP 服务端 | n/a | — | 服务端组件，非客户端框架目标 |
 | Qt Image Formats | 扩展静态图格式（WebP/TIFF/BMP/ICO/TGA/HEIF/AVIF） | planned | `T6-PAR-06` | 1.0：WebP 解码；TIFF/BMP/ICO/TGA 可选；HEIF/AVIF 优先走系统解码器（WIC/ImageIO/Android），不内置大依赖 |
-| Qt Lottie Animation | Bodymovin/Lottie 矢量动画播放 | planned | `T6-PAR-09` | `RFC-0029` 已 Accepted（§9.4，1.0 可选 `Ext::Lottie`，默认关） |
+| Qt Lottie Animation | Bodymovin/Lottie 矢量动画播放 | planned | `T6-PAR-09` | `RFC-0029` 已 Accepted（§9.4，1.0 之后，可选 `Ext::Lottie`，默认关） |
 | Qt Multimedia | 音视频播放、解码、混音、DSP、字幕与设备枚举 | implemented | `LnvAudioEngine`, `LnvAudioDsp`, `LnvMediaPlayer`, `LNV_WIDGET_VIDEO_VIEW` | 含 `EQ`/限幅器/波形/BPM；采集录屏归 `Ext::Capture` |
 | Qt Multimedia（摄像头采集/录制） | `QCamera` / `QMediaCaptureSession` 音视频录制与录屏 | planned | `T7-PAR-02` | 不进 1.0，有项目需要时再做；可选 `Ext::Capture`：摄像头/麦克风与录屏（WGC/ScreenCaptureKit/PipeWire portal）；需 RFC |
 | Qt Network Auth | OAuth2 鉴权客户端 | n/a | — | 应用层认证流程，不内置网络栈 |
@@ -157,7 +157,7 @@
 | Qt Wayland Compositor | 编写 Wayland 合成器服务端 | n/a | — | Lunivect 是客户端应用框架，非合成器 |
 | Qt WebChannel | C++ 与 JS/HTML 双向桥接 | n/a | — | 违反 `AGENTS.md` §2 第 11 条（禁用 Web 技术界面） |
 | Qt WebEngine | 内嵌 Chromium 浏览器引擎 | n/a | — | 违反 `AGENTS.md` §2 第 11 条（禁用 Web 技术界面） |
-| Qt WebSockets | WebSocket 客户端与服务端 | planned | `T7-PAR-01` | 1.0 可选 `Ext::Net`（客户端，默认关；与 HTTP 同一 RFC+ADR） |
+| Qt WebSockets | WebSocket 客户端与服务端 | planned | `T7-PAR-01` | 1.0 之后，可选 `Ext::Net`（客户端，默认关；与 HTTP 同一 RFC+ADR） |
 | Qt WebView | 系统原生 WebView 嵌入 | n/a | — | 违反 `AGENTS.md` §2 第 11 条（禁用 Web 技术界面） |
 | Qt 5 Compatibility | 迁移兼容与旧版 Graphical Effects | planned | `T6-PAR-03` | 图形效果对齐见 `RFC-0029` §3（不做 Qt 5 旧 API 兼容） |
 
@@ -178,21 +178,16 @@
 9. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
 10. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
 11. `T6-REF-03`：`Render2D` 超大画布分块图像原语（需 RFC）。
-12. `T5-PAR-06`（打印部分）：系统打印对话框与分页打印（`Platform`，需 RFC）。
-13. `T5-PAR-07` / `T5-PAR-08`：日期时间/日历、颜色与字体选择对话框（优先系统对话框，其余自研，需 RFC）。
-14. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
+12. `T5-PAR-07` / `T5-PAR-08`：日期时间/日历、颜色与字体选择对话框（优先系统对话框，其余自研，需 RFC）。
+13. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
 
 ### B. 1.0 可选 `Ext` 模块（默认关闭，关掉不进二进制）
 
-1. `Ext::Net`（`T7-PAR-01`，RFC + ADR）
-2. `Ext::Regex`（`T5-PAR-02`，ADR）
-3. `Ext::Document`（`T5-PAR-05`，RFC）
-4. `Ext::Pdf`（`T5-PAR-06` 写出部分，ADR）
-5. `Ext::Charts`（`T6-PAR-08` 2D 部分，RFC）
-6. `Ext::Lottie`（`T6-PAR-09`，`RFC-0029`）与 `Ext::Svg`（`T6-PAR-11`，独立 RFC + XML 解析 ADR）
+1. `Ext::Svg`（`T6-PAR-11`，独立 RFC + XML 解析 ADR）
 
 ### C. 不进 1.0（1.x 或应用层）
 
 - **只有少数软件用到，或本来就是应用自己的事，有项目需要时再做**（负责人 2026-12-23 决定，`docs/decisions/2026-12-23-base-only-scope.md`）：PDF 阅读 `T5-PAR-09`、摄像头与录屏 `T7-PAR-02`、传感器 `T7-PAR-03`、插件接口与脚本 `T5-REF-04`、MIDI `T7-REF-02`、进程与外壳信息 `T5-REF-08`、音频插件宿主 `T5-REF-09`、文档分页排版 `T5-REF-10`。
+- **1.0 之后再做的可选模块**（负责人 2026-12-25 决定，`docs/decisions/2026-12-25-optional-modules-after-1.0.md`）：正则 `T5-PAR-02`（ADR）、可编辑富文本 `T5-PAR-05`（RFC）、打印和写出 PDF `T5-PAR-06`（RFC/ADR）、图表 `T6-PAR-08`（RFC）、Lottie `T6-PAR-09`（`RFC-0029`）、网络 `T7-PAR-01`（RFC + ADR）。
 - **1.x**：Rive、任意 SVG 路径变形、可视化效果编辑器（`T6-PAR-07`）、CMYK 软打样、SVG 导出、OSC 与非手柄 HID、LV2、各系统沙箱、公开 Render Graph API 与异步计算、WAMR 脚本宿主、3D 图表、数学公式排版、向资源管理器提供我方扩展、`CodeEditor` 正则查找、LCD 亚像素抗锯齿。
 - **不纳入/应用层**：CRDT/协同编辑（`T5-REF-06`）、CoW 增量文档树与 WAL 恢复（`T5-REF-05`）。

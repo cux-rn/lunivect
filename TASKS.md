@@ -206,7 +206,7 @@
 
 ## 当前任务顺序（2026-12-23 起，Claude）
 
-> 决定见 `docs/decisions/2026-12-23-claude-solo-development.md` 和 `docs/decisions/2026-12-23-base-only-scope.md`。各任务的状态以下面各表为准。
+> 决定见 `docs/decisions/2026-12-23-claude-solo-development.md` 、`docs/decisions/2026-12-23-base-only-scope.md` 和 `docs/decisions/2026-12-25-optional-modules-after-1.0.md`。各任务的状态以下面各表为准。
 > 只做各种软件都需要的基础资源、控件和效果；不移植、不重写任何现有软件。
 
 1. 合并已开的 PR，修完第 5 批全仓扫描核实过的问题。
@@ -306,7 +306,7 @@
 | T6-FX-10a | 控件的阴影、滤镜与毛玻璃：`boxShadow`、`filter`、`backdropFilter`、令牌、布局写法、减少透明效果（`RFC-0029` §6.4） | T6-FX-03, T6-FX-05 | done (CI)（Claude，PR #458，2026-12-24；Metal 参考图 PR #463；Metal 上几层阴影重叠处的色带见 `KI-2018`） |
 | T6-FX-10 | 其余的 UI 效果：液态玻璃控件、吸顶、动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-10a, T6-FX-02 | not started（精确接口未写） |
 | T6-FX-11 | 图片动态取色、设计令牌导入 CLI（+ `fuzz_design_tokens`）与动图增量解码（+ `fuzz_gif`/`fuzz_apng`/`fuzz_anim_webp`；`RFC-0029` §9.1–9.3） | T6-FX-01 | not started |
-| T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started |
+| T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started（不进 1.0，1.0 之后再做） |
 
 ## Phase 7（OpenGL ES 3.0 / GL 3.3 后端、手势与移动端适配、非 Windows 无障碍、Windows ARM64 与低端兼容，目标版本 `0.7`）
 
@@ -343,11 +343,11 @@
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T5-PAR-01 | Core 目录与文件信息、文件操作、路径与自然排序，Platform 常用文件夹与回收站（`RFC-0039` §4、§5、§8）；文件监听已由 `T5-OPUS-S` 完成 | — | in progress (Claude)（1.0 · 核心 `Core`/`Platform` · 2026-12-24 起；RFC 的 7 个 PR 里归这一项的：2 路径与自然排序；3 文件信息、列目录、新建、改名、删除、保存，长路径；4 复制、删除整个文件夹；6 常用文件夹；7 回收站。依次依赖；PR 2 已合入（#475，未在 macOS 上测试；`docs/handoff/2026-12-24-T5-PAR-01-file-paths.md`）；PR 3 分成两半，前一半（文件信息、列目录、长路径，#478）写完，待审查（`docs/handoff/2026-12-24-T5-PAR-01-fs-info.md`），后一半（新建、改名、删除、保存、空间、当前文件夹）写完，待审查（`docs/handoff/2026-12-24-T5-PAR-01-fs-ops.md`，#479）；PR 4 写完，待审查（`docs/handoff/2026-12-25-T5-PAR-01-fs-copy.md`）；其余未开始） |
-| T5-PAR-02 | `Ext::Regex` 线性时间正则引擎（防灾难性回溯；`CodeEditor` 正则查找仍 1.x） | — | not started（1.0 · 可选 `Ext::Regex` 默认关 · 需要 ADR） |
+| T5-PAR-02 | `Ext::Regex` 线性时间正则引擎（防灾难性回溯；`CodeEditor` 正则查找仍 1.x） | — | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Regex` 默认关 · 需要 ADR） |
 | T5-PAR-03 | 公开 JSON 解析/序列化公共 API（整理 `core_json_internal`，沿用上限与 fuzz；`RFC-0039` §3） | — | implemented (untested on macOS)（1.0 · 核心 `Core` · Claude，PR #471，2026-12-24；`docs/handoff/2026-12-24-T5-PAR-03.md`） |
 | T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探；`RFC-0039` §6、§7） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 5；写完，待审查；`docs/handoff/2026-12-25-T5-PAR-01-url-mime.md`） |
-| T5-PAR-05 | `Ext::Document` 可编辑富文本段落/格式文档模型（与 `T5-REF-10` 分页合并设计） | T5-UI-05 | not started（1.0 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
-| T5-PAR-06 | 系统打印对话框/分页（`Platform`）与 `Ext::Pdf` 矢量 PDF 写出（Tagged PDF/PDF/UA、`hb-subset`；SVG 导出 1.x） | — | not started（1.0 · 核心 `Platform` + 可选 `Ext::Pdf` 默认关 · 需要 RFC/ADR，候选 `libHaru`） |
+| T5-PAR-05 | `Ext::Document` 可编辑富文本段落/格式文档模型（与 `T5-REF-10` 分页合并设计） | T5-UI-05 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
+| T5-PAR-06 | 系统打印对话框/分页（`Platform`）与 `Ext::Pdf` 矢量 PDF 写出（Tagged PDF/PDF/UA、`hb-subset`；SVG 导出 1.x） | — | not started（不进 1.0，1.0 之后再做 · 核心 `Platform` + 可选 `Ext::Pdf` 默认关 · 需要 RFC/ADR，候选 `libHaru`） |
 | T5-PAR-07 | 日历与日期时间选择控件（优先系统对话框，其余自研） | T5-UI-06 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
 | T5-PAR-08 | 可视化颜色与字体选择对话框（优先系统对话框，其余自研） | T5-UI-05 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
 | T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
@@ -359,11 +359,11 @@
 | T6-PAR-05 | 2D 粒子、3D 图层透视、吸顶、FLIP/退场保留/共享元素/路径运动与减少动画修订（`RFC-0029`） | T6-PAR-03, T6-PAR-04 | not started（1.0 · `Render2D`/`UI`/`Animation` · 精确 API 随 `T6-FX-08`/`10` 文档 PR 定稿） |
 | T6-PAR-06 | 动图增量解码（GIF/APNG/动画 WebP）与静态图格式（WebP 解码 1.0；TIFF/BMP/ICO/TGA 可选；HEIF/AVIF 走系统解码） | — | not started（1.0 · `Image` 可选构建开关 · 精确 API 随 `T6-FX-11` 文档 PR 定稿） |
 | T6-PAR-07 | Studio 可视化效果节点编辑器（Qt Quick Effect Maker，`RFC-0029` OQ-6 #48） | T6-PAR-03 | not started（1.x · 可选 Studio 工具） |
-| T6-PAR-08 | `Ext::Charts` 2D 图表（折线/柱状/面积/散点/实时滚动曲线；3D 图表 1.x） | T6-R3D-01 | not started（1.0 · 可选 `Ext::Charts` 默认关 · 需要 RFC） |
-| T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放、离线编译与 `fuzz_lottie`（`RFC-0029` §9.4） | T6-PAR-02, T6-PAR-03 | not started（1.0 · 可选 `Ext::Lottie` 默认关 · 精确 API 随 `T6-FX-12` 文档 PR 定稿） |
+| T6-PAR-08 | `Ext::Charts` 2D 图表（折线/柱状/面积/散点/实时滚动曲线；3D 图表 1.x） | T6-R3D-01 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Charts` 默认关 · 需要 RFC） |
+| T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放、离线编译与 `fuzz_lottie`（`RFC-0029` §9.4） | T6-PAR-02, T6-PAR-03 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Lottie` 默认关 · 精确 API 随 `T6-FX-12` 文档 PR 定稿） |
 | T6-PAR-10 | 通用动画状态机（Qt State Machine / QML States，`RFC-0029` OQ-5 #70） | T6-PAR-05 | not started（1.0 · `Animation`/`UI` · 排在 §8 过渡之后，精确 API 届时另定稿） |
 | T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（XML 不用 `libxml2`，自研或 Expat） | T6-PAR-01 | not started（1.0 · 可选 `Ext::Svg` 默认关 · 需要独立 RFC + XML 解析 ADR） |
-| T7-PAR-01 | `Ext::Net` HTTP(S)/WebSocket 客户端、TCP/UDP 与代理（走系统协议栈/动态 libcurl，不内置 TLS） | — | not started（1.0 · 可选 `Ext::Net` 默认关 · 需要 RFC + ADR） |
+| T7-PAR-01 | `Ext::Net` HTTP(S)/WebSocket 客户端、TCP/UDP 与代理（走系统协议栈/动态 libcurl，不内置 TLS） | — | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Net` 默认关 · 需要 RFC + ADR） |
 | T7-PAR-02 | `Ext::Capture` 摄像头/麦克风采集与屏幕录制（WGC/ScreenCaptureKit/PipeWire portal；HDR FP16 scRGB + BT.2390，Wayland 遮罩依赖 `wlr-layer-shell`） | T7-AND-01, T7-IOS-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Capture` 默认关 · 需要 RFC） |
 | T7-PAR-03 | 移动端传感器（加速度计、陀螺仪，供视差与全息效果） | T7-AND-01, T7-IOS-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 需要 RFC） |
 
