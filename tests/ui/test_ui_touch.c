@@ -1982,6 +1982,9 @@ static void test_touch_targets(void)
     tt_listen_(over, LNV_UI_EVENT_POINTER_DOWN);
     tt_frame_(TT_FRAME_60);
     tt_.heard = 0u;
+    tt_tap_(310.0f, 284.0f); /* 14 on each side, as for any other of this size */
+    tt_tap_(284.0f, 310.0f);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
     tt_do_(TT_DOWN, 1u, 290.0f, 290.0f, 10 * TT_MS);
     tt_do_(TT_UP, 1u, 290.0f, 290.0f, 10 * TT_MS);
     tt_do_(TT_DOWN, 1u, 322.0f, 323.0f, 10 * TT_MS);
@@ -2001,6 +2004,23 @@ static void test_touch_targets(void)
     LNV_CHECK_EQ_U64(tt_.heard, 0u);
     tt_tap_(302.0f, 400.0f);
     LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_CLICK), 1u);
+    lnv_node_destroy(tt_.ui, over);
+    tt_.heard = 0u;
+    /* A quarter turn: 40 x 20 is 20 x 40, from (310, 290) on. */
+    over = tt_small_(LNV_WIDGET_BUTTON, page, 300.0f, 300.0f, 40.0f, 20.0f);
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, over, LNV_PROP_TRANSFORM_ORIGIN, &(LnvValue){.type = LNV_VALUE_POINT, .u.vec2 = {0.5f, 0.5f}}));
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, over, LNV_PROP_TRANSFORM,
+                              &(LnvValue){.type = LNV_VALUE_TRANSFORM, .u.transform = lnv_mat3_rotate(1.57079633f)}));
+    tt_listen_(over, LNV_UI_EVENT_POINTER_DOWN);
+    tt_frame_(TT_FRAME_60);
+    tt_.heard = 0u;
+    tt_tap_(294.0f, 300.0f); /* 14 beside it, 4 above and below */
+    tt_tap_(320.0f, 284.0f);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
+    tt_tap_(300.0f, 300.0f);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_DOWN), 1u);
+    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_DOWN)->at.x, 10.0f, 0.01f);
+    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_DOWN)->at.y, 19.5f, 0.01f);
     lnv_node_destroy(tt_.ui, over);
     tt_.heard = 0u;
     /* A widget that does something itself counts without any handler. */
