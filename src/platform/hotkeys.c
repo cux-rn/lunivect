@@ -203,20 +203,21 @@ static void lnv_hotkeys_replace_(LnvPlatform *p, LnvHotkeyEntry_ *next, uint32_t
 static void lnv_hotkeys_layout_changed_(LnvPlatform *p)
 {
     LnvHotkeys_ *const h = p->hotkeys;
-    LnvResult before[LNV_HOTKEYS_MAX];
-    bool again[LNV_HOTKEYS_MAX], changed = false;
     const bool all = h->system->layout_changed != NULL && h->system->layout_changed(h->state);
+    bool moved = false, changed = false;
     uint32_t i;
     if (h->system->code == NULL) return;
     /* Two of them can have changed places, so all go before the first comes back. */
     for (i = 0u; i < h->count; ++i) {
-        before[i] = h->list[i].result;
-        again[i] = all || h->system->code(h->state, h->list[i].key) != h->list[i].code;
-        if (again[i]) lnv_hotkeys_remove_(h, &h->list[i]);
+        if (!all && h->system->code(h->state, h->list[i].key) == h->list[i].code) continue;
+        lnv_hotkeys_remove_(h, &h->list[i]);
+        moved = true;
     }
-    for (i = 0u; i < h->count; ++i) {
-        if (again[i]) lnv_hotkeys_add_(p, &h->list[i]);
-        changed = changed || h->list[i].result != before[i];
+    for (i = 0u; moved && i < h->count; ++i) {
+        const LnvResult before = h->list[i].result;
+        if (h->list[i].serial != 0u) continue;
+        lnv_hotkeys_add_(p, &h->list[i]);                  /* also those that failed: one that has moved may have made room */
+        changed = changed || h->list[i].result != before;
     }
     if (changed) {
         LnvEvent ev;

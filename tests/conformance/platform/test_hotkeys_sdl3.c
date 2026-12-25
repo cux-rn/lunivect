@@ -110,6 +110,17 @@ static uint32_t wait_hotkey(Hx *f, int ms)
 }
 #endif
 
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && !defined(LNV_PLATFORM_MACOS))
+/* A program that waits must wake up: the system sends SDL nothing for a hotkey. Call it when one has been pressed. */
+static void check_wakes(Hx *f, uint32_t id)
+{
+    const int64_t begin = lnv_time_now_ns();
+    LnvEvent ev;
+    LNV_CHECK(lnv_platform_wait_event(f->p, 10000 * LNV_NS_PER_MS, &ev) && ev.type == LNV_EVENT_HOTKEY && ev.u.hotkey.id == id);
+    LNV_CHECK(lnv_time_now_ns() - begin < 5000 * LNV_NS_PER_MS);
+}
+#endif
+
 /* There is no display with this driver, so nothing that could have a hotkey. */
 static void test_no_display(void)
 {
@@ -178,6 +189,8 @@ static void test_win32(void)
     LNV_REQUIRE(window != NULL);
     LNV_CHECK(PostMessageW(window, WM_HOTKEY, 1, MAKELPARAM(MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F23)));
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 2000), 7);
+    LNV_CHECK(PostMessageW(window, WM_HOTKEY, 1, 0));
+    check_wakes(&f, 7u);
     LNV_CHECK(PostMessageW(window, WM_HOTKEY, 77, 0) && PostMessageW(window, WM_HOTKEY, 0, 0));   /* numbers that nobody has */
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
     LNV_CHECK(UnregisterHotKey(NULL, 1));
@@ -266,8 +279,8 @@ typedef struct User {
     int (*free_)(void *);
     int (*send)(void *, unsigned long, int, long, void *);
     unsigned long (*atom)(void *, const char *, int);
-    int (*query_pointer)(void *, unsigned long, unsigned long *, unsigned long *, int *, int *, int *, int *, unsigned int *);
     int (*fake)(void *, unsigned int, int, unsigned long);
+    int (*focus)(void *, unsigned long, int, unsigned long);
 } User;
 
 static int g_x_error;
@@ -293,13 +306,17 @@ static bool user_open(User *u)
     if (!sym(x, "XOpenDisplay", &u->open) || !sym(x, "XCloseDisplay", &u->close) || !sym(x, "XSync", &u->sync) || !sym(x, "XDefaultRootWindow", &u->root_of) ||
         !sym(x, "XKeysymToKeycode", &u->keycode) || !sym(x, "XGrabKey", &u->grab) || !sym(x, "XUngrabKey", &u->ungrab) || !sym(x, "XSetErrorHandler", &u->on_error) ||
         !sym(x, "XChangeKeyboardMapping", &u->change) || !sym(x, "XGetKeyboardMapping", &u->mapping) || !sym(x, "XFree", &u->free_) || !sym(x, "XSendEvent", &u->send) ||
-        !sym(x, "XInternAtom", &u->atom) || !sym(x, "XQueryPointer", &u->query_pointer) || !sym(t, "XTestFakeKeyEvent", &u->fake)) {
+        !sym(x, "XInternAtom", &u->atom) || !sym(x, "XSetInputFocus", &u->focus) || !sym(t, "XTestFakeKeyEvent", &u->fake)) {
         return false;
     }
     u->dpy = u->open(NULL);
     LNV_CHECK(u->dpy != NULL);
     if (u->dpy == NULL) return false;
     u->root = u->root_of(u->dpy);
+    /* The window of an earlier test had the focus and left it nowhere. The server then drops every key, grabbed or not; a
+     * window manager, which Xvfb does not have, would not let that happen. PointerRoot, as after the start. */
+    (void)u->focus(u->dpy, 1ul, 1, 0ul);
+    (void)u->sync(u->dpy, 0);
     return true;
 }
 
@@ -397,6 +414,9 @@ static void test_x11_press(void)
     for (i = 1; i <= 4; ++i) LNV_CHECK_EQ_INT(state_of(&f, (uint32_t)i), LNV_OK);
     SDL_free(SDL_GetWindows(&count));
     LNV_CHECK_EQ_INT(count, 0);                            /* a program without a window can have hotkeys */
+    while (wait_hotkey(&f, 100) != 0u) {}
+    user_tap(&u, XK_F9);
+    check_wakes(&f, 1u);
     user_tap(&u, XK_F9);
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 3000), 1);
     user_chord(&u, XK_CTRL, XK_ALT, 'k');
@@ -429,6 +449,8 @@ static void test_x11_hold(void)
     const LnvHotkey h = hk(5u, 'k', CA, "a");
     LnvPlatformWindowDesc wd;
     LnvPlatformWindow *window = NULL;
+    SDL_Window **list;
+    int i = 0;
     User u;
     Hx f;
     if (!x11_open(&f, &u)) return;
@@ -451,6 +473,14 @@ static void test_x11_hold(void)
     user_chord(&u, XK_CTRL, XK_ALT, 'k');
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 3000), 5);
     LNV_CHECK((SDL_GetModState() & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) == 0);   /* SDL has not lost a release */
+    list = SDL_GetWindows(&i);                             /* the window has the keyboard for itself, as that of a remote desktop */
+    LNV_REQUIRE(list != NULL && i == 1);
+    LNV_CHECK(SDL_SetWindowKeyboardGrab(list[0], true));
+    user_chord(&u, XK_CTRL, XK_ALT, 'k');
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 3000), 5);
+    LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
+    LNV_CHECK(SDL_SetWindowKeyboardGrab(list[0], false));
+    SDL_free(list);
     lnv_platform_window_destroy(window);
     x11_close(&f, &u);
 }
@@ -502,6 +532,29 @@ static void test_x11_missing(void)
     LNV_CHECK(free_for_others(&u, 'k', 0x0Cu));
     user_chord(&u, XK_CTRL, XK_ALT, 'k');
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 200), 0);
+    {   /* a keyboard with such a key */
+        const unsigned long chinese[8] = {0x01004E2Dul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul};
+        const unsigned char code = u.keycode(u.dpy, 'x');
+        unsigned long keys[8];
+        int per = 0;
+        unsigned long *const x = u.mapping(u.dpy, code, 1, &per);
+        LNV_REQUIRE(x != NULL && per > 0 && per <= 8);
+        memcpy(keys, chinese, sizeof(keys));
+        (void)u.change(u.dpy, code, per, keys, 1);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 3000), 1000);
+        LNV_CHECK(state_of(&f, 1u) == LNV_OK && state_of(&f, 2u) == LNV_ERR_UNSUPPORTED);
+        user_key(&u, XK_CTRL, true);
+        user_key(&u, XK_ALT, true);
+        (void)u.fake(u.dpy, code, 1, 0ul);
+        (void)u.fake(u.dpy, code, 0, 0ul);
+        user_key(&u, XK_ALT, false);
+        user_key(&u, XK_CTRL, false);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 3000), 1);
+        (void)u.change(u.dpy, code, per, x, 1);
+        (void)u.sync(u.dpy, 0);
+        (void)u.free_(x);
+    }
     x11_close(&f, &u);
 }
 
@@ -668,6 +721,44 @@ static void message(Hx *f, User *u, unsigned long window, unsigned long type, un
     while (lnv_platform_wait_event(f->p, 100 * LNV_NS_PER_MS, &got)) {}
 }
 
+/* A platform that never asked for hotkeys, after one that had some: nothing of the old one may be used any more (ASan). */
+static void test_x11_after(void)
+{
+    const LnvHotkey h = hk(1u, 'j', CA, "a");
+    union { LnvX11KeyEvent_ key; long room[24]; } ev;
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *window = NULL;
+    SDL_Window **list;
+    unsigned long xid;
+    LnvEvent got;
+    int count = 0;
+    User u;
+    Hx f;
+    if (!x11_open(&f, &u)) return;
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    x11_close(&f, &u);
+    if (!x11_open(&f, &u)) return;
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "after";
+    wd.width = wd.height = 100;
+    LNV_CHECK_OK(lnv_platform_window_create(f.p, &wd, &window));
+    list = SDL_GetWindows(&count);
+    LNV_REQUIRE(list != NULL && count == 1);
+    xid = (unsigned long)SDL_GetNumberProperty(SDL_GetWindowProperties(list[0]), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+    SDL_free(list);
+    memset(&ev, 0, sizeof(ev));
+    ev.key.type = LNV_X11_KEY_PRESS_;
+    ev.key.window = ev.key.root = u.root;
+    ev.key.keycode = u.keycode(u.dpy, 'j');
+    ev.key.state = 0x0Cu;
+    (void)u.send(u.dpy, xid, 0, 0l, &ev);
+    (void)u.sync(u.dpy, 0);
+    while (lnv_platform_wait_event(f.p, 100 * LNV_NS_PER_MS, &got)) LNV_CHECK(got.type != LNV_EVENT_HOTKEY);
+    lnv_platform_window_destroy(window);
+    x11_close(&f, &u);
+}
+
 static void test_x11_hook(void)
 {
     Seen first, second;
@@ -712,6 +803,10 @@ static void test_x11_hook(void)
     lnv_x11_hook_set_(LNV_X11_HOOK_DRAG_, NULL, NULL);
     message(&f, &u, xid, protocols, delete_window);
     LNV_CHECK(first.count == 3 && second.count == 3 && g_sdl_saw == 2);
+    lnv_x11_hook_set_(LNV_X11_HOOK_HOTKEYS_, on_message, &first);
+    message(&f, &u, xid, protocols, delete_window);        /* the first alone */
+    LNV_CHECK(first.count == 4 && second.count == 3 && g_sdl_saw == 2);
+    lnv_x11_hook_set_(LNV_X11_HOOK_HOTKEYS_, NULL, NULL);
     SDL_RemoveEventWatch(on_sdl_event, NULL);
     lnv_platform_window_destroy(window);
     x11_close(&f, &u);
@@ -733,6 +828,7 @@ LNV_TEST_SUITE(platform_hotkeys_sdl3) = {
     {"conformance.platform.hotkeys_x11_missing", test_x11_missing},
     {"conformance.platform.hotkeys_x11_keys", test_x11_keys},
     {"conformance.platform.hotkeys_x11_layout", test_x11_layout},
+    {"conformance.platform.hotkeys_x11_after", test_x11_after},
     {"conformance.platform.hotkeys_wayland_session", test_wayland_session},
 #endif
 };

@@ -376,10 +376,17 @@ static void test_hotkeys_replace(void)
 static void test_hotkeys_other_events(void)
 {
     const LnvHotkey h = hk(1u, 'a', CA, "a");
+    LnvPlatformWindowDesc wd;
+    LnvPlatformWindow *window = NULL;
     LnvEvent ev, got;
     Fx f;
     if (!fx_open(&f)) return;
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    wd = lnv_platform_window_desc_default();
+    wd.title = "window";
+    wd.width = wd.height = 100;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;   /* any one will do, nothing is drawn */
+    wd.host_surface.window = &wd;
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_USER;
     ev.u.user.code = 1;
@@ -400,10 +407,12 @@ static void test_hotkeys_other_events(void)
         memset(token, 'x', sizeof(token) - 1u);
         LNV_CHECK(lnv_platform_poll_event(f.p, &got) && got.u.hotkey.id == 9u && got.u.hotkey.activation_token != NULL && strcmp(got.u.hotkey.activation_token, "abc") == 0);
         LNV_CHECK(lnv_platform_poll_event(f.p, &got) && got.u.hotkey.id == 9u && got.u.hotkey.activation_token == NULL);
-        ev.window_id = 1u;
+        LNV_CHECK_OK(lnv_platform_window_create(f.p, &wd, &window));   /* they belong to no window, also when it is there */
+        ev.window_id = lnv_platform_window_id(window);
         LNV_CHECK_EQ_INT(lnv_platform_push_event(f.p, &ev), LNV_ERR_INVALID_ARGUMENT);
         ev.type = LNV_EVENT_HOTKEYS_CHANGED;
         LNV_CHECK_EQ_INT(lnv_platform_push_event(f.p, &ev), LNV_ERR_INVALID_ARGUMENT);
+        lnv_platform_window_destroy(window);
     }
     fx_close(&f);
 }
@@ -425,6 +434,7 @@ static void test_hotkeys_of_others(void)
     list[2] = hk(3u, 'c', CA, "c");
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 3u));
     LNV_CHECK(state_of(&f, 1u) == LNV_OK && state_of(&f, 2u) == LNV_ERR_ALREADY_EXISTS && state_of(&f, 3u) == LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(!lnv_hotkeys_pressed_(f.p, 0u));             /* 0 is what those have that are not registered */
     LNV_CHECK_EQ_INT(f.fake.adds, 2);                      /* a key that the keyboard does not have never gets there */
     LNV_CHECK_EQ_INT(f.fake.count, 1);
     adds = f.fake.adds;
@@ -522,6 +532,27 @@ static void test_hotkeys_layout_of_others(void)
     f.fake.swap_b = 'z';
     layout(&f);
     LNV_CHECK(state_of(&f, 1u) == LNV_OK && f.fake.adds == 2u && f.fake.removes == 0u && next_event(&f) == 1000u);
+    fx_close(&f);
+}
+
+/* 1 and ! are on one key, and on two in the next layout, where ! is still in its old place. */
+static void test_hotkeys_layout_makes_room(void)
+{
+    LnvHotkey list[2];
+    Fx f;
+    if (!fx_open(&f)) return;
+    f.fake.shifted = '!';
+    f.fake.unshifted = '1';
+    list[0] = hk(1u, '1', CA, "a");
+    list[1] = hk(2u, '!', CA, "b");
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 2u));
+    LNV_CHECK(state_of(&f, 1u) == LNV_OK && state_of(&f, 2u) == LNV_ERR_ALREADY_EXISTS);
+    f.fake.unshifted = '5';
+    f.fake.swap_a = '1';
+    f.fake.swap_b = '5';
+    layout(&f);
+    LNV_CHECK(state_of(&f, 1u) == LNV_OK && state_of(&f, 2u) == LNV_OK && f.fake.count == 2u && next_event(&f) == 1000u && next_event(&f) == 0u);
+    LNV_CHECK(press(&f, '!', CA) && next_event(&f) == 2u && press(&f, '1', CA) && next_event(&f) == 1u);
     fx_close(&f);
 }
 
@@ -646,6 +677,7 @@ LNV_TEST_SUITE(platform_hotkeys) = {
     {"platform.hotkeys.of_others", test_hotkeys_of_others},
     {"platform.hotkeys.layout", test_hotkeys_layout},
     {"platform.hotkeys.layout_of_others", test_hotkeys_layout_of_others},
+    {"platform.hotkeys.layout_makes_room", test_hotkeys_layout_makes_room},
     {"platform.hotkeys.no_memory", test_hotkeys_no_memory},
     {"platform.hotkeys.numbers", test_hotkeys_numbers},
     {"platform.hotkeys.state", test_hotkeys_state},

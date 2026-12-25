@@ -172,6 +172,8 @@ static void lnv_x11_hotkeys_remove_(void *state, uint32_t serial, uint32_t code,
 
 static bool lnv_x11_hotkeys_layout_(void *state) { return lnv_x11_hotkeys_find_modifiers_((LnvX11Hotkeys_ *)state); }
 
+/* The key comes to the root window, or to ours if SDL has grabbed the keyboard for it: the hotkey works then as well, as on
+ * Windows. What is a hotkey is not for SDL, which would tell the window about it. */
 static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
 {
     LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)user;
@@ -179,7 +181,7 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
     unsigned int mods;
     uint32_t i;
     bool ours = false;
-    if ((ev->type != LNV_X11_KEY_PRESS_ && ev->type != LNV_X11_KEY_RELEASE_) || ev->window != ev->root) return true;
+    if (ev->type != LNV_X11_KEY_PRESS_ && ev->type != LNV_X11_KEY_RELEASE_) return true;
     mods = ev->state & 0xFFu & ~(LNV_X11_LOCK_MASK_ | h->num_mask);
     for (i = 0u; i < h->count; ++i) {
         if (h->grabs[i].code != ev->keycode) continue;
