@@ -318,6 +318,8 @@ struct RlUi {
     int32_t bound;                   /* calls of bind without unbind */
     uint32_t binds;                  /* all calls of bind */
     uint32_t add;                    /* to the numbers that rows show */
+    uint32_t turns;                  /* see rl_turn_round */
+    uint32_t keys;                   /* that have come as far as the board */
     uint32_t prepares, overs, leaves, drops, finishes, selections;
     LnvDropPlace place;              /* of the last onDragOver or onDrop */
     char rows[128];                  /* of the last onDrop: "2-4,6" */
@@ -423,6 +425,10 @@ static const LnvListModelVtbl rl_without_keys = { (uint32_t)sizeof(LnvListModelV
 static const LnvListModelVtbl rl_one_way_keys = { (uint32_t)sizeof(LnvListModelVtbl), rl_model_count, rl_model_key, NULL, NULL,
                                                   rl_model_subscribe, rl_model_unsubscribe };
 
+static uint32_t rl_model_type(const LnvListModel *m, uint32_t index) { return ((const RlModel *)m)->ids[index] % 2u; }
+static const LnvListModelVtbl rl_two_types = { (uint32_t)sizeof(LnvListModelVtbl), rl_model_count, rl_model_key, rl_model_type,
+                                               rl_model_find, rl_model_subscribe, rl_model_unsubscribe };
+
 static void rl_model_init(RlModel *m, uint32_t count, uint32_t first_id)
 {
     uint32_t i;
@@ -525,14 +531,17 @@ static void rl_bind_node(RlUi *f, LnvNode node, const LnvListModel *model, uint3
 
 static LnvResult rl_create_item(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out)
 {
-    LNV_UNUSED(ui);
-    LNV_UNUSED(view_type);
-    return rl_make_node((RlUi *)user, out);
+    LnvResult r = rl_make_node((RlUi *)user, out);
+    if (r == LNV_OK && view_type == 1u) (void)lnv_node_set_string(ui, *out, LNV_PROP_DROP_TYPES, "app/odd");
+    return r;
 }
 
 static void rl_bind_item(LnvUi *ui, LnvNode node, const LnvListModel *model, uint32_t index, void *user)
 {
-    LNV_UNUSED(ui);
+    if (model->vtbl == &rl_two_types) {
+        const char *type = lnv_node_get_string(ui, node, LNV_PROP_DROP_TYPES, NULL);
+        LNV_CHECK_EQ_U64(type != NULL && strcmp(type, "app/odd") == 0 ? 1u : 0u, rl_model_type(model, index));
+    }
     rl_bind_node((RlUi *)user, node, model, index);
 }
 
@@ -1036,9 +1045,20 @@ static void test_several_rows(void)
 
 /* ==== Selection when the button goes up ====================================================== */
 
+static void rl_turn_round(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    RlUi *f = (RlUi *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (f->turns == 0u) return;
+    f->turns--;
+    rl_reverse(&f->model);
+}
+
 static void test_single_on_release(void)
 {
     int kind, on, held;
+    LnvSubscription sub;
     for (kind = 0; kind < 2; ++kind) {
         for (on = 0; on < 2; ++on) { /* it is the same in lists whose rows stay where they are */
             RlUi f;
@@ -1083,6 +1103,19 @@ static void test_single_on_release(void)
             }
             rl_up(&f, rl_at(&f, 2u, 0.5f));
             RL_SELECTED(&f, "6-7");
+            if (kind == 0) { /* also nothing */
+                rl_select(&f, 1u, 4u);
+                rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+                LNV_CHECK_OK(lnv_list_view_clear_selection(f.ui, f.list));
+                rl_up(&f, rl_at(&f, 2u, 0.5f));
+                RL_SELECTED(&f, "");
+            }
+            rl_select(&f, 1u, 4u); /* and in another model nothing has been pressed */
+            rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+            LNV_CHECK_OK(rl_set_model(&f, &f.other.base));
+            LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            RL_SELECTED(&f, "");
             /* So does what the keys select. */
             for (held = 0; held < 3; ++held) {
                 const char *want = held == 0 ? "0-7" : "0-1,3-7";
@@ -1148,6 +1181,38 @@ static void test_single_on_release(void)
                 (void)snprintf(want, sizeof(want), "%u", (unsigned)i);
                 RL_SELECTED(&f, want);
             }
+            /* A row that is not selected does not wait, whatever else is. */
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, rl_at(&f, 6u, 0.5f), 0u);
+            RL_SELECTED(&f, "6");
+            rl_up(&f, rl_at(&f, 6u, 0.5f));
+            /* Nor does Shift. */
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, rl_at(&f, 3u, 0.5f), LNV_MOD_SHIFT);
+            RL_SELECTED(&f, "1-3");
+            rl_up(&f, rl_at(&f, 3u, 0.5f));
+            RL_SELECTED(&f, "1-3");
+            /* The rows are turned round in the same update as the button comes up. */
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+            LNV_CHECK_OK(lnv_node_on(f.ui, f.board, LNV_UI_EVENT_POINTER_UP, LNV_HANDLER_PREVIEW, rl_turn_round, &f, &sub));
+            f.turns = 1u;
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            LNV_CHECK_EQ_U64(f.turns, 0u);
+            lnv_ui_unsubscribe(f.ui, sub);
+            {
+                char want[16];
+                (void)snprintf(want, sizeof(want), "%u", (unsigned)f.model.count - 3u);
+                RL_SELECTED(&f, want);
+            }
+            /* The list has stopped selecting anything while the row was held. */
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_SELECTION_MODE, 0u));
+            before = f.selections;
+            rl_up(&f, rl_at(&f, 2u, 0.5f));
+            LNV_CHECK_EQ_U64(f.selections, before);
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_SELECTION_MODE, 2u));
             /* Cancelled: nothing changes. */
             rl_select(&f, 1u, 4u);
             rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
@@ -1286,6 +1351,7 @@ static void test_rows_that_are_hidden(void)
         memset(&v, 0, sizeof(v));
         v.type = LNV_VALUE_POINT;
         v.u.vec2 = lnv_vec2(0.0f, 60.0f);
+        if (kind == 0) LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_OVERSCAN, 0.0f)); /* only rows that are seen */
         LNV_CHECK_OK(lnv_node_set(f.ui, f.list, LNV_PROP_SCROLL_OFFSET, &v));
         rl_step(&f, 16);
         rl_down(&f, lnv_vec2(30.0f, 8.0f), 0u);
@@ -1400,6 +1466,21 @@ static void test_grid_from_the_right(void)
     RL_ORDER(&f, "1 2 0 3 4 5");
     rl_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT);
     RL_ORDER(&f, "1 0 2 3 4 5");
+    rl_close(&f);
+    /* Tiles that follow each other downwards are not turned round. */
+    if (!rl_open(&f, RL_SIDE_GRID, 8u)) return;
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_DIRECTION, 2u));
+    rl_step(&f, 16);
+    rl_lift(&f, 5u);
+    RL_PLACE(&f, rl_at(&f, 2u, 0.2f), "2");
+    RL_PLACE(&f, rl_at(&f, 3u, 0.2f), "3");
+    LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+    rl_up(&f, rl_at(&f, 3u, 0.2f));
+    rl_select(&f, 5u, 5u);
+    rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    RL_ORDER(&f, "0 1 2 3 4 6 5 7");
+    rl_key(&f, LNV_KEY_UP, LNV_MOD_ALT);
+    RL_ORDER(&f, "0 1 2 3 4 5 6 7");
     rl_close(&f);
     /* The cells of the picture are as they are in the table: the first column is on the right. */
     if (!rl_open(&f, RL_TABLE, 6u)) return;
@@ -1531,12 +1612,20 @@ static void test_refused(void)
 
 /* ==== The keyboard, commands and readers ===================================================== */
 
+static void rl_count_keys(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((RlUi *)user)->keys++;
+}
+
 static void test_keys(void)
 {
     RlUi f;
     int kind;
     for (kind = 0; kind < 2; ++kind) {
         if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u)) return;
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.board, LNV_UI_EVENT_KEY_DOWN, 0u, rl_count_keys, &f, NULL));
         rl_select(&f, 1u, 2u);
         rl_key(&f, LNV_KEY_UP, LNV_MOD_ALT);
         RL_ORDER(&f, "1 2 0 3 4 5 6");
@@ -1559,6 +1648,16 @@ static void test_keys(void)
         LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, -3));
         rl_step(&f, 16);
         RL_ORDER(&f, "3 4 0 1 2 6 5");
+        /* The selected rows are meant, not the one with the focus. */
+        rl_select(&f, 2u, 2u);
+        rl_key(&f, LNV_KEY_DOWN, LNV_MOD_CTRL);
+        rl_key(&f, LNV_KEY_DOWN, LNV_MOD_CTRL);
+        RL_SELECTED(&f, "2");
+        rl_key(&f, LNV_KEY_UP, LNV_MOD_ALT);
+        RL_ORDER(&f, "3 0 4 1 2 6 5");
+        rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+        RL_ORDER(&f, "3 4 0 1 2 6 5");
+        LNV_CHECK_EQ_U64(f.keys, 0u); /* and nobody else hears of any of these keys */
         /* With other keys it is not that. */
         rl_select(&f, 2u, 2u);
         rl_key(&f, LNV_KEY_DOWN, (LnvKeyMods)(LNV_MOD_ALT | LNV_MOD_SHIFT));
@@ -1693,6 +1792,93 @@ static void rl_move_elsewhere(void *user)
 }
 
 /* Not from another thread, not while the tree can only be read, and not without the widgets. */
+/* The rows change with one of the questions that a command asks, or in onDrop. Whoever has heard onDragOver hears onDrop or
+ * onDragLeave, and the next command works. */
+static void rl_do_insert(RlUi *f);
+static void rl_do_remove(RlUi *f);
+static void rl_do_remove_all(RlUi *f);
+static void rl_do_reverse(RlUi *f);
+static void rl_do_swap(RlUi *f) /* the last two, with a RESET, as an application does it that has no keys */
+{
+    uint32_t n = f->model.count, id = f->model.ids[n - 1u];
+    f->model.ids[n - 1u] = f->model.ids[n - 2u];
+    f->model.ids[n - 2u] = id;
+    rl_change(&f->model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+}
+
+static void test_commands_and_changes(void)
+{
+    static const RlHook acts[4] = { rl_do_insert, rl_do_remove, rl_do_remove_all, rl_do_reverse };
+    int kind, i;
+    uint32_t at;
+    LnvValue v;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        for (i = 0; i < 4; ++i) {
+            for (at = 1u; at < 9u; ++at) {
+                if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+                rl_select(&f, 3u, 3u);
+                f.model.act = acts[i];
+                f.model.act_on = &f;
+                f.model.grow_at = at;
+                LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
+                f.model.grow_at = 0u;
+                f.model.act = NULL;
+                LNV_CHECK_EQ_U64(f.overs, f.leaves + f.drops);
+                rl_step(&f, 16);
+                rl_select(&f, 0u, 0u);
+                f.drops = 0u;
+                LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
+                LNV_CHECK_EQ_U64(f.drops, 1u);
+                if (lnv_test_current_failed()) {
+                    printf("  kind %d, change %d, question %u\n", kind, i, (unsigned)at);
+                    rl_close(&f);
+                    return;
+                }
+                rl_close(&f);
+            }
+        }
+        /* One more row has come: the last place is behind that. */
+        for (at = 1u; at < 9u; ++at) {
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+            rl_select(&f, 7u, 7u);
+            f.model.act = rl_do_insert;
+            f.model.act_on = &f;
+            f.model.grow_at = at;
+            LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
+            LNV_CHECK_EQ_U64(f.model.ids[f.model.count - 1u], 7u);
+            rl_close(&f);
+        }
+        /* Nobody knows where the rows are after onDrop, but where they were to go. */
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+        LNV_CHECK_OK(rl_set_model(&f, NULL));
+        f.model.base.vtbl = &rl_without_keys;
+        LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+        rl_step(&f, 16);
+        rl_select(&f, 7u, 7u);
+        f.moves = false;
+        f.hook[RL_IN_DROP] = rl_do_swap;
+        f.said[0] = '\0';
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
+        rl_step(&f, 16);
+        RL_ORDER(&f, "0 1 2 3 4 5 6 8 7");
+        RL_SAME(f.said, "Moved to 9 of 9");
+        rl_close(&f);
+        /* The rows can be seen afterwards, on both sides. */
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 40u)) return;
+        rl_select(&f, 1u, 1u);
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 28));
+        rl_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_get(f.ui, f.list, LNV_PROP_SCROLL_OFFSET, &v));
+        LNV_CHECK_NEAR(v.u.vec2.y, (30.0f - (kind == 0 ? 10.0f : 9.0f)) * RL_ROW_H, 0.01f);
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, -26));
+        rl_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_get(f.ui, f.list, LNV_PROP_SCROLL_OFFSET, &v));
+        LNV_CHECK_NEAR(v.u.vec2.y, 3.0f * RL_ROW_H, 0.01f);
+        rl_close(&f);
+    }
+}
+
 static void test_move_selected_refuses(void)
 {
     RlUi f;
@@ -1832,6 +2018,10 @@ static void test_announcements(void)
     in.types = types;
     in.type_count = 1u;
     in.type = types[0];
+    in.phase = LNV_DROP_PHASE_OVER;
+    LNV_CHECK_OK(lnv_ui_drop_input(f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    LNV_CHECK_EQ_INT(lnv_ui_move_selected(f.ui, f.list, 1), LNV_ERR_BUSY); /* one drag at a time */
+    in.phase = LNV_DROP_PHASE_DROP;
     in.data = (const uint8_t *)"x";
     in.data_size = 1u;
     LNV_CHECK_OK(lnv_ui_drop_input(f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
@@ -2267,6 +2457,31 @@ static void rl_refuse(LnvUi *ui, LnvUiEvent *ev, void *user)
 
 /* Something in a row has refused the content, and the list takes the rows. Before its onDrop the other one gets onDragLeave,
  * where the application changes the model: the list hears where the place is now, or nothing if nobody knows. */
+/* What was between the rows goes, during a drag and before: they are one block then. */
+static void test_rows_come_together(void)
+{
+    int kind, when;
+    for (kind = 0; kind < 2; ++kind) {
+        for (when = 0; when < 2; ++when) {
+            RlUi f;
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+            rl_select(&f, 1u, 6u);
+            rl_click(&f, rl_at(&f, 3u, 0.5f), LNV_MOD_CTRL);
+            rl_click(&f, rl_at(&f, 4u, 0.5f), LNV_MOD_CTRL);
+            RL_SELECTED(&f, "1-2,5-6");
+            if (when == 0) rl_remove(&f.model, 3u, 2u);
+            rl_lift(&f, 2u);
+            if (when == 1) rl_remove(&f.model, 3u, 2u);
+            rl_to(&f, rl_at(&f, 6u, 0.9f));
+            rl_up(&f, rl_at(&f, 6u, 0.9f));
+            RL_SAME(f.rows, "1-4");
+            RL_ORDER(&f, "0 7 8 1 2 5 6");
+            RL_SELECTED(&f, "3-6");
+            rl_close(&f);
+        }
+    }
+}
+
 /* The same for each kind of place: it stays with the row that it belongs to, and the list itself stays the list itself. Then a
  * drag that is just over it when the rows change. */
 static void test_place_follows_its_row(void)
@@ -2956,6 +3171,55 @@ static void test_picture_of_rows(void)
 }
 
 /* What the row shows changes: so does the picture. */
+static void test_kinds_of_rows(void)
+{
+    RlUi f;
+    LnvValue v;
+    const LnvUiRowPart_ *part;
+    uint32_t i;
+    if (!rl_open(&f, RL_LIST, 0u)) return;
+    LNV_CHECK_OK(rl_set_model(&f, NULL));
+    rl_model_init(&f.model, 5u, 0u);
+    f.model.base.vtbl = &rl_two_types;
+    LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+    rl_step(&f, 16);
+    for (i = 1u; i < 5u; ++i) { /* the node of the picture is one for that kind, and is used for that kind afterwards */
+        rl_lift(&f, i);
+        LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->parts.count, 1u);
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        rl_up(&f, rl_at(&f, i, 0.5f));
+        rl_insert(&f.model, 0u, 40u + i * 2u);
+        rl_insert(&f.model, 0u, 41u + i * 2u);
+        rl_step(&f, 16);
+        rl_remove(&f.model, 0u, 2u);
+        rl_step(&f, 16);
+    }
+    rl_close(&f);
+    /* A node that has shown a selected row is not selected in the picture; and that is not wider than it may be. */
+    if (!rl_open(&f, RL_LIST, 60u)) return;
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.list, LNV_PROP_WIDTH, lnv_length_dp(390.0f)));
+    rl_step(&f, 16);
+    rl_key(&f, (LnvKey)'a', LNV_MOD_CTRL);
+    rl_click(&f, rl_at(&f, 1u, 0.5f), LNV_MOD_CTRL);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    for (i = 0u; i < 4u; ++i) {
+        v.u.vec2.y = i % 2u == 0u ? 700.0f : 0.0f;
+        LNV_CHECK_OK(lnv_node_set(f.ui, f.list, LNV_PROP_SCROLL_OFFSET, &v));
+        rl_step(&f, 16);
+        rl_lift(&f, 3u);
+        LNV_REQUIRE(lnv_uidrag_get_(f.ui)->parts.count == 1u);
+        part = LNV_VEC_AT(&lnv_uidrag_get_(f.ui)->parts, LnvUiRowPart_, 0u);
+        LNV_CHECK_EQ_U64(lnv_ui_get_node_(f.ui, part->node)->states & (LNV_STATE_SELECTED | LNV_STATE_DRAGGED), 0u);
+        LNV_CHECK(part->rect.w <= LNV_UIDRAG_PREVIEW_MAX_ && lnv_uidrag_get_(f.ui)->parts_size.x <= LNV_UIDRAG_PREVIEW_MAX_);
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        rl_up(&f, rl_at(&f, 3u, 0.5f));
+    }
+    rl_close(&f);
+}
+
+static void rl_do_front_row(RlUi *f) { rl_insert(&f->model, 0u, 63u); }
+
 static void test_picture_follows(void)
 {
     int kind;
@@ -3027,6 +3291,18 @@ static void test_picture_follows(void)
         node = LNV_VEC_AT(&d->parts, LnvUiRowPart_, 0u)->node;
         RL_SAME(lnv_node_get_string(f.ui, node, LNV_PROP_TEXT, NULL), "2");
         LNV_CHECK(rl_dragging(&f));
+        for (i = 0u; i < 2u; ++i) { /* rows come in front while it is made: it is made once more */
+            char want[8];
+            rl_set_delegate(&f);
+            f.hook[i == 0u ? RL_IN_CREATE : RL_IN_BIND] = rl_do_front_row;
+            rl_step(&f, 16);
+            rl_step(&f, 16);
+            LNV_REQUIRE(d->parts.count > 0u);
+            node = LNV_VEC_AT(&d->parts, LnvUiRowPart_, 0u)->node;
+            (void)snprintf(want, sizeof(want), "%u", (unsigned)f.model.ids[d->pressed_row != LNV_LIST_NO_INDEX ? d->pressed_row : d->own->items.ranges[0].first]);
+            RL_SAME(lnv_node_get_string(f.ui, node, LNV_PROP_TEXT, NULL), want);
+            RL_SAME(want, "2");
+        }
         lnv_node_destroy(f.ui, f.list); /* and when the list goes nothing of it is left */
         rl_step(&f, 16);
         LNV_CHECK(!rl_dragging(&f) && lnv_ui_get_node_(f.ui, node) == NULL);
@@ -3515,6 +3791,9 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.list_itself", test_list_itself},
     {"ui.reorder.disabled", test_disabled},
     {"ui.reorder.place_follows_its_row", test_place_follows_its_row},
+    {"ui.reorder.rows_come_together", test_rows_come_together},
+    {"ui.reorder.commands_and_changes", test_commands_and_changes},
+    {"ui.reorder.kinds_of_rows", test_kinds_of_rows},
     {"ui.reorder.selection_without_keys", test_selection_without_keys},
     {"ui.reorder.source_scrolls_away", test_source_scrolls_away},
     {"ui.reorder.picture", test_picture_of_rows},

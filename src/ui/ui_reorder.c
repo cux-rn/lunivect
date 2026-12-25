@@ -643,7 +643,9 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
 {
     LnvNode list = d->own->items.list;
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, lnv_ui_get_node_(ui, list));
-    uint32_t serial = d->serial, row;
+    const LnvUiNode_ *n;
+    uint32_t serial = d->serial, changes, row;
+    LnvUiRows_ rows;
     LnvVec parts;
     LnvVec2 size = lnv_vec2(0.0f, 0.0f);
     if (hooks == NULL) return;
@@ -652,9 +654,14 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
     d->parts_made = true; /* also if it fails: there is a number to be seen then */
     row = d->pressed_row != LNV_LIST_NO_INDEX ? d->pressed_row : d->own->items.ranges[0].first;
     lnv_vec_init(&parts, ui->alloc, sizeof(LnvUiRowPart_), LNV_ALIGNOF(LnvUiRowPart_));
+    changes = d->changes;
     ui->callback_depth++;
     (void)hooks->make(ui, list, row, LNV_UIDRAG_PREVIEW_MAX_, &parts, &size);
     ui->callback_depth--;
+    memset(&rows, 0, sizeof(rows));
+    n = lnv_ui_get_node_(ui, list);
+    if (n != NULL) hooks->info(ui, n, &rows);
+    if (rows.ahead || d->changes != changes) d->parts_made = false; /* `row` is another one now: once more with the next update */
     {   /* Whatever has been made belongs to the drag, or goes back at once if that is over. */
         LnvVec old = d->parts;
         d->parts = parts;
