@@ -2699,10 +2699,10 @@ static void test_last_pressed_row(void)
 {
     int kind;
     uint32_t a, b;
+    RlUi f;
     for (kind = 0; kind < 2; ++kind) {
         for (a = 1u; a < 5u; ++a) {
             for (b = 1u; b < 5u; ++b) {
-                RlUi f;
                 char want[8];
                 if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
                 rl_select(&f, 1u, 4u);
@@ -2723,6 +2723,31 @@ static void test_last_pressed_row(void)
             }
         }
     }
+    /* And in a table Shift selects from there. */
+    if (!rl_open(&f, RL_TABLE, 9u)) return;
+    rl_select(&f, 1u, 4u);
+    rl_lift(&f, 3u);
+    LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+    rl_up(&f, rl_at(&f, 3u, 0.5f));
+    rl_click(&f, rl_at(&f, 7u, 0.5f), LNV_MOD_SHIFT);
+    RL_SELECTED(&f, "3-7");
+    rl_close(&f);
+    /* Without keys the last one is known by its number, which changes. Without it the other one is the last. */
+    if (!rl_open(&f, RL_TABLE, 9u)) return;
+    LNV_CHECK_OK(rl_set_model(&f, NULL));
+    f.model.base.vtbl = &rl_without_keys;
+    LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+    rl_step(&f, 16);
+    rl_click(&f, rl_at(&f, 2u, 0.5f), 0u);
+    rl_click(&f, rl_at(&f, 5u, 0.5f), LNV_MOD_CTRL);
+    rl_insert(&f.model, 0u, 40u);
+    RL_SELECTED(&f, "3,6");
+    rl_step(&f, 16);
+    rl_click(&f, rl_at(&f, 6u, 0.5f), LNV_MOD_CTRL);
+    RL_SELECTED(&f, "3");
+    rl_key(&f, LNV_KEY_DOWN, 0u);
+    RL_SELECTED(&f, "4");
+    rl_close(&f);
 }
 
 /* Rows come, go and move between the press and the first movement: the row that was pressed is dragged, not the one that is now
@@ -2882,6 +2907,63 @@ static void test_list_in_a_row(void)
     RL_SAME(f.rows, "2");
     RL_ORDER(&f, "0 1 3 4 2 5 6");
     rl_close(&f);
+}
+
+/* What is inside of an item or a cell belongs to the row. */
+static void test_control_in_a_row(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        LnvNode cell, inside;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 0u)) return;
+        f.boxes = true;
+        LNV_CHECK_OK(rl_set_model(&f, NULL));
+        rl_model_init(&f.model, 7u, 0u);
+        LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+        rl_step(&f, 16);
+        cell = lnv_ui_hit_test(f.ui, rl_at(&f, 2u, 0.5f));
+        LNV_REQUIRE(cell.id != f.list.id);
+        inside = rl_child(&f, LNV_WIDGET_PANEL, lnv_rect(0.0f, 0.0f, 60.0f, 20.0f));
+        LNV_CHECK_OK(lnv_node_detach(f.ui, inside));
+        LNV_CHECK_OK(lnv_node_append(f.ui, cell, inside));
+        rl_step(&f, 16);
+        LNV_CHECK(lnv_ui_hit_test(f.ui, rl_at(&f, 2u, 0.5f)).id == inside.id);
+        rl_lift(&f, 2u);
+        LNV_CHECK(rl_dragging(&f));
+        rl_insert(&f.model, 0u, 40u); /* the cell shows another row now */
+        rl_to(&f, rl_at(&f, 5u, 0.8f));
+        rl_up(&f, rl_at(&f, 5u, 0.8f));
+        RL_ORDER(&f, "40 0 1 3 4 2 5 6");
+        rl_close(&f);
+    }
+}
+
+/* A report that cannot be true says nothing about the rows, so these are looked for by their keys. */
+static void test_reports_that_do_not_fit(void)
+{
+    static const LnvListChange wrong[5] = { { LNV_LIST_CHANGE_INSERT, 30u, 2u, 0u }, { LNV_LIST_CHANGE_REMOVE, 8u, 5u, 0u },
+                                            { LNV_LIST_CHANGE_MOVE, 2u, 3u, 30u }, { LNV_LIST_CHANGE_MOVE, 7u, 5u, 0u },
+                                            { LNV_LIST_CHANGE_INSERT, 2u, 50u, 0u } };
+    int kind, i;
+    for (kind = 0; kind < 2; ++kind) {
+        for (i = 0; i < 4 + kind; ++i) { /* only a table counts them */
+            RlUi f;
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
+            rl_lift(&f, 3u);
+            LNV_CHECK(rl_dragging(&f));
+            rl_change(&f.model, wrong[i].kind, wrong[i].index, wrong[i].count, wrong[i].to_index);
+            rl_step(&f, 16);
+            RL_SELECTED(&f, "3");
+            LNV_REQUIRE(rl_dragging(&f) && lnv_uidrag_get_(f.ui)->own->items.range_count == 1u);
+            LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->own->items.ranges[0].first, 3u);
+            LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->own->items.count, 1u);
+            rl_to(&f, rl_at(&f, 0u, 0.2f));
+            rl_up(&f, rl_at(&f, 0u, 0.2f));
+            RL_ORDER(&f, "3 0 1 2 4 5 6 7 8");
+            rl_close(&f);
+        }
+    }
 }
 
 /* Each time when it is asked for a key the first row goes to the end. Nobody knows then which key a row has: after a RESET none
@@ -3175,6 +3257,7 @@ static void test_kinds_of_rows(void)
 {
     RlUi f;
     LnvValue v;
+    LnvTableColumnDesc cols[3];
     const LnvUiRowPart_ *part;
     uint32_t i;
     if (!rl_open(&f, RL_LIST, 0u)) return;
@@ -3194,6 +3277,22 @@ static void test_kinds_of_rows(void)
         rl_remove(&f.model, 0u, 2u);
         rl_step(&f, 16);
     }
+    rl_close(&f);
+    /* A column that is hidden is not in the picture either. */
+    if (!rl_open(&f, RL_TABLE, 5u)) return;
+    for (i = 0u; i < 3u; ++i) {
+        cols[i] = lnv_table_column_desc_default();
+        cols[i].column_id = i + 1u;
+        cols[i].title_utf8 = "a";
+        cols[i].width_dip = 80.0f;
+        cols[i].hidden = i == 0u;
+    }
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, f.list, cols, 3u));
+    rl_step(&f, 16);
+    rl_lift(&f, 1u);
+    LNV_REQUIRE(lnv_uidrag_get_(f.ui)->parts.count == 2u);
+    LNV_CHECK_EQ_U64(LNV_VEC_AT(&lnv_uidrag_get_(f.ui)->parts, LnvUiRowPart_, 0u)->tag, 2u);
+    LNV_CHECK_NEAR(lnv_uidrag_get_(f.ui)->parts_size.x, 160.0f, 0.01f);
     rl_close(&f);
     /* A node that has shown a selected row is not selected in the picture; and that is not wider than it may be. */
     if (!rl_open(&f, RL_LIST, 60u)) return;
@@ -3786,6 +3885,8 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.finger_after_the_mouse", test_finger_after_the_mouse},
     {"ui.reorder.two_fingers", test_two_fingers},
     {"ui.reorder.list_in_a_row", test_list_in_a_row},
+    {"ui.reorder.control_in_a_row", test_control_in_a_row},
+    {"ui.reorder.reports_that_do_not_fit", test_reports_that_do_not_fit},
     {"ui.reorder.model_never_rests", test_model_never_rests},
     {"ui.reorder.row_goes_while_it_is_lifted", test_row_goes_while_it_is_lifted},
     {"ui.reorder.list_itself", test_list_itself},
