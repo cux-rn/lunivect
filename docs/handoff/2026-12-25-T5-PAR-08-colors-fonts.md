@@ -70,7 +70,7 @@ MSVC Release x64，代码加只读数据：
 
 ## 测试
 
-- **通过的平台**：Windows 11（MSVC Debug 完整构建，会开窗口的测试没有跑）；Linux（ASan+UBSan+LSan；TSan 只跑了 `ui.widgets.font.`）；GCC 单文件版、clang-cl 和 NDK clang 的语法检查。
+- **通过的平台**：Windows 11（MSVC Debug 完整构建，整个 `ui.` 928 个和 `text.` 47 个；会开窗口的测试没有跑；Release 只编了示例和画廊，跑了链接检查）；Linux（ASan+UBSan+LSan；TSan 只跑了 `ui.widgets.font.` 和 `ui.widgets.color.`）；GCC 单文件版、clang-cl 和 NDK clang 的语法检查。
 - **用例**：`ui.widgets.color.` 21 个，`ui.widgets.font.` 16 个（200 个字族占的内存只在 Linux 上量），`text.font_list.` 10 个，`layout.runtime.color_and_font`，`a11y.win32.color_and_font_controls`（隐藏窗口，用真的 UI Automation）。没有内存时的用例让每一次分配各失败一次。
 - **打散的事件**：`ui.matrix.*`（在每一种事件里销毁自己）和 `ui.events.invariants` 里加了这三个控件。
 - **参考图**：D3D11、D3D12、Vulkan（lavapipe）、GLES3（llvmpipe）各 6 张，四种后端最多差 2/255。**Metal 的还没有**，只能取自 macOS CI 的产物，在那之前 macOS 的 Golden 会失败。
