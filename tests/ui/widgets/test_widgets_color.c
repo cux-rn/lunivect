@@ -364,11 +364,28 @@ static void test_color_drag(void)
     pk_close(&f);
 }
 
+/* The same as pk_pointer, by another finger. */
+static void cw_finger(PkUi *f, LnvEventType type, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.u.pointer.pointer_id = 7u;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    pk_push(f, &ev);
+    pk_step(f);
+}
+
 static void test_color_drag_escape(void)
 {
     PkUi f;
     LnvVec2 at;
     LnvEvent ev;
+    char was[16];
+    uint32_t i;
     if (!cw_open(&f, LNV_WIDGET_COLOR_PICKER, 0x808080u)) return;
     LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_ALPHA, true));
     pk_step(&f);
@@ -413,6 +430,20 @@ static void test_color_drag_escape(void)
     PK_CHECK_STR(cw_color(&f, f.node), "#80808033");
     CW_CHECK_COUNTS(4u, 1u);
 
+    /* The same behind a change: that stays, so there is one step to undo. The UI cancels the drag of a control that is off. */
+    pk_pointer(&f, LNV_EVENT_POINTER_DOWN, at.x, at.y);
+    pk_pointer(&f, LNV_EVENT_POINTER_MOVE, at.x + 20.0f, at.y);
+    CW_CHECK_COUNTS(5u, 1u);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, false));
+    CW_CHECK_COUNTS(5u, 1u);
+    pk_step(&f);
+    CW_CHECK_COUNTS(5u, 2u);
+    pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x + 20.0f, at.y);
+    CW_CHECK_COUNTS(5u, 2u);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, f.node, LNV_PROP_COLOR, lnv_color8(0x80u, 0x80u, 0x80u, 0x33u)));
+    pk_step(&f);
+
     /* The bar goes away while it is held. */
     pk_pointer(&f, LNV_EVENT_POINTER_DOWN, at.x, at.y);
     LNV_CHECK_EQ_INT(cw_part(&f, f.node), LNV_WCLR_OPACITY_);
@@ -422,6 +453,67 @@ static void test_color_drag_escape(void)
     pk_pointer(&f, LNV_EVENT_POINTER_MOVE, at.x + 100.0f, at.y);
     PK_CHECK_STR(cw_color(&f, f.node), "#80808033");   /* the opacity stays as it was */
     PK_CHECK_STR(cw_text(&f, f.node), "#808080");
+    pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x + 100.0f, at.y);
+    CW_CHECK_COUNTS(5u, 2u);
+
+    /* The same behind a change, which is committed when the user lets go: the program has only written a property. */
+    for (i = 0u; i < 2u; ++i) {
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_ALPHA, true));
+        pk_step(&f);
+        pk_pointer(&f, LNV_EVENT_POINTER_DOWN, at.x, at.y);
+        pk_pointer(&f, LNV_EVENT_POINTER_MOVE, at.x + 20.0f, at.y);
+        (void)snprintf(was, sizeof(was), "%s", cw_color(&f, f.node));
+        CW_CHECK_COUNTS(6u + i, 2u + i);
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_ALPHA, false));
+        pk_step(&f);
+        CW_CHECK_COUNTS(6u + i, 2u + i);
+        pk_pointer(&f, LNV_EVENT_POINTER_MOVE, at.x + 100.0f, at.y - 100.0f);
+        PK_CHECK_STR(cw_color(&f, f.node), was);
+        if (i == 0u) {
+            pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x + 100.0f, at.y);
+            CW_CHECK_COUNTS(6u, 3u);
+            pk_pointer(&f, LNV_EVENT_POINTER_MOVE, at.x + 50.0f, at.y);
+            LNV_CHECK_OK(lnv_node_set_color(f.ui, f.node, LNV_PROP_COLOR, lnv_color8(0x80u, 0x80u, 0x80u, 0x33u)));
+        } else {   /* Escape still takes it back */
+            pk_key(&f, LNV_KEY_ESCAPE, 0u);
+            pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x + 100.0f, at.y);
+            PK_CHECK_STR(cw_color(&f, f.node), "#80808033");
+            CW_CHECK_COUNTS(8u, 3u);
+        }
+    }
+    pk_close(&f);
+}
+
+/* A second finger does not move what the first one holds, and what the first one has changed is committed once. */
+static void test_color_other_finger(void)
+{
+    PkUi f;
+    LnvVec2 hue, plane;
+    char was[16];
+    if (!cw_open(&f, LNV_WIDGET_COLOR_PICKER, 0x804040u)) return;
+    hue = cw_at(&f, f.node, LNV_WCLR_HUE_, 0.3f, 0.0f);
+    plane = cw_at(&f, f.node, LNV_WCLR_SATURATION_, 0.2f, 0.2f);
+    pk_pointer(&f, LNV_EVENT_POINTER_DOWN, hue.x, hue.y);
+    CW_CHECK_COUNTS(1u, 0u);
+    (void)snprintf(was, sizeof(was), "%s", cw_color(&f, f.node));
+    cw_finger(&f, LNV_EVENT_POINTER_MOVE, hue.x + 60.0f, hue.y);
+    PK_CHECK_STR(cw_color(&f, f.node), was);
+    cw_finger(&f, LNV_EVENT_POINTER_UP, hue.x + 60.0f, hue.y);
+    CW_CHECK_COUNTS(1u, 0u);
+    pk_pointer(&f, LNV_EVENT_POINTER_MOVE, hue.x + 10.0f, hue.y);
+    CW_CHECK_COUNTS(2u, 0u);
+    pk_pointer(&f, LNV_EVENT_POINTER_UP, hue.x + 10.0f, hue.y);
+    CW_CHECK_COUNTS(2u, 1u);
+
+    /* It presses somewhere else, and that changes nothing: the plane is there already. */
+    pk_click(&f, plane);
+    CW_CHECK_COUNTS(3u, 2u);
+    pk_pointer(&f, LNV_EVENT_POINTER_DOWN, hue.x, hue.y);
+    CW_CHECK_COUNTS(4u, 2u);
+    cw_finger(&f, LNV_EVENT_POINTER_DOWN, plane.x, plane.y);
+    cw_finger(&f, LNV_EVENT_POINTER_UP, plane.x, plane.y);
+    pk_pointer(&f, LNV_EVENT_POINTER_UP, hue.x, hue.y);
+    CW_CHECK_COUNTS(4u, 3u);
     pk_close(&f);
 }
 
@@ -1568,6 +1660,7 @@ LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.tab_order", test_color_tab_order},
     {"ui.widgets.color.drag", test_color_drag},
     {"ui.widgets.color.drag_escape", test_color_drag_escape},
+    {"ui.widgets.color.other_finger", test_color_other_finger},
     {"ui.widgets.color.swatches", test_color_swatches},
     {"ui.widgets.color.program", test_color_program},
     {"ui.widgets.color.rounded_by_the_program", test_color_rounded_by_the_program},

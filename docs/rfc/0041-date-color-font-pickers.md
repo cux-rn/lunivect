@@ -655,7 +655,7 @@ LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const L
 | Home、End | 饱和度 0、100% | 两端 | 第一个、最后一个 |
 | 回车、空格 | — | — | 选这个颜色 |
 
-- 拖动时每次变化发 `onChange`，松开发一次 `onValueCommitted`；键盘每一步两个都发，和 `Slider` 相同。拖动中按 Esc 回到按下时的颜色。
+- 拖动时每次变化发 `onChange`，松开发一次 `onValueCommitted`；键盘每一步两个都发，和 `Slider` 相同。拖动中按 Esc 回到按下时的颜色。拖动中控件被停用，或者程序把 `showAlpha` 改成假时，已经改掉的留着，照样确认一次：停用时在下一次更新里（框架取消拖动），`showAlpha` 时在松开时。另一根手指接着拖别的滑块时，前一根的先确认。
 - 十六进制接受 `#RGB`、`#RRGGBB`，`showAlpha` 时还有 `#RRGGBBAA`，`#` 可以省略。回车或失去焦点时确认，写错就恢复原来的文字。读十六进制的函数从 `PropertyGrid` 挪到 `widget_common.c`，两处共用。
 
 ### 8.5 `ColorWell`

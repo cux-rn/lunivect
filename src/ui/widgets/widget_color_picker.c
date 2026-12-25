@@ -465,6 +465,13 @@ static void lnv_wclr_end_drag_(LnvUi *ui, LnvUiColorPickerState_ *st)
     lnv_ui_release_pointer(ui, st->pointer);
 }
 
+/* The user lets go. */
+static void lnv_wclr_release_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st)
+{
+    lnv_wclr_end_drag_(ui, st);
+    if (st->changed_in_drag) lnv_wclr_commit_(ui, node);
+}
+
 static bool lnv_wclr_key_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st, LnvKey key, LnvKeyMods mods)
 {
     uint32_t part = st->part;
@@ -512,6 +519,7 @@ static void lnv_wclr_drag_to_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, LnvU
 {
     const LnvWclrGeom_ g = lnv_wclr_local_geom_(ui, n, st);
     LnvWclrHsva_ to = st->is;
+    if (st->dragging == LNV_WCLR_GONE_) return;
     if (st->dragging == LNV_WCLR_HUE_) {
         to.h = 360.0f * lnv_wclr_bar_share_(g.hue, at.x);
     } else if (st->dragging == LNV_WCLR_OPACITY_) {
@@ -547,6 +555,12 @@ static bool lnv_wclr_pointer_down_(LnvUi *ui, LnvNode node, LnvVec2 at, uint64_t
         st->pressed = (uint8_t)(st->cursor + 1u);
         lnv_wclr_go_to_(ui, node, st, LNV_WCLR_SWATCH_);
         return true;
+    }
+    if (st->dragging != LNV_WCLR_NONE_) {   /* another finger takes over */
+        lnv_wclr_release_(ui, node, st);
+        n = lnv_ui_get_node_(ui, node);
+        st = lnv_wclr_state_(ui, node);
+        if (st == NULL || (n->states & LNV_STATE_DISABLED) != 0u) return true;
     }
     lnv_wclr_go_to_(ui, node, st, hit);
     (void)lnv_node_capture_pointer(ui, node, pointer);
@@ -591,10 +605,8 @@ static bool lnv_wclr_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     if (st == NULL || n == NULL || event == NULL) return false;
     if (event->target.id == st->field.id) return lnv_wclr_field_event_(ui, node, st, event);
-    if ((n->states & LNV_STATE_DISABLED) != 0u) {
-        if (event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) lnv_wclr_end_drag_(ui, st);
-        return false;
-    }
+    /* If it is disabled in a drag, the UI cancels that; what it has changed stays, and is one step to undo. */
+    if ((n->states & LNV_STATE_DISABLED) != 0u && event->type != LNV_UI_EVENT_POINTER_UP && event->type != LNV_UI_EVENT_POINTER_CANCEL) return false;
     switch (event->type) {
     case LNV_UI_EVENT_FOCUS_LOST:   /* the next time Tab begins with the plane */
         lnv_wclr_go_to_(ui, node, st, st->plane_part);
@@ -611,8 +623,7 @@ static bool lnv_wclr_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
             lnv_wclr_drag_to_(ui, node, n, st, event->position);
         } else {
-            lnv_wclr_end_drag_(ui, st);
-            if (st->changed_in_drag) lnv_wclr_commit_(ui, node);
+            lnv_wclr_release_(ui, node, st);
         }
         return true;
     case LNV_UI_EVENT_CLICK: {
@@ -834,7 +845,7 @@ static LnvResult lnv_wclr_set_show_alpha_(LnvUi *ui, LnvNode node, LnvUiColorPic
         st->show_alpha = !show_alpha;
         return r;
     }
-    if (!show_alpha && st->dragging == LNV_WCLR_OPACITY_) lnv_wclr_end_drag_(ui, st);
+    if (!show_alpha && st->dragging == LNV_WCLR_OPACITY_) st->dragging = LNV_WCLR_GONE_;   /* what it has changed is committed on release */
     if (!show_alpha && st->part == LNV_WCLR_OPACITY_) lnv_wclr_go_to_(ui, node, st, LNV_WCLR_HUE_);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node));

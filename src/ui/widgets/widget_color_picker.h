@@ -38,6 +38,7 @@ LnvWclrHsva_ lnv_wclr_hsva_(LnvColor8 c, LnvWclrHsva_ keep);
 #define LNV_WCLR_BRIGHTNESS_ 2u
 #define LNV_WCLR_HUE_        3u
 #define LNV_WCLR_OPACITY_    4u
+#define LNV_WCLR_GONE_       5u   /* only as what is dragged: the bar has been taken away, and the user still holds the pointer */
 #define LNV_WCLR_SWATCH_     16u  /* the first */
 
 /*
