@@ -2285,6 +2285,7 @@ static void test_text_clip(void)
     size_t i;
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ui->has_frame = true;
     for (i = 0u; i < LNV_ARRAY_COUNT(scales); ++i) {
         const float pixel = 1.0f / scales[i];
         LnvUiTextCache_ tc;
@@ -2296,6 +2297,14 @@ static void test_text_clip(void)
         LNV_CHECK(!lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - pixel, 20.0f - pixel)));
         LNV_CHECK(lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - 1.5f * pixel, 20.0f)));
         LNV_CHECK(lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f, 20.0f - 1.5f * pixel)));
+        /* In another window it is a pixel of that window. */
+        ui->frame.content_scale = scales[LNV_ARRAY_COUNT(scales) - 1u - i];
+        ui->in_draw = true;
+        ui->draw_active_scale = scales[i];
+        LNV_CHECK(!lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - pixel, 20.0f)));
+        LNV_CHECK(lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - 1.5f * pixel, 20.0f)));
+        ui->in_draw = false;
+        ui->draw_active_scale = 0.0f;
     }
     lnv_ui_destroy(ui);
     lnv_context_destroy(ctx);

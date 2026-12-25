@@ -1211,11 +1211,7 @@ static void lnv_wc_tt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     if (st == NULL || n == NULL || n->first_child.id != 0u || st->cache.layout == NULL) return;
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
-    {
-        bool clip_it = lnv_w_text_too_large_(self->ui, &st->cache, cr);
-        lnv_w_text_cache_draw_(self->ui, canvas, &st->cache, lnv_vec2(cr.x, cr.y), cr, clip_it,
-                               lnv_w_effective_fg_(self->ui, n));
-    }
+    lnv_w_text_cache_draw_in_(self->ui, canvas, &st->cache, cr, lnv_w_effective_fg_(self->ui, n));
 }
 
 static const LnvWidgetCallbacks lnv_cb_tooltip_ = {
