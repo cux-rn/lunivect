@@ -315,7 +315,9 @@ static bool lt_init_(LtEnv_ *e)
     e->lang = "en";
     return lnv_ui_register_builtin_widgets(e->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
                                                       LNV_WIDGETS_PRO) == LNV_OK &&
-           lnv_ui_register_widget_date_time_picker(e->ui) == LNV_OK;   /* with Calendar */
+           lnv_ui_register_widget_date_time_picker(e->ui) == LNV_OK && /* with Calendar */
+           lnv_ui_register_widget_color_well(e->ui) == LNV_OK &&       /* with ColorPicker */
+           lnv_ui_register_widget_font_picker(e->ui) == LNV_OK;
 }
 
 static LnvResult lt_load_(LtEnv_ *e, const char *src)
@@ -554,6 +556,49 @@ static void test_lt_dates_from_binding(void)
     lt_pump_(&e);   /* the other bindings hear of it in the next frame */
     LNV_CHECK(lt_text_is_(&e, "c/safe", LNV_PROP_DATE, "2026-12-25"));
     LNV_CHECK_EQ_INT(e.err.count, 2);
+    lt_done_(&e);
+}
+
+/* As in the guide: a color and a font of the model, which gets what the user chooses. */
+static void test_lt_color_and_font(void)
+{
+    static const char src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { ColorWell; id = \"fill\"; color = bind { \"fill\", mode = \"twoway\" }; showAlpha = true; };\n"
+        "  { ColorPicker; id = \"panel\"; color = \"#3b82f680\"; };\n"
+        "  { ColorPicker; id = \"live\"; color = bind { \"fill\", mode = \"twoway\" }; };\n"
+        "  { FontPicker; id = \"font\"; family = bind { \"font\", mode = \"twoway\" }; placeholder = \"Font\"; };\n"
+        "}\n";
+    LtEnv_ e;
+    LnvValue v, arg;
+    LNV_REQUIRE(lt_init_(&e));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_COLOR;
+    v.u.color = lnv_color8(255u, 0u, 0u, 200u);
+    lt_set_(&e, "fill", v);
+    lt_set_(&e, "font", lt_str_("Not here"));
+    LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+    LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+    lt_pump_(&e);
+    LNV_CHECK_EQ_INT(e.err.count, 0);
+    LNV_CHECK(lt_text_is_(&e, "c/font", LNV_PROP_FAMILY, "Not here"));
+    LNV_CHECK_OK(lnv_node_get(e.ui, lt_find_(&e, "c/panel"), LNV_PROP_COLOR, &v));
+    LNV_CHECK(v.u.color.r == 0x3Bu && v.u.color.b == 0xF6u && v.u.color.a == 0x80u);
+    LNV_CHECK_OK(lnv_node_get(e.ui, lt_find_(&e, "c/fill"), LNV_PROP_COLOR, &v));
+    LNV_CHECK(v.u.color.r == 255u && v.u.color.a == 200u);
+
+    /* The hue, as a screen reader changes it: the model has it, and with it the button. */
+    memset(&arg, 0, sizeof(arg));
+    arg.type = LNV_VALUE_FLOAT;
+    arg.u.f = 120.0f;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(e.ui, lnv_semantic_id_virtual(lt_find_(&e, "c/live"), 3u), LNV_SEM_ACTION_SET_VALUE, &arg));
+    lt_pump_(&e);
+    LNV_CHECK_OK(lnv_store_get(e.store, "fill", &v));
+    LNV_CHECK(v.type == LNV_VALUE_COLOR && v.u.color.r == 0u && v.u.color.g == 255u && v.u.color.a == 200u);
+    LNV_CHECK_OK(lnv_node_get(e.ui, lt_find_(&e, "c/fill"), LNV_PROP_COLOR, &v));
+    LNV_CHECK(v.u.color.g == 255u && v.u.color.a == 200u);
+    LNV_CHECK_EQ_INT(e.err.count, 0);
     lt_done_(&e);
 }
 
@@ -2431,6 +2476,7 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.font_features_from_binding", test_lt_font_features_from_binding},
     {"layout.runtime.dates_from_binding", test_lt_dates_from_binding},
     {"layout.runtime.date_time_picker", test_lt_date_time_picker},
+    {"layout.runtime.color_and_font", test_lt_color_and_font},
     {"layout.runtime.retranslate", test_lt_retranslate},
     {"layout.runtime.retranslate_components", test_lt_retranslate_components},
     {"layout.runtime.retranslate_keeps_user_state", test_lt_retranslate_keeps_user_state},

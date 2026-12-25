@@ -22,11 +22,11 @@ typedef struct FpFont {
 
 /* In the order of the English names; Base is the font of the UI. */
 static const FpFont fp_fonts[] = {
-    {"Another \"Hand\"", NULL, 0u}, {"Base", NULL, 0u}, {"Dingbats", NULL, LNV_TEST_FONT_SYMBOL_PANOSE},
+    {"Another \"Hand\", 2", NULL, 0u}, {"Base", NULL, 0u}, {"Dingbats", NULL, LNV_TEST_FONT_SYMBOL_PANOSE},
     {"New Hei", FP_ZH_HEI, 0u}, {"New Hei Light", NULL, 0u}, {"Old Song", FP_ZH_SONG, 0u}, {"Zed", NULL, 0u},
 };
 #define FP_FONTS_ (sizeof(fp_fonts) / sizeof(fp_fonts[0]))
-#define FP_ALL_ "Another \"Hand\"|Base|Dingbats|New Hei|New Hei Light|Old Song|Zed"
+#define FP_ALL_ "Another \"Hand\", 2|Base|Dingbats|New Hei|New Hei Light|Old Song|Zed"
 
 typedef struct FpUi {
     PkUi ui;
@@ -218,8 +218,8 @@ static void fp_type(FpUi *f, const char *text)
 static void test_font_list_and_filter(void)
 {
     static const struct { const char *typed, *items; } cases[] = {
-        {"new", "New Hei|New Hei Light"}, {"HEI", "New Hei|New Hei Light"}, {"ed", "Zed"}, {"o", "Another \"Hand\"|Old Song"},
-        {FP_ZH_HEI, ""}, {"w h", "New Hei|New Hei Light"}, {"zedd", ""}, {"\"", "Another \"Hand\""},
+        {"new", "New Hei|New Hei Light"}, {"HEI", "New Hei|New Hei Light"}, {"ed", "Zed"}, {"o", "Another \"Hand\", 2|Old Song"},
+        {FP_ZH_HEI, ""}, {"w h", "New Hei|New Hei Light"}, {"zedd", ""}, {"\"", "Another \"Hand\", 2"},
     };
     FpUi f;
     size_t i;
@@ -295,23 +295,23 @@ static void test_font_choose(void)
     LNV_CHECK_OK(lnv_node_focus(f.ui.ui, f.ui.node, LNV_FOCUS_TAB));
     /* In the closed control the arrow keys choose, */
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
-    FP_CHECK("Another \"Hand\"", "Another \"Hand\"", false, 1u);
+    FP_CHECK("Another \"Hand\", 2", "Another \"Hand\", 2", false, 1u);
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
     FP_CHECK("Base", "Base", false, 2u);
     pk_key(&f.ui, LNV_KEY_UP, 0u);
     pk_key(&f.ui, LNV_KEY_UP, 0u);   /* the first one */
-    FP_CHECK("Another \"Hand\"", "Another \"Hand\"", false, 3u);
+    FP_CHECK("Another \"Hand\", 2", "Another \"Hand\", 2", false, 3u);
     /* ... in the open list they only go there. */
     pk_key(&f.ui, LNV_KEY_RETURN, 0u);
-    PK_CHECK_STR(fp_at(&f), "Another \"Hand\"");
+    PK_CHECK_STR(fp_at(&f), "Another \"Hand\", 2");
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
     PK_CHECK_STR(fp_at(&f), "Dingbats");
-    FP_CHECK("Another \"Hand\"", "Another \"Hand\"", true, 3u);
+    FP_CHECK("Another \"Hand\", 2", "Another \"Hand\", 2", true, 3u);
     pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
-    FP_CHECK("Another \"Hand\"", "Another \"Hand\"", false, 3u);
+    FP_CHECK("Another \"Hand\", 2", "Another \"Hand\", 2", false, 3u);
     pk_key(&f.ui, LNV_KEY_RETURN, 0u);
-    PK_CHECK_STR(fp_at(&f), "Another \"Hand\"");
+    PK_CHECK_STR(fp_at(&f), "Another \"Hand\", 2");
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
     pk_key(&f.ui, LNV_KEY_RETURN, 0u);
     FP_CHECK("Base", "Base", false, 4u);
@@ -348,7 +348,7 @@ static void test_font_choose(void)
     LNV_CHECK(lnv_ui_semantic_children_ex(f.ui.ui, lnv_semantic_id_node(f.combo), ids, 64u) >= 7u);
     LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui.ui, lnv_semantic_id_virtual(f.combo, 1u), LNV_SEM_ACTION_CLICK, NULL));
     pk_step(&f.ui);
-    FP_CHECK("Another \"Hand\"", "Another \"Hand\"", false, 8u);
+    FP_CHECK("Another \"Hand\", 2", "Another \"Hand\", 2", false, 8u);
     fp_close(&f);
 }
 
@@ -376,18 +376,18 @@ static void test_font_program(void)
     LNV_CHECK_OK(lnv_node_focus(ui, f.ui.node, LNV_FOCUS_TAB));
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
     pk_key(&f.ui, LNV_KEY_RETURN, 0u);
-    FP_CHECK("Another \"Hand\"", "Another \"Hand\"", false, 1u);
+    FP_CHECK("Another \"Hand\", 2", "Another \"Hand\", 2", false, 1u);
     pk_key(&f.ui, LNV_KEY_UP, 0u);
     FP_CHECK("New", "New", false, 2u);
     pk_key(&f.ui, LNV_KEY_DOWN, 0u);
-    FP_CHECK("Another \"Hand\"", "Another \"Hand\"", false, 3u);
+    FP_CHECK("Another \"Hand\", 2", "Another \"Hand\", 2", false, 3u);
     fp_type(&f, "e");   /* this opens the list, too, but the text and the items stay as they are while the user types */
     PK_CHECK_STR(fp_text(&f), "e");
-    PK_CHECK_STR(fp_items(&f), "New|Another \"Hand\"|Base|New Hei|New Hei Light|Zed");
+    PK_CHECK_STR(fp_items(&f), "New|Another \"Hand\", 2|Base|New Hei|New Hei Light|Zed");
     pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
     pk_key(&f.ui, LNV_KEY_RETURN, 0u);
     PK_CHECK_STR(fp_items(&f), FP_ALL_);
-    PK_CHECK_STR(fp_at(&f), "Another \"Hand\"");
+    PK_CHECK_STR(fp_at(&f), "Another \"Hand\", 2");
     /* While the list is open and the user is typing: the program is right. */
     fp_type(&f, "hei");
     LNV_CHECK_OK(lnv_node_set_string(ui, f.ui.node, LNV_PROP_FAMILY, "Lost"));
@@ -569,7 +569,7 @@ static void fp_run_previews(bool threads)
     pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
     fp_wait(&f);
     LNV_CHECK(fp_row(&f, "New Hei Light").id != 0u);
-    PK_CHECK_STR(fp_drawn_with(&f, "Another \"Hand\""), "Another \"Hand\"");
+    PK_CHECK_STR(fp_drawn_with(&f, "Another \"Hand\", 2"), "Another \"Hand\", 2");
     PK_CHECK_STR(fp_drawn_with(&f, "New Hei Light"), "?");
     fp_close(&f);
 }
@@ -598,7 +598,7 @@ static void test_font_previews_without_threads(void)
         now = lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node);
         LNV_CHECK_EQ_INT(now, left - 1u);   /* at least one, also if it takes longer than there is time */
         if (frames == 0u) {   /* the topmost first */
-            PK_CHECK_STR(fp_drawn_with(&f, "Another \"Hand\""), "Another \"Hand\"");
+            PK_CHECK_STR(fp_drawn_with(&f, "Another \"Hand\", 2"), "Another \"Hand\", 2");
             PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "?");
         }
         left = now;
@@ -671,6 +671,13 @@ static void test_font_scrolled_away(void)
         pk_draw(&f.ui);
         asked = lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node);
         LNV_CHECK(asked >= 5u && asked <= 10u);   /* the rows that are seen */
+        fp_type(&f, "059");
+        pk_draw(&f.ui);
+        LNV_CHECK_EQ_INT(lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node), 1);
+        pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
+        pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
+        pk_draw(&f.ui);
+        asked = lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node);
         for (i = 0u; i < 12u; ++i) pk_key(&f.ui, LNV_KEY_PAGEDOWN, 0u);
         pk_draw(&f.ui);
         for (frames = 0u; frames < 60u && lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node) > 0u; ++frames) pk_step(&f.ui);
@@ -679,6 +686,55 @@ static void test_font_scrolled_away(void)
         pk_close(&f.ui);
     }
     for (i = 0u; i < COUNT; ++i) free(data[i]);
+}
+
+/* An allocator that holds other threads than the one of the test for as long as `gate` is 1; `waiting` counts them. */
+static LnvAtomicU32 fp_gate, fp_waiting;
+static uint64_t fp_main;
+
+static void *fp_gated_alloc(void *user, size_t size, size_t align)
+{
+    const LnvAllocator *base = lnv_default_allocator();
+    (void)user;
+    if (lnv_thread_current_id() != fp_main && lnv_atomic_load_u32(&fp_gate, LNV_ORDER_ACQUIRE) != 0u) {
+        (void)lnv_atomic_fetch_add_u32(&fp_waiting, 1u, LNV_ORDER_RELEASE);
+        while (lnv_atomic_load_u32(&fp_gate, LNV_ORDER_ACQUIRE) != 0u) lnv_sleep_ns(LNV_NS_PER_MS / 10);
+    }
+    return base->alloc(base->user, size, align);
+}
+
+/* While the thread is in the middle of a font the list is closed, which does not wait for it, and opened again for another
+ * family in the same row: what the thread brings then belongs to nobody. */
+static void test_font_late_for_its_row(void)
+{
+    LnvAllocator gated = *lnv_default_allocator();
+    FpUi f;
+    uint32_t i;
+    bool opened;
+    gated.alloc = fp_gated_alloc;
+    gated.user = NULL;
+    fp_main = lnv_thread_current_id();
+    lnv_atomic_store_u32(&fp_gate, 0u, LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&fp_waiting, 0u, LNV_ORDER_RELEASE);
+    pk_memory = &gated;
+    opened = fp_open(&f, true);
+    pk_memory = NULL;
+    if (!opened) return;
+    LNV_CHECK_OK(lnv_node_focus(f.ui.ui, f.ui.node, LNV_FOCUS_TAB));
+    lnv_atomic_store_u32(&fp_gate, 1u, LNV_ORDER_RELEASE);
+    pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
+    pk_draw(&f.ui);
+    for (i = 0u; i < 20000u && lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE), 1);
+    pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
+    LNV_CHECK(!fp_is_open(&f));
+    fp_type(&f, "zed");
+    pk_draw(&f.ui);
+    LNV_CHECK_EQ_INT(lnv_wfont_pending_for_test_(f.ui.ui, f.ui.node), 1);
+    lnv_atomic_store_u32(&fp_gate, 0u, LNV_ORDER_RELEASE);
+    fp_wait(&f);
+    PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "Zed");
+    fp_close(&f);
 }
 
 /* Closed, opened again and destroyed while the thread is at work. */
@@ -901,8 +957,8 @@ static void test_font_out_of_memory(void)
     fp_close(&f);
 }
 
-/* The arrow keys in the closed control: no row has the name of what was chosen before, which has to come back. */
-static void test_font_out_of_memory_closed(void)
+/* Chosen by typing: nothing shows the name of what was chosen before any more, and it has to come back. */
+static void test_font_out_of_memory_typed(void)
 {
     FpUi f;
     LnvUi *ui;
@@ -921,12 +977,13 @@ static void test_font_out_of_memory_closed(void)
     FP_CHECK("Old Song", FP_ZH_SONG, false, 1u);
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_KEY_DOWN;
-    ev.u.key.key = LNV_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_RETURN;
     fi.width = (float)PK_W_;
     fi.height = (float)PK_H_;
     fi.content_scale = 1.0f;
     FP_WITHOUT_MEMORY(1000, {
         lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
+        fp_type(&f, "\xE9\xBB\x91");   /* the first letter of the name in Chinese */
         fi.time_ns = ev.timestamp_ns = f.ui.t += LNV_NS_PER_MS;
         LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
@@ -935,6 +992,7 @@ static void test_font_out_of_memory_closed(void)
         lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
         done = f.ui.changes > 1u;
         pk_step(&f.ui);
+        if (!done) pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);   /* the list can still be open */
         FP_CHECK(done ? "New Hei" : "Old Song", done ? FP_ZH_HEI : FP_ZH_SONG, false, done ? 2u : 1u);
     });
     fp_close(&f);
@@ -988,10 +1046,11 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.previews_without_threads", test_font_previews_without_threads},
     {"ui.widgets.font.previews_rtl", test_font_previews_rtl},
     {"ui.widgets.font.scrolled_away", test_font_scrolled_away},
+    {"ui.widgets.font.late_for_its_row", test_font_late_for_its_row},
     {"ui.widgets.font.closed_while_loading", test_font_closed_while_loading},
     {"ui.widgets.font.system_memory", test_font_system_memory},
     {"ui.widgets.font.out_of_memory", test_font_out_of_memory},
-    {"ui.widgets.font.out_of_memory_closed", test_font_out_of_memory_closed},
+    {"ui.widgets.font.out_of_memory_typed", test_font_out_of_memory_typed},
     {"ui.widgets.font.destroyed_in_a_handler", test_font_destroyed_in_a_handler},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_font);

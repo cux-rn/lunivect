@@ -35,13 +35,16 @@ typedef struct PkUi {
     uint32_t changes, commits, inner;   /* inner: events of what is inside of it, which nobody must see */
 } PkUi;
 
+/* What all of the memory comes from; NULL: the default. */
+static const LnvAllocator *pk_memory;
+
 /* `fonts`: for the text; NULL: one font of the tests with `gpu`, and else no text engine. The caller keeps what they are in. */
 static inline bool pk_open_fonts(PkUi *f, bool gpu, const LnvFontCollectionDesc *fonts)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     LnvUiDesc ud = lnv_ui_desc_default();
     memset(f, 0, sizeof(*f));
-    lnv_tracking_allocator_init(&f->tr, lnv_default_allocator());
+    lnv_tracking_allocator_init(&f->tr, pk_memory != NULL ? pk_memory : lnv_default_allocator());
     cd.allocator = &f->tr.iface;
     cd.flags = LNV_CONTEXT_CHECK_THREAD;
     if (lnv_context_create(&cd, &f->ctx) != LNV_OK) {

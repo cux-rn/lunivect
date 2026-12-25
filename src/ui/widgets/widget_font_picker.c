@@ -255,6 +255,23 @@ static bool lnv_wfont_make_next_(LnvUiFontPickerState_ *st)
     return true;
 }
 
+/* False: there is nothing new. */
+static bool lnv_wfont_take_(LnvUiFontPickerState_ *st, LnvWfontPreview_ *p)
+{
+    LnvTextLayout *old = p->layout;
+    bool ready;
+    lnv_mutex_lock(&st->mu);
+    ready = p->phase == LNV_WFONT_READY_;
+    if (ready) {
+        p->layout = p->ready;
+        p->ready = NULL;
+        p->phase = LNV_WFONT_IDLE_;
+    }
+    lnv_mutex_unlock(&st->mu);
+    if (ready) lnv_text_layout_destroy(old);
+    return ready;
+}
+
 /* A task of the UI. */
 static void lnv_wfont_show_ready_(LnvUi *ui, void *user)
 {
@@ -262,19 +279,15 @@ static void lnv_wfont_show_ready_(LnvUi *ui, void *user)
     size_t i, k;
     lnv_mutex_lock(&st->mu);
     st->posted = false;
+    lnv_mutex_unlock(&st->mu);
     for (i = 0u; i < st->previews.count; ++i) {
         LnvWfontPreview_ *p = *LNV_VEC_AT(&st->previews, LnvWfontPreview_ *, i);
-        if (p->phase != LNV_WFONT_READY_) continue;
-        lnv_text_layout_destroy(p->layout);
-        p->layout = p->ready;
-        p->ready = NULL;
-        p->phase = LNV_WFONT_IDLE_;
+        if (!lnv_wfont_take_(st, p)) continue;
         for (k = 0u; k < st->rows.count; ++k) {
             const LnvWfontRow_ *row = *LNV_VEC_AT(&st->rows, LnvWfontRow_ *, k);
             if (row->item == p->item) lnv_ui_mark_node_dirty_handle_(ui, row->node, LNV_UI_DIRTY_RENDER);
         }
     }
-    lnv_mutex_unlock(&st->mu);
 }
 
 /* A job. */
@@ -286,7 +299,7 @@ static void lnv_wfont_work_(void *user)
         if (st->posted) continue;
         st->posted = true;
         lnv_mutex_unlock(&st->mu);
-        if (lnv_ui_post(st->ui, lnv_wfont_show_ready_, st) != LNV_OK) {   /* the next one brings it along */
+        if (lnv_ui_post(st->ui, lnv_wfont_show_ready_, st) != LNV_OK) {   /* no memory: shown when the row is drawn for another reason */
             lnv_mutex_lock(&st->mu);
             st->posted = false;
             continue;
@@ -309,10 +322,9 @@ static void lnv_wfont_late_(void *user)
         st->relist = false;
         (void)lnv_wfont_read_list_(st->ui, st, true);
     }
-    if (st->pool != NULL) return;
     lnv_mutex_lock(&st->mu);
     do {
-        more = lnv_wfont_make_next_(st);
+        more = !st->running && lnv_wfont_make_next_(st);
     } while (more && lnv_time_now_ns() < end);
     lnv_mutex_unlock(&st->mu);
     if (more) lnv_ui_late_(st->ui, &st->late);
@@ -464,6 +476,7 @@ static LnvTextLayout *lnv_wfont_want_(LnvUi *ui, LnvUiFontPickerState_ *st, uint
     }
     p = lnv_wfont_preview_(ui, st, item);
     if (p == NULL) return NULL;
+    (void)lnv_wfont_take_(st, p);
     if (p->asked && p->ask.width == width && p->ask.size == size && p->ask.rtl == rtl) return p->layout;
     if (!lnv_wfont_next_set_(ui, st, (info.flags & LNV_FONT_FAMILY_APP) != 0u)) return p->layout;
     lnv_mutex_lock(&st->mu);
