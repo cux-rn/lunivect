@@ -28,6 +28,13 @@
 #define LNV_UITOUCH_ROTATE_RAD_ 0.05f
 #define LNV_UITOUCH_ROOM_ 0.01                           /* DIP; with less there is nothing to scroll */
 
+/* For the size: these are called from several places, and only when a finger does something. */
+#if defined(_MSC_VER)
+#  define LNV_UITOUCH_NOINLINE_ __declspec(noinline)
+#else
+#  define LNV_UITOUCH_NOINLINE_ __attribute__((noinline))
+#endif
+
 #define LNV_UITOUCH_BIT_(type) (UINT64_C(1) << (type))
 #define LNV_UITOUCH_PRESSES_                                                                                             \
     (LNV_UITOUCH_BIT_(LNV_UI_EVENT_CLICK) | LNV_UITOUCH_BIT_(LNV_UI_EVENT_DOUBLE_CLICK) |                               \
@@ -46,7 +53,7 @@ static LnvVec2 lnv_uitouch_sub_(LnvVec2 a, LnvVec2 b)
     return lnv_vec2(a.x - b.x, a.y - b.y);
 }
 
-static const LnvUiClassHooks_ *lnv_uitouch_scrolls_(const LnvUi *ui, const LnvUiNode_ *n)
+static LNV_UITOUCH_NOINLINE_ const LnvUiClassHooks_ *lnv_uitouch_scrolls_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
@@ -54,7 +61,7 @@ static const LnvUiClassHooks_ *lnv_uitouch_scrolls_(const LnvUi *ui, const LnvUi
 }
 
 /* A class of the application that gets events itself. */
-static bool lnv_uitouch_is_custom_(const LnvUi *ui, const LnvUiNode_ *n)
+static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_is_custom_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     return cls != NULL && cls->id >= LNV_UI_CUSTOM_ID_FIRST && cls->resolved_cb.event != NULL;
@@ -67,7 +74,7 @@ static double lnv_uitouch_ms_(int64_t from, int64_t to)
     return ((double)to - (double)from) * LNV_UITOUCH_MS_;
 }
 
-static void lnv_uitouch_sample_(LnvUiTouchTrack_ *t, int64_t time_ns, LnvVec2 at)
+static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_sample_(LnvUiTouchTrack_ *t, int64_t time_ns, LnvVec2 at)
 {
     uint32_t n = t->count;
     if (n > 0u && time_ns < t->samples[n - 1u].time_ns) time_ns = t->samples[n - 1u].time_ns;
@@ -98,7 +105,7 @@ static LnvVec2 lnv_uitouch_speed_(const LnvUiTouchTrack_ *t)
 /* ==== Touch targets (§8.1) =================================================================== */
 
 /* The part of `n` that is nearest to `at` (local). False: it has none, look at what is in it and around it. */
-static bool lnv_uitouch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     out->rect = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
@@ -118,7 +125,7 @@ static float lnv_uitouch_beside_(float at, float from, float size)
     return at < from ? from - at : (at > from + size ? at - (from + size) : 0.0f);
 }
 
-static float lnv_uitouch_dist_(LnvRect r, LnvVec2 at)
+static LNV_UITOUCH_NOINLINE_ float lnv_uitouch_dist_(LnvRect r, LnvVec2 at)
 {
     const float dx = lnv_uitouch_beside_(at.x, r.x, r.w), dy = lnv_uitouch_beside_(at.y, r.y, r.h);
     return sqrtf(dx * dx + dy * dy);
@@ -276,12 +283,12 @@ static LnvNode lnv_uitouch_aim_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, 
 
 /* ==== A finger comes down ==================================================================== */
 
-static LnvUiPointerTrack_ *lnv_uitouch_find_(LnvUi *ui, LnvViewportId viewport, uint64_t id)
+static LNV_UITOUCH_NOINLINE_ LnvUiPointerTrack_ *lnv_uitouch_find_(LnvUi *ui, LnvViewportId viewport, uint64_t id)
 {
     return lnv_uiev_find_pointer_(ui, viewport, id, false);
 }
 
-bool lnv_uitouch_in_pair_(const LnvUi *ui, const LnvUiPointerTrack_ *tr)
+LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_in_pair_(const LnvUi *ui, const LnvUiPointerTrack_ *tr)
 {
     const LnvUiPinch_ *g = &ui->pinch[0];
     return g->target.id != 0u && g->viewport == tr->viewport && (g->ids[0] == tr->pointer_id || g->ids[1] == tr->pointer_id);
@@ -346,7 +353,7 @@ static LnvNode lnv_uitouch_common_(const LnvUi *ui, LnvNode a, LnvNode b)
     return a;
 }
 
-void lnv_uitouch_drop_(LnvUi *ui, LnvUiTouchTrack_ *t)
+LNV_UITOUCH_NOINLINE_ void lnv_uitouch_drop_(LnvUi *ui, LnvUiTouchTrack_ *t)
 {
     LnvNode pan = t->pan;
     t->pan.id = 0u;
@@ -446,7 +453,8 @@ bool lnv_uitouch_tell_(LnvUi *ui, LnvUiPointerTrack_ *tr)
 }
 
 /* The controls let go of the finger: something else has it now. `last`: how far up DRAG_START went; id 0: to the root. */
-static void lnv_uitouch_take_(LnvUi *ui, LnvUiPointerTrack_ *tr, LnvNode last, uint32_t mode, const LnvEvent *ev)
+static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_take_(LnvUi *ui, LnvUiPointerTrack_ *tr, LnvNode last, uint32_t mode,
+                                                    const LnvEvent *ev)
 {
     const LnvUiPointerTrack_ was = *tr;
     const LnvVec2 pt = was.last_pos;
@@ -757,7 +765,8 @@ static bool lnv_uitouch_send_(LnvUi *ui, const LnvUiPinch_ *g, int which, LnvGes
 }
 
 /* END or CANCEL for whatever has begun. */
-static void lnv_uitouch_finish_(LnvUi *ui, LnvUiPinch_ *g, LnvGesturePhase phase, int64_t time_ns, const LnvEvent *ev)
+static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_finish_(LnvUi *ui, LnvUiPinch_ *g, LnvGesturePhase phase, int64_t time_ns,
+                                                      const LnvEvent *ev)
 {
     int i;
     for (i = 0; i < 2; ++i) {
@@ -771,7 +780,7 @@ static void lnv_uitouch_finish_(LnvUi *ui, LnvUiPinch_ *g, LnvGesturePhase phase
 }
 
 /* The fingers do nothing but the gesture. */
-static void lnv_uitouch_yield_(LnvUi *ui, int64_t time_ns)
+static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_yield_(LnvUi *ui, int64_t time_ns)
 {
     const LnvUiPinch_ g = ui->pinch[0];
     int i;
@@ -792,7 +801,7 @@ static void lnv_uitouch_yield_(LnvUi *ui, int64_t time_ns)
     }
 }
 
-void lnv_uitouch_pinch_(LnvUi *ui, int64_t time_ns)
+LNV_UITOUCH_NOINLINE_ void lnv_uitouch_pinch_(LnvUi *ui, int64_t time_ns)
 {
     LnvUiPinch_ *g = &ui->pinch[0];
     const LnvUiPointerTrack_ *a, *b;
