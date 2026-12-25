@@ -73,6 +73,8 @@ typedef struct LnvUiDateTimePickerState_ {
     bool moved_on;           /* by itself, because the part was full: a separator typed now does not go on again */
 
     bool own_write;
+    bool writing;            /* onChange for it is still to come ... */
+    bool commit_waits;       /* ... and onValueCommitted, which something in between has asked for, after it */
     bool is_open;
     bool finger_on_button;   /* the last press: the on-screen keyboard need not come for it, nor when the popup closes */
     bool focused_by_press;   /* it has just come for the focus, before the press itself */
@@ -476,7 +478,8 @@ static void lnv_wdtp_commit_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ 
     const bool owed = lnv_wdtp_owes_commit_(st);
     if (st->is_open) return;
     lnv_wdtp_settle_(st);
-    if (owed) (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+    if (owed && st->writing) st->commit_waits = true;
+    else if (owed) (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
 }
 
 /* Write a value and tell the program. While the popup is open the user has not finished. Get the state again after this. */
@@ -491,11 +494,14 @@ static void lnv_wdtp_put_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st
         changed = false;
     }
     if (changed) {
+        const bool outer = st->writing;
         LnvResult r;
         st->user_changed = true;   /* before a model that is bound can put something else in its place */
+        st->writing = true;
         r = lnv_wdtp_write_(ui, node, st, has, v);
         st = lnv_wdtp_state_(ui, node);
         if (st == NULL) return;
+        st->writing = outer;
         if (r != LNV_OK) {   /* no memory: as if nothing had been done */
             st->user_changed = had_changed;
             changed = false;
@@ -507,6 +513,12 @@ static void lnv_wdtp_put_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         st = lnv_wdtp_state_(ui, node);
         if (st == NULL) return;
+        if (st->commit_waits && !st->writing) {
+            st->commit_waits = false;
+            (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+            st = lnv_wdtp_state_(ui, node);
+            if (st == NULL) return;
+        }
     }
     if (commit) lnv_wdtp_commit_(ui, node, st);
 }

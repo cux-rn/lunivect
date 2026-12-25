@@ -347,6 +347,7 @@ static void lnv_wcal_show_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, int
         lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node));
     }
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    if (ui->focused_node.id == node.id) lnv_uisem_notify_focus_(ui);   /* December of another year has the same id */
 }
 
 /* The user goes to a day, not beyond the limits. */
