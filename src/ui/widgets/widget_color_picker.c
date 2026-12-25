@@ -654,6 +654,7 @@ static LnvResult lnv_wclr_init_(const LnvWidgetSelf *self)
     r = lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &st->field);
     if (r != LNV_OK) return r;
     r = lnv_wclr_set_field_(ui, st, lnv_wclr_rgba_(st->is));
+    if (r == LNV_OK) r = lnv_node_set_enum(ui, st->field, LNV_PROP_DIRECTION, LNV_TEXT_DIRECTION_LTR);   /* "#" stays in front */
     if (r == LNV_OK) r = lnv_node_on(ui, st->field, LNV_UI_EVENT_FOCUS_LOST, 0u, lnv_wclr_on_field_left_, NULL, NULL);
     if (r == LNV_OK) r = lnv_uitree_attach_internal_(ui, self->node, st->field);
     if (r != LNV_OK) lnv_node_destroy(ui, st->field);

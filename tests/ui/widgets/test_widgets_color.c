@@ -1423,7 +1423,21 @@ static void test_color_destroyed_in_a_handler(void)
     pk_close(&f);
 }
 
+/* The number sign stays in front: from right to left it would go behind letters, and "#ABCDEF" would read "ABCDEF#". */
+static void test_color_text_rtl(void)
+{
+    PkUi f;
+    LnvNode field;
+    if (!cw_open_ex(&f, LNV_WIDGET_COLOR_PICKER, 0xABCDEFFFu, true, false, NULL)) return;
+    pk_step(&f);
+    field = lnv_node_first_child(f.ui, f.node);
+    LNV_CHECK_EQ_INT(lnv_ui_get_node_(f.ui, f.node)->layout_cache.direction, LNV_TEXT_DIRECTION_RTL);
+    LNV_CHECK_EQ_INT(lnv_ui_get_node_(f.ui, field)->layout_cache.direction, LNV_TEXT_DIRECTION_LTR);
+    pk_close(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_color) = {
+    {"ui.widgets.color.text_rtl", test_color_text_rtl},
     {"ui.widgets.color.convert", test_color_convert},
     {"ui.widgets.color.keys", test_color_keys},
     {"ui.widgets.color.tab_order", test_color_tab_order},

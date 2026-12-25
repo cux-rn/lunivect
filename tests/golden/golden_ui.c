@@ -4510,7 +4510,6 @@ static LnvNode ui_g_font_content_(LnvUi *ui, LnvNode page)   /* in the dark pict
 #endif
         if (i == 0u) first = n;
     }
-    LNV_CHECK_OK(lnv_node_set_bool(ui, first, LNV_PROP_OPEN, true));
     return first;
 }
 
@@ -4569,10 +4568,10 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         {"ui_date_time_picker_dark_150", 843u, 540u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_date_time_picker_contrast_100", 562u, 360u, 1.0f, LNV_BUILTIN_THEME_HIGH_CONTRAST, false},
         {"ui_date_time_picker_rtl_100", 562u, 360u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
-        {"ui_color_picker_light_100", 652u, 304u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
-        {"ui_color_picker_dark_150", 978u, 456u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
-        {"ui_color_picker_contrast_100", 652u, 304u, 1.0f, LNV_BUILTIN_THEME_HIGH_CONTRAST, false},
-        {"ui_color_picker_rtl_100", 652u, 304u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
+        {"ui_color_picker_light_100", 652u, 316u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
+        {"ui_color_picker_dark_150", 978u, 474u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
+        {"ui_color_picker_contrast_100", 652u, 316u, 1.0f, LNV_BUILTIN_THEME_HIGH_CONTRAST, false},
+        {"ui_color_picker_rtl_100", 652u, 316u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_font_picker_light_100", 400u, 200u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_font_picker_dark_150", 600u, 300u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
     };
@@ -4709,6 +4708,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         if (mode >= 11u && mode < 15u && frame == 2) ui_g_calendar_clicks_(ui, calendars, now);
         if (mode >= 11u && mode < 15u && frame == 3) ui_g_calendar_keys_(ui, calendars[0], now);
         if (mode >= 5u && mode < 11u && frame == 2) ui_g_drag_event_(ui, &drag, LNV_EVENT_POINTER_DOWN, drag.from, now);
+        if (mode == 23u && frame == 2) LNV_CHECK_OK(lnv_node_set_bool(ui, box, LNV_PROP_OPEN, true));
         if (mode == 24u && frame == 2) ui_g_font_keys_(ui, box, now);
         if (mode >= 5u && mode < 11u && frame == 4) ui_g_drag_event_(ui, &drag, LNV_EVENT_POINTER_MOVE, drag.to, now);
         ui_g_render_scaled_(dev, r2d, ui, tex, readback, w, h, modes[mode].scale, row_bytes, total_bytes, now, rgba);
