@@ -1729,6 +1729,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 if (waits != LNV_UITOUCH_TOLD_ &&
                     lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, true) == NULL) {
                     waits = LNV_UITOUCH_TOLD_; /* more fingers than we can keep in mind */
+                    if (held.id != 0u) lnv_uiscroll_let_go_(ui, held, lnv_vec2(0.0f, 0.0f));
+                    held.id = 0u;
                 }
             }
             {
@@ -2285,6 +2287,7 @@ void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
             if (press_in_sub) {
                 lnv_uiev_clear_chain_until_(ui, orig_pressed, n->self_handle, LNV_STATE_PRESSED);
             }
+            if (tr->touch.pan.id != 0u) lnv_uitouch_drop_(ui, &tr->touch); /* what it has stopped is somewhere else */
             memset(tr, 0, sizeof(*tr));
             tr->long_press_deadline_ns = INT64_MAX;
             if (press_in_sub) {
@@ -3189,7 +3192,7 @@ void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
     if (ui == NULL || lnv_ui_check_mutable_(ui, "lnv_ui_release_pointer") != LNV_OK) return;
     if (ui->has_in_event_viewport) {
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ui->in_event_viewport, pointer_id, false);
-        if (tr != NULL) {
+        if (tr != NULL && !tr->touch.leaving) {
             bool had_pos = tr->has_last_pos;
             LnvVec2 last_pt = tr->last_pos;
             LnvViewportId tr_vp = tr->viewport;
@@ -3204,7 +3207,7 @@ void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
     {
         uint32_t i;
         for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
-            if (ui->pointers[i].active && ui->pointers[i].pointer_id == pointer_id) {
+            if (ui->pointers[i].active && ui->pointers[i].pointer_id == pointer_id && !ui->pointers[i].touch.leaving) {
                 bool had_pos = ui->pointers[i].has_last_pos;
                 LnvVec2 last_pt = ui->pointers[i].last_pos;
                 LnvViewportId tr_vp = ui->pointers[i].viewport;

@@ -2950,6 +2950,150 @@ static void test_touch_many_fingers(void)
     tt_close_();
 }
 
+/* A control that has captured the finger lets go of it when it hears that the press is over. That finger scrolls or pinches by
+ * then, and goes on. */
+static void tt_let_go_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(user);
+    if (ev->input != NULL) lnv_ui_release_pointer(ui, ev->input->u.pointer.pointer_id);
+}
+
+static void test_touch_controls_let_go(void)
+{
+    static const LnvWidgetClassId ids[] = {LNV_WIDGET_BUTTON,    LNV_WIDGET_SLIDER,    LNV_WIDGET_SPLIT_VIEW,
+                                           LNV_WIDGET_TEXT_FIELD, LNV_WIDGET_TEXT_AREA, LNV_WIDGET_PANEL};
+    uint32_t k;
+    int i;
+    for (k = 0u; k < sizeof(ids) / sizeof(ids[0]); ++k) {
+        const bool own = ids[k] == LNV_WIDGET_PANEL; /* of the application */
+        LnvNode view, content, n;
+        /* It rests, so that the control has the press, and then it scrolls. */
+        if (ids[k] != LNV_WIDGET_TEXT_FIELD && ids[k] != LNV_WIDGET_TEXT_AREA) { /* these select after a long press */
+            LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+            view = tt_view_(lnv_ui_root(tt_.ui), 200.0f, 200.0f, 200.0f, 1000.0f, &content);
+            n = tt_node_(ids[k], content, 200.0f, 180.0f);
+            if (ids[k] == LNV_WIDGET_SPLIT_VIEW) {
+                (void)tt_node_(LNV_WIDGET_PANEL, n, -1.0f, -1.0f);
+                (void)tt_node_(LNV_WIDGET_PANEL, n, -1.0f, -1.0f);
+            }
+            if (own) {
+                tt_listen_(n, LNV_UI_EVENT_POINTER_DOWN);
+                LNV_CHECK_OK(lnv_node_on(tt_.ui, n, LNV_UI_EVENT_POINTER_CANCEL, 0u, tt_let_go_, NULL, NULL));
+            }
+            tt_frame_(0);
+            tt_do_(TT_DOWN, 1u, 100.0f, 170.0f, 10 * TT_MS);
+            tt_frame_(520 * TT_MS);
+            for (i = 1; i <= 10; ++i) tt_do_(TT_MOVE, 1u, 100.0f, 170.0f - 10.0f * (float)i, 10 * TT_MS);
+            LNV_CHECK_NEAR(tt_at_(view).y, 92.0f, 0.01f);
+            tt_do_(TT_UP, 1u, 100.0f, 70.0f, 200 * TT_MS);
+            (void)tt_settle_();
+            tt_close_();
+        }
+        /* Two fingers on it, and something around it that is for pinching. */
+        LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+        content = tt_node_(LNV_WIDGET_STACK, lnv_ui_root(tt_.ui), 400.0f, 300.0f);
+        n = tt_node_(ids[k], content, 200.0f, 200.0f);
+        tt_listen_(content, LNV_UI_EVENT_PINCH);
+        if (own) {
+            LNV_CHECK_OK(lnv_node_on(tt_.ui, n, LNV_UI_EVENT_POINTER_DOWN, 0u, tt_capture_, NULL, NULL));
+            LNV_CHECK_OK(lnv_node_on(tt_.ui, n, LNV_UI_EVENT_POINTER_UP, 0u, tt_let_go_, NULL, NULL));
+            LNV_CHECK_OK(lnv_node_on(tt_.ui, n, LNV_UI_EVENT_POINTER_CANCEL, 0u, tt_let_go_, NULL, NULL));
+        }
+        tt_frame_(0);
+        tt_do_(TT_DOWN, 1u, 60.0f, 60.0f, 10 * TT_MS);
+        tt_do_(TT_DOWN, 2u, 120.0f, 60.0f, 10 * TT_MS);
+        for (i = 1; i <= 5; ++i) tt_do_(TT_MOVE, 2u, 120.0f + 6.0f * (float)i, 60.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 1u, 60.0f, 60.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 2u, 150.0f, 60.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 6u); /* BEGIN, four times UPDATE, END */
+        LNV_CHECK_EQ_U64(tt_last_(LNV_UI_EVENT_PINCH)->phase, LNV_GESTURE_END);
+        LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_PINCH)->total, 90.0f / 66.0f, 0.001f);
+        (void)tt_settle_();
+        tt_close_();
+    }
+}
+
+/* A function scrolls while a finger has the content, and goes on when that is lifted. */
+static void test_touch_lifted_while_others_scroll(void)
+{
+    LnvNode view, content;
+    int turn;
+    for (turn = 0; turn < 2; ++turn) {
+        LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+        view = tt_view_(lnv_ui_root(tt_.ui), 200.0f, 200.0f, 200.0f, 2000.0f, &content);
+        tt_frame_(0);
+        tt_drag_(1u, lnv_vec2(100.0f, 190.0f), lnv_vec2(100.0f, 40.0f), 3, 10 * TT_MS);
+        if (turn == 1) { /* it stops a glide */
+            tt_do_(TT_UP, 1u, 100.0f, 40.0f, 10 * TT_MS);
+            tt_frame_(TT_FRAME_60);
+            tt_do_(TT_DOWN, 1u, 100.0f, 40.0f, 10 * TT_MS);
+        }
+        LNV_CHECK_OK(lnv_scroll_view_scroll_to(tt_.ui, view, lnv_vec2(0.0f, 1000.0f), true));
+        tt_frame_(TT_FRAME_60);
+        tt_frame_(TT_FRAME_60);
+        LNV_CHECK(tt_at_(view).y > 200.0f && tt_at_(view).y < 900.0f);
+        tt_do_(TT_UP, 1u, 100.0f, 40.0f, 10 * TT_MS);
+        (void)tt_settle_();
+        LNV_CHECK_NEAR(tt_at_(view).y, 1000.0f, 0.01f);
+        tt_close_();
+    }
+}
+
+static LnvNode tt_goes_;
+
+static void tt_leave_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ev);
+    if (*(const bool *)user) {
+        LNV_CHECK_OK(lnv_node_detach(ui, tt_goes_));
+    } else {
+        lnv_node_destroy(ui, tt_goes_);
+    }
+}
+
+/* A finger stops content on its way back from beyond its end, and is lost before it can let go of it. */
+static void test_touch_stopped_beyond_the_end(void)
+{
+    LnvNode view, content;
+    uint32_t i;
+    int turn;
+    for (turn = 0; turn < 4; ++turn) { /* 3: the slider stays, and has the finger */
+        const bool detach = turn == 1;
+        LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+        view = tt_view_(lnv_ui_root(tt_.ui), 200.0f, 200.0f, 200.0f, 1000.0f, &content);
+        tt_goes_ = tt_node_(LNV_WIDGET_SLIDER, content, 200.0f, 150.0f);
+        if (turn < 2) {
+            LNV_CHECK_OK(lnv_node_on(tt_.ui, lnv_ui_root(tt_.ui), LNV_UI_EVENT_POINTER_DOWN, LNV_HANDLER_HANDLED_TOO, tt_leave_,
+                                     (void *)(uintptr_t)&detach, NULL));
+        }
+        tt_frame_(0);
+        if (turn == 2) { /* all but one place for a finger */
+            for (i = 2u; i <= LNV_UI_MAX_ACTIVE_POINTERS; ++i) tt_do_(TT_DOWN, i, 300.0f, 100.0f, TT_MS);
+        }
+        tt_drag_(1u, lnv_vec2(100.0f, 50.0f), lnv_vec2(100.0f, 180.0f), 5, 10 * TT_MS);
+        tt_do_(TT_UP, 1u, 100.0f, 180.0f, 0);
+        if (turn == 2) tt_do_(TT_DOWN, 98u, 300.0f, 100.0f, TT_MS);
+        else tt_frame_(TT_FRAME_60);
+        LNV_CHECK(lnv_uiscroll_over_(tt_.ui, view).y < -20.0f);
+        tt_do_(TT_DOWN, 1u, 100.0f, 90.0f, 10 * TT_MS);
+        for (i = 1u; i <= 4u; ++i) tt_do_(TT_MOVE, 1u, 100.0f + 10.0f * (float)i, 90.0f, 10 * TT_MS); /* along the slider */
+        if (turn == 3) { /* it does not wait for the finger to be lifted */
+            (void)tt_settle_();
+            LNV_CHECK_NEAR(lnv_uiscroll_over_(tt_.ui, view).y, 0.0f, 0.0f);
+        }
+        tt_do_(TT_UP, 1u, 140.0f, 90.0f, 10 * TT_MS);
+        if (turn < 2) LNV_CHECK(detach == lnv_node_is_valid(tt_.ui, tt_goes_));
+        if (turn == 2) {
+            for (i = 2u; i <= LNV_UI_MAX_ACTIVE_POINTERS; ++i) tt_do_(TT_UP, i, 300.0f, 100.0f, TT_MS);
+            tt_do_(TT_UP, 98u, 300.0f, 100.0f, TT_MS);
+        }
+        (void)tt_settle_();
+        LNV_CHECK_NEAR(lnv_uiscroll_over_(tt_.ui, view).y, 0.0f, 0.0f);
+        if (detach) lnv_node_destroy(tt_.ui, tt_goes_);
+        tt_close_();
+    }
+}
+
 static void test_touch_no_memory_when_steady(void)
 {
     LnvNode view, content, photo;
@@ -3440,6 +3584,194 @@ static void test_touch_with_the_tree_moved(void)
 }
 
 /* Names in a layout file, and what the functions of an application can do with them. */
+/* ==== More of whose drag it is ================================================================ */
+
+typedef struct TtCanvas_ {
+    LnvUiEventType types[16];
+    uint32_t count;
+} TtCanvas_;
+
+static bool tt_canvas_captures_;
+
+static bool tt_canvas_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    TtCanvas_ *st = (TtCanvas_ *)self->state;
+    if (ev->type != LNV_UI_EVENT_POINTER_DOWN && ev->type != LNV_UI_EVENT_POINTER_MOVE && ev->type != LNV_UI_EVENT_POINTER_UP &&
+        ev->type != LNV_UI_EVENT_POINTER_CANCEL) {
+        return false;
+    }
+    if (st->count < 16u) st->types[st->count++] = ev->type;
+    if (ev->type == LNV_UI_EVENT_POINTER_DOWN && tt_canvas_captures_) {
+        LNV_CHECK_OK(lnv_node_capture_pointer(self->ui, self->node, ev->input->u.pointer.pointer_id));
+    }
+    return false;
+}
+
+/* A widget class of the application is told at once; the drag is its own only if it captures the pointer. */
+static void test_touch_custom_widget_at_once(void)
+{
+    LnvWidgetClassDesc desc;
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassId id = 0u;
+    LnvNode view, content, canvas;
+    void *state = NULL;
+    const TtCanvas_ *st;
+    int turn;
+    for (turn = 0; turn < 2; ++turn) {
+        LNV_REQUIRE(tt_open_(400.0f, 400.0f));
+        tt_canvas_captures_ = turn == 1;
+        cb.event = tt_canvas_event_;
+        memset(&desc, 0, sizeof(desc));
+        desc.size = (uint32_t)sizeof(desc);
+        desc.name = "TtCanvas";
+        desc.callbacks = &cb;
+        desc.state_size = sizeof(TtCanvas_);
+        desc.state_align = LNV_ALIGNOF(TtCanvas_);
+        LNV_REQUIRE(lnv_ui_register_widget(tt_.ui, &desc, &id) == LNV_OK);
+        view = tt_view_(lnv_ui_root(tt_.ui), 300.0f, 300.0f, 300.0f, 1000.0f, &content);
+        canvas = tt_node_(id, content, 300.0f, 800.0f);
+        tt_frame_(0);
+        LNV_REQUIRE(lnv_node_widget_state(tt_.ui, canvas, id, &state) == LNV_OK);
+        st = (const TtCanvas_ *)state;
+        tt_do_(TT_DOWN, 1u, 100.0f, 250.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(st->count, 1u);
+        LNV_CHECK_EQ_U64(st->types[0], LNV_UI_EVENT_POINTER_DOWN);
+        tt_do_(TT_MOVE, 1u, 100.0f, 222.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(st->count, 2u);
+        LNV_CHECK_EQ_U64(st->types[1], turn == 0 ? LNV_UI_EVENT_POINTER_CANCEL : LNV_UI_EVENT_POINTER_MOVE);
+        LNV_CHECK_NEAR(tt_at_(view).y, turn == 0 ? 20.0f : 0.0f, 0.01f);
+        tt_do_(TT_UP, 1u, 100.0f, 222.0f, 200 * TT_MS);
+        LNV_CHECK_EQ_U64(st->count, turn == 0 ? 2u : 3u);
+        LNV_CHECK_EQ_INT(tt_settle_(), 0);
+        tt_close_();
+    }
+}
+
+static void test_touch_more_axes(void)
+{
+    LnvNode view, content, slider, split, a, area, outer, inner, in_page, page, small, cover;
+    LnvTextRange sel;
+    LnvRect r;
+    float was;
+
+    /* Upright: along itself it is the slider's, across it is what scrolls. */
+    LNV_REQUIRE(tt_open_(400.0f, 400.0f));
+    view = tt_view_(lnv_ui_root(tt_.ui), 300.0f, 300.0f, 1000.0f, 1000.0f, &content);
+    slider = tt_node_(LNV_WIDGET_SLIDER, content, 40.0f, 160.0f);
+    LNV_CHECK_OK(lnv_node_set_enum(tt_.ui, slider, LNV_PROP_ORIENTATION, LNV_PROP_ORIENTATION_VERTICAL));
+    LNV_CHECK_OK(lnv_node_set_float(tt_.ui, slider, LNV_PROP_MAX, 100.0f));
+    split = tt_node_(LNV_WIDGET_SPLIT_VIEW, content, 280.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_set_enum(tt_.ui, split, LNV_PROP_ORIENTATION, LNV_PROP_ORIENTATION_VERTICAL));
+    a = tt_node_(LNV_WIDGET_PANEL, split, -1.0f, -1.0f);
+    (void)tt_node_(LNV_WIDGET_PANEL, split, -1.0f, -1.0f);
+    tt_frame_(0);
+    tt_frame_(TT_FRAME_60);
+    tt_drag_(1u, lnv_vec2(20.0f, 130.0f), lnv_vec2(20.0f, 30.0f), 4, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 20.0f, 30.0f, 200 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    LNV_CHECK(tt_float_(slider, LNV_PROP_VALUE) > 50.0f);
+    was = tt_float_(slider, LNV_PROP_VALUE);
+    r = lnv_node_window_bounds(tt_.ui, a);
+    tt_drag_(1u, lnv_vec2(150.0f, r.y + r.h + 1.0f), lnv_vec2(150.0f, r.y + r.h + 21.0f), 4, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 150.0f, r.y + r.h + 21.0f, 200 * TT_MS);
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(tt_.ui, a).h, r.h + 20.0f, 1.5f);
+    tt_drag_(1u, lnv_vec2(35.0f, 150.0f), lnv_vec2(7.0f, 150.0f), 2, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 7.0f, 150.0f, 200 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(view).x, 20.0f, 0.01f);
+    LNV_CHECK_NEAR(tt_float_(slider, LNV_PROP_VALUE), was, 0.0f);
+    tt_close_();
+
+    /* A TextArea that has nothing to scroll does not select with a drag either. */
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    area = tt_node_(LNV_WIDGET_TEXT_AREA, lnv_ui_root(tt_.ui), 300.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_set_string(tt_.ui, area, LNV_PROP_TEXT, "word00 and more\nword01 and more"));
+    tt_frame_(0);
+    tt_frame_(TT_FRAME_60);
+    tt_drag_(1u, lnv_vec2(20.0f, 16.0f), lnv_vec2(90.0f, 16.0f), 4, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 90.0f, 16.0f, 200 * TT_MS);
+    sel = tt_selection_(area);
+    LNV_CHECK_EQ_U64(sel.start_byte, sel.end_byte);
+    tt_close_();
+
+    /* What scrolls and is caught on its way back from beyond its end has the next drag that way too, not what is around it. */
+    LNV_REQUIRE(tt_open_(400.0f, 400.0f));
+    outer = tt_view_(lnv_ui_root(tt_.ui), 300.0f, 300.0f, 300.0f, 1000.0f, &page);
+    inner = tt_view_(page, 300.0f, 200.0f, 300.0f, 260.0f, &in_page);
+    tt_listen_(inner, LNV_UI_EVENT_DRAG_END);
+    tt_listen_(outer, LNV_UI_EVENT_DRAG_END);
+    tt_listen_(lnv_ui_root(tt_.ui), LNV_UI_EVENT_DRAG_END);
+    tt_frame_(0);
+    tt_drag_(1u, lnv_vec2(100.0f, 190.0f), lnv_vec2(100.0f, 22.0f), 4, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 1u); /* DRAG_END goes as far as DRAG_START: up to what scrolls */
+    LNV_CHECK_EQ_U64(tt_.log[0].node, inner.id);
+    tt_do_(TT_UP, 1u, 100.0f, 22.0f, 200 * TT_MS);
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK(lnv_uiscroll_over_(tt_.ui, inner).y > 10.0f);
+    tt_drag_(1u, lnv_vec2(100.0f, 190.0f), lnv_vec2(100.0f, 150.0f), 2, 10 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(outer).y, 0.0f, 0.0f);
+    LNV_CHECK(lnv_uiscroll_over_(tt_.ui, inner).y > 10.0f);
+    tt_do_(TT_UP, 1u, 100.0f, 150.0f, 200 * TT_MS);
+    (void)tt_settle_();
+    tt_close_();
+
+    /* What lies over a small control hides the zone around that as well. */
+    LNV_REQUIRE(tt_open_(400.0f, 400.0f));
+    page = tt_node_(LNV_WIDGET_STACK, lnv_ui_root(tt_.ui), 400.0f, 400.0f);
+    small = tt_small_(LNV_WIDGET_BUTTON, page, 100.0f, 100.0f, 20.0f, 20.0f);
+    tt_frame_(0);
+    LNV_CHECK_EQ_U64(tt_tapped_(128.0f, 110.0f), small.id);
+    cover = tt_node_(LNV_WIDGET_PANEL, page, 60.0f, 60.0f);
+    {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_THICKNESS;
+        v.u.thickness = lnv_thickness(90.0f, 90.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(tt_.ui, cover, LNV_PROP_MARGIN, &v));
+    }
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_EQ_U64(tt_tapped_(128.0f, 110.0f), 0u);
+    tt_close_();
+}
+
+/* The way there was long enough, but the finger came back at the end; and what was pressed has gone meanwhile. */
+static void test_touch_no_swipe_no_click(void)
+{
+    LnvNode page, view, content, button;
+    LNV_REQUIRE(tt_open_(600.0f, 400.0f));
+    page = tt_photo_(0.0f, 0.0f, 600.0f, 400.0f);
+    tt_listen_(page, LNV_UI_EVENT_SWIPE);
+    tt_frame_(0);
+    tt_do_(TT_DOWN, 1u, 100.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 300.0f, 200.0f, 100 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 240.0f, 200.0f, 60 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 180.0f, 200.0f, 30 * TT_MS);
+    tt_do_(TT_UP, 1u, 180.0f, 200.0f, 0);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
+    tt_close_();
+
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    view = tt_view_(lnv_ui_root(tt_.ui), 200.0f, 200.0f, 200.0f, 1000.0f, &content);
+    button = tt_node_(LNV_WIDGET_BUTTON, content, 200.0f, 400.0f);
+    tt_listen_(content, LNV_UI_EVENT_CLICK);
+    tt_frame_(0);
+    tt_do_(TT_DOWN, 1u, 100.0f, 150.0f, 10 * TT_MS);
+    lnv_node_destroy(tt_.ui, button);
+    button = tt_node_(LNV_WIDGET_BUTTON, content, 200.0f, 400.0f); /* another one is there now */
+    tt_frame_(TT_FRAME_60);
+    tt_do_(TT_UP, 1u, 100.0f, 150.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
+    tt_do_(TT_DOWN, 1u, 100.0f, 150.0f, 10 * TT_MS); /* and it can still scroll */
+    lnv_node_destroy(tt_.ui, button);
+    tt_frame_(TT_FRAME_60);
+    tt_do_(TT_MOVE, 1u, 100.0f, 122.0f, 10 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(view).y, 20.0f, 0.01f);
+    tt_do_(TT_UP, 1u, 100.0f, 122.0f, 200 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
+    tt_close_();
+}
+
 static void test_touch_event_names(void)
 {
     static const char *const names[3] = {"onPinch", "onRotate", "onSwipe"};
@@ -3508,6 +3840,9 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.combo_box_and_menu", test_touch_combo_box_and_menu},
     {"ui.touch.interruptions", test_touch_interruptions},
     {"ui.touch.many_fingers", test_touch_many_fingers},
+    {"ui.touch.controls_let_go", test_touch_controls_let_go},
+    {"ui.touch.lifted_while_others_scroll", test_touch_lifted_while_others_scroll},
+    {"ui.touch.stopped_beyond_the_end", test_touch_stopped_beyond_the_end},
     {"ui.touch.no_memory_when_steady", test_touch_no_memory_when_steady},
     {"ui.touch.pen_is_no_finger", test_touch_pen_is_no_finger},
     {"ui.touch.scroll_bar", test_touch_scroll_bar},
@@ -3519,6 +3854,9 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.reorder_tabs", test_touch_reorder_tabs},
     {"ui.touch.with_the_keyboard_open", test_touch_with_the_keyboard_open},
     {"ui.touch.with_the_tree_moved", test_touch_with_the_tree_moved},
+    {"ui.touch.custom_widget_at_once", test_touch_custom_widget_at_once},
+    {"ui.touch.more_axes", test_touch_more_axes},
+    {"ui.touch.no_swipe_no_click", test_touch_no_swipe_no_click},
     {"ui.touch.event_names", test_touch_event_names},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);

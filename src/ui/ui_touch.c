@@ -471,6 +471,7 @@ static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_take_(LnvUi *ui, LnvUiPointerTrack
     da.delta = lnv_uitouch_sub_(pt, was.down_pos);
     da.pointer_type = was.pointer_type;
     da.pointer_id = was.pointer_id;
+    tr->touch.leaving = true;
     lnv_uiev_update_hover_(ui, lnv_uitouch_none_, ev->timestamp_ns, pt, ev);
     if (was.touch.mode == LNV_UITOUCH_TOLD_ && lnv_ui_get_node_(ui, was.capture_node) != NULL) {
         LnvEvent cancel = *ev;
@@ -482,6 +483,8 @@ static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_take_(LnvUi *ui, LnvUiPointerTrack
         (void)lnv_uiev_dispatch_up_to_(ui, was.capture_node, last, LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE, ev->timestamp_ns,
                                        true, pt, ev, &da);
     }
+    tr = lnv_uitouch_find_(ui, was.viewport, was.pointer_id);
+    if (tr != NULL) tr->touch.leaving = false;
 }
 
 /* ==== Whose drag it is (§8.2) ================================================================ */

@@ -252,9 +252,8 @@ void lnv_uiscroll_let_go_(LnvUi *ui, LnvNode node, LnvVec2 speed)
 {
     LnvUiScrollMotion_ *m = lnv_uiscroll_find_(ui, node);
     int a;
-    if (m == NULL) return;
-    if (m->finger == 0u || (speed.x == 0.0f && speed.y == 0.0f && m->left[0] == 0.0 && m->left[1] == 0.0 &&
-                            m->over[0] == 0.0 && m->over[1] == 0.0)) {
+    if (m == NULL || m->finger == 0u) return; /* the wheel or a function has it by now, and goes on */
+    if (speed.x == 0.0f && speed.y == 0.0f && m->left[0] == 0.0 && m->left[1] == 0.0 && m->over[0] == 0.0 && m->over[1] == 0.0) {
         lnv_uiscroll_remove_(ui, m);
         return;
     }

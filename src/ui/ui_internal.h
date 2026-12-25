@@ -564,6 +564,7 @@ typedef struct LnvUiTouchTrack_ {
     uint8_t count;              /* of `samples` */
     bool alone;                 /* no other finger has been down with it */
     bool caught;                /* the press has stopped content that was gliding, or what was pressed is gone: never a click */
+    bool leaving;               /* the controls are hearing that it scrolls or pinches now: what they release is not theirs */
     LnvNode hit;                /* what it came down on */
     LnvNode pan;                /* PANS: what it scrolls; WAITS: what it has stopped */
     LnvNode dismissed;          /* WAITS: popup_dismiss_anchor for POINTER_DOWN */
