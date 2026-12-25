@@ -447,6 +447,7 @@ static void lnv_sdl_pointer_(LnvPlatform *p, LnvPlatformWindow *w, LnvEventType 
     ev->u.pointer.mods = lnv_sdl_mods_(SDL_GetModState());
 }
 
+#if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID) /* there it is made of the fingers */
 /* A pinch on a touchpad: macOS, Wayland and X11 (with XInput 2.4) have it. SDL says nothing of the fingers, nor whether the
  * system has taken the gesture back, and it reports neither rotating nor swiping. */
 static LnvPlatformWindow *lnv_sdl_pinch_(LnvPlatform *p, const SDL_PinchFingerEvent *e, LnvEvent *ev)
@@ -482,6 +483,7 @@ static LnvPlatformWindow *lnv_sdl_pinch_(LnvPlatform *p, const SDL_PinchFingerEv
 #endif
     return w;
 }
+#endif
 
 #if defined(_WIN32)
 /* The system setting for one direction. Reading it costs next to nothing, so a change needs no attention. */
