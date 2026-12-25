@@ -348,8 +348,8 @@
 | T5-PAR-04 | 通用 URL 解析（RFC 3986）与 MIME 识别（扩展名 + 文件头嗅探；`RFC-0039` §6、§7） | — | in progress (Claude)（1.0 · 核心 `Core` · 2026-12-24 起；RFC 的 PR 5；写完，待审查；`docs/handoff/2026-12-25-T5-PAR-01-url-mime.md`） |
 | T5-PAR-05 | `Ext::Document` 可编辑富文本段落/格式文档模型（与 `T5-REF-10` 分页合并设计） | T5-UI-05 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
 | T5-PAR-06 | 系统打印对话框/分页（`Platform`）与 `Ext::Pdf` 矢量 PDF 写出（Tagged PDF/PDF/UA、`hb-subset`；SVG 导出 1.x） | — | not started（不进 1.0，1.0 之后再做 · 核心 `Platform` + 可选 `Ext::Pdf` 默认关 · 需要 RFC/ADR，候选 `libHaru`） |
-| T5-PAR-07 | 日历与日期时间选择控件（优先系统对话框，其余自研） | T5-UI-06 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
-| T5-PAR-08 | 可视化颜色与字体选择对话框（优先系统对话框，其余自研） | T5-UI-05 | not started（1.0 · `UI`/`Platform` · 需要 RFC；推翻 phase5-7 §8） |
+| T5-PAR-07 | 日历与日期时间选择控件（自己的控件，不用系统对话框；`RFC-0041` §3～§7） | T5-UI-06 | in progress (Claude, 2026-12-25)（1.0 · `Core`/`UI`/`Platform`/`App`；写完，待审查，未在 macOS、iOS 上测试；`docs/handoff/2026-12-25-T5-PAR-07-dates.md`；推翻 phase5-7 §8） |
+| T5-PAR-08 | 颜色与字体的选择控件（自己的控件，不用系统对话框；`RFC-0041` §8、§9） | T5-UI-05 | not started（1.0 · `UI`/`Text` · `RFC-0041` Accepted；推翻 phase5-7 §8） |
 | T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
 | T5-PAR-10 | 按语言排序字符串（中文按拼音等），用系统的排序函数：曲库、文件列表、联系人共用；`RFC-0039` 的自然排序只按码位 | — | not started（1.0 · 核心 `Platform` · 需要 RFC） |
 | T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` 已 Accepted 范围与架构） | T6-R3D-02 | not started（1.0 · `Core` · 精确 API 随 `T6-FX-01`/`02` 文档 PR 定稿） |

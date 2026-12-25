@@ -2406,6 +2406,25 @@ to `out_nul_separated` (capped at 64 tags / 4 KiB; RFC-0026 §6.1).
         On error `out_nul_separated` is rolled back to its original length and `*out_count` = 0.
 @stability experimental
 
+#### `lnv_platform_date_style`
+
+```c
+LNV_API LnvResult lnv_platform_date_style(LnvPlatform *platform, const char *language, LnvDateStyle *out_style,
+                                          LnvStrBuf *out_text);
+```
+
+How the system writes dates in a language, always in the Gregorian calendar.
+@param language BCP 47 ("de", "zh-CN"), or NULL for the regional settings of the user, which may be of another language
+       than the one that the desktop is in.
+@param out_style `size` set by the caller. Its strings are in `out_text` and live until that changes or is destroyed.
+@param out_text Initialised by the caller; its content is replaced.
+@return LNV_OK; LNV_ERR_NOT_FOUND (the system does not know the language) and LNV_ERR_UNSUPPORTED (the backend cannot
+        ask), both with what lnv_date_style_default() has in `*out_style`; LNV_ERR_INVALID_ARGUMENT,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, which leave the outputs as they were.
+@ownership Borrows `platform` and `language`; writes to the outputs of the caller.
+@thread platform-thread
+@stability experimental
+
 #### `lnv_platform_default_text_direction`
 
 ```c

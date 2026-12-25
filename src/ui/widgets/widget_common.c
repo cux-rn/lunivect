@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_common.h"
+#include "lunivect/core/color_ops.h"
 
 #include <math.h>
 #include <string.h>
@@ -144,11 +145,41 @@ LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale)
     return lnv_color8(c.r, c.g, c.b, lnv_w_clamp_u8_((float)c.a * alpha_scale));
 }
 
+LnvColor8 lnv_w_on_fill_(const LnvUi *ui, const LnvUiNode_ *n, LnvColor8 fg, LnvColor8 fill)
+{
+    if (lnv_color_contrast_ratio(fg, fill) >= 3.0f) return fg;
+    return lnv_w_theme_color_(ui, n, "color.accentText", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu));
+}
+
 LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     (void)ui;
     if (n == NULL) return lnv_color8(26u, 29u, 33u, 255u);
     return n->inherit_cache.foreground;
+}
+
+void lnv_w_style_popup_(LnvUi *ui, const LnvUiNode_ *n, LnvNode popup)
+{
+    const LnvTheme *th = lnv_w_node_theme_(ui, n);
+    const LnvColor8 bg = lnv_w_theme_color_(ui, n, "color.surface.menu",
+                                            lnv_w_theme_color_(ui, n, "color.surface", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu)));
+    const LnvColor8 border = lnv_w_theme_color_(ui, n, "color.borderStrong",
+                                                lnv_w_theme_color_(ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu)));
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BRUSH;
+    v.u.brush = lnv_paint_solid(bg);
+    (void)lnv_node_set(ui, popup, LNV_PROP_BACKGROUND, &v);
+    v.u.brush = lnv_paint_solid(border);
+    (void)lnv_node_set(ui, popup, LNV_PROP_BORDER_BRUSH, &v);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_THICKNESS;
+    v.u.thickness = lnv_thickness_all(1.0f);
+    (void)lnv_node_set(ui, popup, LNV_PROP_BORDER_THICKNESS, &v);
+    if (th == NULL || lnv_theme_token(th, "shadow.3", &v) != LNV_OK || v.type != LNV_VALUE_SHADOWS) v = lnv_value_shadows(NULL, 0u);
+    (void)lnv_node_set(ui, popup, LNV_PROP_BOX_SHADOW, &v);
+    if (th == NULL || lnv_theme_token(th, "material.popup", &v) != LNV_OK || v.type != LNV_VALUE_FILTERS) v = lnv_value_filters(NULL, 0u);
+    (void)lnv_node_set(ui, popup, LNV_PROP_BACKDROP_FILTER, &v);
 }
 
 void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
@@ -321,6 +352,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     float norm_max_w = (isfinite(p->max_width) && p->max_width > 0.0f) ? p->max_width : 0.0f;
     float fs = p->font_size > 0.0f ? p->font_size : (n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f);
     uint32_t text_key = lnv_uitext_key_(ui, n);
+    const uint8_t direction = p->direction != 0u ? p->direction : n->layout_cache.direction;
     bool hit;
 
     res.size = lnv_vec2(0.0f, 0.0f);
@@ -345,7 +377,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
           tc->family_str_id == eff_family_id &&
           tc->lang_str_id == n->inherit_cache.lang_str && tc->font_size == fs &&
           tc->font_weight == n->inherit_cache.font_weight && tc->font_style == n->inherit_cache.font_style &&
-          tc->direction == n->layout_cache.direction && tc->align == p->align && tc->wrap == p->wrap &&
+          tc->direction == direction && tc->align == p->align && tc->wrap == p->wrap &&
           tc->overflow == p->overflow && tc->fonts_version == ui->fonts_version &&
           tc->max_lines == p->max_lines && tc->line_height == p->line_height &&
           lnv_uitext_key_hit_(tc->text_key, text_key) &&
@@ -376,7 +408,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->font_size = fs;
     tc->font_weight = n->inherit_cache.font_weight;
     tc->font_style = n->inherit_cache.font_style;
-    tc->direction = n->layout_cache.direction;
+    tc->direction = direction;
     tc->align = p->align;
     tc->wrap = p->wrap;
     tc->overflow = p->overflow;

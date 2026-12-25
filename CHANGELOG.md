@@ -28,6 +28,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `lnv_table_view_set_delegate` returns `LNV_ERR_PRECONDITION` when it is called from `unbind_cell` of the same table, as `lnv_list_view_set_delegate` does. The old delegate got the other cells back after it had been replaced (KI-2085).
 - `TableView` with a model without `item_key`: the selected rows stay selected when rows are inserted, removed or moved; until now the numbers stayed, and with them other rows were selected (KI-2080).
 - `ListView` and `TableView` have the new properties `canReorder` and `dropPlaces`. A class derived from them that registers one of these names itself with another type fails to register.
+- From right to left, a popup below or above a control (`LNV_POPUP_BELOW`, `LNV_POPUP_ABOVE`) begins at the right edge of the control now and reaches to the left; it began at the left edge, as from left to right. This shows where the popup is not as wide as the control: menus of buttons, the list of a `ComboBox`, the "more" menu and the tooltips of a tool bar. `LnvPopupDesc.offset.x` counts to the left then (KI-2110).
+- Windows: `LNV_EVENT_LOCALE_CHANGED` comes when the user changes the regional settings; it never came before (KI-2111).
+- `metadata`: the names of the properties `date`, `minDate`, `maxDate`, `today`, `firstDayOfWeek`, `showWeekNumbers`, `dateTime`, `minDateTime`, `maxDateTime`, `parts`, `showSeconds` and `allowEmpty` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
 
 ### Phase 4S tail & 1.0 scope change
 

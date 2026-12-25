@@ -157,7 +157,7 @@ LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out);
 extern bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
 extern void lnv_ui_drop_unheard_(LnvUi *ui);
 extern LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
-extern bool lnv_ui_font_features_ok_(const char *text, size_t len);
+extern bool lnv_ui_text_ok_(const LnvUi *ui, LnvNode node, LnvPropId prop, const char *text, size_t len);
 extern LnvResult lnv_ui_mutable_(LnvUi *ui, const char *what);
 extern LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
 extern bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node);

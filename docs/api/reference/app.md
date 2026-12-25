@@ -682,6 +682,24 @@ from other programs at the controls; LNV_EVENT_DROP_* still come as before, with
 @ownership Borrows `app`.
 @stability experimental
 
+#### `lnv_app_set_date_language`
+
+```c
+LNV_API LnvResult lnv_app_set_date_language(LnvApp *app, const char *language);
+```
+
+Let the date controls of all windows, also of those created later, write dates as the system does in `language`, and
+follow the system when its settings change. Call it again when your program changes its own language.
+Without this call the controls use English names and ISO order, and programs do not contain the code that asks the system.
+@param language BCP 47, or NULL for the regional settings of the user. Pass the language of your interface if the user
+       can choose it in your program: otherwise the names of the months may be in another language than the rest.
+@return LNV_OK (also if the system does not know the language: the default stays, with a message in the log),
+        LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (a UI can only be read now), LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_IO (the system does not answer), LNV_ERR_WRONG_THREAD. On error every window keeps the style that it had.
+@ownership Copies `language`.
+@thread main-thread
+@stability experimental
+
 #### `LnvMenuModel`
 
 ```c

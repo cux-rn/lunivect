@@ -2834,7 +2834,40 @@ LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, si
     return LNV_OK;
 }
 
+void *lnv_android_jni_enter_(LnvPlatform *p, void **out_activity, bool *out_attached)
+{
+    const LnvAndroidState_ *st = p->be == &k_lnv_android_be_ ? (const LnvAndroidState_ *)p->be_state : NULL;
+    JNIEnv *env;
+    if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) return NULL;
+    env = lnv_and_jni_attach_(st->bridge->activity->vm, out_attached);
+    if (env != NULL) *out_activity = st->bridge->activity->javaGameActivity;
+    return env;
+}
+
+void lnv_android_jni_leave_(LnvPlatform *p, bool attached)
+{
+    const LnvAndroidState_ *st = (const LnvAndroidState_ *)p->be_state;
+    JavaVM *vm = st->bridge->activity->vm;
+    if (attached) (*vm)->DetachCurrentThread(vm);
+}
+
 #else /* !LNV_PLATFORM_HAS_ANDROID */
+
+#if defined(__ANDROID__)
+void *lnv_android_jni_enter_(LnvPlatform *p, void **out_activity, bool *out_attached)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(out_activity);
+    LNV_UNUSED(out_attached);
+    return NULL;
+}
+
+void lnv_android_jni_leave_(LnvPlatform *p, bool attached)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(attached);
+}
+#endif
 
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns)
 {

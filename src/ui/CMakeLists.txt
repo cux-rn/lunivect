@@ -22,6 +22,7 @@ set(LNV_UI_SOURCES
     ui_drag.c
     ui_drop.c
     ui_drag_draw.c
+    ui_date_style.c
     ui_reorder.c
     ui_list_move.c
     ui_effects.c
@@ -45,6 +46,8 @@ set(LNV_UI_SOURCES
     widgets/widget_combo_box.c
     widgets/widget_toast.c
     widgets/widget_spin_box.c
+    widgets/widget_calendar.c
+    widgets/widget_date_time_picker.c
     widgets/widget_rich_text.c
     widgets/widget_tree_view.c
     widgets/widget_table_view.c

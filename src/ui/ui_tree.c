@@ -711,6 +711,7 @@ void lnv_ui_destroy(LnvUi *ui)
             ui->string_override_caps[cursor] = 0u;
         }
     }
+    if (ui->date_style != NULL) lnv_free(alloc, ui->date_style, ui->date_style->bytes, LNV_ALIGNOF(LnvUiDateStyle_));
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uitext_ext_table_destroy_(ui);
     lnv_uival_pool_destroy_(&ui->strings);
@@ -1809,6 +1810,9 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Dropped {0} items",   /* LNV_UI_STR_DRAG_DROPPED */
     "Cannot drop here",    /* LNV_UI_STR_DRAG_REFUSED */
     "Drag cancelled",      /* LNV_UI_STR_DRAG_CANCELLED */
+    "Today",               /* LNV_UI_STR_TODAY */
+    "Previous",            /* LNV_UI_STR_PREVIOUS */
+    "Next",                /* LNV_UI_STR_NEXT */
 };
 
 typedef char lnv_builtin_str_count_check_[

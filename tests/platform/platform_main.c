@@ -8,6 +8,7 @@
 
 LNV_DECLARE_SUITE(platform_host)
 LNV_DECLARE_SUITE(platform_fswatch)
+LNV_DECLARE_SUITE(platform_date_style)
 LNV_DECLARE_SUITE(platform_folders)
 LNV_DECLARE_SUITE(platform_trash)
 #if defined(LNV_TEST_PLATFORM_SDL3)
@@ -17,6 +18,7 @@ LNV_DECLARE_SUITE(platform_sdl3)
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_host),
     LNV_SUITE_REF(platform_fswatch),
+    LNV_SUITE_REF(platform_date_style),
     LNV_SUITE_REF(platform_folders),
     LNV_SUITE_REF(platform_trash),
 #if defined(LNV_TEST_PLATFORM_SDL3)

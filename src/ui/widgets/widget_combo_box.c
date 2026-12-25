@@ -1371,40 +1371,10 @@ static void lnv_wcb_refresh_row_styles_(LnvUi *ui, LnvNode combo_node, const Lnv
 
 static void lnv_wcb_sync_popup_theme_(LnvUi *ui, const LnvUiNode_ *cn, const LnvUiComboBoxState_ *st)
 {
-    const LnvTheme *th;
-    LnvValue bgv, brv, tv, fx;
-    LnvColor8 bg, border, fg;
     if (cn == NULL || st->popup_node.id == 0u || lnv_ui_get_node_(ui, st->popup_node) == NULL) return;
-    th = lnv_uistyle_effective_theme_ext_(ui, cn);
-    bg = lnv_w_theme_color_(ui, cn, "color.surface.menu",
-                            lnv_w_theme_color_(ui, cn, "color.surface",
-                                               lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu)));
-    border = lnv_w_theme_color_(ui, cn, "color.borderStrong",
-                                lnv_w_theme_color_(ui, cn, "color.border",
-                                                   lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu)));
-    fg = lnv_w_effective_fg_(ui, cn);
-    memset(&bgv, 0, sizeof(bgv));
-    bgv.type = LNV_VALUE_BRUSH;
-    bgv.u.brush = lnv_paint_solid(bg);
-    (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BACKGROUND, &bgv);
-    memset(&brv, 0, sizeof(brv));
-    brv.type = LNV_VALUE_BRUSH;
-    brv.u.brush = lnv_paint_solid(border);
-    (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BORDER_BRUSH, &brv);
-    memset(&tv, 0, sizeof(tv));
-    tv.type = LNV_VALUE_THICKNESS;
-    tv.u.thickness = lnv_thickness_all(1.0f);
-    (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BORDER_THICKNESS, &tv);
-    if (th == NULL || lnv_theme_token(th, "shadow.3", &fx) != LNV_OK || fx.type != LNV_VALUE_SHADOWS) {
-        fx = lnv_value_shadows(NULL, 0u);
-    }
-    (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BOX_SHADOW, &fx);
-    if (th == NULL || lnv_theme_token(th, "material.popup", &fx) != LNV_OK || fx.type != LNV_VALUE_FILTERS) {
-        fx = lnv_value_filters(NULL, 0u);
-    }
-    (void)lnv_node_set(ui, st->popup_node, LNV_PROP_BACKDROP_FILTER, &fx);
+    lnv_w_style_popup_(ui, cn, st->popup_node);
     if (st->empty_node.id != 0u && lnv_ui_get_node_(ui, st->empty_node) != NULL) {
-        (void)lnv_node_set_color(ui, st->empty_node, LNV_PROP_FOREGROUND, lnv_w_color_with_alpha_(fg, 0.6f));
+        (void)lnv_node_set_color(ui, st->empty_node, LNV_PROP_FOREGROUND, lnv_w_color_with_alpha_(lnv_w_effective_fg_(ui, cn), 0.6f));
     }
 }
 
@@ -2735,7 +2705,7 @@ static bool lnv_wcb_text_pending_(const LnvUi *ui, const LnvUiNode_ *n)
 }
 
 static const LnvUiClassHooks_ lnv_hooks_combo_box_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       lnv_wcb_text_pending_};
+                                                       lnv_wcb_text_pending_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui)
 {

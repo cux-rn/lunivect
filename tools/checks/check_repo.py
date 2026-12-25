@@ -114,6 +114,10 @@ ALLOWED_INTERNAL_INCLUDES = {
     # Accepted RFC-0040 §3.1: Platform and UI read and write lists of files ("text/uri-list") with the same code.
     ("platform", "src/core/transfer_internal.h"),
     ("ui", "src/core/transfer_internal.h"),
+    # Accepted RFC-0041 §3.1: Platform makes the patterns of an LnvDateStyle, the UI edits a date part by part, both with the
+    # reader that lnv_date_time_format has.
+    ("platform", "src/core/date_pattern.h"),
+    ("ui", "src/core/date_pattern.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).

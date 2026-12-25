@@ -102,6 +102,10 @@ LNV_API const char *lnv_context_last_error(const LnvContext *ctx); /* 本线程�
 - 实时线程事件环（`LnvLogRing`，`lunivect/core/log.h`）：每个实时线程一个 SPSC 环，事件定长（代码 + 3 个整数 + 时间戳），环满时计入溢出计数，下次刷出时报告。由非实时线程把事件格式化后写入日志接收器。
 - 对象调试名：所有 GPU 资源与 UI 节点可设置调试名，传递给 D3D `SetPrivateData` / Vulkan `vkSetDebugUtilsObjectNameEXT` / Metal `label`。
 
+### 日期
+
+`lunivect/core/date.h`（`RFC-0041` §3）：公历 1–9999 年的日期和时间，加减日子和月份、星期、ISO 周数，ISO 8601 的读和写，按一种写法排成文字。全部是纯计算，只有 `lnv_date_time_now` 问系统；没有时区。一种语言怎样写日期是 `LnvDateStyle`，Core 里只有英文加 ISO 次序的那一份，系统的由 `lnv_platform_date_style` 给。
+
 ## 7. 文件系统与资源
 
 - `LnvFileSystem` 接口：`open_read/read/file_size/close`，可选 `map/unmap`、`seek`；路径为 UTF-8、`/` 分隔。它只读一个已知名字的文件，没有文件信息和列目录：资源包和 `res://` 里有什么，打包时就知道。

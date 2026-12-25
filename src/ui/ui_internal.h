@@ -246,7 +246,18 @@ typedef struct LnvUiClassHooks_ {
     const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, const char **out_text, size_t *out_len);
     /* The user has typed something that the `text` property does not have yet. */
     bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    /* Whether a String property of the widget takes this text, for those that ask before they set it (a binding of a
+     * layout); NULL: any text. property_changed refuses the same ones. */
+    bool (*text_ok)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvPropId prop, const char *text, size_t len);
+    /* The focused widget has something that Escape takes back, so the popup that it is in stays open this time. */
+    bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
+
+/* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
+typedef struct LnvUiDateStyle_ {
+    size_t bytes;                /* of the block */
+    LnvDateStyle style;
+} LnvUiDateStyle_;
 
 typedef struct LnvUiListRange_ {
     uint32_t start;              /* inclusive */
@@ -313,6 +324,7 @@ typedef struct LnvUiClassEntry_ {
     uint32_t semantic_role;
     bool focusable;
     bool uses_builtin_strs;
+    bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
     size_t state_size;
@@ -879,9 +891,14 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 12u
+#define LNV_UI_BUILTIN_STR_COUNT_ 15u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
+
+    LnvResult (*date_now_for_test)(LnvDateTime *out_now); /* NULL: lnv_date_time_now */
+    /* How the date controls write dates (ui_date_style.c, RFC-0041 §5); NULL: lnv_date_style_default(). */
+    LnvUiDateStyle_ *date_style;
+    LnvUiDateStyle_ *date_style_next;   /* only between the two steps of setting it */
 
     /* Optional lazy LNV_PROP_TEXT materializer & stale flag registered by TextArea (RFC-0023 §2.1 / §11, 33#19).
      * Avoids per-keystroke whole-document copies and keeps linker dead-stripping intact. */
@@ -966,6 +983,8 @@ extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_calendar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_date_time_picker_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {
@@ -1456,6 +1475,11 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
+/* The x of LnvPopupDesc::offset that puts a popup below or above `part` of the anchor `n`: both begin at the same leading edge. */
+static inline float lnv_uipop_leading_(const LnvUiNode_ *n, LnvRect part)
+{
+    return n != NULL && n->layout_cache.direction == 2u ? n->layout.bounds.w - (part.x + part.w) : part.x;
+}
 void lnv_uipop_close_light_dismiss_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt, bool *out_blocked_below);
 LnvNode lnv_uipop_top_modal_(const LnvUi *ui, LnvViewportId viewport);

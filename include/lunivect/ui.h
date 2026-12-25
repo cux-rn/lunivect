@@ -802,7 +802,7 @@ LNV_INLINE LnvBindingDesc lnv_binding_desc_default(void)
 /* ==== Popup / Overlay Types (RFC-0011 §10) =================================================== */
 
 typedef uint32_t LnvPopupPlacement;
-#define LNV_POPUP_BELOW 0u
+#define LNV_POPUP_BELOW 0u            /* begins at the leading edge of the anchor: from right to left at its right edge */
 #define LNV_POPUP_ABOVE 1u
 #define LNV_POPUP_START 2u            /* left in LTR */
 #define LNV_POPUP_END 3u
@@ -828,7 +828,7 @@ typedef struct LnvPopupDesc {
     LnvNode content;                  /* a detached node; attached to the overlay layer while open */
     LnvNode anchor;                   /* {0} = viewport */
     LnvPopupPlacement placement;
-    LnvVec2 offset;                   /* DIP */
+    LnvVec2 offset;                   /* DIP; from right to left, x counts to the left (not for CENTER and POINTER) */
     uint32_t flags;
 } LnvPopupDesc;
 
@@ -2337,6 +2337,10 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_DRAG_DROPPED   9u /* "Dropped {0} items" */
 #define LNV_UI_STR_DRAG_REFUSED  10u /* "Cannot drop here" */
 #define LNV_UI_STR_DRAG_CANCELLED 11u /* "Drag cancelled" */
+/* Calendar (RFC-0041): only for screen readers */
+#define LNV_UI_STR_TODAY         12u /* "Today"      — behind the date of today */
+#define LNV_UI_STR_PREVIOUS      13u /* "Previous"   — the button that goes back by a month, a year or 12 years */
+#define LNV_UI_STR_NEXT          14u /* "Next"       — the one that goes forward */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
