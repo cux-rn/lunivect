@@ -590,14 +590,15 @@ static void test_platform_app_id(void)
     lnv_platform_destroy(p);
     {   /* a program that was built before there was this field: nothing behind its struct is read */
         const size_t old = LNV_SIZE_THROUGH(LnvPlatformDesc, app_name);
-        LnvPlatformDesc *const small = (LnvPlatformDesc *)malloc(old);
-        LNV_REQUIRE(small != NULL);
-        memset(small, 0, old);
-        small->size = (uint32_t)old;
-        small->backend = LNV_PLATFORM_BACKEND_HOST;
-        LNV_CHECK_OK(lnv_platform_create(ctx, small, &p));
+        LnvPlatformDesc whole = lnv_platform_desc_default();
+        void *const part = malloc(old);
+        LNV_REQUIRE(part != NULL);
+        whole.size = (uint32_t)old;
+        whole.backend = LNV_PLATFORM_BACKEND_HOST;
+        memcpy(part, &whole, old);
+        LNV_CHECK_OK(lnv_platform_create(ctx, (const LnvPlatformDesc *)part, &p));
         lnv_platform_destroy(p);
-        free(small);
+        free(part);
     }
     pd.app_id = "bad id";                                  /* the size says that it is not there */
     pd.size = (uint32_t)LNV_SIZE_THROUGH(LnvPlatformDesc, app_name);
