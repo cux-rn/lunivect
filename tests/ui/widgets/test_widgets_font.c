@@ -459,6 +459,7 @@ static void test_font_tab_order(void)
     FpUi f;
     LnvUi *ui;
     LnvNode before = {0u}, after = {0u}, area;
+    uint32_t i;
     if (!fp_open(&f, false)) return;
     ui = f.ui.ui;
     area = lnv_node_parent(ui, f.ui.node);
@@ -476,6 +477,21 @@ static void test_font_tab_order(void)
     LNV_CHECK_EQ_U64(ui->focused_node.id, f.field.id);
     pk_key(&f.ui, LNV_KEY_TAB, LNV_MOD_SHIFT);
     LNV_CHECK_EQ_U64(ui->focused_node.id, before.id);
+
+    /* Not a stop at all, the first one, not one again, and one as at the start; what has been written can be read. */
+    for (i = 0u; i < 4u; ++i) {
+        static const int32_t index[] = {-1, 4, -1, 0};
+        LnvValue v;
+        LNV_CHECK_OK(lnv_node_set_int(ui, f.ui.node, LNV_PROP_TAB_INDEX, index[i]));
+        LNV_CHECK_OK(lnv_node_get(ui, f.ui.node, LNV_PROP_TAB_INDEX, &v));
+        LNV_CHECK_EQ_INT(v.u.i, index[i]);
+        LNV_CHECK_OK(lnv_node_focus(ui, before, LNV_FOCUS_TAB));
+        pk_key(&f.ui, LNV_KEY_TAB, 0u);
+        LNV_CHECK_EQ_U64(ui->focused_node.id, index[i] == 0 ? f.field.id : after.id);
+        LNV_CHECK_OK(lnv_node_focus(ui, before, LNV_FOCUS_TAB));
+        pk_key(&f.ui, LNV_KEY_TAB, LNV_MOD_SHIFT);
+        LNV_CHECK_EQ_U64(ui->focused_node.id, index[i] == 4 ? f.field.id : after.id);
+    }
     fp_close(&f);
 }
 

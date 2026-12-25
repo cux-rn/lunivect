@@ -809,10 +809,7 @@ static LnvResult lnv_wfont_init_(const LnvWidgetSelf *self)
     }
     n = lnv_ui_get_node_(ui, self->node);
     if (n != NULL) n->flags |= LNV_UI_NODE_FLAG_FRAME;
-    st->own_write = true;
-    r = lnv_node_set_int(ui, self->node, LNV_PROP_TAB_INDEX, -1);   /* the field in the box is where Tab goes */
-    st->own_write = false;
-    return r == LNV_OK ? lnv_mutex_init(&st->mu) : r;
+    return lnv_mutex_init(&st->mu);
 }
 
 /* The box is gone already, and its rows with it. */
@@ -918,12 +915,6 @@ static void lnv_wfont_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     case LNV_PROP_TAB_INDEX:
         r = lnv_node_get(ui, self->node, prop, &v);
         if (r == LNV_OK) r = lnv_node_set(ui, lnv_node_first_child(ui, st->combo), prop, &v);   /* the box would keep it (KI-2122) */
-        if (r == LNV_OK) {
-            st->own_write = true;
-            r = lnv_node_set_int(ui, self->node, prop, -1);
-            st = lnv_wfont_state_(ui, self->node);
-            if (st != NULL) st->own_write = false;
-        }
         break;
     default: return;
     }

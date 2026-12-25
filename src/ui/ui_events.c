@@ -1038,7 +1038,7 @@ static void lnv_uiev_collect_focusables_rec_(LnvUi *ui, LnvNode cur_h, bool incl
         return;
     }
 
-    if (lnv_uiev_node_is_focusable_(ui, n)) {
+    if ((n->flags & LNV_UI_NODE_FLAG_FRAME) == 0u && lnv_uiev_node_is_focusable_(ui, n)) {
         const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TAB_INDEX);
         int32_t tab_idx = 0;
         if (pt != NULL) {
