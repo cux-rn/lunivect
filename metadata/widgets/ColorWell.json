@@ -1,0 +1,21 @@
+{
+  "name": "ColorWell",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "A button that shows a color and opens a ColorPicker to change it. Include lunivect/ui_pickers.h.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "button" },
+  "properties": [
+    { "name": "color", "type": "Color", "default": "#000000", "affects": ["render", "semantics"], "bindable": true, "animatable": true, "doc": "The chosen color (two-way bindable)." },
+    { "name": "showAlpha", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "For the panel: the user can also change the opacity. If false, the opacity of color stays as the program has set it." },
+    { "name": "open", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the panel is open (two-way bindable)." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised whenever the user has changed the color in the panel, and when Escape has brought back the one from before." },
+    { "name": "onValueCommitted", "args": null, "routing": "bubble", "doc": "Raised once when the panel closes with another color than it was opened with, but not by Escape: one step to undo." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+}

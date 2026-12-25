@@ -3206,6 +3206,16 @@ Told to users of a screen reader when something has been dragged, or moved with 
 Calendar (RFC-0041): only for screen readers
 
 ```c
+#define LNV_UI_STR_SATURATION    15u /* "Saturation" — the plane, from left to right */
+#define LNV_UI_STR_BRIGHTNESS    16u /* "Brightness" — the plane, from the bottom to the top */
+#define LNV_UI_STR_HUE           17u /* "Hue"        — the first bar */
+#define LNV_UI_STR_OPACITY       18u /* "Opacity"    — the second bar */
+#define LNV_UI_STR_HEX_COLOR     19u /* "Hex color"  — the text field */
+```
+
+ColorPicker (RFC-0041): only for screen readers
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
@@ -4195,7 +4205,7 @@ if there are several. `canvas` NULL only measures. It is at most 256 x 256 DIP.
 
 ## `lunivect/ui_pickers.h`
 
-Lunivect UI - choosing dates and times (RFC-0041 §5..§7).
+Lunivect UI - choosing dates, times and colors (RFC-0041 §5..§8).
 SPDX-License-Identifier: MIT
 
 How a language writes dates is not known here: call lnv_app_set_date_language once (or lnv_ui_set_date_style with your own
@@ -4325,6 +4335,27 @@ Read the value, without what the user has begun to type.
 @param out_has_value false: there is none, and `*out_value` is zero. Midnight is a value.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership Writes to the outputs of the caller.
+@thread ui-thread
+@stability experimental
+
+### ColorPicker and ColorWell
+
+```c
+#define LNV_COLOR_PICKER_MAX_SWATCHES 64u
+```
+
+#### `lnv_color_picker_set_swatches`
+
+```c
+LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const LnvColor8 *colors, uint32_t count);
+```
+
+The row of colors to choose from, such as those of the document. None at first.
+@param node A ColorPicker, or a ColorWell, which uses them for the panel that it opens.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not such a control, `colors` is NULL with a count), LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_PRECONDITION (the UI can only be read now), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD. On error the colors that were there stay.
+@ownership Copies `colors`.
 @thread ui-thread
 @stability experimental
 
@@ -5756,6 +5787,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_MENU_BAR 45u
 #define LNV_WIDGET_CALENDAR 46u
 #define LNV_WIDGET_DATE_TIME_PICKER 47u
+#define LNV_WIDGET_COLOR_PICKER 48u
+#define LNV_WIDGET_COLOR_WELL 49u
 ```
 
 ### Built-in property IDs
@@ -5891,7 +5924,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
 #define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
-#define LNV_PROP_OPEN 131u /* Bool · ComboBox, DateTimePicker */
+#define LNV_PROP_OPEN 131u /* Bool · ColorWell, ComboBox, DateTimePicker */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
 #define LNV_PROP_SEVERITY 133u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
@@ -5938,6 +5971,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_DATE_TIME 175u /* String · DateTimePicker */
 #define LNV_PROP_PARTS 176u /* Enum · DateTimePicker */
 #define LNV_PROP_SHOW_SECONDS 177u /* Bool · DateTimePicker */
+#define LNV_PROP_COLOR 178u /* Color · ColorPicker, ColorWell */
+#define LNV_PROP_SHOW_ALPHA 179u /* Bool · ColorPicker, ColorWell */
 ```
 
 ### Built-in enum property values
@@ -6137,6 +6172,30 @@ Register the built-in `CheckBox` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_color_picker`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_color_picker(LnvUi *ui);
+```
+
+Register the built-in `ColorPicker` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_color_well`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_color_well(LnvUi *ui);
+```
+
+Register the built-in `ColorWell` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_column`
 

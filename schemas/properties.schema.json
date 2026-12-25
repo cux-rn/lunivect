@@ -40,6 +40,7 @@
     "checkable",
     "checked",
     "clip",
+    "color",
     "columnGap",
     "columns",
     "command",
@@ -137,6 +138,7 @@
     "selectedIndex",
     "selectionMode",
     "shortcutText",
+    "showAlpha",
     "showCloseButton",
     "showDescriptions",
     "showHeader",
@@ -681,6 +683,20 @@
       "animatable": false,
       "affects": [
         "render"
+      ]
+    },
+    "color": {
+      "id": 178,
+      "owner": "ColorPicker",
+      "type": "Color",
+      "default": "#000000",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render",
+        "semantics"
       ]
     },
     "columnGap": {
@@ -1813,7 +1829,7 @@
     },
     "open": {
       "id": 131,
-      "owner": "ComboBox",
+      "owner": "ColorWell",
       "type": "Bool",
       "default": false,
       "attached": false,
@@ -2189,6 +2205,21 @@
       "affects": [
         "measure",
         "render"
+      ]
+    },
+    "showAlpha": {
+      "id": 179,
+      "owner": "ColorPicker",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
       ]
     },
     "showCloseButton": {

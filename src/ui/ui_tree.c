@@ -1806,6 +1806,11 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Today",               /* LNV_UI_STR_TODAY */
     "Previous",            /* LNV_UI_STR_PREVIOUS */
     "Next",                /* LNV_UI_STR_NEXT */
+    "Saturation",          /* LNV_UI_STR_SATURATION */
+    "Brightness",          /* LNV_UI_STR_BRIGHTNESS */
+    "Hue",                 /* LNV_UI_STR_HUE */
+    "Opacity",             /* LNV_UI_STR_OPACITY */
+    "Hex color",           /* LNV_UI_STR_HEX_COLOR */
 };
 
 typedef char lnv_builtin_str_count_check_[

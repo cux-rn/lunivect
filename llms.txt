@@ -45,6 +45,8 @@
 - [Calendar](docs/api/widgets/Calendar.md): The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h.
 - [Canvas](docs/api/widgets/Canvas.md): Custom Render2D drawing surface participating in UI layout and clipping.
 - [CheckBox](docs/api/widgets/CheckBox.md): Boolean or tri-state toggle control with an optional text label.
+- [ColorPicker](docs/api/widgets/ColorPicker.md): A panel to choose a color by hue, saturation, brightness, opacity or text. Include lunivect/ui_pickers.h.
+- [ColorWell](docs/api/widgets/ColorWell.md): A button that shows a color and opens a ColorPicker to change it. Include lunivect/ui_pickers.h.
 - [Column](docs/api/widgets/Column.md): Vertical flex-like linear layout container with optional wrapping.
 - [ComboBox](docs/api/widgets/ComboBox.md): Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.
 - [CommandPalette](docs/api/widgets/CommandPalette.md): Command palette overlay with multi-field fuzzy matching and async query cancellation.

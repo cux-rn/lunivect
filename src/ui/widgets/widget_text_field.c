@@ -1298,9 +1298,12 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
 static void lnv_wtf_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiNode_ *parent = n != NULL ? lnv_ui_get_node_(self->ui, n->parent) : NULL;
     if (n != NULL && lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD)) {
         out->value_text = NULL;
     }
+    /* Not in its property: the application can put another language in place of the built-in strings at any time. */
+    if (parent != NULL && parent->widget_id == LNV_WIDGET_COLOR_PICKER) out->name = lnv_ui_get_builtin_str_(self->ui, LNV_UI_STR_HEX_COLOR);
 }
 
 static LnvResult lnv_wtf_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)

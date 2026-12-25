@@ -968,6 +968,8 @@ Key verification targets shipped in Phase 3:
 | `Calendar` | `LNV_WIDGET_CALENDAR` | `Control` | — | `input` | `none` | yes | The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h. |
 | `Canvas` | `LNV_WIDGET_CANVAS` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Custom Render2D drawing surface participating in UI layout and clipping. |
 | `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
+| `ColorPicker` | `LNV_WIDGET_COLOR_PICKER` | `Control` | — | `input` | `none` | yes | A panel to choose a color by hue, saturation, brightness, opacity or text. Include lunivect/ui_pickers.h. |
+| `ColorWell` | `LNV_WIDGET_COLOR_WELL` | `Control` | — | `input` | `none` | yes | A button that shows a color and opens a ColorPicker to change it. Include lunivect/ui_pickers.h. |
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
 | `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
 | `CommandPalette` | `LNV_WIDGET_COMMAND_PALETTE` | `Control` | — | `advanced` | `multiple` | no | Command palette overlay with multi-field fuzzy matching and async query cancellation. |
@@ -1038,4 +1040,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 35 | 38 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 313 | 165 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 316 | 165 |

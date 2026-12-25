@@ -138,6 +138,9 @@ void lnv_w_text_fit_destroy_(LnvUi *ui, LnvUiTextFit_ *f);
 /* Crisp vector icon renderer (DPI-independent, uses inherited foreground). */
 void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
 
+/* "#RGB", "#RRGGBB" or "#RRGGBBAA"; the "#" may be missing. */
+bool lnv_w_parse_hex_color_(const char *s, size_t len, LnvColor8 *out);
+
 /* Strip UI mnemonic markers (`&x` -> `x`, `&&` -> `&`, trailing single `&` dropped).
  * Always null-terminates `dst` when `dst_cap > 0`. Returns written byte length (excl. NUL). */
 size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap);

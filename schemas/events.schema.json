@@ -48,6 +48,8 @@
       "argsByWidget": {
         "Calendar": null,
         "CheckBox": null,
+        "ColorPicker": null,
+        "ColorWell": null,
         "ComboBox": null,
         "DateTimePicker": null,
         "RadioButton": null,
@@ -280,6 +282,8 @@
       "args": null,
       "argsByWidget": {
         "Calendar": null,
+        "ColorPicker": null,
+        "ColorWell": null,
         "DateTimePicker": null,
         "Slider": null,
         "SpinBox": null

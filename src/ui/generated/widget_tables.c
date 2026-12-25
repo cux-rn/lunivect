@@ -337,6 +337,41 @@ const LnvWidgetClassDesc lnv_meta_widget_check_box_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_color_picker_props_[] = {
+    { "color", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 255u), NULL, 0u, -INFINITY, INFINITY },
+    { "showAlpha", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvWidgetClassDesc lnv_meta_widget_color_picker_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "ColorPicker",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_color_picker_props_, 2u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_GROUP,
+    true,
+    NULL, 0u, 0u
+};
+
+static const LnvPropertyDesc lnv_meta_color_well_props_[] = {
+    { "color", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 255u), NULL, 0u, -INFINITY, INFINITY },
+    { "showAlpha", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "open", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvWidgetClassDesc lnv_meta_widget_color_well_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "ColorWell",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_color_well_props_, 3u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_BUTTON,
+    true,
+    NULL, 0u, 0u
+};
+
 static const char *const lnv_meta_column_main_align_vals_[] = { "start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly" };
 static const char *const lnv_meta_column_cross_align_vals_[] = { "stretch", "start", "center", "end", "baseline" };
 static const LnvPropertyDesc lnv_meta_column_props_[] = {
@@ -1163,6 +1198,8 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_CALENDAR, &lnv_meta_widget_calendar_ },
     { LNV_WIDGET_CANVAS, &lnv_meta_widget_canvas_ },
     { LNV_WIDGET_CHECK_BOX, &lnv_meta_widget_check_box_ },
+    { LNV_WIDGET_COLOR_PICKER, &lnv_meta_widget_color_picker_ },
+    { LNV_WIDGET_COLOR_WELL, &lnv_meta_widget_color_well_ },
     { LNV_WIDGET_COLUMN, &lnv_meta_widget_column_ },
     { LNV_WIDGET_COMBO_BOX, &lnv_meta_widget_combo_box_ },
     { LNV_WIDGET_COMMAND_PALETTE, &lnv_meta_widget_command_palette_ },
@@ -1203,7 +1240,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 47u;
+const uint32_t lnv_meta_builtin_widget_count_ = 49u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

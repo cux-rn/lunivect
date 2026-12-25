@@ -78,6 +78,7 @@
 #if defined(LNV_UNITY_TEXT)
 #  include "../../src/text/text_engine.c"
 #  include "../../src/text/font_match.c"
+#  include "../../src/text/font_list.c"
 #  include "../../src/text/boundaries.c"
 #  include "../../src/text/layout.c"
 #  include "../../src/text/caret.c"
@@ -119,6 +120,8 @@
 #  include "../../src/ui/widgets/widget_tab_view.c"
 #  include "../../src/ui/widgets/widget_calendar.c"
 #  include "../../src/ui/widgets/widget_date_time_picker.c"
+#  include "../../src/ui/widgets/widget_color_picker.c"
+#  include "../../src/ui/widgets/widget_color_well.c"
 #endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"

@@ -249,7 +249,9 @@ typedef struct LnvUiClassHooks_ {
     /* Whether a String property of the widget takes this text, for those that ask before they set it (a binding of a
      * layout); NULL: any text. property_changed refuses the same ones. */
     bool (*text_ok)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvPropId prop, const char *text, size_t len);
-    /* The focused widget has something that Escape takes back, so the popup that it is in stays open this time. */
+    /* The widget has something that Escape takes back, so the popup that it is in stays open this time. The focused widget is
+     * asked first, then those around it, up to the root of the popup. Only read here: after `true` the key is sent to the
+     * focused widget and up from there like any other, and the widget that has said so deals with it in its `event`. */
     bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
@@ -890,7 +892,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 15u
+#define LNV_UI_BUILTIN_STR_COUNT_ 20u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -984,6 +986,8 @@ extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_calendar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_date_time_picker_;
+extern const LnvWidgetClassDesc lnv_meta_widget_color_picker_;
+extern const LnvWidgetClassDesc lnv_meta_widget_color_well_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {

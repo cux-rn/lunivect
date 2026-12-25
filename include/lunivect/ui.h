@@ -2341,6 +2341,12 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_TODAY         12u /* "Today"      — behind the date of today */
 #define LNV_UI_STR_PREVIOUS      13u /* "Previous"   — the button that goes back by a month, a year or 12 years */
 #define LNV_UI_STR_NEXT          14u /* "Next"       — the one that goes forward */
+/* ColorPicker (RFC-0041): only for screen readers */
+#define LNV_UI_STR_SATURATION    15u /* "Saturation" — the plane, from left to right */
+#define LNV_UI_STR_BRIGHTNESS    16u /* "Brightness" — the plane, from the bottom to the top */
+#define LNV_UI_STR_HUE           17u /* "Hue"        — the first bar */
+#define LNV_UI_STR_OPACITY       18u /* "Opacity"    — the second bar */
+#define LNV_UI_STR_HEX_COLOR     19u /* "Hex color"  — the text field */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

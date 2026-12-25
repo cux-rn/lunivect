@@ -48,6 +48,8 @@ set(LNV_UI_SOURCES
     widgets/widget_spin_box.c
     widgets/widget_calendar.c
     widgets/widget_date_time_picker.c
+    widgets/widget_color_picker.c
+    widgets/widget_color_well.c
     widgets/widget_rich_text.c
     widgets/widget_tree_view.c
     widgets/widget_table_view.c

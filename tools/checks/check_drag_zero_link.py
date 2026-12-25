@@ -16,6 +16,7 @@ import sys
 PARTS = {
     "drag and drop": r"lnv_uidrag_\w+|lnv_transfer_decode_uri_list_",
     "choosing dates": r"lnv_date_\w+|lnv_platform_date_style|lnv_dpat_\w+|lnv_uidate_\w+|lnv_wcal_\w+|lnv_wdtp_\w+|lnv_calendar_\w+",
+    "choosing colors": r"lnv_wclr_\w+|lnv_wwell_\w+|lnv_color_picker_\w+",
 }
 UI = re.compile(r"(?<![A-Za-z0-9_])_?lnv_ui_create(?![A-Za-z0-9_])")
 

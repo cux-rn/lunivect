@@ -1379,11 +1379,20 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEven
 
 /* ==== Process Single Queued Platform Event =================================================== */
 
+/* Does the focused widget, or one around it, have something that Escape takes back? Not beyond the popup that it is in: that
+ * is what Escape would close. */
 static bool lnv_uiev_focused_wants_escape_(const LnvUi *ui)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, ui->focused_node);
-    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_id_(ui, n->widget_id) : NULL;
-    return cls != NULL && cls->hooks != NULL && cls->hooks->wants_escape != NULL && cls->hooks->wants_escape(ui, n);
+    LnvNode cur = ui->focused_node;
+    uint32_t guard = 0u;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+        const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_id_(ui, n->widget_id) : NULL;
+        if (cls != NULL && cls->hooks != NULL && cls->hooks->wants_escape != NULL && cls->hooks->wants_escape(ui, n)) return true;
+        if (n == NULL || (n->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) break;
+        cur = n->parent;
+    }
+    return false;
 }
 
 static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *qe)

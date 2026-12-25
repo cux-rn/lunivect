@@ -18898,6 +18898,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_color_picker_set_swatches",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const LnvColor8 *colors, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_text_area_set_text",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);",
@@ -19286,6 +19292,18 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_check_box(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_color_picker",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_color_picker(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_register_widget_color_well",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_color_well(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_column",
@@ -22109,6 +22127,36 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_SATURATION",
+          "header": "lunivect/ui.h",
+          "value": "15u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_BRIGHTNESS",
+          "header": "lunivect/ui.h",
+          "value": "16u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_HUE",
+          "header": "lunivect/ui.h",
+          "value": "17u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_OPACITY",
+          "header": "lunivect/ui.h",
+          "value": "18u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_HEX_COLOR",
+          "header": "lunivect/ui.h",
+          "value": "19u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
@@ -22346,6 +22394,12 @@
           "name": "LNV_CALENDAR_DAY_RANGE_END",
           "header": "lunivect/ui_pickers.h",
           "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLOR_PICKER_MAX_SWATCHES",
+          "header": "lunivect/ui_pickers.h",
+          "value": "64u",
           "stability": "experimental"
         },
         {
@@ -22850,6 +22904,18 @@
           "name": "LNV_WIDGET_DATE_TIME_PICKER",
           "header": "lunivect/ui_widgets.h",
           "value": "47u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_COLOR_PICKER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "48u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_COLOR_WELL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "49u",
           "stability": "stable"
         },
         {
@@ -23912,6 +23978,18 @@
           "name": "LNV_PROP_SHOW_SECONDS",
           "header": "lunivect/ui_widgets.h",
           "value": "177u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_COLOR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "178u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_ALPHA",
+          "header": "lunivect/ui_widgets.h",
+          "value": "179u",
           "stability": "stable"
         },
         {

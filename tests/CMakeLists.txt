@@ -1064,6 +1064,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_pro.c
         ui/widgets/test_widgets_tiles.c
         ui/widgets/test_widgets_date.c
+        ui/widgets/test_widgets_color.c
         ui/widgets/test_widget_reentry.c
         ui/widgets/test_widget_rows.c
         ui/widgets/test_text_props.c
@@ -1100,6 +1101,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.tiles PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.widgets.date COMMAND lnv_ui_tests ui.widgets.date.)
     set_tests_properties(ui.widgets.date PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.widgets.color COMMAND lnv_ui_tests ui.widgets.color.)
+    set_tests_properties(ui.widgets.color PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.scroll COMMAND lnv_ui_tests ui.scroll.)
     set_tests_properties(ui.scroll PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)

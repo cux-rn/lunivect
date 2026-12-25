@@ -60,6 +60,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"MenuBar", LNV_WIDGET_MENU_BAR},
     {"Calendar", LNV_WIDGET_CALENDAR},
     {"DateTimePicker", LNV_WIDGET_DATE_TIME_PICKER},
+    {"ColorPicker", LNV_WIDGET_COLOR_PICKER},
+    {"ColorWell", LNV_WIDGET_COLOR_WELL},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -238,6 +240,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"minDateTime", LNV_PROP_MIN_DATE_TIME},
     {"parts", LNV_PROP_PARTS},
     {"showSeconds", LNV_PROP_SHOW_SECONDS},
+    {"color", LNV_PROP_COLOR},
+    {"showAlpha", LNV_PROP_SHOW_ALPHA},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -964,7 +968,8 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc 
         if (c != NULL &&
             (c->id == LNV_WIDGET_TEXT_FIELD || c->id == LNV_WIDGET_TEXT_AREA ||
              c->id == LNV_WIDGET_COMBO_BOX || c->id == LNV_WIDGET_TOAST ||
-             c->id == LNV_WIDGET_SPIN_BOX || c->id == LNV_WIDGET_CALENDAR || c->id == LNV_WIDGET_DATE_TIME_PICKER)) {
+             c->id == LNV_WIDGET_SPIN_BOX || c->id == LNV_WIDGET_CALENDAR || c->id == LNV_WIDGET_DATE_TIME_PICKER ||
+             c->id == LNV_WIDGET_COLOR_PICKER)) {
             LnvUiClassEntry_ *entry = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot);
             entry->uses_builtin_strs = true;
             entry->uses_date_style = c->id == LNV_WIDGET_CALENDAR || c->id == LNV_WIDGET_DATE_TIME_PICKER;

@@ -1,5 +1,5 @@
 /*
- * Lunivect UI - choosing dates and times (RFC-0041 §5..§7).
+ * Lunivect UI - choosing dates, times and colors (RFC-0041 §5..§8).
  * SPDX-License-Identifier: MIT
  *
  * How a language writes dates is not known here: call lnv_app_set_date_language once (or lnv_ui_set_date_style with your own
@@ -108,6 +108,22 @@ LNV_API LnvResult lnv_date_time_picker_set_value(LnvUi *ui, LnvNode node, const 
  * @stability experimental
  */
 LNV_API LnvResult lnv_date_time_picker_get_value(const LnvUi *ui, LnvNode node, LnvDateTime *out_value, bool *out_has_value);
+
+/* ==== ColorPicker and ColorWell =============================================================== */
+
+#define LNV_COLOR_PICKER_MAX_SWATCHES 64u
+
+/**
+ * The row of colors to choose from, such as those of the document. None at first.
+ * @param node A ColorPicker, or a ColorWell, which uses them for the panel that it opens.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not such a control, `colors` is NULL with a count), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION (the UI can only be read now), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD. On error the colors that were there stay.
+ * @ownership Copies `colors`.
+ * @thread ui-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const LnvColor8 *colors, uint32_t count);
 
 LNV_EXTERN_C_END
 
