@@ -2002,6 +2002,17 @@ static void test_picker_popup_date_time(void)
     dw_do(&f, "^");
     DW_CHECK_STR(dw_shown(&f, time), "[07]:20:00");
     DW_CHECK_BOX("2026-12-25T07:20:00", true, 16u, 4u);
+    {   /* also while it is open: the time gets narrower, and wider again */
+        const float wide = lnv_node_window_bounds(f.ui, time).w;
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, false));
+        dw_step(&f, LNV_NS_PER_MS);
+        DW_CHECK_STR(dw_shown(&f, time), "[07]:20");
+        DW_CHECK_STR(dw_shown(&f, f.node), "25.12.2026  07:20");
+        LNV_CHECK(lnv_node_window_bounds(f.ui, time).w < wide);
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, true));
+        dw_step(&f, LNV_NS_PER_MS);
+        LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, time).w, wide, 0.01f);
+    }
     dw_close(&f);
 }
 
@@ -2073,7 +2084,7 @@ static void test_picker_day_flags(void)
 {
     DwUi f;
     LnvNode cal;
-    uint32_t asked = 0u, before;
+    uint32_t asked = 0u, before, other = 0u;
     if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
     LNV_CHECK_OK(lnv_calendar_set_day_flags(f.ui, f.node, dw_no_even_days, &asked));
     LNV_CHECK_OK(lnv_calendar_days_changed(f.ui, f.node));
@@ -2087,6 +2098,9 @@ static void test_picker_day_flags(void)
     LNV_CHECK_OK(lnv_calendar_days_changed(f.ui, f.node));
     (void)dw_info(&f, cal, dw_day(2026, 12u, 4u));
     LNV_CHECK_EQ_INT(asked, before + 42u);
+    LNV_CHECK_OK(lnv_calendar_set_day_flags(f.ui, f.node, dw_no_even_days, &other));   /* the same function for someone else */
+    (void)dw_info(&f, cal, dw_day(2026, 12u, 4u));
+    LNV_CHECK(asked == before + 42u && other == 42u);
     LNV_CHECK_OK(lnv_calendar_set_day_flags(f.ui, f.node, NULL, NULL));
     dw_click(&f, dw_middle(&f, cal, dw_day(2026, 12u, 4u)));
     DW_CHECK_BOX("2026-12-04", false, 1u, 1u);
@@ -2443,6 +2457,11 @@ static void test_picker_semantics(void)
     v.u.str.ptr = NULL;
     v.u.str.len = 1u;
     LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);
+    v.u.str.ptr = "2026-07-09";
+    v.u.str.len = 10u;
+    v.type = LNV_VALUE_FLOAT;
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);
+    v.type = LNV_VALUE_STRING;
     DW_CHECK_BOX("2026-07-08", false, 2u, 2u);
 
     /* While the popup is open the user has not finished, whoever makes the value. */
@@ -2465,7 +2484,8 @@ static void test_picker_semantics(void)
     LNV_CHECK_EQ_INT(lnv_ui_semantic_children_ex(f.ui, id, ids, 4u), 2);
     LNV_CHECK(ids[0].node.id == f.node.id && ids[0].sub_id == 1u && ids[1].node.id == f.node.id && ids[1].sub_id == 2u);
     LNV_CHECK_EQ_INT(dw_info(&f, f.node, 1u).base.role, LNV_ROLE_BUTTON);
-    LNV_CHECK(dw_info(&f, f.node, 1u).base.name[0] != '\0' && strcmp(dw_info(&f, f.node, 1u).base.name, dw_info(&f, f.node, 2u).base.name) != 0);
+    DW_CHECK_STR(dw_info(&f, f.node, 1u).base.name, "Increment");
+    DW_CHECK_STR(dw_info(&f, f.node, 2u).base.name, "Decrement");
     LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.node, 2u), LNV_SEM_ACTION_CLICK, NULL));
     DW_CHECK_BOX("13:30", false, 4u, 4u);
     LNV_CHECK_EQ_INT(lnv_ui_semantic_hit_test(f.ui, dw_middle(&f, f.node, 2u)).sub_id, 2);

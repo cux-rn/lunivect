@@ -131,6 +131,11 @@ typedef struct LnvWcalPage_ {
     int32_t first;           /* days: the one in the first cell, which can be before 0001-01-01; years: the first year, or 0 */
 } LnvWcalPage_;
 
+static uint32_t lnv_wcal_first_day_(const LnvUi *ui, const LnvUiCalendarState_ *st)
+{
+    return st->first_day != 0u ? st->first_day - 1u : lnv_ui_date_style_(ui)->first_day_of_week;
+}
+
 static LnvWcalPage_ lnv_wcal_page_(const LnvUi *ui, const LnvUiCalendarState_ *st)
 {
     const LnvDate c = lnv_wcal_date_(st->cursor);
@@ -139,7 +144,7 @@ static LnvWcalPage_ lnv_wcal_page_(const LnvUi *ui, const LnvUiCalendarState_ *s
     p.month = c.month;
     p.day = c.day;
     if (st->view == LNV_WCAL_DAYS_VIEW_) {
-        const uint32_t first_day = st->first_day != 0u ? st->first_day - 1u : lnv_ui_date_style_(ui)->first_day_of_week;
+        const uint32_t first_day = lnv_wcal_first_day_(ui, st);
         p.start = st->cursor - ((int32_t)c.day - 1);
         p.end = p.start + (int32_t)lnv_date_days_in_month(c.year, c.month) - 1;
         p.first = p.start - (int32_t)((lnv_date_weekday(lnv_wcal_date_(p.start)) + 7u - first_day) % 7u);
@@ -647,7 +652,7 @@ static void lnv_wcal_draw_days_(LnvUi *ui, const LnvUiNode_ *n, LnvUiCalendarSta
 {
     const LnvDateStyle *style = lnv_ui_date_style_(ui);
     const uint8_t *flags = lnv_wcal_flags_(ui, st, p->first);
-    const uint32_t first_day = st->first_day != 0u ? st->first_day - 1u : style->first_day_of_week;
+    const uint32_t first_day = lnv_wcal_first_day_(ui, st);
     char buf[16];
     uint32_t i;
     for (i = 0u; i < 7u; ++i) {

@@ -538,8 +538,13 @@ static void test_date_format(void)
     LNV_CHECK(dt_format_is(dt_full(0, 0u, 0u, 11u, 59u, 0u), "tt", &style, "rano"));
     {
         char buf[64];
-        style.am = NULL;
+        style.am = style.weekdays[3] = style.months[3] = style.months_in_date[4] = NULL;   /* Wednesday, April, May */
         LNV_CHECK_EQ_INT(lnv_date_time_format(dt_full(0, 0u, 0u, 1u, 0u, 0u), "tt", &style, buf, sizeof(buf), NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_date_time_format(dt_full(0, 0u, 0u, 12u, 0u, 0u), "tt", &style, buf, sizeof(buf), NULL));
+        LNV_CHECK_EQ_INT(lnv_date_time_format(dt_full(2026, 3u, 4u, 0u, 0u, 0u), "dddd", &style, buf, sizeof(buf), NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_date_time_format(v, "dddd", &style, buf, sizeof(buf), NULL));
+        LNV_CHECK_EQ_INT(lnv_date_time_format(dt_full(2026, 4u, 5u, 0u, 0u, 0u), "MMMM", &style, buf, sizeof(buf), NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_date_time_format(dt_full(2026, 5u, 5u, 0u, 0u, 0u), "d MMMM", &style, buf, sizeof(buf), NULL), LNV_ERR_INVALID_ARGUMENT);
         style.size = (uint32_t)offsetof(LnvDateStyle, time_seconds);
         LNV_CHECK_EQ_INT(lnv_date_time_format(v, "yyyy", &style, buf, sizeof(buf), NULL), LNV_ERR_INVALID_ARGUMENT);
         style.size = (uint32_t)sizeof(LnvDateStyle) + 8u;   /* a later version */
