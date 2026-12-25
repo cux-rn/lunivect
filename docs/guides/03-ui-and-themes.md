@@ -303,7 +303,60 @@ LnvNode queue = lnv_ui_find(ui, lnv_ui_root(ui), "queue");
 - **只显示一部分行时**（搜索、筛选）下标对不上原来的数据，把 `canReorder` 绑定成假最简单，见 `apps/player-demo`。
 - 拖动途中可以加行、删行、移动行，拖着的行和插入位置会跟着走。发 `LNV_LIST_CHANGE_RESET` 时，模型要有 `item_key` 和 `index_of_key`，否则拖动会取消。
 
-现在只能在同一个窗口里拖。拖到别的窗口、和别的程序互相拖，以及 `TreeView`、`TabView` 换位置还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。
+### 树和标签页换位置
+
+`TreeView` 和 `TabView` 也用 `canReorder = true` 和同一个 `onDrop`：
+
+```lnvl
+--! lnvl 1
+{ Row;
+    { TreeView; id = "layers"; canReorder = true; onDrop = "on_layer_drop"; };
+    { TabView; id = "documents"; canReorder = true; onDrop = "on_tab_drop"; };
+}
+```
+
+树给的是节点的编号，和模型的 `child_id` 用的一样。节点连同全部下级一起走，不会让你把它放进它自己里面：
+
+```c
+typedef struct Layers Layers; /* 应用自己的图层，树的模型读的就是它 */
+/* 把 ids 依次放到 parent 的第 index 个孩子前面，并通知 REMOVE 和 INSERT，或者 RESET。index 按移动之前的次序数，超出个数就是最后。
+ * 那个孩子自己也可能在 ids 里（选中几项时）：先往后找到第一个不在 ids 里的，再动手。 */
+void layers_move(Layers *layers, const uint64_t *ids, uint32_t count, uint64_t parent, uint32_t index);
+
+static void on_layer_drop(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)event->args;
+    if (a->items->ui != ui || a->items->list.id != event->current.id || a->place.where == LNV_DROP_CONTROL) return;
+    if (a->place.where == LNV_DROP_ON) layers_move((Layers *)user, a->items->ids, a->items->count, a->place.key, UINT32_MAX); /* 放进它，排在最后 */
+    else layers_move((Layers *)user, a->items->ids, a->items->count, a->place.parent, a->place.index);
+}
+```
+
+标签页的页就是子节点，移动它就行；看的还是原来那一页，焦点和滚动位置都不变：
+
+```c
+static LnvNode page_at(LnvUi *ui, LnvNode tabs, uint32_t index)
+{
+    LnvNode page = lnv_node_first_child(ui, tabs);
+    while (page.id != 0u && index-- > 0u) page = lnv_node_next_sibling(ui, page);
+    return page; /* {0}：没有这一页，就是放到最后 */
+}
+
+static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)event->args;
+    (void)user;
+    if (a->items->ui != ui || a->items->list.id != event->current.id || a->place.where != LNV_DROP_BEFORE) return;
+    (void)lnv_node_insert_before(ui, event->current, page_at(ui, event->current, a->items->ranges[0].first),
+                                 page_at(ui, event->current, a->place.index));
+}
+```
+
+- **树的键盘**：Alt+↑、Alt+↓ 在同一个上级里移动，Alt+→ 放进上一项，Alt+← 放到上级后面。**标签页**用 Alt+←、Alt+→，竖的标签条用 Alt+↑、Alt+↓。
+- 树默认 `dropPlaces = "both"`，可以放进一项。只换次序、不许改层级时，在 `onDragOver` 里比较 `place.parent`，不合适就 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)`。
+- 拖着东西停在收起的节点或另一个标签上 0.7 秒，节点会展开，标签会切过去。
+
+现在只能在同一个窗口里拖。拖到别的窗口、和别的程序互相拖还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
 
 ## 3.8 日期和时间
 

@@ -1238,6 +1238,9 @@ LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);
 
 /**
  * Insert `child` into `parent` before `before` (if `before` is {0}, appends at the end; RFC-0011 §3).
+ * A page that is in the same TabView already moves: the page in view stays in view with its focus, scroll positions and
+ * animations, nobody hears FOCUS_LOST, `selectedIndex` follows it, and onTabChange comes once, at the end, if that is another
+ * number now.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of nodes.
  * @thread owner-thread
@@ -2679,6 +2682,7 @@ LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);
  */
 LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 
+/** args of onTabChange: also when the page in view is the same, but has another number, because pages have moved. */
 typedef struct LnvTabChangeEventArgs {
     int32_t old_index;
     int32_t new_index;

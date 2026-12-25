@@ -59,6 +59,7 @@ static const char *const lnvl_enum_tool_bar_display_mode_[] = { "iconOnly", "tex
 static const char *const lnvl_enum_tree_view_selection_mode_[] = { "none", "single", "multiple" };
 static const char *const lnvl_enum_tree_view_scroll_bar_visibility_[] = { "auto", "always", "never" };
 static const char *const lnvl_enum_tree_view_scroll_bar_style_[] = { "auto", "classic", "overlay" };
+static const char *const lnvl_enum_tree_view_drop_places_[] = { "before", "on", "both" };
 static const char *const lnvl_enum_video_view_fit_[] = { "contain", "cover", "fill", "none", "scaleDown" };
 static const char *const lnvl_enum_video_view_sampling_[] = { "linear", "nearest" };
 
@@ -258,6 +259,7 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "tabPlacement", 113u, 39u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_tab_view_tab_placement_, 4u },
     { "tabBarAlignment", 111u, 39u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_tab_view_tab_bar_alignment_, 4u },
     { "tabOverflow", 112u, 39u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_tab_view_tab_overflow_, 2u },
+    { "canReorder", 164u, 39u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "TabView.title", 103u, 39u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "TabView.iconName", 102u, 39u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "TabView.closable", 100u, 39u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
@@ -316,6 +318,8 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "scrollBarStyle", 150u, 47u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_tree_view_scroll_bar_style_, 3u },
     { "contentInsets", 151u, 47u, LNVL_VTYPE_THICKNESS, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "smoothScroll", 149u, 47u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "canReorder", 164u, 47u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "dropPlaces", 165u, 47u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_tree_view_drop_places_, 3u },
     { "fit", 25u, 48u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_video_view_fit_, 5u },
     { "tint", 74u, 48u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "sampling", 115u, 48u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_video_view_sampling_, 2u },
@@ -578,17 +582,17 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "Stack", 19u, 1, LNVL_CONTENT_MULTIPLE, false, false, 189u, 0u, 39u, 0u, 109u, 0u },
     { "StatusBar", 42u, 1, LNVL_CONTENT_MULTIPLE, false, false, 189u, 0u, 39u, 0u, 109u, 3u },
     { "Switch", 20u, 1, LNVL_CONTENT_NONE, false, true, 189u, 2u, 39u, 1u, 112u, 6u },
-    { "TabView", 31u, 1, LNVL_CONTENT_MULTIPLE, false, true, 191u, 8u, 40u, 2u, 118u, 4u },
-    { "TableView", 38u, 1, LNVL_CONTENT_NONE, false, true, 199u, 11u, 42u, 5u, 122u, 4u },
-    { "Text", 21u, 1, LNVL_CONTENT_NONE, false, false, 210u, 9u, 47u, 0u, 126u, 0u },
-    { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 219u, 14u, 47u, 3u, 126u, 5u },
-    { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 233u, 5u, 50u, 2u, 131u, 5u },
-    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 238u, 2u, 52u, 3u, 136u, 2u },
-    { "ToolBar", 43u, 1, LNVL_CONTENT_MULTIPLE, false, true, 240u, 4u, 55u, 0u, 138u, 5u },
-    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 244u, 1u, 55u, 0u, 143u, 0u },
-    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 245u, 8u, 55u, 3u, 143u, 4u },
-    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 253u, 8u, 58u, 0u, 147u, 0u },
-    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 261u, 1u, 58u, 0u, 147u, 0u },
+    { "TabView", 31u, 1, LNVL_CONTENT_MULTIPLE, false, true, 191u, 9u, 40u, 2u, 118u, 4u },
+    { "TableView", 38u, 1, LNVL_CONTENT_NONE, false, true, 200u, 11u, 42u, 5u, 122u, 4u },
+    { "Text", 21u, 1, LNVL_CONTENT_NONE, false, false, 211u, 9u, 47u, 0u, 126u, 0u },
+    { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 220u, 14u, 47u, 3u, 126u, 5u },
+    { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 234u, 5u, 50u, 2u, 131u, 5u },
+    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 239u, 2u, 52u, 3u, 136u, 2u },
+    { "ToolBar", 43u, 1, LNVL_CONTENT_MULTIPLE, false, true, 241u, 4u, 55u, 0u, 138u, 5u },
+    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 245u, 1u, 55u, 0u, 143u, 0u },
+    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 246u, 10u, 55u, 3u, 143u, 4u },
+    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 256u, 8u, 58u, 0u, 147u, 0u },
+    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 264u, 1u, 58u, 0u, 147u, 0u },
 };
 
 static const LnvlSchemaToken lnvl_schema_tokens_[] = {
@@ -640,11 +644,11 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x33D4A5241EA1FDBBULL,
+    0x05E041044369E33FULL,
     lnvl_schema_widgets_,
     50u,
     lnvl_schema_props_,
-    262u,
+    265u,
     lnvl_schema_events_,
     58u,
     lnvl_schema_states_,

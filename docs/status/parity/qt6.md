@@ -46,7 +46,7 @@
 | `QSaveFile` / `QStorageInfo` | 不会弄坏原文件的保存；磁盘空间 | implemented | `lnv_fs_write_all`、`lnv_fs_disk_space` | 一次给出全部内容；边写边存的大文件归 `T5-REF-02`。磁盘的名称、文件系统类型、有哪些卷不提供 |
 | `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
 | `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | implemented | `lnv_folder_path`, `lnv_move_to_trash` | 12 个文件夹，返回一个路径，不列出全部候选；移到回收站不返回新位置；Flatpak、Snap 里返回不支持（`KI-2056`）；未在 macOS、iOS 上测试 |
-| `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
+| `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数（`RFC-0042` §7） |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 之后，可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
 | `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | implemented | `lnv_json_parse`, `lnv_json_find`, `LnvJsonWriter` | 读成只读的树（行列号、注释与结尾逗号可选、64 位整数不丢位），流式写出；没有可以就地修改的树，改文件用 `lnv_json_write_value` 边抄边改（`RFC-0039` §3） |
@@ -81,7 +81,7 @@
 | `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline`, `LNV_PROP_LETTER_SPACING`, `LNV_PROP_FONT_FEATURES` | 控件的字距、OpenType 特性和自动缩字号见 `RFC-0038`；缺波浪/虚线/双线/上划线与逐字形动画（`RFC-0029` §5.5 覆盖） |
 | `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后，可选 `Ext::Document`（默认关）：可编辑的段落与格式；分页排版（`T5-REF-10`）等有项目需要时再做；需 RFC |
 | `QRhi` / 后端抽象 | D3D11/D3D12/Vulkan/Metal/GLES3 统一渲染接口 | implemented | `LnvGpuDevice`, `LnvGpuCommandBuffer`, `LnvGpuPipeline`, `LnvGpuComputePipeline` | GLES3 嵌入接口 `gpu_gles3.h` 已合入；`examples/embed-gles3` 待 `T7-GPU-01` |
-| `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件与全局热键补齐见 `T5-REF-07` |
+| `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件等 SDL 3.6.0，见 `RFC-0042` §4；全局热键见 `T5-REF-07`（Qt 没有） |
 | `QTouchEvent` / `QGesture` / `QScroller` | 多点触控，捏合、旋转、轻扫手势，触摸滚动与惯性 | implemented | `LNV_UI_EVENT_PINCH`, `LNV_UI_EVENT_ROTATE`, `LNV_UI_EVENT_SWIPE`, `LnvPinchEventArgs` | 滚动控件不用写代码（`T7-TOUCH-01`，`RFC-0025` §8）；没有在真机上试过。桌面触控板只有捏合，在 macOS、Wayland、X11 上，Windows 没有；没有 `QTapAndHoldGesture` 那样可调的时长，也不能注册自己的手势识别器 |
 | `QPrinter` / `QPdfWriter` | 系统打印对话框、分页打印与矢量 PDF 输出 | planned | `T5-PAR-06` | 1.0 之后：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA，`hb-subset`）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；SVG 导出放 1.x |
 
@@ -96,9 +96,9 @@
 | `QLineEdit` / `QTextEdit` / `QPlainTextEdit` | 单行输入与多行文本编辑（支持撤销与换行） | implemented | `LNV_WIDGET_TEXT_FIELD`, `LNV_WIDGET_TEXT_AREA` | 代码高亮/行号槽见 `T5-EXT-01`（`CodeEditor`） |
 | `QComboBox` / `QSpinBox` / `QSlider` / `QProgressBar` | 下拉选择、数字步进框、滑块与进度条 | implemented | `LNV_WIDGET_COMBO_BOX`, `LNV_WIDGET_SPIN_BOX`, `LNV_WIDGET_SLIDER`, `LNV_WIDGET_PROGRESS_BAR` | `ComboBox` 支持筛选与编辑 |
 | `QTextBrowser` | 只读富文本展示与链接点击 | implemented | `LNV_WIDGET_RICH_TEXT`, `lnv_rich_text_set_link_callback` | 链接暴露 `LNV_ROLE_LINK` 虚拟子项 |
-| `QListView` / `QTreeView` / `QTableView` | 虚拟化列表、十万节点树与百万行表格 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW` | 支持异步排序与多选；列表和表格可以拖动、按 Alt+方向键换位置（`canReorder`，RFC-0040 §5），树还不能 |
+| `QListView` / `QTreeView` / `QTableView` | 虚拟化列表、十万节点树与百万行表格 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW` | 支持异步排序与多选；列表、表格和树可以拖动、按 Alt+方向键换位置（`canReorder`，RFC-0040 §5），树里还能放进一项 |
 | `QPropertyBrowser`（属性编辑面板） | 分类折叠属性表与内联编辑器 | implemented | `LNV_WIDGET_PROPERTY_GRID`, `LnvPropertySource` | 含悬停全文与描述区 |
-| `QScrollArea` / `QSplitter` / `QTabWidget` | 滚动容器、分隔视图与选项卡 | implemented | `LNV_WIDGET_SCROLL_VIEW`, `LNV_WIDGET_SPLIT_VIEW`, `LNV_WIDGET_TAB_VIEW` | 未保存标记/固定/MRU 见 `T5-WB-06` |
+| `QScrollArea` / `QSplitter` / `QTabWidget` | 滚动容器、分隔视图与选项卡 | implemented | `LNV_WIDGET_SCROLL_VIEW`, `LNV_WIDGET_SPLIT_VIEW`, `LNV_WIDGET_TAB_VIEW` | 标签可以拖动、按 Alt+方向键换位置（`canReorder`，`QTabBar::movable`，RFC-0040 §5）；未保存标记/固定/MRU 见 `T5-WB-06` |
 | `QDockWidget` / 停靠布局系统 | 多面板停靠、拆分、浮动窗与布局 JSON 持久化 | implemented | `LNV_WIDGET_DOCK_SPACE`, `lnv_dock_space_float_panel`, `lnv_dock_space_save_layout` | 支持跨屏 DPI 与原子回滚 |
 | `QDialog` / `QMenu` / `QToolTip` / Toast | 模态对话框、弹出/右键菜单、提示与轻通知 | implemented | `LNV_WIDGET_DIALOG`, `LNV_WIDGET_MENU`, `LNV_WIDGET_MENU_ITEM`, `LNV_WIDGET_TOOLTIP`, `LNV_WIDGET_TOAST` | — |
 | `QMenuBar` / `QToolBar` / `QStatusBar` / `QAction` | 工作台菜单栏、工具栏、状态栏与统一命令源 | planned | `T5-WB-01`, `T5-WB-02`, `T5-WB-03` | `RFC-0028` 已定案；macOS 自动桥接 `NSMenu` |
@@ -172,7 +172,7 @@
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
 4. `T5-REF-02`：优先级分层任务系统与可取消异步文件 I/O（需 RFC）。
 5. `T5-REF-03` / `T5-REF-11`：加载动态库、辅助进程 + 管道/共享内存 IPC + 崩溃检测；安全解压与 `LnvFileView` 外部截断防护（需 RFC）。
-6. `T5-REF-07`：全局热键、托盘点击事件与原生子窗口嵌入宿主封装（需 RFC）。
+6. `T5-REF-07`、`T5-PAR-10`：全局热键、托盘点击事件、按语言排序（`RFC-0042`）。
 7. `T7-REF-01`：手写笔管线与低延迟墨迹模式（四平台 + Wayland `tablet-v2`，扩展 `RFC-0018`/`0025`，需 RFC）。
 8. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（ICC、Display P3、HDR 输出，另写 RFC）。
 9. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。

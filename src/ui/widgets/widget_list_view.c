@@ -2301,9 +2301,7 @@ static bool lnv_wlv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
             bool forward = key == LNV_KEY_DOWN || key == LNV_KEY_RIGHT;
             bool along = (key == LNV_KEY_DOWN || key == LNV_KEY_UP) != horiz;
-            if ((mods & LNV_MOD_ALT) != 0u && !shift && !ctrl && (along || horiz || g.grid) && lnv_uiev_can_reorder_(ui, n)) {
-                if (!along && !horiz && n->layout_cache.direction == 2u) forward = !forward;
-                (void)ui->drag->hooks->move_rows(ui, self->node, LNV_LIST_NO_INDEX, forward ? 1 : -1, along);
+            if (lnv_uiev_reorder_key_(ui, n, &event->input->u.key)) {
                 event->handled = true;
                 return true;
             }
@@ -2572,8 +2570,8 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
         return lnv_list_view_scroll_to_index(ui, lv_node, row_idx, LNV_LIST_SCROLL_NEAREST, false);
     }
 
-    if ((action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) && lnv_uiev_can_reorder_(ui, ln)) {
-        return ui->drag->hooks->move_rows(ui, lv_node, row_idx, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1, false);
+    if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) {
+        return lnv_uiev_reorder_action_(ui, ln, row_idx, action);
     }
 
     sel_mode = lnv_wlv_sel_mode_(ui, ln);
@@ -2695,7 +2693,7 @@ static LnvResult lnv_wlv_rows_make_(LnvUi *ui, LnvNode list, uint32_t row, float
     part.tag = lnv_wlv_model_view_type_(st, row);
     st->delegate_depth--;
     r = lnv_vec_reserve(out, out->count + 1u);
-    if (r == LNV_OK) r = lnv_wlv_take_node_(ui, st, part.tag, &part.node);
+    if (r == LNV_OK) r = lnv_wlv_take_node_(ui, st, (uint32_t)part.tag, &part.node);
     if (r != LNV_OK || part.node.id == 0u) return r;
     (void)lnv_vec_push(out, &part);
     if (lnv_ui_get_node_(ui, list) == NULL || st->model == NULL || row >= st->cached_count) return LNV_ERR_PRECONDITION;
@@ -2708,12 +2706,13 @@ static LnvResult lnv_wlv_rows_make_(LnvUi *ui, LnvNode list, uint32_t row, float
 static void lnv_wlv_rows_unmake_(LnvUi *ui, LnvNode list, const LnvUiRowPart_ *part)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
-    if (n != NULL) lnv_wlv_recycle_node_(ui, (LnvUiListViewState_ *)n->widget_state, part->tag, part->node, 64u);
+    if (n != NULL) lnv_wlv_recycle_node_(ui, (LnvUiListViewState_ *)n->widget_state, (uint32_t)part->tag, part->node, 64u);
 }
 
 const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_ = {
     lnv_wlv_rows_info_, lnv_wlv_rows_selected_, lnv_wlv_rows_is_selected_, lnv_wlv_rows_at_, lnv_wlv_rows_of_node_,
-    lnv_wlv_rows_rect_, lnv_wlv_rows_show_,     lnv_wlv_rows_make_,        lnv_wlv_rows_unmake_
+    lnv_wlv_rows_rect_, lnv_wlv_rows_show_,     lnv_wlv_rows_make_,        lnv_wlv_rows_unmake_,
+    NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {

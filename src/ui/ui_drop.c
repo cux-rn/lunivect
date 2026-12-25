@@ -177,6 +177,7 @@ void lnv_uidrag_enter_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *content, Lnv
     d->types = d->foreign;
     d->type_count = 0u;
     d->scroll_node.id = 0u;
+    d->spring_what = 0u;
     if (content != NULL) {
         content->refs++;
         content->over = ui;
@@ -295,7 +296,7 @@ static bool lnv_uidrag_up_to_date_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDr
     e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
     if (late || d->changes != changes) lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, node), &e->place);
     if (!lnv_uidrag_is_late_(ui, p, node) && (e->place.where == LNV_DROP_CONTROL || e->place.index != LNV_LIST_NO_INDEX) &&
-        (p == NULL || !p->follows || p->items.count > 0u)) {
+        (p == NULL || !p->follows || p->items.count > 0u) && !lnv_uidrag_is_into_itself_(ui, lnv_ui_get_node_(ui, node), p, &e->place)) {
         return true;
     }
     if ((flags & LNV_DRAG_OVER_ENTERED) != 0u) { /* it has not heard of the drag at all */
@@ -325,7 +326,7 @@ void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags fl
     a.allowed = e->allowed;
     a.proposed = e->proposed;
     a.mods = e->mods;
-    a.place = e->place;
+    a.place = lnv_uidrag_told_(ui, n, &e->place);
     a.type = lnv_uidrag_type_name_(d, d->types, e->offered);
     a.types = d->types;
     a.type_count = d->type_count;
@@ -386,8 +387,7 @@ static uint32_t lnv_uidrag_dragged_part_(const LnvUi *ui, const LnvUiDrag_ *d, c
     if (shown && preview < len) return preview + 1u;
     if (source == len || source == 0u) return 0u;
     if (p->items.count > 0u) return lnv_uidrag_shares_(ui, p, d->pos, chain[source - 1u]) ? source : 0u;
-    if (shown && d->row.id == 0u) return 0u; /* the picture of a row can be a part of it */
-    return d->row.id == 0u || chain[source - 1u].id == d->row.id ? source : 0u;
+    return shown ? 0u : source; /* the picture of a row can be a part of it */
 }
 
 bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
@@ -553,6 +553,7 @@ static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiD
     if (n == NULL || d->over || ask->action == LNV_DRAG_ACTION_NONE || lnv_uidrag_is_behind_(ui, ask->node)) return false;
     if (p == NULL) return true;
     if (p->ui == NULL || (p->follows && (p->items.count == 0u || lnv_uidrag_is_behind_(p->ui, p->items.list)))) return false;
+    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place)) return false;
     return ask->type != LNV_UIDRAG_NO_TYPE_ || lnv_uidrag_is_reorder_(ui, p, n);
 }
 
@@ -626,14 +627,15 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     a.size = (uint32_t)sizeof(a);
     a.action = ask.action;
     a.mods = ask.mods;
-    a.place = ask.place;
+    a.place = lnv_uidrag_told_(ui, n, &ask.place);
     a.external = p == NULL;
     if (p != NULL) {
         a.local_type = p->local_type;
         a.local = p->local;
         done.on_source = p->ui == ui && p->source.id == ask.node.id;
-        if (ask.place.where == LNV_DROP_BEFORE && lnv_uidrag_is_reorder_(ui, p, n)) done.row = lnv_uidrag_new_row_(&p->items, ask.place.index);
+        if (ask.place.where == LNV_DROP_BEFORE && lnv_uidrag_is_reorder_(ui, p, n)) done.row = lnv_uidrag_new_row_(ui, n, p, &ask.place);
         items = lnv_uidrag_lend_(p);
+        p->given = true;
     } else {
         a.result = in->result;
         if (a.result == LNV_OK) {
@@ -679,6 +681,16 @@ static float lnv_uidrag_push_(float at, float from, float size)
     return high > 0.0f ? fminf(high, 1.0f) : 0.0f;
 }
 
+/* The TabView whose own tab is dragged, if `node` is in it: the pointer is as good as on the tab bar there, wherever it is, and what is in the
+ * pages has nothing to do with it. Else `node`. */
+static LnvNode lnv_uidrag_out_of_page_(const LnvUi *ui, const LnvUiDrag_ *d, LnvNode node)
+{
+    const LnvUiNode_ *n = d->content != NULL ? lnv_ui_get_node_(ui, d->content->items.list) : NULL;
+    const LnvUiRowsHooks_ *rows = lnv_uidrag_rows_(ui, n);
+    if (rows == NULL || rows->bar == NULL || !lnv_uidrag_is_reorder_(ui, d->content, n)) return node;
+    return lnv_uiev_is_ancestor_ext_(ui, n->self_handle, node) ? n->self_handle : node;
+}
+
 void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
 {
     int64_t now = lnv_uidrag_now_(ui), dt;
@@ -688,12 +700,16 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
     if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
         if (d->over_serial != serial) return; /* ended in there */
+        cur = lnv_uidrag_out_of_page_(ui, d, cur);
     }
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
         const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
         const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
+        const LnvUiRowsHooks_ *rows = lnv_uidrag_rows_(ui, n);
+        const bool bar = rows != NULL && rows->bar != NULL;
         if (n == NULL) break;
+        if (bar) hooks = rows->bar;
         if (hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL) {
             LnvRect area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
             LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
@@ -715,6 +731,10 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
             }
             for (a = 0; a < 2; ++a) {
                 if ((push[a] < 0.0f ? range.back[a] : range.forward[a]) < px * 0.5) push[a] = 0.0f;
+            }
+            if (bar && !lnv_uidrag_is_reorder_(ui, d->content, n)) { /* only a tab of its own counts beside the bar as well */
+                if (at.y < area.y || at.y >= area.y + area.h) push[0] = 0.0f;
+                if (at.x < area.x || at.x >= area.x + area.w) push[1] = 0.0f;
             }
             if (push[0] != 0.0f || push[1] != 0.0f) {
                 double move[2];
@@ -746,4 +766,36 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
         cur = n->parent;
     }
     d->scroll_node.id = 0u;
+}
+
+/* ==== What opens under a drag that rests ===================================================== */
+
+void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d)
+{
+    int64_t now = lnv_uidrag_now_(ui);
+    LnvNode cur = { 0u };
+    uint32_t guard = 0u, serial = d->over_serial;
+    const LnvUiRowsHooks_ *rows = NULL;
+    uint64_t what = 0u;
+    if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
+        cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
+        if (d->over_serial != serial) return; /* ended in there */
+        cur = lnv_uidrag_out_of_page_(ui, d, cur);
+    }
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+        rows = lnv_uidrag_rows_(ui, n);
+        if (n == NULL) break;
+        if (rows != NULL && rows->closed != NULL) what = rows->closed(ui, n, lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos)));
+        if (what != 0u) break;
+        cur = n->parent;
+    }
+    if (what != d->spring_what || cur.id != d->spring_node.id) {
+        d->spring_what = what;
+        d->spring_node = cur;
+        d->spring_ns = now;
+    } else if (what != 0u && d->spring_ns != INT64_MAX && now - d->spring_ns >= LNV_UIDRAG_DWELL_NS_) {
+        d->spring_ns = INT64_MAX;
+        rows->open(ui, cur, what);
+    }
 }

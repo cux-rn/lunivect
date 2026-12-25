@@ -3094,7 +3094,8 @@ bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_CAN_REORDER);
     LnvValue v;
-    if (p == NULL || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
+    /* A class derived from one of these controls has the property as well, but tells nobody about its rows. */
+    if (p == NULL || n->widget_id >= LNV_UI_CUSTOM_ID_FIRST || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
     (void)lnv_uiprop_eval_(ui, n, p, &v);
     if (v.type != LNV_VALUE_BOOL || !v.u.b) return false;
     if (ui->drag != NULL) return true;
@@ -3103,6 +3104,19 @@ bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n)
         LNV_LOG_WARNF(ui->ctx, "ui", "canReorder needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop");
     }
     return false;
+}
+
+bool lnv_uiev_reorder_key_(LnvUi *ui, const LnvUiNode_ *n, const LnvKeyEventData *key)
+{
+    return (key->mods & (LNV_MOD_ALT | LNV_MOD_SHIFT | LNV_MOD_CTRL)) == LNV_MOD_ALT &&
+           (key->key == LNV_KEY_UP || key->key == LNV_KEY_DOWN || key->key == LNV_KEY_LEFT || key->key == LNV_KEY_RIGHT) &&
+           lnv_uiev_can_reorder_(ui, n) && ui->drag->hooks->key(ui, n, key->key);
+}
+
+LnvResult lnv_uiev_reorder_action_(LnvUi *ui, const LnvUiNode_ *n, uint32_t row, uint32_t action)
+{
+    if (!lnv_uiev_can_reorder_(ui, n)) return LNV_ERR_UNSUPPORTED;
+    return ui->drag->hooks->move_rows(ui, n->self_handle, row, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1, false);
 }
 
 void lnv_ui_drop_unheard_(LnvUi *ui)

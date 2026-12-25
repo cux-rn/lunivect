@@ -53,8 +53,9 @@ static bool lnv_uidrag_picture_(const LnvUi *ui, const LnvUiDrag_ *d, LnvUiDragP
     return true;
 }
 
-/* Styles and layout of `node`, which is not in the tree, as one of `d->own->source`. `size` NULL: as large as it wants to be. */
-static void lnv_uidrag_layout_node_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode node, const LnvRect *size)
+/* Styles and layout of `node`, which is not in the tree, as one of `d->own->source`. `size` NULL: as large as it wants to be;
+ * `centred`: as high as it wants to be, in the middle of `size`. */
+static void lnv_uidrag_layout_node_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode node, const LnvRect *size, bool centred)
 {
     LnvViewportId viewport = ui->layout_active_viewport;
     LnvNode root = ui->layout_active_root;
@@ -63,27 +64,33 @@ static void lnv_uidrag_layout_node_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode node
     LnvConstraints c;
     LnvMeasureResult m;
     LnvUiNode_ *n;
+    LnvRect box;
     uint32_t serial = d->serial;
     (void)lnv_uistyle_reconcile_root_(ui, node, d->own->source);
     if (d->serial != serial) return; /* a control has heard of its new style, and has ended the drag */
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL || (n->layout.has_arranged && (n->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) == 0u &&
-                      (size == NULL || memcmp(&n->layout.bounds, size, sizeof(*size)) == 0))) {
+                      (size == NULL || centred || memcmp(&n->layout.bounds, size, sizeof(*size)) == 0))) {
         return;
     }
     memset(&c, 0, sizeof(c));
     c.max_width = c.max_height = LNV_UIDRAG_PREVIEW_MAX_ * 4.0f;
     if (size != NULL) {
         c.min_width = c.max_width = size->w;
-        c.min_height = c.max_height = size->h;
+        c.min_height = centred ? 0.0f : size->h;
+        c.max_height = size->h;
     }
     ui->layout_active_viewport = d->viewport;
     ui->layout_active_root = lnv_ui_viewport_root_(ui, d->viewport);
     ui->layout_active_scale = lnv_ui_effective_content_scale_(ui, d->own->source);
     ui->in_layout_depth++;
     m = lnv_uilay_measure_node_ext_(ui, n, c);
-    lnv_uilay_arrange_node_ext_(ui, n, size != NULL ? *size : lnv_rect(0.0f, 0.0f, m.size.x, m.size.y),
-                                lnv_vec2(c.max_width, c.max_height));
+    box = size != NULL ? *size : lnv_rect(0.0f, 0.0f, m.size.x, m.size.y);
+    if (centred && m.size.y > 0.0f && m.size.y < box.h) {
+        box.y += floorf((box.h - m.size.y) * 0.5f);
+        box.h = m.size.y;
+    }
+    lnv_uilay_arrange_node_ext_(ui, n, box, lnv_vec2(c.max_width, c.max_height));
     ui->in_layout_depth--;
     ui->layout_active_viewport = viewport;
     ui->layout_active_root = root;
@@ -104,11 +111,11 @@ void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d)
     n = d->preview.id != 0u ? lnv_ui_get_node_(ui, d->preview) : NULL;
     if (n != NULL && n->parent.id == 0u && n->self_handle.id != ui->root.id &&
         (n->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) == 0u) {
-        lnv_uidrag_layout_node_(ui, d, d->preview, NULL);
+        lnv_uidrag_layout_node_(ui, d, d->preview, NULL, false);
     }
     for (i = 0u; i < d->parts.count; ++i) {
         const LnvUiRowPart_ part = *LNV_VEC_AT(&d->parts, LnvUiRowPart_, i);
-        lnv_uidrag_layout_node_(ui, d, part.node, &part.rect);
+        lnv_uidrag_layout_node_(ui, d, part.node, &part.rect, part.centred);
     }
     ui->callback_depth--;
     lnv_ui_flush_deferred_destroys_(ui);
@@ -188,7 +195,7 @@ static void lnv_uidrag_draw_rows_(LnvUi *ui, const LnvUiDrag_ *d, LnvCanvas *can
                 const LnvUiRowPart_ *part = LNV_VEC_AT(&d->parts, LnvUiRowPart_, k);
                 const LnvUiNode_ *n = lnv_ui_get_node_(ui, part->node);
                 if (n != NULL && n->layout.has_arranged) {
-                    lnv_uidrag_draw_node_(ui, n, canvas, lnv_vec2(part->rect.x, part->rect.y), pic->scale);
+                    lnv_uidrag_draw_node_(ui, n, canvas, lnv_vec2(n->layout.bounds.x, n->layout.bounds.y), pic->scale);
                 }
             }
             lnv_canvas_pop(canvas);
@@ -372,7 +379,9 @@ void lnv_uidrag_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas)
     if (d->own != NULL && d->head.has_pointer && d->viewport == viewport) {
         lnv_uidrag_draw_preview_(ui, d, canvas, e != NULL ? e->action : LNV_DRAG_ACTION_NONE);
     }
-    if (e != NULL && e->place.where == LNV_DROP_BEFORE) lnv_uidrag_draw_mark_(ui, d, e, canvas); /* not below the preview */
+    if (e != NULL && e->place.where == LNV_DROP_BEFORE && (e->mark.w <= 0.0f || e->mark.h <= 0.0f)) {
+        lnv_uidrag_draw_mark_(ui, d, e, canvas); /* not below the preview */
+    }
 }
 
 LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size, LnvVec2 *out_hotspot)

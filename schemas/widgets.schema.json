@@ -965,6 +965,7 @@
         "tabPlacement",
         "tabBarAlignment",
         "tabOverflow",
+        "canReorder",
         "TabView.title",
         "TabView.iconName",
         "TabView.closable",
@@ -1177,7 +1178,9 @@
         "scrollBarVisibility",
         "scrollBarStyle",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "canReorder",
+        "dropPlaces"
       ],
       "events": [
         "onSelectionChange",
