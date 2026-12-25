@@ -1,6 +1,6 @@
 # RFC-0041 · 日期时间、颜色、字体选择
 
-- **状态**：Draft（2026-12-25，Claude）
+- **状态**：Accepted（2026-12-25，Claude；决定见 §14.1、§14.2 和 `docs/decisions/2026-12-25-rfc-0041-pickers.md`）
 - **任务**：`T5-PAR-07`、`T5-PAR-08`
 - **关联文档**：`docs/api/01-c-api-conventions.md`、`RFC-0011` §5、§10、§11（布局、弹出层、语义）、`RFC-0017`（读屏）、`RFC-0023` §2.2、§8（`ComboBox`、`SpinBox`、内置文字）、`RFC-0025` §8（触摸）、`RFC-0026` §6（语言）、`RFC-0038` §2.2（带格式的文本属性）、`docs/decisions/2026-12-24-formatters-only-read.md`、`KI-2008`、`KI-2013`–`KI-2015`、`KI-2110`–`KI-2113`
 - **修改已有决定**：`TASKS.md` 和 `docs/status/parity/qt6.md` 里这两项的“优先系统对话框”；`phase5-7-taskbook.md` §8 第 1 条（放到 1.x）和第 15 条中日期、时间的部分。见 §14.1。
@@ -280,7 +280,7 @@ LNV_API LnvResult lnv_date_time_format(LnvDateTime value, const char *pattern, c
 ```
 
 - `months` 和 `months_in_date` 要分开。实测：波兰语 `styczeń` / `stycznia`，俄语 `Январь` / `января`，捷克语 `leden` / `ledna`。
-- `lnv_date_time_format` 不在任务的列表里。控件自己就要用它，公开出来没有额外的代码，应用列表里的日期也能和控件写得一样（§14.2 问题 2）。它不做货币、数字和复数。
+- `lnv_date_time_format` 不在任务的列表里。控件自己就要用它，公开出来没有额外的代码，应用列表里的日期也能和控件写得一样。它不做货币、数字和复数。
 - 数字总是 0–9。Windows 给沙特阿拉伯和伊朗的是另一套数字（实测，`LOCALE_IDIGITSUBSTITUTION` = 0），1.0 不跟；以后在结构体末尾加一个字段。
 
 ## 4. Platform：`lnv_platform_date_style`
@@ -367,7 +367,7 @@ LNV_API LnvResult lnv_ui_set_date_style(LnvUi *ui, const LnvDateStyle *style);
 LNV_API LnvResult lnv_app_set_date_language(LnvApp *app, const char *language);
 ```
 
-任务里定的是“App 自动接上”。自动接要付出体积：`LnvApp` 引用了 Platform 的函数，每个程序都会带上约 4 KB 的查询代码，不管有没有日期控件。所以改成调用一次，办法和 `lnv_app_enable_drag_drop` 相同：`LnvApp` 里只有一个函数指针。之后创建的窗口、系统设置变化，仍然是 App 自动处理（§14.2 问题 1）。
+任务里定的是“App 自动接上”。自动接要付出体积：`LnvApp` 引用了 Platform 的函数，每个程序都会带上约 4 KB 的查询代码，不管有没有日期控件。所以改成调用一次，办法和 `lnv_app_enable_drag_drop` 相同：`LnvApp` 里只有一个函数指针。之后创建的窗口、系统设置变化，仍然是 App 自动处理。
 
 不用 `LnvApp` 的程序自己调用 `lnv_platform_date_style` 和 `lnv_ui_set_date_style`。
 
@@ -510,7 +510,7 @@ LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *
 | `parts` | `Enum` | `date` | `date`、`time`、`dateTime` |
 | `showSeconds` | `Bool` | `false` | 多一段秒 |
 | `allowEmpty` | `Bool` | `false` | 用户能不能清空。程序总是可以 |
-| `open` | `Bool` | `false` | 弹出层开着；和 `ComboBox` 同名同义。可绑定（双向） |
+| `open` | `Bool` | `false` | 弹出层开着；和 `ComboBox` 同名同义。可绑定（双向）。`parts = time` 没有弹出层，设成 `true` 没有作用 |
 | `today`、`firstDayOfWeek`、`showWeekNumbers` | | | 交给弹出的 `Calendar`；`today` 也是空的时候第一次编辑的起点 |
 
 `dateTime` 写出来的形式固定：`parts` 有时间时到分，`showSeconds` 时到秒。读的时候宽一些：完整的 `2026-12-25T14:30:05` 在三种 `parts` 下都接受，只取要的部分，这样 `parts` 和 `dateTime` 先设哪一个都行；缺了需要的部分是写错。
@@ -617,7 +617,7 @@ LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const L
 
 从上到下：饱和度明度平面 240×160 DIP，色相条 14，透明度条 14（可选），色块 20×20 一行排满就换行（可选），最后一行是当前颜色和十六进制输入框。宽度可以拉大，平面跟着变宽。
 
-平面是两层现有的线性渐变：白到纯色相从左到右，再盖一层透明到黑从上到下。**核实了**（实测，软件设备，256×180，四种色相，和公式逐像素比较）：
+平面是一张 2×2 的图（白、色相、黑、黑）放大画出来，只取四个像素中心之间的部分。比较过两种画法（实测，软件设备，256×180，四种色相，和公式逐像素比较）：
 
 | 画法 | `RGBA8_UNORM`（默认的交换链格式） | `RGBA8_UNORM_SRGB` |
 |---|---|---|
@@ -625,7 +625,9 @@ LNV_API LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const L
 | 一张 2×2 的图放大（白、色相、黑、黑，取四个像素中心之间） | 最大差 1.8/255，平均 0.6 | 最大差 1.9/255，平均 0.6 |
 | 色相条，7 个色标 | 最大差 1.0/255 | 最大差 1.0/255 |
 
-原因：`_SRGB` 和浮点格式的目标在线性空间混合，第二层就不对了。默认格式下渐变是对的，按任务用渐变；应用自己选了 `_SRGB` 或浮点交换链（HDR）时，平面看起来偏亮，但选出的颜色总是按公式算，不受影响。改用 2×2 的图两种都对，见 §14.2 问题 3。
+两层渐变不用：`_SRGB` 和浮点格式的目标在线性空间混合，第二层就不对了。
+
+图在色相改变时用 `lnv_render2d_image_update` 更新，**不在画的时候更新**：它要到下一次 `lnv_render2d_begin` 才上传，画的时候再更新，拖动色相条时平面会慢一帧。控件第一次画之前创建；设备丢失后重建，办法同 `ui_icons.c` 看设备的代数。没有 `Render2D` 的界面（只做布局的测试）不创建。
 
 透明度条和当前颜色下面垫一层方格，用小矩形画，不需要图片。
 
@@ -970,14 +972,14 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 6. 日历给读屏的是列表，不是表格（§10.3）。
 7. `KI-2110`、`KI-2111`、`KI-2113` 的第 1 条随这次实现改掉；`KI-2112` 不改。
 
-### 14.2 待定（架构师）
+### 14.2 起草时的问题（2026-12-25 定）
 
-| # | 问题 | 建议 | 代价 |
+| # | 问题 | 决定 | 理由和代价 |
 |---|---|---|---|
-| 1 | App 自动接上系统的写法，还是调用一次 `lnv_app_set_date_language`？ | 调用一次 | 忘了调用时是英文和 ISO 次序。自动接则每个用 `LnvApp` 的程序多约 4 KB |
-| 2 | 公开 `lnv_date_time_format` 吗？ | 公开 | 多一个要长期保持的函数和一套格式记号。不公开时控件照样有这段代码，应用却要自己写一份 |
-| 3 | 颜色平面用两层渐变，还是一张 2×2 的图？ | 改用图：所有目标格式都对，少画一层 | 约 60 行：每个打开的面板有一张小图，色相变时更新 16 字节，设备丢失后重建。用渐变则 `_SRGB` 和浮点交换链上平面偏亮，最大差 74/255 |
-| 4 | `FontPicker` 开一个后台线程加载字体吗？ | 开，弹出层打开时才有 | 约 100 行和线程的测试。不开则滚动时会有 28–142 ms 的停顿 |
+| 1 | App 自动接上系统的写法，还是调用一次 `lnv_app_set_date_language`？ | 调用一次 | 自动接的话，每个用 `LnvApp` 的程序多约 4 KB。忘了调用时是英文和 ISO 次序，指南里写在第一行 |
+| 2 | 公开 `lnv_date_time_format` 吗？ | 公开 | 控件自己就要这段代码。多一个要长期保持的函数和一套格式记号 |
+| 3 | 颜色平面用两层渐变，还是一张 2×2 的图？ | 用图 | 所有目标格式都对。每个打开的面板有一张小图 |
+| 4 | `FontPicker` 开一个后台线程加载字体吗？ | 开，弹出层打开时才有 | 不开则滚动时停顿 28–142 ms。`lnv_text_layout_create` 本来就允许多个线程同时用一个引擎；字体集合仍在界面线程创建 |
 
 ### 14.3 没有核实
 
@@ -991,7 +993,12 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 
 ## 15. 实现顺序
 
-一个分支，一个 PR，先等 `claude/T5-REF-01-list-reorder` 合并（文字编号和属性编号从它后面接）。每一步先写会失败的测试，做完就推送：
+两个 PR，各自能单独审查和合并：
+
+- **A**：第 1–4 步，日期和时间；加上第 8 步里属于它们的部分。
+- **B**：第 5–7 步，颜色和字体；加上第 8 步其余的部分。B 不依赖 A，可以同时做。编号先分好：控件 46、47 归 A，48–50 归 B；内置文字 12–14 归 A，15–19 归 B；属性编号由后合并的一方重新生成。
+
+第 1、2 步现在就可以做；控件从 `claude/T5-REF-01-list-reorder` 合并之后开始（文字编号和属性编号从它后面接）。每一步先写会失败的测试，做完就推送：
 
 1. `core/date.h`、fuzz。
 2. Platform 的写法、`KI-2111`、`lnv_ui_set_date_style`、`lnv_app_set_date_language`。
