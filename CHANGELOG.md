@@ -30,7 +30,6 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - From right to left, a popup below or above a control (`LNV_POPUP_BELOW`, `LNV_POPUP_ABOVE`) begins at the right edge of the control now and reaches to the left; it began at the left edge, as from left to right. This shows where the popup is not as wide as the control: menus of buttons, the list of a `ComboBox`, the "more" menu and the tooltips of a tool bar. `LnvPopupDesc.offset.x` counts to the left then (KI-2110).
 - Windows: `LNV_EVENT_LOCALE_CHANGED` comes when the user changes the regional settings; it never came before (KI-2111).
 - `metadata`: the names of the properties `date`, `minDate`, `maxDate`, `today`, `firstDayOfWeek`, `showWeekNumbers`, `dateTime`, `minDateTime`, `maxDateTime`, `parts`, `showSeconds` and `allowEmpty` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
-
 - Linux: a font can be asked for by its name in any of the languages that it has names in; fontconfig found it, but the name was compared with the first one only, and another font was used (KI-2120).
 - `metadata`: the names of the properties `color`, `showAlpha` and `family` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
 
@@ -69,6 +68,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - System high-contrast / reduced-motion / accent preferences with `LnvApp` auto-follow (#349); optional system tray (#350).
 - Outgoing OS drag-and-drop: Win32 OLE (#351), macOS / X11 XDND v5 / Wayland with pointer cancel (#357), flaky X11 test fix (#371, KI-1002).
 - macOS native global application menu bar (`NSMenu`) (#352).
+- `lnv_app_set_date_language`: the controls in all windows write dates as the system does for a language, also after the user changes the regional settings (RFC-0041) (#494).
 
 ### UI widgets & DockSpace
 
@@ -77,9 +77,20 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Default theme and widget visual upgrade, multi-DPI/RTL Goldens (#306, #310, #313, #317, #323), pixel-snapped dividers (#345).
 - `DockSpace` (`in progress`): internal JSON (#305), layout tree (#307), layout JSON and `fuzz_dock_layout` (#309), multi-viewport core (#311), native floating windows (#315), floating layout restore (#318).
 
+- Controls to choose dates, colours and fonts (RFC-0041, `lunivect/ui_pickers.h`, `@stability experimental`). They are in none of the `LNV_WIDGETS_*` groups: a program registers those that it uses, and the others are not linked.
+  - `Calendar` and `DateTimePicker` for a day, a time or both, written and typed as in the user's region if the program calls `lnv_app_set_date_language`; a program can mark days of a `Calendar` or switch them off (`lnv_calendar_set_day_flags`) (#494).
+  - `ColorPicker`, a panel with saturation and brightness, hue, opacity, the hexadecimal text and a row of colours of the program (`lnv_color_picker_set_swatches`); `ColorWell`, a button that opens it (#495).
+  - `FontPicker`, the fonts of the computer and of the application, each in its own letters, found by typing a part of the name (#495).
+
 ### Core
 
+- `lunivect/core/date.h`: days and times without time zones. Checking, counting days and months, ISO weeks, reading and writing ISO 8601, the time now, and writing a date by a pattern with the words of a language (`LnvDateStyle`) (`@stability experimental`, RFC-0041) (#494).
 - `LnvUndoStack` document undo stack (`@stability experimental`, RFC-0028 §6) (#372).
+
+### Text
+
+- `lnv_font_family_list_create`: the font families of a collection and of the system, with a name to store and one to show in a language, without loading the fonts; `lnv_font_face_is_symbol` (RFC-0041) (#495).
+- `LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS`: the fonts of the system that a collection has loaded are freed with it. Without it they stay in memory as long as the engine (KI-2113) (#495).
 
 ### Android (Phase 7, `in progress`)
 
