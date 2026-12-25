@@ -106,6 +106,8 @@ typedef struct LnvUiTableViewState_ {
     uint32_t pool_cap;
 
     uint64_t struct_version;
+    uint32_t taking_in;    /* > 0: a change of the model, whose rows have other numbers than these already */
+    uint32_t unbinding;    /* > 0: cells go back to the delegate, which has to be the same afterwards */
     bool needs_rebind_all;
     bool bound_rtl; /* the direction the cells were bound for */
     uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
@@ -346,7 +348,9 @@ static bool lnv_wtb_unbind_slots_(LnvUi *ui, LnvUiTableViewState_ *st, bool only
             st->pool[i].bound_row = LNV_LIST_NO_INDEX;
             st->pool[i].bound_key = 0ull;
             if (st->has_delegate && st->delegate.unbind_cell != NULL) {
+                st->unbinding++;
                 st->delegate.unbind_cell(ui, cn_h, col_id, st->delegate.user);
+                if (lnv_ui_get_node_(ui, self_h) != NULL) st->unbinding--;
             }
             if (lnv_ui_get_node_(ui, cn_h) != NULL) {
                 (void)lnv_node_set_enum(ui, cn_h, LNV_PROP_VISIBILITY, 2u);
@@ -375,9 +379,11 @@ static void lnv_wtb_clear_pool_(LnvUi *ui, LnvUiTableViewState_ *st)
     st->pool_count = 0u;
     st->pool_cap = 0u;
     ui->in_layout_depth = 0u;
+    st->unbinding++; /* the callers see to it that the table stays until they are through */
     for (i = 0u; i < count && unbind; ++i) {
         if (pool[i].in_use) delegate.unbind_cell(ui, pool[i].node, pool[i].column_id, delegate.user);
     }
+    st->unbinding--;
     ui->in_layout_depth = saved_lay;
     for (i = 0u; i < count; ++i) {
         lnv_uitree_detach_internal_(ui, pool[i].node);
@@ -707,7 +713,9 @@ static void lnv_wtb_on_model_changed_(void *user, const LnvListChange *change)
     LnvUiTableViewState_ *st = (LnvUiTableViewState_ *)user;
     LnvUi *ui = st != NULL ? st->self_ui : NULL;
     if (ui == NULL || lnv_ui_begin_call_(ui) != LNV_OK) return;
+    st->taking_in++;
     lnv_wtb_model_changed_(st, change);
+    st->taking_in--;
     (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 
@@ -984,7 +992,6 @@ static bool lnv_wtb_press_selected_(LnvUi *ui, LnvNode table_view, LnvUiTableVie
     (void)lnv_hashmap_u64_set(&st->selected_keys, key, 2ull);
     st->primary_selected = row;
     st->primary_key = key;
-    st->anchor_row = row;
     st->single_on_release = true;
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return true;
@@ -2348,6 +2355,9 @@ static LnvResult lnv_wtb_set_delegate_(LnvUi *ui, LnvNode table_view,
     if (delegate != NULL && delegate->size != 0u && delegate->size < (uint32_t)sizeof(LnvTableCellDelegate)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    if (st->unbinding > 0u) { /* the application may free what the old one has, and that still gets the other cells back */
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_table_view_set_delegate: called from unbind_cell of the same table");
+    }
     if (ui->drag != NULL) ui->drag->hooks->rows_unmake(ui, table_view);
     lnv_wtb_clear_pool_(ui, st);
     n = lnv_ui_get_node_(ui, table_view);
@@ -2898,6 +2908,7 @@ static void lnv_wtb_rows_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ 
     float hdr_h = lnv_wtb_show_header_(ui, n) ? fmaxf(12.0f, lnv_wtb_float_prop_(ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f)) : 0.0f;
     out->model = st->model;
     out->count = st->row_count;
+    out->ahead = st->taking_in > 0u;
     out->across = 1u;
     out->mode = lnv_wtb_selection_mode_(ui, n);
     out->focused = st->primary_selected;
@@ -3002,11 +3013,13 @@ static LnvResult lnv_wtb_rows_make_(LnvUi *ui, LnvNode table_view, uint32_t row,
         r = lnv_vec_reserve(out, out->count + 1u);
         if (r == LNV_OK) r = st->delegate.create_cell(ui, part.tag, st->delegate.user, &part.node);
         if (r != LNV_OK || part.node.id == 0u) break;
-        (void)lnv_vec_push(out, &part);
         n = lnv_ui_get_node_(ui, table_view);
-        if (n == NULL) return LNV_ERR_STALE_HANDLE;
-        st = (LnvUiTableViewState_ *)n->widget_state;
-        if (st->struct_version != ver || row >= st->row_count) return LNV_ERR_PRECONDITION; /* the next update tries again */
+        if (n != NULL) st = (LnvUiTableViewState_ *)n->widget_state;
+        if (n == NULL || st->struct_version != ver || row >= st->row_count) { /* the next update tries again */
+            (void)lnv_node_destroy(ui, part.node); /* another delegate, which there can be now, must not get it back */
+            return n == NULL ? LNV_ERR_STALE_HANDLE : LNV_ERR_PRECONDITION;
+        }
+        (void)lnv_vec_push(out, &part);
         if (st->delegate.bind_cell != NULL) st->delegate.bind_cell(ui, part.node, st->model, row, part.tag, st->delegate.user);
         n = lnv_ui_get_node_(ui, table_view);
         if (n == NULL) return LNV_ERR_STALE_HANDLE;
@@ -3024,9 +3037,11 @@ static LnvResult lnv_wtb_rows_make_(LnvUi *ui, LnvNode table_view, uint32_t row,
 static void lnv_wtb_rows_unmake_(LnvUi *ui, LnvNode table_view, const LnvUiRowPart_ *part)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, table_view);
-    const LnvUiTableViewState_ *st = n != NULL ? (const LnvUiTableViewState_ *)n->widget_state : NULL;
+    LnvUiTableViewState_ *st = n != NULL ? (LnvUiTableViewState_ *)n->widget_state : NULL;
     if (st != NULL && st->has_delegate && st->delegate.unbind_cell != NULL) {
+        st->unbinding++;
         st->delegate.unbind_cell(ui, part->node, part->tag, st->delegate.user);
+        if (lnv_ui_get_node_(ui, table_view) != NULL) st->unbinding--;
     }
     (void)lnv_node_destroy(ui, part->node);
 }

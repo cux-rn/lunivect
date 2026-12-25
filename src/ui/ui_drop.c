@@ -117,7 +117,7 @@ static LnvDragAction lnv_uidrag_propose_(const LnvUiDrag_ *d, LnvDragAction allo
 
 /* ==== Who is asked =========================================================================== */
 
-static LnvUiDropAsk_ *lnv_uidrag_ask_of_(const LnvUiDrag_ *d, LnvNode node)
+LnvUiDropAsk_ *lnv_uidrag_ask_of_(const LnvUiDrag_ *d, LnvNode node)
 {
     size_t i;
     for (i = 0u; i < d->asks.count; ++i) {
@@ -270,11 +270,44 @@ static const char *lnv_uidrag_type_name_(const LnvUiDrag_ *d, const char *const 
     return type == LNV_UIDRAG_LOCAL_ ? d->content->local_type : types[type];
 }
 
-void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags)
+/* The rows of the source, or those of `target`, have other numbers in their model. */
+static bool lnv_uidrag_is_late_(const LnvUi *ui, const LnvUiDragPayload_ *p, LnvNode target)
+{
+    return lnv_uidrag_is_behind_(ui, target) || (p != NULL && p->ui != NULL && p->follows && lnv_uidrag_is_behind_(p->ui, p->items.list));
+}
+
+/* The place `index` of `asks` has been found in the list as the user sees it, and handlers look into the model: the lists take in what has
+ * changed there, and the place goes along. false: it is not known now, and nobody is to hear of it. */
+static bool lnv_uidrag_up_to_date_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags)
 {
     LnvUiDropAsk_ *e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
     LnvNode node = e->node;
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiDragPayload_ *p = d->content;
+    uint32_t serial = d->over_serial;
+    if (!lnv_uidrag_is_late_(ui, p, node)) return true;
+    lnv_uidrag_take_in_(ui, p);
+    if (d->over_serial != serial || lnv_uidrag_is_gone_(ui, d) || lnv_ui_get_node_(ui, node) == NULL) return false;
+    e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
+    lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, node), &e->place);
+    if (!lnv_uidrag_is_late_(ui, p, node) && (e->place.where == LNV_DROP_CONTROL || e->place.index != LNV_LIST_NO_INDEX) &&
+        (p == NULL || !p->follows || p->items.count > 0u)) {
+        return true;
+    }
+    if ((flags & LNV_DRAG_OVER_ENTERED) != 0u) { /* it has not heard of the drag at all */
+        lnv_vec_remove(&d->asks, index);
+    } else {
+        e->action = LNV_DRAG_ACTION_NONE;
+        e->stops = true;
+    }
+    return false;
+}
+
+void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags)
+{
+    const bool known = lnv_uidrag_up_to_date_(ui, d, index, flags);
+    LnvUiDropAsk_ *e = known ? LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index) : NULL;
+    LnvNode node = known ? e->node : d->target;
+    const LnvUiNode_ *n = known ? lnv_ui_get_node_(ui, node) : NULL;
     uint32_t serial = d->over_serial;
     LnvDragOverEventArgs a;
     LnvUiDragPayload_ *content = d->content;
@@ -507,45 +540,83 @@ LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type)
 
 /* ==== The drop =============================================================================== */
 
-LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *in, bool *out_on_source)
+/* Code of the application has run: `ask` can still be dropped. Otherwise the target or the source has gone, another drag has begun, or
+ * nobody knows the numbers of the rows. */
+static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *ask)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, ask->node);
+    if (n == NULL || d->over || ask->action == LNV_DRAG_ACTION_NONE || lnv_uidrag_is_behind_(ui, ask->node)) return false;
+    if (p == NULL) return true;
+    if (p->ui == NULL || (p->follows && (p->items.count == 0u || lnv_uidrag_is_behind_(p->ui, p->items.list)))) return false;
+    return ask->type != LNV_UIDRAG_NO_TYPE_ || lnv_uidrag_is_reorder_(ui, p, n);
+}
+
+/* The content for onDrop. While the source makes it, its model or that of the target can change. */
+static void lnv_uidrag_fetch_(LnvUi *ui, LnvUiDrag_ *d, const LnvUiDragPayload_ *p, uint32_t type, LnvDropEventArgs *a,
+                              LnvTransferFiles_ *files)
+{
+    lnv_strbuf_clear(&d->buf);
+    lnv_ui_begin_read_only_(ui);
+    a->result = lnv_uidrag_payload_get_(p, type, &d->buf);
+    lnv_ui_end_read_only_(ui);
+    if (a->result == LNV_OK && type == 0u && p->has_files) {
+        a->files = p->files;
+        a->file_count = p->file_count;
+    } else if (a->result == LNV_OK && lnv_uidrag_fits_("text/uri-list", 13u, a->type)) {
+        a->result = lnv_transfer_decode_uri_list_(ui->alloc, (const uint8_t *)lnv_strbuf_cstr(&d->buf), d->buf.len, true, files);
+        a->files = files->paths;
+        a->file_count = files->count;
+        a->skipped = files->skipped;
+    }
+    if (a->result == LNV_OK) {
+        a->data = (const uint8_t *)lnv_strbuf_cstr(&d->buf);
+        a->data_size = d->buf.len;
+    }
+}
+
+LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *in)
 {
     const LnvUiDropAsk_ *e = lnv_uidrag_ask_of_(d, d->target);
     const LnvUiNode_ *n;
     LnvUiDropAsk_ ask;
     LnvUiDragPayload_ *p = d->content;
     LnvDragItems items = d->no_items;
-    const char *const *types = d->types;
     LnvTransferFiles_ files;
     LnvDropEventArgs a;
     LnvVec2 pos = d->pos;
     LnvNode none = { 0u };
-    LnvDragAction done;
+    LnvUiDropped_ done;
     uint32_t handlers;
-    bool handled;
+    bool handled, lands;
 
-    *out_on_source = false;
-    if (e == NULL) return LNV_DRAG_ACTION_NONE;
+    done.action = LNV_DRAG_ACTION_NONE;
+    done.on_source = false;
+    done.row = LNV_LIST_NO_INDEX;
+    if (e == NULL) return done;
     ask = *e;
     memset(&files, 0, sizeof(files));
     memset(&a, 0, sizeof(a));
     if (p != NULL) p->refs++;
-    a.type = lnv_uidrag_type_name_(d, types, ask.type);
+    a.type = lnv_uidrag_type_name_(d, d->types, ask.type);
 
-    d->landing = &ask; /* those handlers may change the rows */
+    /* From here to onDrop the application can change the rows, and the place goes along with them. */
+    d->landing = &ask;
     lnv_vec_remove(&d->asks, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
     lnv_uidrag_set_target_(ui, d, none);
     lnv_uidrag_leave_(ui, d);                        /* those inside of the target that have refused */
-    n = lnv_ui_get_node_(ui, ask.node);
-    lnv_uidrag_place_key_(ui, n, &ask.place);
+    lnv_uidrag_take_in_(ui, p);
+    lands = lnv_uidrag_lands_(ui, d, p, &ask);
+    if (lands && p != NULL && ask.type < p->type_count) lnv_uidrag_fetch_(ui, d, p, ask.type, &a, &files);
+    if (lands) lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, ask.node), &ask.place);
     d->landing = NULL;
-    if (n == NULL || d->over || (p != NULL && p->ui == NULL) || ask.action == LNV_DRAG_ACTION_NONE ||
-        (p != NULL && p->follows && p->items.count == 0u)) {
-        /* In one of those handlers the target or the source has gone, or another drag has begun. */
+    if (!lands || !lnv_uidrag_lands_(ui, d, p, &ask)) {
+        lnv_transfer_files_free_(ui->alloc, &files);
         lnv_uidrag_tell_leave_(ui, ask.node, pos);
         if (p != NULL) lnv_uidrag_payload_release_(p);
-        return LNV_DRAG_ACTION_NONE;
+        return done;
     }
 
+    n = lnv_ui_get_node_(ui, ask.node);
     a.size = (uint32_t)sizeof(a);
     a.action = ask.action;
     a.mods = ask.mods;
@@ -554,27 +625,9 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     if (p != NULL) {
         a.local_type = p->local_type;
         a.local = p->local;
-        *out_on_source = p->ui == ui && p->source.id == ask.node.id;
-        if (ask.type < p->type_count) {
-            lnv_strbuf_clear(&d->buf);
-            lnv_ui_begin_read_only_(ui);
-            a.result = lnv_uidrag_payload_get_(p, ask.type, &d->buf);
-            lnv_ui_end_read_only_(ui);
-            if (a.result == LNV_OK && ask.type == 0u && p->has_files) {
-                a.files = p->files;
-                a.file_count = p->file_count;
-            } else if (a.result == LNV_OK && lnv_uidrag_fits_("text/uri-list", 13u, a.type)) {
-                a.result = lnv_transfer_decode_uri_list_(ui->alloc, (const uint8_t *)lnv_strbuf_cstr(&d->buf), d->buf.len,
-                                                         true, &files);
-                a.files = files.paths;
-                a.file_count = files.count;
-                a.skipped = files.skipped;
-            }
-            if (a.result == LNV_OK) {
-                a.data = (const uint8_t *)lnv_strbuf_cstr(&d->buf);
-                a.data_size = d->buf.len;
-            }
-        }
+        done.on_source = p->ui == ui && p->source.id == ask.node.id;
+        if (ask.place.where == LNV_DROP_BEFORE && lnv_uidrag_is_reorder_(ui, p, n)) done.row = lnv_uidrag_new_row_(&p->items, ask.place.index);
+        items = lnv_uidrag_lend_(p);
     } else {
         a.result = in->result;
         if (a.result == LNV_OK) {
@@ -586,7 +639,6 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
         }
     }
 
-    if (p != NULL) items = lnv_uidrag_lend_(p);
     a.items = &items;
     d->asking = 2u;
     d->may = ask.allowed;
@@ -597,7 +649,7 @@ LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
                                           p == NULL || !p->by_key, lnv_uidrag_point_(ui, n, pos), NULL, &a);
     d->asking = 0u;
     /* Without anybody who takes it nothing has been taken, and the source must not delete its original. */
-    done = a.result == LNV_OK && (handled || handlers > d->head.unheard) ? d->answer : LNV_DRAG_ACTION_NONE;
+    if (a.result == LNV_OK && (handled || handlers > d->head.unheard)) done.action = d->answer;
     lnv_transfer_files_free_(ui->alloc, &files);
     if (d->buf.capacity > 65536u) lnv_strbuf_destroy(&d->buf);
     if (p != NULL) {

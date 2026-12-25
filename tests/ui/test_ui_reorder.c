@@ -306,6 +306,7 @@ struct RlUi {
     LnvNode list;
     LnvNode slot;                    /* another target, right of the list */
     LnvNode nested;                  /* a list in one of the rows, or id 0 */
+    LnvUi *from;                     /* the rows come from this UI; NULL: from `ui` */
     bool moves;                      /* onDrop moves the rows of the model */
     LnvLogSink sink;
     bool quiet;
@@ -618,7 +619,8 @@ static void rl_check_items(RlUi *f, const LnvDragItems *items)
         count += items->ranges[i].count;
     }
     if (items->ids == NULL) LNV_CHECK_EQ_U64(items->count, count);
-    LNV_CHECK(count == 0u || (items->ui == f->ui && (items->list.id == f->list.id || items->list.id == f->nested.id)));
+    if (count > 0u && f->from != NULL) LNV_CHECK(items->ui == f->from);
+    else LNV_CHECK(count == 0u || (items->ui == f->ui && (items->list.id == f->list.id || items->list.id == f->nested.id)));
 }
 
 static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -639,10 +641,12 @@ static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
         f->overs++;
         rl_check_items(f, a->items);
         f->place = a->place;
+        LNV_CHECK(a->place.where == LNV_DROP_CONTROL || a->place.index != LNV_LIST_NO_INDEX);
         if (ev->current.id == f->list.id && f->model.base.vtbl->item_key != NULL && a->place.where != LNV_DROP_CONTROL) {
             LnvUiRows_ now;
+            memset(&now, 0, sizeof(now));
             lnv_uidrag_rows_(ui, lnv_ui_get_node_(ui, f->list))->info(ui, lnv_ui_get_node_(ui, f->list), &now);
-            if (now.model == &f->model.base && f->model.act == NULL) {
+            if (now.model == &f->model.base && f->model.act == NULL && !now.ahead) {
                 LNV_CHECK_EQ_U64(a->place.key, a->place.index < f->model.count ? 1000u + f->model.ids[a->place.index] : 0u);
             }
         }
@@ -2287,6 +2291,7 @@ static void test_who_starts(void)
 
 typedef struct RlHost {
     LnvDataOffer offer;
+    void *session;
     uint32_t prepared, started, cancelled;
 } RlHost;
 
@@ -2302,7 +2307,7 @@ static LnvResult rl_host_start(void *user, LnvViewportId viewport, const LnvData
     RlHost *h = (RlHost *)user;
     LNV_UNUSED(viewport);
     LNV_UNUSED(allowed);
-    LNV_UNUSED(session);
+    h->session = session;
     h->offer = *offer;
     h->started++;
     *out_drag_id = 1u;
@@ -2790,15 +2795,6 @@ static void test_last_pressed_row(void)
             }
         }
     }
-    /* And in a table Shift selects from there. */
-    if (!rl_open(&f, RL_TABLE, 9u)) return;
-    rl_select(&f, 1u, 4u);
-    rl_lift(&f, 3u);
-    LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
-    rl_up(&f, rl_at(&f, 3u, 0.5f));
-    rl_click(&f, rl_at(&f, 7u, 0.5f), LNV_MOD_SHIFT);
-    RL_SELECTED(&f, "3-7");
-    rl_close(&f);
     /* Without keys the last one is known by its number, which changes. Without it the other one is the last. */
     for (a = 0u; a < 3u; ++a) {
         const LnvListRange first = { 0u, 1u };
@@ -3050,7 +3046,8 @@ static void test_reports_that_do_not_fit(void)
 }
 
 /* Each time when it is asked for a key the first row goes to the end. Nobody knows then which key a row has: after a RESET none
- * of them is found, instead of another one. */
+ * of them is found, instead of another one. And a list, which takes a change in when it has asked, never has the numbers of the model:
+ * no row of it can be lifted. */
 static void rl_do_turn(RlUi *f)
 {
     const LnvListRange one = { 0u, 1u };
@@ -3079,7 +3076,7 @@ static void test_model_never_rests(void)
             LNV_CHECK(f.model.key_calls >= 4u);
             f.model.act = NULL;
             f.model.grow_at = 0u;
-            LNV_CHECK(press != 0 || rl_dragging(&f));
+            LNV_CHECK_EQ_U64(rl_dragging(&f), press == 0 && kind == 1);
             rl_reverse(&f.model);
             rl_step(&f, 16);
             if (press != 0) rl_to(&f, rl_at(&f, 6u, 0.9f));
@@ -3989,6 +3986,1054 @@ static void test_ten_million_rows(void)
     rl_close(&f);
 }
 
+/* ==== Found in the review ===================================================================== */
+
+static LnvResult g_rl_result;
+
+static void rl_do_insert_first(RlUi *f) { rl_insert(&f->model, 0u, 40u); }
+static void rl_do_keep_last(RlUi *f) { rl_remove(&f->model, 0u, f->model.count - 1u); }
+static void rl_do_destroy(RlUi *f) { lnv_node_destroy(f->ui, f->list); }
+
+/* All of the row is in view. */
+static bool rl_is_seen(const RlUi *f, uint32_t row)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(f->ui, f->list);
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(f->ui, n);
+    LnvUiRows_ rows;
+    LnvRect r = hooks->rect(f->ui, n, row);
+    memset(&rows, 0, sizeof(rows));
+    hooks->info(f->ui, n, &rows);
+    return r.x >= rows.area.x - 0.01f && r.y >= rows.area.y - 0.01f && r.y + r.h <= rows.area.y + rows.area.h + 0.01f &&
+           (f->kind == RL_TABLE || r.x + r.w <= rows.area.x + rows.area.w + 0.01f);
+}
+
+/* With the next update a row is filled anew, and the application changes the model in there: that is only taken in with the one
+ * after it, or when somebody needs the numbers. */
+static void rl_fall_behind(RlUi *f, uint32_t row, RlHook change)
+{
+    rl_change(&f->model, LNV_LIST_CHANGE_UPDATE, row, 1u, 0u);
+    f->hook[RL_IN_BIND] = change;
+}
+
+static bool rl_is_behind(const RlUi *f)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(f->ui, f->list);
+    LnvUiRows_ rows;
+    memset(&rows, 0, sizeof(rows));
+    lnv_uidrag_rows_(f->ui, n)->info(f->ui, n, &rows);
+    return rows.ahead;
+}
+
+/* A row is filled anew, and the application adds one in front in there: the list knows that only with the next update, and
+ * has the old numbers when the rows are let go or a command comes. */
+static void test_rows_come_before_the_drop(void)
+{
+    static const uint32_t order[7] = { 40u, 0u, 2u, 1u, 3u, 4u, 5u };
+    int how;
+    for (how = 0; how < 3; ++how) {
+        RlUi f;
+        if (!rl_open(&f, RL_LIST, 6u)) return;
+        rl_select(&f, 1u, 1u);
+        if (how == 0) {
+            rl_lift(&f, 1u);
+            rl_to(&f, rl_at(&f, 2u, 0.8f));
+            rl_change(&f.model, LNV_LIST_CHANGE_UPDATE, 5u, 1u, 0u);
+            f.hook[RL_IN_BIND] = rl_do_insert_first;
+            rl_up(&f, rl_at(&f, 2u, 0.8f));
+        } else {
+            rl_set_delegate(&f); /* all rows are made anew in the layout */
+            f.hook[RL_IN_BIND] = rl_do_insert_first;
+            rl_step(&f, 16);
+            if (how == 1) LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
+            else rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+        }
+        LNV_CHECK_EQ_U64(f.drops, 1u);
+        LNV_CHECK(f.model.count == 7u && memcmp(f.model.ids, order, sizeof(order)) == 0);
+        rl_step(&f, 16);
+        RL_SELECTED(&f, "3");
+        RL_SAME(f.said, "Moved to 4 of 7");
+        LNV_CHECK(rl_is_seen(&f, 3u));
+        rl_close(&f);
+    }
+}
+
+/* The picture is not made of a row that the model does not have any more. (rl_bind_node checks the number.) */
+static void test_picture_waits_for_the_rows(void)
+{
+    RlUi f;
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    rl_down(&f, rl_at(&f, 5u, 0.5f), 0u);
+    rl_change(&f.model, LNV_LIST_CHANGE_UPDATE, 0u, 1u, 0u);
+    f.hook[RL_IN_BIND] = rl_do_keep_last;
+    rl_to(&f, lnv_vec2(60.0f, 100.0f));
+    LNV_CHECK(rl_dragging(&f));
+    rl_step(&f, 16);
+    LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->parts.count, 1u); /* and now it is there */
+    rl_close(&f);
+}
+
+/* A control of the application in the row that is shown below the pointer ends the drag when it hears of its styles. */
+static bool g_rl_stop;
+static void rl_stop_changed(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    LNV_UNUSED(prop);
+    if (!g_rl_stop) return;
+    g_rl_stop = false;
+    g_rl_result = lnv_ui_cancel_drag(self->ui);
+}
+
+static LnvResult rl_create_stop(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out)
+{
+    LnvResult r = lnv_node_create_by_name(ui, "Stop", out);
+    LNV_UNUSED(view_type);
+    if (r == LNV_OK) ((RlUi *)user)->made++;
+    return r;
+}
+
+static void rl_bind_stop(LnvUi *ui, LnvNode node, const LnvListModel *model, uint32_t index, void *user)
+{
+    LNV_UNUSED(node);
+    LNV_UNUSED(model);
+    LNV_UNUSED(index);
+    ((RlUi *)user)->bound++;
+    g_rl_stop = lnv_uidrag_get_(ui)->own != NULL; /* the picture gets its styles next */
+}
+
+static void test_picture_ends_the_drag(void)
+{
+    RlUi f;
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassDesc desc;
+    LnvWidgetClassId id;
+    LnvListViewDelegate dg = lnv_list_view_delegate_default();
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    cb.property_changed = rl_stop_changed;
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.name = "Stop";
+    desc.base = "Button";
+    desc.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &desc, &id));
+    dg.create_item = rl_create_stop;
+    dg.bind_item = rl_bind_stop;
+    dg.unbind_item = rl_unbind_item;
+    dg.user = &f;
+    LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, f.list, &dg));
+    rl_step(&f, 16);
+    g_rl_stop = false;
+    g_rl_result = LNV_ERR_NOT_FOUND;
+    rl_lift(&f, 1u);
+    LNV_CHECK_OK(g_rl_result);
+    LNV_CHECK(!rl_dragging(&f));
+    LNV_CHECK_EQ_U64(f.finishes, 1u);
+    g_rl_stop = false;
+    rl_close(&f);
+}
+
+/* item_view_type is a call of the delegate like the others: the list keeps the one that it has. */
+static RlUi *g_rl_ui;
+static uint32_t rl_type_without_delegate(const LnvListModel *m, uint32_t index)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(index);
+    if (!g_rl_ui->ui->in_update && lnv_uidrag_get_(g_rl_ui->ui)->own != NULL) g_rl_result = lnv_list_view_set_delegate(g_rl_ui->ui, g_rl_ui->list, NULL);
+    return 0u;
+}
+
+static void test_no_delegate_in_view_type(void)
+{
+    LnvListModelVtbl v = rl_with_keys;
+    RlUi f;
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    v.item_view_type = rl_type_without_delegate;
+    LNV_CHECK_OK(rl_set_model(&f, NULL));
+    f.model.base.vtbl = &v;
+    g_rl_ui = &f;
+    g_rl_result = LNV_OK;
+    LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+    rl_step(&f, 16);
+    rl_lift(&f, 1u);
+    LNV_CHECK_EQ_INT(g_rl_result, LNV_ERR_PRECONDITION);
+    LNV_CHECK(rl_dragging(&f));
+    rl_close(&f);
+}
+
+/* A table gets another delegate while the picture is made: what the first one has made does not go to the second one. */
+static uint32_t g_rl_strange;
+static LnvNode g_rl_mine[64];
+static uint32_t g_rl_mine_count;
+
+static LnvResult rl_create_other(LnvUi *ui, uint32_t column_id, void *user, LnvNode *out)
+{
+    LnvResult r = lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+    LNV_UNUSED(column_id);
+    LNV_UNUSED(user);
+    if (r == LNV_OK && g_rl_mine_count < 64u) g_rl_mine[g_rl_mine_count++] = *out;
+    return r;
+}
+
+static void rl_unbind_other(LnvUi *ui, LnvNode cell, uint32_t column_id, void *user)
+{
+    uint32_t i;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(column_id);
+    LNV_UNUSED(user);
+    for (i = 0u; i < g_rl_mine_count; ++i) {
+        if (g_rl_mine[i].id == cell.id) return;
+    }
+    g_rl_strange++;
+}
+
+static void rl_do_other_delegate(RlUi *f)
+{
+    LnvTableCellDelegate dg = lnv_table_cell_delegate_default();
+    dg.create_cell = rl_create_other;
+    dg.unbind_cell = rl_unbind_other;
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f->ui, f->list, &dg));
+}
+
+static void test_picture_of_another_delegate(void)
+{
+    static const uint32_t where[2] = { RL_IN_CREATE, RL_IN_BIND };
+    int i;
+    for (i = 0; i < 2; ++i) {
+        RlUi f;
+        if (!rl_open(&f, RL_TABLE, 6u)) return;
+        g_rl_strange = g_rl_mine_count = 0u;
+        rl_down(&f, rl_at(&f, 1u, 0.5f), 0u);
+        f.hook[where[i]] = rl_do_other_delegate;
+        rl_to(&f, lnv_vec2(60.0f, 50.0f));
+        LNV_CHECK(rl_dragging(&f) && f.hook[where[i]] == NULL);
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->parts.count, 2u); /* of the second one */
+        rl_up(&f, rl_at(&f, 1u, 0.5f));
+        LNV_CHECK_EQ_U64(g_rl_strange, 0u);
+        rl_close(&f);
+    }
+}
+
+/* While a table gives cells back to its delegate, it does not take another one: the application could free what the first one still
+ * uses. */
+typedef struct RlOwner {
+    RlUi *f;
+    bool again;                  /* the next cell that comes back has the table change its delegate */
+    bool freed;                  /* that has been done */
+    uint32_t late;               /* cells after that */
+    uint32_t cells;
+    LnvResult result;
+} RlOwner;
+
+static LnvResult rl_create_owned(LnvUi *ui, uint32_t column_id, void *user, LnvNode *out)
+{
+    LNV_UNUSED(column_id);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+
+static void rl_unbind_owned(LnvUi *ui, LnvNode cell, uint32_t column_id, void *user)
+{
+    RlOwner *o = (RlOwner *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cell);
+    LNV_UNUSED(column_id);
+    o->cells++;
+    if (o->freed) o->late++;
+    if (!o->again) return;
+    o->again = false;
+    o->result = lnv_table_view_set_delegate(o->f->ui, o->f->list, NULL);
+    o->freed = o->result == LNV_OK;
+}
+
+static void test_no_delegate_while_cells_come_back(void)
+{
+    int how;
+    for (how = 0; how < 3; ++how) {
+        LnvTableCellDelegate dg = lnv_table_cell_delegate_default();
+        RlOwner first, second;
+        RlUi f;
+        if (!rl_open(&f, RL_TABLE, 6u)) return;
+        memset(&first, 0, sizeof(first));
+        first.f = &f;
+        first.result = LNV_OK;
+        second = first;
+        dg.create_cell = rl_create_owned;
+        dg.unbind_cell = rl_unbind_owned;
+        dg.user = &first;
+        LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, f.list, &dg));
+        rl_step(&f, 16);
+        if (how == 2) rl_lift(&f, 1u);
+        first.cells = 0u;
+        first.again = true;
+        if (how == 0) { /* another one comes */
+            dg.user = &second;
+            LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, f.list, &dg));
+            LNV_CHECK_EQ_U64(first.cells, 12u);
+            rl_step(&f, 16);
+            rl_remove(&f.model, 5u, 1u);
+        } else if (how == 1) { /* there are fewer rows */
+            rl_remove(&f.model, 4u, 2u);
+        } else { /* the picture of a row is not needed any more */
+            LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+            LNV_CHECK_EQ_U64(first.cells, 2u);
+        }
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_INT(first.result, LNV_ERR_PRECONDITION);
+        LNV_CHECK(!first.again && first.late == 0u);
+        LNV_CHECK(how != 0 || second.cells > 0u);
+        LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, f.list, NULL)); /* afterwards it does */
+        rl_close(&f);
+    }
+}
+
+/* After a RESET the rows are looked for by their keys, and a row comes in front in one of these questions. */
+static uint32_t rl_find_and_grow(const LnvListModel *m, uint64_t key)
+{
+    RlModel *q = (RlModel *)(uintptr_t)m;
+    uint32_t row = rl_model_find(m, key);
+    if (q->grow_at > 0u && --q->grow_at == 0u) rl_insert(q, 0u, 45u);
+    return row;
+}
+
+static void test_rows_come_while_they_are_found(void)
+{
+    LnvListModelVtbl v = rl_with_keys;
+    uint32_t at;
+    v.index_of_key = rl_find_and_grow;
+    for (at = 1u; at <= 4u; ++at) {
+        RlUi f;
+        const LnvDragItems *items;
+        if (!rl_open(&f, RL_TABLE, 6u)) return;
+        LNV_CHECK_OK(rl_set_model(&f, NULL));
+        f.model.base.vtbl = &v;
+        LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+        rl_step(&f, 16);
+        rl_lift(&f, 1u);
+        f.model.grow_at = at;
+        rl_reverse(&f.model);
+        f.model.grow_at = 0u;
+        LNV_CHECK(rl_dragging(&f));
+        items = &lnv_uidrag_get_(f.ui)->own->items;
+        LNV_CHECK(items->range_count == 1u && items->ranges[0].count == 1u && f.model.ids[items->ranges[0].first] == 1u);
+        rl_close(&f);
+        /* The same between the press and the beginning of the drag. */
+        if (!rl_open(&f, RL_TABLE, 6u)) return;
+        LNV_CHECK_OK(rl_set_model(&f, NULL));
+        f.model.base.vtbl = &v;
+        LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+        rl_step(&f, 16);
+        rl_down(&f, rl_at(&f, 1u, 0.5f), 0u);
+        f.model.grow_at = at;
+        rl_reverse(&f.model);
+        f.model.grow_at = 0u;
+        LNV_CHECK_EQ_U64(f.model.ids[lnv_uidrag_get_(f.ui)->pressed_row], 1u);
+        rl_close(&f);
+    }
+}
+
+/* The list is destroyed, and once more in what this calls: afterwards it is gone, and its delegate is not called any more. */
+static void test_destroyed_twice(void)
+{
+    static const RlKind kinds[2] = { RL_LIST, RL_TABLE };
+    int i;
+    for (i = 0; i < 2; ++i) {
+        RlUi f;
+        if (!rl_open(&f, kinds[i], 6u)) return;
+        rl_lift(&f, 1u);
+        f.hook[RL_IN_UNBIND] = rl_do_destroy;
+        lnv_node_destroy(f.ui, f.list);
+        LNV_CHECK(!lnv_node_is_valid(f.ui, f.list));
+        LNV_CHECK_EQ_U64(f.ui->deferred_destroys.count, 0u);
+        rl_close(&f);
+    }
+}
+
+static float rl_scrolled(const RlUi *f)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f->ui, f->list, LNV_PROP_SCROLL_OFFSET, &v));
+    return v.u.vec2.x + v.u.vec2.y;
+}
+
+/* The handler moves row `id` and says only that everything is different now. */
+static void rl_move_and_reset(RlUi *f, uint32_t id)
+{
+    LnvListRange one = { 0u, 1u };
+    while (one.first < f->model.count && f->model.ids[one.first] != id) one.first++;
+    LNV_CHECK_OK(lnv_list_move_items(f->model.ids, sizeof(f->model.ids[0]), f->model.count, &one, 1u, f->place.index, NULL, NULL, NULL));
+    rl_change(&f->model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+}
+static void rl_do_reset_1(RlUi *f) { rl_move_and_reset(f, 1u); }
+static void rl_do_reset_48(RlUi *f) { rl_move_and_reset(f, 48u); }
+
+static void rl_drop_keys(RlUi *f)
+{
+    LNV_CHECK_OK(rl_set_model(f, NULL));
+    f->model.base.vtbl = &rl_without_keys;
+    LNV_CHECK_OK(rl_set_model(f, &f->model.base));
+    rl_step(f, 16);
+}
+
+static void test_dropped_rows_are_seen(void)
+{
+    int kind;
+    for (kind = 0; kind < RL_KINDS; ++kind) {
+        RlUi f;
+        float was;
+        if (!rl_open(&f, (RlKind)kind, 60u)) return;
+        rl_lift(&f, 5u);
+        rl_to(&f, rl_at(&f, 0u, 0.1f));
+        rl_up(&f, rl_at(&f, 0u, 0.1f));
+        rl_step(&f, 16);
+        LNV_CHECK(f.drops == 1u && f.place.index == 0u && f.model.ids[0] != 0u);
+        LNV_CHECK(rl_is_seen(&f, 0u));
+        /* An application that has said yes and does it later, or puts them elsewhere: nothing is to be shown yet. */
+        rl_lift(&f, 5u);
+        rl_to(&f, rl_at(&f, 7u, 0.9f));
+        f.moves = false;
+        f.hook[RL_IN_DROP] = rl_do_front_row;
+        was = rl_scrolled(&f);
+        rl_up(&f, rl_at(&f, 7u, 0.9f));
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_U64(f.drops, 2u);
+        if (kind == RL_LIST) LNV_CHECK_NEAR(rl_scrolled(&f), was + RL_ROW_H, 0.01f); /* what was in view stays there */
+        rl_close(&f);
+    }
+    /* A list without keys has begun anew in onDrop, at its first row. */
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 60u)) return;
+        rl_drop_keys(&f);
+        if (kind == 0) LNV_CHECK_OK(lnv_list_view_scroll_to_index(f.ui, f.list, 45u, LNV_LIST_SCROLL_START, false));
+        rl_step(&f, 16);
+        if (kind == 0) {
+            rl_lift(&f, 3u); /* which is row 48 */
+            f.moves = false;
+            f.hook[RL_IN_DROP] = rl_do_reset_48;
+            rl_to(&f, rl_at(&f, 5u, 0.9f));
+            rl_up(&f, rl_at(&f, 5u, 0.9f));
+            rl_step(&f, 16);
+            LNV_CHECK_EQ_U64(f.model.ids[50], 48u);
+            LNV_CHECK(rl_is_seen(&f, 50u));
+            RL_SAME(f.said, "Moved to 51 of 60");
+        }
+        rl_close(&f);
+    }
+}
+
+/* The numbers of a drop are those that it has at the end: for the handler, for what is said, and for what is shown. */
+static void test_said_where_they_went(void)
+{
+    RlUi f;
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    rl_drop_keys(&f);
+    rl_lift(&f, 1u);
+    rl_to(&f, rl_at(&f, 2u, 0.8f));
+    f.moves = false;
+    f.hook[RL_IN_DROP] = rl_do_reset_1;
+    f.said[0] = '\0';
+    rl_fall_behind(&f, 5u, rl_do_insert_first);
+    rl_up(&f, rl_at(&f, 2u, 0.8f));
+    rl_step(&f, 16);
+    RL_ORDER(&f, "40 0 2 1 3 4 5");
+    RL_SAME(f.said, "Moved to 4 of 7");
+    rl_close(&f);
+}
+
+/* onDragPrepare and onDragOver have the numbers of the model as well, which handlers use for looking into their arrays. The place is
+ * the one that the user has seen, and goes along with its row; in the next frame there is another row below the pointer. */
+static void test_numbers_of_the_model(void)
+{
+    RlUi f;
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    rl_down(&f, rl_at(&f, 1u, 0.5f), 0u);
+    f.len = 0u;
+    rl_fall_behind(&f, 5u, rl_do_insert_first);
+    rl_to(&f, lnv_vec2(45.0f, 30.0f));
+    RL_EXPECT(&f, "prepare(2) over(2 new move '' 2)");
+    rl_to(&f, rl_at(&f, 3u, 0.9f));
+    RL_EXPECT(&f, "over(4 move '' 2)");
+    rl_fall_behind(&f, 5u, rl_do_insert_first);
+    rl_to(&f, rl_at(&f, 4u, 0.9f));
+    RL_EXPECT(&f, "over(6 move '' 3)");
+    rl_up(&f, rl_at(&f, 4u, 0.9f));
+    RL_EXPECT(&f, "over(5 move '' 3) drop(5 move '' 3) finish(move 4)");
+    RL_ORDER(&f, "40 40 0 2 1 3 4 5");
+    rl_close(&f);
+}
+
+/* The model changes whenever a row is filled, and each change has all of them filled again: the list never has its numbers. Then
+ * nothing is moved, rather than another row. */
+static bool g_rl_restless;
+static uint32_t g_rl_outside;                /* questions for rows that the model does not have */
+static void rl_never_rests(RlUi *f)
+{
+    const LnvListRange first = { 0u, 1u };
+    if (!g_rl_restless) return;
+    f->hook[RL_IN_BIND] = rl_never_rests;
+    rl_move_rows(&f->model, &first, 1u, f->model.count);
+    rl_change(&f->model, LNV_LIST_CHANGE_UPDATE, 0u, f->model.count, 0u);
+}
+
+static void test_never_up_to_date(void)
+{
+    int how;
+    for (how = 0; how < 4; ++how) {
+        RlUi f;
+        uint32_t i, there = 0u;
+        LnvNode node;
+        if (!rl_open(&f, RL_LIST, 6u)) return;
+        rl_select(&f, 1u, 1u);
+        rl_step(&f, 16);
+        node = lnv_ui_hit_test(f.ui, rl_at(&f, 1u, 0.5f));
+        if (how == 0) {
+            rl_lift(&f, 1u);
+            rl_to(&f, rl_at(&f, 2u, 0.8f));
+        }
+        if (how == 3) rl_down(&f, rl_at(&f, 1u, 0.5f), 0u);
+        f.len = 0u;
+        g_rl_restless = true;
+        rl_fall_behind(&f, 5u, rl_never_rests);
+        if (how == 0) {
+            rl_up(&f, rl_at(&f, 2u, 0.8f));
+            RL_EXPECT(&f, "leave() finish(none )");
+        } else if (how == 3) { /* nobody knows which row it is */
+            rl_to(&f, lnv_vec2(45.0f, 30.0f));
+            RL_EXPECT(&f, "prepare()");
+            LNV_CHECK(!rl_dragging(&f));
+        } else {
+            rl_step(&f, 16);
+            LNV_CHECK(rl_is_behind(&f));
+            if (how == 1) LNV_CHECK_EQ_INT(lnv_ui_move_selected(f.ui, f.list, 1), LNV_ERR_BUSY);
+            else LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(node), LNV_SEM_ACTION_MOVE_FORWARD, NULL), LNV_ERR_BUSY);
+            RL_EXPECT(&f, "");
+        }
+        g_rl_restless = false;
+        LNV_CHECK_EQ_U64(f.drops, 0u);
+        for (i = 0u; i < 6u; ++i) there |= 1u << f.model.ids[i];
+        LNV_CHECK_EQ_U64(there, 63u);
+        for (i = 0u; i < 6u; ++i) rl_step(&f, 16);
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1)); /* as soon as it rests */
+        rl_close(&f);
+    }
+}
+
+/* In one of its functions the model has changed, and the list has not: commands and drags have to wait, instead of asking for
+ * rows that are not there any more. */
+static RlHook g_rl_count_act;
+static LnvResult g_rl_result_2;
+static uint32_t rl_count_and_act(const LnvListModel *m)
+{
+    RlHook act = g_rl_count_act;
+    g_rl_count_act = NULL;
+    if (act != NULL) act(((const RlModel *)m)->act_on);
+    return ((const RlModel *)m)->count;
+}
+static uint64_t rl_key_inside(const LnvListModel *m, uint32_t index)
+{
+    if (index >= ((const RlModel *)m)->count) g_rl_outside++;
+    return index < ((const RlModel *)m)->count ? 1000u + ((const RlModel *)m)->ids[index] : 0u;
+}
+static void rl_do_command(RlUi *f) { g_rl_result = lnv_ui_move_selected(f->ui, f->list, -1); }
+static void rl_do_command_and_start(RlUi *f)
+{
+    LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+    desc.text = "x";
+    g_rl_result_2 = lnv_ui_start_drag(f->ui, f->list, &desc);
+    rl_do_command(f);
+}
+
+static void test_commands_inside_the_model(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        LnvListModelVtbl v = rl_with_keys;
+        RlUi f;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 6u)) return;
+        v.count = rl_count_and_act;
+        v.item_key = rl_key_inside;
+        LNV_CHECK_OK(rl_set_model(&f, NULL));
+        f.model.base.vtbl = &v;
+        f.model.act_on = &f;
+        LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+        rl_step(&f, 16);
+        rl_select(&f, 5u, 5u);
+        rl_down(&f, rl_at(&f, 5u, 0.5f), 0u);
+        g_rl_outside = 0u;
+        g_rl_result = g_rl_result_2 = LNV_ERR_NOT_FOUND;
+        f.model.count = 2u; /* and the list hears of it with a RESET: that asks for the count */
+        g_rl_count_act = rl_do_command_and_start;
+        rl_change(&f.model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        LNV_CHECK_EQ_INT(g_rl_result, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(g_rl_result_2, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_U64(g_rl_outside, 0u);
+        LNV_CHECK_EQ_U64(f.overs + f.drops, 0u);
+        rl_up(&f, rl_at(&f, 5u, 0.5f));
+        rl_close(&f);
+    }
+}
+
+/* Rows of another UI are dropped here, and there the list does not have the numbers of its model. Its onDragFinish tells the
+ * application which ones to delete. */
+static void test_rows_from_another_ui(void)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvUiDragHost host = lnv_ui_drag_host_default();
+    LnvDropInput in = lnv_drop_input_default();
+    LnvDragOutEventData end;
+    LnvDropReply reply;
+    RlHost h;
+    RlUi a, b;
+    bool opened;
+    memset(&h, 0, sizeof(h));
+    host.user = &h;
+    host.start = rl_host_start;
+    g_rl_host = &host;
+    opened = rl_open(&a, RL_LIST, 6u);
+    g_rl_host = NULL;
+    if (!opened) return;
+    if (!rl_open(&b, RL_LIST, 3u)) {
+        rl_close(&a);
+        return;
+    }
+    b.from = a.ui;
+    g_rl_desc = lnv_ui_drag_desc_default();
+    g_rl_desc.text = "row";
+    a.hook[RL_IN_PREPARE] = rl_start_with_desc;
+    rl_lift(&a, 1u);
+    rl_to(&a, lnv_vec2(-50.0f, -50.0f));
+    rl_step(&a, 16);
+    LNV_REQUIRE(h.started == 1u && h.session != NULL);
+    in.phase = LNV_DROP_PHASE_OVER;
+    in.position = lnv_vec2(340.0f, 40.0f);
+    in.allowed = LNV_DRAG_ACTION_MOVE;
+    in.types = types;
+    in.type_count = 1u;
+    in.session = h.session;
+    b.len = 0u;
+    LNV_CHECK_OK(lnv_ui_drop_input(b.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    RL_EXPECT(&b, "over(slot all new move 'text/plain' 1)");
+    rl_fall_behind(&a, 5u, rl_do_insert_first);
+    rl_step(&a, 16);
+    LNV_CHECK(rl_is_behind(&a));
+    in.position.x += 1.0f;
+    LNV_CHECK_OK(lnv_ui_drop_input(b.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    RL_EXPECT(&b, "over(slot all move 'text/plain' 2)");
+    rl_fall_behind(&a, 6u, rl_do_insert_first);
+    rl_step(&a, 16);
+    LNV_CHECK(rl_is_behind(&a));
+    in.phase = LNV_DROP_PHASE_DROP;
+    LNV_CHECK_OK(lnv_ui_drop_input(b.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_MOVE);
+    RL_EXPECT(&b, "drop(slot all move 'text/plain' 3)");
+    rl_fall_behind(&a, 7u, rl_do_insert_first);
+    rl_step(&a, 16);
+    LNV_CHECK(rl_is_behind(&a));
+    a.len = 0u;
+    memset(&end, 0, sizeof(end));
+    end.drag_id = 1u;
+    end.accepted = true;
+    end.action = LNV_DRAG_ACTION_MOVE;
+    LNV_CHECK_OK(lnv_ui_drag_out_finished(a.ui, &end));
+    RL_EXPECT(&a, "finish(move remove 4)");
+    LNV_CHECK_EQ_U64(a.model.ids[4], 1u);
+    if (h.offer.release != NULL) h.offer.release(h.offer.user);
+    rl_close(&b);
+    rl_close(&a);
+}
+
+/* A handler of a drag that is just leaving, or about to be dropped, gives a command: that is one too many. */
+static void rl_say_no(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(user);
+    if (((const LnvDragOverEventArgs *)ev->args)->external) LNV_CHECK_OK(lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL));
+}
+
+static void test_commands_while_another_drag_leaves(void)
+{
+    static const char *const types[] = { "text/plain" };
+    int drop;
+    for (drop = 0; drop < 2; ++drop) {
+        LnvDropInput in = lnv_drop_input_default();
+        LnvDropReply reply;
+        RlUi f;
+        if (!rl_open(&f, RL_LIST, 6u)) return;
+        rl_select(&f, 1u, 1u);
+        rl_listen(&f, f.board);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.board, LNV_PROP_DROP_TYPES, "text/plain"));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.list, LNV_PROP_DROP_TYPES, "text/plain"));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.list, LNV_UI_EVENT_DRAG_OVER, 0u, rl_say_no, &f, NULL));
+        in.phase = LNV_DROP_PHASE_OVER;
+        in.position = rl_at(&f, 4u, 0.8f);
+        in.allowed = LNV_DRAG_ACTION_COPY;
+        in.types = types;
+        in.type_count = 1u;
+        f.len = 0u;
+        LNV_CHECK_OK(lnv_ui_drop_input(f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        RL_EXPECT(&f, "over(5 new copy 'text/plain' ) over(board all new copy 'text/plain' )");
+        f.hook[RL_IN_LEAVE] = rl_do_command;
+        g_rl_result = LNV_OK;
+        in.phase = drop ? LNV_DROP_PHASE_DROP : LNV_DROP_PHASE_LEAVE;
+        in.type = types[0];
+        in.data = (const uint8_t *)"x";
+        in.data_size = 1u;
+        LNV_CHECK_OK(lnv_ui_drop_input(f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_INT(g_rl_result, LNV_ERR_BUSY);
+        RL_EXPECT(&f, drop ? "leave() drop(board all copy 'text/plain' )" : "leave() leave(board )");
+        LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, -1)); /* and now it can be done */
+        RL_ORDER(&f, "1 0 2 3 4 5");
+        rl_close(&f);
+    }
+}
+
+/* Between letting go and onDrop the list stops being one whose rows can be moved. */
+static void test_no_reorder_at_the_last_moment(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        LnvNode inside;
+        LnvVec2 at;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 6u)) return;
+        at = rl_at(&f, 3u, 0.8f);
+        inside = lnv_ui_hit_test(f.ui, at);
+        LNV_REQUIRE(inside.id != f.list.id);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, inside, LNV_PROP_DROP_TYPES, "text/plain"));
+        LNV_CHECK_OK(lnv_node_on(f.ui, inside, LNV_UI_EVENT_DRAG_OVER, 0u, rl_refuse, &f, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, inside, LNV_UI_EVENT_DRAG_LEAVE, 0u, rl_refuse, &f, NULL));
+        g_rl_desc = lnv_ui_drag_desc_default();
+        g_rl_desc.text = "row";
+        f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        rl_lift(&f, 1u);
+        rl_to(&f, at);
+        f.len = 0u;
+        f.hook[RL_IN_LEAVE] = rl_bad_off;
+        rl_up(&f, at);
+        RL_EXPECT(&f, "leave() finish(none 1)");
+        RL_ORDER(&f, "0 1 2 3 4 5");
+        rl_close(&f);
+    }
+}
+
+/* Pressing one of several selected rows is no selection: after a drag that has been cancelled, Shift goes from the same row as
+ * before it. */
+static void test_shift_after_a_cancelled_drag(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 8u)) return;
+        rl_select(&f, 1u, 5u);
+        rl_lift(&f, 3u);
+        rl_key(&f, LNV_KEY_ESCAPE, 0u);
+        rl_up(&f, rl_at(&f, 3u, 0.5f));
+        RL_SELECTED(&f, "1-5");
+        rl_click(&f, rl_at(&f, 7u, 0.5f), LNV_MOD_SHIFT);
+        RL_SELECTED(&f, "1-7");
+        /* Let go without a drag it is one: from there. */
+        rl_click(&f, rl_at(&f, 3u, 0.5f), 0u);
+        rl_click(&f, rl_at(&f, 6u, 0.5f), LNV_MOD_SHIFT);
+        RL_SELECTED(&f, "3-6");
+        rl_close(&f);
+    }
+}
+
+/* Three tiles of 60 by 20 in a line, and 10 between them: what is between two lines, or two tiles, belongs to the nearer one. */
+static void test_gaps_of_a_grid(void)
+{
+    int kind;
+    for (kind = 0; kind < 3; ++kind) {
+        RlUi f;
+        const bool side = kind == 1;
+#define RL_XY(x, y) (side ? lnv_vec2((y), (x)) : lnv_vec2((x), (y)))
+        if (!rl_open(&f, kind == 0 ? RL_GRID : kind == 1 ? RL_SIDE_GRID : RL_LIST, 7u)) return;
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_GAP, 10.0f));
+        if (kind < 2) LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_CROSS_GAP, 10.0f));
+        rl_step(&f, 16);
+        rl_down(&f, RL_XY(120.0f, 40.0f), 0u); /* row 4, or 1 */
+        rl_to(&f, RL_XY(135.0f, 40.0f));
+        LNV_REQUIRE(rl_dragging(&f));
+        if (kind < 2) {
+            RL_PLACE(&f, RL_XY(63.0f, 23.0f), "1");
+            RL_MARK(&f, side ? 1.0f : 66.0f, side ? 66.0f : 1.0f, side ? 20.0f : 0.0f, side ? 0.0f : 20.0f);
+            RL_PLACE(&f, RL_XY(63.0f, 28.0f), "4");
+            RL_MARK(&f, side ? 31.0f : 66.0f, side ? 66.0f : 31.0f, side ? 20.0f : 0.0f, side ? 0.0f : 20.0f);
+            RL_PLACE(&f, RL_XY(67.0f, 28.0f), "4");
+            RL_MARK(&f, side ? 31.0f : 66.0f, side ? 66.0f : 31.0f, side ? 20.0f : 0.0f, side ? 0.0f : 20.0f);
+            RL_PLACE(&f, RL_XY(67.0f, 23.0f), "1");
+        } else { /* the same line from both sides */
+            RL_PLACE(&f, lnv_vec2(30.0f, 83.0f), "3");
+            RL_MARK(&f, 1.0f, 86.0f, 200.0f, 0.0f);
+            RL_PLACE(&f, lnv_vec2(30.0f, 88.0f), "3");
+            RL_MARK(&f, 1.0f, 86.0f, 200.0f, 0.0f);
+        }
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_DROP_PLACES, LNV_PROP_DROP_PLACES_ON));
+        RL_PLACE(&f, RL_XY(20.0f, 83.0f), kind == 2 ? "on2" : "all");
+        if (kind == 2) RL_PLACE(&f, RL_XY(20.0f, 88.0f), "on3");
+        if (kind < 2) {
+            RL_PLACE(&f, RL_XY(20.0f, 23.0f), "on0");
+            RL_PLACE(&f, RL_XY(20.0f, 28.0f), "on3");
+            RL_PLACE(&f, RL_XY(63.0f, 10.0f), "on0");
+            RL_PLACE(&f, RL_XY(67.0f, 10.0f), "on1");
+        }
+        rl_close(&f);
+        /* A press between them is on none. */
+        if (!rl_open(&f, kind == 0 ? RL_GRID : kind == 1 ? RL_SIDE_GRID : RL_LIST, 7u)) return;
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_GAP, 10.0f));
+        rl_step(&f, 16);
+        rl_down(&f, RL_XY(20.0f, 28.0f), 0u);
+        rl_to(&f, RL_XY(35.0f, 28.0f));
+        LNV_CHECK(!rl_dragging(&f));
+        rl_close(&f);
+#undef RL_XY
+    }
+}
+
+/* The content is made when it is dropped, and with that a row comes in front of the others in the list where it goes to. */
+static RlModel *g_rl_grows;
+static LnvResult rl_provide_and_insert(void *user, const char *type, LnvStrBuf *out)
+{
+    RlModel *m = g_rl_grows;
+    LNV_UNUSED(user);
+    LNV_UNUSED(type);
+    g_rl_grows = NULL;
+    if (m != NULL) rl_insert(m, 0u, 41u);
+    return lnv_strbuf_append_cstr(out, "x");
+}
+
+static void test_content_that_changes_the_rows(void)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvDataOffer offer;
+    RlUi f;
+    LnvNode mine, there;
+    LnvVec2 at;
+    memset(&offer, 0, sizeof(offer));
+    offer.size = (uint32_t)sizeof(offer);
+    offer.types = types;
+    offer.type_count = 1u;
+    offer.provide = rl_provide_and_insert;
+    if (!rl_open(&f, RL_LIST, 7u)) return;
+    mine = f.list;
+    there = rl_child(&f, LNV_WIDGET_LIST_VIEW, lnv_rect(210.0f, 100.0f, 80.0f, 180.0f));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, there, LNV_PROP_DROP_TYPES, "text/plain"));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, there, LNV_PROP_ITEM_EXTENT, RL_ROW_H));
+    rl_listen(&f, there);
+    f.list = there;
+    rl_set_delegate(&f);
+    LNV_CHECK_OK(rl_set_model(&f, &f.other.base));
+    f.list = mine;
+    rl_step(&f, 16);
+    g_rl_desc = lnv_ui_drag_desc_default();
+    g_rl_desc.offer = &offer;
+    f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+    rl_lift(&f, 2u);
+    at = lnv_vec2(250.0f, 100.0f + 2.1f * RL_ROW_H);
+    rl_to(&f, at);
+    LNV_CHECK_EQ_U64(f.place.index, 2u);
+    g_rl_grows = &f.other;
+    f.len = 0u;
+    rl_up(&f, at);
+    LNV_CHECK(g_rl_grows == NULL);
+    RL_EXPECT(&f, "drop(board 3 move 'text/plain' 2) finish(move remove 2)");
+    LNV_CHECK_EQ_U64(f.place.key, 1052u);
+    LNV_CHECK_EQ_U64(f.other.ids[3], 52u);
+    rl_close(&f);
+}
+
+/* A row comes exactly where the others are to go: the place stays in front of the same row, at once and not only with the next
+ * update; also when they are let go already. */
+static void rl_do_insert_4(RlUi *f) { rl_insert(&f->model, 4u, 40u); }
+
+static void test_row_comes_at_the_place(void)
+{
+    int kind, landing;
+    for (kind = 0; kind < 2; ++kind) {
+        for (landing = 0; landing < 2; ++landing) {
+            RlUi f;
+            LnvNode inside;
+            LnvVec2 at;
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 6u)) return;
+            at = rl_at(&f, 3u, 0.8f);
+            inside = lnv_ui_hit_test(f.ui, at);
+            LNV_CHECK_OK(lnv_node_set_string(f.ui, inside, LNV_PROP_DROP_TYPES, "text/plain"));
+            LNV_CHECK_OK(lnv_node_on(f.ui, inside, LNV_UI_EVENT_DRAG_OVER, 0u, rl_refuse, &f, NULL));
+            LNV_CHECK_OK(lnv_node_on(f.ui, inside, LNV_UI_EVENT_DRAG_LEAVE, 0u, rl_refuse, &f, NULL));
+            g_rl_desc = lnv_ui_drag_desc_default();
+            g_rl_desc.text = "row";
+            f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+            rl_lift(&f, 1u);
+            rl_to(&f, at);
+            LNV_CHECK_EQ_U64(f.place.index, 4u);
+            if (landing == 1) {
+                f.hook[RL_IN_LEAVE] = rl_do_insert_4;
+                rl_up(&f, at);
+                LNV_CHECK_EQ_U64(f.place.index, 5u);
+                LNV_CHECK_EQ_U64(f.place.key, 1004u);
+                RL_ORDER(&f, "0 2 3 40 1 4 5");
+            } else {
+                const LnvUiDrag_ *d = lnv_uidrag_get_(f.ui);
+                size_t i;
+                rl_insert(&f.model, 4u, 40u);
+                LNV_CHECK_EQ_U64(d->asks.count, 2u);
+                for (i = 0u; i < d->asks.count; ++i) {
+                    const LnvUiDropAsk_ *e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, i);
+                    LNV_CHECK_EQ_U64(e->place.index, e->node.id == f.list.id ? 5u : 0u);
+                }
+            }
+            rl_close(&f);
+        }
+    }
+}
+
+/* Where a row goes is asked for with the numbers that hold when the answer is there. */
+static void test_place_while_rows_come(void)
+{
+    RlUi f;
+    if (!rl_open(&f, RL_LIST, 40u)) return;
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(f.ui, f.list, 10u, LNV_LIST_SCROLL_START, false));
+    rl_step(&f, 16);
+    rl_lift(&f, 1u);
+    f.model.grow_at = 1u; /* with the next question for a key a row comes in front, and the list keeps what is in view */
+    RL_PLACE(&f, rl_at(&f, 4u, 0.8f), "16");
+    LNV_CHECK_EQ_U64(f.model.grow_at, 0u);
+    LNV_CHECK_EQ_U64(f.place.key, 1015u);
+    rl_close(&f);
+}
+
+/* Which one of the rows was pressed is still known after a RESET: its picture is shown. */
+static void test_pressed_row_is_found(void)
+{
+    int kind;
+    uint32_t id;
+    for (kind = 0; kind < 2; ++kind) {
+        for (id = 1u; id <= 3u; ++id) {
+            RlUi f;
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 6u)) return;
+            rl_select(&f, 1u, 3u);
+            rl_lift(&f, id);
+            rl_reverse(&f.model);
+            rl_step(&f, 16);
+            LNV_REQUIRE(rl_dragging(&f) && lnv_uidrag_get_(f.ui)->pressed_row < f.model.count);
+            LNV_CHECK_EQ_U64(f.model.ids[lnv_uidrag_get_(f.ui)->pressed_row], id);
+            rl_close(&f);
+        }
+    }
+}
+
+/* A press on one of several selected rows waits for this button, and counts for the row that it has hit. */
+static void test_release_of_several(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        LnvVec2 at;
+        LnvEvent ev;
+        RlUi f;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 8u)) return;
+        at = rl_at(&f, 2u, 0.5f);
+        rl_select(&f, 1u, 4u);
+        rl_down(&f, at, 0u);
+        memset(&ev, 0, sizeof(ev));
+        ev.timestamp_ns = f.now;
+        ev.u.pointer.button = LNV_BUTTON_RIGHT;
+        ev.u.pointer.x = at.x;
+        ev.u.pointer.y = at.y;
+        ev.u.pointer.clicks = 1u;
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        (void)lnv_ui_push_event(f.ui, &ev);
+        ev.type = LNV_EVENT_POINTER_UP;
+        (void)lnv_ui_push_event(f.ui, &ev);
+        rl_step(&f, 16);
+        RL_SELECTED(&f, "1-4");
+        rl_up(&f, at);
+        if (kind == 0) { /* a row comes in front just before the button is up */
+            rl_select(&f, 1u, 4u);
+            rl_down(&f, at, 0u);
+            rl_fall_behind(&f, 7u, rl_do_insert_first);
+            rl_up(&f, at);
+            RL_SELECTED(&f, "3");
+            LNV_CHECK_EQ_U64(f.model.ids[3], 2u);
+        }
+        rl_close(&f);
+    }
+}
+
+/* The scroll bar of a table is not one of its rows. */
+static void test_beside_the_bar(void)
+{
+    RlUi f;
+    LnvUiRows_ rows;
+    const LnvUiNode_ *n;
+    if (!rl_open(&f, RL_TABLE, 40u)) return;
+    n = lnv_ui_get_node_(f.ui, f.list);
+    memset(&rows, 0, sizeof(rows));
+    lnv_uidrag_rows_(f.ui, n)->info(f.ui, n, &rows);
+    LNV_CHECK(rows.area.w > 150.0f && rows.area.w < 199.0f);
+    LNV_CHECK_EQ_U64(lnv_uidrag_row_at_(f.ui, n, lnv_uidrag_rows_(f.ui, n), f.list, lnv_vec2(rows.area.w - 1.0f, 50.0f)), 1u);
+    LNV_CHECK_EQ_U64(lnv_uidrag_row_at_(f.ui, n, lnv_uidrag_rows_(f.ui, n), f.list, lnv_vec2(rows.area.w + 1.0f, 50.0f)), LNV_LIST_NO_INDEX);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.list, LNV_PROP_DROP_PLACES, LNV_PROP_DROP_PLACES_ON));
+    rl_lift(&f, 1u);
+    RL_PLACE(&f, rl_at(&f, 4u, 0.5f), "on4");
+    RL_MARK(&f, 0.0f, 100.0f, rows.area.w, 20.0f);
+    rl_close(&f);
+}
+
+/* The application starts a drag in the onDragLeave of another one, which the list ends to start its own. */
+static uint32_t g_rl_released;
+static void rl_count_release(void *user) { LNV_UNUSED(user); g_rl_released++; }
+static LnvResult rl_provide_x(void *user, const char *type, LnvStrBuf *out)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(type);
+    return lnv_strbuf_append_cstr(out, "x");
+}
+
+static void rl_start_with_offer(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+    LnvDataOffer offer;
+    LNV_UNUSED(ev);
+    LNV_UNUSED(user);
+    if (g_rl_ui == NULL) return;
+    memset(&offer, 0, sizeof(offer));
+    offer.size = (uint32_t)sizeof(offer);
+    offer.types = types;
+    offer.type_count = 1u;
+    offer.provide = rl_provide_x;
+    offer.release = rl_count_release;
+    desc.offer = &offer;
+    g_rl_result = lnv_ui_start_drag(ui, g_rl_ui->slot, &desc);
+    g_rl_ui = NULL;
+}
+
+static void test_start_while_the_list_starts(void)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvDropInput in = lnv_drop_input_default();
+    LnvDropReply reply;
+    RlUi f;
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.slot, LNV_UI_EVENT_DRAG_LEAVE, 0u, rl_start_with_offer, &f, NULL));
+    g_rl_ui = NULL;
+    rl_down(&f, rl_at(&f, 1u, 0.5f), 0u);
+    in.phase = LNV_DROP_PHASE_OVER;
+    in.position = lnv_vec2(340.0f, 40.0f);
+    in.allowed = LNV_DRAG_ACTION_COPY;
+    in.types = types;
+    in.type_count = 1u;
+    LNV_CHECK_OK(lnv_ui_drop_input(f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    g_rl_ui = &f;
+    g_rl_released = 0u;
+    g_rl_result = LNV_ERR_NOT_FOUND;
+    rl_to(&f, lnv_vec2(60.0f, 30.0f));
+    rl_up(&f, lnv_vec2(60.0f, 30.0f));
+    rl_step(&f, 16);
+    LNV_CHECK_OK(g_rl_result);
+    LNV_CHECK_EQ_U64(g_rl_released, 1u);
+    rl_close(&f);
+}
+
 LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.move_items_random", test_move_items_random},
     {"ui.reorder.move_items_far_apart", test_move_items_far_apart},
@@ -4054,5 +5099,30 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.out_of_memory", test_out_of_memory},
     {"ui.reorder.random_drags", test_random_drags},
     {"ui.reorder.ten_million_rows", test_ten_million_rows},
+    {"ui.reorder.rows_come_before_the_drop", test_rows_come_before_the_drop},
+    {"ui.reorder.picture_waits_for_the_rows", test_picture_waits_for_the_rows},
+    {"ui.reorder.picture_ends_the_drag", test_picture_ends_the_drag},
+    {"ui.reorder.no_delegate_in_view_type", test_no_delegate_in_view_type},
+    {"ui.reorder.picture_of_another_delegate", test_picture_of_another_delegate},
+    {"ui.reorder.rows_come_while_they_are_found", test_rows_come_while_they_are_found},
+    {"ui.reorder.destroyed_twice", test_destroyed_twice},
+    {"ui.reorder.dropped_rows_are_seen", test_dropped_rows_are_seen},
+    {"ui.reorder.start_while_the_list_starts", test_start_while_the_list_starts},
+    {"ui.reorder.said_where_they_went", test_said_where_they_went},
+    {"ui.reorder.numbers_of_the_model", test_numbers_of_the_model},
+    {"ui.reorder.never_up_to_date", test_never_up_to_date},
+    {"ui.reorder.commands_inside_the_model", test_commands_inside_the_model},
+    {"ui.reorder.rows_from_another_ui", test_rows_from_another_ui},
+    {"ui.reorder.commands_while_another_drag_leaves", test_commands_while_another_drag_leaves},
+    {"ui.reorder.no_reorder_at_the_last_moment", test_no_reorder_at_the_last_moment},
+    {"ui.reorder.shift_after_a_cancelled_drag", test_shift_after_a_cancelled_drag},
+    {"ui.reorder.gaps_of_a_grid", test_gaps_of_a_grid},
+    {"ui.reorder.content_that_changes_the_rows", test_content_that_changes_the_rows},
+    {"ui.reorder.row_comes_at_the_place", test_row_comes_at_the_place},
+    {"ui.reorder.place_while_rows_come", test_place_while_rows_come},
+    {"ui.reorder.pressed_row_is_found", test_pressed_row_is_found},
+    {"ui.reorder.release_of_several", test_release_of_several},
+    {"ui.reorder.beside_the_bar", test_beside_the_bar},
+    {"ui.reorder.no_delegate_while_cells_come_back", test_no_delegate_while_cells_come_back},
 };
 LNV_TEST_SUITE_COUNT(ui_reorder);

@@ -19,6 +19,30 @@ const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n)
     return NULL;
 }
 
+bool lnv_uidrag_is_behind_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    LnvUiRows_ rows;
+    memset(&rows, 0, sizeof(rows));
+    if (hooks != NULL) hooks->info(ui, n, &rows);
+    return rows.ahead;
+}
+
+void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p)
+{
+    LnvUi *from = p != NULL && p->ui != NULL && p->ui != ui && lnv_uidrag_is_quiet_(p->ui) ? p->ui : NULL;
+    ui->callback_depth++; /* none of both UIs can be destroyed meanwhile */
+    if (from != NULL) from->callback_depth++;
+    lnv_w_list_view_catch_up_(ui);
+    if (from != NULL) {
+        lnv_w_list_view_catch_up_(from);
+        from->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(from);
+    }
+    ui->callback_depth--; /* the callers have nodes in hand: what is destroyed goes when they are through */
+}
+
 static uint64_t lnv_uidrag_key_(const LnvUiRows_ *rows, uint32_t row)
 {
     const LnvListModel *m = rows->model;
@@ -241,6 +265,7 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
         if (hooks != NULL) {
             const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
             uint32_t row = LNV_LIST_NO_INDEX, tries, changes;
+            if (lnv_uidrag_is_behind_(ui, node)) break;
             lnv_ui_begin_read_only_(ui->self_mut);
             for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
                 changes = d->changes;
@@ -496,33 +521,53 @@ static void lnv_uidrag_put_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvVec *v)
     if (ranges == NULL) d->rows_lost = true;
 }
 
+/* Where the model has the row `key` now, or LNV_LIST_NO_INDEX. false: it has changed when it was asked, and nobody knows which numbers
+ * the answer is about. */
+static bool lnv_uidrag_find_key_(const LnvUi *ui, const LnvUiDrag_ *d, LnvNode list, uint64_t key, uint32_t *out_row)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    uint32_t changes = d->changes, row;
+    LnvUiRows_ rows;
+    *out_row = LNV_LIST_NO_INDEX;
+    memset(&rows, 0, sizeof(rows));
+    if (hooks != NULL) hooks->info(ui, n, &rows);
+    if (rows.model == NULL || rows.model->vtbl->index_of_key == NULL) return true;
+    row = rows.model->vtbl->index_of_key(rows.model, key);
+    if (d->changes != changes) return false;
+    if (row < rows.count) *out_row = row;
+    return true;
+}
+
 /* After LNV_LIST_CHANGE_RESET. The model is asked, and can do anything meanwhile. */
 static void lnv_uidrag_find_again_(LnvUi *ui, LnvUiDrag_ *d)
 {
     LnvUiDragPayload_ *p = d->own;
     LnvNode list = p->items.list;
-    uint32_t serial = d->serial, pressed = LNV_LIST_NO_INDEX;
+    uint32_t serial = d->serial, pressed = LNV_LIST_NO_INDEX, tries;
+    bool all = false;
     LnvVec found;
     size_t i;
     p->refs++;
     lnv_vec_init(&found, ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
-    for (i = 0u; i < p->keys.count; ++i) {
-        uint64_t key = *LNV_VEC_AT(&p->keys, uint64_t, i);
-        const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
-        const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
-        LnvUiRows_ rows;
-        uint32_t row;
-        memset(&rows, 0, sizeof(rows));
-        if (hooks != NULL) hooks->info(ui, n, &rows);
-        if (rows.model == NULL || rows.model->vtbl->index_of_key == NULL) break;
-        row = rows.model->vtbl->index_of_key(rows.model, key);
-        if (row >= rows.count) continue;
-        if (key == d->pressed_key) pressed = row;
-        if (lnv_uidrag_push_row_(&found, row) != LNV_OK) break;
+    for (tries = 0u; tries < LNV_UIDRAG_TRIES_ && !all; ++tries) {
+        found.count = 0u; /* if there have been others before, these have other numbers now */
+        pressed = LNV_LIST_NO_INDEX;
+        all = true;
+        for (i = 0u; all && d->serial == serial && i < p->keys.count; ++i) {
+            uint64_t key = *LNV_VEC_AT(&p->keys, uint64_t, i);
+            uint32_t row;
+            all = lnv_uidrag_find_key_(ui, d, list, key, &row);
+            if (!all || row == LNV_LIST_NO_INDEX) continue;
+            if (key == d->pressed_key) pressed = row;
+            all = lnv_uidrag_push_row_(&found, row) == LNV_OK;
+        }
     }
     if (d->serial == serial) {
+        if (!all) found.count = 0u;
+        d->rows_lost = false; /* it may have been said about another try */
         lnv_uidrag_put_rows_(ui, d, &found);
-        d->pressed_row = pressed;
+        d->pressed_row = all ? pressed : LNV_LIST_NO_INDEX;
     }
     lnv_vec_destroy(&found);
     lnv_uidrag_payload_release_(p);
@@ -541,16 +586,9 @@ static void lnv_uidrag_follow_pressed_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, c
     } else {
         d->pressed_row = LNV_LIST_NO_INDEX;
         if (c != NULL && d->own == NULL && d->pressed_key != 0u && lnv_uidrag_pressed_(ui, list) != NULL) { /* else see lnv_uidrag_find_again_ */
-            const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
-            const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
-            uint32_t changes = d->changes, row;
-            LnvUiRows_ rows;
-            memset(&rows, 0, sizeof(rows));
-            if (hooks != NULL) hooks->info(ui, n, &rows);
-            if (rows.model != NULL && rows.model->vtbl->index_of_key != NULL) {
-                row = rows.model->vtbl->index_of_key(rows.model, d->pressed_key);
-                if (d->changes == changes && row < rows.count) d->pressed_row = row;
-            }
+            uint32_t tries, row = LNV_LIST_NO_INDEX;
+            for (tries = 0u; tries < LNV_UIDRAG_TRIES_ && !lnv_uidrag_find_key_(ui, d, list, d->pressed_key, &row); ++tries) {}
+            d->pressed_row = row;
         }
     }
     if (d->pressed_row == LNV_LIST_NO_INDEX) d->parts_made = false;
@@ -573,7 +611,7 @@ void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
         if (d->landing != NULL && d->landing->node.id == list.id) lnv_uidrag_follow_place_(d->landing, c);
         lnv_uidrag_follow_pressed_(ui, d, list, c);
     }
-    if (p == NULL || p->items.list.id != list.id || d->rows_lost) return;
+    if (p == NULL || p->items.list.id != list.id || (d->rows_lost && kind != LNV_LIST_CHANGE_RESET)) return; /* after that they can be there */
     if (kind == LNV_LIST_CHANGE_UPDATE) {
         if (d->pressed_row >= c->index && d->pressed_row - c->index < c->count) d->parts_made = false;
         return;
@@ -642,33 +680,21 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
 {
     LnvNode list = d->own->items.list;
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, lnv_ui_get_node_(ui, list));
-    const LnvUiNode_ *n;
     uint32_t serial = d->serial, changes, row;
-    LnvUiRows_ rows;
-    LnvVec parts;
-    LnvVec2 size = lnv_vec2(0.0f, 0.0f);
     if (hooks == NULL) return;
     lnv_uidrag_unmake_parts_(ui, d);
-    if (d->serial != serial || d->own->items.range_count == 0u) return;
+    /* A list that is behind would be asked for a row that the model may not have any more: with the next update. */
+    if (d->serial != serial || d->own->items.range_count == 0u || lnv_uidrag_is_behind_(ui, list)) return;
     d->parts_made = true; /* also if it fails: there is a number to be seen then */
     row = d->pressed_row != LNV_LIST_NO_INDEX ? d->pressed_row : d->own->items.ranges[0].first;
-    lnv_vec_init(&parts, ui->alloc, sizeof(LnvUiRowPart_), LNV_ALIGNOF(LnvUiRowPart_));
     changes = d->changes;
+    d->parts_of = list; /* from the first one on: if another delegate comes meanwhile, this one gets back what it has made */
+    d->parts_size = lnv_vec2(0.0f, 0.0f);
     ui->callback_depth++;
-    (void)hooks->make(ui, list, row, LNV_UIDRAG_PREVIEW_MAX_, &parts, &size);
+    (void)hooks->make(ui, list, row, LNV_UIDRAG_PREVIEW_MAX_, &d->parts, &d->parts_size);
     ui->callback_depth--;
-    memset(&rows, 0, sizeof(rows));
-    n = lnv_ui_get_node_(ui, list);
-    if (n != NULL) hooks->info(ui, n, &rows);
-    if (rows.ahead || d->changes != changes) d->parts_made = false; /* `row` is another one now: once more with the next update */
-    {   /* Whatever has been made belongs to the drag, or goes back at once if that is over. */
-        LnvVec old = d->parts;
-        d->parts = parts;
-        d->parts_of = list;
-        d->parts_size = size;
-        lnv_vec_destroy(&old);
-    }
-    if (d->serial != serial) lnv_uidrag_unmake_parts_(ui, d);
+    if (d->changes != changes || lnv_uidrag_is_behind_(ui, list)) d->parts_made = false; /* `row` is another one now: once more */
+    if (d->serial != serial) lnv_uidrag_unmake_parts_(ui, d); /* the drag is over, and what has been made since goes back */
 }
 
 /* ==== Telling users of a screen reader ======================================================= */
@@ -704,15 +730,23 @@ uint32_t lnv_uidrag_new_row_(const LnvDragItems *items, uint32_t to)
     return to - before;
 }
 
-void lnv_uidrag_say_moved_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row)
+void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    const LnvDragItems *items = &p->items;
+    uint32_t first = row;
     LnvUiRows_ rows;
     if (hooks == NULL) return;
     memset(&rows, 0, sizeof(rows));
     hooks->info(ui, n, &rows);
-    lnv_uidrag_say_(ui, list, LNV_UI_STR_DRAG_MOVED, (p->items.range_count > 0u ? p->items.ranges[0].first : row) + 1u, rows.count);
+    if (items->range_count > 0u && !rows.ahead) first = items->ranges[0].first; /* the application may know a better place */
+    lnv_uidrag_say_(ui, list, LNV_UI_STR_DRAG_MOVED, first + 1u, rows.count);
+    /* A list keeps what is in view where it is, so rows that come in front of its first one would be above it. But if the application
+     * moves them later, there is nothing to be shown yet. */
+    if (rows.ahead || (first != row && !p->by_key)) return;
+    if (last && items->range_count > 0u) first = items->ranges[items->range_count - 1u].first + items->ranges[items->range_count - 1u].count - 1u;
+    hooks->show(ui, list, first);
 }
 
 /* ==== Moving them without a pointer ========================================================== */
@@ -742,12 +776,11 @@ static bool lnv_uidrag_step_to_(const LnvUiRows_ *rows, const LnvDragItems *item
 
 /* onDragOver and onDrop for `d->own` at the place `to` of `list`, as if it had been dropped there. If that is refused, or cannot
  * be, `d->own` is still over the list. */
-static LnvResult lnv_uidrag_drop_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, uint32_t to, LnvDragAction *out_done)
+static LnvResult lnv_uidrag_drop_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, uint32_t to, LnvUiDropped_ *out_done)
 {
     LnvResult r;
     uint32_t over;
     LnvUiDropAsk_ e, *asked;
-    bool on_source = false;
     memset(&e, 0, sizeof(e));
     e.node = list;
     e.place.where = LNV_DROP_BEFORE;
@@ -770,7 +803,7 @@ static LnvResult lnv_uidrag_drop_rows_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, u
         return LNV_OK;
     }
     d->target = list;
-    *out_done = lnv_uidrag_deliver_(ui, d, NULL, &on_source);
+    *out_done = lnv_uidrag_deliver_(ui, d, NULL);
     return LNV_OK;
 }
 
@@ -802,22 +835,37 @@ static LnvResult lnv_uidrag_command_rows_(const LnvUi *ui, const LnvUiNode_ *n, 
     return LNV_OK;
 }
 
+/* Whether a command can move rows of `list` now. Also a drag that is just leaving, or about to be dropped, has entries in `asks`. */
+static LnvResult lnv_uidrag_can_move_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode list)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (lnv_uidrag_rows_(ui, n) == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (d->closing || !lnv_uiev_can_reorder_(ui, n)) return LNV_ERR_PRECONDITION;
+    return d->own != NULL || d->over || d->asks.count > 0u || d->landing != NULL ? LNV_ERR_BUSY : LNV_OK;
+}
+
 LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
-    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    const LnvUiNode_ *n;
+    const LnvUiRowsHooks_ *hooks;
     LnvUiDragDesc desc = lnv_ui_drag_desc_default();
     LnvUiDragPayload_ *p = NULL;
     LnvUiRows_ rows;
     LnvDragItems items;
     LnvVec buf;
     LnvResult r;
-    uint32_t to = 0u, at, serial;
-    if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    if (hooks == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    if (d->closing || !lnv_uiev_can_reorder_(ui, n)) return LNV_ERR_PRECONDITION;
-    if (d->own != NULL || d->over) return LNV_ERR_BUSY;
+    uint32_t to = 0u, serial, changes = d->changes;
+    r = lnv_uidrag_can_move_(ui, d, list);
+    if (r != LNV_OK) return r;
+    lnv_uidrag_take_in_(ui, NULL);
+    r = lnv_uidrag_can_move_(ui, d, list);
+    /* `row` can be another one now, and if the list is still behind, all of them. */
+    if (r == LNV_OK && (lnv_uidrag_is_behind_(ui, list) || (row != LNV_LIST_NO_INDEX && d->changes != changes))) r = LNV_ERR_BUSY;
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(ui, list);
+    hooks = lnv_uidrag_rows_(ui, n);
     lnv_vec_init(&buf, ui->alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
     lnv_ui_begin_read_only_(ui);
     r = lnv_uidrag_command_rows_(ui, n, row, &buf, &items);
@@ -839,16 +887,10 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     lnv_uidrag_begin_rows_(ui, d, LNV_LIST_NO_INDEX);
     hooks->info(ui, n, &rows); /* the model may have changed when it was asked for the keys */
     if (p->items.range_count > 0u && lnv_uidrag_step_to_(&rows, &p->items, steps, lines, &to)) {
-        LnvDragAction done = LNV_DRAG_ACTION_NONE;
-        at = lnv_uidrag_new_row_(&p->items, to);
+        LnvUiDropped_ done;
+        memset(&done, 0, sizeof(done));
         r = lnv_uidrag_drop_rows_(ui, d, list, to, &done);
-        if (done != LNV_DRAG_ACTION_NONE) { /* the list can be gone; both know that */
-            lnv_uidrag_say_moved_(ui, list, p, at);
-            if (p->items.range_count > 0u) {
-                const LnvListRange *last = &p->items.ranges[p->items.range_count - 1u];
-                hooks->show(ui, list, steps < 0 ? p->items.ranges[0].first : last->first + last->count - 1u);
-            }
-        }
+        if (done.action != LNV_DRAG_ACTION_NONE) lnv_uidrag_moved_rows_(ui, list, p, done.row, steps > 0);
     }
     if (d->content == p) lnv_uidrag_leave_(ui, d); /* it has been refused, or could not be: the list hears that */
     if (d->serial == serial) lnv_uidrag_tell_source_(ui, d);
@@ -880,7 +922,9 @@ LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps)
     } else {
         r = ui->drag->hooks->move_rows(ui, list, LNV_LIST_NO_INDEX, steps, false);
         if (r == LNV_ERR_PRECONDITION) (void)lnv_ui_fail_(ui, r, "lnv_ui_move_selected: canReorder is off");
-        if (r == LNV_ERR_BUSY) (void)lnv_ui_fail_(ui, r, "lnv_ui_move_selected: a drag is running");
+        if (r == LNV_ERR_BUSY) {
+            (void)lnv_ui_fail_(ui, r, "lnv_ui_move_selected: a drag is running, or the list is taking in a change of its model");
+        }
     }
     return lnv_ui_end_call_(ui, r);
 }

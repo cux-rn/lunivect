@@ -76,6 +76,7 @@ typedef struct LnvUiListViewState_ {
     bool pending_work;
     bool pending_sel_event;
     bool in_sync_or_flush;
+    bool taking_in;  /* a change of the model: the numbers of the rows are neither the old ones nor the new ones */
     bool focus_gone; /* the row of the keyboard was removed, and the next one has taken its place */
     bool needs_rebind_all;
     bool read_anew; /* set when all rows were read from the model: a change it had told of before that is in there already */
@@ -1504,12 +1505,12 @@ static void lnv_wlv_model_changed_(LnvUiListViewState_ *st, const LnvListChange 
             st->pending[st->pending_count++] = *change;
         }
     } else {
-        st->in_sync_or_flush = true; /* what the model says while it is asked is for later */
+        st->in_sync_or_flush = st->taking_in = true; /* what the model says while it is asked is for later */
         st->delegate_depth++;
         lnv_wlv_apply_change_state_(st->ui, n, st, change);
         lnv_wlv_read_late_keys_(st);
         st->delegate_depth--;
-        st->in_sync_or_flush = false;
+        st->in_sync_or_flush = st->taking_in = false;
     }
 
     lnv_ui_mark_node_dirty_(st->ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
@@ -1534,7 +1535,7 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
     st = (LnvUiListViewState_ *)n->widget_state;
     if (!st->pending_reset && st->pending_count == 0u && !st->pending_work && !st->pending_sel_event) return;
 
-    st->in_sync_or_flush = true;
+    st->in_sync_or_flush = st->taking_in = true;
     st->delegate_depth++;
 
     /* 1. Drain any re-entrant queued model changes. */
@@ -1566,6 +1567,7 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
     }
 
     lnv_wlv_read_late_keys_(st);
+    st->taking_in = false;
 
     /* 2. Recycle active rows marked removed/reset & rebind rows marked updated. */
     if (st->pending_work) {
@@ -1610,6 +1612,26 @@ void lnv_w_list_view_flush_models_(LnvUi *ui)
         if (lnv_ui_begin_call_(ui) != LNV_OK) return;
         lnv_wlv_flush_one_(ui, h);
         (void)lnv_ui_end_call_(ui, LNV_OK);
+    }
+}
+
+void lnv_w_list_view_catch_up_(LnvUi *ui)
+{
+    bool behind = true;
+    uint32_t tries;
+    size_t i;
+    for (tries = 0u; tries < 4u && behind; ++tries) {
+        behind = false;
+        for (i = 0u; i < ui->list_views.count; ++i) {
+            LnvNode h = *LNV_VEC_AT(&ui->list_views, LnvNode, i);
+            const LnvUiNode_ *n = lnv_ui_get_node_(ui, h);
+            const LnvUiListViewState_ *st = n != NULL ? (const LnvUiListViewState_ *)n->widget_state : NULL;
+            /* Not a list that runs the callback from which this is called. */
+            if (st == NULL || st->in_sync_or_flush || !lnv_wlv_model_is_ahead_(st) || lnv_ui_begin_call_(ui) != LNV_OK) continue;
+            behind = true;
+            lnv_wlv_flush_one_(ui, h);
+            (void)lnv_ui_end_call_(ui, LNV_OK);
+        }
     }
 }
 
@@ -1819,7 +1841,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             if (in != NULL && (((in->states & LNV_STATE_SELECTED) != 0u) != want_sel)) {
                 uint32_t saved_lay = ui->in_layout_depth;
                 ui->in_layout_depth = 0u;
+                st->delegate_depth++; /* a control hears of its state, and must not take the rows away in there */
                 (void)lnv_node_set_state(ui, entry.node, LNV_STATE_SELECTED, want_sel);
+                st->delegate_depth--;
                 ui->in_layout_depth = saved_lay;
             }
         }
@@ -1827,7 +1851,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             LnvUiNode_ *in = lnv_ui_get_node_(ui, entry.node);
             bool dragged = lnv_uiev_row_dragged_(ui, self->node, idx);
             if (in != NULL && ((in->states & LNV_STATE_DRAGGED) != 0u) != dragged) {
+                st->delegate_depth++;
                 lnv_uiev_set_managed_state_(ui, in, LNV_STATE_DRAGGED, dragged);
+                st->delegate_depth--;
             }
         }
 
@@ -2525,6 +2551,8 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
     size_t i;
     (void)arg;
 
+    /* The row keeps its node, and what is moved has to have its number in the model. */
+    if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) lnv_w_list_view_catch_up_(ui);
     ln = lnv_ui_get_node_(ui, lv_node);
     if (ln == NULL || ln->widget_state == NULL) return LNV_ERR_STALE_HANDLE;
     st = (LnvUiListViewState_ *)ln->widget_state;
@@ -2590,7 +2618,7 @@ static void lnv_wlv_rows_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ 
     LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
     out->model = st->model;
     out->count = st->cached_count;
-    out->ahead = lnv_wlv_model_is_ahead_(st);
+    out->ahead = lnv_wlv_model_is_ahead_(st) || st->taking_in;
     out->across = g.cols;
     out->mode = lnv_wlv_sel_mode_(ui, n);
     out->focused = st->focused_index;
@@ -2625,7 +2653,7 @@ static uint32_t lnv_wlv_rows_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 p
     if (st->cached_count == 0u || main >= lnv_wlv_total_extent_(st, &g, st->cached_count)) return st->cached_count;
     col = fmin(fmax(col, 0.0), (double)(g.cols - 1u));
     if (!horiz && n->layout_cache.direction == 2u) col = (double)(g.cols - 1u) - col;
-    row = (uint64_t)lnv_wlv_row_at_(st, &g, st->cached_count, main) * g.cols + (uint32_t)col;
+    row = (uint64_t)lnv_wlv_row_at_(st, &g, st->cached_count, main + g.gap * 0.5) * g.cols + (uint32_t)col;
     return row < st->cached_count ? (uint32_t)row : st->cached_count;
 }
 
@@ -2661,7 +2689,9 @@ static LnvResult lnv_wlv_rows_make_(LnvUi *ui, LnvNode list, uint32_t row, float
     part.rect.x = part.rect.y = 0.0f;
     if (!lnv_wlv_geo_(ui, n, st).grid && !lnv_wlv_is_horizontal_(ui, n)) part.rect.w = fminf(part.rect.w, width);
     *out_size = lnv_vec2(part.rect.w, part.rect.h);
+    st->delegate_depth++; /* the model must not take the delegate away in there, which makes the row next */
     part.tag = lnv_wlv_model_view_type_(st, row);
+    st->delegate_depth--;
     r = lnv_vec_reserve(out, out->count + 1u);
     if (r == LNV_OK) r = lnv_wlv_take_node_(ui, st, part.tag, &part.node);
     if (r != LNV_OK || part.node.id == 0u) return r;

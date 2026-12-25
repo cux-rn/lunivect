@@ -1178,7 +1178,10 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if (lnv_ui_check_mutable_(ui, "lnv_node_destroy") != LNV_OK) return;
     if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
     n = lnv_ui_get_node_(ui, node);
-    if (n == NULL) return;
+    if (n == NULL) {
+        lnv_ui_flush_deferred_destroys_(ui); /* a handler in there has destroyed it: it is gone when this returns */
+        return;
+    }
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         (void)lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_destroy: root node cannot be destroyed");
         return;
@@ -1187,7 +1190,10 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
         n = lnv_ui_get_node_(ui, node);
-        if (n == NULL) return;
+        if (n == NULL) {
+            lnv_ui_flush_deferred_destroys_(ui);
+            return;
+        }
     }
     /* Unlinking notifies a TabView parent, unregistering secondary viewports notifies host
        destroy_floating_window, and moving focus out dispatches FOCUS_LOST/GAINED: user code that may
