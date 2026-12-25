@@ -769,7 +769,7 @@ void lnv_uidrag_lift_(LnvUi *ui, LnvUiDrag_ *d)
     const LnvListRange *ranges = lnv_uidrag_ranges_(p, &count);
     float at = 0.0f;
     if (hooks == NULL || hooks->bar == NULL) return;
-    if (e != NULL && count > 0u && e->place.where == LNV_DROP_BEFORE && e->place.index != LNV_LIST_NO_INDEX) {
+    if (e != NULL && count > 0u && e->place.where == LNV_DROP_BEFORE) {
         LnvUiRows_ rows;
         lnv_uidrag_info_(ui, n, hooks, &rows);
         row = ranges[0].first;
@@ -1084,7 +1084,7 @@ static void lnv_uidrag_tree_changed_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list)
 static void lnv_uidrag_follow_tab_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvDropPlace *at)
 {
     uint32_t row;
-    if (at->where == LNV_DROP_CONTROL || at->index == LNV_LIST_NO_INDEX) return;
+    if (at->where == LNV_DROP_CONTROL) return;
     row = lnv_uidrag_tab_of_(ui, n, hooks, at->key);
     if (row != LNV_LIST_NO_INDEX) {
         at->index = row;
