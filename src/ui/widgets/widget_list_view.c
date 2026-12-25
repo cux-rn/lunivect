@@ -2693,7 +2693,7 @@ static LnvResult lnv_wlv_rows_make_(LnvUi *ui, LnvNode list, uint32_t row, float
     part.tag = lnv_wlv_model_view_type_(st, row);
     st->delegate_depth--;
     r = lnv_vec_reserve(out, out->count + 1u);
-    if (r == LNV_OK) r = lnv_wlv_take_node_(ui, st, part.tag, &part.node);
+    if (r == LNV_OK) r = lnv_wlv_take_node_(ui, st, (uint32_t)part.tag, &part.node);
     if (r != LNV_OK || part.node.id == 0u) return r;
     (void)lnv_vec_push(out, &part);
     if (lnv_ui_get_node_(ui, list) == NULL || st->model == NULL || row >= st->cached_count) return LNV_ERR_PRECONDITION;
@@ -2706,12 +2706,13 @@ static LnvResult lnv_wlv_rows_make_(LnvUi *ui, LnvNode list, uint32_t row, float
 static void lnv_wlv_rows_unmake_(LnvUi *ui, LnvNode list, const LnvUiRowPart_ *part)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, list);
-    if (n != NULL) lnv_wlv_recycle_node_(ui, (LnvUiListViewState_ *)n->widget_state, part->tag, part->node, 64u);
+    if (n != NULL) lnv_wlv_recycle_node_(ui, (LnvUiListViewState_ *)n->widget_state, (uint32_t)part->tag, part->node, 64u);
 }
 
 const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_ = {
     lnv_wlv_rows_info_, lnv_wlv_rows_selected_, lnv_wlv_rows_is_selected_, lnv_wlv_rows_at_, lnv_wlv_rows_of_node_,
-    lnv_wlv_rows_rect_, lnv_wlv_rows_show_,     lnv_wlv_rows_make_,        lnv_wlv_rows_unmake_
+    lnv_wlv_rows_rect_, lnv_wlv_rows_show_,     lnv_wlv_rows_make_,        lnv_wlv_rows_unmake_,
+    NULL, NULL, NULL, NULL
 };
 
 static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {

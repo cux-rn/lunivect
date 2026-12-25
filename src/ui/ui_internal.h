@@ -253,6 +253,20 @@ typedef struct LnvUiListRange_ {
     uint32_t end;                /* inclusive */
 } LnvUiListRange_;
 
+#define LNV_W_TREE_LEAD_ 6.0f    /* in front of the arrow of a node of the first level */
+#define LNV_W_TREE_ARROW_ 20.0f  /* the arrow, also where there is none */
+
+/* A node of a TreeView that is in view, or would be if the view were high enough: a row. A node that is open comes right before what
+ * is below it. */
+typedef struct LnvWtvRow_ {
+    uint64_t node_id;
+    uint32_t depth;
+    uint32_t pos_in_set; /* 1-based index among siblings under the same parent */
+    uint32_t set_size;   /* total sibling count under the same parent */
+    bool has_children;
+    bool expanded;
+} LnvWtvRow_;
+
 /* What a built-in control with rows tells ui_reorder.c, for dragging rows and dropping between them (RFC-0040 §5). In a
  * grid every tile is a row, in reading order. Only ui_reorder.c refers to the tables of the controls, by the class: a program
  * without dragging contains nothing of what is in them, and the names are lnv_uidrag_ for the check of that. */
@@ -268,12 +282,16 @@ typedef struct LnvUiRows_ {
     LnvRect area;                /* where rows are seen, in the control */
     bool ahead;                  /* the model has changed, and the control has the old numbers or is just taking in the new ones: do not
                                   * ask the model for a row, and give nobody these numbers */
+    const struct LnvTreeModel *tree; /* a tree: `model` is NULL, and rows are found again by the ids of their nodes, which stay */
+    const LnvWtvRow_ *nodes;     /* of a tree, `count` */
+    float indent;                /* of a tree, for each level */
 } LnvUiRows_;
 
 typedef struct LnvUiRowPart_ {   /* of the picture of a row: a node that is not in the tree and shows it */
     LnvNode node;
     LnvRect rect;                /* in the picture */
-    uint32_t tag;                /* for the control that has made it */
+    uint64_t tag;                /* for the control that has made it */
+    bool centred;                /* no higher than it wants to be, in the middle of `rect` */
 } LnvUiRowPart_;
 
 typedef struct LnvUiRowsHooks_ {
@@ -291,9 +309,16 @@ typedef struct LnvUiRowsHooks_ {
      * Both run code of the application, with callback_depth raised by the caller. */
     LnvResult (*make)(LnvUi *ui, LnvNode list, uint32_t row, float width, LnvVec *out, LnvVec2 *out_size);
     void (*unmake)(LnvUi *ui, LnvNode list, const LnvUiRowPart_ *part);
+    /* The rest can be NULL. At this point of `row` is a button of its own: pressing it does not begin a drag. */
+    bool (*button)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row, LnvVec2 point);
+    /* A tree reads its rows, if it knows that the model has others now, or (`again`) anyway. The model can do anything meanwhile. */
+    void (*read)(LnvUi *ui, LnvNode list, bool again);
+    /* What opens at this point when a drag rests there (RFC-0040 §4.3), not 0; 0: nothing. */
+    uint64_t (*closed)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 point);
+    void (*open)(LnvUi *ui, LnvNode list, uint64_t what);
 } LnvUiRowsHooks_;
 
-extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_;
+extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_, lnv_uidrag_rows_tree_view_;
 
 /* widget_list_view.c: rows as ascending LnvUiListRange_ that do not touch. Puts them into that order. */
 void lnv_w_list_ranges_sort_(LnvVec *ranges);

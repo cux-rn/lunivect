@@ -13,12 +13,13 @@
 #include "lunivect/ui_drag.h"
 
 /* The ranges of the rows that are dragged; they come right behind this. They do not change: a handler that has been given
- * them can move the rows meanwhile. */
+ * them can move the rows meanwhile. For a tree the ids of the nodes come first, and each has a range: it, and what is below it. */
 typedef struct LnvUiDragRanges_ {
     const LnvAllocator *alloc;
     uint32_t refs;
     uint32_t range_count;
     uint32_t count;              /* rows */
+    uint64_t ids;                /* how many: `range_count`, or 0. 64 bits, so that they have their alignment */
 } LnvUiDragRanges_;
 
 /* The content of a drag that a UI of this program has started. The UI has a reference until onDragFinish, the host has one
@@ -45,8 +46,11 @@ typedef struct LnvUiDragPayload_ {
     LnvDragItems items;          /* as it is now; events get a copy of it, see lnv_uidrag_lend_ */
     LnvUiDragRanges_ *ranges;    /* of `items`, or NULL */
     bool follows;                /* the rows of a built-in list, wherever they go */
+    const struct LnvTreeModel *tree; /* they are nodes of it, and `items` has only their ids; NULL: a list */
+    bool given;                  /* onDrop has them: from here on it is the application that knows where they are */
     bool by_key;                 /* moved by a key, a button or a screen reader: there is no pointer, and no onDragFinish */
-    LnvVec keys;                 /* uint64_t: of the rows, to find them after LNV_LIST_CHANGE_RESET; empty: too many, or none */
+    LnvVec keys;                 /* uint64_t: of the rows, to find them after LNV_LIST_CHANGE_RESET; empty: too many, or none. Of a tree:
+                                  * all nodes that it began with */
     uint32_t shown;              /* badge: the number of things */
     /* A UI of this program has taken it from a drag of the system. */
     LnvDragAction dropped;
@@ -81,7 +85,8 @@ typedef struct LnvUiDropAsk_ {
 typedef struct LnvUiDropped_ {
     LnvDragAction action;        /* NONE: nothing, or there was no onDrop */
     bool on_source;
-    uint32_t row;                /* rows that change places in their list: where the first of them goes; else LNV_LIST_NO_INDEX */
+    uint32_t row;                /* rows that change places in their list: where the first of them goes (in a tree, among the children
+                                  * of the same parent); else LNV_LIST_NO_INDEX */
 } LnvUiDropped_;
 
 typedef enum LnvUiDragStage_ {
@@ -113,7 +118,6 @@ typedef struct LnvUiDrag_ {
     LnvNode long_press;          /* gets onLongPress if the finger is lifted without a move; id 0: nobody */
     LnvClickEventArgs press;
     LnvNode preview;             /* id 0: the source */
-    LnvNode row;                 /* the source is a tree, which does not say what is dragged: the child that was pressed */
     LnvVec2 hotspot;             /* in the preview at its own size */
     /* The row that was pressed, from the press on, not only from the beginning of the drag: the nodes of a table show other
      * rows when some have come or gone. */
@@ -163,6 +167,9 @@ typedef struct LnvUiDrag_ {
     LnvNode scroll_node;
     int64_t scroll_ns;
     double scroll_rest[2];       /* less than a pixel */
+    LnvNode spring_node;         /* the drag rests on something of this control that opens */
+    uint64_t spring_what;        /* 0: nothing */
+    int64_t spring_ns;           /* since then; INT64_MAX: it has opened */
 
     /* The types of another program. */
     LnvVec foreign_text;         /* char */
@@ -229,7 +236,7 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
 /* Scrolls what is below the pointer if that is near an edge. Runs handlers. */
 void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d);
 
-/* ui_reorder.c: the rows of ListView and TableView */
+/* ui_reorder.c: the rows of ListView, TableView and TreeView */
 const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n);
 /* `node` is a list whose model has changed, and that still has the old numbers: nobody knows which row is which. */
 bool lnv_uidrag_is_behind_(const LnvUi *ui, LnvNode node);
@@ -250,6 +257,8 @@ LnvNode lnv_uidrag_reorder_list_(LnvUi *ui, LnvNode hit, LnvVec2 pos);
 bool lnv_uidrag_is_reorder_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiNode_ *n);
 /* Fills in the key of a place in the list `n`. `place` belongs to an entry of `asks`, or to `landing`, and may change. */
 void lnv_uidrag_place_key_(LnvUi *ui, const LnvUiNode_ *n, LnvDropPlace *place);
+/* The model of the tree `node`; NULL: it is no tree, or has none. */
+const struct LnvTreeModel *lnv_uidrag_tree_of_(const LnvUi *ui, LnvNode node);
 /* What is dragged is also at `pos` of the viewport, where `child` of its list or tree is. */
 bool lnv_uidrag_shares_(const LnvUi *ui, const LnvUiDragPayload_ *p, LnvVec2 pos, LnvNode child);
 /* `row` of the list `n` is one of those in `p`. */
@@ -259,10 +268,16 @@ uint32_t lnv_uidrag_row_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRow
 /* The place for a drop at `at`. false: not between these rows, or on them. */
 bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiDragPayload_ *p,
                             LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark);
-/* Whether all rows would be where they are. */
-bool lnv_uidrag_stays_(const LnvUiDragPayload_ *p, const LnvDropPlace *place);
+/* Whether all rows, which are some of `n`, would be where they are. */
+bool lnv_uidrag_stays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvDropPlace *place);
 void lnv_uidrag_set_ranges_(LnvUiDragPayload_ *p, LnvUiDragRanges_ *ranges);
-LnvResult lnv_uidrag_make_ranges_(const LnvAllocator *alloc, const LnvListRange *ranges, uint32_t count, LnvUiDragRanges_ **out);
+void lnv_uidrag_release_ranges_(LnvUiDragRanges_ *ranges); /* or NULL */
+/* What `items` of the control `n` have; NULL: neither ranges nor nodes of a tree. */
+LnvResult lnv_uidrag_make_ranges_(const LnvUi *ui, const LnvUiNode_ *n, const LnvDragItems *items, LnvUiDragRanges_ **out);
+/* What opens when a drag rests on it: the nearest around the pointer. Opening runs code of the application. */
+void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d);
+/* Where the picture of `row` is in the control. */
+LnvVec2 lnv_uidrag_origin_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, uint32_t row);
 void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row);
 void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
 bool lnv_uidrag_hook_has_row_(const LnvUi *ui, uint32_t row);
@@ -274,8 +289,8 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d);
 void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d);
 /* Tells users of a screen reader: `text` is LNV_UI_STR_*. */
 void lnv_uidrag_say_(LnvUi *ui, LnvNode node, uint32_t text, uint32_t a, uint32_t b);
-/* The first of `items` when they are dropped in front of row `to`. */
-uint32_t lnv_uidrag_new_row_(const LnvDragItems *items, uint32_t to);
+/* The number of the first row of `p`, which are some of `n`, when they are dropped at `place` between rows. */
+uint32_t lnv_uidrag_new_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvDropPlace *place);
 /* The rows of `list` have been dropped, the first one at `row` if the application has done what it was told: says so, and shows the first
  * one, or the `last`. */
 void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last);

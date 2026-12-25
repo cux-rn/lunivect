@@ -3011,7 +3011,7 @@ static LnvResult lnv_wtb_rows_make_(LnvUi *ui, LnvNode table_view, uint32_t row,
         part.rect = lnv_rect(x + pad, 0.0f, fmaxf(0.0f, w - pad * 2.0f), row_h);
         x += w;
         r = lnv_vec_reserve(out, out->count + 1u);
-        if (r == LNV_OK) r = st->delegate.create_cell(ui, part.tag, st->delegate.user, &part.node);
+        if (r == LNV_OK) r = st->delegate.create_cell(ui, (uint32_t)part.tag, st->delegate.user, &part.node);
         if (r != LNV_OK || part.node.id == 0u) break;
         n = lnv_ui_get_node_(ui, table_view);
         if (n != NULL) st = (LnvUiTableViewState_ *)n->widget_state;
@@ -3020,7 +3020,7 @@ static LnvResult lnv_wtb_rows_make_(LnvUi *ui, LnvNode table_view, uint32_t row,
             return n == NULL ? LNV_ERR_STALE_HANDLE : LNV_ERR_PRECONDITION;
         }
         (void)lnv_vec_push(out, &part);
-        if (st->delegate.bind_cell != NULL) st->delegate.bind_cell(ui, part.node, st->model, row, part.tag, st->delegate.user);
+        if (st->delegate.bind_cell != NULL) st->delegate.bind_cell(ui, part.node, st->model, row, (uint32_t)part.tag, st->delegate.user);
         n = lnv_ui_get_node_(ui, table_view);
         if (n == NULL) return LNV_ERR_STALE_HANDLE;
         st = (LnvUiTableViewState_ *)n->widget_state;
@@ -3040,7 +3040,7 @@ static void lnv_wtb_rows_unmake_(LnvUi *ui, LnvNode table_view, const LnvUiRowPa
     LnvUiTableViewState_ *st = n != NULL ? (LnvUiTableViewState_ *)n->widget_state : NULL;
     if (st != NULL && st->has_delegate && st->delegate.unbind_cell != NULL) {
         st->unbinding++;
-        st->delegate.unbind_cell(ui, part->node, part->tag, st->delegate.user);
+        st->delegate.unbind_cell(ui, part->node, (uint32_t)part->tag, st->delegate.user);
         if (lnv_ui_get_node_(ui, table_view) != NULL) st->unbinding--;
     }
     (void)lnv_node_destroy(ui, part->node);
@@ -3048,7 +3048,8 @@ static void lnv_wtb_rows_unmake_(LnvUi *ui, LnvNode table_view, const LnvUiRowPa
 
 const LnvUiRowsHooks_ lnv_uidrag_rows_table_view_ = {
     lnv_wtb_rows_info_, lnv_wtb_rows_selected_, lnv_wtb_rows_is_selected_, lnv_wtb_rows_at_, lnv_wtb_rows_of_node_,
-    lnv_wtb_rows_rect_, lnv_wtb_rows_show_,     lnv_wtb_rows_make_,        lnv_wtb_rows_unmake_
+    lnv_wtb_rows_rect_, lnv_wtb_rows_show_,     lnv_wtb_rows_make_,        lnv_wtb_rows_unmake_,
+    NULL, NULL, NULL, NULL
 };
 
 static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {

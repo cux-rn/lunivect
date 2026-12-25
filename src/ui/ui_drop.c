@@ -177,6 +177,7 @@ void lnv_uidrag_enter_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *content, Lnv
     d->types = d->foreign;
     d->type_count = 0u;
     d->scroll_node.id = 0u;
+    d->spring_what = 0u;
     if (content != NULL) {
         content->refs++;
         content->over = ui;
@@ -386,8 +387,7 @@ static uint32_t lnv_uidrag_dragged_part_(const LnvUi *ui, const LnvUiDrag_ *d, c
     if (shown && preview < len) return preview + 1u;
     if (source == len || source == 0u) return 0u;
     if (p->items.count > 0u) return lnv_uidrag_shares_(ui, p, d->pos, chain[source - 1u]) ? source : 0u;
-    if (shown && d->row.id == 0u) return 0u; /* the picture of a row can be a part of it */
-    return d->row.id == 0u || chain[source - 1u].id == d->row.id ? source : 0u;
+    return shown ? 0u : source; /* the picture of a row can be a part of it */
 }
 
 bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
@@ -632,8 +632,9 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
         a.local_type = p->local_type;
         a.local = p->local;
         done.on_source = p->ui == ui && p->source.id == ask.node.id;
-        if (ask.place.where == LNV_DROP_BEFORE && lnv_uidrag_is_reorder_(ui, p, n)) done.row = lnv_uidrag_new_row_(&p->items, ask.place.index);
+        if (ask.place.where == LNV_DROP_BEFORE && lnv_uidrag_is_reorder_(ui, p, n)) done.row = lnv_uidrag_new_row_(ui, n, p, &ask.place);
         items = lnv_uidrag_lend_(p);
+        p->given = true;
     } else {
         a.result = in->result;
         if (a.result == LNV_OK) {
@@ -746,4 +747,35 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
         cur = n->parent;
     }
     d->scroll_node.id = 0u;
+}
+
+/* ==== What opens under a drag that rests ===================================================== */
+
+void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d)
+{
+    int64_t now = lnv_uidrag_now_(ui);
+    LnvNode cur = { 0u };
+    uint32_t guard = 0u, serial = d->over_serial;
+    const LnvUiRowsHooks_ *rows = NULL;
+    uint64_t what = 0u;
+    if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
+        cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
+        if (d->over_serial != serial) return; /* ended in there */
+    }
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+        rows = lnv_uidrag_rows_(ui, n);
+        if (n == NULL) break;
+        if (rows != NULL && rows->closed != NULL) what = rows->closed(ui, n, lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos)));
+        if (what != 0u) break;
+        cur = n->parent;
+    }
+    if (what != d->spring_what || cur.id != d->spring_node.id) {
+        d->spring_what = what;
+        d->spring_node = cur;
+        d->spring_ns = now;
+    } else if (what != 0u && d->spring_ns != INT64_MAX && now - d->spring_ns >= LNV_UIDRAG_DWELL_NS_) {
+        d->spring_ns = INT64_MAX;
+        rows->open(ui, cur, what);
+    }
 }

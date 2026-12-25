@@ -9,15 +9,6 @@
 #include <math.h>
 #include <string.h>
 
-typedef struct LnvWtvRow_ {
-    uint64_t node_id;
-    uint32_t depth;
-    uint32_t pos_in_set; /* 1-based index among siblings under the same parent */
-    uint32_t set_size;   /* total sibling count under the same parent */
-    bool has_children;
-    bool expanded;
-} LnvWtvRow_;
-
 typedef struct LnvWtvPoolSlot_ {
     uint32_t view_type;
     LnvNode node;
@@ -74,6 +65,7 @@ typedef struct LnvUiTreeViewState_ {
     bool never_rests_logged; /* said once per tree (lnv_wtv_rebuild_) */
     bool sb_visible;
     bool sb_overlay;
+    bool single_on_release; /* pressed on one of several that are selected: only that one, if nobody drags */
     uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
 } LnvUiTreeViewState_;
 
@@ -219,6 +211,7 @@ static LnvResult lnv_wtv_select_range_(LnvUi *ui, LnvNode tree_view, LnvUiTreeVi
     LnvHashMapU64 next;
     LnvResult r;
     if (hi >= st->row_count) return LNV_ERR_INVALID_ARGUMENT;
+    st->single_on_release = false;
     lnv_hashmap_u64_init(&next, ui->alloc);
     for (i = lo; i <= hi; ++i) {
         r = lnv_hashmap_u64_set(&next, st->rows[i].node_id, 1ull);
@@ -240,6 +233,7 @@ static LnvResult lnv_wtv_toggle_selected_(LnvUi *ui, LnvNode tree_view, LnvUiTre
 {
     uint64_t dummy = 0ull;
     if (node_id == LNV_TREE_ROOT_ID) return LNV_ERR_INVALID_ARGUMENT;
+    st->single_on_release = false;
     if (lnv_hashmap_u64_get(&st->selected_set, node_id, &dummy)) {
         (void)lnv_hashmap_u64_remove(&st->selected_set, node_id, &dummy);
         if (st->primary_selected == node_id) {
@@ -256,6 +250,18 @@ static LnvResult lnv_wtv_toggle_selected_(LnvUi *ui, LnvNode tree_view, LnvUiTre
     lnv_wtv_emit_selection_change_(ui, tree_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     return LNV_OK;
+}
+
+/* `node_id` has been pressed without a key. If it is selected with others, these stay until the button is up: the user may want to
+ * drag them. false: it is not selected. */
+static bool lnv_wtv_press_selected_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st, uint64_t node_id)
+{
+    uint64_t dummy = 0ull;
+    if (!lnv_hashmap_u64_get(&st->selected_set, node_id, &dummy)) return false;
+    st->primary_selected = node_id;
+    st->single_on_release = true;
+    lnv_ui_mark_node_dirty_handle_(ui, tree_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    return true;
 }
 
 static LnvResult lnv_wtv_resolve_(const LnvUi *ui, LnvNode node, LnvUiTreeViewState_ **out_st,
@@ -510,12 +516,24 @@ static void lnv_wtv_free_rows_(const LnvAllocator *alloc, LnvWtvRow_ *rows, uint
     if (rows != NULL) lnv_free(alloc, rows, (size_t)cap * sizeof(LnvWtvRow_), LNV_ALIGNOF(LnvWtvRow_));
 }
 
+/* Nodes that are being dragged are in other rows now. */
+static void lnv_wtv_rows_changed_(LnvUi *ui, const LnvUiTreeViewState_ *st)
+{
+    if (ui->drag != NULL) {
+        LnvListChange change;
+        memset(&change, 0, sizeof(change));
+        change.kind = LNV_LIST_CHANGE_RESET;
+        ui->drag->hooks->rows_changed(ui, st->self_node, &change);
+    }
+}
+
 /* Reads all rows from the model, which can change meanwhile (one that loads its nodes when it is asked for them), or be
  * given up for another one. Then it is read again; if that finds no end, `tree_dirty` stays for the next update.
  * `atomic`: after an error the rows are as before. */
 static LnvResult lnv_wtv_rebuild_(LnvUi *ui, LnvUiTreeViewState_ *st, bool atomic)
 {
     LnvResult r = LNV_OK;
+    bool changed = false;
     uint32_t tries;
     for (tries = 0u; tries < 4u; ++tries) {
         LnvWtvRow_ *next = NULL;
@@ -528,17 +546,19 @@ static LnvResult lnv_wtv_rebuild_(LnvUi *ui, LnvUiTreeViewState_ *st, bool atomi
         if (st->model != model || r == LNV_ERR_OUT_OF_MEMORY || (atomic && r != LNV_OK)) {
             lnv_wtv_free_rows_(ui->alloc, next, next_cap);
             st->tree_dirty = true;
-            if (st->model == model) return r;
+            if (st->model == model) break;
         } else {
             lnv_wtv_free_rows_(ui->alloc, st->rows, st->row_cap);
             st->rows = next;
             st->row_count = next_count;
             st->row_cap = next_cap;
             st->struct_version++;
+            changed = true;
         }
-        if (!st->tree_dirty) return r;
+        if (!st->tree_dirty) break;
     }
-    if (!st->never_rests_logged) {
+    if (changed) lnv_wtv_rows_changed_(ui, st);
+    if (tries == 4u && !st->never_rests_logged) {
         st->never_rests_logged = true;
         LNV_LOG_WARNF(ui->ctx, "ui", "TreeView: the model has said %u times running that it changed while it was read; it may only "
                       "do so when something has changed, or the UI is drawn all the time", (unsigned)tries);
@@ -885,8 +905,7 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             LnvWtvPoolSlot_ *slot = &st->pool[sidx];
             LnvUiNode_ *in;
             bool is_rtl = (n->layout_cache.direction == 2u);
-            const float disc_gutter = 20.0f;
-            float lead_off = 6.0f + (float)rw.depth * indent + disc_gutter;
+            float lead_off = LNV_W_TREE_LEAD_ + (float)rw.depth * indent + LNV_W_TREE_ARROW_;
             float x_off = is_rtl ? rows.x : (rows.x + lead_off);
             float y_off = rows.y + (float)i * item_ext - scroll_y;
             float w = fmaxf(0.0f, rows.w - lead_off - lnv_wtv_bar_space_(st));
@@ -935,6 +954,8 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                     return;
                 }
             }
+            in = lnv_ui_get_node_(self->ui, item_node);
+            if (in != NULL) lnv_uiev_set_managed_state_(self->ui, in, LNV_STATE_DRAGGED, lnv_uiev_row_dragged_(self->ui, self->node, i));
             (void)lnv_uistyle_reconcile_node_ext_(self->ui, item_node);
             in = lnv_ui_get_node_(self->ui, item_node);
             if (in != NULL) {
@@ -1044,7 +1065,9 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 float ix = is_rtl ? (right - 6.0f - (float)rw->depth * indent - 16.0f)
                                   : (cr.x + 8.0f + (float)rw->depth * indent);
                 LnvRect ibox = lnv_rect(ix, ry + (item_ext - 12.0f) * 0.5f, 12.0f, 12.0f);
-                lnv_ui_icon_draw_(self->ui, canvas, iname, ibox, is_sel ? accent_c : icon_col);
+                LnvColor8 ink = is_sel ? accent_c : icon_col;
+                if (lnv_uiev_row_dragged_(self->ui, self->node, i)) ink = lnv_w_color_with_alpha_(ink, self->ui->drag->source_opacity);
+                lnv_ui_icon_draw_(self->ui, canvas, iname, ibox, ink);
             }
         }
         lnv_canvas_pop(canvas);
@@ -1134,6 +1157,18 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return false;
     }
 
+    if (st->single_on_release && event->input != NULL &&
+        (event->type == LNV_UI_EVENT_POINTER_CANCEL ||
+         (event->type == LNV_UI_EVENT_POINTER_UP && (event->input->u.pointer.button == LNV_BUTTON_LEFT ||
+                                                     event->input->u.pointer.button == LNV_BUTTON_NONE)))) {
+        st->single_on_release = false; /* a drag cancels the press, and leaves the nodes selected */
+        if (event->type == LNV_UI_EVENT_POINTER_UP && lnv_wtv_find_visible_(st, st->primary_selected) >= 0 &&
+            lnv_wtv_selection_mode_(self->ui, n) == 2u) {
+            (void)lnv_tree_view_select_node(self->ui, self->node, st->primary_selected, true);
+        }
+        return false;
+    }
+
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT && st->row_count > 0u) {
         LnvRect local_b = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
@@ -1145,6 +1180,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_SCROLL_OFFSET);
         double raw_row;
         uint32_t row_idx;
+        st->single_on_release = false;
         if (!isfinite(event->position.x) || !isfinite(event->position.y)) return false;
         if (event->position.x < rows.x || event->position.x >= rows.x + rows.w ||
             event->position.y < cr.y || event->position.y >= cr.y + cr.h) {
@@ -1172,9 +1208,9 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             uint64_t orig_model_gen = st->model_gen;
             bool is_rtl = (n->layout_cache.direction == 2u);
             float ptx = event->position.x;
-            float gx0 = is_rtl ? (rows.x + rows.w - lnv_wtv_bar_space_(st) - 6.0f - (float)rw->depth * indent - 20.0f)
-                               : (rows.x + 6.0f + (float)rw->depth * indent);
-            bool want_toggle = rw->has_children && (ptx >= gx0 && ptx < gx0 + 20.0f);
+            float gx0 = is_rtl ? (rows.x + rows.w - lnv_wtv_bar_space_(st) - LNV_W_TREE_LEAD_ - (float)rw->depth * indent - LNV_W_TREE_ARROW_)
+                               : (rows.x + LNV_W_TREE_LEAD_ + (float)rw->depth * indent);
+            bool want_toggle = rw->has_children && (ptx >= gx0 && ptx < gx0 + LNV_W_TREE_ARROW_);
             bool was_expanded = rw->expanded;
             bool shift = (event->input->u.pointer.mods & LNV_MOD_SHIFT) != 0u;
             bool ctrl = (event->input->u.pointer.mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) != 0u;
@@ -1192,6 +1228,11 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             }
             pos = lnv_wtv_find_visible_(st_cur, target_id);
             if (pos < 0) return true;
+            (void)lnv_uiev_can_reorder_(self->ui, n_cur); /* tells the application if it has forgotten something */
+            if (sel_mode == 2u && !shift && !ctrl && !want_toggle && event->input->u.pointer.pointer_type != LNV_POINTER_TOUCH &&
+                lnv_hashmap_u64_count(&st_cur->selected_set) > 1u && lnv_wtv_press_selected_(self->ui, self->node, st_cur, target_id)) {
+                return true;
+            }
 
             if (sel_mode == 2u && shift && st_cur->anchor_node_id != 0ull) {
                 int32_t anc_pos = lnv_wtv_find_visible_(st_cur, st_cur->anchor_node_id);
@@ -1235,6 +1276,13 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         bool moved = false;
         if (idx < 0) idx = 0;
 
+        /* With Alt the nodes themselves move: among their brothers and sisters, or one level further in or out. */
+        if ((mods & LNV_MOD_ALT) != 0u && !shift && !ctrl &&
+            (k == LNV_KEY_DOWN || k == LNV_KEY_UP || k == LNV_KEY_LEFT || k == LNV_KEY_RIGHT) && lnv_uiev_can_reorder_(self->ui, n)) {
+            (void)self->ui->drag->hooks->move_rows(self->ui, self->node, LNV_LIST_NO_INDEX,
+                                                   k == LNV_KEY_DOWN || k == LNV_KEY_RIGHT ? 1 : -1, k == LNV_KEY_LEFT || k == LNV_KEY_RIGHT);
+            return true;
+        }
         if (k == LNV_KEY_DOWN) {
             target_idx = ((uint32_t)idx + 1u < st->row_count) ? (idx + 1) : idx;
             moved = true;
@@ -1431,6 +1479,7 @@ static LnvResult lnv_wtv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         if (rw->has_children) {
             io_info->base.actions |= rw->expanded ? LNV_SEM_ACTION_COLLAPSE : LNV_SEM_ACTION_EXPAND;
         }
+        if (lnv_uiev_can_reorder_(self->ui, n)) io_info->base.actions |= LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD;
         if (n->layout.has_arranged) {
             LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
             LnvRect cr = lnv_wtv_rows_rect_(self->ui, n, wb);
@@ -1469,6 +1518,9 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     idx = sub_id - 1u;
     if (idx >= st->row_count || st->rows == NULL) return LNV_ERR_NOT_FOUND;
     nid = st->rows[idx].node_id;
+    if ((action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) && lnv_uiev_can_reorder_(self->ui, n)) {
+        return self->ui->drag->hooks->move_rows(self->ui, self->node, idx, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1, false);
+    }
     if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
         lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, idx);
         return lnv_ui_get_node_(self->ui, self->node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
@@ -1533,6 +1585,174 @@ static uint32_t lnv_wtv_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     return (uint32_t)raw + 1u;
 }
 
+/* ==== Rows for ui_reorder.c ================================================================== */
+
+static void lnv_wtv_drag_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ *out)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    LnvRect box = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+    LnvRect view = lnv_w_content_rect_(n, box), rows = lnv_wtv_rows_rect_(ui, n, box);
+    int32_t focused = st->primary_selected != 0ull ? lnv_wtv_find_visible_(st, st->primary_selected) : -1;
+    out->tree = st->model;
+    out->nodes = st->rows;
+    out->count = st->row_count;
+    out->ahead = st->tree_dirty;
+    out->across = 1u;
+    out->mode = lnv_wtv_selection_mode_(ui, n);
+    out->focused = focused >= 0 ? (uint32_t)focused : LNV_LIST_NO_INDEX;
+    out->area = lnv_rect(rows.x, view.y, fmaxf(0.0f, rows.w - lnv_wtv_bar_space_(st)), view.h);
+    out->indent = lnv_wtv_float_prop_(ui, n, LNV_PROP_INDENT, 18.0f);
+}
+
+static LnvResult lnv_wtv_drag_selected_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec *out)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    LnvUiListRange_ one;
+    LnvResult r = LNV_OK;
+    uint64_t dummy = 0ull;
+    uint32_t i;
+    (void)ui;
+    for (i = 0u; r == LNV_OK && i < st->row_count; ++i) {
+        one.start = one.end = i;
+        if (lnv_hashmap_u64_get(&st->selected_set, st->rows[i].node_id, &dummy)) r = lnv_vec_push(out, &one);
+    }
+    return r;
+}
+
+static bool lnv_wtv_drag_is_selected_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    uint64_t dummy = 0ull;
+    (void)ui;
+    return row < st->row_count && lnv_hashmap_u64_get(&st->selected_set, st->rows[row].node_id, &dummy);
+}
+
+static LnvRect lnv_wtv_drag_rect_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    LnvRect rows = lnv_wtv_rows_rect_(ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+    return lnv_rect(rows.x, rows.y + (float)row * item_ext - lnv_wtv_scroll_y_(ui, n), fmaxf(0.0f, rows.w - lnv_wtv_bar_space_(st)), item_ext);
+}
+
+static uint32_t lnv_wtv_drag_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 point)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    LnvRect first = lnv_wtv_drag_rect_(ui, n, 0u);
+    double raw = floor(((double)point.y - (double)first.y) / (double)first.h);
+    if (raw < 0.0) raw = 0.0;
+    return raw < (double)st->row_count ? (uint32_t)raw : st->row_count;
+}
+
+static uint32_t lnv_wtv_drag_of_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode node)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    const LnvUiNode_ *c;
+    uint32_t guard = 0u, i;
+    while ((c = lnv_ui_get_node_(ui, node)) != NULL && c->parent.id != n->self_handle.id && guard++ <= LNV_UI_MAX_DEPTH) {
+        node = c->parent;
+    }
+    for (i = 0u; i < st->pool_count; ++i) {
+        if (st->pool[i].in_use && st->pool[i].node.id == node.id) return (uint32_t)lnv_wtv_find_visible_(st, st->pool[i].bound_id);
+    }
+    return LNV_LIST_NO_INDEX;
+}
+
+static void lnv_wtv_drag_show_(LnvUi *ui, LnvNode tree_view, uint32_t row)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, tree_view);
+    if (n != NULL) lnv_wtv_ensure_row_visible_(ui, tree_view, (LnvUiTreeViewState_ *)n->widget_state, n, row);
+}
+
+static LnvResult lnv_wtv_drag_make_(LnvUi *ui, LnvNode tree_view, uint32_t row, float width, LnvVec *out, LnvVec2 *out_size)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, tree_view);
+    LnvUiTreeViewState_ *st = n != NULL ? (LnvUiTreeViewState_ *)n->widget_state : NULL;
+    LnvUiRowPart_ part;
+    LnvWtvRow_ rw;
+    uint64_t ver;
+    uint32_t view_type = 0u;
+    LnvResult r;
+    if (st == NULL || !st->has_delegate || st->delegate.create_item == NULL || row >= st->row_count) return LNV_ERR_PRECONDITION;
+    rw = st->rows[row];
+    ver = st->struct_version;
+    memset(&part, 0, sizeof(part));
+    part.rect = lnv_wtv_drag_rect_(ui, n, row);
+    part.rect.x = part.rect.y = 0.0f;
+    part.rect.w -= LNV_W_TREE_LEAD_ + (float)rw.depth * lnv_wtv_float_prop_(ui, n, LNV_PROP_INDENT, 18.0f) + LNV_W_TREE_ARROW_;
+    part.rect.w = fmaxf(0.0f, fminf(part.rect.w, width));
+    part.centred = true;
+    part.tag = rw.node_id;
+    *out_size = lnv_vec2(part.rect.w, part.rect.h);
+    if (st->model->vtbl->item_view_type != NULL) view_type = st->model->vtbl->item_view_type(st->model, rw.node_id);
+    r = lnv_vec_reserve(out, out->count + 1u);
+    n = lnv_ui_get_node_(ui, tree_view);
+    if (r != LNV_OK || n == NULL || st->struct_version != ver) return r != LNV_OK ? r : LNV_ERR_PRECONDITION; /* the next update tries again */
+    r = st->delegate.create_item(ui, view_type, st->delegate.user, &part.node);
+    if (r != LNV_OK || part.node.id == 0u) return r;
+    if (lnv_ui_get_node_(ui, tree_view) == NULL || st->struct_version != ver) {
+        (void)lnv_node_destroy(ui, part.node); /* another delegate, which there can be now, must not get it back */
+        return LNV_ERR_PRECONDITION;
+    }
+    (void)lnv_vec_push(out, &part);
+    if (st->delegate.bind_item != NULL) {
+        st->delegate.bind_item(ui, part.node, st->model, rw.node_id, rw.depth, rw.expanded, rw.has_children, st->delegate.user);
+    }
+    return LNV_OK;
+}
+
+static void lnv_wtv_drag_unmake_(LnvUi *ui, LnvNode tree_view, const LnvUiRowPart_ *part)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, tree_view);
+    const LnvUiTreeViewState_ *st = n != NULL ? (const LnvUiTreeViewState_ *)n->widget_state : NULL;
+    if (st != NULL && st->has_delegate && st->delegate.unbind_item != NULL) {
+        st->delegate.unbind_item(ui, part->node, part->tag, st->delegate.user);
+    }
+    (void)lnv_node_destroy(ui, part->node);
+}
+
+/* The arrow that opens and closes a node. */
+static bool lnv_wtv_drag_button_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row, LnvVec2 point)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    LnvRect r = lnv_wtv_drag_rect_(ui, n, row);
+    float x = n->layout_cache.direction == 2u ? r.x + r.w - point.x : point.x - r.x;
+    x -= LNV_W_TREE_LEAD_ + (float)st->rows[row].depth * lnv_wtv_float_prop_(ui, n, LNV_PROP_INDENT, 18.0f);
+    return st->rows[row].has_children && x >= 0.0f && x < LNV_W_TREE_ARROW_;
+}
+
+static void lnv_wtv_drag_read_(LnvUi *ui, LnvNode tree_view, bool again)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, tree_view);
+    LnvUiTreeViewState_ *st = n != NULL ? (LnvUiTreeViewState_ *)n->widget_state : NULL;
+    if (st == NULL || lnv_ui_begin_call_(ui) != LNV_OK) return;
+    if (again) st->tree_dirty = true;
+    (void)lnv_wtv_rows_are_there_(ui, st);
+    ui->callback_depth--; /* the caller has nodes in hand: what is destroyed goes later */
+}
+
+static uint64_t lnv_wtv_drag_closed_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 point)
+{
+    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
+    uint32_t row = lnv_wtv_drag_at_(ui, n, point);
+    if (row >= st->row_count || !st->rows[row].has_children || st->rows[row].expanded ||
+        lnv_uiev_row_dragged_(ui, n->self_handle, row)) {
+        return 0u;
+    }
+    return st->rows[row].node_id;
+}
+
+static void lnv_wtv_drag_open_(LnvUi *ui, LnvNode tree_view, uint64_t what)
+{
+    if (what != LNV_TREE_ROOT_ID) (void)lnv_tree_view_expand(ui, tree_view, what);
+}
+
+const LnvUiRowsHooks_ lnv_uidrag_rows_tree_view_ = {
+    lnv_wtv_drag_info_, lnv_wtv_drag_selected_, lnv_wtv_drag_is_selected_, lnv_wtv_drag_at_,     lnv_wtv_drag_of_node_,
+    lnv_wtv_drag_rect_, lnv_wtv_drag_show_,     lnv_wtv_drag_make_,        lnv_wtv_drag_unmake_,
+    lnv_wtv_drag_button_, lnv_wtv_drag_read_,   lnv_wtv_drag_closed_,      lnv_wtv_drag_open_
+};
+
 /* ==== Public C API (ui_pro.h) ================================================================ */
 
 static LnvResult lnv_wtv_set_model_(LnvUi *ui, LnvNode tree_view, LnvTreeModel *model)
@@ -1565,6 +1785,8 @@ static LnvResult lnv_wtv_set_model_(LnvUi *ui, LnvNode tree_view, LnvTreeModel *
     st->model_gen++;
     st->struct_version++;
     st->row_count = 0u; /* those of the old model, which must not stay if there is no memory for the others */
+    st->single_on_release = false;
+    if (ui->drag != NULL) ui->drag->hooks->rows_changed(ui, tree_view, NULL);
     r = lnv_wtv_rebuild_all_(ui, st);
     lnv_ui_mark_node_dirty_handle_(ui, tree_view,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
@@ -1586,6 +1808,7 @@ static LnvResult lnv_wtv_set_delegate_(LnvUi *ui, LnvNode tree_view, const LnvTr
     LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_set_delegate", &st, &n);
     if (r != LNV_OK) return r;
     if (delegate != NULL && delegate->size < sizeof(LnvTreeViewDelegate)) return LNV_ERR_INVALID_ARGUMENT;
+    if (ui->drag != NULL) ui->drag->hooks->rows_unmake(ui, tree_view);
     lnv_wtv_destroy_pool_(ui, st);
     n = lnv_ui_get_node_(ui, tree_view);
     if (n == NULL || n->widget_state == NULL) return LNV_ERR_STALE_HANDLE;
@@ -1690,6 +1913,7 @@ static LnvResult lnv_wtv_expand_(LnvUi *ui, LnvNode tree_view, uint64_t node_id)
             }
             if (!st->tree_dirty) st->rows[pos].expanded = true;
             st->struct_version++;
+            lnv_wtv_rows_changed_(ui, st);
             if (sub != NULL) {
                 lnv_free(ui->alloc, sub, (size_t)sub_cap * sizeof(LnvWtvRow_), LNV_ALIGNOF(LnvWtvRow_));
             }
@@ -1736,6 +1960,7 @@ static LnvResult lnv_wtv_collapse_(LnvUi *ui, LnvNode tree_view, uint64_t node_i
                 st->row_count -= rem;
             }
             st->rows[pos].expanded = false;
+            lnv_wtv_rows_changed_(ui, st);
         }
     }
     lnv_ui_mark_node_dirty_handle_(ui, tree_view,
@@ -1811,6 +2036,7 @@ static LnvResult lnv_wtv_select_node_(LnvUi *ui, LnvNode tree_view, uint64_t nod
     const LnvUiNode_ *n = NULL;
     LnvResult r = lnv_wtv_resolve_mutable_(ui, tree_view, "lnv_tree_view_select_node", &st, &n);
     if (r != LNV_OK) return r;
+    st->single_on_release = false; /* while a node is pressed as well: what the application or a key selects counts */
     if (clear_others) {
         if (node_id != LNV_TREE_ROOT_ID) {
             LnvHashMapU64 next;
