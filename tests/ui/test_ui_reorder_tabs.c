@@ -44,6 +44,7 @@ struct TbUi {
     uint32_t errors, warnings;
     char said[128];
     uint32_t drops;
+    uint32_t structures;                /* how often a reader has heard that the tabs are others now */
     bool moves;                         /* onDrop moves the page */
     bool no_memory;                     /* a frame may fail for that */
     LnvDragAction answer;               /* 0xFF: does not answer */
@@ -264,6 +265,7 @@ static void tb_heard(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, 
     LNV_UNUSED(ui);
     for (i = 0u; i < count; ++i) {
         if (events[i].kind == LNV_SEM_EVENT_LIVE_REGION) (void)snprintf(f->said, sizeof(f->said), "%s", events[i].announcement);
+        if (events[i].kind == LNV_SEM_EVENT_STRUCTURE_CHANGED && events[i].id.node.id == f->tabs.id) f->structures++;
     }
 }
 
@@ -423,10 +425,12 @@ static void test_tabs_page_in_view_stays(void)
         LNV_CHECK((lnv_ui_get_node_(f.ui, popup)->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u);
         f.len = 0u;
         f.errors = 0u;
+        f.structures = 0u;
         tb_move(&f, cases[i].page, cases[i].before);
         TB_EXPECT(&f, cases[i].heard); /* once, and with everything in its place */
         TB_IS(&f, cases[i].want);
         tb_step(&f, 25);
+        LNV_CHECK((f.structures > 0u) == (strcmp(cases[i].want, cases[i].pages) != 0));
         LNV_CHECK_EQ_INT(tb_seen(&f), seen);
         LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, field.id);
         LNV_CHECK_NEAR(lnv_node_get_float(f.ui, page, LNV_PROP_OPACITY), 0.625f, 0.01f);
@@ -689,6 +693,35 @@ static void test_tabs_other_containers_as_before(void)
     LNV_CHECK_EQ_U64(lnv_node_first_child(f.ui, row).id, kid[1].id);
     LNV_CHECK_EQ_U64(lnv_node_last_child(f.ui, row).id, kid[0].id);
     LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, kid[1].id);
+    tb_close(&f);
+}
+
+static void tb_count_change(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    tb_log((TbUi *)user, "changed");
+}
+
+/* Nobody has seen a page yet: the numbers are what the application has said. */
+static void test_tabs_move_before_the_first_layout(void)
+{
+    TbUi f;
+    LnvNode tabs, page[3];
+    uint32_t i;
+    if (!tb_open(&f, "a", false)) return;
+    tabs = tb_child(&f, f.board, LNV_WIDGET_TAB_VIEW, 200.0f, 100.0f);
+    LNV_CHECK_OK(lnv_node_on(f.ui, tabs, LNV_UI_EVENT_TAB_CHANGE, 0u, tb_count_change, &f, NULL));
+    for (i = 0u; i < 3u; ++i) page[i] = tb_child(&f, tabs, LNV_WIDGET_PANEL, 50.0f, 50.0f);
+    LNV_CHECK_OK(lnv_node_insert_before(f.ui, tabs, page[2], page[0]));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX), 0);
+    tb_step(&f, 16);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX), 0);
+    TB_EXPECT(&f, "");
+    /* Now one has been seen. */
+    LNV_CHECK_OK(lnv_node_insert_before(f.ui, tabs, page[0], page[2]));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX), 1);
+    TB_EXPECT(&f, "changed");
     tb_close(&f);
 }
 
@@ -1511,6 +1544,23 @@ static void test_tabs_changes_while_dragging(void)
     tb_close(&f);
 }
 
+/* The end is still the end when a page comes in there at the last moment. */
+static void tb_do_append(TbUi *f) { LNV_CHECK_OK(lnv_node_append(f->ui, f->tabs, tb_make_page(f, 'F'))); }
+
+static void test_tabs_end_stays_the_end(void)
+{
+    TbUi f;
+    if (!tb_open_drag(&f, "aBC")) return;
+    tb_lift(&f, 'A', 0u);
+    tb_to(&f, 185.0f, 16.0f);
+    f.len = 0u;
+    f.hook[TB_IN_OVER] = tb_do_append;
+    tb_up(&f, 184.0f, 16.0f);
+    TB_EXPECT(&f, "over(3 A) drop(4 A) 0>3 BCFa finish(move)");
+    TB_IS(&f, "BCFa");
+    tb_close(&f);
+}
+
 /* The tabs of a page that has a list, or a TabView, of its own. */
 static void test_tabs_in_pages(void)
 {
@@ -1652,6 +1702,7 @@ static void test_tabs_at_random(void)
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
+    { "ui.tabs.move_before_the_first_layout", test_tabs_move_before_the_first_layout },
     { "ui.tabs.pages_change_with_the_focus", test_tabs_pages_change_with_the_focus },
     { "ui.tabs.move_with_a_binding", test_tabs_move_with_a_binding },
     { "ui.tabs.move_and_the_application", test_tabs_move_and_the_application },
@@ -1671,6 +1722,7 @@ LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.reorder.tabs_not_switched_on", test_tabs_not_switched_on },
     { "ui.reorder.tabs_changes_in_handlers", test_tabs_changes_in_handlers },
     { "ui.reorder.tabs_changes_while_dragging", test_tabs_changes_while_dragging },
+    { "ui.reorder.tabs_end_stays_the_end", test_tabs_end_stays_the_end },
     { "ui.reorder.tabs_in_pages", test_tabs_in_pages },
     { "ui.reorder.tabs_out_of_memory", test_tabs_out_of_memory },
     { "ui.reorder.tabs_at_random", test_tabs_at_random },

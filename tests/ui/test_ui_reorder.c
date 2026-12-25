@@ -1938,6 +1938,9 @@ static void test_keys(void)
         rl_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
         RL_ORDER(&f, "3 4 0 1 2 6 5");
         LNV_CHECK_EQ_U64(f.keys, 0u); /* and nobody else hears of any of these keys */
+        rl_key(&f, LNV_KEY_LEFT, LNV_MOD_ALT);
+        RL_ORDER(&f, "3 4 0 1 2 6 5");
+        if (kind == 0) LNV_CHECK_EQ_U64(f.keys, 1u); /* but one that a list has no use for goes on; a table has columns */
         /* With other keys it is not that. */
         rl_select(&f, 2u, 2u);
         rl_key(&f, LNV_KEY_DOWN, (LnvKeyMods)(LNV_MOD_ALT | LNV_MOD_SHIFT));
