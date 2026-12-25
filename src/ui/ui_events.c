@@ -2368,9 +2368,10 @@ static void lnv_uiev_rest_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_ns)
     ca.mods = tr->mods;
     tr->long_pressed = true;
     tr->long_press_deadline_ns = INT64_MAX;
-    tr->long_handled = /* DOWN clears it, if the pointer is gone by now */
-        target.id != 0u && lnv_ui_get_node_(ui, target) != NULL &&
-        lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_LONG_PRESS, LNV_ROUTING_BUBBLE, now_ns, true, pt, NULL, &ca);
+    if (target.id != 0u && lnv_ui_get_node_(ui, target) != NULL &&
+        lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_LONG_PRESS, LNV_ROUTING_BUBBLE, now_ns, true, pt, NULL, &ca)) {
+        tr->long_handled = true; /* DOWN clears it, if the pointer is gone by now */
+    }
 }
 
 void lnv_uiev_fire_timers_(LnvUi *ui)

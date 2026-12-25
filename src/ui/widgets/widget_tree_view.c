@@ -1176,7 +1176,9 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             float ptx = event->position.x;
             float gx0 = is_rtl ? (rows.x + rows.w - lnv_wtv_bar_space_(st) - 6.0f - (float)rw->depth * indent - 20.0f)
                                : (rows.x + 6.0f + (float)rw->depth * indent);
-            bool want_toggle = rw->has_children && (ptx >= gx0 && ptx < gx0 + 20.0f);
+            /* 48 DIP for a finger (RFC-0025 §8.1), but only in its own row. */
+            float reach = event->input->u.pointer.pointer_type == LNV_POINTER_TOUCH ? 14.0f : 0.0f;
+            bool want_toggle = rw->has_children && (ptx >= gx0 - reach && ptx < gx0 + 20.0f + reach);
             bool was_expanded = rw->expanded;
             bool shift = (event->input->u.pointer.mods & LNV_MOD_SHIFT) != 0u;
             bool ctrl = (event->input->u.pointer.mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) != 0u;

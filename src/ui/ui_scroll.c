@@ -227,7 +227,10 @@ static void lnv_uiscroll_remove_(LnvUi *ui, LnvUiScrollMotion_ *m)
 
 void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node)
 {
-    if (ui->scroll_motions.count > 0u) lnv_uiscroll_let_go_(ui, node, lnv_vec2(0.0f, 0.0f));
+    LnvUiScrollMotion_ *m = lnv_uiscroll_find_(ui, node);
+    if (m == NULL) return;
+    lnv_uiscroll_take_over_(ui, m); /* what is not beyond the end any more does not come back either */
+    lnv_uiscroll_remove_(ui, m);
 }
 
 bool lnv_uiscroll_hold_(LnvUi *ui, LnvNode node, LnvVec2 delta)
@@ -241,6 +244,7 @@ bool lnv_uiscroll_hold_(LnvUi *ui, LnvNode node, LnvVec2 delta)
     m->speed[0] = m->speed[1] = 0.0;
     m->left[0] += (double)delta.x;
     m->left[1] += (double)delta.y;
+    if (delta.x != 0.0f || delta.y != 0.0f) ui->ime_yield = true;
     return true;
 }
 
@@ -337,9 +341,9 @@ static double lnv_uiscroll_whole_(double move, double back, double forward, doub
 }
 
 /* One axis of `m`, which a finger moves or has moved, for `dt` seconds. `room`: of the view, DIP; 0: the content stays inside
- * its range. Returns how far what is shown has to move; *out_over: it is at rest. */
+ * its range. `first`: `speed` is still that of the finger. Returns how far what is shown has to move; *out_over: it is at rest. */
 static double lnv_uiscroll_finger_axis_(LnvUiScrollMotion_ *m, int a, double back, double forward, double dt, double px,
-                                        double room, double decay, bool *out_over)
+                                        double room, double decay, bool first, bool *out_over)
 {
     double over = m->over[a], v = m->speed[a], pos, move;
     int turn;
@@ -360,7 +364,7 @@ static double lnv_uiscroll_finger_axis_(LnvUiScrollMotion_ *m, int a, double bac
 
     if (m->finger == LNV_UISCROLL_FREE_) {
         bool out = over != 0.0; /* `over` can be 0 out there, for a moment */
-        if (out) v *= LNV_UISCROLL_RUBBER_ * (1.0 - fabs(over) / room) * (1.0 - fabs(over) / room); /* as far as it was seen */
+        if (out && first) v *= LNV_UISCROLL_RUBBER_ * (1.0 - fabs(over) / room) * (1.0 - fabs(over) / room); /* as it was seen */
         for (turn = 0; turn < 4 && dt > 0.0; ++turn) { /* in, out, and in again at the most */
             if (!out) {
                 double left = v > 0.0 ? forward - pos : back + pos;
@@ -457,7 +461,7 @@ void lnv_uiscroll_step_(LnvUi *ui)
         LnvUiScrollRange_ range;
         double dt, px, move[2];
         float scale;
-        bool over[2], arrives;
+        bool over[2], arrives, first = m->time_ns == INT64_MIN;
         int a;
         if (hooks == NULL) {
             m->node.id = 0u;
@@ -472,7 +476,7 @@ void lnv_uiscroll_step_(LnvUi *ui)
         }
         scale = lnv_ui_effective_content_scale_(ui, node);
         px = scale > 0.0f ? 1.0 / (double)scale : 1.0;
-        dt = m->time_ns == INT64_MIN        ? (double)LNV_UISCROLL_HEAD_START_NS_ * 1e-9
+        dt = first                          ? (double)LNV_UISCROLL_HEAD_START_NS_ * 1e-9
              : ui->frame.time_ns > m->time_ns ? (double)(ui->frame.time_ns - m->time_ns) * 1e-9
                                               : 0.0;
         m->time_ns = ui->frame.time_ns;
@@ -481,7 +485,8 @@ void lnv_uiscroll_step_(LnvUi *ui)
             double decay = LNV_UISCROLL_DECAY_ * (calm ? LNV_UISCROLL_DECAY_SHORT_ : 1.0);
             for (a = 0; a < 2; ++a) {
                 double room = calm ? 0.0 : fmax(0.0, (double)(a == 0 ? n->layout.bounds.w : n->layout.bounds.h));
-                move[a] = lnv_uiscroll_finger_axis_(m, a, range.back[a], range.forward[a], dt, px, room, decay, &over[a]);
+                move[a] = lnv_uiscroll_finger_axis_(m, a, range.back[a], range.forward[a], dt, px, room, decay, first,
+                                                     &over[a]);
             }
             lnv_uiscroll_show_over_(ui, m, (float)(floor(m->over[0] / px + 0.5) * px), (float)(floor(m->over[1] / px + 0.5) * px));
         } else {

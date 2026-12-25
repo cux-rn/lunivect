@@ -2525,6 +2525,13 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
               lnv_ui_get_node_(ui, ui->main_ime_node) != NULL &&
               lnv_ui_node_viewport_(ui, ui->main_ime_node) == LNV_VIEWPORT_MAIN);
 
+    if (!active || ui->ime_seen_node.id != ui->main_ime_node.id || ui->ime_seen_bottom != ui->safe_insets.ime.bottom ||
+        memcmp(&ui->ime_seen_caret, &ui->main_ime_caret_local, sizeof(ui->ime_seen_caret)) != 0) {
+        ui->ime_yield = false; /* there is something new to show */
+        ui->ime_seen_node = ui->main_ime_node;
+        ui->ime_seen_caret = ui->main_ime_caret_local;
+        ui->ime_seen_bottom = ui->safe_insets.ime.bottom;
+    }
     if (active) {
         LnvUiNode_ *caret_node = lnv_ui_get_node_(ui, ui->main_ime_node);
         if (caret_node != NULL && caret_node->layout.has_arranged) {
@@ -2561,7 +2568,7 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
                                 new_pad = pad;
                                 ui->ime_scroll_node = target_sv;
                                 ui->ime_scroll_pad_bottom = new_pad;
-                                if (fabsf(next_y - cur_off.y) > 0.01f) {
+                                if (!ui->ime_yield && fabsf(next_y - cur_off.y) > 0.01f) {
                                     (void)lnv_scroll_view_scroll_to(ui, anc_h, lnv_vec2(cur_off.x, next_y), false);
                                     sv_changed = true;
                                 }

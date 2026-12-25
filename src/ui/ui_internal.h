@@ -972,6 +972,10 @@ struct LnvUi {
     LnvSafeAreaMode safe_area_mode;
     float ime_pan_y;             /* <= 0 vertical pan for root when no ScrollView ancestor handles IME */
     LnvNode ime_scroll_node;     /* ScrollView carrying temporary IME bottom padding */
+    bool ime_yield;              /* a finger has scrolled since: the caret below the keyboard stays there until it moves */
+    LnvNode ime_seen_node;       /* the caret that was kept above the keyboard last */
+    LnvRect ime_seen_caret;
+    float ime_seen_bottom;
     float ime_scroll_pad_bottom; /* temporary bottom padding added to ime_scroll_node */
     LnvTextInputConfig main_ime_cfg; /* latest extended IME config (caret_dip in local DIP) */
     bool has_main_ime_cfg;
@@ -1446,6 +1450,8 @@ bool lnv_uitouch_tell_(LnvUi *ui, LnvUiPointerTrack_ *tr);
 bool lnv_uitouch_move_(LnvUi *ui, LnvUiPointerTrack_ *tr, const LnvEvent *ev);
 /* The same. *ev may move; out_swipe->direction is not LNV_SWIPE_NONE if a SWIPE comes after everything else. */
 bool lnv_uitouch_up_(LnvUi *ui, LnvViewportId viewport, LnvEvent *ev, LnvSwipeEventArgs *out_swipe);
+/* For widgets, in LONG_PRESS: from here on the drag of this finger is theirs. */
+void lnv_uitouch_keep_(LnvUi *ui, uint64_t id);
 void lnv_uitouch_drop_(LnvUi *ui, LnvUiTouchTrack_ *t); /* no longer moves anything; runs no handlers */
 void lnv_uitouch_pinch_(LnvUi *ui, int64_t time_ns);    /* all fingers are where they are now: what does that make? */
 void lnv_uitouch_end_pair_(LnvUi *ui, LnvGesturePhase phase, int64_t time_ns);

@@ -652,6 +652,15 @@ bool lnv_uitouch_move_(LnvUi *ui, LnvUiPointerTrack_ *tr, const LnvEvent *ev)
     return true;
 }
 
+void lnv_uitouch_keep_(LnvUi *ui, uint64_t id)
+{
+    uint32_t i;
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        LnvUiPointerTrack_ *tr = &ui->pointers[i];
+        if (tr->active && tr->pointer_id == id && tr->pointer_type == LNV_POINTER_TOUCH) tr->long_handled = true;
+    }
+}
+
 /* ==== The finger is lifted =================================================================== */
 
 /* The way of `tr` was a swipe. */
