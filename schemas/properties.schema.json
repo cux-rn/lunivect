@@ -178,6 +178,7 @@
       "bindable": true,
       "animatable": true,
       "affects": [
+        "measure",
         "arrange"
       ]
     },
@@ -191,6 +192,7 @@
       "bindable": true,
       "animatable": true,
       "affects": [
+        "measure",
         "arrange"
       ]
     },
@@ -204,6 +206,7 @@
       "bindable": true,
       "animatable": true,
       "affects": [
+        "measure",
         "arrange"
       ]
     },
@@ -217,6 +220,7 @@
       "bindable": true,
       "animatable": true,
       "affects": [
+        "measure",
         "arrange"
       ]
     },

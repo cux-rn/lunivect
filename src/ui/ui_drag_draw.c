@@ -63,7 +63,7 @@ void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d)
             ui->layout_active_scale = lnv_ui_effective_content_scale_(ui, d->own->source);
             ui->in_layout_depth++;
             m = lnv_uilay_measure_node_ext_(ui, n, c);
-            lnv_uilay_arrange_node_ext_(ui, n, lnv_rect(0.0f, 0.0f, m.size.x, m.size.y), lnv_vec2(0.0f, 0.0f));
+            lnv_uilay_arrange_node_ext_(ui, n, lnv_rect(0.0f, 0.0f, m.size.x, m.size.y), lnv_vec2(c.max_width, c.max_height));
             ui->in_layout_depth--;
             ui->layout_active_viewport = viewport;
             ui->layout_active_root = root;

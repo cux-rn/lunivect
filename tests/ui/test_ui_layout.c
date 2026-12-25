@@ -4,7 +4,9 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 
 #include <math.h>
 #include <string.h>
@@ -1713,7 +1715,6 @@ static void test_percent_without_limit(void)
         const PctBox *k = &g_pct_boxes[i];
         OneFix f;
         LnvNode around;
-        if (k->cls == LNV_WIDGET_GRID) continue; /* a "fill" column has no width at all then (KI-2098) */
         pct_open(&f, k, false);
         LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &around) == LNV_OK);
         LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), around));
@@ -2068,6 +2069,834 @@ static void test_percent_costs_nothing(void)
     one_close(&f);
 }
 
+/* ---- Between two edges of an Absolute (KI-2100) ---- */
+
+static void abs_edge(OneFix *f, LnvPropId prop, float v, LnvLengthUnit u)
+{
+    const LnvValue x = v_len(v, u);
+    LNV_CHECK_OK(lnv_node_set(f->ui, f->child, prop, &x));
+}
+
+static void test_absolute_between(void)
+{
+    static const LnvLengthUnit D = LNV_UNIT_DP, P = LNV_UNIT_PERCENT;
+    OneFix f;
+    /* A text of 200 x 10 in 300: between 20 and 180 there are 100 for it, so it has two lines. */
+    one_open(&f, LNV_WIDGET_ABSOLUTE, true);
+    one_size(&f, true, 300.0f, 200.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, 20.0f, D);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 180.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 0.0f, 100.0f, 20.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 80.0f, D); /* one edge alone: room for one line */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 0.0f, 200.0f, 10.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 60.0f, P); /* 180 again */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 0.0f, 100.0f, 20.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 30.0f, D); /* from below, by the height that it has with two lines */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 150.0f, 100.0f, 20.0f);
+    /* A least width in percent is of what is between them. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_WIDTH, lnv_length(50.0f, P)));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 130.0f, 50.0f, 40.0f);
+    /* One edge only says where it is: it is as wide as it wants, even if that is out of the container. */
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_MAX_WIDTH));
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_ABSOLUTE_RIGHT));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, 150.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 150.0f, 160.0f, 200.0f, 10.0f);
+    one_close(&f);
+
+    /* The same downwards: as wide as it may be high. */
+    one_open(&f, LNV_WIDGET_ABSOLUTE, false);
+    one_size(&f, true, 200.0f, 100.0f);
+    LNV_REQUIRE(lnv_node_detach(f.ui, f.child) == LNV_OK);
+    lnv_node_destroy(f.ui, f.child);
+    LNV_REQUIRE(lnv_node_create(f.ui, f.square, &f.child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, f.child));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 30.0f, D);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 30.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 30.0f, 40.0f, 40.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 10.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 10.0f, 60.0f, 60.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 40.0f, P); /* of the height */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 10.0f, 50.0f, 50.0f);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_ABSOLUTE_BOTTOM));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 50.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 50.0f, 60.0f, 60.0f);
+    one_close(&f);
+}
+
+/* An Absolute without a size of its own is large enough for what is in it, with the room that is asked for at each edge. */
+static void test_absolute_own_size(void)
+{
+    static const LnvLengthUnit D = LNV_UNIT_DP;
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        const float l = (i & 1u) != 0u ? 30.0f : 0.0f, r = (i & 2u) != 0u ? 50.0f : 0.0f;
+        OneFix f;
+        LnvRect b;
+        one_open(&f, LNV_WIDGET_ABSOLUTE, false);
+        if (l > 0.0f) {
+            abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, l, D);
+            abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, l, D);
+        }
+        if (r > 0.0f) {
+            abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, r, D);
+            abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, r, D);
+        }
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        b = lnv_node_bounds(f.ui, f.box);
+        if (b.w != l + 20.0f + r || b.h != l + 10.0f + r) lnv_test_failf(__FILE__, __LINE__, "%u: %g x %g", (unsigned)i, (double)b.w, (double)b.h);
+        PCT_AT(&f, f.child, l, l, 20.0f, 10.0f);
+        if (i == 0u) { /* and also after one of them alone has changed */
+            abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, 40.0f, D);
+            step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+            LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 60.0f, 0.0f);
+            abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 40.0f, D);
+            step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+            LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).h, 50.0f, 0.0f);
+        }
+        one_close(&f);
+    }
+}
+
+/* ---- Percentages where a widget looks at the size of a node first and then places it (KI-2099) ---- */
+
+/* What is in a popup, in a window of 400 x 300: `props` are pairs of a property and its length. */
+static LnvRect pct_popup(LnvWidgetClassId cls, float margin, const LnvPropId *props, const LnvLength *lengths, uint32_t count)
+{
+    OneFix f;
+    LnvPopupDesc d = lnv_popup_desc_default();
+    LnvNode content = {0};
+    LnvRect r = lnv_rect(-1.0f, -1.0f, -1.0f, -1.0f);
+    uint32_t i;
+    one_open(&f, LNV_WIDGET_STACK, false);
+    if (lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_EXTENDED) == LNV_OK && lnv_node_create(f.ui, cls != 0u ? cls : f.leaf, &content) == LNV_OK) {
+        const LnvValue around = v_thick(margin, margin, margin, margin);
+        if (cls == 0u) lnv_node_set_user(f.ui, content, (void *)(uintptr_t)&g_one_leaf);
+        LNV_CHECK_OK(lnv_node_set(f.ui, content, LNV_PROP_MARGIN, &around));
+        for (i = 0u; i < count; ++i) LNV_CHECK_OK(lnv_node_set_length(f.ui, content, props[i], lengths[i]));
+        d.content = content;
+        d.placement = LNV_POPUP_CENTER;
+        LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &d));
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        r = lnv_node_window_bounds(f.ui, content);
+        lnv_ui_close_popup(f.ui, content);
+        lnv_node_destroy(f.ui, content);
+    }
+    one_close(&f);
+    return r;
+}
+
+#define PCT_RECT(r, ex, ey, ew, eh)                                                                                            \
+    do {                                                                                                                       \
+        const LnvRect got_ = (r);                                                                                              \
+        if (got_.x != (ex) || got_.y != (ey) || got_.w != (ew) || got_.h != (eh)) {                                            \
+            lnv_test_failf(__FILE__, __LINE__, "at %g, %g: %g x %g", (double)got_.x, (double)got_.y, (double)got_.w, (double)got_.h); \
+        }                                                                                                                      \
+    } while (0)
+
+static void test_percent_in_popup(void)
+{
+    static const LnvPropId size[] = {LNV_PROP_WIDTH, LNV_PROP_HEIGHT};
+    static const LnvPropId limits[] = {LNV_PROP_WIDTH, LNV_PROP_MAX_WIDTH, LNV_PROP_MIN_HEIGHT};
+    LnvLength v[3];
+    v[0] = v[1] = lnv_length(50.0f, LNV_UNIT_PERCENT);
+    PCT_RECT(pct_popup(0u, 0.0f, size, v, 2u), 100.0f, 75.0f, 200.0f, 150.0f);
+    PCT_RECT(pct_popup(0u, 10.0f, size, v, 2u), 105.0f, 80.0f, 190.0f, 140.0f); /* of what the margins leave */
+    v[0] = lnv_length_dp(300.0f);
+    v[1] = lnv_length(25.0f, LNV_UNIT_PERCENT);
+    v[2] = lnv_length(20.0f, LNV_UNIT_PERCENT);
+    PCT_RECT(pct_popup(0u, 0.0f, limits, v, 3u), 150.0f, 120.0f, 100.0f, 60.0f);
+    v[0] = v[1] = lnv_length(50.0f, LNV_UNIT_PERCENT);
+    PCT_RECT(pct_popup(LNV_WIDGET_DIALOG, 0.0f, size, v, 2u), 100.0f, 75.0f, 200.0f, 150.0f);
+}
+
+typedef struct PctRows {
+    LnvListModel list;
+    LnvTreeModel tree;
+    OneFix *f;
+    LnvNode item, text; /* `text`: in a Stack, if there is one */
+    bool nested;
+    LnvLength w, h;
+} PctRows;
+
+static uint32_t pct_rows_count(const LnvListModel *m) { LNV_UNUSED(m); return 1u; }
+static LnvResult pct_rows_subscribe(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out)
+{
+    LNV_UNUSED(m); LNV_UNUSED(fn); LNV_UNUSED(user);
+    *out = 1u;
+    return LNV_OK;
+}
+static void pct_rows_unsubscribe(LnvListModel *m, uint64_t token) { LNV_UNUSED(m); LNV_UNUSED(token); }
+static uint32_t pct_tree_count(const LnvTreeModel *m, uint64_t parent) { LNV_UNUSED(m); return parent == 0u ? 1u : 0u; }
+static uint64_t pct_tree_id(const LnvTreeModel *m, uint64_t parent, uint32_t i) { LNV_UNUSED(m); LNV_UNUSED(parent); return (uint64_t)i + 1u; }
+static bool pct_tree_has(const LnvTreeModel *m, uint64_t id) { LNV_UNUSED(m); return id == 0u; }
+static LnvResult pct_tree_subscribe(LnvTreeModel *m, LnvTreeModelChangedFn fn, void *user, uint64_t *out)
+{
+    LNV_UNUSED(m); LNV_UNUSED(fn); LNV_UNUSED(user);
+    *out = 1u;
+    return LNV_OK;
+}
+static void pct_tree_unsubscribe(LnvTreeModel *m, uint64_t token) { LNV_UNUSED(m); LNV_UNUSED(token); }
+
+static LnvResult pct_rows_create(LnvUi *ui, uint32_t type, void *user, LnvNode *out)
+{
+    PctRows *rows = (PctRows *)user;
+    LnvResult res = lnv_node_create(ui, rows->nested ? LNV_WIDGET_STACK : rows->f->leaf, out);
+    LNV_UNUSED(type);
+    if (res != LNV_OK) return res;
+    if (rows->nested) {
+        LNV_CHECK_OK(lnv_node_create(ui, rows->f->text, &rows->text));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, rows->text, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+        LNV_CHECK_OK(lnv_node_append(ui, *out, rows->text));
+    }
+    rows->item = *out;
+    lnv_node_set_user(ui, *out, (void *)(uintptr_t)&g_one_leaf);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, *out, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, *out, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_length(ui, *out, LNV_PROP_WIDTH, rows->w));
+    return lnv_node_set_length(ui, *out, LNV_PROP_HEIGHT, rows->h);
+}
+static void pct_list_bind(LnvUi *ui, LnvNode n, const LnvListModel *m, uint32_t i, void *user)
+{
+    LNV_UNUSED(ui); LNV_UNUSED(n); LNV_UNUSED(m); LNV_UNUSED(i); LNV_UNUSED(user);
+}
+static void pct_cell_bind(LnvUi *ui, LnvNode n, const LnvListModel *m, uint32_t row, uint32_t col, void *user)
+{
+    LNV_UNUSED(ui); LNV_UNUSED(n); LNV_UNUSED(m); LNV_UNUSED(row); LNV_UNUSED(col); LNV_UNUSED(user);
+}
+static void pct_tree_bind(LnvUi *ui, LnvNode n, const LnvTreeModel *m, uint64_t id, uint32_t depth, bool open, bool has, void *user)
+{
+    LNV_UNUSED(ui); LNV_UNUSED(n); LNV_UNUSED(m); LNV_UNUSED(id); LNV_UNUSED(depth); LNV_UNUSED(open); LNV_UNUSED(has); LNV_UNUSED(user);
+}
+
+/* A row of a list (0: 40 high, 1: as high as what is in it), of a tree (2) or a cell of a table (3), all 200 wide. With
+ * `out_text`, there is a text of 200 x 10 in it, which is placed there. */
+static LnvRect pct_row(uint32_t kind, LnvTextAlign align, bool rtl, LnvLength w, LnvLength h, LnvRect *out_text)
+{
+    static const LnvWidgetClassId classes[] = {LNV_WIDGET_LIST_VIEW, LNV_WIDGET_LIST_VIEW, LNV_WIDGET_TREE_VIEW, LNV_WIDGET_TABLE_VIEW};
+    LnvListModelVtbl lv;
+    LnvTreeModelVtbl tv;
+    OneFix f;
+    PctRows rows;
+    LnvRect r = lnv_rect(-1.0f, -1.0f, -1.0f, -1.0f);
+    LnvNode view = {0};
+    const LnvValue none = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+    memset(&lv, 0, sizeof(lv));
+    lv.size = (uint32_t)sizeof(lv);
+    lv.count = pct_rows_count;
+    lv.subscribe = pct_rows_subscribe;
+    lv.unsubscribe = pct_rows_unsubscribe;
+    memset(&tv, 0, sizeof(tv));
+    tv.size = (uint32_t)sizeof(tv);
+    tv.child_count = pct_tree_count;
+    tv.child_id = pct_tree_id;
+    tv.has_children = pct_tree_has;
+    tv.subscribe = pct_tree_subscribe;
+    tv.unsubscribe = pct_tree_unsubscribe;
+    memset(&rows, 0, sizeof(rows));
+    rows.list.vtbl = &lv;
+    rows.tree.vtbl = &tv;
+    rows.f = &f;
+    rows.nested = out_text != NULL;
+    rows.w = w;
+    rows.h = h;
+    one_open(&f, LNV_WIDGET_STACK, false);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    if (lnv_node_create(f.ui, classes[kind], &view) == LNV_OK) {
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.box, view));
+        LNV_CHECK_OK(lnv_node_set(f.ui, view, LNV_PROP_PADDING, &none));
+        LNV_CHECK_OK(lnv_node_set(f.ui, view, LNV_PROP_BORDER_THICKNESS, &none));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+        if (rtl) LNV_CHECK_OK(lnv_node_set_enum(f.ui, view, LNV_PROP_DIRECTION, 2u));
+        if (kind == 2u) {
+            LnvTreeViewDelegate dg = lnv_tree_view_delegate_default();
+            dg.create_item = pct_rows_create;
+            dg.bind_item = pct_tree_bind;
+            dg.user = &rows;
+            LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, view, &dg));
+            LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, view, &rows.tree));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, view, LNV_PROP_ITEM_EXTENT, 40.0f));
+        } else if (kind == 3u) {
+            LnvTableCellDelegate dg = lnv_table_cell_delegate_default();
+            LnvTableColumnDesc col = lnv_table_column_desc_default();
+            col.column_id = 0u;
+            col.title_utf8 = "Column";
+            col.width_dip = 116.0f; /* 100 without the space at both sides */
+            col.align = align;
+            dg.create_cell = pct_rows_create;
+            dg.bind_cell = pct_cell_bind;
+            dg.user = &rows;
+            LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, view, &col, 1u));
+            LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, view, &dg));
+            LNV_CHECK_OK(lnv_table_view_set_model(f.ui, view, &rows.list));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, view, LNV_PROP_ROW_HEIGHT, 40.0f));
+        } else {
+            LnvListViewDelegate dg = lnv_list_view_delegate_default();
+            dg.create_item = pct_rows_create;
+            dg.bind_item = pct_list_bind;
+            dg.user = &rows;
+            LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, view, &dg));
+            LNV_CHECK_OK(lnv_list_view_set_model(f.ui, view, &rows.list));
+            if (kind == 0u) LNV_CHECK_OK(lnv_node_set_float(f.ui, view, LNV_PROP_ITEM_EXTENT, 40.0f));
+        }
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+        LNV_CHECK(rows.item.id != 0u);
+        r = lnv_node_bounds(f.ui, rows.item);
+        if (out_text != NULL) *out_text = lnv_node_bounds(f.ui, rows.text);
+        lnv_node_destroy(f.ui, view);
+    }
+    one_close(&f);
+    return r;
+}
+
+static void test_percent_in_rows(void)
+{
+    const LnvLength half = lnv_length(50.0f, LNV_UNIT_PERCENT), whole = lnv_length(100.0f, LNV_UNIT_PERCENT);
+    LnvRect r, text;
+    PCT_RECT(pct_row(0u, 0u, false, half, half, NULL), 0.0f, 0.0f, 100.0f, 20.0f);
+    PCT_RECT(pct_row(1u, 0u, false, half, half, NULL), 0.0f, 0.0f, 100.0f, 10.0f); /* no limit in height: as high as it is */
+    PCT_RECT(pct_row(1u, 0u, false, whole, whole, NULL), 0.0f, 0.0f, 200.0f, 10.0f);
+    r = pct_row(2u, 0u, false, lnv_length_dp(20.0f), half, NULL); /* half of 40, in the middle of them */
+    LNV_CHECK_NEAR(r.h, 20.0f, 0.0f);
+    LNV_CHECK_NEAR(r.y, 10.0f, 0.0f);
+    r = pct_row(3u, LNV_TEXT_ALIGN_START, false, half, half, NULL);
+    PCT_RECT(r, 8.0f, r.y, 50.0f, 20.0f);
+    r = pct_row(3u, LNV_TEXT_ALIGN_CENTER, false, half, half, NULL);
+    PCT_RECT(r, 33.0f, r.y, 50.0f, 20.0f);
+    r = pct_row(3u, LNV_TEXT_ALIGN_END, false, half, half, NULL);
+    PCT_RECT(r, 58.0f, r.y, 50.0f, 20.0f);
+    r = pct_row(3u, LNV_TEXT_ALIGN_CENTER, true, half, half, NULL);
+    PCT_RECT(r, 84.0f + 33.0f, r.y, 50.0f, 20.0f);
+    /* The text in it is measured with the width that it gets: three lines of 80, and not four of 64. */
+    r = pct_row(3u, LNV_TEXT_ALIGN_CENTER, true, lnv_length(80.0f, LNV_UNIT_PERCENT), whole, &text);
+    LNV_CHECK_NEAR(r.w, 80.0f, 0.0f);
+    PCT_RECT(text, 0.0f, 0.0f, 80.0f, 30.0f);
+}
+
+/* Down a ScrollView there is no limit, so a percentage there is "auto"; "50%" cut off half of what was in it. */
+static void test_percent_in_scroll(void)
+{
+    static const LnvLengthUnit P = LNV_UNIT_PERCENT;
+    OneFix f;
+    LnvNode part;
+    one_open(&f, LNV_WIDGET_SCROLL_VIEW, false);
+    one_size(&f, true, 200.0f, 100.0f);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_STACK, &part) == LNV_OK);
+    LNV_REQUIRE(lnv_node_detach(f.ui, f.child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, part));
+    LNV_CHECK_OK(lnv_node_append(f.ui, part, f.child));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, part, LNV_PROP_WIDTH, lnv_length(50.0f, P)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, part, LNV_PROP_HEIGHT, lnv_length(50.0f, P)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, part).w, 100.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, part).h, 400.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, part, LNV_PROP_HEIGHT, lnv_length(100.0f, P)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_HEIGHT, lnv_length_dp(10.0f)));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, part).h, 100.0f, 0.0f); /* it fills the view, as without a height */
+    one_close(&f);
+}
+
+/* ---- The tracks of a Grid (KI-2097, KI-2098) ---- */
+
+enum { TR_AUTO, TR_FILL, TR_FILL2, TR_60 };
+
+static LnvGridTrack track_of(int kind, float max_size)
+{
+    LnvGridTrack t;
+    memset(&t, 0, sizeof(t));
+    t.size = kind == TR_AUTO ? lnv_length_auto() : kind == TR_60 ? lnv_length_dp(60.0f) : lnv_length(kind == TR_FILL2 ? 2.0f : 1.0f, LNV_UNIT_FILL);
+    t.max_size = max_size;
+    return t;
+}
+
+/* A Grid with up to 2 x 2 tracks; its own child is not there. */
+static void grid_open(OneFix *f, float w, float h, int col0, int col1, int row0, int row1)
+{
+    LnvGridTrack cols[2], rows[2];
+    one_open(f, LNV_WIDGET_GRID, false);
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, f->child, LNV_PROP_VISIBILITY, 2u));
+    if (w > 0.0f) LNV_CHECK_OK(lnv_node_set_length(f->ui, f->box, LNV_PROP_WIDTH, lnv_length_dp(w)));
+    if (h > 0.0f) LNV_CHECK_OK(lnv_node_set_length(f->ui, f->box, LNV_PROP_HEIGHT, lnv_length_dp(h)));
+    cols[0] = track_of(col0, INFINITY);
+    cols[1] = track_of(col1, INFINITY);
+    rows[0] = track_of(row0, INFINITY);
+    rows[1] = track_of(row1, INFINITY);
+    pct_tracks(f, LNV_PROP_COLUMNS, cols, 2u);
+    pct_tracks(f, LNV_PROP_ROWS, rows, 2u);
+}
+
+static LnvNode grid_add(OneFix *f, LnvWidgetClassId cls, int col, int col_span, int row, int row_span)
+{
+    LnvNode n = {0};
+    if (lnv_node_create(f->ui, cls, &n) != LNV_OK) return n;
+    lnv_node_set_user(f->ui, n, (void *)(uintptr_t)&g_one_leaf);
+    LNV_CHECK_OK(lnv_node_set_int(f->ui, n, LNV_PROP_GRID_COLUMN, col));
+    LNV_CHECK_OK(lnv_node_set_int(f->ui, n, LNV_PROP_GRID_COLUMN_SPAN, col_span));
+    LNV_CHECK_OK(lnv_node_set_int(f->ui, n, LNV_PROP_GRID_ROW, row));
+    LNV_CHECK_OK(lnv_node_set_int(f->ui, n, LNV_PROP_GRID_ROW_SPAN, row_span));
+    LNV_CHECK_OK(lnv_node_append(f->ui, f->box, n));
+    return n;
+}
+
+static void grid_step(OneFix *f)
+{
+    step_frame(f->ui, f->now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+}
+
+/* An "auto" row is as high as its text is in the width of its columns, whatever makes that width. The text is 200 x 10. */
+static void test_grid_text_height(void)
+{
+    OneFix f;
+    LnvNode a, b;
+
+    grid_open(&f, 200.0f, 0.0f, TR_FILL, TR_FILL, TR_AUTO, TR_AUTO);
+    a = grid_add(&f, f.text, 0, 1, 0, 1);
+    b = grid_add(&f, f.leaf, 1, 1, 1, 1);
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 100.0f, 20.0f);
+    PCT_AT(&f, b, 100.0f, 20.0f, 100.0f, 10.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).h, 30.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 50.0f, 40.0f);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 200.0f, 10.0f);
+    one_close(&f);
+
+    grid_open(&f, 200.0f, 0.0f, TR_60, TR_60, TR_AUTO, TR_AUTO); /* two fixed columns: 120 */
+    a = grid_add(&f, f.text, 0, 2, 0, 1);
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 120.0f, 20.0f);
+    one_close(&f);
+
+    grid_open(&f, 200.0f, 0.0f, TR_AUTO, TR_FILL, TR_AUTO, TR_AUTO); /* what is left beside an "auto" column of 20 */
+    b = grid_add(&f, f.leaf, 0, 1, 0, 1);
+    a = grid_add(&f, f.text, 1, 1, 0, 1);
+    grid_step(&f);
+    PCT_AT(&f, b, 0.0f, 0.0f, 20.0f, 20.0f);
+    PCT_AT(&f, a, 20.0f, 0.0f, 180.0f, 20.0f);
+    one_close(&f);
+
+    { /* an "auto" column that may not be wider than 50 */
+        LnvGridTrack cols[2];
+        grid_open(&f, 200.0f, 0.0f, TR_AUTO, TR_FILL, TR_AUTO, TR_AUTO);
+        cols[0] = track_of(TR_AUTO, 50.0f);
+        cols[1] = track_of(TR_FILL, INFINITY);
+        pct_tracks(&f, LNV_PROP_COLUMNS, cols, 2u);
+        a = grid_add(&f, f.text, 0, 1, 0, 1);
+        grid_step(&f);
+        PCT_AT(&f, a, 0.0f, 0.0f, 50.0f, 40.0f);
+        one_close(&f);
+    }
+
+    grid_open(&f, 200.0f, 100.0f, TR_FILL, TR_FILL, TR_AUTO, TR_FILL); /* a "fill" row gets what the final "auto" row leaves */
+    a = grid_add(&f, f.text, 0, 1, 0, 1);
+    b = grid_add(&f, f.leaf, 1, 1, 1, 1);
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 100.0f, 20.0f);
+    PCT_AT(&f, b, 100.0f, 20.0f, 100.0f, 80.0f);
+    one_close(&f);
+}
+
+/* What spans a "fill" track does not make the "auto" tracks beside it larger: there is room in the "fill" one. */
+static void test_grid_span_over_fill(void)
+{
+    OneFix f;
+    LnvNode title, label, field;
+    grid_open(&f, 200.0f, 0.0f, TR_AUTO, TR_FILL, TR_AUTO, TR_AUTO);
+    title = grid_add(&f, f.text, 0, 2, 0, 1); /* as wide as the grid */
+    label = grid_add(&f, f.leaf, 0, 1, 1, 1);
+    field = grid_add(&f, f.leaf, 1, 1, 1, 1);
+    grid_step(&f);
+    PCT_AT(&f, title, 0.0f, 0.0f, 200.0f, 10.0f);
+    PCT_AT(&f, label, 0.0f, 10.0f, 20.0f, 10.0f);
+    PCT_AT(&f, field, 20.0f, 10.0f, 180.0f, 10.0f);
+    one_close(&f);
+}
+
+/* Without a limit there is nothing to share: "fill" tracks are as large as what is in them, and keep their proportions. */
+static void test_grid_fill_without_limit(void)
+{
+    OneFix f;
+    LnvNode around, a, b, c;
+    uint32_t down;
+    for (down = 0u; down < 2u; ++down) {
+        const LnvWidgetClassId outer = down != 0u ? LNV_WIDGET_COLUMN : LNV_WIDGET_ROW;
+        const int d = (int)down;
+        LnvRect ra, rb, rc, box;
+        if (d != 0) grid_open(&f, 100.0f, 0.0f, TR_AUTO, TR_AUTO, TR_FILL, TR_FILL2);
+        else grid_open(&f, 0.0f, 100.0f, TR_FILL, TR_FILL2, TR_AUTO, TR_AUTO);
+        LNV_REQUIRE(lnv_node_create(f.ui, outer, &around) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), around));
+        LNV_CHECK_OK(lnv_node_append(f.ui, around, f.box));
+        a = grid_add(&f, f.leaf, 0, 1, 0, 1); /* 20 x 10 */
+        b = grid_add(&f, f.leaf, d != 0 ? 0 : 1, 1, d, 1);
+        c = grid_add(&f, f.leaf, d != 0 ? 1 : 0, d != 0 ? 1 : 2, d != 0 ? 0 : 1, d != 0 ? 2 : 1); /* over both */
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, b, d != 0 ? LNV_PROP_HEIGHT : LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+        grid_step(&f);
+        ra = lnv_node_bounds(f.ui, a);
+        rb = lnv_node_bounds(f.ui, b);
+        rc = lnv_node_bounds(f.ui, c);
+        box = lnv_node_bounds(f.ui, f.box);
+        LNV_CHECK_NEAR(d != 0 ? ra.h : ra.w, 25.0f, 0.0f); /* half of the other, which needs 50 */
+        LNV_CHECK_NEAR(d != 0 ? rb.y : rb.x, 25.0f, 0.0f);
+        LNV_CHECK_NEAR(d != 0 ? rb.h : rb.w, 50.0f, 0.0f);
+        LNV_CHECK_NEAR(d != 0 ? rc.h : rc.w, 75.0f, 0.0f);
+        LNV_CHECK_NEAR(d != 0 ? box.h : box.w, 75.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, c, d != 0 ? LNV_PROP_MIN_HEIGHT : LNV_PROP_MIN_WIDTH, lnv_length_dp(120.0f)));
+        grid_step(&f);
+        box = lnv_node_bounds(f.ui, f.box);
+        LNV_CHECK(d != 0 ? box.h >= 120.0f : box.w >= 120.0f); /* what is over both has room */
+        one_close(&f);
+    }
+}
+
+/* "fill" tracks that their least or largest size holds back: the others share what is left, so there is no gap, and nothing sticks
+ * out as long as the least sizes fit. */
+static void test_grid_fill_limits(void)
+{
+    static const struct { float room, gap, weight[3], least[3], most[3], want[3]; } c[] = {
+        {200.0f, 0.0f, {1.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {12.0f, 0.0f, 0.0f}, {12.0f, 188.0f, 0.0f}},
+        {120.0f, 0.0f, {1.0f, 1.0f, 0.0f}, {90.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {90.0f, 30.0f, 0.0f}},
+        {300.0f, 0.0f, {1.0f, 1.0f, 1.0f}, {0.0f, 200.0f, 0.0f}, {50.0f, 0.0f, 0.0f}, {50.0f, 200.0f, 50.0f}},
+        {320.0f, 10.0f, {1.0f, 1.0f, 1.0f}, {0.0f, 130.0f, 0.0f}, {20.0f, 0.0f, 0.0f}, {20.0f, 140.0f, 140.0f}}, /* 100 each at first */
+        {300.0f, 0.0f, {1.0f, 1.0f, 1.0f}, {160.0f, 80.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {160.0f, 80.0f, 60.0f}}, /* the second only after the first */
+        {300.0f, 0.0f, {1.0f, 1.0f, 1.0f}, {0.0f, 200.0f, 0.0f}, {90.0f, 0.0f, 0.0f}, {50.0f, 200.0f, 50.0f}}, /* 100 is too much for the first, 50 not */
+        {300.0f, 0.0f, {1.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {50.0f, 70.0f, 0.0f}, {50.0f, 70.0f, 0.0f}}, /* none is left that could */
+        {100.0f, 0.0f, {1.0f, 1.0f, 0.0f}, {80.0f, 70.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {80.0f, 70.0f, 0.0f}}, /* too large in any case */
+    };
+    size_t i;
+    uint32_t down, k;
+    for (i = 0u; i < LNV_ARRAY_COUNT(c); ++i) {
+        for (down = 0u; down < 2u; ++down) {
+            const uint32_t count = c[i].weight[2] > 0.0f ? 3u : 2u;
+            LnvGridTrack t[3];
+            LnvNode n[3];
+            OneFix f;
+            float at = 0.0f;
+            grid_open(&f, down != 0u ? 100.0f : c[i].room, down != 0u ? c[i].room : 100.0f, TR_FILL, 0, TR_FILL, 0);
+            for (k = 0u; k < count; ++k) {
+                t[k] = track_of(TR_FILL, c[i].most[k] > 0.0f ? c[i].most[k] : INFINITY);
+                t[k].size.value = c[i].weight[k];
+                t[k].min_size = c[i].least[k];
+                n[k] = grid_add(&f, f.leaf, down != 0u ? 0 : (int)k, 1, down != 0u ? (int)k : 0, 1);
+            }
+            pct_tracks(&f, down != 0u ? LNV_PROP_ROWS : LNV_PROP_COLUMNS, t, count);
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, f.box, down != 0u ? LNV_PROP_ROW_GAP : LNV_PROP_COLUMN_GAP, c[i].gap));
+            grid_step(&f);
+            for (k = 0u; k < count; ++k) {
+                const LnvRect r = lnv_node_bounds(f.ui, n[k]);
+                const float size = down != 0u ? r.h : r.w, pos = down != 0u ? r.y : r.x;
+                if (fabsf(size - c[i].want[k]) > 0.01f || fabsf(pos - at) > 0.01f) {
+                    lnv_test_failf(__FILE__, __LINE__, "case %d, down %u, track %u: %g at %g; expected %g at %g", (int)i, (unsigned)down, (unsigned)k,
+                                   (double)size, (double)pos, (double)c[i].want[k], (double)at);
+                }
+                at += c[i].want[k] + c[i].gap;
+            }
+            one_close(&f);
+        }
+    }
+    { /* Without a limit the text next to a small one gets the room that it was measured with. */
+        LnvGridTrack t[2];
+        OneFix f;
+        LnvNode around, a, b;
+        grid_open(&f, 0.0f, 0.0f, TR_FILL, 0, TR_AUTO, 0);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &around) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), around));
+        LNV_CHECK_OK(lnv_node_append(f.ui, around, f.box));
+        t[0] = track_of(TR_FILL, 12.0f);
+        t[1] = track_of(TR_FILL2, INFINITY);
+        pct_tracks(&f, LNV_PROP_COLUMNS, t, 2u);
+        a = grid_add(&f, f.leaf, 0, 1, 0, 1);
+        b = grid_add(&f, f.text, 1, 1, 0, 1);
+        grid_step(&f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, a).w, 12.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 200.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).h, 10.0f, 0.0f);
+        one_close(&f);
+    }
+}
+
+/* What is over "auto" tracks grows all of them; what one cannot take because of its largest size goes to the others. */
+static void test_grid_span_limits(void)
+{
+    OneFix f;
+    LnvNode over, a, b;
+    LnvGridTrack t[3];
+    grid_open(&f, 400.0f, 100.0f, TR_AUTO, 0, TR_AUTO, 0);
+    t[0] = track_of(TR_AUTO, 12.0f);
+    t[1] = track_of(TR_AUTO, INFINITY);
+    t[1].min_size = 25.0f;
+    t[2] = track_of(TR_AUTO, 40.0f);
+    pct_tracks(&f, LNV_PROP_COLUMNS, t, 3u);
+    over = grid_add(&f, f.leaf, 0, 3, 0, 1);
+    a = grid_add(&f, f.leaf, 0, 1, 1, 1);
+    b = grid_add(&f, f.leaf, 1, 1, 1, 1);
+    pct_tracks(&f, LNV_PROP_ROWS, &t[1], 1u);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, over, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length(1.0f, LNV_UNIT_FILL)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, b, LNV_PROP_WIDTH, lnv_length(1.0f, LNV_UNIT_FILL)));
+    grid_step(&f); /* 12, 25 and 0; 83 more: 41.5 for each of two, but only 40 in the third */
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, a).w, 12.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 68.0f, 0.0f);
+    { /* A "fill" track counts too where there is no limit. */
+        LnvNode around;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &around) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), around));
+        LNV_CHECK_OK(lnv_node_detach(f.ui, f.box));
+        LNV_CHECK_OK(lnv_node_append(f.ui, around, f.box));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.box, LNV_PROP_WIDTH));
+        t[0] = track_of(TR_FILL, 12.0f);
+        t[1] = track_of(TR_AUTO, INFINITY);
+        pct_tracks(&f, LNV_PROP_COLUMNS, t, 2u);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length_dp(12.0f)));
+        grid_step(&f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).x, 12.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 108.0f, 0.0f);
+        /* What is over "auto" and "fill" makes the "fill" track larger, as it does where there is a limit. If the "auto" track grew
+         * too, it would lose that when the grid is arranged, and the "2fill" track beside them would get a part of it. */
+        t[0] = track_of(TR_AUTO, INFINITY);
+        t[1] = track_of(TR_FILL, INFINITY);
+        t[2] = track_of(TR_FILL, INFINITY);
+        t[2].size = lnv_length(2.0f, LNV_UNIT_FILL);
+        pct_tracks(&f, LNV_PROP_COLUMNS, t, 3u);
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, over, LNV_PROP_GRID_COLUMN_SPAN, 2));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+        grid_step(&f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).x, 20.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 100.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 320.0f, 0.0f);
+    }
+    one_close(&f);
+}
+
+static void grid_tracks(OneFix *f, LnvPropId prop, LnvGridTrack a, LnvGridTrack b)
+{
+    LnvGridTrack t[2];
+    t[0] = a;
+    t[1] = b;
+    pct_tracks(f, prop, t, 2u);
+}
+
+/* An edge in the middle of a pixel goes to the next one, for both nodes that meet there. */
+static void test_half_pixel(void)
+{
+    OneFix f;
+    LnvNode a, b;
+    grid_open(&f, 200.0f, 100.0f, TR_AUTO, TR_AUTO, TR_AUTO, TR_AUTO);
+    a = grid_add(&f, f.leaf, 0, 1, 0, 1);
+    b = grid_add(&f, f.leaf, 1, 1, 1, 1);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length_dp(10.5f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_HEIGHT, lnv_length_dp(6.5f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, b, LNV_PROP_WIDTH, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, b, LNV_PROP_HEIGHT, lnv_length_dp(6.0f)));
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 11.0f, 7.0f);
+    PCT_AT(&f, b, 11.0f, 7.0f, 10.0f, 6.0f); /* 20.5 is 21 */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length_dp(10.46f)));
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 10.0f, 7.0f);
+    one_close(&f);
+}
+
+/* The width of the widget here depends on the height that it may have, up to 60 x 60. */
+static void test_grid_room(void)
+{
+    OneFix f;
+    LnvNode a, b;
+    LnvGridTrack t;
+
+    /* An "auto" column beside a "fill" row, which has no size yet when the column gets its own. */
+    grid_open(&f, 200.0f, 100.0f, TR_AUTO, TR_FILL, TR_FILL, TR_AUTO);
+    a = grid_add(&f, f.square, 0, 1, 0, 1);
+    b = grid_add(&f, f.leaf, 1, 1, 0, 1);
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 60.0f, 100.0f);
+    PCT_AT(&f, b, 60.0f, 0.0f, 140.0f, 100.0f);
+    one_close(&f);
+
+    /* A fixed row of 30: known from the beginning. */
+    grid_open(&f, 200.0f, 100.0f, TR_AUTO, TR_FILL, TR_AUTO, TR_AUTO);
+    t = track_of(TR_60, INFINITY);
+    t.size = lnv_length_dp(30.0f);
+    grid_tracks(&f, LNV_PROP_ROWS, t, track_of(TR_AUTO, INFINITY));
+    a = grid_add(&f, f.square, 0, 1, 0, 1);
+    b = grid_add(&f, f.leaf, 1, 1, 0, 1);
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 30.0f, 30.0f);
+    PCT_AT(&f, b, 30.0f, 0.0f, 170.0f, 30.0f);
+    one_close(&f);
+
+    /* A "fill" row that an "auto" one of 10 leaves 40. */
+    grid_open(&f, 200.0f, 50.0f, TR_FILL, TR_FILL, TR_AUTO, TR_FILL);
+    (void)grid_add(&f, f.leaf, 0, 1, 0, 1);
+    a = grid_add(&f, f.square, 1, 1, 1, 1);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    grid_step(&f);
+    PCT_AT(&f, a, 100.0f, 10.0f, 40.0f, 40.0f);
+    one_close(&f);
+
+    /* Percentages are of the grid also in tracks that may not get so large. */
+    grid_open(&f, 200.0f, 100.0f, TR_FILL, TR_FILL, TR_AUTO, TR_AUTO);
+    grid_tracks(&f, LNV_PROP_ROWS, track_of(TR_AUTO, 30.0f), track_of(TR_AUTO, INFINITY));
+    a = grid_add(&f, f.square, 0, 1, 0, 1);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_HEIGHT, lnv_length(50.0f, LNV_UNIT_PERCENT)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 50.0f, 50.0f);
+    one_close(&f);
+    grid_open(&f, 200.0f, 100.0f, TR_AUTO, TR_FILL, TR_AUTO, TR_AUTO);
+    grid_tracks(&f, LNV_PROP_COLUMNS, track_of(TR_AUTO, 60.0f), track_of(TR_FILL, INFINITY));
+    a = grid_add(&f, f.text, 0, 1, 0, 1);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length(50.0f, LNV_UNIT_PERCENT)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 100.0f, 20.0f);
+    one_close(&f);
+
+    /* What is over two tracks also has the gap: 45 + 20 + 45, so the text has two lines. */
+    grid_open(&f, 110.0f, 0.0f, TR_FILL, TR_FILL, TR_AUTO, TR_AUTO);
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, f.box, LNV_PROP_COLUMN_GAP, 20.0f));
+    a = grid_add(&f, f.text, 0, 2, 0, 1);
+    grid_step(&f);
+    PCT_AT(&f, a, 0.0f, 0.0f, 110.0f, 20.0f);
+    one_close(&f);
+}
+
+static void test_grid_track_sizes(void)
+{
+    OneFix f;
+    LnvNode a, b, wide;
+    LnvGridTrack t;
+
+    /* The least size of a "fill" track is no share. */
+    grid_open(&f, 200.0f, 100.0f, TR_FILL, TR_FILL, TR_AUTO, TR_AUTO);
+    t = track_of(TR_FILL, INFINITY);
+    t.min_size = 10.0f;
+    grid_tracks(&f, LNV_PROP_COLUMNS, t, track_of(TR_FILL, INFINITY));
+    a = grid_add(&f, f.leaf, 1, 1, 0, 1);
+    grid_step(&f);
+    PCT_AT(&f, a, 100.0f, 0.0f, 100.0f, 10.0f);
+    one_close(&f);
+
+    /* First what is in one column, then what is over both, in whatever order they are. */
+    grid_open(&f, 200.0f, 100.0f, TR_AUTO, TR_AUTO, TR_AUTO, TR_AUTO);
+    wide = grid_add(&f, f.leaf, 0, 2, 0, 1);
+    a = grid_add(&f, f.leaf, 0, 1, 1, 1);
+    b = grid_add(&f, f.leaf, 1, 1, 1, 1);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, wide, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    grid_step(&f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).x, 55.0f, 0.0f); /* 50 and 20, then 5 more for each */
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 25.0f, 0.0f);
+    one_close(&f);
+}
+
+/* The size of a Grid that is as large as what is in it is the one that its columns have in the end. */
+static void test_grid_own_size(void)
+{
+    OneFix f;
+    LnvGridTrack t;
+    LnvNode grid2, column, small, large;
+    LnvValue v;
+
+    grid_open(&f, 0.0f, 100.0f, TR_AUTO, TR_AUTO, TR_FILL, TR_AUTO); /* 60 x 60 in a row that gets its height last */
+    (void)grid_add(&f, f.square, 0, 1, 0, 1);
+    grid_step(&f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 60.0f, 0.0f);
+    t = track_of(TR_60, INFINITY);
+    t.size = lnv_length_dp(30.0f);
+    grid_tracks(&f, LNV_PROP_ROWS, t, track_of(TR_AUTO, INFINITY)); /* 30 x 30 in a fixed one */
+    grid_step(&f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 30.0f, 0.0f);
+    one_close(&f);
+
+    /* Two Grids with a common column: the one that was measured first gets the width of the other in the same frame. */
+    grid_open(&f, 0.0f, 0.0f, TR_AUTO, TR_AUTO, TR_AUTO, TR_AUTO);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &column) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), column));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_GRID, &grid2) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, grid2, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(f.ui, column, f.box));
+    LNV_CHECK_OK(lnv_node_append(f.ui, column, grid2));
+    t = track_of(TR_AUTO, INFINITY);
+    t.shared_group = "labels";
+    pct_tracks(&f, LNV_PROP_COLUMNS, &t, 1u);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_TRACKS;
+    v.u.tracks.items = &t;
+    v.u.tracks.count = 1u;
+    LNV_CHECK_OK(lnv_node_set(f.ui, grid2, LNV_PROP_COLUMNS, &v));
+    small = grid_add(&f, f.leaf, 0, 1, 0, 1);
+    large = grid_add(&f, f.leaf, 0, 1, 0, 1);
+    LNV_CHECK_OK(lnv_node_detach(f.ui, large));
+    LNV_CHECK_OK(lnv_node_append(f.ui, grid2, large));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, large, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    grid_step(&f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, grid2).w, 50.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 50.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, small).w, 50.0f, 0.0f);
+    one_close(&f);
+}
+
+static uint32_t g_grid_measured;
+
+static LnvMeasureResult counted_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    g_grid_measured++;
+    return one_text_measure(self, c);
+}
+
+/* What is in a cell is measured as seldom as possible: Grids in Grids multiply that. */
+static void test_grid_measures_once(void)
+{
+    static const struct { int col, row; uint32_t most; } cases[] = {
+        {TR_FILL, TR_AUTO, 1u}, {TR_FILL, TR_FILL, 1u}, {TR_60, TR_AUTO, 1u}, {TR_60, TR_60, 1u}, {TR_AUTO, TR_AUTO, 2u}, {TR_AUTO, TR_FILL, 2u}, {TR_AUTO, TR_60, 2u}};
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); ++i) {
+        OneFix f;
+        LnvWidgetClassDesc d;
+        LnvWidgetCallbacks cb;
+        LnvWidgetClassId counted = 0u;
+        grid_open(&f, 200.0f, 100.0f, cases[i].col, TR_FILL, cases[i].row, TR_FILL);
+        memset(&d, 0, sizeof(d));
+        memset(&cb, 0, sizeof(cb));
+        cb.size = (uint32_t)sizeof(cb);
+        cb.measure = counted_measure;
+        d.size = (uint32_t)sizeof(d);
+        d.name = "Counted";
+        d.base = "Control";
+        d.content = LNV_CONTENT_NONE;
+        d.callbacks = &cb;
+        LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &counted) == LNV_OK);
+        (void)grid_add(&f, counted, 0, 1, 0, 1);
+        g_grid_measured = 0u;
+        grid_step(&f);
+        if (g_grid_measured == 0u || g_grid_measured > cases[i].most) {
+            lnv_test_failf(__FILE__, __LINE__, "column %d, row %d: measured %u times; %u are enough", cases[i].col, cases[i].row,
+                           (unsigned)g_grid_measured, (unsigned)cases[i].most);
+        }
+        one_close(&f);
+    }
+}
+
 /* A container that is as large as what is in it: the room that a percentage is of changes with the other child, while the one
  * with the percentage is not measured again, and can even keep its slot. It must be where it would be in a new tree. */
 static void test_percent_after_change(void)
@@ -2124,13 +2953,14 @@ static void test_percent_after_change(void)
 }
 
 /* Quarters meet, and end where the container ends, on every display scale and at every width; they never need a second line.
- * A pixel of the display is allowed: where an edge is in the middle of one, its two sides can be rounded apart (KI-2096). */
+ * An edge is often in the middle of a pixel then, and must be rounded to the same side for both that meet there (KI-2096). */
 static void test_percent_edges(void)
 {
     static const float scales[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
     uint32_t test, s, step, i;
-    for (test = 0u; test < 12u; ++test) {
-        const uint32_t mode = test % 4u, kind = test / 4u; /* Row, Row with wrap, Column, Column with wrap; the size, the largest, the least */
+    for (test = 0u; test < 16u; ++test) {
+        /* Row, Row with wrap, Column, Column with wrap; percentages as the size, the largest, the least, or "fill" */
+        const uint32_t mode = test % 4u, kind = test / 4u;
         const bool horiz = mode < 2u;
         const uint32_t count = 4u;
         OneFix f;
@@ -2147,6 +2977,10 @@ static void test_percent_edges(void)
             LNV_CHECK_OK(lnv_node_set_length(f.ui, n[i], horiz ? (kind == 0u ? LNV_PROP_WIDTH : kind == 1u ? LNV_PROP_MAX_WIDTH : LNV_PROP_MIN_WIDTH)
                                                                : (kind == 0u ? LNV_PROP_HEIGHT : kind == 1u ? LNV_PROP_MAX_HEIGHT : LNV_PROP_MIN_HEIGHT),
                                              lnv_length(25.0f, LNV_UNIT_PERCENT)));
+            if (kind == 3u) {
+                LNV_CHECK_OK(lnv_node_clear(f.ui, n[i], horiz ? LNV_PROP_MIN_WIDTH : LNV_PROP_MIN_HEIGHT));
+                LNV_CHECK_OK(lnv_node_set_length(f.ui, n[i], horiz ? LNV_PROP_WIDTH : LNV_PROP_HEIGHT, lnv_length(1.0f, LNV_UNIT_FILL)));
+            }
             LNV_CHECK_OK(lnv_node_append(f.ui, inner, n[i]));
         }
         LNV_CHECK_OK(lnv_node_append(f.ui, inner, f.child));
@@ -2165,14 +2999,14 @@ static void test_percent_edges(void)
                 for (i = 0u; i < count; ++i) {
                     const LnvRect r = lnv_node_bounds(f.ui, n[i]);
                     const float at = horiz ? r.x : r.y, size = horiz ? r.w : r.h, across = horiz ? r.y : r.x;
-                    if (fabsf(at - end) > pixel || fabsf(size - room * 0.25f) > pixel || across != 0.0f) {
+                    if (fabsf(at - end) > 1e-3f || fabsf(size - room * 0.25f) > pixel || across != 0.0f) {
                         lnv_test_failf(__FILE__, __LINE__, "test %u, scale %g, step %u, child %u: at %g (after %g), across %g, size %g of %g",
                                        (unsigned)test, (double)scales[s], (unsigned)step, (unsigned)i, (double)at, (double)end,
                                        (double)across, (double)size, (double)room);
                     }
                     end = at + size;
                 }
-                if (fabsf(end - room) > pixel) {
+                if (fabsf(end - room) > 1e-3f) {
                     lnv_test_failf(__FILE__, __LINE__, "test %u, scale %g, step %u: they end at %g of %g", (unsigned)test,
                                    (double)scales[s], (unsigned)step, (double)end, (double)room);
                 }
@@ -2200,7 +3034,22 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.percent_of_what", test_percent_of_what},
     {"ui.layout.percent_in_grid", test_percent_in_grid},
     {"ui.layout.percent_after_change", test_percent_after_change},
+    {"ui.layout.grid_text_height", test_grid_text_height},
+    {"ui.layout.grid_span_over_fill", test_grid_span_over_fill},
+    {"ui.layout.grid_fill_without_limit", test_grid_fill_without_limit},
+    {"ui.layout.grid_fill_limits", test_grid_fill_limits},
+    {"ui.layout.grid_span_limits", test_grid_span_limits},
+    {"ui.layout.half_pixel", test_half_pixel},
+    {"ui.layout.grid_room", test_grid_room},
+    {"ui.layout.grid_track_sizes", test_grid_track_sizes},
+    {"ui.layout.grid_own_size", test_grid_own_size},
+    {"ui.layout.grid_measures_once", test_grid_measures_once},
     {"ui.layout.percent_same_slot", test_percent_same_slot},
+    {"ui.layout.absolute_between", test_absolute_between},
+    {"ui.layout.absolute_own_size", test_absolute_own_size},
+    {"ui.layout.percent_in_popup", test_percent_in_popup},
+    {"ui.layout.percent_in_rows", test_percent_in_rows},
+    {"ui.layout.percent_in_scroll", test_percent_in_scroll},
     {"ui.layout.percent_least_of_less", test_percent_least_of_less},
     {"ui.layout.percent_aligned", test_percent_aligned},
     {"ui.layout.percent_costs_nothing", test_percent_costs_nothing},
