@@ -290,6 +290,8 @@ typedef struct LnvClipListBuilder_ {
     uint32_t count;
 } LnvClipListBuilder_;
 
+typedef struct LnvHotkeys_ LnvHotkeys_;    /* hotkeys.c */
+
 struct LnvPlatform {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -349,6 +351,11 @@ struct LnvPlatform {
     void (*mc_on_window_destroy)(LnvPlatform *p, const LnvPlatformWindow *window);
     void (*mc_destroy_all)(LnvPlatform *p);
     void (*mc_pump)(LnvPlatform *p);
+    /* RFC-0042 global hotkeys (hotkeys.c): the functions are there from the first lnv_platform_hotkeys_set on, so that a
+     * program that never calls it does not contain them. */
+    LnvHotkeys_ *hotkeys;
+    void (*hotkeys_close)(LnvPlatform *p);             /* only if `hotkeys` is not NULL, as the next */
+    void (*hotkeys_layout_changed)(LnvPlatform *p);
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
@@ -576,8 +583,20 @@ void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 LNV_EXTERN_C_END
 
+/* 1 to 128 characters of [A-Za-z0-9._-]: the rule for every `app_id` (app_id.c). `out_len` can be NULL. */
+LNV_EXTERN_C_BEGIN
+bool lnv_platform_is_app_id_(const char *app_id, size_t *out_len);
+LNV_EXTERN_C_END
+
 /* Internal locale helpers (src/platform/locale.c; not public ABI; unit-tested & fuzzed, KI-297). */
 bool lnv_locale_posix_to_bcp47_(const char *posix, char out[LNV_LOCALE_TAG_MAX_LEN], size_t *out_len);
+/* True if it is written as BCP 47 says: 1 to 8 letters and digits between each two '-', the first 2 to 8 letters. */
+bool lnv_locale_tag_ok_(const char *tag);
+/* "de-DE" or "zh" to a name of a glibc locale without its codeset, "de_DE" or "zh_CN". `user` is the locale of the user (may be
+ * NULL): a language without a region gets its region if it is the same language. false: no idea. */
+bool lnv_locale_posix_base_(const char *language, const char *user, char *out, size_t cap);
+/* The same with ".UTF-8", as newlocale wants it. A `language` of NULL is that of `user`; false also if that is C or POSIX. */
+bool lnv_locale_posix_name_(const char *language, const char *user, char *out, size_t cap);
 LnvResult lnv_locale_append_unique_bcp47_(LnvStrBuf *out_nul_separated, size_t orig_len,
                                           size_t *io_appended, uint32_t *io_count,
                                           const char *raw_tag, bool preserve_case);

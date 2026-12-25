@@ -2,6 +2,121 @@
 
 Generated from the headers below; do not edit.
 
+## `lunivect/collate.h`
+
+Lunivect Platform - strings in the order of a language (RFC-0042 section 7).
+SPDX-License-Identifier: MIT
+
+@stability experimental
+
+#### `LnvCollator`
+
+```c
+typedef struct LnvCollator LnvCollator;
+```
+
+```c
+#define LNV_COLLATE_DIGITS_AS_TEXT 0x1u   /* "10" before "2"; without it numbers are ordered by their value (Windows: up to 19 digits) */
+#define LNV_COLLATE_MAX_BYTES      1024u  /* the language decides by this much of a string; see lnv_collator_compare */
+```
+
+#### `LnvCollatorDesc`
+
+```c
+typedef struct LnvCollatorDesc {
+    uint32_t size;                 /* = sizeof(LnvCollatorDesc) */
+    uint32_t flags;                /* LNV_COLLATE_* */
+    const char *language;          /* BCP 47: "zh-CN", "de". NULL: what the user has set in the system. Pass the language of
+                                    * the user interface if it has its own */
+    const LnvAllocator *allocator; /* NULL: lnv_default_allocator(). Must be usable from every thread that sorts */
+    LnvPlatform *platform;         /* Android: needed, for access to Java. Not used elsewhere */
+} LnvCollatorDesc;
+```
+
+@stability experimental
+
+#### `lnv_collator_desc_default`
+
+```c
+LNV_INLINE LnvCollatorDesc lnv_collator_desc_default(void)
+;
+```
+
+Return a descriptor with `size` set and the rest 0 or NULL. @stability experimental
+
+#### `lnv_collator_create`
+
+```c
+LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);
+```
+
+Prepare to order strings as people who read this language expect: Chinese (zh-CN) by pinyin, German with the umlauts
+next to their letters. The order is that of the system. It differs between systems, between their versions and with what
+the user has installed, so use it to show lists, and never store a result or rely on it in a file.
+Where the system has no data for the language, the order is that of lnv_str_cmp_natural (Linux; see
+lnv_collator_has_language), or the one the system has for all languages (Windows). After LNV_EVENT_LOCALE_CHANGED make
+a new one if `language` was NULL.
+@thread any-thread (Android: platform-thread)
+@param desc NULL = defaults.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: `language` is not a language tag), LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_IO. Android also: LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (`platform` is missing or not one of an
+        activity).
+@ownership Caller owns `*out_collator` (NULL after an error) and destroys it with lnv_collator_destroy. Copies `language`,
+           borrows `platform` during the call. The allocator must outlive the collator.
+@stability experimental
+
+#### `lnv_collator_destroy`
+
+```c
+LNV_API void lnv_collator_destroy(LnvCollator *collator);
+```
+
+Accepts NULL. No other thread may still use it. @thread any-thread @ownership Consumes `collator`. @return None. @stability experimental
+
+#### `lnv_collator_has_language`
+
+```c
+LNV_API bool lnv_collator_has_language(const LnvCollator *collator);
+```
+
+False if the system has no data for the language and the order is that of lnv_str_cmp_natural. Windows, macOS, iOS and
+Android do not tell: always true there.
+@thread any-thread
+@ownership Borrows `collator`.
+@return See above; false for NULL.
+@stability experimental
+
+#### `lnv_collator_compare`
+
+```c
+LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b);
+```
+
+Compare two strings, for example to insert one into a sorted list. For a whole list use lnv_collator_sort, which is
+several times as fast. Strings that the language counts as equal are ordered by lnv_str_cmp_natural, so 0 means
+identical. Beyond LNV_COLLATE_MAX_BYTES only that function decides. Invalid UTF-8 is ordered in some way, always the same.
+@thread any-thread; several threads may use one collator at the same time.
+@ownership Borrows everything. Allocates for long strings; on macOS, iOS and Android always.
+@return <0, 0 or >0. For a NULL collator, and when lnv_collator_sort would fail, the result of lnv_str_cmp_natural.
+@stability experimental
+
+#### `lnv_collator_sort`
+
+```c
+LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *items, uint32_t count,
+                                    uint32_t *out_order, uint32_t *out_rank);
+```
+
+Order a list. Blocks: 100 000 names take some 50 to 100 ms, so give long lists to a job.
+@param out_order Room for `count`: out_order[0] is the index of the first string, and so on. May be NULL.
+@param out_rank  Room for `count`: out_rank[i] is the place of items[i]; identical strings have the same. May be NULL, but
+                 not both. Comparing two ranks is comparing the strings: use them in a LnvTableSortCmpFn, or when there
+                 is a second column to sort by.
+@thread any-thread; several threads may use one collator at the same time.
+@ownership Borrows everything; writes the outputs. After an error they are untouched.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the system refused a text).
+@stability experimental
+
 ## `lunivect/folders.h`
 
 Lunivect Platform - the well-known folders of the user, and the trash (RFC-0039 section 8).
@@ -301,6 +416,106 @@ remaining debounced event (`INT64_MAX` if none; 0 if more events are ready now).
 @thread owner-thread
 @ownership Writes into caller-owned `out_events`; borrows string buffers owned by `watch`.
 @return LNV_OK (even when `*out_count == 0`), LNV_ERR_WRONG_THREAD, or LNV_ERR_INVALID_ARGUMENT.
+
+## `lunivect/hotkeys.h`
+
+Lunivect Platform - global hotkeys: keys that reach the application also while another program has the focus (RFC-0042 section 5).
+SPDX-License-Identifier: MIT
+
+Windows, macOS and X11. In a Wayland session this is not done yet: every hotkey has the state LNV_ERR_UNSUPPORTED there.
+
+@stability experimental
+
+```c
+#define LNV_HOTKEYS_MAX                  64u
+#define LNV_HOTKEY_MAX_NAME_BYTES        64u
+#define LNV_HOTKEY_MAX_DESCRIPTION_BYTES 256u
+#define LNV_HOTKEY_MAX_TRIGGER_BYTES     128u   /* with the NUL */
+```
+
+#### `LnvHotkey`
+
+```c
+typedef struct LnvHotkey {
+    uint32_t id;                 /* not 0, once in the list; comes back in LNV_EVENT_HOTKEY */
+    LnvKey key;                  /* as in LnvKeyEventData. Letters, digits, punctuation, Space, Enter, Tab, Escape, Backspace
+                                  * and Delete need CTRL, ALT or SUPER; others (F9, Print Screen) may be alone. Not a modifier key */
+    LnvKeyMods mods;             /* LNV_MOD_SHIFT, _CTRL, _ALT, _SUPER; others are refused */
+    const char *name;            /* "toggle-recording": A-Z a-z 0-9 - _, once in the list. Keep it the same in later versions:
+                                  * a Wayland desktop remembers by it what the user has chosen */
+    const char *description;     /* what it does, in the language of the user, UTF-8, not empty; a Wayland desktop shows it */
+} LnvHotkey;
+```
+
+One hotkey of the list (array element, no `size`). @stability experimental
+
+#### `LnvHotkeyState`
+
+```c
+typedef struct LnvHotkeyState {
+    uint32_t size;               /* = sizeof(LnvHotkeyState) */
+    LnvResult result;            /* LNV_OK: it works.
+                                  * LNV_ERR_ALREADY_EXISTS: another program has it (Windows, X11), or this keyboard has the
+                                  * character on the same key as that of another hotkey, as 1 and !.
+                                  * LNV_ERR_ACCESS_DENIED: the user or the desktop refused it (Wayland).
+                                  * LNV_ERR_BUSY: the desktop has not answered yet (Wayland).
+                                  * LNV_ERR_UNSUPPORTED: the system does not take this key, the keyboard layout does not have it,
+                                  * or the desktop has no hotkeys.
+                                  * LNV_ERR_IO: any other failure; the log says which. */
+    char trigger[LNV_HOTKEY_MAX_TRIGGER_BYTES];
+                                 /* Wayland: the keys as the desktop names them, which may be others than asked for. "" there:
+                                  * the desktop does not say, or the user has given it no keys; point to the settings of the
+                                  * desktop. Always "" elsewhere */
+} LnvHotkeyState;
+```
+
+Whether one hotkey works. @stability experimental
+
+#### `lnv_hotkey_state_default`
+
+```c
+LNV_INLINE LnvHotkeyState lnv_hotkey_state_default(void)
+;
+```
+
+Return a state with `size` set and the rest 0. @stability experimental
+
+#### `lnv_platform_hotkeys_set`
+
+```c
+LNV_API LnvResult lnv_platform_hotkeys_set(LnvPlatform *platform, const LnvHotkey *hotkeys, uint32_t count);
+```
+
+Replace all global hotkeys of the application: they arrive as LNV_EVENT_HOTKEY also while another program has the focus.
+Hotkeys that are in the old list too, with the same key, keep working without a gap. NULL and 0 remove all, which works
+everywhere; lnv_platform_destroy does it as well. LNV_OK means that the list was taken: one hotkey can still fail alone,
+see lnv_platform_hotkey_state. Set the same list again to try those once more that another program had.
+A key is a character, wherever the keyboard layout has it; when the user changes the layout, the hotkeys move with it, and
+LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now. If the user does that in another program, they
+may move only when a window of this one gets a key next: on macOS all of them, on Windows those with punctuation.
+Wayland (see above; when it is done): the desktop may show a dialog. Call it once after the start and when the user has
+changed something, not more often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id
+should be set.
+Windows: Ctrl+Alt is AltGr on many keyboards and types letters there; F12 belongs to the debugger.
+macOS: other programs can have the same hotkey, and all of them get it.
+@thread platform-thread
+@ownership Borrows `platform`; copies `hotkeys` and its strings before it returns.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (too many, or a string is too long),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the connection to the system failed), LNV_ERR_WRONG_THREAD,
+        LNV_ERR_UNSUPPORTED (Android, iOS, the host backend, no display). After an error the old hotkeys stay.
+@stability experimental
+
+#### `lnv_platform_hotkey_state`
+
+```c
+LNV_API LnvResult lnv_platform_hotkey_state(const LnvPlatform *platform, uint32_t id, LnvHotkeyState *out_state);
+```
+
+Ask whether the hotkey with this id works, and with which keys.
+@thread platform-thread
+@ownership Borrows `platform`; writes `*out_state` within `out_state->size`. After an error it is untouched.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (no such id in the list), LNV_ERR_WRONG_THREAD.
+@stability experimental
 
 ## `lunivect/media_controls.h`
 
@@ -730,6 +945,9 @@ typedef struct LnvPlatformDesc {
     LnvPlatformBackend backend;
     const LnvPlatformHostServices *host;   /* host backend: optional, copied */
     const char *app_name;             /* optional: shown by some desktops; copied */
+    const char *app_id;               /* optional, copied: as in LnvSingleInstanceDesc ("com.example.player"). Linux: the name of
+                                       * the .desktop file; without it a Wayland desktop may refuse global hotkeys, and it shows
+                                       * the window without the icon of the application. Not used elsewhere. @stability experimental */
 } LnvPlatformDesc;
 ```
 

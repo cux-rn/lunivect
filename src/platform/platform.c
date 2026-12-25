@@ -487,6 +487,7 @@ static bool lnv_platform_deliver_strings_(LnvPlatform *p, const LnvQueuedEvent_ 
             }
             break;
         }
+        case LNV_EVENT_HOTKEY: ev->u.hotkey.activation_token = first; break;
         default: break;
         }
     }
@@ -691,7 +692,13 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         if (!LNV_DESC_HAS(desc, LnvPlatformDesc, app_name)) {
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
         }
-        d = *desc;
+        d.backend = desc->backend;
+        d.host = desc->host;
+        d.app_name = desc->app_name;
+        if (LNV_DESC_HAS(desc, LnvPlatformDesc, app_id)) d.app_id = desc->app_id;
+    }
+    if (d.app_id != NULL && !lnv_platform_is_app_id_(d.app_id, NULL)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: app_id must be 1 to 128 ASCII letters, digits, '.', '_' or '-'", fn);
     }
     if (d.backend == LNV_PLATFORM_BACKEND_AUTO) {
 #if defined(LNV_PLATFORM_HAS_ANDROID)
@@ -864,6 +871,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     lnv_platform_raw_input_disable(platform);
     lnv_platform_destroy_all_trays_(platform);
     if (platform->mc_destroy_all != NULL) platform->mc_destroy_all(platform);
+    if (platform->hotkeys != NULL) platform->hotkeys_close(platform);
     lnv_platform_app_menu_free_(platform);
     while (platform->windows != NULL) {
         LNV_LOG_ERRORF(ctx, "platform", "leak: window %u '%s' was not destroyed before its platform", (unsigned)platform->windows->id,
@@ -1092,9 +1100,8 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
                                   "%s: APP_MENU_ACTIVATED must have window_id == 0", fn);
     }
-    if (event->type == LNV_EVENT_MEDIA_CONTROL && event->window_id != 0u) {
-        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
-                                  "%s: MEDIA_CONTROL must have window_id == 0", fn);
+    if ((event->type == LNV_EVENT_MEDIA_CONTROL || event->type == LNV_EVENT_HOTKEY || event->type == LNV_EVENT_HOTKEYS_CHANGED) && event->window_id != 0u) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: %s must have window_id == 0", fn, lnv_event_type_name(event->type));
     }
     if (event->type == LNV_EVENT_OPEN_FILES) {
         const char *of_strings[LNV_SINGLE_INSTANCE_MAX_ARGC + 2u];
@@ -1129,6 +1136,10 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
     case LNV_EVENT_TEXT_REPLACE: strings[0] = event->u.text_replace.text; count = 1; break;
     case LNV_EVENT_DROP_FILE:
     case LNV_EVENT_DROP_TEXT: strings[0] = event->u.drop.text; count = 1; break;
+    case LNV_EVENT_HOTKEY:
+        strings[0] = event->u.hotkey.activation_token;
+        count = strings[0] != NULL ? 1u : 0u;
+        break;
     default: break;
     }
     if (count == 1 && strings[0] == NULL) {

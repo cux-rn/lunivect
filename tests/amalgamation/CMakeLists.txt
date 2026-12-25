@@ -268,7 +268,8 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
-                "${_amal_full}/backends/lunivect_platform_app_menu_cocoa.m")
+                "${_amal_full}/backends/lunivect_platform_app_menu_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_hotkeys_macos.c")
         endif()
     endif()
     if(WIN32)
@@ -314,7 +315,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         target_link_libraries(lnv_amal_full PUBLIC d3d11 dxgi dxguid dwrite comctl32 dwmapi gdi32 ole32 oleaut32 uuid)
     elseif(APPLE)
         target_link_libraries(lnv_amal_full PUBLIC
-            "-framework AppKit" "-weak_framework UniformTypeIdentifiers"
+            "-framework AppKit" "-framework Carbon" "-weak_framework UniformTypeIdentifiers"
             "-framework Metal" "-framework QuartzCore" "-framework Foundation"
             "-framework CoreFoundation" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     else()

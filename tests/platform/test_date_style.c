@@ -239,15 +239,15 @@ static void test_date_style_locale_names(void)
     size_t i;
     for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         char out[32] = "?";
-        const bool ok = lnv_date_posix_locale_(cases[i].language, cases[i].lc_time, out, sizeof(out));
+        const bool ok = lnv_locale_posix_base_(cases[i].language, cases[i].lc_time, out, sizeof(out));
         if (ok != (cases[i].want != NULL) || (ok && strcmp(out, cases[i].want) != 0)) {
             lnv_test_failf(__FILE__, __LINE__, "%s gives \"%s\"", cases[i].language, ok ? out : "nothing");
         }
     }
     {
         char out[6];
-        LNV_CHECK(lnv_date_posix_locale_("de-DE", "", out, 6u));
-        LNV_CHECK(!lnv_date_posix_locale_("de-DE", "", out, 5u));
+        LNV_CHECK(lnv_locale_posix_base_("de-DE", "", out, 6u));
+        LNV_CHECK(!lnv_locale_posix_base_("de-DE", "", out, 5u));
     }
 }
 

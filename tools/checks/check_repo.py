@@ -260,6 +260,8 @@ HEADER_MODULE_OVERRIDES = {
     "media_controls": "platform",  # RFC-0031: lives in Lunivect::Platform, not Lunivect::Media
     "fs_watch": "platform",        # RFC-0035: lives in Lunivect::Platform (FSEvents/CoreServices)
     "folders": "platform",         # RFC-0039 section 8: needs shell32, ole32 and Foundation
+    "collate": "platform",         # RFC-0042 section 7: needs CoreFoundation, and Java on Android
+    "hotkeys": "platform",         # RFC-0042 section 5: works on an LnvPlatform
 }
 
 

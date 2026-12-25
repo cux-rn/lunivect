@@ -420,61 +420,6 @@ LnvResult lnv_date_raw_finish_(LnvDateRaw_ *raw, LnvDateStyle *out_style, LnvStr
     return LNV_OK;
 }
 
-/* ==== Names of glibc locales ============================================================ */
-
-bool lnv_date_posix_locale_(const char *language, const char *lc_time, char *out, size_t cap)
-{
-    /* Languages whose name is not also that of their usual country. */
-    static const char usual[] =
-        "ar EG\0be BY\0bn BD\0bs BA\0ca ES\0cs CZ\0cy GB\0da DK\0el GR\0en US\0et EE\0eu ES\0fa IR\0ga IE\0gl ES\0he IL\0hi IN\0hy AM\0ja JP\0"
-        "ka GE\0kk KZ\0km KH\0ko KR\0ms MY\0nb NO\0nn NO\0pt BR\0sl SI\0sq AL\0sr RS\0sv SE\0ta IN\0uk UA\0ur PK\0vi VN\0zh CN\0";
-    char lang[4] = "", script[5] = "", region[4] = "";
-    const char *s = language;
-    size_t part, i;
-    for (part = 0u; *s != '\0'; ++part) {
-        size_t n = 0u;
-        while (s[n] != '\0' && s[n] != '-' && s[n] != '_') ++n;
-        if (part == 0u && (n < 2u || n > 3u)) return false;
-        if (part == 0u) {
-            memcpy(lang, s, n);
-        } else if (n == 1u) {
-            break;                                       /* an extension */
-        } else if (n == 4u && region[0] == '\0' && script[0] == '\0' && !(s[0] >= '0' && s[0] <= '9')) {
-            memcpy(script, s, n);
-        } else if ((n == 2u || (n == 3u && s[0] >= '0' && s[0] <= '9')) && region[0] == '\0') {
-            memcpy(region, s, n);
-        }
-        s += n;
-        if (*s != '\0') ++s;
-    }
-    for (i = 0u; lang[i] != '\0'; ++i) lang[i] = (char)(lang[i] | 0x20);
-    for (i = 0u; script[i] != '\0'; ++i) script[i] = (char)(i == 0u ? script[i] & ~0x20 : script[i] | 0x20);
-    for (i = 0u; region[i] != '\0'; ++i) region[i] = (char)(region[i] >= 'a' && region[i] <= 'z' ? region[i] - ('a' - 'A') : region[i]);
-    if (i == 0u && strcmp(script, "Hant") == 0) memcpy(region, "TW", 3u);
-    if (region[0] == '\0' && script[0] == '\0' && lc_time != NULL && strncmp(lc_time, lang, strlen(lang)) == 0 && lc_time[strlen(lang)] == '_') {
-        const char *r = lc_time + strlen(lang) + 1u;      /* the user's own region */
-        for (i = 0u; i < 3u && r[i] != '\0' && r[i] != '.' && r[i] != '@'; ++i) region[i] = r[i];
-        region[i] = '\0';
-    }
-    for (s = usual; region[0] == '\0' && *s != '\0'; s += 6) {
-        if (memcmp(s, lang, 2u) == 0 && lang[2] == '\0') memcpy(region, s + 3, 3u);
-    }
-    if (region[0] == '\0') {
-        for (i = 0u; i < 2u; ++i) region[i] = (char)(lang[i] - ('a' - 'A'));
-        region[2] = '\0';
-    }
-    {
-        const char *const modifier = strcmp(script, "Latn") == 0 && strcmp(lang, "sr") == 0 ? "@latin" : "";
-        const size_t a = strlen(lang), b = strlen(region), c = strlen(modifier);
-        if (a + 1u + b + c + 1u > cap) return false;
-        memcpy(out, lang, a);
-        out[a] = '_';
-        memcpy(out + a + 1u, region, b);
-        memcpy(out + a + 1u + b, modifier, c + 1u);
-    }
-    return true;
-}
-
 /* ==== The systems ======================================================================= */
 
 /*
@@ -708,29 +653,15 @@ static LnvResult lnv_date_ask_(LnvPlatform *platform, const char *language, LnvD
     static const nl_item days[7] = {DAY_1, DAY_2, DAY_3, DAY_4, DAY_5, DAY_6, DAY_7};
     static const nl_item short_days[7] = {ABDAY_1, ABDAY_2, ABDAY_3, ABDAY_4, ABDAY_5, ABDAY_6, ABDAY_7};
     const char *user = getenv("LC_ALL");
-    char name[64], base[48];
-    const char *modifier;
-    size_t n;
+    char name[64];
     locale_t locale;
     uint32_t i;
     LNV_UNUSED(platform);
     if (user == NULL || user[0] == '\0') user = getenv("LC_TIME");
     if (user == NULL || user[0] == '\0') user = getenv("LANG");
     if (user == NULL) user = "";
-    if (language == NULL) {
-        if (user[0] == '\0' || strcmp(user, "C") == 0 || strcmp(user, "POSIX") == 0 || strncmp(user, "C.", 2u) == 0) return LNV_OK;   /* English */
-        if (strlen(user) >= sizeof(base)) return LNV_ERR_NOT_FOUND;
-        memcpy(base, user, strlen(user) + 1u);
-    } else if (!lnv_date_posix_locale_(language, user, base, sizeof(base))) {
-        return LNV_ERR_NOT_FOUND;
-    }
-    /* Always the one with UTF-8: "de_DE" alone is Latin-1. */
-    n = strcspn(base, ".@");
-    modifier = strchr(base, '@');
-    if (n + 6u + (modifier != NULL ? strlen(modifier) : 0u) >= sizeof(name)) return LNV_ERR_NOT_FOUND;
-    memcpy(name, base, n);
-    memcpy(name + n, ".UTF-8", 7u);
-    if (modifier != NULL) memcpy(name + n + 6u, modifier, strlen(modifier) + 1u);
+    if (language == NULL && (user[0] == '\0' || strcmp(user, "C") == 0 || strcmp(user, "POSIX") == 0 || strncmp(user, "C.", 2u) == 0)) return LNV_OK;   /* English */
+    if (!lnv_locale_posix_name_(language, user, name, sizeof(name))) return LNV_ERR_NOT_FOUND;
     locale = newlocale(LC_TIME_MASK | LC_CTYPE_MASK, name, (locale_t)0);
     if (locale == (locale_t)0) return LNV_ERR_NOT_FOUND;
     for (i = 0u; i < 12u; ++i) {

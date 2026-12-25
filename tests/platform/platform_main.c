@@ -11,8 +11,11 @@ LNV_DECLARE_SUITE(platform_fswatch)
 LNV_DECLARE_SUITE(platform_date_style)
 LNV_DECLARE_SUITE(platform_folders)
 LNV_DECLARE_SUITE(platform_trash)
+LNV_DECLARE_SUITE(platform_collate)
+LNV_DECLARE_SUITE(platform_hotkeys)
 #if defined(LNV_TEST_PLATFORM_SDL3)
 LNV_DECLARE_SUITE(platform_sdl3)
+LNV_DECLARE_SUITE(platform_hotkeys_sdl3)
 #endif
 
 static const LnvTestSuiteRef g_suites[] = {
@@ -21,8 +24,11 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_date_style),
     LNV_SUITE_REF(platform_folders),
     LNV_SUITE_REF(platform_trash),
+    LNV_SUITE_REF(platform_collate),
+    LNV_SUITE_REF(platform_hotkeys),
 #if defined(LNV_TEST_PLATFORM_SDL3)
     LNV_SUITE_REF(platform_sdl3),
+    LNV_SUITE_REF(platform_hotkeys_sdl3),
 #endif
 };
 

@@ -47,9 +47,6 @@ void lnv_date_raw_set_posix_(LnvDateRaw_ *raw, const char *d_fmt, const char *d_
 /* The strings behind each other in `out_text`, and `out_style` pointing there. On error both stay as they were. */
 LnvResult lnv_date_raw_finish_(LnvDateRaw_ *raw, LnvDateStyle *out_style, LnvStrBuf *out_text);
 
-/* "de-DE" or "zh" to a name of a glibc locale without its codeset, "de_DE" or "zh_CN". false: no idea. */
-bool lnv_date_posix_locale_(const char *language, const char *lc_time, char *out, size_t cap);
-
 #if defined(__ANDROID__)
 /* `context` (an android.content.Context) may be NULL: then the clock is the one of the language. */
 LnvResult lnv_date_android_jni_(void *jni_env, void *context, const char *language, LnvDateRaw_ *raw);

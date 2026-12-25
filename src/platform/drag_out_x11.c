@@ -8,6 +8,7 @@
  * SelectionRequest / XdndStatus / XdndFinished delivery.
  */
 #include "platform_internal.h"
+#include "x11_internal.h"
 
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
 
@@ -19,7 +20,6 @@
 #include <string.h>
 
 /* Minimal frozen X11 protocol constants & LP64/ILP32 ABI structures (no Xlib macro leaks). */
-#define LNV_X11_KEY_PRESS_          2
 #define LNV_X11_BUTTON_RELEASE_     5
 #define LNV_X11_MOTION_NOTIFY_      6
 #define LNV_X11_DESTROY_NOTIFY_     17
@@ -74,7 +74,6 @@
 #define LNV_X11_MAX_HIT_DEPTH_      64
 #define LNV_X11_AWARE_CACHE_CAP_    128u
 
-typedef unsigned long LnvX11Xid_;
 typedef unsigned long LnvX11Atom_;
 
 typedef struct LnvX11AnyEvent_ {
@@ -84,22 +83,6 @@ typedef struct LnvX11AnyEvent_ {
     void *display;
     LnvX11Xid_ window;
 } LnvX11AnyEvent_;
-
-typedef struct LnvX11KeyEvent_ {
-    int type;
-    unsigned long serial;
-    int send_event;
-    void *display;
-    LnvX11Xid_ window;
-    LnvX11Xid_ root;
-    LnvX11Xid_ subwindow;
-    unsigned long time;
-    int x, y;
-    int x_root, y_root;
-    unsigned int state;
-    unsigned int keycode;
-    int same_screen;
-} LnvX11KeyEvent_;
 
 typedef struct LnvX11ButtonEvent_ {
     int type;
@@ -291,18 +274,6 @@ typedef struct LnvX11WindowAttributes_ {
     void *screen;
     unsigned char pad[64];
 } LnvX11WindowAttributes_;
-
-typedef struct LnvX11ErrorEvent_ {
-    int type;
-    void *display;
-    LnvX11Xid_ resourceid;
-    unsigned long serial;
-    unsigned char error_code;
-    unsigned char request_code;
-    unsigned char minor_code;
-} LnvX11ErrorEvent_;
-
-typedef int (*LnvX11ErrorHandlerFn_)(void *dpy, LnvX11ErrorEvent_ *ev);
 
 typedef struct LnvX11Api_ {
     LnvX11Atom_ (*intern_atom)(void *dpy, const char *name, int only_if_exists);
@@ -1298,10 +1269,10 @@ static void lnv_x11_handle_selection_request_(LnvX11DragState_ *st, const LnvX11
     }
 }
 
-static bool SDLCALL lnv_x11_event_hook_(void *userdata, XEvent *xevent)
+static bool lnv_x11_event_hook_(void *userdata, const void *xevent)
 {
     LnvX11DragState_ *st = (LnvX11DragState_ *)userdata;
-    const LnvX11Event_ *ev = (const LnvX11Event_ *)(const void *)xevent;
+    const LnvX11Event_ *ev = (const LnvX11Event_ *)xevent;
     if (st == NULL || ev == NULL || !st->atoms.initialized) return true;
 
     /* Handle INCR progress & target destruction even after active_shell finishes. */
@@ -1505,7 +1476,7 @@ void *lnv_x11_drag_init_(LnvPlatform *p, uint32_t wake_type)
         lnv_free(p->allocator, st, sizeof(LnvX11DragState_), LNV_ALIGNOF(LnvX11DragState_));
         return NULL;
     }
-    SDL_SetX11EventHook(lnv_x11_event_hook_, st);
+    lnv_x11_hook_set_(LNV_X11_HOOK_DRAG_, lnv_x11_event_hook_, st);
     st->hook_installed = true;
     return st;
 }
@@ -1515,7 +1486,7 @@ void lnv_x11_drag_destroy_(LnvPlatform *p, void *state)
     LnvX11DragState_ *st = (LnvX11DragState_ *)state;
     if (st == NULL) return;
     if (st->hook_installed) {
-        SDL_SetX11EventHook(NULL, NULL);
+        lnv_x11_hook_set_(LNV_X11_HOOK_DRAG_, NULL, NULL);
         st->hook_installed = false;
     }
     lnv_x11_free_all_incr_(st);

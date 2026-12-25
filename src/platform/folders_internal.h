@@ -10,9 +10,6 @@
 
 LNV_EXTERN_C_BEGIN
 
-/* 1 to 128 characters of [A-Za-z0-9._-]: the rule for every `app_id` (single_instance.c). `out_len` can be NULL. */
-bool lnv_platform_is_app_id_(const char *app_id, size_t *out_len);
-
 #if defined(LNV_PLATFORM_LINUX)
 #define LNV_USER_DIRS_MAX_BYTES_ 65536u
 
