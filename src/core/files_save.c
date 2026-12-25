@@ -47,6 +47,7 @@ static LnvResult files_from_system_(const wchar_t *w, size_t n, char *out, size_
     r = lnv_utf16_to_utf8((const uint16_t *)w, n, out, LNV_FS_MAX_PATH_BYTES, out_len);
     if (r != LNV_OK) return r == LNV_ERR_LIMIT_EXCEEDED ? r : LNV_ERR_INVALID_ARGUMENT;
     out[1] = '\\';
+    out[2] = '?';       /* not '.': the system would take "x." for "x" then */
     out[*out_len] = '\0';
     return LNV_OK;
 }
@@ -287,21 +288,30 @@ void lnv_os_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target)
 
 static void files_discard_(HANDLE h)
 {
+    FILE_BASIC_INFO basic;
     FILE_DISPOSITION_INFO d;
+    memset(&basic, 0, sizeof(basic));
+    basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
     d.DeleteFile = TRUE;
+    (void)SetFileInformationByHandle(h, FileBasicInfo, &basic, (DWORD)sizeof(basic));       /* a copy can be read-only */
     (void)SetFileInformationByHandle(h, FileDispositionInfo, &d, (DWORD)sizeof(d));
     (void)CloseHandle(h);
 }
 
-LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const void *data, size_t size, unsigned mode)
+LnvResult lnv_file_save_open_(LnvFileSave_ *save, const wchar_t *target, unsigned mode)
 {
-    const unsigned char *at = (const unsigned char *)data;
+    const wchar_t *name = wcsrchr(target, L'\\');
     const DWORD old = GetFileAttributesW(target);
     const DWORD attributes = old != INVALID_FILE_ATTRIBUTES && (old & FILE_ATTRIBUTE_HIDDEN) != 0u ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL;
     DWORD error = 0u;
     HANDLE h = INVALID_HANDLE_VALUE;
     uint32_t i;
     LNV_UNUSED(mode);
+    /* A stream of a file ("name:stream"). A new one next to it would make the file, and could not get this name. */
+    if (name != NULL && wcschr(name, L':') != NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (old != INVALID_FILE_ATTRIBUTES && (old & FILE_ATTRIBUTE_DIRECTORY) != 0u) return LNV_ERR_ALREADY_EXISTS;
+    save->flush = true;
+    save->error = 0u;
     for (i = 0u; i < FILES_TRIES_ && h == INVALID_HANDLE_VALUE; ++i) {
         lnv_os_temp_name_(save->temp, target);
         /* DELETE: to rename or delete it as long as it is open, so nobody gets in between. WRITE_THROUGH: the new name is on
@@ -312,21 +322,28 @@ LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const wchar_t *target, const 
         error = GetLastError();
         if (h == INVALID_HANDLE_VALUE && error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return lnv_os_result_(error);
     }
-    if (h == INVALID_HANDLE_VALUE) return LNV_ERR_IO;
-    for (error = 0u; error == 0u && size > 0u;) {
+    save->file = h;
+    return h != INVALID_HANDLE_VALUE ? LNV_OK : LNV_ERR_IO;
+}
+
+void lnv_file_save_write_(LnvFileSave_ *save, const void *data, size_t size)
+{
+    const unsigned char *at = (const unsigned char *)data;
+    while (save->error == 0u && size > 0u) {
         DWORD done = 0u;
-        if (!WriteFile(h, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : (DWORD)size, &done, NULL)) error = GetLastError();
-        else if (done == 0u) error = ERROR_DISK_FULL;
+        if (!WriteFile(save->file, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : (DWORD)size, &done, NULL)) save->error = GetLastError();
+        else if (done == 0u) save->error = ERROR_DISK_FULL;
         at += done;
         size -= done;
     }
-    if (error == 0u && !FlushFileBuffers(h)) error = GetLastError();
-    if (error != 0u) {
-        files_discard_(h);
-        return lnv_os_result_(error);
-    }
-    save->file = h;
-    return LNV_OK;
+}
+
+LnvResult lnv_file_save_written_(LnvFileSave_ *save)
+{
+    if (save->error == 0u && !FlushFileBuffers(save->file)) save->error = GetLastError();
+    if (save->error == 0u) return LNV_OK;
+    files_discard_(save->file);
+    return lnv_os_result_(save->error);
 }
 
 LnvResult lnv_file_save_end_(LnvFileSave_ *save, const wchar_t *target, bool replace)
@@ -352,8 +369,7 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const wchar_t *target, bool rep
 
 #else
 
-/* These permissions, but the group and everybody get only what both have, and `may` allows (the lowest three bits). */
-static mode_t files_least_(mode_t mode, unsigned may)
+mode_t lnv_os_least_mode_(mode_t mode, unsigned may)
 {
     const unsigned all = ((unsigned)mode >> 3) & (unsigned)mode & may & 07u;
     return (mode_t)(((unsigned)mode & 0700u) | (all << 3) | all);
@@ -361,32 +377,31 @@ static mode_t files_least_(mode_t mode, unsigned may)
 
 #if defined(__linux__)
 
-#define FILES_LIST_ "system.posix_acl_access"
-#define FILES_LIST_MAX_ 4092u       /* 511 entries; ext4 has room for fewer */
+mode_t lnv_os_list_mode_(const unsigned char *list, ssize_t size, int error, mode_t mode)
+{
+    ssize_t i;
+    if (size < 0) return error == ENODATA || error == ENOTSUP || error == ENOSYS ? mode : mode & 0700u;
+    /* linux/posix_acl_xattr.h: 4 bytes of version, then 2 of kind (1: the owner), 2 of permissions (the first has them), 4 of user or group. */
+    for (i = 4; i + 8 <= size; i += 8) {
+        if (list[i] != 1u) mode = lnv_os_least_mode_(mode, list[i + 2]);
+    }
+    return mode;
+}
 
 /*
  * The new file gets the access list of the old one, instead of what the folder gives to new files. false: there is no list, or it
  * could not be done, and `*mode` has less if necessary, so that nobody may do more than before.
- * linux/posix_acl_xattr.h: 4 bytes of version, then 2 of kind, 2 of permissions (the first has them), 4 of user or group.
  */
 static bool files_keep_list_(int fd, const char *path, bool same_group, mode_t *mode)
 {
-    unsigned char list[FILES_LIST_MAX_];
-    const ssize_t n = lgetxattr(path, FILES_LIST_, list, sizeof(list));
+    unsigned char list[LNV_OS_LIST_BYTES_];
+    const ssize_t n = lgetxattr(path, LNV_OS_LIST_, list, sizeof(list));
     const int error = n < 0 ? errno : 0;
-    ssize_t i;
     if (error == ENOTSUP || error == ENOSYS) return false;      /* so the folder has given none either */
-    if (n > 0 && same_group && fsetxattr(fd, FILES_LIST_, list, (size_t)n, 0) == 0) return true;
-    if (n > 0) {
-        /* With a list, the permissions of the group are not what the group may, but the most that anybody in the list may. */
-        for (i = 4; i + 8 <= n; i += 8) {
-            if (list[i] != 1u) *mode = files_least_(*mode, list[i + 2]);        /* 1: the owner */
-        }
-    } else if (error != 0 && error != ENODATA) {
-        *mode &= 0700u;         /* nobody knows what is in it */
-    }
+    if (n > 0 && same_group && fsetxattr(fd, LNV_OS_LIST_, list, (size_t)n, 0) == 0) return true;
+    *mode = lnv_os_list_mode_(list, n, error, *mode);
     /* Of a list that stays, the permissions of the group are the most again. */
-    if (fremovexattr(fd, FILES_LIST_) != 0 && errno != ENODATA) *mode &= 0707u;
+    if (fremovexattr(fd, LNV_OS_LIST_) != 0 && errno != ENODATA) *mode &= 0707u;
     return false;
 }
 
@@ -404,7 +419,7 @@ static void files_keep_mode_(int fd, const char *path, const struct stat *old)
         same_group = fchown(fd, old->st_uid, old->st_gid) == 0 || now.st_gid == old->st_gid || fchown(fd, (uid_t)-1, old->st_gid) == 0;
     }
     /* In another group, the members of the old one are everybody. */
-    if (!same_group) mode = files_least_(mode, 07u);
+    if (!same_group) mode = lnv_os_least_mode_(mode, 07u);
 #if defined(__linux__)
     if (files_keep_list_(fd, path, same_group, &mode)) return;
 #else
@@ -413,7 +428,20 @@ static void files_keep_mode_(int fd, const char *path, const struct stat *old)
     (void)fchmod(fd, mode);
 }
 
-static int files_flush_(int fd)
+int lnv_os_temp_open_(char *temp, const char *target, mode_t mode)
+{
+    uint32_t i;
+    for (i = 0u; i < FILES_TRIES_; ++i) {
+        int fd;
+        lnv_os_temp_name_(temp, target);
+        fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+        if (fd >= 0 || (errno != EEXIST && errno != EINTR)) return fd;
+    }
+    errno = EIO;
+    return -1;
+}
+
+int lnv_os_flush_(int fd)
 {
 #if defined(LNV_PLATFORM_APPLE)
     if (fcntl(fd, F_FULLFSYNC) == 0) return 0;      /* fsync leaves the data in the memory of the disk */
@@ -430,40 +458,46 @@ static void files_flush_folder_(char *path)
     if (name != NULL) *name = '\0';
     fd = open(name != NULL ? path : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
-    (void)files_flush_(fd);
+    (void)lnv_os_flush_(fd);
     (void)close(fd);
 }
 
-LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const char *target, const void *data, size_t size, unsigned mode)
+LnvResult lnv_file_save_open_(LnvFileSave_ *save, const char *target, unsigned mode)
 {
-    const unsigned char *at = (const unsigned char *)data;
     struct stat st;
     bool old = lstat(target, &st) == 0;
-    int fd = -1, error = 0;
-    uint32_t i;
     if (!old && errno != ENOENT) return lnv_os_result_((uint32_t)errno);        /* it may be a private file: do not guess */
+    if (old && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) return LNV_ERR_ALREADY_EXISTS;     /* a device, a pipe, a folder */
     old = old && S_ISREG(st.st_mode);
-    for (i = 0u; i < FILES_TRIES_ && fd < 0; ++i) {
-        lnv_os_temp_name_(save->temp, target);
-        fd = open(save->temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, old ? 0600 : (mode_t)mode);
-        if (fd < 0 && errno != EEXIST && errno != EINTR) return lnv_os_result_((uint32_t)errno);
-    }
-    if (fd < 0) return LNV_ERR_IO;
-    if (old) files_keep_mode_(fd, target, &st);
-    while (error == 0 && size > 0u) {
-        const ssize_t done = write(fd, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : size);
-        if (done < 0 && errno != EINTR) error = errno;
-        else if (done == 0) error = ENOSPC;
+    save->flush = true;
+    save->error = 0u;
+    save->file = lnv_os_temp_open_(save->temp, target, old ? 0600 : (mode_t)mode);
+    if (save->file < 0) return lnv_os_result_((uint32_t)errno);
+    if (old) files_keep_mode_(save->file, target, &st);
+    return LNV_OK;
+}
+
+void lnv_file_save_write_(LnvFileSave_ *save, const void *data, size_t size)
+{
+    const unsigned char *at = (const unsigned char *)data;
+    while (save->error == 0u && size > 0u) {
+        const ssize_t done = write(save->file, at, size > FILES_CHUNK_ ? FILES_CHUNK_ : size);
+        if (done < 0 && errno != EINTR) save->error = (uint32_t)errno;
+        else if (done == 0) save->error = ENOSPC;
         if (done > 0) {
             at += done;
             size -= (size_t)done;
         }
     }
-    if (error == 0 && files_flush_(fd) != 0) error = errno;
-    if (close(fd) != 0 && error == 0 && errno != EINTR) error = errno;
-    if (error == 0) return LNV_OK;
+}
+
+LnvResult lnv_file_save_written_(LnvFileSave_ *save)
+{
+    if (save->error == 0u && lnv_os_flush_(save->file) != 0) save->error = (uint32_t)errno;
+    if (close(save->file) != 0 && save->error == 0u && errno != EINTR) save->error = (uint32_t)errno;
+    if (save->error == 0u) return LNV_OK;
     (void)unlink(save->temp);
-    return lnv_os_result_((uint32_t)error);
+    return lnv_os_result_(save->error);
 }
 
 LnvResult lnv_file_save_end_(LnvFileSave_ *save, const char *target, bool replace)
@@ -471,7 +505,7 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const char *target, bool replac
     int error = ECANCELED;
     if (target != NULL) error = !replace ? lnv_os_rename_new_(save->temp, target) : rename(save->temp, target) == 0 ? 0 : errno;
     if (error == 0) {
-        files_flush_folder_(save->temp);
+        if (save->flush) files_flush_folder_(save->temp);
         return LNV_OK;
     }
     (void)unlink(save->temp);
@@ -479,6 +513,14 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const char *target, bool replac
 }
 
 #endif
+
+LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode)
+{
+    const LnvResult r = lnv_file_save_open_(save, target, mode);
+    if (r != LNV_OK) return r;
+    lnv_file_save_write_(save, data, size);
+    return lnv_file_save_written_(save);
+}
 
 LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags)
 {

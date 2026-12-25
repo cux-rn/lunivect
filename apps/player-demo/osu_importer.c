@@ -7,6 +7,7 @@
 #endif
 #include "osu_importer.h"
 
+#include "lunivect/core/files.h"
 #include "lunivect/core/fs.h"
 #include "lunivect/core/text.h"
 
@@ -16,16 +17,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <windows.h>
-#else
-#  include <dirent.h>
-#  include <sys/stat.h>
-#endif
 
 /* ==== Bounded Parsing & Sanitization Helpers ================================================= */
 
@@ -682,54 +673,35 @@ static bool osu_ends_with_ci_(const char *name, const char *ext)
     return osu_eq_ci_(name + (nlen - elen), elen, ext);
 }
 
-static LnvResult osu_read_file_bounded_(const LnvAllocator *alloc, const char *path,
-                                        uint8_t **out_buf, size_t *out_size)
+/* Free with osu_free_file_. */
+static LnvResult osu_read_file_(const LnvAllocator *alloc, const char *path, uint8_t **out_buf, size_t *out_size)
 {
-    FILE *fp = NULL;
-    long sz;
-    uint8_t *buf;
-    size_t got;
-    *out_buf = NULL;
-    *out_size = 0u;
-#if defined(_WIN32)
-    {
-        WCHAR wide_stack[512];
-        WCHAR *wide = wide_stack;
-        size_t plen = strlen(path), wlen = 0u;
-        if (lnv_utf8_to_utf16(path, plen, NULL, 0u, &wlen) != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
-        if (wlen >= 32767u) return LNV_ERR_LIMIT_EXCEEDED;
-        if (wlen + 1u > LNV_ARRAY_COUNT(wide_stack)) {
-            wide = (WCHAR *)lnv_alloc_array(alloc, wlen + 1u, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            if (wide == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    void *data = NULL;
+    const LnvResult r = lnv_fs_read_all(lnv_native_file_system(), path, alloc, LNV_OSU_MAX_FILE_BYTES, &data, out_size);
+    *out_buf = (uint8_t *)data;
+    return r;
+}
+
+static void osu_free_file_(const LnvAllocator *alloc, uint8_t *buf, size_t size) { lnv_free(alloc, buf, size + 1u, 1u); }
+
+/* Reads this file into the next entry; it stays free if that does not work. */
+static void osu_import_file_(const LnvAllocator *alloc, const char *path, const char *dir_path, const char *name,
+                             LnvOsuImportedEntry *out_entries, uint32_t *io_count)
+{
+    LnvOsuImportedEntry *ent = &out_entries[*io_count];
+    uint8_t *buf = NULL;
+    size_t sz = 0u;
+    if (osu_read_file_(alloc, path, &buf, &sz) != LNV_OK) return;
+    memset(ent, 0, sizeof(*ent));
+    if (sz > 0u && lnv_osu_parse_beatmap_mem(buf, sz, &ent->beatmap) == LNV_OK) {
+        int n_dir = snprintf(ent->source_dir, sizeof(ent->source_dir), "%s", dir_path);
+        int n_fn  = snprintf(ent->osu_filename, sizeof(ent->osu_filename), "%s", name);
+        if (n_dir >= 0 && (size_t)n_dir < sizeof(ent->source_dir) &&
+            n_fn  >= 0 && (size_t)n_fn  < sizeof(ent->osu_filename)) {
+            (*io_count)++;
         }
-        (void)lnv_utf8_to_utf16(path, plen, (uint16_t *)wide, wlen, &wlen);
-        wide[wlen] = 0;
-        fp = _wfopen(wide, L"rb");
-        if (wide != wide_stack) lnv_free(alloc, wide, (wlen + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
     }
-#else
-    fp = fopen(path, "rb");
-#endif
-    if (fp == NULL) return LNV_ERR_IO;
-    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return LNV_ERR_IO; }
-    sz = ftell(fp);
-    if (sz < 0 || (uint64_t)sz > (uint64_t)LNV_OSU_MAX_FILE_BYTES) {
-        fclose(fp);
-        return (sz < 0) ? LNV_ERR_IO : LNV_ERR_LIMIT_EXCEEDED;
-    }
-    if (fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); return LNV_ERR_IO; }
-    if (sz == 0) { fclose(fp); return LNV_OK; }
-    buf = (uint8_t *)lnv_alloc(alloc, (size_t)sz, 8u);
-    if (buf == NULL) { fclose(fp); return LNV_ERR_OUT_OF_MEMORY; }
-    got = fread(buf, 1u, (size_t)sz, fp);
-    fclose(fp);
-    if (got != (size_t)sz) {
-        lnv_free(alloc, buf, (size_t)sz, 8u);
-        return LNV_ERR_IO;
-    }
-    *out_buf = buf;
-    *out_size = (size_t)sz;
-    return LNV_OK;
+    osu_free_file_(alloc, buf, sz);
 }
 
 static void osu_scan_set_dir_(const LnvAllocator *alloc, const char *dir_path,
@@ -737,131 +709,42 @@ static void osu_scan_set_dir_(const LnvAllocator *alloc, const char *dir_path,
                               uint32_t *io_count, uint32_t depth)
 {
     uint32_t start_idx = *io_count;
+    LnvDir *dir = NULL;
+    LnvDirEntry e;
     char osb_path[512];
     osb_path[0] = '\0';
 
-#if defined(_WIN32)
-    {
-        char pattern[512];
-        WCHAR wpat_stack[512];
-        WCHAR *wpat = wpat_stack;
-        size_t wpat_len = 0u;
-        WIN32_FIND_DATAW fd;
-        HANDLE h;
-        int np = snprintf(pattern, sizeof(pattern), "%s\\*", dir_path);
-        if (np < 0 || (size_t)np >= sizeof(pattern)) return;
-        if (lnv_utf8_to_utf16(pattern, (size_t)np, NULL, 0u, &wpat_len) != LNV_OK || wpat_len >= 32767u) {
-            return;
-        }
-        if (wpat_len + 1u > LNV_ARRAY_COUNT(wpat_stack)) {
-            wpat = (WCHAR *)lnv_alloc_array(alloc, wpat_len + 1u, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-            if (wpat == NULL) return;
-        }
-        (void)lnv_utf8_to_utf16(pattern, (size_t)np, (uint16_t *)wpat, wpat_len, &wpat_len);
-        wpat[wpat_len] = 0;
-        h = FindFirstFileW(wpat, &fd);
-        if (wpat != wpat_stack) lnv_free(alloc, wpat, (wpat_len + 1u) * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        if (h == INVALID_HANDLE_VALUE) return;
-        do {
-            char name[512];
-            char child[512];
-            size_t wnlen = wcslen(fd.cFileName);
-            size_t u8len = 0u;
-            int n;
-            if (lnv_utf16_to_utf8((const uint16_t *)fd.cFileName, wnlen, NULL, 0u, &u8len) != LNV_OK ||
-                u8len + 1u > sizeof(name)) {
-                continue;
+    if (lnv_dir_open(alloc, dir_path, depth == 0u ? LNV_FS_FOLLOW_LINKS : 0u, &dir) != LNV_OK) return;
+    while (lnv_dir_next(dir, &e) == LNV_OK && e.name != NULL) {
+        char child[512];
+        int n = snprintf(child, sizeof(child), "%s/%s", dir_path, e.name);
+        if (n < 0 || (size_t)n >= sizeof(child)) continue;
+        if (e.type == LNV_FILE_TYPE_FOLDER) {
+            if (depth < 1u && *io_count < max_entries) {
+                osu_scan_set_dir_(alloc, child, out_entries, max_entries, io_count, depth + 1u);
             }
-            (void)lnv_utf16_to_utf8((const uint16_t *)fd.cFileName, wnlen, name, u8len, &u8len);
-            name[u8len] = '\0';
-            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;
-            n = snprintf(child, sizeof(child), "%s/%s", dir_path, name);
-            if (n < 0 || (size_t)n >= sizeof(child)) continue;
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
-                if (depth < 1u && *io_count < max_entries) {
-                    osu_scan_set_dir_(alloc, child, out_entries, max_entries, io_count, depth + 1u);
-                }
-            } else if (osu_ends_with_ci_(name, ".osu") && *io_count < max_entries) {
-                uint8_t *buf = NULL;
-                size_t sz = 0u;
-                if (osu_read_file_bounded_(alloc, child, &buf, &sz) == LNV_OK && buf != NULL) {
-                    LnvOsuImportedEntry *ent = &out_entries[*io_count];
-                    memset(ent, 0, sizeof(*ent));
-                    if (lnv_osu_parse_beatmap_mem(buf, sz, &ent->beatmap) == LNV_OK) {
-                        int n_dir = snprintf(ent->source_dir, sizeof(ent->source_dir), "%s", dir_path);
-                        int n_fn  = snprintf(ent->osu_filename, sizeof(ent->osu_filename), "%s", name);
-                        if (n_dir >= 0 && (size_t)n_dir < sizeof(ent->source_dir) &&
-                            n_fn  >= 0 && (size_t)n_fn  < sizeof(ent->osu_filename)) {
-                            (*io_count)++;
-                        }
-                    }
-                    lnv_free(alloc, buf, sz, 8u);
-                }
-            } else if (osu_ends_with_ci_(name, ".osb") && osb_path[0] == '\0') {
-                int n_osb = snprintf(osb_path, sizeof(osb_path), "%s", child);
-                if (n_osb < 0 || (size_t)n_osb >= sizeof(osb_path)) osb_path[0] = '\0';
+        } else if (e.type == LNV_FILE_TYPE_FILE) {      /* no links, no devices */
+            if (osu_ends_with_ci_(e.name, ".osu") && *io_count < max_entries) {
+                osu_import_file_(alloc, child, dir_path, e.name, out_entries, io_count);
+            } else if (osu_ends_with_ci_(e.name, ".osb") && osb_path[0] == '\0') {
+                memcpy(osb_path, child, (size_t)n + 1u);
             }
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
+        }
     }
-#else
-    {
-        DIR *dp = opendir(dir_path);
-        struct dirent *de;
-        if (dp == NULL) return;
-        while ((de = readdir(dp)) != NULL) {
-            const char *name = de->d_name;
-            char child[512];
-            struct stat st;
-            int n;
-            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
-            n = snprintf(child, sizeof(child), "%s/%s", dir_path, name);
-            if (n < 0 || (size_t)n >= sizeof(child)) continue;
-            if (lstat(child, &st) != 0 || S_ISLNK(st.st_mode)) continue;
-            if (S_ISDIR(st.st_mode)) {
-                if (depth < 1u && *io_count < max_entries) {
-                    osu_scan_set_dir_(alloc, child, out_entries, max_entries, io_count, depth + 1u);
-                }
-            } else if (S_ISREG(st.st_mode)) {
-                if (osu_ends_with_ci_(name, ".osu") && *io_count < max_entries) {
-                    uint8_t *buf = NULL;
-                    size_t sz = 0u;
-                    if (osu_read_file_bounded_(alloc, child, &buf, &sz) == LNV_OK && buf != NULL) {
-                        LnvOsuImportedEntry *ent = &out_entries[*io_count];
-                        memset(ent, 0, sizeof(*ent));
-                        if (lnv_osu_parse_beatmap_mem(buf, sz, &ent->beatmap) == LNV_OK) {
-                            int n_dir = snprintf(ent->source_dir, sizeof(ent->source_dir), "%s", dir_path);
-                            int n_fn  = snprintf(ent->osu_filename, sizeof(ent->osu_filename), "%s", name);
-                            if (n_dir >= 0 && (size_t)n_dir < sizeof(ent->source_dir) &&
-                                n_fn  >= 0 && (size_t)n_fn  < sizeof(ent->osu_filename)) {
-                                (*io_count)++;
-                            }
-                        }
-                        lnv_free(alloc, buf, sz, 8u);
-                    }
-                } else if (osu_ends_with_ci_(name, ".osb") && osb_path[0] == '\0') {
-                    int n_osb = snprintf(osb_path, sizeof(osb_path), "%s", child);
-                    if (n_osb < 0 || (size_t)n_osb >= sizeof(osb_path)) osb_path[0] = '\0';
-                }
-            }
-        }
-        closedir(dp);
-    }
-#endif
+    lnv_dir_close(dir);
 
     /* Merge sibling .osb storyboard commands ONLY into beatmaps directly in this folder. */
     if (osb_path[0] != '\0' && *io_count > start_idx) {
         uint8_t *buf = NULL;
         size_t sz = 0u;
-        if (osu_read_file_bounded_(alloc, osb_path, &buf, &sz) == LNV_OK && buf != NULL) {
+        if (osu_read_file_(alloc, osb_path, &buf, &sz) == LNV_OK) {
             uint32_t i;
             for (i = start_idx; i < *io_count; ++i) {
                 if (strcmp(out_entries[i].source_dir, dir_path) == 0) {
                     (void)lnv_osu_parse_osb_mem(buf, sz, &out_entries[i].beatmap);
                 }
             }
-            lnv_free(alloc, buf, sz, 8u);
+            osu_free_file_(alloc, buf, sz);
         }
     }
 }

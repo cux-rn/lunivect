@@ -217,11 +217,20 @@ r = lnv_fs_rename("exports/2026/list.txt", "exports/2026/songs.txt", 0u);
 if (r == LNV_ERR_ALREADY_EXISTS) printf("ask whether to replace it\n");
 if (r == LNV_ERR_UNSUPPORTED) printf("on another volume: copy it, then delete it\n");
 r = lnv_fs_remove("exports/2026/songs.txt");
+
+/* The copy has its name only when it is complete. For large files give a function that shows how far it is, or cancels. */
+r = lnv_fs_copy_file("exports/2026/list.txt", "exports/2026/copy.txt", NULL);
+
+/* Everything in a folder of the application, for good. Links in it are deleted, what they lead to stays. */
+r = lnv_fs_remove_tree("exports/2026", NULL, NULL);
+if (r != LNV_OK && r != LNV_ERR_NOT_FOUND) printf("something is left: %s\n", lnv_result_name(r));
 ```
 
 - 默认什么也不覆盖，要覆盖就给 `LNV_FS_REPLACE`。文件夹永远不会被盖掉。
 - 用户的文档给 `LNV_FS_REPLACE | LNV_FS_FOLLOW_LINKS`；口令、令牌这类文件加上 `LNV_FS_PRIVATE`（POSIX 上只有自己能读）。
 - `lnv_fs_remove` 直接删除，不进回收站；只删文件、链接和空文件夹。
+- `lnv_fs_copy_file` 复制内容、修改时间和权限，Windows 上还有属性和附加的数据流。要显示进度或者能取消，就用 `lnv_file_copy_desc_default()` 填一份 `LnvFileCopyDesc`，给出 `progress`；它返回 `false` 就取消，不留下半个文件。
+- `lnv_fs_remove_tree` 会删掉整个文件夹，只用在应用自己的缓存、临时文件上，路径不要来自用户或文件内容。它能删多少删多少，返回第一个错误；根目录和以 `.`、`..` 结尾的路径一律拒绝。
 - `lnv_fs_disk_space` 查还剩多少空间，`lnv_fs_current_dir` 取当前文件夹。空间只能用来提前提醒：写的时候仍然可能不够，要看 `lnv_fs_write_all` 的结果。
 - 这些函数都要等磁盘，大文件放到工作线程里。
 

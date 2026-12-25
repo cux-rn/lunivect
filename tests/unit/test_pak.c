@@ -6,6 +6,7 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
+#include "files_fixture.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
@@ -797,15 +798,16 @@ static void pk_free_(void *user, void *ptr, size_t size, size_t align)
 }
 #endif
 
-/* Nothing is left of an archive that could not be written completely. And "" is no path. */
+/* An archive that could not be written completely leaves the old one as it was, and nothing else. And "" is no path. */
 static void test_pak_write_file_fails(void)
 {
-    static const char path[] = "lnv_test_fails.lnvpak";
+    static const char path[] = "doc.lnvpak";
     static uint8_t data[PK_LARGE_];
+    FilesFolder f;
+    int old_one;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     LnvPakBuilder *b = NULL;
-    FILE *fp;
 #if defined(_WIN32)
     LnvAllocator alloc = lnv_allocator_init();
     void *large = NULL;
@@ -819,30 +821,71 @@ static void test_pak_write_file_fails(void)
     struct rlimit old, small;
     void (*prev)(int);
 #endif
+    LNV_REQUIRE(files_folder_enter(&f, "pak"));
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_CHECK_OK(lnv_pak_builder_create(ctx, &b));
     LNV_CHECK_OK(lnv_pak_builder_add_bytes(b, "large", 0u, data, sizeof(data)));
     LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, ""), LNV_ERR_INVALID_ARGUMENT);
+    for (old_one = 0; old_one < 2; ++old_one) {
+        LNV_CHECK(old_one == 0 || files_put(files_in(&f, path), "old"));
 #if defined(_WIN32)
-    LNV_REQUIRE(large != NULL && VirtualProtect((char *)large + PK_LARGE_ / 2u, PK_LARGE_ / 2u, PAGE_NOACCESS, &before));
-    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_IO);
-    LNV_CHECK(VirtualProtect((char *)large + PK_LARGE_ / 2u, PK_LARGE_ / 2u, before, &before));
+        before = 0u;
+        LNV_REQUIRE(large != NULL && VirtualProtect((char *)large + PK_LARGE_ / 2u, PK_LARGE_ / 2u, PAGE_NOACCESS, &before));
+        LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_IO);
+        LNV_CHECK(VirtualProtect((char *)large + PK_LARGE_ / 2u, PK_LARGE_ / 2u, before, &before));
 #else
-    prev = signal(SIGXFSZ, SIG_IGN);
-    LNV_REQUIRE(getrlimit(RLIMIT_FSIZE, &old) == 0);
-    small = old;
-    small.rlim_cur = 1000u;
-    LNV_CHECK(setrlimit(RLIMIT_FSIZE, &small) == 0);
-    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_IO);
-    LNV_CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
-    (void)signal(SIGXFSZ, prev);
+        prev = signal(SIGXFSZ, SIG_IGN);
+        LNV_REQUIRE(getrlimit(RLIMIT_FSIZE, &old) == 0);
+        small = old;
+        small.rlim_cur = 1000u;
+        LNV_CHECK(setrlimit(RLIMIT_FSIZE, &small) == 0);
+        LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_IO);
+        LNV_CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
+        (void)signal(SIGXFSZ, prev);
 #endif
-    fp = fopen(path, "rb");
-    LNV_CHECK(fp == NULL);
-    if (fp != NULL) (void)fclose(fp);
-    (void)remove(path);
+        LNV_CHECK(old_one == 0 ? !files_exists(files_in(&f, path)) : files_has(files_in(&f, path), "old"));
+        LNV_CHECK_EQ_INT(files_count(f.path), old_one);
+    }
+    /* And now it works. */
+    LNV_CHECK_OK(lnv_pak_builder_write_file(b, path));
+    LNV_CHECK(files_read(files_in(&f, path), NULL, 0u) > (int64_t)sizeof(data) && files_count(f.path) == 1);
+    if (files_symlink("doc.lnvpak", files_in(&f, "link"), false)) {
+        /* The link stays, and what it leads to is replaced. */
+        LNV_CHECK(files_put(files_in(&f, path), "old"));
+        LNV_CHECK_OK(lnv_pak_builder_write_file(b, "link"));
+        LNV_CHECK(files_is_link(files_in(&f, "link")) && files_read(files_in(&f, path), NULL, 0u) > (int64_t)sizeof(data) && files_count(f.path) == 2);
+    }
+    LNV_CHECK(files_make_dir(files_in(&f, "dir")));
+    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "dir"), LNV_ERR_ACCESS_DENIED);
+    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "none/doc"), LNV_ERR_NOT_FOUND);
+#if defined(_WIN32)
+    /* The last step: somebody has the old file open, and does not let it be replaced. */
+    {
+        const int n = files_count(f.path);
+        void *held;
+        LNV_CHECK(files_put(files_in(&f, path), "old"));
+        held = files_hold(files_in(&f, path));
+        LNV_CHECK(held != NULL);
+        LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, path), LNV_ERR_ACCESS_DENIED);
+        files_release(held);
+        LNV_CHECK(files_has(files_in(&f, path), "old") && files_count(f.path) == n);
+        /* A link that only another program can follow is not replaced. */
+        LNV_CHECK(files_put(files_in(&f, "far"), "x"));
+        if (files_mark_link(files_in(&f, "far"), true) && files_symlink("far", files_in(&f, "to_far"), false)) {
+            LNV_CHECK(lnv_pak_builder_write_file(b, "far") != LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "to_far"), LNV_ERR_ACCESS_DENIED);
+            LNV_CHECK(files_is_link(files_in(&f, "far")) && files_is_link(files_in(&f, "to_far")) && files_count(f.path) == n + 2);
+        }
+    }
+#endif
+#if !defined(_WIN32)
+    LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
+    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "pipe"), LNV_ERR_ACCESS_DENIED);
+    LNV_CHECK(files_exists(files_in(&f, "pipe")));
+#endif
     lnv_pak_builder_destroy(b);
     lnv_context_destroy(ctx);
+    LNV_CHECK(files_folder_leave(&f));
 }
 
 LNV_TEST_SUITE(pak) = {

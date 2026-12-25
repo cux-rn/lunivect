@@ -16,6 +16,7 @@
 #if defined(LNV_PLATFORM_WINDOWS)
 typedef wchar_t LnvOsChar_;
 #else
+#  include <sys/types.h>
 typedef char LnvOsChar_;
 #endif
 
@@ -62,16 +63,47 @@ void lnv_os_temp_name_(LnvOsChar_ *out, const LnvOsChar_ *target);
  * Saving in two steps (files_save.c). The first writes a new file next to `target` and flushes it; `mode` are its
  * permissions if it does not replace a file (not used on Windows). Nothing is left after a failure, and then the second step
  * is not needed. The second gives the file its name, or deletes it if that fails or if `target` is NULL.
+ * For a file that is not in the memory as a whole the first step is: open; write as often as necessary, which does nothing any
+ * more after a failure; written, which says whether all of that has worked, and has to follow if open did.
  */
 typedef struct LnvFileSave_ {
     LnvOsChar_ temp[LNV_OS_TEMP_CHARS_];
 #if defined(LNV_PLATFORM_WINDOWS)
-    void *file;
+    void *file;                         /* DELETE and FILE_WRITE_ATTRIBUTES, and FILE_FLAG_WRITE_THROUGH if the name is to be flushed */
+#else
+    int file;                           /* in the first step */
 #endif
+    uint32_t error;                     /* the first one of write */
+    bool flush;                         /* the name, too, in the second step (not used there on Windows) */
 } LnvFileSave_;
 
 LnvResult lnv_file_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode);
+LnvResult lnv_file_save_open_(LnvFileSave_ *save, const LnvOsChar_ *target, unsigned mode);
+void lnv_file_save_write_(LnvFileSave_ *save, const void *data, size_t size);
+LnvResult lnv_file_save_written_(LnvFileSave_ *save);
 LnvResult lnv_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace);
+
+#if !defined(LNV_PLATFORM_WINDOWS)
+/* A new file with such a name, opened for writing; -1 and errno if there is none. (files_save.c) */
+int lnv_os_temp_open_(char *temp, const char *target, mode_t mode);
+
+/* These permissions, but the group and everybody get only what both have, and `may` allows (the lowest three bits). For a file that
+ * is in another group than before: the members of the old one are everybody now. */
+mode_t lnv_os_least_mode_(mode_t mode, unsigned may);
+/* Puts what was written on the disk. 0, or -1 and errno. (files_save.c) */
+int lnv_os_flush_(int fd);
+
+#  if defined(__linux__)
+#    define LNV_OS_LIST_ "system.posix_acl_access"
+#    define LNV_OS_LIST_BYTES_ 4092u        /* 511 entries; ext4 has room for fewer */
+/*
+ * What a file without this access list may have of `mode`, that of the file with the list. The permissions of the group in there
+ * are not what the group may, but the most that anybody in the list may; so the group and everybody get what all of them may.
+ * `size` and `error` (errno) are from getxattr: if there is a list that could not be read, only the owner is left. (files_save.c)
+ */
+mode_t lnv_os_list_mode_(const unsigned char *list, ssize_t size, int error, mode_t mode);
+#  endif
+#endif
 
 /* "NUL", "con.txt", "COM1"... (fs.c) */
 bool lnv_fs_is_device_name_(const char *name, size_t len);
@@ -104,5 +136,8 @@ typedef struct LnvOsPath_ {
 LnvResult lnv_os_path_system_(const LnvAllocator *allocator, const char *path, bool always, LnvOsPath_ *out);
 void lnv_os_path_free_(LnvOsPath_ *path);
 #endif
+
+/* lnv_os_path_system_ with `always`, for lnv_os_resolve_. Elsewhere than on Windows the same as lnv_os_path_. */
+LnvResult lnv_os_system_path_(const char *path, LnvOsChar_ *out);
 
 #endif /* LUNIVECT_SRC_CORE_OS_PATH_H */

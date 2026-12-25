@@ -2780,6 +2780,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_fs_copy_file",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_copy_file(const char *from, const char *to, const LnvFileCopyDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_fs_remove_tree",
+          "header": "lunivect/core/files.h",
+          "signature": "LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress, void *user);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_fs_write_all",
           "header": "lunivect/core/files.h",
           "signature": "LNV_API LnvResult lnv_fs_write_all(const char *path, const void *data, size_t size, LnvFsFlags flags);",
@@ -4640,6 +4652,16 @@
         },
         {
           "name": "LnvDirEntry",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFsProgressFn",
+          "header": "lunivect/core/files.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFileCopyDesc",
           "header": "lunivect/core/files.h",
           "stability": "experimental"
         },
@@ -6686,6 +6708,12 @@
           "name": "LNV_FILE_ATTR_HAS_ID",
           "header": "lunivect/core/files.h",
           "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FS_MAX_TREE_DEPTH",
+          "header": "lunivect/core/files.h",
+          "value": "128u",
           "stability": "experimental"
         },
         {

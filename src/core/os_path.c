@@ -228,6 +228,7 @@ static const OsPathResult_ os_path_results_[] = {
     {ENOTSUP, LNV_ERR_UNSUPPORTED},
     {ENOSPC, LNV_ERR_NO_SPACE},
     {EDQUOT, LNV_ERR_NO_SPACE},
+    {ECANCELED, LNV_ERR_CANCELLED},
     {EFBIG, LNV_ERR_NO_SPACE},
     {EINVAL, LNV_ERR_INVALID_ARGUMENT},
     {EILSEQ, LNV_ERR_INVALID_ARGUMENT},
@@ -246,4 +247,18 @@ LnvResult lnv_os_result_(uint32_t error)
         if (os_path_results_[i].error == error) return os_path_results_[i].result;
     }
     return LNV_ERR_IO;
+}
+
+LnvResult lnv_os_system_path_(const char *path, LnvOsChar_ *out)
+{
+#if defined(LNV_PLATFORM_WINDOWS)
+    LnvOsPath_ os;
+    LnvResult r = lnv_os_path_system_(lnv_default_allocator(), path, true, &os);
+    if (r == LNV_OK && os.len >= LNV_OS_PATH_CHARS_) r = LNV_ERR_LIMIT_EXCEEDED;
+    if (r == LNV_OK) memcpy(out, os.text, (os.len + 1u) * sizeof(wchar_t));
+    lnv_os_path_free_(&os);
+    return r;
+#else
+    return lnv_os_path_(path, out);
+#endif
 }

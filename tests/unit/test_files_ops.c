@@ -43,51 +43,6 @@
 #define T_REPLACE LNV_FS_REPLACE
 #define T_FOLLOW LNV_FS_FOLLOW_LINKS
 
-/* Is this the whole content of the file? */
-static bool fo_has(const char *path, const char *text)
-{
-    char got[64];
-    const size_t n = strlen(text);
-    return n <= sizeof(got) && files_read(path, got, sizeof(got)) == (int64_t)n && memcmp(got, text, n) == 0;
-}
-
-static bool fo_put(const char *path, const char *text) { return files_write(path, text, strlen(text)); }
-
-static bool fo_chdir(const char *path)
-{
-#if defined(_WIN32)
-    WCHAR wide[1000];
-    return MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 1000) != 0 && SetCurrentDirectoryW(wide);
-#else
-    return chdir(path) == 0;
-#endif
-}
-
-/* The folder of a test, and the current folder as well: if "" or a relative path is taken for something that it is not, it is
- * in here. These tests never pass a path outside of their folder to a function that writes, not even one that must refuse it. */
-static char fo_before[1200];
-
-static bool fo_enter(FilesFolder *f, const char *tag)
-{
-#if defined(_WIN32)
-    WCHAR wide[1200];
-    const DWORD n = GetCurrentDirectoryW(1200u, wide);
-    if (n == 0u || n >= 1200u || WideCharToMultiByte(CP_UTF8, 0, wide, -1, fo_before, (int)sizeof(fo_before), NULL, NULL) == 0) return false;
-#else
-    if (getcwd(fo_before, sizeof(fo_before)) == NULL) return false;
-#endif
-    if (!files_folder_begin(f, tag)) return false;
-    if (fo_chdir(f->path)) return true;
-    files_folder_end(f);
-    return false;
-}
-
-static void fo_leave(FilesFolder *f)
-{
-    LNV_CHECK(fo_chdir(fo_before));
-    files_folder_end(f);
-}
-
 /* ==== What goes wrong while a file is replaced ======================================= */
 
 static const char fo_old[] = "the old text";
@@ -123,7 +78,7 @@ static bool fo_begin(FoPlace *p, FoCase what)
     p->held = NULL;
     p->names = 1;                                       /* the file; with a failure of the first save there is none */
     if (!files_folder_begin(&p->f, "save")) return false;
-    if (fo_is_there(what)) ok = fo_put(files_in(&p->f, "doc"), fo_old);
+    if (fo_is_there(what)) ok = files_put(files_in(&p->f, "doc"), fo_old);
     if (what == FO_LINK || what == FO_LINK_ITSELF || what == FO_LINK_NOWHERE) {
         if (!files_symlink("doc", files_in(&p->f, "link"), false)) {
             printf("  SKIP: no right to make symbolic links\n");
@@ -184,10 +139,10 @@ static bool fo_is_whole(FoPlace *p, LnvResult r, int left)
     }
 #endif
     if (p->what == FO_LINK_ITSELF) {
-        ok = ok && fo_has(doc, fo_old) && fo_has(files_in(&p->f, "link"), r == LNV_OK ? fo_new : fo_old);
+        ok = ok && files_has(doc, fo_old) && files_has(files_in(&p->f, "link"), r == LNV_OK ? fo_new : fo_old);
         ok = ok && files_is_link(files_in(&p->f, "link")) == (r != LNV_OK);
     } else {
-        ok = ok && (r == LNV_OK ? fo_has(doc, fo_new) : fo_is_there(p->what) ? fo_has(doc, fo_old) : !files_exists(doc) || (left == 2 && (fo_has(doc, fo_new) || fo_has(doc, ""))));
+        ok = ok && (r == LNV_OK ? files_has(doc, fo_new) : fo_is_there(p->what) ? files_has(doc, fo_old) : !files_exists(doc) || (left == 2 && (files_has(doc, fo_new) || files_has(doc, ""))));
         if (p->what == FO_LINK || p->what == FO_LINK_NOWHERE) ok = ok && files_is_link(files_in(&p->f, "link"));
     }
     return ok && names >= expected && names <= expected + left;
@@ -306,7 +261,9 @@ static void test_crash_child(void)
 {
     const char *const number = getenv("LNV_TEST_CHILD");
     const int n = number != NULL ? atoi(number) : 0;
-    if (n > 0) exit(fo_crash(n / 3, n % 3));
+    if (n <= 0) return;
+    files_guard_only(".");
+    exit(fo_crash(n / 3, n % 3));
 }
 
 static int fo_run_crash(int call, int what)
@@ -326,7 +283,7 @@ static void test_save_crash(void)
 {
     FilesFolder f;
     int what, call, code = 0;
-    LNV_REQUIRE(fo_enter(&f, "crash"));
+    LNV_REQUIRE(files_folder_enter(&f, "crash"));
     for (what = 0; what < 3; ++what) {
         const char *const doc = files_in(&f, "doc");
         bool renamed = false;
@@ -337,21 +294,21 @@ static void test_save_crash(void)
         code = 9;
         for (call = 1; code == 9 && call < 40; ++call) {
             bool is_new;
-            LNV_CHECK(what == 2 ? !files_exists(doc) || files_remove(doc) : fo_put(doc, fo_old));
+            LNV_CHECK(what == 2 ? !files_exists(doc) || files_remove(doc) : files_put(doc, fo_old));
             code = fo_run_crash(call, what);
-            is_new = files_exists(doc) && fo_has(doc, "a new and");
-            LNV_CHECK(is_new || (what == 2 ? !files_exists(doc) : fo_has(doc, fo_old)));
+            is_new = files_exists(doc) && files_has(doc, "a new and");
+            LNV_CHECK(is_new || (what == 2 ? !files_exists(doc) : files_has(doc, fo_old)));
             LNV_CHECK(is_new || !renamed);              /* there is one step that changes it */
             LNV_CHECK(is_new || code == 9);
             renamed = is_new;
             /* What a crash has left is in nobody's way. */
             LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, what == 1 ? "link" : "doc"), "again", 5u, T_REPLACE | T_FOLLOW));
-            LNV_CHECK(fo_has(doc, "again") && (what != 1 || files_is_link(files_in(&f, "link"))));
+            LNV_CHECK(files_has(doc, "again") && (what != 1 || files_is_link(files_in(&f, "link"))));
         }
         LNV_CHECK_EQ_INT(code, 7);
         LNV_CHECK(call > 8);
     }
-    fo_leave(&f);
+    LNV_CHECK(files_folder_leave(&f));
 }
 
 /* ==== Making folders ================================================================= */
@@ -362,7 +319,7 @@ static void test_make_dir(void)
 {
     static char text[FILES_PATH_MAX];
     FilesFolder f;
-    LNV_REQUIRE(fo_enter(&f, "mkdir"));
+    LNV_REQUIRE(files_folder_enter(&f, "mkdir"));
     LNV_CHECK_OK(lnv_fs_make_dir(files_in(&f, "a"), 0u));
     LNV_CHECK(fo_is_folder(files_in(&f, "a")));
     LNV_CHECK_EQ_INT(lnv_fs_make_dir(files_in(&f, "a"), 0u), LNV_ERR_ALREADY_EXISTS);
@@ -376,12 +333,12 @@ static void test_make_dir(void)
     LNV_CHECK_EQ_INT(files_count(files_in(&f, "b/c/\xE5\x9B\xBE")), 2);
 
     /* Something is in the way. */
-    LNV_CHECK(fo_put(files_in(&f, "file"), "x"));
+    LNV_CHECK(files_put(files_in(&f, "file"), "x"));
     LNV_CHECK_EQ_INT(lnv_fs_make_dir(files_in(&f, "file"), 0u), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_EQ_INT(lnv_fs_make_dir(files_in(&f, "file"), LNV_FS_PARENTS), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_EQ_INT(lnv_fs_make_dir(files_in(&f, "file/a"), 0u), LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_INT(lnv_fs_make_dir(files_in(&f, "file/a/b"), LNV_FS_PARENTS), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(fo_has(files_in(&f, "file"), "x"));
+    LNV_CHECK(files_has(files_in(&f, "file"), "x"));
 
     /* A link to a folder is as good as a folder, if it leads somewhere. */
     LNV_CHECK(files_junction(files_in(&f, "a"), files_in(&f, "to_a")));
@@ -446,7 +403,7 @@ static void test_make_dir(void)
         LNV_CHECK(files_set_mode(files_in(&f, "p"), 0700u));
     }
 #endif
-    fo_leave(&f);
+    LNV_CHECK(files_folder_leave(&f));
 }
 
 /* ==== Renaming ======================================================================= */
@@ -464,14 +421,14 @@ static void fo_rename(FoRename rename_it)
     static char text[FILES_PATH_MAX], other[FILES_PATH_MAX + 8];
     FilesFolder f;
     int i;
-    LNV_REQUIRE(fo_enter(&f, "rename"));
-    LNV_CHECK(fo_put(files_in(&f, "a"), "a") && fo_put(files_in(&f, "b"), "b") && files_make_dir(files_in(&f, "dir")) &&
-              files_make_dir(files_in(&f, "empty")) && fo_put(files_in(&f, "dir/x"), "x"));
+    LNV_REQUIRE(files_folder_enter(&f, "rename"));
+    LNV_CHECK(files_put(files_in(&f, "a"), "a") && files_put(files_in(&f, "b"), "b") && files_make_dir(files_in(&f, "dir")) &&
+              files_make_dir(files_in(&f, "empty")) && files_put(files_in(&f, "dir/x"), "x"));
 
     /* Nothing is replaced without being asked. */
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "a"), files_in(&f, "b"), 0u), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "a"), files_in(&f, "empty"), 0u), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(fo_has(files_in(&f, "a"), "a") && fo_has(files_in(&f, "b"), "b"));
+    LNV_CHECK(files_has(files_in(&f, "a"), "a") && files_has(files_in(&f, "b"), "b"));
     /* A folder is never replaced, and never replaces. */
     for (i = 0; i < 2; ++i) {
         const LnvFsFlags flags = i == 0 ? 0u : T_REPLACE;
@@ -491,26 +448,27 @@ static void fo_rename(FoRename rename_it)
         LNV_CHECK(files_make_dir(files_in(&f, "dir/y")));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "dir"), files_in(&f, "dir/y/z"), flags), FO_INTO_DEEPER);
 #if defined(__linux__)
-        LNV_CHECK_EQ_INT(rename_it(files_in(&f, "dir/y/."), files_in(&f, "none"), flags), LNV_ERR_BUSY);
+        /* The guard of files_faults.h does not let a name like this through. */
+        if (rename_it == lnv_fs_rename) LNV_CHECK_EQ_INT(rename_it(files_in(&f, "dir/y/."), files_in(&f, "none"), flags), LNV_ERR_BUSY);
 #endif
         LNV_CHECK(files_remove(files_in(&f, "dir/y")));
     }
-    LNV_CHECK(fo_has(files_in(&f, "a"), "a") && fo_has(files_in(&f, "b"), "b") && fo_has(files_in(&f, "dir/x"), "x"));
+    LNV_CHECK(files_has(files_in(&f, "a"), "a") && files_has(files_in(&f, "b"), "b") && files_has(files_in(&f, "dir/x"), "x"));
     LNV_CHECK_EQ_INT(files_count(f.path), 4);
 
     LNV_CHECK_OK(rename_it(files_in(&f, "a"), files_in(&f, "\xE5\x9B\xBE 1.txt"), 0u));
-    LNV_CHECK(!files_exists(files_in(&f, "a")) && fo_has(files_in(&f, "\xE5\x9B\xBE 1.txt"), "a"));
+    LNV_CHECK(!files_exists(files_in(&f, "a")) && files_has(files_in(&f, "\xE5\x9B\xBE 1.txt"), "a"));
     LNV_CHECK_OK(rename_it(files_in(&f, "\xE5\x9B\xBE 1.txt"), files_in(&f, "b"), T_REPLACE));
-    LNV_CHECK(!files_exists(files_in(&f, "\xE5\x9B\xBE 1.txt")) && fo_has(files_in(&f, "b"), "a"));
+    LNV_CHECK(!files_exists(files_in(&f, "\xE5\x9B\xBE 1.txt")) && files_has(files_in(&f, "b"), "a"));
     LNV_CHECK_OK(rename_it(files_in(&f, "dir/"), files_in(&f, "empty/dir2/"), 0u));
-    LNV_CHECK(!files_exists(files_in(&f, "dir")) && fo_has(files_in(&f, "empty/dir2/x"), "x"));
+    LNV_CHECK(!files_exists(files_in(&f, "dir")) && files_has(files_in(&f, "empty/dir2/x"), "x"));
     LNV_CHECK_OK(rename_it(files_in(&f, "empty/dir2"), files_in(&f, "dir"), T_REPLACE));
 
     /* Only the case. */
     LNV_CHECK_OK(rename_it(files_in(&f, "dir"), files_in(&f, "DIR"), 0u));
     LNV_CHECK_OK(rename_it(files_in(&f, "b"), files_in(&f, "B"), 0u));
     LNV_CHECK_OK(rename_it(files_in(&f, "B"), files_in(&f, "b"), T_REPLACE));
-    LNV_CHECK(fo_has(files_in(&f, "DIR/x"), "x") && fo_has(files_in(&f, "b"), "a") && files_count(f.path) == 3);
+    LNV_CHECK(files_has(files_in(&f, "DIR/x"), "x") && files_has(files_in(&f, "b"), "a") && files_count(f.path) == 3);
 
     /* Two names of one file: nothing can be lost, so the system may leave both and say that all is well. */
     LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "b2")));
@@ -519,16 +477,16 @@ static void fo_rename(FoRename rename_it)
 #else
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "b2"), 0u), LNV_ERR_ALREADY_EXISTS);
 #endif
-    LNV_CHECK(fo_has(files_in(&f, "b2"), "a") && fo_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "b2")));
+    LNV_CHECK(files_has(files_in(&f, "b2"), "a") && files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "b2")));
 
     /* Links are renamed and replaced themselves. */
     if (files_symlink("b", files_in(&f, "link"), false)) {
         LNV_CHECK_OK(rename_it(files_in(&f, "link"), files_in(&f, "link2"), 0u));
-        LNV_CHECK(files_is_link(files_in(&f, "link2")) && !files_exists(files_in(&f, "link")) && fo_has(files_in(&f, "link2"), "a"));
-        LNV_CHECK(fo_put(files_in(&f, "c"), "c"));
+        LNV_CHECK(files_is_link(files_in(&f, "link2")) && !files_exists(files_in(&f, "link")) && files_has(files_in(&f, "link2"), "a"));
+        LNV_CHECK(files_put(files_in(&f, "c"), "c"));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "link2"), 0u), LNV_ERR_ALREADY_EXISTS);
         LNV_CHECK_OK(rename_it(files_in(&f, "c"), files_in(&f, "link2"), T_REPLACE));
-        LNV_CHECK(!files_is_link(files_in(&f, "link2")) && fo_has(files_in(&f, "link2"), "c") && fo_has(files_in(&f, "b"), "a"));
+        LNV_CHECK(!files_is_link(files_in(&f, "link2")) && files_has(files_in(&f, "link2"), "c") && files_has(files_in(&f, "b"), "a"));
         /* One that leads nowhere is there, too. */
         LNV_CHECK(files_symlink("none", files_in(&f, "link"), false));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "link2"), files_in(&f, "link"), 0u), LNV_ERR_ALREADY_EXISTS);
@@ -539,7 +497,7 @@ static void fo_rename(FoRename rename_it)
     }
     LNV_CHECK(files_junction(files_in(&f, "DIR"), files_in(&f, "j")));
     LNV_CHECK_OK(rename_it(files_in(&f, "j"), files_in(&f, "j2"), 0u));
-    LNV_CHECK(files_is_link(files_in(&f, "j2")) && fo_has(files_in(&f, "j2/x"), "x"));
+    LNV_CHECK(files_is_link(files_in(&f, "j2")) && files_has(files_in(&f, "j2/x"), "x"));
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "j2"), 0u), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_OK(rename_it(files_in(&f, "b"), files_in(&f, "j2/b"), 0u));
     LNV_CHECK_OK(rename_it(files_in(&f, "j2/b"), files_in(&f, "b"), 0u));
@@ -550,7 +508,7 @@ static void fo_rename(FoRename rename_it)
     }
 #endif
     LNV_CHECK_OK(rename_it(files_in(&f, "b"), files_in(&f, "j2"), T_REPLACE));
-    LNV_CHECK(fo_has(files_in(&f, "j2"), "a") && fo_has(files_in(&f, "DIR/x"), "x"));
+    LNV_CHECK(files_has(files_in(&f, "j2"), "a") && files_has(files_in(&f, "DIR/x"), "x"));
 
     /* A link to a folder is a link: it replaces files and other links, and what it leads to stays as it is. */
     for (i = 0; i < 12; ++i) {
@@ -558,7 +516,7 @@ static void fo_rename(FoRename rename_it)
         const char *const target = targets[i / 2];
         const char *const link = i % 2 == 0 ? "j" : "sym";
         LnvResult r;
-        LNV_CHECK(fo_put(files_in(&f, "c"), "c") && files_junction(files_in(&f, "DIR"), files_in(&f, "j3")));
+        LNV_CHECK(files_put(files_in(&f, "c"), "c") && files_junction(files_in(&f, "DIR"), files_in(&f, "j3")));
         if (!files_symlink("c", files_in(&f, "to_c"), false) || !files_symlink("DIR", files_in(&f, "to_dir"), true)) {
             LNV_CHECK(files_remove(files_in(&f, "j3")));
             break;
@@ -575,10 +533,10 @@ static void fo_rename(FoRename rename_it)
         } else {
             LNV_CHECK_OK(r);
         }
-        if (r == LNV_OK) LNV_CHECK(!files_exists(files_in(&f, link)) && files_is_link(files_in(&f, target)) && fo_has(files_in(&f, "j3/x"), "x"));
+        if (r == LNV_OK) LNV_CHECK(!files_exists(files_in(&f, link)) && files_is_link(files_in(&f, target)) && files_has(files_in(&f, "j3/x"), "x"));
         else LNV_CHECK(files_is_link(files_in(&f, link)) && files_exists(files_in(&f, target)));
-        if (r == LNV_OK && i >= 2) LNV_CHECK(fo_has(files_in(&f, "c"), "c"));
-        LNV_CHECK(fo_has(files_in(&f, "DIR/x"), "x") && files_count(files_in(&f, "DIR")) == 1);
+        if (r == LNV_OK && i >= 2) LNV_CHECK(files_has(files_in(&f, "c"), "c"));
+        LNV_CHECK(files_has(files_in(&f, "DIR/x"), "x") && files_count(files_in(&f, "DIR")) == 1);
         (void)files_remove(files_in(&f, link));
         (void)files_remove(files_in(&f, "to_c"));
         (void)files_remove(files_in(&f, "to_dir"));
@@ -589,10 +547,10 @@ static void fo_rename(FoRename rename_it)
 
 #if defined(_WIN32)
     /* A folder with a mark that is no link (cloud drives have such) is a folder. */
-    LNV_CHECK(files_make_dir(files_in(&f, "marked")) && fo_put(files_in(&f, "marked/x"), "y") && fo_put(files_in(&f, "c"), "c"));
+    LNV_CHECK(files_make_dir(files_in(&f, "marked")) && files_put(files_in(&f, "marked/x"), "y") && files_put(files_in(&f, "c"), "c"));
     if (files_mark(files_in(&f, "marked"), true)) {
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "marked"), files_in(&f, "c"), T_REPLACE), LNV_ERR_ALREADY_EXISTS);
-        LNV_CHECK(fo_has(files_in(&f, "c"), "c") && files_mark(files_in(&f, "marked"), false) && fo_has(files_in(&f, "marked/x"), "y"));
+        LNV_CHECK(files_has(files_in(&f, "c"), "c") && files_mark(files_in(&f, "marked"), false) && files_has(files_in(&f, "marked/x"), "y"));
     }
     LNV_CHECK(files_remove(files_in(&f, "marked")) && files_remove(files_in(&f, "c")));
 #endif
@@ -601,17 +559,17 @@ static void fo_rename(FoRename rename_it)
     LNV_CHECK(files_make_long(files_in(&f, "DIR"), 600u, text, sizeof(text) - 10u));
     (void)snprintf(other, sizeof(other), "%s/new", text);
     LNV_CHECK_OK(rename_it(files_in(&f, "j2"), other, 0u));
-    LNV_CHECK(fo_has(other, "a"));
-    LNV_CHECK(fo_put(files_in(&f, "c"), "c"));
+    LNV_CHECK(files_has(other, "a"));
+    LNV_CHECK(files_put(files_in(&f, "c"), "c"));
     LNV_CHECK_OK(rename_it(files_in(&f, "c"), other, T_REPLACE));
-    LNV_CHECK(fo_has(other, "c"));
+    LNV_CHECK(files_has(other, "c"));
     LNV_CHECK_OK(rename_it(other, files_in(&f, "c"), T_REPLACE));
 
     LNV_CHECK_EQ_INT(rename_it(NULL, files_in(&f, "d"), 0u), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "d"), T_FOLLOW), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), "", 0u), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK(fo_has(files_in(&f, "c"), "c"));
+    LNV_CHECK(files_has(files_in(&f, "c"), "c"));
 #if defined(_WIN32)
     {
         static const char *const bad[] = {"NUL", "con.txt", "d.", "d ", "d:e", "d?", "com1"};
@@ -621,10 +579,10 @@ static void fo_rename(FoRename rename_it)
             LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, bad[i]), T_REPLACE), LNV_ERR_INVALID_ARGUMENT);
         }
         /* But one that somebody has made can get a better name. */
-        LNV_CHECK(fo_put(files_in(&f, "nul"), "n") && fo_put(files_in(&f, "e."), "e"));
+        LNV_CHECK(files_put(files_in(&f, "nul"), "n") && files_put(files_in(&f, "e."), "e"));
         LNV_CHECK_OK(rename_it(files_in(&f, "nul"), files_in(&f, "n"), 0u));
         LNV_CHECK_OK(rename_it(files_in(&f, "e."), files_in(&f, "n"), T_REPLACE));
-        LNV_CHECK(fo_has(files_in(&f, "n"), "e"));
+        LNV_CHECK(files_has(files_in(&f, "n"), "e"));
 
         /* In use. */
         LNV_CHECK((h = files_hold(files_in(&f, "n"))) != NULL);
@@ -633,19 +591,19 @@ static void fo_rename(FoRename rename_it)
         LNV_CHECK(rename_it(files_in(&f, "c"), files_in(&f, "n"), T_REPLACE) == (files_faults.old_ways ? LNV_ERR_ACCESS_DENIED : LNV_ERR_BUSY));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "n"), 0u), LNV_ERR_ALREADY_EXISTS);
         files_release(h);
-        LNV_CHECK(fo_has(files_in(&f, "n"), "e") && fo_has(files_in(&f, "c"), "c"));
+        LNV_CHECK(files_has(files_in(&f, "n"), "e") && files_has(files_in(&f, "c"), "c"));
         LNV_CHECK((h = files_use(files_in(&f, "n"))) != NULL);
         LNV_CHECK(rename_it(files_in(&f, "c"), files_in(&f, "n"), T_REPLACE) == (files_faults.old_ways ? LNV_ERR_ACCESS_DENIED : LNV_OK));
-        LNV_CHECK(files_faults.old_ways || fo_has(files_in(&f, "n"), "c"));
+        LNV_CHECK(files_faults.old_ways || files_has(files_in(&f, "n"), "c"));
         files_release(h);
         LNV_CHECK((h = files_use(files_in(&f, "DIR/x"))) != NULL);
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "DIR"), files_in(&f, "dir3"), 0u), LNV_ERR_ACCESS_DENIED);
         files_release(h);
 
-        LNV_CHECK(fo_put(files_in(&f, "r"), "r") && files_set_read_only(files_in(&f, "r"), true) && fo_put(files_in(&f, "c"), "c"));
+        LNV_CHECK(files_put(files_in(&f, "r"), "r") && files_set_read_only(files_in(&f, "r"), true) && files_put(files_in(&f, "c"), "c"));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "r"), T_REPLACE), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK_OK(rename_it(files_in(&f, "r"), files_in(&f, "c"), T_REPLACE));
-        LNV_CHECK(fo_has(files_in(&f, "c"), "r") && files_set_read_only(files_in(&f, "c"), false));
+        LNV_CHECK(files_has(files_in(&f, "c"), "r") && files_set_read_only(files_in(&f, "c"), false));
     }
 #else
 #  if defined(__linux__)
@@ -655,9 +613,9 @@ static void fo_rename(FoRename rename_it)
     (void)snprintf(text, sizeof(text), "%s", files_in(&f, "n"));
     memset(text + strlen(text), 'n', 249u);
     text[strlen(files_in(&f, "n")) + 249u] = '\0';
-    LNV_CHECK(fo_put(other, "b") && fo_put(text, "n"));
+    LNV_CHECK(files_put(other, "b") && files_put(text, "n"));
     LNV_CHECK_EQ_INT(rename_it(text, other, 0u), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(fo_has(other, "b") && fo_has(text, "n") && files_remove(text) && files_remove(other));
+    LNV_CHECK(files_has(other, "b") && files_has(text, "n") && files_remove(text) && files_remove(other));
     /* Up to the longest path that the system takes: there is no room for a temporary name next to it. */
     {
         static const size_t lengths[] = {4040u, 4058u, 4059u, 4060u, 4081u, 4085u, 4090u, 4095u};
@@ -669,35 +627,67 @@ static void fo_rename(FoRename rename_it)
             memset(text + folder, 'y', length - folder);
             text[folder] = '/';
             text[length] = '\0';
-            LNV_CHECK(length - folder < 250u && fo_put(files_in(&f, "short"), "s"));
+            LNV_CHECK(length - folder < 250u && files_put(files_in(&f, "short"), "s"));
             LNV_CHECK_OK(rename_it(files_in(&f, "short"), text, 0u));
-            LNV_CHECK(fo_has(text, "s") && !files_exists(files_in(&f, "short")) && files_count(other) == 1);
-            LNV_CHECK(k % 2u == 0u || fo_put(files_in(&f, "short"), "there"));
+            LNV_CHECK(files_has(text, "s") && !files_exists(files_in(&f, "short")) && files_count(other) == 1);
+            LNV_CHECK(k % 2u == 0u || files_put(files_in(&f, "short"), "there"));
             LNV_CHECK_EQ_INT(rename_it(text, files_in(&f, "short"), 0u), k % 2u == 0u ? LNV_OK : LNV_ERR_ALREADY_EXISTS);
-            LNV_CHECK(fo_has(files_in(&f, "short"), k % 2u == 0u ? "s" : "there") && files_exists(text) == (k % 2u != 0u));
+            LNV_CHECK(files_has(files_in(&f, "short"), k % 2u == 0u ? "s" : "there") && files_exists(text) == (k % 2u != 0u));
             LNV_CHECK(files_remove(files_in(&f, "short")) && (k % 2u == 0u || files_remove(text)) && files_count(other) == 0);
         }
         text[4095] = 'y';
         text[4096] = '\0';
-        LNV_CHECK(fo_put(files_in(&f, "short"), "s"));
+        LNV_CHECK(files_put(files_in(&f, "short"), "s"));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "short"), text, 0u), LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK(fo_has(files_in(&f, "short"), "s") && files_count(other) == 0);
+        LNV_CHECK(files_has(files_in(&f, "short"), "s") && files_count(other) == 0);
     }
 #  endif
     if (!files_is_root()) {
         LNV_CHECK(files_make_dir(files_in(&f, "p")) && files_set_mode(files_in(&f, "p"), 0500u));
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "p/c"), 0u), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK_EQ_INT(rename_it(files_in(&f, "c"), files_in(&f, "p/c"), T_REPLACE), LNV_ERR_ACCESS_DENIED);
-        LNV_CHECK(files_set_mode(files_in(&f, "p"), 0700u) && fo_has(files_in(&f, "c"), "c"));
+        LNV_CHECK(files_set_mode(files_in(&f, "p"), 0700u) && files_has(files_in(&f, "c"), "c"));
     }
 #endif
-    fo_leave(&f);
+    LNV_CHECK(files_folder_leave(&f));
 }
 
 static void test_rename(void)
 {
     files_faults_reset(0, 0u);
     fo_rename(lnv_fs_rename);
+}
+
+/* `to` is the name that the file has already, only written in another way. There is nothing to do, also if it has more names. */
+static void test_rename_same_name(void)
+{
+    FilesFolder f;
+    int mode, what;
+    LNV_REQUIRE(files_folder_begin(&f, "same"));
+    LNV_CHECK(files_junction(f.path, files_in(&f, "here")));
+    for (mode = 0; mode < 2; ++mode) {
+        for (what = 0; what < 3; ++what) {      /* one name, two names, a folder */
+            const int before = what == 1 ? 3 : 2;
+            LnvFsFlags flags;
+            LNV_CHECK(what == 2 ? files_make_dir(files_in(&f, "b")) : files_put(files_in(&f, "b"), "b"));
+            if (what == 1) LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "c")));
+            files_faults_reset(0, 0u);
+            files_faults.old_ways = mode == 1;
+            for (flags = 0u;; flags = LNV_FS_REPLACE) {
+                LnvResult r = faulty_fs_rename(files_in(&f, "b"), files_in(&f, "b"), flags);
+                if (r == LNV_OK) r = faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), flags);
+                if (r == LNV_OK) r = faulty_fs_rename(files_in(&f, "b"), files_in(&f, "here/b"), flags);
+                if (r != LNV_OK || files_count(f.path) != before || (what != 2 && !files_has(files_in(&f, "b"), "b"))) {
+                    lnv_test_failf(__FILE__, __LINE__, "case %d, mode %d, flags %x: %s, %d names", what, mode, (unsigned)flags, lnv_result_name(r), files_count(f.path));
+                }
+                if (flags != 0u) break;
+            }
+            LNV_CHECK(files_remove(files_in(&f, "b")) && (what != 1 || files_remove(files_in(&f, "c"))) && files_faults.open == 0);
+        }
+    }
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_remove(files_in(&f, "here")));
+    files_folder_end(&f);
 }
 
 /* On an old system, and on a file system that can do less. */
@@ -712,13 +702,58 @@ static void test_rename_old_ways(void)
 #if !defined(_WIN32)
     files_faults.no_links = true;
     fo_rename(faulty_fs_rename);
+    /* A name without a folder in front of it. */
+    {
+        FilesFolder here;
+        LNV_REQUIRE(files_folder_enter(&here, "here"));
+        LNV_CHECK(files_put(files_in(&here, "a"), "a") && files_symlink(".", files_in(&here, "here"), true));
+        files_faults_reset(0, 0u);
+        files_faults.old_ways = true;
+        LNV_CHECK_OK(faulty_fs_rename("here/a", "a", 0u));
+        LNV_CHECK(files_has(files_in(&here, "a"), "a") && files_folder_leave(&here));
+    }
     /* Some network file systems have links, but do not count them. */
     LNV_REQUIRE(files_folder_begin(&f, "count"));
     files_faults.no_links = false;
     files_faults.one_link = true;
-    LNV_CHECK(fo_put(files_in(&f, "a"), "a"));
+    LNV_CHECK(files_put(files_in(&f, "a"), "a"));
     LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "a"), files_in(&f, "b"), 0u));
-    LNV_CHECK(fo_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
+    LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
+    /* Two names of one file are two, all the same; one that is reached in two ways is one. */
+    {
+        int old_ways;
+        for (old_ways = 0; old_ways < 2; ++old_ways) {
+            files_faults_reset(0, 0u);
+            files_faults.old_ways = old_ways != 0;
+            files_faults.one_link = true;
+            LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "c")) && files_symlink(".", files_in(&f, "here"), true));
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            /* One name: there is nothing to do, however many others the file has. */
+            LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u));
+            files_faults.no_numbers = true;
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            files_faults.no_numbers = false;
+            /* If the folder cannot be read, nobody knows. */
+            files_faults.fail_name = "opendir";
+            files_faults.fail_nth = 1;
+            files_faults.fail_error = EACCES;
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            files_faults.fail_name = "readdir";
+            files_faults.fail_nth = 1;
+            files_faults.fail_error = EIO;
+            LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_ALREADY_EXISTS);
+            files_faults.fail_name = NULL;
+            LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_has(files_in(&f, "c"), "a") && files_count(f.path) == 3);
+            /* Names in another folder do not matter, whether they are counted or not. */
+            LNV_CHECK(files_make_dir(files_in(&f, "dir")) && files_rename(files_in(&f, "c"), files_in(&f, "dir/c")));
+            LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u));
+            files_faults.one_link = false;
+            LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "here/b"), files_in(&f, "b"), 0u));
+            LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "here")) && files_remove(files_in(&f, "dir")));
+            LNV_CHECK(files_count(f.path) == 1 && files_faults.open == 0);
+        }
+    }
     /* A signal is no reason to stop. */
     {
         int with_links, at, creates = 0;
@@ -744,7 +779,7 @@ static void test_rename_old_ways(void)
                     r = LNV_ERR_UNSUPPORTED;
                 }
                 if (r == LNV_OK) LNV_CHECK(files_rename(files_in(&f, "c"), files_in(&f, "b")));
-                LNV_CHECK(fo_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
+                LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
             }
             LNV_CHECK(files_rename(files_in(&f, "c"), files_in(&f, "b")));
         }
@@ -759,14 +794,14 @@ static void test_rename_old_ways(void)
         n = strtoul(strrchr(temp, '.') + 1, NULL, 10);
         for (i = 1; i <= 64; ++i) {
             (void)snprintf(strrchr(temp, '.') + 1, 24u, "%lu", n + (unsigned long)i);
-            LNV_CHECK(fo_put(temp, "taken"));
+            LNV_CHECK(files_put(temp, "taken"));
         }
         files_faults_reset(0, 0u);
         files_faults.old_ways = true;
         LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u), LNV_ERR_BUSY);
-        LNV_CHECK(fo_has(files_in(&f, "b"), "a") && !files_exists(files_in(&f, "c")) && files_count(f.path) == 65);
+        LNV_CHECK(files_has(files_in(&f, "b"), "a") && !files_exists(files_in(&f, "c")) && files_count(f.path) == 65);
         LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "b"), files_in(&f, "c"), 0u));
-        LNV_CHECK(fo_has(files_in(&f, "c"), "a") && !files_exists(files_in(&f, "b")) && files_count(f.path) == 65);
+        LNV_CHECK(files_has(files_in(&f, "c"), "a") && !files_exists(files_in(&f, "b")) && files_count(f.path) == 65);
     }
     files_folder_end(&f);
 #  if defined(__linux__)
@@ -785,11 +820,11 @@ static void test_rename_old_ways(void)
             for (at = 1;; ++at) {
                 LnvResult r;
                 (void)files_remove(to);
-                LNV_CHECK(fo_put(from, "a"));
+                LNV_CHECK(files_put(from, "a"));
                 files_faults_reset(at, EIO);
                 files_faults.old_ways = true;
                 r = faulty_fs_rename(from, to, 0u);
-                LNV_CHECK(r == LNV_OK ? fo_has(to, "a") && !files_exists(from) : fo_has(from, "a") && (!files_exists(to) || fo_has(to, "")));
+                LNV_CHECK(r == LNV_OK ? files_has(to, "a") && !files_exists(from) : files_has(from, "a") && (!files_exists(to) || files_has(to, "")));
                 LNV_CHECK(files_faults.open == 0);
                 if (files_faults.failed == NULL) break;
             }
@@ -816,7 +851,7 @@ static bool fo_was_there;           /* "one/b", in front of the call that fails 
 /* As programs save: a new file takes the place of the old one in one step. */
 static bool fo_save_newer(const char *name)
 {
-    return fo_put(files_in(&fo_folder, "new"), "newer") && files_rename(files_in(&fo_folder, "new"), files_in(&fo_folder, name));
+    return files_put(files_in(&fo_folder, "new"), "newer") && files_rename(files_in(&fo_folder, "new"), files_in(&fo_folder, name));
 }
 
 static void fo_do_other(int call, const char *name)
@@ -828,11 +863,11 @@ static void fo_do_other(int call, const char *name)
     switch (fo_other) {
     case FO_NEWER_FROM: LNV_CHECK(fo_save_newer("one/a")); break;
     case FO_NEWER_TO: LNV_CHECK(fo_save_newer("one/b")); break;
-    case FO_WRITES_TO: LNV_CHECK(fo_put(files_in(&fo_folder, "one/b"), "newer")); break;       /* into the file that is there */
+    case FO_WRITES_TO: LNV_CHECK(files_put(files_in(&fo_folder, "one/b"), "newer")); break;       /* into the file that is there */
     case FO_FOLDER_FROM:
-        if (fo_has(files_in(&fo_folder, "one/b"), "old")) (void)files_remove(files_in(&fo_folder, "one/a"));       /* it has another name already */
+        if (files_has(files_in(&fo_folder, "one/b"), "old")) (void)files_remove(files_in(&fo_folder, "one/a"));       /* it has another name already */
         else (void)files_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/moved"));
-        LNV_CHECK(files_make_dir(files_in(&fo_folder, "one/a")) && fo_put(files_in(&fo_folder, "one/a/x"), "newer"));
+        LNV_CHECK(files_make_dir(files_in(&fo_folder, "one/a")) && files_put(files_in(&fo_folder, "one/a/x"), "newer"));
         break;
     case FO_NO_FROM: (void)files_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/moved")); break;
     case FO_MOVES:                  /* does the same as we do, and has a new "one/a" at once */
@@ -857,7 +892,7 @@ static int fo_find(const char *folder, const char *text)
     while (d != NULL && lnv_dir_next(d, &e) == LNV_OK && e.name != NULL) {
         (void)snprintf(path, sizeof(path), "%s/%s", folder, e.name);
         if (e.type == LNV_FILE_TYPE_FOLDER) n += fo_find(path, text);
-        else if (e.type == LNV_FILE_TYPE_FILE) n += fo_has(path, text) ? 1 : 0;
+        else if (e.type == LNV_FILE_TYPE_FILE) n += files_has(path, text) ? 1 : 0;
     }
     lnv_dir_close(d);
     return n;
@@ -881,7 +916,7 @@ static void fo_leave_names(int how)
         const char *path;
         (void)snprintf(name, sizeof(fo_left_names[i]), "one/%c%.40s.%lu", i < FO_LEFT ? 'a' : 'b', temp + 1, n + 1ul + (unsigned long)(i % FO_LEFT));
         path = files_in(&fo_folder, name);
-        LNV_CHECK(how == 1 ? fo_put(path, "left") : files_hard_link(files_in(&fo_folder, "one/a"), path));
+        LNV_CHECK(how == 1 ? files_put(path, "left") : files_hard_link(files_in(&fo_folder, "one/a"), path));
     }
 }
 
@@ -895,24 +930,24 @@ static const char *fo_what_is_lost(int mode, int kind, int left, LnvResult r)
     if (fo_find(names, "two") < 1) return "a file that has nothing to do with it";
     /* The other one has replaced our file, at its old place or at its new one. */
     if (fo_find(names, "old") < 1 && !(fo_other_done && (fo_other == FO_NEWER_FROM || fo_other == FO_NEWER_TO || fo_other == FO_WRITES_TO))) return "the file";
-    if (kind == 3 && !taken && !fo_has(files_in(&fo_folder, "one/b"), "there")) return "what has the name already";
+    if (kind == 3 && !taken && !files_has(files_in(&fo_folder, "one/b"), "there")) return "what has the name already";
     if (fo_other_done && fo_other >= FO_NEWER_FROM && fo_other <= FO_FOLDER_FROM && fo_find(names, "newer") < 1) return "the newer file";
     if (fo_other_done && fo_other == FO_MOVES && fo_find(names, "newer") < 1) return "the newer file";
-    if (fo_other_done && fo_other == FO_NEWER_TO && (!failed || fo_was_there) && !fo_has(files_in(&fo_folder, "one/b"), "newer") && (mode != 2 || r != LNV_OK)) return "the name of the newer file";
+    if (fo_other_done && fo_other == FO_NEWER_TO && (!failed || fo_was_there) && !files_has(files_in(&fo_folder, "one/b"), "newer") && (mode != 2 || r != LNV_OK)) return "the name of the newer file";
     if (fo_other == FO_NOBODY && kind != 3) {
         if (r == LNV_OK && kind != 2 && files_exists(files_in(&fo_folder, "one/a"))) return "nothing, but it has two names";
-        if (r != LNV_OK && !fo_has(files_in(&fo_folder, "one/a"), "old")) return "the name of the file";
+        if (r != LNV_OK && !files_has(files_in(&fo_folder, "one/a"), "old")) return "the name of the file";
         if (r != LNV_OK && r != lnv_os_result_(files_faults.error) && (kind != 2 || r != LNV_ERR_ALREADY_EXISTS)) return "the reason";
         if (files_count(files_in(&fo_folder, "one")) != (left != 0 ? 1 + 2 * FO_LEFT : 1)) return "nothing, but something is left behind";
     }
     if (left == 1 && fo_find(names, "left") != 2 * FO_LEFT) return "what others have left there";
     if (!failed && r == LNV_OK && kind < 2 && fo_other != FO_OTHER_LINK) {      /* the link leads to another file now */
         const char *const from = files_in(&fo_folder, "one/a"), *const to = files_in(&fo_folder, "one/b");
-        if ((fo_has(from, "old") && fo_has(to, "old")) || (fo_has(from, "newer") && fo_has(to, "newer"))) return "nothing, but it says that it is done, and it is not";
+        if ((files_has(from, "old") && files_has(to, "old")) || (files_has(from, "newer") && files_has(to, "newer"))) return "nothing, but it says that it is done, and it is not";
         if (fo_other_done && (fo_other == FO_NEWER_TO || fo_other == FO_WRITES_TO) && files_exists(from)) return "nothing, but it says that it is done, and somebody else has the name";
     }
     if (!failed && r != LNV_OK && kind == 0 && (fo_other == FO_NEWER_TO || fo_other == FO_WRITES_TO)) {
-        if (r != LNV_ERR_ALREADY_EXISTS || !fo_has(files_in(&fo_folder, "one/a"), "old")) return "nothing, but the reason is another one";
+        if (r != LNV_ERR_ALREADY_EXISTS || !files_has(files_in(&fo_folder, "one/a"), "old")) return "nothing, but the reason is another one";
     }
     if (!failed && r != LNV_OK && kind == 0 && fo_other == FO_FOLDER_FROM && files_exists(files_in(&fo_folder, "one/b"))) return "nothing, but it says that it is not done, and it is";
     return NULL;
@@ -940,8 +975,8 @@ static void test_rename_others(void)
                             LnvResult r;
                             LNV_REQUIRE(files_folder_begin(&fo_folder, "others"));
                             LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && files_make_dir(files_in(&fo_folder, "two")));
-                            LNV_CHECK(fo_put(files_in(&fo_folder, "one/a"), "old") && fo_put(files_in(&fo_folder, "two/a"), "two"));
-                            LNV_CHECK(files_symlink("one", files_in(&fo_folder, "link"), true) && (kind != 3 || fo_put(files_in(&fo_folder, "one/b"), "there")));
+                            LNV_CHECK(files_put(files_in(&fo_folder, "one/a"), "old") && files_put(files_in(&fo_folder, "two/a"), "two"));
+                            LNV_CHECK(files_symlink("one", files_in(&fo_folder, "link"), true) && (kind != 3 || files_put(files_in(&fo_folder, "one/b"), "there")));
                             if (left != 0) fo_leave_names(left);
                             files_faults_reset(fails >= fo_other_at ? fails : 0, errors[k]);        /* the first time nothing fails */
                             files_faults.old_ways = mode > 0;
@@ -993,17 +1028,17 @@ static void fo_act(const FoAct *act)
     const char *const place = act->what == FO_NEWER_FROM || act->what == FO_WRITES_FROM || act->what == FO_BACK ? from : act->what == FO_NO_FROM ? files_in(&fo_folder, "none") : to;
     bool before[4], replaced[4];
     int i;
-    fo_gap_from = fo_gap_from || fo_has(from, "");
-    fo_gap_to = fo_gap_to || fo_has(to, "");
+    fo_gap_from = fo_gap_from || files_has(from, "");
+    fo_gap_to = fo_gap_to || files_has(to, "");
     for (i = 0; i < 4; ++i) {
         before[i] = fo_find(fo_folder.path, fo_texts[i]) > 0;
-        replaced[i] = fo_has(place, fo_texts[i]);
+        replaced[i] = files_has(place, fo_texts[i]);
     }
     switch (act->what) {
-    case FO_NEWER_FROM: LNV_CHECK(fo_put(fresh, act->text) && files_rename(fresh, from)); break;
-    case FO_NEWER_TO: LNV_CHECK(fo_put(fresh, act->text) && files_rename(fresh, to)); break;
-    case FO_WRITES_TO: LNV_CHECK(fo_put(to, act->text)); break;
-    case FO_WRITES_FROM: LNV_CHECK(fo_put(from, act->text)); break;
+    case FO_NEWER_FROM: LNV_CHECK(files_put(fresh, act->text) && files_rename(fresh, from)); break;
+    case FO_NEWER_TO: LNV_CHECK(files_put(fresh, act->text) && files_rename(fresh, to)); break;
+    case FO_WRITES_TO: LNV_CHECK(files_put(to, act->text)); break;
+    case FO_WRITES_FROM: LNV_CHECK(files_put(from, act->text)); break;
     case FO_NO_FROM: (void)files_rename(from, files_in(&fo_folder, "one/moved")); break;
     case FO_NO_TO: (void)files_remove(to); break;
     case FO_BACK: (void)files_rename(to, from); break;
@@ -1014,8 +1049,8 @@ static void fo_act(const FoAct *act)
         const bool there = fo_find(fo_folder.path, fo_texts[i]) > 0;
         if (there != before[i]) fo_may_go[i] = !there;
         /* They have replaced it, and it only has a name that we have given it for a moment. */
-        if (replaced[i] && !fo_has(from, fo_texts[i]) && !fo_has(to, fo_texts[i]) && !fo_has(files_in(&fo_folder, "one/moved"), fo_texts[i])) fo_may_go[i] = true;
-        if ((fo_gap_from && fo_has(from, fo_texts[i])) || (fo_gap_to && fo_has(to, fo_texts[i]))) fo_may_go[i] = true;
+        if (replaced[i] && !files_has(from, fo_texts[i]) && !files_has(to, fo_texts[i]) && !files_has(files_in(&fo_folder, "one/moved"), fo_texts[i])) fo_may_go[i] = true;
+        if ((fo_gap_from && files_has(from, fo_texts[i])) || (fo_gap_to && files_has(to, fo_texts[i]))) fo_may_go[i] = true;
     }
 }
 
@@ -1036,18 +1071,20 @@ static void test_rename_others_twice(void)
 {
     static const FoOther acts[] = {FO_NEWER_FROM, FO_NEWER_TO, FO_WRITES_TO, FO_WRITES_FROM, FO_NO_FROM, FO_NO_TO, FO_BACK, FO_MOVES};
     int mode, i, first, second;
-    for (mode = 0; mode < 3; ++mode) {      /* links; none; links that are not counted */
+    /* Links; none; links that are not counted; the same, and "one/b" is another name of the file already, also on a new system. */
+    for (mode = 0; mode < 5; ++mode) {
         for (i = 0; i < (int)(LNV_ARRAY_COUNT(acts) * LNV_ARRAY_COUNT(acts)); ++i) {
             for (first = 1; first < 40; ++first) {
                 for (second = first;; ++second) {
                     LnvResult r;
                     int k;
                     LNV_REQUIRE(files_folder_begin(&fo_folder, "twice"));
-                    LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && fo_put(files_in(&fo_folder, "one/a"), "old"));
+                    LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && files_put(files_in(&fo_folder, "one/a"), "old"));
+                    LNV_CHECK(mode < 3 || files_hard_link(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/b")));
                     files_faults_reset(0, 0u);
-                    files_faults.old_ways = true;
+                    files_faults.old_ways = mode != 4;
                     files_faults.no_links = mode == 1;
-                    files_faults.one_link = mode == 2;
+                    files_faults.one_link = mode >= 2;
                     files_faults.before = fo_do_acts;
                     memset(fo_may_go, 0, sizeof(fo_may_go));
                     fo_may_go[1] = fo_may_go[2] = fo_may_go[3] = true;
@@ -1099,20 +1136,21 @@ static void test_other_volume(void)
         uint64_t available = 0u, total = 0u, again = 0u;
         (void)snprintf(folder, sizeof(folder), "%s/%s", other, strrchr(f.path, '/') + 1);
         LNV_REQUIRE(files_make_dir(folder));
+        files_guard_also(folder);
         (void)snprintf(there, sizeof(there), "%s/x", folder);
-        LNV_CHECK(fo_put(files_in(&f, "a"), "a") && files_make_dir(files_in(&f, "dir")));
+        LNV_CHECK(files_put(files_in(&f, "a"), "a") && files_make_dir(files_in(&f, "dir")));
         for (i = 0; i < 4; ++i) {
             const LnvFsFlags flags = (i & 1) != 0 ? T_REPLACE : 0u;
             files_faults_reset(0, 0u);
             files_faults.old_ways = i >= 2;
             LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "a"), there, flags), LNV_ERR_UNSUPPORTED);
             LNV_CHECK_EQ_INT(faulty_fs_rename(files_in(&f, "dir"), there, flags), LNV_ERR_UNSUPPORTED);
-            LNV_CHECK(!files_exists(there) && fo_has(files_in(&f, "a"), "a") && files_exists(files_in(&f, "dir")));
+            LNV_CHECK(!files_exists(there) && files_has(files_in(&f, "a"), "a") && files_exists(files_in(&f, "dir")));
         }
         LNV_CHECK_OK(lnv_fs_write_all(there, "b", 1u, 0u));
-        LNV_CHECK(lnv_fs_rename(files_in(&f, "a"), there, 0u) != LNV_OK && fo_has(there, "b") && fo_has(files_in(&f, "a"), "a"));
+        LNV_CHECK(lnv_fs_rename(files_in(&f, "a"), there, 0u) != LNV_OK && files_has(there, "b") && files_has(files_in(&f, "a"), "a"));
         LNV_CHECK_OK(lnv_fs_write_all(there, "c", 1u, T_REPLACE));
-        LNV_CHECK(fo_has(there, "c"));
+        LNV_CHECK(files_has(there, "c"));
         /* The space is that of the volume the file is on, not of the one the link is on. */
         LNV_CHECK_OK(lnv_fs_disk_space(there, &available, &total));
         if (files_symlink(there, files_in(&f, "link"), false)) {
@@ -1134,25 +1172,25 @@ static void fo_remove(LnvResult (*remove_it)(const char *path))
 {
     static char text[FILES_PATH_MAX];
     FilesFolder f;
-    LNV_REQUIRE(fo_enter(&f, "remove"));
-    LNV_CHECK(fo_put(files_in(&f, "a"), "a") && files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "empty")) && fo_put(files_in(&f, "dir/x"), "x"));
+    LNV_REQUIRE(files_folder_enter(&f, "remove"));
+    LNV_CHECK(files_put(files_in(&f, "a"), "a") && files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "empty")) && files_put(files_in(&f, "dir/x"), "x"));
     LNV_CHECK_OK(remove_it(files_in(&f, "a")));
     LNV_CHECK_EQ_INT(remove_it(files_in(&f, "a")), LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_INT(remove_it(files_in(&f, "a/b")), LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_INT(remove_it(files_in(&f, "dir/x/y")), LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_INT(remove_it(files_in(&f, "dir")), LNV_ERR_PRECONDITION);
-    LNV_CHECK(fo_has(files_in(&f, "dir/x"), "x"));
+    LNV_CHECK(files_has(files_in(&f, "dir/x"), "x"));
     LNV_CHECK_OK(remove_it(files_in(&f, "empty/")));
     LNV_CHECK_EQ_INT(files_count(f.path), 1);
 
     /* A link, and never what it leads to. */
     LNV_CHECK(files_junction(files_in(&f, "dir"), files_in(&f, "j")));
     LNV_CHECK_OK(remove_it(files_in(&f, "j/")));
-    LNV_CHECK(!files_exists(files_in(&f, "j")) && fo_has(files_in(&f, "dir/x"), "x"));
+    LNV_CHECK(!files_exists(files_in(&f, "j")) && files_has(files_in(&f, "dir/x"), "x"));
     if (files_symlink("dir/x", files_in(&f, "link"), false) && files_symlink("nothing", files_in(&f, "link2"), false)) {
         LNV_CHECK_OK(remove_it(files_in(&f, "link")));
         LNV_CHECK_OK(remove_it(files_in(&f, "link2")));
-        LNV_CHECK(fo_has(files_in(&f, "dir/x"), "x") && files_count(f.path) == 1);
+        LNV_CHECK(files_has(files_in(&f, "dir/x"), "x") && files_count(f.path) == 1);
     } else {
         printf("  SKIP: no right to make symbolic links\n");
     }
@@ -1164,10 +1202,10 @@ static void fo_remove(LnvResult (*remove_it)(const char *path))
 #if defined(_WIN32)
     {
         void *h;
-        LNV_CHECK(fo_put(files_in(&f, "NUL"), "n") && fo_put(files_in(&f, "e."), "e") && fo_put(files_in(&f, "e"), "f"));
+        LNV_CHECK(files_put(files_in(&f, "NUL"), "n") && files_put(files_in(&f, "e."), "e") && files_put(files_in(&f, "e"), "f"));
         LNV_CHECK_OK(remove_it(files_in(&f, "NUL")));
         LNV_CHECK_OK(remove_it(files_in(&f, "e.")));
-        LNV_CHECK(fo_has(files_in(&f, "e"), "f") && files_count(f.path) == 2);
+        LNV_CHECK(files_has(files_in(&f, "e"), "f") && files_count(f.path) == 2);
         LNV_CHECK(files_set_read_only(files_in(&f, "e"), true));
         LNV_CHECK_EQ_INT(remove_it(files_in(&f, "e")), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK(files_set_read_only(files_in(&f, "e"), false));
@@ -1177,20 +1215,20 @@ static void fo_remove(LnvResult (*remove_it)(const char *path))
         /* Open, but it may go: then the name is free at once, not only when the last one closes the file. */
         LNV_CHECK((h = files_use(files_in(&f, "e"))) != NULL);
         LNV_CHECK_OK(remove_it(files_in(&f, "e")));
-        LNV_CHECK(files_faults.old_ways || (!files_exists(files_in(&f, "e")) && fo_put(files_in(&f, "e"), "g")));
+        LNV_CHECK(files_faults.old_ways || (!files_exists(files_in(&f, "e")) && files_put(files_in(&f, "e"), "g")));
         files_release(h);
         LNV_CHECK(files_exists(files_in(&f, "e")) == !files_faults.old_ways);
     }
 #else
     if (!files_is_root()) {
-        LNV_CHECK(files_make_dir(files_in(&f, "p")) && fo_put(files_in(&f, "p/x"), "x") && files_make_dir(files_in(&f, "p/d")));
+        LNV_CHECK(files_make_dir(files_in(&f, "p")) && files_put(files_in(&f, "p/x"), "x") && files_make_dir(files_in(&f, "p/d")));
         LNV_CHECK(files_set_mode(files_in(&f, "p"), 0500u));
         LNV_CHECK_EQ_INT(remove_it(files_in(&f, "p/x")), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK_EQ_INT(remove_it(files_in(&f, "p/d")), LNV_ERR_ACCESS_DENIED);
         LNV_CHECK(files_set_mode(files_in(&f, "p"), 0700u));
     }
 #endif
-    fo_leave(&f);
+    LNV_CHECK(files_folder_leave(&f));
 }
 
 static void test_remove(void)
@@ -1265,7 +1303,7 @@ static void fo_be_quick(int call, const char *name)
     LNV_UNUSED(call);
     if (strncmp(name, "rename", 6u) != 0) return;
     files_faults.before = NULL;
-    LNV_CHECK(fo_quick_folder ? files_make_dir(files_in(&fo_folder, "doc")) : fo_put(files_in(&fo_folder, "doc"), "mine"));
+    LNV_CHECK(fo_quick_folder ? files_make_dir(files_in(&fo_folder, "doc")) : files_put(files_in(&fo_folder, "doc"), "mine"));
 }
 
 static void test_write_race(void)
@@ -1280,7 +1318,7 @@ static void test_write_race(void)
         fo_quick_folder = (i & 4) != 0;
         LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "doc"), "yours", 5u, fo_quick_folder ? T_REPLACE : 0u), LNV_ERR_ALREADY_EXISTS);
         LNV_CHECK(files_faults.before == NULL && files_count(fo_folder.path) == 1);
-        LNV_CHECK(fo_quick_folder ? files_count(files_in(&fo_folder, "doc")) == 0 : fo_has(files_in(&fo_folder, "doc"), "mine"));
+        LNV_CHECK(fo_quick_folder ? files_count(files_in(&fo_folder, "doc")) == 0 : files_has(files_in(&fo_folder, "doc"), "mine"));
         files_faults_reset(0, 0u);
         files_folder_end(&fo_folder);
     }
@@ -1305,12 +1343,12 @@ static void test_write_temp(void)
     n = strtoul(number + 1, NULL, 10);
     for (i = 0; i <= 3; ++i) {
         (void)snprintf(number + 1, 24u, "%lu", n + (unsigned long)i);
-        LNV_CHECK(fo_put(files_in(&fo_folder, fo_last_temp), "not yours"));
+        LNV_CHECK(files_put(files_in(&fo_folder, fo_last_temp), "not yours"));
     }
     LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "2", 1u, T_REPLACE));
-    LNV_CHECK(fo_has(files_in(&fo_folder, "doc"), "2") && files_count(fo_folder.path) == 5);
+    LNV_CHECK(files_has(files_in(&fo_folder, "doc"), "2") && files_count(fo_folder.path) == 5);
     (void)snprintf(strrchr(fo_last_temp, '.') + 1, 24u, "%lu", n + 2ul);
-    LNV_CHECK(fo_has(files_in(&fo_folder, fo_last_temp), "not yours"));
+    LNV_CHECK(files_has(files_in(&fo_folder, fo_last_temp), "not yours"));
 
     for (i = 0; i <= 3; ++i) {
         (void)snprintf(strrchr(fo_last_temp, '.') + 1, 24u, "%lu", n + (unsigned long)i);
@@ -1321,10 +1359,11 @@ static void test_write_temp(void)
     files_faults_reset(0, 0u);
     files_faults.no_writes = true;
     LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&fo_folder, "doc"), "3", 1u, T_REPLACE), LNV_ERR_NO_SPACE);
-    LNV_CHECK(fo_has(files_in(&fo_folder, "doc"), "2") && files_count(fo_folder.path) == 1);
+    LNV_CHECK(files_has(files_in(&fo_folder, "doc"), "2") && files_count(fo_folder.path) == 1);
 #if !defined(_WIN32)
     {
         const mode_t mask = umask(0);
+        struct stat doc;
         int at;
         /* Until it has the owner and the permissions of the old file nobody else may read it. */
         LNV_CHECK(files_set_mode(files_in(&fo_folder, "doc"), 0644u));
@@ -1354,6 +1393,9 @@ static void test_write_temp(void)
             LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
             break;
         }
+        /* What group a new file gets is up to the system: that of the process, or (macOS) that of the folder. The old file has
+         * the same here, and that is what counts. */
+        LNV_REQUIRE(stat(files_in(&fo_folder, "doc"), &doc) == 0);
         /* The old file belongs to somebody else: the new one shall, too. If that is not allowed, then at least to the group;
          * and if that is not allowed either, this group may do no more than everybody. */
         for (at = 1;; ++at) {
@@ -1364,7 +1406,7 @@ static void test_write_temp(void)
             LNV_REQUIRE(files_faults.failed != NULL);
             if (strcmp(files_faults.failed, "fchown") == 0) break;
         }
-        LNV_CHECK(files_faults.owner == -1 && files_faults.group == (long)(int)getegid());
+        LNV_CHECK(files_faults.owner == -1 && files_faults.group == (long)(int)doc.st_gid);
         LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0664u);
         files_faults_reset(at, EPERM);
         files_faults.other_owner = true;
@@ -1385,6 +1427,12 @@ static void test_write_temp(void)
         files_faults.other_user = files_faults.no_chown = true;
         LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "7", 1u, T_REPLACE));
         LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0664u);
+        /* Of the same user, but in another group. */
+        LNV_CHECK(files_set_mode(files_in(&fo_folder, "doc"), 0664u));
+        files_faults_reset(0, 0u);
+        files_faults.other_group = files_faults.no_chown = true;
+        LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "7", 1u, T_REPLACE));
+        LNV_CHECK_EQ_U64(files_mode(files_in(&fo_folder, "doc")), 0644u);
         /* If nobody knows whose the new file is, it is as if it were in another group. */
         {
             int less = 0;
@@ -1401,7 +1449,7 @@ static void test_write_temp(void)
         files_faults_reset(0, 0u);
         files_faults.other_owner = true;
         LNV_CHECK_OK(faulty_fs_write_all(files_in(&fo_folder, "doc"), "8", 1u, T_REPLACE));
-        LNV_CHECK(files_faults.owner == (long)(int)geteuid() && files_faults.group == (long)(int)getegid());
+        LNV_CHECK(files_faults.owner == (long)(int)doc.st_uid && files_faults.group == (long)(int)doc.st_gid);
     }
 #endif
     /* A large file goes to the system in parts: Windows and macOS do not take any size at once. */
@@ -1541,7 +1589,7 @@ static void test_write_lists(void)
     static const struct { unsigned mode; FoAce list[7]; } files[] = {
         {0600u, {{1u, 6u, 0u}, {2u, 4u, 2001u}, {4u, 0u, 0u}, {16u, 4u, 0u}, {32u, 0u, 0u}}},                       /* one user more may read it */
         {0600u, {{1u, 6u, 0u}, {2u, 6u, 2001u}, {4u, 0u, 0u}, {16u, 6u, 0u}, {32u, 0u, 0u}}},
-        {0600u, {{1u, 6u, 0u}, {2u, 0u, 2001u}, {4u, 6u, 0u}, {8u, 0u, 4000u}, {16u, 6u, 0u}, {32u, 4u, 0u}}},      /* everybody but these */
+        {0600u, {{1u, 6u, 0u}, {2u, 0u, 2001u}, {4u, 6u, 0u}, {8u, 4u, 4000u}, {16u, 6u, 0u}, {32u, 4u, 0u}}},      /* everybody but this one */
         {0600u, {{1u, 6u, 0u}, {2u, 6u, 2001u}, {4u, 4u, 0u}, {8u, 6u, 4000u}, {16u, 4u, 0u}, {32u, 4u, 0u}}},
         {0600u, {{1u, 4u, 0u}, {4u, 4u, 0u}, {8u, 4u, 4000u}, {16u, 0u, 0u}, {32u, 4u, 0u}}},
         {0600u, {{1u, 4u, 0u}, {2u, 6u, 2001u}, {4u, 6u, 0u}, {16u, 6u, 0u}, {32u, 6u, 0u}}},                       /* the owner less than anybody */
@@ -1554,7 +1602,7 @@ static void test_write_lists(void)
     size_t i, n, k;
     int with_folder, at, who;
     LNV_REQUIRE(files_folder_begin(&f, "lists"));
-    LNV_CHECK(files_set_mode(f.path, 0777u) && fo_put(files_in(&f, "doc"), fo_old));
+    LNV_CHECK(files_set_mode(f.path, 0777u) && files_put(files_in(&f, "doc"), fo_old));
     if (!fo_set_list(files_in(&f, "doc"), fo_list, files[0].list, 5u)) {
         printf("  SKIP: no access lists here\n");
         files_folder_end(&f);
@@ -1575,7 +1623,7 @@ static void test_write_lists(void)
                 LnvResult r = LNV_OK;
                 (void)removexattr(f.path, fo_folder_list);
                 (void)files_remove(doc);
-                LNV_CHECK(fo_put(doc, fo_old) && files_set_mode(doc, files[i].mode) && (!files_is_root() || fo_give(doc, 1234u, 3000u)));
+                LNV_CHECK(files_put(doc, fo_old) && files_set_mode(doc, files[i].mode) && (!files_is_root() || fo_give(doc, 1234u, 3000u)));
                 LNV_CHECK(n == 0u || fo_set_list(doc, fo_list, files[i].list, n));
                 LNV_CHECK(with_folder == 0 || fo_set_list(f.path, fo_folder_list, folder, 5u));
                 LNV_CHECK(stat(doc, &old) == 0 && fo_get_list(doc, &old_list) == n);
@@ -1592,7 +1640,7 @@ static void test_write_lists(void)
                     files_faults.other_owner = files_faults.no_chown = at == -1;
                     r = faulty_fs_write_all(doc, fo_new, sizeof(fo_new) - 1u, T_REPLACE);
                 }
-                LNV_CHECK(stat(doc, &now) == 0 && fo_has(doc, r != LNV_OK ? fo_old : at == -2 ? "other" : fo_new));
+                LNV_CHECK(stat(doc, &now) == 0 && files_has(doc, r != LNV_OK ? fo_old : at == -2 ? "other" : fo_new));
                 k = fo_get_list(doc, &new_list);
                 if (at == -1 || (files_faults.failed != NULL && strcmp(files_faults.failed, "fsetxattr") == 0)) {
                     LNV_CHECK_OK(r);
@@ -1622,7 +1670,7 @@ static void test_write_lists(void)
         const char *const doc = files_in(&f, "doc");
         LnvResult saved;
         (void)files_remove(doc);
-        LNV_CHECK(fo_put(doc, fo_old) && files_set_mode(doc, 0644u) && fo_set_list(doc, fo_list, files[2].list, 6u));
+        LNV_CHECK(files_put(doc, fo_old) && files_set_mode(doc, 0644u) && fo_set_list(doc, fo_list, files[2].list, 6u));
         files_faults_reset(at, ERANGE);
         saved = faulty_fs_write_all(doc, fo_new, 1u, T_REPLACE);
         LNV_REQUIRE(files_faults.failed != NULL);
@@ -1638,7 +1686,7 @@ static void test_write_lists(void)
             const char *const doc = files_in(&f, "doc");
             LnvResult saved;
             (void)files_remove(doc);
-            LNV_CHECK(fo_put(doc, fo_old) && files_set_mode(doc, 0664u));
+            LNV_CHECK(files_put(doc, fo_old) && files_set_mode(doc, 0664u));
             files_faults_reset(at, (uint32_t)none[i].error);
             saved = faulty_fs_write_all(doc, fo_new, 1u, T_REPLACE);
             LNV_REQUIRE(files_faults.failed != NULL);
@@ -1659,21 +1707,84 @@ static void test_write_lists(void)
 }
 #endif
 
+/* As in os_path.h; see files_faults.h. */
+LnvResult faulty_file_save_open_(LnvFileSave_ *save, const LnvOsChar_ *target, unsigned mode);
+void faulty_file_save_write_(LnvFileSave_ *save, const void *data, size_t size);
+LnvResult faulty_file_save_written_(LnvFileSave_ *save);
+LnvResult faulty_file_save_end_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace);
+
+/* Saving in parts, for what is not in memory in one piece. The first error counts, and nothing after it makes that good. */
+static void test_write_parts(void)
+{
+    static const LnvResult results[] = {LNV_ERR_NO_SPACE, LNV_ERR_IO};
+#if defined(_WIN32)
+    static const uint32_t full = ERROR_DISK_FULL, broken = ERROR_GEN_FAILURE;
+    static const char write_name[] = "WriteFile";
+#else
+    static const uint32_t full = ENOSPC, broken = EIO;
+    static const char write_name[] = "write";
+#endif
+    static LnvOsChar_ target[LNV_OS_PATH_CHARS_];
+    LnvFileSave_ save;
+    FilesFolder f;
+    int nth, at, both = 0;
+    LNV_REQUIRE(files_folder_begin(&f, "parts"));
+    LNV_REQUIRE(lnv_os_path_(files_in(&f, "doc"), target) == LNV_OK);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(faulty_file_save_open_(&save, target, 0600u));
+    LNV_CHECK_OK(faulty_file_save_written_(&save));
+    LNV_CHECK(!files_exists(files_in(&f, "doc")) && files_count(f.path) == 1);
+    LNV_CHECK_OK(faulty_file_save_end_(&save, target, false));
+    LNV_CHECK(files_has(files_in(&f, "doc"), ""));
+    for (nth = 0; nth < 4; ++nth) {         /* this part cannot be written, or, 0, all of them can; and then something else fails */
+        for (at = 0;; ++at) {
+            LnvResult r;
+            LNV_CHECK(files_put(files_in(&f, "doc"), "old"));
+            files_faults_reset(at, broken);
+            files_faults.fail_name = nth > 0 ? write_name : NULL;
+            files_faults.fail_nth = nth;
+            files_faults.fail_error = full;
+            r = faulty_file_save_open_(&save, target, 0600u);
+            if (r == LNV_OK) {
+                const bool later = nth > 0 && at > files_faults.calls + nth;        /* after that part */
+                faulty_file_save_write_(&save, "one", 3u);
+                faulty_file_save_write_(&save, "", 0u);
+                faulty_file_save_write_(&save, "two", 3u);
+                faulty_file_save_write_(&save, "three", 5u);
+                r = faulty_file_save_written_(&save);
+                LNV_CHECK(nth == 0 || (at != 0 && !later) || r == LNV_ERR_NO_SPACE);
+                LNV_CHECK(r == LNV_OK || r == results[0] || r == results[1]);
+                if (nth > 0 && r == LNV_ERR_NO_SPACE && at > 0) ++both;
+                LNV_CHECK(files_has(files_in(&f, "doc"), "old") && files_count(f.path) >= (r == LNV_OK ? 2 : 1));
+                LNV_CHECK(files_count(f.path) <= (r == LNV_OK ? 2 : 1 + fo_left()));
+                if (r == LNV_OK) r = faulty_file_save_end_(&save, target, true);
+                LNV_CHECK(files_has(files_in(&f, "doc"), r == LNV_OK ? "onetwothree" : "old") || files_faults.failed != NULL);
+            }
+            LNV_CHECK(files_faults.open == 0 && (at > 0 || nth > 0 || r == LNV_OK));
+            if (at > files_faults.calls) break;
+            if (files_count(f.path) != 1) LNV_CHECK(files_faults.failed != NULL && files_remove(f.path) && files_make_dir(f.path));      /* it could not be deleted */
+        }
+    }
+    LNV_CHECK(both > 0);
+    files_faults_reset(0, 0u);
+    files_folder_end(&f);
+}
+
 static void test_write_all(void)
 {
     static char text[FILES_PATH_MAX], other[FILES_PATH_MAX], name[1100], big[3u << 20], back[3u << 20];
     FilesFolder f;
     size_t i;
-    LNV_REQUIRE(fo_enter(&f, "write"));
+    LNV_REQUIRE(files_folder_enter(&f, "write"));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "a"), "one", 3u, 0u));
-    LNV_CHECK(fo_has(files_in(&f, "a"), "one"));
+    LNV_CHECK(files_has(files_in(&f, "a"), "one"));
     LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "a"), "two", 3u, 0u), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(fo_has(files_in(&f, "a"), "one"));
+    LNV_CHECK(files_has(files_in(&f, "a"), "one"));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "a"), "two", 3u, T_REPLACE));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "a"), "two+", 4u, T_REPLACE | T_FOLLOW));
-    LNV_CHECK(fo_has(files_in(&f, "a"), "two+"));
+    LNV_CHECK(files_has(files_in(&f, "a"), "two+"));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "a"), NULL, 0u, T_REPLACE));
-    LNV_CHECK(fo_has(files_in(&f, "a"), ""));
+    LNV_CHECK(files_has(files_in(&f, "a"), ""));
     LNV_CHECK(files_make_dir(files_in(&f, "dir")));
     LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "dir"), "x", 1u, T_REPLACE | T_FOLLOW), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "no/b"), "x", 1u, T_REPLACE), LNV_ERR_NOT_FOUND);
@@ -1697,7 +1808,7 @@ static void test_write_all(void)
     LNV_CHECK_EQ_INT(fo_temps, 1);
     files_faults_reset(0, 0u);
     LNV_CHECK_OK(lnv_fs_write_all(text, "22", 2u, T_REPLACE | T_FOLLOW));
-    LNV_CHECK(fo_has(text, "22"));
+    LNV_CHECK(files_has(text, "22"));
 
     /* The longest names there are. That of the temporary file is not longer, and not cut inside a character. */
     LNV_CHECK(files_make_dir(files_in(&f, "names")));
@@ -1724,12 +1835,22 @@ static void test_write_all(void)
         files_faults.before = fo_look_at_temp;
         LNV_CHECK_OK(faulty_fs_write_all(text, "a", 1u, 0u));
         LNV_CHECK_OK(faulty_fs_write_all(text, "ab", 2u, T_REPLACE));
-        LNV_CHECK(fo_has(text, "ab"));
+        LNV_CHECK(files_has(text, "ab"));
     }
     LNV_CHECK_EQ_INT(fo_temps, 8);
     LNV_CHECK_EQ_INT(files_count(files_in(&f, "names")), 4);
     files_faults_reset(0, 0u);
+    /* A few bytes more. Not every file system counts bytes (APFS: characters), so it can work; then as always. */
     (void)snprintf(text, sizeof(text), "%s/names/%sxxxxx", f.path, name);
+    if (lnv_fs_write_all(text, "a", 1u, 0u) == LNV_OK) {
+        LNV_CHECK_OK(lnv_fs_write_all(text, "ab", 2u, T_REPLACE));
+        LNV_CHECK(files_has(text, "ab") && files_remove(text));
+    }
+    LNV_CHECK_EQ_INT(files_count(files_in(&f, "names")), 4);
+    /* And far too long. */
+    memset(name, 'x', 300u);
+    name[300] = '\0';
+    (void)snprintf(text, sizeof(text), "%s/names/%s", f.path, name);
     LNV_CHECK(lnv_fs_write_all(text, "a", 1u, 0u) != LNV_OK && files_count(files_in(&f, "names")) == 4);
 
     LNV_CHECK_EQ_INT(lnv_fs_write_all(NULL, "x", 1u, 0u), LNV_ERR_INVALID_ARGUMENT);
@@ -1743,7 +1864,7 @@ static void test_write_all(void)
     LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "a."), "x", 1u, T_REPLACE), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(files_set_hidden(files_in(&f, "a")));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "a"), "h", 1u, T_REPLACE));
-    LNV_CHECK(fo_has(files_in(&f, "a"), "h") && files_is_hidden(files_in(&f, "a")));
+    LNV_CHECK(files_has(files_in(&f, "a"), "h") && files_is_hidden(files_in(&f, "a")));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "big"), "h", 1u, T_REPLACE));
     LNV_CHECK(!files_is_hidden(files_in(&f, "big")));
 #else
@@ -1766,7 +1887,7 @@ static void test_write_all(void)
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "NUL"), "x", 1u, 0u));
     }
 #endif
-    fo_leave(&f);
+    LNV_CHECK(files_folder_leave(&f));
 }
 
 #if !defined(_WIN32)
@@ -1783,19 +1904,19 @@ static void test_write_links(void)
 {
     static char text[FILES_PATH_MAX];
     FilesFolder f;
-    LNV_REQUIRE(fo_enter(&f, "links"));
-    LNV_CHECK(files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "dir/in")) && fo_put(files_in(&f, "dir/doc"), fo_old));
+    LNV_REQUIRE(files_folder_enter(&f, "links"));
+    LNV_CHECK(files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "dir/in")) && files_put(files_in(&f, "dir/doc"), fo_old));
     (void)snprintf(text, sizeof(text), "%s/dir/doc", f.path);
     if (!files_symlink(text, files_in(&f, "abs"), false)) {
         printf("  SKIP: no right to make symbolic links\n");
-        fo_leave(&f);
+        LNV_CHECK(files_folder_leave(&f));
         return;
     }
     LNV_CHECK(files_symlink("../doc", files_in(&f, "dir/in/rel"), false) && files_symlink("dir/in/rel", files_in(&f, "chain"), false));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "abs"), "1", 1u, T_REPLACE | T_FOLLOW));
-    LNV_CHECK(fo_has(files_in(&f, "dir/doc"), "1") && files_is_link(files_in(&f, "abs")));
+    LNV_CHECK(files_has(files_in(&f, "dir/doc"), "1") && files_is_link(files_in(&f, "abs")));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "chain"), "2", 1u, T_REPLACE | T_FOLLOW));
-    LNV_CHECK(fo_has(files_in(&f, "dir/doc"), "2") && files_is_link(files_in(&f, "chain")) && files_is_link(files_in(&f, "dir/in/rel")));
+    LNV_CHECK(files_has(files_in(&f, "dir/doc"), "2") && files_is_link(files_in(&f, "chain")) && files_is_link(files_in(&f, "dir/in/rel")));
     LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "chain"), "3", 1u, T_FOLLOW), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "chain"), "3", 1u, 0u), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_EQ_INT(files_count(files_in(&f, "dir")), 2);
@@ -1803,12 +1924,12 @@ static void test_write_links(void)
     /* The file is gone, the links are not: it is made where they lead. */
     LNV_CHECK(files_remove(files_in(&f, "dir/doc")));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "chain"), "4", 1u, T_FOLLOW));
-    LNV_CHECK(fo_has(files_in(&f, "dir/doc"), "4") && files_is_link(files_in(&f, "chain")) && files_is_link(files_in(&f, "dir/in/rel")));
+    LNV_CHECK(files_has(files_in(&f, "dir/doc"), "4") && files_is_link(files_in(&f, "chain")) && files_is_link(files_in(&f, "dir/in/rel")));
     /* The same through a folder that is a link: ".." goes up from where the link is. */
     LNV_CHECK(files_make_dir(files_in(&f, "far")) && files_make_dir(files_in(&f, "far/away")));
     LNV_CHECK(files_symlink("../../dir/in", files_in(&f, "far/away/in"), true) && files_remove(files_in(&f, "dir/doc")));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "far/away/in/rel"), "5", 1u, T_FOLLOW));
-    LNV_CHECK(fo_has(files_in(&f, "dir/doc"), "5") && files_count(files_in(&f, "far/away")) == 1);
+    LNV_CHECK(files_has(files_in(&f, "dir/doc"), "5") && files_count(files_in(&f, "far/away")) == 1);
 
     /* To a folder; in a circle; to a folder that is missing. The links stay. */
     LNV_CHECK(files_symlink("dir", files_in(&f, "to_dir"), true));
@@ -1833,7 +1954,7 @@ static void test_write_links(void)
     }
 #endif
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "c1"), "7", 1u, T_REPLACE));
-    LNV_CHECK(!files_is_link(files_in(&f, "c1")) && fo_has(files_in(&f, "c1"), "7"));
+    LNV_CHECK(!files_is_link(files_in(&f, "c1")) && files_has(files_in(&f, "c1"), "7"));
     {
         /* The settings store asks this directly. */
         static char longer[LNV_FS_MAX_PATH_BYTES + 2u], real[LNV_FS_MAX_PATH_BYTES + 1u];
@@ -1877,14 +1998,14 @@ static void test_write_links(void)
         lnv_context_destroy(ctx);
         /* Now that it is there, the system knows a better name. */
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "by_id"), "8", 1u, T_REPLACE | T_FOLLOW));
-        LNV_CHECK(fo_has(files_in(&f, "dir/by_id"), "8") && files_is_link(files_in(&f, "by_id")));
+        LNV_CHECK(files_has(files_in(&f, "dir/by_id"), "8") && files_is_link(files_in(&f, "by_id")));
         /* Some drivers do not know the final path of a file. Then the links are followed one by one. */
         files_faults_reset(0, 0u);
         files_faults.no_final_paths = true;
         LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "abs"), "9", 1u, T_REPLACE | T_FOLLOW));
-        LNV_CHECK(files_is_link(files_in(&f, "abs")) && fo_has(files_in(&f, "dir/doc"), "9"));
+        LNV_CHECK(files_is_link(files_in(&f, "abs")) && files_has(files_in(&f, "dir/doc"), "9"));
         LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "far/away/in/rel"), "10", 2u, T_REPLACE | T_FOLLOW));
-        LNV_CHECK(files_is_link(files_in(&f, "dir/in/rel")) && fo_has(files_in(&f, "dir/doc"), "10"));
+        LNV_CHECK(files_is_link(files_in(&f, "dir/in/rel")) && files_has(files_in(&f, "dir/doc"), "10"));
         LNV_CHECK(files_faults.open == 0);
         /* A junction is no link to a file, even if it leads nowhere: it is not replaced. */
         LNV_CHECK(files_make_dir(files_in(&f, "gone")) && files_junction(files_in(&f, "gone"), files_in(&f, "jun")));
@@ -1893,7 +2014,7 @@ static void test_write_links(void)
         LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "jun"), "9", 1u, T_REPLACE | T_FOLLOW), LNV_ERR_NOT_FOUND);
         LNV_CHECK(files_is_link(files_in(&f, "jun")) && !files_exists(files_in(&f, "gone")));
         /* The same if a link leads there, or to a link that only some other program can follow. */
-        LNV_CHECK(files_junction(files_in(&f, "dir"), files_in(&f, "jun2")) && fo_put(files_in(&f, "marked"), "marked"));
+        LNV_CHECK(files_junction(files_in(&f, "dir"), files_in(&f, "jun2")) && files_put(files_in(&f, "marked"), "marked"));
         LNV_CHECK(files_mark_link(files_in(&f, "marked"), true) && files_is_link(files_in(&f, "marked")));
         LNV_CHECK(files_symlink(".", files_in(&f, "dir/here"), false) && files_symlink("..\\jun2", files_in(&f, "dir/back"), false));
         for (i = 0u; i < 16u; ++i) {
@@ -1919,8 +2040,8 @@ static void test_write_links(void)
             LNV_CHECK(files_is_link(files_in(&f, ways[way].there)) && files_is_link(files_in(&f, ways[way].link)) && files_count(f.path) == names);
             if (ways[way].target != NULL) LNV_CHECK(files_remove(files_in(&f, "to_link")));
         }
-        LNV_CHECK(files_mark_link(files_in(&f, "marked"), false) && fo_has(files_in(&f, "marked"), "marked"));
-        LNV_CHECK(fo_has(files_in(&f, "dir/doc"), "10") && files_remove(files_in(&f, "jun2")));
+        LNV_CHECK(files_mark_link(files_in(&f, "marked"), false) && files_has(files_in(&f, "marked"), "marked"));
+        LNV_CHECK(files_has(files_in(&f, "dir/doc"), "10") && files_remove(files_in(&f, "jun2")));
         files_faults_reset(0, 0u);
     }
 #else
@@ -1930,7 +2051,7 @@ static void test_write_links(void)
         for (i = 1; i < 40; ++i) {
             LnvResult r;
             LNV_REQUIRE(files_folder_begin(&fo_folder, "comes"));
-            LNV_CHECK(fo_put(files_in(&fo_folder, "real"), "real") && fo_put(files_in(&fo_folder, "other"), "other"));
+            LNV_CHECK(files_put(files_in(&fo_folder, "real"), "real") && files_put(files_in(&fo_folder, "other"), "other"));
             LNV_CHECK(files_symlink("real", files_in(&fo_folder, "to_real"), false));
             files_faults_reset(0, 0u);
             files_faults.before = fo_link_comes;
@@ -1938,12 +2059,12 @@ static void test_write_links(void)
             r = faulty_fs_write_all(files_in(&fo_folder, "to_real"), "new", 3u, T_REPLACE | T_FOLLOW);
             files_faults.before = NULL;
             if (r == LNV_ERR_ALREADY_EXISTS) {
-                LNV_CHECK(files_is_link(files_in(&fo_folder, "real")) && fo_has(files_in(&fo_folder, "other"), "other"));
+                LNV_CHECK(files_is_link(files_in(&fo_folder, "real")) && files_has(files_in(&fo_folder, "other"), "other"));
                 ++seen;
             } else {
                 LNV_CHECK_OK(r);
             }
-            LNV_CHECK(fo_has(files_in(&fo_folder, "to_real"), "other") || (r == LNV_OK && fo_has(files_in(&fo_folder, "to_real"), "new")));
+            LNV_CHECK(files_has(files_in(&fo_folder, "to_real"), "other") || (r == LNV_OK && files_has(files_in(&fo_folder, "to_real"), "new")));
             files_folder_end(&fo_folder);
             if (files_faults.calls < i) break;
         }
@@ -1951,7 +2072,7 @@ static void test_write_links(void)
         files_faults_reset(0, 0u);
     }
 #endif
-    fo_leave(&f);
+    LNV_CHECK(files_folder_leave(&f));
 }
 
 #if defined(_WIN32)
@@ -2042,6 +2163,7 @@ static void test_link_forms(void)
         {"dir", "\\??\\%/dir/x", false, "$\\dir\\x"},
         {"dir", "\\\\?\\$\\x", false, "$\\x"},
         {"dir", "\\\\.\\$\\x", false, "$\\x"},
+        {"dir", "\\\\.\\$\\x.", false, "$\\x."},
         /* And here it is not. */
         {"dir", "\\??\\$\\dir\\..\\x", false, ""},
         {"dir", "\\??\\$\\far\\rel\\..\\x", false, "?"},    /* the system goes up from where "rel" leads; we do not follow that */
@@ -2055,7 +2177,7 @@ static void test_link_forms(void)
     FilesFolder f;
     HANDLE h;
     size_t i, k, n;
-    LNV_REQUIRE(fo_enter(&f, "forms"));
+    LNV_REQUIRE(files_folder_enter(&f, "forms"));
     LNV_CHECK(files_make_dir(files_in(&f, "dir")) && files_make_dir(files_in(&f, "dir/in")) && files_make_dir(files_in(&f, "far")));
     LNV_CHECK(files_make_dir(files_in(&f, "far/far")) && files_junction(files_in(&f, "dir/in"), files_in(&f, "far/in")));
     LNV_CHECK(files_junction(files_in(&f, "far"), files_in(&f, "dir/in/deep")));
@@ -2066,7 +2188,7 @@ static void test_link_forms(void)
     for (i = 0u; i == 0u || base[i - 1u] != '\0'; ++i) slashes[i] = base[i] == '\\' ? '/' : base[i];
     if (!files_symlink("x", files_in(&f, "try"), false)) {
         printf("  SKIP: no right to make symbolic links\n");
-        fo_leave(&f);
+        LNV_CHECK(files_folder_leave(&f));
         return;
     }
     LNV_CHECK(files_symlink("../dir/in", files_in(&f, "far/rel"), true) && files_symlink("../far", files_in(&f, "dir/in/up"), true));
@@ -2096,11 +2218,15 @@ static void test_link_forms(void)
         }
         LNV_CHECK((made[0] == '\0') == (forms[i].wanted != NULL));
         if (forms[i].wanted != NULL && forms[i].wanted[0] != '\0') (void)snprintf(made, sizeof(made), "\\\\?\\%s%s", base, forms[i].wanted + 1);
-        if (made[0] == '\0' ? r == LNV_OK : r != LNV_OK || !fo_real_folder(real, sizeof(real)) || strcmp(real, made) != 0) {
+        if (made[0] == '\0' ? r == LNV_OK : r != LNV_OK || strncmp(real, "\\\\?\\", 4u) != 0 || !fo_real_folder(real, sizeof(real)) || strcmp(real, made) != 0) {
             lnv_test_failf(__FILE__, __LINE__, "'%s' in %s: %d, '%s' instead of '%s'", target, forms[i].folder, (int)r, r == LNV_OK ? real : "", made);
         }
     }
     LNV_CHECK_EQ_INT(files_count(f.path), 3);         /* "dir", "far", "try" */
+    (void)snprintf(target, sizeof(target), "\\\\.\\%s\\y", base);
+    LNV_REQUIRE(files_symlink_raw(target, false, files_in(&f, "dotted")));
+    LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "dotted"), "y", 1u, T_REPLACE | T_FOLLOW));
+    LNV_CHECK(files_has(files_in(&f, "y"), "y") && files_is_link(files_in(&f, "dotted")) && files_count(f.path) == 5);
     LNV_REQUIRE(files_symlink_raw("x\2", true, files_in(&f, "odd")));        /* a name that has no UTF-8 */
     LNV_CHECK_EQ_INT(fo_resolve(files_in(&f, "odd"), real), LNV_ERR_INVALID_ARGUMENT);
     LNV_REQUIRE(files_symlink_raw("\\??\\C:\\lnv_none\2", false, files_in(&f, "odd2")));
@@ -2173,7 +2299,7 @@ static void test_link_forms(void)
         LNV_CHECK_EQ_INT(lnv_os_resolve_(link, lnv_os_path_, real, &is_link), LNV_ERR_LIMIT_EXCEEDED);
         LNV_CHECK(is_link);
     }
-    fo_leave(&f);
+    LNV_CHECK(files_folder_leave(&f));
 }
 #endif
 
@@ -2199,7 +2325,7 @@ static void test_no_space(void)
     (void)snprintf(path, sizeof(path), "%s/doc", folder);
     LNV_CHECK_OK(lnv_fs_write_all(path, fo_old, sizeof(fo_old) - 1u, T_REPLACE));
     LNV_CHECK_EQ_INT(lnv_fs_write_all(path, data, size, T_REPLACE), LNV_ERR_NO_SPACE);
-    LNV_CHECK(fo_has(path, fo_old) && files_count(folder) == 1);
+    LNV_CHECK(files_has(path, fo_old) && files_count(folder) == 1);
     LNV_CHECK_OK(lnv_fs_remove(path));
     LNV_CHECK_EQ_INT(lnv_fs_write_all(path, data, size, 0u), LNV_ERR_NO_SPACE);
     LNV_CHECK(files_count(folder) == 0 && files_remove(folder));
@@ -2214,7 +2340,7 @@ static void test_disk_space(void)
     static char text[FILES_PATH_MAX];
     FilesFolder f;
     LNV_REQUIRE(files_folder_begin(&f, "space"));
-    LNV_CHECK(fo_put(files_in(&f, "a"), "a"));
+    LNV_CHECK(files_put(files_in(&f, "a"), "a"));
     LNV_CHECK_OK(lnv_fs_disk_space(f.path, &available, &total));
     LNV_CHECK(total > 0u && available <= total);
     /* A file, a link to one, a long path: the same volume. */
@@ -2248,7 +2374,7 @@ static void test_current_dir(void)
     lnv_strbuf_init(&now, NULL);
     LNV_CHECK_OK(lnv_fs_current_dir(&before));
     LNV_CHECK(before.len > 0u && strchr(lnv_strbuf_cstr(&before), '\\') == NULL && lnv_file_path_is_absolute(lnv_strbuf_view(&before)));
-    LNV_CHECK(files_make_dir(files_in(&f, "\xE5\x9B\xBE")) && fo_chdir(files_in(&f, "\xE5\x9B\xBE")));
+    LNV_CHECK(files_make_dir(files_in(&f, "\xE5\x9B\xBE")) && files_chdir(files_in(&f, "\xE5\x9B\xBE")));
     LNV_CHECK_OK(lnv_strbuf_append(&now, lnv_str_from_cstr("old text")));
     LNV_CHECK_OK(lnv_fs_current_dir(&now));
     LNV_CHECK_OK(lnv_fs_stat(lnv_strbuf_cstr(&now), 0u, &a));
@@ -2270,7 +2396,7 @@ static void test_current_dir(void)
     LNV_CHECK_EQ_U64(now.len, 0u);
     LNV_CHECK_EQ_INT(lnv_fs_make_dir("a/b", LNV_FS_PARENTS), LNV_ERR_NOT_FOUND);
 #endif
-    LNV_CHECK(fo_chdir(lnv_strbuf_cstr(&before)));
+    LNV_CHECK(files_chdir(lnv_strbuf_cstr(&before)));
     LNV_CHECK_OK(lnv_fs_current_dir(&now));
     LNV_CHECK(lnv_str_eq(lnv_strbuf_view(&now), lnv_strbuf_view(&before)));
     LNV_CHECK_EQ_INT(lnv_fs_current_dir(NULL), LNV_ERR_INVALID_ARGUMENT);
@@ -2429,7 +2555,7 @@ static bool fm_is_like(const FilesFolder *f, const FmModel *m, int left, int a, 
         ++names[fm_parent(place) + 1];
         if (files_is_link(path) != (m->type[place] == FM_LINK)) return false;
         fm_text(m->value[place], text);
-        if (m->type[place] == FM_FILE && (a < 0 || fm_is_in(place, a) || fm_is_in(place, b)) && !fo_has(path, text)) return false;
+        if (m->type[place] == FM_FILE && (a < 0 || fm_is_in(place, a) || fm_is_in(place, b)) && !files_has(path, text)) return false;
         if (m->type[place] == FM_FOLDER && files_count(path) < 0) return false;
     }
     for (place = -1; place < 6; ++place) {
@@ -2566,7 +2692,7 @@ static void test_small_faults(void)
     uint64_t available, total;
     int at;
     LNV_REQUIRE(files_folder_begin(&f, "small"));
-    LNV_CHECK(fo_put(files_in(&f, "a"), "a"));
+    LNV_CHECK(files_put(files_in(&f, "a"), "a"));
     for (at = 1;; ++at) {
         LnvResult r;
         available = total = 7u;
@@ -2598,7 +2724,7 @@ static void test_small_faults(void)
     LNV_CHECK_OK(faulty_fs_remove(files_in(&f, "d")));
     files_faults_reset(1, EPERM);
     LNV_CHECK_EQ_INT(faulty_fs_remove(files_in(&f, "a")), LNV_ERR_ACCESS_DENIED);
-    LNV_CHECK(fo_has(files_in(&f, "a"), "a"));
+    LNV_CHECK(files_has(files_in(&f, "a"), "a"));
 #endif
     /* A folder that is there, whatever else the system would say first: the root on Windows, a volume that cannot be changed. */
 #if defined(_WIN32)
@@ -2722,6 +2848,7 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.save_crash", test_save_crash},
     {"files_ops.make_dir", test_make_dir},
     {"files_ops.rename", test_rename},
+    {"files_ops.rename_same_name", test_rename_same_name},
     {"files_ops.rename_old_ways", test_rename_old_ways},
 #if !defined(_WIN32)
     {"files_ops.rename_others", test_rename_others},
@@ -2729,6 +2856,7 @@ LNV_TEST_SUITE(files_ops) = {
 #endif
     {"files_ops.other_volume", test_other_volume},
     {"files_ops.remove", test_remove},
+    {"files_ops.write_parts", test_write_parts},
     {"files_ops.write_all", test_write_all},
     {"files_ops.write_temp", test_write_temp},
 #if defined(__linux__)

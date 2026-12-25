@@ -2130,6 +2130,12 @@ static void test_settings_corrupt_file_keeps_all(void)
     LNV_CHECK(files_remove(st_backup_(&f, 99)));
     LNV_CHECK_OK(faulty_settings_save_file(s, U, files_in(&f, "s.json")));
     LNV_CHECK(st_is_(st_backup_(&f, 99), "{4") && files_count(f.path) == 100);
+    /* Other reasons than that a name is taken do not go away with the next one. */
+    LNV_CHECK(files_write(files_in(&f, "s.json"), "{5", 2u));
+    settings_faults.no_moves = true;
+    settings_faults.moves = 0;
+    LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, files_in(&f, "s.json")), LNV_ERR_IO);
+    LNV_CHECK(settings_faults.moves == 1 && st_is_(files_in(&f, "s.json"), "{5") && files_count(f.path) == 100);
 
     memset(&settings_faults, 0, sizeof(settings_faults));
     faulty_settings_destroy(s);
@@ -2191,6 +2197,24 @@ static void test_settings_no_streams(void)
     if (files_symlink_raw("n:s", true, files_in(&f, "link"))) {
         LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, files_in(&f, "link")), LNV_ERR_IO);
         LNV_CHECK(files_count(f.path) == 1 && files_is_link(files_in(&f, "link")));
+    }
+    {
+        /* The name in a link counts as it is, whatever the beginning says: "x." is not "x". */
+        static WCHAR wide[1300];
+        static char target[1300];
+        HANDLE h;
+        LNV_REQUIRE(MultiByteToWideChar(CP_UTF8, 0, f.path, -1, wide, 1200) > 0);
+        h = CreateFileW(wide, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        LNV_REQUIRE(h != INVALID_HANDLE_VALUE && GetFinalPathNameByHandleW(h, wide, 1200u, 0u) - 7u < 1000u);
+        LNV_CHECK(CloseHandle(h) && WideCharToMultiByte(CP_UTF8, 0, wide, -1, target, (int)sizeof(target) - 4, NULL, NULL) > 0);
+        target[2] = '.';
+        memcpy(target + strlen(target), "\\x.", 4u);
+        if (files_symlink_raw(target, false, files_in(&f, "dotted"))) {
+            const int before = files_count(f.path);
+            LNV_CHECK(files_write(files_in(&f, "x"), "other", 5u));
+            LNV_CHECK_OK(lnv_settings_save_file(s, U, files_in(&f, "dotted")));
+            LNV_CHECK(st_is_(files_in(&f, "x"), "other") && files_is_link(files_in(&f, "dotted")) && files_count(f.path) == before + 2);
+        }
     }
     lnv_settings_destroy(s);
     lnv_context_destroy(ctx);
