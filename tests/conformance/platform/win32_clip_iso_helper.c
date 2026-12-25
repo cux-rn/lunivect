@@ -20,6 +20,7 @@ int main(void) { return 0; }
 #endif
 #include <windows.h>
 
+#include "win32_clip_iso.h"
 #include "lunivect/platform.h"
 #include "platform_internal.h"
 
@@ -28,14 +29,6 @@ int main(void) { return 0; }
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
-
-#define ISO_CHECK(cond)                                                                                \
-    do {                                                                                               \
-        if (!(cond)) {                                                                                 \
-            fprintf(stderr, "win32_clip_iso_helper FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
-            return 1;                                                                                  \
-        }                                                                                              \
-    } while (0)
 
 #define ISO_CUSTOM_LEN_ 4097u
 #define ISO_BMP_SIZE_   70u /* 14-byte BITMAPFILEHEADER + 40-byte BITMAPINFOHEADER + 16-byte 2x2 BGRA */
@@ -82,7 +75,7 @@ static const uint8_t iso_png_bytes_[16] = {
 
 static const uint8_t iso_ext_bytes_[5] = {0x11u, 0x22u, 0x33u, 0x44u, 0x55u};
 
-static bool iso_assert_not_winsta0_(void)
+bool iso_assert_not_winsta0_(void)
 {
     HWINSTA ws = GetProcessWindowStation();
     wchar_t name[128];
@@ -104,7 +97,7 @@ static bool iso_assert_not_winsta0_(void)
     return true;
 }
 
-static bool iso_enter_private_winsta_(wchar_t out_desktop[256], HWINSTA *out_ws, HDESK *out_desk)
+bool iso_enter_private_winsta_(wchar_t out_desktop[256], HWINSTA *out_ws, HDESK *out_desk)
 {
     HWINSTA ws;
     HDESK desk;
@@ -150,7 +143,7 @@ static bool iso_enter_private_winsta_(wchar_t out_desktop[256], HWINSTA *out_ws,
     return true;
 }
 
-static bool iso_spawn_child_on_desktop_(wchar_t *desktop, const wchar_t *arg, DWORD *out_exit)
+bool iso_spawn_child_on_desktop_(wchar_t *desktop, const wchar_t *arg, DWORD *out_exit)
 {
     wchar_t exe_path[MAX_PATH];
     wchar_t cmdline[MAX_PATH + 64];
@@ -182,7 +175,7 @@ static bool iso_spawn_child_on_desktop_(wchar_t *desktop, const wchar_t *arg, DW
     return true;
 }
 
-static bool iso_open_clipboard_retry_(void)
+bool iso_open_clipboard_retry_(void)
 {
     int i;
     for (i = 0; i < 20; ++i) {
@@ -192,7 +185,7 @@ static bool iso_open_clipboard_retry_(void)
     return false;
 }
 
-static bool iso_list_contains_(const LnvStrBuf *sb, const char *needle)
+bool iso_list_contains_(const LnvStrBuf *sb, const char *needle)
 {
     size_t pos = 0u;
     size_t nlen = strlen(needle);
@@ -707,7 +700,7 @@ static int run_suite_mime_(void)
     return 0;
 }
 
-static bool iso_set_raw_win32_fmt_(UINT fmt, const void *bytes, size_t sz)
+bool iso_set_raw_win32_fmt_(UINT fmt, const void *bytes, size_t sz)
 {
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sz > 0u ? sz : 1u);
     void *dst;
@@ -1025,6 +1018,10 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "--recv-verify") == 0) return run_recv_verify_();
     if (strcmp(argv[1], "--writer-takeover") == 0) return run_writer_takeover_();
     if (strcmp(argv[1], "--recv-external") == 0) return run_recv_external_();
+    {
+        int rc = 0;
+        if (iso_run_formats_(argv[1], &rc)) return rc;
+    }
     fprintf(stderr, "win32_clip_iso_helper: unknown mode '%s'\n", argv[1]);
     return 2;
 }

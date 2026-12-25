@@ -17,6 +17,7 @@
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
 #include "lunivect/media_controls.h"
+#include "clip_formats.h"
 #include "platform_internal.h"
 #if defined(LNV_TEST_PLATFORM_GPU)
 #  include "lunivect/gpu.h"
@@ -2777,6 +2778,18 @@ cleanup:
 #endif
 }
 
+/* RFC-0040: files, HTML, and content that is made when it is asked for. Only Windows has it so far. */
+static void test_clipboard_files_and_html_win32(void)
+{
+#if defined(_WIN32)
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1\n");
+        return;
+    }
+    run_win32_clip_iso_suite_(L"--suite-formats");
+#endif
+}
+
 static void test_clipboard_image_sdl3(void)
 {
 #if defined(_WIN32)
@@ -4646,6 +4659,7 @@ static void test_outgoing_dnd_native_contract(void)
     pl.allowed_actions = LNV_DRAG_ACTION_COPY;
     pl.text_utf8 = text;
     pl.text_bytes = sizeof(text);
+    pl.conv = lnv_clip_conv_();
     paths[0] = path1;
     pl.file_paths = paths;
     pl.file_count = 1u;
@@ -7070,6 +7084,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.clipboard", test_clipboard_roundtrip},
     {"conformance.platform.clipboard_mime_sdl3", test_clipboard_mime_sdl3},
     {"conformance.platform.clipboard_image_sdl3", test_clipboard_image_sdl3},
+    {"conformance.platform.clipboard_files_and_html_win32", test_clipboard_files_and_html_win32},
     {"conformance.platform.wait_and_wake", test_wait_and_wake},
     {"conformance.platform.file_dialog_args", test_file_dialog_args},
     {"conformance.platform.open_url_validation", test_open_url_validation},

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 #include "platform_internal.h"
+#if defined(_WIN32)
+#  include "clip_formats.h"
+#endif
 
 #include <math.h>
 #include <stdarg.h>
@@ -2588,6 +2591,9 @@ LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipbo
             return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
                                       platform->be->name);
         }
+#if defined(_WIN32)
+        platform->clip_conv = lnv_clip_conv_();
+#endif
         return platform->be->clipboard_set_data(platform, merged, merged_count);
     }
 }
@@ -2610,6 +2616,9 @@ LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mim
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
                                   platform->be->name);
     }
+#if defined(_WIN32)
+    platform->clip_conv = lnv_clip_conv_();
+#endif
     r = platform->be->clipboard_get_data(platform, mime_type, out_data, out_size);
     if (r != LNV_OK) {
         *out_data = NULL;

@@ -1,0 +1,484 @@
+/*
+ * Tests: HTML, files and bitmaps as Windows passes them between programs (src/platform/clip_formats.c, RFC-0040 §7.3). Every block
+ * is in memory of exactly its size, so that AddressSanitizer sees a read behind it.
+ * SPDX-License-Identifier: MIT
+ */
+#include "clip_formats.h"
+#include "lnv_test.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ==== HTML ======================================================================================================== */
+
+static LnvResult clip_html(const char *block, size_t size, LnvStrBuf *out)
+{
+    uint8_t *copy = (uint8_t *)malloc(size > 0u ? size : 1u);
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    if (copy == NULL) return r;
+    memcpy(copy, block, size);
+    r = lnv_clip_html_decode_(copy, size, out);
+    free(copy);
+    return r;
+}
+
+static void clip_html_is_(const char *file, int line, const char *block, size_t size, LnvResult result, const char *expected)
+{
+    LnvStrBuf sb;
+    LnvResult r;
+    lnv_strbuf_init(&sb, NULL);
+    r = clip_html(block, size, &sb);
+    if (r != result) lnv_test_failf(file, line, "decode returned %d, not %d", (int)r, (int)result);
+    else if (strcmp(lnv_strbuf_cstr(&sb), expected) != 0) lnv_test_failf(file, line, "got '%s', not '%s'", lnv_strbuf_cstr(&sb), expected);
+    lnv_strbuf_destroy(&sb);
+}
+#define CLIP_HTML_IS(block, result, expected) clip_html_is_(__FILE__, __LINE__, block, strlen(block), result, expected)
+
+/* A block with these four numbers before `body`; -2: leave the line out. The head is 97 bytes with all four lines. */
+static const char *clip_html_block(char *buf, size_t cap, long html0, long html1, long frag0, long frag1, const char *body)
+{
+    static const char *const keys[4] = { "StartHTML", "EndHTML", "StartFragment", "EndFragment" };
+    const long v[4] = { html0, html1, frag0, frag1 };
+    size_t at;
+    int i, n = snprintf(buf, cap, "Version:0.9\r\n");
+    LNV_ASSERT(n > 0 && (size_t)n < cap);
+    at = (size_t)n;
+    for (i = 0; i < 4; ++i) {
+        if (v[i] == -2) continue;
+        n = snprintf(buf + at, cap - at, "%s:%08ld\r\n", keys[i], v[i]);
+        LNV_ASSERT(n > 0 && (size_t)n < cap - at);
+        at += (size_t)n;
+    }
+    n = snprintf(buf + at, cap - at, "%s", body);
+    LNV_ASSERT(n >= 0 && (size_t)n < cap - at);
+    return buf;
+}
+#define CLIP_HEAD 97
+
+static void test_clip_html_decode(void)
+{
+    /* What browsers write; `B` has the same length as what is between. */
+    static const char page[] = "<html>\r\n<body>\r\n<!--StartFragment--><b>hi</b><!--EndFragment-->\r\n</body>\r\n</html>";
+    static const char doc[] = "<html><head></head><body><p>a<!--StartFragment--><b>hi</b><!--EndFragment-->z</p></body></html>";
+    char buf[1024];
+    const long h = CLIP_HEAD, end = h + (long)sizeof(page) - 1, f0 = h + 36, f1 = f0 + 9;
+    const long dend = h + (long)sizeof(doc) - 1, d0 = h + 49, d1 = d0 + 9;
+
+    LNV_CHECK_EQ_INT(strlen(clip_html_block(buf, sizeof(buf), 0, 0, 0, 0, "")), CLIP_HEAD);
+    /* An empty page around the fragment is no news. */
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, end, f0, f1, page), LNV_OK, "<b>hi</b>");
+    /* A real page comes whole, without the two comments. */
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, dend, d0, d1, doc), LNV_OK,
+                 "<html><head></head><body><p>a<b>hi</b>z</p></body></html>");
+    /* Without the comments at these places there is nothing to take out. */
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, dend, d0 + 3, d1, doc), LNV_OK, doc);
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, dend, d0, d1 - 4, doc), LNV_OK, doc);
+    /* "No context": only the fragment. The other way round only the page. */
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), -1, -1, d0, d1, doc), LNV_OK, "<b>hi</b>");
+    CLIP_HTML_IS("Version:1\nStartFragment:43\nEndFragment:45\nabcdef", LNV_OK, "bc");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, dend, -1, -1, doc), LNV_OK, doc);
+
+    /* A page that does not reach around the fragment: the fragment counts. */
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), d0 + 1, dend, d0, d1, doc), LNV_OK, "<b>hi</b>");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, d1 - 1, d0, d1, doc), LNV_OK, "<b>hi</b>");
+    /* Numbers behind the end, before the document, or in the wrong order: never, not cut to size either. */
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, dend + 1, d0, d1, doc), LNV_OK, "<b>hi</b>");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, dend, d0, dend + 1, doc), LNV_OK, doc);
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, dend + 1, d0, dend + 1, doc), LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h - 1, dend, h - 1, d1, doc), LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), dend, h, d1, d0, doc), LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), -1, -1, -1, -1, doc), LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), -2, -2, -2, -2, doc), LNV_ERR_INVALID_DATA, "");
+    /* Nothing is something, too. */
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), h, h, h, h, doc), LNV_OK, "");
+    CLIP_HTML_IS(clip_html_block(buf, sizeof(buf), dend, dend, dend, dend, doc), LNV_OK, "");
+
+    /* The head: any order of the keys, unknown keys, only \n, spaces around numbers; it ends where a line has no key. */
+    CLIP_HTML_IS("Version:1.0\nEndFragment: 82 \nSourceURL:https://a.example/?q=1:2\nStartFragment:81\nxy", LNV_OK, "x");
+    CLIP_HTML_IS("Version:1.0\nEndFragment:50\nStartFragment:49\nCSS\nab", LNV_OK, "b");
+    CLIP_HTML_IS("StartHTML:26\nEndHTML:27\n\nabc", LNV_OK, "b");
+    CLIP_HTML_IS("Version:1\n\nStartFragment:43\nEndFragment:44\nabc", LNV_ERR_INVALID_DATA, "");   /* that is text already */
+    CLIP_HTML_IS("<b>no head</b>", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("Version:0.9", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("Version", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("Version:1\nStartFragment:42\nEndFragment:51\nNote: abc", LNV_OK, "Note: abc");   /* text, though it looks like a head */
+    /* Numbers that are none. */
+    CLIP_HTML_IS("Version:1\nStartFragment:4x\nEndFragment:46\nabcdefg", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("Version:1\nStartFragment:\nEndFragment:44\nabcdefg", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("Version:1\nStartFragment:99999999999999999999999999\nEndFragment:99999999999999999999999999\nabc", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("Version:1\nStartFragment:4294967356\nEndFragment:4294967357\nabcdefghijklmno", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("Version:1\nStartFragment:0x2A\nEndFragment:0x2B\nabcdefghijklmno", LNV_ERR_INVALID_DATA, "");
+
+    /* Text that is not UTF-8 is repaired, and it ends at the first NUL. */
+    CLIP_HTML_IS("Version:1\nStartFragment:42\nEndFragment:46\na\xFFz\xC3", LNV_OK, "a\xEF\xBF\xBDz\xEF\xBF\xBD");
+    clip_html_is_(__FILE__, __LINE__, "Version:1\nStartFragment:42\nEndFragment:46\nab\0c", 46u, LNV_OK, "ab");
+}
+
+/* What has been written is read the same again, whatever it is. */
+static void clip_html_again_(const char *file, int line, const char *html, const char *in_block)
+{
+    LnvStrBuf block, back;
+    LnvClipHtml_ found;
+    lnv_strbuf_init(&block, NULL);
+    lnv_strbuf_init(&back, NULL);
+    if (lnv_clip_html_encode_((const uint8_t *)html, strlen(html), &block) != LNV_OK || block.len == 0u) {
+        lnv_test_failf(file, line, "cannot write '%s'", html);
+    } else {
+        if (block.data[block.len - 1u] != '\0') lnv_test_failf(file, line, "there is no NUL at the end");
+        if (strstr(block.data, in_block) == NULL) lnv_test_failf(file, line, "'%s' is not in '%s'", in_block, block.data);
+        if (lnv_clip_html_find_((const uint8_t *)block.data, block.len, &found) != LNV_OK) lnv_test_failf(file, line, "cannot find it");
+        if (clip_html(block.data, block.len, &back) != LNV_OK || strcmp(lnv_strbuf_cstr(&back), html) != 0) {
+            lnv_test_failf(file, line, "'%s' came back as '%s'", html, lnv_strbuf_cstr(&back));
+        }
+    }
+    lnv_strbuf_destroy(&back);
+    lnv_strbuf_destroy(&block);
+}
+#define CLIP_HTML_AGAIN(html, in_block) clip_html_again_(__FILE__, __LINE__, html, in_block)
+
+static void test_clip_html_encode(void)
+{
+    LnvStrBuf sb;
+    CLIP_HTML_AGAIN("<b>part</b>", "<html>\r\n<body>\r\n<!--StartFragment--><b>part</b><!--EndFragment-->\r\n</body>\r\n</html>");
+    CLIP_HTML_AGAIN("", "<!--StartFragment--><!--EndFragment-->");
+    CLIP_HTML_AGAIN("\xE4\xB8\xAD\xE6\x96\x87", "<!--StartFragment-->\xE4\xB8\xAD\xE6\x96\x87<!--EndFragment-->");
+    CLIP_HTML_AGAIN("<html><BODY class=\"a>b\">x</BODY></html>", "<BODY class=\"a>b\"><!--StartFragment-->x<!--EndFragment--></BODY>");
+    CLIP_HTML_AGAIN("<body title='\">'>x", "<body title='\">'><!--StartFragment-->x<!--EndFragment-->");
+    CLIP_HTML_AGAIN("<html><body>x</body><!-- </body > --></html>", "<!--StartFragment-->x</body><!-- <!--EndFragment--></body > -->");
+    CLIP_HTML_AGAIN("<bodyguard>x</bodyguard>", "<!--StartFragment--><bodyguard>x</bodyguard><!--EndFragment-->");
+    CLIP_HTML_AGAIN("<body", "<!--StartFragment--><body<!--EndFragment-->");
+    CLIP_HTML_AGAIN("<body x", "<!--StartFragment--><body x<!--EndFragment-->");
+    CLIP_HTML_AGAIN("Version:0.9\r\nStartHTML:0000000001\r\n<body>x</body>", "EndFragment:0000000167\r\nVersion:0.9\r\nStartHTML:");
+    CLIP_HTML_AGAIN("Note: <body>x", "\r\nNote: <body><!--StartFragment-->x");
+    CLIP_HTML_AGAIN("</body><body></body", "<body><!--StartFragment--></body<!--EndFragment-->");
+    /* Looks like what we have put around it, or has the comments already. */
+    CLIP_HTML_AGAIN("<html>\r\n<body>\r\nx\r\n</body>\r\n</html>", "<body><!--StartFragment-->\r\nx\r\n<!--EndFragment--></body>");
+    CLIP_HTML_AGAIN("<html>\r\n<body>\r\n<!--StartFragment-->x<!--EndFragment-->\r\n</body>\r\n</html>", "\r\n<!--StartFragment-->x<!--EndFragment-->\r\n");
+    CLIP_HTML_AGAIN("a<!--StartFragment-->b<!--EndFragment-->c", "<!--StartFragment-->a<!--StartFragment-->b<!--EndFragment-->c<!--EndFragment-->");
+
+    /* It is put after what is there already, and an error takes nothing away from that. */
+    lnv_strbuf_init(&sb, NULL);
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "before"));
+    LNV_CHECK_EQ_INT(lnv_clip_html_decode_((const uint8_t *)"nothing", 7u, &sb), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(strcmp(lnv_strbuf_cstr(&sb), "before") == 0);
+    LNV_CHECK_OK(lnv_clip_html_encode_((const uint8_t *)"x", 1u, &sb));
+    LNV_CHECK(sb.len > 6u && strncmp(sb.data, "beforeVersion:0.9\r\nStartHTML:0000000105\r\n", 41u) == 0);
+    LNV_CHECK_EQ_INT(lnv_clip_html_encode_((const uint8_t *)"x", (size_t)LNV_TRANSFER_MAX_BYTES + 1u, &sb), LNV_ERR_LIMIT_EXCEEDED);
+    lnv_strbuf_destroy(&sb);
+}
+
+static void test_clip_html_limits(void)
+{
+    /* 22 MiB of bytes that each become three. */
+    const size_t n = 22u * 1024u * 1024u + 512u * 1024u;
+    char head[64];
+    char *block = (char *)malloc(n + 64u);
+    LnvStrBuf sb;
+    int len = snprintf(head, sizeof(head), "Version:1\nStartFragment:%08u\nEndFragment:%08u\n", 54u, (unsigned)(54u + n));
+    LNV_REQUIRE(block != NULL);
+    lnv_strbuf_init(&sb, NULL);
+    LNV_CHECK_EQ_INT(len, 54);
+    memcpy(block, head, 54u);
+    memset(block + 54u, 0xFF, n);
+    LNV_CHECK_EQ_INT(lnv_clip_html_decode_((const uint8_t *)block, 54u + n, &sb), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(sb.len, 0);
+    lnv_strbuf_destroy(&sb);
+    free(block);
+}
+
+/* ==== Files ======================================================================================================= */
+
+typedef struct ClipFiles {
+    uint8_t *data;
+    size_t size, cap;
+} ClipFiles;
+
+static void clip_files_begin(ClipFiles *b, uint32_t first, bool wide, size_t cap)
+{
+    b->cap = cap;
+    b->size = 20u;
+    b->data = (uint8_t *)calloc(1u, cap);
+    LNV_ASSERT(b->data != NULL && cap >= 20u);
+    b->data[0] = (uint8_t)first;
+    b->data[1] = (uint8_t)(first >> 8);
+    b->data[2] = (uint8_t)(first >> 16);
+    b->data[3] = (uint8_t)(first >> 24);
+    b->data[16] = wide ? 1u : 0u;
+}
+
+static void clip_files_unit(ClipFiles *b, bool wide, uint16_t unit)
+{
+    LNV_ASSERT(b->size + 2u <= b->cap);
+    b->data[b->size++] = (uint8_t)unit;
+    if (wide) b->data[b->size++] = (uint8_t)(unit >> 8);
+}
+
+/* '|' ends a string. */
+static void clip_files_text(ClipFiles *b, bool wide, const char *text)
+{
+    for (; *text != '\0'; ++text) clip_files_unit(b, wide, *text == '|' ? 0u : (uint16_t)(uint8_t)*text);
+}
+
+static LnvResult clip_files_read(ClipFiles *b, LnvTransferFiles_ *out)
+{
+    uint8_t *copy = (uint8_t *)malloc(b->size);
+    LnvResult r;
+    LNV_ASSERT(copy != NULL);
+    memcpy(copy, b->data, b->size);
+    r = lnv_clip_files_decode_(lnv_default_allocator(), copy, b->size, out);
+    free(copy);
+    free(b->data);
+    b->data = NULL;
+    return r;
+}
+
+static void clip_files_are_(const char *file, int line, bool wide, const char *text, const char *expected, uint32_t skipped)
+{
+    ClipFiles b;
+    LnvTransferFiles_ f;
+    LnvStrBuf sb;
+    uint32_t i;
+    LnvResult r;
+    clip_files_begin(&b, 20u, wide, 65536u);
+    clip_files_text(&b, wide, text);
+    r = clip_files_read(&b, &f);
+    lnv_strbuf_init(&sb, NULL);
+    for (i = 0u; i < f.count; ++i) {
+        (void)lnv_strbuf_append_cstr(&sb, f.paths[i]);
+        (void)lnv_strbuf_append_cstr(&sb, "|");
+    }
+    if (r != LNV_OK || strcmp(lnv_strbuf_cstr(&sb), expected) != 0 || f.skipped != skipped) {
+        lnv_test_failf(file, line, "result %d, '%s' (skipped %u), not '%s' (%u)", (int)r, lnv_strbuf_cstr(&sb), (unsigned)f.skipped, expected,
+                       (unsigned)skipped);
+    }
+    lnv_strbuf_destroy(&sb);
+    lnv_transfer_files_free_(lnv_default_allocator(), &f);
+}
+#define CLIP_FILES_ARE(text, expected, skipped)                                   \
+    do {                                                                          \
+        clip_files_are_(__FILE__, __LINE__, true, text, expected, skipped);       \
+        clip_files_are_(__FILE__, __LINE__, false, text, expected, skipped);      \
+    } while (0)
+
+static void test_clip_files_decode(void)
+{
+    ClipFiles b;
+    LnvTransferFiles_ f;
+    uint32_t i;
+
+    CLIP_FILES_ARE("C:\\a.txt||", "C:\\a.txt|", 0u);
+    CLIP_FILES_ARE("C:\\a.txt|d:/b c|\\\\nas\\share\\x||", "C:\\a.txt|d:/b c|\\\\nas\\share\\x|", 0u);
+    CLIP_FILES_ARE("|", "", 0u);
+    CLIP_FILES_ARE("", "", 0u);
+    CLIP_FILES_ARE("||C:\\a|", "", 0u);                                  /* the list has ended before that */
+    CLIP_FILES_ARE("C:\\a|", "C:\\a|", 0u);                              /* only the empty string at the end is missing */
+    CLIP_FILES_ARE("C:\\a|C:\\b.tx", "C:\\a|", 1u);                      /* cut off: that could be another file */
+    CLIP_FILES_ARE("C:\\b.tx", "", 1u);
+    /* No whole path, or a way around the checks of Windows. */
+    CLIP_FILES_ARE("a.txt|C:a.txt|C:|\\a|/a|C:\\ok||", "C:\\ok|", 5u);
+    CLIP_FILES_ARE("\\\\?\\C:\\a|\\\\.\\PhysicalDrive0|\\\\.\\pipe\\x|\\\\srv|\\\\\\x\\y|\\\\s\\|\\\\s\\x|C:\\ok||", "\\\\s\\x|C:\\ok|", 6u);
+    CLIP_FILES_ARE("C:\\a\nb|C:\\a\x7F|1:\\a|::\\a||", "", 4u);
+
+    /* Names: a pair of surrogates is one character; half a pair is no Unicode. */
+    clip_files_begin(&b, 20u, true, 256u);
+    clip_files_text(&b, true, "C:\\");
+    clip_files_unit(&b, true, 0x4E2Du);
+    clip_files_unit(&b, true, 0xD83Du);
+    clip_files_unit(&b, true, 0xDE00u);
+    clip_files_text(&b, true, "|C:\\");
+    clip_files_unit(&b, true, 0xD83Du);
+    clip_files_text(&b, true, "x|C:\\");
+    clip_files_unit(&b, true, 0xDE00u);
+    clip_files_text(&b, true, "|C:\\z||");
+    LNV_CHECK_OK(clip_files_read(&b, &f));
+    LNV_REQUIRE(f.count == 2u && f.skipped == 2u);
+    LNV_CHECK(strcmp(f.paths[0], "C:\\\xE4\xB8\xAD\xF0\x9F\x98\x80") == 0 && strcmp(f.paths[1], "C:\\z") == 0);
+    lnv_transfer_files_free_(lnv_default_allocator(), &f);
+
+    /* The offset: into the head, behind the end, at the end, and further back than usual. */
+    for (i = 0u; i < 5u; ++i) {
+        static const uint32_t first[5] = { 19u, 0u, 25u, 0xFFFFFFF0u, 24u };
+        clip_files_begin(&b, first[i], true, 64u);
+        b.size = 24u;
+        LNV_CHECK_EQ_INT(clip_files_read(&b, &f), i == 4u ? LNV_OK : LNV_ERR_INVALID_DATA);
+        LNV_CHECK(f.count == 0u && f.paths == NULL && f.block == NULL && f.skipped == 0u);
+    }
+    clip_files_begin(&b, 30u, true, 256u);
+    b.size = 30u;
+    clip_files_text(&b, true, "C:\\far||");
+    LNV_CHECK_OK(clip_files_read(&b, &f));
+    LNV_CHECK(f.count == 1u && strcmp(f.paths[0], "C:\\far") == 0);
+    lnv_transfer_files_free_(lnv_default_allocator(), &f);
+    clip_files_begin(&b, 20u, true, 64u);
+    b.size = 19u;
+    LNV_CHECK_EQ_INT(clip_files_read(&b, &f), LNV_ERR_INVALID_DATA);
+    /* An odd byte at the end is not half a character. */
+    clip_files_begin(&b, 20u, true, 64u);
+    clip_files_text(&b, true, "C:\\a||");
+    b.size -= 1u;
+    LNV_CHECK_OK(clip_files_read(&b, &f));
+    LNV_CHECK(f.count == 1u && f.skipped == 0u);
+    lnv_transfer_files_free_(lnv_default_allocator(), &f);
+}
+
+static void test_clip_files_limits(void)
+{
+    ClipFiles b;
+    LnvTransferFiles_ f;
+    uint32_t i, extra;
+    /* The longest name, and one more. */
+    for (extra = 0u; extra < 2u; ++extra) {
+        clip_files_begin(&b, 20u, true, 32768u);
+        clip_files_text(&b, true, "C:\\");
+        for (i = 3u; i < LNV_TRANSFER_MAX_PATH_BYTES_ + extra; ++i) clip_files_unit(&b, true, 'n');
+        clip_files_text(&b, true, "||");
+        LNV_CHECK_OK(clip_files_read(&b, &f));
+        LNV_CHECK(f.count == 1u - extra && f.skipped == extra);
+        lnv_transfer_files_free_(lnv_default_allocator(), &f);
+    }
+    /* As many files as there can be, and one more. */
+    for (extra = 0u; extra < 2u; ++extra) {
+        clip_files_begin(&b, 20u, false, 65536u * 5u + 64u);
+        for (i = 0u; i < LNV_TRANSFER_MAX_FILES + extra; ++i) clip_files_text(&b, false, "C:\\a|");
+        clip_files_text(&b, false, "|");
+        LNV_CHECK_EQ_INT(clip_files_read(&b, &f), extra == 0u ? LNV_OK : LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(f.count, extra == 0u ? (int)LNV_TRANSFER_MAX_FILES : 0);
+        lnv_transfer_files_free_(lnv_default_allocator(), &f);
+    }
+    /* 16 MiB of names. */
+    clip_files_begin(&b, 20u, false, 17u * 1024u * 1024u);
+    for (i = 0u; i < 4096u + 1u; ++i) {
+        size_t from = b.size;
+        clip_files_text(&b, false, "C:\\");
+        memset(b.data + b.size, 'n', LNV_TRANSFER_MAX_PATH_BYTES_ - 4u);
+        b.size = from + LNV_TRANSFER_MAX_PATH_BYTES_ - 1u;
+        clip_files_text(&b, false, "|");
+    }
+    LNV_CHECK_EQ_INT(clip_files_read(&b, &f), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(f.block == NULL);
+}
+
+static void test_clip_files_encode(void)
+{
+    static const char *const paths[3] = { "C:\\a b.txt", "d:/dir/\xE4\xB8\xAD\xF0\x9F\x98\x80", "\\\\nas\\s\\x" };
+    static const char *const want[3] = { "C:\\a b.txt", "d:\\dir\\\xE4\xB8\xAD\xF0\x9F\x98\x80", "\\\\nas\\s\\x" };
+    static const char *const bad[1] = { "C:\\\xFF" };
+    static const char *const real[1] = { "C:\\\xEF\xBF\xBD" };
+    static const char *const none[1] = { "" };
+    LnvTransferFiles_ f;
+    uint8_t *block;
+    size_t need = 0u, wrote = 0u, cap;
+    uint32_t i;
+    LNV_CHECK_OK(lnv_clip_files_encode_(paths, 3u, NULL, 0u, &need));
+    LNV_CHECK_EQ_INT(need, 20u + 2u * (11u + 11u + 10u + 1u));
+    for (cap = 0u; cap < need; ++cap) {
+        block = (uint8_t *)malloc(cap > 0u ? cap : 1u);
+        LNV_REQUIRE(block != NULL);
+        LNV_CHECK_EQ_INT(lnv_clip_files_encode_(paths, 3u, block, cap, &wrote), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(wrote, 0);
+        free(block);
+    }
+    block = (uint8_t *)malloc(need);
+    LNV_REQUIRE(block != NULL);
+    memset(block, 0xCC, need);
+    LNV_CHECK_OK(lnv_clip_files_encode_(paths, 3u, block, need, &wrote));
+    LNV_CHECK_EQ_INT(wrote, need);
+    for (i = 0u; i < 20u; ++i) LNV_CHECK_EQ_INT(block[i], i == 0u ? 20 : i == 16u ? 1 : 0);
+    LNV_CHECK_OK(lnv_clip_files_decode_(lnv_default_allocator(), block, need, &f));
+    LNV_CHECK(f.count == 3u && f.skipped == 0u);
+    for (i = 0u; i < f.count; ++i) LNV_CHECK(strcmp(f.paths[i], want[i]) == 0);
+    lnv_transfer_files_free_(lnv_default_allocator(), &f);
+    free(block);
+    LNV_CHECK_EQ_INT(lnv_clip_files_encode_(bad, 1u, NULL, 0u, &need), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_OK(lnv_clip_files_encode_(real, 1u, NULL, 0u, &need));
+    LNV_CHECK_EQ_INT(lnv_clip_files_encode_(none, 1u, NULL, 0u, &need), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_clip_files_encode_(NULL, 0u, NULL, 0u, &need));
+    LNV_CHECK_EQ_INT(need, 22);
+}
+
+/* ==== Bitmaps ===================================================================================================== */
+
+static void clip_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+typedef struct ClipDibCase {
+    uint32_t head, bits, compression, used;
+    size_t size;       /* of the block */
+    size_t prefix;     /* 0: wrong */
+} ClipDibCase;
+
+static void test_clip_bitmaps(void)
+{
+    static const ClipDibCase cases[] = {
+        { 40u, 32u, 0u, 0u, 40u, 40u },          { 40u, 24u, 0u, 0u, 100u, 40u },     { 40u, 1u, 0u, 0u, 48u, 48u },
+        { 40u, 1u, 0u, 0u, 47u, 0u },            { 40u, 8u, 0u, 0u, 1064u, 1064u },   { 40u, 8u, 0u, 0u, 1063u, 0u },
+        { 40u, 8u, 1u, 3u, 60u, 52u },           { 40u, 4u, 2u, 0u, 104u, 104u },     { 40u, 2u, 0u, 0u, 56u, 56u },
+        { 40u, 32u, 0u, 5u, 60u, 60u },          { 40u, 32u, 0u, 5u, 59u, 0u },       { 40u, 32u, 3u, 0u, 52u, 52u },
+        { 40u, 32u, 3u, 0u, 51u, 0u },           { 40u, 32u, 6u, 0u, 56u, 56u },      { 40u, 32u, 6u, 0u, 55u, 0u },
+        { 51u, 32u, 3u, 0u, 80u, 0u },           { 52u, 32u, 3u, 0u, 80u, 52u },      { 55u, 32u, 6u, 0u, 80u, 0u },
+        { 56u, 32u, 6u, 0u, 80u, 56u },          { 124u, 32u, 3u, 0u, 124u, 124u },   { 124u, 32u, 3u, 1u, 127u, 0u },
+        { 39u, 32u, 0u, 0u, 80u, 0u },           { 81u, 32u, 0u, 0u, 80u, 0u },       { 0xFFFFFFFFu, 32u, 0u, 0u, 80u, 0u },
+        { 40u, 3u, 0u, 0u, 80u, 0u },            { 40u, 32u, 7u, 0u, 80u, 0u },       { 40u, 32u, 4u, 0u, 80u, 40u },
+        { 40u, 32u, 5u, 1u, 80u, 44u },          { 40u, 32u, 0u, 0xFFFFFFFFu, 80u, 0u }, { 40u, 8u, 0u, 0x40000000u, 80u, 0u },
+        { 40u, 32u, 0u, 0u, 39u, 0u },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const ClipDibCase *c = &cases[i];
+        uint8_t *bmp = (uint8_t *)calloc(1u, c->size + 14u);
+        uint8_t head[40];
+        uint32_t got_head = 0u;
+        size_t prefix = 0u, pixels = 0u;
+        const char *why = NULL;
+        LnvResult r;
+        LNV_REQUIRE(bmp != NULL);
+        memset(head, 0, sizeof(head));
+        clip_u32(head, c->head);
+        clip_u32(head + 12u, 1u | (c->bits << 16));
+        clip_u32(head + 16u, c->compression);
+        clip_u32(head + 32u, c->used);
+        memcpy(bmp + 14u, head, c->size < 40u ? c->size : 40u);
+        r = lnv_clip_dib_prefix_(bmp + 14u, c->size, &got_head, &prefix, &why);
+        if (r != (c->prefix > 0u ? LNV_OK : LNV_ERR_INVALID_DATA) || prefix != c->prefix || (r == LNV_OK && got_head != c->head) || why == NULL ||
+            (r != LNV_OK && why[0] == '\0')) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u: result %d, prefix %u, '%s'", (unsigned)i, (int)r, (unsigned)prefix, why != NULL ? why : "-");
+        }
+        /* The same as a file: the pixels begin after that, and inside. */
+        bmp[0] = 'B';
+        bmp[1] = 'M';
+        if (c->prefix > 0u) {
+            clip_u32(bmp + 10u, (uint32_t)(14u + c->prefix));
+            LNV_CHECK_OK(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, &pixels, NULL));
+            LNV_CHECK_EQ_INT(pixels, 14u + c->prefix);
+            clip_u32(bmp + 10u, (uint32_t)(13u + c->prefix));
+            LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+            clip_u32(bmp + 10u, (uint32_t)(c->size + 14u));
+            LNV_CHECK_OK(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, NULL, NULL));
+            clip_u32(bmp + 10u, (uint32_t)(c->size + 15u));
+            LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, NULL, &why), LNV_ERR_INVALID_DATA);
+            LNV_CHECK(why[0] != '\0');
+            bmp[1] = 'N';
+        }
+        LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+        free(bmp);
+    }
+    LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(NULL, 0u, NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+}
+
+LNV_TEST_SUITE(clip_formats) = {
+    { "platform.host.clip_html_decode", test_clip_html_decode },
+    { "platform.host.clip_html_encode", test_clip_html_encode },
+    { "platform.host.clip_html_limits", test_clip_html_limits },
+    { "platform.host.clip_files_decode", test_clip_files_decode },
+    { "platform.host.clip_files_limits", test_clip_files_limits },
+    { "platform.host.clip_files_encode", test_clip_files_encode },
+    { "platform.host.clip_bitmaps", test_clip_bitmaps },
+};
+LNV_TEST_SUITE_COUNT(clip_formats);

@@ -26,6 +26,8 @@
 #include <ole2.h>
 #include <shlobj.h>
 
+#include "win32_formats.h"
+
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
@@ -75,22 +77,13 @@ static bool lnv_w32d_guid_eq_(REFIID a, const IID *b)
 #endif
 }
 
-typedef enum LnvW32DragKind_ {
-    LNV_W32D_TEXT_ = 1,
-    LNV_W32D_HDROP_ = 2,
-    LNV_W32D_MIME_ = 3,
-    LNV_W32D_MIME_BMP_DIB_ = 4,
-    LNV_W32D_MIME_BMP_DIB40_ = 5
-} LnvW32DragKind_;
-
 typedef struct LnvW32DragFmtEntry_ {
     FORMATETC fmt;
-    LnvW32DragKind_ kind;
-    uint32_t mime_index;
-    uint32_t bmp_bi_size;
-    size_t bmp_dib_prefix;
-    size_t bmp_off_bits;
+    LnvW32Kind_ kind;
+    uint32_t source;                   /* index in mimes, or one of these */
 } LnvW32DragFmtEntry_;
+#define LNV_W32D_OF_TEXT_  UINT32_MAX          /* payload->text_utf8 */
+#define LNV_W32D_OF_FILES_ (UINT32_MAX - 1u)   /* payload->file_paths */
 
 typedef struct LnvW32ExtraDataItem_ {
     FORMATETC fmt;
@@ -169,145 +162,31 @@ struct LnvW32EnumFmt_ {
     FORMATETC *items;
 };
 
-static HGLOBAL lnv_w32d_copy_utf8_as_utf16_hglobal_(const char *utf8, size_t len)
+/* What a format of the drag has in it; NULL: nothing. */
+static HGLOBAL lnv_w32d_content_(const LnvDragPayload_ *pl, const LnvW32DragFmtEntry_ *ent)
 {
-    int wlen;
-    WCHAR *tmp;
-    size_t out_chars = 0u, i;
-    HGLOBAL hg;
-    WCHAR *dst, *cur;
-    if (len == 0u) {
-        hg = GlobalAlloc(GMEM_MOVEABLE, sizeof(WCHAR));
-        if (hg == NULL) return NULL;
-        dst = (WCHAR *)GlobalLock(hg);
-        if (dst == NULL) {
-            GlobalFree(hg);
-            return NULL;
+    HGLOBAL hg = NULL;
+    if (ent->source == LNV_W32D_OF_TEXT_) {
+        if (pl->text_utf8 != NULL) (void)lnv_w32_encode_(NULL, ent->kind, (const uint8_t *)pl->text_utf8, pl->text_bytes - 1u, &hg, NULL);
+    } else if (ent->source == LNV_W32D_OF_FILES_) {
+        const char *const *paths = (const char *const *)pl->file_paths;
+        size_t need = 0u;
+        if (pl->conv != NULL && pl->conv->files_encode(paths, pl->file_count, NULL, 0u, &need) == LNV_OK) {
+            uint8_t *mem;
+            hg = GlobalAlloc(GMEM_MOVEABLE, need);
+            mem = hg != NULL ? (uint8_t *)GlobalLock(hg) : NULL;
+            if (mem != NULL) {
+                (void)pl->conv->files_encode(paths, pl->file_count, mem, need, &need);
+                GlobalUnlock(hg);
+            } else if (hg != NULL) {
+                GlobalFree(hg);
+                hg = NULL;
+            }
         }
-        dst[0] = 0;
-        GlobalUnlock(hg);
-        return hg;
+    } else if (ent->source < pl->mime_count) {
+        const LnvDragMimeItem_ *mi = &pl->mimes[ent->source];
+        (void)lnv_w32_encode_(pl->conv, ent->kind, mi->data, mi->size, &hg, NULL);
     }
-    if (len > (size_t)INT_MAX) return NULL;
-    wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, NULL, 0);
-    if (wlen <= 0) return NULL;
-    {
-        size_t tmp_bytes = 0u;
-        if (lnv_mul_overflow_size((size_t)wlen, sizeof(WCHAR), &tmp_bytes)) return NULL;
-        tmp = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, tmp_bytes);
-    }
-    if (tmp == NULL) return NULL;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, tmp, wlen) != wlen) {
-        HeapFree(GetProcessHeap(), 0, tmp);
-        return NULL;
-    }
-    for (i = 0u; i < (size_t)wlen; ++i) {
-        size_t step = (tmp[i] == L'\n' && (i == 0u || tmp[i - 1u] != L'\r')) ? 2u : 1u;
-        if (lnv_add_overflow_size(out_chars, step, &out_chars)) {
-            HeapFree(GetProcessHeap(), 0, tmp);
-            return NULL;
-        }
-    }
-    if (lnv_add_overflow_size(out_chars, 1u, &out_chars)) {
-        HeapFree(GetProcessHeap(), 0, tmp);
-        return NULL;
-    }
-    {
-        size_t out_bytes = 0u;
-        if (lnv_mul_overflow_size(out_chars, sizeof(WCHAR), &out_bytes)) {
-            HeapFree(GetProcessHeap(), 0, tmp);
-            return NULL;
-        }
-        hg = GlobalAlloc(GMEM_MOVEABLE, out_bytes);
-    }
-    if (hg == NULL) {
-        HeapFree(GetProcessHeap(), 0, tmp);
-        return NULL;
-    }
-    dst = (WCHAR *)GlobalLock(hg);
-    if (dst == NULL) {
-        GlobalFree(hg);
-        HeapFree(GetProcessHeap(), 0, tmp);
-        return NULL;
-    }
-    cur = dst;
-    for (i = 0u; i < (size_t)wlen; ++i) {
-        if (tmp[i] == L'\n' && (i == 0u || tmp[i - 1u] != L'\r')) *cur++ = L'\r';
-        *cur++ = tmp[i];
-    }
-    *cur = 0;
-    GlobalUnlock(hg);
-    HeapFree(GetProcessHeap(), 0, tmp);
-    return hg;
-}
-
-static HGLOBAL lnv_w32d_copy_hdrop_hglobal_(const LnvDragPayload_ *pl)
-{
-    size_t total_wchars = 1u; /* trailing double-NUL */
-    uint32_t i;
-    HGLOBAL hg;
-    uint8_t *buf;
-    DROPFILES *df;
-    WCHAR *cur;
-    for (i = 0u; i < pl->file_count; ++i) {
-        size_t ulen = strlen(pl->file_paths[i]);
-        int wl;
-        if (ulen > (size_t)INT_MAX) return NULL;
-        wl = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pl->file_paths[i], (int)ulen, NULL, 0);
-        if (wl <= 0) return NULL;
-        if (lnv_add_overflow_size(total_wchars, (size_t)wl + 1u, &total_wchars)) return NULL;
-    }
-    {
-        size_t wbytes = 0u, alloc_sz = 0u;
-        if (lnv_mul_overflow_size(total_wchars, sizeof(WCHAR), &wbytes) ||
-            lnv_add_overflow_size(sizeof(DROPFILES), wbytes, &alloc_sz)) {
-            return NULL;
-        }
-        hg = GlobalAlloc(GMEM_MOVEABLE, alloc_sz);
-    }
-    if (hg == NULL) return NULL;
-    buf = (uint8_t *)GlobalLock(hg);
-    if (buf == NULL) {
-        GlobalFree(hg);
-        return NULL;
-    }
-    df = (DROPFILES *)buf;
-    memset(df, 0, sizeof(*df));
-    df->pFiles = (DWORD)sizeof(DROPFILES);
-    df->fWide = TRUE;
-    cur = (WCHAR *)(buf + sizeof(DROPFILES));
-    for (i = 0u; i < pl->file_count; ++i) {
-        size_t ulen = strlen(pl->file_paths[i]);
-        int wl = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pl->file_paths[i], (int)ulen,
-                                     cur, (int)total_wchars);
-        if (wl <= 0) {
-            GlobalUnlock(hg);
-            GlobalFree(hg);
-            return NULL;
-        }
-        cur += wl;
-        *cur++ = 0;
-        total_wchars -= (size_t)wl + 1u;
-    }
-    *cur = 0;
-    GlobalUnlock(hg);
-    return hg;
-}
-
-static HGLOBAL lnv_w32d_copy_bytes_hglobal_(const uint8_t *src, size_t size)
-{
-    size_t alloc_sz = size > 0u ? size : 1u;
-    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, alloc_sz);
-    void *dst;
-    if (hg == NULL) return NULL;
-    dst = GlobalLock(hg);
-    if (dst == NULL) {
-        GlobalFree(hg);
-        return NULL;
-    }
-    if (size > 0u) memcpy(dst, src, size);
-    else ((uint8_t *)dst)[0] = 0u;
-    GlobalUnlock(hg);
     return hg;
 }
 
@@ -598,102 +477,7 @@ static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, ST
 
     /* RFC-0026 §4.2 #2: copy exclusively inside lock into an independent OS HGLOBAL buffer. */
     EnterCriticalSection(&s->cs);
-    if (s->payload != NULL) {
-        const LnvDragPayload_ *pl = s->payload;
-        const LnvW32DragFmtEntry_ *ent = &s->entries[idx];
-        switch (ent->kind) {
-        case LNV_W32D_TEXT_:
-            if (pl->text_utf8 != NULL) {
-                hg = lnv_w32d_copy_utf8_as_utf16_hglobal_(pl->text_utf8, pl->text_bytes - 1u);
-            } else if (ent->mime_index < pl->mime_count) {
-                const LnvDragMimeItem_ *mi = &pl->mimes[ent->mime_index];
-                hg = lnv_w32d_copy_utf8_as_utf16_hglobal_(mi->data != NULL ? (const char *)mi->data : "", mi->size);
-            }
-            break;
-        case LNV_W32D_HDROP_:
-            hg = lnv_w32d_copy_hdrop_hglobal_(pl);
-            break;
-        case LNV_W32D_MIME_:
-            if (ent->mime_index < pl->mime_count) {
-                const LnvDragMimeItem_ *mi = &pl->mimes[ent->mime_index];
-                hg = lnv_w32d_copy_bytes_hglobal_(mi->data, mi->size);
-            }
-            break;
-        case LNV_W32D_MIME_BMP_DIB_:
-            if (ent->mime_index < pl->mime_count) {
-                const LnvDragMimeItem_ *mi = &pl->mimes[ent->mime_index];
-                if (mi->data != NULL && ent->bmp_off_bits <= mi->size &&
-                    14u + ent->bmp_dib_prefix <= mi->size) {
-                    size_t pixel_sz = mi->size - ent->bmp_off_bits;
-                    size_t compact_sz = 0u;
-                    if (!lnv_add_overflow_size(ent->bmp_dib_prefix, pixel_sz, &compact_sz) && compact_sz > 0u) {
-                        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, compact_sz);
-                        if (h != NULL) {
-                            uint8_t *dst = (uint8_t *)GlobalLock(h);
-                            if (dst != NULL) {
-                                memcpy(dst, mi->data + 14u, ent->bmp_dib_prefix);
-                                if (pixel_sz > 0u) {
-                                    memcpy(dst + ent->bmp_dib_prefix, mi->data + ent->bmp_off_bits, pixel_sz);
-                                }
-                                GlobalUnlock(h);
-                                hg = h;
-                            } else {
-                                GlobalFree(h);
-                            }
-                        }
-                    }
-                }
-            }
-            break;
-        case LNV_W32D_MIME_BMP_DIB40_:
-            if (ent->mime_index < pl->mime_count) {
-                const LnvDragMimeItem_ *mi = &pl->mimes[ent->mime_index];
-                if (mi->data != NULL && ent->bmp_off_bits <= mi->size &&
-                    ent->bmp_bi_size >= 124u && ent->bmp_bi_size <= ent->bmp_dib_prefix &&
-                    14u + ent->bmp_dib_prefix <= mi->size) {
-                    const uint8_t *dib = mi->data + 14u;
-                    uint32_t bi_comp = (uint32_t)dib[16] | ((uint32_t)dib[17] << 8u) |
-                                       ((uint32_t)dib[18] << 16u) | ((uint32_t)dib[19] << 24u);
-                    size_t mask_sz = (bi_comp == BI_BITFIELDS) ? 12u : (bi_comp == 6u ? 16u : 0u);
-                    size_t pal_sz = ent->bmp_dib_prefix - (size_t)ent->bmp_bi_size;
-                    size_t pixel_sz = mi->size - ent->bmp_off_bits;
-                    size_t hdr_sz = 0u, compact_sz = 0u;
-                    if (!lnv_add_overflow_size(40u, mask_sz, &hdr_sz) &&
-                        !lnv_add_overflow_size(hdr_sz, pal_sz, &hdr_sz) &&
-                        !lnv_add_overflow_size(hdr_sz, pixel_sz, &compact_sz) &&
-                        compact_sz > 0u) {
-                        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, compact_sz);
-                        if (h != NULL) {
-                            uint8_t *dst = (uint8_t *)GlobalLock(h);
-                            if (dst != NULL) {
-                                size_t off = 40u;
-                                memcpy(dst, dib, 40u);
-                                dst[0] = 40u; dst[1] = 0u; dst[2] = 0u; dst[3] = 0u;
-                                if (mask_sz > 0u) {
-                                    memcpy(dst + off, dib + 40u, mask_sz);
-                                    off += mask_sz;
-                                }
-                                if (pal_sz > 0u) {
-                                    memcpy(dst + off, dib + ent->bmp_bi_size, pal_sz);
-                                    off += pal_sz;
-                                }
-                                if (pixel_sz > 0u) {
-                                    memcpy(dst + off, mi->data + ent->bmp_off_bits, pixel_sz);
-                                }
-                                GlobalUnlock(h);
-                                hg = h;
-                            } else {
-                                GlobalFree(h);
-                            }
-                        }
-                    }
-                }
-            }
-            break;
-        default:
-            break;
-        }
-    }
+    if (s->payload != NULL) hg = lnv_w32d_content_(s->payload, &s->entries[idx]);
     LeaveCriticalSection(&s->cs);
 
     if (hg == NULL) return DV_E_FORMATETC;
@@ -1020,17 +804,32 @@ static IDropSourceVtbl g_lnv_w32d_ds_vtbl_ = {
 };
 #endif
 
+static void lnv_w32d_add_entry_(LnvW32DragShell_ *s, UINT id, LnvW32Kind_ kind, uint32_t source)
+{
+    LnvW32DragFmtEntry_ *e;
+    ULONG i;
+    for (i = 0u; i < s->entry_count; ++i) {
+        if (s->entries[i].fmt.cfFormat == (CLIPFORMAT)id) return;
+    }
+    e = &s->entries[s->entry_count++];
+    e->fmt.cfFormat = (CLIPFORMAT)id;
+    e->fmt.dwAspect = DVASPECT_CONTENT;
+    e->fmt.lindex = -1;
+    e->fmt.tymed = TYMED_HGLOBAL;
+    e->kind = kind;
+    e->source = source;
+}
+
 static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ *pl, LnvResult *out_err)
 {
     LnvW32DragShell_ *s;
     size_t max_entries = 2u;
     size_t mime_slots = 0u;
     size_t entries_bytes = 0u;
-    bool has_text = (pl->text_utf8 != NULL);
-    uint32_t i;
+    uint32_t i, k, n;
 
     if (out_err != NULL) *out_err = LNV_ERR_OUT_OF_MEMORY;
-    if (lnv_mul_overflow_size((size_t)pl->mime_count, 2u, &mime_slots) ||
+    if (lnv_mul_overflow_size((size_t)pl->mime_count, LNV_W32_FORMATS_PER_TYPE_, &mime_slots) ||
         lnv_add_overflow_size(max_entries, mime_slots, &max_entries) ||
         lnv_mul_overflow_size(max_entries, sizeof(LnvW32DragFmtEntry_), &entries_bytes)) {
         return NULL;
@@ -1054,93 +853,34 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ 
         lnv_w32d_shell_release_(s);
         return NULL;
     }
-    if (has_text) {
-        LnvW32DragFmtEntry_ *e = &s->entries[s->entry_count++];
-        e->fmt.cfFormat = CF_UNICODETEXT;
-        e->fmt.dwAspect = DVASPECT_CONTENT;
-        e->fmt.lindex = -1;
-        e->fmt.tymed = TYMED_HGLOBAL;
-        e->kind = LNV_W32D_TEXT_;
-    }
-    if (pl->file_count > 0u) {
-        LnvW32DragFmtEntry_ *e = &s->entries[s->entry_count++];
-        e->fmt.cfFormat = CF_HDROP;
-        e->fmt.dwAspect = DVASPECT_CONTENT;
-        e->fmt.lindex = -1;
-        e->fmt.tymed = TYMED_HGLOBAL;
-        e->kind = LNV_W32D_HDROP_;
-    }
+    if (pl->text_utf8 != NULL) lnv_w32d_add_entry_(s, CF_UNICODETEXT, LNV_W32_TEXT_, LNV_W32D_OF_TEXT_);
+    if (pl->file_count > 0u) lnv_w32d_add_entry_(s, CF_HDROP, LNV_W32_FILES_, LNV_W32D_OF_FILES_);
     for (i = 0u; i < pl->mime_count; ++i) {
-        const char *m = pl->mimes[i].canon_mime;
-        LnvW32DragFmtEntry_ *e;
-        if (lnv_platform_mime_is_plain_utf8_(m)) {
-            if (!has_text) {
-                has_text = true;
-                e = &s->entries[s->entry_count++];
-                e->fmt.cfFormat = CF_UNICODETEXT;
-                e->fmt.dwAspect = DVASPECT_CONTENT;
-                e->fmt.lindex = -1;
-                e->fmt.tymed = TYMED_HGLOBAL;
-                e->kind = LNV_W32D_TEXT_;
-                e->mime_index = i;
+        const LnvDragMimeItem_ *mi = &pl->mimes[i];
+        LnvW32Format_ fmts[LNV_W32_FORMATS_PER_TYPE_];
+        n = lnv_w32_formats_of_(mi->canon_mime, fmts);
+        for (k = 0u; k < n; ++k) {
+            LnvW32Kind_ kind = fmts[k].kind;
+            if (kind == LNV_W32_DIBV5_ || kind == LNV_W32_DIB_) {
+                /* Nobody makes CF_DIB from CF_DIBV5 in a drag, so there are both (41#16); the other way round nothing is gained. */
+                const char *why = NULL;
+                uint32_t head = 0u;
+                LnvResult br = lnv_clip_bmp_inspect_(mi->data, mi->size, &head, NULL, NULL, &why);
+                if (br != LNV_OK) {
+                    if (p != NULL) (void)lnv_platform_fail_(p, br, "lnv_platform_start_drag: image/bmp: %s", why);
+                    if (out_err != NULL) *out_err = br;
+                    lnv_w32d_shell_release_(s);
+                    return NULL;
+                }
+                if (kind == LNV_W32_DIBV5_ && head < 124u) continue;
+            } else if (kind == LNV_W32_FILES_) {
+                HGLOBAL hg = NULL;                                 /* only if the list has nothing else in it */
+                if (lnv_w32_encode_(pl->conv, kind, mi->data, mi->size, &hg, NULL) != LNV_OK) continue;
+                GlobalFree(hg);
+            } else if (kind == LNV_W32_HTML_ && pl->conv == NULL) {
+                continue;
             }
-        } else if (strcmp(m, "image/png") == 0) {
-            UINT cf = RegisterClipboardFormatA("PNG");
-            if (cf != 0u) {
-                e = &s->entries[s->entry_count++];
-                e->fmt.cfFormat = (CLIPFORMAT)cf;
-                e->fmt.dwAspect = DVASPECT_CONTENT;
-                e->fmt.lindex = -1;
-                e->fmt.tymed = TYMED_HGLOBAL;
-                e->kind = LNV_W32D_MIME_;
-                e->mime_index = i;
-            }
-        } else if (strcmp(m, "image/bmp") == 0) {
-            uint32_t bi_size = 0u;
-            size_t dib_prefix = 0u;
-            size_t bf_off_bits = 0u;
-            LnvResult br = lnv_drag_bmp_inspect_(p, pl->mimes[i].data, pl->mimes[i].size,
-                                                 "lnv_platform_start_drag", &bi_size,
-                                                 &dib_prefix, &bf_off_bits);
-            if (br != LNV_OK) {
-                if (out_err != NULL) *out_err = br;
-                lnv_w32d_shell_release_(s);
-                return NULL;
-            }
-            e = &s->entries[s->entry_count++];
-            e->fmt.cfFormat = (CLIPFORMAT)(bi_size >= 124u ? CF_DIBV5 : CF_DIB);
-            e->fmt.dwAspect = DVASPECT_CONTENT;
-            e->fmt.lindex = -1;
-            e->fmt.tymed = TYMED_HGLOBAL;
-            e->kind = LNV_W32D_MIME_BMP_DIB_;
-            e->mime_index = i;
-            e->bmp_bi_size = bi_size;
-            e->bmp_dib_prefix = dib_prefix;
-            e->bmp_off_bits = bf_off_bits;
-            /* DoDragDrop does not synthesize CF_DIB from CF_DIBV5; advertise both (41#16). */
-            if (bi_size >= 124u) {
-                e = &s->entries[s->entry_count++];
-                e->fmt.cfFormat = (CLIPFORMAT)CF_DIB;
-                e->fmt.dwAspect = DVASPECT_CONTENT;
-                e->fmt.lindex = -1;
-                e->fmt.tymed = TYMED_HGLOBAL;
-                e->kind = LNV_W32D_MIME_BMP_DIB40_;
-                e->mime_index = i;
-                e->bmp_bi_size = bi_size;
-                e->bmp_dib_prefix = dib_prefix;
-                e->bmp_off_bits = bf_off_bits;
-            }
-        } else {
-            UINT cf = RegisterClipboardFormatA(m);
-            if (cf != 0u) {
-                e = &s->entries[s->entry_count++];
-                e->fmt.cfFormat = (CLIPFORMAT)cf;
-                e->fmt.dwAspect = DVASPECT_CONTENT;
-                e->fmt.lindex = -1;
-                e->fmt.tymed = TYMED_HGLOBAL;
-                e->kind = LNV_W32D_MIME_;
-                e->mime_index = i;
-            }
+            lnv_w32d_add_entry_(s, fmts[k].id, kind, i);
         }
     }
     return s;

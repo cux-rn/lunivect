@@ -31,6 +31,7 @@ typedef struct LnvDragPayload_ {
     size_t preview_bytes;
     int32_t preview_hotspot_x_dip;
     int32_t preview_hotspot_y_dip;
+    const struct LnvClipConv_ *conv;   /* Windows: how HTML and files are written (clip_formats.h) */
 } LnvDragPayload_;
 
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
@@ -341,6 +342,8 @@ struct LnvPlatform {
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
     LnvVec clip_allocs;                /* LnvClipAllocRec_ */
+    const struct LnvClipConv_ *clip_conv; /* Windows: how HTML and files are read and written; NULL until a type is asked for */
+    void (*clip_wait)(uint32_t ms);    /* Windows: how to wait for the clipboard while we have an offer on it; NULL: just sleep */
     /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
     LnvSingleInstance *attached_si;
     LnvKeepAwake keep_awake;
@@ -414,8 +417,6 @@ void lnv_platform_app_menu_free_(LnvPlatform *p);
 bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
-LnvResult lnv_drag_bmp_inspect_(LnvPlatform *p, const uint8_t *data, size_t size, const char *fn,
-                                uint32_t *out_bi_size, size_t *out_dib_prefix, size_t *out_bf_off_bits);
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
@@ -610,9 +611,6 @@ void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_win32_system_prefs_take_dirty_(void *state);
 bool lnv_win32_system_prefs_take_locale_changed_(void *state);   /* WM_SETTINGCHANGE "intl", which SDL does not report */
 LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
-LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
-                                          const char *fn, uint32_t *out_bi_size,
-                                          size_t *out_prefix_size);
 #endif
 #if defined(__APPLE__)
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);

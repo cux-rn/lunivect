@@ -195,6 +195,7 @@ def cmake_sources(module, modules):
         items.append(("src/render2d/glyph.c", None))
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
+        items.append(("src/platform/win32_formats.c", "defined(_WIN32)"))
         items.append(("src/platform/clipboard_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/fs_watch_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/fs_watch_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))

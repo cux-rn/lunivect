@@ -1,0 +1,6 @@
+Version:0.9
+StartHTML:0000000105
+EndHTML:0000000192
+StartFragment:0000000151
+EndFragment:0000000159
+<html><head></head><body>a<!--StartFragment--><i>b</i><!--EndFragment-->c</body></html>
