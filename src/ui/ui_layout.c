@@ -110,6 +110,41 @@ static float lnv_lay_max_len_(LnvLength len, float avail, float font_size, float
     return v >= 0.0f ? v : 0.0f;
 }
 
+static bool lnv_lay_has_percent_(const LnvUiNode_ *n, bool horiz)
+{
+    const LnvUiHotLayout_ *const c = &n->layout_cache;
+    return horiz ? c->width.unit == LNV_UNIT_PERCENT || c->min_width.unit == LNV_UNIT_PERCENT || c->max_width.unit == LNV_UNIT_PERCENT
+                 : c->height.unit == LNV_UNIT_PERCENT || c->min_height.unit == LNV_UNIT_PERCENT || c->max_height.unit == LNV_UNIT_PERCENT;
+}
+
+static float lnv_lay_scale_(const LnvUi *ui)
+{
+    return ui->layout_active_scale > 0.0f ? ui->layout_active_scale : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
+}
+
+/* How much of `room` a measured child takes on one axis, with its margins. It was measured with nearly the same room, but
+ * the edges of the container are on whole pixels now: two children of 50% must not be wider than it. */
+static float lnv_lay_taken_(const LnvUi *ui, const LnvUiNode_ *n, bool horiz, float room)
+{
+    const LnvUiHotLayout_ *const c = &n->layout_cache;
+    const float measured = horiz ? n->layout.measured.size.x : n->layout.measured.size.y;
+    const float limit = horiz ? n->layout.last_constraints.max_width : n->layout.last_constraints.max_height;
+    const float margins = horiz ? c->margin.left + c->margin.right : c->margin.top + c->margin.bottom;
+    const float font_size = n->inherit_cache.font_size, scale = lnv_lay_scale_(ui);
+    const float base = fmaxf(0.0f, room - margins);
+    float size = 0.0f;
+    if (!lnv_lay_has_percent_(n, horiz) || !isfinite(limit)) return measured;
+    if (!lnv_lay_resolve_len_(horiz ? c->width : c->height, base, font_size, scale, &size)) {
+        size = measured - margins;
+        /* It was as small as it may be: then it is now, too. But only the edges may have moved: with less room it could be
+         * that its content does not get smaller, and there is still the room that it has been measured with. */
+        if (fabsf(room - limit) * scale < 2.0f && size <= lnv_lay_min_len_(horiz ? c->min_width : c->min_height, fmaxf(0.0f, limit - margins), font_size, scale)) size = 0.0f;
+    }
+    size = lnv_lay_clamp_(fmaxf(0.0f, size), lnv_lay_min_len_(horiz ? c->min_width : c->min_height, base, font_size, scale),
+                          lnv_lay_max_len_(horiz ? c->max_width : c->max_height, base, font_size, scale));
+    return size + margins;
+}
+
 static bool lnv_lay_is_rtl_mirror_(const LnvUiNode_ *n)
 {
     return n->layout_cache.direction == 2u && (n->layout_cache.flags & LNV_UI_HOT_FLAG_MIRROR) != 0u;
@@ -358,22 +393,25 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     return outer_m;
 }
 
-/* `stretch_is_center`: hAlign and vAlign = stretch, the default, put the node in the middle at its own size (the child of
+/* `percent_of`: the room that percentages in the size of the node are of. The slot can be smaller, because the container has
+ * made it as large as the node: then they are not taken of that again.
+ * `stretch_is_center`: hAlign and vAlign = stretch, the default, put the node in the middle at its own size (the child of
  * a Button). A node that is `fill`, or that nobody has measured, still takes all the room, and what does not fit still
  * starts at the edge. */
-static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin, bool stretch_is_center)
+static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 percent_of, LnvVec2 parent_win_origin,
+                                  bool stretch_is_center)
 {
     float scale = ui->layout_active_scale > 0.0f ? ui->layout_active_scale
                   : (ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f);
     float font_size = n->inherit_cache.font_size;
     LnvThickness m = n->layout_cache.margin;
-    float avail_x, avail_y, avail_w, avail_h;
+    float avail_x, avail_y, avail_w, avail_h, base_w, base_h;
     float min_w, max_w, min_h, max_h, def_w = 0.0f, def_h = 0.0f;
-    bool has_w, has_h;
+    bool has_w, has_h, clean;
     float desired_bw, desired_bh, bw, bh, lx, ly;
     float wx0, wy0, wx1, wy1, sx0, sy0, sx1, sy1;
     LnvThickness inset;
-    LnvRect content_rect;
+    LnvRect bounds, content_rect;
     LnvVec2 self_win_origin;
     const LnvUiClassEntry_ *cls;
     uint8_t ha = n->layout_cache.h_align;
@@ -396,11 +434,10 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     }
 
     /* Clean-subtree arrange skip (PR #85 review #5): since parent_win_origin is pixel-snapped and
-       window_bounds is summed on query, unchanged local slot_rect keeps exact pixel-snapped bounds! */
-    if (n->layout.has_arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u &&
-        lnv_lay_rect_eq_(slot_rect, n->layout.last_slot)) {
-        return;
-    }
+       window_bounds is summed on query, unchanged local slot_rect keeps exact pixel-snapped bounds!
+       What a percentage is of can have changed all the same, because of a sibling (KI-2090): then look at the result. */
+    clean = n->layout.has_arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u && lnv_lay_rect_eq_(slot_rect, n->layout.last_slot);
+    if (clean && !lnv_lay_has_percent_(n, true) && !lnv_lay_has_percent_(n, false)) return;
 
     if (center_w) ha = 2u;
     if (center_h) va = 2u;
@@ -410,13 +447,17 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     avail_w = fmaxf(0.0f, slot_rect.w - (m.left + m.right));
     avail_h = fmaxf(0.0f, slot_rect.h - (m.top + m.bottom));
 
-    min_w = lnv_lay_min_len_(n->layout_cache.min_width, avail_w, font_size, scale);
-    max_w = lnv_lay_max_len_(n->layout_cache.max_width, avail_w, font_size, scale);
-    min_h = lnv_lay_min_len_(n->layout_cache.min_height, avail_h, font_size, scale);
-    max_h = lnv_lay_max_len_(n->layout_cache.max_height, avail_h, font_size, scale);
+    /* Measured without a limit, a percentage was "auto" (RFC-0011 §5.2), and still is. */
+    base_w = n->layout.has_measured && !isfinite(n->layout.last_constraints.max_width) ? INFINITY : fmaxf(0.0f, percent_of.x - (m.left + m.right));
+    base_h = n->layout.has_measured && !isfinite(n->layout.last_constraints.max_height) ? INFINITY : fmaxf(0.0f, percent_of.y - (m.top + m.bottom));
 
-    has_w = lnv_lay_resolve_len_(n->layout_cache.width, avail_w, font_size, scale, &def_w);
-    has_h = lnv_lay_resolve_len_(n->layout_cache.height, avail_h, font_size, scale, &def_h);
+    min_w = lnv_lay_min_len_(n->layout_cache.min_width, base_w, font_size, scale);
+    max_w = lnv_lay_max_len_(n->layout_cache.max_width, base_w, font_size, scale);
+    min_h = lnv_lay_min_len_(n->layout_cache.min_height, base_h, font_size, scale);
+    max_h = lnv_lay_max_len_(n->layout_cache.max_height, base_h, font_size, scale);
+
+    has_w = lnv_lay_resolve_len_(n->layout_cache.width, base_w, font_size, scale, &def_w);
+    has_h = lnv_lay_resolve_len_(n->layout_cache.height, base_h, font_size, scale, &def_h);
 
     desired_bw = fmaxf(0.0f, n->layout.measured.size.x - (m.left + m.right));
     desired_bh = fmaxf(0.0f, n->layout.measured.size.y - (m.top + m.bottom));
@@ -463,7 +504,9 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     if (sx1 < sx0) sx1 = sx0;
     if (sy1 < sy0) sy1 = sy0;
 
-    n->layout.bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
+    bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
+    if (clean && lnv_lay_rect_eq_(bounds, n->layout.bounds)) return;
+    n->layout.bounds = bounds;
     n->layout.last_slot = slot_rect;
     n->layout.has_arranged = 1u;
     n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
@@ -496,7 +539,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
 
 static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 parent_win_origin)
 {
-    lnv_uilay_place_node_(ui, n, slot_rect, parent_win_origin, false);
+    lnv_uilay_place_node_(ui, n, slot_rect, lnv_vec2(slot_rect.w, slot_rect.h), parent_win_origin, false);
 }
 
 /* ==== 1 & 2. Row / Column Flex-Line Layout (RFC-0011 §5.3) =================================== */
@@ -504,6 +547,7 @@ static void lnv_uilay_arrange_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect,
 typedef struct LnvUiFlexItem_ {
     LnvNode node;
     float weight;                /* > 0 when main-axis unit is LNV_UNIT_FILL */
+    bool percent;                /* a percentage in the size on the main axis, and no weight */
     LnvMeasureResult m;
     float assigned_main;
     float assigned_cross;
@@ -524,6 +568,8 @@ static uint32_t lnv_lay_collect_flex_(LnvUi *ui, const LnvUiNode_ *parent, bool 
             it->node = ch;
             if (main_len.unit == LNV_UNIT_FILL) {
                 it->weight = main_len.value > 0.0f ? main_len.value : 1.0f;
+            } else {
+                it->percent = lnv_lay_has_percent_(cn, horiz);
             }
             count++;
         }
@@ -577,7 +623,13 @@ static LnvMeasureResult lnv_lay_flex_measure_(const LnvWidgetSelf *self, LnvCons
                 total_weight += it->weight;
             } else {
                 LnvNode cn_h = it->node;
-                LnvMeasureResult cm = lnv_widget_measure_child(self, cn_h, cc);
+                LnvConstraints ic = cc;
+                LnvMeasureResult cm;
+                if (it->percent) { /* of the whole container; without a limit there is nothing to take them of */
+                    if (horiz) ic.max_width = avail_main;
+                    else ic.max_height = avail_main;
+                }
+                cm = lnv_widget_measure_child(self, cn_h, ic);
                 if (ui->layout_error != LNV_OK) {
                     ui->layout_flex_scratch.count = base;
                     return out;
@@ -778,6 +830,9 @@ static void lnv_lay_flex_arrange_line_(const LnvWidgetSelf *self, size_t base, u
         float cp = line_cross_pos;
         float cs = line_cross_size;
         LnvRect r;
+        LnvVec2 percent_of = lnv_vec2(content_rect.w, content_rect.h);
+        if (it->weight > 0.0f && horiz) percent_of.x = cm; /* of its share */
+        else if (it->weight > 0.0f) percent_of.y = cm;
 
         if (cross_align == 0u) { /* stretch */
             cs = line_cross_size;
@@ -803,7 +858,7 @@ static void lnv_lay_flex_arrange_line_(const LnvWidgetSelf *self, size_t base, u
         } else {
             r = lnv_rect(content_rect.x + cp, content_rect.y + cursor, cs, cm);
         }
-        lnv_widget_arrange_child(self, cn_h, r);
+        lnv_uilay_arrange_child_(self, cn_h, r, percent_of, false);
         if (ui->layout_error != LNV_OK) return;
         cursor += cm + step_gap;
     }
@@ -839,7 +894,13 @@ static void lnv_lay_flex_arrange_(const LnvWidgetSelf *self, LnvRect content_rec
     for (i = 0u; i < count; ++i) {
         LnvUiFlexItem_ *it = LNV_VEC_AT(&ui->layout_flex_scratch, LnvUiFlexItem_, base + i);
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->node);
-        if (cn != NULL) it->m = cn->layout.measured;
+        if (cn == NULL) continue;
+        it->m = cn->layout.measured;
+        if (it->percent && horiz) it->m.size.x = lnv_lay_taken_(ui, cn, true, avail_main);
+        else if (it->percent) it->m.size.y = lnv_lay_taken_(ui, cn, false, avail_main);
+        /* Across, too: aligned by what it takes now (KI-2090). */
+        if (horiz && lnv_lay_has_percent_(cn, false)) it->m.size.y = fminf(lnv_lay_taken_(ui, cn, false, avail_cross), avail_cross);
+        if (!horiz && lnv_lay_has_percent_(cn, true)) it->m.size.x = fminf(lnv_lay_taken_(ui, cn, true, avail_cross), avail_cross);
     }
 
     if (!wrap) {
@@ -1182,20 +1243,26 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
             const LnvUiGridTrackCalc_ *rows = LNV_VEC_AT(&ui->layout_grid_tracks, LnvUiGridTrackCalc_, row_base);
             float cw = ce->col_span > 1u ? col_gap * (float)(ce->col_span - 1u) : 0.0f;
             float ch_s = ce->row_span > 1u ? row_gap * (float)(ce->row_span - 1u) : 0.0f;
-            bool has_star = false;
+            bool has_star = false, auto_w = false, auto_h = false;
             uint32_t k;
             LnvNode cn_h = ce->node;
             uint32_t c_row = ce->row, c_rspan = ce->row_span;
             for (k = ce->col; k < ce->col + ce->col_span; ++k) {
                 cw += cols[k].size;
                 if (cols[k].is_star) has_star = true;
+                if (cols[k].is_auto) auto_w = true;
             }
             for (k = ce->row; k < ce->row + ce->row_span; ++k) {
                 ch_s += rows[k].size;
                 if (rows[k].is_star) has_star = true;
+                if (rows[k].is_auto) auto_h = true;
             }
             if (has_star) {
+                const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cn_h);
                 LnvConstraints cc = {0.0f, isfinite(avail_w) ? cw : INFINITY, 0.0f, isfinite(avail_h) ? ch_s : INFINITY};
+                /* A percentage has made the track as large as it is: it is not taken of that again. */
+                if (auto_w && cn != NULL && lnv_lay_has_percent_(cn, true)) cc.max_width = avail_w;
+                if (auto_h && cn != NULL && lnv_lay_has_percent_(cn, false)) cc.max_height = avail_h;
                 LnvMeasureResult cm = lnv_widget_measure_child(self, cn_h, cc);
                 if (ui->layout_error != LNV_OK) goto cleanup;
                 LNV_VEC_AT(&ui->layout_grid_cells, LnvUiGridCell_, cell_base + i)->m = cm;
@@ -1228,7 +1295,15 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
             float w = (cols[last_c].pos + cols[last_c].size) - x;
             float h = (rows[last_r].pos + rows[last_r].size) - y;
             float ax = rtl_mirror ? (content_rect.x + content_rect.w - (x + w)) : (content_rect.x + x);
-            lnv_widget_arrange_child(self, cn_h, lnv_rect(ax, content_rect.y + y, w, h));
+            LnvVec2 percent_of = lnv_vec2(w, h); /* the cell; an "auto" track is as large as its cells, so there it is the grid */
+            uint32_t k;
+            for (k = ce->col; k <= last_c; ++k) {
+                if (cols[k].is_auto) percent_of.x = avail_w;
+            }
+            for (k = ce->row; k <= last_r; ++k) {
+                if (rows[k].is_auto) percent_of.y = avail_h;
+            }
+            lnv_uilay_arrange_child_(self, cn_h, lnv_rect(ax, content_rect.y + y, w, h), percent_of, false);
             if (ui->layout_error != LNV_OK) goto cleanup;
         }
     } else if (out_res != NULL) {
@@ -1353,13 +1428,13 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
                 cw = fmaxf(0.0f, r.w - lv - rv);
             } else if (has_l) {
                 cx = r.x + lv;
-                cw = cn->layout.measured.size.x;
+                cw = lnv_lay_taken_(ui, cn, true, r.w);
             } else if (has_r) {
-                cw = cn->layout.measured.size.x;
+                cw = lnv_lay_taken_(ui, cn, true, r.w);
                 cx = r.x + r.w - rv - cw;
             } else {
                 cx = r.x;
-                cw = cn->layout.measured.size.x;
+                cw = lnv_lay_taken_(ui, cn, true, r.w);
             }
 
             if (has_t && has_b) {
@@ -1367,16 +1442,18 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
                 ch_s = fmaxf(0.0f, r.h - tv - bv);
             } else if (has_t) {
                 cy = r.y + tv;
-                ch_s = cn->layout.measured.size.y;
+                ch_s = lnv_lay_taken_(ui, cn, false, r.h);
             } else if (has_b) {
-                ch_s = cn->layout.measured.size.y;
+                ch_s = lnv_lay_taken_(ui, cn, false, r.h);
                 cy = r.y + r.h - bv - ch_s;
             } else {
                 cy = r.y;
-                ch_s = cn->layout.measured.size.y;
+                ch_s = lnv_lay_taken_(ui, cn, false, r.h);
             }
 
-            lnv_widget_arrange_child(self, ch, lnv_rect(cx, cy, cw, ch_s));
+            /* Between two edges that are given there is that much room; else it is that of the container. */
+            lnv_uilay_arrange_child_(self, ch, lnv_rect(cx, cy, cw, ch_s),
+                                     lnv_vec2(has_l && has_r ? cw : r.w, has_t && has_b ? ch_s : r.h), false);
         }
         ch = cn->next_sibling;
     }
@@ -1469,25 +1546,25 @@ static void lnv_dock_arrange_(const LnvWidgetSelf *self, LnvRect r)
                 else if (side == 2u) side = 0u;
             }
             if (side == 0u) { /* left */
-                float cw = fminf(cn->layout.measured.size.x, rw);
+                float cw = fminf(lnv_lay_taken_(ui, cn, true, rw), rw);
                 slot = lnv_rect(left, top, cw, rh);
                 left += cw;
             } else if (side == 1u) { /* top */
-                float ch_s = fminf(cn->layout.measured.size.y, rh);
+                float ch_s = fminf(lnv_lay_taken_(ui, cn, false, rh), rh);
                 slot = lnv_rect(left, top, rw, ch_s);
                 top += ch_s;
             } else if (side == 2u) { /* right */
-                float cw = fminf(cn->layout.measured.size.x, rw);
+                float cw = fminf(lnv_lay_taken_(ui, cn, true, rw), rw);
                 slot = lnv_rect(right - cw, top, cw, rh);
                 right -= cw;
             } else if (side == 3u) { /* bottom */
-                float ch_s = fminf(cn->layout.measured.size.y, rh);
+                float ch_s = fminf(lnv_lay_taken_(ui, cn, false, rh), rh);
                 slot = lnv_rect(left, bottom - ch_s, rw, ch_s);
                 bottom -= ch_s;
             } else { /* fill */
                 slot = lnv_rect(left, top, rw, rh);
             }
-            lnv_widget_arrange_child(self, ch, slot);
+            lnv_uilay_arrange_child_(self, ch, slot, lnv_vec2(rw, rh), false); /* of the room that was left */
         }
         ch = cn->next_sibling;
     }
@@ -2277,7 +2354,7 @@ LnvMeasureResult lnv_widget_measure_child(const LnvWidgetSelf *self, LnvNode chi
     return lnv_uilay_measure_node_(self->ui, cn, c);
 }
 
-void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, bool stretch_is_center)
+void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, LnvVec2 percent_of, bool stretch_is_center)
 {
     LnvUiNode_ *cn;
     if (self == NULL || self->ui == NULL) return;
@@ -2287,12 +2364,12 @@ void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect 
     }
     cn = lnv_ui_get_node_(self->ui, child);
     if (cn == NULL || cn->parent.id != self->node.id) return;
-    lnv_uilay_place_node_(self->ui, cn, rect, self->ui->layout_parent_origin, stretch_is_center);
+    lnv_uilay_place_node_(self->ui, cn, rect, percent_of, self->ui->layout_parent_origin, stretch_is_center);
 }
 
 void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect rect)
 {
-    lnv_uilay_arrange_child_(self, child, rect, false);
+    lnv_uilay_arrange_child_(self, child, rect, lnv_vec2(rect.w, rect.h), false);
 }
 
 LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offset, bool animate)

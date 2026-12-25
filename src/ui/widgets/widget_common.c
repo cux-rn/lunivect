@@ -247,7 +247,8 @@ void lnv_w_arrange_single_child_(const LnvWidgetSelf *self, LnvRect content_rect
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     /* All of the room, also for a child that will be smaller: its percentages are of that, as when it was measured. */
-    if (n != NULL) lnv_uilay_arrange_child_(self, n->first_child, content_rect, center_if_smaller);
+    if (n == NULL) return;
+    lnv_uilay_arrange_child_(self, n->first_child, content_rect, lnv_vec2(content_rect.w, content_rect.h), center_if_smaller);
 }
 
 /* ==== Cached LnvTextLayout Builder =========================================================== */
