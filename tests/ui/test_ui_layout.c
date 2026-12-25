@@ -2233,6 +2233,7 @@ static void test_grid_fill_limits(void)
         {300.0f, 0.0f, {1.0f, 1.0f, 1.0f}, {0.0f, 200.0f, 0.0f}, {50.0f, 0.0f, 0.0f}, {50.0f, 200.0f, 50.0f}},
         {320.0f, 10.0f, {1.0f, 1.0f, 1.0f}, {0.0f, 130.0f, 0.0f}, {20.0f, 0.0f, 0.0f}, {20.0f, 140.0f, 140.0f}}, /* 100 each at first */
         {300.0f, 0.0f, {1.0f, 1.0f, 1.0f}, {160.0f, 80.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {160.0f, 80.0f, 60.0f}}, /* the second only after the first */
+        {300.0f, 0.0f, {1.0f, 1.0f, 1.0f}, {0.0f, 200.0f, 0.0f}, {90.0f, 0.0f, 0.0f}, {50.0f, 200.0f, 50.0f}}, /* 100 is too much for the first, 50 not */
         {300.0f, 0.0f, {1.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {50.0f, 70.0f, 0.0f}, {50.0f, 70.0f, 0.0f}}, /* none is left that could */
         {100.0f, 0.0f, {1.0f, 1.0f, 0.0f}, {80.0f, 70.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {80.0f, 70.0f, 0.0f}}, /* too large in any case */
     };
@@ -2310,6 +2311,21 @@ static void test_grid_span_limits(void)
     grid_step(&f); /* 12, 25 and 0; 83 more: 41.5 for each of two, but only 40 in the third */
     LNV_CHECK_NEAR(lnv_node_bounds(f.ui, a).w, 12.0f, 0.0f);
     LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 68.0f, 0.0f);
+    { /* A "fill" track counts too where there is no limit. */
+        LnvNode around;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &around) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), around));
+        LNV_CHECK_OK(lnv_node_detach(f.ui, f.box));
+        LNV_CHECK_OK(lnv_node_append(f.ui, around, f.box));
+        LNV_CHECK_OK(lnv_node_clear(f.ui, f.box, LNV_PROP_WIDTH));
+        t[0] = track_of(TR_FILL, 12.0f);
+        t[1] = track_of(TR_AUTO, INFINITY);
+        pct_tracks(&f, LNV_PROP_COLUMNS, t, 2u);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length_dp(12.0f)));
+        grid_step(&f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).x, 12.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 108.0f, 0.0f);
+    }
     one_close(&f);
 }
 
