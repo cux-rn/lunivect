@@ -1324,6 +1324,92 @@ static void test_tp_lines_in_node(void)
     }
 }
 
+/* ---- In the cells of a table ---- */
+
+typedef struct TpTable_ {
+    LnvListModel model;
+    LnvNode cell[3];
+    LnvPropId limit;   /* 0, or a size of the text that is a percentage of the cell */
+} TpTable_;
+
+static uint32_t tp_table_count_(const LnvListModel *m) { LNV_UNUSED(m); return 1u; }
+static LnvResult tp_table_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(m); LNV_UNUSED(fn); LNV_UNUSED(user);
+    *out_token = 1u;
+    return LNV_OK;
+}
+static void tp_table_unsubscribe_(LnvListModel *m, uint64_t token) { LNV_UNUSED(m); LNV_UNUSED(token); }
+static LnvResult tp_table_create_(LnvUi *ui, uint32_t column, void *user, LnvNode *out)
+{
+    TpTable_ *const t = (TpTable_ *)user;
+    static const LnvTextAlign aligns[] = {LNV_TEXT_ALIGN_START, LNV_TEXT_ALIGN_CENTER, LNV_TEXT_ALIGN_END};
+    LnvResult r = lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+    if (r != LNV_OK) return r;
+    LNV_CHECK_OK(lnv_node_set_string(ui, *out, LNV_PROP_TEXT, "0000"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, *out, LNV_PROP_TEXT_ALIGN, aligns[column]));
+    if (t->limit != 0u) {
+        LNV_CHECK_OK(lnv_node_set_length(ui, *out, t->limit, lnv_length(t->limit == LNV_PROP_MIN_WIDTH ? 60.0f : 80.0f, LNV_UNIT_PERCENT)));
+    }
+    t->cell[column] = *out;
+    return LNV_OK;
+}
+static void tp_table_bind_(LnvUi *ui, LnvNode n, const LnvListModel *m, uint32_t row, uint32_t col, void *user)
+{
+    LNV_UNUSED(ui); LNV_UNUSED(n); LNV_UNUSED(m); LNV_UNUSED(row); LNV_UNUSED(col); LNV_UNUSED(user);
+}
+
+static void test_tp_lines_in_table(void)
+{
+    static const LnvPropId limits[] = {0u, LNV_PROP_MIN_WIDTH, LNV_PROP_MAX_WIDTH};
+    static const LnvTextAlign aligns[] = {LNV_TEXT_ALIGN_START, LNV_TEXT_ALIGN_CENTER, LNV_TEXT_ALIGN_END};
+    size_t k, c;
+    int rtl;
+    for (k = 0u; k < LNV_ARRAY_COUNT(limits); ++k) {
+        for (rtl = 0; rtl < 2; ++rtl) {
+            LnvListModelVtbl vt;
+            LnvTableCellDelegate dg = lnv_table_cell_delegate_default();
+            LnvTableColumnDesc cols[3];
+            TpTable_ t;
+            TpEnv_ e;
+            LnvNode view;
+            memset(&vt, 0, sizeof(vt));
+            memset(&t, 0, sizeof(t));
+            vt.size = (uint32_t)sizeof(vt);
+            vt.count = tp_table_count_;
+            vt.subscribe = tp_table_subscribe_;
+            vt.unsubscribe = tp_table_unsubscribe_;
+            t.model.vtbl = &vt;
+            t.limit = limits[k];
+            LNV_REQUIRE(tp_init_(&e, true));
+            view = tp_add_(&e, LNV_WIDGET_TABLE_VIEW, 0u, NULL);
+            tp_size_(&e, view, 400.0f, 200.0f);
+            if (rtl != 0) LNV_CHECK_OK(lnv_node_set_enum(e.ui, view, LNV_PROP_DIRECTION, 2u));
+            for (c = 0u; c < 3u; ++c) {
+                cols[c] = lnv_table_column_desc_default();
+                cols[c].column_id = (uint32_t)c;
+                cols[c].title_utf8 = "0";
+                cols[c].width_dip = 116.0f;
+                cols[c].align = aligns[c];
+            }
+            dg.create_cell = tp_table_create_;
+            dg.bind_cell = tp_table_bind_;
+            dg.user = &t;
+            LNV_CHECK_OK(lnv_table_view_set_columns(e.ui, view, cols, 3u));
+            LNV_CHECK_OK(lnv_table_view_set_delegate(e.ui, view, &dg));
+            LNV_CHECK_OK(lnv_table_view_set_model(e.ui, view, &t.model));
+            tp_pump_(&e);
+            tp_pump_(&e);
+            for (c = 0u; c < 3u; ++c) {
+                LNV_REQUIRE(t.cell[c].id != 0u);
+                tp_check_lines_(&e, t.cell[c], aligns[c], rtl != 0, limits[k] == 0u ? "cell" : limits[k] == LNV_PROP_MIN_WIDTH ? "cell, least" : "cell, largest", __LINE__);
+            }
+            LNV_CHECK_NEAR(lnv_node_bounds(e.ui, t.cell[1]).w, limits[k] == LNV_PROP_MIN_WIDTH ? 60.0f : 26.0f, 1.0f);
+            tp_done_(&e);
+        }
+    }
+}
+
 /* The text breaks and is cut off where the same text at the left is, however large it is. */
 static void test_tp_lines_same_breaks(void)
 {
@@ -2029,6 +2115,7 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.table_full", test_tp_table_full},
     {"ui.text.extreme_spacing", test_tp_extreme_spacing},
     {"ui.text.lines_in_node", test_tp_lines_in_node},
+    {"ui.text.lines_in_table", test_tp_lines_in_table},
     {"ui.text.lines_same_breaks", test_tp_lines_same_breaks},
     {"ui.text.lines_cost", test_tp_lines_cost},
     {"ui.text.drawn_in_node", test_tp_drawn_in_node},

@@ -1164,11 +1164,6 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                             bool align_right =
                                 (align == LNV_TEXT_ALIGN_RIGHT) ||
                                 (!is_rtl && align == LNV_TEXT_ALIGN_END);
-                            if (is_rtl && !lnv_uilay_has_percent_(cn, true)) { /* a percentage is of all of `inner_w` */
-                                LnvConstraints tight_c = {0.0f, cell_w, 0.0f, row_h};
-                                cn = lnv_ui_get_node_(self->ui, cell);
-                                if (cn != NULL) (void)lnv_uilay_measure_node_ext_(self->ui, cn, tight_c);
-                            }
                             if (align == LNV_TEXT_ALIGN_CENTER) {
                                 inner_x = cx + cell_pad + floorf((inner_w - cell_w) * 0.5f);
                             } else if (align_right) {
