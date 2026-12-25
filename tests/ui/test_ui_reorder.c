@@ -3264,6 +3264,90 @@ static void test_control_in_a_row(void)
     }
 }
 
+/* Which row the first one is afterwards, also if they are dropped between rows that move as well. */
+static void test_new_row(void)
+{
+    struct {
+        LnvUiDragRanges_ head; /* the ranges are behind it */
+        LnvListRange ranges[2];
+    } block;
+    static const uint32_t want[] = { 0u, 1u, 2u, 2u, 2u, 2u, 3u, 4u, 4u, 5u };
+    LnvUiDragPayload_ p;
+    LnvDropPlace place;
+    uint32_t i;
+    memset(&p, 0, sizeof(p));
+    memset(&place, 0, sizeof(place));
+    memset(&block, 0, sizeof(block));
+    block.head.range_count = 2u;
+    block.ranges[0].first = 2u;
+    block.ranges[0].count = 3u;
+    block.ranges[1].first = 7u;
+    block.ranges[1].count = 1u;
+    p.ranges = &block.head;
+    for (i = 0u; i < sizeof(want) / sizeof(want[0]); ++i) {
+        place.index = i;
+        LNV_CHECK_EQ_U64(lnv_uidrag_new_row_(NULL, NULL, &p, &place), want[i]);
+    }
+}
+
+/* canReorder is known to a class that an application derives from one of these, but nothing moves in it: only these classes themselves
+ * tell their rows. Keys go on to others then, and nothing is offered to a screen reader that would not work. */
+static void test_derived_classes(void)
+{
+    static const char *const bases[RL_ALL_KINDS] = { "ListView", "TableView", "ListView", "ListView", "ListView", "TreeView", "TabView" };
+    static const LnvKey keys[] = { LNV_KEY_UP, LNV_KEY_DOWN, LNV_KEY_LEFT, LNV_KEY_RIGHT };
+    int kind;
+    for (kind = 0; kind < RL_ALL_KINDS; ++kind) {
+        LnvWidgetClassDesc d;
+        LnvWidgetClassId id = 0u;
+        LnvSemanticInfo info;
+        RlUi f;
+        LnvNode mine = { 0u }, page = { 0u };
+        size_t i;
+        if (!rl_open(&f, (RlKind)kind, 5u)) return;
+        memset(&d, 0, sizeof(d));
+        d.size = (uint32_t)sizeof(d);
+        d.name = "Mine";
+        d.content = LNV_CONTENT_MULTIPLE;
+        d.base = bases[kind];
+        d.focusable = true;
+        d.state_size = 65536u; /* that of the base goes in there; nothing says how much it is (KI-329) */
+        d.state_align = 16u;
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+        LNV_CHECK_OK(lnv_node_create(f.ui, id, &mine));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, mine, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, mine, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, mine, LNV_PROP_CAN_REORDER, true));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.slot, mine));
+        if (kind == RL_TABS) {
+            LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &page));
+            LNV_CHECK_OK(lnv_node_append(f.ui, mine, page));
+        }
+        rl_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, mine, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.board, LNV_UI_EVENT_KEY_DOWN, 0u, rl_count_keys, &f, NULL));
+        f.len = 0u;
+        for (i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i) rl_key(&f, keys[i], LNV_MOD_ALT);
+        rl_down(&f, lnv_vec2(320.0f, 16.0f), 0u);
+        rl_to(&f, lnv_vec2(350.0f, 30.0f));
+        LNV_CHECK(!rl_dragging(&f));
+        rl_up(&f, lnv_vec2(350.0f, 30.0f));
+        LNV_CHECK_EQ_INT(lnv_ui_move_selected(f.ui, mine, 1), LNV_ERR_INVALID_ARGUMENT);
+        memset(&info, 0, sizeof(info));
+        info.size = (uint32_t)sizeof(info);
+        if (kind == RL_TABS && lnv_ui_semantic_info(f.ui, lnv_semantic_id_virtual(mine, 1u), &info) == LNV_OK) {
+            LNV_CHECK_EQ_U64(info.base.actions & (LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD), 0u);
+        }
+        LNV_CHECK_EQ_U64(f.drops, 0u);
+        LNV_CHECK_EQ_U64(f.keys, kind == RL_TABS ? 2u : 4u); /* tabs change with two of them, as without canReorder */
+        rl_close(&f);
+        if (lnv_test_current_failed()) {
+            printf("kind %d\n", kind);
+            return;
+        }
+    }
+}
+
 /* What is in the page of a TabView is no tab, but belongs to the row that the TabView is in. */
 static void test_tab_view_in_a_row(void)
 {
@@ -5914,6 +5998,8 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.list_in_a_row", test_list_in_a_row},
     {"ui.reorder.control_in_a_row", test_control_in_a_row},
     {"ui.reorder.tab_view_in_a_row", test_tab_view_in_a_row},
+    {"ui.reorder.derived_classes", test_derived_classes},
+    {"ui.reorder.new_row", test_new_row},
     {"ui.reorder.reports_that_do_not_fit", test_reports_that_do_not_fit},
     {"ui.reorder.model_never_rests", test_model_never_rests},
     {"ui.reorder.row_goes_while_it_is_lifted", test_row_goes_while_it_is_lifted},

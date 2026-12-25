@@ -845,6 +845,10 @@ static void test_tabs_drag(void)
     LNV_CHECK(tb_dragging(&f));
     TB_EXPECT(&f, "prepare(A) over(0<A A)");
     TB_DRAWN(&f, 9.0f, 64.0f, 128.0f);
+    lnv_ui_get_node_(f.ui, f.tabs)->dirty = 0u; /* as if it had been drawn */
+    tb_to(&f, 32.0f, 16.0f);
+    LNV_CHECK((lnv_ui_get_node_(f.ui, f.tabs)->dirty & LNV_UI_DIRTY_RENDER) != 0u); /* it goes along with every move */
+    f.len = 0u;
     tb_to(&f, 60.0f, 16.0f); /* the tab is at 40 now, which is nearer to 64 than to 0 */
     TB_EXPECT(&f, "over(2<C A)");
     TB_DRAWN(&f, 40.0f, 0.0f, 128.0f);
@@ -1267,6 +1271,7 @@ static void test_tabs_scroll_at_the_edges(void)
                 else LNV_CHECK_NEAR(up.x, mirrored ? 24.0f : 276.0f - TB_TAB, 0.01f);
             }
             LNV_CHECK_EQ_U64(f.place.index, 10u);
+            LNV_CHECK(!lnv_uidrag_get_(f.ui)->scrolling); /* there is no more, so no more frames for it */
             now = vertical ? tb_drawn(&f, 9u).y + TB_BAR : mirrored ? tb_drawn(&f, 9u).x : tb_drawn(&f, 9u).x + TB_TAB;
             LNV_CHECK_NEAR(now, vertical ? 176.0f - TB_BAR : mirrored ? 24.0f + TB_TAB : 276.0f - TB_TAB, 0.01f); /* beside it */
             f.len = 0u;
@@ -1595,6 +1600,16 @@ static void test_tabs_end_stays_the_end(void)
     tb_up(&f, 184.0f, 16.0f);
     TB_EXPECT(&f, "over(3 A) drop(4 A) 0>3 BCFa finish(move)");
     TB_IS(&f, "BCFa");
+    tb_close(&f);
+    /* And one that goes then takes the place along. */
+    if (!tb_open_drag(&f, "aBCD")) return;
+    tb_lift(&f, 'A', 0u);
+    tb_to(&f, 148.0f, 16.0f);
+    f.len = 0u;
+    f.hook[TB_IN_OVER] = tb_do_destroy_b;
+    tb_up(&f, 149.0f, 16.0f);
+    TB_EXPECT(&f, "over(3<D A) drop(2<D A) 0>1 CaD finish(move)");
+    TB_IS(&f, "CaD");
     tb_close(&f);
 }
 

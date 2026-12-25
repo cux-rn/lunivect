@@ -1191,12 +1191,7 @@ static uint32_t lnv_wtab_drag_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 
 
 static uint32_t lnv_wtab_drag_of_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode node)
 {
-    const LnvUiNode_ *c;
-    uint32_t guard = 0u;
-    while ((c = lnv_ui_get_node_(ui, node)) != NULL && c->parent.id != n->self_handle.id && guard++ <= LNV_UI_MAX_DEPTH) {
-        node = c->parent;
-    }
-    return (uint32_t)lnv_wtab_index_of_(ui, n, node); /* -1 is LNV_LIST_NO_INDEX */
+    return (uint32_t)lnv_wtab_index_of_(ui, n, node); /* -1 is LNV_LIST_NO_INDEX; what is in a page is on no tab */
 }
 
 static LnvRect lnv_wtab_drag_rect_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)

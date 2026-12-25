@@ -2944,7 +2944,8 @@ bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_CAN_REORDER);
     LnvValue v;
-    if (p == NULL || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
+    /* A class derived from one of these controls has the property as well, but tells nobody about its rows. */
+    if (p == NULL || n->widget_id >= LNV_UI_CUSTOM_ID_FIRST || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
     (void)lnv_uiprop_eval_(ui, n, p, &v);
     if (v.type != LNV_VALUE_BOOL || !v.u.b) return false;
     if (ui->drag != NULL) return true;
