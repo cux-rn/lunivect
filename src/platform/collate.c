@@ -246,14 +246,14 @@ static int coll_compare_(const LnvCollator *c, LnvStr a, LnvStr b)
 #else
 
 typedef struct CollKey_ {
-    char small[512];
-    char *data;      /* `small`, or a block of `cap` bytes */
+    char room[512];  /* not "small": Windows defines that word */
+    char *data;      /* `room`, or a block of `cap` bytes */
     size_t len, cap;
 } CollKey_;
 
 static bool coll_key_make_(const LnvCollator *c, void *env, LnvStr s, CollKey_ *k)
 {
-    LnvResult r = coll_key_(c, env, s, k->small, sizeof(k->small), &k->len);
+    LnvResult r = coll_key_(c, env, s, k->room, sizeof(k->room), &k->len);
     if (r == LNV_ERR_LIMIT_EXCEEDED) {
         const size_t cap = k->len + 1u;
         char *const block = (char *)lnv_alloc(c->allocator, cap, 1u);
@@ -278,8 +278,8 @@ static int coll_compare_(const LnvCollator *c, LnvStr a, LnvStr b)
     void *env = NULL;
     bool attached = false;
     int r = 0;
-    x.data = x.small;
-    y.data = y.small;
+    x.data = x.room;
+    y.data = y.room;
     x.len = x.cap = y.len = y.cap = 0u;
     if (!coll_enter_(c, &env, &attached)) return 0;
     if (coll_key_make_(c, env, a, &x) && coll_key_make_(c, env, b, &y)) r = coll_keys_(x.data, x.len, y.data, y.len);
