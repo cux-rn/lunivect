@@ -76,7 +76,7 @@
 
 - **Windows（MSVC）**：Debug 的 `all` 编过；Debug 的 `ui.` 883 个、`layout.` 82 个、`transfer.` 5 个、`app.player_demo.functional`，D3D11、D3D12 的 `ui_` 图各 45 张，0 个失败。 Release 编了例子、`player-demo` 和 `lnv_ui_tests`，`ui.` 883 个，0 个失败。
 - **Linux（Clang，ASan+UBSan+LSan）**：`ui.` 883 个、`layout.` 82 个、`transfer.` 5 个、`platform.host.` 44 个、`app.player_demo.functional`、Vulkan 和 GLES3 的拖动与换位置的图、合并成一个文件的版本，0 个失败；虚拟显示上的 3 个 `conformance.app.*` 通过。
-- **GCC 发布配置**：整个编过（没有警告，含合并成一个文件的版本和 C++ 检查）；`ui.` 883 个、`layout.` 82 个、`transfer.` 5 个、`app.player_demo.functional`，0 个失败。
+- **GCC 发布配置**：整个编过（没有警告，含合并成一个文件的版本和 C++ 检查）；`ui.` 882 个（最后加的 `ui.semantics.ex.given_name_wins` 没有用 GCC 编过）、`layout.` 82 个、`transfer.` 5 个、`app.player_demo.functional`，0 个失败。
 - **其他编译器**：改过的 `src` 用 NDK clang 按 C17（有、没有 `LNV_DEBUG`）和 C++17 检查过；改过的 43 个 C 文件用 clang-cl 按真实构建的参数检查过。
 - **fuzz**：`ui_drop_input`、`drop_uri_list`、`drop_types` 各 180 秒，没有发现。这一项在并入 #488 之前跑的，审查后没有重跑。
 - `check_repo.py`、`check_abi.py --check`、`known_issues.py check`、`check_registered_tests.py` 通过。
