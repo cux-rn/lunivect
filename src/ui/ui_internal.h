@@ -1408,6 +1408,7 @@ typedef struct LnvUiTextShown_ {
     const LnvTextLayout *layout;
 } LnvUiTextShown_;
 bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out);
+float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line); /* in the content box of the Text */
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);
 

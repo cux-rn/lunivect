@@ -385,6 +385,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->line_height = p->line_height;
     tc->max_width = norm_max_w;
     tc->text_key = text_key;
+    tc->align_w = 0.0f;
     tc->measured_w = 0.0f;
     tc->measured_h = 0.0f;
     tc->baseline = NAN;
@@ -448,6 +449,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         }
         if (tc->layout != NULL) {
             lnv_text_layout_metrics(tc->layout, &tm);
+            tc->align_w = ld.max_width > 0.0f ? ld.max_width : tm.width;
             tc->measured_w = tm.width;
             tc->measured_h = tm.height;
             tc->baseline = tm.first_baseline;
@@ -489,13 +491,30 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
 
 bool lnv_w_text_too_large_(const LnvUi *ui, const LnvUiTextCache_ *tc, LnvRect room)
 {
-    const float scale = ui->frame.content_scale > 0.0f ? ui->frame.content_scale : 1.0f;
+    const LnvNode no_node = {0u};
+    const float scale = lnv_ui_effective_content_scale_(ui, no_node); /* of the window that is drawn */
     const float pixel = 1.0f / scale + 0.05f; /* and what the measured size itself was rounded by */
     return tc->measured_w > room.w + pixel || tc->measured_h > room.h + pixel;
 }
 
-void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
-                            LnvRect clip_rect, bool should_clip, LnvColor8 color)
+float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float width)
+{
+    LnvTextLine ln;
+    float part; /* of the room beside the line, how much is at its left */
+    if (!lnv_text_layout_line(tc->layout, line, &ln)) return 0.0f;
+    switch (tc->align) {
+    case 1u: part = 0.5f; break;
+    case 2u: part = ln.rtl ? 0.0f : 1.0f; break;
+    case 3u: part = 0.0f; break;
+    case 4u: part = 1.0f; break;
+    default: part = ln.rtl ? 1.0f : 0.0f; break;
+    }
+    return (fmaxf(width, tc->measured_w) - tc->align_w) * part; /* what is too long begins at the left */
+}
+
+/* `width`: as in lnv_w_text_line_shift_, or less than 0 to leave the lines where the layout has them. */
+static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin, LnvRect clip_rect,
+                             bool should_clip, LnvColor8 color, float width)
 {
     LnvTextEngine *engine;
     uint32_t run_count, dec_count, i;
@@ -512,11 +531,13 @@ void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ 
     for (i = 0u; i < run_count; ++i) {
         LnvGlyphRun run;
         if (lnv_text_layout_run(tc->layout, i, &run)) {
+            const float shift = width >= 0.0f ? lnv_w_text_line_shift_(tc, run.line, width) : 0.0f;
             run.color = color;
-            lnv_canvas_draw_glyph_run(canvas, engine, &run, origin);
+            lnv_canvas_draw_glyph_run(canvas, engine, &run, lnv_vec2(origin.x + shift, origin.y));
         }
     }
 
+    /* Which line one of these belongs to is not known. lnv_w_text_style_ asks for none. */
     dec_count = lnv_text_layout_decoration_count(tc->layout);
     if (dec_count > 0u) {
         LnvNode no_node = {0u};
@@ -562,6 +583,17 @@ void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ 
     if (should_clip) {
         lnv_canvas_pop(canvas);
     }
+}
+
+void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                            LnvRect clip_rect, bool should_clip, LnvColor8 color)
+{
+    lnv_w_text_draw_(ui, canvas, tc, origin, clip_rect, should_clip, color, -1.0f);
+}
+
+void lnv_w_text_cache_draw_in_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color)
+{
+    lnv_w_text_draw_(ui, canvas, tc, lnv_vec2(box.x, box.y), box, lnv_w_text_too_large_(ui, tc, box), color, box.w);
 }
 
 /* ==== Crisp Vector Icon Renderer ============================================================= */
