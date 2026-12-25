@@ -909,7 +909,7 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 
 不用界面的程序是 0。
 
-检查：和 `check_drag_zero_link.py` 一样读链接映射，`hello-ui` 和 `layout-demo` 里不能出现 `lnv_date_`、`lnv_platform_date_style`、五个控件的内部函数和 `lnv_font_family_list_`。
+检查：和 `check_drag_zero_link.py` 一样读链接映射，`hello-ui` 和 `layout-demo` 里不能出现 `lnv_date_`、`lnv_platform_date_style`、五个控件的内部函数和 `lnv_font_family_list_`。例外：读 `.lnvl` 的程序（`layout-demo`）要检查布局里写的日期，所以有 Core 的 `lnv_date_time_parse`、`lnv_date_is_valid`、`lnv_date_days_in_month` 三个函数，它们不带别的。
 
 ## 12. 不做的，和以后能加的
 

@@ -44,6 +44,15 @@ class TestCheckDragZeroLink(unittest.TestCase):
         for name in ("lnv_app_set_date_language_x", "lnv_update_", "xlnv_date_is_valid"):   # not these
             self.assertEqual(guard.check(MSVC + MSVC_DATE.replace("lnv_platform_date_style", name), False), [], name)
 
+    def test_reads_layouts(self):
+        for name in ("lnv_date_time_parse", "lnv_date_is_valid", "lnv_date_days_in_month"):
+            text = MSVC + MSVC_DATE.replace("lnv_platform_date_style", name)
+            self.assertEqual(guard.check(text, False, True), [], name)
+            self.assertEqual(len(guard.check(text, False)), 1, name)
+            text += MSVC_DATE.replace("lnv_platform_date_style", "lnv_date_time_format")   # that is a control
+            self.assertEqual(guard.check(text, False, True), ["choosing dates is linked into a program that does not use it: lnv_date_time_format"], name)
+        self.assertEqual(len(guard.check(MSVC + MSVC_DATE + MSVC_DRAG, False, True)), 2)
+
     def test_wrong_map(self):
         for present in (False, True):
             self.assertEqual(len(guard.check("", present)), 1)
