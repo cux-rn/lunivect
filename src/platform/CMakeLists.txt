@@ -11,6 +11,7 @@ set(LNV_PLATFORM_SOURCES
     drag_out.c
     app_menu.c
     media_controls.c
+    hotkeys.c
     single_instance.c
     clipboard_bmp.c
     fs_watch.c
@@ -36,11 +37,11 @@ endif()
 if(TARGET SDL3::SDL3-static)
     list(APPEND LNV_PLATFORM_SOURCES backend_sdl3.c)
     if(WIN32)
-        list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c)
+        list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c hotkeys_win32.c)
     elseif(APPLE)
-        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m)
+        list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m hotkeys_macos.c)
     elseif(UNIX AND NOT ANDROID)
-        list(APPEND LNV_PLATFORM_SOURCES dbus_linux_internal.c system_prefs_linux.c media_controls_linux.c x11_hook.c drag_out_x11.c drag_out_wayland.c)
+        list(APPEND LNV_PLATFORM_SOURCES dbus_linux_internal.c system_prefs_linux.c media_controls_linux.c x11_hook.c drag_out_x11.c drag_out_wayland.c hotkeys_x11.c)
     endif()
 endif()
 # Android GameActivity backend (non-Android builds compile the UNSUPPORTED stub in backend_android.c).
@@ -68,7 +69,7 @@ function(lnv_platform_setup target sdl_link)
         if(WIN32)
             target_link_libraries(${target} PRIVATE comctl32 dwmapi gdi32)
         elseif(APPLE)
-            target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework CoreFoundation" "-framework IOKit" "-weak_framework UniformTypeIdentifiers")
+            target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework Carbon" "-framework CoreFoundation" "-framework IOKit" "-weak_framework UniformTypeIdentifiers")
         endif()
     endif()
     if(ANDROID AND TARGET lnv_agdk)

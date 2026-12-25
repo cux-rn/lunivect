@@ -566,6 +566,9 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
     case SDL_EVENT_TERMINATING: ev.type = LNV_EVENT_TERMINATING; break;
     case SDL_EVENT_SYSTEM_THEME_CHANGED: ev.type = LNV_EVENT_THEME_CHANGED; break;
     case SDL_EVENT_LOCALE_CHANGED: ev.type = LNV_EVENT_LOCALE_CHANGED; break;
+    case SDL_EVENT_KEYMAP_CHANGED:
+        if (p->hotkeys != NULL) p->hotkeys_layout_changed(p);
+        return;
     case SDL_EVENT_CLIPBOARD_UPDATE: ev.type = LNV_EVENT_CLIPBOARD_CHANGED; break;
     case SDL_EVENT_DISPLAY_ADDED:
     case SDL_EVENT_DISPLAY_REMOVED:

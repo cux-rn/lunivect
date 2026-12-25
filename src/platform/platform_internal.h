@@ -290,6 +290,8 @@ typedef struct LnvClipListBuilder_ {
     uint32_t count;
 } LnvClipListBuilder_;
 
+typedef struct LnvHotkeys_ LnvHotkeys_;    /* hotkeys.c */
+
 struct LnvPlatform {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -349,6 +351,11 @@ struct LnvPlatform {
     void (*mc_on_window_destroy)(LnvPlatform *p, const LnvPlatformWindow *window);
     void (*mc_destroy_all)(LnvPlatform *p);
     void (*mc_pump)(LnvPlatform *p);
+    /* RFC-0042 global hotkeys (hotkeys.c): the functions are there from the first lnv_platform_hotkeys_set on, so that a
+     * program that never calls it does not contain them. */
+    LnvHotkeys_ *hotkeys;
+    void (*hotkeys_close)(LnvPlatform *p);             /* only if `hotkeys` is not NULL, as the next */
+    void (*hotkeys_layout_changed)(LnvPlatform *p);
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */

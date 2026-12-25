@@ -76,7 +76,7 @@ LNV_API bool lnv_collator_has_language(const LnvCollator *collator);
  * identical. Beyond LNV_COLLATE_MAX_BYTES only that function decides. Invalid UTF-8 is ordered in some way, always the same.
  * @thread any-thread; several threads may use one collator at the same time.
  * @ownership Borrows everything. Allocates for long strings; on macOS, iOS and Android always.
- * @return <0, 0 or >0. When memory runs out, and for a NULL collator, the result of lnv_str_cmp_natural.
+ * @return <0, 0 or >0. For a NULL collator, and when lnv_collator_sort would fail, the result of lnv_str_cmp_natural.
  * @stability experimental
  */
 LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b);
@@ -89,7 +89,7 @@ LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b
  *                  is a second column to sort by.
  * @thread any-thread; several threads may use one collator at the same time.
  * @ownership Borrows everything; writes the outputs. After an error they are untouched.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the system refused a text).
  * @stability experimental
  */
 LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *items, uint32_t count,

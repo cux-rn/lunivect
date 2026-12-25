@@ -150,12 +150,14 @@ jobs:
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
           LNV_TEST_REQUIRE_SMTC: "1"
+          LNV_TEST_HOTKEYS: "1"   # the tests register real global hotkeys only where this is set
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
       - name: Overlay and transparent swapchain verbose log (RFC-0030 / T5-OPUS-A / T5-OPUS-M)
         if: matrix.preset == 'win-msvc-debug' || matrix.preset == 'win-clang-debug'
         env:
           LNV_TEST_REQUIRE_OVERLAY: "1"
           LNV_TEST_REQUIRE_SMTC: "1"
+          LNV_TEST_HOTKEYS: "1"   # the tests register real global hotkeys only where this is set
         run: ctest --preset ${{ matrix.preset }} -R '^(conformance\.platform|conformance\.app|gpu\.d3d11|gpu\.d3d12)$' -V
       - name: Windows UIA client probe log (RFC-0017 / T4-A11Y-01)
         if: matrix.preset == 'win-clang-debug'
@@ -354,6 +356,7 @@ jobs:
         env:
           SDL_VIDEO_DRIVER: x11
           LNV_TEST_VK_VALIDATION: '1'
+          LNV_TEST_HOTKEYS: '1'
         run: xvfb-run -a -s "-screen 0 1280x800x24" ctest --preset ${{ matrix.preset }} --output-on-failure -L conformance
       - name: GLES3 windowed tests on X11 (Xvfb)
         if: ${{ !contains(matrix.preset, 'san') }}

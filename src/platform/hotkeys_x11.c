@@ -1,0 +1,260 @@
+/*
+ * Lunivect Platform - global hotkeys on X11: XGrabKey on the root window of every screen (RFC-0042 section 5.4).
+ * SPDX-License-Identifier: MIT
+ *
+ * On the connection of SDL, whose events come here first through x11_hook.c. SDL asks the server not to report a release
+ * for each repetition of a key that is held (XkbSetDetectableAutoRepeat), so a press without a release before it is one.
+ */
+#include "platform_internal.h"
+#include "hotkeys_internal.h"
+#include "x11_internal.h"
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
+
+#include <SDL3/SDL.h>
+
+#include <dlfcn.h>
+#include <string.h>
+
+#define LNV_X11_SHIFT_MASK_   0x01u
+#define LNV_X11_LOCK_MASK_    0x02u
+#define LNV_X11_CONTROL_MASK_ 0x04u
+#define LNV_X11_MOD1_MASK_    0x08u
+#define LNV_X11_MOD2_MASK_    0x10u
+#define LNV_X11_MOD4_MASK_    0x40u
+#define LNV_X11_BAD_ACCESS_   10
+
+typedef struct LnvX11ModifierKeymap_ {
+    int max_keypermod;
+    unsigned char *modifiermap;      /* 8 rows of max_keypermod keycodes: Shift, Lock, Control, Mod1 to Mod5 */
+} LnvX11ModifierKeymap_;
+
+typedef struct LnvX11HotkeyApi_ {
+    int (*screen_count)(void *dpy);
+    LnvX11Xid_ (*root_window)(void *dpy, int screen);
+    int (*grab_key)(void *dpy, int keycode, unsigned int mods, LnvX11Xid_ window, int owner_events, int pointer_mode, int keyboard_mode);
+    int (*ungrab_key)(void *dpy, int keycode, unsigned int mods, LnvX11Xid_ window);
+    int (*sync)(void *dpy, int discard);
+    unsigned char (*keysym_to_keycode)(void *dpy, unsigned long keysym);
+    LnvX11ErrorHandlerFn_ (*set_error_handler)(LnvX11ErrorHandlerFn_ handler);
+    LnvX11ModifierKeymap_ *(*get_modifier_mapping)(void *dpy);
+    int (*free_modifier_map)(LnvX11ModifierKeymap_ *map);
+} LnvX11HotkeyApi_;
+
+typedef struct LnvX11Hotkeys_ {
+    LnvPlatform *p;
+    LnvX11HotkeyApi_ api;
+    void *dpy;
+    unsigned int num_mask, alt_mask, super_mask;   /* which of Mod1 to Mod5 they are; `num_mask` is 0 if there is no such key */
+    uint32_t count;
+    struct { uint32_t serial, code; unsigned int mods; bool down; } grabs[LNV_HOTKEYS_MAX];
+} LnvX11Hotkeys_;
+
+static int lnv_x11_hotkeys_error_;   /* the first error code since it was set to 0 */
+
+static int lnv_x11_hotkeys_trap_(void *dpy, LnvX11ErrorEvent_ *ev)
+{
+    LNV_UNUSED(dpy);
+    if (lnv_x11_hotkeys_error_ == 0) lnv_x11_hotkeys_error_ = ev->error_code;
+    return 0;
+}
+
+static unsigned long lnv_x11_hotkeys_keysym_(LnvKey key)
+{
+    /* From Print Screen (scancode 70) to the menu key (101), as in hotkeys_win32.c; X11 can tell the Enter of the keypad. */
+    static const uint16_t others[32] = {
+        0xFF61, 0xFF14, 0xFF13, 0xFF63, 0xFF50, 0xFF55, 0xFFFF, 0xFF57, 0xFF56, 0xFF53, 0xFF51, 0xFF54, 0xFF52, 0xFF7F, 0xFFAF, 0xFFAA,
+        0xFFAD, 0xFFAB, 0xFF8D, 0xFFB1, 0xFFB2, 0xFFB3, 0xFFB4, 0xFFB5, 0xFFB6, 0xFFB7, 0xFFB8, 0xFFB9, 0xFFB0, 0xFFAE, 0, 0xFF67,
+    };
+    if ((key & LNV_KEY_SCANCODE_MASK) != 0u) {
+        const uint32_t scancode = key & ~LNV_KEY_SCANCODE_MASK;
+        if (scancode >= LNV_SCANCODE_F1 && scancode <= LNV_SCANCODE_F12) return 0xFFBEul + (scancode - LNV_SCANCODE_F1);
+        if (scancode >= 104u && scancode <= 115u) return 0xFFCAul + (scancode - 104u);      /* F13 to F24 */
+        return scancode >= 70u && scancode < 70u + LNV_ARRAY_COUNT(others) ? others[scancode - 70u] : 0ul;
+    }
+    if (key == LNV_KEY_DELETE) return 0xFFFFul;
+    if (key < 0x20u) return 0xFF00ul + key;                /* Backspace, Tab, Return, Escape: XK_BackSpace is 0xFF08, and so on */
+    return key <= 0xFFu ? key : 0x01000000ul + key;        /* Latin-1, else Unicode */
+}
+
+/* 0 is AnyKey for XGrabKey: a key that is not there must never get to it. */
+static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
+{
+    const LnvX11Hotkeys_ *const h = (const LnvX11Hotkeys_ *)state;
+    const unsigned long keysym = lnv_x11_hotkeys_keysym_(key);
+    return keysym != 0ul ? h->api.keysym_to_keycode(h->dpy, keysym) : 0u;
+}
+
+/* The bit of the modifier that this key is, or `otherwise`. */
+static unsigned int lnv_x11_hotkeys_mask_(const LnvX11Hotkeys_ *h, const LnvX11ModifierKeymap_ *map, unsigned long keysym, unsigned int otherwise)
+{
+    const unsigned char code = h->api.keysym_to_keycode(h->dpy, keysym);
+    int i;
+    for (i = 3 * map->max_keypermod; code != 0 && i < 8 * map->max_keypermod; ++i) {
+        if (map->modifiermap[i] == code) return 1u << (i / map->max_keypermod);
+    }
+    return otherwise;
+}
+
+/* True if they are other ones than before. */
+static bool lnv_x11_hotkeys_find_modifiers_(LnvX11Hotkeys_ *h)
+{
+    const unsigned int num = h->num_mask, alt = h->alt_mask, super = h->super_mask;
+    LnvX11ModifierKeymap_ *const map = h->api.get_modifier_mapping(h->dpy);
+    h->num_mask = LNV_X11_MOD2_MASK_;
+    h->alt_mask = LNV_X11_MOD1_MASK_;
+    h->super_mask = LNV_X11_MOD4_MASK_;
+    if (map != NULL) {
+        h->num_mask = lnv_x11_hotkeys_mask_(h, map, 0xFF7Ful, 0u);                                /* XK_Num_Lock */
+        h->alt_mask = lnv_x11_hotkeys_mask_(h, map, 0xFFE9ul, LNV_X11_MOD1_MASK_);                /* XK_Alt_L */
+        h->super_mask = lnv_x11_hotkeys_mask_(h, map, 0xFFEBul, LNV_X11_MOD4_MASK_);              /* XK_Super_L */
+        (void)h->api.free_modifier_map(map);
+    }
+    return num != h->num_mask || alt != h->alt_mask || super != h->super_mask;
+}
+
+/* A grab is for exactly these modifiers, so there is one for each state of Caps Lock and Num Lock, on every screen. */
+static void lnv_x11_hotkeys_each_(const LnvX11Hotkeys_ *h, uint32_t code, unsigned int mods, bool grab)
+{
+    const int screens = h->api.screen_count(h->dpy);
+    int s;
+    unsigned int locks;
+    for (s = 0; s < screens; ++s) {
+        for (locks = 0u; locks < (h->num_mask != 0u ? 4u : 2u); ++locks) {
+            const unsigned int m = mods | ((locks & 1u) != 0u ? LNV_X11_LOCK_MASK_ : 0u) | ((locks & 2u) != 0u ? h->num_mask : 0u);
+            if (grab) (void)h->api.grab_key(h->dpy, (int)code, m, h->api.root_window(h->dpy, s), 0, 1, 1);   /* GrabModeAsync */
+            else (void)h->api.ungrab_key(h->dpy, (int)code, m, h->api.root_window(h->dpy, s));
+        }
+    }
+}
+
+static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods)
+{
+    LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
+    const unsigned int m = ((mods & LNV_MOD_SHIFT) != 0u ? LNV_X11_SHIFT_MASK_ : 0u) | ((mods & LNV_MOD_CTRL) != 0u ? LNV_X11_CONTROL_MASK_ : 0u) |
+                           ((mods & LNV_MOD_ALT) != 0u ? h->alt_mask : 0u) | ((mods & LNV_MOD_SUPER) != 0u ? h->super_mask : 0u);
+    LnvX11ErrorHandlerFn_ before;
+    int error;
+    (void)h->api.sync(h->dpy, 0);                          /* errors of others are not ours */
+    before = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
+    lnv_x11_hotkeys_error_ = 0;
+    lnv_x11_hotkeys_each_(h, code, m, true);
+    (void)h->api.sync(h->dpy, 0);
+    error = lnv_x11_hotkeys_error_;
+    if (error != 0) lnv_x11_hotkeys_each_(h, code, m, false);   /* all or nothing: with Caps Lock it would work, without it not */
+    (void)h->api.sync(h->dpy, 0);
+    (void)h->api.set_error_handler(before);
+    if (error == LNV_X11_BAD_ACCESS_) return LNV_ERR_ALREADY_EXISTS;
+    if (error != 0) {
+        LNV_LOG_WARNF(h->p->ctx, "platform", "XGrabKey failed with X11 error %d", error);
+        return LNV_ERR_IO;
+    }
+    h->grabs[h->count].serial = serial;
+    h->grabs[h->count].code = code;
+    h->grabs[h->count].mods = m;
+    h->grabs[h->count].down = false;
+    ++h->count;
+    return LNV_OK;
+}
+
+static void lnv_x11_hotkeys_remove_(void *state, uint32_t serial, uint32_t code, LnvKeyMods mods)
+{
+    LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
+    uint32_t i;
+    LNV_UNUSED(code);
+    LNV_UNUSED(mods);
+    for (i = 0u; i < h->count && h->grabs[i].serial != serial; ++i) {}
+    if (i == h->count) return;
+    lnv_x11_hotkeys_each_(h, h->grabs[i].code, h->grabs[i].mods, false);
+    (void)h->api.sync(h->dpy, 0);
+    h->grabs[i] = h->grabs[--h->count];
+}
+
+static bool lnv_x11_hotkeys_layout_(void *state) { return lnv_x11_hotkeys_find_modifiers_((LnvX11Hotkeys_ *)state); }
+
+static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
+{
+    LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)user;
+    const LnvX11KeyEvent_ *const ev = (const LnvX11KeyEvent_ *)xevent;
+    unsigned int mods;
+    uint32_t i;
+    bool ours = false;
+    if ((ev->type != LNV_X11_KEY_PRESS_ && ev->type != LNV_X11_KEY_RELEASE_) || ev->window != ev->root) return true;
+    mods = ev->state & 0xFFu & ~(LNV_X11_LOCK_MASK_ | h->num_mask);
+    for (i = 0u; i < h->count; ++i) {
+        if (h->grabs[i].code != ev->keycode) continue;
+        if (ev->type == LNV_X11_KEY_RELEASE_) {            /* the user may have let go of Ctrl before */
+            ours = ours || h->grabs[i].down;
+            h->grabs[i].down = false;
+        } else if (h->grabs[i].mods == mods) {
+            ours = true;
+            if (!h->grabs[i].down) (void)lnv_hotkeys_pressed_(h->p, h->grabs[i].serial);
+            h->grabs[i].down = true;
+        }
+    }
+    return !ours;
+}
+
+static void lnv_x11_hotkeys_close_(void *state)
+{
+    LnvX11Hotkeys_ *const h = (LnvX11Hotkeys_ *)state;
+    lnv_x11_hook_set_(LNV_X11_HOOK_HOTKEYS_, NULL, NULL);
+    lnv_free(h->p->allocator, h, sizeof(*h), sizeof(void *));
+}
+
+/* SDL tells its connection only through a window. A program with nothing but a tray icon has none, so one is made for the question. */
+static void *lnv_x11_hotkeys_display_(void)
+{
+    int count = 0;
+    SDL_Window **const list = SDL_GetWindows(&count), *extra = NULL, *window = list != NULL && count > 0 ? list[0] : NULL;
+    void *dpy = NULL;
+    SDL_free(list);
+    if (window == NULL) window = extra = SDL_CreateWindow("", 1, 1, SDL_WINDOW_HIDDEN);
+    if (window != NULL) dpy = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    if (extra != NULL) SDL_DestroyWindow(extra);
+    return dpy;
+}
+
+static bool lnv_x11_hotkeys_symbol_(void *lib, const char *name, void *out)
+{
+    void *const found = dlsym(lib, name);
+    memcpy(out, &found, sizeof(found));
+    return found != NULL;
+}
+
+static bool lnv_x11_hotkeys_load_(LnvX11HotkeyApi_ *a)
+{
+    /* Loaded by SDL already, and never closed, as in drag_out_x11.c. */
+    void *const lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    return lib != NULL && lnv_x11_hotkeys_symbol_(lib, "XScreenCount", &a->screen_count) && lnv_x11_hotkeys_symbol_(lib, "XRootWindow", &a->root_window) &&
+           lnv_x11_hotkeys_symbol_(lib, "XGrabKey", &a->grab_key) && lnv_x11_hotkeys_symbol_(lib, "XUngrabKey", &a->ungrab_key) &&
+           lnv_x11_hotkeys_symbol_(lib, "XSync", &a->sync) && lnv_x11_hotkeys_symbol_(lib, "XKeysymToKeycode", &a->keysym_to_keycode) &&
+           lnv_x11_hotkeys_symbol_(lib, "XSetErrorHandler", &a->set_error_handler) && lnv_x11_hotkeys_symbol_(lib, "XGetModifierMapping", &a->get_modifier_mapping) &&
+           lnv_x11_hotkeys_symbol_(lib, "XFreeModifiermap", &a->free_modifier_map);
+}
+
+LnvResult lnv_x11_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state)
+{
+    static const LnvHotkeySystem_ system = {lnv_x11_hotkeys_code_, lnv_x11_hotkeys_add_, lnv_x11_hotkeys_remove_, lnv_x11_hotkeys_layout_, lnv_x11_hotkeys_close_};
+    const char *const driver = SDL_GetCurrentVideoDriver();
+    LnvX11Hotkeys_ *h;
+    if (driver == NULL || strcmp(driver, "x11") != 0) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_hotkeys_set: SDL has no X11 display (driver \"%s\")", driver != NULL ? driver : "");
+    }
+    h = (LnvX11Hotkeys_ *)lnv_alloc(p->allocator, sizeof(*h), sizeof(void *));
+    if (h == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_hotkeys_set: out of memory");
+    memset(h, 0, sizeof(*h));
+    h->p = p;
+    h->dpy = lnv_x11_hotkeys_load_(&h->api) ? lnv_x11_hotkeys_display_() : NULL;
+    if (h->dpy == NULL) {
+        lnv_free(p->allocator, h, sizeof(*h), sizeof(void *));
+        return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_hotkeys_set: no access to the X11 display of SDL");
+    }
+    (void)lnv_x11_hotkeys_find_modifiers_(h);
+    lnv_x11_hook_set_(LNV_X11_HOOK_HOTKEYS_, lnv_x11_hotkeys_event_, h);
+    *out_system = &system;
+    *out_state = h;
+    return LNV_OK;
+}
+
+#endif

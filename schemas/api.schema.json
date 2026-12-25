@@ -4790,6 +4790,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvHotkeyEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvUserEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -5989,6 +5994,18 @@
           "name": "LNV_EVENT_OPEN_FILES",
           "header": "lunivect/core/event.h",
           "value": "0x606u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_HOTKEY",
+          "header": "lunivect/core/event.h",
+          "value": "0x608u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_HOTKEYS_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x609u",
           "stability": "stable"
         },
         {
@@ -13601,6 +13618,7 @@
         "lunivect/collate.h",
         "lunivect/folders.h",
         "lunivect/fs_watch.h",
+        "lunivect/hotkeys.h",
         "lunivect/media_controls.h",
         "lunivect/platform.h",
         "lunivect/platform_android.h"
@@ -13676,6 +13694,18 @@
           "name": "lnv_fs_watch_poll",
           "header": "lunivect/fs_watch.h",
           "signature": "LNV_API LnvResult lnv_fs_watch_poll(LnvFsWatch *watch, LnvFsWatchEvent *out_events, uint32_t max_events, uint32_t *out_count, int64_t *out_next_deadline_ns);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_hotkeys_set",
+          "header": "lunivect/hotkeys.h",
+          "signature": "LNV_API LnvResult lnv_platform_hotkeys_set(LnvPlatform *platform, const LnvHotkey *hotkeys, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_hotkey_state",
+          "header": "lunivect/hotkeys.h",
+          "signature": "LNV_API LnvResult lnv_platform_hotkey_state(const LnvPlatform *platform, uint32_t id, LnvHotkeyState *out_state);",
           "stability": "experimental"
         },
         {
@@ -14361,6 +14391,16 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvHotkey",
+          "header": "lunivect/hotkeys.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvHotkeyState",
+          "header": "lunivect/hotkeys.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvMediaControlCaps",
           "header": "lunivect/media_controls.h",
           "stability": "experimental"
@@ -14782,6 +14822,30 @@
           "name": "LNV_FS_WATCH_MAX_DEBOUNCE_MS",
           "header": "lunivect/fs_watch.h",
           "value": "5000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEYS_MAX",
+          "header": "lunivect/hotkeys.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEY_MAX_NAME_BYTES",
+          "header": "lunivect/hotkeys.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEY_MAX_DESCRIPTION_BYTES",
+          "header": "lunivect/hotkeys.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HOTKEY_MAX_TRIGGER_BYTES",
+          "header": "lunivect/hotkeys.h",
+          "value": "128u",
           "stability": "experimental"
         },
         {

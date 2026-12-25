@@ -97,7 +97,7 @@ several times as fast. Strings that the language counts as equal are ordered by 
 identical. Beyond LNV_COLLATE_MAX_BYTES only that function decides. Invalid UTF-8 is ordered in some way, always the same.
 @thread any-thread; several threads may use one collator at the same time.
 @ownership Borrows everything. Allocates for long strings; on macOS, iOS and Android always.
-@return <0, 0 or >0. When memory runs out, and for a NULL collator, the result of lnv_str_cmp_natural.
+@return <0, 0 or >0. For a NULL collator, and when lnv_collator_sort would fail, the result of lnv_str_cmp_natural.
 @stability experimental
 
 #### `lnv_collator_sort`
@@ -114,7 +114,7 @@ Order a list. Blocks: 100 000 names take some 50 to 100 ms, so give long lists t
                  is a second column to sort by.
 @thread any-thread; several threads may use one collator at the same time.
 @ownership Borrows everything; writes the outputs. After an error they are untouched.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the system refused a text).
 @stability experimental
 
 ## `lunivect/folders.h`
@@ -416,6 +416,105 @@ remaining debounced event (`INT64_MAX` if none; 0 if more events are ready now).
 @thread owner-thread
 @ownership Writes into caller-owned `out_events`; borrows string buffers owned by `watch`.
 @return LNV_OK (even when `*out_count == 0`), LNV_ERR_WRONG_THREAD, or LNV_ERR_INVALID_ARGUMENT.
+
+## `lunivect/hotkeys.h`
+
+Lunivect Platform - global hotkeys: keys that reach the application also while another program has the focus (RFC-0042 section 5).
+SPDX-License-Identifier: MIT
+
+Windows, macOS and X11. In a Wayland session this is not done yet: every hotkey has the state LNV_ERR_UNSUPPORTED there.
+
+@stability experimental
+
+```c
+#define LNV_HOTKEYS_MAX                  64u
+#define LNV_HOTKEY_MAX_NAME_BYTES        64u
+#define LNV_HOTKEY_MAX_DESCRIPTION_BYTES 256u
+#define LNV_HOTKEY_MAX_TRIGGER_BYTES     128u   /* with the NUL */
+```
+
+#### `LnvHotkey`
+
+```c
+typedef struct LnvHotkey {
+    uint32_t id;                 /* not 0, once in the list; comes back in LNV_EVENT_HOTKEY */
+    LnvKey key;                  /* as in LnvKeyEventData. Letters, digits, punctuation, Space, Enter, Tab, Escape, Backspace
+                                  * and Delete need CTRL, ALT or SUPER; others (F9, Print Screen) may be alone. Not a modifier key */
+    LnvKeyMods mods;             /* LNV_MOD_SHIFT, _CTRL, _ALT, _SUPER; others are refused */
+    const char *name;            /* "toggle-recording": A-Z a-z 0-9 - _, once in the list. Keep it the same in later versions:
+                                  * a Wayland desktop remembers by it what the user has chosen */
+    const char *description;     /* what it does, in the language of the user, UTF-8, not empty; a Wayland desktop shows it */
+} LnvHotkey;
+```
+
+One hotkey of the list (array element, no `size`). @stability experimental
+
+#### `LnvHotkeyState`
+
+```c
+typedef struct LnvHotkeyState {
+    uint32_t size;               /* = sizeof(LnvHotkeyState) */
+    LnvResult result;            /* LNV_OK: it works.
+                                  * LNV_ERR_ALREADY_EXISTS: another program has it (Windows, X11), or this keyboard has the
+                                  * character on the same key as that of another hotkey, as 1 and !.
+                                  * LNV_ERR_ACCESS_DENIED: the user or the desktop refused it (Wayland).
+                                  * LNV_ERR_BUSY: the desktop has not answered yet (Wayland).
+                                  * LNV_ERR_UNSUPPORTED: the system does not take this key, the keyboard layout does not have it,
+                                  * or the desktop has no hotkeys.
+                                  * LNV_ERR_IO: any other failure; the log says which. */
+    char trigger[LNV_HOTKEY_MAX_TRIGGER_BYTES];
+                                 /* Wayland: the keys as the desktop names them, which may be others than asked for. "" there:
+                                  * the desktop does not say, or the user has given it no keys; point to the settings of the
+                                  * desktop. Always "" elsewhere */
+} LnvHotkeyState;
+```
+
+Whether one hotkey works. @stability experimental
+
+#### `lnv_hotkey_state_default`
+
+```c
+LNV_INLINE LnvHotkeyState lnv_hotkey_state_default(void)
+;
+```
+
+Return a state with `size` set and the rest 0. @stability experimental
+
+#### `lnv_platform_hotkeys_set`
+
+```c
+LNV_API LnvResult lnv_platform_hotkeys_set(LnvPlatform *platform, const LnvHotkey *hotkeys, uint32_t count);
+```
+
+Replace all global hotkeys of the application: they arrive as LNV_EVENT_HOTKEY also while another program has the focus.
+Hotkeys that are in the old list too, with the same key, keep working without a gap. NULL and 0 remove all, which works
+everywhere; lnv_platform_destroy does it as well. LNV_OK means that the list was taken: one hotkey can still fail alone,
+see lnv_platform_hotkey_state. Set the same list again to try those once more that another program had.
+A key is a character, wherever the keyboard layout has it; when the user changes the layout, the hotkeys move with it, and
+LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now.
+Wayland (see above; when it is done): the desktop may show a dialog. Call it once after the start and when the user has
+changed something, not more often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id
+should be set.
+Windows: Ctrl+Alt is AltGr on many keyboards and types letters there; F12 belongs to the debugger.
+macOS: other programs can have the same hotkey, and all of them get it.
+@thread platform-thread
+@ownership Borrows `platform`; copies `hotkeys` and its strings before it returns.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (too many, or a string is too long),
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the connection to the system failed), LNV_ERR_WRONG_THREAD,
+        LNV_ERR_UNSUPPORTED (Android, iOS, the host backend, no display). After an error the old hotkeys stay.
+@stability experimental
+
+#### `lnv_platform_hotkey_state`
+
+```c
+LNV_API LnvResult lnv_platform_hotkey_state(const LnvPlatform *platform, uint32_t id, LnvHotkeyState *out_state);
+```
+
+Ask whether the hotkey with this id works, and with which keys.
+@thread platform-thread
+@ownership Borrows `platform`; writes `*out_state` within `out_state->size`. After an error it is untouched.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (no such id in the list), LNV_ERR_WRONG_THREAD.
+@stability experimental
 
 ## `lunivect/media_controls.h`
 
@@ -845,6 +944,9 @@ typedef struct LnvPlatformDesc {
     LnvPlatformBackend backend;
     const LnvPlatformHostServices *host;   /* host backend: optional, copied */
     const char *app_name;             /* optional: shown by some desktops; copied */
+    const char *app_id;               /* optional, copied: as in LnvSingleInstanceDesc ("com.example.player"). Linux: the name of
+                                       * the .desktop file; without it a Wayland desktop may refuse global hotkeys, and it shows
+                                       * the window without the icon of the application. Not used elsewhere. @stability experimental */
 } LnvPlatformDesc;
 ```
 
