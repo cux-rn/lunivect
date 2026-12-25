@@ -187,6 +187,9 @@ typedef struct LnvPlatformDesc {
     LnvPlatformBackend backend;
     const LnvPlatformHostServices *host;   /* host backend: optional, copied */
     const char *app_name;             /* optional: shown by some desktops; copied */
+    const char *app_id;               /* optional, copied: as in LnvSingleInstanceDesc ("com.example.player"). Linux: the name of
+                                       * the .desktop file; without it a Wayland desktop may refuse global hotkeys, and it shows
+                                       * the window without the icon of the application. Not used elsewhere. @stability experimental */
 } LnvPlatformDesc;
 
 LNV_INLINE LnvPlatformDesc lnv_platform_desc_default(void)
@@ -196,6 +199,7 @@ LNV_INLINE LnvPlatformDesc lnv_platform_desc_default(void)
     d.backend = LNV_PLATFORM_BACKEND_AUTO;
     d.host = NULL;
     d.app_name = NULL;
+    d.app_id = NULL;
     return d;
 }
 

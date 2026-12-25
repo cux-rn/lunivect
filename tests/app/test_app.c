@@ -6551,6 +6551,50 @@ static bool r85_pre_sleep_event_(void *user, LnvApp *app, const LnvEvent *ev)
 
 #endif /* LNV_TEST_APP_SDL3 */
 
+/* LnvAppDesc::app_id reaches the desktop; without it, that of the single instance. */
+static void test_app_id_of_the_app(void)
+{
+#if defined(LNV_TEST_APP_SDL3)
+    static const struct { const char *app, *instance, *want; } cases[] = {
+        {"org.example.lnv-app", NULL, "org.example.lnv-app"}, {NULL, "org.example.lnv-inst", "org.example.lnv-inst"},
+        {"org.example.lnv-app", "org.example.lnv-inst", "org.example.lnv-app"}, {NULL, NULL, NULL},
+    };
+    LnvContext *ctx = NULL;
+    size_t i;
+    wd_begin_("conformance.app.app_id");
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); ++i) {
+        LnvAppDesc ad = lnv_app_desc_default();
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
+        LnvApp *app = NULL;
+        const char *id;
+        LNV_CHECK(ad.app_id == NULL);
+        gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        ad.gpu = &gd;
+        ad.app_id = cases[i].app;
+        sd.app_id = cases[i].instance;
+        if (sd.app_id != NULL) ad.single_instance = &sd;
+        if (lnv_app_create(ctx, &ad, &app) != LNV_OK) {
+            printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+            break;
+        }
+        id = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
+        LNV_CHECK(cases[i].want == NULL ? id == NULL : id != NULL && strcmp(id, cases[i].want) == 0);
+        lnv_app_destroy(app);
+        app = NULL;
+        ad.app_id = "not an id";
+        LNV_CHECK_EQ_INT(lnv_app_create(ctx, &ad, &app), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(app == NULL);
+        ad.size = (uint32_t)LNV_SIZE_THROUGH(LnvAppDesc, single_instance);   /* an older program: the field is not there */
+        LNV_CHECK_OK(lnv_app_create(ctx, &ad, &app));
+        lnv_app_destroy(app);
+    }
+    lnv_context_destroy(ctx);
+    wd_end_();
+#endif
+}
+
 static void test_frame_rate_cap_event_storm_no_stall(void)
 {
 #if defined(LNV_TEST_APP_SDL3)
@@ -6973,6 +7017,7 @@ LNV_TEST_SUITE(app) = {
      test_present_callback_layout_and_queue},
     {"conformance.app.present_callback_api_and_reentrancy",
      test_present_callback_api_and_reentrancy},
+    {"conformance.app.app_id", test_app_id_of_the_app},
     {"conformance.app.frame_rate_cap_event_storm_no_stall",
      test_frame_rate_cap_event_storm_no_stall},
     {"conformance.app.frame_rate_cap_busy_acquire_no_skip",

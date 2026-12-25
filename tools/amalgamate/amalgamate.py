@@ -49,7 +49,7 @@ PUBLIC = {
     "core": ["include/lunivect/core.h"],
     "image": ["include/lunivect/image.h", "include/lunivect/image_provider.h"],
     "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h", "include/lunivect/media_controls.h", "include/lunivect/fs_watch.h",
-                 "include/lunivect/folders.h"],
+                 "include/lunivect/folders.h", "include/lunivect/collate.h", "include/lunivect/hotkeys.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
     "render2d": ["include/lunivect/render2d.h"],
     "text": ["include/lunivect/text.h"],
@@ -123,6 +123,13 @@ EXTRA_BACKENDS = [
         "source": "src/platform/app_menu_cocoa.m",
         "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
         "desc": "macOS native Cocoa global NSMenu backend (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_hotkeys_macos.c",
+        "source": "src/platform/hotkeys_macos.c",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "macOS global hotkeys (Carbon); compile alongside backends/lunivect_platform_sdl3.c on macOS and link Carbon",
     },
     {
         "module": "text",
@@ -212,17 +219,24 @@ def cmake_sources(module, modules):
         items.append(("src/platform/drag_out_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/system_prefs_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/media_controls_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/hotkeys_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/dbus_linux_internal.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_linux.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/media_controls_linux.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/x11_hook.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/drag_out_x11.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/drag_out_wayland.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/hotkeys_x11.c",
+                      "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_android.c", "defined(__ANDROID__)"))
+        items.append(("src/platform/date_style_android.c", "defined(__ANDROID__)"))
+        items.append(("src/platform/collate_android.c", "defined(__ANDROID__)"))
     elif module == "text":
         items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
         items.append(("src/text/platform_android.c", "defined(__ANDROID__)"))
@@ -460,7 +474,8 @@ def generate(profile, out_root, commit):
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
                   "    backends/lunivect_platform_system_prefs_cocoa.m and backends/lunivect_platform_drag_out_cocoa.m\n"
-                  "    with -fno-objc-arc and -framework AppKit -weak_framework UniformTypeIdentifiers on macOS),\n"
+                  "    with -fno-objc-arc, and backends/lunivect_platform_hotkeys_macos.c, linking -framework AppKit -framework Carbon\n"
+                  "    -weak_framework UniformTypeIdentifiers on macOS),\n"
                   "    and link SDL3 (+ comctl32, dwmapi, gdi32 on Windows).\n"
                   "    Without LNV_AMAL_SDL3, the embedded host backend still compiles and runs.\n")
     if "text" in modules:
