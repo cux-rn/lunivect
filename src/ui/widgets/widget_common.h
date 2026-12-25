@@ -32,6 +32,7 @@ typedef struct LnvUiTextCache_ {
     uint32_t max_lines;
     float line_height;
     float max_width;
+    float align_w;               /* the lines at the right and in the middle have their places in this width */
     float measured_w;
     float measured_h;
     float baseline;
@@ -98,6 +99,11 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
                                            const LnvUiTextParams_ *p);
 void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color);
+/* The text of a node that was measured with it, in the content box of the node. The box can be smaller than the room that the
+ * text was measured with, or larger: lines at the right and in the middle are there in the box (KI-2101). */
+void lnv_w_text_cache_draw_in_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color);
+/* How far that moves a line to the right of where the layout has it, in a box of `width`. */
+float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float width);
 
 /* Text.fitMode (text_fit.c). A Text without it has none of this. */
 typedef struct LnvUiTextFit_ {

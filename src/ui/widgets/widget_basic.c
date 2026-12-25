@@ -235,6 +235,14 @@ bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out)
     return st->cache.fitted;
 }
 
+float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiTextCache_ *tc = lnv_wb_text_shown_cache_((const LnvUiTextState_ *)n->widget_state);
+    LnvTextLine ln;
+    return lnv_text_layout_line(tc->layout, line, &ln) ? ln.x + lnv_w_text_line_shift_(tc, line, lnv_w_content_rect_(n, n->layout.bounds).w) : NAN;
+}
+
 static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     const LnvUiTextState_ *st = (const LnvUiTextState_ *)self->state;
@@ -246,11 +254,7 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     if (tc->layout == NULL) return;
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
-    {
-        bool clip_it = (tc->measured_w > cr.w + 0.5f || tc->measured_h > cr.h + 0.5f);
-        lnv_w_text_cache_draw_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, clip_it,
-                               lnv_w_effective_fg_(self->ui, n));
-    }
+    lnv_w_text_cache_draw_in_(self->ui, canvas, tc, cr, lnv_w_effective_fg_(self->ui, n));
 }
 
 static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wb_text_layout_,

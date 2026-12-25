@@ -956,6 +956,7 @@ typedef struct LnvUiGridTrackCalc_ {
     bool is_star;
     bool is_auto;
     bool open;                   /* as large as what is in it: "auto", and "fill" where there is no limit to share */
+    bool held;                   /* a "fill" track that has its least or largest size instead of its share */
     float star_weight;
     uint32_t shared_group_id;
 } LnvUiGridTrackCalc_;
@@ -1044,16 +1045,23 @@ static void lnv_lay_grid_distribute_span_(LnvUiGridTrackCalc_ *tracks, uint32_t 
     uint32_t open_cnt = 0u, i;
     for (i = start; i < start + span; ++i) {
         cur += tracks[i].size;
-        if (tracks[i].open) open_cnt++;
-        else if (tracks[i].is_star) return;
+        if (tracks[i].open && tracks[i].size < tracks[i].spec.max_size) open_cnt++;
+        else if (tracks[i].is_star && !tracks[i].open) return;
     }
-    if (desired > cur && open_cnt > 0u) {
-        float add = (desired - cur) / (float)open_cnt;
+    while (desired > cur && open_cnt > 0u) {
+        const float add = (desired - cur) / (float)open_cnt;
+        uint32_t full = 0u;
         for (i = start; i < start + span; ++i) {
-            if (tracks[i].open) {
-                tracks[i].size = lnv_lay_clamp_(tracks[i].size + add, tracks[i].spec.min_size, tracks[i].spec.max_size);
+            LnvUiGridTrackCalc_ *const t = &tracks[i];
+            if (t->open && t->size < t->spec.max_size) {
+                const float before = t->size;
+                t->size = lnv_lay_clamp_(before + add, t->spec.min_size, t->spec.max_size);
+                cur += t->size - before;
+                if (t->size >= t->spec.max_size) full++;
             }
         }
+        if (full == 0u) return; /* all of it has found room; else the others get what did not fit in these */
+        open_cnt -= full;
     }
 }
 
@@ -1061,23 +1069,46 @@ static void lnv_lay_grid_distribute_span_(LnvUiGridTrackCalc_ *tracks, uint32_t 
 static void lnv_lay_grid_solve_stars_(LnvUiGridTrackCalc_ *tracks, uint32_t count, float avail, float gap)
 {
     float used = count > 1u ? gap * (float)(count - 1u) : 0.0f;
-    float total_w = 0.0f, unit = 0.0f;
+    float weights = 0.0f, unit = 0.0f;
     uint32_t i;
     for (i = 0u; i < count; ++i) {
         if (tracks[i].is_star) {
-            total_w += tracks[i].star_weight;
+            weights += tracks[i].star_weight;
             unit = fmaxf(unit, tracks[i].size / tracks[i].star_weight);
         } else {
             used += tracks[i].size;
         }
     }
-    if (total_w <= 0.0f) return;
-    /* Without a limit: as small as the proportions and what is in them allow. */
-    if (isfinite(avail)) unit = fmaxf(0.0f, avail - used) / total_w;
-    for (i = 0u; i < count; ++i) {
-        if (tracks[i].is_star) {
-            tracks[i].size = lnv_lay_clamp_(unit * tracks[i].star_weight, tracks[i].spec.min_size, tracks[i].spec.max_size);
+    if (!isfinite(avail)) { /* as small as the proportions and what is in them allow */
+        for (i = 0u; i < count; ++i) {
+            if (tracks[i].is_star) tracks[i].size = lnv_lay_clamp_(unit * tracks[i].star_weight, tracks[i].spec.min_size, tracks[i].spec.max_size);
         }
+        return;
+    }
+    /* Each one gets its share. Those that a least or a largest size holds back have that, and the others share the rest, as in CSS
+     * and WPF: first the least sizes if all of them together take more than there is, else the largest ones. In a room that came
+     * out above, without a limit, that gives the same sizes. */
+    while (weights > 0.0f) {
+        float over = 0.0f, left = 0.0f;
+        bool any = false;
+        unit = fmaxf(0.0f, avail - used) / weights;
+        for (i = 0u; i < count; ++i) {
+            if (!tracks[i].is_star || tracks[i].held) continue;
+            tracks[i].size = lnv_lay_clamp_(unit * tracks[i].star_weight, tracks[i].spec.min_size, tracks[i].spec.max_size);
+            over += tracks[i].size - unit * tracks[i].star_weight;
+        }
+        for (i = 0u; i < count; ++i) {
+            const float share = unit * tracks[i].star_weight;
+            if (!tracks[i].is_star || tracks[i].held) continue;
+            if (over >= 0.0f ? tracks[i].size > share : tracks[i].size < share) {
+                tracks[i].held = any = true;
+                used += tracks[i].size;
+            } else {
+                left += tracks[i].star_weight;
+            }
+        }
+        if (!any) return;
+        weights = left;
     }
 }
 
