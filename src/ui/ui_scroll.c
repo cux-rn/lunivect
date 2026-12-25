@@ -242,12 +242,6 @@ bool lnv_uiscroll_halt_(LnvUi *ui, LnvNode node, int a)
     return m->finger != 0u || m->has_goal || m->left[1 - a] != 0.0 || m->speed[1 - a] != 0.0;
 }
 
-void lnv_uiscroll_aim_(LnvUi *ui, LnvNode node, int a, double left)
-{
-    LnvUiScrollMotion_ *m = lnv_uiscroll_find_(ui, node);
-    if (m != NULL && m->finger == 0u) m->left[a] = left;
-}
-
 bool lnv_uiscroll_follow_(LnvUi *ui, LnvNode node)
 {
     LnvUiScrollMotion_ *m = lnv_uiscroll_get_(ui, node);

@@ -21,7 +21,8 @@ LNV_EXTERN_C_BEGIN
  * LnvWidgetClassDesc.base is "ScrollArea", which lnv_ui_register_widget_scroll_area (ui_widgets.h) registers; calling that again
  * returns LNV_ERR_ALREADY_EXISTS, which is fine. The class has its own state and goes on where ScrollArea ends: it can have
  * `event` for itself, and what that does not handle the ScrollArea sees. In a layout the class has the properties smoothScroll,
- * scrollBarStyle, scrollBarVisibility and contentInsets, and the event onScroll.
+ * scrollBarStyle, scrollBarVisibility and contentInsets, and the event onScroll. Like with every class, `semantic_role`,
+ * `focusable` and `content` are not those of the base: say them.
  *
  * The wheel scrolls when `event` returns false. A finger scrolls at once; only after a tap, or when it has rested for half a
  * second, does the class hear of it as of a mouse, so that code which selects with the mouse selects with a finger as well. What
@@ -90,7 +91,7 @@ LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
  * the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
  * stays, so the second answer is final.
  * @param out_view  receives LnvScrollState.view; may be NULL.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, or a negative size),
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, a negative size, unknown flags),
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
  *         then, and nothing has changed.
  * @ownership Copies `content`.
@@ -134,12 +135,14 @@ LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, doub
                                          LnvListScrollAlign align, bool animate);
 
 /**
- * For selecting with the pointer: while it is outside of the view the content moves after it, the faster the further out.
+ * For selecting with the pointer: while it is outside of the view, or over contentInsets, the content moves after it, the faster
+ * the further out.
  * Call this in `event` for each POINTER_MOVE of the selection, with the pointer captured. After each step the class gets
  * LNV_UI_EVENT_SCROLL, and can select up to the pointer again. Ends by itself when the pointer is back inside, released or
  * cancelled.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: not a pointer event), LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION,
- *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: `event` is not of the pointer, or its `current` is not `node`),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (also: `node` has not captured the pointer), LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies what it needs of `event`.
  * @thread owner-thread
  * @stability experimental

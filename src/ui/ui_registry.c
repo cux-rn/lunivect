@@ -1160,13 +1160,23 @@ static LnvResult lnv_uireg_check_(LnvUi *ui, const LnvWidgetClassDesc *desc, Lnv
     }
 
     base = lnv_uireg_class_by_name_(ui, desc->base != NULL ? desc->base : "Control");
+    if (base == NULL && lnv_uireg_lookup_map_(lnv_uireg_builtin_widgets_,
+                                              sizeof(lnv_uireg_builtin_widgets_) / sizeof(lnv_uireg_builtin_widgets_[0]),
+                                              desc->base) != 0u) {
+        char fn[64];
+        size_t at = 0u;
+        for (i = 0u; desc->base[i] != '\0' && at + 2u < sizeof(fn); ++i) { /* ScrollArea -> scroll_area */
+            const char c = desc->base[i];
+            const bool big = c >= 'A' && c <= 'Z';
+            if (big && i > 0u) fn[at++] = '_';
+            fn[at++] = big ? (char)(c - 'A' + 'a') : c;
+        }
+        fn[at] = '\0';
+        return lnv_uireg_refuse_(ui, LNV_ERR_NOT_FOUND, name, "base class '%s' is not registered; call lnv_ui_register_widget_%s first",
+                                 desc->base, fn);
+    }
     if (base == NULL) {
-        return lnv_uireg_refuse_(ui, LNV_ERR_NOT_FOUND, name, "base class '%s' is not registered%s", desc->base,
-                                 lnv_uireg_lookup_map_(lnv_uireg_builtin_widgets_,
-                                                       sizeof(lnv_uireg_builtin_widgets_) / sizeof(lnv_uireg_builtin_widgets_[0]),
-                                                       desc->base) != 0u
-                                     ? "; call its lnv_ui_register_widget_... function first"
-                                     : "");
+        return lnv_uireg_refuse_(ui, LNV_ERR_NOT_FOUND, name, "base class '%s' is not registered", desc->base);
     }
 
     for (i = 0u; i < desc->property_count; ++i) {
