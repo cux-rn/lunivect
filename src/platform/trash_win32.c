@@ -5,7 +5,6 @@
  * ITransferSource::RecycleItem does this one step and returns an error if it cannot. IFileOperation is not used: a file that is
  * larger than the whole bin it deletes for good, reports success, and says nothing about it to the PreDeleteItem of its sink.
  */
-#include "../core/os.h"
 #include "../core/os_path.h"
 #include "folders_internal.h"
 
@@ -13,6 +12,13 @@
 #include "lunivect/core/text.h"
 #include "lunivect/core/thread.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#  define NOMINMAX
+#endif
+#include <windows.h>
 #include <objbase.h>
 #include <shlobj.h>
 #include <sherrors.h>

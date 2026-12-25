@@ -6,15 +6,23 @@
  * made first, and the name of that file is what two programs cannot both get. Then one rename: before it the file is where it was,
  * after it in the trash. Nothing is copied, so a file only goes to a trash on its own volume.
  */
-#include "../core/os.h"
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#  define _XOPEN_SOURCE 700
+#endif
 #include "../core/os_path.h"
-#include "../core/url_internal.h"
 #include "folders_internal.h"
 
+#include "lunivect/core/url.h"
+
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #define TRASH_NAME_MAX_ 255u
 #define TRASH_ENDING_ ".trashinfo"
@@ -132,15 +140,12 @@ static int trash_write_(int fd, const char *text, size_t size)
     return error;
 }
 
-/* Into the trash at t->place. `was`: where it is, as the text says it. LNV_ERR_UNSUPPORTED: another trash may be able to take it. */
-static LnvResult trash_put_(Trash_ *t, const char *was)
+/* Into the trash at t->place, with this text. */
+static LnvResult trash_move_(Trash_ *t, LnvStr text)
 {
     static const char *const folders[] = {"info", "files"};     /* on another volume: the rename says it */
-    static const char head[] = "[Trash Info]\nPath=";
-    char text[3u * LNV_OS_PATH_CHARS_ + 80u], name[TRASH_NAME_MAX_ + 1u];
-    size_t size = sizeof(head) - 1u, max = TRASH_NAME_MAX_ - (sizeof(TRASH_ENDING_) - 1u);
-    const time_t now = time(NULL);
-    struct tm local;
+    char name[TRASH_NAME_MAX_ + 1u];
+    size_t max = TRASH_NAME_MAX_ - (sizeof(TRASH_ENDING_) - 1u);
     struct stat st;
     unsigned i;
     for (i = 0u; i < 2u; ++i) {
@@ -149,10 +154,6 @@ static LnvResult trash_put_(Trash_ *t, const char *was)
         if (stat(folder, &st) != 0) return trash_unusable_(errno);
         if (!S_ISDIR(st.st_mode)) return LNV_ERR_UNSUPPORTED;
     }
-    memcpy(text, head, size);
-    size += lnv_url_encode_(lnv_str_from_cstr(was), LNV_URL_KEEP_SLASH, text + size);
-    if (localtime_r(&now, &local) == NULL) return LNV_ERR_IO;
-    size += strftime(text + size, 40u, "\nDeletionDate=%Y-%m-%dT%H:%M:%S\n", &local);
     for (i = 1u; i <= TRASH_TRIES_; ++i) {
         int fd, error;
         trash_name_(t, i, max, name);
@@ -162,7 +163,7 @@ static LnvResult trash_put_(Trash_ *t, const char *was)
             else if (errno != EEXIST && errno != EINTR) return trash_unusable_(errno);
             continue;
         }
-        error = trash_write_(fd, text, size);
+        error = trash_write_(fd, text.ptr, text.len);
         if (error == 0) {
             error = lnv_os_rename_new_(t->item, trash_in_(t, "files", name, strlen(name), ""));
             if (error == 0) return LNV_OK;
@@ -171,6 +172,24 @@ static LnvResult trash_put_(Trash_ *t, const char *was)
         if (error != EEXIST) return lnv_os_result_((uint32_t)error);    /* EEXIST: something is there that has no text */
     }
     return LNV_ERR_IO;
+}
+
+/* `was`: where it is, as the text says it. LNV_ERR_UNSUPPORTED: another trash may be able to take it. */
+static LnvResult trash_put_(Trash_ *t, const char *was)
+{
+    const time_t now = time(NULL);
+    char date[40];
+    struct tm local;
+    LnvStrBuf text;
+    LnvResult r;
+    if (localtime_r(&now, &local) == NULL || strftime(date, sizeof(date), "\nDeletionDate=%Y-%m-%dT%H:%M:%S\n", &local) == 0u) return LNV_ERR_IO;
+    lnv_strbuf_init(&text, NULL);
+    r = lnv_strbuf_append_cstr(&text, "[Trash Info]\nPath=");
+    if (r == LNV_OK) r = lnv_url_append_encoded(&text, lnv_str_from_cstr(was), LNV_URL_KEEP_SLASH);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&text, date);
+    if (r == LNV_OK) r = trash_move_(t, lnv_strbuf_view(&text));
+    lnv_strbuf_destroy(&text);
+    return r;
 }
 
 /* Would t->place be on the volume of the file? What there is of it decides. */

@@ -2,7 +2,11 @@
  * Lunivect Platform - well-known folders (RFC-0039 section 8.1).
  * SPDX-License-Identifier: MIT
  */
-#include "../core/os.h"
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#  define _XOPEN_SOURCE 700
+#elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE 1
+#endif
 #include "../core/os_path.h"
 #include "folders_internal.h"
 
@@ -15,9 +19,19 @@
 #include <string.h>
 
 #if defined(LNV_PLATFORM_WINDOWS)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
 #  include <objbase.h>
 #  include <shlobj.h>
-#elif defined(LNV_PLATFORM_APPLE)
+#else
+#  include <unistd.h>
+#endif
+#if defined(LNV_PLATFORM_APPLE)
 #  include <limits.h>
 #  include <mach-o/dyld.h>
 #  include <sysdir.h>

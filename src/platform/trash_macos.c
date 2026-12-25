@@ -4,11 +4,14 @@
  *
  * C, with the functions of the Objective-C runtime, so that the module needs no compiler for Objective-C without SDL.
  */
-#include "../core/os.h"
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE 1
+#endif
 #include "../core/os_path.h"
 #include "folders_internal.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <errno.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <string.h>
