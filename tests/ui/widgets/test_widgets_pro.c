@@ -8802,6 +8802,60 @@ static void ta_step_frame_(LnvUi *ui, float w, float h, int64_t ts_ms)
     LNV_CHECK_OK(lnv_ui_update(ui));
 }
 
+/* The text can come from this very program, which makes it only now (LnvDataOffer.provide): the control is in the middle of its work,
+ * so that nothing in the UI may change (RFC-0040 §7.4). */
+typedef struct TaMakes_ {
+    LnvUi *ui;
+    LnvNode ta, tf;
+    uint32_t asked;
+} TaMakes_;
+
+static LnvResult ta_makes_text_(void *user, LnvStrBuf *out)
+{
+    TaMakes_ *m = (TaMakes_ *)user;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    m->asked++;
+    LNV_CHECK_EQ_INT(lnv_node_set_string(m->ui, m->tf, LNV_PROP_TEXT, "changed"), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_text_area_set_text(m->ui, m->ta, "changed", 7u), LNV_ERR_PRECONDITION);
+    lnv_node_destroy(m->ui, m->ta);                                        /* is refused, too */
+    LNV_CHECK_EQ_INT(lnv_ui_begin_frame(m->ui, &fi), LNV_ERR_PRECONDITION);
+    return lnv_strbuf_append_cstr(out, "made");
+}
+
+static void test_pro_paste_what_is_made_now(void)
+{
+    ProFx_ f;
+    TaMakes_ m;
+    LnvUiHostServices hs;
+    char buf[64];
+    size_t written = 0u;
+    const char *text;
+    memset(&m, 0, sizeof(m));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &m;
+    hs.get_clipboard_text = ta_makes_text_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &hs, true));
+    m.ui = f.ui;
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &m.ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &m.tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, m.ta));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, m.tf));
+    ta_step_frame_(f.ui, 300.0f, 300.0f, 16);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, m.ta, LNV_FOCUS_PROGRAM));
+    ta_push_key_(f.ui, (LnvKey)'v', LNV_MOD_CTRL, 32);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, 48);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, m.ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(m.asked == 1u && written == 4u && memcmp(buf, "made", 4u) == 0);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, m.tf, LNV_FOCUS_PROGRAM));
+    ta_push_key_(f.ui, (LnvKey)'v', LNV_MOD_CTRL, 64);
+    ta_step_frame_(f.ui, 300.0f, 300.0f, 80);
+    text = lnv_node_get_string(f.ui, m.tf, LNV_PROP_TEXT, NULL);
+    LNV_CHECK(m.asked == 2u && text != NULL && strcmp(text, "made") == 0);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, m.tf, LNV_PROP_TEXT, "changed"));   /* it was only for the time of the call */
+    pro_fx_destroy_(&f);
+}
+
 static void test_pro_text_area_e2e_keyboard(void)
 {
     ProFx_ f;
@@ -19288,6 +19342,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.dock_space_prC_restored_float_window_focused", test_pro_dock_space_prC_restored_float_window_focused},
     {"ui.pro.dock_space_prC_detach_viewport_root_rejected", test_pro_dock_space_prC_detach_viewport_root_rejected},
     {"ui.pro.text_area_e2e_keyboard", test_pro_text_area_e2e_keyboard},
+    {"ui.pro.paste_what_is_made_now", test_pro_paste_what_is_made_now},
     {"ui.pro.text_area_e2e_mouse", test_pro_text_area_e2e_mouse},
     {"ui.pro.pr335_review_fixes", test_pro_pr335_review_fixes},
     {"ui.pro.pr335_followups", test_pro_pr335_followups},

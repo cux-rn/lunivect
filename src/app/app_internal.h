@@ -118,6 +118,8 @@ int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, i
 void lnv_app_set_ack_sync_observer_for_test_(void (*fn)(uint32_t event_type, bool any_sc_alive));
 bool lnv_app_swapchain_alive_for_test_(const LnvApp *app, uint32_t window_id);
 void lnv_app_dispatch_event_for_test_(LnvApp *app, const LnvEvent *ev);
+/* What the platform calls for the drag of another program, on every system. */
+void lnv_app_drop_for_test_(LnvApp *app, const LnvDropInput *in, LnvDropReply *out);
 
 typedef struct LnvAppPresentHooksForTest_ {
     LnvResult (*set_feedback)(LnvGpuSwapchain *sc, bool on);

@@ -15,6 +15,7 @@
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "app_internal.h"
+#include "../platform/drop_in.h"
 #include "../platform/platform_internal.h"
 #include "../ui/ui_date_style.h"
 
@@ -1721,6 +1722,178 @@ static void test_enable_drag_drop(void)
 }
 #endif
 
+#if defined(LNV_TEST_APP_SDL3)
+/* ==== Drags of other programs (RFC-0040 §6.1) ================================================= */
+
+typedef struct DropSpy_ {
+    char log[1024];
+    LnvWindow *close;                    /* this one, in onDrop */
+} DropSpy_;
+
+static void drop_note_(DropSpy_ *s, const char *what, const char *text)
+{
+    const size_t at = strlen(s->log);
+    (void)snprintf(s->log + at, sizeof(s->log) - at, "%s%s;", what, text != NULL ? text : "");
+}
+
+static bool drop_old_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    DropSpy_ *s = (DropSpy_ *)user;
+    char text[96];
+    LNV_UNUSED(app);
+    switch (ev->type) {
+    case LNV_EVENT_DROP_BEGIN: drop_note_(s, "begin", NULL); break;
+    case LNV_EVENT_DROP_POSITION:
+        (void)snprintf(text, sizeof(text), " %d,%d", (int)ev->u.drop.x, (int)ev->u.drop.y);
+        drop_note_(s, "at", text);
+        break;
+    case LNV_EVENT_DROP_FILE: drop_note_(s, "file ", ev->u.drop.text); break;
+    case LNV_EVENT_DROP_TEXT: drop_note_(s, "text ", ev->u.drop.text); break;
+    case LNV_EVENT_DROP_COMPLETE: drop_note_(s, "end", NULL); break;
+    default: return false;
+    }
+    return true;
+}
+
+static void drop_taken_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DropSpy_ *s = (DropSpy_ *)user;
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
+    char text[96];
+    LNV_UNUSED(ui);
+    LNV_CHECK(a->external && a->local == NULL);
+    (void)snprintf(text, sizeof(text), " %s:%.*s", a->type, (int)a->data_size, a->data != NULL ? (const char *)a->data : "");
+    drop_note_(s, "control", text);
+    if (s->close != NULL) lnv_window_destroy(s->close);
+}
+
+static LnvDropInput drop_input_(const LnvWindow *w, LnvDropPhase phase, const char *const *types, uint32_t n, float x)
+{
+    LnvDropInput in = lnv_drop_input_default();
+    in.phase = phase;
+    in.window_id = lnv_window_id(w);
+    in.position = lnv_vec2(x, 7.0f);
+    in.types = types;
+    in.type_count = n;
+    return in;
+}
+
+/* A whole drag to one place: the actions of OVER and of DROP, as "2/1" would be, and in `s->log` who was told what. */
+static bool drop_there_(AppFx *f, DropSpy_ *s, const LnvWindow *w, const char *const *types, uint32_t n, float x, const char *data,
+                        const char *const *files, uint32_t file_count, LnvDragAction over, LnvDragAction done, const char *expected)
+{
+    LnvDropInput in = drop_input_(w, LNV_DROP_PHASE_OVER, types, n, x);
+    LnvDropReply reply;
+    LnvDragAction first;
+    s->log[0] = '\0';
+    lnv_app_drop_for_test_(f->app, &in, &reply);
+    first = reply.action;
+    in.phase = LNV_DROP_PHASE_DROP;
+    in.type = types[reply.type];
+    in.data = (const uint8_t *)data;
+    in.data_size = strlen(data);
+    in.files = files;
+    in.file_count = file_count;
+    lnv_app_drop_for_test_(f->app, &in, &reply);
+    settle_app_frames(f);
+    if (first != over || reply.action != done || strcmp(s->log, expected) != 0) {
+        printf("  over %u, done %u, log '%s'\n", (unsigned)first, (unsigned)reply.action, s->log);
+        return false;
+    }
+    return true;
+}
+
+static void test_drop_from_other_programs(void)
+{
+    static const char *const words[2] = { "image/png", "text/plain" };
+    static const char *const both[3] = { "text/plain", "x/other", "text/uri-list" };
+    static const char *const files[2] = { "/a b", "/c" };
+    AppFx f;
+    WinState s;
+    DropSpy_ spy;
+    LnvWindow *w[2];
+    LnvNode card;
+    LnvUi *ui;
+    LnvDropInput in;
+    LnvDropReply reply;
+    memset(&s, 0, sizeof(s));
+    memset(&spy, 0, sizeof(spy));
+    wd_begin_("conformance.app.drop_from_other_programs");
+    FX_INIT(&f);
+    f.event_hook = drop_old_event_;
+    f.event_hook_user = &spy;
+    w[0] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
+    w[1] = mk_window(&f, &s, LNV_FRAME_ON_DEMAND, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE); /* has no UI */
+    LNV_REQUIRE(w[0] != NULL && w[1] != NULL);
+    LNV_CHECK_OK(lnv_app_enable_drag_drop(f.app, 0u));
+#if defined(_WIN32)
+    LNV_CHECK(lnv_win32_drop_target_for_test_(lnv_window_platform(w[0])) != NULL);
+    LNV_CHECK(lnv_win32_drop_target_for_test_(lnv_window_platform(w[1])) != NULL);
+#endif
+    ui = lnv_window_ui(w[0]);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &card) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, card, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, card, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(ui, card, LNV_PROP_DROP_TYPES, "text/plain"));
+    LNV_CHECK_OK(lnv_node_on(ui, card, LNV_UI_EVENT_DROP, 0u, drop_taken_, &spy, NULL));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), card));
+    settle_app_frames(&f);
+
+    /* Only controls get something, and only what they want. */
+    LNV_CHECK(drop_there_(&f, &spy, w[0], words, 2u, 5.0f, "hi", NULL, 0u, LNV_DRAG_ACTION_COPY, LNV_DRAG_ACTION_COPY, "control text/plain:hi;"));
+    LNV_CHECK(drop_there_(&f, &spy, w[0], words, 1u, 5.0f, "hi", NULL, 0u, 0u, 0u, ""));
+    LNV_CHECK(drop_there_(&f, &spy, w[0], words, 2u, 90.0f, "hi", NULL, 0u, 0u, 0u, ""));
+    LNV_CHECK(drop_there_(&f, &spy, w[1], both, 3u, 5.0f, "hi", files, 2u, 0u, 0u, ""));
+
+    /* With the events of before, for the rest. */
+    LNV_CHECK_OK(lnv_app_enable_drag_drop(f.app, LNV_APP_DRAG_DROP_OLD_EVENTS));
+    LNV_CHECK(drop_there_(&f, &spy, w[0], words, 2u, 5.0f, "hi", NULL, 0u, LNV_DRAG_ACTION_COPY, LNV_DRAG_ACTION_COPY, "control text/plain:hi;"));
+    LNV_CHECK(drop_there_(&f, &spy, w[0], words, 2u, 90.0f, "one\r\n\r\ntwo\nthree", NULL, 0u, LNV_DRAG_ACTION_COPY, LNV_DRAG_ACTION_COPY,
+                          "begin;at 90,7;text one;text two;text three;end;"));
+    LNV_CHECK(drop_there_(&f, &spy, w[1], both, 3u, 5.0f, "file:///a%20b\r\n", files, 2u, LNV_DRAG_ACTION_COPY, LNV_DRAG_ACTION_COPY,
+                          "begin;at 5,7;file /a b;file /c;end;"));
+    LNV_CHECK(drop_there_(&f, &spy, w[1], words, 1u, 5.0f, "png", NULL, 0u, 0u, 0u, ""));   /* there is no event for that */
+
+    /* Not without permission, not after an error, and not when the pointer has left the window. */
+    spy.log[0] = '\0';
+    in = drop_input_(w[1], LNV_DROP_PHASE_OVER, both, 3u, 5.0f);
+    in.allowed = LNV_DRAG_ACTION_LINK | LNV_DRAG_ACTION_MOVE;
+    lnv_app_drop_for_test_(f.app, &in, &reply);
+    LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_NONE);
+    in.allowed = LNV_DRAG_ACTION_COPY;
+    lnv_app_drop_for_test_(f.app, &in, &reply);
+    LNV_CHECK(reply.action == LNV_DRAG_ACTION_COPY && reply.type == 2u);
+    in.phase = LNV_DROP_PHASE_DROP;
+    in.type = both[2];
+    in.result = LNV_ERR_IO;
+    lnv_app_drop_for_test_(f.app, &in, &reply);
+    LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_NONE);
+    in.phase = LNV_DROP_PHASE_OVER;
+    lnv_app_drop_for_test_(f.app, &in, &reply);
+    in.phase = LNV_DROP_PHASE_LEAVE;
+    lnv_app_drop_for_test_(f.app, &in, &reply);
+    in.phase = LNV_DROP_PHASE_DROP;
+    in.result = LNV_OK;
+    lnv_app_drop_for_test_(f.app, &in, &reply);
+    LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_NONE);
+    in.phase = LNV_DROP_PHASE_OVER;
+    in.window_id = 0xFFFFFFu;
+    lnv_app_drop_for_test_(f.app, &in, &reply);
+    LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_NONE);
+    settle_app_frames(&f);
+    LNV_CHECK(spy.log[0] == '\0');
+
+    /* A handler closes the window. */
+    spy.close = w[0];
+    LNV_CHECK(drop_there_(&f, &spy, w[0], words, 2u, 5.0f, "last", NULL, 0u, LNV_DRAG_ACTION_COPY, LNV_DRAG_ACTION_COPY, "control text/plain:last;"));
+    LNV_CHECK(lnv_window_from_id(f.app, (uint32_t)in.window_id) == NULL);
+    lnv_window_destroy(w[1]);
+    fx_destroy(&f);
+    wd_end_();
+}
+#endif
+
 /* Allocations made by one successful lnv_window_create, or 0 when it fails. */
 static int64_t count_window_allocations_(AppFx *f, LnvTrackingAllocator *tr, bool ui)
 {
@@ -2223,6 +2396,28 @@ static void test_dock_space_floating_window_lifecycle(void)
         LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
         poll_n(&f, 3);
         LNV_CHECK_EQ_INT(spy.clicks, 1);
+
+        /* So do the drags of other programs (RFC-0040 §6.1). */
+        {
+            static const char *const type[1] = { "text/plain" };
+            LnvDropInput in = lnv_drop_input_default();
+            LnvDropReply reply;
+            LNV_CHECK_OK(lnv_app_enable_drag_drop(f.app, 0u));
+            LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_DROP_TYPES, "text/plain"));
+            LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_DROP, 0u, dock_float_btn_click_, &spy, NULL));
+            in.types = type;
+            in.type_count = 1u;
+            in.position = lnv_vec2(bb.x + 10.0f, bb.y + 10.0f);
+            in.window_id = main_id;
+            lnv_app_drop_for_test_(f.app, &in, &reply);
+            LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_NONE);
+            in.window_id = float_id;
+            lnv_app_drop_for_test_(f.app, &in, &reply);
+            LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_COPY);
+            in.phase = LNV_DROP_PHASE_LEAVE;
+            lnv_app_drop_for_test_(f.app, &in, &reply);
+            LNV_CHECK_EQ_INT(spy.clicks, 1);
+        }
 
         /* Focusing TextField inside floating panel activates IME via set_text_input_viewport. */
         LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
@@ -6728,6 +6923,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.live_resize_vulkan", test_live_resize_vulkan},
     {"conformance.app.window_background", test_window_background},
     {"conformance.app.enable_drag_drop", test_enable_drag_drop},
+    {"conformance.app.drop_from_other_programs", test_drop_from_other_programs},
     {"conformance.app.date_language", test_date_language},
 #endif
     {"conformance.app.device_loss", test_device_loss},
