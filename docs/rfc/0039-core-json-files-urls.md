@@ -1409,7 +1409,8 @@ lnv_strbuf_destroy(&path);
  * good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
  * application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash
  * the user would never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a
- * user who has turned the recycle bin off; a path of more than 259 characters; a name in it that ends with '.' or ' '.
+ * user who has turned the recycle bin off; a name in the path that ends with '.' or ' '; on many volumes a path of more
+ * than 259 characters.
  * Linux: only what the trash itself lists counts as in it already. A file in a folder that is there is taken out of that
  * folder, and without the records in the folder "info" the user cannot restore anything: do not pass paths in there.
  * Shows no dialog. Windows: Explorer cannot undo it, but the user can restore the file from the recycle bin.
@@ -1432,7 +1433,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
   | 比回收站上限还大的文件（60 GB 稀疏文件，上限 42 GB） | 标志和平常一样，结果是成功，**文件被直接删掉** | `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`，文件还在 |
   | 总共比上限大的文件夹 | 拦得住 | 同上 |
   | 网络共享 | 拦得住 | `COPYENGINE_E_RECYCLE_BIN_NOT_FOUND`，还在 |
-  | 260 个字符起的路径 | 拦得住 | `COPYENGINE_E_RECYCLE_PATH_TOO_LONG`，还在 |
+  | 260 个字符起的路径 | 拦得住 | `COPYENGINE_E_RECYCLE_PATH_TOO_LONG`，还在。有短文件名（8.3）的卷收得下，记录里是 `\\?\C:\…`，用外壳的还原动作能还原（实测到 300 个字符） |
   | 已经在回收站里的 | 没有试 | `COPYENGINE_E_RECYCLE_FORCE_NUKE`，还在 |
   | 别的程序开着、没有删除权限（文件夹里有一个这样的也算） | 不动 | 不动 |
   | 目录联接、符号链接 | 只移走链接 | 只移走链接 |
@@ -1440,7 +1441,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 
   `FOF_WANTNUKEWARNING` 会弹对话框，不能用。代价：资源管理器里不能用 Ctrl+Z 撤销，用户要从回收站还原。
 
-  用户设了“不将文件移到回收站”时 `RecycleItem` 怎样做，没有核实，预计是 `COPYENGINE_E_RECYCLE_FORCE_NUKE`。按最坏的情况写：动手前先查这个卷的设置（注册表 `Explorer\BitBucket\Volume\{卷}` 的 `NukeOnDelete`，策略 `NoRecycleFiles`），设了就返回 `LNV_ERR_UNSUPPORTED`；查不出是哪个卷时（网络盘）也这样。有一个用例真的改这项设置，只在 GitHub 的 CI 机器上跑。
+  用户设了“不将文件移到回收站”时 `RecycleItem` 返回错误，文件还在（2026-12-25 在 GitHub 的 Windows Server 2025 上核实；Windows 10、11 没有核实）。仍然按最坏的情况写：动手前先查这个卷的设置（注册表 `Explorer\BitBucket\Volume\{卷}` 的 `NukeOnDelete`，策略 `NoRecycleFiles`），设了就返回 `LNV_ERR_UNSUPPORTED`；查不出是哪个卷时（网络盘）也这样。有一个用例真的改这项设置，只在 GitHub 的 CI 机器上跑。
 
   外壳把 `d.`、`d `（末尾是空格）当成 `d`，会移走另一个文件；所以路径里任何一段以 `.` 或空格结尾就返回 `LNV_ERR_UNSUPPORTED`；再用 §4.3 的文件号核对外壳找到的是不是同一个（`CON`、`NUL` 靠它）。只核对文件号不够：两个名字是同一个文件的硬链接时，文件号相同，会移走另一个名字。
 - **macOS**：[`NSFileManager trashItemAtURL:`](https://developer.apple.com/documentation/foundation/filemanager/trashitem(at:resultingitemurl:))，用 C 调 Objective-C 运行时，没有在 macOS 上测试。iOS 不调用它，返回 `LNV_ERR_UNSUPPORTED`。

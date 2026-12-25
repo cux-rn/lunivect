@@ -127,7 +127,7 @@ static bool trash_is_set_(HKEY root, const wchar_t *key, const wchar_t *name)
 
 /*
  * Has the user, or the administrator, turned the recycle bin off for the volume of this file? Then Explorer deletes for good. What
- * RecycleItem does has not been seen, so it is not tried. True also if the volume is not known, as on a network drive.
+ * RecycleItem does has been seen on Windows Server 2025 only (an error), so it is not tried. True also if the volume is not known, as on a network drive.
  */
 static bool trash_is_off_(const wchar_t *os)
 {

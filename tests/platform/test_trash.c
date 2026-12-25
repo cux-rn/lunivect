@@ -797,6 +797,7 @@ static bool tw_is_mine(const wchar_t *record, wchar_t *name, size_t cap)
     (void)CloseHandle(h);
     if (n < 30u || (data[0] != 1u && data[0] != 2u)) return false;
     was = (const wchar_t *)(const void *)(data + (data[0] == 2u ? 28 : 24));
+    if (wcsncmp(was, L"\\\\?\\", 4u) == 0) was += 4;      /* a long path, on a volume with short names */
     for (i = 0u; i < 2u; ++i) {
         len = wcslen(tw.mine[i]);
         if (len > 20u && _wcsnicmp(was, tw.mine[i], len) == 0 && was[len] == L'\\' && wcslen(was + len + 1u) < cap) {
@@ -926,7 +927,7 @@ static void test_links(void)
     tw_leave();
 }
 
-/* Whether the bin takes a path as long as this can be different on another Windows. In the bin, or where it was. The name in the folder
+/* Whether the bin takes a path as long as this is different from volume to volume. In the bin, or where it was. The name in the folder
  * of the test is at path + skip. */
 static void tw_check_long(const char *path, size_t skip, bool must_go)
 {

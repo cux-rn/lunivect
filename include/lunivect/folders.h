@@ -53,7 +53,8 @@ LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const
  * good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
  * application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash
  * the user would never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a
- * user who has turned the recycle bin off; a path of more than 259 characters; a name in it that ends with '.' or ' '.
+ * user who has turned the recycle bin off; a name in the path that ends with '.' or ' '; on many volumes a path of more
+ * than 259 characters.
  * Linux: only what the trash itself lists counts as in it already. A file in a folder that is there is taken out of that
  * folder, and without the records in the folder "info" the user cannot restore anything: do not pass paths in there.
  * Shows no dialog. Windows: Explorer cannot undo it, but the user can restore the file from the recycle bin.
