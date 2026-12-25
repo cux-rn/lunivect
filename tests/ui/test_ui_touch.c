@@ -7,10 +7,15 @@
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/gpu.h"
+#include "lunivect/render2d.h"
+#include "lunivect/text.h"
+#include "test_synth_font.h"
 #include "ui_internal.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define TT_MS 1000000LL
@@ -56,8 +61,16 @@ typedef struct TtHeard_ {
     LnvVec2 velocity;
 } TtHeard_;
 
+#define TT_PX 200u /* a drawn UI is as large as this */
+
 typedef struct TtRig_ {
     TtAlloc_ mem;
+    LnvTextEngine *text;     /* these only with tt_open_drawn_ */
+    LnvFontCollection *fonts;
+    uint8_t *ttf;
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+    LnvGpuTexture tex;
     LnvAllocator alloc;
     LnvContext *ctx;
     LnvUi *ui;
@@ -70,9 +83,10 @@ typedef struct TtRig_ {
 
 static TtRig_ tt_;
 
-static bool tt_open_(float w, float h)
+static bool tt_open_all_(float w, float h, bool drawn)
 {
     LnvContextDesc cd = lnv_context_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
     memset(&tt_, 0, sizeof(tt_));
     tt_.alloc = lnv_allocator_init();
     tt_.alloc.alloc = tt_alloc_;
@@ -85,14 +99,61 @@ static bool tt_open_(float w, float h)
     tt_.scale = 1.0f;
     tt_.t = 1000 * TT_MS;
     if (lnv_context_create(&cd, &tt_.ctx) != LNV_OK) return false;
-    if (lnv_ui_create(tt_.ctx, NULL, &tt_.ui) != LNV_OK) return false;
+    if (drawn) {
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        LnvGpuTextureDesc td;
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        size_t size = 0u;
+        gd.backend = LNV_GPU_BACKEND_AUTO;
+        if (lnv_gpu_device_create(tt_.ctx, &gd, &tt_.dev) != LNV_OK) tt_.dev = NULL;
+        if (tt_.dev == NULL || lnv_render2d_create(tt_.dev, NULL, &tt_.r2d) != LNV_OK) { /* this machine cannot draw */
+            if (tt_.dev != NULL) lnv_gpu_device_destroy(tt_.dev);
+            lnv_context_destroy(tt_.ctx);
+            return false;
+        }
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = td.height = TT_PX;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_CHECK_OK(lnv_gpu_texture_create(tt_.dev, &td, NULL, &tt_.tex));
+        LNV_CHECK_OK(lnv_text_engine_create(tt_.ctx, NULL, &tt_.text));
+        tt_.ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &size);
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = tt_.ttf;
+        src.data_size = size;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_CHECK_OK(lnv_font_collection_create(tt_.text, &fcd, &tt_.fonts));
+        ud.text = tt_.text;
+        ud.fonts = tt_.fonts;
+        ud.render2d = tt_.r2d;
+    }
+    if (lnv_ui_create(tt_.ctx, &ud, &tt_.ui) != LNV_OK) return false;
     return lnv_ui_register_builtin_widgets(tt_.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK &&
            lnv_ui_register_widget_color_picker(tt_.ui) == LNV_OK;
+}
+
+static bool tt_open_(float w, float h)
+{
+    return tt_open_all_(w, h, false);
 }
 
 static void tt_close_(void)
 {
     lnv_ui_destroy(tt_.ui);
+    if (tt_.dev != NULL) {
+        lnv_gpu_texture_destroy(tt_.dev, tt_.tex);
+        lnv_render2d_destroy(tt_.r2d);
+        lnv_gpu_device_destroy(tt_.dev);
+        lnv_font_collection_release(tt_.fonts);
+        lnv_text_engine_destroy(tt_.text);
+        free(tt_.ttf);
+    }
     LNV_CHECK_EQ_U64(lnv_context_live_objects(tt_.ctx), 0u);
     lnv_context_destroy(tt_.ctx);
 }
@@ -131,7 +192,10 @@ static void tt_push_(LnvEventType type, uint64_t id, float x, float y, int64_t t
     ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
     ev.u.pointer.pointer_id = id;
     ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = type == LNV_EVENT_POINTER_UP ? 0u : LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
     ev.u.pointer.clicks = 1u;
+    ev.u.pointer.mods = LNV_MOD_ALT;
+    ev.u.pointer.pressure = 0.5f;
     ev.u.pointer.x = x;
     ev.u.pointer.y = y;
     LNV_CHECK_OK(lnv_ui_push_event(tt_.ui, &ev));
@@ -174,6 +238,22 @@ static void tt_hear_(LnvUi *ui, LnvUiEvent *ev, void *user)
     h->type = ev->type;
     h->node = ev->current.id;
     h->at = ev->position;
+    if (ev->type == LNV_UI_EVENT_POINTER_DOWN && ev->input->u.pointer.pointer_type == LNV_POINTER_TOUCH) {
+        /* As it came, also when it is told late. */
+        LNV_CHECK_EQ_U64(ev->input->type, LNV_EVENT_POINTER_DOWN);
+        LNV_CHECK_EQ_U64(ev->input->u.pointer.button, LNV_BUTTON_LEFT);
+        LNV_CHECK_EQ_U64(ev->input->u.pointer.buttons, LNV_BUTTON_MASK(LNV_BUTTON_LEFT));
+        LNV_CHECK_EQ_U64(ev->input->u.pointer.clicks, 1u);
+        LNV_CHECK_EQ_U64(ev->input->u.pointer.mods, LNV_MOD_ALT);
+        LNV_CHECK_NEAR(ev->input->u.pointer.pressure, 0.5f, 0.0f);
+    }
+    if (ev->type == LNV_UI_EVENT_DRAG_START || ev->type == LNV_UI_EVENT_DRAG_MOVE || ev->type == LNV_UI_EVENT_DRAG_END) {
+        const LnvDragEventArgs *a = (const LnvDragEventArgs *)ev->args;
+        LNV_CHECK_EQ_U64(a->pointer_type, LNV_POINTER_TOUCH);
+        LNV_CHECK_EQ_U64(a->pointer_id, ev->input->u.pointer.pointer_id);
+        LNV_CHECK_NEAR(a->current.x - a->start.x, a->delta.x, 0.0f);
+        LNV_CHECK_NEAR(a->current.y - a->start.y, a->delta.y, 0.0f);
+    }
     if (ev->type == LNV_UI_EVENT_PINCH) {
         const LnvPinchEventArgs *a = (const LnvPinchEventArgs *)ev->args;
         h->phase = a->phase;
@@ -369,6 +449,17 @@ static void test_touch_tap_is_a_click(void)
     LNV_CHECK_NEAR(tt_.log[2].at.x, 95.0f, 0.0f);
     LNV_CHECK_EQ_U64(lnv_ui_focused(tt_.ui).id, button.id);
     LNV_CHECK((lnv_node_states(tt_.ui, button) & (LNV_STATE_PRESSED | LNV_STATE_HOVER)) == 0u); /* no finger, nothing over it */
+    {   /* What is in a control gives it the focus, and nothing takes it away. */
+        LnvNode inside = tt_node_(LNV_WIDGET_PANEL, button, 20.0f, 20.0f);
+        tt_frame_(TT_FRAME_60);
+        LNV_CHECK_OK(lnv_node_focus(tt_.ui, (LnvNode){0u}, LNV_FOCUS_PROGRAM));
+        tt_tap_(lnv_node_window_bounds(tt_.ui, inside).x + 10.0f, lnv_node_window_bounds(tt_.ui, inside).y + 10.0f);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(tt_.ui).id, button.id);
+        tt_tap_(100.0f, 190.0f);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(tt_.ui).id, 0u);
+        lnv_node_destroy(tt_.ui, inside);
+        tt_frame_(TT_FRAME_60);
+    }
     /* Both in one update. */
     tt_.heard = 0u;
     tt_push_(TT_DOWN, 1u, 50.0f, 20.0f, tt_.t + 1 * TT_MS);
@@ -443,7 +534,7 @@ static float tt_glide_speed_(float step, int n, int64_t dt, int64_t rest)
     tt_frame_(0);
     tt_drag_(1u, lnv_vec2(100.0f, 2900.0f), lnv_vec2(100.0f, 2900.0f - step * (float)n), n, dt);
     if (rest > 0) tt_frame_(rest);
-    tt_push_(TT_UP, 1u, 100.0f, 2900.0f - step * (float)n, tt_.t);
+    tt_push_(TT_UP, 1u, 100.0f, 2900.0f - step * (float)n, rest < 0 ? tt_.t + rest : tt_.t);
     from = tt_at_(view).y;
     tt_frame_(0);
     by = tt_at_(view).y - from;
@@ -453,11 +544,13 @@ static float tt_glide_speed_(float step, int n, int64_t dt, int64_t rest)
 
 static void test_touch_speed(void)
 {
+    LNV_CHECK_NEAR(tt_glide_speed_(16.0f, 40, 8 * TT_MS, -300 * TT_MS), 2000.0f, 70.0f); /* a time that goes back is no time */
     LNV_CHECK_NEAR(tt_glide_speed_(5.0f, 20, 10 * TT_MS, 0), 500.0f, 70.0f);
     LNV_CHECK_NEAR(tt_glide_speed_(16.0f, 40, 8 * TT_MS, 0), 2000.0f, 70.0f);
     LNV_CHECK_NEAR(tt_glide_speed_(16.0f, 120, 2 * TT_MS, 0), 6000.0f, 70.0f); /* 8000: that is too fast */
     LNV_CHECK_NEAR(tt_glide_speed_(16.0f, 40, 8 * TT_MS, 50 * TT_MS), 1000.0f, 90.0f); /* half of the last 100 ms it rested */
     LNV_CHECK_NEAR(tt_glide_speed_(16.0f, 40, 8 * TT_MS, 120 * TT_MS), 0.0f, 0.0f);
+    LNV_CHECK_NEAR(tt_glide_speed_(0.1f, 200, 10 * TT_MS, 0), 0.0f, 0.0f); /* 10: that is standing still */
 }
 
 /* Times that say nothing: the same one, none, and backwards. */
@@ -485,6 +578,14 @@ static void test_touch_strange_times(void)
         at = tt_at_(view);
         LNV_CHECK(isfinite(at.y) && at.y >= 132.0f && at.y <= 132.0f + 6000.0f / 3.2f);
         if (s < 3) LNV_CHECK_NEAR(at.y, 132.0f, 0.01f);
+        /* Further away than a float can count. */
+        tt_push_(TT_DOWN, 1u, 100.0f, 100.0f, tt_.t);
+        tt_push_(TT_MOVE, 1u, 1.0e30f, -1.0e30f, tt_.t);
+        tt_push_(TT_MOVE, 1u, 100.0f, 90.0f, tt_.t);
+        tt_push_(TT_UP, 1u, 100.0f, 90.0f, tt_.t);
+        tt_frame_(TT_FRAME_60);
+        (void)tt_settle_();
+        LNV_CHECK_NEAR(tt_at_(view).y, at.y + 2.0f, 1.0f);
         /* A place that is none. */
         tt_push_(TT_DOWN, 1u, 100.0f, 100.0f, tt_.t);
         tt_push_(TT_MOVE, 1u, 100.0f, 60.0f, tt_.t);
@@ -971,13 +1072,38 @@ static void test_touch_application_keeps_the_drag(void)
         tt_do_(TT_MOVE, 1u, 100.0f, 110.0f, 10 * TT_MS);
         LNV_CHECK_NEAR(tt_at_(view).y, turn == 1 || turn == 3 ? 32.0f : 0.0f, 0.01f);
         tt_do_(TT_UP, 1u, 100.0f, 110.0f, 200 * TT_MS);
-        if (turn == 0) LNV_CHECK(tt_heard_(kept));
+        if (turn == 0) {
+            LNV_CHECK(tt_heard_(kept));
+            tt_.heard = 0u;
+            tt_drag_(1u, lnv_vec2(100.0f, 150.0f), lnv_vec2(100.0f, 110.0f), 2, 10 * TT_MS);
+            tt_do_(LNV_EVENT_POINTER_CANCEL, 1u, 100.0f, 110.0f, 10 * TT_MS);
+            LNV_CHECK(tt_heard_(kept));
+        }
         if (turn == 1) LNV_CHECK(tt_heard_(told));
         if (turn == 2) LNV_CHECK(tt_heard_(mine));
         if (turn == 3) LNV_CHECK_EQ_U64(tt_.heard, 2u); /* START and END */
         LNV_CHECK_EQ_INT(tt_settle_(), 0);
         tt_close_();
     }
+}
+
+/* The system says that a finger is lifted, but not where. */
+static void test_touch_lifted_nowhere(void)
+{
+    LnvNode spot;
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    spot = tt_node_(LNV_WIDGET_PANEL, lnv_ui_root(tt_.ui), 200.0f, 200.0f);
+    tt_listen_gestures_(spot);
+    tt_listen_pointer_(spot);
+    tt_frame_(0);
+    tt_do_(TT_DOWN, 1u, 60.0f, 50.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, NAN, 50.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_CLICK), 1u);
+    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_UP)->at.x, 60.0f, 0.0f);
+    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_UP)->at.y, 50.0f, 0.0f);
+    tt_do_(TT_UP, 1u, NAN, NAN, 10 * TT_MS); /* and there was none */
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_UP), 1u);
+    tt_close_();
 }
 
 /* Nothing takes the drag: the node hears of a drag, but of no press. */
@@ -1084,12 +1210,17 @@ static void test_touch_text_area(void)
     LnvTextRange sel;
     uint32_t i, n = 0u;
     int turn;
-    for (i = 0u; i < 100u; ++i) n += (uint32_t)snprintf(text + n, sizeof(text) - n, "word%02u and more\n", i);
+    for (i = 0u; i < 100u; ++i) {
+        const int wrote = snprintf(text + n, sizeof(text) - n, "word%02u and more\n", i);
+        LNV_REQUIRE(wrote > 0 && (size_t)wrote < sizeof(text) - n);
+        n += (uint32_t)wrote;
+    }
     LNV_REQUIRE(tt_open_(400.0f, 300.0f));
     area = tt_node_(LNV_WIDGET_TEXT_AREA, lnv_ui_root(tt_.ui), 300.0f, 200.0f);
     LNV_CHECK_OK(lnv_node_set_string(tt_.ui, area, LNV_PROP_TEXT, text));
     tt_listen_(area, LNV_UI_EVENT_LONG_PRESS);
     tt_listen_(area, LNV_UI_EVENT_SCROLL);
+    tt_listen_(area, LNV_UI_EVENT_SELECTION_CHANGE);
     tt_frame_(0);
     tt_frame_(TT_FRAME_60);
     tt_do_(TT_DOWN, 1u, 30.0f, 150.0f, 10 * TT_MS);
@@ -1109,10 +1240,12 @@ static void test_touch_text_area(void)
     for (turn = 0; turn < 2; ++turn) { /* one that has nothing to scroll waits as well */
         if (turn == 1) LNV_CHECK_OK(lnv_node_set_string(tt_.ui, area, LNV_PROP_TEXT, "word00 and more\nword01 and more"));
         tt_frame_(TT_FRAME_60);
+        tt_.heard = 0u;
         tt_do_(TT_DOWN, 1u, 20.0f, 16.0f, 10 * TT_MS);
         tt_frame_(500 * TT_MS);
-        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_LONG_PRESS), (uint32_t)turn + 1u); /* the application may show a menu */
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_LONG_PRESS), 1u); /* the application may show a menu */
         LNV_CHECK_EQ_U64(lnv_ui_focused(tt_.ui).id, area.id);
+        LNV_CHECK(tt_count_(LNV_UI_EVENT_SELECTION_CHANGE) >= 1u);
         sel = tt_selection_(area);
         LNV_CHECK_EQ_U64(sel.start_byte, 0u);
         LNV_CHECK_EQ_U64(sel.end_byte, 6u);
@@ -1239,20 +1372,35 @@ static void test_touch_pinch(void)
     LNV_CHECK_NEAR(h->by, 2.0f / 3.0f, 1e-4f);
     LNV_CHECK_NEAR(h->total, 1.0f, 1e-4f);
     /* Both in one frame, side by side: only the centre has moved. */
-    tt_push_(TT_MOVE, 1u, 300.0f, 220.0f, tt_.t + TT_MS);
-    tt_push_(TT_MOVE, 2u, 520.0f, 220.0f, tt_.t + TT_MS);
+    tt_push_(TT_MOVE, 1u, 310.0f, 220.0f, tt_.t + TT_MS);
+    tt_push_(TT_MOVE, 2u, 530.0f, 220.0f, tt_.t + TT_MS);
     tt_frame_(10 * TT_MS);
     LNV_CHECK_EQ_U64(tt_.heard, 4u);
     h = &tt_.log[3];
     LNV_CHECK_NEAR(h->by, 1.0f, 1e-4f);
+    LNV_CHECK_NEAR(h->center.x, 320.0f, 0.01f);
     LNV_CHECK_NEAR(h->center.y, 170.0f, 0.01f);
     tt_frame_(10 * TT_MS); /* nothing new */
     LNV_CHECK_EQ_U64(tt_.heard, 4u);
     LNV_CHECK_EQ_INT(tt_settle_(), 0);
-    tt_do_(TT_UP, 1u, 300.0f, 220.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 310.0f, 220.0f, 10 * TT_MS);
     LNV_CHECK_EQ_U64(tt_.heard, 5u);
     LNV_CHECK_EQ_U64(tt_.log[4].phase, LNV_GESTURE_END);
     LNV_CHECK_NEAR(tt_.log[4].total, 1.0f, 1e-4f);
+    LNV_CHECK_NEAR(tt_.log[4].by, 1.0f, 0.0f);
+    /* Two that do nothing are no gesture, and the next two can be one. */
+    tt_do_(TT_UP, 2u, 520.0f, 220.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 1u, 200.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 2u, 400.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 200.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 2u, 400.0f, 200.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 5u);
+    tt_do_(TT_DOWN, 1u, 300.0f, 220.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 2u, 480.0f, 220.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 2u, 460.0f, 220.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 300.0f, 220.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 7u);
+    tt_.heard = 5u;
     /* The finger that stays does nothing, until another one comes down with it. */
     tt_do_(TT_MOVE, 2u, 400.0f, 220.0f, 10 * TT_MS);
     LNV_CHECK_EQ_U64(tt_.heard, 5u);
@@ -1319,6 +1467,24 @@ static void test_touch_rotate(void)
     LNV_CHECK_EQ_U64(tt_last_(LNV_UI_EVENT_PINCH)->phase, LNV_GESTURE_CANCEL);
     LNV_CHECK_EQ_U64(tt_last_(LNV_UI_EVENT_ROTATE)->phase, LNV_GESTURE_CANCEL);
     LNV_CHECK_EQ_INT(tt_settle_(), 0);
+    /* The next one begins at 0 again. A third finger that is taken back is not one of the two; and what one of them does with
+     * the event that says that it is lifted counts. */
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, 300.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 2u, 400.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 2u, 300.0f + 100.0f * cosf(0.2f), 200.0f - 100.0f * sinf(0.2f), 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 1u);
+    LNV_CHECK_NEAR(tt_.log[0].total, 0.0f, 0.0f);
+    tt_do_(TT_DOWN, 3u, 500.0f, 300.0f, 10 * TT_MS);
+    tt_do_(LNV_EVENT_POINTER_CANCEL, 3u, 500.0f, 300.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 1u);
+    tt_do_(TT_UP, 2u, 300.0f + 100.0f * cosf(0.3f), 200.0f - 100.0f * sinf(0.3f), 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 3u);
+    LNV_CHECK_EQ_U64(tt_.log[1].phase, LNV_GESTURE_UPDATE);
+    LNV_CHECK_NEAR(tt_.log[1].by, 0.1f, 1e-3f);
+    LNV_CHECK_EQ_U64(tt_.log[2].phase, LNV_GESTURE_END);
+    LNV_CHECK_NEAR(tt_.log[2].total, 0.1f, 1e-3f);
+    tt_do_(TT_UP, 1u, 300.0f, 200.0f, 10 * TT_MS);
     tt_close_();
 }
 
@@ -1404,6 +1570,40 @@ static void test_touch_pinch_target_leaves(void)
         LNV_CHECK_EQ_INT(tt_settle_(), 0);
         tt_close_();
     }
+}
+
+/* Each node hears of the centre in its own coordinates, on the way down and on the way up. What was told of a press before the
+ * gesture is taken back, where the finger is. */
+static void test_touch_pinch_on_the_way(void)
+{
+    LnvNode outer, inner;
+    LNV_REQUIRE(tt_open_(600.0f, 400.0f));
+    outer = tt_photo_(100.0f, 50.0f, 400.0f, 300.0f);
+    inner = tt_node_(LNV_WIDGET_PANEL, outer, 300.0f, 300.0f);
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, inner, LNV_PROP_MARGIN,
+                              &(LnvValue){.type = LNV_VALUE_THICKNESS, .u.thickness = {50.0f, 0.0f, 0.0f, 0.0f}}));
+    LNV_CHECK_OK(lnv_node_on(tt_.ui, outer, LNV_UI_EVENT_PINCH, LNV_HANDLER_PREVIEW, tt_hear_, NULL, NULL));
+    tt_listen_(inner, LNV_UI_EVENT_PINCH);
+    tt_listen_(outer, LNV_UI_EVENT_PINCH);
+    tt_frame_(0);
+    tt_do_(TT_DOWN, 1u, 200.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 2u, 300.0f, 200.0f, 10 * TT_MS);
+    tt_listen_pointer_(inner);
+    tt_do_(TT_MOVE, 2u, 320.0f, 200.0f, 10 * TT_MS); /* the centre is at 260 */
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 3u);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_CANCEL), 2u);
+    {
+        uint32_t i, n = 0u, c = 0u;
+        const float left = lnv_node_window_bounds(tt_.ui, inner).x;
+        const float at[3] = {160.0f, 260.0f - left, 160.0f}, finger[2] = {200.0f - left, 320.0f - left};
+        for (i = 0u; i < tt_.heard; ++i) {
+            if (tt_.log[i].type == LNV_UI_EVENT_PINCH && n < 3u) LNV_CHECK_NEAR(tt_.log[i].center.x, at[n++], 0.01f);
+            if (tt_.log[i].type == LNV_UI_EVENT_POINTER_CANCEL && c < 2u) LNV_CHECK_NEAR(tt_.log[i].at.x, finger[c++], 0.01f);
+        }
+    }
+    tt_do_(TT_UP, 1u, 200.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 2u, 320.0f, 200.0f, 10 * TT_MS);
+    tt_close_();
 }
 
 /* The application lets go of one finger; and two fingers that have nothing in common are not a pair. */
@@ -1533,6 +1733,18 @@ static void test_touch_touchpad(void)
     LNV_CHECK_EQ_U64(tt_.log[4].direction, LNV_SWIPE_LEFT);
     LNV_CHECK_NEAR(tt_.log[4].velocity.x, -700.0f, 0.0f);
     LNV_CHECK_NEAR(tt_.log[4].center.x, 200.0f, 0.01f);
+    tt_.heard = 0u;
+    tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_BEGIN, 300.0f, 100.0f, 1.0f);
+    {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+        ev.timestamp_ns = tt_.t;
+        LNV_CHECK_OK(lnv_ui_push_event(tt_.ui, &ev));
+    }
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_EQ_U64(tt_.heard, 2u);
+    LNV_CHECK_EQ_U64(tt_.log[1].phase, LNV_GESTURE_CANCEL);
     tt_close_();
 }
 
@@ -1738,6 +1950,20 @@ static void test_touch_targets(void)
     tt_frame_(TT_FRAME_60);
     LNV_CHECK_EQ_U64(tt_tapped_(128.0f, 110.0f), 0u);
     LNV_CHECK_EQ_U64(tt_tapped_(92.0f, 110.0f), a.id);
+
+    /* It is on the control all the time, as far beside the finger as at the press. */
+    tt_listen_(a, LNV_UI_EVENT_DRAG_MOVE);
+    tt_listen_(a, LNV_UI_EVENT_DRAG_END);
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, 92.0f, 92.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 112.0f, 92.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 122.0f, 82.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 122.0f, 82.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 2u);
+    LNV_CHECK_NEAR(tt_.log[0].at.x, 30.5f, 0.01f);
+    LNV_CHECK_NEAR(tt_.log[0].at.y, -9.5f, 0.01f);
+    LNV_CHECK_NEAR(tt_.log[1].at.x, 30.5f, 0.01f);
+    LNV_CHECK_NEAR(tt_.log[1].at.y, -9.5f, 0.01f);
 
     /* Not through the edge of what cuts it off. */
     clip = tt_small_(LNV_WIDGET_STACK, page, 100.0f, 300.0f, 100.0f, 60.0f);
@@ -2275,6 +2501,149 @@ static void test_touch_property_grid(void)
     tt_close_();
 }
 
+static uint32_t tt_px_[3][TT_PX][TT_PX];
+
+static void tt_draw_(uint32_t (*out)[TT_PX])
+{
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    static unsigned char raw[TT_PX * 1024u];
+    uint32_t y;
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tt_.tex;
+    rt.content_scale = 1.0f;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(tt_.dev, NULL));
+    LNV_CHECK_OK(lnv_render2d_begin(tt_.r2d, &rt, &canvas));
+    LNV_CHECK_OK(lnv_ui_draw(tt_.ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(tt_.r2d, canvas, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(tt_.dev));
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(raw);
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_CHECK_OK(lnv_gpu_buffer_create(tt_.dev, &bd, NULL, &rb));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(tt_.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(tt_.dev, &cmd));
+    memset(&reg, 0, sizeof(reg));
+    reg.width = reg.height = TT_PX;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, tt_.tex, &reg, rb, 0u, 1024u);
+    LNV_CHECK_OK(lnv_gpu_submit(tt_.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(tt_.dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(tt_.dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(tt_.dev, rb, 0u, raw, sizeof(raw)));
+    lnv_gpu_buffer_destroy(tt_.dev, rb);
+    for (y = 0u; y < TT_PX; ++y) memcpy(out[y], raw + y * 1024u, sizeof(out[y]));
+}
+
+/* What these widgets draw themselves, text and rows, is beyond the end as well. */
+static void test_touch_over_the_end_is_drawn(void)
+{
+    static const LnvPropertySourceVtbl pv = {(uint32_t)sizeof(LnvPropertySourceVtbl), tt_props_count_, tt_props_describe_,
+                                             tt_props_get_, tt_props_set_};
+    static LnvTreeModelVtbl tv;
+    static LnvTreeModel tree;
+    static TtProps_ props;
+    int kind;
+    for (kind = 0; kind < 5; ++kind) { /* a table goes sideways, too */
+        const bool x_axis = kind == 4;
+        LnvNode n;
+        LnvVec2 over;
+        uint32_t x, y, kx, ky, drawn = 0u, wrong = 0u;
+        if (!tt_open_all_((float)TT_PX, (float)TT_PX, true)) return;
+        n = tt_node_(kind == 0   ? LNV_WIDGET_TEXT_AREA
+                     : kind == 1 ? LNV_WIDGET_TREE_VIEW
+                     : kind == 2 ? LNV_WIDGET_PROPERTY_GRID
+                                 : LNV_WIDGET_TABLE_VIEW,
+                     lnv_ui_root(tt_.ui), (float)TT_PX, (float)TT_PX);
+        LNV_CHECK_OK(lnv_node_set_enum(tt_.ui, n, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER));
+        LNV_CHECK_OK(lnv_node_set_string(tt_.ui, n, LNV_PROP_FONT_FAMILY, "LnvTestSans"));
+        if (kind == 0) {
+            LNV_CHECK_OK(lnv_node_set_string(tt_.ui, n, LNV_PROP_TEXT, "AB\nBA\nA\nB\nAA\nBB\nAB\nBA\nA\nB\nAA\nBB\nAB\nBA\nA\nB\nAA\nBB"));
+        } else if (kind == 1) {
+            LnvTreeViewDelegate del = lnv_tree_view_delegate_default();
+            tv.size = (uint32_t)sizeof(tv);
+            tv.child_count = tt_tree_child_count_;
+            tv.child_id = tt_tree_child_id_;
+            tv.has_children = tt_tree_has_children_;
+            tree.vtbl = &tv;
+            del.create_item = tt_row_create_;
+            del.bind_item = tt_tree_bind_;
+            LNV_CHECK_OK(lnv_tree_view_set_delegate(tt_.ui, n, &del));
+            LNV_CHECK_OK(lnv_tree_view_set_model(tt_.ui, n, &tree));
+            LNV_CHECK_OK(lnv_tree_view_select_node(tt_.ui, n, 4u, true));
+        } else if (kind == 2) {
+            memset(&props, 0, sizeof(props));
+            props.base.vtbl = &pv;
+            LNV_CHECK_OK(lnv_property_grid_set_source(tt_.ui, n, &props.base));
+        } else {
+            LnvTableColumnDesc cols[3];
+            LnvTableCellDelegate del = lnv_table_cell_delegate_default();
+            memset(&tt_list_, 0, sizeof(tt_list_));
+            tt_list_.vtbl.size = (uint32_t)sizeof(tt_list_.vtbl);
+            tt_list_.vtbl.count = tt_list_count_;
+            tt_list_.vtbl.item_key = tt_list_key_;
+            tt_list_.vtbl.subscribe = tt_list_subscribe_;
+            tt_list_.vtbl.unsubscribe = tt_list_unsubscribe_;
+            tt_list_.base.vtbl = &tt_list_.vtbl;
+            tt_list_.count = 100u;
+            for (x = 0u; x < 3u; ++x) {
+                cols[x] = lnv_table_column_desc_default();
+                cols[x].column_id = x + 1u;
+                cols[x].title_utf8 = "AB";
+                cols[x].width_dip = 100.0f;
+            }
+            del.create_cell = tt_cell_create_;
+            del.bind_cell = tt_cell_bind_;
+            LNV_CHECK_OK(lnv_table_view_set_columns(tt_.ui, n, cols, 3u));
+            LNV_CHECK_OK(lnv_table_view_set_delegate(tt_.ui, n, &del));
+            LNV_CHECK_OK(lnv_table_view_set_model(tt_.ui, n, &tt_list_.base));
+            LNV_CHECK_OK(lnv_table_view_set_selected_row(tt_.ui, n, 1u, true));
+        }
+        tt_frame_(0);
+        (void)tt_settle_();
+        tt_draw_(tt_px_[0]);
+        tt_do_(TT_DOWN, 1u, 100.0f, 150.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 1u, x_axis ? 158.0f : 100.0f, x_axis ? 150.0f : 208.0f, 10 * TT_MS); /* 50 beyond the start */
+        (void)tt_settle_();
+        over = lnv_uiscroll_over_(tt_.ui, n);
+        kx = (uint32_t)-over.x;
+        ky = (uint32_t)-over.y;
+        LNV_CHECK_EQ_U64(x_axis ? kx : ky, (uint32_t)roundf(tt_rubber_(50.0f, 200.0f)));
+        LNV_CHECK_EQ_U64(x_axis ? ky : kx, 0u);
+        tt_draw_(tt_px_[1]);
+        for (y = 80u; y < (kind == 2 ? 150u : 190u); ++y) { /* the header of a table and what a grid says below the rows stay */
+            for (x = x_axis ? 60u : 12u; x < 190u; ++x) {
+                drawn += tt_px_[0][y][x] != tt_px_[0][195][195] ? 1u : 0u;
+                wrong += tt_px_[1][y][x] != tt_px_[0][y - ky][x - kx] ? 1u : 0u;
+            }
+        }
+        LNV_CHECK(drawn > 20u);
+        LNV_CHECK_EQ_U64(wrong, 0u);
+        if (x_axis) { /* what the header says moves with the columns */
+            for (wrong = 0u, y = 4u; y < 24u; ++y) {
+                for (x = 60u; x < 190u; ++x) wrong += tt_px_[1][y][x] != tt_px_[0][y][x - kx] ? 1u : 0u;
+            }
+            LNV_CHECK_EQ_U64(wrong, 0u);
+        }
+        tt_do_(TT_UP, 1u, x_axis ? 158.0f : 100.0f, x_axis ? 150.0f : 208.0f, 200 * TT_MS);
+        (void)tt_settle_();
+        tt_draw_(tt_px_[2]);
+        LNV_CHECK(memcmp(tt_px_[2], tt_px_[0], sizeof(tt_px_[0])) == 0);
+        if (kind == 1) LNV_CHECK_OK(lnv_tree_view_set_model(tt_.ui, n, NULL));
+        if (kind == 2) LNV_CHECK_OK(lnv_property_grid_set_source(tt_.ui, n, NULL));
+        if (kind >= 3) LNV_CHECK_OK(lnv_table_view_set_model(tt_.ui, n, NULL));
+        tt_close_();
+    }
+}
+
 /* A list of choices and a long menu: a flick does not choose. */
 static void test_touch_combo_box_and_menu(void)
 {
@@ -2495,6 +2864,41 @@ static void test_touch_no_memory_when_steady(void)
     tt_close_();
 }
 
+/* A pen does what it did: it rests, and that is a long press; it moves, and nothing scrolls. */
+static void test_touch_pen_is_no_finger(void)
+{
+    LnvNode view, content, button;
+    LnvEvent ev;
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    view = tt_view_(lnv_ui_root(tt_.ui), 200.0f, 200.0f, 200.0f, 1000.0f, &content);
+    button = tt_node_(LNV_WIDGET_BUTTON, content, 200.0f, 1000.0f);
+    tt_listen_(button, LNV_UI_EVENT_LONG_PRESS);
+    tt_listen_(lnv_ui_root(tt_.ui), LNV_UI_EVENT_POINTER_DOWN);
+    tt_frame_(0);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = tt_.t;
+    ev.u.pointer.pointer_type = LNV_POINTER_PEN;
+    ev.u.pointer.pointer_id = 9u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = ev.u.pointer.y = 150.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(tt_.ui, &ev));
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_DOWN), 1u);
+    tt_frame_(500 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_LONG_PRESS), 1u);
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.y = 50.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(tt_.ui, &ev));
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(tt_.ui, &ev));
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    tt_close_();
+}
+
 /* The bar at the edge still belongs to itself, also when the content glides below it. */
 static void test_touch_scroll_bar(void)
 {
@@ -2516,6 +2920,105 @@ static void test_touch_scroll_bar(void)
     LNV_CHECK_EQ_INT(tt_settle_(), 0);
     LNV_CHECK_NEAR(tt_at_(view).y, at, 0.0f);
     tt_do_(TT_UP, 1u, 196.0f, 65.0f, 10 * TT_MS);
+    tt_close_();
+}
+
+/* The tabs of a TabView and the splitters of a DockSpace are thin; what is in them is not touched instead. */
+static void test_touch_tabs_and_docks(void)
+{
+    LnvNode page, tabs, body[2], dock, panel[2];
+    LnvSemanticId ids[8];
+    LnvSemanticInfo info;
+    LnvValue v;
+    LnvRect r;
+    float was;
+    uint32_t i, n;
+    LNV_REQUIRE(tt_open_(600.0f, 700.0f));
+    page = tt_node_(LNV_WIDGET_STACK, lnv_ui_root(tt_.ui), 600.0f, 700.0f);
+    tabs = tt_node_(LNV_WIDGET_TAB_VIEW, page, 300.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, tabs, LNV_PROP_MARGIN,
+                              &(LnvValue){.type = LNV_VALUE_THICKNESS, .u.thickness = {0.0f, 50.0f, 0.0f, 0.0f}}));
+    for (i = 0u; i < 2u; ++i) {
+        body[i] = tt_node_(LNV_WIDGET_PANEL, tabs, -1.0f, -1.0f);
+        LNV_CHECK_OK(lnv_node_set_string(tt_.ui, body[i], LNV_PROP_TAB_VIEW_TITLE, i == 0u ? "One" : "Two"));
+    }
+    dock = tt_node_(LNV_WIDGET_DOCK_SPACE, page, 600.0f, 300.0f);
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, dock, LNV_PROP_MARGIN,
+                              &(LnvValue){.type = LNV_VALUE_THICKNESS, .u.thickness = {0.0f, 350.0f, 0.0f, 0.0f}}));
+    for (i = 0u; i < 2u; ++i) {
+        LnvDockPanelDesc d = lnv_dock_panel_desc_default();
+        LNV_CHECK_OK(lnv_node_create(tt_.ui, LNV_WIDGET_PANEL, &panel[i]));
+        d.panel_id = i == 0u ? "a" : "b";
+        d.content = panel[i];
+        LNV_CHECK_OK(lnv_dock_space_add_panel(tt_.ui, dock, &d, i == 0u ? NULL : "a", i == 0u ? LNV_DOCK_DROP_CENTER : LNV_DOCK_DROP_LEFT, 0.5f));
+    }
+    tt_frame_(0);
+    tt_frame_(TT_FRAME_60);
+    /* Above the second tab, outside of the TabView: the bar is lower than 48. */
+    n = lnv_ui_semantic_children_ex(tt_.ui, lnv_semantic_id_node(tabs), ids, 8u);
+    memset(&info, 0, sizeof(info));
+    for (i = 0u; i < n && i < 8u; ++i) {
+        info.size = (uint32_t)sizeof(info);
+        LNV_CHECK_OK(lnv_ui_semantic_info(tt_.ui, ids[i], &info));
+        if (info.base.name != NULL && strcmp(info.base.name, "Two") == 0) break;
+    }
+    LNV_REQUIRE(i < n && info.bounds_dip.h < 47.0f && info.bounds_dip.w > 0.0f);
+    r = info.bounds_dip;
+    tt_tap_(r.x + r.w * 0.5f, 50.0f - (48.0f - r.h) * 0.5f + 1.0f);
+    LNV_CHECK_OK(lnv_node_get(tt_.ui, tabs, LNV_PROP_SELECTED_INDEX, &v));
+    LNV_CHECK_EQ_INT(v.u.i, 1);
+    /* Panel b is at the left. */
+    r = lnv_node_window_bounds(tt_.ui, panel[1]);
+    was = r.w;
+    LNV_REQUIRE(r.w > 100.0f && r.w < 400.0f);
+    tt_do_(TT_DOWN, 1u, r.x + r.w - 15.0f, 500.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, r.x + r.w - 65.0f, 520.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, r.x + r.w - 65.0f, 520.0f, 10 * TT_MS);
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(tt_.ui, panel[1]).w, was - 50.0f, 4.0f);
+    r = lnv_node_window_bounds(tt_.ui, panel[1]); /* in the middle of it there is nothing to drag */
+    tt_do_(TT_DOWN, 1u, r.x + r.w * 0.5f, 500.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, r.x + r.w * 0.5f + 40.0f, 500.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, r.x + r.w * 0.5f + 40.0f, 500.0f, 10 * TT_MS);
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(tt_.ui, panel[1]).w, r.w, 0.0f);
+    tt_close_();
+}
+
+/* A window of its own: the finger is there, and so is what is near it. */
+static void test_touch_second_viewport(void)
+{
+    LnvUiViewportMetrics m;
+    LnvViewportId viewport = 0u;
+    LnvNode tool, button, below;
+    LnvEvent ev;
+    int i;
+    LNV_REQUIRE(tt_open_(600.0f, 400.0f));
+    below = tt_small_(LNV_WIDGET_BUTTON, tt_node_(LNV_WIDGET_STACK, lnv_ui_root(tt_.ui), 600.0f, 400.0f), 50.0f, 50.0f, 60.0f, 60.0f);
+    LNV_REQUIRE(lnv_node_create(tt_.ui, LNV_WIDGET_STACK, &tool) == LNV_OK);
+    button = tt_small_(LNV_WIDGET_BUTTON, tool, 50.0f, 50.0f, 20.0f, 20.0f);
+    m = lnv_ui_viewport_metrics_default();
+    m.width = 200.0f;
+    m.height = 150.0f;
+    m.content_scale = 1.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(tt_.ui, tool, "Tool", lnv_rect(0.0f, 0.0f, 200.0f, 150.0f), &m, &viewport) == LNV_OK);
+    tt_frame_(0);
+    for (i = 0; i < 2; ++i) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = i == 0 ? TT_DOWN : TT_UP;
+        ev.timestamp_ns = tt_.t;
+        ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = 40.0f;
+        ev.u.pointer.y = 60.0f;
+        LNV_CHECK_OK(lnv_ui_push_event_viewport(tt_.ui, viewport, &ev));
+        tt_frame_(TT_FRAME_60);
+    }
+    LNV_CHECK_EQ_U64(tt_.heard, 1u);
+    LNV_CHECK_EQ_U64(tt_.log[0].node, button.id);
+    LNV_UNUSED(below);
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(tt_.ui, viewport, false));
     tt_close_();
 }
 
@@ -2615,7 +3118,11 @@ static void test_touch_with_the_tree_moved(void)
     tt_frame_(TT_FRAME_60);
     tt_frame_(TT_FRAME_60);
     LNV_REQUIRE(tt_.ui->ime_pan_y < -200.0f);
-    LNV_CHECK_EQ_U64(tt_tapped_(95.0f, 570.0f + tt_.ui->ime_pan_y), small.id);
+    LNV_CHECK_EQ_U64(tt_tapped_(95.0f, 570.0f + tt_.ui->ime_pan_y), small.id); /* the button has the focus now: all goes back */
+    LNV_CHECK_OK(lnv_node_focus(tt_.ui, field, LNV_FOCUS_POINTER));
+    tt_frame_(TT_FRAME_60);
+    tt_frame_(TT_FRAME_60);
+    LNV_REQUIRE(tt_.ui->ime_pan_y < -200.0f);
     tt_drag_(1u, lnv_vec2(100.0f, 430.0f + tt_.ui->ime_pan_y), lnv_vec2(200.0f, 440.0f + tt_.ui->ime_pan_y), 4, 10 * TT_MS);
     LNV_CHECK_NEAR(tt_float_(slider, LNV_PROP_VALUE), 67.0f, 3.0f);
     LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
@@ -2667,6 +3174,7 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.axes", test_touch_axes},
     {"ui.touch.widgets_on_their_axis", test_touch_widgets_on_their_axis},
     {"ui.touch.application_keeps_the_drag", test_touch_application_keeps_the_drag},
+    {"ui.touch.lifted_nowhere", test_touch_lifted_nowhere},
     {"ui.touch.nobody_takes_it", test_touch_nobody_takes_it},
     {"ui.touch.long_press", test_touch_long_press},
     {"ui.touch.text_area", test_touch_text_area},
@@ -2675,6 +3183,7 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.rotate", test_touch_rotate},
     {"ui.touch.pinch_takes_the_scroll", test_touch_pinch_takes_the_scroll},
     {"ui.touch.pinch_target_leaves", test_touch_pinch_target_leaves},
+    {"ui.touch.pinch_on_the_way", test_touch_pinch_on_the_way},
     {"ui.touch.pinch_without_a_pair", test_touch_pinch_without_a_pair},
     {"ui.touch.touchpad", test_touch_touchpad},
     {"ui.touch.custom_widget_pinch", test_touch_custom_widget_pinch},
@@ -2686,11 +3195,15 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.table", test_touch_table},
     {"ui.touch.tree", test_touch_tree},
     {"ui.touch.property_grid", test_touch_property_grid},
+    {"ui.touch.over_the_end_is_drawn", test_touch_over_the_end_is_drawn},
     {"ui.touch.combo_box_and_menu", test_touch_combo_box_and_menu},
     {"ui.touch.interruptions", test_touch_interruptions},
     {"ui.touch.many_fingers", test_touch_many_fingers},
     {"ui.touch.no_memory_when_steady", test_touch_no_memory_when_steady},
+    {"ui.touch.pen_is_no_finger", test_touch_pen_is_no_finger},
     {"ui.touch.scroll_bar", test_touch_scroll_bar},
+    {"ui.touch.tabs_and_docks", test_touch_tabs_and_docks},
+    {"ui.touch.second_viewport", test_touch_second_viewport},
     {"ui.touch.drag_and_drop", test_touch_drag_and_drop},
     {"ui.touch.with_the_keyboard_open", test_touch_with_the_keyboard_open},
     {"ui.touch.with_the_tree_moved", test_touch_with_the_tree_moved},
