@@ -522,7 +522,9 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         uint8_t prev_phase = ui->layout_phase;
         LnvNode prev_node = ui->layout_active_node;
         LnvVec2 prev_origin = ui->layout_parent_origin;
+        const uint32_t prev_arrange = ui->layout_arrange;
         lnv_ui_self_(ui, n, cls, LNV_UI_CB_(arrange), &self);
+        ui->layout_arrange = ++ui->layout_arranges;
         ui->layout_phase = 2u;
         ui->layout_active_node = n->self_handle;
         ui->layout_parent_origin = self_win_origin;
@@ -530,6 +532,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         ui->layout_phase = prev_phase;
         ui->layout_active_node = prev_node;
         ui->layout_parent_origin = prev_origin;
+        ui->layout_arrange = prev_arrange;
     } else {
         lnv_uilay_default_arrange_(ui, n, content_rect, self_win_origin);
     }
@@ -1947,7 +1950,7 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
 static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, lnv_scroll_child_area_, NULL, NULL,
-                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL};
+                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {
@@ -2423,6 +2426,12 @@ LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offs
     return lnv_scroll_place_(ui, scroll_view, from, clamped);
 }
 
+static const LnvUiAreaHooks_ *lnv_lay_area_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    return cls != NULL && cls->hooks != NULL ? cls->hooks->area : NULL;
+}
+
 LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
 {
     LnvUiNode_ *target;
@@ -2486,6 +2495,14 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 tb.y -= (clamped_off.y - cur_off.y);
             } else {
                 lnv_uiscroll_stop_(ui, anc_h); /* it is in view now: do not glide on until it is not */
+            }
+        } else if (anc->layout.has_arranged) {
+            const LnvUiAreaHooks_ *area = lnv_lay_area_(ui, anc);
+            if (area != NULL) {
+                const LnvRect awb = lnv_uilay_compute_window_bounds_(ui, anc);
+                const LnvVec2 by = area->show(ui, anc_h, lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h), animate);
+                tb.x -= by.x;
+                tb.y -= by.y;
             }
         }
         anc_h = next_h;
@@ -2566,6 +2583,15 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
                                 }
                                 break;
                             }
+                        } else if (anc->layout.has_arranged && lnv_lay_area_(ui, anc) != NULL) {
+                            const double by[2] = {0.0, (double)delta};
+                            target_sv = ui->ime_scroll_node = anc_h;
+                            new_pad = ui->ime_scroll_pad_bottom = ui->safe_insets.ime.bottom;
+                            if (!ui->ime_yield) {
+                                lnv_uireg_class_by_slot_(ui, anc->class_slot)->hooks->scroll_by(ui, anc_h, by);
+                                sv_changed = true;
+                            }
+                            break;
                         }
                         anc_h = anc->parent;
                     }

@@ -19726,6 +19726,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_register_widget_scroll_area",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_scroll_view",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui);",
@@ -23273,6 +23279,12 @@
           "name": "LNV_WIDGET_FONT_PICKER",
           "header": "lunivect/ui_widgets.h",
           "value": "50u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_SCROLL_AREA",
+          "header": "lunivect/ui_widgets.h",
+          "value": "51u",
           "stability": "stable"
         },
         {

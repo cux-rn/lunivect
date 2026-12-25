@@ -2092,7 +2092,7 @@ static const LnvUiCallbacksSem_ lnv_cb_tree_view_ = {
 
 static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, NULL, NULL,
                                                        lnv_wtv_scroll_range_, lnv_wtv_scroll_by_,
-                                                       NULL, lnv_wtv_scroll_bars_, NULL, NULL, NULL, NULL};
+                                                       NULL, lnv_wtv_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui)
 {

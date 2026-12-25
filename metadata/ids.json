@@ -49,7 +49,8 @@
     "DateTimePicker": 47,
     "ColorPicker": 48,
     "ColorWell": 49,
-    "FontPicker": 50
+    "FontPicker": 50,
+    "ScrollArea": 51
   },
   "properties": {
     "Absolute.bottom": 1,

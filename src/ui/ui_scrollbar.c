@@ -264,6 +264,7 @@ void lnv_uisb_end_drag_(LnvUi *ui)
     lnv_ui_release_pointer(ui, pointer);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     lnv_uisb_use_(ui, node);
+    lnv_uiscroll_rested_(ui, node);
 }
 
 static void lnv_uisb_press_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHooks_ *hooks, const LnvUiEvent *ev, int a)

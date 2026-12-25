@@ -833,6 +833,27 @@ const LnvMetaClassDesc_ lnv_meta_widget_row_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_scroll_area_scroll_bar_style_vals_[] = { "auto", "classic", "overlay" };
+static const char *const lnv_meta_scroll_area_scroll_bar_visibility_vals_[] = { "auto", "always", "never" };
+static const LnvPropertyDesc lnv_meta_scroll_area_props_[] = {
+    { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_scroll_area_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_scroll_area_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_scroll_area_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "ScrollArea",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_scroll_area_props_, 4u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_SCROLL_VIEW,
+    false,
+    NULL, 0u, 0u
+};
+
 static const char *const lnv_meta_scroll_view_scroll_x_vals_[] = { "none", "auto", "always" };
 static const char *const lnv_meta_scroll_view_scroll_y_vals_[] = { "none", "auto", "always" };
 static const char *const lnv_meta_scroll_view_scroll_bar_style_vals_[] = { "auto", "classic", "overlay" };
@@ -1265,6 +1286,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_RICH_TEXT, &lnv_meta_widget_rich_text_ },
     { LNV_WIDGET_ROOT, &lnv_meta_widget_root_ },
     { LNV_WIDGET_ROW, &lnv_meta_widget_row_ },
+    { LNV_WIDGET_SCROLL_AREA, &lnv_meta_widget_scroll_area_ },
     { LNV_WIDGET_SCROLL_VIEW, &lnv_meta_widget_scroll_view_ },
     { LNV_WIDGET_SLIDER, &lnv_meta_widget_slider_ },
     { LNV_WIDGET_SPIN_BOX, &lnv_meta_widget_spin_box_ },
@@ -1284,7 +1306,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 50u;
+const uint32_t lnv_meta_builtin_widget_count_ = 51u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

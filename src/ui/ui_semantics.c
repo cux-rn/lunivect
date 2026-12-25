@@ -519,6 +519,9 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
             }
             if (!lnv_uisem_asked_(ui, id.node, &was, &tmp.base)) return LNV_ERR_STALE_HANDLE;
         }
+        if (cls != NULL && cls->hooks != NULL && cls->hooks->area != NULL) {
+            cls->hooks->area->semantic_info(ui, lnv_ui_get_node_(ui, id.node), &tmp);
+        }
         tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
         memcpy(out_info, &tmp, copy_sz);
         out_info->size = (uint32_t)copy_sz;
@@ -779,6 +782,9 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         /* Re-lookup node after semantic_action callback; stop if destroyed. */
         n = lnv_ui_get_node_(ui, id.node);
         if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    }
+    if (action == LNV_SEM_ACTION_SCROLL && cls != NULL && cls->hooks != NULL && cls->hooks->area != NULL) {
+        return cls->hooks->area->semantic_scroll(ui, id.node, arg);
     }
 
     /* ListView realized row actions (SELECT / DESELECT / SCROLL_INTO_VIEW / MOVE_*). */

@@ -3058,7 +3058,7 @@ static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {
 
 static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, NULL,
                                                         lnv_wtb_scroll_range_, lnv_wtb_scroll_by_,
-                                                        NULL, lnv_wtb_scroll_bars_, NULL, NULL, NULL, NULL};
+                                                        NULL, lnv_wtb_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 
 /* The columns can be moved and resized at the header. */
 static bool lnv_wtb_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)

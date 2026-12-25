@@ -1388,19 +1388,20 @@ LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport)
     return d;
 }
 
-static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, const LnvEvent *ev)
+bool lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start, LnvNode end, const LnvEvent *ev)
 {
-    LnvNode cur_h = start_h;
+    LnvNode cur_h = start;
     uint32_t guard = 0u;
-    while (cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+    while (cur_h.id != end.id && cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
         if (lnv_ui_kind_(ui, cn) == LNV_WIDGET_SCROLL_VIEW) {
             LnvVec2 wheel = lnv_uiev_wheel_delta_(ev, lnv_uiscroll_wheel_view_(ui, cn));
-            if (lnv_uiscroll_add_(ui, cur_h, wheel, ev)) return;
+            if (lnv_uiscroll_add_(ui, cur_h, wheel, ev)) return true;
         }
         cur_h = cn->parent;
     }
+    return false;
 }
 
 /* ==== Process Single Queued Platform Event =================================================== */
@@ -1968,7 +1969,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             bool handled = lnv_uiev_dispatch_internal_(ui, hit, LNV_UI_EVENT_POINTER_WHEEL, LNV_ROUTING_TUNNEL_BUBBLE,
                                                        ev->timestamp_ns, true, pt, ev, NULL);
             if (!handled) {
-                lnv_uiev_try_wheel_scroll_(ui, hit, ev);
+                (void)lnv_uiev_try_wheel_scroll_(ui, hit, lnv_uiev_null_node_(), ev);
             }
         }
         break;

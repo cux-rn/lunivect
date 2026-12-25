@@ -2639,7 +2639,7 @@ static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *o
 
 static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, NULL,
                                                            lnv_wpg_scroll_range_, lnv_wpg_scroll_by_,
-                                                           NULL, lnv_wpg_scroll_bars_, NULL, NULL, NULL, NULL};
+                                                           NULL, lnv_wpg_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 
 /* The line between the columns can be moved. */
 static bool lnv_wpg_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)

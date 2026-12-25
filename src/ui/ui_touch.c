@@ -60,11 +60,13 @@ static LNV_UITOUCH_NOINLINE_ const LnvUiClassHooks_ *lnv_uitouch_scrolls_(const 
     return hooks != NULL && hooks->scroll_range != NULL && n->layout.has_arranged ? hooks : NULL;
 }
 
-/* A class of the application that gets events itself. One that extends a control of ours is like that control. */
-static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_is_custom_(const LnvUi *ui, const LnvUiNode_ *n)
+/* A class of the application that gets events itself. One that extends a control of ours is like that control, but it can take
+ * a pinch (`own`). */
+static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_is_custom_(const LnvUi *ui, const LnvUiNode_ *n, bool own)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    return cls != NULL && cls->kind >= LNV_UI_CUSTOM_ID_FIRST && cls->resolved_cb.event != NULL;
+    if (cls == NULL || cls->resolved_cb.event == NULL) return false;
+    return (own ? lnv_ui_level_(ui, cls, LNV_UI_CB_(event))->id : cls->kind) >= LNV_UI_CUSTOM_ID_FIRST;
 }
 
 /* ==== How fast =============================================================================== */
@@ -110,6 +112,14 @@ static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_part_(const LnvUi *ui, const LnvUi
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     out->rect = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
     out->axes = 0u;
+    if (cls != NULL && cls->resolved_cb.touch_drag != NULL) {
+        LnvWidgetSelf self;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(touch_drag), &self);
+        ui->self_mut->callback_depth += LNV_UI_ASKING_; /* `n` and those around it stay */
+        out->axes = cls->resolved_cb.touch_drag(&self, at) & (LNV_UITOUCH_X_ | LNV_UITOUCH_Y_);
+        ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+        if (out->axes != 0u) return true;
+    }
     if (cls != NULL && cls->touch_part != NULL) {
         if (cls->touch_part(ui, n, at, out)) return true;
         out->rect = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
@@ -313,16 +323,17 @@ uint32_t lnv_uitouch_land_(LnvUi *ui, LnvViewportId viewport, uint64_t id, LnvNo
     out_held->id = 0u;
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiClassHooks_ *hooks = lnv_uitouch_scrolls_(ui, n);
+        const LnvWidgetClassId kind = lnv_ui_kind_(ui, n);
         LnvUiScrollRange_ range;
         uint32_t i;
         cur = n->self_handle;
         memset(&range, 0, sizeof(range));
         if (hooks != NULL) hooks->scroll_range(ui, n, &range);
-        if (n->widget_id == LNV_WIDGET_TEXT_AREA ||
+        if (kind == LNV_WIDGET_TEXT_AREA || kind == LNV_WIDGET_SCROLL_AREA || /* the same whether there is enough to scroll or not */
             range.back[0] + range.forward[0] > LNV_UITOUCH_ROOM_ || range.back[1] + range.forward[1] > LNV_UITOUCH_ROOM_) {
             if (!told) mode = LNV_UITOUCH_WAITS_;
             told = true;
-        } else if (!told && (lnv_uitouch_is_custom_(ui, n) ||
+        } else if (!told && (lnv_uitouch_is_custom_(ui, n, false) ||
                              lnv_uiev_hears_(ui, n, LNV_UITOUCH_BIT_(LNV_UI_EVENT_POINTER_DOWN), false))) {
             told = true; /* a canvas: it draws where the finger is, at once */
         }
@@ -401,7 +412,7 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, both);
         if (n == NULL) break;
         asked = lnv_uiev_hears_(ui, n, LNV_UITOUCH_TWO_, true);
-        may = may || lnv_uitouch_is_custom_(ui, n);
+        may = may || lnv_uitouch_is_custom_(ui, n, true);
         both = n->parent;
     }
     if (!asked && !may) {
@@ -522,7 +533,8 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
     fits = none;
     if (tr->held && n != NULL) { /* a widget of our own says below what it wants, and so does a class that extends it */
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-        if (cls != NULL && (cls->kind >= LNV_UI_CUSTOM_ID_FIRST || cls->kind == LNV_WIDGET_SCROLL_VIEW || cls->resolved_cb.event == NULL)) {
+        if (cls != NULL && (cls->kind >= LNV_UI_CUSTOM_ID_FIRST || cls->kind == LNV_WIDGET_SCROLL_VIEW ||
+                            cls->kind == LNV_WIDGET_SCROLL_AREA || cls->resolved_cb.event == NULL)) {
             none.by = LNV_UITOUCH_BY_APP_;
             return none;
         }

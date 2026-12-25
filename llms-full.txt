@@ -25,7 +25,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (35 functions, 38 types)
-  - [Module ui](#module-ui) (317 functions, 168 types)
+  - [Module ui](#module-ui) (318 functions, 168 types)
 
 ## Error Codes
 
@@ -442,6 +442,17 @@ Source: `include/lunivect/core/base.h`
   - `mainAlign` (`LNV_PROP_MAIN_ALIGN`): `Enum` default=`"start"` [values=start/center/end/spaceBetween/spaceAround/spaceEvenly; flags=bindable] — Child distribution along the main axis.
   - `crossAlign` (`LNV_PROP_CROSS_ALIGN`): `Enum` default=`"stretch"` [values=stretch/start/center/end/baseline; flags=bindable] — Child alignment along the cross axis.
   - `wrap` (`LNV_PROP_WRAP`): `Bool` default=`false` [flags=bindable] — Wrap overflowing children onto additional lines.
+
+### ScrollArea (`LNV_WIDGET_SCROLL_AREA` = 51)
+- Base: `Control` | Category: `layout` | Content: `none` | Focusable: `false` | Abstract: `true`
+- Summary: Abstract base of custom widgets that scroll what they draw, in the same way as the built-in ones.
+- Own properties:
+  - `scrollBarStyle` (`LNV_PROP_SCROLL_BAR_STYLE`): `Enum` default=`"auto"` [values=auto/classic/overlay; flags=bindable] — classic: the scrollbar has its own room beside the content. overlay: it lies over the content, shows while the pointer moves over the widget or the content scrolls, and then fades. auto: classic in ListView, TreeView and TableView, overlay in the others.
+  - `scrollBarVisibility` (`LNV_PROP_SCROLL_BAR_VISIBILITY`): `Enum` default=`"auto"` [values=auto/always/never; flags=bindable] — Whether there is a scrollbar. auto: while there is something to scroll.
+  - `contentInsets` (`LNV_PROP_CONTENT_INSETS`): `Thickness` default=`0` [flags=bindable,animatable] — Room around the content in DIP, for something that floats over the widget, such as a translucent toolbar. The content is drawn there as well, and can be scrolled out of it to both ends; moving with the keyboard and scrolling to an item keep out of it, and the scrollbars end where it begins. In TableView the top one is below the header, in PropertyGrid the bottom one is above the descriptions. Left and right are not swapped from right to left, as with padding.
+  - `smoothScroll` (`LNV_PROP_SMOOTH_SCROLL`): `Bool` default=`false` [flags=bindable] — Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion.
+- Events:
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when the content has moved. The numbers are floats; lnv_scroll_area_state has the exact position.
 
 ### ScrollView (`LNV_WIDGET_SCROLL_VIEW` = 17)
 - Base: `Control` | Category: `layout` | Content: `single` | Focusable: `false` | Abstract: `false`
@@ -2315,6 +2326,7 @@ LNV_API LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_radio_button(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_row(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_slider(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_spin_box(LnvUi *ui);;

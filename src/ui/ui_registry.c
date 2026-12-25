@@ -32,6 +32,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"RadioButton", LNV_WIDGET_RADIO_BUTTON},
     {"Root", LNV_WIDGET_ROOT},
     {"Row", LNV_WIDGET_ROW},
+    {"ScrollArea", LNV_WIDGET_SCROLL_AREA},
     {"ScrollView", LNV_WIDGET_SCROLL_VIEW},
     {"Slider", LNV_WIDGET_SLIDER},
     {"Stack", LNV_WIDGET_STACK},
@@ -860,7 +861,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
                                    meta->name);
     cls.state_size = cls.own_state_size = state_size;
     cls.state_align = state_align;
-    cls.abstract_class = cls.id == LNV_WIDGET_NODE || cls.id == LNV_WIDGET_CONTROL;
+    cls.abstract_class = cls.id == LNV_WIDGET_NODE || cls.id == LNV_WIDGET_CONTROL || cls.id == LNV_WIDGET_SCROLL_AREA;
     cls.uses_date_style = cls.id == LNV_WIDGET_CALENDAR || cls.id == LNV_WIDGET_DATE_TIME_PICKER;
     cls.uses_builtin_strs = cls.uses_date_style || cls.id == LNV_WIDGET_TEXT_FIELD || cls.id == LNV_WIDGET_TEXT_AREA ||
                             cls.id == LNV_WIDGET_COMBO_BOX || cls.id == LNV_WIDGET_TOAST || cls.id == LNV_WIDGET_SPIN_BOX ||
@@ -1020,6 +1021,7 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     switch (id) {
     case LNV_WIDGET_BUTTON:
     case LNV_WIDGET_LIST_VIEW:
+    case LNV_WIDGET_SCROLL_AREA:
     case LNV_WIDGET_SCROLL_VIEW:
     case LNV_WIDGET_SLIDER:
     case LNV_WIDGET_TAB_VIEW:
@@ -1046,8 +1048,8 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
     cls->levels = 1u;
     cls->state_size = cls->own_state_size = desc->state_size;
     cls->state_align = align;
-    /* A class that only adds properties and defaults cannot mean anything else. */
-    cls->extends = wanted || (cls->own_cb == 0u && desc->state_size == 0u && lnv_uireg_is_open_(base->id));
+    /* A class that only adds properties and defaults cannot mean anything else, and a ScrollArea is of no use without its state. */
+    cls->extends = wanted || base->kind == LNV_WIDGET_SCROLL_AREA || (cls->own_cb == 0u && desc->state_size == 0u && lnv_uireg_is_open_(base->id));
     if (cls->extends) {
         if (base->state_size > 0u && !lnv_uireg_is_open_(base->id)) {
             return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,

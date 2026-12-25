@@ -1085,6 +1085,7 @@ static bool cu_open_rest(CuUi_ *f)
     if (!cu_open(f, CU_ALL)) return false;
     LNV_CHECK_OK(lnv_ui_register_widget_calendar(f->ui));
     LNV_CHECK_OK(lnv_ui_register_widget_color_picker(f->ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_scroll_area(f->ui));
     return true;
 }
 
@@ -1122,7 +1123,7 @@ static void test_custom_builtin_defaults(void)
 /* Every built-in class as the base of one, in each of the ways to say it. */
 static void test_custom_every_base(void)
 {
-    static const char *const open[] = {"Button", "ListView", "ScrollView", "Slider", "TabView", "TableView", "Text", "TreeView"};
+    static const char *const open[] = {"Button", "ListView", "ScrollArea", "ScrollView", "Slider", "TabView", "TableView", "Text", "TreeView"};
     CuUi_ f;
     size_t i, classes, stateful = 0u, opened = 0u;
     const LnvWidgetCallbacks all = cu_all_callbacks();
@@ -1148,7 +1149,7 @@ static void test_custom_every_base(void)
             char name[64];
             const char *text;
             const bool flag = (how & 1) != 0, some = (how & 6) != 0;
-            const bool extends = flag || (!some && is_open);
+            const bool extends = flag || (!some && is_open) || base.id == LNV_WIDGET_SCROLL_AREA; /* that one always */
             /* What the base has and the class does not fill in. */
             const uint32_t missing = (how & 4) != 0 ? 0u : has & ((how & 2) != 0 ? ~LNV_UI_CB_(fini) : ~0u);
             const bool fits = extends ? is_open || !state : !state || missing == 0u;

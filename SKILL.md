@@ -992,6 +992,7 @@ Key verification targets shipped in Phase 3:
 | `RichText` | `LNV_WIDGET_RICH_TEXT` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | no | Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans. |
 | `Root` | `LNV_WIDGET_ROOT` | `Control` | — | `container` | `multiple` | no | Built-in root container node created automatically with every LnvUi instance. |
 | `Row` | `LNV_WIDGET_ROW` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Horizontal flex-like linear layout container with optional wrapping and baseline alignment. |
+| `ScrollArea` | `LNV_WIDGET_SCROLL_AREA` | `Control` | — | `layout` | `none` | no | Abstract base of custom widgets that scroll what they draw, in the same way as the built-in ones. |
 | `ScrollView` | `LNV_WIDGET_SCROLL_VIEW` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `single` | no | Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars. |
 | `Slider` | `LNV_WIDGET_SLIDER` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Continuous or stepped range input control supporting pointer drag and keyboard stepping. |
 | `SpinBox` | `LNV_WIDGET_SPIN_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding. |
@@ -1015,9 +1016,9 @@ Key verification targets shipped in Phase 3:
 
 | Theme | Enum | Tokens | Rules |
 |---|---|---|---|
-| Default Dark | `LNV_BUILTIN_THEME_DARK` | 45 | 44 |
-| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 45 | 43 |
-| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 45 | 44 |
+| Default Dark | `LNV_BUILTIN_THEME_DARK` | 45 | 45 |
+| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 45 | 44 |
+| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 45 | 45 |
 
 ## 11. Public C API Module Index (Generated)
 
@@ -1041,4 +1042,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 35 | 38 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 317 | 168 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 318 | 168 |

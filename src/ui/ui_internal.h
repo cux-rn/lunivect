@@ -235,6 +235,17 @@ typedef struct LnvUiTouchPart_ {
     uint32_t axes;              /* LNV_UITOUCH_X_ | _Y_: it follows a finger that goes this way; in: 0 */
 } LnvUiTouchPart_;
 
+/* What only a ScrollArea needs (widget_scroll_area.c). */
+typedef struct LnvUiAreaHooks_ {
+    /* No motion moves the widget any more, and no thumb is held. */
+    void (*rests)(LnvUi *ui, LnvNode node);
+    /* Scroll to show `rect` (node-local). Returns how far that is: nothing has been laid out again yet. */
+    LnvVec2 (*show)(LnvUi *ui, LnvNode node, LnvRect rect, bool animate);
+    /* Say how far it is scrolled, where the widget has not. */
+    void (*semantic_info)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvSemanticInfo *io_info);
+    LnvResult (*semantic_scroll)(LnvUi *ui, LnvNode node, const LnvValue *arg);
+} LnvUiAreaHooks_;
+
 typedef struct LnvUiClassHooks_ {
     bool clips_children;         /* children are drawn and hit inside the border box only */
     /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
@@ -264,6 +275,7 @@ typedef struct LnvUiClassHooks_ {
      * asked first, then those around it, up to the root of the popup. Only read here: after `true` the key is sent to the
      * focused widget and up from there like any other, and the widget that has said so deals with it in its `event`. */
     bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    const LnvUiAreaHooks_ *area; /* NULL: not a ScrollArea */
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -853,6 +865,8 @@ struct LnvUi {
     uint8_t layout_phase;        /* 0 = none, 1 = measure, 2 = arrange */
     LnvNode layout_active_node;
     LnvVec2 layout_parent_origin;/* viewport origin of active arrange parent */
+    uint32_t layout_arrange;     /* which call of an `arrange` callback runs, counted; 0: none */
+    uint32_t layout_arranges;    /* how many there have been */
     LnvVec layout_shared_groups; /* LnvUiSharedTrackGroup_ (Grid shared_group sync) */
     LnvVec layout_flex_scratch;  /* monotonic LnvUiFlexItem_ scratch stack (mark/rewind) */
     LnvVec layout_grid_tracks;   /* monotonic LnvUiGridTrackCalc_ scratch stack (mark/rewind) */
@@ -1091,6 +1105,7 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_grid_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_stack_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_absolute_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_dock_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_scroll_area_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_scroll_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_panel_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_window_;
@@ -1466,6 +1481,13 @@ bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *w
  * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
 bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
 void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
+/* For a ScrollArea only. halt: nothing moves axis `a` any more; true: something still moves the other one. aim: the motion, if
+ * there is one that is not of a finger, has `left` to go. follow: asks scroll_range for a goal once, in the next step, also with
+ * reduced motion; false: out of memory. rested: tells the widget if nothing moves it. */
+bool lnv_uiscroll_halt_(LnvUi *ui, LnvNode node, int a);
+void lnv_uiscroll_aim_(LnvUi *ui, LnvNode node, int a, double left);
+bool lnv_uiscroll_follow_(LnvUi *ui, LnvNode node);
+void lnv_uiscroll_rested_(LnvUi *ui, LnvNode node);
 /* A finger has the content (RFC-0025 §8.3) and has moved it by `delta` DIP since it was asked last; what moved the content
  * before, stops. False: out of memory. */
 bool lnv_uiscroll_hold_(LnvUi *ui, LnvNode node, LnvVec2 delta);
@@ -1575,6 +1597,8 @@ void lnv_uiev_process_queue_(LnvUi *ui);
 /* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
  * event of a notched wheel can do. */
 LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport);
+/* Scrolls the first ScrollView from `start` up, before `end` (id 0: to the root), that can go further. */
+bool lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start, LnvNode end, const LnvEvent *ev);
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui);
 void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val);
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);

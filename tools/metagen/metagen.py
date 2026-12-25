@@ -1424,7 +1424,7 @@ def gen_ui_widgets_h(model):
     ]
     for wname in model["ordered_widgets"]:
         w = model["widgets"][wname]
-        if w.get("abstract", False) or wname == "Root":
+        if wname in ("Node", "Control", "Root"):   # there from the start
             continue
         lines += [
             "/**",

@@ -1,0 +1,151 @@
+/*
+ * Lunivect UI - what widgets need that an application writes itself (RFC-0043).
+ * SPDX-License-Identifier: MIT
+ *
+ * A widget class is registered with lnv_ui_register_widget (ui.h). Here is ScrollArea, the base of widgets that scroll what they
+ * draw: the class says how large its content is, and asks where it is when it draws. The wheel, smooth scrolling, scrollbars,
+ * fingers, scrolling at the edges while something is dragged, and accessibility are the same as in the built-in widgets.
+ * @stability experimental
+ */
+#ifndef LUNIVECT_UI_CUSTOM_H
+#define LUNIVECT_UI_CUSTOM_H
+
+#include "lunivect/ui.h"
+
+#include <string.h>
+
+LNV_EXTERN_C_BEGIN
+
+/* ==== ScrollArea: the base of widgets that scroll (RFC-0043 §4) ============================== */
+/*
+ * LnvWidgetClassDesc.base is "ScrollArea", which lnv_ui_register_widget_scroll_area (ui_widgets.h) registers; calling that again
+ * returns LNV_ERR_ALREADY_EXISTS, which is fine. The class has its own state and goes on where ScrollArea ends: it can have
+ * `event` for itself, and what that does not handle the ScrollArea sees. In a layout the class has the properties smoothScroll,
+ * scrollBarStyle, scrollBarVisibility and contentInsets, and the event onScroll.
+ *
+ * The wheel scrolls when `event` returns false. A finger scrolls at once; only after a tap, or when it has rested for half a
+ * second, does the class hear of it as of a mouse, so that code which selects with the mouse selects with a finger as well. What
+ * a finger can drag without waiting is said with the callback `touch_drag`. No key scrolls: move the caret and call
+ * lnv_scroll_area_reveal.
+ */
+
+#define LNV_SCROLL_STICK_BOTTOM   0x1u /* while the end is in view it stays in view when the content or the view changes */
+#define LNV_SCROLL_STICK_RIGHT    0x2u
+#define LNV_SCROLL_WHEEL_SIDEWAYS 0x4u /* the wheel moves the content sideways, and with Shift up and down */
+
+/**
+ * What a widget based on ScrollArea has to scroll. All of it is in DIP. The content has coordinates of its own, which
+ * begin at x, y: they may be negative, and may change while it is scrolled.
+ * @stability experimental
+ */
+typedef struct LnvScrollContent {
+    uint32_t size;
+    uint32_t flags;                   /* LNV_SCROLL_* */
+    LnvRect area;                     /* local to the node: the part of it that scrolls, with room for the bars. What is
+                                       * beside it, such as headers and row numbers, stays where it is */
+    double x, y;                      /* where the content begins; usually 0 */
+    double width, height;             /* >= 0. Exact to a pixel up to 1e13 */
+} LnvScrollContent;
+
+/** @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
+LNV_INLINE LnvScrollContent lnv_scroll_content_default(void)
+{
+    LnvScrollContent c;
+    memset(&c, 0, sizeof(c));
+    c.size = (uint32_t)sizeof(LnvScrollContent);
+    return c;
+}
+
+/**
+ * Where the content of a ScrollArea is now.
+ * @stability experimental
+ */
+typedef struct LnvScrollState {
+    uint32_t size;
+    uint32_t reserved;                /* 0 */
+    LnvRect view;                     /* local to the node: where the content is seen. Clip to it, and draw what is at
+                                       * (cx, cy) of the content at (view.x + (float)(cx - x), view.y + (float)(cy - y)) */
+    double x, y;                      /* the content at the top left corner of `view`; on a whole pixel. Before the
+                                       * beginning or beyond the end while a finger pulls it there, or below contentInsets */
+    double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
+    double min_x, min_y;
+    double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
+} LnvScrollState;
+
+/** @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
+LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
+{
+    LnvScrollState s;
+    memset(&s, 0, sizeof(s));
+    s.size = (uint32_t)sizeof(LnvScrollState);
+    return s;
+}
+
+/**
+ * Say what `node`, whose class is based on ScrollArea, has to scroll. Only for the class itself: call it in `arrange`,
+ * each time, and in `event` when the content changes together with the position, as with zooming.
+ * The position stays where it is in the content if that is still possible. This raises no onScroll and does not end a
+ * motion that runs. Out of layout the widget is arranged and drawn again.
+ * A classic scrollbar takes room from `area`, and only this function knows whether there is one: lay out what depends on
+ * the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
+ * stays, so the second answer is final.
+ * @param out_view  receives LnvScrollState.view; may be NULL.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, or a negative size),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
+ *         then, and nothing has changed.
+ * @ownership Copies `content`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view);
+
+/**
+ * Where the content is now. Can be called everywhere, also in `draw`. Zero until lnv_scroll_area_set_content was called.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership Writes to `*io_state`, as much as its `size` says.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);
+
+/**
+ * Scroll to a position, limited to what there is: INFINITY is the end. A NaN leaves that axis alone. Raises onScroll if something
+ * has moved. Before the first layout the position is kept and taken with the first lnv_scroll_area_set_content.
+ * @param animate  go there smoothly; at once with reduced motion.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if an onScroll handler has destroyed `node`),
+ *         LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, double y, bool animate);
+
+/**
+ * Scroll as little as needed to show a rectangle of the content, clear of contentInsets. If it is larger than the view,
+ * its beginning is shown. `x` or `y` NaN: leave that axis alone. What is beyond the end that the last
+ * lnv_scroll_area_set_content gave cannot be shown: when the content has grown, call that first.
+ * @param align  LNV_LIST_SCROLL_NEAREST, or where to put it: _START, _CENTER, _END.
+ * @return As lnv_scroll_area_scroll_to.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, double y, double width, double height,
+                                         LnvListScrollAlign align, bool animate);
+
+/**
+ * For selecting with the pointer: while it is outside of the view the content moves after it, the faster the further out.
+ * Call this in `event` for each POINTER_MOVE of the selection, with the pointer captured. After each step the class gets
+ * LNV_UI_EVENT_SCROLL, and can select up to the pointer again. Ends by itself when the pointer is back inside, released or
+ * cancelled.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: not a pointer event), LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Copies what it needs of `event`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_UI_CUSTOM_H */
