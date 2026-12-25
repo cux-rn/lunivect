@@ -667,7 +667,8 @@ static void test_touch_over_the_end(void)
         LNV_CHECK_NEAR(tt_at_(view).y, limit, 0.0f);
         tt_do_(TT_UP, 1u, 100.0f, 100.0f + dir * 12.0f, 0);
         (void)tt_settle_();
-        LNV_CHECK(fabsf(tt_at_(view).y - limit) > 150.0f);
+        /* 1867 DIP/s, seen as 1004; 2.3 ms later the spring has it back with 856, and from there on it glides. */
+        LNV_CHECK_NEAR(fabsf(tt_at_(view).y - limit), (856.0 - 12.0) / TT_DECAY, 1.5);
         LNV_CHECK_NEAR(tt_top_(content), -tt_at_(view).y, 0.0f);
         tt_close_();
     }
@@ -2017,15 +2018,19 @@ static void test_touch_targets(void)
     tt_tap_(294.0f, 300.0f); /* 14 beside it, 4 above and below */
     tt_tap_(320.0f, 284.0f);
     LNV_CHECK_EQ_U64(tt_.heard, 0u);
-    tt_tap_(300.0f, 300.0f);
+    tt_tap_(300.0f, 288.0f);
     LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_DOWN), 1u);
-    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_DOWN)->at.x, 10.0f, 0.01f);
+    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_DOWN)->at.x, 0.5f, 0.01f);
     LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_DOWN)->at.y, 19.5f, 0.01f);
     lnv_node_destroy(tt_.ui, over);
     tt_.heard = 0u;
     /* A widget that does something itself counts without any handler. */
-    over = tt_small_(LNV_WIDGET_CHECK_BOX, page, 300.0f, 200.0f, 20.0f, 20.0f);
+    over = tt_node_(LNV_WIDGET_CHECK_BOX, page, 20.0f, 20.0f);
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, over, LNV_PROP_MARGIN,
+                              &(LnvValue){.type = LNV_VALUE_THICKNESS, .u.thickness = {300.0f, 200.0f, 0.0f, 0.0f}}));
     tt_frame_(TT_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(tt_.ui, over).x, 300.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(tt_.ui, over).w, 20.0f, 0.0f);
     tt_tap_(290.0f, 210.0f);
     {
         LnvValue v;
