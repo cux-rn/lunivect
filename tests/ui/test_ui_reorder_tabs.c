@@ -244,7 +244,8 @@ static void tb_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
         const LnvTabChangeEventArgs *a = (const LnvTabChangeEventArgs *)ev->args;
         const int32_t selected = lnv_node_get_int(ui, f->tabs, LNV_PROP_SELECTED_INDEX);
         if (ev->target.id != f->tabs.id) break;
-        LNV_CHECK(a->new_index == selected || selected == 99); /* 99: the last one */
+        LNV_CHECK(a->new_index == selected || selected == 99 || /* 99: the last one */
+                  lnv_node_get_bool(ui, tb_child_at(f, (uint32_t)selected), LNV_PROP_TAB_VIEW_DISABLED)); /* then it is another one */
         tb_log(f, "%d>%d %s", (int)a->old_index, (int)a->new_index, tb_order(f, order));
         tb_hook(f, TB_IN_CHANGE);
         break;
@@ -604,6 +605,47 @@ static void test_tabs_move_with_a_binding(void)
     TB_EXPECT(&f, "set 1 2>1 AbC");
     tb_step(&f, 16);
     TB_EXPECT(&f, "1>2 ABc");
+    LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+    tb_close(&f);
+}
+
+/* selectedIndex can mean a page that is disabled, and another one is in view. */
+static void tb_key(TbUi *f, LnvKey key, LnvKeyMods mods);
+static void test_tabs_move_and_a_disabled_page(void)
+{
+    TbUi f;
+    if (!tb_open(&f, "aBCD", false)) return;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[1], LNV_PROP_TAB_VIEW_DISABLED, true));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 1));
+    tb_step(&f, 16);
+    LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.tabs, LNV_FOCUS_PROGRAM));
+    f.len = 0u;
+    tb_move(&f, 'A', 0); /* C is number 1 now, and that is what the property says already */
+    TB_EXPECT(&f, "2>1 BcDA");
+    tb_key(&f, LNV_KEY_RIGHT, 0u);
+    TB_EXPECT(&f, "1>2 BCdA");
+    tb_close(&f);
+}
+
+static void tb_do_b_to_the_front(TbUi *f)
+{
+    LNV_CHECK_OK(lnv_node_insert_before(f->ui, f->tabs, f->page[1], tb_child_at(f, 0u)));
+}
+
+/* While C comes into view, the field in A hears that it has lost the focus, and the application moves a page. */
+static void test_tabs_move_while_another_page_comes(void)
+{
+    TbUi f;
+    if (!tb_open(&f, "aCB", false)) return;
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.field[0], LNV_FOCUS_PROGRAM));
+    f.len = 0u;
+    f.hook[TB_IN_LOST] = tb_do_b_to_the_front;
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 1));
+    LNV_CHECK(f.hook[TB_IN_LOST] == NULL);
+    TB_IS(&f, "BAc");
+    tb_step(&f, 16);
+    TB_IS(&f, "BAc");
     LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
     tb_close(&f);
 }
@@ -1314,6 +1356,31 @@ static void test_tabs_scroll_at_the_edges(void)
     }
 }
 
+/* What is in the page has nothing to do with it, wherever the pointer is: it does not scroll, and nothing opens. */
+static void test_tabs_pages_do_not_scroll(void)
+{
+    TbUi f;
+    LnvValue v;
+    int i;
+    if (!tb_open_drag(&f, "aBC")) return;
+    tb_lift(&f, 'A', 0u);
+    tb_to(&f, 75.0f, 186.0f); /* the lower edge of the ScrollView in A */
+    for (i = 0; i < 20; ++i) tb_step(&f, 16);
+    LNV_CHECK(tb_dragging(&f));
+    LNV_CHECK(!lnv_uidrag_get_(f.ui)->scrolling);
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.scroll[0], LNV_PROP_SCROLL_OFFSET, &v));
+    LNV_CHECK_NEAR(v.u.vec2.y, 0.0f, 0.01f);
+    tb_up(&f, 75.0f, 186.0f);
+    TB_IS(&f, "BaC");
+    /* Something else does scroll it. */
+    tb_start_text(&f);
+    tb_to(&f, 75.0f, 186.0f);
+    for (i = 0; i < 20; ++i) tb_step(&f, 16);
+    LNV_CHECK_OK(lnv_node_get(f.ui, f.scroll[0], LNV_PROP_SCROLL_OFFSET, &v));
+    LNV_CHECK(v.u.vec2.y > 10.0f);
+    tb_close(&f);
+}
+
 /* ---- without a pointer */
 
 static void tb_count_keys(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -1771,6 +1838,8 @@ LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.move_before_the_first_layout", test_tabs_move_before_the_first_layout },
     { "ui.tabs.pages_change_with_the_focus", test_tabs_pages_change_with_the_focus },
     { "ui.tabs.move_with_a_binding", test_tabs_move_with_a_binding },
+    { "ui.tabs.move_and_a_disabled_page", test_tabs_move_and_a_disabled_page },
+    { "ui.tabs.move_while_another_page_comes", test_tabs_move_while_another_page_comes },
     { "ui.tabs.move_and_the_application", test_tabs_move_and_the_application },
     { "ui.tabs.move_under_the_close_button", test_tabs_move_under_the_close_button },
     { "ui.tabs.other_containers_as_before", test_tabs_other_containers_as_before },
@@ -1783,6 +1852,7 @@ LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.reorder.tabs_spring", test_tabs_spring },
     { "ui.reorder.tabs_take_other_things", test_tabs_take_other_things },
     { "ui.reorder.tabs_scroll_at_the_edges", test_tabs_scroll_at_the_edges },
+    { "ui.reorder.tabs_pages_do_not_scroll", test_tabs_pages_do_not_scroll },
     { "ui.reorder.tabs_keys", test_tabs_keys },
     { "ui.reorder.tabs_commands", test_tabs_commands },
     { "ui.reorder.tabs_seen_after", test_tabs_seen_after },

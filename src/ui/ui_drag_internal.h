@@ -283,6 +283,8 @@ void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d);
 LnvVec2 lnv_uidrag_origin_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, uint32_t row);
 /* The control shows itself where a tab is that is dragged now. */
 void lnv_uidrag_lift_(LnvUi *ui, LnvUiDrag_ *d);
+/* `place` in the tree `n` is one of the nodes in `p`, or below one: that can become so when the model changes. */
+bool lnv_uidrag_is_into_itself_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvDropPlace *place);
 /* A place in `n` as handlers hear of it. */
 LnvDropPlace lnv_uidrag_told_(const LnvUi *ui, const LnvUiNode_ *n, const LnvDropPlace *place);
 void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row);

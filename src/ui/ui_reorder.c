@@ -250,7 +250,7 @@ static uint32_t lnv_uidrag_find_node_(const LnvUiRows_ *rows, uint64_t id)
 static uint32_t lnv_uidrag_parent_(const LnvUiRows_ *rows, uint32_t row)
 {
     const uint32_t depth = rows->nodes[row].depth;
-    while (row > 0u) {
+    while (depth > 0u && row > 0u) {
         if (rows->nodes[--row].depth < depth) return row;
     }
     return LNV_LIST_NO_INDEX;
@@ -354,6 +354,15 @@ static bool lnv_uidrag_is_inside_(const LnvUiRows_ *rows, uint32_t row, const Ln
         }
     }
     return false;
+}
+
+bool lnv_uidrag_is_into_itself_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvDropPlace *place)
+{
+    LnvUiRows_ rows;
+    if (p == NULL || p->tree == NULL || place->where == LNV_DROP_CONTROL) return false;
+    lnv_uidrag_info_(ui, n, lnv_uidrag_rows_(ui, n), &rows);
+    return rows.tree == p->tree &&
+           lnv_uidrag_is_inside_(&rows, lnv_uidrag_find_node_(&rows, place->where == LNV_DROP_ON ? place->key : place->parent), p);
 }
 
 /* After the rows of a tree have been read again: where the places of `e` are now. */

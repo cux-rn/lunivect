@@ -176,37 +176,32 @@ static int32_t lnv_wtab_effective_selected_(const LnvUi *ui, const LnvUiNode_ *n
 static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t active_idx)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
+    LnvUiNode_ *page = n != NULL && active_idx >= 0 ? lnv_wtab_child_at_(ui, n, (uint32_t)active_idx) : NULL;
     LnvUiTabViewState_ *st;
-    LnvNode ch;
-    int32_t idx = 0;
+    LnvNode ch, seen = { 0u };
     if (n == NULL) return;
     st = (LnvUiTabViewState_ *)n->widget_state;
-    st->in_view.id = 0u;
+    /* That one first: a field in the other one that loses the focus tells the application, which can move pages. */
+    if (page != NULL) seen = page->self_handle;
+    st->in_view = seen;
+    if (page != NULL && (page->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+        page->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+        lnv_ui_mark_node_dirty_handle_(ui, seen, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
     ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         LnvNode next;
         if (cn == NULL) break;
         next = cn->next_sibling;
-        if (idx == active_idx) {
-            st->in_view = ch;
-            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-                cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
-                lnv_ui_mark_node_dirty_handle_(ui, ch,
-                                               LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
-                                                   LNV_UI_DIRTY_SEMANTICS);
-            }
-        } else {
-            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
-                cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
-                if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, ch, ui->focused_node)) {
-                    (void)lnv_node_focus(ui, tab_h, LNV_FOCUS_PROGRAM);
-                }
-                lnv_ui_mark_node_dirty_handle_(ui, ch, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-                if (lnv_ui_get_node_(ui, tab_h) == NULL) return;
+        if (ch.id != seen.id && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
+            cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+            lnv_ui_mark_node_dirty_handle_(ui, ch, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, ch, ui->focused_node)) {
+                (void)lnv_node_focus(ui, tab_h, LNV_FOCUS_PROGRAM);
+                if (lnv_ui_get_node_(ui, tab_h) == NULL || st->in_view.id != seen.id) return; /* or another one is in view now */
             }
         }
-        idx++;
         ch = next;
     }
 }

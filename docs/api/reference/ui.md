@@ -3987,7 +3987,8 @@ struct LnvDropPlace {
     LnvDropWhere where;
     uint32_t index;                        /* row, or tab; in a tree the position among the children of `parent`, before anything
                                             * is moved: also with LNV_DROP_ON, where it goes below `key` and not to that position */
-    uint64_t key;                          /* key or id of that row; 0 when there is none, and in a TabView */
+    uint64_t key;                          /* key or id of that row, which can be one of those that are dragged; 0 when there
+                                            * is none, and in a TabView */
     uint64_t parent;                       /* in a tree the id of the parent, LNV_TREE_ROOT_ID at the top level */
 };
 ```

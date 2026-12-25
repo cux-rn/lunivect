@@ -62,6 +62,19 @@ KI-2130 单独做一个 PR（协调者已同意）：移动和删除现在都让
 
 先写会失败的用例再改代码。`ui.reorder.*` 里和控件无关的用例按控件循环，树和标签页都加进去了（§15 的完成标准）。
 
+### 审查之后改的
+
+| 问题 | 改法 | 用例 |
+|---|---|---|
+| 拖着一个节点，松开之前模型把要放进去的那一项移到了它下面，`onDrop` 会说“放进自己的下级”。照指南的例子做，两棵子树成环，从模型里消失 | 落点跟着走之后再查一次，到了自己里面就当作没有这个位置 | `ui.reorder.tree_goes_into_what_is_dragged` |
+| 拖自己的标签时，指针偏进页里，页的内容会滚走；停久了还会切换页里的另一个 `TabView` | 指针在这个 `TabView` 里就都算标签条，不看页里有什么 | `ui.reorder.tabs_pages_do_not_scroll` |
+| 指南里树的例子，选中几项不相连的节点时次序会错 | 例子改成一次交出全部编号 | — |
+| 换页途中应用在 `onFocusLost` 里移动页，看到的会是另一页 | 先认定要显示的页，再藏别的 | `ui.tabs.move_while_another_page_comes` |
+| `selectedIndex` 指着禁用的页时，移动正看的页少一次 `onTabChange` | 两个数都比 | `ui.tabs.move_and_a_disabled_page` |
+| 一百万个节点、滚到末尾时，拖动的每一帧 9～18 ms | 拖动中不再从头找选中的那一项：3.2～3.9 ms | — |
+
+还留着：换页途中在 `onFocusLost` 里插入或删除一页（不是移动），那一次 `onTabChange` 的下标差一格，下一帧以后正常。没有和以前的版本比过。
+
 | 用例 | 看什么 |
 |---|---|
 | `ui.reorder.*` 共 149 个 | 其中 `tree_*` 31 个：层级、`on`、`both`、不能放进自己和下级、悬停展开、键盘、读屏、从右到左、模型在被问到时改变。`tabs_*` 19 个：四个方向的标签条、从右到左、两端滚动、关闭钮、插入线、键盘、读屏、嵌套的标签页 |
@@ -97,5 +110,5 @@ Windows x64 Release，和 `main` 的 `32fa310b9` 比：
 
 ## 没测的
 
-- Android、iOS、macOS。四张新的 Metal 参考图没有，要从 macOS CI 取；在那之前 `golden.metal.ui_reorder_tree`、`_tree_into`、`_tabs`、`_tabs_rtl` 会失败。
+- Android、iOS。macOS 在 `7d9703282` 上完整跑过（Debug、Release），只缺四张新的 Metal 参考图；图已经取来，和 D3D11 的最多差 3/255。审查之后的修改没有在 macOS 上测。
 - 真实的鼠标、手指和读屏程序。Windows 的读屏程序看不到“前移”“后移”，和列表一样。

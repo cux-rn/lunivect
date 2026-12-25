@@ -296,7 +296,7 @@ static bool lnv_uidrag_up_to_date_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDr
     e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
     if (late || d->changes != changes) lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, node), &e->place);
     if (!lnv_uidrag_is_late_(ui, p, node) && (e->place.where == LNV_DROP_CONTROL || e->place.index != LNV_LIST_NO_INDEX) &&
-        (p == NULL || !p->follows || p->items.count > 0u)) {
+        (p == NULL || !p->follows || p->items.count > 0u) && !lnv_uidrag_is_into_itself_(ui, lnv_ui_get_node_(ui, node), p, &e->place)) {
         return true;
     }
     if ((flags & LNV_DRAG_OVER_ENTERED) != 0u) { /* it has not heard of the drag at all */
@@ -553,6 +553,7 @@ static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiD
     if (n == NULL || d->over || ask->action == LNV_DRAG_ACTION_NONE || lnv_uidrag_is_behind_(ui, ask->node)) return false;
     if (p == NULL) return true;
     if (p->ui == NULL || (p->follows && (p->items.count == 0u || lnv_uidrag_is_behind_(p->ui, p->items.list)))) return false;
+    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place)) return false;
     return ask->type != LNV_UIDRAG_NO_TYPE_ || lnv_uidrag_is_reorder_(ui, p, n);
 }
 
@@ -680,6 +681,16 @@ static float lnv_uidrag_push_(float at, float from, float size)
     return high > 0.0f ? fminf(high, 1.0f) : 0.0f;
 }
 
+/* The TabView whose own tab is dragged, if `node` is in it: the pointer is as good as on the tab bar there, wherever it is, and what is in the
+ * pages has nothing to do with it. Else `node`. */
+static LnvNode lnv_uidrag_out_of_page_(const LnvUi *ui, const LnvUiDrag_ *d, LnvNode node)
+{
+    const LnvUiNode_ *n = d->content != NULL ? lnv_ui_get_node_(ui, d->content->items.list) : NULL;
+    const LnvUiRowsHooks_ *rows = lnv_uidrag_rows_(ui, n);
+    if (rows == NULL || rows->bar == NULL || !lnv_uidrag_is_reorder_(ui, d->content, n)) return node;
+    return lnv_uiev_is_ancestor_ext_(ui, n->self_handle, node) ? n->self_handle : node;
+}
+
 void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
 {
     int64_t now = lnv_uidrag_now_(ui), dt;
@@ -689,6 +700,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
     if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
         if (d->over_serial != serial) return; /* ended in there */
+        cur = lnv_uidrag_out_of_page_(ui, d, cur);
     }
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
@@ -768,6 +780,7 @@ void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d)
     if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
         if (d->over_serial != serial) return; /* ended in there */
+        cur = lnv_uidrag_out_of_page_(ui, d, cur);
     }
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);

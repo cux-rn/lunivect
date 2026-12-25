@@ -881,6 +881,39 @@ static void test_tree_not_into_itself(void)
     tr_close(&f);
 }
 
+static void tr_do_c_into_a(TrUi *f)
+{
+    const uint64_t c = 'c';
+    tr_move(&f->model, &c, 1u, 'a', 0u);
+}
+
+/* The node that it is over goes into what is dragged: after the last frame, or in the last onDragOver. */
+static void test_tree_goes_into_what_is_dragged(void)
+{
+    static const float parts[] = { 0.1f, 0.5f, 0.9f };
+    int when, i;
+    for (when = 0; when < 2; ++when) {
+        for (i = 0; i < 3; ++i) {
+            TrUi f;
+            float y;
+            if (!tr_open(&f, "a(b) c(d e) f", "ac")) return;
+            tr_lift(&f, 'a');
+            y = tr_y(&f, 'e', parts[i]);
+            tr_to(&f, TR_X, y);
+            f.said[0] = '\0';
+            if (when == 0) tr_do_c_into_a(&f);
+            else f.hook[TR_IN_OVER] = tr_do_c_into_a;
+            tr_up(&f, TR_X, y + 0.5f);
+            tr_step(&f, 16);
+            LNV_CHECK_EQ_U64(f.drops, 0u);
+            LNV_CHECK_EQ_U64(f.finishes, 1u);
+            TR_IS(&f, "a(c(d e) b) f"); /* and not a ring of a and c, which nothing leads to */
+            LNV_CHECK(!tr_dragging(&f));
+            tr_close(&f);
+        }
+    }
+}
+
 /* Another view of the same tree knows as well what is below what is dragged. */
 static void test_tree_not_into_itself_elsewhere(void)
 {
@@ -2071,6 +2104,7 @@ LNV_TEST_SUITE(ui_reorder_tree) = {
     { "ui.reorder.tree_right_to_left", test_tree_right_to_left },
     { "ui.reorder.tree_not_into_itself", test_tree_not_into_itself },
     { "ui.reorder.tree_not_into_itself_elsewhere", test_tree_not_into_itself_elsewhere },
+    { "ui.reorder.tree_goes_into_what_is_dragged", test_tree_goes_into_what_is_dragged },
     { "ui.reorder.tree_several", test_tree_several },
     { "ui.reorder.tree_lifted", test_tree_lifted },
     { "ui.reorder.tree_picture", test_tree_picture },

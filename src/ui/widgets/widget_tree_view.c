@@ -1575,7 +1575,8 @@ static void lnv_wtv_drag_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ 
     const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
     LnvRect box = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
     LnvRect view = lnv_w_content_rect_(n, box), rows = lnv_wtv_rows_rect_(ui, n, box);
-    int32_t focused = st->primary_selected != 0ull ? lnv_wtv_find_visible_(st, st->primary_selected) : -1;
+    /* Only a command asks for it, and there is none while a drag runs: do not search for it in each frame of that. */
+    int32_t focused = st->primary_selected != 0ull && ui->drag->rows_of.id == 0u ? lnv_wtv_find_visible_(st, st->primary_selected) : -1;
     out->tree = st->model;
     out->nodes = st->rows;
     out->count = st->row_count;

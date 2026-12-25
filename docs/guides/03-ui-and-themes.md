@@ -319,17 +319,16 @@ LnvNode queue = lnv_ui_find(ui, lnv_ui_root(ui), "queue");
 
 ```c
 typedef struct Layers Layers; /* 应用自己的图层，树的模型读的就是它 */
-void layers_move(Layers *layers, uint64_t id, uint64_t parent, uint64_t before); /* 移动，并通知 REMOVE 和 INSERT，或者 RESET */
+/* 把 ids 依次放到 parent 的第 index 个孩子前面，并通知 REMOVE 和 INSERT，或者 RESET。index 按移动之前的次序数，超出个数就是最后。
+ * 那个孩子自己也可能在 ids 里（选中几项时）：先往后找到第一个不在 ids 里的，再动手。 */
+void layers_move(Layers *layers, const uint64_t *ids, uint32_t count, uint64_t parent, uint32_t index);
 
 static void on_layer_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 {
     const LnvDropEventArgs *a = (const LnvDropEventArgs *)event->args;
-    uint32_t i;
     if (a->items->ui != ui || a->items->list.id != event->current.id || a->place.where == LNV_DROP_CONTROL) return;
-    for (i = 0u; i < a->items->count; ++i) {
-        if (a->place.where == LNV_DROP_ON) layers_move((Layers *)user, a->items->ids[i], a->place.key, 0u); /* 放进它，排在最后 */
-        else layers_move((Layers *)user, a->items->ids[i], a->place.parent, a->place.key); /* 放在 key 前面；0 是最后 */
-    }
+    if (a->place.where == LNV_DROP_ON) layers_move((Layers *)user, a->items->ids, a->items->count, a->place.key, UINT32_MAX); /* 放进它，排在最后 */
+    else layers_move((Layers *)user, a->items->ids, a->items->count, a->place.parent, a->place.index);
 }
 ```
 
