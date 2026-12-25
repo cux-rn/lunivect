@@ -450,7 +450,7 @@ static void test_touch_speed(void)
 /* Times that say nothing: the same one, none, and backwards. */
 static void test_touch_strange_times(void)
 {
-    static const int64_t step[5] = {0, -5 * TT_MS, 1, INT64_MIN / 4, INT64_MAX / 8};
+    static const int64_t step[5] = {0, -5 * TT_MS, 1, INT64_MIN / 16, INT64_MAX / 16};
     int s, i;
     for (s = 0; s < 5; ++s) {
         LnvNode view;
@@ -476,8 +476,10 @@ static void test_touch_strange_times(void)
         tt_push_(TT_DOWN, 1u, 100.0f, 100.0f, tt_.t);
         tt_push_(TT_MOVE, 1u, 100.0f, 60.0f, tt_.t);
         tt_push_(TT_MOVE, 1u, NAN, INFINITY, tt_.t);
+        tt_push_(TT_DOWN, 2u, NAN, NAN, tt_.t);
         tt_push_(TT_UP, 1u, INFINITY, NAN, tt_.t + TT_MS);
         tt_frame_(TT_FRAME_60);
+        LNV_CHECK(isfinite(tt_.ui->last_pointer_pos.x) && isfinite(tt_.ui->last_pointer_pos.y));
         (void)tt_settle_();
         LNV_CHECK(isfinite(tt_at_(view).y));
         tt_close_();

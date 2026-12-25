@@ -1479,6 +1479,14 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
 
     finger = (ev->type == LNV_EVENT_POINTER_DOWN || ev->type == LNV_EVENT_POINTER_MOVE || ev->type == LNV_EVENT_POINTER_UP ||
               ev->type == LNV_EVENT_POINTER_CANCEL) && ev->u.pointer.pointer_type == LNV_POINTER_TOUCH;
+    if (finger && !(isfinite(ev->u.pointer.x) && isfinite(ev->u.pointer.y))) { /* that is nowhere */
+        const LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
+        aimed = *ev;
+        if (tr == NULL || ev->type == LNV_EVENT_POINTER_DOWN || ev->type == LNV_EVENT_POINTER_MOVE) aimed.type = LNV_EVENT_NONE;
+        aimed.u.pointer.x = tr != NULL ? tr->last_pos.x - tr->touch.shift.x : 0.0f;
+        aimed.u.pointer.y = tr != NULL ? tr->last_pos.y - tr->touch.shift.y : 0.0f;
+        ev = &aimed;
+    }
     if (finger && (ev->type == LNV_EVENT_POINTER_MOVE || ev->type == LNV_EVENT_POINTER_UP)) {
         /* It had rested long enough before this. */
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
