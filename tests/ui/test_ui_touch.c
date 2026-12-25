@@ -77,7 +77,7 @@ typedef struct TtRig_ {
     int64_t t;          /* of the last frame */
     float w, h, scale;
     TtHeard_ log[TT_LOG];
-    uint32_t heard;
+    uint32_t heard, mods;
     LnvUiEventType handle; /* handlers mark this one as handled */
 } TtRig_;
 
@@ -88,6 +88,7 @@ static bool tt_open_all_(float w, float h, bool drawn)
     LnvContextDesc cd = lnv_context_desc_default();
     LnvUiDesc ud = lnv_ui_desc_default();
     memset(&tt_, 0, sizeof(tt_));
+    tt_.mods = LNV_MOD_ALT; /* a key that changes nothing, to see that it gets through */
     tt_.alloc = lnv_allocator_init();
     tt_.alloc.alloc = tt_alloc_;
     tt_.alloc.realloc = tt_realloc_;
@@ -194,7 +195,7 @@ static void tt_push_(LnvEventType type, uint64_t id, float x, float y, int64_t t
     ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
     ev.u.pointer.buttons = type == LNV_EVENT_POINTER_UP ? 0u : LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
     ev.u.pointer.clicks = 1u;
-    ev.u.pointer.mods = LNV_MOD_ALT;
+    ev.u.pointer.mods = tt_.mods;
     ev.u.pointer.pressure = 0.5f;
     ev.u.pointer.x = x;
     ev.u.pointer.y = y;
@@ -244,8 +245,19 @@ static void tt_hear_(LnvUi *ui, LnvUiEvent *ev, void *user)
         LNV_CHECK_EQ_U64(ev->input->u.pointer.button, LNV_BUTTON_LEFT);
         LNV_CHECK_EQ_U64(ev->input->u.pointer.buttons, LNV_BUTTON_MASK(LNV_BUTTON_LEFT));
         LNV_CHECK_EQ_U64(ev->input->u.pointer.clicks, 1u);
-        LNV_CHECK_EQ_U64(ev->input->u.pointer.mods, LNV_MOD_ALT);
+        LNV_CHECK_EQ_U64(ev->input->u.pointer.mods, tt_.mods);
         LNV_CHECK_NEAR(ev->input->u.pointer.pressure, 0.5f, 0.0f);
+    }
+    if (ev->type == LNV_UI_EVENT_LONG_PRESS || ev->type == LNV_UI_EVENT_CLICK) {
+        const LnvClickEventArgs *a = (const LnvClickEventArgs *)ev->args;
+        LNV_CHECK_EQ_U64(a->button, LNV_BUTTON_LEFT);
+        LNV_CHECK_EQ_U64(a->clicks, 1u);
+        LNV_CHECK_EQ_U64(a->mods, tt_.mods);
+    }
+    if (ev->type == LNV_UI_EVENT_POINTER_CANCEL && ev->input != NULL) {
+        LNV_CHECK_EQ_U64(ev->input->type, LNV_EVENT_POINTER_CANCEL);
+        LNV_CHECK_NEAR(ev->input->u.pointer.x - ev->position.x, lnv_node_window_bounds(ui, ev->current).x, 0.01f);
+        LNV_CHECK_NEAR(ev->input->u.pointer.y - ev->position.y, lnv_node_window_bounds(ui, ev->current).y, 0.01f);
     }
     if (ev->type == LNV_UI_EVENT_DRAG_START || ev->type == LNV_UI_EVENT_DRAG_MOVE || ev->type == LNV_UI_EVENT_DRAG_END) {
         const LnvDragEventArgs *a = (const LnvDragEventArgs *)ev->args;
@@ -644,8 +656,17 @@ static void test_touch_over_the_end(void)
         LNV_CHECK(tt_settle_() < 20);
         LNV_CHECK_NEAR(tt_top_(content), -limit, 0.0f);
         LNV_CHECK_EQ_U64(tt_.heard, 0u); /* no onScroll: it has not scrolled */
-        /* From beyond the end back into the content, in one go. */
-        tt_do_(TT_DOWN, 1u, 100.0f, 300.0f - 100.0f, 10 * TT_MS);
+        /* Let go a little beyond the end, but on the way back: it goes through and on in the content. */
+        tt_do_(TT_DOWN, 1u, 100.0f, 100.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 1u, 100.0f, 100.0f + dir * 68.0f, 10 * TT_MS); /* 60 out */
+        tt_do_(TT_MOVE, 1u, 100.0f, 100.0f + dir * 68.0f, 200 * TT_MS);
+        tt_do_(TT_MOVE, 1u, 100.0f, 100.0f + dir * 40.0f, 15 * TT_MS);
+        tt_do_(TT_MOVE, 1u, 100.0f, 100.0f + dir * 12.0f, 15 * TT_MS); /* 4 */
+        LNV_CHECK_NEAR(tt_at_(view).y, limit, 0.0f);
+        tt_do_(TT_UP, 1u, 100.0f, 100.0f + dir * 12.0f, 0);
+        (void)tt_settle_();
+        LNV_CHECK(fabsf(tt_at_(view).y - limit) > 150.0f);
+        LNV_CHECK_NEAR(tt_top_(content), -tt_at_(view).y, 0.0f);
         tt_close_();
     }
 }
@@ -1245,7 +1266,7 @@ static void test_touch_text_area(void)
         tt_frame_(500 * TT_MS);
         LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_LONG_PRESS), 1u); /* the application may show a menu */
         LNV_CHECK_EQ_U64(lnv_ui_focused(tt_.ui).id, area.id);
-        LNV_CHECK(tt_count_(LNV_UI_EVENT_SELECTION_CHANGE) >= 1u);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_SELECTION_CHANGE), 2u); /* the caret with the press, and then the word */
         sel = tt_selection_(area);
         LNV_CHECK_EQ_U64(sel.start_byte, 0u);
         LNV_CHECK_EQ_U64(sel.end_byte, 6u);
@@ -1603,6 +1624,15 @@ static void test_touch_pinch_on_the_way(void)
     }
     tt_do_(TT_UP, 1u, 200.0f, 200.0f, 10 * TT_MS);
     tt_do_(TT_UP, 2u, 320.0f, 200.0f, 10 * TT_MS);
+    /* The same when it is turned only. */
+    tt_listen_(outer, LNV_UI_EVENT_ROTATE);
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, 200.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 2u, 300.0f, 200.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 2u, 200.0f + 100.0f * cosf(0.3f), 200.0f + 100.0f * sinf(0.3f), 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 0u);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_ROTATE), 1u);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_CANCEL), 2u);
     tt_close_();
 }
 
@@ -1703,6 +1733,7 @@ static void test_touch_touchpad(void)
     LNV_CHECK_NEAR(tt_.log[5].total, 1.5f, 0.0f);
     LNV_CHECK_NEAR(tt_.log[6].total, 0.75f, 0.0f);
     LNV_CHECK_EQ_U64(tt_.log[7].phase, LNV_GESTURE_CANCEL);
+    for (k = 0u; k < 8u; ++k) LNV_CHECK_EQ_U64(tt_.log[k].fingers, 2u);
     /* However far it goes, it stays a number. */
     for (i = 0; i < 300; ++i) {
         tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_UPDATE, 300.0f, 100.0f, i < 150 ? 4.0f : 0.0625f);
@@ -2881,6 +2912,8 @@ static void test_touch_pen_is_no_finger(void)
     ev.u.pointer.pointer_type = LNV_POINTER_PEN;
     ev.u.pointer.pointer_id = 9u;
     ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.mods = tt_.mods;
     ev.u.pointer.x = ev.u.pointer.y = 150.0f;
     LNV_CHECK_OK(lnv_ui_push_event(tt_.ui, &ev));
     tt_frame_(TT_FRAME_60);
@@ -3010,6 +3043,8 @@ static void test_touch_second_viewport(void)
         ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
         ev.u.pointer.pointer_id = 1u;
         ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.clicks = 1u;
+        ev.u.pointer.mods = tt_.mods;
         ev.u.pointer.x = 40.0f;
         ev.u.pointer.y = 60.0f;
         LNV_CHECK_OK(lnv_ui_push_event_viewport(tt_.ui, viewport, &ev));

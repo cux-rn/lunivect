@@ -403,8 +403,7 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
     g->sure = asked;
     g->fingers = 2u;
     g->begun[0] = g->begun[1] = false;
-    g->center = lnv_vec2((other->last_pos.x + tr->last_pos.x) * 0.5f, (other->last_pos.y + tr->last_pos.y) * 0.5f);
-    g->dist = 0.0f; /* the first look says */
+    g->dist = 0.0f; /* the first look says, and where the centre is */
     lnv_uitouch_pinch_(ui, tr->down_time_ns);
     if (asked && other->touch.mode == LNV_UITOUCH_PANS_) lnv_uitouch_drop_(ui, &other->touch);
 }
