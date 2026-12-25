@@ -838,6 +838,48 @@ void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor
     }
 }
 
+static int lnv_w_hex_digit_(char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return 10 + (int)(c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (int)(c - 'A');
+    return -1;
+}
+
+bool lnv_w_parse_hex_color_(const char *s, size_t len, LnvColor8 *out)
+{
+    uint8_t d[8];
+    size_t i;
+    if (s == NULL || out == NULL) return false;
+    if (len > 0u && s[0] == '#') {
+        s++;
+        len--;
+    }
+    if (len != 3u && len != 6u && len != 8u) return false;
+    for (i = 0u; i < len; ++i) {
+        int v = lnv_w_hex_digit_(s[i]);
+        if (v < 0) return false;
+        d[i] = (uint8_t)v;
+    }
+    if (len == 3u) {
+        out->r = (uint8_t)(d[0] * 17u);
+        out->g = (uint8_t)(d[1] * 17u);
+        out->b = (uint8_t)(d[2] * 17u);
+        out->a = 255u;
+    } else if (len == 6u) {
+        out->r = (uint8_t)((d[0] << 4) | d[1]);
+        out->g = (uint8_t)((d[2] << 4) | d[3]);
+        out->b = (uint8_t)((d[4] << 4) | d[5]);
+        out->a = 255u;
+    } else {
+        out->r = (uint8_t)((d[0] << 4) | d[1]);
+        out->g = (uint8_t)((d[2] << 4) | d[3]);
+        out->b = (uint8_t)((d[4] << 4) | d[5]);
+        out->a = (uint8_t)((d[6] << 4) | d[7]);
+    }
+    return true;
+}
+
 size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)
 {
     size_t i = 0u, out = 0u;

@@ -145,6 +145,31 @@ void lnv_text_blob_release_(LnvTextBlob_ *blob)
     lnv_free(alloc, blob, sizeof(LnvTextBlob_), LNV_TEXT_ALIGNOF(LnvTextBlob_));
 }
 
+/* ---- Font files that nobody uses any more (KI-2113) ------------------------------------------ */
+
+uint32_t lnv_text_trim_files_(LnvTextEngine *engine, LnvTextCachedFile_ *files, uint32_t count)
+{
+    bool owner = lnv_thread_current_id() == engine->owner_thread;
+    uint32_t i = 0u;
+    while (i < count) {
+        /* A file whose references are all in caches cannot get another one: that would come from here, under the lock. */
+        uint32_t cached = 1u + (owner ? lnv_text_raster_uses_(engine, files[i].blob) : 0u);
+        if (lnv_atomic_load_u32(&files[i].blob->refs, LNV_ORDER_ACQUIRE) == cached) {
+            lnv_text_blob_release_(files[i].blob);
+            files[i] = files[--count];
+        } else {
+            ++i;
+        }
+    }
+    return count;
+}
+
+void lnv_text_drop_unused_files_(LnvTextEngine *engine)
+{
+    if (engine->plat != NULL) lnv_text_plat_trim_files_(engine->plat, engine);
+    if (engine->ft_lib != NULL && lnv_thread_current_id() == engine->owner_thread) lnv_text_raster_drop_unused_(engine);
+}
+
 /* ---- Thread-safe SFNT table parsing (name, OS/2, hhea, post) --------------------------------- */
 
 static float os2_width_class_to_percent(uint16_t width_class)
@@ -211,29 +236,39 @@ bool lnv_text_sfnt_extract_name_id_(const uint8_t *tbl, uint32_t tbl_len, uint16
             out_utf8[out_pos] = '\0';
             return out_pos > 0u;
         } else {
-            /* UTF-16BE -> UTF-8 */
-            uint32_t k = 0u;
-            while (k + 1u < (uint32_t)best_len) {
-                uint32_t cp = read_u16_be(src + k);
-                char enc_buf[4];
-                size_t n;
-                k += 2u;
-                if (cp >= 0xD800u && cp <= 0xDBFFu && k + 1u < (uint32_t)best_len) {
-                    uint32_t lo = read_u16_be(src + k);
-                    if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                        cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
-                        k += 2u;
-                    }
-                }
-                n = lnv_utf8_encode(cp, enc_buf);
-                if (out_pos + n >= out_cap) break;
-                memcpy(out_utf8 + out_pos, enc_buf, n);
-                out_pos += n;
-            }
-            out_utf8[out_pos] = '\0';
-            return out_pos > 0u;
+            (void)lnv_text_utf16be_to_utf8_(src, (uint32_t)best_len, out_utf8, out_cap);
+            return out_utf8[0] != '\0';
         }
     }
+}
+
+bool lnv_text_utf16be_to_utf8_(const uint8_t *src, uint32_t len, char *out_utf8, size_t out_cap)
+{
+    uint32_t k = 0u;
+    size_t out_pos = 0u;
+    bool all = true;
+    while (k + 1u < len) {
+        uint32_t cp = read_u16_be(src + k);
+        char enc_buf[4];
+        size_t n;
+        k += 2u;
+        if (cp >= 0xD800u && cp <= 0xDBFFu && k + 1u < len) {
+            uint32_t lo = read_u16_be(src + k);
+            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                k += 2u;
+            }
+        }
+        n = lnv_utf8_encode(cp, enc_buf);
+        if (out_pos + n >= out_cap) {
+            all = false;
+            break;
+        }
+        memcpy(out_utf8 + out_pos, enc_buf, n);
+        out_pos += n;
+    }
+    out_utf8[out_pos] = '\0';
+    return all;
 }
 
 static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *override_family)
@@ -1048,7 +1083,7 @@ LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollect
         }
         d = *desc;
     }
-    if ((d.flags & ~(uint32_t)LNV_FONT_COLLECTION_NO_SYSTEM) != 0u) {
+    if ((d.flags & ~(uint32_t)(LNV_FONT_COLLECTION_NO_SYSTEM | LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS)) != 0u) {
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                               "lnv_font_collection_create: unknown flags 0x%x", (unsigned)d.flags);
     }
@@ -1150,7 +1185,7 @@ LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollect
         col->app_face_count = face_count;
     }
 
-    if (!col->no_system && engine->system_fonts != NULL) {
+    if (!col->no_system && (d.flags & LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS) == 0u && engine->system_fonts != NULL) {
         col->system_ref = engine->system_fonts;
         lnv_font_collection_retain(col->system_ref);
     }
@@ -1215,6 +1250,9 @@ void lnv_font_collection_release(LnvFontCollection *collection)
     }
     lnv_mutex_destroy(&collection->dynamic_lock);
     lnv_free(e->alloc, collection, sizeof(LnvFontCollection), LNV_TEXT_ALIGNOF(LnvFontCollection));
+    lnv_text_drop_unused_files_(e);
+    /* On another thread than the owner's, fonts that the rasterizer has open are left: the owner looks after them. */
+    (void)lnv_atomic_fetch_add_u32(&e->ft_cache_gen, 1u, LNV_ORDER_RELEASE);
 }
 
 /* ---- Font face queries ----------------------------------------------------------------------- */

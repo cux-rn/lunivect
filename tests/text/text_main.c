@@ -5,9 +5,11 @@
 #include "lnv_test.h"
 
 LNV_DECLARE_SUITE(text_core)
+LNV_DECLARE_SUITE(text_font_list)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(text_core),
+    LNV_SUITE_REF(text_font_list),
 };
 
 int main(int argc, char **argv)

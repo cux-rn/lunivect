@@ -419,4 +419,37 @@ LnvNode days = lnv_ui_find(ui, lnv_ui_root(ui), "days");
 - 不用 App 时，用 `lnv_platform_date_style` 取得写法，交给 `lnv_ui_set_date_style`。也可以自己写一份 `LnvDateStyle`。
 - 只有公历，没有时区。
 
+## 3.9 颜色和字体
+
+三个控件都不在 `LNV_WIDGETS_*` 任何一组里，用到哪个就注册哪个：
+
+```c
+(void)lnv_ui_register_widget_color_well(ui);  /* 连同 ColorPicker */
+(void)lnv_ui_register_widget_font_picker(ui);
+```
+
+- `ColorWell` 是一个颜色按钮，点开是面板；`ColorPicker` 就是那个面板，一直摊开。
+- `FontPicker` 列出电脑上的字体，每一行用自己的字体写，可以打字筛选。
+
+```lnvl
+--! lnvl 1
+{ Column; gap = 8;
+    { ColorWell; id = "fill"; color = bind { "fill", mode = "twoway" }; showAlpha = true; onValueCommitted = "on_style"; };
+    { FontPicker; id = "font"; family = bind { "font", mode = "twoway" }; placeholder = "Font"; onValueCommitted = "on_style"; };
+}
+```
+
+```c
+static const LnvColor8 recent[3] = {{239u, 68u, 68u, 255u}, {59u, 130u, 246u, 255u}, {0u, 0u, 0u, 128u}};
+LnvNode fill = lnv_ui_find(ui, lnv_ui_root(ui), "fill");
+(void)lnv_color_picker_set_swatches(ui, fill, recent, 3u); /* 面板下面的一排颜色，最多 64 个；ColorPicker 也可以 */
+```
+
+- **两个事件**：`onChange` 每改一次来一次（拖动时连续来，适合实时预览），`onValueCommitted` 改完时来一次，适合存盘和记一步撤销。按 Esc 时回到打开以前的颜色，只来 `onChange`。程序自己设值时两个都不来。
+- **`showAlpha`** 默认是假：用户改不了不透明度，`color` 原来的不透明度保持不变。
+- **`family` 存的是不随语言变的名字**：列表里写“微软雅黑”，存下来的是 `Microsoft YaHei`，文件拿到别的电脑上也对。这台电脑没有的字体照样显示，也不会被改掉。
+- 把它用在 `fontFamily` 上时要加引号，因为 `fontFamily` 是一个列表：`"\"Microsoft YaHei\", sans-serif"`。
+- **自己列字体**用 `lnv_font_family_list_create`（`lunivect/text.h`），不带任何界面。要显示很多种字体时，给它们单独开字体集合（`LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS`），用完释放，内存就还回去；放在界面自己的集合里会一直留着。
+- 应用自己带的字体（`LnvUiDesc.fonts` 里的）排在同一个列表里，和电脑上的字体一样能选。
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

@@ -17,15 +17,10 @@
 
 #if defined(LNV_TEXT_HAS_FONTCONFIG)
 
-typedef struct FcCachedFile_ {
-    uint64_t path_hash;
-    LnvTextBlob_ *blob;
-} FcCachedFile_;
-
 struct LnvTextPlat_ {
     FcConfig *cfg;
     LnvMutex lock;
-    FcCachedFile_ *files;
+    LnvTextCachedFile_ *files;
     uint32_t file_count;
     uint32_t file_cap;
     LnvTextPlatFileLoaderFn_ file_loader_override;
@@ -93,6 +88,32 @@ static const char *normalize_fc_lang(const char *lang)
     return lang;
 }
 
+/* The family name of `font` for a reader of `lang`, or NULL. Fontconfig puts the names in the language of the user first, so
+ * the first one is not always the same. */
+static const char *fc_family_for_(FcPattern *font, const char *lang)
+{
+    FcChar8 *tag = NULL, *name = NULL;
+    const char *found = NULL;
+    int i, best = 0;
+    for (i = 0; FcPatternGetString(font, FC_FAMILYLANG, i, &tag) == FcResultMatch && tag != NULL; ++i) {
+        int score = lnv_text_lang_score_((const char *)tag, lang);
+        if (score > best && FcPatternGetString(font, FC_FAMILY, i, &name) == FcResultMatch && name != NULL) {
+            best = score;
+            found = (const char *)name;
+        }
+    }
+    return found;
+}
+
+/* What a family is called in a document: its name in English, or the first one. */
+static const char *fc_family_name_(FcPattern *font)
+{
+    const char *name = fc_family_for_(font, "en");
+    FcChar8 *first = NULL;
+    if (name != NULL) return name;
+    return FcPatternGetString(font, FC_FAMILY, 0, &first) == FcResultMatch ? (const char *)first : NULL;
+}
+
 typedef struct FcPendingLoad_ {
     bool need_load;
     bool hit_cache;
@@ -112,7 +133,7 @@ static void fc_prepare_match_locked_(LnvTextPlat_ *plat, const LnvAllocator *all
                                      char *out_family, size_t family_cap, FcPendingLoad_ *out_plan)
 {
     FcChar8 *file_str = NULL;
-    FcChar8 *fam_str = NULL;
+    const char *fam_str;
     int idx = 0;
     size_t path_len;
     uint64_t h;
@@ -126,9 +147,9 @@ static void fc_prepare_match_locked_(LnvTextPlat_ *plat, const LnvAllocator *all
     }
     (void)FcPatternGetInteger(match, FC_INDEX, 0, &idx);
     if (idx < 0) idx = 0;
-    if (out_family != NULL && family_cap > 0u &&
-        FcPatternGetString(match, FC_FAMILY, 0, &fam_str) == FcResultMatch && fam_str != NULL) {
-        (void)snprintf(out_family, family_cap, "%s", (const char *)fam_str);
+    fam_str = fc_family_name_(match);
+    if (out_family != NULL && family_cap > 0u && fam_str != NULL) {
+        (void)snprintf(out_family, family_cap, "%s", fam_str);
     }
 
     path_len = strlen((const char *)file_str);
@@ -207,14 +228,14 @@ static bool fc_finish_load_unlocked_(LnvTextPlat_ *plat, const LnvAllocator *all
     if (winner == NULL) {
         if (plat->file_count == plat->file_cap) {
             uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
-            size_t ob = (size_t)plat->file_cap * sizeof(FcCachedFile_);
+            size_t ob = (size_t)plat->file_cap * sizeof(LnvTextCachedFile_);
             size_t nb = 0u;
-            if (nc > plat->file_cap && !lnv_mul_overflow_size((size_t)nc, sizeof(FcCachedFile_), &nb)) {
-                FcCachedFile_ *na = (FcCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(FcCachedFile_));
+            if (nc > plat->file_cap && !lnv_mul_overflow_size((size_t)nc, sizeof(LnvTextCachedFile_), &nb)) {
+                LnvTextCachedFile_ *na = (LnvTextCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                 if (na != NULL) {
                     if (plat->files != NULL) {
                         memcpy(na, plat->files, ob);
-                        lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(FcCachedFile_));
+                        lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                     }
                     plat->files = na;
                     plat->file_cap = nc;
@@ -294,13 +315,55 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
         lnv_text_blob_release_(plat->files[i].blob);
     }
     if (plat->files != NULL) {
-        lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(FcCachedFile_), LNV_TEXT_ALIGNOF(FcCachedFile_));
+        lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(LnvTextCachedFile_), LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
     }
     if (plat->cfg != NULL) {
         FcConfigDestroy(plat->cfg);
     }
     lnv_mutex_destroy(&plat->lock);
     lnv_free(alloc, plat, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+}
+
+static LnvResult fc_list_one_(FcPattern *font, const char *lang, LnvFontFamilyList *list)
+{
+    FcChar8 *format = NULL;
+    const char *name;
+    /* The others (Type 1, bitmaps) the engine cannot read. */
+    if (FcPatternGetString(font, FC_FONTFORMAT, 0, &format) != FcResultMatch || format == NULL ||
+        (strcmp((const char *)format, "TrueType") != 0 && strcmp((const char *)format, "CFF") != 0)) {
+        return LNV_OK;
+    }
+    name = fc_family_name_(font);
+    return name != NULL ? lnv_text_family_list_add_(list, name, fc_family_for_(font, lang), 0u) : LNV_OK;
+}
+
+LnvResult lnv_text_plat_list_families_(LnvTextPlat_ *plat, const char *lang, LnvFontFamilyList *list)
+{
+    FcPattern *pat;
+    FcObjectSet *wanted;
+    FcFontSet *fonts = NULL;
+    LnvResult r = LNV_OK;
+    int i;
+
+    if (plat == NULL || plat->cfg == NULL) return LNV_ERR_IO;
+    lnv_mutex_lock(&plat->lock);
+    pat = FcPatternCreate();
+    wanted = FcObjectSetBuild(FC_FAMILY, FC_FAMILYLANG, FC_FONTFORMAT, (char *)NULL);
+    if (pat != NULL && wanted != NULL) fonts = FcFontList(plat->cfg, pat, wanted);
+    if (fonts == NULL) r = LNV_ERR_OUT_OF_MEMORY;
+    for (i = 0; r == LNV_OK && i < fonts->nfont; ++i) r = fc_list_one_(fonts->fonts[i], lang, list);
+    if (fonts != NULL) FcFontSetDestroy(fonts);
+    if (wanted != NULL) FcObjectSetDestroy(wanted);
+    if (pat != NULL) FcPatternDestroy(pat);
+    lnv_mutex_unlock(&plat->lock);
+    return r;
+}
+
+void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine)
+{
+    lnv_mutex_lock(&plat->lock);
+    plat->file_count = lnv_text_trim_files_(engine, plat->files, plat->file_count);
+    lnv_mutex_unlock(&plat->lock);
 }
 
 bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,
@@ -343,12 +406,11 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
                           fc_ascii_icmp(family, "serif") == 0 || fc_ascii_icmp(family, "monospace") == 0 ||
                           fc_ascii_icmp(family, "emoji") == 0;
             bool accept = is_gen;
-            if (!is_gen) {
-                FcChar8 *mf = NULL;
-                if (FcPatternGetString(match, FC_FAMILY, 0, &mf) == FcResultMatch && mf != NULL &&
-                    fc_ascii_icmp((const char *)mf, family) == 0) {
-                    accept = true;
-                }
+            FcChar8 *mf = NULL;
+            int k;
+            /* Any of its names: which one is the first depends on the language of the user (KI-2120). */
+            for (k = 0; !accept && FcPatternGetString(match, FC_FAMILY, k, &mf) == FcResultMatch && mf != NULL; ++k) {
+                accept = fc_ascii_icmp((const char *)mf, family) == 0;
             }
             if (accept) {
                 fc_prepare_match_locked_(plat, alloc, match, out_family, family_cap, &plan);
@@ -439,6 +501,14 @@ LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lan
 }
 
 void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc) { (void)plat; (void)alloc; }
+
+LnvResult lnv_text_plat_list_families_(LnvTextPlat_ *plat, const char *lang, LnvFontFamilyList *list)
+{
+    (void)plat; (void)lang; (void)list;
+    return LNV_OK;
+}
+
+void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine) { (void)plat; (void)engine; }
 
 bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,
                                  LnvFontStyle style, float stretch, const char *lang, LnvTextBlob_ **out_blob,

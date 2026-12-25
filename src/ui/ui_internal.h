@@ -35,6 +35,7 @@
 #define LNV_UI_NODE_FLAG_INIT_FAILED 0x100u /* widget init failed: reclaim without calling fini */
 #define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
+#define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -249,7 +250,9 @@ typedef struct LnvUiClassHooks_ {
     /* Whether a String property of the widget takes this text, for those that ask before they set it (a binding of a
      * layout); NULL: any text. property_changed refuses the same ones. */
     bool (*text_ok)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvPropId prop, const char *text, size_t len);
-    /* The focused widget has something that Escape takes back, so the popup that it is in stays open this time. */
+    /* The widget has something that Escape takes back, so the popup that it is in stays open this time. The focused widget is
+     * asked first, then those around it, up to the root of the popup. Only read here: after `true` the key is sent to the
+     * focused widget and up from there like any other, and the widget that has said so deals with it in its `event`. */
     bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
@@ -356,6 +359,10 @@ typedef struct LnvUiClassEntry_ {
     bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
+    /* The UI has other fonts, and the program can free those from before after the next lnv_ui_update; NULL: none. For a widget
+     * that uses them while it is not measured: in another thread, or in a popup, which stays open when its anchor is collapsed
+     * or taken out of the tree. Called for every node inside lnv_ui_set_fonts; it runs no handlers. */
+    void (*fonts_changed)(LnvUi *ui, const struct LnvUiNode_ *n);
     size_t state_size;
     size_t state_align;
     LnvPropId *own_props;
@@ -926,7 +933,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 15u
+#define LNV_UI_BUILTIN_STR_COUNT_ 20u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1020,6 +1027,9 @@ extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_calendar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_date_time_picker_;
+extern const LnvWidgetClassDesc lnv_meta_widget_color_picker_;
+extern const LnvWidgetClassDesc lnv_meta_widget_color_well_;
+extern const LnvWidgetClassDesc lnv_meta_widget_font_picker_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {
@@ -1235,6 +1245,7 @@ typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are 
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
+void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
@@ -1592,6 +1603,12 @@ typedef struct LnvUiTextShown_ {
     const LnvTextLayout *layout;
 } LnvUiTextShown_;
 bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out);
+/* The FontPicker works as where there are no threads, for `budget_ns` in a frame; before its list is opened. */
+void lnv_wfont_no_threads_for_test_(LnvUi *ui, LnvNode node, int64_t budget_ns);
+/* True: the preview is made. `*out_layout` (borrowed) stays as it is if there is none. */
+bool lnv_wfont_preview_for_test_(const LnvUi *ui, LnvNode node, const char *family, const LnvTextLayout **out_layout);
+uint32_t lnv_wfont_pending_for_test_(const LnvUi *ui, LnvNode node);
+uint32_t lnv_wfont_places_for_test_(const LnvUi *ui, LnvNode node);   /* for previews, also the free ones */
 float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line); /* in the content box of the Text */
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);

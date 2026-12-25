@@ -508,6 +508,7 @@ if(TARGET Lunivect::Text)
     add_executable(lnv_text_tests
         text/text_main.c
         text/test_text.c
+        text/test_font_list.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_text_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/text)
     target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz)
@@ -522,6 +523,12 @@ if(TARGET Lunivect::Text)
     lnv_apply_defaults(lnv_text_tests)
     add_test(NAME text.core COMMAND lnv_text_tests text.)
     set_tests_properties(text.core PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(LNV_CONFIG_HAS_FONTCONFIG)
+        # fontconfig puts the names of the language of the user first, and reads that only once in a program.
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_TEST_FONTCONFIG=1)
+        add_test(NAME text.fontconfig_zh COMMAND lnv_text_tests text.font_list.fontconfig)
+        set_tests_properties(text.fontconfig_zh PROPERTIES TIMEOUT 60 LABELS "unit" ENVIRONMENT "FC_LANG=zh-cn")
+    endif()
 
     add_executable(lnv_text_unicode text/test_unicode_breaks.c)
     target_include_directories(lnv_text_unicode PRIVATE ${PROJECT_SOURCE_DIR}/src/text)
@@ -1064,6 +1071,8 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_pro.c
         ui/widgets/test_widgets_tiles.c
         ui/widgets/test_widgets_date.c
+        ui/widgets/test_widgets_color.c
+        ui/widgets/test_widgets_font.c
         ui/widgets/test_widget_reentry.c
         ui/widgets/test_widget_rows.c
         ui/widgets/test_text_props.c
@@ -1100,6 +1109,13 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.tiles PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.widgets.date COMMAND lnv_ui_tests ui.widgets.date.)
     set_tests_properties(ui.widgets.date PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.widgets.color COMMAND lnv_ui_tests ui.widgets.color.)
+    set_tests_properties(ui.widgets.color PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.widgets.font COMMAND lnv_ui_tests ui.widgets.font.)
+    set_tests_properties(ui.widgets.font PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(LNV_CONFIG_HAS_FONTCONFIG)
+        target_compile_definitions(lnv_ui_tests PRIVATE LNV_TEST_FONTCONFIG=1)
+    endif()
     add_test(NAME ui.scroll COMMAND lnv_ui_tests ui.scroll.)
     set_tests_properties(ui.scroll PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)

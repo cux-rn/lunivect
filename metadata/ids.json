@@ -46,7 +46,10 @@
     "CommandPalette": 44,
     "MenuBar": 45,
     "Calendar": 46,
-    "DateTimePicker": 47
+    "DateTimePicker": 47,
+    "ColorPicker": 48,
+    "ColorWell": 49,
+    "FontPicker": 50
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -225,7 +228,10 @@
     "maxDateTime": 174,
     "minDateTime": 175,
     "parts": 176,
-    "showSeconds": 177
+    "showSeconds": 177,
+    "color": 178,
+    "showAlpha": 179,
+    "family": 180
   },
   "events": {
     "onChange": 256,

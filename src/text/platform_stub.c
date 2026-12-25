@@ -30,6 +30,18 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
     (void)alloc;
 }
 
+LnvResult lnv_text_plat_list_families_(LnvTextPlat_ *plat, const char *lang, LnvFontFamilyList *list)
+{
+    (void)plat; (void)lang; (void)list;
+    return LNV_OK;
+}
+
+void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine)
+{
+    (void)plat;
+    (void)engine;
+}
+
 bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,
                                  LnvFontStyle style, float stretch, const char *lang, LnvTextBlob_ **out_blob,
                                  uint32_t *out_face_index, char *out_family, size_t family_cap)

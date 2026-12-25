@@ -11,13 +11,13 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [render3d](render3d.md) | `render3d.h` | 30 |
 | [scene3d](scene3d.md) | `scene3d.h` | 32 |
 | [ext_model_import](ext_model_import.md) | `ext/model_import.h` | 5 |
-| [text](text.md) | `text.h` | 30 |
+| [text](text.md) | `text.h` | 35 |
 | [animation](animation.md) | `animation.h` | 59 |
 | [audio](audio.md) | `audio.h` | 47 |
 | [media](media.md) | `media.h`, `media_ui.h` | 71 |
 | [platform](platform.md) | `folders.h`, `fs_watch.h`, `media_controls.h`, `platform.h`, `platform_android.h` | 112 |
 | [image](image.md) | `image.h`, `image_provider.h` | 17 |
-| [ui](ui.md) | `ui.h`, `ui_drag.h`, `ui_pickers.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 313 |
+| [ui](ui.md) | `ui.h`, `ui_drag.h`, `ui_pickers.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 317 |
 | [ext](ext.md) | `ext/ext.h` | 1 |
 | [layout](layout.md) | `layout.h` | 16 |
 | [app](app.md) | `app.h` | 35 |

@@ -3564,6 +3564,181 @@ done:
     return 0;
 }
 
+/* ---- Colors and fonts (RFC-0041 §10.3) --------------------------------------------------------------------- */
+
+struct ColorClientArgs {
+    HWND     hwnd;
+    HANDLE   done_event;
+    HRESULT  last_hr;
+    bool     found_hue, hue_set;
+    double   hue_most, hue_after;
+    bool     found_well, well_expanded, well_collapsed;
+    int      boxes;   /* of FontPicker: its frame is not another one */
+    bool     found_font, font_expanded, font_collapsed;
+    wchar_t  font[64];
+};
+
+static void color_expand_and_collapse(IUIAutomationElement *el, bool *out_expanded, bool *out_collapsed)
+{
+    IUIAutomationExpandCollapsePattern *ec = nullptr;
+    ExpandCollapseState is = ExpandCollapseState_LeafNode;
+    if (FAILED(el->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, IID_IUIAutomationExpandCollapsePattern,
+                                       reinterpret_cast<void **>(&ec))) ||
+        ec == nullptr) {
+        return;
+    }
+    *out_expanded = SUCCEEDED(ec->get_CurrentExpandCollapseState(&is)) && is == ExpandCollapseState_Collapsed &&
+                    SUCCEEDED(ec->Expand()) && SUCCEEDED(ec->get_CurrentExpandCollapseState(&is)) &&
+                    is == ExpandCollapseState_Expanded;
+    *out_collapsed = SUCCEEDED(ec->Collapse()) && SUCCEEDED(ec->get_CurrentExpandCollapseState(&is)) &&
+                     is == ExpandCollapseState_Collapsed;
+    ec->Release();
+}
+
+static DWORD WINAPI color_uia_client_thread(LPVOID param)
+{
+    ColorClientArgs *a = static_cast<ColorClientArgs *>(param);
+    IUIAutomation *uia = nullptr;
+    IUIAutomationElement *root = nullptr;
+    bool init_ok = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+
+    a->last_hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation,
+                                  reinterpret_cast<void **>(&uia));
+    if (SUCCEEDED(a->last_hr) && uia != nullptr) a->last_hr = uia->ElementFromHandle(a->hwnd, &root);
+    if (SUCCEEDED(a->last_hr) && root != nullptr) {
+        if (IUIAutomationElement *hue = find_by_ct_and_name(uia, root, UIA_SliderControlTypeId, L"Hue")) {
+            IUIAutomationRangeValuePattern *rv = nullptr;
+            a->found_hue = true;
+            if (SUCCEEDED(hue->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_IUIAutomationRangeValuePattern,
+                                                   reinterpret_cast<void **>(&rv))) &&
+                rv != nullptr) {
+                (void)rv->get_CurrentMaximum(&a->hue_most);
+                a->hue_set = SUCCEEDED(rv->SetValue(120.0)) && SUCCEEDED(rv->get_CurrentValue(&a->hue_after));
+                rv->Release();
+            }
+            hue->Release();
+        }
+        if (IUIAutomationElement *well = find_by_ct_and_name(uia, root, UIA_ButtonControlTypeId, L"Fill")) {
+            a->found_well = true;
+            color_expand_and_collapse(well, &a->well_expanded, &a->well_collapsed);
+            well->Release();
+        }
+        if (IUIAutomationElement *font = find_by_ct_and_name(uia, root, UIA_ComboBoxControlTypeId, L"Font")) {
+            IUIAutomationValuePattern *vp = nullptr;
+            IUIAutomationCondition *all = nullptr;
+            IUIAutomationElementArray *arr = nullptr;
+            VARIANT name = {};
+            a->found_font = true;
+            if (SUCCEEDED(font->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern,
+                                                    reinterpret_cast<void **>(&vp))) &&
+                vp != nullptr) {
+                BSTR s = nullptr;
+                (void)vp->get_CurrentValue(&s);
+                date_take_bstr(s, a->font, 64u);
+                vp->Release();
+            }
+            name.vt = VT_BSTR;
+            name.bstrVal = SysAllocString(L"Font");
+            if (SUCCEEDED(uia->CreatePropertyCondition(UIA_NamePropertyId, name, &all)) && all != nullptr) {
+                if (SUCCEEDED(root->FindAll(TreeScope_Descendants, all, &arr)) && arr != nullptr) {
+                    (void)arr->get_Length(&a->boxes);
+                    arr->Release();
+                }
+                all->Release();
+            }
+            SysFreeString(name.bstrVal);
+            color_expand_and_collapse(font, &a->font_expanded, &a->font_collapsed);
+            font->Release();
+        }
+    }
+    if (root != nullptr) root->Release();
+    if (uia != nullptr) uia->Release();
+    if (init_ok) CoUninitialize();
+    SetEvent(a->done_event);
+    return 0;
+}
+
+static void test_a11y_color_and_font_controls(void)
+{
+    ensure_uia_outer_sta();
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_color_well(ui) == LNV_OK);   /* registers ColorPicker too */
+    LNV_REQUIRE(lnv_ui_register_widget_font_picker(ui) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 480, 480, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    LnvNode col = {0u}, picker = {0u}, well = {0u}, font = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLOR_PICKER, &picker) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLOR_WELL, &well) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_FONT_PICKER, &font) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_color(ui, picker, LNV_PROP_COLOR, lnv_color8(255u, 0u, 0u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_string(ui, well, LNV_PROP_ACCESSIBLE_NAME, "Fill"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, font, LNV_PROP_ACCESSIBLE_NAME, "Font"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, font, LNV_PROP_FAMILY, "Not here"));
+    LNV_CHECK_OK(lnv_node_append(ui, col, picker));
+    LNV_CHECK_OK(lnv_node_append(ui, col, well));
+    LNV_CHECK_OK(lnv_node_append(ui, col, font));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+    int64_t t = 16000000LL;
+    prI_step_frame(ui, 480.0f, 480.0f, t);
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(bridge));
+
+    ColorClientArgs a = {};
+    a.hwnd = hwnd;
+    a.done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    LNV_REQUIRE(a.done_event != nullptr);
+    HANDLE th = CreateThread(nullptr, 0, color_uia_client_thread, &a, 0, nullptr);
+    LNV_REQUIRE(th != nullptr);
+    HANDLE both[2] = {a.done_event, th};
+    bool finished = false;
+    for (ULONGLONG start = GetTickCount64(); GetTickCount64() - start < 25000u;) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        t += 16000000LL;
+        prI_step_frame(ui, 480.0f, 480.0f, t);
+        if (WaitForMultipleObjects(2u, both, TRUE, 0u) == WAIT_OBJECT_0) {
+            finished = true;
+            break;
+        }
+        (void)MsgWaitForMultipleObjects(1u, &th, FALSE, 20u, QS_ALLINPUT);
+    }
+    LNV_REQUIRE(finished);   /* otherwise the thread still uses `a` */
+    CloseHandle(th);
+    CloseHandle(a.done_event);
+    LNV_CHECK(SUCCEEDED(a.last_hr));
+
+    LNV_CHECK(a.found_hue);
+    LNV_CHECK(a.hue_set);
+    LNV_CHECK(fabs(a.hue_after - 120.0) < 0.5);
+    LNV_CHECK(a.hue_most > 358.0 && a.hue_most <= 360.0);
+    LnvValue v = {};
+    LNV_CHECK_OK(lnv_node_get(ui, picker, LNV_PROP_COLOR, &v));
+    LNV_CHECK(v.u.color.r == 0u && v.u.color.g == 255u && v.u.color.b == 0u && v.u.color.a == 255u);
+    LNV_CHECK(a.found_well);
+    LNV_CHECK(a.well_expanded);
+    LNV_CHECK(a.well_collapsed);
+    LNV_CHECK(a.found_font);
+    LNV_CHECK_EQ_INT(a.boxes, 1);
+    LNV_CHECK(wcscmp(a.font, L"Not here") == 0);
+    LNV_CHECK(a.font_expanded);
+    LNV_CHECK(a.font_collapsed);
+
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+}
+
 static LnvCalendarDayFlags date_day_flags(void *user, LnvDate date)
 {
     (void)user;
@@ -3684,6 +3859,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.prI_2000_children_traverse_and_destroy", test_a11y_prI_2000_children_traverse_and_destroy},
     {"a11y.win32.workbench_toolbar_statusbar", test_a11y_workbench_toolbar_statusbar},
     {"a11y.win32.date_controls", test_a11y_date_controls},
+    {"a11y.win32.color_and_font_controls", test_a11y_color_and_font_controls},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

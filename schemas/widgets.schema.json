@@ -13,6 +13,8 @@
     "Calendar",
     "Canvas",
     "CheckBox",
+    "ColorPicker",
+    "ColorWell",
     "Column",
     "ComboBox",
     "CommandPalette",
@@ -20,6 +22,7 @@
     "Dialog",
     "Dock",
     "DockSpace",
+    "FontPicker",
     "Grid",
     "Icon",
     "Image",
@@ -258,6 +261,55 @@
         "checked"
       ]
     },
+    "ColorPicker": {
+      "id": 48,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "A panel to choose a color by hue, saturation, brightness, opacity or text. Include lunivect/ui_pickers.h.",
+      "properties": [
+        "color",
+        "showAlpha"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "ColorWell": {
+      "id": 49,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "A button that shows a color and opens a ColorPicker to change it. Include lunivect/ui_pickers.h.",
+      "properties": [
+        "color",
+        "showAlpha",
+        "open"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
     "Column": {
       "id": 7,
       "base": "Control",
@@ -416,6 +468,32 @@
       ],
       "states": [
         "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "FontPicker": {
+      "id": 50,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own.",
+      "properties": [
+        "family",
+        "placeholder",
+        "maxDropdownHeight",
+        "open"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ],
+      "states": [
+        "hover",
+        "pressed",
         "focused",
         "focusVisible",
         "disabled"

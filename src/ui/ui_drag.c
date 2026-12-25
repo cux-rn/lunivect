@@ -494,6 +494,7 @@ static bool lnv_uidrag_is_busy_(const LnvUi *ui, const LnvUiPointerTrack_ *tr)
     case LNV_WIDGET_RICH_TEXT:
     case LNV_WIDGET_PROPERTY_GRID:
     case LNV_WIDGET_COMMAND_PALETTE:
+    case LNV_WIDGET_COLOR_PICKER:
         return true;
     default:
         return false;

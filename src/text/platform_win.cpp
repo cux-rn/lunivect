@@ -31,11 +31,6 @@ static const IID k_iid_dwrite_text_analysis_source = {
 static const IID k_iid_dwrite_text_analysis_sink = {
     0x5810cd44u, 0x0ca0u, 0x4701u, {0xb3u, 0xfau, 0xbeu, 0xc5u, 0x18u, 0x2au, 0xe4u, 0xf6u}};
 
-struct CachedFileBlob {
-    uint64_t key_hash;
-    LnvTextBlob_ *blob;
-};
-
 struct TextSource final : public IDWriteTextAnalysisSource {
     const wchar_t *text;
     UINT32 len;
@@ -205,14 +200,30 @@ struct LnvTextPlat_ {
     IDWriteFontFallback *fallback;
     IDWriteTextAnalyzer *analyzer;
     LnvMutex lock;
-    CachedFileBlob *files;
+    LnvTextCachedFile_ *files;
     uint32_t file_count;
     uint32_t file_cap;
 };
 
-static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFont *font,
-                                 LnvTextBlob_ **out_blob, uint32_t *out_face_index,
-                                 char *out_family, size_t family_cap)
+/* The name in English, or the first one: this is what a family is called in a document. */
+static UINT32 dw_name_index(IDWriteLocalizedStrings *names)
+{
+    UINT32 idx = 0u;
+    BOOL exists = FALSE;
+    return SUCCEEDED(names->FindLocaleName(L"en-us", &idx, &exists)) && exists ? idx : 0u;
+}
+
+/* Empty if the name is longer than `cap` allows. */
+static void dw_get_name(IDWriteLocalizedStrings *names, UINT32 idx, char *out, size_t cap)
+{
+    wchar_t wname[LNV_TEXT_FAMILY_NAME_CAP];
+    out[0] = '\0';
+    if (SUCCEEDED(names->GetString(idx, wname, LNV_TEXT_FAMILY_NAME_CAP))) wide_to_utf8(wname, out, static_cast<int>(cap));
+}
+
+static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFont *font,
+                                                LnvTextBlob_ **out_blob, uint32_t *out_face_index,
+                                                char *out_family, size_t family_cap)
 {
     IDWriteFontFace *dw_face = nullptr;
     IDWriteFontFile *dw_file = nullptr;
@@ -234,13 +245,7 @@ static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
         if (SUCCEEDED(font->GetFontFamily(&fam)) && fam != nullptr) {
             IDWriteLocalizedStrings *names = nullptr;
             if (SUCCEEDED(fam->GetFamilyNames(&names)) && names != nullptr) {
-                UINT32 idx = 0u;
-                BOOL exists = FALSE;
-                if (FAILED(names->FindLocaleName(L"en-us", &idx, &exists)) || !exists) idx = 0u;
-                wchar_t wname[128];
-                if (SUCCEEDED(names->GetString(idx, wname, 128u))) {
-                    wide_to_utf8(wname, out_family, static_cast<int>(family_cap));
-                }
+                dw_get_name(names, dw_name_index(names), out_family, family_cap);
                 names->Release();
             }
             fam->Release();
@@ -259,7 +264,7 @@ static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
         key_hash = lnv_hash_bytes(ref_key, ref_key_size, 0x445746494C453031ull);
         lnv_mutex_lock(&plat->lock);
         for (uint32_t i = 0u; i < plat->file_count; ++i) {
-            if (plat->files[i].key_hash == key_hash) {
+            if (plat->files[i].path_hash == key_hash) {
                 blob = plat->files[i].blob;
                 lnv_text_blob_retain_(blob);
                 break;
@@ -297,7 +302,7 @@ static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
             lnv_mutex_lock(&plat->lock);
             bool exists = false;
             for (uint32_t i = 0u; i < plat->file_count; ++i) {
-                if (plat->files[i].key_hash == key_hash) {
+                if (plat->files[i].path_hash == key_hash) {
                     exists = true;
                     break;
                 }
@@ -305,14 +310,14 @@ static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
             if (!exists) {
                 if (plat->file_count == plat->file_cap) {
                     uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
-                    size_t ob = static_cast<size_t>(plat->file_cap) * sizeof(CachedFileBlob);
-                    size_t nb = static_cast<size_t>(nc) * sizeof(CachedFileBlob);
-                    CachedFileBlob *na = static_cast<CachedFileBlob *>(
-                        lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(CachedFileBlob)));
+                    size_t ob = static_cast<size_t>(plat->file_cap) * sizeof(LnvTextCachedFile_);
+                    size_t nb = static_cast<size_t>(nc) * sizeof(LnvTextCachedFile_);
+                    LnvTextCachedFile_ *na = static_cast<LnvTextCachedFile_ *>(
+                        lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(LnvTextCachedFile_)));
                     if (na != nullptr) {
                         if (plat->files != nullptr) {
                             memcpy(na, plat->files, ob);
-                            lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(CachedFileBlob));
+                            lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                         }
                         plat->files = na;
                         plat->file_cap = nc;
@@ -320,7 +325,7 @@ static bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
                 }
                 if (plat->file_count < plat->file_cap) {
                     lnv_text_blob_retain_(blob);
-                    plat->files[plat->file_count].key_hash = key_hash;
+                    plat->files[plat->file_count].path_hash = key_hash;
                     plat->files[plat->file_count].blob = blob;
                     plat->file_count++;
                 }
@@ -385,8 +390,8 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
         lnv_text_blob_release_(plat->files[i].blob);
     }
     if (plat->files != nullptr) {
-        lnv_free(alloc, plat->files, static_cast<size_t>(plat->file_cap) * sizeof(CachedFileBlob),
-                 LNV_TEXT_ALIGNOF(CachedFileBlob));
+        lnv_free(alloc, plat->files, static_cast<size_t>(plat->file_cap) * sizeof(LnvTextCachedFile_),
+                 LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
     }
     if (plat->analyzer != nullptr) plat->analyzer->Release();
     if (plat->fallback != nullptr) plat->fallback->Release();
@@ -394,6 +399,48 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
     if (plat->factory != nullptr) plat->factory->Release();
     lnv_mutex_destroy(&plat->lock);
     lnv_free(alloc, plat, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+}
+
+LnvResult lnv_text_plat_list_families_(LnvTextPlat_ *plat, const char *lang, LnvFontFamilyList *list)
+{
+    if (plat == nullptr || plat->sys_collection == nullptr) return LNV_ERR_IO;
+    UINT32 count = plat->sys_collection->GetFontFamilyCount();
+    for (UINT32 i = 0u; i < count; ++i) {
+        IDWriteFontFamily *fam = nullptr;
+        IDWriteLocalizedStrings *names = nullptr;
+        char name[LNV_TEXT_FAMILY_NAME_CAP], local[LNV_TEXT_FAMILY_NAME_CAP];
+        if (FAILED(plat->sys_collection->GetFontFamily(i, &fam)) || fam == nullptr) continue;
+        HRESULT hr = fam->GetFamilyNames(&names);
+        fam->Release();
+        if (FAILED(hr) || names == nullptr) continue;
+        dw_get_name(names, dw_name_index(names), name, sizeof(name));
+        int best = 0;
+        UINT32 best_idx = 0u;
+        for (UINT32 k = 0u, n = names->GetCount(); k < n; ++k) {
+            wchar_t wloc[LOCALE_NAME_MAX_LENGTH];
+            char loc[LOCALE_NAME_MAX_LENGTH];
+            if (FAILED(names->GetLocaleName(k, wloc, LOCALE_NAME_MAX_LENGTH))) continue;
+            wide_to_utf8(wloc, loc, LOCALE_NAME_MAX_LENGTH);
+            int score = lnv_text_lang_score_(loc, lang);
+            if (score > best) {
+                best = score;
+                best_idx = k;
+            }
+        }
+        local[0] = '\0';
+        if (best > 0) dw_get_name(names, best_idx, local, sizeof(local));
+        names->Release();
+        LnvResult r = lnv_text_family_list_add_(list, name, local, 0u);
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+
+void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine)
+{
+    lnv_mutex_lock(&plat->lock);
+    plat->file_count = lnv_text_trim_files_(engine, plat->files, plat->file_count);
+    lnv_mutex_unlock(&plat->lock);
 }
 
 static bool dw_find_family(LnvTextPlat_ *plat, const LnvAllocator *alloc, const wchar_t *wfam,
