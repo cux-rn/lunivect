@@ -103,8 +103,8 @@
 | `QDialog` / `QMenu` / `QToolTip` / Toast | 模态对话框、弹出/右键菜单、提示与轻通知 | implemented | `LNV_WIDGET_DIALOG`, `LNV_WIDGET_MENU`, `LNV_WIDGET_MENU_ITEM`, `LNV_WIDGET_TOOLTIP`, `LNV_WIDGET_TOAST` | — |
 | `QMenuBar` / `QToolBar` / `QStatusBar` / `QAction` | 工作台菜单栏、工具栏、状态栏与统一命令源 | planned | `T5-WB-01`, `T5-WB-02`, `T5-WB-03` | `RFC-0028` 已定案；macOS 自动桥接 `NSMenu` |
 | `QShortcut` / 命令面板 | 可配置多键位、两段连按与模糊命令面板 | planned | `T5-WB-04` | `RFC-0028` 已定案 `LnvKeymap` 与 `CommandPalette` |
-| `QCalendarWidget` / `QDateTimeEdit` | 日历与日期时间选择器 | planned | `T5-PAR-07` | 1.0（推翻 phase5-7 §8 的 1.x）：能用系统对话框的平台用系统，其余用自研控件；需 RFC |
-| `QColorDialog` / `QFontDialog` | 可视化颜色与字体选择对话框 | planned | `T5-PAR-08` | 1.0（推翻 phase5-7 §8 的 1.x）：能用系统对话框的平台用系统，其余用自研控件；需 RFC |
+| `QCalendarWidget` / `QDateTimeEdit` | 日历与日期时间选择器 | implemented | `LNV_WIDGET_CALENDAR`, `LNV_WIDGET_DATE_TIME_PICKER`, `lnv_app_set_date_language`, `lnv_date_time_format` | 自己的控件，不用系统对话框（`RFC-0041`）；按语言的写法；只有公历，没有时区。未在 macOS、iOS 上测试 |
+| `QColorDialog` / `QFontDialog` | 可视化颜色与字体选择对话框 | planned | `T5-PAR-08` | 1.0（推翻 phase5-7 §8 的 1.x）：自己的控件，不用系统对话框（`RFC-0041`） |
 | `QWizard` / `QMdiArea` | 多步向导与传统文档内多子窗 | n/a | — | 现代工作台采用 `DockSpace` + `TabView`，不引入 MDI 子窗套娃 |
 | 专业扩展控件（`CodeEditor` / `Terminal` / `TimelineView` / `Waveform` / `Hex` / `Disasm` / `NodeEditor`） | 超越 Qt 内置的专业开发者/逆向控件 | planned | `T5-EXT-01`, `T5-EXT-02` | `RFC-0023` Rev6 已定案 |
 
@@ -178,7 +178,7 @@
 9. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
 10. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
 11. `T6-REF-03`：`Render2D` 超大画布分块图像原语（需 RFC）。
-12. `T5-PAR-07` / `T5-PAR-08`：日期时间/日历、颜色与字体选择对话框（优先系统对话框，其余自研，需 RFC）。
+12. `T5-PAR-08`：颜色与字体的选择（`RFC-0041`，自己的控件）。日期和时间（`T5-PAR-07`）已写完。
 13. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
 
 ### B. 1.0 可选 `Ext` 模块（默认关闭，关掉不进二进制）

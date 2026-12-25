@@ -27,6 +27,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `ListView` and `TableView` with `selectionMode = "multiple"`: a press with the mouse or a pen on a row that is one of several selected ones no longer selects only that row at once, but when the button is released, so that all of them can be dragged (RFC-0040 §5.3). This holds with and without `canReorder`. A press on another row, a press with a modifier key, touch and the keyboard are as before.
 - `TableView` with a model without `item_key`: the selected rows stay selected when rows are inserted, removed or moved; until now the numbers stayed, and with them other rows were selected (KI-2080).
 - `ListView` and `TableView` have the new properties `canReorder` and `dropPlaces`. A class derived from them that registers one of these names itself with another type fails to register.
+- From right to left, a popup below or above a control (`LNV_POPUP_BELOW`, `LNV_POPUP_ABOVE`) begins at the right edge of the control now and reaches to the left; it began at the left edge, as from left to right. This shows where the popup is not as wide as the control: menus of buttons, the list of a `ComboBox`, the "more" menu and the tooltips of a tool bar. `LnvPopupDesc.offset.x` counts to the left then (KI-2110).
+- Windows: `LNV_EVENT_LOCALE_CHANGED` comes when the user changes the regional settings; it never came before (KI-2111).
+- `metadata`: the names of the properties `date`, `minDate`, `maxDate`, `today`, `firstDayOfWeek`, `showWeekNumbers`, `dateTime`, `minDateTime`, `maxDateTime`, `parts`, `showSeconds` and `allowEmpty` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
 
 ### Phase 4S tail & 1.0 scope change
 
