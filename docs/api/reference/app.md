@@ -695,7 +695,7 @@ Without this call the controls use English names and ISO order, and programs do 
        can choose it in your program: otherwise the names of the months may be in another language than the rest.
 @return LNV_OK (also if the system does not know the language: the default stays, with a message in the log),
         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (a UI can only be read now), LNV_ERR_OUT_OF_MEMORY,
-        LNV_ERR_WRONG_THREAD. On error every window keeps the style that it had.
+        LNV_ERR_IO (the system does not answer), LNV_ERR_WRONG_THREAD. On error every window keeps the style that it had.
 @ownership Copies `language`.
 @thread main-thread
 @stability experimental

@@ -15,7 +15,7 @@
     { "name": "parts", "type": "Enum", "default": "date", "values": ["date", "time", "dateTime"], "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "What is shown and edited." },
     { "name": "showSeconds", "type": "Bool", "default": false, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "The time has seconds." },
     { "name": "allowEmpty", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "The user can remove the value by clearing all parts. The program always can." },
-    { "name": "open", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the calendar is open (two-way bindable). Without effect for parts = time." },
+    { "name": "open", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the calendar is open (two-way bindable). Without effect for parts = time, also if `parts` is changed later: set it to false and to true again then." },
     { "name": "today", "type": "String", "default": "", "affects": ["render"], "bindable": true, "doc": "The day that the calendar marks and that editing begins with if there is no value, such as 2026-12-25; empty: that of the system." },
     { "name": "firstDayOfWeek", "type": "Enum", "default": "auto", "values": ["auto", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"], "affects": ["render"], "bindable": true, "doc": "For the calendar: the day in the first column; auto: as the date style of the UI has it." },
     { "name": "showWeekNumbers", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "For the calendar: a column with the ISO week of each row." }

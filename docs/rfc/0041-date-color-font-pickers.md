@@ -359,7 +359,7 @@ LNV_API LnvResult lnv_ui_set_date_style(LnvUi *ui, const LnvDateStyle *style);
  *        can choose it in your program: otherwise the names of the months may be in another language than the rest.
  * @return LNV_OK (also if the system does not know the language: the default stays, with a message in the log),
  *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (a UI can only be read now), LNV_ERR_OUT_OF_MEMORY,
- *         LNV_ERR_WRONG_THREAD. On error every window keeps the style that it had.
+ *         LNV_ERR_IO (the system does not answer), LNV_ERR_WRONG_THREAD. On error every window keeps the style that it had.
  * @ownership Copies `language`.
  * @thread main-thread
  * @stability experimental
@@ -511,7 +511,7 @@ LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *
 | `parts` | `Enum` | `date` | `date`、`time`、`dateTime` |
 | `showSeconds` | `Bool` | `false` | 多一段秒 |
 | `allowEmpty` | `Bool` | `false` | 用户能不能清空。程序总是可以 |
-| `open` | `Bool` | `false` | 弹出层开着；和 `ComboBox` 同名同义。可绑定（双向）。`parts = time` 没有弹出层，设成 `true` 没有作用 |
+| `open` | `Bool` | `false` | 弹出层开着；和 `ComboBox` 同名同义。可绑定（双向）。`parts = time` 没有弹出层，设成 `true` 没有作用；以后 `parts` 改成有日期的，也不会自己打开，要先设 `false` 再设 `true` |
 | `today`、`firstDayOfWeek`、`showWeekNumbers` | | | 交给弹出的 `Calendar`；`today` 也是空的时候第一次编辑的起点 |
 
 `dateTime` 写出来的形式固定：`parts` 有时间时到分，`showSeconds` 时到秒。读的时候宽一些：完整的 `2026-12-25T14:30:05` 在三种 `parts` 下都接受，只取要的部分。缺了需要的部分是写错，返回 `LNV_ERR_INVALID_ARGUMENT`；但 `parts` 还没有设过（或者是绑定的）时先收下，当作没有值，设了 `parts` 再读一次。所以布局文件里 `parts` 写在 `dateTime` 前面还是后面都行（实现时改的：原来写的是一律报错，那样 `dateTime = "14:30"; parts = "time"` 会失败）。

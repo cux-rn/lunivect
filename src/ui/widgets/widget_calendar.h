@@ -41,6 +41,10 @@ bool lnv_wcal_read_day_(const char *text, size_t len, int32_t *out_day);
 int32_t lnv_wcal_day_(LnvDate date);
 LnvDate lnv_wcal_date_(int32_t day);
 
+/* The wheel over a control with the focus; false: not for it. A touchpad sends many small parts, which `rest` adds up:
+ * `out_notches` gets the whole ones. */
+bool lnv_wcal_wheel_(const LnvUiNode_ *n, const LnvUiEvent *event, float *rest, int32_t *out_notches);
+
 /* The date and time of the system, or of a test. */
 LnvDateTime lnv_ui_date_now_(const LnvUi *ui);
 
