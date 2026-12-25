@@ -207,7 +207,8 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
             if (skip > 0u) {
                 skip--;
             } else if (level->resolved_cb.fini != NULL && (!level->extends || (level->own_cb & LNV_UI_CB_(fini)) != 0u)) {
-                LnvWidgetSelf self = lnv_ui_self_(ui, n, level, LNV_UI_CB_(fini));
+                LnvWidgetSelf self;
+                lnv_ui_self_(ui, n, level, LNV_UI_CB_(fini), &self);
                 level->resolved_cb.fini(&self);
             }
             level = level->extends ? lnv_uireg_class_by_slot_(ui, level->base_slot) : NULL;
@@ -292,7 +293,8 @@ static LnvResult lnv_uitree_init_state_(LnvUi *ui, LnvUiNode_ *n, const LnvUiCla
     }
     n->layout.not_begun = (uint8_t)(above + 1u);
     if (cls->resolved_cb.init != NULL && (!cls->extends || (cls->own_cb & LNV_UI_CB_(init)) != 0u)) {
-        LnvWidgetSelf self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(init));
+        LnvWidgetSelf self;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(init), &self);
         r = cls->resolved_cb.init(&self);
     }
     if (r == LNV_OK) n->layout.not_begun = (uint8_t)above;

@@ -658,7 +658,8 @@ static void lnv_uiprop_tell_class_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiCl
         }
     }
     if (cls->resolved_cb.property_changed != NULL) {
-        LnvWidgetSelf self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(property_changed));
+        LnvWidgetSelf self;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(property_changed), &self);
         cls->resolved_cb.property_changed(&self, prop_id);
     }
 }

@@ -585,7 +585,7 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
         if (cls->resolved_cb.drag_items != NULL) {
             LnvWidgetSelf self;
             bool found;
-            self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(drag_items));
+            lnv_ui_self_(ui, n, cls, LNV_UI_CB_(drag_items), &self);
             lnv_ui_begin_read_only_(ui->self_mut);
             found = cls->resolved_cb.drag_items(&self, at, out);
             lnv_ui_end_read_only_(ui->self_mut);

@@ -361,7 +361,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
         LnvWidgetSelf self;
         uint8_t prev_phase = ui->layout_phase;
         LnvNode prev_node = ui->layout_active_node;
-        self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(measure));
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(measure), &self);
         ui->layout_phase = 1u;
         ui->layout_active_node = n->self_handle;
         content_m = cls->resolved_cb.measure(&self, inner_c);
@@ -522,7 +522,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         uint8_t prev_phase = ui->layout_phase;
         LnvNode prev_node = ui->layout_active_node;
         LnvVec2 prev_origin = ui->layout_parent_origin;
-        self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(arrange));
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(arrange), &self);
         ui->layout_phase = 2u;
         ui->layout_active_node = n->self_handle;
         ui->layout_parent_origin = self_win_origin;

@@ -458,7 +458,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_HIT_TEST) == 0u) return none;
     if (cls != NULL && cls->resolved_cb.hit_test != NULL) {
         LnvWidgetSelf self;
-        self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(hit_test));
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(hit_test), &self);
         return cls->resolved_cb.hit_test(&self, local_pt) ? n->self_handle : none;
     }
     return in_box ? n->self_handle : none;
@@ -474,7 +474,8 @@ bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev)
     ui->callback_depth++;
     while (cls != NULL) {
         if (cls->resolved_cb.event != NULL && (!cls->extends || (cls->own_cb & LNV_UI_CB_(event)) != 0u)) {
-            LnvWidgetSelf self = lnv_ui_self_(ui, n, cls, LNV_UI_CB_(event));
+            LnvWidgetSelf self;
+            lnv_ui_self_(ui, n, cls, LNV_UI_CB_(event), &self);
             handled = cls->resolved_cb.event(&self, ev) || ev->handled;
             n = lnv_ui_get_node_(ui, node);
         }

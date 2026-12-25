@@ -1366,7 +1366,7 @@ const LnvUiClassEntry_ *lnv_ui_level_(const LnvUi *ui, const LnvUiClassEntry_ *c
 void *lnv_ui_state_(const LnvUiNode_ *n, const LnvUiClassEntry_ *cls);
 /* To call the callback LNV_UI_CB_(...) of cls->resolved_cb with: the state is that of the class that the callback is from. For `init`,
  * `fini`, `event` and `property_changed`, which each class has for itself, the class of the node is not enough. */
-LnvWidgetSelf lnv_ui_self_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, uint32_t callback);
+void lnv_ui_self_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, uint32_t callback, LnvWidgetSelf *out);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
 bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base_slot);

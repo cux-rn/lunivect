@@ -976,7 +976,7 @@ static void test_custom_too_many_levels(void)
     d.state_size = 4u;
     d.state_align = 4u;
     snprintf(name[0], sizeof(name[0]), "Control");
-    for (i = 1u; i < LNV_UI_MAX_CLASS_LEVELS; ++i) { /* Control is the first */
+    for (i = 1u; i <= LNV_UI_MAX_CLASS_LEVELS; ++i) {
         d.base = name[(i + 1u) % 2u];
         d.name = name[i % 2u];
         snprintf(name[i % 2u], sizeof(name[0]), "L%u", (unsigned)i);
@@ -1088,6 +1088,37 @@ static bool cu_open_rest(CuUi_ *f)
     return true;
 }
 
+static uint32_t cu_callbacks_of(const LnvWidgetCallbacks *cb)
+{
+    const char *fn = (const char *)cb + offsetof(LnvWidgetCallbacks, init);
+    uint32_t bit, mask = 0u;
+    for (bit = 1u; fn < (const char *)cb + sizeof(*cb); fn += sizeof(void (*)(void)), bit <<= 1u) {
+        void (*f)(void);
+        memcpy(&f, fn, sizeof(f));
+        if (f != NULL) mask |= bit;
+    }
+    return mask;
+}
+
+/* What metagen writes is not checked when it is registered. */
+static void test_custom_builtin_defaults(void)
+{
+    CuUi_ f;
+    size_t i;
+    if (!cu_open_rest(&f)) return;
+    LNV_CHECK(f.ui->props.count > 100u);
+    for (i = 0u; i < f.ui->props.count; ++i) {
+        const LnvUiPropEntry_ *p = *LNV_VEC_AT(&f.ui->props, LnvUiPropEntry_ *, i);
+        LnvValue v;
+        lnv_uival_materialize_(f.ui, &p->default_val, &v);
+        if (lnv_uival_validate_(f.ui, p, &v) != LNV_OK || !(p->min_value < p->max_value)) {
+            printf("%s\n", p->name);
+            LNV_CHECK(false);
+        }
+    }
+    cu_close(&f);
+}
+
 /* Every built-in class as the base of one, in each of the ways to say it. */
 static void test_custom_every_base(void)
 {
@@ -1102,7 +1133,7 @@ static void test_custom_every_base(void)
     for (i = 0u; i < classes; ++i) {
         const LnvUiClassEntry_ base = *lnv_uireg_class_by_slot_(f.ui, (uint32_t)i);
         const bool state = base.state_size > 0u;
-        const uint32_t has = lnv_uireg_class_by_slot_(f.ui, (uint32_t)i)->own_cb;
+        const uint32_t has = cu_callbacks_of(&base.resolved_cb);
         bool is_open = false;
         int how;
         size_t k;
@@ -1330,6 +1361,7 @@ LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.destroyed_in_a_callback", test_custom_destroyed_in_a_callback},
     {"ui.custom.out_of_memory", test_custom_out_of_memory},
     {"ui.custom.too_many_levels", test_custom_too_many_levels},
+    {"ui.custom.builtin_defaults", test_custom_builtin_defaults},
     {"ui.custom.every_base", test_custom_every_base},
     {"ui.custom.without_the_flag", test_custom_without_the_flag},
     {"ui.custom.state_is_not_that_of_the_base", test_custom_state_is_not_that_of_the_base},
