@@ -214,6 +214,16 @@ static void test_font_list_long_names(void)
     fl_expect(list, 0u, "A", longest, LNV_FONT_FAMILY_APP);
     fl_expect(list, 1u, "B", "B", LNV_FONT_FAMILY_APP);
     lnv_font_family_list_destroy(list);
+
+    /* From a backend a longer one can also be the name itself, which could not be matched then. */
+    LNV_REQUIRE(lnv_text_family_list_begin_(f.engine->alloc, &list) == LNV_OK);
+    LNV_CHECK_OK(lnv_text_family_list_add_(list, longer, "C", 0u));
+    LNV_CHECK_OK(lnv_text_family_list_add_(list, "", "D", 0u));
+    LNV_CHECK_OK(lnv_text_family_list_add_(list, longest, longer, 0u));
+    LNV_CHECK_OK(lnv_text_family_list_finish_(list));
+    LNV_CHECK_EQ_INT(lnv_font_family_list_count(list), 1u);
+    fl_expect(list, 0u, longest, longest, 0u);
+    lnv_font_family_list_destroy(list);
     lnv_font_collection_release(col);
     fl_close(&f);
     free(data[0]);
@@ -485,6 +495,18 @@ static void test_font_list_fontconfig(void)
         }
     }
     lnv_font_family_list_destroy(list);
+    /* The backend itself, which has no other fonts to fall back on: every name, whichever fontconfig puts first. */
+    for (i = 0u; i < 5u; ++i) {
+        static const char *const names[5] = {"Listed Hei", FL_ZH_HEI, FL_TW_HEI, "another", "Listed"};
+        LnvTextBlob_ *blob = NULL;
+        uint32_t face_index = 0u;
+        char family[LNV_TEXT_FAMILY_NAME_CAP];
+        bool found = lnv_text_plat_match_family_(f.engine->plat, f.engine->alloc, names[i], 400u, LNV_FONT_STYLE_NORMAL,
+                                                 100.0f, "en", &blob, &face_index, family, sizeof(family));
+        if (found != (i < 4u)) lnv_test_failf(__FILE__, __LINE__, "'%s': found %d", names[i], (int)found);
+        if (found) LNV_CHECK(strcmp(family, i < 3u ? "Listed Hei" : "another") == 0);
+        if (blob != NULL) lnv_text_blob_release_(blob);
+    }
     fl_close(&f);
     fl_system_close(&sys);
 }
@@ -722,6 +744,13 @@ static void test_font_list_own_system_fonts(void)
     lnv_font_collection_release(own);
     fl_rasterize(f.engine, a);
     LNV_CHECK(fl_live(&f) < with_a + FL_SLACK);
+    /* Its file is still known, so the next one does not read it again. */
+    own = fl_own_collection(f.engine);
+    b = fl_layout(f.engine, own, sys.families[0], "Aa");
+    LNV_REQUIRE(b != NULL);
+    LNV_CHECK(fl_live(&f) < with_a + FL_SLACK);
+    lnv_text_layout_destroy(b);
+    lnv_font_collection_release(own);
     lnv_text_layout_destroy(a);
     LNV_CHECK(fl_live(&f) > base + FL_SLACK);
 
