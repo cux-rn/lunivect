@@ -239,6 +239,7 @@ static void lnv_wdlg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             tp.max_width = fmaxf(0.0f, cr.w - (show_close ? LNV_WDLG_CLOSE_BTN_SZ + 12.0f : 0.0f));
             tp.max_lines = 1u;
             tp.overflow = 1u;
+            tp.align = 3u; /* left: `tx` puts it at the right */
             (void)lnv_w_text_cache_measure_(ui, n, &st->title_tc, &tp);
             if (st->title_tc.valid) {
                 float tx = is_rtl ? (cr.x + cr.w - st->title_tc.measured_w) : cr.x;

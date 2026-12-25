@@ -374,10 +374,18 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
 
 - **测量**：自下而上。父节点给子节点约束，`max` 可以是 INFINITY；子节点返回期望尺寸和可选的基线。结果按约束缓存：约束不变、子树不脏时直接返回缓存。
 - **排列**：自上而下，父节点给子节点最终矩形（扣除外边距之后）。
-- **取整**：最终矩形的左上和右下各自在物理像素上取整，`x0 = round(x × s) / s`，右下角同理。所以相邻节点没有缝隙，1 px 的边框清晰。
+- **取整**：最终矩形的左上和右下各自在物理像素上取整，`x0 = round(x × s) / s`，右下角同理。所以相邻节点没有缝隙，1 px 的边框清晰。正好在一个像素中间的边（很常见，例如 1.5 倍缩放时四等分）向右、向下，并有 1/64 像素的余地，这样浮点误差不会让两边各取一个（2026-12-25 补，`KI-2096`）。
 - **RTL**：有效方向为 RTL 且 `mirror` 为真时，Row 的主轴、Dock 的左右、Grid 的列顺序都镜像。Absolute 的 `left` 和 `right` 不互换。
 - **单位换算**：
-  - `%` 相对父容器在该轴上可用的空间。父容器在该轴上不限（INFINITY）时，按 `auto` 处理。
+  - `%` 相对父容器在该轴上可用的空间。父容器在该轴上不限（INFINITY）时，按 `auto` 处理。各容器的“可用空间”（2026-12-25 补，`KI-2090`）：
+    - 一般是父容器内框的大小，先减去子节点自己的外边距。`Row`、`Column` 的主轴也是，不减去兄弟节点和 `gap`：`50%`、`50%` 加上 `gap` 会超出，要分剩余空间用 `fill`；
+    - `Dock`：轮到这个子节点时还剩下的空间；
+    - `Grid`：所在的格子；格子跨到 `auto` 轨道时，这一轴是整个 `Grid`，因为 `auto` 轨道的大小由内容决定；
+    - `Absolute`：两边都给了距离时，是两边之间的空间；
+    - 弹出层（包括 `Dialog`）：窗口去掉安全区和键盘之后的大小；拖动预览：1024×1024 dp；
+    - `ListView`、`TreeView`、`TableView` 的一行或一个单元格：这一行或单元格去掉留白的大小（2026-12-25 补，`KI-2099`）；
+    - 写了 `fill` 的子节点，`minWidth`、`maxWidth` 等的 `%` 相对它分到的那一份。
+    - 父容器自己的大小由内容决定时，`%` 在测量时按能用的最大空间算，摆放时按父容器最后的大小算，两次可能不同；要确定的结果，给父容器一个大小。
   - `em` 用节点自己的有效字号。
   - `px` 按当前的内容缩放换算成 DIP。
 
@@ -389,15 +397,17 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
 | `Grid` | `columns`、`rows`（Tracks）、`columnGap`、`rowGap` | `Grid.row`、`Grid.column`、`Grid.rowSpan`、`Grid.columnSpan` |
 | `Stack`，以及只放一个子节点的 `Panel`、`Window`、`Tooltip` | — | —（用子节点自己的 `hAlign`/`vAlign`） |
 | `Button`（里面放了子节点时） | — | 同上，但 `stretch`（默认）在这里是居中，和按钮自己的文字一样；要占满写 `fill`（2026-12-25 补，`KI-2059`） |
-| `Absolute` | — | `Absolute.left`、`top`、`right`、`bottom`（Length，`auto` = 不设） |
+| `Absolute`：没有写大小时，刚好装得下每个子节点加上它写的距离（2026-12-25 补，`KI-2100`） | — | `Absolute.left`、`top`、`right`、`bottom`（Length，`auto` = 不设）。两边都写时，子节点得到两边之间的空间，文字按它折行 |
 | `Dock` | `lastChildFill`（Bool，默认 `true`） | `Dock.side`（`left`/`top`/`right`/`bottom`/`fill`） |
 | `ScrollView` | `scrollX`、`scrollY`（`none`/`auto`/`always`）、`scrollOffset`（Point） | — |
 
 - **Row / Column**：主轴上 `fill`/权重的子节点按权重分配剩余空间，其余按测量结果。`wrap` 为真时折到下一行，这时权重只在本行内分配。
 - **Grid**：
   - `auto` 轨道按内容；
-  - `FILL` 轨道按权重分剩余空间；
-  - 跨多个轨道的子节点，按 WPF 的做法把多出的尺寸分给其中的 `auto` 轨道；
+  - `FILL` 轨道按权重分剩余空间；碰到自己最小或最大大小的就用那个大小，其余的重新分剩下的，和 CSS、WPF 一样，所以不留空、也不超出（最小大小加起来放得下时）（2026-12-25 补，`KI-2098`）；
+  - 跨多个轨道的子节点，按 WPF 的做法把多出的尺寸分给其中的 `auto` 轨道；跨到 `FILL` 轨道的不分，那里有地方，`FILL` 轨道有最大大小时只算到那么大；有轨道到了最大大小，多出的给另外几个；没有上限的方向上，先分给跨到的 `FILL` 轨道，它们到了最大大小再分给 `auto`，和有上限时的结果一样（2026-12-25 补，`KI-2097`、`KI-2098`）；
+  - 先定列宽，再用最后的列宽测量 `auto` 行里的内容来定行高，所以折行的文字放得下（同上）；
+  - 没有上限的方向上没有剩余空间可分，`FILL` 轨道按内容，并保持权重的比例（2026-12-25 补，`KI-2098`）；
   - 同一个 `LnvUi` 里 `shared_group` 相同的轨道取最大值。
 - **ScrollView**：
   - 内容在可滚动的轴上按无限约束测量；
