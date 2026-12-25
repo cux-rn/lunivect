@@ -993,6 +993,26 @@ static void test_calendar_is_heard(void)
     si = lnv_semantic_info_init();
     LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(f.node), &si));
     DW_CHECK_STR(si.base.name, "Departure");
+
+    /* The next year, and the next twelve: the current cell is in the same place, and says something else. */
+    dw_key(&f, LNV_KEY_HOME, 0u);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MIN_DATE, ""));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE, ""));
+    dw_key(&f, LNV_KEY_UP, LNV_MOD_CTRL);
+    memset(&h, 0, sizeof(h));
+    dw_key(&f, LNV_KEY_PAGEDOWN, 0u);
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_FOCUS_CHANGED], 1);
+    dw_key(&f, LNV_KEY_UP, LNV_MOD_CTRL);
+    memset(&h, 0, sizeof(h));
+    dw_key(&f, LNV_KEY_PAGEDOWN, 0u);
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_FOCUS_CHANGED], 1);
+
+    /* Another style: the calendar has another title, and no value. */
+    memset(&h, 0, sizeof(h));
+    LNV_CHECK_OK(lnv_ui_set_date_style(f.ui, NULL));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_NAME_CHANGED], 1);
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_VALUE_CHANGED], 0);
     dw_close(&f);
 }
 
@@ -2079,6 +2099,7 @@ typedef struct DwAnswer {
     DwUi *f;
     char at[32];
     bool open, keep_open, correct;
+    int leave;   /* 1: close the popup, 2: take the focus, 3: destroy the control */
 } DwAnswer;
 
 static LnvResult dw_answer_get(LnvModel *model, const char *path, LnvValue *out)
@@ -2103,6 +2124,14 @@ static LnvResult dw_answer_set(LnvModel *model, const char *path, const LnvValue
     if (a->correct) {
         a->correct = false;
         LNV_CHECK_OK(lnv_node_set_string(a->f->ui, a->f->node, LNV_PROP_DATE_TIME, "2026-12-31T09:00"));
+    }
+    if (a->leave != 0) {
+        const LnvNode none = {0u};
+        const int leave = a->leave;
+        a->leave = 0;
+        if (leave == 1) LNV_CHECK_OK(lnv_node_set_bool(a->f->ui, a->f->node, LNV_PROP_OPEN, false));
+        if (leave == 2) LNV_CHECK_OK(lnv_node_focus(a->f->ui, none, LNV_FOCUS_PROGRAM));
+        if (leave == 3) lnv_node_destroy(a->f->ui, a->f->node);
     }
     return LNV_OK;
 }
@@ -2168,6 +2197,75 @@ static void test_picker_model_answers_at_once(void)
     dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
     DW_CHECK_BOX("2026-12-31T09:00", false, 3u, 2u);
     dw_close(&f);
+}
+
+static char dw_order[8];
+
+static void dw_note_order(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    const size_t len = strlen(dw_order);
+    LNV_UNUSED(ui);
+    LNV_UNUSED(user);
+    if (len + 1u >= sizeof(dw_order)) return;
+    dw_order[len] = ev->type == LNV_UI_EVENT_CHANGE ? 'c' : 'v';
+    dw_order[len + 1u] = '\0';
+}
+
+/* A model that ends the editing from inside the write: onValueCommitted still comes once, and after onChange. */
+static void test_picker_model_ends_the_editing(void)
+{
+    int leave;
+    for (leave = 1; leave <= 3; ++leave) {
+        DwUi f;
+        DwAnswer a;
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        memset(&a, 0, sizeof(a));
+        a.model.vtbl = &dw_answer_vtbl;
+        a.f = &f;
+        (void)snprintf(a.at, sizeof(a.at), "2026-12-25T14:30");
+        if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+        bd.model = &a.model;
+        bd.mode = LNV_BINDING_TWO_WAY;
+        bd.path = "at";
+        LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_DATE_TIME, &bd, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_CHANGE, 0u, dw_note_order, NULL, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_VALUE_COMMITTED, 0u, dw_note_order, NULL, NULL));
+        dw_order[0] = '\0';
+        if (leave == 1) dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+        a.leave = leave;
+        dw_do(&f, leave == 1 ? ">\n" : "^");
+        DW_CHECK_STR(dw_order, leave == 3 ? "" : "cv");
+        if (leave != 3) {   /* nothing of it is left for the next change */
+            LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+            dw_do(&f, "^");
+            DW_CHECK_STR(dw_order, "cvcv");
+        }
+        dw_close(&f);
+    }
+}
+
+/* A change that there was no memory for is none: what the program writes later is not the user's to finish. */
+static void test_picker_failed_write(void)
+{
+    DwUi f;
+    int64_t left;
+    uint32_t failed = 0u;
+    for (left = 0; left < 12; ++left) {
+        if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+        dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+        dw_do(&f, ">");
+        lnv_tracking_allocator_fail_after(&f.tr, left);
+        dw_do(&f, "\n");   /* the day in the popup, which is finished when that closes */
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        if (f.changes == 0) {
+            ++failed;
+            LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-01-01T00:00"));
+            dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+            DW_CHECK_BOX("2026-01-01T00:00", false, 0u, 0u);
+        }
+        dw_close(&f);
+    }
+    LNV_CHECK(failed > 0u);
 }
 
 /* `open = true` that is refused leaves nothing behind. */
@@ -2910,6 +3008,8 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_popup_date_time", test_picker_popup_date_time},
     {"ui.widgets.date.picker_open_property", test_picker_open_property},
     {"ui.widgets.date.picker_model_answers_at_once", test_picker_model_answers_at_once},
+    {"ui.widgets.date.picker_model_ends_the_editing", test_picker_model_ends_the_editing},
+    {"ui.widgets.date.picker_failed_write", test_picker_failed_write},
     {"ui.widgets.date.picker_open_refused", test_picker_open_refused},
     {"ui.widgets.date.picker_opens_what_there_is", test_picker_opens_what_there_is},
     {"ui.widgets.date.picker_day_flags", test_picker_day_flags},
