@@ -350,6 +350,18 @@ uint32_t lnv_date_pattern_parts_(const char *pattern)
     return parts;
 }
 
+const char *lnv_date_style_string_(const LnvDateStyle *style, uint32_t index)
+{
+    const char *s;
+    memcpy(&s, (const char *)style + offsetof(LnvDateStyle, months) + index * sizeof(s), sizeof(s));
+    return s;
+}
+
+void lnv_date_style_set_string_(LnvDateStyle *style, uint32_t index, const char *s)
+{
+    memcpy((char *)style + offsetof(LnvDateStyle, months) + index * sizeof(s), &s, sizeof(s));
+}
+
 bool lnv_date_style_string_ok_(uint32_t index, const char *s)
 {
     const uint32_t month = LNV_DATE_HAS_(MONTH) | LNV_DATE_HAS_(MONTH_NAME), time = LNV_DATE_HAS_(HOUR) | LNV_DATE_HAS_(MINUTE);
