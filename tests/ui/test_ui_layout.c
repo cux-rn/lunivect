@@ -2668,6 +2668,19 @@ static void test_grid_span_limits(void)
         grid_step(&f);
         LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).x, 12.0f, 0.0f);
         LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 108.0f, 0.0f);
+        /* What is over "auto" and "fill" makes the "fill" track larger, as it does where there is a limit. If the "auto" track grew
+         * too, it would lose that when the grid is arranged, and the "2fill" track beside them would get a part of it. */
+        t[0] = track_of(TR_AUTO, INFINITY);
+        t[1] = track_of(TR_FILL, INFINITY);
+        t[2] = track_of(TR_FILL, INFINITY);
+        t[2].size = lnv_length(2.0f, LNV_UNIT_FILL);
+        pct_tracks(&f, LNV_PROP_COLUMNS, t, 3u);
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, over, LNV_PROP_GRID_COLUMN_SPAN, 2));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+        grid_step(&f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).x, 20.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, b).w, 100.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 320.0f, 0.0f);
     }
     one_close(&f);
 }

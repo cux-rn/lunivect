@@ -611,6 +611,7 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             tp.max_width = fmaxf(4.0f, r.w - LNV_WSB_PAD_X * 2.0f);
             tp.max_lines = 1u;
             tp.overflow = 1u; /* B9 & NB11: ellipsis instead of hard clip */
+            tp.align = 3u;    /* left: `tx` puts it at the right */
             (void)lnv_w_text_cache_measure_(ui, n, &sec->text_tc, &tp);
             if (sec->text_tc.valid) {
                 float tx = is_rtl ? (r.x + r.w - LNV_WSB_PAD_X - sec->text_tc.measured_w) : (r.x + LNV_WSB_PAD_X);

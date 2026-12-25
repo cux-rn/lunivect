@@ -32,7 +32,6 @@ typedef struct LnvUiTextCache_ {
     uint32_t max_lines;
     float line_height;
     float max_width;
-    float align_w;               /* the lines at the right and in the middle have their places in this width */
     float measured_w;
     float measured_h;
     float baseline;

@@ -1044,30 +1044,37 @@ static void lnv_lay_grid_distribute_span_(LnvUiGridTrackCalc_ *tracks, uint32_t 
                                           float desired)
 {
     float cur = span > 1u ? gap * (float)(span - 1u) : 0.0f;
-    uint32_t open_cnt = 0u, i;
+    uint32_t i;
+    int turn;
     for (i = start; i < start + span; ++i) {
         cur += tracks[i].size;
-        if (tracks[i].open && tracks[i].size < tracks[i].spec.max_size) {
-            open_cnt++;
-        } else if (tracks[i].is_star && !tracks[i].open) {
+        if (tracks[i].is_star && !tracks[i].open) {
             if (!isfinite(tracks[i].spec.max_size)) return;
             cur += tracks[i].spec.max_size - tracks[i].size;
         }
     }
-    while (desired > cur && open_cnt > 0u) {
-        const float add = (desired - cur) / (float)open_cnt;
-        uint32_t full = 0u;
+    /* Without a limit it is the same: first the "fill" tracks under it grow, then the "auto" ones. Else the "auto" ones would be
+     * smaller when the grid is arranged, in the room that came out here. */
+    for (turn = 0; turn < 2; ++turn) {
+        uint32_t open_cnt = 0u;
         for (i = start; i < start + span; ++i) {
-            LnvUiGridTrackCalc_ *const t = &tracks[i];
-            if (t->open && t->size < t->spec.max_size) {
-                const float before = t->size;
-                t->size = lnv_lay_clamp_(before + add, t->spec.min_size, t->spec.max_size);
-                cur += t->size - before;
-                if (t->size >= t->spec.max_size) full++;
-            }
+            if (tracks[i].open && tracks[i].is_star == (turn == 0) && tracks[i].size < tracks[i].spec.max_size) open_cnt++;
         }
-        if (full == 0u) return; /* all of it has found room; else the others get what did not fit in these */
-        open_cnt -= full;
+        while (desired > cur && open_cnt > 0u) {
+            const float add = (desired - cur) / (float)open_cnt;
+            uint32_t full = 0u;
+            for (i = start; i < start + span; ++i) {
+                LnvUiGridTrackCalc_ *const t = &tracks[i];
+                if (t->open && t->is_star == (turn == 0) && t->size < t->spec.max_size) {
+                    const float before = t->size;
+                    t->size = lnv_lay_clamp_(before + add, t->spec.min_size, t->spec.max_size);
+                    cur += t->size - before;
+                    if (t->size >= t->spec.max_size) full++;
+                }
+            }
+            if (full == 0u) return; /* all of it has found room; else the others get what did not fit in these */
+            open_cnt -= full;
+        }
     }
 }
 

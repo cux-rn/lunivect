@@ -243,6 +243,7 @@ float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line)
     if (n == NULL || n->widget_id != LNV_WIDGET_TEXT || n->widget_state == NULL) return NAN;
     tc = lnv_wb_text_shown_cache_((const LnvUiTextState_ *)n->widget_state);
     if (!lnv_text_layout_line(tc->layout, line, &ln)) return NAN;
+    if (((const LnvUiTextState_ *)n->widget_state)->cache.fitted) return ln.x;
     return ln.x + lnv_w_text_line_shift_(tc, line, lnv_w_content_rect_(n, n->layout.bounds).w);
 }
 
@@ -257,6 +258,11 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     if (tc->layout == NULL) return;
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
+    if (st->cache.fitted) { /* laid out in this box: the lines are in their places, where lnv_uisem_drawn_rects_ says */
+        lnv_w_text_cache_draw_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, lnv_w_text_too_large_(self->ui, tc, cr),
+                               lnv_w_effective_fg_(self->ui, n));
+        return;
+    }
     lnv_w_text_cache_draw_in_(self->ui, canvas, tc, cr, lnv_w_effective_fg_(self->ui, n));
 }
 
@@ -445,6 +451,7 @@ static LnvMeasureResult lnv_wb_button_measure_(const LnvWidgetSelf *self, LnvCon
             return m;
         }
     }
+    if (st->label_cache.layout != NULL) lnv_w_text_cache_fini_(self->ui, &st->label_cache); /* the text has been taken away */
     m.size.x = isfinite(constraints.min_width) ? constraints.min_width : 0.0f;
     m.size.y = isfinite(constraints.min_height) ? constraints.min_height : 0.0f;
     return m;

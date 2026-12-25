@@ -385,7 +385,6 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->line_height = p->line_height;
     tc->max_width = norm_max_w;
     tc->text_key = text_key;
-    tc->align_w = 0.0f;
     tc->measured_w = 0.0f;
     tc->measured_h = 0.0f;
     tc->baseline = NAN;
@@ -449,7 +448,6 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         }
         if (tc->layout != NULL) {
             lnv_text_layout_metrics(tc->layout, &tm);
-            tc->align_w = ld.max_width > 0.0f ? ld.max_width : tm.width;
             tc->measured_w = tm.width;
             tc->measured_h = tm.height;
             tc->baseline = tm.first_baseline;
@@ -509,7 +507,7 @@ float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float wid
     case 4u: part = 1.0f; break;
     default: part = ln.rtl ? 1.0f : 0.0f; break;
     }
-    return (fmaxf(width, tc->measured_w) - tc->align_w) * part; /* what is too long begins at the left */
+    return fmaxf(width - ln.width, 0.0f) * part - ln.x; /* a line that is too long begins at the left, and only that one */
 }
 
 /* `width`: as in lnv_w_text_line_shift_, or less than 0 to leave the lines where the layout has them. */
