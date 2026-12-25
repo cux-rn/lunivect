@@ -1093,23 +1093,14 @@ bool lnv_w_list_ranges_change_(LnvVec *ranges, LnvVec *tmp, const LnvListChange 
             tmp->count = 0u;
             for (i = 0u; i < ranges->count; ++i) {
                 LnvUiListRange_ r = *LNV_VEC_AT(ranges, LnvUiListRange_, i);
-                /* Cut points dividing [r.start, r.end] into uniformly-shifted sub-intervals. */
-                uint32_t cuts[6];
+                /* Cut points dividing [r.start, r.end] into uniformly-shifted sub-intervals, in order; some may be equal. */
+                uint32_t cuts[4];
                 uint32_t nc = 0u, ci;
                 uint32_t cur_s = r.start;
                 if (span_lo > r.start && span_lo <= r.end) cuts[nc++] = span_lo;
                 if (moved_lo > r.start && moved_lo <= r.end) cuts[nc++] = moved_lo;
                 if (moved_hi + 1u > r.start && moved_hi + 1u <= r.end) cuts[nc++] = moved_hi + 1u;
                 if (span_hi + 1u > r.start && span_hi + 1u <= r.end) cuts[nc++] = span_hi + 1u;
-                /* Sort up to 4 cut points ascending and deduplicate. */
-                for (ci = 1u; ci < nc; ++ci) {
-                    uint32_t v = cuts[ci], j = ci;
-                    while (j > 0u && cuts[j - 1u] > v) {
-                        cuts[j] = cuts[j - 1u];
-                        j--;
-                    }
-                    cuts[j] = v;
-                }
                 for (ci = 0u; ci <= nc; ++ci) {
                     uint32_t seg_end = (ci < nc) ? (cuts[ci] - 1u) : r.end;
                     if (ci < nc && cuts[ci] <= cur_s) continue;
@@ -2673,7 +2664,7 @@ static LnvResult lnv_wlv_rows_make_(LnvUi *ui, LnvNode list, uint32_t row, float
     part.tag = lnv_wlv_model_view_type_(st, row);
     r = lnv_vec_reserve(out, out->count + 1u);
     if (r == LNV_OK) r = lnv_wlv_take_node_(ui, st, part.tag, &part.node);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK || part.node.id == 0u) return r;
     (void)lnv_vec_push(out, &part);
     if (lnv_ui_get_node_(ui, list) == NULL || st->model == NULL || row >= st->cached_count) return LNV_ERR_PRECONDITION;
     lnv_wlv_bind_node_(ui, st, part.node, row);

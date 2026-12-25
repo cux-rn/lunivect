@@ -310,6 +310,7 @@ struct RlUi {
     LnvLogSink sink;
     bool quiet;
     bool boxes;                      /* the delegate makes nodes that can have others inside */
+    bool none;                       /* it says that all is well, but makes nothing */
     bool uneven;                     /* rows are 10, 20, 30 or 40 high, by their id */
     bool no_memory;                  /* a frame may fail for that */
     char said[128];                  /* to users of a screen reader */
@@ -508,7 +509,12 @@ static void rl_order_at(RlUi *f, int line, const char *want)
 
 static LnvResult rl_make_node(RlUi *f, LnvNode *out)
 {
-    LnvResult r = lnv_node_create(f->ui, f->boxes ? LNV_WIDGET_ABSOLUTE : LNV_WIDGET_TEXT, out);
+    LnvResult r;
+    if (f->none) {
+        out->id = 0u;
+        return LNV_OK;
+    }
+    r = lnv_node_create(f->ui, f->boxes ? LNV_WIDGET_ABSOLUTE : LNV_WIDGET_TEXT, out);
     if (r == LNV_OK) f->made++;
     rl_hook(f, RL_IN_CREATE);
     return r;
@@ -517,7 +523,7 @@ static LnvResult rl_make_node(RlUi *f, LnvNode *out)
 static void rl_bind_node(RlUi *f, LnvNode node, const LnvListModel *model, uint32_t row)
 {
     char text[16];
-    LNV_CHECK(model != NULL && row < model->vtbl->count(model));
+    LNV_CHECK(node.id != 0u && model != NULL && row < model->vtbl->count(model));
     (void)snprintf(text, sizeof(text), "%u", row < RL_ROWS ? (unsigned)((const RlModel *)model)->ids[row] + f->add : (unsigned)row);
     f->bound++;
     f->binds++;
@@ -1387,6 +1393,30 @@ static void rl_note_items(LnvUi *ui, LnvUiEvent *ev, void *user)
     LNV_UNUSED(ui);
     *out = *((const LnvDragPrepareEventArgs *)ev->args)->items;
     if (out->ids != NULL && out->count > 0u) out->range_count = out->ids[0] == out->list.id ? 1u : 0u; /* `ids` ends here */
+}
+
+/* Between two rows there is none: a press there drags nothing, and a drag puts them there. */
+static void test_between_rows(void)
+{
+    static const RlKind kinds[2] = { RL_LIST, RL_GRID };
+    int i;
+    for (i = 0; i < 2; ++i) {
+        RlUi f;
+        LnvVec2 gap = lnv_vec2(30.0f, 25.0f);
+        if (!rl_open(&f, kinds[i], 8u)) return;
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_GAP, 10.0f)); /* rows, or lines of tiles, at 0, 30 */
+        rl_step(&f, 16);
+        rl_down(&f, gap, 0u);
+        rl_to(&f, lnv_vec2(30.0f, 70.0f));
+        LNV_CHECK(!rl_dragging(&f));
+        rl_up(&f, lnv_vec2(30.0f, 70.0f));
+        LNV_CHECK_EQ_U64(f.drops, 0u);
+        rl_down(&f, lnv_vec2(30.0f, 40.0f), 0u);
+        rl_to(&f, lnv_vec2(30.0f, 50.0f));
+        LNV_CHECK(rl_dragging(&f));
+        if (i == 0) RL_PLACE(&f, gap, "1");
+        rl_close(&f);
+    }
 }
 
 /* What is dragged is told by the nearest control that has rows or things, by no other, and by none if it has nothing there. */
@@ -3457,6 +3487,15 @@ static void test_picture_with_many_nodes(void)
         LNV_CHECK_OK(lnv_ui_draw_drag_image(f.ui, NULL, &size, NULL));
         LNV_CHECK_NEAR(size.y, 20.0f + 4.0f + 6.0f, 0.01f);
         rl_close(&f);
+        /* The delegate makes none: there is nothing in the picture. */
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 7u)) return;
+        f.none = true;
+        rl_lift(&f, 3u);
+        LNV_CHECK(rl_dragging(&f) && lnv_uidrag_get_(f.ui)->parts.count == 0u);
+        rl_to(&f, rl_at(&f, 5u, 0.8f));
+        rl_up(&f, rl_at(&f, 5u, 0.8f));
+        LNV_CHECK_EQ_U64(f.drops, 1u);
+        rl_close(&f);
     }
 }
 
@@ -3857,6 +3896,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.places", test_places_of_rows},
     {"ui.reorder.marks", test_marks},
     {"ui.reorder.rows_that_are_hidden", test_rows_that_are_hidden},
+    {"ui.reorder.between_rows", test_between_rows},
     {"ui.reorder.nearest_control", test_nearest_control},
     {"ui.reorder.grid_from_the_right", test_grid_from_the_right},
     {"ui.reorder.uneven_rows", test_uneven_rows},
