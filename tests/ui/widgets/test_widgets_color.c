@@ -521,7 +521,7 @@ static void test_color_swatches(void)
 {
     PkUi f;
     LnvColor8 colors[LNV_COLOR_PICKER_MAX_SWATCHES + 1u];
-    const LnvColor8 half = {0u, 255u, 0u, 128u};
+    const LnvColor8 half = {0u, 255u, 0u, 128u}, others[3] = {{1u, 1u, 1u, 255u}, {2u, 2u, 2u, 255u}, {3u, 3u, 3u, 255u}};
     uint32_t ids[80];
     LnvVec2 at;
     LnvNode none = {0u};
@@ -538,6 +538,13 @@ static void test_color_swatches(void)
     pk_pointer(&f, LNV_EVENT_POINTER_DOWN, at.x, at.y);
     CW_CHECK_COUNTS(1u, 1u);
     at = pk_middle(&f, f.node, CW_SWATCH_(2u));
+    pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x, at.y);
+    PK_CHECK_STR(cw_color(&f, f.node), "#336699");
+    CW_CHECK_COUNTS(1u, 1u);
+    /* There are others when it is released: the user has not chosen that one. */
+    pk_pointer(&f, LNV_EVENT_POINTER_DOWN, at.x, at.y);
+    LNV_CHECK_OK(lnv_color_picker_set_swatches(f.ui, f.node, others, 3u));
+    pk_step(&f);
     pk_pointer(&f, LNV_EVENT_POINTER_UP, at.x, at.y);
     PK_CHECK_STR(cw_color(&f, f.node), "#336699");
     CW_CHECK_COUNTS(1u, 1u);
@@ -869,6 +876,12 @@ static void test_color_semantics(void)
     LNV_CHECK_OK(cw_act(&f, f.node, LNV_WCLR_BRIGHTNESS_, LNV_SEM_ACTION_FOCUS, NULL));
     LNV_CHECK_EQ_INT(cw_part(&f, f.node), LNV_WCLR_BRIGHTNESS_);
     LNV_CHECK_EQ_INT(cw_act(&f, f.node, LNV_WCLR_HUE_, LNV_SEM_ACTION_SET_VALUE, NULL), LNV_ERR_INVALID_ARGUMENT);
+    v.type = LNV_VALUE_FLOAT;
+    for (i = 0u; i < 3u; ++i) {
+        v.u.f = i == 0u ? NAN : i == 1u ? INFINITY : -INFINITY;
+        LNV_CHECK_EQ_INT(cw_act(&f, f.node, LNV_WCLR_HUE_, LNV_SEM_ACTION_SET_VALUE, &v), LNV_ERR_INVALID_ARGUMENT);
+    }
+    PK_CHECK_STR(cw_color(&f, f.node), "#0000FF");
     LNV_CHECK_EQ_INT(cw_act(&f, f.node, LNV_WCLR_HUE_, LNV_SEM_ACTION_CLICK, NULL), LNV_ERR_UNSUPPORTED);
     LNV_CHECK(cw_act(&f, f.node, CW_SWATCH_(3u), LNV_SEM_ACTION_CLICK, NULL) != LNV_OK);
     CW_CHECK_COUNTS(7u, 7u);
@@ -1328,6 +1341,34 @@ static void test_well_popup_destroyed(void)
     pk_close(&f);
 }
 
+/* The input method is composing in the text of an open ColorWell: Escape is for that, and the popup stays. */
+static void test_well_composing(void)
+{
+    PkUi f;
+    LnvEvent ev;
+    LnvNode picker;
+    if (!cw_open(&f, LNV_WIDGET_COLOR_WELL, 0x336699u)) return;
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    cw_do(&f, "s");
+    picker = cw_popup_picker(&f, f.node);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, lnv_node_first_child(f.ui, picker), LNV_FOCUS_TAB));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.u.editing.text = "ab";
+    pk_push(&f, &ev);
+    pk_step(&f);
+    LNV_CHECK(lnv_uitf_is_composing_(f.ui, lnv_node_first_child(f.ui, picker)));
+    PK_CHECK_STR(cw_text(&f, picker), "#336699");   /* nothing has been typed yet */
+    cw_do(&f, "\033");
+    CW_CHECK_WELL("#336699", true, 0u, 0u);
+    ev.u.editing.text = "";
+    pk_push(&f, &ev);
+    pk_step(&f);
+    cw_do(&f, "\033");
+    CW_CHECK_WELL("#336699", false, 0u, 0u);
+    pk_close(&f);
+}
+
 static void test_escape_text_first(void)
 {
     PkUi f;
@@ -1675,6 +1716,7 @@ LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.well_model_ends_the_choosing", test_well_model_ends_the_choosing},
     {"ui.widgets.color.well_open_refused", test_well_open_refused},
     {"ui.widgets.color.well_popup_destroyed", test_well_popup_destroyed},
+    {"ui.widgets.color.well_composing", test_well_composing},
     {"ui.widgets.color.escape_text_first", test_escape_text_first},
     {"ui.widgets.color.well_program", test_well_program},
     {"ui.widgets.color.well_semantics", test_well_semantics},

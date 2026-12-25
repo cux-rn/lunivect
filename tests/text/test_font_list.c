@@ -175,6 +175,67 @@ static void test_font_list_app_fonts(void)
     for (i = 0u; i < 6u; ++i) free(data[i]);
 }
 
+/* `font` with its table of names, or with `names` in its place, at the end of the file, where nothing is behind it. The caller
+ * frees both. */
+static uint8_t *fl_names_last(const uint8_t *font, size_t size, const uint8_t *names, size_t len, size_t *out_size)
+{
+    const uint32_t tables = ((uint32_t)font[4] << 8) | font[5];
+    uint8_t *made = (uint8_t *)malloc(size + len);
+    uint32_t i;
+    *out_size = size + len;
+    if (made == NULL) return NULL;
+    memcpy(made, font, size);
+    memcpy(made + size, names, len);
+    for (i = 0u; i < tables; ++i) {
+        uint8_t *rec = made + 12u + 16u * i;
+        if (memcmp(rec, "name", 4u) != 0) continue;
+        lnv_namedfont_put32_(rec + 8u, (uint32_t)size);
+        lnv_namedfont_put32_(rec + 12u, (uint32_t)len);
+    }
+    return made;
+}
+
+/* A font file says that there is a name, or a record of one, behind the end of its table of names. */
+static void test_font_list_names_outside(void)
+{
+    /* Two records, "Edge" in English and "OK" in Chinese; then the last character is not in the table. */
+    static const uint8_t two[] = {0, 0, 0, 2, 0, 30, 0, 3, 0, 1, 4, 9, 0, 1, 0, 8, 0, 0, 0, 3, 0, 1, 8, 4, 0, 1, 0, 4, 0, 8,
+                                  0, 'E', 0, 'd', 0, 'g', 0, 'e', 0, 'O', 0, 'K'};
+    /* One record, and it says that there are 65535. */
+    static const uint8_t many[] = {0, 0, 0xFF, 0xFF, 0, 18, 0, 3, 0, 1, 8, 4, 0, 1, 0, 8, 0, 0, 0, 'E', 0, 'd', 0, 'g', 0, 'e'};
+    static const struct { const uint8_t *names; size_t len; uint32_t count; const char *local; } cases[] = {
+        {two, sizeof(two), 1u, "OK"}, {two, sizeof(two) - 1u, 1u, "Edge"}, {two, sizeof(two) - 4u, 1u, "Edge"}, {many, sizeof(many), 0u, ""},
+    };
+    static const LnvTestFontName plain[] = {{1u, FL_EN, "Plain"}};
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        FlEngine f;
+        LnvFontSource src;
+        LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+        LnvFontCollection *col = NULL;
+        LnvFontFamilyList *list = NULL;
+        size_t size = 0u;
+        uint8_t *font = fl_font(plain, 1u, 0u, &size), *data;
+        memset(&src, 0, sizeof(src));
+        data = fl_names_last(font, size, cases[i].names, cases[i].len, &src.data_size);
+        LNV_REQUIRE(data != NULL);
+        src.data = data;
+        fl_open(&f);
+        cd.sources = &src;
+        cd.source_count = 1u;
+        cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(f.engine, &cd, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_font_family_list_create(col, "zh-CN", &list) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_font_family_list_count(list), cases[i].count);
+        if (cases[i].count > 0u) fl_expect(list, 0u, "Edge", cases[i].local, LNV_FONT_FAMILY_APP);
+        lnv_font_family_list_destroy(list);
+        lnv_font_collection_release(col);
+        fl_close(&f);
+        free(data);
+        free(font);
+    }
+}
+
 /* A name of the longest length that is kept, and one more. */
 static void test_font_list_long_names(void)
 {
@@ -824,6 +885,7 @@ static void test_font_list_threads(void)
 
 LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.app_fonts", test_font_list_app_fonts},
+    {"text.font_list.names_outside", test_font_list_names_outside},
     {"text.font_list.long_names", test_font_list_long_names},
     {"text.font_list.oom", test_font_list_oom},
     {"text.font_list.symbol_fonts", test_font_list_symbol_fonts},

@@ -803,6 +803,105 @@ static void test_font_late_for_its_row(void)
     fp_close(&f);
 }
 
+/* Opens a UI whose other threads can be held at the gate, and the list for the first time: the thread needs memory to begin
+ * with. NULL as `fonts`: those of fp_open. */
+static bool fp_open_gated(FpUi *f, const LnvFontCollectionDesc *fonts)
+{
+    static LnvAllocator gated;   /* for as long as the UI */
+    bool opened;
+    gated = *lnv_default_allocator();
+    gated.alloc = fp_gated_alloc;
+    gated.user = NULL;
+    fp_main = lnv_thread_current_id();
+    lnv_atomic_store_u32(&fp_gate, 0u, LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&fp_waiting, 0u, LNV_ORDER_RELEASE);
+    pk_memory = &gated;
+    if (fonts == NULL) {
+        opened = fp_open(f, true);
+    } else {
+        memset(f, 0, sizeof(*f));
+        opened = pk_open_fonts(&f->ui, true, fonts);
+        if (opened) fp_add(f, NULL);
+    }
+    pk_memory = NULL;
+    if (!opened) return false;
+    LNV_CHECK_OK(lnv_node_set_bool(f->ui.ui, f->ui.node, LNV_PROP_OPEN, true));
+    fp_wait(f);
+    LNV_CHECK_OK(lnv_node_set_bool(f->ui.ui, f->ui.node, LNV_PROP_OPEN, false));
+    pk_step(&f->ui);
+    return true;
+}
+
+/* Opens the list again, and comes back when the thread is in the middle of a font. */
+static void fp_hold_thread(FpUi *f)
+{
+    uint32_t i;
+    lnv_atomic_store_u32(&fp_gate, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_node_set_bool(f->ui.ui, f->ui.node, LNV_PROP_OPEN, true));
+    pk_step(&f->ui);
+    pk_draw(&f->ui);
+    for (i = 0u; i < 20000u && lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(LNV_NS_PER_MS);
+    LNV_CHECK(lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE) != 0u);
+}
+
+/* The list is closed while the thread is in the middle of a font of the system: now only the thread has that collection. */
+static void test_font_closed_in_a_system_font(void)
+{
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    FpUi f;
+#if defined(FP_FOLDER_)
+    LnvTestFontFolder folder;
+    size_t i;
+    lnv_test_fonts_open(&folder);
+    for (i = 0u; i < FP_FONTS_; ++i) {
+        char file[32];
+        size_t size = 0u;
+        uint8_t *data = fp_make_font(&fp_fonts[i], &size);
+        (void)snprintf(file, sizeof(file), "f%u.ttf", (unsigned)i);
+        lnv_test_fonts_add(&folder, file, data, size);
+        free(data);
+    }
+    lnv_test_fonts_use(&folder);
+#endif
+    if (fp_open_gated(&f, &cd)) {
+        if (lnv_wfont_places_for_test_(f.ui.ui, f.ui.node) > 0u) {   /* there are fonts */
+            fp_hold_thread(&f);
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, false));
+            lnv_atomic_store_u32(&fp_gate, 0u, LNV_ORDER_RELEASE);
+        }
+        pk_close(&f.ui);   /* waits for the thread */
+    }
+#if defined(FP_FOLDER_)
+    lnv_test_fonts_close(&folder);
+#endif
+}
+
+static void fp_destroy_picker(LnvUi *ui, void *user)
+{
+    lnv_node_destroy(ui, ((const FpUi *)user)->ui.node);
+}
+
+/* What the thread has posted is behind a task of the program that destroys the control, in the list that is being worked
+ * through: it must not run any more. */
+static void test_font_destroyed_by_a_task(void)
+{
+    FpUi f;
+    LnvUi *ui;
+    uint32_t i;
+    if (!fp_open_gated(&f, NULL)) return;
+    ui = f.ui.ui;
+    fp_hold_thread(&f);
+    LNV_CHECK_OK(lnv_ui_post(ui, fp_destroy_picker, &f));
+    lnv_atomic_store_u32(&fp_gate, 0u, LNV_ORDER_RELEASE);
+    for (i = 0u; i < 20000u && lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) < 2u; ++i) lnv_sleep_ns(LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE), 2u);
+    pk_step(&f.ui);
+    LNV_CHECK(lnv_ui_get_node_(ui, f.ui.node) == NULL);
+    LNV_CHECK_EQ_INT(ui->popups.count, 0u);
+    pk_step(&f.ui);
+    fp_close(&f);
+}
+
 /* Closed, opened again and destroyed while the thread is at work. */
 static void test_font_closed_while_loading(void)
 {
@@ -1185,6 +1284,8 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.previews_rtl", test_font_previews_rtl},
     {"ui.widgets.font.scrolled_away", test_font_scrolled_away},
     {"ui.widgets.font.late_for_its_row", test_font_late_for_its_row},
+    {"ui.widgets.font.closed_in_a_system_font", test_font_closed_in_a_system_font},
+    {"ui.widgets.font.destroyed_by_a_task", test_font_destroyed_by_a_task},
     {"ui.widgets.font.closed_while_loading", test_font_closed_while_loading},
     {"ui.widgets.font.other_fonts", test_font_other_fonts},
     {"ui.widgets.font.system_memory", test_font_system_memory},
