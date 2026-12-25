@@ -649,6 +649,11 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return false;
     }
 
+    if (event->type == LNV_UI_EVENT_LONG_PRESS && st->dragging) {
+        lnv_uitouch_keep_(self->ui, st->drag_pointer_id); /* a finger selects from here on, it does not scroll */
+        return false;
+    }
+
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging && event->input != NULL &&
         event->input->u.pointer.pointer_id == st->drag_pointer_id) {
         uint32_t off = lnv_wrt_pos_at_point_(self->ui, n, st, event->position);

@@ -817,6 +817,7 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     st->sb_overlay = lnv_uisb_overlay_(self->ui, n, false);
     rows = lnv_uiscroll_inside_(content_rect, lnv_uiscroll_insets_(self->ui, n));
     lnv_wtv_row_range_(scroll_y - (rows.y - content_rect.y), content_rect.h, item_ext, st->row_count, &first_row, &last_row);
+    scroll_y += lnv_uiscroll_over_(self->ui, self->node).y;
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
     if (st->bound_rtl != (n->layout_cache.direction == 2u)) {
         st->bound_rtl = !st->bound_rtl;
@@ -1018,6 +1019,7 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         float right = cr.x + cr.w - bar_w;
         (void)focus_c;
         lnv_wtv_row_range_(scroll_y - (cr.y - view.y), bounds.h, item_ext, st->row_count, &first_row, &last_row);
+        scroll_y += lnv_uiscroll_over_(self->ui, self->node).y;
         lnv_uidraw_push_clip_rect_(self->ui, canvas, view);
         for (i = first_row; i < last_row; ++i) {
             const LnvWtvRow_ *rw = &st->rows[i];
@@ -1199,7 +1201,9 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             float ptx = event->position.x;
             float gx0 = is_rtl ? (rows.x + rows.w - lnv_wtv_bar_space_(st) - LNV_W_TREE_LEAD_ - (float)rw->depth * indent - LNV_W_TREE_ARROW_)
                                : (rows.x + LNV_W_TREE_LEAD_ + (float)rw->depth * indent);
-            bool want_toggle = rw->has_children && (ptx >= gx0 && ptx < gx0 + LNV_W_TREE_ARROW_);
+            /* 48 DIP for a finger (RFC-0025 §8.1), but only in its own row. */
+            float reach = event->input->u.pointer.pointer_type == LNV_POINTER_TOUCH ? 14.0f : 0.0f;
+            bool want_toggle = rw->has_children && (ptx >= gx0 - reach && ptx < gx0 + LNV_W_TREE_ARROW_ + reach);
             bool was_expanded = rw->expanded;
             bool shift = (event->input->u.pointer.mods & LNV_MOD_SHIFT) != 0u;
             bool ctrl = (event->input->u.pointer.mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) != 0u;

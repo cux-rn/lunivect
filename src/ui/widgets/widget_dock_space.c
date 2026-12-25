@@ -3729,10 +3729,37 @@ static const LnvUiCallbacksSem_ lnv_cb_dock_space_ = {
     lnv_wds_sem_hit_test_sub_id_
 };
 
+static void lnv_wds_touch_part_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth, LnvVec2 at, bool *io_found,
+                                    LnvUiTouchPart_ *out)
+{
+    const LnvDockTreeNode_ *tn;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return;
+    tn = &st->nodes[idx];
+    if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        lnv_uitouch_nearer_(tn->splitter_rect, tn->vertical ? LNV_UITOUCH_Y_ : LNV_UITOUCH_X_, at, io_found, out);
+        lnv_wds_touch_part_rec_(st, tn->child_a, depth + 1u, at, io_found, out);
+        lnv_wds_touch_part_rec_(st, tn->child_b, depth + 1u, at, io_found, out);
+    } else if (tn->kind == LNV_DOCK_NODE_TABS_) {
+        lnv_uitouch_nearer_(tn->tab_bar_rect, 0u, at, io_found, out);
+    }
+}
+
+/* The splitters and the tabs; the panels are not controls. */
+static bool lnv_wds_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+{
+    const LnvUiDockSpaceState_ *st = (const LnvUiDockSpaceState_ *)n->widget_state;
+    bool found = false;
+    LNV_UNUSED(ui);
+    lnv_wds_touch_part_rec_(st, st->root_node, 0u, at, &found, out);
+    return found;
+}
+
 LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_space_, &lnv_cb_dock_space_,
-                                             sizeof(LnvUiDockSpaceState_), LNV_ALIGNOF(LnvUiDockSpaceState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_space_, &lnv_cb_dock_space_,
+                                                    sizeof(LnvUiDockSpaceState_), LNV_ALIGNOF(LnvUiDockSpaceState_));
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_DOCK_SPACE, lnv_wds_touch_part_);
+    return r;
 }
 
 uint64_t lnv_wds_state_gen_for_test_(const LnvUi *ui, LnvNode dock)

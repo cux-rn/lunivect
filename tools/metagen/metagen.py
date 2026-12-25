@@ -745,6 +745,9 @@ def check_ids_append_only(old_ids, new_ids):
 CORE_EVENT_IDS = {
     "onClick": 14,
     "onScroll": 20,
+    "onPinch": 27,
+    "onRotate": 28,
+    "onSwipe": 29,
     "onDragPrepare": 32,
     "onDragOver": 33,
     "onDragLeave": 34,

@@ -65,6 +65,10 @@ typedef uint32_t LnvEventType;
 #define LNV_EVENT_POINTER_MOVE 0x402u
 #define LNV_EVENT_POINTER_WHEEL 0x403u
 #define LNV_EVENT_POINTER_CANCEL 0x404u      /* a touch was taken over by the system */
+/* gestures that the system recognizes on a touchpad (LnvGestureEventData, RFC-0025 §8.3); never for a touch screen */
+#define LNV_EVENT_GESTURE_PINCH 0x410u
+#define LNV_EVENT_GESTURE_ROTATE 0x411u
+#define LNV_EVENT_GESTURE_SWIPE 0x412u
 /* drag and drop onto a window (LnvDropEventData) */
 #define LNV_EVENT_DROP_BEGIN 0x500u
 #define LNV_EVENT_DROP_FILE 0x501u           /* text: a file path (UTF-8) */
@@ -281,6 +285,32 @@ typedef struct LnvPointerEventData {
     float wheel_unit_dip;         /* WHEEL: what 1.0 of wheel_x or wheel_y is in DIP, at the speed the user has set in
                                    * the system; 0 = unknown, count 48 */
 } LnvPointerEventData;
+
+/** Where a gesture is that takes some time (RFC-0025 §8.3). @stability experimental */
+typedef uint32_t LnvGesturePhase;
+#define LNV_GESTURE_BEGIN 0u
+#define LNV_GESTURE_UPDATE 1u
+#define LNV_GESTURE_END 2u
+#define LNV_GESTURE_CANCEL 3u     /* taken back: by the system, or because the window has lost the focus */
+
+/** Where the fingers went, on the screen; writing from right to left changes nothing (RFC-0025 §8.3). @stability experimental */
+typedef uint32_t LnvSwipeDirection;
+#define LNV_SWIPE_NONE 0u
+#define LNV_SWIPE_LEFT 1u
+#define LNV_SWIPE_RIGHT 2u
+#define LNV_SWIPE_UP 3u
+#define LNV_SWIPE_DOWN 4u
+
+/** A gesture on a touchpad (RFC-0025 §2.2). @stability experimental */
+typedef struct LnvGestureEventData {
+    LnvGesturePhase phase;        /* PINCH and ROTATE */
+    uint32_t finger_count;
+    float center_x, center_y;     /* in the window, DIP: where the pointer is */
+    float scale;                  /* PINCH: since the last event of the gesture; larger than 1 = the fingers move apart */
+    float rotation_rad;           /* ROTATE: since the last event of the gesture; positive = counter-clockwise */
+    float velocity_x, velocity_y; /* SWIPE: DIP per second */
+    LnvSwipeDirection direction;  /* SWIPE */
+} LnvGestureEventData; /* 36 B, align 4 */
 
 typedef struct LnvWindowEventData {
     int32_t x, y;                 /* MOVED */
@@ -499,6 +529,7 @@ typedef struct LnvEvent {
         LnvTextEditingEventData editing;
         LnvTextReplaceEventData text_replace; /* @stability experimental */
         LnvPointerEventData pointer;
+        LnvGestureEventData gesture;          /* @stability experimental (RFC-0025 §2.2) */
         LnvWindowEventData window;
         LnvDropEventData drop;
         LnvDragOutEventData drag_out;         /* @stability experimental */

@@ -256,7 +256,10 @@
     "onDragLeave": 34,
     "onDragOver": 33,
     "onDragPrepare": 32,
-    "onDrop": 35
+    "onDrop": 35,
+    "onPinch": 27,
+    "onRotate": 28,
+    "onSwipe": 29
   },
   "custom_states": {}
 }

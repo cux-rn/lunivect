@@ -35,6 +35,10 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `metadata`: the names of the properties `date`, `minDate`, `maxDate`, `today`, `firstDayOfWeek`, `showWeekNumbers`, `dateTime`, `minDateTime`, `maxDateTime`, `parts`, `showSeconds` and `allowEmpty` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
 - Linux: a font can be asked for by its name in any of the languages that it has names in; fontconfig found it, but the name was compared with the first one only, and another font was used (KI-2120).
 - `metadata`: the names of the properties `color`, `showAlpha` and `family` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
+- Fingers scroll `ScrollView`, `ListView`, `TreeView`, `TableView`, `PropertyGrid`, `TextArea` and long menus now, with inertia (RFC-0025 §8). In anything that scrolls, a control gets the press of a finger when that is lifted, has rested for 500 ms or is dragged along the axis of the control, and not at all if it has scrolled; before, a row was selected, a `ComboBox` opened and a `Slider` jumped as soon as it was touched. Nodes with `onPointerDown` and custom widget classes are still told at once, and get `onPointerCancel` when the drag scrolls: capture the pointer, or mark `onDragStart` as handled, to keep it. A finger in a `TextArea` selects only after a long press. A finger that has not moved further than 8 DIP clicks what it was put on, and once it is lifted nothing stays hovered. The mouse and the pen do what they did.
+- A finger beside a control that is smaller than 48 x 48 DIP touches it, unless there is another control below the finger (RFC-0025 §8.1).
+- Android, iOS: without `theme_options`, `LnvApp` uses the density `LNV_DENSITY_COMFORTABLE`.
+- `metadata`: every control has the events `onPinch`, `onRotate` and `onSwipe` now. A custom widget class that registers one of these names itself with another routing fails to register: rename it.
 
 ### Phase 4S tail & 1.0 scope change
 

@@ -1107,6 +1107,7 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 
     lead_h = lnv_uiscroll_insets_(self->ui, n).top;
     lnv_wtb_row_range_(scroll.y - lead_h, body_h, row_h, st->row_count, &first_row, &last_row);
+    scroll = lnv_vec2_add(scroll, lnv_uiscroll_over_(self->ui, self->node));
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
     if (st->bound_rtl != (n->layout_cache.direction == 2u)) {
         st->bound_rtl = !st->bound_rtl;
@@ -1329,6 +1330,7 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     ins = lnv_uiscroll_insets_(self->ui, n);
 
     lnv_wtb_row_range_(scroll.y - ins.top, body_h, row_h, st->row_count, &first_row, &last_row);
+    scroll = lnv_vec2_add(scroll, lnv_uiscroll_over_(self->ui, self->node));
 
     /* Draw visible row backgrounds + subtle dark/light zebra + hover + selection + grid lines. */
     {
@@ -3059,11 +3061,20 @@ static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_
                                                         lnv_wtb_scroll_range_, lnv_wtb_scroll_by_,
                                                         NULL, lnv_wtb_scroll_bars_, NULL, NULL, NULL, NULL};
 
+/* The columns can be moved and resized at the header. */
+static bool lnv_wtb_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+{
+    LnvRect body;
+    if (lnv_wtb_child_area_(ui, n, &body) && at.y < body.y) out->axes = LNV_UITOUCH_X_;
+    return true;
+}
+
 LnvResult lnv_ui_register_widget_table_view(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_table_view_, &lnv_cb_table_view_,
                                              sizeof(LnvUiTableViewState_),
                                              LNV_ALIGNOF(LnvUiTableViewState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TABLE_VIEW, &lnv_hooks_table_view_);
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TABLE_VIEW, lnv_wtb_touch_part_);
     return r;
 }

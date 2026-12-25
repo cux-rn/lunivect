@@ -85,7 +85,11 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
 #define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
 #define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
-/* Drag and drop (RFC-0040 §4.1); the types of `args` are in ui_drag.h. 27..31 are for touch gestures (RFC-0025). */
+/* Gestures of two fingers, and a quick stroke of one (RFC-0025 §8.3); 30 and 31 are not used. */
+#define LNV_UI_EVENT_PINCH 27u               /* args: const LnvPinchEventArgs * */
+#define LNV_UI_EVENT_ROTATE 28u              /* args: const LnvRotateEventArgs * */
+#define LNV_UI_EVENT_SWIPE 29u               /* args: const LnvSwipeEventArgs * */
+/* Drag and drop (RFC-0040 §4.1); the types of `args` are in ui_drag.h. */
 #define LNV_UI_EVENT_DRAG_PREPARE 32u        /* args: const LnvDragPrepareEventArgs * */
 #define LNV_UI_EVENT_DRAG_OVER 33u           /* args: const LnvDragOverEventArgs * */
 #define LNV_UI_EVENT_DRAG_LEAVE 34u          /* no args */
@@ -453,6 +457,40 @@ typedef struct LnvDragEventArgs {
     LnvPointerType pointer_type;
     uint64_t pointer_id;
 } LnvDragEventArgs;
+
+/**
+ * LNV_UI_EVENT_PINCH: two fingers move apart or together, on a touch screen or a touchpad (RFC-0025 §8.3).
+ * A handler for it, or for ROTATE, on a node takes the fingers away from what they were scrolling around or inside that node.
+ * @stability experimental
+ */
+typedef struct LnvPinchEventArgs {
+    LnvGesturePhase phase;            /* one BEGIN, any number of UPDATE, one END or CANCEL */
+    uint32_t finger_count;
+    LnvVec2 center;                   /* between the fingers, DIP in the node whose handler runs; it can move without `scale` */
+    float scale;                      /* since the last event; 1 in all but UPDATE */
+    float total_scale;                /* since BEGIN */
+} LnvPinchEventArgs;
+
+/** LNV_UI_EVENT_ROTATE: two fingers turn, also while they pinch (RFC-0025 §8.3). @stability experimental */
+typedef struct LnvRotateEventArgs {
+    LnvGesturePhase phase;
+    uint32_t finger_count;
+    LnvVec2 center;                   /* as in LnvPinchEventArgs */
+    float rotation_rad;               /* since the last event; positive = counter-clockwise */
+    float total_rad;                  /* since BEGIN; goes on beyond a full turn */
+} LnvRotateEventArgs;
+
+/**
+ * LNV_UI_EVENT_SWIPE: a quick stroke of one finger that nothing has scrolled or dragged with, sent once when the finger is
+ * lifted (RFC-0025 §8.3).
+ * @stability experimental
+ */
+typedef struct LnvSwipeEventArgs {
+    LnvSwipeDirection direction;      /* on the screen */
+    uint32_t finger_count;
+    LnvVec2 center;                   /* where the finger was lifted, DIP in the node whose handler runs */
+    LnvVec2 velocity;                 /* DIP per second */
+} LnvSwipeEventArgs;
 
 typedef struct LnvScrollEventArgs {
     LnvVec2 offset;                   /* new scroll offset, DIP */

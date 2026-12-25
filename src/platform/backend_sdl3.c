@@ -106,6 +106,8 @@ typedef struct LnvSdl_ {
 #endif
     bool ss_disabled;
     int64_t last_precise_wheel_ns;     /* see lnv_platform_measure_wheel_ */
+    uint32_t pinch_window;             /* id of the window that a pinch on a touchpad has begun in; 0 = there is none */
+    float pinch_total;                 /* see lnv_platform_measure_pinch_ */
 #if !defined(_WIN32) && !defined(__APPLE__)
     LnvSdlClipSnapshot_ *active_clip_snap;
 #endif
@@ -445,6 +447,44 @@ static void lnv_sdl_pointer_(LnvPlatform *p, LnvPlatformWindow *w, LnvEventType 
     ev->u.pointer.mods = lnv_sdl_mods_(SDL_GetModState());
 }
 
+#if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID) /* there it is made of the fingers */
+/* A pinch on a touchpad: macOS, Wayland and X11 (with XInput 2.4) have it. SDL says nothing of the fingers, nor whether the
+ * system has taken the gesture back, and it reports neither rotating nor swiping. */
+static LnvPlatformWindow *lnv_sdl_pinch_(LnvPlatform *p, const SDL_PinchFingerEvent *e, LnvEvent *ev)
+{
+    LnvSdl_ *s = lnv_sdl_(p);
+    LnvPlatformWindow *w;
+    if (e->type == SDL_EVENT_PINCH_BEGIN) { /* on macOS it does not say where */
+        SDL_Window *under = SDL_GetMouseFocus();
+        w = lnv_sdl_window_by_sdl_id_(p, e->windowID != 0u || under == NULL ? e->windowID : SDL_GetWindowID(under));
+    } else {
+        w = lnv_platform_find_window_(p, s->pinch_window);
+    }
+    s->pinch_window = w != NULL && e->type != SDL_EVENT_PINCH_END ? w->id : 0u;
+    if (w == NULL) return NULL;
+    ev->type = LNV_EVENT_GESTURE_PINCH;
+    ev->u.gesture.phase = e->type == SDL_EVENT_PINCH_BEGIN    ? LNV_GESTURE_BEGIN
+                          : e->type == SDL_EVENT_PINCH_UPDATE ? LNV_GESTURE_UPDATE
+                                                              : LNV_GESTURE_END;
+    ev->u.gesture.finger_count = 2u;
+    ev->u.gesture.center_x = (float)w->width * 0.5f;
+    ev->u.gesture.center_y = (float)w->height * 0.5f;
+    if (SDL_GetMouseFocus() == lnv_sdl_win_(w)->win) {
+        const float f = lnv_sdl_coords_per_dip_(lnv_sdl_win_(w)->win);
+        float x = 0.0f, y = 0.0f;
+        (void)SDL_GetMouseState(&x, &y);
+        ev->u.gesture.center_x = x / f;
+        ev->u.gesture.center_y = y / f;
+    }
+#if defined(__APPLE__)
+    lnv_platform_measure_pinch_(ev, e->scale, false, &s->pinch_total);
+#else
+    lnv_platform_measure_pinch_(ev, e->scale, true, &s->pinch_total); /* SDL 3.4 passes on what the system says */
+#endif
+    return w;
+}
+#endif
+
 #if defined(_WIN32)
 /* The system setting for one direction. Reading it costs next to nothing, so a change needs no attention. */
 static float lnv_win32_wheel_notch_dip_(UINT which, int32_t page)
@@ -676,6 +716,16 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
         if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_UP) ev.u.pointer.button = LNV_BUTTON_LEFT;
         if (e->type != SDL_EVENT_FINGER_UP && e->type != SDL_EVENT_FINGER_CANCELED) ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
         break;
+    case SDL_EVENT_PINCH_BEGIN:
+    case SDL_EVENT_PINCH_UPDATE:
+    case SDL_EVENT_PINCH_END:
+#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_ANDROID)
+        return; /* the same fingers come as FINGER events */
+#else
+        w = lnv_sdl_pinch_(p, &e->pinch, &ev);
+        if (w == NULL) return;
+        break;
+#endif
     case SDL_EVENT_PEN_AXIS:
         if (e->paxis.axis == SDL_PEN_AXIS_PRESSURE) s->pen_pressure = e->paxis.value;
         return;

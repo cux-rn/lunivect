@@ -33,6 +33,9 @@ Abstract base class for styled controls, adding box model, brush, and inherited 
 
 | Name | Macro | Routing | Args | Description |
 |---|---|---|---|---|
+| `onPinch` | `LNV_UI_EVENT_PINCH` | `tunnelBubble` | `LnvPinchEventArgs` | Two fingers move apart or together, on a touch screen or a touchpad. Experimental. |
+| `onRotate` | `LNV_UI_EVENT_ROTATE` | `tunnelBubble` | `LnvRotateEventArgs` | Two fingers turn on a touch screen. Experimental. |
+| `onSwipe` | `LNV_UI_EVENT_SWIPE` | `tunnelBubble` | `LnvSwipeEventArgs` | A quick stroke of one finger that nothing has scrolled or dragged with. Experimental. |
 | `onDragPrepare` | `LNV_UI_EVENT_DRAG_PREPARE` | `bubble` | `LnvDragPrepareEventArgs` | The pointer wants to drag something from here: call lnv_ui_start_drag, or do nothing. Experimental. |
 | `onDragOver` | `LNV_UI_EVENT_DRAG_OVER` | `direct` | `LnvDragOverEventArgs` | Something with a type in dropTypes is dragged over this control; lnv_ui_drop_accept can refuse it or change the action. Experimental. |
 | `onDragLeave` | `LNV_UI_EVENT_DRAG_LEAVE` | `direct` | — | The drag has left this control or was cancelled. Experimental. |

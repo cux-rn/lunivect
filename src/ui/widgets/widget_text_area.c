@@ -134,6 +134,7 @@ typedef struct LnvUiTextAreaState_ {
 
     bool dragging;
     uint64_t drag_pointer_id;
+    bool drag_finger;            /* dragging: it is one, not the mouse or a pen */
     LnvVec2 drag_last_pt;
     bool drag_scroll_armed;
     LnvTeDragUnit_ drag_unit;
@@ -2142,6 +2143,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         LnvPaint sel_p = lnv_paint_solid(sel_c);
         LnvPaint caret_p = lnv_paint_solid(accent_c);
         uint32_t pass;
+        const LnvVec2 over = lnv_uiscroll_over_(self->ui, self->node);
         lnv_te_selection_bounds_(st->caret, st->anchor, &sel_s, &sel_e);
         /* First measure the lines above the position, which are drawn where the inset is: one that turns out to be higher or
          * lower than expected moves the position, and with it the lines before it, and another line may be the first. */
@@ -2164,7 +2166,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             uint32_t pre_off = 0u, sel_hi = 0u, pre_len = 0u;
             float lh_actual = est_lh;
             const LnvWtaVisLine_ *vl = lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, true, &lh_actual);
-            LnvVec2 origin = lnv_vec2(cr.x - st->scroll_x, (float)((double)cr.y + (line_top - st->scroll_y)));
+            LnvVec2 origin = lnv_vec2(cr.x - st->scroll_x - over.x, (float)((double)cr.y + (line_top - st->scroll_y) - (double)over.y));
             lnv_wta_line_bounds_(st, li, &ls, &le);
             line_len = le - ls;
             (void)lnv_wta_preedit_range_on_line_(st, ls, le, &has_pre, &pre_off, &sel_hi);
@@ -2452,6 +2454,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
         hit_b = lnv_wta_hit_test_local_(self->ui, n, st, cr, pt, &hit_aff);
         st->dragging = true;
+        st->drag_finger = event->input->u.pointer.pointer_type == LNV_POINTER_TOUCH;
         st->drag_pointer_id = pid;
         st->drag_last_pt = pt;
         st->drag_scroll_armed = false;
@@ -2483,6 +2486,24 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         lnv_wta_update_ime_rect_(self);
         lnv_wta_sync_events_(self->ui, self->node, false, true);
         return true;
+    }
+
+    if (event->type == LNV_UI_EVENT_LONG_PRESS && st->dragging && st->drag_finger) {
+        /* The word below the finger, and from there on by words: until now a drag would have scrolled. */
+        lnv_uitouch_keep_(self->ui, st->drag_pointer_id);
+        if (st->drag_unit == LNV_TE_DRAG_CHAR && st->len > 0u) {
+            LnvRect cr = lnv_wta_text_rect_(self->ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+            LnvTextAffinity aff = LNV_TEXT_AFFINITY_DOWNSTREAM;
+            uint32_t at = lnv_wta_hit_test_local_(self->ui, n, st, cr, event->position, &aff);
+            lnv_wta_word_bounds_at_(self->ui, st, at, &st->drag_base_lo, &st->drag_base_hi);
+            st->drag_unit = LNV_TE_DRAG_WORD;
+            st->anchor = st->drag_base_lo;
+            st->caret = st->drag_base_hi;
+            st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+            lnv_wta_update_ime_rect_(self);
+            lnv_wta_sync_events_(self->ui, self->node, false, true);
+        }
+        return false; /* the application may show a menu for it */
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging) {

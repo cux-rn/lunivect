@@ -226,6 +226,14 @@ typedef struct LnvUiScrollRange_ {
     double goal[2];
 } LnvUiScrollRange_;
 
+#define LNV_UITOUCH_X_ 1u
+#define LNV_UITOUCH_Y_ 2u
+
+typedef struct LnvUiTouchPart_ {
+    LnvRect rect;               /* node-local; in: the whole box */
+    uint32_t axes;              /* LNV_UITOUCH_X_ | _Y_: it follows a finger that goes this way; in: 0 */
+} LnvUiTouchPart_;
+
 typedef struct LnvUiClassHooks_ {
     bool clips_children;         /* children are drawn and hit inside the border box only */
     /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
@@ -363,6 +371,9 @@ typedef struct LnvUiClassEntry_ {
      * that uses them while it is not measured: in another thread, or in a popup, which stays open when its anchor is collapsed
      * or taken out of the tree. Called for every node inside lnv_ui_set_fonts; it runs no handlers. */
     void (*fonts_changed)(LnvUi *ui, const struct LnvUiNode_ *n);
+    /* What a finger can touch of the widget: the part that is nearest to `at` (local), and which drags the part follows. False:
+     * the widget is only around other things. NULL: the whole box if the class has `event`, which follows no drag. */
+    bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
     size_t state_size;
     size_t state_align;
     LnvPropId *own_props;
@@ -532,6 +543,49 @@ typedef struct LnvUiPostedTask_ {
     void *user;
 } LnvUiPostedTask_;
 
+/* What a finger does (ui_touch.c, RFC-0025 §8); all 0 for a mouse or a pen. */
+#define LNV_UI_TOUCH_SAMPLES 8u
+#define LNV_UITOUCH_TOLD_ 0u        /* the controls hear of it as of any other pointer */
+#define LNV_UITOUCH_WAITS_ 1u       /* it may be about to scroll: nobody has heard of POINTER_DOWN yet */
+#define LNV_UITOUCH_PANS_ 2u        /* it moves the content of `pan` */
+#define LNV_UITOUCH_SPENT_ 3u       /* it does nothing until it is lifted */
+#define LNV_UITOUCH_BY_APP_ 1u
+#define LNV_UITOUCH_BY_WIDGET_ 2u
+
+typedef struct LnvUiTouchSample_ {
+    int64_t time_ns;
+    LnvVec2 at;
+} LnvUiTouchSample_;
+
+typedef struct LnvUiTouchTrack_ {
+    uint8_t mode;               /* LNV_UITOUCH_* */
+    uint8_t axis;               /* PANS: 0 x, 1 y */
+    uint8_t claimed;            /* a drag that nothing scrolls with: LNV_UITOUCH_BY_*, 0: nobody follows it */
+    uint8_t count;              /* of `samples` */
+    bool alone;                 /* no other finger has been down with it */
+    bool caught;                /* the press has stopped content that was gliding, or what was pressed is gone: never a click */
+    bool leaving;               /* the controls are hearing that it scrolls or pinches now: what they release is not theirs */
+    LnvNode hit;                /* what it came down on */
+    LnvNode pan;                /* PANS: what it scrolls; WAITS: what it has stopped */
+    LnvNode dismissed;          /* WAITS: popup_dismiss_anchor for POINTER_DOWN */
+    LnvVec2 shift;              /* from the finger to the small control beside it that is meant */
+    float pressure;
+    LnvUiTouchSample_ samples[LNV_UI_TOUCH_SAMPLES];
+} LnvUiTouchTrack_;
+
+/* PINCH and ROTATE of two fingers, or of a touchpad. */
+typedef struct LnvUiPinch_ {
+    LnvNode target;             /* what both are on; id 0: there is none */
+    LnvViewportId viewport;
+    uint64_t ids[2];            /* the fingers */
+    bool sure;                  /* somebody has asked for it: the fingers do nothing else */
+    bool begun[2];              /* PINCH, ROTATE */
+    uint32_t fingers;
+    LnvVec2 center;
+    float dist, angle;          /* between the fingers, when they were looked at last */
+    float scale, turn;          /* since BEGIN */
+} LnvUiPinch_;
+
 typedef struct LnvUiPointerTrack_ {
     bool active;
     bool pressed;
@@ -552,6 +606,7 @@ typedef struct LnvUiPointerTrack_ {
     bool long_handled;          /* somebody has done something for the long press */
     int64_t down_time_ns;
     int64_t long_press_deadline_ns;
+    LnvUiTouchTrack_ touch;
 } LnvUiPointerTrack_;
 
 /* What the rest of the UI asks of ui_drag.c. LnvUi has it only after lnv_ui_enable_drag_drop: a program that never calls
@@ -878,6 +933,7 @@ struct LnvUi {
     LnvVec2 last_pointer_pos;
     bool has_last_pointer_pos;
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
+    LnvUiPinch_ pinch[2];        /* of the touch screen, of a touchpad */
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
 
     /* Data bindings (RFC-0011 §9) */
@@ -952,6 +1008,10 @@ struct LnvUi {
     LnvSafeAreaMode safe_area_mode;
     float ime_pan_y;             /* <= 0 vertical pan for root when no ScrollView ancestor handles IME */
     LnvNode ime_scroll_node;     /* ScrollView carrying temporary IME bottom padding */
+    bool ime_yield;              /* a finger has scrolled since: the caret below the keyboard stays there until it moves */
+    LnvNode ime_seen_node;       /* the caret that was kept above the keyboard last */
+    LnvRect ime_seen_caret;
+    float ime_seen_bottom;
     float ime_scroll_pad_bottom; /* temporary bottom padding added to ime_scroll_node */
     LnvTextInputConfig main_ime_cfg; /* latest extended IME config (caret_dip in local DIP) */
     bool has_main_ime_cfg;
@@ -1246,6 +1306,13 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc 
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
+void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
+                               bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
+/* For touch_part: a widget that is only around other things; one that follows a finger sideways. */
+bool lnv_uitouch_no_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
+bool lnv_uitouch_part_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
+/* `rect` is nearer to `at` than what *out has so far (*io_found: it has something). */
+void lnv_uitouch_nearer_(LnvRect rect, uint32_t axes, LnvVec2 at, bool *io_found, LnvUiTouchPart_ *out);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
@@ -1342,6 +1409,15 @@ bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *w
  * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
 bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
 void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
+/* A finger has the content (RFC-0025 §8.3) and has moved it by `delta` DIP since it was asked last; what moved the content
+ * before, stops. False: out of memory. */
+bool lnv_uiscroll_hold_(LnvUi *ui, LnvNode node, LnvVec2 delta);
+/* The finger has let go of it at `speed` DIP per second; nothing if there is no motion. */
+void lnv_uiscroll_let_go_(LnvUi *ui, LnvNode node, LnvVec2 speed);
+bool lnv_uiscroll_glides_(LnvUi *ui, LnvNode node); /* since a finger has let go of it */
+/* How far the content is shown beyond its end, DIP in whole pixels; negative = before its start. scrollOffset stays in its
+ * range, so the widget has to take this off where it lays out and draws the content. */
+LnvVec2 lnv_uiscroll_over_(const LnvUi *ui, LnvNode node);
 /* A widget has moved its content, and not just to correct it: ends the motion unless it was the motion that did it. */
 void lnv_uiscroll_moved_(LnvUi *ui, LnvNode node);
 /* How a widget writes its own scrollOffset, also during layout. False if that failed: nothing has moved. */
@@ -1398,8 +1474,40 @@ void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas);
 void lnv_uisb_step_(LnvUi *ui);
 bool lnv_uisb_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns);
 
+/* ui_touch.c (RFC-0025 §8): fingers only. After each of these but `find` handlers may have run: look the pointer up again. */
+/* A finger comes down on *io_hit, or beside a small control, which then takes the place of it and *io_pt. Stops what glides
+ * there: *out_held. Returns LNV_UITOUCH_TOLD_, _WAITS_ or _SPENT_. */
+uint32_t lnv_uitouch_land_(LnvUi *ui, LnvViewportId viewport, uint64_t id, LnvNode *io_hit, LnvVec2 *io_pt, LnvNode *out_held);
+/* The rest of that, once `tr` says where it is down. */
+void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNode hit, LnvNode held, LnvVec2 shift, bool on_bar);
+/* POINTER_DOWN, if it was kept back until now. False: the press is over. */
+bool lnv_uitouch_tell_(LnvUi *ui, LnvUiPointerTrack_ *tr);
+/* True: there is nothing left to do for the event. */
+bool lnv_uitouch_move_(LnvUi *ui, LnvUiPointerTrack_ *tr, const LnvEvent *ev);
+/* The same. *ev may move; out_swipe->direction is not LNV_SWIPE_NONE if a SWIPE comes after everything else. */
+bool lnv_uitouch_up_(LnvUi *ui, LnvViewportId viewport, LnvEvent *ev, LnvSwipeEventArgs *out_swipe);
+/* For widgets, in LONG_PRESS: from here on the drag of this finger is theirs. */
+void lnv_uitouch_keep_(LnvUi *ui, uint64_t id);
+void lnv_uitouch_drop_(LnvUi *ui, LnvUiTouchTrack_ *t); /* no longer moves anything; runs no handlers */
+void lnv_uitouch_pinch_(LnvUi *ui, int64_t time_ns);    /* all fingers are where they are now: what does that make? */
+void lnv_uitouch_end_pair_(LnvUi *ui, LnvGesturePhase phase, int64_t time_ns);
+bool lnv_uitouch_in_pair_(const LnvUi *ui, const LnvUiPointerTrack_ *tr);
+void lnv_uitouch_gesture_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev); /* LNV_EVENT_GESTURE_* */
+void lnv_uitouch_cancel_(LnvUi *ui, LnvViewportId viewport, int64_t time_ns);     /* PINCH and ROTATE in this window */
+void lnv_uitouch_node_left_(LnvUi *ui, LnvNode node, LnvNode old_parent);         /* runs no handlers */
+
 /* ui_events.c */
 LnvResult lnv_uiev_init_(LnvUi *ui);
+LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, LnvViewportId viewport, uint64_t pointer_id, bool create);
+/* The focus for a press on `hit`; `keep`: it stays where it is. */
+void lnv_uiev_focus_pressed_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, bool keep);
+void lnv_uiev_clear_pressed_from_(LnvUi *ui, LnvNode start_leaf);
+void lnv_uiev_clear_pressed_until_(LnvUi *ui, LnvNode leaf, LnvNode stop_inclusive);
+bool lnv_uiev_inv_transform_pt_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, LnvVec2 *out_local);
+/* Whether there is a handler of lnv_node_on at `n` for one of `types` (bits). `late`: also those of lnv_uiev_may_wait_. */
+bool lnv_uiev_hears_(const LnvUi *ui, const LnvUiNode_ *n, uint64_t types, bool late);
+/* A handler of ours for POINTER_DOWN that has the time to wait until it is clear that the finger does not scroll. */
+void lnv_uiev_may_wait_(LnvUi *ui, LnvSubscription sub);
 void lnv_uiev_destroy_(LnvUi *ui);
 void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
