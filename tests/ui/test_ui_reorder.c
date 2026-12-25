@@ -798,6 +798,7 @@ static void rl_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
             const LnvUiNode_ *n = lnv_ui_get_node_(ui, ev->current);
             uint64_t key = a->place.index < f->model.count ? 1000u + f->model.ids[a->place.index] : 0u;
             LnvUiRows_ now;
+            memset(&now, 0, sizeof(now));
             lnv_uidrag_rows_(ui, n)->info(ui, n, &now);
             if ((now.model == &f->model.base || now.tree == &f->model.tree) && f->model.base.vtbl->item_key != NULL) {
                 LNV_CHECK_EQ_U64(a->place.key, a->place.where != LNV_DROP_CONTROL ? key : 0u);
