@@ -66,7 +66,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Multi-window metadata and mixed-DPI coordinates (#314); cross-window IME coordination (#316).
 - Multi-format MIME clipboard (#319); BMP image clipboard, Win32 DIB hardening, `fuzz_clipboard_bmp` (#328).
 - Preferred locales, text direction, and app-level RTL mirroring (#347); native BCP-47 locale queries on Windows/macOS/iOS/Linux (#348, KI-297).
-- System high-contrast / reduced-motion / accent preferences with `LnvApp` auto-follow (#349); optional system tray (#350).
+- System high-contrast / reduced-motion / accent preferences with `LnvApp` auto-follow (#349); optional system tray (#350); without a tooltip it does not crash on Windows any more (KI-2126).
 - Outgoing OS drag-and-drop: Win32 OLE (#351), macOS / X11 XDND v5 / Wayland with pointer cancel (#357), flaky X11 test fix (#371, KI-1002).
 - macOS native global application menu bar (`NSMenu`) (#352).
 - `lnv_app_set_date_language`: the controls in all windows write dates as the system does for a language, also after the user changes the regional settings (RFC-0041) (#494).
