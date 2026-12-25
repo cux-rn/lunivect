@@ -3338,6 +3338,12 @@ static void test_tray_sdl3_lifecycle(void)
     LNV_CHECK_OK(lnv_platform_tray_set_icon(tray, NULL));
     LNV_CHECK_OK(lnv_platform_tray_set_menu(tray, NULL, 0u));
     lnv_platform_tray_destroy(tray);
+
+    /* With the defaults: no icon and no tooltip (KI-2126). */
+    td = lnv_tray_desc_default();
+    tray = NULL;
+    LNV_CHECK_OK(lnv_platform_tray_create(p, &td, &tray));
+    lnv_platform_tray_destroy(tray);
     lnv_platform_destroy(p);
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &st);

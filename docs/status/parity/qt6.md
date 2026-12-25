@@ -46,7 +46,7 @@
 | `QSaveFile` / `QStorageInfo` | 不会弄坏原文件的保存；磁盘空间 | implemented | `lnv_fs_write_all`、`lnv_fs_disk_space` | 一次给出全部内容；边写边存的大文件归 `T5-REF-02`。磁盘的名称、文件系统类型、有哪些卷不提供 |
 | `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
 | `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | implemented | `lnv_folder_path`, `lnv_move_to_trash` | 12 个文件夹，返回一个路径，不列出全部候选；移到回收站不返回新位置；Flatpak、Snap 里返回不支持（`KI-2056`）；未在 macOS、iOS 上测试 |
-| `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
+| `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数（`RFC-0042` §7） |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 之后，可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
 | `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | implemented | `lnv_json_parse`, `lnv_json_find`, `LnvJsonWriter` | 读成只读的树（行列号、注释与结尾逗号可选、64 位整数不丢位），流式写出；没有可以就地修改的树，改文件用 `lnv_json_write_value` 边抄边改（`RFC-0039` §3） |
@@ -81,7 +81,7 @@
 | `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline`, `LNV_PROP_LETTER_SPACING`, `LNV_PROP_FONT_FEATURES` | 控件的字距、OpenType 特性和自动缩字号见 `RFC-0038`；缺波浪/虚线/双线/上划线与逐字形动画（`RFC-0029` §5.5 覆盖） |
 | `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后，可选 `Ext::Document`（默认关）：可编辑的段落与格式；分页排版（`T5-REF-10`）等有项目需要时再做；需 RFC |
 | `QRhi` / 后端抽象 | D3D11/D3D12/Vulkan/Metal/GLES3 统一渲染接口 | implemented | `LnvGpuDevice`, `LnvGpuCommandBuffer`, `LnvGpuPipeline`, `LnvGpuComputePipeline` | GLES3 嵌入接口 `gpu_gles3.h` 已合入；`examples/embed-gles3` 待 `T7-GPU-01` |
-| `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件与全局热键补齐见 `T5-REF-07` |
+| `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件等 SDL 3.6.0，见 `RFC-0042` §4；全局热键见 `T5-REF-07`（Qt 没有） |
 | `QTouchEvent` / 高级手势 | 多点触控与 Pinch/Rotate/Swipe 手势 | planned | `T7-TOUCH-01` | 手势识别与惯性滚动按 `RFC-0025` 待实施 |
 | `QPrinter` / `QPdfWriter` | 系统打印对话框、分页打印与矢量 PDF 输出 | planned | `T5-PAR-06` | 1.0 之后：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA，`hb-subset`）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；SVG 导出放 1.x |
 
@@ -172,7 +172,7 @@
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
 4. `T5-REF-02`：优先级分层任务系统与可取消异步文件 I/O（需 RFC）。
 5. `T5-REF-03` / `T5-REF-11`：加载动态库、辅助进程 + 管道/共享内存 IPC + 崩溃检测；安全解压与 `LnvFileView` 外部截断防护（需 RFC）。
-6. `T5-REF-07`：全局热键、托盘点击事件与原生子窗口嵌入宿主封装（需 RFC）。
+6. `T5-REF-07`、`T5-PAR-10`：全局热键、托盘点击事件、按语言排序（`RFC-0042`）。
 7. `T7-REF-01`：手写笔管线与低延迟墨迹模式（四平台 + Wayland `tablet-v2`，扩展 `RFC-0018`/`0025`，需 RFC）。
 8. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（ICC、Display P3、HDR 输出，另写 RFC）。
 9. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
