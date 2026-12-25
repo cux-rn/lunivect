@@ -1502,7 +1502,7 @@ static const LnvWidgetCallbacks lnv_cb_text_field_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks), NULL, lnv_wtf_fini_, lnv_wtf_measure_, NULL,
     lnv_wtf_draw_, lnv_wtf_event_, lnv_wtf_semantics_, lnv_wtf_prop_changed_, NULL,
     NULL, lnv_wtf_sem_info_, NULL, NULL, NULL,
-    lnv_wtf_sem_unit_range_, lnv_wtf_sem_rects_, lnv_wtf_sem_hit_test_, NULL, NULL
+    lnv_wtf_sem_unit_range_, lnv_wtf_sem_rects_, lnv_wtf_sem_hit_test_, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)

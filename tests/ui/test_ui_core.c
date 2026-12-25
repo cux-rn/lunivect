@@ -101,7 +101,7 @@ static void box_prop_changed(const LnvWidgetSelf *self, LnvPropId prop)
 static LnvWidgetCallbacks g_box_cb = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     box_init, box_fini, NULL, NULL, NULL, NULL, NULL, box_prop_changed, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const char *const g_mode_vals[] = {"normal", "compact", "dense"};
@@ -559,7 +559,7 @@ static void init_probe_fini(const LnvWidgetSelf *self)
 static LnvWidgetCallbacks g_init_probe_cb = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     init_probe_init, init_probe_fini, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static void test_widget_init_failure_undoes_init(void)
