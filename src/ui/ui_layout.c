@@ -1885,42 +1885,29 @@ static LnvResult lnv_scroll_semantic_action_(const LnvWidgetSelf *self, uint32_t
 
 /* ==== Built-in Layout Container Registration Tables ========================================== */
 
-static const LnvWidgetCallbacks lnv_cb_row_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
-                                               NULL, NULL, lnv_row_measure_, lnv_row_arrange_,
-                                               NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_col_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
-                                               NULL, NULL, lnv_col_measure_, lnv_col_arrange_,
-                                               NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_grid_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
-                                                NULL, NULL, lnv_grid_measure_, lnv_grid_arrange_,
-                                                NULL, NULL, NULL, NULL, NULL,
-                                                NULL, NULL, NULL, NULL, NULL,
-                                                NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_stack_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
-                                                 NULL, NULL, lnv_stack_measure_, lnv_stack_arrange_,
-                                                 NULL, NULL, NULL, NULL, NULL,
-                                                 NULL, NULL, NULL, NULL, NULL,
+static const LnvUiCallbacksShort_ lnv_cb_row_ = {(uint32_t)sizeof(LnvUiCallbacksShort_),
+                                                 NULL, NULL, lnv_row_measure_, lnv_row_arrange_,
                                                  NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_absolute_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
-                                                    NULL, NULL, lnv_absolute_measure_, lnv_absolute_arrange_,
-                                                    NULL, NULL, NULL, NULL, NULL,
-                                                    NULL, NULL, NULL, NULL, NULL,
-                                                    NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_dock_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
-                                                NULL, NULL, lnv_dock_measure_, lnv_dock_arrange_,
-                                                NULL, NULL, NULL, NULL, NULL,
-                                                NULL, NULL, NULL, NULL, NULL,
-                                                NULL, NULL, NULL, NULL, NULL};
-static const LnvWidgetCallbacks lnv_cb_scroll_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
-                                                  NULL, NULL, lnv_scroll_measure_, lnv_scroll_arrange_,
-                                                  NULL, NULL, NULL, NULL, NULL,
-                                                  NULL, lnv_scroll_semantic_info_, lnv_scroll_semantic_action_,
-                                                  NULL, NULL,
+static const LnvUiCallbacksShort_ lnv_cb_col_ = {(uint32_t)sizeof(LnvUiCallbacksShort_),
+                                                 NULL, NULL, lnv_col_measure_, lnv_col_arrange_,
+                                                 NULL, NULL, NULL, NULL, NULL};
+static const LnvUiCallbacksShort_ lnv_cb_grid_ = {(uint32_t)sizeof(LnvUiCallbacksShort_),
+                                                  NULL, NULL, lnv_grid_measure_, lnv_grid_arrange_,
                                                   NULL, NULL, NULL, NULL, NULL};
+static const LnvUiCallbacksShort_ lnv_cb_stack_ = {(uint32_t)sizeof(LnvUiCallbacksShort_),
+                                                   NULL, NULL, lnv_stack_measure_, lnv_stack_arrange_,
+                                                   NULL, NULL, NULL, NULL, NULL};
+static const LnvUiCallbacksShort_ lnv_cb_absolute_ = {(uint32_t)sizeof(LnvUiCallbacksShort_),
+                                                      NULL, NULL, lnv_absolute_measure_, lnv_absolute_arrange_,
+                                                      NULL, NULL, NULL, NULL, NULL};
+static const LnvUiCallbacksShort_ lnv_cb_dock_ = {(uint32_t)sizeof(LnvUiCallbacksShort_),
+                                                  NULL, NULL, lnv_dock_measure_, lnv_dock_arrange_,
+                                                  NULL, NULL, NULL, NULL, NULL};
+static const LnvUiCallbacksSem_ lnv_cb_scroll_ = {(uint32_t)sizeof(LnvUiCallbacksSem_),
+                                                    NULL, NULL, lnv_scroll_measure_, lnv_scroll_arrange_,
+                                                    NULL, NULL, NULL, NULL, NULL,
+                                                    NULL, lnv_scroll_semantic_info_, lnv_scroll_semantic_action_,
+                                                    NULL, NULL};
 
 LnvResult lnv_ui_register_widget_row(LnvUi *ui)
 {

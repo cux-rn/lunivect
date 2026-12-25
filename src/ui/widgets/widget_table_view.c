@@ -109,6 +109,7 @@ typedef struct LnvUiTableViewState_ {
     bool needs_rebind_all;
     bool bound_rtl; /* the direction the cells were bound for */
     uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
+    bool single_on_release; /* the primary row was pressed, one of several selected ones: they may be dragged now */
     LnvNode self_node;
     LnvUi *self_ui;
 } LnvUiTableViewState_;
@@ -559,12 +560,59 @@ static void lnv_wtb_rows_shifted_(LnvUiTableViewState_ *st, uint32_t from)
     }
 }
 
+/* Without item_key a row is known by its number, which changes when rows come, go or move. */
+static void lnv_wtb_renumber_selection_(LnvUiTableViewState_ *st, const LnvListChange *change)
+{
+    const LnvAllocator *alloc = st->self_ui->alloc;
+    LnvVec ranges, tmp;
+    size_t cursor = 0u, i;
+    uint64_t k = 0ull, v = 0ull;
+    LnvResult r = LNV_OK;
+    if (st->model == NULL || st->model->vtbl->item_key != NULL || lnv_hashmap_u64_count(&st->selected_keys) == 0u) return;
+    lnv_vec_init(&ranges, alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
+    lnv_vec_init(&tmp, alloc, sizeof(LnvUiListRange_), LNV_ALIGNOF(LnvUiListRange_));
+    while (r == LNV_OK && lnv_hashmap_u64_next(&st->selected_keys, &cursor, &k, &v)) {
+        LnvUiListRange_ one;
+        one.start = one.end = (uint32_t)(k - 1ull);
+        r = lnv_vec_push(&ranges, &one);
+    }
+    if (r == LNV_OK) {
+        lnv_w_list_ranges_sort_(&ranges);
+        (void)lnv_w_list_ranges_change_(&ranges, &tmp, change);
+        lnv_hashmap_u64_clear(&st->selected_keys); /* it has room for as many again */
+        for (i = 0u; i < ranges.count; ++i) {
+            LnvUiListRange_ one = *LNV_VEC_AT(&ranges, LnvUiListRange_, i);
+            for (k = one.start; k <= one.end; ++k) (void)lnv_hashmap_u64_set(&st->selected_keys, k + 1ull, 1ull);
+        }
+    }
+    lnv_vec_destroy(&ranges);
+    lnv_vec_destroy(&tmp);
+}
+
 static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange *change)
 {
     LnvUiNode_ *n;
+    LnvListChange reset;
     st->struct_version++;
     if (!lnv_wtb_count_rows_(st)) return;
-    if (change == NULL || change->kind == LNV_LIST_CHANGE_RESET) {
+    if (change != NULL && change->kind != LNV_LIST_CHANGE_RESET) { /* one that does not fit the rows says nothing about them */
+        uint64_t end = (uint64_t)change->index + change->count;
+        uint64_t rows = (uint64_t)st->row_count + (change->kind == LNV_LIST_CHANGE_REMOVE ? change->count : 0u);
+        if (change->kind != LNV_LIST_CHANGE_UPDATE && change->count == 0u) return;
+        if (change->kind != LNV_LIST_CHANGE_UPDATE &&
+            (end > rows || (change->kind == LNV_LIST_CHANGE_MOVE && (uint64_t)change->to_index + change->count > rows))) {
+            change = NULL;
+        }
+    }
+    if (change == NULL) {
+        memset(&reset, 0, sizeof(reset));
+        reset.kind = LNV_LIST_CHANGE_RESET;
+        change = &reset;
+    }
+    if (change->kind == LNV_LIST_CHANGE_INSERT || change->kind == LNV_LIST_CHANGE_REMOVE || change->kind == LNV_LIST_CHANGE_MOVE) {
+        lnv_wtb_renumber_selection_(st, change);
+    }
+    if (change->kind == LNV_LIST_CHANGE_RESET) {
         st->needs_rebind_all = true;
         lnv_wtb_remap_selection_on_reset_(st);
     } else if (change->kind == LNV_LIST_CHANGE_UPDATE) {
@@ -606,6 +654,7 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
             } else if (change->to_index < change->index && p >= change->to_index && p < change->index) {
                 st->primary_selected = p + change->count;
             }
+            lnv_wtb_ask_primary_key_(st); /* without item_key it is the number */
         }
         if (st->anchor_row != LNV_LIST_NO_INDEX && change->count > 0u) {
             uint32_t a = st->anchor_row;
@@ -629,6 +678,7 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
                 st->primary_selected = (st->row_count > 0u)
                     ? (change->index < st->row_count ? change->index : (st->row_count - 1u))
                     : LNV_LIST_NO_INDEX;
+                st->single_on_release = false; /* the row that was pressed */
             }
             if (st->primary_selected >= st->row_count) {
                 st->primary_selected = (st->row_count > 0u) ? (st->row_count - 1u) : LNV_LIST_NO_INDEX;
@@ -645,6 +695,7 @@ static void lnv_wtb_model_changed_(LnvUiTableViewState_ *st, const LnvListChange
             }
         }
     }
+    if (st->self_ui->drag != NULL) st->self_ui->drag->hooks->rows_changed(st->self_ui, st->self_node, change);
     n = lnv_ui_get_node_(st->self_ui, st->self_node);
     if (n != NULL) {
         lnv_ui_mark_node_dirty_(st->self_ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
@@ -847,6 +898,7 @@ static LnvResult lnv_wtb_select_range_(LnvUi *ui, LnvNode table_view, LnvUiTable
     LnvHashMapU64 next;
     LnvResult res;
     if (hi >= st->row_count) return LNV_ERR_INVALID_ARGUMENT;
+    st->single_on_release = false;
     lnv_hashmap_u64_init(&next, ui->alloc);
     res = lnv_hashmap_u64_reserve(&next, (size_t)(hi - lo) + 1u);
     if (res != LNV_OK) {
@@ -880,6 +932,7 @@ static LnvResult lnv_wtb_toggle_row_(LnvUi *ui, LnvNode table_view, LnvUiTableVi
     const LnvListModel *model = st->model;
     uint64_t key, dummy = 0ull;
     if (row_idx >= st->row_count) return LNV_ERR_INVALID_ARGUMENT;
+    st->single_on_release = false; /* a row that is held as well: what the keys select counts */
     key = lnv_wtb_row_key_(model, row_idx);
     if (st->model != model) return LNV_OK; /* as above */
     if (lnv_hashmap_u64_get(&st->selected_keys, key, &dummy)) {
@@ -915,6 +968,26 @@ static LnvResult lnv_wtb_toggle_row_(LnvUi *ui, LnvNode table_view, LnvUiTableVi
     lnv_wtb_emit_selection_change_(ui, table_view, st);
     lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
+}
+
+/* `row` has been pressed without a key. If it is selected with others, these stay until the button is up: the user may want to
+ * drag them. false: it is not selected. */
+static bool lnv_wtb_press_selected_(LnvUi *ui, LnvNode table_view, LnvUiTableViewState_ *st, uint32_t row)
+{
+    const LnvListModel *model = st->model;
+    uint64_t key = lnv_wtb_row_key_(model, row), v = 0ull;
+    if (st->model != model) return true; /* the application has set another one in there */
+    if (!lnv_hashmap_u64_get(&st->selected_keys, key, &v)) return false;
+    if (lnv_hashmap_u64_get(&st->selected_keys, st->primary_key, &v)) {
+        (void)lnv_hashmap_u64_set(&st->selected_keys, st->primary_key, 1ull);
+    }
+    (void)lnv_hashmap_u64_set(&st->selected_keys, key, 2ull);
+    st->primary_selected = row;
+    st->primary_key = key;
+    st->anchor_row = row;
+    st->single_on_release = true;
+    lnv_ui_mark_node_dirty_handle_(ui, table_view, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    return true;
 }
 
 /* ==== Widget Callbacks ======================================================================= */
@@ -1146,6 +1219,10 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                                                             LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
                             return;
                         }
+                    }
+                    cn = lnv_ui_get_node_(self->ui, cell);
+                    if (cn != NULL) {
+                        lnv_uiev_set_managed_state_(self->ui, cn, LNV_STATE_DRAGGED, lnv_uiev_row_dragged_(self->ui, self->node, r));
                     }
                     (void)lnv_uistyle_reconcile_node_ext_(self->ui, cell);
                     cn = lnv_ui_get_node_(self->ui, cell);
@@ -1634,6 +1711,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             return false;
         }
 
+        st->single_on_release = false;
         if (hdr_h > 0.0f && pty < hdr_h) {
             if (btn == LNV_BUTTON_RIGHT) {
                 (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
@@ -1705,8 +1783,13 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     (n->states & LNV_STATE_DISABLED) != 0u || row >= st->row_count) {
                     return true;
                 }
+                (void)lnv_uiev_can_reorder_(self->ui, n); /* tells the application if it has forgotten something */
                 sel_mode = lnv_wtb_selection_mode_(self->ui, n);
                 if (sel_mode == 0u) return true;
+                if (sel_mode == 2u && !shift && !ctrl && event->input->u.pointer.pointer_type != LNV_POINTER_TOUCH &&
+                    lnv_hashmap_u64_count(&st->selected_keys) > 1u && lnv_wtb_press_selected_(self->ui, self->node, st, row)) {
+                    return true;
+                }
                 if (sel_mode == 2u && shift && st->anchor_row < st->row_count) {
                     (void)lnv_wtb_select_range_(self->ui, self->node, st, st->anchor_row, row, row);
                 } else if (sel_mode == 2u && ctrl) {
@@ -1794,6 +1877,18 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return true;
     }
 
+    if (st->single_on_release && event->input != NULL &&
+        (event->type == LNV_UI_EVENT_POINTER_CANCEL ||
+         (event->type == LNV_UI_EVENT_POINTER_UP && (event->input->u.pointer.button == LNV_BUTTON_LEFT ||
+                                                     event->input->u.pointer.button == LNV_BUTTON_NONE)))) {
+        st->single_on_release = false; /* a drag cancels the press, and leaves the rows selected */
+        if (event->type == LNV_UI_EVENT_POINTER_UP && st->primary_selected < st->row_count &&
+            lnv_wtb_selection_mode_(self->ui, n) == 2u) {
+            (void)lnv_table_view_set_selected_row(self->ui, self->node, st->primary_selected, true);
+        }
+        return false;
+    }
+
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
         LnvKey k = event->input->u.key.key;
         LnvKeyMods mods = event->input->u.key.mods;
@@ -1854,6 +1949,12 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     lnv_wtb_emit_col_state_change_(self->ui, self->node);
                 }
             }
+            return true;
+        }
+
+        /* Alt+Up/Down: move the selected rows. */
+        if (alt && !shift && !ctrl && (k == LNV_KEY_UP || k == LNV_KEY_DOWN) && lnv_uiev_can_reorder_(self->ui, n)) {
+            (void)self->ui->drag->hooks->move_rows(self->ui, self->node, LNV_LIST_NO_INDEX, k == LNV_KEY_DOWN ? 1 : -1, false);
             return true;
         }
 
@@ -1922,6 +2023,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 if (sel_mode == 2u && shift && st->anchor_row < st->row_count) {
                     (void)lnv_wtb_select_range_(self->ui, self->node, st, st->anchor_row, next, next);
                 } else if (sel_mode == 2u && ctrl) {
+                    st->single_on_release = false;
                     st->primary_selected = next;
                     lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
                 } else {
@@ -2219,6 +2321,8 @@ static LnvResult lnv_wtb_set_model_(LnvUi *ui, LnvNode table_view, LnvListModel 
     st->primary_selected = LNV_LIST_NO_INDEX;
     st->primary_key = 0ull;
     st->anchor_row = LNV_LIST_NO_INDEX;
+    st->single_on_release = false;
+    if (ui->drag != NULL) ui->drag->hooks->rows_changed(ui, table_view, NULL);
     /* Invalidate any in-flight background sort against the old model (33#11). */
     st->sort_epoch++;
     st->sort_pending = false;
@@ -2249,6 +2353,7 @@ static LnvResult lnv_wtb_set_delegate_(LnvUi *ui, LnvNode table_view,
     if (delegate != NULL && delegate->size != 0u && delegate->size < (uint32_t)sizeof(LnvTableCellDelegate)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    if (ui->drag != NULL) ui->drag->hooks->rows_unmake(ui, table_view);
     lnv_wtb_clear_pool_(ui, st);
     n = lnv_ui_get_node_(ui, table_view);
     if (n == NULL || n->widget_state == NULL) return LNV_ERR_STALE_HANDLE;
@@ -2387,6 +2492,7 @@ static LnvResult lnv_wtb_set_selected_row_(LnvUi *ui, LnvNode table_view,
         if (st->model != model) return LNV_OK; /* the application has set another one in there: that has no selection */
     }
 
+    st->single_on_release = false; /* that is what counts, also in a handler of the press */
     if (clear_others) {
         if (row_index != LNV_LIST_NO_INDEX) {
             LnvHashMapU64 next;
@@ -2675,6 +2781,9 @@ static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
             io_info->base.actions |= LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_CLICK;
             if (sel_mode == 2u) io_info->base.actions |= LNV_SEM_ACTION_DESELECT;
         }
+        if (lnv_uiev_can_reorder_(self->ui, n)) {
+            io_info->base.actions |= LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD;
+        }
         if (n->layout.has_arranged) {
             LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
             float row_h = fmaxf(8.0f, lnv_wtb_float_prop_(self->ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
@@ -2719,6 +2828,10 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     }
     row_idx = sub_id - 1u;
     if (row_idx >= st->row_count) return LNV_ERR_NOT_FOUND;
+    if ((action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) && lnv_uiev_can_reorder_(self->ui, n)) {
+        return self->ui->drag->hooks->move_rows(self->ui, self->node, row_idx, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1,
+                                                false);
+    }
     sel_mode = lnv_wtb_selection_mode_(self->ui, n);
     if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
         LnvResult r;
@@ -2776,13 +2889,164 @@ static uint32_t lnv_wtb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     return (uint32_t)raw + 1u;
 }
 
-static const LnvWidgetCallbacks lnv_cb_table_view_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+/* ==== Rows for ui_reorder.c ================================================================== */
+
+static float lnv_wtb_rows_top_(const LnvUi *ui, const LnvUiNode_ *n) /* of row 0 */
+{
+    float hdr_h = lnv_wtb_show_header_(ui, n) ? fmaxf(12.0f, lnv_wtb_float_prop_(ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f)) : 0.0f;
+    return hdr_h + lnv_uiscroll_insets_(ui, n).top - lnv_wtb_scroll_offset_(ui, n).y;
+}
+
+static void lnv_wtb_rows_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ *out)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
+    float hdr_h = lnv_wtb_show_header_(ui, n) ? fmaxf(12.0f, lnv_wtb_float_prop_(ui, n, LNV_PROP_HEADER_HEIGHT, 30.0f)) : 0.0f;
+    out->model = st->model;
+    out->count = st->row_count;
+    out->across = 1u;
+    out->mode = lnv_wtb_selection_mode_(ui, n);
+    out->focused = st->primary_selected;
+    out->area = lnv_rect(0.0f, hdr_h, fmaxf(0.0f, n->layout.bounds.w - (st->sb_v_visible ? st->bar_space : 0.0f)), st->last_body_h);
+}
+
+static LnvResult lnv_wtb_rows_selected_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec *out)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
+    const LnvListModel *model = st->model;
+    size_t cursor = 0u;
+    uint64_t k = 0ull, v = 0ull;
+    uint32_t row;
+    LnvUiListRange_ one;
+    LnvResult r = LNV_OK;
+    (void)ui;
+    if (model == NULL) return LNV_OK;
+    if (model->vtbl->item_key != NULL && model->vtbl->index_of_key == NULL) {
+        for (row = 0u; r == LNV_OK && row < st->row_count; ++row) { /* there is no other way to find them */
+            one.start = one.end = row;
+            if (lnv_hashmap_u64_get(&st->selected_keys, model->vtbl->item_key(model, row), &v)) r = lnv_vec_push(out, &one);
+        }
+        return r;
+    }
+    while (r == LNV_OK && st->model == model && lnv_hashmap_u64_next(&st->selected_keys, &cursor, &k, &v)) {
+        row = model->vtbl->item_key != NULL ? model->vtbl->index_of_key(model, k) : (uint32_t)(k - 1ull);
+        one.start = one.end = row;
+        if (row < st->row_count) r = lnv_vec_push(out, &one);
+    }
+    return r;
+}
+
+static bool lnv_wtb_rows_is_selected_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
+    uint64_t v = 0ull;
+    (void)ui;
+    return st->model != NULL && lnv_hashmap_u64_get(&st->selected_keys, lnv_wtb_row_key_(st->model, row), &v);
+}
+
+static uint32_t lnv_wtb_rows_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 point)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
+    float row_h = fmaxf(8.0f, lnv_wtb_float_prop_(ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+    double raw = floor(((double)point.y - (double)lnv_wtb_rows_top_(ui, n)) / (double)row_h);
+    if (raw < 0.0) raw = 0.0;
+    return raw < (double)st->row_count ? (uint32_t)raw : st->row_count;
+}
+
+static uint32_t lnv_wtb_rows_of_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode node)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
+    const LnvUiNode_ *c;
+    uint32_t guard = 0u, i;
+    while ((c = lnv_ui_get_node_(ui, node)) != NULL && c->parent.id != n->self_handle.id && guard++ <= LNV_UI_MAX_DEPTH) {
+        node = c->parent;
+    }
+    for (i = 0u; i < st->pool_count; ++i) {
+        if (st->pool[i].in_use && st->pool[i].node.id == node.id) return st->pool[i].bound_row;
+    }
+    return LNV_LIST_NO_INDEX;
+}
+
+static LnvRect lnv_wtb_rows_rect_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
+{
+    float row_h = fmaxf(8.0f, lnv_wtb_float_prop_(ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+    return lnv_rect(0.0f, lnv_wtb_rows_top_(ui, n) + (float)row * row_h, n->layout.bounds.w, row_h);
+}
+
+static void lnv_wtb_rows_show_(LnvUi *ui, LnvNode table_view, uint32_t row)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, table_view);
+    if (n != NULL) lnv_wtb_ensure_row_visible_(ui, table_view, (LnvUiTableViewState_ *)n->widget_state, n, row);
+}
+
+/* The first columns, as many as there is room for. */
+static LnvResult lnv_wtb_rows_make_(LnvUi *ui, LnvNode table_view, uint32_t row, float width, LnvVec *out, LnvVec2 *out_size)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, table_view);
+    LnvUiTableViewState_ *st = n != NULL ? (LnvUiTableViewState_ *)n->widget_state : NULL;
+    float row_h, x = 0.0f;
+    bool rtl;
+    uint32_t c;
+    size_t i, had = out->count;
+    LnvResult r = LNV_OK;
+    if (st == NULL || !st->has_delegate || st->delegate.create_cell == NULL || row >= st->row_count) return LNV_ERR_PRECONDITION;
+    row_h = fmaxf(8.0f, lnv_wtb_float_prop_(ui, n, LNV_PROP_ROW_HEIGHT, 28.0f));
+    rtl = n->layout_cache.direction == 2u;
+    width = fminf(width, lnv_wtb_total_col_width_(st));
+    for (c = 0u; r == LNV_OK && x < width; ++c) {
+        LnvUiRowPart_ part;
+        float w, pad;
+        uint64_t ver = st->struct_version;
+        memset(&part, 0, sizeof(part));
+        if (c >= st->col_count) break;
+        if (st->columns[c].desc.hidden) continue;
+        w = fminf(st->columns[c].desc.width_dip, width - x);
+        pad = fminf(8.0f, w * 0.25f);
+        part.tag = st->columns[c].desc.column_id;
+        part.rect = lnv_rect(x + pad, 0.0f, fmaxf(0.0f, w - pad * 2.0f), row_h);
+        x += w;
+        r = lnv_vec_reserve(out, out->count + 1u);
+        if (r == LNV_OK) r = st->delegate.create_cell(ui, part.tag, st->delegate.user, &part.node);
+        if (r != LNV_OK || part.node.id == 0u) break;
+        (void)lnv_vec_push(out, &part);
+        n = lnv_ui_get_node_(ui, table_view);
+        if (n == NULL) return LNV_ERR_STALE_HANDLE;
+        st = (LnvUiTableViewState_ *)n->widget_state;
+        if (st->struct_version != ver || row >= st->row_count) return LNV_ERR_PRECONDITION; /* the next update tries again */
+        if (st->delegate.bind_cell != NULL) st->delegate.bind_cell(ui, part.node, st->model, row, part.tag, st->delegate.user);
+        n = lnv_ui_get_node_(ui, table_view);
+        if (n == NULL) return LNV_ERR_STALE_HANDLE;
+        st = (LnvUiTableViewState_ *)n->widget_state;
+        if (st->struct_version != ver) return LNV_ERR_PRECONDITION;
+    }
+    for (i = had; rtl && i < out->count; ++i) {
+        LnvUiRowPart_ *part = LNV_VEC_AT(out, LnvUiRowPart_, i);
+        part->rect.x = x - part->rect.x - part->rect.w;
+    }
+    *out_size = lnv_vec2(x, row_h);
+    return r;
+}
+
+static void lnv_wtb_rows_unmake_(LnvUi *ui, LnvNode table_view, const LnvUiRowPart_ *part)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, table_view);
+    const LnvUiTableViewState_ *st = n != NULL ? (const LnvUiTableViewState_ *)n->widget_state : NULL;
+    if (st != NULL && st->has_delegate && st->delegate.unbind_cell != NULL) {
+        st->delegate.unbind_cell(ui, part->node, part->tag, st->delegate.user);
+    }
+    (void)lnv_node_destroy(ui, part->node);
+}
+
+const LnvUiRowsHooks_ lnv_uidrag_rows_table_view_ = {
+    lnv_wtb_rows_info_, lnv_wtb_rows_selected_, lnv_wtb_rows_is_selected_, lnv_wtb_rows_at_, lnv_wtb_rows_of_node_,
+    lnv_wtb_rows_rect_, lnv_wtb_rows_show_,     lnv_wtb_rows_make_,        lnv_wtb_rows_unmake_
+};
+
+static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wtb_init_, lnv_wtb_fini_, lnv_wtb_measure_, lnv_wtb_arrange_, lnv_wtb_draw_,
     lnv_wtb_event_, lnv_wtb_semantics_, NULL, NULL,
     lnv_wtb_sem_virtual_children_, lnv_wtb_sem_info_, lnv_wtb_sem_action_,
-    lnv_wtb_sem_focused_sub_, lnv_wtb_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wtb_sem_focused_sub_, lnv_wtb_sem_hit_test_sub_
 };
 
 static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, NULL,

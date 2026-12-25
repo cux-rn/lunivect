@@ -991,12 +991,10 @@ LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host)
 
 /* ==== Registration =========================================================================== */
 
-static const LnvWidgetCallbacks lnv_cb_toast_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksShort_ lnv_cb_toast_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_),
     lnv_wto_init_, lnv_wto_fini_, lnv_wto_measure_, lnv_wto_arrange_, lnv_wto_draw_,
-    lnv_wto_event_, lnv_wto_semantics_, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wto_event_, lnv_wto_semantics_, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_toast(LnvUi *ui)

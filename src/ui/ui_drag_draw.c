@@ -7,14 +7,15 @@
 #include <math.h>
 #include <string.h>
 
-#define LNV_UIDRAG_PREVIEW_MAX_ 256.0f     /* DIP; also the largest picture for the system */
 #define LNV_UIDRAG_PREVIEW_OPACITY_ 0.85f  /* what is below has to show through */
 #define LNV_UIDRAG_PILL_ 18.0f             /* the number of things, and the sign of the action */
 #define LNV_UIDRAG_OVERHANG_ 6.0f          /* of the two beyond the corners of the preview */
 #define LNV_UIDRAG_FINGER_ 24.0f           /* between a finger and the preview above it */
+#define LNV_UIDRAG_STACK_ 4.0f             /* what is seen of a card below another one */
 
 typedef struct LnvUiDragPicture_ {
-    const LnvUiNode_ *node;
+    const LnvUiNode_ *node;      /* NULL: rows of a list, which are LnvUiDrag_.parts */
+    uint32_t below;              /* cards that peep out below the row */
     float scale;
     LnvVec2 size;                /* of the preview, scaled */
     LnvVec2 hotspot;             /* in it */
@@ -24,15 +25,27 @@ typedef struct LnvUiDragPicture_ {
 static bool lnv_uidrag_picture_(const LnvUi *ui, const LnvUiDrag_ *d, LnvUiDragPicture_ *out)
 {
     const LnvUiNode_ *n;
-    float w, h, room;
+    float w, h, room, stack;
     if (d->own == NULL || (d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u) return false;
-    n = lnv_ui_get_node_(ui, d->preview.id != 0u ? d->preview : d->own->source);
-    if (n == NULL || !n->layout.has_arranged) return false;
-    w = n->layout.bounds.w;
-    h = n->layout.bounds.h;
+    out->node = NULL;
+    out->below = 0u;
+    if (d->preview.id == 0u && d->own->follows) {
+        if (d->parts.count == 0u) return false;
+        w = d->parts_size.x;
+        h = d->parts_size.y;
+        out->below = d->own->shown > 2u ? 2u : d->own->shown > 1u ? 1u : 0u;
+    } else {
+        n = lnv_ui_get_node_(ui, d->preview.id != 0u ? d->preview : d->own->source);
+        if (n == NULL || !n->layout.has_arranged) return false;
+        w = n->layout.bounds.w;
+        h = n->layout.bounds.h;
+        out->node = n;
+    }
     if (!(w > 0.0f) || !(h > 0.0f)) return false;
-    out->node = n;
-    out->over = d->count > 1u ? LNV_UIDRAG_OVERHANG_ : 0.0f;
+    stack = (float)out->below * LNV_UIDRAG_STACK_;
+    w += stack;
+    h += stack;
+    out->over = d->own->shown > 1u ? LNV_UIDRAG_OVERHANG_ : 0.0f;
     room = LNV_UIDRAG_PREVIEW_MAX_ - out->over;
     out->scale = fminf(1.0f, fminf(room / w, room / h));
     out->size = lnv_vec2(w * out->scale, h * out->scale);
@@ -40,43 +53,66 @@ static bool lnv_uidrag_picture_(const LnvUi *ui, const LnvUiDrag_ *d, LnvUiDragP
     return true;
 }
 
+/* Styles and layout of `node`, which is not in the tree, as one of `d->own->source`. `size` NULL: as large as it wants to be. */
+static void lnv_uidrag_layout_node_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode node, const LnvRect *size)
+{
+    LnvViewportId viewport = ui->layout_active_viewport;
+    LnvNode root = ui->layout_active_root;
+    float scale = ui->layout_active_scale;
+    LnvResult error = ui->layout_error;
+    LnvConstraints c;
+    LnvMeasureResult m;
+    LnvUiNode_ *n;
+    (void)lnv_uistyle_reconcile_root_(ui, node, d->own->source);
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || (n->layout.has_arranged && (n->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) == 0u &&
+                      (size == NULL || memcmp(&n->layout.bounds, size, sizeof(*size)) == 0))) {
+        return;
+    }
+    memset(&c, 0, sizeof(c));
+    c.max_width = c.max_height = LNV_UIDRAG_PREVIEW_MAX_ * 4.0f;
+    if (size != NULL) {
+        c.min_width = c.max_width = size->w;
+        c.min_height = c.max_height = size->h;
+    }
+    ui->layout_active_viewport = d->viewport;
+    ui->layout_active_root = lnv_ui_viewport_root_(ui, d->viewport);
+    ui->layout_active_scale = lnv_ui_effective_content_scale_(ui, d->own->source);
+    ui->in_layout_depth++;
+    m = lnv_uilay_measure_node_ext_(ui, n, c);
+    lnv_uilay_arrange_node_ext_(ui, n, size != NULL ? *size : lnv_rect(0.0f, 0.0f, m.size.x, m.size.y), lnv_vec2(0.0f, 0.0f));
+    ui->in_layout_depth--;
+    ui->layout_active_viewport = viewport;
+    ui->layout_active_root = root;
+    ui->layout_active_scale = scale;
+    ui->layout_error = error;
+}
+
 void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d)
 {
-    LnvUiNode_ *n = d->preview.id != 0u ? lnv_ui_get_node_(ui, d->preview) : NULL;
-    const LnvUiNode_ *source = lnv_ui_get_node_(ui, d->own->source);
+    const LnvUiNode_ *n;
+    uint32_t serial = d->serial;
+    size_t i;
+    if (d->preview.id == 0u && d->own->follows && !d->parts_made) {
+        lnv_uidrag_make_parts_(ui, d);
+        if (d->serial != serial) return;
+    }
+    ui->callback_depth++; /* the nodes stay where they are */
+    n = d->preview.id != 0u ? lnv_ui_get_node_(ui, d->preview) : NULL;
     if (n != NULL && n->parent.id == 0u && n->self_handle.id != ui->root.id &&
         (n->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) == 0u) {
-        ui->callback_depth++; /* `n` stays where it is */
-        (void)lnv_uistyle_reconcile_root_(ui, d->preview, d->own->source);
-        n = lnv_ui_get_node_(ui, d->preview);
-        if (n != NULL && (!n->layout.has_arranged || (n->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) != 0u)) {
-            LnvViewportId viewport = ui->layout_active_viewport;
-            LnvNode root = ui->layout_active_root;
-            float scale = ui->layout_active_scale;
-            LnvResult error = ui->layout_error;
-            LnvConstraints c;
-            LnvMeasureResult m;
-            memset(&c, 0, sizeof(c));
-            c.max_width = c.max_height = LNV_UIDRAG_PREVIEW_MAX_ * 4.0f;
-            ui->layout_active_viewport = d->viewport;
-            ui->layout_active_root = lnv_ui_viewport_root_(ui, d->viewport);
-            ui->layout_active_scale = lnv_ui_effective_content_scale_(ui, d->own->source);
-            ui->in_layout_depth++;
-            m = lnv_uilay_measure_node_ext_(ui, n, c);
-            lnv_uilay_arrange_node_ext_(ui, n, lnv_rect(0.0f, 0.0f, m.size.x, m.size.y), lnv_vec2(0.0f, 0.0f));
-            ui->in_layout_depth--;
-            ui->layout_active_viewport = viewport;
-            ui->layout_active_root = root;
-            ui->layout_active_scale = scale;
-            ui->layout_error = error;
-        }
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
+        lnv_uidrag_layout_node_(ui, d, d->preview, NULL);
     }
-    if (d->count > 1u && source != NULL) {
+    for (i = 0u; i < d->parts.count; ++i) {
+        const LnvUiRowPart_ part = *LNV_VEC_AT(&d->parts, LnvUiRowPart_, i);
+        lnv_uidrag_layout_node_(ui, d, part.node, &part.rect);
+    }
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
+    if (d->serial == serial && d->own->shown > 1u) {
         char digits[12];
         LnvUiTextParams_ p;
-        uint32_t left = d->count, at = (uint32_t)sizeof(digits);
+        uint32_t left = d->own->shown, at = (uint32_t)sizeof(digits);
         do {
             digits[--at] = (char)('0' + left % 10u);
             left /= 10u;
@@ -87,7 +123,7 @@ void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d)
         p.max_width = INFINITY;
         p.max_lines = 1u;
         p.font_size = 11.0f;
-        (void)lnv_w_text_cache_measure_(ui, source, &d->count_text, &p);
+        (void)lnv_w_text_cache_measure_(ui, lnv_ui_get_node_(ui, d->own->source), &d->count_text, &p);
     }
 }
 
@@ -108,18 +144,63 @@ static void lnv_uidrag_draw_pill_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanva
     lnv_canvas_fill_rounded_rect(canvas, r, lnv_corner_radii(r.h * 0.5f), &fill);
 }
 
+/* `n` with its top left corner at `at`, as it is laid out, whatever transform it has: the size and the hotspot of the picture
+ * are of that. One that leaves nothing to see cannot be undone, and then there is no need to. */
+static void lnv_uidrag_draw_node_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvVec2 at, float scale)
+{
+    LnvMat3 own, xf = lnv_mat3_translate(-n->layout.bounds.x, -n->layout.bounds.y);
+    if (lnv_uidraw_node_xform_(ui, n, &own)) (void)lnv_mat3_invert(own, &xf);
+    xf = lnv_mat3_mul(lnv_mat3_translate(at.x, at.y), xf);
+    xf = lnv_mat3_mul(lnv_mat3_scale(scale, scale), xf);
+    lnv_canvas_push_transform(canvas, &xf);
+    lnv_uidraw_node_rec_(ui, canvas, n);
+    lnv_canvas_pop(canvas);
+}
+
+/* The row that was pressed on a card of its own, and what peeps out of the others below it. */
+static void lnv_uidrag_draw_rows_(LnvUi *ui, const LnvUiDrag_ *d, LnvCanvas *canvas, const LnvUiDragPicture_ *pic, bool shadow)
+{
+    const LnvUiNode_ *list = lnv_ui_get_node_(ui, d->own->source);
+    LnvCornerRadii radii;
+    LnvPaint ground, edge;
+    LnvStroke st;
+    LnvRect box;
+    uint32_t i;
+    size_t k;
+    if (list == NULL) return;
+    radii = lnv_w_theme_radii_(ui, list, "radius.sm", 4.0f);
+    ground = lnv_uidrag_paint_(ui, list, "color.surface", lnv_color8(255u, 255u, 255u, 255u), 1.0f);
+    edge = lnv_uidrag_paint_(ui, list, "color.border", lnv_color8(0xD8u, 0xDEu, 0xE8u, 255u), 1.0f);
+    memset(&st, 0, sizeof(st));
+    st.width = 1.0f;
+    st.align = LNV_STROKE_INSIDE;
+    for (i = pic->below + 1u; i-- > 0u;) {
+        float at = (float)i * LNV_UIDRAG_STACK_ * pic->scale;
+        box = lnv_rect(at, at, d->parts_size.x * pic->scale, d->parts_size.y * pic->scale);
+        if (shadow && i == pic->below) lnv_uifx_draw_card_ground_(ui, canvas, list, "shadow.3", NULL, box, radii);
+        lnv_canvas_fill_rounded_rect(canvas, box, radii, &ground);
+        if (i == 0u) {
+            lnv_uidraw_push_clip_(ui, canvas, box, radii);
+            for (k = 0u; k < d->parts.count; ++k) {
+                const LnvUiRowPart_ *part = LNV_VEC_AT(&d->parts, LnvUiRowPart_, k);
+                const LnvUiNode_ *n = lnv_ui_get_node_(ui, part->node);
+                if (n != NULL && n->layout.has_arranged) {
+                    lnv_uidrag_draw_node_(ui, n, canvas, lnv_vec2(part->rect.x, part->rect.y), pic->scale);
+                }
+            }
+            lnv_canvas_pop(canvas);
+        }
+        lnv_canvas_stroke_rounded_rect(canvas, box, radii, &st, &edge);
+    }
+}
+
 /* The preview with its top left corner at the origin, and the number at its top right one. */
 static void lnv_uidrag_draw_picture_(LnvUi *ui, LnvUiDrag_ *d, LnvCanvas *canvas, const LnvUiDragPicture_ *pic, bool shadow)
 {
     const LnvUiNode_ *n = pic->node;
     LnvRect box = lnv_rect(0.0f, 0.0f, pic->size.x, pic->size.y);
     float dim = d->head.source_opacity;
-    LnvMat3 own, xf = lnv_mat3_translate(-n->layout.bounds.x, -n->layout.bounds.y);
-    /* As it is laid out, whatever transform it has: `size` and `hotspot` are of that. One that leaves nothing to see cannot
-     * be undone, and then there is no need to. */
-    if (lnv_uidraw_node_xform_(ui, n, &own)) (void)lnv_mat3_invert(own, &xf);
-    xf = lnv_mat3_mul(lnv_mat3_scale(pic->scale, pic->scale), xf);
-    if (n->parent.id != 0u) { /* one of the tree has perhaps no ground of its own; one made for this looks as it should */
+    if (n != NULL && n->parent.id != 0u) { /* one of the tree has perhaps no ground of its own; one made for this looks as it should */
         LnvPaint ground = lnv_uidrag_paint_(ui, n, "color.surface", lnv_color8(255u, 255u, 255u, 255u), 1.0f);
         LnvCornerRadii radii = lnv_w_node_radii_(ui, n);
         radii.top_left *= pic->scale;
@@ -130,11 +211,10 @@ static void lnv_uidrag_draw_picture_(LnvUi *ui, LnvUiDrag_ *d, LnvCanvas *canvas
         lnv_canvas_fill_rounded_rect(canvas, box, radii, &ground);
     }
     d->head.source_opacity = 1.0f; /* the picture of the source, not of what is left of it */
-    lnv_canvas_push_transform(canvas, &xf);
-    lnv_uidraw_node_rec_(ui, canvas, n);
-    lnv_canvas_pop(canvas);
+    if (n != NULL) lnv_uidrag_draw_node_(ui, n, canvas, lnv_vec2(0.0f, 0.0f), pic->scale);
+    else lnv_uidrag_draw_rows_(ui, d, canvas, pic, shadow);
     d->head.source_opacity = dim;
-    if (d->count > 1u) {
+    if (d->own->shown > 1u) {
         const LnvUiNode_ *source = lnv_ui_get_node_(ui, d->own->source);
         float w = fmaxf(LNV_UIDRAG_PILL_, d->count_text.measured_w + 10.0f);
         LnvRect r = lnv_rect(pic->size.x + LNV_UIDRAG_OVERHANG_ - w, -LNV_UIDRAG_OVERHANG_, w, LNV_UIDRAG_PILL_);

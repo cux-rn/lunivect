@@ -2703,13 +2703,12 @@ LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open)
 
 /* ==== Registration =========================================================================== */
 
-static const LnvWidgetCallbacks lnv_cb_combo_box_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_combo_box_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wcb_init_, lnv_wcb_fini_, lnv_wcb_measure_, lnv_wcb_arrange_, lnv_wcb_draw_,
     lnv_wcb_event_, lnv_wcb_semantics_, lnv_wcb_prop_changed_, NULL,
     lnv_wcb_sem_virtual_children_, lnv_wcb_sem_info_, lnv_wcb_sem_action_,
-    lnv_wcb_sem_focused_sub_id_, NULL,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wcb_sem_focused_sub_id_, NULL
 };
 
 bool lnv_wcb_row_v_align_for_test_(const LnvUi *ui, LnvNode cb, uint32_t *out_v_align)

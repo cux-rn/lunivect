@@ -5,6 +5,7 @@
 #include "player_core.h"
 
 #include "lunivect/render2d.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_widgets.h"
 
 #include <ctype.h>
@@ -208,7 +209,7 @@ static uint64_t plm_key_(const LnvListModel *m, uint32_t index)
 {
     const LnvPlayerListModel *pm = (const LnvPlayerListModel *)m;
     if (pm->owner == NULL || index >= pm->owner->filtered_count) return 0u;
-    return (uint64_t)pm->owner->filtered[index] + 1u;
+    return (uint64_t)pm->owner->tracks[pm->owner->filtered[index]].id + 1u;
 }
 
 static uint32_t plm_index_of_key_(const LnvListModel *m, uint64_t key)
@@ -218,7 +219,7 @@ static uint32_t plm_index_of_key_(const LnvListModel *m, uint64_t key)
     if (pm->owner == NULL || key == 0u) return LNV_LIST_NO_INDEX;
     target = (uint32_t)(key - 1u);
     for (i = 0u; i < pm->owner->filtered_count; ++i) {
-        if (pm->owner->filtered[i] == target) return i;
+        if (pm->owner->tracks[pm->owner->filtered[i]].id == target) return i;
     }
     return LNV_LIST_NO_INDEX;
 }
@@ -755,6 +756,33 @@ static void h_track_activate_(LnvUi *ui, LnvUiEvent *ev, void *user)
     }
 }
 
+static void pl_tracks_moved_(void *user, const LnvListChange *change)
+{
+    const LnvPlayerState *st = (const LnvPlayerState *)user;
+    if (st->list_model.cb != NULL) st->list_model.cb(st->list_model.cb_user, change);
+}
+
+/* Tracks change places in the list: with the mouse or a finger, or with Alt and the arrow keys. Not while a search shows only
+ * some of them (canReorder in player.lnvl), so the rows of the list are the tracks. */
+static void h_tracks_moved_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvPlayerState *st = (LnvPlayerState *)user;
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
+    uint32_t playing, i;
+    if (st == NULL || st->filtered_count != st->track_count || a->items->list.id != st->n_list.id) {
+        (void)lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL);
+        return;
+    }
+    playing = st->tracks[st->current_track_idx].id;
+    if (lnv_list_move_items(st->tracks, sizeof(st->tracks[0]), st->track_count, a->items->ranges, a->items->range_count,
+                            a->place.index, pl_tracks_moved_, st, NULL) != LNV_OK) {
+        (void)lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL);
+        return;
+    }
+    for (i = 0u; i < st->track_count && st->tracks[i].id != playing; ++i) {}
+    st->current_track_idx = i;
+}
+
 static void h_prev_track_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvPlayerState *st = (LnvPlayerState *)user;
@@ -906,6 +934,7 @@ LnvResult lnv_player_init(LnvContext *ctx, LnvUi *ui, const LnvPlayerOptions *op
     (void)lnv_ui_register_handler(ui, "onSearchChanged", h_search_changed_, st);
     (void)lnv_ui_register_handler(ui, "onTrackActivate", h_track_activate_, st);
     (void)lnv_ui_register_handler(ui, "onTrackSelect", h_track_activate_, st);
+    (void)lnv_ui_register_handler(ui, "onTracksMoved", h_tracks_moved_, st);
     (void)lnv_ui_register_handler(ui, "onPrevTrack", h_prev_track_, st);
     (void)lnv_ui_register_handler(ui, "onPlayPause", h_play_pause_, st);
     (void)lnv_ui_register_handler(ui, "onNextTrack", h_next_track_, st);
@@ -989,6 +1018,7 @@ void lnv_player_destroy(LnvPlayerState *st)
         lnv_ui_unregister_handler(st->ui, "onSearchChanged");
         lnv_ui_unregister_handler(st->ui, "onTrackActivate");
         lnv_ui_unregister_handler(st->ui, "onTrackSelect");
+        lnv_ui_unregister_handler(st->ui, "onTracksMoved");
         lnv_ui_unregister_handler(st->ui, "onPrevTrack");
         lnv_ui_unregister_handler(st->ui, "onPlayPause");
         lnv_ui_unregister_handler(st->ui, "onNextTrack");

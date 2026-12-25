@@ -730,13 +730,12 @@ LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node,
 
 /* ==== Registration =========================================================================== */
 
-static const LnvWidgetCallbacks lnv_cb_spin_box_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_spin_box_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wsb_init_, lnv_wsb_fini_, lnv_wsb_measure_, NULL, lnv_wsb_draw_,
     lnv_wsb_event_, lnv_wsb_semantics_, lnv_wsb_prop_changed_, NULL,
     lnv_wsb_sem_virtual_children_, lnv_wsb_sem_info_, lnv_wsb_sem_action_,
-    NULL, lnv_wsb_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL,
+    NULL, lnv_wsb_sem_hit_test_sub_
 };
 
 LnvResult lnv_ui_register_widget_spin_box(LnvUi *ui)

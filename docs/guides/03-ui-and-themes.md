@@ -250,6 +250,59 @@ LnvNode list = lnv_ui_find(ui, lnv_ui_root(ui), "playlist");
 - **自己的预览**：把一个不在树里的节点交给 `LnvUiDragDesc::preview`。
 - **样子**可以在主题里改：状态 `:dropTarget`（正要放上去的目标）和 `:dragged`（被拖走的来源），令牌 `drag.lineColor`、`drag.lineWidth`、`drag.sourceOpacity`。
 
-现在只能在同一个窗口里拖。拖到别的窗口、和别的程序互相拖、列表换位置还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。
+### 播放列表换位置
+
+`ListView`（含网格）和 `TableView` 设 `canReorder = true`，用户就能拖动行来换位置；同样要先调用一次 `lnv_app_enable_drag_drop`。列表自己拖起选中的行、画插入线、滚动、处理键盘和读屏，最后只给应用一个 `onDrop`：
+
+```lnvl
+--! lnvl 1
+{ ListView; id = "queue";
+    selectionMode = "multiple";
+    canReorder = true;
+    dropTypes = "app/track, text/uri-list";   -- 从别处拖进来的；只换位置就不用写
+    onDrop = "on_queue_drop";
+}
+```
+
+**框架不改应用的数据**，行在你自己的数组里，由 `onDrop` 移动。`lnv_list_move_items` 替你换算下标，每移动一段就通知列表一次，选择和滚动位置都会跟着走：
+
+```c
+typedef struct Queue { /* 应用自己的播放队列，列表的模型读的就是它 */
+    uint32_t tracks[256];
+    uint32_t count;
+    LnvListModelChangedFn changed; /* 列表在模型的 subscribe 里交来的 */
+    void *changed_user;
+} Queue;
+
+static void on_queue_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop */
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)event->args;
+    Queue *q = (Queue *)user;
+    uint32_t at = a->place.where == LNV_DROP_BEFORE ? a->place.index : q->count; /* 放在第几行前面 */
+    if (a->items->ui == ui && a->items->list.id == event->current.id) { /* 换位置：鼠标、手指、键盘、菜单、读屏都到这里 */
+        (void)lnv_list_move_items(q->tracks, sizeof(q->tracks[0]), q->count, a->items->ranges, a->items->range_count,
+                                  at, q->changed, q->changed_user, NULL);
+        return;
+    }
+    /* 别处拖来的：插进 `at`，通知列表 LNV_LIST_CHANGE_INSERT。这里还没有写，所以不收。 */
+    (void)lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL);
+}
+```
+
+不能拖的用户也要能换位置，所以给“上移”“下移”按钮或菜单项写一行，走的是同一个 `onDrop`：
+
+```c
+LnvNode queue = lnv_ui_find(ui, lnv_ui_root(ui), "queue");
+(void)lnv_ui_move_selected(ui, queue, -1); /* 选中的行上移一行；1 是下移 */
+```
+
+- **键盘**：Alt+↑、Alt+↓；网格和横向列表另有 Alt+←、Alt+→。选中的行不相连时，第一次先合拢。
+- **自己的行没有类型**：`type` 是 `""`，`data` 是 `NULL`，要移动哪些行看 `items->ranges`。只有“移动”，按住 Ctrl 也不是复制。
+- **放回原处**不会来 `onDrop`。没有写 `onDrop` 时什么也不会动。
+- `dropPlaces`：默认 `before`（行与行之间）；`on` 是放到某一行上（`place.where` 为 `LNV_DROP_ON`）；`both` 时一行的中间一半算“上面”。
+- **只显示一部分行时**（搜索、筛选）下标对不上原来的数据，把 `canReorder` 绑定成假最简单，见 `apps/player-demo`。
+- 拖动途中可以加行、删行、移动行，拖着的行和插入位置会跟着走。发 `LNV_LIST_CHANGE_RESET` 时，模型要有 `item_key` 和 `index_of_key`，否则拖动会取消。
+
+现在只能在同一个窗口里拖。拖到别的窗口、和别的程序互相拖，以及 `TreeView`、`TabView` 换位置还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

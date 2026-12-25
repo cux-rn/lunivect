@@ -20,10 +20,9 @@ static void lnv_wb_panel_arrange_(const LnvWidgetSelf *self, LnvRect content_rec
     lnv_w_arrange_single_child_(self, content_rect, false);
 }
 
-static const LnvWidgetCallbacks lnv_cb_panel_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wb_panel_measure_, lnv_wb_panel_arrange_,
-    NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_panel_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, lnv_wb_panel_measure_, lnv_wb_panel_arrange_,
+    NULL, NULL, NULL, NULL, NULL
 };
 
 /* ==== Window (top-level content host with title metadata) ==================================== */
@@ -38,10 +37,9 @@ static void lnv_wb_window_arrange_(const LnvWidgetSelf *self, LnvRect content_re
     lnv_w_arrange_single_child_(self, content_rect, false);
 }
 
-static const LnvWidgetCallbacks lnv_cb_window_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wb_window_measure_, lnv_wb_window_arrange_,
-    NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_window_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, lnv_wb_window_measure_, lnv_wb_window_arrange_,
+    NULL, NULL, NULL, NULL, NULL
 };
 
 /* ==== Text (cached LnvTextLayout with wrap/align/overflow/maxLines/lineHeight) =============== */
@@ -256,10 +254,9 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
 static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wb_text_layout_,
                                                   NULL};
 
-static const LnvWidgetCallbacks lnv_cb_text_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, lnv_wb_text_fini_, lnv_wb_text_measure_, lnv_wb_text_arrange_,
-    lnv_wb_text_draw_, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_text_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, lnv_wb_text_fini_, lnv_wb_text_measure_, lnv_wb_text_arrange_,
+    lnv_wb_text_draw_, NULL, NULL, NULL, NULL
 };
 
 /* ==== Icon (vector glyph tinted by inherited foreground) ===================================== */
@@ -319,10 +316,9 @@ static void lnv_wb_icon_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     lnv_ui_icon_draw_(self->ui, canvas, v.u.str.ptr, box, fg);
 }
 
-static const LnvWidgetCallbacks lnv_cb_icon_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wb_icon_measure_, NULL,
-    lnv_wb_icon_draw_, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_icon_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, lnv_wb_icon_measure_, NULL,
+    lnv_wb_icon_draw_, NULL, NULL, NULL, NULL
 };
 
 /* ==== Button (text or single child, command, variants, Space/Return activation) ============== */
@@ -497,10 +493,9 @@ static bool lnv_wb_button_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     return false;
 }
 
-static const LnvWidgetCallbacks lnv_cb_button_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wb_button_init_, lnv_wb_button_fini_, lnv_wb_button_measure_,
-    lnv_wb_button_arrange_, lnv_wb_button_draw_, lnv_wb_button_event_, NULL, lnv_wb_button_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_button_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), lnv_wb_button_init_, lnv_wb_button_fini_, lnv_wb_button_measure_,
+    lnv_wb_button_arrange_, lnv_wb_button_draw_, lnv_wb_button_event_, NULL, lnv_wb_button_prop_changed_, NULL
 };
 
 /* ==== Registration Functions (Declared in include/lunivect/ui_widgets.h) ===================== */

@@ -1302,8 +1302,8 @@ static uint32_t lnv_wmb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     return button != LNV_WMB_NONE ? (uint32_t)button + 1u : 0u;
 }
 
-static const LnvWidgetCallbacks lnv_cb_menu_bar_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_menu_bar_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wmb_init_,
     lnv_wmb_fini_,
     lnv_wmb_measure_,
@@ -1316,8 +1316,7 @@ static const LnvWidgetCallbacks lnv_cb_menu_bar_ = {
     lnv_wmb_sem_info_,
     lnv_wmb_sem_action_,
     lnv_wmb_sem_focused_sub_,
-    lnv_wmb_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL
+    lnv_wmb_sem_hit_test_sub_
 };
 
 LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui)

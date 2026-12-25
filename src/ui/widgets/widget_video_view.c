@@ -683,10 +683,9 @@ static void lnv_wvv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 }
 
-static const LnvWidgetCallbacks lnv_cb_video_view_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wvv_init_, lnv_wvv_fini_, lnv_wvv_measure_, NULL,
-    lnv_wvv_draw_, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_video_view_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), lnv_wvv_init_, lnv_wvv_fini_, lnv_wvv_measure_, NULL,
+    lnv_wvv_draw_, NULL, NULL, NULL, NULL
 };
 
 /* ==== Public Registration & Pure-UI Frame / Subtitle API (RFC-0019 §6.2) ===================== */

@@ -105,6 +105,8 @@
 #  include "../../src/ui/ui_drop.c"
 #  include "../../src/ui/ui_drag_draw.c"
 #  include "../../src/ui/ui_date_style.c"
+#  include "../../src/ui/ui_reorder.c"
+#  include "../../src/ui/ui_list_move.c"
 #  include "../../src/ui/widgets/widget_common.c"
 #  include "../../src/ui/widgets/widget_basic.c"
 #  include "../../src/ui/widgets/widget_controls.c"

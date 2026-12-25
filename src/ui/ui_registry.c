@@ -222,6 +222,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"backdropFilter", LNV_PROP_BACKDROP_FILTER},
     {"dropTypes", LNV_PROP_DROP_TYPES},
     {"dropActions", LNV_PROP_DROP_ACTIONS},
+    {"canReorder", LNV_PROP_CAN_REORDER},
+    {"dropPlaces", LNV_PROP_DROP_PLACES},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -450,6 +452,41 @@ static bool lnv_uireg_prop_matches_(const LnvUiPropEntry_ *prev, const LnvProper
     }
     return true;
 }
+
+/* The short tables are the beginning of LnvWidgetCallbacks, member by member: the same place, and (for the compiler to complain
+ * about in the second half) the same type. */
+#define LNV_UIREG_SAME_(type, member)                                                               \
+    typedef char lnv_uireg_##type##member                                                           \
+        [offsetof(type, member) == offsetof(LnvWidgetCallbacks, member) &&                          \
+                 sizeof(0 ? ((type *)0)->member : ((LnvWidgetCallbacks *)0)->member) != 0u          \
+             ? 1                                                                                    \
+             : -1]
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, size);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, init);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, fini);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, measure);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, arrange);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, draw);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, event);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, semantics);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, property_changed);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, hit_test);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, semantic_virtual_children);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, semantic_info);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, semantic_action);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, semantic_focused_sub_id);
+LNV_UIREG_SAME_(LnvUiCallbacksSem_, semantic_hit_test_sub_id);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, size);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, init);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, fini);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, measure);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, arrange);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, draw);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, event);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, semantics);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, property_changed);
+LNV_UIREG_SAME_(LnvUiCallbacksShort_, hit_test);
+#undef LNV_UIREG_SAME_
 
 static void lnv_uireg_merge_callbacks_(LnvWidgetCallbacks *dst, const LnvWidgetCallbacks *base,
                                        const LnvWidgetCallbacks *over)
@@ -896,7 +933,7 @@ void lnv_uireg_destroy_(LnvUi *ui)
 }
 
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
-                                            const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align)
+                                            const void *callbacks, size_t state_size, size_t state_align)
 {
     LnvWidgetClassDesc d;
     LnvResult r;
@@ -904,7 +941,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc 
     r = lnv_ui_enter_(ui, "lnv_ui_register_widget_builtin");
     if (r != LNV_OK) return r;
     d = *meta_desc;
-    d.callbacks = callbacks;
+    d.callbacks = (const LnvWidgetCallbacks *)callbacks; /* read only as far as its `size` */
     d.state_size = state_size;
     d.state_align = state_align;
     r = lnv_uireg_register_internal_(ui, &d, true, false, NULL);

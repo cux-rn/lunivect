@@ -265,9 +265,15 @@ typedef struct LnvDragFinishEventArgs {
 
 `outside` 和 `position` 供面板“拖出去变成新窗口”使用（`T5-UI-07`）。Wayland 上位置未知，新窗口由系统放。
 
+**松开之后、结束之前**（2026-12-25 补）：
+
+- 松开后先再找一次目标，再生成内容，然后 `onDrop`，最后 `onDragFinish`，都在同一次更新里。从生成内容起就来不及取消了：`lnv_ui_cancel_drag` 和 Esc 不起作用，再开始拖动返回 `LNV_ERR_BUSY`。`provide` 期间界面只读；它失败时仍然有 `onDrop`，`result` 是原因，来源不删原件。
+- 别的程序拖来的，内容由平台先取到，再交给 `lnv_ui_drop_input`，所以等待发生在界面之外：目标在此之前收到的是最后一次 `onDragOver`，之后要么 `onDrop`（取不到时 `result` 不是 `LNV_OK`），要么 `onDragLeave`。
+- 在自己的界面里能分清“取消”和“没有人要”：前者 `cancelled` 为真，后者为假、`action` 是 `NONE`。系统拖动分不清（Windows 上松开在不收的地方和按 Esc 都是 `DRAGDROP_S_CANCEL` 或 `DROPEFFECT_NONE`，X11 和 Wayland 只说没有完成），所以没有人收下时一律 `cancelled = true`、`external = false`。来源不要靠这两个标志的区别做事，只看 `remove_source`。
+
 ### 3.4 预览
 
-- **界面内**：直接画 `preview` 指向的活节点，不截图。列表画前 3 行叠在一起，加数字角标。来源行滚走后，列表多保留这几行不回收。右下角的小图标表示复制、移动、链接或不能放。
+- **界面内**：直接画 `preview` 指向的活节点，不截图。列表画被按下的那一行，多行时下面再露出一两张空白卡片的边（各 4 DIP），加数字角标；下面的行只看得见边，所以不生成它们的内容（2026-12-25 改，原来写的是画前 3 行）。这一行由列表的委托另外生成一份，来源行滚走、回收都不影响。右下角的小图标表示复制、移动、链接或不能放。
 - **系统拖动**：开始拖动时 App 就把预览画进一张不超过 256×256 像素的离屏图，异步读回（读回缓冲已有，`gpu.h`）。鼠标到达窗口边缘时通常已经好了；没好就不带图，不等。Wayland、macOS、Windows 都把图交给系统画，X11 用现有的预览窗口。
 - 应用想画自己的样子：把一个不在树里的节点交给 `preview`。
 - 预览按布局的大小画，不带节点自己和外层的 `transform`。这样框、抓住的位置、数量角标和交给系统的图用的是同一个大小。
@@ -323,6 +329,8 @@ static void on_card_drag(LnvUi *ui, LnvUiEvent *e, void *user)
 | `onDragFinish` | 来源 | 结束，恰好一次 |
 
 只写 `dropTypes` 和 `onDrop` 就够用：类型对得上就接受，动作按修饰键。要按位置改变主意，才写 `onDragOver`。
+
+**没有人处理 `onDrop` 的目标**（2026-12-25 补）照样参加找目标，也会高亮，但放下去等于没有收下：`action` 是 `NONE`，来源不删原件。`.lnvl` 里写的名字没有登记、命令不存在或停用时一样。
 
 ```c
 /** Where in a control something is dropped. @stability experimental */
@@ -399,7 +407,7 @@ LNV_API LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char
 
 1. 从鼠标下最深的节点往上找，跳过没有 `dropTypes` 的、被禁用的。类型对得上就问 `onDragOver`；拒绝就继续往上。命中测试和指针事件是同一套，弹出层、模态对话框的遮挡规则不变。
 2. `local_type` 参加匹配时排在所有类型前面：同一程序内优先给对象，不经过序列化。
-3. 目标变了，先发旧目标的 `onDragLeave`，再发新目标的带 `ENTERED` 的 `onDragOver`。
+3. 目标变了，先发旧目标的 `onDragLeave`，再发新目标的带 `ENTERED` 的 `onDragOver`。例外（2026-12-25 补）：指针从外层目标走进它里面的另一个目标时，要先问里面的收不收，才知道外层要不要离开，所以里面的 `onDragOver` 在前，外层的 `onDragLeave` 在后；里面的拒绝，外层就不离开。
 4. 界面在静止的鼠标下变了（滚动、展开、数据变化），下一帧重新找一次。每帧最多一次；松开之前再找一次，保证 `onDrop` 和最后显示的一致。
 5. **不能放进自己里面**，否则新的一份会随原件一起被删掉。目标在被拖的东西里面时，当作不存在，外层的照常问。被拖的东西是：
    - `preview` 在树里，并且在来源里面，或者来源在它里面（拖把手、预览是整张卡片）：就是 `preview`；
@@ -462,7 +470,7 @@ static void on_folder_drop(LnvUi *ui, LnvUiEvent *e, void *user)
 | `ListView`（含网格）、`TableView`、`TreeView`、`TabView` | `canReorder`：Bool，行（标签）可以在自己里面换位置 | false |
 | 前三个 | `dropPlaces`：`before`、`on`、`both` | 列表、表格 `before`，树 `both` |
 
-`canReorder = true` 后，列表自己会拖起选中的行、画插入线、滚动、处理键盘，最后给应用一个 `onDrop`，`items->list` 就是它自己。应用没有另外给内容时，这种拖动只允许 `MOVE`，也不离开窗口。**框架不改应用的数据**：行在应用的模型里，只有应用能移动。`both` 时一行的上下各四分之一是“之间”，中间一半是“之上”。
+`canReorder = true` 后，列表自己会拖起选中的行、画插入线、滚动、处理键盘，最后给应用一个 `onDrop`，`items->list` 就是它自己。应用没有另外给内容时，这种拖动只允许 `MOVE`，也不离开窗口。**框架不改应用的数据**：行在应用的模型里，只有应用能移动。没有 `onDrop` 就什么也不会动。`both` 时一行的上下各四分之一是“之间”，中间一半是“之上”。
 
 跨控件不需要另外的开关：来源列表的 `onDragPrepare` 里给出内容，目标列表写 `dropTypes`。同时要重排和拖出去，就两样都写；列表会把 `items` 补上。
 
@@ -485,9 +493,13 @@ LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t co
 /**
  * Move the selected rows by `steps` places (negative: up), exactly as a drop would: the list gets onDrop. For buttons
  * and menu items "move up / move down", which users who cannot drag need. TabView: the selected tab.
+ * In a list with selectionMode "none" it moves the row that has the focus. Rows that are not next to each other come
+ * together first.
  * @thread owner-thread
- * @return LNV_OK (also at the end, where nothing moves), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_PRECONDITION (canReorder is off), LNV_ERR_BUSY (a drag is running), LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK (also at the end, where nothing moves, and without a row to move), LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_STALE_HANDLE (also if the application destroyed `list` in something that this called),
+ *         LNV_ERR_PRECONDITION (canReorder is off, drag and drop is not enabled, or the UI can only be read now),
+ *         LNV_ERR_BUSY (a drag is running), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `ui`.
  * @stability experimental
  */
@@ -533,6 +545,18 @@ static void on_queue_drop(LnvUi *ui, LnvUiEvent *e, void *user)
 - **树**：拖一个节点就是拖整棵子树，所以同时选中的下级不重复列出。不能放进自己或自己的下级，不用应用检查。放在展开的节点下边缘是“成为第一个孩子”；放在一组最后一行的下边缘时，鼠标越靠左，层级越高。
 - **标签**：`TabView` 在自己的标签栏里换位置，拖动的标签跟着鼠标，别的标签让开。拖到另一组、拖出去成为窗口是 `DockSpace` 的事（`T5-UI-07`），它用本文的机制：`local_type` 加 `outside`。
 - 网格里“之间”按阅读顺序算，插入线是竖的。
+
+2026-12-25 补（实现第 3 个 PR 时定的）：
+
+- **自己的行在自己的列表里没有类型**：`type` 是 `""`，`data` 是 NULL，`data_size`、`file_count` 是 0，要移动什么看 `items->list` 和 `items->ranges`。应用在 `onDragPrepare` 里另外给了内容也一样。确实要那份内容的，在 `onDragOver` 里用 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_MOVE, "类型")` 点名。
+- **自己的行在自己的列表里只有 `MOVE`**，不看修饰键、来源的 `allowed` 和自己的 `dropActions`。
+- **最后一行之后的空白**算“最后一行后面”：`before`、`both` 时是 `BEFORE`、`index` 等于行数，插入线在末尾。横向列表、网格同理。`CONTROL` 只在列表是空的，或者 `dropPlaces = "on"` 时出现。
+- **不能放到自己身上**：`on`、`both` 时被拖的行不是目标。`both` 时在它的中间算“之间”。
+- **按下已选中的行，松开时才变单选**，对所有能多选的列表和表格都这样，和有没有打开 `canReorder` 无关。
+- **拖动中被删掉的行**从这次拖动里去掉，一行都不剩才取消。`RESET` 之后用键找回，找不到的同样去掉；一次拖动超过 4096 行、或者模型没有键时不记键，`RESET` 就取消。换模型一律取消。模型在被问到键的时候改变也算在内：问几次都在变，就当作不知道。
+- **按下之后、开始拖动之前行变了**：拖的还是按下的那一行，它已经被删掉就不开始。模型每次被问到键都在改变，问不清选中了哪些行时，只拖按下的那一行。
+- **行变淡**：被拖的行带 `LNV_STATE_DRAGGED`，按 `drag.sourceOpacity` 画淡；滚进来的新行也一样。
+- 内置的列表和表格不经过下面两个回调，用内部的一张函数表：区间要直接借用选择集，预览要请委托生成，这两样回调给不了。没有打开拖放的程序不会链接进这张表。
 
 自定义的列表控件也能用同一套：
 
@@ -851,6 +875,12 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 
 - `canReorder` 的列表：**Alt+↑ / Alt+↓** 移动选中的行；网格和横向列表另有 Alt+← / →；树的 Alt+← / → 改层级（成为上一个兄弟的孩子，或提升一级）；`TabView` 用 Alt+← / →，和 `TableView` 列头现在的键一致。连续多选分散的行时，第一次先合拢成一块。
 - 键盘、`lnv_ui_move_selected`、读屏动作、鼠标都走同一条路，应用只写一个 `onDrop`。
+- 2026-12-25 补：
+  - 键盘、读屏和 `lnv_ui_move_selected` 先发一次 `onDragOver`（带 `ENTERED`，`mods` 是 0），应用同意才发 `onDrop`，拒绝就发 `onDragLeave`；`onDragOver` 里改了动作的按改后的做。不发 `onDragPrepare`、`onDragFinish`：没有拖动，也不用问来源。
+  - 分散的行第一次只合拢，不再多走一步：向上靠最前一行，向下靠最后一行。已经在头上或末尾时什么也不发。
+  - `selectionMode = "none"` 的列表移动键盘焦点所在的行；没有焦点行时 `lnv_ui_move_selected` 返回 `LNV_OK`，什么也不做。
+  - 从右到左的网格里，Alt+← 往后，Alt+→ 往前，和方向键一致。
+  - **没有调用过 `lnv_app_enable_drag_drop` 或 `lnv_ui_enable_drag_drop` 时**，这些键和读屏动作都没有，`lnv_ui_move_selected` 返回 `LNV_ERR_PRECONDITION`。`canReorder = true` 而没有打开，第一次按下行或 Alt+方向键时记一条警告，写明要调用哪个函数，每个 `LnvUi` 只记一次。
 - 菜单项或按钮“上移、下移”用 `lnv_ui_move_selected`，这是满足 2.5.7 的最简单写法，指南里给例子。
 - 跨控件、跨程序：剪切和粘贴。应用把两边都接到 `LnvDataOffer`，拖放和剪贴板共用一个 `provide`。
 - **不做**“按空格提起、方向键选目标、回车放下”的模式：要在所有目标之间定义顺序，用户也很少知道有它。
@@ -858,7 +888,7 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 ### 8.3 读屏
 
 - 两个新的语义动作 `LNV_SEM_ACTION_MOVE_BACKWARD`（`0x800`）、`LNV_SEM_ACTION_MOVE_FORWARD`（`0x1000`），`canReorder` 的行和标签带上它们，效果同 Alt+方向键。
-- 用现有的 `lnv_ui_semantic_announce` 播报（`LNV_LIVE_POLITE`）：移动后的位置、放下的结果、取消。新增 4 条内置文字（`LNV_UI_STR_*` 8–11，可以翻译）：`"Moved to {0} of {1}"`、`"Dropped {0} items"`、`"Cannot drop here"`、`"Drag cancelled"`。鼠标拖动时只播报结果，不逐行播报。
+- 用现有的 `lnv_ui_semantic_announce` 播报（`LNV_LIVE_POLITE`）：移动后的位置、放下的结果、取消。新增 4 条内置文字（`LNV_UI_STR_*` 8–11，可以翻译）：`"Moved to {0} of {1}"`、`"Dropped {0} items"`、`"Cannot drop here"`、`"Drag cancelled"`。鼠标拖动时只播报结果，不逐行播报。名字是 `LNV_UI_STR_DRAG_MOVED`、`_DRAG_DROPPED`、`_DRAG_REFUSED`、`_DRAG_CANCELLED`。`"Moved to {0} of {1}"` 里 {0} 是移动之后第一行的位置（从 1 数），{1} 是总行数；换位置（鼠标、键盘、读屏）都用这一条，放到别处用 `"Dropped {0} items"`（2026-12-25 补）。
 - [UIA 的 Drag / DropTarget 模式](https://learn.microsoft.com/en-us/windows/win32/winauto/ui-automation-support-for-drag-and-drop)第一版不做：它只描述状态，不能替用户完成拖动。
 
 ### 8.4 文字框
@@ -951,6 +981,18 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 
 **第 2 个 PR 的实测**（x64、MSVC Release）：没有打开的程序多 1.2 KB（`player-demo`）和 0.8 KB（`hello-ui`），界面内拖动 36 KB，都超出预算。前者主要是 42 张内置控件的回调表各多两个指针（672 字节）和属性、事件的登记，代码只多 0.2 KB。后者是估低了：交给宿主、接收系统拖动和内容打包没有算进去，行数是估计的约三倍。上面的合计相应要加约 24 KB。只有按钮的小程序打开之后一共多 43.5 KB，其中约 14 KB 是预览用到的现有绘图代码。
 
+**第 3 个 PR 的实测**（2026-12-25，和它之前比）：
+
+| | 预算 | 实测 |
+|---|---|---|
+| 没有打开的程序（`hello-ui`） | 1 KB | 1.2 KB。新代码是 3.7 KB：列表 1.3、表格 0.9（松开时才变单选，没有键时选择跟着行走）、事件 0.6、两个属性的登记 0.4 等；同时把内置控件的回调表在空的地方截断，省下 2.5 KB |
+| 打开之后，已经自己用 `lnv_ui_start_drag` 的程序 | 10 KB | 约 26 KB：`ui_reorder.c` 13.2，列表 4.0，表格 3.5，多行预览 1.9，会话 1.4，播报 0.6，其余是展开信息和小处 |
+| 打开之后，没有用过 `lnv_ui_start_drag` 的程序 | — | 31 KB：列表自己会开始拖动，所以上一行之外再带进内容打包和 `lnv_ui_start_drag` |
+
+打开之后超出的原因：预算只算了插入线、多选、键盘和播报。实际最大的几块是应用在回调里改数据时跟着走（区间、落点、按键找回、重问）、落点的几何（网格、横向、从右到左、`both`）、请委托生成预览的行并在各种时候收回。这些是 §5.3 要求的行为，没有为体积去掉检查。只用列表的程序也会带进表格的那 3.5 KB，反过来一样；要省掉就得把函数表挂在控件类上，那样没有打开的程序会多 7 KB。
+
+速度（Release，1000 万行选中 500 万）：列表自己处理一次 `lnv_ui_move_selected` 0.007 ms，拖动中每帧 0.012 ms。`lnv_list_move_items` 搬动 1000 万个 4 字节元素的真实数组是 1～4 ms（平均 2 ms），全是内存复制（20 MB），这一项超过 1 ms，列表的部分没有。
+
 运行时：没有拖动时每个指针事件多一次指针判断；拖动时每帧三次命中测试（边缘滚动一次，更新之前和布局之后各找一次目标），同一帧里移动几次都一样；不分配内存（会话、参数和预览行在开始时分配好）。
 
 ## 13. 与 Qt 对照
@@ -998,8 +1040,8 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 | PR | 内容 | 另外的完成标准 |
 |---|---|---|
 | 2 | `core/transfer.h`；界面内拖动：§3、§4、§8.1 的长按、状态和主题 | 没有打开时 `player-demo` 增加不超过 0.5 KB；现有手势测试不改就通过 |
-| 3 | `ListView`、`TableView`：§5、§8.2、§8.3 | 播放器示例的队列可以重排；1000 万行时一次移动不超过 1 ms；§14 的“来源行滚出并被回收”有用例；“不能放进自己”（§4.2 第 5 条）改用 `drag_items` 给出的行，树连同下级 |
-| 4 | `TreeView`、`TabView` | 同一套测试用例跑四种控件 |
+| 3 | `ListView`、`TableView`：§5、§8.2、§8.3 | 播放器示例的队列可以重排；1000 万行时一次移动不超过 1 ms（列表的部分，§12）；§14 的“来源行滚出并被回收”有用例；“不能放进自己”（§4.2 第 5 条）改用拖动给出的行 |
+| 4 | `TreeView`、`TabView` | 同一套测试用例跑四种控件；树的“不能放进自己”连同下级 |
 | 1 | Windows 的延迟剪贴板、`flush`、不等待的读取；`CF_HDROP`、`HTML Format`；宿主后端 | 慢的提供者存在时，界面线程最长停顿不超过 16 ms；`KI-185` 关闭 |
 | 5 | Windows：接收、交给系统、拖动期间出帧、优化的移动 | 先做 §16.2 第 1 项；文件管理器互拖人工验收 |
 | 6 | X11 的接收和剪贴板 | §1 的两个剪贴板问题有回归测试 |

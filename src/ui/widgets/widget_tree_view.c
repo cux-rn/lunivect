@@ -1868,13 +1868,12 @@ LnvResult lnv_tree_view_get_selected(const LnvUi *ui, LnvNode tree_view,
 
 /* ==== Registration =========================================================================== */
 
-static const LnvWidgetCallbacks lnv_cb_tree_view_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_tree_view_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wtv_init_, lnv_wtv_fini_, lnv_wtv_measure_, lnv_wtv_arrange_, lnv_wtv_draw_,
     lnv_wtv_event_, lnv_wtv_semantics_, NULL, NULL,
     lnv_wtv_sem_virtual_children_, lnv_wtv_sem_info_, lnv_wtv_sem_action_,
-    lnv_wtv_sem_focused_sub_, lnv_wtv_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wtv_sem_focused_sub_, lnv_wtv_sem_hit_test_sub_
 };
 
 static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, NULL, NULL,

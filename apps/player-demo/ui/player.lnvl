@@ -72,6 +72,8 @@
                 selectionMode = "single";
                 onItemActivate = "onTrackActivate";
                 onSelectionChange = "onTrackSelect";
+                canReorder = bind "lib.filtered == lib.total"; -- the places of all tracks, not of those that a search finds
+                onDrop = "onTracksMoved";
             };
         };
 

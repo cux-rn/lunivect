@@ -150,8 +150,10 @@ typedef struct LnvDragFinishEventArgs {
 
 /** Where in a control something is dropped. @stability experimental */
 typedef uint32_t LnvDropWhere;
-#define LNV_DROP_CONTROL 0u                /* the control as a whole; also a list without rows below the pointer */
-#define LNV_DROP_BEFORE  1u                /* between rows: in front of row `index`; index == row count: at the end */
+#define LNV_DROP_CONTROL 0u                /* the control as a whole; also a list without rows, and with dropPlaces = "on"
+                                            * the space behind the last row or tile */
+#define LNV_DROP_BEFORE  1u                /* between rows: in front of row `index`; index == row count: at the end, also in
+                                            * the space behind the last row or tile */
 #define LNV_DROP_ON      2u                /* on row `index` */
 
 /** @stability experimental */
@@ -180,7 +182,9 @@ typedef struct LnvDragOverEventArgs {
     LnvDragAction proposed;                /* one of them: from the modifier keys, else the default */
     LnvKeyMods mods;
     LnvDropPlace place;
-    const char *type;                      /* the type that will be delivered: the first match in dropTypes */
+    const char *type;                      /* the type that will be delivered: the first match in dropTypes. "" for rows that
+                                            * change places in their own list (canReorder): there is no type, see
+                                            * items->list. */
     const char *const *types;              /* everything on offer, without local_type */
     uint32_t type_count;
     bool external;                         /* comes from another program */
@@ -196,7 +200,8 @@ typedef struct LnvDropEventArgs {
     LnvDragAction action;
     LnvKeyMods mods;
     LnvDropPlace place;
-    const char *type;
+    const char *type;                      /* as in onDragOver; "": rows change places in their own list, without data and
+                                            * files: see items->list */
     const uint8_t *data;                   /* the content; NULL for `local_type` */
     size_t data_size;
     const char *const *files;              /* "text/uri-list": the local files in it, absolute UTF-8 paths */
@@ -224,6 +229,38 @@ typedef struct LnvDropEventArgs {
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type);
+
+/* ==== Rows that change places ================================================================ */
+
+/**
+ * Move rows of an array the way a drop asks for, and report every step so that lists keep selection and position.
+ * `to_index` counts rows before the move, as LnvDropPlace does. With more than 16 ranges the array is rebuilt in
+ * one go and reported as LNV_LIST_CHANGE_RESET.
+ * `changed` is called when the array is as the report says, and must not change the array or its size itself. Pass on to the
+ * lists what they have subscribed with.
+ * @thread any-thread (the thread that owns the model)
+ * @return LNV_OK (also when nothing changes), LNV_ERR_INVALID_ARGUMENT (ranges not ascending or outside `count`),
+ *         LNV_ERR_OUT_OF_MEMORY (nothing was moved), LNV_ERR_OVERFLOW.
+ * @ownership Borrows all arguments; `allocator` NULL = default, used for a temporary copy.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count, const LnvListRange *ranges, uint32_t range_count,
+                                      uint32_t to_index, LnvListModelChangedFn changed, void *changed_user,
+                                      const LnvAllocator *allocator);
+
+/**
+ * Move the selected rows by `steps` places (negative: up), exactly as a drop would: the list gets onDragOver and onDrop. For
+ * buttons and menu items "move up / move down", which users who cannot drag need. In a list with selectionMode "none" it
+ * moves the row that has the focus. Rows that are not next to each other come together first.
+ * @thread owner-thread
+ * @return LNV_OK (also at the end, where nothing moves, and without a row to move), LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_STALE_HANDLE (also if the application destroyed `list` in something that this called),
+ *         LNV_ERR_PRECONDITION (canReorder is off, drag and drop is not enabled, or the UI can only be read now),
+ *         LNV_ERR_BUSY (a drag is running), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps);
 
 /* ==== Turning it on, and the connection to the system ======================================== */
 
