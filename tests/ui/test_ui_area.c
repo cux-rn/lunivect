@@ -109,7 +109,7 @@ static void ar_arrange_(const LnvWidgetSelf *self, LnvRect box)
     for (i = 0; i < 8; ++i) { /* until the width that the text was laid out in is the one that there is */
         const float w = i == 0 ? c.area.w : y->view.w;
         if (y->aspect > 0.0) c.height = y->aspect * (double)w;
-        if (y->letters > 0.0) c.height = ceil(y->letters / (double)w) * (double)AR_ROW;
+        if (y->letters > 0.0) c.height = ceil(y->letters / fmax((double)w, 1.0)) * (double)AR_ROW;
         y->sets++;
         LNV_CHECK_OK(lnv_scroll_area_set_content(self->ui, self->node, &c, &y->view));
         if (!(y->letters > 0.0 || y->aspect > 0.0) || y->view.w == w) break;
@@ -2372,6 +2372,131 @@ static void test_area_out_of_memory(void)
     ar_close_(&g);
 }
 
+/* ==== Anything at all ======================================================================== */
+
+#ifndef AR_SEEDS
+#define AR_SEEDS 24
+#endif
+
+static uint32_t g_ar_seed;
+
+static uint32_t ar_rnd_(uint32_t below)
+{
+    g_ar_seed = g_ar_seed * 1664525u + 1013904223u;
+    return (g_ar_seed >> 8) % below;
+}
+
+static double ar_some_(double height)
+{
+    switch (ar_rnd_(8u)) {
+    case 0: return NAN;
+    case 1: return INFINITY;
+    case 2: return -INFINITY;
+    case 3: return height;
+    case 4: return height * 0.5;
+    case 5: return 0.0;
+    default: return (double)ar_rnd_(3000u) - 700.0;
+    }
+}
+
+static bool ar_sound_(const ArRig_ *g, int seed, int step)
+{
+    const LnvScrollState s = ar_state_(g);
+    const double scale = (double)lnv_ui_effective_content_scale_(g->ui, g->node); /* that of the last frame */
+    int64_t deadline = INT64_MAX;
+    const LnvVec2 over = lnv_uiscroll_over_(g->ui, g->node);
+    bool ok = isfinite(s.x) && isfinite(s.y) && s.min_x <= s.max_x && s.min_y <= s.max_y && s.pos_x >= s.min_x && s.pos_x <= s.max_x &&
+              s.pos_y >= s.min_y && s.pos_y <= s.max_y && s.view.w >= 0.0f && s.view.h >= 0.0f;
+    ok = ok && fabs(s.x * scale - floor(s.x * scale + 0.5)) < 0.01 && fabs(s.y * scale - floor(s.y * scale + 0.5)) < 0.01;
+    ok = ok && (lnv_ui_needs_frame(g->ui, &deadline) || g->ui->pointers[0].active || g->ui->pointers[1].active || (over.x == 0.0f && over.y == 0.0f));
+    if (!ok) {
+        printf("seed %d, step %d: at %f %f in %f %f .. %f %f, position %f %f, over %f %f\n", seed, step, s.x, s.y, s.min_x, s.min_y, s.max_x,
+               s.max_y, s.pos_x, s.pos_y, (double)over.x, (double)over.y);
+        LNV_CHECK(false);
+    }
+    return ok;
+}
+
+/* Whatever happens in whatever order: it is where it can be, on whole pixels, it comes to rest, and nothing is left behind. */
+static void test_area_anything(void)
+{
+    static const float scales[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+    static ArRig_ g;
+    int seed, step;
+    for (seed = 1; seed <= AR_SEEDS; ++seed) {
+        bool finger = false, mouse = false, ok = true;
+        LnvNode child = {0u};
+        g_ar_seed = (uint32_t)seed * 7919u;
+        LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+        ar_area_(&g, ar_rnd_(2u) != 0u ? g.kid : g.area, 200.0f, 200.0f, 1000.0, 1000.0);
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, ar_rnd_(3u)));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TEXT_FIELD, &child));
+        LNV_CHECK_OK(lnv_node_append(g.ui, g.node, child));
+        g.says.child = child;
+        g.says.child_rect = lnv_rect(50.0f, 700.0f, 60.0f, 30.0f);
+        for (step = 0; step < 400 && ok; ++step) {
+            const float x = (float)ar_rnd_(300u), y = (float)ar_rnd_(300u);
+            const double at_x = ar_some_(g.says.c.width), at_y = ar_some_(g.says.c.height);
+            LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+            LnvValue v;
+            switch (ar_rnd_(28u)) {
+            case 0: ar_wheel_(&g, x, y, 0.0f, (float)ar_rnd_(9u) - 4.0f, 0u, ar_rnd_(4u) == 0u ? LNV_MOD_SHIFT : 0u); break;
+            case 1: ar_wheel_(&g, x, y, (float)ar_rnd_(99u) - 49.0f, (float)ar_rnd_(99u) - 49.3f, LNV_WHEEL_PRECISE, 0u); break;
+            case 2: case 3:
+                ar_push_(&g, finger ? AR_UP : AR_DOWN, LNV_POINTER_TOUCH, x, y, 0u, g.t);
+                finger = !finger;
+                break;
+            case 4: case 5: case 6: case 7:
+                if (finger) ar_push_(&g, AR_MOVE, LNV_POINTER_TOUCH, x, y, 0u, g.t);
+                if (mouse) ar_push_(&g, AR_MOVE, LNV_POINTER_MOUSE, y, x, 0u, g.t);
+                break;
+            case 8: case 9:
+                ar_push_(&g, mouse ? AR_UP : AR_DOWN, LNV_POINTER_MOUSE, ar_rnd_(2u) != 0u ? 196.0f : x, y, 0u, g.t);
+                mouse = !mouse;
+                break;
+            case 10: g.says.c.height = ar_rnd_(4u) == 0u ? 1e13 : (double)ar_rnd_(3000u); ar_dirty_(&g); break;
+            case 11: g.says.c.width = (double)ar_rnd_(3000u); ar_dirty_(&g); break;
+            case 12: g.says.c.x = (double)ar_rnd_(500u) - 300.0; g.says.c.y = (double)ar_rnd_(5000u) / 7.0 - 300.0; ar_dirty_(&g); break;
+            case 13: g.says.c.flags = ar_rnd_(8u); ar_dirty_(&g); break;
+            case 14: LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, at_x, at_y, ar_rnd_(2u) != 0u)); break;
+            case 15: LNV_CHECK_OK(lnv_scroll_area_reveal(g.ui, g.node, at_x, at_y, (double)ar_rnd_(400u), (double)ar_rnd_(400u), ar_rnd_(4u), ar_rnd_(2u) != 0u)); break;
+            case 16: ar_size_(&g, g.node, (float)ar_rnd_(250u), (float)ar_rnd_(250u)); break;
+            case 17: LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, ar_rnd_(3u))); break;
+            case 18: LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, ar_rnd_(3u))); break;
+            case 19: LNV_CHECK_OK(ar_thickness_(&g, g.node, LNV_PROP_CONTENT_INSETS, lnv_thickness((float)ar_rnd_(2u) * 7.3f, (float)ar_rnd_(60u), (float)ar_rnd_(2u) * 20.0f, 0.0f))); break;
+            case 20: g.scale = scales[ar_rnd_(5u)]; break;
+            case 21: lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(g.ui), ar_rnd_(3u) == 0u); break;
+            case 22: LNV_CHECK_OK(lnv_node_scroll_into_view(g.ui, child, ar_rnd_(2u) != 0u)); break;
+            case 23: g.says.follow = !g.says.follow; g.says.top = (float)ar_rnd_(40u); break;
+            case 24:
+                if (ar_rnd_(2u) != 0u) LNV_CHECK_OK(lnv_node_focus(g.ui, child, LNV_FOCUS_PROGRAM));
+                in.ime.bottom = (float)ar_rnd_(200u);
+                in.ime_visible = ar_rnd_(2u) != 0u;
+                LNV_CHECK_OK(lnv_ui_set_safe_insets(g.ui, &in));
+                break;
+            case 25:
+                memset(&v, 0, sizeof(v));
+                v.type = LNV_VALUE_POINT;
+                v.u.vec2 = lnv_vec2((float)ar_rnd_(120u) - 10.0f, (float)ar_rnd_(120u) - 10.0f);
+                (void)lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(g.node), LNV_SEM_ACTION_SCROLL, &v);
+                break;
+            case 26: g.says.touch_drag = ar_rnd_(4u); break;
+            default: g.says.letters = ar_rnd_(3u) == 0u ? (double)ar_rnd_(20000u) : 0.0; ar_dirty_(&g); break;
+            }
+            ok = ar_sound_(&g, seed, step);
+            if (ar_rnd_(3u) != 0u) ar_frame_(&g, (int64_t)ar_rnd_(40u) * AR_MS);
+            ok = ok && ar_sound_(&g, seed, step);
+        }
+        if (finger) ar_push_(&g, AR_UP, LNV_POINTER_TOUCH, 10.0f, 10.0f, 0u, g.t);
+        if (mouse) ar_push_(&g, AR_UP, LNV_POINTER_MOUSE, 290.0f, 290.0f, 0u, g.t);
+        ar_frame_(&g, AR_FRAME);
+        LNV_CHECK(ar_settle_(&g) < 1000);
+        (void)ar_sound_(&g, seed, step);
+        ar_close_(&g);
+        if (!ok) break;
+    }
+}
+
 LNV_TEST_SUITE(ui_area) = {
     {"ui.area.wheel_like_a_list", test_area_wheel_like_a_list},
     {"ui.area.bar_like_a_list", test_area_bar_like_a_list},
@@ -2402,5 +2527,6 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.when", test_area_when},
     {"ui.area.arguments", test_area_arguments},
     {"ui.area.out_of_memory", test_area_out_of_memory},
+    {"ui.area.anything", test_area_anything},
 };
 LNV_TEST_SUITE_COUNT(ui_area);

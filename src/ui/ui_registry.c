@@ -717,6 +717,7 @@ static LnvResult lnv_uireg_add_class_(LnvUi *ui, const LnvMetaClassDesc_ *desc, 
     /* Register properties. */
     for (i = 0u; i < desc->property_count; ++i) {
         const LnvPropertyDesc *pd = &desc->properties[i];
+        LnvPropertyDesc filled; /* `pd` may point to it to the end */
         const LnvUiPropEntry_ *prev = lnv_uireg_prop_by_name_(ui, pd->name);
         LnvPropId pid;
         if (prev != NULL) {
@@ -735,7 +736,6 @@ static LnvResult lnv_uireg_add_class_(LnvUi *ui, const LnvMetaClassDesc_ *desc, 
             pid = prev->id;
         } else {
             LnvUiPropEntry_ pe;
-            LnvPropertyDesc filled;
             uint32_t k;
             memset(&pe, 0, sizeof(pe));
             if (fill != NULL) {
