@@ -5792,6 +5792,42 @@ static void test_start_while_the_list_starts(void)
     rl_close(&f);
 }
 
+/* A handler of onDragOver makes the model begin anew, and then the rows come in or go one by one: nobody knows the place any more, and
+ * it does not come back when others are counted. */
+static void rl_do_begin_anew(RlUi *f)
+{
+    rl_reverse(&f->model); /* RESET */
+    rl_insert(&f->model, 0u, 40u);
+    rl_insert(&f->model, 0u, 41u);
+}
+
+static void rl_do_begin_anew_with_less(RlUi *f)
+{
+    rl_reverse(&f->model);
+    rl_remove(&f->model, 0u, 2u);
+}
+
+static void test_place_is_lost_for_good(void)
+{
+    static const RlHook hooks[2] = { rl_do_begin_anew, rl_do_begin_anew_with_less };
+    int kind, how;
+    for (kind = 0; kind < RL_KINDS; ++kind) {
+        for (how = 0; how < 2; ++how) {
+            RlUi f;
+            if (!rl_open(&f, (RlKind)kind, 8u)) return;
+            rl_lift(&f, 5u);
+            rl_to(&f, rl_at(&f, 3u, 0.1f));
+            LNV_CHECK(rl_dragging(&f));
+            f.hook[RL_IN_OVER] = hooks[how];
+            rl_up(&f, rl_at(&f, 2u, 0.1f)); /* asked once more, and dropped at once */
+            LNV_CHECK(f.hook[RL_IN_OVER] == NULL);
+            LNV_CHECK_EQ_U64(f.drops, 0u);
+            LNV_CHECK_EQ_U64(f.finishes, 1u);
+            rl_close(&f);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.move_items_random", test_move_items_random},
     {"ui.reorder.move_items_far_apart", test_move_items_far_apart},
@@ -5888,5 +5924,6 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.release_of_several", test_release_of_several},
     {"ui.reorder.beside_the_bar", test_beside_the_bar},
     {"ui.reorder.no_delegate_while_cells_come_back", test_no_delegate_while_cells_come_back},
+    {"ui.reorder.place_is_lost_for_good", test_place_is_lost_for_good},
 };
 LNV_TEST_SUITE_COUNT(ui_reorder);

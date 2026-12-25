@@ -950,7 +950,7 @@ void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
 static void lnv_uidrag_follow_place_(LnvUiDropAsk_ *e, const LnvListChange *c)
 {
     LnvDropPlace *at = &e->place;
-    if (at->where == LNV_DROP_CONTROL) return;
+    if (at->where == LNV_DROP_CONTROL || at->index == LNV_LIST_NO_INDEX) return; /* not known, and it stays so */
     if (c != NULL && c->kind == LNV_LIST_CHANGE_INSERT) {
         if (at->index >= c->index) at->index += c->count;
     } else if (c != NULL && c->kind == LNV_LIST_CHANGE_MOVE) {
