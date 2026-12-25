@@ -228,7 +228,7 @@ if (r != LNV_OK && r != LNV_ERR_NOT_FOUND) printf("something is left: %s\n", lnv
 
 - 默认什么也不覆盖，要覆盖就给 `LNV_FS_REPLACE`。文件夹永远不会被盖掉。
 - 用户的文档给 `LNV_FS_REPLACE | LNV_FS_FOLLOW_LINKS`；口令、令牌这类文件加上 `LNV_FS_PRIVATE`（POSIX 上只有自己能读）。
-- `lnv_fs_remove` 直接删除，不进回收站；只删文件、链接和空文件夹。
+- `lnv_fs_remove` 直接删除；只删文件、链接和空文件夹。用户自己的文件先用 `lnv_move_to_trash`（§1.11）。
 - `lnv_fs_copy_file` 复制内容、修改时间和权限，Windows 上还有属性和附加的数据流。要显示进度或者能取消，就用 `lnv_file_copy_desc_default()` 填一份 `LnvFileCopyDesc`，给出 `progress`；它返回 `false` 就取消，不留下半个文件。
 - `lnv_fs_remove_tree` 会删掉整个文件夹，只用在应用自己的缓存、临时文件上，路径不要来自用户或文件内容。它能删多少删多少，返回第一个错误；根目录和以 `.`、`..` 结尾的路径一律拒绝。
 - `lnv_fs_disk_space` 查还剩多少空间，`lnv_fs_current_dir` 取当前文件夹。空间只能用来提前提醒：写的时候仍然可能不够，要看 `lnv_fs_write_all` 的结果。
@@ -286,3 +286,36 @@ printf("%s\n", type != NULL ? type : "unknown");
 内容和名字不一致时听内容的：叫 `photo.png` 的 JPEG 是 `image/jpeg`。结果只是提示，读文件的代码仍然要检查每一个字节。
 
 下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。
+
+## 1.11 常用文件夹与回收站
+
+`lunivect/folders.h`（在 `Lunivect::Platform` 里）说出设置、数据、缓存该放在哪，用户的桌面、下载、音乐在哪，还能把文件移到回收站。
+
+```c
+const char *app_id = "com.example.player";      /* the same as for lnv_single_instance_acquire; do not change it later */
+LnvPlatform *platform = NULL;                   /* the one of your application; only Android looks at it */
+const char *song = "/music/old.flac";
+LnvStrBuf path;
+LnvResult r;
+lnv_strbuf_init(&path, NULL);
+/* The folder of this application. It may not be there yet. */
+r = lnv_folder_path(platform, LNV_FOLDER_CONFIG, app_id, &path);
+if (r == LNV_OK) r = lnv_fs_make_dir(lnv_strbuf_cstr(&path), LNV_FS_PARENTS | LNV_FS_PRIVATE);
+if (r == LNV_OK) r = lnv_file_path_append(&path, LNV_STR("settings.json"));
+if (r == LNV_OK) printf("settings: %s\n", lnv_strbuf_cstr(&path));
+
+/* Where a dialog for files should begin. Not everybody has such a folder. */
+if (lnv_folder_path(platform, LNV_FOLDER_MUSIC, NULL, &path) == LNV_OK) puts(lnv_strbuf_cstr(&path));
+
+/* The user has pressed "Delete". */
+r = lnv_move_to_trash(song);
+if (r == LNV_ERR_UNSUPPORTED) printf("no trash for this file; ask, and only then call lnv_fs_remove\n");
+else if (r != LNV_OK) printf("nothing has happened: %s\n", lnv_result_name(r));
+lnv_strbuf_destroy(&path);
+```
+
+- `lnv_folder_path` 只给出路径，不新建文件夹。`CONFIG`、`DATA`、`CACHE` 要 `app_id`，路径里已经带上它；`app_id` 只能有字母、数字、`.`、`_`、`-`，不能以 `.` 结尾，也不能是 Windows 的保留名（`con`、`com1.player`），在哪个系统上都一样。
+- `CACHE` 里的东西系统或用户随时可能清掉。`PROGRAM` 是程序所在的文件夹，macOS 的 `.app` 里是 `Resources`：自带的资源从那里找，不要往里写。
+- 桌面、下载、音乐可能没有（`LNV_ERR_NOT_FOUND`，Linux 上用户可以关掉）；Android 上是 `LNV_ERR_UNSUPPORTED`，用文件选择框。
+- `lnv_move_to_trash` 从不直接删除。返回错误时文件还在原处。`LNV_ERR_UNSUPPORTED` 表示这个文件没有回收站可放：网络盘、比回收站还大的文件、用户关掉了回收站、Flatpak 和 Snap 里的应用（`KI-2056`）、Android 和 iOS。先问用户，再决定要不要直接删除。
+- 它要等磁盘；整个文件夹也只是改个名字，通常很快。

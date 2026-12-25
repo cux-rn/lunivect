@@ -51,6 +51,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - System high-contrast / reduced-motion / accent preferences with `LnvApp` auto-follow (#349); optional system tray (#350).
 - Outgoing OS drag-and-drop: Win32 OLE (#351), macOS / X11 XDND v5 / Wayland with pointer cancel (#357), flaky X11 test fix (#371, KI-1002).
 - macOS native global application menu bar (`NSMenu`) (#352).
+- Well-known folders and the trash, `lunivect/folders.h` (`T5-PAR-01`, RFC-0039 section 8): `lnv_folder_path` and `lnv_move_to_trash`, which never deletes for good (`implemented (untested on macOS)`; KI-2056: nothing for applications in Flatpak and Snap yet).
 
 ### UI widgets & DockSpace
 

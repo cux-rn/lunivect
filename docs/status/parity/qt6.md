@@ -45,7 +45,7 @@
 | `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举和元信息见下一行。新建文件夹、改名、删除、复制、删除整个文件夹已实现（`lnv_fs_make_dir`、`lnv_fs_rename`、`lnv_fs_remove`、`lnv_fs_copy_file`、`lnv_fs_remove_tree`，`RFC-0039` §4.5–§4.7）。Windows 上不限 260 个字符 |
 | `QSaveFile` / `QStorageInfo` | 不会弄坏原文件的保存；磁盘空间 | implemented | `lnv_fs_write_all`、`lnv_fs_disk_space` | 一次给出全部内容；边写边存的大文件归 `T5-REF-02`。磁盘的名称、文件系统类型、有哪些卷不提供 |
 | `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
-| `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | planned | `T5-PAR-01` | 1.0 核心 `Platform`，接口见 `RFC-0039` §8 |
+| `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | implemented | `lnv_folder_path`, `lnv_move_to_trash` | 12 个文件夹，返回一个路径，不列出全部候选；移到回收站不返回新位置；Flatpak、Snap 里返回不支持（`KI-2056`）；未在 macOS、iOS 上测试 |
 | `QCollator` | 按语言排序与自然数字排序 | planned | `T5-PAR-01`, `T5-PAR-10` | 1.0：自然数字排序已实现（`lnv_str_cmp_natural`，`RFC-0039` §5.3，按码位）；按语言排序归 `Platform`，用系统的排序函数，需 RFC |
 | `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
