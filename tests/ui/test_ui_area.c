@@ -157,7 +157,8 @@ static bool ar_event_(const LnvWidgetSelf *self, LnvUiEvent *e)
         LNV_CHECK_OK(lnv_node_capture_pointer(self->ui, self->node, e->input->u.pointer.pointer_id));
         y->pointer = e->input->u.pointer.pointer_id;
     }
-    if (e->type == LNV_UI_EVENT_POINTER_MOVE && y->follow && lnv_uiev_has_captured_(self->ui, self->node, y->pointer)) {
+    if (e->type == LNV_UI_EVENT_POINTER_MOVE && y->follow && e->input->u.pointer.pointer_id == y->pointer &&
+        lnv_uiev_has_captured_(self->ui, self->node, y->pointer)) {
         y->drag_at = e->position;
         LNV_CHECK_OK(lnv_scroll_area_follow_pointer(self->ui, self->node, e));
     }
