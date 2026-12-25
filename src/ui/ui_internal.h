@@ -1157,7 +1157,6 @@ void lnv_uilay_invalidate_subtree_measure_ext_(LnvUi *ui, LnvNode node);
 LnvMeasureResult lnv_uilay_measure_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvConstraints outer_c);
 /* `percent_of`: the room that percentages are of. It is what the node was measured with, not the size that came out of that. */
 void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, LnvVec2 percent_of);
-bool lnv_uilay_has_percent_(const LnvUiNode_ *n, bool horiz);
 /* lnv_widget_arrange_child. `percent_of`: the room that percentages in the size of the child are of, where `rect` has been made
  * as large as the child already. `stretch_is_center`: hAlign and vAlign = stretch put the child in the middle, at its own size. */
 void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, LnvVec2 percent_of, bool stretch_is_center);
@@ -1410,6 +1409,7 @@ typedef struct LnvUiTextShown_ {
     const LnvTextLayout *layout;
 } LnvUiTextShown_;
 bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out);
+float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line); /* in the content box of the Text */
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);
 
