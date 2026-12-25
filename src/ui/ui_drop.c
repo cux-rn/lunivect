@@ -326,7 +326,7 @@ void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags fl
     a.allowed = e->allowed;
     a.proposed = e->proposed;
     a.mods = e->mods;
-    a.place = e->place;
+    a.place = lnv_uidrag_told_(ui, n, &e->place);
     a.type = lnv_uidrag_type_name_(d, d->types, e->offered);
     a.types = d->types;
     a.type_count = d->type_count;
@@ -626,7 +626,7 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     a.size = (uint32_t)sizeof(a);
     a.action = ask.action;
     a.mods = ask.mods;
-    a.place = ask.place;
+    a.place = lnv_uidrag_told_(ui, n, &ask.place);
     a.external = p == NULL;
     if (p != NULL) {
         a.local_type = p->local_type;
@@ -695,9 +695,9 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
         const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
         const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
         const LnvUiRowsHooks_ *rows = lnv_uidrag_rows_(ui, n);
-        const bool bar = rows != NULL && rows->scroll != NULL;
+        const bool bar = rows != NULL && rows->bar != NULL;
         if (n == NULL) break;
-        if (bar) hooks = rows->scroll;
+        if (bar) hooks = rows->bar;
         if (hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL) {
             LnvRect area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
             LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));

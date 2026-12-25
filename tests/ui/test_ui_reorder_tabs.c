@@ -1490,13 +1490,11 @@ static void test_tabs_at_random(void)
         for (step = 0u; step < 25u; ++step) {
             const uint32_t from = tb_random(7u), moves = 1u + tb_random(4u);
             const LnvRect r = tb_drawn(&f, from);
-            const LnvRect strip = lnv_uidrag_rows_tab_view_.scroll != NULL ? lnv_rect(0.0f, 0.0f, 300.0f, 200.0f) : r;
             const float x = r.x + 5.0f + (float)tb_random(20u), y = r.y + 5.0f + (float)tb_random(20u);
             const uint32_t before = f.drops;
             const char seen = tb_seen(&f);
             uint32_t k;
             char tab;
-            LNV_UNUSED(strip);
             tab = tb_letter(&f, tb_child_at(&f, from));
             f.held = tab;
             tb_pointer(&f, LNV_EVENT_POINTER_DOWN, x, y);

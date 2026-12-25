@@ -316,11 +316,9 @@ typedef struct LnvUiRowsHooks_ {
     /* What opens at this point when a drag rests there (RFC-0040 §4.3), not 0; 0: nothing. */
     uint64_t (*closed)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 point);
     void (*open)(LnvUi *ui, LnvNode list, uint64_t what);
-    /* Tabs, and nothing else: the rows are beside or above what they show, which has children of its own. The control draws `row` itself
-     * where it is dragged, at `at` along the bar, and the others leave a gap in front of `to`; LNV_LIST_NO_INDEX: nothing is dragged. */
-    void (*lift)(LnvUi *ui, LnvNode list, uint32_t row, uint32_t to, float at);
-    void (*moved)(LnvUi *ui, LnvNode list, uint32_t from, uint32_t to); /* a row, before the next layout */
-    const LnvUiClassHooks_ *scroll; /* a bar that only scrolls at its edges; NULL: as the class does */
+    /* The last two are for tabs, which are beside or above the pages that they show, and show themselves where they are dragged. */
+    void (*moved)(LnvUi *ui, LnvNode list, uint32_t from, uint32_t to); /* a tab, and the next layout has not been yet */
+    const LnvUiClassHooks_ *bar; /* what scrolls at its edges; NULL: these are no tabs */
 } LnvUiRowsHooks_;
 
 extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_, lnv_uidrag_rows_tree_view_,
@@ -556,11 +554,15 @@ typedef struct LnvUiDragHooks_ {
     bool (*has_row)(const LnvUi *ui, uint32_t row);
     /* `list` has taken in a change of its model, or NULL: it has another model now. Runs no handlers. */
     void (*rows_changed)(LnvUi *ui, LnvNode list, const LnvListChange *change);
+    /* The nodes of a tree or the pages of a TabView are others now, or in other places; any other `parent`: nothing. Runs no handlers. */
+    void (*nodes_changed)(LnvUi *ui, LnvNode parent);
     /* `list` is about to get another delegate. */
     void (*rows_unmake)(LnvUi *ui, LnvNode list);
     /* Moves rows of `list` as a drop would, with its handlers: the selected ones, or only `row` if that is not one of them;
      * LNV_LIST_NO_INDEX: the selected ones. `lines`: by lines of a grid. */
     LnvResult (*move_rows)(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
+    bool (*key)(LnvUi *ui, const struct LnvUiNode_ *n, LnvKey key); /* Alt and this arrow; false: it is not for these rows */
+    LnvVec2 (*tab_shift)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row); /* how far from its place a tab is drawn */
 } LnvUiDragHooks_;
 
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */
@@ -570,6 +572,8 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     uint32_t taken;                                      /* how many pointers the drags have taken so far */
     uint32_t unheard;                                    /* while onDrop runs: see lnv_ui_drop_unheard_ */
     LnvNode rows_of;                                     /* a built-in list whose rows are dragged; id 0: none */
+    uint32_t lift_row;                                   /* the one that `rows_of`, a TabView, shows where it is dragged, or
+                                                          * LNV_LIST_NO_INDEX */
 } LnvUiDragHead_;
 
 typedef struct LnvUiQueuedEvent_ {
@@ -1407,6 +1411,10 @@ void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt);
 void lnv_uiev_set_cursor_(LnvUi *ui, LnvSystemCursor cursor);
 /* Whether the user can move rows of `n`: `canReorder` is on, and drag and drop as well; without that it says so once. */
 bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n);
+/* Alt and an arrow move the selected rows, if the user can move them. false: the key is for something else. */
+bool lnv_uiev_reorder_key_(LnvUi *ui, const LnvUiNode_ *n, const LnvKeyEventData *key);
+/* LNV_SEM_ACTION_MOVE_BACKWARD or _FORWARD for `row`. */
+LnvResult lnv_uiev_reorder_action_(LnvUi *ui, const LnvUiNode_ *n, uint32_t row, uint32_t action);
 /* `row` of a built-in list is one of those that are being dragged. */
 static inline bool lnv_uiev_row_dragged_(const LnvUi *ui, LnvNode list, uint32_t row)
 {
@@ -1547,10 +1555,9 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
-/* `page`, a child of the TabView, goes in front of the child `before`, or to the end; it is not there yet. */
-void lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before);
-/* `page` has come into the TabView. */
-void lnv_w_tab_view_on_child_added_(LnvUi *ui, const LnvUiNode_ *tab_node, LnvNode page);
+/* `page`, a child of the TabView, goes in front of the child `before`, or to the end. The page in view stays in view, and nothing in
+ * it hears of this. Only when all pages are in their places does selectedIndex follow, once. */
+LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before);
 bool lnv_wtab_drawn_rect_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index, LnvRect *out_rect);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
 /* What a Text draws. Returns whether fitMode has a say in it. */

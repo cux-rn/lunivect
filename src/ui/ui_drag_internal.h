@@ -50,7 +50,7 @@ typedef struct LnvUiDragPayload_ {
     bool given;                  /* onDrop has them: from here on it is the application that knows where they are */
     bool by_key;                 /* moved by a key, a button or a screen reader: there is no pointer, and no onDragFinish */
     LnvVec keys;                 /* uint64_t: of the rows, to find them after LNV_LIST_CHANGE_RESET; empty: too many, or none. Of a tree:
-                                  * all nodes that it began with */
+                                  * all nodes that it began with. Of a TabView: the page */
     uint32_t shown;              /* badge: the number of things */
     /* A UI of this program has taken it from a drag of the system. */
     LnvDragAction dropped;
@@ -67,7 +67,7 @@ typedef struct LnvUiDragPayload_ {
 /* A control that has had onDragOver, and neither onDragLeave nor onDrop since. */
 typedef struct LnvUiDropAsk_ {
     LnvNode node;
-    LnvDropPlace place;
+    LnvDropPlace place;          /* `key` of a place between tabs is the page that comes next; lnv_uidrag_told_ */
     LnvRect mark;                /* node-local; for LNV_DROP_CONTROL the whole control; between rows a line, which has no width or no
                                   * height, or the tab that is dragged: the control draws that itself */
     LnvVec2 at;                  /* the pointer, node-local */
@@ -132,6 +132,8 @@ typedef struct LnvUiDrag_ {
     bool parts_made;             /* or tried */
     uint32_t changes;            /* goes up when rows of any list have other numbers: a model may do that while it is asked */
     bool rows_lost;              /* none is left, or nobody knows where they are: the next update cancels the drag */
+    uint32_t lift_to;            /* with head.lift_row: the others leave a gap in front of this tab */
+    float lift_at;               /* and that one is here, along the bar */
     LnvUiTextCache_ count_text;
     bool want_prepare;
     bool no_out;                 /* the host could not start a drag of the system */
@@ -279,14 +281,19 @@ LnvResult lnv_uidrag_make_ranges_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
 void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d);
 /* Where the picture of `row` is in the control. */
 LnvVec2 lnv_uidrag_origin_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, uint32_t row);
-/* Tabs that move while they are dragged: the control shows where `p`, of its own, is now, or (`up` false) that it is over. */
-void lnv_uidrag_lift_(LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDragPayload_ *p, bool up);
+/* The control shows itself where a tab is that is dragged now. */
+void lnv_uidrag_lift_(LnvUi *ui, LnvUiDrag_ *d);
+/* A place in `n` as handlers hear of it. */
+LnvDropPlace lnv_uidrag_told_(const LnvUi *ui, const LnvUiNode_ *n, const LnvDropPlace *place);
 void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row);
 void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
 bool lnv_uidrag_hook_has_row_(const LnvUi *ui, uint32_t row);
 void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *change);
 void lnv_uidrag_hook_unmake_(LnvUi *ui, LnvNode list);
+void lnv_uidrag_hook_nodes_(LnvUi *ui, LnvNode parent);
 LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
+bool lnv_uidrag_hook_key_(LnvUi *ui, const LnvUiNode_ *n, LnvKey key);
+LnvVec2 lnv_uidrag_hook_shift_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row);
 /* The picture of the row that was pressed. Both run code of the application. */
 void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d);
 void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d);

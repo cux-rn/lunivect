@@ -30,13 +30,11 @@ typedef struct LnvUiTabSlot_ {
 typedef struct LnvUiTabViewState_ {
     LnvVec slots; /* LnvUiTabSlot_, monotonic growth (0 steady-state allocs on tab switch) */
     int32_t last_selected;
+    LnvNode in_view;      /* the page that is not hidden; id 0: none */
     int32_t hovered_tab;
     int32_t hovered_close;
     int32_t pressed_tab;
     int32_t pressed_close;
-    int32_t lift_row;    /* the tab that the user drags is drawn at `lift_at` along the bar; -1: none */
-    uint32_t lift_to;    /* the others leave a gap in front of this one */
-    float lift_at;
     float bar_scroll;
     float bar_content_extent;
     float bar_viewport_extent;
@@ -178,9 +176,12 @@ static int32_t lnv_wtab_effective_selected_(const LnvUi *ui, const LnvUiNode_ *n
 static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t active_idx)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
+    LnvUiTabViewState_ *st;
     LnvNode ch;
     int32_t idx = 0;
     if (n == NULL) return;
+    st = (LnvUiTabViewState_ *)n->widget_state;
+    st->in_view.id = 0u;
     ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
@@ -188,6 +189,7 @@ static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t ac
         if (cn == NULL) break;
         next = cn->next_sibling;
         if (idx == active_idx) {
+            st->in_view = ch;
             if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
                 cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
                 lnv_ui_mark_node_dirty_handle_(ui, ch,
@@ -208,8 +210,6 @@ static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t ac
         ch = next;
     }
 }
-
-static void lnv_wtab_selected_(LnvUi *ui, LnvNode tab_h, int32_t old_idx, int32_t new_idx, bool emit_event);
 
 static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bool emit_event)
 {
@@ -234,14 +234,8 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     st = (LnvUiTabViewState_ *)n->widget_state;
     if (st == NULL) return;
     st->suppressing_change = false;
-    lnv_wtab_selected_(ui, tab_h, old_idx, new_idx, emit_event);
-}
-
-/* The page at `new_idx` is in view now, and selectedIndex says so. */
-static void lnv_wtab_selected_(LnvUi *ui, LnvNode tab_h, int32_t old_idx, int32_t new_idx, bool emit_event)
-{
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
-    ((LnvUiTabViewState_ *)n->widget_state)->last_selected = new_idx;
+    new_idx = lnv_wtab_effective_selected_(ui, n); /* a model can have written something else in there */
+    st->last_selected = new_idx;
     lnv_wtab_sync_child_visibility_(ui, tab_h, new_idx);
     lnv_ui_mark_node_dirty_handle_(ui, tab_h,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
@@ -308,19 +302,6 @@ static uint32_t lnv_wtab_resolved_placement_(const LnvUi *ui, const LnvUiNode_ *
 
 /* ==== Internal Hooks ========================================================================= */
 
-/* A tab that is dragged is another one by number now. */
-static void lnv_wtab_tabs_changed_(LnvUi *ui, LnvNode tab_h, uint32_t kind, int32_t index, int32_t to)
-{
-    LnvListChange c;
-    if (ui->drag == NULL || index < 0) return;
-    memset(&c, 0, sizeof(c));
-    c.kind = kind;
-    c.index = (uint32_t)index;
-    c.count = 1u;
-    c.to_index = (uint32_t)to;
-    ui->drag->hooks->rows_changed(ui, tab_h, &c);
-}
-
 /* Which child `page` is; -1: none. */
 static int32_t lnv_wtab_index_of_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode page)
 {
@@ -335,17 +316,12 @@ static int32_t lnv_wtab_index_of_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode 
     return ch.id != 0u ? i : -1;
 }
 
-void lnv_w_tab_view_on_child_added_(LnvUi *ui, const LnvUiNode_ *tab_node, LnvNode page)
-{
-    lnv_wtab_tabs_changed_(ui, tab_node->self_handle, LNV_LIST_CHANGE_INSERT, lnv_wtab_index_of_(ui, tab_node, page), 0);
-}
-
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index)
 {
     LnvUiTabViewState_ *st;
     int32_t cur_sel, next_sel;
     if (tab_node == NULL || tab_node->widget_state == NULL) return;
-    lnv_wtab_tabs_changed_(ui, tab_node->self_handle, LNV_LIST_CHANGE_REMOVE, (int32_t)removed_index, 0);
+    if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, tab_node->self_handle);
     st = (LnvUiTabViewState_ *)tab_node->widget_state;
     cur_sel = st->last_selected;
     if (tab_node->child_count == 0u) {
@@ -364,33 +340,24 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
     }
 }
 
-/* The page in view stays in view, and nothing in it hears of this. Only when all pages are in their places does selectedIndex follow,
- * once; what a binding makes of that counts. */
-void lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before)
+LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
     LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)n->widget_state;
-    const int32_t old_idx = lnv_wtab_effective_selected_(ui, n);
-    const LnvUiNode_ *in_view = old_idx >= 0 ? lnv_wtab_child_at_(ui, n, (uint32_t)old_idx) : NULL;
-    const int32_t from = ui->drag != NULL ? lnv_wtab_index_of_(ui, n, page) : -1;
     int32_t now;
-    st->last_selected = old_idx;
+    if (lnv_ui_get_node_(ui, page)->next_sibling.id == before.id) return LNV_OK; /* it is there already */
+    lnv_uitree_move_child_before_(ui, tab_view, page, before);
     st->hovered_tab = st->hovered_close = -1; /* they are other tabs now */
     st->pressed_tab = st->pressed_close = -1;
-    lnv_uitree_move_child_before_(ui, tab_view, page, before);
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    if (from >= 0) lnv_wtab_tabs_changed_(ui, tab_view, LNV_LIST_CHANGE_MOVE, from, lnv_wtab_index_of_(ui, n, page));
-    if (in_view == NULL) return;
-    now = lnv_wtab_index_of_(ui, n, in_view->self_handle);
-    if (now == old_idx && lnv_wtab_effective_selected_(ui, n) == now) return;
-    st->suppressing_change = true;
-    (void)lnv_node_set_int(ui, tab_view, LNV_PROP_SELECTED_INDEX, now); /* runs code of the application */
-    n = lnv_ui_get_node_(ui, tab_view);
-    st = n != NULL ? (LnvUiTabViewState_ *)n->widget_state : NULL;
-    if (st == NULL) return;
-    st->suppressing_change = false;
-    /* `last_selected`: if the pages have moved once more in there, that has been told already. */
-    lnv_wtab_selected_(ui, tab_view, st->last_selected, lnv_wtab_effective_selected_(ui, n), true);
+    ui->callback_depth++;
+    if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, tab_view);
+    now = lnv_wtab_index_of_(ui, n, st->in_view);
+    if (now >= 0 && now != lnv_wtab_int_prop_(ui, n, LNV_PROP_SELECTED_INDEX, 0)) lnv_wtab_select_index_(ui, tab_view, now, true);
+    ui->callback_depth--;
+    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(tab_view));
+    lnv_ui_flush_deferred_destroys_(ui);
+    return LNV_OK;
 }
 
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg)
@@ -427,7 +394,6 @@ static LnvResult lnv_wtab_init_(const LnvWidgetSelf *self)
     st->hovered_close = -1;
     st->pressed_tab = -1;
     st->pressed_close = -1;
-    st->lift_row = -1;
     return LNV_OK;
 }
 
@@ -680,21 +646,10 @@ static LnvRect lnv_wtab_strip_(const LnvUiTabViewState_ *st)
     return r;
 }
 
-/* How far from its place the tab `i` is drawn while the user drags one. */
-static LnvVec2 lnv_wtab_shift_(const LnvUiTabViewState_ *st, uint32_t i, bool mirrored)
+/* The tab that the user drags: it is drawn where the pointer has it, and the others make room; LNV_LIST_NO_INDEX: none. */
+static uint32_t lnv_wtab_lifted_(const LnvUi *ui, LnvNode tab_view)
 {
-    float by = 0.0f;
-    if (st->lift_row >= 0 && (size_t)st->lift_row < st->slots.count) {
-        const LnvRect up = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, (size_t)st->lift_row)->rect;
-        if ((int32_t)i == st->lift_row) {
-            by = st->lift_at - (st->vertical_bar ? up.y : up.x);
-        } else {
-            const float ext = st->vertical_bar ? up.h : mirrored ? -up.w : up.w;
-            if ((int32_t)i > st->lift_row && i < st->lift_to) by = -ext;
-            else if ((int32_t)i < st->lift_row && i >= st->lift_to) by = ext;
-        }
-    }
-    return st->vertical_bar ? lnv_vec2(0.0f, by) : lnv_vec2(by, 0.0f);
+    return ui->drag != NULL && ui->drag->rows_of.id == tab_view.id ? ui->drag->lift_row : LNV_LIST_NO_INDEX;
 }
 
 static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
@@ -702,6 +657,7 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     const LnvUiTabViewState_ *st = (const LnvUiTabViewState_ *)self->state;
+    const uint32_t up = lnv_wtab_lifted_(ui, self->node);
     LnvColor8 bg_bar, bg_active, bg_hover, border_col, fg, muted, disabled_col, accent;
     LnvRect bar_abs, tabs_clip;
     uint32_t cnt, i, k, place;
@@ -750,18 +706,19 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     cnt = n->child_count;
     if (cnt > (uint32_t)st->slots.count) cnt = (uint32_t)st->slots.count;
     for (k = 0u; k <= cnt; ++k) {
-        /* The tab that the user drags comes last, over the others. */
-        const bool lifted = k == cnt;
+        const bool lifted = k == cnt; /* that one comes last, over the others */
         const LnvUiTabSlot_ *sl;
         const LnvUiNode_ *cn;
-        LnvVec2 o;
+        LnvVec2 o = lnv_vec2(bounds.x, bounds.y);
         LnvRect tr;
-        i = lifted ? (uint32_t)st->lift_row : k;
-        if (i >= cnt || (!lifted && (int32_t)i == st->lift_row)) continue;
+        i = lifted ? up : k;
+        if (i >= cnt || (!lifted && i == up)) continue;
         sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
         cn = lnv_wtab_child_at_(ui, n, i);
-        o = lnv_wtab_shift_(st, i, is_rtl);
-        o = lnv_vec2(bounds.x + o.x, bounds.y + o.y);
+        if (up != LNV_LIST_NO_INDEX) {
+            const LnvVec2 by = ui->drag->hooks->tab_shift(ui, n, i);
+            o = lnv_vec2(o.x + by.x, o.y + by.y);
+        }
         tr = lnv_rect(o.x + sl->rect.x, o.y + sl->rect.y, sl->rect.w, sl->rect.h);
         bool is_sel = ((int32_t)i == active_idx);
         bool is_hov = lifted || ((int32_t)i == st->hovered_tab && !sl->disabled);
@@ -978,12 +935,7 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             bool is_rtl = (n->layout_cache.direction == 2u);
             LnvKey prev_k = st->vertical_bar ? LNV_KEY_UP : (is_rtl ? LNV_KEY_RIGHT : LNV_KEY_LEFT);
             LnvKey next_k = st->vertical_bar ? LNV_KEY_DOWN : (is_rtl ? LNV_KEY_LEFT : LNV_KEY_RIGHT);
-            /* With Alt the tab itself moves. */
-            if ((ke->key == next_k || ke->key == prev_k) &&
-                (ke->mods & (LNV_MOD_ALT | LNV_MOD_SHIFT | LNV_MOD_CTRL)) == LNV_MOD_ALT && lnv_uiev_can_reorder_(ui, n)) {
-                (void)ui->drag->hooks->move_rows(ui, self->node, LNV_LIST_NO_INDEX, ke->key == next_k ? 1 : -1, false);
-                return true;
-            }
+            if (lnv_uiev_reorder_key_(ui, n, ke)) return true;
             if (ke->key == next_k) {
                 int32_t next = lnv_wtab_step_enabled_(ui, n, st->last_selected, +1, false);
                 lnv_wtab_select_index_(ui, self->node, next, true);
@@ -1145,9 +1097,7 @@ static LnvResult lnv_wtab_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id
         lnv_wtab_select_index_(ui, self->node, (int32_t)idx, true);
         return LNV_OK;
     }
-    if ((action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) && lnv_uiev_can_reorder_(ui, n)) {
-        return ui->drag->hooks->move_rows(ui, self->node, idx, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1, false);
-    }
+    if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) return lnv_uiev_reorder_action_(ui, n, idx, action);
     if (action == LNV_SEM_ACTION_FOCUS) {
         lnv_wtab_select_index_(ui, self->node, (int32_t)idx, true);
         {
@@ -1322,17 +1272,6 @@ static void lnv_wtab_drag_open_(LnvUi *ui, LnvNode tab_view, uint64_t what)
     (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 
-static void lnv_wtab_drag_lift_(LnvUi *ui, LnvNode tab_view, uint32_t row, uint32_t to, float at)
-{
-    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
-    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)n->widget_state;
-    if (st->lift_row == (int32_t)row && st->lift_to == to && st->lift_at == at) return;
-    st->lift_row = (int32_t)row; /* LNV_LIST_NO_INDEX is -1 */
-    st->lift_to = to;
-    st->lift_at = at;
-    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
-}
-
 /* The slots go along with their pages, so that it is known how wide the tabs are. */
 static void lnv_wtab_drag_moved_(LnvUi *ui, LnvNode tab_view, uint32_t from, uint32_t to)
 {
@@ -1376,8 +1315,7 @@ static const LnvUiClassHooks_ lnv_wtab_drag_scroll_ = {
 const LnvUiRowsHooks_ lnv_uidrag_rows_tab_view_ = {
     lnv_wtab_drag_info_, lnv_wtab_drag_selected_, lnv_wtab_drag_is_selected_, lnv_wtab_drag_at_,     lnv_wtab_drag_of_node_,
     lnv_wtab_drag_rect_, lnv_wtab_drag_show_,     lnv_wtab_drag_make_,        lnv_wtab_drag_unmake_, lnv_wtab_drag_button_,
-    NULL,                lnv_wtab_drag_closed_,   lnv_wtab_drag_open_,        lnv_wtab_drag_lift_,   lnv_wtab_drag_moved_,
-    &lnv_wtab_drag_scroll_
+    NULL,                lnv_wtab_drag_closed_,   lnv_wtab_drag_open_,        lnv_wtab_drag_moved_,  &lnv_wtab_drag_scroll_
 };
 
 static const LnvUiCallbacksSem_ lnv_cb_tab_view_ = {
@@ -1425,9 +1363,9 @@ bool lnv_wtab_drawn_rect_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t i
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
     const LnvUiTabSlot_ *slot = n != NULL ? lnv_wtab_slot_(n, index) : NULL;
-    LnvVec2 by;
+    LnvVec2 by = lnv_vec2(0.0f, 0.0f);
     if (slot == NULL) return false;
-    by = lnv_wtab_shift_((const LnvUiTabViewState_ *)n->widget_state, index, n->layout_cache.direction == 2u);
+    if (lnv_wtab_lifted_(ui, tab_view) != LNV_LIST_NO_INDEX) by = ui->drag->hooks->tab_shift(ui, n, index);
     *out_rect = lnv_rect(slot->rect.x + by.x, slot->rect.y + by.y, slot->rect.w, slot->rect.h);
     return true;
 }

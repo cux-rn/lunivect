@@ -516,17 +516,6 @@ static void lnv_wtv_free_rows_(const LnvAllocator *alloc, LnvWtvRow_ *rows, uint
     if (rows != NULL) lnv_free(alloc, rows, (size_t)cap * sizeof(LnvWtvRow_), LNV_ALIGNOF(LnvWtvRow_));
 }
 
-/* Nodes that are being dragged are in other rows now. */
-static void lnv_wtv_rows_changed_(LnvUi *ui, const LnvUiTreeViewState_ *st)
-{
-    if (ui->drag != NULL) {
-        LnvListChange change;
-        memset(&change, 0, sizeof(change));
-        change.kind = LNV_LIST_CHANGE_RESET;
-        ui->drag->hooks->rows_changed(ui, st->self_node, &change);
-    }
-}
-
 /* Reads all rows from the model, which can change meanwhile (one that loads its nodes when it is asked for them), or be
  * given up for another one. Then it is read again; if that finds no end, `tree_dirty` stays for the next update.
  * `atomic`: after an error the rows are as before. */
@@ -557,7 +546,7 @@ static LnvResult lnv_wtv_rebuild_(LnvUi *ui, LnvUiTreeViewState_ *st, bool atomi
         }
         if (!st->tree_dirty) break;
     }
-    if (changed) lnv_wtv_rows_changed_(ui, st);
+    if (changed && ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, st->self_node);
     if (tries == 4u && !st->never_rests_logged) {
         st->never_rests_logged = true;
         LNV_LOG_WARNF(ui->ctx, "ui", "TreeView: the model has said %u times running that it changed while it was read; it may only "
@@ -1276,13 +1265,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         bool moved = false;
         if (idx < 0) idx = 0;
 
-        /* With Alt the nodes themselves move: among their brothers and sisters, or one level further in or out. */
-        if ((mods & LNV_MOD_ALT) != 0u && !shift && !ctrl &&
-            (k == LNV_KEY_DOWN || k == LNV_KEY_UP || k == LNV_KEY_LEFT || k == LNV_KEY_RIGHT) && lnv_uiev_can_reorder_(self->ui, n)) {
-            (void)self->ui->drag->hooks->move_rows(self->ui, self->node, LNV_LIST_NO_INDEX,
-                                                   k == LNV_KEY_DOWN || k == LNV_KEY_RIGHT ? 1 : -1, k == LNV_KEY_LEFT || k == LNV_KEY_RIGHT);
-            return true;
-        }
+        if (lnv_uiev_reorder_key_(self->ui, n, &event->input->u.key)) return true;
         if (k == LNV_KEY_DOWN) {
             target_idx = ((uint32_t)idx + 1u < st->row_count) ? (idx + 1) : idx;
             moved = true;
@@ -1518,8 +1501,8 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     idx = sub_id - 1u;
     if (idx >= st->row_count || st->rows == NULL) return LNV_ERR_NOT_FOUND;
     nid = st->rows[idx].node_id;
-    if ((action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) && lnv_uiev_can_reorder_(self->ui, n)) {
-        return self->ui->drag->hooks->move_rows(self->ui, self->node, idx, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1, false);
+    if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) {
+        return lnv_uiev_reorder_action_(self->ui, n, (uint32_t)idx, action);
     }
     if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
         lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, idx);
@@ -1751,7 +1734,7 @@ const LnvUiRowsHooks_ lnv_uidrag_rows_tree_view_ = {
     lnv_wtv_drag_info_, lnv_wtv_drag_selected_, lnv_wtv_drag_is_selected_, lnv_wtv_drag_at_,     lnv_wtv_drag_of_node_,
     lnv_wtv_drag_rect_, lnv_wtv_drag_show_,     lnv_wtv_drag_make_,        lnv_wtv_drag_unmake_,
     lnv_wtv_drag_button_, lnv_wtv_drag_read_,   lnv_wtv_drag_closed_,      lnv_wtv_drag_open_,
-    NULL, NULL, NULL
+    NULL, NULL
 };
 
 /* ==== Public C API (ui_pro.h) ================================================================ */
@@ -1914,7 +1897,7 @@ static LnvResult lnv_wtv_expand_(LnvUi *ui, LnvNode tree_view, uint64_t node_id)
             }
             if (!st->tree_dirty) st->rows[pos].expanded = true;
             st->struct_version++;
-            lnv_wtv_rows_changed_(ui, st);
+            if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, st->self_node);
             if (sub != NULL) {
                 lnv_free(ui->alloc, sub, (size_t)sub_cap * sizeof(LnvWtvRow_), LNV_ALIGNOF(LnvWtvRow_));
             }
@@ -1961,7 +1944,7 @@ static LnvResult lnv_wtv_collapse_(LnvUi *ui, LnvNode tree_view, uint64_t node_i
                 st->row_count -= rem;
             }
             st->rows[pos].expanded = false;
-            lnv_wtv_rows_changed_(ui, st);
+            if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, st->self_node);
         }
     }
     lnv_ui_mark_node_dirty_handle_(ui, tree_view,

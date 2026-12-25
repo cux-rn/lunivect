@@ -81,9 +81,28 @@ void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p)
     ui->callback_depth--; /* the callers have nodes in hand: what is destroyed goes when they are through */
 }
 
-static uint64_t lnv_uidrag_key_(const LnvUiRows_ *rows, uint32_t row)
+/* The page of a tab, as a key; 0: there is none. */
+static uint64_t lnv_uidrag_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
+{
+    LnvNode page = n->first_child;
+    while (page.id != 0u && row-- > 0u) page = lnv_ui_get_node_(ui, page)->next_sibling;
+    return page.id;
+}
+
+/* The tab of a page, or LNV_LIST_NO_INDEX: it is not in `n` any more. */
+static uint32_t lnv_uidrag_tab_of_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, uint64_t page)
+{
+    const LnvUiNode_ *c;
+    LnvNode node;
+    node.id = page;
+    c = lnv_ui_get_node_(ui, node);
+    return c != NULL && c->parent.id == n->self_handle.id ? hooks->of_node(ui, n, node) : LNV_LIST_NO_INDEX;
+}
+
+static uint64_t lnv_uidrag_key_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRows_ *rows, uint32_t row)
 {
     const LnvListModel *m = rows->model;
+    if (n->widget_id == LNV_WIDGET_TAB_VIEW) return lnv_uidrag_page_(ui, n, row);
     if (rows->tree != NULL) return row < rows->count ? rows->nodes[row].node_id : 0u; /* the node that the user sees, whatever its place is now */
     return m != NULL && m->vtbl->item_key != NULL && row < rows->count && !rows->ahead ? m->vtbl->item_key(m, row) : 0u;
 }
@@ -101,13 +120,21 @@ void lnv_uidrag_place_key_(LnvUi *ui, const LnvUiNode_ *n, LnvDropPlace *place)
         uint64_t key;
         memset(&rows, 0, sizeof(rows));
         hooks->info(ui, n, &rows);
-        if (rows.tree != NULL) break; /* it is there already: 0 is behind the last one */
-        key = lnv_uidrag_key_(&rows, place->index);
+        if (rows.tree != NULL || hooks->bar != NULL) break; /* it is there already: 0 is behind the last one */
+        key = lnv_uidrag_key_(ui, n, &rows, place->index);
         if (d->changes != changes) continue;
         place->key = key;
         break;
     }
     lnv_ui_end_read_only_(ui);
+}
+
+LnvDropPlace lnv_uidrag_told_(const LnvUi *ui, const LnvUiNode_ *n, const LnvDropPlace *place)
+{
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    LnvDropPlace told = *place;
+    if (hooks != NULL && hooks->bar != NULL) told.key = 0u;
+    return told;
 }
 
 /* ==== Ranges ================================================================================= */
@@ -407,7 +434,7 @@ uint32_t lnv_uidrag_row_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRow
 /* `hit` is in the page of a tab, and not on the tab itself. */
 static bool lnv_uidrag_is_page_(const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvNode hit)
 {
-    return hooks->lift != NULL && hit.id != n->self_handle.id;
+    return hooks->bar != NULL && hit.id != n->self_handle.id;
 }
 
 /* The row that a press on `hit` would drag: for the node that is pressed, the row that it was then. */
@@ -444,7 +471,7 @@ void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr)
         LnvUiRows_ rows;
         memset(&rows, 0, sizeof(rows));
         hooks->info(ui, n, &rows);
-        d->pressed_key = lnv_uidrag_key_(&rows, d->pressed_row);
+        d->pressed_key = lnv_uidrag_key_(ui, n, &rows, d->pressed_row);
         if (d->changes == changes) break;
         d->pressed_key = 0u;
     }
@@ -725,28 +752,51 @@ static bool lnv_uidrag_tab_place_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
         others++;
         before += rows->horizontal ? t.w : t.h;
     }
+    out->key = lnv_uidrag_page_(ui, n, out->index);
     if (itself) *out_mark = rows->horizontal ? lnv_rect(start, r.y, r.w, r.h) : lnv_rect(r.x, start, r.w, r.h);
     else if (rows->horizontal) *out_mark = lnv_rect(mirrored ? first.x + first.w - gap : first.x + gap, r.y, 0.0f, r.h);
     else *out_mark = lnv_rect(r.x, first.y + gap, r.w, 0.0f);
     return true;
 }
 
-void lnv_uidrag_lift_(LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDragPayload_ *p, bool up)
+void lnv_uidrag_lift_(LnvUi *ui, LnvUiDrag_ *d)
 {
-    const LnvUiNode_ *n = p != NULL && p->follows ? lnv_ui_get_node_(ui, p->items.list) : NULL;
+    const LnvUiDragPayload_ *p = d->own;
+    const LnvUiNode_ *n = p->follows ? lnv_ui_get_node_(ui, p->items.list) : NULL;
     const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
-    const LnvUiDropAsk_ *e = up && d->over && (d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u ? lnv_uidrag_ask_of_(d, p->items.list) : NULL;
+    const LnvUiDropAsk_ *e = d->over && (d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u ? lnv_uidrag_ask_of_(d, p->items.list) : NULL;
     uint32_t count, row = LNV_LIST_NO_INDEX, to = 0u;
-    const LnvListRange *ranges;
-    LnvUiRows_ rows;
-    if (hooks == NULL || hooks->lift == NULL) return;
-    ranges = lnv_uidrag_ranges_(p, &count);
-    lnv_uidrag_info_(ui, n, hooks, &rows);
+    const LnvListRange *ranges = lnv_uidrag_ranges_(p, &count);
+    float at = 0.0f;
+    if (hooks == NULL || hooks->bar == NULL) return;
     if (e != NULL && count > 0u && e->place.where == LNV_DROP_BEFORE && e->place.index != LNV_LIST_NO_INDEX) {
+        LnvUiRows_ rows;
+        lnv_uidrag_info_(ui, n, hooks, &rows);
         row = ranges[0].first;
         to = e->action != LNV_DRAG_ACTION_NONE ? e->place.index : row; /* refused there: nobody makes room */
+        at = rows.horizontal ? e->mark.x : e->mark.y;
     }
-    hooks->lift(ui, n->self_handle, row, to, e != NULL ? (rows.horizontal ? e->mark.x : e->mark.y) : 0.0f);
+    if (d->head.lift_row == row && d->lift_to == to && d->lift_at == at) return;
+    d->head.lift_row = row;
+    d->lift_to = to;
+    d->lift_at = at;
+    lnv_ui_mark_node_dirty_handle_(ui, p->items.list, LNV_UI_DIRTY_RENDER);
+}
+
+LnvVec2 lnv_uidrag_hook_shift_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
+{
+    const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    const uint32_t up = d->head.lift_row;
+    const LnvRect r = hooks->rect(ui, n, up);
+    LnvUiRows_ rows;
+    float by = 0.0f;
+    lnv_uidrag_info_(ui, n, hooks, &rows);
+    if (row == up) by = d->lift_at - (rows.horizontal ? r.x : r.y);
+    else if ((row > up) != (row >= d->lift_to)) by = rows.horizontal ? r.w : r.h; /* between the two */
+    if (row > up) by = -by;
+    if (row != up && rows.horizontal && n->layout_cache.direction == 2u) by = -by;
+    return rows.horizontal ? lnv_vec2(by, 0.0f) : lnv_vec2(0.0f, by);
 }
 
 static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks,
@@ -763,7 +813,7 @@ static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, con
     a = rows.area;
     at = lnv_vec2(fmaxf(a.x, fminf(at.x, a.x + a.w)), fmaxf(a.y, fminf(at.y, a.y + a.h)));
     if (rows.tree != NULL) return lnv_uidrag_tree_place_(ui, n, hooks, &rows, p, places, at, out, out_mark);
-    if (hooks->lift != NULL) return !lnv_uidrag_is_reorder_(ui, p, n) || lnv_uidrag_tab_place_(ui, n, hooks, &rows, p, at, out, out_mark);
+    if (hooks->bar != NULL) return !lnv_uidrag_is_reorder_(ui, p, n) || lnv_uidrag_tab_place_(ui, n, hooks, &rows, p, at, out, out_mark);
     row = hooks->at(ui, n, at);
     sideways = rows.grid != rows.horizontal;
     mirrored = rows.grid && !rows.horizontal && n->layout_cache.direction == 2u;
@@ -780,7 +830,7 @@ static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, con
             if (!lnv_uidrag_has_row_(ui, p, n, row)) {
                 out->where = LNV_DROP_ON;
                 out->index = row;
-                out->key = lnv_uidrag_key_(&rows, row);
+                out->key = lnv_uidrag_key_(ui, n, &rows, row);
                 *out_mark = lnv_rect_intersect(r, a);
                 return true;
             }
@@ -790,7 +840,7 @@ static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, con
     after = t >= 0.5f;
     out->where = LNV_DROP_BEFORE;
     out->index = row + (after ? 1u : 0u);
-    out->key = lnv_uidrag_key_(&rows, out->index);
+    out->key = lnv_uidrag_key_(ui, n, &rows, out->index);
     if (sideways) {
         float x = after != mirrored ? r.x + r.w + rows.gap * 0.5f : r.x - rows.gap * 0.5f;
         *out_mark = lnv_rect(fmaxf(a.x, fminf(x, a.x + a.w)), r.y, 0.0f, r.h);
@@ -830,10 +880,10 @@ static bool lnv_uidrag_read_keys_(const LnvUi *ui, LnvUiDrag_ *d, const LnvUiNod
     memset(&rows, 0, sizeof(rows));
     hooks->info(ui, n, &rows);
     out->count = 0u;
-    pressed = lnv_uidrag_key_(&rows, d->pressed_row);
+    pressed = lnv_uidrag_key_(ui, n, &rows, d->pressed_row);
     for (i = 0u; d->changes == changes && i < p->items.range_count; ++i) {
         for (k = 0u; d->changes == changes && k < p->items.ranges[i].count; ++k) {
-            uint64_t key = lnv_uidrag_key_(&rows, p->items.ranges[i].first + k);
+            uint64_t key = lnv_uidrag_key_(ui, n, &rows, p->items.ranges[i].first + k);
             (void)lnv_vec_push(out, &key);
         }
     }
@@ -862,12 +912,18 @@ void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row)
     lnv_uidrag_info_(ui, n, hooks, &rows);
     if (rows.tree != NULL) {
         uint32_t i;
-        if (!p->by_key) d->pressed_key = lnv_uidrag_key_(&rows, row);
+        if (!p->by_key) d->pressed_key = lnv_uidrag_key_(ui, n, &rows, row);
         for (i = 0u; i < p->items.count; ++i) {
             if (lnv_vec_push(&p->keys, &p->items.ids[i]) == LNV_OK) continue;
             p->keys.count = 0u; /* then only those are found again that are there all the time */
             break;
         }
+        return;
+    }
+    if (hooks->bar != NULL) {
+        const uint64_t page = lnv_uidrag_page_(ui, n, p->items.ranges[0].first);
+        if (!p->by_key) d->pressed_key = page;
+        (void)lnv_vec_push(&p->keys, &page); /* without memory: it is lost when anything changes */
         return;
     }
     if (rows.model == NULL || rows.model->vtbl->item_key == NULL || rows.model->vtbl->index_of_key == NULL ||
@@ -1025,6 +1081,54 @@ static void lnv_uidrag_tree_changed_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list)
     d->rows_lost = ranges == NULL;
 }
 
+static void lnv_uidrag_follow_tab_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvDropPlace *at)
+{
+    uint32_t row;
+    if (at->where == LNV_DROP_CONTROL || at->index == LNV_LIST_NO_INDEX) return;
+    row = lnv_uidrag_tab_of_(ui, n, hooks, at->key);
+    if (row != LNV_LIST_NO_INDEX) {
+        at->index = row;
+        return;
+    }
+    /* It is the end, or that page has gone, and the one behind it is there now. */
+    if (at->key == 0u || at->index > n->child_count) at->index = n->child_count;
+    at->key = lnv_uidrag_page_(ui, n, at->index);
+}
+
+/* Pages have come, gone or moved. */
+static void lnv_uidrag_tabs_changed_(LnvUi *ui, LnvUiDrag_ *d, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks)
+{
+    LnvUiDragPayload_ *p = d->own;
+    LnvUiDragRanges_ *ranges = NULL;
+    LnvListRange now = { LNV_LIST_NO_INDEX, 1u };
+    const uint64_t list = n->self_handle.id;
+    uint32_t was;
+    size_t i;
+    d->changes++;
+    for (i = 0u; i < d->asks.count; ++i) {
+        LnvUiDropAsk_ *e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, i);
+        if (e->node.id == list) lnv_uidrag_follow_tab_(ui, n, hooks, &e->place);
+    }
+    if (d->landing != NULL && d->landing->node.id == list) lnv_uidrag_follow_tab_(ui, n, hooks, &d->landing->place);
+    if (d->pressed_list.id == list && d->pressed_key != 0u) d->pressed_row = lnv_uidrag_tab_of_(ui, n, hooks, d->pressed_key);
+    if (p == NULL || p->items.list.id != list) return;
+    if (p->keys.count > 0u) now.first = lnv_uidrag_tab_of_(ui, n, hooks, *LNV_VEC_AT(&p->keys, uint64_t, 0u));
+    was = p->items.ranges != NULL ? p->items.ranges[0].first : now.first;
+    if (now.first != LNV_LIST_NO_INDEX) (void)lnv_uidrag_new_ranges_(ui->alloc, NULL, &now, 1u, &ranges);
+    lnv_uidrag_set_ranges_(p, ranges);
+    d->rows_lost = ranges == NULL;
+    if (p->given && ranges != NULL && was != now.first) hooks->moved(ui, n->self_handle, was, now.first);
+}
+
+void lnv_uidrag_hook_nodes_(LnvUi *ui, LnvNode parent)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, parent);
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    if (hooks == NULL) return;
+    if (hooks->bar != NULL) lnv_uidrag_tabs_changed_(ui, lnv_uidrag_get_(ui), n, hooks);
+    else if (hooks->read != NULL) lnv_uidrag_tree_changed_(ui, lnv_uidrag_get_(ui), parent);
+}
+
 void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
@@ -1033,14 +1137,6 @@ void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *c)
     LnvVec v, tmp;
     LnvResult r = LNV_OK;
     size_t i;
-    if (c != NULL && lnv_uidrag_tree_of_(ui, list) != NULL) {
-        lnv_uidrag_tree_changed_(ui, d, list);
-        return;
-    }
-    if (kind == LNV_LIST_CHANGE_MOVE) {
-        const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, lnv_ui_get_node_(ui, list));
-        if (hooks != NULL && hooks->moved != NULL) hooks->moved(ui, list, c->index, c->to_index);
-    }
     if (kind != LNV_LIST_CHANGE_UPDATE) {
         d->changes++;
         for (i = 0u; i < d->asks.count; ++i) {
@@ -1386,7 +1482,7 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     n = lnv_ui_get_node_(ui, list);
     hooks = lnv_uidrag_rows_(ui, n);
     lnv_uidrag_info_(ui, n, hooks, &rows);
-    if (rows.tree != NULL) id = lnv_uidrag_key_(&rows, row);
+    if (rows.tree != NULL) id = lnv_uidrag_key_(ui, n, &rows, row);
     lnv_uidrag_take_in_(ui, NULL);
     lnv_uidrag_read_(ui, list, true); /* a tree can be told of a change after others, and only looking shows it */
     told = lnv_uidrag_is_told_(ui, list);
@@ -1428,6 +1524,7 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     if (count > 0u && lnv_uidrag_step_to_(ui, &rows, ranges, count, steps, lines, &to) && d->changes == changes) {
         LnvUiDropped_ done;
         memset(&done, 0, sizeof(done));
+        if (hooks->bar != NULL) to.key = lnv_uidrag_page_(ui, lnv_ui_get_node_(ui, list), to.index);
         r = lnv_uidrag_drop_rows_(ui, d, list, &to, &done);
         if (done.action != LNV_DRAG_ACTION_NONE && lines && steps > 0 && p->tree != NULL && lnv_uidrag_tree_of_(ui, list) == p->tree) {
             hooks->open(ui, list, to.parent); /* or they are not to be seen */
@@ -1439,6 +1536,27 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     ui->callback_depth--;
     lnv_uidrag_payload_release_(p);
     return r != LNV_OK || lnv_ui_get_node_(ui, list) != NULL ? r : LNV_ERR_STALE_HANDLE;
+}
+
+bool lnv_uidrag_hook_key_(LnvUi *ui, const LnvUiNode_ *n, LnvKey key)
+{
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    const bool upright = key == LNV_KEY_UP || key == LNV_KEY_DOWN, mirrored = n->layout_cache.direction == 2u;
+    bool forward = key == LNV_KEY_DOWN || key == LNV_KEY_RIGHT, lines;
+    LnvUiRows_ rows;
+    lnv_uidrag_info_(ui, n, hooks, &rows);
+    lines = upright != rows.horizontal; /* to the next row, or line of a grid; in a tree the others go to another level */
+    if (rows.tree != NULL) {
+        lines = !upright;
+    } else if (hooks->bar != NULL) {
+        if (!lines) return false;
+        if (rows.horizontal && mirrored) forward = !forward;
+    } else {
+        if (!lines && !rows.horizontal && !rows.grid) return false;
+        if (!lines && !rows.horizontal && mirrored) forward = !forward;
+    }
+    (void)lnv_uidrag_hook_move_(ui, n->self_handle, LNV_LIST_NO_INDEX, forward ? 1 : -1, lines);
+    return true;
 }
 
 LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps)

@@ -2938,6 +2938,19 @@ bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n)
     return false;
 }
 
+bool lnv_uiev_reorder_key_(LnvUi *ui, const LnvUiNode_ *n, const LnvKeyEventData *key)
+{
+    return (key->mods & (LNV_MOD_ALT | LNV_MOD_SHIFT | LNV_MOD_CTRL)) == LNV_MOD_ALT &&
+           (key->key == LNV_KEY_UP || key->key == LNV_KEY_DOWN || key->key == LNV_KEY_LEFT || key->key == LNV_KEY_RIGHT) &&
+           lnv_uiev_can_reorder_(ui, n) && ui->drag->hooks->key(ui, n, key->key);
+}
+
+LnvResult lnv_uiev_reorder_action_(LnvUi *ui, const LnvUiNode_ *n, uint32_t row, uint32_t action)
+{
+    if (!lnv_uiev_can_reorder_(ui, n)) return LNV_ERR_UNSUPPORTED;
+    return ui->drag->hooks->move_rows(ui, n->self_handle, row, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1, false);
+}
+
 void lnv_ui_drop_unheard_(LnvUi *ui)
 {
     if (ui->drag != NULL) ui->drag->unheard++;

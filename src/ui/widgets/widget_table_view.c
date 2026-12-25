@@ -1954,11 +1954,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             return true;
         }
 
-        /* Alt+Up/Down: move the selected rows. */
-        if (alt && !shift && !ctrl && (k == LNV_KEY_UP || k == LNV_KEY_DOWN) && lnv_uiev_can_reorder_(self->ui, n)) {
-            (void)self->ui->drag->hooks->move_rows(self->ui, self->node, LNV_LIST_NO_INDEX, k == LNV_KEY_DOWN ? 1 : -1, false);
-            return true;
-        }
+        if (lnv_uiev_reorder_key_(self->ui, n, &event->input->u.key)) return true;
 
         /* Space: sort by focused column (Ctrl+Space toggles row in multi-select mode). */
         if (k == LNV_KEY_SPACE) {
@@ -2833,9 +2829,8 @@ static LnvResult lnv_wtb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     }
     row_idx = sub_id - 1u;
     if (row_idx >= st->row_count) return LNV_ERR_NOT_FOUND;
-    if ((action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) && lnv_uiev_can_reorder_(self->ui, n)) {
-        return self->ui->drag->hooks->move_rows(self->ui, self->node, row_idx, action == LNV_SEM_ACTION_MOVE_FORWARD ? 1 : -1,
-                                                false);
+    if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) {
+        return lnv_uiev_reorder_action_(self->ui, n, row_idx, action);
     }
     sel_mode = lnv_wtb_selection_mode_(self->ui, n);
     if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
@@ -3049,7 +3044,7 @@ static void lnv_wtb_rows_unmake_(LnvUi *ui, LnvNode table_view, const LnvUiRowPa
 const LnvUiRowsHooks_ lnv_uidrag_rows_table_view_ = {
     lnv_wtb_rows_info_, lnv_wtb_rows_selected_, lnv_wtb_rows_is_selected_, lnv_wtb_rows_at_, lnv_wtb_rows_of_node_,
     lnv_wtb_rows_rect_, lnv_wtb_rows_show_,     lnv_wtb_rows_make_,        lnv_wtb_rows_unmake_,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {
