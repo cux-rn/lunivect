@@ -13598,6 +13598,7 @@
     },
     "platform": {
       "headers": [
+        "lunivect/collate.h",
         "lunivect/folders.h",
         "lunivect/fs_watch.h",
         "lunivect/media_controls.h",
@@ -13605,6 +13606,36 @@
         "lunivect/platform_android.h"
       ],
       "functions": [
+        {
+          "name": "lnv_collator_create",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_destroy",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API void lnv_collator_destroy(LnvCollator *collator);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_has_language",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API bool lnv_collator_has_language(const LnvCollator *collator);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_compare",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_collator_sort",
+          "header": "lunivect/collate.h",
+          "signature": "LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *items, uint32_t count, uint32_t *out_order, uint32_t *out_rank);",
+          "stability": "experimental"
+        },
         {
           "name": "lnv_folder_path",
           "header": "lunivect/folders.h",
@@ -14280,6 +14311,16 @@
       ],
       "types": [
         {
+          "name": "LnvCollator",
+          "header": "lunivect/collate.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCollatorDesc",
+          "header": "lunivect/collate.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFolder",
           "header": "lunivect/folders.h",
           "stability": "experimental"
@@ -14581,6 +14622,18 @@
         }
       ],
       "constants": [
+        {
+          "name": "LNV_COLLATE_DIGITS_AS_TEXT",
+          "header": "lunivect/collate.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLLATE_MAX_BYTES",
+          "header": "lunivect/collate.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
         {
           "name": "LNV_FOLDER_CONFIG",
           "header": "lunivect/folders.h",

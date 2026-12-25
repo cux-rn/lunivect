@@ -20,7 +20,7 @@
   - [Module image](#module-image) (17 functions, 18 types)
   - [Module layout](#module-layout) (16 functions, 11 types)
   - [Module media](#module-media) (71 functions, 58 types)
-  - [Module platform](#module-platform) (112 functions, 60 types)
+  - [Module platform](#module-platform) (117 functions, 62 types)
   - [Module render2d](#module-render2d) (47 functions, 37 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
@@ -1736,11 +1736,16 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 ### Module platform
 
-Headers: `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`
+Headers: `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`
 
-Types: `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
+Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
 
 ```c
+LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);;
+LNV_API void lnv_collator_destroy(LnvCollator *collator);;
+LNV_API bool lnv_collator_has_language(const LnvCollator *collator);;
+LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b);;
+LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *items, uint32_t count, uint32_t *out_order, uint32_t *out_rank);;
 LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const char *app_id, LnvStrBuf *out);;
 LNV_API LnvResult lnv_move_to_trash(const char *path);;
 LNV_API LnvResult lnv_fs_watch_create(LnvContext *ctx, const LnvFsWatchDesc *desc, LnvFsWatch **out_watch);;

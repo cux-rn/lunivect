@@ -42,6 +42,7 @@ TARGETS = [
     "single_instance_ipc",
     "fs_watch_queue",
     "user_dirs",
+    "collate",
     "r2d_path",
     "cube_lut",
     "font",

@@ -49,7 +49,7 @@ PUBLIC = {
     "core": ["include/lunivect/core.h"],
     "image": ["include/lunivect/image.h", "include/lunivect/image_provider.h"],
     "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h", "include/lunivect/media_controls.h", "include/lunivect/fs_watch.h",
-                 "include/lunivect/folders.h"],
+                 "include/lunivect/folders.h", "include/lunivect/collate.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
     "render2d": ["include/lunivect/render2d.h"],
     "text": ["include/lunivect/text.h"],
@@ -219,6 +219,8 @@ def cmake_sources(module, modules):
         items.append(("src/platform/drag_out_wayland.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_android.c", "defined(__ANDROID__)"))
+        items.append(("src/platform/date_style_android.c", "defined(__ANDROID__)"))
+        items.append(("src/platform/collate_android.c", "defined(__ANDROID__)"))
     elif module == "text":
         items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
         items.append(("src/text/platform_android.c", "defined(__ANDROID__)"))
