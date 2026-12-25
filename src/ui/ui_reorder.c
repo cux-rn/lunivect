@@ -84,9 +84,9 @@ void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p)
 /* The page of a tab, as a key; 0: there is none. */
 static uint64_t lnv_uidrag_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
 {
-    LnvNode page = n->first_child;
-    while (page.id != 0u && row-- > 0u) page = lnv_ui_get_node_(ui, page)->next_sibling;
-    return page.id;
+    const LnvUiNode_ *page = lnv_ui_get_node_(ui, n->first_child);
+    while (page != NULL && row-- > 0u) page = lnv_ui_get_node_(ui, page->next_sibling);
+    return page != NULL ? page->self_handle.id : 0u;
 }
 
 /* The tab of a page, or LNV_LIST_NO_INDEX: it is not in `n` any more. */
