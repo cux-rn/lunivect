@@ -561,6 +561,9 @@ static bool lnv_wclr_pointer_down_(LnvUi *ui, LnvNode node, LnvVec2 at, uint64_t
         n = lnv_ui_get_node_(ui, node);
         st = lnv_wclr_state_(ui, node);
         if (st == NULL || (n->states & LNV_STATE_DISABLED) != 0u) return true;
+        g = lnv_wclr_local_geom_(ui, n, st);   /* the program has heard of it, and that part can be gone now */
+        hit = lnv_wclr_hit_(ui, st, &g, at);
+        if (hit == LNV_WCLR_NONE_ || hit >= LNV_WCLR_SWATCH_) return true;
     }
     lnv_wclr_go_to_(ui, node, st, hit);
     (void)lnv_node_capture_pointer(ui, node, pointer);

@@ -48,6 +48,7 @@ static LnvResult lnv_wwell_write_(LnvUi *ui, LnvNode node, LnvColor8 color)
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     had_changed = st->user_changed;
     outer = st->writing;
+    if (!outer) st->commit_waits = false;
     st->writing = true;
     st->user_changed = true;   /* before a model that is bound can put something else in its place */
     st->own_write = true;
@@ -93,14 +94,26 @@ static void lnv_wwell_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     const LnvPopupClosedEventArgs *args = (const LnvPopupClosedEventArgs *)ev->args;
     const bool escaped = args != NULL && args->reason == LNV_POPUP_CLOSE_ESCAPE;
     LnvUiColorWellState_ *st = lnv_wwell_state_(ui, node);
-    bool tell;
+    LnvColor8 base, color;
+    bool tell, changed, replaced;
     if (st == NULL || !st->is_open) return;
+    base = st->base;
+    color = st->color;
+    changed = st->user_changed;
+    replaced = st->replaced;
     st->is_open = false;
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), LNV_SEM_STATE_EXPANDED, 0u);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     (void)lnv_wwell_write_open_(ui, node, st, false);
     st = lnv_wwell_state_(ui, node);
-    if (st == NULL || st->is_open) return;
+    if (st == NULL) return;
+    if (st->is_open) {   /* the program has opened it again at once: the choosing goes on, and is not committed yet */
+        const bool same = lnv_wclr_same_(st->color, color);
+        if (same) st->base = base;
+        st->replaced = replaced || (changed && !same);
+        st->user_changed = changed;
+        return;
+    }
     lnv_wclr_leave_hosted_(ui, st->swatches.picker);   /* a text that was being typed has counted when the focus left it */
     tell = !lnv_wclr_same_(st->color, st->base);
     if (escaped) {
@@ -209,7 +222,7 @@ static LnvResult lnv_wwell_open_(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     if (r != LNV_OK) return r;
     st->is_open = true;
     st->base = st->color;
-    st->user_changed = st->replaced = st->commit_waits = false;
+    st->user_changed = st->replaced = false;   /* `commit_waits` is for what the user has chosen before, and still comes */
     r = lnv_wwell_write_open_(ui, node, st, true);
     st = lnv_wwell_state_(ui, node);
     if (st == NULL) return LNV_ERR_STALE_HANDLE;

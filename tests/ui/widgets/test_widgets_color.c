@@ -484,6 +484,12 @@ static void test_color_drag_escape(void)
     pk_close(&f);
 }
 
+static void cw_no_opacity(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    (void)user;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, ev->current, LNV_PROP_SHOW_ALPHA, false));
+}
+
 /* A second finger does not move what the first one holds, and what the first one has changed is committed once. */
 static void test_color_other_finger(void)
 {
@@ -514,6 +520,22 @@ static void test_color_other_finger(void)
     cw_finger(&f, LNV_EVENT_POINTER_UP, plane.x, plane.y);
     pk_pointer(&f, LNV_EVENT_POINTER_UP, hue.x, hue.y);
     CW_CHECK_COUNTS(4u, 3u);
+
+    /* It presses on the opacity, and the program takes that bar away when it hears of what the first one has chosen. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_ALPHA, true));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, f.node, LNV_PROP_COLOR, lnv_color8(0x80u, 0x40u, 0x40u, 0x80u)));
+    pk_step(&f);
+    plane = cw_at(&f, f.node, LNV_WCLR_OPACITY_, 0.8f, 0.0f);
+    pk_pointer(&f, LNV_EVENT_POINTER_DOWN, hue.x, hue.y);
+    CW_CHECK_COUNTS(5u, 3u);
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_VALUE_COMMITTED, 0u, cw_no_opacity, NULL, NULL));
+    (void)snprintf(was, sizeof(was), "%s", cw_color(&f, f.node));
+    cw_finger(&f, LNV_EVENT_POINTER_DOWN, plane.x, plane.y);
+    cw_finger(&f, LNV_EVENT_POINTER_MOVE, plane.x - 50.0f, plane.y);
+    cw_finger(&f, LNV_EVENT_POINTER_UP, plane.x - 50.0f, plane.y);
+    pk_pointer(&f, LNV_EVENT_POINTER_UP, hue.x, hue.y);
+    PK_CHECK_STR(cw_color(&f, f.node), was);
+    CW_CHECK_COUNTS(5u, 4u);
     pk_close(&f);
 }
 
@@ -1341,6 +1363,70 @@ static void test_well_popup_destroyed(void)
     pk_close(&f);
 }
 
+static void cw_then_open(PkUi *f)
+{
+    LNV_CHECK_OK(lnv_node_set_bool(f->ui, f->node, LNV_PROP_OPEN, true));
+}
+
+static void cw_then_close_and_open(PkUi *f)
+{
+    cw_then_close(f);
+    cw_then_open(f);
+}
+
+static void cw_open_on_change(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    (void)user;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, ev->current, LNV_PROP_OPEN, true));
+}
+
+/* The program does not let the popup close: what the user has chosen is not lost for onValueCommitted, nor for Escape. */
+static void test_well_opened_again(void)
+{
+    PkUi f;
+    PkAnswer color, open;
+    if (!cw_open(&f, LNV_WIDGET_COLOR_WELL, 0xFF0000u)) return;
+    pk_bind_answer(&f, &color, LNV_PROP_COLOR);
+    pk_bind_answer(&f, &open, LNV_PROP_OPEN);
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_CHANGE, 0u, cw_note_order, NULL, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_VALUE_COMMITTED, 0u, cw_note_order, NULL, NULL));
+    cw_order[0] = '\0';
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    cw_do(&f, "sl");
+    open.then = cw_then_open;
+    cw_do(&f, "\n");
+    CW_CHECK_WELL("#FF1A1A", true, 1u, 0u);
+    cw_do(&f, "\n");
+    CW_CHECK_WELL("#FF1A1A", false, 1u, 1u);
+
+    cw_do(&f, "sl");
+    open.then = cw_then_open;
+    cw_do(&f, "\n");
+    CW_CHECK_WELL("#FF3333", true, 2u, 1u);
+    cw_do(&f, "\033");
+    CW_CHECK_WELL("#FF1A1A", false, 3u, 1u);
+
+    /* Closed and opened again from inside the write: that ends one choice, and begins another. */
+    cw_order[0] = '\0';
+    cw_do(&f, "s");
+    color.then = cw_then_close_and_open;
+    cw_do(&f, "l");
+    PK_CHECK_STR(cw_order, "cv");
+    CW_CHECK_WELL("#FF3333", true, 4u, 2u);
+    cw_do(&f, "\n");
+    CW_CHECK_WELL("#FF3333", false, 4u, 2u);
+
+    /* The model closes it, and onChange opens it again: onValueCommitted is still to come then. */
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_CHANGE, 0u, cw_open_on_change, NULL, NULL));
+    cw_order[0] = '\0';
+    cw_do(&f, "s");
+    color.then = cw_then_close;
+    cw_do(&f, "l");
+    PK_CHECK_STR(cw_order, "cv");
+    CW_CHECK_WELL("#FF4D4D", true, 5u, 3u);
+    pk_close(&f);
+}
+
 /* The input method is composing in the text of an open ColorWell: Escape is for that, and the popup stays. */
 static void test_well_composing(void)
 {
@@ -1753,6 +1839,7 @@ LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.well_model_ends_the_choosing", test_well_model_ends_the_choosing},
     {"ui.widgets.color.well_open_refused", test_well_open_refused},
     {"ui.widgets.color.well_popup_destroyed", test_well_popup_destroyed},
+    {"ui.widgets.color.well_opened_again", test_well_opened_again},
     {"ui.widgets.color.well_composing", test_well_composing},
     {"ui.widgets.color.escape_text_first", test_escape_text_first},
     {"ui.widgets.color.well_program", test_well_program},
