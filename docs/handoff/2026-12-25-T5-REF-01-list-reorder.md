@@ -1,7 +1,7 @@
 # 交接：T5-REF-01 第 3 个 PR · 列表和表格里拖动换位置（RFC-0040 §5、§8.2、§8.3）
 
 - **日期**：2026-12-25
-- **分支**：`claude/T5-REF-01-list-reorder`（从 #476 的 `claude/KI-batch-widgets-2` 开；#476 合并后已并入 `main` 到 #482、#484）
+- **分支**：`claude/T5-REF-01-list-reorder`（从 #476 的 `claude/KI-batch-widgets-2` 开；#476 合并后已并入 `main` 到 #488）
 - **状态**：in progress（代码已完成，等审查；Metal 参考图还没有）
 - **作者**：Claude
 
@@ -51,7 +51,7 @@
 
 ## 测试
 
-`ui.reorder.` 63 个用例，按控件循环（列表、网格、横向、表格）；`ui.pro.reentry_*` 加了 3 个，`ui.drag.` 102 个。
+`ui.reorder.` 64 个用例，按控件循环（列表、网格、横向、表格）；`ui.pro.reentry_*` 加了 3 个，`ui.drag.` 102 个。
 
 | 完成标准 | 在哪里测 |
 |---|---|
@@ -65,10 +65,11 @@
 
 结果：
 
-- **Windows（MSVC）**：`all` 编过；Debug 和 Release 的 `ui.` 各 826 个、`layout.` 82 个、`transfer.` 4 个、`app.player_demo.functional`，D3D11、D3D12 的 `ui_` 图各 45 张，0 个失败。Release 只跑了 `ui.`。
-- **Linux（Clang，ASan+UBSan+LSan）**：`ui.` 826 个、`layout.` 82 个、`transfer.` 4 个、`platform.host.` 44 个、`app.player_demo.functional`、Vulkan 和 GLES3 的拖动与换位置的图、合并成一个文件的版本，0 个失败；虚拟显示上的 3 个 `conformance.app.*` 通过。
-- **GCC 发布配置**：整个编过（没有警告，含合并成一个文件的版本和 C++ 检查）；`ui.` 826 个、`layout.` 82 个、`transfer.` 4 个、`app.player_demo.functional`，0 个失败。这一步查出两处只有 GCC 开优化时才报的空指针警告，和一个只在发布版本失败的测试，已改。
+- **Windows（MSVC）**：Debug 的 `all` 编过；Debug 和 Release 的 `ui.` 各 850 个、`layout.` 82 个、`transfer.` 4 个、`app.player_demo.functional`，D3D11、D3D12 的 `ui_` 图各 45 张，0 个失败。Release 只编了例子、`player-demo` 和 `lnv_ui_tests`，只跑了 `ui.`。
+- **Linux（Clang，ASan+UBSan+LSan）**：`ui.` 850 个、`layout.` 82 个、`transfer.` 4 个、`platform.host.` 44 个、`app.player_demo.functional`、Vulkan 和 GLES3 的拖动与换位置的图、合并成一个文件的版本，0 个失败；虚拟显示上的 3 个 `conformance.app.*` 通过。
+- **GCC 发布配置**：整个编过（没有警告，含合并成一个文件的版本和 C++ 检查）；`ui.` 850 个、`layout.` 82 个、`transfer.` 4 个、`app.player_demo.functional`，0 个失败。这一步查出两处只有 GCC 开优化时才报的空指针警告，和一个只在发布版本失败的测试，已改。
 - **其他编译器**：改过的 `src` 用 NDK clang 按 C17（有、没有 `LNV_DEBUG`）和 C++17 检查过，改过的文件也用 clang-cl 检查过。
+- **fuzz**：`ui_drop_input`、`drop_uri_list`、`drop_types` 各 180 秒，没有发现。这一项在并入 #488 之前跑的。
 - `check_repo.py`、`check_abi.py --check`、`known_issues.py check`、`check_registered_tests.py` 通过。
 - **和 `main` 比行为**：2000 组随机的指针、键盘、模型变化（184 万个事件、14 万次按下），没有设 `canReorder` 的列表、网格、表格，听到的事件和能问到的状态逐条相同，拖放打开与否都一样。能多选时有 1383 行不同；把“松开时才变单选”关掉再比，一行也不差。没有 `item_key` 的表格没有参加比较，KI-2080 有意改了它。
 - **故意改坏**：新写的代码里 1166 处，每次改一处。发现 938 处，14 处编不过，214 处没有发现。没有发现的逐条看过，原因是：
@@ -99,15 +100,15 @@ Windows x64 Release，和 `main` 比：
 
 | | 时间 |
 |---|---|
-| 一次 `lnv_ui_move_selected` 里列表自己的部分 | 0.003 ms，最长 0.03（要求 1 ms） |
-| 拖动中的一帧 | 0.007 ms |
+| 一次 `lnv_ui_move_selected` 里列表自己的部分 | 0.003～0.006 ms，最长 0.03（要求 1 ms） |
+| 拖动中的一帧 | 0.007～0.013 ms |
 | 应用用 `lnv_list_move_items` 移动 1000 万个 4 字节的数组 | 1～4 ms，平均 1.4（复制 20 MB） |
 | 同上，选中的是 1000 个分散的行 / 10 万个分散的行 | 3.2 ms / 14 ms |
 | 同上，选中的是 16 段分散的大区间 | 23.6 ms（分 16 步，每步通知一次） |
 
 后两行是在较早的 `c4ed175b5` 上量的，没有重量。
 
-没有拖动时，一次指针移动的时间和之前没有差别（都在 5.1–6.2 µs，差别在噪声里）。
+没有拖动时，一次指针移动的时间和之前没有差别（同一台机器交替跑，两边都是 7.3～7.7 µs，差别在噪声里）。
 
 ## 没测的
 
