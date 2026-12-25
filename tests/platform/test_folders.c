@@ -110,21 +110,15 @@ static void test_form(void)
 #if !defined(__ANDROID__)
 static void test_program(void)
 {
-#if defined(_WIN32)
-    static const char *const names[] = {"lnv_platform_tests.exe", "lnv_amal_platform_tests.exe"};
-#else
-    static const char *const names[] = {"lnv_platform_tests", "lnv_amal_platform_tests"};
-#endif
     LnvStrBuf out;
-    bool found = false;
-    size_t i;
     lnv_strbuf_init(&out, NULL);
-    for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) {
-        LNV_CHECK_OK(lnv_folder_path(NULL, LNV_FOLDER_PROGRAM, NULL, &out));
-        LNV_CHECK_OK(lnv_file_path_append(&out, lnv_str_from_cstr(names[i])));
-        found = found || files_exists(lnv_strbuf_cstr(&out));
-    }
-    LNV_CHECK(found);
+    LNV_CHECK_OK(lnv_folder_path(NULL, LNV_FOLDER_PROGRAM, NULL, &out));
+#if defined(_WIN32)
+    LNV_CHECK_OK(lnv_file_path_append(&out, LNV_STR("lnv_platform_tests.exe")));
+#else
+    LNV_CHECK_OK(lnv_file_path_append(&out, LNV_STR("lnv_platform_tests")));
+#endif
+    LNV_CHECK(files_exists(lnv_strbuf_cstr(&out)));
     lnv_strbuf_destroy(&out);
 }
 
