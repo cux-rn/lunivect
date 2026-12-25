@@ -35,6 +35,7 @@ def load_declared_modules():
 HEADER_MODULE_OVERRIDES = {
     "media_controls": "platform",  # RFC-0031: lives in Lunivect::Platform, not Lunivect::Media
     "fs_watch": "platform",        # RFC-0035: lives in Lunivect::Platform (FSEvents/CoreServices)
+    "folders": "platform",         # RFC-0039 section 8: needs shell32, ole32 and Foundation
 }
 
 

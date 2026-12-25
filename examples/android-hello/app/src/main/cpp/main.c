@@ -7,6 +7,7 @@
  */
 #include "lunivect/app.h"
 #include "lunivect/core.h"
+#include "lunivect/folders.h"
 #include "lunivect/gpu.h"
 #include "lunivect/platform.h"
 #include "lunivect/platform_android.h"
@@ -698,6 +699,7 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
         LnvPlatform *p = lnv_app_platform(app);
         LnvStrBuf locs;
         uint32_t loc_n = 0u;
+        LnvFolder folder;
         LnvResult lr;
         LnvSystemPrefs sp = lnv_system_prefs_default();
         LnvResult spr;
@@ -711,6 +713,10 @@ void lnv_android_main(void *game_activity, const void *saved_state, size_t saved
         } else {
             LOGI("LOCALES rc=%d count=%u dir=%d",
                  (int)lr, (unsigned)loc_n, (int)lnv_platform_default_text_direction(p));
+        }
+        for (folder = LNV_FOLDER_CONFIG; folder <= LNV_FOLDER_PROGRAM; ++folder) {
+            const LnvResult fr = lnv_folder_path(p, folder, "org.lunivect.hello", &locs);
+            LOGI("FOLDER %u rc=%d path='%s'", (unsigned)folder, (int)fr, lnv_strbuf_cstr(&locs));
         }
         lnv_strbuf_destroy(&locs);
         spr = lnv_platform_system_prefs(p, &sp);
