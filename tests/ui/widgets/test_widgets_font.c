@@ -520,6 +520,7 @@ static void fp_run_previews(bool threads)
         const bool pictures = fp_fonts[i].flags != 0u;
         PK_CHECK_STR(fp_drawn_with(&f, fp_fonts[i].name), pictures ? "" : fp_fonts[i].name);
     }
+    pk_step(&f.ui);   /* the time can be up just behind the last one, and then there is another turn */
     LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
 
     /* The same picture again takes no memory. */
@@ -563,9 +564,10 @@ static void fp_run_previews(bool threads)
     lnv_tracking_allocator_stats(&f.ui.tr, &st);
     after = st.live_count;
     LNV_CHECK(after < before);
-    for (i = 0u; i < 40u; ++i) {   /* and nothing is added every time */
-        pk_key(&f.ui, i % 2u == 0u ? LNV_KEY_DOWN : LNV_KEY_ESCAPE, i % 2u == 0u ? LNV_MOD_ALT : 0u);
-        if (i % 2u == 0u) fp_wait(&f);
+    for (i = 0u; i < 20u; ++i) {   /* and nothing is added every time, also while most of the rows are empty */
+        fp_type(&f, "zed");
+        fp_wait(&f);
+        pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
     }
     lnv_tracking_allocator_stats(&f.ui.tr, &st);
     LNV_CHECK(st.live_count <= after + 2u);
