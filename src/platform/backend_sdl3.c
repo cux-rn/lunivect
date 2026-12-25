@@ -3285,7 +3285,7 @@ static LnvResult lnv_sdl_tray_create(LnvPlatform *p, LnvPlatformTray *tray,
         surf = lnv_sdl_surface_from_icon_(icon);
         if (surf == NULL) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_CreateSurfaceFrom");
     }
-    st = SDL_CreateTray(surf, tooltip);
+    st = SDL_CreateTray(surf, tooltip != NULL ? tooltip : ""); /* on Windows it takes the length of NULL (KI-2126) */
     if (surf != NULL) SDL_DestroySurface(surf);
     if (st == NULL) {
         const char *err = SDL_GetError();
