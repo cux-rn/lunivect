@@ -809,11 +809,12 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
     d->parts_made = false;
     lnv_uidrag_begin_rows_(ui, d, row);
     if (row != LNV_LIST_NO_INDEX) {
+        const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
         d->head.rows_of = source;
         lnv_ui_mark_node_dirty_handle_(ui, source, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-        if (desc->preview.id == 0u && (isnan(desc->hotspot.x) || isnan(desc->hotspot.y)) &&
+        if (hooks != NULL && desc->preview.id == 0u && (isnan(desc->hotspot.x) || isnan(desc->hotspot.y)) &&
             d->pressed_row != LNV_LIST_NO_INDEX) { /* in the row, not in the list */
-            LnvRect at = lnv_uidrag_rows_(ui, n)->rect(ui, n, d->pressed_row);
+            LnvRect at = hooks->rect(ui, n, d->pressed_row);
             d->hotspot = lnv_vec2(d->hotspot.x - at.x, d->hotspot.y - at.y);
         }
     }
