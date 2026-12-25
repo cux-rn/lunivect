@@ -2871,6 +2871,15 @@ LnvResult lnv_platform_android_app_data_dir(LnvPlatform *platform, char *buf, si
     return LNV_ERR_UNSUPPORTED;
 }
 
+#  if defined(LNV_PLATFORM_ANDROID)
+LnvResult lnv_android_cache_dir_(LnvPlatform *platform, LnvStrBuf *out)
+{
+    LNV_UNUSED(platform);
+    LNV_UNUSED(out);
+    return LNV_ERR_UNSUPPORTED;
+}
+#  endif
+
 LnvResult lnv_platform_android_entry_start(void *game_activity,
                                            const void *saved_state,
                                            size_t saved_state_size,
