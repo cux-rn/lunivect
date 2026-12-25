@@ -114,6 +114,11 @@ add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_file_path.c
     ${_amal_tests}/unit/file_path_rules_windows.c
     ${_amal_tests}/unit/file_path_rules_posix.c
+    ${_amal_tests}/unit/test_url.c
+    ${_amal_tests}/unit/url_rules_windows.c
+    ${_amal_tests}/unit/url_rules_posix.c
+    ${_amal_tests}/unit/test_mime.c
+    ${_amal_tests}/unit/mime_table.c
     ${_amal_tests}/unit/test_transfer.c
     ${_amal_tests}/unit/test_files.c
     ${_amal_tests}/unit/test_files_ops.c
@@ -125,7 +130,8 @@ add_executable(lnv_amal_unit_tests
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)
 lnv_apply_defaults(lnv_amal_unit_tests)
-foreach(suite base alloc memory containers text math thread time date fs context job logring diag undo pak settings fx01 path_ops json file_path files files_ops files_copy files_tree transfer)
+target_compile_definitions(lnv_amal_unit_tests PRIVATE LNV_MIME_SAMPLES_DIR="${PROJECT_SOURCE_DIR}")
+foreach(suite base alloc memory containers text math thread time date fs context job logring diag undo pak settings fx01 path_ops json file_path url mime files files_ops files_copy files_tree transfer)
     add_test(NAME amal.core.${suite} COMMAND lnv_amal_unit_tests ${suite}.)
     set_tests_properties(amal.core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endforeach()

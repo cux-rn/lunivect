@@ -995,7 +995,7 @@ static void lnv_wpg_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             (void)lnv_uilay_measure_node_ext_(self->ui, en, ic);
             en = lnv_ui_get_node_(self->ui, st->editor_node);
             if (en != NULL) {
-                lnv_uilay_arrange_node_ext_(self->ui, en, lnv_rect(ex, ey, ew, eh), lnv_vec2(0.0f, 0.0f));
+                lnv_uilay_arrange_node_ext_(self->ui, en, lnv_rect(ex, ey, ew, eh), lnv_vec2(ew, eh));
             }
         }
     }

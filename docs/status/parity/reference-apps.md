@@ -32,9 +32,9 @@
 | 15 | Compute Shader 通用处理与内部 Render Graph | 框架核心 | 5 / 8 | planned | `T6-REF-02` | 1.0 核心：`Render2D`/`Render3D` **内部**实现瞬态纹理复用与通道切分（不对外公开 API）；公开 Render Graph API 与跨队列异步计算放 1.x |
 | 16 | 专业手写笔管线（压感/倾斜/旋转/悬停、预测点与低延迟墨迹） | 框架核心 | 4 / 8 | planned | `T7-REF-01` | 1.0 核心：四平台 + Wayland `tablet-v2`，扩展 `RFC-0018`/`RFC-0025`；加低延迟墨迹模式（Android 前缓冲 + `MotionPredictor` 及各平台对应方案）；需 RFC |
 | 17 | 超大画布分块（Tiled）稀疏纹理、局部脏区与多级金字塔 | 框架核心 | 4 / 8 | planned | `T6-REF-03` | 1.0 核心：`Render2D` 提供“分块图像”原语（按需解码上传、多级金字塔、驻留管理），供图片编辑/PDF/地图/CFG 图使用；需 RFC |
-| 18 | 矢量 PDF/SVG 导出、字体子集化与原生系统打印 | 框架核心（打印）+ 可选 `Ext::Pdf` | 4 / 8 | planned | `T5-PAR-06`, `T5-PAR-09` | 1.0：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA 结构树，`hb-subset` 子集化）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；PDF 阅读渲染不进 1.0，以后放可选 `Ext::PdfView`（ADR 对比 PDFium 与系统渲染器）；SVG 导出放 1.x |
+| 18 | 矢量 PDF/SVG 导出、字体子集化与原生系统打印 | 框架核心（打印）+ 可选 `Ext::Pdf` | 4 / 8 | planned | `T5-PAR-06`, `T5-PAR-09` | 1.0 之后（`docs/decisions/2026-12-25-optional-modules-after-1.0.md`）：系统打印对话框/分页放 `Platform`；矢量 PDF 写出（Tagged PDF / PDF/UA 结构树，`hb-subset` 子集化）放可选 `Ext::Pdf`（候选 `libHaru` Zlib，写 ADR）；PDF 阅读渲染等有项目需要时再做，放可选 `Ext::PdfView`（ADR 对比 PDFium 与系统渲染器）；SVG 导出放 1.x |
 | 19 | 时间线、多轨道波形与有向节点/CFG 图精密控件 | 可选 `Ext` | 4 / 8 | planned | `T5-EXT-01`, `T5-EXT-02` | `RFC-0023` Rev6 已定案（`TimelineView`/`Waveform`/`NodeEditor`） |
-| 20 | 实时协同编辑（CRDT/OT）与网络长连接引擎 | 可选 `Ext::Net` / 应用层 | 4 / 8 | planned | `T7-PAR-01` | 1.0 可选 `Ext::Net`（默认关）：HTTP(S)/WebSocket 客户端、TCP/UDP、代理（走系统协议栈 WinHTTP/NSURLSession/Android/动态 libcurl，不内置 TLS），需 RFC+ADR；CRDT/协同编辑不进 1.0（`T5-REF-06` 标 `n/a`） |
+| 20 | 实时协同编辑（CRDT/OT）与网络长连接引擎 | 可选 `Ext::Net` / 应用层 | 4 / 8 | planned | `T7-PAR-01` | 1.0 之后（`docs/decisions/2026-12-25-optional-modules-after-1.0.md`），可选 `Ext::Net`（默认关）：HTTP(S)/WebSocket 客户端、TCP/UDP、代理（走系统协议栈 WinHTTP/NSURLSession/Android/动态 libcurl，不内置 TLS），需 RFC+ADR；CRDT/协同编辑不进 1.0（`T5-REF-06` 标 `n/a`） |
 | 21 | 原生窗口句柄嵌入、全局热键与系统托盘 | 框架核心 | 4 / 8 | planned | `T5-REF-07` | 1.0 核心：补齐全局热键、托盘图标点击事件与原生子窗口嵌入宿主封装（音频插件 UI 复用）；需 RFC |
 | 22 | 硬解/硬编与 GPU 零拷贝纹理互操作 | 框架核心 + 可选 `Ext`（Media） | 3 / 8 | implemented | `LnvGpuYuvFrame`, `lnv_canvas_draw_yuv`, `lnv_gpu_texture_import_d3d11_plane` | 已有 MF×D3D11/VT×Metal/AMediaCodec×Vulkan 硬解；缺硬编封装、VA-API/DMA-BUF 与 Windows MF×Vulkan 互操作（`TD-022`）；音画同步预算见 §3 |
 | 23 | 硬实时音频线程、无锁环形缓冲与低延迟音频后端 | 框架核心（Audio） | 3 / 8 | implemented | `LnvAudioEngine`, `LnvAudioOutput`, `LNV_AUDIO_MODE_BITPERFECT`, `LnvSpscRing` | Linux 原生 PipeWire 见 `TD-018`；ASIO SDK（2025-10 起 GPL-3.0/专有）不内置，Windows 低延迟走 WASAPI 独占和 `IAudioClient3`；Apple Audio Workgroup（`os_workgroup_join`）见 `T5-REF-14` |
@@ -44,7 +44,7 @@
 | 27 | 3D PBR 场景渲染、Reversed-Z 与 GPU 精准拾取 | 框架核心（Render3D/Scene3D）+ 可选 `Ext` | 2 / 8 | implemented | `LnvRender3D`, `LnvScene3D`, `lnv_model_import_fs` | 核心已合入主线；GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 核查见 `T5-REF-13`；`Viewport3D` 与基准收尾见 `T6-VAL-01` |
 | 28 | 音画同步主时钟与 GOP 帧精确 Seek 引擎 | 框架核心（Audio/Media）+ 应用层 | 2 / 8 | implemented | `LnvAudioPosition`, `lnv_audio_position_at`, `LnvMediaPlayer` | 音画同步预算采用 ITU-R BT.1359 口径（可察觉：音频超前 45 ms / 滞后 125 ms；制作链路 ≤ 半帧）；复杂多解码器 GOP 预热缓存属应用层 |
 | 29 | 音频插件宿主（CLAP/VST3/AU/LV2）与进程外崩溃隔离 | 可选 `Ext::PluginHost` | 2 / 8 | planned | `T5-REF-09` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。可选 `Ext::PluginHost`（默认关）：CLAP（MIT）与 VST3（**3.8 起 MIT**，见 §2）优先，macOS 加 AU，跑在 #9 辅助进程、UI 用 #21 子窗嵌入；需延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；Wayland 仅 subsurface（跟踪 `clap-wayland-experiment`）；LV2 放 1.x；需 RFC + ADR |
-| 30 | 富文本分页、浮动图文绕排、脚注与数学公式专业排版引擎 | 可选 `Ext::Document` | 2 / 8 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 可选 `Ext::Document`（默认关）：可编辑富文本模型；分页排版（表格、浮动图文绕排、脚注，`T5-REF-10`）不进 1.0；数学公式放 1.x；需 RFC |
+| 30 | 富文本分页、浮动图文绕排、脚注与数学公式专业排版引擎 | 可选 `Ext::Document` | 2 / 8 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后（`docs/decisions/2026-12-25-optional-modules-after-1.0.md`），可选 `Ext::Document`（默认关）：可编辑富文本模型；分页排版（表格、浮动图文绕排、脚注，`T5-REF-10`）等有项目需要时再做；数学公式放 1.x；需 RFC |
 
 ---
 
@@ -94,7 +94,7 @@
 | 渲染线程 RFC 输入 | `T6-RFC-05`（1.0） | 纳入显式帧调度原语（DXGI 可等待交换链、`CAMetalDisplayLink`、`wp_presentation`） |
 | 音画同步预算 | `Media`（1.0 性能预算） | 采用 ITU-R BT.1359 口径：可察觉阈值音频超前 45 ms / 滞后 125 ms；制作链路要求 `<=` 半帧 |
 | `Ext::Capture` HDR 与遮罩窗 | `Ext::Capture`（1.0 低优） | HDR 截屏以 FP16 scRGB 捕获后按 BT.2390 色调映射至 SDR；Wayland 贴图/遮罩窗依赖 `wlr-layer-shell` |
-| `Ext::Pdf` 无障碍 | `Ext::Pdf`（1.0 可选） | 导出 Tagged PDF / PDF/UA 结构树 |
+| `Ext::Pdf` 无障碍 | `Ext::Pdf`（1.0 之后，可选） | 导出 Tagged PDF / PDF/UA 结构树 |
 
 ### 3.2 明确放 1.x 或领域/应用层的能力
 

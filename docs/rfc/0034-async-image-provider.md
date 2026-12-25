@@ -385,6 +385,7 @@ LNV_EXTERN_C_END
    - `uri` ≤ 1024 B、合法 UTF-8、禁止控制字符；`scheme` ≤ 32 B。
    - `fetch` 返回字节数 > `max_source_bytes` 时立即释放并返回 `LNV_ERR_LIMIT_EXCEEDED`。
    - 所有字节计算经 `lnv_mul_overflow_size` / `lnv_add_overflow_size` 保护。
+   - （2026-12-25 补，`KI-2051`）`lnv_image_fetch_file` 去掉 `file://` 和一个 `/` 之后解码 `%XX`；地址相对资源根，不是本地路径。
    - `lnv_image_fetch_file` 要求传入沙箱化 `const LnvFileSystem *` 并在读取前传递 `max_source_bytes` 给 `lnv_fs_read_all`。
 
 ### 3.1 跨平台实现与能力边界

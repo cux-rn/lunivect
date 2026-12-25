@@ -319,6 +319,7 @@ struct RlUi {
     int32_t bound;                   /* calls of bind without unbind */
     uint32_t binds;                  /* all calls of bind */
     uint32_t add;                    /* to the numbers that rows show */
+    bool half;                       /* rows want a half of their room, both ways */
     uint32_t turns;                  /* see rl_turn_round */
     uint32_t keys;                   /* that have come as far as the board */
     uint32_t prepares, overs, leaves, drops, finishes, selections;
@@ -528,6 +529,10 @@ static void rl_bind_node(RlUi *f, LnvNode node, const LnvListModel *model, uint3
     if (f->uneven) {
         uint32_t high = 1u + ((const RlModel *)model)->ids[row] % 4u;
         (void)lnv_node_set_length(f->ui, node, LNV_PROP_HEIGHT, lnv_length_dp(10.0f * (float)high));
+    }
+    if (f->half) {
+        (void)lnv_node_set_length(f->ui, node, LNV_PROP_WIDTH, lnv_length(50.0f, LNV_UNIT_PERCENT));
+        (void)lnv_node_set_length(f->ui, node, LNV_PROP_HEIGHT, lnv_length(50.0f, LNV_UNIT_PERCENT));
     }
     rl_hook(f, RL_IN_BIND);
 }
@@ -3333,6 +3338,37 @@ static void test_picture_of_rows(void)
     }
 }
 
+/* A percentage in a row is of the room that the row has, as it is in the list. */
+static void test_picture_of_half_rows(void)
+{
+    int kind;
+    for (kind = 0; kind < RL_KINDS; ++kind) {
+        RlUi f;
+        LnvVec2 size = { 0.0f, 0.0f }, at;
+        LnvRect shown, got;
+        size_t i;
+        if (!rl_open(&f, (RlKind)kind, 7u)) return;
+        f.half = true;
+        rl_change(&f.model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        rl_step(&f, 16);
+        got = lnv_uidrag_rows_(f.ui, lnv_ui_get_node_(f.ui, f.list))->rect(f.ui, lnv_ui_get_node_(f.ui, f.list), 2u);
+        at = lnv_vec2(got.x + fminf(got.w * 0.3f, 20.0f), got.y + got.h * 0.3f); /* there, be it at the edge or in the middle */
+        shown = lnv_node_bounds(f.ui, lnv_ui_hit_test(f.ui, at));
+        LNV_CHECK(lnv_ui_hit_test(f.ui, at).id != f.list.id);
+        rl_down(&f, at, 0u);
+        rl_to(&f, lnv_vec2(at.x + 9.0f, at.y));
+        LNV_CHECK_OK(lnv_ui_draw_drag_image(f.ui, NULL, &size, NULL));
+        LNV_REQUIRE(lnv_uidrag_get_(f.ui)->parts.count > 0u);
+        for (i = 0u; i < lnv_uidrag_get_(f.ui)->parts.count; ++i) {
+            got = lnv_ui_get_node_(f.ui, LNV_VEC_AT(&lnv_uidrag_get_(f.ui)->parts, LnvUiRowPart_, i)->node)->layout.bounds;
+            LNV_CHECK_NEAR(got.w, shown.w, 0.01f);
+            LNV_CHECK_NEAR(got.h, shown.h, 0.01f);
+        }
+        LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
+        rl_close(&f);
+    }
+}
+
 /* What the row shows changes: so does the picture. */
 static void test_kinds_of_rows(void)
 {
@@ -4007,6 +4043,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.selection_without_keys", test_selection_without_keys},
     {"ui.reorder.source_scrolls_away", test_source_scrolls_away},
     {"ui.reorder.picture", test_picture_of_rows},
+    {"ui.reorder.picture_of_half_rows", test_picture_of_half_rows},
     {"ui.reorder.picture_follows", test_picture_follows},
     {"ui.reorder.picture_with_many_nodes", test_picture_with_many_nodes},
     {"ui.reorder.picture_destroys_the_list", test_picture_destroys_the_list},

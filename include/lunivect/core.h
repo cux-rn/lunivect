@@ -26,6 +26,8 @@
 #include "lunivect/core/date.h"
 #include "lunivect/core/fs.h"
 #include "lunivect/core/files.h"
+#include "lunivect/core/url.h"
+#include "lunivect/core/mime.h"
 #include "lunivect/core/native.h"
 #include "lunivect/core/event.h"
 #include "lunivect/core/job.h"

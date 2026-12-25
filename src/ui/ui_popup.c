@@ -227,7 +227,7 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         x = lnv_uipop_clamp_(x, min_x, max_x - pw);
         y = lnv_uipop_clamp_(y, min_y, max_y - ph);
 
-        lnv_uilay_arrange_node_ext_(ui, cn, lnv_rect(x, y, pw, ph), lnv_vec2(0.0f, 0.0f));
+        lnv_uilay_arrange_node_ext_(ui, cn, lnv_rect(x, y, pw, ph), lnv_vec2(c.max_width, c.max_height));
     }
     ui->layout_active_viewport = saved_vp;
     ui->layout_active_root = saved_root;

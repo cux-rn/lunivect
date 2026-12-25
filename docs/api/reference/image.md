@@ -552,10 +552,15 @@ LNV_API LnvResult lnv_image_fetch_file(void *user,
 
 Optional built-in `LnvImageSchemeFetchFn` backed by `lnv_fs_read_all`.
 `user` must be a non-NULL borrowed `const LnvFileSystem *` (e.g. from `lnv_dir_file_system_create`).
-Strips the `"file://"` prefix, checks `cancel_flag`, and enforces `max_source_bytes` before reading.
+Strips the `"file://"` prefix and one `'/'`, checks `cancel_flag`, and enforces `max_source_bytes` before reading.
+What is left is a name in that file system ("file:///icons/a.png" and "file://icons/a.png" are "icons/a.png"), not a
+path of this computer: the address that `lnv_url_from_file_path` makes is not for this function. `%XX` in it stands for
+a byte ("my%20cover.png" is "my cover.png"), so a '%' of the name is written "%25"; '?' and '#' belong to the name.
 Only linked into static binaries when explicitly referenced.
 @ownership Borrows `user`, `uri`, `cancel_flag`, and `allocator`; caller frees `*out_bytes` via `lnv_free`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_CANCELLED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_FOUND,
-        LNV_ERR_ACCESS_DENIED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PARSE (a '%' without two hexadecimal digits), LNV_ERR_INVALID_DATA
+        (the name is not UTF-8 or has U+0000 in it, or the file is empty), LNV_ERR_CANCELLED, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED (also "..", written as it is or as "%2E%2E", that leaves the folder),
+        LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
 @thread worker thread
 @stability experimental

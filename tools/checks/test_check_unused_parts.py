@@ -13,6 +13,8 @@ MSVC_USED = MSVC_UNUSED + """\
  0001:00000900       lnv_json_writer_init       0000000140001900 f   lunivect_core:json_write.c.obj
  0001:00000a00       lnv_file_path_normalize    0000000140001a00 f   lunivect_core:file_path.c.obj
  0001:00000b00       lnv_str_cmp_natural        0000000140001b00 f   lunivect_core:text_natural.c.obj
+ 0001:00000b80       lnv_url_resolve            0000000140001b80 f   lunivect_core:url.c.obj
+ 0001:00000bc0       lnv_mime_detect            0000000140001bc0 f   lunivect_core:mime.c.obj
  0001:00000c00       lnv_dir_open               0000000140001c00 f   lunivect_core:files.c.obj
  0001:00000d00       lnv_fs_make_dir            0000000140001d00 f   lunivect_core:files_ops.c.obj
  0001:00000e00       lnv_fs_write_all           0000000140001e00 f   lunivect_core:files_save.c.obj
@@ -49,6 +51,10 @@ GNU_USED = GNU_UNUSED + """\
                 0x0000000000001750      0x100 liblunivect_core.a(file_path.c.o)
  .text.lnv_str_cmp_natural
                 0x0000000000001850      0x100 liblunivect_core.a(text_natural.c.o)
+ .text.lnv_url_decode
+                0x0000000000001900       0x20 liblunivect_core.a(url.c.o)
+ .text.lnv_mime_from_name
+                0x0000000000001920       0x20 liblunivect_core.a(mime.c.o)
  .text.lnv_os_path_
                 0x0000000000001950      0x100 liblunivect_core.a(os_path.c.o)
  .text.lnv_fs_rename
@@ -75,6 +81,8 @@ APPLE_USED = """\
 0x100004500\t0x0000002C\t[  4] _lnv_json_writer_init
 0x100004530\t0x00000100\t[  5] _lnv_file_path_normalize
 0x100004630\t0x00000100\t[  6] _lnv_str_cmp_natural
+0x100004710\t0x00000010\t[  6] _lnv_url_parse
+0x100004720\t0x00000010\t[  6] _lnv_mime_from_data
 0x100004730\t0x00000100\t[  7] _lnv_fs_stat
 0x100004830\t0x00000100\t[  8] _lnv_fs_current_dir
 0x100004930\t0x00000100\t[  9] _lnv_os_resolve_

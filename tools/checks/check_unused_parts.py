@@ -20,6 +20,8 @@ PARTS = {
     "paths as text": r"\b_?lnv_file_path_\w*",
     "natural order": r"\b_?lnv_str_cmp_natural\b",
     "dates": r"\b_?lnv_(?:date|time_is_valid)\w*",
+    "addresses": r"\b_?lnv_url_\w*",
+    "types of files": r"\b_?lnv_mime_\w*",
     "files and folders": r"\b_?lnv_(?:fs_stat|dir_(?:open|next|entry_info|skipped|close)|os_path|os_result)\w*",
     "making, renaming, deleting": r"\b_?lnv_fs_(?:make_dir|rename|remove|disk_space|current_dir)\b",
     "saving a file": r"\b_?lnv_(?:fs_write_all|file_save_|os_resolve_|os_temp_)\w*",

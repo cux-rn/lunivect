@@ -19,6 +19,9 @@ int main(int argc, char **argv)
     LnvDateTime now;
     LnvDateParts parts;
     char date[32] = "";
+    LnvUrl url;
+    LnvStr query, name, value;
+    const char *type;
     /* Not even with "": this program is without the guard that the tests have (tests/unit/files_faults.h). */
     LnvResult (*volatile remove_tree)(const char *, LnvFsProgressFn, void *) = lnv_fs_remove_tree;
     r += (int)lnv_json_parse(NULL, argv[0], argc > 0 ? 1u : 0u, NULL, &doc, NULL);
@@ -37,6 +40,16 @@ int main(int argc, char **argv)
         r += (int)lnv_date_time_to_iso(now, LNV_DATE_PARTS_DATE, date, sizeof(date), NULL);
         r += (int)lnv_date_time_parse(date, 10u, &now, &parts);
     }
+    r += (int)lnv_url_parse(lnv_str_from_cstr(argv[0]), &url) + (int)lnv_url_scheme_is(&url, "file");
+    r += (int)lnv_url_resolve(lnv_str_from_cstr(argv[0]), lnv_str_from_cstr("a"), &text);
+    r += (int)lnv_url_append_encoded(&text, lnv_str_from_cstr(argv[0]), 0u);
+    r += (int)lnv_url_decode(lnv_str_from_cstr(argv[0]), 0u, &text);
+    query = url.query;
+    r += (int)lnv_url_next_param(&query, &name, &value);
+    r += (int)lnv_url_from_file_path(lnv_str_from_cstr(argv[0]), &text);
+    r += (int)lnv_url_to_file_path(lnv_str_from_cstr(argv[0]), 0u, &text);
+    type = lnv_mime_detect(lnv_str_from_cstr(argv[0]), argv[0], 1u);
+    r += type != NULL ? type[0] : 0;
     /* Nobody runs this program, and it would change nothing: "" is no path. */
     r += (int)lnv_fs_make_dir("", 0u);
     r += (int)lnv_fs_rename("", "", 0u);

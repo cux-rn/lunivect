@@ -10,6 +10,7 @@
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
 #include "ui_internal.h"
+#include "widgets/widget_common.h"
 
 #include <math.h>
 #include <string.h>
@@ -2278,7 +2279,43 @@ static void test_theme_kept_without_memory(void)
     }
 }
 
+/* Both edges of a node are rounded, so it can be up to a pixel of the display smaller than its text. That is not cut off: the
+ * last letter would lose a piece. */
+static void test_text_clip(void)
+{
+    static const float scales[] = {1.0f, 1.25f, 1.5f, 2.0f, 3.0f};
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    size_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    ui->has_frame = true;
+    for (i = 0u; i < LNV_ARRAY_COUNT(scales); ++i) {
+        const float pixel = 1.0f / scales[i];
+        LnvUiTextCache_ tc;
+        memset(&tc, 0, sizeof(tc));
+        tc.measured_w = 100.0f;
+        tc.measured_h = 20.0f;
+        ui->frame.content_scale = scales[i];
+        LNV_CHECK(!lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f, 20.0f)));
+        LNV_CHECK(!lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - pixel, 20.0f - pixel)));
+        LNV_CHECK(lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - 1.5f * pixel, 20.0f)));
+        LNV_CHECK(lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f, 20.0f - 1.5f * pixel)));
+        /* In another window it is a pixel of that window. */
+        ui->frame.content_scale = scales[LNV_ARRAY_COUNT(scales) - 1u - i];
+        ui->in_draw = true;
+        ui->draw_active_scale = scales[i];
+        LNV_CHECK(!lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - pixel, 20.0f)));
+        LNV_CHECK(lnv_w_text_too_large_(ui, &tc, lnv_rect(0.0f, 0.0f, 100.0f - 1.5f * pixel, 20.0f)));
+        ui->in_draw = false;
+        ui->draw_active_scale = 0.0f;
+    }
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_style) = {
+    {"ui.style.text_clip", test_text_clip},
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
     {"ui.style.states_classes_and_disabled", test_states_classes_and_disabled},

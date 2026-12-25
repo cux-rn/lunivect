@@ -180,7 +180,7 @@ static void lnv_wc_draw_cached_label_(LnvUi *ui, LnvCanvas *canvas, const LnvUiT
     if (tc == NULL || tc->layout == NULL || text_r.w <= 0.0f || text_r.h <= 0.0f) return;
     oy = text_r.y + (text_r.h - tc->measured_h) * 0.5f;
     ox = rtl ? (text_r.x + fmaxf(0.0f, text_r.w - tc->measured_w)) : text_r.x;
-    clip_it = (tc->measured_w > text_r.w + 0.5f || tc->measured_h > text_r.h + 0.5f);
+    clip_it = lnv_w_text_too_large_(ui, tc, text_r);
     lnv_w_text_cache_draw_(ui, canvas, tc, lnv_vec2(ox, oy), text_r, clip_it, color);
 }
 
@@ -1206,11 +1206,7 @@ static void lnv_wc_tt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     if (st == NULL || n == NULL || n->first_child.id != 0u || st->cache.layout == NULL) return;
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
-    {
-        bool clip_it = (st->cache.measured_w > cr.w + 0.5f || st->cache.measured_h > cr.h + 0.5f);
-        lnv_w_text_cache_draw_(self->ui, canvas, &st->cache, lnv_vec2(cr.x, cr.y), cr, clip_it,
-                               lnv_w_effective_fg_(self->ui, n));
-    }
+    lnv_w_text_cache_draw_in_(self->ui, canvas, &st->cache, cr, lnv_w_effective_fg_(self->ui, n));
 }
 
 static const LnvUiCallbacksShort_ lnv_cb_tooltip_ = {
