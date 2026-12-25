@@ -809,7 +809,7 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 float py = cr.y + (cr.h - st->placeholder_cache.measured_h) * 0.5f;
                 LnvColor8 pc = lnv_w_theme_color_(self->ui, n, "color.textMuted",
                                                   lnv_color8(89u, 99u, 112u, 255u));
-                lnv_w_text_cache_draw_(self->ui, canvas, &st->placeholder_cache, lnv_vec2(cr.x, py), cr, false, pc);
+                lnv_w_text_cache_draw_in_(self->ui, canvas, &st->placeholder_cache, lnv_rect(cr.x, py, cr.w, st->placeholder_cache.measured_h), pc);
             }
         } else {
             float ty = cr.y + (cr.h - st->text_cache.measured_h) * 0.5f;
