@@ -449,6 +449,7 @@ static void test_clip_files_decode(void)
     /* No whole path, or a way around the checks of Windows. */
     CLIP_FILES_ARE("a.txt|C:a.txt|C:|\\a|/a|C:\\ok||", "C:\\ok|", 5u);
     CLIP_FILES_ARE("\\\\?\\C:\\a|\\\\.\\PhysicalDrive0|\\\\.\\pipe\\x|\\\\srv|\\\\\\x\\y|\\\\s\\|\\\\s\\x|C:\\ok||", "\\\\s\\x|C:\\ok|", 6u);
+    CLIP_FILES_ARE("\\\\./PhysicalDrive0\\x|\\\\.\\C:\\a|\\\\?/C:\\a|\\\\../s\\x|\\\\./|C:\\ok||", "C:\\ok|", 5u);
     CLIP_FILES_ARE("C:\\a\nb|C:\\a\x7F|1:\\a|::\\a||", "", 4u);
     CLIP_FILES_ARE("@:\\a|[:\\a|`:\\a|{:\\a|CX\\a|C:a||", "", 6u);
     CLIP_FILES_ARE("A:\\a|Z:\\|a:/|z:\\a||", "A:\\a|Z:\\|a:/|z:\\a|", 0u);

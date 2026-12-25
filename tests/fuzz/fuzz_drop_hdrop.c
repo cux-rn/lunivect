@@ -48,7 +48,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         size_t len = strlen(a.paths[i]);
         FUZZ_HDROP_CHECK(len >= 3u && len <= LNV_TRANSFER_MAX_PATH_BYTES_);
         FUZZ_HDROP_CHECK(lnv_utf8_validate(a.paths[i], len, NULL) && lnv_transfer_is_abs_path_(a.paths[i], len));
-        FUZZ_HDROP_CHECK(strncmp(a.paths[i], "\\\\?\\", 4u) != 0 && strncmp(a.paths[i], "\\\\.\\", 4u) != 0);
+        FUZZ_HDROP_CHECK(strncmp(a.paths[i], "\\\\?", 3u) != 0 && strncmp(a.paths[i], "\\\\.", 3u) != 0);
     }
     /* It can be written as a block and as a list of URLs, and is the same again. */
     FUZZ_HDROP_CHECK(lnv_transfer_encode_uri_list_(a.paths, a.count, SIZE_MAX / 2u, NULL, 0u, &need) == LNV_OK);

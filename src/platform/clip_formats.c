@@ -235,7 +235,8 @@ LnvResult lnv_clip_html_encode_(const uint8_t *html, size_t size, LnvStrBuf *out
 
 #define LNV_CLIP_DROPFILES_BYTES_ 20u           /* DWORD pFiles; POINT pt; BOOL fNC; BOOL fWide */
 
-/* X:\... or X:/..., or \\server\...; not \\?\ and \\.\, which open devices and skip the checks of Windows. */
+/* X:\... or X:/..., or \\server\...; not \\?\ and \\.\, which open devices and skip the checks of Windows, for which '/' is as good
+ * as '\' there. No computer has a name that begins like that. */
 static bool lnv_clip_is_file_path_(const char *s, size_t n)
 {
     size_t i;
@@ -245,7 +246,7 @@ static bool lnv_clip_is_file_path_(const char *s, size_t n)
     if (n >= 3u && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')) {
         return true;
     }
-    return n >= 5u && s[0] == '\\' && s[1] == '\\' && s[2] != '\\' && s[2] != '/' && s[2] != '?' && !(s[2] == '.' && s[3] == '\\') &&
+    return n >= 5u && s[0] == '\\' && s[1] == '\\' && s[2] != '\\' && s[2] != '/' && s[2] != '?' && s[2] != '.' &&
            memchr(s + 3, '\\', n - 3u) != NULL;
 }
 
