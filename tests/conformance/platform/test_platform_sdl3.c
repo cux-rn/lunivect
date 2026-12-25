@@ -3054,6 +3054,48 @@ static HWND win32_find_own_sysprefs_hwnd_(void)
 }
 #endif
 
+#if defined(_WIN32)
+/* KI-2111: the regional settings were changed. Windows broadcasts that, often several times; it opens no window here. */
+static void test_locale_changed_win32(void)
+{
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformCaps caps;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    if (lnv_platform_create(ctx, &pd, &p) != LNV_OK) {
+        LNV_CHECK(env_on("LNV_TEST_PLATFORM_OPTIONAL"));
+        printf("  SKIP: %s\n", lnv_context_last_error(ctx));
+        lnv_context_destroy(ctx);
+        return;
+    }
+    lnv_platform_caps(p, &caps);
+    if (strcmp(caps.video_driver, "windows") == 0) {
+        static const struct { const WCHAR *what[3]; uint32_t want; } cases[] = {
+            {{L"intl", L"intl", L"Intl"}, 1u}, {{L"ImmersiveColorSet", NULL, L"Policy"}, 0u}, {{L"ImmersiveColorSet", L"intl", NULL}, 1u},
+        };
+        const HWND hwnd = win32_find_own_sysprefs_hwnd_();
+        size_t i, k;
+        LNV_CHECK(hwnd != NULL);
+        for (i = 0u; hwnd != NULL && i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            LnvEvent ev;
+            uint32_t got = 0u;
+            while (lnv_platform_poll_event(p, &ev)) {}
+            for (k = 0u; k < 3u; ++k) (void)SendMessageW(hwnd, WM_SETTINGCHANGE, 0, (LPARAM)cases[i].what[k]);
+            while (lnv_platform_poll_event(p, &ev)) {
+                if (ev.type != LNV_EVENT_LOCALE_CHANGED) continue;
+                LNV_CHECK_EQ_U64(ev.window_id, 0u);
+                ++got;
+            }
+            LNV_CHECK_EQ_U64(got, cases[i].want);
+        }
+    }
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+#endif
+
 static void test_system_prefs_smoke_sdl3(void)
 {
     LnvTrackingAllocator tr;
@@ -7035,6 +7077,9 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},
     {"conformance.platform.cross_window_ime_sdl3", test_cross_window_ime_sdl3},
     {"conformance.platform.preferred_locales_and_event", test_preferred_locales_and_event_sdl3},
+#if defined(_WIN32)
+    {"conformance.platform.locale_changed_win32", test_locale_changed_win32},
+#endif
     {"conformance.platform.system_prefs_smoke", test_system_prefs_smoke_sdl3},
     {"conformance.platform.tray_sdl3_lifecycle", test_tray_sdl3_lifecycle},
     {"conformance.platform.outgoing_dnd_native_contract", test_outgoing_dnd_native_contract},
