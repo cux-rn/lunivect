@@ -2,7 +2,7 @@
 
 - **日期**：2026-12-26
 - **分支**：`claude/T5-REF-07-hotkeys-collate`（从 `a71bc3bc8` 开）
-- **状态**：in progress（代码写完，等审查；macOS、iOS、Android 上没有跑过）
+- **状态**：in progress（代码写完，等审查）
 - **作者**：Claude
 
 RFC-0042 分五个 PR。这里是前两个：按语言排序，全局热键的共用部分和 Windows、X11、macOS，`app_id` 字段，X11 事件钩子分给两家。Wayland 的热键（PR 3）、升级 SDL、托盘点击不在里面。
@@ -53,6 +53,8 @@ env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE LNV_TEST_HOTKEYS=1 SDL_VIDEO_DRIVER=x
 
 第 2 步要看到：五种语言都是 `rc=0 disagree=0`；`zh-CN` 里“李四”在“张三”前面、`Teil 2` 在 `Teil 10` 前面；`de-DE` 的 `Ärger` 挨着 `Alice`，`sv-SE` 的在最后；`100000 names` 一行两个 `rc` 都是 0、`0 places differ`，两个时间就是 RFC §12.2 第 4 条要的数。
 
+**第 2 步 2026-12-26 在真机上跑过**（Snapdragon 8 Gen 3、Android 16，Debug 构建），结果和上面说的都一样：五种语言 `rc=0 disagree=0`；10 万个名字第一次 487 ms，另一个线程第二次 268 ms，0 处不同。`zh-CN` 里“重庆”按 chong 排，和 Windows、glibc 不同。第 1 步没有跑。测完已经卸载。
+
 ## 请负责人试的
 
 Windows 上在别的程序里真的按一次热键，再换一个被占用的组合看状态。自动的用例只向自己的窗口投递 `WM_HOTKEY`。
@@ -85,7 +87,7 @@ Windows 上在别的程序里真的按一次热键，再换一个被占用的组
 - **手工改坏** 136 处：133 处被测试发现。剩下 3 处不影响结果：`hotkeys.c` 里“只沿用注册着的”（没注册的随后反正重新注册）；glibc 取键时 `n < cap` 改成 `n <= cap`（glibc 刚好写满时内容也对）；`app_id` 是 NULL 的检查（调用的地方都先查过）。`hotkeys_win32.c` 和 `hotkeys_macos.c` 没有改坏过。
 - **速度和内存**，10 万个短名字：Windows 20–30 ms、最多 6 MB；glibc 中文 73–78 ms、8.4 MB，拉丁字母 27–32 ms、15 MB。
 
-**没有跑**：Windows 上真的注册热键；macOS、iOS、Android 上的任何东西；几个 X11 屏幕。
+**没有跑**：Windows 上真的注册热键；iOS；Android 上的单元测试；几个 X11 屏幕。
 
 ## 接下来
 

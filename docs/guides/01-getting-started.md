@@ -381,6 +381,6 @@ if (lnv_collator_create(&desc, &collator) == LNV_OK) {
 
 - 整个列表用 `lnv_collator_sort`，比一次次 `lnv_collator_compare` 快几倍。10 万个名字几十毫秒，放到后台线程（`lnv_job_*`）；一个 `LnvCollator` 可以给几个线程同时用。
 - 第四个参数给的是次序，第五个是名次：`rank[a] < rank[b]` 就是 `a` 在前。表格按列排序时先算好名次，比较函数里只比两个整数。
-- 次序是系统的，各系统、各版本不一样，多音字也只有一个读音（“重庆”按 zhong 排）。只用来显示，不要存进文件，也不要拿存下来的次序做二分查找。
+- 次序是系统的，各系统、各版本不一样，多音字也只有一个读音（“重庆”在 Windows 和 Linux 上按 zhong 排，在 Android 上按 chong）。只用来显示，不要存进文件，也不要拿存下来的次序做二分查找。
 - Linux 上只有装了的语言才有。没有中文数据时按 `lnv_str_cmp_natural` 排，`lnv_collator_has_language` 返回假。
 - `language` 是 `NULL` 时，收到 `LNV_EVENT_LOCALE_CHANGED` 后重新建一个。
