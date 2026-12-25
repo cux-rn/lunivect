@@ -27,6 +27,7 @@
 #include <shlobj.h>
 
 #include "win32_formats.h"
+#include "win32_ole.h"
 
 #include <limits.h>
 #include <math.h>
@@ -39,9 +40,6 @@
 #define LNV_W32D_MAX_EXTRA_DATA_ 64u
 
 /* Explicit GUID constants (avoids __uuidof / C++ extensions). */
-static const IID LNV_IID_IUnknown_ = {
-    0x00000000u, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}
-};
 static const IID LNV_IID_IDataObject_ = {
     0x0000010Eu, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}
 };
@@ -67,15 +65,6 @@ static const IID LNV_IID_IDragSourceHelper_ = {
 #  define LNV_W32D_ADDREF_UNK_(p) ((p)->lpVtbl->AddRef(p))
 #  define LNV_W32D_ADDREF_STM_(p) ((p)->lpVtbl->AddRef(p))
 #endif
-
-static bool lnv_w32d_guid_eq_(REFIID a, const IID *b)
-{
-#if defined(__cplusplus)
-    return b != NULL && memcmp(&a, b, sizeof(IID)) == 0;
-#else
-    return a != NULL && b != NULL && memcmp(a, b, sizeof(IID)) == 0;
-#endif
-}
 
 typedef struct LnvW32DragFmtEntry_ {
     FORMATETC fmt;
@@ -213,7 +202,7 @@ static HRESULT lnv_w32_enum_qi_impl_(LnvW32EnumFmt_ *e, REFIID riid, void **ppv)
 {
     if (ppv == NULL) return E_POINTER;
     *ppv = NULL;
-    if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IEnumFORMATETC_)) {
+    if (lnv_w32_iid_is_(riid, &lnv_w32_iid_unknown_) || lnv_w32_iid_is_(riid, &LNV_IID_IEnumFORMATETC_)) {
         *ppv = &e->iface;
         (void)lnv_w32_enum_addref_impl_(e);
         return S_OK;
@@ -378,7 +367,7 @@ static HRESULT lnv_w32d_do_qi_impl_(LnvW32DragShell_ *s, REFIID riid, void **ppv
 {
     if (ppv == NULL) return E_POINTER;
     *ppv = NULL;
-    if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IDataObject_)) {
+    if (lnv_w32_iid_is_(riid, &lnv_w32_iid_unknown_) || lnv_w32_iid_is_(riid, &LNV_IID_IDataObject_)) {
         *ppv = &s->data_obj;
         lnv_w32d_shell_addref_(s);
         return S_OK;
@@ -606,7 +595,7 @@ static HRESULT lnv_w32d_ds_qi_impl_(LnvW32DragShell_ *s, REFIID riid, void **ppv
 {
     if (ppv == NULL) return E_POINTER;
     *ppv = NULL;
-    if (lnv_w32d_guid_eq_(riid, &LNV_IID_IUnknown_) || lnv_w32d_guid_eq_(riid, &LNV_IID_IDropSource_)) {
+    if (lnv_w32_iid_is_(riid, &lnv_w32_iid_unknown_) || lnv_w32_iid_is_(riid, &LNV_IID_IDropSource_)) {
         *ppv = &s->drop_src;
         lnv_w32d_shell_addref_(s);
         return S_OK;
@@ -894,15 +883,6 @@ static void lnv_w32d_shell_unbind_(LnvW32DragShell_ *s)
     LeaveCriticalSection(&s->cs);
 }
 
-static DWORD lnv_w32d_actions_to_effects_(LnvDragAction mask)
-{
-    DWORD eff = DROPEFFECT_NONE;
-    if ((mask & LNV_DRAG_ACTION_COPY) != 0u) eff |= DROPEFFECT_COPY;
-    if ((mask & LNV_DRAG_ACTION_MOVE) != 0u) eff |= DROPEFFECT_MOVE;
-    if ((mask & LNV_DRAG_ACTION_LINK) != 0u) eff |= DROPEFFECT_LINK;
-    return eff;
-}
-
 static LnvDragAction lnv_w32d_effect_to_action_(DWORD eff)
 {
     if ((eff & DROPEFFECT_MOVE) != 0u) return LNV_DRAG_ACTION_MOVE;
@@ -1092,7 +1072,7 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     }
     src_hwnd = lnv_w32d_src_hwnd_(src);
     init_buttons = lnv_w32d_query_logical_buttons_();
-    allowed_eff = lnv_w32d_actions_to_effects_(payload->allowed_actions);
+    allowed_eff = lnv_w32_effects_of_(payload->allowed_actions);
 
     lnv_platform_drag_emit_cancel_(p, src);
     p->in_drag_modal = true;

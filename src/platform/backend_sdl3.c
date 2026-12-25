@@ -11,7 +11,7 @@
  * File dialogs: SDL may call back on another thread, so the callback only packs the result and
  * posts it as an SDL event; the platform thread turns it into LNV_EVENT_FILE_DIALOG.
  */
-#include "platform_internal.h"
+#include "drop_in.h"
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -160,6 +160,20 @@ static float lnv_sdl_window_coords_per_dip_(const LnvSdlWindow_ *sw)
     if (sw != NULL && sw->scale_override_for_test > 0.0f) return sw->scale_override_for_test;
     return (sw != NULL && sw->win != NULL) ? lnv_sdl_coords_per_dip_(sw->win) : 1.0f;
 }
+
+#if defined(_WIN32)
+float lnv_sdl_win32_pixels_per_dip_(const LnvPlatformWindow *w)
+{
+    return lnv_sdl_window_coords_per_dip_(lnv_sdl_win_(w));
+}
+
+/* SDL has a drop target on every window as long as one of these is wanted, and a window can only have one. */
+void lnv_sdl_win32_accept_drops_(bool on)
+{
+    SDL_SetEventEnabled(SDL_EVENT_DROP_FILE, on);
+    SDL_SetEventEnabled(SDL_EVENT_DROP_TEXT, on);
+}
+#endif
 
 static LnvResult lnv_sdl_fail_op_(const LnvPlatform *p, const char *op);
 
@@ -1698,6 +1712,7 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
             if (c == w) continue;
             c_sw = lnv_sdl_win_(c);
             if (c_sw != NULL && c_sw->win != NULL && lnv_sdl_is_descendant_(c_sw->win, sw->win)) {
+                if (p->drop_window != NULL) (void)p->drop_window(p, c, false);
                 lnv_sdl_teardown_native_hooks_(p, c_sw);
                 c_sw->win = NULL;
 #if defined(_WIN32)
@@ -1713,6 +1728,7 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
                 lnv_platform_drop_window_events_(p, c->id);
             }
         }
+        if (p->drop_window != NULL) (void)p->drop_window(p, w, false);
         lnv_sdl_teardown_native_hooks_(p, sw);
         SDL_DestroyWindow(sw->win);
         sw->win = NULL;

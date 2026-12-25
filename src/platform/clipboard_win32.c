@@ -334,12 +334,6 @@ LnvResult lnv_win32_clipboard_clear_(LnvPlatform *p)
 
 /* ==== Reading ====================================================================================================== */
 
-/* Among several formats for a type the one that loses least is read. */
-static int lnv_win32_clip_rank_(LnvW32Kind_ kind)
-{
-    return kind == LNV_W32_DIBV5_ ? (int)LNV_W32_DIB_ : (int)kind;   /* the one that is listed first; Windows has made the other */
-}
-
 LnvResult lnv_win32_clip_read_(const LnvClipConv_ *conv, const LnvAllocator *alloc, const char *want,
                                char out_type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], LnvW32Bytes_ *out, const char **out_why)
 {
@@ -365,7 +359,7 @@ LnvResult lnv_win32_clip_read_(const LnvClipConv_ *conv, const LnvAllocator *all
             memcpy(type, name, sizeof(name));
         }
         if (!lnv_w32_same_type_(type, name) || n == LNV_ARRAY_COUNT(found)) continue;
-        for (i = n++; i > 0u && lnv_win32_clip_rank_(found[i - 1u].kind) > lnv_win32_clip_rank_(f.kind); --i) found[i] = found[i - 1u];
+        for (i = n++; i > 0u && lnv_w32_rank_(found[i - 1u].kind) > lnv_w32_rank_(f.kind); --i) found[i] = found[i - 1u];
         found[i] = f;
     }
     if (n == 0u) {

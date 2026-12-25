@@ -659,6 +659,26 @@ static void test_read_async_other_hosts(void)
     offer_fx_end(&f);
 }
 
+/* ==== Drags of other programs ===================================================================================== */
+
+static void offer_drop_fn(void *user, const LnvDropInput *in, LnvDropReply *out)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(in);
+    LNV_UNUSED(out);
+    lnv_test_failf(__FILE__, __LINE__, "nobody can drop anything here");
+}
+
+static void test_drop_handler_of_a_host(void)
+{
+    OfferFx f;
+    LNV_REQUIRE(offer_fx_begin(&f, OFFER_ALL));
+    LNV_CHECK_EQ_INT(lnv_platform_set_drop_handler(f.p, offer_drop_fn, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_OK(lnv_platform_set_drop_handler(f.p, NULL, NULL));
+    LNV_CHECK_EQ_INT(lnv_platform_set_drop_handler(NULL, offer_drop_fn, NULL), LNV_ERR_INVALID_ARGUMENT);
+    offer_fx_end(&f);
+}
+
 LNV_TEST_SUITE(clip_offer) = {
     { "platform.host.offer_made_at_once", test_offer_made_at_once },
     { "platform.host.offer_leaves_out", test_offer_leaves_out },
@@ -669,5 +689,6 @@ LNV_TEST_SUITE(clip_offer) = {
     { "platform.host.read_async", test_read_async },
     { "platform.host.read_async_in_the_callback", test_read_async_in_the_callback },
     { "platform.host.read_async_other_hosts", test_read_async_other_hosts },
+    { "platform.host.drop_handler", test_drop_handler_of_a_host },
 };
 LNV_TEST_SUITE_COUNT(clip_offer);

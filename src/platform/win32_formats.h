@@ -38,6 +38,9 @@ uint32_t lnv_w32_formats_of_(const char *type, LnvW32Format_ out[LNV_W32_FORMATS
 /* The type of a format, canonical; false: it stands for none. */
 bool lnv_w32_type_of_(UINT id, char out_type[LNV_TRANSFER_MAX_TYPE_LEN + 1u], LnvW32Kind_ *out_kind);
 
+/* Among several formats for a type the one with the lowest number loses least. */
+int lnv_w32_rank_(LnvW32Kind_ kind);
+
 /* Whether two canonical types mean the same: "text/plain" and "text/plain;charset=utf-8" do. */
 bool lnv_w32_same_type_(const char *a, const char *b);
 

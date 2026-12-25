@@ -33,5 +33,7 @@ bool iso_set_raw_win32_fmt_(UINT fmt, const void *bytes, size_t sz);
 bool iso_run_formats_(const char *mode, int *out_rc);
 /* win32_clip_iso_offers.c, which also plays the other program. */
 bool iso_run_offers_(int argc, char **argv, int *out_rc);
+/* win32_clip_iso_drops.c. */
+bool iso_run_drops_(const char *mode, int *out_rc);
 
 #endif /* LUNIVECT_TESTS_WIN32_CLIP_ISO_H */

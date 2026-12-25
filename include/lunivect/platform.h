@@ -1165,6 +1165,27 @@ LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWind
  */
 LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);
 
+/**
+ * Receive the drags of other programs on all windows, with their types and actions and the possibility to refuse (RFC-0040 §6). `fn`
+ * answers during the call, because Windows wants to know at once what the cursor shall look like. This replaces LNV_EVENT_DROP_*:
+ * they are not produced while there is a handler. `fn` NULL ends it, and calling it again only changes `fn` and `user`.
+ *
+ * `fn` runs inside lnv_platform_poll_event and _wait_event, and on Windows also inside lnv_platform_start_drag. A wait ends after it.
+ * It gets LNV_DROP_PHASE_OVER for every movement, then either LEAVE, or once more OVER and DROP with the content of the type that it has
+ * asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
+ * LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE.
+ *
+ * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. For files
+ * LNV_DRAG_ACTION_MOVE is never allowed: that program would delete them before you have copied them.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows, and with the host backend: nothing is written to the log, the
+ *         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_WRONG_THREAD. After an error everything is as before.
+ * @ownership Borrows `user` until `fn` is NULL or the platform is destroyed.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn fn, void *user);
+
 /* ==== File dialogs ============================================================================ */
 
 typedef uint32_t LnvFileDialogKind;

@@ -234,6 +234,7 @@ struct LnvPlatformWindow {
     LnvWindowInsets insets;            /* cached safe-area/IME/gesture insets in DIP (RFC-0025 §4.2) */
     uint64_t focus_edit_gen;           /* monotonic per-window focus/edit version (RFC-0026 §7.1) */
     LnvNativeSurface surface;
+    struct LnvW32DropTarget_ *drop_target; /* Windows */
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
     void *hit_test_user;
@@ -351,6 +352,9 @@ struct LnvPlatform {
     LnvClipReads_ *clip_reads;
     void (*clip_reads_pump)(LnvPlatform *p);
     void (*clip_reads_end)(LnvPlatform *p);
+    struct LnvDropIn_ *drop_in;        /* lnv_platform_set_drop_handler: drop_in_win32.c */
+    /* Lets a window receive drags, or ends that. Without a window: ends it for all of them. */
+    LnvResult (*drop_window)(LnvPlatform *p, LnvPlatformWindow *w, bool on);
     bool in_provide;                   /* LnvDataOffer.provide or .release runs: hands off the clipboard */
     uint32_t in_callback;              /* > 0 while the application runs inside poll or wait: no events, no destroying */
     uint32_t in_system_call;           /* > 0 while the system waits for the application: windows are closed later */

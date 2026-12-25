@@ -36,6 +36,11 @@ static LnvW32Type_ lnv_w32_type_(const char *type)
     return LNV_W32_OTHER_;
 }
 
+int lnv_w32_rank_(LnvW32Kind_ kind)
+{
+    return kind == LNV_W32_DIBV5_ ? (int)LNV_W32_DIB_ : (int)kind;   /* the one that is listed first; Windows has made the other */
+}
+
 bool lnv_w32_same_type_(const char *a, const char *b)
 {
     const LnvW32Type_ t = lnv_w32_type_(a);

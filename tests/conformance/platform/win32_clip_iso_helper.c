@@ -1020,7 +1020,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "--recv-external") == 0) return run_recv_external_();
     {
         int rc = 0;
-        if (iso_run_formats_(argv[1], &rc) || iso_run_offers_(argc, argv, &rc)) return rc;
+        if (iso_run_formats_(argv[1], &rc) || iso_run_offers_(argc, argv, &rc) || iso_run_drops_(argv[1], &rc)) return rc;
     }
     fprintf(stderr, "win32_clip_iso_helper: unknown mode '%s'\n", argv[1]);
     return 2;

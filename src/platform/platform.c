@@ -4,9 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "platform_internal.h"
-#if defined(_WIN32)
-#  include "clip_formats.h"
-#endif
+#include "clip_formats.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -871,7 +869,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     }
     if (platform->host_cb_depth > 0u || platform->in_callback > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_destroy: called re-entrantly from host callback");
+                                 "lnv_platform_destroy: called inside a handler or a callback of the host");
         return;
     }
     if (platform->clip_reads_end != NULL) platform->clip_reads_end(platform);
@@ -897,6 +895,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
                        platform->windows->title);
         lnv_platform_window_destroy(platform->windows);
     }
+    if (platform->drop_window != NULL) (void)platform->drop_window(platform, NULL, false);
     platform->be->destroy(platform);
     if (platform->clip_allocs.count > 0u) {
         LNV_LOG_ERRORF(ctx, "platform",
@@ -955,7 +954,7 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
     if (lnv_platform_enter_(platform, "lnv_platform_poll_event") != LNV_OK) return false;
     if (platform->host_cb_depth > 0u || platform->in_callback > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_poll_event: called re-entrantly from host callback");
+                                 "lnv_platform_poll_event: called inside a handler or a callback of the host");
         return false;
     }
     if (platform->reap_windows) lnv_platform_reap_deferred_windows_(platform);
@@ -984,7 +983,7 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
     if (lnv_platform_enter_(platform, "lnv_platform_wait_event") != LNV_OK) return false;
     if (platform->host_cb_depth > 0u || platform->in_callback > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_wait_event: called re-entrantly from host callback");
+                                 "lnv_platform_wait_event: called inside a handler or a callback of the host");
         return false;
     }
     if (platform->reap_windows) lnv_platform_reap_deferred_windows_(platform);
@@ -1273,6 +1272,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     }
     w->next = platform->windows;
     platform->windows = w;
+    if (platform->drop_window != NULL) (void)platform->drop_window(platform, w, true);   /* it has written into the log why not */
     *out_window = w;
     return LNV_OK;
 }

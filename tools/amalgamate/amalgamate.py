@@ -207,6 +207,8 @@ def cmake_sources(module, modules):
         items.append(("src/platform/fs_watch_stub.c",
                       "!defined(_WIN32) && !(defined(__linux__) && !defined(__ANDROID__)) && !(defined(__APPLE__) && defined(LNV_PLATFORM_MACOS))"))
         items.append(("src/platform/backend_android.c", None))
+        items.append(("src/platform/win32_ole.c", "defined(_WIN32)"))
+        items.append(("src/platform/drop_in_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/drag_out_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/system_prefs_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/media_controls_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
