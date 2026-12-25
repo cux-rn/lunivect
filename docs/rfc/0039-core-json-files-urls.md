@@ -1023,13 +1023,19 @@ typedef uint32_t LnvUrlFlags;
 #define LNV_URL_HAS_PORT      0x04u   /* `port` is a number; "host:" has none */
 #define LNV_URL_HAS_QUERY     0x08u   /* "a?" has an empty query, "a" has none */
 #define LNV_URL_HAS_FRAGMENT  0x10u
-#define LNV_URL_HOST_IPV6     0x20u   /* `host` was in brackets, which are not part of it */
-#define LNV_URL_HOST_UNICODE  0x40u   /* `host` contains letters outside ASCII, see 6.2 */
+#define LNV_URL_HOST_IPV6     0x20u   /* `host` was in brackets, which are not part of it; not checked any further */
+/*
+ * `host` is not plain ASCII: it has letters outside ASCII, or %XX. The name that a browser goes to is another text then: it
+ * decodes "%65vil.com" to "evil.com", and a Cyrillic letter can look like "a". So do not compare such a host with a list of
+ * names, and be careful with showing it.
+ */
+#define LNV_URL_HOST_UNICODE  0x40u
 
+/** The parts of a URL, as they are in the text: not decoded. A part that is not there is empty. */
 typedef struct LnvUrl {
     LnvUrlFlags flags;
     LnvStr scheme;       /* without ':'; empty: a relative reference */
-    LnvStr userinfo;
+    LnvStr userinfo;     /* without '@' */
     LnvStr host;
     LnvStr path;
     LnvStr query;        /* without '?' */
@@ -1038,29 +1044,32 @@ typedef struct LnvUrl {
 } LnvUrl;
 
 /**
- * Split a URL or a relative reference. Nothing is decoded or changed.
- * Characters outside ASCII are accepted if they are valid UTF-8 (people paste them); everything else the RFC forbids is
- * an error: spaces, control characters, '\', '%' without two hex digits, a port above 65535.
+ * Split a URL or a relative reference ("../a?b"; "" is one, too). Nothing is decoded or changed.
+ * Errors are, among others: spaces, ASCII control characters, '\', '"', '<' and '>', '%' without two hex digits, a second '@' in
+ * front of the path, a port above 65535. Browsers take '\' for '/', so they would find another host in "https://a\@b/".
  * "C:/music" is a valid URL with the scheme "C": when a text can be a path or a URL, test for a path first
  * (lnv_file_path_is_absolute).
  * @thread any-thread
- * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_LIMIT_EXCEEDED (longer than LNV_URL_MAX_BYTES), LNV_ERR_INVALID_ARGUMENT.
+ * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_LIMIT_EXCEEDED (longer than LNV_URL_MAX_BYTES), LNV_ERR_INVALID_ARGUMENT. After a
+ *         failure all of `*out_url` is zero.
  * @ownership The parts are borrowed from `text`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_url_parse(LnvStr text, LnvUrl *out_url);
 
-/** Compare the scheme without regard to case: lnv_url_scheme_is(&u, "https"). @thread any-thread @ownership Borrows both. @return true if equal. */
+/** Compare the scheme without regard to case: lnv_url_scheme_is(&u, "https"). @thread any-thread @ownership Borrows both. @return true if equal. @stability experimental */
 LNV_API bool lnv_url_scheme_is(const LnvUrl *url, const char *scheme);
 
 /**
  * The address that `reference` means on the page `base` (RFC 3986 section 5.2, strict): ("http://a/b/c?x", "../g") ->
- * "http://a/g".
+ * "http://a/g". "." and ".." are taken out of the path, but not "%2E". A `base` that is a folder has to end with '/'.
+ * Where the path would begin with "//" and there is no host, "/." is put in front: ("a:/b", "..//c") -> "a:/.//c", because
+ * in "a://c" the name "c" would be a host.
  * @thread any-thread
  * @param base Must have a scheme.
- * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (`base` has no scheme), LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_OUT_OF_MEMORY.
- * @ownership Writes `out`.
+ * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (`base` has no scheme), LNV_ERR_LIMIT_EXCEEDED (also if the result is
+ *         longer than LNV_URL_MAX_BYTES), LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Replaces the content of `out`; on failure it is empty. Neither text may be a part of `out`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out);
@@ -1068,6 +1077,10 @@ LNV_API LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out)
 
 - **拒绝 `\`**：浏览器把 `https://good.com\@evil.com` 里的 `\` 当 `/`，按 RFC 写的解析器不这么看，两边看到的主机不同，检查就会被绕过。报错最安全。
 - 方括号里只检查字符，是不是有效的 IPv6 地址由联网的一方判断。
+- **路径、查询、片段里放宽**（2026-12-25 补）：另外收下 `[ ] { } | ^` 和反引号。RFC 3986 不允许，但浏览器不编码它们，`?id[]=1` 这样的地址到处都是，全部拒绝就用不了。主机和用户信息不放宽。`\` 仍然到处拒绝。
+- **和浏览器看到的主机仍有不同**：`https:/a.com`、`https:///a.com` 在这里没有主机，浏览器去 `a.com`；`http://0x7f.1/`、`http://2130706433/` 浏览器去 `127.0.0.1`。两种都符合 RFC 3986，所以收下，头文件写明应用要拒绝没有主机的 `http`、`https`。
+- **结果路径以 `//` 开头而没有主机**（2026-12-25 补）：`lnv_url_resolve("a:/b", "..//c")` 按 RFC 3986 §5.3 拼出来是 `a://c`，再读一遍 `c` 就成了主机。照 [WHATWG](https://url.spec.whatwg.org/#url-serializing) 的办法写成 `a:/.//c`。
+- `lnv_url_resolve` 的结果再拆分，有没有主机、主机是什么，一定和参与计算的那一侧相同；对结果再解析空引用不变，只是去掉片段（RFC 3986 §5.2.2：空引用不带 `base` 的片段）。
 
 ### 6.2 国际化域名
 
@@ -1076,20 +1089,46 @@ LNV_API LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out)
 - 显示、编辑、交给浏览器打开都不需要转换。需要转换的只有真正去连接的一方，`Ext::Net` 用的是系统的网络库，由它转换或拒绝。
 - 自己做要带 IDNA 的映射表，并随 Unicode 更新，只有联网的程序用得上。
 - 长得像的字符（西里尔字母的 `а`）是显示安全问题。标志位让应用知道这个主机名要小心。
+- 主机里有 `%XX` 也置这个标志（2026-12-25 补）。浏览器先解码再连接，`https://%65vil.com/` 去的是 `evil.com`，所以这样的主机名不能拿来和名单比较。标志的意思是“主机名不是照字面的 ASCII”，名字不变。
 
 ### 6.3 百分号编码与查询串
 
 ```c
-#define LNV_URL_KEEP_SLASH    0x1u   /* encode: leave '/' as it is, for a whole path */
-#define LNV_URL_PLUS_IS_SPACE 0x2u   /* decode: '+' means a space, as in the query of a web form */
+#define LNV_URL_KEEP_SLASH    0x1u   /* lnv_url_append_encoded: leave '/' as it is, for a whole path */
+#define LNV_URL_PLUS_IS_SPACE 0x2u   /* lnv_url_decode: '+' means a space, as in the query of a web form */
+#define LNV_URL_ALLOW_NETWORK 0x4u   /* lnv_url_to_file_path: also shares of other computers */
 
-/** Append `text` to `out` with everything but A-Z a-z 0-9 - . _ ~ written as %XX. Good for any part of a URL. @thread owner-thread (`out` is unsynchronized) @ownership Borrows `text`, appends to `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW; on failure `out` is unchanged. @stability experimental */
+/**
+ * Append `text` to `out` with every byte but A-Z a-z 0-9 - . _ ~ written as %XX. Good for any part of a URL.
+ * @thread owner-thread (`out` is unsynchronized)
+ * @param text  Any bytes. Must not be a part of `out`.
+ * @param flags 0 or LNV_URL_KEEP_SLASH.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_OVERFLOW; on failure `out` is unchanged.
+ * @ownership Borrows `text`, appends to `out`.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_url_append_encoded(LnvStrBuf *out, LnvStr text, uint32_t flags);
 
-/** Replace %XX by the byte it stands for. @thread any-thread @ownership Borrows `text`, writes `out`. @return LNV_OK, LNV_ERR_PARSE ('%' without two hex digits), LNV_ERR_INVALID_DATA (the result is not valid UTF-8 or contains U+0000), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY. @stability experimental */
+/**
+ * Replace %XX by the byte it stands for. Split a URL first and decode the parts: afterwards nobody can tell a '/' or '&'
+ * that belongs to a name from one that separates.
+ * @thread any-thread
+ * @param flags 0 or LNV_URL_PLUS_IS_SPACE.
+ * @return LNV_OK, LNV_ERR_PARSE ('%' without two hex digits), LNV_ERR_INVALID_DATA (the result is not valid UTF-8 or contains
+ *         U+0000), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Replaces the content of `out`; on failure it is empty. `text` must not be a part of `out`.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_url_decode(LnvStr text, uint32_t flags, LnvStrBuf *out);
 
-/** Take the next "name=value" off the front of `*query`, not decoded; empty ones ("a&&b") are skipped, "a" has an empty value. @thread any-thread @ownership The parts are borrowed from `*query`. @return false when there is no more. @stability experimental */
+/**
+ * Take the next "name=value" off the front of `*query`, not decoded: "a=1&b" gives ("a", "1"), then ("b", ""). Empty
+ * places are left out: "&&a&" has one parameter. The first '=' separates: "a=b=c" is ("a", "b=c").
+ * @thread any-thread
+ * @return false when there is no more; then all three are empty.
+ * @ownership The parts are borrowed from `*query`.
+ * @stability experimental
+ */
 LNV_API bool lnv_url_next_param(LnvStr *query, LnvStr *out_name, LnvStr *out_value);
 ```
 
@@ -1109,57 +1148,93 @@ while (lnv_url_next_param(&rest, &name, &value)) {
 ### 6.4 `file:` 与本地路径
 
 ```c
-#define LNV_URL_ALLOW_NETWORK 0x4u
-
 /**
  * "C:/a b.txt" -> "file:///C:/a%20b.txt"; "//server/share/x" -> "file://server/share/x"; "/a" -> "file:///a".
+ * The path is normalized as lnv_file_path_normalize does ("\\?\C:\a\..\b" -> "file:///C:/b"), but '/' at the end stays: a
+ * folder needs it to be the `base` of lnv_url_resolve.
  * @thread any-thread
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not absolute, invalid UTF-8, U+0000), LNV_ERR_LIMIT_EXCEEDED,
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not absolute, or refused by lnv_file_path_normalize: invalid UTF-8, U+0000, on
+ *         Windows a device or ':' in a name), LNV_ERR_LIMIT_EXCEEDED (longer than LNV_FILE_PATH_MAX_BYTES),
  *         LNV_ERR_OUT_OF_MEMORY.
- * @ownership Borrows `path`, writes `out`.
+ * @ownership Replaces the content of `out`; on failure it is empty. `path` must not be a part of `out`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);
 
 /**
- * The reverse, normalized and with '/'. The host may be missing, empty or "localhost".
- * Windows: another host is a network share ("//server/share/x"). Opening one sends the user's sign-in to that server, so
- * it is refused unless `flags` has LNV_URL_ALLOW_NETWORK; do not set it for addresses that come from a document.
- * The result can be any file of this computer: whether the URL may be used at all is for the caller to decide.
+ * The path that a file: address means, normalized: with '/' only, without "." and "..", and without '/' at the end. So there
+ * and back again gives what lnv_file_path_normalize makes of a path. The query and the fragment are ignored. The host may be
+ * missing, empty or "localhost", in capitals or not.
+ * Windows: another host is a network share ("file://server/share/x" and the older "file:////server/share/x" are
+ * "//server/share/x"). "localhost" is no host in front of a drive ("file://localhost/C:/x" is "C:/x"), and otherwise the
+ * share of this computer that "//localhost/share/x" is. To open a file of a share sends the sign-in of the user to that
+ * server, so all shares are refused unless `flags` has LNV_URL_ALLOW_NETWORK; do not set it for addresses that come from a
+ * document.
+ * The result can be any file of this computer: whether the address may be used at all is for the caller to decide.
  * @thread any-thread
- * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (not a file: URL, or the path is not absolute),
- *         LNV_ERR_UNSUPPORTED (another host), LNV_ERR_INVALID_DATA (an encoded '/', on Windows also '\', U+0000, or not
- *         UTF-8 after decoding), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
- * @ownership Borrows `url`, writes `out`.
+ * @param flags 0 or LNV_URL_ALLOW_NETWORK, which changes nothing on other systems than Windows.
+ * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (not a file: URL, or the path is not absolute or refused by
+ *         lnv_file_path_normalize), LNV_ERR_UNSUPPORTED (another host, on Windows only without
+ *         LNV_URL_ALLOW_NETWORK; a port or a user name), LNV_ERR_INVALID_DATA (an encoded '/', on Windows also '\'; U+0000
+ *         or invalid UTF-8 after decoding), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Replaces the content of `out`; on failure it is empty. `url` must not be a part of `out`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out);
 ```
 
 - 依据 [RFC 8089](https://www.rfc-editor.org/rfc/rfc8089.html)。旧写法 `file:////server/share` 当作网络共享；`file:///C|/x` 拒绝。
+- **来回转换得到化简后的路径**（2026-12-25 补）：`lnv_url_from_file_path` 先按 `lnv_file_path_normalize` 化简，`\\?\C:\a\..\b` 是 `file:///C:/b`。末尾的 `/` 保留，因为文件夹的地址要以 `/` 结尾才能当 `lnv_url_resolve` 的 `base`；`lnv_url_to_file_path` 的结果没有末尾的 `/`。
+- **`localhost`**（2026-12-25 补，模糊测试找到的）：Windows 上后面是盘符时当作没有主机，否则是名叫 localhost 的电脑上的共享。所以 `//localhost/share/a` 转成 `file://localhost/share/a` 后能转回来；打开它同样会登录，没有 `LNV_URL_ALLOW_NETWORK` 时是 `UNSUPPORTED`。只认 `localhost` 这个词，不分大小写。Windows 自己的 `UrlCreateFromPathW` 会丢掉服务器名（实测得到 `file:///share/a`），转不回来，没有照做。
+
+  | 地址（Windows） | 不给标志 | 给 `LNV_URL_ALLOW_NETWORK` |
+  |---|---|---|
+  | `file://LOCALHOST/C:/a` | `C:/a` | `C:/a` |
+  | `file://localhost/share/a` | `UNSUPPORTED` | `//localhost/share/a` |
+  | `file://localhost/C\|/a` | `UNSUPPORTED` | `//localhost/C\|/a`（一个叫 `C\|` 的共享，打不开） |
+  | `file://localhost/C:` | `INVALID_ARGUMENT`（`C:` 不是绝对路径） | 同左 |
+  | `file://localhost/`、`file://localhost` | `UNSUPPORTED` | `INVALID_ARGUMENT`（没有共享名） |
+  | `file://localhost./share/a` | `UNSUPPORTED`（`localhost.` 是别的电脑） | `//localhost./share/a` |
 - 查询和片段忽略：文件名里的 `?`、`#` 必须已经编码。
-- 拖放的 `text/uri-list` 改用这个编码函数，编码的字符集合与现在相同。`lnv_image_fetch_file` 加上 `lnv_url_decode`：`file:///my%20cover.png` 现在找的是名字里真的有 `%20` 的文件（`KI-2051`）。它的地址是相对资源根的（`file://cover.png`），不是本地路径，所以不能换成 `lnv_url_to_file_path`。
+- **拖放的 `text/uri-list`**（2026-12-25 改）：编码一侧和 `lnv_url_append_encoded` 共用逐字节编码的内部函数，前缀仍由它自己写，给别的程序的字节和以前相同。它不化简路径，所以不能直接用 `lnv_url_from_file_path`。解码一侧只共用读 `%XX` 的函数，不换成 `lnv_url_to_file_path`：别的程序给的地址写法不严（没有编码的空格），换了就拖不进来。
+- `lnv_image_fetch_file` 加上 `lnv_url_decode`：`file:///my%20cover.png` 以前找的是名字里真的有 `%20` 的文件（`KI-2051`）。它的地址是相对资源根的（`file://cover.png`），不是本地路径，所以不能换成 `lnv_url_to_file_path`。
 
 ## 7. 文件类型
 
 ```c
-#define LNV_MIME_SNIFF_BYTES 512u   /* the start of a file that lnv_mime_from_data can make use of */
+#define LNV_MIME_SNIFF_BYTES 512u   /* the start of a file that these functions can make use of; what is behind it is not read */
 
-/** By the extension of a file name or path, without regard to case: "a.JPG" -> "image/jpeg". @thread any-thread @ownership Borrows `name`; the result has static storage. @return A MIME type, or NULL if the extension is not in the table. @stability experimental */
+/**
+ * By the extension of a file name or path (lnv_file_path_extension), without regard to case: "a.JPG" -> "image/jpeg". Opens
+ * nothing, so it is the one for long lists.
+ * @thread any-thread
+ * @return A MIME type, or NULL if the extension is not in the table.
+ * @ownership Borrows `name`; the result has static storage.
+ * @stability experimental
+ */
 LNV_API const char *lnv_mime_from_name(LnvStr name);
 
-/** By the first bytes; pass LNV_MIME_SNIFF_BYTES or the whole file if it is shorter. Text is "text/plain" in any encoding without binary bytes. @thread any-thread @ownership Borrows `data`; the result has static storage. @return A MIME type, or NULL for unknown binary data and for no data. @stability experimental */
+/**
+ * By the first bytes; pass LNV_MIME_SNIFF_BYTES, or the whole file if it is shorter. Text is "text/plain" in any encoding
+ * without binary bytes (control characters other than tab, line ends, form feed and escape), also UTF-16 with a byte order
+ * mark. Not told apart here, because the start does not say it: HTML, XML, scripts and other kinds of text; MP3 without a tag
+ * in front (NULL).
+ * @thread any-thread
+ * @return A MIME type, or NULL for unknown binary data and for no data.
+ * @ownership Borrows `data`; the result has static storage.
+ * @stability experimental
+ */
 LNV_API const char *lnv_mime_from_data(const void *data, size_t size);
 
 /**
- * By both. The contents decide; the name only picks the exact type where the contents cannot tell (a .docx is a ZIP
- * file, JSON is text, audio and video share the MP4 container). A file whose contents contradict its name gets the type
- * of its contents: "photo.png" with JPEG data is "image/jpeg", with unknown data NULL.
- * An empty file gets the type of its name.
- * A hint for icons, filters and choosing a reader. Not a safety check: the reader still has to validate the file.
+ * By both. The contents decide; the name only picks the exact type where the contents cannot tell (a .docx is a ZIP file, JSON
+ * is text, audio and video share the MP4 container, the start of an MP3 file is hardly to be told from noise). A file whose
+ * contents contradict its name gets the type of its contents: "photo.png" with JPEG data is "image/jpeg", with unknown data
+ * NULL. An empty file gets the type of its name.
  * @thread any-thread
- * @ownership Borrows both; the result has static storage.
+ * @param data As for lnv_mime_from_data.
  * @return A MIME type or NULL.
+ * @ownership Borrows both; the result has static storage.
  * @stability experimental
  */
 LNV_API const char *lnv_mime_detect(LnvStr name, const void *data, size_t size);
@@ -1174,14 +1249,87 @@ if (e.type == LNV_FILE_TYPE_FILE) {
 }
 ```
 
-- **表里有什么**（约 70 个扩展名、30 个文件头）：框架自己能读的（PNG、JPEG、WAV、FLAC、MP3、Ogg、MP4/M4A、AAC、IVF、SRT、VTT、TTF/OTF/TTC、glTF、OBJ），计划要读的（GIF、WebP、BMP、ICO、TIFF、AVIF、HEIC、SVG），以及到处都会碰到的（MKV/WebM、MOV、AVI、WOFF/WOFF2、ZIP、7z、RAR、gzip、xz、bzip2、zstd、tar、PDF、Office 和 EPUB、纯文本、Markdown、CSV、JSON、XML、HTML、CSS、JS、YAML）。新的条目要有框架内的读者，或者在至少两类软件里用得到。
+- **表里有什么**（76 个扩展名，完整的表在下面）：框架自己能读的（PNG、JPEG、WAV、FLAC、MP3、Ogg、MP4/M4A、AAC、IVF、SRT、VTT、TTF/OTF/TTC、glTF、OBJ），计划要读的（GIF、WebP、BMP、ICO、TIFF、AVIF、HEIC、SVG），以及到处都会碰到的（MKV/WebM、MOV、AVI、WOFF/WOFF2、ZIP、7z、RAR、gzip、xz、bzip2、zstd、tar、PDF、Office 和 EPUB、纯文本、Markdown、CSV、JSON、XML、HTML、CSS、JS、YAML）。新的条目要有框架内的读者，或者在至少两类软件里用得到。
 - 判断文本用 [WHATWG](https://mimesniff.spec.whatwg.org/) §3 的“二进制字节”定义，并认 UTF-8、UTF-16 的字节顺序标记。所以 GBK 的歌词文件也是 `text/plain`，编码是另一回事。
 - **不从内容判断 HTML、XML、脚本**，只认扩展名。同一份规范 §7.2 也要求这样：把普通文本当网页打开有安全风险。
-- MP3 没有 ID3 标签时只有 11 位同步标记，太容易认错，名字也是 `.mp3` 才算。
+- MP3 没有 ID3 标签时只有 11 位同步标记，太容易认错，名字也是 `.mp3` 才算。同样要名字相符的（2026-12-25 补）：`.aac` 的同步标记；`ID3` 开头的 `.aac`、`.flac`（有的软件会在前面写这种标签）；没有 `ftyp` 的老 `.mov`。
+- 内容认不出就是 NULL，不看名字，没有例外（2026-12-25 补）。没有 `ustar` 标记的老 `.tar` 因此是 NULL。
+- 先看是不是文本，再看文件头：一篇以 `RIFF` 开头的文章仍然是文本。文本里只认 `%PDF-` 和 `WEBVTT`。
+- 类型名用 [IANA 登记的](https://www.iana.org/assignments/media-types/media-types.xhtml)，没有登记的用 [freedesktop 的数据库](https://gitlab.freedesktop.org/xdg/shared-mime-info)里的（2026-12-25 补）。所以 `.wav` 是 `audio/vnd.wave`：IANA 没有登记它，也没有登记常见的 `audio/wav`，后者在 freedesktop 那里是别名。比较大类（`audio/`）的程序不受影响。
 - 没有 `is_image` 之类的函数，比较 `image/` 前缀即可。
 - 表是只读数据，不含指针，不需要启动时初始化。图片和媒体模块仍用自己的判断来选解码器；加一个测试，保证它们能解码的样例在这里也认得出。
 
 不读系统注册表和 `/usr/share/mime`：结果会随机器而变，而且启动时要读文件。
+
+完整的表（2026-12-25 补，由 `src/core/mime.c` 整理）。“看名字”：内容只能说出大类，名字相符时取名字的类型，否则是大类自己的类型（ZIP、OLE、纯文本、MP4、Ogg、Matroska）。
+
+| 类型 | 扩展名 | 内容 | 名字的来源 |
+|---|---|---|---|
+| `image/png` | `.png` | `89 PNG 0D 0A 1A 0A` | IANA |
+| `image/jpeg` | `.jfif` `.jpeg` `.jpg` | `FF D8 FF` | IANA |
+| `image/gif` | `.gif` | `GIF87a`、`GIF89a` | IANA |
+| `image/webp` | `.webp` | `RIFF`，第 8 字节 `WEBP` | IANA |
+| `image/bmp` | `.bmp` | `BM`，第 6–9 字节是 0，第 14 字节起的头长度是 12、40、52、56、64、108、124 之一 | IANA |
+| `image/vnd.microsoft.icon` | `.ico` | `00 00 01 00` | IANA |
+| `image/tiff` | `.tif` `.tiff` | `II*`、`MM*`，BigTIFF 的 `II+`、`MM+` | IANA |
+| `image/avif` | `.avif` | `ftyp` 的品牌里有 `avif`、`avis` | IANA |
+| `image/heic` | `.heic` | `ftyp` 的品牌里有 `heic`、`heix` | IANA |
+| `image/heif` | `.heif` | `ftyp` 主品牌 `mif1`、`msf1`，没有上面两种 | IANA |
+| `image/svg+xml` | `.svg` | 文本，看名字 | IANA |
+| `audio/vnd.wave` | `.wav` | `RIFF`、`RIFX`、`RF64`，第 8 字节 `WAVE` | freedesktop |
+| `audio/flac` | `.flac` | `fLaC`；`ID3` 开头且名字是 `.flac` | IANA |
+| `audio/mpeg` | `.mp3` | `ID3`；同步标记且名字是 `.mp3` | IANA |
+| `audio/ogg` | `.oga` `.ogg` `.opus` | `OggS` | IANA |
+| `audio/aac` | `.aac` | ADTS 同步标记或 `ID3`，且名字是 `.aac` | IANA |
+| `audio/mp4` | `.m4a` `.m4b` | `ftyp` 主品牌 `M4A`、`M4B`；其余 MP4 看名字 | IANA |
+| `audio/matroska` | `.mka` | EBML 头，看名字 | IANA |
+| `video/ogg` | `.ogv` | `OggS`，第一个流是 Theora；其余看名字 | IANA |
+| `video/mp4` | `.m4v` `.mp4` | `ftyp`，不是上面和下面的品牌 | IANA |
+| `video/quicktime` | `.mov` | `ftyp` 主品牌 `qt`；没有 `ftyp` 的老文件（第 4–7 字节 `moov`、`mdat`、`wide`、`free`、`skip`）且名字是 `.mov` | IANA |
+| `video/matroska` | `.mkv` | EBML 头 | IANA |
+| `video/webm` | `.webm` | EBML 头，前 512 字节里 DocType 是 `webm` | freedesktop |
+| `video/vnd.avi` | `.avi` | `RIFF`，第 8 字节 `AVI ` | freedesktop |
+| `video/x-ivf` | `.ivf` | `DKIF` | 两边都没有 |
+| `font/ttf` | `.ttf` | `00 01 00 00` | IANA |
+| `font/otf` | `.otf` | `OTTO` | IANA |
+| `font/collection` | `.ttc` | `ttcf` | IANA |
+| `font/woff` | `.woff` | `wOFF` | IANA |
+| `font/woff2` | `.woff2` | `wOF2` | IANA |
+| `model/gltf+json` | `.gltf` | 文本，看名字 | IANA |
+| `model/gltf-binary` | `.glb` | `glTF` | IANA |
+| `model/obj` | `.obj` | 文本，看名字 | IANA |
+| `model/mtl` | `.mtl` | 文本，看名字 | IANA |
+| `application/zip` | `.zip` | `PK 03 04`、`PK 05 06` | IANA |
+| `application/x-7z-compressed` | `.7z` | `7z BC AF 27 1C` | freedesktop |
+| `application/vnd.rar` | `.rar` | `Rar! 1A 07` | IANA |
+| `application/gzip` | `.gz` `.tgz` | `1F 8B 08` | IANA |
+| `application/x-xz` | `.xz` | `FD 7zXZ 00` | freedesktop |
+| `application/x-bzip2` | `.bz2` | `BZh1`–`BZh9`，后面是块标记 | freedesktop |
+| `application/zstd` | `.zst` | `28 B5 2F FD` | IANA |
+| `application/x-tar` | `.tar` | 第 257 字节 `ustar`；没有这个标记的老 tar 认不出 | freedesktop |
+| `application/pdf` | `.pdf` | `%PDF-` | IANA |
+| `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | `.docx` | ZIP，看名字 | IANA |
+| `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | `.xlsx` | ZIP，看名字 | IANA |
+| `application/vnd.openxmlformats-officedocument.presentationml.presentation` | `.pptx` | ZIP，看名字 | IANA |
+| `application/x-ole-storage` | — | `D0 CF 11 E0 A1 B1 1A E1` | freedesktop |
+| `application/msword` | `.doc` | OLE，看名字 | IANA |
+| `application/vnd.ms-excel` | `.xls` | OLE，看名字 | IANA |
+| `application/vnd.ms-powerpoint` | `.ppt` | OLE，看名字 | IANA |
+| `application/vnd.oasis.opendocument.text` | `.odt` | 同 EPUB；没有 `mimetype` 时是 ZIP，看名字 | IANA |
+| `application/vnd.oasis.opendocument.spreadsheet` | `.ods` | 同 EPUB；没有 `mimetype` 时是 ZIP，看名字 | IANA |
+| `application/vnd.oasis.opendocument.presentation` | `.odp` | 同 EPUB；没有 `mimetype` 时是 ZIP，看名字 | IANA |
+| `application/epub+zip` | `.epub` | ZIP，第一个文件是没有压缩的 `mimetype`，内容就是类型名 | IANA |
+| `text/plain` | `.log` `.txt` | 没有二进制字节，或有 UTF-8、UTF-16 的字节顺序标记 | IANA |
+| `text/markdown` | `.md` | 文本，看名字 | IANA |
+| `text/csv` | `.csv` | 文本，看名字 | IANA |
+| `text/html` | `.htm` `.html` | 文本，看名字 | IANA |
+| `text/css` | `.css` | 文本，看名字 | IANA |
+| `text/javascript` | `.js` `.mjs` | 文本，看名字 | IANA |
+| `text/vtt` | `.vtt` | `WEBVTT` 后面是空白或结束 | IANA |
+| `application/x-subrip` | `.srt` | 文本，看名字 | freedesktop |
+| `application/json` | `.json` | 文本，看名字 | IANA |
+| `application/xml` | `.xml` | 文本，看名字 | IANA |
+| `application/yaml` | `.yaml` `.yml` | 文本，看名字 | IANA |
 
 ## 8. 常用文件夹与回收站（Platform）
 
@@ -1341,7 +1489,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | 复制文件 | 2.5 KB | |
 | 删除整个文件夹 | 2 KB | |
 | 路径字符串、自然排序 | 3 KB | 实测 4.7 KB（路径 4.3，排序 0.4）。Windows 的各种路径形式（§5.1 的表）占 1.3 KB，参数检查的文字和调用占 0.3 KB，定预算时都没有算进去 |
-| URL | 5 KB | 拖放改用它之后减少约 0.7 KB |
+| URL | 5 KB | 拖放改用它之后减少约 0.7 KB。实测见下表 |
 | MIME | 1.5 KB + 表 3 KB | 表超过 3 KB 就要删条目 |
 | 常用文件夹 | 2.5 KB | |
 | 回收站 | 3 KB | |
@@ -1359,6 +1507,9 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | 复制文件 | 2.5 KB | 1.8 KB | 与保存共用的部分算在上一行；单独用是 2.5 KB。第 4 个 PR 把保存拆成“打开、写、写完”三步给资源包用，`lnv_fs_write_all` 和设置存储各多 0.3 KB |
 | 删除整个文件夹 | 2 KB | 2.8 KB | 超 0.8 KB：旧版 Windows 的删除方式和只读属性 0.4 KB，给出的路径是不是真的文件夹、错误的先后 0.3 KB，别人先删掉的情形 0.1 KB |
 | 路径转换、文件信息、列目录 | 4 KB | 4.5 KB | 超 0.5 KB：参数检查的文字和调用占 0.4 KB。另外用到路径化简 2.1 KB（算在“路径字符串”里）。长路径让只用 `lnv_fs_read_all` 的程序多 0.7 KB；用设置存储的少 0.7 KB |
+| URL | 5 KB | 6.3 KB | 超 1.3 KB：`file:` 和本地路径互转 1.6 KB（Windows 的盘符、共享、localhost），定预算时少算了；参数检查的文字 0.3 KB。只用 `lnv_url_parse` 的程序是 2.0 KB。另外用到路径化简 2.7 KB（算在“路径字符串”里） |
+| 只用拖放列表的程序，净增 | −0.7 KB | +0.2 KB | 拖放自己的代码少了 0.3 KB，共用的编码和字符表是 0.5 KB。两样都用的程序少 0.3 KB。前缀和解码仍是它自己的（§6.4），所以没有少那么多 |
+| MIME | 1.5 KB + 表 3 KB | 2.5 KB + 表 2.2 KB | 合计超 0.2 KB。代码主要是读 MP4 的品牌、ZIP 里的 `mimetype`、RIFF、Ogg、EBML 的第二层 |
 
 每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因。第一个 PR 加一项检查：最小程序的链接映射里不能出现这些新函数。
 

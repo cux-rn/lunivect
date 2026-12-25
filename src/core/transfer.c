@@ -4,6 +4,8 @@
  */
 #include "transfer_internal.h"
 
+#include "url_internal.h"
+
 #include <string.h>
 
 static bool lnv_transfer_uri_is_drive_(const char *path, size_t len)
@@ -24,16 +26,9 @@ bool lnv_transfer_is_abs_path_(const char *path, size_t len)
            (path[0] == '/' || lnv_transfer_uri_is_drive_(path, len) || lnv_transfer_uri_is_unc_(path, len));
 }
 
-static bool lnv_transfer_uri_unreserved_(unsigned char c)
-{
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-           c == '-' || c == '.' || c == '_' || c == '~';
-}
-
 LnvResult lnv_transfer_encode_uri_list_(const char *const *paths, uint32_t count, size_t max_bytes,
                                         char *out_buf, size_t out_cap, size_t *out_len)
 {
-    static const char hex[] = "0123456789ABCDEF";
     size_t pos = 0u;
     uint32_t i;
 
@@ -42,13 +37,12 @@ LnvResult lnv_transfer_encode_uri_list_(const char *const *paths, uint32_t count
 
     for (i = 0u; i < count; ++i) {
         const char *fp = paths[i];
-        size_t flen = 0u;
+        size_t flen = 0u, start, end;
         size_t k;
         bool is_drive;
         bool is_unc;
-        size_t start_idx = 0u;
-        const char *prefix;
-        size_t prefix_len;
+        LnvStr prefix, rest;
+        uint32_t flags;
 
         if (fp == NULL) return LNV_ERR_INVALID_ARGUMENT;
         while (flen <= LNV_TRANSFER_MAX_PATH_BYTES_ && fp[flen] != '\0') ++flen;
@@ -60,58 +54,32 @@ LnvResult lnv_transfer_encode_uri_list_(const char *const *paths, uint32_t count
         }
         if (!lnv_transfer_is_abs_path_(fp, flen)) return LNV_ERR_INVALID_ARGUMENT;
 
+        /* Not lnv_url_from_file_path: that would also change the spelling of the path. */
         is_drive = lnv_transfer_uri_is_drive_(fp, flen);
         is_unc = lnv_transfer_uri_is_unc_(fp, flen);
-        if (is_drive) {
-            prefix = "file:///";
-            prefix_len = 8u;
-            start_idx = 0u;
-        } else if (is_unc) {
-            prefix = "file://";
-            prefix_len = 7u;
-            start_idx = 2u;
-        } else {
-            prefix = "file://";
-            prefix_len = 7u;
-            start_idx = 0u;
-        }
+        prefix = is_drive ? LNV_STR("file:///") : LNV_STR("file://");
+        start = is_drive || is_unc ? 2u : 0u; /* "C:", where the ':' stays; the two backslashes are in the prefix */
+        rest = lnv_str_make(fp + start, flen - start);
+        flags = LNV_URL_KEEP_SLASH | (start > 0u ? LNV_URL_BACKSLASH_IS_SLASH_ : 0u);
 
-        if (lnv_add_overflow_size(pos, prefix_len, &pos)) return LNV_ERR_OVERFLOW;
-        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+        /* No more than three times a path, and not near the end of size_t. */
+        if (lnv_add_overflow_size(pos, prefix.len + (is_drive ? 2u : 0u) + lnv_url_encode_(rest, flags, NULL) + 2u, &end)) {
+            return LNV_ERR_OVERFLOW;
+        }
+        if (end > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
         if (out_buf != NULL) {
-            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-            memcpy(out_buf + (pos - prefix_len), prefix, prefix_len);
-        }
-
-        for (k = start_idx; k < flen; ++k) {
-            unsigned char c = (unsigned char)fp[k];
-            if ((is_drive || is_unc) && c == '\\') c = '/';
-            if (lnv_transfer_uri_unreserved_(c) || c == '/' || (is_drive && k == 1u && c == ':')) {
-                if (lnv_add_overflow_size(pos, 1u, &pos)) return LNV_ERR_OVERFLOW;
-                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-                if (out_buf != NULL) {
-                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-                    out_buf[pos - 1u] = (char)c;
-                }
-            } else {
-                if (lnv_add_overflow_size(pos, 3u, &pos)) return LNV_ERR_OVERFLOW;
-                if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-                if (out_buf != NULL) {
-                    if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-                    out_buf[pos - 3u] = '%';
-                    out_buf[pos - 2u] = hex[(c >> 4u) & 0x0Fu];
-                    out_buf[pos - 1u] = hex[c & 0x0Fu];
-                }
+            if (end >= out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+            memcpy(out_buf + pos, prefix.ptr, prefix.len);
+            pos += prefix.len;
+            if (is_drive) {
+                memcpy(out_buf + pos, fp, 2u);
+                pos += 2u;
             }
+            pos += lnv_url_encode_(rest, flags, out_buf + pos);
+            out_buf[pos] = '\r';
+            out_buf[pos + 1u] = '\n';
         }
-
-        if (lnv_add_overflow_size(pos, 2u, &pos)) return LNV_ERR_OVERFLOW;
-        if (pos > max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-        if (out_buf != NULL) {
-            if (pos + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-            out_buf[pos - 2u] = '\r';
-            out_buf[pos - 1u] = '\n';
-        }
+        pos = end;
     }
 
     if (out_buf != NULL) {
@@ -120,14 +88,6 @@ LnvResult lnv_transfer_encode_uri_list_(const char *const *paths, uint32_t count
     }
     if (out_len != NULL) *out_len = pos;
     return LNV_OK;
-}
-
-static int lnv_transfer_hex_(uint8_t c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
 }
 
 /* Whether `s` begins with `word`, which is in lower case. */
@@ -170,10 +130,9 @@ static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char 
         uint8_t c = s[i];
         if (c == '?' || c == '#') break;
         if (c == '%') {
-            int hi = i + 2u < n ? lnv_transfer_hex_(s[i + 1u]) : -1;
-            int lo = i + 2u < n ? lnv_transfer_hex_(s[i + 2u]) : -1;
-            if (hi < 0 || lo < 0) return 0u;
-            c = (uint8_t)(hi * 16 + lo);
+            const int byte = lnv_url_hex_byte_((const char *)s + i + 1u, n - i - 1u);
+            if (byte < 0) return 0u;
+            c = (uint8_t)byte;
             i += 2u;
         }
         if (c == 0u || len >= LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;

@@ -6,6 +6,7 @@
  * unless the application explicitly registers `lnv_image_fetch_file`.
  */
 #include "lunivect/core/fs.h"
+#include "lunivect/core/url.h"
 #include "lunivect/image_provider.h"
 
 #include <string.h>
@@ -20,6 +21,7 @@ LnvResult lnv_image_fetch_file(void *user,
 {
     const LnvFileSystem *fs = (const LnvFileSystem *)user;
     const char *path;
+    LnvStrBuf name;
     void *raw = NULL;
     size_t sz = 0u;
     LnvResult r;
@@ -39,7 +41,11 @@ LnvResult lnv_image_fetch_file(void *user,
     if (path[0] == '/') path++;
     if (path[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
 
-    r = lnv_fs_read_all(fs, path, allocator, max_source_bytes, &raw, &sz);
+    /* Not lnv_url_to_file_path: this is a name in `fs`, not a path of this computer. */
+    lnv_strbuf_init(&name, allocator);
+    r = lnv_url_decode(lnv_str_from_cstr(path), 0u, &name);
+    if (r == LNV_OK) r = lnv_fs_read_all(fs, lnv_strbuf_cstr(&name), allocator, max_source_bytes, &raw, &sz);
+    lnv_strbuf_destroy(&name);
     if (r != LNV_OK) return r;
     if (cancel_flag != NULL && lnv_atomic_load_u32(cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
         lnv_free(allocator, raw, sz + 1u, 1u);

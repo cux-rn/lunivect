@@ -9,14 +9,6 @@
 
 #include <string.h>
 
-#if !defined(LNV_FILE_PATH_WINDOWS_)
-#  if defined(LNV_PLATFORM_WINDOWS)
-#    define LNV_FILE_PATH_WINDOWS_ 1
-#  else
-#    define LNV_FILE_PATH_WINDOWS_ 0
-#  endif
-#endif
-
 /* For the size: these are called from several places, and never often. */
 #if defined(_MSC_VER)
 #  define LNV_FILE_PATH_NOINLINE_ __declspec(noinline)

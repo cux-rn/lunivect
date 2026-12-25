@@ -13,6 +13,15 @@
 #include "lunivect/core/file_path.h"
 #include "lunivect/core/files.h"
 
+/* The rules for paths as text (file_path.c, url.c). The tests set this, to have both on every system. */
+#if !defined(LNV_FILE_PATH_WINDOWS_)
+#  if defined(LNV_PLATFORM_WINDOWS)
+#    define LNV_FILE_PATH_WINDOWS_ 1
+#  else
+#    define LNV_FILE_PATH_WINDOWS_ 0
+#  endif
+#endif
+
 #if defined(LNV_PLATFORM_WINDOWS)
 typedef wchar_t LnvOsChar_;
 #else

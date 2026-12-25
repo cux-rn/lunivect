@@ -357,6 +357,13 @@ static void test_fetch_file_sandbox(void)
     out_sz = 0u;
 
     LNV_CHECK(lnv_image_fetch_file(fs, "file://../escape.png", &cancel, 4096u, alloc, &out, &out_sz) != LNV_OK);
+    LNV_CHECK(lnv_image_fetch_file(fs, "file://%2E%2E/escape.png", &cancel, 4096u, alloc, &out, &out_sz) ==
+              LNV_ERR_ACCESS_DENIED);
+    LNV_CHECK(lnv_image_fetch_file(fs, "file:///%63over.png", &cancel, 4096u, alloc, &out, &out_sz) == LNV_OK);
+    LNV_CHECK(out_sz == png_len);
+    lnv_free(alloc, out, out_sz, 1u);
+    out = NULL;
+    out_sz = 0u;
     LNV_CHECK(lnv_image_fetch_file(fs, "file://cover.png", &cancel, png_len - 1u, alloc, &out, &out_sz) ==
               LNV_ERR_LIMIT_EXCEEDED);
     lnv_atomic_store_u32(&cancel, 1u, LNV_ORDER_RELEASE);
@@ -371,6 +378,104 @@ static void test_fetch_file_sandbox(void)
     (void)rmdir(dir);
 #endif
     free(png);
+}
+
+/* KI-2051: %XX in the address stands for a character of the name. The file system only notes which name it is asked for. */
+typedef struct AskedFs_ {
+    char path[256];
+    uint32_t opened;
+} AskedFs_;
+
+static LnvResult asked_open_(void *user, const char *path, LnvFile **out_file)
+{
+    AskedFs_ *const a = (AskedFs_ *)user;
+    (void)snprintf(a->path, sizeof(a->path), "%s", path);
+    a->opened++;
+    *out_file = (LnvFile *)user;
+    return LNV_OK;
+}
+static LnvResult asked_read_(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(file);
+    memset(dst, 'x', size);
+    *out_read = size;
+    return LNV_OK;
+}
+static LnvResult asked_size_(void *user, LnvFile *file, uint64_t *out_size)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(file);
+    *out_size = 3u;
+    return LNV_OK;
+}
+static void asked_close_(void *user, LnvFile *file)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(file);
+}
+
+static void test_fetch_file_encoded(void)
+{
+    static const struct { const char *uri, *path; LnvResult error; } cases[] = {
+        { "file:///my%20cover.png", "my cover.png", LNV_OK },
+        { "file://my%20cover.png", "my cover.png", LNV_OK },
+        { "file://my cover.png", "my cover.png", LNV_OK },
+        { "file://sub/%E5%9B%BE.png", "sub/\xE5\x9B\xBE.png", LNV_OK },
+        { "file://\xE5\x9B\xBE.png", "\xE5\x9B\xBE.png", LNV_OK },
+        { "file://100%25.png", "100%.png", LNV_OK },
+        { "file://a+b%23%3F.png", "a+b#?.png", LNV_OK },
+        { "file://a#1.png?b", "a#1.png?b", LNV_OK },            /* as before: all of it is the name */
+        { "file://%2E%2E/a.png", "../a.png", LNV_OK },          /* a sandboxed file system refuses that */
+        { "file://100%.png", NULL, LNV_ERR_PARSE },
+        { "file://a%2", NULL, LNV_ERR_PARSE },
+        { "file://a%00.png", NULL, LNV_ERR_INVALID_DATA },
+        { "file://a%FF.png", NULL, LNV_ERR_INVALID_DATA },
+        { "file://", NULL, LNV_ERR_INVALID_ARGUMENT },
+        { "file:///", NULL, LNV_ERR_INVALID_ARGUMENT },
+        { "FILE://a.png", NULL, LNV_ERR_INVALID_ARGUMENT }
+    };
+    AskedFs_ asked;
+    LnvFileSystem fs = lnv_file_system_init();
+    LnvTrackingAllocator t;
+    LnvAllocStats st;
+    size_t i;
+    int fail;
+    fs.open_read = asked_open_;
+    fs.read = asked_read_;
+    fs.file_size = asked_size_;
+    fs.close = asked_close_;
+    fs.user = &asked;
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&t, lnv_default_allocator()));
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); ++i) {
+        uint8_t *out = NULL;
+        size_t size = 0u;
+        LnvResult r;
+        memset(&asked, 0, sizeof(asked));
+        r = lnv_image_fetch_file(&fs, cases[i].uri, NULL, 4096u, &t.iface, &out, &size);
+        if (r != cases[i].error || strcmp(asked.path, cases[i].path != NULL ? cases[i].path : "") != 0 || asked.opened != (r == LNV_OK ? 1u : 0u)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: %s, opens \"%s\"", cases[i].uri, lnv_result_name(r), asked.path);
+        }
+        LNV_CHECK(r == LNV_OK ? out != NULL && size == 3u : out == NULL && size == 0u);
+        if (out != NULL) lnv_free(&t.iface, out, size, 1u);
+    }
+    for (fail = 0; fail < 8; ++fail) {
+        uint8_t *out = NULL;
+        size_t size = 0u;
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&t, fail);
+        r = lnv_image_fetch_file(&fs, "file:///a%20b", NULL, 4096u, &t.iface, &out, &size);
+        lnv_tracking_allocator_fail_after(&t, -1);
+        if (r == LNV_OK) {
+            lnv_free(&t.iface, out, size, 1u);
+            break;
+        }
+        LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY && out == NULL && size == 0u);
+    }
+    LNV_CHECK_EQ_INT(fail, 3); /* the name, the file, the block of the exact size */
+    lnv_tracking_allocator_stats(&t, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&t);
 }
 
 /* ---- 4. on_ready notify & lock-free AB-BA deadlock regression (PR #398 pattern) ------------- */
@@ -3130,6 +3235,7 @@ LNV_TEST_SUITE(image_provider) = {
     {"image_provider.layout_and_desc_compat", test_layout_and_desc_compat},
     {"image_provider.scheme_and_uri_bounds", test_scheme_and_uri_bounds},
     {"image_provider.fetch_file_sandbox", test_fetch_file_sandbox},
+    {"image_provider.fetch_file_encoded", test_fetch_file_encoded},
     {"image_provider.on_ready_and_deadlock", test_on_ready_and_deadlock},
     {"image_provider.executor_and_lazy_pool", test_executor_and_lazy_pool},
     {"image_provider.dedup_and_exact_results", test_dedup_and_exact_results},
