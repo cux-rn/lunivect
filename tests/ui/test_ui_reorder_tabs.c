@@ -1377,6 +1377,9 @@ static void test_tabs_seen_after(void)
     tb_step(&f, 16);
     TB_IS(&f, "aBCDEFGHIJ");
     LNV_CHECK_NEAR(tb_drawn(&f, 0u).x, 276.0f - TB_TAB, 0.01f);
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 5));
+    tb_step(&f, 16);
+    LNV_CHECK_NEAR(tb_drawn(&f, 5u).x, 24.0f, 0.01f); /* as far as is needed */
     tb_close(&f);
 }
 
