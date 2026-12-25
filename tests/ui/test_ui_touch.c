@@ -1410,6 +1410,8 @@ static void tt_pad_(LnvEventType type, LnvGesturePhase phase, float x, float y, 
 static void test_touch_touchpad(void)
 {
     LnvNode photo;
+    uint32_t k;
+    int i;
     LNV_REQUIRE(tt_open_(600.0f, 400.0f));
     photo = tt_photo_(100.0f, 0.0f, 400.0f, 400.0f);
     tt_listen_(photo, LNV_UI_EVENT_PINCH);
@@ -1441,6 +1443,19 @@ static void test_touch_touchpad(void)
     LNV_CHECK_NEAR(tt_.log[5].total, 1.5f, 0.0f);
     LNV_CHECK_NEAR(tt_.log[6].total, 0.75f, 0.0f);
     LNV_CHECK_EQ_U64(tt_.log[7].phase, LNV_GESTURE_CANCEL);
+    /* However far it goes, it stays a number. */
+    for (i = 0; i < 300; ++i) {
+        tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_UPDATE, 300.0f, 100.0f, i < 150 ? 4.0f : 0.0625f);
+        tt_pad_(LNV_EVENT_GESTURE_ROTATE, LNV_GESTURE_UPDATE, 300.0f, 100.0f, 3.0e38f);
+        tt_.heard = 0u;
+        tt_frame_(TT_FRAME_60);
+        for (k = 0u; k < tt_.heard; ++k) {
+            LNV_CHECK(isfinite(tt_.log[k].total) && (tt_.log[k].type == LNV_UI_EVENT_ROTATE || tt_.log[k].total > 0.0f));
+        }
+    }
+    tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_CANCEL, 300.0f, 100.0f, 1.0f);
+    tt_pad_(LNV_EVENT_GESTURE_ROTATE, LNV_GESTURE_CANCEL, 300.0f, 100.0f, 0.0f);
+    tt_frame_(TT_FRAME_60);
     /* No END: the next BEGIN takes the first one back. No BEGIN: the first UPDATE is it. */
     tt_.heard = 0u;
     tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_UPDATE, 300.0f, 100.0f, 1.25f);

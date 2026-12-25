@@ -916,11 +916,14 @@ void lnv_uitouch_gesture_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev)
         if (i == 0) g->scale = 1.0f;
         else g->turn = 0.0f;
     }
-    if (!isfinite(by) || (i == 0 && !(by > 0.0f))) return;
+    {
+        const float total = i == 0 ? g->scale * by : g->turn + by;
+        if (!isfinite(total) || (i == 0 && !(by > 0.0f && total > 0.0f))) return;
+        if (i == 0) g->scale = total;
+        else g->turn = total;
+    }
     g->center = at;
     g->fingers = e->finger_count;
-    if (i == 0) g->scale *= by;
-    else g->turn += by;
     (void)lnv_uitouch_send_(ui, g, i, phase, by, ev->timestamp_ns, ev);
 }
 
