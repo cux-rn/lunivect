@@ -2028,8 +2028,9 @@ static void test_area_destroys_itself(void)
     int parent, kid, how, i;
     for (parent = 0; parent < 2; ++parent) {
         for (kid = 0; kid < 2; ++kid) {
-            for (how = 0; how < 8; ++how) {
+            for (how = 0; how < 9; ++how) {
                 LnvNode box;
+                LnvWidgetSelf self;
                 LnvResult r;
                 LnvValue v;
                 LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
@@ -2040,7 +2041,7 @@ static void test_area_destroys_itself(void)
                 g.says.victim = parent != 0 ? box : g.node;
                 g.says.follow = how == 5;
                 ar_frame_(&g, AR_FRAME);
-                if (how != 7) g.says.destroy = LNV_UI_EVENT_SCROLL;
+                g.says.destroy = how < 7 ? LNV_UI_EVENT_SCROLL : how == 7 ? LNV_UI_EVENT_POINTER_WHEEL : LNV_UI_EVENT_TIMER;
                 switch (how) {
                 case 0:
                     r = lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 100.0, false);
@@ -2069,9 +2070,18 @@ static void test_area_destroys_itself(void)
                     v.u.vec2 = lnv_vec2(0.0f, 50.0f);
                     (void)lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(g.node), LNV_SEM_ACTION_SCROLL, &v);
                     break;
-                default: /* the wheel, before it is the turn of the ScrollArea */
-                    g.says.destroy = LNV_UI_EVENT_POINTER_WHEEL;
+                case 7: /* the wheel, before it is the turn of the ScrollArea */
                     ar_wheel_(&g, 20.0f, 20.0f, 0.0f, -1.0f, 0u, 0u);
+                    break;
+                default: /* a timer, in the middle of a motion */
+                    ar_wheel_(&g, 20.0f, 20.0f, 0.0f, -4.0f, 0u, 0u);
+                    memset(&self, 0, sizeof(self));
+                    self.ui = g.ui;
+                    self.node = g.node;
+                    lnv_widget_request_timer(&self, g.t + 3 * AR_FRAME);
+                    ar_frame_(&g, AR_FRAME);
+                    ar_frame_(&g, AR_FRAME);
+                    LNV_CHECK(ar_state_(&g).y > 0.0 && ar_state_(&g).y < 100.0);
                     break;
                 }
                 for (i = 0; i < 5; ++i) ar_frame_(&g, AR_FRAME);
