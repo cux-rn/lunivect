@@ -249,7 +249,7 @@
       "argsByWidget": {
         "TabView": "LnvTabChangeEventArgs"
       },
-      "doc": "Raised when selectedIndex changes."
+      "doc": "Raised when selectedIndex changes, also when only the place of the page in view is another one."
     },
     "onTabCloseRequested": {
       "id": 264,
