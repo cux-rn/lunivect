@@ -2011,6 +2011,46 @@ static void test_popup_root_visibility_notifies_structure(void)
     lnv_context_destroy(ctx);
 }
 
+/* RFC-0011 §11: `accessibleName` wins over the name that a control gives itself. */
+static void sem_names_itself(const LnvWidgetSelf *self, LnvSemantics *io_sem)
+{
+    LNV_UNUSED(self);
+    io_sem->name = "by the control";
+}
+
+static void test_given_name_wins(void)
+{
+    static LnvWidgetCallbacks cbs;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc wc;
+    LnvWidgetClassId named = 0u;
+    LnvNode w = { 0u };
+    LnvSemantics sem;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.semantics = sem_names_itself;
+    memset(&wc, 0, sizeof(wc));
+    wc.size = (uint32_t)sizeof(wc);
+    wc.name = "SemNamesItself";
+    wc.base = "Control";
+    wc.callbacks = &cbs;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wc, &named) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, named, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), w));
+    LNV_CHECK_OK(lnv_ui_semantics(ui, w, &sem));
+    LNV_CHECK(sem.name != NULL && strcmp(sem.name, "by the control") == 0);
+    LNV_CHECK_OK(lnv_node_set_string(ui, w, LNV_PROP_ACCESSIBLE_NAME, "by the application"));
+    LNV_CHECK_OK(lnv_ui_semantics(ui, w, &sem));
+    LNV_CHECK(sem.name != NULL && strcmp(sem.name, "by the application") == 0);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 /* The container of a control goes while the control is asked: at once, or because something else goes that holds it (`fini` of that
  * one runs when the question is through). The strings of the answer would be gone with it. */
 static LnvNode g_sem_held;
@@ -2241,6 +2281,7 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.qa_destroy_many_virtual_children", test_qa_destroy_many_virtual_children},
     {"ui.semantics.ex.qa_announce_dedup_and_overflow_bounded", test_qa_announce_dedup_and_overflow_bounded},
     {"ui.semantics.ex.reentry_semantic_info_and_action_destroy", test_reentry_semantic_info_and_action_destroy},
+    {"ui.semantics.ex.given_name_wins", test_given_name_wins},
     {"ui.semantics.ex.reentry_semantics_destroy_around", test_reentry_semantics_destroy_around},
     {"ui.semantics.ex.reentry_semantics_sets_strings", test_reentry_semantics_sets_strings},
     {"ui.semantics.ex.prE_set_value_old_string_password_live_and_popup",
