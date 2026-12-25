@@ -721,6 +721,9 @@ static void test_font_late_for_its_row(void)
     pk_memory = NULL;
     if (!opened) return;
     LNV_CHECK_OK(lnv_node_focus(f.ui.ui, f.ui.node, LNV_FOCUS_TAB));
+    pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);   /* the thread needs memory to begin with */
+    fp_wait(&f);
+    pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
     lnv_atomic_store_u32(&fp_gate, 1u, LNV_ORDER_RELEASE);
     pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
     pk_draw(&f.ui);
