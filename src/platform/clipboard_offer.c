@@ -77,7 +77,7 @@ static LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *o
     bool plain = false;
     for (i = 0u; i < n; ++i) {
         char c[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-        if (offer->types[i] == NULL || !lnv_platform_mime_canonicalize_(offer->types[i], c, NULL)) {
+        if (!lnv_platform_mime_canonicalize_(offer->types[i], c, NULL)) {   /* NULL is none either */
             *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: types[%u] is no MIME type", fn, (unsigned)i);
             return NULL;
         }
@@ -164,7 +164,6 @@ static LnvResult lnv_clip_offer_now_(LnvPlatform *p, LnvClipOffer_ *o, const cha
         }
         if (r != LNV_OK) {
             lnv_strbuf_destroy(&made[i]);
-            lnv_strbuf_init(&made[i], p->allocator);
             if (first == LNV_OK) first = r;
             continue;
         }
@@ -334,7 +333,6 @@ static void lnv_clip_reads_pump_(LnvPlatform *p)
     LnvClipReads_ *reads = p->clip_reads;
     const uint64_t end = reads->next_id;                   /* what `fn` starts is for the next time */
     LnvClipRead_ *read;
-    if (p->in_callback > 0u) return;
 #if defined(_WIN32)
     if (reads->reader != NULL) lnv_win32_clip_reads_take_(p, reads);
 #endif

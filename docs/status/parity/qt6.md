@@ -67,7 +67,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `QGuiApplication` / `QScreen` / `QWindow` | 应用循环、多屏信息、混合 DPI 与多窗口 | implemented | `LnvApp`, `LnvPlatform`, `LnvDisplayInfoEx`, `LnvPlatformWindow` | 含浮窗与多视口路由 |
 | `QPlatformIntegration`（移动端） | Android `GameActivity` 与 iOS `UIKit` 平台后端 | planned | `T7-AND-01`, `T7-IOS-01` | Android 骨架/IME/字体已合入主线，其余审定与 iOS 开发中 |
-| `QClipboard` / `QMimeData` / `QDrag` | 多格式剪贴板、图片剪贴板与拖到别的程序 | implemented | `lnv_platform_clipboard_set_data`, `lnv_platform_clipboard_set_image_rgba8`, `LnvDragDesc` | 覆盖 Win32 / macOS / Linux；窗口内的控件级拖放（`QDrag`、`dropEvent`、QML `DropArea`）：`lnv_ui_start_drag`、`dropTypes`、`onDrop`；窗口之间、拖入时选类型和动作、延迟提供见 `T5-REF-01`（`RFC-0040`） |
+| `QClipboard` / `QMimeData` / `QDrag` | 多格式剪贴板、图片剪贴板与拖到别的程序 | implemented | `lnv_platform_clipboard_set_data`, `lnv_platform_clipboard_set_image_rgba8`, `lnv_platform_clipboard_set_offer`, `lnv_platform_clipboard_read_async`, `LnvDragDesc` | 覆盖 Win32 / macOS / Linux；窗口内的控件级拖放（`QDrag`、`dropEvent`、QML `DropArea`）：`lnv_ui_start_drag`、`dropTypes`、`onDrop`，Windows 上也收别的程序拖来的；粘贴时才生成（`QMimeData::retrieveData`）和不等待地读目前在 Windows 上，其他系统当场生成；拖到别的窗口见 `T5-REF-01`（`RFC-0040`） |
 | `QInputMethod` | 跨窗 IME 组合、候选框定位与退格语义 | implemented | `LnvTextInputConfig`, `LnvTextEditingEventData`, `lnv_platform_window_set_text_input` | 含快速切窗 A→B→A 归属保护 |
 | `QAccessible` | 跨平台屏幕阅读器与语义树 | planned | `T7-A11Y-01` | Windows UIA 已落地（`lnv_a11y_win32_create`）；macOS/iOS/Android 待 `T7-A11Y-01` |
 | `QStyleHints` | 深浅色、高对比度、减少动画与强调色 | implemented | `LnvSystemPrefs`, `LNV_SYS_PREF_REDUCED_MOTION_KNOWN` | 缺少减少透明效果位（见 `T6-PAR-04` / `RFC-0029`） |
@@ -167,7 +167,7 @@
 
 ### A. 1.0 框架核心（仅放应用自己做不了的底层能力）
 
-1. `T5-PAR-01` / `T5-REF-01`：目录枚举与文件元信息（`Core`，`RFC-0039`，已实现）、文件操作（同上）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现）。
+1. `T5-PAR-01` / `T5-REF-01`：目录枚举与文件元信息（`Core`，`RFC-0039`，已实现）、文件操作（同上）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现；Windows 上的剪贴板和拖入已实现）。
 2. `T5-PAR-03`：公开 JSON 读写 API（`RFC-0039`，已实现）。
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
 4. `T5-REF-02`：优先级分层任务系统与可取消异步文件 I/O（需 RFC）。

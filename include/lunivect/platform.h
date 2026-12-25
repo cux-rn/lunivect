@@ -899,6 +899,8 @@ LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrB
  * If both `text/plain` and `text/plain;charset=utf-8` are supplied in one call, they are treated
  * as the same plain-text format: byte-identical payloads are merged into one entry, while differing
  * payloads return `LNV_ERR_INVALID_ARGUMENT`.
+ * On Windows `text/html` (UTF-8, a page or a part of one) is written as "HTML Format", and `text/uri-list` also as a list of
+ * files if it names nothing but local files, so that other programs can use them (RFC-0040 §7.3).
  * @thread platform-thread
  * @ownership Borrows `platform` and `items`; all names and payloads are deep-copied before return.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, count == 0, invalid/duplicate MIME),
@@ -914,6 +916,10 @@ LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
 
 /**
  * Atomically read clipboard bytes for `mime_type` into memory allocated by `platform`'s allocator (RFC-0026 §3.3).
+ * On Windows "HTML Format" is read as `text/html`: the whole page in UTF-8, or only the copied part if there is just an empty page
+ * around it. Files that were copied in the Explorer are read as `text/uri-list` (RFC-0040 §7.3). What another program has written is
+ * checked, but not trustworthy.
+ * This can wait for the program that has the content, on Windows for up to 30 s; lnv_platform_clipboard_read_async does not.
  * @thread platform-thread
  * @ownership Borrows `platform` and `mime_type`. On LNV_OK, caller owns `*out_data` (NULL when
  *            `*out_size == 0`) and MUST release it via `lnv_platform_clipboard_free(platform, *out_data)`.

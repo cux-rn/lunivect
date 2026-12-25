@@ -36,6 +36,11 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Linux: a font can be asked for by its name in any of the languages that it has names in; fontconfig found it, but the name was compared with the first one only, and another font was used (KI-2120).
 - `metadata`: the names of the properties `color`, `showAlpha` and `family` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
 
+- Windows: `text/html` is exchanged with other programs as `HTML Format` and `text/uri-list` as a list of files (`CF_HDROP`), on the clipboard and in drags. `lnv_platform_clipboard_list_formats` names `text/html` and `text/uri-list` therefore also for what browsers and the Explorer have copied. `text/html` is no longer there under its MIME type for programs that looked for that (KI-185).
+- Windows: `lnv_platform_clipboard_get_data` with `text/html` from another program gives the document as UTF-8, up to the first NUL.
+- Windows: programs that call `lnv_app_enable_drag_drop` do not get `LNV_EVENT_DROP_*` any more: what other programs drag goes to the controls with `dropTypes`, and is refused elsewhere. Call it with `LNV_APP_DRAG_DROP_OLD_EVENTS` to go on getting the events for files and text that no control takes; they come only when something is dropped then, without `LNV_EVENT_DROP_POSITION` on the way. Programs that do not call it are not affected (RFC-0040 §6.1).
+- A text control that pastes can only be read while `LnvUiHostServices.get_clipboard_text` runs: functions that change the UI return `LNV_ERR_PRECONDITION` there (RFC-0040 §7.4).
+
 ### Phase 4S tail & 1.0 scope change
 
 - Performance gate follow-ups: adapter comparison and candidate Release report (#210), MSVC `/MAP` size breakdown (#211), unused backend shader bytecode pruning (#213).

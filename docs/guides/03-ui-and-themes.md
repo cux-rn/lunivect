@@ -356,7 +356,31 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 - 树默认 `dropPlaces = "both"`，可以放进一项。只换次序、不许改层级时，在 `onDragOver` 里比较 `place.parent`，不合适就 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)`。
 - 拖着东西停在收起的节点或另一个标签上 0.7 秒，节点会展开，标签会切过去。
 
-现在只能在同一个窗口里拖。拖到别的窗口、和别的程序互相拖还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
+### 从别的程序拖进来
+
+**目前只有 Windows。** 打开了 `lnv_app_enable_drag_drop`，`dropTypes` 里写了的类型就能从资源管理器、浏览器拖进来，走的是同一个 `onDrop`；不要的一律拒绝，光标如实显示。
+
+```c
+static void on_files_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop，dropTypes = "text/uri-list" */
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)event->args;
+    uint32_t i;
+    LNV_UNUSED(user);
+    if (a->result != LNV_OK || a->file_count == 0u) {
+        (void)lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL);
+        return;
+    }
+    for (i = 0u; i < a->file_count; ++i) printf("%s\n", a->files[i]); /* 绝对路径；只在这个函数里有效 */
+}
+```
+
+- **`a->external` 为真时内容来自别的程序，不可信。** 平台查过长度、编码和路径的写法，没有查文件在不在、内容对不对。
+- 文件只给“复制”和“链接”，不给“移动”：你收到的只是路径，答“移动”对方会马上删掉原件。
+- 内容在松开鼠标时才取，对方慢的话界面会跟着等。
+- 旧的 `LNV_EVENT_DROP_*` 不再来了。还要它们，就用 `lnv_app_enable_drag_drop(app, LNV_APP_DRAG_DROP_OLD_EVENTS)`：没有控件要的文件和文字照旧用事件通知。
+- 其他系统上控件收不到别的程序拖来的东西，旧事件照旧。
+
+从自己的窗口拖到别的窗口、别的程序还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
 
 ## 3.8 日期和时间
 
@@ -450,5 +474,65 @@ LnvNode fill = lnv_ui_find(ui, lnv_ui_root(ui), "fill");
 - 把它用在 `fontFamily` 上时要加引号，因为 `fontFamily` 是一个列表：`"\"Microsoft YaHei\", sans-serif"`。
 - **自己列字体**用 `lnv_font_family_list_create`（`lunivect/text.h`），不带任何界面。要显示很多种字体时，给它们单独开字体集合（`LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS`），用完释放，内存就还回去；放在界面自己的集合里会一直留着。
 - 应用自己带的字体（`LnvUiDesc.fonts` 里的）排在同一个列表里，和电脑上的字体一样能选。
+
+## 3.10 剪贴板：粘贴时才生成内容
+
+**`user` 里放复制那一刻的内容**（或者能还原它的版本号），不要指向正在编辑的数据：粘贴可能在几分钟以后，那时文档已经改了。
+
+内容小、已经做好时，用 `lnv_platform_clipboard_set_text` 或 `lnv_platform_clipboard_set_data` 就够了。生成要花时间，或者一次给好几种格式时，只登记类型，有人粘贴哪一种再生成哪一种：
+
+```c
+static LnvResult provide_note(void *user, const char *type, LnvStrBuf *out)
+{
+    const char *note = (const char *)user; /* 复制时另存的一份 */
+    LnvResult r;
+    if (strcmp(type, "text/html") != 0) return lnv_strbuf_append_cstr(out, note);
+    r = lnv_strbuf_append_cstr(out, "<p>");
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(out, note); /* 真的程序在这里还要转义 < 和 & */
+    return r == LNV_OK ? lnv_strbuf_append_cstr(out, "</p>") : r;
+}
+
+static void release_note(void *user) /* 恰好一次：没有人会再来要了 */
+{
+    lnv_free(lnv_default_allocator(), user, 64u, 1u);
+}
+
+static LnvResult copy_note(LnvPlatform *platform, const char *text)
+{
+    static const char *const types[] = {"text/html", "text/plain"}; /* 最好的在前面 */
+    LnvDataOffer offer = lnv_data_offer_default();
+    char *copy = (char *)lnv_alloc(lnv_default_allocator(), 64u, 1u);
+    LnvResult r;
+    if (copy == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    (void)snprintf(copy, 64u, "%s", text);
+    offer.types = types;
+    offer.type_count = 2u;
+    offer.provide = provide_note;
+    offer.release = release_note;
+    offer.user = copy;
+    r = lnv_platform_clipboard_set_offer(platform, &offer);
+    if (r != LNV_OK) release_note(copy); /* 没有成功，数据还是你的 */
+    return r;
+}
+
+static void on_pasted(void *user, LnvResult result, const char *type, const uint8_t *data, size_t size)
+{
+    LNV_UNUSED(user);
+    if (result == LNV_OK) printf("%s: %.*s\n", type, (int)size, size > 0u ? (const char *)data : "");
+}
+```
+
+```c
+LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
+(void)copy_note(platform, "Seven Hills");
+(void)lnv_platform_clipboard_read_async(platform, "text/*", on_pasted, NULL, NULL); /* 以后某次取事件时回答，恰好一次 */
+```
+
+- **`provide` 在界面线程上跑**，这时别的程序在等（Windows 上最多 30 秒）。要算几秒的内容，复制时就交给工作线程先算。里面不能用剪贴板、不能取事件、不能销毁平台，也不要改界面。
+- **`provide` 失败**时对方什么也得不到，剪贴板不变，下次还会来问。
+- **退出后内容还在**：`lnv_platform_destroy` 会先把没有生成的都生成好。用别的办法结束进程之前，先调用 `lnv_platform_clipboard_flush`。
+- **真的等到粘贴才生成，目前只有 Windows。** 其他系统上 `lnv_platform_clipboard_set_offer` 当场全部生成，用法一样。Android 上还没有剪贴板，返回 `LNV_ERR_UNSUPPORTED`。
+- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢时照常出帧。这一点目前也只有 Windows，其他系统在回答你的那次取事件里读，可能要等。
+- Windows 上 `text/html`、`text/uri-list` 会和系统的 `HTML Format`、文件列表互相转换，所以能和浏览器、Office、资源管理器互相复制粘贴。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

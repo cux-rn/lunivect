@@ -121,11 +121,17 @@ static void clip_html_again_(const char *file, int line, const char *html, const
 {
     LnvStrBuf block, back;
     LnvClipHtml_ found;
+    const size_t n = strlen(html);
+    char *exact = (char *)malloc(n > 0u ? n : 1u);             /* nothing after the last letter can be read */
+    LNV_ASSERT(exact != NULL);
+    memcpy(exact, html, n);
     lnv_strbuf_init(&block, NULL);
     lnv_strbuf_init(&back, NULL);
-    if (lnv_clip_html_encode_((const uint8_t *)html, strlen(html), &block) != LNV_OK || block.len == 0u) {
+    if (lnv_clip_html_encode_((const uint8_t *)exact, n, &block) != LNV_OK || block.len == 0u) {
         lnv_test_failf(file, line, "cannot write '%s'", html);
     } else {
+        const char *end = strstr(block.data, "EndHTML:");
+        if (end == NULL || strtoul(end + 8, NULL, 10) != block.len - 1u) lnv_test_failf(file, line, "EndHTML is not the end of '%s'", block.data);
         if (block.data[block.len - 1u] != '\0') lnv_test_failf(file, line, "there is no NUL at the end");
         if (strstr(block.data, in_block) == NULL) lnv_test_failf(file, line, "'%s' is not in '%s'", in_block, block.data);
         if (lnv_clip_html_find_((const uint8_t *)block.data, block.len, &found) != LNV_OK) lnv_test_failf(file, line, "cannot find it");
@@ -135,6 +141,7 @@ static void clip_html_again_(const char *file, int line, const char *html, const
     }
     lnv_strbuf_destroy(&back);
     lnv_strbuf_destroy(&block);
+    free(exact);
 }
 #define CLIP_HTML_AGAIN(html, in_block) clip_html_again_(__FILE__, __LINE__, html, in_block)
 
@@ -147,6 +154,10 @@ static void test_clip_html_encode(void)
     CLIP_HTML_AGAIN("<html><BODY class=\"a>b\">x</BODY></html>", "<BODY class=\"a>b\"><!--StartFragment-->x<!--EndFragment--></BODY>");
     CLIP_HTML_AGAIN("<body title='\">'>x", "<body title='\">'><!--StartFragment-->x<!--EndFragment-->");
     CLIP_HTML_AGAIN("<html><body>x</body><!-- </body > --></html>", "<!--StartFragment-->x</body><!-- <!--EndFragment--></body > -->");
+    CLIP_HTML_AGAIN("<body/>x", "<body/><!--StartFragment-->x");
+    CLIP_HTML_AGAIN("<body\t>x</body\t>", "<body\t><!--StartFragment-->x<!--EndFragment--></body\t>");
+    CLIP_HTML_AGAIN("<body\r>x</body\n>", "<body\r><!--StartFragment-->x<!--EndFragment--></body\n>");
+    CLIP_HTML_AGAIN("<body\n>x</body\r>", "<body\n><!--StartFragment-->x<!--EndFragment--></body\r>");
     CLIP_HTML_AGAIN("<bodyguard>x</bodyguard>", "<!--StartFragment--><bodyguard>x</bodyguard><!--EndFragment-->");
     CLIP_HTML_AGAIN("<body", "<!--StartFragment--><body<!--EndFragment-->");
     CLIP_HTML_AGAIN("<body x", "<!--StartFragment--><body x<!--EndFragment-->");
@@ -167,6 +178,165 @@ static void test_clip_html_encode(void)
     LNV_CHECK(sb.len > 6u && strncmp(sb.data, "beforeVersion:0.9\r\nStartHTML:0000000105\r\n", 41u) == 0);
     LNV_CHECK_EQ_INT(lnv_clip_html_encode_((const uint8_t *)"x", (size_t)LNV_TRANSFER_MAX_BYTES + 1u, &sb), LNV_ERR_LIMIT_EXCEEDED);
     lnv_strbuf_destroy(&sb);
+}
+
+/* '@' and '#' are the numbers where "<b>x</b>" after the head begins and ends. NULL: this is no head. */
+static void clip_html_head_is_(int line, const char *head, const char *expected)
+{
+    char buf[256];
+    LnvStrBuf sb;
+    const size_t n = strlen(head);
+    size_t i, at = 0u, size;
+    LnvResult r;
+    size = n;
+    for (i = 0u; i < n; ++i) size += head[i] == '@' || head[i] == '#' ? 7u : 0u;
+    for (i = 0u; i < n; ++i) {
+        if (head[i] == '@' || head[i] == '#') {
+            (void)snprintf(buf + at, sizeof(buf) - at, "%08u", (unsigned)(head[i] == '@' ? size : size + 8u));
+            at += 8u;
+        } else {
+            buf[at++] = head[i];
+        }
+    }
+    (void)snprintf(buf + at, sizeof(buf) - at, "<b>x</b>");
+    lnv_strbuf_init(&sb, NULL);
+    r = clip_html(buf, size + 8u, &sb);
+    if (r != (expected != NULL ? LNV_OK : LNV_ERR_INVALID_DATA) || strcmp(lnv_strbuf_cstr(&sb), expected != NULL ? expected : "") != 0) {
+        lnv_test_failf(__FILE__, line, "result %d, '%s'", (int)r, lnv_strbuf_cstr(&sb));
+    }
+    lnv_strbuf_destroy(&sb);
+}
+
+static void test_clip_html_heads(void)
+{
+    static const char all[] = "<b>x</b>";
+    clip_html_head_is_(__LINE__, "StartHTML:@\r\nEndHTML:#\r\n", all);
+    clip_html_head_is_(__LINE__, "StartHTML:  @  \r\nEndHTML:#\r\n", all);
+    clip_html_head_is_(__LINE__, "AZaz:1\r\nStartHTML:@\nEndHTML:#\n", all);
+    clip_html_head_is_(__LINE__, "StartHTML:@\rEndHTML:#\r", all);
+    clip_html_head_is_(__LINE__, "SourceURL:\r\nStartHTML:@\r\nEndHTML:#\r\n", all);
+    clip_html_head_is_(__LINE__, "StartHTML:@\r\nEndHTML:#\r\nStartHTMX:1\r\nEndHTMX:2\r\n", all);
+    clip_html_head_is_(__LINE__, "SourceURL:\nStartHTML:@\nEndHTML:#\n", all);
+    clip_html_head_is_(__LINE__, "StartHTMX:@\r\nEndHTML:#\r\n", NULL);
+    clip_html_head_is_(__LINE__, "StartHTML:@x\r\nEndHTML:#\r\n", NULL);
+    clip_html_head_is_(__LINE__, "StartHTML:\r\nEndHTML:#\r\n", NULL);
+    clip_html_head_is_(__LINE__, "StartHTML: \r\nEndHTML:#\r\n", NULL);
+    clip_html_head_is_(__LINE__, ":1\r\nStartHTML:@\r\nEndHTML:#\r\n", NULL);
+    clip_html_head_is_(__LINE__, "StartHTML @\r\nEndHTML:#\r\n", NULL);
+    clip_html_head_is_(__LINE__, "StartHTML:4294967296\r\nEndHTML:#\r\n", NULL);
+    clip_html_head_is_(__LINE__, "StartHTML:@\r\nEndHTML:4294967296\r\n", NULL);
+    /* The memory ends in the middle of a line. */
+    CLIP_HTML_IS("StartHTML", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("StartHTML:", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("StartHTML:  ", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("StartHTML:5", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("StartHTML:5  ", LNV_ERR_INVALID_DATA, "");
+    CLIP_HTML_IS("StartHTML:5\r", LNV_ERR_INVALID_DATA, "");
+}
+
+/* Parts of the shell around the fragment, and places where nothing is before or after them. */
+static void test_clip_html_shells(void)
+{
+    char buf[512];
+    LnvClipHtml_ h;
+    LnvStrBuf sb;
+    const char *block;
+    /* The page is only the fragment; the comments are outside of it. */
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD + 20, CLIP_HEAD + 21, CLIP_HEAD + 20, CLIP_HEAD + 21, "<!--StartFragment-->x<!--EndFragment-->");
+    CLIP_HTML_IS(block, LNV_OK, "x");
+    /* Only one of them is inside. */
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 21, CLIP_HEAD + 20, CLIP_HEAD + 21, "<!--StartFragment-->x<!--EndFragment-->");
+    CLIP_HTML_IS(block, LNV_OK, "<!--StartFragment-->x");
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD + 20, CLIP_HEAD + 39, CLIP_HEAD + 20, CLIP_HEAD + 21, "<!--StartFragment-->x<!--EndFragment-->");
+    CLIP_HTML_IS(block, LNV_OK, "x<!--EndFragment-->");
+    /* Another one at the same place. */
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 39, CLIP_HEAD + 20, CLIP_HEAD + 21, "<!--StopFragment -->x<!--EndFragment-->");
+    CLIP_HTML_IS(block, LNV_OK, "<!--StopFragment -->x<!--EndFragment-->");
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 39, CLIP_HEAD + 20, CLIP_HEAD + 21, "<!--StartFragment-->x<!--Endfragment-->");
+    CLIP_HTML_IS(block, LNV_OK, "<!--StartFragment-->x<!--Endfragment-->");
+    /* Nothing is before or after the two of them. */
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 39, CLIP_HEAD + 20, CLIP_HEAD + 21, "<!--StartFragment-->x<!--EndFragment-->");
+    CLIP_HTML_IS(block, LNV_OK, "x");
+    /* An empty page before it (16 bytes), but not after it (21), and the other way round (19 and 18), and on both sides. */
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 16 + 39 + 21, CLIP_HEAD + 36, CLIP_HEAD + 37,
+                            "<html>\r\n<body>\r\n<!--StartFragment-->x<!--EndFragment--><p>\r\n</body>\r\n</html>");
+    CLIP_HTML_IS(block, LNV_OK, "<html>\r\n<body>\r\nx<p>\r\n</body>\r\n</html>");
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 19 + 39 + 18, CLIP_HEAD + 39, CLIP_HEAD + 40,
+                            "<html>\r\n<body>\r\n<p><!--StartFragment-->x<!--EndFragment-->\r\n</body>\r\n</html>");
+    CLIP_HTML_IS(block, LNV_OK, "<html>\r\n<body>\r\n<p>x\r\n</body>\r\n</html>");
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 16 + 39 + 18, CLIP_HEAD + 36, CLIP_HEAD + 37,
+                            "<html>\r\n<body>\r\n<!--StartFragment-->x<!--EndFragment-->\r\n</body>\r\n</html>");
+    CLIP_HTML_IS(block, LNV_OK, "x");
+    /* It ends at the first NUL, also when that is not in the last part. */
+    lnv_strbuf_init(&sb, NULL);
+    (void)clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 3 + 39 + 1, CLIP_HEAD + 23, CLIP_HEAD + 24, "a?b<!--StartFragment-->x<!--EndFragment-->c");
+    buf[CLIP_HEAD + 1] = '\0';
+    LNV_CHECK_OK(clip_html(buf, CLIP_HEAD + 43u, &sb));
+    LNV_CHECK(sb.len == 1u && sb.data[0] == 'a');
+    lnv_strbuf_destroy(&sb);
+    /* What was in the answer before does not matter. */
+    memset(&h, 0xFF, sizeof(h));
+    block = clip_html_block(buf, sizeof(buf), CLIP_HEAD, CLIP_HEAD + 3, -1, -1, "<b>");
+    LNV_CHECK_OK(lnv_clip_html_find_((const uint8_t *)block, strlen(block), &h));
+    LNV_CHECK(h.at[0] == CLIP_HEAD && h.len[0] == 3u && h.len[1] == 0u && h.len[2] == 0u);
+    /* A tag that is cut off at the end of the memory. */
+    CLIP_HTML_AGAIN("<bod", "<!--StartFragment--><bod<!--EndFragment-->");
+    CLIP_HTML_AGAIN("<body>x</bod", "<body><!--StartFragment-->x</bod<!--EndFragment-->");
+}
+
+static void test_clip_formats_without_memory(void)
+{
+    static const char page[] = "<html><body>x</body></html>";
+    static const char part[] = "This is only a part of a page, and longer than the first memory that a string gets. "
+                               "It has to grow for that, when there is something in it already. "
+                               "One hundred and twenty-eight bytes would not be enough for that, so here are some more of them.";
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    uint32_t round;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    for (round = 0u; round < 3u; ++round) {
+        const char *html = round == 0u ? page : part;
+        LnvStrBuf block, sb;
+        LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+        int n;
+        lnv_strbuf_init(&block, NULL);
+        LNV_CHECK_OK(lnv_clip_html_encode_((const uint8_t *)html, strlen(html), &block));
+        for (n = 0; n < 16 && r != LNV_OK; ++n) {
+            lnv_strbuf_init(&sb, &tr.iface);
+            if (n > 0) LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "before"));
+            lnv_tracking_allocator_fail_after(&tr, n > 0 ? n - 1 : 0);
+            r = round < 2u ? lnv_clip_html_encode_((const uint8_t *)html, strlen(html), &sb)
+                           : lnv_clip_html_decode_((const uint8_t *)block.data, block.len, &sb);
+            lnv_tracking_allocator_fail_after(&tr, -1);
+            LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+            if (r != LNV_OK) LNV_CHECK(n > 0 ? sb.len == 6u && strcmp(sb.data, "before") == 0 : sb.data == NULL);   /* as it was */
+            lnv_strbuf_destroy(&sb);
+        }
+        LNV_CHECK(r == LNV_OK && n >= 3);
+        lnv_strbuf_destroy(&block);
+    }
+    {
+        /* DROPFILES: 20 bytes, then the names. */
+        uint8_t drop[40];
+        LnvTransferFiles_ f;
+        memset(drop, 0, sizeof(drop));
+        drop[0] = 20u;
+        memcpy(drop + 20u, "C:\\a\0D:\\b\0", 10u);
+        memset(&f, 0xFF, sizeof(f));
+        lnv_tracking_allocator_fail_after(&tr, 0);
+        LNV_CHECK_EQ_INT(lnv_clip_files_decode_(&tr.iface, drop, sizeof(drop), &f), LNV_ERR_OUT_OF_MEMORY);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        LNV_CHECK(f.paths == NULL && f.count == 0u && f.block == NULL && f.block_size == 0u && f.skipped == 0u);
+        memset(&f, 0xFF, sizeof(f));
+        LNV_CHECK_EQ_INT(lnv_clip_files_decode_(&tr.iface, drop, 19u, &f), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(f.paths == NULL && f.count == 0u && f.block == NULL);
+        LNV_CHECK_OK(lnv_clip_files_decode_(&tr.iface, drop, sizeof(drop), &f));
+        LNV_CHECK(f.count == 2u && strcmp(f.paths[1], "D:\\b") == 0);
+        lnv_transfer_files_free_(&tr.iface, &f);
+    }
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
 }
 
 static void test_clip_html_limits(void)
@@ -280,6 +450,11 @@ static void test_clip_files_decode(void)
     CLIP_FILES_ARE("a.txt|C:a.txt|C:|\\a|/a|C:\\ok||", "C:\\ok|", 5u);
     CLIP_FILES_ARE("\\\\?\\C:\\a|\\\\.\\PhysicalDrive0|\\\\.\\pipe\\x|\\\\srv|\\\\\\x\\y|\\\\s\\|\\\\s\\x|C:\\ok||", "\\\\s\\x|C:\\ok|", 6u);
     CLIP_FILES_ARE("C:\\a\nb|C:\\a\x7F|1:\\a|::\\a||", "", 4u);
+    CLIP_FILES_ARE("@:\\a|[:\\a|`:\\a|{:\\a|CX\\a|C:a||", "", 6u);
+    CLIP_FILES_ARE("A:\\a|Z:\\|a:/|z:\\a||", "A:\\a|Z:\\|a:/|z:\\a|", 0u);
+#if !defined(_WIN32)
+    clip_files_are_(__FILE__, __LINE__, false, "C:\\\xE4|C:\\b||", "C:\\b|", 1u);   /* in which code page? */
+#endif
 
     /* Names: a pair of surrogates is one character; half a pair is no Unicode. */
     clip_files_begin(&b, 20u, true, 256u);
@@ -327,13 +502,15 @@ static void test_clip_files_limits(void)
 {
     ClipFiles b;
     LnvTransferFiles_ f;
-    uint32_t i, extra;
+    uint32_t i, k, extra;
     /* The longest name, and one more. */
-    for (extra = 0u; extra < 2u; ++extra) {
-        clip_files_begin(&b, 20u, true, 32768u);
-        clip_files_text(&b, true, "C:\\");
-        for (i = 3u; i < LNV_TRANSFER_MAX_PATH_BYTES_ + extra; ++i) clip_files_unit(&b, true, 'n');
-        clip_files_text(&b, true, "||");
+    for (k = 0u; k < 4u; ++k) {
+        const bool wide = k < 2u;
+        extra = k % 2u;
+        clip_files_begin(&b, 20u, wide, 32768u);
+        clip_files_text(&b, wide, "C:\\");
+        for (i = 3u; i < LNV_TRANSFER_MAX_PATH_BYTES_ + extra; ++i) clip_files_unit(&b, wide, 'n');
+        clip_files_text(&b, wide, "||");
         LNV_CHECK_OK(clip_files_read(&b, &f));
         LNV_CHECK(f.count == 1u - extra && f.skipped == extra);
         lnv_transfer_files_free_(lnv_default_allocator(), &f);
@@ -358,6 +535,11 @@ static void test_clip_files_limits(void)
     }
     LNV_CHECK_EQ_INT(clip_files_read(&b, &f), LNV_ERR_LIMIT_EXCEEDED);
     LNV_CHECK(f.block == NULL);
+    /* A block of more than 64 MiB, although only the beginning of it is a list. */
+    clip_files_begin(&b, 20u, true, (size_t)LNV_TRANSFER_MAX_BYTES + 1u);
+    clip_files_text(&b, true, "C:\\a||");
+    b.size = (size_t)LNV_TRANSFER_MAX_BYTES + 1u;
+    LNV_CHECK_EQ_INT(clip_files_read(&b, &f), LNV_ERR_LIMIT_EXCEEDED);
 }
 
 static void test_clip_files_encode(void)
@@ -455,8 +637,8 @@ static void test_clip_bitmaps(void)
         bmp[1] = 'M';
         if (c->prefix > 0u) {
             clip_u32(bmp + 10u, (uint32_t)(14u + c->prefix));
-            LNV_CHECK_OK(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, &pixels, NULL));
-            LNV_CHECK_EQ_INT(pixels, 14u + c->prefix);
+            LNV_CHECK_OK(lnv_clip_bmp_inspect_(bmp, c->size + 14u, &got_head, &prefix, &pixels, NULL));
+            LNV_CHECK(pixels == 14u + c->prefix && got_head == c->head && prefix == c->prefix);
             clip_u32(bmp + 10u, (uint32_t)(13u + c->prefix));
             LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
             clip_u32(bmp + 10u, (uint32_t)(c->size + 14u));
@@ -465,17 +647,53 @@ static void test_clip_bitmaps(void)
             LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, NULL, &why), LNV_ERR_INVALID_DATA);
             LNV_CHECK(why[0] != '\0');
             bmp[1] = 'N';
+        } else {
+            clip_u32(bmp + 10u, (uint32_t)(c->size + 14u));    /* that is not what is wrong */
         }
         LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, c->size + 14u, NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
         free(bmp);
     }
     LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(NULL, 0u, NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+    /* So little that not even the head can be read, or nothing at all. */
+    {
+        uint8_t *few = (uint8_t *)malloc(13u);
+        const char *why = NULL;
+        LNV_REQUIRE(few != NULL);
+        memcpy(few, "BM12345678901", 13u);
+        LNV_CHECK_EQ_INT(lnv_clip_dib_prefix_(few, 13u, NULL, NULL, &why), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(why != NULL && why[0] != '\0');
+        why = NULL;
+        LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(few, 13u, NULL, NULL, NULL, &why), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(why != NULL && why[0] != '\0');
+        LNV_CHECK_EQ_INT(lnv_clip_dib_prefix_(NULL, 100u, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(NULL, 100u, NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+        free(few);
+    }
+    /* Right but for the two letters at the beginning. */
+    {
+        uint8_t bmp[54];
+        memset(bmp, 0, sizeof(bmp));
+        bmp[0] = 'B';
+        bmp[1] = 'M';
+        bmp[10] = 54u;
+        bmp[14] = 40u;
+        bmp[28] = 16u;
+        LNV_CHECK_OK(lnv_clip_bmp_inspect_(bmp, sizeof(bmp), NULL, NULL, NULL, NULL));   /* 16 bits, and no pixels */
+        bmp[0] = 'b';
+        LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, sizeof(bmp), NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+        bmp[0] = 'B';
+        bmp[1] = 'm';
+        LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, sizeof(bmp), NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
+    }
 }
 
 LNV_TEST_SUITE(clip_formats) = {
     { "platform.host.clip_html_decode", test_clip_html_decode },
     { "platform.host.clip_html_encode", test_clip_html_encode },
+    { "platform.host.clip_html_heads", test_clip_html_heads },
+    { "platform.host.clip_html_shells", test_clip_html_shells },
     { "platform.host.clip_html_limits", test_clip_html_limits },
+    { "platform.host.clip_formats_without_memory", test_clip_formats_without_memory },
     { "platform.host.clip_files_decode", test_clip_files_decode },
     { "platform.host.clip_files_limits", test_clip_files_limits },
     { "platform.host.clip_files_encode", test_clip_files_encode },

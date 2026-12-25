@@ -173,6 +173,7 @@ typedef struct IsoOffer {
     const uint8_t *bmp;
     size_t bmp_size;
     const char *fail;
+    bool big;                            /* one byte too much */
     void (*during)(struct IsoOffer *o);
     bool in_it;
 } IsoOffer;
@@ -190,6 +191,13 @@ static LnvResult iso_provide_(void *user, const char *type, LnvStrBuf *out)
         o->in_it = false;
     }
     if (o->fail != NULL && strstr(o->fail, type) != NULL) return LNV_ERR_IO;
+    if (o->big) {
+        const size_t n = (size_t)LNV_CLIPBOARD_MAX_BYTES + 1u;
+        char *block = (char *)calloc(1u, n);
+        const LnvResult r = block != NULL ? lnv_strbuf_append(out, lnv_str_make(block, n)) : LNV_ERR_OUT_OF_MEMORY;
+        free(block);
+        return r;
+    }
     if (strcmp(type, "image/bmp") == 0) return lnv_strbuf_append(out, lnv_str_make((const char *)o->bmp, o->bmp_size));
     return lnv_strbuf_append_cstr(out, text != NULL ? text : "");
 }
@@ -350,6 +358,14 @@ static int iso_offers_basic_(LnvPlatform *p, const wchar_t *desktop)
     o.list = "file:///C:/a\r\nhttps://example.org/\r\n";
     ISO_CHECK(iso_offer_(&o, p, types + 2, 1u) == LNV_OK);
     ISO_CHECK(iso_peer_does_(p, desktop, "paste files -") && iso_own_(p, "text/uri-list", o.list) && o.releases == 0u);
+
+    /* More than anybody gets. */
+    ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
+    memset(&o, 0, sizeof(o));
+    o.big = true;
+    ISO_CHECK(iso_offer_(&o, p, types + 3, 1u) == LNV_OK);
+    ISO_CHECK(iso_peer_does_(p, desktop, "paste x-iso/bytes -") && o.provides == 1u && o.releases == 0u);
+    ISO_CHECK(lnv_platform_clipboard_flush(p) == LNV_OK && o.provides == 2u && o.releases == 0u);
 
     /* It does not get onto the clipboard: it stays with the application, and nothing half is left. */
     memset(&second, 0, sizeof(second));
@@ -680,9 +696,10 @@ static int iso_reads_basic_(LnvPlatform *p, const wchar_t *desktop)
 static int iso_reads_slow_(LnvPlatform *p, const wchar_t *desktop)
 {
     DWORD seq = GetClipboardSequenceNumber(), t;
-    IsoRead rd, rest;
+    IsoRead rd, rest, middle;
     IsoPolls polls;
-    uint64_t first = 0u;
+    LnvEvent ev;
+    uint64_t first = 0u, middle_id = 0u;
     uint32_t i;
     int64_t took;
     HANDLE peer = iso_start_(desktop, "slow 700 molasses");
@@ -709,15 +726,32 @@ static int iso_reads_slow_(LnvPlatform *p, const wchar_t *desktop)
     memset(&rd, 0, sizeof(rd));
     memset(&rest, 0, sizeof(rest));
     ISO_CHECK(lnv_platform_clipboard_read_async(p, "text/plain", iso_read_fn_, &rd, &first) == LNV_OK);
-    for (i = 0u; i < 7u; ++i) ISO_CHECK(lnv_platform_clipboard_read_async(p, i == 3u ? "x/none" : "text/plain", iso_read_fn_, &rest, NULL) == LNV_OK);
+    for (i = 0u; i < 7u; ++i) {
+        ISO_CHECK(lnv_platform_clipboard_read_async(p, i == 3u ? "x/none" : "text/plain", iso_read_fn_, &rest, i == 1u ? &middle_id : NULL) == LNV_OK);
+    }
     ISO_CHECK(lnv_platform_clipboard_read_async(p, "text/plain", iso_read_fn_, &rest, NULL) == LNV_ERR_LIMIT_EXCEEDED);
     Sleep(100u);
     ISO_CHECK(lnv_platform_clipboard_cancel_read(p, first) == LNV_OK);
     t = GetTickCount();
-    ISO_CHECK(iso_poll_until_(p, &rd, 1u, 10000u, NULL) && strcmp(rd.log, "text/plain:-19:;") == 0 && GetTickCount() - t < 400u);
-    ISO_CHECK(iso_poll_until_(p, &rest, 7u, 20000u, NULL) && rd.runs == 1u);
-    ISO_CHECK(strcmp(rest.log, "text/plain:0:syrup;text/plain:0:syrup;text/plain:0:syrup;x/none:-3:;"
+    (void)lnv_platform_wait_event(p, 5 * LNV_NS_PER_SEC, &ev);    /* ends for it */
+    ISO_CHECK(rd.runs == 1u && strcmp(rd.log, "text/plain:-19:;") == 0 && GetTickCount() - t < 400u);
+    /* One in the middle that has not begun. */
+    memset(&middle, 0, sizeof(middle));
+    ISO_CHECK(lnv_platform_clipboard_read_async(p, "text/plain", iso_read_fn_, &middle, &first) == LNV_OK);
+    ISO_CHECK(lnv_platform_clipboard_cancel_read(p, middle_id) == LNV_OK && lnv_platform_clipboard_cancel_read(p, middle_id) == LNV_ERR_NOT_FOUND);
+    ISO_CHECK(iso_poll_until_(p, &rest, 1u, 400u, NULL) && strcmp(rest.log, "text/plain:-19:;") == 0);
+    ISO_CHECK(iso_poll_until_(p, &rest, 7u, 20000u, NULL) && iso_poll_until_(p, &middle, 1u, 20000u, NULL) && rd.runs == 1u);
+    ISO_CHECK(strcmp(rest.log, "text/plain:-19:;text/plain:0:syrup;text/plain:0:syrup;x/none:-3:;"
                                "text/plain:0:syrup;text/plain:0:syrup;text/plain:0:syrup;") == 0);
+    ISO_CHECK(strcmp(middle.log, "text/plain:0:syrup;") == 0);
+    /* The content is there already, but nobody has been told: too late for it. */
+    memset(&rd, 0, sizeof(rd));
+    ISO_CHECK(lnv_platform_clipboard_read_async(p, "text/plain", iso_read_fn_, &rd, &first) == LNV_OK);
+    Sleep(300u);
+    ISO_CHECK(lnv_platform_clipboard_cancel_read(p, first) == LNV_OK && iso_poll_until_(p, &rd, 1u, 5000u, NULL));
+    Sleep(50u);
+    while (lnv_platform_poll_event(p, &ev)) {}
+    ISO_CHECK(rd.runs == 1u && strcmp(rd.log, "text/plain:-19:;") == 0);
     iso_stop_(peer);
     return 0;
 }

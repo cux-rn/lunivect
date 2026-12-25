@@ -22,6 +22,7 @@ typedef struct OfferHost {
     size_t size[8];
     uint32_t count;
     char only_text[64];
+    bool big_text;                      /* one byte too much */
     LnvResult set_result, get_result;
     uint32_t gets;
 } OfferHost;
@@ -106,7 +107,16 @@ static LnvResult offer_host_set_text(void *user, const char *utf8)
 
 static LnvResult offer_host_get_text(void *user, LnvStrBuf *out)
 {
-    return lnv_strbuf_append_cstr(out, ((OfferHost *)user)->only_text);
+    const OfferHost *h = (const OfferHost *)user;
+    LnvResult r;
+    char *big;
+    if (!h->big_text) return lnv_strbuf_append_cstr(out, h->only_text);
+    big = (char *)malloc((size_t)LNV_CLIPBOARD_MAX_BYTES + 1u);
+    if (big == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(big, 'x', (size_t)LNV_CLIPBOARD_MAX_BYTES + 1u);
+    r = lnv_strbuf_append(out, lnv_str_make(big, (size_t)LNV_CLIPBOARD_MAX_BYTES + 1u));
+    free(big);
+    return r;
 }
 
 typedef enum OfferClip { OFFER_ALL, OFFER_ONLY_TEXT, OFFER_NO_CLIPBOARD } OfferClip;
@@ -208,7 +218,11 @@ static void offerer_misbehaves(Offerer *o)
         drag.text_utf8 = "x";
         LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, o->f->w, &drag, &id), LNV_ERR_PRECONDITION);
     }
-    LNV_CHECK(!lnv_platform_poll_event(p, &ev) && !lnv_platform_wait_event(p, 0, &ev));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_USER;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(!lnv_platform_poll_event(p, &ev) && !lnv_platform_wait_event(p, 0, &ev));   /* although there is one */
+    LNV_CHECK_EQ_INT(lnv_platform_set_drop_handler(p, (LnvDropFn)NULL, NULL), LNV_ERR_PRECONDITION);
     lnv_platform_destroy(p);                                   /* says no, and everything goes on */
     lnv_strbuf_destroy(&sb);
 }
@@ -412,6 +426,7 @@ static void test_offer_hands_off(void)
         d = offerer_offer(&o, types, 1u);
         LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
         LNV_CHECK(o.did == 1u && o.releases == 1u && strcmp(f.host.log, "text/plain=plain;") == 0);
+        LNV_CHECK(lnv_platform_poll_event(f.p, &ev) && ev.type == LNV_EVENT_USER);
         /* A window is closed with the next look for events. */
         o.mode = OFFER_CLOSES | when;
         o.releases = 0u;
@@ -488,6 +503,9 @@ static void reader_fn(void *user, LnvResult result, const char *type, const uint
         LNV_CHECK_OK(lnv_platform_clipboard_set_text(rd->f->p, "x"));
     }
     if ((rd->mode & READER_DESTROYS) != 0u) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_USER;
+        LNV_CHECK_OK(lnv_platform_push_event(rd->f->p, &ev));
         LNV_CHECK(!lnv_platform_poll_event(rd->f->p, &ev) && !lnv_platform_wait_event(rd->f->p, 0, &ev));
         lnv_platform_destroy(rd->f->p);
     }
@@ -558,6 +576,9 @@ static void test_read_async(void)
     t = lnv_time_now_ns();
     LNV_CHECK(!lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_SEC, &ev) && strcmp(rd.log, "x/one:-19:;") == 0);
     LNV_CHECK(lnv_time_now_ns() - t < 2 * LNV_NS_PER_SEC);
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "x/one", reader_fn, &rd, NULL));   /* one that is not cancelled does that, too */
+    LNV_CHECK(!lnv_platform_wait_event(f.p, 5 * LNV_NS_PER_SEC, &ev) && rd.runs == 2u);
+    LNV_CHECK(lnv_time_now_ns() - t < 4 * LNV_NS_PER_SEC);
 
     /* An error of the clipboard. */
     reader_begin(&rd, &f, 0u);
@@ -597,7 +618,7 @@ static void test_read_async_in_the_callback(void)
     LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "image/bmp", reader_fn, &rd, NULL));
     LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "image/png", reader_fn, &rd, &rd.other));
     LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "image/bmp", reader_fn, &rd, NULL));
-    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev));
+    LNV_CHECK(lnv_platform_poll_event(f.p, &ev) && ev.type == LNV_EVENT_USER);
     /* What it starts is for the next time. */
     LNV_CHECK(strcmp(rd.log, "image/bmp:0:BM;image/png:-19:;image/bmp:0:BM;") == 0);
     LNV_CHECK(!lnv_platform_poll_event(f.p, &ev));
@@ -659,6 +680,120 @@ static void test_read_async_other_hosts(void)
     offer_fx_end(&f);
 }
 
+/* ==== While the host is called ==================================================================================== */
+
+static void test_drop_inside_the_host(void)
+{
+    OfferFx f;
+    LnvEvent ev;
+    LNV_REQUIRE(offer_fx_begin(&f, OFFER_ALL));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_USER;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+    f.p->host_cb_depth = 1u;                                   /* as in a service of the host */
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev) && !lnv_platform_wait_event(f.p, 0, &ev));
+    LNV_CHECK_EQ_INT(lnv_platform_set_drop_handler(f.p, (LnvDropFn)NULL, NULL), LNV_ERR_PRECONDITION);
+    f.p->host_cb_depth = 0u;
+    LNV_CHECK(lnv_platform_poll_event(f.p, &ev) && ev.type == LNV_EVENT_USER);
+    offer_fx_end(&f);
+}
+
+/* ==== Where it cannot be used ===================================================================================== */
+
+typedef struct OfferThread {
+    LnvPlatform *p;
+    LnvResult r[5];
+} OfferThread;
+
+static void offer_thread(void *user)
+{
+    static const char *const types[1] = { "text/plain" };
+    OfferThread *t = (OfferThread *)user;
+    Offerer o;
+    LnvDataOffer d;
+    memset(&o, 0, sizeof(o));
+    d = offerer_offer(&o, types, 1u);
+    t->r[0] = lnv_platform_clipboard_set_offer(t->p, &d);
+    t->r[1] = lnv_platform_clipboard_flush(t->p);
+    t->r[2] = lnv_platform_clipboard_read_async(t->p, "text/plain", reader_fn, NULL, NULL);
+    t->r[3] = lnv_platform_clipboard_cancel_read(t->p, 1u);
+    t->r[4] = lnv_platform_set_drop_handler(t->p, (LnvDropFn)NULL, NULL);
+}
+
+static void test_offer_other_threads_and_backends(void)
+{
+    static const char *const types[1] = { "text/plain" };
+    LnvThread *thread = NULL;
+    OfferThread t;
+    OfferFx f;
+    Offerer o;
+    LnvDataOffer d;
+    Reader rd;
+    LnvEvent ev;
+    LnvPlatformBackendIface be;
+    const LnvPlatformBackendIface *full;
+    uint32_t i;
+    LNV_REQUIRE(offer_fx_begin(&f, OFFER_ALL));
+    memset(&t, 0, sizeof(t));
+    t.p = f.p;
+    LNV_REQUIRE(lnv_thread_create(NULL, offer_thread, &t, "intruder", &thread) == LNV_OK);
+    lnv_thread_join(thread);
+    for (i = 0u; i < 5u; ++i) LNV_CHECK_EQ_INT(t.r[i], LNV_ERR_WRONG_THREAD);
+
+    /* A backend without all of a clipboard, as that of Android. */
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    d = offerer_offer(&o, types, 1u);
+    reader_begin(&rd, &f, 0u);
+    full = f.p->be;
+    be = *full;
+    f.p->be = &be;
+    be.clipboard_set_data = NULL;
+    be.clipboard_get_data = NULL;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(strcmp(f.host.only_text, "plain") == 0 && f.host.sets == 0u);
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "text/*", reader_fn, &rd, NULL));
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev) && strcmp(rd.log, "text/plain:0:plain;") == 0);
+    reader_begin(&rd, &f, 0u);
+    f.host.big_text = true;                                    /* of another program */
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "text/plain", reader_fn, &rd, NULL));
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev) && strcmp(rd.log, "text/plain:-9:;") == 0);
+    f.host.big_text = false;
+    be.clipboard_set_text = NULL;
+    be.clipboard_get_text = NULL;
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_read_async(f.p, "text/plain", reader_fn, &rd, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(o.releases, 1);
+    f.p->be = full;
+    /* Letters after the '/', of which there is only one, are no pattern. */
+    reader_begin(&rd, &f, 0u);
+    {
+        static const LnvClipboardItem two[2] = { { "x/a", (const uint8_t *)"A", 1u }, { "x/b", (const uint8_t *)"B", 1u } };
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(f.p, two, 2u));
+    }
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "x/b", reader_fn, &rd, NULL));
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "x/*", reader_fn, &rd, NULL));
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev) && strcmp(rd.log, "x/b:0:B;x/a:0:A;") == 0);
+    f.p->be = &be;
+    /* It cannot say what there is, or whether it is there. */
+    reader_begin(&rd, &f, 0u);
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    offer_host_fill(&f.host);
+    be = *full;
+    be.clipboard_list_formats = NULL;
+    be.clipboard_has_format = NULL;
+    be.clipboard_set_text = NULL;
+    be.clipboard_get_text = NULL;
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "image/*", reader_fn, &rd, NULL));
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "image/png", reader_fn, &rd, NULL));
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev) && strcmp(rd.log, "image/*:-3:;image/png:0:PNG;") == 0);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(strcmp(f.host.log, "text/plain=plain;") == 0);
+    f.p->be = full;
+    offer_fx_end(&f);
+}
+
 /* ==== Drags of other programs ===================================================================================== */
 
 static void offer_drop_fn(void *user, const LnvDropInput *in, LnvDropReply *out)
@@ -689,6 +824,8 @@ LNV_TEST_SUITE(clip_offer) = {
     { "platform.host.read_async", test_read_async },
     { "platform.host.read_async_in_the_callback", test_read_async_in_the_callback },
     { "platform.host.read_async_other_hosts", test_read_async_other_hosts },
+    { "platform.host.drop_handler_inside_the_host", test_drop_inside_the_host },
+    { "platform.host.offer_other_threads_and_backends", test_offer_other_threads_and_backends },
     { "platform.host.drop_handler", test_drop_handler_of_a_host },
 };
 LNV_TEST_SUITE_COUNT(clip_offer);
