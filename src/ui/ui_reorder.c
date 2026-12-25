@@ -29,6 +29,20 @@ bool lnv_uidrag_is_behind_(const LnvUi *ui, LnvNode node)
     return rows.ahead;
 }
 
+bool lnv_uidrag_is_told_(LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
+    LnvUiRows_ rows;
+    uint32_t count;
+    if (hooks == NULL) return true;
+    memset(&rows, 0, sizeof(rows));
+    hooks->info(ui, n, &rows);
+    if (rows.model == NULL || rows.model->vtbl->count == NULL) return true;
+    count = rows.model->vtbl->count(rows.model);
+    return rows.count == (count < LNV_LIST_MAX_ITEMS ? count : LNV_LIST_MAX_ITEMS);
+}
+
 void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p)
 {
     LnvUi *from = p != NULL && p->ui != NULL && p->ui != ui && lnv_uidrag_is_quiet_(p->ui) ? p->ui : NULL;
@@ -857,12 +871,14 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     LnvVec buf;
     LnvResult r;
     uint32_t to = 0u, serial, changes = d->changes;
+    bool told;
     r = lnv_uidrag_can_move_(ui, d, list);
     if (r != LNV_OK) return r;
     lnv_uidrag_take_in_(ui, NULL);
+    told = lnv_uidrag_is_told_(ui, list);
     r = lnv_uidrag_can_move_(ui, d, list);
     /* `row` can be another one now, and if the list is still behind, all of them. */
-    if (r == LNV_OK && (lnv_uidrag_is_behind_(ui, list) || (row != LNV_LIST_NO_INDEX && d->changes != changes))) r = LNV_ERR_BUSY;
+    if (r == LNV_OK && (!told || lnv_uidrag_is_behind_(ui, list) || (row != LNV_LIST_NO_INDEX && d->changes != changes))) r = LNV_ERR_BUSY;
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, list);
     hooks = lnv_uidrag_rows_(ui, n);
@@ -923,7 +939,7 @@ LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps)
         r = ui->drag->hooks->move_rows(ui, list, LNV_LIST_NO_INDEX, steps, false);
         if (r == LNV_ERR_PRECONDITION) (void)lnv_ui_fail_(ui, r, "lnv_ui_move_selected: canReorder is off");
         if (r == LNV_ERR_BUSY) {
-            (void)lnv_ui_fail_(ui, r, "lnv_ui_move_selected: a drag is running, or the list is taking in a change of its model");
+            (void)lnv_ui_fail_(ui, r, "lnv_ui_move_selected: a drag is running, or the list has not taken in a change of its model yet");
         }
     }
     return lnv_ui_end_call_(ui, r);

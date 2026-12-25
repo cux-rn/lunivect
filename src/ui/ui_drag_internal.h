@@ -233,6 +233,9 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d);
 const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n);
 /* `node` is a list whose model has changed, and that still has the old numbers: nobody knows which row is which. */
 bool lnv_uidrag_is_behind_(const LnvUi *ui, LnvNode node);
+/* false: the model has another number of rows and is still telling others of it, so that `node` is behind without knowing it. Asks the
+ * model: anything can happen in that. */
+bool lnv_uidrag_is_told_(LnvUi *ui, LnvNode node);
 /* The lists take in what their models have told them, instead of with the next update, and so do those of the UI that `p` (or NULL) comes
  * from: from here on the rows have the numbers that handlers find in their models. Runs delegates, models and handlers. Afterwards a list
  * can still be behind: this is called from one of its own callbacks, or its model changes each time. */

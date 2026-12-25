@@ -284,8 +284,11 @@ static bool lnv_uidrag_up_to_date_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDr
     LnvNode node = e->node;
     LnvUiDragPayload_ *p = d->content;
     uint32_t serial = d->over_serial;
+    lnv_ui_flush_deferred_destroys_(ui); /* calls the application, too: not between here and the handler */
+    if (d->over_serial != serial) return false;
     if (!lnv_uidrag_is_late_(ui, p, node)) return true;
     lnv_uidrag_take_in_(ui, p);
+    lnv_ui_flush_deferred_destroys_(ui);
     if (d->over_serial != serial || lnv_uidrag_is_gone_(ui, d) || lnv_ui_get_node_(ui, node) == NULL) return false;
     e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
     lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, node), &e->place);
@@ -605,6 +608,7 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     lnv_uidrag_set_target_(ui, d, none);
     lnv_uidrag_leave_(ui, d);                        /* those inside of the target that have refused */
     lnv_uidrag_take_in_(ui, p);
+    lnv_ui_flush_deferred_destroys_(ui);
     lands = lnv_uidrag_lands_(ui, d, p, &ask);
     if (lands && p != NULL && ask.type < p->type_count) lnv_uidrag_fetch_(ui, d, p, ask.type, &a, &files);
     if (lands) lnv_uidrag_place_key_(ui, lnv_ui_get_node_(ui, ask.node), &ask.place);

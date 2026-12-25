@@ -1189,6 +1189,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
+        if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node); /* a handler has begun one in it */
         n = lnv_ui_get_node_(ui, node);
         if (n == NULL) {
             lnv_ui_flush_deferred_destroys_(ui);
@@ -2182,7 +2183,7 @@ static bool lnv_ui_validate_viewport_metrics_(const LnvUiViewportMetrics *m)
     return true;
 }
 
-static bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node)
+bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node)
 {
     LnvNode cur = node;
     uint32_t guard = 0u;

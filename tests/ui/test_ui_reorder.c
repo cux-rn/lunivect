@@ -4482,6 +4482,85 @@ static void test_numbers_of_the_model(void)
     rl_close(&f);
 }
 
+/* What is destroyed in a delegate goes a bit later, and that calls the application as well: not between looking up the numbers and the
+ * handler that gets them. */
+static LnvNode g_rl_there;
+static void rl_do_destroy_there(RlUi *f) { lnv_node_destroy(f->ui, g_rl_there); }
+static void rl_do_insert_and_destroy_there(RlUi *f)
+{
+    rl_do_insert_first(f);
+    rl_fall_behind(f, 5u, rl_do_destroy_there); /* when the list takes that in */
+}
+static void rl_unsubscribe_and_insert(LnvListModel *m, uint64_t token)
+{
+    rl_model_unsubscribe(m, token);
+    rl_do_insert_first(((RlModel *)m)->act_on);
+}
+
+static void test_a_list_goes_in_between(void)
+{
+    LnvUiDragHost host = lnv_ui_drag_host_default();
+    LnvDragOutEventData end;
+    RlHost h;
+    int when;
+    memset(&h, 0, sizeof(h));
+    host.user = &h;
+    host.start = rl_host_start;
+    for (when = 0; when < 4; ++when) {
+        LnvListModelVtbl v = rl_with_keys;
+        RlUi f;
+        bool opened;
+        g_rl_host = when == 3 ? &host : NULL;
+        opened = rl_open(&f, RL_LIST, 6u);
+        g_rl_host = NULL;
+        if (!opened) return;
+        v.unsubscribe = rl_unsubscribe_and_insert;
+        f.other.base.vtbl = &v;
+        f.other.act_on = &f;
+        g_rl_there = rl_child(&f, LNV_WIDGET_LIST_VIEW, lnv_rect(210.0f, 100.0f, 80.0f, 180.0f));
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, g_rl_there, &f.other.base));
+        rl_step(&f, 16);
+        if (when == 3) {
+            g_rl_desc = lnv_ui_drag_desc_default();
+            g_rl_desc.text = "row";
+            f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        }
+        if (when == 0) rl_down(&f, rl_at(&f, 1u, 0.5f), 0u);
+        else rl_lift(&f, 1u);
+        if (when == 2) rl_to(&f, rl_at(&f, 3u, 0.9f));
+        if (when == 3) {
+            rl_to(&f, lnv_vec2(-50.0f, -50.0f));
+            rl_step(&f, 16);
+            LNV_REQUIRE(h.started == 1u);
+        }
+        f.len = 0u;
+        rl_fall_behind(&f, 5u, rl_do_insert_and_destroy_there);
+        if (when == 0) {
+            rl_to(&f, lnv_vec2(45.0f, 30.0f));
+            RL_EXPECT(&f, "prepare(3) over(2 new move '' 3)");
+        } else if (when == 1) {
+            rl_to(&f, rl_at(&f, 3u, 0.9f));
+            RL_EXPECT(&f, "over(6 move '' 3)");
+        } else if (when == 2) {
+            rl_up(&f, rl_at(&f, 3u, 0.9f));
+            RL_EXPECT(&f, "over(6 move '' 3) drop(6 move '' 3) finish(move 5)");
+            RL_ORDER(&f, "40 40 0 2 3 1 4 5");
+        } else {
+            rl_step(&f, 16);
+            LNV_CHECK(rl_is_behind(&f));
+            memset(&end, 0, sizeof(end));
+            end.drag_id = 1u;
+            end.accepted = true;
+            end.action = LNV_DRAG_ACTION_COPY;
+            LNV_CHECK_OK(lnv_ui_drag_out_finished(f.ui, &end));
+            RL_EXPECT(&f, "finish(copy 3)");
+            h.offer.release(h.offer.user);
+        }
+        LNV_CHECK(!lnv_node_is_valid(f.ui, g_rl_there) && f.model.count == 8u);
+        rl_close(&f);
+    }
+}
+
 /* The model changes whenever a row is filled, and each change has all of them filled again: the list never has its numbers. Then
  * nothing is moved, rather than another row. */
 static bool g_rl_restless;
@@ -4566,15 +4645,19 @@ static void rl_do_command_and_start(RlUi *f)
 static void test_commands_inside_the_model(void)
 {
     int kind;
-    for (kind = 0; kind < 2; ++kind) {
+    for (kind = 0; kind < 4; ++kind) { /* 2, 3: another list with the same model asks, and this one has not heard anything yet */
         LnvListModelVtbl v = rl_with_keys;
         RlUi f;
-        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 6u)) return;
+        if (!rl_open(&f, kind % 2 == 0 ? RL_LIST : RL_TABLE, 6u)) return;
         v.count = rl_count_and_act;
         v.item_key = rl_key_inside;
         LNV_CHECK_OK(rl_set_model(&f, NULL));
         f.model.base.vtbl = &v;
         f.model.act_on = &f;
+        if (kind >= 2) {
+            LnvNode first = rl_child(&f, LNV_WIDGET_LIST_VIEW, lnv_rect(210.0f, 100.0f, 80.0f, 180.0f));
+            LNV_CHECK_OK(lnv_list_view_set_model(f.ui, first, &f.model.base));
+        }
         LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
         rl_step(&f, 16);
         rl_select(&f, 5u, 5u);
@@ -5130,6 +5213,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.start_while_the_list_starts", test_start_while_the_list_starts},
     {"ui.reorder.said_where_they_went", test_said_where_they_went},
     {"ui.reorder.numbers_of_the_model", test_numbers_of_the_model},
+    {"ui.reorder.a_list_goes_in_between", test_a_list_goes_in_between},
     {"ui.reorder.never_up_to_date", test_never_up_to_date},
     {"ui.reorder.commands_inside_the_model", test_commands_inside_the_model},
     {"ui.reorder.rows_from_another_ui", test_rows_from_another_ui},

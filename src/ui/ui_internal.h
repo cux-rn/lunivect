@@ -1081,6 +1081,8 @@ LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
 LnvViewportId lnv_ui_node_viewport_(const LnvUi *ui, LnvNode node);
+/* `node` or something around it is just being destroyed (or gone): what begins here has nothing left in a moment. */
+bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node);
 LnvNode lnv_ui_viewport_root_(const LnvUi *ui, LnvViewportId viewport);
 bool lnv_ui_viewport_exists_(const LnvUi *ui, LnvViewportId viewport);
 float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);

@@ -221,11 +221,17 @@ static void lnv_uidrag_source_ended_(LnvUi *ui)
 /* onDragFinish. Afterwards this UI has no drag any more. */
 void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
 {
-    LnvUiDragPayload_ *p = d->own;
+    LnvUiDragPayload_ *p;
     LnvDragFinishEventArgs a = d->end;
     LnvDragItems items;
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->source);
-    bool known = !isnan(a.position.x) && n != NULL;
+    const LnvUiNode_ *n;
+    uint32_t serial = d->serial;
+    bool known;
+    lnv_ui_flush_deferred_destroys_(ui); /* calls the application, too: not between here and the handler */
+    if (d->serial != serial) return;
+    p = d->own;
+    n = lnv_ui_get_node_(ui, p->source);
+    known = !isnan(a.position.x) && n != NULL;
     /* The application deletes these from its model, which would be others. */
     if (p->follows && lnv_uidrag_is_behind_(ui, p->items.list)) lnv_uidrag_set_ranges_(p, NULL);
     items = lnv_uidrag_lend_(p);
@@ -510,6 +516,7 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     if (d->own != NULL || n == NULL || tr->long_handled || lnv_uidrag_is_busy_(ui, tr)) return false;
     if (tr->button != LNV_BUTTON_LEFT && tr->button != LNV_BUTTON_NONE) return false;
     lnv_uidrag_take_in_(ui, NULL);
+    lnv_ui_flush_deferred_destroys_(ui); /* calls the application, too: not between looking up the rows and the handler */
     n = lnv_ui_get_node_(ui, node);
     if (d->own != NULL || d->serial != serial || !lnv_uidrag_is_pressed_(ui, tr, &was)) return true;
     if (n == NULL) return false;
@@ -748,7 +755,7 @@ static LnvResult lnv_uidrag_can_start_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode s
                                        LnvUiPointerTrack_ **out)
 {
     const char *fn = "lnv_ui_start_drag";
-    if (lnv_ui_get_node_(ui, source) == NULL || (desc->preview.id != 0u && lnv_ui_get_node_(ui, desc->preview) == NULL)) {
+    if (lnv_ui_get_node_(ui, source) == NULL || lnv_ui_node_in_teardown_(ui, source) || (desc->preview.id != 0u && lnv_ui_get_node_(ui, desc->preview) == NULL)) {
         return lnv_ui_fail_(ui, LNV_ERR_STALE_HANDLE, "%s: the source or the preview does not exist", fn);
     }
     if (d->own != NULL) return lnv_ui_fail_(ui, LNV_ERR_BUSY, "%s: another drag is running", fn);
@@ -769,7 +776,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     LnvDragItems items;
     LnvVec buf;
     uint32_t row;
-    bool by_list;
+    bool by_list, told = true;
     LnvResult r;
     if (desc->size < sizeof(LnvUiDragDesc) || desc->allowed == 0u ||
         (desc->allowed & ~(LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK)) != 0u ||
@@ -787,11 +794,12 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     if (r == LNV_OK) {
         lnv_uidrag_leave_(ui, d); /* one of the system that has not said good-bye: its handlers can do anything */
         lnv_uidrag_take_in_(ui, NULL);
+        told = lnv_uidrag_is_told_(ui, source);
         r = lnv_uidrag_can_start_(ui, d, source, desc, &tr);
     }
     if (r != LNV_OK) return r;
-    if (lnv_uidrag_is_behind_(ui, source)) {
-        return by_list ? LNV_ERR_BUSY : lnv_ui_fail_(ui, LNV_ERR_BUSY, "%s: the list is taking in a change of its model", fn);
+    if (!told || lnv_uidrag_is_behind_(ui, source)) {
+        return by_list ? LNV_ERR_BUSY : lnv_ui_fail_(ui, LNV_ERR_BUSY, "%s: the list has not taken in a change of its model yet", fn);
     }
     was = *tr;
     lnv_vec_init(&buf, ui->alloc, sizeof(LnvListRange), LNV_ALIGNOF(LnvListRange));
