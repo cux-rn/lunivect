@@ -2652,6 +2652,16 @@ static void tt_draw_(uint32_t (*out)[TT_PX])
     for (y = 0u; y < TT_PX; ++y) memcpy(out[y], raw + y * 1024u, sizeof(out[y]));
 }
 
+/* A device that draws in software may round the same colour in another way when it is somewhere else. */
+static bool tt_px_differs_(uint32_t a, uint32_t b)
+{
+    int i;
+    for (i = 0; i < 32; i += 8) {
+        if (abs((int)(a >> i & 0xFFu) - (int)(b >> i & 0xFFu)) > 2) return true;
+    }
+    return false;
+}
+
 /* What these widgets draw themselves, text and rows, is beyond the end as well. */
 static void test_touch_over_the_end_is_drawn(void)
 {
@@ -2731,14 +2741,14 @@ static void test_touch_over_the_end_is_drawn(void)
         for (y = 80u; y < (kind == 2 ? 150u : 190u); ++y) { /* the header of a table and what a grid says below the rows stay */
             for (x = x_axis ? 60u : 12u; x < 190u; ++x) {
                 drawn += tt_px_[0][y][x] != tt_px_[0][195][195] ? 1u : 0u;
-                wrong += tt_px_[1][y][x] != tt_px_[0][y - ky][x - kx] ? 1u : 0u;
+                wrong += tt_px_differs_(tt_px_[1][y][x], tt_px_[0][y - ky][x - kx]) ? 1u : 0u;
             }
         }
         LNV_CHECK(drawn > 20u);
         LNV_CHECK_EQ_U64(wrong, 0u);
         if (x_axis) { /* what the header says moves with the columns */
             for (wrong = 0u, y = 4u; y < 24u; ++y) {
-                for (x = 60u; x < 190u; ++x) wrong += tt_px_[1][y][x] != tt_px_[0][y][x - kx] ? 1u : 0u;
+                for (x = 60u; x < 190u; ++x) wrong += tt_px_differs_(tt_px_[1][y][x], tt_px_[0][y][x - kx]) ? 1u : 0u;
             }
             LNV_CHECK_EQ_U64(wrong, 0u);
         }
