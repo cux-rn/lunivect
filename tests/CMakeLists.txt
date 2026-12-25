@@ -1053,6 +1053,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_layout.c
         ui/test_ui_events.c
         ui/test_ui_scroll.c
+        ui/test_ui_touch.c
         ui/test_ui_effects.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
@@ -1124,6 +1125,8 @@ if(TARGET Lunivect::UI)
     endif()
     add_test(NAME ui.scroll COMMAND lnv_ui_tests ui.scroll.)
     set_tests_properties(ui.scroll PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.touch COMMAND lnv_ui_tests ui.touch.)
+    set_tests_properties(ui.touch PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)
     set_tests_properties(ui.invariants PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)

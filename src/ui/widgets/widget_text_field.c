@@ -53,6 +53,7 @@ typedef struct LnvUiTextFieldState_ {
 
     bool dragging;
     uint64_t drag_pointer_id;
+    bool drag_finger;            /* dragging: it is one, not the mouse or a pen */
     LnvVec2 drag_last_pt;
     bool drag_scroll_armed;
     LnvTeDragUnit_ drag_unit;
@@ -999,6 +1000,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         (void)lnv_node_capture_pointer(self->ui, self->node, pid);
         lnv_te_preedit_clear_(&st->preedit);
         st->dragging = true;
+        st->drag_finger = ev->input->u.pointer.pointer_type == LNV_POINTER_TOUCH;
         st->drag_pointer_id = pid;
         st->drag_last_pt = ev->position;
         st->drag_scroll_armed = false;
@@ -1025,6 +1027,20 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         lnv_uisem_notify_text_sel_(self->ui, self->node);
         lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         return true;
+    }
+    if (ev->type == LNV_UI_EVENT_LONG_PRESS && st->dragging && st->drag_finger) { /* as in a TextArea */
+        lnv_uitouch_keep_(self->ui, st->drag_pointer_id);
+        if (st->drag_unit == LNV_TE_DRAG_CHAR && !pwd && tlen > 0u) {
+            size_t at = lnv_te_clamp_utf8_boundary_(txt, tlen, lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position));
+            lnv_te_word_at_(txt, tlen, at, &st->drag_base_lo, &st->drag_base_hi);
+            st->drag_unit = LNV_TE_DRAG_WORD;
+            st->anchor = st->drag_base_lo;
+            st->caret = st->drag_base_hi;
+            lnv_wtf_update_ime_rect_(self);
+            lnv_uisem_notify_text_sel_(self->ui, self->node);
+            lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
+        }
+        return false;
     }
     if (ev->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging) {
         if (ev->input == NULL || ev->input->u.pointer.pointer_id == st->drag_pointer_id) {
@@ -1491,8 +1507,10 @@ static const LnvWidgetCallbacks lnv_cb_text_field_ = {
 
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_field_, &lnv_cb_text_field_,
-                                             sizeof(LnvUiTextFieldState_), LNV_ALIGNOF(LnvUiTextFieldState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_field_, &lnv_cb_text_field_,
+                                                    sizeof(LnvUiTextFieldState_), LNV_ALIGNOF(LnvUiTextFieldState_));
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TEXT_FIELD, lnv_uitouch_part_x_); /* it selects */
+    return r;
 }
 
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)

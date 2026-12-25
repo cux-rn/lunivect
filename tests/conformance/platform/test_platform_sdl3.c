@@ -436,6 +436,62 @@ static void test_event_translation(void)
     sfx_destroy(&f);
 }
 
+#if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID)
+static bool push_pinch_(SDL_EventType type, SDL_WindowID window, float scale)
+{
+    SDL_Event s;
+    SDL_zero(s);
+    s.type = type;
+    s.pinch.windowID = window;
+    s.pinch.scale = scale;
+    return SDL_PushEvent(&s);
+}
+
+/* RFC-0025 §8.4: a pinch on a touchpad. `scale` is what has changed since the last event, whatever the system says. */
+static void test_pinch_on_a_touchpad(void)
+{
+#  if defined(__APPLE__)
+    static const float said[2] = {1.5f, 2.0f};
+#  else
+    static const float said[2] = {1.5f, 3.0f}; /* since the start */
+#  endif
+    SdlFx f;
+    LnvPlatformWindow *w;
+    SDL_WindowID sid;
+    LnvEvent e;
+    uint32_t id, i;
+    SFX_INIT(&f);
+    w = mk_window(&f, 300, 200, 0);
+    LNV_REQUIRE(w != NULL);
+    id = lnv_platform_window_id(w);
+    sid = only_sdl_window();
+    LNV_REQUIRE(sid != 0);
+    drain(&f);
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_UPDATE, sid, 7.0f)); /* there is none: nothing comes of it */
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_END, sid, 7.0f));
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_BEGIN, sid, 1.0f));
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_UPDATE, 0u, said[0])); /* it stays with the window in which it has begun */
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_UPDATE, sid, said[1]));
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_END, sid, said[1]));
+    for (i = 0u; i < 4u; ++i) {
+        static const float by[4] = {1.0f, 1.5f, 2.0f, 1.0f};
+        LNV_REQUIRE(wait_for(&f, LNV_EVENT_GESTURE_PINCH, 1000, &e));
+        LNV_CHECK(e.window_id == id && e.timestamp_ns > 0 && e.timestamp_ns <= lnv_time_now_ns());
+        LNV_CHECK_EQ_U64(e.u.gesture.phase, i == 0u ? LNV_GESTURE_BEGIN : i == 3u ? LNV_GESTURE_END : LNV_GESTURE_UPDATE);
+        LNV_CHECK_NEAR(e.u.gesture.scale, by[i], 1e-6f);
+        LNV_CHECK_EQ_U64(e.u.gesture.finger_count, 2u);
+        LNV_CHECK(isfinite(e.u.gesture.center_x) && isfinite(e.u.gesture.center_y));
+    }
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_BEGIN, sid, 1.0f)); /* the window goes away in the middle of it */
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_GESTURE_PINCH, 1000, &e));
+    lnv_platform_window_destroy(w);
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_UPDATE, sid, 2.0f));
+    LNV_REQUIRE(push_pinch_(SDL_EVENT_PINCH_END, sid, 2.0f));
+    LNV_CHECK(!wait_for(&f, LNV_EVENT_GESTURE_PINCH, 50, &e));
+    sfx_destroy(&f);
+}
+#endif
+
 #if defined(_WIN32)
 /* Spawn sibling lnv_win32_clip_iso_helper.exe (which creates a private Window Station) and verify
  * our interactive WinSta0 clipboard sequence number never changes (KI-404). */
@@ -7138,6 +7194,9 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.window_size_and_scale", test_window_size_and_scale},
     {"conformance.platform.set_size_with_a11y_hook", test_set_size_with_a11y_hook},
     {"conformance.platform.event_translation", test_event_translation},
+#if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID)
+    {"conformance.platform.pinch_on_a_touchpad", test_pinch_on_a_touchpad},
+#endif
     {"conformance.platform.pointer_event_oom", test_pointer_event_oom},
     {"conformance.platform.report_size_oom", test_report_size_oom},
     {"conformance.platform.ime_composition", test_ime_composition},

@@ -764,6 +764,17 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
   3. **裁剪与模态隔离**：外扩热区**严格受全部祖先裁剪矩形约束**（不越出 `ScrollView` 视口或 `clip == true` 容器），且**绝不能穿透模态层/遮罩**（存在 `LNV_POPUP_MODAL` 时，仅模态弹出层子树参与直接命中与外扩命中）。
 - **默认主题密度**：`LnvApp` 在 Android / iOS 上创建默认内置主题时采用 **`LNV_DENSITY_COMFORTABLE`**；桌面平台保持 `LNV_DENSITY_REGULAR` 与既有外观完全不变。
 
+实现时定（2026-12-26，`T7-TOUCH-01`，`src/ui/ui_touch.c`）：
+
+- **"可交互控件"**是：自己处理输入的内置控件和自定义类；订阅了 `onPointerDown`、`onClick`、`onDoubleClick` 或 `onLongPress` 的任何节点（只能拖走的卡片不算，不然卡片里的小按钮就没有热区了）。`ScrollView`、`ProgressBar`、`Dialog` 本身不算；`SplitView`、`DockSpace`、`TabView` 只算分隔条和标签条，它们的内容照样往里找。
+- **热区只在需要的方向上外扩**：60 × 30 的按钮是 60 × 48，不向左右抢。控件自己或者外层有 `transform` 时，大小和距离都按屏幕上看到的算。
+- **找到之后，把这根手指整个平移到控件边上**：控件收到的 `position` 在它的边框里，后面的移动带着同样的平移量。应用看 `event->input` 也是平移过的坐标。
+- **手指按在停用的控件上，就是想按它**：不会改按旁边的控件。
+- **一个控件里面的小部件不另外外扩**（`SpinBox` 的步进钮、`Toast` 的关闭钮、列表行里的按钮）：触点已经在外层控件的可见边框里了，按第 1 步直接命中。只有 `TreeView` 的展开箭头例外，它在自己那一行里左右各加宽 14 DIP，共 48。
+- **按下、松开之间没有移动超过 8 DIP 就是点击**，松手的位置已经滑出这个小控件也算，控件自己在这期间移动了也算（点按钮拿走了焦点，软键盘收起，整个界面落回原处）。
+- **手指抬起或者被系统收走之后，下面的控件不再是悬停状态**。
+
+
 ### 8.2 触摸拖拽归属与嵌套滚动规则
 
 当 `LNV_POINTER_TOUCH` 触点自按下位置移动超过 **8 dp 触摸 slop** 时，按以下 5 条确定性规则决定拖拽归属：
@@ -774,15 +785,54 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 4. **`TextArea` 滚动与选区区分**：在 `TextArea` 内，普通单指拖拽超过 8 dp 触发滚动；**长按之后继续拖拽**（或拖动选择拖柄）触发文本选区调整。
 5. **第二指落下的让渡条件**：单指触摸滚动进行中若第二指落下，**仅当当前节点或其祖先链中存在接受 `LNV_UI_EVENT_PINCH` 或 `LNV_UI_EVENT_ROTATE` 的节点时**，单指滚动才让渡给双指 Pinch/Rotate 手势；若无任何节点接受 Pinch/Rotate，第二指不打断当前滚动。
 
+实现时定（2026-12-26，`T7-TOUCH-01`）。鼠标和笔的行为完全不变，笔不滚动、没有惯性。
+
+- **按下先等着**。触点外面有能滚动的容器（内容比视口大），或者按在 `TextArea` 上时，控件的按下态马上显示，但焦点、`onPointerDown` 和控件自己的反应要等到知道这根手指要做什么：
+  - 松手前没有移动：按下、松开、点击一起发，位置都是按下的位置；
+  - 停住 500 ms：先发按下，再问 `onDragPrepare`，再发 `onLongPress`；
+  - 移动超过 8 DIP 而被用来滚动：控件不会收到按下。
+
+  不等的话，每次滚动都会误操作：列表选行、`ComboBox` 弹出、`SpinBox` 加减、`Slider` 跳值、`PropertyGrid` 改值本来都在按下时做，焦点还会弹出软键盘。
+- **例外**：触点和最内层容器之间有应用自己的 `onPointerDown`，或者有自定义类的 `event` 时，照旧马上发（画布要从按下的那一点开始画）。这时滚动开始会给它 `onPointerCancel`。要留住这次拖动，捕获指针（`lnv_node_capture_pointer`），或者在 `onDragStart` 里设 `handled = true`。
+- **`onDragStart` 先发**，从触点往外发到将要滚动的容器为止；设了 `handled` 就归应用，否则容器开始滚动，并发 `onDragEnd`。都不接受这次拖动时照旧发 `onDragStart`、`onDragMove`、`onDragEnd`。
+- **内层在这个方向已经到头、外层也没有余地时**，内层被拉出边界（§8.3）；外层还有余地就是外层滚。
+- **内容比视口小的容器当它不存在**；`scrollX` / `scrollY` 为 `none` 的方向不接受拖动。
+- **一个容器同时只由一根手指拖**。第二根按在同一个容器里的手指不滚动、也不点击；按在别处照常。
+- **滚动时按下**：内容停在原地。松手前没有移动就什么也不发生，不是点击；移动就从那里接着滚。
+- **长按之后**：应用或控件处理了长按（拖放、`onLongPress`、文字选区）就不再滚动，否则移动照样滚动。拖放开始之后，别的手指影响不到它，正在滚动的手指也不再滚动：这时只有拖放在边上滚动。
+- **文字**：`TextArea` 里拖动是滚动，长按选中一个词，继续拖动按词扩展；内容不够滚动时也一样。`TextField` 沿文字方向拖动是选择，垂直方向归外层；`RichText` 拖动归外层，长按之后是选择。长按选词之后仍然发 `onLongPress`，应用可以弹出菜单。
+- **软键盘**：手指滚动之后，§5.4 不再把有焦点的控件拉回来，直到光标移动、换了焦点或者键盘高度变化。
+
+各控件对触摸拖动的反应：
+
+| 控件 | 以前 | 现在 |
+|---|---|---|
+| `ScrollView` | 没有反应，只能拖滚动条 | 滚动、惯性、越界回弹 |
+| `ListView`（含网格、横向）、`TreeView`、`TableView` | 按下就选中那一行，不滚动 | 滚动；轻点才选中；`TableView` 两个方向都可以 |
+| `TableView` 表头 | 横向：改列宽、换列的次序 | 横向不变，纵向滚动 |
+| `PropertyGrid` | 按下就改值 | 滚动；轻点才改值；名字和值之间的分隔线横向可拖 |
+| `TextArea` | 选择文字 | 滚动；长按之后选择 |
+| `TextField` | 选择文字 | 沿文字方向不变，垂直方向归外层 |
+| `RichText` | 选择文字 | 外面有滚动容器时归外层，长按之后选择；没有时不变 |
+| `Menu`（比窗口高时） | 不滚动，松手的那一项被选中 | 滚动；轻点才选中 |
+| `ComboBox` 弹出的列表 | 按下就选中 | 滚动；轻点才选中 |
+| `Slider` | 按下就跳过去，然后跟着手指 | 沿自己的方向不变；在滚动容器里要等手指移动或松开才跳，垂直方向归外层 |
+| `SplitView`、`DockSpace` 的分隔条 | 跟着手指 | 沿自己的方向不变，另一个方向归外层；热区加宽 |
+| `ColorPicker` | 跟着手指 | 色板两个方向都不变；色条横向不变，纵向归外层 |
+| `TabView`、`DockSpace` 的标签 | 按下就切换 | 在滚动容器里松手才切换；标签条不能用手指滚动 |
+| `Button`、`CheckBox`、`SpinBox`、`Calendar` 等 | 按下、松开 | 在滚动容器里轻点才起作用，拖动归外层 |
+| 滚动条 | 拖动滑块 | 不变 |
+| `CommandPalette` | 自己滚动，没有惯性 | 不变 |
+
 ### 8.3 多点触控手势（UI 识别器 + `LNV_UI_EVENT_*`）与触控惯性滚动（`T7-TOUCH-01`）
 
 - **UI 事件类型与参数结构（`include/lunivect/ui.h`，追加于 `LNV_UI_EVENT_POPUP_CLOSED = 24u` 之后）**：
   ```c
   /* include/lunivect/ui.h (core built-in UI events 1..255; @stability experimental) */
-  /* Renumbered by RFC-0040 (2026-12-24): 25 and 26 went to key chords; use 27, 28 and 29. */
-  #define LNV_UI_EVENT_PINCH  25u /* tunnel/bubble; args = const LnvPinchEventArgs * */
-  #define LNV_UI_EVENT_ROTATE 26u /* tunnel/bubble; args = const LnvRotateEventArgs * */
-  #define LNV_UI_EVENT_SWIPE  27u /* tunnel/bubble; args = const LnvSwipeEventArgs * */
+  /* Renumbered by RFC-0040 (2026-12-24): 25 and 26 went to key chords. */
+  #define LNV_UI_EVENT_PINCH  27u /* tunnel/bubble; args = const LnvPinchEventArgs * */
+  #define LNV_UI_EVENT_ROTATE 28u /* tunnel/bubble; args = const LnvRotateEventArgs * */
+  #define LNV_UI_EVENT_SWIPE  29u /* tunnel/bubble; args = const LnvSwipeEventArgs * */
 
   typedef struct LnvPinchEventArgs {
       LnvGesturePhase phase;
@@ -808,7 +858,7 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
   } LnvSwipeEventArgs;
   ```
 - **手势识别器职责划界**：
-  - 多点触控手势识别器位于 **`Lunivect::UI`（`src/ui/ui_events.c`）**（纯状态机、稳态零堆分配、可由合成多点 `LNV_EVENT_POINTER_*` 在全平台单测），消费触摸 `LNV_EVENT_POINTER_*` 并在控件树上派发 `LNV_UI_EVENT_PINCH` / `ROTATE` / `SWIPE`；
+  - 多点触控手势识别器位于 **`Lunivect::UI`（`src/ui/ui_touch.c`）**（纯状态机、稳态零堆分配、可由合成多点 `LNV_EVENT_POINTER_*` 在全平台单测），消费触摸 `LNV_EVENT_POINTER_*` 并在控件树上派发 `LNV_UI_EVENT_PINCH` / `ROTATE` / `SWIPE`；
   - `LNV_EVENT_GESTURE_PINCH` / `ROTATE` / `SWIPE`（`core/event.h`）**仅用于桌面操作系统原生上报的精密触控板手势**（macOS / Windows / Wayland），移动端触摸后端不发该事件；`LnvUi` 将收到的桌面 `LNV_EVENT_GESTURE_*` 统一翻译为相同的 `LNV_UI_EVENT_PINCH` / `ROTATE` / `SWIPE` 路由至控件树，使业务控件（如 `Viewport3D`、`Canvas`）只需监听一套 UI 事件。
   - **识别阈值**：
     - Pinch：2 活跃触点间距比 `d_t / d_{t-1}` 跨越 `> 4 dp` 或 `|scale - 1| > 0.03` 进入 `BEGIN` → `UPDATE` → `END`/`CANCEL`；
@@ -817,6 +867,19 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 - **`ScrollView` 与 `ListView` 触控惯性滑行**：
   - 释放时以最近 `100 ms` 滑动窗口估计初速（上限 `6000 dp/s`），指数衰减 `v(t) = v0 * exp(-k * t)`（`k = 3.2 s⁻¹`）滑行至 `|v| < 12 dp/s`；抵达边界施加弹性阻尼并在松手后弹簧回弹；
   - 遵守 `reduced_motion`（开启时禁用越界回弹、缩短滑行衰减）；稳态全程零堆分配。
+
+实现时定（2026-12-26，`T7-TOUCH-01`）：
+
+- **适用的控件**：`ScrollView`、`ListView`、`TreeView`、`TableView`、`PropertyGrid`、`TextArea`、`Menu`，包括用它们做成的（`ComboBox`、`FontPicker` 等）。以后接到 `ui_scroll.c` 上的控件自动就有。`smoothScroll = false` 只管鼠标滚轮，不关掉惯性。
+- **速度**只看事件的时间戳，不读系统时钟：最近 8 个位置，间隔不到 14 ms 的合并；窗口是松手前的 100 ms，所以停住再松手就不滑行。时间相同、倒退或者差得离谱时速度算 0，不会出现 NaN。
+- **滑行**用闭式 `v0 / k * (1 - exp(-k * t))`，与帧率无关，每帧落在整像素上。只属于这一个容器，滑到头不会交给外层。滚轮、滚动函数、写 `scrollOffset`、滚动条、键盘都会马上接管。
+- **越界**：手指多走 `x`，内容只走 `(1 - 1 / (0.55 * x / d + 1)) * d`，`d` 是视口在这个方向的大小，所以永远拉不出一整屏。松手或滑行撞到边界之后，用滚轮那根临界阻尼弹簧（响应 0.18 s）回来。`scrollOffset` 一直是合法值，越界只影响画在哪里，不发 `onScroll`。
+- **`reduced_motion`**：没有越界；衰减快 4 倍，滑行距离是平时的四分之一。
+- **静止时不请求新帧**，手指按着不动也一样。
+- **捏合、旋转**的目标是两个触点的最近公共祖先；它或它外面有人订阅时，第二根手指一落下滚动就停住。自定义类不用订阅：它的 `event` 会收到 `BEGIN`，返回 `true` 就是要接管这两根手指。一批事件处理完才算一次，两指平移不会误判成缩放。`BEGIN` 时 `scale = 1`、`rotation_rad = 0`，从过了阈值的地方算起，画面不会跳。手势开始后控件会收到 `onPointerCancel`。抬起一根发 `END`，剩下的那根不再滚动，直到有另一根落下。节点中途被删，它的外层仍然会收到 `END` 或 `CANCEL`。
+- **三根以上的手指**：手势只看先落下的两根。
+- **轻扫**：这次按下没有被滚动、滑块、拖放、文字选区或 `onDragStart` 用掉，按着的时候没有别的手指，也没有触发长按，才会有。目标是按下的节点，方向是屏幕上的方向，从右往左书写时不翻转。
+- **桌面触控板**：SDL 3.4 只报告捏合，在 macOS、Wayland、X11（XInput 2.4）上；手指数固定写 2，中心是鼠标的位置，"系统取消了手势"和正常结束分不出来。**Windows 上 SDL 什么都不报告；旋转和轻扫哪个平台都没有**，`LNV_EVENT_GESTURE_ROTATE` / `SWIPE` 要由嵌入的宿主自己发。
 
 ### 8.4 高刷新率与零空转帧节拍
 

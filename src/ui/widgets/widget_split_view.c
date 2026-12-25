@@ -1316,10 +1316,24 @@ static const LnvUiCallbacksSem_ lnv_cb_split_view_ = {
 static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_, NULL, NULL, NULL,
                                                        NULL, NULL, NULL, NULL, NULL};
 
+/* The splitters; the panes are not controls. */
+static bool lnv_wsv_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)
+{
+    LnvWsvSplitterGeom_ geoms[16];
+    LnvRect content = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    uint32_t cnt = lnv_wsv_enumerate_splitters_(ui, n, content, geoms, 16u), i;
+    bool found = false;
+    for (i = 0u; i < cnt; ++i) {
+        lnv_uitouch_nearer_(geoms[i].vis_rect, lnv_wsv_is_vertical_(ui, n) ? LNV_UITOUCH_Y_ : LNV_UITOUCH_X_, at, &found, out);
+    }
+    return found;
+}
+
 LnvResult lnv_ui_register_widget_split_view(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_split_view_, &lnv_cb_split_view_,
                                              sizeof(LnvUiSplitViewState_), LNV_ALIGNOF(LnvUiSplitViewState_));
     if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SPLIT_VIEW, &lnv_hooks_split_view_);
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_SPLIT_VIEW, lnv_wsv_touch_part_);
     return r;
 }

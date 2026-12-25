@@ -381,8 +381,10 @@ static const LnvUiCallbacksSem_ lnv_cb_dialog_ = {
 
 LnvResult lnv_ui_register_widget_dialog(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dialog_, &lnv_cb_dialog_, sizeof(LnvUiDialogState_),
-                                             LNV_ALIGNOF(LnvUiDialogState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dialog_, &lnv_cb_dialog_, sizeof(LnvUiDialogState_),
+                                                    LNV_ALIGNOF(LnvUiDialogState_));
+    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_DIALOG, lnv_uitouch_no_part_);
+    return r;
 }
 
 /* ==== Public Dialog C API (RFC-0014 §6.2) ==================================================== */

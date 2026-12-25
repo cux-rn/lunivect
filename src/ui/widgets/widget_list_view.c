@@ -83,6 +83,7 @@ typedef struct LnvUiListViewState_ {
 
     /* Scroll state (double-precision main-axis offset for exact 1M-row positioning). */
     double scroll_pos_d;
+    double over;                 /* rows are shown this far beyond scroll_pos_d, while a finger pulls them over the end */
     bool scroll_placed;             /* set by the app since the last layout: counts in the new one */
     bool anchor_stale;              /* scrolled by someone since the last layout: see lnv_wlv_capture_anchor_ */
     bool syncing_scroll_prop;
@@ -1673,7 +1674,7 @@ static LnvRect lnv_wlv_item_rect_(const LnvUiNode_ *n, const LnvUiListViewState_
                                   LnvThickness ins, uint32_t index, float extent)
 {
     bool rtl = !horiz && n->layout_cache.direction == 2u;
-    double off = lnv_wlv_offset_of_(st, g, index / g->cols) - st->scroll_pos_d;
+    double off = lnv_wlv_offset_of_(st, g, index / g->cols) - st->scroll_pos_d - st->over;
     uint32_t col = rtl ? g->cols - 1u - index % g->cols : index % g->cols;
     float cross_at = horiz ? st->last_content.y + ins.top : st->last_content.x + ins.left;
     double main_at = (double)(horiz ? st->last_content.x + ins.left : st->last_content.y + ins.top);
@@ -1699,6 +1700,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     st->last_content = content_rect;
     st->last_viewport_main = (float)vp_main;
     st->last_viewport_cross = (float)vp_cross;
+    st->over = (double)(horiz ? lnv_uiscroll_over_(ui, n->self_handle).x : lnv_uiscroll_over_(ui, n->self_handle).y);
     st->sb_overlay = lnv_uisb_overlay_(ui, n, false);
 
     if (count == 0u || !st->has_delegate || st->delegate.create_item == NULL || st->model == NULL || vp_main <= 0.0 ||

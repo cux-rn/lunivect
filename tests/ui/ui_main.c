@@ -11,6 +11,7 @@ LNV_DECLARE_SUITE(ui_read_only)
 LNV_DECLARE_SUITE(ui_layout)
 LNV_DECLARE_SUITE(ui_events)
 LNV_DECLARE_SUITE(ui_scroll)
+LNV_DECLARE_SUITE(ui_touch)
 LNV_DECLARE_SUITE(ui_binding)
 LNV_DECLARE_SUITE(ui_popup)
 LNV_DECLARE_SUITE(ui_semantics)
@@ -52,6 +53,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_layout),
     LNV_SUITE_REF(ui_events),
     LNV_SUITE_REF(ui_scroll),
+    LNV_SUITE_REF(ui_touch),
     LNV_SUITE_REF(ui_binding),
     LNV_SUITE_REF(ui_popup),
     LNV_SUITE_REF(ui_semantics),

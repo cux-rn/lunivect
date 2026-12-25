@@ -613,7 +613,7 @@ static void lnv_wmenu_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         ms->max_scroll = fmaxf(0.0f, total_h - ms->vis_h);
         if (ms->scroll_y < 0.0f) ms->scroll_y = 0.0f;
         if (ms->scroll_y > ms->max_scroll) ms->scroll_y = ms->max_scroll;
-        y = content_rect.y + ms->arrow_h - ms->scroll_y;
+        y = content_rect.y + ms->arrow_h - ms->scroll_y - lnv_uiscroll_over_(ui, self->node).y;
     } else {
         ms->overflowing = false;
         ms->arrow_h = 0.0f;

@@ -87,7 +87,8 @@ typedef struct LnvAppDesc {
     LnvAppCallbacks callbacks;
     uint32_t frame_stats_capacity;      /* frames kept for lnv_app_frame_stats; 0 = 10000 */
     LnvTheme *theme;                    /* retained; NULL = follow system light/dark (built-in themes) */
-    const LnvBuiltinThemeOptions *theme_options; /* NULL = default accent/density; copied during create */
+    const LnvBuiltinThemeOptions *theme_options; /* NULL = default accent and density, which is COMFORTABLE on Android and iOS and
+                                                  * REGULAR elsewhere; copied during create */
     LnvAppPrefsFlags prefs_flags;       /* tail extension (RFC-0026 §6.2, default 0; @stability experimental) */
     const LnvSingleInstanceDesc *single_instance; /* tail extension (RFC-0032 §2.2, NULL = disabled; @stability experimental) */
     const char *app_id;                 /* as LnvPlatformDesc::app_id; NULL = single_instance->app_id, if there is one (@stability experimental) */

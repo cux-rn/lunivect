@@ -21,6 +21,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(__APPLE__)
+#  include <TargetConditionals.h>
+#endif
 
 LNV_EXTERN_C_BEGIN
 /* Internal UI lifecycle & native-event boundary hooks (defined in src/ui/ui_tree.c & ui_events.c;
@@ -2829,6 +2832,9 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     app->allocator = lnv_context_allocator(ctx);
     app->cb = desc->callbacks;
     app->theme_options = lnv_builtin_theme_options_default();
+#if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+    app->theme_options.density = LNV_DENSITY_COMFORTABLE; /* for fingers (RFC-0025 §8.1) */
+#endif
     if (LNV_DESC_HAS(desc, LnvAppDesc, theme) && desc->theme != NULL) {
         lnv_theme_retain(desc->theme);
         app->user_theme = desc->theme;

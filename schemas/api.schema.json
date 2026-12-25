@@ -4690,6 +4690,21 @@
           "stability": "stable"
         },
         {
+          "name": "LnvGesturePhase",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSwipeDirection",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGestureEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvWindowEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -5919,6 +5934,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_GESTURE_PINCH",
+          "header": "lunivect/core/event.h",
+          "value": "0x410u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_GESTURE_ROTATE",
+          "header": "lunivect/core/event.h",
+          "value": "0x411u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_GESTURE_SWIPE",
+          "header": "lunivect/core/event.h",
+          "value": "0x412u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_DROP_BEGIN",
           "header": "lunivect/core/event.h",
           "value": "0x500u",
@@ -6481,6 +6514,60 @@
           "header": "lunivect/core/event.h",
           "value": "0x1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_GESTURE_BEGIN",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GESTURE_UPDATE",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GESTURE_END",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GESTURE_CANCEL",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SWIPE_NONE",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SWIPE_LEFT",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SWIPE_RIGHT",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SWIPE_UP",
+          "header": "lunivect/core/event.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SWIPE_DOWN",
+          "header": "lunivect/core/event.h",
+          "value": "4u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_DRAG_ACTION_NONE",
@@ -20173,6 +20260,21 @@
           "stability": "stable"
         },
         {
+          "name": "LnvPinchEventArgs",
+          "header": "lunivect/ui.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvRotateEventArgs",
+          "header": "lunivect/ui.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSwipeEventArgs",
+          "header": "lunivect/ui.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvScrollEventArgs",
           "header": "lunivect/ui.h",
           "stability": "stable"
@@ -21088,6 +21190,24 @@
           "name": "LNV_UI_EVENT_KEY_CHORD_CANCELLED",
           "header": "lunivect/ui.h",
           "value": "26u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_PINCH",
+          "header": "lunivect/ui.h",
+          "value": "27u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_ROTATE",
+          "header": "lunivect/ui.h",
+          "value": "28u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_SWIPE",
+          "header": "lunivect/ui.h",
+          "value": "29u",
           "stability": "stable"
         },
         {
@@ -24808,6 +24928,24 @@
           "name": "LNV_UI_EVENT_SCROLL",
           "header": "lunivect/ui_widgets.h",
           "value": "20u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_PINCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "27u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_ROTATE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "28u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_SWIPE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "29u",
           "stability": "stable"
         },
         {

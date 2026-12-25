@@ -30,6 +30,9 @@
     { "name": "dropActions", "type": "Flags", "default": ["copy", "move"], "values": ["copy", "move", "link"], "bindable": true, "doc": "What a drop here can do with the content. Experimental." }
   ],
   "events": [
+    { "name": "onPinch", "args": "LnvPinchEventArgs", "routing": "tunnelBubble", "doc": "Two fingers move apart or together, on a touch screen or a touchpad. Experimental." },
+    { "name": "onRotate", "args": "LnvRotateEventArgs", "routing": "tunnelBubble", "doc": "Two fingers turn on a touch screen. Experimental." },
+    { "name": "onSwipe", "args": "LnvSwipeEventArgs", "routing": "tunnelBubble", "doc": "A quick stroke of one finger that nothing has scrolled or dragged with. Experimental." },
     { "name": "onDragPrepare", "args": "LnvDragPrepareEventArgs", "routing": "bubble", "doc": "The pointer wants to drag something from here: call lnv_ui_start_drag, or do nothing. Experimental." },
     { "name": "onDragOver", "args": "LnvDragOverEventArgs", "routing": "direct", "doc": "Something with a type in dropTypes is dragged over this control; lnv_ui_drop_accept can refuse it or change the action. Experimental." },
     { "name": "onDragLeave", "args": null, "routing": "direct", "doc": "The drag has left this control or was cancelled. Experimental." },

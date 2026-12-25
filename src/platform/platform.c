@@ -402,6 +402,18 @@ void lnv_platform_measure_wheel_(LnvEvent *ev, const LnvWheelUnits_ *units, int6
     pe->wheel_flags = precise ? LNV_WHEEL_PRECISE : 0u;
 }
 
+void lnv_platform_measure_pinch_(LnvEvent *ev, float scale, bool since_begin, float *total)
+{
+    float by = 1.0f;
+    if (ev->u.gesture.phase == LNV_GESTURE_BEGIN) *total = 1.0f;
+    if (ev->u.gesture.phase == LNV_GESTURE_UPDATE && isfinite(scale) && scale > 0.0f) {
+        by = since_begin ? scale / *total : scale;
+        if (isfinite(by) && by > 0.0f) *total = scale;
+        else by = 1.0f;
+    }
+    ev->u.gesture.scale = by;
+}
+
 LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const char *const *strings, uint32_t count)
 {
     LnvQueuedEvent_ q;
