@@ -477,23 +477,15 @@ static LnvResult lnv_wdtp_write_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerSta
 static void lnv_wdtp_commit_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st)
 {
     const bool owed = lnv_wdtp_owes_commit_(st);
-    if (st->told != NULL || st->is_open) return;
+    if (st->is_open) return;
     lnv_wdtp_settle_(st);
     if (owed) (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
 }
 
-/* The user has made a value: put it between the limits, write it, tell the program. While the popup is open the user has not
- * finished. Get the state again after this. */
-static void lnv_wdtp_apply_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, bool has, LnvDateTime v, bool commit)
+/* Write a value and tell the program. While the popup is open the user has not finished. Get the state again after this. */
+static void lnv_wdtp_put_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, bool has, LnvDateTime v, bool commit)
 {
-    bool changed;
-    if (has && st->has_min && lnv_date_time_compare(v, st->min) < 0) v = st->min;
-    if (has && st->has_max && lnv_date_time_compare(v, st->max) > 0) v = st->max;
-    if (st->has_min && st->has_max && lnv_date_time_compare(st->min, st->max) > 0) {   /* nothing is allowed */
-        has = st->has;
-        v = st->value;
-    }
-    changed = !lnv_wdtp_is_(has, v, st->has, st->value);
+    bool changed = !lnv_wdtp_is_(has, v, st->has, st->value);
     if (changed && st->told != NULL) {
         st->told(ui, st->host, v.time);   /* this control then gets what it has to show */
         st = lnv_wdtp_state_(ui, node);
@@ -514,6 +506,18 @@ static void lnv_wdtp_apply_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *
         if (st == NULL) return;
     }
     if (commit) lnv_wdtp_commit_(ui, node, st);
+}
+
+/* The user has made a value: put it between the limits first. */
+static void lnv_wdtp_apply_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, bool has, LnvDateTime v, bool commit)
+{
+    if (has && st->has_min && lnv_date_time_compare(v, st->min) < 0) v = st->min;
+    if (has && st->has_max && lnv_date_time_compare(v, st->max) > 0) v = st->max;
+    if (st->has_min && st->has_max && lnv_date_time_compare(st->min, st->max) > 0) {   /* nothing is allowed */
+        has = st->has;
+        v = st->value;
+    }
+    lnv_wdtp_put_(ui, node, st, has, v, commit);
 }
 
 /* Put the typed digits into the draft. False: there are none, or only zeros where that is nothing. */
@@ -588,7 +592,7 @@ static void lnv_wdtp_finish_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ 
     } else if (filled == 0u && (st->allow_empty || !st->has)) {
         lnv_wdtp_apply_(ui, node, st, false, none, true);
     } else if (leaves) {
-        lnv_wdtp_apply_(ui, node, st, st->has, st->value, true);
+        lnv_wdtp_put_(ui, node, st, st->has, st->value, true);
     } else {
         lnv_wdtp_redraw_(ui, node, st);
     }
@@ -752,7 +756,7 @@ static void lnv_wdtp_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     st = lnv_wdtp_state_(ui, node);
     if (st == NULL) return;
     if (args != NULL && args->reason == LNV_POPUP_CLOSE_ESCAPE) {
-        lnv_wdtp_apply_(ui, node, st, st->base_has, st->base, false);
+        lnv_wdtp_put_(ui, node, st, st->base_has, st->base, false);   /* as it was, also beyond the limits */
         st = lnv_wdtp_state_(ui, node);
         if (st != NULL) lnv_wdtp_settle_(st);
     } else {

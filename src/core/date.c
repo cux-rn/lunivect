@@ -309,7 +309,6 @@ LnvDateToken_ lnv_date_pattern_next_(LnvDatePattern_ *p, LnvStr *out_text)
     if (*p->at == '\'' && p->at[1] != '\'') {   /* a quote opens or closes; two of them are one that is written */
         p->quoted = !p->quoted;
         ++p->at;
-        if (p->quoted && *p->at == '\0') return LNV_DATE_TOKEN_BAD_;
         return lnv_date_pattern_next_(p, out_text);
     }
     begin = p->at;

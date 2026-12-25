@@ -416,8 +416,7 @@ static void lnv_wcal_choose_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, i
     }
     if (lnv_calendar_set_date(ui, node, &d) != LNV_OK) return;   /* no memory: as if it had not been chosen */
     (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
-    if (lnv_ui_get_node_(ui, node) == NULL) return;
-    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);   /* nothing if it is gone */
 }
 
 /* A click on a part, or the same from the keyboard or a screen reader. */
