@@ -2073,6 +2073,141 @@ static void test_picker_open_property(void)
     dw_close(&f);
 }
 
+/* A model that answers at once, from inside the write of the control. */
+typedef struct DwAnswer {
+    LnvModel model;
+    DwUi *f;
+    char at[32];
+    bool open, keep_open, correct;
+} DwAnswer;
+
+static LnvResult dw_answer_get(LnvModel *model, const char *path, LnvValue *out)
+{
+    const DwAnswer *a = (const DwAnswer *)(void *)model;
+    *out = strcmp(path, "open") == 0 ? lnv_value_bool(a->open) : lnv_value_string(a->at, strlen(a->at));
+    return LNV_OK;
+}
+
+static LnvResult dw_answer_set(LnvModel *model, const char *path, const LnvValue *value)
+{
+    DwAnswer *a = (DwAnswer *)(void *)model;
+    if (strcmp(path, "open") == 0) {
+        a->open = value->u.b;
+        if (a->keep_open && !a->open) {
+            a->keep_open = false;
+            LNV_CHECK_OK(lnv_node_set_bool(a->f->ui, a->f->node, LNV_PROP_OPEN, true));
+        }
+        return LNV_OK;
+    }
+    (void)snprintf(a->at, sizeof(a->at), "%.*s", (int)value->u.str.len, value->u.str.ptr);
+    if (a->correct) {
+        a->correct = false;
+        LNV_CHECK_OK(lnv_node_set_string(a->f->ui, a->f->node, LNV_PROP_DATE_TIME, "2026-12-31T09:00"));
+    }
+    return LNV_OK;
+}
+
+static LnvResult dw_answer_subscribe(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(path);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void dw_answer_unsubscribe(LnvModel *model, uint64_t token)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(token);
+}
+
+static const LnvModelVtbl dw_answer_vtbl = {(uint32_t)sizeof(LnvModelVtbl), dw_answer_get, dw_answer_set, dw_answer_subscribe, dw_answer_unsubscribe};
+
+/* What it writes is the program's: Escape leaves it alone (section 7.4), and `open` says what is there. */
+static void test_picker_model_answers_at_once(void)
+{
+    DwUi f;
+    DwAnswer a;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    memset(&a, 0, sizeof(a));
+    a.model.vtbl = &dw_answer_vtbl;
+    a.f = &f;
+    (void)snprintf(a.at, sizeof(a.at), "2026-12-25T14:30");
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    bd.model = &a.model;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "at";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_DATE_TIME, &bd, NULL));
+    bd.path = "open";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_OPEN, &bd, NULL));
+
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    a.correct = true;
+    dw_do(&f, ">\n");
+    DW_CHECK_BOX("2026-12-31T09:00", true, 1u, 0u);
+    dw_do(&f, "\033");
+    DW_CHECK_BOX("2026-12-31T09:00", false, 1u, 0u);
+
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    a.keep_open = true;
+    dw_do(&f, "\033");
+    DW_CHECK_BOX("2026-12-31T09:00", true, 1u, 0u);
+    dw_do(&f, "\033");
+    DW_CHECK_BOX("2026-12-31T09:00", false, 1u, 0u);
+    dw_close(&f);
+}
+
+/* `open = true` that is refused leaves nothing behind. */
+static void test_picker_open_refused(void)
+{
+    DwUi f;
+    int64_t left;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    for (left = 0; r == LNV_ERR_OUT_OF_MEMORY; ++left) {
+        if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+        lnv_tracking_allocator_fail_after(&f.tr, left);
+        r = lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        DW_CHECK_BOX("2026-12-25T14:30", r == LNV_OK, 0u, 0u);
+        if (r != LNV_OK) dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+        DW_CHECK_BOX("2026-12-25T14:30", true, 0u, 0u);
+        dw_do(&f, "\033");
+        DW_CHECK_BOX("2026-12-25T14:30", false, 0u, 0u);
+        dw_close(&f);
+    }
+    LNV_CHECK_OK(r);
+    LNV_CHECK(left > 5);
+}
+
+static void dw_only_time(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(user);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, ev->target, LNV_PROP_PARTS, DW_T));
+}
+
+/* What the program does to the box and to the popup between two openings. */
+static void test_picker_opens_what_there_is(void)
+{
+    DwUi f;
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    lnv_node_destroy(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, 0u)->content);
+    dw_step(&f, LNV_NS_PER_MS);
+    DW_CHECK_BOX("2026-12-25T14:30", false, 0u, 0u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-25T14:30", true, 0u, 0u);
+    dw_do(&f, "\033");
+
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_VALUE_COMMITTED, 0u, dw_only_time, NULL, NULL));
+    dw_do(&f, "3");
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    LNV_CHECK_EQ_INT(f.commits, 1);
+    LNV_CHECK(!dw_is_open(&f));
+    dw_close(&f);
+}
+
 /* The function for the days, set before the calendar is there and while it is. */
 static LnvCalendarDayFlags dw_no_even_days(void *user, LnvDate date)
 {
@@ -2638,6 +2773,81 @@ static void test_picker_destroyed_in_a_handler(void)
     }
 }
 
+/* The buttons of the time from a screen reader: one step each, and none if the box is disabled. */
+static void test_picker_semantic_buttons(void)
+{
+    DwUi f;
+    if (!dw_open_picker(&f, &dw_german, DW_T, "14:30")) return;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.node, 1u), LNV_SEM_ACTION_CLICK, NULL));
+    DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "15:30");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.node, 2u), LNV_SEM_ACTION_CLICK, NULL));
+    DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "14:30");
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, false));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.node, 1u), LNV_SEM_ACTION_CLICK, NULL) != LNV_OK);
+    DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "14:30");
+    dw_close(&f);
+}
+
+/* A screen reader hears of a value when there is another one to read, not when the user goes from part to part. */
+static void test_picker_is_heard(void)
+{
+    DwUi f;
+    DwHeard h;
+    if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+    dw_step(&f, LNV_NS_PER_MS);
+    memset(&h, 0, sizeof(h));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, dw_hear, &h));
+    dw_do(&f, ">");
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_VALUE_CHANGED], 0);
+    dw_do(&f, "^");
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_VALUE_CHANGED], 1);
+    LNV_CHECK_OK(lnv_ui_set_date_style(f.ui, NULL));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_VALUE_CHANGED], 2);
+    LNV_CHECK_EQ_INT(h.kinds[LNV_SEM_EVENT_NAME_CHANGED], 0);
+    dw_close(&f);
+}
+
+/* A day alone as maxDateTime means its last second. */
+static void test_picker_last_second(void)
+{
+    DwUi f;
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T23:59:58")) return;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, true));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-12-25T23:59:58"));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, "2026-12-25"));
+    dw_do(&f, ">>>>>^");
+    DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2026-12-25T23:59:59");
+    dw_close(&f);
+}
+
+/* Another style while the calendar is shown; the first day of all as the limit; limits that exclude each other. */
+static void test_calendar_names_and_limits(void)
+{
+    DwUi f;
+    LnvDateStyle style = *lnv_date_style_default();
+    if (!dw_open_calendar(&f, false)) return;
+    DW_CHECK_STR(dw_info(&f, f.node, dw_day(2026, 12u, 25u)).base.name, "Friday, 25 December 2026, Today");
+    style.months_in_date[11] = "Dezember";
+    LNV_CHECK_OK(lnv_ui_set_date_style(f.ui, &style));
+    dw_step(&f, LNV_NS_PER_MS);
+    DW_CHECK_STR(dw_info(&f, f.node, dw_day(2026, 12u, 25u)).base.name, "Friday, 25 Dezember 2026, Today");
+
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MIN_DATE, "2026-12-20"));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE, "2026-12-10"));
+    dw_key(&f, LNV_KEY_RIGHT, 0u);
+    DW_CHECK_STR(dw_cursor(&f, f.node), "2026-12-26");
+    dw_key(&f, LNV_KEY_RETURN, 0u);
+    LNV_CHECK_EQ_INT(f.changes, 0);
+
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MIN_DATE, ""));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE, "0001-01-01"));
+    dw_step(&f, LNV_NS_PER_MS);
+    DW_CHECK_STR(dw_cursor(&f, f.node), "0001-01-01");
+    dw_close(&f);
+}
+
 /* Drawing the same again allocates nothing, with the popup too. */
 static void test_picker_cost(void)
 {
@@ -2688,6 +2898,9 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_popup_date", test_picker_popup_date},
     {"ui.widgets.date.picker_popup_date_time", test_picker_popup_date_time},
     {"ui.widgets.date.picker_open_property", test_picker_open_property},
+    {"ui.widgets.date.picker_model_answers_at_once", test_picker_model_answers_at_once},
+    {"ui.widgets.date.picker_open_refused", test_picker_open_refused},
+    {"ui.widgets.date.picker_opens_what_there_is", test_picker_opens_what_there_is},
     {"ui.widgets.date.picker_day_flags", test_picker_day_flags},
     {"ui.widgets.date.picker_stepper", test_picker_stepper},
     {"ui.widgets.date.picker_pointer", test_picker_pointer},
@@ -2701,5 +2914,9 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_out_of_memory", test_picker_out_of_memory},
     {"ui.widgets.date.picker_destroyed_in_a_handler", test_picker_destroyed_in_a_handler},
     {"ui.widgets.date.picker_cost", test_picker_cost},
+    {"ui.widgets.date.picker_semantic_buttons", test_picker_semantic_buttons},
+    {"ui.widgets.date.picker_is_heard", test_picker_is_heard},
+    {"ui.widgets.date.picker_last_second", test_picker_last_second},
+    {"ui.widgets.date.calendar_names_and_limits", test_calendar_names_and_limits},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);

@@ -16,7 +16,7 @@ A box for a date, a time or both, edited part by part; it opens a calendar. Incl
 | `parts` | `LNV_PROP_PARTS` | `Enum` | `"date"` | bindable | What is shown and edited. |
 | `showSeconds` | `LNV_PROP_SHOW_SECONDS` | `Bool` | `false` | bindable | The time has seconds. |
 | `allowEmpty` | `LNV_PROP_ALLOW_EMPTY` | `Bool` | `false` | bindable | The user can remove the value by clearing all parts. The program always can. |
-| `open` | `LNV_PROP_OPEN` | `Bool` | `false` | bindable | Whether the calendar is open (two-way bindable). Without effect for parts = time. |
+| `open` | `LNV_PROP_OPEN` | `Bool` | `false` | bindable | Whether the calendar is open (two-way bindable). Without effect for parts = time, also if `parts` is changed later: set it to false and to true again then. |
 | `today` | `LNV_PROP_TODAY` | `String` | `""` | bindable | The day that the calendar marks and that editing begins with if there is no value, such as 2026-12-25; empty: that of the system. |
 | `firstDayOfWeek` | `LNV_PROP_FIRST_DAY_OF_WEEK` | `Enum` | `"auto"` | bindable | For the calendar: the day in the first column; auto: as the date style of the UI has it. |
 | `showWeekNumbers` | `LNV_PROP_SHOW_WEEK_NUMBERS` | `Bool` | `false` | bindable | For the calendar: a column with the ISO week of each row. |

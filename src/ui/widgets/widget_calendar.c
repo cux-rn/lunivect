@@ -347,7 +347,6 @@ static void lnv_wcal_show_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, int
         lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node));
     }
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    if (ui->focused_node.id == node.id) lnv_uisem_notify_focus_(ui);
 }
 
 /* The user goes to a day, not beyond the limits. */
@@ -753,6 +752,19 @@ static void lnv_wcal_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     }
 }
 
+bool lnv_wcal_wheel_(const LnvUiNode_ *n, const LnvUiEvent *event, float *rest, int32_t *out_notches)
+{
+    const float wy = event->input != NULL ? event->input->u.pointer.wheel_y : 0.0f;
+    float notches;
+    if ((n->states & LNV_STATE_FOCUSED) == 0u || !isfinite(wy) || wy == 0.0f) return false;
+    if ((wy > 0.0f) != (*rest > 0.0f)) *rest = 0.0f;
+    *rest = fmaxf(-100.0f, fminf(*rest + wy, 100.0f));
+    notches = truncf(*rest * 1.001f);
+    *rest -= notches;
+    *out_notches = (int32_t)notches;
+    return true;
+}
+
 static bool lnv_wcal_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiCalendarState_ *st = (LnvUiCalendarState_ *)self->state;
@@ -808,16 +820,9 @@ static bool lnv_wcal_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     case LNV_UI_EVENT_KEY_DOWN:
         return event->input != NULL && lnv_wcal_key_(ui, node, st, n->layout_cache.direction == 2u, event->input->u.key.key, event->input->u.key.mods);
     case LNV_UI_EVENT_POINTER_WHEEL: {
-        const float wy = event->input != NULL ? event->input->u.pointer.wheel_y : 0.0f;
-        float notches;
-        if ((n->states & LNV_STATE_FOCUSED) == 0u || !isfinite(wy) || wy == 0.0f) return false;
-        /* A touchpad sends many small parts: one page for each whole notch. */
-        if ((wy > 0.0f) != (st->wheel_rest > 0.0f)) st->wheel_rest = 0.0f;
-        st->wheel_rest = fmaxf(-100.0f, fminf(st->wheel_rest + wy, 100.0f));
-        notches = truncf(st->wheel_rest * 1.001f);
-        if (notches == 0.0f) return true;
-        st->wheel_rest -= notches;
-        lnv_wcal_go_(ui, node, st, lnv_wcal_add_months_(st->cursor, -(int32_t)notches * lnv_wcal_page_months_(st)), st->view);
+        int32_t notches;
+        if (!lnv_wcal_wheel_(n, event, &st->wheel_rest, &notches)) return false;
+        if (notches != 0) lnv_wcal_go_(ui, node, st, lnv_wcal_add_months_(st->cursor, -notches * lnv_wcal_page_months_(st)), st->view);
         return true;
     }
     default: return false;

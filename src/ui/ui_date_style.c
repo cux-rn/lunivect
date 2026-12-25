@@ -80,7 +80,8 @@ void lnv_ui_date_style_finish_(LnvUi *ui, bool use)
         const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
         if (cls == NULL || !cls->uses_date_style) continue;
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
-        lnv_uisem_notify_name_(ui, lnv_semantic_id_node(n->self_handle));
+        if (n->widget_id == LNV_WIDGET_CALENDAR) lnv_uisem_notify_name_(ui, lnv_semantic_id_node(n->self_handle));   /* its title */
+        else lnv_uisem_notify_value_(ui, lnv_semantic_id_node(n->self_handle));
     }
 }
 

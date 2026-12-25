@@ -406,9 +406,11 @@ static void lnv_wdtp_text_input_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerSta
 /* After every change of the draft or of the current part. */
 static void lnv_wdtp_redraw_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st)
 {
+    char was[sizeof(st->text)];
+    memcpy(was, st->text, sizeof(was));
     lnv_wdtp_build_(ui, st);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
+    if (strcmp(was, st->text) != 0) lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
     if (ui->focused_node.id == node.id) lnv_uisem_notify_text_sel_(ui, node);
 }
 
@@ -856,7 +858,10 @@ static LnvResult lnv_wdtp_make_popup_(LnvUi *ui, LnvNode node, LnvUiDateTimePick
     LnvNode column = {0u};
     LnvValue v;
     LnvResult r;
-    if (st->popup.id != 0u && with_time == (st->time.id != 0u)) return LNV_OK;
+    if (lnv_ui_get_node_(ui, st->calendar) != NULL && lnv_ui_get_node_(ui, st->popup) != NULL &&
+        with_time == (lnv_wdtp_state_(ui, st->time) != NULL)) {
+        return LNV_OK;
+    }
     lnv_wdtp_destroy_popup_(ui, st);
     st->self = node;
     r = lnv_node_create(ui, LNV_WIDGET_PANEL, &st->popup);
@@ -897,7 +902,8 @@ static LnvResult lnv_wdtp_open_(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     if (lnv_wdtp_is_pending_(st) || lnv_wdtp_owes_commit_(st)) {   /* Escape in the popup does not take back what came before it */
         lnv_wdtp_finish_(ui, node, st, true);
         st = lnv_wdtp_state_(ui, node);
-        if (st == NULL || st->is_open) return st == NULL ? LNV_ERR_STALE_HANDLE : LNV_OK;
+        if (st == NULL) return LNV_ERR_STALE_HANDLE;
+        if (st->is_open || st->parts == LNV_PROP_PARTS_TIME) return LNV_OK;
     }
     r = lnv_wdtp_make_popup_(ui, node, st);
     if (r != LNV_OK) return r;
@@ -1240,16 +1246,9 @@ static bool lnv_wdtp_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
         return event->input != NULL && lnv_wdtp_key_(ui, node, st, n->layout_cache.direction == 2u, event->input->u.key.key, event->input->u.key.mods);
     case LNV_UI_EVENT_POINTER_WHEEL: {
-        const float wy = event->input != NULL ? event->input->u.pointer.wheel_y : 0.0f;
-        float notches;
-        if ((n->states & LNV_STATE_FOCUSED) == 0u || !isfinite(wy) || wy == 0.0f) return false;
-        /* A touchpad sends many small parts: one step for each whole notch. */
-        if ((wy > 0.0f) != (st->wheel_rest > 0.0f)) st->wheel_rest = 0.0f;
-        st->wheel_rest = fmaxf(-100.0f, fminf(st->wheel_rest + wy, 100.0f));
-        notches = truncf(st->wheel_rest * 1.001f);
-        if (notches == 0.0f) return true;
-        st->wheel_rest -= notches;
-        lnv_wdtp_step_(ui, node, st, LNV_WDTP_STEP_BY_, (int32_t)notches);
+        int32_t notches;
+        if (!lnv_wcal_wheel_(n, event, &st->wheel_rest, &notches)) return false;
+        if (notches != 0) lnv_wdtp_step_(ui, node, st, LNV_WDTP_STEP_BY_, notches);
         return true;
     }
     default: return false;
@@ -1289,7 +1288,7 @@ static LnvValue lnv_wdtp_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId p
 }
 
 /* Take everything from the properties. */
-static void lnv_wdtp_reload_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, LnvUiDateTimePickerState_ *st)
+static void lnv_wdtp_reload_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, LnvUiDateTimePickerState_ *st, bool own)
 {
     const bool had = st->has;
     const LnvDateTime was = st->value;
@@ -1311,7 +1310,7 @@ static void lnv_wdtp_reload_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, LnvUi
     v = lnv_wdtp_prop_(ui, n, LNV_PROP_DATE_TIME, LNV_VALUE_STRING);
     (void)lnv_wdtp_read_(st, LNV_PROP_DATE_TIME, v.u.str.ptr, v.u.str.len, &st->has, &st->value);   /* lacks a part: no value */
     if (!lnv_wdtp_is_(had, was, st->has, st->value) || old_parts != st->parts || old_seconds != st->seconds) {
-        if (!st->own_write) {   /* the program's: what the user has begun to type is gone, and Escape goes back to this */
+        if (!own) {   /* the program's: what the user has begun to type is gone, and Escape goes back to this */
             st->replaced = st->user_changed;
             st->base_has = st->has;
             st->base = st->value;
@@ -1327,13 +1326,20 @@ static void lnv_wdtp_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUiDateTimePickerState_ *st = (LnvUiDateTimePickerState_ *)self->state;
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    bool own;
     if (st == NULL || n == NULL || st->told != NULL) return;   /* the time in a popup gets everything from its host */
+    own = st->own_write;
+    st->own_write = false;   /* a model that hears of it can write again at once: that is the program's */
     if (prop == LNV_PROP_OPEN) {
         st->wants_open = lnv_wdtp_prop_(ui, n, prop, LNV_VALUE_BOOL).u.b;
-        if (st->own_write) return;
+        if (own) return;
         if (st->wants_open) {
             const LnvResult r = lnv_wdtp_open_(ui, self->node, LNV_FOCUS_PROGRAM);
-            if (r != LNV_OK && r != LNV_ERR_STALE_HANDLE) ui->prop_refused = r;
+            st = lnv_wdtp_state_(ui, self->node);
+            if (r != LNV_OK && st != NULL) {   /* the property goes back, and this is not called for that */
+                st->wants_open = false;
+                ui->prop_refused = r;
+            }
         } else {
             lnv_wdtp_close_(ui, self->node);
         }
@@ -1351,7 +1357,7 @@ static void lnv_wdtp_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     }
     if (prop == LNV_PROP_PARTS) lnv_wdtp_close_(ui, self->node);
     st = lnv_wdtp_state_(ui, self->node);
-    if (st != NULL) lnv_wdtp_reload_(ui, self->node, lnv_ui_get_node_(ui, self->node), st);
+    if (st != NULL) lnv_wdtp_reload_(ui, self->node, lnv_ui_get_node_(ui, self->node), st, own);
 }
 
 /* ==== Semantics ============================================================================== */
@@ -1412,7 +1418,6 @@ static LnvResult lnv_wdtp_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
-    if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
     lnv_wdtp_build_(ui, st);
     if (sub_id != 0u) {
         if (st->parts != LNV_PROP_PARTS_TIME || sub_id > LNV_WDTP_DOWN_) return LNV_ERR_NOT_FOUND;
