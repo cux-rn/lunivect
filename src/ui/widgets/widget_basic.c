@@ -238,9 +238,12 @@ bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out)
 float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    const LnvUiTextCache_ *tc = lnv_wb_text_shown_cache_((const LnvUiTextState_ *)n->widget_state);
+    const LnvUiTextCache_ *tc;
     LnvTextLine ln;
-    return lnv_text_layout_line(tc->layout, line, &ln) ? ln.x + lnv_w_text_line_shift_(tc, line, lnv_w_content_rect_(n, n->layout.bounds).w) : NAN;
+    if (n == NULL || n->widget_id != LNV_WIDGET_TEXT || n->widget_state == NULL) return NAN;
+    tc = lnv_wb_text_shown_cache_((const LnvUiTextState_ *)n->widget_state);
+    if (!lnv_text_layout_line(tc->layout, line, &ln)) return NAN;
+    return ln.x + lnv_w_text_line_shift_(tc, line, lnv_w_content_rect_(n, n->layout.bounds).w);
 }
 
 static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
