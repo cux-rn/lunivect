@@ -546,7 +546,7 @@ static void lnv_uidrag_follow_pressed_(LnvUi *ui, LnvUiDrag_ *d, LnvNode list, c
             uint32_t changes = d->changes, row;
             LnvUiRows_ rows;
             memset(&rows, 0, sizeof(rows));
-            hooks->info(ui, n, &rows);
+            if (hooks != NULL) hooks->info(ui, n, &rows);
             if (rows.model != NULL && rows.model->vtbl->index_of_key != NULL) {
                 row = rows.model->vtbl->index_of_key(rows.model, d->pressed_key);
                 if (d->changes == changes && row < rows.count) d->pressed_row = row;
