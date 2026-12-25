@@ -44,6 +44,7 @@ struct TbUi {
     uint32_t errors, warnings;
     char said[128];
     uint32_t drops;
+    uint32_t keys;                      /* that have come as far as the board */
     uint32_t structures;                /* how often a reader has heard that the tabs are others now */
     bool moves;                         /* onDrop moves the page */
     bool no_memory;                     /* a frame may fail for that */
@@ -1296,6 +1297,13 @@ static void test_tabs_scroll_at_the_edges(void)
 
 /* ---- without a pointer */
 
+static void tb_count_keys(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((TbUi *)user)->keys++;
+}
+
 static void test_tabs_keys(void)
 {
     static const struct { uint32_t placement, direction; LnvKey back, on; } ways[] = {
@@ -1321,7 +1329,14 @@ static void test_tabs_keys(void)
         TB_EXPECT(&f, "");
         tb_key(&f, ways[i].back, LNV_MOD_ALT);
         TB_EXPECT(&f, "over(1<C A) drop(1<C A) 2>1 BaC");
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.board, LNV_UI_EVENT_KEY_DOWN, 0u, tb_count_keys, &f, NULL));
         tb_key(&f, other, LNV_MOD_ALT);
+        LNV_CHECK_EQ_U64(f.keys, 1u); /* it is for somebody else, and that one hears it */
+        tb_key(&f, ways[i].back, LNV_MOD_ALT);
+        tb_key(&f, ways[i].on, LNV_MOD_ALT);
+        LNV_CHECK_EQ_U64(f.keys, 1u);
+        f.drops -= 2u;
+        f.len = 0u;
         tb_key(&f, ways[i].on, LNV_MOD_ALT | LNV_MOD_SHIFT);
         LNV_CHECK_EQ_U64(f.drops, 3u);
         LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, f.tabs.id);
@@ -1344,6 +1359,25 @@ static void test_tabs_keys(void)
             return;
         }
     }
+}
+
+/* A tab that was moved is seen, also from right to left. */
+static void test_tabs_seen_after(void)
+{
+    TbUi f;
+    if (!tb_open_drag(&f, "aBCDEFGHIJ")) return;
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_DIRECTION, 2u));
+    tb_step(&f, 16);
+    f.held = 'A';
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 100));
+    tb_step(&f, 16);
+    TB_IS(&f, "BCDEFGHIJa");
+    LNV_CHECK_NEAR(tb_drawn(&f, 9u).x, 24.0f, 0.01f);
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, -100));
+    tb_step(&f, 16);
+    TB_IS(&f, "aBCDEFGHIJ");
+    LNV_CHECK_NEAR(tb_drawn(&f, 0u).x, 276.0f - TB_TAB, 0.01f);
+    tb_close(&f);
 }
 
 static void test_tabs_commands(void)
@@ -1719,6 +1753,7 @@ LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.reorder.tabs_scroll_at_the_edges", test_tabs_scroll_at_the_edges },
     { "ui.reorder.tabs_keys", test_tabs_keys },
     { "ui.reorder.tabs_commands", test_tabs_commands },
+    { "ui.reorder.tabs_seen_after", test_tabs_seen_after },
     { "ui.reorder.tabs_not_switched_on", test_tabs_not_switched_on },
     { "ui.reorder.tabs_changes_in_handlers", test_tabs_changes_in_handlers },
     { "ui.reorder.tabs_changes_while_dragging", test_tabs_changes_while_dragging },
