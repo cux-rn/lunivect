@@ -234,4 +234,55 @@ if (r != LNV_OK && r != LNV_ERR_NOT_FOUND) printf("something is left: %s\n", lnv
 - `lnv_fs_disk_space` 查还剩多少空间，`lnv_fs_current_dir` 取当前文件夹。空间只能用来提前提醒：写的时候仍然可能不够，要看 `lnv_fs_write_all` 的结果。
 - 这些函数都要等磁盘，大文件放到工作线程里。
 
+## 1.10 URL 与文件类型
+
+`lunivect/core/url.h` 拆开地址、算相对地址、编码和解码。它不联网。用户点了一个链接，或者从别处粘贴了一个地址：
+
+```c
+const char *link = "https://example.com/search?q=blue%20note&page=2";
+LnvUrl u;
+LnvStr rest, name, value;
+LnvStrBuf text;
+/* Only the schemes that you expect: "file:" or "javascript:" from a document is a trap. */
+if (lnv_url_parse(lnv_str_from_cstr(link), &u) != LNV_OK || !lnv_url_scheme_is(&u, "https")) return;
+if (u.host.len == 0u) return;                /* a browser goes to a.com with "https:/a.com", too */
+if ((u.flags & LNV_URL_HOST_UNICODE) != 0u) printf("the name of the site may not be what it looks like\n");
+lnv_strbuf_init(&text, NULL);
+rest = u.query;
+while (lnv_url_next_param(&rest, &name, &value)) {
+    if (lnv_str_eq(name, LNV_STR("q")) && lnv_url_decode(value, LNV_URL_PLUS_IS_SPACE, &text) == LNV_OK) {
+        puts(lnv_strbuf_cstr(&text));        /* "blue note" */
+    }
+}
+/* A link on that page: */
+if (lnv_url_resolve(lnv_str_from_cstr(link), LNV_STR("../help#keys"), &text) == LNV_OK) puts(lnv_strbuf_cstr(&text));   /* "https://example.com/help#keys" */
+lnv_strbuf_destroy(&text);
+```
+
+- 先拆开，再解码各部分。反过来就分不清名字里的 `&`、`/` 和分隔用的了。
+- 自己拼地址时，每一段用 `lnv_url_append_encoded` 编码；整个路径给 `LNV_URL_KEEP_SLASH`。
+- 本地文件用 `lnv_url_from_file_path` 和 `lnv_url_to_file_path` 互转，不要自己加 `file://`。文件夹的路径以 `/` 结尾，才能当 `lnv_url_resolve` 的 `base`。
+- Windows 上 `file://server/share/x` 是别的电脑上的文件，一打开就会把用户的登录信息发过去，所以默认是 `LNV_ERR_UNSUPPORTED`。来自文档或网页的地址不要给 `LNV_URL_ALLOW_NETWORK`。
+
+`lunivect/core/mime.h` 说出文件是什么类型，用来选图标、过滤列表、挑读取的代码：
+
+```c
+const char *file = "/music/cover.jpg";
+char head[LNV_MIME_SNIFF_BYTES];
+size_t count = 0u;
+const LnvFileSystem *disk = lnv_native_file_system();
+LnvFile *f = NULL;
+const char *type = lnv_mime_from_name(lnv_str_from_cstr(file));     /* fast: opens nothing, so it is the one for long lists */
+if (type != NULL && strncmp(type, "image/", 6) == 0) printf("a picture, as its name says\n");
+
+if (disk->open_read(disk->user, file, &f) == LNV_OK) {
+    if (disk->read(disk->user, f, head, sizeof(head), &count) != LNV_OK) count = 0u;
+    disk->close(disk->user, f);
+}
+type = lnv_mime_detect(lnv_str_from_cstr(file), head, count);       /* what is in it decides */
+printf("%s\n", type != NULL ? type : "unknown");
+```
+
+内容和名字不一致时听内容的：叫 `photo.png` 的 JPEG 是 `image/jpeg`。结果只是提示，读文件的代码仍然要检查每一个字节。
+
 下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。

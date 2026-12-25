@@ -31,6 +31,11 @@ add_executable(lnv_unit_tests
     unit/test_jobs.c
     unit/test_undo.c
     unit/test_transfer.c
+    unit/test_url.c
+    unit/url_rules_windows.c
+    unit/url_rules_posix.c
+    unit/test_mime.c
+    unit/mime_table.c
     unit/test_settings.c
     unit/test_fx01_core.c
     unit/test_path_ops.c
@@ -47,13 +52,16 @@ add_executable(lnv_unit_tests
     unit/settings_faults.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
 lnv_apply_defaults(lnv_unit_tests)
+if(NOT ANDROID AND NOT IOS)
+    target_compile_definitions(lnv_unit_tests PRIVATE LNV_MIME_SAMPLES_DIR="${PROJECT_SOURCE_DIR}")
+endif()
 if(WIN32)
     target_compile_definitions(lnv_unit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files files_ops files_copy files_tree transfer)
+foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path url mime files files_ops files_copy files_tree transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -1449,11 +1457,13 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path drop_uri_list)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path url mime drop_uri_list)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
 set(LNV_FUZZ_LIB_file_path Lunivect::Core)
+set(LNV_FUZZ_LIB_url Lunivect::Core)
+set(LNV_FUZZ_LIB_mime Lunivect::Core)
 set(LNV_FUZZ_LIB_settings_json Lunivect::Core)
 set(LNV_FUZZ_LIB_json_read Lunivect::Core)      # T5-PAR-03
 set(LNV_FUZZ_LIB_json_write Lunivect::Core)
@@ -1784,6 +1794,9 @@ foreach(t ${LNV_FUZZ_TARGETS})
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/text")
     elseif(t STREQUAL "file_path")
         target_sources(lnv_fuzz_${t}_replay PRIVATE unit/file_path_rules_windows.c unit/file_path_rules_posix.c)
+    elseif(t STREQUAL "url")
+        target_sources(lnv_fuzz_${t}_replay PRIVATE unit/file_path_rules_windows.c unit/file_path_rules_posix.c
+            unit/url_rules_windows.c unit/url_rules_posix.c)
     elseif(t STREQUAL "code_editor")
         target_sources(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/ext/code_editor_buf.c")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/ext")
@@ -1816,6 +1829,9 @@ foreach(t ${LNV_FUZZ_TARGETS})
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/text")
         elseif(t STREQUAL "file_path")
             target_sources(lnv_fuzz_${t} PRIVATE unit/file_path_rules_windows.c unit/file_path_rules_posix.c)
+        elseif(t STREQUAL "url")
+            target_sources(lnv_fuzz_${t} PRIVATE unit/file_path_rules_windows.c unit/file_path_rules_posix.c
+                unit/url_rules_windows.c unit/url_rules_posix.c)
         elseif(t STREQUAL "code_editor")
             target_sources(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/ext/code_editor_buf.c")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/ext")

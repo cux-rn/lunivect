@@ -30,6 +30,8 @@ TARGETS = [
     "path",
     "path_ops",
     "file_path",
+    "url",
+    "mime",
     "lnvpak",
     "drop_uri_list",
     "image_png",
