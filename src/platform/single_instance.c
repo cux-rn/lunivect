@@ -10,6 +10,7 @@
 #elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #  define _DARWIN_C_SOURCE 1
 #endif
+#include "folders_internal.h"
 #include "platform_internal.h"
 
 #include <limits.h>
@@ -157,7 +158,7 @@ static void lnv_si_wr_u32_(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24u) & 0xFFu);
 }
 
-static bool lnv_si_valid_app_id_(const char *app_id, size_t *out_len)
+bool lnv_platform_is_app_id_(const char *app_id, size_t *out_len)
 {
     size_t i = 0u;
     if (app_id == NULL) return false;
@@ -419,7 +420,7 @@ LnvResult lnv_si_build_socket_path_for_test_(const char *dir, const char *app_id
     int wn;
 
     if (dir == NULL || app_id == NULL || out_path == NULL || out_cap == 0u) return LNV_ERR_INVALID_ARGUMENT;
-    if (!lnv_si_valid_app_id_(app_id, NULL)) return LNV_ERR_INVALID_ARGUMENT;
+    if (!lnv_platform_is_app_id_(app_id, NULL)) return LNV_ERR_INVALID_ARGUMENT;
     dlen = strlen(dir);
     while (dlen > 1u && dir[dlen - 1u] == '/') dlen--;
     /* "s-<16hex>.sock" = 23 bytes + '/' + NUL = 25 bytes overhead. */
@@ -1359,7 +1360,7 @@ LnvResult lnv_single_instance_acquire(LnvContext *ctx,
         return lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "%s: not context owner thread", fn);
     }
     if (!LNV_DESC_HAS(desc, LnvSingleInstanceDesc, app_id) ||
-        !lnv_si_valid_app_id_(desc->app_id, &app_len)) {
+        !lnv_platform_is_app_id_(desc->app_id, &app_len)) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "%s: app_id must be 1..128 ASCII [A-Za-z0-9._-]", fn);
     }

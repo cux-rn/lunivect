@@ -11,6 +11,7 @@
 #endif
 #if defined(LNV_HAS_PLATFORM)
 #  include <lunivect/fs_watch.h>
+#  include <lunivect/folders.h>
 #endif
 #if defined(LNV_HAS_UI)
 #  include <lunivect/ui_workbench.h>
