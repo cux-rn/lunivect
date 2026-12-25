@@ -265,6 +265,8 @@ static void tt_hear_(LnvUi *ui, LnvUiEvent *ev, void *user)
         LNV_CHECK_EQ_U64(a->pointer_id, ev->input->u.pointer.pointer_id);
         LNV_CHECK_NEAR(a->current.x - a->start.x, a->delta.x, 0.0f);
         LNV_CHECK_NEAR(a->current.y - a->start.y, a->delta.y, 0.0f);
+        LNV_CHECK_NEAR(a->current.x - ev->position.x, lnv_node_window_bounds(ui, ev->current).x, 0.01f);
+        LNV_CHECK_NEAR(a->current.y - ev->position.y, lnv_node_window_bounds(ui, ev->current).y, 0.01f);
     }
     if (ev->type == LNV_UI_EVENT_PINCH) {
         const LnvPinchEventArgs *a = (const LnvPinchEventArgs *)ev->args;
@@ -1878,6 +1880,13 @@ static void test_touch_swipe(void)
     tt_do_(TT_UP, 1u, 200.0f, 200.0f, 0);
     tt_do_(TT_UP, 2u, 500.0f, 300.0f, 10 * TT_MS);
     LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_SWIPE), 0u);
+    tt_do_(TT_DOWN, 1u, 300.0f, 200.0f, 10 * TT_MS); /* and is gone again before the first one moves */
+    tt_do_(TT_DOWN, 2u, 500.0f, 300.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 2u, 500.0f, 300.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 250.0f, 200.0f, 20 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 200.0f, 200.0f, 20 * TT_MS);
+    tt_do_(TT_UP, 1u, 200.0f, 200.0f, 0);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_SWIPE), 0u);
 
     /* What scrolls does not swipe; the other way it does. */
     view = tt_view_(page, 600.0f, 400.0f, 600.0f, 2000.0f, NULL);
@@ -1965,6 +1974,44 @@ static void test_touch_targets(void)
         tt_frame_(TT_FRAME_60);
         LNV_CHECK_EQ_U64(tt_.heard, 0u);
     }
+    /* One that is drawn at another size: 40 x 80 is 20 x 20 here. */
+    over = tt_small_(LNV_WIDGET_BUTTON, page, 300.0f, 300.0f, 40.0f, 80.0f);
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, over, LNV_PROP_TRANSFORM_ORIGIN, &(LnvValue){.type = LNV_VALUE_POINT, .u.vec2 = {0.0f, 0.0f}}));
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, over, LNV_PROP_TRANSFORM,
+                              &(LnvValue){.type = LNV_VALUE_TRANSFORM, .u.transform = lnv_mat3_scale(0.5f, 0.25f)}));
+    tt_listen_(over, LNV_UI_EVENT_POINTER_DOWN);
+    tt_frame_(TT_FRAME_60);
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, 290.0f, 290.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 290.0f, 290.0f, 10 * TT_MS);
+    tt_do_(TT_DOWN, 1u, 322.0f, 323.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 322.0f, 323.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_DOWN), 2u);
+    LNV_CHECK_EQ_U64(tt_.log[0].type, LNV_UI_EVENT_POINTER_DOWN);
+    LNV_CHECK_NEAR(tt_.log[0].at.x, 0.5f, 0.01f);
+    LNV_CHECK_NEAR(tt_.log[0].at.y, 0.5f, 0.01f);
+    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_DOWN)->at.x, 39.5f, 0.01f);
+    LNV_CHECK_NEAR(tt_last_(LNV_UI_EVENT_POINTER_DOWN)->at.y, 79.5f, 0.01f);
+    /* 160 x 160: large enough, although it is only 40 x 40 for itself. */
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, over, LNV_PROP_TRANSFORM,
+                              &(LnvValue){.type = LNV_VALUE_TRANSFORM, .u.transform = lnv_mat3_scale(4.0f, 2.0f)}));
+    tt_frame_(TT_FRAME_60);
+    tt_.heard = 0u;
+    tt_tap_(298.0f, 400.0f);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
+    tt_tap_(302.0f, 400.0f);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_CLICK), 1u);
+    lnv_node_destroy(tt_.ui, over);
+    tt_.heard = 0u;
+    /* A widget that does something itself counts without any handler. */
+    over = tt_small_(LNV_WIDGET_CHECK_BOX, page, 300.0f, 200.0f, 20.0f, 20.0f);
+    tt_frame_(TT_FRAME_60);
+    tt_tap_(290.0f, 210.0f);
+    {
+        LnvValue v;
+        LNV_CHECK_OK(lnv_node_get(tt_.ui, over, LNV_PROP_CHECKED, &v));
+        LNV_CHECK(v.type == LNV_VALUE_BOOL ? v.u.b : v.u.i != 0);
+    }
     /* Two at the same distance: the upper one. */
     off = tt_small_(LNV_WIDGET_BUTTON, page, 300.0f, 100.0f, 20.0f, 20.0f);
     over = tt_small_(LNV_WIDGET_BUTTON, page, 340.0f, 100.0f, 20.0f, 20.0f);
@@ -1995,6 +2042,12 @@ static void test_touch_targets(void)
     LNV_CHECK_NEAR(tt_.log[0].at.y, -9.5f, 0.01f);
     LNV_CHECK_NEAR(tt_.log[1].at.x, 30.5f, 0.01f);
     LNV_CHECK_NEAR(tt_.log[1].at.y, -9.5f, 0.01f);
+    tt_listen_(a, LNV_UI_EVENT_POINTER_CANCEL); /* tt_hear_ compares the place with that in `input` */
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, 92.0f, 92.0f, 10 * TT_MS);
+    tt_do_(LNV_EVENT_POINTER_CANCEL, 1u, 92.0f, 92.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 1u);
+    LNV_CHECK_NEAR(tt_.log[0].at.x, 0.5f, 0.01f);
 
     /* Not through the edge of what cuts it off. */
     clip = tt_small_(LNV_WIDGET_STACK, page, 100.0f, 300.0f, 100.0f, 60.0f);
@@ -2863,6 +2916,12 @@ static void test_touch_many_fingers(void)
     (void)tt_settle_();
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) LNV_CHECK(!tt_.ui->pointers[i].active);
     LNV_CHECK((lnv_node_states(tt_.ui, button) & LNV_STATE_PRESSED) == 0u);
+    /* One more than we can keep in mind cannot wait for anything: it is told at once. */
+    tt_listen_(lnv_ui_root(tt_.ui), LNV_UI_EVENT_POINTER_DOWN);
+    for (i = 1u; i <= LNV_UI_MAX_ACTIVE_POINTERS; ++i) tt_do_(TT_DOWN, i, 300.0f, 100.0f, TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_DOWN), LNV_UI_MAX_ACTIVE_POINTERS);
+    tt_do_(TT_DOWN, 99u, 100.0f, 100.0f, TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_DOWN), LNV_UI_MAX_ACTIVE_POINTERS + 1u);
     tt_close_();
 }
 

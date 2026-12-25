@@ -162,13 +162,14 @@ typedef struct LnvUiTouchAim_ {
     bool blocked;    /* the finger is on a control that is disabled */
 } LnvUiTouchAim_;
 
-/* `rect` of `n` is nearer to the finger than anything so far. Is the nearest point of it there to be touched? */
-static void lnv_uitouch_take_aim_(LnvUi *ui, const LnvUiNode_ *n, LnvRect rect, LnvVec2 local, float dist, LnvUiTouchAim_ *aim)
+/* Is the finger, at `local`, in the zone around `rect` of `n`, nearer than to anything so far, and is the nearest point of
+ * that there to be touched? What counts is how large all that is seen. */
+static void lnv_uitouch_take_aim_(LnvUi *ui, const LnvUiNode_ *n, LnvRect rect, LnvVec2 local, LnvUiTouchAim_ *aim)
 {
     const float ix = fminf(0.5f, rect.w * 0.5f), iy = fminf(0.5f, rect.h * 0.5f); /* not on the edge itself */
     LnvVec2 here = aim->from, o, x, y, d, at;
     LnvNode hit;
-    float det;
+    float det, sx, sy, dx, dy, dist;
     here.y -= aim->pan;
     /* The way back from the node to the viewport: all transforms are affine, so three points say everything. */
     o = lnv_uiev_vp_to_local_(ui, n, here);
@@ -176,6 +177,15 @@ static void lnv_uitouch_take_aim_(LnvUi *ui, const LnvUiNode_ *n, LnvRect rect, 
     y = lnv_uitouch_sub_(lnv_uiev_vp_to_local_(ui, n, lnv_vec2(here.x, here.y + 1.0f)), o);
     det = x.x * y.y - y.x * x.y;
     if (!(fabsf(det) > 1e-6f)) return;
+    sx = sqrtf(x.y * x.y + y.y * y.y) / fabsf(det); /* DIP of the viewport for one of `n` */
+    sy = sqrtf(x.x * x.x + y.x * y.x) / fabsf(det);
+    dx = lnv_uitouch_beside_(local.x, rect.x, rect.w) * sx;
+    dy = lnv_uitouch_beside_(local.y, rect.y, rect.h) * sy;
+    dist = sqrtf(dx * dx + dy * dy);
+    if (dx > fmaxf(0.0f, (LNV_UITOUCH_ZONE_ - rect.w * sx) * 0.5f) || dy > fmaxf(0.0f, (LNV_UITOUCH_ZONE_ - rect.h * sy) * 0.5f) ||
+        !(dist <= aim->best)) {
+        return;
+    }
     d.x = fminf(fmaxf(local.x, rect.x + ix), rect.x + rect.w - ix) - o.x;
     d.y = fminf(fmaxf(local.y, rect.y + iy), rect.y + rect.h - iy) - o.y;
     at.x = aim->from.x + (d.x * y.y - y.x * d.y) / det;
@@ -211,13 +221,7 @@ static void lnv_uitouch_look_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt,
     }
     if (((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) && !in_box) return;
     if (lnv_uitouch_part_(ui, n, at, &part) && part.rect.w > 0.0f && part.rect.h > 0.0f) {
-        const float dx = lnv_uitouch_beside_(at.x, part.rect.x, part.rect.w);
-        const float dy = lnv_uitouch_beside_(at.y, part.rect.y, part.rect.h);
-        const float dist = lnv_uitouch_dist_(part.rect, at);
-        if (dx <= fmaxf(0.0f, (LNV_UITOUCH_ZONE_ - part.rect.w) * 0.5f) &&
-            dy <= fmaxf(0.0f, (LNV_UITOUCH_ZONE_ - part.rect.h) * 0.5f) && dist <= aim->best) {
-            lnv_uitouch_take_aim_(ui, n, part.rect, at, dist, aim);
-        }
+        lnv_uitouch_take_aim_(ui, n, part.rect, at, aim);
     }
     if (hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, n, &area) &&
         !(at.x >= area.x && at.y >= area.y && at.x < area.x + area.w && at.y < area.y + area.h)) {

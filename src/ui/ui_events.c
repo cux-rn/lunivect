@@ -1919,7 +1919,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         memset(&da, 0, sizeof(da));
         if (tr != NULL) {
             told = tr->touch.mode == LNV_UITOUCH_TOLD_;
-            pt = lnv_vec2(pt.x + tr->touch.shift.x, pt.y + tr->touch.shift.y);
+            if (finger) {
+                aimed = *ev;
+                aimed.u.pointer.x = pt.x += tr->touch.shift.x;
+                aimed.u.pointer.y = pt.y += tr->touch.shift.y;
+                ev = &aimed;
+            }
             da.start = tr->down_pos;
             da.current = pt;
             da.delta = lnv_vec2(pt.x - tr->down_pos.x, pt.y - tr->down_pos.y);
