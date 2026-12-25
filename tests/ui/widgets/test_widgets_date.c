@@ -30,6 +30,7 @@ typedef struct DwUi {
     uint8_t *ttf;
     LnvUi *ui;
     LnvNode node;            /* the control under test */
+    LnvPointerType pointer;  /* what dw_pointer sends */
     int64_t t;
     uint32_t changes, commits;
     char at_change[32];      /* its value in onChange */
@@ -275,7 +276,7 @@ static void dw_pointer(DwUi *f, LnvEventType type, LnvVec2 at, LnvPointerButton 
     f->t += LNV_NS_PER_MS;
     ev.type = type;
     ev.timestamp_ns = f->t;
-    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.pointer_type = f->pointer;
     ev.u.pointer.x = at.x;
     ev.u.pointer.y = at.y;
     ev.u.pointer.button = button;
@@ -2007,6 +2008,67 @@ static void test_picker_text_input(void)
     dw_close(&f);
 }
 
+/* A finger that uses the buttons and the calendar needs no keyboard on the screen, not even when the popup closes and the
+ * box has the focus again. A mouse has a keyboard next to it, which must work then. */
+static void test_picker_no_keyboard_for_buttons(void)
+{
+    uint32_t i;
+    for (i = 0u; i < 2u; ++i) {
+        const bool finger = i == 1u;
+        DwUi f;
+        DwHost h;
+        LnvRect r;
+        memset(&h, 0, sizeof(h));
+        if (!dw_open_picker_ex(&f, &dw_german, DW_D, "2026-12-25", false, false)) return;
+        f.ui->host.set_text_input_ex = dw_text_input;
+        f.ui->host.user = &h;
+        f.ui->has_host = true;
+        f.pointer = finger ? LNV_POINTER_TOUCH : LNV_POINTER_MOUSE;
+        r = lnv_node_window_bounds(f.ui, f.node);
+        dw_click(&f, dw_button(&f));
+        LNV_CHECK(dw_is_open(&f));
+        LNV_CHECK(!h.cfg.enabled);
+        dw_click(&f, dw_middle(&f, dw_in_popup(&f, LNV_WIDGET_CALENDAR), dw_day(2026, 12u, 3u)));
+        LNV_CHECK(!dw_is_open(&f));
+        DW_CHECK_BOX("2026-12-03", false, 1u, 1u);
+        LNV_CHECK(f.ui->focused_node.id == f.node.id);
+        LNV_CHECK(h.cfg.enabled == !finger);
+
+        /* A press on a part asks for it, also if that part is the current one already. */
+        h.cfg.enabled = false;
+        dw_click(&f, lnv_vec2(r.x + 10.0f, r.y + 12.0f));
+        LNV_CHECK(h.cfg.enabled);
+        dw_click(&f, dw_button(&f));
+        LNV_CHECK(dw_is_open(&f));
+        dw_do(&f, "\033");
+        LNV_CHECK(!dw_is_open(&f) && h.cfg.enabled == !finger);
+        dw_do(&f, ">");   /* there is a real keyboard */
+        LNV_CHECK(h.cfg.enabled);
+        dw_close(&f);
+
+        /* The two buttons of a time. */
+        memset(&h, 0, sizeof(h));
+        if (!dw_open_picker_ex(&f, &dw_german, DW_T, "14:30", false, false)) return;
+        f.ui->host.set_text_input_ex = dw_text_input;
+        f.ui->host.user = &h;
+        f.ui->has_host = true;
+        f.pointer = finger ? LNV_POINTER_TOUCH : LNV_POINTER_MOUSE;
+        dw_click(&f, dw_middle(&f, f.node, 1u));
+        DW_CHECK_BOX("15:30", false, 1u, 1u);
+        LNV_CHECK(h.cfg.enabled == !finger);
+        dw_click(&f, lnv_vec2(20.0f, 37.0f));
+        LNV_CHECK(h.cfg.enabled);
+        dw_click(&f, dw_middle(&f, f.node, 2u));   /* the keyboard is there already: it stays, and nothing moves */
+        DW_CHECK_BOX("14:30", false, 2u, 2u);
+        LNV_CHECK(h.cfg.enabled);
+        dw_do(&f, "\t");
+        LNV_CHECK(!h.cfg.enabled);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+        LNV_CHECK(h.cfg.enabled);
+        dw_close(&f);
+    }
+}
+
 static uint32_t dw_sem_seen[32];
 
 static void dw_count_events(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
@@ -2261,6 +2323,7 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_stepper", test_picker_stepper},
     {"ui.widgets.date.picker_pointer", test_picker_pointer},
     {"ui.widgets.date.picker_text_input", test_picker_text_input},
+    {"ui.widgets.date.picker_no_keyboard_for_buttons", test_picker_no_keyboard_for_buttons},
     {"ui.widgets.date.picker_semantics", test_picker_semantics},
     {"ui.widgets.date.picker_size", test_picker_size},
     {"ui.widgets.date.picker_out_of_memory", test_picker_out_of_memory},
