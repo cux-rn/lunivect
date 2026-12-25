@@ -6,7 +6,6 @@
  * follows from the current day (`cursor`), which the keyboard moves, and from the view.
  */
 #include "widget_calendar.h"
-#include "../ui_late.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -49,8 +48,6 @@ typedef struct LnvUiCalendarState_ {
     bool flags_known;
     int32_t flags_first;
     uint8_t flags[LNV_WCAL_CELLS_];
-    LnvUiLate_ ask_again;
-    LnvUi *ui;
 
     /* For screen readers: the names of the 42 days, made when somebody asks. */
     bool names_known;
@@ -488,11 +485,10 @@ static bool lnv_wcal_key_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, bool
 
 /* ==== Widget callbacks ======================================================================= */
 
-static void lnv_wcal_ask_again_(void *user)
+static void lnv_wcal_ask_again_(LnvUi *ui, LnvUiCalendarState_ *st)
 {
-    LnvUiCalendarState_ *st = (LnvUiCalendarState_ *)user;
     st->flags_known = false;
-    lnv_ui_mark_node_dirty_handle_(st->ui, st->days.calendar, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    lnv_ui_mark_node_dirty_handle_(ui, st->days.calendar, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
 }
 
 static LnvResult lnv_wcal_init_(const LnvWidgetSelf *self)
@@ -500,13 +496,10 @@ static LnvResult lnv_wcal_init_(const LnvWidgetSelf *self)
     LnvUiCalendarState_ *st = (LnvUiCalendarState_ *)self->state;
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     memset(st, 0, sizeof(*st));
-    st->ui = self->ui;
     st->days.calendar = self->node;
     st->date = -1;
     st->max_day = LNV_WCAL_LAST_DAY_;
     st->today = st->cursor = lnv_wcal_day_(lnv_ui_date_now_(self->ui).date);
-    st->ask_again.run = lnv_wcal_ask_again_;
-    st->ask_again.user = st;
     lnv_strbuf_init(&st->names, self->ui->alloc);
     return LNV_OK;
 }
@@ -516,7 +509,6 @@ static void lnv_wcal_fini_(const LnvWidgetSelf *self)
     LnvUiCalendarState_ *st = (LnvUiCalendarState_ *)self->state;
     uint32_t i;
     if (st == NULL) return;
-    lnv_ui_late_forget_(self->ui, &st->ask_again);
     lnv_strbuf_destroy(&st->names);
     lnv_w_text_cache_fini_(self->ui, &st->title_tc);
     for (i = 0u; i < 31u; ++i) lnv_w_text_cache_fini_(self->ui, &st->number_tc[i]);
@@ -1081,7 +1073,7 @@ LnvResult lnv_calendar_set_day_flags(LnvUi *ui, LnvNode node, LnvCalendarDayFlag
     if (st == NULL) return LNV_OK;   /* a DateTimePicker that has not been opened yet */
     st->days.fn = fn;
     st->days.user = user;
-    lnv_wcal_ask_again_(st);
+    lnv_wcal_ask_again_(ui, st);
     return LNV_OK;
 }
 
@@ -1095,7 +1087,7 @@ LnvResult lnv_calendar_days_changed(LnvUi *ui, LnvNode node)
     if (r == LNV_OK) r = lnv_wcal_days_of_(ui, node, &days);
     if (r != LNV_OK) return r;
     st = lnv_wcal_state_(ui, days->calendar);
-    if (st != NULL && !lnv_ui_late_if_read_only_(ui, &st->ask_again)) lnv_wcal_ask_again_(st);
+    if (st != NULL) lnv_wcal_ask_again_(ui, st);
     return LNV_OK;
 }
 
@@ -1141,7 +1133,7 @@ void lnv_wcal_set_host_(LnvUi *ui, LnvNode calendar, LnvNode host, void (*picked
     st->picked = picked;
     st->days.fn = days->fn;
     st->days.user = days->user;
-    lnv_wcal_ask_again_(st);
+    lnv_wcal_ask_again_(ui, st);
 }
 
 void lnv_wcal_open_hosted_(LnvUi *ui, LnvNode calendar)

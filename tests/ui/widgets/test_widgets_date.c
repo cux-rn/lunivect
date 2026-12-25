@@ -1111,6 +1111,7 @@ typedef struct DwStyle {
 static const DwStyle dw_german = {"dd.MM.yyyy", "HH:mm", "HH:mm:ss", "AM", "PM"};
 static const DwStyle dw_english = {"M/d/yyyy", "h:mm tt", "h:mm:ss tt", "AM", "PM"};
 static const DwStyle dw_chinese = {"yyyy/M/d", "H:mm", "H:mm:ss", "\xE4\xB8\x8A\xE5\x8D\x88", "\xE4\xB8\x8B\xE5\x8D\x88"};
+static const DwStyle dw_taiwanese = {"yyyy/M/d", "tth:mm", "tth:mm:ss", "\xE4\xB8\x8A\xE5\x8D\x88", "\xE4\xB8\x8B\xE5\x8D\x88"};
 static const DwStyle dw_hungarian = {"yyyy. MM. dd.", "H:mm", "H:mm:ss", "de.", "du."};
 static const DwStyle dw_korean = {"yyyy. M. d.", "tt h:mm", "tt h:mm:ss", "\xEC\x98\xA4\xEC\xA0\x84", "\xEC\x98\xA4\xED\x9B\x84"};
 static const DwStyle dw_bulgarian = {"d.MM.yyyy '\xD0\xB3'.", "H:mm '\xD1\x87'.", "H:mm:ss '\xD1\x87'.", "\xD0\xBF\xD1\x80.\xD0\xBE\xD0\xB1.", "\xD1\x81\xD0\xBB.\xD0\xBE\xD0\xB1."};
@@ -1378,6 +1379,8 @@ static void test_picker_typing(void)
         {&dw_english, DW_T, "", "1130p", "11:30 [PM]", "23:30", 1u, 0u},
         {&dw_korean, DW_T, "14:30", "a", "[\xEC\x98\xA4\xEC\xA0\x84] 2:30", "02:30", 1u, 0u},
         {&dw_korean, DW_T, "14:30", "\xEC\x98\xA4", "[\xEC\x98\xA4\xED\x9B\x84] 2:30", "14:30", 0u, 0u},   /* both begin with it */
+        {&dw_taiwanese, DW_T, "02:30", "\xE4\xB8\x8B", "[\xE4\xB8\x8B\xE5\x8D\x88]2:30", "14:30", 1u, 0u},
+        {&dw_taiwanese, DW_T, "14:30", "\xE4\xB8\x8A", "[\xE4\xB8\x8A\xE5\x8D\x88]2:30", "02:30", 1u, 0u},
         {&dw_bulgarian, DW_T, "14:30", "a", "[14]:30 \xD1\x87.", "14:30", 0u, 0u},
     };
     dw_run_cases(cases, sizeof(cases) / sizeof(cases[0]));
