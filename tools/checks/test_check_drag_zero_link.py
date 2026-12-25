@@ -11,6 +11,7 @@ MSVC = " 0001:00004000       lnv_ui_create              0000000140005000 f   lun
 MSVC_DATE = " 0001:00006000       lnv_platform_date_style    0000000140007000 f   lunivect_platform:date_style.c.obj\n"
 MSVC_COLOR = " 0001:00007000       lnv_wclr_set_host_         0000000140008000 f   lunivect_ui:widget_color_picker.c.obj\n"
 MSVC_FONT = " 0001:00008000       lnv_wfont_draw_row_        0000000140009000 f   lunivect_ui:widget_font_picker.c.obj\n"
+MSVC_AREA = " 0001:00009000       lnv_uiarea_place_          000000014000a000 f   lunivect_ui:widget_scroll_area.c.obj\n"
 MSVC_DRAG = " 0001:00005000       lnv_uidrag_step_           0000000140006000 f   lunivect_ui:ui_drag.c.obj\n"
 GNU_GONE = (
     "Archive member included to satisfy reference by file (symbol)\n\n"
@@ -36,12 +37,12 @@ class TestCheckDragZeroLink(unittest.TestCase):
             self.assertEqual(len(guard.check(text, False)), 1)
             self.assertEqual(guard.check(text, True), [f"no name of {what} is in the map of a program that uses it"
                                                        for what in guard.PARTS if what != "drag and drop"])
-        self.assertEqual(guard.check(MSVC + MSVC_DRAG + MSVC_DATE + MSVC_COLOR + MSVC_FONT, True), [])
+        self.assertEqual(guard.check(MSVC + MSVC_DRAG + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA, True), [])
 
     def test_each_part_by_itself(self):
         self.assertEqual(guard.check(MSVC + MSVC_DATE, False),
                          ["choosing dates is linked into a program that does not use it: lnv_platform_date_style"])
-        self.assertEqual(guard.check(MSVC + MSVC_DATE + MSVC_COLOR + MSVC_FONT, True),
+        self.assertEqual(guard.check(MSVC + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA, True),
                          ["no name of drag and drop is in the map of a program that uses it"])
         for name in ("lnv_date_time_format", "lnv_uidate_copy_", "lnv_wcal_measure_", "lnv_wdtp_key_", "lnv_calendar_set_date"):
             self.assertEqual(len(guard.check(MSVC + MSVC_DATE.replace("lnv_platform_date_style", name), False)), 1, name)
@@ -55,6 +56,11 @@ class TestCheckDragZeroLink(unittest.TestCase):
         for name in ("lnv_wfont_make_", "lnv_font_family_list_create", "lnv_font_family_x"):
             found = guard.check(MSVC + MSVC_FONT.replace("lnv_wfont_draw_row_", name), False)
             want = [] if name.endswith("_x") else [f"choosing fonts is linked into a program that does not use it: {name}"]
+            self.assertEqual(found, want)
+        for name in ("lnv_uiarea_rests_", "lnv_scroll_area_reveal", "lnv_uiscroll_follow_", "lnv_uiscroll_step_", "lnv_scroll_view_scroll_to"):
+            found = guard.check(MSVC + MSVC_AREA.replace("lnv_uiarea_place_", name), False)
+            want = [] if name in ("lnv_uiscroll_step_", "lnv_scroll_view_scroll_to") else \
+                [f"scrolling in widgets of an application is linked into a program that does not use it: {name}"]
             self.assertEqual(found, want)
 
     def test_reads_layouts(self):

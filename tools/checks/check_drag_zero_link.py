@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A program does not contain the code of what it does not use: drag and drop (RFC-0040 §12, T5-REF-01) and the controls that
-choose dates (RFC-0041 §11, T5-PAR-07).
+"""A program does not contain the code of what it does not use: drag and drop (RFC-0040 §12, T5-REF-01), the controls that
+choose dates (RFC-0041 §11, T5-PAR-07) and the base of widgets that an application writes (RFC-0043 §13, T5-UI-11).
 
 Reads the link maps of MSVC and lld-link (/MAP), GNU ld and lld (-Wl,-Map) and Apple's linkers (-Wl,-map) and looks for
 names. Those of ui_drag.c, ui_drop.c and ui_drag_draw.c all begin with lnv_uidrag_; the reader of file lists belongs to them.
@@ -19,6 +19,7 @@ PARTS = {
     "choosing dates": r"lnv_date_\w+|lnv_platform_date_style|lnv_dpat_\w+|lnv_uidate_\w+|lnv_wcal_\w+|lnv_wdtp_\w+|lnv_calendar_\w+",
     "choosing colors": r"lnv_wclr_\w+|lnv_wwell_\w+|lnv_color_picker_\w+",
     "choosing fonts": r"lnv_wfont_\w+|lnv_font_family_list_\w+",
+    "scrolling in widgets of an application": r"lnv_uiarea_\w+|lnv_scroll_area_\w+|lnv_uiscroll_(?:follow|halt)_",
 }
 # What the check of a date in a layout needs (lnvl_sema_values.c).
 IN_LAYOUTS = {"lnv_date_time_parse", "lnv_date_is_valid", "lnv_date_days_in_month"}
