@@ -5000,6 +5000,17 @@ static void rl_do_command_and_start(RlUi *f)
     rl_do_command(f);
 }
 
+static void rl_do_insert_and_command(RlUi *f)
+{
+    rl_do_insert_first(f);
+    rl_do_command_and_start(f);
+}
+static void rl_do_remove_and_command(RlUi *f)
+{
+    rl_remove(&f->model, 0u, 2u);
+    rl_do_command_and_start(f);
+}
+
 static void test_commands_inside_the_model(void)
 {
     int kind;
@@ -5031,6 +5042,22 @@ static void test_commands_inside_the_model(void)
         LNV_CHECK_EQ_U64(g_rl_outside, 0u);
         LNV_CHECK_EQ_U64(f.overs + f.drops, 0u);
         rl_up(&f, rl_at(&f, 5u, 0.5f));
+        rl_close(&f);
+    }    /* The list is filling a row when it hears of the change, and takes that in when it is through: not again in there. */
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        if (!rl_open(&f, RL_LIST, 6u)) return;
+        rl_select(&f, 5u, 5u);
+        rl_down(&f, rl_at(&f, 5u, 0.5f), 0u);
+        g_rl_result = g_rl_result_2 = LNV_ERR_NOT_FOUND;
+        rl_fall_behind(&f, 5u, kind == 0 ? rl_do_insert_and_command : rl_do_remove_and_command);
+        rl_step(&f, 16);
+        LNV_CHECK_EQ_INT(g_rl_result, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(g_rl_result_2, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_U64(f.overs + f.drops, 0u);
+        rl_up(&f, rl_at(&f, 5u, 0.5f));
+        rl_step(&f, 16);
+        RL_ORDER(&f, kind == 0 ? "40 0 1 2 3 4 5" : "2 3 4 5");
         rl_close(&f);
     }
 }
