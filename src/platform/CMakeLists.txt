@@ -40,7 +40,7 @@ if(TARGET SDL3::SDL3-static)
     elseif(APPLE)
         list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m)
     elseif(UNIX AND NOT ANDROID)
-        list(APPEND LNV_PLATFORM_SOURCES dbus_linux_internal.c system_prefs_linux.c media_controls_linux.c drag_out_x11.c drag_out_wayland.c)
+        list(APPEND LNV_PLATFORM_SOURCES dbus_linux_internal.c system_prefs_linux.c media_controls_linux.c x11_hook.c drag_out_x11.c drag_out_wayland.c)
     endif()
 endif()
 # Android GameActivity backend (non-Android builds compile the UNSUPPORTED stub in backend_android.c).
