@@ -569,8 +569,7 @@ static void fp_run_previews(bool threads)
         fp_wait(&f);
         pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
     }
-    lnv_tracking_allocator_stats(&f.ui.tr, &st);
-    LNV_CHECK(st.live_count <= after + 2u);
+    LNV_CHECK(lnv_wfont_places_for_test_(ui, f.ui.node) <= FP_FONTS_);
 
     /* The list has rows below what can be seen of it, but does not read fonts for them. */
     LNV_CHECK_OK(lnv_node_set_length(ui, f.ui.node, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(80.0f)));

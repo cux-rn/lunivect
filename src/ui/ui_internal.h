@@ -1555,6 +1555,7 @@ void lnv_wfont_no_threads_for_test_(LnvUi *ui, LnvNode node, int64_t budget_ns);
 /* True: the preview is made. `*out_layout` (borrowed) stays as it is if there is none. */
 bool lnv_wfont_preview_for_test_(const LnvUi *ui, LnvNode node, const char *family, const LnvTextLayout **out_layout);
 uint32_t lnv_wfont_pending_for_test_(const LnvUi *ui, LnvNode node);
+uint32_t lnv_wfont_places_for_test_(const LnvUi *ui, LnvNode node);   /* for previews, also the free ones */
 float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line); /* in the content box of the Text */
 bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index,
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);

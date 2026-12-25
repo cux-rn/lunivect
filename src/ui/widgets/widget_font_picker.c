@@ -923,6 +923,11 @@ bool lnv_wfont_preview_for_test_(const LnvUi *ui, LnvNode node, const char *fami
     return done;
 }
 
+uint32_t lnv_wfont_places_for_test_(const LnvUi *ui, LnvNode node)
+{
+    return (uint32_t)lnv_wfont_state_(ui, node)->previews.count;
+}
+
 uint32_t lnv_wfont_pending_for_test_(const LnvUi *ui, LnvNode node)
 {
     LnvUiFontPickerState_ *st = lnv_wfont_state_(ui, node);
