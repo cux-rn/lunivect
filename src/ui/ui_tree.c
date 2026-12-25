@@ -1803,6 +1803,9 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Dropped {0} items",   /* LNV_UI_STR_DRAG_DROPPED */
     "Cannot drop here",    /* LNV_UI_STR_DRAG_REFUSED */
     "Drag cancelled",      /* LNV_UI_STR_DRAG_CANCELLED */
+    "Today",               /* LNV_UI_STR_TODAY */
+    "Previous",            /* LNV_UI_STR_PREVIOUS */
+    "Next",                /* LNV_UI_STR_NEXT */
 };
 
 typedef char lnv_builtin_str_count_check_[

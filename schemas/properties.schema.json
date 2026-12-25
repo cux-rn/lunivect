@@ -47,6 +47,7 @@
     "crossAlign",
     "crossGap",
     "cursor",
+    "date",
     "decimals",
     "direction",
     "dismissible",
@@ -60,6 +61,7 @@
     "filter",
     "filterText",
     "filterable",
+    "firstDayOfWeek",
     "fit",
     "fitMode",
     "focusScope",
@@ -89,6 +91,7 @@
     "mainAlign",
     "margin",
     "max",
+    "maxDate",
     "maxDropdownHeight",
     "maxHeight",
     "maxLength",
@@ -97,6 +100,7 @@
     "maxVisibleLines",
     "maxWidth",
     "min",
+    "minDate",
     "minFontSize",
     "minHeight",
     "minLines",
@@ -133,6 +137,7 @@
     "showHeader",
     "showMnemonics",
     "showSubtitles",
+    "showWeekNumbers",
     "smoothScroll",
     "source",
     "splitterHitThickness",
@@ -156,6 +161,7 @@
     "tileAspect",
     "tint",
     "title",
+    "today",
     "toolTip",
     "transform",
     "transformOrigin",
@@ -789,6 +795,20 @@
         "hidden"
       ]
     },
+    "date": {
+      "id": 166,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
     "decimals": {
       "id": 134,
       "owner": "SpinBox",
@@ -987,6 +1007,30 @@
       "affects": [
         "render",
         "semantics"
+      ]
+    },
+    "firstDayOfWeek": {
+      "id": 167,
+      "owner": "Calendar",
+      "type": "Enum",
+      "default": "auto",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ],
+      "values": [
+        "auto",
+        "sunday",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday"
       ]
     },
     "fit": {
@@ -1434,6 +1478,20 @@
         "semantics"
       ]
     },
+    "maxDate": {
+      "id": 168,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
     "maxDropdownHeight": {
       "id": 129,
       "owner": "ComboBox",
@@ -1538,6 +1596,20 @@
       "owner": "ProgressBar",
       "type": "Float",
       "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "minDate": {
+      "id": 169,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
       "attached": false,
       "inherits": false,
       "bindable": true,
@@ -2112,6 +2184,20 @@
         "render"
       ]
     },
+    "showWeekNumbers": {
+      "id": 170,
+      "owner": "Calendar",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ]
+    },
     "smoothScroll": {
       "id": 149,
       "owner": "ListView",
@@ -2469,6 +2555,20 @@
       "animatable": false,
       "affects": [
         "measure",
+        "render",
+        "semantics"
+      ]
+    },
+    "today": {
+      "id": 171,
+      "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
         "render",
         "semantics"
       ]

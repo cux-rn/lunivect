@@ -25,7 +25,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (305 functions, 163 types)
+  - [Module ui](#module-ui) (310 functions, 165 types)
 
 ## Error Codes
 
@@ -140,6 +140,21 @@ Source: `include/lunivect/core/base.h`
   - `variant` (`LNV_PROP_VARIANT`): `Enum` default=`"secondary"` [values=primary/secondary/ghost/danger; flags=bindable] — Visual style variant. Mapped by Button to a matching style class (default 'secondary' adds no class); applications should not manually remove variant classes.
 - Events:
   - `onClick` (`LNV_UI_EVENT_CLICK`, routing=`bubble`): Raised when the button is activated by pointer or keyboard.
+- States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
+
+### Calendar (`LNV_WIDGET_CALENDAR` = 46)
+- Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
+- Summary: The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h.
+- Own properties:
+  - `date` (`LNV_PROP_DATE`): `String` default=`""` [flags=bindable] — The chosen day, such as 2026-12-25; empty: none (two-way bindable). Another text is refused. The program can also set a day that the user cannot choose.
+  - `minDate` (`LNV_PROP_MIN_DATE`): `String` default=`""` [flags=bindable] — The first day that can be chosen, written like date; empty: no limit.
+  - `maxDate` (`LNV_PROP_MAX_DATE`): `String` default=`""` [flags=bindable] — The last day that can be chosen, written like date; empty: no limit. Before minDate, no day can be chosen.
+  - `today` (`LNV_PROP_TODAY`): `String` default=`""` [flags=bindable] — The day that is marked as today, written like date; empty: that of the system. For tests, screenshots and other time zones.
+  - `firstDayOfWeek` (`LNV_PROP_FIRST_DAY_OF_WEEK`): `Enum` default=`"auto"` [values=auto/sunday/monday/tuesday/wednesday/thursday/friday/saturday; flags=bindable] — The day in the first column; auto: as the date style of the UI has it (lnv_app_set_date_language, lnv_ui_set_date_style).
+  - `showWeekNumbers` (`LNV_PROP_SHOW_WEEK_NUMBERS`): `Bool` default=`false` [flags=bindable] — A column with the ISO week of each row: the one that the Thursday of the row is in.
+- Events:
+  - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when the user has chosen another day.
+  - `onValueCommitted` (`LNV_UI_EVENT_VALUE_COMMITTED`, routing=`bubble`): Raised behind onChange.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
 
 ### Canvas (`LNV_WIDGET_CANVAS` = 5)
@@ -1951,7 +1966,7 @@ LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, c
 
 Headers: `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h`
 
-Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvTextRange`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
+Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvCalendarDayFlags`, `LnvCalendarDayFlagsFn`, `LnvTextRange`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -2119,6 +2134,10 @@ LNV_API LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const Lnv
 LNV_API LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end);;
 LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size, LnvVec2 *out_hotspot);;
 LNV_API LnvResult lnv_ui_set_date_style(LnvUi *ui, const LnvDateStyle *style);;
+LNV_API LnvResult lnv_calendar_set_day_flags(LnvUi *ui, LnvNode node, LnvCalendarDayFlagsFn fn, void *user);;
+LNV_API LnvResult lnv_calendar_days_changed(LnvUi *ui, LnvNode node);;
+LNV_API LnvResult lnv_calendar_set_date(LnvUi *ui, LnvNode node, const LnvDate *date);;
+LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *out_date);;
 LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);;
 LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_t *out_len);;
 LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset, char *out_buf, size_t buf_cap, size_t *out_written);;
@@ -2181,6 +2200,7 @@ LNV_API LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char
 LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_button(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_calendar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_canvas(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_check_box(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);;

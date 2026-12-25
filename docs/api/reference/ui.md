@@ -1101,7 +1101,7 @@ typedef uint32_t LnvPopupPlacement;
 ```
 
 ```c
-#define LNV_POPUP_BELOW 0u
+#define LNV_POPUP_BELOW 0u            /* begins at the leading edge of the anchor: from right to left at its right edge */
 #define LNV_POPUP_ABOVE 1u
 #define LNV_POPUP_START 2u            /* left in LTR */
 #define LNV_POPUP_END 3u
@@ -1144,7 +1144,7 @@ typedef struct LnvPopupDesc {
     LnvNode content;                  /* a detached node; attached to the overlay layer while open */
     LnvNode anchor;                   /* {0} = viewport */
     LnvPopupPlacement placement;
-    LnvVec2 offset;                   /* DIP */
+    LnvVec2 offset;                   /* DIP; from right to left, x counts to the left (not for CENTER and POINTER) */
     uint32_t flags;
 } LnvPopupDesc;
 ```
@@ -3198,6 +3198,14 @@ typedef uint32_t LnvUiStringId;
 Told to users of a screen reader when something has been dragged, or moved with the keyboard (RFC-0040 §8.3)
 
 ```c
+#define LNV_UI_STR_TODAY         12u /* "Today"      — behind the date of today */
+#define LNV_UI_STR_PREVIOUS      13u /* "Previous"   — the button that goes back by a month, a year or 12 years */
+#define LNV_UI_STR_NEXT          14u /* "Next"       — the one that goes forward */
+```
+
+Calendar (RFC-0041): only for screen readers
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
@@ -4207,6 +4215,85 @@ The `lang` property does not change it.
         has an unknown letter; `date` has names), LNV_ERR_PRECONDITION (the UI can only be read now),
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD. On error the style that was there stays.
 @ownership Copies `style` and its strings.
+@thread ui-thread
+@stability experimental
+
+### Calendar
+
+#### `LnvCalendarDayFlags`
+
+```c
+typedef uint32_t LnvCalendarDayFlags;
+```
+
+```c
+#define LNV_CALENDAR_DAY_DISABLED    0x01u   /* cannot be chosen; the keyboard can still go there */
+#define LNV_CALENDAR_DAY_MARKED      0x02u   /* a dot below the number */
+#define LNV_CALENDAR_DAY_IN_RANGE    0x04u   /* a band behind the number */
+#define LNV_CALENDAR_DAY_RANGE_START 0x08u   /* filled like the chosen day; the band begins here */
+#define LNV_CALENDAR_DAY_RANGE_END   0x10u
+```
+
+#### `LnvCalendarDayFlagsFn`
+
+```c
+typedef LnvCalendarDayFlags (*LnvCalendarDayFlagsFn)(void *user, LnvDate date);
+```
+
+What is special about `date`. Called for the 42 days that are shown, once when another month appears and once after
+lnv_calendar_days_changed. It only reads: the UI cannot be changed in here.
+
+#### `lnv_calendar_set_day_flags`
+
+```c
+LNV_API LnvResult lnv_calendar_set_day_flags(LnvUi *ui, LnvNode node, LnvCalendarDayFlagsFn fn, void *user);
+```
+
+Set or remove (`fn` NULL) the function that marks and disables days.
+@param node A Calendar, or a DateTimePicker, which uses it for the calendar that it opens.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not such a control), LNV_ERR_PRECONDITION (the UI can only be read now),
+        LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Borrows `user`; it must live as long as the function is set.
+@thread ui-thread
+@stability experimental
+
+#### `lnv_calendar_days_changed`
+
+```c
+LNV_API LnvResult lnv_calendar_days_changed(LnvUi *ui, LnvNode node);
+```
+
+Ask for the flags of the days again. May be called in the function itself: the next update asks again, so a program can
+begin to load a month when it is first asked for it.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Borrows `ui`.
+@thread ui-thread
+@stability experimental
+
+#### `lnv_calendar_set_date`
+
+```c
+LNV_API LnvResult lnv_calendar_set_date(LnvUi *ui, LnvNode node, const LnvDate *date);
+```
+
+Set the chosen day, as the `date` property does. Raises no event.
+@param date NULL: none.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a Calendar, not a valid date), LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD. On error the day that was chosen stays.
+@ownership Borrows `date` for the call.
+@thread ui-thread
+@stability experimental
+
+#### `lnv_calendar_get_date`
+
+```c
+LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *out_date);
+```
+
+Read the chosen day.
+@param out_date All zero if none is chosen.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Writes to caller-provided `out_date`.
 @thread ui-thread
 @stability experimental
 
@@ -5636,6 +5723,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TOOL_BAR 43u
 #define LNV_WIDGET_COMMAND_PALETTE 44u
 #define LNV_WIDGET_MENU_BAR 45u
+#define LNV_WIDGET_CALENDAR 46u
 ```
 
 ### Built-in property IDs
@@ -5806,6 +5894,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DROP_TYPES 163u /* String · Control */
 #define LNV_PROP_CAN_REORDER 164u /* Bool · ListView, TableView */
 #define LNV_PROP_DROP_PLACES 165u /* Enum · ListView, TableView */
+#define LNV_PROP_DATE 166u /* String · Calendar */
+#define LNV_PROP_FIRST_DAY_OF_WEEK 167u /* Enum · Calendar */
+#define LNV_PROP_MAX_DATE 168u /* String · Calendar */
+#define LNV_PROP_MIN_DATE 169u /* String · Calendar */
+#define LNV_PROP_SHOW_WEEK_NUMBERS 170u /* Bool · Calendar */
+#define LNV_PROP_TODAY 171u /* String · Calendar */
 ```
 
 ### Built-in enum property values
@@ -5828,6 +5922,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DROP_PLACES_BEFORE 0u
 #define LNV_PROP_DROP_PLACES_ON 1u
 #define LNV_PROP_DROP_PLACES_BOTH 2u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_AUTO 0u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_SUNDAY 1u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_MONDAY 2u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_TUESDAY 3u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_WEDNESDAY 4u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_THURSDAY 5u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_FRIDAY 6u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_SATURDAY 7u
 #define LNV_PROP_FIT_CONTAIN 0u
 #define LNV_PROP_FIT_COVER 1u
 #define LNV_PROP_FIT_FILL 2u
@@ -5958,6 +6060,18 @@ Register the built-in `Button` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_calendar`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_calendar(LnvUi *ui);
+```
+
+Register the built-in `Calendar` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_canvas`
 

@@ -16,6 +16,7 @@
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_drag.h"
+#include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_workbench.h"
 #if defined(LNV_GOLDEN_HAS_UI_INTERNAL)
@@ -4326,9 +4327,77 @@ static void ui_g_drag_event_(LnvUi *ui, const UiGDrag *d, LnvEventType type, Lnv
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
 }
 
+/* ---- days (RFC-0041 §6) ---- */
+
+static LnvCalendarDayFlags ui_g_day_flags_(void *user, LnvDate date)
+{
+    LNV_UNUSED(user);
+    if (date.month != 12u) return 0u;
+    if (date.day == 9u || date.day == 23u) return LNV_CALENDAR_DAY_MARKED;
+    if (date.day == 15u) return LNV_CALENDAR_DAY_RANGE_START;
+    if (date.day == 18u) return LNV_CALENDAR_DAY_RANGE_END;
+    if (date.day == 16u || date.day == 17u) return LNV_CALENDAR_DAY_IN_RANGE;
+    return date.day == 5u || date.day == 6u ? LNV_CALENDAR_DAY_DISABLED : 0u;
+}
+
+/* A month with everything that a day can be; beside it a year and 12 years, which ui_g_calendar_clicks_ opens. */
+static void ui_g_calendar_content_(LnvUi *ui, LnvNode page, LnvNode out_calendars[3])
+{
+    static const LnvRect at[3] = {{16.0f, 16.0f, 284.0f, 224.0f}, {324.0f, 12.0f, 260.0f, 112.0f}, {324.0f, 132.0f, 260.0f, 112.0f}};
+    uint32_t i;
+    for (i = 0u; i < 3u; ++i) {
+        LnvNode n;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_CALENDAR, &n) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, page, n));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(at[i].x)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(at[i].y)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(at[i].w)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(at[i].h)));
+        LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_TODAY, "2026-12-25"));
+        LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_DATE, i == 0u ? "2026-12-11" : "2025-03-25"));
+        LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_MIN_DATE, "2018-01-01"));
+        LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_MAX_DATE, i == 1u ? "2025-10-31" : "2027-01-07"));
+        out_calendars[i] = n;
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(ui, out_calendars[0], LNV_PROP_SHOW_WEEK_NUMBERS, true));
+    LNV_CHECK_OK(lnv_calendar_set_day_flags(ui, out_calendars[0], ui_g_day_flags_, NULL));
+}
+
+/* On the titles: once for the months, twice for the years. */
+static void ui_g_calendar_clicks_(LnvUi *ui, const LnvNode calendars[3], int64_t time_ns)
+{
+    LnvEvent ev;
+    uint32_t i;
+    memset(&ev, 0, sizeof(ev));
+    ev.timestamp_ns = time_ns;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    for (i = 1u; i < 4u; ++i) {
+        const LnvRect r = lnv_node_window_bounds(ui, calendars[i == 1u ? 1u : 2u]);
+        ev.u.pointer.x = r.x + r.w * 0.5f;
+        ev.u.pointer.y = r.y + 4.0f;
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    }
+}
+
+/* The keyboard is a week behind the chosen day. */
+static void ui_g_calendar_keys_(LnvUi *ui, LnvNode calendar, int64_t time_ns)
+{
+    LnvEvent ev;
+    LNV_CHECK_OK(lnv_node_focus(ui, calendar, LNV_FOCUS_TAB));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = time_ns;
+    ev.u.key.key = LNV_KEY_DOWN;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
 static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
 {
-    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[11] = {
+    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[15] = {
         {"ui_effects_light_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_effects_dark_150", 600u, 444u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_effects_reduced_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_DARK, true},
@@ -4340,6 +4409,10 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         {"ui_reorder_list_light_100", 360u, 184u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_reorder_grid_dark_150", 540u, 276u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_reorder_rows_contrast_100", 360u, 184u, 1.0f, LNV_BUILTIN_THEME_HIGH_CONTRAST, false},
+        {"ui_calendar_light_100", 600u, 256u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
+        {"ui_calendar_dark_150", 900u, 384u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
+        {"ui_calendar_contrast_100", 600u, 256u, 1.0f, LNV_BUILTIN_THEME_HIGH_CONTRAST, false},
+        {"ui_calendar_rtl_100", 600u, 256u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
     };
     const uint32_t w = modes[mode].w, h = modes[mode].h;
     const size_t row_bytes = ((size_t)w * 4u + 255u) & ~(size_t)255u, total_bytes = row_bytes * (size_t)h;
@@ -4367,6 +4440,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
     char msg[512];
     int64_t frame, now;
     UiGDrag drag;
+    LnvNode calendars[3];
 
     memset(&drag, 0, sizeof(drag));
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
@@ -4435,7 +4509,11 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
     LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), page) == LNV_OK);
     if (mode < 3u) ui_g_fx_content_(ui, page, theme);
     else if (mode < 5u) ui_g_bloom_content_(ui, page, theme);
-    else {
+    else if (mode >= 11u) {
+        LNV_REQUIRE(lnv_ui_register_widget_calendar(ui) == LNV_OK);
+        if (mode == 14u) LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, 2u));
+        ui_g_calendar_content_(ui, page, calendars);
+    } else {
         LNV_CHECK_OK(lnv_ui_enable_drag_drop(ui, NULL));
         if (mode < 8u) ui_g_drag_content_(ui, page, theme, mode - 5u, &drag);
         else ui_g_reorder_content_(ui, page, mode - 8u, &drag);
@@ -4444,9 +4522,11 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
 
     rgba = (unsigned char *)malloc((size_t)w * (size_t)h * 4u);
     LNV_REQUIRE(rgba != NULL);
-    for (frame = 1; frame <= (mode < 5u ? 2 : 5); ++frame) {
+    for (frame = 1; frame <= (mode < 5u ? 2 : mode >= 11u ? 3 : 5); ++frame) {
         now = frame * 16 * LNV_NS_PER_MS + (frame > 2 ? 600 * LNV_NS_PER_MS : 0); /* a finger has to rest first */
-        if (mode >= 5u && frame == 2) ui_g_drag_event_(ui, &drag, LNV_EVENT_POINTER_DOWN, drag.from, now);
+        if (mode >= 11u && frame == 2) ui_g_calendar_clicks_(ui, calendars, now);
+        if (mode >= 11u && frame == 3) ui_g_calendar_keys_(ui, calendars[0], now);
+        if (mode >= 5u && mode < 11u && frame == 2) ui_g_drag_event_(ui, &drag, LNV_EVENT_POINTER_DOWN, drag.from, now);
         if (mode >= 5u && frame == 4) ui_g_drag_event_(ui, &drag, LNV_EVENT_POINTER_MOVE, drag.to, now);
         ui_g_render_scaled_(dev, r2d, ui, tex, readback, w, h, modes[mode].scale, row_bytes, total_bytes, now, rgba);
     }
@@ -5418,6 +5498,10 @@ static void test_golden_ui_d3d11_drag_nowhere(void) { ui_g_run_effects_scene(LNV
 static void test_golden_ui_d3d11_reorder_list(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 8u); }
 static void test_golden_ui_d3d11_reorder_grid(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 9u); }
 static void test_golden_ui_d3d11_reorder_rows(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 10u); }
+static void test_golden_ui_d3d11_calendar_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 11u); }
+static void test_golden_ui_d3d11_calendar_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 12u); }
+static void test_golden_ui_d3d11_calendar_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 13u); }
+static void test_golden_ui_d3d11_calendar_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 14u); }
 static void test_golden_ui_d3d11_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D11, 0u); }
@@ -5467,6 +5551,10 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_reorder_list", test_golden_ui_d3d11_reorder_list},
     {"golden.d3d11.ui_reorder_grid", test_golden_ui_d3d11_reorder_grid},
     {"golden.d3d11.ui_reorder_rows", test_golden_ui_d3d11_reorder_rows},
+    {"golden.d3d11.ui_calendar_light", test_golden_ui_d3d11_calendar_light},
+    {"golden.d3d11.ui_calendar_dark", test_golden_ui_d3d11_calendar_dark},
+    {"golden.d3d11.ui_calendar_contrast", test_golden_ui_d3d11_calendar_contrast},
+    {"golden.d3d11.ui_calendar_rtl", test_golden_ui_d3d11_calendar_rtl},
     {"golden.d3d11.ui_dock_space_100", test_golden_ui_d3d11_dock_space},
     {"golden.d3d11.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d11_ta_light},
     {"golden.d3d11.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d11_ta_dark},
@@ -5518,6 +5606,10 @@ static void test_golden_ui_d3d12_drag_nowhere(void) { ui_g_run_effects_scene(LNV
 static void test_golden_ui_d3d12_reorder_list(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 8u); }
 static void test_golden_ui_d3d12_reorder_grid(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 9u); }
 static void test_golden_ui_d3d12_reorder_rows(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 10u); }
+static void test_golden_ui_d3d12_calendar_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 11u); }
+static void test_golden_ui_d3d12_calendar_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 12u); }
+static void test_golden_ui_d3d12_calendar_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 13u); }
+static void test_golden_ui_d3d12_calendar_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 14u); }
 static void test_golden_ui_d3d12_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D12, 0u); }
@@ -5567,6 +5659,10 @@ LNV_TEST_SUITE(golden_ui_d3d12) = {
     {"golden.d3d12.ui_reorder_list", test_golden_ui_d3d12_reorder_list},
     {"golden.d3d12.ui_reorder_grid", test_golden_ui_d3d12_reorder_grid},
     {"golden.d3d12.ui_reorder_rows", test_golden_ui_d3d12_reorder_rows},
+    {"golden.d3d12.ui_calendar_light", test_golden_ui_d3d12_calendar_light},
+    {"golden.d3d12.ui_calendar_dark", test_golden_ui_d3d12_calendar_dark},
+    {"golden.d3d12.ui_calendar_contrast", test_golden_ui_d3d12_calendar_contrast},
+    {"golden.d3d12.ui_calendar_rtl", test_golden_ui_d3d12_calendar_rtl},
     {"golden.d3d12.ui_dock_space_100", test_golden_ui_d3d12_dock_space},
     {"golden.d3d12.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d12_ta_light},
     {"golden.d3d12.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d12_ta_dark},
@@ -5618,6 +5714,10 @@ static void test_golden_ui_vulkan_drag_nowhere(void) { ui_g_run_effects_scene(LN
 static void test_golden_ui_vulkan_reorder_list(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 8u); }
 static void test_golden_ui_vulkan_reorder_grid(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 9u); }
 static void test_golden_ui_vulkan_reorder_rows(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 10u); }
+static void test_golden_ui_vulkan_calendar_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 11u); }
+static void test_golden_ui_vulkan_calendar_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 12u); }
+static void test_golden_ui_vulkan_calendar_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 13u); }
+static void test_golden_ui_vulkan_calendar_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 14u); }
 static void test_golden_ui_vulkan_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
@@ -5667,6 +5767,10 @@ LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_reorder_list", test_golden_ui_vulkan_reorder_list},
     {"golden.vulkan.ui_reorder_grid", test_golden_ui_vulkan_reorder_grid},
     {"golden.vulkan.ui_reorder_rows", test_golden_ui_vulkan_reorder_rows},
+    {"golden.vulkan.ui_calendar_light", test_golden_ui_vulkan_calendar_light},
+    {"golden.vulkan.ui_calendar_dark", test_golden_ui_vulkan_calendar_dark},
+    {"golden.vulkan.ui_calendar_contrast", test_golden_ui_vulkan_calendar_contrast},
+    {"golden.vulkan.ui_calendar_rtl", test_golden_ui_vulkan_calendar_rtl},
     {"golden.vulkan.ui_dock_space_100", test_golden_ui_vulkan_dock_space},
     {"golden.vulkan.ui_text_area_wrap_sel_light_100", test_golden_ui_vulkan_ta_light},
     {"golden.vulkan.ui_text_area_wrap_sel_dark_100", test_golden_ui_vulkan_ta_dark},
@@ -5718,6 +5822,10 @@ static void test_golden_ui_metal_drag_nowhere(void) { ui_g_run_effects_scene(LNV
 static void test_golden_ui_metal_reorder_list(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 8u); }
 static void test_golden_ui_metal_reorder_grid(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 9u); }
 static void test_golden_ui_metal_reorder_rows(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 10u); }
+static void test_golden_ui_metal_calendar_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 11u); }
+static void test_golden_ui_metal_calendar_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 12u); }
+static void test_golden_ui_metal_calendar_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 13u); }
+static void test_golden_ui_metal_calendar_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 14u); }
 static void test_golden_ui_metal_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_METAL, 0u); }
@@ -5767,6 +5875,10 @@ LNV_TEST_SUITE(golden_ui_metal) = {
     {"golden.metal.ui_reorder_list", test_golden_ui_metal_reorder_list},
     {"golden.metal.ui_reorder_grid", test_golden_ui_metal_reorder_grid},
     {"golden.metal.ui_reorder_rows", test_golden_ui_metal_reorder_rows},
+    {"golden.metal.ui_calendar_light", test_golden_ui_metal_calendar_light},
+    {"golden.metal.ui_calendar_dark", test_golden_ui_metal_calendar_dark},
+    {"golden.metal.ui_calendar_contrast", test_golden_ui_metal_calendar_contrast},
+    {"golden.metal.ui_calendar_rtl", test_golden_ui_metal_calendar_rtl},
     {"golden.metal.ui_dock_space_100", test_golden_ui_metal_dock_space},
     {"golden.metal.ui_text_area_wrap_sel_light_100", test_golden_ui_metal_ta_light},
     {"golden.metal.ui_text_area_wrap_sel_dark_100", test_golden_ui_metal_ta_dark},
@@ -5845,6 +5957,10 @@ static void test_golden_ui_gles3_drag_nowhere(void) { if (!ui_g_gles3_skip_("ui_
 static void test_golden_ui_gles3_reorder_list(void) { if (!ui_g_gles3_skip_("ui_reorder_list_light_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 8u); }
 static void test_golden_ui_gles3_reorder_grid(void) { if (!ui_g_gles3_skip_("ui_reorder_grid_dark_150")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 9u); }
 static void test_golden_ui_gles3_reorder_rows(void) { if (!ui_g_gles3_skip_("ui_reorder_rows_contrast_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 10u); }
+static void test_golden_ui_gles3_calendar_light(void) { if (!ui_g_gles3_skip_("ui_calendar_light_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 11u); }
+static void test_golden_ui_gles3_calendar_dark(void) { if (!ui_g_gles3_skip_("ui_calendar_dark_150")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 12u); }
+static void test_golden_ui_gles3_calendar_contrast(void) { if (!ui_g_gles3_skip_("ui_calendar_contrast_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 13u); }
+static void test_golden_ui_gles3_calendar_rtl(void) { if (!ui_g_gles3_skip_("ui_calendar_rtl_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 14u); }
 static void test_golden_ui_gles3_t5_08_icons(void) { if (!ui_g_gles3_skip_("ui_t5_08_icons_regression")) ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_dock_space(void) { if (!ui_g_gles3_skip_("ui_dock_space_100")) ui_g_run_dock_space_scene(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_ta_light(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_light_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 0u); }
@@ -5894,6 +6010,10 @@ LNV_TEST_SUITE(golden_ui_gles3) = {
     {"golden.gles3.ui_reorder_list", test_golden_ui_gles3_reorder_list},
     {"golden.gles3.ui_reorder_grid", test_golden_ui_gles3_reorder_grid},
     {"golden.gles3.ui_reorder_rows", test_golden_ui_gles3_reorder_rows},
+    {"golden.gles3.ui_calendar_light", test_golden_ui_gles3_calendar_light},
+    {"golden.gles3.ui_calendar_dark", test_golden_ui_gles3_calendar_dark},
+    {"golden.gles3.ui_calendar_contrast", test_golden_ui_gles3_calendar_contrast},
+    {"golden.gles3.ui_calendar_rtl", test_golden_ui_gles3_calendar_rtl},
     {"golden.gles3.ui_dock_space_100", test_golden_ui_gles3_dock_space},
     {"golden.gles3.ui_text_area_wrap_sel_light_100", test_golden_ui_gles3_ta_light},
     {"golden.gles3.ui_text_area_wrap_sel_dark_100", test_golden_ui_gles3_ta_dark},

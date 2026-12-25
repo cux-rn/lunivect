@@ -1,0 +1,24 @@
+{
+  "name": "Calendar",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "list" },
+  "properties": [
+    { "name": "date", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "The chosen day, such as 2026-12-25; empty: none (two-way bindable). Another text is refused. The program can also set a day that the user cannot choose." },
+    { "name": "minDate", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "The first day that can be chosen, written like date; empty: no limit." },
+    { "name": "maxDate", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "The last day that can be chosen, written like date; empty: no limit. Before minDate, no day can be chosen." },
+    { "name": "today", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "The day that is marked as today, written like date; empty: that of the system. For tests, screenshots and other time zones." },
+    { "name": "firstDayOfWeek", "type": "Enum", "default": "auto", "values": ["auto", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"], "affects": ["render", "semantics"], "bindable": true, "doc": "The day in the first column; auto: as the date style of the UI has it (lnv_app_set_date_language, lnv_ui_set_date_style)." },
+    { "name": "showWeekNumbers", "type": "Bool", "default": false, "affects": ["measure", "render"], "bindable": true, "doc": "A column with the ISO week of each row: the one that the Thursday of the row is in." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when the user has chosen another day." },
+    { "name": "onValueCommitted", "args": null, "routing": "bubble", "doc": "Raised behind onChange." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+}

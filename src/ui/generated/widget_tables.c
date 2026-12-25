@@ -284,6 +284,28 @@ const LnvWidgetClassDesc lnv_meta_widget_button_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_calendar_first_day_of_week_vals_[] = { "auto", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday" };
+static const LnvPropertyDesc lnv_meta_calendar_props_[] = {
+    { "date", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "minDate", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "maxDate", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "today", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "firstDayOfWeek", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_calendar_first_day_of_week_vals_, 8u, -INFINITY, INFINITY },
+    { "showWeekNumbers", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvWidgetClassDesc lnv_meta_widget_calendar_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "Calendar",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_calendar_props_, 6u,
+    NULL, 0u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_LIST,
+    true,
+    NULL, 0u, 0u
+};
+
 const LnvWidgetClassDesc lnv_meta_widget_canvas_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Canvas",
@@ -1111,6 +1133,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_MENU_SEPARATOR, &lnv_meta_widget_menu_separator_ },
     { LNV_WIDGET_ABSOLUTE, &lnv_meta_widget_absolute_ },
     { LNV_WIDGET_BUTTON, &lnv_meta_widget_button_ },
+    { LNV_WIDGET_CALENDAR, &lnv_meta_widget_calendar_ },
     { LNV_WIDGET_CANVAS, &lnv_meta_widget_canvas_ },
     { LNV_WIDGET_CHECK_BOX, &lnv_meta_widget_check_box_ },
     { LNV_WIDGET_COLUMN, &lnv_meta_widget_column_ },
@@ -1152,7 +1175,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 45u;
+const uint32_t lnv_meta_builtin_widget_count_ = 46u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

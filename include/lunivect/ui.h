@@ -2337,6 +2337,10 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_DRAG_DROPPED   9u /* "Dropped {0} items" */
 #define LNV_UI_STR_DRAG_REFUSED  10u /* "Cannot drop here" */
 #define LNV_UI_STR_DRAG_CANCELLED 11u /* "Drag cancelled" */
+/* Calendar (RFC-0041): only for screen readers */
+#define LNV_UI_STR_TODAY         12u /* "Today"      — behind the date of today */
+#define LNV_UI_STR_PREVIOUS      13u /* "Previous"   — the button that goes back by a month, a year or 12 years */
+#define LNV_UI_STR_NEXT          14u /* "Next"       — the one that goes forward */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

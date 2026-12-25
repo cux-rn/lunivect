@@ -56,12 +56,23 @@ bool lnv_uitext_parse_features_(const char *text, size_t len, LnvFontFeature *ou
 }
 
 /* Bridge for the layout runtime (layout_internal.h): a binding that yields a mistake is an error of the binding. */
-bool lnv_ui_font_features_ok_(const char *text, size_t len);
-bool lnv_ui_font_features_ok_(const char *text, size_t len)
+bool lnv_ui_text_ok_(const LnvUi *ui, LnvNode node, LnvPropId prop, const char *text, size_t len);
+bool lnv_ui_text_ok_(const LnvUi *ui, LnvNode node, LnvPropId prop, const char *text, size_t len)
 {
-    LnvFontFeature features[LNV_UI_MAX_FONT_FEATURES];
-    uint32_t count = 0u;
-    return lnv_uitext_parse_features_(text != NULL ? text : "", text != NULL ? len : 0u, features, &count);
+    const LnvUiNode_ *n;
+    const LnvUiClassEntry_ *cls;
+    if (text == NULL) {
+        text = "";
+        len = 0u;
+    }
+    if (prop == LNV_PROP_FONT_FEATURES) {
+        LnvFontFeature features[LNV_UI_MAX_FONT_FEATURES];
+        uint32_t count = 0u;
+        return lnv_uitext_parse_features_(text, len, features, &count);
+    }
+    n = lnv_ui_get_node_(ui, node);
+    cls = n != NULL ? lnv_uireg_class_by_id_(ui, n->widget_id) : NULL;
+    return cls == NULL || cls->hooks == NULL || cls->hooks->text_ok == NULL || cls->hooks->text_ok(ui, n, prop, text, len);
 }
 
 /* ==== The table ============================================================================== */

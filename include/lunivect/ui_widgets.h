@@ -61,6 +61,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TOOL_BAR 43u
 #define LNV_WIDGET_COMMAND_PALETTE 44u
 #define LNV_WIDGET_MENU_BAR 45u
+#define LNV_WIDGET_CALENDAR 46u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -229,6 +230,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DROP_TYPES 163u /* String · Control */
 #define LNV_PROP_CAN_REORDER 164u /* Bool · ListView, TableView */
 #define LNV_PROP_DROP_PLACES 165u /* Enum · ListView, TableView */
+#define LNV_PROP_DATE 166u /* String · Calendar */
+#define LNV_PROP_FIRST_DAY_OF_WEEK 167u /* Enum · Calendar */
+#define LNV_PROP_MAX_DATE 168u /* String · Calendar */
+#define LNV_PROP_MIN_DATE 169u /* String · Calendar */
+#define LNV_PROP_SHOW_WEEK_NUMBERS 170u /* Bool · Calendar */
+#define LNV_PROP_TODAY 171u /* String · Calendar */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -250,6 +257,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DROP_PLACES_BEFORE 0u
 #define LNV_PROP_DROP_PLACES_ON 1u
 #define LNV_PROP_DROP_PLACES_BOTH 2u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_AUTO 0u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_SUNDAY 1u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_MONDAY 2u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_TUESDAY 3u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_WEDNESDAY 4u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_THURSDAY 5u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_FRIDAY 6u
+#define LNV_PROP_FIRST_DAY_OF_WEEK_SATURDAY 7u
 #define LNV_PROP_FIT_CONTAIN 0u
 #define LNV_PROP_FIT_COVER 1u
 #define LNV_PROP_FIT_FILL 2u
@@ -366,6 +381,14 @@ LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_button(LnvUi *ui);
+/**
+ * Register the built-in `Calendar` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_calendar(LnvUi *ui);
 /**
  * Register the built-in `Canvas` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

@@ -1693,6 +1693,42 @@ static void test_qa_value_pool_and_unescape_oom_sweep(void)
     }
 }
 
+/* The compiler reads the days of a Calendar (RFC-0041 §6.1), and only those: any text can be the toolTip. */
+static void test_date_literals(void)
+{
+    static const struct { const char *text; bool ok; } cases[] = {
+        {"", true},           {"2026-12-25", true},        {"0001-01-01", true},  {"2024-02-29", true},  {"2026-02-29", false},
+        {"2026-13-01", false}, {"2026-12-25T14:30", false}, {"14:30", false},      {"25.12.2026", false}, {" 2026-12-25", false},
+        {"2026-12-25 ", false}, {"today", false},
+    };
+    static const char *const props[] = {"date", "minDate", "maxDate", "today", "toolTip"};
+    size_t i, k, p;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        for (k = 0u; k < sizeof(props) / sizeof(props[0]); ++k) {
+            const bool ok = cases[i].ok || k == 4u;
+            for (p = 0u; p < 2u; ++p) {
+                char src[256];
+                LnvlSemaDoc *doc = NULL;
+                LnvlSemaDiagList *diags = NULL;
+                LnvResult r;
+                (void)snprintf(src, sizeof(src), p == 0u ? "--! lnvl 1\n{ Calendar; %s = \"%s\"; }\n"
+                                                         : "--! lnvl 1\n{ Calendar; %s = bind { \"a\", fallback = \"%s\" }; }\n",
+                               props[k], cases[i].text);
+                r = run_sema_(src, NULL, &doc, &diags);
+                if (r != (ok ? LNV_OK : LNV_ERR_PARSE)) {
+                    lnv_test_failf(__FILE__, __LINE__, "%s = \"%s\", place %d: result %d", props[k], cases[i].text, (int)p, (int)r);
+                }
+                if (!ok) {
+                    const LnvlSemaDiag *d = find_diag_code_(diags, "LNVL3003");
+                    LNV_CHECK(d != NULL && strstr(d->message, props[k]) != NULL);
+                }
+                lnvl_sema_doc_destroy(doc);
+                lnvl_sema_diag_list_destroy(diags);
+            }
+        }
+    }
+}
+
 /* The compiler checks a fontFeatures literal wherever one can be, with the rules that the UI has (RFC-0038 §2.2), and the
  * four properties of RFC-0038 go through a binary file. */
 static void test_font_features_literals(void)
@@ -2110,6 +2146,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.incremental_cache_equivalence", test_incremental_sema_cache_equivalence },
     { "layout.sema.locale_numeric_independence", test_locale_numeric_independence },
     { "layout.sema.font_features_literals", test_font_features_literals },
+    { "layout.sema.date_literals", test_date_literals },
     { "layout.sema.effects_literals", test_effects_literals },
     { "layout.sema.effects_oom", test_effects_oom },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },

@@ -46,6 +46,7 @@
       "routing": "bubble",
       "args": null,
       "argsByWidget": {
+        "Calendar": null,
         "CheckBox": null,
         "ComboBox": null,
         "RadioButton": null,
@@ -55,7 +56,7 @@
         "TextArea": null,
         "TextField": null
       },
-      "doc": "Raised when checked changes due to user interaction."
+      "doc": "Raised when the user has chosen another day."
     },
     "onClick": {
       "id": 14,
@@ -277,10 +278,11 @@
       "routing": "bubble",
       "args": null,
       "argsByWidget": {
+        "Calendar": null,
         "Slider": null,
         "SpinBox": null
       },
-      "doc": "Raised when drag or keyboard adjustment completes."
+      "doc": "Raised behind onChange."
     }
   }
 }

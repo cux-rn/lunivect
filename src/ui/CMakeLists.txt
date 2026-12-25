@@ -46,6 +46,7 @@ set(LNV_UI_SOURCES
     widgets/widget_combo_box.c
     widgets/widget_toast.c
     widgets/widget_spin_box.c
+    widgets/widget_calendar.c
     widgets/widget_rich_text.c
     widgets/widget_tree_view.c
     widgets/widget_table_view.c

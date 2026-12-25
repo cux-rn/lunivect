@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "test_font_features_cases.h"
 #include "lunivect/layout.h"
+#include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
 #include "lnvl_binary.h"
 #include "lnvl_sema.h"
@@ -313,7 +314,8 @@ static bool lt_init_(LtEnv_ *e)
     e->model.inner = lnv_store_model(e->store);
     e->lang = "en";
     return lnv_ui_register_builtin_widgets(e->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
-                                                      LNV_WIDGETS_PRO) == LNV_OK;
+                                                      LNV_WIDGETS_PRO) == LNV_OK &&
+           lnv_ui_register_widget_calendar(e->ui) == LNV_OK;
 }
 
 static LnvResult lt_load_(LtEnv_ *e, const char *src)
@@ -505,6 +507,54 @@ static void test_lt_font_features_from_binding(void)
         LNV_CHECK_EQ_INT(e.err.count, 6);
         lt_done_(&e);
     }
+}
+
+/* A date from a binding that is not one is an error of the binding too (RFC-0041 §6.1), and the user's choice goes back. */
+static void test_lt_dates_from_binding(void)
+{
+    static const char src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { Calendar; id = \"live\"; date = bind { \"day\", mode = \"twoway\" }; today = \"2026-12-25\"; };\n"
+        "  { Calendar; id = \"safe\"; date = bind { \"day\", fallback = \"2020-02-20\" }; minDate = \"2020-01-01\"; };\n"
+        "  { Calendar; id = \"once\"; date = bind { \"day\", mode = \"onetime\" }; toolTip = bind \"day\"; };\n"
+        "}\n";
+    LtEnv_ e;
+    LnvValue v;
+    LnvEvent ev;
+    LNV_REQUIRE(lt_init_(&e));
+    lt_set_(&e, "day", lt_str_("2026-12-24"));
+    LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+    LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+    lt_pump_(&e);
+    LNV_CHECK_EQ_INT(e.err.count, 0);
+    LNV_CHECK(lt_text_is_(&e, "c/live", LNV_PROP_DATE, "2026-12-24"));
+    LNV_CHECK(lt_text_is_(&e, "c/once", LNV_PROP_DATE, "2026-12-24"));
+    LNV_CHECK(lt_text_is_(&e, "c/safe", LNV_PROP_MIN_DATE, "2020-01-01"));
+
+    lt_set_(&e, "day", lt_str_("24.12.2026"));
+    lt_pump_(&e);
+    LNV_CHECK_EQ_INT(e.err.count, 2);
+    LNV_CHECK_EQ_INT(e.err.error, LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(e.err.prop, LNV_PROP_DATE);
+    LNV_CHECK(lt_text_is_(&e, "c/live", LNV_PROP_DATE, "2026-12-24"));
+    LNV_CHECK(lt_text_is_(&e, "c/safe", LNV_PROP_DATE, "2020-02-20"));
+    LNV_CHECK(lt_text_is_(&e, "c/once", LNV_PROP_TOOL_TIP, "24.12.2026"));
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    LNV_CHECK_OK(lnv_node_focus(e.ui, lt_find_(&e, "c/live"), LNV_FOCUS_PROGRAM));
+    ev.u.key.key = LNV_KEY_RIGHT;
+    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &ev));
+    ev.u.key.key = LNV_KEY_RETURN;
+    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &ev));
+    lt_pump_(&e);
+    LNV_CHECK_OK(lnv_store_get(e.store, "day", &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 10u && memcmp(v.u.str.ptr, "2026-12-25", 10u) == 0);
+    lt_pump_(&e);   /* the other bindings hear of it in the next frame */
+    LNV_CHECK(lt_text_is_(&e, "c/safe", LNV_PROP_DATE, "2026-12-25"));
+    LNV_CHECK_EQ_INT(e.err.count, 2);
+    lt_done_(&e);
 }
 
 /* ==== lnv_layout_instance_retranslate ======================================================== */
@@ -2326,6 +2376,7 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.changed_in_a_formatter", test_lt_changed_in_a_formatter},
     {"layout.runtime.one_of_two_goes", test_lt_one_of_two_goes},
     {"layout.runtime.font_features_from_binding", test_lt_font_features_from_binding},
+    {"layout.runtime.dates_from_binding", test_lt_dates_from_binding},
     {"layout.runtime.retranslate", test_lt_retranslate},
     {"layout.runtime.retranslate_components", test_lt_retranslate_components},
     {"layout.runtime.retranslate_keeps_user_state", test_lt_retranslate_keeps_user_state},

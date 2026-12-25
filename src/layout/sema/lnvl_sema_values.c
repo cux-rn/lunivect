@@ -5,6 +5,8 @@
  */
 #include "lnvl_sema_internal.h"
 
+#include "lunivect/core/date.h"
+
 /* ==== Value Type Name Helpers ================================================================ */
 
 const char *lnvl_vtype_name(uint32_t vtype)
@@ -1159,6 +1161,23 @@ static bool sema_font_features_ok_(const char *s, size_t len)
     }
 }
 
+/* A literal of a property that is a date: all String properties that a Calendar and a DateTimePicker have of their own
+ * (RFC-0041 §6.1, §7.1). Which parts a DateTimePicker needs depends on its `parts`, which it looks at itself. NULL: right. */
+static const char *sema_date_expected_(const SemaCtx_ *S, const LnvlSchemaProp *prop_meta, const char *s, size_t len)
+{
+    const char *owner;
+    LnvDateTime value;
+    LnvDateParts parts = 0u;
+    bool day_only;
+    if (len == 0u || prop_meta->owner_widget_idx >= S->schema->widget_count) return NULL;
+    owner = S->schema->widgets[prop_meta->owner_widget_idx].name;
+    day_only = strcmp(owner, "Calendar") == 0;
+    if (!day_only && strcmp(owner, "DateTimePicker") != 0) return NULL;
+    if (strcmp(prop_meta->name, "today") == 0) day_only = true;
+    if (lnv_date_time_parse(s, len, &value, &parts) == LNV_OK && (!day_only || parts == LNV_DATE_PARTS_DATE)) return NULL;
+    return day_only ? "expected a day such as \"2026-12-25\"" : "expected a date or time such as \"2026-12-25T14:30\"";
+}
+
 static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint8_t expected_vtype,
                                          const LnvlSchemaProp *prop_meta, const SemaScope_ *scope,
                                          uint32_t *out_bcod_idx)
@@ -1637,6 +1656,16 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
             sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "invalid fontFeatures",
                        "expected up to 16 OpenType features such as \"tnum, ss01=2, liga=0\"");
             return false;
+        }
+        if (prop_meta != NULL) {
+            const char *expected = sema_date_expected_(S, prop_meta, s, slen);
+            if (expected != NULL) {
+                char msg[96];
+                if (s_owned != NULL) lnv_free(S->alloc, s_owned, slen + 1u, 1u);
+                (void)snprintf(msg, sizeof(msg), "invalid %s", prop_meta->name);
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, msg, expected);
+                return false;
+            }
         }
         if (!sema_intern_(S, s, slen, &sidx)) {
             if (s_owned != NULL) lnv_free(S->alloc, s_owned, slen + 1u, 1u);

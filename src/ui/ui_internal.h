@@ -246,6 +246,9 @@ typedef struct LnvUiClassHooks_ {
     const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, const char **out_text, size_t *out_len);
     /* The user has typed something that the `text` property does not have yet. */
     bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    /* Whether a String property of the widget takes this text, for those that ask before they set it (a binding of a
+     * layout); NULL: any text. property_changed refuses the same ones. */
+    bool (*text_ok)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvPropId prop, const char *text, size_t len);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -885,10 +888,11 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 12u
+#define LNV_UI_BUILTIN_STR_COUNT_ 15u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
+    LnvResult (*date_now_for_test)(LnvDateTime *out_now); /* NULL: lnv_date_time_now */
     /* How the date controls write dates (ui_date_style.c, RFC-0041 §5); NULL: lnv_date_style_default(). */
     LnvUiDateStyle_ *date_style;
     LnvUiDateStyle_ *date_style_next;   /* only between the two steps of setting it */
@@ -976,6 +980,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_calendar_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {

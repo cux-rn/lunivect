@@ -123,6 +123,27 @@
       ]
     },
     {
+      "name": "Calendar",
+      "id": 46,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h.",
+      "properties": [
+        "date",
+        "minDate",
+        "maxDate",
+        "today",
+        "firstDayOfWeek",
+        "showWeekNumbers"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ]
+    },
+    {
       "name": "Canvas",
       "id": 5,
       "base": "Control",
