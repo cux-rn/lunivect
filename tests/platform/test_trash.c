@@ -2,8 +2,8 @@
  * Lunivect - tests: the trash (RFC-0039 section 8.2).
  * SPDX-License-Identifier: MIT
  *
- * Linux: the home of the user is a folder of the test, so nothing gets into the real trash. Windows: further down. trash_faults.c has
- * the guard.
+ * Linux: the home of the user is a folder of the test, so nothing gets into the real trash. Windows and macOS: further down.
+ * trash_faults.c has the guard.
  * Whatever goes wrong, the file must be where it was or in the trash, once.
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -25,6 +25,11 @@
 #  include <sys/stat.h>
 #  include <sys/wait.h>
 #  include <time.h>
+#  include <unistd.h>
+#elif defined(LNV_PLATFORM_MACOS)
+#  include <errno.h>
+#  include <pwd.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #elif defined(_WIN32)
 #  include "../../src/core/os.h"
@@ -891,7 +896,7 @@ static void test_windows(void)
 static void test_public(void)
 {
     LNV_REQUIRE(tw_enter("public"));
-    LNV_CHECK(files_put(tw_in("a"), "doc") && files_put(tw_in("b"), "doc") && files_chdir(tw.work));
+    LNV_REQUIRE(files_put(tw_in("a"), "doc") && files_put(tw_in("b"), "doc") && files_chdir(tw.work));      /* no guard here */
     LNV_CHECK_OK(lnv_move_to_trash("a"));
     LNV_CHECK(tw_take(L"a"));
     LNV_CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
@@ -965,6 +970,15 @@ static void test_refused(void)
     LNV_CHECK_EQ_INT(faulty_trash(tw_in("d ")), LNV_ERR_UNSUPPORTED);
     LNV_CHECK_EQ_INT(faulty_trash(tw_in("e.")), LNV_ERR_UNSUPPORTED);
     LNV_CHECK(files_has(tw_in("d"), "doc") && files_has(tw_in("d."), "x") && files_has(tw_in("d "), "x") && files_has(tw_in("e."), "x") && files_count(tw.work) == 4);
+    /* Also if both are names of one file, and for a folder on the way to it. */
+    LNV_CHECK(files_remove(tw_in("d.")) && files_remove(tw_in("d ")) && files_remove(tw_in("e.")));
+    LNV_CHECK(files_hard_link(tw_in("d"), tw_in("d.")) && files_hard_link(tw_in("d"), tw_in("d ")));
+    LNV_CHECK_EQ_INT(faulty_trash(tw_in("d.")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(faulty_trash(tw_in("d ")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(files_has(tw_in("d"), "doc") && files_remove(tw_in("d.")) && files_remove(tw_in("d ")));
+    LNV_CHECK(files_make_dir(tw_in("f")) && files_make_dir(tw_in("f.")) && files_hard_link(tw_in("d"), tw_in("f/a")) && files_hard_link(tw_in("d"), tw_in("f./a")));
+    LNV_CHECK_EQ_INT(faulty_trash(tw_in("f./a")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(files_exists(tw_in("f/a")) && files_exists(tw_in("f./a")) && files_remove(tw_in("f")) && files_remove(tw_in("f.")) && files_count(tw.work) == 1);
     /* Another program has it. */
     held = files_hold(tw_in("d"));
     LNV_CHECK(held != NULL);
@@ -1132,6 +1146,53 @@ static void test_guard(void)
 
 #endif
 
+#if defined(LNV_PLATFORM_MACOS)
+
+/* The real trash. The names have something random in them, and nothing else in it is looked at or deleted. */
+static FilesFolder tm_folder;
+
+/* "<the folder of the test, or the trash>/<something random>-<name>" */
+static const char *tm_at(bool in_trash, const char *name)
+{
+    static char texts[4][1000];
+    static unsigned next;
+    char *const text = texts[next++ % 4u];
+    const struct passwd *const user = getpwuid(getuid());
+    (void)snprintf(text, sizeof(texts[0]), "%s%s/%s-%s", !in_trash ? tm_folder.path : user != NULL ? user->pw_dir : "", in_trash ? "/.Trash" : "", strrchr(tm_folder.path, '/') + 1, name);
+    return text;
+}
+
+static void test_macos(void)
+{
+    static const char *const names[] = {"a.txt", "d", "link", "broken"};
+    struct stat st;
+    size_t i;
+    LNV_REQUIRE(files_folder_begin(&tm_folder, "trash"));
+    LNV_CHECK(files_put(files_in(&tm_folder, "stays"), "doc"));
+    LNV_CHECK(files_put(tm_at(false, "a.txt"), "doc") && files_make_dir(tm_at(false, "d")) && files_put(tm_at(false, "d/doc"), "doc"));
+    LNV_CHECK(files_symlink(files_in(&tm_folder, "stays"), tm_at(false, "link"), false) && files_symlink("nothing", tm_at(false, "broken"), false));
+    LNV_CHECK_EQ_INT(lnv_move_to_trash(tm_at(false, "none")), LNV_ERR_NOT_FOUND);
+    for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) {
+        const LnvResult r = lnv_move_to_trash(tm_at(false, names[i]));
+        if (r != LNV_OK || files_exists(tm_at(false, names[i]))) lnv_test_failf(__FILE__, __LINE__, "%s: %d", names[i], (int)r);
+    }
+    /* A link goes there itself; what it leads to stays. */
+    LNV_CHECK(files_has(files_in(&tm_folder, "stays"), "doc") && files_count(tm_folder.path) == 1);
+    if (lstat(tm_at(true, "a.txt"), &st) != 0 && (errno == EPERM || errno == EACCES)) {
+        printf("NOTE: this program may not look into the trash; %s and 3 others stay there\n", tm_at(true, "a.txt"));
+    } else {
+        LNV_CHECK(files_has(tm_at(true, "a.txt"), "doc") && files_has(tm_at(true, "d/doc"), "doc"));
+        LNV_CHECK(files_is_link(tm_at(true, "link")) && files_is_link(tm_at(true, "broken")));
+        LNV_CHECK_EQ_INT(lnv_move_to_trash(tm_at(true, "a.txt")), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_move_to_trash(tm_at(true, "d/doc")), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(files_has(tm_at(true, "a.txt"), "doc") && files_has(tm_at(true, "d/doc"), "doc"));
+        for (i = 0u; i < LNV_ARRAY_COUNT(names); ++i) LNV_CHECK(files_remove(tm_at(true, names[i])));
+    }
+    files_folder_end(&tm_folder);
+}
+
+#endif
+
 LNV_TEST_SUITE(platform_trash) = {
     {"platform.trash.args", test_args},
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -1150,6 +1211,8 @@ LNV_TEST_SUITE(platform_trash) = {
     {"platform.trash.ends", test_ends},
     {"platform.trash.others", test_others},
     {"platform.trash.mounted", test_mounted},
+#elif defined(LNV_PLATFORM_MACOS)
+    {"platform.trash.moves", test_macos},
 #elif defined(_WIN32)
     {"platform.trash.guard", test_guard},
     {"platform.trash.moves", test_windows},

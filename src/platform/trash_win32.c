@@ -154,6 +154,16 @@ static bool trash_is_off_(const wchar_t *os)
            trash_is_set_(HKEY_LOCAL_MACHINE, policies, L"NoRecycleFiles");
 }
 
+/* The shell reads "a." and "a " as "a". trash_is_same_ does not see it if both are names of one file. */
+static bool trash_is_cut_(const wchar_t *os)
+{
+    size_t i;
+    for (i = 1u; os[i - 1u] != 0; ++i) {
+        if ((os[i] == L'\\' || os[i] == 0) && (os[i - 1u] == L'.' || os[i - 1u] == L' ')) return true;
+    }
+    return false;
+}
+
 LnvResult lnv_trash_(const char *path)
 {
     wchar_t os[LNV_OS_PATH_CHARS_];
@@ -163,7 +173,7 @@ LnvResult lnv_trash_(const char *path)
     job.info = lnv_file_info_default();
     if (r == LNV_OK) r = lnv_fs_stat(path, 0u, &job.info);
     if (r != LNV_OK) return r;
-    if (trash_is_off_(os)) return LNV_ERR_UNSUPPORTED;
+    if (trash_is_cut_(os) || trash_is_off_(os)) return LNV_ERR_UNSUPPORTED;
     job.path = os;
     if (wcsncmp(os, L"\\\\?\\UNC\\", 8u) == 0) {
         os[6] = L'\\';          /* "\\server\share\a" */

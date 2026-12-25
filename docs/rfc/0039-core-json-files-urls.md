@@ -1407,9 +1407,11 @@ lnv_strbuf_destroy(&path);
 /**
  * Move a file, a link (not what it leads to) or a folder with everything in it to the trash of the user. Never deletes for
  * good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
- * application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash the user would
- * never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a user who has turned
- * the recycle bin off; a path of more than 259 characters; a name in it that ends with '.' or ' '.
+ * application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash
+ * the user would never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a
+ * user who has turned the recycle bin off; a path of more than 259 characters; a name in it that ends with '.' or ' '.
+ * Linux: only what the trash itself lists counts as in it already. A file in a folder that is there is taken out of that
+ * folder, and without the records in the folder "info" the user cannot restore anything: do not pass paths in there.
  * Shows no dialog. Windows: Explorer cannot undo it, but the user can restore the file from the recycle bin.
  * @thread any-thread (blocks)
  * @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (another program uses it, or
@@ -1440,7 +1442,7 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 
   用户设了“不将文件移到回收站”时 `RecycleItem` 怎样做，没有核实，预计是 `COPYENGINE_E_RECYCLE_FORCE_NUKE`。按最坏的情况写：动手前先查这个卷的设置（注册表 `Explorer\BitBucket\Volume\{卷}` 的 `NukeOnDelete`，策略 `NoRecycleFiles`），设了就返回 `LNV_ERR_UNSUPPORTED`；查不出是哪个卷时（网络盘）也这样。有一个用例真的改这项设置，只在 GitHub 的 CI 机器上跑。
 
-  外壳把 `d.`、`d `（末尾是空格）当成 `d`，会移走另一个文件；所以先用 §4.3 的文件号核对外壳找到的是不是同一个，不是就返回 `LNV_ERR_UNSUPPORTED`。
+  外壳把 `d.`、`d `（末尾是空格）当成 `d`，会移走另一个文件；所以路径里任何一段以 `.` 或空格结尾就返回 `LNV_ERR_UNSUPPORTED`；再用 §4.3 的文件号核对外壳找到的是不是同一个（`CON`、`NUL` 靠它）。只核对文件号不够：两个名字是同一个文件的硬链接时，文件号相同，会移走另一个名字。
 - **macOS**：[`NSFileManager trashItemAtURL:`](https://developer.apple.com/documentation/foundation/filemanager/trashitem(at:resultingitemurl:))，用 C 调 Objective-C 运行时，没有在 macOS 上测试。iOS 不调用它，返回 `LNV_ERR_UNSUPPORTED`。
 - **Linux**：[freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)：先独占新建 `.trashinfo`，再改名移入。和家目录在同一个卷上的文件用 `$XDG_DATA_HOME/Trash`；它用不了（比如没有写权限）就返回 `LNV_ERR_UNSUPPORTED`，不改去根目录建一个。别的卷用该卷顶层的 `.Trash/$uid`（检查不是链接、有粘滞位）或 `.Trash-$uid`，都不行就返回 `LNV_ERR_UNSUPPORTED`，不跨卷复制。改名不成就删掉 `.trashinfo`。突然断电可能丢掉刚写的 `.trashinfo`，文件仍在回收站的 `files` 里，所以不为它落盘。规范里的 `directorysizes` 是可有可无的缓存，不写。
 - **Flatpak 和 Snap**（有 `/.flatpak-info`，或设了环境变量 `SNAP`）：返回 `LNV_ERR_UNSUPPORTED`。沙箱的 `XDG_DATA_HOME` 是应用私有的，文件会进到用户看不见的回收站。要改走桌面门户（`org.freedesktop.portal.Trash`），见 KI-2056。
