@@ -622,6 +622,8 @@ bool lnv_uitouch_move_(LnvUi *ui, LnvUiPointerTrack_ *tr, const LnvEvent *ev)
     const float dist = sqrtf(d.x * d.x + d.y * d.y);
     if (!isfinite(dist)) return true;
     lnv_uitouch_sample_(t, ev->timestamp_ns, pt);
+    /* Something is dragged by now, with another finger or the mouse: that scrolls at the edges, and only that. */
+    if (t->mode == LNV_UITOUCH_PANS_ && ui->drag != NULL && ui->drag->has_pointer) lnv_uitouch_drop_(ui, t);
     if (t->mode == LNV_UITOUCH_PANS_ || t->mode == LNV_UITOUCH_SPENT_) {
         tr->last_pos = pt;
         if (t->mode == LNV_UITOUCH_PANS_) lnv_uitouch_pan_(ui, t, was, pt);

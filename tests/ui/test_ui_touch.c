@@ -3183,6 +3183,196 @@ static void test_touch_drag_and_drop(void)
     tt_close_();
 }
 
+/* One finger scrolls when another one lifts something: from then on only the drag moves anything. */
+static void test_touch_drag_ends_other_pans(void)
+{
+    LnvNode page, view, item;
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(tt_.ui, NULL));
+    page = tt_node_(LNV_WIDGET_STACK, lnv_ui_root(tt_.ui), 400.0f, 300.0f);
+    view = tt_view_(page, 200.0f, 200.0f, 200.0f, 1000.0f, NULL);
+    item = tt_small_(LNV_WIDGET_PANEL, page, 250.0f, 50.0f, 100.0f, 100.0f);
+    LNV_CHECK_OK(lnv_node_on(tt_.ui, item, LNV_UI_EVENT_DRAG_PREPARE, 0u, tt_start_drag_, NULL, NULL));
+    tt_frame_(0);
+    tt_drag_(1u, lnv_vec2(100.0f, 100.0f), lnv_vec2(100.0f, 158.0f), 2, 10 * TT_MS); /* 50 beyond the start */
+    LNV_CHECK(lnv_uiscroll_over_(tt_.ui, view).y < -20.0f);
+    tt_do_(TT_DOWN, 2u, 300.0f, 100.0f, 10 * TT_MS);
+    tt_frame_(500 * TT_MS);
+    LNV_REQUIRE(tt_.ui->drag->has_pointer);
+    tt_do_(TT_MOVE, 1u, 100.0f, 40.0f, 10 * TT_MS); /* that would have scrolled by 60 */
+    (void)tt_settle_();
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    LNV_CHECK_NEAR(lnv_uiscroll_over_(tt_.ui, view).y, 0.0f, 0.0f); /* and it has gone back */
+    tt_do_(TT_UP, 2u, 300.0f, 100.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 100.0f, 20.0f, 10 * TT_MS); /* nor does it go on after that */
+    tt_do_(TT_UP, 1u, 100.0f, 20.0f, 10 * TT_MS);
+    (void)tt_settle_();
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    tt_drag_(1u, lnv_vec2(100.0f, 150.0f), lnv_vec2(100.0f, 122.0f), 2, 10 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(view).y, 20.0f, 0.01f);
+    tt_close_();
+}
+
+/* canReorder: a finger that rests lifts a row. One that moves before that scrolls, and so does one that has stopped a glide. */
+static void test_touch_reorder_rows(void)
+{
+    static LnvTreeModelVtbl vtbl;
+    static LnvTreeModel model;
+    LnvTreeViewDelegate del = lnv_tree_view_delegate_default();
+    LnvNode tree;
+    float at, last;
+    int i;
+    LNV_REQUIRE(tt_open_(400.0f, 400.0f));
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(tt_.ui, NULL));
+    vtbl.size = (uint32_t)sizeof(vtbl);
+    vtbl.child_count = tt_tree_child_count_;
+    vtbl.child_id = tt_tree_child_id_;
+    vtbl.has_children = tt_tree_has_children_;
+    model.vtbl = &vtbl;
+    del.create_item = tt_row_create_;
+    del.bind_item = tt_tree_bind_;
+    tree = tt_node_(LNV_WIDGET_TREE_VIEW, lnv_ui_root(tt_.ui), 300.0f, 300.0f);
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(tt_.ui, tree, &del));
+    LNV_CHECK_OK(lnv_tree_view_set_model(tt_.ui, tree, &model));
+    LNV_CHECK_OK(lnv_node_set_bool(tt_.ui, tree, LNV_PROP_CAN_REORDER, true));
+    tt_listen_(tree, LNV_UI_EVENT_DROP);
+    tt_frame_(0);
+    tt_frame_(TT_FRAME_60);
+
+    tt_drag_(1u, lnv_vec2(150.0f, 200.0f), lnv_vec2(150.0f, 172.0f), 2, 10 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(tree).y, 20.0f, 0.01f);
+    tt_frame_(600 * TT_MS); /* resting now does not lift anything */
+    LNV_CHECK(!tt_.ui->drag->has_pointer);
+    tt_do_(TT_UP, 1u, 150.0f, 172.0f, 10 * TT_MS);
+    (void)tt_settle_();
+
+    tt_drag_(1u, lnv_vec2(150.0f, 280.0f), lnv_vec2(150.0f, 200.0f), 4, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 150.0f, 200.0f, 0);
+    tt_frame_(TT_FRAME_60);
+    tt_frame_(TT_FRAME_60);
+    LNV_CHECK(lnv_uiscroll_glides_(tt_.ui, tree));
+    tt_do_(TT_DOWN, 1u, 150.0f, 200.0f, TT_MS);
+    at = tt_at_(tree).y;
+    tt_frame_(600 * TT_MS);
+    LNV_CHECK(!tt_.ui->drag->has_pointer);
+    LNV_CHECK_NEAR(tt_at_(tree).y, at, 0.0f);
+    tt_do_(TT_UP, 1u, 150.0f, 200.0f, 10 * TT_MS);
+    (void)tt_settle_();
+
+    LNV_CHECK_OK(lnv_node_set(tt_.ui, tree, LNV_PROP_SCROLL_OFFSET,
+                              &(LnvValue){.type = LNV_VALUE_POINT, .u.vec2 = {0.0f, 2300.0f}}));
+    tt_frame_(TT_FRAME_60);
+    tt_do_(TT_DOWN, 1u, 150.0f, 150.0f, 10 * TT_MS);
+    tt_frame_(500 * TT_MS);
+    LNV_REQUIRE(tt_.ui->drag->has_pointer);
+    LNV_CHECK_EQ_U64(tt_.ui->drag->rows_of.id, tree.id);
+    LNV_CHECK_NEAR(tt_at_(tree).y, 2300.0f, 0.0f);
+    /* At the lower edge it scrolls, up to the end and not beyond that. */
+    tt_do_(TT_MOVE, 1u, 150.0f, 296.0f, 10 * TT_MS);
+    last = tt_at_(tree).y;
+    for (i = 0; i < 1200; ++i) {
+        tt_frame_(TT_FRAME_60);
+        at = tt_at_(tree).y;
+        LNV_CHECK(at >= last);
+        LNV_CHECK_NEAR(lnv_uiscroll_over_(tt_.ui, tree).y, 0.0f, 0.0f);
+        last = at;
+    }
+    LNV_CHECK(last > 2400.0f && last < 2700.0f); /* 100 rows of 28 */
+    LNV_CHECK_EQ_INT(tt_settle_(), 0);
+    tt_do_(TT_MOVE, 1u, 150.0f, 150.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_.heard, 0u);
+    tt_do_(TT_UP, 1u, 150.0f, 150.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_DROP), 1u);
+    (void)tt_settle_();
+    LNV_CHECK_NEAR(tt_at_(tree).y, last, 0.0f);
+    LNV_CHECK_OK(lnv_tree_view_set_model(tt_.ui, tree, NULL));
+    tt_close_();
+}
+
+/* The same for tabs, on a page that scrolls. */
+static void test_touch_reorder_tabs(void)
+{
+    LnvNode view, content, tabs;
+    LnvRect r, closing;
+    LnvValue v;
+    int turn;
+    uint32_t i;
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(tt_.ui, NULL));
+    view = tt_view_(lnv_ui_root(tt_.ui), 400.0f, 300.0f, 400.0f, 1000.0f, &content);
+    tabs = tt_node_(LNV_WIDGET_TAB_VIEW, content, 300.0f, 200.0f);
+    for (i = 0u; i < 4u; ++i) {
+        LnvNode page = tt_node_(LNV_WIDGET_PANEL, tabs, -1.0f, -1.0f);
+        LNV_CHECK_OK(lnv_node_set_string(tt_.ui, page, LNV_PROP_TAB_VIEW_TITLE, "Page"));
+        LNV_CHECK_OK(lnv_node_set_bool(tt_.ui, page, LNV_PROP_TAB_VIEW_CLOSABLE, true));
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(tt_.ui, tabs, LNV_PROP_CAN_REORDER, true));
+    tt_listen_(tabs, LNV_UI_EVENT_TAB_CHANGE);
+    tt_listen_(tabs, LNV_UI_EVENT_TAB_CLOSE_REQUESTED);
+    tt_listen_(tabs, LNV_UI_EVENT_DROP);
+    tt_frame_(0);
+    tt_frame_(TT_FRAME_60);
+    LNV_REQUIRE(lnv_wtab_tab_rects_for_test_(tt_.ui, tabs, 2u, NULL, &closing) && closing.w > 0.0f);
+
+    for (turn = 0; turn < 2; ++turn) { /* the second time the TabView is told of the press at once */
+        float was = tt_at_(view).y;
+        const LnvVec2 at = lnv_vec2(closing.x + closing.w * 0.5f, closing.y + closing.h * 0.5f - was);
+        if (turn == 1) {
+            tt_listen_(tabs, LNV_UI_EVENT_POINTER_DOWN);
+            tt_listen_(tabs, LNV_UI_EVENT_POINTER_CANCEL);
+        }
+        tt_.heard = 0u;
+        tt_drag_(1u, at, lnv_vec2(at.x, at.y - 13.0f), 2, 10 * TT_MS);
+        LNV_CHECK_NEAR(tt_at_(view).y, was + 5.0f, 0.01f);
+        tt_do_(TT_UP, 1u, at.x, at.y - 13.0f, 200 * TT_MS);
+        (void)tt_settle_();
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_TAB_CLOSE_REQUESTED), 0u);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_CANCEL), (uint32_t)turn);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_DROP), 0u);
+        LNV_CHECK_OK(lnv_node_get(tt_.ui, tabs, LNV_PROP_SELECTED_INDEX, &v));
+        LNV_CHECK_EQ_INT(v.u.i, 0);
+    }
+    tt_close_();
+
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(tt_.ui, NULL));
+    view = tt_view_(lnv_ui_root(tt_.ui), 400.0f, 300.0f, 400.0f, 1000.0f, &content);
+    tabs = tt_node_(LNV_WIDGET_TAB_VIEW, content, 150.0f, 200.0f); /* there is no room for all of them */
+    for (i = 0u; i < 12u; ++i) {
+        LnvNode page = tt_node_(LNV_WIDGET_PANEL, tabs, -1.0f, -1.0f);
+        LNV_CHECK_OK(lnv_node_set_string(tt_.ui, page, LNV_PROP_TAB_VIEW_TITLE, "Page"));
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(tt_.ui, tabs, LNV_PROP_CAN_REORDER, true));
+    tt_listen_(tabs, LNV_UI_EVENT_DROP);
+    tt_listen_(tabs, LNV_UI_EVENT_TAB_CHANGE);
+    tt_frame_(0);
+    tt_frame_(TT_FRAME_60);
+    LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 1u, &r));
+    /* To the side, before it has rested: neither the page nor the bar goes there, and the tab stays where it is. */
+    tt_drag_(1u, lnv_vec2(r.x + r.w * 0.5f, r.y + 10.0f), lnv_vec2(r.x + r.w * 0.5f + 40.0f, r.y + 10.0f), 2, 10 * TT_MS);
+    LNV_CHECK(!tt_.ui->drag->has_pointer);
+    tt_do_(TT_UP, 1u, r.x + r.w * 0.5f + 40.0f, r.y + 10.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_DROP), 0u);
+    LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 1u, &r));
+    tt_.heard = 0u;
+    tt_do_(TT_DOWN, 1u, r.x + r.w * 0.5f, r.y + 10.0f, 10 * TT_MS);
+    tt_frame_(500 * TT_MS);
+    LNV_REQUIRE(tt_.ui->drag->has_pointer);
+    LNV_CHECK_EQ_U64(tt_.ui->drag->rows_of.id, tabs.id);
+    /* At the end of the bar that scrolls, and the page does not. */
+    tt_do_(TT_MOVE, 1u, 148.0f, r.y + 10.0f, 10 * TT_MS);
+    for (i = 0u; i < 600u; ++i) tt_frame_(TT_FRAME_60);
+    LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 11u, &closing));
+    LNV_CHECK(closing.x + closing.w <= 151.0f); /* the last one has come into view */
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    LNV_CHECK_EQ_INT(tt_settle_(), 0);
+    tt_do_(TT_UP, 1u, 148.0f, r.y + 10.0f, 10 * TT_MS);
+    LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_DROP), 1u);
+    (void)tt_settle_();
+    LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
+    tt_close_();
+}
+
 /* The keyboard is open, and the user looks at another part of the form: the field below it may stay there. */
 static void test_touch_with_the_keyboard_open(void)
 {
@@ -3324,6 +3514,9 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.tabs_and_docks", test_touch_tabs_and_docks},
     {"ui.touch.second_viewport", test_touch_second_viewport},
     {"ui.touch.drag_and_drop", test_touch_drag_and_drop},
+    {"ui.touch.drag_ends_other_pans", test_touch_drag_ends_other_pans},
+    {"ui.touch.reorder_rows", test_touch_reorder_rows},
+    {"ui.touch.reorder_tabs", test_touch_reorder_tabs},
     {"ui.touch.with_the_keyboard_open", test_touch_with_the_keyboard_open},
     {"ui.touch.with_the_tree_moved", test_touch_with_the_tree_moved},
     {"ui.touch.event_names", test_touch_event_names},
