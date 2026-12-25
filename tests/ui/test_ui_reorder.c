@@ -4462,6 +4462,8 @@ static void test_said_where_they_went(void)
 
 /* onDragPrepare and onDragOver have the numbers of the model as well, which handlers use for looking into their arrays. The place is
  * the one that the user has seen, and goes along with its row; in the next frame there is another row below the pointer. */
+static void rl_do_update_last(RlUi *f) { rl_change(&f->model, LNV_LIST_CHANGE_UPDATE, 5u, 1u, 0u); }
+
 static void test_numbers_of_the_model(void)
 {
     RlUi f;
@@ -4479,6 +4481,14 @@ static void test_numbers_of_the_model(void)
     rl_up(&f, rl_at(&f, 4u, 0.9f));
     RL_EXPECT(&f, "over(5 move '' 3) drop(5 move '' 3) finish(move 4)");
     RL_ORDER(&f, "40 40 0 2 1 3 4 5");
+    rl_close(&f);
+    /* A change that leaves the numbers as they are is waiting: the place has its key all the same. */
+    if (!rl_open(&f, RL_LIST, 6u)) return;
+    rl_lift(&f, 1u);
+    rl_fall_behind(&f, 5u, rl_do_update_last);
+    rl_to(&f, rl_at(&f, 3u, 0.9f));
+    LNV_CHECK_EQ_U64(f.place.index, 4u);
+    LNV_CHECK_EQ_U64(f.place.key, 1004u);
     rl_close(&f);
 }
 
