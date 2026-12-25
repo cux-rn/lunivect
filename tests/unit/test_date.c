@@ -4,6 +4,10 @@
  *
  * The reference counts days one by one and knows nothing but the lengths of the months.
  */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1 /* localtime_r */
+#endif
+
 #include "lnv_test.h"
 
 #include "lunivect/core.h"
@@ -394,6 +398,15 @@ static void test_date_exact_buffers(void)
     }
 }
 
+static bool dt_local(const time_t *t, struct tm *out)
+{
+#if defined(_WIN32)
+    return localtime_s(out, t) == 0;
+#else
+    return localtime_r(t, out) != NULL;
+#endif
+}
+
 /* The clock of the C library, read before and after. */
 static void test_date_now(void)
 {
@@ -405,10 +418,10 @@ static void test_date_now(void)
         memset(&now, 0, sizeof(now));
         for (i = 0; i < 2; ++i) {
             const time_t t = time(NULL);
-            const struct tm *tm = localtime(&t);
-            LNV_REQUIRE(tm != NULL);
-            bounds[i] = dt_full(tm->tm_year + 1900, (uint32_t)tm->tm_mon + 1u, (uint32_t)tm->tm_mday, (uint32_t)tm->tm_hour,
-                                (uint32_t)tm->tm_min, tm->tm_sec > 59 ? 59u : (uint32_t)tm->tm_sec);
+            struct tm tm;
+            LNV_REQUIRE(dt_local(&t, &tm));
+            bounds[i] = dt_full(tm.tm_year + 1900, (uint32_t)tm.tm_mon + 1u, (uint32_t)tm.tm_mday, (uint32_t)tm.tm_hour,
+                                (uint32_t)tm.tm_min, tm.tm_sec > 59 ? 59u : (uint32_t)tm.tm_sec);
             if (i == 0) LNV_REQUIRE(lnv_date_time_now(&now) == LNV_OK);
         }
         LNV_CHECK(lnv_date_is_valid(now.date) && lnv_time_is_valid(now.time));
