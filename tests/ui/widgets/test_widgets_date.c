@@ -2216,20 +2216,24 @@ static void test_picker_pointer_while_typing(void)
 /* What is missing comes from the clock, and from the day that the program calls today if there is one. */
 static void test_picker_begins_with_now(void)
 {
-    static const struct { const DwStyle *style; uint32_t parts; bool given; const char *script, *want; } cases[] = {
-        {&dw_english, DW_T, false, "5^", "17:45:30"},   /* the hour is typed, the rest and "PM" are from the clock */
-        {&dw_english, DW_T, false, "^", "15:45:30"},
-        {&dw_german, DW_D, false, "^", "2031-05-06"},
-        {&dw_german, DW_D, true, "^", "2026-12-25"},
-        {&dw_german, DW_B, false, "7^", "2031-05-07T15:45:30"},
-        {&dw_german, DW_B, true, "^", "2026-12-25T15:45:30"},
+    static const struct { const DwStyle *style; uint32_t parts, hour; bool given; const char *script, *want; } cases[] = {
+        {&dw_english, DW_T, 15u, false, "5^", "17:45:30"},   /* the hour is typed, the rest and "PM" are from the clock */
+        {&dw_english, DW_T, 12u, false, "5^", "17:45:30"},
+        {&dw_english, DW_T, 11u, false, "5^", "05:45:30"},
+        {&dw_english, DW_T, 15u, false, "^", "15:45:30"},
+        {&dw_english, DW_T, 15u, false, ">>>a<<<^", "03:45:30"},   /* only "AM" is typed */
+        {&dw_english, DW_T, 3u, false, ">>>p<<<^", "15:45:30"},
+        {&dw_german, DW_D, 15u, false, "^", "2031-05-06"},
+        {&dw_german, DW_D, 15u, true, "^", "2026-12-25"},
+        {&dw_german, DW_B, 15u, false, "7^", "2031-05-07T15:45:30"},
+        {&dw_german, DW_B, 15u, true, "^", "2026-12-25T15:45:30"},
     };
     size_t i;
     for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         DwUi f;
         LnvNode box = {0u}, parent;
         if (!dw_open_picker(&f, cases[i].style, cases[i].parts, "")) return;
-        dw_set_clock(2031, 5u, 6u, 15u, 45u);
+        dw_set_clock(2031, 5u, 6u, cases[i].hour, 45u);
         dw_clock.time.second = 30u;
         parent = lnv_ui_get_node_(f.ui, f.node)->parent;
         LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_DATE_TIME_PICKER, &box));   /* one that has never had a `today` */
