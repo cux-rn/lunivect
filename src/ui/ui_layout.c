@@ -1037,7 +1037,7 @@ static bool lnv_lay_grid_has_(const LnvUiGridTrackCalc_ *tracks, uint32_t start,
 }
 
 /* What is in a cell needs `desired`: the open tracks under it grow. Not beside a track that shares what is left, which has
- * the room (as in WPF). */
+ * the room (as in WPF), up to its largest size. */
 static void lnv_lay_grid_distribute_span_(LnvUiGridTrackCalc_ *tracks, uint32_t start, uint32_t span, float gap,
                                           float desired)
 {
@@ -1045,8 +1045,12 @@ static void lnv_lay_grid_distribute_span_(LnvUiGridTrackCalc_ *tracks, uint32_t 
     uint32_t open_cnt = 0u, i;
     for (i = start; i < start + span; ++i) {
         cur += tracks[i].size;
-        if (tracks[i].open && tracks[i].size < tracks[i].spec.max_size) open_cnt++;
-        else if (tracks[i].is_star && !tracks[i].open) return;
+        if (tracks[i].open && tracks[i].size < tracks[i].spec.max_size) {
+            open_cnt++;
+        } else if (tracks[i].is_star && !tracks[i].open) {
+            if (!isfinite(tracks[i].spec.max_size)) return;
+            cur += tracks[i].spec.max_size - tracks[i].size;
+        }
     }
     while (desired > cur && open_cnt > 0u) {
         const float add = (desired - cur) / (float)open_cnt;
