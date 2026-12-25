@@ -1452,6 +1452,7 @@ static void test_picker_typing(void)
         {&dw_german, DW_D, "2026-12-25", "05B.", "05._.[2026]", "2026-12-05", 1u, 0u},
         {&dw_german, DW_D, "2026-12-25", "32", "[2].12.2026", "2026-12-25", 0u, 0u},
         {&dw_german, DW_D, "2026-12-25", "3.", "03.[12].2026", "2026-12-03", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "05^.", "05.01.[2026]", "2026-01-05", 2u, 1u},      /* the dot belongs to the month */
         {&dw_german, DW_D, "2026-12-25", "5/3-2027", "05.03.[2027]", "2027-03-05", 3u, 0u},
         {&dw_german, DW_D, "2026-12-25", "x,", "[25].12.2026", "2026-12-25", 0u, 0u},
         /* years with two digits are at most 20 years ahead */
@@ -1501,6 +1502,7 @@ static void test_picker_typing(void)
         {&dw_english, DW_T, "02:30", "p\n", "[2]:30 PM", "14:30", 1u, 1u},
         {&dw_english, DW_T, "14:30", "5a", "5:[30] AM", "05:30", 2u, 0u},
         {&dw_english, DW_T, "14:30", ">>9", "2:30 [PM]", "14:30", 0u, 0u},
+        {&dw_english, DW_T, "14:30", ">>x", "2:30 [PM]", "14:30", 0u, 0u},
         {&dw_english, DW_T, "", "1130p", "11:30 [PM]", "23:30", 1u, 0u},
         {&dw_korean, DW_T, "14:30", "a", "[\xEC\x98\xA4\xEC\xA0\x84] 2:30", "02:30", 1u, 0u},
         {&dw_korean, DW_T, "14:30", "\xEC\x98\xA4", "[\xEC\x98\xA4\xED\x9B\x84] 2:30", "14:30", 0u, 0u},   /* both begin with it */
@@ -1872,6 +1874,8 @@ static void test_picker_popup_date(void)
     LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 9u)).base.states & LNV_SEM_STATE_DISABLED) == 0u);
     LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, "2026-12-08"));
     LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_FIRST_DAY_OF_WEEK, LNV_PROP_FIRST_DAY_OF_WEEK_WEDNESDAY));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT(dw_info(&f, cal, dw_day(2026, 12u, 2u)).col_index, 1);
     LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_WEEK_NUMBERS, true));
     LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_TODAY, "2026-12-06"));
     dw_step(&f, LNV_NS_PER_MS);
@@ -2264,6 +2268,13 @@ static void test_picker_text_input(void)
     LNV_CHECK(h.cfg.caret_dip.x > day_x);
     dw_do(&f, "\t");
     LNV_CHECK(!h.cfg.enabled);
+    {   /* it has no focus now, and asks for nothing when its value changes */
+        const uint32_t calls = h.calls;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-01-02"));
+        dw_step(&f, LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(h.calls, calls);
+        LNV_CHECK(!h.cfg.enabled);
+    }
     dw_close(&f);
 }
 
@@ -2429,6 +2440,9 @@ static void test_picker_semantics(void)
     LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);
     v.u.str.len = 0u;
     LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);   /* allowEmpty is false */
+    v.u.str.ptr = NULL;
+    v.u.str.len = 1u;
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);
     DW_CHECK_BOX("2026-07-08", false, 2u, 2u);
 
     /* While the popup is open the user has not finished, whoever makes the value. */
@@ -2447,7 +2461,9 @@ static void test_picker_semantics(void)
     dw_step(&f, LNV_NS_PER_MS);
     LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, id, &si));
     LNV_CHECK_EQ_INT(si.base.actions & (LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE), 0);
+    memset(ids, 0, sizeof(ids));
     LNV_CHECK_EQ_INT(lnv_ui_semantic_children_ex(f.ui, id, ids, 4u), 2);
+    LNV_CHECK(ids[0].node.id == f.node.id && ids[0].sub_id == 1u && ids[1].node.id == f.node.id && ids[1].sub_id == 2u);
     LNV_CHECK_EQ_INT(dw_info(&f, f.node, 1u).base.role, LNV_ROLE_BUTTON);
     LNV_CHECK(dw_info(&f, f.node, 1u).base.name[0] != '\0' && strcmp(dw_info(&f, f.node, 1u).base.name, dw_info(&f, f.node, 2u).base.name) != 0);
     LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.node, 2u), LNV_SEM_ACTION_CLICK, NULL));
