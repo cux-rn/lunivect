@@ -1034,6 +1034,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_effects.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
+        ui/test_ui_reorder_tabs.c
         ui/test_ui_reorder_tree.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c

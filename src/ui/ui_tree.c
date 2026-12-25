@@ -1386,6 +1386,14 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     r = lnv_uitree_check_insert_(ui, parent, child, before, &pn, &cn, &bn, &noop);
     if (r != LNV_OK || noop) return r;
 
+    if (cn->parent.id == parent.id && pn->widget_id == LNV_WIDGET_TAB_VIEW && pn->widget_state != NULL) {
+        ui->callback_depth++;
+        lnv_w_tab_view_move_page_(ui, parent, child, before);
+        ui->callback_depth--;
+        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(parent));
+        lnv_ui_flush_deferred_destroys_(ui);
+        return LNV_OK;
+    }
     if (cn->parent.id != 0u) {
         /* Unlinking may notify a TabView and move focus out of `child`: user code that may destroy or move any
            of the three nodes. Hold callback_depth so nothing is reclaimed, then validate again from the handles

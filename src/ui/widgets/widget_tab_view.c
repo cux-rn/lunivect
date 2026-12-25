@@ -206,6 +206,8 @@ static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t ac
     }
 }
 
+static void lnv_wtab_selected_(LnvUi *ui, LnvNode tab_h, int32_t old_idx, int32_t new_idx, bool emit_event);
+
 static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bool emit_event)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
@@ -229,7 +231,14 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     st = (LnvUiTabViewState_ *)n->widget_state;
     if (st == NULL) return;
     st->suppressing_change = false;
-    st->last_selected = new_idx;
+    lnv_wtab_selected_(ui, tab_h, old_idx, new_idx, emit_event);
+}
+
+/* The page at `new_idx` is in view now, and selectedIndex says so. */
+static void lnv_wtab_selected_(LnvUi *ui, LnvNode tab_h, int32_t old_idx, int32_t new_idx, bool emit_event)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
+    ((LnvUiTabViewState_ *)n->widget_state)->last_selected = new_idx;
     lnv_wtab_sync_child_visibility_(ui, tab_h, new_idx);
     lnv_ui_mark_node_dirty_handle_(ui, tab_h,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
@@ -317,6 +326,47 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
     } else {
         lnv_wtab_sync_child_visibility_(ui, tab_node->self_handle, next_sel);
     }
+}
+
+/* Which child `page` is; -1: none. */
+static int32_t lnv_wtab_index_of_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode page)
+{
+    LnvNode ch = n->first_child;
+    int32_t i = 0;
+    while (ch.id != 0u && ch.id != page.id) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) return -1;
+        ch = cn->next_sibling;
+        i++;
+    }
+    return ch.id != 0u ? i : -1;
+}
+
+/* The page in view stays in view, and nothing in it hears of this. Only when all pages are in their places does selectedIndex follow,
+ * once; what a binding makes of that counts. */
+void lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
+    LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)n->widget_state;
+    const int32_t old_idx = lnv_wtab_effective_selected_(ui, n);
+    const LnvUiNode_ *in_view = old_idx >= 0 ? lnv_wtab_child_at_(ui, n, (uint32_t)old_idx) : NULL;
+    int32_t now;
+    st->last_selected = old_idx;
+    st->hovered_tab = st->hovered_close = -1; /* they are other tabs now */
+    st->pressed_tab = st->pressed_close = -1;
+    lnv_uitree_move_child_before_(ui, tab_view, page, before);
+    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    if (in_view == NULL) return;
+    now = lnv_wtab_index_of_(ui, n, in_view->self_handle);
+    if (now == old_idx && lnv_wtab_effective_selected_(ui, n) == now) return;
+    st->suppressing_change = true;
+    (void)lnv_node_set_int(ui, tab_view, LNV_PROP_SELECTED_INDEX, now); /* runs code of the application */
+    n = lnv_ui_get_node_(ui, tab_view);
+    st = n != NULL ? (LnvUiTabViewState_ *)n->widget_state : NULL;
+    if (st == NULL) return;
+    st->suppressing_change = false;
+    /* `last_selected`: if the pages have moved once more in there, that has been told already. */
+    lnv_wtab_selected_(ui, tab_view, st->last_selected, lnv_wtab_effective_selected_(ui, n), true);
 }
 
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg)
