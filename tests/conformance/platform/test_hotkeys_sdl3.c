@@ -111,7 +111,7 @@ static uint32_t wait_hotkey(Hx *f, int ms)
 #endif
 
 #if !defined(__ANDROID__) && !(defined(__APPLE__) && !defined(LNV_PLATFORM_MACOS))
-/* A program that waits must wake up: the system sends SDL nothing for a hotkey. Call it when one has been pressed. */
+/* A program with a window that waits must wake up, although SDL has no event for a hotkey. Call it when one has been pressed. */
 static void check_wakes(Hx *f, uint32_t id)
 {
     const int64_t begin = lnv_time_now_ns();
@@ -414,9 +414,6 @@ static void test_x11_press(void)
     for (i = 1; i <= 4; ++i) LNV_CHECK_EQ_INT(state_of(&f, (uint32_t)i), LNV_OK);
     SDL_free(SDL_GetWindows(&count));
     LNV_CHECK_EQ_INT(count, 0);                            /* a program without a window can have hotkeys */
-    while (wait_hotkey(&f, 100) != 0u) {}
-    user_tap(&u, XK_F9);
-    check_wakes(&f, 1u);
     user_tap(&u, XK_F9);
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 3000), 1);
     user_chord(&u, XK_CTRL, XK_ALT, 'k');
@@ -446,7 +443,7 @@ static void test_x11_press(void)
 /* The server repeats a key that is held. It counts once, also if Ctrl and Alt are let go first. */
 static void test_x11_hold(void)
 {
-    const LnvHotkey h = hk(5u, 'k', CA, "a");
+    LnvHotkey h = hk(5u, 'k', CA, "a");
     LnvPlatformWindowDesc wd;
     LnvPlatformWindow *window = NULL;
     SDL_Window **list;
@@ -481,6 +478,11 @@ static void test_x11_hold(void)
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
     LNV_CHECK(SDL_SetWindowKeyboardGrab(list[0], false));
     SDL_free(list);
+    h = hk(6u, F(9), 0u, "b");                             /* without Ctrl and Alt, which the window sees */
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &h, 1u));
+    while (wait_hotkey(&f, 100) != 0u) {}
+    user_tap(&u, XK_F9);
+    check_wakes(&f, 6u);
     lnv_platform_window_destroy(window);
     x11_close(&f, &u);
 }
@@ -488,6 +490,7 @@ static void test_x11_hold(void)
 static void test_x11_of_others(void)
 {
     LnvHotkey list[3];
+    LnvX11ErrorHandlerFn_ before;
     User u;
     Hx f;
     if (!x11_open(&f, &u)) return;
@@ -496,7 +499,9 @@ static void test_x11_of_others(void)
     list[2] = hk(3u, 'm', CA, "c");
     LNV_CHECK(user_grab(&u, 'j', 0x0Cu));
     LNV_CHECK(user_grab(&u, 'l', 0x0Cu | 0x10u));          /* only while Num Lock is on */
+    before = u.on_error(on_x_error);
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 3u));
+    LNV_CHECK(u.on_error(before) == on_x_error);           /* the program may have its own */
     LNV_CHECK(state_of(&f, 1u) == LNV_ERR_ALREADY_EXISTS && state_of(&f, 2u) == LNV_ERR_ALREADY_EXISTS && state_of(&f, 3u) == LNV_OK);
     LNV_CHECK(!free_for_others(&u, 'm', 0x0Cu));
     user_ungrab(&u, 'j', 0x0Cu);
