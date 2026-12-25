@@ -1241,11 +1241,6 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                             bool align_right =
                                 (align == LNV_TEXT_ALIGN_RIGHT) ||
                                 (!is_rtl && align == LNV_TEXT_ALIGN_END);
-                            if (is_rtl) {
-                                LnvConstraints tight_c = {0.0f, cell_w, 0.0f, row_h};
-                                cn = lnv_ui_get_node_(self->ui, cell);
-                                if (cn != NULL) (void)lnv_uilay_measure_node_ext_(self->ui, cn, tight_c);
-                            }
                             if (align == LNV_TEXT_ALIGN_CENTER) {
                                 inner_x = cx + cell_pad + floorf((inner_w - cell_w) * 0.5f);
                             } else if (align_right) {
@@ -1255,7 +1250,7 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                         cn = lnv_ui_get_node_(self->ui, cell);
                         if (cn != NULL) {
                             lnv_uilay_arrange_node_ext_(self->ui, cn, lnv_rect(inner_x, cy, cell_w, ch),
-                                                        lnv_vec2(0.0f, 0.0f));
+                                                        lnv_vec2(inner_w, row_h));
                         }
                         n = lnv_ui_get_node_(self->ui, self->node);
                         if (n == NULL || n->widget_state == NULL) return;

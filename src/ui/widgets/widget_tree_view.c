@@ -944,7 +944,7 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                 float cy = y_off + floorf((item_ext - ch) * 0.5f);
                 in = lnv_ui_get_node_(self->ui, item_node);
                 if (in != NULL) {
-                    lnv_uilay_arrange_node_ext_(self->ui, in, lnv_rect(x_off, cy, w, ch), lnv_vec2(0.0f, 0.0f));
+                    lnv_uilay_arrange_node_ext_(self->ui, in, lnv_rect(x_off, cy, w, ch), lnv_vec2(w, item_ext));
                 }
                 n = lnv_ui_get_node_(self->ui, self->node);
                 if (n == NULL || n->widget_state == NULL) return;

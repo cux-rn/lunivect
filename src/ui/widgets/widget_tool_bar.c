@@ -1022,7 +1022,7 @@ static void lnv_wtlb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
-                lnv_uilay_arrange_node_ext_(ui, cn, cr, lnv_vec2(0.0f, 0.0f));
+                lnv_uilay_arrange_node_ext_(ui, cn, cr, lnv_vec2(cr.w, cr.h));
             }
         }
     }
