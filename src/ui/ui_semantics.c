@@ -75,11 +75,57 @@ static bool lnv_uisem_parent_is_widget_(const LnvUi *ui, const LnvUiNode_ *n, Ln
 
 /* ==== Base Semantics Derivation (RFC-0011 §11) =============================================== */
 
+static uint32_t lnv_uisem_role_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    /* Direct realized children of ListView expose LNV_ROLE_LIST_ITEM (RFC-0014 §3.3), direct page nodes of TabView
+     * LNV_ROLE_TAB_PANEL (RFC-0017 §2.5). */
+    if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, NULL)) return LNV_ROLE_LIST_ITEM;
+    if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_TAB_VIEW, NULL)) return LNV_ROLE_TAB_PANEL;
+    return cls != NULL ? cls->semantic_role : LNV_ROLE_GENERIC;
+}
+
+/* What a node says by itself. The strings belong to its properties. */
+typedef struct LnvUiSemStrings_ { const char *name, *description, *value_text; } LnvUiSemStrings_;
+
+static LnvUiSemStrings_ lnv_uisem_strings_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t role)
+{
+    LnvUiSemStrings_ s;
+    s.name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
+    s.description = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_DESCRIPTION);
+    s.value_text = role == LNV_ROLE_TEXT_FIELD ? lnv_uisem_str_prop_(ui, n, LNV_PROP_TEXT) : NULL;
+    if (s.name == NULL && role != LNV_ROLE_TEXT_FIELD && role != LNV_ROLE_TEXT_AREA) {
+        s.name = lnv_uisem_str_prop_(ui, n, role == LNV_ROLE_WINDOW || role == LNV_ROLE_DIALOG ? LNV_PROP_TITLE
+                                            : role == LNV_ROLE_TAB_PANEL ? LNV_PROP_TAB_VIEW_TITLE : LNV_PROP_TEXT);
+    }
+    return s;
+}
+
+/* A widget has been asked, and what its callback has destroyed goes now. With that the node can be gone (false), or its strings: `was`
+ * is what they were before. */
+static bool lnv_uisem_asked_(const LnvUi *ui, LnvNode node, const LnvUiSemStrings_ *was, LnvSemantics *io)
+{
+    const LnvUiNode_ *n;
+    const char *name;
+    LnvUiSemStrings_ now;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return false;
+    now = lnv_uisem_strings_(ui, n, lnv_uisem_role_(ui, n));
+    if (io->name == was->name) io->name = now.name;
+    if (io->description == was->description) io->description = now.description;
+    if (io->value_text == was->value_text) io->value_text = now.value_text;
+    /* Explicit `accessibleName` always overrides widget-derived name (RFC-0011 §11). */
+    name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
+    if (name != NULL) io->name = name;
+    return true;
+}
+
 LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
 {
     const LnvUiNode_ *n;
     const LnvUiClassEntry_ *cls;
-    const char *explicit_name;
+    LnvUiSemStrings_ own;
     LnvResult r;
 
     LNV_VERIFY_ARG(ui != NULL && out != NULL);
@@ -90,35 +136,19 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
 
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     memset(out, 0, sizeof(*out));
-    out->role = cls != NULL ? cls->semantic_role : LNV_ROLE_GENERIC;
-    /* Direct realized children of ListView expose LNV_ROLE_LIST_ITEM (RFC-0014 §3.3). */
-    if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_LIST_VIEW, NULL)) {
-        out->role = LNV_ROLE_LIST_ITEM;
-    } else if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_TAB_VIEW, NULL)) {
-        /* Direct page nodes of TabView expose LNV_ROLE_TAB_PANEL (RFC-0017 §2.5). */
-        out->role = LNV_ROLE_TAB_PANEL;
-    }
+    out->role = lnv_uisem_role_(ui, n);
     out->value = NAN;
     out->min_value = NAN;
     out->max_value = NAN;
 
     /* Default accessible name / description derivation (RFC-0011 §11). */
-    explicit_name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
-    if (explicit_name != NULL) {
-        out->name = explicit_name;
-    } else if (out->role == LNV_ROLE_WINDOW || out->role == LNV_ROLE_DIALOG) {
-        out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TITLE);
-    } else if (out->role == LNV_ROLE_TAB_PANEL) {
-        out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TAB_VIEW_TITLE);
-    } else if (out->role != LNV_ROLE_TEXT_FIELD && out->role != LNV_ROLE_TEXT_AREA) {
-        out->name = lnv_uisem_str_prop_(ui, n, LNV_PROP_TEXT);
-    }
-    out->description = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_DESCRIPTION);
+    own = lnv_uisem_strings_(ui, n, out->role);
+    out->name = own.name;
+    out->description = own.description;
+    out->value_text = own.value_text;
 
     /* Default value derivation. */
-    if (out->role == LNV_ROLE_TEXT_FIELD) {
-        out->value_text = lnv_uisem_str_prop_(ui, n, LNV_PROP_TEXT);
-    } else {
+    if (out->role != LNV_ROLE_TEXT_FIELD) {
         float fv = 0.0f;
         if (lnv_uisem_float_prop_(ui, n, LNV_PROP_VALUE, &fv)) out->value = fv;
         if (lnv_uisem_float_prop_(ui, n, LNV_PROP_MIN, &fv)) out->min_value = fv;
@@ -166,17 +196,10 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
         ui->self_mut->callback_depth++;
         cls->resolved_cb.semantics(&self, out);
         ui->self_mut->callback_depth--;
-        /* Do not use pre-callback n / cls / explicit_name: re-lookup by handle. */
-        n = lnv_ui_get_node_(ui, node);
-        if (n == NULL) {
+        if (!lnv_uisem_asked_(ui, node, &own, out)) {
             memset(out, 0, sizeof(*out));
-            lnv_ui_flush_deferred_destroys_(ui->self_mut);
             return LNV_ERR_STALE_HANDLE;
         }
-        /* Explicit `accessibleName` always overrides widget-derived name (RFC-0011 §11). */
-        explicit_name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
-        if (explicit_name != NULL) out->name = explicit_name;
-        lnv_ui_flush_deferred_destroys_(ui->self_mut);
     }
     return LNV_OK;
 }
@@ -205,6 +228,7 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
             ui->self_mut->callback_depth++;
             vcnt = cls->resolved_cb.semantic_virtual_children(&self, NULL, 0u);
             ui->self_mut->callback_depth--;
+            lnv_ui_flush_deferred_destroys_(ui->self_mut);
             if (vcnt > 0u) return false;
         }
     }
@@ -427,7 +451,6 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
 {
     const LnvUiNode_ *n;
     const LnvUiClassEntry_ *cls;
-    const char *explicit_name = NULL;
     LnvSemanticInfo tmp;
     uint32_t saved_size;
     size_t copy_sz;
@@ -492,6 +515,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
             (void)lnv_w_list_view_row_semantic_info_(ui, lv_parent, id.node, &tmp);
         }
         if (cls != NULL && cls->resolved_cb.semantic_info != NULL) {
+            const LnvUiSemStrings_ was = lnv_uisem_strings_(ui, n, lnv_uisem_role_(ui, n));
             LnvWidgetSelf self;
             self.ui = ui->self_mut;
             self.node = id.node;
@@ -503,15 +527,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
                 lnv_ui_flush_deferred_destroys_(ui->self_mut);
                 return r;
             }
-            /* Do not use pre-callback n / cls / explicit_name: re-lookup by handle. */
-            n = lnv_ui_get_node_(ui, id.node);
-            if (n == NULL) {
-                lnv_ui_flush_deferred_destroys_(ui->self_mut);
-                return LNV_ERR_STALE_HANDLE;
-            }
-            explicit_name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
-            if (explicit_name != NULL) tmp.base.name = explicit_name;
-            lnv_ui_flush_deferred_destroys_(ui->self_mut);
+            if (!lnv_uisem_asked_(ui, id.node, &was, &tmp.base)) return LNV_ERR_STALE_HANDLE;
         }
         tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
         memcpy(out_info, &tmp, copy_sz);
@@ -531,23 +547,17 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         ui->self_mut->callback_depth++;
         r = cls->resolved_cb.semantic_info(&self, id.sub_id, &tmp);
         ui->self_mut->callback_depth--;
-        if (r != LNV_OK) {
-            lnv_ui_flush_deferred_destroys_(ui->self_mut);
-            return r;
-        }
-        /* Re-lookup node after semantic_info callback; stop if destroyed. */
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
+        if (r != LNV_OK) return r;
+        /* The strings are the widget's own: with the node they are gone. */
         n = lnv_ui_get_node_(ui, id.node);
-        if (n == NULL) {
-            lnv_ui_flush_deferred_destroys_(ui->self_mut);
-            return LNV_ERR_STALE_HANDLE;
-        }
+        if (n == NULL) return LNV_ERR_STALE_HANDLE;
         if ((n->states & LNV_STATE_DISABLED) != 0u || (n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u) {
             tmp.base.states |= LNV_SEM_STATE_DISABLED;
         }
         if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
             tmp.base.states |= LNV_SEM_STATE_HIDDEN;
         }
-        lnv_ui_flush_deferred_destroys_(ui->self_mut);
     }
     tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
     memcpy(out_info, &tmp, copy_sz);

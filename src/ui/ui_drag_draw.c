@@ -63,7 +63,9 @@ static void lnv_uidrag_layout_node_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode node
     LnvConstraints c;
     LnvMeasureResult m;
     LnvUiNode_ *n;
+    uint32_t serial = d->serial;
     (void)lnv_uistyle_reconcile_root_(ui, node, d->own->source);
+    if (d->serial != serial) return; /* a control has heard of its new style, and has ended the drag */
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL || (n->layout.has_arranged && (n->dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) == 0u &&
                       (size == NULL || memcmp(&n->layout.bounds, size, sizeof(*size)) == 0))) {

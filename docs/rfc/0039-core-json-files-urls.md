@@ -1356,11 +1356,13 @@ typedef uint32_t LnvFolder;
  * CONFIG, DATA or CACHE call lnv_fs_make_dir with LNV_FS_PARENTS | LNV_FS_PRIVATE.
  * @thread any-thread (Android: platform thread)
  * @param platform Needed on Android only; may be NULL elsewhere.
- * @param app_id   The app_id of LnvAppDesc ("com.example.player"). CONFIG, DATA and CACHE get a folder of this name;
- *                 ignored for the others. One plain folder name.
+ * @param app_id   As in LnvSingleInstanceDesc ("com.example.player"): 1 to 128 letters, digits, '.', '_' and '-', no '.' at
+ *                 the end, and no name that Windows reserves ("con"). CONFIG, DATA and CACHE get a folder of this name;
+ *                 ignored for the others.
  * @return LNV_OK, LNV_ERR_NOT_FOUND (the user has no such folder), LNV_ERR_UNSUPPORTED (this system has none),
- *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (the path is not valid Unicode), LNV_ERR_OUT_OF_MEMORY,
- *         LNV_ERR_IO.
+ *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA (the path is not valid Unicode), LNV_ERR_LIMIT_EXCEEDED (it is
+ *         longer than LNV_FS_MAX_PATH_BYTES), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO. Android also: LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_PRECONDITION (`platform` is not one of an activity).
  * @ownership Borrows `platform` and `app_id`, writes `out`.
  * @stability experimental
  */
@@ -1388,10 +1390,11 @@ lnv_strbuf_destroy(&path);
 | 桌面、文档、下载等 | 对应的已知文件夹 | `sysdir` | `user-dirs.dirs` | `LNV_ERR_UNSUPPORTED`，用文件选择框 |
 | `PROGRAM` | `GetModuleFileNameW` | `_NSGetExecutablePath`，在 `.app` 里换成 `Resources` | `/proc/self/exe` | `LNV_ERR_UNSUPPORTED` |
 
-- XDG 变量里的相对路径按规范当作没有设置。`user-dirs.dirs` 自己解析：只认 `XDG_…_DIR="$HOME/…"` 和 `="/…"` 两种行，不执行脚本；指向家目录本身表示用户关掉了这一项，返回 `LNV_ERR_NOT_FOUND`。文件的确切写法[项目页面](https://wiki.freedesktop.org/Software/xdg-user-dirs/)没有写全，实现时以 `xdg-user-dirs` 的源码为准。
+- XDG 变量里的相对路径按规范当作没有设置。`user-dirs.dirs` 自己解析：只认 `XDG_…_DIR="$HOME/…"` 和 `="/…"` 两种行，不执行脚本；指向家目录本身表示用户关掉了这一项，返回 `LNV_ERR_NOT_FOUND`。文件的确切写法[项目页面](https://wiki.freedesktop.org/Software/xdg-user-dirs/)没有写全，照 [`xdg-user-dir-lookup.c`](https://sources.debian.org/src/xdg-user-dirs/0.18-1/xdg-user-dir-lookup.c/) 的规则：行首、`=` 两边可以有空格和制表符；`\x` 就是 `x`；同一项写了几次时最后一次算数；写坏的行跳过。没有这一项时返回 `LNV_ERR_NOT_FOUND`，只有桌面是 `$HOME/Desktop`（那份源码也这样）。
+- `app_id` 只收 `LnvSingleInstanceDesc` 收的那些字符，每个系统都一样：在 Linux 上能用的名字换到 Windows 上不会失败。`LnvAppDesc` 里没有这个字段，本文原来写错了。
 - 任务书没有列的 `HOME`、`MUSIC`、`PICTURES`、`VIDEOS`、`PROGRAM`：前四个每个系统只多一行表；`PROGRAM` 是应用找自己资源文件的起点，现在每个应用都要自己写三份。
 - `lnv_platform_android_app_data_dir` 保留，这里调用它。
-- 表里各项都没有用小程序测过，实现时先写测试；iOS 随 `T7-IOS-01` 验证。
+- Windows 上和老接口 `SHGetFolderPathW`、`GetTempPathW` 的结果对照过，Linux 上用临时的环境变量和 `user-dirs.dirs` 测过。macOS 没有测试；iOS 随 `T7-IOS-01` 验证。
 
 ### 8.2 回收站
 
@@ -1402,21 +1405,48 @@ lnv_strbuf_destroy(&path);
 
 ```c
 /**
- * Move a file or folder to the trash of the user. Never deletes for good: where there is no trash (many network
- * drives, Android) it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the application can then ask the user.
- * Shows no dialog.
+ * Move a file, a link (not what it leads to) or a folder with everything in it to the trash of the user. Never deletes for
+ * good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
+ * application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash
+ * the user would never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a
+ * user who has turned the recycle bin off; a name in the path that ends with '.' or ' '; on many volumes a path of more
+ * than 259 characters.
+ * Linux: only what the trash itself lists counts as in it already. A file in a folder that is there is taken out of that
+ * folder, and without the records in the folder "info" the user cannot restore anything: do not pass paths in there.
+ * Shows no dialog. Windows: Explorer cannot undo it, but the user can restore the file from the recycle bin.
  * @thread any-thread (blocks)
- * @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (Windows),
- *         LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_BUSY (another program uses it, or
+ *         something is mounted there), LNV_ERR_NO_SPACE, LNV_ERR_INVALID_ARGUMENT (also: the root of a volume),
+ *         LNV_ERR_LIMIT_EXCEEDED (longer than LNV_FS_MAX_PATH_BYTES), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
  * @ownership Borrows `path`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_move_to_trash(const char *path);
 ```
 
-- **Windows**：[`IFileOperation`](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags)，`FOFX_RECYCLEONDELETE`、`FOFX_ADDUNDORECORD`、`FOFX_EARLYFAILURE`、`FOF_NO_UI`，在自己的 STA 线程上。放不进回收站时系统默认会直接删除；用进度接收器的 `PreDeleteItem` 能不能在那之前拦下来，**没有核实**，这是动手前的第一个探针。拦不住就先查这个卷有没有回收站，没有就返回 `LNV_ERR_UNSUPPORTED`。
-- **macOS**：`NSFileManager trashItemAtURL:`（没有核实）。
-- **Linux**：[freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)：先独占新建 `.trashinfo`，再改名移入；别的卷用该卷顶层的 `.Trash/$uid`（检查不是链接、有粘滞位）或 `.Trash-$uid`，都不行就返回 `LNV_ERR_UNSUPPORTED`，不跨卷复制。
+- **Windows**：[`ITransferSource::RecycleItem`](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-itransfersource-recycleitem)（从上级文件夹的 `BHID_Transfer` 取得），在自己的 STA 线程上。它只做“放进回收站”这一步，做不到就返回错误，不会改成直接删除。
+
+  本文原来写的是 `IFileOperation`，用 `PreDeleteItem` 拦住直接删除。2026-12-25 的探针（Windows 11 26300）说明它会丢文件：
+
+  | 情形 | `IFileOperation` 加 `PreDeleteItem` | `RecycleItem` |
+  |---|---|---|
+  | 比回收站上限还大的文件（60 GB 稀疏文件，上限 42 GB） | 标志和平常一样，结果是成功，**文件被直接删掉** | `COPYENGINE_E_RECYCLE_SIZE_TOO_BIG`，文件还在 |
+  | 总共比上限大的文件夹 | 拦得住 | 同上 |
+  | 网络共享 | 拦得住 | `COPYENGINE_E_RECYCLE_BIN_NOT_FOUND`，还在 |
+  | 260 个字符起的路径 | 拦得住 | `COPYENGINE_E_RECYCLE_PATH_TOO_LONG`，还在。有短文件名（8.3）的卷收得下，记录里是 `\\?\C:\…`，用外壳的还原动作能还原（实测到 300 个字符） |
+  | 已经在回收站里的 | 没有试 | `COPYENGINE_E_RECYCLE_FORCE_NUKE`，还在 |
+  | 别的程序开着、没有删除权限（文件夹里有一个这样的也算） | 不动 | 不动 |
+  | 目录联接、符号链接 | 只移走链接 | 只移走链接 |
+  | 文件夹，用时 | 约 700 毫秒 | 约 10 毫秒 |
+
+  `FOF_WANTNUKEWARNING` 会弹对话框，不能用。代价：资源管理器里不能用 Ctrl+Z 撤销，用户要从回收站还原。
+
+  用户设了“不将文件移到回收站”时 `RecycleItem` 返回错误，文件还在（2026-12-25 在 GitHub 的 Windows Server 2025 上核实；Windows 10、11 没有核实）。仍然按最坏的情况写：动手前先查这个卷的设置（注册表 `Explorer\BitBucket\Volume\{卷}` 的 `NukeOnDelete`，策略 `NoRecycleFiles`），设了就返回 `LNV_ERR_UNSUPPORTED`；查不出是哪个卷时（网络盘）也这样。有一个用例真的改这项设置，只在 GitHub 的 CI 机器上跑。
+
+  外壳把 `d.`、`d `（末尾是空格）当成 `d`，会移走另一个文件；所以路径里任何一段以 `.` 或空格结尾就返回 `LNV_ERR_UNSUPPORTED`；再用 §4.3 的文件号核对外壳找到的是不是同一个（`CON`、`NUL` 靠它）。只核对文件号不够：两个名字是同一个文件的硬链接时，文件号相同，会移走另一个名字。
+- **macOS**：[`NSFileManager trashItemAtURL:`](https://developer.apple.com/documentation/foundation/filemanager/trashitem(at:resultingitemurl:))，用 C 调 Objective-C 运行时，没有在 macOS 上测试。iOS 不调用它，返回 `LNV_ERR_UNSUPPORTED`。
+- **Linux**：[freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)：先独占新建 `.trashinfo`，再改名移入。和家目录在同一个卷上的文件用 `$XDG_DATA_HOME/Trash`；它用不了（比如没有写权限）就返回 `LNV_ERR_UNSUPPORTED`，不改去根目录建一个。别的卷用该卷顶层的 `.Trash/$uid`（检查不是链接、有粘滞位）或 `.Trash-$uid`，都不行就返回 `LNV_ERR_UNSUPPORTED`，不跨卷复制。改名不成就删掉 `.trashinfo`。突然断电可能丢掉刚写的 `.trashinfo`，文件仍在回收站的 `files` 里，所以不为它落盘。规范里的 `directorysizes` 是可有可无的缓存，不写。
+- **Flatpak 和 Snap**（有 `/.flatpak-info`，或设了环境变量 `SNAP`）：返回 `LNV_ERR_UNSUPPORTED`。沙箱的 `XDG_DATA_HOME` 是应用私有的，文件会进到用户看不见的回收站。要改走桌面门户（`org.freedesktop.portal.Trash`），见 KI-2056。
 
 ## 9. 错误码与上限
 
@@ -1491,8 +1521,8 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | 路径字符串、自然排序 | 3 KB | 实测 4.7 KB（路径 4.3，排序 0.4）。Windows 的各种路径形式（§5.1 的表）占 1.3 KB，参数检查的文字和调用占 0.3 KB，定预算时都没有算进去 |
 | URL | 5 KB | 拖放改用它之后减少约 0.7 KB。实测见下表 |
 | MIME | 1.5 KB + 表 3 KB | 表超过 3 KB 就要删条目 |
-| 常用文件夹 | 2.5 KB | |
-| 回收站 | 3 KB | |
+| 常用文件夹 | 2.5 KB | 实测见下表 |
+| 回收站 | 3 KB | 实测见下表 |
 | **全部都用** | **41 KB** | |
 
 已实现部分的实测（全部函数都引用时，链接后的代码加只读数据，不含异常展开表）：
@@ -1510,6 +1540,8 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | URL | 5 KB | 6.3 KB | 超 1.3 KB：`file:` 和本地路径互转 1.6 KB（Windows 的盘符、共享、localhost），定预算时少算了；参数检查的文字 0.3 KB。只用 `lnv_url_parse` 的程序是 2.0 KB。另外用到路径化简 2.7 KB（算在“路径字符串”里） |
 | 只用拖放列表的程序，净增 | −0.7 KB | +0.2 KB | 拖放自己的代码少了 0.3 KB，共用的编码和字符表是 0.5 KB。两样都用的程序少 0.3 KB。前缀和解码仍是它自己的（§6.4），所以没有少那么多 |
 | MIME | 1.5 KB + 表 3 KB | 2.5 KB + 表 2.2 KB | 合计超 0.2 KB。代码主要是读 MP4 的品牌、ZIP 里的 `mimetype`、RIFF、Ogg、EBML 的第二层 |
+| 常用文件夹 | 2.5 KB | 1.4 KB | 另外用到路径化简等，程序共增 2.2 KB |
+| 回收站 | 3 KB | 2.9 KB | 查“不移到回收站”的设置占 1.1 KB。还没有用过线程的程序另加 1.6 KB |
 
 每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因。第一个 PR 加一项检查：最小程序的链接映射里不能出现这些新函数。
 

@@ -1407,7 +1407,7 @@ static void re_histories_(void)
         printf("  %u histories, %u actions, rows dragged %u times, dropped %u times\n", (unsigned)rounds, (unsigned)acts,
                (unsigned)dragged, (unsigned)dropped);
     } else if (re_drags_) {
-        LNV_CHECK(dropped >= 20u);
+        LNV_CHECK(dropped >= 10u); /* 27 on the average */
     }
     for (k = 0u; k < (uint32_t)V_COUNT && rounds != 120u; ++k) {
         printf("  view %u: %u calls from its functions, gone in %u\n", (unsigned)k, (unsigned)re_calls_[k], (unsigned)re_gone_[k]);

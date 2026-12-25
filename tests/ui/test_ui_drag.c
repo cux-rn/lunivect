@@ -4956,6 +4956,66 @@ static void test_started_again_by_a_source_that_goes(void)
     }
 }
 
+/* While a control is being destroyed, others in it hear of that: that the focus goes, or that their popup is closed. A drag that one of
+ * them begins there has no source a moment later. */
+static LnvNode g_dr_source;
+static LnvResult g_dr_started;
+static void dr_start_source(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+    LNV_UNUSED(ev);
+    LNV_UNUSED(user);
+    desc.text = "x";
+    g_dr_started = lnv_ui_start_drag(ui, g_dr_source, &desc);
+}
+
+static void test_started_in_what_is_destroyed(void)
+{
+    int how;
+    for (how = 0; how < 2; ++how) {
+        DrScene s;
+        DrNode *in;
+        LnvNode around;
+        if (!dr_scene(&s)) return;
+        LNV_CHECK_OK(lnv_node_create(s.f.ui, LNV_WIDGET_ABSOLUTE, &around));
+        LNV_CHECK_OK(lnv_node_set_length(s.f.ui, around, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(s.f.ui, around, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+        in = dr_node(&s.f, around, LNV_WIDGET_BUTTON, "in", lnv_rect(0.0f, 0.0f, 80.0f, 60.0f));
+        in->starts = false;
+        if (how == 0) {
+            LNV_CHECK_OK(lnv_node_append(s.f.ui, s.board, around));
+        } else {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            dr_touch(&s.f, LNV_EVENT_POINTER_DOWN, 7u, 300.0f, 200.0f); /* closing it does not take this one away */
+            pd.content = around;
+            pd.placement = LNV_POPUP_CENTER;
+            LNV_CHECK_OK(lnv_ui_open_popup(s.f.ui, &pd));
+        }
+        dr_step(&s.f, 16);
+        if (how == 0) {
+            LnvRect at = lnv_node_window_bounds(s.f.ui, in->node);
+            dr_down(&s.f, at.x + 10.0f, at.y + 10.0f);
+        }
+        LNV_CHECK_OK(lnv_node_focus(s.f.ui, in->node, LNV_FOCUS_POINTER));
+        dr_step(&s.f, 16);
+        s.f.len = 0u;
+        g_dr_source = in->node;
+        g_dr_started = LNV_ERR_NOT_FOUND;
+        LNV_CHECK_OK(lnv_node_on(s.f.ui, how == 0 ? in->node : around, how == 0 ? LNV_UI_EVENT_FOCUS_LOST : LNV_UI_EVENT_POPUP_CLOSED, 0u,
+                                 dr_start_source, NULL, NULL));
+        lnv_node_destroy(s.f.ui, around);
+        LNV_CHECK_EQ_INT(g_dr_started, how == 0 ? LNV_ERR_STALE_HANDLE : LNV_OK); /* the popup was still there */
+        LNV_CHECK(lnv_uidrag_get_(s.f.ui)->own == NULL);
+        DR_EXPECT(&s.f, how == 0 ? "" : "finish(in none cancelled)");
+        dr_step(&s.f, 16);
+        dr_move(&s.f, 110.0f, 20.0f);
+        dr_step(&s.f, 16);
+        dr_up(&s.f, 110.0f, 20.0f);
+        DR_EXPECT(&s.f, "");
+        dr_close(&s.f);
+    }
+}
+
 /* The picture is a part of the source, and the source is in a target: that one is not a part of what is dragged. */
 static void test_source_in_a_target(void)
 {
@@ -5101,6 +5161,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.started_again_by_a_source_that_goes", test_started_again_by_a_source_that_goes},
     {"ui.drag.source_ends_over_another_ui", test_source_ends_over_another_ui},
     {"ui.drag.input_while_the_source_is_told", test_input_while_the_source_is_told},
+    {"ui.drag.started_in_what_is_destroyed", test_started_in_what_is_destroyed},
     {"ui.drag.source_in_a_target", test_source_in_a_target},
     {"ui.drag.class_takes_the_drop", test_class_takes_the_drop},
     {"ui.drag.content_is_released", test_content_is_released},

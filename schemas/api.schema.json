@@ -13598,12 +13598,25 @@
     },
     "platform": {
       "headers": [
+        "lunivect/folders.h",
         "lunivect/fs_watch.h",
         "lunivect/media_controls.h",
         "lunivect/platform.h",
         "lunivect/platform_android.h"
       ],
       "functions": [
+        {
+          "name": "lnv_folder_path",
+          "header": "lunivect/folders.h",
+          "signature": "LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const char *app_id, LnvStrBuf *out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_move_to_trash",
+          "header": "lunivect/folders.h",
+          "signature": "LNV_API LnvResult lnv_move_to_trash(const char *path);",
+          "stability": "experimental"
+        },
         {
           "name": "lnv_fs_watch_create",
           "header": "lunivect/fs_watch.h",
@@ -14267,6 +14280,11 @@
       ],
       "types": [
         {
+          "name": "LnvFolder",
+          "header": "lunivect/folders.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFsWatch",
           "header": "lunivect/fs_watch.h",
           "stability": "experimental"
@@ -14563,6 +14581,78 @@
         }
       ],
       "constants": [
+        {
+          "name": "LNV_FOLDER_CONFIG",
+          "header": "lunivect/folders.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_DATA",
+          "header": "lunivect/folders.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_CACHE",
+          "header": "lunivect/folders.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_TEMP",
+          "header": "lunivect/folders.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_HOME",
+          "header": "lunivect/folders.h",
+          "value": "5u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_DESKTOP",
+          "header": "lunivect/folders.h",
+          "value": "6u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_DOCUMENTS",
+          "header": "lunivect/folders.h",
+          "value": "7u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_DOWNLOADS",
+          "header": "lunivect/folders.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_MUSIC",
+          "header": "lunivect/folders.h",
+          "value": "9u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_PICTURES",
+          "header": "lunivect/folders.h",
+          "value": "10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_VIDEOS",
+          "header": "lunivect/folders.h",
+          "value": "11u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_FOLDER_PROGRAM",
+          "header": "lunivect/folders.h",
+          "value": "12u",
+          "stability": "experimental"
+        },
         {
           "name": "LNV_FS_WATCH_CREATED",
           "header": "lunivect/fs_watch.h",

@@ -39,7 +39,8 @@ typedef struct LnvListRange {
 
 /**
  * The rows that are dragged. A list fills `ranges` (ascending, not touching), a tree fills `ids` (without items whose
- * parent is dragged too). Borrowed for the duration of the event or callback.
+ * parent is dragged too). The rows have the numbers that they have in the model when the event begins; if a handler changes
+ * the model, controls around it still get these. Borrowed for the duration of the event or callback.
  * @stability experimental
  */
 struct LnvDragItems {
@@ -102,9 +103,11 @@ LNV_INLINE LnvUiDragDesc lnv_ui_drag_desc_default(void)
  * Without text, files and offer the content can still go to other windows of this program, unless
  * LNV_UI_DRAG_STAY_INSIDE is set.
  * @thread owner-thread
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (not enabled, no pointer is
- *         down, the UI can only be read now, or it is being destroyed), LNV_ERR_BUSY (a drag is running), LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if `source` is just being destroyed),
+ *         LNV_ERR_PRECONDITION (not enabled, no pointer is down, the UI can only be read now, or it is being destroyed),
+ *         LNV_ERR_BUSY (a drag is running, or `source` is a list that has not taken in a change of its model yet, so that nobody
+ *         knows the numbers of its rows: called from a delegate or a model), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Copies `desc`; takes over `desc->offer` on LNV_OK; borrows `desc->local` until onDragFinish.
  * @stability experimental
  */
@@ -141,7 +144,8 @@ typedef struct LnvDragFinishEventArgs {
     bool outside;                          /* released outside of every window of this program, and nobody took it */
     LnvVec2 position;                      /* where it was released, in the viewport of the source; NAN = unknown */
     LnvResult result;                      /* LNV_OK, or why the drag of the system failed */
-    const LnvDragItems *items;             /* never NULL, as in onDragPrepare */
+    const LnvDragItems *items;             /* never NULL, as in onDragPrepare; no rows if they are gone, or if the model changes
+                                            * so often that nobody knows their numbers */
     const char *local_type;
     void *local;                           /* may be freed after the handler */
 } LnvDragFinishEventArgs;
@@ -251,12 +255,13 @@ LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t co
 /**
  * Move the selected rows by `steps` places (negative: up), exactly as a drop would: the list gets onDragOver and onDrop. For
  * buttons and menu items "move up / move down", which users who cannot drag need. In a list with selectionMode "none" it
- * moves the row that has the focus. Rows that are not next to each other come together first.
+ * moves the row that has the focus. Rows that are not next to each other come together first. Afterwards the rows are in view.
  * @thread owner-thread
  * @return LNV_OK (also at the end, where nothing moves, and without a row to move), LNV_ERR_INVALID_ARGUMENT,
  *         LNV_ERR_STALE_HANDLE (also if the application destroyed `list` in something that this called),
  *         LNV_ERR_PRECONDITION (canReorder is off, drag and drop is not enabled, or the UI can only be read now),
- *         LNV_ERR_BUSY (a drag is running), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_BUSY (a drag is running, or the list has not taken in a change of its model yet: called from a delegate or a
+ *         model), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `ui`.
  * @stability experimental
  */
