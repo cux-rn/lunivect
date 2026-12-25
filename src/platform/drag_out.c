@@ -396,7 +396,7 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     if (source_window->platform != platform || source_window->deferred_destroy || source_window->native_lost) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: invalid source_window", fn);
     }
-    if (platform->host_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u || platform->in_system_call > 0u) {
         return lnv_platform_fail_(platform, LNV_ERR_PRECONDITION, "%s: called re-entrantly from host callback", fn);
     }
     if (platform->in_drag_modal || platform->active_drag_id != 0ull) {

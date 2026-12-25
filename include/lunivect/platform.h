@@ -969,6 +969,82 @@ LNV_API LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform,
 LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
 
 /**
+ * Put content on the clipboard that is made when somebody pastes it (RFC-0040 §7). Replaces the clipboard. Pasting can come
+ * minutes later: what `offer->user` points to has to be the content of the moment of copying, not data that is still edited.
+ *
+ * On Windows `offer->provide` runs when a program asks for one of the types, inside lnv_platform_poll_event / _wait_event or any
+ * other call that talks to Windows; that program waits for up to 30 s. While it runs, the functions of the clipboard and
+ * lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect afterwards. If it fails, that program
+ * gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody can ask any more: another program has
+ * copied something, the clipboard was set or cleared here, everything has been made, or the platform was destroyed;
+ * lnv_platform_destroy first makes what has not been asked for, as lnv_platform_clipboard_flush does.
+ *
+ * Elsewhere, and with the host backend, everything is made at once, and `release` runs before the function returns. Types that fail,
+ * or pass 64 MiB together, are left out then; if none remains, the clipboard does not change and the first error is returned.
+ * With a host that only has a clipboard for text, "text/plain" is copied.
+ *
+ * If there are "text/plain" and "text/plain;charset=utf-8", only the first of them is asked for. "text/uri-list" is a list of files
+ * for other programs on Windows only if it names nothing but local files. Small content that is there already is copied faster with
+ * lnv_platform_clipboard_set_data.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, no types, an invalid or repeated type), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY (another program holds the clipboard), LNV_ERR_UNSUPPORTED (no
+ *         clipboard: the host has none, Android), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
+ * @ownership Copies the type names; takes over `offer` on LNV_OK, else leaves it to the caller.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataOffer *offer);
+
+/**
+ * Make all content of the offer on the clipboard now, so that it stays when the program ends. Does nothing when the clipboard belongs
+ * to somebody else. Types that fail, or pass 64 MiB together, are gone when the program ends; the others stay.
+ * lnv_platform_destroy does the same, so this is for programs that end in another way, or that want to have it behind them.
+ * @thread platform-thread (blocks while the content is made)
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (Linux: on Wayland nothing can keep the content, and on X11 it is not implemented yet to
+ *         hand it to a clipboard manager), LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @ownership None.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_flush(LnvPlatform *platform);
+
+/**
+ * Gets what lnv_platform_clipboard_read_async has read. `result` is LNV_OK, or why there is no data: LNV_ERR_NOT_FOUND (the type is
+ * not on the clipboard), LNV_ERR_TIMEOUT (the program that has it, or that holds the clipboard, takes too long),
+ * LNV_ERR_LIMIT_EXCEEDED (more than 64 MiB), LNV_ERR_INVALID_DATA, LNV_ERR_CANCELLED, LNV_ERR_OUT_OF_MEMORY or LNV_ERR_IO.
+ * `type` is what has been read; `data` (NULL if `size` is 0) is valid during the call. It may do everything but take events and
+ * destroy the platform.
+ * @stability experimental
+ */
+typedef void (*LnvClipboardReadFn)(void *user, LnvResult result, const char *type, const uint8_t *data, size_t size);
+
+/**
+ * Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
+ * lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
+ * destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
+ * Only Windows reads on another thread so far; elsewhere the content is read inside that later call, which can take as long as
+ * lnv_platform_clipboard_get_data.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or while the platform is destroyed), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `type`; borrows `user` until `fn` has run. `out_read_id` may be NULL.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *type,
+                                                    LnvClipboardReadFn fn, void *user, uint64_t *out_read_id);
+
+/**
+ * End a read early. Its `fn` still runs, with LNV_ERR_CANCELLED, inside a later lnv_platform_poll_event or _wait_event.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_NOT_FOUND (it has already ended), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (inside
+ *         LnvDataOffer.provide), LNV_ERR_WRONG_THREAD.
+ * @ownership None.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_cancel_read(LnvPlatform *platform, uint64_t read_id);
+
+/**
  * Decoded clipboard RGBA8 image (RFC-0026 §3.3).
  * @stability experimental
  */

@@ -197,6 +197,7 @@ def cmake_sources(module, modules):
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/win32_formats.c", "defined(_WIN32)"))
         items.append(("src/platform/clipboard_win32.c", "defined(_WIN32)"))
+        items.append(("src/platform/clipboard_offer_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/fs_watch_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/fs_watch_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
         items.append(("src/platform/fs_watch_macos.c", "defined(__APPLE__) && defined(LNV_PLATFORM_MACOS)"))

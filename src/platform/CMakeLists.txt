@@ -13,13 +13,14 @@ set(LNV_PLATFORM_SOURCES
     single_instance.c
     clipboard_bmp.c
     clip_formats.c
+    clipboard_offer.c
     fs_watch.c
     folders.c
     trash.c
     raw_input.c
     backend_host.c)
 if(WIN32)
-    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c win32_formats.c clipboard_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c trash_win32.c)
+    list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c win32_formats.c clipboard_win32.c clipboard_offer_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c trash_win32.c)
 elseif(ANDROID)
     list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c date_style_android.c fs_watch_stub.c)
 elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")

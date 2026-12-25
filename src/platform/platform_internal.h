@@ -291,6 +291,9 @@ typedef struct LnvClipListBuilder_ {
     uint32_t count;
 } LnvClipListBuilder_;
 
+typedef struct LnvClipOffer_ LnvClipOffer_;   /* clipboard_offer.h */
+typedef struct LnvClipReads_ LnvClipReads_;
+
 struct LnvPlatform {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -342,6 +345,16 @@ struct LnvPlatform {
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
     LnvVec clip_allocs;                /* LnvClipAllocRec_ */
+    /* RFC-0040 §7: set by the functions that need them, so that programs without them do not contain what is behind them. */
+    LnvClipOffer_ *clip_offer;         /* Windows: on the clipboard, and can still be asked for */
+    void (*clip_offer_last)(LnvPlatform *p);  /* makes what has not been made and lets go of it: the platform ends */
+    LnvClipReads_ *clip_reads;
+    void (*clip_reads_pump)(LnvPlatform *p);
+    void (*clip_reads_end)(LnvPlatform *p);
+    bool in_provide;                   /* LnvDataOffer.provide or .release runs: hands off the clipboard */
+    uint32_t in_callback;              /* > 0 while the application runs inside poll or wait: no events, no destroying */
+    uint32_t in_system_call;           /* > 0 while the system waits for the application: windows are closed later */
+    bool reap_windows;                 /* one was closed then */
     const struct LnvClipConv_ *clip_conv; /* Windows: how HTML and files are read and written; NULL until a type is asked for */
     void (*clip_wait)(uint32_t ms);    /* Windows: how to wait for the clipboard while we have an offer on it; NULL: just sleep */
     /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
@@ -451,6 +464,11 @@ bool lnv_drag_shell_take_pending_complete_(LnvDragShell_ *shell, uint64_t *out_d
                                            LnvDragAction *out_action, LnvResult *out_result,
                                            bool *out_accepted);
 LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
+/* The same for the functions of the clipboard, which cannot be used while content for it is being made. */
+LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn);
+/* Around every call into the application from inside poll or wait. `in_system`: the system has called us, and waits. */
+void lnv_platform_call_out_(LnvPlatform *p, bool in_system);
+void lnv_platform_call_back_(LnvPlatform *p, bool in_system);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);

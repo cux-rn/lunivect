@@ -8,6 +8,7 @@
 
 LNV_DECLARE_SUITE(platform_host)
 LNV_DECLARE_SUITE(clip_formats)
+LNV_DECLARE_SUITE(clip_offer)
 LNV_DECLARE_SUITE(platform_fswatch)
 LNV_DECLARE_SUITE(platform_date_style)
 LNV_DECLARE_SUITE(platform_folders)
@@ -19,6 +20,7 @@ LNV_DECLARE_SUITE(platform_sdl3)
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(platform_host),
     LNV_SUITE_REF(clip_formats),
+    LNV_SUITE_REF(clip_offer),
     LNV_SUITE_REF(platform_fswatch),
     LNV_SUITE_REF(platform_date_style),
     LNV_SUITE_REF(platform_folders),

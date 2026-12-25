@@ -15,8 +15,10 @@ LNV_EXTERN_C_BEGIN
 /* The window that owns the clipboard after we have written to it. NULL: Windows gives us none. */
 HWND lnv_win32_clip_ensure_hwnd_(LnvPlatform *p);
 
-/* Open the clipboard for that window; tries for 55 ms. LNV_ERR_BUSY, LNV_ERR_IO. */
-LnvResult lnv_win32_clip_open_(LnvPlatform *p, const char *fn);
+#define LNV_WIN32_CLIP_TRIES_  12u
+#define LNV_WIN32_CLIP_TRY_MS_ 5u               /* from one try to the next */
+/* Open the clipboard for that window. LNV_ERR_BUSY, LNV_ERR_IO. */
+LnvResult lnv_win32_clip_open_(LnvPlatform *p, uint32_t tries, const char *fn);
 
 #define LNV_WIN32_CLIP_FLAG_EMPTY_PLACE_ 1u     /* the block has one byte, the content has none */
 #define LNV_WIN32_CLIP_FLAG_DIBV5_       2u

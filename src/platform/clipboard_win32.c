@@ -25,8 +25,6 @@
 
 #include <string.h>
 
-#define LNV_WIN32_CLIP_OPEN_RETRIES_      12u
-#define LNV_WIN32_CLIP_OPEN_SLEEP_MS_     5u
 #define LNV_WIN32_CLIP_SIDECAR_MAGIC_     0x314C434Cu /* "LCL1" */
 #define LNV_WIN32_CLIP_MAX_ENUM_          4096u
 
@@ -92,7 +90,7 @@ HWND lnv_win32_clip_ensure_hwnd_(LnvPlatform *p)
     return hwnd;
 }
 
-LnvResult lnv_win32_clip_open_(LnvPlatform *p, const char *fn)
+LnvResult lnv_win32_clip_open_(LnvPlatform *p, uint32_t tries, const char *fn)
 {
     HWND hwnd = lnv_win32_clip_ensure_hwnd_(p);
     uint32_t attempt;
@@ -101,18 +99,18 @@ LnvResult lnv_win32_clip_open_(LnvPlatform *p, const char *fn)
         return lnv_platform_fail_(p, LNV_ERR_IO, "%s: CreateWindowExW(HWND_MESSAGE) failed (err=%lu)",
                                   fn, (unsigned long)GetLastError());
     }
-    for (attempt = 0u; attempt < LNV_WIN32_CLIP_OPEN_RETRIES_; ++attempt) {
+    for (attempt = 0u; attempt < tries; ++attempt) {
         if (OpenClipboard(hwnd)) return LNV_OK;
         /* Capture last error immediately before Sleep and skip trailing sleep (35#10). */
         last_err = GetLastError();
-        if (attempt + 1u < LNV_WIN32_CLIP_OPEN_RETRIES_) {
+        if (attempt + 1u < tries) {
             /* Whoever has it open can be waiting for content that this thread has to make. */
-            if (p->clip_wait != NULL) p->clip_wait(LNV_WIN32_CLIP_OPEN_SLEEP_MS_);
-            else Sleep(LNV_WIN32_CLIP_OPEN_SLEEP_MS_);
+            if (p->clip_wait != NULL) p->clip_wait(LNV_WIN32_CLIP_TRY_MS_);
+            else Sleep(LNV_WIN32_CLIP_TRY_MS_);
         }
     }
     return lnv_platform_fail_(p, LNV_ERR_BUSY, "%s: OpenClipboard busy after %u retries (err=%lu)",
-                              fn, (unsigned)LNV_WIN32_CLIP_OPEN_RETRIES_, (unsigned long)last_err);
+                              fn, (unsigned)tries, (unsigned long)last_err);
 }
 
 /* ==== Exact lengths ================================================================================================ */
@@ -285,7 +283,7 @@ LnvResult lnv_win32_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
     }
 
     /* Phase 2: open clipboard, empty once, publish all pre-allocated handles eagerly. */
-    if (r == LNV_OK) r = lnv_win32_clip_open_(p, fn);
+    if (r == LNV_OK) r = lnv_win32_clip_open_(p, LNV_WIN32_CLIP_TRIES_, fn);
     if (r != LNV_OK) {
         lnv_win32_clip_free_batch_(p, b);
         return r;
@@ -322,7 +320,7 @@ LnvResult lnv_win32_clipboard_set_text_(LnvPlatform *p, const char *utf8)
 
 LnvResult lnv_win32_clipboard_clear_(LnvPlatform *p)
 {
-    LnvResult r = lnv_win32_clip_open_(p, "lnv_platform_clipboard_clear");
+    LnvResult r = lnv_win32_clip_open_(p, LNV_WIN32_CLIP_TRIES_, "lnv_platform_clipboard_clear");
     if (r != LNV_OK) return r;
     if (!EmptyClipboard()) {
         DWORD err = GetLastError();
@@ -363,7 +361,7 @@ LnvResult lnv_win32_clip_read_(const LnvClipConv_ *conv, const LnvAllocator *all
         f.id = id;
         if (!lnv_w32_type_of_(id, name, &f.kind)) continue;
         if (type[0] == '\0') {
-            if (want_len > 3u && strncmp(name, want, want_len - 1u) != 0) continue;   /* "*" + "/" + "*" is everything */
+            if (want[0] != '*' && strncmp(name, want, want_len - 1u) != 0) continue;
             memcpy(type, name, sizeof(name));
         }
         if (!lnv_w32_same_type_(type, name) || n == LNV_ARRAY_COUNT(found)) continue;
@@ -408,7 +406,7 @@ LnvResult lnv_win32_clipboard_get_data_(LnvPlatform *p, const char *mime_type, u
     if (!lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: invalid MIME type", fn);
     }
-    r = lnv_win32_clip_open_(p, fn);
+    r = lnv_win32_clip_open_(p, LNV_WIN32_CLIP_TRIES_, fn);
     if (r != LNV_OK) return r;
     r = lnv_win32_clip_read_(p->clip_conv, p->allocator, canon, NULL, &bytes, &why);
     CloseClipboard();
@@ -433,7 +431,7 @@ LnvResult lnv_win32_clipboard_get_text_(LnvPlatform *p, LnvStrBuf *out)
     /* Legacy get_text contract (RFC-0002): empty / non-text clipboard returns LNV_OK without
      * logging an error or overwriting lnv_context_last_error(). */
     if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_TEXT)) return LNV_OK;
-    r = lnv_win32_clip_open_(p, fn);
+    r = lnv_win32_clip_open_(p, LNV_WIN32_CLIP_TRIES_, fn);
     if (r != LNV_OK) return r;
     r = lnv_win32_clip_read_(NULL, p->allocator, "text/plain", NULL, &bytes, &why);
     CloseClipboard();
@@ -474,7 +472,7 @@ LnvResult lnv_win32_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_s
     LnvClipListBuilder_ b;
     UINT id = 0u;
     uint32_t iters = 0u;
-    LnvResult r = lnv_win32_clip_open_(p, "lnv_platform_clipboard_list_formats");
+    LnvResult r = lnv_win32_clip_open_(p, LNV_WIN32_CLIP_TRIES_, "lnv_platform_clipboard_list_formats");
     if (r != LNV_OK) return r;
     lnv_platform_clip_list_init_(&b, out_nul_separated);
     while (r == LNV_OK && iters++ < LNV_WIN32_CLIP_MAX_ENUM_ && (id = EnumClipboardFormats(id)) != 0u) {

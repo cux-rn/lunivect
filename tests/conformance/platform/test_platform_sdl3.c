@@ -435,7 +435,8 @@ static void run_win32_clip_iso_suite_(const wchar_t *mode_arg)
     si.cb = (DWORD)sizeof(si);
     memset(&pi, 0, sizeof(pi));
     LNV_REQUIRE(CreateProcessW(helper_path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) != 0);
-    wait_rc = WaitForSingleObject(pi.hProcess, 60000u);
+    wait_rc = WaitForSingleObject(pi.hProcess, 120000u);
+    if (wait_rc != WAIT_OBJECT_0) (void)TerminateProcess(pi.hProcess, 96u);
     LNV_REQUIRE(wait_rc == WAIT_OBJECT_0);
     LNV_REQUIRE(GetExitCodeProcess(pi.hProcess, &exit_code) != 0);
     CloseHandle(pi.hThread);
@@ -2787,6 +2788,28 @@ static void test_clipboard_files_and_html_win32(void)
         return;
     }
     run_win32_clip_iso_suite_(L"--suite-formats");
+#endif
+}
+
+static void test_clipboard_offers_win32(void)
+{
+#if defined(_WIN32)
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1\n");
+        return;
+    }
+    run_win32_clip_iso_suite_(L"--suite-offers");
+#endif
+}
+
+static void test_clipboard_reads_win32(void)
+{
+#if defined(_WIN32)
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1\n");
+        return;
+    }
+    run_win32_clip_iso_suite_(L"--suite-reads");
 #endif
 }
 
@@ -7085,6 +7108,8 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.clipboard_mime_sdl3", test_clipboard_mime_sdl3},
     {"conformance.platform.clipboard_image_sdl3", test_clipboard_image_sdl3},
     {"conformance.platform.clipboard_files_and_html_win32", test_clipboard_files_and_html_win32},
+    {"conformance.platform.clipboard_offers_win32", test_clipboard_offers_win32},
+    {"conformance.platform.clipboard_reads_win32", test_clipboard_reads_win32},
     {"conformance.platform.wait_and_wake", test_wait_and_wake},
     {"conformance.platform.file_dialog_args", test_file_dialog_args},
     {"conformance.platform.open_url_validation", test_open_url_validation},

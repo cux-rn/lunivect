@@ -547,7 +547,7 @@ endif()
 # so it carries the "conformance" label for CI to run it where one exists.
 if(TARGET Lunivect::Platform)
     add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
-        platform/test_clip_formats.c
+        platform/test_clip_formats.c platform/test_clip_offer.c
         platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c unit/files_fixture.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
@@ -570,7 +570,7 @@ if(TARGET Lunivect::Platform)
     lnv_apply_defaults(lnv_platform_tests)
     if(WIN32 AND TARGET SDL3::SDL3-static)
         add_executable(lnv_win32_clip_iso_helper conformance/platform/win32_clip_iso_helper.c
-            conformance/platform/win32_clip_iso_formats.c)
+            conformance/platform/win32_clip_iso_formats.c conformance/platform/win32_clip_iso_offers.c)
         target_include_directories(lnv_win32_clip_iso_helper PRIVATE ${PROJECT_SOURCE_DIR}/src/platform)
         target_link_libraries(lnv_win32_clip_iso_helper PRIVATE Lunivect::Platform shell32)
         target_compile_definitions(lnv_win32_clip_iso_helper PRIVATE _CRT_SECURE_NO_WARNINGS)
