@@ -902,6 +902,27 @@ static void test_font_destroyed_by_a_task(void)
     fp_close(&f);
 }
 
+/* To destroy the control is not to leave it: what has been typed is gone, without an event (RFC-0041 section 10.1). */
+static void test_font_destroyed_while_typing(void)
+{
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        FpUi f;
+        if (!fp_open(&f, false)) return;
+        LNV_CHECK_OK(lnv_node_focus(f.ui.ui, f.ui.node, LNV_FOCUS_TAB));
+        fp_type(&f, i % 2u == 0u ? "zed" : "ze");
+        LNV_CHECK(fp_is_open(&f));
+        pk_listen_there(&f.ui);
+        lnv_node_destroy(f.ui.ui, i < 2u ? f.ui.node : lnv_node_parent(f.ui.ui, f.ui.node));
+        if (f.ui.changes != 0u || f.ui.commits != 0u || f.ui.inner != 0u) {
+            lnv_test_failf(__FILE__, __LINE__, "%u: %u, %u, %u", (unsigned)i, (unsigned)f.ui.changes, (unsigned)f.ui.commits, (unsigned)f.ui.inner);
+        }
+        LNV_CHECK_EQ_INT(f.ui.ui->popups.count, 0u);
+        pk_step(&f.ui);
+        fp_close(&f);
+    }
+}
+
 /* Closed, opened again and destroyed while the thread is at work. */
 static void test_font_closed_while_loading(void)
 {
@@ -1286,6 +1307,7 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.late_for_its_row", test_font_late_for_its_row},
     {"ui.widgets.font.closed_in_a_system_font", test_font_closed_in_a_system_font},
     {"ui.widgets.font.destroyed_by_a_task", test_font_destroyed_by_a_task},
+    {"ui.widgets.font.destroyed_while_typing", test_font_destroyed_while_typing},
     {"ui.widgets.font.closed_while_loading", test_font_closed_while_loading},
     {"ui.widgets.font.other_fonts", test_font_other_fonts},
     {"ui.widgets.font.system_memory", test_font_system_memory},

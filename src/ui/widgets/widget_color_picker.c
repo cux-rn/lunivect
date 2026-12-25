@@ -638,11 +638,12 @@ static bool lnv_wclr_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
 }
 
-/* Its parent may have been destroyed, or have another focus by now. */
+/* Its parent may have been destroyed, or have another focus by now. While it is being destroyed itself nobody has left it, and
+ * what has been typed is gone with it. */
 static void lnv_wclr_on_field_left_(LnvUi *ui, LnvUiEvent *event, void *user)
 {
     const LnvUiNode_ *field = lnv_ui_get_node_(ui, event->current);
-    LnvUiColorPickerState_ *st = field != NULL ? lnv_wclr_state_(ui, field->parent) : NULL;
+    LnvUiColorPickerState_ *st = field != NULL && (field->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u ? lnv_wclr_state_(ui, field->parent) : NULL;
     LNV_UNUSED(user);
     if (st != NULL) lnv_wclr_take_text_(ui, field->parent, st);
 }

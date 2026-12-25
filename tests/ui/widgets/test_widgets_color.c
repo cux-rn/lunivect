@@ -1681,6 +1681,42 @@ static void test_color_destroyed_in_a_handler(void)
     pk_close(&f);
 }
 
+static uint32_t cw_model_writes;
+static void cw_count_write(PkUi *f)
+{
+    (void)f;
+    ++cw_model_writes;
+}
+
+/* To destroy a control is not to leave it: no event, and nothing for the model (RFC-0041 section 10.1). */
+static void test_color_destroyed_while_typing(void)
+{
+    uint32_t i;
+    for (i = 0u; i < 12u; ++i) {   /* it, or what it is in; the text counts, does not count, or is another way to write the colour */
+        static const char *const typed[] = {"#00FF00", "#12", "f00"};
+        PkUi f;
+        PkAnswer model;
+        LnvNode area = {0u}, field;
+        if (!cw_open_ex(&f, LNV_WIDGET_COLOR_PICKER, 0xFF0000u, false, false, &area)) return;
+        if (i >= 6u) {
+            pk_bind_answer(&f, &model, LNV_PROP_COLOR);
+            model.then = cw_count_write;
+        }
+        cw_model_writes = 0u;
+        field = lnv_node_first_child(f.ui, f.node);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, field, LNV_FOCUS_TAB));
+        cw_type(&f, typed[i % 3u]);
+        pk_listen_there(&f);
+        lnv_node_destroy(f.ui, i % 6u < 3u ? f.node : area);
+        CW_CHECK_COUNTS(0u, 0u);
+        LNV_CHECK_EQ_INT(cw_model_writes, 0u);
+        pk_step(&f);
+        CW_CHECK_COUNTS(0u, 0u);
+        LNV_CHECK(lnv_ui_get_node_(f.ui, f.node) == NULL && lnv_ui_get_node_(f.ui, field) == NULL && f.ui->focused_node.id != field.id);
+        pk_close(&f);
+    }
+}
+
 /* The number sign stays in front: from right to left it would go behind letters, and "#ABCDEF" would read "ABCDEF#". */
 static void test_color_text_rtl(void)
 {
@@ -1706,6 +1742,7 @@ LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.program", test_color_program},
     {"ui.widgets.color.rounded_by_the_program", test_color_rounded_by_the_program},
     {"ui.widgets.color.text", test_color_text},
+    {"ui.widgets.color.destroyed_while_typing", test_color_destroyed_while_typing},
     {"ui.widgets.color.size", test_color_size},
     {"ui.widgets.color.semantics", test_color_semantics},
     {"ui.widgets.color.plane", test_color_plane},

@@ -744,13 +744,16 @@ static void lnv_wfont_open_changed_(void *user, LnvUi *ui, bool open)
     if (st != NULL) st->own_write = false;
 }
 
-/* The user has chosen an item of the box. */
+/* The user has chosen an item of the box. That also happens when the focus leaves what has been typed, but nobody leaves a
+ * control that is being destroyed. */
 static void lnv_wfont_taken_(LnvUi *ui, LnvUiFontPickerState_ *st)
 {
     const LnvNode node = st->self;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const int32_t old = st->index;
     LnvValue v;
     LnvResult r;
+    if (n == NULL || (n->flags & LNV_UI_NODE_FLAG_TEARDOWN) != 0u) return;
     if (lnv_node_get(ui, st->combo, LNV_PROP_SELECTED_INDEX, &v) != LNV_OK || v.type != LNV_VALUE_INT32 || v.u.i < 0 || v.u.i == old) return;
     st->index = v.u.i;   /* before a model that is bound can put another family in its place */
     st->own_write = true;

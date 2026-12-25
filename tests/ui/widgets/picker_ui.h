@@ -283,6 +283,13 @@ static inline void pk_listen(PkUi *f)
     }
 }
 
+/* The same at the control itself, for when it is taken out of the tree: then nothing comes out at the root. */
+static inline void pk_listen_there(PkUi *f)
+{
+    LNV_CHECK_OK(lnv_node_on(f->ui, f->node, LNV_UI_EVENT_CHANGE, 0u, pk_on_event, f, NULL));
+    LNV_CHECK_OK(lnv_node_on(f->ui, f->node, LNV_UI_EVENT_VALUE_COMMITTED, 0u, pk_on_event, f, NULL));
+}
+
 /* A model for a two-way binding that answers at once, from inside the write of the control. */
 typedef struct PkAnswer {
     LnvModel model;
