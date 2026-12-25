@@ -856,6 +856,7 @@ static LnvResult lnv_wdtp_add_child_(LnvUi *ui, LnvNode parent, LnvWidgetClassId
 static LnvResult lnv_wdtp_make_popup_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st)
 {
     const bool with_time = st->parts == LNV_PROP_PARTS_DATE_TIME;
+    LnvUiDateTimePickerState_ *time;
     LnvNode column = {0u};
     LnvValue v;
     LnvResult r;
@@ -883,8 +884,8 @@ static LnvResult lnv_wdtp_make_popup_(LnvUi *ui, LnvNode node, LnvUiDateTimePick
     }
     st->days.calendar = st->calendar;
     lnv_wcal_set_host_(ui, st->calendar, node, lnv_wdtp_on_day_, &st->days);
-    if (with_time) {
-        LnvUiDateTimePickerState_ *time = lnv_wdtp_state_(ui, st->time);
+    time = lnv_wdtp_state_(ui, st->time);
+    if (time != NULL) {
         time->host = node;
         time->told = lnv_wdtp_on_time_;
     }
