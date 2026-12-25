@@ -288,7 +288,7 @@ typedef struct RlModel {
         void *user;
     } subs[4];
     uint32_t key_calls;
-    bool turn;                       /* once, when it is asked where a row is: all are turned round */
+    uint32_t turn;                   /* with this one of the next questions where a row is all are turned round; 0: never */
     uint32_t grow_at;                /* with this one of the next questions for a key a row comes in front; 0: never */
     RlHook act;                      /* or this happens */
     RlUi *act_on;
@@ -393,10 +393,7 @@ static uint32_t rl_model_find(const LnvListModel *m, uint64_t key)
 {
     RlModel *q = (RlModel *)(uintptr_t)m;
     uint32_t i;
-    if (q->turn) {
-        q->turn = false;
-        rl_reverse(q);
-    }
+    if (q->turn > 0u && --q->turn == 0u) rl_reverse(q);
     for (i = 0u; i < q->count; ++i) {
         if (1000u + (uint64_t)q->ids[i] == key) return i;
     }
@@ -1176,9 +1173,9 @@ static void test_single_on_release(void)
             rl_select(&f, 1u, 4u);
             rl_down(&f, rl_at(&f, 2u, 0.5f), 0u);
             held = (int)f.model.ids[2];
-            f.model.turn = true;
+            f.model.turn = 1u;
             rl_reverse(&f.model);
-            LNV_CHECK(!f.model.turn);
+            LNV_CHECK_EQ_U64(f.model.turn, 0u);
             rl_up(&f, rl_at(&f, 2u, 0.5f));
             {
                 char want[16];
@@ -1343,33 +1340,33 @@ static void test_places_of_rows(void)
 static void test_rows_that_are_hidden(void)
 {
     int kind;
-    for (kind = 0; kind < 2; ++kind) {
+    for (kind = 0; kind < 3; ++kind) { /* 2: a list with contentInsets, which makes only the rows that are seen */
         RlUi f;
         LnvValue v;
-        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 40u)) return;
+        if (!rl_open(&f, kind != 1 ? RL_LIST : RL_TABLE, 40u)) return;
         memset(&v, 0, sizeof(v));
-        if (kind == 0) {
+        if (kind != 1) {
             v.type = LNV_VALUE_THICKNESS;
             v.u.thickness.top = 20.0f;
-            LNV_CHECK_OK(lnv_node_set(f.ui, f.list, LNV_PROP_PADDING, &v));
+            LNV_CHECK_OK(lnv_node_set(f.ui, f.list, kind == 0 ? LNV_PROP_PADDING : LNV_PROP_CONTENT_INSETS, &v));
         }
         rl_step(&f, 16);
         memset(&v, 0, sizeof(v));
         v.type = LNV_VALUE_POINT;
-        v.u.vec2 = lnv_vec2(0.0f, 60.0f);
-        if (kind == 0) LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_OVERSCAN, 0.0f)); /* only rows that are seen */
+        v.u.vec2 = lnv_vec2(0.0f, kind == 2 ? 64.0f : 60.0f);
+        if (kind == 2) LNV_CHECK_OK(lnv_node_set_float(f.ui, f.list, LNV_PROP_OVERSCAN, 1.0f));
         LNV_CHECK_OK(lnv_node_set(f.ui, f.list, LNV_PROP_SCROLL_OFFSET, &v));
         rl_step(&f, 16);
         rl_down(&f, lnv_vec2(30.0f, 8.0f), 0u);
         rl_to(&f, lnv_vec2(60.0f, 9.0f));
-        LNV_CHECK((lnv_ui_hit_test(f.ui, lnv_vec2(30.0f, 8.0f)).id != f.list.id) == (kind == 0)); /* it has a node */
-        LNV_CHECK(rl_dragging(&f) == (kind == 0));
+        LNV_CHECK((lnv_ui_hit_test(f.ui, lnv_vec2(30.0f, 8.0f)).id != f.list.id) == (kind != 1)); /* it has a node */
+        LNV_CHECK(rl_dragging(&f) == (kind != 1));
         LNV_CHECK_OK(lnv_ui_cancel_drag(f.ui));
         rl_up(&f, lnv_vec2(60.0f, 9.0f));
         rl_down(&f, lnv_vec2(30.0f, 110.0f), 0u);
         rl_to(&f, lnv_vec2(60.0f, 110.0f));
         LNV_CHECK(rl_dragging(&f));
-        RL_PLACE(&f, lnv_vec2(60.0f, 5.0f), kind == 0 ? "2" : "3");
+        RL_PLACE(&f, lnv_vec2(60.0f, 5.0f), kind != 1 ? "2" : "3");
         rl_close(&f);
     }
 }
@@ -1890,6 +1887,17 @@ static void test_commands_and_changes(void)
         RL_ORDER(&f, "0 1 2 4 3 5 6 7 8");
         LNV_CHECK_EQ_U64(f.finishes, 0u);
         rl_close(&f);
+        /* The rows are turned round when a table asks where the selected ones are: it is still those, and no other. */
+        for (at = 1u; kind == 1 && at < 3u; ++at) {
+            if (!rl_open(&f, RL_TABLE, 9u)) return;
+            rl_select(&f, 2u, 3u);
+            f.model.turn = at;
+            LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.list, 1));
+            LNV_CHECK_EQ_U64(f.model.turn, 0u);
+            RL_SAME(f.rows, "5-6");
+            RL_ORDER(&f, "8 7 6 5 4 1 3 2 0");
+            rl_close(&f);
+        }
         /* One more row has come: the last place is behind that. */
         for (at = 1u; at < 9u; ++at) {
             if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 9u)) return;
