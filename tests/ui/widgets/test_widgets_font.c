@@ -78,8 +78,9 @@ static bool fp_open(FpUi *f, bool gpu)
     size_t i;
     memset(f, 0, sizeof(*f));
     for (i = 0u; i < FP_FONTS_; ++i) {
-        f->data[i] = fp_make_font(&fp_fonts[i], &f->sources[i].data_size);
-        f->sources[i].data = f->data[i];
+        LnvFontSource *src = &f->sources[FP_FONTS_ - 1u - i];   /* the first one is taken for every name that is not found */
+        f->data[i] = fp_make_font(&fp_fonts[i], &src->data_size);
+        src->data = f->data[i];
     }
     cd.sources = f->sources;
     cd.source_count = (uint32_t)FP_FONTS_;
@@ -547,6 +548,14 @@ static void fp_run_previews(bool threads)
     lnv_tracking_allocator_stats(&f.ui.tr, &st);
     after = st.live_count;
     LNV_CHECK(after < before);
+
+    /* The list has rows below what can be seen of it, but does not read fonts for them. */
+    LNV_CHECK_OK(lnv_node_set_length(ui, f.ui.node, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(80.0f)));
+    pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
+    fp_wait(&f);
+    LNV_CHECK(fp_row(&f, "Zed").id != 0u);
+    PK_CHECK_STR(fp_drawn_with(&f, "Another \"Hand\""), "Another \"Hand\"");
+    PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "?");
     fp_close(&f);
 }
 
@@ -599,8 +608,10 @@ static void test_font_closed_while_loading(void)
         if (i % 4u != 0u) lnv_sleep_ns((int64_t)(i % 7u) * 100000);
         LNV_CHECK_OK(lnv_node_set_bool(ui, f.ui.node, LNV_PROP_OPEN, false));
         if (i % 3u == 1u) {
+            /* The first row has another family now, and what the thread was reading was for the one from before. */
             pk_step(&f.ui);
-            LNV_CHECK_OK(lnv_node_set_bool(ui, f.ui.node, LNV_PROP_OPEN, true));
+            LNV_CHECK_OK(lnv_node_focus(ui, f.ui.node, LNV_FOCUS_TAB));
+            fp_type(&f, "zed");
             fp_wait(&f);
             PK_CHECK_STR(fp_drawn_with(&f, "Zed"), "Zed");
         } else if (i % 3u == 2u) {

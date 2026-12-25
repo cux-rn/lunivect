@@ -31,6 +31,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Windows: `LNV_EVENT_LOCALE_CHANGED` comes when the user changes the regional settings; it never came before (KI-2111).
 - `metadata`: the names of the properties `date`, `minDate`, `maxDate`, `today`, `firstDayOfWeek`, `showWeekNumbers`, `dateTime`, `minDateTime`, `maxDateTime`, `parts`, `showSeconds` and `allowEmpty` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
 
+- Linux: a font can be asked for by its name in any of the languages that it has names in; fontconfig found it, but the name was compared with the first one only, and another font was used (KI-2120).
+- `metadata`: the names of the properties `color`, `showAlpha` and `family` belong to the framework now (RFC-0041). A custom widget class that registers one of them with another type fails to register: rename it.
+
 ### Phase 4S tail & 1.0 scope change
 
 - Performance gate follow-ups: adapter comparison and candidate Release report (#210), MSVC `/MAP` size breakdown (#211), unused backend shader bytecode pruning (#213).
