@@ -49,6 +49,7 @@
         "Calendar": null,
         "CheckBox": null,
         "ComboBox": null,
+        "DateTimePicker": null,
         "RadioButton": null,
         "Slider": null,
         "SpinBox": null,
@@ -279,6 +280,7 @@
       "args": null,
       "argsByWidget": {
         "Calendar": null,
+        "DateTimePicker": null,
         "Slider": null,
         "SpinBox": null
       },

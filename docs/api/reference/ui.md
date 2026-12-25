@@ -4297,6 +4297,37 @@ Read the chosen day.
 @thread ui-thread
 @stability experimental
 
+### DateTimePicker
+
+#### `lnv_date_time_picker_set_value`
+
+```c
+LNV_API LnvResult lnv_date_time_picker_set_value(LnvUi *ui, LnvNode node, const LnvDateTime *value);
+```
+
+Set the value, as the `dateTime` property does. The parts that the control does not show are ignored. Raises no event.
+@param value NULL: none.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a DateTimePicker, a part that it shows is not valid),
+        LNV_ERR_PRECONDITION (the UI can only be read now), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD. On error the value that was there stays.
+@ownership Borrows `value` for the call.
+@thread ui-thread
+@stability experimental
+
+#### `lnv_date_time_picker_get_value`
+
+```c
+LNV_API LnvResult lnv_date_time_picker_get_value(const LnvUi *ui, LnvNode node, LnvDateTime *out_value, bool *out_has_value);
+```
+
+Read the value, without what the user has begun to type.
+@param out_value The parts that the control does not show are zero.
+@param out_has_value false: there is none, and `*out_value` is zero. Midnight is a value.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Writes to the outputs of the caller.
+@thread ui-thread
+@stability experimental
+
 ## `lunivect/ui_pro.h`
 
 Lunivect UI Pro - Phase 5 built-in professional widgets (T5-UI-05..07, RFC-0023).
@@ -5724,6 +5755,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_COMMAND_PALETTE 44u
 #define LNV_WIDGET_MENU_BAR 45u
 #define LNV_WIDGET_CALENDAR 46u
+#define LNV_WIDGET_DATE_TIME_PICKER 47u
 ```
 
 ### Built-in property IDs
@@ -5859,7 +5891,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FILTERABLE 128u /* Bool · ComboBox */
 #define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u /* Length · ComboBox */
 #define LNV_PROP_MAX_VISIBLE 130u /* Int32 · Toast */
-#define LNV_PROP_OPEN 131u /* Bool · ComboBox */
+#define LNV_PROP_OPEN 131u /* Bool · ComboBox, DateTimePicker */
 #define LNV_PROP_PLACEMENT 132u /* Enum · Toast */
 #define LNV_PROP_SEVERITY 133u /* Unused · no widget has it; the number stays taken */
 #define LNV_PROP_DECIMALS 134u /* Int32 · SpinBox */
@@ -5895,11 +5927,17 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_CAN_REORDER 164u /* Bool · ListView, TableView */
 #define LNV_PROP_DROP_PLACES 165u /* Enum · ListView, TableView */
 #define LNV_PROP_DATE 166u /* String · Calendar */
-#define LNV_PROP_FIRST_DAY_OF_WEEK 167u /* Enum · Calendar */
+#define LNV_PROP_FIRST_DAY_OF_WEEK 167u /* Enum · Calendar, DateTimePicker */
 #define LNV_PROP_MAX_DATE 168u /* String · Calendar */
 #define LNV_PROP_MIN_DATE 169u /* String · Calendar */
-#define LNV_PROP_SHOW_WEEK_NUMBERS 170u /* Bool · Calendar */
-#define LNV_PROP_TODAY 171u /* String · Calendar */
+#define LNV_PROP_SHOW_WEEK_NUMBERS 170u /* Bool · Calendar, DateTimePicker */
+#define LNV_PROP_TODAY 171u /* String · Calendar, DateTimePicker */
+#define LNV_PROP_ALLOW_EMPTY 172u /* Bool · DateTimePicker */
+#define LNV_PROP_DATE_TIME 173u /* String · DateTimePicker */
+#define LNV_PROP_MAX_DATE_TIME 174u /* String · DateTimePicker */
+#define LNV_PROP_MIN_DATE_TIME 175u /* String · DateTimePicker */
+#define LNV_PROP_PARTS 176u /* Enum · DateTimePicker */
+#define LNV_PROP_SHOW_SECONDS 177u /* Bool · DateTimePicker */
 ```
 
 ### Built-in enum property values
@@ -5950,6 +5988,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MAIN_ALIGN_SPACE_EVENLY 5u
 #define LNV_PROP_ORIENTATION_HORIZONTAL 0u
 #define LNV_PROP_ORIENTATION_VERTICAL 1u
+#define LNV_PROP_PARTS_DATE 0u
+#define LNV_PROP_PARTS_TIME 1u
+#define LNV_PROP_PARTS_DATE_TIME 2u
 #define LNV_PROP_PLACEMENT_TOP_RIGHT 0u
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
@@ -6128,6 +6169,18 @@ LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);
 ```
 
 Register the built-in `CommandPalette` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_date_time_picker`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui);
+```
+
+Register the built-in `DateTimePicker` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.

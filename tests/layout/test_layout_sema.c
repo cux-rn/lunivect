@@ -1729,6 +1729,35 @@ static void test_date_literals(void)
     }
 }
 
+/* Those of a DateTimePicker can be any date or time: which one it needs depends on `parts`, which can be bound (RFC-0041 §7.1). */
+static void test_date_time_literals(void)
+{
+    static const struct { const char *text; bool ok, day; } cases[] = {
+        {"", true, true},       {"2026-12-25", true, true},        {"14:30", true, false},      {"14:30:05", true, false}, {"2026-12-25T14:30", true, false},
+        {"24:00", false, false}, {"2026-12-25 14:30", false, false}, {"2026-02-30", false, false}, {"now", false, false},
+    };
+    static const char *const props[] = {"dateTime", "minDateTime", "maxDateTime", "today"};
+    size_t i, k;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        for (k = 0u; k < sizeof(props) / sizeof(props[0]); ++k) {
+            const bool ok = k == 3u ? cases[i].day : cases[i].ok;
+            char src[256];
+            LnvlSemaDoc *doc = NULL;
+            LnvlSemaDiagList *diags = NULL;
+            LnvResult r;
+            (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ DateTimePicker; %s = \"%s\"; }\n", props[k], cases[i].text);
+            r = run_sema_(src, NULL, &doc, &diags);
+            if (r != (ok ? LNV_OK : LNV_ERR_PARSE)) lnv_test_failf(__FILE__, __LINE__, "%s = \"%s\": result %d", props[k], cases[i].text, (int)r);
+            if (!ok) {
+                const LnvlSemaDiag *d = find_diag_code_(diags, "LNVL3003");
+                LNV_CHECK(d != NULL && strstr(d->message, props[k]) != NULL);
+            }
+            lnvl_sema_doc_destroy(doc);
+            lnvl_sema_diag_list_destroy(diags);
+        }
+    }
+}
+
 /* The compiler checks a fontFeatures literal wherever one can be, with the rules that the UI has (RFC-0038 §2.2), and the
  * four properties of RFC-0038 go through a binary file. */
 static void test_font_features_literals(void)
@@ -2147,6 +2176,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.locale_numeric_independence", test_locale_numeric_independence },
     { "layout.sema.font_features_literals", test_font_features_literals },
     { "layout.sema.date_literals", test_date_literals },
+    { "layout.sema.date_time_literals", test_date_time_literals },
     { "layout.sema.effects_literals", test_effects_literals },
     { "layout.sema.effects_oom", test_effects_oom },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },

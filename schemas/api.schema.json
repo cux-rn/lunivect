@@ -18679,6 +18679,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_date_time_picker_set_value",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_date_time_picker_set_value(LnvUi *ui, LnvNode node, const LnvDateTime *value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_date_time_picker_get_value",
+          "header": "lunivect/ui_pickers.h",
+          "signature": "LNV_API LnvResult lnv_date_time_picker_get_value(const LnvUi *ui, LnvNode node, LnvDateTime *out_value, bool *out_has_value);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_text_area_set_text",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);",
@@ -19084,6 +19096,12 @@
           "name": "lnv_ui_register_widget_command_palette",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_register_widget_date_time_picker",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui);",
           "stability": "experimental"
         },
         {
@@ -22622,6 +22640,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_DATE_TIME_PICKER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "47u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -23648,6 +23672,42 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_ALLOW_EMPTY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "172u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "173u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAX_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "174u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MIN_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "175u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "176u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_SECONDS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "177u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -23915,6 +23975,24 @@
           "name": "LNV_PROP_ORIENTATION_VERTICAL",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS_DATE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PARTS_DATE_TIME",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
           "stability": "stable"
         },
         {

@@ -315,7 +315,7 @@ static bool lt_init_(LtEnv_ *e)
     e->lang = "en";
     return lnv_ui_register_builtin_widgets(e->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
                                                       LNV_WIDGETS_PRO) == LNV_OK &&
-           lnv_ui_register_widget_calendar(e->ui) == LNV_OK;
+           lnv_ui_register_widget_date_time_picker(e->ui) == LNV_OK;   /* with Calendar */
 }
 
 static LnvResult lt_load_(LtEnv_ *e, const char *src)
@@ -554,6 +554,59 @@ static void test_lt_dates_from_binding(void)
     lt_pump_(&e);   /* the other bindings hear of it in the next frame */
     LNV_CHECK(lt_text_is_(&e, "c/safe", LNV_PROP_DATE, "2026-12-25"));
     LNV_CHECK_EQ_INT(e.err.count, 2);
+    lt_done_(&e);
+}
+
+/* `parts` can be anywhere in the block, and it can be bound (RFC-0041 §7.1). */
+static void test_lt_date_time_picker(void)
+{
+    static const char src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { DateTimePicker; id = \"last\"; dateTime = \"14:30\"; maxDateTime = \"18:00\"; parts = \"time\"; };\n"
+        "  { DateTimePicker; id = \"first\"; parts = \"time\"; dateTime = \"14:30\"; };\n"
+        "  { DateTimePicker; id = \"live\"; dateTime = bind { \"at\", mode = \"twoway\" }; parts = \"time\"; };\n"
+        "  { DateTimePicker; id = \"both\"; dateTime = bind \"at\"; parts = bind \"parts\"; };\n"
+        "  { DateTimePicker; id = \"wrong\"; dateTime = \"14:30\"; parts = \"dateTime\"; };\n"
+        "}\n";
+    static const struct { const char *path; bool has; uint8_t hour; } want[] = {
+        {"c/last", true, 14u}, {"c/first", true, 14u}, {"c/live", true, 9u}, {"c/both", true, 9u}, {"c/wrong", false, 0u},
+    };
+    LtEnv_ e;
+    LnvValue v;
+    LnvEvent ev;
+    size_t i;
+    LNV_REQUIRE(lt_init_(&e));
+    lt_set_(&e, "at", lt_str_("09:15"));
+    lt_set_(&e, "parts", lt_str_("time"));
+    LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+    LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+    lt_pump_(&e);
+    LNV_CHECK_EQ_INT(e.err.count, 0);
+    for (i = 0u; i < sizeof(want) / sizeof(want[0]); ++i) {
+        LnvDateTime at;
+        bool has = false;
+        LNV_CHECK_OK(lnv_date_time_picker_get_value(e.ui, lt_find_(&e, want[i].path), &at, &has));
+        if (has != want[i].has || at.time.hour != want[i].hour) lnv_test_failf(__FILE__, __LINE__, "%s: %d %u", want[i].path, (int)has, (unsigned)at.time.hour);
+    }
+
+    /* A step goes to the model; a text that is no time is an error of the binding, and the box keeps what it had. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    LNV_CHECK_OK(lnv_node_focus(e.ui, lt_find_(&e, "c/live"), LNV_FOCUS_TAB));
+    ev.u.key.key = LNV_KEY_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(e.ui, &ev));
+    lt_pump_(&e);
+    LNV_CHECK_OK(lnv_store_get(e.store, "at", &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 5u && memcmp(v.u.str.ptr, "10:15", 5u) == 0);
+    lt_pump_(&e);
+    LNV_CHECK(lt_text_is_(&e, "c/both", LNV_PROP_DATE_TIME, "10:15"));
+    LNV_CHECK_EQ_INT(e.err.count, 0);
+    lt_set_(&e, "at", lt_str_("quarter past ten"));
+    lt_pump_(&e);
+    LNV_CHECK_EQ_INT(e.err.count, 2);
+    LNV_CHECK_EQ_U64(e.err.prop, LNV_PROP_DATE_TIME);
+    LNV_CHECK(lt_text_is_(&e, "c/live", LNV_PROP_DATE_TIME, "10:15"));
     lt_done_(&e);
 }
 
@@ -2377,6 +2430,7 @@ LNV_TEST_SUITE(layout_text) = {
     {"layout.runtime.one_of_two_goes", test_lt_one_of_two_goes},
     {"layout.runtime.font_features_from_binding", test_lt_font_features_from_binding},
     {"layout.runtime.dates_from_binding", test_lt_dates_from_binding},
+    {"layout.runtime.date_time_picker", test_lt_date_time_picker},
     {"layout.runtime.retranslate", test_lt_retranslate},
     {"layout.runtime.retranslate_components", test_lt_retranslate_components},
     {"layout.runtime.retranslate_keeps_user_state", test_lt_retranslate_keeps_user_state},

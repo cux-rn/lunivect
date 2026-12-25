@@ -249,6 +249,8 @@ typedef struct LnvUiClassHooks_ {
     /* Whether a String property of the widget takes this text, for those that ask before they set it (a binding of a
      * layout); NULL: any text. property_changed refuses the same ones. */
     bool (*text_ok)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvPropId prop, const char *text, size_t len);
+    /* The focused widget has something that Escape takes back, so the popup that it is in stays open this time. */
+    bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -981,6 +983,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_calendar_;
+extern const LnvWidgetClassDesc lnv_meta_widget_date_time_picker_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {

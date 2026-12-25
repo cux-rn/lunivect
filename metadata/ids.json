@@ -45,7 +45,8 @@
     "ToolBar": 43,
     "CommandPalette": 44,
     "MenuBar": 45,
-    "Calendar": 46
+    "Calendar": 46,
+    "DateTimePicker": 47
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -218,7 +219,13 @@
     "maxDate": 168,
     "minDate": 169,
     "showWeekNumbers": 170,
-    "today": 171
+    "today": 171,
+    "allowEmpty": 172,
+    "dateTime": 173,
+    "maxDateTime": 174,
+    "minDateTime": 175,
+    "parts": 176,
+    "showSeconds": 177
   },
   "events": {
     "onChange": 256,

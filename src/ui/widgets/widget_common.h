@@ -48,6 +48,7 @@ typedef struct LnvUiTextParams_ {
     uint8_t wrap;      /* 0=none, 1=word, 2=character */
     uint8_t overflow;  /* 0=clip, 1=ellipsis */
     bool keep_width;   /* align in max_width also if the text neither wraps nor gets an ellipsis */
+    uint8_t direction; /* 0: that of the node, 1: left to right, 2: right to left */
     float font_size;   /* 0: that of the node */
     const char *font_family_override; /* optional fallback family (e.g. "monospace") when node has no explicit fontFamily */
 } LnvUiTextParams_;
@@ -79,6 +80,9 @@ bool lnv_w_has_local_or_binding_(const LnvUiNode_ *n, LnvPropId prop_id);
 LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor);
 LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale);
 LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n);
+
+/* Give the Panel `popup` that the control `n` opens the look of a menu in the theme of the control. */
+void lnv_w_style_popup_(LnvUi *ui, const LnvUiNode_ *n, LnvNode popup);
 
 /* Focus ring (drawn on LNV_STATE_FOCUS_VISIBLE; crisp 1.5px single ring, 2.5px in High Contrast). */
 void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,

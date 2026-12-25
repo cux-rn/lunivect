@@ -1071,6 +1071,1168 @@ static void test_calendar_cost(void)
     dw_close(&f);
 }
 
+/* ==== DateTimePicker (section 7) ============================================================= */
+
+typedef struct DwStyle {
+    const char *date, *time, *time_seconds, *am, *pm;
+} DwStyle;
+
+static const DwStyle dw_german = {"dd.MM.yyyy", "HH:mm", "HH:mm:ss", "AM", "PM"};
+static const DwStyle dw_english = {"M/d/yyyy", "h:mm tt", "h:mm:ss tt", "AM", "PM"};
+static const DwStyle dw_chinese = {"yyyy/M/d", "H:mm", "H:mm:ss", "\xE4\xB8\x8A\xE5\x8D\x88", "\xE4\xB8\x8B\xE5\x8D\x88"};
+static const DwStyle dw_hungarian = {"yyyy. MM. dd.", "H:mm", "H:mm:ss", "de.", "du."};
+static const DwStyle dw_korean = {"yyyy. M. d.", "tt h:mm", "tt h:mm:ss", "\xEC\x98\xA4\xEC\xA0\x84", "\xEC\x98\xA4\xED\x9B\x84"};
+static const DwStyle dw_bulgarian = {"d.MM.yyyy '\xD0\xB3'.", "H:mm '\xD1\x87'.", "H:mm:ss '\xD1\x87'.", "\xD0\xBF\xD1\x80.\xD0\xBE\xD0\xB1.", "\xD1\x81\xD0\xBB.\xD0\xBE\xD0\xB1."};
+
+static void dw_set_style(DwUi *f, const DwStyle *s)
+{
+    LnvDateStyle style = *lnv_date_style_default();
+    style.date = s->date;
+    style.time = s->time;
+    style.time_seconds = s->time_seconds;
+    style.am = s->am;
+    style.pm = s->pm;
+    LNV_CHECK_OK(lnv_ui_set_date_style(f->ui, &style));
+}
+
+static void dw_on_picker(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DwUi *f = (DwUi *)user;
+    LnvValue v;
+    if (ev->type == LNV_UI_EVENT_VALUE_COMMITTED) {
+        ++f->commits;
+        return;
+    }
+    ++f->changes;
+    LNV_CHECK_OK(lnv_node_get(ui, f->node, LNV_PROP_DATE_TIME, &v));
+    (void)snprintf(f->at_change, sizeof(f->at_change), "%s", v.u.str.ptr);
+}
+
+/* A box at 10, 20 with today = 2026-12-25, `value`, and no focus. */
+static bool dw_open_picker_ex(DwUi *f, const DwStyle *style, uint32_t parts, const char *value, bool rtl, bool gpu)
+{
+    LnvNode ab = {0u};
+    if (!dw_open_ex(f, gpu)) return false;
+    if (lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT) != LNV_OK || lnv_ui_register_widget_date_time_picker(f->ui) != LNV_OK ||
+        lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &ab) != LNV_OK || lnv_node_create(f->ui, LNV_WIDGET_DATE_TIME_PICKER, &f->node) != LNV_OK) {
+        lnv_test_fail(__FILE__, __LINE__, "no picker");
+        dw_close(f);
+        return false;
+    }
+    if (style != NULL) dw_set_style(f, style);
+    LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), ab));
+    LNV_CHECK_OK(lnv_node_append(f->ui, ab, f->node));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->node, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->node, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, lnv_ui_root(f->ui), LNV_PROP_DIRECTION, rtl ? 2u : 1u));
+    LNV_CHECK_OK(lnv_node_set_string(f->ui, f->node, LNV_PROP_TODAY, "2026-12-25"));
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, f->node, LNV_PROP_PARTS, parts));
+    LNV_CHECK_OK(lnv_node_set_string(f->ui, f->node, LNV_PROP_DATE_TIME, value));
+    LNV_CHECK_OK(lnv_node_on(f->ui, f->node, LNV_UI_EVENT_CHANGE, 0u, dw_on_picker, f, NULL));
+    LNV_CHECK_OK(lnv_node_on(f->ui, f->node, LNV_UI_EVENT_VALUE_COMMITTED, 0u, dw_on_picker, f, NULL));
+    f->ui->date_now_for_test = dw_now;
+    dw_set_clock(2026, 12u, 24u, 9u, 5u);   /* another day than `today` */
+    dw_step(f, 16 * LNV_NS_PER_MS);
+    return true;
+}
+
+static bool dw_open_picker(DwUi *f, const DwStyle *style, uint32_t parts, const char *value)
+{
+    if (!dw_open_picker_ex(f, style, parts, value, false, false)) return false;
+    LNV_CHECK_OK(lnv_node_focus(f->ui, f->node, LNV_FOCUS_TAB));
+    dw_step(f, 16 * LNV_NS_PER_MS);
+    return true;
+}
+
+static void dw_type(DwUi *f, const char *text)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    f->t += LNV_NS_PER_MS;
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = f->t;
+    ev.u.text.text = text;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    dw_step(f, LNV_NS_PER_MS);
+}
+
+/* What the user does, one character each: < > ^ v the arrows, U D page up and down, H E home and end, B backspace, \n Return,
+ * \033 Escape, \t the focus leaves; everything else is typed. */
+static void dw_do(DwUi *f, const char *script)
+{
+    static const char codes[] = "<>^vUDHEB\n\033";
+    static const LnvKey keys[] = {LNV_KEY_LEFT, LNV_KEY_RIGHT, LNV_KEY_UP, LNV_KEY_DOWN, LNV_KEY_PAGEUP, LNV_KEY_PAGEDOWN,
+                                  LNV_KEY_HOME, LNV_KEY_END, LNV_KEY_BACKSPACE, LNV_KEY_RETURN, LNV_KEY_ESCAPE};
+    while (*script != '\0') {
+        const char *k = strchr(codes, *script);
+        char c[8] = "";
+        size_t len = 0u;
+        if (k != NULL) {
+            dw_key(f, keys[k - codes], 0u);
+            ++script;
+            continue;
+        }
+        if (*script == '\t') {
+            LnvNode none = {0u};
+            LNV_CHECK_OK(lnv_node_focus(f->ui, none, LNV_FOCUS_PROGRAM));
+            dw_step(f, LNV_NS_PER_MS);
+            ++script;
+            continue;
+        }
+        do {
+            c[len++] = *script++;
+        } while (((unsigned char)*script & 0xC0u) == 0x80u && len + 1u < sizeof(c));
+        dw_type(f, c);
+    }
+}
+
+/* What a screen reader reads, with the current part in brackets if the box has the focus; "_" is a part without a number. */
+static const char *dw_shown(DwUi *f, LnvNode node)
+{
+    static char buf[256];
+    LnvSemanticInfo si = lnv_semantic_info_init();
+    const char *s;
+    size_t n = 0u, at;
+    LNV_CHECK_OK(lnv_ui_semantic_info(f->ui, lnv_semantic_id_node(node), &si));
+    s = si.base.value_text;
+    if (s == NULL || strlen(s) >= 200u) return "(no text)";
+    LNV_CHECK(si.has_text_selection);
+    for (at = 0u;; ++at) {
+        const bool focused = (si.base.states & LNV_SEM_STATE_FOCUSED) != 0u;
+        if (focused && at == si.text_sel_end) buf[n++] = ']';
+        if (focused && at == si.text_sel_start) buf[n++] = '[';
+        if (s[at] == '\0') break;
+        if (strncmp(s + at, "\xE2\x80\x93", 3u) == 0) {
+            buf[n++] = '_';
+            at += 2u;
+        } else {
+            buf[n++] = s[at];
+        }
+    }
+    buf[n] = '\0';
+    return buf;
+}
+
+typedef struct DwCase {
+    const DwStyle *style;
+    uint32_t parts;
+    const char *value, *script, *shown, *want;
+    uint32_t changes, commits;
+} DwCase;
+
+static void dw_run_cases(const DwCase *cases, size_t count)
+{
+    size_t i;
+    for (i = 0u; i < count; ++i) {
+        const DwCase *c = &cases[i];
+        DwUi f;
+        const char *shown, *value;
+        if (!dw_open_picker(&f, c->style, c->parts, c->value)) return;
+        dw_do(&f, c->script);
+        shown = dw_shown(&f, f.node);
+        value = dw_text(&f, f.node, LNV_PROP_DATE_TIME);
+        if (strcmp(shown, c->shown) != 0 || strcmp(value, c->want) != 0 || f.changes != c->changes || f.commits != c->commits) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u \"%s\" in %s: shows \"%s\" (\"%s\"), is \"%s\" (\"%s\"), %u changes (%u), %u commits (%u)",
+                           (unsigned)i, c->script, c->style->date, shown, c->shown, value, c->want, (unsigned)f.changes, (unsigned)c->changes,
+                           (unsigned)f.commits, (unsigned)c->commits);
+        }
+        dw_close(&f);
+    }
+}
+
+#define DW_D LNV_PROP_PARTS_DATE
+#define DW_T LNV_PROP_PARTS_TIME
+#define DW_B LNV_PROP_PARTS_DATE_TIME
+
+/* Every kind of style: the parts, their order, and the text around them (section 3.1). */
+static void test_picker_styles(void)
+{
+    static const DwCase cases[] = {
+        {&dw_german, DW_D, "2026-12-05", "", "[05].12.2026", "2026-12-05", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-05", ">", "05.[12].2026", "2026-12-05", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-05", ">>>>", "05.12.[2026]", "2026-12-05", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-05", ">><", "05.[12].2026", "2026-12-05", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-05", "<", "[05].12.2026", "2026-12-05", 0u, 0u},
+        {&dw_german, DW_B, "2026-12-05T09:07", ">>>", "05.12.2026  [09]:07", "2026-12-05T09:07", 0u, 0u},
+        {&dw_german, DW_T, "09:07", ">", "09:[07]", "09:07", 0u, 0u},
+        {&dw_german, DW_D, "0007-01-02", "", "[02].01.0007", "0007-01-02", 0u, 0u},
+        {&dw_german, DW_B, "", "", "[_]._._  _:_", "", 0u, 0u},
+        {&dw_english, DW_B, "2026-01-05T14:30", "", "[1]/5/2026  2:30 PM", "2026-01-05T14:30", 0u, 0u},
+        {&dw_english, DW_T, "00:05", "", "[12]:05 AM", "00:05", 0u, 0u},
+        {&dw_english, DW_T, "12:05", ">>", "12:05 [PM]", "12:05", 0u, 0u},
+        {&dw_english, DW_T, "", ">>", "_:_ [_]", "", 0u, 0u},
+        {&dw_chinese, DW_B, "2026-01-05T09:30", ">>>", "2026/1/5  [9]:30", "2026-01-05T09:30", 0u, 0u},
+        {&dw_hungarian, DW_B, "2026-01-05T09:30", ">>", "2026. 01. [05].  9:30", "2026-01-05T09:30", 0u, 0u},
+        {&dw_korean, DW_B, "2026-01-05T14:30", ">>>", "2026. 1. 5.  [\xEC\x98\xA4\xED\x9B\x84] 2:30", "2026-01-05T14:30", 0u, 0u},
+        {&dw_korean, DW_B, "2026-01-05T14:30", ">>>>", "2026. 1. 5.  \xEC\x98\xA4\xED\x9B\x84 [2]:30", "2026-01-05T14:30", 0u, 0u},
+        {&dw_bulgarian, DW_B, "2026-01-05T14:30", ">>>>>", "5.01.2026 \xD0\xB3.  14:[30] \xD1\x87.", "2026-01-05T14:30", 0u, 0u},
+    };
+    dw_run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/* Digits, separators, Return, Escape, and the focus that leaves (section 7.3). */
+static void test_picker_typing(void)
+{
+    static const DwCase cases[] = {
+        /* a part that can still get longer waits; the property does not know of it */
+        {&dw_german, DW_D, "2026-12-25", "3", "[3].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "3\033", "[25].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "3\n", "[03].12.2026", "2026-12-03", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "3\t", "03.12.2026", "2026-12-03", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "3>", "03.[12].2026", "2026-12-03", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "3>\t", "03.12.2026", "2026-12-03", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "3>\n\n\t", "03.12.2026", "2026-12-03", 1u, 1u},
+        /* one that cannot is complete */
+        {&dw_german, DW_D, "2026-12-25", "4", "04.[12].2026", "2026-12-04", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "04", "04.[12].2026", "2026-12-04", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "31", "31.[12].2026", "2026-12-31", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", ">13", "25.03.[2026]", "2026-03-25", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", ">1", "25.[1].2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "25\t", "25.12.2026", "2026-12-25", 0u, 0u},
+        /* zero is no day, month or year */
+        {&dw_german, DW_D, "2026-12-25", "00", "[25].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "0\n", "[25].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", ">>0000", "25.12.[2026]", "2026-12-25", 0u, 0u},
+        /* separators */
+        {&dw_german, DW_D, "2026-12-25", "5.", "05.[12].2026", "2026-12-05", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "05.", "05.[12].2026", "2026-12-05", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "05..", "05.12.[2026]", "2026-12-05", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "5/3-2027", "05.03.[2027]", "2027-03-05", 3u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "x,", "[25].12.2026", "2026-12-25", 0u, 0u},
+        /* years with two digits are at most 20 years ahead */
+        {&dw_german, DW_D, "2026-12-25", ">>27\n", "25.12.[2027]", "2027-12-25", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">>46\n", "25.12.[2046]", "2046-12-25", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">>47\n", "25.12.[1947]", "1947-12-25", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">>5\t", "25.12.2005", "2005-12-25", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">>850\n", "25.12.[0850]", "0850-12-25", 1u, 1u},
+        /* a day that the month does not have waits for the month and the year, and is the last day in the end */
+        {&dw_german, DW_D, "2026-02-10", "31", "31.[02].2026", "2026-02-10", 0u, 0u},
+        {&dw_german, DW_D, "2026-02-10", "31.01", "31.01.[2026]", "2026-01-31", 1u, 0u},
+        {&dw_german, DW_D, "2026-02-10", "31\n", "28.[02].2026", "2026-02-28", 1u, 1u},
+        {&dw_german, DW_D, "2026-02-10", "31\t", "28.02.2026", "2026-02-28", 1u, 1u},
+        {&dw_german, DW_D, "2026-02-10", "31\033", "10.[02].2026", "2026-02-10", 0u, 0u},
+        {&dw_german, DW_D, "2026-02-10", "29.2.2028", "29.02.[2028]", "2028-02-29", 1u, 0u},
+        /* without a value */
+        {&dw_german, DW_D, "", "05012027", "05.01.[2027]", "2027-01-05", 1u, 0u},
+        {&dw_german, DW_D, "", "05012027\t", "05.01.2027", "2027-01-05", 1u, 1u},
+        {&dw_german, DW_D, "", "0501", "05.01.[_]", "", 0u, 0u},
+        {&dw_german, DW_D, "", "0501\n", "05.01.[_]", "", 0u, 0u},
+        {&dw_german, DW_D, "", "0501\t", "_._._", "", 0u, 0u},
+        {&dw_german, DW_D, "", "0501\033", "_._.[_]", "", 0u, 0u},
+        /* removing a part, and typing over it */
+        {&dw_german, DW_D, "2026-12-25", "B", "[_].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "B\t", "25.12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "B\n", "[_].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "B\033", "[25].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "3B", "[_].12.2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "B7", "07.[12].2026", "2026-12-07", 1u, 0u},
+        {&dw_german, DW_D, "2026-12-25", "B>B>B\t", "25.12.2026", "2026-12-25", 0u, 0u},
+        /* the time */
+        {&dw_german, DW_T, "14:30", "9", "09:[30]", "09:30", 1u, 0u},
+        {&dw_german, DW_T, "14:30", "2359", "23:[59]", "23:59", 2u, 0u},
+        {&dw_german, DW_T, "14:30", "25", "05:[30]", "05:30", 1u, 0u},
+        {&dw_german, DW_T, "14:30", "0000", "00:[00]", "00:00", 2u, 0u},
+        {&dw_german, DW_T, "14:30", ">6", "14:[06]", "14:06", 1u, 0u},
+        {&dw_german, DW_B, "2026-12-25T14:30", "1.2.2027 9:15", "01.02.2027  09:[15]", "2027-02-01T09:15", 5u, 0u},
+        /* of a clock with 12 hours */
+        {&dw_english, DW_T, "14:30", "12", "12:[30] PM", "12:30", 1u, 0u},
+        {&dw_english, DW_T, "02:30", "12", "12:[30] AM", "00:30", 1u, 0u},
+        {&dw_english, DW_T, "14:30", "0:", "12:[30] PM", "12:30", 1u, 0u},
+        {&dw_english, DW_T, "14:30", "13", "3:[30] PM", "15:30", 1u, 0u},
+        {&dw_english, DW_T, "14:30", "a", "[2]:30 AM", "02:30", 1u, 0u},
+        {&dw_english, DW_T, "14:30", "A", "[2]:30 AM", "02:30", 1u, 0u},
+        {&dw_english, DW_T, "02:30", "p\n", "[2]:30 PM", "14:30", 1u, 1u},
+        {&dw_english, DW_T, "14:30", "5a", "5:[30] AM", "05:30", 2u, 0u},
+        {&dw_english, DW_T, "14:30", ">>9", "2:30 [PM]", "14:30", 0u, 0u},
+        {&dw_english, DW_T, "", "1130p", "11:30 [PM]", "23:30", 1u, 0u},
+        {&dw_korean, DW_T, "14:30", "a", "[\xEC\x98\xA4\xEC\xA0\x84] 2:30", "02:30", 1u, 0u},
+        {&dw_korean, DW_T, "14:30", "\xEC\x98\xA4", "[\xEC\x98\xA4\xED\x9B\x84] 2:30", "14:30", 0u, 0u},   /* both begin with it */
+        {&dw_bulgarian, DW_T, "14:30", "a", "[14]:30 \xD1\x87.", "14:30", 0u, 0u},
+    };
+    dw_run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/* Steps change one part, go round, and carry nothing over. */
+static void test_picker_steps(void)
+{
+    static const DwCase cases[] = {
+        {&dw_german, DW_D, "2026-12-25", "^", "[26].12.2026", "2026-12-26", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "vv", "[23].12.2026", "2026-12-23", 2u, 2u},
+        {&dw_german, DW_D, "2026-12-31", "^", "[01].12.2026", "2026-12-01", 1u, 1u},
+        {&dw_german, DW_D, "2026-02-01", "v", "[28].02.2026", "2026-02-28", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">^", "25.[01].2026", "2026-01-25", 1u, 1u},
+        {&dw_german, DW_D, "2026-01-31", ">^", "28.[02].2026", "2026-02-28", 1u, 1u},
+        {&dw_german, DW_D, "2024-02-29", ">>^", "28.02.[2025]", "2025-02-28", 1u, 1u},
+        {&dw_german, DW_D, "9999-02-28", ">>^", "28.02.[0001]", "0001-02-28", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "U", "[01].12.2026", "2026-12-01", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "D", "[18].12.2026", "2026-12-18", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">U", "25.[03].2026", "2026-03-25", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">>D", "25.12.[2016]", "2016-12-25", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "H", "[01].12.2026", "2026-12-01", 1u, 1u},
+        {&dw_german, DW_D, "2026-02-25", "E", "[28].02.2026", "2026-02-28", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", ">E", "25.[12].2026", "2026-12-25", 0u, 0u},
+        {&dw_german, DW_T, "23:59", "^", "[00]:59", "00:59", 1u, 1u},
+        {&dw_german, DW_T, "14:59", ">^", "14:[00]", "14:00", 1u, 1u},
+        {&dw_german, DW_T, "14:59", "D", "[08]:59", "08:59", 1u, 1u},
+        {&dw_german, DW_T, "14:59", ">U", "14:[09]", "14:09", 1u, 1u},
+        {&dw_german, DW_T, "14:59", "H", "[00]:59", "00:59", 1u, 1u},
+        {&dw_english, DW_T, "23:59", "^", "[12]:59 PM", "12:59", 1u, 1u},
+        {&dw_english, DW_T, "00:59", "v", "[11]:59 AM", "11:59", 1u, 1u},
+        {&dw_english, DW_T, "14:59", ">>^", "2:59 [AM]", "02:59", 1u, 1u},
+        {&dw_english, DW_T, "14:59", ">>v", "2:59 [AM]", "02:59", 1u, 1u},
+        {&dw_english, DW_T, "14:59", ">>H", "2:59 [AM]", "02:59", 1u, 1u},
+        {&dw_english, DW_T, "02:59", ">>E", "2:59 [PM]", "14:59", 1u, 1u},
+        /* first to today and now, then on; what has been typed stays */
+        {&dw_german, DW_D, "", "^", "[25].12.2026", "2026-12-25", 1u, 1u},
+        {&dw_german, DW_D, "", "^^", "[26].12.2026", "2026-12-26", 2u, 2u},
+        {&dw_german, DW_D, "", "5.^", "05.[12].2026", "2026-12-05", 1u, 1u},
+        {&dw_german, DW_D, "", "312<<v", "[27].02.2026", "2026-02-27", 1u, 1u},
+        {&dw_german, DW_T, "", "v", "[09]:05", "09:05", 1u, 1u},
+        {&dw_german, DW_B, "", ">>^", "25.12.[2026]  09:05", "2026-12-25T09:05", 1u, 1u},
+        /* a step takes what has been typed with it */
+        {&dw_german, DW_D, "2026-12-25", "3^", "[04].12.2026", "2026-12-04", 1u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "4<^", "[05].12.2026", "2026-12-05", 2u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "4^", "04.[01].2026", "2026-01-04", 2u, 1u},
+        {&dw_german, DW_D, "2026-12-25", "B^", "[25].12.2026", "2026-12-25", 0u, 0u},
+    };
+    dw_run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/* minDateTime and maxDateTime, allowEmpty, showSeconds. */
+static void test_picker_limits(void)
+{
+    static const struct {
+        uint32_t parts;
+        const char *value, *min, *max;
+        bool empty, seconds;
+        const char *script, *want;
+        uint32_t changes, commits;
+    } cases[] = {
+        {DW_D, "2026-12-15", "2026-12-10", "2026-12-20", false, false, "25", "2026-12-15", 0u, 0u},     /* waits for the rest */
+        {DW_D, "2026-12-15", "2026-12-10", "2026-12-20", false, false, "25\n", "2026-12-20", 1u, 1u},
+        {DW_D, "2026-12-15", "2026-12-10", "2027-12-20", false, false, "5.1.2027", "2027-01-05", 1u, 0u},
+        {DW_D, "2026-12-20", "2026-12-10", "2026-12-20", false, false, "^", "2026-12-20", 0u, 0u},
+        {DW_D, "2026-12-20", "2026-12-10", "2026-12-20", false, false, "H", "2026-12-10", 1u, 1u},
+        {DW_D, "2026-12-30", "2026-12-10", "2026-12-20", false, false, "\t", "2026-12-30", 0u, 0u},     /* the program's own is left alone */
+        {DW_D, "2026-12-30", "2026-12-10", "2026-12-20", false, false, "^", "2026-12-20", 1u, 1u},
+        {DW_D, "2026-12-15", "2026-12-20", "2026-12-10", true, false, "^3\nB>B>B\t", "2026-12-15", 0u, 0u},
+        {DW_D, "", "2026-12-20", "2026-12-10", false, false, "^\t", "", 0u, 0u},
+        {DW_D, "", "2027-01-10", "", false, false, "^", "2027-01-10", 1u, 1u},
+        {DW_B, "2026-12-25T14:30", "", "2026-12-25", false, false, ">>>E", "2026-12-25T23:30", 1u, 1u},  /* a day alone: to its end */
+        {DW_B, "2026-12-25T14:30", "", "2026-12-25", false, false, "^", "2026-12-25T23:59", 1u, 1u},
+        {DW_B, "2026-12-25T14:30", "2026-12-25", "", false, false, ">>>H>H", "2026-12-25T00:00", 2u, 2u},
+        {DW_B, "2026-12-25T14:30", "2026-12-25T14:00", "2026-12-25T15:00", false, false, ">>>^", "2026-12-25T15:00", 1u, 1u},
+        {DW_T, "14:30", "08:00", "18:00", false, false, "23\n", "18:00", 1u, 1u},
+        {DW_D, "2026-12-15", "", "", true, false, "B>B>B\t", "", 1u, 1u},
+        {DW_D, "2026-12-15", "", "", true, false, "B>B>B\n", "", 1u, 1u},
+        {DW_D, "2026-12-15", "", "", true, false, "B>B\t", "2026-12-15", 0u, 0u},
+        {DW_T, "14:30", "", "", false, true, ">>^", "14:30:01", 1u, 1u},
+        {DW_T, "14:30:07", "", "", false, true, "9", "09:30:07", 1u, 0u},
+        {DW_T, "14:30:07", "", "", false, false, "9", "09:30", 1u, 0u},
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        DwUi f;
+        const char *value;
+        if (!dw_open_picker(&f, &dw_german, cases[i].parts, cases[i].value)) return;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MIN_DATE_TIME, cases[i].min));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, cases[i].max));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ALLOW_EMPTY, cases[i].empty));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, cases[i].seconds));
+        dw_do(&f, cases[i].script);
+        value = dw_text(&f, f.node, LNV_PROP_DATE_TIME);
+        if (strcmp(value, cases[i].want) != 0 || f.changes != cases[i].changes || f.commits != cases[i].commits) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u \"%s\": \"%s\", expected \"%s\"; %u changes (%u), %u commits (%u)", (unsigned)i, cases[i].script,
+                           value, cases[i].want, (unsigned)f.changes, (unsigned)cases[i].changes, (unsigned)f.commits, (unsigned)cases[i].commits);
+        }
+        dw_close(&f);
+    }
+}
+
+/* From right to left: the time is on the left of the date, both as they always are, and the arrows follow the screen. */
+static void test_picker_right_to_left(void)
+{
+    static const struct { const char *script, *shown; } cases[] = {
+        {"", "[25].12.2026  14:30"}, {">", "25.[12].2026  14:30"}, {">>>", "25.12.[2026]  14:30"},
+        {"<", "25.12.2026  14:[30]"}, {"<<", "25.12.2026  [14]:30"}, {"<<<", "25.12.2026  [14]:30"},
+        {"4", "04.[12].2026  14:30"},           /* typing goes on in the order of reading */
+        {">>2027", "25.12.2027  [14]:30"},
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        DwUi f;
+        if (!dw_open_picker_ex(&f, &dw_german, DW_B, "2026-12-25T14:30", true, false)) return;
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+        dw_step(&f, LNV_NS_PER_MS);
+        dw_do(&f, cases[i].script);
+        DW_CHECK_STR(dw_shown(&f, f.node), cases[i].shown);
+        dw_close(&f);
+    }
+}
+
+/* The properties and the two functions. */
+static void test_picker_values(void)
+{
+    static const struct { uint32_t parts; const char *text; LnvResult r; } texts[] = {
+        {DW_D, "2026-12-25", LNV_OK}, {DW_D, "2026-12-25T14:30:05", LNV_OK}, {DW_D, "", LNV_OK},
+        {DW_D, "14:30", LNV_ERR_INVALID_ARGUMENT}, {DW_D, "2026-13-25", LNV_ERR_INVALID_ARGUMENT}, {DW_D, "x", LNV_ERR_INVALID_ARGUMENT},
+        {DW_T, "14:30", LNV_OK}, {DW_T, "14:30:05", LNV_OK}, {DW_T, "2026-12-25T14:30", LNV_OK},
+        {DW_T, "2026-12-25", LNV_ERR_INVALID_ARGUMENT}, {DW_T, "24:00", LNV_ERR_INVALID_ARGUMENT},
+        {DW_B, "2026-12-25T14:30", LNV_OK}, {DW_B, "2026-12-25", LNV_ERR_INVALID_ARGUMENT}, {DW_B, "14:30", LNV_ERR_INVALID_ARGUMENT},
+    };
+    DwUi f;
+    LnvDateTime v, got;
+    LnvNode other = {0u};
+    bool has = true;
+    size_t i;
+    if (!dw_open_picker_ex(&f, &dw_german, DW_D, "", false, false)) return;
+    for (i = 0u; i < sizeof(texts) / sizeof(texts[0]); ++i) {
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, ""));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, texts[i].parts));
+        LNV_CHECK_EQ_INT(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, texts[i].text), texts[i].r);
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), texts[i].r == LNV_OK ? texts[i].text : "");
+    }
+    LNV_CHECK_EQ_INT(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, "14:30"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, "2026-12-25"));
+    LNV_CHECK_EQ_INT(lnv_node_set_string(f.ui, f.node, LNV_PROP_TODAY, "2026-12-25T10:00"), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, ""));
+
+    /* The longest text fits all `parts`, in any order; one that lacks a part is no value then. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-12-25T14:30:05"));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_T));
+    DW_CHECK_STR(dw_shown(&f, f.node), "14:30");
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, true));
+    DW_CHECK_STR(dw_shown(&f, f.node), "14:30:05");
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_D));
+    DW_CHECK_STR(dw_shown(&f, f.node), "25.12.2026");
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-12-25"));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_T));
+    DW_CHECK_STR(dw_shown(&f, f.node), "_:_:_");
+    LNV_CHECK_OK(lnv_date_time_picker_get_value(f.ui, f.node, &got, &has));
+    LNV_CHECK(!has);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_D));
+    DW_CHECK_STR(dw_shown(&f, f.node), "25.12.2026");
+
+    memset(&v, 0, sizeof(v));
+    v.date.year = 2027;
+    v.date.month = 1u;
+    v.date.day = 2u;
+    v.time.hour = 77u;   /* not shown: ignored */
+    LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &v));
+    DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-01-02");
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_B));
+    LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, f.node, &v), LNV_ERR_INVALID_ARGUMENT);
+    v.time.hour = 0u;
+    LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &v));
+    DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2027-01-02T00:00:00");
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_T));
+    LNV_CHECK_OK(lnv_date_time_picker_get_value(f.ui, f.node, &got, &has));
+    LNV_CHECK(has && got.date.year == 0 && got.date.day == 0u && got.time.hour == 0u);   /* midnight is a value */
+    LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, NULL));
+    LNV_CHECK_OK(lnv_date_time_picker_get_value(f.ui, f.node, &got, &has));
+    LNV_CHECK(!has);
+
+    /* Before `parts` has been set, a text for other parts is taken and is no value yet; one that is no date is refused. */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_DATE_TIME_PICKER, &other));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, other, LNV_PROP_DATE_TIME, "14:30"));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, other, LNV_PROP_MIN_DATE_TIME, "08:00"));
+    LNV_CHECK_EQ_INT(lnv_node_set_string(f.ui, other, LNV_PROP_MAX_DATE_TIME, "1:5"), LNV_ERR_INVALID_ARGUMENT);
+    DW_CHECK_STR(dw_shown(&f, other), "_._._");
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, other, LNV_PROP_PARTS, DW_T));
+    DW_CHECK_STR(dw_shown(&f, other), "14:30");
+    LNV_CHECK_EQ_INT(lnv_node_set_string(f.ui, other, LNV_PROP_DATE_TIME, "2026-12-25"), LNV_ERR_INVALID_ARGUMENT);
+    lnv_node_destroy(f.ui, other);
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_CALENDAR, &other));
+    LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, other, &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_date_time_picker_get_value(f.ui, other, &got, &has), LNV_ERR_INVALID_ARGUMENT);
+    lnv_node_destroy(f.ui, other);
+    LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, other, &v), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_date_time_picker_get_value(f.ui, other, &got, &has), LNV_ERR_STALE_HANDLE);
+    lnv_ui_begin_read_only_(f.ui);
+    LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, f.node, &v), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_date_time_picker_get_value(f.ui, f.node, &got, &has));
+    lnv_ui_end_read_only_(f.ui);
+    LNV_CHECK_EQ_INT(f.changes + f.commits, 0);   /* the program raises no events */
+    dw_close(&f);
+}
+
+/* The program writes while the user types. */
+static void dw_round_minutes(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvDateTime v;
+    bool has;
+    LNV_UNUSED(user);
+    LNV_CHECK_OK(lnv_date_time_picker_get_value(ui, ev->target, &v, &has));
+    v.time.minute = (uint8_t)(v.time.minute / 15u * 15u);
+    LNV_CHECK_OK(lnv_date_time_picker_set_value(ui, ev->target, &v));
+}
+
+static void test_picker_program_writes(void)
+{
+    DwUi f;
+    if (!dw_open_picker(&f, &dw_german, DW_T, "14:30")) return;
+    dw_do(&f, "1");
+    DW_CHECK_STR(dw_shown(&f, f.node), "[1]:30");
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "14:30"));   /* the same: the user goes on */
+    DW_CHECK_STR(dw_shown(&f, f.node), "[1]:30");
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "16:45"));
+    DW_CHECK_STR(dw_shown(&f, f.node), "[16]:45");
+    dw_do(&f, "\t");
+    DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "16:45");
+    LNV_CHECK_EQ_INT(f.changes + f.commits, 0);
+
+    /* It rounds what the user enters: the user has still finished with it once. */
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_CHANGE, 0u, dw_round_minutes, NULL, NULL));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    dw_do(&f, ">22");
+    DW_CHECK_STR(dw_shown(&f, f.node), "16:[15]");
+    LNV_CHECK_EQ_INT(f.commits, 0);
+    dw_do(&f, "\t");
+    LNV_CHECK_EQ_INT(f.commits, 1);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    dw_do(&f, "\t");
+    LNV_CHECK_EQ_INT(f.commits, 1);
+    dw_close(&f);
+}
+
+/* ---- The popup (section 7.4) ---------------------------------------------------------------- */
+
+static bool dw_is_open(DwUi *f) { return f->ui->popups.count != 0u; }
+
+/* The calendar and the time in the popup. */
+static LnvNode dw_in_popup(DwUi *f, LnvWidgetClassId widget)
+{
+    LnvNode n = {0u};
+    const LnvUiNode_ *column;
+    if (!dw_is_open(f)) return n;
+    n = LNV_VEC_AT(&f->ui->popups, LnvUiPopupEntry_, 0u)->content;
+    column = lnv_ui_get_node_(f->ui, lnv_ui_get_node_(f->ui, n)->first_child);
+    for (n = column->first_child; n.id != 0u; n = lnv_ui_get_node_(f->ui, n)->next_sibling) {
+        if (lnv_ui_get_node_(f->ui, n)->widget_id == widget) return n;
+    }
+    return n;
+}
+
+static LnvVec2 dw_button(DwUi *f)
+{
+    const LnvRect r = lnv_node_window_bounds(f->ui, f->node);
+    return lnv_vec2(r.x + r.w - 10.0f, r.y + r.h * 0.5f);
+}
+
+static void dw_check(DwUi *f, int line, const char *want, bool open, uint32_t changes, uint32_t commits)
+{
+    const char *value = dw_text(f, f->node, LNV_PROP_DATE_TIME);
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(f->ui, f->node, LNV_PROP_OPEN, &v));
+    if (strcmp(value, want) != 0 || dw_is_open(f) != open || v.u.b != open || f->changes != changes || f->commits != commits) {
+        lnv_test_failf(__FILE__, line, "\"%s\" (\"%s\"), open %d %d (%d), %u changes (%u), %u commits (%u)", value, want, (int)dw_is_open(f), (int)v.u.b, (int)open,
+                       (unsigned)f->changes, (unsigned)changes, (unsigned)f->commits, (unsigned)commits);
+    }
+}
+#define DW_CHECK_BOX(want, open, changes, commits) dw_check(&f, __LINE__, want, open, changes, commits)
+
+static void test_picker_popup_date(void)
+{
+    static const struct { LnvKey key; LnvKeyMods mods; bool opens; } keys[] = {
+        {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1 + 3u), 0u, true}, {LNV_KEY_DOWN, LNV_MOD_ALT, true}, {LNV_KEY_UP, LNV_MOD_ALT, true},
+        {LNV_KEY_DOWN, LNV_MOD_CTRL, false}, {LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1 + 3u), LNV_MOD_ALT, false},
+    };
+    DwUi f;
+    LnvNode cal;
+    size_t i;
+    if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+    LNV_CHECK_EQ_INT(dw_in_popup(&f, LNV_WIDGET_CALENDAR).id, 0);
+    for (i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i) {   /* the same key closes it again */
+        dw_key(&f, keys[i].key, keys[i].mods);
+        DW_CHECK_BOX("2026-12-25", keys[i].opens, 0u, 0u);
+        if (!keys[i].opens) continue;
+        dw_key(&f, keys[i].key, keys[i].mods);
+        DW_CHECK_BOX("2026-12-25", false, 0u, 0u);
+        LNV_CHECK_EQ_INT(f.ui->focused_node.id, f.node.id);
+    }
+
+    /* The button, twice; then Escape; then a click outside. */
+    dw_click(&f, dw_button(&f));
+    DW_CHECK_BOX("2026-12-25", true, 0u, 0u);
+    cal = dw_in_popup(&f, LNV_WIDGET_CALENDAR);
+    LNV_CHECK_EQ_INT(f.ui->focused_node.id, cal.id);
+    LNV_CHECK_EQ_INT(dw_in_popup(&f, LNV_WIDGET_DATE_TIME_PICKER).id, 0);
+    DW_CHECK_STR(dw_cursor(&f, cal), "2026-12-25");
+    dw_click(&f, dw_button(&f));
+    DW_CHECK_BOX("2026-12-25", false, 0u, 0u);
+    dw_click(&f, dw_button(&f));
+    dw_key(&f, LNV_KEY_PAGEUP, 0u);
+    dw_key(&f, LNV_KEY_UP, LNV_MOD_CTRL);
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_BOX("2026-12-25", false, 0u, 0u);
+    dw_click(&f, dw_button(&f));
+    DW_CHECK_STR(dw_cursor(&f, cal), "2026-12-25");   /* the days, and those around the value, every time */
+    dw_click(&f, lnv_vec2(580.0f, 480.0f));
+    DW_CHECK_BOX("2026-12-25", false, 0u, 0u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));   /* the click has taken it away */
+
+    /* The same day closes it and is no change; another one is one. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_key(&f, LNV_KEY_RETURN, 0u);
+    DW_CHECK_BOX("2026-12-25", false, 0u, 0u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_click(&f, dw_middle(&f, cal, dw_day(2026, 12u, 3u)));
+    DW_CHECK_BOX("2026-12-03", false, 1u, 1u);
+    DW_CHECK_STR(f.at_change, "2026-12-03");
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 3u)).base.states & LNV_SEM_STATE_SELECTED) != 0u);
+    LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 25u)).base.states & LNV_SEM_STATE_SELECTED) == 0u);
+    DW_CHECK_STR(dw_text(&f, cal, LNV_PROP_DATE), "");   /* it has nothing of its own */
+
+    /* What had been typed before it opened is not taken back by Escape. */
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    dw_do(&f, "7");
+    DW_CHECK_BOX("2026-12-07", false, 2u, 1u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-07", true, 2u, 2u);
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_BOX("2026-12-07", false, 2u, 2u);
+
+    /* Limits, the first day and the week numbers go to the calendar, also while it is open. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MIN_DATE_TIME, "2026-12-05"));
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 4u)).base.states & LNV_SEM_STATE_DISABLED) != 0u);
+    LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 5u)).base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 9u)).base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, "2026-12-08"));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_FIRST_DAY_OF_WEEK, LNV_PROP_FIRST_DAY_OF_WEEK_WEDNESDAY));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_WEEK_NUMBERS, true));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_TODAY, "2026-12-06"));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 9u)).base.states & LNV_SEM_STATE_DISABLED) != 0u);
+    LNV_CHECK_EQ_INT(dw_info(&f, cal, dw_day(2026, 12u, 2u)).col_index, 1);
+    LNV_CHECK(strstr(dw_info(&f, cal, dw_day(2026, 12u, 6u)).base.name, "Today") != NULL);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, cal).w, 284.0f, 0.01f);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2027-03-04"));
+    DW_CHECK_STR(dw_cursor(&f, cal), "2027-03-04");
+    dw_close(&f);
+}
+
+static void test_picker_popup_date_time(void)
+{
+    DwUi f;
+    LnvNode cal, time;
+    LnvVec2 other_day;
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    cal = dw_in_popup(&f, LNV_WIDGET_CALENDAR);
+    time = dw_in_popup(&f, LNV_WIDGET_DATE_TIME_PICKER);
+    LNV_REQUIRE(cal.id != 0u && time.id != 0u);
+    DW_CHECK_STR(dw_shown(&f, time), "14:30");
+
+    /* Two days and the time: one commit, at the end. */
+    other_day = dw_middle(&f, cal, dw_day(2026, 12u, 3u));
+    dw_click(&f, other_day);
+    DW_CHECK_BOX("2026-12-03T14:30", true, 1u, 0u);
+    dw_click(&f, dw_middle(&f, cal, dw_day(2026, 12u, 4u)));
+    DW_CHECK_BOX("2026-12-04T14:30", true, 2u, 0u);
+    dw_key(&f, LNV_KEY_TAB, 0u);
+    LNV_CHECK_EQ_INT(f.ui->focused_node.id, time.id);
+    dw_do(&f, "^");
+    DW_CHECK_BOX("2026-12-04T15:30", true, 3u, 0u);
+    DW_CHECK_STR(dw_shown(&f, time), "[15]:30");
+    DW_CHECK_STR(dw_shown(&f, f.node), "04.12.2026  15:30");
+    DW_CHECK_STR(dw_text(&f, time, LNV_PROP_DATE_TIME), "");   /* it has nothing of its own */
+    dw_key(&f, LNV_KEY_TAB, LNV_MOD_SHIFT);
+    LNV_CHECK_EQ_INT(f.ui->focused_node.id, cal.id);
+    dw_key(&f, LNV_KEY_TAB, LNV_MOD_SHIFT);
+    LNV_CHECK_EQ_INT(f.ui->focused_node.id, f.node.id);
+    DW_CHECK_BOX("2026-12-04T15:30", false, 3u, 1u);
+
+    /* Digits that are still being typed when it closes count, and Return closes it. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_key(&f, LNV_KEY_TAB, 0u);
+    dw_do(&f, "1");
+    dw_click(&f, lnv_vec2(580.0f, 480.0f));
+    DW_CHECK_BOX("2026-12-04T01:30", false, 4u, 2u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_key(&f, LNV_KEY_TAB, 0u);
+    dw_do(&f, "2\n");
+    DW_CHECK_BOX("2026-12-04T02:30", false, 5u, 3u);
+
+    /* Escape: first the digits, then everything, without a commit. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_click(&f, other_day);
+    dw_key(&f, LNV_KEY_TAB, 0u);
+    dw_do(&f, "1");
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_STR(dw_shown(&f, time), "[02]:30");
+    DW_CHECK_BOX("2026-12-03T02:30", true, 6u, 3u);
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_BOX("2026-12-04T02:30", false, 7u, 3u);
+    DW_CHECK_STR(f.at_change, "2026-12-04T02:30");
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_BOX("2026-12-04T02:30", false, 7u, 3u);
+
+    /* There and back: nothing to commit. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_click(&f, other_day);
+    dw_click(&f, dw_middle(&f, cal, dw_day(2026, 12u, 4u)));
+    dw_click(&f, dw_button(&f));
+    DW_CHECK_BOX("2026-12-04T02:30", false, 9u, 3u);
+
+    /* The program writes while it is open: Escape goes back to that. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_click(&f, other_day);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-12-10T08:00"));
+    DW_CHECK_STR(dw_shown(&f, time), "08:00");
+    DW_CHECK_STR(dw_cursor(&f, cal), "2026-12-10");
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_BOX("2026-12-10T08:00", false, 10u, 3u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-12-11T08:00"));
+    dw_click(&f, other_day);
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_BOX("2026-12-11T08:00", false, 12u, 3u);
+
+    /* Without a value: a day takes the time that it is, and the time takes today. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, ""));
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_STR(dw_cursor(&f, cal), "2026-12-25");
+    DW_CHECK_STR(dw_shown(&f, time), "_:_");
+    dw_click(&f, other_day);
+    DW_CHECK_BOX("2026-12-03T09:05", true, 13u, 3u);
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    DW_CHECK_BOX("", false, 14u, 3u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_key(&f, LNV_KEY_TAB, 0u);
+    dw_do(&f, "0715\n");
+    DW_CHECK_BOX("2026-12-25T07:15", false, 15u, 4u);
+
+    /* showSeconds and the limits reach the time. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, true));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_MAX_DATE_TIME, "2026-12-25T07:20"));
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_key(&f, LNV_KEY_TAB, 0u);
+    DW_CHECK_STR(dw_shown(&f, time), "[07]:15:00");
+    dw_do(&f, "^");
+    DW_CHECK_STR(dw_shown(&f, time), "[07]:20:00");
+    DW_CHECK_BOX("2026-12-25T07:20:00", true, 16u, 4u);
+    dw_close(&f);
+}
+
+/* `open` from the program, other `parts`, disabled, and the ways out of a popup that nobody asked for. */
+static void test_picker_open_property(void)
+{
+    DwUi f;
+    LnvNode button = {0u};
+    if (!dw_open_picker_ex(&f, &dw_german, DW_B, "2026-12-25T14:30", false, false)) return;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true));
+    dw_step(&f, LNV_NS_PER_MS);
+    DW_CHECK_BOX("2026-12-25T14:30", true, 0u, 0u);
+    dw_click(&f, dw_middle(&f, dw_in_popup(&f, LNV_WIDGET_CALENDAR), dw_day(2026, 12u, 3u)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, false));
+    DW_CHECK_BOX("2026-12-03T14:30", false, 1u, 1u);
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_D));   /* closes, and has another content the next time */
+    DW_CHECK_BOX("2026-12-03T14:30", false, 1u, 1u);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK(dw_is_open(&f) && dw_in_popup(&f, LNV_WIDGET_DATE_TIME_PICKER).id == 0u);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, false));
+
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_T));   /* nothing to open */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true));
+    LNV_CHECK(!dw_is_open(&f));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, false));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_D));
+
+    /* Tab leaves the calendar for what is behind the box. */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_DATE_TIME_PICKER, &button));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_get_node_(f.ui, f.node)->parent, button));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_key(&f, LNV_KEY_TAB, 0u);
+    LNV_CHECK(!dw_is_open(&f));
+    LNV_CHECK_EQ_INT(f.ui->focused_node.id, button.id);
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, false));
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_click(&f, dw_button(&f));
+    LNV_CHECK(!dw_is_open(&f));
+    LNV_CHECK_EQ_INT(f.changes, 1);
+    LNV_CHECK_EQ_INT(f.commits, 1);
+    lnv_node_destroy(f.ui, f.node);   /* with the popup that it has */
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_close(&f);
+}
+
+/* The function for the days, set before the calendar is there and while it is. */
+static LnvCalendarDayFlags dw_no_even_days(void *user, LnvDate date)
+{
+    ++*(uint32_t *)user;
+    return date.day % 2u == 0u ? LNV_CALENDAR_DAY_DISABLED : 0u;
+}
+
+static void test_picker_day_flags(void)
+{
+    DwUi f;
+    LnvNode cal;
+    uint32_t asked = 0u, before;
+    if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+    LNV_CHECK_OK(lnv_calendar_set_day_flags(f.ui, f.node, dw_no_even_days, &asked));
+    LNV_CHECK_OK(lnv_calendar_days_changed(f.ui, f.node));
+    LNV_CHECK_EQ_INT(asked, 0);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    cal = dw_in_popup(&f, LNV_WIDGET_CALENDAR);
+    LNV_CHECK((dw_info(&f, cal, dw_day(2026, 12u, 4u)).base.states & LNV_SEM_STATE_DISABLED) != 0u);
+    dw_click(&f, dw_middle(&f, cal, dw_day(2026, 12u, 4u)));
+    DW_CHECK_BOX("2026-12-25", true, 0u, 0u);
+    before = asked;
+    LNV_CHECK_OK(lnv_calendar_days_changed(f.ui, f.node));
+    (void)dw_info(&f, cal, dw_day(2026, 12u, 4u));
+    LNV_CHECK_EQ_INT(asked, before + 42u);
+    LNV_CHECK_OK(lnv_calendar_set_day_flags(f.ui, f.node, NULL, NULL));
+    dw_click(&f, dw_middle(&f, cal, dw_day(2026, 12u, 4u)));
+    DW_CHECK_BOX("2026-12-04", false, 1u, 1u);
+    dw_close(&f);
+}
+
+/* The buttons of a time: one step, and more while they are held. */
+static void test_picker_stepper(void)
+{
+    DwUi f;
+    LnvVec2 up, down;
+    if (!dw_open_picker_ex(&f, &dw_german, DW_T, "14:30", false, false)) return;
+    up = dw_middle(&f, f.node, 1u);
+    down = dw_middle(&f, f.node, 2u);
+    LNV_CHECK(up.y < down.y);
+    dw_click(&f, up);
+    DW_CHECK_BOX("15:30", false, 1u, 1u);
+    LNV_CHECK_EQ_INT(f.ui->focused_node.id, f.node.id);
+    dw_pointer(&f, LNV_EVENT_POINTER_DOWN, down, LNV_BUTTON_LEFT, 0.0f);
+    dw_step(&f, LNV_NS_PER_MS);
+    DW_CHECK_BOX("14:30", false, 2u, 2u);
+    dw_step(&f, 390 * LNV_NS_PER_MS);
+    DW_CHECK_BOX("14:30", false, 2u, 2u);
+    dw_step(&f, 20 * LNV_NS_PER_MS);
+    DW_CHECK_BOX("13:30", false, 3u, 3u);
+    dw_step(&f, 60 * LNV_NS_PER_MS);
+    DW_CHECK_BOX("12:30", false, 4u, 4u);
+    dw_pointer(&f, LNV_EVENT_POINTER_MOVE, lnv_vec2(500.0f, 400.0f), LNV_BUTTON_NONE, 0.0f);   /* waits while the pointer is away */
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_step(&f, 60 * LNV_NS_PER_MS);
+    dw_step(&f, 60 * LNV_NS_PER_MS);
+    DW_CHECK_BOX("12:30", false, 4u, 4u);
+    dw_pointer(&f, LNV_EVENT_POINTER_MOVE, down, LNV_BUTTON_NONE, 0.0f);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_step(&f, 60 * LNV_NS_PER_MS);
+    DW_CHECK_BOX("11:30", false, 5u, 5u);
+    dw_pointer(&f, LNV_EVENT_POINTER_UP, down, LNV_BUTTON_LEFT, 0.0f);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_step(&f, 600 * LNV_NS_PER_MS);
+    DW_CHECK_BOX("11:30", false, 5u, 5u);
+
+    /* The wheel: whole notches, only with the focus. */
+    dw_wheel(&f, up, 0.5f);
+    DW_CHECK_BOX("11:30", false, 5u, 5u);
+    dw_wheel(&f, up, 0.5f);
+    DW_CHECK_BOX("12:30", false, 6u, 6u);
+    dw_wheel(&f, up, -2.0f);
+    DW_CHECK_BOX("10:30", false, 7u, 7u);
+    dw_do(&f, "\t");
+    dw_wheel(&f, up, 1.0f);
+    DW_CHECK_BOX("10:30", false, 7u, 7u);
+    dw_close(&f);
+}
+
+/* A click chooses the nearest part, also where the text does not have enough room. */
+static void test_picker_pointer(void)
+{
+    static const struct { bool rtl; float x; const char *shown; } cases[] = {
+        {false, 1.0f, "[25].12.2026  14:30"}, {false, 60.0f, "25.12.[2026]  14:30"}, {false, 300.0f, "25.12.2026  14:[30]"},
+        {true, 40.0f, "25.12.2026  [14]:30"}, {true, 160.0f, "25.12.[2026]  14:30"},
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        DwUi f;
+        if (!dw_open_picker_ex(&f, &dw_german, DW_B, "2026-12-25T14:30", cases[i].rtl, false)) return;
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.node, LNV_PROP_WIDTH, lnv_length_dp(cases[i].rtl ? 200.0f : 400.0f)));
+        dw_step(&f, LNV_NS_PER_MS);
+        dw_click(&f, lnv_vec2(lnv_node_window_bounds(f.ui, f.node).x + cases[i].x, 37.0f));
+        DW_CHECK_STR(dw_shown(&f, f.node), cases[i].shown);
+        dw_do(&f, "\t");
+        DW_CHECK_BOX("2026-12-25T14:30", false, 0u, 0u);
+        dw_close(&f);
+    }
+}
+
+/* ---- Text input, semantics, layout ---------------------------------------------------------- */
+
+typedef struct DwHost {
+    LnvTextInputConfig cfg;
+    uint32_t calls;
+} DwHost;
+
+static LnvResult dw_text_input(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg)
+{
+    DwHost *h = (DwHost *)user;
+    LNV_UNUSED(viewport);
+    h->cfg = *cfg;
+    ++h->calls;
+    return LNV_OK;
+}
+
+/* The keyboard on the screen gets digits, and it is told where the current part is. */
+static void test_picker_text_input(void)
+{
+    DwUi f;
+    DwHost h;
+    float day_x;
+    memset(&h, 0, sizeof(h));
+    if (!dw_open_picker_ex(&f, &dw_german, DW_D, "2026-12-25", false, false)) return;
+    f.ui->host.set_text_input_ex = dw_text_input;
+    f.ui->host.user = &h;
+    f.ui->has_host = true;
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK(h.calls > 0u && h.cfg.enabled);
+    LNV_CHECK_EQ_INT(h.cfg.kind, LNV_TEXT_INPUT_NUMBER);
+    day_x = h.cfg.caret_dip.x;
+    LNV_CHECK(day_x > 10.0f && h.cfg.caret_dip.w > 0.0f);
+    dw_do(&f, ">");
+    LNV_CHECK(h.cfg.caret_dip.x > day_x);
+    dw_do(&f, "\t");
+    LNV_CHECK(!h.cfg.enabled);
+    dw_close(&f);
+}
+
+static uint32_t dw_sem_seen[32];
+
+static void dw_count_events(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].id.node.id == ((const DwUi *)user)->node.id && events[i].id.sub_id == 0u && (uint32_t)events[i].kind < 32u) ++dw_sem_seen[events[i].kind];
+    }
+}
+
+static void test_picker_semantics(void)
+{
+    DwUi f;
+    LnvSemanticInfo si = lnv_semantic_info_init();
+    LnvSemanticId id;
+    LnvValue v;
+    LnvSemanticId ids[4];
+    if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+    id = lnv_semantic_id_node(f.node);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, dw_count_events, &f));
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, id, &si));
+    LNV_CHECK_EQ_INT(si.base.role, LNV_ROLE_TEXT_FIELD);
+    LNV_CHECK_EQ_INT(si.base.actions & (LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE | LNV_SEM_ACTION_SET_VALUE | LNV_SEM_ACTION_FOCUS),
+                     LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE | LNV_SEM_ACTION_SET_VALUE | LNV_SEM_ACTION_FOCUS);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_EXPANDED) == 0u);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_children_ex(f.ui, id, ids, 4u), 0);
+    memset(dw_sem_seen, 0, sizeof(dw_sem_seen));
+    dw_do(&f, ">");
+    LNV_CHECK(dw_sem_seen[LNV_SEM_EVENT_TEXT_SEL_CHANGED] > 0u);
+    memset(dw_sem_seen, 0, sizeof(dw_sem_seen));
+    dw_do(&f, "^");
+    LNV_CHECK(dw_sem_seen[LNV_SEM_EVENT_VALUE_CHANGED] > 0u);
+    DW_CHECK_BOX("2026-01-25", false, 1u, 1u);
+
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_EXPAND, NULL));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK(dw_is_open(&f));
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, id, &si));
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_EXPANDED) != 0u);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_COLLAPSE, NULL));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK(!dw_is_open(&f));
+
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "2026-07-08";
+    v.u.str.len = 10u;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v));
+    DW_CHECK_BOX("2026-07-08", false, 2u, 2u);
+    v.u.str.ptr = "08.07.2026";
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);
+    v.u.str.len = 0u;
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);   /* allowEmpty is false */
+    DW_CHECK_BOX("2026-07-08", false, 2u, 2u);
+
+    /* A time has its two buttons. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, DW_T));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "14:30"));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, id, &si));
+    LNV_CHECK_EQ_INT(si.base.actions & (LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE), 0);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_children_ex(f.ui, id, ids, 4u), 2);
+    LNV_CHECK_EQ_INT(dw_info(&f, f.node, 1u).base.role, LNV_ROLE_BUTTON);
+    LNV_CHECK(dw_info(&f, f.node, 1u).base.name[0] != '\0' && strcmp(dw_info(&f, f.node, 1u).base.name, dw_info(&f, f.node, 2u).base.name) != 0);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.node, 2u), LNV_SEM_ACTION_CLICK, NULL));
+    DW_CHECK_BOX("13:30", false, 3u, 3u);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_hit_test(f.ui, dw_middle(&f, f.node, 2u)).sub_id, 2);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, false));
+    dw_step(&f, LNV_NS_PER_MS);
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.node, 2u), LNV_SEM_ACTION_CLICK, NULL) != LNV_OK);
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v) != LNV_OK);
+    DW_CHECK_BOX("13:30", false, 3u, 3u);
+    dw_close(&f);
+}
+
+/* The box is as wide as its longest value, so it does not change while the user types. */
+static void test_picker_size(void)
+{
+    static const uint32_t parts[] = {DW_D, DW_T, DW_B};
+    DwUi f;
+    size_t i;
+    if (!dw_open_picker_ex(&f, &dw_english, DW_D, "", false, false)) return;
+    for (i = 0u; i < 3u; ++i) {
+        LnvRect before, after;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, ""));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.node, LNV_PROP_PARTS, parts[i]));
+        dw_step(&f, LNV_NS_PER_MS);
+        before = lnv_node_window_bounds(f.ui, f.node);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_DATE_TIME, "2026-12-28T22:58:58"));
+        dw_step(&f, LNV_NS_PER_MS);
+        after = lnv_node_window_bounds(f.ui, f.node);
+        LNV_CHECK_NEAR(before.w, after.w, 0.01f);
+        LNV_CHECK_NEAR(before.h, 34.0f, 0.01f);
+        LNV_CHECK(before.w >= 90.0f && before.w < 260.0f);
+    }
+    dw_set_style(&f, &dw_bulgarian);   /* another style, another size */
+    {
+        const float was = lnv_node_window_bounds(f.ui, f.node).w;
+        dw_step(&f, LNV_NS_PER_MS);
+        LNV_CHECK(lnv_node_window_bounds(f.ui, f.node).w != was);
+        DW_CHECK_STR(dw_shown(&f, f.node), "28.12.2026 \xD0\xB3.  22:58 \xD1\x87.");
+    }
+    dw_close(&f);
+}
+
+static void test_picker_out_of_memory(void)
+{
+    DwUi f;
+    LnvNode made = {0u};
+    LnvNode none = {0u};
+    int64_t n;
+    bool done = false;
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    for (n = 0; n < 300 && !done; ++n) {
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&f.tr, n);
+        r = lnv_node_create(f.ui, LNV_WIDGET_DATE_TIME_PICKER, &made);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        done = r == LNV_OK;
+        LNV_CHECK(done || (r == LNV_ERR_OUT_OF_MEMORY && made.id == 0u));
+    }
+    LNV_CHECK(done && n > 1);
+    lnv_node_destroy(f.ui, made);
+
+    /* Opening: the property says what is so, and it works the next time. */
+    for (n = 0, done = false; n < 2000 && !done; ++n) {
+        LnvResult r;
+        LnvValue v;
+        lnv_tracking_allocator_fail_after(&f.tr, n);
+        r = lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        done = r == LNV_OK;
+        LNV_CHECK(done || r == LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_OK(lnv_node_get(f.ui, f.node, LNV_PROP_OPEN, &v));
+        LNV_CHECK_EQ_INT(v.u.b, done);
+        LNV_CHECK_EQ_INT(dw_is_open(&f), done);
+    }
+    LNV_CHECK(done && n > 1);
+    dw_step(&f, LNV_NS_PER_MS);
+    DW_CHECK_BOX("2026-12-25T14:30", true, 0u, 0u);
+    dw_key(&f, LNV_KEY_ESCAPE, 0u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+
+    /* A step that cannot be written has not been made. */
+    for (n = 0, done = false; n < 300 && !done; ++n) {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_STRING;
+        v.u.str.ptr = "2031-03-04T05:06";
+        v.u.str.len = 16u;
+        lnv_tracking_allocator_fail_after(&f.tr, n);
+        (void)lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(f.node), LNV_SEM_ACTION_SET_VALUE, &v);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        done = strcmp(dw_text(&f, f.node, LNV_PROP_DATE_TIME), v.u.str.ptr) == 0;
+        DW_CHECK_BOX(done ? "2031-03-04T05:06" : "2026-12-25T14:30", false, done ? 1u : 0u, done ? 1u : 0u);
+        DW_CHECK_STR(dw_shown(&f, f.node), done ? "[04].03.2031  05:06" : "[25].12.2026  14:30");
+    }
+    LNV_CHECK(done && n > 1);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, none, LNV_FOCUS_PROGRAM));
+    dw_close(&f);
+}
+
+/* A handler destroys the control, in every place where one can run. */
+static void test_picker_destroyed_in_a_handler(void)
+{
+    static const struct { LnvUiEventType type; bool popup; const char *script; } cases[] = {
+        {LNV_UI_EVENT_CHANGE, false, "^"}, {LNV_UI_EVENT_VALUE_COMMITTED, false, "^"},
+        {LNV_UI_EVENT_CHANGE, false, "42"}, {LNV_UI_EVENT_CHANGE, false, "4."}, {LNV_UI_EVENT_CHANGE, false, "3>"},
+        {LNV_UI_EVENT_CHANGE, false, "3\n"}, {LNV_UI_EVENT_VALUE_COMMITTED, false, "3\n"},
+        {LNV_UI_EVENT_CHANGE, false, "3\t"}, {LNV_UI_EVENT_VALUE_COMMITTED, false, "3\t"}, {LNV_UI_EVENT_FOCUS_LOST, false, "3\t"},
+        {LNV_UI_EVENT_CHANGE, true, "<\n"}, {LNV_UI_EVENT_VALUE_COMMITTED, true, "<\n\033"}, {LNV_UI_EVENT_CHANGE, true, "<\n\033"},
+    };
+    static const uint32_t parts[] = {DW_D, DW_B};
+    size_t i, p;
+    for (p = 0u; p < 2u; ++p) {
+        for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            DwUi f;
+            if (!dw_open_picker(&f, &dw_german, parts[p], "2026-12-25T14:30")) return;
+            LNV_CHECK_OK(lnv_node_on(f.ui, f.node, cases[i].type, 0u, dw_destroy_it, &f.node, NULL));
+            if (cases[i].popup) dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+            if (lnv_ui_get_node_(f.ui, f.node) != NULL) dw_do(&f, cases[i].script);
+            dw_step(&f, LNV_NS_PER_MS);
+            if (cases[i].type == LNV_UI_EVENT_VALUE_COMMITTED && cases[i].popup && parts[p] == DW_B) LNV_CHECK(lnv_ui_get_node_(f.ui, f.node) != NULL);   /* Escape: no commit */
+            else LNV_CHECK(lnv_ui_get_node_(f.ui, f.node) == NULL);
+            LNV_CHECK(!dw_is_open(&f));
+            dw_close(&f);
+        }
+    }
+    /* While digits are typed in the time of the popup, and it closes. */
+    {
+        DwUi f;
+        if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.node, LNV_UI_EVENT_CHANGE, 0u, dw_destroy_it, &f.node, NULL));
+        dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+        dw_key(&f, LNV_KEY_TAB, 0u);
+        dw_do(&f, "1");
+        dw_click(&f, lnv_vec2(580.0f, 480.0f));
+        LNV_CHECK(lnv_ui_get_node_(f.ui, f.node) == NULL && !dw_is_open(&f));
+        dw_close(&f);
+    }
+}
+
+/* Drawing the same again allocates nothing, with the popup too. */
+static void test_picker_cost(void)
+{
+    DwUi f;
+    LnvAllocStats st;
+    uint64_t made[2] = {0u, 1u};
+    uint32_t i, round;
+    if (!dw_open_picker_ex(&f, &dw_german, DW_B, "2026-12-25T14:30", false, true)) return;
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    for (round = 0u; round < 2u; ++round) {
+        for (i = 0u; i < 60u; ++i) {
+            dw_pointer(&f, LNV_EVENT_POINTER_MOVE, lnv_vec2(12.0f + 4.0f * (float)i, 22.0f + 6.0f * (float)i), LNV_BUTTON_NONE, 0.0f);
+            dw_step(&f, 16 * LNV_NS_PER_MS);
+            dw_draw(&f);
+        }
+        lnv_tracking_allocator_stats(&f.tr, &st);
+        made[round] = st.total_count;
+    }
+    LNV_CHECK_EQ_U64(made[1], made[0]);
+    dw_close(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -1085,5 +2247,24 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.calendar_destroyed_in_a_handler", test_calendar_destroyed_in_a_handler},
     {"ui.widgets.date.calendar_midnight", test_calendar_midnight},
     {"ui.widgets.date.calendar_cost", test_calendar_cost},
+    {"ui.widgets.date.picker_styles", test_picker_styles},
+    {"ui.widgets.date.picker_typing", test_picker_typing},
+    {"ui.widgets.date.picker_steps", test_picker_steps},
+    {"ui.widgets.date.picker_limits", test_picker_limits},
+    {"ui.widgets.date.picker_right_to_left", test_picker_right_to_left},
+    {"ui.widgets.date.picker_values", test_picker_values},
+    {"ui.widgets.date.picker_program_writes", test_picker_program_writes},
+    {"ui.widgets.date.picker_popup_date", test_picker_popup_date},
+    {"ui.widgets.date.picker_popup_date_time", test_picker_popup_date_time},
+    {"ui.widgets.date.picker_open_property", test_picker_open_property},
+    {"ui.widgets.date.picker_day_flags", test_picker_day_flags},
+    {"ui.widgets.date.picker_stepper", test_picker_stepper},
+    {"ui.widgets.date.picker_pointer", test_picker_pointer},
+    {"ui.widgets.date.picker_text_input", test_picker_text_input},
+    {"ui.widgets.date.picker_semantics", test_picker_semantics},
+    {"ui.widgets.date.picker_size", test_picker_size},
+    {"ui.widgets.date.picker_out_of_memory", test_picker_out_of_memory},
+    {"ui.widgets.date.picker_destroyed_in_a_handler", test_picker_destroyed_in_a_handler},
+    {"ui.widgets.date.picker_cost", test_picker_cost},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);

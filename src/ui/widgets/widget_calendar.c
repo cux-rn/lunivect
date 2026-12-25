@@ -406,6 +406,7 @@ static void lnv_wcal_choose_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, i
     if (!lnv_wcal_can_choose_(ui, st, &p, day)) return;
     d = lnv_wcal_date_(day);
     if (st->picked != NULL) {
+        lnv_wcal_go_(ui, node, st, day, st->view);
         st->picked(ui, st->host, d);
         return;
     }
@@ -832,6 +833,28 @@ static bool lnv_wcal_text_ok_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pr
     return !lnv_wcal_is_day_prop_(prop) || lnv_wcal_read_day_(text, len, &day);
 }
 
+static void lnv_wcal_set_chosen_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, int32_t day)
+{
+    const int32_t old = st->date;
+    if (day == old) return;
+    st->date = day;
+    if (old >= 0) lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(node, LNV_WCAL_FIRST_DAY_ + (uint32_t)old), LNV_SEM_STATE_SELECTED, 0u);
+    if (day >= 0) lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(node, LNV_WCAL_FIRST_DAY_ + (uint32_t)day), 0u, LNV_SEM_STATE_SELECTED);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+}
+
+static void lnv_wcal_set_today_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, int32_t day)
+{
+    st->today_given = day >= 0;
+    if (day < 0) {
+        lnv_wcal_refresh_today_(ui, node, st);
+    } else if (day != st->today) {
+        st->today = day;
+        st->names_known = false;
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
+}
+
 static void lnv_wcal_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 {
     LnvUiCalendarState_ *st = (LnvUiCalendarState_ *)self->state;
@@ -860,21 +883,15 @@ static void lnv_wcal_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         return;
     }
     if (prop == LNV_PROP_DATE) {
-        const int32_t old = st->date;
         st->moved = false;
-        if (day == old) return;
-        st->date = day;
-        if (old >= 0) lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(self->node, LNV_WCAL_FIRST_DAY_ + (uint32_t)old), LNV_SEM_STATE_SELECTED, 0u);
-        if (day >= 0) lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(self->node, LNV_WCAL_FIRST_DAY_ + (uint32_t)day), 0u, LNV_SEM_STATE_SELECTED);
+        if (day == st->date) return;
+        lnv_wcal_set_chosen_(ui, self->node, st, day);
     } else if (prop == LNV_PROP_MIN_DATE) {
         st->min_day = day >= 0 ? day : 0;
     } else if (prop == LNV_PROP_MAX_DATE) {
         st->max_day = day >= 0 ? day : LNV_WCAL_LAST_DAY_;
     } else {
-        st->today_given = day >= 0;
-        st->names_known = false;
-        if (day >= 0) st->today = day;
-        else lnv_wcal_refresh_today_(ui, self->node, st);
+        lnv_wcal_set_today_(ui, self->node, st, day);
     }
     lnv_wcal_go_home_(ui, self->node, st);
 }
@@ -1045,7 +1062,7 @@ static LnvResult lnv_wcal_days_of_(LnvUi *ui, LnvNode node, LnvWcalDays_ **out_d
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    if (n->widget_id != LNV_WIDGET_CALENDAR || n->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if ((n->widget_id != LNV_WIDGET_CALENDAR && n->widget_id != LNV_WIDGET_DATE_TIME_PICKER) || n->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
     *out_days = (LnvWcalDays_ *)n->widget_state;
     return LNV_OK;
 }
@@ -1116,12 +1133,44 @@ LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *out_date
     return LNV_OK;
 }
 
-void lnv_wcal_set_host_(LnvUi *ui, LnvNode calendar, LnvNode host, void (*picked)(LnvUi *ui, LnvNode host, LnvDate date))
+void lnv_wcal_set_host_(LnvUi *ui, LnvNode calendar, LnvNode host, void (*picked)(LnvUi *ui, LnvNode host, LnvDate date),
+                        const LnvWcalDays_ *days)
 {
     LnvUiCalendarState_ *st = lnv_wcal_state_(ui, calendar);
     if (st == NULL) return;
     st->host = host;
     st->picked = picked;
+    st->days.fn = days->fn;
+    st->days.user = days->user;
+    lnv_wcal_ask_again_(st);
+}
+
+void lnv_wcal_open_hosted_(LnvUi *ui, LnvNode calendar)
+{
+    LnvUiCalendarState_ *st = lnv_wcal_state_(ui, calendar);
+    if (st == NULL) return;
+    st->moved = false;
+    lnv_wcal_show_(ui, calendar, st, st->cursor, LNV_WCAL_DAYS_VIEW_);
+}
+
+void lnv_wcal_show_hosted_(LnvUi *ui, LnvNode calendar, const LnvWcalShown_ *shown)
+{
+    LnvUiCalendarState_ *st = lnv_wcal_state_(ui, calendar);
+    if (st == NULL) return;
+    if (shown->first_day != st->first_day || shown->week_numbers != st->week_numbers) {
+        if (shown->week_numbers != st->week_numbers) lnv_ui_mark_node_dirty_handle_(ui, calendar, LNV_UI_DIRTY_MEASURE);
+        st->first_day = shown->first_day;
+        st->week_numbers = shown->week_numbers;
+        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(calendar));
+        lnv_ui_mark_node_dirty_handle_(ui, calendar, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    }
+    st->min_day = shown->min_day >= 0 ? shown->min_day : 0;
+    st->max_day = shown->max_day >= 0 ? shown->max_day : LNV_WCAL_LAST_DAY_;
+    lnv_ui_mark_node_dirty_handle_(ui, calendar, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    if (shown->date != st->date) st->moved = false;
+    lnv_wcal_set_chosen_(ui, calendar, st, shown->date);
+    lnv_wcal_set_today_(ui, calendar, st, shown->today);
+    lnv_wcal_go_home_(ui, calendar, st);
 }
 
 /* ==== Registration =========================================================================== */
@@ -1134,7 +1183,7 @@ static const LnvUiCallbacksSem_ lnv_cb_calendar_ = {
     lnv_wcal_sem_focused_, lnv_wcal_sem_hit_
 };
 
-static const LnvUiClassHooks_ lnv_hooks_calendar_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wcal_text_ok_};
+static const LnvUiClassHooks_ lnv_hooks_calendar_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wcal_text_ok_, NULL};
 
 LnvResult lnv_ui_register_widget_calendar(LnvUi *ui)
 {

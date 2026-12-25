@@ -971,6 +971,7 @@ Key verification targets shipped in Phase 3:
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
 | `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
 | `CommandPalette` | `LNV_WIDGET_COMMAND_PALETTE` | `Control` | — | `advanced` | `multiple` | no | Command palette overlay with multi-field fuzzy matching and async query cancellation. |
+| `DateTimePicker` | `LNV_WIDGET_DATE_TIME_PICKER` | `Control` | — | `input` | `none` | yes | A box for a date, a time or both, edited part by part; it opens a calendar. Include lunivect/ui_pickers.h. |
 | `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
@@ -1037,4 +1038,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 310 | 165 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 313 | 165 |

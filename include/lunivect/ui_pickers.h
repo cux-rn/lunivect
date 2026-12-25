@@ -84,6 +84,31 @@ LNV_API LnvResult lnv_calendar_set_date(LnvUi *ui, LnvNode node, const LnvDate *
  */
 LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *out_date);
 
+/* ==== DateTimePicker ========================================================================== */
+
+/**
+ * Set the value, as the `dateTime` property does. The parts that the control does not show are ignored. Raises no event.
+ * @param value NULL: none.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a DateTimePicker, a part that it shows is not valid),
+ *         LNV_ERR_PRECONDITION (the UI can only be read now), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD. On error the value that was there stays.
+ * @ownership Borrows `value` for the call.
+ * @thread ui-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_date_time_picker_set_value(LnvUi *ui, LnvNode node, const LnvDateTime *value);
+
+/**
+ * Read the value, without what the user has begun to type.
+ * @param out_value The parts that the control does not show are zero.
+ * @param out_has_value false: there is none, and `*out_value` is zero. Midnight is a value.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership Writes to the outputs of the caller.
+ * @thread ui-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_date_time_picker_get_value(const LnvUi *ui, LnvNode node, LnvDateTime *out_value, bool *out_has_value);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_PICKERS_H */

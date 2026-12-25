@@ -28,6 +28,7 @@
     "accessibleLiveRegion",
     "accessibleName",
     "allowClose",
+    "allowEmpty",
     "allowFloating",
     "autoHideOnNativeAppMenu",
     "backdropFilter",
@@ -48,6 +49,7 @@
     "crossGap",
     "cursor",
     "date",
+    "dateTime",
     "decimals",
     "direction",
     "dismissible",
@@ -92,6 +94,7 @@
     "margin",
     "max",
     "maxDate",
+    "maxDateTime",
     "maxDropdownHeight",
     "maxHeight",
     "maxLength",
@@ -101,6 +104,7 @@
     "maxWidth",
     "min",
     "minDate",
+    "minDateTime",
     "minFontSize",
     "minHeight",
     "minLines",
@@ -115,6 +119,7 @@
     "overflowEnabled",
     "overscan",
     "padding",
+    "parts",
     "password",
     "placeholder",
     "placement",
@@ -136,6 +141,7 @@
     "showDescriptions",
     "showHeader",
     "showMnemonics",
+    "showSeconds",
     "showSubtitles",
     "showWeekNumbers",
     "smoothScroll",
@@ -510,6 +516,19 @@
         "semantics"
       ]
     },
+    "allowEmpty": {
+      "id": 172,
+      "owner": "DateTimePicker",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
     "allowFloating": {
       "id": 143,
       "owner": "DockSpace",
@@ -798,6 +817,20 @@
     "date": {
       "id": 166,
       "owner": "Calendar",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "dateTime": {
+      "id": 173,
+      "owner": "DateTimePicker",
       "type": "String",
       "default": "",
       "attached": false,
@@ -1492,6 +1525,19 @@
         "semantics"
       ]
     },
+    "maxDateTime": {
+      "id": 174,
+      "owner": "DateTimePicker",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
     "maxDropdownHeight": {
       "id": 129,
       "owner": "ComboBox",
@@ -1617,6 +1663,19 @@
       "affects": [
         "render",
         "semantics"
+      ]
+    },
+    "minDateTime": {
+      "id": 175,
+      "owner": "DateTimePicker",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
       ]
     },
     "minFontSize": {
@@ -1823,6 +1882,26 @@
       "affects": [
         "measure",
         "arrange"
+      ]
+    },
+    "parts": {
+      "id": 176,
+      "owner": "DateTimePicker",
+      "type": "Enum",
+      "default": "date",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
+      ],
+      "values": [
+        "date",
+        "time",
+        "dateTime"
       ]
     },
     "password": {
@@ -2169,6 +2248,21 @@
         "auto",
         "always",
         "never"
+      ]
+    },
+    "showSeconds": {
+      "id": 177,
+      "owner": "DateTimePicker",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
       ]
     },
     "showSubtitles": {

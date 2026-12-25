@@ -16,8 +16,22 @@ typedef struct LnvWcalDays_ {
     LnvNode calendar;        /* DateTimePicker: the one in its popup, if there is one; Calendar: itself */
 } LnvWcalDays_;
 
-/* Tell `picked` instead of setting `date` and raising events when the user chooses a day, also if it is the same one. */
-void lnv_wcal_set_host_(LnvUi *ui, LnvNode calendar, LnvNode host, void (*picked)(LnvUi *ui, LnvNode host, LnvDate date));
+/*
+ * A calendar in a popup. It has nothing in its properties: `picked` is told what the user chooses, also if it is the same day,
+ * and lnv_wcal_show_hosted_ says what is to be seen, which cannot fail. `days`: of the host.
+ */
+void lnv_wcal_set_host_(LnvUi *ui, LnvNode calendar, LnvNode host, void (*picked)(LnvUi *ui, LnvNode host, LnvDate date),
+                        const LnvWcalDays_ *days);
+
+typedef struct LnvWcalShown_ {
+    int32_t date, min_day, max_day, today;   /* as from lnv_wcal_read_day_; -1: none */
+    uint8_t first_day;                       /* LNV_PROP_FIRST_DAY_OF_WEEK_* */
+    bool week_numbers;
+} LnvWcalShown_;
+void lnv_wcal_show_hosted_(LnvUi *ui, LnvNode calendar, const LnvWcalShown_ *shown);
+
+/* The popup opens: the next lnv_wcal_show_hosted_ turns to the chosen day, or to today. */
+void lnv_wcal_open_hosted_(LnvUi *ui, LnvNode calendar);
 
 /* "2026-12-25", or "" for -1. False: neither. */
 bool lnv_wcal_read_day_(const char *text, size_t len, int32_t *out_day);

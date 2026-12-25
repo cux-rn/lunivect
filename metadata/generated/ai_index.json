@@ -223,6 +223,31 @@
       "events": []
     },
     {
+      "name": "DateTimePicker",
+      "id": 47,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "A box for a date, a time or both, edited part by part; it opens a calendar. Include lunivect/ui_pickers.h.",
+      "properties": [
+        "dateTime",
+        "minDateTime",
+        "maxDateTime",
+        "parts",
+        "showSeconds",
+        "allowEmpty",
+        "open",
+        "today",
+        "firstDayOfWeek",
+        "showWeekNumbers"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ]
+    },
+    {
       "name": "Dialog",
       "id": 27,
       "base": "Control",

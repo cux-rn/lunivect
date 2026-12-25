@@ -513,7 +513,7 @@ LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *
 | `open` | `Bool` | `false` | 弹出层开着；和 `ComboBox` 同名同义。可绑定（双向）。`parts = time` 没有弹出层，设成 `true` 没有作用 |
 | `today`、`firstDayOfWeek`、`showWeekNumbers` | | | 交给弹出的 `Calendar`；`today` 也是空的时候第一次编辑的起点 |
 
-`dateTime` 写出来的形式固定：`parts` 有时间时到分，`showSeconds` 时到秒。读的时候宽一些：完整的 `2026-12-25T14:30:05` 在三种 `parts` 下都接受，只取要的部分，这样 `parts` 和 `dateTime` 先设哪一个都行；缺了需要的部分是写错。
+`dateTime` 写出来的形式固定：`parts` 有时间时到分，`showSeconds` 时到秒。读的时候宽一些：完整的 `2026-12-25T14:30:05` 在三种 `parts` 下都接受，只取要的部分。缺了需要的部分是写错，返回 `LNV_ERR_INVALID_ARGUMENT`；但 `parts` 还没有设过（或者是绑定的）时先收下，当作没有值，设了 `parts` 再读一次。所以布局文件里 `parts` 写在 `dateTime` 前面还是后面都行（实现时改的：原来写的是一律报错，那样 `dateTime = "14:30"; parts = "time"` 会失败）。
 
 ### 7.2 函数
 
@@ -566,11 +566,13 @@ LNV_API LnvResult lnv_date_time_picker_get_value(const LnvUi *ui, LnvNode node, 
 
 确认一段时：
 
-1. 其余的段都有内容：日子超过当月天数就取月末，再夹到 `minDateTime`–`maxDateTime` 之间，写入 `dateTime`，发 `onChange`。
+1. 其余的段都有内容，合起来是一个在 `minDateTime`–`maxDateTime` 之间的日期：写入 `dateTime`，发 `onChange`。现在还不是（2 月里打了 31，或者先打的日子早于 `minDateTime`）就等着，后面的段打完再看；按上、下，回车或失去焦点时取月末，再夹到范围里。（实现时改的：原来每段都立刻取月末、立刻夹，想在 2 月 10 日上打 `31.01` 会得到 1 月 28 日。）
 2. 还有空的段：等着。原来没有值时，第一次按上、下会用今天和现在填好其余的段。
 3. 失去焦点时仍有空的段：`allowEmpty` 并且全是空的，就清空；否则恢复原来的值。
 
-`onValueCommitted`：上下键和滚轮每一步一次（同 `SpinBox`）；打字在回车或失去焦点时一次，值没有变就不发。
+年份只打了一两位时取离现在最近的那一个，最多往后 20 年：2026 年打 `46` 是 2046，打 `47` 是 1947。
+
+`onValueCommitted`：上下键和滚轮每一步一次（同 `SpinBox`）；打字在回车或失去焦点时一次，值没有变就不发。程序在 `onChange` 里改了值（例如凑整到 15 分钟）也照样发。
 
 `parts = time` 没有日历可弹，末尾画 `SpinBox` 那样的一对加减钮，作用于当前的段，按住会连续走。
 
