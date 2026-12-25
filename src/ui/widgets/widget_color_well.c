@@ -41,14 +41,17 @@ static LnvUiColorWellState_ *lnv_wwell_state_(const LnvUi *ui, LnvNode node)
 static LnvResult lnv_wwell_write_(LnvUi *ui, LnvNode node, LnvColor8 color)
 {
     LnvUiColorWellState_ *st = lnv_wwell_state_(ui, node);
+    bool had_changed;
     LnvResult r;
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
+    had_changed = st->user_changed;
+    st->user_changed = true;   /* before a model that is bound can put something else in its place */
     st->own_write = true;
     r = lnv_node_set_color(ui, node, LNV_PROP_COLOR, color);
     st = lnv_wwell_state_(ui, node);
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     st->own_write = false;
-    if (r == LNV_OK) st->user_changed = true;
+    if (r != LNV_OK) st->user_changed = had_changed;
     return r;
 }
 
@@ -145,7 +148,8 @@ static LnvResult lnv_wwell_make_popup_(LnvUi *ui, LnvNode node, LnvUiColorWellSt
     LnvNode picker = {0u};
     LnvValue v;
     LnvResult r;
-    if (st->popup.id != 0u) return LNV_OK;
+    if (lnv_ui_get_node_(ui, st->popup) != NULL && lnv_ui_get_node_(ui, st->swatches.picker) != NULL) return LNV_OK;
+    lnv_wwell_destroy_popup_(ui, st);   /* what the program has left of it */
     st->self = node;
     r = lnv_node_create(ui, LNV_WIDGET_PANEL, &st->popup);
     if (r != LNV_OK) return r;
@@ -305,16 +309,19 @@ static void lnv_wwell_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUi *ui = self->ui;
     LnvValue v;
     LnvResult r = LNV_OK;
+    bool own;
     if (st == NULL || (prop != LNV_PROP_COLOR && prop != LNV_PROP_SHOW_ALPHA && prop != LNV_PROP_OPEN) ||
         lnv_node_get(ui, self->node, prop, &v) != LNV_OK) {
         return;
     }
+    own = st->own_write;
+    st->own_write = false;   /* a model that hears of it can write again at once: that is the program's */
     if (prop == LNV_PROP_COLOR) {
         if (lnv_wclr_same_(v.u.color, st->color)) return;
         if (st->is_open) r = lnv_wclr_show_hosted_(ui, st->swatches.picker, v.u.color, st->show_alpha);
         if (r == LNV_OK) {
             st->color = v.u.color;
-            if (!st->own_write) {   /* the program's: Escape goes back to this */
+            if (!own) {   /* the program's: Escape goes back to this */
                 st->replaced = st->user_changed;
                 st->base = st->color;
             }
@@ -327,6 +334,8 @@ static void lnv_wwell_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         st->wants_open = v.u.b;
         if (v.u.b) r = lnv_wwell_open_(ui, self->node, LNV_FOCUS_PROGRAM);
         else lnv_wwell_close_(ui, self->node);
+        st = lnv_wwell_state_(ui, self->node);
+        if (r != LNV_OK && st != NULL) st->wants_open = false;   /* the property goes back, and this is not called for that */
     }
     if (r != LNV_OK && r != LNV_ERR_STALE_HANDLE) ui->prop_refused = r;
 }

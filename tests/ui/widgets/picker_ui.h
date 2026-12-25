@@ -273,6 +273,64 @@ static inline void pk_listen(PkUi *f)
     }
 }
 
+/* A model for a two-way binding that answers at once, from inside the write of the control. */
+typedef struct PkAnswer {
+    LnvModel model;
+    PkUi *f;
+    LnvPropId prop;
+    LnvValue has;                /* a string is not copied: the tests bind only what they compare in the control */
+    const LnvValue *answer;      /* once, for the next thing that is written; NULL: it takes that as it is */
+} PkAnswer;
+
+static inline LnvResult pk_answer_get(LnvModel *model, const char *path, LnvValue *out)
+{
+    (void)path;
+    *out = ((const PkAnswer *)(void *)model)->has;
+    return LNV_OK;
+}
+
+static inline LnvResult pk_answer_set(LnvModel *model, const char *path, const LnvValue *value)
+{
+    PkAnswer *a = (PkAnswer *)(void *)model;
+    const LnvValue *answer = a->answer;
+    (void)path;
+    (void)value;
+    a->answer = NULL;
+    if (answer != NULL) LNV_CHECK_OK(lnv_node_set(a->f->ui, a->f->node, a->prop, answer));
+    return LNV_OK;
+}
+
+static inline LnvResult pk_answer_subscribe(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    (void)model;
+    (void)path;
+    (void)fn;
+    (void)user;
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static inline void pk_answer_unsubscribe(LnvModel *model, uint64_t token)
+{
+    (void)model;
+    (void)token;
+}
+
+static inline void pk_bind_answer(PkUi *f, PkAnswer *a, LnvPropId prop)
+{
+    static const LnvModelVtbl vtbl = {(uint32_t)sizeof(LnvModelVtbl), pk_answer_get, pk_answer_set, pk_answer_subscribe, pk_answer_unsubscribe};
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    memset(a, 0, sizeof(*a));
+    a->model.vtbl = &vtbl;
+    a->f = f;
+    a->prop = prop;
+    LNV_CHECK_OK(lnv_node_get(f->ui, f->node, prop, &a->has));
+    bd.model = &a->model;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "it";
+    LNV_CHECK_OK(lnv_node_bind(f->ui, f->node, prop, &bd, NULL));
+}
+
 #define PK_CHECK_STR(a, b) pk_check_str(__LINE__, (a), (b))
 static inline void pk_check_str(int line, const char *a, const char *b)
 {

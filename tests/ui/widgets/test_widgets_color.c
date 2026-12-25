@@ -1111,6 +1111,80 @@ static void test_well_text(void)
 }
 
 /* What Escape does where several could want it: it is for the innermost popup, and for a text in it first. */
+/* What a model puts in the place of a colour, or of `open`, is the program's: Escape leaves it alone. */
+static void test_well_model_answers_at_once(void)
+{
+    PkUi f;
+    PkAnswer color, open;
+    LnvValue blue, yes = lnv_value_bool(true);
+    if (!cw_open(&f, LNV_WIDGET_COLOR_WELL, 0xFF0000u)) return;
+    memset(&blue, 0, sizeof(blue));
+    blue.type = LNV_VALUE_COLOR;
+    blue.u.color = cw_rgb(0x0000FFu);
+    pk_bind_answer(&f, &color, LNV_PROP_COLOR);
+    pk_bind_answer(&f, &open, LNV_PROP_OPEN);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    cw_do(&f, "s");
+    color.answer = &blue;
+    cw_do(&f, "l");
+    CW_CHECK_WELL("#0000FF", true, 1u, 0u);
+    PK_CHECK_STR(cw_text(&f, cw_popup_picker(&f, f.node)), "#0000FF");
+    cw_do(&f, "\033");
+    CW_CHECK_WELL("#0000FF", false, 1u, 0u);
+    /* The user has finished something, whatever has become of it. */
+    cw_do(&f, "s");
+    color.answer = &blue;
+    cw_do(&f, "l\n");
+    CW_CHECK_WELL("#0000FF", false, 2u, 1u);
+
+    cw_do(&f, "s");
+    open.answer = &yes;
+    cw_do(&f, "\033");
+    CW_CHECK_WELL("#0000FF", true, 2u, 1u);
+    cw_do(&f, "\033");
+    CW_CHECK_WELL("#0000FF", false, 2u, 1u);
+    pk_close(&f);
+}
+
+/* `open = true` that is refused leaves nothing behind. */
+static void test_well_open_refused(void)
+{
+    PkUi f;
+    int64_t left;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    for (left = 0; r == LNV_ERR_OUT_OF_MEMORY; ++left) {
+        if (!cw_open(&f, LNV_WIDGET_COLOR_WELL, 0xFF0000u)) return;
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+        lnv_tracking_allocator_fail_after(&f.tr, left);
+        r = lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        CW_CHECK_WELL("#FF0000", r == LNV_OK, 0u, 0u);
+        if (r != LNV_OK) cw_do(&f, "s");
+        CW_CHECK_WELL("#FF0000", true, 0u, 0u);
+        cw_do(&f, "\033");
+        CW_CHECK_WELL("#FF0000", false, 0u, 0u);
+        pk_close(&f);
+    }
+    LNV_CHECK_OK(r);
+    LNV_CHECK(left > 5);
+}
+
+/* The program can get at the popup, and destroy it. */
+static void test_well_popup_destroyed(void)
+{
+    PkUi f;
+    if (!cw_open(&f, LNV_WIDGET_COLOR_WELL, 0xFF0000u)) return;
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    cw_do(&f, "s");
+    lnv_node_destroy(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, 0u)->content);
+    pk_step(&f);
+    CW_CHECK_WELL("#FF0000", false, 0u, 0u);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    cw_do(&f, "sl");
+    CW_CHECK_WELL("#FF1A1A", true, 1u, 0u);
+    pk_close(&f);
+}
+
 static void test_escape_text_first(void)
 {
     PkUi f;
@@ -1453,6 +1527,9 @@ LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.well_open", test_well_open},
     {"ui.widgets.color.well_commit", test_well_commit},
     {"ui.widgets.color.well_text", test_well_text},
+    {"ui.widgets.color.well_model_answers_at_once", test_well_model_answers_at_once},
+    {"ui.widgets.color.well_open_refused", test_well_open_refused},
+    {"ui.widgets.color.well_popup_destroyed", test_well_popup_destroyed},
     {"ui.widgets.color.escape_text_first", test_escape_text_first},
     {"ui.widgets.color.well_program", test_well_program},
     {"ui.widgets.color.well_semantics", test_well_semantics},

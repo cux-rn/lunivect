@@ -721,20 +721,22 @@ static void lnv_wfont_open_changed_(void *user, LnvUi *ui, bool open)
 static void lnv_wfont_taken_(LnvUi *ui, LnvUiFontPickerState_ *st)
 {
     const LnvNode node = st->self;
+    const int32_t old = st->index;
     LnvValue v;
     LnvResult r;
-    if (lnv_node_get(ui, st->combo, LNV_PROP_SELECTED_INDEX, &v) != LNV_OK || v.type != LNV_VALUE_INT32 || v.u.i < 0 || v.u.i == st->index) return;
+    if (lnv_node_get(ui, st->combo, LNV_PROP_SELECTED_INDEX, &v) != LNV_OK || v.type != LNV_VALUE_INT32 || v.u.i < 0 || v.u.i == old) return;
+    st->index = v.u.i;   /* before a model that is bound can put another family in its place */
     st->own_write = true;
     r = lnv_node_set_string(ui, node, LNV_PROP_FAMILY, lnv_wfont_item_(st, (uint32_t)v.u.i, true));
     st = lnv_wfont_state_(ui, node);
     if (st == NULL) return;
     st->own_write = false;
     if (r != LNV_OK) {
-        (void)lnv_wcb_set_extra_(ui, st->combo, &st->extra, st->index);
+        st->index = old;
+        (void)lnv_wcb_set_extra_(ui, st->combo, &st->extra, old);
         (void)lnv_ui_fail_(ui, r, "FontPicker: the family could not be written");
         return;
     }
-    st->index = v.u.i;
     lnv_wfont_hold_text_(ui, st);
     (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
     if (lnv_ui_get_node_(ui, node) != NULL) (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
@@ -865,7 +867,11 @@ static void lnv_wfont_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUi *ui = self->ui;
     LnvValue v;
     LnvResult r = LNV_OK;
-    if (st == NULL || st->own_write || st->combo.id == 0u) return;
+    bool own;
+    if (st == NULL) return;
+    own = st->own_write;
+    st->own_write = false;   /* a model that hears of it can write again at once: that is the program's */
+    if (own || st->combo.id == 0u) return;
     switch (prop) {
     case LNV_PROP_FAMILY:
         if (lnv_wfont_chosen_(ui, st)[0] != '\0') r = lnv_wfont_read_list_(ui, st, false);

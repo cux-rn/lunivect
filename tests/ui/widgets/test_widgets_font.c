@@ -420,6 +420,39 @@ static void test_font_program(void)
     fp_close(&f);
 }
 
+/* What a model puts in the place of the family, or of `open`, is what is shown and what the arrow keys go on from. */
+static void test_font_model_answers_at_once(void)
+{
+    FpUi f;
+    PkAnswer family, open;
+    const LnvValue song = lnv_value_string("Old Song", 8u), yes = lnv_value_bool(true);
+    if (!fp_open(&f, false)) return;
+    pk_bind_answer(&f.ui, &family, LNV_PROP_FAMILY);
+    pk_bind_answer(&f.ui, &open, LNV_PROP_OPEN);
+    LNV_CHECK_OK(lnv_node_focus(f.ui.ui, f.ui.node, LNV_FOCUS_TAB));
+    family.answer = &song;
+    pk_key(&f.ui, LNV_KEY_DOWN, 0u);
+    FP_CHECK("Old Song", "Old Song", false, 1u);
+    pk_key(&f.ui, LNV_KEY_DOWN, 0u);
+    FP_CHECK("Zed", "Zed", false, 2u);
+    pk_key(&f.ui, LNV_KEY_RETURN, 0u);   /* the same from the open list */
+    pk_key(&f.ui, LNV_KEY_UP, 0u);
+    pk_key(&f.ui, LNV_KEY_UP, 0u);
+    PK_CHECK_STR(fp_at(&f), "New Hei Light");
+    family.answer = &song;
+    pk_key(&f.ui, LNV_KEY_RETURN, 0u);
+    FP_CHECK("Old Song", "Old Song", false, 3u);
+    pk_key(&f.ui, LNV_KEY_RETURN, 0u);
+    PK_CHECK_STR(fp_at(&f), "Old Song");
+
+    open.answer = &yes;
+    pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
+    FP_CHECK("Old Song", "Old Song", true, 3u);
+    pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
+    FP_CHECK("Old Song", "Old Song", false, 3u);
+    fp_close(&f);
+}
+
 /* One stop for Tab, there and back. */
 static void test_font_tab_order(void)
 {
@@ -1050,6 +1083,7 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.language", test_font_language},
     {"ui.widgets.font.choose", test_font_choose},
     {"ui.widgets.font.program", test_font_program},
+    {"ui.widgets.font.model_answers_at_once", test_font_model_answers_at_once},
     {"ui.widgets.font.tab_order", test_font_tab_order},
     {"ui.widgets.font.semantics", test_font_semantics},
     {"ui.widgets.font.previews", test_font_previews},
