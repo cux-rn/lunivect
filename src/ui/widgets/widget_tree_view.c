@@ -1750,7 +1750,8 @@ static void lnv_wtv_drag_open_(LnvUi *ui, LnvNode tree_view, uint64_t what)
 const LnvUiRowsHooks_ lnv_uidrag_rows_tree_view_ = {
     lnv_wtv_drag_info_, lnv_wtv_drag_selected_, lnv_wtv_drag_is_selected_, lnv_wtv_drag_at_,     lnv_wtv_drag_of_node_,
     lnv_wtv_drag_rect_, lnv_wtv_drag_show_,     lnv_wtv_drag_make_,        lnv_wtv_drag_unmake_,
-    lnv_wtv_drag_button_, lnv_wtv_drag_read_,   lnv_wtv_drag_closed_,      lnv_wtv_drag_open_
+    lnv_wtv_drag_button_, lnv_wtv_drag_read_,   lnv_wtv_drag_closed_,      lnv_wtv_drag_open_,
+    NULL, NULL, NULL
 };
 
 /* ==== Public C API (ui_pro.h) ================================================================ */

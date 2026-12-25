@@ -3049,7 +3049,7 @@ static void lnv_wtb_rows_unmake_(LnvUi *ui, LnvNode table_view, const LnvUiRowPa
 const LnvUiRowsHooks_ lnv_uidrag_rows_table_view_ = {
     lnv_wtb_rows_info_, lnv_wtb_rows_selected_, lnv_wtb_rows_is_selected_, lnv_wtb_rows_at_, lnv_wtb_rows_of_node_,
     lnv_wtb_rows_rect_, lnv_wtb_rows_show_,     lnv_wtb_rows_make_,        lnv_wtb_rows_unmake_,
-    NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {

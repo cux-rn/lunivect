@@ -68,7 +68,8 @@ typedef struct LnvUiDragPayload_ {
 typedef struct LnvUiDropAsk_ {
     LnvNode node;
     LnvDropPlace place;
-    LnvRect mark;                /* node-local; for LNV_DROP_CONTROL the whole control */
+    LnvRect mark;                /* node-local; for LNV_DROP_CONTROL the whole control; between rows a line, which has no width or no
+                                  * height, or the tab that is dragged: the control draws that itself */
     LnvVec2 at;                  /* the pointer, node-local */
     LnvKeyMods mods;
     LnvDragAction allowed;
@@ -236,7 +237,7 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
 /* Scrolls what is below the pointer if that is near an edge. Runs handlers. */
 void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d);
 
-/* ui_reorder.c: the rows of ListView, TableView and TreeView */
+/* ui_reorder.c: the rows of ListView, TableView and TreeView, and the tabs of TabView */
 const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n);
 /* `node` is a list whose model has changed, and that still has the old numbers: nobody knows which row is which. */
 bool lnv_uidrag_is_behind_(const LnvUi *ui, LnvNode node);
@@ -278,6 +279,8 @@ LnvResult lnv_uidrag_make_ranges_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
 void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d);
 /* Where the picture of `row` is in the control. */
 LnvVec2 lnv_uidrag_origin_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, uint32_t row);
+/* Tabs that move while they are dragged: the control shows where `p`, of its own, is now, or (`up` false) that it is over. */
+void lnv_uidrag_lift_(LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDragPayload_ *p, bool up);
 void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row);
 void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
 bool lnv_uidrag_hook_has_row_(const LnvUi *ui, uint32_t row);

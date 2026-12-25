@@ -316,9 +316,15 @@ typedef struct LnvUiRowsHooks_ {
     /* What opens at this point when a drag rests there (RFC-0040 §4.3), not 0; 0: nothing. */
     uint64_t (*closed)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 point);
     void (*open)(LnvUi *ui, LnvNode list, uint64_t what);
+    /* Tabs, and nothing else: the rows are beside or above what they show, which has children of its own. The control draws `row` itself
+     * where it is dragged, at `at` along the bar, and the others leave a gap in front of `to`; LNV_LIST_NO_INDEX: nothing is dragged. */
+    void (*lift)(LnvUi *ui, LnvNode list, uint32_t row, uint32_t to, float at);
+    void (*moved)(LnvUi *ui, LnvNode list, uint32_t from, uint32_t to); /* a row, before the next layout */
+    const LnvUiClassHooks_ *scroll; /* a bar that only scrolls at its edges; NULL: as the class does */
 } LnvUiRowsHooks_;
 
-extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_, lnv_uidrag_rows_tree_view_;
+extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_, lnv_uidrag_rows_tree_view_,
+    lnv_uidrag_rows_tab_view_;
 
 /* widget_list_view.c: rows as ascending LnvUiListRange_ that do not touch. Puts them into that order. */
 void lnv_w_list_ranges_sort_(LnvVec *ranges);
@@ -1543,6 +1549,9 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
 /* `page`, a child of the TabView, goes in front of the child `before`, or to the end; it is not there yet. */
 void lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before);
+/* `page` has come into the TabView. */
+void lnv_w_tab_view_on_child_added_(LnvUi *ui, const LnvUiNode_ *tab_node, LnvNode page);
+bool lnv_wtab_drawn_rect_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t index, LnvRect *out_rect);
 LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const LnvValue *arg);
 /* What a Text draws. Returns whether fitMode has a say in it. */
 typedef struct LnvUiTextShown_ {

@@ -694,7 +694,10 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
         const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
         const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
+        const LnvUiRowsHooks_ *rows = lnv_uidrag_rows_(ui, n);
+        const bool bar = rows != NULL && rows->scroll != NULL;
         if (n == NULL) break;
+        if (bar) hooks = rows->scroll;
         if (hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL) {
             LnvRect area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
             LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
@@ -716,6 +719,10 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
             }
             for (a = 0; a < 2; ++a) {
                 if ((push[a] < 0.0f ? range.back[a] : range.forward[a]) < px * 0.5) push[a] = 0.0f;
+            }
+            if (bar && !lnv_uidrag_is_reorder_(ui, d->content, n)) { /* only a tab of its own counts beside the bar as well */
+                if (at.y < area.y || at.y >= area.y + area.h) push[0] = 0.0f;
+                if (at.x < area.x || at.x >= area.x + area.w) push[1] = 0.0f;
             }
             if (push[0] != 0.0f || push[1] != 0.0f) {
                 double move[2];

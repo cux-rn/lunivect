@@ -2712,7 +2712,7 @@ static void lnv_wlv_rows_unmake_(LnvUi *ui, LnvNode list, const LnvUiRowPart_ *p
 const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_ = {
     lnv_wlv_rows_info_, lnv_wlv_rows_selected_, lnv_wlv_rows_is_selected_, lnv_wlv_rows_at_, lnv_wlv_rows_of_node_,
     lnv_wlv_rows_rect_, lnv_wlv_rows_show_,     lnv_wlv_rows_make_,        lnv_wlv_rows_unmake_,
-    NULL, NULL, NULL, NULL
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {

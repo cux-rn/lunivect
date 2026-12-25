@@ -1733,6 +1733,27 @@ static void test_empty_list(void)
     }
 }
 
+/* A handler moves rows with a command while the pointer is about to drag one: it is still that one, and not the one that is there now. */
+static void rl_do_two_down(RlUi *f) { LNV_CHECK_OK(lnv_ui_move_selected(f->ui, f->list, 2)); }
+
+static void test_command_before_the_drag(void)
+{
+    int kind;
+    for (kind = 0; kind < RL_KINDS; ++kind) {
+        RlUi f;
+        if (!rl_open(&f, (RlKind)kind, 6u)) return;
+        f.hook[RL_IN_PREPARE] = rl_do_two_down;
+        rl_lift(&f, 1u);
+        LNV_CHECK_EQ_U64(f.drops, 1u);
+        RL_ORDER(&f, "0 2 3 1 4 5");
+        rl_to(&f, rl_at(&f, 0u, 0.1f));
+        rl_up(&f, rl_at(&f, 0u, 0.1f));
+        RL_ORDER(&f, "1 0 2 3 4 5");
+        LNV_CHECK_EQ_U64(f.drops, 2u);
+        rl_close(&f);
+    }
+}
+
 /* ==== What is not a move ===================================================================== */
 
 static void test_put_back(void)
@@ -5729,6 +5750,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.rows_go_at_the_end", test_rows_go_at_the_end},
     {"ui.reorder.reset_without_keys", test_reset_without_keys},
     {"ui.reorder.last_pressed_row", test_last_pressed_row},
+    {"ui.reorder.command_before_the_drag", test_command_before_the_drag},
     {"ui.reorder.model_changes_with_a_press", test_model_changes_with_a_press},
     {"ui.reorder.model_changes_after_the_press", test_model_changes_after_the_press},
     {"ui.reorder.finger_after_the_mouse", test_finger_after_the_mouse},

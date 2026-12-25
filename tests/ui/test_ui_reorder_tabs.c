@@ -38,12 +38,16 @@ struct TbUi {
     LnvNode page[TB_PAGES];
     LnvNode scroll[TB_PAGES];
     LnvNode field[TB_PAGES];
+    LnvNode slot;                       /* another target, right of the TabView */
+    char held;                          /* the page whose tab was pressed */
     LnvLogSink sink;
     uint32_t errors, warnings;
     char said[128];
     uint32_t drops;
     bool moves;                         /* onDrop moves the page */
+    bool no_memory;                     /* a frame may fail for that */
     LnvDragAction answer;               /* 0xFF: does not answer */
+    LnvDropPlace place;                 /* of the last onDragOver or onDrop */
     char log[2048];
     size_t len;
     TbHook hook[TB_INS];
@@ -70,6 +74,13 @@ static void tb_expect_at(TbUi *f, int line, const char *want)
     f->log[0] = '\0';
 }
 #define TB_EXPECT(f, want) tb_expect_at((f), __LINE__, (want))
+
+static void tb_said_at(TbUi *f, int line, const char *want)
+{
+    if (strcmp(f->said, want) != 0) lnv_test_failf(__FILE__, line, "said \"%s\", not \"%s\"", f->said, want);
+    f->said[0] = '\0';
+}
+#define TB_SAID(f, want) tb_said_at((f), __LINE__, (want))
 
 static char tb_letter(const TbUi *f, LnvNode page)
 {
@@ -109,12 +120,116 @@ static void tb_hook(TbUi *f, uint32_t where)
     if (hook != NULL) hook(f);
 }
 
+static uint32_t tb_enum(const TbUi *f, LnvPropId prop)
+{
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(f->ui, f->tabs, prop, &v));
+    return v.u.bits;
+}
+
+/* A point that is in the page, wherever the bar is. */
+static LnvVec2 tb_middle(const TbUi *f)
+{
+    const uint32_t bar = tb_enum(f, LNV_PROP_TAB_PLACEMENT);
+    const bool rtl = tb_enum(f, LNV_PROP_DIRECTION) == 2u;
+    if (bar < 2u) return lnv_vec2(150.0f, 100.0f);
+    return lnv_vec2((bar == 2u) != rtl ? 250.0f : 50.0f, 100.0f);
+}
+
 /* The page that is on the screen; '?': none. */
 static char tb_seen(const TbUi *f)
 {
-    LnvNode at = lnv_ui_hit_test(f->ui, lnv_vec2(150.0f, 150.0f));
+    LnvNode at = lnv_ui_hit_test(f->ui, lnv_node_window_bounds(f->ui, f->tabs).w > 0.0f ? tb_middle(f) : lnv_vec2(-1.0f, -1.0f));
     while (at.id != 0u && tb_letter(f, at) == '?') at = lnv_node_parent(f->ui, at);
     return tb_letter(f, at);
+}
+
+static LnvNode tb_child_at(const TbUi *f, uint32_t index)
+{
+    LnvNode page = lnv_node_first_child(f->ui, f->tabs);
+    while (page.id != 0u && index-- > 0u) page = lnv_node_next_sibling(f->ui, page);
+    return page;
+}
+
+static uint32_t tb_count(const TbUi *f)
+{
+    uint32_t count = 0u;
+    while (tb_child_at(f, count).id != 0u) count++;
+    return count;
+}
+
+/* "2<C A": the tab A in front of C, which is the third. "all": the control. What every handler can rely on is checked as well. */
+static void tb_log_place(TbUi *f, const char *what, LnvNode target, const LnvDragItems *items, const LnvDropPlace *place)
+{
+    const char *who = target.id == f->tabs.id ? "" : "slot ";
+    char tab[2] = { 0, 0 };
+    if (items->list.id == f->tabs.id && items->count > 0u) {
+        LNV_CHECK(items->ui == f->ui && items->ids == NULL && items->count == 1u && items->range_count == 1u && items->ranges[0].count == 1u);
+        tab[0] = tb_letter(f, tb_child_at(f, items->ranges[0].first));
+        if (f->held != 0) LNV_CHECK_EQ_INT(tab[0], f->held); /* whatever has moved meanwhile */
+    }
+    if (place == NULL) {
+        tb_log(f, "%s(%s%s)", what, who, tab);
+        return;
+    }
+    f->place = *place;
+    LNV_CHECK(place->key == 0u && place->parent == 0u && place->where != LNV_DROP_ON);
+    if (place->where == LNV_DROP_CONTROL) {
+        tb_log(f, "%s(%sall%s%s)", what, who, tab[0] != 0 ? " " : "", tab);
+    } else {
+        LnvNode before = tb_child_at(f, place->index);
+        LNV_CHECK(target.id == f->tabs.id && place->index <= tb_count(f));
+        if (before.id != 0u) tb_log(f, "%s(%u<%c %s)", what, (unsigned)place->index, tb_letter(f, before), tab);
+        else tb_log(f, "%s(%u %s)", what, (unsigned)place->index, tab);
+    }
+}
+
+static void tb_drag_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TbUi *f = (TbUi *)user;
+    switch (ev->type) {
+    case LNV_UI_EVENT_DRAG_PREPARE:
+        tb_log_place(f, "prepare", ev->current, ((const LnvDragPrepareEventArgs *)ev->args)->items, NULL);
+        tb_hook(f, TB_IN_PREPARE);
+        break;
+    case LNV_UI_EVENT_DRAG_OVER: {
+        const LnvDragOverEventArgs *a = (const LnvDragOverEventArgs *)ev->args;
+        tb_log_place(f, "over", ev->current, a->items, &a->place);
+        if (f->answer != 0xFFu) (void)lnv_ui_drop_accept(ui, f->answer & a->allowed, NULL);
+        tb_hook(f, TB_IN_OVER);
+        break;
+    }
+    case LNV_UI_EVENT_DRAG_LEAVE: tb_log(f, "leave(%s)", ev->current.id == f->tabs.id ? "" : "slot "); break;
+    case LNV_UI_EVENT_DROP: {
+        const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
+        const bool here = ev->current.id == f->tabs.id && a->items->list.id == f->tabs.id && a->place.where == LNV_DROP_BEFORE;
+        f->drops++;
+        tb_log_place(f, "drop", ev->current, a->items, &a->place);
+        if (f->moves && here) {
+            LNV_CHECK_OK(lnv_node_insert_before(ui, f->tabs, tb_child_at(f, a->items->ranges[0].first), tb_child_at(f, a->place.index)));
+        }
+        tb_hook(f, TB_IN_DROP);
+        break;
+    }
+    case LNV_UI_EVENT_DRAG_FINISH: {
+        const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)ev->args;
+        tb_log(f, "finish(%s%s%s%s)", a->action == LNV_DRAG_ACTION_MOVE ? "move" : a->action == LNV_DRAG_ACTION_COPY ? "copy" : "none",
+               a->remove_source ? " remove" : "", a->cancelled ? " cancelled" : "", a->outside ? " outside" : "");
+        tb_hook(f, TB_IN_FINISH);
+        break;
+    }
+    default: break;
+    }
+}
+
+static void tb_listen(TbUi *f, LnvNode node)
+{
+    static const LnvUiEventType types[] = { LNV_UI_EVENT_DRAG_PREPARE, LNV_UI_EVENT_DRAG_OVER, LNV_UI_EVENT_DRAG_LEAVE, LNV_UI_EVENT_DROP,
+                                            LNV_UI_EVENT_DRAG_FINISH };
+    size_t i;
+    for (i = 0u; i < sizeof(types) / sizeof(types[0]); ++i) {
+        LNV_CHECK_OK(lnv_node_on(f->ui, node, types[i], 0u, tb_drag_handler, f, NULL));
+    }
 }
 
 static void tb_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -158,12 +273,14 @@ static void tb_logged(void *user, const LnvLogRecord *record)
 static void tb_step(TbUi *f, int64_t ms)
 {
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvResult r;
     f->now += ms * 1000000LL;
     fi.width = 400.0f;
     fi.height = 300.0f;
     fi.time_ns = f->now;
     LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
-    LNV_CHECK_OK(lnv_ui_update(f->ui));
+    r = lnv_ui_update(f->ui);
+    LNV_CHECK(r == LNV_OK || (f->no_memory && r == LNV_ERR_OUT_OF_MEMORY));
 }
 
 static LnvNode tb_child(TbUi *f, LnvNode parent, LnvWidgetClassId widget, float w, float h)
@@ -182,9 +299,11 @@ static LnvNode tb_make_page(TbUi *f, char letter)
     const uint32_t i = (uint32_t)(letter - 'A');
     const char title[2] = { letter, 0 };
     LnvNode none = { 0u }, column;
-    f->page[i] = tb_child(f, none, LNV_WIDGET_PANEL, 300.0f, 168.0f);
+    f->page[i] = tb_child(f, none, LNV_WIDGET_PANEL, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->page[i], LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->page[i], LNV_PROP_HEIGHT, lnv_length(100.0f, LNV_UNIT_PERCENT)));
     LNV_CHECK_OK(lnv_node_set_string(f->ui, f->page[i], LNV_PROP_TAB_VIEW_TITLE, title));
-    f->scroll[i] = tb_child(f, f->page[i], LNV_WIDGET_SCROLL_VIEW, 300.0f, 168.0f);
+    f->scroll[i] = tb_child(f, f->page[i], LNV_WIDGET_SCROLL_VIEW, 150.0f, 160.0f);
     column = tb_child(f, f->scroll[i], LNV_WIDGET_COLUMN, 280.0f, 600.0f);
     f->field[i] = tb_child(f, column, LNV_WIDGET_TEXT_FIELD, 200.0f, 60.0f);
     LNV_CHECK_OK(lnv_node_on(f->ui, f->field[i], LNV_UI_EVENT_FOCUS_LOST, 0u, tb_handler, f, NULL));
@@ -196,6 +315,7 @@ static LnvNode tb_make_page(TbUi *f, char letter)
 static bool tb_open(TbUi *f, const char *pages, bool enable)
 {
     LnvContextDesc desc = lnv_context_desc_default();
+    LnvValue none;
     int32_t selected = 0, i;
     memset(f, 0, sizeof(*f));
     f->moves = true;
@@ -217,6 +337,9 @@ static bool tb_open(TbUi *f, const char *pages, bool enable)
     LNV_CHECK_OK(lnv_ui_set_semantic_observer(f->ui, tb_heard, f));
     f->board = tb_child(f, lnv_ui_root(f->ui), LNV_WIDGET_ABSOLUTE, 400.0f, 300.0f);
     f->tabs = tb_child(f, f->board, LNV_WIDGET_TAB_VIEW, 300.0f, 200.0f);
+    memset(&none, 0, sizeof(none));
+    none.type = LNV_VALUE_THICKNESS;
+    LNV_CHECK_OK(lnv_node_set(f->ui, f->tabs, LNV_PROP_BORDER_THICKNESS, &none));
     for (i = 0; pages[i] != '\0'; ++i) {
         const bool in_view = pages[i] >= 'a';
         if (in_view) selected = i;
@@ -542,6 +665,8 @@ static void test_tabs_other_containers_as_before(void)
     tb_close(&f);
 }
 
+/* ==== The user moves a tab ==================================================================== */
+
 /* ---- input */
 
 static void tb_pointer(TbUi *f, LnvEventType type, float x, float y)
@@ -559,6 +684,857 @@ static void tb_pointer(TbUi *f, LnvEventType type, float x, float y)
     tb_step(f, 16);
 }
 
+static void tb_key(TbUi *f, LnvKey key, LnvKeyMods mods)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = f->now;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    (void)lnv_ui_push_event(f->ui, &ev);
+    ev.type = LNV_EVENT_KEY_UP;
+    (void)lnv_ui_push_event(f->ui, &ev);
+    tb_step(f, 16);
+}
+
+/* As tb_open, with drag and drop, canReorder, and something at (310, 0) that takes text. */
+static bool tb_open_drag(TbUi *f, const char *pages)
+{
+    if (!tb_open(f, pages, true)) return false;
+    LNV_CHECK_OK(lnv_node_set_bool(f->ui, f->tabs, LNV_PROP_CAN_REORDER, true));
+    f->slot = tb_child(f, f->board, LNV_WIDGET_PANEL, 80.0f, 80.0f);
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, f->slot, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(310.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(f->ui, f->slot, LNV_PROP_DROP_TYPES, "text/plain"));
+    tb_listen(f, f->tabs);
+    tb_listen(f, f->slot);
+    tb_step(f, 16);
+    f->len = 0u;
+    return true;
+}
+
+static LnvRect tb_drawn(const TbUi *f, uint32_t index)
+{
+    LnvRect r = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    LNV_CHECK(lnv_wtab_drawn_rect_for_test_(f->ui, f->tabs, index, &r));
+    return r;
+}
+
+/* Where the tabs are drawn, from the first page to the last. */
+static void tb_drawn_at(const TbUi *f, int line, const float *want, uint32_t count, bool vertical)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        const LnvRect r = tb_drawn(f, i);
+        const float got = vertical ? r.y : r.x;
+        if (!(fabsf(got - want[i]) < 0.01f)) lnv_test_failf(__FILE__, line, "tab %u is drawn at %g, not %g", (unsigned)i, (double)got, (double)want[i]);
+    }
+}
+#define TB_DRAWN(f, a, b, c) do { const float want_[3] = { (a), (b), (c) }; tb_drawn_at((f), __LINE__, want_, 3u, false); } while (0)
+
+/* Press the tab `letter`, which is the `index`th of those that are 64 wide, 20 from its left edge, and go far enough. */
+static void tb_lift(TbUi *f, char letter, uint32_t index)
+{
+    const float x = (float)index * TB_TAB + 20.0f;
+    f->held = letter;
+    tb_pointer(f, LNV_EVENT_POINTER_DOWN, x, 16.0f);
+    tb_pointer(f, LNV_EVENT_POINTER_MOVE, x + 9.0f, 16.0f);
+}
+static void tb_to(TbUi *f, float x, float y) { tb_pointer(f, LNV_EVENT_POINTER_MOVE, x, y); }
+static void tb_up(TbUi *f, float x, float y) { tb_pointer(f, LNV_EVENT_POINTER_UP, x, y); }
+static bool tb_dragging(const TbUi *f) { return lnv_uidrag_get_(f->ui)->own != NULL; }
+
+static void test_tabs_drag(void)
+{
+    TbUi f;
+    if (!tb_open_drag(&f, "aBC")) return;
+    tb_lift(&f, 'A', 0u);
+    LNV_CHECK(tb_dragging(&f));
+    TB_EXPECT(&f, "prepare(A) over(0<A A)");
+    TB_DRAWN(&f, 9.0f, 64.0f, 128.0f);
+    tb_to(&f, 60.0f, 16.0f); /* the tab is at 40 now, which is nearer to 64 than to 0 */
+    TB_EXPECT(&f, "over(2<C A)");
+    TB_DRAWN(&f, 40.0f, 0.0f, 128.0f);
+    tb_to(&f, 60.0f, 120.0f); /* the whole TabView counts, by where it is along the bar */
+    TB_EXPECT(&f, "over(2<C A)");
+    tb_up(&f, 60.0f, 120.0f);
+    TB_EXPECT(&f, "drop(2<C A) 0>1 BaC finish(move)");
+    TB_IS(&f, "BaC");
+    TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+    TB_SAID(&f, "Moved to 2 of 3");
+    LNV_CHECK(!tb_dragging(&f));
+    /* To the end, and past it. */
+    tb_lift(&f, 'B', 0u);
+    f.len = 0u;
+    tb_to(&f, 290.0f, 16.0f);
+    TB_DRAWN(&f, 236.0f, 0.0f, 64.0f);
+    TB_EXPECT(&f, "over(3 B)");
+    tb_up(&f, 290.0f, 16.0f);
+    TB_EXPECT(&f, "drop(3 B) 0>2 ACb finish(move)");
+    TB_IS(&f, "ACb");
+    /* Back to where it was: nobody hears of a drop. */
+    tb_lift(&f, 'A', 0u);
+    tb_to(&f, 100.0f, 16.0f);
+    tb_to(&f, 22.0f, 16.0f);
+    f.len = 0u;
+    tb_up(&f, 22.0f, 16.0f);
+    TB_EXPECT(&f, "leave() finish(none)");
+    TB_IS(&f, "aCB");
+    TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+    LNV_CHECK_EQ_U64(f.warnings, 0u);
+    tb_close(&f);
+}
+
+static void test_tabs_leave_and_escape(void)
+{
+    TbUi f;
+    if (!tb_open_drag(&f, "aBC")) return;
+    tb_lift(&f, 'A', 0u);
+    tb_to(&f, 90.0f, 16.0f);
+    f.len = 0u;
+    tb_to(&f, 350.0f, 16.0f); /* beside the TabView: the tab is in its place again */
+    TB_EXPECT(&f, "leave()");
+    TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+    tb_to(&f, 90.0f, 16.0f);
+    TB_DRAWN(&f, 70.0f, 0.0f, 128.0f);
+    tb_key(&f, LNV_KEY_ESCAPE, 0u);
+    TB_EXPECT(&f, "over(2<C A) leave() finish(none cancelled)");
+    TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+    TB_IS(&f, "aBC");
+    tb_up(&f, 90.0f, 16.0f);
+    tb_lift(&f, 'A', 0u);
+    tb_to(&f, 350.0f, 200.0f);
+    f.len = 0u;
+    tb_up(&f, 350.0f, 200.0f);
+    TB_EXPECT(&f, "finish(none)");
+    /* Refused: the tab follows the pointer, and nobody makes room. */
+    f.answer = LNV_DRAG_ACTION_NONE;
+    tb_lift(&f, 'A', 0u);
+    tb_to(&f, 90.0f, 16.0f);
+    TB_DRAWN(&f, 70.0f, 64.0f, 128.0f);
+    f.len = 0u;
+    tb_up(&f, 90.0f, 16.0f);
+    TB_EXPECT(&f, "leave() finish(none)");
+    TB_IS(&f, "aBC");
+    tb_close(&f);
+}
+
+/* Every place of the pointer, at every place of the bar: the gap that is nearest to the tab, and the others where they fit. */
+static void test_tabs_nearest_gap(void)
+{
+    static const uint32_t placements[] = { 0u, 1u, 2u, 3u }; /* top, bottom, start, end */
+    size_t p;
+    uint32_t held, rtl, step;
+    for (p = 0u; p < sizeof(placements) / sizeof(placements[0]); ++p) {
+        for (rtl = 0u; rtl < 2u; ++rtl) {
+            const bool vertical = placements[p] >= 2u;
+            const float size = vertical ? TB_BAR : TB_TAB, length = vertical ? 200.0f : 300.0f;
+            TbUi f;
+            if (!tb_open_drag(&f, "aBCD")) return;
+            if (rtl != 0u) LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_DIRECTION, 2u));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_PLACEMENT, placements[p]));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_BAR_ALIGNMENT, placements[p] == 1u ? 1u : 0u)); /* also not at 0 */
+            f.moves = false;
+            tb_step(&f, 16);
+            for (held = 0u; held < 4u; ++held) {
+                LnvRect at[4], r;
+                float low = 1.0e9f;
+                uint32_t i;
+                for (i = 0u; i < 4u; ++i) {
+                    at[i] = tb_drawn(&f, i);
+                    low = fminf(low, vertical ? at[i].y : at[i].x);
+                }
+                r = at[held];
+                f.held = (char)('A' + held);
+                tb_pointer(&f, LNV_EVENT_POINTER_DOWN, r.x + 11.0f, r.y + 7.0f);
+                for (step = 0u; step <= 60u; ++step) {
+                    const float to = (float)step * (length - 1.0f) / 60.0f, grab = vertical ? 7.0f : 11.0f;
+                    const float start = fmaxf(0.0f, fminf(to - grab, length - size));
+                    float best = 1.0e9f, taken = 0.0f;
+                    uint32_t gap = 0u, k, before = 0u;
+                    tb_to(&f, vertical ? r.x + 11.0f : to, vertical ? to : r.y + 7.0f);
+                    if (!tb_dragging(&f)) continue; /* not far enough yet */
+                    for (k = 0u; k < 4u; ++k) { /* from left to right, or from top to bottom: the gap at `k` begins at low + k * size */
+                        const float off = fabsf(start - (low + (float)k * size));
+                        if (off < best - 0.001f) {
+                            best = off;
+                            gap = k;
+                        }
+                        if (off < best + 0.002f && off > best - 0.002f && k != gap) taken = 1.0f; /* between two of them: either is right */
+                    }
+                    if (taken != 0.0f && best > size * 0.5f - 0.01f) continue;
+                    if (rtl != 0u && !vertical) gap = 3u - gap; /* in the order of the pages */
+                    LNV_CHECK_EQ_INT(f.place.where, LNV_DROP_BEFORE);
+                    if (gap == held) LNV_CHECK(f.place.index == held || f.place.index == held + 1u);
+                    else LNV_CHECK_EQ_U64(f.place.index, gap < held ? gap : gap + 1u);
+                    for (k = 0u; k < 4u; ++k) { /* the others stand one after the other, with the gap between them */
+                        const LnvRect now = tb_drawn(&f, k);
+                        uint32_t slot;
+                        if (k == held) {
+                            LNV_CHECK_NEAR(vertical ? now.y : now.x, start, 0.01f);
+                            continue;
+                        }
+                        slot = before < gap ? before : before + 1u;
+                        before++;
+                        if (rtl != 0u && !vertical) slot = 3u - slot;
+                        LNV_CHECK_NEAR(vertical ? now.y : now.x, low + (float)slot * size, 0.01f);
+                        LNV_CHECK_NEAR(vertical ? now.x : now.y, vertical ? r.x : r.y, 0.01f);
+                    }
+                    if (lnv_test_current_failed()) {
+                        printf("placement %u, rtl %u, tab %u, at %g\n", (unsigned)p, (unsigned)rtl, (unsigned)held, (double)to);
+                        return;
+                    }
+                }
+                LNV_CHECK(tb_dragging(&f));
+                tb_key(&f, LNV_KEY_ESCAPE, 0u);
+                tb_up(&f, 0.0f, 0.0f);
+            }
+            tb_close(&f);
+        }
+    }
+}
+
+/* What is not a tab, or not one that can be taken. */
+static void test_tabs_not_from_there(void)
+{
+    static const char *const many = "aBCDEFGHIJ"; /* with arrows at both ends */
+    TbUi f;
+    uint32_t i;
+    float left;
+    if (!tb_open_drag(&f, "aBC")) return;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[1], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[2], LNV_PROP_TAB_VIEW_DISABLED, true));
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.tabs, LNV_UI_EVENT_TAB_CLOSE_REQUESTED, 0u, tb_close_asked, &f, NULL));
+    tb_step(&f, 16);
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 114.0f, 16.0f); /* the button of B */
+    tb_to(&f, 100.0f, 16.0f);
+    LNV_CHECK(!tb_dragging(&f));
+    tb_up(&f, 100.0f, 16.0f);
+    TB_EXPECT(&f, "prepare()");
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 114.0f, 16.0f);
+    tb_up(&f, 115.0f, 16.0f);
+    TB_EXPECT(&f, "close B");
+    tb_lift(&f, 0, 2u); /* disabled */
+    LNV_CHECK(!tb_dragging(&f));
+    tb_up(&f, 100.0f, 16.0f);
+    f.len = 0u;
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 230.0f, 16.0f); /* the bar behind the last tab */
+    tb_to(&f, 100.0f, 16.0f);
+    LNV_CHECK(!tb_dragging(&f));
+    tb_up(&f, 100.0f, 16.0f);
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 250.0f, 150.0f); /* the page */
+    tb_to(&f, 100.0f, 150.0f);
+    LNV_CHECK(!tb_dragging(&f));
+    tb_up(&f, 100.0f, 150.0f);
+    TB_EXPECT(&f, "prepare() prepare()");
+    tb_lift(&f, 'B', 1u); /* beside its button */
+    LNV_CHECK(tb_dragging(&f));
+    tb_key(&f, LNV_KEY_ESCAPE, 0u);
+    tb_up(&f, 100.0f, 16.0f);
+    tb_close(&f);
+
+    if (!tb_open_drag(&f, many)) return;
+    for (i = 0u; i < 2u; ++i) {
+        const float x = i == 0u ? 290.0f : 10.0f;
+        tb_pointer(&f, LNV_EVENT_POINTER_DOWN, x, 16.0f);
+        tb_to(&f, 150.0f, 16.0f);
+        LNV_CHECK(!tb_dragging(&f));
+        tb_up(&f, 150.0f, 16.0f);
+        left = tb_drawn(&f, 0u).x;
+        LNV_CHECK_NEAR(left, i == 0u ? 24.0f - 48.0f : 24.0f, 0.01f); /* it scrolls as ever */
+    }
+    tb_close(&f);
+}
+
+/* ---- the application starts it, with content */
+
+static void tb_do_start(TbUi *f)
+{
+    LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+    desc.text = "x";
+    LNV_CHECK_OK(lnv_ui_start_drag(f->ui, f->tabs, &desc));
+}
+
+static void test_tabs_with_content(void)
+{
+    TbUi f;
+    const LnvUiDropAsk_ *e;
+    if (!tb_open_drag(&f, "aBC")) return;
+    f.hook[TB_IN_PREPARE] = tb_do_start;
+    tb_lift(&f, 'A', 0u);
+    LNV_CHECK(tb_dragging(&f));
+    tb_to(&f, 90.0f, 16.0f); /* there is a picture of it, so that the tabs stay, and a line shows the gap */
+    TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+    e = lnv_uidrag_ask_of_(lnv_uidrag_get_(f.ui), f.tabs);
+    LNV_REQUIRE(e != NULL);
+    LNV_CHECK_NEAR(e->mark.x, 128.0f, 0.01f);
+    LNV_CHECK_NEAR(e->mark.w, 0.0f, 0.01f);
+    LNV_CHECK_NEAR(e->mark.h, TB_BAR, 0.01f);
+    LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->parts.count, 1u);
+    LNV_CHECK_NEAR(lnv_uidrag_get_(f.ui)->parts_size.x, TB_TAB, 0.01f);
+    f.len = 0u;
+    tb_to(&f, 350.0f, 40.0f);
+    tb_up(&f, 350.0f, 40.0f);
+    TB_EXPECT(&f, "leave() over(slot all A) drop(slot all A) finish(move remove)");
+    TB_IS(&f, "aBC");
+    /* From the page: that is the whole TabView. */
+    f.held = 0;
+    f.hook[TB_IN_PREPARE] = tb_do_start;
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 250.0f, 150.0f);
+    tb_to(&f, 350.0f, 40.0f);
+    tb_up(&f, 350.0f, 40.0f);
+    TB_EXPECT(&f, "prepare() over(slot all) drop(slot all) finish(move remove)");
+    tb_close(&f);
+}
+
+static void tb_start_text(TbUi *f)
+{
+    LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+    desc.text = "x";
+    f->held = 0;
+    tb_pointer(f, LNV_EVENT_POINTER_DOWN, 350.0f, 40.0f);
+    LNV_CHECK_OK(lnv_ui_start_drag(f->ui, f->slot, &desc));
+}
+
+/* A drag that rests on another tab goes to its page, also if the TabView does not take it. */
+static void test_tabs_spring(void)
+{
+    TbUi f;
+    if (!tb_open_drag(&f, "aBC")) return;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[2], LNV_PROP_TAB_VIEW_DISABLED, true));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.page[1], LNV_PROP_DROP_TYPES, "text/plain"));
+    tb_listen(&f, f.page[1]);
+    tb_step(&f, 16);
+    tb_start_text(&f);
+    tb_to(&f, 90.0f, 16.0f);
+    f.len = 0u;
+    tb_step(&f, 600);
+    TB_EXPECT(&f, "");
+    tb_to(&f, 95.0f, 20.0f); /* the same tab */
+    tb_step(&f, 60);
+    TB_EXPECT(&f, "");
+    tb_step(&f, 40);
+    TB_EXPECT(&f, "0>1 AbC");
+    LNV_CHECK_EQ_INT(tb_seen(&f), 'B');
+    tb_step(&f, 2000);
+    tb_to(&f, 20.0f, 16.0f); /* not long enough */
+    tb_step(&f, 500);
+    tb_to(&f, 150.0f, 16.0f); /* disabled */
+    tb_step(&f, 2000);
+    tb_to(&f, 250.0f, 16.0f); /* no tab */
+    tb_step(&f, 2000);
+    TB_EXPECT(&f, "");
+    tb_to(&f, 150.0f, 150.0f); /* and in the page it is taken */
+    tb_up(&f, 150.0f, 150.0f);
+    TB_EXPECT(&f, "over(slot all) drop(slot all) finish(move remove)");
+    TB_IS(&f, "AbC");
+    /* Pages move while it rests: it is still the same one that opens. */
+    tb_start_text(&f);
+    tb_to(&f, 20.0f, 16.0f);
+    tb_step(&f, 600);
+    tb_move(&f, 'A', 'C');
+    f.len = 0u;
+    tb_step(&f, 16); /* now B is there, which is in view */
+    tb_step(&f, 900);
+    TB_EXPECT(&f, "");
+    tb_to(&f, 90.0f, 16.0f);
+    tb_step(&f, 800);
+    TB_EXPECT(&f, "0>1 BaC");
+    tb_key(&f, LNV_KEY_ESCAPE, 0u);
+    tb_up(&f, 90.0f, 16.0f);
+    /* A tab of its own does not go anywhere: it would be another page than the one that moves. */
+    f.held = 0;
+    tb_lift(&f, 'B', 0u);
+    tb_step(&f, 16);
+    f.len = 0u;
+    tb_to(&f, 90.0f, 16.0f);
+    tb_step(&f, 900);
+    tb_step(&f, 900);
+    TB_EXPECT(&f, "over(2<C B) over(2<C B)"); /* the second one: it rests */
+    tb_close(&f);
+}
+
+/* Text for the TabView itself is for the whole control, wherever it is. */
+static void test_tabs_take_other_things(void)
+{
+    TbUi f;
+    if (!tb_open_drag(&f, "aBC")) return;
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.tabs, LNV_PROP_DROP_TYPES, "text/plain"));
+    tb_start_text(&f);
+    f.len = 0u;
+    tb_to(&f, 90.0f, 16.0f);
+    TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+    tb_up(&f, 90.0f, 150.0f);
+    TB_EXPECT(&f, "over(all) over(all) drop(all) finish(move remove)");
+    TB_IS(&f, "aBC");
+    tb_close(&f);
+}
+
+/* ---- many tabs */
+
+#define TB_MANY "aBCDEFGHIJ" /* 640 wide, in 300 - 2 * 24 */
+
+static void test_tabs_scroll_at_the_edges(void)
+{
+    static const uint32_t placements[] = { 0u, 2u };
+    size_t p;
+    uint32_t rtl;
+    for (p = 0u; p < 2u; ++p) {
+        for (rtl = 0u; rtl < 2u; ++rtl) {
+            const bool vertical = placements[p] >= 2u, mirrored = rtl != 0u && !vertical;
+            TbUi f;
+            float was, now;
+            int i;
+            LnvRect r;
+            if (!tb_open_drag(&f, TB_MANY)) return;
+            if (rtl != 0u) LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_DIRECTION, 2u));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_PLACEMENT, placements[p]));
+            tb_step(&f, 16);
+            if (mirrored) { /* it begins at the left, where the last page is */
+                LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 0));
+                tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 290.0f, 16.0f);
+                for (i = 0; i < 20; ++i) {
+                    tb_up(&f, 290.0f, 16.0f);
+                    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 290.0f, 16.0f);
+                }
+                tb_up(&f, 290.0f, 16.0f);
+            }
+            r = tb_drawn(&f, 0u);
+            LNV_CHECK_NEAR(vertical ? r.y : r.x, mirrored ? 300.0f - 24.0f - TB_TAB : 24.0f, 0.01f);
+            f.held = 'A';
+            f.len = 0u;
+            tb_pointer(&f, LNV_EVENT_POINTER_DOWN, r.x + 20.0f, r.y + 10.0f);
+            tb_to(&f, vertical ? r.x + 20.0f : 150.0f, vertical ? 100.0f : r.y + 10.0f);
+            LNV_CHECK(tb_dragging(&f));
+            was = vertical ? tb_drawn(&f, 9u).y : tb_drawn(&f, 9u).x;
+            tb_step(&f, 100);
+            now = vertical ? tb_drawn(&f, 9u).y : tb_drawn(&f, 9u).x;
+            LNV_CHECK_NEAR(now, was, 0.01f); /* not in the middle */
+            tb_to(&f, vertical ? r.x + 20.0f : mirrored ? 26.0f : 274.0f, vertical ? 174.0f : r.y + 10.0f);
+            for (i = 0; i < 200; ++i) {
+                LnvRect up;
+                tb_step(&f, 16);
+                up = tb_drawn(&f, 0u); /* it stays under the pointer meanwhile */
+                if (vertical) LNV_CHECK_NEAR(up.y, 164.0f > 200.0f - 24.0f - TB_BAR ? 200.0f - 24.0f - TB_BAR : 164.0f, 0.01f);
+                else LNV_CHECK_NEAR(up.x, mirrored ? 24.0f : 276.0f - TB_TAB, 0.01f);
+            }
+            LNV_CHECK_EQ_U64(f.place.index, 10u);
+            now = vertical ? tb_drawn(&f, 9u).y + TB_BAR : mirrored ? tb_drawn(&f, 9u).x : tb_drawn(&f, 9u).x + TB_TAB;
+            LNV_CHECK_NEAR(now, vertical ? 176.0f - TB_BAR : mirrored ? 24.0f + TB_TAB : 276.0f - TB_TAB, 0.01f); /* beside it */
+            f.len = 0u;
+            tb_up(&f, vertical ? r.x + 20.0f : mirrored ? 26.0f : 274.0f, vertical ? 174.0f : r.y + 10.0f);
+            TB_IS(&f, "BCDEFGHIJa");
+            r = tb_drawn(&f, 9u);
+            LNV_CHECK_NEAR(vertical ? r.y + r.h : mirrored ? r.x : r.x + r.w, vertical ? 176.0f : mirrored ? 24.0f : 276.0f, 0.01f);
+            /* Text scrolls the bar as well, but not while it is beside the bar. */
+            if (!vertical) {
+                const float x = mirrored ? 270.0f : 30.0f;
+                tb_start_text(&f);
+                tb_to(&f, x, 150.0f);
+                was = tb_drawn(&f, 0u).x;
+                for (i = 0; i < 5; ++i) tb_step(&f, 16);
+                LNV_CHECK_NEAR(tb_drawn(&f, 0u).x, was, 0.01f);
+                tb_to(&f, x, 16.0f);
+                for (i = 0; i < 200; ++i) tb_step(&f, 16);
+                LNV_CHECK_NEAR(tb_drawn(&f, 0u).x, mirrored ? 276.0f - TB_TAB : 24.0f, 0.01f);
+            }
+            tb_close(&f);
+            if (lnv_test_current_failed()) {
+                printf("placement %u, rtl %u\n", (unsigned)p, (unsigned)rtl);
+                return;
+            }
+        }
+    }
+}
+
+/* ---- without a pointer */
+
+static void test_tabs_keys(void)
+{
+    static const struct { uint32_t placement, direction; LnvKey back, on; } ways[] = {
+        { 0u, 1u, LNV_KEY_LEFT, LNV_KEY_RIGHT }, { 0u, 2u, LNV_KEY_RIGHT, LNV_KEY_LEFT }, { 1u, 1u, LNV_KEY_LEFT, LNV_KEY_RIGHT },
+        { 2u, 1u, LNV_KEY_UP, LNV_KEY_DOWN },    { 3u, 2u, LNV_KEY_UP, LNV_KEY_DOWN },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(ways) / sizeof(ways[0]); ++i) {
+        const LnvKey other = ways[i].on == LNV_KEY_DOWN ? LNV_KEY_RIGHT : LNV_KEY_DOWN;
+        TbUi f;
+        if (!tb_open_drag(&f, "aBC")) return;
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_PLACEMENT, ways[i].placement));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_DIRECTION, ways[i].direction));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.tabs, LNV_FOCUS_PROGRAM));
+        tb_step(&f, 16);
+        f.held = 'A';
+        tb_key(&f, ways[i].on, LNV_MOD_ALT);
+        TB_EXPECT(&f, "over(2<C A) drop(2<C A) 0>1 BaC");
+        TB_SAID(&f, "Moved to 2 of 3");
+        tb_key(&f, ways[i].on, LNV_MOD_ALT);
+        TB_EXPECT(&f, "over(3 A) drop(3 A) 1>2 BCa");
+        tb_key(&f, ways[i].on, LNV_MOD_ALT); /* at the end */
+        TB_EXPECT(&f, "");
+        tb_key(&f, ways[i].back, LNV_MOD_ALT);
+        TB_EXPECT(&f, "over(1<C A) drop(1<C A) 2>1 BaC");
+        tb_key(&f, other, LNV_MOD_ALT);
+        tb_key(&f, ways[i].on, LNV_MOD_ALT | LNV_MOD_SHIFT);
+        LNV_CHECK_EQ_U64(f.drops, 3u);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, f.tabs.id);
+        /* From the page it is not for the TabView. */
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 1));
+        tb_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.field[0], LNV_FOCUS_PROGRAM));
+        f.len = 0u;
+        tb_key(&f, ways[i].on, LNV_MOD_ALT);
+        LNV_CHECK_EQ_U64(f.drops, 3u);
+        /* Without canReorder Alt changes nothing. */
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.tabs, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.tabs, LNV_PROP_CAN_REORDER, false));
+        f.len = 0u;
+        tb_key(&f, ways[i].on, LNV_MOD_ALT);
+        TB_EXPECT(&f, "1>2 BAc");
+        tb_close(&f);
+        if (lnv_test_current_failed()) {
+            printf("way %u\n", (unsigned)i);
+            return;
+        }
+    }
+}
+
+static void test_tabs_commands(void)
+{
+    TbUi f;
+    LnvSemanticInfo info;
+    const uint32_t both = LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD;
+    LnvValue none;
+    if (!tb_open_drag(&f, "aBCDEFGHIJ")) return;
+    memset(&none, 0, sizeof(none));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[2], LNV_PROP_TAB_VIEW_DISABLED, true));
+    tb_step(&f, 16);
+    f.held = 'A';
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 2)); /* also past a disabled one */
+    TB_EXPECT(&f, "over(3<D A) drop(3<D A) 0>2 BCaDEFGHIJ");
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 100));
+    TB_EXPECT(&f, "over(10 A) drop(10 A) 2>9 BCDEFGHIJa");
+    tb_step(&f, 16);
+    TB_SAID(&f, "Moved to 10 of 10");
+    LNV_CHECK_NEAR(tb_drawn(&f, 9u).x, 276.0f - TB_TAB, 0.01f); /* and it is to be seen */
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, -100));
+    TB_EXPECT(&f, "over(0<B A) drop(0<B A) 9>0 aBCDEFGHIJ");
+    tb_step(&f, 16);
+    LNV_CHECK_NEAR(tb_drawn(&f, 0u).x, 24.0f, 0.01f);
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, -1));
+    TB_EXPECT(&f, "");
+    /* A screen reader moves any tab, and the page in view stays in view. */
+    memset(&info, 0, sizeof(info));
+    info.size = (uint32_t)sizeof(info);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_virtual(f.tabs, 2u), &info));
+    LNV_CHECK_EQ_U64(info.base.actions & both, both);
+    f.held = 'B';
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.tabs, 2u), LNV_SEM_ACTION_MOVE_BACKWARD, &none));
+    TB_EXPECT(&f, "over(0<A B) drop(0<A B) 0>1 BaCDEFGHIJ");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.tabs, 1u), LNV_SEM_ACTION_MOVE_FORWARD, &none));
+    TB_EXPECT(&f, "over(2<C B) drop(2<C B) 1>0 aBCDEFGHIJ");
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.tabs, 3u), LNV_SEM_ACTION_MOVE_FORWARD, &none),
+                     LNV_ERR_PRECONDITION); /* disabled */
+    f.answer = LNV_DRAG_ACTION_NONE;
+    f.held = 'A';
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 1));
+    TB_EXPECT(&f, "over(2<C A) leave()");
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.tabs, LNV_PROP_CAN_REORDER, false));
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_virtual(f.tabs, 2u), &info));
+    LNV_CHECK_EQ_U64(info.base.actions & both, 0u);
+    LNV_CHECK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.tabs, 2u), LNV_SEM_ACTION_MOVE_BACKWARD, &none) != LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_ui_move_selected(f.ui, f.tabs, 1), LNV_ERR_PRECONDITION);
+    /* No page in view, or none at all. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.tabs, LNV_PROP_CAN_REORDER, true));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, -1));
+    f.len = 0u;
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 1));
+    TB_EXPECT(&f, "");
+    tb_close(&f);
+    if (!tb_open_drag(&f, "")) return;
+    LNV_CHECK_OK(lnv_ui_move_selected(f.ui, f.tabs, 1));
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 20.0f, 16.0f);
+    tb_to(&f, 50.0f, 16.0f);
+    LNV_CHECK(!tb_dragging(&f));
+    tb_close(&f);
+}
+
+/* A program that has not switched it on is told once, and nothing else is different. */
+static void test_tabs_not_switched_on(void)
+{
+    TbUi f;
+    if (!tb_open(&f, "aBC", false)) return;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.tabs, LNV_PROP_CAN_REORDER, true));
+    LNV_CHECK_EQ_U64(f.warnings, 0u);
+    tb_lift(&f, 'B', 1u);
+    tb_to(&f, 10.0f, 16.0f);
+    tb_up(&f, 10.0f, 16.0f);
+    TB_EXPECT(&f, "0>1 AbC");
+    tb_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT);
+    TB_EXPECT(&f, "1>2 ABc");
+    LNV_CHECK_EQ_U64(f.warnings, 1u);
+    LNV_CHECK_EQ_INT(lnv_ui_move_selected(f.ui, f.tabs, 1), LNV_ERR_PRECONDITION);
+    tb_close(&f);
+}
+
+/* ==== The application does something meanwhile ================================================ */
+
+static void tb_do_nothing(TbUi *f) { LNV_UNUSED(f); }
+static void tb_do_cancel(TbUi *f) { LNV_CHECK_OK(lnv_ui_cancel_drag(f->ui)); }
+static void tb_do_add(TbUi *f) /* in front of all others */
+{
+    const char letter = f->page[5].id == 0u ? 'F' : f->page[6].id == 0u ? 'G' : 0;
+    if (letter != 0 && lnv_node_is_valid(f->ui, f->tabs)) {
+        LNV_CHECK_OK(lnv_node_insert_before(f->ui, f->tabs, tb_make_page(f, letter), lnv_node_first_child(f->ui, f->tabs)));
+    }
+}
+static void tb_do_move_last(TbUi *f)
+{
+    if (lnv_node_is_valid(f->ui, f->tabs)) {
+        LNV_CHECK_OK(lnv_node_insert_before(f->ui, f->tabs, lnv_node_last_child(f->ui, f->tabs), lnv_node_first_child(f->ui, f->tabs)));
+    }
+}
+static void tb_do_out_and_in(TbUi *f) /* the page that is dragged is not there for a moment */
+{
+    LNV_CHECK_OK(lnv_node_detach(f->ui, f->page[1]));
+    LNV_CHECK_OK(lnv_node_append(f->ui, f->tabs, f->page[1]));
+}
+static void tb_do_no_reorder(TbUi *f) { LNV_CHECK_OK(lnv_node_set_bool(f->ui, f->tabs, LNV_PROP_CAN_REORDER, false)); }
+static void tb_do_hide(TbUi *f) { LNV_CHECK_OK(lnv_node_set_enum(f->ui, f->tabs, LNV_PROP_VISIBILITY, 2u)); }
+static void tb_do_key(TbUi *f) { (void)lnv_ui_move_selected(f->ui, f->tabs, 1); }
+static void tb_do_clear(TbUi *f)
+{
+    uint32_t i;
+    for (i = 0u; i < TB_PAGES; ++i) lnv_node_destroy(f->ui, f->page[i]);
+}
+static void tb_do_start_again(TbUi *f)
+{
+    LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+    (void)lnv_ui_start_drag(f->ui, f->tabs, &desc);
+}
+
+static const TbHook tb_acts[] = { tb_do_nothing, tb_do_destroy, tb_do_destroy_b, tb_do_destroy_a, tb_do_move_b_to_the_end, tb_do_detach,
+                                  tb_do_cancel, tb_do_add, tb_do_move_last, tb_do_out_and_in, tb_do_no_reorder, tb_do_hide, tb_do_key,
+                                  tb_do_clear, tb_do_start_again };
+#define TB_ACTS (sizeof(tb_acts) / sizeof(tb_acts[0]))
+
+/* Whatever is done in any handler: the next one hears of the same tab, by its number of now, and it ends well. */
+static void test_tabs_changes_in_handlers(void)
+{
+    uint32_t where, times, by_key;
+    size_t i;
+    for (i = 0u; i < TB_ACTS; ++i) {
+        for (where = 0u; where < TB_INS; ++where) {
+            for (times = 1u; times < 4u; ++times) {
+                for (by_key = 0u; by_key < 2u; ++by_key) {
+                    TbUi f;
+                    uint32_t k;
+                    if (where == TB_IN_SET || where == TB_IN_CLOSE) continue;
+                    if (!tb_open_drag(&f, "aBCD")) return;
+                    LNV_CHECK_OK(lnv_node_focus(f.ui, f.tabs, LNV_FOCUS_PROGRAM));
+                    f.held = 'B';
+                    if (by_key != 0u) LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 1));
+                    f.hook[where] = tb_acts[i];
+                    for (k = 0u; k < 6u; ++k) {
+                        if (by_key != 0u) {
+                            if (lnv_node_is_valid(f.ui, f.tabs) && lnv_node_get_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX) >= 0) {
+                                const int32_t selected = lnv_node_get_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX);
+                                f.held = tb_letter(&f, tb_child_at(&f, (uint32_t)selected));
+                                if (f.held == '?') f.held = 0;
+                            }
+                            tb_key(&f, k < 3u ? LNV_KEY_RIGHT : LNV_KEY_LEFT, LNV_MOD_ALT);
+                        } else {
+                            tb_pointer(&f, k == 0u ? LNV_EVENT_POINTER_DOWN : LNV_EVENT_POINTER_MOVE, 80.0f + 30.0f * (float)k, 16.0f);
+                        }
+                        if (k == times && f.hook[where] == NULL && where == TB_IN_OVER) f.hook[where] = tb_acts[i];
+                    }
+                    tb_up(&f, 230.0f, 16.0f);
+                    tb_step(&f, 16);
+                    LNV_CHECK(!tb_dragging(&f));
+                    if (lnv_node_is_valid(f.ui, f.tabs)) {
+                        for (k = 0u; k < tb_count(&f); ++k) { /* nothing is lifted any more */
+                            LnvRect a, r;
+                            if (!lnv_wtab_drawn_rect_for_test_(f.ui, f.tabs, k, &a)) continue;
+                            r = lnv_uidrag_rows_tab_view_.rect(f.ui, lnv_ui_get_node_(f.ui, f.tabs), k);
+                            LNV_CHECK(a.x == r.x && a.y == r.y);
+                        }
+                    }
+                    tb_close(&f);
+                    if (lnv_test_current_failed()) {
+                        printf("act %u, where %u, times %u, by key %u\n", (unsigned)i, (unsigned)where, (unsigned)times, (unsigned)by_key);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Between two frames, as a timer does it. */
+static void test_tabs_changes_while_dragging(void)
+{
+    TbUi f;
+    if (!tb_open_drag(&f, "aBC")) return;
+    tb_lift(&f, 'B', 1u);
+    tb_do_add(&f);
+    f.len = 0u;
+    tb_step(&f, 16); /* now F is in front of all, and B is the third */
+    TB_EXPECT(&f, "over(1<A B)"); /* where it is drawn, that is the second place */
+    tb_to(&f, 190.0f, 16.0f);
+    TB_EXPECT(&f, "over(4 B)");
+    lnv_node_destroy(f.ui, f.page[0]);
+    f.len = 0u;
+    tb_step(&f, 16);
+    TB_EXPECT(&f, ""); /* the end has gone along with it */
+    LNV_CHECK_EQ_U64(lnv_uidrag_ask_of_(lnv_uidrag_get_(f.ui), f.tabs)->place.index, 3u);
+    LNV_CHECK_OK(lnv_node_insert_before(f.ui, f.tabs, f.page[2], f.page[5]));
+    tb_to(&f, 160.0f, 16.0f);
+    f.len = 0u;
+    tb_step(&f, 16); /* the tabs are 64 wide now, and not between arrows */
+    f.len = 0u;
+    tb_up(&f, 160.0f, 16.0f);
+    TB_EXPECT(&f, "leave() finish(none)"); /* C F B: it is in its place */
+    tb_lift(&f, 'B', 2u);
+    lnv_node_destroy(f.ui, f.page[1]);
+    f.len = 0u;
+    tb_step(&f, 16);
+    TB_EXPECT(&f, "leave() finish(none cancelled)");
+    tb_up(&f, 160.0f, 16.0f);
+    LNV_CHECK_EQ_U64(tb_count(&f), 2u);
+    tb_close(&f);
+}
+
+/* The tabs of a page that has a list, or a TabView, of its own. */
+static void test_tabs_in_pages(void)
+{
+    TbUi f;
+    LnvNode inner, page[2];
+    LnvRect r;
+    uint32_t i;
+    if (!tb_open_drag(&f, "aBC")) return;
+    lnv_node_destroy(f.ui, f.scroll[0]);
+    inner = tb_child(&f, f.page[0], LNV_WIDGET_TAB_VIEW, 200.0f, 100.0f);
+    for (i = 0u; i < 2u; ++i) page[i] = tb_child(&f, inner, LNV_WIDGET_PANEL, 100.0f, 50.0f);
+    tb_step(&f, 16);
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 20.0f, TB_BAR + 16.0f); /* that one cannot be reordered, and the page of A is not A */
+    tb_to(&f, 100.0f, TB_BAR + 16.0f);
+    LNV_CHECK(!tb_dragging(&f));
+    tb_up(&f, 100.0f, TB_BAR + 16.0f);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, inner, LNV_PROP_CAN_REORDER, true));
+    f.len = 0u;
+    tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 20.0f, TB_BAR + 16.0f);
+    tb_to(&f, 100.0f, TB_BAR + 16.0f);
+    LNV_CHECK(tb_dragging(&f));
+    LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->own->source.id, inner.id);
+    LNV_CHECK(lnv_wtab_drawn_rect_for_test_(f.ui, inner, 0u, &r));
+    LNV_CHECK_NEAR(r.x, 81.0f, 0.01f); /* it has a border */
+    TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+    tb_up(&f, 100.0f, TB_BAR + 16.0f);
+    TB_EXPECT(&f, "");
+    LNV_CHECK_EQ_U64(lnv_node_first_child(f.ui, inner).id, page[0].id); /* nobody listens */
+    tb_close(&f);
+}
+
+static void test_tabs_out_of_memory(void)
+{
+    int64_t after;
+    uint32_t moved = 0u, still = 0u;
+    for (after = 0; after < 60; ++after) {
+        TbUi f;
+        if (!tb_open_drag(&f, "aBC")) return;
+        f.no_memory = true;
+        lnv_tracking_allocator_fail_after(&f.tracker, after);
+        f.held = 'A';
+        tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 20.0f, 16.0f);
+        tb_to(&f, 60.0f, 16.0f);
+        tb_to(&f, 90.0f, 16.0f);
+        tb_up(&f, 90.0f, 16.0f);
+        lnv_tracking_allocator_fail_after(&f.tracker, -1);
+        f.no_memory = false;
+        tb_step(&f, 16);
+        LNV_CHECK(!tb_dragging(&f));
+        if (tb_child_at(&f, 0u).id == f.page[1].id) moved++;
+        else still++;
+        LNV_CHECK_EQ_U64(tb_count(&f), 3u);
+        LNV_CHECK_EQ_INT(tb_seen(&f), 'A');
+        TB_DRAWN(&f, 0.0f, 64.0f, 128.0f);
+        tb_close(&f);
+    }
+    LNV_CHECK(moved > 0u && still > 0u);
+}
+
+/* Any tab, to any place, among tabs of different widths, some of which come and go: against a plain list of letters. */
+static uint32_t g_tb_seed;
+static uint32_t tb_random(uint32_t below)
+{
+    g_tb_seed = g_tb_seed * 1664525u + 1013904223u;
+    return (g_tb_seed >> 8) % below;
+}
+
+static void test_tabs_at_random(void)
+{
+    uint32_t round, dropped = 0u;
+    g_tb_seed = 20261225u;
+    for (round = 0u; round < 60u; ++round) {
+        TbUi f;
+        char want[TB_PAGES + 2u], got[TB_PAGES + 2u];
+        uint32_t step;
+        if (!tb_open_drag(&f, "aBCDEFG")) return;
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_PLACEMENT, tb_random(4u)));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_DIRECTION, 1u + tb_random(2u)));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_OVERFLOW, tb_random(2u)));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_BAR_ALIGNMENT, tb_random(4u)));
+        for (step = 0u; step < 3u; ++step) LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[tb_random(7u)], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.page[tb_random(7u)], LNV_PROP_TAB_VIEW_ICON_NAME, "plus"));
+        tb_step(&f, 16);
+        for (step = 0u; step < 25u; ++step) {
+            const uint32_t from = tb_random(7u), moves = 1u + tb_random(4u);
+            const LnvRect r = tb_drawn(&f, from);
+            const LnvRect strip = lnv_uidrag_rows_tab_view_.scroll != NULL ? lnv_rect(0.0f, 0.0f, 300.0f, 200.0f) : r;
+            const float x = r.x + 5.0f + (float)tb_random(20u), y = r.y + 5.0f + (float)tb_random(20u);
+            const uint32_t before = f.drops;
+            const char seen = tb_seen(&f);
+            uint32_t k;
+            char tab;
+            LNV_UNUSED(strip);
+            tab = tb_letter(&f, tb_child_at(&f, from));
+            f.held = tab;
+            tb_pointer(&f, LNV_EVENT_POINTER_DOWN, x, y);
+            for (k = 0u; k < moves; ++k) tb_to(&f, (float)tb_random(300u), (float)tb_random(200u));
+            (void)tb_order(&f, want);
+            if (tb_dragging(&f)) {
+                const float ux = (float)tb_random(300u), uy = (float)tb_random(200u);
+                tb_up(&f, ux, uy);
+                if (f.drops != before) { /* what the last handler has heard is what has been done */
+                    const uint32_t to = f.place.index;
+                    char plain[TB_PAGES + 2u];
+                    uint32_t i, len = 0u;
+                    for (i = 0u; i <= 7u; ++i) {
+                        if (i == to) plain[len++] = tab;
+                        if (i < 7u && want[i] != tab && want[i] - 'a' + 'A' != tab) plain[len++] = (char)(want[i] >= 'a' ? want[i] - 'a' + 'A' : want[i]);
+                    }
+                    plain[len] = '\0';
+                    (void)tb_order(&f, got);
+                    for (i = 0u; got[i] != '\0'; ++i) got[i] = (char)(got[i] >= 'a' ? got[i] - 'a' + 'A' : got[i]);
+                    if (strcmp(got, plain) != 0) lnv_test_failf(__FILE__, __LINE__, "%s from %s to %u: %s", plain, want, (unsigned)to, got);
+                    dropped++;
+                }
+            } else {
+                tb_up(&f, x, y);
+            }
+            LNV_CHECK(!tb_dragging(&f));
+            LNV_CHECK(tb_seen(&f) == tab || tb_seen(&f) == seen);
+            if (lnv_test_current_failed()) {
+                printf("round %u, step %u\n", (unsigned)round, (unsigned)step);
+                tb_close(&f);
+                return;
+            }
+        }
+        tb_close(&f);
+    }
+    LNV_CHECK(dropped > 400u);
+}
+
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
@@ -566,5 +1542,21 @@ LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.move_and_the_application", test_tabs_move_and_the_application },
     { "ui.tabs.move_under_the_close_button", test_tabs_move_under_the_close_button },
     { "ui.tabs.other_containers_as_before", test_tabs_other_containers_as_before },
+    { "ui.reorder.tabs_drag", test_tabs_drag },
+    { "ui.reorder.tabs_leave_and_escape", test_tabs_leave_and_escape },
+    { "ui.reorder.tabs_nearest_gap", test_tabs_nearest_gap },
+    { "ui.reorder.tabs_not_from_there", test_tabs_not_from_there },
+    { "ui.reorder.tabs_with_content", test_tabs_with_content },
+    { "ui.reorder.tabs_spring", test_tabs_spring },
+    { "ui.reorder.tabs_take_other_things", test_tabs_take_other_things },
+    { "ui.reorder.tabs_scroll_at_the_edges", test_tabs_scroll_at_the_edges },
+    { "ui.reorder.tabs_keys", test_tabs_keys },
+    { "ui.reorder.tabs_commands", test_tabs_commands },
+    { "ui.reorder.tabs_not_switched_on", test_tabs_not_switched_on },
+    { "ui.reorder.tabs_changes_in_handlers", test_tabs_changes_in_handlers },
+    { "ui.reorder.tabs_changes_while_dragging", test_tabs_changes_while_dragging },
+    { "ui.reorder.tabs_in_pages", test_tabs_in_pages },
+    { "ui.reorder.tabs_out_of_memory", test_tabs_out_of_memory },
+    { "ui.reorder.tabs_at_random", test_tabs_at_random },
 };
 LNV_TEST_SUITE_COUNT(ui_reorder_tabs);

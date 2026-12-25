@@ -247,8 +247,9 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     p->ui = NULL; /* before the source hears of it: that can free what `local` points to, and then let more input in */
     p->local = NULL;
     d->head.rows_of.id = 0u;
-    d->pressed_list.id = 0u;
+    if (!p->by_key) d->pressed_list.id = 0u;
     if (p->follows) lnv_ui_mark_node_dirty_handle_(ui, p->source, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    lnv_uidrag_lift_(ui, d, p, false);
     if (n != NULL && !p->by_key) {
         lnv_uiev_set_managed_state_(ui, lnv_ui_get_node_(ui, p->source), LNV_STATE_DRAGGED, false);
         (void)lnv_uiev_dispatch_internal_(ui, p->source, LNV_UI_EVENT_DRAG_FINISH, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
@@ -541,6 +542,7 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
         LnvUiDragDesc desc = lnv_ui_drag_desc_default();
         desc.allowed = LNV_DRAG_ACTION_MOVE;
         desc.flags = LNV_UI_DRAG_STAY_INSIDE;
+        if (lnv_uidrag_rows_(ui, lnv_ui_get_node_(ui, list))->lift != NULL) desc.flags |= LNV_UI_DRAG_NO_PREVIEW; /* a tab moves itself */
         d->by_list = true;
         (void)lnv_ui_start_drag(ui, list, &desc);
     }
@@ -563,6 +565,7 @@ static void lnv_uidrag_step_(LnvUi *ui)
         if (d->over_serial == serial) lnv_uidrag_spring_(ui, d);
         if (d->over_serial == serial) (void)lnv_uidrag_look_(ui, d, true);
     }
+    lnv_uidrag_lift_(ui, d, d->own, true);
     if (d->own != NULL && d->head.has_pointer) {
         bool nowhere = d->target.id == 0u && ((d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u ||
                                               !lnv_uidrag_in_viewport_(ui, d->viewport, d->at));

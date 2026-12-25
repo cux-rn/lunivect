@@ -1439,6 +1439,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     }
     pn->child_count++;
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
+    if (ui->drag != NULL && pn->widget_id == LNV_WIDGET_TAB_VIEW) lnv_w_tab_view_on_child_added_(ui, pn, child);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(parent));
