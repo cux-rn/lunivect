@@ -1045,7 +1045,7 @@ typedef struct LnvUrl {
 
 /**
  * Split a URL or a relative reference ("../a?b"; "" is one, too). Nothing is decoded or changed.
- * Errors are, among others: spaces, control characters, '\', '"', '<' and '>', '%' without two hex digits, a second '@' in
+ * Errors are, among others: spaces, ASCII control characters, '\', '"', '<' and '>', '%' without two hex digits, a second '@' in
  * front of the path, a port above 65535. Browsers take '\' for '/', so they would find another host in "https://a\@b/".
  * "C:/music" is a valid URL with the scheme "C": when a text can be a path or a URL, test for a path first
  * (lnv_file_path_is_absolute).
@@ -1077,7 +1077,8 @@ LNV_API LnvResult lnv_url_resolve(LnvStr base, LnvStr reference, LnvStrBuf *out)
 
 - **拒绝 `\`**：浏览器把 `https://good.com\@evil.com` 里的 `\` 当 `/`，按 RFC 写的解析器不这么看，两边看到的主机不同，检查就会被绕过。报错最安全。
 - 方括号里只检查字符，是不是有效的 IPv6 地址由联网的一方判断。
-- **路径、查询、片段里放宽**（2026-12-25 补）：另外收下 `[ ] { } | ^` 和反引号。RFC 3986 不允许，但浏览器不编码它们，`?id[]=1` 这样的地址到处都是，全部拒绝就用不了。主机和用户信息不放宽：两边对主机的看法必须一致。`\` 仍然到处拒绝。
+- **路径、查询、片段里放宽**（2026-12-25 补）：另外收下 `[ ] { } | ^` 和反引号。RFC 3986 不允许，但浏览器不编码它们，`?id[]=1` 这样的地址到处都是，全部拒绝就用不了。主机和用户信息不放宽。`\` 仍然到处拒绝。
+- **和浏览器看到的主机仍有不同**：`https:/a.com`、`https:///a.com` 在这里没有主机，浏览器去 `a.com`；`http://0x7f.1/`、`http://2130706433/` 浏览器去 `127.0.0.1`。两种都符合 RFC 3986，所以收下，头文件写明应用要拒绝没有主机的 `http`、`https`。
 - **结果路径以 `//` 开头而没有主机**（2026-12-25 补）：`lnv_url_resolve("a:/b", "..//c")` 按 RFC 3986 §5.3 拼出来是 `a://c`，再读一遍 `c` 就成了主机。照 [WHATWG](https://url.spec.whatwg.org/#url-serializing) 的办法写成 `a:/.//c`。
 - `lnv_url_resolve` 的结果再拆分，有没有主机、主机是什么，一定和参与计算的那一侧相同；对结果再解析空引用不变，只是去掉片段（RFC 3986 §5.2.2：空引用不带 `base` 的片段）。
 

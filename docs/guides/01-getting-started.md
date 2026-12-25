@@ -245,6 +245,7 @@ LnvStr rest, name, value;
 LnvStrBuf text;
 /* Only the schemes that you expect: "file:" or "javascript:" from a document is a trap. */
 if (lnv_url_parse(lnv_str_from_cstr(link), &u) != LNV_OK || !lnv_url_scheme_is(&u, "https")) return;
+if (u.host.len == 0u) return;                /* a browser goes to a.com with "https:/a.com", too */
 if ((u.flags & LNV_URL_HOST_UNICODE) != 0u) printf("the name of the site may not be what it looks like\n");
 lnv_strbuf_init(&text, NULL);
 rest = u.query;

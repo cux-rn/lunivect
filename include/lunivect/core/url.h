@@ -4,11 +4,15 @@
  * SPDX-License-Identifier: MIT
  *
  * RFC 3986 with two additions, because people paste addresses as browsers show them: characters outside ASCII, and in the
- * path, the query and the fragment also  [ ] { } | ^ `  ("https://a/?id[]=1"). In front of the path nothing is added, so
- * that everybody finds the same host in a text that is accepted here.
+ * path, the query and the fragment also  [ ] { } | ^ `  ("https://a/?id[]=1"). In front of the path nothing is added.
  *
- * Before you open an address that comes from outside, compare the scheme with those that you expect, and see
- * LNV_URL_HOST_UNICODE before you compare the host or show it as a proof of where the address leads.
+ * Browsers find another host in some of these texts. They do not mind how many '/' are in front of it: "https:/a.com" and
+ * "https:///a.com" lead to a.com, and have no host here. They read numbers as an address: "http://0x7f.1/" and
+ * "http://2130706433/" lead to 127.0.0.1. And they decode the host, see LNV_URL_HOST_UNICODE. So before you open an address
+ * that comes from outside, compare its host, or show it as a proof of where the address leads:
+ *   - compare the scheme with those that you expect;
+ *   - refuse "http" and "https" without a host (host.len == 0);
+ *   - be careful when LNV_URL_HOST_UNICODE is set.
  * Nothing here uses the network or the disk.
  * @stability experimental
  */
@@ -49,7 +53,7 @@ typedef struct LnvUrl {
 
 /**
  * Split a URL or a relative reference ("../a?b"; "" is one, too). Nothing is decoded or changed.
- * Errors are, among others: spaces, control characters, '\', '"', '<' and '>', '%' without two hex digits, a second '@' in
+ * Errors are, among others: spaces, ASCII control characters, '\', '"', '<' and '>', '%' without two hex digits, a second '@' in
  * front of the path, a port above 65535. Browsers take '\' for '/', so they would find another host in "https://a\@b/".
  * "C:/music" is a valid URL with the scheme "C": when a text can be a path or a URL, test for a path first
  * (lnv_file_path_is_absolute).
@@ -137,7 +141,8 @@ LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);
  * share of this computer that "//localhost/share/x" is. To open a file of a share sends the sign-in of the user to that
  * server, so all shares are refused unless `flags` has LNV_URL_ALLOW_NETWORK; do not set it for addresses that come from a
  * document.
- * The result can be any file of this computer: whether the address may be used at all is for the caller to decide.
+ * The result can be any file of this computer, on Windows also the name of a device ("file:///C:/NUL"): whether the address
+ * may be used at all is for the caller to decide.
  * @thread any-thread
  * @param flags 0 or LNV_URL_ALLOW_NETWORK, which changes nothing on other systems than Windows.
  * @return LNV_OK, LNV_ERR_PARSE, LNV_ERR_INVALID_ARGUMENT (not a file: URL, or the path is not absolute or refused by
