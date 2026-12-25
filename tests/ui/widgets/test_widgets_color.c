@@ -562,7 +562,7 @@ static void test_color_rounded_by_the_program(void)
 /* Select everything in the text field and type over it. */
 static void cw_type(PkUi *f, const char *text)
 {
-    pk_key(f, (LnvKey)'a', LNV_MOD_CTRL);
+    pk_select_all(f);
     if (text[0] == '\0') pk_key(f, LNV_KEY_DELETE, 0u);
     else pk_type(f, text);
 }

@@ -4527,7 +4527,11 @@ static void ui_g_font_keys_(LnvUi *ui, LnvNode picker, int64_t time_ns)
     ev.timestamp_ns = time_ns;
     ev.type = LNV_EVENT_KEY_DOWN;
     ev.u.key.key = (LnvKey)'a';
+#if defined(__APPLE__)
+    ev.u.key.mods = LNV_MOD_SUPER;
+#else
     ev.u.key.mods = LNV_MOD_CTRL;
+#endif
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     memset(&ev, 0, sizeof(ev));
     ev.timestamp_ns = time_ns;

@@ -68,6 +68,7 @@ typedef struct LnvUiFontPickerState_ {
     int32_t index;               /* the chosen item */
     uint32_t text_ref;           /* what the text field shows, held so that it can come back without memory */
     uint32_t lang_ref;           /* of the names in `list` */
+    uint32_t fonts_version;      /* of the UI, of `list` and `app_fonts` */
     bool own_write;
     bool is_open;
     LnvVec rows;                 /* LnvWfontRow_ * */
@@ -697,20 +698,46 @@ static void lnv_wfont_before_open_(void *user, LnvUi *ui)
     (void)lnv_wfont_read_list_(ui, (LnvUiFontPickerState_ *)user, true);
 }
 
+static void lnv_wfont_start_thread_(LnvUi *ui, LnvUiFontPickerState_ *st)
+{
+    LnvJobPoolDesc pd = lnv_job_pool_desc_default();
+    if (st->pool != NULL || st->no_threads) return;
+    pd.allocator = ui->alloc;
+    pd.thread_count = 1u;
+    pd.name = "lnv-fonts";
+    if (lnv_job_pool_create(&pd, &st->pool) != LNV_OK) st->pool = NULL;
+}
+
+/* Waits for the font that is being read. */
+static void lnv_wfont_stop_thread_(LnvUiFontPickerState_ *st)
+{
+    lnv_mutex_lock(&st->mu);
+    st->stopping = true;
+    lnv_mutex_unlock(&st->mu);
+    lnv_job_pool_destroy(st->pool);
+    st->pool = NULL;
+}
+
+/* The UI has other fonts. The program may now free those that it had before, so nothing here refers to them any more. */
+static void lnv_wfont_other_fonts_(LnvUi *ui, LnvUiFontPickerState_ *st)
+{
+    st->fonts_version = ui->fonts_version;
+    lnv_wfont_stop_thread_(st);
+    st->stopping = false;
+    lnv_wfont_drop_all_(st);
+    if (st->is_open) lnv_wfont_start_thread_(ui, st);
+    if (st->list == NULL) return;
+    st->relist = true;
+    lnv_ui_late_(ui, &st->late);
+}
+
 static void lnv_wfont_open_changed_(void *user, LnvUi *ui, bool open)
 {
     LnvUiFontPickerState_ *st = (LnvUiFontPickerState_ *)user;
     const LnvNode node = st->self;
     st->is_open = open;
-    if (!open) {
-        lnv_wfont_drop_all_(st);
-    } else if (st->pool == NULL && !st->no_threads) {
-        LnvJobPoolDesc pd = lnv_job_pool_desc_default();
-        pd.allocator = ui->alloc;
-        pd.thread_count = 1u;
-        pd.name = "lnv-fonts";
-        if (lnv_job_pool_create(&pd, &st->pool) != LNV_OK) st->pool = NULL;
-    }
+    if (open) lnv_wfont_start_thread_(ui, st);
+    else lnv_wfont_drop_all_(st);
     st->own_write = true;
     (void)lnv_node_set_bool(ui, node, LNV_PROP_OPEN, open);
     st = lnv_wfont_state_(ui, node);
@@ -756,6 +783,7 @@ static LnvResult lnv_wfont_init_(const LnvWidgetSelf *self)
     st->self = self->node;
     st->index = -1;
     st->budget_ns = LNV_WFONT_BUDGET_NS_;
+    st->fonts_version = ui->fonts_version;
     st->extra.user = st;
     st->extra.count = lnv_wfont_count_;
     st->extra.text = lnv_wfont_text_;
@@ -795,10 +823,7 @@ static void lnv_wfont_fini_(const LnvWidgetSelf *self)
     size_t i, w = 0u;
     if (st == NULL) return;
     lnv_ui_late_forget_(ui, &st->late);
-    lnv_mutex_lock(&st->mu);
-    st->stopping = true;
-    lnv_mutex_unlock(&st->mu);
-    lnv_job_pool_destroy(st->pool);   /* waits for the font that is being read */
+    lnv_wfont_stop_thread_(st);
     lnv_mutex_lock(&ui->post_mutex);
     for (i = 0u; i < ui->post_queue.count; ++i) {
         const LnvUiPostedTask_ t = *LNV_VEC_AT(&ui->post_queue, LnvUiPostedTask_, i);
@@ -833,6 +858,7 @@ static LnvMeasureResult lnv_wfont_measure_(const LnvWidgetSelf *self, LnvConstra
 {
     LnvUiFontPickerState_ *st = (LnvUiFontPickerState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (st->fonts_version != self->ui->fonts_version) lnv_wfont_other_fonts_(self->ui, st);
     if (st->list != NULL && n != NULL && n->inherit_cache.lang_str != st->lang_ref) {   /* the names are in another one */
         st->relist = true;
         lnv_ui_late_(self->ui, &st->late);

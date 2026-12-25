@@ -198,7 +198,7 @@ static LnvNode fp_row(FpUi *f, const char *name)
 
 static void fp_type(FpUi *f, const char *text)
 {
-    pk_key(&f->ui, (LnvKey)'a', LNV_MOD_CTRL);
+    pk_select_all(&f->ui);
     pk_type(&f->ui, text);
 }
 
@@ -743,6 +743,13 @@ static void *fp_gated_alloc(void *user, size_t size, size_t align)
     return base->alloc(base->user, size, align);
 }
 
+static void fp_open_gate(void *user)
+{
+    (void)user;
+    lnv_sleep_ns(50 * LNV_NS_PER_MS);
+    lnv_atomic_store_u32(&fp_gate, 0u, LNV_ORDER_RELEASE);
+}
+
 /* While the thread is in the middle of a font the list is closed, which does not wait for it, and opened again for another
  * family in the same row: what the thread brings then belongs to nobody. */
 static void test_font_late_for_its_row(void)
@@ -810,6 +817,77 @@ static void test_font_closed_while_loading(void)
         }
         fp_close(&f);
     }
+}
+
+/* The program gives the UI other fonts, shows a frame, and frees the old ones, which it may (LnvFontSource::data). `busy`: the
+ * thread is in the middle of one of them, and the list has been closed, which does not wait for it. */
+static void fp_other_fonts(bool busy)
+{
+    static const FpFont font = {"Added", NULL, 0u};
+    LnvAllocator gated = *lnv_default_allocator();
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvFontSource src;
+    LnvFontCollection *fonts = NULL;
+    LnvThread *opener = NULL;
+    uint8_t *data;
+    FpUi f;
+    size_t i;
+    bool opened;
+    gated.alloc = fp_gated_alloc;
+    gated.user = NULL;
+    fp_main = lnv_thread_current_id();
+    lnv_atomic_store_u32(&fp_gate, 0u, LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&fp_waiting, 0u, LNV_ORDER_RELEASE);
+    pk_memory = &gated;
+    opened = fp_open(&f, true);
+    pk_memory = NULL;
+    if (!opened) return;
+    memset(&src, 0, sizeof(src));
+    data = fp_make_font(&font, &src.data_size);
+    src.data = data;
+    cd.sources = &src;
+    cd.source_count = 1u;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_CHECK_OK(lnv_font_collection_create(f.ui.te, &cd, &fonts));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, true));
+    if (busy) {
+        lnv_atomic_store_u32(&fp_gate, 1u, LNV_ORDER_RELEASE);
+        pk_step(&f.ui);
+        pk_draw(&f.ui);
+        for (i = 0u; i < 20000u && lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE) == 0u; ++i) lnv_sleep_ns(LNV_NS_PER_MS);
+        LNV_CHECK(lnv_atomic_load_u32(&fp_waiting, LNV_ORDER_ACQUIRE) != 0u);
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, false));
+    } else {
+        fp_wait(&f);
+        PK_CHECK_STR(fp_items(&f), FP_ALL_);
+    }
+    LNV_CHECK_OK(lnv_ui_set_fonts(f.ui.ui, fonts));
+    lnv_font_collection_release(f.ui.fc);
+    f.ui.fc = fonts;
+    /* The UI waits for the thread now, so somebody else has to let it go on. */
+    if (busy) LNV_CHECK_OK(lnv_thread_create(NULL, fp_open_gate, NULL, "gate", &opener));
+    pk_step(&f.ui);
+    pk_draw(&f.ui);
+    for (i = 0u; i < FP_FONTS_; ++i) {
+        free(f.data[i]);
+        f.data[i] = NULL;
+    }
+    lnv_thread_join(opener);
+    pk_step(&f.ui);
+    pk_draw(&f.ui);
+    if (!busy) PK_CHECK_STR(fp_items(&f), "Added");
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_OPEN, true));
+    fp_wait(&f);
+    PK_CHECK_STR(fp_items(&f), "Added");
+    PK_CHECK_STR(fp_drawn_with(&f, "Added"), "Added");
+    fp_close(&f);
+    free(data);
+}
+
+static void test_font_other_fonts(void)
+{
+    fp_other_fonts(false);
+    fp_other_fonts(true);
 }
 
 /* Every preview is made of the fonts of the system: from collections that go again. */
@@ -1092,6 +1170,7 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.scrolled_away", test_font_scrolled_away},
     {"ui.widgets.font.late_for_its_row", test_font_late_for_its_row},
     {"ui.widgets.font.closed_while_loading", test_font_closed_while_loading},
+    {"ui.widgets.font.other_fonts", test_font_other_fonts},
     {"ui.widgets.font.system_memory", test_font_system_memory},
     {"ui.widgets.font.out_of_memory", test_font_out_of_memory},
     {"ui.widgets.font.out_of_memory_typed", test_font_out_of_memory_typed},

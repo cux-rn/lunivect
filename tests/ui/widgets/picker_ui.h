@@ -151,6 +151,16 @@ static inline void pk_key(PkUi *f, LnvKey key, LnvKeyMods mods)
     pk_step(f);
 }
 
+/* Everything in the text field that has the focus. */
+static inline void pk_select_all(PkUi *f)
+{
+#if defined(__APPLE__)
+    pk_key(f, (LnvKey)'a', LNV_MOD_SUPER);
+#else
+    pk_key(f, (LnvKey)'a', LNV_MOD_CTRL);
+#endif
+}
+
 static inline void pk_type(PkUi *f, const char *text)
 {
     LnvEvent ev;
