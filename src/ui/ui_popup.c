@@ -176,15 +176,16 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         case LNV_POPUP_BELOW:
             x = anchor_r.x + pe->offset.x;
             y = anchor_r.y + anchor_r.h + pe->offset.y;
-            /* The offset of a MenuBar's dropdown is the leading edge of its button: the right one in RTL. */
-            if (is_rtl && ip_n->widget_id == LNV_WIDGET_MENU_BAR) x -= pw;
+            /* From right to left it begins at the right edge (KI-2110). The offset of a MenuBar's dropdown is already the
+             * leading edge of its button, measured from the left. */
+            if (is_rtl) x = ip_n->widget_id == LNV_WIDGET_MENU_BAR ? x - pw : anchor_r.x + anchor_r.w - pw - pe->offset.x;
             /* Flip to ABOVE if overflowing bottom and ABOVE has more room (RFC-0011 §10). */
             if (y + ph > max_y && (anchor_r.y - min_y) - pe->offset.y >= ph) {
                 y = anchor_r.y - ph - pe->offset.y;
             }
             break;
         case LNV_POPUP_ABOVE:
-            x = anchor_r.x + pe->offset.x;
+            x = is_rtl ? anchor_r.x + anchor_r.w - pw - pe->offset.x : anchor_r.x + pe->offset.x;
             y = anchor_r.y - ph - pe->offset.y;
             if (y < min_y && anchor_r.y + anchor_r.h + pe->offset.y + ph <= max_y) {
                 y = anchor_r.y + anchor_r.h + pe->offset.y;

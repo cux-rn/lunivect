@@ -604,9 +604,9 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
     {
         /* B3: BELOW/END already start from ToolBar's outer edge; do NOT double-add toolbar height/width! */
         LnvPopupPlacement pl = st->is_vertical ? LNV_POPUP_END : LNV_POPUP_BELOW;
-        LnvVec2 anchor_off = st->is_vertical
-                                 ? lnv_vec2(0.0f, st->overflow_rect.y)
-                                 : lnv_vec2(st->overflow_rect.x, 0.0f);
+        const LnvUiNode_ *bar = lnv_ui_get_node_(ui, tb_node);
+        LnvVec2 anchor_off = st->is_vertical ? lnv_vec2(0.0f, st->overflow_rect.y)
+                                             : lnv_vec2(lnv_uipop_leading_(bar, st->overflow_rect), 0.0f);
         r = lnv_menu_open(ui, menu, tb_node, pl, anchor_off);
         if (r != LNV_OK) {
             lnv_wtlb_close_overflow_menu_(ui, tb_node, st);

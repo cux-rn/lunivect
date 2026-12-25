@@ -1158,6 +1158,64 @@ static void test_popup_inheritance_theme_rtl_and_dynamic_update(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2110: below and above, the popup begins where a line of text begins: at the right edge of the anchor from right to left.
+ * The offset is turned as well. */
+static void test_popup_below_above_begin_at_the_leading_edge(void)
+{
+    static const struct { LnvPopupPlacement placement; bool rtl; float w, dx, anchor_y, want_x, want_y; } cases[] = {
+        {LNV_POPUP_BELOW, false, 280.0f, 0.0f, 100.0f, 400.0f, 130.0f}, /* the anchor: 400..500 */
+        {LNV_POPUP_BELOW, true, 280.0f, 0.0f, 100.0f, 220.0f, 130.0f},
+        {LNV_POPUP_BELOW, false, 40.0f, 10.0f, 100.0f, 410.0f, 130.0f},
+        {LNV_POPUP_BELOW, true, 40.0f, 10.0f, 100.0f, 450.0f, 130.0f},
+        {LNV_POPUP_BELOW, true, 100.0f, 0.0f, 100.0f, 400.0f, 130.0f},
+        {LNV_POPUP_ABOVE, false, 280.0f, 0.0f, 300.0f, 400.0f, 250.0f},
+        {LNV_POPUP_ABOVE, true, 280.0f, 0.0f, 300.0f, 220.0f, 250.0f},
+        {LNV_POPUP_ABOVE, true, 40.0f, 10.0f, 300.0f, 450.0f, 250.0f},
+        {LNV_POPUP_BELOW, true, 280.0f, 0.0f, 560.0f, 220.0f, 510.0f}, /* no room below */
+        {LNV_POPUP_ABOVE, true, 280.0f, 0.0f, 10.0f, 220.0f, 40.0f},   /* no room above */
+        {LNV_POPUP_BELOW, true, 700.0f, 0.0f, 100.0f, 0.0f, 130.0f},   /* no room at the left: as far right as needed */
+    };
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvNode abs_p, anchor, pop;
+    size_t i;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &abs_p) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &anchor) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &pop) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), abs_p));
+    LNV_CHECK_OK(lnv_node_append(ui, abs_p, anchor));
+    LNV_CHECK_OK(lnv_node_set_length(ui, anchor, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, anchor, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, anchor, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        LnvRect b;
+        LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, cases[i].rtl ? 2u : 1u));
+        LNV_CHECK_OK(lnv_node_set_length(ui, anchor, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(cases[i].anchor_y)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, pop, LNV_PROP_WIDTH, lnv_length_dp(cases[i].w)));
+        pd.content = pop;
+        pd.anchor = anchor;
+        pd.placement = cases[i].placement;
+        pd.offset = lnv_vec2(cases[i].dx, 0.0f);
+        LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+        p5_step(ui, 800.0f, 600.0f, (int64_t)(i + 1u) * 10 * LNV_NS_PER_MS);
+        b = lnv_node_window_bounds(ui, anchor);
+        LNV_CHECK_NEAR(b.x, 400.0f, 1e-3f);
+        b = lnv_node_window_bounds(ui, pop);
+        if (b.x != cases[i].want_x || b.y != cases[i].want_y || b.w != cases[i].w) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u: at %g, %g, %g wide", (unsigned)i, (double)b.x, (double)b.y, (double)b.w);
+        }
+        lnv_ui_close_popup(ui, pop);
+    }
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 /* ==== Suite 3: Derived Semantics Tree & Actions (RFC-0011 §11) =============================== */
 
 static void sem_cmd_cb(LnvUi *ui, LnvCommand cmd, void *user)
@@ -2123,6 +2181,7 @@ LNV_TEST_SUITE_COUNT(ui_binding);
 LNV_TEST_SUITE(ui_popup) = {
     {"ui.popup.placement_flip_clamp_modal_and_dismiss", test_popup_placement_flip_clamp_modal_and_dismiss},
     {"ui.popup.inheritance_theme_rtl_and_dynamic_update", test_popup_inheritance_theme_rtl_and_dynamic_update},
+    {"ui.popup.below_above_begin_at_the_leading_edge", test_popup_below_above_begin_at_the_leading_edge},
 };
 LNV_TEST_SUITE_COUNT(ui_popup);
 
