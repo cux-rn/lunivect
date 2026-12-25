@@ -127,13 +127,17 @@ static int sign_of(int x) { return (x > 0) - (x < 0); }
 static void check_numbers(LnvStr a, LnvStr b)
 {
     char x[LNV_COLLATE_SPELLED_MAX_ + 1u], y[LNV_COLLATE_SPELLED_MAX_ + 1u];
+    size_t n, m;   /* not in one expression with strlen, which a compiler may call first */
     x[LNV_COLLATE_SPELLED_MAX_] = y[LNV_COLLATE_SPELLED_MAX_] = '#';
     a = lnv_collate_cut_(a);
     b = lnv_collate_cut_(b);
-    ENSURE(lnv_collate_spell_numbers_(a, 0u, x) == strlen(x) && lnv_collate_spell_numbers_(b, 0u, y) == strlen(y));
+    n = lnv_collate_spell_numbers_(a, 0u, x);
+    m = lnv_collate_spell_numbers_(b, 0u, y);
+    ENSURE(n == strlen(x) && m == strlen(y));
     ENSURE(x[LNV_COLLATE_SPELLED_MAX_] == '#' && y[LNV_COLLATE_SPELLED_MAX_] == '#');
     ENSURE(sign_of(strcmp(x, y)) == second_compare(a, b));
-    ENSURE(lnv_collate_spell_numbers_(a, LNV_COLLATE_DIGITS_AS_TEXT, x) == a.len && strlen(x) == a.len);
+    n = lnv_collate_spell_numbers_(a, LNV_COLLATE_DIGITS_AS_TEXT, x);
+    ENSURE(n == a.len && strlen(x) == a.len);
 }
 
 static void check_order(uint32_t flags, LnvStr a, LnvStr b)
