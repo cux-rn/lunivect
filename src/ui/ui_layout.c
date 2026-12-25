@@ -1798,15 +1798,15 @@ static LnvResult lnv_scroll_place_(LnvUi *ui, LnvNode scroll_view, LnvVec2 from,
     return r;
 }
 
-static void lnv_scroll_by_(LnvUi *ui, LnvNode scroll_view, LnvVec2 delta)
+static void lnv_scroll_by_(LnvUi *ui, LnvNode scroll_view, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, scroll_view);
     LnvVec2 max, from, to;
     if (n == NULL) return;
     max = lnv_scroll_max_(ui, n);
     from = lnv_scroll_get_offset_(ui, n);
-    to.x = lnv_lay_clamp_(lnv_lay_clamp_(from.x, 0.0f, max.x) + delta.x, 0.0f, max.x);
-    to.y = lnv_lay_clamp_(lnv_lay_clamp_(from.y, 0.0f, max.y) + delta.y, 0.0f, max.y);
+    to.x = lnv_lay_clamp_(lnv_lay_clamp_(from.x, 0.0f, max.x) + (float)delta[0], 0.0f, max.x);
+    to.y = lnv_lay_clamp_(lnv_lay_clamp_(from.y, 0.0f, max.y) + (float)delta[1], 0.0f, max.y);
     (void)lnv_scroll_place_(ui, scroll_view, from, to);
 }
 

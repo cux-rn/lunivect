@@ -774,12 +774,12 @@ static void lnv_wta_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     io_range->forward[0] = (double)fmaxf(0.0f, max_x - st->scroll_x);
 }
 
-static void lnv_wta_scroll_by_(LnvUi *ui, LnvNode node, LnvVec2 delta)
+static void lnv_wta_scroll_by_(LnvUi *ui, LnvNode node, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiTextAreaState_ *st = n != NULL ? (LnvUiTextAreaState_ *)n->widget_state : NULL;
     if (st == NULL) return;
-    (void)lnv_wta_scroll_to_(ui, node, n, st, st->scroll_x + delta.x, st->scroll_y + (double)delta.y, true);
+    (void)lnv_wta_scroll_to_(ui, node, n, st, st->scroll_x + (float)delta[0], st->scroll_y + (double)(float)delta[1], true);
 }
 
 /* ==== Unified Line Layout Acquisition (Draw / Hit-Test / Nav / A11y) ========================= */

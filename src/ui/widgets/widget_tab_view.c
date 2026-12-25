@@ -1311,12 +1311,12 @@ static void lnv_wtab_drag_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     io_range->forward[axis] = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent - st->bar_scroll);
 }
 
-static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, LnvVec2 delta)
+static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, const double *delta)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiTabViewState_ *st = n != NULL ? (const LnvUiTabViewState_ *)n->widget_state : NULL;
     if (st == NULL) return;
-    lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (st->vertical_bar ? delta.y : delta.x));
+    lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (float)delta[st->vertical_bar ? 1 : 0]);
 }
 
 static const LnvUiClassHooks_ lnv_wtab_drag_scroll_ = {

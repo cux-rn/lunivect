@@ -232,10 +232,10 @@ static void lnv_wmenu_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiS
     io_range->forward[1] = fmax(0.0, (double)ms->max_scroll - (double)ms->scroll_y);
 }
 
-static void lnv_wmenu_scroll_by_(LnvUi *ui, LnvNode menu, LnvVec2 delta)
+static void lnv_wmenu_scroll_by_(LnvUi *ui, LnvNode menu, const double *delta)
 {
     const LnvUiNode_ *mn = lnv_ui_get_node_(ui, menu);
-    if (mn != NULL) (void)lnv_wmenu_set_scroll_(ui, menu, ((const LnvUiMenuState_ *)mn->widget_state)->scroll_y + delta.y);
+    if (mn != NULL) (void)lnv_wmenu_set_scroll_(ui, menu, ((const LnvUiMenuState_ *)mn->widget_state)->scroll_y + (float)delta[1]);
 }
 
 static void lnv_wmenu_reset_scroll_(LnvUiMenuState_ *ms)

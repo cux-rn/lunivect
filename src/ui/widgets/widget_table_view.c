@@ -832,15 +832,15 @@ static void lnv_wtb_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     io_range->forward[1] = (double)(max.y - cur.y);
 }
 
-static void lnv_wtb_scroll_by_(LnvUi *ui, LnvNode table_view, LnvVec2 delta)
+static void lnv_wtb_scroll_by_(LnvUi *ui, LnvNode table_view, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, table_view);
     LnvVec2 cur, max;
     if (n == NULL) return;
     cur = lnv_wtb_scroll_offset_(ui, n);
     max = lnv_wtb_max_scroll_(ui, n);
-    lnv_wtb_set_scroll_(ui, table_view, n, (double)fminf(cur.x, max.x) + (double)delta.x,
-                        (double)fminf(cur.y, max.y) + (double)delta.y);
+    lnv_wtb_set_scroll_(ui, table_view, n, (double)fminf(cur.x, max.x) + (double)(float)delta[0],
+                        (double)fminf(cur.y, max.y) + (double)(float)delta[1]);
 }
 
 static void lnv_wtb_ensure_row_visible_(LnvUi *ui, LnvNode table_view, LnvUiTableViewState_ *st,

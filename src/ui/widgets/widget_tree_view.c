@@ -160,14 +160,14 @@ static void lnv_wtv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     io_range->forward[1] = max_y - cur_y;
 }
 
-static void lnv_wtv_scroll_by_(LnvUi *ui, LnvNode tree_view, LnvVec2 delta)
+static void lnv_wtv_scroll_by_(LnvUi *ui, LnvNode tree_view, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, tree_view);
     double max_y, cur_y;
     if (n == NULL) return;
     max_y = lnv_wtv_max_scroll_(ui, n);
     cur_y = (double)lnv_wtv_scroll_y_(ui, n);
-    lnv_wtv_set_scroll_y_(ui, tree_view, n, (cur_y > max_y ? max_y : cur_y) + (double)delta.y);
+    lnv_wtv_set_scroll_y_(ui, tree_view, n, (cur_y > max_y ? max_y : cur_y) + (double)(float)delta[1]);
 }
 
 static void lnv_wtv_ensure_row_visible_(LnvUi *ui, LnvNode tree_view, LnvUiTreeViewState_ *st,

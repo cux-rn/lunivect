@@ -1447,13 +1447,13 @@ static void lnv_wpg_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     io_range->forward[1] = max_y - cur_y;
 }
 
-static void lnv_wpg_scroll_by_(LnvUi *ui, LnvNode pg_node, LnvVec2 delta)
+static void lnv_wpg_scroll_by_(LnvUi *ui, LnvNode pg_node, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, pg_node);
     double cur_y;
     if (n == NULL) return;
     cur_y = fmin(fmax(0.0, (double)lnv_wpg_scroll_offset_(ui, n).y), lnv_wpg_max_scroll_(ui, n));
-    lnv_wpg_set_scroll_y_(ui, pg_node, n, cur_y + (double)delta.y);
+    lnv_wpg_set_scroll_y_(ui, pg_node, n, cur_y + (double)(float)delta[1]);
 }
 
 static void lnv_wpg_ensure_row_visible_(LnvUi *ui, LnvNode pg_node, LnvUiPropertyGridState_ *st,

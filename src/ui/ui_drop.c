@@ -756,7 +756,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
                 }
                 d->scrolling = true;
                 if (move[0] != 0.0 || move[1] != 0.0) {
-                    hooks->scroll_by(ui, cur, lnv_vec2((float)move[0], (float)move[1])); /* ends a motion that runs */
+                    hooks->scroll_by(ui, cur, move); /* ends a motion that runs */
                 }
                 return;
             }

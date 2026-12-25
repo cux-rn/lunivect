@@ -221,6 +221,7 @@ typedef struct LnvUiBarDrag_ {
 typedef struct LnvUiScrollRange_ {
     double back[2];             /* towards the start */
     double forward[2];          /* towards the end */
+    double start[2];            /* the start; a motion stops where start + back is a whole pixel. 0 but for a ScrollArea */
     bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
     double goal[2];
@@ -244,8 +245,9 @@ typedef struct LnvUiClassHooks_ {
     LnvSystemCursor (*cursor)(const LnvUi *ui, const struct LnvUiNode_ *n);
     /* Both or neither: a widget that ui_scroll.c can move. */
     void (*scroll_range)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollRange_ *io_range);
-    /* Move the content by this much now and raise onScroll. Call lnv_uiscroll_moved_ before the handlers run. */
-    void (*scroll_by)(LnvUi *ui, LnvNode node, LnvVec2 delta);
+    /* Move the content by delta[0] along x and delta[1] along y now and raise onScroll. Call lnv_uiscroll_moved_ before the
+     * handlers run. */
+    void (*scroll_by)(LnvUi *ui, LnvNode node, const double *delta);
     /* A motion for the row that the widget was asked to show (`wants_goal`) has come to its end. */
     void (*scroll_arrived)(LnvUi *ui, LnvNode node);
     /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */

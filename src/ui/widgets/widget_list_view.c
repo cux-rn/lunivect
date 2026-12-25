@@ -911,13 +911,13 @@ static void lnv_wlv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     }
 }
 
-static void lnv_wlv_scroll_by_(LnvUi *ui, LnvNode list_view, LnvVec2 delta)
+static void lnv_wlv_scroll_by_(LnvUi *ui, LnvNode list_view, const double *delta)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, list_view);
     LnvUiListViewState_ *st = n != NULL ? (LnvUiListViewState_ *)n->widget_state : NULL;
     if (st == NULL) return;
     lnv_wlv_set_scroll_d_(ui, n, st, fmin(st->scroll_pos_d, lnv_wlv_max_scroll_(ui, n, st)) +
-                          (double)(lnv_wlv_is_horizontal_(ui, n) ? delta.x : delta.y), true);
+                          (double)(float)delta[lnv_wlv_is_horizontal_(ui, n) ? 0 : 1], true);
 }
 
 /* The anchor is another row now, whose key nobody knows yet. */
