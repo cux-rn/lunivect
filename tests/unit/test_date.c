@@ -9,6 +9,7 @@
 #include "lunivect/core.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -365,6 +366,34 @@ static void test_date_iso_text(void)
     }
 }
 
+/* In buffers of exactly the size that is given, so that the sanitizer sees a byte too many. */
+static void test_date_exact_buffers(void)
+{
+    static const char iso[] = "2026-12-25T14:30:05";
+    static const char pattern[] = "dddd, d. MMMM yyyy HH:mm:ss 'o''clock'";
+    const LnvDateTime v = dt_full(2026, 12u, 25u, 14u, 30u, 5u);
+    char whole[64];
+    size_t len = 0u, cap;
+    for (cap = 1u; cap < sizeof(iso); ++cap) {
+        char *text = (char *)malloc(cap);
+        LnvDateTime got;
+        if (text == NULL) { LNV_CHECK(text != NULL); return; }
+        memcpy(text, iso, cap);
+        LNV_CHECK_EQ_INT(lnv_date_time_parse(text, cap, &got, NULL), cap == 10u || cap == 16u || cap == 19u ? LNV_OK : LNV_ERR_INVALID_DATA);
+        free(text);
+    }
+    LNV_CHECK_OK(lnv_date_time_format(v, pattern, NULL, whole, sizeof(whole), &len));
+    for (cap = 1u; cap <= len + 1u; ++cap) {
+        char *buf = (char *)malloc(cap);
+        size_t out_len = 0u;
+        if (buf == NULL) { LNV_CHECK(buf != NULL); return; }
+        LNV_CHECK_EQ_INT(lnv_date_time_format(v, pattern, NULL, buf, cap, &out_len), cap > len ? LNV_OK : LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(out_len, len);
+        LNV_CHECK(strcmp(buf, cap > len ? whole : "") == 0);
+        free(buf);
+    }
+}
+
 /* The clock of the C library, read before and after. */
 static void test_date_now(void)
 {
@@ -558,6 +587,7 @@ LNV_TEST_SUITE(date) = {
     {"date.iso_week", test_date_iso_week},
     {"date.compare", test_date_compare},
     {"date.iso_text", test_date_iso_text},
+    {"date.exact_buffers", test_date_exact_buffers},
     {"date.now", test_date_now},
     {"date.format", test_date_format},
     {"date.default_style", test_date_default_style},
