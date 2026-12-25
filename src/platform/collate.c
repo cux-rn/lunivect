@@ -183,7 +183,6 @@ static LnvResult coll_key_(const LnvCollator *c, void *env, LnvStr s, char *out,
 
 #else
 
-#include <langinfo.h>
 #include <locale.h>
 #include <stdlib.h>
 
@@ -197,10 +196,6 @@ static LnvResult coll_open_(LnvCollator *c, const LnvCollatorDesc *desc)
     if (!lnv_locale_posix_name_(desc->language, user, name, sizeof(name))) return LNV_OK;   /* no language */
     locale = newlocale(LC_COLLATE_MASK | LC_CTYPE_MASK, name, (locale_t)0);
     if (locale == (locale_t)0) return LNV_OK;
-    if (strcmp(nl_langinfo_l(CODESET, locale), "UTF-8") != 0) {
-        freelocale(locale);
-        return LNV_OK;
-    }
     c->locale = (void *)locale;
     c->has_language = true;
     return LNV_OK;

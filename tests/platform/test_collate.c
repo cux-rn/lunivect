@@ -6,6 +6,8 @@
  * lnv_collator_compare and lnv_collator_sort say the same and that it is an order, whatever the strings are.
  * On Linux the languages must be installed (locale-gen zh_CN.UTF-8 de_DE.UTF-8). Without them the tests of these languages
  * are skipped, unless LNV_TEST_LOCALES_REQUIRED is set.
+ * On Android the order comes from Java, which a program that is started with adb does not have: only the text is tested here,
+ * and examples/android-hello writes the rest to the log.
  */
 #if defined(__linux__) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L /* setenv */
@@ -25,6 +27,7 @@ static int sign_of(int x) { return (x > 0) - (x < 0); }
 
 static LnvStr str_of(const char *s) { return lnv_str_from_cstr(s); }
 
+#if !defined(__ANDROID__)
 /* NULL if the system has no data for the language, or if it failed. */
 static LnvCollator *open_language(const char *language, uint32_t flags)
 {
@@ -44,6 +47,7 @@ static LnvCollator *open_language(const char *language, uint32_t flags)
     }
     return c;
 }
+#endif
 
 /* ---- The text ------------------------------------------------------------------------------- */
 
@@ -188,6 +192,7 @@ static void test_collate_numbers(void)
 
 /* ---- The languages -------------------------------------------------------------------------- */
 
+#if !defined(__ANDROID__)
 static void check_before(const LnvCollator *c, const char *a, const char *b)
 {
     if (lnv_collator_compare(c, str_of(a), str_of(b)) >= 0 || lnv_collator_compare(c, str_of(b), str_of(a)) <= 0) {
@@ -667,6 +672,23 @@ static void test_collate_many(void)
     free(items);
     free(text);
 }
+#else
+static void test_collate_without_java(void)
+{
+    LnvCollatorDesc d = lnv_collator_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvContext *ctx = NULL;
+    LnvCollator *c = NULL;
+    LNV_CHECK_EQ_INT(lnv_collator_create(&d, &c), LNV_ERR_PRECONDITION);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_CHECK_OK(lnv_platform_create(ctx, &pd, &d.platform));
+    LNV_CHECK_EQ_INT(lnv_collator_create(&d, &c), LNV_ERR_PRECONDITION);
+    LNV_CHECK(c == NULL);
+    lnv_platform_destroy(d.platform);
+    lnv_context_destroy(ctx);
+}
+#endif
 
 LNV_TEST_SUITE(platform_collate) = {
     {"platform.collate.tags", test_collate_tags},
@@ -674,6 +696,9 @@ LNV_TEST_SUITE(platform_collate) = {
     {"platform.collate.cut", test_collate_cut},
     {"platform.collate.utf16", test_collate_utf16},
     {"platform.collate.numbers", test_collate_numbers},
+#if defined(__ANDROID__)
+    {"platform.collate.without_java", test_collate_without_java},
+#else
     {"platform.collate.chinese", test_collate_chinese},
     {"platform.collate.german", test_collate_german},
     {"platform.collate.digits_as_text", test_collate_digits_as_text},
@@ -687,5 +712,6 @@ LNV_TEST_SUITE(platform_collate) = {
     {"platform.collate.no_memory", test_collate_no_memory},
     {"platform.collate.threads", test_collate_threads},
     {"platform.collate.many", test_collate_many},
+#endif
 };
 LNV_TEST_SUITE_COUNT(platform_collate);
