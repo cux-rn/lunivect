@@ -45,7 +45,7 @@
 - 不在沙箱里的程序要先用 [`Registry.Register`](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.host.portal.Registry.html) 报上标识，而且要在这条 D-Bus 连接的任何 portal 调用**之前**，之后再报会出错。我们全平台共用一条连接（`RFC-0031` §3），它连上后先读系统偏好的 portal（`system_prefs_linux.c:57`）。
 - xdg-desktop-portal 从 1.21.0 起[没有有效标识就不给用全局热键](https://github.com/flatpak/xdg-desktop-portal/blob/main/NEWS.md)。
 
-实现：D-Bus 线程连上后，有 `app_id` 就先调 `Register`，失败只写一条日志。同一个标识也交给 `SDL_SetAppMetadata`：SDL 3.5.2 的头文件说，Linux 的托盘要靠它才正常。
+实现：标识交给 `SDL_SetAppMetadata`（已做；SDL 3.5.2 的头文件说，Linux 的托盘要靠它才正常）。D-Bus 线程连上后，有 `app_id` 就先调 `Register`，失败只写一条日志（PR 3）。
 
 ### 3.2 新事件
 
@@ -65,8 +65,8 @@
 
 ### 3.4 只在 Linux 上要先改的两处
 
-- `dbus_linux_internal.h` 写死了 2 个客户（系统偏好、媒体键），热键是第 3 个。线程和连接仍然只有一个。
-- SDL 只留一个 X11 事件钩子（`SDL_x11events.c:236`），已经被 `drag_out_x11.c:1508` 占了。加一个小文件把它分给两家。
+- `dbus_linux_internal.h` 写死了 2 个客户（系统偏好、媒体键），Wayland 的热键是第 3 个（PR 3）。线程和连接仍然只有一个。
+- SDL 只留一个 X11 事件钩子（`SDL_x11events.c:236`），原来被 `drag_out_x11.c` 占着。`x11_hook.c` 把它分给两家：按固定次序问，谁返回假，后面的和 SDL 就都看不到这个事件。
 
 ## 4. 托盘图标的点击
 
@@ -189,6 +189,7 @@ portal 规定[一个会话只能绑定一次](https://flatpak.github.io/xdg-desk
 #define LNV_HOTKEYS_MAX                  64u
 #define LNV_HOTKEY_MAX_NAME_BYTES        64u
 #define LNV_HOTKEY_MAX_DESCRIPTION_BYTES 256u
+#define LNV_HOTKEY_MAX_TRIGGER_BYTES     128u   /* with the NUL */
 
 /** One hotkey of the list (array element, no `size`). @stability experimental */
 typedef struct LnvHotkey {
@@ -198,19 +199,22 @@ typedef struct LnvHotkey {
     LnvKeyMods mods;             /* LNV_MOD_SHIFT, _CTRL, _ALT, _SUPER; others are refused */
     const char *name;            /* "toggle-recording": A-Z a-z 0-9 - _, once in the list. Keep it the same in later versions:
                                   * a Wayland desktop remembers by it what the user has chosen */
-    const char *description;     /* what it does, in the language of the user, UTF-8; a Wayland desktop shows it */
+    const char *description;     /* what it does, in the language of the user, UTF-8, not empty; a Wayland desktop shows it */
 } LnvHotkey;
 
 /** Whether one hotkey works. @stability experimental */
 typedef struct LnvHotkeyState {
     uint32_t size;               /* = sizeof(LnvHotkeyState) */
     LnvResult result;            /* LNV_OK: it works.
-                                  * LNV_ERR_ALREADY_EXISTS: another program has it (Windows, X11).
+                                  * LNV_ERR_ALREADY_EXISTS: another program has it (Windows, X11), or this keyboard has the
+                                  * character on the same key as that of another hotkey, as 1 and !.
                                   * LNV_ERR_ACCESS_DENIED: the user or the desktop refused it (Wayland).
                                   * LNV_ERR_BUSY: the desktop has not answered yet (Wayland).
-                                  * LNV_ERR_UNSUPPORTED: the system does not take this key, or the desktop has no hotkeys.
+                                  * LNV_ERR_UNSUPPORTED: the system does not take this key, the keyboard layout does not have it,
+                                  * or the desktop has no hotkeys.
                                   * LNV_ERR_IO: any other failure; the log says which. */
-    char trigger[128];           /* Wayland: the keys as the desktop names them, which may be others than asked for. "" there:
+    char trigger[LNV_HOTKEY_MAX_TRIGGER_BYTES];
+                                 /* Wayland: the keys as the desktop names them, which may be others than asked for. "" there:
                                   * the desktop does not say, or the user has given it no keys; point to the settings of the
                                   * desktop. Always "" elsewhere */
 } LnvHotkeyState;
@@ -219,16 +223,20 @@ LNV_INLINE LnvHotkeyState lnv_hotkey_state_default(void);   /* size set, the res
 
 /**
  * Replace all global hotkeys of the application: they arrive as LNV_EVENT_HOTKEY also while another program has the focus.
- * Hotkeys that are in the old list too, with the same key, keep working without a gap. NULL and 0 remove all;
- * lnv_platform_destroy does it as well. LNV_OK means that the list was taken: one hotkey can still fail alone, see
- * lnv_platform_hotkey_state.
- * Wayland: the desktop may show a dialog. Call it once after the start and when the user has changed something, not more
- * often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id should be set.
+ * Hotkeys that are in the old list too, with the same key, keep working without a gap. NULL and 0 remove all, which works
+ * everywhere; lnv_platform_destroy does it as well. LNV_OK means that the list was taken: one hotkey can still fail alone,
+ * see lnv_platform_hotkey_state. Set the same list again to try those once more that another program had.
+ * A key is a character, wherever the keyboard layout has it; when the user changes the layout, the hotkeys move with it, and
+ * LNV_EVENT_HOTKEYS_CHANGED comes if one of them works no more, or works now.
+ * Wayland (see above; when it is done): the desktop may show a dialog. Call it once after the start and when the user has
+ * changed something, not more often; LNV_EVENT_HOTKEYS_CHANGED follows when the answer is there. LnvPlatformDesc::app_id
+ * should be set.
  * Windows: Ctrl+Alt is AltGr on many keyboards and types letters there; F12 belongs to the debugger.
  * macOS: other programs can have the same hotkey, and all of them get it.
  * @thread platform-thread
  * @ownership Borrows `platform`; copies `hotkeys` and its strings before it returns.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD,
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (too many, or a string is too long),
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the connection to the system failed), LNV_ERR_WRONG_THREAD,
  *         LNV_ERR_UNSUPPORTED (Android, iOS, the host backend, no display). After an error the old hotkeys stay.
  * @stability experimental
  */
@@ -257,8 +265,12 @@ typedef struct LnvHotkeyEventData {
 
 - 先检查整张表、复制好、分配好内存，再动系统。`id`、`name`、“键加修饰键”重复都是 `INVALID_ARGUMENT`。
 - 换表时，被去掉的和换了键的热键还在队列里的事件一起删掉。
-- 键按**字符**给（和应用菜单的快捷键一样），注册时换成系统要的编号。键盘布局变了要重新换算：X11 收到 `MappingNotify`、macOS 收到 `SDL_EVENT_KEYMAP_CHANGED` 时重新注册；Windows 的虚拟键本来就跟字符走。
-- **选 X11 还是 portal 看会话，不看 SDL 用的驱动**。桌面没有 `fifo-v1` 时 SDL 会在 Wayland 会话里改用 XWayland（`SDL_waylandvideo.c:543`），而 XWayland 里的抓键[传不到 Wayland 桌面](https://wayland.app/protocols/xwayland-keyboard-grab-unstable-v1)。有 `WAYLAND_DISPLAY`，或者 `XDG_SESSION_TYPE` 是 `wayland`，就走 portal。
+- 清空（NULL、0）在哪里都返回 `LNV_OK`，包括没有热键的平台，设置页面不用先问。
+- 没有变的热键不重新注册，不会有一瞬间失灵；上次失败的重新试一次，所以“再按一次应用”就能拿回别的程序让出来的键。
+- 键按**字符**给（和应用菜单的快捷键一样），注册时换成系统要的编号。键盘布局变了要重新换算，三个系统都用 `SDL_EVENT_KEYMAP_CHANGED`（X11 上有 XKB 时来的是 XKB 事件，不是 `MappingNotify`，SDL 处理完才发这个事件）。编号变了的先全部注销再注册，因为 Y 和 Z 可能互换；原来失败的也再试一次，因为别的热键可能让出了位置。有热键因此失灵或恢复，就发 `LNV_EVENT_HOTKEYS_CHANGED`。Windows 的字母和数字在哪种布局里都是同一个虚拟键，要换算的只有标点；没有窗口的程序收不到布局变化，标点热键到下次换表才跟上。
+- 两个字符可以在同一个键上（`1` 和 `!`）。修饰键也相同时，后一个得到 `ALREADY_EXISTS`：X11 会让同一个程序抓两次，注销一个就两个都没了。
+- 键盘上没有这个字符：`UNSUPPORTED`。在 X11 上它的键码是 0，而 `XGrabKey` 把 0 当成“所有的键”，所以绝不能传下去。
+- **选 X11 还是 portal 看会话，不看 SDL 用的驱动**。桌面没有 `fifo-v1` 时 SDL 会在 Wayland 会话里改用 XWayland（`SDL_waylandvideo.c:543`），而 XWayland 里的抓键[传不到 Wayland 桌面](https://wayland.app/protocols/xwayland-keyboard-grab-unstable-v1)。有 `WAYLAND_DISPLAY`，或者 `XDG_SESSION_TYPE` 是 `wayland`，就走 portal。**portal 还没有做**（§11 的 PR 3）：现在 Wayland 会话里换表返回 `LNV_OK`，每个热键的状态是 `UNSUPPORTED`，不去抓 XWayland 的键。
 - 没有媒体键：`RFC-0031` 已经管了。
 
 ### 5.4 实现要点
@@ -266,8 +278,8 @@ typedef struct LnvHotkeyEventData {
 | 平台 | 支持情况 | 要点 |
 |---|---|---|
 | Windows | 支持 | 第一次用时建一个只收消息的窗口（照 `media_controls_win32.c:443`），`MOD_NOREPEAT` 去掉重复。只重新注册有变化的 |
-| macOS | 支持，查不出冲突 | `kEventHotKeyNoOptions`，处理函数装在应用的事件目标上。只能在主线程 |
-| Linux，X11 | 支持 | 在每个屏幕的根窗口上抓。`XGrabKey` 要求没有别的修饰键按着，大写锁和数字锁也算，所以每个热键抓 4 种组合，有一种失败就全部放开。`BadAccess` 用 `drag_out_x11.c` 里已有的错误捕捉。SDL 打开了 `XkbSetDetectableAutoRepeat`（`SDL_x11keyboard.c:221`），重复按下没有松开，据此去重。抓键引起的焦点事件 SDL 已经忽略（`SDL_x11events.c:1596`） |
+| macOS | 支持，查不出冲突 | `kEventHotKeyNoOptions`，处理函数装在应用的事件目标上。只能在主线程。字符在哪个键上由 SDL 回答（`SDL_GetScancodeFromKey`），再查一张表得到虚拟键码 |
+| Linux，X11 | 支持 | 在每个屏幕的根窗口上抓。`XGrabKey` 要求没有别的修饰键按着，大写锁和数字锁也算，所以每个热键抓 4 种组合，有一种失败就全部放开。`BadAccess` 用自己的错误处理函数加 `XSync` 捕捉。哪一位是 Alt、Super、数字锁由 `XGetModifierMapping` 说，不写死。SDL 只从窗口给出连接，没有窗口的程序（只有托盘图标）临时建一个隐藏的再销毁。SDL 打开了 `XkbSetDetectableAutoRepeat`（`SDL_x11keyboard.c:221`），重复按下没有松开，据此去重。抓键引起的焦点事件 SDL 已经忽略（`SDL_x11events.c:1596`） |
 | Linux，Wayland | 部分支持，看桌面 | 在共用的 D-Bus 线程上：`CreateSession`、`BindShortcuts`、收 `Activated` 和 `ShortcutsChanged`。每次换表关掉旧会话，开新的。父窗口传空字符串（[文档](https://flatpak.github.io/xdg-desktop-portal/docs/window-identifiers.html)允许），不为它另接 `xdg_foreign`。等回答不设超时：用户可能正在看对话框。回答里没有的热键算 `ACCESS_DENIED`；没有这个接口、没有 D-Bus，全部 `UNSUPPORTED`。建议的键写成[快捷键规范](https://specifications.freedesktop.org/shortcuts-spec/latest/)的文字，如 `CTRL+ALT+r`。桌面送来的文字超过 127 字节就在字符边界截断 |
 | Android、iOS | 不支持 | `lnv_platform_hotkeys_set` 返回 `UNSUPPORTED`；没有普通应用能用的接口（没有核实） |
 
@@ -329,10 +341,12 @@ LNV_API void      lnv_native_view_destroy(LnvNativeView *view);     /* gives the
 
 | | 比较 | 排序键 | 数字按大小 |
 |---|---|---|---|
-| Windows | [`CompareStringEx`](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringex) | `LCMapStringEx(LCMAP_SORTKEY)`，用 `memcmp` 比，[次序和比较函数相同](https://learn.microsoft.com/en-us/windows/win32/intl/handling-sorting-in-your-applications) | `SORT_DIGITSASNUMBERS`，两边都能用 |
+| Windows | [`CompareStringEx`](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringex) | `LCMapStringEx(LCMAP_SORTKEY)`，用 `memcmp` 比，文档说[次序和比较函数相同](https://learn.microsoft.com/en-us/windows/win32/intl/handling-sorting-in-your-applications)，实测不完全是，见下 | `SORT_DIGITSASNUMBERS`，两边都能用 |
 | macOS、iOS | [`CFStringCompareWithOptionsAndLocale`](https://developer.apple.com/documentation/corefoundation/cfstringcomparewithoptionsandlocale(_:_:_:_:_:)) | CF 没有。`UCGetCollationKey` 有，Qt 只在 macOS 上用 | `kCFCompareNumerically` |
 | Linux（glibc） | `strcoll_l` | [`strxfrm_l`](https://man7.org/linux/man-pages/man3/strxfrm.3.html)，用 `strcmp` 比 | 没有，见 §7.4 |
 | Android | `android.icu.text.Collator`（Java） | [`CollationKey.toByteArray`](https://developer.android.com/reference/android/icu/text/CollationKey) | [`setNumericCollation`](https://developer.android.com/reference/android/icu/text/RuleBasedCollator) |
+
+**比较函数和排序键的次序不完全一致**（实测，随机字符串两两比较）：Windows 上约 0.1% 到 0.6% 的对不同，都带有圈数字（②）、控制符或可以忽略的字符；glibc 的 `strcoll_l` 和 `strxfrm_l` 也有少量不同。所以我们的 `compare` 也用键，只有苹果（没有键）用比较函数。
 
 Android 不用 NDK 的 `ucol_*`：它们[从 API 33 才有](https://developer.android.com/guide/topics/resources/internationalization)（网页写的 31 对 `ubrk_*` 成立；NDK r30 的 `ucol.h` 全部标 `__ANDROID_API_T__`，31 和 32 的 `libicu.so` 里一个 `ucol_` 也没有），而我们最低是 26。Java 的类从 24 起就有，一条路全部覆盖；日期写法已经是这样做的（`date_style_android.c`）。
 
@@ -361,6 +375,8 @@ Android 不用 NDK 的 `ucol_*`：它们[从 API 33 才有](https://developer.an
 |---|---|---|---|
 | Windows | 150–190 ms | 40–55 ms | 22 字节 |
 | glibc | 780–900 ms | 95–115 ms | 35 字节 |
+
+这是起草时的试验程序。写好以后的 `lnv_collator_sort`（归并排序，先比键的前 8 个字节）：Windows 20–30 ms，内存最多 6 MB；glibc 中文 73–78 ms、8.4 MB，拉丁字母 27–32 ms、15 MB（键比预想的长，中途重新分配一次）。
 
 键不公开：苹果的公共接口没有，公开了应用也会想存它。改成公开“排好的次序”和“名次”：表格有多列排序、`lnv_table_sort_index_async` 要一个比较函数，这时比名次就行，一次整数减法。
 
@@ -396,19 +412,22 @@ LNV_INLINE LnvCollatorDesc lnv_collator_desc_default(void);   /* size set, the r
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: `language` is not a language tag), LNV_ERR_OUT_OF_MEMORY,
  *         LNV_ERR_IO. Android also: LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION (`platform` is missing or not one of an
  *         activity).
- * @ownership Caller owns `*out_collator` (NULL after an error) and destroys it with lnv_collator_destroy. Copies `language`.
- *            The allocator must outlive it; on Android `platform` as well.
+ * @ownership Caller owns `*out_collator` (NULL after an error) and destroys it with lnv_collator_destroy. Copies `language`,
+ *            borrows `platform` during the call. The allocator must outlive the collator.
  * @stability experimental
  */
 LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);
 
-/** Accepts NULL. No other thread may still use it. @thread any-thread @ownership Consumes `collator`. @stability experimental */
+/** Accepts NULL. No other thread may still use it. @thread any-thread @ownership Consumes `collator`. @return None. @stability experimental */
 LNV_API void lnv_collator_destroy(LnvCollator *collator);
 
 /**
  * False if the system has no data for the language and the order is that of lnv_str_cmp_natural. Windows, macOS, iOS and
  * Android do not tell: always true there.
- * @thread any-thread @ownership Borrows `collator`. @return See above; false for NULL. @stability experimental
+ * @thread any-thread
+ * @ownership Borrows `collator`.
+ * @return See above; false for NULL.
+ * @stability experimental
  */
 LNV_API bool lnv_collator_has_language(const LnvCollator *collator);
 
@@ -417,8 +436,8 @@ LNV_API bool lnv_collator_has_language(const LnvCollator *collator);
  * several times as fast. Strings that the language counts as equal are ordered by lnv_str_cmp_natural, so 0 means
  * identical. Beyond LNV_COLLATE_MAX_BYTES only that function decides. Invalid UTF-8 is ordered in some way, always the same.
  * @thread any-thread; several threads may use one collator at the same time.
- * @ownership Borrows everything.
- * @return <0, 0 or >0. macOS, iOS, Android: when memory runs out, the result is that of lnv_str_cmp_natural.
+ * @ownership Borrows everything. Allocates for long strings; on macOS, iOS and Android always.
+ * @return <0, 0 or >0. For a NULL collator, and when lnv_collator_sort would fail, the result of lnv_str_cmp_natural.
  * @stability experimental
  */
 LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b);
@@ -431,14 +450,14 @@ LNV_API int lnv_collator_compare(const LnvCollator *collator, LnvStr a, LnvStr b
  *                  is a second column to sort by.
  * @thread any-thread; several threads may use one collator at the same time.
  * @ownership Borrows everything; writes the outputs. After an error they are untouched.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the system refused a text).
  * @stability experimental
  */
 LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *items, uint32_t count,
                                     uint32_t *out_order, uint32_t *out_rank);
 ```
 
-同一个次序从两个函数出来必须一致：两边都只看前 1024 字节（在字符边界截断），打平时都用 `lnv_str_cmp_natural`，再打平按原来的位置。截断让 `compare` 在 Windows 和 Linux 上不用分配内存。
+同一个次序从两个函数出来必须一致：两边都只看前 1024 字节（在字符边界截断），打平时都用 `lnv_str_cmp_natural`，再打平按原来的位置。`compare` 也先算两个键（§7.1），所以比 `strcoll` 之类慢一些：Windows 0.2–0.4 µs，glibc 拉丁文字 0.2 µs、中文 1.3 µs（实测）。短字符串的键放在栈上，长的才分配内存；分配不到就用自然排序的结果。
 
 放在 Platform：苹果要 CoreFoundation，Android 要 Java，Core 两样都不碰。Android 以外不需要 `LnvPlatform`，控制台程序也能用。
 
@@ -449,9 +468,9 @@ LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *i
 | Windows | 支持 | 直接用。语言标签写得不像标签时返回 `INVALID_ARGUMENT`（系统报错误 87）；像标签但没有这种语言（`xx-YY`）时系统照收，给出通用的次序（实测），所以没法报告“没有数据” |
 | macOS、iOS | 支持 | `kCFCompareLocalized \| kCFCompareNumerically`。先把字符串都换成 `CFString`，排序时逐个比较。苹果说不可变的 CF 对象[可以在多个线程里用](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Multithreading/ThreadSafetySummary/ThreadSafetySummary.html)。速度没有测；太慢时 macOS 可以改用 `UCGetCollationKey` |
 | Linux | 部分支持 | 只有装了的语言才有，见下 |
-| Android 8 起 | 支持 | JNI，每个字符串取一次键。`Collator` [冻结后才能给多个线程用](https://developer.android.com/reference/android/icu/text/RuleBasedCollator)，创建时就冻结；没有连着 Java 的线程临时连上 |
+| Android 8 起 | 支持 | JNI，每个字符串取一次键。`Collator` [冻结后才能给多个线程用](https://developer.android.com/reference/android/icu/text/RuleBasedCollator)，创建时就冻结；没有连着 Java 的线程临时连上。`LnvPlatform` 只在创建时用 |
 
-**Linux 的语言数据**：`newlocale` 只认系统里生成过的，没有就返回 `ENOENT`。WSL 里和 CI 同版本的 Ubuntu 24.04 只装了 `C`、`C.UTF-8`、`POSIX`（实测），CI 自己用 `locale-gen` 加了德语。`zh-CN` 找的是 `zh_CN.UTF-8`；只给 `zh` 时按 `zh_CN`，`zh-Hant` 按 `zh_TW`，其他只给语言的按一张小表补地区。`language` 为 NULL 时读环境变量，字符集不是 UTF-8 就算没有。没有就退回自然排序，`lnv_collator_has_language` 返回假。musl 的 `strcoll` 就是按字节比（没有核实），结果等于没有语言次序，不会出错。
+**Linux 的语言数据**：`newlocale` 只认系统里生成过的，没有就返回 `ENOENT`。WSL 里和 CI 同版本的 Ubuntu 24.04 只装了 `C`、`C.UTF-8`、`POSIX`（实测），CI 自己用 `locale-gen` 加了德语。`zh-CN` 找的是 `zh_CN.UTF-8`；只给 `zh` 时按 `zh_CN`，`zh-Hant` 按 `zh_TW`，其他只给语言的按一张小表补地区。`language` 为 NULL 时读环境变量 `LC_ALL`、`LC_COLLATE`、`LANG`，一律换成同一语言的 UTF-8 版本再找。没有就退回自然排序，`lnv_collator_has_language` 返回假。musl 的 `strcoll` 就是按字节比（没有核实），结果等于没有语言次序，不会出错。
 
 **glibc 没有“数字按大小”**，自己换写法：取键之前，把每串数字（去掉前导零）前面加上它的位数。`2` 变成 `12`，`10` 变成 `210`，普通的比较就对了。位数超过 8 时每多 8 位先写一个 `9`，长度不限。实测 `zh_CN` 和 `en_US` 都把“第 2 集”排在“第 10 集”前面、`A2` 排在 `a10` 前面；把字符串在数字处切开、逐段比较则会先比出 `a` 和 `A` 的差别，得到 `a10`、`A2`。
 
@@ -470,16 +489,18 @@ LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *i
 
 ## 8. 体积
 
-参照现有源文件的发布版目标文件（x64，代码加只读数据）：`tray.c` 7.9 KB，`folders.c` 1.3 KB，`raw_input_win32.c` 6.1 KB，SDL 3.4.22 的 Windows 托盘 5.3 KB。下表是估计，写完要量。
+参照现有源文件的发布版目标文件（x64，代码加只读数据）：`tray.c` 7.9 KB，`folders.c` 1.3 KB，`raw_input_win32.c` 6.1 KB，SDL 3.4.22 的 Windows 托盘 5.3 KB。排序和热键（PR 1、2）是写好后量的，其余是估计。
 
 | 部分 | Windows | macOS、iOS | Linux | Android |
 |---|---|---|---|---|
 | 托盘点击，我们加的 | 1 KB | 1 KB | 1 KB | 0 |
-| 全局热键 | 5 KB | 5 KB | 14 KB（共用 3、X11 4、portal 7） | 只有返回 `UNSUPPORTED` 的一小段 |
-| 按语言排序 | 3.5 KB | 3.5 KB | 4.5 KB | 5 KB |
+| 全局热键 | 8.6 KB（共用 6.6、系统 2.0） | 没有量 | 11 KB（共用 6.9、X11 3.8、钩子 0.3），portal 另加约 7 KB | 只有共用部分，没有量 |
+| 按语言排序 | 9.3 KB | 没有量 | 9.0 KB | 没有量 |
 | 嵌入子窗口 | 0 | 0 | 0 | 0 |
 
-不用就不进程序：
+Windows 是 MSVC、Linux 是 GCC 的发布版，数的是目标文件，链接后会小一些。
+
+不用就不进程序（`hello-ui.exe` 前后对照：代码多 192 字节，是 `app_id` 和送事件的几行；文件里没有排序和热键的代码）：
 
 - `collate.h`、`hotkeys.h` 各有自己的头文件和源文件，`platform.h` 不包含它们，和 `folders.h` 一样。
 - 热键要在平台销毁和收事件时动手，照媒体键的办法：`LnvPlatform` 里放几个函数指针，第一次调用 `lnv_platform_hotkeys_set` 才填上，平台的代码不直接引用它。
@@ -505,9 +526,9 @@ LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *i
 | 排序 | Windows、Linux 全部；macOS 每周一次；Android 用连着的设备 | iOS |
 | 热键，共用部分 | 参数检查、上限、换表时保留和删除、内存不足、销毁平台 | |
 | 热键，Windows | 同一个组合注册两次得到 `ALREADY_EXISTS`；给自己的窗口投递 `WM_HOTKEY` 得到事件。只在 CI 上跑，要设环境变量才开，免得占用开发者的键 | 在别的程序里真的按；对方以管理员身份运行时 |
-| 热键，X11 | Xvfb 里全部：第二个连接占住键，用 XTest 按键，开着数字锁 | |
+| 热键，X11 | Xvfb 里全部：第二个连接占住键，用 XTest 按键，开着数字锁，换键盘布局，按住不放，没有窗口时。只在 `LNV_TEST_HOTKEYS=1` 时跑 | |
 | 热键，portal | `dbus-run-session` 里一个假的 portal：同意、拒绝、只同意一部分、不回答、中途退出、超长和类型不对的回答 | GNOME、KDE、Hyprland 的对话框 |
-| 热键，macOS | 注册和注销 | 按键、冲突、只带 Option 的组合 |
+| 热键，macOS | 注册和注销；自己造一个热键事件送给处理函数 | 按键、冲突、只带 Option 的组合 |
 | 托盘点击 | 直接调用我们的 SDL 回调：规则、次数、销毁时删事件；Linux 用假的宿主发 `Activate`、`ContextMenu` | 每个桌面各点一遍 |
 
 排序的用例不写死整串次序（各系统不同），只查大家都该满足的：“李”在“张”前，“第2集”在“第10集”前，`compare` 和 `sort` 一致，结果是全序（随机字符串三个一组检查传递），多线程同时用（TSan）。CI 的 Linux 任务加一行 `locale-gen zh_CN.UTF-8`，另有一例在没有语言数据时退回自然排序。
@@ -515,14 +536,14 @@ LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *i
 两个小的 fuzz 目标：
 
 - 桌面在 D-Bus 上的回答是不可信输入。字节由 libdbus 拆，取出来的名字和文字交给一个不碰系统的函数整理（对上我们的表、截断、超过 64 条的丢掉），对它做 fuzz。
-- 排序里自己处理文字的部分：语言标签换成系统的名字，按字符边界截断，给数字加位数。
+- 排序里自己处理文字的部分：语言标签换成系统的名字，按字符边界截断，给数字加位数，以及 `compare` 和 `sort` 对任意字符串一致（`fuzz_collate`）。
 
 ## 11. 实现顺序
 
 | PR | 内容 | 完成标准 | 依赖 |
 |---|---|---|---|
-| 1 | 按语言排序：`collate.h`，五个平台 | §10 的用例；`qt6.md` 更新；macOS 写 `implemented (untested on macOS)` | 无 |
-| 2 | `app_id` 字段；X11 事件钩子分给两家；全局热键的共用部分、Windows、X11、macOS | CI 全绿；负责人在 Windows 上按一次 | 无 |
+| 1（已写） | 按语言排序：`collate.h`，五个平台 | §10 的用例；`qt6.md` 更新；macOS 写 `implemented (untested on macOS)` | 无 |
+| 2（已写，和 1 合成一个 PR） | `app_id` 字段；X11 事件钩子分给两家；全局热键的共用部分、Windows、X11、macOS | CI 全绿；负责人在 Windows 上按一次 | 无 |
 | 3 | `KI-1096`；D-Bus 第 3 个客户和 `Registry.Register`；portal | 假 portal 的用例全过；一个真桌面上试过再标 `done` | 2 |
 | 4 | 升级 SDL 到 3.6.0 | 单独的 PR，按 `docs/architecture/14-dependencies.md`；现有托盘的用例照过；Linux 的 `caps_ex.tray` 换含义 | SDL 发布正式版 |
 | 5 | 托盘点击 | §10 的用例；三个系统的真机清单 | 4 |
@@ -560,7 +581,8 @@ LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *i
 5. Android、iOS 没有普通应用可用的全局热键（没有找到官方的明确说法）。
 6. §6.2 第 3 条和 §6.3 第 3 条：滚动错位的程度；子窗口在翻转模型的交换链上能不能正常显示。
 7. musl 的 `strcoll`；桌面发行版默认生成哪些语言，Flatpak 里有哪些。
-8. 体积（§8）全部是估计。
+8. macOS、Android 上的体积。
+9. X11 上只有一个屏幕时测过；几个屏幕（`:0.0`、`:0.1`）没有测。
 
 ### 12.4 要在真机上测的
 

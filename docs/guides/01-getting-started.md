@@ -321,3 +321,66 @@ lnv_strbuf_destroy(&path);
 - 桌面、下载、音乐可能没有（`LNV_ERR_NOT_FOUND`，Linux 上用户可以关掉）；Android 上是 `LNV_ERR_UNSUPPORTED`，用文件选择框。
 - `lnv_move_to_trash` 从不直接删除。返回错误时文件还在原处。`LNV_ERR_UNSUPPORTED` 表示这个文件没有回收站可放：网络盘、比回收站还大的文件、用户关掉了回收站、Flatpak 和 Snap 里的应用（`KI-2056`）、Android 和 iOS。先问用户，再决定要不要直接删除。
 - 它要等磁盘；整个文件夹也只是改个名字，通常很快。
+
+## 1.12 全局热键
+
+`lunivect/hotkeys.h`（在 `Lunivect::Platform` 里）注册别的程序在前台时也收得到的键。一次给出整张表；用户在设置里改了键，就给新的整张。
+
+```c
+#include "lunivect/hotkeys.h"
+
+LnvPlatform *platform = NULL;                   /* the one of your application */
+LnvHotkey keys[2] = {
+    {1u, 'r', LNV_MOD_CTRL | LNV_MOD_ALT, "toggle-recording", "Start or stop the recording"},
+    {2u, LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_F1 + 8u), 0u, "marker", "Set a marker"},   /* F9 */
+};
+LnvEvent ev;
+uint32_t i;
+LnvResult r = lnv_platform_hotkeys_set(platform, keys, 2u);
+for (i = 0u; r == LNV_OK && i < 2u; ++i) {
+    LnvHotkeyState state = lnv_hotkey_state_default();
+    if (lnv_platform_hotkey_state(platform, keys[i].id, &state) != LNV_OK) continue;
+    if (state.result == LNV_ERR_ALREADY_EXISTS) printf("%s: another program uses this key\n", keys[i].description);
+    else if (state.result != LNV_OK) printf("%s: this key does not work here\n", keys[i].description);
+}
+while (r == LNV_OK && lnv_platform_poll_event(platform, &ev)) {
+    if (ev.type == LNV_EVENT_HOTKEY && ev.u.hotkey.id == 1u) puts("toggle the recording");
+    if (ev.type == LNV_EVENT_HOTKEYS_CHANGED) puts("ask lnv_platform_hotkey_state again");
+}
+```
+
+- 返回 `LNV_OK` 只表示表收下了。每个热键能不能用要单独问，在设置里显示出来，让用户换一个。
+- 字母、数字、标点、空格、回车、退格之类要带 Ctrl、Alt 或 Super（macOS 上是 Command），不然用户就打不了字了；F1 到 F24、Print Screen、小键盘可以单独用。
+- 键是字符，不是位置：用户换了键盘布局，热键跟着字符走。
+- 不要写死，要让用户能改、能关。Windows 上 Ctrl+Alt 就是很多键盘的 AltGr，会挡住打字；F12 留给调试器。
+- 支持 Windows、macOS、X11。**Wayland 会话里还没有做**，每个热键的状态是 `LNV_ERR_UNSUPPORTED`；Android、iOS 上 `lnv_platform_hotkeys_set` 返回这个错误（清空除外）。
+- 播放、暂停这些媒体键不用注册，见 `lunivect/media_controls.h`。
+
+## 1.13 按语言排序
+
+`lnv_str_cmp_natural`（§1.7）按码位排，“李”和“张”谁在前没有道理。给用户看的列表用 `lunivect/collate.h`（在 `Lunivect::Platform` 里）：中文按拼音，德语的 ä 挨着 a，数字按大小。
+
+```c
+#include "lunivect/collate.h"
+
+LnvStr names[4] = {LNV_STR("\xE5\xBC\xA0\xE4\xB8\x89"), LNV_STR("\xE6\x9D\x8E\xE5\x9B\x9B"),   /* Zhang San, Li Si */
+                   LNV_STR("\xE7\xAC\xAC" "10" "\xE9\x9B\x86"), LNV_STR("\xE7\xAC\xAC" "2" "\xE9\x9B\x86")};   /* episodes 10 and 2 */
+uint32_t order[4], i;
+LnvCollator *collator = NULL;
+LnvCollatorDesc desc = lnv_collator_desc_default();
+desc.language = "zh-CN";                        /* the language of your user interface; NULL: that of the system */
+desc.platform = NULL;                           /* the one of your application; only Android looks at it */
+if (lnv_collator_create(&desc, &collator) == LNV_OK) {
+    if (lnv_collator_sort(collator, names, 4u, order, NULL) == LNV_OK) {
+        for (i = 0u; i < 4u; ++i) printf("%s\n", names[order[i]].ptr);
+    }
+    if (lnv_collator_compare(collator, names[0], names[1]) > 0) puts("Zhang San comes after Li Si");
+    lnv_collator_destroy(collator);
+}
+```
+
+- 整个列表用 `lnv_collator_sort`，比一次次 `lnv_collator_compare` 快几倍。10 万个名字几十毫秒，放到后台线程（`lnv_job_*`）；一个 `LnvCollator` 可以给几个线程同时用。
+- 第四个参数给的是次序，第五个是名次：`rank[a] < rank[b]` 就是 `a` 在前。表格按列排序时先算好名次，比较函数里只比两个整数。
+- 次序是系统的，各系统、各版本不一样，多音字也只有一个读音（“重庆”按 zhong 排）。只用来显示，不要存进文件，也不要拿存下来的次序做二分查找。
+- Linux 上只有装了的语言才有。没有中文数据时按 `lnv_str_cmp_natural` 排，`lnv_collator_has_language` 返回假。
+- `language` 是 `NULL` 时，收到 `LNV_EVENT_LOCALE_CHANGED` 后重新建一个。
