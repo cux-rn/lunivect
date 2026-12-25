@@ -796,6 +796,7 @@ static void test_tree_levels(void)
     TR_MARK(&f, tr_lead(0u), 80.0f, 200.0f - tr_lead(0u), 0.0f);
     TR_PLACE(&f, 1.0f, 'd', 0.1f, "c:0<d"); /* the upper edge belongs to the row */
     TR_PLACE(&f, 1.0f, 'c', 0.9f, "c:0<d"); /* and so does what is below an open one */
+    TR_MARK(&f, tr_lead(3u), 60.0f, 200.0f - tr_lead(3u), 0.0f);
     tr_close(&f);
     /* Its next brother or sister is there: no other level. An inner one only goes as far out as what follows. */
     if (!tr_open(&f, "a(b(c d) e) f", "ab")) return; /* a b c d e f */

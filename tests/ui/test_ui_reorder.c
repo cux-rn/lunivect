@@ -3260,6 +3260,42 @@ static void test_control_in_a_row(void)
     }
 }
 
+/* What is in the page of a TabView is no tab, but belongs to the row that the TabView is in. */
+static void test_tab_view_in_a_row(void)
+{
+    int kind, pass;
+    for (kind = 0; kind < 2; ++kind) {
+        for (pass = 0; pass < 2; ++pass) {
+            RlUi f;
+            LnvNode cell, tabs, page = { 0u };
+            if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 0u)) return;
+            f.boxes = true;
+            LNV_CHECK_OK(rl_set_model(&f, NULL));
+            rl_model_init(&f.model, 7u, 0u);
+            LNV_CHECK_OK(rl_set_model(&f, &f.model.base));
+            rl_step(&f, 16);
+            cell = lnv_ui_hit_test(f.ui, rl_at(&f, 2u, 0.5f));
+            LNV_REQUIRE(cell.id != f.list.id);
+            tabs = rl_child(&f, LNV_WIDGET_TAB_VIEW, lnv_rect(0.0f, -36.0f, 60.0f, 60.0f)); /* only the page is in the row */
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, tabs, LNV_PROP_CAN_REORDER, pass == 1));
+            LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &page));
+            LNV_CHECK_OK(lnv_node_append(f.ui, tabs, page));
+            LNV_CHECK_OK(lnv_node_detach(f.ui, tabs));
+            LNV_CHECK_OK(lnv_node_append(f.ui, cell, tabs));
+            rl_step(&f, 16);
+            LNV_CHECK(lnv_ui_hit_test(f.ui, rl_at(&f, 2u, 0.5f)).id == page.id);
+            f.len = 0u;
+            rl_lift(&f, 2u);
+            LNV_CHECK(rl_dragging(&f));
+            RL_EXPECT(&f, "prepare(2) over(3 new move '' 2)");
+            rl_to(&f, rl_at(&f, 5u, 0.8f));
+            rl_up(&f, rl_at(&f, 5u, 0.8f));
+            RL_ORDER(&f, "0 1 3 4 5 2 6");
+            rl_close(&f);
+        }
+    }
+}
+
 /* A report that cannot be true says nothing about the rows, so these are looked for by their keys. */
 static void test_reports_that_do_not_fit(void)
 {
@@ -5873,6 +5909,7 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.two_fingers", test_two_fingers},
     {"ui.reorder.list_in_a_row", test_list_in_a_row},
     {"ui.reorder.control_in_a_row", test_control_in_a_row},
+    {"ui.reorder.tab_view_in_a_row", test_tab_view_in_a_row},
     {"ui.reorder.reports_that_do_not_fit", test_reports_that_do_not_fit},
     {"ui.reorder.model_never_rests", test_model_never_rests},
     {"ui.reorder.row_goes_while_it_is_lifted", test_row_goes_while_it_is_lifted},
