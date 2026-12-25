@@ -379,7 +379,7 @@ static bool lnv_wfont_is_seen_(const LnvUi *ui, LnvNode node)
 static bool lnv_wfont_has_row_(const LnvUiFontPickerState_ *st, uint32_t item, bool seen)
 {
     size_t i;
-    for (i = 0u; i < st->rows.count; ++i) {
+    for (i = 0u; i < st->rows.count && item != LNV_WFONT_NONE_; ++i) {
         const LnvWfontRow_ *row = *LNV_VEC_AT(&st->rows, LnvWfontRow_ *, i);
         if (row->item == item && lnv_ui_get_node_(st->ui, row->node) != NULL && (!seen || lnv_wfont_is_seen_(st->ui, row->node))) return true;
     }

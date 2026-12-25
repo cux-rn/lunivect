@@ -563,6 +563,12 @@ static void fp_run_previews(bool threads)
     lnv_tracking_allocator_stats(&f.ui.tr, &st);
     after = st.live_count;
     LNV_CHECK(after < before);
+    for (i = 0u; i < 40u; ++i) {   /* and nothing is added every time */
+        pk_key(&f.ui, i % 2u == 0u ? LNV_KEY_DOWN : LNV_KEY_ESCAPE, i % 2u == 0u ? LNV_MOD_ALT : 0u);
+        if (i % 2u == 0u) fp_wait(&f);
+    }
+    lnv_tracking_allocator_stats(&f.ui.tr, &st);
+    LNV_CHECK(st.live_count <= after + 2u);
 
     /* The list has rows below what can be seen of it, but does not read fonts for them. */
     LNV_CHECK_OK(lnv_node_set_length(ui, f.ui.node, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(80.0f)));
