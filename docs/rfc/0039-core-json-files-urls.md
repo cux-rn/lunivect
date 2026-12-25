@@ -1394,7 +1394,7 @@ lnv_strbuf_destroy(&path);
 - `app_id` 只收 `LnvSingleInstanceDesc` 收的那些字符，每个系统都一样：在 Linux 上能用的名字换到 Windows 上不会失败。`LnvAppDesc` 里没有这个字段，本文原来写错了。
 - 任务书没有列的 `HOME`、`MUSIC`、`PICTURES`、`VIDEOS`、`PROGRAM`：前四个每个系统只多一行表；`PROGRAM` 是应用找自己资源文件的起点，现在每个应用都要自己写三份。
 - `lnv_platform_android_app_data_dir` 保留，这里调用它。
-- 表里各项都没有用小程序测过，实现时先写测试；iOS 随 `T7-IOS-01` 验证。
+- Windows 上和老接口 `SHGetFolderPathW`、`GetTempPathW` 的结果对照过，Linux 上用临时的环境变量和 `user-dirs.dirs` 测过。macOS 没有测试；iOS 随 `T7-IOS-01` 验证。
 
 ### 8.2 回收站
 
@@ -1438,11 +1438,11 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 
   `FOF_WANTNUKEWARNING` 会弹对话框，不能用。代价：资源管理器里不能用 Ctrl+Z 撤销，用户要从回收站还原。
 
-  用户设了“不将文件移到回收站”时 `RecycleItem` 怎样做，没有核实，预计是 `COPYENGINE_E_RECYCLE_FORCE_NUKE`。按最坏的情况写：动手前先查这个卷的设置（注册表 `Explorer\BitBucket\Volume\{卷}` 的 `NukeOnDelete`，策略 `NoRecycleFiles`），设了就返回 `LNV_ERR_UNSUPPORTED`。有一个用例真的改这项设置，只在 GitHub 的 CI 机器上跑。
+  用户设了“不将文件移到回收站”时 `RecycleItem` 怎样做，没有核实，预计是 `COPYENGINE_E_RECYCLE_FORCE_NUKE`。按最坏的情况写：动手前先查这个卷的设置（注册表 `Explorer\BitBucket\Volume\{卷}` 的 `NukeOnDelete`，策略 `NoRecycleFiles`），设了就返回 `LNV_ERR_UNSUPPORTED`；查不出是哪个卷时（网络盘）也这样。有一个用例真的改这项设置，只在 GitHub 的 CI 机器上跑。
 
   外壳把 `d.`、`d `（末尾是空格）当成 `d`，会移走另一个文件；所以先用 §4.3 的文件号核对外壳找到的是不是同一个，不是就返回 `LNV_ERR_UNSUPPORTED`。
-- **macOS**：[`NSFileManager trashItemAtURL:`](https://developer.apple.com/documentation/foundation/filemanager/trashitem(at:resultingitemurl:))，没有在 macOS 上测试。
-- **Linux**：[freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)：先独占新建 `.trashinfo`，再改名移入；别的卷用该卷顶层的 `.Trash/$uid`（检查不是链接、有粘滞位）或 `.Trash-$uid`，都不行就返回 `LNV_ERR_UNSUPPORTED`，不跨卷复制。改名不成就删掉 `.trashinfo`。突然断电可能丢掉刚写的 `.trashinfo`，文件仍在回收站的 `files` 里，所以不为它落盘。规范里的 `directorysizes` 是可有可无的缓存，不写。
+- **macOS**：[`NSFileManager trashItemAtURL:`](https://developer.apple.com/documentation/foundation/filemanager/trashitem(at:resultingitemurl:))，用 C 调 Objective-C 运行时，没有在 macOS 上测试。iOS 不调用它，返回 `LNV_ERR_UNSUPPORTED`。
+- **Linux**：[freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)：先独占新建 `.trashinfo`，再改名移入。和家目录在同一个卷上的文件用 `$XDG_DATA_HOME/Trash`；它用不了（比如没有写权限）就返回 `LNV_ERR_UNSUPPORTED`，不改去根目录建一个。别的卷用该卷顶层的 `.Trash/$uid`（检查不是链接、有粘滞位）或 `.Trash-$uid`，都不行就返回 `LNV_ERR_UNSUPPORTED`，不跨卷复制。改名不成就删掉 `.trashinfo`。突然断电可能丢掉刚写的 `.trashinfo`，文件仍在回收站的 `files` 里，所以不为它落盘。规范里的 `directorysizes` 是可有可无的缓存，不写。
 - **Flatpak 和 Snap**（有 `/.flatpak-info`，或设了环境变量 `SNAP`）：返回 `LNV_ERR_UNSUPPORTED`。沙箱的 `XDG_DATA_HOME` 是应用私有的，文件会进到用户看不见的回收站。要改走桌面门户（`org.freedesktop.portal.Trash`），见 KI-2056。
 
 ## 9. 错误码与上限
@@ -1518,8 +1518,8 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | 路径字符串、自然排序 | 3 KB | 实测 4.7 KB（路径 4.3，排序 0.4）。Windows 的各种路径形式（§5.1 的表）占 1.3 KB，参数检查的文字和调用占 0.3 KB，定预算时都没有算进去 |
 | URL | 5 KB | 拖放改用它之后减少约 0.7 KB。实测见下表 |
 | MIME | 1.5 KB + 表 3 KB | 表超过 3 KB 就要删条目 |
-| 常用文件夹 | 2.5 KB | |
-| 回收站 | 3 KB | |
+| 常用文件夹 | 2.5 KB | 实测见下表 |
+| 回收站 | 3 KB | 实测见下表 |
 | **全部都用** | **41 KB** | |
 
 已实现部分的实测（全部函数都引用时，链接后的代码加只读数据，不含异常展开表）：
@@ -1537,6 +1537,8 @@ LNV_API LnvResult lnv_move_to_trash(const char *path);
 | URL | 5 KB | 6.3 KB | 超 1.3 KB：`file:` 和本地路径互转 1.6 KB（Windows 的盘符、共享、localhost），定预算时少算了；参数检查的文字 0.3 KB。只用 `lnv_url_parse` 的程序是 2.0 KB。另外用到路径化简 2.7 KB（算在“路径字符串”里） |
 | 只用拖放列表的程序，净增 | −0.7 KB | +0.2 KB | 拖放自己的代码少了 0.3 KB，共用的编码和字符表是 0.5 KB。两样都用的程序少 0.3 KB。前缀和解码仍是它自己的（§6.4），所以没有少那么多 |
 | MIME | 1.5 KB + 表 3 KB | 2.5 KB + 表 2.2 KB | 合计超 0.2 KB。代码主要是读 MP4 的品牌、ZIP 里的 `mimetype`、RIFF、Ogg、EBML 的第二层 |
+| 常用文件夹 | 2.5 KB | 1.4 KB | 另外用到路径化简等，程序共增 2.2 KB |
+| 回收站 | 3 KB | 2.9 KB | 查“不移到回收站”的设置占 1.1 KB。还没有用过线程的程序另加 1.6 KB |
 
 每个 PR 附 `Perf and size report` 的增量，超出预算要说明原因。第一个 PR 加一项检查：最小程序的链接映射里不能出现这些新函数。
 

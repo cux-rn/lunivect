@@ -219,34 +219,35 @@ static void test_names(void)
     }
     LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows)));
     /* The longest name: the text needs ten more bytes. Cut between two characters, and not in the ending. */
-    for (k = 0; k < 6; ++k) {
+    for (k = 0; k < 8; ++k) {
+        const size_t stem = k < 6 ? 251u : k == 6 ? 246u : 242u;
         memset(name, 'n', sizeof(name));
-        for (i = (size_t)(k % 3); i + 3u <= 251u; i += 3u) memcpy(name + i, "\xE4\xB8\xAD", 3u);
-        memcpy(name + 251u, ".txt", 5u);
+        for (i = (size_t)(k % 3); i + 3u <= stem; i += 3u) memcpy(name + i, "\xE4\xB8\xAD", 3u);
+        memcpy(name + stem, ".txt", 5u);
         (void)snprintf(path, sizeof(path), "work/%s", name);
         LNV_CHECK(files_put(tr_in(path), "long"));
         LNV_CHECK_OK(faulty_trash(tr_in(path)));
         LNV_CHECK(!files_exists(tr_in(path)));
     }
-    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 6));
+    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 8));
     LNV_CHECK_OK(lnv_dir_open(NULL, tr_in(TR_HOME "/files"), 0u, &dir));
     while (lnv_dir_next(dir, &entry) == LNV_OK && entry.name != NULL) {
         ++listed;
         if (entry.name_len >= 240u && entry.name_len <= 245u && strcmp(entry.name + entry.name_len - 4u, ".txt") == 0) ++as_long;
     }
-    LNV_CHECK(lnv_dir_skipped(dir) == 0u && listed == 2 * (int)LNV_ARRAY_COUNT(rows) + 6 && as_long == 6);     /* skipped: not UTF-8 any more */
+    LNV_CHECK(lnv_dir_skipped(dir) == 0u && listed == 2 * (int)LNV_ARRAY_COUNT(rows) + 8 && as_long == 8);     /* skipped: not UTF-8 any more */
     lnv_dir_close(dir);
     /* The same name very often. */
     for (k = 0; k < 110; ++k) {
         LNV_CHECK(files_put(tr_in("work/same.txt"), "same"));
         LNV_CHECK_OK(faulty_trash(tr_in("work/same.txt")));
     }
-    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 116) && files_exists(tr_at(TR_HOME, "files", "same.20.txt", "")));
+    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 118) && files_exists(tr_at(TR_HOME, "files", "same.20.txt", "")));
     /* Where names can only be shorter. */
     trash_faults.short_names = 143u;
     LNV_CHECK(files_put(tr_in(path), "long"));
     LNV_CHECK_OK(faulty_trash(tr_in(path)));
-    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 117));
+    LNV_CHECK(tr_holds(TR_HOME, 2 * (int)LNV_ARRAY_COUNT(rows) + 119));
     trash_faults.short_names = 20u;
     LNV_CHECK(files_put(tr_in(path), "long"));
     LNV_CHECK_EQ_INT(faulty_trash(tr_in(path)), LNV_ERR_UNSUPPORTED);

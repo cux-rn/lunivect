@@ -19,7 +19,7 @@ bool lnv_platform_is_app_id_(const char *app_id, size_t *out_len);
 /*
  * The value of XDG_<name>_DIR in the text of user-dirs.dirs, by the rules of xdg-user-dir-lookup.c: "$HOME/..." or "/..." in
  * quotes, '\' in front of a character stands for that character, the last line that is right counts. LNV_ERR_NOT_FOUND if there
- * is none, or if it is `home` itself, which means that the user wants no such folder. (folders.c)
+ * is none; LNV_OK and "" if it is `home` itself, which means that the user wants no such folder. (folders.c)
  */
 LnvResult lnv_user_dir_(LnvStr text, const char *name, LnvStr home, LnvStrBuf *out);
 #endif

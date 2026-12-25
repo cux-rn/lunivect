@@ -155,12 +155,10 @@ LnvResult lnv_user_dir_(LnvStr text, const char *name, LnvStr home, LnvStrBuf *o
             r = lnv_strbuf_append_char(out, line.ptr[at]);
         }
     }
-    if (r == LNV_OK) {
-        for (len = out->len; len > 0u && lnv_strbuf_cstr(out)[len - 1u] == '/'; --len) {}
-        while (home.len > 0u && home.ptr[home.len - 1u] == '/') --home.len;
-        if (out->len == 0u || (len == home.len && memcmp(lnv_strbuf_cstr(out), home.ptr, len) == 0)) r = LNV_ERR_NOT_FOUND;
-    }
-    if (r != LNV_OK) lnv_strbuf_clear(out);
+    if (r == LNV_OK && out->len == 0u) return LNV_ERR_NOT_FOUND;
+    for (len = out->len; len > 0u && lnv_strbuf_cstr(out)[len - 1u] == '/'; --len) {}
+    while (home.len > 0u && home.ptr[home.len - 1u] == '/') --home.len;
+    if (r != LNV_OK || (len == home.len && memcmp(lnv_strbuf_cstr(out), home.ptr, len) == 0)) lnv_strbuf_clear(out);
     return r;
 }
 
@@ -181,7 +179,7 @@ static LnvResult folder_of_user_(LnvFolder folder, LnvStrBuf *out)
         const LnvStr text = lnv_str_make((const char *)data, size);
         r = lnv_user_dir_(text, names[folder - LNV_FOLDER_DESKTOP], home, out);
         lnv_free(out->allocator, data, size + 1u, 1u);
-        return r;
+        if (r != LNV_ERR_NOT_FOUND) return r == LNV_OK && out->len == 0u ? LNV_ERR_NOT_FOUND : r;
     }
     lnv_strbuf_clear(out);
     return folder == LNV_FOLDER_DESKTOP ? folder_in_home_("/Desktop", out) : LNV_ERR_NOT_FOUND;

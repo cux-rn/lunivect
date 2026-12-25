@@ -327,8 +327,9 @@ static void test_user_dirs_text(void)
         {"XDG_MUSIC_DIR=\"$HOME/a\nXDG_VIDEOS_DIR=\"/v\"\n", "/home/u/a"}, {"XDG_MUSIC_DIR=\"$HOME/a\\\nb\"\n", "/home/u/a\\"},
         {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"/b\"\n", "/b"}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"b\"\n", "/a"},
         {"XDG_MUSICS_DIR=\"/a\"\nXDG_MUSI_DIR=\"/b\"\nXDG_MUSIC_DIRS=\"/c\"\nMUSIC_DIR=\"/d\"\nxdg_music_dir=\"/e\"\nexport XDG_MUSIC_DIR=\"/f\"\n", NULL},
-        {"XDG_MUSIC_DIR=\"$HOME/\"\n", NULL}, {"XDG_MUSIC_DIR=\"$HOME\"\n", NULL}, {"XDG_MUSIC_DIR=\"/home/u\"\n", NULL}, {"XDG_MUSIC_DIR=\"/home/u/\"\n", NULL},
-        {"XDG_MUSIC_DIR=\"$HOME//\"\n", NULL}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"$HOME/\"\n", NULL}, {"XDG_MUSIC_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"/a\"\n", "/a"},
+        /* "": the home itself, so the user wants none. */
+        {"XDG_MUSIC_DIR=\"$HOME/\"\n", ""}, {"XDG_MUSIC_DIR=\"$HOME\"\n", NULL}, {"XDG_MUSIC_DIR=\"/home/u\"\n", ""}, {"XDG_MUSIC_DIR=\"/home/u/\"\n", ""},
+        {"XDG_MUSIC_DIR=\"$HOME//\"\n", ""}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"$HOME/\"\n", ""}, {"XDG_MUSIC_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"/a\"\n", "/a"},
         {"XDG_MUSIC_DIR=\"/home/user\"\n", "/home/user"}, {"XDG_MUSIC_DIR=\"/\"\n", "/"}, {"XDG_MUSIC_DIR=\"$HOME/a\"\r\n", "/home/u/a"}};
     LnvStrBuf out;
     size_t i;
@@ -341,15 +342,17 @@ static void test_user_dirs_text(void)
         memcpy(copy, rows[i].text, len);
         r = lnv_user_dir_(lnv_str_make(copy, len), "MUSIC", LNV_STR("/home/u"), &out);
         if (r != (rows[i].path != NULL ? LNV_OK : LNV_ERR_NOT_FOUND) || !dir_is(&out, rows[i].path != NULL ? rows[i].path : "")) {
-            lnv_test_failf(__FILE__, __LINE__, "row %u: %s, %s", (unsigned)i, lnv_result_name(r), lnv_strbuf_cstr(&out));
+            lnv_test_failf(__FILE__, __LINE__, "line %u: %s, %s", (unsigned)i, lnv_result_name(r), lnv_strbuf_cstr(&out));
         }
         free(copy);
     }
     /* A home that ends with '/', and the root as home. */
     LNV_CHECK_OK(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME/x\""), "A", LNV_STR("/home/u/"), &out));
     LNV_CHECK(dir_is(&out, "/home/u//x") || dir_is(&out, "/home/u/x"));
-    LNV_CHECK_EQ_INT(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME/\""), "A", LNV_STR("/home/u/"), &out), LNV_ERR_NOT_FOUND);
-    LNV_CHECK_EQ_INT(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME/\""), "A", LNV_STR("/"), &out), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME/\""), "A", LNV_STR("/home/u/"), &out));
+    LNV_CHECK(dir_is(&out, ""));
+    LNV_CHECK_OK(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME/\""), "A", LNV_STR("/"), &out));
+    LNV_CHECK(dir_is(&out, ""));
     lnv_strbuf_destroy(&out);
 }
 
@@ -397,6 +400,13 @@ static void test_user_dirs(void)
     /* The user wants no desktop: that is not the same as not having said it. */
     LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), "XDG_DESKTOP_DIR=\"$HOME/\"\n"));
     LNV_CHECK_EQ_INT(lnv_folder_path(NULL, LNV_FOLDER_DESKTOP, NULL, &out), LNV_ERR_NOT_FOUND);
+    for (place = 0; place < 2; ++place) {
+        LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), place == 0 ? "" : "XDG_MUSIC_DIR=\"$HOME/a\"\n"));
+        LNV_CHECK_OK(lnv_folder_path(NULL, LNV_FOLDER_DESKTOP, NULL, &out));
+        LNV_CHECK(dir_is(&out, files_in(&f, "Desktop")));
+        LNV_CHECK_EQ_INT(lnv_folder_path(NULL, LNV_FOLDER_VIDEOS, NULL, &out), LNV_ERR_NOT_FOUND);
+        dir_check_no_memory(LNV_FOLDER_DESKTOP);
+    }
     LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), "XDG_MUSIC_DIR=\"/a\xFF\"\n"));
     LNV_CHECK_EQ_INT(lnv_folder_path(NULL, LNV_FOLDER_MUSIC, NULL, &out), LNV_ERR_INVALID_DATA);
     LNV_CHECK(dir_is(&out, ""));

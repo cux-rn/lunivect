@@ -4,7 +4,7 @@
  *
  * Input: one byte that selects the home, then the text of the file. Invariants checked (abort on violation):
  *   - nothing behind the text is read (it is a block of its own; the sanitizer watches);
- *   - an answer is an absolute path without a line end, and not the home; without one the result is empty;
+ *   - an answer is an absolute path without a line end; it is empty if the line says the home, and if there is none;
  *   - it is what a second reader finds, which goes through each line character by character, as xdg-user-dir-lookup.c does.
  */
 #include "folders_internal.h"
@@ -94,7 +94,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     for (len = n; len > 0u && expected[len - 1u] == '/'; --len) {}
     for (home_len = strlen(home); home_len > 0u && home[home_len - 1u] == '/'; --home_len) {}
     if (n == 0u || (len == home_len && memcmp(expected, home, len) == 0)) {
-        ENSURE(r == LNV_ERR_NOT_FOUND && out.len == 0u);
+        ENSURE(r == (n == 0u ? LNV_ERR_NOT_FOUND : LNV_OK) && out.len == 0u);
     } else {
         ENSURE(r == LNV_OK && out.len == n && memcmp(out.data, expected, n) == 0 && out.data[0] == '/' && memchr(out.data, '\n', n) == NULL);
     }
