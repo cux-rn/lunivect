@@ -232,8 +232,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FILTER 161u /* Filters · Node */
 #define LNV_PROP_DROP_ACTIONS 162u /* Flags · Control */
 #define LNV_PROP_DROP_TYPES 163u /* String · Control */
-#define LNV_PROP_CAN_REORDER 164u /* Bool · ListView, TableView */
-#define LNV_PROP_DROP_PLACES 165u /* Enum · ListView, TableView */
+#define LNV_PROP_CAN_REORDER 164u /* Bool · ListView, TabView, TableView, TreeView */
+#define LNV_PROP_DROP_PLACES 165u /* Enum · ListView, TableView, TreeView */
 #define LNV_PROP_DATE 166u /* String · Calendar */
 #define LNV_PROP_FIRST_DAY_OF_WEEK 167u /* Enum · Calendar, DateTimePicker */
 #define LNV_PROP_MAX_DATE 168u /* String · Calendar */

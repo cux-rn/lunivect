@@ -38,9 +38,11 @@ typedef struct LnvListRange {
 } LnvListRange;
 
 /**
- * The rows that are dragged. A list fills `ranges` (ascending, not touching), a tree fills `ids` (without items whose
- * parent is dragged too). The rows have the numbers that they have in the model when the event begins; if a handler changes
- * the model, controls around it still get these. Borrowed for the duration of the event or callback.
+ * The rows that are dragged. A list fills `ranges` (ascending, not touching), a TabView too: the one tab, whose number is the
+ * child index of its page. A tree fills `ids`, from top to bottom and without nodes that are below another one of them: a node
+ * goes with everything below it. The rows have the numbers that they have in the model when the event begins; if a handler
+ * changes the model, controls around it still get these. In onDragFinish of a tree they are the nodes that were dropped, also if
+ * they are in a closed node or not in the tree any more. Borrowed for the duration of the event or callback.
  * @stability experimental
  */
 struct LnvDragItems {
@@ -163,8 +165,10 @@ typedef uint32_t LnvDropWhere;
 /** @stability experimental */
 struct LnvDropPlace {
     LnvDropWhere where;
-    uint32_t index;                        /* row; in a tree the position among the children of `parent` */
-    uint64_t key;                          /* key or id of that row; 0 when there is none */
+    uint32_t index;                        /* row, or tab; in a tree the position among the children of `parent`, before anything
+                                            * is moved: also with LNV_DROP_ON, where it goes below `key` and not to that position */
+    uint64_t key;                          /* key or id of that row, which can be one of those that are dragged; 0 when there
+                                            * is none, and in a TabView */
     uint64_t parent;                       /* in a tree the id of the parent, LNV_TREE_ROOT_ID at the top level */
 };
 
@@ -256,9 +260,12 @@ LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t co
  * Move the selected rows by `steps` places (negative: up), exactly as a drop would: the list gets onDragOver and onDrop. For
  * buttons and menu items "move up / move down", which users who cannot drag need. In a list with selectionMode "none" it
  * moves the row that has the focus. Rows that are not next to each other come together first. Afterwards the rows are in view.
+ * In a TreeView the nodes move among their siblings, with everything below them; those of different parents come together
+ * first, where the first one is, or the last one if they go down. In a TabView it is the tab of the page in view.
  * @thread owner-thread
- * @return LNV_OK (also at the end, where nothing moves, and without a row to move), LNV_ERR_INVALID_ARGUMENT,
- *         LNV_ERR_STALE_HANDLE (also if the application destroyed `list` in something that this called),
+ * @return LNV_OK (also at the end, where nothing moves, and without a row to move), LNV_ERR_INVALID_ARGUMENT (also for a class
+ *         that is derived from one of these controls: canReorder does nothing there), LNV_ERR_STALE_HANDLE (also if the
+ *         application destroyed `list` in something that this called),
  *         LNV_ERR_PRECONDITION (canReorder is off, drag and drop is not enabled, or the UI can only be read now),
  *         LNV_ERR_BUSY (a drag is running, or the list has not taken in a change of its model yet: called from a delegate or a
  *         model), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.

@@ -96,9 +96,9 @@
 | `QLineEdit` / `QTextEdit` / `QPlainTextEdit` | 单行输入与多行文本编辑（支持撤销与换行） | implemented | `LNV_WIDGET_TEXT_FIELD`, `LNV_WIDGET_TEXT_AREA` | 代码高亮/行号槽见 `T5-EXT-01`（`CodeEditor`） |
 | `QComboBox` / `QSpinBox` / `QSlider` / `QProgressBar` | 下拉选择、数字步进框、滑块与进度条 | implemented | `LNV_WIDGET_COMBO_BOX`, `LNV_WIDGET_SPIN_BOX`, `LNV_WIDGET_SLIDER`, `LNV_WIDGET_PROGRESS_BAR` | `ComboBox` 支持筛选与编辑 |
 | `QTextBrowser` | 只读富文本展示与链接点击 | implemented | `LNV_WIDGET_RICH_TEXT`, `lnv_rich_text_set_link_callback` | 链接暴露 `LNV_ROLE_LINK` 虚拟子项 |
-| `QListView` / `QTreeView` / `QTableView` | 虚拟化列表、十万节点树与百万行表格 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW` | 支持异步排序与多选；列表和表格可以拖动、按 Alt+方向键换位置（`canReorder`，RFC-0040 §5），树还不能 |
+| `QListView` / `QTreeView` / `QTableView` | 虚拟化列表、十万节点树与百万行表格 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW` | 支持异步排序与多选；列表、表格和树可以拖动、按 Alt+方向键换位置（`canReorder`，RFC-0040 §5），树里还能放进一项 |
 | `QPropertyBrowser`（属性编辑面板） | 分类折叠属性表与内联编辑器 | implemented | `LNV_WIDGET_PROPERTY_GRID`, `LnvPropertySource` | 含悬停全文与描述区 |
-| `QScrollArea` / `QSplitter` / `QTabWidget` | 滚动容器、分隔视图与选项卡 | implemented | `LNV_WIDGET_SCROLL_VIEW`, `LNV_WIDGET_SPLIT_VIEW`, `LNV_WIDGET_TAB_VIEW` | 未保存标记/固定/MRU 见 `T5-WB-06` |
+| `QScrollArea` / `QSplitter` / `QTabWidget` | 滚动容器、分隔视图与选项卡 | implemented | `LNV_WIDGET_SCROLL_VIEW`, `LNV_WIDGET_SPLIT_VIEW`, `LNV_WIDGET_TAB_VIEW` | 标签可以拖动、按 Alt+方向键换位置（`canReorder`，`QTabBar::movable`，RFC-0040 §5）；未保存标记/固定/MRU 见 `T5-WB-06` |
 | `QDockWidget` / 停靠布局系统 | 多面板停靠、拆分、浮动窗与布局 JSON 持久化 | implemented | `LNV_WIDGET_DOCK_SPACE`, `lnv_dock_space_float_panel`, `lnv_dock_space_save_layout` | 支持跨屏 DPI 与原子回滚 |
 | `QDialog` / `QMenu` / `QToolTip` / Toast | 模态对话框、弹出/右键菜单、提示与轻通知 | implemented | `LNV_WIDGET_DIALOG`, `LNV_WIDGET_MENU`, `LNV_WIDGET_MENU_ITEM`, `LNV_WIDGET_TOOLTIP`, `LNV_WIDGET_TOAST` | — |
 | `QMenuBar` / `QToolBar` / `QStatusBar` / `QAction` | 工作台菜单栏、工具栏、状态栏与统一命令源 | planned | `T5-WB-01`, `T5-WB-02`, `T5-WB-03` | `RFC-0028` 已定案；macOS 自动桥接 `NSMenu` |
