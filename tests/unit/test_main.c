@@ -13,6 +13,7 @@ LNV_DECLARE_SUITE(text)
 LNV_DECLARE_SUITE(math)
 LNV_DECLARE_SUITE(thread)
 LNV_DECLARE_SUITE(time)
+LNV_DECLARE_SUITE(date)
 LNV_DECLARE_SUITE(fs)
 LNV_DECLARE_SUITE(pak)
 LNV_DECLARE_SUITE(context)
@@ -33,7 +34,7 @@ LNV_DECLARE_SUITE(transfer)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(base),    LNV_SUITE_REF(alloc), LNV_SUITE_REF(memory), LNV_SUITE_REF(containers),
-    LNV_SUITE_REF(text),    LNV_SUITE_REF(math),  LNV_SUITE_REF(thread), LNV_SUITE_REF(time),
+    LNV_SUITE_REF(text),    LNV_SUITE_REF(math),  LNV_SUITE_REF(thread), LNV_SUITE_REF(time), LNV_SUITE_REF(date),
     LNV_SUITE_REF(fs),      LNV_SUITE_REF(pak),   LNV_SUITE_REF(context), LNV_SUITE_REF(job),
     LNV_SUITE_REF(logring), LNV_SUITE_REF(diag), LNV_SUITE_REF(undo), LNV_SUITE_REF(settings), LNV_SUITE_REF(fx01), LNV_SUITE_REF(path_ops),
     LNV_SUITE_REF(json),

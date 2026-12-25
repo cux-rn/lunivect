@@ -16,6 +16,9 @@ int main(int argc, char **argv)
     LnvDir *dir = NULL;
     LnvDirEntry entry;
     uint64_t available = 0u;
+    LnvDateTime now;
+    LnvDateParts parts;
+    char date[32] = "";
     /* Not even with "": this program is without the guard that the tests have (tests/unit/files_faults.h). */
     LnvResult (*volatile remove_tree)(const char *, LnvFsProgressFn, void *) = lnv_fs_remove_tree;
     r += (int)lnv_json_parse(NULL, argv[0], argc > 0 ? 1u : 0u, NULL, &doc, NULL);
@@ -26,6 +29,14 @@ int main(int argc, char **argv)
     r += (int)lnv_json_writer_finish(&w);
     r += (int)lnv_file_path_normalize(lnv_str_from_cstr(argv[0]), &text);
     r += lnv_str_cmp_natural(lnv_strbuf_view(&text), lnv_str_from_cstr("a"));
+    if (lnv_date_time_now(&now) == LNV_OK) {
+        r += (int)lnv_date_add_days(now.date, 1, &now.date);
+        r += (int)lnv_date_add_months(now.date, 1, &now.date);
+        r += (int)lnv_date_iso_week(now.date, NULL);
+        r += (int)lnv_date_time_format(now, lnv_date_style_default()->full_date, NULL, date, sizeof(date), NULL);
+        r += (int)lnv_date_time_to_iso(now, LNV_DATE_PARTS_DATE, date, sizeof(date), NULL);
+        r += (int)lnv_date_time_parse(date, 10u, &now, &parts);
+    }
     /* Nobody runs this program, and it would change nothing: "" is no path. */
     r += (int)lnv_fs_make_dir("", 0u);
     r += (int)lnv_fs_rename("", "", 0u);

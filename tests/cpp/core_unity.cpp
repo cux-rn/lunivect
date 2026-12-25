@@ -27,6 +27,7 @@
 #include "../../src/core/thread.c"
 #include "../../src/core/job.c"
 #include "../../src/core/time.c"
+#include "../../src/core/date.c"
 #include "../../src/core/fs.c"
 #include "../../src/core/pak.c"
 #include "../../src/core/native.c"

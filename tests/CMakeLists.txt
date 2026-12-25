@@ -24,6 +24,7 @@ add_executable(lnv_unit_tests
     unit/test_containers.c
     unit/test_text.c
     unit/test_math_thread_time.c
+    unit/test_date.c
     unit/test_fs_context.c
     unit/test_rfc0021_deprecated.c
     unit/test_rfc0021_compat.c
@@ -53,7 +54,7 @@ else()
     target_link_libraries(lnv_unit_tests PRIVATE m)
 endif()
 
-foreach(suite base alloc memory containers text math thread time fs pak context job logring diag undo settings fx01 path_ops json file_path files files_ops files_copy files_tree transfer)
+foreach(suite base alloc memory containers text math thread time date fs pak context job logring diag undo settings fx01 path_ops json file_path files files_ops files_copy files_tree transfer)
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
@@ -1447,11 +1448,12 @@ endif()
 
 # ---- Fuzz targets ---------------------------------------------------------------------
 # Each target links the module it exercises (LNV_FUZZ_LIB_<target>).
-set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path drop_uri_list)
+set(LNV_FUZZ_TARGETS utf8 path path_ops lnvpak settings_json json_read json_write file_path date_text drop_uri_list)
 set(LNV_FUZZ_LIB_utf8 Lunivect::Core)
 set(LNV_FUZZ_LIB_path Lunivect::Core)
 set(LNV_FUZZ_LIB_path_ops Lunivect::Core)
 set(LNV_FUZZ_LIB_file_path Lunivect::Core)
+set(LNV_FUZZ_LIB_date_text Lunivect::Core)
 set(LNV_FUZZ_LIB_settings_json Lunivect::Core)
 set(LNV_FUZZ_LIB_json_read Lunivect::Core)      # T5-PAR-03
 set(LNV_FUZZ_LIB_json_write Lunivect::Core)
