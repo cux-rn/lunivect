@@ -1453,6 +1453,11 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
+/* The x of LnvPopupDesc::offset that puts a popup below or above `part` of the anchor `n`: both begin at the same leading edge. */
+static inline float lnv_uipop_leading_(const LnvUiNode_ *n, LnvRect part)
+{
+    return n != NULL && n->layout_cache.direction == 2u ? n->layout.bounds.w - (part.x + part.w) : part.x;
+}
 void lnv_uipop_close_light_dismiss_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt, bool *out_blocked_below);
 LnvNode lnv_uipop_top_modal_(const LnvUi *ui, LnvViewportId viewport);

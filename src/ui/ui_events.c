@@ -2316,7 +2316,7 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
                 pd.anchor = ui->tooltip_target;
                 pd.placement = LNV_POPUP_BELOW;
                 if (has_sub) {
-                    pd.offset = lnv_vec2(sub_rect.x, (sub_rect.y + sub_rect.h) - tn->layout.bounds.h + 4.0f);
+                    pd.offset = lnv_vec2(lnv_uipop_leading_(tn, sub_rect), (sub_rect.y + sub_rect.h) - tn->layout.bounds.h + 4.0f);
                 } else {
                     pd.offset = lnv_vec2(0.0f, 4.0f);
                 }
