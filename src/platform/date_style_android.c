@@ -129,9 +129,54 @@ static jobject lnv_djni_locale_(JNIEnv *env, const char *language)
     return lnv_djni_threw_(env) ? NULL : u;
 }
 
+enum { LNV_DJNI_FORMAT_ = 0, LNV_DJNI_STANDALONE_ = 1, LNV_DJNI_WIDE_ = 1, LNV_DJNI_NARROW_ = 2, LNV_DJNI_SHORT_ = 3 };   /* DateFormatSymbols */
+
+/*
+ * ICU answers for a language that it does not have with the one of the device. So a language is unknown if the days have the
+ * same names as there and it is neither that language nor in the list. The list comes last: it is long, and it does not have
+ * the old codes ("iw" for Hebrew, "tl" for Filipino) that ICU does understand. If something fails the language is taken as known.
+ */
+static bool lnv_djni_has_(JNIEnv *env, jclass symbols_class, jmethodID get_symbols, jobject symbols, jobject locale)
+{
+    jclass icu = lnv_djni_class_(env, "android/icu/util/ULocale"), arrays = lnv_djni_class_(env, "java/util/Arrays"), string = lnv_djni_class_(env, "java/lang/String");
+    jmethodID get_default = icu != NULL ? lnv_djni_method_(env, icu, true, "getDefault", "()Landroid/icu/util/ULocale;") : NULL;
+    jmethodID get_all = icu != NULL ? lnv_djni_method_(env, icu, true, "getAvailableLocales", "()[Landroid/icu/util/ULocale;") : NULL;
+    jmethodID get_code = icu != NULL ? lnv_djni_method_(env, icu, false, "getISO3Language", "()Ljava/lang/String;") : NULL;
+    jmethodID get_days = lnv_djni_method_(env, symbols_class, false, "getWeekdays", "(II)[Ljava/lang/String;");
+    jmethodID same_list = arrays != NULL ? lnv_djni_method_(env, arrays, true, "equals", "([Ljava/lang/Object;[Ljava/lang/Object;)Z") : NULL;
+    jmethodID same = string != NULL ? lnv_djni_method_(env, string, false, "equals", "(Ljava/lang/Object;)Z") : NULL;
+    jobject device, device_symbols, days, device_days, code, device_code, all;
+    jsize i, count;
+    bool has;
+    if (get_default == NULL || get_all == NULL || get_code == NULL || get_days == NULL || same_list == NULL || same == NULL) return true;
+    device = LNV_DJNI_(env, CallStaticObjectMethod, icu, get_default);
+    if (lnv_djni_threw_(env) || device == NULL) return true;
+    device_symbols = LNV_DJNI_(env, CallStaticObjectMethod, symbols_class, get_symbols, device);
+    if (lnv_djni_threw_(env) || device_symbols == NULL) return true;
+    days = LNV_DJNI_(env, CallObjectMethod, symbols, get_days, (jint)LNV_DJNI_STANDALONE_, (jint)LNV_DJNI_WIDE_);
+    device_days = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, device_symbols, get_days, (jint)LNV_DJNI_STANDALONE_, (jint)LNV_DJNI_WIDE_);
+    if (lnv_djni_threw_(env) || days == NULL || device_days == NULL) return true;
+    if (!LNV_DJNI_(env, CallStaticBooleanMethod, arrays, same_list, days, device_days)) return true;
+    code = LNV_DJNI_(env, CallObjectMethod, locale, get_code);
+    device_code = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, device, get_code);
+    if (lnv_djni_threw_(env) || code == NULL || device_code == NULL) return true;
+    if (LNV_DJNI_(env, CallBooleanMethod, code, same, device_code)) return true;
+    if (LNV_DJNI_(env, GetStringLength, (jstring)code) == 0) return false;   /* no language, like some of the list */
+    all = LNV_DJNI_(env, CallStaticObjectMethod, icu, get_all);
+    if (lnv_djni_threw_(env) || all == NULL) return true;
+    count = LNV_DJNI_(env, GetArrayLength, (jarray)all);
+    for (i = 0, has = false; i < count && !has; ++i) {
+        jobject one = LNV_DJNI_(env, GetObjectArrayElement, (jobjectArray)all, i);
+        jobject its = one != NULL ? LNV_DJNI_(env, CallObjectMethod, one, get_code) : NULL;
+        has = lnv_djni_threw_(env) || (its != NULL && LNV_DJNI_(env, CallBooleanMethod, code, same, its));
+        if (its != NULL) LNV_DJNI_(env, DeleteLocalRef, its);
+        if (one != NULL) LNV_DJNI_(env, DeleteLocalRef, one);
+    }
+    return has;
+}
+
 static LnvResult lnv_djni_ask_(JNIEnv *env, jobject context, const char *language, LnvDateRaw_ *raw)
 {
-    enum { FORMAT_ = 0, STANDALONE_ = 1, WIDE_ = 1, NARROW_ = 2, SHORT_ = 3 };   /* android.icu.text.DateFormatSymbols */
     const char *hours = "j";   /* as the language has it */
     jobject locale = lnv_djni_locale_(env, language), symbols, generator, calendar;
     jclass c;
@@ -142,10 +187,11 @@ static LnvResult lnv_djni_ask_(JNIEnv *env, jobject context, const char *languag
     get = c != NULL ? lnv_djni_method_(env, c, true, "getInstance", "(Landroid/icu/util/ULocale;)Landroid/icu/text/DateFormatSymbols;") : NULL;
     symbols = get != NULL ? LNV_DJNI_(env, CallStaticObjectMethod, c, get, locale) : NULL;
     if (lnv_djni_threw_(env) || symbols == NULL) return LNV_ERR_IO;
+    if (language != NULL && !lnv_djni_has_(env, c, get, symbols, locale)) return LNV_ERR_NOT_FOUND;
     m = lnv_djni_method_(env, c, false, "getMonths", "(II)[Ljava/lang/String;");
     if (m != NULL) {
-        jobject by_itself = LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)STANDALONE_, (jint)WIDE_);
-        jobject with_day = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)FORMAT_, (jint)WIDE_);
+        jobject by_itself = LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)LNV_DJNI_STANDALONE_, (jint)LNV_DJNI_WIDE_);
+        jobject with_day = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)LNV_DJNI_FORMAT_, (jint)LNV_DJNI_WIDE_);
         if (!lnv_djni_threw_(env)) {
             (void)lnv_djni_set_list_(env, raw, LNV_DATE_STR_MONTHS_, 12, by_itself, 0, false);
             (void)lnv_djni_set_list_(env, raw, LNV_DATE_STR_MONTHS_IN_DATE_, 12, with_day, 0, false);
@@ -153,9 +199,9 @@ static LnvResult lnv_djni_ask_(JNIEnv *env, jobject context, const char *languag
     }
     m = lnv_djni_method_(env, c, false, "getWeekdays", "(II)[Ljava/lang/String;");
     if (m != NULL) {   /* from 1 on, Sunday first */
-        jobject wide = LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)STANDALONE_, (jint)WIDE_);
-        jobject narrow = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)STANDALONE_, (jint)NARROW_);
-        jobject brief = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)STANDALONE_, (jint)SHORT_);
+        jobject wide = LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)LNV_DJNI_STANDALONE_, (jint)LNV_DJNI_WIDE_);
+        jobject narrow = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)LNV_DJNI_STANDALONE_, (jint)LNV_DJNI_NARROW_);
+        jobject brief = lnv_djni_threw_(env) ? NULL : LNV_DJNI_(env, CallObjectMethod, symbols, m, (jint)LNV_DJNI_STANDALONE_, (jint)LNV_DJNI_SHORT_);
         if (!lnv_djni_threw_(env)) {
             (void)lnv_djni_set_list_(env, raw, LNV_DATE_STR_WEEKDAYS_, 7, wide, 1, false);
             /* One letter if that says which day it is, as in Chinese; not "T" for two days. */
@@ -216,7 +262,7 @@ LnvResult lnv_date_android_jni_(void *jni_env, void *context, const char *langua
 {
     JNIEnv *env = (JNIEnv *)jni_env;
     LnvResult r;
-    if (LNV_DJNI_(env, PushLocalFrame, 96) != 0) {   /* all references that are made here end with it */
+    if (LNV_DJNI_(env, PushLocalFrame, 112) != 0) {   /* all references that are made here end with it */
         (void)lnv_djni_threw_(env);
         return LNV_ERR_OUT_OF_MEMORY;
     }

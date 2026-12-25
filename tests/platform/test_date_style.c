@@ -362,9 +362,17 @@ static void test_date_style_system(void)
     LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
 #else
     printf("  %u of %u languages are installed\n", (unsigned)known, (unsigned)(sizeof(languages) / sizeof(languages[0])));
-    r = lnv_platform_date_style(f.p, "zz-ZZ", &style, &text);
-    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
-    LNV_CHECK(strcmp(style.date, "yyyy-MM-dd") == 0);
+#endif
+#if !defined(__ANDROID__)
+    for (i = 0u; i < 2u; ++i) {   /* Windows, ICU and Apple answer for a language that they do not have with another one */
+        r = lnv_platform_date_style(f.p, i == 0u ? "zz-ZZ" : "zz", &style, &text);
+        LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+        LNV_CHECK(strcmp(style.date, "yyyy-MM-dd") == 0 && strcmp(style.months[0], "January") == 0);
+    }
+#endif
+#if defined(LNV_PLATFORM_WINDOWS)
+    LNV_CHECK_OK(lnv_platform_date_style(f.p, "de-JP", &style, &text));   /* a known language where it is not at home */
+    LNV_CHECK(strcmp(style.months[4], "Mai") == 0);
 #endif
     lnv_strbuf_destroy(&text);
     ds_close(&f);

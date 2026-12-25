@@ -512,6 +512,20 @@ static void lnv_date_win_get_(LnvDateRaw_ *raw, uint32_t index, const WCHAR *loc
     }
 }
 
+#define LNV_LOCALE_ICONSTRUCTEDLOCALE_ 0x7Du   /* LOCALE_ICONSTRUCTEDLOCALE, which older headers do not have */
+
+/* Windows answers for every well-formed tag, for a language that it does not have in English. Older versions do not say so. */
+static bool lnv_date_win_has_(const char *language)
+{
+    WCHAR name[LOCALE_NAME_MAX_LENGTH];
+    DWORD made_up = 0u;
+    uint32_t i = 0u;
+    for (; language[i] != '\0' && language[i] != '-' && i + 1u < LOCALE_NAME_MAX_LENGTH; ++i) name[i] = (WCHAR)(unsigned char)language[i];
+    name[i] = L'\0';
+    return GetLocaleInfoEx(name, LNV_LOCALE_ICONSTRUCTEDLOCALE_ | LOCALE_RETURN_NUMBER, (LPWSTR)(void *)&made_up, (int)(sizeof(made_up) / sizeof(WCHAR))) == 0 ||
+           made_up == 0u;
+}
+
 static LnvResult lnv_date_ask_(LnvPlatform *platform, const char *language, LnvDateRaw_ *raw)
 {
     WCHAR name[LOCALE_NAME_MAX_LENGTH];
@@ -527,6 +541,7 @@ static LnvResult lnv_date_ask_(LnvPlatform *platform, const char *language, LnvD
         }
         name[i] = L'\0';
         locale = name;
+        if (!lnv_date_win_has_(language)) return LNV_ERR_NOT_FOUND;
     }
     if (GetLocaleInfoEx(locale, LOCALE_ICALENDARTYPE | LOCALE_RETURN_NUMBER, (LPWSTR)(void *)&type, (int)(sizeof(type) / sizeof(WCHAR))) == 0) {
         return LNV_ERR_NOT_FOUND;
@@ -586,6 +601,23 @@ static void lnv_date_cf_pattern_(LnvDateRaw_ *raw, uint32_t index, CFStringRef p
     if (pattern != NULL) CFRelease(pattern);
 }
 
+/* For a language that it does not have, the system answers with another one. */
+static bool lnv_date_cf_has_(CFLocaleRef locale)
+{
+    CFTypeRef code = CFLocaleGetValue(locale, kCFLocaleLanguageCode);
+    CFArrayRef all = CFLocaleCopyAvailableLocaleIdentifiers();   /* "de", "de_DE", "zh_Hans_CN" */
+    const CFIndex count = all != NULL ? CFArrayGetCount(all) : 0;
+    bool has = all == NULL || code == NULL;
+    CFIndex i, n;
+    for (i = 0; i < count && !has; ++i) {
+        CFStringRef id = (CFStringRef)CFArrayGetValueAtIndex(all, i);
+        n = CFStringGetLength((CFStringRef)code);
+        has = CFStringHasPrefix(id, (CFStringRef)code) && (CFStringGetLength(id) == n || CFStringGetCharacterAtIndex(id, n) == (UniChar)'_');
+    }
+    if (all != NULL) CFRelease(all);
+    return has;
+}
+
 static LnvResult lnv_date_ask_(LnvPlatform *platform, const char *language, LnvDateRaw_ *raw)
 {
     /* `user` has the settings of the user, such as the clock of 24 hours; `locale` is the same with the Gregorian calendar. */
@@ -611,6 +643,10 @@ static LnvResult lnv_date_ask_(LnvPlatform *platform, const char *language, LnvD
         CFStringAppend(name, CFSTR("@calendar=gregorian"));
         locale = CFLocaleCreate(kCFAllocatorDefault, name);
         CFRelease(name);
+    }
+    if (locale != NULL && language != NULL && !lnv_date_cf_has_(locale)) {
+        CFRelease(locale);
+        return LNV_ERR_NOT_FOUND;
     }
     if (locale != NULL) formatter = CFDateFormatterCreate(kCFAllocatorDefault, locale, kCFDateFormatterNoStyle, kCFDateFormatterNoStyle);
     if (formatter != NULL) {

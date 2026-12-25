@@ -79,6 +79,8 @@ typedef struct LnvUiDateTimePickerState_ {
 
     bool own_write;
     bool is_open;
+    bool finger_on_button;   /* the last press: the on-screen keyboard need not come for it, nor when the popup closes */
+    bool focused_by_press;   /* it has just come for the focus, before the press itself */
     uint8_t hovered;
     uint8_t repeating;       /* LNV_WDTP_UP_ or DOWN_ while it is held */
     int64_t repeat_at;
@@ -475,23 +477,15 @@ static LnvResult lnv_wdtp_write_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerSta
 static void lnv_wdtp_commit_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st)
 {
     const bool owed = lnv_wdtp_owes_commit_(st);
-    if (st->told != NULL || st->is_open) return;
+    if (st->is_open) return;
     lnv_wdtp_settle_(st);
     if (owed) (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
 }
 
-/* The user has made a value: put it between the limits, write it, tell the program. While the popup is open the user has not
- * finished. Get the state again after this. */
-static void lnv_wdtp_apply_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, bool has, LnvDateTime v, bool commit)
+/* Write a value and tell the program. While the popup is open the user has not finished. Get the state again after this. */
+static void lnv_wdtp_put_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, bool has, LnvDateTime v, bool commit)
 {
-    bool changed;
-    if (has && st->has_min && lnv_date_time_compare(v, st->min) < 0) v = st->min;
-    if (has && st->has_max && lnv_date_time_compare(v, st->max) > 0) v = st->max;
-    if (st->has_min && st->has_max && lnv_date_time_compare(st->min, st->max) > 0) {   /* nothing is allowed */
-        has = st->has;
-        v = st->value;
-    }
-    changed = !lnv_wdtp_is_(has, v, st->has, st->value);
+    bool changed = !lnv_wdtp_is_(has, v, st->has, st->value);
     if (changed && st->told != NULL) {
         st->told(ui, st->host, v.time);   /* this control then gets what it has to show */
         st = lnv_wdtp_state_(ui, node);
@@ -512,6 +506,18 @@ static void lnv_wdtp_apply_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *
         if (st == NULL) return;
     }
     if (commit) lnv_wdtp_commit_(ui, node, st);
+}
+
+/* The user has made a value: put it between the limits first. */
+static void lnv_wdtp_apply_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, bool has, LnvDateTime v, bool commit)
+{
+    if (has && st->has_min && lnv_date_time_compare(v, st->min) < 0) v = st->min;
+    if (has && st->has_max && lnv_date_time_compare(v, st->max) > 0) v = st->max;
+    if (st->has_min && st->has_max && lnv_date_time_compare(st->min, st->max) > 0) {   /* nothing is allowed */
+        has = st->has;
+        v = st->value;
+    }
+    lnv_wdtp_put_(ui, node, st, has, v, commit);
 }
 
 /* Put the typed digits into the draft. False: there are none, or only zeros where that is nothing. */
@@ -586,7 +592,7 @@ static void lnv_wdtp_finish_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ 
     } else if (filled == 0u && (st->allow_empty || !st->has)) {
         lnv_wdtp_apply_(ui, node, st, false, none, true);
     } else if (leaves) {
-        lnv_wdtp_apply_(ui, node, st, st->has, st->value, true);
+        lnv_wdtp_put_(ui, node, st, st->has, st->value, true);
     } else {
         lnv_wdtp_redraw_(ui, node, st);
     }
@@ -750,7 +756,7 @@ static void lnv_wdtp_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     st = lnv_wdtp_state_(ui, node);
     if (st == NULL) return;
     if (args != NULL && args->reason == LNV_POPUP_CLOSE_ESCAPE) {
-        lnv_wdtp_apply_(ui, node, st, st->base_has, st->base, false);
+        lnv_wdtp_put_(ui, node, st, st->base_has, st->base, false);   /* as it was, also beyond the limits */
         st = lnv_wdtp_state_(ui, node);
         if (st != NULL) lnv_wdtp_settle_(st);
     } else {
@@ -850,6 +856,7 @@ static LnvResult lnv_wdtp_add_child_(LnvUi *ui, LnvNode parent, LnvWidgetClassId
 static LnvResult lnv_wdtp_make_popup_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st)
 {
     const bool with_time = st->parts == LNV_PROP_PARTS_DATE_TIME;
+    LnvUiDateTimePickerState_ *time;
     LnvNode column = {0u};
     LnvValue v;
     LnvResult r;
@@ -877,8 +884,8 @@ static LnvResult lnv_wdtp_make_popup_(LnvUi *ui, LnvNode node, LnvUiDateTimePick
     }
     st->days.calendar = st->calendar;
     lnv_wcal_set_host_(ui, st->calendar, node, lnv_wdtp_on_day_, &st->days);
-    if (with_time) {
-        LnvUiDateTimePickerState_ *time = lnv_wdtp_state_(ui, st->time);
+    time = lnv_wdtp_state_(ui, st->time);
+    if (time != NULL) {
         time->host = node;
         time->told = lnv_wdtp_on_time_;
     }
@@ -1111,21 +1118,24 @@ static bool lnv_wdtp_key_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st
     }
 }
 
-static bool lnv_wdtp_pointer_down_(const LnvWidgetSelf *self, LnvVec2 at)
+static bool lnv_wdtp_pointer_down_(const LnvWidgetSelf *self, LnvVec2 at, bool finger)
 {
     LnvUi *ui = self->ui;
     const LnvNode node = self->node;
     const bool dismissed = ui->popup_dismiss_anchor.id == node.id;   /* this press has just closed the popup */
-    const LnvUiNode_ *n;
-    LnvUiDateTimePickerState_ *st;
-    LnvWdtpGeom_ g;
+    LnvUiDateTimePickerState_ *st = (LnvUiDateTimePickerState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvWdtpGeom_ g = lnv_wdtp_local_geom_(n, st);
     uint32_t i, part, nearest;
     float best = INFINITY;
     uint8_t hit;
+    st->finger_on_button = finger && lnv_wdtp_hit_(&g, at) != LNV_WDTP_IN_TEXT_;
     (void)lnv_node_focus(ui, node, LNV_FOCUS_POINTER);
     n = lnv_ui_get_node_(ui, node);
     st = lnv_wdtp_state_(ui, node);
     if (st == NULL || (n->states & LNV_STATE_DISABLED) != 0u) return true;
+    if (st->finger_on_button && st->focused_by_press) lnv_widget_set_text_input(self, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+    st->focused_by_press = false;
     g = lnv_wdtp_local_geom_(n, st);
     hit = lnv_wdtp_hit_(&g, at);
     if (hit == LNV_WDTP_OPENER_) {
@@ -1157,6 +1167,7 @@ static bool lnv_wdtp_pointer_down_(const LnvWidgetSelf *self, LnvVec2 at)
         if (st == NULL) return true;
     }
     st->moved_on = false;
+    if (nearest == st->part) lnv_wdtp_text_input_(ui, node, st);   /* the on-screen keyboard may be away */
     lnv_wdtp_go_to_(ui, node, st, nearest);
     return true;
 }
@@ -1187,9 +1198,11 @@ static bool lnv_wdtp_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (args != NULL && args->reason == LNV_FOCUS_TAB) {
             st->part = 0u;
             lnv_wdtp_build_(ui, st);   /* the first one */
+            st->finger_on_button = false;
         }
         lnv_wdtp_redraw_(ui, node, st);
-        lnv_wdtp_text_input_(ui, node, st);
+        st->focused_by_press = args != NULL && args->reason == LNV_FOCUS_POINTER;
+        if (st->focused_by_press || !st->finger_on_button) lnv_wdtp_text_input_(ui, node, st);
         return false;
     }
     case LNV_UI_EVENT_POINTER_MOVE:
@@ -1206,7 +1219,7 @@ static bool lnv_wdtp_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     case LNV_UI_EVENT_POINTER_CANCEL: st->repeating = 0u; return false;
     case LNV_UI_EVENT_POINTER_DOWN:
         if (event->input == NULL || event->input->u.pointer.button != LNV_BUTTON_LEFT) return false;
-        return lnv_wdtp_pointer_down_(self, event->position);
+        return lnv_wdtp_pointer_down_(self, event->position, event->input->u.pointer.pointer_type == LNV_POINTER_TOUCH);
     case LNV_UI_EVENT_TIMER:
         if (st->repeating == 0u || ui->frame.time_ns < st->repeat_at) return true;   /* of an earlier press */
         st->repeat_at = lnv_ui_deadline_add_(ui->frame.time_ns, LNV_WDTP_REPEAT_NEXT_);
@@ -1218,6 +1231,10 @@ static bool lnv_wdtp_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         lnv_wdtp_type_(ui, node, st, event->input->u.text.text);
         return true;
     case LNV_UI_EVENT_KEY_DOWN:
+        if (st->finger_on_button) {   /* there is a real keyboard, whose digits come as text */
+            st->finger_on_button = false;
+            lnv_wdtp_text_input_(ui, node, st);
+        }
         return event->input != NULL && lnv_wdtp_key_(ui, node, st, n->layout_cache.direction == 2u, event->input->u.key.key, event->input->u.key.mods);
     case LNV_UI_EVENT_POINTER_WHEEL: {
         const float wy = event->input != NULL ? event->input->u.pointer.wheel_y : 0.0f;

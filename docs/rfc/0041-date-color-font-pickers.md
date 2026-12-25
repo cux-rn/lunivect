@@ -568,9 +568,9 @@ LNV_API LnvResult lnv_date_time_picker_get_value(const LnvUi *ui, LnvNode node, 
 
 1. 其余的段都有内容，合起来是一个在 `minDateTime`–`maxDateTime` 之间的日期：写入 `dateTime`，发 `onChange`。现在还不是（2 月里打了 31，或者先打的日子早于 `minDateTime`）就等着，后面的段打完再看；按上、下，回车或失去焦点时取月末，再夹到范围里。（实现时改的：原来每段都立刻取月末、立刻夹，想在 2 月 10 日上打 `31.01` 会得到 1 月 28 日。）
 2. 还有空的段：等着。原来没有值时，第一次按上、下会用今天和现在填好其余的段。
-3. 失去焦点时仍有空的段：`allowEmpty` 并且全是空的，就清空；否则恢复原来的值。
+3. 失去焦点时仍有空的段：`allowEmpty` 并且全是空的，就清空；否则恢复原来的值。程序给的值可以在范围外面，放弃编辑和弹出层里的 Esc 都原样恢复，不夹。
 
-年份只打了一两位时取离现在最近的那一个，最多往后 20 年：2026 年打 `46` 是 2046，打 `47` 是 1947。
+年份只打了一两位时，取最多往后 20 年的那一个：2026 年打 `46` 是 2046，打 `47` 是 1947。
 
 `onValueCommitted`：上下键和滚轮每一步一次（同 `SpinBox`）；打字在回车或失去焦点时一次，值没有变就不发。程序在 `onChange` 里改了值（例如凑整到 15 分钟）也照样发。
 
@@ -854,7 +854,7 @@ LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra
 
 - 平面和两条滑块按下就抓住指针，两个方向都归自己；`RFC-0025` §8.2 的归属规则实现时（`T7-TOUCH-01`，还没开始），它们登记成“接受拖动”，外面的滚动容器不抢。`ui_drag.c` 的 `lnv_uidrag_is_busy_` 也要加上 `ColorPicker`。
 - 日历的格子在触摸密度下是 44×36 DIP，格子之间没有空隙，点到哪格算哪格。滑动换月等手势做好再加。
-- 时间用弹出层里的加减钮调，不需要键盘。段得到焦点时软键盘是数字的。
+- 时间用弹出层里的加减钮调，不需要键盘。点到段上时弹出数字键盘；手指点按钮、在日历里选一天不弹（在手机上试过之后加的：弹出层关闭后焦点回到框里，键盘会跟着出来）。
 
 ### 10.6 内置文字
 
@@ -889,24 +889,26 @@ LnvResult lnv_wcb_set_extra_(LnvUi *ui, LnvNode combo, const LnvWcbExtra_ *extra
 
 x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节（量的是目标文件）：`widget_spin_box.c` 747 行 12.1 KB，`widget_text_field.c` 1630 行 25.3 KB，`widget_combo_box.c` 2751 行 57.2 KB。`RFC-0040` 把行数估低了约三倍，所以这里的行数是照同类控件的实际行数取的。
 
-| 部分 | 预算 |
-|---|---|
-| 有界面、但不注册任何一个控件的程序 | **约 1 KB** |
-| Core 日期和写法 | 6 KB，各函数用到才链接 |
-| Platform 的写法 | 4 KB，调用了才链接 |
-| 列出字族 | 3 KB |
-| `Calendar` | 24 KB |
-| `DateTimePicker` | 24 KB，加 `Calendar` |
-| `ColorPicker` | 20 KB，加 `TextField` |
-| `ColorWell` | 8 KB，加 `ColorPicker` |
-| `FontPicker` | 11 KB，加 `ComboBox` |
-| 五个全部注册 | **约 100 KB**，另外是它们带上的 `ComboBox`、`ListView`、`TextField` |
+| 部分 | 预算 | 实测（2026-12-25，链接映射） |
+|---|---|---|
+| 有界面、但不注册任何一个控件的程序 | **约 1 KB** | `hello-ui.exe` 大了 1.5 KB |
+| Core 日期和写法 | 6 KB，各函数用到才链接 | 6.6 KB |
+| Platform 的写法 | 4 KB，调用了才链接 | 9.8 KB，另有界面里存写法的 1.8 KB |
+| 列出字族 | 3 KB | |
+| `Calendar` | 24 KB | 20.7 KB |
+| `DateTimePicker` | 24 KB，加 `Calendar` | 26.5 KB |
+| `ColorPicker` | 20 KB，加 `TextField` | |
+| `ColorWell` | 8 KB，加 `ColorPicker` | |
+| `FontPicker` | 11 KB，加 `ComboBox` | |
+| 五个全部注册 | **约 100 KB**，另外是它们带上的 `ComboBox`、`ListView`、`TextField` | |
+
+实测里超过预算的有三项。Platform 的写法超得最多：把系统的格式文字转成 §3.1 的记号，再逐个核对名字，起草时没有算进去；只有调用 `lnv_app_set_date_language` 的程序才有这一份。`hello-ui` 加上两个日期控件和系统的写法，`.exe` 一共大 73 KB。
 
 0 做不到，差在现有的登记方式上：`ui_registry.c` 有一张所有内置控件和属性的名字表，每个有界面的程序都带着。5 个控件、15 个新属性名是 20 项，约 520 字节；8 段内置文字约 140 字节；App 里的几个判断和 Windows 上补发的事件约 200 字节。没有新事件，没有新主题规则。每个 `LnvUi` 在堆上多 136 字节（文字的覆写表和写法的指针）。要到 0 得让名字表按控件拆开，那会改动每个控件的登记，不放在这里。
 
 不用界面的程序是 0。
 
-检查：和 `check_drag_zero_link.py` 一样读链接映射，`hello-ui` 和 `player-demo` 里不能出现 `lnv_date_`、`lnv_platform_date_style`、五个控件的内部函数和 `lnv_font_family_list_`。
+检查：和 `check_drag_zero_link.py` 一样读链接映射，`hello-ui` 和 `layout-demo` 里不能出现 `lnv_date_`、`lnv_platform_date_style`、五个控件的内部函数和 `lnv_font_family_list_`。
 
 ## 12. 不做的，和以后能加的
 
@@ -986,7 +988,7 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 ### 14.3 没有核实
 
 1. macOS、iOS 的写法和字族列表：接口的名字按苹果文档写，没有在 Mac 上跑。
-2. Android 的写法（JNI）和字族列表：没有在真机上跑。
+2. Android 的字族列表：没有在真机上跑。写法（JNI）在一台 Android 16 手机上核实过，33 种语言标签，见 `docs/handoff/2026-12-25-T5-PAR-07-dates.md`。
 3. Linux 上字体很多时列字族的时间；这里只有 7 个字族。
 4. Windows 上用户改过区域格式之后，传明确的语言时得不得到改过的值。要改系统设置，没有试。
 5. Windows 阿拉伯语界面里日期和时间两块的次序。
