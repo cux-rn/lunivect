@@ -648,13 +648,21 @@ typedef void (*LnvDropFn)(void *user, const LnvDropInput *in, LnvDropReply *out)
 /* lunivect/platform.h */
 
 /**
- * Receive drags from the system on all windows, with types, actions and the possibility to refuse.
- * The answer is given during the call, because Windows and macOS want it at once. Replaces the simpler reception of
- * the windowing library: while a handler is set, LNV_EVENT_DROP_* events are not produced.
- * `fn` runs inside lnv_platform_poll / _wait, and on Windows also inside lnv_platform_start_drag.
+ * Receive the drags of other programs on all windows, with their types and actions and the possibility to refuse (RFC-0040 §6). `fn`
+ * answers during the call, because Windows wants to know at once what the cursor shall look like. This replaces LNV_EVENT_DROP_*:
+ * they are not produced while there is a handler. `fn` NULL ends it, and calling it again only changes `fn` and `user`.
+ *
+ * `fn` runs inside lnv_platform_poll_event and _wait_event, and on Windows also inside lnv_platform_start_drag. A wait ends after it.
+ * It gets LNV_DROP_PHASE_OVER for every movement, then either LEAVE, or once more OVER and DROP with the content of the type that it has
+ * asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
+ * LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE.
+ *
+ * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. For files
+ * LNV_DRAG_ACTION_MOVE is never allowed: that program would delete them before you have copied them.
  * @thread platform-thread
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (no such system, or the host backend),
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows, and with the host backend: nothing is written to the log, the
+ *         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_WRONG_THREAD. After an error everything is as before.
  * @ownership Borrows `user` until `fn` is NULL or the platform is destroyed.
  * @stability experimental
  */
@@ -668,6 +676,15 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 - **X11、Wayland**：不阻塞，在事件循环里分段收（X11 的 INCR，Wayland 的非阻塞管道）。连续 5 秒没有新数据就放弃，`result = LNV_ERR_TIMEOUT`。这期间插入位置跟着列表变化调整；目标被销毁就拒绝。
 - **Windows、macOS**：在系统的回调里同步取。对方生成得慢，我们的界面也会等，Qt 同样如此。Windows 允许来源声明[可以在后台线程取](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#dragging-and-dropping-shell-objects-asynchronously)；以后支持它不用改接口，第一版不做。
 - 超过 64 MiB 的内容拒绝，不截断。
+
+**2026-12-26 补（Windows 的接收，第 5 个 PR 的前一半）**：
+
+- 处理函数里不能取事件、开始拖动、换处理函数、销毁平台（`LNV_ERR_PRECONDITION`）；关窗口推迟到下一次取事件，因为 OLE 还没有用完它。可以用剪贴板。
+- 取内容时系统会继续派发消息，所以取一份慢的内容途中可能又来一次拖动：一律拒绝。
+- 处理函数返回后，正在等的 `lnv_platform_wait_event` 会结束，这样改动能画出来。
+- 正被拖过的窗口关掉时没有 `LEAVE`。
+- 别的系统现在返回 `LNV_ERR_UNSUPPORTED`，不写日志（App 每次都会问一遍），旧事件照旧。
+- 界面正在自己的更新或事件处理里时，App 直接拒绝。只有一种情况会这样：应用在事件处理函数里调用 `lnv_platform_start_drag`，`DoDragDrop` 就在那里面转（KI-2161）。按 §6.2 第 2 步由 App 来启动之后就不会了。
 
 **旧事件 `LNV_EVENT_DROP_*`**：没有打开拖放的程序完全照旧。打开之后默认不再产生，没有控件接受的内容就拒绝，光标如实显示。还有旧代码的应用带上 `LNV_APP_DRAG_DROP_OLD_EVENTS`：没有控件接受的文件和文字，由 App 答“复制”，松开后按原来的顺序产生旧事件。把 `dropTypes` 写在根控件上是等价的新写法。
 
@@ -707,6 +724,8 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 | X11 | 用现有的事件钩子先于 SDL 处理 `Xdnd*` 消息。和对外拖放共用 INCR 与超时代码 | 窗口随时消失、类型列表过长、`XdndTypeList` 不是 `ATOM`、伪造的 `ClientMessage`、INCR 声称的大小 |
 | Wayland | 扩展 `drag_out_wayland.c` 自己的 `wl_data_device`：它已经收到全部外来的 `offer`，现在只用来认自己的拖动 | 对端不关管道、类型过多；SDL 那一份 `wl_data_device` 也会答复，每次移动都要在它之后再答一次（现有做法） |
 | 宿主后端 | 宿主直接调用 `lnv_ui_drop_input`（§6.5） | 宿主负责，上限照样检查 |
+
+**现在（2026-12-26）Windows 上也不给“移动”**：优化的移动还没有做，而应用收到的只是路径，答“移动”对方会马上删掉原件。来源只允许移动时就拒绝。做完之后照下面的办法放开。
 
 别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 验证过再放开。文字、图片没有这个问题：答复来源之前内容已经在手里。
 
@@ -781,49 +800,79 @@ LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *
 /* lunivect/platform.h */
 
 /**
- * Put content on the clipboard that is made when somebody pastes it. Replaces the clipboard.
- * Ownership ends, and offer->release runs, when another program copies something, at the next clipboard_set_* or
- * _clear, or when the platform is destroyed. lnv_platform_destroy first makes the content that has not been asked for,
- * as lnv_platform_clipboard_flush does. Where the system or host cannot ask later, everything is made at once.
+ * Put content on the clipboard that is made when somebody pastes it (RFC-0040 §7). Replaces the clipboard. Pasting can come
+ * minutes later: what `offer->user` points to has to be the content of the moment of copying, not data that is still edited.
+ *
+ * On Windows `offer->provide` runs when a program asks for one of the types, inside lnv_platform_poll_event / _wait_event or any
+ * other call that talks to Windows; that program waits for up to 30 s. While it runs, the functions of the clipboard and
+ * lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect afterwards. If it fails, that program
+ * gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody can ask any more: another program has
+ * copied something, the clipboard was set or cleared here, everything has been made, or the platform was destroyed;
+ * lnv_platform_destroy first makes what has not been asked for, as lnv_platform_clipboard_flush does.
+ *
+ * Elsewhere, and with the host backend, everything is made at once, and `release` runs before the function returns. Types that fail,
+ * or pass 64 MiB together, are left out then; if none remains, the clipboard does not change and the first error is returned.
+ * With a host that only has a clipboard for text, "text/plain" is copied.
+ *
+ * If there are "text/plain" and "text/plain;charset=utf-8", only the first of them is asked for. "text/uri-list" is a list of files
+ * for other programs on Windows only if it names nothing but local files. Small content that is there already is copied faster with
+ * lnv_platform_clipboard_set_data.
  * @thread platform-thread
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_BUSY (another program holds the clipboard),
- *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, no types, an invalid or repeated type), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY (another program holds the clipboard), LNV_ERR_UNSUPPORTED (no
+ *         clipboard: the host has none, Android), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
  * @ownership Copies the type names; takes over `offer` on LNV_OK, else leaves it to the caller.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataOffer *offer);
 
 /**
- * Make all content of the offer on the clipboard now, so that it stays when the program ends. Does nothing when the
- * clipboard belongs to somebody else. Types that fail or pass 64 MiB in total are dropped, the others stay.
- * @thread platform-thread (blocks while the content is made; on X11 up to 1 s for the clipboard manager)
- * @return LNV_OK, LNV_ERR_UNSUPPORTED (Wayland; X11 without a clipboard manager: nothing can keep it),
- *         LNV_ERR_TIMEOUT, LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
- *         LNV_ERR_WRONG_THREAD.
+ * Make all content of the offer on the clipboard now, so that it stays when the program ends. Does nothing when the clipboard belongs
+ * to somebody else. Types that fail, or pass 64 MiB together, are gone when the program ends; the others stay.
+ * lnv_platform_destroy does the same, so this is for programs that end in another way, or that want to have it behind them.
+ * @thread platform-thread (blocks while the content is made)
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (Linux: on Wayland nothing can keep the content, and on X11 it is not implemented yet to
+ *         hand it to a clipboard manager), LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
  * @ownership None.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_flush(LnvPlatform *platform);
 
-/** `data` is valid during the call. result is LNV_OK, or why there is no data. @stability experimental */
+/**
+ * Gets what lnv_platform_clipboard_read_async has read. `result` is LNV_OK, or why there is no data: LNV_ERR_NOT_FOUND (the type is
+ * not on the clipboard), LNV_ERR_TIMEOUT (the program that has it, or that holds the clipboard, takes too long),
+ * LNV_ERR_LIMIT_EXCEEDED (more than 64 MiB), LNV_ERR_INVALID_DATA, LNV_ERR_CANCELLED, LNV_ERR_OUT_OF_MEMORY or LNV_ERR_IO.
+ * `type` is what has been read; `data` (NULL if `size` is 0) is valid during the call. It may do everything but take events and
+ * destroy the platform.
+ * @stability experimental
+ */
 typedef void (*LnvClipboardReadFn)(void *user, LnvResult result, const char *type, const uint8_t *data, size_t size);
 
 /**
- * Read the clipboard without waiting: `fn` runs exactly once from a later lnv_platform_poll / _wait, also after
- * lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is destroyed.
- * `type` may end in "/" + "*", such as "image/" + "*": the first one on the clipboard is read.
- * `fn` gets LNV_ERR_NOT_FOUND, LNV_ERR_TIMEOUT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_CANCELLED or LNV_ERR_IO on failure.
+ * Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
+ * lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
+ * destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
+ * Only Windows reads on another thread so far; elsewhere the content is read inside that later call, which can take as long as
+ * lnv_platform_clipboard_get_data.
  * @thread platform-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or while the platform is destroyed), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership Copies `type`; borrows `user` until `fn` has run. `out_read_id` may be NULL.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *type,
                                                     LnvClipboardReadFn fn, void *user, uint64_t *out_read_id);
 
-/** @thread platform-thread @ownership None. @return LNV_OK, LNV_ERR_NOT_FOUND (it has already ended),
- *  LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD. @stability experimental */
+/**
+ * End a read early. Its `fn` still runs, with LNV_ERR_CANCELLED, inside a later lnv_platform_poll_event or _wait_event.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_NOT_FOUND (it has already ended), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (inside
+ *         LnvDataOffer.provide), LNV_ERR_WRONG_THREAD.
+ * @ownership None.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_clipboard_cancel_read(LnvPlatform *platform, uint64_t read_id);
 ```
 
@@ -855,7 +904,11 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 
 粘贴可能在几分钟以后，那时用户已经改了文档。所以 `user` 里要放复制那一刻的内容（或者能还原它的版本号），不能直接指向正在编辑的数据。指南里把这一条放在第一句。
 
-`lnv_platform_clipboard_set_data` 保留：内容小、已经是成品时用它更快。微软测得[100 KiB 以下的成品数据，延迟提供反而更慢](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-operations#delayed-rendering)。两者在平台里是同一条路：`set_data` 就是“内容已经准备好的 offer”。
+`lnv_platform_clipboard_set_data` 保留：内容小、已经是成品时用它更快。微软测得[100 KiB 以下的成品数据，延迟提供反而更慢](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-operations#delayed-rendering)。两者共用同一张格式表和同一套检查。
+
+**`release` 什么时候来**：没有人会再来要的时候。除了别人复制了东西、我们自己改了剪贴板、平台销毁，还有全部类型都已经生成的时候——系统存着，不会再来要，应用不用一直留着那份数据。恰好一次。
+
+**`provide` 里不能做什么**：剪贴板的全部函数、`lnv_platform_start_drag`、取事件、销毁平台都返回 `LNV_ERR_PRECONDITION`；关窗口推迟到下一次取事件。对方要内容的消息会在我们等别的事时到来，这时可能正嵌在那个窗口的系统调用里。
 
 ### 7.2 各平台
 
@@ -865,13 +918,23 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 | macOS | `NSPasteboardItemDataProvider`，SDL 已经在用（`SDL_cocoaclipboard.m:31–264`） | 主动写入全部内容后在。苹果只说[经 `terminate:` 退出时可能会来要](https://developer.apple.com/documentation/objectivec/nsobject-swift.class/pasteboard:providedatafortype:)，所以不依赖它 | `NSPasteboard` 能不能在别的线程读，没有核实；不能就仍在主线程读，仅此平台会等 |
 | X11 | 协议本来如此 | 要有剪贴板管理器接手（[`SAVE_TARGETS`](https://www.freedesktop.org/specifications/clipboard-manager-spec/)）；SDL 没有做，自己做 | 自己收，INCR，5 秒没有进展才放弃 |
 | Wayland | 协议本来如此 | 协议没有办法；有的桌面自带管理器会提前读走 | 自己的 `wl_data_offer`，非阻塞管道 |
-| Android | 第一版立即生成 | 在 | 同步读，系统服务很快 |
+| Android | 没有：Android 后端还没有剪贴板（`T7-AND-01`），返回 `LNV_ERR_UNSUPPORTED`。有了之后立即生成 | 在 | 同步读，系统服务很快 |
 | 宿主后端 | 立即生成，调用现有的 `set_clipboard_data` | 由宿主决定 | 调用现有的 `get_clipboard_data`，下一次 poll 通知 |
 
 - **生成失败**：Windows 上对方得到空结果，格式仍然列着，下次还会再来要（实测）。所以 `provide` 失败不清空剪贴板。
 - **生成太慢**：Windows 上 30 秒后对方放弃；别的平台由对方决定。`provide` 占着我们的界面线程。要花几秒的内容，应用应该在复制时就用工作线程准备。
 - **剪贴板历史、远程桌面**这类程序会在复制之后马上把常见格式都读一遍，那时延迟提供省不了时间（Win+V 读哪些格式，没有核实）。
 - **X11 不再经过 SDL**：用 `drag_out_x11.c` 的选区收发代码处理 `CLIPBOARD`，§1 的两个问题（清空别人的剪贴板、大数据不分段）随之消失。Wayland 同理。
+
+**2026-12-26 补（第 1 个 PR）**：
+
+- **macOS、X11、Wayland 现在也是立即生成**，走现有的 `lnv_platform_clipboard_set_data`；`read_async` 在下一次取事件时同步读，和 `get_data` 一样慢；`flush` 在 X11、Wayland 返回 `LNV_ERR_UNSUPPORTED`，在 macOS 没有要做的事。上表是第 6～8 个 PR 的目标。
+- **Windows 上等着打开剪贴板时要继续回答别的程序**。占着剪贴板的程序可能正在等我们生成内容：只睡眠的话两边互相等，实测 1.5 秒打不开；等的时候放行别的线程发来的消息，156 ms 就好了。
+- **读的线程要有自己的窗口。** `OpenClipboard(NULL)` 时，两个都不带窗口的程序不会互相挡住，后来的会把剪贴板抢走，前一个读到一半就失败（实测）。
+- **读的线程不用平台的任何东西**，销毁平台时也不等它：对方不回答时它要卡 30 秒。
+- **空内容**：Windows 不接受 0 字节的块。我们放 1 个字节，并在自己的长度记录里注明是空的；别的程序看到的是 1 个 0 字节。
+- **CF_DIB 和 CF_DIBV5 各登记一次**，对方要哪个就生成哪个。只登记一个时系统会自己换算，但会丢掉透明通道的说明。
+- 退出时 `lnv_platform_destroy` 最多等 1 秒左右去打开剪贴板；别的程序一直占着就放弃，那时没有生成的内容会丢，日志里有一行。
 
 ### 7.3 文件和 HTML
 
@@ -886,9 +949,16 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 
 `text/uri-list` 的编码、解码用 `RFC-0039` 的 `lunivect/core/url.h`。
 
+**2026-12-26 补**，Windows 已经照表实现，剪贴板、拖出、拖入共用 `win32_formats.c` 一张表：
+
+- **读 `text/html`** 得到整份文档。片段外面只是浏览器放的空页（`<html><body>…</body></html>`）时，只给片段。我们写的时候总加一对片段注释，读回来逐字节相同。
+- **写 `text/uri-list`** 时另外保留原样的一份，本程序和认得这个名字的程序读它；列表里有不是本地文件的项，就只有这一份。
+- **`CF_HDROP` 里的 `\\主机\共享` 收下**，因为它是用户在资源管理器里自己选的；列表里带主机名的地址不收（§10）。`\\?\`、`\\.\` 开头的不收。
+- 拖入时文件以 `CF_HDROP` 为准，没有才读列表。
+
 ### 7.4 文字控件
 
-`TextField`、`TextArea`、`RichText` 的复制粘贴不变，仍走 `LnvUiHostServices` 的文字接口。改两处：粘贴时用 `lnv_ui_begin_read_only_` 包住（内容可能来自本程序自己的 `provide`）；拖动支持见 §8.4。
+`TextField`、`TextArea`、`RichText` 的复制粘贴不变，仍走 `LnvUiHostServices` 的文字接口。改两处：粘贴时用 `lnv_ui_begin_read_only_` 包住（内容可能来自本程序自己的 `provide`）；拖动支持见 §8.4。复制时会放掉以前的 offer，也就是调用应用的 `release`，所以 App 在这一步同样包住；自己接 `LnvUiHostServices` 的宿主不受影响。
 
 ## 8. 触摸、键盘、读屏、文字
 
@@ -946,7 +1016,7 @@ static LnvResult copy_cells(LnvPlatform *platform, const Sheet *sheet)
 | 系统的外壳对象（COM、AppKit、`wl_data_source`） | 系统 | 随系统；只持有带锁的载荷指针，载荷先走则回答失败（`RFC-0026` §4.2 的协议不变） |
 
 - **全部回调都在平台线程**，也就是界面线程。Wayland 的写管道工作线程不直接调用 `provide`：平台线程先生成好，再交给它写。macOS 会不会在别的线程来要内容，没有核实；会的话同步转回主线程。
-- **`provide` 期间界面只读**：改节点、属性、剪贴板、拖动都返回 `LNV_ERR_PRECONDITION`。
+- **`provide` 期间界面只读**：改节点、属性、剪贴板、拖动都返回 `LNV_ERR_PRECONDITION`。别的程序来粘贴时，`provide` 在取事件时运行，那时界面不在做事，平台也不知道有哪些界面，所以只有剪贴板、拖动、取事件和销毁平台被拒绝（§7.1）；`provide` 也不该去改界面。
 - **`onDragOver`、`onDrop` 里可以改界面**，和别的事件一样，也可以销毁来源或目标。
 - Windows 的 `DoDragDrop` 占住线程期间，事件从它的回调里进来，不在 `lnv_ui_update` 里面（§6.2 第 2 步）。期间再调用 `lnv_platform_start_drag` 返回 `LNV_ERR_BUSY`（现有行为）。
 - 一个 `LnvPlatform` 同时只有一个对外拖动，一个 `LnvUi` 同时只有一个拖动。
@@ -1036,6 +1106,20 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 打开之后的 24.4 KB 是所有打开拖放的程序都要带上的，只用列表的程序也一样，原因和上一段相同。
 
 速度（Release，1000 万行选中 500 万）：列表自己处理一次 `lnv_ui_move_selected` 平均 0.008 ms、最长 0.044 ms，拖动中每帧平均 0.014 ms。`lnv_list_move_items` 搬动 1000 万个 4 字节元素的真实数组是 1～5 ms（平均 2.0 ms），全是内存复制（20 MB），这一项超过 1 ms，列表的部分没有。
+
+**第 1 个 PR 和第 5 个 PR 前一半的实测**（2026-12-26，x64、MSVC Release，整个程序的大小）：
+
+| | 预算 | 实测 |
+|---|---|---|
+| 没有用到的程序（`hello-ui`），和 `main` 比 | 0.5 KB | **少 3.7 KB**：剪贴板和拖出的两份格式表合成了一份。新的函数一个也没有链接进来，由 `check_drag_zero_link.py` 检查 |
+| 只用 `set_data`、`get_data` 的程序，和 `main` 比 | — | 多 5.8 KB：多了 HTML 和文件列表的转换（约 9 KB），减去上一行省下的 |
+| 在只用 `set_text` 的程序里加 `set_offer` 和 `flush` | 4 KB（连同下一行） | 18.3 KB：本身 6.6，转换约 9，`set_data` 那条路 2 |
+| 加 `read_async` | | 15.8 KB：本身 5.3，转换约 9 |
+| 加 `lnv_platform_set_drop_handler` | 7 KB | 15.6 KB：本身 5.8，转换约 9 |
+| 三样都加到已经用 `set_data` 的程序里 | 11 KB | 19.8 KB：剪贴板 11.7，拖入 5.8，其余是线程和小处 |
+| `player-demo`（已经接收拖入的文件），和 `main` 比 | — | 多 17.2 KB |
+
+拖入在预算以内，剪贴板的 11.7 KB 是预算的约三倍，转换没有算进预算。多出来的主要是各种失败时怎么办（一种类型失败、超过上限、途中被抢走、取消、退出时有人在等）和读的线程那一套登记。转换只有一份，剪贴板、拖出、拖入共用。
 
 运行时：没有拖动时每个指针事件多一次指针判断；拖动时每帧三次命中测试（边缘滚动一次，更新之前和布局之后各找一次目标），同一帧里移动几次都一样；不分配内存（会话、参数和预览行在开始时分配好）。
 

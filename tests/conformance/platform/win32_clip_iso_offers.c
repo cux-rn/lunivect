@@ -50,7 +50,14 @@ static void iso_describe_(const char *type, char *out, size_t cap)
         for (i = 0u; i + 1u < cap && 2u * i + 1u < size && mem[2u * i] != 0u; ++i) out[i] = (char)mem[2u * i];
         out[i] = '\0';
     } else if (id == CF_DIB || id == CF_DIBV5) {
-        (void)snprintf(out, cap, "head%u,bytes%u,last%u", (unsigned)mem[0], (unsigned)size, (unsigned)mem[size - 1u]);
+        /* The mask of the red is behind the first 40 bytes. */
+        const BITMAPV5HEADER *v5 = (const BITMAPV5HEADER *)(const void *)mem;
+        const unsigned red = v5->bV5Compression == BI_BITFIELDS ? (unsigned)v5->bV5RedMask : 0u;
+        const int n = snprintf(out, cap, "head%u,bytes%u,first%u,last%u,red%x", (unsigned)mem[0], (unsigned)size, (unsigned)mem[size - 16u],
+                               (unsigned)mem[size - 1u], red);
+        if (id == CF_DIBV5 && n > 0 && (size_t)n < cap) {
+            (void)snprintf(out + n, cap - (size_t)n, ",space%x,intent%u", (unsigned)v5->bV5CSType, (unsigned)v5->bV5Intent);
+        }
     } else if (id == CF_HDROP) {
         const UINT n = DragQueryFileA((HDROP)h, 0xFFFFFFFFu, NULL, 0u);
         char name[MAX_PATH] = "";
@@ -291,6 +298,7 @@ static int iso_offers_basic_(LnvPlatform *p, const wchar_t *desktop)
 {
     static const char *const types[4] = { "text/html", "text/plain", "text/uri-list", "x-iso/bytes" };
     static const char *const two_big[2] = { "x-iso/bytes", "x-iso/more" };
+    static const char *const text_and_bytes[2] = { "text/plain", "x-iso/bytes" };
     IsoOffer o, second;
     uint8_t *data = NULL;
     size_t size = 0u;
@@ -378,8 +386,8 @@ static int iso_offers_basic_(LnvPlatform *p, const wchar_t *desktop)
     ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
     memset(&o, 0, sizeof(o));
     o.zeros = 1u;
-    ISO_CHECK(iso_offer_(&o, p, types + 2, 2u) == LNV_OK && lnv_platform_clipboard_flush(p) == LNV_OK && o.releases == 1u);
-    ISO_CHECK(iso_own_(p, "text/uri-list", ""));
+    ISO_CHECK(iso_offer_(&o, p, text_and_bytes, 2u) == LNV_OK && lnv_platform_clipboard_flush(p) == LNV_OK && o.releases == 1u);
+    ISO_CHECK(iso_own_(p, "text/plain", ""));
     ISO_CHECK(lnv_platform_clipboard_get_data(p, "x-iso/bytes", &data, &size) == LNV_OK && size == 1u && data != NULL && data[0] == 0u);
     lnv_platform_clipboard_free(p, data);
     memset(&o, 0, sizeof(o));
@@ -415,22 +423,27 @@ static int iso_offers_bitmaps_(LnvPlatform *p, const wchar_t *desktop)
         const uint32_t head = kinds[i][0], masks = head == 40u && kinds[i][1] == 3u ? 12u : 0u;
         uint8_t bmp[14u + 124u + 16u + 16u];
         const size_t size = 14u + head + masks + 16u;
-        char want[64];
+        const unsigned red = kinds[i][1] == 3u ? 0xFF0000u : 0u;
+        char want[96];
         IsoOffer o;
         LnvClipboardImage image;
         iso_bmp_(bmp, head, kinds[i][1], size);
+        bmp[size - 16u] = 6u;
+        if (head >= 108u) bmp[14u + 56u] = 5u;                  /* the color space that it says it has */
         memset(&o, 0, sizeof(o));
         o.bmp = bmp;
         o.bmp_size = size;
         ISO_CHECK(iso_offer_(&o, p, types, 1u) == LNV_OK);
         /* CF_DIB as it is, or with a small head; CF_DIBV5 with a large one. */
-        (void)snprintf(want, sizeof(want), "paste dib head%u,bytes%u,last7", (unsigned)(head == 124u ? 40u : head),
-                       (unsigned)(head == 124u ? 40u + 12u + 16u : head + masks + 16u));
+        (void)snprintf(want, sizeof(want), "paste dib head%u,bytes%u,first6,last7,red%x", (unsigned)(head == 124u ? 40u : head),
+                       (unsigned)(head == 124u ? 40u + 12u + 16u : head + masks + 16u), red);
         ISO_CHECK(iso_peer_does_(p, desktop, want));
-        ISO_CHECK(iso_peer_does_(p, desktop, "paste dibv5 head124,bytes140,last7"));
+        (void)snprintf(want, sizeof(want), "paste dibv5 head124,bytes140,first6,last7,red%x,space%x,intent%u", red,
+                       head >= 108u ? 5u : (unsigned)LCS_sRGB, head == 124u ? 0u : (unsigned)LCS_GM_IMAGES);
+        ISO_CHECK(iso_peer_does_(p, desktop, want));
         ISO_CHECK(o.releases == 1u && o.provides == 2u);
         ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &image) == LNV_OK);
-        ISO_CHECK(image.width == 2u && image.height == 2u && image.rgba8[0] == 7u && image.rgba8[1] == 7u && image.rgba8[2] == 7u);
+        ISO_CHECK(image.width == 2u && image.height == 2u && image.rgba8[4] == 7u && image.rgba8[5] == 7u && image.rgba8[6] == 7u);
         lnv_platform_clipboard_free(p, image.rgba8);
     }
     return 0;
@@ -536,7 +549,7 @@ static int iso_offers_end_(LnvContext *ctx, const wchar_t *desktop)
 {
     static const char *const types[4] = { "text/html", "text/plain", "x-iso/bytes", "x-iso/none" };
     LnvPlatform *p;
-    IsoOffer o;
+    IsoOffer o, second;
     HANDLE peer;
     DWORD t;
 
@@ -596,6 +609,8 @@ static int iso_offers_end_(LnvContext *ctx, const wchar_t *desktop)
     ISO_CHECK(peer != NULL);
     ISO_CHECK(iso_wait_held_());
     ISO_CHECK(lnv_platform_clipboard_flush(p) == LNV_ERR_BUSY && o.releases == 0u);
+    memset(&second, 0, sizeof(second));
+    ISO_CHECK(iso_offer_(&second, p, types, 1u) == LNV_ERR_BUSY && second.releases == 0u && o.releases == 0u);
     t = GetTickCount();
     lnv_platform_destroy(p);
     t = GetTickCount() - t;
@@ -713,6 +728,7 @@ static int iso_reads_basic_(LnvPlatform *p, const wchar_t *desktop)
 
 static int iso_reads_slow_(LnvPlatform *p, const wchar_t *desktop)
 {
+    static const LnvClipboardItem text_and_picture[2] = { { "text/plain", (const uint8_t *)"t", 1u }, { "image/png", (const uint8_t *)"P", 1u } };
     DWORD seq = GetClipboardSequenceNumber(), t;
     IsoRead rd, rest, middle;
     IsoPolls polls;
@@ -735,6 +751,15 @@ static int iso_reads_slow_(LnvPlatform *p, const wchar_t *desktop)
     ISO_CHECK(strcmp(rd.log, "text/plain:0:molasses;") == 0 && t >= 500u);
     /* RFC-0040 §15 wants 16 ms; the machine that runs the tests can be busy, so only a real wait fails here. */
     ISO_CHECK(took < 200 * LNV_NS_PER_MS && polls.worst_ns < 200 * LNV_NS_PER_MS && polls.count > 5u);
+    iso_stop_(peer);
+
+    /* Somebody has the clipboard open for a moment: that is waited for. */
+    ISO_CHECK(lnv_platform_clipboard_set_data(p, text_and_picture, 2u) == LNV_OK);
+    peer = iso_start_(desktop, "hold 300");
+    ISO_CHECK(peer != NULL && iso_wait_held_());
+    memset(&rd, 0, sizeof(rd));
+    ISO_CHECK(lnv_platform_clipboard_read_async(p, "image/*", iso_read_fn_, &rd, NULL) == LNV_OK);   /* not the text, which is first */
+    ISO_CHECK(iso_poll_until_(p, &rd, 1u, 5000u, NULL) && strcmp(rd.log, "image/png:0:P;") == 0);
     iso_stop_(peer);
 
     /* Cancelled while it waits: told at once. Those behind it still get theirs. */
@@ -814,6 +839,19 @@ static int iso_reads_end_(LnvContext *ctx, LnvPlatform *p, const wchar_t *deskto
     ISO_CHECK(iso_poll_until_(q, &rd, 1u, 20000u, NULL));
     ISO_CHECK(strcmp(rd.log, "text/plain:0:") != 0);
     lnv_platform_destroy(q);
+    /* The answer comes when the platform is gone, and there is no other one. */
+    seq = GetClipboardSequenceNumber();
+    peer = iso_start_(desktop, "slow 400 late");
+    ISO_CHECK(peer != NULL && iso_wait_for_copy_(seq));
+    q = iso_platform_(ctx);
+    memset(&rd, 0, sizeof(rd));
+    ISO_CHECK(q != NULL && lnv_platform_clipboard_read_async(q, "text/plain", iso_read_fn_, &rd, NULL) == LNV_OK);
+    Sleep(100u);
+    lnv_platform_destroy(q);
+    ISO_CHECK(rd.runs == 1u && strcmp(rd.log, "text/plain:-19:;") == 0);
+    Sleep(800u);
+    ISO_CHECK(rd.runs == 1u);
+    iso_stop_(peer);
     return 0;
 }
 

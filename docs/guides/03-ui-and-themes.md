@@ -494,17 +494,18 @@ static LnvResult provide_note(void *user, const char *type, LnvStrBuf *out)
 
 static void release_note(void *user) /* 恰好一次：没有人会再来要了 */
 {
-    lnv_free(lnv_default_allocator(), user, 64u, 1u);
+    free(user);
 }
 
 static LnvResult copy_note(LnvPlatform *platform, const char *text)
 {
     static const char *const types[] = {"text/html", "text/plain"}; /* 最好的在前面 */
     LnvDataOffer offer = lnv_data_offer_default();
-    char *copy = (char *)lnv_alloc(lnv_default_allocator(), 64u, 1u);
+    const size_t size = strlen(text) + 1u;
+    char *copy = (char *)malloc(size);
     LnvResult r;
     if (copy == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    (void)snprintf(copy, 64u, "%s", text);
+    memcpy(copy, text, size);
     offer.types = types;
     offer.type_count = 2u;
     offer.provide = provide_note;

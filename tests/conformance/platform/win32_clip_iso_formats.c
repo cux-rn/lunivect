@@ -115,6 +115,19 @@ static int iso_formats_write_(LnvPlatform *p)
     ISO_CHECK(lnv_platform_clipboard_has_format(p, "text/html") && lnv_platform_clipboard_has_format(p, "text/uri-list"));
     ISO_CHECK(lnv_platform_clipboard_has_format(p, "TEXT/HTML;charset=UTF-8") && !lnv_platform_clipboard_has_format(p, "text/rtf"));
 
+    /* Every line ends in the way of Windows, and none that does so already gets another CR. */
+    items[0] = iso_item_("text/plain", "\na\r\nb\n\n\rc\r\n");
+    ISO_CHECK(lnv_platform_clipboard_set_data(p, items, 1u) == LNV_OK);
+    ISO_CHECK(iso_open_clipboard_retry_());
+    {
+        HANDLE h = GetClipboardData(CF_UNICODETEXT);
+        const wchar_t *text = h != NULL ? (const wchar_t *)GlobalLock(h) : NULL;
+        const bool same = text != NULL && wcscmp(text, L"\r\na\r\nb\r\n\r\n\rc\r\n") == 0;
+        if (text != NULL) GlobalUnlock(h);
+        CloseClipboard();
+        ISO_CHECK(same);
+    }
+
     /* A list that has more than files in it is no CF_HDROP. */
     items[0] = iso_item_("text/uri-list", mixed);
     ISO_CHECK(lnv_platform_clipboard_set_data(p, items, 1u) == LNV_OK);
@@ -219,9 +232,15 @@ static int iso_formats_suite_(void)
     pd.backend = LNV_PLATFORM_BACKEND_SDL3;
     pd.app_name = "Lunivect isolated formats";
     ISO_CHECK(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
-    rc = iso_formats_write_(p);
-    if (rc == 0) rc = iso_formats_read_(p);
+    /* Two platforms: neither reading nor writing may need that the other has been done before. */
+    rc = iso_formats_read_(p);
     lnv_platform_destroy(p);
+    p = NULL;
+    if (rc == 0) {
+        ISO_CHECK(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+        rc = iso_formats_write_(p);
+        lnv_platform_destroy(p);
+    }
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &left);
     ISO_CHECK(rc != 0 || left.live_bytes == 0u);
