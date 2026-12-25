@@ -54,10 +54,13 @@
 #if defined(_WIN32)
 #  include "../../src/platform/clipboard_win32.c"
 #  include "../../src/platform/fs_watch_win32.c"
+#  include "../../src/platform/trash_win32.c"
 #elif defined(__linux__) && !defined(__ANDROID__)
 #  include "../../src/platform/fs_watch_linux.c"
+#  include "../../src/platform/trash_linux.c"
 #elif defined(__APPLE__) && defined(LNV_PLATFORM_MACOS)
 #  include "../../src/platform/fs_watch_macos.c"
+#  include "../../src/platform/trash_macos.c"
 #else
 #  include "../../src/platform/fs_watch_stub.c"
 #endif

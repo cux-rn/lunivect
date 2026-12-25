@@ -28,7 +28,16 @@ LnvResult lnv_user_dir_(LnvStr text, const char *name, LnvStr home, LnvStrBuf *o
 LnvResult lnv_android_cache_dir_(LnvPlatform *platform, LnvStrBuf *out);      /* Context.getCacheDir() (backend_android.c) */
 #endif
 
-/* lnv_move_to_trash; `path` is not NULL (trash_*.c). */
+#if defined(LNV_PLATFORM_WINDOWS)
+/* An interface or folder id as an argument: a reference in C++, a pointer in C. */
+#  if defined(__cplusplus)
+#    define LNV_COM_ID_(id) (id)
+#  else
+#    define LNV_COM_ID_(id) (&(id))
+#  endif
+#endif
+
+/* lnv_move_to_trash, on Windows, macOS and Linux. The last part of `path` is a name, not "", "." or ".." (trash_*.c). */
 LnvResult lnv_trash_(const char *path);
 
 LNV_EXTERN_C_END

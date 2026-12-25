@@ -51,7 +51,7 @@ LNV_API LnvResult lnv_folder_path(LnvPlatform *platform, LnvFolder folder, const
 /**
  * Move a file, a link (not what it leads to) or a folder with everything in it to the trash of the user. Never deletes for
  * good: where there is no trash, or it does not take this, it returns LNV_ERR_UNSUPPORTED and leaves the file alone; the
- * application can then ask the user. That is so for: Android; many network drives; Flatpak and Snap, whose trash the user would
+ * application can then ask the user. That is so for: Android and iOS; many network drives; Flatpak and Snap, whose trash the user would
  * never see; a file or folder larger than the whole trash; what is in the trash already. Windows also: a user who has turned
  * the recycle bin off; a path of more than 259 characters; a name in it that ends with '.' or ' '.
  * Shows no dialog. Windows: Explorer cannot undo it, but the user can restore the file from the recycle bin.

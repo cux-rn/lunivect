@@ -73,7 +73,7 @@ static LnvResult folder_find_(LnvPlatform *platform, LnvFolder folder, LnvStrBuf
         return r == LNV_OK && folder == LNV_FOLDER_PROGRAM ? lnv_strbuf_append_cstr(out, "/..") : r;
     } else {
         wchar_t *text = NULL;
-        const HRESULT hr = SHGetKnownFolderPath(&folder_ids_[folder - 1u], KF_FLAG_DONT_VERIFY, NULL, &text);
+        const HRESULT hr = SHGetKnownFolderPath(LNV_COM_ID_(folder_ids_[folder - 1u]), KF_FLAG_DONT_VERIFY, NULL, &text);
         r = hr == E_OUTOFMEMORY ? LNV_ERR_OUT_OF_MEMORY : LNV_ERR_NOT_FOUND;
         if (SUCCEEDED(hr)) r = folder_add_wide_(out, text, wcslen(text));
         CoTaskMemFree(text);        /* also after a failure */
