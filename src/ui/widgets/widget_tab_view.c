@@ -367,7 +367,10 @@ LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, L
     ui->callback_depth++;
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, tab_view);
     now = lnv_wtab_index_of_(ui, n, st->in_view);
-    if (now >= 0 && now != lnv_wtab_int_prop_(ui, n, LNV_PROP_SELECTED_INDEX, 0)) lnv_wtab_select_index_(ui, tab_view, now, true);
+    /* selectedIndex can be the number of a disabled page, next to the one in view: then only one of the two may be another now. */
+    if (now >= 0 && (now != st->last_selected || now != lnv_wtab_int_prop_(ui, n, LNV_PROP_SELECTED_INDEX, 0))) {
+        lnv_wtab_select_index_(ui, tab_view, now, true);
+    }
     ui->callback_depth--;
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(tab_view));
     lnv_ui_flush_deferred_destroys_(ui);

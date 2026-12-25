@@ -464,6 +464,20 @@ static void test_tabs_page_in_view_is_another_one(void)
     TB_IS(&f, "BAcD");
     tb_step(&f, 16);
     LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 1)); /* A can be: "BaCD" */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[0], LNV_PROP_TAB_VIEW_DISABLED, true));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.tabs, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    tb_step(&f, 16);
+    LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+    f.len = 0u;
+    tb_move(&f, 'C', 'A'); /* to the number that selectedIndex has had all the time */
+    TB_EXPECT(&f, "2>1 BcAD");
+    LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+    tb_move(&f, 'C', 0);
+    TB_EXPECT(&f, "1>3 BADc");
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[0], LNV_PROP_TAB_VIEW_DISABLED, false));
+    tb_move(&f, 'C', 'D');
+    f.len = 0u;
     LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 99));
     tb_step(&f, 16);
     f.len = 0u;
