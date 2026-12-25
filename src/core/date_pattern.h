@@ -10,7 +10,6 @@
 #include "lunivect/core/text.h"
 
 #include <stddef.h>
-#include <string.h>
 
 LNV_EXTERN_C_BEGIN
 
@@ -65,17 +64,8 @@ uint32_t lnv_date_pattern_parts_(const char *pattern);
 LNV_STATIC_ASSERT(offsetof(LnvDateStyle, time_seconds) == offsetof(LnvDateStyle, months) + LNV_DATE_STR_TIME_SECONDS_ * sizeof(const char *),
                   "LnvDateStyle: the strings lie one behind the other");
 
-LNV_INLINE const char *lnv_date_style_string_(const LnvDateStyle *style, uint32_t index)
-{
-    const char *s;
-    memcpy(&s, (const char *)style + offsetof(LnvDateStyle, months) + index * sizeof(s), sizeof(s));
-    return s;
-}
-
-LNV_INLINE void lnv_date_style_set_string_(LnvDateStyle *style, uint32_t index, const char *s)
-{
-    memcpy((char *)style + offsetof(LnvDateStyle, months) + index * sizeof(s), &s, sizeof(s));
-}
+const char *lnv_date_style_string_(const LnvDateStyle *style, uint32_t index);
+void lnv_date_style_set_string_(LnvDateStyle *style, uint32_t index, const char *s);
 
 /*
  * Whether `s` can stand as string `index`: UTF-8 that is not too long, and a pattern with the parts that it needs and no others.
