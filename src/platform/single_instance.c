@@ -10,7 +10,6 @@
 #elif defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #  define _DARWIN_C_SOURCE 1
 #endif
-#include "folders_internal.h"
 #include "platform_internal.h"
 
 #include <limits.h>
@@ -156,22 +155,6 @@ static void lnv_si_wr_u32_(uint8_t *p, uint32_t v)
     p[1] = (uint8_t)((v >> 8u) & 0xFFu);
     p[2] = (uint8_t)((v >> 16u) & 0xFFu);
     p[3] = (uint8_t)((v >> 24u) & 0xFFu);
-}
-
-bool lnv_platform_is_app_id_(const char *app_id, size_t *out_len)
-{
-    size_t i = 0u;
-    if (app_id == NULL) return false;
-    while (i <= LNV_SINGLE_INSTANCE_MAX_APP_ID_BYTES && app_id[i] != '\0') {
-        unsigned char c = (unsigned char)app_id[i];
-        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
-        if (!ok) return false;
-        i++;
-    }
-    if (i == 0u || i > LNV_SINGLE_INSTANCE_MAX_APP_ID_BYTES) return false;
-    if (out_len != NULL) *out_len = i;
-    return true;
 }
 
 void lnv_si_msg_free_(const LnvAllocator *a, LnvSiMsg_ *msg)

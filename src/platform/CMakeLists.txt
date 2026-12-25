@@ -3,6 +3,7 @@
 
 set(LNV_PLATFORM_SOURCES
     platform.c
+    app_id.c
     locale.c
     date_style.c
     system_prefs.c

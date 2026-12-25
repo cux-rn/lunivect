@@ -9,6 +9,7 @@
 #endif
 #include "../core/os_path.h"
 #include "folders_internal.h"
+#include "platform_internal.h"
 
 #include "lunivect/core/file_path.h"
 #include "lunivect/core/fs.h"

@@ -691,7 +691,13 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
         if (!LNV_DESC_HAS(desc, LnvPlatformDesc, app_name)) {
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
         }
-        d = *desc;
+        d.backend = desc->backend;
+        d.host = desc->host;
+        d.app_name = desc->app_name;
+        if (LNV_DESC_HAS(desc, LnvPlatformDesc, app_id)) d.app_id = desc->app_id;
+    }
+    if (d.app_id != NULL && !lnv_platform_is_app_id_(d.app_id, NULL)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: app_id must be 1 to 128 ASCII letters, digits, '.', '_' or '-'", fn);
     }
     if (d.backend == LNV_PLATFORM_BACKEND_AUTO) {
 #if defined(LNV_PLATFORM_HAS_ANDROID)

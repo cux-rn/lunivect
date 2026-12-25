@@ -576,6 +576,11 @@ void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 LNV_EXTERN_C_END
 
+/* 1 to 128 characters of [A-Za-z0-9._-]: the rule for every `app_id` (app_id.c). `out_len` can be NULL. */
+LNV_EXTERN_C_BEGIN
+bool lnv_platform_is_app_id_(const char *app_id, size_t *out_len);
+LNV_EXTERN_C_END
+
 /* Internal locale helpers (src/platform/locale.c; not public ABI; unit-tested & fuzzed, KI-297). */
 bool lnv_locale_posix_to_bcp47_(const char *posix, char out[LNV_LOCALE_TAG_MAX_LEN], size_t *out_len);
 /* True if it is written as BCP 47 says: 1 to 8 letters and digits between each two '-', the first 2 to 8 letters. */
