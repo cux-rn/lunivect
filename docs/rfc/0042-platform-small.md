@@ -1,9 +1,9 @@
 # RFC-0042 · 托盘图标的点击、全局热键、嵌入原生子窗口、按语言排序
 
-- **状态**：Draft（2026-12-26，Claude 起草；开放问题见 §12.2，由主开发者定）
+- **状态**：Accepted（2026-12-26，Claude；`docs/decisions/2026-12-26-rfc-0042-platform-small.md`）
 - **任务**：`T5-REF-07`、`T5-PAR-10`
 - **关联文档**：`docs/api/01-c-api-conventions.md`、`docs/architecture/08-threading.md`、`RFC-0018`（原始输入）、`RFC-0026` §2.2、§5（桌面坐标、托盘）、`RFC-0031`（媒体键、共用的 D-Bus 线程）、`RFC-0032`（窗口提到前台）、`RFC-0039` §5.3（自然排序）、`KI-1096`
-- **修改已有决定**：`RFC-0026` §5 里 Linux 的 `caps_ex.tray`（§4.4）；如果 §12.2 第 2 条照建议定，还有 `docs/decisions/2026-12-23-base-only-scope.md` 里“嵌入子窗口留在 1.0”
+- **修改已有决定**：`RFC-0026` §5 里 Linux 的 `caps_ex.tray`（§4.4）；`docs/decisions/2026-12-23-base-only-scope.md` 里“嵌入子窗口留在 1.0”改为 1.0 不做（§6）
 
 标着“实测”的是 2026-12-26 用控制台小程序测的：Windows 11（10.0.26300）和 WSL 里的 Ubuntu 24.04（glibc 2.39）。没有在本机注册热键、没有加托盘图标。“SDL”指 `third_party/SDL3`（3.4.22），“SDL 3.5.2”指上游的预览版 [`preview-3.5.2`](https://github.com/libsdl-org/SDL/tree/preview-3.5.2)。标着“没有核实”的只是推断，汇总在 §12.3。
 
@@ -15,7 +15,7 @@
 |---|---|---|
 | 托盘图标的点击 | 做 | 等 SDL 3.6.0 正式版，用它的回调。左键、双击、右键、中键，图标的位置。不做滚轮 |
 | 全局热键 | 做 | 单独的 `hotkeys.h`，一次给出整张表。Windows、macOS、X11 直接注册，Wayland 走 portal |
-| 嵌入第三方原生子窗口 | **建议不做** | 需要它的软件大多已经移出 1.0；现有接口够应用自己接；以后加不用改现有接口 |
+| 嵌入第三方原生子窗口 | **不做** | 需要它的软件大多已经移出 1.0；现有接口够应用自己接；以后加不用改现有接口 |
 | 按语言排序 | 做 | 单独的 `collate.h`，用系统的函数。大量数据先算键再排，给出次序和名次 |
 
 ## 2. 现状
@@ -279,7 +279,7 @@ typedef struct LnvHotkeyEventData {
 - 打开桌面的热键设置（portal 的 `ConfigureShortcuts`，第 2 版才有）、鼠标键、连续按几个键。
 - 收听所有按键。
 
-## 6. 嵌入第三方原生子窗口：建议 1.0 不做
+## 6. 嵌入第三方原生子窗口：1.0 不做
 
 ### 6.1 谁要用
 
@@ -540,9 +540,9 @@ LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *i
 5. 不公开排序键，给次序和名次（§7.2）。
 6. 数字默认按大小（§7.3），因为这是列表里最常见的要求。
 
-### 12.2 开放问题
+### 12.2 开放问题（2026-12-26 全部照建议定）
 
-| # | 问题 | 建议 | 理由 |
+| # | 问题 | 决定 | 理由 |
 |---|---|---|---|
 | 1 | 托盘点击等 SDL 3.6.0，还是自己写？ | 等 | SDL 的三份合计约 3300 行，自己写完就重复。到 1.0 定稿时还没有正式版，就先发布没有点击的 1.0：接口都是末尾追加，1.0.x 加上不破坏 ABI |
 | 2 | 嵌入原生子窗口进不进 1.0？2026-12-23 的决定是留在 1.0 | 不进 | §6.1、§6.2：用它的软件少了，毛病封装不掉，应用自己接得上。`T5-REF-07` 其余两项照做 |
@@ -572,4 +572,4 @@ LNV_API LnvResult lnv_collator_sort(const LnvCollator *collator, const LnvStr *i
 
 ### 12.5 起草时看到的旧问题
 
-Windows 上创建托盘时不给提示文字，按代码会崩溃：`lnv_sdl_tray_create` 把 NULL 原样交给 `SDL_CreateTray`，它对提示文字直接取长度（`tray/windows/SDL_tray.c:300`、`core/windows/SDL_windows.h:133`）。现有用例只用了非空的文字。没有运行验证；修法是我们传空字符串，应当单独登记和修复，不等本文。
+Windows 上创建托盘时不给提示文字，按代码会崩溃：`lnv_sdl_tray_create` 把 NULL 原样交给 `SDL_CreateTray`，它对提示文字直接取长度（`tray/windows/SDL_tray.c:300`、`core/windows/SDL_windows.h:133`）。现有用例只用了非空的文字。已登记为 `KI-2126` 并修复。
