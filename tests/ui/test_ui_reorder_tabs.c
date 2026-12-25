@@ -20,7 +20,7 @@
 typedef struct TbUi TbUi;
 typedef void (*TbHook)(TbUi *f);
 
-enum { TB_IN_CHANGE = 0, TB_IN_SET, TB_IN_PREPARE, TB_IN_OVER, TB_IN_DROP, TB_IN_FINISH, TB_IN_CLOSE, TB_INS };
+enum { TB_IN_CHANGE = 0, TB_IN_SET, TB_IN_PREPARE, TB_IN_OVER, TB_IN_DROP, TB_IN_FINISH, TB_IN_CLOSE, TB_IN_LOST, TB_INS };
 
 struct TbUi {
     LnvTrackingAllocator tracker;
@@ -246,7 +246,10 @@ static void tb_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
         tb_hook(f, TB_IN_CHANGE);
         break;
     }
-    case LNV_UI_EVENT_FOCUS_LOST: tb_log(f, "lost"); break;
+    case LNV_UI_EVENT_FOCUS_LOST:
+        tb_log(f, "lost");
+        tb_hook(f, TB_IN_LOST);
+        break;
     case LNV_UI_EVENT_FOCUS_GAINED: tb_log(f, "gained"); break;
     case LNV_UI_EVENT_POPUP_CLOSED: tb_log(f, "closed"); break;
     default: break;
@@ -663,6 +666,38 @@ static void test_tabs_other_containers_as_before(void)
     LNV_CHECK_EQ_U64(lnv_node_last_child(f.ui, row).id, kid[0].id);
     LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, kid[1].id);
     tb_close(&f);
+}
+
+/* Another page comes into view, and the field in the old one loses the focus: what the application does to the pages then counts. */
+static void tb_do_destroy_c(TbUi *f) { lnv_node_destroy(f->ui, f->page[2]); }
+static void tb_do_select_first(TbUi *f) { LNV_CHECK_OK(lnv_node_set_int(f->ui, f->tabs, LNV_PROP_SELECTED_INDEX, 0)); }
+
+static void test_tabs_pages_change_with_the_focus(void)
+{
+    static const struct { TbHook act; const char *want, *order; } cases[] = {
+        { tb_do_destroy_c, "2>1 Ab", "Ab" }, { tb_do_select_first, "2>0 aBC", "aBC" }, { tb_do_destroy, "", NULL }, { tb_do_detach, "0>2 ABc", "ABc" },
+    };
+    size_t i;
+    int way;
+    for (way = 0; way < 2; ++way) {
+        for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            char want[64], order[TB_PAGES + 2u];
+            TbUi f;
+            if (!tb_open(&f, "aBC", false)) return;
+            LNV_CHECK_OK(lnv_node_focus(f.ui, f.field[0], LNV_FOCUS_PROGRAM));
+            f.len = 0u;
+            f.hook[TB_IN_LOST] = cases[i].act;
+            if (way == 0) (void)lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 2);
+            else (void)lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.tabs, 3u), LNV_SEM_ACTION_SELECT, NULL);
+            (void)snprintf(want, sizeof(want), "lost%s%s", cases[i].want[0] != '\0' ? " " : "", cases[i].want);
+            TB_EXPECT(&f, want);
+            if (cases[i].order != NULL && strcmp(tb_order(&f, order), cases[i].order) != 0) {
+                lnv_test_failf(__FILE__, __LINE__, "%s, not %s", order, cases[i].order);
+            }
+            LNV_CHECK_EQ_U64(f.errors, 0u);
+            tb_close(&f);
+        }
+    }
 }
 
 /* ==== The user moves a tab ==================================================================== */
@@ -1329,7 +1364,7 @@ static void test_tabs_changes_in_handlers(void)
                 for (by_key = 0u; by_key < 2u; ++by_key) {
                     TbUi f;
                     uint32_t k;
-                    if (where == TB_IN_SET || where == TB_IN_CLOSE) continue;
+                    if (where == TB_IN_SET || where == TB_IN_CLOSE || where == TB_IN_LOST) continue;
                     if (!tb_open_drag(&f, "aBCD")) return;
                     LNV_CHECK_OK(lnv_node_focus(f.ui, f.tabs, LNV_FOCUS_PROGRAM));
                     f.held = 'B';
@@ -1536,6 +1571,7 @@ static void test_tabs_at_random(void)
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
+    { "ui.tabs.pages_change_with_the_focus", test_tabs_pages_change_with_the_focus },
     { "ui.tabs.move_with_a_binding", test_tabs_move_with_a_binding },
     { "ui.tabs.move_and_the_application", test_tabs_move_and_the_application },
     { "ui.tabs.move_under_the_close_button", test_tabs_move_under_the_close_button },

@@ -211,6 +211,16 @@ static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t ac
     }
 }
 
+/* false: the field that has lost the focus with this has told the application, and that has destroyed the TabView, or has brought
+ * another page into view: of that one everybody has heard already. */
+static bool lnv_wtab_bring_into_view_(LnvUi *ui, LnvNode tab_h, int32_t index)
+{
+    const LnvUiNode_ *n;
+    lnv_wtab_sync_child_visibility_(ui, tab_h, index);
+    n = lnv_ui_get_node_(ui, tab_h);
+    return n != NULL && ((const LnvUiTabViewState_ *)n->widget_state)->last_selected == index;
+}
+
 static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bool emit_event)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
@@ -236,7 +246,8 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     st->suppressing_change = false;
     new_idx = lnv_wtab_effective_selected_(ui, n); /* a model can have written something else in there */
     st->last_selected = new_idx;
-    lnv_wtab_sync_child_visibility_(ui, tab_h, new_idx);
+    if (!lnv_wtab_bring_into_view_(ui, tab_h, new_idx)) return;
+    n = lnv_ui_get_node_(ui, tab_h);
     lnv_ui_mark_node_dirty_handle_(ui, tab_h,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
                                        LNV_UI_DIRTY_SEMANTICS);
@@ -977,8 +988,7 @@ static void lnv_wtab_on_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop_
         int32_t old_idx = st->last_selected;
         int32_t eff = lnv_wtab_effective_selected_(ui, n);
         st->last_selected = eff;
-        lnv_wtab_sync_child_visibility_(ui, n->self_handle, eff);
-        if (eff != old_idx) {
+        if (lnv_wtab_bring_into_view_(ui, self->node, eff) && eff != old_idx) {
             LnvTabChangeEventArgs args;
             args.old_index = old_idx;
             args.new_index = eff;
