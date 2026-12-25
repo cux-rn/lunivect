@@ -1,7 +1,7 @@
 # 交接：T7-TOUCH-01 · 触摸滚动、惯性和多指手势（RFC-0025 §8）
 
 - **日期**：2026-12-26
-- **分支**：`claude/T7-TOUCH-01-gestures`（从 `main` 的 `32fa310b9` 开）
+- **分支**：`claude/T7-TOUCH-01-gestures`（从 `main` 的 `32fa310b9` 开，已并入到 #498）
 - **状态**：implemented (untested on Android、iOS、macOS 的真实触摸屏和触控板)，等独立审查
 - **作者**：Claude
 
@@ -30,6 +30,7 @@
 - **`scrollOffset` 一直合法**，越界只影响画在哪里，不发 `onScroll`。自己画内容、又用 `ui_scroll.c` 的新控件要在画的时候加上 `lnv_uiscroll_over_`。
 - **速度是松手前 100 ms 的平均**。100 ms 之内先往一边、再往另一边甩，滑行会比看上去慢。
 - **传了 `theme_options` 的应用在手机上仍是它写的密度**，默认值是 `LNV_DENSITY_REGULAR`。
+- **和换位置（`canReorder`）的分工**：手指停住 500 ms 拿起行或标签；先移动就是滚动；刚把滑行按停的手指不会拿起。拖放期间只有拖放在边上滚动：原来正在滚动的另一根手指停下（并入 #498 时查出并修了）。
 - **`Viewport3D` 还没有**（RFC-0031 §9），所以它对手势的反应没有做。
 - **`CommandPalette` 自己滚动**，没有接到 `ui_scroll.c` 上，没有惯性。
 
