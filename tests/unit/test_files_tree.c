@@ -1118,6 +1118,14 @@ static bool ft_volume_is_whole(const FtMount *m)
     return files_count(ft_mount_name(m, "/in/v")) == 2 && files_has(ft_mount_name(m, "/in/v/doc"), "on the volume");
 }
 
+static bool ft_give_away(const char *folder)
+{
+    const int fd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const bool ok = fd >= 0 && fchown(fd, FT_NOBODY, FT_NOBODY) == 0;
+    if (fd >= 0) (void)close(fd);
+    return ok;
+}
+
 static bool ft_make_mount(const FtMount *m, bool root)
 {
     const char *const in = ft_mount_name(m, "/in");
@@ -1130,7 +1138,7 @@ static bool ft_make_mount(const FtMount *m, bool root)
         return false;
     }
     if (!ft_fill_volume(m)) return false;
-    if (root && (chown(ft_mount_name(m, ""), FT_NOBODY, FT_NOBODY) != 0 || (!m->foreign && chown(in, FT_NOBODY, FT_NOBODY) != 0))) return false;
+    if (root && (!ft_give_away(ft_mount_name(m, "")) || (!m->foreign && !ft_give_away(in)))) return false;
     if (!files_set_mode(in, m->foreign && !root ? 0555u : m->mode)) return false;
     return m->kind != 'r' || mount(NULL, in, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY, NULL) == 0;
 }
