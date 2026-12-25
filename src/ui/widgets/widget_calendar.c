@@ -602,7 +602,9 @@ static void lnv_wcal_draw_cell_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiCalen
     const bool off = (look->flags & LNV_CALENDAR_DAY_DISABLED) != 0u;
     const bool starts = (look->flags & LNV_CALENDAR_DAY_RANGE_START) != 0u, ends = (look->flags & LNV_CALENDAR_DAY_RANGE_END) != 0u;
     const bool filled = look->chosen || starts || ends;
-    const LnvColor8 text = filled ? ink->on_accent : off ? ink->off : look->outside ? ink->muted : ink->text;
+    const LnvColor8 *under = filled || off ? NULL : st->pressed == look->part ? &ink->press : st->hovered == look->part ? &ink->hover : NULL;
+    LnvColor8 text = filled ? ink->on_accent : off ? ink->off : look->outside ? ink->muted : ink->text;
+    LnvColor8 mark = filled ? ink->on_accent : off ? ink->off : ink->accent, ring = ink->accent;
     if ((look->flags & LNV_CALENDAR_DAY_IN_RANGE) != 0u || starts != ends) {   /* from edge to edge, or from the middle of the first and last day */
         const float a = starts ? r.w * 0.5f : 0.0f, b = ends ? r.w * 0.5f : r.w;
         const LnvPaint band = lnv_paint_solid(ink->band);
@@ -613,14 +615,16 @@ static void lnv_wcal_draw_cell_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiCalen
         if (filled) m = lnv_rect(m.x + 1.0f, m.y + 1.0f, fmaxf(0.0f, m.w - 2.0f), fmaxf(0.0f, m.h - 2.0f));   /* the ring has the same color */
     }
     if (filled) lnv_wcal_fill_(canvas, m, ink->radii, ink->accent);
-    else if (!off && st->pressed == look->part) lnv_wcal_fill_(canvas, m, ink->radii, ink->press);
-    else if (!off && st->hovered == look->part) lnv_wcal_fill_(canvas, m, ink->radii, ink->hover);
+    if (under != NULL) {   /* the pointer */
+        lnv_wcal_fill_(canvas, m, ink->radii, *under);
+        text = lnv_w_on_fill_(ui, n, text, *under);
+        mark = ring = lnv_w_on_fill_(ui, n, ink->accent, *under);
+    }
     if (look->today && filled) lnv_wcal_ring_(canvas, lnv_rect(m.x + 2.0f, m.y + 2.0f, m.w - 4.0f, m.h - 4.0f), ink->radii, ink->on_accent);
-    else if (look->today) lnv_wcal_ring_(canvas, m, ink->radii, ink->accent);
+    else if (look->today) lnv_wcal_ring_(canvas, m, ink->radii, ring);
     lnv_wcal_text_(ui, n, canvas, look->tc, look->text, 0.0f, lnv_rect(r.x + 2.0f, r.y, fmaxf(0.0f, r.w - 4.0f), r.h), text);
     if ((look->flags & LNV_CALENDAR_DAY_MARKED) != 0u) {
-        lnv_wcal_fill_(canvas, lnv_rect(m.x + m.w * 0.5f - 1.5f, m.y + m.h - 4.0f, 3.0f, 3.0f), lnv_corner_radii(1.5f),
-                       filled ? ink->on_accent : off ? ink->off : ink->accent);
+        lnv_wcal_fill_(canvas, lnv_rect(m.x + m.w * 0.5f - 1.5f, m.y + m.h - 4.0f, 3.0f, 3.0f), lnv_corner_radii(1.5f), mark);
     }
 }
 
@@ -708,15 +712,19 @@ static void lnv_wcal_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     for (i = LNV_WCAL_PREV_; i <= LNV_WCAL_NEXT_; ++i) {
         const LnvRect r = lnv_wcal_head_rect_(&g, i), m = lnv_rect(r.x + 2.0f, r.y + 2.0f, fmaxf(0.0f, r.w - 4.0f), fmaxf(0.0f, r.h - 4.0f));
         const bool on = !disabled && (i == LNV_WCAL_TITLE_ ? st->view < LNV_WCAL_YEARS_VIEW_ : lnv_wcal_can_turn_(st, &p, i));
-        if (on && st->pressed == i) lnv_wcal_fill_(canvas, m, ink.radii, ink.press);
-        else if (on && st->hovered == i) lnv_wcal_fill_(canvas, m, ink.radii, ink.hover);
+        const LnvColor8 *under = !on ? NULL : st->pressed == i ? &ink.press : st->hovered == i ? &ink.hover : NULL;
+        LnvColor8 fg = on || i == LNV_WCAL_TITLE_ ? ink.text : ink.off;
+        if (under != NULL) {
+            lnv_wcal_fill_(canvas, m, ink.radii, *under);
+            fg = lnv_w_on_fill_(ui, n, fg, *under);
+        }
         if (i == LNV_WCAL_TITLE_) {
             lnv_wcal_set_title_(ui, st, &p);
-            lnv_wcal_text_(ui, n, canvas, &st->title_tc, st->title, 0.0f, r, ink.text);
+            lnv_wcal_text_(ui, n, canvas, &st->title_tc, st->title, 0.0f, r, fg);
         } else {
             const float size = fminf(14.0f, fmaxf(0.0f, r.h - 8.0f));
             lnv_ui_icon_draw_(ui, canvas, (i == LNV_WCAL_PREV_) == g.rtl ? "chevron-right" : "chevron-left",
-                              lnv_rect(r.x + (r.w - size) * 0.5f, r.y + (r.h - size) * 0.5f, size, size), on ? ink.text : ink.off);
+                              lnv_rect(r.x + (r.w - size) * 0.5f, r.y + (r.h - size) * 0.5f, size, size), fg);
         }
     }
     if (g.days) {

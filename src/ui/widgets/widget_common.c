@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_common.h"
+#include "lunivect/core/color_ops.h"
 
 #include <math.h>
 #include <string.h>
@@ -142,6 +143,12 @@ LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor)
 LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale)
 {
     return lnv_color8(c.r, c.g, c.b, lnv_w_clamp_u8_((float)c.a * alpha_scale));
+}
+
+LnvColor8 lnv_w_on_fill_(const LnvUi *ui, const LnvUiNode_ *n, LnvColor8 fg, LnvColor8 fill)
+{
+    if (lnv_color_contrast_ratio(fg, fill) >= 3.0f) return fg;
+    return lnv_w_theme_color_(ui, n, "color.accentText", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu));
 }
 
 LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n)
