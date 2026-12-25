@@ -839,20 +839,40 @@ static void fl_worker(void *arg)
 }
 
 /* What a font picker does: threads lay out with collections that the owner makes, lets go and lists meanwhile. The last user of each is
- * a thread, while the owner draws: it may not look into the rasterizer for files that nobody uses. For TSan. */
+ * a thread, while the owner draws with more fonts than the rasterizer keeps open, so that it opens and closes some all the time: the
+ * thread may not look there for files that nobody uses. For TSan. */
 static void test_font_list_threads(void)
 {
-    enum { THREADS = 3, ROUNDS = 4 };
+    enum { THREADS = 3, ROUNDS = 4, DRAWN = LNV_TEXT_FT_CACHE_CAP + 1 };
+    static const LnvTestFontName name[] = {{1u, FL_EN, "drawn"}};
     FlSystem sys;
     FlEngine f;
+    LnvFontSource src;
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvTextLayout *drawn[DRAWN];
+    uint8_t *data;
     uint64_t base;
     int round, i;
 
     fl_system_open(&sys);
     fl_open(&f);
+    memset(&src, 0, sizeof(src));
+    data = fl_font(name, 1u, 0u, &src.data_size);
+    src.data = data;
+    cd.sources = &src;
+    cd.source_count = 1u;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
     if (sys.ready) {
         LnvTextLayout *ui = fl_layout(f.engine, NULL, sys.families[2], "Aa");
         LNV_REQUIRE(ui != NULL);
+        for (i = 0; i < DRAWN; ++i) {
+            LnvFontCollection *one = NULL;
+            LNV_REQUIRE(lnv_font_collection_create(f.engine, &cd, &one) == LNV_OK);
+            drawn[i] = fl_layout(f.engine, one, "drawn", "Aa");
+            lnv_font_collection_release(one);
+            LNV_REQUIRE(drawn[i] != NULL);
+            fl_rasterize(f.engine, drawn[i]);
+        }
         base = fl_live(&f);
         for (round = 0; round < ROUNDS; ++round) {
             LnvThread *threads[THREADS];
@@ -879,16 +899,18 @@ static void test_font_list_threads(void)
             lnv_font_collection_release(own);
             lnv_text_layout_destroy(mine);
             do {
-                fl_rasterize(f.engine, ui);
+                for (i = 0; i < DRAWN; ++i) fl_rasterize(f.engine, drawn[i]);
             } while (lnv_atomic_load_u32(&done, LNV_ORDER_ACQUIRE) < (uint32_t)THREADS);
             for (i = 0; i < THREADS; ++i) lnv_thread_join(threads[i]);
         }
         fl_rasterize(f.engine, ui);
         LNV_CHECK(fl_live(&f) < base + FL_SLACK);
         lnv_text_layout_destroy(ui);
+        for (i = 0; i < DRAWN; ++i) lnv_text_layout_destroy(drawn[i]);
     }
     fl_close(&f);
     fl_system_close(&sys);
+    free(data);
 }
 
 LNV_TEST_SUITE(text_font_list) = {
