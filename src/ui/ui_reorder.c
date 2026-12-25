@@ -61,7 +61,9 @@ void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     LnvUi *from = p != NULL && p->ui != NULL && p->ui != ui && lnv_uidrag_is_quiet_(p->ui) ? p->ui : NULL;
+    LnvNode there = { 0u };
     size_t i;
+    if (from != NULL) there = p->items.list; /* `p` may be gone when these are through */
     ui->callback_depth++; /* none of both UIs can be destroyed meanwhile */
     if (from != NULL) from->callback_depth++;
     lnv_w_list_view_catch_up_(ui);
@@ -71,7 +73,7 @@ void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p)
     for (i = 0u; i < d->asks.count; ++i) lnv_uidrag_read_(ui, LNV_VEC_AT(&d->asks, LnvUiDropAsk_, i)->node, false);
     if (from != NULL) {
         lnv_w_list_view_catch_up_(from);
-        lnv_uidrag_read_(from, p->items.list, false);
+        lnv_uidrag_read_(from, there, false);
         from->callback_depth--;
         lnv_ui_flush_deferred_destroys_(from);
     }
@@ -1350,11 +1352,14 @@ LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t s
     lnv_uidrag_begin_rows_(ui, d, LNV_LIST_NO_INDEX);
     hooks->info(ui, n, &rows); /* the model may have changed when it was asked for the keys */
     ranges = lnv_uidrag_ranges_(p, &count);
-    if (count > 0u && lnv_uidrag_step_to_(ui, &rows, ranges, count, steps, lines, &to)) {
+    changes = d->changes; /* the model of a tree may be asked once more, and then `to` is no place any more */
+    if (count > 0u && lnv_uidrag_step_to_(ui, &rows, ranges, count, steps, lines, &to) && d->changes == changes) {
         LnvUiDropped_ done;
         memset(&done, 0, sizeof(done));
         r = lnv_uidrag_drop_rows_(ui, d, list, &to, &done);
-        if (done.action != LNV_DRAG_ACTION_NONE && lines && steps > 0 && hooks->open != NULL) hooks->open(ui, list, to.parent); /* or they are not to be seen */
+        if (done.action != LNV_DRAG_ACTION_NONE && lines && steps > 0 && p->tree != NULL && lnv_uidrag_tree_of_(ui, list) == p->tree) {
+            hooks->open(ui, list, to.parent); /* or they are not to be seen */
+        }
         if (done.action != LNV_DRAG_ACTION_NONE) lnv_uidrag_moved_rows_(ui, list, p, done.row, steps > 0);
     }
     if (d->content == p) lnv_uidrag_leave_(ui, d); /* it has been refused, or could not be: the list hears that */

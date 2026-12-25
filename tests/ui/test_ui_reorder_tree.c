@@ -310,6 +310,7 @@ static void tr_check(TrUi *f, const LnvDragItems *items, const LnvDropPlace *pla
     uint32_t i, k;
     LNV_CHECK(items->ranges == NULL && items->range_count == 0u);
     LNV_CHECK((items->count > 0u) == (items->ids != NULL));
+    if (items->ui != f->ui) return; /* of the model of another one */
     for (i = 0u; i < items->count; ++i) {
         LNV_CHECK(items->ids[i] < TR_NODES && m->there[items->ids[i]]);
         for (k = 0u; k < items->count; ++k) LNV_CHECK(i == k || !tr_is_below(m, (uint32_t)items->ids[i], (uint32_t)items->ids[k]));
@@ -1672,6 +1673,111 @@ static void test_tree_somebody_hears_first(void)
     tr_close(&f);
 }
 
+/* What the model does when it is asked how many children a closed node has, which the tree needs for Alt and the right arrow. */
+static void tr_do_insert_in_e_and_read(TrUi *f)
+{
+    tr_insert(&f->model, 'e', 0u, 'y');
+    tr_do_read(f);
+}
+
+/* That question comes while the UI can only be read. */
+static void tr_try_no_model(TrUi *f) { (void)lnv_tree_view_set_model(f->ui, f->tree, NULL); }
+static void tr_try_cancel(TrUi *f) { (void)lnv_ui_cancel_drag(f->ui); }
+
+static void test_tree_changes_while_indenting(void)
+{
+    static const TrHook acts[] = { tr_do_insert_in_e_and_read, tr_try_no_model, tr_do_destroy, tr_try_cancel, tr_do_insert_first };
+    size_t i;
+    uint32_t at;
+    for (i = 0u; i < sizeof(acts) / sizeof(acts[0]); ++i) {
+        for (at = 1u; at < 16u; ++at) { /* the tree is read first */
+            TrUi f;
+            if (!tr_open(&f, "a e(g) b", "")) return;
+            tr_click(&f, 'b', 0u);
+            f.model.act = acts[i];
+            f.model.act_on = &f;
+            f.model.act_at = at;
+            tr_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT); /* the handlers check the place */
+            LNV_CHECK(f.drops <= 1u);
+            if (f.drops == 1u) LNV_CHECK_EQ_U64(tr_parent(&f.model, 'b', NULL), 'e');
+            tr_close(&f);
+            if (lnv_test_current_failed()) {
+                printf("act %u at question %u\n", (unsigned)i, (unsigned)at);
+                return;
+            }
+        }
+    }
+}
+
+/* In onDrop the tree gets another model: a node of that one with the same name does not open. */
+static TrModel g_tr_other;
+static void tr_do_other_model(TrUi *f) { LNV_CHECK_OK(lnv_tree_view_set_model(f->ui, f->tree, &g_tr_other.base)); }
+
+static void test_tree_opens_nothing_of_another_model(void)
+{
+    TrUi f;
+    bool open = true;
+    if (!tr_open(&f, "a(x) b", "")) return;
+    tr_model_init(&g_tr_other, "a(y) c");
+    tr_click(&f, 'b', 0u);
+    f.moves = false;
+    f.hook[TR_IN_DROP] = tr_do_other_model;
+    tr_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT);
+    LNV_CHECK_EQ_U64(f.drops, 1u);
+    LNV_CHECK_OK(lnv_tree_view_is_expanded(f.ui, f.tree, 'a', &open));
+    LNV_CHECK(!open);
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, f.tree, NULL));
+    tr_close(&f);
+}
+
+/* While the trees take in what has changed, the application ends the drag: what was dragged is not looked at any more. */
+static LnvUi *g_tr_source;
+static void tr_do_cancel_source(TrUi *f)
+{
+    LNV_UNUSED(f);
+    LNV_CHECK_OK(lnv_ui_cancel_drag(g_tr_source));
+}
+
+static void test_tree_source_ends_meanwhile(void)
+{
+    uint32_t at;
+    for (at = 1u; at < 12u; ++at) {
+        TrUi f, g;
+        LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+        LnvUiDragPayload_ *p;
+        LnvDropInput in;
+        LnvDropReply reply;
+        const char *type = "text/plain";
+        if (!tr_open(&f, "a(b c) d", "a") || !tr_open(&g, "k(l) m", "k")) return;
+        LNV_CHECK_OK(lnv_node_set_string(g.ui, g.tree, LNV_PROP_DROP_TYPES, "text/plain"));
+        desc.text = "x";
+        tr_down(&f, TR_X, 30.0f, 0u);
+        LNV_CHECK_OK(lnv_ui_start_drag(f.ui, f.tree, &desc));
+        p = lnv_uidrag_get_(f.ui)->own;
+        memset(&in, 0, sizeof(in));
+        memset(&reply, 0, sizeof(reply));
+        in.size = (uint32_t)sizeof(in);
+        in.phase = LNV_DROP_PHASE_OVER;
+        in.position = lnv_vec2(TR_X, 30.0f);
+        in.allowed = in.proposed = LNV_DRAG_ACTION_COPY;
+        in.types = &type;
+        in.type_count = 1u;
+        in.session = p;
+        (void)lnv_ui_drop_input(g.ui, LNV_VIEWPORT_MAIN, &in, &reply);
+        tr_step(&g, 16);
+        g_tr_source = f.ui;
+        g.model.act = tr_do_cancel_source;
+        g.model.act_on = &g;
+        g.model.act_at = at;
+        tr_tell(&g.model, LNV_TREE_CHANGE_RESET, 0u, 0u, 0u);
+        in.position.y = 50.0f;
+        (void)lnv_ui_drop_input(g.ui, LNV_VIEWPORT_MAIN, &in, &reply);
+        tr_step(&g, 16);
+        tr_close(&g);
+        tr_close(&f);
+    }
+}
+
 /* ==== To other controls ======================================================================= */
 
 /* The source is told the nodes that were dropped, also when they have gone meanwhile, or their parent is closed: it knows them by name,
@@ -1924,6 +2030,9 @@ LNV_TEST_SUITE(ui_reorder_tree) = {
     { "ui.reorder.tree_changes_when_asked", test_tree_changes_when_asked },
     { "ui.reorder.tree_changes_in_handlers", test_tree_changes_in_handlers },
     { "ui.reorder.tree_somebody_hears_first", test_tree_somebody_hears_first },
+    { "ui.reorder.tree_changes_while_indenting", test_tree_changes_while_indenting },
+    { "ui.reorder.tree_opens_nothing_of_another_model", test_tree_opens_nothing_of_another_model },
+    { "ui.reorder.tree_source_ends_meanwhile", test_tree_source_ends_meanwhile },
     { "ui.reorder.tree_to_another_control", test_tree_to_another_control },
     { "ui.reorder.tree_from_another_ui", test_tree_from_another_ui },
     { "ui.reorder.tree_out_of_memory", test_tree_out_of_memory },
