@@ -60,6 +60,7 @@ static void fp_add(FpUi *f, LnvNode *out_area)
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &area));
     LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), area));
     LNV_CHECK_OK(lnv_node_set_string(ui, area, LNV_PROP_FONT_FAMILY, "Base"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, area, LNV_PROP_LANG, "en"));   /* and not that of the computer */
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_FONT_PICKER, &f->ui.node) == LNV_OK);
     LNV_CHECK_OK(lnv_node_append(ui, area, f->ui.node));
     LNV_CHECK_OK(lnv_node_set_length(ui, f->ui.node, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(40.0f)));
