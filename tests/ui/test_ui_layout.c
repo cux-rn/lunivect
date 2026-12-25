@@ -2088,7 +2088,10 @@ static void test_absolute_between(void)
     abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 180.0f, D);
     step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
     PCT_AT(&f, f.child, 20.0f, 0.0f, 100.0f, 20.0f);
-    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 60.0f, P); /* the same */
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 80.0f, D); /* one edge alone: room for one line */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 20.0f, 0.0f, 200.0f, 10.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 60.0f, P); /* 180 again */
     step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
     PCT_AT(&f, f.child, 20.0f, 0.0f, 100.0f, 20.0f);
     abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 30.0f, D); /* from below, by the height that it has with two lines */
@@ -2118,6 +2121,12 @@ static void test_absolute_between(void)
     abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 30.0f, D);
     step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
     PCT_AT(&f, f.child, 0.0f, 30.0f, 40.0f, 40.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 10.0f, D);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 10.0f, 60.0f, 60.0f);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 40.0f, P); /* of the height */
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 10.0f, 50.0f, 50.0f);
     LNV_CHECK_OK(lnv_node_clear(f.ui, f.child, LNV_PROP_ABSOLUTE_BOTTOM));
     abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 50.0f, D);
     step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
