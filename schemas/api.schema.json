@@ -18653,6 +18653,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_list_move_items",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_list_move_items(void *items, size_t item_size, uint32_t count, const LnvListRange *ranges, uint32_t range_count, uint32_t to_index, LnvListModelChangedFn changed, void *changed_user, const LnvAllocator *allocator);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_move_selected",
+          "header": "lunivect/ui_drag.h",
+          "signature": "LNV_API LnvResult lnv_ui_move_selected(LnvUi *ui, LnvNode list, int32_t steps);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_enable_drag_drop",
           "header": "lunivect/ui_drag.h",
           "signature": "LNV_API LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host);",
@@ -21482,6 +21494,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_SEM_ACTION_MOVE_BACKWARD",
+          "header": "lunivect/ui.h",
+          "value": "0x800u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SEM_ACTION_MOVE_FORWARD",
+          "header": "lunivect/ui.h",
+          "value": "0x1000u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_LIVE_OFF",
           "header": "lunivect/ui.h",
           "value": "0u",
@@ -21809,6 +21833,30 @@
           "name": "LNV_UI_STR_SPIN_DECREMENT",
           "header": "lunivect/ui.h",
           "value": "7u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_DRAG_MOVED",
+          "header": "lunivect/ui.h",
+          "value": "8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_DRAG_DROPPED",
+          "header": "lunivect/ui.h",
+          "value": "9u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_DRAG_REFUSED",
+          "header": "lunivect/ui.h",
+          "value": "10u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_DRAG_CANCELLED",
+          "header": "lunivect/ui.h",
+          "value": "11u",
           "stability": "stable"
         },
         {
@@ -23492,6 +23540,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_CAN_REORDER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "164u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DROP_PLACES",
+          "header": "lunivect/ui_widgets.h",
+          "value": "165u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -23573,6 +23633,24 @@
           "name": "LNV_PROP_DISPLAY_MODE_ICON_TEXT_BELOW",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DROP_PLACES_BEFORE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DROP_PLACES_ON",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DROP_PLACES_BOTH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
           "stability": "stable"
         },
         {

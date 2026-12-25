@@ -433,7 +433,9 @@
         "scrollBarVisibility",
         "scrollBarStyle",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "canReorder",
+        "dropPlaces"
       ],
       "events": [
         "onSelectionChange",
@@ -853,7 +855,9 @@
         "scrollBarVisibility",
         "scrollBarStyle",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "canReorder",
+        "dropPlaces"
       ],
       "events": [
         "onSelectionChange",

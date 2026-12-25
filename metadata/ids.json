@@ -209,7 +209,9 @@
     "boxShadow": 160,
     "filter": 161,
     "dropActions": 162,
-    "dropTypes": 163
+    "dropTypes": 163,
+    "canReorder": 164,
+    "dropPlaces": 165
   },
   "events": {
     "onChange": 256,

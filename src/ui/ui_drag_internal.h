@@ -1,8 +1,8 @@
 /*
- * Lunivect UI - what ui_drag.c, ui_drop.c and ui_drag_draw.c share (RFC-0040).
+ * Lunivect UI - what ui_drag.c, ui_drop.c, ui_reorder.c and ui_drag_draw.c share (RFC-0040).
  * SPDX-License-Identifier: MIT
  *
- * Everything in the three files is reached through LnvUi.drag, so that a program without drag and drop does not contain it.
+ * Everything in the four files is reached through LnvUi.drag, so that a program without drag and drop does not contain it.
  * Names begin with lnv_uidrag_; tools/checks/check_drag_zero_link.py looks for them in programs that should have none.
  */
 #ifndef LUNIVECT_SRC_UI_DRAG_INTERNAL_H
@@ -11,6 +11,15 @@
 #include "ui_internal.h"
 #include "widgets/widget_common.h"
 #include "lunivect/ui_drag.h"
+
+/* The ranges of the rows that are dragged; they come right behind this. They do not change: a handler that has been given
+ * them can move the rows meanwhile. */
+typedef struct LnvUiDragRanges_ {
+    const LnvAllocator *alloc;
+    uint32_t refs;
+    uint32_t range_count;
+    uint32_t count;              /* rows */
+} LnvUiDragRanges_;
 
 /* The content of a drag that a UI of this program has started. The UI has a reference until onDragFinish, the host has one
  * while a drag of the system runs. It is also the `session` that the host gives back in LnvDropInput. */
@@ -33,7 +42,12 @@ typedef struct LnvUiDragPayload_ {
     uint32_t file_count;
     const char *local_type;
     void *local;
-    LnvDragItems items;
+    LnvDragItems items;          /* as it is now; events get a copy of it, see lnv_uidrag_lend_ */
+    LnvUiDragRanges_ *ranges;    /* of `items`, or NULL */
+    bool follows;                /* the rows of a built-in list, wherever they go */
+    bool by_key;                 /* moved by a key, a button or a screen reader: there is no pointer, and no onDragFinish */
+    LnvVec keys;                 /* uint64_t: of the rows, to find them after LNV_LIST_CHANGE_RESET; empty: too many, or none */
+    uint32_t shown;              /* badge: the number of things */
     /* A UI of this program has taken it from a drag of the system. */
     LnvDragAction dropped;
     bool dropped_on_source;
@@ -42,6 +56,9 @@ typedef struct LnvUiDragPayload_ {
 #define LNV_UIDRAG_DWELL_NS_ (700LL * LNV_NS_PER_MS)
 
 #define LNV_UIDRAG_LOCAL_ UINT32_MAX /* as the index of a type: local_type */
+#define LNV_UIDRAG_NO_TYPE_ (UINT32_MAX - 1u) /* rows of a list that change places in it: `items` says it all */
+
+#define LNV_UIDRAG_PREVIEW_MAX_ 256.0f /* DIP; also the largest picture for the system */
 
 /* A control that has had onDragOver, and neither onDragLeave nor onDrop since. */
 typedef struct LnvUiDropAsk_ {
@@ -59,6 +76,13 @@ typedef struct LnvUiDropAsk_ {
     bool dwelt;
     int64_t since_ns;            /* the pointer has been at this place */
 } LnvUiDropAsk_;
+
+/* What onDrop has done. */
+typedef struct LnvUiDropped_ {
+    LnvDragAction action;        /* NONE: nothing, or there was no onDrop */
+    bool on_source;
+    uint32_t row;                /* rows that change places in their list: where the first of them goes; else LNV_LIST_NO_INDEX */
+} LnvUiDropped_;
 
 typedef enum LnvUiDragStage_ {
     LNV_UIDRAG_NONE_ = 0,
@@ -89,15 +113,27 @@ typedef struct LnvUiDrag_ {
     LnvNode long_press;          /* gets onLongPress if the finger is lifted without a move; id 0: nobody */
     LnvClickEventArgs press;
     LnvNode preview;             /* id 0: the source */
-    LnvNode row;                 /* the source is a list that does not say what is dragged: the child that was pressed */
+    LnvNode row;                 /* the source is a tree, which does not say what is dragged: the child that was pressed */
     LnvVec2 hotspot;             /* in the preview at its own size */
-    uint32_t count;
+    /* The row that was pressed, from the press on, not only from the beginning of the drag: the nodes of a table show other
+     * rows when some have come or gone. */
+    LnvNode pressed_hit;         /* what was below the pointer; id 0: nobody has looked for its row */
+    LnvNode pressed_list;
+    uint32_t pressed_row;        /* of `pressed_list`, or LNV_LIST_NO_INDEX: none, or it has gone */
+    uint64_t pressed_key;
+    LnvVec parts;                /* LnvUiRowPart_: the picture of that row */
+    LnvNode parts_of;            /* the list that has made them */
+    LnvVec2 parts_size;
+    bool parts_made;             /* or tried */
+    uint32_t changes;            /* goes up when rows of any list have other numbers: a model may do that while it is asked */
+    bool rows_lost;              /* none is left, or nobody knows where they are: the next update cancels the drag */
     LnvUiTextCache_ count_text;
     bool want_prepare;
     bool no_out;                 /* the host could not start a drag of the system */
     uint64_t out_id;
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
+    bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
     LnvKeyMods keys;             /* the modifier keys in the last event, normalized; also without a drag */
     bool tells_buttons;          /* the host fills LnvPointerEventData.buttons */
     bool closing;                /* the UI is being destroyed */
@@ -120,6 +156,7 @@ typedef struct LnvUiDrag_ {
     uint32_t type_count;
     uint32_t only;               /* DROP: the content is of this type; UINT32_MAX: any */
     LnvVec asks;                 /* LnvUiDropAsk_ */
+    LnvUiDropAsk_ *landing;      /* taken from `asks`, before its onDrop */
     LnvNode target;              /* has LNV_STATE_DROP_TARGET */
     bool look_again;             /* something else is below the pointer since the last layout */
     bool scrolling;
@@ -138,10 +175,17 @@ typedef struct LnvUiDrag_ {
     LnvDragAction may;
     LnvDragAction answer;
     uint32_t answer_type;
+    uint32_t offered;
     LnvStrBuf buf;
 } LnvUiDrag_;
 
 static inline LnvUiDrag_ *lnv_uidrag_get_(const LnvUi *ui) { return (LnvUiDrag_ *)ui->drag; }
+
+/* Nothing of `ui` runs, so that another UI can do something to it. */
+static inline bool lnv_uidrag_is_quiet_(const LnvUi *ui)
+{
+    return ui->callback_depth == 0u && !ui->in_update && !ui->in_draw && ui->in_layout_depth == 0u && ui->read_only_depth == 0u;
+}
 
 /* ui_drag.c */
 int64_t lnv_uidrag_now_(const LnvUi *ui);
@@ -149,8 +193,16 @@ void lnv_uidrag_payload_release_(LnvUiDragPayload_ *p);
 /* The content of p->types[type]. While it is made, the UI that has started the drag can only be read. */
 LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, LnvStrBuf *out);
 bool lnv_uidrag_type_ok_(const char *type, bool mime);
-/* The rows that a drag at `pos` of the viewport would take from `node` or the nearest list around it (`up`). */
-LnvDragItems lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvVec2 pos, bool up);
+/* The arguments of an event about `p` have to live until its last handler is through, whatever that does. */
+LnvDragItems lnv_uidrag_lend_(LnvUiDragPayload_ *p);
+void lnv_uidrag_give_back_(LnvUiDragPayload_ *p, const LnvDragItems *lent);
+/* The content of a drag of `source`, which takes `items` with it. */
+LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragItems *items, const LnvUiDragDesc *desc,
+                                     LnvUiDragPayload_ **out);
+/* The pointer that is down in `source`, else any; NULL: none. */
+LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source);
+/* The end of the drag that this UI has started; nobody is asked any more. */
+void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d);
 
 /* ui_drop.c */
 bool lnv_uidrag_in_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pos);
@@ -166,12 +218,67 @@ void lnv_uidrag_enter_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *content, Lnv
 bool lnv_uidrag_is_gone_(const LnvUi *ui, const LnvUiDrag_ *d);
 /* Asks the controls below the pointer, or (`ask` false) only says whether there is something to ask. Runs handlers. */
 bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask);
+/* What the control `node` has been asked; NULL: nothing, or it has had its onDragLeave. */
+LnvUiDropAsk_ *lnv_uidrag_ask_of_(const LnvUiDrag_ *d, LnvNode node);
 /* Tells everybody who has had onDragOver that it is over. Runs handlers. */
 void lnv_uidrag_leave_(LnvUi *ui, LnvUiDrag_ *d);
-/* onDrop at the target; what it has done. `in`: where the content is if it comes from another program. Runs handlers. */
-LnvDragAction lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *in, bool *out_on_source);
+/* onDragOver at the entry `index` of `asks`. Afterwards the drag may have ended or left. */
+void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags);
+/* onDrop at the target. `in`: where the content is if it comes from another program. Runs handlers. */
+LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *in);
 /* Scrolls what is below the pointer if that is near an edge. Runs handlers. */
 void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d);
+
+/* ui_reorder.c: the rows of ListView and TableView */
+const LnvUiRowsHooks_ *lnv_uidrag_rows_(const LnvUi *ui, const LnvUiNode_ *n);
+/* `node` is a list whose model has changed, and that still has the old numbers: nobody knows which row is which. */
+bool lnv_uidrag_is_behind_(const LnvUi *ui, LnvNode node);
+/* false: the model has another number of rows and is still telling others of it, so that `node` is behind without knowing it. Asks the
+ * model: anything can happen in that. */
+bool lnv_uidrag_is_told_(LnvUi *ui, LnvNode node);
+/* The lists take in what their models have told them, instead of with the next update, and so do those of the UI that `p` (or NULL) comes
+ * from: from here on the rows have the numbers that handlers find in their models. Runs delegates, models and handlers. Afterwards a list
+ * can still be behind: this is called from one of its own callbacks, or its model changes each time. */
+void lnv_uidrag_take_in_(LnvUi *ui, LnvUiDragPayload_ *p);
+/* The rows that a drag would take which begins on `hit` at `pos` of the viewport, from `node` or the nearest list around it
+ * (`up`). `buf` (LnvListRange) has them as long as `out` is used. The row itself: `out_row`, or LNV_LIST_NO_INDEX. */
+LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, LnvVec2 pos, bool up, LnvVec *buf,
+                                 LnvDragItems *out, uint32_t *out_row);
+/* The innermost list around `hit` whose rows the user can move, if it has one there; id 0: none. */
+LnvNode lnv_uidrag_reorder_list_(LnvUi *ui, LnvNode hit, LnvVec2 pos);
+/* `p` are rows of `n`, and they change places in it when they are dropped there. */
+bool lnv_uidrag_is_reorder_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiNode_ *n);
+/* Fills in the key of a place in the list `n`. `place` belongs to an entry of `asks`, or to `landing`, and may change. */
+void lnv_uidrag_place_key_(LnvUi *ui, const LnvUiNode_ *n, LnvDropPlace *place);
+/* What is dragged is also at `pos` of the viewport, where `child` of its list or tree is. */
+bool lnv_uidrag_shares_(const LnvUi *ui, const LnvUiDragPayload_ *p, LnvVec2 pos, LnvNode child);
+/* `row` of the list `n` is one of those in `p`. */
+bool lnv_uidrag_has_row_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiNode_ *n, uint32_t row);
+/* The row of `n` that is at `at` (in the control), or that `hit` belongs to. */
+uint32_t lnv_uidrag_row_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvNode hit, LnvVec2 at);
+/* The place for a drop at `at`. false: not between these rows, or on them. */
+bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiDragPayload_ *p,
+                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark);
+/* Whether all rows would be where they are. */
+bool lnv_uidrag_stays_(const LnvUiDragPayload_ *p, const LnvDropPlace *place);
+void lnv_uidrag_set_ranges_(LnvUiDragPayload_ *p, LnvUiDragRanges_ *ranges);
+LnvResult lnv_uidrag_make_ranges_(const LnvAllocator *alloc, const LnvListRange *ranges, uint32_t count, LnvUiDragRanges_ **out);
+void lnv_uidrag_begin_rows_(LnvUi *ui, LnvUiDrag_ *d, uint32_t row);
+void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
+bool lnv_uidrag_hook_has_row_(const LnvUi *ui, uint32_t row);
+void lnv_uidrag_hook_changed_(LnvUi *ui, LnvNode list, const LnvListChange *change);
+void lnv_uidrag_hook_unmake_(LnvUi *ui, LnvNode list);
+LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
+/* The picture of the row that was pressed. Both run code of the application. */
+void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d);
+void lnv_uidrag_unmake_parts_(LnvUi *ui, LnvUiDrag_ *d);
+/* Tells users of a screen reader: `text` is LNV_UI_STR_*. */
+void lnv_uidrag_say_(LnvUi *ui, LnvNode node, uint32_t text, uint32_t a, uint32_t b);
+/* The first of `items` when they are dropped in front of row `to`. */
+uint32_t lnv_uidrag_new_row_(const LnvDragItems *items, uint32_t to);
+/* The rows of `list` have been dropped, the first one at `row` if the application has done what it was told: says so, and shows the first
+ * one, or the `last`. */
+void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last);
 
 /* ui_drag_draw.c */
 void lnv_uidrag_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);

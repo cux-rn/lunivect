@@ -1939,8 +1939,8 @@ static uint32_t lnv_wcp_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     return 0u;
 }
 
-static const LnvWidgetCallbacks lnv_cb_command_palette_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_command_palette_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wcp_init_,
     lnv_wcp_fini_,
     lnv_wcp_measure_,
@@ -1954,8 +1954,7 @@ static const LnvWidgetCallbacks lnv_cb_command_palette_ = {
     lnv_wcp_sem_info_,
     lnv_wcp_sem_action_,
     lnv_wcp_sem_focused_sub_,
-    lnv_wcp_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL
+    lnv_wcp_sem_hit_test_sub_
 };
 
 LnvResult lnv_ui_register_widget_command_palette(LnvUi *ui)

@@ -248,6 +248,60 @@ typedef struct LnvUiClassHooks_ {
     bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
 } LnvUiClassHooks_;
 
+typedef struct LnvUiListRange_ {
+    uint32_t start;              /* inclusive */
+    uint32_t end;                /* inclusive */
+} LnvUiListRange_;
+
+/* What a built-in control with rows tells ui_reorder.c, for dragging rows and dropping between them (RFC-0040 §5). In a
+ * grid every tile is a row, in reading order. Only ui_reorder.c refers to the tables of the controls, by the class: a program
+ * without dragging contains nothing of what is in them, and the names are lnv_uidrag_ for the check of that. */
+typedef struct LnvUiRows_ {
+    const LnvListModel *model;   /* NULL: there are no rows */
+    uint32_t count;
+    uint32_t across;             /* rows beside each other: the columns of a grid, else 1 */
+    uint32_t mode;               /* selectionMode: 0 none, 1 single, 2 multiple */
+    uint32_t focused;            /* or LNV_LIST_NO_INDEX */
+    bool grid;
+    bool horizontal;             /* scrolls sideways: the rows, or the lines of a grid, follow each other to the right */
+    float gap;                   /* between two that follow each other, DIP */
+    LnvRect area;                /* where rows are seen, in the control */
+    bool ahead;                  /* the model has changed, and the control has the old numbers or is just taking in the new ones: do not
+                                  * ask the model for a row, and give nobody these numbers */
+} LnvUiRows_;
+
+typedef struct LnvUiRowPart_ {   /* of the picture of a row: a node that is not in the tree and shows it */
+    LnvNode node;
+    LnvRect rect;                /* in the picture */
+    uint32_t tag;                /* for the control that has made it */
+} LnvUiRowPart_;
+
+typedef struct LnvUiRowsHooks_ {
+    void (*info)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiRows_ *out);
+    /* Appends LnvUiListRange_, in any order. The model may be asked. */
+    LnvResult (*selected)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec *out);
+    bool (*is_selected)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row);
+    /* The row at a point of the control, or the nearest one; `count` behind the last one. */
+    uint32_t (*at)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 point);
+    /* The row that shows `node`, or LNV_LIST_NO_INDEX. */
+    uint32_t (*of_node)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvNode node);
+    LnvRect (*rect)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row);
+    void (*show)(LnvUi *ui, LnvNode list, uint32_t row);
+    /* Appends the parts of a picture of `row` that is no wider than `width` if the row can be narrower, and tells its size.
+     * Both run code of the application, with callback_depth raised by the caller. */
+    LnvResult (*make)(LnvUi *ui, LnvNode list, uint32_t row, float width, LnvVec *out, LnvVec2 *out_size);
+    void (*unmake)(LnvUi *ui, LnvNode list, const LnvUiRowPart_ *part);
+} LnvUiRowsHooks_;
+
+extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_;
+
+/* widget_list_view.c: rows as ascending LnvUiListRange_ that do not touch. Puts them into that order. */
+void lnv_w_list_ranges_sort_(LnvVec *ranges);
+/* What INSERT, REMOVE or MOVE makes of them, if it fits the rows. true: some rows have gone. `tmp`: scratch. */
+bool lnv_w_list_ranges_change_(LnvVec *ranges, LnvVec *tmp, const LnvListChange *c);
+/* The number of a row after LNV_LIST_CHANGE_MOVE. */
+uint32_t lnv_wlv_map_move_index_(uint32_t idx, uint32_t from, uint32_t cnt, uint32_t to);
+
 typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId id;
     uint32_t slot;
@@ -457,6 +511,8 @@ typedef struct LnvUiPointerTrack_ {
 typedef struct LnvUiDragHooks_ {
     /* true: the event belongs to the drag, the controls do not get it. */
     bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
+    /* `tr` has been pressed on `tr->pressed_node`, and nobody has heard of it yet. */
+    void (*pressed)(LnvUi *ui, const LnvUiPointerTrack_ *tr);
     /* The pressed pointer wants to drag: raise onDragPrepare. true: there is nothing left to do for this press. */
     bool (*prepare)(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_ns);
     void (*step)(LnvUi *ui);                             /* after the events of an update, before styles and layout */
@@ -465,6 +521,15 @@ typedef struct LnvUiDragHooks_ {
     void (*node_leaving)(LnvUi *ui, LnvNode node);       /* it is about to be destroyed; may destroy it, or others */
     void (*draw)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
     void (*destroy)(LnvUi *ui);
+    /* Of LnvUiDragHead_.rows_of: whether it is one of those that are dragged. */
+    bool (*has_row)(const LnvUi *ui, uint32_t row);
+    /* `list` has taken in a change of its model, or NULL: it has another model now. Runs no handlers. */
+    void (*rows_changed)(LnvUi *ui, LnvNode list, const LnvListChange *change);
+    /* `list` is about to get another delegate. */
+    void (*rows_unmake)(LnvUi *ui, LnvNode list);
+    /* Moves rows of `list` as a drop would, with its handlers: the selected ones, or only `row` if that is not one of them;
+     * LNV_LIST_NO_INDEX: the selected ones. `lines`: by lines of a grid. */
+    LnvResult (*move_rows)(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
 } LnvUiDragHooks_;
 
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */
@@ -473,6 +538,7 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     float source_opacity;                                /* of a node with LNV_STATE_DRAGGED */
     uint32_t taken;                                      /* how many pointers the drags have taken so far */
     uint32_t unheard;                                    /* while onDrop runs: see lnv_ui_drop_unheard_ */
+    LnvNode rows_of;                                     /* a built-in list whose rows are dragged; id 0: none */
 } LnvUiDragHead_;
 
 typedef struct LnvUiQueuedEvent_ {
@@ -639,6 +705,7 @@ struct LnvUi {
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     bool clip_logged;            /* said once per UI: no layer is left for a clip (lnv_uidraw_push_clip_) */
     bool style_cycle_logged;     /* said once per UI: the styles do not settle (lnv_ui_update_styles_) */
+    bool reorder_logged;         /* said once per UI: canReorder without drag and drop (lnv_uiev_can_reorder_) */
     /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
        nodes, cancel bindings, or grow internal arrays. Therefore:
        1. Every call into user or widget code runs with callback_depth raised. While it is > 0, lnv_node_destroy
@@ -747,6 +814,7 @@ struct LnvUi {
     LnvVec ev_prop_drain;        /* reused drain buffer for re-entrancy-safe PROPERTY_CHANGED flush */
     uint32_t *ev_prop_buckets;   /* open-addressing hash index into ev_prop_changes (0 = empty, else idx + 1) */
     uint32_t ev_prop_bucket_cap;
+    bool ev_prop_lost;           /* no memory for a PROPERTY_CHANGED: the next update says so */
     LnvResult ev_dispatch_error; /* sticky OOM error during handler snapshot */
     LnvVec timers;               /* LnvUiTimerEntry_ */
     LnvNode focused_node;
@@ -811,7 +879,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 8u
+#define LNV_UI_BUILTIN_STR_COUNT_ 12u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1013,6 +1081,8 @@ LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
 LnvViewportId lnv_ui_node_viewport_(const LnvUi *ui, LnvNode node);
+/* `node` or something around it is just being destroyed (or gone): what begins here has nothing left in a moment. */
+bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node);
 LnvNode lnv_ui_viewport_root_(const LnvUi *ui, LnvViewportId viewport);
 bool lnv_ui_viewport_exists_(const LnvUi *ui, LnvViewportId viewport);
 float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
@@ -1074,8 +1144,42 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n);
 /* ui_registry.c */
 LnvResult lnv_uireg_init_(LnvUi *ui);
 void lnv_uireg_destroy_(LnvUi *ui);
+/* The tables of callbacks of the built-in widgets end where the rest is empty: `size` says how much there is. The members are
+ * those of LnvWidgetCallbacks up to there (compared in ui_registry.c). */
+typedef struct LnvUiCallbacksShort_ {
+    uint32_t size;
+    LnvResult (*init)(const LnvWidgetSelf *self);
+    void (*fini)(const LnvWidgetSelf *self);
+    LnvMeasureResult (*measure)(const LnvWidgetSelf *self, LnvConstraints constraints);
+    void (*arrange)(const LnvWidgetSelf *self, LnvRect content_rect);
+    void (*draw)(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds);
+    bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *event);
+    void (*semantics)(const LnvWidgetSelf *self, LnvSemantics *out);
+    void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
+    bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);
+} LnvUiCallbacksShort_;
+
+typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are not about text */
+    uint32_t size;
+    LnvResult (*init)(const LnvWidgetSelf *self);
+    void (*fini)(const LnvWidgetSelf *self);
+    LnvMeasureResult (*measure)(const LnvWidgetSelf *self, LnvConstraints constraints);
+    void (*arrange)(const LnvWidgetSelf *self, LnvRect content_rect);
+    void (*draw)(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds);
+    bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *event);
+    void (*semantics)(const LnvWidgetSelf *self, LnvSemantics *out);
+    void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
+    bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);
+    uint32_t (*semantic_virtual_children)(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max);
+    LnvResult (*semantic_info)(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info);
+    LnvResult (*semantic_action)(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg);
+    uint32_t (*semantic_focused_sub_id)(const LnvWidgetSelf *self);
+    uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_point);
+} LnvUiCallbacksSem_;
+
+/* `callbacks`: LnvWidgetCallbacks or one of the two above. */
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
-                                            const LnvWidgetCallbacks *callbacks, size_t state_size, size_t state_align);
+                                            const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
@@ -1261,12 +1365,22 @@ bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint
 /* The same with a point of the viewport for LnvUiEvent.position, and with the event of the platform behind it. */
 bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, int64_t timestamp_ns,
                                  bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args);
+/* The same, but it bubbles no further up than to `last`; id 0: to the root. */
+bool lnv_uiev_dispatch_up_to_(LnvUi *ui, LnvNode target, LnvNode last, LnvUiEventType type, uint32_t routing,
+                              int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args);
 /* From the viewport to `node`, without the shift for the on-screen keyboard (ime_pan_y). */
 LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt);
 void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on);
 void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev);
 void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt);
 void lnv_uiev_set_cursor_(LnvUi *ui, LnvSystemCursor cursor);
+/* Whether the user can move rows of `n`: `canReorder` is on, and drag and drop as well; without that it says so once. */
+bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n);
+/* `row` of a built-in list is one of those that are being dragged. */
+static inline bool lnv_uiev_row_dragged_(const LnvUi *ui, LnvNode list, uint32_t row)
+{
+    return ui->drag != NULL && ui->drag->rows_of.id == list.id && ui->drag->hooks->has_row(ui, row);
+}
 float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype);
 /* The handlers of lnv_node_on that a direct event reaches at `node`: those for the way down (LNV_HANDLER_PREVIEW) never run
  * for one, and the callbacks of its class do not count. */
@@ -1372,6 +1486,8 @@ void lnv_wm_canvas_on_node_destroy_(LnvUi *ui, LnvNode handle);
 
 /* widgets/widget_list_view.c (RFC-0014 §3) */
 void lnv_w_list_view_flush_models_(LnvUi *ui);
+/* Takes in what the models have told, and nothing else, until no list is behind; gives up if one never is up to date. */
+void lnv_w_list_view_catch_up_(LnvUi *ui);
 void lnv_w_split_view_flush_resize_(LnvUi *ui);
 bool lnv_w_list_view_needs_frame_(const LnvUi *ui);
 bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_node, LnvNode row_node,

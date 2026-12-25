@@ -35,6 +35,7 @@
     "borderBrush",
     "borderThickness",
     "boxShadow",
+    "canReorder",
     "checkable",
     "checked",
     "clip",
@@ -51,6 +52,7 @@
     "dismissible",
     "displayMode",
     "dropActions",
+    "dropPlaces",
     "dropTypes",
     "editable",
     "enabled",
@@ -601,6 +603,19 @@
         "render"
       ]
     },
+    "canReorder": {
+      "id": 164,
+      "owner": "ListView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ]
+    },
     "checkable": {
       "id": 104,
       "owner": "MenuItem",
@@ -864,6 +879,22 @@
         "copy",
         "move",
         "link"
+      ]
+    },
+    "dropPlaces": {
+      "id": 165,
+      "owner": "ListView",
+      "type": "Enum",
+      "default": "before",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "before",
+        "on",
+        "both"
       ]
     },
     "dropTypes": {

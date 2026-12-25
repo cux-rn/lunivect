@@ -2660,13 +2660,12 @@ static uint32_t lnv_wpg_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 loc
     return (row >= 0) ? ((uint32_t)row + 1u) : 0u;
 }
 
-static const LnvWidgetCallbacks lnv_cb_property_grid_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_property_grid_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wpg_init_, lnv_wpg_fini_, lnv_wpg_measure_, lnv_wpg_arrange_, lnv_wpg_draw_,
     lnv_wpg_event_, lnv_wpg_semantics_, NULL, NULL,
     lnv_wpg_sem_virtual_children_, lnv_wpg_sem_info_, lnv_wpg_sem_action_,
-    lnv_wpg_sem_focused_sub_, lnv_wpg_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL,
+    lnv_wpg_sem_focused_sub_, lnv_wpg_sem_hit_test_sub_
 };
 
 static void lnv_wpg_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)

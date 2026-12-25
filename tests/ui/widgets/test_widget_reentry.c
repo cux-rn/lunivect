@@ -6,6 +6,7 @@
  * time. They do here what they like: destroy the view, its parent, other rows, or give the view something else.
  */
 #include "lnv_test.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_workbench.h"
 #include "ui_internal.h"
@@ -176,10 +177,13 @@ typedef struct ReWorld_ {
     uint32_t finds;     /* the search for a key from now on in which the application sets another model, 0: none */
     uint32_t found_row; /* and selects this row of it, LNV_LIST_NO_INDEX: none */
     bool strict;        /* nobody may ask the tree model for a node that it has not */
+    uint32_t dragged;   /* how often a list was asked whether rows may be dropped */
+    uint32_t dropped;   /* and how often they were */
     bool log;
 } ReWorld_;
 
 static ReWorld_ re_;
+static bool re_drags_; /* in the next worlds the rows of the lists and of the table can be moved */
 static uint32_t re_calls_[V_COUNT + 1u]; /* how often the application was called while a function of this view was running */
 static uint32_t re_gone_[V_COUNT + 1u];  /* how often the view went then */
 
@@ -622,10 +626,41 @@ static void re_execute_(void *user, uint64_t item)
     re_called_();
 }
 
+static void re_moved_(void *user, const LnvListChange *c)
+{
+    ReModel_ *w = (ReModel_ *)user;
+    re_tell_(w, c->kind, c->index, c->count, c->to_index);
+}
+
+/* The rows change places, step by step, and after each step the application does what it likes. */
+static void re_drop_(const LnvDropEventArgs *a)
+{
+    static uint32_t order[256];
+    ReModel_ *w = NULL;
+    uint32_t i, k;
+    for (i = 0u; i < RE_MODELS; ++i) {
+        for (k = 0u; k < RE_SUBS; ++k) {
+            if (re_.model[i].lf[k] != NULL) w = &re_.model[i];
+        }
+    }
+    re_.dropped++;
+    LNV_CHECK(a->items->ui == re_.ui);
+    LNV_CHECK(a->items->range_count > 0u);
+    LNV_CHECK_EQ_INT(a->type[0], '\0');
+    if (w == NULL || w->count > 256u || a->place.index > w->count) return; /* it has changed the model itself since */
+    (void)lnv_list_move_items(order, sizeof(order[0]), w->count, a->items->ranges, a->items->range_count, a->place.index, re_moved_,
+                              w, NULL);
+}
+
 static void re_on_event_(LnvUi *ui, LnvUiEvent *event, void *user)
 {
     LNV_UNUSED(ui);
     LNV_UNUSED(user);
+    if (event->type == LNV_UI_EVENT_DRAG_OVER) re_.dragged++;
+    if (event->type == LNV_UI_EVENT_DROP) {
+        re_called_(); /* before it does what was asked for, and after that */
+        re_drop_((const LnvDropEventArgs *)event->args);
+    }
     if (event->type == LNV_UI_EVENT_SELECTION_CHANGE && event->args != NULL) {
         re_.primary = ((const LnvListSelectionEventArgs *)event->args)->primary_index;
     }
@@ -917,7 +952,14 @@ static void re_use_view_(uint32_t v)
     const LnvNode n = re_.view[v];
     uint32_t some[4], got = 0u, k = re_rnd_(8u);
     uint64_t ids[4], id = 0u;
-    if (v >= V_OTHERS) {
+    if (re_drags_ && v < V_OTHERS && re_rnd_(3u) == 0u) {
+        const LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+        if (k < 4u) (void)lnv_ui_move_selected(ui, n, (int32_t)re_rnd_(5u) - 2);
+        else if (k == 4u) (void)lnv_ui_cancel_drag(ui);
+        else if (k == 5u) (void)lnv_ui_start_drag(ui, n, &desc);
+        else if (k == 6u) (void)lnv_ui_drop_accept(ui, re_rnd_(2u) == 0u ? LNV_DRAG_ACTION_NONE : LNV_DRAG_ACTION_MOVE, NULL);
+        else (void)lnv_node_set_bool(ui, n, LNV_PROP_CAN_REORDER, re_rnd_(4u) != 0u);
+    } else if (v >= V_OTHERS) {
         re_use_other_(v);
     } else if (v <= V_HEIGHTS) {
         switch (k) {
@@ -1056,6 +1098,18 @@ static LnvResult re_step_(int64_t ms)
     return lnv_ui_update(re_.ui);
 }
 
+/* The application moves rows of this view when that is asked for. */
+static void re_can_move_(LnvUi *ui, LnvNode n)
+{
+    static const LnvUiEventType events[] = {LNV_UI_EVENT_DRAG_PREPARE, LNV_UI_EVENT_DRAG_OVER, LNV_UI_EVENT_DRAG_LEAVE,
+                                            LNV_UI_EVENT_DROP, LNV_UI_EVENT_DRAG_FINISH};
+    size_t k;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_CAN_REORDER, true));
+    for (k = 0u; k < sizeof(events) / sizeof(events[0]); ++k) {
+        LNV_CHECK_OK(lnv_node_on(ui, n, events[k], LNV_HANDLER_HANDLED_TOO, re_on_event_, NULL, NULL));
+    }
+}
+
 static void re_open_view_(uint32_t v)
 {
     static const LnvWidgetClassId kinds[V_COUNT] = {LNV_WIDGET_LIST_VIEW, LNV_WIDGET_LIST_VIEW, LNV_WIDGET_LIST_VIEW,
@@ -1092,6 +1146,7 @@ static void re_open_view_(uint32_t v)
     if (v == V_TILES) LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_MIN_TILE_EXTENT, 50.0f));
     if (v == V_EDIT) LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_EDITABLE, true));
     if (v <= V_TABLE) LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_SELECTION_MODE, 2u));
+    if (re_drags_ && v <= V_TABLE && v != V_TREE) re_can_move_(ui, n);
     LNV_CHECK_OK(lnv_node_append(ui, re_.box[v % RE_BOXES], n));
     if (v == V_TABLE) LNV_CHECK_OK(re_set_columns_(v, 3u));
     LNV_CHECK_OK(re_set_delegate_(v, true));
@@ -1115,6 +1170,9 @@ static void re_mend_(void)
         if (lnv_node_is_valid(re_.ui, re_.box[i])) continue;
         LNV_CHECK_OK(lnv_node_create(re_.ui, LNV_WIDGET_COLUMN, &re_.box[i]));
         LNV_CHECK_OK(lnv_node_append(re_.ui, lnv_ui_root(re_.ui), re_.box[i]));
+        /* side by side, or the pointer would only find what is in the second one */
+        LNV_CHECK_OK(lnv_node_set_length(re_.ui, re_.box[i], LNV_PROP_WIDTH, lnv_length_dp(210.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(re_.ui, re_.box[i], LNV_PROP_H_ALIGN, i == 0u ? LNV_PROP_H_ALIGN_START : LNV_PROP_H_ALIGN_END));
     }
     for (i = re_.first_view; i < re_.end_view; ++i) {
         if (!lnv_node_is_valid(re_.ui, re_.view[i])) re_open_view_(i);
@@ -1190,6 +1248,7 @@ static bool re_open_(uint64_t seed, uint32_t first_view, uint32_t end_view)
     LNV_CHECK_OK(lnv_context_create(&cd, &re_.ctx));
     LNV_CHECK_OK(lnv_ui_create(re_.ctx, NULL, &re_.ui));
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(re_.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    if (re_drags_) LNV_CHECK_OK(lnv_ui_enable_drag_drop(re_.ui, NULL));
     memset(&p, 0, sizeof(p));
     p.name = "reTag";
     p.type = LNV_VALUE_FLOAT;
@@ -1228,6 +1287,14 @@ static bool re_open_(uint64_t seed, uint32_t first_view, uint32_t end_view)
 static void re_empty_(void)
 {
     uint32_t i, k;
+    if (re_drags_) { /* the button is up in the next world */
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        LNV_CHECK_OK(lnv_ui_cancel_drag(re_.ui));
+        LNV_CHECK_OK(lnv_ui_push_event(re_.ui, &ev));
+    }
     for (i = 0u; i < V_COUNT; ++i) {
         if (lnv_node_is_valid(re_.ui, re_.view[i])) lnv_node_destroy(re_.ui, re_.view[i]);
     }
@@ -1285,16 +1352,17 @@ static uint32_t re_env_(const char *name, uint32_t otherwise)
 #endif
 
 /* The random histories. `LNV_REENTRY_ROUNDS`, `LNV_REENTRY_FIRST` and `LNV_REENTRY_LOG` are for longer runs by hand. */
-static void test_reentry_random(void)
+static void re_histories_(void)
 {
     const uint32_t rounds = re_env_("LNV_REENTRY_ROUNDS", 120u), first = re_env_("LNV_REENTRY_FIRST", 0u);
-    uint32_t t, k, acts = 0u;
+    uint32_t t, k, acts = 0u, dragged = 0u, dropped = 0u;
     memset(re_calls_, 0, sizeof(re_calls_));
     memset(re_gone_, 0, sizeof(re_gone_));
     re_.log = re_env_("LNV_REENTRY_LOG", 0u) != 0u;
     for (t = first; t < first + rounds; ++t) {
-        LNV_REQUIRE(t % 3u == 2u ? re_open_(t, V_OTHERS, V_COUNT) : re_open_(t, 0u, V_OTHERS));
-        if (t % 3u == 2u) re_.odds = 2u; /* these call the application less */
+        const bool others = t % 3u == 2u && !re_drags_;
+        LNV_REQUIRE(others ? re_open_(t, V_OTHERS, V_COUNT) : re_open_(t, 0u, V_OTHERS));
+        if (others) re_.odds = 2u; /* these call the application less */
         for (k = 0u; k < 16u && !lnv_test_current_failed(); ++k) {
             uint32_t j;
             re_.budget = 10u;
@@ -1303,6 +1371,7 @@ static void test_reentry_random(void)
                 LnvEvent ev;
                 memset(&ev, 0, sizeof(ev));
                 ev.type = re_rnd_(2u) == 0u ? LNV_EVENT_POINTER_DOWN : LNV_EVENT_POINTER_UP;
+                if (re_drags_ && re_rnd_(3u) != 0u) ev.type = LNV_EVENT_POINTER_MOVE;
                 ev.u.pointer.x = (float)re_rnd_(200u);
                 ev.u.pointer.y = (float)re_rnd_(600u);
                 ev.u.pointer.button = LNV_BUTTON_LEFT;
@@ -1314,6 +1383,7 @@ static void test_reentry_random(void)
                 memset(&ev, 0, sizeof(ev));
                 ev.type = LNV_EVENT_KEY_DOWN;
                 ev.u.key.key = keys[re_rnd_(7u)];
+                if (re_drags_ && re_rnd_(2u) == 0u) ev.u.key.mods = LNV_MOD_ALT;
                 (void)lnv_ui_push_event(re_.ui, &ev);
             }
             LNV_CHECK_OK(re_step_(16));
@@ -1324,6 +1394,8 @@ static void test_reentry_random(void)
             re_mend_();
         }
         acts += re_.acts;
+        dragged += re_.dragged;
+        dropped += re_.dropped;
         re_.budget = 4u;
         re_close_();
         if (lnv_test_current_failed()) {
@@ -1331,10 +1403,25 @@ static void test_reentry_random(void)
             return;
         }
     }
-    if (rounds != 120u) printf("  %u histories, %u actions\n", (unsigned)rounds, (unsigned)acts);
+    if (rounds != 120u) {
+        printf("  %u histories, %u actions, rows dragged %u times, dropped %u times\n", (unsigned)rounds, (unsigned)acts,
+               (unsigned)dragged, (unsigned)dropped);
+    } else if (re_drags_) {
+        LNV_CHECK(dropped >= 10u); /* 27 on the average */
+    }
     for (k = 0u; k < (uint32_t)V_COUNT && rounds != 120u; ++k) {
         printf("  view %u: %u calls from its functions, gone in %u\n", (unsigned)k, (unsigned)re_calls_[k], (unsigned)re_gone_[k]);
     }
+}
+
+static void test_reentry_random(void) { re_histories_(); }
+
+/* The rows can be moved, and are, by every way there is. */
+static void test_reentry_random_moves(void)
+{
+    re_drags_ = true;
+    re_histories_();
+    re_drags_ = false;
 }
 
 /* ---- Every call of every function ------------------------------------------------------------ */
@@ -1399,6 +1486,11 @@ static void re_hurt_(void)
         const uint32_t some[] = {0u, 2u, 4u, 6u, 8u, 10u};
         const char *const items[] = {"red", "blue"};
         bool open = false;
+        if (re_drags_) {
+            const LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+            (void)lnv_ui_cancel_drag(ui);
+            (void)lnv_ui_start_drag(ui, view, &desc);
+        }
         if (re_.target <= V_HEIGHTS) {
             (void)lnv_list_view_set_selection(ui, view, some, 6u);
         } else if (re_.target == V_TREE) {
@@ -1640,6 +1732,91 @@ static LnvResult rc_input_(LnvUi *ui, LnvNode n)
     return re_step_(16);
 }
 
+static void re_alt_(LnvUi *ui, LnvKey key)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = key;
+    ev.u.key.mods = LNV_MOD_ALT;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+/* The pointer at the row `row` of those that are 18 high, in the lower half of it */
+static void re_point_(LnvUi *ui, LnvNode n, LnvEventType type, uint32_t row)
+{
+    const LnvRect r = lnv_node_window_bounds(ui, n);
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = r.x + 40.0f;
+    ev.u.pointer.y = r.y + 14.0f + 18.0f * (float)row;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void rb_moves_(LnvUi *ui, LnvNode n) /* two rows that are not next to each other, and the focus is there */
+{
+    const uint32_t rows[2] = {1u, 3u};
+    if (re_.target == V_TABLE) {
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, n, 1u, true));
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, n, 3u, false));
+    } else {
+        LNV_CHECK_OK(lnv_list_view_set_selection(ui, n, rows, 2u));
+    }
+    (void)lnv_node_focus(ui, n, LNV_FOCUS_TAB);
+    LNV_CHECK_OK(re_step_(16));
+}
+
+static void rb_dragging_(LnvUi *ui, LnvNode n) /* and they are being dragged */
+{
+    rb_moves_(ui, n);
+    re_point_(ui, n, LNV_EVENT_POINTER_DOWN, 1u);
+    re_point_(ui, n, LNV_EVENT_POINTER_MOVE, 2u);
+    LNV_CHECK_OK(re_step_(16));
+    re_point_(ui, n, LNV_EVENT_POINTER_MOVE, 0u);
+    LNV_CHECK_OK(re_step_(16));
+    LNV_CHECK(re_.dragged > 0u);
+}
+
+static LnvResult rc_move_selected_(LnvUi *ui, LnvNode n) { return lnv_ui_move_selected(ui, n, 1); }
+static LnvResult rc_cancel_(LnvUi *ui, LnvNode n) { LNV_UNUSED(n); return lnv_ui_cancel_drag(ui); }
+
+static LnvResult rc_alt_keys_(LnvUi *ui, LnvNode n)
+{
+    LNV_UNUSED(n);
+    if (ui->callback_depth > 0u) return LNV_OK;
+    re_alt_(ui, LNV_KEY_DOWN);
+    re_alt_(ui, LNV_KEY_DOWN);
+    re_alt_(ui, LNV_KEY_UP);
+    return re_step_(16);
+}
+
+static LnvResult rc_drag_(LnvUi *ui, LnvNode n)
+{
+    if (ui->callback_depth > 0u) return LNV_OK;
+    re_point_(ui, n, LNV_EVENT_POINTER_DOWN, 1u);
+    re_point_(ui, n, LNV_EVENT_POINTER_MOVE, 2u);
+    re_point_(ui, n, LNV_EVENT_POINTER_MOVE, 3u);
+    re_point_(ui, n, LNV_EVENT_POINTER_UP, 3u);
+    return re_step_(16);
+}
+
+static LnvResult rc_drop_(LnvUi *ui, LnvNode n)
+{
+    if (ui->callback_depth > 0u) return LNV_OK;
+    re_point_(ui, n, LNV_EVENT_POINTER_MOVE, 3u);
+    re_point_(ui, n, LNV_EVENT_POINTER_UP, 3u);
+    return re_step_(16);
+}
+
+static LnvResult rc_no_reorder_(LnvUi *ui, LnvNode n)
+{
+    (void)lnv_node_set_bool(ui, n, LNV_PROP_CAN_REORDER, false);
+    return ui->callback_depth > 0u ? LNV_OK : re_step_(16);
+}
+
 static void rb_grid_new_(LnvUi *ui, LnvNode n) { LNV_CHECK_OK(lnv_property_grid_refresh(ui, n)); } /* it measures its names again */
 
 static const ReCall_ re_calls_of_[] = {
@@ -1787,7 +1964,8 @@ static void re_matches_(uint32_t v, LnvNode n)
             LNV_CHECK(!open);
         }
     } else if (v == V_TABLE) {
-        if (w == &re_.model[1] && re_.hurt != H_OTHER && !re_acts_) { /* that one came later than any selection */
+        /* that one came later than any selection, but not than all of the input */
+        if (w == &re_.model[1] && re_.hurt != H_OTHER && !re_acts_ && !re_drags_ && (re_call_ == NULL || re_call_->fn != rc_input_)) {
             LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, some, 4u, &got));
             LNV_CHECK_EQ_U64(got, 0u);
         }
@@ -1798,7 +1976,7 @@ static void re_matches_(uint32_t v, LnvNode n)
         was_n = lnv_list_view_selected_indices(re_.ui, n, was, 16u);
         /* The same rows are selected after this, found by their keys, which here belong to the places and not to the rows: with
          * rows put in, as many. */
-        if (w != NULL && (re_.hurt == H_OTHER || re_.hurt == H_AGAIN || re_.hurt == H_INSERT) && re_call_ != NULL &&
+        if (w != NULL && (re_.hurt == H_OTHER || re_.hurt == H_AGAIN || re_.hurt == H_INSERT) && re_call_ != NULL && !re_drags_ &&
             re_call_->fn != rc_insert_ && re_call_->fn != rc_remove_) {
             const uint32_t primary = re_.primary;
             re_tell_((ReModel_ *)(uintptr_t)w, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
@@ -1899,25 +2077,61 @@ static uint32_t re_every_harm_(const ReCall_ *call, bool all, uint32_t *worlds)
     return most;
 }
 
-static void test_reentry_every_call(void)
+static void re_every_call_(const ReCall_ *calls, uint32_t count, uint32_t at_least)
 {
     const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu), all = re_env_("LNV_REENTRY_ALL", 0u);
     uint32_t c, worlds = 0u, calling = 0u;
-    for (c = 0u; c < sizeof(re_calls_of_) / sizeof(re_calls_of_[0]); ++c) {
+    for (c = 0u; c < count; ++c) {
         uint32_t most;
         if (only != 0xFFFFFFFFu && only != c) continue;
-        most = re_every_harm_(&re_calls_of_[c], all != 0u, &worlds);
+        most = re_every_harm_(&calls[c], all != 0u, &worlds);
         if (lnv_test_current_failed()) return;
-        if (only != 0xFFFFFFFFu || all != 0u) printf("  %u %s calls the application %u times\n", (unsigned)c, re_calls_of_[c].name, (unsigned)most);
+        if (only != 0xFFFFFFFFu || all != 0u) printf("  %u %s calls the application %u times\n", (unsigned)c, calls[c].name, (unsigned)most);
         if (most > 0u) calling++;
     }
-    if (only == 0xFFFFFFFFu) LNV_CHECK(calling >= 60u); /* a few do not call it now */
+    if (only == 0xFFFFFFFFu) LNV_CHECK(calling >= at_least); /* a few do not call it now */
     if (all != 0u) printf("  %u worlds\n", (unsigned)worlds);
+}
+
+static void test_reentry_every_call(void) { re_every_call_(re_calls_of_, (uint32_t)(sizeof(re_calls_of_) / sizeof(re_calls_of_[0])), 60u); }
+
+/* The rows change places, and all that can happen meanwhile. */
+static void test_reentry_moves(void)
+{
+    static const uint32_t views[] = {V_LIST, V_TILES, V_HEIGHTS, V_TABLE};
+    static const ReCall_ moves[] = {
+        {0u, "move_selected", rc_move_selected_, rb_moves_, false},
+        {0u, "Alt and arrows", rc_alt_keys_, rb_moves_, true},
+        {0u, "drag", rc_drag_, rb_moves_, true},
+        {0u, "drop", rc_drop_, rb_dragging_, true},
+        {0u, "update during a drag", rc_update_, rb_dragging_, true},
+        {0u, "cancel_drag", rc_cancel_, rb_dragging_, true},
+        {0u, "set_model during a drag", rc_set_model_, rb_dragging_, false},
+        {0u, "set_model(NULL) during a drag", rc_no_model_, rb_dragging_, false},
+        {0u, "set_delegate during a drag", rc_set_delegate_, rb_dragging_, false},
+        {0u, "model reset during a drag", rc_change_, rb_dragging_, true},
+        {0u, "model insert during a drag", rc_insert_, rb_dragging_, true},
+        {0u, "model remove during a drag", rc_remove_, rb_dragging_, true},
+        {0u, "model update during a drag", rc_touch_, rb_dragging_, true},
+        {0u, "canReorder off during a drag", rc_no_reorder_, rb_dragging_, true},
+    };
+    static ReCall_ calls[4u * sizeof(moves) / sizeof(moves[0])];
+    const uint32_t count = (uint32_t)(sizeof(moves) / sizeof(moves[0]));
+    uint32_t v, c;
+    for (v = 0u; v < 4u; ++v) {
+        for (c = 0u; c < count; ++c) {
+            calls[v * count + c] = moves[c];
+            calls[v * count + c].view = views[v];
+        }
+    }
+    re_drags_ = true;
+    re_every_call_(calls, 4u * count, 50u);
+    re_drags_ = false;
 }
 
 /* ---- Every action of a screen reader --------------------------------------------------------- */
 
-#define RE_ACTIONS 11u /* LNV_SEM_ACTION_CLICK to LNV_SEM_ACTION_SCROLL */
+#define RE_ACTIONS 13u /* LNV_SEM_ACTION_CLICK to LNV_SEM_ACTION_MOVE_FORWARD */
 
 typedef struct RePick_ {
     uint32_t want;  /* the first of a kind has the number 0; UINT32_MAX: only count them */
@@ -2002,21 +2216,21 @@ static void rb_act_(LnvUi *ui, LnvNode n)
                       (re_pick_.id.sub_id != 0u || re_pick_.role == LNV_ROLE_LIST_ITEM);
 }
 
-static void test_reentry_semantic_actions(void)
+typedef struct ReWay_ {
+    uint32_t view;
+    void (*before)(LnvUi *ui, LnvNode n);
+} ReWay_;
+
+/* Returns how many kinds of actions there are. */
+static uint32_t re_every_action_(const ReWay_ *ways, uint32_t way_count)
 {
-    static const struct { uint32_t view; void (*before)(LnvUi *ui, LnvNode n); } ways[] = {
-        {V_LIST, rb_list_selected_}, {V_TILES, rb_list_selected_}, {V_HEIGHTS, rb_list_selected_}, {V_TREE, rb_tree_open_},
-        {V_TABLE, rb_table_selected_}, {V_GRID, NULL}, {V_COMBO, rb_combo_open_}, {V_EDIT, rb_combo_open_}, {V_DOCK, NULL},
-        {V_TEXT, rb_text_}, {V_SPIN, NULL}, {V_RICH, NULL}, {V_TOAST, rb_toast_}, {V_PALETTE, rb_palette_}, {V_MENU_BAR, NULL},
-        {V_TOOL_BAR, NULL}, {V_STATUS, NULL}, {V_DIALOG, rb_dialog_}, {V_MENU, rb_menu_},
-    };
     const uint32_t only = re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu), all = re_env_("LNV_REENTRY_ALL", 0u);
     uint32_t w, worlds = 0u, kinds = 0u;
     memset(re_said_gone_, 0, sizeof(re_said_gone_));
-    for (w = 0u; w < sizeof(ways) / sizeof(ways[0]); ++w) {
+    for (w = 0u; w < way_count; ++w) {
         uint32_t count, k;
         if (only != 0xFFFFFFFFu && only != ways[w].view) continue;
-        LNV_REQUIRE(re_open_(1u, ways[w].view, ways[w].view + 1u));
+        if (!re_open_(1u, ways[w].view, ways[w].view + 1u)) return kinds;
         re_.target = ways[w].view;
         if (ways[w].before != NULL) ways[w].before(re_.ui, re_.view[ways[w].view]);
         LNV_CHECK_OK(re_step_(16));
@@ -2045,14 +2259,36 @@ static void test_reentry_semantic_actions(void)
                 printf("  view %u: action 0x%x on a node of role %u, sub_id %u, calls the application %u times\n", (unsigned)call.view,
                        (unsigned)re_pick_.action, (unsigned)re_pick_.role, (unsigned)re_pick_.id.sub_id, (unsigned)most);
             }
-            if (lnv_test_current_failed()) return;
+            if (lnv_test_current_failed()) return kinds;
         }
     }
-    if (only == 0xFFFFFFFFu) {
-        LNV_CHECK(kinds >= 60u);
-        for (w = V_LIST; w <= V_TABLE; ++w) LNV_CHECK(re_said_gone_[w] >= 6u);
-    }
     if (all != 0u) printf("  %u kinds of actions, %u worlds\n", (unsigned)kinds, (unsigned)worlds);
+    return kinds;
+}
+
+static void test_reentry_semantic_actions(void)
+{
+    static const ReWay_ ways[] = {
+        {V_LIST, rb_list_selected_}, {V_TILES, rb_list_selected_}, {V_HEIGHTS, rb_list_selected_}, {V_TREE, rb_tree_open_},
+        {V_TABLE, rb_table_selected_}, {V_GRID, NULL}, {V_COMBO, rb_combo_open_}, {V_EDIT, rb_combo_open_}, {V_DOCK, NULL},
+        {V_TEXT, rb_text_}, {V_SPIN, NULL}, {V_RICH, NULL}, {V_TOAST, rb_toast_}, {V_PALETTE, rb_palette_}, {V_MENU_BAR, NULL},
+        {V_TOOL_BAR, NULL}, {V_STATUS, NULL}, {V_DIALOG, rb_dialog_}, {V_MENU, rb_menu_},
+    };
+    const uint32_t kinds = re_every_action_(ways, (uint32_t)(sizeof(ways) / sizeof(ways[0])));
+    uint32_t w;
+    if (lnv_test_current_failed() || re_env_("LNV_REENTRY_CALL", 0xFFFFFFFFu) != 0xFFFFFFFFu) return;
+    LNV_CHECK(kinds >= 60u);
+    for (w = V_LIST; w <= V_TABLE; ++w) LNV_CHECK(re_said_gone_[w] >= 6u);
+}
+
+/* A row says that it goes up or down, and the application does its worst while it is asked and while it does so. */
+static void test_reentry_move_actions(void)
+{
+    static const ReWay_ ways[] = {{V_LIST, rb_list_selected_}, {V_TILES, rb_list_selected_}, {V_HEIGHTS, rb_list_selected_},
+                                  {V_TABLE, rb_table_selected_}};
+    re_drags_ = true;
+    LNV_CHECK(re_every_action_(ways, 4u) >= 16u);
+    re_drags_ = false;
 }
 
 /* ---- Rows without memory -------------------------------------------------------------------- */
@@ -3230,5 +3466,8 @@ LNV_TEST_SUITE(ui_widget_reentry) = {
     {"ui.pro.reentry_every_call", test_reentry_every_call},
     {"ui.pro.reentry_semantic_actions", test_reentry_semantic_actions},
     {"ui.pro.reentry_random", test_reentry_random},
+    {"ui.pro.reentry_moves", test_reentry_moves},
+    {"ui.pro.reentry_move_actions", test_reentry_move_actions},
+    {"ui.pro.reentry_random_moves", test_reentry_random_moves},
 };
 LNV_TEST_SUITE_COUNT(ui_widget_reentry);

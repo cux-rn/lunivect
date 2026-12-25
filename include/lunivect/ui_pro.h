@@ -659,11 +659,13 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
 LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *model);
 
 /**
- * Set or clear the cell recycling delegate (`NULL` clears).
+ * Set or clear the cell recycling delegate (`NULL` clears). The old one gets all its cells back in `unbind_cell` before this
+ * returns, and is not used any more afterwards.
  * @thread ui-thread
  * @ownership Borrows `ui` and copies `delegate`; caller retains `delegate->user`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also if the
- *         application destroyed `table_view` in something that this called), or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw, or called from `unbind_cell` of the same table),
+ *         LNV_ERR_STALE_HANDLE (also if the application destroyed `table_view` in something that this called), or
+ *         LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view,

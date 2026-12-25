@@ -2204,7 +2204,11 @@ static void test_variant_in_theme_oom(void)
                 } else {
                     LNV_CHECK(lnv_ui_needs_frame(f.ui, &when));
                     if (!lnv_node_has_class(f.ui, n, "primary")) refused++;
-                    if (all == 1) LNV_CHECK_EQ_INT(lnv_ui_update(f.ui), LNV_ERR_OUT_OF_MEMORY); /* still none */
+                    if (all == 1) { /* still none, or only an event has been lost, which nobody sends again (KI-2045) */
+                        r = lnv_ui_update(f.ui);
+                        if (r == LNV_OK) style_check_variant_(f.ui, n, SV_PRIMARY, "without the event", step);
+                        else LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+                    }
                 }
                 lnv_tracking_allocator_fail_after(&f.tr, -1);
                 style_fail_at_ = -1;

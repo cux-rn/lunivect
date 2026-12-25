@@ -1531,8 +1531,8 @@ static uint32_t lnv_wtlb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 lo
     return 0u;
 }
 
-static const LnvWidgetCallbacks lnv_cb_tool_bar_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_tool_bar_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wtlb_init_,
     lnv_wtlb_fini_,
     lnv_wtlb_measure_,
@@ -1546,8 +1546,7 @@ static const LnvWidgetCallbacks lnv_cb_tool_bar_ = {
     lnv_wtlb_sem_info_,
     lnv_wtlb_sem_action_,
     lnv_wtlb_sem_focused_sub_,
-    lnv_wtlb_sem_hit_test_sub_,
-    NULL, NULL, NULL, NULL, NULL
+    lnv_wtlb_sem_hit_test_sub_
 };
 
 LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui)

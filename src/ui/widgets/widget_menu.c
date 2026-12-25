@@ -1172,8 +1172,8 @@ static void lnv_wsep_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
 
 /* ==== Registration =========================================================================== */
 
-static const LnvWidgetCallbacks lnv_cb_menu_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksShort_ lnv_cb_menu_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_),
     lnv_wmenu_init_,
     lnv_wmenu_fini_,
     lnv_wmenu_measure_,
@@ -1182,16 +1182,11 @@ static const LnvWidgetCallbacks lnv_cb_menu_ = {
     lnv_wmenu_on_event_,
     NULL,
     NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL
+    NULL
 };
 
-static const LnvWidgetCallbacks lnv_cb_menu_item_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_menu_item_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wmi_init_,
     lnv_wmi_fini_,
     lnv_wmi_measure_,
@@ -1205,11 +1200,11 @@ static const LnvWidgetCallbacks lnv_cb_menu_item_ = {
     NULL,
     lnv_wmi_sem_action_,
     NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL
+    NULL
 };
 
-static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksShort_ lnv_cb_menu_separator_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_),
     NULL,
     NULL,
     lnv_wsep_measure_,
@@ -1218,12 +1213,7 @@ static const LnvWidgetCallbacks lnv_cb_menu_separator_ = {
     NULL,
     NULL,
     NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL
+    NULL
 };
 
 static const LnvUiClassHooks_ lnv_hooks_menu_ = {true, lnv_wmenu_child_area_, lnv_wmenu_post_draw_, NULL,

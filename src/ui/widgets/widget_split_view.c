@@ -1295,8 +1295,8 @@ static uint32_t lnv_wsv_sem_hit_test_sub_id_(const LnvWidgetSelf *self, LnvVec2 
     return hit >= 0 ? (uint32_t)hit + 1u : 0u;
 }
 
-static const LnvWidgetCallbacks lnv_cb_split_view_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_split_view_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wsv_init_,
     NULL,
     lnv_wsv_measure_,
@@ -1310,7 +1310,7 @@ static const LnvWidgetCallbacks lnv_cb_split_view_ = {
     lnv_wsv_sem_info_,
     lnv_wsv_sem_action_,
     lnv_wsv_sem_focused_sub_id_,
-    lnv_wsv_sem_hit_test_sub_id_, NULL, NULL, NULL, NULL, NULL
+    lnv_wsv_sem_hit_test_sub_id_
 };
 
 static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_, NULL, NULL, NULL,

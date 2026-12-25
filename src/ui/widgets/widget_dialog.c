@@ -361,8 +361,8 @@ static LnvResult lnv_wdlg_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, 
     return LNV_OK;
 }
 
-static const LnvWidgetCallbacks lnv_cb_dialog_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks),
+static const LnvUiCallbacksSem_ lnv_cb_dialog_ = {
+    (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wdlg_init_,
     lnv_wdlg_fini_,
     lnv_wdlg_measure_,
@@ -376,7 +376,7 @@ static const LnvWidgetCallbacks lnv_cb_dialog_ = {
     lnv_wdlg_sem_info_,
     NULL,
     NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL
+    NULL
 };
 
 LnvResult lnv_ui_register_widget_dialog(LnvUi *ui)

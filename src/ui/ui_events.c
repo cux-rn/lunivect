@@ -568,6 +568,13 @@ bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type,
                                  int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt,
                                  const LnvEvent *input_ev, const void *args)
 {
+    return lnv_uiev_dispatch_up_to_(ui, target, lnv_uiev_null_node_(), type, routing, timestamp_ns, has_vp_pt, vp_pt,
+                                    input_ev, args);
+}
+
+bool lnv_uiev_dispatch_up_to_(LnvUi *ui, LnvNode target, LnvNode last, LnvUiEventType type, uint32_t routing,
+                              int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args)
+{
     LnvNode chain[LNV_UI_MAX_DEPTH + 2u];
     uint32_t len = 0u, i;
     LnvNode cur_h = target;
@@ -579,6 +586,7 @@ bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type,
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         if (cn == NULL) break;
         chain[len++] = cur_h;
+        if (cur_h.id == last.id) break;
         cur_h = cn->parent;
     }
     if (len == 0u) return false;
@@ -1703,6 +1711,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     } else {
                         tr->long_press_deadline_ns = INT64_MAX;
                     }
+                    if (ui->drag != NULL) ui->drag->hooks->pressed(ui, tr);
                 }
                 /* Apply LNV_STATE_PRESSED to hit node and its entire ancestor chain (RFC-0011 §7.2). */
                 lnv_uiev_set_chain_state_(ui, hit, LNV_STATE_PRESSED, true);
@@ -2484,36 +2493,43 @@ static bool lnv_uiev_prop_buckets_grow_(LnvUi *ui, uint32_t min_cap)
     return true;
 }
 
-void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val)
+/* false: no memory for it. */
+static bool lnv_uiev_queue_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val)
 {
     LnvUiPropChange_ pc;
     uint64_t h;
     uint32_t mask, slot;
 
-    if (node.id == 0u) return;
+    if (node.id == 0u) return true;
     /* O(1) coalescing via open-addressing hash index (#86 review #5). */
     if (ui->ev_prop_bucket_cap == 0u || (ui->ev_prop_changes.count + 1u) * 2u > (size_t)ui->ev_prop_bucket_cap) {
         uint32_t need = ui->ev_prop_bucket_cap == 0u ? 64u : ui->ev_prop_bucket_cap * 2u;
-        if (!lnv_uiev_prop_buckets_grow_(ui, need)) return;
+        if (!lnv_uiev_prop_buckets_grow_(ui, need)) return false;
     }
     h = lnv_uiev_prop_change_hash_(node.id, prop_id);
     mask = ui->ev_prop_bucket_cap - 1u;
     slot = (uint32_t)h & mask;
     while (ui->ev_prop_buckets[slot] != 0u) {
         const LnvUiPropChange_ *ex = LNV_VEC_AT(&ui->ev_prop_changes, LnvUiPropChange_, ui->ev_prop_buckets[slot] - 1u);
-        if (ex->node.id == node.id && ex->prop_id == prop_id) return;
+        if (ex->node.id == node.id && ex->prop_id == prop_id) return true;
         slot = (slot + 1u) & mask;
     }
 
     memset(&pc, 0, sizeof(pc));
     pc.node = node;
     pc.prop_id = prop_id;
-    if (lnv_uival_copy_in_(ui, old_val, &pc.old_val) != LNV_OK) return;
+    if (lnv_uival_copy_in_(ui, old_val, &pc.old_val) != LNV_OK) return false;
     if (lnv_vec_push(&ui->ev_prop_changes, &pc) != LNV_OK) {
         lnv_uival_free_(ui, &pc.old_val);
-        return;
+        return false;
     }
     ui->ev_prop_buckets[slot] = (uint32_t)ui->ev_prop_changes.count;
+    return true;
+}
+
+void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val)
+{
+    if (!lnv_uiev_queue_prop_change_(ui, node, prop_id, old_val)) ui->ev_prop_lost = true;
 }
 
 /* The event that is sent now tells of this change, too: what is recorded from here on begins with the value of now. */
@@ -2557,14 +2573,20 @@ void lnv_uiev_flush_prop_changes_(LnvUi *ui)
                 memset(&now, 0, sizeof(now));
                 lnv_uival_materialize_(ui, &pc.old_val, &old_pub);
                 (void)lnv_uiprop_eval_(ui, n, pe, &new_pub);
-                if (!lnv_uival_pub_equals_(&old_pub, &new_pub) && lnv_uival_copy_in_(ui, &new_pub, &now) == LNV_OK) {
+                if (lnv_uival_pub_equals_(&old_pub, &new_pub)) {
+                    /* it is as it was */
+                } else if (lnv_uival_copy_in_(ui, &new_pub, &now) != LNV_OK) {
+                    ui->ev_prop_lost = true;
+                } else {
                     LnvValueChangedEventArgs args;
                     args.property = pc.prop_id;
                     args.old_value = old_pub;
                     lnv_uival_materialize_(ui, &now, &args.new_value);
+                    ui->ev_dispatch_error = LNV_OK;
                     (void)lnv_uiev_dispatch_internal_(ui, pc.node, LNV_UI_EVENT_PROPERTY_CHANGED, LNV_ROUTING_DIRECT,
                                                       ui->has_frame ? ui->frame.time_ns : 0, false,
                                                       lnv_vec2(0.0f, 0.0f), NULL, &args);
+                    if (ui->ev_dispatch_error != LNV_OK) ui->ev_prop_lost = true;
                     lnv_uival_free_(ui, &now);
                 }
             }
@@ -2899,6 +2921,21 @@ uint32_t lnv_uiev_count_handlers_(const LnvUi *ui, LnvNode node, LnvUiEventType 
         sh = se->next_on_node;
     }
     return count;
+}
+
+bool lnv_uiev_can_reorder_(LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_CAN_REORDER);
+    LnvValue v;
+    if (p == NULL || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
+    (void)lnv_uiprop_eval_(ui, n, p, &v);
+    if (v.type != LNV_VALUE_BOOL || !v.u.b) return false;
+    if (ui->drag != NULL) return true;
+    if (!ui->reorder_logged) {
+        ui->reorder_logged = true;
+        LNV_LOG_WARNF(ui->ctx, "ui", "canReorder needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop");
+    }
+    return false;
 }
 
 void lnv_ui_drop_unheard_(LnvUi *ui)

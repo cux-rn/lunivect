@@ -1344,10 +1344,12 @@ typedef struct DrRows {
 static uint32_t g_dr_dragged_rows;
 
 static bool g_dr_rows_have_ids; /* as a tree does */
+static bool g_dr_rows_no_keys;
+static bool g_dr_rows_in_pieces; /* the one at the pointer and the one after the next */
 
 static bool dr_rows_items(const LnvWidgetSelf *self, LnvVec2 pt, LnvDragItems *out)
 {
-    static LnvListRange range;
+    static LnvListRange range, pieces[2];
     static uint64_t ids[8];
     LNV_CHECK_EQ_INT(lnv_node_set_bool(self->ui, self->node, LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
     if (g_dr_dragged_rows == 0u) return false;
@@ -1358,6 +1360,14 @@ static bool dr_rows_items(const LnvWidgetSelf *self, LnvVec2 pt, LnvDragItems *o
         uint32_t i;
         for (i = 0u; i < range.count; ++i) ids[i] = 100u + range.first + range.count - 1u - i;
         out->ids = ids;
+        return true;
+    }
+    if (g_dr_rows_in_pieces) {
+        pieces[0].first = range.first;
+        pieces[1].first = range.first + 2u;
+        pieces[0].count = pieces[1].count = 1u;
+        out->count = out->range_count = 2u;
+        out->ranges = pieces;
         return true;
     }
     out->range_count = 1u;
@@ -1379,7 +1389,7 @@ static bool dr_rows_place(const LnvWidgetSelf *self, LnvVec2 pt, LnvDropPlace *o
         out->index = row + (in >= 15.0f ? 1u : 0u);
         *out_mark = lnv_rect(0.0f, (float)out->index * 20.0f, 100.0f, 0.0f);
     }
-    out->key = 100u + out->index;
+    out->key = g_dr_rows_no_keys ? 0u : 100u + out->index;
     return true;
 }
 
@@ -1403,22 +1413,27 @@ static DrNode *dr_rows_node(DrScene *s, const char *name, LnvRect r)
 
 static void test_places(void)
 {
-    DrScene s;
-    DrNode *rows;
-    if (!dr_scene(&s)) return;
-    rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
-    dr_types(rows, "app/card");
-    dr_step(&s.f, 16);
-    dr_lift(&s);
-    dr_move(&s.f, 210.0f, 102.0f);
-    dr_move(&s.f, 210.0f, 110.0f);
-    dr_move(&s.f, 210.0f, 118.0f);
-    dr_move(&s.f, 210.0f, 215.0f);
-    dr_up(&s.f, 210.0f, 121.0f);
-    DR_EXPECT(&s.f, "over(rows@before0 new move app/card) over(rows@on0 move app/card) over(rows@before1 move app/card) "
-                    "over(rows move app/card) over(rows@before1 move app/card) drop(rows@before1 move app/card -) "
-                    "finish(card move remove)");
-    dr_close(&s.f);
+    int pass;
+    for (pass = 0; pass < 2; ++pass) { /* with and without keys */
+        DrScene s;
+        DrNode *rows;
+        g_dr_rows_no_keys = pass == 1;
+        if (!dr_scene(&s)) return;
+        rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
+        dr_types(rows, "app/card");
+        dr_step(&s.f, 16);
+        dr_lift(&s);
+        dr_move(&s.f, 210.0f, 102.0f);
+        dr_move(&s.f, 210.0f, 110.0f);
+        dr_move(&s.f, 210.0f, 118.0f);
+        dr_move(&s.f, 210.0f, 215.0f);
+        dr_up(&s.f, 210.0f, 121.0f);
+        DR_EXPECT(&s.f, "over(rows@before0 new move app/card) over(rows@on0 move app/card) over(rows@before1 move app/card) "
+                        "over(rows move app/card) over(rows@before1 move app/card) drop(rows@before1 move app/card -) "
+                        "finish(card move remove)");
+        dr_close(&s.f);
+    }
+    g_dr_rows_no_keys = false;
 }
 
 static void dr_items_hook(DrNode *self, LnvUiEvent *ev)
@@ -1456,6 +1471,43 @@ static void test_rows(void)
     dr_up(&s.f, 210.0f, 121.0f);
     DR_EXPECT(&s.f, "prepare(rows) over(rows@before1 new move app/row) drop(rows@before1 move app/row -) finish(rows move)");
     dr_close(&s.f);
+}
+
+/* Rows 2 and 4 are dragged. What is in row 0 would take rows 0 and 2 along, so it goes with them; what is in row 1 does not. */
+static void test_rows_in_pieces(void)
+{
+    static const char *const names[] = { "slot0", "slot1", "slot2", "slot3" };
+    uint32_t to;
+    for (to = 0u; to < 4u; ++to) {
+        DrScene s;
+        DrNode *rows;
+        uint32_t r;
+        char want[128];
+        if (!dr_scene(&s)) return;
+        rows = dr_rows_node(&s, "rows", lnv_rect(200.0f, 100.0f, 100.0f, 120.0f));
+        rows->starts = true;
+        rows->desc.local_type = "app/row";
+        for (r = 0u; r < 4u; ++r) {
+            DrNode *slot = dr_node(&s.f, rows->node, LNV_WIDGET_PANEL, names[r], lnv_rect(50.0f, (float)r * 20.0f, 50.0f, 20.0f));
+            dr_types(slot, "app/row");
+        }
+        dr_step(&s.f, 16);
+        g_dr_dragged_rows = 1u;
+        g_dr_rows_in_pieces = true;
+        dr_down(&s.f, 210.0f, 150.0f);
+        dr_move(&s.f, 260.0f, 110.0f + (float)to * 20.0f);
+        dr_up(&s.f, 260.0f, 110.0f + (float)to * 20.0f);
+        g_dr_rows_in_pieces = false;
+        g_dr_dragged_rows = 0u;
+        if (to % 2u == 0u) {
+            DR_EXPECT(&s.f, "prepare(rows) finish(rows none)");
+        } else {
+            (void)snprintf(want, sizeof(want), "prepare(rows) over(%s new move app/row) drop(%s move app/row -) finish(rows move remove)",
+                           names[to], names[to]);
+            DR_EXPECT(&s.f, want);
+        }
+        dr_close(&s.f);
+    }
 }
 
 static void test_dwell(void)
@@ -4904,6 +4956,66 @@ static void test_started_again_by_a_source_that_goes(void)
     }
 }
 
+/* While a control is being destroyed, others in it hear of that: that the focus goes, or that their popup is closed. A drag that one of
+ * them begins there has no source a moment later. */
+static LnvNode g_dr_source;
+static LnvResult g_dr_started;
+static void dr_start_source(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+    LNV_UNUSED(ev);
+    LNV_UNUSED(user);
+    desc.text = "x";
+    g_dr_started = lnv_ui_start_drag(ui, g_dr_source, &desc);
+}
+
+static void test_started_in_what_is_destroyed(void)
+{
+    int how;
+    for (how = 0; how < 2; ++how) {
+        DrScene s;
+        DrNode *in;
+        LnvNode around;
+        if (!dr_scene(&s)) return;
+        LNV_CHECK_OK(lnv_node_create(s.f.ui, LNV_WIDGET_ABSOLUTE, &around));
+        LNV_CHECK_OK(lnv_node_set_length(s.f.ui, around, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(s.f.ui, around, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+        in = dr_node(&s.f, around, LNV_WIDGET_BUTTON, "in", lnv_rect(0.0f, 0.0f, 80.0f, 60.0f));
+        in->starts = false;
+        if (how == 0) {
+            LNV_CHECK_OK(lnv_node_append(s.f.ui, s.board, around));
+        } else {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            dr_touch(&s.f, LNV_EVENT_POINTER_DOWN, 7u, 300.0f, 200.0f); /* closing it does not take this one away */
+            pd.content = around;
+            pd.placement = LNV_POPUP_CENTER;
+            LNV_CHECK_OK(lnv_ui_open_popup(s.f.ui, &pd));
+        }
+        dr_step(&s.f, 16);
+        if (how == 0) {
+            LnvRect at = lnv_node_window_bounds(s.f.ui, in->node);
+            dr_down(&s.f, at.x + 10.0f, at.y + 10.0f);
+        }
+        LNV_CHECK_OK(lnv_node_focus(s.f.ui, in->node, LNV_FOCUS_POINTER));
+        dr_step(&s.f, 16);
+        s.f.len = 0u;
+        g_dr_source = in->node;
+        g_dr_started = LNV_ERR_NOT_FOUND;
+        LNV_CHECK_OK(lnv_node_on(s.f.ui, how == 0 ? in->node : around, how == 0 ? LNV_UI_EVENT_FOCUS_LOST : LNV_UI_EVENT_POPUP_CLOSED, 0u,
+                                 dr_start_source, NULL, NULL));
+        lnv_node_destroy(s.f.ui, around);
+        LNV_CHECK_EQ_INT(g_dr_started, how == 0 ? LNV_ERR_STALE_HANDLE : LNV_OK); /* the popup was still there */
+        LNV_CHECK(lnv_uidrag_get_(s.f.ui)->own == NULL);
+        DR_EXPECT(&s.f, how == 0 ? "" : "finish(in none cancelled)");
+        dr_step(&s.f, 16);
+        dr_move(&s.f, 110.0f, 20.0f);
+        dr_step(&s.f, 16);
+        dr_up(&s.f, 110.0f, 20.0f);
+        DR_EXPECT(&s.f, "");
+        dr_close(&s.f);
+    }
+}
+
 /* The picture is a part of the source, and the source is in a target: that one is not a part of what is dragged. */
 static void test_source_in_a_target(void)
 {
@@ -5009,6 +5121,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.into_itself", test_into_itself},
     {"ui.drag.into_itself_and_around", test_into_itself_and_around},
     {"ui.drag.rows_into_rows", test_rows_into_rows},
+    {"ui.drag.rows_in_pieces", test_rows_in_pieces},
     {"ui.drag.built_in_rows_into_rows", test_built_in_rows_into_rows},
     {"ui.drag.places", test_places},
     {"ui.drag.rows", test_rows},
@@ -5048,6 +5161,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.started_again_by_a_source_that_goes", test_started_again_by_a_source_that_goes},
     {"ui.drag.source_ends_over_another_ui", test_source_ends_over_another_ui},
     {"ui.drag.input_while_the_source_is_told", test_input_while_the_source_is_told},
+    {"ui.drag.started_in_what_is_destroyed", test_started_in_what_is_destroyed},
     {"ui.drag.source_in_a_target", test_source_in_a_target},
     {"ui.drag.class_takes_the_drop", test_class_takes_the_drop},
     {"ui.drag.content_is_released", test_content_is_released},

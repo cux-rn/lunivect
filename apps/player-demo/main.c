@@ -90,6 +90,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    r = lnv_app_enable_drag_drop(pa.app, 0u); /* tracks can be moved in the list */
+    if (r != LNV_OK) fprintf(stderr, "player-demo: %s\n", lnv_context_last_error(ctx)); /* it plays all the same */
+
     wd.title = "Lunivect Player Demo (Phase 3 Validation)";
     wd.width = 1120;
     wd.height = 700;

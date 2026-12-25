@@ -117,6 +117,7 @@ if(TARGET Lunivect::Layout)
         target_link_libraries(layout-demo PRIVATE m)
     endif()
     lnv_apply_defaults(layout-demo)
+    lnv_test_drag_zero_link(layout-demo)
     if(LNV_BUILD_TESTS AND NOT ANDROID)
         add_test(NAME example.layout_demo
             COMMAND layout-demo --res-dir "${CMAKE_CURRENT_SOURCE_DIR}/layout-demo")

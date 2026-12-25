@@ -704,7 +704,7 @@ void lnv_ui_destroy(LnvUi *ui)
         ui->fonts = NULL;
     }
     lnv_uireg_destroy_(ui);
-    for (cursor = 0u; cursor < 8u; ++cursor) {
+    for (cursor = 0u; cursor < LNV_UI_BUILTIN_STR_COUNT_; ++cursor) {
         if (ui->string_overrides[cursor] != NULL) {
             lnv_free(alloc, ui->string_overrides[cursor], ui->string_override_caps[cursor], 1u);
             ui->string_overrides[cursor] = NULL;
@@ -1011,6 +1011,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if (r == LNV_OK && ui->ev_prop_changes.count > 0u) {
         lnv_uiev_flush_prop_changes_(ui);
     }
+    if (ui->ev_prop_lost && (r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY)) { /* said once, together with the rest */
+        ui->ev_prop_lost = false;
+        ui->tree_dirty |= LNV_UI_DIRTY_RENDER; /* who hears of an error does not draw, so there has to be another frame */
+        bound = LNV_ERR_OUT_OF_MEMORY;
+    }
     if (r == LNV_OK && ui->split_resized.id != 0u) lnv_w_split_view_flush_resize_(ui);
 
     /* 6. Reclaim unused stale style sets and compiled themes only when themes or registry changed. */
@@ -1173,7 +1178,10 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if (lnv_ui_check_mutable_(ui, "lnv_node_destroy") != LNV_OK) return;
     if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
     n = lnv_ui_get_node_(ui, node);
-    if (n == NULL) return;
+    if (n == NULL) {
+        lnv_ui_flush_deferred_destroys_(ui); /* a handler in there has destroyed it: it is gone when this returns */
+        return;
+    }
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         (void)lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_destroy: root node cannot be destroyed");
         return;
@@ -1181,8 +1189,12 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
+        if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node); /* a handler has begun one in it */
         n = lnv_ui_get_node_(ui, node);
-        if (n == NULL) return;
+        if (n == NULL) {
+            lnv_ui_flush_deferred_destroys_(ui);
+            return;
+        }
     }
     /* Unlinking notifies a TabView parent, unregistering secondary viewports notifies host
        destroy_floating_window, and moving focus out dispatches FOCUS_LOST/GAINED: user code that may
@@ -1793,6 +1805,10 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Dismiss",    /* LNV_UI_STR_TOAST_DISMISS */
     "Increment",  /* LNV_UI_STR_SPIN_INCREMENT */
     "Decrement",  /* LNV_UI_STR_SPIN_DECREMENT */
+    "Moved to {0} of {1}", /* LNV_UI_STR_DRAG_MOVED */
+    "Dropped {0} items",   /* LNV_UI_STR_DRAG_DROPPED */
+    "Cannot drop here",    /* LNV_UI_STR_DRAG_REFUSED */
+    "Drag cancelled",      /* LNV_UI_STR_DRAG_CANCELLED */
 };
 
 typedef char lnv_builtin_str_count_check_[
@@ -2167,7 +2183,7 @@ static bool lnv_ui_validate_viewport_metrics_(const LnvUiViewportMetrics *m)
     return true;
 }
 
-static bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node)
+bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node)
 {
     LnvNode cur = node;
     uint32_t guard = 0u;

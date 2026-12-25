@@ -343,10 +343,9 @@ static void lnv_wc_cb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     }
 }
 
-static const LnvWidgetCallbacks lnv_cb_check_box_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wc_cb_init_, lnv_wc_toggle_fini_, lnv_wc_cb_measure_, NULL,
-    lnv_wc_cb_draw_, lnv_wc_cb_event_, lnv_wc_cb_semantics_, lnv_wc_cb_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_check_box_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), lnv_wc_cb_init_, lnv_wc_toggle_fini_, lnv_wc_cb_measure_, NULL,
+    lnv_wc_cb_draw_, lnv_wc_cb_event_, lnv_wc_cb_semantics_, lnv_wc_cb_prop_changed_, NULL
 };
 
 /* ==== RadioButton ============================================================================ */
@@ -596,10 +595,9 @@ static void lnv_wc_rb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     lnv_w_draw_focus_ring_(self->ui, n, canvas, ind_r, circ_r);
 }
 
-static const LnvWidgetCallbacks lnv_cb_radio_button_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wc_rb_init_, lnv_wc_toggle_fini_, lnv_wc_rb_measure_, NULL,
-    lnv_wc_rb_draw_, lnv_wc_rb_event_, NULL, lnv_wc_rb_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_radio_button_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), lnv_wc_rb_init_, lnv_wc_toggle_fini_, lnv_wc_rb_measure_, NULL,
+    lnv_wc_rb_draw_, lnv_wc_rb_event_, NULL, lnv_wc_rb_prop_changed_, NULL
 };
 
 /* ==== Switch ================================================================================= */
@@ -789,10 +787,9 @@ static void lnv_wc_sw_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     lnv_w_draw_focus_ring_(self->ui, n, canvas, tr, pill_r);
 }
 
-static const LnvWidgetCallbacks lnv_cb_switch_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), lnv_wc_sw_init_, lnv_wc_sw_fini_, lnv_wc_sw_measure_, NULL,
-    lnv_wc_sw_draw_, lnv_wc_sw_event_, NULL, lnv_wc_sw_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_switch_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), lnv_wc_sw_init_, lnv_wc_sw_fini_, lnv_wc_sw_measure_, NULL,
+    lnv_wc_sw_draw_, lnv_wc_sw_event_, NULL, lnv_wc_sw_prop_changed_, NULL
 };
 
 /* ==== ProgressBar ============================================================================ */
@@ -914,10 +911,9 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     }
 }
 
-static const LnvWidgetCallbacks lnv_cb_progress_bar_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wc_pb_measure_, NULL,
-    lnv_wc_pb_draw_, lnv_wc_pb_event_, NULL, lnv_wc_pb_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_progress_bar_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, lnv_wc_pb_measure_, NULL,
+    lnv_wc_pb_draw_, lnv_wc_pb_event_, NULL, lnv_wc_pb_prop_changed_, NULL
 };
 
 /* ==== Slider ================================================================================= */
@@ -1146,10 +1142,9 @@ static void lnv_wc_sl_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     lnv_w_draw_focus_ring_(self->ui, n, canvas, thumb_r, lnv_corner_radii(r));
 }
 
-static const LnvWidgetCallbacks lnv_cb_slider_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, lnv_wc_sl_measure_, NULL,
-    lnv_wc_sl_draw_, lnv_wc_sl_event_, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_slider_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, lnv_wc_sl_measure_, NULL,
+    lnv_wc_sl_draw_, lnv_wc_sl_event_, NULL, NULL, NULL
 };
 
 /* ==== Tooltip (text or single child, non-focusable overlay label) ============================ */
@@ -1214,10 +1209,9 @@ static void lnv_wc_tt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     lnv_w_text_cache_draw_in_(self->ui, canvas, &st->cache, cr, lnv_w_effective_fg_(self->ui, n));
 }
 
-static const LnvWidgetCallbacks lnv_cb_tooltip_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, lnv_wc_tt_fini_, lnv_wc_tt_measure_, lnv_wc_tt_arrange_,
-    lnv_wc_tt_draw_, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+static const LnvUiCallbacksShort_ lnv_cb_tooltip_ = {
+    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, lnv_wc_tt_fini_, lnv_wc_tt_measure_, lnv_wc_tt_arrange_,
+    lnv_wc_tt_draw_, NULL, NULL, NULL, NULL
 };
 
 /* ==== Public Registration Functions (ui_widgets.h) =========================================== */
