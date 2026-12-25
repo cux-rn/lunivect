@@ -40,14 +40,16 @@ static void second_blanks(Second *s)
 /* Length of what the last good line says, in `out`; 0 if there is none. */
 static size_t second_reader(const char *text, size_t size, const char *home, char *out)
 {
-    size_t found = 0u, i, begin = 0u;
-    for (i = 0u; i <= size; ++i) {
+    const char *const last = text + size;
+    const char *next = text;
+    size_t found = 0u;
+    while (next < last) {
         Second s;
         size_t n = 0u;
-        if (i < size && text[i] != '\n') continue;
-        s.at = text + begin;
-        s.end = text + i;
-        begin = i + 1u;
+        s.at = next;
+        while (next < last && *next != '\n') ++next;
+        s.end = next;
+        if (next < last) ++next;
         second_blanks(&s);
         if (!second_word(&s, "XDG_MUSIC_DIR")) continue;
         second_blanks(&s);
