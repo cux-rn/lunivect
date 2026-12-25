@@ -5793,7 +5793,7 @@ static void test_start_while_the_list_starts(void)
 }
 
 /* A handler of onDragOver makes the model begin anew, and then the rows come in or go one by one: nobody knows the place any more, and
- * it does not come back when others are counted. */
+ * it does not come back when others are counted. In a tree it is in front of the same node as before. */
 static void rl_do_begin_anew(RlUi *f)
 {
     rl_reverse(&f->model); /* RESET */
@@ -5821,7 +5821,8 @@ static void test_place_is_lost_for_good(void)
             f.hook[RL_IN_OVER] = hooks[how];
             rl_up(&f, rl_at(&f, 2u, 0.1f)); /* asked once more, and dropped at once */
             LNV_CHECK(f.hook[RL_IN_OVER] == NULL);
-            LNV_CHECK_EQ_U64(f.drops, 0u);
+            LNV_CHECK_EQ_U64(f.drops, kind == RL_TREE ? 1u : 0u);
+            if (kind == RL_TREE) RL_ORDER(&f, how == 0 ? "41 40 7 6 4 3 5 2 1 0" : "4 3 5 2 1 0");
             LNV_CHECK_EQ_U64(f.finishes, 1u);
             rl_close(&f);
         }
