@@ -487,6 +487,7 @@ LNV_API LnvResult lnv_calendar_get_date(const LnvUi *ui, LnvNode node, LnvDate *
 
 - 控件自己画所有格子，没有子节点。数字 1–31、星期、标题的排版各缓存一次，换月只重排标题；空闲和鼠标移动时不分配内存。
 - 格子的高是 `control.height`（24 / 28 / 36 DIP），宽比高多 8 DIP。正常密度下整个控件宽 252 DIP，加周数 284。
+- 鼠标指着的那一格用 `color.surfaceHover` 填底，按下时用 `color.surfacePressed`。字和底的对比度不到 3 时，字、描边和小点换成 `color.accentText`：高对比主题里这两种底是亮青色和黄色，白字看不清。日期时间框的按钮也一样。
 - 今天在每次布局和获得焦点时重新取，另外定一个到下一个零点的计时器；看不见时不定。
 - 只用现有的主题令牌，不加主题规则（规则会进每个程序）。
 
@@ -906,8 +907,8 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 | Core 日期和写法 | 6 KB，各函数用到才链接 | 6.6 KB |
 | Platform 的写法 | 4 KB，调用了才链接 | 9.8 KB，另有界面里存写法的 1.8 KB |
 | 列出字族 | 3 KB | 6.1 KB |
-| `Calendar` | 24 KB | 20.7 KB |
-| `DateTimePicker` | 24 KB，加 `Calendar` | 26.5 KB |
+| `Calendar` | 24 KB | 20.8 KB |
+| `DateTimePicker` | 24 KB，加 `Calendar` | 26.6 KB |
 | `ColorPicker` | 20 KB，加 `TextField` | 19.5 KB |
 | `ColorWell` | 8 KB，加 `ColorPicker` | 5.0 KB |
 | `FontPicker` | 11 KB，加 `ComboBox` | 12.4 KB |
@@ -915,13 +916,13 @@ x64、MSVC Release，代码加只读数据。现有控件每行 16–21 字节�
 
 列出字族超出一倍：按读者的语言选名字（语言、地区、简繁）和从应用自己的字体文件里读本地名字，起草时没有算进去，只有用到 `FontPicker` 或者调用 `lnv_font_family_list_create` 的程序才有。`FontPicker` 多出的是预览换集合、取消和没有线程时的那一条路。`ComboBox` 开了内部的口子，但取条目的两个函数不再到处内联，反而小了 1.4 KB。
 
-日期那一半超过预算的有三项。Platform 的写法超得最多：把系统的格式文字转成 §3.1 的记号，再逐个核对名字，起草时没有算进去；只有调用 `lnv_app_set_date_language` 的程序才有这一份。`hello-ui` 加上两个日期控件和系统的写法，`.exe` 一共大 73 KB。
+日期那一半超过预算的有三项。Platform 的写法超得最多：把系统的格式文字转成 §3.1 的记号，再逐个核对名字，起草时没有算进去；只有调用 `lnv_app_set_date_language` 的程序才有这一份。`hello-ui` 加上两个日期控件和系统的写法，`.exe` 一共大 74 KB。
 
 0 做不到，差在现有的登记方式上：`ui_registry.c` 有一张所有内置控件和属性的名字表，每个有界面的程序都带着。5 个控件、15 个新属性名是 20 项，约 520 字节；8 段内置文字约 140 字节；App 里的几个判断和 Windows 上补发的事件约 200 字节。没有新事件，没有新主题规则。每个 `LnvUi` 在堆上多 136 字节（文字的覆写表和写法的指针）。要到 0 得让名字表按控件拆开，那会改动每个控件的登记，不放在这里。
 
 不用界面的程序是 0。
 
-检查：和 `check_drag_zero_link.py` 一样读链接映射，`hello-ui` 和 `layout-demo` 里不能出现 `lnv_date_`、`lnv_platform_date_style`、五个控件的内部函数和 `lnv_font_family_list_`。
+检查：和 `check_drag_zero_link.py` 一样读链接映射，`hello-ui` 和 `layout-demo` 里不能出现 `lnv_date_`、`lnv_platform_date_style`、五个控件的内部函数和 `lnv_font_family_list_`。例外：读 `.lnvl` 的程序（`layout-demo`）要检查布局里写的日期，所以有 Core 的 `lnv_date_time_parse`、`lnv_date_is_valid`、`lnv_date_days_in_month` 三个函数，它们不带别的。
 
 ## 12. 不做的，和以后能加的
 
