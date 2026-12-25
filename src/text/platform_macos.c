@@ -10,6 +10,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreText/CoreText.h>
+#include <TargetConditionals.h>
 
 #include <ctype.h>
 #include <limits.h>
@@ -17,15 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct CtCachedFile_ {
-    uint64_t path_hash;
-    LnvTextBlob_ *blob;
-} CtCachedFile_;
-
 struct LnvTextPlat_ {
     const LnvAllocator *alloc;
     LnvMutex lock;
-    CtCachedFile_ *files;
+    LnvTextCachedFile_ *files;
     uint32_t file_count;
     uint32_t file_cap;
 };
@@ -185,13 +181,13 @@ static bool ct_load_font_(LnvTextPlat_ *plat, const LnvAllocator *alloc, CTFontR
             if (!exists) {
                 if (plat->file_count == plat->file_cap) {
                     uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
-                    size_t ob = (size_t)plat->file_cap * sizeof(CtCachedFile_);
-                    size_t nb = (size_t)nc * sizeof(CtCachedFile_);
-                    CtCachedFile_ *na = (CtCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(CtCachedFile_));
+                    size_t ob = (size_t)plat->file_cap * sizeof(LnvTextCachedFile_);
+                    size_t nb = (size_t)nc * sizeof(LnvTextCachedFile_);
+                    LnvTextCachedFile_ *na = (LnvTextCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                     if (na != NULL) {
                         if (plat->files != NULL) {
                             memcpy(na, plat->files, ob);
-                            lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(CtCachedFile_));
+                            lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
                         }
                         plat->files = na;
                         plat->file_cap = nc;
@@ -405,10 +401,77 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
         lnv_text_blob_release_(plat->files[i].blob);
     }
     if (plat->files != NULL) {
-        lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(CtCachedFile_), LNV_TEXT_ALIGNOF(CtCachedFile_));
+        lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(LnvTextCachedFile_), LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
     }
     lnv_mutex_destroy(&plat->lock);
     lnv_free(alloc, plat, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+}
+
+/* One family. Core Text has its name in the language of the user only: that is the one to show if `lang` is this one. */
+static LnvResult ct_list_one_(CFStringRef family, const char *lang, LnvFontFamilyList *list)
+{
+    char name[LNV_TEXT_FAMILY_NAME_CAP], local[LNV_TEXT_FAMILY_NAME_CAP], tag[64];
+    CTFontDescriptorRef desc;
+    CFStringRef language = NULL, shown = NULL;
+
+    /* Names with a dot are parts of the system that programs do not offer. */
+    if (!CFStringGetCString(family, name, (CFIndex)sizeof(name), kCFStringEncodingUTF8) || name[0] == '.') return LNV_OK;
+    local[0] = '\0';
+    desc = CTFontDescriptorCreateWithNameAndSize(family, (CGFloat)0.0);
+    if (desc != NULL) {
+        shown = (CFStringRef)CTFontDescriptorCopyLocalizedAttribute(desc, kCTFontFamilyNameAttribute, &language);
+        if (shown != NULL && language != NULL &&
+            CFStringGetCString(language, tag, (CFIndex)sizeof(tag), kCFStringEncodingUTF8) &&
+            lnv_text_lang_score_(tag, lang) > 0 &&
+            !CFStringGetCString(shown, local, (CFIndex)sizeof(local), kCFStringEncodingUTF8)) {
+            local[0] = '\0';
+        }
+        if (shown != NULL) CFRelease(shown);
+        if (language != NULL) CFRelease(language);
+        CFRelease(desc);
+    }
+    return lnv_text_family_list_add_(list, name, local, 0u);
+}
+
+LnvResult lnv_text_plat_list_families_(LnvTextPlat_ *plat, const char *lang, LnvFontFamilyList *list)
+{
+    CFArrayRef all = NULL;
+    LnvResult r = LNV_OK;
+    CFIndex i, n;
+    (void)plat;
+#if TARGET_OS_OSX
+    all = CTFontManagerCopyAvailableFontFamilyNames();
+    if (all == NULL) return LNV_ERR_IO;
+    n = CFArrayGetCount(all);
+    for (i = 0; r == LNV_OK && i < n; ++i) r = ct_list_one_((CFStringRef)CFArrayGetValueAtIndex(all, i), lang, list);
+#else
+    {
+        CTFontCollectionRef fonts = CTFontCollectionCreateFromAvailableFonts(NULL);
+        if (fonts != NULL) {
+            all = CTFontCollectionCreateMatchingFontDescriptors(fonts);
+            CFRelease(fonts);
+        }
+    }
+    if (all == NULL) return LNV_ERR_IO;
+    n = CFArrayGetCount(all);
+    for (i = 0; r == LNV_OK && i < n; ++i) {
+        CTFontDescriptorRef desc = (CTFontDescriptorRef)CFArrayGetValueAtIndex(all, i);
+        CFStringRef family = (CFStringRef)CTFontDescriptorCopyAttribute(desc, kCTFontFamilyNameAttribute);
+        if (family != NULL) {
+            r = ct_list_one_(family, lang, list);
+            CFRelease(family);
+        }
+    }
+#endif
+    CFRelease(all);
+    return r;
+}
+
+void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine)
+{
+    lnv_mutex_lock(&plat->lock);
+    plat->file_count = lnv_text_trim_files_(engine, plat->files, plat->file_count);
+    lnv_mutex_unlock(&plat->lock);
 }
 
 bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,

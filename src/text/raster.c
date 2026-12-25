@@ -71,6 +71,30 @@ void lnv_text_raster_flush_borrowed_(LnvTextEngine *engine)
     }
 }
 
+uint32_t lnv_text_raster_uses_(const LnvTextEngine *engine, const LnvTextBlob_ *blob)
+{
+    uint32_t i, n = 0u;
+    for (i = 0u; i < LNV_TEXT_FT_CACHE_CAP; ++i) {
+        if (engine->ft_cache[i].blob == blob) ++n;
+    }
+    return n;
+}
+
+void lnv_text_raster_drop_unused_(LnvTextEngine *engine)
+{
+    uint32_t i;
+    for (i = 0u; i < LNV_TEXT_FT_CACHE_CAP; ++i) {
+        LnvTextBlob_ *blob = engine->ft_cache[i].blob;
+        if (blob == NULL ||
+            lnv_atomic_load_u32(&blob->refs, LNV_ORDER_ACQUIRE) != lnv_text_raster_uses_(engine, blob)) {
+            continue;
+        }
+        FT_Done_Face((FT_Face)engine->ft_cache[i].ft_face);
+        memset(&engine->ft_cache[i], 0, sizeof(engine->ft_cache[i]));
+        lnv_text_blob_release_(blob);
+    }
+}
+
 static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *face, FT_Face *out_ft)
 {
     uint32_t i, victim = 0u, gen;
@@ -84,10 +108,12 @@ static LnvResult rs_acquire_ft_face(LnvTextEngine *engine, const LnvFontFace *fa
     }
 
     /* Any collection teardown bumps ft_cache_gen so borrowed-buffer FT_Face entries are never reused
-     * after the caller releases a collection and frees its borrowed memory (RFC-0008 §2). */
+     * after the caller releases a collection and frees its borrowed memory (RFC-0008 §2). Files that
+     * only the caches still hold go, too (KI-2113). */
     gen = lnv_atomic_load_u32(&engine->ft_cache_gen, LNV_ORDER_ACQUIRE);
     if (gen != engine->ft_cache_seen_gen) {
         lnv_text_raster_flush_borrowed_(engine);
+        lnv_text_drop_unused_files_(engine);
         engine->ft_cache_seen_gen = gen;
     }
 

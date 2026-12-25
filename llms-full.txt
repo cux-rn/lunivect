@@ -24,7 +24,7 @@
   - [Module render2d](#module-render2d) (47 functions, 37 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
-  - [Module text](#module-text) (30 functions, 35 types)
+  - [Module text](#module-text) (35 functions, 38 types)
   - [Module ui](#module-ui) (304 functions, 163 types)
 
 ## Error Codes
@@ -1907,7 +1907,7 @@ LNV_API void lnv_s3d_asset_destroy(LnvScene3D *scene, LnvS3dAsset asset);;
 
 Headers: `lunivect/text.h`
 
-Types: `LnvTextEngine`, `LnvFontCollection`, `LnvFontFace`, `LnvTextEngineDesc`, `LnvFontSource`, `LnvFontCollectionDesc`, `LnvFontStyle`, `LnvFontVariation`, `LnvFontFeature`, `LnvFontQuery`, `LnvTextDecorationLine`, `LnvTextDecorationStyle`, `LnvTextStyle`, `LnvFontMetrics`, `LnvTextLayout`, `LnvTextStyleRun`, `LnvTextDirection`, `LnvTextAlign`, `LnvTextWrap`, `LnvTextLineBreak`, `LnvTextOverflow`, `LnvTextLayoutDesc`, `LnvTextMetrics`, `LnvTextLine`, `LnvGlyphRun`, `LnvTextDecorationRect`, `LnvTextAffinity`, `LnvTextPosition`, `LnvTextCaret`, `LnvTextMovement`, `LnvGlyphRasterMode`, `LnvGlyphHinting`, `LnvGlyphRasterDesc`, `LnvGlyphBitmapFormat`, `LnvGlyphBitmap`
+Types: `LnvTextEngine`, `LnvFontCollection`, `LnvFontFace`, `LnvTextEngineDesc`, `LnvFontSource`, `LnvFontCollectionDesc`, `LnvFontFamilyList`, `LnvFontFamilyFlags`, `LnvFontFamilyInfo`, `LnvFontStyle`, `LnvFontVariation`, `LnvFontFeature`, `LnvFontQuery`, `LnvTextDecorationLine`, `LnvTextDecorationStyle`, `LnvTextStyle`, `LnvFontMetrics`, `LnvTextLayout`, `LnvTextStyleRun`, `LnvTextDirection`, `LnvTextAlign`, `LnvTextWrap`, `LnvTextLineBreak`, `LnvTextOverflow`, `LnvTextLayoutDesc`, `LnvTextMetrics`, `LnvTextLine`, `LnvGlyphRun`, `LnvTextDecorationRect`, `LnvTextAffinity`, `LnvTextPosition`, `LnvTextCaret`, `LnvTextMovement`, `LnvGlyphRasterMode`, `LnvGlyphHinting`, `LnvGlyphRasterDesc`, `LnvGlyphBitmapFormat`, `LnvGlyphBitmap`
 
 ```c
 LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);;
@@ -1917,9 +1917,14 @@ LNV_API LnvContext *lnv_text_engine_context(const LnvTextEngine *engine);;
 LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc, LnvFontCollection **out_collection);;
 LNV_API void lnv_font_collection_retain(LnvFontCollection *collection);;
 LNV_API void lnv_font_collection_release(LnvFontCollection *collection);;
+LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang, LnvFontFamilyList **out_list);;
+LNV_API uint32_t lnv_font_family_list_count(const LnvFontFamilyList *list);;
+LNV_API LnvResult lnv_font_family_list_get(const LnvFontFamilyList *list, uint32_t index, LnvFontFamilyInfo *out_info);;
+LNV_API void lnv_font_family_list_destroy(LnvFontFamilyList *list);;
 LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);;
 LNV_API uint32_t lnv_font_face_id(const LnvFontFace *face);;
 LNV_API const char *lnv_font_face_family(const LnvFontFace *face);;
+LNV_API bool lnv_font_face_is_symbol(const LnvFontFace *face);;
 LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc, LnvTextLayout **out_layout);;
 LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);;
 LNV_API LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout);;

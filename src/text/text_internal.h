@@ -30,6 +30,8 @@ LNV_EXTERN_C_BEGIN
 #define LNV_TEXT_SCRATCH_POOL_CAP 16u
 #define LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES 256u
 #define LNV_TEXT_FT_CACHE_CAP 32u
+#define LNV_TEXT_FAMILY_NAME_CAP 128u          /* of a family name with its NUL; longer ones are not used */
+#define LNV_TEXT_MAX_FAMILIES 65536u           /* in a list (RFC-0041 §10.8) */
 
 /* Internal COLRv1/COLRv0 pixel workload budget (KI-068): caps per-glyph shading/compositing
  * work to max(2^24, 256 * canvas_area) without altering frozen public constants in text.h. */
@@ -52,6 +54,13 @@ typedef struct LnvTextBlob_ {
     LnvAtomicU32 refs;
     hb_blob_t *hb_blob;
 } LnvTextBlob_;
+
+/* A file of the system that the platform part has read, by a hash of its path or key. It holds one reference; once
+ * nobody else holds one, lnv_text_drop_unused_files_ lets it go (KI-2113). */
+typedef struct LnvTextCachedFile_ {
+    uint64_t path_hash;
+    LnvTextBlob_ *blob;
+} LnvTextCachedFile_;
 
 struct LnvFontFace {
     uint32_t id;
@@ -90,7 +99,8 @@ struct LnvFontCollection {
     bool no_system;
     LnvFontFace **app_faces;
     uint32_t app_face_count;
-    LnvFontCollection *system_ref; /* retained ref to engine->system_fonts when !no_system */
+    LnvFontCollection *system_ref; /* retained ref to engine->system_fonts, which keeps the system fonts that this one
+                                      loads; NULL: no_system, or it keeps them itself (OWN_SYSTEM_FONTS) */
     LnvMutex dynamic_lock;
     LnvTextFaceBlock_ *dynamic_head;
 };
@@ -279,6 +289,11 @@ LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, 
 void lnv_text_blob_retain_(LnvTextBlob_ *blob);
 void lnv_text_blob_release_(LnvTextBlob_ *blob);
 
+/* Let go of the font files that only caches hold: those of the platform part and, on the owner thread, the rasterizer. */
+void lnv_text_drop_unused_files_(LnvTextEngine *engine);
+/* For lnv_text_plat_trim_files_, with the lock of `files` held: drops the unused ones; returns the new count. */
+uint32_t lnv_text_trim_files_(LnvTextEngine *engine, LnvTextCachedFile_ *files, uint32_t count);
+
 LnvResult lnv_text_face_create_(LnvTextEngine *engine, LnvTextBlob_ *blob, uint32_t face_index,
                                 const char *override_family, const LnvFontVariation *vars, uint32_t var_count,
                                 bool validate_with_ft, LnvFontFace **out_face);
@@ -312,11 +327,28 @@ uint32_t lnv_text_classify_cluster_presentation_(const uint32_t *codepoints, uin
 /* Extract an OpenType `name` table record (e.g. ID 1/16 family, ID 6 PostScript name) as UTF-8. */
 bool lnv_text_sfnt_extract_name_id_(const uint8_t *tbl, uint32_t tbl_len, uint16_t want_id,
                                     char *out_utf8, size_t out_cap);
+/* UTF-16BE of `len` bytes as UTF-8, as much as fits. Returns whether that is all of it. */
+bool lnv_text_utf16be_to_utf8_(const uint8_t *src, uint32_t len, char *out_utf8, size_t out_cap);
+
+/* ---- Lists of font families (font_list.c, RFC-0041 §9.1) -------------------------------------- */
+/* 0: `have`, the language of a name, is not for a reader of `want` (BCP 47 both). Otherwise more is better. */
+int lnv_text_lang_score_(const char *have, const char *want);
+LnvResult lnv_text_family_list_begin_(const LnvAllocator *alloc, LnvFontFamilyList **out_list);
+/* `local_name` may be NULL or empty. Names that are too long, and families that are there already, are no error. */
+LnvResult lnv_text_family_list_add_(LnvFontFamilyList *list, const char *name, const char *local_name,
+                                    LnvFontFamilyFlags flags);
+LnvResult lnv_text_family_list_finish_(LnvFontFamilyList *list);
 
 /* ---- Platform font discovery, fallback & SA-script line breaking ----------------------------- */
 LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lang, size_t lang_cap,
                                 LnvTextPlat_ **out_plat);
 void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc);
+
+/* Add the families of the system to `list`, by names that lnv_text_plat_match_family_ finds. Loads no fonts. */
+LnvResult lnv_text_plat_list_families_(LnvTextPlat_ *plat, const char *lang, LnvFontFamilyList *list);
+
+/* Pass the files that have been read to lnv_text_trim_files_. */
+void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine);
 
 /* Match a family name (or CSS generic family) via the OS font system. Returns true if found. */
 bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,
@@ -340,6 +372,9 @@ void lnv_text_scratch_acquire_(LnvTextEngine *engine, hb_buffer_t **out_hb, void
 void lnv_text_scratch_release_(LnvTextEngine *engine, hb_buffer_t *hb, void *script_loc);
 void lnv_text_shape_cache_destroy_(LnvTextEngine *engine);
 void lnv_text_raster_flush_borrowed_(LnvTextEngine *engine);
+/* Owner thread: how many references to `blob` the open FreeType faces hold; close those that alone hold their font. */
+uint32_t lnv_text_raster_uses_(const LnvTextEngine *engine, const LnvTextBlob_ *blob);
+void lnv_text_raster_drop_unused_(LnvTextEngine *engine);
 void lnv_text_raster_destroy_(LnvTextEngine *engine);
 LnvResult lnv_text_acquire_ft_face_(LnvTextEngine *engine, const LnvFontFace *face, void **out_ft);
 LnvResult lnv_text_ensure_raster_buf_(LnvTextEngine *engine, size_t need_bytes);
@@ -430,6 +465,7 @@ bool      lnv_and_fonts_lang_matches_(const char *family_langs, const char *want
 const LnvAndFontEntry_ *lnv_and_fonts_table_match_family_(const LnvAndFontsTable_ *tbl, const char *family,
                                                           uint16_t weight, LnvFontStyle style, const char *lang,
                                                           char *out_family, size_t family_cap);
+LnvResult lnv_and_fonts_table_list_families_(const LnvAndFontsTable_ *tbl, LnvFontFamilyList *list);
 size_t    lnv_and_fonts_table_collect_fallbacks_(const LnvAndFontsTable_ *tbl, uint16_t weight, LnvFontStyle style,
                                                  const char *lang, const char *base_family, bool skip_emoji,
                                                  const LnvAndFontEntry_ **out_entries, size_t max_entries);

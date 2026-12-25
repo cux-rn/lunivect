@@ -136,6 +136,13 @@ LNV_INLINE LnvFontCollectionDesc lnv_font_collection_desc_default(void)
 ```
 
 ```c
+#define LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS 0x2u
+```
+
+Fonts of the system that the collection loads go when it goes (for previews); otherwise the engine keeps them.
+@stability experimental
+
+```c
 #define LNV_TEXT_MAX_FONT_BYTES (256u << 20)   /* per font file or blob; untrusted input */
 ```
 
@@ -179,6 +186,90 @@ Accepts NULL.
 @ownership Releases one caller reference.
 @thread any
 @stability stable
+
+### Lists of font families (RFC-0041 section 9.1; @stability experimental)
+
+#### `LnvFontFamilyList`
+
+```c
+typedef struct LnvFontFamilyList LnvFontFamilyList;
+```
+
+#### `LnvFontFamilyFlags`
+
+```c
+typedef uint32_t LnvFontFamilyFlags;
+```
+
+```c
+#define LNV_FONT_FAMILY_APP 0x1u     /* from the sources of the collection, not of the system */
+```
+
+#### `LnvFontFamilyInfo`
+
+```c
+typedef struct LnvFontFamilyInfo {
+    uint32_t size;                   /* = sizeof(LnvFontFamilyInfo) */
+    LnvFontFamilyFlags flags;
+    const char *name;                /* to store and to pass as a font family; does not depend on the language */
+    const char *local_name;          /* to show; the same as `name` if the font has none in the language */
+} LnvFontFamilyInfo;
+```
+
+One font family. @stability experimental
+
+#### `lnv_font_family_list_create`
+
+```c
+LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang,
+                                              LnvFontFamilyList **out_list);
+```
+
+List the font families that `collection` can use: those of its sources first, then those of the system, each part sorted
+by the name to show, every name once. It does not load the fonts of the system. Names of more than 127 bytes and what
+comes after 65536 families are left out.
+@param lang BCP 47 language of `local_name`; NULL: the default language of the engine.
+@return LNV_OK (also if there are none), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO (the system does not
+        say which fonts it has).
+@ownership Caller owns `*out_list`; destroy with lnv_font_family_list_destroy. It does not refer to `collection`.
+@thread any
+@stability experimental
+
+#### `lnv_font_family_list_count`
+
+```c
+LNV_API uint32_t lnv_font_family_list_count(const LnvFontFamilyList *list);
+```
+
+The number of families.
+@return Count; 0 for NULL.
+@ownership Borrows `list`.
+@thread any
+@stability experimental
+
+#### `lnv_font_family_list_get`
+
+```c
+LNV_API LnvResult lnv_font_family_list_get(const LnvFontFamilyList *list, uint32_t index, LnvFontFamilyInfo *out_info);
+```
+
+One family.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, `index` out of range, `size` too small).
+@ownership The strings live as long as `list`.
+@thread any
+@stability experimental
+
+#### `lnv_font_family_list_destroy`
+
+```c
+LNV_API void lnv_font_family_list_destroy(LnvFontFamilyList *list);
+```
+
+Destroy a list. Accepts NULL.
+@return None.
+@ownership Consumes `list`.
+@thread any
+@stability experimental
 
 ### Font queries, styles and metrics
 
@@ -319,6 +410,18 @@ Return the NUL-terminated UTF-8 family name of `face`.
 @ownership Borrowed from `face` (valid while its owning collection lives).
 @thread any
 @stability stable
+
+#### `lnv_font_face_is_symbol`
+
+```c
+LNV_API bool lnv_font_face_is_symbol(const LnvFontFace *face);
+```
+
+Whether the letters of `face` are pictures, as in Wingdings: its own name is not readable in it.
+@return true for a font of symbols; false for NULL.
+@ownership Borrows `face`.
+@thread any
+@stability experimental
 
 ### Paragraph layout and result queries
 

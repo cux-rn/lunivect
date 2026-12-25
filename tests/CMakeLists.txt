@@ -507,6 +507,7 @@ if(TARGET Lunivect::Text)
     add_executable(lnv_text_tests
         text/text_main.c
         text/test_text.c
+        text/test_font_list.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_text_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/text)
     target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz)
@@ -521,6 +522,12 @@ if(TARGET Lunivect::Text)
     lnv_apply_defaults(lnv_text_tests)
     add_test(NAME text.core COMMAND lnv_text_tests text.)
     set_tests_properties(text.core PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(LNV_CONFIG_HAS_FONTCONFIG)
+        # fontconfig puts the names of the language of the user first, and reads that only once in a program.
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_TEST_FONTCONFIG=1)
+        add_test(NAME text.fontconfig_zh COMMAND lnv_text_tests text.font_list.fontconfig)
+        set_tests_properties(text.fontconfig_zh PROPERTIES TIMEOUT 60 LABELS "unit" ENVIRONMENT "FC_LANG=zh-cn")
+    endif()
 
     add_executable(lnv_text_unicode text/test_unicode_breaks.c)
     target_include_directories(lnv_text_unicode PRIVATE ${PROJECT_SOURCE_DIR}/src/text)

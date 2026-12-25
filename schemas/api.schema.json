@@ -16969,6 +16969,30 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_font_family_list_create",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API LnvResult lnv_font_family_list_create(LnvFontCollection *collection, const char *lang, LnvFontFamilyList **out_list);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_font_family_list_count",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API uint32_t lnv_font_family_list_count(const LnvFontFamilyList *list);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_font_family_list_get",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API LnvResult lnv_font_family_list_get(const LnvFontFamilyList *list, uint32_t index, LnvFontFamilyInfo *out_info);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_font_family_list_destroy",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API void lnv_font_family_list_destroy(LnvFontFamilyList *list);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_font_face_metrics",
           "header": "lunivect/text.h",
           "signature": "LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);",
@@ -16985,6 +17009,12 @@
           "header": "lunivect/text.h",
           "signature": "LNV_API const char *lnv_font_face_family(const LnvFontFace *face);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_font_face_is_symbol",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API bool lnv_font_face_is_symbol(const LnvFontFace *face);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_text_layout_create",
@@ -17137,6 +17167,21 @@
           "name": "LnvFontCollectionDesc",
           "header": "lunivect/text.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvFontFamilyList",
+          "header": "lunivect/text.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFontFamilyFlags",
+          "header": "lunivect/text.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFontFamilyInfo",
+          "header": "lunivect/text.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvFontStyle",
@@ -17298,10 +17343,22 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_FONT_COLLECTION_OWN_SYSTEM_FONTS",
+          "header": "lunivect/text.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_TEXT_MAX_FONT_BYTES",
           "header": "lunivect/text.h",
           "value": "(256u << 20)",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_FONT_FAMILY_APP",
+          "header": "lunivect/text.h",
+          "value": "0x1u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_FONT_STYLE_NORMAL",
