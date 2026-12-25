@@ -46,14 +46,9 @@ typedef struct LnvWdtpPiece_ {
     float x, w;              /* from lnv_wdtp_place_ */
 } LnvWdtpPiece_;
 
-typedef struct LnvWdtpCtx_ {
-    LnvUi *ui;
-    LnvNode node;
-} LnvWdtpCtx_;
-
 typedef struct LnvUiDateTimePickerState_ {
     LnvWcalDays_ days;       /* first: see widget_calendar.h */
-    LnvWdtpCtx_ ctx;         /* for the handlers of the popup */
+    LnvNode self;            /* for the handlers of the popup */
 
     /* From the properties. */
     uint8_t parts;           /* LNV_PROP_PARTS_* */
@@ -95,7 +90,7 @@ typedef struct LnvUiDateTimePickerState_ {
     uint32_t piece_count;
     LnvWdtpPiece_ pieces[LNV_WDTP_MAX_PIECES_];
     LnvUiTextCache_ tc[LNV_WDTP_MAX_PIECES_];
-    LnvUiTextCache_ sample_tc;
+    LnvUiTextCache_ sample_tc[2];
     char text[4u * LNV_DATE_STR_MAX_BYTES_];   /* two patterns and "am" have at most 256 bytes each */
 } LnvUiDateTimePickerState_;
 
@@ -619,7 +614,8 @@ static void lnv_wdtp_step_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *s
     missing = st->shown & ~st->filled;
     if (missing != 0u) {
         const LnvDateTime from = st->has ? st->value : lnv_wdtp_now_(ui, st);
-        lnv_wdtp_copy_parts_(d, &from, missing);
+        const uint32_t half = (missing & LNV_DATE_HAS_(HOUR)) != 0u ? ~st->shown & LNV_DATE_HAS_(AM_PM) : 0u;   /* the clock of 24 hours */
+        lnv_wdtp_copy_parts_(d, &from, missing | half);
         st->filled |= missing;
         if ((missing & bit) != 0u && how == LNV_WDTP_STEP_BY_) delta = 0;   /* first to today */
     }
@@ -745,7 +741,7 @@ static LnvResult lnv_wdtp_write_open_(LnvUi *ui, LnvNode node, LnvUiDateTimePick
 
 static void lnv_wdtp_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
-    const LnvNode node = ((const LnvWdtpCtx_ *)user)->node;
+    const LnvNode node = *(const LnvNode *)user;
     const LnvPopupClosedEventArgs *args = (const LnvPopupClosedEventArgs *)ev->args;
     LnvUiDateTimePickerState_ *st = lnv_wdtp_state_(ui, node);
     if (st == NULL || !st->is_open) return;
@@ -803,7 +799,7 @@ static bool lnv_wdtp_is_open_key_(LnvKey key, LnvKeyMods mods)
 /* Keys that neither the calendar nor the time has used. */
 static void lnv_wdtp_on_popup_key_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
-    const LnvNode node = ((const LnvWdtpCtx_ *)user)->node;
+    const LnvNode node = *(const LnvNode *)user;
     const LnvUiDateTimePickerState_ *st = lnv_wdtp_state_(ui, node);
     LnvKey key;
     LnvKeyMods mods;
@@ -862,8 +858,7 @@ static LnvResult lnv_wdtp_make_popup_(LnvUi *ui, LnvNode node, LnvUiDateTimePick
     LnvResult r;
     if (st->popup.id != 0u && with_time == (st->time.id != 0u)) return LNV_OK;
     lnv_wdtp_destroy_popup_(ui, st);
-    st->ctx.ui = ui;
-    st->ctx.node = node;
+    st->self = node;
     r = lnv_node_create(ui, LNV_WIDGET_PANEL, &st->popup);
     if (r != LNV_OK) return r;
     r = lnv_wdtp_add_child_(ui, st->popup, LNV_WIDGET_COLUMN, &column);
@@ -876,8 +871,8 @@ static LnvResult lnv_wdtp_make_popup_(LnvUi *ui, LnvNode node, LnvUiDateTimePick
     v.type = LNV_VALUE_THICKNESS;
     v.u.thickness = lnv_thickness_all(LNV_WDTP_PAD_);
     if (r == LNV_OK) r = lnv_node_set(ui, st->popup, LNV_PROP_PADDING, &v);
-    if (r == LNV_OK) r = lnv_node_on(ui, st->popup, LNV_UI_EVENT_POPUP_CLOSED, 0u, lnv_wdtp_on_closed_, &st->ctx, NULL);
-    if (r == LNV_OK) r = lnv_node_on(ui, st->popup, LNV_UI_EVENT_KEY_DOWN, 0u, lnv_wdtp_on_popup_key_, &st->ctx, NULL);
+    if (r == LNV_OK) r = lnv_node_on(ui, st->popup, LNV_UI_EVENT_POPUP_CLOSED, 0u, lnv_wdtp_on_closed_, &st->self, NULL);
+    if (r == LNV_OK) r = lnv_node_on(ui, st->popup, LNV_UI_EVENT_KEY_DOWN, 0u, lnv_wdtp_on_popup_key_, &st->self, NULL);
     if (r != LNV_OK) {
         lnv_wdtp_destroy_popup_(ui, st);
         return r;
@@ -955,13 +950,33 @@ static void lnv_wdtp_fini_(const LnvWidgetSelf *self)
     if (st == NULL) return;
     lnv_wdtp_destroy_popup_(self->ui, st);
     for (i = 0u; i < LNV_WDTP_MAX_PIECES_; ++i) lnv_w_text_cache_fini_(self->ui, &st->tc[i]);
-    lnv_w_text_cache_fini_(self->ui, &st->sample_tc);
+    for (i = 0u; i < 2u; ++i) lnv_w_text_cache_fini_(self->ui, &st->sample_tc[i]);
 }
 
-/* As wide as a value with many wide digits, so that the box does not change its size with the value. */
+/* The text of a value with two digits everywhere. */
+static float lnv_wdtp_sample_w_(LnvUi *ui, const LnvUiNode_ *n, LnvUiDateTimePickerState_ *st, uint32_t i)
+{
+    static const LnvDateTime samples[2] = {{{2000, 12u, 28u}, {22u, 58u, 58u}}, {{2000, 12u, 28u}, {10u, 58u, 58u}}};   /* PM, AM */
+    const LnvDateStyle *style = lnv_ui_date_style_(ui);
+    char buf[4u * LNV_DATE_STR_MAX_BYTES_];
+    size_t len = 0u, more = 0u;
+    LnvUiTextParams_ tp;
+    if (st->parts != LNV_PROP_PARTS_TIME) (void)lnv_date_time_format(samples[i], style->date, style, buf, sizeof(buf), &len);
+    if (st->parts == LNV_PROP_PARTS_DATE_TIME) {
+        buf[len++] = ' ';   /* a date has at most 270 bytes, a time 520 */
+        buf[len++] = ' ';
+    }
+    if (st->parts != LNV_PROP_PARTS_DATE &&
+        lnv_date_time_format(samples[i], st->seconds ? style->time_seconds : style->time, style, buf + len, sizeof(buf) - len, &more) == LNV_OK) {
+        len += more;
+    }
+    tp = lnv_wdtp_text_params_(buf, len);
+    return lnv_w_text_cache_measure_(ui, n, &st->sample_tc[i], &tp).size.x;
+}
+
+/* As wide as the widest value, so that the box does not change its size with the value. */
 static LnvMeasureResult lnv_wdtp_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
-    static const LnvDateTime sample = {{2000, 12u, 28u}, {20u, 58u, 58u}};
     LnvUiDateTimePickerState_ *st = (LnvUiDateTimePickerState_ *)self->state;
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
@@ -970,23 +985,10 @@ static LnvMeasureResult lnv_wdtp_measure_(const LnvWidgetSelf *self, LnvConstrai
     lnv_ui_icon_mark_needed_(ui, "chevron-up");
     lnv_ui_icon_mark_needed_(ui, "chevron-down");
     if (st != NULL && n != NULL) {
-        const LnvDateStyle *style = lnv_ui_date_style_(ui);
-        char buf[4u * LNV_DATE_STR_MAX_BYTES_];
-        size_t len = 0u, more = 0u;
-        LnvUiTextParams_ tp;
-        if (st->parts != LNV_PROP_PARTS_TIME) (void)lnv_date_time_format(sample, style->date, style, buf, sizeof(buf), &len);
-        if (st->parts == LNV_PROP_PARTS_DATE_TIME) {
-            buf[len++] = ' ';   /* a date has at most 270 bytes, a time 520 */
-            buf[len++] = ' ';
-        }
-        if (st->parts != LNV_PROP_PARTS_DATE &&
-            lnv_date_time_format(sample, st->seconds ? style->time_seconds : style->time, style, buf + len, sizeof(buf) - len, &more) == LNV_OK) {
-            len += more;
-        }
-        tp = lnv_wdtp_text_params_(buf, len);
-        w = lnv_w_text_cache_measure_(ui, n, &st->sample_tc, &tp).size.x + 2.0f * LNV_WDTP_PAD_ +
-            (st->parts == LNV_PROP_PARTS_TIME ? LNV_WDTP_STEPPER_W_ : LNV_WDTP_OPENER_W_);
-        w = fmaxf(ceilf(w), st->parts == LNV_PROP_PARTS_TIME ? 90.0f : 120.0f);
+        const bool time = st->parts == LNV_PROP_PARTS_TIME;
+        w = lnv_wdtp_sample_w_(ui, n, st, 0u);
+        if (st->parts != LNV_PROP_PARTS_DATE) w = fmaxf(w, lnv_wdtp_sample_w_(ui, n, st, 1u));
+        w = fmaxf(ceilf(w + 2.0f * LNV_WDTP_PAD_ + (time ? LNV_WDTP_STEPPER_W_ : LNV_WDTP_OPENER_W_)), time ? 90.0f : 120.0f);
     }
     m.size.x = fmaxf(c.min_width, fminf(w, c.max_width));
     m.size.y = fmaxf(c.min_height, fminf(LNV_WDTP_HEIGHT_, c.max_height));
@@ -998,8 +1000,10 @@ static void lnv_wdtp_draw_button_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *can
 {
     const float size = fminf(12.0f, fmaxf(6.0f, fminf(r.w - 2.0f, r.h * 0.6f)));
     if (hovered) {
-        const LnvPaint p = lnv_paint_solid(lnv_w_theme_color_(ui, n, "color.surfaceHover", lnv_color8(0xE4u, 0xE9u, 0xF2u, 0xFFu)));
+        const LnvColor8 color = lnv_w_theme_color_(ui, n, "color.surfaceHover", lnv_color8(0xE4u, 0xE9u, 0xF2u, 0xFFu));
+        const LnvPaint p = lnv_paint_solid(color);
         lnv_canvas_fill_rect(canvas, fill, &p);
+        fg = lnv_w_on_fill_(ui, n, fg, color);
     }
     lnv_ui_icon_draw_(ui, canvas, icon, lnv_rect(r.x + (r.w - size) * 0.5f, r.y + (r.h - size) * 0.5f, size, size), fg);
 }
@@ -1196,8 +1200,7 @@ static bool lnv_wdtp_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         const LnvFocusEventArgs *args = (const LnvFocusEventArgs *)event->args;
         st->moved_on = false;
         if (args != NULL && args->reason == LNV_FOCUS_TAB) {
-            st->part = 0u;
-            lnv_wdtp_build_(ui, st);   /* the first one */
+            st->part = 0u;   /* none: the first one */
             st->finger_on_button = false;
         }
         lnv_wdtp_redraw_(ui, node, st);

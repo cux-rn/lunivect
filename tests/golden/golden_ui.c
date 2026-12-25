@@ -4364,9 +4364,10 @@ static void ui_g_calendar_content_(LnvUi *ui, LnvNode page, LnvNode out_calendar
     LNV_CHECK_OK(lnv_calendar_set_day_flags(ui, out_calendars[0], ui_g_day_flags_, NULL));
 }
 
-/* On the titles: once for the months, twice for the years. */
+/* On the titles: once for the months, twice for the years. Then the pointer rests on a day of the month. */
 static void ui_g_calendar_clicks_(LnvUi *ui, const LnvNode calendars[3], int64_t time_ns)
 {
+    const LnvRect month = lnv_node_window_bounds(ui, calendars[0]);
     LnvEvent ev;
     uint32_t i;
     memset(&ev, 0, sizeof(ev));
@@ -4382,6 +4383,11 @@ static void ui_g_calendar_clicks_(LnvUi *ui, const LnvNode calendars[3], int64_t
         ev.type = LNV_EVENT_POINTER_UP;
         LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
     }
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.button = LNV_BUTTON_NONE;
+    ev.u.pointer.x = month.x + 158.0f;
+    ev.u.pointer.y = month.y + 154.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
 }
 
 /* The keyboard is a week behind the chosen day. */

@@ -79,6 +79,9 @@ LnvCornerRadii lnv_w_node_radii_(const LnvUi *ui, const LnvUiNode_ *n);
 bool lnv_w_has_local_or_binding_(const LnvUiNode_ *n, LnvPropId prop_id);
 LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor);
 LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale);
+/* `fg` on a part that is filled because the pointer is over it, or `color.accentText` if one could not read it there: the
+ * fill is bright in the high contrast theme. */
+LnvColor8 lnv_w_on_fill_(const LnvUi *ui, const LnvUiNode_ *n, LnvColor8 fg, LnvColor8 fill);
 LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n);
 
 /* Give the Panel `popup` that the control `n` opens the look of a menu in the theme of the control. */
