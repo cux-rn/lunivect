@@ -33,7 +33,11 @@ int main(int argc, char **argv)
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
         LnvCanvasStroke dashed = lnv_canvas_stroke_default(2.0f);
         LnvCanvasPaint ink = lnv_canvas_paint_from(paint);
+        const LnvColor8 colors[4] = {{0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}};
+        LnvCanvasMeshGradient mesh = lnv_canvas_mesh_gradient_default(rect, 2u, 2u, colors);
         lnv_canvas_stroke_shape(c, &shape, &dashed, &ink);
+        lnv_canvas_fill_shape(c, &shape, &ink);
+        lnv_canvas_draw_mesh_gradient(c, &mesh);
     }
 #endif
     r += (int)lnv_render2d_end(r2d, c, NULL);

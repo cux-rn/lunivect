@@ -6,8 +6,10 @@ set(LNV_RENDER2D_SOURCES
     atlas.c
     canvas.c
     cube_lut.c
+    fill.c
     filter.c
     fx.c
+    mesh.c
     path.c
     stroke.c)
 if(LNV_ENABLE_TEXT)

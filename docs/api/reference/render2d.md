@@ -1680,6 +1680,63 @@ The number of dashes costs nothing, and lines with the same stroke and paint are
 @thread owner thread
 @stability experimental
 
+#### `lnv_canvas_fill_shape`
+
+```c
+LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasPaint *paint);
+```
+
+Fill a RECT, ROUNDED_RECT, ELLIPSE or PATH with every LnvCanvasPaint. One colour, or a gradient that is not dithered or
+transformed, gives the same pixels as the lnv_canvas_fill_* functions.
+@return void (errors recorded on canvas).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
+```c
+#define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */
+```
+
+#### `LnvCanvasMeshGradient`
+
+```c
+typedef struct LnvCanvasMeshGradient {
+    uint32_t size;                   /* = sizeof(LnvCanvasMeshGradient) */
+    uint32_t flags;                  /* LNV_CANVAS_PAINT_NO_DITHER */
+    LnvRect rect;                    /* where the points lie if `points` is NULL: evenly, with the corners at its corners */
+    uint32_t columns, rows;          /* 2..LNV_CANVAS_MAX_MESH_SIZE points */
+    const LnvVec2 *points;           /* columns * rows, DIP, row by row; or NULL. Copied */
+    const LnvColor8 *colors;         /* columns * rows. Copied */
+} LnvCanvasMeshGradient;
+```
+
+A grid of coloured points for lnv_canvas_draw_mesh_gradient. @stability experimental
+
+#### `lnv_canvas_mesh_gradient_default`
+
+```c
+LNV_INLINE LnvCanvasMeshGradient lnv_canvas_mesh_gradient_default(LnvRect rect, uint32_t columns, uint32_t rows,
+                                                                  const LnvColor8 *colors)
+;
+```
+
+An even grid over `rect`. @return Value. @ownership Borrows `colors` until it is drawn. @thread any-thread
+@stability experimental
+
+#### `lnv_canvas_draw_mesh_gradient`
+
+```c
+LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);
+```
+
+Draw a smooth surface through coloured points: a background whose colours flow into each other, and that moves if the points
+do. The colour at a point is exactly that of the point, and between two points there is no other colour than between theirs.
+Where the mesh is folded, the later cell lies above. For another outline push a clip.
+@return void (errors recorded on canvas).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
 ### Statistics
 
 #### `LnvRender2DStats`

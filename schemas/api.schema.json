@@ -15865,6 +15865,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_canvas_fill_shape",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasPaint *paint);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_mesh_gradient",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_render2d_stats",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);",
@@ -16081,6 +16093,11 @@
         },
         {
           "name": "LnvCanvasStroke",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasMeshGradient",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },
@@ -16497,6 +16514,12 @@
           "name": "LNV_CANVAS_STROKE_FIT_DASHES",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_MESH_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
           "stability": "stable"
         },
         {

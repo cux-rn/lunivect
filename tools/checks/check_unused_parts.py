@@ -33,6 +33,8 @@ PARTS = {
 RENDER2D_PARTS = {
     "styles of RFC-0029 section 5": r"\b_?lnv_r2d_fx_\w*",
     "strokes with dashes": r"\b_?lnv_canvas_stroke_shape\b",
+    "fills with patterns": r"\b_?lnv_canvas_fill_shape\b",
+    "mesh gradients": r"\b_?lnv_canvas_draw_mesh_gradient\b",
 }
 ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS}
 

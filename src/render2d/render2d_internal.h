@@ -700,7 +700,7 @@ void lnv_r2d_filter_destroy_(LnvRender2D *r);
 LnvR2dShaderRec_ *lnv_r2d_shader_get_(LnvRender2D *r, LnvRender2DShader shader);
 void lnv_r2d_shader_release_gpu_(LnvRender2D *r, LnvR2dShaderRec_ *rec);
 
-/* ---- Shapes with styles (fx.c, stroke.c; RFC-0029 §5.2, §5.3) --------------------------------- */
+/* ---- Shapes with styles (fx.c, stroke.c, fill.c, mesh.c; RFC-0029 §5.2, §5.3) --------------------------------- */
 /* A program that calls none of the functions that need this must not contain it: render2d.c and canvas.c reach it only through
  * LnvRender2D::fx, which those functions create. */
 
@@ -709,8 +709,8 @@ void lnv_r2d_shader_release_gpu_(LnvRender2D *r, LnvR2dShaderRec_ *rec);
 #define LNV_R2D_FX_STROKE_ROWS 4u
 #define LNV_R2D_FX_MAX_RANGES (LNV_CANVAS_MAX_DASHES - 1u)   /* an odd count is used twice */
 #define LNV_R2D_FX_STOP_ROWS (4u + LNV_CANVAS_MAX_GRADIENT_STOPS)
-#define LNV_R2D_FX_MAX_ROWS \
-    (LNV_R2D_FX_PAINT_ROWS + LNV_R2D_FX_STROKE_ROWS + (LNV_R2D_FX_MAX_RANGES + 1u) / 2u + LNV_R2D_FX_STOP_ROWS)
+#define LNV_R2D_FX_MESH_ROWS (1u + LNV_CANVAS_MAX_MESH_SIZE * LNV_CANVAS_MAX_MESH_SIZE * 3u / 2u)   /* more than a stroke with stops */
+#define LNV_R2D_FX_MAX_ROWS (LNV_R2D_FX_PAINT_ROWS + LNV_R2D_FX_MESH_ROWS)
 
 /* A record of the table: the paint, then what the shader needs besides, then the stops of a gradient. The order of the first rows
  * is that of the FX_* constants in shaders/render2d_fx.hlsli. */
@@ -724,7 +724,10 @@ typedef struct LnvR2dFxStyle_ {
 
 typedef uint32_t LnvR2dFxShader_;
 #define LNV_R2D_FX_STROKE 0u
-#define LNV_R2D_FX_SHADER_COUNT 1u
+#define LNV_R2D_FX_FILL 1u
+#define LNV_R2D_FX_FILL_PATH 2u              /* a record has one vertex shader: that for paths */
+#define LNV_R2D_FX_MESH 3u
+#define LNV_R2D_FX_SHADER_COUNT 4u
 
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
