@@ -365,6 +365,7 @@ typedef struct LnvMediaVideoSampleTable_ {
     bool                  is_ivf;
     uint8_t              *extradata;      /* MP4 avcC/hvcC codec config bytes (owned by source->alloc) */
     uint32_t              extradata_size;
+    uint32_t              kept_pictures;  /* H.264: so many are kept to decode others and to put them in order. 0: not known */
     /* The times of the samples are those of the file: an MP4 edit list has been applied. Pictures before `start_ns`
      * and from `end_ns` on may be needed to decode others; the common part of the decoder leaves them out. All times
      * are far enough from the limits of the type to be added and subtracted. */
@@ -377,6 +378,9 @@ typedef struct LnvMediaVideoSampleTable_ {
     uint32_t              first_key;      /* the sample at which to begin decoding for the first picture */
     int64_t               trak_at;        /* where the type of the track's box is in the file */
 } LnvMediaVideoSampleTable_;
+
+/* How many pictures a decoder keeps for a film, as its H.264 configuration (avcC) says: at least 1. 0: that is broken. */
+uint32_t lnv_media_h264_kept_pictures_(const uint8_t *avcc, size_t size);
 
 #define LNV_VID_EDIT_ROUNDING_NS 1000000LL /* edits are often in ms, pictures are not */
 
@@ -577,6 +581,20 @@ struct ID3D11Texture2D;
 /* Internal GPU-only CopySubresourceRegion helper for zero-copy D3D11 NV12 presentation (RFC-0019 §1.4/§2.2). */
 LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpuDevice *gpu,
                                          struct ID3D11Texture2D *dst_nv12);
+#endif
+
+#if defined(_WIN32)
+/* For the objects that Media Foundation has a reference to: the file, a piece of it that was read, and what the answers come
+ * to. A thread of the system may let go of them some ms after the reader is released, when the decoder and the context with
+ * its allocator are gone, too. So they are on the heap of the process. All zero. */
+void    *lnv_media_mf_shared_alloc_(size_t size);
+void     lnv_media_mf_shared_free_(void *p);
+/* How many of them there are, of all decoders, also of those that are gone. */
+uint32_t lnv_media_mf_shared_for_test_(void);
+/* `seen` is called with each file that a decoder for sound gives to the system from now on. NULL: with none. Not while a
+ * decoder is created or jumps. */
+struct IMFByteStream;
+void     lnv_media_mf_sound_file_for_test_(void (*seen)(struct IMFByteStream *file, void *user), void *user);
 #endif
 
 /* Internal helpers for LnvMediaPlayer (player owns exclusive source attachment & worker serialization). */
