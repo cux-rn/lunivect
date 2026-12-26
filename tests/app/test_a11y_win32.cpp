@@ -3900,9 +3900,9 @@ public:
     {
         if (out == nullptr) return E_POINTER;
         *out = nullptr;
-        if (iid == __uuidof(IUnknown) || iid == __uuidof(IUIAutomationPropertyChangedEventHandler)) {
+        if (iid == IID_IUnknown || iid == IID_IUIAutomationPropertyChangedEventHandler) {
             *out = static_cast<IUIAutomationPropertyChangedEventHandler *>(this);
-        } else if (iid == __uuidof(IUIAutomationStructureChangedEventHandler)) {
+        } else if (iid == IID_IUIAutomationStructureChangedEventHandler) {
             *out = static_cast<IUIAutomationStructureChangedEventHandler *>(this);
         } else {
             return E_NOINTERFACE;
