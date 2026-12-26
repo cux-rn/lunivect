@@ -333,9 +333,14 @@ void *lnv_ui_state_(const LnvUiNode_ *n, const LnvUiClassEntry_ *cls)
     return n->widget_state != NULL && cls->own_state_size > 0u ? (char *)n->widget_state + cls->own_state_at : NULL;
 }
 
+const LnvUiClassEntry_ *lnv_ui_extended_(const LnvUi *ui, const LnvUiClassEntry_ *cls)
+{
+    return *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cls->base_slot);
+}
+
 const LnvUiClassEntry_ *lnv_ui_level_(const LnvUi *ui, const LnvUiClassEntry_ *cls, uint32_t callback)
 {
-    while (cls->extends && (cls->own_cb & callback) == 0u) cls = lnv_uireg_class_by_slot_(ui, cls->base_slot);
+    while (cls->extends && (cls->own_cb & callback) == 0u) cls = lnv_ui_extended_(ui, cls);
     return cls;
 }
 

@@ -1377,6 +1377,8 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId
 LnvWidgetClassId lnv_ui_kind_(const LnvUi *ui, const LnvUiNode_ *n);
 /* `n->widget_state` if it is that of the built-in class `id`, else NULL. */
 void *lnv_ui_builtin_state_(const LnvUi *ui, const LnvUiNode_ *n, LnvWidgetClassId id);
+/* The class that `cls`, which has `extends`, goes on from. There is one: classes are never removed. */
+const LnvUiClassEntry_ *lnv_ui_extended_(const LnvUi *ui, const LnvUiClassEntry_ *cls);
 /* `cls` or the class that it extends that has the callback LNV_UI_CB_(...) of cls->resolved_cb. */
 const LnvUiClassEntry_ *lnv_ui_level_(const LnvUi *ui, const LnvUiClassEntry_ *cls, uint32_t callback);
 /* The state in `n` that belongs to `cls`, which its class is or extends; NULL: that has none. */

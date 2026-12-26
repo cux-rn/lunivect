@@ -288,7 +288,7 @@ static LnvResult lnv_uitree_init_state_(LnvUi *ui, LnvUiNode_ *n, const LnvUiCla
 {
     LnvResult r = LNV_OK;
     if (cls->extends) {
-        r = lnv_uitree_init_state_(ui, n, lnv_uireg_class_by_slot_(ui, cls->base_slot), above + 1u);
+        r = lnv_uitree_init_state_(ui, n, lnv_ui_extended_(ui, cls), above + 1u);
         if (r != LNV_OK || (n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) return r;
     }
     n->layout.not_begun = (uint8_t)(above + 1u);
