@@ -977,8 +977,6 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
     size_t i = 0u, kept = 0u; /* the first `kept` ones in the queue are those whose value did not arrive */
-    if (ui->bind_flushing) return LNV_ERR_BUSY;
-    ui->bind_flushing = true;
     if (ui->bind_overflow) {
         /* A change could not be queued (OOM): look for the dirty ones. */
         uint32_t cursor = 0u;
@@ -1043,7 +1041,6 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
             ui->dirty_bindings.count = kept;
         }
     }
-    ui->bind_flushing = false;
     return r;
 }
 
@@ -1291,24 +1288,26 @@ LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding)
     return r;
 }
 
-LnvSubscription lnv_uibind_peek_(LnvUi *ui, LnvNode node, LnvPropId prop_id, LnvValue *out)
+bool lnv_uibind_follow_text_(LnvUi *ui, const LnvUiNode_ *n, size_t *io_len)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    LnvSubscription h = { 0u };
-    memset(out, 0, sizeof(*out));
-    do {
-        const LnvUiBindEntry_ *be = n != NULL ? lnv_uibind_get_(ui, n->first_bind) : NULL;
-        while (be != NULL && be->prop_id != prop_id) be = lnv_uibind_get_(ui, be->next_node_bind);
-        if (be != NULL && be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->get != NULL) {
-            h = be->self_handle;
-            ui->callback_depth++;
-            if (be->model->vtbl->get(be->model, be->path, out) != LNV_OK) memset(out, 0, sizeof(*out));
-            ui->callback_depth--;
-            break;
+    const size_t was = *io_len;
+    const LnvUiBindEntry_ *be;
+    LnvSubscription h = n->first_bind;
+    LnvValue v;
+    while ((be = lnv_uibind_get_(ui, h)) == NULL || be->prop_id != LNV_PROP_TEXT) {
+        if (be != NULL) {
+            h = be->next_node_bind;
+        } else { /* what is around the field of a ComboBox shows the same */
+            n = lnv_ui_get_node_(ui, n->parent);
+            if (lnv_ui_kind_(ui, n) != LNV_WIDGET_COMBO_BOX) return true;
+            h = n->first_bind;
         }
-        n = n != NULL ? lnv_ui_get_node_(ui, n->parent) : NULL;
-    } while (lnv_ui_kind_(ui, n) == LNV_WIDGET_COMBO_BOX);
-    return h;
+    }
+    v.type = LNV_VALUE_NONE;
+    ui->callback_depth++;
+    *io_len = be->model->vtbl->get(be->model, be->path, &v) == LNV_OK && v.type == LNV_VALUE_STRING ? v.u.str.len : 0u;
+    ui->callback_depth--;
+    return *io_len == was || was == SIZE_MAX || lnv_ui_binding_refresh_(ui, h) == LNV_OK;
 }
 
 /* The user is in the middle of something that a new text would throw away: an input method is composing in `node` or in the

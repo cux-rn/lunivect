@@ -1570,16 +1570,13 @@ static bool lnv_wtf_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
     st = (LnvUiTextFieldState_ *)n->widget_state;
     e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
     if (in->back) { /* the step that has taken it out goes; if something else has come since, the older ones do not fit any more */
-        if (e != NULL && st->undo_pos == st->undo_count && e->pos == in->lo && e->old_len == in->len && e->new_len == 0u) {
-            lnv_wtf_undo_free_entry_(ui->alloc, e);
-            st->undo_count = --st->undo_pos;
-            st->undo_break = true;
-            st->undo_gen++;
-            st->anchor = in->lo;
-            lnv_uisem_notify_text_sel_(ui, node);
-        } else {
-            lnv_wtf_undo_clear_(ui->alloc, st);
-        }
+        const bool last = e != NULL && e->pos == in->lo && e->old_len == in->len && e->new_len == 0u && st->undo_pos == st->undo_count;
+        st->undo_pos = last ? st->undo_pos - 1u : 0u;
+        while (st->undo_count > st->undo_pos) lnv_wtf_undo_free_entry_(ui->alloc, &st->undo[--st->undo_count]);
+        st->undo_break = true;
+        st->undo_gen++;
+        if (last) st->anchor = in->lo;
+        lnv_uisem_notify_text_sel_(ui, node);
     } else if (e != NULL) { /* else a handler has set another text */
         e->after_anchor = st->anchor = in->lo + in->sel;
         e->after_caret = st->caret = in->moves ? st->anchor + in->sel_len : in->lo + len;

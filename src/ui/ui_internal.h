@@ -1008,7 +1008,7 @@ struct LnvUi {
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
-    bool bind_flushing;
+    bool bind_flushing;          /* lnv_uibind_flush_ runs, which must not begin again in a handler */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
 
@@ -1757,18 +1757,17 @@ bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
-/* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next. LNV_ERR_BUSY: it is at it, and this is a handler in there. */
+/* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next. The caller sets `bind_flushing` meanwhile. */
 LnvResult lnv_uibind_flush_(LnvUi *ui);
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
-/* The binding of `prop_id` of `node`, or else of the ComboBox that `node` is the field of; id 0: there is none. `out`: what its model has now,
- * before any conversion, whether it has told the UI or not; all zero: nothing. Runs code of the application. */
-LnvSubscription lnv_uibind_peek_(LnvUi *ui, LnvNode node, LnvPropId prop_id, LnvValue *out);
-/* The property gets what the model has now and not in the next update. Runs handlers. */
-LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
+/* Asks the model of the binding of LNV_PROP_TEXT of `n`, or else of the ComboBox that `n` is the field of, how long its text is now, whether it
+ * has told the UI of a change or not. If that is not `*io_len`, what it was the last time (SIZE_MAX: there was none), the property gets
+ * the text. false: it could not. Runs code of the application. */
+bool lnv_uibind_follow_text_(LnvUi *ui, const LnvUiNode_ *n, size_t *io_len);
 void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 
 /* ui_popup.c */

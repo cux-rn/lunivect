@@ -3521,20 +3521,6 @@ static size_t lnv_wta_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
     return len;
 }
 
-/* The text of `len` bytes is at `pos` again: the step that has taken it out goes. If something else has come since, the older steps do not fit any more. */
-static void lnv_wta_undo_take_back_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st, size_t pos, size_t len)
-{
-    LnvWtaUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
-    if (e == NULL || st->undo_pos != st->undo_count || e->pos != pos || e->new_len != 0u || e->old_len != len) {
-        lnv_wta_clear_undo_(alloc, st);
-        return;
-    }
-    lnv_wta_free_undo_entry_(alloc, e);
-    st->undo_bytes -= len + 2u;
-    st->undo_count = --st->undo_pos;
-    st->undo_break = true;
-}
-
 static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
@@ -3555,7 +3541,17 @@ static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
                                   !in->back, LNV_TE_EDIT_OTHER) != LNV_OK) {
             return false;
         }
-        if (in->back) lnv_wta_undo_take_back_(ui->alloc, st, in->lo, in->len);
+        if (in->back) { /* the step that has taken it out goes; if something else has come since, the older ones do not fit any more */
+            const LnvWtaUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
+            const bool last = e != NULL && e->pos == in->lo && e->old_len == in->len && e->new_len == 0u && st->undo_pos == st->undo_count;
+            st->undo_pos = last ? st->undo_pos - 1u : 0u;
+            while (st->undo_count > st->undo_pos) {
+                LnvWtaUndoEntry_ *gone = &st->undo[--st->undo_count];
+                st->undo_bytes -= gone->old_len + gone->new_len + 2u;
+                lnv_wta_free_undo_entry_(ui->alloc, gone);
+            }
+            st->undo_break = true;
+        }
         lnv_wta_ensure_caret_visible_(ui, n, st);
         lnv_wta_sync_events_(ui, node, true, true);
     }
