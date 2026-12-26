@@ -5,8 +5,8 @@
  * A widget class is registered with lnv_ui_register_widget (ui.h). Here is ScrollArea, the base of widgets that scroll what they
  * draw: the class says how large its content is, and asks where it is when it draws. The wheel, smooth scrolling, scrollbars,
  * fingers, scrolling at the edges while something is dragged, and accessibility are the same as in the built-in widgets.
- * After that what a widget can ask the UI for: fonts, the text style and the theme that are in effect, and the clipboard; and what
- * it is made of: timers, children of its own, and keys.
+ * After that what a widget can ask the UI for: fonts, the text style and the theme that are in effect, and the clipboard; what it is
+ * made of: timers, children of its own, and keys; and how a screen reader hears that something is different now.
  * @stability experimental
  */
 #ifndef LUNIVECT_UI_CUSTOM_H
@@ -319,6 +319,56 @@ LNV_API LnvResult lnv_widget_append_internal(const LnvWidgetSelf *self, LnvNode 
  * @stability experimental
  */
 LNV_API LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods);
+
+/* ==== Screen readers (RFC-0043 §8) =========================================================== */
+/*
+ * What a widget says about itself and its parts it says in LnvWidgetCallbacks.semantics, semantic_virtual_children and
+ * semantic_info. The number of a part (`sub_id`) has 32 bits and means the same part only while that is in view, so rows of a list
+ * without end can have numbers that come round again:
+ *
+ *     static uint32_t row_id(uint64_t row) { return (uint32_t)(row % 0x7FFFFFFFu) + 1u; }
+ *     static uint64_t row_of(uint64_t first_in_view, uint32_t id)
+ *     {
+ *         const uint64_t base = first_in_view % 0x7FFFFFFFu;
+ *         return first_in_view + ((uint64_t)(id - 1u) + 0x7FFFFFFFu - base) % 0x7FFFFFFFu;
+ *     }
+ *
+ * 0x80000000 and more are left for cells, buttons and the like. row_count, row_index, set_size and pos_in_set of LnvSemanticInfo have
+ * 32 bits as well: where a number does not fit, leave 0 and say the place in the name, such as "address 0x1F4000000".
+ *
+ * The property accessibleHidden of a node (LNV_PROP_ACCESSIBLE_HIDDEN_*) leaves it out for a screen reader, with what is in it or
+ * without. Its virtual children go with it, and no change of it is told.
+ */
+
+#define LNV_SEM_CHANGE_NAME      0x01u /* name or description */
+#define LNV_SEM_CHANGE_VALUE     0x02u /* value or value_text */
+#define LNV_SEM_CHANGE_TEXT_SEL  0x04u /* text_sel_start, text_sel_end; only for sub_id 0 */
+#define LNV_SEM_CHANGE_STRUCTURE 0x08u /* virtual children have come, gone or moved */
+
+/**
+ * Tell assistive technology that what the semantic callbacks of `node` answer has changed; call it after the change. The UI finds
+ * out by itself only about the focus, the state of the node, its built-in properties, scrolling, and properties of the class with
+ * LNV_PROP_AFFECTS_SEMANTICS, for which it says LNV_SEM_CHANGE_VALUE. Costs next to nothing while nobody listens; several calls in
+ * a frame are one event. Does nothing in measure, draw and semantics but log an error.
+ * @param sub_id   0 = the widget itself, else one of its virtual children.
+ * @param changes  LNV_SEM_CHANGE_*; unknown bits are ignored.
+ * @return none. Ignores stale handles.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changes);
+
+/**
+ * The same for states that `semantics` or `semantic_info` report by themselves, such as a row that is selected now.
+ * LNV_STATE_* of the node are reported by the UI.
+ * @param changed_states  the LNV_SEM_STATE_* that are different now from before; the UI asks for what they are.
+ * @return none. Ignores stale handles, and parts that are not there.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changed_states);
 
 LNV_EXTERN_C_END
 

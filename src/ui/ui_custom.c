@@ -254,3 +254,29 @@ LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods)
     if ((mods & primary) != 0u) mods |= LNV_MOD_PRIMARY;
     return mods & ~(primary | LNV_MOD_CAPS | LNV_MOD_NUM);
 }
+
+/* ==== Screen readers (RFC-0043 §8.1) ========================================================= */
+
+/* Whoever is arranged can say something, and nobody while the UI is measured, drawn or asked. */
+static bool lnv_uicus_can_tell_(const LnvUi *ui, LnvNode node, const char *fn)
+{
+    static const LnvNode none = {0u};
+    return ui != NULL && lnv_ui_check_not_asking_(ui, fn, ui->layout_phase == 2u ? ui->layout_active_node : none) == LNV_OK &&
+           lnv_ui_get_node_(ui, node) != NULL;
+}
+
+void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changes)
+{
+    const LnvSemanticId id = lnv_semantic_id_virtual(node, sub_id);
+    if (!lnv_uicus_can_tell_(ui, node, "lnv_node_semantics_changed")) return;
+    if ((changes & LNV_SEM_CHANGE_STRUCTURE) != 0u) lnv_uisem_notify_structure_(ui, node); /* first: a name can be that of a new part */
+    if ((changes & LNV_SEM_CHANGE_NAME) != 0u) lnv_uisem_notify_name_(ui, id);
+    if ((changes & LNV_SEM_CHANGE_VALUE) != 0u) lnv_uisem_notify_value_(ui, id);
+    if ((changes & LNV_SEM_CHANGE_TEXT_SEL) != 0u && sub_id == 0u) lnv_uisem_notify_text_sel_(ui, node);
+}
+
+void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changed_states)
+{
+    if (!lnv_uicus_can_tell_(ui, node, "lnv_node_semantic_states_changed")) return;
+    lnv_uisem_notify_states_(ui, lnv_semantic_id_virtual(node, sub_id), changed_states);
+}

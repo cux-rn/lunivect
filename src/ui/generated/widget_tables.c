@@ -174,6 +174,7 @@ static const char *const lnv_meta_node_visibility_vals_[] = { "visible", "hidden
 static const char *const lnv_meta_node_direction_vals_[] = { "inherit", "ltr", "rtl" };
 static const char *const lnv_meta_node_cursor_vals_[] = { "default", "text", "wait", "crosshair", "progress", "resizeNwse", "resizeNesw", "resizeEw", "resizeNs", "move", "notAllowed", "pointer", "hidden" };
 static const char *const lnv_meta_node_window_chrome_vals_[] = { "none", "caption", "minimize", "maximize", "close" };
+static const char *const lnv_meta_node_accessible_hidden_vals_[] = { "none", "self", "subtree" };
 static const LnvPropertyDesc lnv_meta_node_props_[] = {
     { "width", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
     { "height", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
@@ -203,13 +204,14 @@ static const LnvPropertyDesc lnv_meta_node_props_[] = {
     { "windowChrome", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_node_window_chrome_vals_, 5u, -INFINITY, INFINITY },
     { "accessibleName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "accessibleDescription", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "accessibleHidden", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_node_accessible_hidden_vals_, 3u, -INFINITY, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_node_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "Node",
     NULL,
     LNV_CONTENT_NONE,
-    lnv_meta_node_props_, 28u,
+    lnv_meta_node_props_, 29u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_DROP_TARGET | LNV_STATE_DRAGGED,
     LNV_ROLE_GENERIC,

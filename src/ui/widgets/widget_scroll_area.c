@@ -170,7 +170,7 @@ static void lnv_uiarea_rests_(LnvUi *ui, LnvNode node)
     st->moved = false;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node)); /* others are in view now */
+        lnv_uisem_notify_structure_(ui, node); /* others are in view now */
     }
 }
 

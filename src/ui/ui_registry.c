@@ -80,6 +80,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"Grid.row", LNV_PROP_GRID_ROW},
     {"Grid.rowSpan", LNV_PROP_GRID_ROW_SPAN},
     {"accessibleDescription", LNV_PROP_ACCESSIBLE_DESCRIPTION},
+    {"accessibleHidden", LNV_PROP_ACCESSIBLE_HIDDEN},
     {"accessibleName", LNV_PROP_ACCESSIBLE_NAME},
     {"background", LNV_PROP_BACKGROUND},
     {"borderBrush", LNV_PROP_BORDER_BRUSH},

@@ -256,7 +256,7 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
             lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(tab_h, (uint32_t)new_idx + 1u),
                                     0u, LNV_SEM_STATE_SELECTED);
         }
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(tab_h));
+        lnv_uisem_notify_structure_(ui, tab_h);
         if ((n->states & LNV_STATE_FOCUSED) != 0u) lnv_uisem_notify_focus_(ui);
     }
 
@@ -367,7 +367,7 @@ LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, L
         lnv_wtab_select_index_(ui, tab_view, now, true);
     }
     ui->callback_depth--;
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(tab_view));
+    lnv_uisem_notify_structure_(ui, tab_view);
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }

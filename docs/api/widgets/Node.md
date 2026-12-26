@@ -38,6 +38,7 @@ Abstract base class of every UI node, providing layout, visibility, transform, i
 | `windowChrome` | `LNV_PROP_WINDOW_CHROME` | `Enum` | `"none"` | bindable | Custom title-bar hit-test role (RFC-0011 §15.2). |
 | `accessibleName` | `LNV_PROP_ACCESSIBLE_NAME` | `String` | `""` | bindable | Explicit accessible name overriding the widget's nameFrom property. |
 | `accessibleDescription` | `LNV_PROP_ACCESSIBLE_DESCRIPTION` | `String` | `""` | bindable | Accessible description for assistive technologies. |
+| `accessibleHidden` | `LNV_PROP_ACCESSIBLE_HIDDEN` | `Enum` | `"none"` | bindable | What a screen reader does not find: self = this node, and what is in it counts as part of what is around it; subtree = this node and everything in it. The node that has the keyboard focus is found all the same. Has nothing to do with Tab or with what is drawn (RFC-0043 §8.2). |
 
 ## States
 

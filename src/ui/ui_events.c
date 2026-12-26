@@ -3475,6 +3475,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
             lnv_ui_viewport_record_focus_(ui, node);
         }
         lnv_uisem_notify_focus_(ui);
+        lnv_uisem_focus_moved_(ui, old_h, node);
         lnv_uiev_notify_internal_scope_change_(ui);
         fa.reason = reason;
 
