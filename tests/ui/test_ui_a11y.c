@@ -633,12 +633,13 @@ static void test_a11y_hidden_and_windows(void)
     PkUi f;
     LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
     LnvViewportId vp = 0u;
-    LnvNode around, own, in;
+    LnvNode around, mid, own, in;
     LnvSemanticId root, kid;
     int step;
     if (!ay_open_(&f, false)) return;
     around = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "around");
-    own = ay_add_(&f, g_ay_log.box, around, "own");
+    mid = ay_add_(&f, g_ay_log.box, around, "mid");
+    own = ay_add_(&f, g_ay_log.box, mid, "own");
     in = ay_add_(&f, g_ay_log.box, own, "in");
     m.width = m.height = 100.0f;
     m.content_scale = 1.0f;
@@ -648,7 +649,7 @@ static void test_a11y_hidden_and_windows(void)
         if (step == 1) ay_hide_(&f, around, AY_ALL);
         if (step == 2) LNV_CHECK_OK(lnv_node_focus(f.ui, in, LNV_FOCUS_PROGRAM));
         if (step == 3) ay_hide_(&f, own, AY_ALL);
-        AY_TREE(step == 0 ? "0(1)" : "0");
+        AY_TREE(step == 0 ? "0(1(2))" : "0");
         root = lnv_ui_semantic_root_for_viewport(f.ui, vp);
         LNV_CHECK(root.node.id == own.id);
         LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, root, &kid, 1u), 1u);
@@ -656,7 +657,7 @@ static void test_a11y_hidden_and_windows(void)
         g_ay_log.text[0] = '\0';
         lnv_node_semantics_changed(f.ui, in, 0u, LNV_SEM_CHANGE_VALUE);
         pk_step(&f);
-        LNV_CHECK(strstr(g_ay_log.text, "value#3 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "value#4 ") != NULL);
     }
     LNV_CHECK_OK(lnv_ui_viewport_destroy_(f.ui, vp, false));
     pk_close(&f);
@@ -723,9 +724,10 @@ static void test_a11y_hidden_live_region(void)
 static void test_a11y_hidden_by_a_style(void)
 {
     LnvStyleSetter s;
-    LnvStyleRule rule;
+    LnvStyleRule rule, rules[2];
     LnvWidgetClassDesc d = lnv_widget_class_desc_default();
     LnvWidgetClassId id = 0u;
+    LnvNode n;
     PkUi f;
     memset(&s, 0, sizeof(s));
     memset(&rule, 0, sizeof(rule));
@@ -747,6 +749,23 @@ static void test_a11y_hidden_by_a_style(void)
     pk_key(&f, LNV_KEY_TAB, 0u);
     LNV_CHECK(lnv_ui_focused(f.ui).id == f.node.id);
     AY_TREE("0(1 2)");
+    /* A rule for a state: it comes and goes with that, and that is told. */
+    rules[0] = rule;
+    rules[0].states = LNV_STATE_SELECTED;
+    d.name = "AyMarkTwo";
+    d.default_rules = rules;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+    n = ay_add_(&f, id, lnv_ui_root(f.ui), "three");
+    pk_step(&f);
+    AY_TREE("0(1 2 3)");
+    g_ay_log.text[0] = '\0';
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, n, LNV_STATE_SELECTED, true));
+    AY_LOGGED("structure#0 ");
+    AY_TREE("0(1 2)");
+    LNV_CHECK_OK(lnv_node_set_state(f.ui, n, LNV_STATE_SELECTED, false));
+    pk_step(&f);
+    LNV_CHECK(strstr(g_ay_log.text, "structure#0 ") != NULL);
+    AY_TREE("0(1 2 3)");
     pk_close(&f);
 }
 
