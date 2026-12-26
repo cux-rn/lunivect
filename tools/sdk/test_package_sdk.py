@@ -6,6 +6,8 @@ SPDX-License-Identifier: MIT
 import json
 import os
 import pathlib
+import posixpath
+import re
 import stat
 import sys
 import tarfile
@@ -87,6 +89,40 @@ class PackageSdkTests(unittest.TestCase):
                 sbom = json.loads(zf.read("lunivect-1.0.0-windows-x64/SBOM.spdx.json").decode("utf-8"))
                 pkg_names = {p["name"] for p in sbom.get("packages", [])}
                 self.assertNotIn("dav1d", pkg_names)
+
+    def test_widget_guide_works_without_the_repository(self):
+        """Who has only the SDK has to find what the guide on widgets of one's own points to (RFC-0043 §12.4)."""
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            prefix = make_fake_prefix(pathlib.Path(tmp), windows=True)
+            entries = package_sdk.collect_entries(prefix, ROOT, "1.0.0", "windows-x64", None, include_docs=True)
+            names = {e["rel"] for e in entries}
+            guide = "docs/guides/07-custom-widgets.md"
+            self.assertIn(guide, names)
+            links = re.findall(r"\]\(([^)#:]+)(?:#[^)]*)?\)", (ROOT / guide).read_text(encoding="utf-8"))
+            self.assertGreater(len(links), 4)
+            for link in links:
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(guide), link))
+                self.assertTrue(target in names or any(n.startswith(target + "/") for n in names), link)
+            for name in ("custom-widget/log_view.c", "custom-widget/view.lnvl", "custom-widget/widgets.json",
+                         "widget-test-host/host.c", "widget-test-host/host.h", "hello-ui/main.c",
+                         "hello-quad/shaders/generated/quad.h"):
+                self.assertIn("examples/" + name, names)
+            self.assertFalse([n for n in names if n.startswith("examples/android")])
+            self.assertFalse([n for n in names if n.startswith("examples/") and n.endswith((".png", ".obj", ".o"))])
+
+    def test_cited_example_has_to_exist(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            repo = pathlib.Path(tmp) / "repo"
+            (repo / "docs" / "guides").mkdir(parents=True)
+            (repo / "examples" / "one").mkdir(parents=True)
+            (repo / "examples" / "one" / "main.c").write_text("int x;\n", encoding="utf-8")
+            (repo / "examples" / "one" / "picture.png").write_bytes(b"left over from a run")
+            guide = repo / "docs" / "guides" / "01.md"
+            guide.write_text("see [one](../../examples/one/) and `examples/one/main.c`\n", encoding="utf-8")
+            self.assertEqual([rel for rel, _ in package_sdk.cited_example_files(repo)], ["examples/one/main.c"])
+            guide.write_text("see [two](../../examples/two/)\n", encoding="utf-8")
+            with self.assertRaisesRegex(package_sdk.SdkPackageError, "examples/two"):
+                package_sdk.cited_example_files(repo)
 
     def test_targz_reproducible_and_zero_metadata(self):
         with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:

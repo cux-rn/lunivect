@@ -1827,6 +1827,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         add_library(lnv_guide_examples_cpp OBJECT "${_lnv_guides_dir}/guide_examples.cpp")
         foreach(_gt lnv_guide_examples_c lnv_guide_examples_cpp)
             target_link_libraries(${_gt} PRIVATE Lunivect::App Lunivect::Layout Lunivect::Audio)
+            target_include_directories(${_gt} PRIVATE "${PROJECT_SOURCE_DIR}/examples/widget-test-host") # host.h, in 07
             if(WIN32)
                 target_compile_definitions(${_gt} PRIVATE _CRT_SECURE_NO_WARNINGS)
             endif()

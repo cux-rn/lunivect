@@ -8,7 +8,8 @@ matching the ADR-0018 §4.2 desktop SDK layout:
       include/lunivect/...
       lib/... (or lib64/...)        # static module libs, lunivect-deps/, CMake config
       bin/...                       # layoutc, lnvl-ls, lunivect.dll (Windows)
-      docs/...                      # API reference, guides, migration guide, SKILL.md, llms.txt
+      docs/...                      # API reference, widgets, layout language, guides, migration guide, SKILL.md, llms.txt
+      examples/...                  # those that the guides and SKILL.md point to
       LICENSE
       TRADEMARK.md
       THIRD_PARTY_NOTICES.txt
@@ -289,6 +290,31 @@ def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
     return legal_map
 
 
+CITED_EXAMPLE_RE = re.compile(r"\bexamples/([A-Za-z0-9][A-Za-z0-9_-]*)")
+# Only sources: there may be pictures and objects of a run in these folders.
+EXAMPLE_SUFFIXES = {".c", ".cpp", ".h", ".hlsl", ".json", ".lnvl", ".lua", ".md", ".txt"}
+
+
+def cited_example_files(repo_root: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    """The files of each example that docs/guides or SKILL.md point to, as (path in the SDK, source)."""
+    texts = sorted((repo_root / "docs" / "guides").glob("*.md"))
+    if (repo_root / "SKILL.md").is_file():
+        texts.append(repo_root / "SKILL.md")
+    cited: dict[str, str] = {}
+    for p in texts:
+        for name in CITED_EXAMPLE_RE.findall(p.read_text(encoding="utf-8")):
+            cited.setdefault(name, p.relative_to(repo_root).as_posix())
+    out = []
+    for name in sorted(cited):
+        src = repo_root / "examples" / name
+        files = [p for p in sorted(src.rglob("*"))
+                 if p.is_file() and not p.is_symlink() and p.suffix.lower() in EXAMPLE_SUFFIXES]
+        if not files:
+            raise SdkPackageError(f"{cited[name]} points to examples/{name}, which has no files")
+        out += [(f"examples/{name}/{p.relative_to(src).as_posix()}", p) for p in files]
+    return out
+
+
 def collect_entries(
     prefix: pathlib.Path,
     repo_root: pathlib.Path,
@@ -334,10 +360,13 @@ def collect_entries(
         if fname not in entries:
             entries[fname] = {"kind": "file", "rel": fname, "data": src.read_bytes(), "mode": 0o644}
 
-    # 3. Optional docs tree (ADR-0018 §4.2: docs/api/reference, docs/guides, docs/migration, SKILL.md, llms.txt).
+    # 3. Optional docs tree (ADR-0018 §4.2: docs/api/reference, docs/guides, docs/migration, SKILL.md, llms.txt; RFC-0043 §12.4:
+    # what they point to).
     if include_docs:
         doc_dirs = (
             (repo_root / "docs" / "api" / "reference", "docs/api/reference"),
+            (repo_root / "docs" / "api" / "widgets", "docs/api/widgets"),
+            (repo_root / "docs" / "layout", "docs/layout"),
             (repo_root / "docs" / "guides", "docs/guides"),
         )
         for src_dir, dst_prefix in doc_dirs:
@@ -353,10 +382,16 @@ def collect_entries(
             (repo_root / "docs" / "migration" / "0.x-to-1.0.md", "docs/migration/0.x-to-1.0.md"),
             (repo_root / "SKILL.md", "docs/SKILL.md"),
             (repo_root / "llms.txt", "docs/llms.txt"),
+            (repo_root / "llms-full.txt", "docs/llms-full.txt"),
+            (repo_root / "docs" / "api" / "theme-tokens.md", "docs/api/theme-tokens.md"),
+            (repo_root / "specs" / "layout.ebnf", "specs/layout.ebnf"),
         )
         for src_file, dst_rel in doc_files:
             if src_file.is_file() and dst_rel not in entries:
                 entries[dst_rel] = {"kind": "file", "rel": dst_rel, "data": src_file.read_bytes(), "mode": 0o644}
+        for rel, src_file in cited_example_files(repo_root):
+            if rel not in entries:
+                entries[rel] = {"kind": "file", "rel": rel, "data": src_file.read_bytes(), "mode": 0o644}
 
     # 4. Deterministic SPDX 2.3 SBOM (ADR-0018 §4.3).
     eff_modules = modules if modules else infer_installed_modules(prefix)
