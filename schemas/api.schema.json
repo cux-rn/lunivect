@@ -11878,6 +11878,30 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_layout_schema_create",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_layout_schema_retain",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API void lnv_layout_schema_retain(LnvLayoutSchema *schema);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_layout_schema_release",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API void lnv_layout_schema_release(LnvLayoutSchema *schema);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_layout_schema_write_json",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, LnvStrBuf *io_text);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_layout_load_text",
           "header": "lunivect/layout.h",
           "signature": "LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);",
@@ -11969,6 +11993,11 @@
         },
         {
           "name": "LnvLayoutDiagList",
+          "header": "lunivect/layout.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvLayoutSchema",
           "header": "lunivect/layout.h",
           "stability": "stable"
         },

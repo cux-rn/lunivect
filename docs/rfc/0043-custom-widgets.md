@@ -27,6 +27,13 @@
 - 同一帧里几次 `lnv_node_semantic_states_changed`，变过的位合起来，不会互相抵掉（§8.1）。
 - 父类是 `ListView`、`ScrollView`、`TabView`、`TableView`、`TreeView` 的类不能有内部子节点（§10.1）。
 
+**PR 3 实现时定**（2026-12-26 审定；正文已照此改）：
+
+- 只有 `NodeRef` 的属性算“只能在 C 里设”：它留在表里并带标志，也导出到 JSON，在布局里用就报 `LNVL3002`（§9.5 第 7 条）。
+- 布局里写不出来的名字不进表，每个在日志里说一行。基类被并掉时，它的属性和事件归派生类（§9.5 第 8 条）。
+- `--widgets` 的文件：多出来的键是错误，`metadata/widgets/*.json` 有的键都收；`format` 大于 1 单独报；一个文件可以只有一个控件（§9.4）。
+- `lnvl-ls` 碰到坏的 `--widgets` 文件，说一次，然后接着用别的（§9.4）。
+
 依据是一次盲测：一个没看过源码的 AI 只凭文档写了一个十六进制控件 `HexView`（1418 行）。做出来了，但约 500 行在重做库里已有的东西，`.lnvl` 用不了，还要写 5 个探针程序才弄清行为。下文叫它“盲测”；报告不在仓库里，用到的内容都写在本文里。
 
 文件和行号都以提交 `238ec3629` 为准。写“盲测实测”的是那次测的，我没有重跑；写“读代码得出”的没有运行。没有核实的汇总在 §16.3。接口声明和 §11 的代码用 clang 21 按 C17 查过语法，声明另按 C++17 查过；没有实现，也没有运行。
@@ -697,7 +704,7 @@ static uint64_t row_of(const HexView *s, uint32_t id)
 
 `row_count`、`row_index`、`set_size`、`pos_in_set` 也是 32 位：放不下时填 0（“不知道”），把真正的位置写进名字，例如“地址 0x1F4000000”。改 `ui.h` 里 `sub_id` 的注释，把“同一个东西跨帧要同一个编号”改成“在它看得见的期间”。
 
-## 9. `.lnvl` 认识自定义控件
+## 9. `.lnvl` 认识自定义控件（2026-12-26 审定）
 
 ### 9.1 现状
 
@@ -725,11 +732,16 @@ typedef struct LnvLayoutSchema LnvLayoutSchema;
 
 /**
  * Describe the widget classes that are registered in `ui` now, for LnvLayoutLoadDesc.schema. Classes that are registered
- * later are not in it: create another one. A class or property whose name cannot be written in a layout is left out, with a
- * warning in the log.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 65535 properties), LNV_ERR_OUT_OF_MEMORY,
- *         LNV_ERR_WRONG_THREAD.
- * @ownership Caller owns 1 reference to `*out_schema`, which does not refer to `ui`.
+ * later are not in it: create another one.
+ * What no layout can name is left out, with a line in the log for each: names that are not letters, digits and '_'; words of the
+ * layout language; `Repeat`, `Slot` and the like; properties called `id`, `class`, `when`, `style` or `dataContext`; events that do
+ * not begin with `on` and a capital letter, and properties that do; attached properties that are not called `Class.name`. If a class
+ * is left out, the classes based on it have its properties and events as their own, and rules in a style sheet of the layout that
+ * are for that class cannot be written, so they do not reach the classes based on it. A property that holds a node is known, but can
+ * only be set in C: using it in a layout is LNVL3002.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 65535 properties or events with those of the built-in
+ *         widgets), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Caller owns 1 reference to `*out_schema`, which does not refer to `ui`, only to its context.
  * @thread owner-thread of `ui`
  * @stability experimental
  */
@@ -741,11 +753,12 @@ LNV_API void lnv_layout_schema_retain(LnvLayoutSchema *schema);
 LNV_API void lnv_layout_schema_release(LnvLayoutSchema *schema);
 
 /**
- * Append the widgets that are not built in as JSON, for `layoutc --widgets`. The same classes give the same bytes, in the
- * order in which they were registered.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
+ * Append the widgets that are not built in as JSON, for `layoutc --widgets` and `lnvl-ls --widgets`. The same classes give the same
+ * bytes, in the order in which they were registered. Keep the file next to the layouts, and let a test of the application write it
+ * again and compare, so that the two do not drift apart.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY; if it fails, `io_text` is as before.
  * @ownership `io_text` belongs to the caller.
- * @thread any-thread
+ * @thread any-thread (`io_text` is unsynchronized)
  * @stability experimental
  */
 LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, LnvStrBuf *io_text);
@@ -754,8 +767,9 @@ LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, Ln
 `LnvLayoutLoadDesc` 末尾：
 
 ```c
-    LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only
-                                       * (check with LNV_DESC_HAS). @stability experimental */
+    LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only.
+                                       * A compiled layout needs it if its style rules set an Enum or Flags property of a widget of
+                                       * the application (check with LNV_DESC_HAS). @stability experimental */
 ```
 
 用法，后台线程加载也行：
@@ -777,7 +791,7 @@ layoutc check ui/main.lnvl --widgets ui/widgets.json
 layoutc build ui/main.lnvl --widgets ui/widgets.json -o main.lnvlb
 ```
 
-`--widgets` 可以写多次（几个控件库）。重名或基类找不到：报错并指出文件。`lnvl-ls` 有同样的参数，补全和检查就都认识。
+`--widgets` 可以写多次（几个控件库），后面的文件可以用前面文件里的类作基类。`lnvl-ls` 有同样的参数，补全、悬停和检查就都认识。
 
 文件长这样，字段是 `metadata/widgets/*.json` 的一个子集：
 
@@ -797,20 +811,41 @@ layoutc build ui/main.lnvl --widgets ui/widgets.json -o main.lnvlb
 }
 ```
 
+这种文件是不可信输入。读的规则：
+
+- 错误都写成 `文件:行: 原因`，JSON 本身不对的再加上列。一个文件有错就整个不要，前面的文件不受影响。
+- `metadata/widgets/*.json` 有的键都收，用不上的忽略；别的键是错误，写错键名就能看出来。所以 metagen 的文件可以直接用：整个文件就是一个控件，没有 `format` 和 `widgets` 这一层也行。
+- `format` 大于 1：`'format' is 2: a later version of Lunivect has written the file, this one knows 1`，不去管别的键。
+- 重名（和内置的、同一个文件里的、前面文件里的）、基类找不到、写在后面、成环，各有各的错误。
+- 两个应用类有同名的属性或事件，类型、取值名或路由却不同：错误，因为 `LnvUi` 里也登记不了。
+- 上限：8 MiB、4096 个类、连内置的一共 65535 个属性或事件、一个属性 1024 个取值名（`Flags` 是 32 个）。
+
+`layoutc` 碰到坏文件就不编译，返回 2。`lnvl-ls` 不停：标准错误和 `window/showMessage` 各说一次，用其余的文件和内置表接着工作。
+
 文件提交到应用的仓库。防止过期的办法：应用自己的测试里导出一次，和提交的文件比，不同就失败并说怎么更新。例子（§12.2）里有这条测试，可以照抄。不在构建时运行程序来生成，因为交叉编译到 Android、iOS 时跑不了。
 
 ### 9.5 实现要点
 
 1. 合并后的表放在 `src/layout/sema/`，只依赖 Core：把内置表的三个数组抄一份，后面接上应用的。约 25 KB 堆内存。`own_prop_start` 等是连续区间（`lnvl_schema.h:113`），追加天然满足。
-2. 从 `LnvUi` 收集在 `src/layout/runtime/`，用一个内部的遍历函数。登记表里每个类现在**没有记自己有哪些事件**，只进了全局表（`ui_registry.c:876-884`），要加一个数组。
+2. 从 `LnvUi` 收集在 `src/layout/runtime/`，用一个内部的遍历函数（`src/ui/ui_class_list.h`，只有这一件事，已登记进 `check_repo.py` 允许的内部头）。登记表里每个类现在**没有记自己有哪些事件**，只进了全局表（`ui_registry.c:876-884`），要加一个数组。
 3. JSON 读写用 Core 的 `core/json.h`。读的部分只给工具用，不进运行时。
 4. 写死内置表的另外两处：样式里的枚举名（`layout_doc.c:858`）改查文档带的表；“只收一个子节点”（`layout_runtime.c:3256`）改问 `LnvUi` 里登记的类。
 5. `metadata_hash` 有应用的类时，在内置的散列后面接着算。增量检查的缓存按它区分（`lnvl_sema.c:2764`），所以必须变。`.lnvlb` 里的同一字段含义改成“编译时用的那张表”，加载时仍然不检查：属性按名字找，找不到会报错。
 6. 错误文字：
    - `LNVL3001` 不认识的名字，提示加一句：`if it is a widget of the application, pass LnvLayoutLoadDesc.schema, or --widgets to layoutc`。
    - 控件不认识时，不再对它的事件报 `LNVL3008`（`lnvl_sema.c:2013`）。
+     表里已经有应用的类时换成：`if it is a widget of the application, register it before lnv_layout_schema_create, or export the file for --widgets again`。有相近的名字时先说 `did you mean 'HexView'?`。样式规则里不认识的控件也这样提示。
    - 实例化时类没有登记，现在只返回 `LNV_ERR_NOT_FOUND`。加文字：`widget 'HexView' is not registered in this UI`。
-7. 某些类型在 `.lnvl` 里写不出来（节点、命令以外的句柄）。这样的属性不进表，使用时报“只能在 C 里设”。
+7. `NodeRef` 在 `.lnvl` 里写不出来。应用的这种属性留在表里，带“只能在 C 里设”的标志，也写进 JSON；用到时报 `LNVL3002`：`property 'ruler' of 'HexView' can only be set in C`。补全里没有它，悬停会说明。别的类型都写得出来，图片是 `res "…"`。内置的只有 `MenuItem.submenu` 是这种类型，检查通过、运行时失败，见 `KI-2176`，不在这里修。
+8. 名字在布局里写不出来的不进表，每个在日志里有一行，说是哪个类的什么、为什么：
+   - 不是字母、数字和 `_`；语言的关键字；控件叫 `Repeat`、`Slot`、`Library`、`Component`、`StyleSheet`、`Theme`，或者和内置控件同名（那一组没有登记时可以这样）；
+   - 属性叫 `id`、`class`、`when`、`style`、`dataContext`，或者以 `on` 加大写字母开头；取值名不是 UTF-8；
+   - 事件不以 `on` 加大写字母开头；附加属性不是 `类名.名字`。
+
+   一个类不进表时，它的属性和事件算到派生类上，派生类的 `base` 是再上面的一个。布局里也就写不了给这个类的样式规则，派生类得不到它们。
+9. 应用的类可以有一个属性和内置控件的同名、类型却不同，只要那个控件没有登记。所以只按名字查属性时（通配的样式规则、样式里的枚举名），先查应用的。
+10. `Int32`、`Float` 的范围在 `LnvUi` 里是 `float`。表里存的是十进制最短的那个数（`0.1`，不是 `0.10000000149`），否则布局里写 `0.1` 会报超出范围，导出再读回也不一样。
+11. 命令行的工具共用 `tools/lnvl-widgets`，它只用 Core 和 `sema`。
 
 依赖不变：`sema` 只用 Core，`runtime` 用 UI（本来就有），UI 不知道 Layout。
 
@@ -1269,6 +1304,33 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 每个目标文件的数是从链接映射里减出来的，合计和文件大小差在对齐上。
 
 多出来的都在读屏。估计时把隐藏节点当成“内部标志 `FRAME` 已经有了，换成属性就行”，没有算另外三件事：`subtree` 要往上一直找到根；有焦点的节点在哪里出现；隐藏的不发事件而出现、消失要发。读屏正确比 512 字节重要，所以接受。
+
+**PR 3 量到的**：`hello-ui.exe` 一个字节没有多。读 `.lnvl` 而没有自己的控件的 `layout-demo.exe` 多 1 536，内容是 1 548（代码 1 072，文字和常量 392，异常表和函数表 76，其他 8），估的是 0.3 KB：
+
+| 部分 | 字节 |
+|---|---|
+| “不认识的控件”和“只能在 C 里设”两个函数，和检查里新的文字 | 720 |
+| 检查里其余的改动：样式块、部件名冲突、增量检查 | 400 |
+| 只按名字查属性，先查应用的（§9.5 第 9 条） | 192 |
+| 运行时：登记的类收几个子节点、`schema` 的引用计数、旧大小、“没有登记”的文字 | 112 |
+| 异常表、函数表和零碎 | 124 |
+
+估计时只想到了字段。释放 `schema` 的代码不在里面，由创建时记下的函数做。
+
+调用了 `lnv_layout_schema_create` 的程序再多 9 728，估的是 2 KB；再调用 `lnv_layout_schema_write_json` 又多 6 144，估的是 1.5 KB。是在 `layout-demo` 里加上这两个调用量的：
+
+| 部分 | `schema_create` | `write_json` |
+|---|---|---|
+| 收集：读类、属性、事件，把写不出来的基类并掉 | 2 864 | 32 |
+| 合并的表：复制、追加、散列 | 2 736 | |
+| 名字能不能写：判断、每种原因的文字、日志 | 1 888 | |
+| 小数取最短的写法 | 272 | |
+| 写 JSON：自己的部分 | 216 | 1 960 |
+| Core 的 JSON 写出 | | 2 892 |
+| Core 的动态数组和内存池里别人没用到的函数 | 544 | |
+| 异常表和函数表 | 992 | 664 |
+
+前一个估计漏了名字检查和散列，后一个漏了 Core 的 JSON 写出。`write_json` 只在应用的测试里调用，发布的程序不带。用编译好的 `.lnvlb`、样式里又没有自己的枚举名时，连 `schema_create` 也不需要。`check_drag_zero_link.py` 加了两项：造 `schema` 的函数，和读写 JSON 的函数。
 
 ## 14. 测试
 

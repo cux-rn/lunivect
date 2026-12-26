@@ -118,6 +118,9 @@ ALLOWED_INTERNAL_INCLUDES = {
     # reader that lnv_date_time_format has.
     ("platform", "src/core/date_pattern.h"),
     ("ui", "src/core/date_pattern.h"),
+    # Accepted RFC-0043 §9.5: the Layout runtime asks the UI which classes are registered, one after the other. Layout depends on
+    # UI already; the header has only that.
+    ("layout", "src/ui/ui_class_list.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).

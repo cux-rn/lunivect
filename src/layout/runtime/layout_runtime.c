@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "layout_internal.h"
+#include "../../ui/ui_class_list.h"
 
 #include <math.h>
 #include <stdio.h>

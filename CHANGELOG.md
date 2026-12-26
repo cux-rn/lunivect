@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Layouts: a widget that is not known is `LNVL3001` with a hint what to do if it is one of the application; its events are no longer reported as well (`LNVL3008`). `lnv_layout_instantiate` and `lnv_layout_apply_patch` say in `lnv_context_last_error` which widget is not registered in the UI; the result is `LNV_ERR_NOT_FOUND` as before.
 - Removed: `lnv_audio_bpm_detect` with `LnvAudioBpmResult`, and `lnv_ext_register_all` with `lunivect/ext/ext.h`, the target `Lunivect::Ext` and the option `LNV_ENABLE_EXT`, which contained no widgets. All were experimental. `Lunivect::Ext::ModelImport` stays.
 - `Absolute`: text between two edges that are given, such as `left` and `right`, is as high as all of its lines; it had the height for the whole width of the container. An `Absolute` without a size of its own has room for `right` and `bottom`, too: what is in it was outside of it, or could not be seen (KI-2100).
 - Sizes in percent of what is in a popup, such as a `Dialog`, are of the window, and those in the cells of a `TableView` that are not aligned to the start and in the rows of a `TreeView` are of the cell or row; they were taken twice there: `width = "50%"` gave a quarter (KI-2099).
@@ -102,6 +103,11 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `TreeView`, `TableView` (background sort), `PropertyGrid` (#299, #300), completed with `RichText`/`SpinBox` and review fixes (#341).
 - Default theme and widget visual upgrade, multi-DPI/RTL Goldens (#306, #310, #313, #317, #323), pixel-snapped dividers (#345).
 - `DockSpace` (`in progress`): internal JSON (#305), layout tree (#307), layout JSON and `fuzz_dock_layout` (#309), multi-viewport core (#311), native floating windows (#315), floating layout restore (#318).
+
+- Layouts know the widgets of an application (`T5-UI-12`, RFC-0043 §9, `@stability experimental`): their properties, events and children are checked like those of built-in widgets.
+  - Text that a program loads: `lnv_layout_schema_create` describes the classes that are registered in a `LnvUi`, and `LnvLayoutLoadDesc.schema` gives them to `lnv_layout_load_*`, also on another thread.
+  - `layoutc check`, `layoutc build` and `lnvl-ls` read them from a file: `--widgets ui/widgets.json`, written by `lnv_layout_schema_write_json`.
+  - Programs that call neither do not contain them.
 
 - Controls to choose dates, colours and fonts (RFC-0041, `lunivect/ui_pickers.h`, `@stability experimental`). They are in none of the `LNV_WIDGETS_*` groups: a program registers those that it uses, and the others are not linked.
   - `Calendar` and `DateTimePicker` for a day, a time or both, written and typed as in the user's region if the program calls `lnv_app_set_date_language`; a program can mark days of a `Calendar` or switch them off (`lnv_calendar_set_day_flags`) (#494).

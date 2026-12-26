@@ -276,7 +276,7 @@ typedef struct LnvlbHeader_ {
     uint16_t lang_major;       /* 1 */
     uint32_t flags;            /* bit0: HAS_DEBUG; bit1: HAS_THEME; others reserved (must be 0) */
     uint32_t total_size;       /* must equal input byte length; <= 8 MiB */
-    uint64_t metadata_hash;    /* 64-bit hash of widget/prop/event schema at compile time */
+    uint64_t metadata_hash;    /* 64-bit hash of the widget/prop/event schema that was used at compile time (RFC-0043 §9.5) */
     uint32_t crc32c;           /* CRC32C of entire file [0..total_size) with bytes [24..28) zeroed */
     uint16_t doc_kind;         /* LnvLayoutDocKind */
     uint16_t section_count;    /* <= 32 */
@@ -577,11 +577,12 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 
 | 命令 | 参数 | 退出码 |
 |---|---|---|
-| `layoutc check <files...>` | `[--res-root DIR]` `[--handlers FILE]` `[--model-schema FILE]` `[--format text\|json]` `[--warnings-as-errors]` `[--no-lint]` | `0` 无错误；`1` 有诊断错误（或开启 `--warnings-as-errors` 时有警告）；`2` CLI/IO 错误 |
-| `layoutc build <input.lnvl> -o <out.lnvlb>` | `[--res-root DIR]` `[--strip-debug]` `[--format text\|json]` | 同上 |
+| `layoutc check <files...>` | `[--res-root DIR]` `[--widgets FILE]...` `[--handlers FILE]` `[--model-schema FILE]` `[--format text\|json]` `[--warnings-as-errors]` `[--no-lint]` | `0` 无错误；`1` 有诊断错误（或开启 `--warnings-as-errors` 时有警告）；`2` CLI/IO 错误 |
+| `layoutc build <input.lnvl> -o <out.lnvlb>` | `[--res-root DIR]` `[--widgets FILE]...` `[--strip-debug]` `[--format text\|json]` | 同上 |
 | `layoutc fmt <files...>` | `[--check \| --write]` `[--indent 4]` | `0` 格式已规范/写回成功；`1` `--check` 检测到差异或存在语法错误；`2` CLI/IO 错误 |
 | `layoutc --version` | — | `0`（输出版本号与 `metadata_hash`） |
 
+- `--widgets FILE`：应用自己写的控件，可以写多次；文件由 `lnv_layout_schema_write_json` 导出，格式见 `RFC-0043` §9.4（`T5-UI-12`）。文件有错时返回 `2`。
 - `--handlers FILE` 与 `--model-schema FILE` 文件格式：`--handlers` 为 UTF-8 JSON 字符串数组（如 `["handleStart", "handleStop"]`）；`--model-schema` 为 UTF-8 JSON 对象（键为点分/数组路径模板，值为 `LnvValueType` 名，如 `{ "tracks.count": "INT32", "tracks[].name": "STRING" }`），完整 Schema 与校验细节由 `T3-LAY-02` 的 `specs/` 文档定义。
 
 #### 7.2 诊断码分段（`LNVL1xxx`–`6xxx`）

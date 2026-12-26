@@ -169,7 +169,5 @@ extern LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
 extern bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node);
 extern bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop);
 extern LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
-/* LNV_CONTENT_NONE for a class that is not registered. */
-extern LnvWidgetContent lnv_ui_class_content_(const LnvUi *ui, LnvWidgetClassId id);
 
 #endif /* LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H */
