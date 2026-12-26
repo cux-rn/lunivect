@@ -974,8 +974,7 @@ static void ed_run_(LnvContext *ctx, const EditFile_ *f)
                 lnv_media_video_frame_release(frame);
             }
             LNV_CHECK((last - first + 1u) % 11u != 0u);
-            /* To every picture, in leaps; the second time only to a few. With the decoder of Windows, one jump in some
-             * thousands never returns: if this test hangs in a read, that is KI-364, and not what is checked here. */
+            /* To every picture, in leaps; the second time only to a few. */
             for (n = 0u; n < last - first + 1u && (pass == 0u || n < 3u); ++n) {
                 uint32_t k = last - n * 11u % (last - first + 1u);
                 const double at = begin + k * f->step_ms, ms = at > from ? at : from;
@@ -1076,12 +1075,12 @@ static void ed_run_late_(LnvContext *ctx, const EditFile_ *f)
     dec->give_up_user = &left;
     LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &frame), LNV_ERR_CANCELLED);
     LNV_CHECK(frame == NULL && left == 0u);
-    left = 100u;
+    left = 1000000u; /* a decoder that waits for the system asks, too */
     ed_check_next_(dec, f, first, begin + first * f->step_ms, 200.0, 1e9); /* goes on where it was */
     left = 1u;
     LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, 3600000000000LL, LNV_MEDIA_SEEK_EXACT, &actual), LNV_ERR_CANCELLED);
     LNV_CHECK_EQ_U64(left, 0u);
-    left = 100u;
+    left = 1000000u; /* a decoder that waits for the system asks, too */
     LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, 3600000000000LL, LNV_MEDIA_SEEK_EXACT, &actual));
     ed_check_next_(dec, f, first + 2u, begin + (first + 2u) * f->step_ms, 200.0, 1e9);
     lnv_media_video_decoder_destroy(dec);

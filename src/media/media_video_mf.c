@@ -300,8 +300,8 @@ typedef struct MfvByteStream_ {
     QWORD                      pos;
     bool                       closed;
     int64_t                    trak_at; /* see lnv_mp4_stream_read_ */
-    LnvAtomicU32               reads;    /* that are running */
-    LnvAtomicU64               read_ns;  /* when the last one was done */
+    LnvAtomicU32               reading;  /* 1 while the file is read, which may take long */
+    LnvAtomicU64               read_ns;  /* when that was done last */
 } MfvByteStream_;
 
 static void mfv_detach_(MfvByteStream_ *s)
@@ -439,10 +439,10 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    (void)lnv_atomic_fetch_add_u32(&s->reads, 1u, LNV_ORDER_ACQ_REL);
+    lnv_atomic_store_u32(&s->reading, 1u, LNV_ORDER_RELEASE);
     got = lnv_mp4_stream_read_(s->reader, s->pos, pb, cb, s->trak_at);
     lnv_atomic_store_u64(&s->read_ns, (uint64_t)lnv_time_now_ns(), LNV_ORDER_RELEASE);
-    (void)lnv_atomic_fetch_sub_u32(&s->reads, 1u, LNV_ORDER_ACQ_REL);
+    lnv_atomic_store_u32(&s->reading, 0u, LNV_ORDER_RELEASE);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcb = (ULONG)got;
@@ -884,6 +884,9 @@ static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, 
     UINT32 stride_u32 = 0u;
     HRESULT hr;
 
+    im->coded_w = 0u;
+    im->coded_h = 0u;
+    im->default_stride = 0;
     im->inbox = mfv_inbox_create_(dec->alloc);
     if (im->inbox == NULL) return E_OUTOFMEMORY;
     im->bs = (MfvByteStream_ *)lnv_alloc(dec->alloc, sizeof(*im->bs), LNV_ALIGNOF(MfvByteStream_));
@@ -1021,7 +1024,7 @@ static LnvResult win_mf_wait_(LnvMediaVideoDecoder *dec, MfvAnswer_ *out)
         answered = in->answered;
         if (answered) mfv_inbox_take_locked_(in, out);
         lnv_mutex_unlock(&in->mtx);
-        reading = lnv_atomic_load_u32(&im->bs->reads, LNV_ORDER_ACQUIRE) != 0u;
+        reading = lnv_atomic_load_u32(&im->bs->reading, LNV_ORDER_ACQUIRE) != 0u;
         read_ns = (int64_t)lnv_atomic_load_u64(&im->bs->read_ns, LNV_ORDER_ACQUIRE);
         if (read_ns > since_ns) since_ns = read_ns;
         took_ns = lnv_time_now_ns() - since_ns;
@@ -1125,7 +1128,7 @@ static LnvResult win_mf_ask_(LnvMediaVideoDecoder *dec, MfvAnswer_ *out)
             if (r == LNV_OK) im->silent = 0u;
         }
         if (r != LNV_ERR_TIMEOUT) return r;
-        LNV_LOG_WARNF(dec->ctx, "media", "Media Foundation has not answered for %d ms: a new reader (KI-364)",
+        LNV_LOG_WARNF(dec->ctx, "media", "Media Foundation has not answered for %d ms; the video goes on with a new reader",
                       (int)(win_mf_patience_(im) / 1000000));
         win_mf_close_reader_(im);
         if (++im->silent == LNV_MFV_READERS) {
