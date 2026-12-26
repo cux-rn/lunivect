@@ -405,6 +405,7 @@ typedef struct LnvUiClassEntry_ {
     uint32_t own_prop_count;
     LnvPropId *attached_props;
     uint32_t attached_prop_count;
+    struct LnvTheme *default_rules;  /* LnvWidgetClassDesc.default_rules: a theme with rules only; NULL: none */
     LnvUiClassPropDefault_ *prop_defaults;
     uint32_t prop_default_count;
     uint32_t prop_default_cap;
@@ -817,6 +818,7 @@ struct LnvUi {
     uint32_t next_custom_event_id;
     uint32_t custom_widget_count;
     uint32_t registry_version;   /* bumped on widget/property registration; invalidates compiled themes */
+    uint32_t default_rules;      /* of all classes together (LnvUiClassEntry_.default_rules) */
     uint32_t write_seq;          /* monotonic sequence for local vs binding precedence */
 
     /* Pointer-stable compiled themes, resolved style-set cache & reusable scratch */
@@ -1457,6 +1459,8 @@ const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNod
 LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
 void lnv_uistyle_gc_(LnvUi *ui);
 LnvContext *lnv_theme_context_(const LnvTheme *theme);
+/* The default rules of a class: only rules, and a setter keeps its value besides its token. */
+LnvResult lnv_theme_create_rules_(LnvContext *ctx, const LnvStyleRule *rules, uint32_t count, LnvTheme **out_theme);
 uint64_t lnv_theme_id_(const LnvTheme *theme);
 
 /* ui_layout.c */

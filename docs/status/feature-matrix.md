@@ -211,7 +211,6 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如关闭全部内置后端时的构建） | 2 |
 | `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（未编入的后端） | 2 / 6 |
 | `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、D3D12、Vulkan、Metal、GLES3 独立设备与 D3D11/D3D12/Metal 嵌入设备均已实现） | 2 / 6 / 7 |
-| `lnv_uireg_check_` | `lnv_ui_register_widget` 内部：`LnvWidgetClassDesc.default_rules` 不是 NULL（`T5-UI-11` 第 2 部分，RFC-0043 §7） | 5 |
 | `lnv_r3d_begin` | `target->post.anti_alias == LNV_R3D_AA_SMAA`（真正的三通道 SMAA 1x + AreaTex/SearchTex 待单独任务实现） | 6+ |
 | `lnv_sdl_window_raise` | `lnv_platform_window_raise` 内部：Linux 上传入非空 `activation_token` 时（`xdg_activation_v1` / X11 `DESKTOP_STARTUP_ID` 尚未实现，见 `KI-1096`） | 5 |
 | `lnv_and_window_raise` | `lnv_platform_window_raise` 内部：Android 后端尚未实现前台拉起（见 `KI-1098`） | 7 |

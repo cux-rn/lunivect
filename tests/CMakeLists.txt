@@ -1056,6 +1056,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_custom.c
         ui/test_ui_area.c
         ui/test_ui_kit.c
+        ui/test_ui_rules.c
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
         ui/test_ui_effects.c
@@ -1137,6 +1138,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.area PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.kit COMMAND lnv_ui_tests ui.kit.)
     set_tests_properties(ui.kit PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.rules COMMAND lnv_ui_tests ui.rules.)
+    set_tests_properties(ui.rules PROPERTIES TIMEOUT 120 LABELS "unit")
     # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
     add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.widgets.basic. ui.widgets.controls.
              ui.widgets.extended.)

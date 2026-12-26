@@ -89,6 +89,7 @@ typedef struct LnvUiCompiledRule_ {
     uint32_t *class_str_ids;     /* interned IDs in ui->strings */
     uint32_t class_str_count;
     LnvStates states;
+    bool of_class;               /* one of LnvWidgetClassDesc.default_rules of class_slot, and not of the theme */
     LnvValueSource layer;        /* STYLE_TYPE, STYLE_CLASS, or STYLE_STATE */
     LnvUiCompiledSetter_ *setters;
     uint32_t setter_count;
@@ -108,6 +109,7 @@ typedef struct LnvUiStyleAccum_ {
     LnvPropId prop_id;
     bool has_layer[3];           /* 0=STYLE_TYPE, 1=STYLE_CLASS, 2=STYLE_STATE */
     const LnvUiCompiledSetter_ *win[3];
+    uint32_t of_class[3];        /* 1 + the class that win[] is a default rule of; 0: it is of the theme */
 } LnvUiStyleAccum_;
 
 typedef struct LnvUiStyleDiff_ {
@@ -360,7 +362,8 @@ static LnvResult lnv_theme_build_token_index_(LnvTheme *th)
     return LNV_OK;
 }
 
-static LnvResult lnv_theme_create_internal_(LnvContext *ctx, const LnvThemeDesc *desc, bool is_builtin,
+/* `both`: a setter can have a value for when its token is missing. In a theme such a value is not looked at, and can be anything. */
+static LnvResult lnv_theme_create_internal_(LnvContext *ctx, const LnvThemeDesc *desc, bool is_builtin, bool both,
                                             LnvTheme **out_theme)
 {
     const LnvAllocator *alloc;
@@ -587,7 +590,8 @@ static LnvResult lnv_theme_create_internal_(LnvContext *ctx, const LnvThemeDesc 
                             r = LNV_ERR_OUT_OF_MEMORY;
                             goto fail;
                         }
-                    } else {
+                    }
+                    if (ds->token == NULL || (both && ss->value.type != LNV_VALUE_NONE)) {
                         r = lnv_theme_val_copy_(alloc, &ss->value, &ds->owned);
                         if (r != LNV_OK) goto fail;
                     }
@@ -611,7 +615,7 @@ fail:
 
 LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme)
 {
-    return lnv_theme_create_internal_(ctx, desc, false, out_theme);
+    return lnv_theme_create_internal_(ctx, desc, false, false, out_theme);
 }
 
 LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which, const LnvBuiltinThemeOptions *options,
@@ -699,7 +703,15 @@ LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which, const
     td.token_count = merged_count;
     td.rules = meta->rules;
     td.rule_count = meta->rule_count;
-    return lnv_theme_create_internal_(ctx, &td, true, out_theme);
+    return lnv_theme_create_internal_(ctx, &td, true, false, out_theme);
+}
+
+LnvResult lnv_theme_create_rules_(LnvContext *ctx, const LnvStyleRule *rules, uint32_t count, LnvTheme **out_theme)
+{
+    LnvThemeDesc td = lnv_theme_desc_default();
+    td.rules = rules;
+    td.rule_count = count;
+    return lnv_theme_create_internal_(ctx, &td, false, true, out_theme);
 }
 
 void lnv_theme_retain(LnvTheme *theme)
@@ -759,28 +771,27 @@ uint64_t lnv_theme_id_(const LnvTheme *theme)
 
 /* ==== Compiled Theme Cache & Cached Style Sets (Owner-Thread) ================================ */
 
+static void lnv_uistyle_free_rule_(LnvUi *ui, LnvUiCompiledRule_ *cr)
+{
+    uint32_t j;
+    if (cr->class_str_ids != NULL) {
+        for (j = 0u; j < cr->class_str_count; ++j) lnv_uival_str_release_(&ui->strings, cr->class_str_ids[j]);
+        lnv_free(ui->alloc, cr->class_str_ids, (size_t)cr->class_str_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    if (cr->setters != NULL) {
+        for (j = 0u; j < cr->setter_count; ++j) lnv_uival_free_(ui, &cr->setters[j].value);
+        lnv_free(ui->alloc, cr->setters, (size_t)cr->setter_cap * sizeof(LnvUiCompiledSetter_),
+                 LNV_ALIGNOF(LnvUiCompiledSetter_));
+    }
+    memset(cr, 0, sizeof(*cr));
+}
+
 static void lnv_uistyle_free_compiled_(LnvUi *ui, LnvUiCompiledTheme_ *ct)
 {
-    uint32_t i, j;
+    uint32_t i;
     if (ct == NULL) return;
     if (ct->rules != NULL) {
-        for (i = 0u; i < ct->rule_count; ++i) {
-            LnvUiCompiledRule_ *cr = &ct->rules[i];
-            if (cr->class_str_ids != NULL) {
-                for (j = 0u; j < cr->class_str_count; ++j) {
-                    lnv_uival_str_release_(&ui->strings, cr->class_str_ids[j]);
-                }
-                lnv_free(ui->alloc, cr->class_str_ids, (size_t)cr->class_str_count * sizeof(uint32_t),
-                         LNV_ALIGNOF(uint32_t));
-            }
-            if (cr->setters != NULL) {
-                for (j = 0u; j < cr->setter_count; ++j) {
-                    lnv_uival_free_(ui, &cr->setters[j].value);
-                }
-                lnv_free(ui->alloc, cr->setters, (size_t)cr->setter_cap * sizeof(LnvUiCompiledSetter_),
-                         LNV_ALIGNOF(LnvUiCompiledSetter_));
-            }
-        }
+        for (i = 0u; i < ct->rule_count; ++i) lnv_uistyle_free_rule_(ui, &ct->rules[i]);
         lnv_free(ui->alloc, ct->rules, (size_t)ct->rule_cap * sizeof(LnvUiCompiledRule_),
                  LNV_ALIGNOF(LnvUiCompiledRule_));
     }
@@ -963,24 +974,109 @@ static LnvResult lnv_uistyle_parse_classes_(LnvUi *ui, const char *spec, uint32_
     return LNV_OK;
 }
 
-/* Frees a theme whose compilation failed while building rule `building`: that rule may already own class names
-   (interned references) and setters, so it is freed with the finished rules before it. */
-static void lnv_uistyle_free_compiling_(LnvUi *ui, LnvUiCompiledTheme_ *ct, uint32_t building)
+/* Is `io_value` a value for the property? A color is one for a brush. */
+static bool lnv_uistyle_fits_(const LnvUi *ui, const LnvUiPropEntry_ *pe, LnvValue *io_value)
 {
-    ct->rule_count = building + 1u;
-    lnv_uistyle_free_compiled_(ui, ct);
+    if (pe->type == LNV_VALUE_BRUSH && io_value->type == LNV_VALUE_COLOR) {
+        *io_value = lnv_theme_make_brush_(lnv_paint_solid(io_value->u.color));
+    }
+    return lnv_uival_validate_(ui, pe, io_value) == LNV_OK;
+}
+
+/* Makes the next rule of `ct` out of `sr`, which is one of `layer_th`, or one of the default rules of `cls`; none if nothing of it is
+ * of use. LNV_ERR_OUT_OF_MEMORY: `ct` is to be freed, with what the rule has already (interned class names, setters). */
+static LnvResult lnv_uistyle_compile_rule_(LnvUi *ui, LnvUiCompiledTheme_ *ct, const LnvTheme *theme, const LnvTheme *layer_th,
+                                           const LnvUiClassEntry_ *cls, const LnvThemeOwnedRule_ *sr)
+{
+    LnvUiCompiledRule_ *dr = &ct->rules[ct->rule_count];
+    uint32_t si;
+    size_t sbytes;
+
+    dr->class_slot = UINT32_MAX;
+    dr->of_class = cls != NULL;
+    if (cls != NULL) {
+        dr->class_slot = cls->slot;
+    } else if (sr->widget != NULL) {
+        const LnvUiClassEntry_ *of = lnv_uireg_class_by_name_(ui, sr->widget);
+        if (of == NULL) {
+            if (!layer_th->is_builtin) {
+                lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                              "style rule references unregistered widget '%s'; rule skipped", sr->widget);
+            }
+            return LNV_OK;
+        }
+        dr->class_slot = of->slot;
+    }
+    if (sr->setter_count == 0u) return LNV_OK;
+
+    ct->rule_count++;
+    if (sr->style_class != NULL &&
+        lnv_uistyle_parse_classes_(ui, sr->style_class, &dr->class_str_ids, &dr->class_str_count) != LNV_OK) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    dr->states = sr->states;
+    if (sr->states != 0u) dr->layer = LNV_SOURCE_STYLE_STATE;
+    else if (dr->class_str_count > 0u) dr->layer = LNV_SOURCE_STYLE_CLASS;
+    else dr->layer = LNV_SOURCE_STYLE_TYPE;
+
+    if (lnv_mul_overflow_size((size_t)sr->setter_count, sizeof(LnvUiCompiledSetter_), &sbytes)) return LNV_ERR_OUT_OF_MEMORY;
+    dr->setters = (LnvUiCompiledSetter_ *)lnv_alloc(ui->alloc, sbytes, LNV_ALIGNOF(LnvUiCompiledSetter_));
+    if (dr->setters == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(dr->setters, 0, sbytes);
+    dr->setter_cap = sr->setter_count;
+
+    for (si = 0u; si < sr->setter_count; ++si) {
+        const LnvThemeOwnedSetter_ *ss = &sr->setters[si];
+        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_name_(ui, ss->property);
+        const char *of = cls != NULL ? cls->name : "", *dot = cls != NULL ? "." : "";
+        LnvUiCompiledSetter_ *ds = &dr->setters[dr->setter_count];
+        LnvValue raw;
+        bool missing = false, fits = false;
+        if (pe == NULL) {
+            lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                          "style setter references unknown property '%s'; skipped", ss->property);
+            continue;
+        }
+        if (ss->token != NULL) {
+            missing = lnv_theme_token(theme, ss->token, &raw) != LNV_OK;
+            fits = !missing && lnv_uistyle_fits_(ui, pe, &raw);
+        }
+        if (!fits && (ss->token == NULL || ss->owned.val.type != LNV_VALUE_NONE)) {
+            raw = ss->owned.val;
+            missing = false;
+            fits = lnv_uistyle_fits_(ui, pe, &raw);
+        }
+        if (missing) {
+            lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                          "style setter for '%s%s%s' references missing token '%s'; skipped", of, dot, ss->property, ss->token);
+            continue;
+        }
+        if (!fits) {
+            lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                          "style setter for '%s%s%s' has mismatched/invalid value; skipped", of, dot, ss->property);
+            continue;
+        }
+        ds->prop_slot = pe->slot;
+        ds->prop_id = pe->id;
+        if (lnv_uival_copy_in_(ui, &raw, &ds->value) != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+        ds->transition_ns = ss->transition_ns;
+        ds->transition_easing = ss->transition_easing;
+        dr->setter_count++;
+    }
+    if (dr->setter_count == 0u) {
+        lnv_uistyle_free_rule_(ui, dr);
+        ct->rule_count--;
+    }
+    return LNV_OK;
 }
 
 static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const LnvTheme *theme)
 {
-    size_t i;
+    size_t i, rbytes = 0u;
     const LnvTheme *chain[LNV_THEME_MAX_BASE_DEPTH + 1u];
-    uint32_t chain_len = 0u;
+    uint32_t chain_len = 0u, total_rules = ui->default_rules, ri;
     const LnvTheme *cur = theme;
-    uint32_t total_rules = 0u;
     LnvUiCompiledTheme_ *ct;
-    uint32_t out_rule_idx = 0u;
-    int32_t ci;
 
     /* Check pointer-stable cache for exact (theme_id, registry_version). */
     for (i = 0u; i < ui->compiled_themes.count; ++i) {
@@ -1004,146 +1100,37 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
     ct->registry_version = ui->registry_version;
 
     if (total_rules > 0u) {
-        size_t rbytes;
-        if (lnv_mul_overflow_size((size_t)total_rules, sizeof(LnvUiCompiledRule_), &rbytes)) {
-            lnv_uistyle_free_compiled_(ui, ct);
-            return NULL;
-        }
+        if (lnv_mul_overflow_size((size_t)total_rules, sizeof(LnvUiCompiledRule_), &rbytes)) goto fail;
         ct->rules = (LnvUiCompiledRule_ *)lnv_alloc(ui->alloc, rbytes, LNV_ALIGNOF(LnvUiCompiledRule_));
-        if (ct->rules == NULL) {
-            lnv_uistyle_free_compiled_(ui, ct);
-            return NULL;
-        }
+        if (ct->rules == NULL) goto fail;
         memset(ct->rules, 0, rbytes);
         ct->rule_cap = total_rules;
-        ct->rule_count = 0u;
 
-        /* Walk oldest ancestor -> derived so derived rules appear later and win ties (RFC-0011 §8). */
-        for (ci = (int32_t)chain_len - 1; ci >= 0; --ci) {
-            const LnvTheme *layer_th = chain[ci];
-            uint32_t ri;
-            for (ri = 0u; ri < layer_th->rule_count; ++ri) {
-                const LnvThemeOwnedRule_ *sr = &layer_th->rules[ri];
-                LnvUiCompiledRule_ *dr = &ct->rules[out_rule_idx];
-                uint32_t si, valid_setters = 0u;
-
-                dr->class_slot = UINT32_MAX;
-                if (sr->widget != NULL) {
-                    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_name_(ui, sr->widget);
-                    if (cls == NULL) {
-                        if (!layer_th->is_builtin) {
-                            lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
-                                          "style rule references unregistered widget '%s'; rule skipped", sr->widget);
-                        }
-                        continue;
-                    }
-                    dr->class_slot = cls->slot;
-                }
-
-                if (sr->style_class != NULL) {
-                    if (lnv_uistyle_parse_classes_(ui, sr->style_class, &dr->class_str_ids, &dr->class_str_count) !=
-                        LNV_OK) {
-                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
-                        return NULL;
-                    }
-                }
-                dr->states = sr->states;
-                if (sr->states != 0u) dr->layer = LNV_SOURCE_STYLE_STATE;
-                else if (dr->class_str_count > 0u) dr->layer = LNV_SOURCE_STYLE_CLASS;
-                else dr->layer = LNV_SOURCE_STYLE_TYPE;
-
-                if (sr->setter_count > 0u) {
-                    size_t sbytes;
-                    if (lnv_mul_overflow_size((size_t)sr->setter_count, sizeof(LnvUiCompiledSetter_), &sbytes)) {
-                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
-                        return NULL;
-                    }
-                    dr->setters = (LnvUiCompiledSetter_ *)lnv_alloc(ui->alloc, sbytes, LNV_ALIGNOF(LnvUiCompiledSetter_));
-                    if (dr->setters == NULL) {
-                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
-                        return NULL;
-                    }
-                    memset(dr->setters, 0, sbytes);
-                    dr->setter_cap = sr->setter_count;
-                    dr->setter_count = 0u;
-
-                    for (si = 0u; si < sr->setter_count; ++si) {
-                        const LnvThemeOwnedSetter_ *ss = &sr->setters[si];
-                        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_name_(ui, ss->property);
-                        LnvValue raw;
-                        LnvUiCompiledSetter_ *ds;
-                        if (pe == NULL) {
-                            lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
-                                          "style setter references unknown property '%s'; skipped", ss->property);
-                            continue;
-                        }
-                        if (ss->token != NULL) {
-                            if (lnv_theme_token(theme, ss->token, &raw) != LNV_OK) {
-                                lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
-                                              "style setter for '%s' references missing token '%s'; skipped",
-                                              ss->property, ss->token);
-                                continue;
-                            }
-                        } else {
-                            raw = ss->owned.val;
-                        }
-                        if (pe->type == LNV_VALUE_BRUSH && raw.type == LNV_VALUE_COLOR) {
-                            raw = lnv_theme_make_brush_(lnv_paint_solid(raw.u.color));
-                        }
-                        if (lnv_uival_validate_(ui, pe, &raw) != LNV_OK) {
-                            lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
-                                          "style setter for '%s' has mismatched/invalid value; skipped", ss->property);
-                            continue;
-                        }
-                        ds = &dr->setters[valid_setters];
-                        ds->prop_slot = pe->slot;
-                        ds->prop_id = pe->id;
-                        if (lnv_uival_copy_in_(ui, &raw, &ds->value) != LNV_OK) {
-                            dr->setter_count = valid_setters;
-                            lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
-                            return NULL;
-                        }
-                        ds->transition_ns = ss->transition_ns;
-                        ds->transition_easing = ss->transition_easing;
-                        valid_setters++;
-                    }
-                    dr->setter_count = valid_setters;
-                    if (valid_setters == 0u) {
-                        lnv_free(ui->alloc, dr->setters, (size_t)dr->setter_cap * sizeof(LnvUiCompiledSetter_),
-                                 LNV_ALIGNOF(LnvUiCompiledSetter_));
-                        dr->setters = NULL;
-                        dr->setter_cap = 0u;
-                    }
-                }
-                if (dr->setter_count > 0u) {
-                    out_rule_idx++;
-                    ct->rule_count = out_rule_idx;
-                } else if (dr->class_str_ids != NULL) {
-                    uint32_t k;
-                    for (k = 0u; k < dr->class_str_count; ++k) {
-                        lnv_uival_str_release_(&ui->strings, dr->class_str_ids[k]);
-                    }
-                    lnv_free(ui->alloc, dr->class_str_ids, (size_t)dr->class_str_count * sizeof(uint32_t),
-                             LNV_ALIGNOF(uint32_t));
-                    dr->class_str_ids = NULL;
-                    dr->class_str_count = 0u;
-                }
+        /* First what the classes say themselves, a base before what is based on it: lnv_uistyle_get_or_build_set_ needs that order. */
+        for (i = 0u; ui->default_rules > 0u && i < ui->classes.count; ++i) {
+            const LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, i);
+            for (ri = 0u; c->default_rules != NULL && ri < c->default_rules->rule_count; ++ri) {
+                if (lnv_uistyle_compile_rule_(ui, ct, theme, theme, c, &c->default_rules->rules[ri]) != LNV_OK) goto fail;
             }
         }
-        ct->rule_count = out_rule_idx;
-        if (out_rule_idx == 0u) {
-            lnv_free(ui->alloc, ct->rules, (size_t)ct->rule_cap * sizeof(LnvUiCompiledRule_),
-                     LNV_ALIGNOF(LnvUiCompiledRule_));
+        /* Walk oldest ancestor -> derived so derived rules appear later and win ties (RFC-0011 §8). */
+        while (chain_len > 0u) {
+            const LnvTheme *layer_th = chain[--chain_len];
+            for (ri = 0u; ri < layer_th->rule_count; ++ri) {
+                if (lnv_uistyle_compile_rule_(ui, ct, theme, layer_th, NULL, &layer_th->rules[ri]) != LNV_OK) goto fail;
+            }
+        }
+        if (ct->rule_count == 0u) {
+            lnv_free(ui->alloc, ct->rules, rbytes, LNV_ALIGNOF(LnvUiCompiledRule_));
             ct->rules = NULL;
             ct->rule_cap = 0u;
         }
     }
 
-    if (lnv_vec_push(&ui->compiled_themes, &ct) != LNV_OK) {
-        lnv_uistyle_free_compiled_(ui, ct);
-        return NULL;
-    }
-    return ct;
+    if (lnv_vec_push(&ui->compiled_themes, &ct) == LNV_OK) return ct;
+fail:
+    lnv_uistyle_free_compiled_(ui, ct);
+    return NULL;
 }
 
 /* ==== Resolved Style-Set Cache Keyed by (theme, reg_ver, class, classes[], states) =========== */
@@ -1278,6 +1265,17 @@ static LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvTheme *
                 fresh.prop_id = cs->prop_id;
                 if (lnv_vec_push(&ui->style_scratch, &fresh) != LNV_OK) return NULL;
                 acc = LNV_VEC_AT(&ui->style_scratch, LnvUiStyleAccum_, ui->style_scratch.count - 1u);
+            }
+            /* What a class says itself comes first, and stays against a rule that is for more than this class: one for its base, or
+             * for any widget. Once there is a better one everything is as if the class had said nothing. */
+            if (cr->of_class) {
+                acc->of_class[layer_idx] = cr->class_slot + 1u;
+            } else if (acc->of_class[layer_idx] != 0u) {
+                if (cr->class_str_count == 0u &&
+                    (cr->class_slot == UINT32_MAX || !lnv_uireg_class_is_a_(ui, cr->class_slot, acc->of_class[layer_idx] - 1u))) {
+                    continue;
+                }
+                acc->of_class[layer_idx] = 0u;
             }
             acc->has_layer[layer_idx] = true;
             acc->win[layer_idx] = cs;

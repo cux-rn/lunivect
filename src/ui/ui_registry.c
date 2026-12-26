@@ -590,6 +590,8 @@ static void lnv_uireg_free_class_defaults_(LnvUi *ui, LnvUiClassEntry_ *c)
     }
     c->prop_default_count = 0u;
     c->prop_default_cap = 0u;
+    lnv_theme_release(c->default_rules);
+    c->default_rules = NULL;
 }
 
 static void lnv_uireg_free_class_events_(LnvUi *ui, LnvUiClassEntry_ *c)
@@ -949,23 +951,25 @@ static LnvResult lnv_uireg_refuse_(LnvUi *ui, LnvResult r, const char *cls, cons
     return lnv_ui_fail_(ui, r, "lnv_ui_register_widget: '%s': %s", cls, why);
 }
 
-static LnvResult lnv_uireg_refuse_default_(LnvUi *ui, LnvResult r, const char *cls, const LnvUiPropEntry_ *p, const LnvValue *v)
+/* `what`: which value of `p` it is. */
+static LnvResult lnv_uireg_refuse_value_(LnvUi *ui, LnvResult r, const char *cls, const char *what, const LnvUiPropEntry_ *p,
+                                         const LnvValue *v)
 {
     if (r == LNV_ERR_OUT_OF_MEMORY) return r;
     if (v->type != p->type) {
-        return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' has the type %u, not %u (LNV_VALUE_*)", p->name,
+        return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' has the type %u, not %u (LNV_VALUE_*)", what, p->name,
                                  (unsigned)v->type, (unsigned)p->type);
     }
     if (v->type == LNV_VALUE_INT32 || v->type == LNV_VALUE_FLOAT) {
-        return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' is %g, not within %g to %g", p->name,
+        return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' is %g, not within %g to %g", what, p->name,
                                  v->type == LNV_VALUE_FLOAT ? (double)v->u.f : (double)v->u.i, (double)p->min_value,
                                  (double)p->max_value);
     }
     if (v->type == LNV_VALUE_ENUM || v->type == LNV_VALUE_FLAGS) {
-        return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' is 0x%x, but there are only %u value_names", p->name,
+        return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' is 0x%x, but there are only %u value_names", what, p->name,
                                  (unsigned)v->u.bits, (unsigned)p->value_name_count);
     }
-    return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' is not a valid value", p->name);
+    return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' is not a valid value", what, p->name);
 }
 
 /* What nobody has filled in: 0 of its type, and no limits. */
@@ -1119,7 +1123,91 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
     return LNV_OK;
 }
 
-/* Says what is wrong with the description of an application, and fills in what lnv_uireg_add_class_ wants in `cls`. */
+/* The property as it will be when its class is registered. `filled` is room for the description without gaps. */
+static void lnv_uireg_describe_(const LnvPropertyDesc *pd, LnvPropertyDesc *filled, LnvUiPropEntry_ *out)
+{
+    *filled = *pd;
+    lnv_uireg_fill_in_(filled);
+    memset(out, 0, sizeof(*out));
+    out->id = lnv_uireg_lookup_map_(lnv_uireg_builtin_props_, sizeof(lnv_uireg_builtin_props_) / sizeof(lnv_uireg_builtin_props_[0]),
+                                    pd->name);
+    out->name = (char *)(uintptr_t)pd->name;
+    out->type = pd->type;
+    out->value_name_count = pd->value_name_count;
+    out->min_value = filled->min_value;
+    out->max_value = filled->max_value;
+}
+
+/* The default rules of the class (RFC-0043 §7). Whether a token is there depends on the theme, which nobody knows yet. */
+static LnvResult lnv_uireg_check_rules_(LnvUi *ui, const LnvWidgetClassDesc *desc, const LnvUiClassEntry_ *base, LnvUiClassEntry_ *cls)
+{
+    const char *name = desc->name;
+    uint32_t i, k;
+    LnvResult r;
+    if (desc->default_rule_count == 0u) return LNV_OK;
+    if (desc->default_rules == NULL) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "default_rules is NULL, but its count is not 0");
+    }
+    if (desc->default_rule_count > LNV_THEME_MAX_RULES) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_LIMIT_EXCEEDED, name, "%u default_rules, more than %u", (unsigned)desc->default_rule_count,
+                                 (unsigned)LNV_THEME_MAX_RULES);
+    }
+    for (i = 0u; i < desc->default_rule_count; ++i) {
+        const LnvStyleRule *rule = &desc->default_rules[i];
+        if (rule->widget != NULL && rule->widget[0] != '\0' && strcmp(rule->widget, name) != 0) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "default_rules[%u] is for '%s'; leave `widget` NULL: a class says "
+                                     "only how itself looks", (unsigned)i, rule->widget);
+        }
+        if (rule->setter_count > 0u && rule->setters == NULL) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "setters of default_rules[%u] is NULL, but its count is not 0",
+                                     (unsigned)i);
+        }
+        for (k = 0u; k < rule->setter_count; ++k) {
+            const LnvStyleSetter *s = &rule->setters[k];
+            const bool token = s->token != NULL && s->token[0] != '\0';
+            const LnvUiPropEntry_ *p;
+            LnvUiPropEntry_ made;
+            LnvPropertyDesc filled;
+            LnvValue v = s->value;
+            uint32_t j = 0u;
+            if (s->property == NULL || s->property[0] == '\0') {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "setters[%u] of default_rules[%u] has no property",
+                                         (unsigned)k, (unsigned)i);
+            }
+            while (j < desc->property_count && strcmp(desc->properties[j].name, s->property) != 0) ++j;
+            p = lnv_uireg_prop_by_name_(ui, s->property);
+            if (p == NULL && j < desc->property_count) {
+                lnv_uireg_describe_(&desc->properties[j], &filled, &made);
+                p = &made;
+            } else if (p != NULL && j == desc->property_count && (p->flags & LNV_PROP_INHERITS) == 0u &&
+                       !lnv_uireg_class_has_prop_(ui, base->slot, p->id)) {
+                p = NULL;
+            }
+            if (p == NULL) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "default_rules[%u] sets '%s', which is no property of this "
+                                         "class", (unsigned)i, s->property);
+            }
+            if (!token && v.type == LNV_VALUE_NONE) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "default_rules[%u] has neither a token nor a value for '%s'",
+                                         (unsigned)i, s->property);
+            }
+            if (v.type != LNV_VALUE_NONE && !(v.type == LNV_VALUE_COLOR && p->type == LNV_VALUE_BRUSH)) {
+                r = lnv_uival_validate_(ui, p, &v);
+                if (r != LNV_OK) return lnv_uireg_refuse_value_(ui, r, name, "value in default_rules", p, &v);
+            }
+            if (s->transition_ns < 0 || (s->transition_ns > 0 && lnv_ease_validate(&s->transition_easing) != LNV_OK)) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "transition of '%s' in default_rules[%u] is not valid",
+                                         s->property, (unsigned)i);
+            }
+        }
+    }
+    r = lnv_theme_create_rules_(ui->ctx, desc->default_rules, desc->default_rule_count, &cls->default_rules);
+    if (r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY) return r;
+    return lnv_uireg_refuse_(ui, r, name, "default_rules: %s", lnv_context_last_error(ui->ctx)); /* a style_class that is none */
+}
+
+/* Says what is wrong with the description of an application, and fills in what lnv_uireg_add_class_ wants in `cls`. After an error
+ * nothing of `cls` is to be freed. */
 static LnvResult lnv_uireg_check_(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvUiClassEntry_ *cls)
 {
     const LnvUiClassEntry_ *base;
@@ -1158,10 +1246,6 @@ static LnvResult lnv_uireg_check_(LnvUi *ui, const LnvWidgetClassDesc *desc, Lnv
     }
     if (LNV_DESC_HAS(desc, LnvWidgetClassDesc, flags) && (desc->flags & ~LNV_WIDGET_CLASS_EXTENDS_BASE) != 0u) {
         return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "unknown bits in flags, which is 0x%x", (unsigned)desc->flags);
-    }
-    if (LNV_DESC_HAS(desc, LnvWidgetClassDesc, default_rule_count) &&
-        (desc->default_rules != NULL || desc->default_rule_count != 0u)) {
-        return lnv_uireg_refuse_(ui, LNV_ERR_NOT_IMPLEMENTED, name, "default_rules is not implemented yet");
     }
     if (lnv_uireg_class_by_name_(ui, name) != NULL) {
         return lnv_uireg_refuse_(ui, LNV_ERR_ALREADY_EXISTS, name, "a class of this name is registered already");
@@ -1231,22 +1315,13 @@ static LnvResult lnv_uireg_check_(LnvUi *ui, const LnvWidgetClassDesc *desc, Lnv
         }
         if (prev == NULL) {
             lnv_uireg_check_name_(ui, name, pd->name);
-            filled = *pd;
-            lnv_uireg_fill_in_(&filled);
+            lnv_uireg_describe_(pd, &filled, &made);
             pd = &filled;
-            memset(&made, 0, sizeof(made));
-            made.id = lnv_uireg_lookup_map_(lnv_uireg_builtin_props_, sizeof(lnv_uireg_builtin_props_) / sizeof(lnv_uireg_builtin_props_[0]),
-                                            pd->name);
-            made.name = (char *)(uintptr_t)pd->name;
-            made.type = pd->type;
-            made.value_name_count = pd->value_name_count;
-            made.min_value = pd->min_value;
-            made.max_value = pd->max_value;
             prev = &made;
         }
         if (pd->default_value.type != LNV_VALUE_NONE) {
             r = lnv_uival_validate_(ui, prev, &pd->default_value);
-            if (r != LNV_OK) return lnv_uireg_refuse_default_(ui, r, name, prev, &pd->default_value);
+            if (r != LNV_OK) return lnv_uireg_refuse_value_(ui, r, name, "default", prev, &pd->default_value);
         }
     }
 
@@ -1264,6 +1339,7 @@ static LnvResult lnv_uireg_check_(LnvUi *ui, const LnvWidgetClassDesc *desc, Lnv
         if (prev == NULL) lnv_uireg_check_name_(ui, name, ed->name);
     }
     r = lnv_uireg_extend_(ui, desc, base, cls);
+    if (r == LNV_OK && LNV_DESC_HAS(desc, LnvWidgetClassDesc, default_rule_count)) r = lnv_uireg_check_rules_(ui, desc, base, cls);
     if (r != LNV_OK) return r;
     cls->user = LNV_DESC_HAS(desc, LnvWidgetClassDesc, user) ? desc->user : NULL;
     lnv_uireg_check_name_(ui, name, name);
@@ -1308,6 +1384,7 @@ LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvW
     r = lnv_uireg_add_class_(ui, &d, desc->callbacks, &cls, &mark, lnv_uireg_fill_in_);
     if (r != LNV_OK) return r;
     ui->custom_widget_count++;
+    if (cls.default_rules != NULL) ui->default_rules += desc->default_rule_count;
     if (out_widget != NULL) *out_widget = cls.id;
     return LNV_OK;
 }
