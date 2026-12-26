@@ -1746,6 +1746,38 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
     return res;
 }
 
+/* Decodes up to the first picture that is not before `target_ns`, or the last one there is, and has that ready. */
+static LnvResult win_mf_decode_to_(LnvMediaVideoDecoder *dec, int64_t target_ns, int64_t *out_actual_ns)
+{
+    WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
+    LnvMediaVideoFrame *last = NULL;
+    for (;;) {
+        LnvMediaVideoFrame *f = NULL;
+        LnvResult r = win_mf_read_frame_(dec, &f);
+        if (r != LNV_OK) {
+            if (last != NULL) lnv_media_video_frame_release(last);
+            return r;
+        }
+        if (f == NULL) {
+            im->pending_frame = last;
+            if (out_actual_ns != NULL) *out_actual_ns = (last != NULL) ? last->info.pts_ns : target_ns;
+            return LNV_OK;
+        }
+        if (f->info.pts_ns >= target_ns - LNV_MFV_ROUNDING_NS) {
+            if (last != NULL) lnv_media_video_frame_release(last);
+            im->pending_frame = f;
+            if (out_actual_ns != NULL) *out_actual_ns = f->info.pts_ns;
+            return LNV_OK;
+        }
+        if (last != NULL) lnv_media_video_frame_release(last);
+        last = f;
+        if (lnv_vid_gives_up_(dec)) {
+            lnv_media_video_frame_release(last);
+            return LNV_ERR_CANCELLED;
+        }
+    }
+}
+
 static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvMediaSeekMode mode,
                               int64_t *out_actual_ns)
 {
@@ -1774,49 +1806,20 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
     im->placed = false;
     res = win_mf_ask_(dec, NULL);
     win_vcom_leave_(&com);
-    if (res != LNV_OK && res != LNV_ERR_CANCELLED) { /* the next reader goes on where the last one was */
+
+    if (res == LNV_OK && mode == LNV_MEDIA_SEEK_FAST && !im->cut) {
+        if (out_actual_ns != NULL) *out_actual_ns = key_ns;
+    } else if (res == LNV_OK) { /* a fast one that begins with an earlier picture goes on from there */
+        res = win_mf_decode_to_(dec, mode == LNV_MEDIA_SEEK_FAST ? key_ns : target_ns, out_actual_ns);
+    }
+    if (res != LNV_OK && res != LNV_ERR_CANCELLED) { /* the next picture is the one that would have come without the jump */
         im->place = before;
+        im->placed = false;
         im->pending_frame = pending;
         return res;
     }
     lnv_media_video_frame_release(pending);
-    if (res != LNV_OK) return res;
-
-    if (mode == LNV_MEDIA_SEEK_FAST && !im->cut) {
-        if (out_actual_ns != NULL) *out_actual_ns = key_ns;
-        return LNV_OK;
-    }
-    if (mode == LNV_MEDIA_SEEK_FAST) target_ns = key_ns; /* it begins with an earlier picture: go on from there */
-
-    /* EXACT seek: decode & discard until pts >= target_ns. */
-    {
-        LnvMediaVideoFrame *last = NULL;
-        for (;;) {
-            LnvMediaVideoFrame *f = NULL;
-            LnvResult r = win_mf_read_frame_(dec, &f);
-            if (r != LNV_OK) {
-                if (last != NULL) lnv_media_video_frame_release(last);
-                return r;
-            }
-            if (f == NULL) {
-                im->pending_frame = last;
-                if (out_actual_ns != NULL) *out_actual_ns = (last != NULL) ? last->info.pts_ns : target_ns;
-                return LNV_OK;
-            }
-            if (f->info.pts_ns >= target_ns - LNV_MFV_ROUNDING_NS) {
-                if (last != NULL) lnv_media_video_frame_release(last);
-                im->pending_frame = f;
-                if (out_actual_ns != NULL) *out_actual_ns = f->info.pts_ns;
-                return LNV_OK;
-            }
-            if (last != NULL) lnv_media_video_frame_release(last);
-            last = f;
-            if (lnv_vid_gives_up_(dec)) {
-                lnv_media_video_frame_release(last);
-                return LNV_ERR_CANCELLED;
-            }
-        }
-    }
+    return res;
 }
 
 static void win_mf_destroy_(LnvMediaVideoDecoder *dec)
