@@ -1,6 +1,6 @@
 # RFC-0029 · 视觉效果、材质与动效补齐
 
-- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1、2 部分的精确 API 见 §3.2.1、§3.2.2，`T6-FX-05` 第 1 部分见 §4.1、§4.2，2026-12-22 由 Claude 审定；`T6-FX-04a` 见 §3.4，2026-12-24**；`T6-FX-06` 见 §5.0–5.4，2026-12-27 起草，待审定）
+- **状态**：Accepted（范围与架构，2026-12-21，Claude，PR #378；Rev 2 / `T6-FX-01` 已于 PR #382 定案并由 PR #386 合入；`T6-FX-02` 由 PR #392 定案；**`T6-FX-03` 第 1、2 部分的精确 API 见 §3.2.1、§3.2.2，`T6-FX-05` 第 1 部分见 §4.1、§4.2，2026-12-22 由 Claude 审定；`T6-FX-04a` 见 §3.4，2026-12-24**；`T6-FX-06` 见 §5.0–5.4，2026-12-27 审定）
 - **任务**：`T6-RFC-03`（Rev 2 / `T6-FX-01` 已合入；`T6-FX-02` 精确 API 文档 PR）
 - **起草**：Neon（2026-12-21）
 - **审定**：Claude（2026-12-21，开放问题 `OQ-1`–`OQ-8` 定案见 §11，Rev 2 / `T6-FX-01` 已定案；`T6-FX-02` 精确 API 待审）
@@ -1062,7 +1062,7 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glas
 
 ## 5. 混合模式、合成运算、描边、渐变与文字效果
 
-### 5.0 `T6-FX-06` 总则（2026-12-27 Claude 起草，待审定）
+### 5.0 `T6-FX-06` 总则（2026-12-27 审定）
 
 §5.1–5.4 是精确 C API，全部新符号标 `@stability experimental`，在 `render2d.h`；`LnvPaint`、`LnvStroke`、`LnvCanvasLayer` 的布局不变。
 
@@ -1073,6 +1073,8 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glas
 3. **坐标**是当前变换里的 DIP。整数倍以外的缩放下，矩形类按已有函数的规则对齐像素；转过或斜切的不对齐。
 4. **设备丢失**后，着色器、管线和缓存的几何随 Render2D 的其他资源重建。
 5. 从右到左不镜像这一层：虚线的方向、四边的左右都是几何上的。
+
+**次序**：描边、填充、混合、渐隐的 Render2D 部分、四边边框。控件的 `edgeFade` 属性和 `lnv_scroll_area_push_view` 最后做，等 `ScrollArea` 的其他改动合并。每做完一项量一次 `hello-ui` 和 `hello-quad` 的大小。
 
 **不做**：端点装饰（箭头、圆点）和极光、噪点预设留给应用；控件的四边边框属性、`KHR_blend_operation_advanced` 和 framebuffer fetch 快路径放到 1.0 之后。快路径只会改变速度：各后端的结果以重放加着色器为准。
 
@@ -1090,9 +1092,10 @@ LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glas
 - 参考算法独立编写，逐像素比较：虚线、修剪对照 `lnv_path_stroke_to_outline` 展开的轮廓做超采样；混合对照 W3C 与 PDF 的公式，颜色和透明度各一组；图案、渐变、网格、边框、渐隐各有一个 CPU 参考。
 - 极端输入：一条线上一亿段虚线、周期接近 0、坐标很大、变换退化、每次分配失败一遍。
 - 随机画布程序（描边、填充、混合、图层、裁剪组合）在 ASan、UBSan、D3D 与 Vulkan 验证层下没有报告。
+- 修剪从 0 到 1 的最后一帧与不修剪的逐像素相同；`trim_offset`、`dash_offset` 加上几万个整圈，画面不变。
 - 没有调用这些函数的帧，GPU 命令和改动前相同（OQ-1）；链接检查确认没有用到的着色器不在程序里。
 
-### 5.1 完整混合模式：精确 C API（#11, #39）
+### 5.1 完整混合模式：精确 C API（#11, #39，2026-12-27 审定）
 
 ```c
 /* More values of LnvCanvasBlend, for lnv_canvas_push_blend_layer only. Cb, Cs: the colours of what is behind and of the layer,
@@ -1156,7 +1159,7 @@ LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer
 
 **实现**：`lnv_canvas_push_blend_layer` 把着色器登记到 `LnvRender2D`，并在栈条目里记下弹栈用的函数指针。弹栈时用 §4.2 的重放取得背后的像素，一个着色器（`render2d_blend.hlsl`）按模式编号计算。4–25 直接输出 `Cs'`，用普通叠加画一次。26–35 先擦掉 `c·(1 - Fb)`，再加上 `c·Fa·αs·Cs`，`c` 是覆盖率；`Fa` 与背景无关的不重放。
 
-### 5.2 描边与四边边框：精确 C API（#12, #58）
+### 5.2 描边与四边边框：精确 C API（#12, #58，2026-12-27 审定）
 
 ```c
 /* ---- Shapes: what lnv_canvas_stroke_shape and lnv_canvas_fill_shape draw ---- */
@@ -1201,15 +1204,17 @@ LNV_INLINE LnvCanvasShape lnv_canvas_shape_path(const LnvPathData *path);   /* L
 typedef struct LnvCanvasStroke {
     uint32_t size;                   /* = sizeof(LnvCanvasStroke) */
     uint32_t flags;                  /* LNV_CANVAS_STROKE_* */
-    LnvStroke stroke;                /* width, align, cap, join, miter_limit */
+    LnvStroke stroke;                /* width, align, cap, join, miter_limit. INSIDE and OUTSIDE: closed shapes that have a
+                                      * rectangle only; LNV_ERR_UNSUPPORTED for the others */
     const float *dashes;             /* DIP, >= 0: on, off, on, ...; an odd count is used twice; all 0 = solid. Copied */
     uint32_t dash_count;             /* 0..LNV_CANVAS_MAX_DASHES; 0 = solid */
     float dash_offset;               /* DIP: where in the pattern the shape begins; grows = the dashes move back */
-    float trim_start, trim_end;      /* 0..1, clamped: the part of the length that is drawn; start >= end = nothing */
+    float trim_start, trim_end;      /* 0..1, clamped: the part of the length that is drawn; start >= end = nothing; 0 and 1 =
+                                      * the same pixels as without trimming */
     float trim_offset;               /* moves that part along the shape; 1 = once around */
 } LnvCanvasStroke;
 
-LNV_INLINE LnvCanvasStroke lnv_canvas_stroke(float width);   /* centered, butt, miter, no dashes, trim 0..1 */
+LNV_INLINE LnvCanvasStroke lnv_canvas_stroke_default(float width);   /* centered, butt, miter, no dashes, trim 0..1 */
 
 /**
  * Stroke a shape: dashed, trimmed, and with every LnvCanvasPaint. A solid stroke with a paint that LnvPaint has draws the same
@@ -1231,7 +1236,7 @@ typedef struct LnvCanvasBorder {
     LnvColor8 left, top, right, bottom;
 } LnvCanvasBorder;
 
-LNV_INLINE LnvCanvasBorder lnv_canvas_border(LnvRect rect, LnvInsets widths, LnvColor8 color);
+LNV_INLINE LnvCanvasBorder lnv_canvas_border_default(LnvRect rect, LnvInsets widths, LnvColor8 color);
 
 /** Two sides meet along the line from the outer to the inner corner. @return void (errors recorded on canvas).
  * @ownership Borrows `border` for the call. @thread owner thread @stability experimental */
@@ -1241,8 +1246,8 @@ LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *bo
 1. **一个函数，形状作参数**，代替每种图元一个 `_ext`：否则描边七个、填充四个，共十一个新函数。
 2. **虚线**的含义与 SVG、`path_ops.h` 相同。起点：矩形和圆角矩形在上边的左端（圆角矩形在左上圆角之后），椭圆在 +x 方向，都是顺时针；圆弧从 `start_angle` 沿 `sweep_angle`。路径的每个轮廓各自从头开始。
 3. **蚂蚁线**：每帧改变 `dash_offset`。闭合形状加 `FIT_DASHES`，起点处就没有接缝：把虚线整体缩放，使周期数成为最接近的整数，至少一个。
-4. **修剪**按整个形状的总长度计算，多个轮廓一个接一个画出来。`trim_offset` 取小数部分，超过终点的部分从起点接着画；闭合轮廓在那里是连着的，没有端点。虚线的位置从轮廓的起点算，不随修剪移动。剪出来的两端用 `cap`。
-5. **对齐**与已有函数相同：矩形、圆角矩形、椭圆支持内、中、外，其他形状总是居中。内、外对齐是把线移动半个宽度，长度按移动后的线计算，所以圆点是完整的。
+4. **修剪**按整个形状的总长度计算，多个轮廓一个接一个画出来。`trim_offset` 取小数部分，超过终点的部分从起点接着画；闭合轮廓在那里是连着的，没有端点。虚线的位置从轮廓的起点算，不随修剪移动。剪出来的两端用 `cap`。起点 0、终点 1 时走不修剪的路径，不管 `trim_offset` 是多少，所以动画的最后一帧和不修剪的逐像素相同。`trim_offset` 和 `dash_offset` 先用双精度取余数再交给着色器，转了几万圈也不抖。
+5. **对齐**与已有函数相同：矩形、圆角矩形、椭圆支持内、中、外。圆弧、直线、折线和路径只能居中：要求内、外时记录 `LNV_ERR_UNSUPPORTED`，错误文字指到 `lnv_path_stroke_to_outline`，它能先算出轮廓再填充。已有的 `lnv_canvas_stroke_*` 仍然忽略这种对齐，头文件的 `LnvStrokeAlign` 写明这一点。矩形的角总是尖的，和 `lnv_canvas_stroke_rect` 相同，`join` 不起作用。内、外对齐是把线移动半个宽度，长度按移动后的线计算，所以圆点是完整的。
 6. **密得看不清的虚线**：一个周期小于两个像素时逐渐变成均匀的平均浓度，不会闪烁，也不随段数变慢。
 7. **精度**：直线、折线、矩形、圆角矩形、圆和圆弧是精确的（每个分量 ±2）。曲线先展平，虚线在曲线上是近似的：弯曲半径不小于两倍线宽时，`BUTT` 和 `ROUND` 端点边上的像素，覆盖率最多差约 0.36（起草时的 Python 原型与精细展平的曲线比较，不是实现的结果；实现后由测试写定）；弯得更急时差别更大，弯曲半径小于线宽时能看出来。`SQUARE` 端点在曲线上沿曲线延伸，不沿切线。形状与自己相交处，半透明的线会叠两次，和已有的描边一样；弯曲半径接近半个线宽时，拐弯内侧也会这样。
 8. **边框**：宽度按像素对齐，不为 0 的至少一个像素。相邻两边颜色相同时没有缝。相对两边的宽度之和超过矩形时按比例缩小；圆角的缩小规则与圆角矩形相同。
@@ -1254,7 +1259,7 @@ LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *bo
 - 虚线、修剪和画笔的参数放在 16 KB 的样式表（uniform）里，实例只存编号；样式相同的线合成一次绘制。
 - 不少于 256 段的折线和路径，把实例缓存到 GPU 缓冲区，键是点、变换和线型。只有偏移、修剪、颜色变化时，只更新样式表。缓存最多 8 MB，8 帧不用就释放；放不下时照常每帧写入。
 
-### 5.3 填充：精确 C API（#13, #52）
+### 5.3 填充：精确 C API（#13, #52，2026-12-27 审定）
 
 ```c
 #define LNV_PAINT_DIAMOND_GRADIENT 4u      /* LnvCanvasPaint only: |x| + |y| = radius around p0; `angle` turns it */
@@ -1275,7 +1280,7 @@ typedef struct LnvCanvasPaint {
     LnvCanvasSampling sampling;
 } LnvCanvasPaint;
 
-LNV_INLINE LnvCanvasPaint lnv_canvas_paint(LnvPaint paint);          /* identity transform */
+LNV_INLINE LnvCanvasPaint lnv_canvas_paint_from(LnvPaint paint);          /* identity transform */
 LNV_INLINE LnvCanvasPaint lnv_canvas_paint_solid(LnvColor8 color);
 LNV_INLINE LnvCanvasPaint lnv_canvas_paint_pattern(LnvRender2DImage image);   /* repeats, linear */
 LNV_INLINE LnvCanvasPaint lnv_canvas_paint_diamond(LnvVec2 center, float radius, const LnvGradientStop *stops,
@@ -1297,8 +1302,8 @@ typedef struct LnvCanvasMeshGradient {
     const LnvColor8 *colors;         /* columns * rows. Copied */
 } LnvCanvasMeshGradient;
 
-LNV_INLINE LnvCanvasMeshGradient lnv_canvas_mesh_gradient(LnvRect rect, uint32_t columns, uint32_t rows,
-                                                          const LnvColor8 *colors);
+LNV_INLINE LnvCanvasMeshGradient lnv_canvas_mesh_gradient_default(LnvRect rect, uint32_t columns, uint32_t rows,
+                                                                  const LnvColor8 *colors);
 
 /** Draw a smooth surface through coloured points. For another outline push a clip. @return void (errors recorded on canvas).
  * @ownership Borrows its arguments for the call. @thread owner thread @stability experimental */
@@ -1313,7 +1318,7 @@ LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMes
 
 **实现**：`render2d_fill.hlsl` 处理形状与图案、菱形、抖动，用现有的实例和路径网格；`render2d_mesh.hlsl` 每格一个实例，在顶点着色器里求曲面，在像素着色器里求颜色。只需要已有画笔、又写了 `NO_DITHER` 或是纯色时，直接转给已有的函数。
 
-### 5.4 渐隐边缘：精确 C API（#15）
+### 5.4 渐隐边缘：精确 C API（#15，2026-12-27 审定）
 
 ```c
 /**
