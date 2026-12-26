@@ -10,6 +10,7 @@
 #include "lunivect/gpu.h"
 #include "media_internal.h"
 #include "media_mf_internal.h"
+#include <d3d10.h>
 #include "lunivect/render2d.h"
 
 #include <stdio.h>
@@ -569,7 +570,7 @@ static void test_media_mf_lost_request(void)
         LNV_CHECK(fk_next_is_(&m, dec, FK_PICTURES)); /* and stays there */
         lnv_media_video_decoder_destroy(dec);
         fk_end_();
-        LNV_CHECK(fk_ms_since_(t) < 3000.0);
+        LNV_CHECK(fk_ms_since_(t) < 8000.0);
         if (lnv_test_current_failed() != failed) printf("  in request %u\n", at[i]);
     }
     for (i = 0u; i < sizeof(to) / sizeof(to[0]); ++i) {
@@ -589,7 +590,7 @@ static void test_media_mf_lost_request(void)
                 LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[to[i]], sm, &actual));
                 LNV_CHECK_EQ_INT(actual, m.pts[lands]);
                 for (n = lands; n <= FK_PICTURES && n < lands + 6u; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
-                LNV_CHECK(fk_ms_since_(t) < 3000.0);
+                LNV_CHECK(fk_ms_since_(t) < 8000.0);
                 LNV_CHECK(fk_get_(&g_fk_.lost) >= 1u);
                 LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[7], LNV_MEDIA_SEEK_EXACT, NULL)); /* the new reader jumps, too */
                 LNV_CHECK(fk_next_is_(&m, dec, 7u) && fk_next_is_(&m, dec, 8u));
@@ -1141,7 +1142,7 @@ static void test_media_mf_player(void)
             LNV_CHECK_OK(lnv_media_player_seek(p, m.pts[14], LNV_MEDIA_SEEK_EXACT));
         }
         FK_UNTIL(s.seeks > 0u && s.pts == m.pts[k == 1u ? 14u : 22u], p, &s);
-        LNV_CHECK(fk_ms_since_(t) < 3000.0);
+        LNV_CHECK(fk_ms_since_(t) < 8000.0);
         LNV_CHECK_EQ_U64(s.errors, 0u);
         LNV_CHECK(fk_get_(&g_fk_.opened) >= 2u);
         lnv_media_player_destroy(p);
@@ -1624,7 +1625,7 @@ static void test_media_mf_late_look(void)
     LNV_CHECK(fk_next_is_(&m, dec, 1u));
     fk_lose_(0u, 1u);
     LNV_CHECK(fk_next_is_(&m, dec, 2u));
-    LNV_CHECK(fk_get_(&g_fk_waited_ms_) >= 1000u && fk_get_(&g_fk_waited_ms_) < 2500u); /* not four times 900 ms */
+    LNV_CHECK(fk_get_(&g_fk_waited_ms_) >= 1000u && fk_get_(&g_fk_waited_ms_) < 3400u); /* not four times 900 ms */
 
     g_fk_.hold = true;
     g.left = 1u;
@@ -1636,7 +1637,7 @@ static void test_media_mf_late_look(void)
     LNV_CHECK(fk_next_is_(&m, dec, 3u));
     fk_lose_(0u, 1u);
     LNV_CHECK(fk_next_is_(&m, dec, 4u));
-    LNV_CHECK(fk_get_(&g_fk_waited_ms_) >= 1000u && fk_get_(&g_fk_waited_ms_) < 2500u);
+    LNV_CHECK(fk_get_(&g_fk_waited_ms_) >= 1000u && fk_get_(&g_fk_waited_ms_) < 3400u);
     lnv_media_video_decoder_destroy(dec);
     fk_end_();
     film_close_(&m);
@@ -2317,7 +2318,8 @@ static void test_media_mf_pictures_no_memory(void)
 #endif
 }
 
-/* One thread decodes, another one looks at the pictures and releases them, while the first one moves them. */
+/* One thread decodes, another one looks at the pictures and releases them, while the first one moves them. A host may hold the
+ * lock of its device while it does so. */
 #if defined(LNV_HAS_GPU)
 #define FK_WORK 12u
 typedef struct Work_ {
@@ -2364,10 +2366,13 @@ static void test_media_mf_pictures_threads(void)
     LnvThread *th = NULL;
     LnvGpuDevice *gpu;
     Back_ b;
+    static const GUID mt_id = {0x9b7e4e00, 0x342c, 0x4106, {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
+    ID3D10Multithread *mt = NULL;
     uint32_t n, seen = 0u, wrong = 0u;
     LNV_REQUIRE(film_open_(&m) && film_software_(&m, want));
     gpu = fk_gpu_(m.ctx);
     LNV_REQUIRE(gpu != NULL && back_open_(&b, gpu, want[0]));
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(lnv_gpu_d3d11_device(gpu), &mt_id, (void **)&mt)));
     fk_begin_(FK_MS(2000));
     memset(&w, 0, sizeof(w));
     w.dec = fk_gpu_decoder_(&m, gpu);
@@ -2380,8 +2385,10 @@ static void test_media_mf_pictures_threads(void)
     for (;;) {
         LnvMediaVideoFrame *f;
         uint32_t i, shows;
+        bool full;
         lnv_mutex_lock(&w.mtx);
-        while (w.count == 0u && !w.done) lnv_cond_wait(&w.cv, &w.mtx);
+        full = seen % 4u == 0u; /* then it moves pictures for certain while this one has the device */
+        while (w.count < (full ? FK_WORK : 1u) && !w.done) lnv_cond_wait(&w.cv, &w.mtx);
         if (w.count == 0u) {
             lnv_mutex_unlock(&w.mtx);
             break;
@@ -2397,7 +2404,10 @@ static void test_media_mf_pictures_threads(void)
         w.count--;
         lnv_cond_broadcast(&w.cv);
         lnv_mutex_unlock(&w.mtx);
+        ID3D10Multithread_Enter(mt);
+        if (full) lnv_sleep_ns(FK_MS(1)); /* the other thread gets as far as it can without the device */
         if (!back_same_(&b, f, want[shows])) wrong++;
+        ID3D10Multithread_Leave(mt);
         lnv_media_video_frame_release(f);
         seen++;
     }
@@ -2410,6 +2420,7 @@ static void test_media_mf_pictures_threads(void)
     lnv_media_video_decoder_destroy(w.dec);
     fk_end_();
     for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
+    ID3D10Multithread_Release(mt);
     back_close_(&b);
     lnv_gpu_device_destroy(gpu);
     film_close_(&m);

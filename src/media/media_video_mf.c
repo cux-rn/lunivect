@@ -822,7 +822,9 @@ typedef struct MfvPlaces_ {
     LnvAtomicU32             refcount;
     const LnvAllocator      *alloc;
     PFN_V_Texture_           p_texture;
-    LnvMutex                 mtx;   /* for what follows and for all of the surfaces: pictures are released on any thread */
+    /* For what follows and for all of the surfaces: pictures are released on any thread. Nothing of the system is called with
+     * it, only references are taken: a host may use the lock of the device around calls to us. */
+    LnvMutex                 mtx;
     struct WinMfGpuSurface_ *first; /* the pictures that are in a place of the decoder, the oldest one first */
     struct WinMfGpuSurface_ *last;
     uint32_t                 count;
@@ -873,31 +875,46 @@ static void mfv_places_add_locked_(MfvPlaces_ *h, WinMfGpuSurface_ *s)
     h->count++;
 }
 
-/* The place is free after this. */
-static void mfv_places_leave_locked_(MfvPlaces_ *h, WinMfGpuSurface_ *s)
+/* The place is free as soon as the caller releases the sample. */
+static IMFSample *mfv_places_leave_locked_(MfvPlaces_ *h, WinMfGpuSurface_ *s)
 {
+    IMFSample *sample = s->sample;
     if (s->prev != NULL) s->prev->next = s->next;
     else h->first = s->next;
     if (s->next != NULL) s->next->prev = s->prev;
     else h->last = s->prev;
     s->prev = s->next = NULL;
     h->count--;
-    IMFSample_Release(s->sample);
     s->sample = NULL;
+    return sample;
+}
+
+/* `tex` is an own texture that no picture uses any more. */
+static void mfv_places_spare_(MfvPlaces_ *h, ID3D11Texture2D *tex)
+{
+    lnv_mutex_lock(&h->mtx);
+    if (h->spares < LNV_MFV_SPARES) {
+        h->spare[h->spares++] = tex;
+        tex = NULL;
+    }
+    lnv_mutex_unlock(&h->mtx);
+    if (tex != NULL) ID3D11Texture2D_Release(tex);
 }
 
 /* A texture for one picture like that in `like`. */
-static ID3D11Texture2D *mfv_places_texture_locked_(MfvPlaces_ *h, ID3D11Device *device, ID3D11Texture2D *like)
+static ID3D11Texture2D *mfv_places_texture_(MfvPlaces_ *h, ID3D11Device *device, ID3D11Texture2D *like)
 {
     D3D11_TEXTURE2D_DESC want, td;
-    ID3D11Texture2D *tex = NULL;
+    ID3D11Texture2D *tex;
     ID3D11Texture2D_GetDesc(like, &want);
-    while (h->spares > 0u) {
-        tex = h->spare[--h->spares];
+    for (;;) {
+        lnv_mutex_lock(&h->mtx);
+        tex = h->spares > 0u ? h->spare[--h->spares] : NULL;
+        lnv_mutex_unlock(&h->mtx);
+        if (tex == NULL) break;
         ID3D11Texture2D_GetDesc(tex, &td);
         if (td.Width == want.Width && td.Height == want.Height && td.Format == want.Format) return tex;
         ID3D11Texture2D_Release(tex);
-        tex = NULL;
     }
     memset(&td, 0, sizeof(td));
     td.Width = want.Width;
@@ -912,30 +929,54 @@ static ID3D11Texture2D *mfv_places_texture_locked_(MfvPlaces_ *h, ID3D11Device *
 }
 
 /* Copies the oldest pictures until only `stay` of them are in places of the decoder. False: there is no memory for that.
- * This is on the thread that decodes, while the owner of the device may draw. Its context is protected for that, or there would
- * be no decoding on the GPU (win_d3d11_is_mt_protected_), and a copy changes nothing that is set for drawing. */
+ * This is on the thread that decodes, which alone adds pictures, while the owner of the device may draw. Its context is
+ * protected for that, or there would be no decoding on the GPU (win_d3d11_is_mt_protected_), and a copy changes nothing that
+ * is set for drawing. */
 static bool mfv_places_clear_(MfvPlaces_ *h, ID3D11Device *device, uint32_t stay)
 {
     ID3D11DeviceContext *dctx = NULL;
     bool ok = true;
-    lnv_mutex_lock(&h->mtx);
-    while (h->count > stay) {
-        WinMfGpuSurface_ *s = h->first;
-        ID3D11Texture2D *own = mfv_places_texture_locked_(h, device, s->tex);
-        if (own == NULL) {
-            ok = false;
-            break;
+    while (ok) {
+        WinMfGpuSurface_ *s, *at;
+        ID3D11Texture2D *tex = NULL, *own;
+        IMFSample *sample = NULL, *left = NULL;
+        uint32_t sub = 0u;
+        lnv_mutex_lock(&h->mtx);
+        s = h->count > stay ? h->first : NULL;
+        if (s != NULL) { /* it may be released while it is copied */
+            tex = s->tex;
+            sample = s->sample;
+            sub = s->subresource_index;
+            ID3D11Texture2D_AddRef(tex);
+            IMFSample_AddRef(sample);
         }
-        if (dctx == NULL) ID3D11Device_GetImmediateContext(device, &dctx);
-        ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)own, 0u, 0u, 0u, 0u,
-                                                  (ID3D11Resource *)s->tex, s->subresource_index, NULL);
-        ID3D11Texture2D_Release(s->tex);
-        s->tex = own;
-        s->subresource_index = 0u;
-        s->own = true;
-        mfv_places_leave_locked_(h, s);
+        lnv_mutex_unlock(&h->mtx);
+        if (s == NULL) break;
+
+        own = mfv_places_texture_(h, device, tex);
+        if (own != NULL) {
+            if (dctx == NULL) ID3D11Device_GetImmediateContext(device, &dctx);
+            ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)own, 0u, 0u, 0u, 0u, (ID3D11Resource *)tex, sub, NULL);
+        }
+        lnv_mutex_lock(&h->mtx);
+        for (at = h->first; at != NULL && at != s; at = at->next) {}
+        if (at != NULL && own != NULL) {
+            s->tex = own;
+            s->subresource_index = 0u;
+            s->own = true;
+            left = mfv_places_leave_locked_(h, s);
+        }
+        lnv_mutex_unlock(&h->mtx);
+        ok = at == NULL || own != NULL;
+        if (left != NULL) {
+            ID3D11Texture2D_Release(tex); /* what the picture had */
+            IMFSample_Release(left);
+        } else if (own != NULL) {
+            mfv_places_spare_(h, own);
+        }
+        ID3D11Texture2D_Release(tex);
+        IMFSample_Release(sample);
     }
-    lnv_mutex_unlock(&h->mtx);
     if (dctx != NULL) ID3D11DeviceContext_Release(dctx);
     return ok;
 }
@@ -946,22 +987,29 @@ static void mfv_places_give_back_(MfvPlaces_ *h, ID3D11Device *device)
 {
     if (h == NULL) return;
     if (device != NULL && mfv_places_clear_(h, device, 0u)) return;
-    lnv_mutex_lock(&h->mtx);
-    while (h->first != NULL) mfv_places_leave_locked_(h, h->first);
-    lnv_mutex_unlock(&h->mtx);
+    for (;;) {
+        IMFSample *sample;
+        lnv_mutex_lock(&h->mtx);
+        sample = h->first != NULL ? mfv_places_leave_locked_(h, h->first) : NULL;
+        lnv_mutex_unlock(&h->mtx);
+        if (sample == NULL) return;
+        IMFSample_Release(sample);
+    }
 }
 
 static void win_mf_gpu_frame_release_(LnvMediaVideoFrame *frame)
 {
     WinMfGpuSurface_ *surf = (WinMfGpuSurface_ *)frame->gpu_native;
+    IMFSample *sample;
     MfvPlaces_ *h;
     if (surf == NULL) return;
     h = surf->home;
     lnv_mutex_lock(&h->mtx);
-    if (surf->sample != NULL) mfv_places_leave_locked_(h, surf);
-    if (surf->own && h->spares < LNV_MFV_SPARES) h->spare[h->spares++] = surf->tex;
-    else ID3D11Texture2D_Release(surf->tex);
+    sample = surf->sample != NULL ? mfv_places_leave_locked_(h, surf) : NULL;
     lnv_mutex_unlock(&h->mtx);
+    if (sample != NULL) IMFSample_Release(sample);
+    if (surf->own) mfv_places_spare_(h, surf->tex);
+    else ID3D11Texture2D_Release(surf->tex);
     lnv_free(h->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
     frame->gpu_native = NULL;
     mfv_places_release_(h);
@@ -975,6 +1023,9 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     ID3D11DeviceContext *dctx;
     D3D11_TEXTURE2D_DESC from, to;
     D3D11_BOX box;
+    ID3D11Texture2D *tex;
+    IMFSample *sample;
+    uint32_t sub;
     if (frame == NULL || gpu == NULL || dst_nv12 == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!frame->info.is_gpu_backed || frame->gpu_native == NULL) return LNV_ERR_UNSUPPORTED;
     if (lnv_gpu_device_backend(gpu) != LNV_GPU_BACKEND_D3D11) return LNV_ERR_UNSUPPORTED;
@@ -984,17 +1035,23 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     dctx = lnv_gpu_d3d11_context(gpu);
     if (dctx == NULL) return LNV_ERR_DEVICE_LOST;
     lnv_mutex_lock(&surf->home->mtx); /* the thread that decodes may be moving it to another texture */
+    tex = surf->tex;
+    sample = surf->sample;
+    sub = surf->subresource_index;
+    ID3D11Texture2D_AddRef(tex);
+    if (sample != NULL) IMFSample_AddRef(sample);
+    lnv_mutex_unlock(&surf->home->mtx);
     /* The decoder stores whole blocks, 1088 lines for 1080. What does not fit would be written behind the texture: the software
      * device of the system is lost then (KI-2173). */
     ID3D11Texture2D_GetDesc(dst_nv12, &to);
-    ID3D11Texture2D_GetDesc(surf->tex, &from);
+    ID3D11Texture2D_GetDesc(tex, &from);
     memset(&box, 0, sizeof(box));
     box.right = to.Width < from.Width ? to.Width : from.Width;
     box.bottom = to.Height < from.Height ? to.Height : from.Height;
     box.back = 1u;
-    ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u,
-                                              (ID3D11Resource *)surf->tex, surf->subresource_index, &box);
-    lnv_mutex_unlock(&surf->home->mtx);
+    ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u, (ID3D11Resource *)tex, sub, &box);
+    ID3D11Texture2D_Release(tex);
+    if (sample != NULL) IMFSample_Release(sample);
     return LNV_OK;
 #else
     (void)frame; (void)gpu; (void)dst_nv12;
