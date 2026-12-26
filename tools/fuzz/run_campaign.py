@@ -52,7 +52,6 @@ TARGETS = [
     "android_fonts_xml",
     "text_field",
     "text_area",
-    "code_editor",
     "dock_layout",
     "keymap_json",
     "drop_types",

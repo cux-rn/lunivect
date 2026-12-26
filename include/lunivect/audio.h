@@ -5,7 +5,7 @@
  *
  * Depends ONLY on Core (04-modules); does NOT depend on GPU, Platform, UI, or Media.
  * @stability stable (basic playback, clock, bus, EQ, limiter & FFT tap; lnv_audio_stream_follow and the Stretch,
- *            Waveform & BPM section below are @stability experimental)
+ *            Waveform section below are @stability experimental)
  */
 #ifndef LUNIVECT_AUDIO_H
 #define LUNIVECT_AUDIO_H
@@ -771,7 +771,7 @@ LNV_API LnvResult lnv_audio_tap_read_meter(LnvAudioOutput *output, LnvAudioTap t
 LNV_API LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTap tap,
                                               float *out_bins_db, uint32_t bin_count, uint32_t *out_written);
 
-/* ==== Experimental DSP & Offline Analysis: Stretch, Waveform Pyramid & BPM (@stability experimental) ==== */
+/* ==== Experimental DSP & Offline Analysis: Stretch & Waveform Pyramid (@stability experimental) ==== */
 
 #define LNV_AUDIO_DSP_STRETCH 3u /* Signalsmith Stretch: tempo 0.5..2.0x, pitch -12..+12 st (@stability experimental) */
 
@@ -814,12 +814,6 @@ LNV_INLINE LnvAudioWaveformDesc lnv_audio_waveform_desc_default(void)
     d.max_levels = 8u;
     return d;
 }
-
-typedef struct LnvAudioBpmResult {
-    float bpm;        /* detected tempo (e.g. 60.0..200.0); 0 if undetermined */
-    float phase_sec;  /* estimated first beat offset in seconds */
-    float confidence; /* [0.0, 1.0] */
-} LnvAudioBpmResult;
 
 /**
  * Create a streaming peak-pyramid waveform builder (RFC-0012 §5.5).
@@ -887,16 +881,6 @@ LNV_API uint32_t lnv_audio_waveform_level_count(const LnvAudioWaveform *wf);
  */
 LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint32_t level,
                                                 const LnvAudioPeak **out_peaks);
-
-/**
- * Detect tempo (BPM), phase, and confidence from interleaved F32 PCM (RFC-0012 §5.5).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
- * @ownership Borrows `interleaved_pcm`; writes into caller-owned `*out_result`.
- * @thread any-thread
- * @stability experimental
- */
-LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved_pcm, uint32_t frame_count,
-                                       uint32_t sample_rate, uint32_t channels, LnvAudioBpmResult *out_result);
 
 LNV_EXTERN_C_END
 

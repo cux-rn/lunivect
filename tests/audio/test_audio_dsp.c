@@ -13,7 +13,6 @@
  * - audio.analysis.fft_spectrum: Hann & Blackman-Harris exact peak bin, 0 dBFS sine calibration,
  *   IEC 61672-1 A-weighting, exponential smoothing, and BITPERFECT read-only FFT tap
  * - audio.analysis.waveform_pyramid: exact bit-for-bit min/max match against brute-force scan on all mip levels
- * - audio.analysis.bpm_detect: synthetic 90 / 120 / 140 BPM click tracks, phase accuracy, silence rejection
  */
 #include "lnv_test.h"
 #include "audio_internal.h"
@@ -1003,61 +1002,6 @@ static void test_analysis_waveform_pyramid(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
-static void tdsp_gen_click_track_(float *buf, uint32_t frames, uint32_t sr, double bpm, double phase_sec)
-{
-    uint32_t f;
-    double period = 60.0 / bpm;
-    memset(buf, 0, (size_t)frames * 2u * sizeof(float));
-    for (f = 0u; f < frames; f++) {
-        double t = (double)f / (double)sr;
-        if (t >= phase_sec) {
-            double rel = fmod(t - phase_sec, period);
-            if (rel < 0.015) {
-                /* 15 ms damped percussive burst at 1 kHz. */
-                double env = exp(-rel / 0.004);
-                float v = (float)(0.85 * env * sin(2.0 * LNV_TEST_PI_ * 1000.0 * rel));
-                buf[f * 2u] = v;
-                buf[f * 2u + 1u] = v;
-            }
-        }
-    }
-}
-
-static void test_analysis_bpm_detect(void)
-{
-    TestDspAlloc_ ast;
-    LnvAllocator al;
-    LnvContext *ctx = tdsp_make_ctx_(&ast, &al);
-    const uint32_t sr = 48000u;
-    const uint32_t frames = sr * 8u; /* 8 seconds */
-    float *pcm = (float *)malloc((size_t)frames * 2u * sizeof(float));
-    LnvAudioBpmResult res;
-    const double test_bpms[3] = { 90.0, 120.0, 140.0 };
-    int i;
-
-    LNV_CHECK(pcm != NULL);
-
-    /* 1. Silence returns bpm == 0, confidence == 0. */
-    memset(pcm, 0, (size_t)frames * 2u * sizeof(float));
-    LNV_CHECK_EQ_INT(lnv_audio_bpm_detect(ctx, pcm, frames, sr, 2u, &res), LNV_OK);
-    LNV_CHECK(res.bpm == 0.0f);
-    LNV_CHECK(res.confidence == 0.0f);
-
-    /* 2. Synthetic click tracks at 90, 120, 140 BPM with 0.12 s initial phase. */
-    for (i = 0; i < 3; i++) {
-        double phase_in = 0.12;
-        tdsp_gen_click_track_(pcm, frames, sr, test_bpms[i], phase_in);
-        LNV_CHECK_EQ_INT(lnv_audio_bpm_detect(ctx, pcm, frames, sr, 2u, &res), LNV_OK);
-        LNV_CHECK(fabs((double)res.bpm - test_bpms[i]) < 1.5);
-        LNV_CHECK(res.confidence > 0.5f);
-        LNV_CHECK(fabs((double)res.phase_sec - phase_in) < 0.03);
-    }
-
-    free(pcm);
-    lnv_context_destroy(ctx);
-    LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
-}
-
 /* [27#5] T5-QA-01: if the owner is preempted inside lnv_audio_limiter_set_params_ (odd cfg_seq) for longer
    than the RT reader's bounded retry loop, the RT thread must keep the last consistent config instead of
    falling back to built-in defaults (ceiling 0 dBFS, no lookahead) and breaking the brickwall ceiling. */
@@ -1237,6 +1181,5 @@ LNV_TEST_SUITE(audio_analysis) = {
     { "audio.analysis.fft_spectrum", test_analysis_fft_spectrum },
     { "audio.analysis.waveform_pyramid", test_analysis_waveform_pyramid },
     { "audio.analysis.waveform_after_out_of_memory", test_analysis_waveform_after_out_of_memory },
-    { "audio.analysis.bpm_detect", test_analysis_bpm_detect },
 };
 LNV_TEST_SUITE_COUNT(audio_analysis);

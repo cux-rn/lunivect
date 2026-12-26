@@ -11,9 +11,8 @@
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (35 functions, 17 types)
-  - [Module audio](#module-audio) (47 functions, 38 types)
+  - [Module audio](#module-audio) (46 functions, 37 types)
   - [Module core](#module-core) (377 functions, 177 types)
-  - [Module ext](#module-ext) (1 functions, 0 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (109 functions, 100 types)
@@ -953,7 +952,7 @@ LNV_API LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
 
 Headers: `lunivect/audio.h`
 
-Types: `LnvAudioEngine`, `LnvAudioOutput`, `LnvAudioStream`, `LnvAudioBus`, `LnvAudioDsp`, `LnvAudioTap`, `LnvAudioFormat`, `LnvAudioSpec`, `LnvAudioMode`, `LnvAudioChainInfo`, `LnvAudioStreamState`, `LnvAudioPosition`, `LnvAudioEngineFlags`, `LnvAudioEngineDesc`, `LnvAudioDeviceInfo`, `LnvAudioDisconnectPolicy`, `LnvAudioEventKind`, `LnvAudioEvent`, `LnvAudioEventFn`, `LnvAudioOutputDesc`, `LnvAudioStreamDesc`, `LnvAudioFadeCurve`, `LnvAudioStreamFollowDesc`, `LnvAudioBusDesc`, `LnvAudioDspKind`, `LnvAudioEqBandType`, `LnvAudioEqBand`, `LnvAudioLimiterParams`, `LnvAudioDspDesc`, `LnvAudioFftWindow`, `LnvAudioTapDesc`, `LnvAudioMeter`, `LnvAudioStretchParams`, `LnvAudioWaveform`, `LnvAudioWaveformBuilder`, `LnvAudioPeak`, `LnvAudioWaveformDesc`, `LnvAudioBpmResult`
+Types: `LnvAudioEngine`, `LnvAudioOutput`, `LnvAudioStream`, `LnvAudioBus`, `LnvAudioDsp`, `LnvAudioTap`, `LnvAudioFormat`, `LnvAudioSpec`, `LnvAudioMode`, `LnvAudioChainInfo`, `LnvAudioStreamState`, `LnvAudioPosition`, `LnvAudioEngineFlags`, `LnvAudioEngineDesc`, `LnvAudioDeviceInfo`, `LnvAudioDisconnectPolicy`, `LnvAudioEventKind`, `LnvAudioEvent`, `LnvAudioEventFn`, `LnvAudioOutputDesc`, `LnvAudioStreamDesc`, `LnvAudioFadeCurve`, `LnvAudioStreamFollowDesc`, `LnvAudioBusDesc`, `LnvAudioDspKind`, `LnvAudioEqBandType`, `LnvAudioEqBand`, `LnvAudioLimiterParams`, `LnvAudioDspDesc`, `LnvAudioFftWindow`, `LnvAudioTapDesc`, `LnvAudioMeter`, `LnvAudioStretchParams`, `LnvAudioWaveform`, `LnvAudioWaveformBuilder`, `LnvAudioPeak`, `LnvAudioWaveformDesc`
 
 ```c
 LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc, LnvAudioEngine **out_engine);;
@@ -1002,7 +1001,6 @@ LNV_API void lnv_audio_waveform_builder_destroy(LnvAudioWaveformBuilder *b);;
 LNV_API void lnv_audio_waveform_destroy(LnvAudioWaveform *wf);;
 LNV_API uint32_t lnv_audio_waveform_level_count(const LnvAudioWaveform *wf);;
 LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint32_t level, const LnvAudioPeak **out_peaks);;
-LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved_pcm, uint32_t frame_count, uint32_t sample_rate, uint32_t channels, LnvAudioBpmResult *out_result);;
 ```
 
 ### Module core
@@ -1389,14 +1387,6 @@ LNV_API LnvResult lnv_url_decode(LnvStr text, uint32_t flags, LnvStrBuf *out);;
 LNV_API bool lnv_url_next_param(LnvStr *query, LnvStr *out_name, LnvStr *out_value);;
 LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);;
 LNV_API LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out);;
-```
-
-### Module ext
-
-Headers: `lunivect/ext/ext.h`
-
-```c
-LNV_API LnvResult lnv_ext_register_all(LnvUi *ui);;
 ```
 
 ### Module ext_model_import
