@@ -113,24 +113,32 @@ LNV_API LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flag
 #define LNV_TRANSFER_MAX_BYTES    (64u * 1024u * 1024u)  /* one content */
 
 /**
- * Content that is made when somebody asks for it. Used for the clipboard and for dragging.
+ * Content that is made when somebody asks for it. Used for dragging and for the clipboard.
  * `types` are MIME types, best first. Two have a meaning on every platform:
  *   "text/plain"    UTF-8 text
  *   "text/uri-list" files, as file: URLs separated by CRLF (RFC 2483)
- * Other types reach other programs under the name the platform uses (RFC-0026 §3.2) or under their own name.
- * `provide` appends the content of one type to `out`. It runs on the platform thread, possibly in the middle of
- * an event of the application: it may read application data, but not change the UI, the clipboard or a drag, and not
- * wait for the user. It may run several times or never. After a failure the receiver gets nothing for that type.
+ * `provide` appends the content of one type to `out`. It runs on the platform thread, possibly in the middle of an
+ * event of the application: it may read application data, but not change the UI, the clipboard or a drag, and not
+ * wait for the user. It may run several times or never, and long before anything is dropped: the Explorer asks for the
+ * files as soon as the pointer comes over one of its windows. After a failure the receiver gets nothing for that type.
+ * `make_files` (optional) is for programs that first have to make the files, such as those in an archive: `provide` may
+ * give "text/uri-list" the names of files that are not there yet then. It runs under the same rules, at most once, when
+ * the receiver is about to open them: when a drag was dropped somewhere and somebody has asked for the files, or after
+ * `provide` when they are pasted. All of them have to be there when it returns. After a failure nothing was dropped or
+ * pasted. Where a clipboard cannot ask later, that is right after they were copied.
  * `release` (optional) runs exactly once, when nobody can ask any more.
+ * A function that takes an offer owns it after LNV_OK and calls `release` later; after an error it does not own it
+ * and `release` does not run. The array `types` and its strings are copied.
  * @stability experimental
  */
 typedef struct LnvDataOffer {
-    uint32_t size;
-    uint32_t type_count;
+    uint32_t size;                     /* = sizeof(LnvDataOffer) */
+    uint32_t type_count;               /* 1 .. LNV_TRANSFER_MAX_TYPES */
     const char *const *types;
     LnvResult (*provide)(void *user, const char *type, LnvStrBuf *out);
     void (*release)(void *user);
     void *user;
+    LnvResult (*make_files)(void *user);   /* default NULL: the files are there; read only when `size` covers it */
 } LnvDataOffer;
 
 LNV_INLINE LnvDataOffer lnv_data_offer_default(void)
@@ -142,13 +150,24 @@ LNV_INLINE LnvDataOffer lnv_data_offer_default(void)
     o.provide = NULL;
     o.release = NULL;
     o.user = NULL;
+    o.make_files = NULL;
     return o;
 }
 ```
 
 接收 `LnvDataOffer` 的函数都遵守同一条规则：返回 `LNV_OK` 就接管它，以后由框架调用 `release`；返回错误则没有接管，`release` 不会被调用。`types` 数组和字符串在调用时复制。
 
-`text/uri-list` 也可以延迟：`provide` 里才把压缩包里的文件解到临时文件夹。这代替了各平台不一样的“虚拟文件”机制（`CFSTR_FILECONTENTS`、`NSFilePromiseProvider`），第一版不做那些。资源管理器会不会在松手之前就来要文件列表，没有核实（§16.2）。
+`text/uri-list` 也可以延迟，分两步（2026-12-26 改，`make_files` 是新加的）：`provide` 只给文件名，文件可以还不存在；`make_files` 才把压缩包里的文件解到临时文件夹。这代替了各平台不一样的“虚拟文件”机制（`CFSTR_FILECONTENTS`、`NSFilePromiseProvider`），第一版不做那些。
+
+分成两步是因为资源管理器在松手之前就来要文件列表：鼠标每次进入一个文件夹窗口要 1～4 次，松开后再要 5～7 次，都在我们的界面线程上（实测，§16.2）。在 `provide` 里解压，鼠标只要经过资源管理器，界面就卡住，而用户可能根本没想放在那里。`make_files` 的规则：
+
+- **拖动**：松开、目标最后答的效果不是“无”、并且有人要过文件列表时，在告诉系统“放下”之前调用。松开后才第一次来要的，在 `provide` 之后、交出去之前调用。经过、按 Esc、松开在不收的地方，都不调用。
+- **剪贴板**：粘贴文件时，在 `provide` 之后、交出去之前。系统不能事后来要的地方（现在的 macOS、X11、Wayland），复制时就调用。
+- **界面内的投放**：目标收下的是文件时，在 `onDrop` 之前。
+- 最多一次，和 `provide` 一样不能改界面、剪贴板和拖动。失败就当没有放下：来源不删原件，`onDragFinish` 的 `result` 是原因；界面内的目标照 `provide` 失败处理。
+- 没有要过文件就不调用，例如只取了文字。
+
+同一次拖动里，每个类型的 `provide` 只叫一次，生成的内容留到拖动结束；失败也留着，只有内存不够时下次再试。剪贴板上失败后下一次粘贴会再叫（§7.2）。
 
 ### 3.2 开始拖动
 
@@ -261,7 +280,9 @@ typedef struct LnvDragFinishEventArgs {
 } LnvDragFinishEventArgs;
 ```
 
-`remove_source` 为真要同时满足：动作是 `MOVE`；目标不是同一个列表；目标没有自己搬走。最后一条在 Windows 上按微软的规定判断：`DoDragDrop` 的返回值和 `CFSTR_PERFORMEDDROPEFFECT` 都是 `DROPEFFECT_MOVE` 才由来源删除，否则目标已经搬走了，只报告 `action = MOVE`，应用刷新显示即可。
+`remove_source` 为真要同时满足：动作是 `MOVE`；目标不是同一个列表；目标没有自己搬走。最后一条在 Windows 上按微软的规定判断：`DoDragDrop` 返回的效果和 `CFSTR_PERFORMEDDROPEFFECT` 都是 `DROPEFFECT_MOVE` 才由来源删除，否则目标已经搬走了，只报告 `action = MOVE`，应用刷新显示即可。
+
+资源管理器搬文件时正是后一种（2026-12-26 实测，同一个盘和两个盘之间一样）：`DoDragDrop` 返回 `DRAGDROP_S_DROP`，效果是 **0**，`Performed DropEffect` 和 `Logical Performed DropEffect` 都是 2（移动），原文件已经不在了。所以效果是 0 不等于没有放下，要看后两个值；复制时三个值都是 1，按 Esc 时后两个没有写。判断之前先去掉 `DROPEFFECT_SCROLL`（0x80000000），第一次回调的效果可能是 7，不能用“等于”。
 
 `outside` 和 `position` 供面板“拖出去变成新窗口”使用（`T5-UI-07`）。Wayland 上位置未知，新窗口由系统放。
 
@@ -269,7 +290,7 @@ typedef struct LnvDragFinishEventArgs {
 
 - 松开后先再找一次目标，再生成内容，然后 `onDrop`，最后 `onDragFinish`，都在同一次更新里。从生成内容起就来不及取消了：`lnv_ui_cancel_drag` 和 Esc 不起作用，再开始拖动返回 `LNV_ERR_BUSY`。`provide` 期间界面只读；它失败时仍然有 `onDrop`，`result` 是原因，来源不删原件。
 - 别的程序拖来的，内容由平台先取到，再交给 `lnv_ui_drop_input`，所以等待发生在界面之外：目标在此之前收到的是最后一次 `onDragOver`，之后要么 `onDrop`（取不到时 `result` 不是 `LNV_OK`），要么 `onDragLeave`。
-- 在自己的界面里能分清“取消”和“没有人要”：前者 `cancelled` 为真，后者为假、`action` 是 `NONE`。系统拖动分不清（Windows 上松开在不收的地方和按 Esc 都是 `DRAGDROP_S_CANCEL` 或 `DROPEFFECT_NONE`，X11 和 Wayland 只说没有完成），所以没有人收下时一律 `cancelled = true`、`external = false`。来源不要靠这两个标志的区别做事，只看 `remove_source`。
+- **“取消”和“没有人要”是两件事**：前者 `cancelled` 为真（Esc、`lnv_ui_cancel_drag`、指针被拿走），后者为假、`action` 是 `NONE`。松开的地方在本程序所有窗口之外时 `outside` 为真，`position` 是松开的位置，面板“拖出去变成新窗口”靠它。界面内的拖动和 Windows 的系统拖动都分得清（2026-12-26 改）：Windows 按 Esc 返回 `DRAGDROP_S_CANCEL`，松开返回 `DRAGDROP_S_DROP`，位置在松开的那一刻取，因为对方随后可能要复制很久的文件。`LnvDragOutEventData` 为此加了 `dropped`、`outside`、`x`、`y`，`LnvEvent` 仍是 72 字节。X11 和 Wayland 只说没有完成，macOS 没有核实：那里没有人收下时一律 `cancelled = true`。要不要删原件只看 `remove_source`。
 
 ### 3.4 预览
 
@@ -697,14 +718,18 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
     void *session;                        /* default NULL; comes back in LnvDropInput.session */
 ```
 
-`LnvDragOutEventData` 的尾部填充里加一个 `bool remove_source`，意思同 §3.3，大小仍是 24 字节。
+`LnvDragOutEventData` 加 `bool remove_source`，意思同 §3.3；2026-12-26 又加了 `dropped`、`outside`、`x`、`y`（§3.3）。它从 24 字节变成 32 字节，`LnvEvent` 仍是 72 字节。
 
 过程：
 
 1. 指针离开客户区，或者系统能告诉我们鼠标下是别的窗口（Windows、X11、macOS；Wayland 不能）。
 2. 等本次 `lnv_ui_update` 结束，App 才调用 `lnv_platform_start_drag`：`DoDragDrop` 会一直占住线程，不能在事件处理函数中间进去。
 3. 没有给别的程序的内容时，用私有类型 `application/x-lunivect-drag` 占位，别的程序不认识，自己的其他窗口靠 `session` 认出来。带 `STAY_INSIDE` 的不走这一步，光标显示“不能放”。
-4. 启动失败（没有这个能力、X11 上抢不到指针）就留在界面内继续拖，不报错。
+4. 启动失败（没有这个能力、X11 上抢不到指针）就留在界面内继续拖，不报错。返回 `LNV_ERR_BUSY` 时，过半秒、指针还在外面就再试一次，鼠标不动也试；别的错误不再试。
+
+**同一个桌面同时只能有一次拖动**（2026-12-26 实测）。别的程序正在拖，或者卡在拖动里时，`DoDragDrop` 在 2 ms 内返回 `E_FAIL`，一个回调都没有。`lnv_platform_start_drag` 这时返回 `LNV_ERR_BUSY`：没有结束事件，指针仍归窗口。所以“指针取消”要等第一个回调来了才发，在那之前系统还可能拒绝。旧程序（没有 `offer`、`session`）也是这样，以前它们得到的是 `LNV_OK` 和一个 `LNV_ERR_IO` 的结束事件。自己的窗口站隔不开这个限制，所以测试不能调用真的 `DoDragDrop`：卡住一次，用户所有的程序都拖不动。
+
+**结束以后还会有人来要内容**（2026-12-26 实测，按 Esc 后 2.2 秒）：答 `DV_E_FORMATETC`，不碰已经放掉的东西。
 
 | | 需要什么 | 说明 |
 |---|---|---|
@@ -713,7 +738,15 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 | X11 | 指针捕获 | 现有代码；先放开 SDL 的捕获再抢，没有核实 |
 | Wayland | [按下时的序号，并且按键还按着](https://wayland.app/protocols/wayland#wl_data_device:request:start_drag) | 现有代码已经跟踪真实的按下序号 |
 
-**Windows 上拖动期间继续画。** 现在 `DoDragDrop` 期间整个程序不出新帧，插入线和边缘滚动就看不到。做法：复用缩放窗口时的那条路（`lnv_platform_set_live_resize_callback`），由定时器以及 `QueryContinueDrag`、`GiveFeedback`、`DragOver` 三个回调驱动，每个刷新周期最多一帧。`DoDragDrop` 的循环会不会分发定时器消息、鼠标不动时多久回调一次，没有核实：微软只写了鼠标和按键变化时回调，在没有输入的窗口站里它根本不进入回调（实测）。这是第 5 个 PR 的第一个探针（§16.2）。
+**Windows 上拖动期间继续画。** `DoDragDrop` 会一直占住线程，不处理的话插入线和边缘滚动就看不到。做法：复用缩放窗口时的那条路（`lnv_platform_set_live_resize_callback`），由一个 10 ms 的定时器以及 `QueryContinueDrag`、`GiveFeedback`、`DragOver` 三个回调驱动，都走平台里同一个入口（每 4 ms 最多一次），App 再限制成每个刷新周期最多一帧。2026-12-26 用真鼠标测过（Windows 11 26300）：
+
+| | 间隔 |
+|---|---|
+| `DoDragDrop` 分发 `WM_TIMER`（定时器设 10 ms） | 中位数 15.6 ms，95 % 在 40 ms 以内，最长 148 ms（进入资源管理器窗口时） |
+| 鼠标在动时的回调 | 中位数 1 ms |
+| 鼠标不动时的 `QueryContinueDrag`、`GiveFeedback` | 中位数 6～7 ms，最长 67 ms |
+
+只靠定时器就有约 60 帧，回调让它跟得上更高的刷新率。别的线程发来的消息也照常分发。只有用了 `offer` 或 `session` 的拖动才这样做，旧程序的行为不变。
 
 ### 6.3 各平台怎么接收
 
@@ -1123,6 +1156,7 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 
 拖入在预算以内，剪贴板的 11.7 KB 是预算的约三倍，转换没有算进预算。多出来的主要是各种失败时怎么办（一种类型失败、超过上限、途中被抢走、取消、退出时有人在等）和读的线程那一套登记。转换只有一份，剪贴板、拖出、拖入共用。
 
+@@SIZES@@
 运行时：没有拖动时每个指针事件多一次指针判断；拖动时每帧三次命中测试（边缘滚动一次，更新之前和布局之后各找一次目标），同一帧里移动几次都一样；不分配内存（会话、参数和预览行在开始时分配好）。
 
 ## 13. 与 Qt 对照
@@ -1146,7 +1180,7 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 1. **界面内**（`tests/ui`，合成指针事件）：状态图的每条边；阈值两侧；每种取消方式之后来源恰好收到一次 `onDragFinish`；拖动中销毁来源、目标、对话框、整个 `LnvUi`；来源行滚出并被回收；目标拒绝后找到父节点；停留、边缘滚动的速度和时间（假时钟）；修饰键不动鼠标就生效；拖动中每帧零分配。
 2. **列表**：`lnv_list_move_items` 对照逐个移动的参照实现，随机 10 万次；每一步的通知重放到另一份数据上结果相同；1000 万行选中一半；拖动中插入、删除、`RESET`；树不能进自己的下级；键盘、`lnv_ui_move_selected`、鼠标三条路得到相同的 `onDrop`。
 3. **两个 `LnvUi` 加一个假宿主**：假宿主实现 `LnvUiDragHost`，把一个界面的拖动送进另一个的 `lnv_ui_drop_input`，覆盖“离开窗口、经过别处、回来、放下”。
-4. **Windows 接收**：测试自己造 `IDataObject`，直接调用 `IDropTarget` 的四个方法，不调用 `DoDragDrop`。包括声称的大小和实际不符、`GetData` 失败、优化的移动的四种返回组合。
+4. **Windows 接收**：测试自己造 `IDataObject`，直接调用 `IDropTarget` 的四个方法，不调用 `DoDragDrop`（测试程序链接了一个直接返回 `E_FAIL` 的替身，改错了也叫不到真的）。包括声称的大小和实际不符、`GetData` 失败、优化的移动的四种返回组合。
 5. **Windows 剪贴板**：扩展现有的 `win32_clip_iso_helper.c`，它已经在自己新建的窗口站里跑，不碰开发者的剪贴板。加上延迟生成、生成失败、生成很慢、所有者退出、`CF_HDROP`、`HTML Format`。
 6. **X11、Wayland**：CI 已有 Xvfb 和 weston 无界面后端。X11 用第二个连接扮演别的程序，发 `Xdnd*` 消息和选区请求：INCR、中途退出、超时、`SAVE_TARGETS`。Wayland 在 weston 里能不能产生指针按下来启动拖动，没有核实；不能就用现有的 `_for_test_` 入口，特性表写 `implemented (untested on Wayland)`。
 7. **体积和截图**：最小程序检查（§12）；插入线、高亮、角标、叠起的预览各一张 Golden，三套主题。
@@ -1199,11 +1233,11 @@ XWayland 下按 X11 处理，和 Wayland 程序之间由合成器转换，没有
 
 ### 16.2 要在真实桌面上测的
 
-按重要性排列。会动负责人的鼠标，做到第 5 个 PR 时由架构师去问，之前不做：
+按重要性排列。会动负责人的鼠标，由架构师去问，之前不做：
 
-1. **Windows**：`DoDragDrop` 期间会不会分发 `WM_TIMER`；鼠标不动时 `QueryContinueDrag`、`DragOver` 多久一次；从回调里画一帧会不会让光标卡顿。结果决定 §6.2 的做法。
-2. **Windows**：资源管理器在松开之前会不会来要 `CF_HDROP` 的内容。会的话，“`provide` 里才解压文件”要改成先给临时文件名。
-3. **Windows**：把文件移动到资源管理器（同一个盘、不同的盘）时 `DoDragDrop` 的返回值和 `CFSTR_PERFORMEDDROPEFFECT`，核对 §3.3 的判断。
+1. **Windows，已测**（2026-12-26，Windows 11 26300）：`DoDragDrop` 期间会分发 `WM_TIMER`，鼠标不动时约 6～7 ms 回调一次。数字和做法见 §6.2。从回调里画一帧会不会让光标卡顿，还没有用真的程序看过。
+2. **Windows，已测**：资源管理器在松开之前就来要 `CF_HDROP` 的内容，每次进入文件夹窗口 1～4 次，松开后 5～7 次。因此加了 `make_files`（§3.1）。它问了一次 `IDataObjectAsyncCapability`，没有也照常工作。
+3. **Windows，已测**：把文件移动到资源管理器，同一个盘和不同的盘都是效果 0、`Performed DropEffect` 2、`Logical Performed DropEffect` 2，原文件已经不在；§3.3 的判断对。
 4. **Windows**：Win+V 的历史记录会不会在复制后马上读取全部格式。
 5. **X11、Wayland**（GNOME、KDE）：和文件管理器互拖；拖了一段之后再交给系统；慢的来源。
 6. **macOS**：用较早的按下事件启动拖动；覆盖 SDL 的 `NSDraggingDestination`；`NSPasteboardItemDataProvider` 在哪个线程上被调用；在别的线程读 `NSPasteboard`。
