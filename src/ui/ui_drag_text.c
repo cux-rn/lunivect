@@ -127,8 +127,11 @@ void lnv_uidrag_start_text_(LnvUi *ui, LnvUiDrag_ *d, LnvNode node)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
     LnvUiDragDesc desc = lnv_ui_drag_desc_default();
-    size_t lo, len = hooks->selected(ui, n, &lo);
-    char *text = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
+    size_t lo, len;
+    char *text;
+    if (hooks == NULL) return;
+    len = hooks->selected(ui, n, &lo);
+    text = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
     if (text == NULL) return;
     text[hooks->read(ui, n, lo, text, len)] = '\0';
     desc.text = text;
@@ -167,13 +170,14 @@ static bool lnv_uidrag_text_is_there_(const LnvUi *ui, const LnvUiNode_ *n, cons
 void lnv_uidrag_text_gone_(LnvUi *ui, const LnvUiDragPayload_ *p)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->source);
+    const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
     LnvUiEditPut_ in;
     memset(&in, 0, sizeof(in));
     /* It can have become read-only on the way: nothing is taken out of it then, just as nothing can be put into it. */
-    if (n == NULL || lnv_uidrag_text_may_(ui, n, NULL, LNV_DRAG_ACTION_MOVE) == 0u || !lnv_uidrag_text_is_there_(ui, n, p, &in.lo)) return;
+    if (hooks == NULL || lnv_uidrag_text_may_(ui, n, NULL, LNV_DRAG_ACTION_MOVE) == 0u || !lnv_uidrag_text_is_there_(ui, n, p, &in.lo)) return;
     in.hi = in.lo + p->text_len;
     in.text = "";
-    (void)lnv_uidrag_edit_(ui, n)->put(ui, p->source, &in);
+    (void)hooks->put(ui, p->source, &in);
 }
 
 /* ==== The target ============================================================================= */
@@ -198,6 +202,7 @@ void lnv_uidrag_text_place_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPaylo
     const LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     size_t lo, len;
     float bottom;
+    if (hooks == NULL) return;
     e->text_at = hooks->place(ui, n, e->at, &e->mark);
     bottom = fminf(e->mark.y + e->mark.h, cr.y + cr.h);
     e->mark = lnv_rect(fmaxf(cr.x, fminf(e->mark.x, cr.x + cr.w)), fmaxf(cr.y, e->mark.y), 0.0f, 0.0f); /* what of it is in view */
@@ -253,9 +258,9 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const
     char c;
     (void)lnv_node_focus(ui, e->node, LNV_FOCUS_POINTER);
     n = lnv_ui_get_node_(ui, e->node); /* handlers have run: also those of the drop */
-    action = n != NULL ? lnv_uidrag_text_may_(ui, n, p, action) : LNV_DRAG_ACTION_NONE;
-    if (action == LNV_DRAG_ACTION_NONE || a->data_size == 0u) return LNV_DRAG_ACTION_NONE;
     hooks = lnv_uidrag_edit_(ui, n);
+    action = hooks != NULL ? lnv_uidrag_text_may_(ui, n, p, action) : LNV_DRAG_ACTION_NONE;
+    if (action == LNV_DRAG_ACTION_NONE || a->data_size == 0u) return LNV_DRAG_ACTION_NONE;
     /* They can also have given it another text since the place was found: not behind its end, and not in the middle of a character. */
     before = hooks->read(ui, n, 0u, NULL, SIZE_MAX);
     if (at > before) at = before;

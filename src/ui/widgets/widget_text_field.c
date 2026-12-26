@@ -1550,10 +1550,11 @@ static size_t lnv_wtf_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
 static bool lnv_wtf_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)n->widget_state;
+    LnvUiTextFieldState_ *st = n != NULL ? (LnvUiTextFieldState_ *)n->widget_state : NULL;
     LnvWtfUndoEntry_ *e;
     LnvWidgetSelf self;
     size_t len = 0u;
+    if (st == NULL) return false;
     self.ui = ui;
     self.node = node;
     self.state = st;
@@ -1587,7 +1588,8 @@ static void lnv_wtf_drag_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, Lnv
 static void lnv_wtf_drag_scroll_by_(LnvUi *ui, LnvNode node, const double *delta)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)n->widget_state;
+    LnvUiTextFieldState_ *st = n != NULL ? (LnvUiTextFieldState_ *)n->widget_state : NULL;
+    if (st == NULL) return;
     st->scroll_x = fmaxf(0.0f, st->scroll_x + (float)delta[0]);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
 }
