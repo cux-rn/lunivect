@@ -676,8 +676,13 @@ Turn on drag and drop for every window of the application, also for windows that
 functions are in ui_drag.h). Call it once, before or after creating windows; calling it again changes the flags.
 Programs that never call it (or lnv_ui_enable_drag_drop) do not contain the code, and get LNV_EVENT_DROP_* as before.
 
-What there is now: dragging between the controls of a window, and on Windows also from other programs to the controls. A drag
-cannot leave the window yet.
+What there is now: dragging between the controls of a window, and on Windows also between the windows of the application and from and
+to other programs. Elsewhere, and on Windows with a finger or a pen, a drag cannot leave its window yet.
+
+On Windows a drag that has left its window holds this thread until the button is released. Everything goes on inside of it, as when the
+user pulls at the border of a window: events that were waiting, updates and frames. A window that is destroyed meanwhile ends the drag that
+comes from it. LNV_EVENT_DRAG_OUT_COMPLETE only comes for drags of lnv_platform_start_drag that the application starts itself; such a
+drag has no LnvDragDesc.session that a control could understand, so with one no control takes it.
 
 On Windows LNV_EVENT_DROP_* do not come any more, and what no control takes is refused. With LNV_APP_DRAG_DROP_OLD_EVENTS files and
 text that no control takes are accepted as a copy, and when they are dropped the events come in the usual order: _BEGIN,

@@ -212,5 +212,6 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、D3D12、Vulkan、Metal、GLES3 独立设备与 D3D11/D3D12/Metal 嵌入设备均已实现） | 2 / 6 / 7 |
 | `lnv_r3d_begin` | `target->post.anti_alias == LNV_R3D_AA_SMAA`（真正的三通道 SMAA 1x + AreaTex/SearchTex 待单独任务实现） | 6+ |
 | `lnv_sdl_window_raise` | `lnv_platform_window_raise` 内部：Linux 上传入非空 `activation_token` 时（`xdg_activation_v1` / X11 `DESKTOP_STARTUP_ID` 尚未实现，见 `KI-1096`） | 5 |
+| `lnv_platform_start_drag` | `LnvDragDesc.offer` 或 `.session` 有值，而后端不是 Windows 的（X11、Wayland、macOS、宿主后端；RFC-0040 第 6～8 个 PR） | 5 |
 | `lnv_and_window_raise` | `lnv_platform_window_raise` 内部：Android 后端尚未实现前台拉起（见 `KI-1098`） | 7 |
 | `lnv_and_set_keep_awake` | `lnv_platform_set_keep_awake` 内部：Android 后端 `FLAG_KEEP_SCREEN_ON` / `WakeLock` 尚未实现（见 `KI-1098`） | 7 |
