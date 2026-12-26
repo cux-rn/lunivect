@@ -59,4 +59,33 @@ x64、MSVC 发布版、静态链接（起点 `40a0bf188`）：
 
 ## 测试
 
-TESTS
+| 用例 | 内容 |
+|---|---|
+| `ui.area.*`（35 条） | 和同样内容的 `ListView` 逐帧对照滚轮、触控板、滑块、翻页、手指、滑行、回弹（各 6 种配置）；1e12 和 1e13 DIP 高时开头、中间、末尾逐像素；负的起点和起点改变；粘在末尾；classic 滚动条占位置；第一次排列之前；RFC §3.3 的时机表逐格；在事件、`TIMER` 里销毁自己和父节点；读屏；嵌在 `ScrollView` 里和反过来；每一次分配失败；随机的 `ui.area.anything` |
+| `ui.custom.*`（19 条） | §5.3 的表逐行；三层派生，每一层 `init` 失败，在每个回调里销毁自己和父节点；每个有状态的内置类各试一次；18 个回调各自拿到自己那个类的状态；旧大小的结构；清零的属性；每种错误的文字；每一次分配失败，失败后什么也不留下 |
+| CTest `ui.derived`（282 条） | 用派生类代替内置控件，把滚动、触摸、换位置、标签页和基本控件的测试再跑一遍 |
+| `golden.*.ui_scroll_area_{light,dark,contrast}` | 三套主题各一张：冻结的表头、classic 和 overlay 滚动条、`contentInsets`、1e12 DIP 高的内容 |
+| `check_drag_zero_link.py` | 没有用 `ScrollArea` 的程序里不能有它的代码，用了的必须有 |
+
+跑过的（本机，2026-12-26）：
+
+| 配置 | 结果 |
+|---|---|
+| Windows Debug（静态）、Windows Release（动态库） | 各：`ui.` 1164、`ui.derived` 282、`layout.` 128、`platform.host.` 43、`golden.d3d11.ui_` 和 `golden.d3d12.ui_` 各 66，0 失败 |
+| Linux Clang，ASan+UBSan+LSan | `ui.` 1164、`ui.derived` 282、`layout.` 128、`platform.host.` 46、`golden.vulkan.ui_`（lavapipe）和 `golden.gles3.ui_`（llvmpipe）各 66，0 失败；`ui.area.anything` 另跑 6000 轮，每轮 400 步，没有失败 |
+| Linux GCC 发布配置，完整编译 | GCCREL |
+| 单文件版（GCC、Clang） | AMAL |
+| 七个会滚动的内置控件和起点提交逐帧比较（随机输入，每轮 300 步，ASan+UBSan） | CMP |
+
+**故意改坏**：
+- 从改过的库代码里随机取 160 处：11 处编不过，24 处测试没发现；补用例后其中 8 处能发现。
+- `widget_scroll_area.c` 能改的 433 处全部改一遍：10 处编不过，70 处测试没发现；补用例后其中 34 处能发现。
+- 剩下的逐个看过：改完结果一样的（例如容差从 0.01 像素变成 0.02），或者本来就走不到的防护。
+
+ASan 在登记代码里查出一处真的错误并修了：没有写范围的属性，它补全后的描述在读之前已经出了作用域。
+
+## 还没有做、没有测
+
+- **Metal 的 3 张参考图**（`tests/golden/ref/metal/ui_scroll_area_*.png`）要从 macOS CI 取；在那之前 `golden.metal.ui_scroll_area_*` 会失败。
+- 没有在 macOS、Android、iOS 上测试；没有用真的触摸屏、触控板和读屏软件试过。
+- `default_rules`、文字和主题的函数、通知读屏软件：第 2 部分。
