@@ -153,6 +153,9 @@ not begin with `on` and a capital letter, and properties that do; attached prope
 is left out, the classes based on it have its properties and events as their own, and rules in a style sheet of the layout that
 are for that class cannot be written, so they do not reach the classes based on it. A property that holds a node is known, but can
 only be set in C: using it in a layout is LNVL3002.
+Properties called `model` or `uses` are in it, but a layout cannot set them on its root node or on that of a component, and one
+called `transition` cannot be in a style; the log has a line for each of these, too.
+A property with LNV_PROP_INHERITS can be on any widget in a layout, for those below it, as in C.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 65535 properties or events with those of the built-in
         widgets), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Caller owns 1 reference to `*out_schema`, which does not refer to `ui`, only to its context.
@@ -205,8 +208,11 @@ typedef struct LnvLayoutLoadDesc {
     const LnvFileSystem *fs;          /* load_text (uses) / load_uri only; IGNORED by load_binary */
     uint32_t             flags;       /* LNV_LAYOUT_LOAD_* */
     LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only.
-                                       * A compiled layout needs it if its style rules set an Enum or Flags property of a widget of
-                                       * the application (check with LNV_DESC_HAS). @stability experimental */
+                                       * A compiled style sheet or theme needs it, too, if a rule sets an Enum or Flags property of a
+                                       * widget of the application: without it the name of the value is looked up in the built-in
+                                       * property of that name, so the value is left out, or it is ANOTHER one. The log says once for
+                                       * each document that this can be. Anything else in a compiled layout is asked for in the
+                                       * LnvUi (check with LNV_DESC_HAS). @stability experimental */
 } LnvLayoutLoadDesc;
 ```
 
