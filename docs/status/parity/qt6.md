@@ -41,9 +41,9 @@
 | `QAbstractItemModel` / `QSortFilterProxyModel` | 列表、树与表格模型及排序代理 | implemented | `LnvListModel`, `LnvTreeModel`, `LnvTableSortCmpFn` | 表格后台排序已实现；通用过滤代理可按需在应用层组合 |
 | `QVector` / `QHash` / `QQueue` | 通用动态数组、哈希表与无锁队列 | implemented | `LnvVec`, `LnvHashMapU64`, `LnvSpscRing`, `LnvMpmcQueue` | 显式分配器与溢出检查 |
 | `QString` / `QStringBuilder` / `QByteArray` | UTF-8 字符串视图、可变缓冲与驻留表 | implemented | `LnvStr`, `LnvStrBuf`, `LnvStrIntern` | 统一 UTF-8，无 UTF-16 隐式转换 |
-| `QThread` / `QMutex` / `QWaitCondition` / `QThreadPool` | 线程、锁、条件变量、信号量与任务池 | implemented | `LnvThread`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvJobPool` | 另有 `LnvAtomicU32` / `LnvAtomicU64`；优先级抢占与异步 I/O 见 `T5-REF-02` |
+| `QThread` / `QMutex` / `QWaitCondition` / `QThreadPool` | 线程、锁、条件变量、信号量与任务池 | implemented | `LnvThread`, `LnvMutex`, `LnvCondVar`, `LnvSemaphore`, `LnvJobPool` | 另有 `LnvAtomicU32` / `LnvAtomicU64`；优先级抢占与异步 I/O（`T5-REF-02`）不进 1.0 |
 | `QFile` / `QDir` / `QResource` | 文件读写、内存映射与只读资源包 | implemented | `LnvFileSystem`, `lnv_dir_file_system_create`, `LnvPak`, `lnv_fs_view_open` | 目录枚举和元信息见下一行。新建文件夹、改名、删除、复制、删除整个文件夹已实现（`lnv_fs_make_dir`、`lnv_fs_rename`、`lnv_fs_remove`、`lnv_fs_copy_file`、`lnv_fs_remove_tree`，`RFC-0039` §4.5–§4.7）。Windows 上不限 260 个字符 |
-| `QSaveFile` / `QStorageInfo` | 不会弄坏原文件的保存；磁盘空间 | implemented | `lnv_fs_write_all`、`lnv_fs_disk_space` | 一次给出全部内容；边写边存的大文件归 `T5-REF-02`。磁盘的名称、文件系统类型、有哪些卷不提供 |
+| `QSaveFile` / `QStorageInfo` | 不会弄坏原文件的保存；磁盘空间 | implemented | `lnv_fs_write_all`、`lnv_fs_disk_space` | 一次给出全部内容；边写边存的大文件归 `T5-REF-02`，不进 1.0。磁盘的名称、文件系统类型、有哪些卷不提供 |
 | `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
 | `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | implemented | `lnv_folder_path`, `lnv_move_to_trash` | 12 个文件夹，返回一个路径，不列出全部候选；移到回收站不返回新位置；Flatpak、Snap 里返回不支持（`KI-2056`）；未在 macOS、iOS 上测试 |
 | `QCollator` | 按语言排序与自然数字排序 | implemented | `lnv_collator_compare`、`lnv_collator_sort`、`lnv_str_cmp_natural` | 用系统的排序函数，数字默认按大小；给次序和名次，不公开排序键；没有“忽略大小写”“忽略标点”（那是查找用的）。Linux 上没有装的语言按码位和数字排；未在 macOS、iOS、Android 上测试（`RFC-0042` §7） |
@@ -57,7 +57,7 @@
 | `QLocale` / `QTranslator` | 首选语言列表、文字方向与国际化查表 | implemented | `lnv_locale_text_direction`, `LnvLayoutResolveHooks`, `lnv_layout_instance_retranslate` | 运行时切换语言见 `RFC-0038` §3；多平台首选语言 BCP-47 正在 `T7-AND-01` / `KI-297` 收口 |
 | `QUndoStack` / `QUndoCommand` | 文档级撤销/重做与命令合并 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | `core/undo.h` 已落地，支持分组原子回滚 |
 | `QLoggingCategory` / 诊断计数器 | 分级日志、环形缓冲与性能计数器 | implemented | `LnvLogSink`, `LnvLogRing`, `LnvDiagCounter` | 无锁环形日志与快照导出 |
-| `QPluginLoader` / `QProcess` | 动态插件加载与外部子进程启动 | planned | `T5-REF-03`, `T5-REF-04` | 1.0 核心：辅助进程+IPC+崩溃检测（`T5-REF-03`，沙箱放 1.x）；插件接口与脚本（`T5-REF-04`）由应用自己定，不进 1.0 |
+| `QPluginLoader` / `QProcess` | 动态插件加载与外部子进程启动 | planned | `T5-REF-03`, `T5-REF-04` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`；`T5-REF-04` 见 `docs/decisions/2026-12-23-base-only-scope.md`） |
 
 ---
 
@@ -93,7 +93,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `QWidget` / `QFrame` / `QLabel` | 节点基类、容器面板、静态文字与图标 | implemented | `LNV_WIDGET_NODE`, `LNV_WIDGET_PANEL`, `LNV_WIDGET_TEXT`, `LNV_WIDGET_ICON`, `LNV_WIDGET_IMAGE` | 全部带语义角色与属性绑定 |
 | `QPushButton` / `QCheckBox` / `QRadioButton` / `QSwitch` | 按钮、复选、单选与拨动开关 | implemented | `LNV_WIDGET_BUTTON`, `LNV_WIDGET_CHECK_BOX`, `LNV_WIDGET_RADIO_BUTTON`, `LNV_WIDGET_SWITCH` | 含键盘/指针/命令关联 |
-| `QLineEdit` / `QTextEdit` / `QPlainTextEdit` | 单行输入与多行文本编辑（支持撤销与换行） | implemented | `LNV_WIDGET_TEXT_FIELD`, `LNV_WIDGET_TEXT_AREA` | 代码高亮/行号槽见 `T5-EXT-01`（`CodeEditor`） |
+| `QLineEdit` / `QTextEdit` / `QPlainTextEdit` | 单行输入与多行文本编辑（支持撤销与换行） | implemented | `LNV_WIDGET_TEXT_FIELD`, `LNV_WIDGET_TEXT_AREA` | 代码高亮和行号槽由软件自己写 |
 | `QComboBox` / `QSpinBox` / `QSlider` / `QProgressBar` | 下拉选择、数字步进框、滑块与进度条 | implemented | `LNV_WIDGET_COMBO_BOX`, `LNV_WIDGET_SPIN_BOX`, `LNV_WIDGET_SLIDER`, `LNV_WIDGET_PROGRESS_BAR` | `ComboBox` 支持筛选与编辑 |
 | `QTextBrowser` | 只读富文本展示与链接点击 | implemented | `LNV_WIDGET_RICH_TEXT`, `lnv_rich_text_set_link_callback` | 链接暴露 `LNV_ROLE_LINK` 虚拟子项 |
 | `QListView` / `QTreeView` / `QTableView` | 虚拟化列表、十万节点树与百万行表格 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW` | 支持异步排序与多选；列表、表格和树可以拖动、按 Alt+方向键换位置（`canReorder`，RFC-0040 §5），树里还能放进一项 |
@@ -108,7 +108,7 @@
 | `QCalendarWidget` / `QDateTimeEdit` | 日历与日期时间选择器 | implemented | `LNV_WIDGET_CALENDAR`, `LNV_WIDGET_DATE_TIME_PICKER`, `lnv_app_set_date_language`, `lnv_date_time_format` | 自己的控件，不用系统对话框（`RFC-0041`）；按语言的写法；只有公历，没有时区。未在 macOS、iOS 上测试 |
 | `QColorDialog` / `QFontDialog` / `QFontComboBox` | 可视化颜色与字体选择 | implemented | `LNV_WIDGET_COLOR_PICKER`, `LNV_WIDGET_COLOR_WELL`, `LNV_WIDGET_FONT_PICKER`, `lnv_font_family_list_create` | 自己的控件，不用系统对话框（`RFC-0041`）：放进自己的 `Dialog` 就是对话框；屏幕取色和 CMYK 没有；`FontPicker` 只选字族，字号和粗细用别的控件。未在 macOS、iOS 上测试 |
 | `QWizard` / `QMdiArea` | 多步向导与传统文档内多子窗 | n/a | — | 现代工作台采用 `DockSpace` + `TabView`，不引入 MDI 子窗套娃 |
-| 专业扩展控件（`CodeEditor` / `Terminal` / `TimelineView` / `Waveform` / `Hex` / `Disasm` / `NodeEditor`） | 超越 Qt 内置的专业开发者/逆向控件 | planned | `T5-EXT-01`, `T5-EXT-02` | `RFC-0023` Rev6 已定案 |
+| 专业扩展控件（`CodeEditor` / `Terminal` / `TimelineView` / `Waveform` / `Hex` / `Disasm` / `NodeEditor`） | 超越 Qt 内置的专业开发者/逆向控件 | planned | `T5-EXT-01`, `T5-EXT-02` | 不进 1.0，由软件用 `RFC-0043` 自己写（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`） |
 
 ---
 
@@ -172,16 +172,12 @@
 1. `T5-PAR-01` / `T5-REF-01`：目录枚举与文件元信息（`Core`，`RFC-0039`，已实现）、文件操作（同上）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现；Windows 上的剪贴板和拖入已实现）。
 2. `T5-PAR-03`：公开 JSON 读写 API（`RFC-0039`，已实现）。
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
-4. `T5-REF-02`：优先级分层任务系统与可取消异步文件 I/O（需 RFC）。
-5. `T5-REF-03` / `T5-REF-11`：加载动态库、辅助进程 + 管道/共享内存 IPC + 崩溃检测；安全解压与 `LnvFileView` 外部截断防护（需 RFC）。
-6. `T5-REF-07`、`T5-PAR-10`（`RFC-0042`）：全局热键（Windows、X11、macOS 已实现，Wayland 未做）、托盘点击事件（等 SDL 3.6.0）、按语言排序（已实现）。
-7. `T7-REF-01`：手写笔管线与低延迟墨迹模式（四平台 + Wayland `tablet-v2`，扩展 `RFC-0018`/`0025`，需 RFC）。
-8. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（ICC、Display P3、HDR 输出，另写 RFC）。
-9. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
-10. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
-11. `T6-REF-03`：`Render2D` 超大画布分块图像原语（需 RFC）。
-12. `T5-PAR-07`、`T5-PAR-08`：日期和时间、颜色与字体的选择（`RFC-0041`，自己的控件，已实现）。
-13. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
+4. `T5-REF-07`、`T5-PAR-10`（`RFC-0042`）：全局热键（Windows、X11、macOS 已实现，Wayland 未做）、托盘点击事件（等 SDL 3.6.0）、按语言排序（已实现）。
+5. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（ICC、Display P3、HDR 输出，另写 RFC）。
+6. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
+7. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
+8. `T5-PAR-07`、`T5-PAR-08`：日期和时间、颜色与字体的选择（`RFC-0041`，自己的控件，已实现）。
+9. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
 
 ### B. 1.0 可选 `Ext` 模块（默认关闭，关掉不进二进制）
 
@@ -191,5 +187,6 @@
 
 - **只有少数软件用到，或本来就是应用自己的事，有项目需要时再做**（负责人 2026-12-23 决定，`docs/decisions/2026-12-23-base-only-scope.md`）：PDF 阅读 `T5-PAR-09`、摄像头与录屏 `T7-PAR-02`、传感器 `T7-PAR-03`、插件接口与脚本 `T5-REF-04`、MIDI `T7-REF-02`、进程与外壳信息 `T5-REF-08`、音频插件宿主 `T5-REF-09`、文档分页排版 `T5-REF-10`。
 - **1.0 之后再做的可选模块**（负责人 2026-12-25 决定，`docs/decisions/2026-12-25-optional-modules-after-1.0.md`）：正则 `T5-PAR-02`（ADR）、可编辑富文本 `T5-PAR-05`（RFC）、打印和写出 PDF `T5-PAR-06`（RFC/ADR）、图表 `T6-PAR-08`（RFC）、Lottie `T6-PAR-09`（`RFC-0029`）、网络 `T7-PAR-01`（RFC + ADR）。
+- **该由软件自己做，或有项目需要时再做**（负责人 2026-12-26 决定，`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）：专业控件 `T5-EXT-01`、`T5-EXT-02`、二进制查看器 `T5-VAL-01`、辅助进程和动态库 `T5-REF-03`、优先级作业系统和异步文件读写 `T5-REF-02`、安全解压 `T5-REF-11`、外部音频引擎验证 `T5-OPUS-U`、专业手写笔 `T7-REF-01`、超大画布 `T6-REF-03`。
 - **1.x**：Rive、任意 SVG 路径变形、可视化效果编辑器（`T6-PAR-07`）、CMYK 软打样、SVG 导出、OSC 与非手柄 HID、LV2、各系统沙箱、公开 Render Graph API 与异步计算、WAMR 脚本宿主、3D 图表、数学公式排版、向资源管理器提供我方扩展、`CodeEditor` 正则查找、LCD 亚像素抗锯齿。
 - **不纳入/应用层**：CRDT/协同编辑（`T5-REF-06`）、CoW 增量文档树与 WAL 恢复（`T5-REF-05`）。
