@@ -390,15 +390,18 @@ static void test_kit_text_style(void)
     pk_step(&f);
     first = was = kt_key_(f.ui, inner);
     LNV_CHECK_EQ_U64(kt_key_(f.ui, outer), was); /* the same for the same */
-    for (step = 0; step < 7; ++step) {
+    for (step = 0; step < 10; ++step) {
         switch (step) {
+        case 8: LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_FONT_FAMILY, "One, Twn")); break; /* only the last letter */
+        case 9: LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_LANG, "dn")); break;
         case 0: LNV_CHECK_OK(lnv_node_set_float(f.ui, outer, LNV_PROP_FONT_SIZE, 21.0f)); break;
         case 1: LNV_CHECK_OK(lnv_node_set_int(f.ui, outer, LNV_PROP_FONT_WEIGHT, 700)); break;
         case 2: LNV_CHECK_OK(lnv_node_set_enum(f.ui, outer, LNV_PROP_FONT_STYLE, LNV_FONT_STYLE_ITALIC)); break;
         case 3: LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_FONT_FAMILY, "One, Two")); break;
         case 4: LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_LANG, "de")); break;
         case 5: LNV_CHECK_OK(lnv_node_set_float(f.ui, outer, LNV_PROP_LETTER_SPACING, 1.5f)); break;
-        default: LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_FONT_FEATURES, "tnum, ss01=2")); break;
+        case 6: LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_FONT_FEATURES, "tnum, ss01=1")); break;
+        default: LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_FONT_FEATURES, "tnum, ss01=2")); break; /* as many */
         }
         pk_step(&f);
         key = kt_key_(f.ui, inner);
@@ -406,6 +409,10 @@ static void test_kit_text_style(void)
         LNV_CHECK(key != was);
         was = key;
     }
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_FONT_FAMILY, "One, Two"));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_LANG, "de"));
+    pk_step(&f);
+    was = kt_key_(f.ui, inner);
     LNV_CHECK_OK(lnv_node_text_style(f.ui, inner, &st, NULL));
     LNV_CHECK(st.size == 21.0f && st.letter_spacing == 1.5f);
     LNV_CHECK_EQ_U64(st.font.weight, 700u);

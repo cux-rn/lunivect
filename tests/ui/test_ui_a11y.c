@@ -251,6 +251,10 @@ static void test_a11y_changes(void)
         AY_LOGGED("state#1.3+0-84 ");
         lnv_node_semantic_states_changed(f.ui, n, 3u, 0u);
         AY_LOGGED("");
+        /* On and off again: nothing has happened. */
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, n, LNV_STATE_INVALID, true));
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, n, LNV_STATE_INVALID, false));
+        AY_LOGGED("");
         /* Together with one of the UI. */
         LNV_CHECK_OK(lnv_node_set_state(f.ui, n, LNV_STATE_INVALID, true));
         lnv_node_semantic_states_changed(f.ui, n, 0u, LNV_SEM_STATE_EXPANDED);
@@ -533,6 +537,9 @@ static void test_a11y_structure(void)
     LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
     AY_TREE("0(1(3) 2 4)");
     AY_LOGGED("structure#0 ");
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, pop, LNV_PROP_VISIBILITY, 1u));
+    AY_TREE("0(1(3) 2)");
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, pop, LNV_PROP_VISIBILITY, 0u));
     lnv_ui_close_popup(f.ui, pop);
     AY_TREE("0(1(3) 2)");
     pk_step(&f);
@@ -615,6 +622,41 @@ static void test_a11y_hidden_root(void)
     AY_LOGGED("structure#0 ");
     ay_hide_(&f, lnv_ui_root(f.ui), AY_SELF); /* means nothing for a root */
     AY_TREE("0(1(2))");
+    pk_close(&f);
+}
+
+/* A node that is shown in a window of its own is not hidden with what is around it in the tree, and the other window has nothing of it. */
+static void test_a11y_hidden_and_windows(void)
+{
+    PkUi f;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp = 0u;
+    LnvNode around, own, in;
+    LnvSemanticId root, kid;
+    int step;
+    if (!ay_open_(&f, false)) return;
+    around = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "around");
+    own = ay_add_(&f, g_ay_log.box, around, "own");
+    in = ay_add_(&f, g_ay_log.box, own, "in");
+    m.width = m.height = 100.0f;
+    m.content_scale = 1.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(f.ui, own, "Two", lnv_rect(0.0f, 0.0f, 100.0f, 100.0f), &m, &vp) == LNV_OK);
+    pk_step(&f);
+    for (step = 0; step < 4; ++step) { /* the focus in there; the node around it hidden; or its own root */
+        if (step == 1) ay_hide_(&f, around, AY_ALL);
+        if (step == 2) LNV_CHECK_OK(lnv_node_focus(f.ui, in, LNV_FOCUS_PROGRAM));
+        if (step == 3) ay_hide_(&f, own, AY_ALL);
+        AY_TREE(step == 0 ? "0(1)" : "0");
+        root = lnv_ui_semantic_root_for_viewport(f.ui, vp);
+        LNV_CHECK(root.node.id == own.id);
+        LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, root, &kid, 1u), 1u);
+        LNV_CHECK(kid.node.id == in.id && lnv_ui_semantic_parent(f.ui, kid).node.id == own.id);
+        g_ay_log.text[0] = '\0';
+        lnv_node_semantics_changed(f.ui, in, 0u, LNV_SEM_CHANGE_VALUE);
+        pk_step(&f);
+        LNV_CHECK(strstr(g_ay_log.text, "value#3 ") != NULL);
+    }
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(f.ui, vp, false));
     pk_close(&f);
 }
 
@@ -878,6 +920,7 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.hidden_self_with_the_focus", test_a11y_hidden_self_with_the_focus},
     {"ui.a11y.hidden_and_taken_out", test_a11y_hidden_and_taken_out},
     {"ui.a11y.hidden_root", test_a11y_hidden_root},
+    {"ui.a11y.hidden_and_windows", test_a11y_hidden_and_windows},
     {"ui.a11y.hidden_hit_test", test_a11y_hidden_hit_test},
     {"ui.a11y.hidden_live_region", test_a11y_hidden_live_region},
     {"ui.a11y.hidden_by_a_style", test_a11y_hidden_by_a_style},

@@ -90,7 +90,7 @@ LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_s
     if (out_key != NULL) {
         struct {
             float size, letter_spacing, scale;
-            uint32_t weight, style, fonts, features;
+            uint32_t weight, style, fonts;
         } k;
         uint64_t h = 0u;
         if (out_style->font.family != NULL) h = lnv_hash_bytes(out_style->font.family, strlen(out_style->font.family) + 1u, h);
@@ -105,7 +105,6 @@ LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_s
         k.weight = out_style->font.weight;
         k.style = out_style->font.style;
         k.fonts = ui->fonts_version;
-        k.features = out_style->feature_count;
         h = lnv_hash_bytes(&k, sizeof(k), h);
         *out_key = h != 0u ? h : 1u;
     }
