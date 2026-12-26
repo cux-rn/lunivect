@@ -33,6 +33,9 @@
 #define R2D_STK_CACHE_BYTES (8u << 20)
 #define R2D_STK_CACHE_FRAMES 8u
 
+/* Pixels inside of a rectangle from which on it is drawn as a frame. */
+#define R2D_STK_FRAME_MIN 2048.0
+
 typedef struct R2dStkEntry_ {
     uint64_t key[2];
     uint64_t frame;                            /* that it was used in last; 0 = the entry is free */
@@ -140,18 +143,58 @@ static double r2d_stk_fit(const R2dStk_ *k, double unit, double total, bool clos
     return total / (n * period);
 }
 
+/* The inside of a large rectangle is left out: four quads around it. Every pixel would cost nearly as much as one on the line, on a
+ * phone some 10 ms for a selection as large as the screen. Only without a rotation, and cut between pixels, so that no pixel is in two
+ * of them. Returns how many. */
+static uint32_t r2d_stk_frame(const LnvR2dInstance_ *inst, double half_w, float quads[4][4])
+{
+    const float *m = inst->xform_m, *q = inst->quad;
+    double radius = 0.0, cut[2][2];
+    uint32_t i;
+    if (inst->meta[0] != R2D_STK_RRECT || m[1] != 0.0f || m[2] != 0.0f || m[0] == 0.0f || m[3] == 0.0f) return 0u;
+    for (i = 0u; i < 4u; ++i) radius = fmax(radius, (double)inst->params[i]);
+    for (i = 0u; i < 2u; ++i) {   /* in pixels, then back */
+        double scale = fabs((double)m[3u * i]), at = inst->xform_t_size[i], in = (inst->xform_t_size[2u + i] - radius - half_w) * scale - 2.0;
+        cut[i][0] = ceil(at - in);
+        cut[i][1] = floor(at + in);
+        if (!(cut[i][1] > cut[i][0])) return 0u;
+    }
+    if ((cut[0][1] - cut[0][0]) * (cut[1][1] - cut[1][0]) < R2D_STK_FRAME_MIN) return 0u;
+    for (i = 0u; i < 2u; ++i) {
+        double at = inst->xform_t_size[i], a = (cut[i][0] - at) / fabs((double)m[3u * i]), b = (cut[i][1] - at) / fabs((double)m[3u * i]);
+        cut[i][0] = a;
+        cut[i][1] = b;
+    }
+    for (i = 0u; i < 4u; ++i) {
+        uint32_t across = i < 2u ? 1u : 0u;   /* the upper and the lower one have the corners */
+        double lo = (i & 1u) == 0u ? -(double)q[2u + across] : cut[across][1], hi = (i & 1u) == 0u ? cut[across][0] : (double)q[2u + across];
+        double from = across == 1u ? -(double)q[2] : cut[1][0], to = across == 1u ? (double)q[2] : cut[1][1];
+        quads[i][across] = (float)(0.5 * (lo + hi));
+        quads[i][2u + across] = (float)(0.5 * (hi - lo));
+        quads[i][1u - across] = (float)(0.5 * (from + to));
+        quads[i][3u - across] = (float)(0.5 * (to - from));
+    }
+    return 4u;
+}
+
 /* An instance with all of a shape. `unit`: its units in a DIP. */
 static void r2d_stk_emit(R2dStk_ *k, LnvR2dInstance_ *inst, double half_w, double unit, double total, bool closed)
 {
     LnvR2dDrawItem_ item;
-    uint32_t index = 0u;
+    float quads[4][4];
+    uint32_t index = 0u, i, n;
     memset(&item, 0, sizeof(item));
     if (!r2d_stk_style(k, half_w, total, &item, &index)) return;
     inst->extra[1] = (float)index;
     inst->extra[2] = (float)total;
     inst->meta[1] = (float)(unit * r2d_stk_fit(k, unit, total, closed));
     item.inst = *inst;
-    lnv_r2d_fx_push_(k->c, &item, r2d_stk_fn);
+    n = r2d_stk_frame(inst, half_w, quads);
+    if (n == 0u) lnv_r2d_fx_push_(k->c, &item, r2d_stk_fn);
+    for (i = 0u; i < n && k->c->error == LNV_OK; ++i) {
+        memcpy(item.inst.quad, quads[i], sizeof(quads[i]));
+        lnv_r2d_fx_push_(k->c, &item, r2d_stk_fn);
+    }
 }
 
 /* ---- Rectangles, circles, lines --------------------------------------------------------------- */

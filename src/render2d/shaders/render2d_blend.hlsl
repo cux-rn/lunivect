@@ -57,8 +57,7 @@ static const int BLEND_XOR = 35;
 
 // Dividing by alpha gives 0.9999999 for some whites. Where a formula jumps at 0 or 1, all of this counts as the end.
 static const float BLEND_EPS = 1.0 / 1024.0;
-// Less than this is no difference: a filter also adds a little of the next pixel at the centre of one, if it calculates with floats.
-// The smallest step of an 8-bit sRGB target is 3e-4.
+// Less than this is no difference. The smallest step of an 8-bit sRGB target is 3e-4.
 static const float BLEND_TINY = 2e-4;
 
 float blend_dodge(float b, float s)
@@ -175,10 +174,11 @@ float4 ps_blend(LnvCustomVSOut_ i) : SV_Target
         cov *= lnv_custom_eval_clip_(i.phys_pos, clip_idx);
     }
 
-    // The centre of the pixel exactly: see uv0_of in render2d_filter.hlsl.
+    // Pixel for pixel, and with the nearest sampler: at the centre of a pixel, bilinear filters of some GPUs let 1/256 of the next one
+    // in, and there are modes that jump.
     float2 at = floor(i.phys_pos) + 0.5;
-    float4 src = lnv_tex0.SampleLevel(lnv_sampler, clamp(at * b_layer_map.xy + b_layer_map.zw, b_layer_lim.xy, b_layer_lim.zw), 0.0);
-    float4 dst = lnv_tex1.SampleLevel(lnv_sampler, clamp(at * b_back_map.xy + b_back_map.zw, b_back_lim.xy, b_back_lim.zw), 0.0);
+    float4 src = lnv_tex0.SampleLevel(lnv_mask_sampler_, clamp(at * b_layer_map.xy + b_layer_map.zw, b_layer_lim.xy, b_layer_lim.zw), 0.0);
+    float4 dst = lnv_tex1.SampleLevel(lnv_mask_sampler_, clamp(at * b_back_map.xy + b_back_map.zw, b_back_lim.xy, b_back_lim.zw), 0.0);
     src.a = min(src.a, 1.0);   // LNV_CANVAS_BLEND_ADD goes past 1 in a float target
     dst.a = min(dst.a, 1.0);
     src *= i.rect_info.w;

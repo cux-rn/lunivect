@@ -931,6 +931,40 @@ static void sk_draw_many(LnvCanvas *c, void *user)
     }
 }
 
+/* A large rectangle is a frame of four instances, unless it is turned; what is seen is the same as with one. */
+static void sk_expect_frames(SfFx *f)
+{
+    static const float dash[2] = {9.0f, 6.0f};
+    static const struct { float x, y, w, h, r, sx, sy, turn; uint32_t instances; } cases[8] = {
+        {8.0f, 6.0f, 140.0f, 104.0f, 0.0f, 1.0f, 1.0f, 0.0f, 4u},   {8.3f, 6.7f, 140.0f, 104.0f, 12.0f, 1.0f, 1.0f, 0.0f, 4u},
+        {-150.4f, 5.1f, 140.0f, 104.0f, 7.0f, -1.0f, 1.0f, 0.0f, 4u}, {10.0f, -80.2f, 110.0f, 75.0f, 9.0f, 1.3f, -1.4f, 0.0f, 4u},
+        {30.0f, 30.0f, 40.0f, 40.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1u},   {8.0f, 6.0f, 140.0f, 104.0f, 50.0f, 1.0f, 1.0f, 0.0f, 1u},
+        {40.0f, -10.0f, 90.0f, 80.0f, 5.0f, 1.0f, 1.0f, 0.4f, 1u},  {8.0f, 6.0f, 140.0f, 104.0f, 3.0f, 1.0f, 1.0f, 0.0f, 4u}};
+    LnvRender2DStats st = lnv_render2d_stats_init();
+    int i, x, y;
+    for (i = 0; i < 8; ++i) {
+        SkCase k = sk_case(lnv_canvas_shape_rounded_rect(lnv_rect(cases[i].x, cases[i].y, cases[i].w, cases[i].h), lnv_corner_radii(cases[i].r)), 7.0f);
+        int darker = 0, seen = 0;
+        k.stroke.dashes = dash;
+        k.stroke.dash_count = i == 7 ? 0u : 2u;
+        k.stroke.trim_end = 0.97f;
+        k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
+        k.transform = lnv_mat3_mul(lnv_mat3_rotate(cases[i].turn), lnv_mat3_scale(cases[i].sx, cases[i].sy));
+        k.color = lnv_color8(0, 0, 0, 128);
+        LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+        lnv_render2d_stats(f->r2d, &st);
+        LNV_CHECK_EQ_U64(st.instances, cases[i].instances);
+        sf_read(f);
+        for (y = 0; y < SF_H; ++y) {
+            for (x = 0; x < SF_W; ++x) {
+                darker += sf_at(f, x, y)[0] < 125;   /* drawn twice */
+                seen += sf_at(f, x, y)[0] < 200;
+            }
+        }
+        if (darker != 0 || seen < 300) lnv_test_failf(__FILE__, __LINE__, "frame %d: %d pixels are drawn twice, %d are seen", i, darker, seen);
+    }
+}
+
 static void run_stroke_many(LnvGpuBackend backend)
 {
     static const float dash[2] = {5.0f, 3.0f};
@@ -960,6 +994,7 @@ static void run_stroke_many(LnvGpuBackend backend)
         LNV_CHECK_EQ_U64(st.batches, 1u);
         LNV_CHECK_EQ_U64(st.instances, 1000u);
 
+        sk_expect_frames(&f);
         /* A long path is sent to the GPU twice, then only its style: also with another offset or colour. */
         m.kind = 1;
         m.count = 6000;

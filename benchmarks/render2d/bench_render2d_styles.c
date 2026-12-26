@@ -49,6 +49,8 @@ static const Scene g_scenes[] = {
     {"path_marching", PATH, 2, 0u, "path_solid"},
     {"rects_solid", RECTS, 0, 0u, "rects_solid"},
     {"rects_marching", RECTS, 2, 0u, "rects_solid"},
+    {"selection_solid", RECTS, 4, 0u, "selection_solid"},
+    {"selection_marching", RECTS, 6, 0u, "selection_solid"},
     {"full_solid", FILL, 0, 0u, "full_solid"},
     {"full_linear_old", FILL, 4, LNV_PAINT_LINEAR_GRADIENT, "full_solid"},
     {"full_linear", FILL, 1, LNV_PAINT_LINEAR_GRADIENT, "full_solid"},
@@ -85,10 +87,10 @@ static LnvCanvasStroke make_stroke(const Bench *b, const Scene *s, float width)
 {
     static const float dash[2] = {8.0f, 5.0f}, dots[2] = {0.0f, 6.0f};
     LnvCanvasStroke k = lnv_canvas_stroke_default(width);
-    if (s->variant >= 1 && s->variant <= 3) {
+    if ((s->variant >= 1 && s->variant <= 3) || s->variant == 6) {
         k.dashes = s->variant == 3 ? dots : dash;
         k.dash_count = 2u;
-        if (s->variant == 2) k.dash_offset = b->offset;
+        if (s->variant == 2 || s->variant == 6) k.dash_offset = b->offset;
         if (s->variant == 3) k.stroke.cap = LNV_STROKE_CAP_ROUND;
     }
     return k;
@@ -144,7 +146,12 @@ static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
         if (s->variant == 4) lnv_canvas_stroke_path(c, &b->path, &k.stroke, &ink);
         else lnv_canvas_stroke_shape(c, &shape, &k, &paint);
         break;
-    case RECTS:
+    case RECTS:   /* + 4: one that is nearly as large as the screen */
+        if (s->variant >= 4) {
+            shape = lnv_canvas_shape_rect(lnv_rect(10.0f, 10.0f, (float)BW - 20.0f, (float)BH - 20.0f));
+            lnv_canvas_stroke_shape(c, &shape, &k, &paint);
+            break;
+        }
         for (i = 0; i < 200; ++i) {
             shape = lnv_canvas_shape_rounded_rect(lnv_rect(8.0f + 95.0f * (float)(i % 20), 8.0f + 106.0f * (float)(i / 20), 80.0f, 90.0f), lnv_corner_radii(8.0f));
             lnv_canvas_stroke_shape(c, &shape, &k, &paint);

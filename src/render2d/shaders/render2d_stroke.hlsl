@@ -192,25 +192,41 @@ bool both_sides(float s0, float s1)
     return res;
 }
 
-// Coverage by the line between lengths a and b, across `cv`. Ends with a cap (ca, cb) or are cut straight.
-float piece_cov(float s, float v, float px, float cv, float a, float b, bool ca, bool cb)
+// Coverage by the line between lengths a and b, across `cv`. Ends with a cap (ca, cb) or are cut straight. A round cap that the
+// pixel lies in or behind is only noted: of those before the pixel only the last one counts, and of those after it the first.
+static float g_cap_before;
+static float g_cap_after;
+
+float piece_cov(float s, float px, float cv, float a, float b, bool ca, bool cb)
 {
-    float res;
-    if (g_cap == CAP_ROUND && ((ca && s < a) || (cb && s > b)))
+    float ext = (g_cap == CAP_SQUARE) ? g_hw : 0.0;
+    float lo = ca ? (a - ext) : a;
+    float hi = cb ? (b + ext) : b;
+    bool here = true;
+    if (g_cap == CAP_ROUND)
     {
-        float2 d = g_p - line_point((s < a) ? a : b);
-        float len = length(d);
-        float2 g = (len > 1e-6) ? (d / len) : float2(1.0, 0.0);
-        res = saturate(0.5 - (len - g_hw) / px_along(g));
+        if (ca)
+        {
+            if (s < a) { g_cap_after = min(g_cap_after, a); here = false; }
+            lo = s - px;
+        }
+        if (cb)
+        {
+            if (s > b) { g_cap_before = max(g_cap_before, b); here = false; }
+            hi = s + px;
+        }
     }
-    else
-    {
-        float ext = (g_cap == CAP_SQUARE) ? g_hw : 0.0;
-        float lo = ca ? ((g_cap == CAP_ROUND) ? (s - px) : (a - ext)) : a;
-        float hi = cb ? ((g_cap == CAP_ROUND) ? (s + px) : (b + ext)) : b;
-        res = cv * saturate((min(s + 0.5 * px, hi) - max(s - 0.5 * px, lo)) / px);
-    }
-    return res;
+    return here ? (cv * saturate((min(s + 0.5 * px, hi) - max(s - 0.5 * px, lo)) / px)) : 0.0;
+}
+
+// Coverage by a disc around the line at length `at`. Not in the loop over the dashes: there the compiler for Adreno (750, Vulkan and
+// OpenGL ES) mixes up what the branches of line_point give, and the gaps between round dashes are filled.
+float disc_cov(float at)
+{
+    float2 d = g_p - line_point(at);
+    float len = length(d);
+    float2 g = (len > 1e-6) ? (d / len) : float2(1.0, 0.0);
+    return saturate(0.5 - (len - g_hw) / px_along(g));
 }
 
 // Coverage by everything that is drawn between lengths lo and hi, seen from a pixel beside length `s`.
@@ -234,15 +250,17 @@ float run_cov(float s, float v, float px, float px_v, float lo, float hi, int st
         int ch = (tr.y < hi - eps) ? STOP_CAP : stop_hi;
         if (h > l || (h == l && lo == hi))   // a contour without length is a dot
         {
+            float sum = 0.0;
+            float dense = (count == 0) ? 0.0 : saturate(2.0 - pat.x / px);   // too fine to see: the mean
+            g_cap_before = -FAR;
+            g_cap_after = FAR;
             if (count == 0)
             {
-                res = max(res, piece_cov(s, v, px, cv, (cl == STOP_ON) ? -FAR : l, (ch == STOP_ON) ? FAR : h, cl == STOP_CAP, ch == STOP_CAP));
+                sum = piece_cov(s, px, cv, (cl == STOP_ON) ? -FAR : l, (ch == STOP_ON) ? FAR : h, cl == STOP_CAP, ch == STOP_CAP);
             }
             else
             {
                 float at = clamp(s, l, h);
-                float sum = 0.0;
-                float dense = saturate(2.0 - pat.x / px);   // too fine to see: the mean
                 if (dense < 1.0)
                 {
                     [loop]
@@ -275,21 +293,24 @@ float run_cov(float s, float v, float px, float px_v, float lo, float hi, int st
                                 // A dash that begins exactly at a corner has no cap there if the corner is joined.
                                 bool ca = !on_a && (cl == STOP_CAP || a0 > l + eps);
                                 bool cb = !on_b && (ch == STOP_CAP || b0 < h - eps);
-                                float c = piece_cov(s, v, px, cv, on_a ? -FAR : a, on_b ? FAR : b, ca, cb);
-                                sum += c;
+                                sum += piece_cov(s, px, cv, on_a ? -FAR : a, on_b ? FAR : b, ca, cb);
                             }
                         }
                     }
                 }
-                if (dense > 0.0)
-                {
-                    float ext = (g_cap == 0) ? 0.0 : ((g_cap == CAP_SQUARE) ? g_hw : sqrt(max(g_hw * g_hw - v * v, 0.0)));
-                    float mean = min((ln.w * g_fit + 2.0 * ext * (float)count) / pat.x, 1.0);
-                    float ends = saturate((min(s + 0.5 * px, h) - max(s - 0.5 * px, l)) / px);
-                    sum = lerp(sum, mean * cv * ends, dense);
-                }
-                res = max(res, min(sum, cv));   // caps of two dashes may overlap, but not outside of the line
             }
+            // On the inner side of a bend the way along the line is longer than the distance.
+            float reach = 4.0 * g_hw + 2.0 * px;
+            if (s - g_cap_before < reach) sum += disc_cov(g_cap_before);
+            if (g_cap_after - s < reach) sum += disc_cov(g_cap_after);
+            if (dense > 0.0)
+            {
+                float ext = (g_cap == 0) ? 0.0 : ((g_cap == CAP_SQUARE) ? g_hw : sqrt(max(g_hw * g_hw - v * v, 0.0)));
+                float mean = min((ln.w * g_fit + 2.0 * ext * (float)count) / pat.x, 1.0);
+                float ends = saturate((min(s + 0.5 * px, h) - max(s - 0.5 * px, l)) / px);
+                sum = lerp(sum, mean * cv * ends, dense);
+            }
+            res = max(res, (count == 0) ? sum : min(sum, cv));   // caps of two dashes may overlap, but not outside of the line
         }
     }
     return res;
@@ -336,14 +357,18 @@ float look_all()
     [loop]
     for (int n = 0; n < 4; ++n)
     {
-        if (look_used[n])
+        // Not look_at[n]: an array with a variable index is kept in memory on mobile GPUs, and lines took twice as long.
+        bool used = (n == 0) ? look_used[0] : ((n == 1) ? look_used[1] : ((n == 2) ? look_used[2] : look_used[3]));
+        if (used)
         {
-            float4 q = look_at[n];
-            float4 e = look_run[n];
-            g_side = look_side_s[n].y > 0.5;
-            g_side_s = look_side_s[n].x;
-            g_side_at = look_side[n].xy;
-            g_side_dir = look_side[n].zw;
+            float4 q = (n == 0) ? look_at[0] : ((n == 1) ? look_at[1] : ((n == 2) ? look_at[2] : look_at[3]));
+            float4 e = (n == 0) ? look_run[0] : ((n == 1) ? look_run[1] : ((n == 2) ? look_run[2] : look_run[3]));
+            float4 side = (n == 0) ? look_side[0] : ((n == 1) ? look_side[1] : ((n == 2) ? look_side[2] : look_side[3]));
+            float2 side_s = (n == 0) ? look_side_s[0] : ((n == 1) ? look_side_s[1] : ((n == 2) ? look_side_s[2] : look_side_s[3]));
+            g_side = side_s.y > 0.5;
+            g_side_s = side_s.x;
+            g_side_at = side.xy;
+            g_side_dir = side.zw;
             float c = run_cov(q.x, q.y, q.z, q.w, e.x, e.y, (int)(e.z + 0.5), (int)(e.w + 0.5));
             res = max(res, c);
         }

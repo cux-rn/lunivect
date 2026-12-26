@@ -268,16 +268,16 @@ static void bm_free(BmInputs *in)
     free(in->cover);
 }
 
-/* What the target holds at a pixel, 0..255 as it is stored. `nudge` moves what is read by a part of a step. */
-static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, double nudge_back, double nudge_layer)
+/* What the target holds at a pixel, 0..255 as it is stored. `nudge` moves the components of what is read by a part of a step. */
+static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, const double nudge_back[3], const double nudge_layer[3])
 {
     BmColor under = bm_load(in->back, x, y, in->srgb, 1.0), src = bm_load(in->layer, x, y, in->srgb, (double)k->opacity), dst = under, res;
     double cover = 1.0;
     int i;
     if (k->group) dst = bm_load(in->group, x, y, in->srgb, 1.0);
     for (i = 0; i < 3; ++i) {
-        dst.c[i] = bm_max(0.0, bm_min(dst.c[3], dst.c[i] * (1.0 + nudge_back)));
-        src.c[i] = bm_max(0.0, bm_min(src.c[3], src.c[i] * (1.0 + nudge_layer)));
+        dst.c[i] = bm_max(0.0, bm_min(dst.c[3], dst.c[i] * (1.0 + nudge_back[i])));
+        src.c[i] = bm_max(0.0, bm_min(src.c[3], src.c[i] * (1.0 + nudge_layer[i])));
     }
     if (k->bounds.w > 0.0f && ((float)x < k->bounds.x || (float)y < k->bounds.y || (float)x >= k->bounds.x + k->bounds.w ||
                                (float)y >= k->bounds.y + k->bounds.h)) cover = 0.0;
@@ -294,15 +294,21 @@ static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, doub
 }
 
 /* The picture that has just been read against the formulas. Some of them jump or divide by next to nothing: on an sRGB target, where
- * reading is not exact, a result counts that belongs to a value half a percent away. */
+ * reading is not exact, a result counts that belongs to values half a percent away: of the backdrop, the layer, or one component. */
 static void bm_expect(const SfFx *f, const BmInputs *in, const BmCase *k, const char *what, int tolerance)
 {
     int x, y, i, v, n = 0, max = 0, at_x = 0, at_y = 0;
     for (y = 0; y < SF_H; ++y) {
         for (x = 0; x < SF_W; ++x) {
-            BmColor lo = bm_result(in, k, x, y, 0.0, 0.0), hi = lo;
-            for (v = 0; in->srgb && v < 9; ++v) {
-                BmColor o = bm_result(in, k, x, y, v / 3 == 0 ? 0.0 : v / 3 == 1 ? 0.005 : -0.005, v % 3 == 0 ? 0.0 : v % 3 == 1 ? 0.005 : -0.005);
+            double a[3] = {0.0, 0.0, 0.0}, b[3] = {0.0, 0.0, 0.0};
+            BmColor lo = bm_result(in, k, x, y, a, b), hi = lo;
+            for (v = 0; in->srgb && v < 21; ++v) {
+                BmColor o;
+                for (i = 0; i < 3; ++i) {
+                    a[i] = v < 9 ? (v / 3 == 0 ? 0.0 : v / 3 == 1 ? 0.005 : -0.005) : v < 15 && (v - 9) / 2 == i ? (v % 2 == 0 ? 0.005 : -0.005) : 0.0;
+                    b[i] = v < 9 ? (v % 3 == 0 ? 0.0 : v % 3 == 1 ? 0.005 : -0.005) : v >= 15 && (v - 15) / 2 == i ? (v % 2 == 0 ? 0.005 : -0.005) : 0.0;
+                }
+                o = bm_result(in, k, x, y, a, b);
                 for (i = 0; i < 4; ++i) {
                     lo.c[i] = bm_min(lo.c[i], o.c[i]);
                     hi.c[i] = bm_max(hi.c[i], o.c[i]);
