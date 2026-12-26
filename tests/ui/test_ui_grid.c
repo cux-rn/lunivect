@@ -372,7 +372,7 @@ static void test_grid_draws(void)
         {"italic, too", 12u, 2u, LNV_GLYPH_ITALIC, GD_INK},
         {"both", 24u, 2u, LNV_GLYPH_BOLD | LNV_GLYPH_ITALIC, GD_BLUE},
         {"\xE4\xB8\x80\xE4\xB8\x81|\xE6\x96\x87|", 3u, 3u, 0u, GD_INK},                    /* two cells each */
-        {"e\xCC\x81|a\xCC\x81|\xC3\xA9|1|1\xEF\xB8\x8F\xE2\x83\xA3|", 0u, 4u, 0u, GD_INK}, /* not the "1" from before */
+        {"e\xCC\x81|a\xCC\x81|\xC3\xA9|1|1\xEF\xB8\x8F\xE2\x83\xA3|1\xCC\x81|", 0u, 4u, 0u, GD_INK}, /* each its own "1" */
         {"\xF0\x9F\x98\x80|\xE2\x9D\xA4|\xF0\x9F\x98\x80", 2u, 5u, 0u, GD_BLUE},           /* from the other font */
         {"a\tb\x1b" "c\xE2\x80\x8B" "d", 0u, 6u, 0u, GD_INK},                              /* what nobody sees takes no cell */
         {"\xD7\x90\xD7\x91\xD7\x92 abc", 0u, 7u, 0u, GD_INK},                              /* Hebrew, from left to right */
