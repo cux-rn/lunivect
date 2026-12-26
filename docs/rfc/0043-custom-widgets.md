@@ -1660,10 +1660,10 @@ LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
 | 只有内置控件和自己画的控件（`widget-test-host`） | 404 | 0.3 KB |
 | 加上 `lnv_app`（`hello-ui`） | 576 | 0.3 KB |
 | 加上 `.lnvl` 和主题文件（`layout-demo`） | 688 | 0.3 KB |
-| 用了 `ScrollArea`（改之前的 `LogView`） | 5 272，其中 404 是第一行的 | 5 KB，剩下的 4 868 在内 |
-| 再调用格子的四个函数 | 7 208 | 8 KB |
-| 再调用 `lnv_widget_make_text` | 1 128 | — |
-| 再调用 `lnv_scroll_area_reveal_row` | 920 | — |
+| 用了 `ScrollArea`（改之前的 `LogView`） | 5 072，其中 404 是第一行的 | 5 KB |
+| 再调用格子的四个函数 | 7 204 | 8 KB |
+| 再调用 `lnv_widget_make_text` | 1 100 | — |
+| 再调用 `lnv_scroll_area_reveal_row` | 916 | — |
 
 **第一行的预算估低了**：0.3 KB（307 字节），实际多 97 到 381 字节，是估计的 1.3 到 2.2 倍，架构师接受。剩在两块：
 
