@@ -501,7 +501,7 @@ static LnvResult lnv_uiarea_row_action_(LnvUi *ui, LnvNode node, uint32_t id, ui
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     if (!lnv_uiarea_row_of_(ui, n, id, &now, &row)) return LNV_ERR_NOT_FOUND;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    if (cls->resolved_cb.semantic_row_action != NULL) {
+    if (cls != NULL && cls->resolved_cb.semantic_row_action != NULL) {
         LnvWidgetSelf self;
         LnvResult r;
         lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_row_action), &self);
