@@ -728,7 +728,21 @@ static void test_rules_strings_are_given_back(void)
     d.default_rule_count = 1u;
     if (!pk_open(&f, false)) return;
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, RU_GROUPS));
+    { /* a theme that has nothing for anybody leaves nothing: pk_close looks */
+        LnvStyleRule other = rule;
+        LnvThemeDesc td = lnv_theme_desc_default();
+        LnvTheme *th = NULL;
+        other.widget = "RuNobody";
+        td.rules = &other;
+        td.rule_count = 1u;
+        LNV_CHECK_OK(lnv_theme_create(f.ctx, &td, &th));
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+        lnv_theme_release(th);
+        pk_step(&f);
+    }
+    (void)lnv_context_fail(f.ctx, LNV_ERR_IO, "%s", "from before");
     LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+    LNV_CHECK(strcmp(lnv_context_last_error(f.ctx), "from before") == 0); /* nothing was wrong */
     n = ru_node_(&f, id, none);
     LNV_CHECK_OK(lnv_node_add_class(f.ui, n, "ruTagged"));
     LNV_CHECK_OK(lnv_uival_intern_(&f.ui->strings, "ruTagged", 8u, &str));

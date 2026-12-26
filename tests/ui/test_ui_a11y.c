@@ -513,7 +513,7 @@ static void test_a11y_focus_in_a_part(void)
 static void test_a11y_structure(void)
 {
     PkUi f;
-    LnvNode a, b, n, pop = {0u};
+    LnvNode a, b, n, pop = {0u}, kids[4];
     LnvPopupDesc pd = lnv_popup_desc_default();
     if (!ay_open_(&f, false)) return;
     a = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "a");
@@ -536,6 +536,8 @@ static void test_a11y_structure(void)
     AY_LOGGED("name#4 ");
     LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
     AY_TREE("0(1(3) 2 4)");
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_children(f.ui, lnv_ui_root(f.ui), kids, 4u), 3u);
+    LNV_CHECK(kids[2].id == pop.id);
     AY_LOGGED("structure#0 ");
     LNV_CHECK_OK(lnv_node_set_enum(f.ui, pop, LNV_PROP_VISIBILITY, 1u));
     AY_TREE("0(1(3) 2)");

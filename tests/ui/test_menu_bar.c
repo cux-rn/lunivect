@@ -1445,6 +1445,16 @@ static void test_mb_own_widgets(void)
     LNV_CHECK(!mb_own_grey_(&e, own, 1u) && mb_own_grey_(&e, mark, 1u));
     mb_own_choose_(&e, own, 1u);
     LNV_CHECK(g_mb_own.keys == 1u && e.copy.n == 0u);
+    /* Not if it has been disabled while the menu was open. */
+    mb_set_focus_(&e, own);
+    g_mb_own.keys = 0u;
+    mb_click_button_(&e, 1u);
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, own, LNV_PROP_ENABLED, false));
+    mb_click_node_(&e, mb_item_(&e, 1u));
+    mb_pump_(&e);
+    LNV_CHECK_EQ_U64(g_mb_own.keys, 0u);
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, own, LNV_PROP_ENABLED, true));
+    mb_pump_(&e);
     /* It can be gone afterwards. */
     g_mb_own.ends = true;
     mb_own_choose_(&e, own, 1u);
