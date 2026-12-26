@@ -161,9 +161,9 @@ static uint32_t r2d_stk_frame(const LnvR2dInstance_ *inst, double half_w, float 
     }
     if ((cut[0][1] - cut[0][0]) * (cut[1][1] - cut[1][0]) < R2D_STK_FRAME_MIN) return 0u;
     for (i = 0u; i < 2u; ++i) {
-        double at = inst->xform_t_size[i], a = (cut[i][0] - at) / fabs((double)m[3u * i]), b = (cut[i][1] - at) / fabs((double)m[3u * i]);
-        cut[i][0] = a;
-        cut[i][1] = b;
+        double a = (cut[i][0] - inst->xform_t_size[i]) / m[3u * i], b = (cut[i][1] - inst->xform_t_size[i]) / m[3u * i];
+        cut[i][0] = a < b ? a : b;   /* the other way round if it is mirrored */
+        cut[i][1] = a < b ? b : a;
     }
     for (i = 0u; i < 4u; ++i) {
         uint32_t across = i < 2u ? 1u : 0u;   /* the upper and the lower one have the corners */

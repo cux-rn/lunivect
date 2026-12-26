@@ -937,7 +937,7 @@ static void sk_expect_frames(SfFx *f)
     static const float dash[2] = {9.0f, 6.0f};
     static const struct { float x, y, w, h, r, sx, sy, turn; uint32_t instances; } cases[8] = {
         {8.0f, 6.0f, 140.0f, 104.0f, 0.0f, 1.0f, 1.0f, 0.0f, 4u},   {8.3f, 6.7f, 140.0f, 104.0f, 12.0f, 1.0f, 1.0f, 0.0f, 4u},
-        {-150.4f, 5.1f, 140.0f, 104.0f, 7.0f, -1.0f, 1.0f, 0.0f, 4u}, {10.0f, -80.2f, 110.0f, 75.0f, 9.0f, 1.3f, -1.4f, 0.0f, 4u},
+        {-150.25f, 5.25f, 140.0f, 104.0f, 7.0f, -1.0f, 1.0f, 0.0f, 4u}, {10.0f, -80.2f, 110.0f, 75.0f, 9.0f, 1.3f, -1.4f, 0.0f, 4u},
         {30.0f, 30.0f, 40.0f, 40.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1u},   {8.0f, 6.0f, 140.0f, 104.0f, 50.0f, 1.0f, 1.0f, 0.0f, 1u},
         {40.0f, -10.0f, 90.0f, 80.0f, 5.0f, 1.0f, 1.0f, 0.4f, 1u},  {8.0f, 6.0f, 140.0f, 104.0f, 3.0f, 1.0f, 1.0f, 0.0f, 4u}};
     LnvRender2DStats st = lnv_render2d_stats_init();
