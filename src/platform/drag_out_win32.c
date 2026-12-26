@@ -70,7 +70,8 @@ typedef struct LnvW32DragFmtEntry_ {
     FORMATETC fmt;
     LnvW32Kind_ kind;
     uint32_t source;                   /* index in mimes, or one of these */
-    HGLOBAL made;                      /* of an offer: its content, once somebody has asked for it */
+    HGLOBAL made;                      /* of an offer: its content, once somebody has asked for the type */
+    HRESULT failed;                    /* or why there is none; S_OK: nobody has asked */
 } LnvW32DragFmtEntry_;
 #define LNV_W32D_OF_TEXT_  UINT32_MAX          /* payload->text_utf8 */
 #define LNV_W32D_OF_FILES_ (UINT32_MAX - 1u)   /* payload->file_paths */
@@ -134,6 +135,10 @@ struct LnvW32DragShell_ {
     LONG cancel_requested;
     LnvPlatform *platform;             /* only used on its thread, and as long as there is a payload */
     DWORD thread;
+    bool begun;                        /* Windows has called back: it is our drag now, and not one of another program */
+    bool files_wanted;                 /* somebody has asked for the files of the offer */
+    DWORD feedback;                    /* what the target would do, as far as Windows has told */
+    LnvDragOutEventData end;           /* what is known about it; `dropped`: the button is up, and it was not Escape */
     CRITICAL_SECTION cs;
     LnvDragPayload_ *payload;          /* NULL once unbound on platform thread */
     LnvW32DragFmtEntry_ *entries;      /* allocated on process heap; immutable after init */
@@ -434,26 +439,44 @@ static HGLOBAL lnv_w32d_dup_hglobal_(HGLOBAL src)
 }
 
 /* Somebody asks for something that the application makes. It stays until the end of the drag: programs ask several times, some of them
- * with every movement of the mouse. */
+ * with every movement of the mouse. A failure stays as well, except for one of memory. */
 static HRESULT lnv_w32d_make_(LnvW32DragShell_ *s, LnvW32DragFmtEntry_ *ent, HGLOBAL *out)
 {
     LnvPlatform *p = s->platform;
+    LnvClipOffer_ *o;
+    uint32_t type;
     if (GetCurrentThreadId() != s->thread) return RPC_E_WRONG_THREAD;
     if (s->payload == NULL || p->in_provide) return DV_E_FORMATETC;      /* it is over, or `provide` looks for messages itself */
-    if (ent->made == NULL) {
-        LnvClipOffer_ *o = s->payload->offer;
-        const uint32_t type = ent->source - LNV_W32D_OF_OFFER_;
-        const char *why = "";
+    o = s->payload->offer;
+    type = ent->source - LNV_W32D_OF_OFFER_;
+    if (ent->made == NULL && ent->failed == S_OK) {
         LnvStrBuf content;
         LnvResult r;
+        ULONG i;
         lnv_strbuf_init(&content, p->allocator);
         r = lnv_clip_offer_provide_(p, o, type, &content);
-        if (r == LNV_OK) {
-            r = lnv_w32_encode_(s->payload->conv, ent->kind, (const uint8_t *)content.data, content.len, &ent->made, &why);
-            if (r != LNV_OK) LNV_LOG_WARNF(p->ctx, "platform", "drag: '%s': %s", o->canon[type], why);
+        for (i = 0u; i < s->entry_count; ++i) {            /* all formats that it is offered in */
+            LnvW32DragFmtEntry_ *e = &s->entries[i];
+            const char *why = "";
+            LnvResult er = r;
+            if (e->source != ent->source || e->made != NULL) continue;
+            if (er == LNV_OK) {
+                er = lnv_w32_encode_(s->payload->conv, e->kind, (const uint8_t *)content.data, content.len, &e->made, &why);
+                if (er != LNV_OK) LNV_LOG_WARNF(p->ctx, "platform", "drag: '%s': %s", o->canon[type], why);
+            }
+            e->failed = er == LNV_OK ? S_OK : (er == LNV_ERR_OUT_OF_MEMORY ? E_OUTOFMEMORY : E_FAIL);
         }
         lnv_strbuf_destroy(&content);
-        if (r != LNV_OK) return r == LNV_ERR_OUT_OF_MEMORY ? E_OUTOFMEMORY : E_FAIL;
+    }
+    if (ent->made == NULL) {
+        const HRESULT hr = ent->failed;
+        if (hr == E_OUTOFMEMORY) ent->failed = S_OK;
+        return hr;
+    }
+    if (lnv_clip_offer_is_files_(o, type)) {
+        s->files_wanted = true;
+        /* Before that nobody opens them: Explorer asks for the names when the pointer comes over it. */
+        if (s->end.dropped && lnv_clip_offer_files_(p, o) != LNV_OK) return E_FAIL;
     }
     *out = lnv_w32d_dup_hglobal_(ent->made);
     return *out != NULL ? S_OK : E_OUTOFMEMORY;
@@ -603,12 +626,12 @@ static HRESULT lnv_w32d_do_querygetdata_impl_(LnvW32DragShell_ *s, FORMATETC *fm
     return alive ? S_OK : DV_E_FORMATETC;
 }
 
-/* What the target has said with IDataObject::SetData; false: nothing. */
-static bool lnv_w32d_told_(LnvW32DragShell_ *s, const WCHAR *name, DWORD *out)
+/* What the target has said with IDataObject::SetData; 0: nothing. */
+static DWORD lnv_w32d_told_(LnvW32DragShell_ *s, const WCHAR *name)
 {
     FORMATETC f;
+    DWORD told = DROPEFFECT_NONE;
     int idx;
-    bool told = false;
     memset(&f, 0, sizeof(f));
     f.cfFormat = (CLIPFORMAT)RegisterClipboardFormatW(name);
     f.dwAspect = DVASPECT_CONTENT;
@@ -618,11 +641,10 @@ static bool lnv_w32d_told_(LnvW32DragShell_ *s, const WCHAR *name, DWORD *out)
     idx = lnv_w32d_find_extra_locked_(s, &f);
     if (idx >= 0) {
         HGLOBAL mem = s->extra_items[idx].med.hGlobal;
-        const void *at = GlobalSize(mem) >= sizeof(*out) ? GlobalLock(mem) : NULL;
+        const void *at = GlobalSize(mem) >= sizeof(told) ? GlobalLock(mem) : NULL;
         if (at != NULL) {
-            memcpy(out, at, sizeof(*out));
+            memcpy(&told, at, sizeof(told));
             GlobalUnlock(mem);
-            told = true;
         }
     }
     LeaveCriticalSection(&s->cs);
@@ -666,26 +688,90 @@ static HRESULT lnv_w32d_ds_qi_impl_(LnvW32DragShell_ *s, REFIID riid, void **ppv
     return E_NOINTERFACE;
 }
 
-static void lnv_w32d_frame_(LnvW32DragShell_ *s)
+/* Windows calls back while the button is down. */
+static void lnv_w32d_goes_on_(LnvW32DragShell_ *s)
 {
-    if (s->platform != NULL && s->payload != NULL && GetCurrentThreadId() == s->thread) lnv_platform_drag_frame_(s->platform);
+    if (s->platform == NULL || s->payload == NULL || GetCurrentThreadId() != s->thread) return;
+    if (!s->begun) {                   /* only now it is certain that the pointer does not belong to the window any more */
+        s->begun = true;
+        lnv_platform_drag_emit_cancel_(s->platform, lnv_platform_find_window_(s->platform, s->platform->active_drag_source_wid));
+    }
+    lnv_platform_drag_frame_(s->platform);
+}
+
+static HWND lnv_w32d_src_hwnd_(const LnvPlatformWindow *src)
+{
+    if (src == NULL || src->surface.window == NULL) return NULL;
+    if (src->surface.kind != LNV_NATIVE_SURFACE_WIN32) return NULL;
+    return (HWND)src->surface.window;
+}
+
+/* The top-level window there; NULL: none. */
+static HWND lnv_w32d_window_at_(const LnvPlatform *p, POINT pt)
+{
+    const HWND there = p->win32_drag_for_test != NULL ? (HWND)p->win32_drag_for_test->window_at((int32_t)pt.x, (int32_t)pt.y) : WindowFromPoint(pt);
+    return there != NULL ? GetAncestor(there, GA_ROOT) : NULL;
+}
+
+/* The button is released: where that is, before the other program takes its time. */
+static void lnv_w32d_where_(LnvW32DragShell_ *s)
+{
+    const LnvPlatform *p = s->platform;
+    const LnvPlatformWindow *src = lnv_platform_find_window_(s->platform, p->active_drag_source_wid), *w;
+    const HWND hwnd = src != NULL ? lnv_w32d_src_hwnd_(src) : NULL;
+    HWND there;
+    bool known;
+    POINT pt;
+    s->end.dropped = true;
+    s->end.outside = false;
+    s->end.x = s->end.y = NAN;
+    if (p->win32_drag_for_test != NULL) {
+        int32_t x = 0, y = 0;
+        known = p->win32_drag_for_test->cursor(&x, &y);
+        pt.x = x;
+        pt.y = y;
+    } else {
+        known = GetCursorPos(&pt) != FALSE;
+    }
+    if (!known) return;
+    there = lnv_w32d_window_at_(p, pt);
+    s->end.outside = true;
+    for (w = p->windows; w != NULL; w = w->next) {
+        if (there != NULL && there == lnv_w32d_src_hwnd_(w)) s->end.outside = false;
+    }
+    if (hwnd != NULL && ScreenToClient(hwnd, &pt)) {
+        const float scale = src->scale > 0.0f ? src->scale : 1.0f;
+        s->end.x = (float)pt.x / scale;
+        s->end.y = (float)pt.y / scale;
+    }
 }
 
 static HRESULT lnv_w32d_ds_query_continue_impl_(LnvW32DragShell_ *s, BOOL fEsc, DWORD grfKeyState)
 {
     if (InterlockedCompareExchange(&s->cancel_requested, 0, 0) != 0 || fEsc) {
+        s->begun = true;
         return DRAGDROP_S_CANCEL;
     }
     if ((grfKeyState & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {
+        s->begun = true;
+        if (s->payload != NULL && GetCurrentThreadId() == s->thread) {
+            lnv_w32d_where_(s);
+            /* Somebody takes it, and has the names of the files already: now they have to be there. */
+            if (s->files_wanted && (s->feedback & ~DROPEFFECT_SCROLL) != 0u &&
+                lnv_clip_offer_files_(s->platform, s->payload->offer) != LNV_OK) {
+                return DRAGDROP_S_CANCEL;
+            }
+        }
         return DRAGDROP_S_DROP;
     }
-    lnv_w32d_frame_(s);
+    lnv_w32d_goes_on_(s);
     return InterlockedCompareExchange(&s->cancel_requested, 0, 0) != 0 ? DRAGDROP_S_CANCEL : S_OK;   /* the program has ended it now */
 }
 
-static HRESULT lnv_w32d_ds_give_feedback_impl_(LnvW32DragShell_ *s)
+static HRESULT lnv_w32d_ds_give_feedback_impl_(LnvW32DragShell_ *s, DWORD effect)
 {
-    lnv_w32d_frame_(s);
+    s->feedback = effect;
+    lnv_w32d_goes_on_(s);
     return DRAGDROP_S_USEDEFAULTCURSORS;
 }
 
@@ -755,8 +841,7 @@ HRESULT STDMETHODCALLTYPE LnvW32DropSrcCpp_::QueryContinueDrag(BOOL fEsc, DWORD 
 }
 HRESULT STDMETHODCALLTYPE LnvW32DropSrcCpp_::GiveFeedback(DWORD dwEffect)
 {
-    LNV_UNUSED(dwEffect);
-    return lnv_w32d_ds_give_feedback_impl_(owner);
+    return lnv_w32d_ds_give_feedback_impl_(owner, dwEffect);
 }
 #else
 static HRESULT STDMETHODCALLTYPE lnv_w32d_do_qi_(IDataObject *self, REFIID riid, void **ppv)
@@ -855,8 +940,7 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_ds_query_continue_(IDropSource *self, 
 }
 static HRESULT STDMETHODCALLTYPE lnv_w32d_ds_give_feedback_(IDropSource *self, DWORD dwEffect)
 {
-    LNV_UNUSED(dwEffect);
-    return lnv_w32d_ds_give_feedback_impl_(lnv_w32d_from_source_(self));
+    return lnv_w32d_ds_give_feedback_impl_(lnv_w32d_from_source_(self), dwEffect);
 }
 static IDropSourceVtbl g_lnv_w32d_ds_vtbl_ = {
     lnv_w32d_ds_qi_,
@@ -1001,29 +1085,21 @@ static LnvDragAction lnv_w32d_effect_to_action_(DWORD eff)
  * to: https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#handling-optimized-move-operations */
 static LnvDragAction lnv_w32d_outcome_(LnvW32DragShell_ *s, LnvDragAction allowed, DWORD effect, bool *out_remove)
 {
-    DWORD performed = DROPEFFECT_NONE, logical = DROPEFFECT_NONE;
+    const DWORD performed = lnv_w32d_told_(s, L"Performed DropEffect");
+    const DWORD logical = lnv_w32d_told_(s, L"Logical Performed DropEffect");      /* what the user sees */
     LnvDragAction action = lnv_w32d_effect_to_action_(effect);
     bool moved;
-    (void)lnv_w32d_told_(s, L"Performed DropEffect", &performed);
-    (void)lnv_w32d_told_(s, L"Logical Performed DropEffect", &logical);          /* what the user sees */
     moved = action == LNV_DRAG_ACTION_MOVE || lnv_w32d_effect_to_action_(performed) == LNV_DRAG_ACTION_MOVE ||
             lnv_w32d_effect_to_action_(logical) == LNV_DRAG_ACTION_MOVE;
     if (moved && (allowed & LNV_DRAG_ACTION_MOVE) == 0u) {
         *out_remove = false;
         return LNV_DRAG_ACTION_COPY;                       /* a mistake of that program */
     }
-    *out_remove = effect == DROPEFFECT_MOVE && performed == DROPEFFECT_MOVE;
+    *out_remove = (effect & ~DROPEFFECT_SCROLL) == DROPEFFECT_MOVE && (performed & ~DROPEFFECT_SCROLL) == DROPEFFECT_MOVE;
     if (moved) return LNV_DRAG_ACTION_MOVE;
     if (action == LNV_DRAG_ACTION_NONE) action = lnv_w32d_effect_to_action_(logical);
     if (action == LNV_DRAG_ACTION_NONE) action = lnv_w32d_effect_to_action_(performed);
     return action;
-}
-
-static HWND lnv_w32d_src_hwnd_(const LnvPlatformWindow *src)
-{
-    if (src == NULL || src->surface.window == NULL) return NULL;
-    if (src->surface.kind != LNV_NATIVE_SURFACE_WIN32) return NULL;
-    return (HWND)src->surface.window;
 }
 
 bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at)
@@ -1035,9 +1111,33 @@ bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at)
     pt.x = (LONG)floorf(at.x * scale);
     pt.y = (LONG)floorf(at.y * scale);
     if (own == NULL || !ClientToScreen(own, &pt)) return false;
-    there = w->platform->win32_window_at_for_test != NULL ? (HWND)w->platform->win32_window_at_for_test((int32_t)pt.x, (int32_t)pt.y)
-                                                          : WindowFromPoint(pt);
-    return there != NULL && GetAncestor(there, GA_ROOT) != GetAncestor(own, GA_ROOT);
+    there = lnv_w32d_window_at_(w->platform, pt);
+    return there != NULL && there != GetAncestor(own, GA_ROOT);
+}
+
+/* ---- The timer --------------------------------------------------------------------------------------------------------
+ * While the mouse rests, Windows calls back only now and then; but it hands out the messages of the thread during DoDragDrop, those of
+ * timers among them. */
+
+#define LNV_W32D_TIMER_PROP_ L"Lunivect.Drag"
+
+static void CALLBACK lnv_w32d_tick_(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    LnvW32DragShell_ *s = (LnvW32DragShell_ *)GetPropW(hwnd, LNV_W32D_TIMER_PROP_);
+    LNV_UNUSED(msg);
+    LNV_UNUSED(time);
+    if (s != NULL && (UINT_PTR)s == id) lnv_w32d_goes_on_(s);      /* a late message can come when the drag is over */
+}
+
+static void lnv_w32d_timer_(LnvW32DragShell_ *s, HWND hwnd, bool on)
+{
+    if (hwnd == NULL) return;
+    if (!on) {
+        (void)KillTimer(hwnd, (UINT_PTR)s);
+        (void)RemovePropW(hwnd, LNV_W32D_TIMER_PROP_);
+    } else if (SetPropW(hwnd, LNV_W32D_TIMER_PROP_, (HANDLE)s)) {
+        (void)SetTimer(hwnd, (UINT_PTR)s, USER_TIMER_MINIMUM, lnv_w32d_tick_);   /* without it there are fewer frames */
+    }
 }
 
 static void lnv_w32d_clamp_hotspot_(int32_t hx_dip, int32_t hy_dip, float eff_scale,
@@ -1186,13 +1286,15 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     DWORD allowed_eff;
     DWORD out_eff = DROPEFFECT_NONE;
     HRESULT hr;
-    LnvDragAction accepted_action = LNV_DRAG_ACTION_NONE;
-    LnvResult complete_rc = LNV_OK;
-    bool accepted = false, remove_source = false;
+    LnvDragOutEventData end;
+    const bool is_new = payload->offer != NULL || payload->session != NULL;
+    bool begun;
 
+    memset(&end, 0, sizeof(end));
+    end.drag_id = drag_id;
     if (out_is_sync != NULL) *out_is_sync = true;
     /* DoDragDrop follows the mouse: with a finger or a pen it would let go at once. Not for the log: App asks each time. */
-    if ((payload->offer != NULL || payload->session != NULL) && src->last_pointer_type != LNV_POINTER_MOUSE) return LNV_ERR_UNSUPPORTED;
+    if (is_new && src->last_pointer_type != LNV_POINTER_MOUSE) return LNV_ERR_UNSUPPORTED;
 
     apt_hr = CoGetApartmentType(&apt_type, &apt_qual);
     if (apt_hr == CO_E_NOTINITIALIZED) {
@@ -1228,32 +1330,48 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     init_buttons = lnv_w32d_query_logical_buttons_() | lnv_w32d_known_buttons_(src);
     allowed_eff = lnv_w32_effects_of_(payload->allowed_actions);
 
-    lnv_platform_drag_emit_cancel_(p, src);
     p->in_drag_modal = true;
+    p->drag_frame_ns = 0;
     p->win32_drag_shell = shell;
-    if (p->win32_do_drag_for_test != NULL) {
+    if (is_new) lnv_w32d_timer_(shell, src_hwnd, true);
+    if (p->win32_drag_for_test != NULL) {
         uint32_t eff = 0u;
-        hr = (HRESULT)p->win32_do_drag_for_test(&shell->data_obj, &shell->drop_src, (uint32_t)allowed_eff, &eff);
+        hr = (HRESULT)p->win32_drag_for_test->do_drag(&shell->data_obj, &shell->drop_src, (uint32_t)allowed_eff, &eff);
         out_eff = (DWORD)eff;
     } else {
         hr = DoDragDrop(&shell->data_obj, &shell->drop_src, allowed_eff, &out_eff);
     }
+    if (is_new) lnv_w32d_timer_(shell, src_hwnd, false);
     p->win32_drag_shell = NULL;
     p->in_drag_modal = false;
-    if (hr == DRAGDROP_S_DROP) accepted_action = lnv_w32d_outcome_(shell, payload->allowed_actions, out_eff, &remove_source);
+    begun = shell->begun;
+    src = lnv_platform_find_window_(p, p->active_drag_source_wid);               /* NULL: the application has closed it meanwhile */
+    if (payload->offer != NULL && payload->offer->files_result != LNV_OK) {
+        end.result = payload->offer->files_result;                               /* as if nothing was dropped */
+    } else if (hr == DRAGDROP_S_DROP) {
+        end = shell->end;
+        end.drag_id = drag_id;
+        end.action = lnv_w32d_outcome_(shell, payload->allowed_actions, out_eff, &end.remove_source);
+        end.accepted = end.action != LNV_DRAG_ACTION_NONE;
+    } else if (hr != DRAGDROP_S_CANCEL) {
+        end.result = LNV_ERR_IO;
+    }
 
     /* Unbind payload under lock BEFORE freeing on platform thread (RFC-0026 §4.2 #2). */
     lnv_w32d_shell_unbind_(shell);
     lnv_w32d_shell_release_(shell);
     if (did_ole_init) OleUninitialize();
 
+    /* Another program drags something, or hangs while it does. Not for the log if App asks: it goes on asking. */
+    if (hr == E_FAIL && !begun) {
+        return is_new ? LNV_ERR_BUSY : lnv_platform_fail_(p, LNV_ERR_BUSY, "lnv_platform_start_drag: another program is dragging something");
+    }
+
     /* DoDragDrop swallows WM_*BUTTONUP; synthesize release on src window if button is already up. */
     now_buttons = lnv_w32d_query_logical_buttons_();
     (void)lnv_w32d_post_released_buttons_(src_hwnd, init_buttons, now_buttons);
-
-    accepted = accepted_action != LNV_DRAG_ACTION_NONE;
-    if (hr != DRAGDROP_S_DROP && hr != DRAGDROP_S_CANCEL) complete_rc = LNV_ERR_IO;
-    lnv_platform_drag_end_(p, drag_id, accepted_action, complete_rc, accepted, remove_source);
+    lnv_platform_drag_emit_cancel_(p, src);                                      /* it was over before Windows has asked for anything */
+    lnv_platform_drag_end_(p, &end);
     return LNV_OK;
 }
 

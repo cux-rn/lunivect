@@ -2633,7 +2633,7 @@ static void test_other_programs_take_it(void)
         { LNV_DRAG_ACTION_COPY, true, true, LNV_OK, "finish(card copy external)" },
         { LNV_DRAG_ACTION_NONE, true, true, LNV_OK, "finish(card none external)" },
         { LNV_DRAG_ACTION_MOVE, true, true, LNV_ERR_IO, "finish(card move external failed)" },
-        { LNV_DRAG_ACTION_MOVE, false, true, LNV_ERR_IO, "finish(card none cancelled failed)" },
+        { LNV_DRAG_ACTION_MOVE, false, true, LNV_ERR_IO, "finish(card none failed)" },
     };
     size_t i;
     for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {

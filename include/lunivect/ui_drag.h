@@ -141,7 +141,8 @@ typedef struct LnvDragFinishEventArgs {
     uint32_t size;
     LnvDragAction action;                  /* what the target did; NONE: nobody took it, or it was cancelled */
     bool remove_source;                    /* the content is in its new place now: delete the original */
-    bool cancelled;
+    bool cancelled;                        /* by the user, the program, or because the pointer was lost. X11, Wayland and macOS
+                                            * do not tell if nobody wanted it outside of this program: that is true, too */
     bool external;                         /* another program took it */
     bool outside;                          /* released outside of every window of this program, and nobody took it */
     LnvVec2 position;                      /* where it was released, in the viewport of the source; NAN = unknown */
@@ -289,7 +290,8 @@ typedef struct LnvUiDragHost {
      * host takes over `offer`, gives `session` back in LnvDropInput when the drag comes over a window of this program,
      * and reports the end with lnv_ui_drag_out_finished after `start` has returned. It may update and draw the UI and call
      * lnv_ui_drop_input before that, as Windows wants it, but not destroy the UI. After an error it owns nothing, and the
-     * drag goes on inside. It writes `out_drag_id` as soon as there is a number: `cancel` can come before `start` returns.
+     * drag goes on inside; after LNV_ERR_BUSY (another program drags something) it is called again half a second later if
+     * the pointer is still outside. It writes `out_drag_id` as soon as there is a number: `cancel` can come before `start` returns.
      * The content is in the memory of the context of this UI, which has to outlive the last `offer.release`. Another UI
      * that the drag is over lets go of it when the drag ends; if it is inside an update or a handler then, with its next
      * update. */

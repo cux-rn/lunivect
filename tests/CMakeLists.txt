@@ -549,7 +549,7 @@ if(TARGET Lunivect::Platform)
     add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
         platform/test_clip_formats.c platform/test_clip_offer.c
         platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c unit/files_fixture.c
-        unit/lnv_test_runner.c)
+        unit/lnv_test_runner.c unit/no_drag_win32.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
     if(TARGET SDL3::SDL3-static)
@@ -571,7 +571,7 @@ if(TARGET Lunivect::Platform)
     if(WIN32 AND TARGET SDL3::SDL3-static)
         add_executable(lnv_win32_clip_iso_helper conformance/platform/win32_clip_iso_helper.c
             conformance/platform/win32_clip_iso_formats.c conformance/platform/win32_clip_iso_offers.c conformance/platform/win32_clip_iso_drops.c
-            conformance/platform/win32_clip_iso_out.c)
+            conformance/platform/win32_clip_iso_out.c unit/no_drag_win32.c)
         target_include_directories(lnv_win32_clip_iso_helper PRIVATE ${PROJECT_SOURCE_DIR}/src/platform)
         target_link_libraries(lnv_win32_clip_iso_helper PRIVATE Lunivect::Platform shell32)
         target_compile_definitions(lnv_win32_clip_iso_helper PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -1007,7 +1007,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c unit/files_fixture.c unit/lnv_test_runner.c)
+        app/test_app_drag.c app/test_app_menu_windows.c unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)

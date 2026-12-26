@@ -563,12 +563,15 @@ static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiD
 }
 
 /* The content for onDrop. While the source makes it, its model or that of the target can change. */
-static void lnv_uidrag_fetch_(LnvUi *ui, LnvUiDrag_ *d, const LnvUiDragPayload_ *p, uint32_t type, LnvDropEventArgs *a,
+static void lnv_uidrag_fetch_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *p, uint32_t type, LnvDropEventArgs *a,
                               LnvTransferFiles_ *files)
 {
     lnv_strbuf_clear(&d->buf);
     lnv_ui_begin_read_only_(ui);
     a->result = lnv_uidrag_payload_get_(p, type, &d->buf);
+    if (a->result == LNV_OK && d->buf.len > 0u && !(type == 0u && p->has_files) && lnv_uidrag_fits_("text/uri-list", 13u, a->type)) {
+        a->result = lnv_uidrag_make_files_(p);
+    }
     lnv_ui_end_read_only_(ui);
     if (a->result == LNV_OK && type == 0u && p->has_files) {
         a->files = p->files;

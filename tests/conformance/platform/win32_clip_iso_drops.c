@@ -593,7 +593,8 @@ static int iso_drops_picture_(IsoDrops *o)
     o->answer = LNV_DRAG_ACTION_NONE;                           /* it is shown there, too */
     ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, to, &effect) == S_OK && pic->at.x == to.x && pic->at.y == to.y);
     ISO_CHECK(IDropTarget_DragLeave(o->t[0]) == S_OK && IDropTarget_DragLeave(o->t[0]) == S_OK && iso_pic_said_(pic, "O0 L "));
-    ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, to, &effect) == S_OK && iso_pic_said_(pic, ""));
+    ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, to, &effect) == S_OK);                    /* it is not there */
+    ISO_CHECK(IDropTarget_Drop(o->t[0], &d.iface, 0u, to, &effect) == S_OK && iso_pic_said_(pic, ""));
 
     o->answer = LNV_DRAG_ACTION_MOVE;
     o->during = iso_pic_gone_before_;                           /* what the application does then can take long */
@@ -616,6 +617,9 @@ static int iso_drops_picture_(IsoDrops *o)
     ISO_CHECK(d.refs == 1 && pic->refs == 2);
     lnv_win32_drop_picture_for_test_(o->p, NULL);
     ISO_CHECK(pic->refs == 1 && iso_drag_(o, &d, DROPEFFECT_MOVE) == DROPEFFECT_MOVE);
+    effect = DROPEFFECT_MOVE;
+    ISO_CHECK(IDropTarget_DragEnter(o->t[0], &d.iface, MK_LBUTTON, pt, &effect) == S_OK);
+    ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, pt, &effect) == S_OK && IDropTarget_DragLeave(o->t[0]) == S_OK);
     lnv_win32_drop_picture_for_test_(o->p, &pic->iface);         /* the platform gives it back */
     return 0;
 }

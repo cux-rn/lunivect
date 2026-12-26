@@ -27,7 +27,13 @@ LNV_EXTERN_C_BEGIN
  *   "text/uri-list" files, as file: URLs separated by CRLF (RFC 2483)
  * `provide` appends the content of one type to `out`. It runs on the platform thread, possibly in the middle of an
  * event of the application: it may read application data, but not change the UI, the clipboard or a drag, and not
- * wait for the user. It may run several times or never. After a failure the receiver gets nothing for that type.
+ * wait for the user. It may run several times or never, and long before anything is dropped: the Explorer asks for the
+ * files as soon as the pointer comes over one of its windows. After a failure the receiver gets nothing for that type.
+ * `make_files` (optional) is for programs that first have to make the files, such as those in an archive: `provide` may
+ * give "text/uri-list" the names of files that are not there yet then. It runs under the same rules, at most once, when
+ * the receiver is about to open them: when a drag was dropped somewhere and somebody has asked for the files, or after
+ * `provide` when they are pasted. All of them have to be there when it returns. After a failure nothing was dropped or
+ * pasted. Where a clipboard cannot ask later, that is right after they were copied.
  * `release` (optional) runs exactly once, when nobody can ask any more.
  * A function that takes an offer owns it after LNV_OK and calls `release` later; after an error it does not own it
  * and `release` does not run. The array `types` and its strings are copied.
@@ -40,6 +46,7 @@ typedef struct LnvDataOffer {
     LnvResult (*provide)(void *user, const char *type, LnvStrBuf *out);
     void (*release)(void *user);
     void *user;
+    LnvResult (*make_files)(void *user);   /* default NULL: the files are there; read only when `size` covers it */
 } LnvDataOffer;
 
 /**
@@ -58,6 +65,7 @@ LNV_INLINE LnvDataOffer lnv_data_offer_default(void)
     o.provide = NULL;
     o.release = NULL;
     o.user = NULL;
+    o.make_files = NULL;
     return o;
 }
 

@@ -26,6 +26,7 @@ typedef int lnv_iso_out_empty_;
 #include "drop_in.h"
 
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #define ISO_ALL_EFFECTS (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)
@@ -56,8 +57,9 @@ typedef struct IsoOut {
     DWORD performed, logical;            /* what iso_script_says_ tells the source */
     /* The offer. */
     uint32_t provided, released;
-    char asked[256];                     /* for which types */
+    char asked[256];                     /* for which types, and "make" for the files */
     void (*in_provide)(struct IsoOut *o);
+    LnvResult makes;                     /* what make_files says */
     /* LnvDropFn */
     LnvDropInput last;
     LnvDragAction answer;
@@ -81,6 +83,30 @@ static int32_t iso_out_drag_(void *data, void *source, uint32_t allowed, uint32_
     *out_effect = (uint32_t)o->effect;
     return (int32_t)o->hr;
 }
+
+/* The desktop of this station: nothing lies on it but our two windows, and the mouse is where the test says. */
+static POINT g_iso_mouse_;
+static bool g_iso_no_mouse_;
+static void *iso_out_window_at_(int32_t x, int32_t y)
+{
+    int i;
+    for (i = 1; i >= 0; --i) {
+        const HWND hwnd = g_iso_out_->w[i] != NULL ? (HWND)g_iso_out_->w[i]->surface.window : NULL;
+        RECT r;
+        POINT pt;
+        pt.x = x;
+        pt.y = y;
+        if (hwnd != NULL && GetWindowRect(hwnd, &r) && PtInRect(&r, pt)) return hwnd;
+    }
+    return NULL;
+}
+static bool iso_out_cursor_(int32_t *x, int32_t *y)
+{
+    *x = (int32_t)g_iso_mouse_.x;
+    *y = (int32_t)g_iso_mouse_.y;
+    return !g_iso_no_mouse_;
+}
+static const LnvWin32DragForTest_ iso_out_windows_ = { iso_out_drag_, iso_out_window_at_, iso_out_cursor_ };
 
 /* ==== The offer ===================================================================================================== */
 
@@ -110,6 +136,15 @@ static void iso_out_release_(void *user)
 {
     IsoOut *o = (IsoOut *)user;
     o->released++;
+}
+
+static LnvResult iso_out_make_files_(void *user)
+{
+    IsoOut *o = (IsoOut *)user;
+    const size_t at = strlen(o->asked);
+    (void)snprintf(o->asked + at, sizeof(o->asked) - at, "make;");
+    if (o->in_provide != NULL) o->in_provide(o);
+    return o->makes;
 }
 
 static LnvDataOffer iso_out_offer_(IsoOut *o, const char *const *types, uint32_t count)
@@ -246,12 +281,12 @@ static void iso_script_reads_(IsoOut *o)
         ISO_NOTE(iso_out_get_(o->data, standard[1]) == S_OK);
         ISO_NOTE(iso_out_has_(o->data, id_list, "file:///C:/a%20b\r\n", 18u));
     }
-    ISO_NOTE(o->provided == 5u + 1u);                           /* the list goes into two formats */
-    ISO_NOTE(strcmp(o->asked, "text/plain;text/html;application/x-iso;application/x-nothing;text/uri-list;text/uri-list;") == 0);
-    /* What goes wrong can go well the next time. */
-    ISO_NOTE(iso_out_get_(o->data, id_half) != S_OK && iso_out_get_(o->data, id_half) != S_OK && o->provided == 8u);
-    ISO_NOTE(iso_out_get_(o->data, id_big) != S_OK && o->provided == 9u);
-    ISO_NOTE(iso_out_get_(o->data, CF_DIB) == DV_E_FORMATETC && o->provided == 9u);
+    ISO_NOTE(o->provided == 5u);                                /* the list goes into two formats at once */
+    ISO_NOTE(strcmp(o->asked, "text/plain;text/html;application/x-iso;application/x-nothing;text/uri-list;") == 0);
+    /* What goes wrong stays so: some programs ask with every movement. */
+    ISO_NOTE(iso_out_get_(o->data, id_half) == E_FAIL && iso_out_get_(o->data, id_half) == E_FAIL && o->provided == 6u);
+    ISO_NOTE(iso_out_get_(o->data, id_big) == E_FAIL && iso_out_get_(o->data, id_big) == E_FAIL && o->provided == 7u);
+    ISO_NOTE(iso_out_get_(o->data, CF_DIB) == DV_E_FORMATETC && o->provided == 7u);
     IDataObject_AddRef(o->data);
     g_iso_kept_ = o->data;
     o->hr = DRAGDROP_S_DROP;
@@ -263,6 +298,22 @@ static void iso_script_text_(IsoOut *o)
     ISO_NOTE(iso_out_has_(o->data, CF_UNICODETEXT, L"mine", 10u));
     ISO_NOTE(iso_out_has_(o->data, RegisterClipboardFormatA("application/x-iso"), "own", 3u));
     ISO_NOTE(iso_out_has_(o->data, RegisterClipboardFormatW(L"HTML Format"), "Version:0.9", 11u) && strcmp(o->asked, "text/html;") == 0);
+}
+
+/* Explorer has asked again 2.2 s after a drag was cancelled. Nothing of the application is left then. */
+static bool iso_out_late_(IsoOut *o, IDataObject *kept)
+{
+    static const UINT ids[] = { CF_UNICODETEXT, CF_HDROP, CF_DIB };
+    const uint32_t provided = o->provided;
+    FORMATETC f;
+    uint32_t i;
+    bool nothing = true;
+    for (i = 0u; i < 3u; ++i) {
+        f = iso_out_format_(ids[i]);
+        nothing = nothing && iso_out_get_(kept, ids[i]) == DV_E_FORMATETC && IDataObject_QueryGetData(kept, &f) == DV_E_FORMATETC;
+    }
+    f = iso_out_format_(RegisterClipboardFormatA("text/uri-list"));
+    return nothing && iso_out_get_(kept, f.cfFormat) == DV_E_FORMATETC && o->provided == provided;
 }
 
 static int iso_out_content_(IsoOut *o)
@@ -284,7 +335,7 @@ static int iso_out_content_(IsoOut *o)
     ISO_CHECK(iso_out_ended_(o, &end) && end.drag_id == o->id && end.accepted && end.action == LNV_DRAG_ACTION_COPY && !end.remove_source);
     /* That program has kept the object for longer than the drag. */
     kept = g_iso_kept_;
-    ISO_CHECK(iso_out_get_(kept, CF_UNICODETEXT) != S_OK && o->provided == 9u);
+    ISO_CHECK(iso_out_late_(o, kept) && o->provided == 7u);
     ISO_CHECK(IDataObject_Release(kept) == 0u && o->released == 1u);
 
     /* What is there already comes first. */
@@ -318,7 +369,7 @@ static int iso_out_refused_(IsoOut *o)
     o->script = NULL;
     o->released = 0u;
     desc.offer = &offer;
-    offer.size -= 1u;
+    offer.size = (uint32_t)LNV_SIZE_THROUGH(LnvDataOffer, user) - 1u;
     ISO_CHECK(iso_out_start_(o, &desc, LNV_ERR_INVALID_ARGUMENT) == 0);
     offer = iso_out_offer_(o, types, 0u);
     ISO_CHECK(iso_out_start_(o, &desc, LNV_ERR_INVALID_ARGUMENT) == 0);
@@ -454,6 +505,8 @@ static int iso_out_moved_(IsoOut *o)
         { DROPEFFECT_COPY, DROPEFFECT_MOVE, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_MOVE, false },
         { DROPEFFECT_MOVE, DROPEFFECT_COPY, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_MOVE, false },
         { DROPEFFECT_MOVE, DROPEFFECT_MOVE, DROPEFFECT_MOVE, 3u, LNV_DRAG_ACTION_MOVE, true },
+        /* As measured with Explorer on Windows 11, on the same drive and from one drive to another: the original is gone already. */
+        { DROPEFFECT_NONE, DROPEFFECT_MOVE, DROPEFFECT_MOVE, 3u, LNV_DRAG_ACTION_MOVE, false },
         /* The other program has moved the files itself, and says what the user sees. */
         { DROPEFFECT_NONE, DROPEFFECT_NONE, DROPEFFECT_MOVE, 3u, LNV_DRAG_ACTION_MOVE, false },
         { DROPEFFECT_COPY, DROPEFFECT_NONE, DROPEFFECT_MOVE, 3u, LNV_DRAG_ACTION_MOVE, false },
@@ -467,6 +520,12 @@ static int iso_out_moved_(IsoOut *o)
         { DROPEFFECT_MOVE, DROPEFFECT_MOVE, DROPEFFECT_MOVE, 1u, LNV_DRAG_ACTION_COPY, false },
         { DROPEFFECT_NONE, DROPEFFECT_MOVE, ISO_NOT_SET, 1u, LNV_DRAG_ACTION_COPY, false },
         { DROPEFFECT_MOVE | DROPEFFECT_COPY, DROPEFFECT_MOVE, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_MOVE, false },
+        { DROPEFFECT_LINK, DROPEFFECT_LINK, ISO_NOT_SET, 5u, LNV_DRAG_ACTION_LINK, false },
+        { DROPEFFECT_NONE, ISO_NOT_SET, ISO_NOT_SET, 1u, LNV_DRAG_ACTION_NONE, false },
+        /* That it scrolls says nothing about it. */
+        { DROPEFFECT_MOVE | DROPEFFECT_SCROLL, DROPEFFECT_MOVE | DROPEFFECT_SCROLL, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_MOVE, true },
+        { DROPEFFECT_SCROLL, DROPEFFECT_SCROLL, DROPEFFECT_SCROLL, 3u, LNV_DRAG_ACTION_NONE, false },
+        { DROPEFFECT_SCROLL | DROPEFFECT_COPY, ISO_NOT_SET, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_COPY, false },
     };
     uint32_t i;
     LnvDragDesc desc = lnv_drag_desc_default();
@@ -524,6 +583,276 @@ static int iso_out_not_moved_(IsoOut *o)
     return 0;
 }
 
+/* ==== Files that are made late ====================================================================================== */
+
+static HRESULT g_iso_release_;                                  /* what the source has said when the button was released */
+static DWORD g_iso_feedback_;                                   /* what the target would do at last */
+static uint32_t g_iso_asks_[2];                                 /* how often the files are asked for, before and after the release */
+static bool g_iso_list_asks_;                                   /* in the format of the browsers */
+static void iso_script_files_(IsoOut *o)
+{
+    const UINT id = g_iso_list_asks_ ? RegisterClipboardFormatA("text/uri-list") : CF_HDROP;
+    uint32_t i;
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) == S_OK);
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, 7u) == DRAGDROP_S_USEDEFAULTCURSORS);
+    for (i = 0u; i < g_iso_asks_[0]; ++i) ISO_NOTE(iso_out_get_(o->data, id) == S_OK);
+    ISO_NOTE(strstr(o->asked, "make") == NULL);                 /* the pointer only comes past */
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, g_iso_feedback_) == DRAGDROP_S_USEDEFAULTCURSORS);
+    g_iso_release_ = IDropSource_QueryContinueDrag(o->source, FALSE, 0u);
+    o->hr = g_iso_release_;
+    if (g_iso_release_ != DRAGDROP_S_DROP) return;
+    for (i = 0u; i < g_iso_asks_[1]; ++i) ISO_NOTE(iso_out_get_(o->data, id) == (o->makes == LNV_OK ? S_OK : E_FAIL));
+    if ((g_iso_feedback_ & ~DROPEFFECT_SCROLL) != 0u) o->effect = DROPEFFECT_COPY;
+}
+
+static void iso_script_files_escape_(IsoOut *o)
+{
+    ISO_NOTE(iso_out_get_(o->data, CF_HDROP) == S_OK);
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, DROPEFFECT_COPY) == DRAGDROP_S_USEDEFAULTCURSORS);
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+}
+
+static void iso_script_text_only_(IsoOut *o)
+{
+    ISO_NOTE(iso_out_get_(o->data, CF_UNICODETEXT) == S_OK);
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, DROPEFFECT_COPY) == DRAGDROP_S_USEDEFAULTCURSORS);
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    o->hr = DRAGDROP_S_DROP;
+    o->effect = DROPEFFECT_COPY;
+}
+
+/* Everything that must not be done while the files are made. */
+static void iso_make_misbehaves_(IsoOut *o)
+{
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvEvent ev;
+    uint64_t id = 0u;
+    const LnvPlatformWindow *w = o->w[1];
+    if (strstr(o->asked, "make") == NULL) return;
+    desc.text_utf8 = "x";
+    ISO_NOTE(!lnv_platform_poll_event(o->p, &ev) && !lnv_platform_wait_event(o->p, 0, &ev));
+    ISO_NOTE(lnv_platform_start_drag(o->p, o->w[0], &desc, &id) == LNV_ERR_PRECONDITION);
+    ISO_NOTE(lnv_platform_clipboard_set_text(o->p, "no") == LNV_ERR_PRECONDITION);
+    ISO_NOTE(iso_out_get_(o->data, CF_HDROP) == DV_E_FORMATETC);
+    lnv_platform_window_destroy(o->w[1]);
+    ISO_NOTE(IsWindow((HWND)w->surface.window));
+}
+
+static int iso_out_files_(IsoOut *o)
+{
+    static const char *const types[] = { "text/uri-list", "text/plain" };
+    static const struct {
+        uint32_t before, after;                                 /* the questions */
+        DWORD feedback;
+        LnvResult makes;
+        bool list;
+        const char *asked;
+        HRESULT release;
+        LnvDragAction action;
+        LnvResult result;
+    } k[] = {
+        /* As Explorer does it. */
+        { 4u, 7u, DROPEFFECT_COPY | DROPEFFECT_SCROLL, LNV_OK, false, "text/uri-list;make;", DRAGDROP_S_DROP, LNV_DRAG_ACTION_COPY, LNV_OK },
+        { 1u, 0u, DROPEFFECT_MOVE, LNV_OK, true, "text/uri-list;make;", DRAGDROP_S_DROP, LNV_DRAG_ACTION_COPY, LNV_OK },
+        /* Who asks only when it was dropped. */
+        { 0u, 3u, DROPEFFECT_COPY, LNV_OK, false, "text/uri-list;make;", DRAGDROP_S_DROP, LNV_DRAG_ACTION_COPY, LNV_OK },
+        { 0u, 0u, DROPEFFECT_COPY, LNV_OK, false, "", DRAGDROP_S_DROP, LNV_DRAG_ACTION_COPY, LNV_OK },
+        /* It was dropped where nobody wants it. */
+        { 2u, 0u, DROPEFFECT_NONE, LNV_OK, false, "text/uri-list;", DRAGDROP_S_DROP, LNV_DRAG_ACTION_NONE, LNV_OK },
+        { 2u, 0u, DROPEFFECT_SCROLL, LNV_OK, false, "text/uri-list;", DRAGDROP_S_DROP, LNV_DRAG_ACTION_NONE, LNV_OK },
+        /* It cannot make them. */
+        { 1u, 0u, DROPEFFECT_COPY, LNV_ERR_IO, false, "text/uri-list;make;", DRAGDROP_S_CANCEL, LNV_DRAG_ACTION_NONE, LNV_ERR_IO },
+        { 0u, 2u, DROPEFFECT_COPY, LNV_ERR_OUT_OF_MEMORY, false, "text/uri-list;make;", DRAGDROP_S_DROP, LNV_DRAG_ACTION_NONE,
+          LNV_ERR_OUT_OF_MEMORY },
+    };
+    LnvDataOffer offer = iso_out_offer_(o, types, 2u);
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDragOutEventData end;
+    uint32_t i;
+    offer.make_files = iso_out_make_files_;
+    desc.offer = &offer;
+    desc.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    o->released = 0u;
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        o->script = iso_script_files_;
+        o->asked[0] = '\0';
+        o->makes = k[i].makes;
+        g_iso_asks_[0] = k[i].before;
+        g_iso_asks_[1] = k[i].after;
+        g_iso_feedback_ = k[i].feedback;
+        g_iso_list_asks_ = k[i].list;
+        ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+        if (strcmp(o->asked, k[i].asked) != 0 || g_iso_release_ != k[i].release || end.action != k[i].action || end.result != k[i].result ||
+            end.accepted != (k[i].action != LNV_DRAG_ACTION_NONE) || end.remove_source || end.dropped != (k[i].result == LNV_OK)) {
+            fprintf(stderr, "case %u: '%s', 0x%08lx, action %u, dropped %d, %s\n", (unsigned)i, o->asked, (unsigned long)g_iso_release_,
+                    (unsigned)end.action, (int)end.dropped, lnv_result_name(end.result));
+            ISO_CHECK(false);
+        }
+        ISO_CHECK(o->released == i + 1u);
+    }
+    o->makes = LNV_OK;
+    o->asked[0] = '\0';
+    o->script = iso_script_files_escape_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && !end.dropped && strcmp(o->asked, "text/uri-list;") == 0);
+    o->asked[0] = '\0';
+    o->script = iso_script_text_only_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && end.accepted && strcmp(o->asked, "text/plain;") == 0);
+
+    /* Before the release and after it. */
+    for (i = 0u; i < 2u; ++i) {
+        const HWND second = (HWND)o->w[1]->surface.window;
+        o->script = iso_script_files_;
+        o->asked[0] = '\0';
+        o->in_provide = iso_make_misbehaves_;
+        g_iso_asks_[0] = i == 0u ? 1u : 0u;
+        g_iso_asks_[1] = 1u;
+        g_iso_feedback_ = DROPEFFECT_COPY;
+        g_iso_list_asks_ = false;
+        ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && end.accepted && !IsWindow(second));
+        ISO_CHECK(strcmp(o->asked, "text/uri-list;make;") == 0);
+        o->in_provide = NULL;
+        o->w[1] = iso_out_window_(o->p);
+        ISO_CHECK(o->w[1] != NULL);
+    }
+
+    /* A program from before that: what is behind its structure is something else. */
+    offer.size = (uint32_t)LNV_SIZE_THROUGH(LnvDataOffer, user);
+    offer.make_files = (LnvResult (*)(void *))(uintptr_t)16u;
+    o->asked[0] = '\0';
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && end.accepted && strcmp(o->asked, "text/uri-list;") == 0);
+    return 0;
+}
+
+static POINTL iso_out_at_(const LnvPlatformWindow *w, LONG x, LONG y)
+{
+    POINT c = { 0, 0 };
+    POINTL pt;
+    (void)ClientToScreen((HWND)w->surface.window, &c);
+    pt.x = c.x + x;
+    pt.y = c.y + y;
+    return pt;
+}
+
+/* ==== Where it was released ========================================================================================= */
+
+static bool g_iso_moves_on_;
+static void iso_script_release_(IsoOut *o)
+{
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) == S_OK);
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    if (g_iso_moves_on_) g_iso_mouse_.x = g_iso_mouse_.y = 9000;     /* while the other program copies files */
+    o->hr = DRAGDROP_S_DROP;
+}
+
+static bool iso_near_(float a, float b) { return a - b < 0.6f && b - a < 0.6f; }
+
+static int iso_out_where_(IsoOut *o)
+{
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDragOutEventData end;
+    const float scale = lnv_platform_window_content_scale(o->w[0]);
+    POINTL pt;
+    desc.text_utf8 = "x";
+    ISO_CHECK(lnv_platform_window_set_position(o->w[0], 50, 60) == LNV_OK && lnv_platform_window_set_position(o->w[1], 700, 60) == LNV_OK);
+    o->script = iso_script_release_;
+    g_iso_moves_on_ = true;
+    /* Over nothing, left of and above the window that it comes from. */
+    pt = iso_out_at_(o->w[0], (LONG)(-20.0f * scale), (LONG)(-40.0f * scale));
+    g_iso_mouse_.x = pt.x;
+    g_iso_mouse_.y = pt.y;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    ISO_CHECK(end.dropped && end.outside && !end.accepted && end.result == LNV_OK && iso_near_(end.x, -20.0f) && iso_near_(end.y, -40.0f));
+    /* Over the other one, which does not want it. */
+    pt = iso_out_at_(o->w[1], 5, 5);
+    g_iso_mouse_.x = pt.x;
+    g_iso_mouse_.y = pt.y;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    ISO_CHECK(end.dropped && !end.outside && !end.accepted && end.x > 200.0f);
+    g_iso_no_mouse_ = true;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    ISO_CHECK(end.dropped && !end.outside && isnan(end.x) && isnan(end.y));
+    g_iso_no_mouse_ = false;
+    o->script = NULL;                                           /* cancelled */
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && !end.dropped && !end.outside);
+    return 0;
+}
+
+/* ==== Another program is dragging something ========================================================================= */
+
+static void iso_script_busy_(IsoOut *o) { o->hr = E_FAIL; }
+static void iso_script_fails_late_(IsoOut *o)
+{
+    ISO_NOTE(o->w[0]->pointer_buttons_down != 0u);              /* until Windows calls back it can still say no */
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) == S_OK);
+    ISO_NOTE(o->w[0]->pointer_buttons_down == 0u);
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, DROPEFFECT_NONE) == DRAGDROP_S_USEDEFAULTCURSORS);
+    o->hr = E_FAIL;
+}
+static void iso_script_feedback_first_(IsoOut *o)
+{
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, 7u) == DRAGDROP_S_USEDEFAULTCURSORS && o->w[0]->pointer_buttons_down == 0u);
+    o->hr = E_FAIL;
+}
+
+/* How many events of each kind are waiting. */
+static void iso_out_count_(IsoOut *o, uint32_t *cancels, uint32_t *ends, LnvResult *result)
+{
+    LnvEvent ev;
+    *cancels = *ends = 0u;
+    while (lnv_platform_poll_event(o->p, &ev)) {
+        if (ev.type == LNV_EVENT_POINTER_CANCEL) ++*cancels;
+        if (ev.type != LNV_EVENT_DRAG_OUT_COMPLETE) continue;
+        ++*ends;
+        *result = ev.u.drag_out.result;
+    }
+}
+
+static int iso_out_busy_(IsoOut *o)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvDataOffer offer = iso_out_offer_(o, types, 1u);
+    LnvDragDesc desc = lnv_drag_desc_default();
+    MSG msg;
+    const HWND hwnd = (HWND)o->w[0]->surface.window;
+    uint32_t cancels, ends;
+    LnvResult result = LNV_OK;
+    int i;
+    for (i = 0; i < 3; ++i) {
+        uint64_t id = 7u;
+        const uint32_t drags = o->drags;
+        desc = lnv_drag_desc_default();
+        desc.text_utf8 = "x";                                   /* a program from before the offers */
+        if (i == 1) desc.offer = &offer;
+        if (i == 2) desc.session = o;
+        o->released = 0u;
+        o->id = 1u;
+        while (PeekMessageW(&msg, hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) {}
+        /* Nobody hears anything of it, and the pointer still belongs to the window. */
+        o->w[0]->pointer_buttons_down = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+        o->w[0]->drag_suppressed_buttons = 0u;
+        o->script = iso_script_busy_;
+        ISO_CHECK(lnv_platform_start_drag(o->p, o->w[0], &desc, &id) == LNV_ERR_BUSY && id == 0u && o->drags == drags + 1u);
+        ISO_CHECK(o->released == 0u && o->w[0]->pointer_buttons_down != 0u && o->w[0]->drag_suppressed_buttons == 0u);
+        ISO_CHECK(!PeekMessageW(&msg, hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE));
+        iso_out_count_(o, &cancels, &ends, &result);
+        ISO_CHECK(cancels == 0u && ends == 0u);
+        /* It has begun: then it has an end. */
+        o->script = i == 0 ? iso_script_feedback_first_ : iso_script_fails_late_;
+        ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0);
+        iso_out_count_(o, &cancels, &ends, &result);
+        ISO_CHECK(cancels == 1u && ends == 1u && result == LNV_ERR_IO && o->released == (i == 1 ? 1u : 0u));
+        /* Also if it is over before Windows has called back. */
+        o->w[0]->pointer_buttons_down = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+        o->script = NULL;
+        ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0);
+        iso_out_count_(o, &cancels, &ends, &result);
+        ISO_CHECK(cancels == 1u && ends == 1u && result == LNV_OK);
+        while (PeekMessageW(&msg, hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) {}
+        o->w[0]->drag_suppressed_buttons = 0u;
+    }
+    return 0;
+}
+
 /* ==== Over our own windows ========================================================================================== */
 
 static void iso_out_on_drop_(void *user, const LnvDropInput *in, LnvDropReply *out)
@@ -535,16 +864,6 @@ static void iso_out_on_drop_(void *user, const LnvDropInput *in, LnvDropReply *o
     if (in->phase == LNV_DROP_PHASE_DROP) o->drops++;
     if (o->during != NULL) o->during(o, in);
     out->action = o->answer;
-}
-
-static POINTL iso_out_at_(const LnvPlatformWindow *w, LONG x, LONG y)
-{
-    POINT c = { 0, 0 };
-    POINTL pt;
-    (void)ClientToScreen((HWND)w->surface.window, &c);
-    pt.x = c.x + x;
-    pt.y = c.y + y;
-    return pt;
 }
 
 static char g_iso_session_[4];
@@ -714,6 +1033,199 @@ static int iso_out_without_memory_(IsoOut *o, LnvTrackingAllocator *tr)
     return 0;
 }
 
+/* ==== Frames while Windows holds the thread ========================================================================= */
+
+static uint32_t g_iso_lives_;
+static bool g_iso_live_cancels_;
+static void iso_out_live_(void *user, LnvPlatform *p, uint32_t window_id)
+{
+    IsoOut *o = (IsoOut *)user;
+    LnvEvent ev;
+    LnvDragDesc desc = lnv_drag_desc_default();
+    uint64_t id = 0u;
+    const int64_t t = lnv_time_now_ns();
+    g_iso_lives_++;
+    ISO_NOTE(p == o->p && window_id == lnv_platform_window_id(o->w[0]));
+    ISO_NOTE(!lnv_platform_in_callback_(p));                    /* everything is allowed in here, as during a resize */
+    while (lnv_platform_poll_event(p, &ev)) {}
+    ISO_NOTE(!lnv_platform_wait_event(p, 2000 * LNV_NS_PER_MS, &ev) && lnv_time_now_ns() - t < 1000 * LNV_NS_PER_MS);
+    desc.text_utf8 = "x";
+    ISO_NOTE(lnv_platform_start_drag(p, o->w[0], &desc, &id) == LNV_ERR_BUSY);
+    if (g_iso_live_cancels_) ISO_NOTE(lnv_platform_cancel_drag(p, o->id) == LNV_OK);
+}
+
+static uint32_t iso_lives_since_(uint32_t *before)
+{
+    const uint32_t n = g_iso_lives_ - *before;
+    *before = g_iso_lives_;
+    return n;
+}
+
+static void iso_script_frames_(IsoOut *o)
+{
+    const POINTL pt = iso_out_at_(o->w[1], 10, 10);
+    DWORD effect = o->allowed;
+    uint32_t n = g_iso_lives_, all = g_iso_lives_, i;
+    const int64_t from = lnv_time_now_ns();
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) == S_OK && iso_lives_since_(&n) == 1u);
+    Sleep(6);
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, DROPEFFECT_NONE) == DRAGDROP_S_USEDEFAULTCURSORS && iso_lives_since_(&n) == 1u);
+    Sleep(6);
+    ISO_NOTE(IDropTarget_DragEnter(o->t[1], o->data, MK_LBUTTON, pt, &effect) == S_OK);
+    n = g_iso_lives_;
+    Sleep(6);
+    ISO_NOTE(IDropTarget_DragOver(o->t[1], MK_LBUTTON, pt, &effect) == S_OK && iso_lives_since_(&n) == 1u);
+    ISO_NOTE(IDropTarget_DragLeave(o->t[1]) == S_OK);
+    for (i = 0u; i < 2000u; ++i) (void)IDropSource_GiveFeedback(o->source, DROPEFFECT_NONE);     /* not each time */
+    ISO_NOTE((int64_t)(g_iso_lives_ - all) <= (lnv_time_now_ns() - from) / (4 * LNV_NS_PER_MS) + 1);
+    Sleep(6);
+    n = g_iso_lives_;
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, 0u) == DRAGDROP_S_DROP && iso_lives_since_(&n) == 0u);
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL && iso_lives_since_(&n) == 0u);
+    g_iso_live_cancels_ = true;                                 /* the program ends it in there: now, not with the next question */
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) == DRAGDROP_S_CANCEL && iso_lives_since_(&n) == 1u);
+    g_iso_live_cancels_ = false;
+}
+
+/* The mouse rests, and Windows only hands out the messages of the thread. How many there were in 300 ms. */
+static uint32_t iso_out_pump_(void)
+{
+    const uint32_t n = g_iso_lives_;
+    const int64_t until = lnv_time_now_ns() + 300 * LNV_NS_PER_MS;
+    MSG msg;
+    while (lnv_time_now_ns() < until) {
+        (void)MsgWaitForMultipleObjects(0u, NULL, FALSE, 20u, QS_ALLINPUT);
+        while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) (void)DispatchMessageW(&msg);
+    }
+    return g_iso_lives_ - n;
+}
+
+static void iso_script_rests_(IsoOut *o)
+{
+    ISO_NOTE(GetPropW((HWND)o->w[0]->surface.window, L"Lunivect.Drag") != NULL);
+    ISO_NOTE(iso_out_pump_() >= 6u);                            /* every 15.6 ms on an idle computer */
+}
+static void iso_script_rests_old_(IsoOut *o)
+{
+    LNV_UNUSED(o);
+    ISO_NOTE(iso_out_pump_() == 0u);
+}
+
+static void iso_script_no_frames_(IsoOut *o)
+{
+    const uint32_t n = g_iso_lives_;
+    int i;
+    for (i = 0; i < 3; ++i) {
+        ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) == S_OK);
+        ISO_NOTE(IDropSource_GiveFeedback(o->source, DROPEFFECT_NONE) == DRAGDROP_S_USEDEFAULTCURSORS);
+        Sleep(6);
+    }
+    ISO_NOTE(g_iso_lives_ == n);
+}
+
+static int iso_out_frames_(IsoOut *o)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDataOffer offer = iso_out_offer_(o, types, 1u);
+    LnvDragOutEventData end;
+    MSG msg;
+    const HWND hwnd = (HWND)o->w[0]->surface.window;
+    uint32_t i;
+    ISO_CHECK(lnv_platform_set_drop_handler(o->p, iso_out_on_drop_, o) == LNV_OK);
+    o->t[1] = (IDropTarget *)lnv_win32_drop_target_for_test_(o->w[1]);
+    ISO_CHECK(lnv_platform_set_live_resize_callback(o->p, iso_out_live_, o) == LNV_OK);
+    desc.text_utf8 = "x";
+    o->script = iso_script_no_frames_;                          /* it does not know that this can happen */
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    o->script = iso_script_frames_;
+    desc.session = o;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    desc.session = NULL;
+    desc.offer = &offer;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && end.result == LNV_OK && !end.accepted);
+    o->script = iso_script_rests_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    ISO_CHECK(GetPropW(hwnd, L"Lunivect.Drag") == NULL && iso_out_pump_() == 0u);
+    desc.offer = NULL;
+    o->script = iso_script_rests_old_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    desc.offer = &offer;
+    ISO_CHECK(lnv_platform_set_live_resize_callback(o->p, NULL, NULL) == LNV_OK && lnv_platform_set_drop_handler(o->p, NULL, NULL) == LNV_OK);
+    o->script = iso_script_no_frames_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+
+    /* DoDragDrop follows the mouse, and takes away the messages about the buttons that are released during it. */
+    o->script = NULL;
+    o->w[0]->last_pointer_type = LNV_POINTER_TOUCH;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_ERR_UNSUPPORTED) == 0);
+    desc.offer = NULL;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));                 /* as before */
+    desc.session = o;
+    o->w[0]->last_pointer_type = LNV_POINTER_PEN;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_ERR_UNSUPPORTED) == 0);
+    o->w[0]->last_pointer_type = LNV_POINTER_MOUSE;
+    for (i = 0u; i < 3u; ++i) {
+        static const UINT up[3] = { WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP };
+        const LnvPointerButton button = i == 0u ? LNV_BUTTON_LEFT : (i == 1u ? LNV_BUTTON_RIGHT : LNV_BUTTON_MIDDLE);
+        while (PeekMessageW(&msg, hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) {}
+        o->w[0]->pointer_buttons_down = LNV_BUTTON_MASK(button);
+        ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0);
+        ISO_CHECK(PeekMessageW(&msg, hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE) && msg.message == up[i]);
+        ISO_CHECK(!PeekMessageW(&msg, hwnd, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE));
+        o->w[0]->pointer_buttons_down = 0u;
+        ISO_CHECK(iso_out_ended_(o, &end));
+    }
+    return 0;
+}
+
+static int iso_out_many_(IsoOut *o)
+{
+    static char names[LNV_TRANSFER_MAX_TYPES][24];
+    const char *types[LNV_TRANSFER_MAX_TYPES];
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDataOffer offer;
+    LnvDragOutEventData end;
+    uint32_t i;
+    for (i = 0u; i < LNV_TRANSFER_MAX_TYPES; ++i) {
+        (void)snprintf(names[i], sizeof(names[i]), "application/x-iso-%u", (unsigned)i);
+        types[i] = names[i];
+    }
+    offer = iso_out_offer_(o, types, LNV_TRANSFER_MAX_TYPES);
+    desc.offer = &offer;
+    o->script = NULL;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    return 0;
+}
+
+/* ==== Somebody keeps the object, also when the platform is gone ===================================================== */
+
+static IDropSource *g_iso_kept_source_;
+static void iso_script_keeps_(IsoOut *o)
+{
+    ISO_NOTE(iso_out_get_(o->data, CF_HDROP) == S_OK);
+    IDataObject_AddRef(o->data);
+    IDropSource_AddRef(o->source);
+    g_iso_kept_ = o->data;
+    g_iso_kept_source_ = o->source;
+}
+
+static int iso_out_kept_(IsoOut *o)
+{
+    static const char *const types[] = { "text/uri-list", "application/x-iso" };
+    LnvDataOffer offer = iso_out_offer_(o, types, 2u);
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDragOutEventData end;
+    offer.make_files = iso_out_make_files_;
+    desc.offer = &offer;
+    desc.text_utf8 = "text";
+    o->script = iso_script_keeps_;
+    o->asked[0] = '\0';
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+    ISO_CHECK(iso_out_late_(o, g_iso_kept_) && strcmp(o->asked, "text/uri-list;") == 0);
+    return 0;
+}
+
 /* ==== The suite ===================================================================================================== */
 
 static int iso_out_suite_(void)
@@ -738,7 +1250,7 @@ static int iso_out_suite_(void)
     memset(&o, 0, sizeof(o));
     g_iso_out_ = &o;
     ISO_CHECK(lnv_context_create(&cd, &ctx) == LNV_OK && lnv_platform_create(ctx, &pd, &o.p) == LNV_OK);
-    o.p->win32_do_drag_for_test = iso_out_drag_;
+    o.p->win32_drag_for_test = &iso_out_windows_;
     o.w[0] = iso_out_window_(o.p);
     o.w[1] = iso_out_window_(o.p);
     ISO_CHECK(o.w[0] != NULL && o.w[1] != NULL);
@@ -749,11 +1261,21 @@ static int iso_out_suite_(void)
     if (rc == 0) rc = iso_out_not_moved_(&o);
     if (rc == 0) rc = iso_out_without_memory_(&o, &tr);
     if (rc == 0) rc = iso_out_home_(&o);
+    if (rc == 0) rc = iso_out_frames_(&o);
+    if (rc == 0) rc = iso_out_many_(&o);
+    if (rc == 0) rc = iso_out_files_(&o);
+    if (rc == 0) rc = iso_out_where_(&o);
+    if (rc == 0) rc = iso_out_busy_(&o);
+    if (rc == 0) rc = iso_out_kept_(&o);
     ISO_CHECK(rc == 0 && g_iso_out_bad_ == 0);
     lnv_platform_window_destroy(o.w[1]);
     lnv_platform_window_destroy(o.w[0]);
     lnv_platform_destroy(o.p);
     lnv_context_destroy(ctx);
+    ISO_CHECK(iso_out_late_(&o, g_iso_kept_) && IDropSource_QueryContinueDrag(g_iso_kept_source_, FALSE, 0u) == DRAGDROP_S_DROP);
+    ISO_CHECK(IDropSource_GiveFeedback(g_iso_kept_source_, 7u) == DRAGDROP_S_USEDEFAULTCURSORS);
+    ISO_CHECK(IDropSource_QueryContinueDrag(g_iso_kept_source_, FALSE, MK_LBUTTON) == S_OK);
+    ISO_CHECK(IDropSource_Release(g_iso_kept_source_) == 1u && IDataObject_Release(g_iso_kept_) == 0u);
     lnv_tracking_allocator_stats(&tr, &left);
     ISO_CHECK(left.live_bytes == 0u);
     lnv_tracking_allocator_destroy(&tr);

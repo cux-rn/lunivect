@@ -220,7 +220,7 @@ static bool ad_window_(AdFx *f, int i)
     f->ui[i] = lnv_window_ui(f->w[i]);
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui[i], LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
     LNV_CHECK_OK(lnv_node_create(f->ui[i], LNV_WIDGET_ROW, &row));
-    f->card[i] = ad_panel_(f, f->ui[i], 0.0f, lnv_color8(255u, 0u, 0u, 255u));
+    f->card[i] = ad_panel_(f, f->ui[i], 0.0f, lnv_color8(200u, 100u, 50u, 255u));
     f->box[i] = ad_panel_(f, f->ui[i], 60.0f, lnv_color8(0u, 0u, 255u, 255u));
     LNV_CHECK_OK(lnv_node_append(f->ui[i], row, f->card[i]));
     LNV_CHECK_OK(lnv_node_append(f->ui[i], row, f->box[i]));
@@ -257,6 +257,32 @@ static int32_t ad_do_drag_(void *data, void *source, uint32_t allowed, uint32_t 
     *out_effect = (uint32_t)f->effect;
     return (int32_t)f->hr;
 }
+#endif
+
+#if defined(_WIN32)
+/* As WindowFromPoint, which finds nothing on a desktop that is not shown; the second window lies above the first one. */
+static void *ad_window_at_(int32_t x, int32_t y)
+{
+    int i;
+    for (i = 1; i >= 0; --i) {
+        const HWND hwnd = g_ad_->w[i] != NULL ? (HWND)lnv_window_platform(g_ad_->w[i])->surface.window : NULL;
+        RECT r;
+        POINT pt;
+        pt.x = x;
+        pt.y = y;
+        if (hwnd != NULL && GetWindowRect(hwnd, &r) && PtInRect(&r, pt)) return hwnd;
+    }
+    return NULL;
+}
+
+static int32_t g_ad_mouse_[2];
+static bool ad_cursor_(int32_t *x, int32_t *y)
+{
+    *x = g_ad_mouse_[0];
+    *y = g_ad_mouse_[1];
+    return true;
+}
+static const LnvWin32DragForTest_ ad_windows_ = { ad_do_drag_, ad_window_at_, ad_cursor_ };
 #endif
 
 static bool ad_open_(AdFx *f, LnvAppDragDropFlags flags)
@@ -310,7 +336,10 @@ static bool ad_open_(AdFx *f, LnvAppDragDropFlags flags)
     f->desc.offer = &f->offer;
 #if defined(_WIN32)
     g_ad_ = f;
-    f->plat->win32_do_drag_for_test = ad_do_drag_;
+    f->plat->win32_drag_for_test = &ad_windows_;
+    g_ad_mouse_[0] = g_ad_mouse_[1] = -4000;                     /* over nothing */
+    LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f->w[0]), 40, 60));
+    LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f->w[1]), 600, 60));
 #endif
     ad_settle_(f);
     f->errors = 0u;
@@ -518,7 +547,7 @@ static void test_ad_out(void)
     } ways[] = {
         { ad_script_other_, "start drop1(app/card move) finish0(move remove)" },
         { ad_script_home_, "start drop0(app/card copy) finish0(copy)" },
-        { ad_script_nowhere_, "start finish0(none cancelled)" },
+        { ad_script_nowhere_, "start finish0(none outside)" },
         { ad_script_escape_, "start finish0(none cancelled)" },
         { ad_script_word_, "start finish0(copy external)" },
     };
@@ -637,7 +666,7 @@ static void test_ad_windows_go(void)
     ad_leave_(&f);
     f.w[1] = NULL;
     ad_let_go_(&f);
-    LNV_CHECK(ad_said_(&f, "start finish0(none cancelled)"));
+    LNV_CHECK(ad_said_(&f, "start finish0(none outside)"));
     LNV_CHECK(f.released == 1u && f.errors == 0u);
     ad_close_(&f);
 
@@ -677,6 +706,14 @@ static void test_ad_source_node_goes(void)
 /* ==== The picture ============================================================================== */
 
 static uint32_t g_ad_pictures_;
+static int g_ad_middle_[4];
+static void ad_middle_(int r, int g, int b, int a)
+{
+    g_ad_middle_[0] = r;
+    g_ad_middle_[1] = g;
+    g_ad_middle_[2] = b;
+    g_ad_middle_[3] = a;
+}
 static void ad_script_picture_(AdFx *f)
 {
     const LnvDragPayload_ *p = f->plat->active_drag_payload;
@@ -689,7 +726,11 @@ static void ad_script_picture_(AdFx *f)
     LNV_CHECK(p->preview_hotspot_x_dip == 20 && p->preview_hotspot_y_dip == 10);  /* where the card was pressed */
     if (p->preview_w == want_w && p->preview_h == want_h) {
         const uint8_t *px = p->preview_rgba8 + ((size_t)(want_h / 2u) * want_w + want_w / 2u) * 4u;
-        LNV_CHECK(px[0] >= 253u && px[1] <= 2u && px[2] <= 2u && px[3] >= 253u);
+        bool same = true;
+        int c;
+        for (c = 0; c < 4; ++c) same = same && abs((int)px[c] - g_ad_middle_[c]) <= 3;
+        LNV_CHECK(same);
+        if (!same) printf("  the middle is %d %d %d %d\n", px[0], px[1], px[2], px[3]);
     }
 }
 
@@ -699,6 +740,7 @@ static void test_ad_picture(void)
     if (!ad_open_(&f, 0u)) return;
     f.script = ad_script_picture_;
     g_ad_pictures_ = 0u;
+    ad_middle_(200, 100, 50, 255);
     ad_lift_(&f);
     LNV_CHECK_OK(lnv_gpu_wait_idle(lnv_app_device(f.app)));
     ad_leave_(&f);
@@ -712,7 +754,9 @@ static void test_ad_picture(void)
     LNV_CHECK(f.drags == 2u && g_ad_pictures_ == 1u);
     ad_let_go_(&f);
 
-    /* The device is lost when the picture has been drawn: it is drawn again. */
+    /* The device is lost when the picture has been drawn: it is drawn again. A control that has been made for it is all there is to see. */
+    f.desc.preview = ad_panel_(&f, f.ui[0], 60.0f, lnv_color8(200u, 100u, 50u, 128u));
+    ad_middle_(200, 100, 50, 128);
     ad_lift_(&f);
     LNV_CHECK_OK(lnv_gpu_device_simulate_loss(lnv_app_device(f.app)));
     ad_settle_(&f);
@@ -724,6 +768,8 @@ static void test_ad_picture(void)
     ad_let_go_(&f);
 
     /* None is wanted. */
+    lnv_node_destroy(f.ui[0], f.desc.preview);
+    f.desc.preview.id = 0u;
     f.desc.flags = LNV_UI_DRAG_NO_PREVIEW;
     ad_lift_(&f);
     LNV_CHECK_OK(lnv_gpu_wait_idle(lnv_app_device(f.app)));
@@ -766,27 +812,11 @@ static void test_ad_device_loss(void)
 
 /* ==== Another window lies above ================================================================ */
 
-/* As WindowFromPoint, which finds nothing on a desktop that is not shown. */
-static void *ad_window_at_(int32_t x, int32_t y)
-{
-    int i;
-    for (i = 1; i >= 0; --i) {
-        const HWND hwnd = (HWND)lnv_window_platform(g_ad_->w[i])->surface.window;
-        RECT r;
-        POINT pt;
-        pt.x = x;
-        pt.y = y;
-        if (GetWindowRect(hwnd, &r) && PtInRect(&r, pt)) return hwnd;
-    }
-    return NULL;
-}
-
 static void test_ad_covered(void)
 {
     AdFx f;
     int32_t x = 0, y = 0;
     if (!ad_open_(&f, 0u)) return;
-    f.plat->win32_window_at_for_test = ad_window_at_;
     LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f.w[0]), 300, 300));
     LNV_CHECK_OK(lnv_platform_window_get_position(lnv_window_platform(f.w[0]), &x, &y));
     LNV_CHECK(SetWindowPos((HWND)lnv_window_platform(f.w[1])->surface.window, HWND_TOP, x, y + 100, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE));

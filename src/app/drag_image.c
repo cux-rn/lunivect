@@ -66,8 +66,9 @@ void lnv_app_drag_image_draw_(LnvAppDragImage_ *im, LnvRender2D *render2d, LnvGp
     if (r == LNV_OK) {
         const float most = (float)LNV_APP_DRAG_IMAGE_MAX_ / fmaxf(size.x, size.y);
         const float s = fminf(scale, most);  /* on a screen with a high resolution it can be smaller than in the window */
-        const bool bytes = format >= LNV_GPU_FORMAT_RGBA8_UNORM && format <= LNV_GPU_FORMAT_BGRA8_UNORM_SRGB;
-        im->format = bytes ? format : LNV_GPU_FORMAT_RGBA8_UNORM;
+        /* Not _SRGB: that would multiply with alpha before the encoding, and Windows wants it the other way round. */
+        const bool bgra = format == LNV_GPU_FORMAT_BGRA8_UNORM || format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB;
+        im->format = bgra ? LNV_GPU_FORMAT_BGRA8_UNORM : LNV_GPU_FORMAT_RGBA8_UNORM;
         im->hotspot = lnv_vec2(hotspot.x * s, hotspot.y * s);
         r = lnv_app_drag_image_make_(im, size, s);
         memset(&rt, 0, sizeof(rt));          /* clear_color: nothing at all */
@@ -95,7 +96,7 @@ void lnv_app_drag_image_draw_(LnvAppDragImage_ *im, LnvRender2D *render2d, LnvGp
 uint8_t *lnv_app_drag_image_read_(const LnvAppDragImage_ *im, const LnvAllocator *alloc, size_t *out_bytes)
 {
     const size_t bytes = (size_t)im->pitch * im->height;
-    const uint32_t red = im->format == LNV_GPU_FORMAT_BGRA8_UNORM || im->format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ? 2u : 0u;
+    const uint32_t red = im->format == LNV_GPU_FORMAT_BGRA8_UNORM ? 2u : 0u;
     uint8_t *mem;
     uint32_t x, y, c;
     if (im->ui == NULL || im->frame == 0u || im->generation != lnv_gpu_device_generation(im->device) ||

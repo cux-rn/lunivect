@@ -326,19 +326,25 @@ void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src)
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted)
 {
-    lnv_platform_drag_end_(p, drag_id, action, result, accepted, accepted && action == LNV_DRAG_ACTION_MOVE);
+    LnvDragOutEventData end;
+    memset(&end, 0, sizeof(end));
+    end.drag_id = drag_id;
+    end.action = action;
+    end.result = result;
+    end.accepted = accepted;
+    end.remove_source = accepted && action == LNV_DRAG_ACTION_MOVE;
+    lnv_platform_drag_end_(p, &end);
 }
 
-void lnv_platform_drag_end_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action, LnvResult result, bool accepted,
-                            bool remove_source)
+void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end)
 {
     LnvDragPayload_ *payload;
     LnvEvent ev;
-    if (p == NULL || drag_id == 0ull) return;
-    if (p->active_drag_id != drag_id || p->active_drag_complete_emitted) return;
+    if (p == NULL || end->drag_id == 0ull) return;
+    if (p->active_drag_id != end->drag_id || p->active_drag_complete_emitted) return;
     p->active_drag_complete_emitted = true;
     p->active_drag_cancel_emitted = false;
-    p->last_completed_drag_id = drag_id;
+    p->last_completed_drag_id = end->drag_id;
     p->active_drag_source_wid = 0u;
     payload = p->active_drag_payload;
     p->active_drag_payload = NULL;
@@ -347,11 +353,7 @@ void lnv_platform_drag_end_(LnvPlatform *p, uint64_t drag_id, LnvDragAction acti
     ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
     ev.window_id = 0u; /* RFC-0026 §4.2 #4: never cleared when source window dies. */
     ev.timestamp_ns = lnv_time_now_ns();
-    ev.u.drag_out.drag_id = drag_id;
-    ev.u.drag_out.action = action;
-    ev.u.drag_out.result = result;
-    ev.u.drag_out.accepted = accepted;
-    ev.u.drag_out.remove_source = remove_source;
+    ev.u.drag_out = *end;
     (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
     lnv_platform_wake(p);
     lnv_platform_drag_let_go_(p, payload);
@@ -484,10 +486,7 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
         }
         return r;
     }
-    if (!platform->active_drag_cancel_emitted) {
-        lnv_platform_drag_emit_cancel_(platform, source_window);
-    }
-    LNV_UNUSED(is_sync);
+    if (!is_sync) lnv_platform_drag_emit_cancel_(platform, source_window);
     return LNV_OK;
 }
 

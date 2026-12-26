@@ -299,6 +299,15 @@ typedef struct LnvClipOffer_ LnvClipOffer_;   /* clipboard_offer.h */
 typedef struct LnvClipReads_ LnvClipReads_;
 typedef struct LnvHotkeys_ LnvHotkeys_;    /* hotkeys.c */
 
+#if defined(_WIN32)
+/* What a drag asks Windows for. The tests cannot use it: there is one mouse, and one drag at a time in the whole session. */
+typedef struct LnvWin32DragForTest_ {
+    int32_t (*do_drag)(void *data, void *source, uint32_t allowed, uint32_t *out_effect);   /* DoDragDrop */
+    void *(*window_at)(int32_t x, int32_t y);                                               /* WindowFromPoint */
+    bool (*cursor)(int32_t *out_x, int32_t *out_y);                                         /* GetCursorPos */
+} LnvWin32DragForTest_;
+#endif
+
 struct LnvPlatform {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -334,7 +343,6 @@ struct LnvPlatform {
     /* outgoing OS drag-and-drop state (RFC-0026 §4.2) */
     uint64_t next_drag_id;
     bool in_drag_modal;                /* inside sync DoDragDrop modal loop */
-    void *(*win32_window_at_for_test)(int32_t x, int32_t y);   /* instead of WindowFromPoint; a HWND */
     int64_t drag_frame_ns;             /* not before that lnv_platform_drag_frame_ calls live_fn again */
     uint64_t active_drag_id;
     uint32_t active_drag_source_wid;
@@ -385,8 +393,7 @@ struct LnvPlatform {
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
     void *win32_drag_shell;            /* active Win32 OLE drag shell during DoDragDrop */
-    /* Instead of DoDragDrop, which the tests cannot call: it follows the real mouse. The arguments are its own. */
-    int32_t (*win32_do_drag_for_test)(void *data, void *source, uint32_t allowed, uint32_t *out_effect);
+    const LnvWin32DragForTest_ *win32_drag_for_test;   /* NULL: the real ones */
 #endif
 };
 
@@ -452,8 +459,8 @@ bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *e
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);   /* without `offer`: lnv_platform_drag_end_ */
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
-void lnv_platform_drag_end_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action, LnvResult result, bool accepted,
-                            bool remove_source);
+/* The drag `end->drag_id` is over: queues the event and lets go of the content. */
+void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end);
 /* The same where "moved" always means that the source deletes the original. */
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);

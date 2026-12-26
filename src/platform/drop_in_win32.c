@@ -175,7 +175,7 @@ static FORMATETC lnv_w32i_format_(UINT id)
 static void *lnv_w32i_session_(const LnvPlatform *p, IDataObject *data)
 {
     FORMATETC f = lnv_w32i_format_(lnv_w32_own_drag_());
-    if (!p->in_drag_modal || p->active_drag_payload == NULL || p->active_drag_payload->session == NULL) return NULL;
+    if (p->active_drag_payload == NULL || p->active_drag_payload->session == NULL) return NULL;
     return LNV_W32I_QUERY_(data, &f) == S_OK ? p->active_drag_payload->session : NULL;
 }
 
@@ -373,7 +373,7 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
     }
     action = lnv_w32i_over_(p, t, keys, pt).action;
     *effect = p->drop_in->effect = lnv_w32_effects_of_(action);
-    if (p->drop_in->picture != NULL && p->drop_in->over == t) {
+    if (p->drop_in->picture != NULL) {
         POINT at = lnv_w32i_point_(pt);
         LNV_W32I_PIC_ENTER_(p->drop_in->picture, t->hwnd, data, &at, *effect);
     }

@@ -75,7 +75,7 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
         types[type_count++] = lnv_uidrag_files_type_;
     }
     if (offer != NULL) {
-        if (offer->size < sizeof(LnvDataOffer) || offer->provide == NULL || offer->types == NULL || offer->type_count == 0u) {
+        if (!LNV_DESC_HAS(offer, LnvDataOffer, user) || offer->provide == NULL || offer->types == NULL || offer->type_count == 0u) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: an offer needs types and provide", fn);
         }
         if (offer->type_count > LNV_TRANSFER_MAX_TYPES) {
@@ -161,8 +161,12 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
     p->text_len = text_len;
     if (local_len > 0u) p->local_type = lnv_uidrag_copy_(&at, desc->local_type, local_len - 1u);
     LNV_ASSERT((size_t)(at - (char *)p) <= bytes);
-    if (offer != NULL) p->offer = *offer;
-    p->offer.types = NULL;
+    if (offer != NULL) {
+        p->offer.provide = offer->provide;
+        p->offer.release = offer->release;
+        p->offer.user = offer->user;
+        if (LNV_DESC_HAS(offer, LnvDataOffer, make_files)) p->offer.make_files = offer->make_files;
+    }
     *out = p;
     return LNV_OK;
 }
@@ -197,6 +201,16 @@ LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, Lnv
     return r;
 }
 
+LnvResult lnv_uidrag_make_files_(LnvUiDragPayload_ *p)
+{
+    if (p->offer.make_files == NULL || p->files_made) return p->files_result;
+    p->files_made = true;
+    if (p->ui != NULL) lnv_ui_begin_read_only_(p->ui);
+    p->files_result = p->offer.make_files(p->offer.user);
+    if (p->ui != NULL) lnv_ui_end_read_only_(p->ui);
+    return p->files_result;
+}
+
 /* The offer that the host gives to the system. */
 static LnvResult lnv_uidrag_offer_provide_(void *user, const char *type, LnvStrBuf *out)
 {
@@ -206,6 +220,13 @@ static LnvResult lnv_uidrag_offer_provide_(void *user, const char *type, LnvStrB
         if (strcmp(p->types[i], type) == 0) return lnv_uidrag_payload_get_(p, i, out);
     }
     return p->type_count == 0u && strcmp(type, lnv_uidrag_private_types_[0]) == 0 ? LNV_OK : LNV_ERR_NOT_FOUND;
+}
+
+/* Over a window of this program the UI there sees to it, if it wants files at all. */
+static LnvResult lnv_uidrag_offer_make_files_(void *user)
+{
+    LnvUiDragPayload_ *p = (LnvUiDragPayload_ *)user;
+    return p->over != NULL ? LNV_OK : lnv_uidrag_make_files_(p);
 }
 
 static void lnv_uidrag_offer_release_(void *user) { lnv_uidrag_payload_release_((LnvUiDragPayload_ *)user); }
@@ -412,7 +433,7 @@ static bool lnv_uidrag_moved_(LnvUi *ui, LnvUiDrag_ *d)
     d->pos = d->at;
     d->mods = d->keys;
     d->under = false;
-    if (d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u) {
+    if (d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u && lnv_uidrag_now_(ui) >= d->out_again_ns) {
         const bool in = lnv_uidrag_in_viewport_(ui, d->viewport, d->at);
         d->under = in && d->covered != NULL && d->covered(d->host.user, d->viewport, d->at);
         d->stage = in && !d->under ? LNV_UIDRAG_INSIDE_ : LNV_UIDRAG_WANT_OUT_;
@@ -576,6 +597,10 @@ static void lnv_uidrag_step_(LnvUi *ui)
     /* They may be there again, or a tree, which looks only when it is asked, does not know yet that they have gone. */
     if (d->rows_lost || (d->own != NULL && d->own->tree != NULL)) lnv_uidrag_take_in_(ui, NULL);
     if (d->rows_lost) lnv_uidrag_cancel_(ui, d, true);
+    if (d->own != NULL && d->head.has_pointer && d->out_again_ns != 0 && lnv_uidrag_now_(ui) >= d->out_again_ns) {
+        d->out_again_ns = 0;
+        (void)lnv_uidrag_moved_(ui, d); /* if the pointer is still outside */
+    }
     if (d->over) {
         uint32_t serial = d->over_serial;
         lnv_uidrag_scroll_(ui, d);
@@ -606,6 +631,7 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     offer.type_count = p->type_count > 0u ? p->type_count : 1u;
     offer.provide = lnv_uidrag_offer_provide_;
     offer.release = lnv_uidrag_offer_release_;
+    if (p->offer.make_files != NULL) offer.make_files = lnv_uidrag_offer_make_files_;
     offer.user = p;
     p->refs += 2u; /* one for the host, one for this function */
     r = d->host.start(d->host.user, d->viewport, &offer, d->own_allowed, p, &p->out_id);
@@ -617,7 +643,8 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     } else if (r != LNV_OK) {
         p->out_id = 0u;
         d->under = false;
-        d->no_out = true;
+        if (r == LNV_ERR_BUSY) d->out_again_ns = lnv_ui_deadline_add_(lnv_uidrag_now_(ui), LNV_UIDRAG_OUT_AGAIN_NS_);
+        else d->no_out = true;
         d->head.has_pointer = true;
         (void)lnv_uidrag_come_in_(ui, d);
     }
@@ -655,6 +682,7 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     size_t i;
     if (d->own != NULL && d->rows_lost) return true;
+    if (d->own != NULL && d->head.has_pointer && d->out_again_ns != 0 && d->out_again_ns < *io_deadline_ns) *io_deadline_ns = d->out_again_ns;
     if (!d->over) return false;
     if (d->look_again || d->scrolling || lnv_uidrag_is_gone_(ui, d)) return true;
     for (i = 0u; i < d->asks.count; ++i) {
@@ -858,6 +886,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
         }
     }
     d->no_out = false;
+    d->out_again_ns = 0;
     d->want_prepare = d->has_host && d->host.prepare != NULL && (desc->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u;
     d->dead = false;
     d->long_press.id = 0u;
@@ -952,7 +981,7 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         return LNV_ERR_NOT_FOUND;
     }
     a = lnv_uidrag_end_args_(d);
-    a.position = lnv_vec2(NAN, NAN);
+    a.position = end->dropped ? lnv_vec2(end->x, end->y) : lnv_vec2(NAN, NAN);
     a.result = end->result;
     if (d->own->dropped != LNV_DRAG_ACTION_NONE) {
         lnv_uidrag_end_dropped_(d->own, &a);
@@ -961,7 +990,8 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         a.remove_source = end->remove_source && a.action == LNV_DRAG_ACTION_MOVE && a.result == LNV_OK;
         a.external = true;
     } else {
-        a.cancelled = true; /* the system does not tell whether it was cancelled or let go where nobody wants it */
+        a.outside = end->dropped && end->outside;
+        a.cancelled = !end->dropped && end->result == LNV_OK; /* or the system does not tell that nobody wanted it */
     }
     lnv_uidrag_finish_(ui, d, &a);
     lnv_ui_flush_deferred_destroys_(ui);

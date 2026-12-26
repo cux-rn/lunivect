@@ -374,7 +374,7 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半，代码已完成，等审查，见 `docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`) |
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半（#502，`docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`）已合并；第 5 个 PR 的后一半（Windows 上交给系统），代码已完成，等审查，见 `docs/handoff/2026-12-26-T5-REF-01-drag-to-system.md`) |
 | T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
 | T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC） |
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |

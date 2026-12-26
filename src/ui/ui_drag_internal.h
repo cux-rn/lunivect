@@ -55,11 +55,14 @@ typedef struct LnvUiDragPayload_ {
     /* A UI of this program has taken it from a drag of the system. */
     LnvDragAction dropped;
     bool dropped_on_source;
+    bool files_made;             /* offer.make_files has run; it does so once */
+    LnvResult files_result;      /* what it said */
     uint64_t out_id;             /* of the drag of the system; here, because the host writes it while it runs LnvUiDragHost.start */
     bool out_cancelled;          /* the host has been told */
 } LnvUiDragPayload_;
 
 #define LNV_UIDRAG_DWELL_NS_ (700LL * LNV_NS_PER_MS)
+#define LNV_UIDRAG_OUT_AGAIN_NS_ (500LL * LNV_NS_PER_MS)
 
 #define LNV_UIDRAG_LOCAL_ UINT32_MAX /* as the index of a type: local_type */
 #define LNV_UIDRAG_NO_TYPE_ (UINT32_MAX - 1u) /* rows of a list that change places in it: `items` says it all */
@@ -141,6 +144,7 @@ typedef struct LnvUiDrag_ {
     LnvUiTextCache_ count_text;
     bool want_prepare;
     bool no_out;                 /* the host could not start a drag of the system */
+    int64_t out_again_ns;        /* it was busy: not before that; 0: at any time */
     bool under;                  /* `at` is in the viewport, but another window lies over it there */
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
@@ -206,6 +210,8 @@ int64_t lnv_uidrag_now_(const LnvUi *ui);
 void lnv_uidrag_payload_release_(LnvUiDragPayload_ *p);
 /* The content of p->types[type]. While it is made, the UI that has started the drag can only be read. */
 LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, LnvStrBuf *out);
+/* The files that the offer has named are about to be opened. LNV_OK: they are there. */
+LnvResult lnv_uidrag_make_files_(LnvUiDragPayload_ *p);
 bool lnv_uidrag_type_ok_(const char *type, bool mime);
 /* The arguments of an event about `p` have to live until its last handler is through, whatever that does. */
 LnvDragItems lnv_uidrag_lend_(LnvUiDragPayload_ *p);

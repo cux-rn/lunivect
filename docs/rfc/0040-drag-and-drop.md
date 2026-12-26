@@ -725,9 +725,11 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 | Wayland | 扩展 `drag_out_wayland.c` 自己的 `wl_data_device`：它已经收到全部外来的 `offer`，现在只用来认自己的拖动 | 对端不关管道、类型过多；SDL 那一份 `wl_data_device` 也会答复，每次移动都要在它之后再答一次（现有做法） |
 | 宿主后端 | 宿主直接调用 `lnv_ui_drop_input`（§6.5） | 宿主负责，上限照样检查 |
 
-**现在（2026-12-26）Windows 上也不给“移动”**：优化的移动还没有做，而应用收到的只是路径，答“移动”对方会马上删掉原件。来源只允许移动时就拒绝。做完之后照下面的办法放开。
-
 别的程序拖来的**文件**，“移动”只在 Windows 上提供：那里有明确的约定让目标自己搬走、来源不删。这时 `onDrop` 的 `action` 是 `MOVE`，由应用移动文件（可以放到工作线程），平台答复来源“不要删”。这是 §2.2 那条规则唯一的例外。XDND 和 Wayland 的“移动”表示来源随后删除（[Wayland](https://wayland.app/protocols/wayland#wl_data_source:event:dnd_finished)），而应用收到的只是路径，复制往往还没做完，会丢文件。这些平台上只给 `COPY`、`LINK`；macOS 验证过再放开。文字、图片没有这个问题：答复来源之前内容已经在手里。
+
+具体的答法（2026-12-26 补）：应用对文件答“移动”时，平台给来源的数据对象写 `Performed DropEffect` = 无、`Logical Performed DropEffect` = 移动，`Drop` 返回的效果是“复制”。来源只在两处都是“移动”时才删（§3.3），所以无论它看哪一处都不会删。
+
+Windows 上还要在 `IDropTarget` 的四个方法里转告系统的 `IDropTargetHelper`（2026-12-26 补，KI-2160），否则来源自己的半透明图像拖到我们的窗口上就看不到，只剩光标。这个对象在装拖入处理函数时创建，创建不了也不影响拖放。
 
 ### 6.4 自己的数据认得出来
 

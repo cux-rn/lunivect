@@ -43,6 +43,39 @@ LnvResult lnv_clip_offer_provide_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t typ
     return r;
 }
 
+bool lnv_clip_offer_is_files_(const LnvClipOffer_ *o, uint32_t type)
+{
+    return strcmp(o->canon[type], "text/uri-list") == 0;
+}
+
+LnvResult lnv_clip_offer_files_(LnvPlatform *p, LnvClipOffer_ *o)
+{
+    const bool before = p->in_provide;
+    if (o->offer.make_files == NULL || o->files_made) return o->files_result;
+    o->files_made = true;
+    o->busy++;
+    p->in_provide = true;
+    lnv_platform_call_out_(p, true);
+    o->files_result = o->offer.make_files(o->offer.user);
+    lnv_platform_call_back_(p, true);
+    p->in_provide = before;
+    o->busy--;
+    if (o->files_result != LNV_OK) {
+        LNV_LOG_WARNF(p->ctx, "platform", "%s: the files could not be made (%s)", o->what, lnv_result_name(o->files_result));
+    }
+    return o->files_result;
+}
+
+LnvResult lnv_clip_offer_paste_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t type, LnvStrBuf *out)
+{
+    LnvResult r = lnv_clip_offer_provide_(p, o, type, out);
+    if (r == LNV_OK && out->len > 0u && !o->lost && lnv_clip_offer_is_files_(o, type)) {
+        r = lnv_clip_offer_files_(p, o);
+        if (r != LNV_OK) lnv_strbuf_clear(out);
+    }
+    return r;
+}
+
 void lnv_clip_offer_free_(LnvPlatform *p, LnvClipOffer_ *o)
 {
     lnv_free(p->allocator, o, o->bytes, LNV_ALIGNOF(LnvClipOffer_));
@@ -74,7 +107,7 @@ LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, c
     char *at;
     uint32_t i, k, count = 0u;
     bool plain = false;
-    if (offer->size < sizeof(LnvDataOffer) || offer->provide == NULL || offer->types == NULL || offer->type_count == 0u) {
+    if (!LNV_DESC_HAS(offer, LnvDataOffer, user) || offer->provide == NULL || offer->types == NULL || offer->type_count == 0u) {
         *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: no types, no `provide`, or a wrong `size`", fn);
         return NULL;
     }
@@ -128,7 +161,11 @@ LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, c
         ++count;
     }
     o->what = what;
-    o->offer = *offer;
+    o->offer.size = (uint32_t)sizeof(LnvDataOffer);
+    o->offer.provide = offer->provide;
+    o->offer.release = offer->release;
+    o->offer.user = offer->user;
+    if (LNV_DESC_HAS(offer, LnvDataOffer, make_files)) o->offer.make_files = offer->make_files;
     o->offer.types = types;
     o->offer.type_count = count;
     o->canon = names;
@@ -164,7 +201,7 @@ static LnvResult lnv_clip_offer_now_(LnvPlatform *p, LnvClipOffer_ *o, const cha
     items = (LnvClipboardItem *)(void *)(made + n);
     for (i = 0u; i < n; ++i) {
         lnv_strbuf_init(&made[i], p->allocator);
-        r = lnv_clip_offer_provide_(p, o, i, &made[i]);
+        r = lnv_clip_offer_paste_(p, o, i, &made[i]);
         if (r == LNV_OK && made[i].len > 0u && lnv_platform_mime_is_plain_utf8_(o->canon[i]) &&
             (memchr(made[i].data, 0, made[i].len) != NULL || !lnv_utf8_validate(made[i].data, made[i].len, NULL))) {
             LNV_LOG_WARNF(p->ctx, "platform", "clipboard: the content of '%s' is no UTF-8 text", o->canon[i]);

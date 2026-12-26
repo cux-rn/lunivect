@@ -350,8 +350,8 @@ LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent 
  * wait. While a callback is set, the expose events of the modal loop are not queued. Backends
  * without modal loops (X11, Wayland, host) never call it.
  * On Windows lnv_platform_start_drag does not return either. If that drag has LnvDragDesc.offer or .session, the platform calls `fn`
- * during it, too, with the window that it comes from and at most every 4 ms, but only when Windows calls back; nothing has a new size
- * then, and any window can want to be redrawn.
+ * during it, too, with the window that it comes from, about every 15 ms, and up to every 4 ms while the mouse moves; nothing has a new
+ * size then, and any window can want to be redrawn.
  * See lnv_platform_set_resize_ahead for calls that come before the border moves.
  * @param fn NULL turns it off.
  * @ownership Borrows `platform` and `user` until cleared or platform destroy.
@@ -1172,10 +1172,14 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
  * in an event handler of an LnvUi: its controls cannot take the drag then, because the UI is busy, and the cursor says so. Call it
  * when the handler has returned, or use lnv_ui_start_drag, which does that by itself.
  *
+ * There can only be one drag at a time on a desktop. While another program drags something, Windows refuses at once: this returns
+ * LNV_ERR_BUSY then, there is no LNV_EVENT_DRAG_OUT_COMPLETE, and the pointer still belongs to the window.
+ *
  * `offer`: the content of a type is made when a program asks for the first time, which can be before the button is released, and is
- * kept until the drag is over. While `offer->provide` runs, the functions of the clipboard and this one return
- * LNV_ERR_PRECONDITION. If it fails, or makes more than LNV_TRANSFER_MAX_BYTES, that program gets nothing. What the other fields have
- * for a type comes first. `offer->release` runs when nobody can ask any more, before LNV_EVENT_DRAG_OUT_COMPLETE.
+ * kept until the drag is over. While `offer->provide` or `offer->make_files` runs, the functions of the clipboard and this one return
+ * LNV_ERR_PRECONDITION. If `provide` fails, or makes more than LNV_TRANSFER_MAX_BYTES, nobody gets that type; only after
+ * LNV_ERR_OUT_OF_MEMORY it is called again. If `make_files` fails, nothing was dropped, and LnvDragOutEventData.result says why. What
+ * the other fields have for a type comes first. `offer->release` runs when nobody can ask any more, before LNV_EVENT_DRAG_OUT_COMPLETE.
  *
  * LnvDragOutEventData.remove_source is true on Windows only if the other program has said in both ways which Windows has for that that
  * the source is to delete the original; one that has moved it by itself, as Explorer does with files, reports only

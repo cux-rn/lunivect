@@ -143,6 +143,7 @@ typedef struct LnvAppDrag_ {
     LnvWindow *source;            /* the one that has the UI; NULL: it has been destroyed since */
     void *session;
     bool holds_thread;            /* Windows: DoDragDrop runs */
+    const uint64_t *running;      /* and this is its drag */
     bool held_thread;             /* since the last time that the main loop has looked at the clock */
     int64_t next_frame_ns;        /* not before that, while it runs */
 } LnvAppDrag_;
@@ -2577,7 +2578,7 @@ static void lnv_app_live_resize_(void *user, LnvPlatform *platform, uint32_t win
     if (app->drag != NULL && app->drag->holds_thread) {   /* nobody pulls at a border: whatever wants a frame gets one (RFC-0040 §6.2) */
         t = lnv_time_now_ns();
         if (app->in_frame || t < app->drag->next_frame_ns) return;
-        app->drag->next_frame_ns = t + app->refresh_ns;
+        app->drag->next_frame_ns = t + app->refresh_ns - app->refresh_ns / 10;   /* a timer of 15.6 ms must not miss every other one of 16.7 */
         (void)lnv_app_iterate_(app, false);
         return;
     }
@@ -3403,7 +3404,7 @@ void lnv_window_destroy(LnvWindow *window)
             window->dead = true;
             window->visible = false;
             /* The mouse would have to be let go before the window can go. */
-            if (app->drag != NULL && app->drag->source == window && app->drag->holds_thread) app->drag->cancel(window, app->drag->out_id);
+            if (app->drag != NULL && app->drag->source == window && app->drag->holds_thread) app->drag->cancel(window, *app->drag->running);
         }
         return;
     }
@@ -3647,8 +3648,9 @@ static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const L
     uint8_t *pixels;
     size_t bytes = 0u;
     LnvResult r;
-    /* It would run inside a frame, or the end of the last one has not been told yet. */
-    if (w == NULL || w->dead || owner->dead || app->in_frame || drag->out_id != 0u) return LNV_ERR_BUSY;
+    if (w == NULL || w->dead || owner->dead) return LNV_ERR_NOT_FOUND;
+    /* It would run inside a frame, or nobody has heard yet how the last one ended. */
+    if (app->in_frame || drag->holds_thread || drag->out_id != 0u) return LNV_ERR_BUSY;
     d.allowed_actions = allowed;
     d.offer = offer;
     d.session = session;
@@ -3662,22 +3664,23 @@ static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const L
         d.preview_hotspot_x_dip = (int32_t)(drag->image.hotspot.x / (scale > 0.0f ? scale : 1.0f) + 0.5f);
         d.preview_hotspot_y_dip = (int32_t)(drag->image.hotspot.y / (scale > 0.0f ? scale : 1.0f) + 0.5f);
     }
-    lnv_app_drag_image_drop_(&drag->image);
     drag->source = owner;
     drag->session = session;
     drag->holds_thread = true;
+    drag->running = out_drag_id;           /* the UI has to know the number while it runs, to cancel it */
     drag->next_frame_ns = 0;
     /* The update that this is the end of has taken the preview away: that is to be seen now, not when the drag is over. */
     for (w2 = app->windows; w2 != NULL; w2 = w2->next) {
         if (w2 == owner || w2->owner_window == owner) w2->dirty = true;
     }
     app->depth++;                          /* also if the application updates the UI itself */
-    r = lnv_platform_start_drag(app->platform, w->pw, &d, &drag->out_id);
+    r = lnv_platform_start_drag(app->platform, w->pw, &d, out_drag_id);
     app->depth--;
     drag->holds_thread = false;
     drag->held_thread = true;
+    if (r != LNV_ERR_BUSY) lnv_app_drag_image_drop_(&drag->image);     /* else it is still wanted */
     lnv_free(app->allocator, pixels, bytes, 1u);
-    *out_drag_id = drag->out_id;
+    drag->out_id = *out_drag_id;
     return r;
 }
 
@@ -3685,7 +3688,7 @@ static void lnv_app_drag_cancel_(void *user, uint64_t drag_id)
 {
     LnvApp *app = ((LnvWindow *)user)->app;
     /* Afterwards the end is only waiting to be told. */
-    if (app->drag->holds_thread && app->drag->out_id == drag_id) (void)lnv_platform_cancel_drag(app->platform, drag_id);
+    if (app->drag->holds_thread && *app->drag->running == drag_id) (void)lnv_platform_cancel_drag(app->platform, drag_id);
 }
 #endif
 
