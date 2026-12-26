@@ -117,13 +117,13 @@ static LnvResult wj_fail_(const Wj_ *w, LnvResult r, const char *fmt, ...)
     va_start(ap, fmt);
     (void)vsnprintf(why, sizeof(why), fmt, ap);
     va_end(ap);
-    (void)snprintf(w->out_error, w->error_cap, "%.100s:%u: %s", w->file, (unsigned)wj_line_(w), why);
+    (void)snprintf(w->out_error, w->error_cap, "%.400s:%u: %s", w->file, (unsigned)wj_line_(w), why);
     return r;
 }
 
 static LnvResult wj_no_memory_(const Wj_ *w)
 {
-    (void)snprintf(w->out_error, w->error_cap, "%.100s: out of memory", w->file);
+    (void)snprintf(w->out_error, w->error_cap, "%.400s: out of memory", w->file);
     return LNV_ERR_OUT_OF_MEMORY;
 }
 
@@ -559,8 +559,8 @@ LnvResult lnvl_widgets_add_json(LnvlAppSchema *io_schema, const char *file, cons
     r = lnv_json_parse(io_schema->alloc, json, len, &desc, &doc, &err);
     if (r == LNV_ERR_OUT_OF_MEMORY) return wj_no_memory_(&w);
     if (r != LNV_OK) {
-        if (err.line > 0u) (void)snprintf(out_error, error_cap, "%.100s:%u:%u: %s", file, (unsigned)err.line, (unsigned)err.column, err.message);
-        else (void)snprintf(out_error, error_cap, "%.100s: %s", file, err.message);
+        if (err.line > 0u) (void)snprintf(out_error, error_cap, "%.400s:%u:%u: %s", file, (unsigned)err.line, (unsigned)err.column, err.message);
+        else (void)snprintf(out_error, error_cap, "%.400s: %s", file, err.message);
         return r;
     }
     wj_names_init_(&w.props, io_schema->alloc);
@@ -583,7 +583,7 @@ LnvResult lnvl_widgets_add_file(LnvlAppSchema *io_schema, const char *path, char
     LnvResult r = LNV_OK;
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
-        (void)snprintf(out_error, error_cap, "%.100s: cannot open the file", path);
+        (void)snprintf(out_error, error_cap, "%.400s: cannot open the file", path);
         return LNV_ERR_IO;
     }
     lnv_strbuf_init(&text, io_schema->alloc);
@@ -591,12 +591,12 @@ LnvResult lnvl_widgets_add_file(LnvlAppSchema *io_schema, const char *path, char
         r = lnv_strbuf_append(&text, lnv_str_make(piece, got));
     }
     if (r != LNV_OK) {
-        (void)snprintf(out_error, error_cap, "%.100s: out of memory", path);
+        (void)snprintf(out_error, error_cap, "%.400s: out of memory", path);
     } else if (ferror(f) != 0) {
-        (void)snprintf(out_error, error_cap, "%.100s: cannot read the file", path);
+        (void)snprintf(out_error, error_cap, "%.400s: cannot read the file", path);
         r = LNV_ERR_IO;
     } else if (text.len >= cap) {
-        (void)snprintf(out_error, error_cap, "%.100s: larger than %u MiB", path, (unsigned)(LNVL_WIDGETS_MAX_FILE_BYTES >> 20));
+        (void)snprintf(out_error, error_cap, "%.400s: larger than %u MiB", path, (unsigned)(LNVL_WIDGETS_MAX_FILE_BYTES >> 20));
         r = LNV_ERR_LIMIT_EXCEEDED;
     }
     (void)fclose(f);

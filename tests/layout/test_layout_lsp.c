@@ -1269,6 +1269,162 @@ static void test_wrong_messages(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* ==== Widgets of the application (RFC-0043 §9.4) ============================================= */
+
+typedef struct WidgetSrv_ {
+    LnvTrackingAllocator tr;
+    LnvlLspServer *srv;
+    LnvStrBuf out;
+    LnvlRpcWriter wr;
+} WidgetSrv_;
+
+static void ws_open_(WidgetSrv_ *w)
+{
+    lnv_tracking_allocator_init(&w->tr, NULL);
+    lnv_strbuf_init(&w->out, &w->tr.iface);
+    w->wr = lnvl_rpc_strbuf_writer(&w->out);
+    LNV_CHECK_OK(lnvl_lsp_server_create(&w->tr.iface, &w->srv));
+}
+
+static void ws_close_(WidgetSrv_ *w)
+{
+    LnvAllocStats st;
+    lnvl_lsp_server_destroy(w->srv);
+    lnv_strbuf_destroy(&w->out);
+    lnv_tracking_allocator_stats(&w->tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&w->tr);
+}
+
+/* What the server answers to `msg`; "" = nothing. */
+static const char *ws_say_(WidgetSrv_ *w, const char *msg)
+{
+    lnv_strbuf_clear(&w->out);
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(w->srv, msg, strlen(msg), &w->wr));
+    return lnv_strbuf_cstr(&w->out);
+}
+
+static const char *ws_text_(WidgetSrv_ *w, const char *text)
+{
+    LnvStrBuf msg;
+    const char *r;
+    lnv_strbuf_init(&msg, NULL);
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "{\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\","
+                                              "\"version\":1,\"text\":"));
+    LNV_CHECK_OK(append_json_string_(&msg, text, strlen(text)));
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
+    r = ws_say_(w, lnv_strbuf_cstr(&msg));
+    lnv_strbuf_destroy(&msg);
+    return r;
+}
+
+/* `what`: "completion" or "hover", in the second line of the text. */
+static const char *ws_ask_(WidgetSrv_ *w, const char *what, uint32_t character)
+{
+    char msg[256];
+    snprintf(msg, sizeof(msg), "{\"id\":5,\"method\":\"textDocument/%s\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"},"
+             "\"position\":{\"line\":1,\"character\":%u}}}", what, (unsigned)character);
+    return ws_say_(w, msg);
+}
+
+static const char k_ws_hex_[] =
+    "{ \"format\": 1, \"widgets\": [ { \"name\": \"HexView\", \"base\": \"ScrollArea\", \"content\": \"none\", \"focusable\": true,\n"
+    "  \"properties\": [ { \"name\": \"bytesPerRow\", \"type\": \"Int32\", \"min\": 1, \"max\": 64 },\n"
+    "    { \"name\": \"radix\", \"type\": \"Enum\", \"values\": [ \"hex\", \"octal\" ] },\n"
+    "    { \"name\": \"ruler\", \"type\": \"NodeRef\" }, { \"name\": \"column\", \"type\": \"Int32\", \"attached\": true } ],\n"
+    "  \"events\": [ { \"name\": \"onHexEdit\", \"routing\": \"bubble\" } ] } ] }\n";
+
+/* The editor knows them everywhere: errors, completion and hover. */
+static void test_widgets_of_the_application(void)
+{
+    WidgetSrv_ w;
+    char why[LNVL_WIDGETS_ERROR_BYTES];
+    const char *a;
+    ws_open_(&w);
+    LNV_CHECK_OK(lnvl_lsp_server_add_widgets_json(w.srv, "ui/widgets.json", k_ws_hex_, strlen(k_ws_hex_), why, sizeof(why)));
+    LNV_CHECK(why[0] == '\0');
+    (void)ws_say_(&w, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    LNV_CHECK(strcmp(ws_say_(&w, "{\"method\":\"initialized\",\"params\":{}}"), "") == 0); /* nothing is wrong */
+
+    a = ws_text_(&w, "--! lnvl 1\n{ HexView; bytesPerRow = 16; radix = \"octal\"; onHexEdit = \"e\"; [\"HexView.column\"] = 1; }\n");
+    LNV_CHECK(strstr(a, "\"diagnostics\":[]") != NULL);
+    a = ws_text_(&w, "--! lnvl 1\n{ HexView; bytesPerRwo = 16; }\n");
+    LNV_CHECK(strstr(a, "\"LNVL3002\"") != NULL && strstr(a, "did you mean 'bytesPerRow'?") != NULL);
+    a = ws_text_(&w, "--! lnvl 1\n{ HexView; ruler = nil; }\n");
+    LNV_CHECK(strstr(a, "property 'ruler' of 'HexView' can only be set in C") != NULL);
+
+    /* the name of the widget */
+    (void)ws_text_(&w, "--! lnvl 1\n{ Hex; }\n");
+    a = ws_ask_(&w, "completion", 5u);
+    LNV_CHECK(strstr(a, "\"HexView\"") != NULL && strstr(a, "Widget of the application") != NULL);
+    (void)ws_text_(&w, "--! lnvl 1\n{ But; }\n");
+    LNV_CHECK(strstr(ws_ask_(&w, "completion", 5u), "Built-in widget") != NULL);
+    /* its properties and events, and what it has from its base */
+    (void)ws_text_(&w, "--! lnvl 1\n{ HexView; ; }\n");
+    a = ws_ask_(&w, "completion", 11u);
+    LNV_CHECK(strstr(a, "\"bytesPerRow\"") != NULL && strstr(a, "\"onHexEdit\"") != NULL && strstr(a, "\"smoothScroll\"") != NULL);
+    LNV_CHECK(strstr(a, "HexView.column") != NULL);
+    LNV_CHECK(strstr(a, "\"ruler\"") == NULL); /* a layout cannot set it */
+    /* the names of values */
+    (void)ws_text_(&w, "--! lnvl 1\n{ HexView; radix = \"o\"; }\n");
+    LNV_CHECK(strstr(ws_ask_(&w, "completion", 21u), "\"octal\"") != NULL);
+    /* hover */
+    (void)ws_text_(&w, "--! lnvl 1\n{ HexView; bytesPerRow = 16; ruler = nil; }\n");
+    a = ws_ask_(&w, "hover", 4u);
+    LNV_CHECK(strstr(a, "widget HexView : ScrollArea") != NULL && strstr(a, "Focusable: `true`") != NULL);
+    a = ws_ask_(&w, "hover", 14u);
+    LNV_CHECK(strstr(a, "HexView.bytesPerRow: Int32") != NULL && strstr(a, "`[1, 64]`") != NULL && strstr(a, "only be set") == NULL);
+    a = ws_ask_(&w, "hover", 33u);
+    LNV_CHECK(strstr(a, "HexView.ruler") != NULL && strstr(a, "Can only be set in C.") != NULL);
+    ws_close_(&w);
+}
+
+/* A wrong file does not stop the server: it says so once and goes on with what is right. */
+static void test_wrong_widgets(void)
+{
+    static const char broken[] = "{ \"format\": 1,\n \"widgets\": [ { \"name\": \"Half\", \"content\": \"none\" }, 3 ] }";
+    static const char later[] = "{ \"format\": 9 }";
+    WidgetSrv_ w;
+    char why[LNVL_WIDGETS_ERROR_BYTES];
+    const char *a;
+    int64_t left;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
+    ws_open_(&w);
+    LNV_CHECK_EQ_INT(lnvl_lsp_server_add_widgets_json(w.srv, "a.json", broken, strlen(broken), why, sizeof(why)), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(strcmp(why, "a.json:2: expected { \"name\": ... }") == 0);
+    LNV_CHECK_EQ_INT(lnvl_lsp_server_add_widgets_json(w.srv, "b.json", later, strlen(later), why, sizeof(why)), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnvl_lsp_server_add_widgets(w.srv, "there/is/none.json", why, sizeof(why)), LNV_ERR_IO);
+    LNV_CHECK_OK(lnvl_lsp_server_add_widgets_json(w.srv, "hex.json", k_ws_hex_, strlen(k_ws_hex_), why, sizeof(why)));
+    LNV_CHECK(strstr(ws_say_(&w, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}"), "window/showMessage") == NULL);
+    a = ws_say_(&w, "{\"method\":\"initialized\",\"params\":{}}");
+    LNV_CHECK(strstr(a, "\"method\":\"window/showMessage\",\"params\":{\"type\":1,\"message\":\"--widgets: a.json:2: expected") != NULL);
+    LNV_CHECK(strstr(a, "\\n--widgets: b.json:1: 'format' is 9: a later version of Lunivect") != NULL);
+    LNV_CHECK(strstr(a, "\\n--widgets: there/is/none.json: cannot open the file\"}}") != NULL);
+    LNV_CHECK(strcmp(ws_say_(&w, "{\"method\":\"initialized\",\"params\":{}}"), "") == 0);
+    a = ws_text_(&w, "--! lnvl 1\n{ Column; { HexView; bytesPerRow = 2; }; { Button; text = \"b\"; }; { Half; }; }\n");
+    LNV_CHECK(strstr(a, "unknown widget or component 'Half'") != NULL && strstr(a, "'HexView'") == NULL);
+    /* Only wrong files: the built-in widgets are there. */
+    ws_close_(&w);
+    ws_open_(&w);
+    LNV_CHECK_EQ_INT(lnvl_lsp_server_add_widgets_json(w.srv, "a.json", broken, strlen(broken), why, sizeof(why)), LNV_ERR_INVALID_DATA);
+    (void)ws_say_(&w, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    LNV_CHECK(strstr(ws_text_(&w, "--! lnvl 1\n{ Button; text = \"b\"; }\n"), "\"diagnostics\":[]") != NULL);
+    LNV_CHECK_EQ_INT(lnvl_lsp_server_add_widgets(NULL, "a", why, sizeof(why)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnvl_lsp_server_add_widgets_json(w.srv, "a", NULL, 0u, why, sizeof(why)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnvl_lsp_server_add_widgets(w.srv, "a", NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
+    ws_close_(&w);
+    /* No memory: an error each time, and then it works. */
+    ws_open_(&w);
+    for (left = 0; r != LNV_OK && left < 200; ++left) {
+        lnv_tracking_allocator_fail_after(&w.tr, left);
+        r = lnvl_lsp_server_add_widgets_json(w.srv, "hex.json", k_ws_hex_, strlen(k_ws_hex_), why, sizeof(why));
+        lnv_tracking_allocator_fail_after(&w.tr, -1);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+    }
+    LNV_CHECK_OK(r);
+    ws_close_(&w);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -1283,5 +1439,7 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.cut_message",       test_cut_message },
     { "layout.lsp.wrong_messages",    test_wrong_messages },
     { "layout.lsp.qa_semtok_utf16_linear_single_line", test_qa_semtok_utf16_linear_single_line },
+    { "layout.lsp.widgets_of_the_application", test_widgets_of_the_application },
+    { "layout.lsp.wrong_widgets",     test_wrong_widgets },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);

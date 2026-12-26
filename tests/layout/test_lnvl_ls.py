@@ -2,9 +2,12 @@
 """End-to-end stdio JSON-RPC 2.0 tests for lnvl-ls (T4-LSP-01, ADR-0017 §2.3).
 SPDX-License-Identifier: MIT
 """
+import io
 import json
+import pathlib
 import subprocess
 import sys
+import tempfile
 
 
 def encode_msg(obj):
@@ -327,6 +330,37 @@ def run_utf8_session(exe):
             proc.wait(timeout=5)
 
 
+def run_widgets_session(exe):
+    """--widgets: a right file and a wrong one. The server says what is wrong and goes on (RFC-0043 section 9.4)."""
+    with tempfile.TemporaryDirectory() as td:
+        good = pathlib.Path(td) / "good.json"
+        good.write_text(json.dumps({"format": 1, "widgets": [
+            {"name": "HexView", "content": "none", "properties": [{"name": "bytesPerRow", "type": "Int32"}]}]}), encoding="utf-8")
+        bad = pathlib.Path(td) / "bad.json"
+        bad.write_text('{ "format": 1 }', encoding="utf-8")
+        text = "--! lnvl 1\n{ HexView; bytesPerRow = 4; }\n"
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+             "params": {"textDocument": {"uri": "file:///w.lnvl", "languageId": "lnvl", "version": 1, "text": text}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "shutdown"},
+            {"jsonrpc": "2.0", "method": "exit"},
+        ]
+        done = subprocess.run([exe, "--stdio", "--widgets", str(bad), "--widgets", str(good)],
+                              input=b"".join(encode_msg(m) for m in messages), capture_output=True, timeout=30)
+        assert done.returncode == 0, done
+        assert b"'widgets' is missing" in done.stderr, done.stderr
+        out = io.BytesIO(done.stdout)
+        assert read_msg(out)["id"] == 1
+        said = read_msg(out)
+        assert said["method"] == "window/showMessage" and said["params"]["type"] == 1, said
+        assert said["params"]["message"] == f"--widgets: {bad}:1: 'widgets' is missing", said
+        shown = read_msg(out)
+        assert shown["method"] == "textDocument/publishDiagnostics" and shown["params"]["diagnostics"] == [], shown
+        assert read_msg(out)["id"] == 2
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: test_lnvl_ls.py <path-to-lnvl-ls>", file=sys.stderr)
@@ -338,6 +372,7 @@ def main():
 
     run_utf16_session(exe)
     run_utf8_session(exe)
+    run_widgets_session(exe)
 
     # Abnormal termination (malformed LSP header) must exit non-zero (PR #139 follow-up)
     bad = subprocess.run([exe, "--stdio"], input=b"MalformedHeader\r\n\r\n", capture_output=True, timeout=15)

@@ -11,7 +11,7 @@
 LNV_EXTERN_C_BEGIN
 
 #define LNVL_WIDGETS_MAX_FILE_BYTES (8u * 1024u * 1024u)
-#define LNVL_WIDGETS_ERROR_BYTES    512u   /* enough for `out_error` */
+#define LNVL_WIDGETS_ERROR_BYTES    1024u  /* enough for `out_error` */
 
 /* Put the widgets of one file behind those in `io_schema`. A base class has to be built in, or before the widget: in the same
  * file or in one that was added before. If anything is wrong, `io_schema` is as before, and `out_error` says what it is, in one
