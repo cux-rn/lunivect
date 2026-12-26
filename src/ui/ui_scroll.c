@@ -363,8 +363,8 @@ bool lnv_uiscroll_needs_frame_(const LnvUi *ui)
 }
 
 /* The nearest whole pixel to `move`, or the rows would be rounded to them one by one and jitter against each other. As far as
- * the position can hold it: where a * b - c is one step (ARM), the first line has a rest that adding it to a large position
- * does not change, and a motion that waits for that would never end. */
+ * the position can hold it: where a * b - c is one step (ARM), `by` has a rest that adding it to a large position does not
+ * change, and a motion that waits for that would never end. */
 static double lnv_uiscroll_whole_(double move, const LnvUiScrollRange_ *r, int a, double px)
 {
     const double at = r->start[a] + r->back[a];
@@ -451,6 +451,7 @@ static double lnv_uiscroll_axis_(LnvUiScrollMotion_ *m, int a, const LnvUiScroll
 {
     double left = lnv_uiscroll_clamp_(m->left[a], range->back[a], range->forward[a]); /* the content may have become shorter */
     double r0 = left - m->ahead[a];                               /* from the exact position to the target */
+    const double at = range->start[a] + range->back[a];
     double r1 = 0.0, speed = 0.0, move;
 
     *out_over = true;
@@ -459,8 +460,9 @@ static double lnv_uiscroll_axis_(LnvUiScrollMotion_ *m, int a, const LnvUiScroll
         double e = exp(-LNV_UISCROLL_OMEGA_ * dt);
         r1 = (r0 + b * dt) * e;
         speed = (m->speed[a] + LNV_UISCROLL_OMEGA_ * b * dt) * e;
-        /* Close enough, or past the target, which happens if it was moved closer than the speed allows. */
-        if ((r1 > 0.0) != (r0 > 0.0) || (fabs(r1) < 0.5 * px && fabs(speed) < LNV_UISCROLL_OMEGA_ * px)) {
+        /* Close enough, or past the target, which happens if it was moved closer than the speed allows, or as close as a large
+         * position can be. */
+        if ((r1 > 0.0) != (r0 > 0.0) || at + r1 == at || (fabs(r1) < 0.5 * px && fabs(speed) < LNV_UISCROLL_OMEGA_ * px)) {
             r1 = 0.0;
         } else {
             *out_over = false;
