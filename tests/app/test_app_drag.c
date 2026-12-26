@@ -381,13 +381,6 @@ static void ad_leave_(AdFx *f)
     LNV_CHECK_OK(lnv_app_poll(f->app, NULL));
 }
 
-/* Whatever comes after the drag. */
-static void ad_let_go_(AdFx *f)
-{
-    if (f->w[0] != NULL) ad_pointer_(f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 400.0f, 20.0f);
-    ad_settle_(f);
-}
-
 /* A drag that stays, or that nobody can take further: it goes on inside, silently, and ends there. */
 static void test_ad_stays_inside(void)
 {
@@ -415,6 +408,13 @@ static void test_ad_stays_inside(void)
 }
 
 #if defined(_WIN32)
+
+/* Whatever comes after the drag. */
+static void ad_let_go_(AdFx *f)
+{
+    if (f->w[0] != NULL) ad_pointer_(f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 400.0f, 20.0f);
+    ad_settle_(f);
+}
 
 /* ==== What Windows does ======================================================================= */
 

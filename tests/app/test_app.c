@@ -1667,6 +1667,13 @@ static void drag_finish_count_(LnvUi *ui, LnvUiEvent *ev, void *user)
 
 /* Drag and drop is on in the windows there are and in those that come later (RFC-0040 §2.4); a window that is destroyed
  * during a drag ends it. */
+static bool drag_out_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_DRAG_OUT_COMPLETE && ev->u.drag_out.drag_id == 5u) ++*(uint32_t *)user;
+    return false;
+}
+
 static void test_enable_drag_drop(void)
 {
     AppFx f;
@@ -1676,19 +1683,31 @@ static void test_enable_drag_drop(void)
     LnvEvent ev;
     LnvNode card;
     LnvUi *ui;
-    uint32_t i, finished = 0u;
+    uint32_t i, finished = 0u, outs = 0u;
     memset(&s, 0, sizeof(s));
     wd_begin_("conformance.app.enable_drag_drop");
     FX_INIT(&f);
+    f.event_hook = drag_out_event_;
+    f.event_hook_user = &outs;
     w[0] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
     w[1] = mk_window(&f, &s, LNV_FRAME_ON_DEMAND, 200, 150, LNV_PLATFORM_WINDOW_RESIZABLE); /* has no UI */
     LNV_REQUIRE(w[0] != NULL && w[1] != NULL);
     LNV_CHECK_EQ_INT(lnv_app_enable_drag_drop(NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_app_enable_drag_drop(f.app, 2u), LNV_ERR_INVALID_ARGUMENT);
+    /* What the program has dragged out itself is its own affair, with and without that. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
+    ev.u.drag_out.drag_id = 5u;
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+    settle_app_frames(&f);
+    LNV_CHECK_EQ_U64(outs, 1u);
     LNV_CHECK_OK(lnv_ui_enable_drag_drop(lnv_window_ui(w[0]), NULL)); /* by the program itself: no reason to complain */
     LNV_CHECK_OK(lnv_app_enable_drag_drop(f.app, 0u));
     w[2] = mk_ui_window_(&f, &s, LNV_FRAME_ON_DEMAND);
     LNV_REQUIRE(w[2] != NULL);
+    LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+    settle_app_frames(&f);
+    LNV_CHECK_EQ_U64(outs, 2u);
     LNV_CHECK_OK(lnv_app_enable_drag_drop(f.app, LNV_APP_DRAG_DROP_OLD_EVENTS));
     for (i = 0u; i < 3u; i += 2u) {
         LNV_CHECK_EQ_INT(lnv_ui_enable_drag_drop(lnv_window_ui(w[i]), NULL), LNV_ERR_ALREADY_EXISTS);
