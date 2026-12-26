@@ -362,11 +362,14 @@ bool lnv_uiscroll_needs_frame_(const LnvUi *ui)
     return false;
 }
 
-/* The nearest whole pixel to `move`, or the rows would be rounded to them one by one and jitter against each other. */
+/* The nearest whole pixel to `move`, or the rows would be rounded to them one by one and jitter against each other. As far as
+ * the position can hold it: where a * b - c is one step (ARM), the first line has a rest that adding it to a large position
+ * does not change, and a motion that waits for that would never end. */
 static double lnv_uiscroll_whole_(double move, const LnvUiScrollRange_ *r, int a, double px)
 {
-    double at = r->start[a] + r->back[a];
-    return lnv_uiscroll_clamp_(floor((at + move) / px + 0.5) * px - at, r->back[a], r->forward[a]);
+    const double at = r->start[a] + r->back[a];
+    const double by = floor((at + move) / px + 0.5) * px - at;
+    return lnv_uiscroll_clamp_((at + by) - at, r->back[a], r->forward[a]);
 }
 
 /* One axis of `m`, which a finger moves or has moved, for `dt` seconds. `room`: of the view, DIP; 0: the content stays inside
