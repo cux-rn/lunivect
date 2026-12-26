@@ -147,6 +147,7 @@ typedef struct SkCase {
     LnvMat3 transform;
     float scale;
     bool snapping;
+    bool dots;                 /* small discs: smoothed by distance, they have 2.5 % more */
     LnvColor8 color;
 } SkCase;
 
@@ -212,7 +213,7 @@ static void sk_part(SkPoly *out, const SkPoly *from, double a, double b, bool st
         LnvVec2 p = from->pts[i], q = from->pts[(i + 1u) % from->count];
         double len = hypot((double)q.x - p.x, (double)q.y - p.y);
         double lo = a > s ? a : s, hi = b < s + len ? b : s + len;
-        if (hi > lo) {
+        if (hi > lo || (a == b && a >= s && a < s + len)) {   /* or a dot */
             if (start) sk_move(out, p.x + (q.x - p.x) * (lo - s) / len, p.y + (q.y - p.y) * (lo - s) / len);
             start = false;
             sk_line(out, p.x + (q.x - p.x) * (hi - s) / len, p.y + (q.y - p.y) * (hi - s) / len);
@@ -255,7 +256,7 @@ static bool sk_outline_joined(float *cov, const SkCase *k, const SkPoly *p)
         for (i = 0u; at < total; i = (i + 1u) % n) {
             double len = (double)k->stroke.dashes[i], a = at > 0.0 ? at : 0.0, b = at + len < total ? at + len : total;
             at += len;
-            if ((i & 1u) != 0u || b <= a) continue;
+            if ((i & 1u) != 0u || b < a || (b == a && (len > 0.0 || a <= 0.0))) continue;   /* a dot has no length */
             if (pass == 0) {
                 if (a <= 0.0) first = b;
                 if (b >= total && first >= 0.0) res = true;
@@ -314,7 +315,7 @@ static void sk_expect(SfFx *f, SkCase *k, const float *cov, const char *what, fl
     }
     sf_read(f);
     d = sk_diff(f, cov);
-    if (d.max > max || d.over > over || fabsf(d.area - d.ref_area) > 0.022f * d.ref_area + 1.0f || d.ref_area < 4.0f) {
+    if (d.max > max || d.over > over || fabsf(d.area - d.ref_area) > (k->dots ? 0.032f : 0.022f) * d.ref_area + 1.0f || d.ref_area < 4.0f) {
         lnv_test_failf(__FILE__, __LINE__, "%s: off by %.3f at (%d, %d), %d pixels by more than 0.13, area %.1f instead of %.1f", what,
                        (double)d.max, d.x, d.y, d.over, (double)d.area, (double)d.ref_area);
     }
@@ -497,6 +498,49 @@ static void run_stroke_curves(LnvGpuBackend backend)
 }
 
 /* ---- Trimming ----------------------------------------------------------------------------------- */
+
+/* Dots, dashes without a length, that go along a curve in small steps: none is ever lost where two straight pieces of it meet. */
+static void run_stroke_dots(LnvGpuBackend backend)
+{
+    static const float dashes[4] = {9.0f, 6.0f, 0.0f, 6.0f}, dots[2] = {0.0f, 7.5f};
+    static const LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CLOSE};
+    static const LnvVec2 pts[7] = {{80.0f, 104.0f}, {8.0f, 60.0f}, {36.0f, -8.0f}, {80.0f, 40.0f}, {124.0f, -8.0f}, {152.0f, 60.0f}, {80.0f, 104.0f}};
+    SkPoly *p = (SkPoly *)malloc(sizeof(SkPoly));
+    LnvPathData path;
+    SfFx f;
+    int i;
+    if (p == NULL || !sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) { free(p); return; }
+    memset(&path, 0, sizeof(path));
+    path.verbs = verbs;
+    path.verb_count = 4u;
+    path.points = pts;
+    path.point_count = 7u;
+    p->count = p->verb_count = 0u;
+    for (i = 0; i <= 799; ++i) {
+        const LnvVec2 *q = pts + (i <= 400 ? 0 : 3);
+        double t = (i <= 400 ? i : i - 400) / 400.0, u = 1.0 - t;
+        double b0 = u * u * u, b1 = 3.0 * u * u * t, b2 = 3.0 * u * t * t, b3 = t * t * t;
+        (i == 0 ? sk_move : sk_line)(p, b0 * q[0].x + b1 * q[1].x + b2 * q[2].x + b3 * q[3].x, b0 * q[0].y + b1 * q[1].y + b2 * q[2].y + b3 * q[3].y);
+    }
+    sk_close(p);
+    for (i = 0; i < 60; ++i) {
+        char what[48];
+        double end;
+        SkCase k = sk_case(lnv_canvas_shape_path(&path), i % 2 == 0 ? 5.0f : 4.0f);
+        k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
+        k.stroke.stroke.join = LNV_STROKE_JOIN_ROUND;
+        k.stroke.dashes = i % 2 == 0 ? dots : dashes;
+        k.stroke.dash_count = i % 2 == 0 ? 2u : 4u;
+        k.stroke.dash_offset = 0.26f * (float)i;
+        k.dots = true;
+        end = fmod(sk_length(p) + (double)k.stroke.dash_offset, i % 2 == 0 ? 7.5 : 21.0);
+        if (end < 0.6 || (i % 2 == 1 && fabs(end - 15.0) < 0.6)) continue;   /* it depends on rounding whether the last dot is before the end */
+        snprintf(what, sizeof(what), "dots, step %d", i);
+        sk_check(&f, &k, p, what, 0.46f, 60);
+    }
+    sf_destroy(&f);
+    free(p);
+}
 
 static void run_stroke_trim(LnvGpuBackend backend)
 {
@@ -1137,6 +1181,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
     static void sk_##name##_corners(void) { run_stroke_corners(backend_enum); }                      \
     static void sk_##name##_rects(void) { run_stroke_rects(backend_enum); }                          \
     static void sk_##name##_curves(void) { run_stroke_curves(backend_enum); }                        \
+    static void sk_##name##_dots(void) { run_stroke_dots(backend_enum); }                            \
     static void sk_##name##_trim(void) { run_stroke_trim(backend_enum); }                            \
     static void sk_##name##_plain(void) { run_stroke_plain(backend_enum); }                          \
     static void sk_##name##_transform(void) { run_stroke_transform(backend_enum); }                  \
@@ -1151,6 +1196,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
         {"render2d." #name ".style_stroke_corners", sk_##name##_corners},                            \
         {"render2d." #name ".style_stroke_rects", sk_##name##_rects},                                \
         {"render2d." #name ".style_stroke_curves", sk_##name##_curves},                              \
+        {"render2d." #name ".style_stroke_dots", sk_##name##_dots},                                  \
         {"render2d." #name ".style_stroke_trim", sk_##name##_trim},                                  \
         {"render2d." #name ".style_stroke_plain", sk_##name##_plain},                                \
         {"render2d." #name ".style_stroke_transform", sk_##name##_transform},                        \

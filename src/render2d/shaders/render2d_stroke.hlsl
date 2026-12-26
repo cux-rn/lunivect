@@ -248,7 +248,10 @@ float run_cov(float s, float v, float px, float px_v, float lo, float hi, int st
                     [loop]
                     for (int i = 0; i < count; ++i)
                     {
-                        float2 d = dash_range(i) * g_fit;
+                        float2 d = dash_range(i);
+                        // A dash without a length is a dot. Its ends are not compared: a compiler may calculate them in two ways.
+                        bool is_dot = d.y <= d.x;
+                        d *= g_fit;
                         float n = floor((at + pat.y - 0.5 * (d.x + d.y)) / pat.x + 0.5);
                         [loop]
                         for (int j = -1; j <= 1; ++j)
@@ -257,7 +260,15 @@ float run_cov(float s, float v, float px, float px_v, float lo, float hi, int st
                             float b0 = a0 + (d.y - d.x);
                             float a = max(a0, l);
                             float b = min(b0, h);
-                            if (b > a || (b == a && (b0 == a0 || lo == hi)))
+                            bool seen = b > a || (b == a && lo == hi);
+                            if (is_dot)
+                            {
+                                seen = a0 >= l - eps && a0 <= h + eps;
+                                a = clamp(a0, l, h);
+                                b0 = a0;
+                                b = a;
+                            }
+                            if (seen)
                             {
                                 bool on_a = cl == STOP_ON && a0 <= l + eps;
                                 bool on_b = ch == STOP_ON && b0 >= h - eps;
