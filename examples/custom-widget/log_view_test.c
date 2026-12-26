@@ -287,6 +287,13 @@ int main(int argc, char **argv)
     part = lnv_ui_semantic_hit_test(ui, lnv_vec2(x, y + 4.5f * row));
     host_check(h, lnv_ui_semantic_action_ex(ui, part, LNV_SEM_ACTION_SELECT, NULL), "select");
     check(selected(h, log, 4u, 1u), "and can select another one");
+    host_wheel(h, x, y, -10.0f, 0u);
+    host_frame(h, 16u);
+    host_settle(h);
+    part = lnv_ui_semantic_focused(ui);
+    check(lnv_ui_semantic_info(ui, part, &info) == LNV_OK && info.base.role == LNV_ROLE_LIST,
+          "the focus is on the list while the caret is out of view");
+    press(h, LNV_KEY_HOME, 0u);
     host_print_semantics(h, log, stdout);
 
     printf("== looks\n");

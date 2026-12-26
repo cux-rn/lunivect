@@ -1387,7 +1387,8 @@ result. The strings that they return belong to the widget: keep them until the s
 buffer is enough. For a sub_id other than 0 nothing is filled in, so `bounds_dip` is needed as well: in window coordinates, that is
 from the corner of lnv_node_window_bounds. All virtual children are children of the node itself, also the cells of a table: they are
 not inside of their rows, but say `row_index` and `col_index`. `semantic_action` gets one of the actions that the info has, never for
-something disabled; for sub_id 0 it can leave an action to the UI with LNV_ERR_UNSUPPORTED.
+something disabled; for sub_id 0 it can leave an action to the UI with LNV_ERR_UNSUPPORTED. `semantic_focused_sub_id` is the part
+with the caret, and 0 for the widget itself: also when the caret is out of view, as it is not one of the virtual children then.
 
 What the class does not fill in is that of its base class. With LNV_WIDGET_CLASS_EXTENDS_BASE both have their say: `init` and
 `property_changed` of the base run before those of the class, `fini` after it, and `event` of the base gets what that of the

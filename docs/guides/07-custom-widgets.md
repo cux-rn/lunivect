@@ -210,6 +210,8 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 - 节点的左上角总在整像素上。细线和格子要清楚，自己把位置取整：`roundf(x * scale) / scale`，`scale` 来自 `lnv_node_content_scale`。窗口移到另一个显示器时它会变，那时会重新 `measure`。
 - `float` 到 16 777 216 以后就分不清相邻的整数了。大的位置用 `double` 算，减掉滚动位置以后再变成 `float`（7.9）。
 
+画图的函数在 `lunivect/render2d.h`：`lnv_canvas_fill_rect`、`_fill_rounded_rect`、`_stroke_rect`、`_stroke_line`、`_stroke_polyline`（很多点的折线，一次画完）、`_fill_path`、`_stroke_path`（贝塞尔曲线）、`_draw_image`；`_push_clip_rect`、`_push_transform` 和 `_pop` 成对用。描边的 `LnvStroke` 清零再填 `width`，框线画在里面写 `align = LNV_STROKE_INSIDE`。更多见 [Render2D 与 Text 绘制](02-render2d-and-text.md)。
+
 ## 7.5 属性和事件
 
 **属性**在 `LnvPropertyDesc` 里声明，于是主题、绑定、动画、`.lnvl` 都能用它。
@@ -217,6 +219,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 - `flags`：变了要重新量写 `AFFECTS_MEASURE`，只要重画写 `AFFECTS_RENDER`，读屏的内容会变写 `AFFECTS_SEMANTICS`；要能绑定写 `BINDABLE`，能做动画写 `ANIMATABLE`；子节点继承写 `INHERITS`。
 - 清零的字段都有合理的默认：没有范围，默认值是这个类型的零值。
 - **和内置属性或事件同名时，得到的就是内置的那个**，用现成的编号，例如 `LNV_PROP_VALUE`、`LNV_PROP_READ_ONLY`、`LNV_UI_EVENT_SELECTION_CHANGE`。类型、枚举的名字、事件的路由必须和内置的一致，否则登记失败。内置的属性见[控件目录](../api/widgets/README.md)。
+- 字符串的值是 `LnvStr`：指针加长度，后面**不一定有 0**。
 - 不要取名 `id`、`class`、`when`、`style`、`dataContext`、`model`、`uses`、`transition`，布局语言用掉了。
 - 没有 64 位整数的属性。数据的长度这类东西，和数据回调一起用自己的 C 函数设。
 - 自己的属性没有固定的编号：登记以后用 `lnv_ui_find_property(ui, "bytesPerRow", &id)` 查，存在状态里。
@@ -249,7 +252,7 @@ static void range_select(const LnvWidgetSelf *self, uint64_t first, uint64_t cou
 
 发完还要调界面函数的话，用 `self->ui` 和 `self->node`：节点不在了，它们返回 `LNV_ERR_STALE_HANDLE`，不会出错。
 
-给应用用的函数（`hex_view_set_source(ui, node, …)`）这样取状态。指针只在这一次调用里有效，不要存起来：
+给应用用的函数（`hex_view_set_source(ui, node, …)`）这样取状态。指针只在这一次调用里有效，不要存起来。要用只收 `const LnvWidgetSelf *` 的函数，或者和回调共用代码时，自己拼一个：`self.ui = ui; self.node = node; self.state = state;`。
 
 ```c
 static RangeState *range_state(LnvUi *ui, LnvNode node)
@@ -334,7 +337,7 @@ static void grid_draw_digits(const LnvWidgetSelf *self, LnvCanvas *canvas, const
 }
 ```
 
-`digits` 要一直留着，字体属于它。几千个字形放在一次 `lnv_canvas_draw_glyph_run` 里，比几千次调用快得多。
+`digits` 要一直留着，字体属于它。按颜色分几次画，每次换 `run.color`；一行一次就行，不用攒成一大批。
 
 ## 7.7 主题
 
@@ -380,6 +383,7 @@ static LnvResult look_register(LnvUi *ui, const LnvWidgetCallbacks *callbacks)
 ```
 
 - **令牌、用途和三套主题里的值**见[令牌表](../api/theme-tokens.md)。
+- 不取令牌、直接给值也行：`setters[i].property = "cursor"; setters[i].value = lnv_value_enum(LNV_CURSOR_TEXT);`。
 - 不想做成属性的颜色，在 `draw` 里用 `lnv_node_theme_token` 取；主题换了会重画。应用的主题可能没有某个令牌，要准备自己的颜色。
 - 高对比度主题里 `color.surfaceHover`、`color.surfacePressed` 是很亮的颜色，上面的字要用 `color.accentText`。行和格子用 `color.list.hover`、`color.list.selected`，上面的字在三套主题里都是 `color.text`。
 - 高对比度主题的边框是 2 DIP 宽，没有阴影。内边距和边框由界面处理，不要自己假定是 1。
@@ -432,7 +436,7 @@ static bool drag_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 - 光标形状是属性 `cursor`，整个控件一种就写进默认规则；一部分不同，在 `POINTER_MOVE` 里用 `lnv_node_set_enum(ui, node, LNV_PROP_CURSOR, LNV_CURSOR_TEXT)` 换，值没变时没有代价。
 - 不是矩形的控件填 `hit_test`。
 
-**手指**不用另写。能滚动的地方，按下先压着不发：手指移动了就是滚动，控件什么也收不到；轻点时 `POINTER_DOWN`、`POINTER_UP`、`CLICK` 一起来；停住半秒才来 `POINTER_DOWN`，再来 `LONG_PRESS`，之后的移动归捕获它的控件。于是用鼠标选择的代码，手指长按以后拖动也能选。有些地方一按就要能拖（时间轴的边、节点图的节点），用回调 `touch_drag` 说出那里的方向：
+**手指**不用另写。能滚动的地方，按下先压着不发：手指移动了就是滚动，控件什么也收不到；轻点时 `POINTER_DOWN`、`POINTER_UP`、`CLICK` 一起来；停住半秒才来 `POINTER_DOWN`，再来 `LONG_PRESS`（鼠标没有这个事件），之后的移动归捕获它的控件。于是用鼠标选择的代码，手指长按以后拖动也能选。有些地方一按就要能拖（时间轴的边、节点图的节点），用回调 `touch_drag` 说出那里的方向：
 
 ```c
 static uint32_t clip_touch_drag(const LnvWidgetSelf *self, LnvVec2 local_point)
@@ -457,6 +461,10 @@ static uint32_t clip_touch_drag(const LnvWidgetSelf *self, LnvVec2 local_point)
 | 适合 | 输入文字：任何语言、输入法、屏幕键盘 | 单个键就是一个动作：十六进制数字、快捷操作 |
 | 怎么开 | 得到焦点时 `lnv_widget_set_text_input(self, true, caret)`，光标动了再调一次；失去焦点时自动关 | 什么也不用做；没有打开文字输入，输入法就不会拦截字母 |
 | 代价 | 中文输入法开着时，字母先进候选框 | 手机上没有屏幕键盘；有的键盘布局数字要按 Shift，`key` 里是没按 Shift 的字符 |
+
+只用 `KEY_DOWN` 收数字时，法语等键盘的数字排不按 Shift 给的是 `&`、`é`：那时看物理位置，`scancode` 30 到 39 是 1 到 9 和 0，89 到 98 是小键盘的 1 到 9 和 0（`mods` 里有 `LNV_MOD_NUM` 时才是数字）。
+
+两种可以并用：十六进制查看器在十六进制列用 `KEY_DOWN`，光标到了文字列才打开文字输入，离开就 `lnv_widget_set_text_input(self, false, …)`。
 
 用 `TEXT_INPUT` 时，正在组的字从 `TEXT_EDITING` 来（`e->input->u.editing`），画在光标处；`caret` 决定候选框的位置，用控件自己的坐标。
 
@@ -524,11 +532,12 @@ static bool rows_reveal(const LnvWidgetSelf *self, uint64_t row)
 }
 ```
 
+- `measure` 里按内容定大小时，不用给滚动条留地方：它默认浮在内容上面。应用把 `scrollBarStyle` 设成 `classic` 时它占右边一条，`measure` 里不知道有多宽，放不下的部分横着滚。
 - **精度**：位置是 `double`，内容可以高 1e13 DIP（64 位的行号乘行高）。只有一条规矩：先用 `double` 减掉 `scroll.x`、`scroll.y`，再变成 `float` 去画。
 - 经典样式的滚动条占位置，`set_content` 的最后一个参数给出真正能看见的区域；高度取决于宽度时（折行），按它再排一次、再调一次。
 - `area` 外面的部分（表头、行号）不滚，自己在 `draw` 里画，横向用 `scroll.x` 对齐。
 - **按键不会滚动**：自己移动光标，再调 `lnv_scroll_area_reveal`。内容变大了、要滚到新的部分，先在 `event` 里调 `set_content`。
-- **滚轮**先到 `event`。要用 Ctrl+滚轮缩放，自己处理并返回 `true`；其余返回 `false`。滚多远是 `wheel_y * wheel_unit_dip`，后者是 0 时按 48。
+- **滚轮**先到 `event`，是 `LNV_UI_EVENT_POINTER_WHEEL`，数字在 `e->input->u.pointer` 的 `wheel_x`、`wheel_y`（格数，往下是负的）。要用 Ctrl+滚轮缩放，自己处理并返回 `true`；其余返回 `false`，界面就滚动。
 - **停在末尾**：`flags` 写 `LNV_SCROLL_STICK_BOTTOM`，看着末尾时新的行会跟着走，往上翻了就不动。一开始也停在末尾。
 - **内容的起点可以不是 0**（`c.x`、`c.y`）。终端丢掉最旧的 1000 行：`c.y` 加上 1000 行，画面不动。节点图的坐标可以是负数。
 - 滚动位置变了会来 `LNV_UI_EVENT_SCROLL`。它会冒泡，先看 `e->target` 是不是自己。
@@ -561,7 +570,56 @@ static bool pick_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 **读数据**：控件通过应用给的函数取看得见的部分，数据不要复制进来。`draw` 每一帧都来，已经读过的留着，滚动时只读新出现的。
 
-**以鼠标为中心缩放**：先记下指针下面是内容的哪一点，改比例，调 `set_content`，再用 `lnv_scroll_area_scroll_to(…, false)` 让那一点回到指针下面。两步之间不会画，所以不闪。
+**以鼠标为中心缩放**：指针下面的那一点缩放以后跑远了多少，就跟着滚多少。先 `set_content` 再滚，两步之间不会画，所以不闪：
+
+```c
+typedef struct ZoomState {
+    double scale;    /* DIP for one second of a timeline, set in `init` */
+    double duration; /* seconds */
+    LnvRect area;    /* kept by `arrange` */
+} ZoomState;
+
+static LnvResult zoom_set_content(const LnvWidgetSelf *self) /* `arrange` calls it as well */
+{
+    const ZoomState *s = (const ZoomState *)self->state;
+    LnvScrollContent c = lnv_scroll_content_default();
+    c.area = s->area;
+    c.width = s->duration * s->scale;
+    c.height = (double)s->area.h;
+    return lnv_scroll_area_set_content(self->ui, self->node, &c, NULL);
+}
+
+static void zoom_arrange(const LnvWidgetSelf *self, LnvRect box)
+{
+    ((ZoomState *)self->state)->area = box;
+    (void)zoom_set_content(self);
+}
+
+static bool zoom_at(const LnvWidgetSelf *self, LnvVec2 at, double factor)
+{
+    ZoomState *s = (ZoomState *)self->state;
+    LnvScrollState scroll = lnv_scroll_state_init();
+    double before, second;
+    if (lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK) return false;
+    before = scroll.x + (double)(at.x - scroll.view.x); /* what is under the pointer, in the content */
+    second = before / s->scale;
+    s->scale = fmin(fmax(s->scale * factor, 0.01), 10000.0);
+    if (zoom_set_content(self) != LNV_OK) return false;
+    lnv_node_invalidate_render(self->ui, self->node);
+    return lnv_scroll_area_scroll_to(self->ui, self->node, scroll.pos_x + (second * s->scale - before), NAN, false) == LNV_OK;
+}
+
+static bool zoom_event(const LnvWidgetSelf *self, LnvUiEvent *e)
+{
+    if (e->type == LNV_UI_EVENT_PINCH) { /* two fingers; `true` for BEGIN keeps them from scrolling */
+        const LnvPinchEventArgs *p = (const LnvPinchEventArgs *)e->args;
+        (void)zoom_at(self, p->center, (double)p->scale);
+        return true;
+    }
+    if (e->type != LNV_UI_EVENT_POINTER_WHEEL || lnv_key_mods_normalize(e->input->u.pointer.mods) != LNV_MOD_PRIMARY) return false;
+    return zoom_at(self, e->position, pow(1.2, (double)e->input->u.pointer.wheel_y));
+}
+```
 
 ## 7.10 剪贴板、命令、右键菜单
 
@@ -606,13 +664,15 @@ static void open_menu(LnvUi *ui, LnvUiEvent *e, void *user) /* POINTER_DOWN of t
 | `semantic_virtual_children` | 看得见的部分的编号。先用 `NULL, 0` 问个数 |
 | `semantic_info` | 编号 0：控件自己的更多信息（行数、可以多选）。别的编号：那一部分的角色、名字、位置、状态、动作，**全部自己填** |
 | `semantic_action` | 做一个动作，例如选中。编号 0 不会做的返回 `LNV_ERR_UNSUPPORTED`，由界面做 |
-| `semantic_focused_sub_id` | 光标在哪一部分，0 是控件自己 |
+| `semantic_focused_sub_id` | 光标在哪一部分，0 是控件自己。**光标滚出视野后要返回 0**：那时它不在虚拟子节点里，读屏软件会找不到 |
 | `semantic_hit_test_sub_id` | 这一点下面是哪一部分 |
 
 规矩：
 
 - 回调在两帧之间随时会来，只读，不改界面。返回的字符串由控件保管，到**同一个回调下一次被调用**或界面改变为止，所以一块缓冲就够。
 - `bounds_dip` 是**窗口**里的位置：`lnv_node_window_bounds` 的左上角加上控件里的位置。
+- `semantic_action` 的 `arg` 只有 `LNV_SEM_ACTION_SET_VALUE` 一定有，类型自己查；字符串是 `LnvStr`，后面不一定有 0。
+- 要让读屏软件念出光标所在的一格（一个字节、一个单元格），给它一个单独的编号，光标每动一次编号就不同，例如 `0x80000000u + 位置 % 0x7FFFFFFFu`。
 - 虚拟子节点只有一层。表格的格子不在行里面，和行并列，用 `row_index`、`col_index`（从 1 数）说明自己在哪里。
 - 编号在看得见的期间不变，不是 0。64 位的行号取余，`0x80000000` 以上留给格子和按钮：
 
@@ -659,7 +719,7 @@ static void spoken_changed(const LnvWidgetSelf *self, uint32_t row_id)
 - 不用通知：焦点，节点自己的状态，内置的属性，滚动，带 `LNV_PROP_AFFECTS_SEMANTICS` 的自己的属性。没有读屏软件时，通知几乎不花时间。
 - 只在这时要说的话（“已复制 3 行”）用 `lnv_ui_semantic_announce`。
 - 只是装饰的内部节点，把属性 `accessibleHidden` 设成 `LNV_PROP_ACCESSIBLE_HIDDEN_SELF`（里面的还在）或 `_SUBTREE`（全部不要）。
-- 检查：`host_print_semantics` 打印读屏软件会看到的树。真的读屏软件目前只在 Windows 上接通（UI Automation）。
+- 检查：`host_print_semantics` 打印读屏软件会看到的树；有没有通知，用 `lnv_ui_set_semantic_observer` 登记一个函数来数。真的读屏软件目前只在 Windows 上接通（UI Automation）。
 
 ## 7.12 基类和内部的子节点
 
@@ -674,7 +734,7 @@ static void spoken_changed(const LnvWidgetSelf *self, uint32_t row_id)
 ```c
 static bool hold_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 {
-    if (e->type != LNV_UI_EVENT_LONG_PRESS) return false; /* the rest is for the Button */
+    if (e->type != LNV_UI_EVENT_LONG_PRESS) return false; /* of a finger or a pen; the rest is for the Button */
     return lnv_ui_dispatch(self->ui, self->node, LNV_UI_EVENT_DOUBLE_CLICK, e->args) == LNV_OK;
 }
 
@@ -731,11 +791,17 @@ static LnvResult load_layout(LnvUi *ui, const LnvFileSystem *files, LnvLayoutIns
     LnvLayoutInstantiateDesc desc = lnv_layout_instantiate_desc_default();
     LnvLayoutSchema *schema = NULL;
     LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutDiag what;
     LnvResult r = lnv_layout_schema_create(ui, &schema); /* after all classes have been registered */
     if (r != LNV_OK) return r;
     load.fs = files;
     load.schema = schema; /* without it HexView is an unknown widget */
-    r = lnv_layout_load_uri(lnv_ui_context(ui), "res://ui/main.lnvl", &load, &doc, NULL);
+    r = lnv_layout_load_uri(lnv_ui_context(ui), "res://ui/main.lnvl", &load, &doc, &diags);
+    if (r != LNV_OK && lnv_layout_diag_get(diags, 0u, &what) == LNV_OK) { /* why, and where */
+        LNV_LOG_ERRORF(lnv_ui_context(ui), "app", "%s:%u: %s", what.file, (unsigned)what.line, what.message);
+    }
+    lnv_layout_diag_list_destroy(diags);
     lnv_layout_schema_release(schema);
     if (r != LNV_OK) return r;
     r = lnv_layout_instantiate(ui, doc, &desc, out_view);
@@ -743,6 +809,8 @@ static LnvResult load_layout(LnvUi *ui, const LnvFileSystem *files, LnvLayoutIns
     return r;
 }
 ```
+
+布局里写 `onSelectionChange = "on_selection"` 时，这个名字指的是用 `lnv_ui_register_handler(ui, "on_selection", fn, user)` 登记的函数；`user` 要活到取消登记。放进布局的控件用 `lnv_ui_find(ui, lnv_ui_root(ui), "它的 id")` 找到，再调自己的 C 函数给它数据。
 
 `layoutc` 和编辑器用的 `lnvl-ls` 不能运行你的程序，它们读一个文件 `widgets.json`：
 
@@ -781,6 +849,7 @@ static void rows_test(Host *h, LnvNode view)
 }
 ```
 
+- 要按键而不点它：`lnv_node_focus(ui, node, LNV_FOCUS_PROGRAM)`。宿主没有的输入，用 `lnv_ui_push_event` 自己送。
 - `host_close` 会查泄漏：还有对象没放掉就报错退出。
 - 图里的字随系统的字体变，所以和同一次运行里拍的图比较，不要和另一台机器上存的文件比较。
 - 把图存下来**看一看**，再写检查。大小正确、位置错开一格的控件，只查数值是发现不了的。

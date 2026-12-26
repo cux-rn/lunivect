@@ -23,14 +23,16 @@ typedef struct LogView { /* all 0 at first */
 
 /* ---- where things are ---- */
 
-static LogViewRange lines_in_view(const LnvWidgetSelf *self, LnvScrollState *out_scroll)
+static LogViewRange lines_in_view(const LnvWidgetSelf *self, LnvScrollState *out_scroll) /* out_scroll can be NULL */
 {
     const LogView *s = (const LogView *)self->state;
+    LnvScrollState scroll = lnv_scroll_state_init();
     LogViewRange r = {0u, 0u};
-    *out_scroll = lnv_scroll_state_init();
-    if (lnv_scroll_area_state(self->ui, self->node, out_scroll) != LNV_OK || s->row_h <= 0.0f) return r;
-    if (out_scroll->y > 0.0) r.first = (uint64_t)(out_scroll->y / (double)s->row_h);
-    if (r.first < s->source.count) r.count = (uint64_t)(out_scroll->view.h / s->row_h) + 2u; /* two can be cut off */
+    const LnvResult found = lnv_scroll_area_state(self->ui, self->node, &scroll);
+    if (out_scroll != NULL) *out_scroll = scroll;
+    if (found != LNV_OK || s->row_h <= 0.0f) return r;
+    if (scroll.y > 0.0) r.first = (uint64_t)(scroll.y / (double)s->row_h);
+    if (r.first < s->source.count) r.count = (uint64_t)(scroll.view.h / s->row_h) + 2u; /* two can be cut off */
     if (r.count > s->source.count - r.first) r.count = s->source.count - r.first;
     return r;
 }
@@ -206,8 +208,7 @@ static bool on_key(const LnvWidgetSelf *self, const LnvKeyEventData *key)
 {
     LogView *s = (LogView *)self->state;
     const LnvKeyMods mods = lnv_key_mods_normalize(key->mods);
-    LnvScrollState scroll;
-    const uint64_t in_view = lines_in_view(self, &scroll).count, page = in_view > 3u ? in_view - 3u : 1u;
+    const uint64_t in_view = lines_in_view(self, NULL).count, page = in_view > 3u ? in_view - 3u : 1u;
     const uint64_t last = s->source.count - 1u, at = s->caret;
     uint64_t to = 0u;
     if (s->source.count == 0u) return false;
@@ -264,15 +265,13 @@ static bool on_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 static uint64_t line_of(const LnvWidgetSelf *self, uint32_t id)
 {
-    LnvScrollState scroll;
-    const uint64_t first = lines_in_view(self, &scroll).first;
+    const uint64_t first = lines_in_view(self, NULL).first;
     return first + ((uint64_t)(id - 1u) + 0x7FFFFFFFu - first % 0x7FFFFFFFu) % 0x7FFFFFFFu;
 }
 
 static uint32_t on_children(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
 {
-    LnvScrollState scroll;
-    const LogViewRange view = lines_in_view(self, &scroll);
+    const LogViewRange view = lines_in_view(self, NULL);
     uint32_t i;
     for (i = 0u; i < (uint32_t)view.count && i < max; ++i) out_ids[i] = id_of(view.first + i);
     return (uint32_t)view.count;
@@ -313,7 +312,8 @@ static LnvResult on_action(const LnvWidgetSelf *self, uint32_t id, uint32_t acti
 static uint32_t on_focused_part(const LnvWidgetSelf *self)
 {
     const LogView *s = (const LogView *)self->state;
-    return s->selected.count > 0u ? id_of(s->caret) : 0u;
+    const LogViewRange view = lines_in_view(self, NULL);
+    return s->selected.count > 0u && s->caret - view.first < view.count ? id_of(s->caret) : 0u; /* out of view it is no part */
 }
 
 static uint32_t on_part_at(const LnvWidgetSelf *self, LnvVec2 at)
