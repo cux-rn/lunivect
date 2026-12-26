@@ -284,19 +284,41 @@ static LnvResult wj_read_values_(Wj_ *w, const LnvJsonValue *object, LnvlSchemaP
     return LNV_OK;
 }
 
+/* `p` with its whole name, for the widget that was added last. */
+static LnvResult wj_add_prop_(Wj_ *w, const LnvlSchemaProp *p)
+{
+    const uint32_t widget = w->schema->table.widget_count - 1u;
+    WjRow_ *seen = wj_names_at_(&w->props, p->name);
+    LnvResult r;
+    if (seen == NULL) return wj_no_memory_(w);
+    if (seen->widget == widget) {
+        return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' is there twice in '%.80s'", p->name, w->schema->table.widgets[widget].name);
+    }
+    if (seen->row != UINT32_MAX && !wj_same_prop_(&w->schema->table.props[seen->row], p)) {
+        return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' has another type or other values than that of '%.80s': a UI cannot have both",
+                        p->name, w->schema->table.widgets[w->schema->table.props[seen->row].owner_widget_idx].name);
+    }
+    r = lnvl_app_schema_add_prop(w->schema, p);
+    if (r == LNV_ERR_LIMIT_EXCEEDED) {
+        return wj_fail_(w, r, "more than %u properties with those of the built-in widgets", (unsigned)LNVL_SCHEMA_MAX_ROWS);
+    }
+    if (r != LNV_OK) return wj_no_memory_(w);
+    seen->row = w->schema->table.prop_count - 1u;
+    seen->widget = widget;
+    return LNV_OK;
+}
+
 static LnvResult wj_read_prop_(Wj_ *w, const LnvJsonValue *object)
 {
     static const char known[] = "name\0type\0values\0min\0max\0attached\0inherits\0bindable\0animatable\0deprecated\0"
                                 "default\0affects\0since\0doc\0";
-    const uint32_t widget = w->schema->table.widget_count - 1u;
-    const char *cls = w->schema->table.widgets[widget].name;
+    const char *cls = w->schema->table.widgets[w->schema->table.widget_count - 1u].name;
     const char *type = NULL, *name = NULL;
     const char *values[LNVL_SCHEMA_MAX_VALUE_NAMES];
     const LnvJsonValue *old;
     LnvStrBuf full;
     LnvlSchemaProp p;
     bool attached = false, inherits = false, bindable = false, animatable = false, deprecated = false;
-    WjRow_ *seen;
     LnvResult r;
 
     memset(&p, 0, sizeof(p));
@@ -344,26 +366,7 @@ static LnvResult wj_read_prop_(Wj_ *w, const LnvJsonValue *object)
         p.name = lnv_strbuf_cstr(&full);
     }
     r = wj_check_name_(w, attached ? LNVL_NAME_ATTACHED : LNVL_NAME_PROP, p.name);
-    seen = r == LNV_OK ? wj_names_at_(&w->props, p.name) : NULL;
-    if (r == LNV_OK && seen == NULL) r = wj_no_memory_(w);
-    if (r == LNV_OK && seen->widget == widget) {
-        r = wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' is there twice in '%.80s'", p.name, cls);
-    }
-    if (r == LNV_OK && seen->row != UINT32_MAX && !wj_same_prop_(&w->schema->table.props[seen->row], &p)) {
-        r = wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' has another type or other values than that of '%.80s': a UI cannot have both",
-                     p.name, w->schema->table.widgets[w->schema->table.props[seen->row].owner_widget_idx].name);
-    }
-    if (r == LNV_OK) {
-        r = lnvl_app_schema_add_prop(w->schema, &p);
-        if (r == LNV_ERR_LIMIT_EXCEEDED) {
-            r = wj_fail_(w, r, "more than %u properties with those of the built-in widgets", (unsigned)LNVL_SCHEMA_MAX_ROWS);
-        } else if (r != LNV_OK) {
-            r = wj_no_memory_(w);
-        } else {
-            seen->row = w->schema->table.prop_count - 1u;
-            seen->widget = widget;
-        }
-    }
+    if (r == LNV_OK) r = wj_add_prop_(w, &p);
     lnv_strbuf_destroy(&full);
     return r;
 }
