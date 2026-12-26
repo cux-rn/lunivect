@@ -101,6 +101,6 @@ ASan 在登记代码里查出一处真的错误并修了：没有写范围的属
 
 ## 还没有做、没有测
 
-- **Metal 的 3 张参考图**（`tests/golden/ref/metal/ui_scroll_area_*.png`）要从 macOS CI 取；在那之前 `golden.metal.ui_scroll_area_*` 会失败。
-- 没有在 macOS、Android、iOS 上测试；没有用真的触摸屏、触控板和读屏软件试过。
+- macOS 在审查之前的 `24790e4c3` 上完整跑过：只有 3 张 Metal 参考图不存在，其余通过。图已补上（和 D3D11 的最多差 4/255）。审查之后的改动没有在 macOS 上跑。
+- 没有在 Android、iOS 上测试；没有用真的触摸屏、触控板和读屏软件试过。
 - `default_rules`、文字和主题的函数、通知读屏软件：第 2 部分。

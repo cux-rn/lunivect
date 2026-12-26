@@ -252,7 +252,7 @@
 | T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | done (CI)（Neon，PR #430，2026-12-23；列表刷新时的操作见 `KI-330`；未在 macOS 与读屏软件上测试） |
 | T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | done (CI)（Neon、Claude，`LnvUndoStack` PR #372；`LnvSettings` PR #422，经 #435 合入，2026-12-23）；`TextField`/`TextArea` 空栈防穿透专项测试 not started |
 | T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
-| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26；第 1 部分 §4、§5、§10.2 写完，审查过，没有在 macOS 上测试，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`；第 2 部分 §6–§8、§10 写完，等审查，没有在 macOS 上测试，也没有用真的读屏软件试过，见 `docs/handoff/2026-12-26-T5-UI-11-part-2.md`)（1.0 · 核心 `UI`） |
+| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26；第 1 部分 §4、§5、§10.2 写完，审查过，macOS CI 通过，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`；第 2 部分 §6–§8、§10 写完，等审查，没有在 macOS 上测试，也没有用真的读屏软件试过，见 `docs/handoff/2026-12-26-T5-UI-11-part-2.md`)（1.0 · 核心 `UI`） |
 | T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | not started（1.0 · `Layout`） |
 | T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | not started（1.0 · 文档） |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（不进 1.0，由软件自己写；构建骨架 PR #393、#399，`CodeEditor` 分片树存储核与 `fuzz_code_editor` PR #396 已合入；控件本体、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` not started；API 见 `RFC-0023` Revision 6） |
@@ -374,7 +374,7 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半，代码已完成，等审查，见 `docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`) |
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半（#502，`docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`）已合并；第 5 个 PR 的后一半（Windows 上交给系统）正在做) |
 | T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（不进 1.0，有项目需要时再做 · 核心 `Core` · 需要 RFC） |
 | T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 `Core`/`Platform` · 需要 RFC） |
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
@@ -384,7 +384,7 @@
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |
-| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，审查过，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；还差 Wayland 的热键和托盘点击，后者等 SDL 3.6.0 正式版） |
+| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，审查过，负责人 2026-12-26 在真实的 Windows 桌面上试过，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；还差 Wayland 的热键和托盘点击，后者等 SDL 3.6.0 正式版） |
 | T7-REF-02 | （3/8）`Ext::Midi` MIDI 1.0/2.0/UMP I/O（OSC 与其他 HID 1.x） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Midi` 默认关 · 需要 RFC） |
 | T5-REF-08 | （2/8）`Ext::System` 进程列表/性能计数器、外壳图标/缩略图、系统右键菜单与提权辅助（向资源管理器提供我方扩展 1.x） | T5-PLAT-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::System` 默认关 · 需要 RFC） |
 | T5-REF-09 | （2/8）`Ext::PluginHost` 音频插件宿主（CLAP/VST3[3.8+ MIT]/AU，延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；LV2 1.x） | T5-REF-03, T5-REF-07 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PluginHost` 默认关 · 需要 RFC + ADR） |
