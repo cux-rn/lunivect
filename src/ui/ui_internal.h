@@ -366,8 +366,8 @@ typedef struct LnvUiEditPut_ {
     size_t lo, hi;               /* what it replaces, in bytes */
     const char *text;
     size_t len;
-    size_t sel, sel_len;         /* what of it is selected afterwards; more than there is means its end */
-    bool as_is;                  /* the control had these characters already, in another order: maxLength does not count */
+    bool moves;                  /* the control had these characters already, in another order: maxLength does not count */
+    size_t sel, sel_len;         /* moves: what of it is selected afterwards; else it is all of it */
 } LnvUiEditPut_;
 
 /* What a text control tells ui_drag_text.c, for dragging selected text and dropping text into it (RFC-0040 §8.4). Offsets are
