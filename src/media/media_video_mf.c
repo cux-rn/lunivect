@@ -9,37 +9,15 @@
  *     checks ID3D10Multithread::GetMultithreadProtected() and falls back to CPU upload with
  *     LNV_MEDIA_HW_FALLBACK_DEVICE_NOT_MULTITHREAD if FALSE.
  *   - Hardware capability probe checks ID3D11VideoDevice::GetVideoDecoderProfile + MFT existence.
+ *   - The reader works asynchronously, so that waiting for a picture has an end. One that does not answer is replaced
+ *     (KI-364).
  */
 #include "media_internal.h"
 
 #if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
 
-#include "lunivect/gpu_d3d11.h"
-
-#ifndef WIN32_LEAN_AND_MEAN
-#  define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef COBJMACROS
-#  define COBJMACROS
-#endif
-#include <windows.h>
-#include <objbase.h>
-#include <d3d11_1.h>
-#if defined(__clang__)
-#  pragma clang diagnostic push
-#  pragma clang diagnostic ignored "-Weverything"
-#elif defined(_MSC_VER)
-#  pragma warning(push, 0)
-#endif
-#include <mfapi.h>
-#include <mfidl.h>
-#include <mfreadwrite.h>
-#include <mferror.h>
-#if defined(__clang__)
-#  pragma clang diagnostic pop
-#elif defined(_MSC_VER)
-#  pragma warning(pop)
-#endif
+#include "media_mf_internal.h"
+#include "lunivect/core/thread.h"
 
 /* Local GUID constants (zero static linkage to mfuuid.lib / mfplat.lib). */
 static const GUID K_MF_MT_MAJOR_TYPE       = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
@@ -58,6 +36,8 @@ static const GUID K_MF_BYTESTREAM_CTYPE    = { 0xfc358289, 0x3cb6, 0x460c, { 0xa
 static const GUID K_IID_IUNKNOWN_          = { 0x00000000, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
 static const GUID K_IID_IMFBYTESTREAM_     = { 0xad4c1b00, 0x4bf7, 0x422f, { 0x91, 0x75, 0x75, 0x66, 0x93, 0xd9, 0x13, 0x0d } };
 static const GUID K_IID_IMFATTRIBUTES_     = { 0x2cd2d921, 0xc447, 0x44a7, { 0xa1, 0x3c, 0x4a, 0xda, 0xbf, 0xc2, 0x47, 0xe3 } };
+static const GUID K_IID_READER_CALLBACK_  = { 0xdeec8d99, 0xfa1d, 0x4d82, { 0x84, 0xc2, 0x2c, 0x89, 0x69, 0x94, 0x48, 0x67 } };
+static const GUID K_MF_SR_ASYNC_CALLBACK  = { 0x1e3dbeac, 0xbb43, 0x4c35, { 0xb5, 0x07, 0xcd, 0x64, 0x44, 0x64, 0xc9, 0x65 } };
 static const GUID K_IID_IMFDXGIBUFFER_     = { 0xe7174cfa, 0x1c9e, 0x48b1, { 0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58 } };
 #ifndef IMF2DBuffer2_Lock2DSize
 #  error "media_video_mf.c requires IMF2DBuffer2_Lock2DSize (COBJMACROS and WINVER >= 0x0602)"
@@ -80,17 +60,6 @@ static const GUID K_D3D11_DEC_VP9_P0       = { 0x463707f8, 0xa1d0, 0x4585, { 0x8
 static const GUID K_D3D11_DEC_VP9_P2       = { 0xa4c749ef, 0x6ecf, 0x48aa, { 0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7 } };
 static const GUID K_D3D11_DEC_AV1_P0       = { 0xb8be4ccb, 0xcf53, 0x46ba, { 0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a } };
 #endif
-
-typedef HRESULT (WINAPI *PFN_V_MFStartup_)(ULONG, DWORD);
-typedef HRESULT (WINAPI *PFN_V_MFShutdown_)(void);
-typedef HRESULT (WINAPI *PFN_V_MFCreateAttributes_)(IMFAttributes **, UINT32);
-typedef HRESULT (WINAPI *PFN_V_MFCreateMediaType_)(IMFMediaType **);
-typedef HRESULT (WINAPI *PFN_V_MFCreateAsyncResult_)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **);
-typedef HRESULT (WINAPI *PFN_V_MFInvokeCallback_)(IMFAsyncResult *);
-typedef HRESULT (WINAPI *PFN_V_MFCreateDXGIDeviceManager_)(UINT *, IMFDXGIDeviceManager **);
-typedef HRESULT (WINAPI *PFN_V_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *,
-                                           const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
-typedef HRESULT (WINAPI *PFN_V_MFCreateSourceReaderFromByteStream_)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
 
 typedef struct WinVComScope_ {
     bool need_uninit;
@@ -119,20 +88,22 @@ static void win_vcom_leave_(WinVComScope_ *s)
     }
 }
 
-typedef struct WinMfVidRt_ {
-    HMODULE                                   h_mfplat;
-    HMODULE                                   h_mfreadwrite;
-    PFN_V_MFStartup_                          p_MFStartup;
-    PFN_V_MFShutdown_                         p_MFShutdown;
-    PFN_V_MFCreateAttributes_                 p_MFCreateAttributes;
-    PFN_V_MFCreateMediaType_                  p_MFCreateMediaType;
-    PFN_V_MFCreateAsyncResult_                p_MFCreateAsyncResult;
-    PFN_V_MFInvokeCallback_                   p_MFInvokeCallback;
-    PFN_V_MFCreateDXGIDeviceManager_          p_MFCreateDXGIDeviceManager;
-    PFN_V_MFTEnumEx_                          p_MFTEnumEx;
-    PFN_V_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
-    bool                                      started;
-} WinMfVidRt_;
+/* Pictures that take long come from slow decoders, so the first one is not short; a lost request is a still picture for so
+ * long. The second one is for the answer to a request from before a jump, which is not needed any more: a new reader is ready
+ * in some 50 ms. */
+#define LNV_MFV_ANSWER_NS 2000000000LL
+#define LNV_MFV_HURRY_NS  300000000LL
+
+static void (*win_mfv_patch_)(WinMfVidRt_ *rt, void *user);
+static void *win_mfv_patch_user_;
+
+void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *user), void *user)
+{
+    win_mfv_patch_ = patch;
+    win_mfv_patch_user_ = user;
+}
+
+static HRESULT WINAPI mfv_device_reason_(ID3D11Device *device) { return ID3D11Device_GetDeviceRemovedReason(device); }
 
 static bool win_mfv_open_(WinMfVidRt_ *rt)
 {
@@ -157,6 +128,9 @@ static bool win_mfv_open_(WinMfVidRt_ *rt)
     }
     if (FAILED(rt->p_MFStartup(MF_VERSION, MFSTARTUP_LITE))) goto fail;
     rt->started = true;
+    rt->answer_ns = LNV_MFV_ANSWER_NS;
+    rt->hurry_ns = LNV_MFV_HURRY_NS;
+    rt->p_device_reason = mfv_device_reason_;
     return true;
 fail:
     if (rt->h_mfreadwrite != NULL) FreeLibrary(rt->h_mfreadwrite);
@@ -318,6 +292,29 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
 
 /* ---- Minimal COM IMFByteStream around LnvMediaReader_ for MF video -------------------------- */
 
+/* For the objects that the system has a reference to: the file, a piece of it that was read, and what the answers come to.
+ * A thread of the system may let go of them some ms after the reader is released, when the decoder and the context with its
+ * allocator are gone, too. So they are on the heap of the process. All zero. */
+static LnvAtomicU32 mfv_shared_count_;
+
+uint32_t lnv_media_mf_video_shared_for_test_(void)
+{
+    return lnv_atomic_load_u32(&mfv_shared_count_, LNV_ORDER_ACQUIRE);
+}
+
+static void *mfv_shared_alloc_(size_t size)
+{
+    void *p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    if (p != NULL) (void)lnv_atomic_fetch_add_u32(&mfv_shared_count_, 1u, LNV_ORDER_RELAXED);
+    return p;
+}
+
+static void mfv_shared_free_(void *p)
+{
+    (void)HeapFree(GetProcessHeap(), 0u, p);
+    (void)lnv_atomic_fetch_sub_u32(&mfv_shared_count_, 1u, LNV_ORDER_RELEASE);
+}
+
 /* Media Foundation may keep the stream (and call it from its work queues) after the decoder is
  * destroyed, so the stream owns copies of the MF entry points it calls and is detached from the
  * reader before the decoder releases it: calls after that fail with MF_E_SHUTDOWN (as KI-066). */
@@ -325,7 +322,6 @@ typedef struct MfvByteStream_ {
     IMFByteStreamVtbl         *lpVtbl;
     IMFAttributesVtbl         *attrVtbl;
     LONG                       refcount;
-    const LnvAllocator        *alloc;
     LnvMediaReader_           *reader;   /* NULL once detached */
     PFN_V_MFCreateAsyncResult_ p_MFCreateAsyncResult;
     PFN_V_MFInvokeCallback_    p_MFInvokeCallback;
@@ -333,6 +329,8 @@ typedef struct MfvByteStream_ {
     QWORD                      pos;
     bool                       closed;
     int64_t                    trak_at; /* see lnv_mp4_stream_read_ */
+    LnvAtomicU32               reading;  /* 1 while the file is read, which may take long */
+    LnvAtomicU64               read_ns;  /* when that was done last */
 } MfvByteStream_;
 
 static void mfv_detach_(MfvByteStream_ *s)
@@ -372,9 +370,8 @@ static ULONG STDMETHODCALLTYPE mfvbs_release_(IMFByteStream *This)
     MfvByteStream_ *s = (MfvByteStream_ *)This;
     ULONG rc = (ULONG)InterlockedDecrement(&s->refcount);
     if (rc == 0u) {
-        const LnvAllocator *alloc = s->alloc;
         DeleteCriticalSection(&s->cs);
-        lnv_free(alloc, s, sizeof(*s), LNV_ALIGNOF(MfvByteStream_));
+        mfv_shared_free_(s);
     }
     return rc;
 }
@@ -470,7 +467,10 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
+    lnv_atomic_store_u32(&s->reading, 1u, LNV_ORDER_RELEASE);
     got = lnv_mp4_stream_read_(s->reader, s->pos, pb, cb, s->trak_at);
+    lnv_atomic_store_u64(&s->read_ns, (uint64_t)lnv_time_now_ns(), LNV_ORDER_RELEASE);
+    lnv_atomic_store_u32(&s->reading, 0u, LNV_ORDER_RELEASE);
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcb = (ULONG)got;
@@ -484,7 +484,6 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
 typedef struct MfvReadToken_ {
     IUnknownVtbl *lpVtbl;
     LONG          refcount;
-    const LnvAllocator *alloc;
     ULONG         read_bytes;
 } MfvReadToken_;
 
@@ -504,7 +503,7 @@ static ULONG STDMETHODCALLTYPE mfvrt_release_(IUnknown *This)
 {
     MfvReadToken_ *t = (MfvReadToken_ *)This;
     ULONG rc = (ULONG)InterlockedDecrement(&t->refcount);
-    if (rc == 0u) lnv_free(t->alloc, t, sizeof(*t), LNV_ALIGNOF(MfvReadToken_));
+    if (rc == 0u) mfv_shared_free_(t);
     return rc;
 }
 static IUnknownVtbl K_MFV_TOKEN_VTBL_ = { mfvrt_qi_, mfvrt_addref_, mfvrt_release_ };
@@ -518,11 +517,10 @@ static HRESULT STDMETHODCALLTYPE mfvbs_begin_read_(IMFByteStream *This, BYTE *pb
     MfvReadToken_ *tok;
     IMFAsyncResult *ar = NULL;
     if (FAILED(hr)) return hr;
-    tok = (MfvReadToken_ *)lnv_alloc(s->alloc, sizeof(*tok), LNV_ALIGNOF(MfvReadToken_));
+    tok = (MfvReadToken_ *)mfv_shared_alloc_(sizeof(*tok));
     if (tok == NULL) return E_OUTOFMEMORY;
     tok->lpVtbl = &K_MFV_TOKEN_VTBL_;
     tok->refcount = 1;
-    tok->alloc = s->alloc;
     tok->read_bytes = got;
     hr = s->p_MFCreateAsyncResult((IUnknown *)tok, cbk, state, &ar);
     IUnknown_Release((IUnknown *)tok);
@@ -662,6 +660,133 @@ static IMFAttributesVtbl K_MFV_ATTR_VTBL_ = {
     mfva_lock_, mfva_unlock_, mfva_get_cnt_, mfva_get_by_idx_, mfva_copy_all_
 };
 
+/* ---- What a reader answers to ---------------------------------------------------------------- */
+
+/* The reader calls this on threads of the system, and holds a reference. It is a new one for each reader: what one that
+ * was given up says later does not get into the pictures of the next one, nor into memory that is gone. */
+typedef struct MfvInbox_ {
+    IMFSourceReaderCallbackVtbl *lpVtbl;
+    LONG                         refcount;
+    LnvMutex                     mtx;      /* for what follows, but only the thread that decodes changes `asked` */
+    LnvCondVar                   cv;
+    bool                         asked;    /* there is a request, answered or not. Never again after the end */
+    int64_t                      asked_ns;
+    bool                         answered;
+    int64_t                      answered_ns;
+    HRESULT                      hr;
+    DWORD                        flags;
+    LONGLONG                     time_100ns;
+    IMFSample                   *sample;   /* or NULL */
+} MfvInbox_;
+
+static HRESULT STDMETHODCALLTYPE mfvib_qi_(IMFSourceReaderCallback *This, REFIID riid, void **ppv)
+{
+    if (ppv == NULL) return E_POINTER;
+    if (IsEqualGUID(riid, &K_IID_IUNKNOWN_) || IsEqualGUID(riid, &K_IID_READER_CALLBACK_)) {
+        *ppv = This;
+        InterlockedIncrement(&((MfvInbox_ *)This)->refcount);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE mfvib_addref_(IMFSourceReaderCallback *This)
+{
+    return (ULONG)InterlockedIncrement(&((MfvInbox_ *)This)->refcount);
+}
+
+static ULONG STDMETHODCALLTYPE mfvib_release_(IMFSourceReaderCallback *This)
+{
+    MfvInbox_ *in = (MfvInbox_ *)This;
+    const ULONG rc = (ULONG)InterlockedDecrement(&in->refcount);
+    if (rc == 0u) {
+        if (in->sample != NULL) IMFSample_Release(in->sample);
+        lnv_cond_destroy(&in->cv);
+        lnv_mutex_destroy(&in->mtx);
+        mfv_shared_free_(in);
+    }
+    return rc;
+}
+
+static HRESULT STDMETHODCALLTYPE mfvib_on_sample_(IMFSourceReaderCallback *This, HRESULT hr, DWORD stream, DWORD flags,
+                                                  LONGLONG time_100ns, IMFSample *sample)
+{
+    MfvInbox_ *in = (MfvInbox_ *)This;
+    (void)stream;
+    lnv_mutex_lock(&in->mtx);
+    if (in->asked && !in->answered) {
+        in->answered = true;
+        in->answered_ns = lnv_time_now_ns();
+        in->hr = hr;
+        in->flags = flags;
+        in->time_100ns = time_100ns;
+        in->sample = sample;
+        if (sample != NULL) IMFSample_AddRef(sample);
+        lnv_cond_signal(&in->cv);
+    }
+    lnv_mutex_unlock(&in->mtx);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE mfvib_on_flush_(IMFSourceReaderCallback *This, DWORD stream) { (void)This; (void)stream; return S_OK; }
+static HRESULT STDMETHODCALLTYPE mfvib_on_event_(IMFSourceReaderCallback *This, DWORD stream, IMFMediaEvent *ev)
+{
+    (void)This; (void)stream; (void)ev;
+    return S_OK;
+}
+
+static IMFSourceReaderCallbackVtbl K_MFV_INBOX_VTBL_ = {
+    mfvib_qi_, mfvib_addref_, mfvib_release_, mfvib_on_sample_, mfvib_on_flush_, mfvib_on_event_
+};
+
+static MfvInbox_ *mfv_inbox_create_(void)
+{
+    MfvInbox_ *in = (MfvInbox_ *)mfv_shared_alloc_(sizeof(*in));
+    if (in == NULL) return NULL;
+    if (lnv_mutex_init(&in->mtx) != LNV_OK) goto fail;
+    if (lnv_cond_init(&in->cv) != LNV_OK) {
+        lnv_mutex_destroy(&in->mtx);
+        goto fail;
+    }
+    in->lpVtbl = &K_MFV_INBOX_VTBL_;
+    in->refcount = 1;
+    return in;
+fail:
+    mfv_shared_free_(in);
+    return NULL;
+}
+
+/* The end of a request: takes the answer, if there is one. The caller owns its sample. */
+typedef struct MfvAnswer_ {
+    HRESULT    hr;
+    DWORD      flags;
+    LONGLONG   time_100ns;
+    IMFSample *sample;
+} MfvAnswer_;
+
+static void mfv_inbox_take_locked_(MfvInbox_ *in, MfvAnswer_ *out)
+{
+    out->hr = in->hr;
+    out->flags = in->flags;
+    out->time_100ns = in->time_100ns;
+    out->sample = in->sample;
+    in->sample = NULL;
+    in->asked = false;
+    in->answered = false;
+}
+
+/* The decoder's reference goes. The reader may still have one, and call. */
+static void mfv_inbox_close_(MfvInbox_ *in)
+{
+    MfvAnswer_ last;
+    lnv_mutex_lock(&in->mtx);
+    mfv_inbox_take_locked_(in, &last);
+    lnv_mutex_unlock(&in->mtx);
+    if (last.sample != NULL) IMFSample_Release(last.sample);
+    (void)mfvib_release_((IMFSourceReaderCallback *)in);
+}
+
 /* ---- GPU Zero-Copy Surface Wrapper ---------------------------------------------------------- */
 
 typedef struct WinMfGpuSurface_ {
@@ -708,11 +833,22 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
 
 /* ---- MF Video Decoder Instance -------------------------------------------------------------- */
 
+/* What a reader needs to know to take the place of another. */
+typedef struct MfvPlace_ {
+    bool                  jumped;
+    int64_t               jump_ns;    /* there, in the times of Media Foundation */
+    bool                  has_last;   /* since then there was a picture; the last one was that at `last_ns` */
+    int64_t               last_ns;
+} MfvPlace_;
+
 typedef struct WinMfVidImpl_ {
     WinMfVidRt_          rt;
     IMFDXGIDeviceManager *dxgi_mgr;
+    ID3D11Device         *d3d;         /* that of `dxgi_mgr`, which holds it */
+    bool                  device_lost; /* a new reader on that device would only say that it takes no such pictures */
     MfvByteStream_       *bs;
-    IMFSourceReader      *reader;
+    MfvInbox_            *inbox;
+    IMFSourceReader      *reader;     /* NULL after one was given up: the next request opens another one */
     DWORD                 stream_idx;
     uint32_t              coded_w;
     uint32_t              coded_h;
@@ -724,9 +860,18 @@ typedef struct WinMfVidImpl_ {
     const LnvMediaVideoSampleTable_ *table;
     int64_t               time_shift; /* what Media Foundation adds to the times in the table */
     bool                  shift_known;
+
+    MfvPlace_             place;      /* where the reader has to be */
+    bool                  placed;     /* it is there */
+    bool                  cut;        /* the jump was to behind the length that it knows, so it begins earlier */
+    bool                  skipping;   /* it began before the last picture: leave out what has been given already */
+    uint32_t              silent;     /* so many readers in a row have not answered */
+    int64_t               slowest_ns; /* of the answers so far */
 } WinMfVidImpl_;
 
-#define LNV_MFV_ROUNDING_NS 1000LL /* the times of Media Foundation are cut to 100 ns */
+#define LNV_MFV_ROUNDING_NS 1000LL     /* the times of Media Foundation are cut to 100 ns */
+#define LNV_MFV_LOOK_NS     10000000LL /* while it waits, the decoder looks so often whether it should give up */
+#define LNV_MFV_READERS     3u         /* so many without an answer are an error; each is given twice the time */
 
 /* The time of a picture in the file. The versions of Windows disagree about edit lists: a picture at 40 ms whose edit
  * starts there is at 40 (Windows 11), at 80 (Server 2022) or at 0 (Server 2025), and what is below 0 is cut to 0. So
@@ -741,7 +886,20 @@ static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
     return raw_ns - im->time_shift;
 }
 
-static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, bool enable_dxva)
+/* The old one is dead, or not needed any more. It lets go of all it has at once, also when it has lost a request: some ms. */
+static void win_mf_close_reader_(WinMfVidImpl_ *im)
+{
+    mfv_detach_(im->bs); /* MF may still hold the stream after the reader is released */
+    if (im->reader != NULL) IMFSourceReader_Release(im->reader);
+    if (im->inbox != NULL) mfv_inbox_close_(im->inbox);
+    if (im->bs != NULL) IMFByteStream_Release((IMFByteStream *)im->bs);
+    im->reader = NULL;
+    im->inbox = NULL;
+    im->bs = NULL;
+}
+
+/* After a failure there may be a part of it: close it. */
+static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, bool enable_dxva)
 {
     IMFAttributes *attrs = NULL;
     IMFMediaType *out_mt = NULL;
@@ -750,13 +908,16 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     UINT32 stride_u32 = 0u;
     HRESULT hr;
 
-    im->bs = (MfvByteStream_ *)lnv_alloc(dec->alloc, sizeof(*im->bs), LNV_ALIGNOF(MfvByteStream_));
+    im->coded_w = 0u;
+    im->coded_h = 0u;
+    im->default_stride = 0;
+    im->inbox = mfv_inbox_create_();
+    if (im->inbox == NULL) return E_OUTOFMEMORY;
+    im->bs = (MfvByteStream_ *)mfv_shared_alloc_(sizeof(*im->bs));
     if (im->bs == NULL) return E_OUTOFMEMORY;
-    memset(im->bs, 0, sizeof(*im->bs));
     im->bs->lpVtbl = &K_MFV_BS_VTBL_;
     im->bs->attrVtbl = &K_MFV_ATTR_VTBL_;
     im->bs->refcount = 1;
-    im->bs->alloc = dec->alloc;
     im->bs->reader = &dec->source->reader;
     im->bs->trak_at = im->table->trak_at;
     im->bs->p_MFCreateAsyncResult = im->rt.p_MFCreateAsyncResult;
@@ -765,9 +926,21 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
 
     hr = im->rt.p_MFCreateAttributes(&attrs, 4u);
     if (FAILED(hr)) return hr;
+    hr = IMFAttributes_SetUnknown(attrs, &K_MF_SR_ASYNC_CALLBACK, (IUnknown *)im->inbox);
+    if (FAILED(hr)) {
+        IMFAttributes_Release(attrs);
+        return hr;
+    }
 
 #if defined(LNV_HAS_GPU)
-    if (enable_dxva && dec->gpu != NULL && im->rt.p_MFCreateDXGIDeviceManager != NULL) {
+    if (im->dxgi_mgr != NULL) { /* there was a reader before this one: the same device */
+        hr = IMFAttributes_SetUnknown(attrs, &K_MF_SR_D3D_MANAGER, (IUnknown *)im->dxgi_mgr);
+        if (SUCCEEDED(hr)) hr = IMFAttributes_SetUINT32(attrs, &K_MF_RW_ENABLE_HW, 1u);
+        if (FAILED(hr)) {
+            IMFAttributes_Release(attrs);
+            return hr;
+        }
+    } else if (enable_dxva && dec->gpu != NULL && im->rt.p_MFCreateDXGIDeviceManager != NULL) {
         ID3D11Device *d3d = lnv_gpu_d3d11_device(dec->gpu);
         UINT token = 0u;
         if (d3d != NULL) {
@@ -778,6 +951,7 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
                     (void)IMFAttributes_SetUnknown(attrs, &K_MF_SR_D3D_MANAGER, (IUnknown *)im->dxgi_mgr);
                     (void)IMFAttributes_SetUINT32(attrs, &K_MF_RW_ENABLE_HW, 1u);
                     im->using_dxva = true;
+                    im->d3d = d3d;
                     im->gpu_gen = lnv_gpu_device_generation(dec->gpu);
                 } else {
                     IMFDXGIDeviceManager_Release(im->dxgi_mgr);
@@ -825,6 +999,200 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     return S_OK;
 }
 
+static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, bool enable_dxva)
+{
+    const HRESULT hr = win_mf_open_parts_(im, dec, enable_dxva);
+    if (FAILED(hr)) win_mf_close_reader_(im);
+    return hr;
+}
+
+/* What a failure means. That the device is lost is not always what the system says, so ask the device; it stays lost. */
+static LnvResult win_mf_result_(WinMfVidImpl_ *im, HRESULT hr, LnvResult other)
+{
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+        (im->d3d != NULL && FAILED(im->rt.p_device_reason(im->d3d)))) {
+        im->device_lost = true;
+    }
+    return im->device_lost ? LNV_ERR_DEVICE_LOST : other;
+}
+
+/* An answer can say that the pictures are stored in another size from now on. Each reader does so with its first one. */
+static void win_mf_take_type_(WinMfVidImpl_ *im, DWORD flags)
+{
+    IMFMediaType *mt = NULL;
+    UINT64 fsize = 0u;
+    UINT32 st = 0u;
+    if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) == 0u) return;
+    if (FAILED(IMFSourceReader_GetCurrentMediaType(im->reader, im->stream_idx, &mt)) || mt == NULL) return;
+    if (SUCCEEDED(IMFMediaType_GetUINT64(mt, &K_MF_MT_FRAME_SIZE, &fsize))) {
+        im->coded_w = (uint32_t)(fsize >> 32);
+        im->coded_h = (uint32_t)(fsize & 0xFFFFFFFFu);
+    }
+    im->default_stride = SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_DEFAULT_STRIDE, &st)) ? (int32_t)st : 0;
+    IMFMediaType_Release(mt);
+}
+
+/* The last key frame up to `at_ns`, or the first picture that is stored. */
+static int64_t win_mf_key_before_(const WinMfVidImpl_ *im, int64_t at_ns)
+{
+    uint32_t i, key = 0u;
+    for (i = 0u; i < im->table->count; ++i) {
+        const LnvMediaVideoSample_ *s = &im->table->samples[i];
+        if (s->is_keyframe && s->pts_ns <= at_ns) key = i;
+    }
+    return im->table->count > 0u ? im->table->samples[key].pts_ns : at_ns;
+}
+
+/* How long the reader may take now. A decoder that is slow gets more, or it would be started again and again. */
+static int64_t win_mf_patience_(const WinMfVidImpl_ *im)
+{
+    const int64_t most = im->rt.answer_ns * 8;
+    int64_t ns = im->slowest_ns > most / 4 ? most : im->slowest_ns * 4;
+    if (ns < im->rt.answer_ns) ns = im->rt.answer_ns;
+    ns <<= im->silent;
+    return ns < most ? ns : most;
+}
+
+/* Waits for the answer to the request, up to `limit_ns` after that was made. LNV_ERR_CANCELLED: the request stays, and can be
+ * waited for again. LNV_ERR_TIMEOUT: there is none yet. A file that is slow to read is not taken for that: the time counts
+ * from when it was read last. */
+static LnvResult win_mf_wait_(LnvMediaVideoDecoder *dec, int64_t limit_ns, MfvAnswer_ *out)
+{
+    WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
+    MfvInbox_ *in = im->inbox;
+    for (;;) {
+        int64_t since_ns = in->asked_ns, read_ns, answered_ns;
+        bool reading, answered;
+        lnv_mutex_lock(&in->mtx);
+        if (!in->answered) (void)lnv_cond_wait_timeout(&in->cv, &in->mtx, LNV_MFV_LOOK_NS);
+        answered = in->answered;
+        answered_ns = in->answered_ns;
+        if (answered) mfv_inbox_take_locked_(in, out);
+        lnv_mutex_unlock(&in->mtx);
+        reading = lnv_atomic_load_u32(&im->bs->reading, LNV_ORDER_ACQUIRE) != 0u;
+        read_ns = (int64_t)lnv_atomic_load_u64(&im->bs->read_ns, LNV_ORDER_ACQUIRE);
+        if (read_ns > since_ns) since_ns = read_ns;
+        if (answered) { /* one that took longer than allowed was not waited for: the computer has slept, or nobody has asked */
+            const int64_t took_ns = answered_ns - since_ns;
+            if (took_ns > im->slowest_ns && took_ns <= win_mf_patience_(im)) im->slowest_ns = took_ns;
+            return LNV_OK;
+        }
+        if (!reading && lnv_time_now_ns() - since_ns > limit_ns) return LNV_ERR_TIMEOUT;
+        if (lnv_vid_gives_up_(dec)) return LNV_ERR_CANCELLED;
+    }
+}
+
+static LnvResult win_mf_jump_(LnvMediaVideoDecoder *dec, int64_t raw_ns)
+{
+    WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
+    const int64_t begin_ns = lnv_time_now_ns();
+    PROPVARIANT pv;
+    HRESULT hr;
+    uint32_t n;
+    im->cut = false;
+    /* A position behind the length is refused, and the length may be that of the edit list, which starts later. */
+    PropVariantInit(&pv);
+    hr = IMFSourceReader_GetPresentationAttribute(im->reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &pv);
+    if (SUCCEEDED(hr) && pv.vt == VT_UI8 && pv.uhVal.QuadPart < (ULONGLONG)(raw_ns / 100LL)) {
+        raw_ns = (int64_t)pv.uhVal.QuadPart * 100LL;
+        im->cut = true;
+    }
+    (void)PropVariantClear(&pv);
+    for (n = 0u;; ++n) {
+        PropVariantInit(&pv);
+        pv.vt = VT_I8;
+        pv.hVal.QuadPart = raw_ns / 100LL;
+        hr = IMFSourceReader_SetCurrentPosition(im->reader, &K_GUID_NULL_, &pv);
+        (void)PropVariantClear(&pv);
+        if (hr != MF_E_INVALIDREQUEST) break;
+        /* It takes a request off its list only after it has called with the answer, on another thread: that takes a moment. */
+        if (lnv_time_now_ns() - begin_ns > win_mf_patience_(im)) return LNV_ERR_TIMEOUT;
+        if (n >= 16u && lnv_vid_gives_up_(dec)) return LNV_ERR_CANCELLED;
+        lnv_sleep_ns(n < 8u ? 0 : 500000);
+    }
+    return FAILED(hr) ? win_mf_result_(im, hr, LNV_ERR_IO) : LNV_OK;
+}
+
+/* Makes sure that there is a reader and that it is where it should be. */
+static LnvResult win_mf_ready_(LnvMediaVideoDecoder *dec)
+{
+    WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
+    const MfvPlace_ *at = &im->place;
+    for (;;) {
+        const bool fresh = im->reader == NULL;
+        int64_t raw_ns = at->jump_ns;
+        LnvResult r;
+        if (fresh) {
+            HRESULT hr;
+            if (im->device_lost) return LNV_ERR_DEVICE_LOST;
+            hr = win_mf_open_reader_(im, dec, im->using_dxva);
+            if (FAILED(hr)) return win_mf_result_(im, hr, hr == E_OUTOFMEMORY ? LNV_ERR_OUT_OF_MEMORY : LNV_ERR_IO);
+            im->placed = !at->jumped && !at->has_last;
+        }
+        if (im->placed) return LNV_OK;
+        if (im->inbox->asked) { /* for a picture from before the jump. The reader does not take the jump until that has come */
+            const int64_t slow_ns = im->slowest_ns * 2;
+            MfvAnswer_ old;
+            r = win_mf_wait_(dec, slow_ns > im->rt.hurry_ns ? slow_ns : im->rt.hurry_ns, &old);
+            if (r == LNV_ERR_CANCELLED) return r;
+            if (r == LNV_OK && old.sample != NULL) IMFSample_Release(old.sample);
+            if (r != LNV_OK || FAILED(old.hr)) {
+                if (r == LNV_OK) (void)win_mf_result_(im, old.hr, LNV_OK);
+                win_mf_close_reader_(im);
+                continue;
+            }
+            win_mf_take_type_(im, old.flags); /* the picture is not needed, but what comes with it is */
+        }
+        if (at->has_last) {
+            raw_ns = win_mf_key_before_(im, at->last_ns + LNV_MFV_ROUNDING_NS) + im->time_shift + LNV_MFV_ROUNDING_NS;
+        }
+        r = win_mf_jump_(dec, raw_ns > 0 ? raw_ns : 0);
+        if (r == LNV_OK) {
+            im->placed = true;
+            im->skipping = at->has_last;
+        }
+        if (fresh || r == LNV_OK || r == LNV_ERR_CANCELLED || r == LNV_ERR_TIMEOUT) return r;
+        /* The file may have failed long ago, when the reader read ahead, and this is the first call that says so. That is
+         * nothing to a new one. */
+        win_mf_close_reader_(im);
+    }
+}
+
+/* The answer to the next request; with `out` NULL there is none, and the reader is only made ready. One that does not
+ * answer is given up, and another one goes on in its place. After an error there is no reader. */
+static LnvResult win_mf_ask_(LnvMediaVideoDecoder *dec, MfvAnswer_ *out)
+{
+    WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
+    for (;;) {
+        LnvResult r = win_mf_ready_(dec);
+        if (r == LNV_OK && out != NULL) {
+            MfvInbox_ *in = im->inbox;
+            if (!in->asked) {
+                HRESULT hr;
+                lnv_mutex_lock(&in->mtx);
+                in->asked = true;
+                in->asked_ns = lnv_time_now_ns();
+                lnv_mutex_unlock(&in->mtx);
+                hr = IMFSourceReader_ReadSample(im->reader, im->stream_idx, 0u, NULL, NULL, NULL, NULL);
+                if (FAILED(hr)) (void)mfvib_on_sample_((IMFSourceReaderCallback *)in, hr, im->stream_idx, 0u, 0, NULL);
+            }
+            r = win_mf_wait_(dec, win_mf_patience_(im), out);
+            if (r == LNV_OK) im->silent = 0u;
+        }
+        if (r == LNV_OK || r == LNV_ERR_CANCELLED) return r;
+        if (r == LNV_ERR_TIMEOUT) r = win_mf_result_(im, S_OK, r); /* it may be silent because the device is lost */
+        win_mf_close_reader_(im);
+        if (r != LNV_ERR_TIMEOUT) return r;
+        LNV_LOG_WARNF(dec->ctx, "media", "Media Foundation has not answered for %d ms; the video goes on with a new reader",
+                      (int)(win_mf_patience_(im) / 1000000));
+        if (++im->silent == LNV_MFV_READERS) {
+            im->silent = 0u;
+            return LNV_ERR_IO;
+        }
+        if (lnv_vid_gives_up_(dec)) return LNV_ERR_CANCELLED;
+    }
+}
+
 static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
 {
     WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
@@ -840,37 +1208,25 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
     if (!win_vcom_enter_(&com)) return LNV_ERR_IO;
 
     for (;;) {
-        DWORD sflags = 0u;
-        LONGLONG ts_100ns = 0;
+        MfvAnswer_ answer;
+        DWORD sflags;
         LONGLONG dur_100ns = 0;
         int64_t pts_ns;
-        IMFSample *sample = NULL;
+        IMFSample *sample;
         IMFMediaBuffer *buf = NULL;
         HRESULT hr;
 
-        hr = IMFSourceReader_ReadSample(im->reader, im->stream_idx, 0u, NULL, &sflags, &ts_100ns, &sample);
-        if (FAILED(hr)) {
-            res = (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
-                ? LNV_ERR_DEVICE_LOST : LNV_ERR_INVALID_DATA;
+        res = win_mf_ask_(dec, &answer);
+        if (res != LNV_OK) break;
+        sample = answer.sample;
+        sflags = answer.flags;
+        if (FAILED(answer.hr)) {
+            if (sample != NULL) IMFSample_Release(sample);
+            win_mf_close_reader_(im); /* it is of no use after an error */
+            res = win_mf_result_(im, answer.hr, LNV_ERR_INVALID_DATA);
             break;
         }
-        if ((sflags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0u) {
-            IMFMediaType *mt = NULL;
-            if (SUCCEEDED(IMFSourceReader_GetCurrentMediaType(im->reader, im->stream_idx, &mt)) && mt != NULL) {
-                UINT64 fsize = 0u;
-                UINT32 st = 0u;
-                if (SUCCEEDED(IMFMediaType_GetUINT64(mt, &K_MF_MT_FRAME_SIZE, &fsize))) {
-                    im->coded_w = (uint32_t)(fsize >> 32);
-                    im->coded_h = (uint32_t)(fsize & 0xFFFFFFFFu);
-                }
-                if (SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_DEFAULT_STRIDE, &st))) {
-                    im->default_stride = (int32_t)st;
-                } else {
-                    im->default_stride = 0;
-                }
-                IMFMediaType_Release(mt);
-            }
-        }
+        win_mf_take_type_(im, sflags);
         if ((sflags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u) {
             if (sample != NULL) IMFSample_Release(sample);
             res = LNV_OK;
@@ -878,7 +1234,16 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
         }
         if (sample == NULL) continue;
 
-        pts_ns = win_mf_picture_time_(im, ts_100ns);
+        pts_ns = win_mf_picture_time_(im, answer.time_100ns);
+        if (im->skipping && pts_ns <= im->place.last_ns + LNV_MFV_ROUNDING_NS) {
+            IMFSample_Release(sample);
+            if (!lnv_vid_gives_up_(dec)) continue;
+            res = LNV_ERR_CANCELLED;
+            break;
+        }
+        im->skipping = false;
+        im->place.has_last = true;
+        im->place.last_ns = pts_ns;
         (void)IMFSample_GetSampleDuration(sample, &dur_100ns);
         hr = IMFSample_GetBufferByIndex(sample, 0u, &buf);
         if (FAILED(hr) || buf == NULL) {
@@ -1064,26 +1429,49 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
     return res;
 }
 
+/* Decodes up to the first picture that is not before `target_ns`, or the last one there is, and has that ready. */
+static LnvResult win_mf_decode_to_(LnvMediaVideoDecoder *dec, int64_t target_ns, int64_t *out_actual_ns)
+{
+    WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
+    LnvMediaVideoFrame *last = NULL;
+    for (;;) {
+        LnvMediaVideoFrame *f = NULL;
+        LnvResult r = win_mf_read_frame_(dec, &f);
+        if (r != LNV_OK) {
+            if (last != NULL) lnv_media_video_frame_release(last);
+            return r;
+        }
+        if (f == NULL) {
+            im->pending_frame = last;
+            if (out_actual_ns != NULL) *out_actual_ns = (last != NULL) ? last->info.pts_ns : target_ns;
+            return LNV_OK;
+        }
+        if (f->info.pts_ns >= target_ns - LNV_MFV_ROUNDING_NS) {
+            if (last != NULL) lnv_media_video_frame_release(last);
+            im->pending_frame = f;
+            if (out_actual_ns != NULL) *out_actual_ns = f->info.pts_ns;
+            return LNV_OK;
+        }
+        if (last != NULL) lnv_media_video_frame_release(last);
+        last = f;
+        if (lnv_vid_gives_up_(dec)) {
+            lnv_media_video_frame_release(last);
+            return LNV_ERR_CANCELLED;
+        }
+    }
+}
+
 static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvMediaSeekMode mode,
                               int64_t *out_actual_ns)
 {
     WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
     WinVComScope_ com;
-    PROPVARIANT pv;
-    HRESULT hr;
-    int64_t key_ns, raw_ns;
-    bool cut = false;
-    uint32_t i, key = 0u;
+    const MfvPlace_ before = im->place;
+    LnvMediaVideoFrame *pending;
+    LnvResult res;
+    int64_t key_ns;
 
-    if (im->pending_frame != NULL) {
-        lnv_media_video_frame_release(im->pending_frame);
-        im->pending_frame = NULL;
-    }
-    for (i = 0u; i < im->table->count; ++i) {
-        const LnvMediaVideoSample_ *s = &im->table->samples[i];
-        if (s->is_keyframe && s->pts_ns <= target_ns) key = i;
-    }
-    key_ns = im->table->count > 0u ? im->table->samples[key].pts_ns : target_ns;
+    key_ns = win_mf_key_before_(im, target_ns);
     if (!im->shift_known) {
         LnvMediaVideoFrame *f = NULL;
         LnvResult r = win_mf_read_frame_(dec, &f);
@@ -1092,59 +1480,29 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
     }
     if (!win_vcom_enter_(&com)) return LNV_ERR_IO;
 
-    raw_ns = key_ns + im->time_shift + LNV_MFV_ROUNDING_NS;
-    if (raw_ns < 0) raw_ns = 0;
-    /* A position behind the length is refused, and the length may be that of the edit list, which starts later. */
-    PropVariantInit(&pv);
-    hr = IMFSourceReader_GetPresentationAttribute(im->reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &pv);
-    if (SUCCEEDED(hr) && pv.vt == VT_UI8 && pv.uhVal.QuadPart < (ULONGLONG)(raw_ns / 100LL)) {
-        raw_ns = (int64_t)pv.uhVal.QuadPart * 100LL;
-        cut = true;
-    }
-    (void)PropVariantClear(&pv);
-    PropVariantInit(&pv);
-    pv.vt = VT_I8;
-    pv.hVal.QuadPart = raw_ns / 100LL;
-    hr = IMFSourceReader_SetCurrentPosition(im->reader, &K_GUID_NULL_, &pv);
-    (void)PropVariantClear(&pv);
+    pending = im->pending_frame;
+    im->pending_frame = NULL;
+    memset(&im->place, 0, sizeof(im->place));
+    im->place.jumped = true;
+    im->place.jump_ns = key_ns + im->time_shift + LNV_MFV_ROUNDING_NS;
+    if (im->place.jump_ns < 0) im->place.jump_ns = 0;
+    im->placed = false;
+    res = win_mf_ask_(dec, NULL);
     win_vcom_leave_(&com);
-    if (FAILED(hr)) return LNV_ERR_IO;
 
-    if (mode == LNV_MEDIA_SEEK_FAST && !cut) {
+    if (res == LNV_OK && mode == LNV_MEDIA_SEEK_FAST && !im->cut) {
         if (out_actual_ns != NULL) *out_actual_ns = key_ns;
-        return LNV_OK;
+    } else if (res == LNV_OK) { /* a fast one that begins with an earlier picture goes on from there */
+        res = win_mf_decode_to_(dec, mode == LNV_MEDIA_SEEK_FAST ? key_ns : target_ns, out_actual_ns);
     }
-    if (mode == LNV_MEDIA_SEEK_FAST) target_ns = key_ns; /* it begins with an earlier picture: go on from there */
-
-    /* EXACT seek: decode & discard until pts >= target_ns. */
-    {
-        LnvMediaVideoFrame *last = NULL;
-        for (;;) {
-            LnvMediaVideoFrame *f = NULL;
-            LnvResult r = win_mf_read_frame_(dec, &f);
-            if (r != LNV_OK) {
-                if (last != NULL) lnv_media_video_frame_release(last);
-                return r;
-            }
-            if (f == NULL) {
-                im->pending_frame = last;
-                if (out_actual_ns != NULL) *out_actual_ns = (last != NULL) ? last->info.pts_ns : target_ns;
-                return LNV_OK;
-            }
-            if (f->info.pts_ns >= target_ns - LNV_MFV_ROUNDING_NS) {
-                if (last != NULL) lnv_media_video_frame_release(last);
-                im->pending_frame = f;
-                if (out_actual_ns != NULL) *out_actual_ns = f->info.pts_ns;
-                return LNV_OK;
-            }
-            if (last != NULL) lnv_media_video_frame_release(last);
-            last = f;
-            if (lnv_vid_gives_up_(dec)) {
-                lnv_media_video_frame_release(last);
-                return LNV_ERR_CANCELLED;
-            }
-        }
+    if (res != LNV_OK && res != LNV_ERR_CANCELLED) { /* the next picture is the one that would have come without the jump */
+        im->place = before;
+        im->placed = false;
+        im->pending_frame = pending;
+        return res;
     }
+    lnv_media_video_frame_release(pending);
+    return res;
 }
 
 static void win_mf_destroy_(LnvMediaVideoDecoder *dec)
@@ -1156,11 +1514,10 @@ static void win_mf_destroy_(LnvMediaVideoDecoder *dec)
         lnv_media_video_frame_release(im->pending_frame);
         im->pending_frame = NULL;
     }
-    mfv_detach_(im->bs); /* MF may still hold the stream after the reader is released */
+    mfv_detach_(im->bs);
     if (win_vcom_enter_(&com)) {
-        if (im->reader != NULL) IMFSourceReader_Release(im->reader);
+        win_mf_close_reader_(im);
         if (im->dxgi_mgr != NULL) IMFDXGIDeviceManager_Release(im->dxgi_mgr);
-        if (im->bs != NULL) IMFByteStream_Release((IMFByteStream *)im->bs);
         win_mfv_close_(&im->rt);
         win_vcom_leave_(&com);
     }
@@ -1221,6 +1578,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
     if (im == NULL) return LNV_ERR_OUT_OF_MEMORY;
     memset(im, 0, sizeof(*im));
     im->table = &dec->source->video_tables[dec->track_index];
+    im->placed = true;
 
     if (!win_vcom_enter_(&com)) {
         lnv_free(dec->alloc, im, sizeof(*im), LNV_ALIGNOF(WinMfVidImpl_));
@@ -1231,18 +1589,14 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
         lnv_free(dec->alloc, im, sizeof(*im), LNV_ALIGNOF(WinMfVidImpl_));
         return lnv_context_fail(dec->ctx, LNV_ERR_UNSUPPORTED, "media/mf: Media Foundation unavailable");
     }
+    if (win_mfv_patch_ != NULL) win_mfv_patch_(&im->rt, win_mfv_patch_user_);
 
     hr = win_mf_open_reader_(im, dec, try_dxva);
     if (FAILED(hr) && try_dxva && desc->allow_software_fallback) {
         /* Fallback to software MF reader when DXVA initialization fails. */
-        if (im->reader != NULL) { IMFSourceReader_Release(im->reader); im->reader = NULL; }
         if (im->dxgi_mgr != NULL) { IMFDXGIDeviceManager_Release(im->dxgi_mgr); im->dxgi_mgr = NULL; }
-        if (im->bs != NULL) {
-            mfv_detach_(im->bs);
-            IMFByteStream_Release((IMFByteStream *)im->bs);
-            im->bs = NULL;
-        }
         im->using_dxva = false;
+        im->d3d = NULL;
         fb = LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR;
         hr = win_mf_open_reader_(im, dec, false);
     }

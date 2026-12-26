@@ -737,6 +737,8 @@ typedef struct LnvMediaVideoCpuPlanes {
 /**
  * Create a pull-based video decoder on `source` (RFC-0019 §3.4).
  * At most one active decoder or player may attach to `source` at a time.
+ * After LNV_ERR_DEVICE_LOST a decoder only gives that: destroy it, and create another one when the device is recovered.
+ * LnvMediaPlayer does so by itself.
  *
  * @thread owner-thread of `desc->gpu` if non-NULL; otherwise any-thread (not concurrent on `source`)
  * @ownership Caller owns `*out_decoder`; borrows `source` and optional `desc->gpu` until destroy.

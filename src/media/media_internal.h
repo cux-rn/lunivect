@@ -423,8 +423,8 @@ struct LnvMediaVideoDecoder {
     void                             *impl;
     bool                              uses_table;  /* times and places come from the sample table, not from the system */
     bool                              started;
-    /* Asked between pictures that are decoded only for the sake of others. True: give up, with LNV_ERR_CANCELLED; the
-     * decoder can go on reading or jump. NULL: never. */
+    /* Asked between pictures that are decoded only for the sake of others, and while a decoder waits for the system. True:
+     * give up, with LNV_ERR_CANCELLED; the decoder can go on reading or jump. NULL: never. */
     bool                            (*give_up)(void *user);
     void                             *give_up_user;
 };
