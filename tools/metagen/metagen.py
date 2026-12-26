@@ -806,6 +806,65 @@ def resolve_ids(ids_path, widget_names, prop_names, event_names, custom_state_na
     return new_ids
 
 
+REG_GROUP_NAMES = ("LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC", "LNV_WIDGETS_EXTENDED", "LNV_WIDGETS_PRO")
+
+
+def registration_groups(root):
+    """{group: [widget, ...]}: what lnv_ui_register_builtin_widgets registers, read from its code, so that no list has to be
+    kept up to date by hand. The comment of each LNV_WIDGETS_* in ui.h has to name the same widgets. {} without the code."""
+    code = root / "src" / "ui" / "ui_layout.c"
+    if not code.is_file():
+        return {}
+    body = re.search(r"^LnvResult lnv_ui_register_builtin_widgets\(.*?^}", code.read_text(encoding="utf-8"), re.M | re.S)
+    if body is None:
+        raise MetagenError(f"{code.name}: lnv_ui_register_builtin_widgets not found")
+    header = (root / "include" / "lunivect" / "ui.h").read_text(encoding="utf-8")
+    parts = re.split(r"if \(\(groups & (LNV_WIDGETS_\w+)\) != 0u\) \{", body.group(0))
+    if tuple(parts[1::2]) != REG_GROUP_NAMES:
+        raise MetagenError(f"{code.name}: lnv_ui_register_builtin_widgets: expected one block for each of {REG_GROUP_NAMES}")
+    groups = {}
+    for group, block in zip(parts[1::2], parts[2::2]):
+        groups[group] = ["".join(w.capitalize() for w in m.split("_")) for m in re.findall(r"\blnv_ui_register_widget_(\w+)", block)]
+        doc = re.search(rf"^#define {group} \w+\s*/\* (.*?) \((\d+)[;)].*\*/$", header, re.M)
+        if doc is None:
+            raise MetagenError(f"ui.h: the comment of {group} does not have the form '/* Row, Column (2) */'")
+        if doc.group(1).split(", ") != groups[group] or int(doc.group(2)) != len(groups[group]):
+            raise MetagenError(f"ui.h: {group} registers {', '.join(groups[group])} ({len(groups[group])}), but its comment says "
+                               f"{doc.group(1)} ({doc.group(2)})")
+    return groups
+
+
+def registration_of(model, wname):
+    """What registers a widget, for the docs: a group, a function of its own, or nothing for those that are always there."""
+    for group, names in model["reg_groups"].items():
+        if wname in names:
+            return f"`{group}`"
+    return "—" if wname in ALWAYS_REGISTERED else f"`lnv_ui_register_widget_{to_snake(wname)}`"
+
+
+def load_token_purposes(path, themes):
+    """metadata/theme_tokens.json: {token: what to use it for}, one sentence for each token of the built-in themes."""
+    purposes = load_json_checked(path, None, path.name) if path.is_file() else {}
+    if not isinstance(purposes, dict):
+        raise MetagenError(f"{path.name}: must be an object")
+    types = {}
+    for t in themes:
+        for tok in t["tokens"]:
+            if types.setdefault(tok["name"], tok["type"]) != tok["type"]:
+                raise MetagenError(f"theme {t['name']!r}: token {tok['name']!r} has another type in another theme")
+    for t in themes:
+        missing = sorted(set(types) - {tok["name"] for tok in t["tokens"]})
+        if missing:
+            raise MetagenError(f"theme {t['name']!r} does not have the tokens {', '.join(missing)}, which another theme has")
+    for name in types:
+        if not isinstance(purposes.get(name), str) or not purposes[name].strip():
+            raise MetagenError(f"{path.name}: say what the token {name!r} is for")
+    for name in purposes:
+        if name not in types:
+            raise MetagenError(f"{path.name}: no theme has the token {name!r}")
+    return purposes
+
+
 def load_and_validate(root, update_ids=False):
     meta_dir = root / "metadata"
     widget_schema = load_json_checked(meta_dir / "metadata.schema.json", None, "metadata.schema.json")
@@ -1028,6 +1087,8 @@ def load_and_validate(root, update_ids=False):
         "events": global_events,
         "custom_states": sorted(custom_states),
         "themes": themes,
+        "token_purposes": load_token_purposes(meta_dir / "theme_tokens.json", themes),
+        "reg_groups": registration_groups(root),
         "ids": ids,
     }
 
@@ -1313,22 +1374,7 @@ typedef struct LnvMetaClassDesc_ {
 
 # ==== Generators ================================================================================
 
-WIDGET_REG_GROUPS = {
-    "Row": "LNV_WIDGETS_LAYOUT", "Column": "LNV_WIDGETS_LAYOUT", "Grid": "LNV_WIDGETS_LAYOUT",
-    "Stack": "LNV_WIDGETS_LAYOUT", "Absolute": "LNV_WIDGETS_LAYOUT", "Dock": "LNV_WIDGETS_LAYOUT",
-    "ScrollView": "LNV_WIDGETS_LAYOUT",
-    "Panel": "LNV_WIDGETS_BASIC", "Window": "LNV_WIDGETS_BASIC", "Text": "LNV_WIDGETS_BASIC",
-    "Icon": "LNV_WIDGETS_BASIC", "Button": "LNV_WIDGETS_BASIC", "Image": "LNV_WIDGETS_BASIC",
-    "Canvas": "LNV_WIDGETS_BASIC", "CheckBox": "LNV_WIDGETS_BASIC", "RadioButton": "LNV_WIDGETS_BASIC",
-    "Switch": "LNV_WIDGETS_BASIC", "ProgressBar": "LNV_WIDGETS_BASIC", "Slider": "LNV_WIDGETS_BASIC",
-    "Tooltip": "LNV_WIDGETS_BASIC", "TextField": "LNV_WIDGETS_BASIC",
-    "ListView": "LNV_WIDGETS_EXTENDED", "SplitView": "LNV_WIDGETS_EXTENDED", "Menu": "LNV_WIDGETS_EXTENDED",
-    "MenuItem": "LNV_WIDGETS_EXTENDED", "MenuSeparator": "LNV_WIDGETS_EXTENDED", "Dialog": "LNV_WIDGETS_EXTENDED",
-    "TabView": "LNV_WIDGETS_EXTENDED", "VideoView": "LNV_WIDGETS_EXTENDED",
-    "TextArea": "LNV_WIDGETS_PRO", "ComboBox": "LNV_WIDGETS_PRO", "Toast": "LNV_WIDGETS_PRO",
-    "SpinBox": "LNV_WIDGETS_PRO", "RichText": "LNV_WIDGETS_PRO", "TreeView": "LNV_WIDGETS_PRO",
-    "TableView": "LNV_WIDGETS_PRO", "PropertyGrid": "LNV_WIDGETS_PRO", "DockSpace": "LNV_WIDGETS_PRO",
-}
+ALWAYS_REGISTERED = ("Node", "Control", "Root")
 
 # Enum properties whose ordinals match an existing public C enum; reuse those constants directly
 # instead of generating duplicate LNV_PROP_<NAME>_<VALUE> macros (one concept = one constant set).
@@ -1424,7 +1470,7 @@ def gen_ui_widgets_h(model):
     ]
     for wname in model["ordered_widgets"]:
         w = model["widgets"][wname]
-        if wname in ("Node", "Control", "Root"):   # there from the start
+        if wname in ALWAYS_REGISTERED:
             continue
         lines += [
             "/**",
@@ -2526,13 +2572,20 @@ def gen_widget_docs(model):
         "",
         "Generated by `tools/metagen/metagen.py` from `metadata/widgets/*.json`; do not edit.",
         "",
-        "| Widget | ID | Base | Group | Category | Content | Summary |",
+        "A widget can be used after it has been registered: with its group (`lnv_ui_register_builtin_widgets`) or with a function of "
+        "its own.",
+        "",
+        "| Group | Widgets | |",
+        "|---|---|---|",
+        *(f"| `{g}` | {len(names)} | {', '.join(names)} |" for g, names in model["reg_groups"].items()),
+        "",
+        "| Widget | ID | Base | Registered by | Category | Content | Summary |",
         "|---|---|---|---|---|---|---|",
     ]
     for wname in model["ordered_widgets"]:
         w = model["widgets"][wname]
         base = f"`{w['_base']}`" if w["_base"] else "—"
-        grp = f"`{WIDGET_REG_GROUPS[wname]}`" if wname in WIDGET_REG_GROUPS else "—"
+        grp = registration_of(model, wname)
         idx.append(
             f"| [{wname}]({wname}.md) | `{ids['widgets'][wname]}` | {base} | {grp} | `{w['category']}` | "
             f"`{w['content']}` | {w['summary']} |"
@@ -2543,7 +2596,7 @@ def gen_widget_docs(model):
             w["summary"],
             "",
             f"- **ID**: `LNV_WIDGET_{to_upper_snake(wname)}` (`{ids['widgets'][wname]}`)",
-            f"- **Base**: {base} · **Registration group**: {grp}",
+            f"- **Base**: {base} · **Registered by**: {grp}",
             f"- **Category**: `{w['category']}` · **Content**: `{w['content']}` · **Focusable**: `{str(bool(w.get('focusable', False))).lower()}` · **Stability**: `{w['stability']}` (since `{w['since']}`)",
         ]
         if w.get("doc"):
@@ -2579,6 +2632,81 @@ def gen_widget_docs(model):
         files[f"{wname}.md"] = "\n".join(md) + "\n"
     files["README.md"] = "\n".join(idx) + "\n"
     return files
+
+
+def token_value_text(vtype, value):
+    """A token value as short as it can be read; "" for an empty list."""
+    def color(c):
+        return c[:7] if len(c) == 9 and c.upper().endswith("FF") else c
+
+    if vtype == "Color":
+        return color(value)
+    if vtype in ("Shadows", "Filters"):
+        return "; ".join(" ".join(color(v) if k == "color" else str(v) if k == "type" else f"{k} {v}" for k, v in item.items())
+                         for item in value)
+    if isinstance(value, list):
+        return " ".join(str(v) for v in value)
+    return str(value)
+
+
+TOKEN_USE = (
+    "Tokens: `lnv_node_theme_token(ui, node, \"color.accent\", &value)` in `draw`, `LnvStyleSetter.token` in a style rule, "
+    "`theme \"color.accent\"` in a layout. A theme can have more of them; one that does not have the token gives "
+    "`LNV_ERR_NOT_FOUND`, so have a value of your own ready."
+)
+
+
+def themes_in_order(model):
+    """As in LnvBuiltinTheme."""
+    return sorted(model["themes"], key=lambda t: ("light", "dark", "highContrast").index(t["builtin"]))
+
+
+def token_table(model):
+    themes = themes_in_order(model)
+    lines = [
+        "| Token | Type | Use it for | " + " | ".join(t["name"] for t in themes) + " |",
+        "|---" * (3 + len(themes)) + "|",
+    ]
+    for tok in themes[0]["tokens"] if themes else []:
+        name, vtype = tok["name"], tok["type"]
+        values = [next(k["value"] for k in t["tokens"] if k["name"] == name) for t in themes]
+        purpose = model["token_purposes"][name].strip().replace("|", "\\|")
+        texts = [token_value_text(vtype, v) for v in values]
+        lines.append(f"| `{name}` | {vtype} | {purpose} | " + " | ".join(f"`{t}`" if t else "—" for t in texts) + " |")
+    return lines
+
+
+def gen_token_docs(model):
+    themes = themes_in_order(model)
+    lines = [
+        "# Theme Tokens",
+        "",
+        "Generated by `tools/metagen/metagen.py` from `metadata/themes/*.json` and `metadata/theme_tokens.json`; do not edit.",
+        "",
+        TOKEN_USE,
+        "",
+        "Lengths are in DIP; four numbers are left, top, right, bottom. — is an empty list: no shadow, no filter.",
+        "",
+        *token_table(model),
+    ]
+    rows = []
+    for dname in ("compact", "regular", "comfortable"):
+        for tok in (themes[0].get("densities") or {}).get(dname, []) if themes else []:
+            values = [next((k["value"] for k in (t.get("densities") or {}).get(dname, []) if k["name"] == tok["name"]), None) for t in themes]
+            rows.append(f"| `{tok['name']}` | {dname} | " + " | ".join(
+                "—" if v is None else f"`{token_value_text(tok['type'], v)}`" for v in values) + " |")
+    if rows:
+        lines += [
+            "",
+            "## Density",
+            "",
+            "These tokens depend on `LnvBuiltinThemeOptions.density`; the table above has the regular ones.",
+            "",
+            "| Token | Density | " + " | ".join(t["name"] for t in themes) + " |",
+            "|---" * (2 + len(themes)) + "|",
+            *rows,
+        ]
+    return "\n".join(lines) + "\n"
 
 
 def gen_ai_index(model):
@@ -2647,13 +2775,13 @@ def gen_skill_md(model, api_schema, result_codes):
         "",
         "## 9. Built-in Widgets Quick Reference (Generated)",
         "",
-        "| Widget | Macro | Base | Group | Category | Content | Focusable | Summary |",
+        "| Widget | Macro | Base | Registered by | Category | Content | Focusable | Summary |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for wname in model["ordered_widgets"]:
         w = model["widgets"][wname]
         base = f"`{w['_base']}`" if w["_base"] else "—"
-        grp = f"`{WIDGET_REG_GROUPS[wname]}`" if wname in WIDGET_REG_GROUPS else "—"
+        grp = registration_of(model, wname)
         foc = "yes" if w.get("focusable") else "no"
         lines.append(
             f"| `{wname}` | `LNV_WIDGET_{to_upper_snake(wname)}` | {base} | {grp} | `{w['category']}` | "
@@ -2676,6 +2804,7 @@ def gen_skill_md(model, api_schema, result_codes):
         lines.append(
             f"| {t['name']} | `{builtin_macro[t['builtin']]}` | {len(t['tokens'])} | {len(t['rules'])} |"
         )
+    lines += ["", TOKEN_USE, ""] + token_table(model)
 
     lines += [
         "",
@@ -2814,7 +2943,7 @@ def gen_llms_full_txt(model, api_schema, result_codes):
     for t in model["themes"]:
         lines.append(f"### {t['name']} (`{t['builtin']}`)")
         for tk in t["tokens"]:
-            lines.append(f"- `{tk['name']}` (`{tk['type']}`): `{json.dumps(tk['value'])}`")
+            lines.append(f"- `{tk['name']}` (`{tk['type']}`): `{json.dumps(tk['value'])}` — {model['token_purposes'][tk['name']].strip()}")
         lines.append("")
 
     lines += ["## Public C API Signatures", ""]
@@ -2882,6 +3011,10 @@ def run_generate(root, out_root, update_ids=False):
         p = out_root / "docs" / "api" / "widgets" / fname
         write_text_lf(p, md)
         written.append(p)
+
+    tokens_md = out_root / "docs" / "api" / "theme-tokens.md"
+    write_text_lf(tokens_md, gen_token_docs(model))
+    written.append(tokens_md)
 
     # 5. AI intermediate index & top-level AI documentation (T2-AI-01)
     ai_p = out_root / "metadata" / "generated" / "ai_index.json"

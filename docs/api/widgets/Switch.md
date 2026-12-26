@@ -3,7 +3,7 @@
 Immediate-effect on/off toggle switch with animated thumb transition.
 
 - **ID**: `LNV_WIDGET_SWITCH` (`20`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_BASIC`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

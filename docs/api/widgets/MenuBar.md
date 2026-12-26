@@ -3,7 +3,7 @@
 In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation.
 
 - **ID**: `LNV_WIDGET_MENU_BAR` (`45`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `container` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

@@ -3,7 +3,7 @@
 A button that shows a color and opens a ColorPicker to change it. Include lunivect/ui_pickers.h.
 
 - **ID**: `LNV_WIDGET_COLOR_WELL` (`49`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `lnv_ui_register_widget_color_well`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
