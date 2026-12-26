@@ -141,8 +141,11 @@ typedef struct LnvLayoutLoadDesc {
     const LnvFileSystem *fs;          /* load_text (uses) / load_uri only; IGNORED by load_binary */
     uint32_t             flags;       /* LNV_LAYOUT_LOAD_* */
     LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only.
-                                       * A compiled layout needs it if its style rules set an Enum or Flags property of a widget of
-                                       * the application (check with LNV_DESC_HAS). @stability experimental */
+                                       * A compiled style sheet or theme needs it, too, if a rule sets an Enum or Flags property of a
+                                       * widget of the application: without it the name of the value is looked up in the built-in
+                                       * property of that name, so the value is left out, or it is ANOTHER one. The log says once for
+                                       * each document that this can be. Anything else in a compiled layout is asked for in the
+                                       * LnvUi (check with LNV_DESC_HAS). @stability experimental */
 } LnvLayoutLoadDesc;
 
 LNV_INLINE LnvLayoutLoadDesc lnv_layout_load_desc_default(void)

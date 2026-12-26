@@ -662,16 +662,15 @@ static void test_lw_compiled(void)
     for (i = 0u; i < 8u; ++i) hash |= (uint64_t)bytes[16u + i] << (8u * i);
     LNV_CHECK_EQ_U64(hash, read.table.metadata_hash);
     LNV_CHECK(hash != lnvl_builtin_schema()->metadata_hash);
-    /* A compiled layout asks the UI for the names, so it needs the schema only for styles. */
+    /* A compiled layout asks the UI for the names, in the style of a node as well. */
     LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &doc, NULL));
     inst = lw_show(&f, doc, NULL);
     lw_step(&f);
     n = lnv_layout_instance_root(inst);
     LNV_CHECK_EQ_INT(lw_get(f.ui, n, "bytesPerRow").u.i, 8);
     LNV_CHECK_EQ_U64(lw_get(f.ui, n, "radix").u.bits, 2u);
-    LNV_CHECK_EQ_U64(lw_get(f.ui, n, "shown").u.bits, 0u);
-    LNV_CHECK(strstr(f.warnings, "unknown flag value 'text' for style property 'shown'") != NULL);
-    f.warnings[0] = '\0';
+    LNV_CHECK_EQ_U64(lw_get(f.ui, n, "shown").u.bits, 4u);
+    LNV_CHECK(f.warnings[0] == '\0');
     lnv_layout_instance_destroy(inst);
     lnv_layout_doc_release(doc);
     ld.schema = schema;
@@ -707,6 +706,118 @@ static void test_lw_compiled(void)
     lw_close(&f);
 }
 #endif
+
+/* A compiled layout, loaded without the schema. The property is named like a built-in one, and its values are in another order. */
+static void test_lw_compiled_without_schema(void)
+{
+    static const char *const turned[] = {"vertical", "horizontal", "both"};
+    static const LnvPropertyDesc props[] = {
+        {.name = "orientation", .type = LNV_VALUE_ENUM, .value_names = turned, .value_name_count = 3u},
+        {.name = "sides", .type = LNV_VALUE_FLAGS, .value_names = turned, .value_name_count = 3u},
+    };
+    static const char hint[] =
+        "lnv_layout_doc_create_theme: 'app.lnvlb' was compiled with other widgets than those built in here: if a rule sets an Enum or Flags "
+        "property of a widget of the application, pass LnvLayoutLoadDesc.schema, or it can get another value\n";
+    static const struct {
+        const char *rule;
+        const char *log;     /* what comes after the hint; NULL: not even that */
+        uint32_t bits;       /* of `orientation` */
+    } rules[] = {
+        {"orientation = \"vertical\"", "", 1u}, /* what the built-in table says */
+        {"orientation = \"both\"; opacity = 0.5", "unknown enum value 'both' for style property 'orientation'; skipped (RFC-0015 §4.3)\n", 0u},
+        {"sides = { \"both\" }", "unknown flag value 'both' for style property 'sides'; skipped (RFC-0015 §4.3)\n", 0u},
+        {"opacity = 0.5", NULL, 0u},
+    };
+    LwUi_ f;
+    LnvlAppSchema app;
+    LnvlSchemaWidget w;
+    LnvlSchemaProp p;
+    LnvLayoutSchema *schema;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvLayoutInstance *inst;
+    LnvLayoutDoc *doc = NULL;
+    LnvTheme *theme = NULL;
+    char text[256], want[512];
+    uint8_t *bytes = NULL;
+    size_t len = 0u, i;
+    if (!lw_open(&f, 0u)) return;
+    LNV_CHECK_OK(lnv_ui_register_widget_column(f.ui));
+    (void)lw_register(f.ui, "Odd", NULL, LNV_CONTENT_NONE, props, 2u, NULL, 0u);
+    schema = lw_schema(&f);
+    ld.source_name = "app.lnvlb";
+    LNV_CHECK_OK(lnvl_app_schema_init(&app, lnv_default_allocator(), 1u, 2u, 0u));
+    memset(&w, 0, sizeof(w));
+    w.name = "Odd";
+    LNV_CHECK_OK(lnvl_app_schema_add_widget(&app, &w));
+    memset(&p, 0, sizeof(p));
+    p.name = "orientation";
+    p.value_type = LNVL_VTYPE_ENUM;
+    p.enum_names = turned;
+    p.enum_count = 3u;
+    LNV_CHECK_OK(lnvl_app_schema_add_prop(&app, &p));
+    p.name = "sides";
+    p.value_type = LNVL_VTYPE_FLAGS;
+    LNV_CHECK_OK(lnvl_app_schema_add_prop(&app, &p));
+
+    /* The style of a node: the UI is there to ask. */
+    LNV_REQUIRE(lw_compile("--! lnvl 1\n{ Odd; style = { orientation = \"vertical\"; sides = { \"both\" }; }; }\n", &app.table, &bytes, &len));
+    LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, &ld, &doc, NULL));
+    inst = lw_show(&f, doc, NULL);
+    lw_step(&f);
+    LNV_CHECK_EQ_U64(lw_get(f.ui, lnv_layout_instance_root(inst), "orientation").u.bits, 0u);
+    LNV_CHECK_EQ_U64(lw_get(f.ui, lnv_layout_instance_root(inst), "sides").u.bits, 4u);
+    LNV_CHECK(f.warnings[0] == '\0');
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_free(lnv_default_allocator(), bytes, len, 1u);
+
+    /* A theme: nobody is there to ask. It says so once for each document, and only if a name is looked up at all. */
+    for (i = 0u; i < LNV_ARRAY_COUNT(rules); ++i) {
+        LnvNode n;
+        LnvWidgetClassId cls = 0u;
+        snprintf(text, sizeof(text), "--! lnvl 1\n{ StyleSheet; rules = { Odd = { %s; }; }; }\n", rules[i].rule);
+        LNV_REQUIRE(lw_compile(text, &app.table, &bytes, &len));
+        LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, &ld, &doc, NULL));
+        LNV_CHECK_OK(lnv_layout_doc_create_theme(doc, NULL, &theme));
+        snprintf(want, sizeof(want), "%s%s", rules[i].log != NULL ? hint : "", rules[i].log != NULL ? rules[i].log : "");
+        if (strcmp(f.warnings, want) != 0) printf("%s\n%s", text, f.warnings);
+        LNV_CHECK(strcmp(f.warnings, want) == 0);
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, theme));
+        lnv_theme_release(theme);
+        LNV_CHECK_OK(lnv_ui_find_widget(f.ui, "Odd", &cls));
+        LNV_CHECK_OK(lnv_node_create(f.ui, cls, &n));
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+        lw_step(&f);
+        LNV_CHECK_EQ_U64(lw_get(f.ui, n, "orientation").u.bits, rules[i].bits);
+        lnv_node_destroy(f.ui, n);
+        f.warnings[0] = '\0';
+        LNV_CHECK_OK(lnv_layout_doc_create_theme(doc, NULL, &theme));
+        LNV_CHECK(strcmp(f.warnings, rules[i].log != NULL ? rules[i].log : "") == 0);
+        lnv_theme_release(theme);
+        lnv_layout_doc_release(doc);
+        f.warnings[0] = '\0';
+        /* With the schema it is right, and there is nothing to say. */
+        ld.schema = schema;
+        LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, &ld, &doc, NULL));
+        ld.schema = NULL;
+        LNV_CHECK_OK(lnv_layout_doc_create_theme(doc, NULL, &theme));
+        lnv_theme_release(theme);
+        lnv_layout_doc_release(doc);
+        LNV_CHECK(f.warnings[0] == '\0');
+        lnv_free(lnv_default_allocator(), bytes, len, 1u);
+    }
+    /* Compiled with the built-in widgets, it needs nothing. */
+    LNV_REQUIRE(lw_compile("--! lnvl 1\n{ StyleSheet; rules = { [\".x\"] = { orientation = \"vertical\"; }; }; }\n", NULL, &bytes, &len));
+    LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, &ld, &doc, NULL));
+    LNV_CHECK_OK(lnv_layout_doc_create_theme(doc, NULL, &theme));
+    LNV_CHECK(f.warnings[0] == '\0');
+    lnv_theme_release(theme);
+    lnv_layout_doc_release(doc);
+    lnv_free(lnv_default_allocator(), bytes, len, 1u);
+    lnvl_app_schema_free(&app);
+    lnv_layout_schema_release(schema);
+    lw_close(&f);
+}
 
 /* The rules of a theme document, for a widget, for its base, for a class of it and with a token. */
 static void test_lw_theme(void)
@@ -1552,6 +1663,7 @@ LNV_TEST_SUITE(layout_widgets) = {
 #if defined(LNV_TEST_WIDGETS_JSON)
     {"layout.runtime.widgets.compiled", test_lw_compiled},
 #endif
+    {"layout.runtime.widgets.compiled_without_schema", test_lw_compiled_without_schema},
     {"layout.runtime.widgets.theme", test_lw_theme},
     {"layout.runtime.widgets.old_desc", test_lw_old_desc},
     {"layout.runtime.widgets.arguments", test_lw_arguments},

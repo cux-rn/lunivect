@@ -768,8 +768,11 @@ LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, Ln
 
 ```c
     LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only.
-                                       * A compiled layout needs it if its style rules set an Enum or Flags property of a widget of
-                                       * the application (check with LNV_DESC_HAS). @stability experimental */
+                                       * A compiled style sheet or theme needs it, too, if a rule sets an Enum or Flags property of a
+                                       * widget of the application: without it the name of the value is looked up in the built-in
+                                       * property of that name, so the value is left out, or it is ANOTHER one. The log says once for
+                                       * each document that this can be. Anything else in a compiled layout is asked for in the
+                                       * LnvUi (check with LNV_DESC_HAS). @stability experimental */
 ```
 
 用法，后台线程加载也行：
@@ -829,8 +832,9 @@ layoutc build ui/main.lnvl --widgets ui/widgets.json -o main.lnvlb
 1. 合并后的表放在 `src/layout/sema/`，只依赖 Core：把内置表的三个数组抄一份，后面接上应用的。约 25 KB 堆内存。`own_prop_start` 等是连续区间（`lnvl_schema.h:113`），追加天然满足。
 2. 从 `LnvUi` 收集在 `src/layout/runtime/`，用一个内部的遍历函数（`src/ui/ui_class_list.h`，只有这一件事，已登记进 `check_repo.py` 允许的内部头）。登记表里每个类现在**没有记自己有哪些事件**，只进了全局表（`ui_registry.c:876-884`），要加一个数组。
 3. JSON 读写用 Core 的 `core/json.h`。读的部分只给工具用，不进运行时。
-4. 写死内置表的另外两处：样式里的枚举名（`layout_doc.c:858`）改查文档带的表；“只收一个子节点”（`layout_runtime.c:3256`）改问 `LnvUi` 里登记的类。
+4. 写死内置表的另外两处：样式里的枚举名（`layout_doc.c:858`），节点上的 `style` 问 `LnvUi`，主题和样式表的文档没有 `LnvUi` 可问，查文档带的表；“只收一个子节点”（`layout_runtime.c:3256`）改问 `LnvUi` 里登记的类。
 5. `metadata_hash` 有应用的类时，在内置的散列后面接着算。增量检查的缓存按它区分（`lnvl_sema.c:2764`），所以必须变。`.lnvlb` 里的同一字段含义改成“编译时用的那张表”，加载时仍然不检查：属性按名字找，找不到会报错。
+   从 `.lnvlb` 建主题时有一种情况按名字也会错：没有给 `schema`，规则里有应用的 `Enum`、`Flags`，属性名又和内置的相同而取值次序不同，就会按内置的次序得到另一个值。所以没有 `schema`、散列也不是内置表的，第一次要查取值名时在日志里说一行（每个文档一次），提示传 `LnvLayoutLoadDesc.schema`。值照旧查，因为换了 Lunivect 的版本散列也会不同。
 6. 错误文字：
    - `LNVL3001` 不认识的名字，提示加一句：`if it is a widget of the application, pass LnvLayoutLoadDesc.schema, or --widgets to layoutc`。
    - 控件不认识时，不再对它的事件报 `LNVL3008`（`lnvl_sema.c:2013`）。

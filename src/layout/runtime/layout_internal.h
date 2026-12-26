@@ -40,6 +40,7 @@ struct LnvLayoutDoc {
     LnvlCst            *kept_cst; /* non-NULL only if LNV_LAYOUT_LOAD_KEEP_CST */
     char               *source_name;
     size_t              source_name_bytes;
+    LnvAtomicU32        told_no_schema; /* 1: the log has said that a theme from it can be wrong */
 };
 
 /* ==== Bounded Binding VM (RFC-0015 §3.2–§3.3) ================================================ */
@@ -145,10 +146,12 @@ LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
                                      LnvStrBuf *str_scratch,
                                      LnvValue *out_val);
 
-/* Build an LnvTheme* from an LnvlSemaStyleBlock (used by lnv_layout_doc_create_theme & inline style). */
+/* Build an LnvTheme* from an LnvlSemaStyleBlock (used by lnv_layout_doc_create_theme & inline style).
+ * `ui`: where it is for, which knows the names of the values; NULL: they are looked up in doc->schema, or among the built-in ones. */
 LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                              const LnvAllocator *alloc,
                                              const LnvlSemaDoc *doc,
+                                             const LnvUi *ui,
                                              const LnvlSemaStyleBlock *blk,
                                              LnvTheme *base_override,
                                              LnvTheme **out_theme);

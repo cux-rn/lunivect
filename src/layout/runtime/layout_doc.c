@@ -882,11 +882,19 @@ LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out)
     return LNV_OK;
 }
 
-static bool schema_lookup_enum_for_prop_(const LnvlSemaDoc *doc, const char *prop_name, const char *ename, uint32_t *out_idx)
+/* Which value of the property `ename` is; `type`: Enum or Flags. */
+static bool style_value_name_(const LnvlSemaDoc *doc, const LnvUi *ui, const char *prop_name, LnvValueType type, const char *ename,
+                              uint32_t *out_idx)
 {
     const LnvlSchemaProp *p;
     uint32_t j;
     if (prop_name == NULL || ename == NULL) return false;
+    if (ui != NULL) {
+        LnvPropertyInfo info;
+        LnvPropId id = 0u;
+        return lnv_ui_find_property(ui, prop_name, &id) == LNV_OK && lnv_ui_property_info(ui, id, &info) == LNV_OK && info.type == type &&
+               lookup_enum_name_(&info, ename, out_idx);
+    }
     p = lnvl_schema_find_prop_any(doc->schema != NULL ? doc->schema : lnvl_builtin_schema(), prop_name, strlen(prop_name));
     if (p == NULL || p->enum_names == NULL) return false;
     for (j = 0u; j < p->enum_count; ++j) {
@@ -901,6 +909,7 @@ static bool schema_lookup_enum_for_prop_(const LnvlSemaDoc *doc, const char *pro
 LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                              const LnvAllocator *alloc,
                                              const LnvlSemaDoc *doc,
+                                             const LnvUi *ui,
                                              const LnvlSemaStyleBlock *blk,
                                              LnvTheme *base_override,
                                              LnvTheme **out_theme)
@@ -1034,7 +1043,7 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
         tokens[i].name = doc_str_(doc, tk->name_str, NULL);
         if (sv->kind == LNVL_VALP_ENUM) {
             uint32_t eidx = 0u;
-            if (!schema_lookup_enum_for_prop_(doc, tokens[i].name, doc_str_(doc, sv->u.str_idx, NULL), &eidx)) {
+            if (!style_value_name_(doc, ui, tokens[i].name, LNV_VALUE_ENUM, doc_str_(doc, sv->u.str_idx, NULL), &eidx)) {
                 r = LNV_ERR_NOT_FOUND;
                 goto cleanup;
             }
@@ -1046,9 +1055,8 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
             if (sv->u.list.start + sv->u.list.count > doc->u32_count) { r = LNV_ERR_INVALID_DATA; goto cleanup; }
             for (fi = 0u; fi < sv->u.list.count; ++fi) {
                 uint32_t eidx = 0u;
-                if (!schema_lookup_enum_for_prop_(doc, tokens[i].name,
-                                                  doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL),
-                                                  &eidx) || eidx >= 32u) {
+                if (!style_value_name_(doc, ui, tokens[i].name, LNV_VALUE_FLAGS,
+                                       doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL), &eidx) || eidx >= 32u) {
                     r = LNV_ERR_NOT_FOUND;
                     goto cleanup;
                 }
@@ -1095,7 +1103,7 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
             } else if (sv->kind == LNVL_VALP_ENUM) {
                 uint32_t eidx = 0u;
                 const char *ename = doc_str_(doc, sv->u.str_idx, NULL);
-                if (!schema_lookup_enum_for_prop_(doc, pname, ename, &eidx)) {
+                if (!style_value_name_(doc, ui, pname, LNV_VALUE_ENUM, ename, &eidx)) {
                     lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
                                   "unknown enum value '%s' for style property '%s'; skipped (RFC-0015 §4.3)",
                                   ename, pname);
@@ -1111,7 +1119,7 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                 for (fi = 0u; fi < sv->u.list.count; ++fi) {
                     uint32_t eidx = 0u;
                     const char *fname = doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL);
-                    if (!schema_lookup_enum_for_prop_(doc, pname, fname, &eidx) || eidx >= 32u) {
+                    if (!style_value_name_(doc, ui, pname, LNV_VALUE_FLAGS, fname, &eidx) || eidx >= 32u) {
                         lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
                                       "unknown flag value '%s' for style property '%s'; skipped (RFC-0015 §4.3)",
                                       fname, pname);
@@ -1178,6 +1186,40 @@ cleanup:
     return r;
 }
 
+static bool val_has_names_(const LnvlSemaVal *v)
+{
+    return v->kind == LNVL_VALP_ENUM || (v->kind == LNVL_VALP_FLAGS && v->u.list.count > 0u);
+}
+
+static bool style_has_value_names_(const LnvlSemaDoc *doc, const LnvlSemaStyleBlock *blk)
+{
+    uint32_t i, k;
+    for (i = 0u; i < blk->token_count; ++i) {
+        if (val_has_names_(&doc->vals[doc->theme_tokens[blk->token_start + i].val_idx])) return true;
+    }
+    for (i = 0u; i < blk->rule_count; ++i) {
+        const LnvlSemaStyleRule *rule = &doc->style_rules[blk->rule_start + i];
+        for (k = 0u; k < rule->setter_count; ++k) {
+            if (val_has_names_(&doc->vals[doc->style_setters[rule->setter_start + k].val_idx])) return true;
+        }
+    }
+    return false;
+}
+
+/* The values of Enum and Flags are names in the file. If it was compiled with a table that is not here, "vertical" can be the
+ * second value of one property and the first of another, and nobody would know why. */
+static void doc_tell_no_schema_(LnvLayoutDoc *doc, const LnvlSemaStyleBlock *blk)
+{
+    if (doc->sema->schema != NULL || doc->sema->metadata_hash == lnvl_builtin_schema()->metadata_hash ||
+        !style_has_value_names_(doc->sema, blk) || lnv_atomic_exchange_u32(&doc->told_no_schema, 1u, LNV_ORDER_RELAXED) != 0u) {
+        return;
+    }
+    lnv_log_write(lnv_context_log_sink(doc->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                  "lnv_layout_doc_create_theme: '%s' was compiled with other widgets than those built in here: if a rule sets an Enum or Flags "
+                  "property of a widget of the application, pass LnvLayoutLoadDesc.schema, or it can get another value",
+                  doc->source_name != NULL ? doc->source_name : "<memory>");
+}
+
 LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme)
 {
     if (out_theme != NULL) *out_theme = NULL;
@@ -1186,6 +1228,7 @@ LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override
         return LNV_ERR_PRECONDITION;
     }
     if (doc->sema->style_count == 0u) return LNV_ERR_PRECONDITION;
-    return lnv_layout_build_theme_from_block_(doc->ctx, doc->alloc, doc->sema, &doc->sema->styles[0],
+    doc_tell_no_schema_(doc, &doc->sema->styles[0]);
+    return lnv_layout_build_theme_from_block_(doc->ctx, doc->alloc, doc->sema, NULL, &doc->sema->styles[0],
                                               base_override, out_theme);
 }

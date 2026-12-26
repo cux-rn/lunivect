@@ -1704,7 +1704,7 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         LnvNode eff_parent = (in->parent != NULL) ? inst_enclosing_ui_parent_(inst, in)
                                                   : lnv_node_parent(inst->ui, in->ui_node);
         LnvTheme *base_th = lnv_ui_effective_theme_(inst->ui, eff_parent);
-        r = lnv_layout_build_theme_from_block_(inst->ctx, inst->alloc, doc->sema,
+        r = lnv_layout_build_theme_from_block_(inst->ctx, inst->alloc, doc->sema, inst->ui,
                                                &doc->sema->styles[sn->inline_style_idx], base_th, &new_th);
         if (r != LNV_OK) goto prep_fail;
         replace_theme = true;
