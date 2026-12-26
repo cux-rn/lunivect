@@ -169,7 +169,8 @@ void lnv_uidrag_text_gone_(LnvUi *ui, const LnvUiDragPayload_ *p)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->source);
     LnvUiEditPut_ in;
     memset(&in, 0, sizeof(in));
-    if (n == NULL || !lnv_uidrag_text_is_there_(ui, n, p, &in.lo)) return;
+    /* It can have become read-only on the way: nothing is taken out of it then, just as nothing can be put into it. */
+    if (n == NULL || lnv_uidrag_text_may_(ui, n, NULL, LNV_DRAG_ACTION_MOVE) == 0u || !lnv_uidrag_text_is_there_(ui, n, p, &in.lo)) return;
     in.hi = in.lo + p->text_len;
     in.text = "";
     (void)lnv_uidrag_edit_(ui, n)->put(ui, p->source, &in);
@@ -248,26 +249,30 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const
     const LnvUiNode_ *n;
     const LnvUiEditHooks_ *hooks;
     LnvUiEditPut_ in;
-    size_t lo, len, before;
+    size_t lo, len, before, at = e->text_at;
+    char c;
     (void)lnv_node_focus(ui, e->node, LNV_FOCUS_POINTER);
     n = lnv_ui_get_node_(ui, e->node); /* handlers have run: also those of the drop */
     action = n != NULL ? lnv_uidrag_text_may_(ui, n, p, action) : LNV_DRAG_ACTION_NONE;
     if (action == LNV_DRAG_ACTION_NONE || a->data_size == 0u) return LNV_DRAG_ACTION_NONE;
     hooks = lnv_uidrag_edit_(ui, n);
+    /* They can also have given it another text since the place was found: not behind its end, and not in the middle of a character. */
+    before = hooks->read(ui, n, 0u, NULL, SIZE_MAX);
+    if (at > before) at = before;
+    while (at > 0u && hooks->read(ui, n, at, &c, 1u) == 1u && ((unsigned char)c & 0xC0u) == 0x80u) at--;
     if (action == LNV_DRAG_ACTION_MOVE && lnv_uidrag_is_own_text_(ui, p, e->node) && lnv_uidrag_text_is_there_(ui, n, p, &lo)) {
-        if (e->text_at >= lo && e->text_at <= lo + p->text_len) return LNV_DRAG_ACTION_NONE;
-        return lnv_uidrag_move_text_(ui, e->node, lo, p->text_len, e->text_at) ? action : LNV_DRAG_ACTION_NONE;
+        if (at >= lo && at <= lo + p->text_len) return LNV_DRAG_ACTION_NONE;
+        return lnv_uidrag_move_text_(ui, e->node, lo, p->text_len, at) ? action : LNV_DRAG_ACTION_NONE;
     }
     memset(&in, 0, sizeof(in));
-    in.lo = in.hi = e->text_at;
+    in.lo = in.hi = at;
     in.text = (const char *)a->data;
     in.len = a->data_size;
-    before = hooks->read(ui, n, 0u, NULL, SIZE_MAX);
     if (!hooks->put(ui, e->node, &in)) return LNV_DRAG_ACTION_NONE;
     n = lnv_ui_get_node_(ui, e->node);
     /* The source deletes nothing that is not here: maxLength can have cut something off, or a handler has changed it. The length counts
      * as well: what comes next in the control can be the same as what is missing. */
-    if (n == NULL || !lnv_uidrag_has_text_(ui, n, e->text_at, in.text, in.len, &len) ||
+    if (n == NULL || !lnv_uidrag_has_text_(ui, n, at, in.text, in.len, &len) ||
         hooks->read(ui, n, 0u, NULL, SIZE_MAX) < before + len) {
         action = LNV_DRAG_ACTION_COPY;
     }

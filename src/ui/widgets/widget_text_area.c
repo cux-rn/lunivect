@@ -3525,8 +3525,6 @@ static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)n->widget_state;
-    const size_t lo = lnv_wta_clamp_cp_boundary_(st, in->lo); /* handlers can have changed the text since the place was found */
-    const size_t hi = lnv_wta_clamp_cp_boundary_(st, in->hi);
     LnvWidgetSelf self;
     if (st->preedit.len > 0u) {
         lnv_te_preedit_clear_(&st->preedit);
@@ -3535,10 +3533,11 @@ static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
         lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     }
     if (!in->moves) {
-        if (!lnv_wta_put_(ui, n, st, lo, hi, in->text, in->len, true)) return false;
+        if (!lnv_wta_put_(ui, n, st, in->lo, in->hi, in->text, in->len, true)) return false;
     } else { /* it has all of it already: neither maxLength nor the encoding has to be looked at */
-        const uint32_t sel = (uint32_t)(lo + in->sel);
-        if (lnv_wta_apply_splice_(ui, st, lo, hi, in->text, in->len, sel + (uint32_t)in->sel_len, sel, true, LNV_TE_EDIT_OTHER) != LNV_OK) {
+        const uint32_t sel = (uint32_t)(in->lo + in->sel);
+        if (lnv_wta_apply_splice_(ui, st, in->lo, in->hi, in->text, in->len, sel + (uint32_t)in->sel_len, sel, true,
+                                  LNV_TE_EDIT_OTHER) != LNV_OK) {
             return false;
         }
         lnv_wta_ensure_caret_visible_(ui, n, st);

@@ -1078,6 +1078,91 @@ static void td_change_a_hook(TdNode *self, LnvUiEvent *ev)
     LNV_CHECK_OK(lnv_node_set_string(self->f->ui, self->f->a.node, LNV_PROP_TEXT, "one TWO three"));
 }
 
+static const char *td_new_text;
+
+static void td_new_text_hook(TdNode *self, LnvUiEvent *ev)
+{
+    const char *text = td_new_text;
+    LNV_UNUSED(ev);
+    td_new_text = NULL; /* once */
+    if (text != NULL) LNV_CHECK_OK(lnv_node_set_string(self->f->ui, self->node, LNV_PROP_TEXT, text));
+}
+
+/* onDrop gives the control another text and leaves the insertion to it: the place where it was let go can be outside of that text, or
+ * in the middle of a character. */
+static void test_other_text_in_drop(void)
+{
+    static const struct {
+        bool own;                /* the text is of the control itself */
+        const char *before;
+        uint32_t at;
+        const char *text, *after, *source;
+    } cases[] = {
+        { false, "one two three|", 13u, "\xC3\xA9\xE6\xBC\xA2", "\xC3\xA9\xE6\xBC\xA2[two]", "x|y" },
+        { false, "ab\xE6\xBC\xA2\xE6\xBC\xA2|", 5u, "\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2", "\xE6\xBC\xA2[two]\xE6\xBC\xA2\xE6\xBC\xA2", "x|y" },
+        { false, "one two three|", 13u, "", "[two]", "x|y" },
+        { true, "one [two] three", 13u, "one two x", "one  x[two]", NULL },
+        { true, "one [two] three", 11u, "one two\xE6\xBC\xA2\xE6\xBC\xA2", "one \xE6\xBC\xA2[two]\xE6\xBC\xA2", NULL },
+        { true, "one [two] three", 13u, "one two", "one [two]", NULL },
+    };
+    size_t i, k;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        TdUi f;
+        TdNode *to[2];
+        if (!td_open(&f, TD_FONT)) return;
+        to[0] = &f.b;
+        to[1] = &f.area;
+        for (k = 0u; k < 2u; ++k) {
+            td_set(&f.a, "x[two]y");
+            td_set(to[k], cases[i].before);
+            td_listen_drops(to[k]);
+            to[k]->hook = td_new_text_hook;
+            to[k]->hook_in = LNV_UI_EVENT_DROP;
+            td_new_text = cases[i].text;
+            if (cases[i].own) td_drag(to[k], 5u, to[k], cases[i].at);
+            else td_drag(&f.a, 2u, to[k], cases[i].at);
+            LNV_CHECK(td_new_text == NULL);
+            TD_IS(to[k], cases[i].after);
+            if (cases[i].source != NULL) TD_IS(&f.a, cases[i].source);
+        }
+        td_close(&f);
+    }
+}
+
+static LnvNode td_locked;
+static LnvPropId td_lock;
+
+static void td_lock_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_node_set_bool(self->f->ui, td_locked, td_lock, td_lock == LNV_PROP_READ_ONLY));
+}
+
+/* While the text is on its way its source is locked, say because the application is saving: nothing is taken out of it any more. */
+static void test_source_is_locked(void)
+{
+    static const LnvPropId props[] = { LNV_PROP_READ_ONLY, LNV_PROP_ENABLED };
+    size_t i, k;
+    for (i = 0u; i < 2u; ++i) {
+        for (k = 0u; k < 2u; ++k) {
+            TdUi f;
+            TdNode *from;
+            if (!td_open(&f, TD_FONT)) return;
+            from = k == 0u ? &f.a : &f.area;
+            td_set(from, "one [two] three");
+            td_set(&f.b, "x|y");
+            td_locked = from->node;
+            td_lock = props[i];
+            f.b.hook = td_lock_hook;
+            f.b.hook_in = LNV_UI_EVENT_CHANGE;
+            td_drag(from, 5u, &f.b, 1u);
+            TD_IS(from, "one [two] three");
+            TD_IS(&f.b, "x[two]y");
+            td_close(&f);
+        }
+    }
+}
+
 /* Longer text whose characters are of three bytes each, somewhere in the middle and at both ends. */
 static void test_long_selection(void)
 {
@@ -2674,6 +2759,8 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.max_length", test_max_length},
     {"ui.text_drag.changed_by_handlers", test_changed_by_handlers},
     {"ui.text_drag.long_selection", test_long_selection},
+    {"ui.text_drag.source_is_locked", test_source_is_locked},
+    {"ui.text_drag.other_text_in_drop", test_other_text_in_drop},
     {"ui.text_drag.more_handlers", test_more_handlers},
     {"ui.text_drag.limit_of_a_handler", test_limit_of_a_handler},
     {"ui.text_drag.who_takes_nothing", test_who_takes_nothing},

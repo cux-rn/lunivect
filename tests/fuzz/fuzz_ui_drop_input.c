@@ -245,7 +245,7 @@ static void fuzz_drop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     }
     if (n->when != which || f->depth >= 4u) return;
     f->depth++;
-    switch (n->what % 10u) {
+    switch (n->what % 11u) {
     case 0u: break;
     case 1u: fuzz_drop_destroy(f, n->which % FUZZ_DROP_NODES); break;
     case 2u: (void)lnv_ui_cancel_drag(ui); break;
@@ -255,6 +255,13 @@ static void fuzz_drop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     case 6u: ev->handled = true; break;
     case 7u: (void)lnv_node_set_bool(ui, n->node, LNV_PROP_ENABLED, false); break;
     case 8u: (void)lnv_node_set_string(ui, n->node, LNV_PROP_DROP_TYPES, ""); break;
+    case 9u: { /* the text that is dragged, or the one that it is dropped into */
+        const LnvNode text = f->records[f->slot[(n->which & 1u) != 0u ? 1u : 5u]].node;
+        if (!f->texts) break;
+        if ((n->which & 2u) != 0u) (void)lnv_node_set_bool(ui, text, LNV_PROP_READ_ONLY, (n->which & 4u) != 0u);
+        else (void)lnv_node_set_string(ui, text, LNV_PROP_TEXT, (n->which & 4u) != 0u ? "" : "ab \xE6\xBC\xA2");
+        break;
+    }
     default: lnv_ui_close_popup(ui, f->popup); break;
     }
     f->depth--;
