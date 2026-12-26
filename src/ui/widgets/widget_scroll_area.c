@@ -99,10 +99,11 @@ static double lnv_uiarea_scale_(const LnvUi *ui, LnvNode node)
     return scale > 0.0f ? (double)scale : 1.0;
 }
 
-/* A step of a pixel is not a whole number of DIP, and far from 0 not even exact: without this the errors would add up. */
+/* A step of a pixel is not a whole number of DIP, and far from 0 not even exact: without this the errors would add up. A whole
+ * pixel has to be the same number as that of lnv_uiscroll_whole_, or a motion would be taken back in each frame. */
 static double lnv_uiarea_settle_(double to, double lo, double hi, double scale)
 {
-    const double whole = floor(to * scale + 0.5) / scale;
+    const double px = 1.0 / scale, whole = floor(to / px + 0.5) * px;
     if (fabs(whole - to) * scale < LNV_UIAREA_SNAP_) to = whole;
     if ((hi - to) * scale < LNV_UIAREA_SNAP_) return hi;
     return (to - lo) * scale < LNV_UIAREA_SNAP_ ? lo : to;
