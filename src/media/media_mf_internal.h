@@ -69,6 +69,7 @@ typedef struct WinMfVidRt_ {
     int64_t                                   answer_ns; /* without an answer for so long, a request is taken for lost */
     int64_t                                   hurry_ns;  /* the same for one that a jump has made useless */
     int64_t                                   room_ns;   /* and then the pictures that are held may be in the way of the decoder */
+    int64_t                                   spare_ns;  /* and memory for copies that is not needed any more stays for so long */
     uint32_t                                  in_place;  /* so many pictures may stay in the memory of the decoder at most */
 } WinMfVidRt_;
 

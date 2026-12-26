@@ -583,6 +583,10 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
                                          struct ID3D11Texture2D *dst_nv12);
 #endif
 
+/* On the thread that decodes, now and then, also when there is nothing to decode: gives back the memory of pictures that were
+ * copied and are gone. To release such a picture cannot do that, because it would have to wait for the device. */
+void lnv_media_mf_video_tidy_(LnvMediaVideoDecoder *dec);
+
 #if defined(_WIN32)
 /* For the objects that Media Foundation has a reference to: the file, a piece of it that was read, and what the answers come
  * to. A thread of the system may let go of them some ms after the reader is released, when the decoder and the context with

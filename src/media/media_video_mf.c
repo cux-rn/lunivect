@@ -117,7 +117,8 @@ void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *use
 #define LNV_MFV_ROOM_NS  100000000LL /* so long without an answer: the pictures may be in the way */
 #define LNV_MFV_ROOMED_NS 20000000LL /* if it answers so soon when they are not, they were */
 #define LNV_MFV_LET_GO_NS 1000000000LL /* so long may releasing a reader take before the pictures give up their places */
-#define LNV_MFV_SPARES   4u
+#define LNV_MFV_SPARES   4u           /* so many textures of pictures that are gone wait for the next ones */
+#define LNV_MFV_SPARE_NS 1000000000LL /* and for so long after the last one that was needed */
 
 static HRESULT WINAPI mfv_device_reason_(ID3D11Device *device) { return ID3D11Device_GetDeviceRemovedReason(device); }
 
@@ -163,6 +164,7 @@ static bool win_mfv_open_(WinMfVidRt_ *rt)
     rt->p_texture = mfv_texture_;
     rt->p_places = mfv_places_;
     rt->room_ns = LNV_MFV_ROOM_NS;
+    rt->spare_ns = LNV_MFV_SPARE_NS;
     rt->in_place = LNV_MFV_IN_PLACE;
     return true;
 fail:
@@ -824,6 +826,7 @@ typedef struct MfvPlaces_ {
     LnvAtomicU32             refcount;
     const LnvAllocator      *alloc;
     PFN_V_Texture_           p_texture;
+    int64_t                  spare_ns;
     /* For what follows and for all of the surfaces: pictures are released on any thread. Nothing of the system is called with
      * it, only references are taken: a host may use the lock of the device around calls to us. */
     LnvMutex                 mtx;
@@ -834,7 +837,9 @@ typedef struct MfvPlaces_ {
     struct WinMfGpuSurface_ *spare;   /* what is left of pictures that are gone and had a texture of our own: by `next` */
     uint32_t                 spares;
     bool                     closed;  /* the decoder is gone */
-    ID3D11Texture2D         *unused;  /* made for a picture that was released meanwhile. Only for the thread that decodes */
+    /* Only for the thread that decodes: */
+    ID3D11Texture2D         *unused;   /* made for a picture that was released meanwhile */
+    int64_t                  moved_ns; /* when the last picture was moved */
 } MfvPlaces_;
 
 typedef struct WinMfGpuSurface_ {
@@ -846,7 +851,7 @@ typedef struct WinMfGpuSurface_ {
     bool                     own;
 } WinMfGpuSurface_;
 
-static MfvPlaces_ *mfv_places_create_(const LnvAllocator *alloc, PFN_V_Texture_ p_texture)
+static MfvPlaces_ *mfv_places_create_(const LnvAllocator *alloc, const WinMfVidRt_ *rt)
 {
     MfvPlaces_ *h = (MfvPlaces_ *)lnv_alloc(alloc, sizeof(*h), LNV_ALIGNOF(MfvPlaces_));
     if (h == NULL) return NULL;
@@ -856,7 +861,8 @@ static MfvPlaces_ *mfv_places_create_(const LnvAllocator *alloc, PFN_V_Texture_ 
         return NULL;
     }
     h->alloc = alloc;
-    h->p_texture = p_texture;
+    h->p_texture = rt->p_texture;
+    h->spare_ns = rt->spare_ns;
     lnv_atomic_store_u32(&h->refcount, 1u, LNV_ORDER_RELAXED);
     return h;
 }
@@ -885,10 +891,20 @@ static void mfv_places_trim_(MfvPlaces_ *h, uint32_t keep)
     while ((tex = mfv_places_take_spare_(h, keep)) != NULL) ID3D11Texture2D_Release(tex);
 }
 
+/* Gives back the memory that no picture needs, but not at once what the next one may need. On the thread that decodes. */
+static void mfv_places_tidy_(MfvPlaces_ *h)
+{
+    const bool busy = lnv_time_now_ns() - h->moved_ns < h->spare_ns;
+    if (!busy && h->unused != NULL) {
+        ID3D11Texture2D_Release(h->unused);
+        h->unused = NULL;
+    }
+    mfv_places_trim_(h, busy ? LNV_MFV_SPARES : 0u);
+}
+
 static void mfv_places_release_(MfvPlaces_ *h)
 {
     if (h == NULL || lnv_atomic_fetch_sub_u32(&h->refcount, 1u, LNV_ORDER_ACQ_REL) != 1u) return;
-    mfv_places_trim_(h, 0u);
     lnv_mutex_destroy(&h->mtx);
     lnv_free(h->alloc, h, sizeof(*h), LNV_ALIGNOF(MfvPlaces_));
 }
@@ -990,6 +1006,7 @@ static bool mfv_places_clear_(MfvPlaces_ *h, ID3D11Device *device, uint32_t stay
         if (own != NULL) {
             if (dctx == NULL) ID3D11Device_GetImmediateContext(device, &dctx);
             ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)own, 0u, 0u, 0u, 0u, (ID3D11Resource *)tex, sub, NULL);
+            h->moved_ns = lnv_time_now_ns();
         }
         lnv_mutex_lock(&h->mtx);
         for (at = h->first; at != NULL && at != s; at = at->next) {}
@@ -1011,7 +1028,7 @@ static bool mfv_places_clear_(MfvPlaces_ *h, ID3D11Device *device, uint32_t stay
         IMFSample_Release(sample);
     }
     if (dctx != NULL) ID3D11DeviceContext_Release(dctx);
-    mfv_places_trim_(h, LNV_MFV_SPARES);
+    mfv_places_tidy_(h);
     return ok;
 }
 
@@ -1651,7 +1668,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     }
                     f = (LnvMediaVideoFrame *)lnv_alloc(dec->alloc, sizeof(*f), LNV_ALIGNOF(LnvMediaVideoFrame));
                     surf = (WinMfGpuSurface_ *)lnv_alloc(dec->alloc, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
-                    if (im->places == NULL) im->places = mfv_places_create_(dec->alloc, im->rt.p_texture);
+                    if (im->places == NULL) im->places = mfv_places_create_(dec->alloc, &im->rt);
                     if (f == NULL || surf == NULL || im->places == NULL) {
                         if (f != NULL) lnv_free(dec->alloc, f, sizeof(*f), LNV_ALIGNOF(LnvMediaVideoFrame));
                         if (surf != NULL) lnv_free(dec->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
@@ -1920,6 +1937,13 @@ static const LnvMediaVideoDecoderVtbl_ K_LNV_MF_VID_VTBL_ = {
     win_mf_destroy_
 };
 
+void lnv_media_mf_video_tidy_(LnvMediaVideoDecoder *dec)
+{
+    if (dec->vtbl == &K_LNV_MF_VID_VTBL_ && ((WinMfVidImpl_ *)dec->impl)->places != NULL) {
+        mfv_places_tidy_(((WinMfVidImpl_ *)dec->impl)->places);
+    }
+}
+
 LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc)
 {
     WinMfVidImpl_ *im;
@@ -2029,5 +2053,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
     return lnv_context_fail(dec->ctx, LNV_ERR_UNSUPPORTED,
                             "media: platform video decoder for this OS is scheduled in T4-MED-04");
 }
+
+void lnv_media_mf_video_tidy_(LnvMediaVideoDecoder *dec) { (void)dec; }
 
 #endif /* LNV_MEDIA_HAS_PLATFORM && _WIN32 */
