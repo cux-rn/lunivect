@@ -439,6 +439,34 @@ static void test_media_video_win_mf_no_answer_at_all(void)
     film_close_(&m);
 }
 
+/* Where the system cannot jump, it goes on where it is. A reader that is new then goes there, too. */
+static void test_media_video_win_mf_jump_that_fails(void)
+{
+    static Film_ m;
+    LnvMediaVideoDecoder *dec;
+    uint32_t n;
+    LNV_REQUIRE(film_open_(&m));
+    fk_begin_(FK_MS(200));
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    for (n = 0u; n < 4u; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+    for (n = 0u; n < 2u; ++n) {
+        fk_set_(&g_fk_.calls, 0u);
+        g_fk_.fail_at = 2u; /* after the length */
+        fk_set_(&g_fk_.counting, 1u);
+        LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[25], LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_IO);
+        fk_set_(&g_fk_.counting, 0u);
+        if (n == 1u) fk_lose_(0u, 1u);
+        LNV_CHECK(fk_next_is_(&m, dec, 4u + 2u * n) && fk_next_is_(&m, dec, 5u + 2u * n));
+    }
+    LNV_CHECK(fk_get_(&g_fk_.opened) >= 2u);
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[25], LNV_MEDIA_SEEK_EXACT, NULL));
+    LNV_CHECK(fk_next_is_(&m, dec, 25u) && fk_next_is_(&m, dec, 26u));
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+    film_close_(&m);
+}
+
 /* A reader that says there is a request left is asked again; the system does so for some ms after an answer. */
 static void test_media_video_win_mf_refused_jump(void)
 {
@@ -528,7 +556,7 @@ static void test_media_video_win_mf_give_up(void)
     LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[5], LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_CANCELLED);
     fk_let_go_();
     g.left = UINT32_MAX;
-    LNV_CHECK(fk_next_is_(&m, dec, 23u)); /* it has not jumped */
+    LNV_CHECK(fk_next_is_(&m, dec, 0u)); /* the jump is still done, to the key frame before that */
     fk_lose_(1u, 1u);
     g.left = 5u;
     t = lnv_time_now_ns();
@@ -1024,6 +1052,7 @@ static void test_media_video_win_mf_apartments(void)
 LNV_TEST_SUITE(media_video_mf) = {
     {"media.video.win_mf_lost_request", test_media_video_win_mf_lost_request},
     {"media.video.win_mf_no_answer_at_all", test_media_video_win_mf_no_answer_at_all},
+    {"media.video.win_mf_jump_that_fails", test_media_video_win_mf_jump_that_fails},
     {"media.video.win_mf_refused_jump", test_media_video_win_mf_refused_jump},
     {"media.video.win_mf_give_up", test_media_video_win_mf_give_up},
     {"media.video.win_mf_player", test_media_video_win_mf_player},
