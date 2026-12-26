@@ -265,6 +265,79 @@ static void rp_draw(LnvCanvas *c, void *user)
     free(s);
 }
 
+typedef struct RpCells {
+    RpCase k;
+    int only;                  /* -1 = all of them */
+} RpCells;
+
+/* Twelve cells of 40 x 40, each with a drawing of its own that cannot leave it. */
+static void rp_draw_cells(LnvCanvas *c, void *user)
+{
+    const RpCells *k = (const RpCells *)user;
+    RpState *s = (RpState *)calloc(1u, sizeof(RpState));
+    int i, n;
+    if (s == NULL) return;
+    for (i = 0; i < 12; ++i) {
+        LnvMat3 m = lnv_mat3_mul(lnv_mat3_translate(40.0f * (float)(i % 4), 40.0f * (float)(i / 4)), lnv_mat3_scale(0.3f, 0.3f));
+        LnvCanvasLayer l = lnv_canvas_layer_default();
+        LnvInsets w = {4.0f, 0.0f, 9.0f, 6.0f};
+        uint32_t with;
+        if (k->only >= 0 && k->only != i) continue;
+        s->seed = k->k.seed * 12u + (uint32_t)i;
+        with = rp_next(s, 4u);
+        l.blend = rp_next(s, 36u);
+        l.opacity = 0.8f;
+        lnv_canvas_push_clip_rect(c, lnv_rect(40.0f * (float)(i % 4), 40.0f * (float)(i / 4), 40.0f, 40.0f));
+        lnv_canvas_push_transform(c, &m);
+        for (n = 0; n < 3; ++n) {
+            if (n == 1 && with == 1u) lnv_canvas_push_blend_layer(c, &l);
+            if (n == 1 && with == 2u) lnv_canvas_push_edge_fade(c, lnv_rect(2.0f, 2.0f, 36.0f, 36.0f), w);
+            rp_draw_one(c, s, &k->k);
+        }
+        if (with == 1u || with == 2u) lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+    }
+    free(s);
+}
+
+/* What is drawn does not depend on what else is drawn in the frame. */
+static void run_cells(LnvGpuBackend backend)
+{
+    static unsigned char apart[(size_t)SF_PITCH * SF_H];
+    uint32_t pixels[7 * 5], i;
+    RpCells k;
+    SfFx f;
+    int round, b;
+    memset(&k, 0, sizeof(k));
+    for (i = 0u; i < 35u; ++i) pixels[i] = 0x80408020u * (i + 1u) | (i % 3u == 0u ? 0xFF000000u : 0u);
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0u; i < 2u; ++i) {
+        LnvRender2DImageDesc d = lnv_render2d_image_desc_default();
+        d.width = 7u;
+        d.height = 5u;
+        d.pixels = pixels;
+        d.flags = i == 0u ? 0u : LNV_RENDER2D_IMAGE_DEDICATED;
+        LNV_CHECK_OK(lnv_render2d_image_create(f.r2d, &d, &k.k.image[i]));
+    }
+    for (round = 0; round < 12; ++round) {
+        char what[40];
+        memset(apart, 0, sizeof(apart));
+        k.k.seed = 31u * (uint32_t)round + 5u;
+        for (k.only = 0; k.only < 12; ++k.only) {
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), rp_draw_cells, &k));
+            sf_read(&f);
+            for (b = 0; b < (int)sizeof(apart); ++b) apart[b] = (unsigned char)(apart[b] + f.px[b]);
+        }
+        k.only = -1;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), rp_draw_cells, &k));
+        sf_read(&f);
+        snprintf(what, sizeof(what), "round %d, together and apart", round);
+        sf_expect_same(&f, apart, what);
+    }
+    sf_destroy(&f);
+}
+
 static void run_random(LnvGpuBackend backend)
 {
     static const LnvGpuFormat formats[2] = {LNV_GPU_FORMAT_RGBA8_UNORM, LNV_GPU_FORMAT_RGBA8_UNORM_SRGB};
@@ -313,7 +386,9 @@ static void run_random(LnvGpuBackend backend)
 
 #define DEFINE_RANDOM_SUITE(name, backend_enum)                                                      \
     static void rp_##name##_programs(void) { run_random(backend_enum); }                             \
+    static void rp_##name##_cells(void) { run_cells(backend_enum); }                                 \
     LNV_TEST_SUITE(render2d_random_##name) = {                                                       \
+        {"render2d." #name ".style_together", rp_##name##_cells},                                    \
         {"render2d." #name ".style_random", rp_##name##_programs},                                   \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_random_##name);

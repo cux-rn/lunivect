@@ -772,7 +772,8 @@ LnvR2dShaderRec_ *lnv_r2d_fx_shader_(LnvCanvas *c, LnvR2dFxShader_ which, bool f
 bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn, LnvR2dFxStyle_ *out);
 /* The paint as an LnvPaint, if the shaders that every program has can draw it, or NULL. */
 const LnvPaint *lnv_r2d_fx_plain_paint_(const LnvCanvasPaint *paint);
-/* Put the record into a table. Afterwards io_item->fx says which one, *out_index where. */
+/* Put the record into a table. Afterwards io_item->fx says which one, *out_index where. NULL: the table of the item begins with the
+ * record, for geometry that is kept and cannot say where it is. */
 bool lnv_r2d_fx_style_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const char *fn, LnvR2dDrawItem_ *io_item, uint32_t *out_index);
 /* Premultiplied, with the opacity. */
 void lnv_r2d_fx_color_(LnvColor8 col, float opacity, float out[4]);

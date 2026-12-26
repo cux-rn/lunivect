@@ -107,7 +107,8 @@ static void r2d_stk_pattern(R2dStk_ *k)
     k->style.rows += (n + 1u) / 2u;
 }
 
-/* Put the style into a table. `total`: length of the whole shape, like half_w in units of the instances. */
+/* Put the style into a table. `total`: length of the whole shape, like half_w in units of the instances. `out_index`: NULL for
+ * pieces with a buffer of their own, which may be kept for later frames. */
 static bool r2d_stk_style(R2dStk_ *k, double half_w, double total, LnvR2dDrawItem_ *item, uint32_t *out_index)
 {
     float (*row)[4] = k->style.row + LNV_R2D_FX_PAINT_ROWS;
@@ -579,9 +580,8 @@ static R2dStkEntry_ *r2d_stk_find(LnvR2dStrokeCache_ *cache, LnvRender2D *r, con
 static void r2d_stk_push_run(R2dStk_ *k, double half_w, uint64_t buffer, uint64_t offset, uint32_t count, double total, const float box[4])
 {
     LnvR2dDrawItem_ item;
-    uint32_t index = 0u;
     memset(&item, 0, sizeof(item));
-    if (!r2d_stk_style(k, half_w, total, &item, &index)) return;
+    if (!r2d_stk_style(k, half_w, total, &item, NULL)) return;
     item.draw_kind = LNV_R2D_DRAW_RUN;
     item.fx.inst_buf = buffer;
     item.fx.inst_off = offset;

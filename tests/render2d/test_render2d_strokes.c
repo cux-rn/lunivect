@@ -776,6 +776,71 @@ static void run_stroke_translucent(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+/* ---- Strokes of different styles in one frame ------------------------------------------------------- */
+
+/* Eight shapes that do not touch each other. `only`: -1 = all, else that one. */
+static void sk_draw_styles(LnvCanvas *c, void *user)
+{
+    static const float dashes[4][3] = {{7.0f, 4.0f, 0.0f}, {0.0f, 6.0f, 0.0f}, {9.0f, 3.0f, 2.0f}, {3.0f, 3.0f, 0.0f}};
+    static const LnvGradientStop stops[3] = {{0.0f, {240u, 70u, 90u, 255u}}, {0.5f, {250u, 200u, 60u, 255u}}, {1.0f, {50u, 130u, 240u, 200u}}};
+    const int *only = (const int *)user;
+    int i;
+    for (i = 0; i < 8; ++i) {
+        float x = 6.0f + 40.0f * (float)(i % 4), y = 8.0f + 58.0f * (float)(i / 4);
+        LnvVec2 pts[4];
+        LnvCanvasPaint p = lnv_canvas_paint_solid(lnv_color8((uint8_t)(i * 30), 90, (uint8_t)(255 - i * 30), 255));
+        LnvCanvasStroke s = lnv_canvas_stroke_default(1.5f + 0.5f * (float)i);
+        LnvCanvasShape shape;
+        if (*only >= 0 && *only != i) continue;
+        pts[0] = lnv_vec2(x, y);
+        pts[1] = lnv_vec2(x + 26.0f, y + 6.0f);
+        pts[2] = lnv_vec2(x + 2.0f, y + 24.0f);
+        pts[3] = lnv_vec2(x + 26.0f, y + 40.0f);
+        s.stroke.cap = (LnvStrokeCap)(i % 3);
+        s.stroke.join = (LnvStrokeJoin)((i + 1) % 3);
+        if (i % 4 != 2) {
+            s.dashes = dashes[i % 4];
+            s.dash_count = i % 4 == 2 ? 3u : 2u;
+            s.dash_offset = (float)i;
+        } else {
+            s.trim_start = 0.1f;
+            s.trim_end = 0.8f;
+        }
+        if (i % 2 == 1) {
+            p.paint.kind = i == 3 ? LNV_PAINT_CONIC_GRADIENT : LNV_PAINT_LINEAR_GRADIENT;
+            p.paint.stops = stops;
+            p.paint.stop_count = i == 5 ? 2u : 3u;
+            p.paint.p0 = lnv_vec2(x + 13.0f, y + 20.0f);
+            p.paint.p1 = lnv_vec2(x + 26.0f, y + 40.0f);
+        }
+        if (i < 2) shape = lnv_canvas_shape_rounded_rect(lnv_rect(x, y, 26.0f, 40.0f), lnv_corner_radii(7.0f * (float)i));
+        else if (i == 2) shape = lnv_canvas_shape_ellipse(lnv_rect(x, y, 26.0f, 40.0f));
+        else if (i == 3) shape = lnv_canvas_shape_arc(lnv_vec2(x + 13.0f, y + 20.0f), 13.0f, 0.5f, 4.0f);
+        else if (i == 4) shape = lnv_canvas_shape_line(pts[0], pts[3]);
+        else shape = lnv_canvas_shape_polyline(pts, 4u, i == 6);
+        lnv_canvas_stroke_shape(c, &shape, &s, &p);
+    }
+}
+
+static void run_stroke_styles(LnvGpuBackend backend)
+{
+    static unsigned char apart[(size_t)SF_PITCH * SF_H];
+    SfFx f;
+    int i, only;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    memset(apart, 0, sizeof(apart));
+    for (only = 0; only < 8; ++only) {
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), sk_draw_styles, &only));
+        sf_read(&f);
+        for (i = 0; i < (int)sizeof(apart); ++i) apart[i] = (unsigned char)(apart[i] + f.px[i]);
+    }
+    only = -1;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), sk_draw_styles, &only));
+    sf_read(&f);
+    sf_expect_same(&f, apart, "together and one by one");
+    sf_destroy(&f);
+}
+
 /* ---- Many lines, many dashes, long paths ---------------------------------------------------------- */
 
 typedef struct SkMany {
@@ -1076,6 +1141,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
     static void sk_##name##_plain(void) { run_stroke_plain(backend_enum); }                          \
     static void sk_##name##_transform(void) { run_stroke_transform(backend_enum); }                  \
     static void sk_##name##_translucent(void) { run_stroke_translucent(backend_enum); }              \
+    static void sk_##name##_styles(void) { run_stroke_styles(backend_enum); }  \
     static void sk_##name##_many(void) { run_stroke_many(backend_enum); }                            \
     static void sk_##name##_dense(void) { run_stroke_dense(backend_enum); }                          \
     static void sk_##name##_validation(void) { run_stroke_validation(backend_enum); }                \
@@ -1089,6 +1155,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
         {"render2d." #name ".style_stroke_plain", sk_##name##_plain},                                \
         {"render2d." #name ".style_stroke_transform", sk_##name##_transform},                        \
         {"render2d." #name ".style_stroke_translucent", sk_##name##_translucent},                    \
+        {"render2d." #name ".style_stroke_styles", sk_##name##_styles},                              \
         {"render2d." #name ".style_stroke_many", sk_##name##_many},                                  \
         {"render2d." #name ".style_stroke_dense", sk_##name##_dense},                                \
         {"render2d." #name ".style_stroke_validation", sk_##name##_validation},                      \

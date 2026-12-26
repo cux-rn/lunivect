@@ -105,7 +105,7 @@ static void bm_mix(int mode, const double b[3], const double s[3], double out[3]
 }
 
 /* What is over `under` when `src` lies on `dst` with `mode`; for the modes with colours `behind` is all that is to be seen there. */
-static BmColor bm_composite(int mode, BmColor dst, BmColor behind, BmColor src)
+static BmColor bm_composite(uint32_t mode, BmColor dst, BmColor behind, BmColor src)
 {
     static const int fa[10] = {1, 0, 3, 2, 0, 3, 0, 2, 3, 3}, fb[10] = {0, 1, 1, 0, 2, 0, 3, 3, 2, 3};   /* 0, 1, alpha, 1 - alpha */
     double as = src.c[3], ad = dst.c[3], a, b, cs[3], cb[3], m[3];
@@ -279,7 +279,8 @@ static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, doub
         dst.c[i] = bm_max(0.0, bm_min(dst.c[3], dst.c[i] * (1.0 + nudge_back)));
         src.c[i] = bm_max(0.0, bm_min(src.c[3], src.c[i] * (1.0 + nudge_layer)));
     }
-    if (k->bounds.w > 0.0f && (x < k->bounds.x || y < k->bounds.y || x >= k->bounds.x + k->bounds.w || y >= k->bounds.y + k->bounds.h)) cover = 0.0;
+    if (k->bounds.w > 0.0f && ((float)x < k->bounds.x || (float)y < k->bounds.y || (float)x >= k->bounds.x + k->bounds.w ||
+                               (float)y >= k->bounds.y + k->bounds.h)) cover = 0.0;
     if (k->clip) cover *= in->cover[(size_t)y * SF_PITCH + (size_t)x * 4u + 3u] / 255.0;
     if (k->mode == LNV_CANVAS_BLEND_ADD) {   /* the sum has its limit after the coverage */
         for (i = 0; i < 4; ++i) src.c[i] *= cover;

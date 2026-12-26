@@ -16,9 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SF_W 160
-#define SF_H 120
-#define SF_PITCH 768u     /* 160 * 4 rounded up to LNV_GPU_COPY_PITCH_ALIGNMENT (256) */
+#if !defined(SF_W)
+#  define SF_W 160
+#  define SF_H 120
+#  define SF_PITCH 768u     /* 160 * 4 rounded up to LNV_GPU_COPY_PITCH_ALIGNMENT (256) */
+#endif
 
 typedef struct SfFx {
     LnvTrackingAllocator tracker;
@@ -179,7 +181,7 @@ static void sf_read(SfFx *f)
 }
 
 /* The last read-back is the same picture as `want`, up to `tolerance` in each component. The bytes between the rows do not count. */
-static void sf_expect_near(const SfFx *f, const unsigned char *want, const char *what, int tolerance)
+static inline void sf_expect_near(const SfFx *f, const unsigned char *want, const char *what, int tolerance)
 {
     int x, y, n = 0, max = 0, at_x = 0, at_y = 0, shown = 0;
     for (y = 0; y < SF_H; ++y) {
@@ -215,8 +217,8 @@ static void sf_expect_near(const SfFx *f, const unsigned char *want, const char 
     if (n != 0) lnv_test_failf(__FILE__, __LINE__, "%s: %d components differ, up to %d at (%d, %d)", what, n, max, at_x, at_y);
 }
 
-static void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { sf_expect_near(f, want, what, 0); }
+static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { sf_expect_near(f, want, what, 0); }
 
-static const unsigned char *sf_at(const SfFx *f, int x, int y) { return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u; }
+static inline const unsigned char *sf_at(const SfFx *f, int x, int y) { return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u; }
 
 #endif
