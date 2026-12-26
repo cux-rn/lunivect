@@ -3941,6 +3941,35 @@ static void test_source_goes_while_it_is_put_in(void)
     }
 }
 
+/* The source has the same text when the drag is over, but something else is selected, or nothing: that is not what has been dragged, and it
+ * stays. */
+static void test_selected_elsewhere_when_it_is_over(void)
+{
+    int i;
+    for (i = 0; i < 4; ++i) {
+        TdUi f, g;
+        TdHost h;
+        TdNode *from;
+        LnvUiDragHost host = td_host(&h);
+        if (!td_open_with(&f, TD_FONT, &host) || !td_open(&g, TD_FONT)) return;
+        h.ui = f.ui;
+        from = i < 2 ? &f.a : &f.area;
+        td_set(from, "one [two ]three");
+        td_set(&g.b, "xy");
+        td_carry(from, 5u, lnv_vec2(500.0f, 20.0f));
+        (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(&g.b, 1u));
+        LNV_CHECK_EQ_U64(td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(&g.b, 1u)).action, LNV_DRAG_ACTION_MOVE);
+        td_key(&f, LNV_KEY_HOME, 0u);
+        if ((i & 1) != 0) td_key(&f, LNV_KEY_RIGHT, LNV_MOD_SHIFT);
+        td_finished(&f, &h, LNV_DRAG_ACTION_COPY);
+        TD_IS(from, (i & 1) != 0 ? "[o]ne two three" : "|one two three");
+        td_text_is(&g.b, "xtwo y", __LINE__);
+        LNV_CHECK(td_told(&f, from, "copy"));
+        td_close(&f);
+        td_close(&g);
+    }
+}
+
 /* A host that drops the same thing in two windows: only the last one counts. */
 static void test_dropped_twice(void)
 {
@@ -4500,6 +4529,7 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.windows_that_go", test_windows_that_go},
     {"ui.text_drag.source_goes_while_it_is_put_in", test_source_goes_while_it_is_put_in},
     {"ui.text_drag.dropped_twice", test_dropped_twice},
+    {"ui.text_drag.selected_elsewhere_when_it_is_over", test_selected_elsewhere_when_it_is_over},
     {"ui.text_drag.over_in_an_update", test_over_in_an_update},
     {"ui.text_drag.same_document_by_another_name", test_same_document_by_another_name},
     {"ui.text_drag.model_with_its_own_spelling", test_model_with_its_own_spelling},
