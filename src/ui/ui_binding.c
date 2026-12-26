@@ -1176,8 +1176,7 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     pe = lnv_uireg_prop_by_id_(ui, prop);
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_bind: property %u not applicable to node",
-                            (unsigned)prop);
+        return lnv_uiprop_not_here_(ui, n, prop, "lnv_node_bind");
     }
 
     /* ONE_TIME pulls once without subscribing. */

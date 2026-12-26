@@ -4,6 +4,7 @@
 - 日期：2026-12-15
 - 提出：Neon
 - 审查者：Claude（首席架构师）
+- 2026-12-26：反汇编控件和二进制查看器不进 1.0（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`），所以不引入 Capstone；真要做时这份选型仍然有效。
 - 关联任务 / ADR / RFC：`T5-ADR-01`、`T5-EXT-02`、`T5-VAL-01`、`RFC-0023`（PR #221/#255，`DisassemblyView` 与 `LnvDisasmProvider`）、`ADR-0007`（无全局状态）、`ADR-0016`（线程局部分配器钩子范式）、`docs/validation/01-reference-apps.md` §4、`docs/architecture/04-modules.md`、`docs/architecture/14-dependencies.md`、`docs/tasks/phase5-7-taskbook.md`（§2 第 5 项、§4.1）
 
 ---

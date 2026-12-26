@@ -1061,12 +1061,15 @@ endif()
 if(TARGET Lunivect::UI)
     add_executable(lnv_ui_tests
         ui/ui_main.c
+        ui/ui_derived.c
         ui/test_ui_core.c
         ui/test_ui_style.c
         ui/test_ui_anim.c
         ui/test_ui_read_only.c
         ui/test_ui_layout.c
         ui/test_ui_events.c
+        ui/test_ui_custom.c
+        ui/test_ui_area.c
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
         ui/test_ui_effects.c
@@ -1142,6 +1145,14 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.scroll PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.touch COMMAND lnv_ui_tests ui.touch.)
     set_tests_properties(ui.touch PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.custom COMMAND lnv_ui_tests ui.custom.)
+    set_tests_properties(ui.custom PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.area COMMAND lnv_ui_tests ui.area.)
+    set_tests_properties(ui.area PROPERTIES TIMEOUT 120 LABELS "unit")
+    # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
+    add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.widgets.basic. ui.widgets.controls.
+             ui.widgets.extended.)
+    set_tests_properties(ui.derived PROPERTIES TIMEOUT 300 LABELS "unit" ENVIRONMENT "LNV_TEST_DERIVED=1")
     add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)
     set_tests_properties(ui.invariants PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)
@@ -1467,6 +1478,7 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_widgets.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pro.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_workbench.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_custom.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_drag.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pickers.h")
     endif()

@@ -29,6 +29,7 @@ PREAMBLE = """\
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pickers.h"
 #include "lunivect/layout.h"

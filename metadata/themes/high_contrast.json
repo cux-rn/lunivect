@@ -351,6 +351,12 @@
       ]
     },
     {
+      "widget": "ScrollArea",
+      "setters": [
+        { "property": "smoothScroll", "value": true }
+      ]
+    },
+    {
       "widget": "PropertyGrid",
       "setters": [
         { "property": "smoothScroll", "value": true }

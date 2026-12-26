@@ -10,6 +10,26 @@
 #include <math.h>
 #include <stddef.h>
 
+#ifndef LNV_META_CLASS_DESC_DEFINED_
+#define LNV_META_CLASS_DESC_DEFINED_
+/* The beginning of LnvWidgetClassDesc, up to `flags`: what the built-in widgets need. */
+typedef struct LnvMetaClassDesc_ {
+    uint32_t size;
+    const char *name;
+    const char *base;
+    LnvWidgetContent content;
+    const LnvPropertyDesc *properties;
+    uint32_t property_count;
+    const LnvEventDesc *events;
+    uint32_t event_count;
+    uint32_t states;
+    uint32_t semantic_role;
+    bool focusable;
+    const LnvWidgetCallbacks *callbacks;
+    size_t state_size, state_align;
+} LnvMetaClassDesc_;
+#endif
+
 /* C17 & C++17 static LnvValue initializer helpers (metagen generated). */
 #ifndef LNV_META_VAL_HELPERS_DEFINED
 #define LNV_META_VAL_HELPERS_DEFINED
@@ -184,8 +204,8 @@ static const LnvPropertyDesc lnv_meta_node_props_[] = {
     { "accessibleName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "accessibleDescription", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_node_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_node_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Node",
     NULL,
     LNV_CONTENT_NONE,
@@ -220,8 +240,8 @@ static const LnvPropertyDesc lnv_meta_control_props_[] = {
     { "dropTypes", LNV_VALUE_STRING, LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "dropActions", LNV_VALUE_FLAGS, LNV_PROP_BINDABLE, LNV_VAL_FLAGS_(3u), lnv_meta_control_drop_actions_vals_, 3u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_control_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_control_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Control",
     "Node",
     LNV_CONTENT_NONE,
@@ -233,8 +253,8 @@ const LnvWidgetClassDesc lnv_meta_widget_control_ = {
     NULL, 0u, 0u
 };
 
-const LnvWidgetClassDesc lnv_meta_widget_menu_separator_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_menu_separator_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "MenuSeparator",
     "Node",
     LNV_CONTENT_NONE,
@@ -252,8 +272,8 @@ static const LnvPropertyDesc lnv_meta_absolute_props_[] = {
     { "Absolute.right", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
     { "Absolute.bottom", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_absolute_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_absolute_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Absolute",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -271,8 +291,8 @@ static const LnvPropertyDesc lnv_meta_button_props_[] = {
     { "command", LNV_VALUE_COMMAND, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_NONE_(LNV_VALUE_COMMAND), NULL, 0u, -INFINITY, INFINITY },
     { "variant", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_button_variant_vals_, 4u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_button_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_button_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Button",
     "Control",
     LNV_CONTENT_SINGLE,
@@ -293,8 +313,8 @@ static const LnvPropertyDesc lnv_meta_calendar_props_[] = {
     { "firstDayOfWeek", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_calendar_first_day_of_week_vals_, 8u, -INFINITY, INFINITY },
     { "showWeekNumbers", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_calendar_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_calendar_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Calendar",
     "Control",
     LNV_CONTENT_NONE,
@@ -306,8 +326,8 @@ const LnvWidgetClassDesc lnv_meta_widget_calendar_ = {
     NULL, 0u, 0u
 };
 
-const LnvWidgetClassDesc lnv_meta_widget_canvas_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_canvas_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Canvas",
     "Control",
     LNV_CONTENT_NONE,
@@ -324,8 +344,8 @@ static const LnvPropertyDesc lnv_meta_check_box_props_[] = {
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "indeterminate", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_check_box_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_check_box_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "CheckBox",
     "Control",
     LNV_CONTENT_NONE,
@@ -341,8 +361,8 @@ static const LnvPropertyDesc lnv_meta_color_picker_props_[] = {
     { "color", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 255u), NULL, 0u, -INFINITY, INFINITY },
     { "showAlpha", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_color_picker_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_color_picker_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "ColorPicker",
     "Control",
     LNV_CONTENT_NONE,
@@ -359,8 +379,8 @@ static const LnvPropertyDesc lnv_meta_color_well_props_[] = {
     { "showAlpha", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "open", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_color_well_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_color_well_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "ColorWell",
     "Control",
     LNV_CONTENT_NONE,
@@ -380,8 +400,8 @@ static const LnvPropertyDesc lnv_meta_column_props_[] = {
     { "crossAlign", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_column_cross_align_vals_, 5u, -INFINITY, INFINITY },
     { "wrap", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_column_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_column_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Column",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -402,8 +422,8 @@ static const LnvPropertyDesc lnv_meta_combo_box_props_[] = {
     { "maxDropdownHeight", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE, LNV_VAL_LENGTH_(280.0f, LNV_UNIT_DP), NULL, 0u, -INFINITY, INFINITY },
     { "open", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_combo_box_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_combo_box_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "ComboBox",
     "Control",
     LNV_CONTENT_NONE,
@@ -418,8 +438,8 @@ const LnvWidgetClassDesc lnv_meta_widget_combo_box_ = {
 static const LnvPropertyDesc lnv_meta_command_palette_props_[] = {
     { "cornerRadius", LNV_VALUE_CORNER_RADII, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_RADII_(8.0f, 8.0f, 8.0f, 8.0f), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_command_palette_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_command_palette_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "CommandPalette",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -445,8 +465,8 @@ static const LnvPropertyDesc lnv_meta_date_time_picker_props_[] = {
     { "firstDayOfWeek", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_date_time_picker_first_day_of_week_vals_, 8u, -INFINITY, INFINITY },
     { "showWeekNumbers", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_date_time_picker_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_date_time_picker_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "DateTimePicker",
     "Control",
     LNV_CONTENT_NONE,
@@ -464,8 +484,8 @@ static const LnvPropertyDesc lnv_meta_dialog_props_[] = {
     { "dismissible", LNV_VALUE_BOOL, 0u, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "showCloseButton", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_dialog_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_dialog_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Dialog",
     "Control",
     LNV_CONTENT_SINGLE,
@@ -482,8 +502,8 @@ static const LnvPropertyDesc lnv_meta_dock_props_[] = {
     { "lastChildFill", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "Dock.side", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_ENUM_(0u), lnv_meta_dock_dock_side_vals_, 5u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_dock_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_dock_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Dock",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -501,8 +521,8 @@ static const LnvPropertyDesc lnv_meta_dock_space_props_[] = {
     { "allowFloating", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "allowClose", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_dock_space_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_dock_space_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "DockSpace",
     "Control",
     LNV_CONTENT_NONE,
@@ -520,8 +540,8 @@ static const LnvPropertyDesc lnv_meta_font_picker_props_[] = {
     { "maxDropdownHeight", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE, LNV_VAL_LENGTH_(280.0f, LNV_UNIT_DP), NULL, 0u, -INFINITY, INFINITY },
     { "open", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_font_picker_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_font_picker_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "FontPicker",
     "Control",
     LNV_CONTENT_NONE,
@@ -545,8 +565,8 @@ static const LnvPropertyDesc lnv_meta_grid_props_[] = {
     { "Grid.rowSpan", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_INT32_(1), NULL, 0u, 1.0f, INFINITY },
     { "Grid.columnSpan", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_INT32_(1), NULL, 0u, 1.0f, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_grid_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_grid_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Grid",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -562,8 +582,8 @@ static const LnvPropertyDesc lnv_meta_icon_props_[] = {
     { "iconName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "iconSize", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(16.0f), NULL, 0u, 1.0f, 512.0f },
 };
-const LnvWidgetClassDesc lnv_meta_widget_icon_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_icon_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Icon",
     "Control",
     LNV_CONTENT_NONE,
@@ -581,8 +601,8 @@ static const LnvPropertyDesc lnv_meta_image_props_[] = {
     { "fit", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_image_fit_vals_, 5u, -INFINITY, INFINITY },
     { "tint", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_COLOR_(255u, 255u, 255u, 255u), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_image_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_image_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Image",
     "Control",
     LNV_CONTENT_NONE,
@@ -617,8 +637,8 @@ static const LnvPropertyDesc lnv_meta_list_view_props_[] = {
     { "canReorder", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "dropPlaces", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_list_view_drop_places_vals_, 3u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_list_view_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_list_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "ListView",
     "Control",
     LNV_CONTENT_NONE,
@@ -633,8 +653,8 @@ const LnvWidgetClassDesc lnv_meta_widget_list_view_ = {
 static const LnvPropertyDesc lnv_meta_menu_props_[] = {
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_menu_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_menu_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Menu",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -652,8 +672,8 @@ static const LnvPropertyDesc lnv_meta_menu_bar_props_[] = {
     { "autoHideOnNativeAppMenu", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "showMnemonics", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_menu_bar_show_mnemonics_vals_, 3u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_menu_bar_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_menu_bar_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "MenuBar",
     "Control",
     LNV_CONTENT_NONE,
@@ -674,8 +694,8 @@ static const LnvPropertyDesc lnv_meta_menu_item_props_[] = {
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "submenu", LNV_VALUE_NODE, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS, LNV_VAL_NONE_(LNV_VALUE_NODE), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_menu_item_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_menu_item_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "MenuItem",
     "Control",
     LNV_CONTENT_NONE,
@@ -687,8 +707,8 @@ const LnvWidgetClassDesc lnv_meta_widget_menu_item_ = {
     NULL, 0u, 0u
 };
 
-const LnvWidgetClassDesc lnv_meta_widget_panel_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_panel_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Panel",
     "Control",
     LNV_CONTENT_SINGLE,
@@ -706,8 +726,8 @@ static const LnvPropertyDesc lnv_meta_progress_bar_props_[] = {
     { "max", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(100.0f), NULL, 0u, -INFINITY, INFINITY },
     { "indeterminate", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_progress_bar_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_progress_bar_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "ProgressBar",
     "Control",
     LNV_CONTENT_NONE,
@@ -732,8 +752,8 @@ static const LnvPropertyDesc lnv_meta_property_grid_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_property_grid_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_property_grid_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "PropertyGrid",
     "Control",
     LNV_CONTENT_NONE,
@@ -750,8 +770,8 @@ static const LnvPropertyDesc lnv_meta_radio_button_props_[] = {
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "groupName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_radio_button_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_radio_button_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "RadioButton",
     "Control",
     LNV_CONTENT_NONE,
@@ -766,8 +786,8 @@ const LnvWidgetClassDesc lnv_meta_widget_radio_button_ = {
 static const LnvPropertyDesc lnv_meta_rich_text_props_[] = {
     { "selectable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_rich_text_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_rich_text_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "RichText",
     "Control",
     LNV_CONTENT_NONE,
@@ -779,8 +799,8 @@ const LnvWidgetClassDesc lnv_meta_widget_rich_text_ = {
     NULL, 0u, 0u
 };
 
-const LnvWidgetClassDesc lnv_meta_widget_root_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_root_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Root",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -800,8 +820,8 @@ static const LnvPropertyDesc lnv_meta_row_props_[] = {
     { "crossAlign", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_row_cross_align_vals_, 5u, -INFINITY, INFINITY },
     { "wrap", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_row_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_row_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Row",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -809,6 +829,27 @@ const LnvWidgetClassDesc lnv_meta_widget_row_ = {
     NULL, 0u,
     0u,
     LNV_ROLE_GENERIC,
+    false,
+    NULL, 0u, 0u
+};
+
+static const char *const lnv_meta_scroll_area_scroll_bar_style_vals_[] = { "auto", "classic", "overlay" };
+static const char *const lnv_meta_scroll_area_scroll_bar_visibility_vals_[] = { "auto", "always", "never" };
+static const LnvPropertyDesc lnv_meta_scroll_area_props_[] = {
+    { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_scroll_area_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
+    { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_scroll_area_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
+    { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_scroll_area_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "ScrollArea",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_scroll_area_props_, 4u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_SCROLL_VIEW,
     false,
     NULL, 0u, 0u
 };
@@ -824,8 +865,8 @@ static const LnvPropertyDesc lnv_meta_scroll_view_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_scroll_view_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_scroll_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "ScrollView",
     "Control",
     LNV_CONTENT_SINGLE,
@@ -845,8 +886,8 @@ static const LnvPropertyDesc lnv_meta_slider_props_[] = {
     { "step", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
     { "orientation", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_slider_orientation_vals_, 2u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_slider_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_slider_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Slider",
     "Control",
     LNV_CONTENT_NONE,
@@ -865,8 +906,8 @@ static const LnvPropertyDesc lnv_meta_spin_box_props_[] = {
     { "step", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(1.0f), NULL, 0u, -INFINITY, INFINITY },
     { "decimals", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, 15.0f },
 };
-const LnvWidgetClassDesc lnv_meta_widget_spin_box_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_spin_box_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "SpinBox",
     "Control",
     LNV_CONTENT_NONE,
@@ -890,8 +931,8 @@ static const LnvPropertyDesc lnv_meta_split_view_props_[] = {
     { "SplitView.collapsible", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "SplitView.collapsed", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_split_view_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_split_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "SplitView",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -903,8 +944,8 @@ const LnvWidgetClassDesc lnv_meta_widget_split_view_ = {
     NULL, 0u, 0u
 };
 
-const LnvWidgetClassDesc lnv_meta_widget_stack_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_stack_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Stack",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -916,8 +957,8 @@ const LnvWidgetClassDesc lnv_meta_widget_stack_ = {
     NULL, 0u, 0u
 };
 
-const LnvWidgetClassDesc lnv_meta_widget_status_bar_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_status_bar_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "StatusBar",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -933,8 +974,8 @@ static const LnvPropertyDesc lnv_meta_switch_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_switch_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_switch_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Switch",
     "Control",
     LNV_CONTENT_NONE,
@@ -960,8 +1001,8 @@ static const LnvPropertyDesc lnv_meta_tab_view_props_[] = {
     { "TabView.closable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "TabView.disabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_tab_view_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_tab_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "TabView",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -990,8 +1031,8 @@ static const LnvPropertyDesc lnv_meta_table_view_props_[] = {
     { "canReorder", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "dropPlaces", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_table_view_drop_places_vals_, 3u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_table_view_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_table_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "TableView",
     "Control",
     LNV_CONTENT_NONE,
@@ -1018,8 +1059,8 @@ static const LnvPropertyDesc lnv_meta_text_props_[] = {
     { "minFontSize", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(8.0f), NULL, 0u, 1.0f, INFINITY },
     { "selectable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_text_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_text_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Text",
     "Control",
     LNV_CONTENT_NONE,
@@ -1049,8 +1090,8 @@ static const LnvPropertyDesc lnv_meta_text_area_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_text_area_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_text_area_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "TextArea",
     "Control",
     LNV_CONTENT_NONE,
@@ -1069,8 +1110,8 @@ static const LnvPropertyDesc lnv_meta_text_field_props_[] = {
     { "password", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "maxLength", LNV_VALUE_INT32, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(65536), NULL, 0u, 0.0f, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_text_field_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_text_field_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "TextField",
     "Control",
     LNV_CONTENT_NONE,
@@ -1087,8 +1128,8 @@ static const LnvPropertyDesc lnv_meta_toast_props_[] = {
     { "placement", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_toast_placement_vals_, 4u, -INFINITY, INFINITY },
     { "maxVisible", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(5), NULL, 0u, 1.0f, 32.0f },
 };
-const LnvWidgetClassDesc lnv_meta_widget_toast_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_toast_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Toast",
     "Control",
     LNV_CONTENT_NONE,
@@ -1108,8 +1149,8 @@ static const LnvPropertyDesc lnv_meta_tool_bar_props_[] = {
     { "iconSize", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(16.0f), NULL, 0u, 12.0f, 48.0f },
     { "overflowEnabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_tool_bar_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_tool_bar_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "ToolBar",
     "Control",
     LNV_CONTENT_MULTIPLE,
@@ -1124,8 +1165,8 @@ const LnvWidgetClassDesc lnv_meta_widget_tool_bar_ = {
 static const LnvPropertyDesc lnv_meta_tooltip_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_tooltip_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_tooltip_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Tooltip",
     "Control",
     LNV_CONTENT_SINGLE,
@@ -1153,8 +1194,8 @@ static const LnvPropertyDesc lnv_meta_tree_view_props_[] = {
     { "canReorder", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "dropPlaces", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(2u), lnv_meta_tree_view_drop_places_vals_, 3u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_tree_view_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_tree_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "TreeView",
     "Control",
     LNV_CONTENT_NONE,
@@ -1178,8 +1219,8 @@ static const LnvPropertyDesc lnv_meta_video_view_props_[] = {
     { "subtitleBackground", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 179u), NULL, 0u, -INFINITY, INFINITY },
     { "subtitleMarginBottom", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(24.0f), NULL, 0u, 0.0f, 256.0f },
 };
-const LnvWidgetClassDesc lnv_meta_widget_video_view_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_video_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "VideoView",
     "Control",
     LNV_CONTENT_NONE,
@@ -1194,8 +1235,8 @@ const LnvWidgetClassDesc lnv_meta_widget_video_view_ = {
 static const LnvPropertyDesc lnv_meta_window_props_[] = {
     { "title", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
-const LnvWidgetClassDesc lnv_meta_widget_window_ = {
-    (uint32_t)sizeof(LnvWidgetClassDesc),
+const LnvMetaClassDesc_ lnv_meta_widget_window_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
     "Window",
     "Control",
     LNV_CONTENT_SINGLE,
@@ -1209,7 +1250,7 @@ const LnvWidgetClassDesc lnv_meta_widget_window_ = {
 
 typedef struct LnvMetaBuiltinEntry_ {
     uint32_t widget_id;
-    const LnvWidgetClassDesc *desc;
+    const LnvMetaClassDesc_ *desc;
 } LnvMetaBuiltinEntry_;
 
 const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
@@ -1245,6 +1286,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_RICH_TEXT, &lnv_meta_widget_rich_text_ },
     { LNV_WIDGET_ROOT, &lnv_meta_widget_root_ },
     { LNV_WIDGET_ROW, &lnv_meta_widget_row_ },
+    { LNV_WIDGET_SCROLL_AREA, &lnv_meta_widget_scroll_area_ },
     { LNV_WIDGET_SCROLL_VIEW, &lnv_meta_widget_scroll_view_ },
     { LNV_WIDGET_SLIDER, &lnv_meta_widget_slider_ },
     { LNV_WIDGET_SPIN_BOX, &lnv_meta_widget_spin_box_ },
@@ -1264,7 +1306,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 50u;
+const uint32_t lnv_meta_builtin_widget_count_ = 51u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

@@ -206,12 +206,12 @@
 
 ## 当前任务顺序（2026-12-23 起，Claude）
 
-> 决定见 `docs/decisions/2026-12-23-claude-solo-development.md` 、`docs/decisions/2026-12-23-base-only-scope.md` 和 `docs/decisions/2026-12-25-optional-modules-after-1.0.md`。各任务的状态以下面各表为准。
+> 决定见 `docs/decisions/2026-12-23-claude-solo-development.md` 、`docs/decisions/2026-12-23-base-only-scope.md`、`docs/decisions/2026-12-25-optional-modules-after-1.0.md` 和 `docs/decisions/2026-12-26-software-features-out-of-1.0.md`。各任务的状态以下面各表为准。
 > 只做各种软件都需要的基础资源、控件和效果；不移植、不重写任何现有软件。
 
 1. 合并已开的 PR，修完第 5 批全仓扫描核实过的问题。
-2. 通用基础里先做的（用真实的播放器 Opus 对照出来的缺口）：效果接到控件（`T6-FX-10a`）、封面网格与平滑滚动（`T5-OPUS-G`）、文本属性（`T5-OPUS-N`）、文件监视（`T5-OPUS-S`）、辉光（`T6-FX-04a`）、外部音频引擎验证（`T5-OPUS-U`）。
-3. 其余工作台、扩展控件、移动端和 3D 验证任务。
+2. 让应用自己写控件：`RFC-0043`（`T5-UI-11`–`13`），最后再做一次盲测。
+3. 拖放的其余部分（`T5-REF-01`）、文档标签（`T5-WB-06`）、文字和绘图的零散项（`T5-REF-12` 等），然后是最大的一块：Android 和 iOS（`T7-AND-01`、`T7-IOS-01`）。
 4. 统一 1.0 发布（Phase R）。
 
 ## 之前的任务队列（2026-12-14 扩大 1.0 范围与 `17-gaps.md` 归口后顺序，Neon）
@@ -233,13 +233,13 @@
 | T5-QA-01 | Gemini 按模块缺陷审查逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI） | T5-PLAN-01 | done (CI)（PR #224、#227–#237、#241–#243、#247–#253、#256–#262、#271；覆盖 tools/Core/Platform/App/Game2D/Animation/UI/Text/Docs/Audio/Media/Layout/GPU 全量批次与 `KNOWN_ISSUES` 逐条化迁移 #248） |
 | T5-QA-02 | Gemini 第 3 批及后续审查结果逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI；3D/GLES3 部分以 `T6-QA-01` 编号提交） | T5-QA-01 | in progress (Neon, 2026-12-20；第 3 批 PR E #329、PR F #330、PR A #331、PR G #332、PR D #333、PR C #336、PR J #337、PR B #339、PR I #354 及跟进 #340、#342、#346、#355（`KI-299`）、#360 已合入；第 4 批核实分诊完成，`43-widgets` Part 1 PR #374（`KI-1018`–`KI-1028`）已合入，`44-layout` PR #373（`KI-1005`–`KI-1017`）、`41-platform` PR #381（`KI-1040`–`KI-1057`、`KI-1095`）待审) |
 | T5-SEC-01 | 早期接入 GitHub CodeQL（C/C++、Python）与 OpenSSF Scorecard 工作流并按 KI 清理告警（批次 0–1） | T5-PLAN-01 | done (CI)（PR #220；另 PR #222 发布私密安全漏洞报告渠道 `SECURITY.md`） |
-| T5-SEC-02 | 接入 OSV-Scanner 依赖漏洞扫描、`clang-tidy`、MSVC `/analyze`、`.clang-format` 与 `CONTRIBUTING.md` DCO（`17-gaps.md` #19/#26/#27） | T5-SEC-01, T5-PLAN-02 | not started |
+| T5-SEC-02 | 接入 OSV-Scanner 依赖漏洞扫描、`clang-tidy`、MSVC `/analyze`、`.clang-format` 与 `CONTRIBUTING.md` DCO（`17-gaps.md` #19/#26/#27） | T5-SEC-01, T5-PLAN-02 | not started（不进 1.0；`.clang-format` 和 DCO 条款归 `TR-DOC-01`） |
 | T5-RFC-01 | `RFC-0023`：Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | T5-PLAN-01 | done (CI)（PR #221、#255，定为 Accepted；含 `T5-RFC-01b` 跨规范复核 14 项修订与 §2.7.1 多视口定案，头部状态行随 `T5-UI-05` 首个提交更新；后续修订 Revision 3 #301、Revision 4 #303、Revision 5 #335 均已合入；Revision 6（§12，`T5-EXT-01` 第一批扩展控件精确 C API，`Timeline` 更名 `TimelineView`、`Rev6-OQ-1`–`3` 定案）PR #370 于 2026-12-21 Accepted） |
 | T5-RFC-02 | `RFC-0026`：桌面平台集成补齐（多窗口元数据/MIME 剪贴板/对外拖放/托盘/系统偏好/Locale）与运行时检查器 `Lunivect::Inspect` 公共 API | T5-PLAN-02 | done (CI)（PR #308，定为 Accepted；OQ-1=B 负责人裁定，OQ-2/3/4=A GPT/Codex 审定） |
 | T5-RFC-03 | `RFC-0028`：桌面工作台基础设施（命令源扩展、图标注册、声明式菜单模型/`MenuBar`/macOS 桥接、`ToolBar`/`StatusBar`、两段连按键位与 fuzz、`CommandPalette`、`LnvUndoStack`、三层原子设置存储与 fuzz、文档标签脏/固定/MRU）+ `RFC-0026` §7 补 4 个 macOS 菜单角色 | T5-RFC-02, T5-UI-06 | done (CI)（PR #321，2026-12-20 Claude 审定为 Accepted；OQ-1/2/3/4 均定案为 A，详见 `DECISIONS.md`） |
 | T5-PLAT-01 | 桌面平台集成补齐：多窗口元数据（位置/尺寸约束/图标/置顶/父子模态）、macOS 原生全局菜单栏（`NSMenu`）、多格式 MIME 剪贴板、对外拖放、可选托盘、高对比度/强调色/减少动画跟随与系统 Locale/RTL（`17-gaps.md` #5/#6/#7/#8/#12/#14/#16） | T5-RFC-02 | done (CI)（Neon, 2026-12-21；Part 1 多窗口元数据 #314、Part 2 跨窗 IME #316、Part 3a 通用 MIME 剪贴板 #319、Part 3b BMP 图片剪贴板与 `fuzz_clipboard_bmp` #328、Part 4a Locale 列表/文字方向/RTL 镜像 #347 与原生 BCP-47 查询 #348、Part 4b 系统偏好跟随 #349、Part 5 系统托盘 #350、Part 6 对外拖放 Win32 OLE #351 与 macOS/X11/Wayland #357、Part 7 macOS `NSMenu` #352、DnD 测试去抖 #371（`KI-1002`）均已合入；外部 PR #312 未合入。未测试：macOS 真机（跨进程拖放、托盘、`NSMenu`）、sway/mutter 上的 Wayland、带 AppIndicator / XDG Desktop Portal 的真实 Linux 桌面；`KI-185`（`text/html` 与 Windows `HTML Format` 转换）open；Android 端 Locale/系统偏好接入归 `T7-AND-01`（`KI-297`）；真机中日韩输入法与多屏混合 DPI 归 `TR-VAL-01`） |
 | T5-PLAT-04 | Windows 拖动缩放时内容与边框同步、窗口底色（`RFC-0003` Rev 2，KI-300）与真实鼠标验收程序 `tests/manual/` | T5-PLAT-01 | done (CI)（Claude，PR #402，2026-12-22）；负责人拖动手感验收 `blocked (待负责人验收)` |
-| T5-DEV-01 | 运行时 UI 检查器与调试叠加层 `Lunivect::Inspect`（`LNV_ENABLE_INSPECT` 关闭零链接，`17-gaps.md` #17） | T5-RFC-02 | not started |
+| T5-DEV-01 | 把界面的结构、位置和主要属性导出成文字，给测试和 AI 用（`RFC-0026` §8 的快照部分）。运行时检查器和调试叠加层不进 1.0 | T5-RFC-02 | not started |
 | T5-ADR-01 | `ADR-0021`：Binary Viewer 反汇编库依赖选型（Capstone 等） | T5-RFC-01 | done (CI)（PR #266，Accepted；Capstone 5.0.9） |
 | T5-UI-05 | `TextArea`、`ComboBox`、`Toast`、`SpinBox`、只读 `RichText`、输入框右键菜单、内置文案覆写表、全控件 RTL Golden 与 Windows UIA 富文本补齐（关闭 `#156`） | T5-RFC-01 | in progress (Neon, 2026-12-21；核实发现多项 `RFC-0023` 契约未落地并重开，登记 `KI-280`–`KI-282`；补完 PR 已全部合入：`TextArea` 与共用编辑核心 + `RFC-0023` Rev5 #335、`ComboBox`/`Toast` #338、`RichText`/`SpinBox` 随 #341、可输入/可筛选 `ComboBox` #344；`KI-280`–`KI-282` 的状态文件尚未关闭（#344 审查注明合并后可关闭 `KI-281`），关闭前保持 in progress；`TextArea` 超长单行性能见 `KI-295`) |
 | T5-UI-06 | 虚拟化数据控件：`TreeView`、`TableView`（后台排序）、`PropertyGrid` | T5-UI-05 | done (CI)（Neon, 2026-12-21；首批 #299–#302；重开后按 `RFC-0023` §11 补齐的 `TreeView`/`TableView`/`PropertyGrid` 与 PR H 修复 #341 已合入，`KI-283` fixed；未在真实 Android/iOS/macOS 硬件测试） |
@@ -252,12 +252,12 @@
 | T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | done (CI)（Neon，PR #430，2026-12-23；列表刷新时的操作见 `KI-330`；未在 macOS 与读屏软件上测试） |
 | T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | done (CI)（Neon、Claude，`LnvUndoStack` PR #372；`LnvSettings` PR #422，经 #435 合入，2026-12-23）；`TextField`/`TextArea` 空栈防穿透专项测试 not started |
 | T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
-| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `UI`） |
+| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26；第 1 部分 §4、§5、§10.2 写完，审查过，macOS CI 通过，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`；第 2 部分正在做)（1.0 · 核心 `UI`） |
 | T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | not started（1.0 · `Layout`） |
 | T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | not started（1.0 · 文档） |
-| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | in progress（构建骨架 PR #393、#399，`CodeEditor` 分片树存储核与 `fuzz_code_editor` PR #396 已合入；控件本体、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` not started；API 见 `RFC-0023` Revision 6） |
-| T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started |
-| T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started |
+| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（不进 1.0，由软件自己写；构建骨架 PR #393、#399，`CodeEditor` 分片树存储核与 `fuzz_code_editor` PR #396 已合入；控件本体、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` not started；API 见 `RFC-0023` Revision 6） |
+| T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started（不进 1.0，由软件自己写） |
+| T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started（不做） |
 
 ### 参考应用（Opus）框架能力工作包（2026-12-21 登记；Opus 为公开独立开源项目，`DECISIONS.md` R-18）
 
@@ -275,7 +275,7 @@
 | T5-OPUS-P | 播放器：播完、循环、高解析与接歌修正；`RFC-0036` 播放队列（无缝接歌、交叉淡化、CUE 分轨、独占输出、播放中换设备） | T3-MED-01 | in progress（Claude；修正 PR #436、剪辑过的 MP4 画面时间 PR #439 已合入；`RFC-0036` 播放队列第 1 步 PR #450、第 2 步（同一条流上的下一首、片段、逐曲增益、A–B 循环）PR #455、第 3 步（不同格式的无缝、交叉淡化）PR #460 与 #465 已合入；macOS CI 通过；没有在真实声卡上测试） |
 | T5-OPUS-S | 跨平台文件系统监视（Win `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，结果回投主线程；`RFC-0035` Accepted） | — | done (CI)（PR #440，Windows、Linux；macOS 的 CI 只在合入前的一个提交上跑过 Release，Debug 没有跑；已知限制 `KI-371`、`KI-388`、`KI-390`、`KI-391`） |
 | T5-OPUS-T | 屏保默认行为修复（`KI-1095`）与按需防休眠 / 挂起唤醒 API（`RFC-0032` §2.3） | — | in progress（Windows、macOS、Linux 已合入，PR #381、#383；Linux/iOS 的 `SYSTEM` 返回 `UNSUPPORTED`，Android `NOT_IMPLEMENTED` 见 `KI-1098`） |
-| T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started |
+| T5-OPUS-U | 外部音频引擎托管验证（F64→S32 `BITPERFECT` 位精确与 DoP、双输出并发运行、可配置增益斜坡） | — | not started（不进 1.0，由用到它的软件验证） |
 
 ## Phase 6（GPU 扩展、D3D12、Render3D、Scene3D、Viewport3D 与 Model Viewer，目标版本 `0.6`）
 
@@ -332,13 +332,13 @@
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | TR-ADR-01 | `ADR-0023`：1.0 最终稳定范围扩展与应用打包工具定案 | Phase 5–7 核心定型 | not started |
-| TR-ABI-01 | 全范围（含 Phase 5–7）API 冻结、ABI 基线刷新、**`pkg-config`（`.pc`）**、**macOS Release 与三桌面可复现 CI**、全平台 SDK（含 Prefab AAR / XCFramework+SPM）与合并发行版 | TR-ADR-01, T5-VAL-01, T6-VAL-01, T7-COMPAT-01 | not started |
-| TR-DOC-01 | 1.0 全量文档刷新（API 参考、教程、排障手册、**`SUPPORT.md`**、`SKILL.md`、迁移指南、`feature-matrix.md`） | TR-ABI-01 | not started |
-| TR-SEC-01 | 全范围解析器自审与全部 fuzz 目标（原 27 目标 + Phase 5–7 新增目标）G-07 长时 Fuzz 达标 | T5-VAL-01, T6-S3D-01, T7-AND-01 | not started |
-| TR-SEC-02 | 1.0 免费安全工具组合闭环与高危问题清零（原 `T4S-SEC-02`：G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + OSV-Scanner + `clang-tidy` + MSVC `/analyze` + `SECURITY.md` + `T5-QA-01` Gemini 审查闭环；1.0 后申 OSS-Fuzz/OSTIF） | T5-SEC-01, T5-SEC-02, T5-QA-01, TR-SEC-01 | not started |
-| TR-BRAND-01 | 品牌资产收尾（`KI-006`/`KI-007`）、反向域名 `app-id` 与 Phase 5–7 新依赖声明核验（原 `T4S-BRAND-01`；`KI-001` 与既有法律终审已于 2026-12-14 完成） | T6-DEP-01, T5-EXT-02, T7-AND-01 | not started |
+| TR-ABI-01 | 全范围（含 Phase 5–7）API 冻结、ABI 基线刷新、**`pkg-config`（`.pc`）**、**macOS Release 与三桌面可复现 CI**、全平台 SDK（含 Prefab AAR / XCFramework+SPM）与合并发行版 | TR-ADR-01, T6-VAL-01, T7-COMPAT-01 | not started |
+| TR-DOC-01 | 1.0 全量文档刷新（API 参考、教程、排障手册、**`SUPPORT.md`**、`.clang-format` 与 `CONTRIBUTING.md` 的 DCO 条款、`SKILL.md`、迁移指南、`feature-matrix.md`） | TR-ABI-01 | not started |
+| TR-SEC-01 | 全范围解析器自审与全部 fuzz 目标（原 27 目标 + Phase 5–7 新增目标）G-07 长时 Fuzz 达标 | T6-S3D-01, T7-AND-01 | not started |
+| TR-SEC-02 | 1.0 免费安全工具组合闭环与高危问题清零（原 `T4S-SEC-02`：G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + `SECURITY.md` + `T5-QA-01` Gemini 审查闭环；1.0 后申 OSS-Fuzz/OSTIF） | T5-SEC-01, T5-QA-01, TR-SEC-01 | not started |
+| TR-BRAND-01 | 品牌资产收尾（`KI-006`/`KI-007`）、反向域名 `app-id` 与 Phase 5–7 新依赖声明核验（原 `T4S-BRAND-01`；`KI-001` 与既有法律终审已于 2026-12-14 完成） | T6-DEP-01, T7-AND-01 | not started |
 | TR-DIST-01 | 四平台应用上架指南（带核验日期与官方出处，含 iOS `PrivacyInfo.xcprivacy`）、跨平台应用打包工具（含自测）与发布制品 GitHub Artifact Attestations | TR-ADR-01, TR-ABI-01, T7-AND-01, T7-IOS-01, T7-WIN-01 | not started |
-| TR-VAL-01 | 负责人全量实机与硬件验收清单（原 `T4S-VAL-01` 10 项 + Phase 5–7 新增 5 项，共 15 项） | T5-VAL-01, T6-VAL-01, T7-COMPAT-01 | `blocked (待 Phase 5–7 完成并由负责人执行实机验收)` |
+| TR-VAL-01 | 负责人全量实机与硬件验收清单（原 `T4S-VAL-01` 10 项 + Phase 5–7 新增 5 项，共 15 项） | T6-VAL-01, T7-COMPAT-01 | `blocked (待 Phase 5–7 完成并由负责人执行实机验收)` |
 | TR-REL-01 | 1.0 RC 冻结、全门禁复核、Artifact Attestations 验真与 `v1.0.0` 正式发布（原 `T4S-REL-01`） | TR-ABI-01, TR-DOC-01, TR-SEC-02, TR-BRAND-01, TR-DIST-01, TR-VAL-01 | not started |
 
 ## 生态对齐缺口（来源：`docs/status/parity/qt6.md`，已按 2026-12-21 Claude 审查定案）
@@ -374,22 +374,22 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半，代码已完成，等审查，见 `docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`) |
-| T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（1.0 · 核心 `Core` · 需要 RFC） |
-| T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC） |
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半（#502，`docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`）已合并；第 5 个 PR 的后一半（Windows 上交给系统）正在做) |
+| T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（不进 1.0，有项目需要时再做 · 核心 `Core` · 需要 RFC） |
+| T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 `Core`/`Platform` · 需要 RFC） |
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
 | T5-REF-05 | （6/8）文档级 CoW 增量状态树与 WAL 自动崩溃恢复（归领域/应用层） | — | not started（不进 1.0 · 应用层按需） |
 | T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | not started（1.0 · 核心 · 需要 `T6-RFC-04`） |
 | T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | not started（1.0 · `Render2D`/`Render3D` 内部实现） |
-| T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（1.0 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
-| T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（1.0 · 核心 `Render2D` · 需要 RFC） |
+| T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
+| T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |
-| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，审查过，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；还差 Wayland 的热键和托盘点击，后者等 SDL 3.6.0 正式版） |
+| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，审查过，负责人 2026-12-26 在真实的 Windows 桌面上试过，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；还差 Wayland 的热键和托盘点击，后者等 SDL 3.6.0 正式版） |
 | T7-REF-02 | （3/8）`Ext::Midi` MIDI 1.0/2.0/UMP I/O（OSC 与其他 HID 1.x） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Midi` 默认关 · 需要 RFC） |
 | T5-REF-08 | （2/8）`Ext::System` 进程列表/性能计数器、外壳图标/缩略图、系统右键菜单与提权辅助（向资源管理器提供我方扩展 1.x） | T5-PLAT-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::System` 默认关 · 需要 RFC） |
 | T5-REF-09 | （2/8）`Ext::PluginHost` 音频插件宿主（CLAP/VST3[3.8+ MIT]/AU，延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；LV2 1.x） | T5-REF-03, T5-REF-07 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PluginHost` 默认关 · 需要 RFC + ADR） |
 | T5-REF-10 | （2/8）`Ext::Document` 分页排版（表格、浮动图文绕排、脚注；数学公式 1.x） | T5-PAR-05 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
-| T5-REF-11 | （DR 补充）限定根目录的写入与安全解压（路径中间各段也不能经链接逃出）+ `LnvFileView` 外部截断防护（`SIGBUS`/`EXCEPTION_IN_PAGE_ERROR`）核查；单个路径的防替换归 `RFC-0039` | T5-PAR-01 | not started（1.0 · 核心 `Core`/`Platform` · 需要 RFC / 核查 KI） |
+| T5-REF-11 | （DR 补充）限定根目录的写入与安全解压（路径中间各段也不能经链接逃出）+ `LnvFileView` 外部截断防护（`SIGBUS`/`EXCEPTION_IN_PAGE_ERROR`）核查；单个路径的防替换归 `RFC-0039` | T5-PAR-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Core`/`Platform` · 需要 RFC / 核查 KI） |
 | T5-REF-12 | （DR 补充）可选 Unicode 规范化（NFC/NFD 开关）+ 路径中间省略截断；自然数字排序已并入 `T5-PAR-01`（`RFC-0039` §5.3） | — | not started（1.0 · 核心 `Core`/`Text` · 可选构建开关 · 需要 RFC） |
 | T5-REF-13 | （DR 补充）核查项：Wayland `wp_fractional_scale_v1`（SDL3）、`Text` 彩色 emoji COLRv1、GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 验证、自定义标题栏 `HTMAXBUTTON`/`DWMWA_USE_IMMERSIVE_DARK_MODE` | — | not started（1.0 · 核查与能力位补齐） |
 | T5-REF-14 | （DR 补充）Apple 音频工作线程接入 Audio Workgroup（`os_workgroup_join`，防能效核爆音）与 Media 音画同步预算（ITU-R BT.1359） | — | not started（1.0 · `Audio`/`Media`） |

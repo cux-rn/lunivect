@@ -1063,7 +1063,7 @@ static const LnvUiCallbacksSem_ lnv_cb_color_picker_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_color_picker_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                         NULL, lnv_wclr_wants_escape_};
+                                                         NULL, lnv_wclr_wants_escape_, NULL};
 
 /* The plane follows a finger everywhere, the bars along their length. */
 static bool lnv_wclr_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)

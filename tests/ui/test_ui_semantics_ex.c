@@ -1566,15 +1566,20 @@ static void test_prE_set_value_old_string_password_live_and_popup(void)
 
     {
         static LnvWidgetCallbacks pwd_cb;
+        LnvPropertyDesc pwd_prop;
         memset(&pwd_cb, 0, sizeof(pwd_cb));
         pwd_cb.size = (uint32_t)sizeof(LnvWidgetCallbacks);
         pwd_cb.semantic_info = prE_pwd_sem_info_cb_;
         memset(&pcd, 0, sizeof(pcd));
         pcd.size = (uint32_t)sizeof(pcd);
         pcd.name = "PrECustomPwdWidget";
-        pcd.base = "TextField";
         pcd.semantic_role = LNV_ROLE_TEXT_FIELD;
         pcd.callbacks = &pwd_cb;
+        memset(&pwd_prop, 0, sizeof(pwd_prop));
+        pwd_prop.name = "text";
+        pwd_prop.type = LNV_VALUE_STRING;
+        pcd.properties = &pwd_prop;
+        pcd.property_count = 1u;
         LNV_REQUIRE(lnv_ui_register_widget(ui, &pcd, &pwd_cid) == LNV_OK);
     }
     LNV_REQUIRE(lnv_node_create(ui, pwd_cid, &custom_pw) == LNV_OK);
@@ -1766,6 +1771,7 @@ static void test_prI_readonly_text_area_live_utf8_password_oom(void)
         sl_cd.base = "Slider";
         sl_cd.semantic_role = LNV_ROLE_SLIDER;
         sl_cd.callbacks = &ro_sl_cb;
+        sl_cd.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
         LNV_REQUIRE(lnv_ui_register_widget(ui, &sl_cd, &sl_cid) == LNV_OK);
         LNV_REQUIRE(lnv_node_create(ui, sl_cid, &sl) == LNV_OK);
     }
@@ -1781,6 +1787,7 @@ static void test_prI_readonly_text_area_live_utf8_password_oom(void)
 
     {
         static LnvWidgetCallbacks pw_cb;
+        LnvPropertyDesc pw_prop;
         LnvWidgetClassDesc pw_cd;
         LnvWidgetClassId pw_cid = 0u;
         memset(&pw_cb, 0, sizeof(pw_cb));
@@ -1789,9 +1796,13 @@ static void test_prI_readonly_text_area_live_utf8_password_oom(void)
         memset(&pw_cd, 0, sizeof(pw_cd));
         pw_cd.size = (uint32_t)sizeof(pw_cd);
         pw_cd.name = "PrIPwdWithVal";
-        pw_cd.base = "TextField";
         pw_cd.semantic_role = LNV_ROLE_TEXT_FIELD;
         pw_cd.callbacks = &pw_cb;
+        memset(&pw_prop, 0, sizeof(pw_prop));
+        pw_prop.name = "password";
+        pw_prop.type = LNV_VALUE_BOOL;
+        pw_cd.properties = &pw_prop;
+        pw_cd.property_count = 1u;
         LNV_REQUIRE(lnv_ui_register_widget(ui, &pw_cd, &pw_cid) == LNV_OK);
         LNV_REQUIRE(lnv_node_create(ui, pw_cid, &pw) == LNV_OK);
     }
@@ -2194,6 +2205,7 @@ static void test_reentry_semantics_sets_strings(void)
         wc.base = "Text";
         wc.semantic_role = roles[field ? 1 : 0];
         wc.callbacks = &cbs;
+        wc.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
         LNV_REQUIRE(lnv_ui_register_widget(ui, &wc, &cid) == LNV_OK);
         LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
         LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), w));

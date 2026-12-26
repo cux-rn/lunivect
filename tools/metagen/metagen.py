@@ -1287,6 +1287,30 @@ static inline LnvFilterOp lnv_mflt_bloom_(float ra, float in, float th, float kn
 """
 
 
+# As in src/ui/ui_internal.h, which checks it against LnvWidgetClassDesc.
+META_CLASS_DESC = """\
+#ifndef LNV_META_CLASS_DESC_DEFINED_
+#define LNV_META_CLASS_DESC_DEFINED_
+/* The beginning of LnvWidgetClassDesc, up to `flags`: what the built-in widgets need. */
+typedef struct LnvMetaClassDesc_ {
+    uint32_t size;
+    const char *name;
+    const char *base;
+    LnvWidgetContent content;
+    const LnvPropertyDesc *properties;
+    uint32_t property_count;
+    const LnvEventDesc *events;
+    uint32_t event_count;
+    uint32_t states;
+    uint32_t semantic_role;
+    bool focusable;
+    const LnvWidgetCallbacks *callbacks;
+    size_t state_size, state_align;
+} LnvMetaClassDesc_;
+#endif
+"""
+
+
 # ==== Generators ================================================================================
 
 WIDGET_REG_GROUPS = {
@@ -1400,7 +1424,7 @@ def gen_ui_widgets_h(model):
     ]
     for wname in model["ordered_widgets"]:
         w = model["widgets"][wname]
-        if w.get("abstract", False) or wname == "Root":
+        if wname in ("Node", "Control", "Root"):   # there from the start
             continue
         lines += [
             "/**",
@@ -1431,6 +1455,7 @@ def gen_widget_tables_c(model):
         "#include <math.h>",
         "#include <stddef.h>",
         "",
+        META_CLASS_DESC,
         VALUE_HELPER_MACROS,
     ]
     for wname in model["ordered_widgets"]:
@@ -1490,8 +1515,8 @@ def gen_widget_tables_c(model):
         base_expr = c_str(w["_base"]) if w["_base"] is not None else "NULL"
         props_ptr = f"lnv_meta_{sn}_props_" if w["properties"] else "NULL"
         lines += [
-            f"const LnvWidgetClassDesc lnv_meta_widget_{sn}_ = {{",
-            "    (uint32_t)sizeof(LnvWidgetClassDesc),",
+            f"const LnvMetaClassDesc_ lnv_meta_widget_{sn}_ = {{",
+            "    (uint32_t)sizeof(LnvMetaClassDesc_),",
             f"    {c_str(wname)},",
             f"    {base_expr},",
             f"    {CONTENT_C[w['content']]},",
@@ -1508,7 +1533,7 @@ def gen_widget_tables_c(model):
     lines += [
         "typedef struct LnvMetaBuiltinEntry_ {",
         "    uint32_t widget_id;",
-        "    const LnvWidgetClassDesc *desc;",
+        "    const LnvMetaClassDesc_ *desc;",
         "} LnvMetaBuiltinEntry_;",
         "",
         "const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {",

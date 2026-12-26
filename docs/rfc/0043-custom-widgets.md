@@ -7,6 +7,17 @@
 
 目标：应用能自己做出十六进制、反汇编、终端、时间轴、节点图这类控件，只写它们特有的部分，其余用库里现成的。
 
+**PR 1 实现时定**（2026-12-26；正文已照此改）：
+
+- 写了 `LNV_WIDGET_CLASS_EXTENDS_BASE` 就一律接在父类后面，不看父类有没有状态（§5.3）。
+- 再开放 `Button`、`Slider`、`Text`。`TextField`、`TextArea` 仍不开放（§5.3）。
+- 没有任何代码的子类（`callbacks` 是 NULL 或全空，`state_size` 是 0）不写标志也接在后面，父类要是开放的（§5.3）。
+- 父类是 `ScrollArea` 或接着它的类时，不写标志也一律接在后面（§5.3）。
+- `touch_drag` 对每个自定义类都有效，不只是没有内部 `touch_part` 的（§4.6 第 9 条）。
+- `lnv_uiscroll_add_` 和 `_hold_` 仍收 `float`：滚轮和手指一次走的量很小，只有位置和目标要 `double`（§4.6 第 3 条）。
+- 滚轮横着走（`LNV_SCROLL_WHEEL_SIDEWAYS`）只管鼠标滚轮；触控板的两个方向照原样（§4.5）。
+- 停在末尾和正往末尾去的，内容变长时离末尾的距离不变，否则动作永远追不上不断变长的内容（§4.5）。
+
 依据是一次盲测：一个没看过源码的 AI 只凭文档写了一个十六进制控件 `HexView`（1418 行）。做出来了，但约 500 行在重做库里已有的东西，`.lnvl` 用不了，还要写 5 个探针程序才弄清行为。下文叫它“盲测”；报告不在仓库里，用到的内容都写在本文里。
 
 文件和行号都以提交 `238ec3629` 为准。写“盲测实测”的是那次测的，我没有重跑；写“读代码得出”的没有运行。没有核实的汇总在 §16.3。接口声明和 §11 的代码用 clang 21 按 C17 查过语法，声明另按 C++17 查过；没有实现，也没有运行。
@@ -213,7 +224,7 @@ LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
  * the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
  * stays, so the second answer is final.
  * @param out_view  receives LnvScrollState.view; may be NULL.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, or a negative size),
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, a negative size, unknown flags),
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
  *         then, and nothing has changed.
  * @ownership Copies `content`.
@@ -232,8 +243,8 @@ LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const Lnv
 LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);
 
 /**
- * Scroll to a position, limited to what there is. A NaN leaves that axis alone. Raises onScroll if something has moved.
- * Before the first layout the position is kept and taken with the first lnv_scroll_area_set_content.
+ * Scroll to a position, limited to what there is: INFINITY is the end. A NaN leaves that axis alone. Raises onScroll if something
+ * has moved. Before the first layout the position is kept and taken with the first lnv_scroll_area_set_content.
  * @param animate  go there smoothly; at once with reduced motion.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if an onScroll handler has destroyed `node`),
  *         LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD.
@@ -245,7 +256,8 @@ LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, d
 
 /**
  * Scroll as little as needed to show a rectangle of the content, clear of contentInsets. If it is larger than the view,
- * its beginning is shown. `x` or `y` NaN: leave that axis alone.
+ * its beginning is shown. `x` or `y` NaN: leave that axis alone. What is beyond the end that the last
+ * lnv_scroll_area_set_content gave cannot be shown: when the content has grown, call that first.
  * @param align  LNV_LIST_SCROLL_NEAREST, or where to put it: _START, _CENTER, _END.
  * @return As lnv_scroll_area_scroll_to.
  * @ownership Borrows `ui`.
@@ -256,12 +268,14 @@ LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, doub
                                          LnvListScrollAlign align, bool animate);
 
 /**
- * For selecting with the pointer: while it is outside of the view the content moves after it, the faster the further out.
+ * For selecting with the pointer: while it is outside of the view, or over contentInsets, the content moves after it, the faster
+ * the further out.
  * Call this in `event` for each POINTER_MOVE of the selection, with the pointer captured. After each step the class gets
  * LNV_UI_EVENT_SCROLL, and can select up to the pointer again. Ends by itself when the pointer is back inside, released or
  * cancelled.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: not a pointer event), LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION,
- *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: `event` is not of the pointer, or its `current` is not `node`),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (also: `node` has not captured the pointer), LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies what it needs of `event`.
  * @thread owner-thread
  * @stability experimental
@@ -289,6 +303,8 @@ LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const 
 1. 控件的 `event` 先收到。返回 `true` 就到此为止，所以 Ctrl+滚轮缩放由控件自己接。返回 `false` 才由核心滚动。
 2. 只有横向能滚时，竖着的滚轮也横着走，和横向的 `ListView` 一样（`widget_list_view.c:2205-2208`）。
 3. 已经到头时不处理，外面的滚动控件接着滚。
+4. `LNV_SCROLL_WHEEL_SIDEWAYS` 只把鼠标滚轮转成横向，按 Shift 时上下走。触控板（`LNV_WHEEL_PRECISE`）两个方向照手指走。
+5. 里面有 `ScrollView` 子节点时它先滚。它没有 `event`，由 `ScrollArea` 替它问。
 
 **键盘**：核心不处理。带光标的控件自己移动光标，再调 `reveal`。`ScrollView` 现在也不处理按键（`ui_layout.c` 里没有按键）。
 
@@ -311,6 +327,8 @@ LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const 
 2. 终端：行的坐标用“从开始到现在的第几行 × 行高”。丢掉最旧的 1000 行，就把 `y` 加上 1000 行。画面不动，正在进行的滚动也不断。
 3. 上面的内容量出来比估计的高：把 `y` 减掉同样多，下面的一切都不用动。
 
+**粘在末尾**（`LNV_SCROLL_STICK_*`）：内容或视口变化之前停在末尾的，或者有一个动作正往末尾去的，变化之后离末尾的距离不变。动作的目标跟着末尾走的话，每帧都有新输出时永远差一截（弹簧追不上匀速后退的目标）。
+
 **冻结的部分**：`area` 之外的由控件自己在 `draw` 里画，横向的表头用 `state.x` 对齐。子节点一律裁剪到 `view`；冻结区里要放子节点时，做成旁边的另一个控件。滚轮和手指在整个节点上都有效，包括冻结的部分。
 
 **精度**：核心里位置、范围、移动量全用 `double`。1e12 DIP 时 `double` 的间隔是 1.2e-4 DIP，1e13 时是 0.002。控件要守一条：先用 `double` 减掉 `state.x`、`state.y`，再转成 `float` 去画。头注释里的公式就是这样写的。
@@ -319,15 +337,16 @@ LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const 
 
 ### 4.6 实现要点
 
-1. 状态记录（起点、大小、位置、`area`、`view`、条的显示、没用上的目标、跟随指针）约 200 字节，就是 `ScrollArea` 这个类的状态，按 §5 放在派生类的状态前面。`LnvUiNode_` 不变大，不另外分配。
+1. 状态记录（起点、大小、位置、`area`、`view`、条的显示、没用上的目标、跟随指针）248 字节（x64），就是 `ScrollArea` 这个类的状态，按 §5 放在派生类的状态前面。`LnvUiNode_` 不变大，不另外分配。
 2. 一张 `LnvUiClassHooks_`：`clips_children`、`child_area`、`scroll_range`、`scroll_by`、`scroll_bars`。其余用现成的。
-3. 内部移动量改成 `double[2]`：`scroll_by`、`lnv_uiscroll_add_`、`_to_`、`_hold_`、`lnv_uisb_move_`。不是公共接口。七个内置控件跟着改签名，位置本来就是 `float` 的（`ScrollView`、`PropertyGrid`）在自己里面转。
+3. 内部移动量改成 `double[2]`：`scroll_by`、`lnv_uisb_move_`。不是公共接口。七个内置控件跟着改签名，在自己里面照旧转成 `float`。`lnv_uiscroll_add_`、`_hold_` 仍收 `float`：滚轮和手指一次走的量很小。动画滚到远处时目标是 `double`，由控件在 `scroll_range` 里给（`has_goal`）。
 4. `scroll_by` 之后标 `ARRANGE | RENDER`，和 `ListView` 一样，这样子节点的位置跟着更新。只画图的控件多花一次很短的 `arrange`。
-5. 读屏：查询控件自己的信息以后，如果类有 `scroll_range` 而控件没有填滚动百分比，核心填上，并加 `LNV_SEM_ACTION_SCROLL`；动作也由核心做。类有虚拟子节点时，滚动**停下来**以后发一次 `STRUCTURE_CHANGED`，不是每帧一次。
+5. 读屏：查询控件自己的信息以后，如果类是 `ScrollArea` 或接着它，而控件没有填滚动百分比，核心填上，并加 `LNV_SEM_ACTION_SCROLL`；动作也由核心做。类有虚拟子节点时，滚动**停下来**以后发一次 `STRUCTURE_CHANGED`，不是每帧一次。
 6. `lnv_node_scroll_into_view` 和输入法避让把 `ScrollArea` 也算作能滚动的祖先。现在只认 `ScrollView`（`ui_layout.c:2458`、`:2556`）。
-7. 跟随指针复用拖放边缘滚动的写法（离边缘越远越快，每帧一步，走整数像素）。用核心自己的定时器，应用的 `event` 看不到它。
+7. 跟随指针复用拖放边缘滚动的写法（离边缘越远越快，每帧一步，走整数像素）。它是 `ui_scroll.c` 里的一个动作，不用定时器，应用的 `event` 只看到 `SCROLL`。每秒走 60 DIP，每远 1 DIP 再加 24，最多 2400；减少动态效果时也走。
 8. 按下先等：`ui_touch.c:321` 现在按编号认 `TextArea`，改成也认从 `ScrollArea` 派生的类。
-9. `touch_drag` 接到 `lnv_uitouch_part_`（`ui_touch.c:108`）：没有内部 `touch_part` 而有这个回调的类，方向由它给。
+9. `touch_drag` 接到 `lnv_uitouch_part_`（`ui_touch.c:108`）：有这个回调的类先问它，返回 0 时再看内部的 `touch_part`。接着 `Slider`、`TableView` 的类也能用。
+10. `LnvUiClassHooks_` 末尾加一个指针 `area`，指向只有 `ScrollArea` 有的四个函数：停下来了、滚到子节点、读屏的百分比、读屏的滚动动作。别的控件每张表只多 8 字节。
 
 ### 4.7 不做
 
@@ -378,18 +397,27 @@ LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const 
 
 | 父类（或更上面的）有状态 | 标志 | 父类有的回调全填了 | 结果 |
 |---|---|---|---|
-| 没有 | 不论 | 不论 | 和现在一样 |
-| 有 | 写了 | 不论 | 接在后面。父类没有开放：`LNV_ERR_INVALID_ARGUMENT` |
+| 不论 | 写了 | 不论 | 接在后面。父类有状态而没有开放：`LNV_ERR_INVALID_ARGUMENT` |
+| 有，是 `ScrollArea` 或接着它的类 | 没写 | 不论 | 接在后面 |
+| 没有 | 没写 | 不论 | 和现在一样 |
 | 有 | 没写 | 是 | 和现在一样：自己的状态、自己的回调，不继承函数表 |
+| 有 | 没写 | 子类没有任何代码 | 接在后面。父类没有开放：`LNV_ERR_INVALID_ARGUMENT` |
 | 有 | 没写 | 否 | `LNV_ERR_INVALID_ARGUMENT` |
+
+- **写了标志就接**，不看父类有没有状态：写的人要的就是这个意思，结果不该随父类的内部变化。
+- **`ScrollArea` 不用写标志**：离开了接续它没有用，没有第二种意思，也没有老程序。让人写一个只有一种正确值的标志，只会多一次失败。写了也照样接受。
+- **没有任何代码的子类不用写标志**：`callbacks` 是 NULL 或全空，`state_size` 是 0。只改默认值、加属性是最自然的写法，这里也没有第二种意思。
 
 错误文字：
 
 ```text
 lnv_ui_register_widget: 'HexList' is based on 'ListView', which has a state of its own. Set LNV_WIDGET_CLASS_EXTENDS_BASE in
 `flags`, or fill in the callbacks that would get the wrong state: draw, event, semantic_info
-lnv_ui_register_widget: 'MyField' cannot extend 'TextField'. Put a TextField inside with lnv_widget_append_internal
+lnv_ui_register_widget: 'MyField': cannot extend 'TextField'. Of the built-in classes with a state only Button, ListView,
+ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a TextField inside of the widget instead
 ```
+
+能选的类列在错误文字里，写错的人一看就知道。
 
 **接在后面时的行为**
 
@@ -407,9 +435,9 @@ lnv_ui_register_widget: 'MyField' cannot extend 'TextField'. Put a TextField ins
 - `lnv_node_widget_state` 放宽：`expected_class` 是节点的类，或者它一路接下来的某个父类，返回那个类自己的一段。现在只认完全相同（`ui_tree.c:1702`）。返回内置类的状态仍然不行。
 - 应用自己的类之间也能接。
 
-**1.0 开放哪些内置类**：`ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`。后面五个合计 16 处判断，KI-329 正好说的是它们，测试也已经有架子（`ui.scroll.derived_class`、`ui.reorder.derived_classes`）。`TextField`、`TextArea` 不开放：判断太散，而且想改它们的多半是要一个自己的编辑器，那要用 `Lunivect::Ext`。
+**1.0 开放哪些内置类**：`ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`，以及 `Button`、`Slider`、`Text`。没有状态的内置类写了标志都能接。中间五个合计 16 处判断，KI-329 正好说的是它们，测试也已经有架子（`ui.scroll.derived_class`、`ui.reorder.derived_classes`）。后三个有状态但很简单，“自己的按钮”是最常见的派生。`TextField`、`TextArea` 不开放：判断太散，而且想改它们的多半是要一个自己的编辑器，那要用 `Lunivect::Ext`。
 
-**同时修**：`lnv_list_view_*`、`lnv_video_view_*` 等取状态时改用一个函数，它只在状态真的是这个类的时候给指针，否则返回 `LNV_ERR_INVALID_ARGUMENT`（§2.2）。
+**同时修**：`lnv_list_view_*`、`lnv_video_view_*` 等取状态时改用一个函数，它只在状态真的是这个类的时候给指针，否则返回 `LNV_ERR_INVALID_ARGUMENT`（§2.2）。`lnv_menu_open`、`lnv_dialog_open` 是例外：填满回调的老派生类照旧能打开，只是不再碰它的状态，拒绝会让原来能用的程序不能用。
 
 **会受影响的程序**：没填满回调、碰巧能跑的（`state_size` 填得很大，或者父类是 `ScrollView`）。它们以后在登记时得到错误，写进 `CHANGELOG.md`。仓库里的两个测试就是这样写的，改成写标志。
 
@@ -1008,7 +1036,6 @@ LnvResult hex_view_register(LnvUi *ui)
     cb.event = on_event;
     d.name = "HexView";
     d.base = "ScrollArea";
-    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
     d.focusable = true;
     d.callbacks = &cb;
     d.state_size = sizeof(HexView);
@@ -1187,6 +1214,8 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 
 每个 PR 附体积增量，超出要说明原因。`RFC-0040` 的估计低了约三倍，所以 PR 1 写完登记部分就先量一次。
 
+**PR 1 量到的**（x64、MSVC 发布版、静态链接）：没有用 `ScrollArea` 的 `hello-ui.exe` 多 2 560 字节，前两行合计的预算是 2.8 KB；登记那部分单独是 512 字节，因为检查和错误文字只从 `lnv_ui_register_widget` 走到，没有自己的控件类的程序不带。`ScrollArea` 自己是 15 608 字节，估的是 3.5 KB：代码 12 496，错误文字 1 048，异常表和函数表 2 064。估计时只算了平移和滚动条，没有算粘在末尾、滚到可见、读屏、滚到子节点和每个函数的参数检查。只有注册了它的程序才带。
+
 ## 14. 测试
 
 ### 14.1 单元测试
@@ -1249,7 +1278,7 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 ### 16.2 审定时定下的（2026-12-26）
 
 1. **滚动用基类 `ScrollArea`**，不用 `LnvScroller` 对象，也不在类描述里放开关（§4.2）。一个控件只有一个滚动区；要两个就拆成两个控件。
-2. **派生**：默认拒绝，写 `LNV_WIDGET_CLASS_EXTENDS_BASE` 才接在父类后面（§5.3）。1.0 开放 `ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`；文字框不开放。
+2. **派生**：默认拒绝，写 `LNV_WIDGET_CLASS_EXTENDS_BASE` 才接在父类后面（§5.3）。1.0 开放 `ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`；文字框不开放。实现时又加了三条，见开头。
 3. **隐藏节点**：`accessibleHidden` 用枚举 `none` / `self` / `subtree`（§8.2）。以后把布尔改成枚举会破坏兼容。
 4. **新回调 `touch_drag`**（§4.4）：做。没有它，时间轴和节点图里手指拖不动东西。
 5. **等宽格子画字**（§11.2）：另写一份 RFC，在第二次盲测之后。盲测会说明没有它还有多难；接口只加不改，不影响这里的任何东西。

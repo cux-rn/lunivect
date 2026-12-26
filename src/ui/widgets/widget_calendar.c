@@ -1193,7 +1193,7 @@ static const LnvUiCallbacksSem_ lnv_cb_calendar_ = {
     lnv_wcal_sem_focused_, lnv_wcal_sem_hit_
 };
 
-static const LnvUiClassHooks_ lnv_hooks_calendar_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wcal_text_ok_, NULL};
+static const LnvUiClassHooks_ lnv_hooks_calendar_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wcal_text_ok_, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_calendar(LnvUi *ui)
 {

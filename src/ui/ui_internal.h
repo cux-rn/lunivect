@@ -192,7 +192,7 @@ typedef struct LnvUiClassPropDefault_ {
 
 /* What the core needs to know about a built-in container beyond its public callbacks. The widget hands it over when it
  * is registered, so the core does not name the widget and a program without it need not link it (KI-268). Holds for
- * exactly this class, not for classes derived from it. Every function may be NULL. */
+ * this class and those that extend it, not for others derived from it. Every function may be NULL. */
 struct LnvUiNode_;
 
 /* Where a widget has its scrollbars; [0]: the one that moves the content along x. The coordinates are node-local. */
@@ -221,6 +221,7 @@ typedef struct LnvUiBarDrag_ {
 typedef struct LnvUiScrollRange_ {
     double back[2];             /* towards the start */
     double forward[2];          /* towards the end */
+    double start[2];            /* the start; a motion stops where start + back is a whole pixel. 0 but for a ScrollArea */
     bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
     double goal[2];
@@ -234,6 +235,17 @@ typedef struct LnvUiTouchPart_ {
     uint32_t axes;              /* LNV_UITOUCH_X_ | _Y_: it follows a finger that goes this way; in: 0 */
 } LnvUiTouchPart_;
 
+/* What only a ScrollArea needs (widget_scroll_area.c). */
+typedef struct LnvUiAreaHooks_ {
+    /* No motion moves the widget any more, and no thumb is held. */
+    void (*rests)(LnvUi *ui, LnvNode node);
+    /* Scroll to show `rect` (node-local). Returns how far that is: nothing has been laid out again yet. */
+    LnvVec2 (*show)(LnvUi *ui, LnvNode node, LnvRect rect, bool animate);
+    /* Say how far it is scrolled, where the widget has not. */
+    void (*semantic_info)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvSemanticInfo *io_info);
+    LnvResult (*semantic_scroll)(LnvUi *ui, LnvNode node, const LnvValue *arg);
+} LnvUiAreaHooks_;
+
 typedef struct LnvUiClassHooks_ {
     bool clips_children;         /* children are drawn and hit inside the border box only */
     /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
@@ -244,8 +256,9 @@ typedef struct LnvUiClassHooks_ {
     LnvSystemCursor (*cursor)(const LnvUi *ui, const struct LnvUiNode_ *n);
     /* Both or neither: a widget that ui_scroll.c can move. */
     void (*scroll_range)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollRange_ *io_range);
-    /* Move the content by this much now and raise onScroll. Call lnv_uiscroll_moved_ before the handlers run. */
-    void (*scroll_by)(LnvUi *ui, LnvNode node, LnvVec2 delta);
+    /* Move the content by delta[0] along x and delta[1] along y now and raise onScroll. Call lnv_uiscroll_moved_ before the
+     * handlers run. */
+    void (*scroll_by)(LnvUi *ui, LnvNode node, const double *delta);
     /* A motion for the row that the widget was asked to show (`wants_goal`) has come to its end. */
     void (*scroll_arrived)(LnvUi *ui, LnvNode node);
     /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */
@@ -262,6 +275,7 @@ typedef struct LnvUiClassHooks_ {
      * asked first, then those around it, up to the root of the popup. Only read here: after `true` the key is sent to the
      * focused widget and up from there like any other, and the widget that has said so deals with it in its `event`. */
     bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    const LnvUiAreaHooks_ *area; /* NULL: not a ScrollArea */
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -358,6 +372,11 @@ typedef struct LnvUiClassEntry_ {
     uint32_t slot;
     char *name;
     uint32_t base_slot;          /* UINT32_MAX for Node */
+    LnvWidgetClassId kind;       /* the built-in class that it is for the code of built-in ones: its own id, or that of the base that it
+                                  * extends, directly or not, whose state is the first one in the node. See lnv_ui_kind_ */
+    bool extends;                /* goes on where its base ends: LNV_WIDGET_CLASS_EXTENDS_BASE */
+    uint8_t levels;              /* it and what it extends */
+    uint32_t own_cb;             /* LNV_UI_CB_(...) of the callbacks that it has filled in itself */
     LnvWidgetContent content;
     bool abstract_class;
     uint32_t states;
@@ -374,8 +393,13 @@ typedef struct LnvUiClassEntry_ {
     /* What a finger can touch of the widget: the part that is nearest to `at` (local), and which drags the part follows. False:
      * the widget is only around other things. NULL: the whole box if the class has `event`, which follows no drag. */
     bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
-    size_t state_size;
+    size_t state_size;           /* in the node: the states of what it extends and its own */
     size_t state_align;
+    size_t own_state_at;         /* where its own begins */
+    size_t own_state_size;       /* 0: it has none */
+    void *user;                  /* LnvWidgetClassDesc.user */
+    LnvUiEventType *own_events;  /* that it has declared, whoever was the first to do so */
+    uint32_t own_event_count;
     LnvPropId *own_props;
     uint32_t own_prop_count;
     LnvPropId *attached_props;
@@ -464,7 +488,9 @@ typedef struct LnvUiLayoutState_ {
     LnvMeasureResult measured;
     uint8_t has_measured;
     uint8_t has_arranged;
-    uint8_t pad_[2];
+    uint8_t not_begun;           /* of the classes that the node has the states of, from its own down: `init` has not succeeded, so no
+                                  * `fini` (here because here is room) */
+    uint8_t pad_;
     LnvRect bounds;              /* parent-local border box (DIP, pixel-snapped) */
     LnvRect last_slot;           /* last slot_rect passed to arrange (for clean-subtree skip) */
 } LnvUiLayoutState_;
@@ -831,7 +857,7 @@ struct LnvUi {
           the application. The state then stays until the end, but not what it points to, as the application can call
           functions of the same widget: arrays are taken out of the state before they are given up, and looked up
           again after such a call. */
-    uint32_t callback_depth;
+    uint32_t callback_depth;     /* LNV_UI_ASKING_ and more: also in a callback that a screen reader asks something */
     uint32_t tree_dirty;         /* union of dirty flags across tree */
 
     /* Layout pass state & reusable scratch buffers (zero steady-state allocs) */
@@ -839,6 +865,8 @@ struct LnvUi {
     uint8_t layout_phase;        /* 0 = none, 1 = measure, 2 = arrange */
     LnvNode layout_active_node;
     LnvVec2 layout_parent_origin;/* viewport origin of active arrange parent */
+    uint32_t layout_arrange;     /* which call of an `arrange` callback runs, counted; 0: none */
+    uint32_t layout_arranges;    /* how many there have been */
     LnvVec layout_shared_groups; /* LnvUiSharedTrackGroup_ (Grid shared_group sync) */
     LnvVec layout_flex_scratch;  /* monotonic LnvUiFlexItem_ scratch stack (mark/rewind) */
     LnvVec layout_grid_tracks;   /* monotonic LnvUiGridTrackCalc_ scratch stack (mark/rewind) */
@@ -1048,48 +1076,68 @@ struct LnvUi {
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
+#ifndef LNV_META_CLASS_DESC_DEFINED_
+#define LNV_META_CLASS_DESC_DEFINED_
+/* The beginning of LnvWidgetClassDesc, up to `flags`: what the built-in widgets need. */
+typedef struct LnvMetaClassDesc_ {
+    uint32_t size;
+    const char *name;
+    const char *base;
+    LnvWidgetContent content;
+    const LnvPropertyDesc *properties;
+    uint32_t property_count;
+    const LnvEventDesc *events;
+    uint32_t event_count;
+    uint32_t states;
+    uint32_t semantic_role;
+    bool focusable;
+    const LnvWidgetCallbacks *callbacks;
+    size_t state_size, state_align;
+} LnvMetaClassDesc_;
+#endif
 #if !defined(LNV_UNITY_UI)
-extern const LnvWidgetClassDesc lnv_meta_widget_node_;
-extern const LnvWidgetClassDesc lnv_meta_widget_control_;
-extern const LnvWidgetClassDesc lnv_meta_widget_root_;
-extern const LnvWidgetClassDesc lnv_meta_widget_row_;
-extern const LnvWidgetClassDesc lnv_meta_widget_column_;
-extern const LnvWidgetClassDesc lnv_meta_widget_grid_;
-extern const LnvWidgetClassDesc lnv_meta_widget_stack_;
-extern const LnvWidgetClassDesc lnv_meta_widget_absolute_;
-extern const LnvWidgetClassDesc lnv_meta_widget_dock_;
-extern const LnvWidgetClassDesc lnv_meta_widget_scroll_view_;
-extern const LnvWidgetClassDesc lnv_meta_widget_panel_;
-extern const LnvWidgetClassDesc lnv_meta_widget_window_;
-extern const LnvWidgetClassDesc lnv_meta_widget_text_;
-extern const LnvWidgetClassDesc lnv_meta_widget_icon_;
-extern const LnvWidgetClassDesc lnv_meta_widget_button_;
-extern const LnvWidgetClassDesc lnv_meta_widget_image_;
-extern const LnvWidgetClassDesc lnv_meta_widget_canvas_;
-extern const LnvWidgetClassDesc lnv_meta_widget_check_box_;
-extern const LnvWidgetClassDesc lnv_meta_widget_radio_button_;
-extern const LnvWidgetClassDesc lnv_meta_widget_switch_;
-extern const LnvWidgetClassDesc lnv_meta_widget_progress_bar_;
-extern const LnvWidgetClassDesc lnv_meta_widget_slider_;
-extern const LnvWidgetClassDesc lnv_meta_widget_tooltip_;
-extern const LnvWidgetClassDesc lnv_meta_widget_text_field_;
-extern const LnvWidgetClassDesc lnv_meta_widget_text_area_;
-extern const LnvWidgetClassDesc lnv_meta_widget_combo_box_;
-extern const LnvWidgetClassDesc lnv_meta_widget_toast_;
-extern const LnvWidgetClassDesc lnv_meta_widget_spin_box_;
-extern const LnvWidgetClassDesc lnv_meta_widget_rich_text_;
-extern const LnvWidgetClassDesc lnv_meta_widget_tree_view_;
-extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
-extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
-extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
-extern const LnvWidgetClassDesc lnv_meta_widget_tool_bar_;
-extern const LnvWidgetClassDesc lnv_meta_widget_command_palette_;
-extern const LnvWidgetClassDesc lnv_meta_widget_menu_bar_;
-extern const LnvWidgetClassDesc lnv_meta_widget_calendar_;
-extern const LnvWidgetClassDesc lnv_meta_widget_date_time_picker_;
-extern const LnvWidgetClassDesc lnv_meta_widget_color_picker_;
-extern const LnvWidgetClassDesc lnv_meta_widget_color_well_;
-extern const LnvWidgetClassDesc lnv_meta_widget_font_picker_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_node_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_control_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_root_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_row_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_column_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_grid_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_stack_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_absolute_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_dock_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_scroll_area_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_scroll_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_panel_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_window_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_text_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_icon_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_button_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_image_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_canvas_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_check_box_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_radio_button_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_switch_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_progress_bar_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_slider_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_tooltip_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_text_field_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_text_area_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_combo_box_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_toast_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_spin_box_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_dock_space_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_tool_bar_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_command_palette_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_menu_bar_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_calendar_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_date_time_picker_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_color_picker_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_color_well_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_font_picker_;
 
 /* Internal fuzzy matcher hook for unit tests (T5-WB-04, RFC-0028 §5.1). */
 typedef struct LnvWcpSpan_ {
@@ -1109,15 +1157,15 @@ typedef struct LnvWcpMatchResult_ {
 void lnv_wcp_fuzzy_match_cmd_(const char *query, size_t query_len,
                               const char *label, const char *name, const char *category,
                               LnvWcpMatchResult_ *out);
-extern const LnvWidgetClassDesc lnv_meta_widget_status_bar_;
-extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
-extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
-extern const LnvWidgetClassDesc lnv_meta_widget_menu_;
-extern const LnvWidgetClassDesc lnv_meta_widget_menu_item_;
-extern const LnvWidgetClassDesc lnv_meta_widget_menu_separator_;
-extern const LnvWidgetClassDesc lnv_meta_widget_dialog_;
-extern const LnvWidgetClassDesc lnv_meta_widget_tab_view_;
-extern const LnvWidgetClassDesc lnv_meta_widget_video_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_status_bar_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_list_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_split_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_menu_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_menu_item_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_menu_separator_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_dialog_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_tab_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_video_view_;
 
 #ifndef LNV_META_BUILTIN_THEME_DEFINED_
 #define LNV_META_BUILTIN_THEME_DEFINED_
@@ -1302,8 +1350,17 @@ typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are 
     uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_point);
 } LnvUiCallbacksSem_;
 
+#define LNV_UI_MAX_CLASS_LEVELS 64u /* classes that extend each other */
+
+/* What a callback counts in LnvUi.callback_depth if it may only say how things are. */
+#define LNV_UI_ASKING_ 0x10000u
+
+/* The bit of a callback in LnvUiClassEntry_.own_cb. From `init` on there are only pointers to functions. */
+#define LNV_UI_CB_(member) \
+    (1u << ((offsetof(LnvWidgetCallbacks, member) - offsetof(LnvWidgetCallbacks, init)) / sizeof(void (*)(void))))
+
 /* `callbacks`: LnvWidgetCallbacks or one of the two above. */
-LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
+LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *meta_desc,
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
@@ -1315,6 +1372,21 @@ bool lnv_uitouch_part_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUi
 /* `rect` is nearer to `at` than what *out has so far (*io_found: it has something). */
 void lnv_uitouch_nearer_(LnvRect rect, uint32_t axes, LnvVec2 at, bool *io_found, LnvUiTouchPart_ *out);
 const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId id);
+/* What built-in code knows `n` by: LnvUiClassEntry_.kind, 0 for NULL. `n->widget_state` is that of LNV_WIDGET_X if and only if this is
+ * LNV_WIDGET_X. It is also LNV_WIDGET_X for a class that extends it, while `n->widget_id` is only that of the class itself, and a class
+ * can be derived from X without extending it. */
+LnvWidgetClassId lnv_ui_kind_(const LnvUi *ui, const LnvUiNode_ *n);
+/* `n->widget_state` if it is that of the built-in class `id`, else NULL. */
+void *lnv_ui_builtin_state_(const LnvUi *ui, const LnvUiNode_ *n, LnvWidgetClassId id);
+/* The class that `cls`, which has `extends`, goes on from. There is one: classes are never removed. */
+const LnvUiClassEntry_ *lnv_ui_extended_(const LnvUi *ui, const LnvUiClassEntry_ *cls);
+/* `cls` or the class that it extends that has the callback LNV_UI_CB_(...) of cls->resolved_cb. */
+const LnvUiClassEntry_ *lnv_ui_level_(const LnvUi *ui, const LnvUiClassEntry_ *cls, uint32_t callback);
+/* The state in `n` that belongs to `cls`, which its class is or extends; NULL: that has none. */
+void *lnv_ui_state_(const LnvUiNode_ *n, const LnvUiClassEntry_ *cls);
+/* To call the callback LNV_UI_CB_(...) of cls->resolved_cb with: the state is that of the class that the callback is from. For `init`,
+ * `fini`, `event` and `property_changed`, which each class has for itself, the class of the node is not enough. */
+void lnv_ui_self_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, uint32_t callback, LnvWidgetSelf *out);
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot);
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name);
 bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base_slot);
@@ -1326,6 +1398,8 @@ bool lnv_uireg_class_has_prop_(const LnvUi *ui, uint32_t class_slot, LnvPropId p
 bool lnv_uireg_class_has_attached_(const LnvUi *ui, uint32_t class_slot, LnvPropId prop_id);
 
 /* ui_props.c */
+/* The error of the function `fn` for a property that `n` does not have. */
+LnvResult lnv_uiprop_not_here_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop, const char *fn);
 void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 const LnvUiStylePropEntry_ *lnv_uistyle_set_find_(const LnvUiStyleSet_ *ss, LnvPropId prop_id);
@@ -1410,6 +1484,12 @@ bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *w
  * `has_goal`: LnvUiScrollRange_.goal says in each step how far there is still to go. */
 bool lnv_uiscroll_to_(LnvUi *ui, LnvNode node, LnvVec2 delta, bool has_goal);
 void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node);
+/* For a ScrollArea only. halt: nothing moves axis `a` any more; true: something still moves the other one. follow:
+ * asks scroll_range for a goal once, in the next step, also with reduced motion; false: out of memory. rested: tells the widget if
+ * nothing moves it. */
+bool lnv_uiscroll_halt_(LnvUi *ui, LnvNode node, int a);
+bool lnv_uiscroll_follow_(LnvUi *ui, LnvNode node);
+void lnv_uiscroll_rested_(LnvUi *ui, LnvNode node);
 /* A finger has the content (RFC-0025 §8.3) and has moved it by `delta` DIP since it was asked last; what moved the content
  * before, stops. False: out of memory. */
 bool lnv_uiscroll_hold_(LnvUi *ui, LnvNode node, LnvVec2 delta);
@@ -1519,6 +1599,8 @@ void lnv_uiev_process_queue_(LnvUi *ui);
 /* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
  * event of a notched wheel can do. */
 LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport);
+/* Scrolls the first ScrollView from `start` up, before `end` (id 0: to the root), that can go further. */
+bool lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start, LnvNode end, const LnvEvent *ev);
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui);
 void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *old_val);
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
@@ -1535,6 +1617,8 @@ const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *paren
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
+/* The class of `node` and those that it extends hear of an event, up to the one that handles it. */
+bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
 /* The same with a point of the viewport for LnvUiEvent.position, and with the event of the platform behind it. */
 bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, int64_t timestamp_ns,

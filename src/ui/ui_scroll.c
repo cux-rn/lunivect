@@ -182,7 +182,7 @@ bool lnv_uiscroll_add_(LnvUi *ui, LnvNode node, LnvVec2 delta, const LnvEvent *w
 
     m = lnv_uiscroll_get_(ui, node);
     if (m == NULL) {
-        hooks->scroll_by(ui, node, lnv_vec2((float)next[0], (float)next[1]));
+        hooks->scroll_by(ui, node, next);
         return true;
     }
     lnv_uiscroll_take_over_(ui, m);
@@ -233,6 +233,34 @@ void lnv_uiscroll_stop_(LnvUi *ui, LnvNode node)
     lnv_uiscroll_remove_(ui, m);
 }
 
+bool lnv_uiscroll_halt_(LnvUi *ui, LnvNode node, int a)
+{
+    LnvUiScrollMotion_ *m = lnv_uiscroll_find_(ui, node);
+    if (m == NULL) return false;
+    m->left[a] = m->ahead[a] = m->speed[a] = m->over[a] = 0.0;
+    lnv_uiscroll_show_over_(ui, m, a == 0 ? 0.0f : m->drawn[0], a == 1 ? 0.0f : m->drawn[1]);
+    return m->finger != 0u || m->has_goal || m->left[1 - a] != 0.0 || m->speed[1 - a] != 0.0;
+}
+
+bool lnv_uiscroll_follow_(LnvUi *ui, LnvNode node)
+{
+    LnvUiScrollMotion_ *m = lnv_uiscroll_get_(ui, node);
+    int a;
+    if (m == NULL) return false;
+    lnv_uiscroll_take_over_(ui, m);
+    for (a = 0; a < 2; ++a) m->left[a] = m->ahead[a] = m->speed[a] = 0.0;
+    m->spring = false;
+    m->has_goal = true;
+    return true;
+}
+
+void lnv_uiscroll_rested_(LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiClassHooks_ *hooks = n != NULL ? lnv_uiscroll_hooks_(ui, n) : NULL;
+    if (hooks != NULL && hooks->area != NULL && lnv_uiscroll_find_(ui, node) == NULL) hooks->area->rests(ui, node);
+}
+
 bool lnv_uiscroll_hold_(LnvUi *ui, LnvNode node, LnvVec2 delta)
 {
     LnvUiScrollMotion_ *m = lnv_uiscroll_get_(ui, node);
@@ -255,6 +283,7 @@ void lnv_uiscroll_let_go_(LnvUi *ui, LnvNode node, LnvVec2 speed)
     if (m == NULL || m->finger == 0u) return; /* the wheel or a function has it by now, and goes on */
     if (speed.x == 0.0f && speed.y == 0.0f && m->left[0] == 0.0 && m->left[1] == 0.0 && m->over[0] == 0.0 && m->over[1] == 0.0) {
         lnv_uiscroll_remove_(ui, m);
+        lnv_uiscroll_rested_(ui, node);
         return;
     }
     m->finger = LNV_UISCROLL_FREE_;
@@ -334,16 +363,18 @@ bool lnv_uiscroll_needs_frame_(const LnvUi *ui)
 }
 
 /* The nearest whole pixel to `move`, or the rows would be rounded to them one by one and jitter against each other. */
-static double lnv_uiscroll_whole_(double move, double back, double forward, double px)
+static double lnv_uiscroll_whole_(double move, const LnvUiScrollRange_ *r, int a, double px)
 {
-    return lnv_uiscroll_clamp_(floor((back + move) / px + 0.5) * px - back, back, forward);
+    double at = r->start[a] + r->back[a];
+    return lnv_uiscroll_clamp_(floor((at + move) / px + 0.5) * px - at, r->back[a], r->forward[a]);
 }
 
 /* One axis of `m`, which a finger moves or has moved, for `dt` seconds. `room`: of the view, DIP; 0: the content stays inside
  * its range. `first`: `speed` is still that of the finger. Returns how far what is shown has to move; *out_over: it is at rest. */
-static double lnv_uiscroll_finger_axis_(LnvUiScrollMotion_ *m, int a, double back, double forward, double dt, double px,
+static double lnv_uiscroll_finger_axis_(LnvUiScrollMotion_ *m, int a, const LnvUiScrollRange_ *range, double dt, double px,
                                         double room, double decay, bool first, bool *out_over)
 {
+    const double back = range->back[a], forward = range->forward[a];
     double over = m->over[a], v = m->speed[a], pos, move;
     int turn;
 
@@ -405,7 +436,7 @@ static double lnv_uiscroll_finger_axis_(LnvUiScrollMotion_ *m, int a, double bac
     } else {
         *out_over = false;
     }
-    move = pos == forward || pos == -back ? pos : lnv_uiscroll_whole_(pos, back, forward, px);
+    move = pos == forward || pos == -back ? pos : lnv_uiscroll_whole_(pos, range, a, px);
     m->ahead[a] = pos - move;
     m->speed[a] = *out_over ? 0.0 : v;
     m->over[a] = over;
@@ -413,10 +444,9 @@ static double lnv_uiscroll_finger_axis_(LnvUiScrollMotion_ *m, int a, double bac
 }
 
 /* One axis of `m` for `dt` seconds. Returns how far what is shown has to move; *out_over: it is there. */
-static double lnv_uiscroll_axis_(LnvUiScrollMotion_ *m, int a, double back, double forward, double dt, double px,
-                                 bool *out_over)
+static double lnv_uiscroll_axis_(LnvUiScrollMotion_ *m, int a, const LnvUiScrollRange_ *range, double dt, double px, bool *out_over)
 {
-    double left = lnv_uiscroll_clamp_(m->left[a], back, forward); /* the content may have become shorter */
+    double left = lnv_uiscroll_clamp_(m->left[a], range->back[a], range->forward[a]); /* the content may have become shorter */
     double r0 = left - m->ahead[a];                               /* from the exact position to the target */
     double r1 = 0.0, speed = 0.0, move;
 
@@ -439,7 +469,7 @@ static double lnv_uiscroll_axis_(LnvUiScrollMotion_ *m, int a, double back, doub
         m->speed[a] = 0.0;
         return left;
     }
-    move = lnv_uiscroll_whole_(left - r1, back, forward, px);
+    move = lnv_uiscroll_whole_(left - r1, range, a, px);
     m->left[a] = left - move;
     m->ahead[a] = m->left[a] - r1;
     m->speed[a] = speed;
@@ -484,22 +514,22 @@ void lnv_uiscroll_step_(LnvUi *ui)
             double decay = LNV_UISCROLL_DECAY_ * (calm ? LNV_UISCROLL_DECAY_SHORT_ : 1.0);
             for (a = 0; a < 2; ++a) {
                 double room = calm ? 0.0 : fmax(0.0, (double)(a == 0 ? n->layout.bounds.w : n->layout.bounds.h));
-                move[a] = lnv_uiscroll_finger_axis_(m, a, range.back[a], range.forward[a], dt, px, room, decay, first,
-                                                     &over[a]);
+                move[a] = lnv_uiscroll_finger_axis_(m, a, &range, dt, px, room, decay, first, &over[a]);
             }
             lnv_uiscroll_show_over_(ui, m, (float)(floor(m->over[0] / px + 0.5) * px), (float)(floor(m->over[1] / px + 0.5) * px));
         } else {
-            for (a = 0; a < 2; ++a) move[a] = lnv_uiscroll_axis_(m, a, range.back[a], range.forward[a], dt, px, &over[a]);
+            for (a = 0; a < 2; ++a) move[a] = lnv_uiscroll_axis_(m, a, &range, dt, px, &over[a]);
         }
         if (over[0] && over[1]) m->node.id = 0u;
         arrives = range.has_goal && over[0] && over[1];
         if (move[0] != 0.0 || move[1] != 0.0) {
             ui->scroll_mover = node;
-            hooks->scroll_by(ui, node, lnv_vec2((float)move[0], (float)move[1])); /* runs handlers: `m` is stale */
+            hooks->scroll_by(ui, node, move); /* runs handlers: `m` is stale */
             ui->scroll_mover.id = 0u;
         }
         /* Not if a handler has started another motion: that one is not there yet. */
         if (arrives && hooks->scroll_arrived != NULL && lnv_uiscroll_find_(ui, node) == NULL) hooks->scroll_arrived(ui, node);
+        if (over[0] && over[1]) lnv_uiscroll_rested_(ui, node);
     }
     ui->scroll_in_step = false;
     for (i = 0u; i < ui->scroll_motions.count; ++i) {

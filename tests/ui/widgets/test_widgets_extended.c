@@ -2,6 +2,7 @@
  * Lunivect UI - Phase 3 extended widget tests: LnvListModel, ListView & SplitView (T3-UI-03, RFC-0014).
  * SPDX-License-Identifier: MIT
  */
+#include "../ui_derived.h"
 #include "lnv_test.h"
 #include "test_synth_font.h"
 #include "lunivect/ui.h"

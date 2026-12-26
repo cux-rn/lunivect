@@ -700,7 +700,6 @@ static LnvResult lnv_wvv_get_node_state_(LnvUi *ui, LnvNode node, const char *fn
                                          LnvUiNode_ **out_node, LnvUiVideoViewState_ **out_state)
 {
     LnvUiNode_ *n;
-    const LnvUiClassEntry_ *vv_cls;
     LnvResult r;
 
     LNV_VERIFY_ARG(ui != NULL);
@@ -709,12 +708,9 @@ static LnvResult lnv_wvv_get_node_state_(LnvUi *ui, LnvNode node, const char *fn
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
 
-    vv_cls = lnv_uireg_class_by_id_(ui, LNV_WIDGET_VIDEO_VIEW);
-    if (vv_cls == NULL || !lnv_uireg_class_is_a_(ui, n->class_slot, vv_cls->slot) || n->widget_state == NULL) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: node is not a VideoView (or subclass)", fn);
-    }
+    *out_state = (LnvUiVideoViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_VIDEO_VIEW);
+    if (*out_state == NULL) return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: node is not a VideoView", fn);
     *out_node = n;
-    *out_state = (LnvUiVideoViewState_ *)n->widget_state;
     return LNV_OK;
 }
 

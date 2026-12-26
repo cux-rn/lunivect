@@ -16,6 +16,7 @@
 #include "lunivect/render2d.h"
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
@@ -4639,9 +4640,157 @@ static uint32_t ui_g_font_sources_(const void *ttf, uint8_t *out_made[3], LnvFon
     return 4u;
 }
 
+/* ---- a widget of an application that scrolls (RFC-0043 section 4) ---- */
+
+#define UI_G_ROW 24.0
+#define UI_G_COLUMN 60.0
+
+typedef struct UiGArea {
+    LnvScrollContent content;
+    float left, top;            /* these do not scroll */
+} UiGArea;
+
+static LnvMeasureResult ui_g_area_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvNode child = lnv_node_first_child(self->ui, self->node);
+    LnvConstraints room = c;
+    LnvMeasureResult r;
+    room.min_width = room.min_height = 0.0f;
+    for (; child.id != 0u; child = lnv_node_next_sibling(self->ui, child)) (void)lnv_widget_measure_child(self, child, room);
+    r.size = lnv_vec2(c.min_width, c.min_height);
+    r.baseline = NAN;
+    return r;
+}
+
+/* The children stand in the first column, one in each row from the one in the middle of the content on. */
+static void ui_g_area_arrange_(const LnvWidgetSelf *self, LnvRect box)
+{
+    const UiGArea *a = *(UiGArea *const *)self->state;
+    LnvScrollContent c = a != NULL ? a->content : lnv_scroll_content_default();
+    LnvScrollState s = lnv_scroll_state_init();
+    LnvNode child = lnv_node_first_child(self->ui, self->node);
+    double row = floor(c.height * 0.5 / UI_G_ROW);
+    if (a != NULL) c.area = lnv_rect(box.x + a->left, box.y + a->top, box.w - a->left, box.h - a->top);
+    LNV_CHECK_OK(lnv_scroll_area_set_content(self->ui, self->node, &c, NULL));
+    LNV_CHECK_OK(lnv_scroll_area_state(self->ui, self->node, &s));
+    for (; child.id != 0u; child = lnv_node_next_sibling(self->ui, child), row += 1.0) {
+        lnv_widget_arrange_child(self, child, lnv_rect(s.view.x + (float)(6.0 - s.x), s.view.y + (float)(row * UI_G_ROW - s.y),
+                                                       100.0f, (float)UI_G_ROW));
+    }
+}
+
+static void ui_g_area_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const UiGArea *a = *(UiGArea *const *)self->state;
+    LnvScrollState s = lnv_scroll_state_init();
+    const LnvPaint fixed = lnv_paint_solid(lnv_color8(59u, 130u, 246u, 110u));
+    double at;
+    (void)bounds;
+    LNV_CHECK_OK(lnv_scroll_area_state(self->ui, self->node, &s));
+    if (a == NULL) return;
+    lnv_canvas_push_clip_rect(canvas, s.view);
+    for (at = floor(s.y / UI_G_ROW); at * UI_G_ROW - s.y < (double)s.view.h; at += 1.0) {
+        for (double x = floor(s.x / UI_G_COLUMN); x * UI_G_COLUMN - s.x < (double)s.view.w; x += 1.0) {
+            const double odd = fabs(fmod(at + x, 2.0));
+            const LnvPaint p = lnv_paint_solid(odd > 0.5 ? lnv_color8(236u, 72u, 153u, 60u) : lnv_color8(20u, 184u, 166u, 90u));
+            if (at < 0.0 || x < 0.0 || x * UI_G_COLUMN >= a->content.width) continue;
+            lnv_canvas_fill_rect(canvas, lnv_rect(s.view.x + (float)(x * UI_G_COLUMN - s.x), s.view.y + (float)(at * UI_G_ROW - s.y),
+                                                  (float)UI_G_COLUMN - 2.0f, (float)UI_G_ROW - 2.0f), &p);
+        }
+    }
+    lnv_canvas_pop(canvas);
+    /* A head for each column, and one for each row, which go along in one direction only. */
+    if (a->left > 0.0f) {
+        lnv_canvas_push_clip_rect(canvas, lnv_rect(s.view.x, s.view.y - a->top, s.view.w, a->top));
+        for (at = floor(s.x / UI_G_COLUMN); at * UI_G_COLUMN - s.x < (double)s.view.w; at += 1.0) {
+            lnv_canvas_fill_rect(canvas, lnv_rect(s.view.x + (float)(at * UI_G_COLUMN - s.x), s.view.y - a->top, (float)UI_G_COLUMN - 2.0f,
+                                                  a->top - 2.0f), &fixed);
+        }
+        lnv_canvas_pop(canvas);
+        lnv_canvas_push_clip_rect(canvas, lnv_rect(s.view.x - a->left, s.view.y, a->left, s.view.h));
+        for (at = floor(s.y / UI_G_ROW); at * UI_G_ROW - s.y < (double)s.view.h; at += 1.0) {
+            lnv_canvas_fill_rect(canvas, lnv_rect(s.view.x - a->left, s.view.y + (float)(at * UI_G_ROW - s.y), a->left - 2.0f,
+                                                  (float)UI_G_ROW - 2.0f), &fixed);
+        }
+        lnv_canvas_pop(canvas);
+    }
+}
+
+/* One with heads and bars that have room of their own, in the middle of a content that is 1e12 DIP high; one whose content goes on
+ * below something that floats over it, with bars over the content. */
+static void ui_g_area_content_(LnvUi *ui, LnvNode page, UiGArea areas[2], LnvNode out_nodes[2])
+{
+    static const char *const names[] = {"Alpha", "Beta", "Gamma", "Delta", "Epsilon"};
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    LnvValue v;
+    uint32_t i, k;
+    LNV_REQUIRE(lnv_ui_register_widget_scroll_area(ui) == LNV_OK);
+    cb = lnv_widget_callbacks_init();
+    cb.measure = ui_g_area_measure_;
+    cb.arrange = ui_g_area_arrange_;
+    cb.draw = ui_g_area_draw_;
+    d.name = "GoldenArea";
+    d.base = "ScrollArea";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.callbacks = &cb;
+    d.state_size = sizeof(UiGArea *);
+    d.state_align = LNV_ALIGNOF(UiGArea *);
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &d, &id) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, lnv_ui_root(ui), LNV_PROP_FONT_FAMILY, "IBM Plex Sans"));
+    for (i = 0u; i < 2u; ++i) {
+        LnvNode n;
+        void *state = NULL;
+        LNV_REQUIRE(lnv_node_create(ui, id, &n) == LNV_OK);
+        out_nodes[i] = n;
+        areas[i].content = lnv_scroll_content_default();
+        areas[i].content.width = i == 0u ? 600.0 : 150.0;
+        areas[i].content.height = i == 0u ? 1e12 : 480.0;
+        areas[i].left = i == 0u ? 40.0f : 0.0f;
+        areas[i].top = i == 0u ? 20.0f : 0.0f;
+        LNV_REQUIRE(lnv_node_widget_state(ui, n, id, &state) == LNV_OK && state != NULL);
+        *(UiGArea **)state = &areas[i];
+        LNV_CHECK_OK(lnv_node_append(ui, page, n));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(i == 0u ? 12.0f : 220.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(12.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(i == 0u ? 196.0f : 128.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(176.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_SCROLL_BAR_STYLE, i == 0u ? LNV_PROP_SCROLL_BAR_STYLE_CLASSIC
+                                                                                 : LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_THICKNESS;
+        v.u.thickness = i == 0u ? lnv_thickness(1.0f, 1.0f, 1.0f, 1.0f) : lnv_thickness(0.0f, 36.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, n, i == 0u ? LNV_PROP_BORDER_THICKNESS : LNV_PROP_CONTENT_INSETS, &v));
+        for (k = 0u; k < LNV_ARRAY_COUNT(names); ++k) {
+            LnvNode text;
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &text) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_string(ui, text, LNV_PROP_TEXT, names[k]));
+            LNV_CHECK_OK(lnv_node_append(ui, n, text));
+        }
+    }
+}
+
+/* Half a row and half a column out of the way; and the pointer at the bar of the other one. */
+static void ui_g_area_scroll_(LnvUi *ui, const LnvNode nodes[2], int64_t time_ns)
+{
+    const LnvRect r = lnv_node_window_bounds(ui, nodes[1]);
+    LnvEvent ev;
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(ui, nodes[0], 30.0, 0.5e12 - 40.0 / 3.0, false));
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(ui, nodes[1], NAN, 204.0, false));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.timestamp_ns = time_ns;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_NONE;
+    ev.u.pointer.x = r.x + r.w - 5.0f;
+    ev.u.pointer.y = r.y + 150.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
 static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
 {
-    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[29] = {
+    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[32] = {
         {"ui_effects_light_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_effects_dark_150", 600u, 444u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_effects_reduced_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_DARK, true},
@@ -4671,9 +4820,13 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         {"ui_reorder_tree_into_dark_150", 450u, 276u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_reorder_tabs_light_100", 360u, 120u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_reorder_tabs_rtl_contrast_100", 360u, 120u, 1.0f, LNV_BUILTIN_THEME_HIGH_CONTRAST, false},
+        {"ui_scroll_area_light_100", 360u, 200u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
+        {"ui_scroll_area_dark_150", 540u, 300u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
+        {"ui_scroll_area_contrast_100", 360u, 200u, 1.0f, LNV_BUILTIN_THEME_HIGH_CONTRAST, false},
     };
     const uint32_t w = modes[mode].w, h = modes[mode].h;
-    const bool drags = (mode >= 5u && mode < 11u) || mode >= 25u;
+    const bool drags = (mode >= 5u && mode < 11u) || (mode >= 25u && mode < 29u);
+    const bool scrolls = mode >= 29u;
     const size_t row_bytes = ((size_t)w * 4u + 255u) & ~(size_t)255u, total_bytes = row_bytes * (size_t)h;
     LnvContext *ctx = NULL;
     LnvGpuDevice *dev = NULL;
@@ -4701,6 +4854,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
     LnvFontSource sources[4];
     uint8_t *made[3] = {NULL, NULL, NULL};
     LnvNode calendars[3], box = {0u};
+    UiGArea areas[2];
 
     memset(&drag, 0, sizeof(drag));
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
@@ -4726,7 +4880,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
     sources[0].data_size = ttf_size;
     fcd.size = (uint32_t)sizeof(fcd);
     fcd.sources = sources;
-    fcd.source_count = mode >= 23u && !drags ? ui_g_font_sources_(ttf, made, sources) : 1u;
+    fcd.source_count = mode >= 23u && !drags && !scrolls ? ui_g_font_sources_(ttf, made, sources) : 1u;
     fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
     LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
     memset(&td, 0, sizeof(td));
@@ -4769,6 +4923,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
     LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), page) == LNV_OK);
     if (mode < 3u) ui_g_fx_content_(ui, page, theme);
     else if (mode < 5u) ui_g_bloom_content_(ui, page, theme);
+    else if (scrolls) ui_g_area_content_(ui, page, areas, calendars);
     else if (mode >= 23u && !drags) {
         LNV_REQUIRE(lnv_ui_register_widget_font_picker(ui) == LNV_OK);
         LNV_CHECK_OK(lnv_node_set_string(ui, lnv_ui_root(ui), LNV_PROP_FONT_FAMILY, "IBM Plex Sans"));
@@ -4806,6 +4961,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         if (mode >= 19u && mode < 23u && frame == 2) ui_g_color_keys_(ui, box, now);
         if (mode >= 11u && mode < 15u && frame == 2) ui_g_calendar_clicks_(ui, calendars, now);
         if (mode >= 11u && mode < 15u && frame == 3) ui_g_calendar_keys_(ui, calendars[0], now);
+        if (scrolls && frame == 2) ui_g_area_scroll_(ui, calendars, now);
         if (drags && frame == 2) ui_g_drag_event_(ui, &drag, LNV_EVENT_POINTER_DOWN, drag.from, now);
         if (mode == 23u && frame == 2) LNV_CHECK_OK(lnv_node_set_bool(ui, box, LNV_PROP_OPEN, true));
         if (mode == 24u && frame == 2) ui_g_font_keys_(ui, box, now);
@@ -5801,6 +5957,9 @@ static void test_golden_ui_d3d11_reorder_tree(void) { ui_g_run_effects_scene(LNV
 static void test_golden_ui_d3d11_reorder_tree_into(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 26u); }
 static void test_golden_ui_d3d11_reorder_tabs(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 27u); }
 static void test_golden_ui_d3d11_reorder_tabs_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 28u); }
+static void test_golden_ui_d3d11_scroll_area_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 29u); }
+static void test_golden_ui_d3d11_scroll_area_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 30u); }
+static void test_golden_ui_d3d11_scroll_area_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 31u); }
 static void test_golden_ui_d3d11_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D11, 0u); }
@@ -5870,6 +6029,9 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_reorder_tree_into", test_golden_ui_d3d11_reorder_tree_into},
     {"golden.d3d11.ui_reorder_tabs", test_golden_ui_d3d11_reorder_tabs},
     {"golden.d3d11.ui_reorder_tabs_rtl", test_golden_ui_d3d11_reorder_tabs_rtl},
+    {"golden.d3d11.ui_scroll_area_light", test_golden_ui_d3d11_scroll_area_light},
+    {"golden.d3d11.ui_scroll_area_dark", test_golden_ui_d3d11_scroll_area_dark},
+    {"golden.d3d11.ui_scroll_area_contrast", test_golden_ui_d3d11_scroll_area_contrast},
     {"golden.d3d11.ui_dock_space_100", test_golden_ui_d3d11_dock_space},
     {"golden.d3d11.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d11_ta_light},
     {"golden.d3d11.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d11_ta_dark},
@@ -5941,6 +6103,9 @@ static void test_golden_ui_d3d12_reorder_tree(void) { ui_g_run_effects_scene(LNV
 static void test_golden_ui_d3d12_reorder_tree_into(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 26u); }
 static void test_golden_ui_d3d12_reorder_tabs(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 27u); }
 static void test_golden_ui_d3d12_reorder_tabs_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 28u); }
+static void test_golden_ui_d3d12_scroll_area_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 29u); }
+static void test_golden_ui_d3d12_scroll_area_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 30u); }
+static void test_golden_ui_d3d12_scroll_area_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 31u); }
 static void test_golden_ui_d3d12_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D12, 0u); }
@@ -6010,6 +6175,9 @@ LNV_TEST_SUITE(golden_ui_d3d12) = {
     {"golden.d3d12.ui_reorder_tree_into", test_golden_ui_d3d12_reorder_tree_into},
     {"golden.d3d12.ui_reorder_tabs", test_golden_ui_d3d12_reorder_tabs},
     {"golden.d3d12.ui_reorder_tabs_rtl", test_golden_ui_d3d12_reorder_tabs_rtl},
+    {"golden.d3d12.ui_scroll_area_light", test_golden_ui_d3d12_scroll_area_light},
+    {"golden.d3d12.ui_scroll_area_dark", test_golden_ui_d3d12_scroll_area_dark},
+    {"golden.d3d12.ui_scroll_area_contrast", test_golden_ui_d3d12_scroll_area_contrast},
     {"golden.d3d12.ui_dock_space_100", test_golden_ui_d3d12_dock_space},
     {"golden.d3d12.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d12_ta_light},
     {"golden.d3d12.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d12_ta_dark},
@@ -6081,6 +6249,9 @@ static void test_golden_ui_vulkan_reorder_tree(void) { ui_g_run_effects_scene(LN
 static void test_golden_ui_vulkan_reorder_tree_into(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 26u); }
 static void test_golden_ui_vulkan_reorder_tabs(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 27u); }
 static void test_golden_ui_vulkan_reorder_tabs_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 28u); }
+static void test_golden_ui_vulkan_scroll_area_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 29u); }
+static void test_golden_ui_vulkan_scroll_area_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 30u); }
+static void test_golden_ui_vulkan_scroll_area_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 31u); }
 static void test_golden_ui_vulkan_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
@@ -6150,6 +6321,9 @@ LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_reorder_tree_into", test_golden_ui_vulkan_reorder_tree_into},
     {"golden.vulkan.ui_reorder_tabs", test_golden_ui_vulkan_reorder_tabs},
     {"golden.vulkan.ui_reorder_tabs_rtl", test_golden_ui_vulkan_reorder_tabs_rtl},
+    {"golden.vulkan.ui_scroll_area_light", test_golden_ui_vulkan_scroll_area_light},
+    {"golden.vulkan.ui_scroll_area_dark", test_golden_ui_vulkan_scroll_area_dark},
+    {"golden.vulkan.ui_scroll_area_contrast", test_golden_ui_vulkan_scroll_area_contrast},
     {"golden.vulkan.ui_dock_space_100", test_golden_ui_vulkan_dock_space},
     {"golden.vulkan.ui_text_area_wrap_sel_light_100", test_golden_ui_vulkan_ta_light},
     {"golden.vulkan.ui_text_area_wrap_sel_dark_100", test_golden_ui_vulkan_ta_dark},
@@ -6221,6 +6395,9 @@ static void test_golden_ui_metal_reorder_tree(void) { ui_g_run_effects_scene(LNV
 static void test_golden_ui_metal_reorder_tree_into(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 26u); }
 static void test_golden_ui_metal_reorder_tabs(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 27u); }
 static void test_golden_ui_metal_reorder_tabs_rtl(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 28u); }
+static void test_golden_ui_metal_scroll_area_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 29u); }
+static void test_golden_ui_metal_scroll_area_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 30u); }
+static void test_golden_ui_metal_scroll_area_contrast(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 31u); }
 static void test_golden_ui_metal_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_METAL, 0u); }
@@ -6290,6 +6467,9 @@ LNV_TEST_SUITE(golden_ui_metal) = {
     {"golden.metal.ui_reorder_tree_into", test_golden_ui_metal_reorder_tree_into},
     {"golden.metal.ui_reorder_tabs", test_golden_ui_metal_reorder_tabs},
     {"golden.metal.ui_reorder_tabs_rtl", test_golden_ui_metal_reorder_tabs_rtl},
+    {"golden.metal.ui_scroll_area_light", test_golden_ui_metal_scroll_area_light},
+    {"golden.metal.ui_scroll_area_dark", test_golden_ui_metal_scroll_area_dark},
+    {"golden.metal.ui_scroll_area_contrast", test_golden_ui_metal_scroll_area_contrast},
     {"golden.metal.ui_dock_space_100", test_golden_ui_metal_dock_space},
     {"golden.metal.ui_text_area_wrap_sel_light_100", test_golden_ui_metal_ta_light},
     {"golden.metal.ui_text_area_wrap_sel_dark_100", test_golden_ui_metal_ta_dark},
@@ -6388,6 +6568,9 @@ static void test_golden_ui_gles3_reorder_tree(void) { if (!ui_g_gles3_skip_("ui_
 static void test_golden_ui_gles3_reorder_tree_into(void) { if (!ui_g_gles3_skip_("ui_reorder_tree_into_dark_150")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 26u); }
 static void test_golden_ui_gles3_reorder_tabs(void) { if (!ui_g_gles3_skip_("ui_reorder_tabs_light_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 27u); }
 static void test_golden_ui_gles3_reorder_tabs_rtl(void) { if (!ui_g_gles3_skip_("ui_reorder_tabs_rtl_contrast_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 28u); }
+static void test_golden_ui_gles3_scroll_area_light(void) { if (!ui_g_gles3_skip_("ui_scroll_area_light_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 29u); }
+static void test_golden_ui_gles3_scroll_area_dark(void) { if (!ui_g_gles3_skip_("ui_scroll_area_dark_150")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 30u); }
+static void test_golden_ui_gles3_scroll_area_contrast(void) { if (!ui_g_gles3_skip_("ui_scroll_area_contrast_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 31u); }
 static void test_golden_ui_gles3_t5_08_icons(void) { if (!ui_g_gles3_skip_("ui_t5_08_icons_regression")) ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_dock_space(void) { if (!ui_g_gles3_skip_("ui_dock_space_100")) ui_g_run_dock_space_scene(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_ta_light(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_light_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 0u); }
@@ -6457,6 +6640,9 @@ LNV_TEST_SUITE(golden_ui_gles3) = {
     {"golden.gles3.ui_reorder_tree_into", test_golden_ui_gles3_reorder_tree_into},
     {"golden.gles3.ui_reorder_tabs", test_golden_ui_gles3_reorder_tabs},
     {"golden.gles3.ui_reorder_tabs_rtl", test_golden_ui_gles3_reorder_tabs_rtl},
+    {"golden.gles3.ui_scroll_area_light", test_golden_ui_gles3_scroll_area_light},
+    {"golden.gles3.ui_scroll_area_dark", test_golden_ui_gles3_scroll_area_dark},
+    {"golden.gles3.ui_scroll_area_contrast", test_golden_ui_gles3_scroll_area_contrast},
     {"golden.gles3.ui_dock_space_100", test_golden_ui_gles3_dock_space},
     {"golden.gles3.ui_text_area_wrap_sel_light_100", test_golden_ui_gles3_ta_light},
     {"golden.gles3.ui_text_area_wrap_sel_dark_100", test_golden_ui_gles3_ta_dark},
