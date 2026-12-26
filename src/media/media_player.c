@@ -2498,6 +2498,9 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
 
     if (out_did_work != NULL) *out_did_work = false;
     mp_items_tidy_(p); /* also after an error */
+#if defined(_WIN32)
+    if (p->video_dec != NULL) lnv_media_mf_video_tidy_(p->video_dec); /* and while there is nothing to decode */
+#endif
 
     /* 1. Check pending async seek (with SCRUB throttling). */
     lnv_mutex_lock(&p->mtx);

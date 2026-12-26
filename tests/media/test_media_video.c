@@ -3330,6 +3330,212 @@ static void test_media_video_qa_nv12_bounds_and_copy(void)
     }
 }
 
+typedef struct Bits_ {
+    uint8_t p[512];
+    size_t  at;
+} Bits_;
+
+static void put_(Bits_ *b, uint32_t v, uint32_t count)
+{
+    while (count-- > 0u) {
+        if (((v >> count) & 1u) != 0u) b->p[b->at / 8u] |= (uint8_t)(0x80u >> (b->at % 8u));
+        b->at++;
+    }
+}
+
+static void put_ue_(Bits_ *b, uint32_t v)
+{
+    uint32_t n = 0u;
+    while (((v + 1u) >> n) > 1u) n++;
+    put_(b, 0u, n);
+    put_(b, v + 1u, n + 1u);
+}
+
+static void put_se_(Bits_ *b, int32_t v) { put_ue_(b, v > 0 ? 2u * (uint32_t)v - 1u : 2u * (uint32_t)-v); }
+
+static void put_hrd_(Bits_ *b)
+{
+    uint32_t i;
+    put_ue_(b, 1u);
+    put_(b, 0x5Au, 8u);
+    for (i = 0u; i < 2u; ++i) {
+        put_ue_(b, 1000u);
+        put_ue_(b, 77u);
+        put_(b, 1u, 1u);
+    }
+    put_(b, 0xABCDEu, 20u);
+}
+
+/* An avcC with an H.264 sequence header; each bit of `how` is something that such a header may have. */
+static size_t h264_header_(uint8_t *out, uint32_t how, uint32_t refs, uint32_t buffered, bool endless)
+{
+    static const uint8_t pps[] = {1u, 0u, 4u, 0x68u, 0xEEu, 0x3Cu, 0x80u};
+    static const int32_t stops[3][2] = {{-8, 0}, {-3, -5}, {127, 121}}; /* the last value becomes 0: the rest is not stored */
+    Bits_ b;
+    const bool high = (how & 1u) != 0u, chroma3 = (how & 2u) != 0u;
+    const uint32_t kind = ((how >> 3) & 3u) % 3u;
+    size_t n = 8u, bytes, i;
+    uint32_t zeros = 0u, k;
+    memset(&b, 0, sizeof(b));
+    put_(&b, 0x67u, 8u);
+    put_(&b, !high ? 77u : (chroma3 ? 244u : 100u), 8u);
+    put_(&b, 40u, 16u);
+    if (endless) put_(&b, 0u, 32u); /* no number has so many zeros in front */
+    if (endless) put_(&b, 0x80000000u, 32u);
+    else put_ue_(&b, 0u);
+    if (high) {
+        put_ue_(&b, chroma3 ? 3u : 1u);
+        if (chroma3) put_(&b, 1u, 1u);
+        put_ue_(&b, 1u);
+        put_ue_(&b, 2u);
+        put_(&b, 1u, 1u);
+        put_(&b, (how >> 2) & 1u, 1u);
+        for (k = 0u; (how & 4u) != 0u && k < (chroma3 ? 12u : 8u); ++k) {
+            put_(&b, k != 1u, 1u);
+            if (k == 1u) continue;
+            if (k % 4u == 3u) {
+                for (i = 0u; i < (k < 6u ? 16u : 64u); ++i) put_se_(&b, 1);
+            } else {
+                put_se_(&b, stops[k % 4u][0]);
+                if (stops[k % 4u][1] != 0) put_se_(&b, stops[k % 4u][1]);
+            }
+        }
+    }
+    put_ue_(&b, 5u);
+    put_ue_(&b, kind);
+    if (kind == 0u) put_ue_(&b, 6u);
+    if (kind == 1u) {
+        put_(&b, 1u, 1u);
+        put_se_(&b, -3);
+        put_se_(&b, 4);
+        put_ue_(&b, 2u);
+        put_se_(&b, 9);
+        put_se_(&b, -9);
+    }
+    put_ue_(&b, refs);
+    put_(&b, 1u, 1u);
+    put_ue_(&b, 39u);
+    put_ue_(&b, 29u);
+    if ((how & 32u) != 0u) put_(&b, 1u, 2u); /* fields */
+    else put_(&b, 1u, 1u);
+    put_(&b, 0u, 1u);
+    put_(&b, (how >> 6) & 1u, 1u);
+    for (k = 0u; (how & 64u) != 0u && k < 4u; ++k) put_ue_(&b, k);
+    put_(&b, (how >> 7) & 1u, 1u);
+    if ((how & 128u) != 0u) {
+        put_(&b, 1u, 1u);
+        put_(&b, (how & 256u) != 0u ? 255u : 1u, 8u);
+        if ((how & 256u) != 0u) put_(&b, 0x00400021u, 32u);
+        put_(&b, 3u, 2u);
+        put_(&b, 1u, 1u);
+        put_(&b, 0xBu, 4u);
+        put_(&b, 1u, 1u);
+        put_(&b, 0x010101u, 24u);
+        put_(&b, 1u, 1u);
+        put_ue_(&b, 1u);
+        put_ue_(&b, 2u);
+        put_(&b, 1u, 1u);
+        put_(&b, 1001u, 32u);
+        put_(&b, 60000u, 32u);
+        put_(&b, 1u, 1u);
+        for (k = 512u; k <= 1024u; k *= 2u) {
+            put_(&b, (how & k) != 0u, 1u);
+            if ((how & k) != 0u) put_hrd_(&b);
+        }
+        if ((how & (512u | 1024u)) != 0u) put_(&b, 1u, 1u);
+        put_(&b, 1u, 1u);
+        put_(&b, (how >> 11) & 1u, 1u);
+        if ((how & 2048u) != 0u) {
+            put_(&b, 1u, 1u);
+            for (k = 0u; k < 5u; ++k) put_ue_(&b, k + 1u);
+            put_ue_(&b, buffered);
+        }
+    }
+    put_(&b, 1u, 1u);
+    bytes = (b.at + 7u) / 8u;
+    for (i = 0u; i < bytes; ++i) { /* no start code may appear in it */
+        if (zeros == 2u && b.p[i] <= 3u) {
+            out[n++] = 3u;
+            zeros = 0u;
+        }
+        out[n++] = b.p[i];
+        zeros = b.p[i] == 0u ? zeros + 1u : 0u;
+    }
+    memcpy(out, "\x01\x64\x00\x28\xFF\xE1", 6u);
+    out[6] = (uint8_t)((n - 8u) >> 8);
+    out[7] = (uint8_t)(n - 8u);
+    memcpy(out + n, pps, sizeof(pps));
+    return n + sizeof(pps);
+}
+
+/* How many pictures a decoder keeps, from the headers of encoders. What was measured on Windows is eight less than the places
+ * that the decoder of the system has for the film. */
+static void test_media_video_h264_kept_pictures(void)
+{
+    static const struct {
+        const char *avcc;
+        uint32_t    kept;
+    } k[] = {
+        {"014d4028ffe1001a674d4028965603c0113f2e0220000003002000000781b41108a701000468ce3c80", 2u},             /* Media Foundation */
+        {"0164001effe100196764001eacb405017fcb8088000003000800000301e078b17501000568ef0f2c8bfdf8f800", 1u},     /* x264 from here on */
+        {"0164001effe1001a6764001eacd940a02ff970110000030001000003003c0f162d9601000668e938f2c8b0fdf8f800", 4u},
+        {"01640033ffe1001c67640033ac720440a02ff970110000030001000003003c0f1831846001000668e8438f2c8bfdf8f800", 16u},
+        {"0164101effe100166764101eacb81405ff2e02200000030020000007808001000568ee0f2c8bfdf8f800", 1u},           /* key frames only: 0 */
+        {"0142c01effe100196742c01eda0280bfe5c044000003000400000300f03c58ba8001000568ce0f2c80", 1u},             /* baseline */
+        {"0164001fffe1001a6764001facc84014016ec044000003000400000300f03c60c65801000668eae3cb22c0fdf8f800", 4u}, /* 3, and 4 to put them in order */
+        {"0164001fffe1001a6764001facd9805005bb0110000003001000000303c0f18319a001000768e978f2cc00b0fdf8f800", 5u},
+        {"01640020ffe1001a67640020acd940500bbf2e0220000003002000000783e2c5b2c001000668fba3cb22c0fdf8f800", 4u}, /* two fields */
+    };
+    uint8_t a[128];
+    size_t n, i, size = 0u, seen = 0u;
+    for (n = 0u; n < sizeof(k) / sizeof(k[0]); ++n) {
+        size = strlen(k[n].avcc) / 2u;
+        for (i = 0u; i < size; ++i) {
+            const char hex[3] = {k[n].avcc[i * 2u], k[n].avcc[i * 2u + 1u], '\0'};
+            a[i] = (uint8_t)strtoul(hex, NULL, 16);
+        }
+        LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(a, size), k[n].kept);
+        for (i = 0u; i <= size; ++i) { /* cut off anywhere: nothing behind the end is read (ASan), and it is never too many */
+            uint8_t *cut = (uint8_t *)malloc(i > 0u ? i : 1u);
+            LNV_REQUIRE(cut != NULL);
+            memcpy(cut, a, i);
+            LNV_CHECK(lnv_media_h264_kept_pictures_(cut, i) <= 16u);
+            free(cut);
+        }
+        for (i = 0u; i < size * 8u; ++i) { /* a wrong bit anywhere */
+            a[i / 8u] ^= (uint8_t)(1u << (i % 8u));
+            if (lnv_media_h264_kept_pictures_(a, size) != k[n].kept) seen++;
+            LNV_CHECK(lnv_media_h264_kept_pictures_(a, size) <= 16u);
+            a[i / 8u] ^= (uint8_t)(1u << (i % 8u));
+        }
+    }
+    LNV_CHECK(seen > 0u);
+    for (n = 0u; n < 4096u; ++n) {
+        uint8_t h[1024];
+        const uint32_t refs = (uint32_t)n % 18u, buffered = (uint32_t)(n / 5u) % 18u; /* over 16 is not possible */
+        const bool says = (n & 128u) != 0u && (n & 2048u) != 0u && buffered <= 16u;
+        uint32_t want = refs > 0u ? refs : 1u;
+        if (says && buffered > want) want = buffered;
+        if (refs > 16u) want = 0u;
+        size = h264_header_(h, (uint32_t)n, refs, buffered, false);
+        LNV_REQUIRE(size <= sizeof(h));
+        if (lnv_media_h264_kept_pictures_(h, size) != want) {
+            printf("  header %u: %u, not %u\n", (unsigned)n, lnv_media_h264_kept_pictures_(h, size), want);
+            LNV_CHECK(false);
+            break;
+        }
+        size = h264_header_(h, (uint32_t)n, refs, buffered, true);
+        LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(h, size), 0u);
+    }
+    LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(NULL, 0u), 0u);
+    {
+        static const uint8_t none[] = {1u, 100u, 0u, 30u, 0xFFu, 0xE0u, 0u}; /* no sequence header at all */
+        static const uint8_t ones[] = {1u, 100u, 0u, 30u, 0xFFu, 0xE1u, 0u, 5u, 0x67u, 0u, 0u, 0u, 0u}; /* a number that never ends */
+        LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(none, sizeof(none)), 0u);
+        LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(ones, sizeof(ones)), 0u);
+    }
+}
+
 /* KI-386. The times of the system, in ns: none are below 0, and none so large that sums overflow. */
 static void test_times_of_the_system(void)
 {
@@ -3349,6 +3555,7 @@ static void test_times_of_the_system(void)
 
 LNV_TEST_SUITE(media_video) = {
     {"media.video.times_of_the_system", test_times_of_the_system},
+    {"media.video.h264_kept_pictures", test_media_video_h264_kept_pictures},
     {"media.video.caps", test_media_video_caps},
     {"media.video.qa_nv12_bounds_and_copy", test_media_video_qa_nv12_bounds_and_copy},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},

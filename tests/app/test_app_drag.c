@@ -1801,7 +1801,7 @@ static void test_ad_without_memory(void)
             f.log[0] = '\0';
         }
         printf("  %lld places, %u drags went out, %u did not\n", (long long)n, (unsigned)went, (unsigned)stayed);
-        LNV_CHECK(through && went > 1u && stayed > 1u);
+        LNV_CHECK(through && went > 0u && stayed > 1u); /* how many went depends on whether a frame was drawn meanwhile */
     }
     ad_close_(&f);
 }
