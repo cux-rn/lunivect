@@ -814,7 +814,6 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 
     if (cr.w > 0.0f && cr.h > 0.0f) {
-        /* What is dragged over it shows where it would go, and scrolls the field there. */
         if ((n->states & LNV_STATE_DROP_TARGET) == 0u) lnv_wtf_ensure_caret_visible_(self->ui, n, st);
         lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
 
@@ -888,20 +887,6 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 }
 
-/* The press on the selection has not dragged it: the caret goes to where it was, as with any other press. */
-static void lnv_wtf_end_held_(const LnvWidgetSelf *self, const LnvUiNode_ *n, LnvUiTextFieldState_ *st)
-{
-    size_t tlen = 0u;
-    const char *txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
-    st->drag_unit = LNV_TE_DRAG_CHAR;
-    st->caret = lnv_te_clamp_utf8_boundary_(txt, tlen, lnv_wtf_hit_test_byte_(self->ui, n, st, st->drag_last_pt));
-    st->anchor = st->caret;
-    st->caret_visible = true;
-    lnv_wtf_update_ime_rect_(self);
-    lnv_uisem_notify_text_sel_(self->ui, self->node);
-    lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
-}
-
 static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
 {
     LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)self->state;
@@ -910,6 +895,10 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     const char *txt;
     bool read_only, pwd;
 
+    if (self->ui->drag != NULL) {
+        if (self->ui->drag->hooks->text_event(self, ev, lnv_wtf_event_)) return true;
+        n = lnv_ui_get_node_(self->ui, self->node);
+    }
     if (st == NULL || n == NULL) return false;
     if (ev->type == LNV_UI_EVENT_TIMER) {
         read_only = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
@@ -1002,7 +991,6 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         n = lnv_ui_get_node_(self->ui, self->node);
         if (n == NULL || n->widget_state == NULL) return true;
         st = (LnvUiTextFieldState_ *)n->widget_state;
-        if (st->drag_unit == LNV_TE_DRAG_HELD) st->dragging = false; /* the menu is for the selection */
         txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
         st->caret = lnv_te_clamp_utf8_boundary_(txt, tlen, st->caret);
         st->anchor = lnv_te_clamp_utf8_boundary_(txt, tlen, st->anchor);
@@ -1018,7 +1006,6 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         uint32_t clicks = ev->input->u.pointer.clicks;
         LnvKeyMods pmods = ev->input->u.pointer.mods;
         uint64_t pid = ev->input->u.pointer.pointer_id;
-        bool held;
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
         n = lnv_ui_get_node_(self->ui, self->node);
         if (n == NULL || n->widget_state == NULL) return true;
@@ -1027,8 +1014,6 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         hit_b = lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position);
         hit_b = lnv_te_clamp_utf8_boundary_(txt, tlen, hit_b);
         (void)lnv_node_capture_pointer(self->ui, self->node, pid);
-        held = self->ui->drag != NULL && clicks < 2u && (pmods & LNV_MOD_SHIFT) == 0u &&
-               self->ui->drag->hooks->holds_text(self->ui, n, ev->position);
         lnv_te_preedit_clear_(&st->preedit);
         st->dragging = true;
         st->drag_finger = ev->input->u.pointer.pointer_type == LNV_POINTER_TOUCH;
@@ -1047,8 +1032,6 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             st->drag_unit = LNV_TE_DRAG_WORD;
             st->anchor = st->drag_base_lo;
             st->caret = st->drag_base_hi;
-        } else if (held) {
-            st->drag_unit = LNV_TE_DRAG_HELD;
         } else {
             st->drag_unit = LNV_TE_DRAG_CHAR;
             st->caret = hit_b;
@@ -1063,7 +1046,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     }
     if (ev->type == LNV_UI_EVENT_LONG_PRESS && st->dragging && st->drag_finger) { /* as in a TextArea */
         lnv_uitouch_keep_(self->ui, st->drag_pointer_id);
-        if ((st->drag_unit == LNV_TE_DRAG_CHAR || st->drag_unit == LNV_TE_DRAG_HELD) && !pwd && tlen > 0u) {
+        if (st->drag_unit == LNV_TE_DRAG_CHAR && !pwd && tlen > 0u) {
             size_t at = lnv_te_clamp_utf8_boundary_(txt, tlen, lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position));
             lnv_te_word_at_(txt, tlen, at, &st->drag_base_lo, &st->drag_base_hi);
             st->drag_unit = LNV_TE_DRAG_WORD;
@@ -1075,14 +1058,8 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         }
         return false;
     }
-    if (ev->type == LNV_UI_EVENT_DRAG_START && st->dragging && st->drag_unit == LNV_TE_DRAG_HELD && ev->args != NULL &&
-        ((const LnvDragEventArgs *)ev->args)->pointer_id == st->drag_pointer_id) {
-        lnv_wtf_end_held_(self, n, st); /* nobody drags the text: it selects from there on */
-        return false;
-    }
     if (ev->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging) {
         if (ev->input == NULL || ev->input->u.pointer.pointer_id == st->drag_pointer_id) {
-            if (st->drag_unit == LNV_TE_DRAG_HELD) return true;
             LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             size_t prev_c = st->caret, prev_a = st->anchor;
             size_t hit_b = lnv_wtf_hit_test_byte_(self->ui, n, st, ev->position);
@@ -1122,7 +1099,6 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             st->dragging = false;
             st->drag_scroll_armed = false;
             (void)lnv_ui_release_pointer(self->ui, st->drag_pointer_id);
-            if (st->drag_unit == LNV_TE_DRAG_HELD && ev->type == LNV_UI_EVENT_POINTER_UP) lnv_wtf_end_held_(self, n, st);
             return true;
         }
     }
@@ -1484,26 +1460,6 @@ static LnvResult lnv_wtf_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     return LNV_OK;
 }
 
-/* The byte of the text at the byte `shown` of what is laid out, where an input method composes in place of the selection. */
-static size_t lnv_wtf_shown_to_text_(const LnvUiNode_ *n, const LnvUiTextFieldState_ *st, const char *txt, size_t tlen, size_t shown)
-{
-    size_t off = shown;
-    if (st->preedit.len > 0u && (n->dirty & LNV_UI_DIRTY_MEASURE) == 0u) {
-        size_t sel_lo = 0u, sel_hi = 0u;
-        lnv_te_selection_bounds_(st->caret, st->anchor, &sel_lo, &sel_hi);
-        if (sel_lo > tlen) sel_lo = tlen;
-        if (sel_hi > tlen) sel_hi = tlen;
-        if (shown <= sel_lo) {
-            off = shown;
-        } else if (shown < sel_lo + st->preedit.len) {
-            off = (shown - sel_lo <= st->preedit.len / 2u) ? sel_lo : sel_hi;
-        } else {
-            off = sel_hi + (shown - (sel_lo + st->preedit.len));
-        }
-    }
-    return lnv_te_clamp_utf8_boundary_(txt, tlen, off);
-}
-
 static LnvResult lnv_wtf_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_id,
                                        LnvVec2 point_dip, uint32_t *out_byte_offset)
 {
@@ -1535,7 +1491,23 @@ static LnvResult lnv_wtf_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
             memset(&pos, 0, sizeof(pos));
             /* Per ui.h / RFC-0023 §4.2, return the nearest grapheme/code-point boundary even outside the line box. */
             (void)lnv_text_layout_hit_test(st->text_cache.layout, lp, &pos);
-            off = lnv_wtf_shown_to_text_(n, st, txt, tlen, pos.offset);
+            if (st->preedit.len > 0u && (n->dirty & LNV_UI_DIRTY_MEASURE) == 0u) {
+                size_t sel_lo = 0u, sel_hi = 0u;
+                lnv_te_selection_bounds_(st->caret, st->anchor, &sel_lo, &sel_hi);
+                if (sel_lo > tlen) sel_lo = tlen;
+                if (sel_hi > tlen) sel_hi = tlen;
+                if (pos.offset <= sel_lo) {
+                    off = pos.offset;
+                } else if (pos.offset < sel_lo + st->preedit.len) {
+                    off = (pos.offset - sel_lo <= st->preedit.len / 2u) ? sel_lo : sel_hi;
+                } else {
+                    off = sel_hi + (pos.offset - (sel_lo + st->preedit.len));
+                }
+            } else {
+                off = pos.offset;
+            }
+            if (off > tlen) off = tlen;
+            off = lnv_te_clamp_utf8_boundary_(txt, tlen, off);
             *out_byte_offset = (uint32_t)off;
         }
     }
@@ -1563,54 +1535,19 @@ static size_t lnv_wtf_drag_selected_(const LnvUi *ui, const LnvUiNode_ *n, size_
     return st->preedit.len > 0u ? 0u : hi - lo;
 }
 
-static bool lnv_wtf_drag_held_(const LnvUi *ui, const LnvUiNode_ *n)
-{
-    const LnvUiTextFieldState_ *st = (const LnvUiTextFieldState_ *)n->widget_state;
-    LNV_UNUSED(ui);
-    return st->dragging && st->drag_unit == LNV_TE_DRAG_HELD;
-}
-
-/* The highlight does not reach the top and the bottom of the field; what is above or below it counts as well. */
-static bool lnv_wtf_drag_over_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at)
-{
-    const LnvUiTextFieldState_ *st = (const LnvUiTextFieldState_ *)n->widget_state;
-    LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    float x = at.x - cr.x + st->scroll_x;
-    LnvRect rects[8];
-    size_t lo, len = lnv_wtf_drag_selected_(ui, n, &lo);
-    uint32_t i, count;
-    if (at.x < cr.x || at.x >= cr.x + cr.w) return false;
-    if (st->text_cache.layout == NULL) return x >= lnv_wtf_caret_x_(ui, n, st, lo) && x < lnv_wtf_caret_x_(ui, n, st, lo + len);
-    count = lnv_text_layout_selection_rects(st->text_cache.layout, lo, lo + len, rects, 8u); /* no more than are drawn */
-    for (i = 0u; i < count && i < 8u; ++i) {
-        if (x >= rects[i].x && x < rects[i].x + rects[i].w) return true;
-    }
-    return false;
-}
-
 static size_t lnv_wtf_drag_place_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvRect *out_caret)
 {
     const LnvUiTextFieldState_ *st = (const LnvUiTextFieldState_ *)n->widget_state;
-    LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    size_t tlen = 0u, off;
-    const char *txt = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &tlen);
-    float x, h = fminf(cr.h, 16.0f);
-    if (st->text_cache.layout != NULL) {
-        LnvTextPosition pos;
-        LnvTextCaret caret;
-        memset(&pos, 0, sizeof(pos));
-        memset(&caret, 0, sizeof(caret));
-        (void)lnv_text_layout_hit_test(st->text_cache.layout, lnv_vec2(at.x - cr.x + st->scroll_x, 0.0f), &pos);
-        lnv_text_layout_caret(st->text_cache.layout, pos, &caret);
-        off = lnv_wtf_shown_to_text_(n, st, txt, tlen, pos.offset);
-        x = caret.primary.x;
-        if (st->text_cache.measured_h > 0.0f) h = st->text_cache.measured_h;
-    } else {
-        off = lnv_te_clamp_utf8_boundary_(txt, tlen, lnv_wtf_hit_test_byte_(ui, n, st, at));
-        x = lnv_wtf_caret_x_(ui, n, st, off);
-    }
-    x = fmaxf(cr.x, fminf(cr.x + x - st->scroll_x, cr.x + cr.w));
-    *out_caret = lnv_rect(x, cr.y + (cr.h - h) * 0.5f, 0.0f, h);
+    const LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    const LnvRect box = lnv_node_window_bounds(ui, n->self_handle);
+    const float h = st->text_cache.layout != NULL && st->text_cache.measured_h > 0.0f ? st->text_cache.measured_h : fminf(cr.h, 16.0f);
+    LnvWidgetSelf self;
+    uint32_t off = 0u;
+    self.ui = ui;
+    self.node = n->self_handle;
+    self.state = n->widget_state;
+    (void)lnv_wtf_sem_hit_test_(&self, 0u, lnv_vec2(box.x + at.x, box.y + at.y), &off);
+    *out_caret = lnv_rect(cr.x + lnv_wtf_caret_x_(ui, n, st, off) - st->scroll_x, cr.y + (cr.h - h) * 0.5f, 0.0f, h);
     return off;
 }
 
@@ -1656,8 +1593,7 @@ static const LnvUiClassHooks_ lnv_wtf_drag_scroll_ = {false, NULL, NULL, NULL, l
                                                        NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 const LnvUiEditHooks_ lnv_uidrag_edit_field_ = {
-    lnv_wtf_drag_selected_, lnv_wtf_drag_held_, lnv_wtf_drag_over_, lnv_wtf_drag_place_, lnv_wtf_drag_read_, lnv_wtf_drag_put_,
-    &lnv_wtf_drag_scroll_, true
+    lnv_wtf_drag_selected_, lnv_wtf_sem_rects_, lnv_wtf_drag_place_, lnv_wtf_drag_read_, lnv_wtf_drag_put_, &lnv_wtf_drag_scroll_, true
 };
 
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)

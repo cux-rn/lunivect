@@ -29,8 +29,7 @@ typedef enum LnvTeEditKind_ {
 typedef enum LnvTeDragUnit_ {
     LNV_TE_DRAG_CHAR = 0,
     LNV_TE_DRAG_WORD = 1,
-    LNV_TE_DRAG_LINE = 2,
-    LNV_TE_DRAG_HELD = 3     /* nothing yet: the press was on the selection, which can be dragged (RFC-0040 §8.4) */
+    LNV_TE_DRAG_LINE = 2
 } LnvTeDragUnit_;
 
 typedef enum LnvTeMenuAction_ {

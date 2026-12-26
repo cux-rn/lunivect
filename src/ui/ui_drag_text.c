@@ -5,6 +5,7 @@
 #include "ui_drag_internal.h"
 #include "widgets/widget_text_edit_common.h"
 
+#include <math.h>
 #include <string.h>
 
 static const LnvUiEditHooks_ *lnv_uidrag_edit_(const LnvUi *ui, const LnvUiNode_ *n)
@@ -35,24 +36,92 @@ const LnvUiClassHooks_ *lnv_uidrag_text_scroll_(const LnvUi *ui, const LnvUiNode
 
 /* ==== The source ============================================================================= */
 
-bool lnv_uidrag_hook_holds_text_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at)
+#define LNV_UIDRAG_NEAR_ 64u     /* bytes; the character below the pointer is not longer */
+
+/* Selected text of `n` is highlighted at this point of it, and can be dragged. */
+static bool lnv_uidrag_is_over_text_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at)
 {
     const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_on_(ui, n);
-    size_t lo;
-    return hooks != NULL && hooks->selected(ui, n, &lo) > 0u && hooks->over(ui, n, at);
+    LnvWidgetSelf self;
+    LnvRect rects[32], box;
+    size_t lo, hi, off;
+    uint32_t i, count = 0u;
+    char c;
+    if (hooks == NULL || (hi = hooks->selected(ui, n, &lo)) == 0u) return false;
+    hi += lo;
+    off = hooks->place(ui, n, at, &box);
+    if (off > lo + LNV_UIDRAG_NEAR_) lo = off - LNV_UIDRAG_NEAR_;
+    if (hi > off + LNV_UIDRAG_NEAR_) hi = off + LNV_UIDRAG_NEAR_;
+    while (lo < hi && hooks->read(ui, n, lo, &c, 1u) == 1u && ((unsigned char)c & 0xC0u) == 0x80u) lo++;
+    while (lo < hi && hooks->read(ui, n, hi, &c, 1u) == 1u && ((unsigned char)c & 0xC0u) == 0x80u) hi--;
+    if (lo >= hi) return false;
+    self.ui = ui;
+    self.node = n->self_handle;
+    self.state = n->widget_state;
+    box = lnv_node_window_bounds(ui, self.node);
+    if (hooks->rects(&self, 0u, (uint32_t)lo, (uint32_t)hi, rects, 32u, &count) != LNV_OK) return false;
+    for (i = 0u; i < count && i < 32u; ++i) {
+        const float x = box.x + at.x - rects[i].x, y = box.y + at.y - rects[i].y;
+        /* The highlight of a single line does not reach the top and the bottom of the control; that is all the same there. */
+        if (x >= 0.0f && x < rects[i].w && (hooks->single_line || (y >= 0.0f && y < rects[i].h))) return true;
+    }
+    return false;
 }
 
 LnvNode lnv_uidrag_held_text_(LnvUi *ui, const LnvUiPointerTrack_ *tr)
 {
-    const LnvUiNode_ *n = tr->held ? lnv_ui_get_node_(ui, tr->capture_node) : NULL;
-    const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
+    const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    const LnvUiNode_ *n = tr->held && tr->capture_node.id == d->text_press.id ? lnv_ui_get_node_(ui, tr->capture_node) : NULL;
     LnvNode none = { 0u };
     /* Since the press the selection can have changed, for example with a key. */
-    if (hooks == NULL || !hooks->held(ui, n) ||
-        !lnv_uidrag_hook_holds_text_(ui, n, lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, tr->down_pos)))) {
-        return none;
+    return n != NULL && lnv_uidrag_is_over_text_(ui, n, d->text_down_at) ? n->self_handle : none;
+}
+
+bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEvent *ev, bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *ev))
+{
+    LnvUi *ui = self->ui;
+    LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvPointerEventData *p = ev->input != NULL ? &ev->input->u.pointer : NULL;
+    if (n == NULL) return false;
+    if (ev->type == LNV_UI_EVENT_POINTER_DOWN && p != NULL) {
+        const LnvEvent down = *ev->input;
+        if (d->text_told) return false;
+        d->text_press.id = 0u; /* with the other button it is the menu, which is for the selection */
+        if (p->button != LNV_BUTTON_LEFT || p->clicks >= 2u || (p->mods & LNV_MOD_SHIFT) != 0u ||
+            !lnv_uidrag_is_over_text_(ui, n, ev->position)) {
+            return false;
+        }
+        (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+        n = lnv_ui_get_node_(ui, self->node);
+        if (n == NULL || !lnv_uidrag_is_over_text_(ui, n, ev->position)) return n == NULL;
+        (void)lnv_node_capture_pointer(ui, self->node, down.u.pointer.pointer_id);
+        d->text_press = self->node;
+        d->text_down = down;
+        d->text_down_at = ev->position;
+        return true;
     }
-    return tr->capture_node;
+    if (d->text_press.id != self->node.id) return false;
+    if (p != NULL && p->pointer_id != d->text_down.u.pointer.pointer_id && ev->type != LNV_UI_EVENT_FOCUS_LOST) return false;
+    if (ev->type == LNV_UI_EVENT_POINTER_MOVE) return true;
+    if (ev->type == LNV_UI_EVENT_DRAG_START || ev->type == LNV_UI_EVENT_LONG_PRESS || ev->type == LNV_UI_EVENT_POINTER_UP) {
+        LnvUiEvent was;
+        const LnvEvent down = d->text_down;
+        d->text_press.id = 0u;
+        if (ev->type == LNV_UI_EVENT_POINTER_UP && !lnv_uidrag_is_over_text_(ui, n, d->text_down_at)) return false; /* that is over */
+        memset(&was, 0, sizeof(was));
+        was.type = LNV_UI_EVENT_POINTER_DOWN;
+        was.target = was.current = self->node;
+        was.timestamp_ns = down.timestamp_ns;
+        was.position = d->text_down_at;
+        was.input = &down;
+        d->text_told = true;
+        (void)event(self, &was);
+        d->text_told = false;
+    } else if (ev->type == LNV_UI_EVENT_POINTER_CANCEL || ev->type == LNV_UI_EVENT_FOCUS_LOST) {
+        d->text_press.id = 0u;
+    }
+    return false;
 }
 
 void lnv_uidrag_start_text_(LnvUi *ui, LnvUiDrag_ *d, LnvNode node)
@@ -115,8 +184,13 @@ static bool lnv_uidrag_is_own_text_(const LnvUi *ui, const LnvUiDragPayload_ *p,
 void lnv_uidrag_text_place_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, LnvUiDropAsk_ *e)
 {
     const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
+    const LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     size_t lo, len;
+    float bottom;
     e->text_at = hooks->place(ui, n, e->at, &e->mark);
+    bottom = fminf(e->mark.y + e->mark.h, cr.y + cr.h);
+    e->mark = lnv_rect(fmaxf(cr.x, fminf(e->mark.x, cr.x + cr.w)), fmaxf(cr.y, e->mark.y), 0.0f, 0.0f); /* what of it is in view */
+    e->mark.h = fmaxf(0.0f, bottom - e->mark.y);
     if (!lnv_uidrag_is_own_text_(ui, p, n->self_handle)) return;
     len = hooks->selected(ui, n, &lo);
     if (e->text_at > lo && e->text_at < lo + len) e->mark.h = 0.0f; /* nothing would happen */

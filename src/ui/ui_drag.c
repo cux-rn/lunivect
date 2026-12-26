@@ -755,7 +755,7 @@ static const LnvUiDragHooks_ lnv_uidrag_hooks_ = {
     lnv_uidrag_event_,       lnv_uidrag_hook_pressed_, lnv_uidrag_prepare_, lnv_uidrag_step_, lnv_uidrag_updated_,
     lnv_uidrag_needs_frame_, lnv_uidrag_node_leaving_, lnv_uidrag_draw_,    lnv_uidrag_destroy_, lnv_uidrag_hook_has_row_,
     lnv_uidrag_hook_changed_, lnv_uidrag_hook_nodes_, lnv_uidrag_hook_unmake_, lnv_uidrag_hook_move_, lnv_uidrag_hook_key_,
-    lnv_uidrag_hook_shift_, lnv_uidrag_hook_holds_text_
+    lnv_uidrag_hook_shift_, lnv_uidrag_hook_text_event_
 };
 
 /* ==== Public functions ======================================================================= */
@@ -933,6 +933,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     if (p->items.count == 0u && !by_text) lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DRAGGED, true);
 
     /* The controls let go of the pointer. */
+    d->text_press.id = 0u;
     lnv_uiev_clear_pointer_(ui, tr);
     {
         LnvEvent ev;

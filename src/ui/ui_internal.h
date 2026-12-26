@@ -375,11 +375,9 @@ typedef struct LnvUiEditPut_ {
 typedef struct LnvUiEditHooks_ {
     /* The length of the selection, and where it begins; 0: there is none, or an input method is composing in it. */
     size_t (*selected)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t *out_lo);
-    /* A press on the selection waits: it becomes a drag, or puts the caret there when it is let go. */
-    bool (*held)(const LnvUi *ui, const struct LnvUiNode_ *n);
-    /* Selected text is highlighted at this point of the control. */
-    bool (*over)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at);
-    /* The place between two characters that is nearest to `at`, and the caret there, which has no width; no height: out of view. */
+    /* The highlight of these bytes that is in view, in the window. */
+    LnvResult (*rects)(const LnvWidgetSelf *self, uint32_t sub, uint32_t lo, uint32_t hi, LnvRect *out, uint32_t max, uint32_t *out_total);
+    /* The place between two characters that is nearest to `at`, and the caret there; no height: it is not to be seen. */
     size_t (*place)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvRect *out_caret);
     /* Copies up to `len` bytes from `lo` on; how many there were. `out` NULL: only that. */
     size_t (*read)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t lo, char *out, size_t len);
@@ -695,8 +693,10 @@ typedef struct LnvUiDragHooks_ {
     LnvResult (*move_rows)(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
     bool (*key)(LnvUi *ui, const struct LnvUiNode_ *n, LnvKey key); /* Alt and this arrow; false: it is not for these rows */
     LnvVec2 (*tab_shift)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row); /* how far from its place a tab is drawn */
-    /* The text control `n` is pressed at this point of it: that may become a drag of its selection, which stays until then. */
-    bool (*holds_text)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at);
+    /* A text control has got `ev`, and asks before it does anything with it; true: that is all. A press on its selection may become a
+     * drag of that: the control does not hear of it before it is clear that nobody drags. Then `event`, its own callback, is called
+     * with the press, as if it came only now. */
+    bool (*text_event)(const LnvWidgetSelf *self, LnvUiEvent *ev, bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *ev));
 } LnvUiDragHooks_;
 
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */

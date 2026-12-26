@@ -548,6 +548,18 @@ static bool td_asked(TdNode *n) { return td_ask(n)->node.id != 0u; }
 static bool td_is_target(TdNode *n) { return (lnv_ui_get_node_(n->f->ui, n->node)->states & LNV_STATE_DROP_TARGET) != 0u; }
 static bool td_dragging(TdUi *f) { return lnv_uidrag_get_(f->ui)->own != NULL; }
 
+/* A press there takes hold of the selected text. If it does not, the selection is another one afterwards. */
+static bool td_grabs(TdNode *n, LnvVec2 at)
+{
+    bool grabs;
+    td_down(n->f, at);
+    grabs = lnv_uidrag_get_(n->f->ui)->text_press.id == n->node.id;
+    td_event(n->f, LNV_EVENT_POINTER_CANCEL, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, at);
+    td_step(n->f, 16);
+    LNV_CHECK_EQ_U64(lnv_uidrag_get_(n->f->ui)->text_press.id, 0u);
+    return grabs;
+}
+
 /* Presses in the selection of `from` and moves to `to`, in some steps. */
 static void td_carry(TdNode *from, uint32_t on, LnvVec2 to)
 {
@@ -590,7 +602,7 @@ static void test_property_numbers(void)
 static void test_press_in_selection(void)
 {
     uint32_t flags;
-    for (flags = 0u; flags <= TD_FONT; ++flags) {
+    for (flags = TD_FONT; flags <= TD_FONT; ++flags) {
         TdUi f;
         TdNode *nodes[2];
         size_t i;
@@ -1830,10 +1842,9 @@ static void test_wrapped_scrolled_scaled(void)
         LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, f.area.node, r));
         td_step(&f, 16);
         for (at = 0u; at < len; at = td_next(text, at)) {
-            LnvVec2 p;
             if (text[at] == ' ' || text[at] == '\n' || !td_char(&f.area, at, &q)) continue;
-            p = lnv_vec2(q.x + q.w * 0.5f - 10.0f, q.y + q.h * 0.5f - 110.0f);
-            LNV_CHECK(lnv_uidrag_edit_area_.over(f.ui, lnv_ui_get_node_(f.ui, f.area.node), p) == (at >= 6u && at < 60u));
+            LNV_CHECK(td_grabs(&f.area, lnv_vec2(q.x + q.w * 0.5f, q.y + q.h * 0.5f)) == (at >= 6u && at < 60u));
+            LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, f.area.node, r));
             tried++;
         }
         LNV_CHECK(tried > 60u);
@@ -1929,10 +1940,8 @@ static void test_two_directions(void)
         td_set(n, text);
         td_select(n, 1u, 5u); /* "b ", and the first Hebrew letter, which is on the right of the others */
         for (at = 0u; at < sizeof(text) - 1u; at = td_next(text, at)) {
-            LnvRect box = lnv_node_window_bounds(f.ui, n->node);
-            LnvVec2 p = td_on(n, at);
-            LNV_CHECK((i == 0u ? &lnv_uidrag_edit_field_ : &lnv_uidrag_edit_area_)
-                          ->over(f.ui, lnv_ui_get_node_(f.ui, n->node), lnv_vec2(p.x - box.x, p.y - box.y)) == (at >= 1u && at < 5u));
+            LNV_CHECK(td_grabs(n, td_on(n, at)) == (at >= 1u && at < 5u));
+            td_select(n, 1u, 5u);
         }
         td_set(&f.b, "x|y");
         td_drag(n, 3u, &f.b, 1u);

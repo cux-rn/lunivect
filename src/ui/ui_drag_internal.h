@@ -158,6 +158,10 @@ typedef struct LnvUiDrag_ {
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
     bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
     bool by_text;                /* the text control does */
+    LnvNode text_press;          /* a text control whose selection is pressed, and does not know of it; id 0: none */
+    LnvEvent text_down;          /* text_press: the press, and where it is in the control */
+    LnvVec2 text_down_at;
+    bool text_told;              /* now it hears of it */
     LnvKeyMods keys;             /* the modifier keys in the last event, normalized; also without a drag */
     bool tells_buttons;          /* the host fills LnvPointerEventData.buttons */
     bool closing;                /* the UI is being destroyed */
@@ -334,7 +338,7 @@ uint32_t lnv_uidrag_new_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDr
 void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last);
 
 /* ui_drag_text.c: text controls (RFC-0040 §8.4) */
-bool lnv_uidrag_hook_holds_text_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at);
+bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEvent *ev, bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *ev));
 /* The text control whose selection `tr` holds; id 0: none. */
 LnvNode lnv_uidrag_held_text_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
 /* A drag of the selected text of `node`, if there is enough memory. */
