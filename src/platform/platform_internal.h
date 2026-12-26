@@ -483,7 +483,6 @@ LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn);
 /* Around every call into the application from inside poll or wait. `in_system`: the system has called us, and waits. */
 void lnv_platform_call_out_(LnvPlatform *p, bool in_system);
 void lnv_platform_call_back_(LnvPlatform *p, bool in_system);
-bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);
@@ -602,6 +601,7 @@ void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
 uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
+bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);

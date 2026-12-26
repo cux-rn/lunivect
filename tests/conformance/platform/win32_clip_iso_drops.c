@@ -53,6 +53,7 @@ typedef struct IsoData {
     bool endless, no_list;
     uint32_t gets;
     IDropTarget *second;                 /* somebody drags something else while we fetch */
+    LnvPlatformWindow *closes;           /* the application closes this one while we fetch */
     LnvPlatform *p;
 } IsoData;
 
@@ -177,6 +178,8 @@ static HRESULT STDMETHODCALLTYPE iso_do_get_(IDataObject *self, FORMATETC *f, ST
     uint32_t i;
     memset(m, 0, sizeof(*m));
     d->gets++;
+    if (d->closes != NULL) lnv_platform_window_destroy(d->closes);
+    d->closes = NULL;
     if (d->second != NULL) {
         DWORD effect = DROPEFFECT_COPY;
         POINTL pt = { 5, 5 };
@@ -764,6 +767,18 @@ static int iso_drops_in_the_middle_(IsoDrops *o)
     o->w[0] = o->w[1];
     o->t[0] = o->t[1];
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY && o->leaves == 0u && d.refs == 1);
+    while (lnv_platform_poll_event(o->p, &ev)) {}
+
+    /* Or while that program makes the content: it waits in Windows, and an application can do much there. */
+    o->w[0] = iso_window_(o->p);
+    ISO_CHECK(o->w[0] != NULL);
+    o->t[0] = (IDropTarget *)lnv_win32_drop_target_for_test_(o->w[0]);
+    ISO_CHECK(o->t[0] != NULL);
+    o->drops = o->leaves = d.gets = 0u;
+    d.closes = o->w[0];
+    ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE && d.gets == 1u && o->drops == 0u && o->leaves == 0u);
+    o->w[0] = o->w[1];
+    o->t[0] = o->t[1];
     while (lnv_platform_poll_event(o->p, &ev)) {}
     ISO_CHECK(g_iso_enums_ == 0 && g_iso_media_ == 0);
     return 0;

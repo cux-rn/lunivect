@@ -328,6 +328,11 @@ static int iso_offers_basic_(LnvPlatform *p, const wchar_t *desktop)
     ISO_CHECK(iso_peer_does_(p, desktop, "paste text \"one\r\ntwo\""));
     ISO_CHECK(strcmp(o.asked, "text/plain;") == 0);
     ISO_CHECK(iso_peer_does_(p, desktop, "paste text \"one\r\ntwo\"") && o.provides == 1u);
+    /* Not even if a program sends the message of Windows itself, as often as it likes. */
+    ISO_CHECK(iso_open_clipboard_retry_());
+    (void)SendMessageW(GetClipboardOwner(), WM_RENDERFORMAT, CF_UNICODETEXT, 0);
+    CloseClipboard();
+    ISO_CHECK(o.provides == 1u && iso_own_(p, "text/plain", "one\r\ntwo") && o.provides == 1u);
     ISO_CHECK(iso_peer_does_(p, desktop, "paste files \"2:C:\\a b\""));
     ISO_CHECK(iso_peer_does_(p, desktop, "paste x-iso/bytes raw"));
     ISO_CHECK(strcmp(o.asked, "text/plain;text/uri-list;x-iso/bytes;") == 0 && o.releases == 0u);
@@ -589,6 +594,28 @@ static int iso_offers_read_meanwhile_(LnvPlatform *p, const wchar_t *desktop)
         ISO_CHECK(iso_events_until_(p, peer) == 0u && o.provides == 24u && o.releases == 1u);
     }
     ISO_CHECK(r == LNV_OK && iso_own_(p, "text/plain", "again"));
+
+    /* But whoever takes his time does not stop us for as long as he likes. */
+    {
+        IsoOffer o;
+        HANDLE peer;
+        LnvEvent ev;
+        DWORD begin = GetTickCount();
+        memset(&o, 0, sizeof(o));
+        o.bytes = "n";
+        ISO_CHECK(iso_offer_(&o, p, types, 24u) == LNV_OK);
+        peer = iso_start_(desktop, "read-all 100");
+        ISO_CHECK(peer != NULL);
+        while (o.provides == 0u && GetTickCount() - begin < 20000u) (void)lnv_platform_wait_event(p, 2 * LNV_NS_PER_MS, &ev);
+        ISO_CHECK(o.provides > 0u && o.provides < 24u);
+        begin = GetTickCount();
+        r = lnv_platform_clipboard_set_text(p, "again");
+        begin = GetTickCount() - begin;
+        iso_stop_(peer);                                        /* it would need 2.4 s, and we 1 s and 12 tries */
+        if (r != LNV_ERR_BUSY || begin >= 1900u) fprintf(stderr, "copying while somebody reads slowly: %d after %u ms\n", (int)r, (unsigned)begin);
+        ISO_CHECK(r == LNV_ERR_BUSY && begin < 1900u && o.releases == 0u);
+        ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
+    }
     return 0;
 }
 

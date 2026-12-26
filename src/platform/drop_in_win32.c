@@ -201,7 +201,10 @@ static LnvDropReply lnv_w32i_over_(LnvPlatform *p, const LnvW32DropTarget_ *t, D
     LnvDropReply none;
     none.action = LNV_DRAG_ACTION_NONE;
     none.type = 0u;
-    if (p->drop_in->over != t || in.type_count == 0u || in.allowed == LNV_DRAG_ACTION_NONE || !lnv_w32i_place_(t, keys, pt, &in)) return none;
+    if (p->drop_in->over != t || t->w->deferred_destroy || in.type_count == 0u || in.allowed == LNV_DRAG_ACTION_NONE ||
+        !lnv_w32i_place_(t, keys, pt, &in)) {
+        return none;
+    }
     return lnv_w32i_tell_(p, &in);
 }
 
@@ -268,7 +271,8 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
         in.skipped = files.skipped;
     }
     d->over = NULL;
-    reply = lnv_w32i_tell_(p, &in);
+    if (t->w->deferred_destroy) reply.action = LNV_DRAG_ACTION_NONE;       /* closed while that program made the content */
+    else reply = lnv_w32i_tell_(p, &in);
     lnv_transfer_files_free_(p->allocator, &files);
     lnv_w32_bytes_free_(p->allocator, &bytes);
     return reply.action;

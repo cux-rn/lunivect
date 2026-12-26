@@ -251,7 +251,8 @@ static bool lnv_clip_is_share_(const char *s, size_t at, size_t end, const char 
 }
 
 /* X:\... or X:/..., or \\server\share...; not \\?\ and \\.\, which open devices and skip the checks of Windows, for which '/' is as
- * good as '\' there: no computer has a name that begins like that. \\server\pipe\... is no file either, but another program that listens. */
+ * good as '\' there: no computer has a name that begins like that. \\server\pipe\... is no file either, but another program that listens.
+ * \\server\IPC$\... means the same, and in \\;LanmanRedirector\server\pipe\... the first name is not that of the server. */
 static bool lnv_clip_is_file_path_(const char *s, size_t n)
 {
     size_t at = 2u, end;
@@ -259,11 +260,12 @@ static bool lnv_clip_is_file_path_(const char *s, size_t n)
     if (n >= 3u && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && lnv_clip_is_slash_(s[2])) {
         return true;
     }
-    if (n < 5u || s[0] != '\\' || s[1] != '\\' || lnv_clip_is_slash_(s[2]) || s[2] == '.') return false;
+    if (n < 5u || s[0] != '\\' || s[1] != '\\' || lnv_clip_is_slash_(s[2]) || s[2] == '.' || s[2] == ';') return false;
     while (at < n && !lnv_clip_is_slash_(s[at])) ++at;
     if (at < n) ++at;
     for (end = at; end < n && !lnv_clip_is_slash_(s[end]);) ++end;
-    return end > at && !lnv_clip_is_share_(s, at, end, "pipe") && !lnv_clip_is_share_(s, at, end, "mailslot");
+    return end > at && !lnv_clip_is_share_(s, at, end, "pipe") && !lnv_clip_is_share_(s, at, end, "mailslot") &&
+           !lnv_clip_is_share_(s, at, end, "ipc$");
 }
 
 /* One string of the block as UTF-8: its length, or 0 if it cannot be used. */

@@ -93,6 +93,7 @@ HWND lnv_win32_clip_ensure_hwnd_(LnvPlatform *p)
 LnvResult lnv_win32_clip_open_(LnvPlatform *p, uint32_t tries, const char *fn)
 {
     HWND hwnd = lnv_win32_clip_ensure_hwnd_(p);
+    const DWORD begin = GetTickCount();
     uint32_t attempt;
     DWORD last_err = 0u;
     if (hwnd == NULL) {
@@ -108,8 +109,9 @@ LnvResult lnv_win32_clip_open_(LnvPlatform *p, uint32_t tries, const char *fn)
             /* Whoever has it open can be waiting for content that this thread has to make. */
             if (p->clip_wait != NULL) p->clip_wait(LNV_WIN32_CLIP_TRY_MS_);
             else Sleep(LNV_WIN32_CLIP_TRY_MS_);
-            /* That one is not hanging, but reading: start to count again. It has an end, since nothing is made twice. */
-            if (p->clip_made != made) attempt = 0u;
+            /* That one is not hanging, but reading: start to count again. Not for ever: this thread stops meanwhile, and that one can
+             * take its time for each of up to 128 formats. */
+            if (p->clip_made != made && GetTickCount() - begin < LNV_WIN32_CLIP_READING_MS_) attempt = 0u;
         }
     }
     return lnv_platform_fail_(p, LNV_ERR_BUSY, "%s: OpenClipboard busy after %u retries (err=%lu)",

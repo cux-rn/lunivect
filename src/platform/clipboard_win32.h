@@ -17,6 +17,7 @@ HWND lnv_win32_clip_ensure_hwnd_(LnvPlatform *p);
 
 #define LNV_WIN32_CLIP_TRIES_  12u
 #define LNV_WIN32_CLIP_TRY_MS_ 5u               /* from one try to the next */
+#define LNV_WIN32_CLIP_READING_MS_ 1000u        /* so long whoever reads what we offer may go on with that */
 /* Open the clipboard for that window. LNV_ERR_BUSY, LNV_ERR_IO. */
 LnvResult lnv_win32_clip_open_(LnvPlatform *p, uint32_t tries, const char *fn);
 

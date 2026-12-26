@@ -81,7 +81,7 @@ static void lnv_win32_clip_render_(LnvPlatform *p, UINT id)
     for (i = 0u; i < o->slot_count; ++i) {
         if (o->slots[i].format == (uint32_t)id) slot = &o->slots[i];
     }
-    if (slot == NULL) return;
+    if (slot == NULL || slot->made) return;                /* Windows has it: this message is not from there */
     o->busy++;
     lnv_strbuf_init(&content, p->allocator);
     if (lnv_clip_offer_provide_(p, o, slot->type, &content) == LNV_OK && !o->lost) {
