@@ -210,9 +210,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     /* 4. Widget class custom draw callback + optional Canvas draw callback (read-only: ui->in_draw == true). */
     if (cls != NULL && cls->resolved_cb.draw != NULL) {
         LnvWidgetSelf self;
-        self.ui = ui;
-        self.node = n->self_handle;
-        self.state = n->widget_state;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(draw), &self);
         cls->resolved_cb.draw(&self, canvas, local_r);
     }
     if (ui->canvas_draws.count > 0u) {

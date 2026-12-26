@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_drag_internal.h"
+#include "ui_derived.h"
 #include "lnv_test.h"
 #include "lunivect/ui_pro.h"
 
@@ -3290,8 +3291,40 @@ static void test_new_row(void)
     }
 }
 
-/* canReorder is known to a class that an application derives from one of these, but nothing moves in it: only these classes themselves
- * tell their rows. Keys go on to others then, and nothing is offered to a screen reader that would not work. */
+static LnvResult rl_own_init(const LnvWidgetSelf *self) { LNV_UNUSED(self); return LNV_OK; }
+static void rl_own_fini(const LnvWidgetSelf *self) { LNV_UNUSED(self); }
+static LnvMeasureResult rl_own_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(self);
+    r.size = lnv_vec2(c.max_width, c.max_height);
+    r.baseline = NAN;
+    return r;
+}
+static void rl_own_arrange(const LnvWidgetSelf *self, LnvRect content) { LNV_UNUSED(self); LNV_UNUSED(content); }
+static void rl_own_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds) { LNV_UNUSED(self); LNV_UNUSED(canvas); LNV_UNUSED(bounds); }
+static bool rl_own_event(const LnvWidgetSelf *self, LnvUiEvent *event) { LNV_UNUSED(self); LNV_UNUSED(event); return false; }
+static void rl_own_semantics(const LnvWidgetSelf *self, LnvSemantics *out) { LNV_UNUSED(self); LNV_UNUSED(out); }
+static void rl_own_changed(const LnvWidgetSelf *self, LnvPropId prop) { LNV_UNUSED(self); LNV_UNUSED(prop); }
+static bool rl_own_hit(const LnvWidgetSelf *self, LnvVec2 at) { LNV_UNUSED(self); LNV_UNUSED(at); return true; }
+static uint32_t rl_own_children(const LnvWidgetSelf *self, uint32_t *out, uint32_t max) { LNV_UNUSED(self); LNV_UNUSED(out); LNV_UNUSED(max); return 0u; }
+static LnvResult rl_own_info(const LnvWidgetSelf *self, uint32_t sub, LnvSemanticInfo *info) { LNV_UNUSED(self); LNV_UNUSED(sub); LNV_UNUSED(info); return LNV_OK; }
+static LnvResult rl_own_action(const LnvWidgetSelf *self, uint32_t sub, uint32_t action, const LnvValue *arg)
+{
+    LNV_UNUSED(self); LNV_UNUSED(sub); LNV_UNUSED(action); LNV_UNUSED(arg);
+    return LNV_ERR_UNSUPPORTED;
+}
+static uint32_t rl_own_focused(const LnvWidgetSelf *self) { LNV_UNUSED(self); return 0u; }
+static uint32_t rl_own_hit_sub(const LnvWidgetSelf *self, LnvVec2 at) { LNV_UNUSED(self); LNV_UNUSED(at); return 0u; }
+static LnvResult rl_own_text_hit(const LnvWidgetSelf *self, uint32_t sub, LnvVec2 at, uint32_t *out)
+{
+    LNV_UNUSED(self); LNV_UNUSED(sub); LNV_UNUSED(at); LNV_UNUSED(out);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+/* canReorder is known to a class that an application derives from one of these, but nothing moves in one that has all the callbacks
+ * itself and does not extend its base: only these classes tell their rows. Keys go on to others then, nothing is offered to a screen
+ * reader that would not work, and no function takes the state of such a class for that of its base (KI-2139). */
 static void test_derived_classes(void)
 {
     static const char *const bases[RL_ALL_KINDS] = { "ListView", "TableView", "ListView", "ListView", "ListView", "TreeView", "TabView" };
@@ -3299,10 +3332,12 @@ static void test_derived_classes(void)
     int kind;
     for (kind = 0; kind < RL_ALL_KINDS; ++kind) {
         LnvWidgetClassDesc d;
+        LnvWidgetCallbacks cb;
         LnvWidgetClassId id = 0u;
         LnvSemanticInfo info;
         RlUi f;
         LnvNode mine = { 0u }, page = { 0u };
+        void *state = NULL;
         size_t i;
         if (!rl_open(&f, (RlKind)kind, 5u)) return;
         memset(&d, 0, sizeof(d));
@@ -3311,10 +3346,36 @@ static void test_derived_classes(void)
         d.content = LNV_CONTENT_MULTIPLE;
         d.base = bases[kind];
         d.focusable = true;
-        d.state_size = 65536u; /* that of the base goes in there; nothing says how much it is (KI-329) */
-        d.state_align = 16u;
+        d.state_size = 4u;
+        d.state_align = 4u;
+        d.callbacks = &cb;
+        cb = lnv_widget_callbacks_init();
+        cb.init = rl_own_init;
+        cb.fini = rl_own_fini;
+        cb.measure = rl_own_measure;
+        cb.arrange = rl_own_arrange;
+        cb.draw = rl_own_draw;
+        cb.event = rl_own_event;
+        cb.semantics = rl_own_semantics;
+        cb.property_changed = rl_own_changed;
+        cb.hit_test = rl_own_hit;
+        cb.semantic_virtual_children = rl_own_children;
+        cb.semantic_info = rl_own_info;
+        cb.semantic_action = rl_own_action;
+        cb.semantic_focused_sub_id = rl_own_focused;
+        cb.semantic_hit_test_sub_id = rl_own_hit_sub;
+        cb.semantic_text_hit_test = rl_own_text_hit;
         LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
         LNV_CHECK_OK(lnv_node_create(f.ui, id, &mine));
+        LNV_REQUIRE(lnv_node_widget_state(f.ui, mine, id, &state) == LNV_OK && state != NULL);
+        *(uint32_t *)state = 0x600DF00Du;
+        if (kind == RL_TREE) {
+            LNV_CHECK_EQ_INT(lnv_tree_view_set_model(f.ui, mine, &f.model.tree), LNV_ERR_INVALID_ARGUMENT);
+        } else if (kind == RL_TABLE) {
+            LNV_CHECK_EQ_INT(lnv_table_view_set_model(f.ui, mine, &f.model.base), LNV_ERR_INVALID_ARGUMENT);
+        } else if (kind != RL_TABS) {
+            LNV_CHECK_EQ_INT(lnv_list_view_set_model(f.ui, mine, &f.model.base), LNV_ERR_INVALID_ARGUMENT);
+        }
         LNV_CHECK_OK(lnv_node_set_length(f.ui, mine, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
         LNV_CHECK_OK(lnv_node_set_length(f.ui, mine, LNV_PROP_HEIGHT, lnv_length_dp(80.0f)));
         LNV_CHECK_OK(lnv_node_set_bool(f.ui, mine, LNV_PROP_CAN_REORDER, true));
@@ -3339,7 +3400,8 @@ static void test_derived_classes(void)
             LNV_CHECK_EQ_U64(info.base.actions & (LNV_SEM_ACTION_MOVE_BACKWARD | LNV_SEM_ACTION_MOVE_FORWARD), 0u);
         }
         LNV_CHECK_EQ_U64(f.drops, 0u);
-        LNV_CHECK_EQ_U64(f.keys, kind == RL_TABS ? 2u : 4u); /* tabs change with two of them, as without canReorder */
+        LNV_CHECK_EQ_U64(f.keys, 4u);
+        LNV_CHECK_EQ_U64(*(uint32_t *)state, 0x600DF00Du);
         rl_close(&f);
         if (lnv_test_current_failed()) {
             printf("kind %d\n", kind);
@@ -4485,6 +4547,7 @@ static void test_picture_ends_the_drag(void)
     desc.name = "Stop";
     desc.base = "Button";
     desc.callbacks = &cb;
+    desc.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
     LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &desc, &id));
     dg.create_item = rl_create_stop;
     dg.bind_item = rl_bind_stop;

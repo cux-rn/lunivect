@@ -1314,7 +1314,7 @@ static const LnvUiCallbacksSem_ lnv_cb_split_view_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_split_view_ = {false, NULL, lnv_wsv_post_draw_, lnv_wsv_cursor_, NULL, NULL, NULL,
-                                                       NULL, NULL, NULL, NULL, NULL};
+                                                       NULL, NULL, NULL, NULL, NULL, NULL};
 
 /* The splitters; the panes are not controls. */
 static bool lnv_wsv_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)

@@ -11,6 +11,7 @@
 #include "lunivect/render2d.h"
 #include "lunivect/text.h"
 #include "test_synth_font.h"
+#include "ui_derived.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -1147,6 +1148,53 @@ static void test_touch_nobody_takes_it(void)
     LNV_CHECK(tt_heard_(drag));
     LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
     LNV_CHECK((lnv_node_states(tt_.ui, button) & LNV_STATE_PRESSED) == 0u);
+    tt_close_();
+}
+
+/* A class of the application on top of a ScrollView, which does something of its own with the pointer after a long press. The view
+ * never holds it, so it is the class that does, and it keeps it. */
+static uint32_t g_tt_moves;
+static bool tt_holds_(const LnvWidgetSelf *self, LnvUiEvent *event)
+{
+    if (event->type == LNV_UI_EVENT_POINTER_DOWN) {
+        LNV_CHECK_OK(lnv_node_capture_pointer(self->ui, self->node, event->input->u.pointer.pointer_id));
+        return true;
+    }
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE) g_tt_moves++;
+    return false;
+}
+
+static void test_touch_extended_view_holds(void)
+{
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    LnvNode view, content;
+    int i;
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    cb = lnv_widget_callbacks_init();
+    cb.event = tt_holds_;
+    d.name = "Holds";
+    d.base = "ScrollView";
+    d.content = LNV_CONTENT_SINGLE;
+    d.callbacks = &cb;
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    LNV_REQUIRE(lnv_ui_register_widget(tt_.ui, &d, &id) == LNV_OK);
+    view = tt_node_(id, lnv_ui_root(tt_.ui), 200.0f, 200.0f);
+    content = tt_node_(LNV_WIDGET_COLUMN, view, 200.0f, 1000.0f);
+    LNV_CHECK(lnv_node_is_valid(tt_.ui, content));
+    tt_frame_(0);
+    g_tt_moves = 0u;
+    tt_drag_(1u, lnv_vec2(100.0f, 150.0f), lnv_vec2(100.0f, 100.0f), 5, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 100.0f, 100.0f, 200 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(view).y, 42.0f, 0.01f); /* like any other */
+    LNV_CHECK_EQ_U64(g_tt_moves, 0u);
+    tt_do_(TT_DOWN, 1u, 100.0f, 150.0f, 10 * TT_MS);
+    tt_frame_(520 * TT_MS);
+    for (i = 1; i <= 5; ++i) tt_do_(TT_MOVE, 1u, 100.0f, 150.0f - 10.0f * (float)i, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 100.0f, 100.0f, 200 * TT_MS);
+    LNV_CHECK_NEAR(tt_at_(view).y, 42.0f, 0.01f);
+    LNV_CHECK_EQ_U64(g_tt_moves, 5u);
     tt_close_();
 }
 
@@ -3828,6 +3876,7 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.lifted_nowhere", test_touch_lifted_nowhere},
     {"ui.touch.nobody_takes_it", test_touch_nobody_takes_it},
     {"ui.touch.long_press", test_touch_long_press},
+    {"ui.touch.extended_view_holds", test_touch_extended_view_holds},
     {"ui.touch.text_area", test_touch_text_area},
     {"ui.touch.second_finger", test_touch_second_finger},
     {"ui.touch.pinch", test_touch_pinch},

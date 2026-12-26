@@ -79,7 +79,7 @@ typedef uint32_t LnvWheelFlags;
 - 悬浮的条在控件自己的内容之上，但在里层控件的滚动条之下。否则和页面一样宽的列表，它的条永远点不到。指针在里层控件上、里层已有同方向的滚动条时，外层的条不因此出现，免得盖住里层的。
 - 拖动中内容变长时，滑块仍在指针下面，拖到轨道尽头就是末尾。拖动时其他按键和手指不起作用；控件被禁用时拖动结束。
 - 按在滚动条上不会产生控件和父节点的 `onClick`、`onLongPress`、`onDragStart`，不论哪个按键。
-- 从 `ScrollView` 派生的类没有滚动条，也不能用滚轮滚动（`KI-329`）。
+- 从 `ScrollView` 派生的类要在 `LnvWidgetClassDesc.flags` 里写 `LNV_WIDGET_CLASS_EXTENDS_BASE` 才能滚动（RFC-0043 §5）；填满全部回调而不写的没有滚动条，也不能用滚轮滚动。
 - `PropertyGrid` 和 `TextArea` 也增加 `scrollBarVisibility`（`auto`、`always`、`never`）。
 - 点击滑块以外的轨道翻一页，按住连续翻，到指针处停下。`Shift` + 点击直接跳到该处。
 - 在滚动条上按下不移动焦点：填表时拖动表单的滚动条，光标还在原来的输入框里。

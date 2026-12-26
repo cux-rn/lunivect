@@ -1538,6 +1538,7 @@ static void test_one_child_not_measured(void)
     d.base = "Button";
     d.content = LNV_CONTENT_SINGLE;
     d.callbacks = &cb;
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
     LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &own) == LNV_OK);
     lnv_node_destroy(f.ui, f.box);
     LNV_REQUIRE(lnv_node_create(f.ui, own, &f.box) == LNV_OK);
