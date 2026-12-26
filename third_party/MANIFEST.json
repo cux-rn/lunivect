@@ -371,7 +371,7 @@
       ],
       "reviewed": "2026-12-09: BSD-3-Clause (COPYING), Copyright (c) 2003-2010 Mark Borgerding. Chosen in ADR-0014 (Option 2A) for Audio spectrum and BPM FFT analysis. Vendored: COPYING and the minimal 1D complex/real C sources and headers only.",
       "modules": [
-        "audio (spectrum FFT and BPM analysis, ADR-0014)"
+        "audio (spectrum FFT, ADR-0014)"
       ],
       "files": [
         "COPYING",

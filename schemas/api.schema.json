@@ -1690,12 +1690,6 @@
           "header": "lunivect/audio.h",
           "signature": "LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint32_t level, const LnvAudioPeak **out_peaks);",
           "stability": "experimental"
-        },
-        {
-          "name": "lnv_audio_bpm_detect",
-          "header": "lunivect/audio.h",
-          "signature": "LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved_pcm, uint32_t frame_count, uint32_t sample_rate, uint32_t channels, LnvAudioBpmResult *out_result);",
-          "stability": "experimental"
         }
       ],
       "types": [
@@ -1881,11 +1875,6 @@
         },
         {
           "name": "LnvAudioWaveformDesc",
-          "header": "lunivect/audio.h",
-          "stability": "experimental"
-        },
-        {
-          "name": "LnvAudioBpmResult",
           "header": "lunivect/audio.h",
           "stability": "experimental"
         }
@@ -7944,21 +7933,6 @@
           "stability": "experimental"
         }
       ]
-    },
-    "ext": {
-      "headers": [
-        "lunivect/ext/ext.h"
-      ],
-      "functions": [
-        {
-          "name": "lnv_ext_register_all",
-          "header": "lunivect/ext/ext.h",
-          "signature": "LNV_API LnvResult lnv_ext_register_all(LnvUi *ui);",
-          "stability": "experimental"
-        }
-      ],
-      "types": [],
-      "constants": []
     },
     "ext_model_import": {
       "headers": [

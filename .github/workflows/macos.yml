@@ -37,7 +37,7 @@ jobs:
           clang --version
           ninja --version
       - name: Configure
-        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_EXT=ON -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
+        run: cmake --preset macos-clang-debug -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_BUILD_SHARED=ON -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
       - name: Build
         run: cmake --build --preset macos-clang-debug
       - name: Probe Metal capabilities
@@ -75,15 +75,13 @@ jobs:
           python3 tools/checks/check_render3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
           python3 tools/checks/check_scene3d_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
           python3 tools/checks/check_model_import_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          python3 tools/checks/check_ext_zero_link.py --expect-present --map build/macos-clang-debug/lunivect.map --binary build/macos-clang-debug/liblunivect.dylib
-          cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_ENABLE_EXT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
+          cmake -S . -B build/macos-media-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DLNV_BUILD_SHARED=ON -DLNV_ENABLE_MEDIA=OFF -DLNV_ENABLE_GAME2D=OFF -DLNV_ENABLE_RENDER3D=OFF -DLNV_ENABLE_SCENE3D=OFF -DLNV_ENABLE_MODEL_IMPORT=OFF -DLNV_BUILD_TESTS=OFF -DLNV_BUILD_BENCHMARKS=OFF -DLNV_BUILD_APPS=OFF -DLNV_BUILD_EXAMPLES=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-map,lunivect.map"
           cmake --build build/macos-media-off --target lunivect
           python3 tools/checks/check_media_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_game2d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_render3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_scene3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_model_import_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
-          python3 tools/checks/check_ext_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
       - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
         run: python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-debug --require-shared
       - name: Upload Golden images
@@ -110,7 +108,7 @@ jobs:
         run: command -v ninja >/dev/null 2>&1 || brew install ninja
       - name: Build
         run: |
-          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_EXT=ON
+          cmake --preset macos-clang-release -DLNV_WARNINGS_AS_ERRORS=ON
           cmake --build --preset macos-clang-release
       - name: Test
         env:

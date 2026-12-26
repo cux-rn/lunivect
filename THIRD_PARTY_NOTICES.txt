@@ -891,7 +891,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 KISS FFT 131.2.0
 Upstream: https://github.com/mborgerding/kissfft (tag 131.2.0, commit 7bce4153c6bc8aba2db0e889e576f9d00505cbe1)
 Licence: BSD-3-Clause
-Used by: audio (spectrum FFT and BPM analysis, ADR-0014)
+Used by: audio (spectrum FFT, ADR-0014)
 
 --- COPYING ---
 Copyright (c) 2003-2010 Mark Borgerding . All rights reserved.
