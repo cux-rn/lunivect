@@ -1329,6 +1329,7 @@ static bool rw_shown_(const RwRig_ *g, uint64_t row, LnvListScrollAlign align, c
     above = at.y - (s.view.y + in.u.thickness.top);
     below = s.view.y + s.view.h - in.u.thickness.bottom - (at.y + at.h);
     off = in.u.thickness.top + in.u.thickness.bottom > 0.0f ? px : 0.01f; /* insets need not be whole pixels */
+    if (g->says.c.flags != 0u) off += 0.5f; /* what sticks to the end is there when it is half a DIP away */
     if (above + below < 0.0f) align = LNV_LIST_SCROLL_START; /* no room for all of it: its beginning */
     ok = above > -off && (below > -off || above + below < 0.0f);
     if (align == LNV_LIST_SCROLL_START) ok = ok && (above < off || s.pos_y == s.max_y);
