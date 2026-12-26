@@ -1076,7 +1076,7 @@ static void test_lw_names(void)
     };
     static const LnvPropertyDesc both[] = {{.name = "both", .type = LNV_VALUE_INT32}};
     static const LnvEventDesc base_events[] = {{"onBase", LNV_ROUTING_BUBBLE}, {"onFine", LNV_ROUTING_BUBBLE}, {"onTwo", LNV_ROUTING_BUBBLE}};
-    static const LnvEventDesc two_events[] = {{"onFine", LNV_ROUTING_BUBBLE}, {"onTwo", LNV_ROUTING_BUBBLE}};
+    static const LnvEventDesc two_events[] = {{"onTwo", LNV_ROUTING_BUBBLE}, {"onFine", LNV_ROUTING_BUBBLE}};
     LwUi_ f;
     LnvLayoutSchema *schema;
     LnvLayoutInstance *inst;
