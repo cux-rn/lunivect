@@ -115,4 +115,14 @@ LogView 里属于日志列表的不到三分之一。
 
 ## 测试
 
-跑过的和结果见 PR 描述；没有测过 macOS、Android、iOS、真的读屏软件和真触摸屏。
+本机跑的，都是 0 失败：
+
+| 在哪里 | 跑了什么 |
+|---|---|
+| Windows Debug（MSVC） | 全量编译；`ui.` 1272 条、派生类那一遍 282 条、`layout.` 160 条；两个例子、`embed_ui`、`doc.skill.*`、打包自测 |
+| Windows Release，静态和共享库两种 | 全量编译；两个例子、`embed_ui`、`doc.skill.*`；安装冒烟检查（`check_install_smoke.py --require-shared`，含 SDK 打包） |
+| Linux GCC 发布版、Clang ASan+UBSan+LSan | 两个例子；指南的 C 段落按 C17 和 C++17 编译 |
+| clang-cl、NDK r30 的 clang | 改过的 C 文件，只查语法和警告 |
+| 仓库检查 | `check_repo`、`check_abi`、`metagen` 的测试、登记的测试 |
+
+没有测：macOS、Android、iOS，真的读屏软件，真触摸屏，真输入法。

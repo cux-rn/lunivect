@@ -218,7 +218,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 **属性**在 `LnvPropertyDesc` 里声明，于是主题、绑定、动画、`.lnvl` 都能用它。
 
-- `flags`（前面都有 `LNV_PROP_`）：变了要重新量写 `AFFECTS_MEASURE`，只要重画写 `AFFECTS_RENDER`，读屏的内容会变写 `AFFECTS_SEMANTICS`；要能绑定写 `BINDABLE`，能做动画写 `ANIMATABLE`；子节点继承写 `INHERITS`。
+- `flags`：变了要重新量写 `LNV_PROP_AFFECTS_MEASURE`，只要重画写 `LNV_PROP_AFFECTS_RENDER`，读屏的内容会变写 `LNV_PROP_AFFECTS_SEMANTICS`；要能绑定写 `LNV_PROP_BINDABLE`，能做动画写 `LNV_PROP_ANIMATABLE`；子节点继承写 `LNV_PROP_INHERITS`。
 - 清零的字段都有合理的默认：没有范围，默认值是这个类型的零值。
 - **和内置属性或事件同名时，得到的就是内置的那个**，用现成的编号，例如 `LNV_PROP_VALUE`、`LNV_PROP_READ_ONLY`、`LNV_UI_EVENT_SELECTION_CHANGE`。类型、枚举的名字、事件的路由必须和内置的一致，否则登记失败。内置的属性见[控件目录](../api/widgets/README.md)。
 - 字符串的值是 `LnvStr`：指针加长度，后面**不一定有 0**。
@@ -456,7 +456,7 @@ static uint32_t clip_touch_drag(const LnvWidgetSelf *self, LnvVec2 local_point)
 - 修饰键一律先过 `lnv_key_mods_normalize`：Windows、Linux 的 Ctrl 和苹果系统的 Command 都变成 `LNV_MOD_PRIMARY`，大写锁定去掉。编辑菜单送来的“复制”就带着 `LNV_MOD_PRIMARY`，自己判断 Ctrl 的控件会收不到。
 - 字母键是小写的字符：`(LnvKey)'c'`。
 
-**打字**。两种办法，选一种：
+**打字**。两种办法：
 
 | | 用 `TEXT_INPUT` | 只用 `KEY_DOWN` |
 |---|---|---|
@@ -466,7 +466,7 @@ static uint32_t clip_touch_drag(const LnvWidgetSelf *self, LnvVec2 local_point)
 
 只用 `KEY_DOWN` 收数字时，法语等键盘的数字排不按 Shift 给的是 `&`、`é`：那时看物理位置，`scancode` 30 到 39 是 1 到 9 和 0，89 到 98 是小键盘的 1 到 9 和 0（`mods` 里有 `LNV_MOD_NUM` 时才是数字）。
 
-两种可以并用：十六进制查看器在十六进制列用 `KEY_DOWN`，光标到了文字列才打开文字输入，离开就 `lnv_widget_set_text_input(self, false, …)`。
+两种可以轮着用：十六进制查看器在十六进制列用 `KEY_DOWN`，光标到了文字列才打开文字输入，离开就 `lnv_widget_set_text_input(self, false, …)`。
 
 用 `TEXT_INPUT` 时，正在组的字从 `TEXT_EDITING` 来（`e->input->u.editing`），画在光标处；`caret` 决定候选框的位置，用控件自己的坐标。
 
