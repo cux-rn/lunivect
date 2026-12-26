@@ -422,6 +422,7 @@ LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);
  * Draw a piece of one line in one color. Each character begins a cell, from left to right, also in scripts that go the other way;
  * those without a width and control characters are not drawn.
  * @param at     the top left corner of the first cell.
+ * @param len    bytes, or SIZE_MAX: `utf8` ends with a NUL.
  * @param style  LNV_GLYPH_*.
  * @return The columns that the text takes: those of lnv_text_cell_width. 0 if `grid`, `canvas` or `utf8` is NULL.
  * @ownership Borrows `utf8`. Keeps the glyphs of up to 4096 characters.

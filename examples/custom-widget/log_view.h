@@ -26,8 +26,8 @@ extern "C" {
 /* The lines stay with the application, and only those in view are asked for. */
 typedef struct LogViewSource {
     uint64_t count;                                  /* lines */
-    /* Write line `line` to `buf` as UTF-8, at most `cap` bytes, without a line break, and return its length. It is called while
-     * the UI is drawn: do not change the UI in it, and do not wait. */
+    /* Write line `line` to `buf` as UTF-8, at most `cap` bytes, and return its length. A line break in it is shown as a space. It
+     * is called while the UI is drawn: do not change the UI in it, and do not wait. */
     size_t (*read)(void *user, uint64_t line, char *buf, size_t cap);
     void *user;
 } LogViewSource;

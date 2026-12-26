@@ -4,6 +4,9 @@
  *
  * Prints one line for each check and returns 0 if all are right. Writes host_test.png into the current folder.
  */
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS /* fopen */
+#endif
 #include "host.h"
 
 #include "lunivect/core/fs.h"
@@ -209,6 +212,21 @@ int main(void)
     check(color.r == 0u && color.g == 0u && color.b == 0u, "the high contrast theme is black");
     host_picture_free(&before);
     host_print_semantics(h, column, stdout);
+    { /* the line of the button, which has the focus, ends with a mark, and no other one */
+        FILE *out;
+        char line[256];
+        bool ok = true;
+        host_check(h, lnv_fs_write_all("host_test.txt", "", 0u, LNV_FS_REPLACE), "host_test.txt");
+        out = fopen("host_test.txt", "r+b");
+        if (out == NULL) return 2;
+        host_print_semantics(h, column, out);
+        rewind(out);
+        for (i = 0u; fgets(line, (int)sizeof(line), out) != NULL; ++i) {
+            ok = ok && (strstr(line, "button") != NULL) == (strstr(line, "<- focus") != NULL);
+        }
+        fclose(out);
+        check(ok && i > 2u, "what has the focus is marked");
+    }
 
     host_close(h);
     printf("%d failed\n", g_failed);

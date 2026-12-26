@@ -121,7 +121,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - `examples/custom-widget`: a log of ten million lines with selection, keys, fingers, screen readers and themes, used in a layout. `examples/widget-test-host`: two files to copy into a project that test widgets without a window: input, frames, pictures, leaks.
   - `docs/api/theme-tokens.md`: every token of the themes, what it is for and its values; generated.
   - The SDK archive has the examples that the guides point to, the pages of the widgets and the layout language.
-- Less to write for a widget of one's own (`T5-UI-14`, RFC-0043 §17, `@stability experimental`); `examples/custom-widget` has 361 lines in place of 420, and does more.
+- Less to write for a widget of one's own (`T5-UI-14`, RFC-0043 §17, `@stability experimental`); `examples/custom-widget` has 383 lines in place of 420, and does more.
   - A `ScrollArea` whose content is rows of one height: `LnvScrollContent.row_height` and `row_count`. Rows are whole pixels high, the one at the top stays there when the height changes, and `LnvScrollState` says which are in view. `lnv_scroll_row_rect`, `lnv_scroll_row_at`, `lnv_scroll_row_in_view`; `lnv_scroll_area_reveal_row` goes to line n, also when it is called before there are lines.
   - The rows of a screen reader are made by the framework; the widget says the name of a row (`semantic_row`).
   - `LnvScrollContent.at_x`, `at_y` and `at_row` say in a layout what is at the top left: for zooming, and for text that is wrapped anew.

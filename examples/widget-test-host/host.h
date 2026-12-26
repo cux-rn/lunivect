@@ -82,7 +82,8 @@ uint32_t host_picture_diff(const HostPicture *a, const HostPicture *b, uint32_t 
 void host_picture_save(Host *h, const HostPicture *p, const char *path);            /* a PNG file; replaces an old one */
 
 /* ---- screen readers ---- */
-void host_print_semantics(Host *h, LnvNode node, FILE *out); /* what a screen reader finds in `node`, one line for each thing */
+/* What a screen reader finds in `node`, one line for each thing. "<- focus": where it reads now (lnv_ui_semantic_focused). */
+void host_print_semantics(Host *h, LnvNode node, FILE *out);
 
 #ifdef __cplusplus
 }

@@ -1013,8 +1013,10 @@ LNV_API uint32_t lnv_text_cell_width(const char *text, size_t len);
 
 The columns that `text` takes in a terminal, or in anything else that has a cell for each character: 2 for a wide character
 (East Asian Width W and F) and for an emoji, also if it is made of several, a flag, or a narrow character with U+FE0F; 0 for
-control characters and what is not seen, and for marks over and under the character before; else 1. It depends on Unicode only,
+control characters and what is not seen, and for marks over and under the character before; else 1. A vowel sign beside its
+letter takes a column, but for a few that Unicode counts to the letter, such as U+09BE and U+0BBE: 0. It depends on Unicode only,
 not on a font.
+@param len  bytes, or SIZE_MAX: `text` ends with a NUL.
 @return Number of columns; 0 if `text` is NULL.
 @ownership Borrows `text`.
 @thread any-thread

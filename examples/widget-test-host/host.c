@@ -589,8 +589,8 @@ static void print_semantics(Host *h, LnvSemanticId id, uint32_t depth, FILE *out
     if (info.row_index != 0u) fprintf(out, " row %u", (unsigned)info.row_index);
     if (info.col_index != 0u) fprintf(out, " column %u", (unsigned)info.col_index);
     if (info.pos_in_set != 0u) fprintf(out, " %u of %u", (unsigned)info.pos_in_set, (unsigned)info.set_size);
-    fprintf(out, " (%g, %g, %g x %g)\n", (double)info.bounds_dip.x, (double)info.bounds_dip.y, (double)info.bounds_dip.w,
-            (double)info.bounds_dip.h);
+    fprintf(out, " (%g, %g, %g x %g)%s\n", (double)info.bounds_dip.x, (double)info.bounds_dip.y, (double)info.bounds_dip.w,
+            (double)info.bounds_dip.h, lnv_semantic_id_equal(id, lnv_ui_semantic_focused(h->ui)) ? " <- focus" : "");
     count = lnv_ui_semantic_children_ex(h->ui, id, NULL, 0u);
     children = (LnvSemanticId *)allocate(count * sizeof(LnvSemanticId));
     if (lnv_ui_semantic_children_ex(h->ui, id, children, count) != count) {

@@ -31,6 +31,7 @@ static void check(bool ok, const char *what)
 
 typedef struct App {
     uint64_t reads, opened;
+    const char *odd; /* line 1 */
     uint32_t changes;
     LogViewRange last;
 } App;
@@ -40,6 +41,10 @@ static size_t read_line(void *user, uint64_t line, char *buf, size_t cap)
     const int n = snprintf(buf, cap, "%08llu  %s", (unsigned long long)line,
                            line % 7u == 3u ? "GET /caf\xC3\xA9 200" : "worker: nothing to do");
     ++((App *)user)->reads;
+    if (line == 1u && ((App *)user)->odd != NULL) {
+        memcpy(buf, ((App *)user)->odd, strlen(((App *)user)->odd));
+        return strlen(((App *)user)->odd);
+    }
     return n > 0 && (size_t)n < cap ? (size_t)n : 0u;
 }
 
@@ -134,6 +139,33 @@ static void press(Host *h, LnvKey key, LnvKeyMods mods)
     host_frame(h, 16u);
 }
 
+static void click_twice(Host *h, float x, float y, LnvPointerButton button)
+{
+    LnvEvent e;
+    uint32_t i;
+    memset(&e, 0, sizeof(e));
+    e.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    e.u.pointer.x = x;
+    e.u.pointer.y = y;
+    e.u.pointer.button = button;
+    for (i = 0u; i < 4u; ++i) {
+        e.type = i % 2u == 0u ? LNV_EVENT_POINTER_DOWN : LNV_EVENT_POINTER_UP;
+        e.timestamp_ns = host_now(h);
+        e.u.pointer.buttons = i % 2u == 0u ? LNV_BUTTON_MASK(button) : 0u;
+        e.u.pointer.clicks = i / 2u + 1u;
+        host_check(h, lnv_ui_push_event(host_ui(h), &e), "lnv_ui_push_event");
+    }
+    host_frame(h, 16u);
+}
+
+static uint32_t differ(Host *h, const HostPicture *before)
+{
+    HostPicture now = host_picture(h);
+    const uint32_t n = host_picture_diff(before, &now, 0u, NULL);
+    host_picture_free(&now);
+    return n;
+}
+
 static void save(Host *h, const char *path)
 {
     HostPicture p = host_picture(h);
@@ -155,6 +187,7 @@ int main(int argc, char **argv)
     LnvSemanticInfo info = lnv_semantic_info_init();
     LnvSemanticId part;
     LnvScrollState before;
+    HostPicture picture;
     LnvRect box;
     LnvNode log;
     App app;
@@ -243,6 +276,11 @@ int main(int argc, char **argv)
     check(log_view_selection(ui, log).first < LINES - 10u, "Page Up");
     press(h, LNV_KEY_RETURN, 0u);
     check(app.opened == log_view_selection(ui, log).first, "Enter opens the line");
+    app.opened = 0u;
+    click_twice(h, x, y + 4.5f * row, LNV_BUTTON_RIGHT);
+    check(app.opened == 0u && log_view_selection(ui, log).count == 1u, "a double click with the right button only selects");
+    click_twice(h, x, y + 4.5f * row, LNV_BUTTON_LEFT);
+    check(app.opened > 0u && app.opened == log_view_selection(ui, log).first, "with the left one it opens the line");
     press(h, (LnvKey)'a', LNV_MOD_PRIMARY);
     check(selected(h, log, 0u, LINES), "everything");
     press(h, (LnvKey)'c', LNV_MOD_PRIMARY);
@@ -343,6 +381,38 @@ int main(int argc, char **argv)
         host_settle(h);
         save(h, pictures[i]);
     }
+
+    part.node.id = 0u;
+    host_check(h, lnv_node_focus(ui, part.node, LNV_FOCUS_PROGRAM), "no focus"); /* a disabled one cannot have it */
+    host_frame(h, 16u);
+    host_settle(h);
+    picture = host_picture(h);
+    host_check(h, lnv_node_set_bool(ui, log, LNV_PROP_ENABLED, false), "enabled");
+    host_frame(h, 16u);
+    host_settle(h);
+    check(differ(h, &picture) > 1000u, "one can see that it is disabled");
+    save(h, "log_view_disabled.png");
+    host_check(h, lnv_node_set_bool(ui, log, LNV_PROP_ENABLED, true), "enabled");
+    host_frame(h, 16u);
+    host_settle(h);
+    check(differ(h, &picture) == 0u, "and that it is not any more");
+    host_check(h, lnv_node_focus(ui, log, LNV_FOCUS_PROGRAM), "focus");
+    host_picture_free(&picture);
+
+    printf("== line breaks in a line\n");
+    app.odd = "one         two";
+    host_check(h, log_view_set_source(ui, log, &source), "log_view_set_source");
+    press(h, LNV_KEY_HOME, 0u);
+    host_settle(h);
+    picture = host_picture(h);
+    app.odd = "one\r\n\v\f\xC2\x85\xE2\x80\xA9two";
+    host_check(h, log_view_set_source(ui, log, &source), "log_view_set_source");
+    press(h, LNV_KEY_HOME, 0u);
+    host_settle(h);
+    check(differ(h, &picture) == 0u, "are spaces, and the lines below stay where they are");
+    host_check(h, lnv_ui_semantic_info(ui, lnv_ui_semantic_hit_test(ui, lnv_vec2(x, y + 1.5f * row)), &info), "a line");
+    check(strcmp(info.base.name, "one         two") == 0, "also for a screen reader");
+    host_picture_free(&picture);
 
     printf("== the application destroys it in its own event\n");
     host_check(h, lnv_node_on(ui, log, LNV_UI_EVENT_SELECTION_CHANGE, 0u, on_destroy, NULL, NULL), "lnv_node_on");

@@ -1,12 +1,12 @@
 --! lnvl 1
-{
-    Column;
+{ Column;
     padding = 8;
     gap = 8;
-
-    { Text; id = "status"; text = "Select a line" };
-    {
-        LogView;
+    { Text;
+        id = "status";
+        text = "Select a line";
+    };
+    { LogView;
         id = "log";
         height = "fill";
         fontSize = 13;

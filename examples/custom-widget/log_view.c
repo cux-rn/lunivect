@@ -42,6 +42,21 @@ static uint64_t line_at(const LnvWidgetSelf *self, LnvVec2 at)
 
 static bool is_selected(LogViewRange r, uint64_t line) { return line >= r.first && line - r.first < r.count; }
 
+/* A line for the screen; `buf` has LOG_VIEW_MAX_LINE bytes. What would begin another line in a layout, such as the \r of a file
+ * from Windows, becomes spaces: all lines below would be one too low. */
+static size_t read_line(const LogView *s, uint64_t line, char *buf)
+{
+    const size_t n = s->source.read(s->source.user, line, buf, LOG_VIEW_MAX_LINE);
+    size_t i;
+    for (i = 0u; i < n; ++i) {
+        if (buf[i] >= '\n' && buf[i] <= '\r') buf[i] = ' ';
+        else if (n - i >= 2u && memcmp(buf + i, "\xC2\x85", 2u) == 0) memset(buf + i, ' ', 2u);
+        else if (n - i >= 3u && memcmp(buf + i, "\xE2\x80\xA8", 3u) == 0) memset(buf + i, ' ', 3u); /* U+2028 */
+        else if (n - i >= 3u && memcmp(buf + i, "\xE2\x80\xA9", 3u) == 0) memset(buf + i, ' ', 3u);
+    }
+    return n;
+}
+
 /* Append lines until there are `max` bytes. */
 static LnvResult read_lines(const LogView *s, LogViewRange r, size_t max, LnvStrBuf *text)
 {
@@ -49,8 +64,7 @@ static LnvResult read_lines(const LogView *s, LogViewRange r, size_t max, LnvStr
     LnvResult result = LNV_OK;
     uint64_t i;
     for (i = 0u; result == LNV_OK && i < r.count && text->len + sizeof(line) < max; ++i) {
-        const size_t n = s->source.read(s->source.user, r.first + i, line, sizeof(line));
-        result = lnv_strbuf_append(text, lnv_str_make(line, n));
+        result = lnv_strbuf_append(text, lnv_str_make(line, read_line(s, r.first + i, line)));
         if (result == LNV_OK) result = lnv_strbuf_append_char(text, '\n');
     }
     return result;
@@ -234,7 +248,8 @@ static bool on_event(const LnvWidgetSelf *self, LnvUiEvent *e)
         return false;
     case LNV_UI_EVENT_POINTER_UP:
     case LNV_UI_EVENT_POINTER_CANCEL: s->dragging = false; return false;
-    case LNV_UI_EVENT_DOUBLE_CLICK: return open_line(self, s);
+    case LNV_UI_EVENT_DOUBLE_CLICK: /* of any button */
+        return ((const LnvClickEventArgs *)e->args)->button == LNV_BUTTON_LEFT && open_line(self, s);
     case LNV_UI_EVENT_KEY_DOWN: return on_key(self, &e->input->u.key);
     default: return false;
     }
@@ -245,7 +260,7 @@ static bool on_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 static LnvResult on_row(const LnvWidgetSelf *self, uint64_t line, LnvSemanticInfo *info)
 {
     LogView *s = (LogView *)self->state;
-    s->spoken[s->source.read(s->source.user, line, s->spoken, LOG_VIEW_MAX_LINE)] = '\0';
+    s->spoken[read_line(s, line, s->spoken)] = '\0';
     info->base.name = s->spoken;
     info->base.states = is_selected(s->selected, line) ? LNV_SEM_STATE_SELECTED : 0u;
     info->base.actions |= LNV_SEM_ACTION_SELECT;
@@ -280,8 +295,8 @@ LnvResult log_view_register(LnvUi *ui)
 {
     static LnvWidgetCallbacks cb; /* has to outlive the UI. The rest is copied; it is static only to be 0 at first */
     static LnvPropertyDesc color;
-    static LnvStyleSetter setters[2];
-    static LnvStyleRule rule;
+    static LnvStyleSetter setters[4];
+    static LnvStyleRule rules[2];
     static const LnvEventDesc events[2] = {{"onSelectionChange", LNV_ROUTING_BUBBLE}, {"onLineActivate", LNV_ROUTING_BUBBLE}};
     LnvWidgetClassDesc d = lnv_widget_class_desc_default();
     LnvResult r = lnv_ui_register_widget_scroll_area(ui);
@@ -304,8 +319,15 @@ LnvResult log_view_register(LnvUi *ui)
     setters[0].token = "font.mono";
     setters[1].property = "selectionColor";
     setters[1].token = "color.list.selected";
-    rule.setters = setters;
-    rule.setter_count = LNV_ARRAY_COUNT(setters);
+    rules[0].setters = setters;
+    rules[0].setter_count = 2u;
+    setters[2].property = "foreground";
+    setters[2].token = "color.textDisabled";
+    setters[3].property = "selectionColor";
+    setters[3].token = "color.list.hover"; /* gray */
+    rules[1].states = LNV_STATE_DISABLED;
+    rules[1].setters = &setters[2];
+    rules[1].setter_count = 2u;
     d.name = LOG_VIEW_CLASS;
     d.base = "ScrollArea";
     d.properties = &color;
@@ -316,8 +338,8 @@ LnvResult log_view_register(LnvUi *ui)
     d.focusable = true;
     d.callbacks = &cb;
     d.state_size = sizeof(LogView);
-    d.default_rules = &rule;
-    d.default_rule_count = 1u;
+    d.default_rules = rules;
+    d.default_rule_count = LNV_ARRAY_COUNT(rules);
     return lnv_ui_register_widget(ui, &d, NULL);
 }
 

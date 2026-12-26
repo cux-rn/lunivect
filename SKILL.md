@@ -917,7 +917,7 @@ ctest --test-dir build --output-on-failure      # the tests that you have writte
 - Then look at the pictures in the light, the dark and the high contrast theme, at 100 % and 150 %.
 - When a call fails, print `lnv_context_last_error(ctx)`: it says which argument, property or class is wrong, and what is allowed.
 - *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
-- *(Which widgets are registered by which `LNV_WIDGETS_*`)*: see the column "Registered by" in section 10. A widget with a function of its own there is in none of the groups.
+- *(Which widgets are registered by which `LNV_WIDGETS_*`)*: see the column "Registered by" in section 9. A widget with a function of its own there is in none of the groups.
 
 ### 6.2 In the repository of Lunivect (for changes to Lunivect itself)
 

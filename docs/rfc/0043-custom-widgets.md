@@ -1542,7 +1542,7 @@ uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 
 ### 17.3 内容框在整像素上
 
-`lnv_scroll_area_set_content` 把 `area` 的四条边取到整像素，`view` 就总是整像素。正好半个像素时往里收：1.5 倍时 1 DIP 的边框占 1.5 个像素、画成 2 个，往里收才不会盖住它。这样 `view` 会比给的 `area` 最多小一个像素；内容放得进给的 `area` 就不滚动、不出滚动条，否则按内容量大小的控件在 1.5 倍时总能横着滚一个像素。`KI-2178` 里内置控件的那一半见那一条。
+`lnv_scroll_area_set_content` 把 `area` 的四条边取到整像素，`view` 的左上角和每一行就总在整像素上。右边、下边有占位置的滚动条时不一定：它厚 8 DIP，1.1、1.3333 倍时不是整数个像素；行不受影响（2026-12-27 审查后改正，原来写的是 `view` 总是整像素）。正好半个像素时往里收：1.5 倍时 1 DIP 的边框占 1.5 个像素、画成 2 个，往里收才不会盖住它。这样 `view` 会比给的 `area` 最多小一个像素；内容放得进给的 `area` 就不滚动、不出滚动条，否则按内容量大小的控件在 1.5 倍时总能横着滚一个像素。`KI-2178` 里内置控件的那一半见那一条。
 
 ### 17.4 默认样子
 
@@ -1598,11 +1598,11 @@ typedef struct LnvGlyphCell {         /* DIP, all of it whole pixels */
 LNV_API LnvResult lnv_glyph_grid_update(const LnvWidgetSelf *self, LnvGlyphGrid **io_grid);
 LNV_API void lnv_glyph_grid_destroy(LnvGlyphGrid *grid);
 LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);           /* zero for NULL */
-/* Draw one line. `at`: the top left corner of its first cell. @return the columns that it takes, as lnv_text_cell_width. */
+/* Draw one line. `at`: the top left corner of its first cell. len: bytes, or SIZE_MAX. @return the columns that it takes, as lnv_text_cell_width. */
 LNV_API uint32_t lnv_glyph_grid_draw(LnvGlyphGrid *grid, LnvCanvas *canvas, LnvVec2 at, const char *utf8, size_t len,
                                      LnvColor8 color, uint32_t style);
 
-/* text.h: the columns that `utf8` takes in a terminal: 2 for East Asian wide characters and emoji, 0 for what combines with the
+/* text.h: the columns that `utf8` takes in a terminal (len: bytes, or SIZE_MAX): 2 for East Asian wide characters and emoji, 0 for what combines with the
  * character before and for control characters, else 1. It depends on Unicode only, never on a font. */
 LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
 ```
@@ -1610,7 +1610,7 @@ LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
 1. **格子的大小**：宽是 U+0020～U+007E 里最宽的前进量，取到最近的整像素；高是字体的上伸加下伸加行间距，往上取整。要更松就把行高写大，字画在行的中间。
 2. **没有连字**：每个字（一个字素簇）单独排版，`<=>`、`fi` 不会连。阿拉伯文也不会连写，从左往右一格一个，和终端一样。
 3. **字体里没有的字**从后备字体来，和普通文字同一套规则。
-4. **一个字占几格**只看 Unicode，不看字体：East Asian Width 是 W 或 F 的占两格；表情占两格，由几个拼成的、国旗、普通字符后面有 U+FE0F 的也是；写在前一个字上下的组合记号占零格，写在旁边的（天城文的一部分元音记号）占一格；控制字符、看不见的字符占零格，不画。含糊的（A 类）占一格。终端里跑的程序用自己的表算列，表的版本不同就会错位，这个问题每个终端都有。
+4. **一个字占几格**只看 Unicode，不看字体：East Asian Width 是 W 或 F 的占两格；表情占两格，由几个拼成的、国旗、普通字符后面有 U+FE0F 的也是；写在前一个字上下的组合记号占零格，写在旁边的（天城文的一部分元音记号）占一格，除非 Unicode 把它算作前一个字的延伸（Grapheme_Cluster_Break = Extend），例如 U+09BE、U+0BBE，那些占零格；控制字符、看不见的字符占零格，不画。含糊的（A 类）占一格。终端里跑的程序用自己的表算列，表的版本不同就会错位，这个问题每个终端都有。
 5. **粗体、斜体**的格子和常规体一样大：格子只从常规体算，字按列放。字体没有粗体时由文字引擎合成。
 6. 后备字体的字比它的格子窄或宽超过一个像素时放在中间；正好的从左边起。不缩小：宽一点的会伸进旁边的格子。
 7. **缓存**：每个字排一次版，记下字形，最多 4096 个，满了全部清掉重来。画的时候不分配内存，除非遇到没见过的字。

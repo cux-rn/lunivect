@@ -57,6 +57,9 @@ static void test_grid_cell_width(void)
         {"\xE0\xA4\x95\xE0\xA4\xBE", 2u},                 /* Devanagari: a vowel sign beside the letter */
         {"\xE0\xA4\x95\xE0\xA5\x81", 1u},                 /* and one below it */
         {"\xE0\xA4\x95\xE0\xA5\x8D\xE0\xA4\xB7", 2u},     /* two letters that are written as one */
+        {"\xE0\xA6\x95\xE0\xA6\xBE", 1u},                 /* Bengali: beside it, but Unicode counts this one to the letter */
+        {"\xE0\xAE\x95\xE0\xAE\xBE", 1u},                 /* Tamil, the same */
+        {"\xE0\xAE\x95\xE0\xAE\xBF", 2u},                 /* and one that it does not */
         {"\xE0\xB8\x81\xE0\xB8\xB3", 2u},                 /* Thai */
         {"\xE0\xB8\x81\xE0\xB8\xB4", 1u},
         {"\xF0\x9F\x8F\xBD", 2u},                         /* the color of a skin, alone */

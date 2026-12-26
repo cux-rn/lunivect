@@ -3,7 +3,7 @@
 十六进制查看器、终端、时间轴、节点图这类专业控件，由应用自己写。这一章讲写它们要用到的全部接口。不需要看 Lunivect 的源码，公共头文件和这一章就够。
 
 - 要包含的头文件：`lunivect/ui_custom.h`（它包含 `ui.h`）；写字再加 `lunivect/render2d_text.h`；用在 `.lnvl` 里再加 `lunivect/layout.h`。
-- 完整的例子：[`examples/custom-widget/`](../../examples/custom-widget/)，1000 万行的日志列表，361 行，下面讲的大半都用到了，带着自己的 `CMakeLists.txt`。先跑通 7.2 的最小控件，再读它。
+- 完整的例子：[`examples/custom-widget/`](../../examples/custom-widget/)，1000 万行的日志列表，383 行，下面讲的大半都用到了，带着自己的 `CMakeLists.txt`。先跑通 7.2 的最小控件，再读它。
 - 没有窗口也能测试的宿主：[`examples/widget-test-host/`](../../examples/widget-test-host/)，两个文件，拷进自己的项目就能用。
 - 本章的 C 代码都能编译，C 和 C++ 都行。
 
@@ -162,7 +162,9 @@ int main(void)
 | `lnv_node_semantics_changed`、`lnv_node_semantic_states_changed` | 能 | 否 | 能 | 否 |
 | `lnv_scroll_area_scroll_to`、`_reveal`、`_reveal_row`、`_follow_pointer` | 能 | 否 | 否 | 否 |
 | `lnv_node_invalidate_layout`、`lnv_widget_append_internal`、剪贴板 | 能 | 否 | 否 | 否 |
-| 其余会改界面的：建节点、设属性、发事件、开弹出层 | 能 | 否 | 否 | 否 |
+| 其余会改界面的：建节点、设属性、发事件、开弹出层 | 能 | 否 | 否 | `draw` 里否；读屏的回调里**不要**，见下 |
+
+读屏的回调里不要改界面。上表最后一行的那些，界面在那里**不会拦**：真的会做，还返回 `LNV_OK`，而读屏软件正问到一半，前后得到的就对不上了。
 
 在 `draw` 或 `arrange` 里发现要改界面时，用 `lnv_ui_post` 放到下一帧。
 
@@ -217,7 +219,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 | `lnv_node_window_bounds` | 边框框在窗口里的位置 |
 
 - 画到边框框外面不会被剪掉，除非节点的 `clip` 是真，或基类是 `ScrollArea`。
-- **整像素**：节点的左上角总在整像素上，`ScrollArea` 的视口（`LnvScrollState.view`）和它的每一行也是。别的不是：1 DIP 的边框在 1.25、1.5、1.75 倍时不是整数个像素，所以 `arrange` 拿到的内容框会带小数。细线和格子要清楚，自己把位置取整：`roundf(x * scale) / scale`，`scale` 来自 `lnv_node_content_scale`。窗口移到另一个显示器时它会变，那时会重新 `measure`。
+- **整像素**：节点的左上角总在整像素上，`ScrollArea` 的视口（`LnvScrollState.view`）的左上角和它的每一行也是。别的不是：1 DIP 的边框在 1.25、1.5、1.75 倍时不是整数个像素，所以 `arrange` 拿到的内容框会带小数。细线和格子要清楚，自己把位置取整：`roundf(x * scale) / scale`，`scale` 来自 `lnv_node_content_scale`。窗口移到另一个显示器时它会变，那时会重新 `measure`。
 - `float` 到 16 777 216 以后就分不清相邻的整数了。大的位置用 `double` 算，减掉滚动位置以后再变成 `float`（7.9）。
 
 画图的函数在 `lunivect/render2d.h`：`lnv_canvas_fill_rect`、`_fill_rounded_rect`、`_stroke_rect`、`_stroke_line`、`_stroke_polyline`（很多点的折线，一次画完）、`_fill_path`、`_stroke_path`（贝塞尔曲线）、`_draw_image`；`_push_clip_rect`、`_push_transform` 和 `_pop` 成对用。描边的 `LnvStroke` 清零再填 `width`，框线画在里面写 `align = LNV_STROKE_INSIDE`。更多见 [Render2D 与 Text 绘制](02-render2d-and-text.md)。
@@ -381,7 +383,7 @@ static void label_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bou
 
 **许多行字**有两种写法：
 
-1. **一次排看得见的所有行**，行与行之间用 `\n`，`line_height` 写取整后的行高（`LnvScrollState.row_height`），某一行用到别的字体也不会变高。例子就是这样。适合整行一种颜色的列表和日志。
+1. **一次排看得见的所有行**，行与行之间用 `\n`，`line_height` 写取整后的行高（`LnvScrollState.row_height`），某一行用到别的字体也不会变高。例子就是这样。适合整行一种颜色的列表和日志。**每一行里先把 `\r`、`\n`、U+2028 一类会换行的字符换成空格**：按 `\n` 切开的 Windows 文件，每行末尾都带着 `\r`，不换掉，后面的字全部往下错一行，而选中的底色和点击还照原来的行。例子里的 `read_line` 可以照抄。
 2. **等宽的格子**，终端、十六进制、反汇编、代码都用它。每个字符单独画在第 n 列，颜色随便换：
 
 ```c
@@ -448,7 +450,7 @@ static void cells_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bou
 ```
 
 - 字体用令牌 `font.mono`（7.7）。格子的宽、高、基线都是整像素；粗体、斜体的格子和常规体一样大；没有连字，`!=` 就是两个字符；字体里没有的字从别的字体来。
-- **一个字占几格**只看 Unicode，不看字体：汉字、假名、表情占两格，组合记号占零格，其余占一格。`lnv_text_cell_width` 和画的时候用的是同一个答案。终端里跑的程序用自己的表算，Unicode 版本不同时个别字会差一格，每个终端都有这个问题。
+- **一个字占几格**只看 Unicode，不看字体：汉字、假名、表情占两格，和前一个字合在一起的记号占零格，其余占一格。`lnv_text_cell_width` 和画的时候用的是同一个答案。终端里跑的程序用自己的表算，Unicode 版本不同时个别字会差一格，每个终端都有这个问题。
 - 换颜色不用重排，一段一种颜色就调一次。**要多少时间**：200 列、60 行，全部写满（12 000 个字），平常的终端（一行五段颜色）每帧约 1.0 毫秒，每一格一种颜色约 1.2 毫秒，和 `TextArea` 画同样多的字（0.9 毫秒）差不多。这是 CPU 上 `lnv_ui_update` 加 `lnv_ui_draw` 的时间，**不含显卡画的时间**；2026-12-27 在 Windows 11、Core i7-14650HX（笔记本）、D3D11、独立显卡、Release 上量的。测试宿主用软件设备，那里是 2.2 和 2.5 毫秒。
 - 没有做：画线字符（`U+2500` 到 `U+257F`）不保证上下拼得严，要严就自己用 `lnv_canvas_fill_rect` 画；从右往左的文字一格一格从左往右放，不连写。
 - 还要更细，自己给每个字形位置：从 `lnv_text_layout_run` 取一段的字体和字形编号，改 `positions`，用 `lnv_canvas_draw_glyph_run` 画。排版要一直留着，字体属于它。
@@ -507,7 +509,7 @@ static LnvResult look_register(LnvUi *ui, const LnvWidgetCallbacks *callbacks)
 | 平时 | `cornerRadius` | `radius.sm` |
 | `LNV_STATE_FOCUSED` | `borderBrush` | `color.focusRing` |
 
-- **禁用**（`enabled` 是假）的控件收不到输入，也得不到焦点，但样子**不会自己变**：写一条 `LNV_STATE_DISABLED` 的规则，至少把 `foreground` 换成 `color.textDisabled`，自己画的颜色也换掉。读屏的“不可用”状态由界面填。
+- **禁用**（`enabled` 是假）的控件收不到输入，也得不到焦点，但样子**不会自己变**：写一条 `LNV_STATE_DISABLED` 的规则，至少把 `foreground` 换成 `color.textDisabled`，自己画的颜色也换掉，例子里有。读屏的“不可用”状态由界面填。
 - **令牌、用途和三套主题里的值**见[令牌表](../api/theme-tokens.md)。
 - 不取令牌、直接给值也行，像上面的 `scrollBarStyle`；光标形状是 `setters[i].property = "cursor"; setters[i].value = lnv_value_enum(LNV_CURSOR_TEXT);`。
 - 不想做成属性的颜色，在 `draw` 里用 `lnv_node_theme_token` 取；主题换了会重画。应用的主题可能没有某个令牌，要准备自己的颜色。
@@ -558,7 +560,7 @@ static bool drag_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 }
 ```
 
-- `CLICK` 在松开之后来，`DOUBLE_CLICK` 紧跟在第二次 `CLICK` 后面。
+- `CLICK` 在松开之后来，`DOUBLE_CLICK` 紧跟在第二次 `CLICK` 后面。**右键和中键也一样**，所以先看是哪个键：`((const LnvClickEventArgs *)e->args)->button == LNV_BUTTON_LEFT`。
 - 拖到一半，窗口失去焦点、控件被禁用时，`POINTER_CANCEL` 会来，不用另外处理。
 - 滚动条上的按下，`ScrollArea` 先拿走，`event` 收不到；左键一律返回 `true` 也不会让滚动条拖不动。
 - 光标形状是属性 `cursor`，整个控件一种就写进默认规则；一部分不同，在 `POINTER_MOVE` 里用 `lnv_node_set_enum(ui, node, LNV_PROP_CURSOR, LNV_CURSOR_TEXT)` 换，值没变时没有代价。
@@ -949,7 +951,7 @@ static void lines_changed(const LnvWidgetSelf *self, uint64_t row)
 - 不用通知：焦点，节点自己的状态，内置的属性，滚动，行数变了，带 `LNV_PROP_AFFECTS_SEMANTICS` 的自己的属性。没有读屏软件时，通知几乎不花时间。
 - 只在这时要说的话（“已复制 3 行”）用 `lnv_ui_semantic_announce`。
 - 只是装饰的内部节点，把属性 `accessibleHidden` 设成 `LNV_PROP_ACCESSIBLE_HIDDEN_SELF`（里面的还在）或 `_SUBTREE`（全部不要）。
-- 检查：`host_print_semantics` 打印读屏软件会看到的树；有没有通知，用 `lnv_ui_set_semantic_observer` 登记一个函数来数。真的读屏软件目前只在 Windows 上接通（UI Automation）。
+- 检查：`host_print_semantics` 打印读屏软件会看到的树，焦点所在的那一项后面有 `<- focus`；测试里直接问用 `lnv_ui_semantic_focused(ui)`，光标在第 `r` 行时它的 `sub_id` 是 `lnv_scroll_row_id(r)`。有没有通知，用 `lnv_ui_set_semantic_observer` 登记一个函数来数。真的读屏软件目前只在 Windows 上接通（UI Automation）。
 
 ## 7.12 基类和内部的子节点
 
