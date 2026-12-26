@@ -277,6 +277,8 @@ LNV_API LnvResult lnv_fs_remove_tree(const char *path, LnvFsProgressFn progress,
 /**
  * Save a whole file. The data goes to a temporary file in the same folder, is flushed to the disk, and then takes the
  * place of `path` in one step: after a crash or a power cut there is either the old file or the new one.
+ * Whoever reads `path` meanwhile never gets a part of it. On Windows, though, who opens it at that very moment can, very rarely, be
+ * told that there is no such file or that access is denied; a moment later it is there.
  * The new file keeps the permissions of the one it replaces, on Linux and Android with its POSIX access list (not on macOS),
  * and its owner and group if this user may give files to them. What cannot be kept is left out, so that nobody else may do
  * more than before. Two cases where that is not certain: lists of NFSv4, of which only the permissions can be seen here, and

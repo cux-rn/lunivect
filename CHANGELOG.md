@@ -103,6 +103,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Core
 
+- Windows: `lnv_settings_save_file` no longer loses what is in the file when another instance replaces it at that very moment, and Windows says that there is none (KI-2146).
 - `lunivect/core/date.h`: days and times without time zones. Checking, counting days and months, ISO weeks, reading and writing ISO 8601, the time now, and writing a date by a pattern with the words of a language (`LnvDateStyle`) (`@stability experimental`, RFC-0041) (#494).
 - `LnvUndoStack` document undo stack (`@stability experimental`, RFC-0028 §6) (#372).
 
