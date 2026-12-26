@@ -76,13 +76,17 @@ class TestCheckDragZeroLink(unittest.TestCase):
             "the lazy clipboard": ("lnv_platform_clipboard_set_offer", "lnv_clip_offer_end_", "lnv_clip_read_done_", "lnv_win32_clip_offer_put_"),
             "receiving the drags of other programs": ("lnv_platform_set_drop_handler", "lnv_w32i_drop_"),
             "HTML and files for other programs": ("lnv_clip_html_find_", "lnv_clip_files_decode_"),
+            "widgets of an application in layouts": ("lnv_layout_schema_create", "lnv_layout_schema_write_json", "lnvl_schema_write_json",
+                                                     "lnvl_app_schema_init", "lnvl_app_schema_add_prop"),
+            "reading and writing JSON": ("lnv_json_writer_init", "lnv_json_parse", "lnvl_widgets_add_json"),
         }
         self.assertEqual(set(parts), set(guard.NOT_IN_UI))
         for what, names in parts.items():
             for name in names:
                 text = MSVC + f" 0001:00009000       {name} 000000014000a000 f   lunivect_platform:x.c.obj\n"
                 self.assertEqual(guard.check(text, False), [f"{what} is linked into a program that does not use it: {name}"])
-        for name in ("lnv_platform_clipboard_set_text", "lnv_win32_clip_read_", "lnv_clip_dib_prefix_"):   # every program can have these
+        for name in ("lnv_platform_clipboard_set_text", "lnv_win32_clip_read_", "lnv_clip_dib_prefix_",   # every program can have these
+                     "lnv_layout_schema_release", "lnvl_app_schema_free"):   # and these every one that reads layouts
             self.assertEqual(guard.check(MSVC + f" 0001:00009000       {name} 000000014000a000 f   lunivect_platform:x.c.obj\n", False), [])
 
     def test_reads_layouts(self):

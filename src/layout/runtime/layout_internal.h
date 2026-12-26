@@ -27,6 +27,7 @@ struct LnvLayoutSchema {
     LnvContext         *ctx;
     const LnvAllocator *alloc;
     LnvAtomicU32        refcount;
+    void              (*destroy)(LnvLayoutSchema *schema);   /* so that only a program that makes one has the code for it */
     LnvlAppSchema       app;
 };
 

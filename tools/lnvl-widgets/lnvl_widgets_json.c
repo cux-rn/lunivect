@@ -264,6 +264,10 @@ static LnvResult wj_read_values_(Wj_ *w, const LnvJsonValue *object, LnvlSchemaP
         if (p->value_type != LNVL_VTYPE_ENUM && p->value_type != LNVL_VTYPE_FLAGS) return LNV_OK;
         return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' needs 'values'", p->name);
     }
+    if (p->value_type != LNVL_VTYPE_ENUM && p->value_type != LNVL_VTYPE_FLAGS) {
+        return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' has the type '%s', which has no 'values'", p->name,
+                        lnvl_vtype_metadata_name(p->value_type));
+    }
     if (lnv_json_type(v) != LNV_JSON_ARRAY || lnv_json_count(v) == 0u || lnv_json_count(v) > most) {
         return wj_fail_(w, LNV_ERR_INVALID_DATA, "'values' of '%.80s' is not a list of 1 to %u texts", p->name, (unsigned)most);
     }
@@ -311,6 +315,9 @@ static LnvResult wj_read_prop_(Wj_ *w, const LnvJsonValue *object)
     r = wj_read_values_(w, object, &p, values);
     if (r == LNV_OK) r = wj_limit_(w, object, "min", &p.has_min, &p.min_val);
     if (r == LNV_OK) r = wj_limit_(w, object, "max", &p.has_max, &p.max_val);
+    if (r == LNV_OK && p.has_min && p.has_max && p.min_val > p.max_val) {
+        r = wj_fail_(w, LNV_ERR_INVALID_DATA, "'min' of property '%.80s' is more than its 'max'", name);
+    }
     if (r == LNV_OK) r = wj_flag_(w, object, "attached", &attached);
     if (r == LNV_OK) r = wj_flag_(w, object, "inherits", &inherits);
     if (r == LNV_OK) r = wj_flag_(w, object, "bindable", &bindable);

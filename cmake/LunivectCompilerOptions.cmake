@@ -91,8 +91,9 @@ endfunction()
 
 # lnv_test_drag_zero_link(<target> [EXPECT_PRESENT | READS_LAYOUTS])
 #   A test that the program was linked without the code of drag and drop, which it does not turn on (RFC-0040 §12), and
-#   without the controls that choose dates (RFC-0041 §11); with EXPECT_PRESENT that all of it is there. READS_LAYOUTS:
-#   the program reads .lnvl, and with that has what checks a date in it. Only builds that remove unused functions can tell.
+#   without the controls that choose dates (RFC-0041 §11) and what else is in that script; with EXPECT_PRESENT that all of
+#   it is there. READS_LAYOUTS: the program reads .lnvl, and with that has what checks a date in it. Only builds that remove
+#   unused functions can tell.
 function(lnv_test_drag_zero_link target)
     if(NOT LNV_BUILD_TESTS OR NOT LNV_DEAD_STRIP OR ANDROID OR LNV_SANITIZE OR NOT CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
         return()

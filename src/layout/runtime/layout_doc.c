@@ -261,12 +261,7 @@ void lnv_layout_schema_retain(LnvLayoutSchema *schema)
 
 void lnv_layout_schema_release(LnvLayoutSchema *schema)
 {
-    LnvContext *ctx;
-    if (schema == NULL || lnv_atomic_fetch_sub_u32(&schema->refcount, 1u, LNV_ORDER_ACQ_REL) > 1u) return;
-    ctx = schema->ctx;
-    lnvl_app_schema_free(&schema->app);
-    lnv_free(schema->alloc, schema, sizeof(*schema), LNV_ALIGNOF(LnvLayoutSchema));
-    lnv_context_object_destroyed(ctx);
+    if (schema != NULL && lnv_atomic_fetch_sub_u32(&schema->refcount, 1u, LNV_ORDER_ACQ_REL) == 1u) schema->destroy(schema);
 }
 
 void lnv_layout_doc_retain(LnvLayoutDoc *doc)

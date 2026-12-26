@@ -168,6 +168,14 @@ static LnvResult schema_add_class_(LnvlAppSchema *app, const LnvUi *ui, const Ln
     return r;
 }
 
+static void schema_destroy_(LnvLayoutSchema *schema)
+{
+    LnvContext *ctx = schema->ctx;
+    lnvl_app_schema_free(&schema->app);
+    lnv_free(schema->alloc, schema, sizeof(*schema), LNV_ALIGNOF(LnvLayoutSchema));
+    lnv_context_object_destroyed(ctx);
+}
+
 LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema)
 {
     LnvContext *ctx;
@@ -193,6 +201,7 @@ LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema
     memset(s, 0, sizeof(*s));
     s->ctx = ctx;
     s->alloc = alloc;
+    s->destroy = schema_destroy_;
     lnv_atomic_store_u32(&s->refcount, 1u, LNV_ORDER_RELAXED);
     r = props > LNVL_SCHEMA_MAX_ROWS || events > LNVL_SCHEMA_MAX_ROWS
             ? LNV_ERR_LIMIT_EXCEEDED

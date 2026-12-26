@@ -11,18 +11,6 @@
 
 /* ==== Names ================================================================================== */
 
-static const char *const lnvl_vtype_metadata_names_[] = {
-    NULL,        "Bool",      "Int32",       "Float", "Length", "Color",       "String",   "Enum",
-    "Flags",     "Thickness", "CornerRadii", "Size",  "Point",  "Transform2D", "ImageRef", "Brush",
-    "Duration",  "Easing",    "NodeRef",     "CommandRef", "Tracks", "Shadows", "Filters",
-};
-
-const char *lnvl_vtype_metadata_name(uint32_t vtype)
-{
-    return vtype < sizeof(lnvl_vtype_metadata_names_) / sizeof(lnvl_vtype_metadata_names_[0]) ? lnvl_vtype_metadata_names_[vtype]
-                                                                                              : NULL;
-}
-
 static bool name_is_letter_(char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
@@ -264,12 +252,11 @@ uint32_t lnvl_schema_first_app_widget(const LnvlSchemaTable *sc)
 const LnvlSchemaProp *lnvl_schema_find_prop_any(const LnvlSchemaTable *sc, const char *name, size_t len)
 {
     const uint32_t builtin = lnvl_builtin_schema()->prop_count;
-    const uint32_t first = builtin < sc->prop_count ? builtin : 0u;
+    const LnvlSchemaProp *found = NULL;
     uint32_t i;
     for (i = 0u; i < sc->prop_count; ++i) {
-        /* First the rows behind the built-in ones, then these. */
-        const LnvlSchemaProp *p = &sc->props[i < sc->prop_count - first ? first + i : i - (sc->prop_count - first)];
-        if (strlen(p->name) == len && memcmp(p->name, name, len) == 0) return p;
+        const LnvlSchemaProp *p = &sc->props[i];
+        if ((found == NULL || i >= builtin) && strlen(p->name) == len && memcmp(p->name, name, len) == 0) found = p;
     }
-    return NULL;
+    return found;
 }

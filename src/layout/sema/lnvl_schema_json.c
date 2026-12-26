@@ -1,6 +1,6 @@
 /*
  * Lunivect Layout Sema - the widgets of an application as JSON for `layoutc --widgets` (RFC-0043 §9.4).
- * A file of its own: a program that does not write it does not have it. tools/lnvl-widgets reads it.
+ * A file of its own: a program that does not write it does not have it, also not the names below. tools/lnvl-widgets reads it.
  * SPDX-License-Identifier: MIT
  *
  * Depends ONLY on Lunivect::Core.
@@ -9,6 +9,18 @@
 #include "lunivect/core/json.h"
 
 #include <string.h>
+
+static const char *const lnvl_vtype_metadata_names_[] = {
+    NULL,        "Bool",      "Int32",       "Float", "Length", "Color",       "String",   "Enum",
+    "Flags",     "Thickness", "CornerRadii", "Size",  "Point",  "Transform2D", "ImageRef", "Brush",
+    "Duration",  "Easing",    "NodeRef",     "CommandRef", "Tracks", "Shadows", "Filters",
+};
+
+const char *lnvl_vtype_metadata_name(uint32_t vtype)
+{
+    return vtype < sizeof(lnvl_vtype_metadata_names_) / sizeof(lnvl_vtype_metadata_names_[0]) ? lnvl_vtype_metadata_names_[vtype]
+                                                                                              : NULL;
+}
 
 static void json_text_(LnvJsonWriter *w, const char *key, const char *value)
 {

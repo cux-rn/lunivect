@@ -1,0 +1,110 @@
+{
+  "format": 1,
+  "widgets": [
+    {
+      "name": "HexView",
+      "base": "ScrollArea",
+      "content": "none",
+      "focusable": true,
+      "properties": [
+        {
+          "name": "p0",
+          "type": "Bool",
+          "bindable": true,
+          "animatable": true,
+          "inherits": true
+        },
+        {
+          "name": "p1",
+          "type": "Int32",
+          "bindable": false,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p2",
+          "type": "Float",
+          "bindable": true,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p3",
+          "type": "Length",
+          "bindable": false,
+          "animatable": true,
+          "inherits": false
+        },
+        {
+          "name": "p4",
+          "type": "Color",
+          "bindable": true,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p5",
+          "type": "String",
+          "bindable": false,
+          "animatable": false,        "inherits": true
+        },
+        {
+          "name": "p16",
+          "type": "CommandRef",
+          "bindable": true,
+                   "values": [
+            "hex",
+            "a"
+          ]
+        },
+        {
+          "name": "shown",
+          "type": "Flags",
+          "values": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "name": "column",
+          "type": "Int32",
+          "attached": true
+        },
+        {
+          "name": "Other.x",
+          "type": "Float",
+          "min": -0.5,
+          "max": 1e+300,
+          "attached": true
+        }
+      ],
+      "events": [
+        {
+          "name": "onHexEdit",
+          "routing": "direct"
+        },
+        {
+          "name": "onSelect",
+          "routing": "bubble"
+        },
+        {
+          "name": "onKey",
+          "routing": "tunnelBubble"
+        }
+      ]
+    },
+    {
+      "name": "DeepHex",
+      "base": "HexView",
+      "content": "single",
+      "abstract": true
+    },
+    {
+      "name": "Graph",
+      "content": "multiple",
+      "focusable": false,
+      "properties": [],
+      "events": []
+    }
+  ]
+}

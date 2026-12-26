@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A program does not contain the code of what it does not use: drag and drop, the lazy clipboard (RFC-0040 §12, T5-REF-01), the
 controls that choose dates (RFC-0041 §11, T5-PAR-07), the base of widgets that an application writes and what these ask the UI for
-(RFC-0043 §13, T5-UI-11).
+(RFC-0043 §13, T5-UI-11), and how layouts get to know such widgets (T5-UI-12).
 
 Reads the link maps of MSVC and lld-link (/MAP), GNU ld and lld (-Wl,-Map) and Apple's linkers (-Wl,-map) and looks for
 names. Those of ui_drag.c, ui_drop.c and ui_drag_draw.c all begin with lnv_uidrag_; the reader of file lists belongs to them.
@@ -25,11 +25,14 @@ PARTS = {
                                            r"lnv_node_(?:content_scale|text_style|theme_token|invalidate_layout|semantics_changed|semantic_states_changed)|"
                                            r"lnv_widget_(?:set_timer|cancel_timer|append_internal)|lnv_key_mods_normalize",
 }
-# Parts of Platform (RFC-0040 §6 and §7): the program with --expect-present has only a UI, and need not have them.
+# Parts of Platform (RFC-0040 §6 and §7) and of Layout (RFC-0043 §9): the program with --expect-present has only a UI, and need
+# not have them.
 NOT_IN_UI = {
     "the lazy clipboard": r"lnv_platform_clipboard_(?:set_offer|flush|read_async|cancel_read)|lnv_clip_(?:offer|reads?)_\w+|lnv_win32_clip_offer_\w+",
     "receiving the drags of other programs": r"lnv_platform_set_drop_handler|lnv_w32i_\w+",
     "HTML and files for other programs": r"lnv_clip_(?:html|files)_\w+",
+    "widgets of an application in layouts": r"lnv_layout_schema_(?:create|write_json)|lnvl_app_schema_(?:init|add_\w+)|lnvl_schema_write_json",
+    "reading and writing JSON": r"lnv_json_\w+|lnvl_widgets_\w+",
 }
 # What the check of a date in a layout needs (lnvl_sema_values.c).
 IN_LAYOUTS = {"lnv_date_time_parse", "lnv_date_is_valid", "lnv_date_days_in_month"}
