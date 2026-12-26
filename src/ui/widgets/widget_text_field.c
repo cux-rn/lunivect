@@ -1566,8 +1566,7 @@ static bool lnv_wtf_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
     if (n == NULL || n->widget_state == NULL) return true;
     st = (LnvUiTextFieldState_ *)n->widget_state;
     e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
-    /* Unless a handler has done something else since. */
-    if (e != NULL && e->pos == in->lo && e->new_len == len && st->caret == e->after_caret && st->anchor == st->caret) {
+    if (e != NULL) { /* else a handler has set another text */
         e->after_anchor = st->anchor = in->lo + in->sel;
         e->after_caret = st->caret = in->moves ? st->anchor + in->sel_len : in->lo + len;
         lnv_uisem_notify_text_sel_(ui, node);

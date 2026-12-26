@@ -102,7 +102,6 @@ bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEventCb_ event,
     }
     if (d->text_press.id != self->node.id) return false;
     if (p != NULL && p->pointer_id != d->text_down.u.pointer.pointer_id && ev->type != LNV_UI_EVENT_FOCUS_LOST) return false;
-    if (ev->type == LNV_UI_EVENT_POINTER_MOVE) return true;
     if (ev->type == LNV_UI_EVENT_DRAG_START || ev->type == LNV_UI_EVENT_LONG_PRESS || ev->type == LNV_UI_EVENT_POINTER_UP) {
         LnvUiEvent was;
         const LnvEvent down = d->text_down;

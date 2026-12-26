@@ -560,6 +560,8 @@ static bool td_grabs(TdNode *n, LnvVec2 at)
     return grabs;
 }
 
+static size_t td_popups(TdUi *f) { return f->ui->popups.count; }
+
 /* Presses in the selection of `from` and moves to `to`, in some steps. */
 static void td_carry(TdNode *from, uint32_t on, LnvVec2 to)
 {
@@ -576,6 +578,27 @@ static void td_drag(TdNode *from, uint32_t on, TdNode *to, uint32_t at)
     LnvVec2 p = td_at(to, at);
     td_carry(from, on, p);
     td_up(from->f, p);
+}
+
+/* A drag of another program over `at`; `text` NULL: it is not let go. */
+static LnvDropReply td_foreign(TdUi *f, LnvVec2 at, const char *text, LnvDragAction allowed)
+{
+    static const char *const types[] = { "text/html", "text/plain;charset=utf-8" };
+    LnvDropInput in = lnv_drop_input_default();
+    LnvDropReply reply;
+    in.phase = text != NULL ? LNV_DROP_PHASE_DROP : LNV_DROP_PHASE_OVER;
+    in.position = at;
+    in.allowed = allowed;
+    in.mods = f->mods;
+    in.types = types;
+    in.type_count = 2u;
+    if (text != NULL) {
+        in.type = types[1];
+        in.data = (const uint8_t *)text;
+        in.data_size = strlen(text);
+    }
+    LNV_CHECK_OK(lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    return reply;
 }
 
 /* ==== The property =========================================================================== */
@@ -623,6 +646,12 @@ static void test_press_in_selection(void)
             td_up(&f, lnv_vec2(p.x + 1.0f, p.y));
             TD_IS(nodes[i], "one t|wo three");
             TD_HEARD(&f, i == 0u ? "" : "selection(area)");
+            /* The highlight does not fill the height of a TextField, but it is the only line there is. */
+            td_set(nodes[i], "one [two] three");
+            p = td_on(nodes[i], 5u);
+            p.y = lnv_node_window_bounds(f.ui, nodes[i]->node).y + 1.0f;
+            LNV_CHECK(td_grabs(nodes[i], p) == (i == 0u));
+            td_set(nodes[i], "one t|wo three");
             /* It is no drag of the pointer any more, and a new press selects as ever. */
             td_move(&f, td_at(nodes[i], 10u));
             TD_IS(nodes[i], "one t|wo three");
@@ -705,6 +734,7 @@ static void test_other_presses(void)
             td_step(&f, 16);
             TD_IS(n, "one [two] three");
             td_event(&f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, LNV_BUTTON_RIGHT, 1u, td_on(n, 5u));
+            LNV_CHECK_EQ_U64(td_popups(&f), 1u);
             td_key(&f, LNV_KEY_ESCAPE, 0u);
             if ((flags & TD_NO_DRAG) != 0u) { /* there nothing waits */
                 td_set(n, "one [two] three");
@@ -723,6 +753,7 @@ static void test_other_presses(void)
             td_up(&f, td_on(n, 5u));
             TD_IS(n, "one [two] three");
             td_event(&f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, LNV_BUTTON_RIGHT, 1u, td_on(n, 5u));
+            LNV_CHECK_EQ_U64(td_popups(&f), 1u);
             td_key(&f, LNV_KEY_ESCAPE, 0u);
             TD_HEARD(&f, "");
         }
@@ -749,6 +780,7 @@ static void test_move_within(void)
             td_set(n, "one [two ]three");
             p = td_at(n, 13u);
             td_carry(n, 5u, p);
+            LNV_CHECK_EQ_U64(lnv_uidrag_get_(f.ui)->text_press.id, 0u);
             /* While it is over the text nothing has changed. */
             TD_IS(n, "one [two ]three");
             LNV_CHECK(td_is_target(n));
@@ -1046,6 +1078,31 @@ static void td_change_a_hook(TdNode *self, LnvUiEvent *ev)
     LNV_CHECK_OK(lnv_node_set_string(self->f->ui, self->f->a.node, LNV_PROP_TEXT, "one TWO three"));
 }
 
+/* Longer text whose characters are of three bytes each, somewhere in the middle and at both ends. */
+static void test_long_selection(void)
+{
+    static const uint32_t places[] = { 0u, 3u, 72u, 75u, 78u, 81u, 84u, 87u };
+    TdUi f;
+    TdNode *nodes[2];
+    char text[] = "\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2"
+                  "\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2"
+                  "\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2\xE6\xBC\xA2";
+    size_t i, k;
+    if (!td_open(&f, TD_FONT)) return;
+    nodes[0] = &f.a;
+    nodes[1] = &f.area;
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.a.node, LNV_PROP_WIDTH, lnv_length_dp(380.0f)));
+    for (i = 0u; i < 2u; ++i) {
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, nodes[i]->node, LNV_PROP_FONT_SIZE, 8.0f));
+        td_set(nodes[i], text);
+        for (k = 0u; k < sizeof(places) / sizeof(places[0]); ++k) {
+            td_select(nodes[i], 0u, (uint32_t)sizeof(text) - 1u);
+            LNV_CHECK(td_grabs(nodes[i], td_on(nodes[i], places[k])));
+        }
+    }
+    td_close(&f);
+}
+
 /* A handler of the application changes the text that has just been dropped, or one of the two controls goes: the source deletes only
  * what is somewhere else now, and only what has been dragged. */
 static void test_changed_by_handlers(void)
@@ -1076,6 +1133,42 @@ static void test_changed_by_handlers(void)
         LNV_CHECK(!td_dragging(&f));
         td_close(&f);
     }
+}
+
+static void td_lines_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    if (strchr(td_text(self), '\n') != NULL) LNV_CHECK_OK(lnv_node_set_string(self->f->ui, self->node, LNV_PROP_TEXT, "xaby"));
+}
+
+static void td_disable_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_node_set_bool(self->f->ui, self->node, LNV_PROP_ENABLED, false));
+}
+
+/* A line break that a TextArea has lost is a loss, and one that has been disabled by onDrop gets nothing. */
+static void test_more_handlers(void)
+{
+    TdUi f;
+    LnvDropReply reply;
+    if (!td_open(&f, TD_FONT)) return;
+    td_set(&f.area, "x|y");
+    f.area.hook = td_lines_hook;
+    f.area.hook_in = LNV_UI_EVENT_CHANGE;
+    f.mods = LNV_MOD_SHIFT; /* the other program would delete it */
+    reply = td_foreign(&f, td_at(&f.area, 1u), "a\nb", LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE);
+    LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_COPY);
+    f.mods = 0u;
+    td_set(&f.a, "one [two] three");
+    td_set(&f.b, "x|y");
+    td_listen_drops(&f.b);
+    f.b.hook = td_disable_hook;
+    f.b.hook_in = LNV_UI_EVENT_DROP;
+    td_drag(&f.a, 5u, &f.b, 1u);
+    LNV_CHECK(strcmp(td_text(&f.b), "xy") == 0);
+    TD_IS(&f.a, "one [two] three");
+    td_close(&f);
 }
 
 /* The application has a limit of its own, and the text that is left looks as if the dragged one were in it. */
@@ -1552,27 +1645,6 @@ static void test_out_of_the_window(void)
     td_close(&g);
 }
 
-/* A drag of another program over `at`; `text` NULL: it is not let go. */
-static LnvDropReply td_foreign(TdUi *f, LnvVec2 at, const char *text, LnvDragAction allowed)
-{
-    static const char *const types[] = { "text/html", "text/plain;charset=utf-8" };
-    LnvDropInput in = lnv_drop_input_default();
-    LnvDropReply reply;
-    in.phase = text != NULL ? LNV_DROP_PHASE_DROP : LNV_DROP_PHASE_OVER;
-    in.position = at;
-    in.allowed = allowed;
-    in.mods = f->mods;
-    in.types = types;
-    in.type_count = 2u;
-    if (text != NULL) {
-        in.type = types[1];
-        in.data = (const uint8_t *)text;
-        in.data_size = strlen(text);
-    }
-    LNV_CHECK_OK(lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply));
-    return reply;
-}
-
 static void td_foreign_leaves(TdUi *f)
 {
     LnvDropInput in = lnv_drop_input_default();
@@ -1777,7 +1849,10 @@ static void test_edge_scroll(void)
     td_carry(&f.a, 0u, lnv_vec2(box.x + 30.0f, box.y + box.h - 3.0f));
     before = td_ask(&f.area)->text_at;
     LNV_CHECK_EQ_U64(td_first_line_seen(&f.area), 0u);
-    for (i = 0; i < 60; ++i) td_step(&f, 16); /* the pointer rests */
+    for (i = 0; i < 60; ++i) {
+        td_step(&f, 16); /* the pointer rests */
+        LNV_CHECK(td_ask(&f.area)->mark.h > 0.0f && td_ask(&f.area)->mark.y + td_ask(&f.area)->mark.h <= box.h);
+    }
     LNV_CHECK(td_first_line_seen(&f.area) > 5u);
     LNV_CHECK(td_ask(&f.area)->text_at > before + 50u);
     td_move(&f, lnv_vec2(box.x + 30.0f, box.y + 3.0f));
@@ -2598,6 +2673,8 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.lines_into_a_field", test_lines_into_a_field},
     {"ui.text_drag.max_length", test_max_length},
     {"ui.text_drag.changed_by_handlers", test_changed_by_handlers},
+    {"ui.text_drag.long_selection", test_long_selection},
+    {"ui.text_drag.more_handlers", test_more_handlers},
     {"ui.text_drag.limit_of_a_handler", test_limit_of_a_handler},
     {"ui.text_drag.who_takes_nothing", test_who_takes_nothing},
     {"ui.text_drag.around_the_control", test_around_the_control},
