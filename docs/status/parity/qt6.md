@@ -57,7 +57,7 @@
 | `QLocale` / `QTranslator` | 首选语言列表、文字方向与国际化查表 | implemented | `lnv_locale_text_direction`, `LnvLayoutResolveHooks`, `lnv_layout_instance_retranslate` | 运行时切换语言见 `RFC-0038` §3；多平台首选语言 BCP-47 正在 `T7-AND-01` / `KI-297` 收口 |
 | `QUndoStack` / `QUndoCommand` | 文档级撤销/重做与命令合并 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | `core/undo.h` 已落地，支持分组原子回滚 |
 | `QLoggingCategory` / 诊断计数器 | 分级日志、环形缓冲与性能计数器 | implemented | `LnvLogSink`, `LnvLogRing`, `LnvDiagCounter` | 无锁环形日志与快照导出 |
-| `QPluginLoader` / `QProcess` | 动态插件加载与外部子进程启动 | planned（1.0 之后） | `T5-REF-03`, `T5-REF-04` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`；`T5-REF-04` 见 `docs/decisions/2026-12-23-base-only-scope.md`） |
+| `QPluginLoader` / `QProcess` | 动态插件加载与外部子进程启动 | planned | `T5-REF-03`, `T5-REF-04` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`；`T5-REF-04` 见 `docs/decisions/2026-12-23-base-only-scope.md`） |
 
 ---
 
@@ -106,7 +106,7 @@
 | `QCalendarWidget` / `QDateTimeEdit` | 日历与日期时间选择器 | implemented | `LNV_WIDGET_CALENDAR`, `LNV_WIDGET_DATE_TIME_PICKER`, `lnv_app_set_date_language`, `lnv_date_time_format` | 自己的控件，不用系统对话框（`RFC-0041`）；按语言的写法；只有公历，没有时区。未在 macOS、iOS 上测试 |
 | `QColorDialog` / `QFontDialog` / `QFontComboBox` | 可视化颜色与字体选择 | implemented | `LNV_WIDGET_COLOR_PICKER`, `LNV_WIDGET_COLOR_WELL`, `LNV_WIDGET_FONT_PICKER`, `lnv_font_family_list_create` | 自己的控件，不用系统对话框（`RFC-0041`）：放进自己的 `Dialog` 就是对话框；屏幕取色和 CMYK 没有；`FontPicker` 只选字族，字号和粗细用别的控件。未在 macOS、iOS 上测试 |
 | `QWizard` / `QMdiArea` | 多步向导与传统文档内多子窗 | n/a | — | 现代工作台采用 `DockSpace` + `TabView`，不引入 MDI 子窗套娃 |
-| 专业扩展控件（`CodeEditor` / `Terminal` / `TimelineView` / `Waveform` / `Hex` / `Disasm` / `NodeEditor`） | 超越 Qt 内置的专业开发者/逆向控件 | planned（1.0 之后） | `T5-EXT-01`, `T5-EXT-02` | 不进 1.0，由软件用 `RFC-0043` 自己写（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`） |
+| 专业扩展控件（`CodeEditor` / `Terminal` / `TimelineView` / `Waveform` / `Hex` / `Disasm` / `NodeEditor`） | 超越 Qt 内置的专业开发者/逆向控件 | planned | `T5-EXT-01`, `T5-EXT-02` | 不进 1.0，由软件用 `RFC-0043` 自己写（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`） |
 
 ---
 
