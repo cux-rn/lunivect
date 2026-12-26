@@ -65,6 +65,36 @@ typedef struct IsoEnum {
 
 static LONG g_iso_enums_;                /* that nobody has released */
 
+/* A program can want to know when its content is not needed any more: then ReleaseStgMedium leaves the memory to this one. */
+typedef struct IsoMedium {
+    IUnknown iface;                      /* first */
+    HGLOBAL mem;
+} IsoMedium;
+
+static LONG g_iso_media_;                /* that nobody has released */
+
+static HRESULT STDMETHODCALLTYPE iso_me_qi_(IUnknown *self, REFIID riid, void **ppv)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(riid);
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE iso_me_addref_(IUnknown *self)
+{
+    LNV_UNUSED(self);
+    return 2u;
+}
+static ULONG STDMETHODCALLTYPE iso_me_release_(IUnknown *self)
+{
+    IsoMedium *m = (IsoMedium *)self;
+    (void)GlobalFree(m->mem);
+    free(m);
+    g_iso_media_--;
+    return 0u;
+}
+static IUnknownVtbl g_iso_medium_vtbl_ = { iso_me_qi_, iso_me_addref_, iso_me_release_ };
+
 static HRESULT STDMETHODCALLTYPE iso_en_qi_(IEnumFORMATETC *self, REFIID riid, void **ppv)
 {
     LNV_UNUSED(self);
@@ -175,6 +205,14 @@ static HRESULT STDMETHODCALLTYPE iso_do_get_(IDataObject *self, FORMATETC *f, ST
             if (it->lie == ISO_LIE_BIG) memset(mem, 'b', size);
             else memcpy(mem, it->bytes, size);
             GlobalUnlock(m->hGlobal);
+        }
+        if (m->hGlobal != NULL && i % 2u == 0u) {               /* the others belong to whoever has asked */
+            IsoMedium *own = (IsoMedium *)malloc(sizeof(*own));
+            if (own == NULL) return E_OUTOFMEMORY;
+            own->iface.lpVtbl = &g_iso_medium_vtbl_;
+            own->mem = m->hGlobal;
+            m->pUnkForRelease = &own->iface;
+            g_iso_media_++;
         }
         return m->hGlobal != NULL ? S_OK : E_OUTOFMEMORY;
     }
@@ -581,7 +619,8 @@ static int iso_drops_lies_(IsoDrops *o)
         if (cases[i].item.format == CF_HDROP && cases[i].item.size == 0u) cases[i].item.size = cases[i].item.bytes == drop ? drop_size : far_size;
         d = iso_data_(&cases[i].item, 1u);
         o->drops = 0u;
-        ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY);   /* the application decides, also about an error */
+        /* Whatever the application says: what it has not got it cannot have taken, and to say so could make that program delete it. */
+        ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == (DWORD)(cases[i].result == LNV_OK ? DROPEFFECT_COPY : DROPEFFECT_NONE));
         at = strchr(o->log, '|');
         at = at != NULL ? strchr(at, ':') : NULL;
         at = at != NULL ? strchr(at + 1, ':') : NULL;
@@ -597,7 +636,7 @@ static int iso_drops_lies_(IsoDrops *o)
         d = iso_data_(&it, 1u);
         ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE && d.gets == 0u);
     }
-    ISO_CHECK(g_iso_enums_ == 0);
+    ISO_CHECK(g_iso_enums_ == 0 && g_iso_media_ == 0);
     return 0;
 }
 
@@ -631,6 +670,12 @@ static void iso_drop_misbehaves_(IsoDrops *o, const LnvDropInput *in)
         lnv_platform_window_destroy(o->w[0]);
         ISO_DROP_NOTE(lnv_platform_window_id(o->w[0]) == in->window_id);
     }
+}
+
+/* At the last OVER before the drop. */
+static void iso_drop_closes_(IsoDrops *o, const LnvDropInput *in)
+{
+    if (in->phase == LNV_DROP_PHASE_OVER && o->overs == 1u) lnv_platform_window_destroy(o->w[0]);
 }
 
 static IsoDrops *g_iso_timer_;
@@ -680,6 +725,13 @@ static int iso_drops_in_the_middle_(IsoDrops *o)
     o->during = iso_drop_misbehaves_;
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY && g_iso_bad_drop_ == 0 && IsWindow(hwnd));
     o->during = NULL;
+    /* It is still there for Windows, but not for the application. */
+    o->overs = o->leaves = o->drops = 0u;
+    effect = DROPEFFECT_COPY;
+    ISO_CHECK(IDropTarget_DragEnter(old, &d.iface, MK_LBUTTON, iso_at_(o, 1, 1), &effect) == S_OK && effect == DROPEFFECT_NONE);
+    effect = DROPEFFECT_COPY;
+    ISO_CHECK(IDropTarget_Drop(old, &d.iface, MK_LBUTTON, iso_at_(o, 1, 1), &effect) == S_OK && effect == DROPEFFECT_NONE);
+    ISO_CHECK(o->overs == 0u && o->leaves == 0u && o->drops == 0u);
     while (lnv_platform_poll_event(o->p, &ev)) {}
     ISO_CHECK(!IsWindow(hwnd));
     o->overs = o->leaves = 0u;
@@ -699,6 +751,21 @@ static int iso_drops_in_the_middle_(IsoDrops *o)
     o->w[0] = o->w[1];
     o->t[0] = o->t[1];
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY && o->leaves == 0u && d.refs == 1);
+
+    /* Or when the drop has come, but not its content. Then there is a drag over another window before we look for messages. */
+    o->w[0] = iso_window_(o->p);
+    ISO_CHECK(o->w[0] != NULL);
+    o->t[0] = (IDropTarget *)lnv_win32_drop_target_for_test_(o->w[0]);
+    ISO_CHECK(o->t[0] != NULL);
+    o->during = iso_drop_closes_;
+    o->overs = o->drops = d.gets = 0u;
+    ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE && o->overs == 2u && o->drops == 0u && o->leaves == 0u && d.gets == 0u);
+    o->during = NULL;
+    o->w[0] = o->w[1];
+    o->t[0] = o->t[1];
+    ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY && o->leaves == 0u && d.refs == 1);
+    while (lnv_platform_poll_event(o->p, &ev)) {}
+    ISO_CHECK(g_iso_enums_ == 0 && g_iso_media_ == 0);
     return 0;
 }
 
@@ -794,9 +861,11 @@ static int iso_drops_without_memory_(LnvPlatform *p, LnvTrackingAllocator *tr)
     item.size = iso_hdrop_(drop, (uint32_t)sizeof(DROPFILES), names, sizeof(names) / sizeof(names[0]));
     d = iso_data_(&item, 1u);
     for (n = 0; n < 16 && r != LNV_OK; ++n) {
+        DWORD effect;
         lnv_tracking_allocator_stats(tr, &before);
         lnv_tracking_allocator_fail_after(tr, n);
-        ISO_CHECK(iso_drag_(&o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY);
+        effect = iso_drag_(&o, &d, DROPEFFECT_COPY);
+        ISO_CHECK(effect == (DWORD)(o.last.result == LNV_OK ? DROPEFFECT_COPY : DROPEFFECT_NONE));
         lnv_tracking_allocator_fail_after(tr, -1);
         lnv_tracking_allocator_stats(tr, &after);
         ISO_CHECK(after.live_bytes == before.live_bytes);

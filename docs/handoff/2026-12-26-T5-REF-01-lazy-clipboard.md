@@ -76,7 +76,7 @@
 | Linux GCC 发布配置，不带目标名的完整构建 | `ui.` 1110 个，`layout.` 85 个，`platform.host.`：0 个失败；`check_drag_zero_link.py` 对 `hello-ui`、`layout-demo` 通过 |
 | 其他 | Windows 不带目标名的完整构建（没有例子和基准）；GCC、Clang 的单文件版本；clang-cl 和 NDK clang 查改过的文件；`check_repo.py`、ABI、已知问题、用例登记的检查 |
 
-本机 Windows 上还有 5 个 `core` 用例失败（`settings.through_links`、`files.windows_special`、`files_ops.link_forms`、`files_ops.write_links`、`pak.write_file_fails`，`files_ops.make_dir` 有时也是），看起来都和目录联接有关。这次没有改 `src/core` 和这些用例；`settings.through_links`、`files.windows_special`、`files_ops.link_forms`、`pak.write_file_fails` 在这台机器上别的分支的构建里同样失败，另外两个没有比。是不是运行环境不许跟随联接，没有查。
+编写时本机 Windows 上有 5 个 `core` 用例失败（`settings.through_links`、`files.windows_special`、`files_ops.link_forms`、`files_ops.write_links`、`pak.write_file_fails`）。用同一个 `lnv_unit_tests.exe` 在普通终端里跑，5 个都通过：是当时那个运行环境不许跟随目录联接，不是代码的错。
 
 上面的结果是在 `6b3eae7dc` 上得到的。之后只改了 `CF_HDROP` 路径检查的一个条件（见下一段），又在它上面重新编译全部，跑了平台的用例、单文件版本和模糊测试。
 
@@ -108,3 +108,22 @@
 - macOS、Android、iOS；X11 和 Wayland 上只跑了宿主后端的用例。
 - 触摸、笔拖入。远程桌面、Win+V 历史记录会不会马上来要全部格式。
 - `conformance.app.dock_space_floating_window_lifecycle` 在本机 Windows 上没有跑成：隔离的窗口站里没有桌面合成，出帧要等满 1 秒。在 Linux 上过了，Windows 上要看 CI。
+
+## 审查和之后的修改
+
+独立审查（没有参与编写的子代理）核对到 `5104fc81e`：没有发现崩溃、内存错误、丢数据或死锁。它用随机的假拖动跑了 20 500 轮，剪贴板随机操作约 6 万步，同时有两个程序捣乱。
+
+必须改的三处，已改：
+
+- 对方不回答时，读剪贴板的界面线程最多停 60 秒，头文件说是 30 秒：第一个格式超时以后又去要下一个。现在超时就停，返回 `LNV_ERR_TIMEOUT`（以前常常是 `LNV_ERR_IO`）。用例要等 30 秒，没有写，只用探针验证。
+- 别的程序正开着剪贴板时，`lnv_platform_clipboard_has_format` 对 PNG、HTML、文件列表回答“没有”。现在不打开剪贴板就能查。
+- `set_data` 里的文件列表超过 65 536 个时整个调用失败。现在只是没有 `CF_HDROP`，其余照常写入。
+
+建议里改了的：
+
+- 别的程序正在逐个读我们的内容时再复制，不再报 `LNV_ERR_BUSY`：它每拿到一样，等待就重新计时。
+- `CF_HDROP` 里的 `\\主机\pipe`、`\\主机\mailslot`、附加流（`a.txt:x`）和文件名里不能有的字符不收；从别的程序来的列表也一样。`C:\CON` 这类老设备名没有拦。
+- 内容没有取到时，对来源一律回答“没有做”，免得它按“移动”删掉原来的。
+- 等着关闭的窗口不再收到拖动；`lnv_app_destroy` 在 `provide`、`release`、读的回调里被调用时和别的回调里一样拒绝。
+
+没有改的：`lnv_platform_clipboard_flush` 里某个类型内存不足时仍返回 `LNV_OK`，那个类型没有了，日志里有一行；头文件写的就是这样。

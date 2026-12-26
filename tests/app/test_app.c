@@ -1888,6 +1888,11 @@ static void test_drop_from_other_programs(void)
     spy.close = w[0];
     LNV_CHECK(drop_there_(&f, &spy, w[0], words, 2u, 5.0f, "last", NULL, 0u, LNV_DRAG_ACTION_COPY, LNV_DRAG_ACTION_COPY, "control text/plain:last;"));
     LNV_CHECK(lnv_window_from_id(f.app, (uint32_t)in.window_id) == NULL);
+    /* LnvDataOffer.provide and .release and LnvClipboardReadFn run in the platform, of which the application does not know. */
+    lnv_platform_call_out_(lnv_app_platform(f.app), true);
+    lnv_app_destroy(f.app);
+    lnv_platform_call_back_(lnv_app_platform(f.app), true);
+    LNV_CHECK(lnv_window_from_id(f.app, lnv_window_id(w[1])) == w[1]);
     lnv_window_destroy(w[1]);
     fx_destroy(&f);
     wd_end_();

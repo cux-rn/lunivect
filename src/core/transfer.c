@@ -155,6 +155,7 @@ static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char 
         len -= skip;
         memmove(out, out + skip, len);
     }
+    if (!own && !lnv_transfer_is_windows_name_(out, len)) return 0u;
 #endif
     out[len] = '\0';
     return lnv_utf8_validate(out, len, NULL) ? len : 0u;

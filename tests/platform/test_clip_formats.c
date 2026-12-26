@@ -450,7 +450,13 @@ static void test_clip_files_decode(void)
     CLIP_FILES_ARE("a.txt|C:a.txt|C:|\\a|/a|C:\\ok||", "C:\\ok|", 5u);
     CLIP_FILES_ARE("\\\\?\\C:\\a|\\\\.\\PhysicalDrive0|\\\\.\\pipe\\x|\\\\srv|\\\\\\x\\y|\\\\s\\|\\\\s\\x|C:\\ok||", "\\\\s\\x|C:\\ok|", 6u);
     CLIP_FILES_ARE("\\\\./PhysicalDrive0\\x|\\\\.\\C:\\a|\\\\?/C:\\a|\\\\../s\\x|\\\\./|C:\\ok||", "C:\\ok|", 5u);
+    CLIP_FILES_ARE("\\\\/./C:\\a|\\\\/?/C:\\a|C:\\ok||", "C:\\ok|", 2u);
     CLIP_FILES_ARE("C:\\a\nb|C:\\a\x7F|1:\\a|::\\a||", "", 4u);
+    /* Another program that listens, not a file. */
+    CLIP_FILES_ARE("\\\\localhost\\pipe\\x|\\\\s\\PIPE|\\\\s\\\\Pipe/x|\\\\s/pipe\\x|\\\\s\\MailSlot\\x||", "", 5u);
+    CLIP_FILES_ARE("\\\\s\\pipes\\x|\\\\s\\pip|\\\\s\\x\\pipe|\\\\pipe\\x||", "\\\\s\\pipes\\x|\\\\s\\pip|\\\\s\\x\\pipe|\\\\pipe\\x|", 0u);
+    /* A stream of a file, and what no file is called. */
+    CLIP_FILES_ARE("C:\\a.txt:x|C:\\a::$DATA|\\\\s\\x\\a:b|C:\\a?|C:\\*|C:\\\"a|C:\\<|C:\\>|C:\\ok||", "C:\\ok|", 8u);
     CLIP_FILES_ARE("@:\\a|[:\\a|`:\\a|{:\\a|CX\\a|C:a||", "", 6u);
     CLIP_FILES_ARE("A:\\a|Z:\\|a:/|z:\\a||", "A:\\a|Z:\\|a:/|z:\\a|", 0u);
 #if !defined(_WIN32)

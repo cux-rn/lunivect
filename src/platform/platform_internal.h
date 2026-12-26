@@ -362,6 +362,7 @@ struct LnvPlatform {
     bool reap_windows;                 /* one was closed then */
     const struct LnvClipConv_ *clip_conv; /* Windows: how HTML and files are read and written; NULL until a type is asked for */
     void (*clip_wait)(uint32_t ms);    /* Windows: how to wait for the clipboard while we have an offer on it; NULL: just sleep */
+    uint32_t clip_made;                /* Windows: how often another program has got content that was made for it */
     /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
     LnvSingleInstance *attached_si;
     LnvKeepAwake keep_awake;
@@ -482,6 +483,7 @@ LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn);
 /* Around every call into the application from inside poll or wait. `in_system`: the system has called us, and waits. */
 void lnv_platform_call_out_(LnvPlatform *p, bool in_system);
 void lnv_platform_call_back_(LnvPlatform *p, bool in_system);
+bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);

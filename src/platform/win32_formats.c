@@ -343,16 +343,16 @@ static LnvResult lnv_w32_decode_ansi_(const LnvAllocator *alloc, const char *tex
     const size_t len = nul != NULL ? (size_t)(nul - text) : size;
     WCHAR *w;
     LnvResult r;
-    int n;
+    int cap, n;
     if (len == 0u) return LNV_OK;
     if (len > LNV_TRANSFER_MAX_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
-    n = MultiByteToWideChar(CP_ACP, 0, text, (int)len, NULL, 0);
-    if (n <= 0) return LNV_ERR_INVALID_DATA;
-    w = (WCHAR *)lnv_alloc(alloc, (size_t)n * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+    cap = MultiByteToWideChar(CP_ACP, 0, text, (int)len, NULL, 0);
+    if (cap <= 0) return LNV_ERR_INVALID_DATA;
+    w = (WCHAR *)lnv_alloc(alloc, (size_t)cap * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
     if (w == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    n = MultiByteToWideChar(CP_ACP, 0, text, (int)len, w, n);
-    r = lnv_w32_from_utf16_(alloc, w, n > 0 ? (size_t)n : 0u, out);
-    lnv_free(alloc, w, (size_t)n * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+    n = MultiByteToWideChar(CP_ACP, 0, text, (int)len, w, cap);
+    r = n > 0 ? lnv_w32_from_utf16_(alloc, w, (size_t)n, out) : LNV_ERR_INVALID_DATA;
+    lnv_free(alloc, w, (size_t)cap * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
     return r;
 }
 

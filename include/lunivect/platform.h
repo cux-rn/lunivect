@@ -888,9 +888,9 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
 
 /* ==== Clipboard =============================================================================== */
 
-/** Set the UTF-8 clipboard text. @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
+/** Set the UTF-8 clipboard text. @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);
-/** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). @thread platform thread @ownership Borrows `platform`; appends into caller-owned `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
+/** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). @thread platform thread @ownership Borrows `platform`; appends into caller-owned `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out);
 
 /**
@@ -911,6 +911,7 @@ LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrB
  *         LNV_ERR_INVALID_DATA (`text/plain` contains NUL or invalid UTF-8, or malformed `image/bmp`),
  *         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
  *         LNV_ERR_BUSY (OS clipboard locked by another process), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
  *         the OS clipboard, the clipboard may have been cleared to avoid leaving partial formats).
  * @stability experimental
@@ -929,7 +930,8 @@ LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
  *            `*out_size == 0`) and MUST release it via `lnv_platform_clipboard_free(platform, *out_data)`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (format absent),
  *         LNV_ERR_INVALID_DATA (corrupt OS payload), LNV_ERR_LIMIT_EXCEEDED (payload > 64 MiB),
- *         LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_TIMEOUT (the program that has the content does not answer),
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_OUT_OF_MEMORY,
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  *         On error sets `*out_data = NULL` and `*out_size = 0` (when non-NULL).
  * @stability experimental
@@ -960,6 +962,7 @@ LNV_API bool lnv_platform_clipboard_has_format(LnvPlatform *platform, const char
  * @thread platform-thread
  * @ownership Borrows `platform`; appends to `out_nul_separated` and writes optional `*out_count`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  *         On error `out_nul_separated` is rolled back to its original length.
  * @stability experimental
@@ -973,6 +976,7 @@ LNV_API LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform,
  * @thread platform-thread
  * @ownership Borrows `platform`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
  *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  * @stability experimental
  */

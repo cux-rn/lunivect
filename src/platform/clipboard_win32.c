@@ -104,9 +104,12 @@ LnvResult lnv_win32_clip_open_(LnvPlatform *p, uint32_t tries, const char *fn)
         /* Capture last error immediately before Sleep and skip trailing sleep (35#10). */
         last_err = GetLastError();
         if (attempt + 1u < tries) {
+            const uint32_t made = p->clip_made;
             /* Whoever has it open can be waiting for content that this thread has to make. */
             if (p->clip_wait != NULL) p->clip_wait(LNV_WIN32_CLIP_TRY_MS_);
             else Sleep(LNV_WIN32_CLIP_TRY_MS_);
+            /* That one is not hanging, but reading: start to count again. It has an end, since nothing is made twice. */
+            if (p->clip_made != made) attempt = 0u;
         }
     }
     return lnv_platform_fail_(p, LNV_ERR_BUSY, "%s: OpenClipboard busy after %u retries (err=%lu)",
@@ -255,7 +258,8 @@ static LnvResult lnv_win32_clip_prepare_(LnvPlatform *p, LnvWin32ClipBatch_ *b, 
         }
         if (lnv_win32_clip_batch_has_(b, fmts[k].id)) continue;
         r = lnv_w32_encode_(p->clip_conv, kind, item->data, item->size, &hmem, &why);
-        if (r == LNV_ERR_UNSUPPORTED && kind == LNV_W32_FILES_) continue;       /* there is the list as it is, too */
+        /* There is the list as it is, too: for names of other hosts, and for more than fits into CF_HDROP. */
+        if ((r == LNV_ERR_UNSUPPORTED || r == LNV_ERR_LIMIT_EXCEEDED) && kind == LNV_W32_FILES_) continue;
         if (r != LNV_OK) return lnv_platform_fail_(p, r, "%s: '%s': %s", fn, type, why);
         b->prepared[b->count].fmt = fmts[k].id;
         b->prepared[b->count].hmem = hmem;
@@ -367,12 +371,17 @@ LnvResult lnv_win32_clip_read_(const LnvClipConv_ *conv, const LnvAllocator *all
         return LNV_ERR_NOT_FOUND;
     }
     if (out_type != NULL) memcpy(out_type, type, sizeof(type));
-    SetLastError(0u);
-    for (i = 0u; i < n && block == NULL; ++i) block = (HGLOBAL)GetClipboardData(found[i].id);
+    for (i = 0u; i < n && block == NULL; ++i) {
+        SetLastError(0u);
+        block = (HGLOBAL)GetClipboardData(found[i].id);
+        if (block == NULL && GetLastError() == ERROR_TIMEOUT) {      /* 30 s; the next format would take as long again */
+            *out_why = "the program that has offered it does not answer";
+            return LNV_ERR_TIMEOUT;
+        }
+    }
     if (block == NULL) {
-        const DWORD err = GetLastError();
         *out_why = "the program that has offered it gives nothing";
-        return err == ERROR_TIMEOUT ? LNV_ERR_TIMEOUT : LNV_ERR_IO;
+        return LNV_ERR_IO;
     }
     id = found[i - 1u].id;
     if (found[i - 1u].kind == LNV_W32_BYTES_ || found[i - 1u].kind == LNV_W32_DIB_ || found[i - 1u].kind == LNV_W32_DIBV5_) {
@@ -452,6 +461,13 @@ bool lnv_win32_clipboard_has_format_(LnvPlatform *p, const char *mime_type)
         if (lnv_w32_same_type_(canon, "text/plain")) return true;            /* without opening it: others may have it open */
     }
     if ((IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB)) && strcmp(canon, "image/bmp") == 0) return true;
+    if (strcmp(canon, "image/png") == 0 || strcmp(canon, "text/html") == 0 || strcmp(canon, "text/uri-list") == 0) {
+        LnvW32Format_ fmts[LNV_W32_FORMATS_PER_TYPE_];                       /* these names have a number in any case */
+        uint32_t k, n = lnv_w32_formats_of_(canon, fmts);
+        for (k = 0u; k < n; ++k) {
+            if (IsClipboardFormatAvailable(fmts[k].id)) return true;
+        }
+    }
     hwnd = CountClipboardFormats() > 0 ? lnv_win32_clip_ensure_hwnd_(p) : NULL;
     if (hwnd == NULL || !OpenClipboard(hwnd)) return false;
     while (!found && iters++ < LNV_WIN32_CLIP_MAX_ENUM_ && (id = EnumClipboardFormats(id)) != 0u) {

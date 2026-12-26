@@ -130,6 +130,16 @@ static int iso_peer_(int argc, char **argv)
         if (strcmp(got, argv[3]) != 0) fprintf(stderr, "peer: text is '%s', not '%s'\n", got, argv[3]);
         return strcmp(got, argv[3]) == 0 ? 0 : 3;
     }
+    if (strcmp(argv[1], "--peer-read-all") == 0 && argc == 3) {     /* like a history of the clipboard */
+        UINT id = 0u;
+        ISO_CHECK(iso_open_clipboard_retry_());
+        while ((id = EnumClipboardFormats(id)) != 0u) {
+            ISO_CHECK(GetClipboardData(id) != NULL);
+            Sleep((DWORD)atoi(argv[2]));
+        }
+        CloseClipboard();
+        return 0;
+    }
     if (strcmp(argv[1], "--peer-slow") == 0 && argc == 4) {
         HWND w = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
         MSG m;
@@ -550,6 +560,38 @@ static int iso_offers_in_the_middle_(LnvPlatform *p, const wchar_t *desktop)
 
 /* ---- The end ------------------------------------------------------------------------------------------------------- */
 
+/* We copy again while a program reads one type after the other. That it still has the clipboard open is no reason to give up. */
+static int iso_offers_read_meanwhile_(LnvPlatform *p, const wchar_t *desktop)
+{
+    char names[24][16];
+    const char *types[24];
+    LnvResult r = LNV_ERR_BUSY;
+    uint32_t i, k;
+    for (i = 0u; i < 24u; ++i) {
+        (void)snprintf(names[i], sizeof(names[i]), "x-iso/n%u", (unsigned)i);
+        types[i] = names[i];
+    }
+    /* More than once, because a machine that is busy can stop that program for longer than we wait. */
+    for (k = 0u; k < 5u && r == LNV_ERR_BUSY; ++k) {
+        IsoOffer o;
+        HANDLE peer;
+        LnvEvent ev;
+        const DWORD begin = GetTickCount();
+        memset(&o, 0, sizeof(o));
+        o.bytes = "n";
+        ISO_CHECK(iso_offer_(&o, p, types, 24u) == LNV_OK);
+        peer = iso_start_(desktop, "read-all 10");
+        ISO_CHECK(peer != NULL);
+        while (o.provides == 0u && GetTickCount() - begin < 20000u) (void)lnv_platform_wait_event(p, 2 * LNV_NS_PER_MS, &ev);
+        ISO_CHECK(o.provides > 0u && o.provides < 24u);
+        r = lnv_platform_clipboard_set_text(p, "again");
+        ISO_CHECK(r == LNV_OK || r == LNV_ERR_BUSY);
+        ISO_CHECK(iso_events_until_(p, peer) == 0u && o.provides == 24u && o.releases == 1u);
+    }
+    ISO_CHECK(r == LNV_OK && iso_own_(p, "text/plain", "again"));
+    return 0;
+}
+
 static int iso_offers_end_(LnvContext *ctx, const wchar_t *desktop)
 {
     static const char *const types[4] = { "text/html", "text/plain", "x-iso/bytes", "x-iso/none" };
@@ -900,6 +942,7 @@ static int iso_offers_suite_(bool reads)
         rc = iso_offers_basic_(p, desktop);
         if (rc == 0) rc = iso_offers_bitmaps_(p, desktop);
         if (rc == 0) rc = iso_offers_in_the_middle_(p, desktop);
+        if (rc == 0) rc = iso_offers_read_meanwhile_(p, desktop);
         lnv_platform_destroy(p);
         if (rc == 0) rc = iso_offers_end_(ctx, desktop);
     }

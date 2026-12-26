@@ -235,19 +235,35 @@ LnvResult lnv_clip_html_encode_(const uint8_t *html, size_t size, LnvStrBuf *out
 
 #define LNV_CLIP_DROPFILES_BYTES_ 20u           /* DWORD pFiles; POINT pt; BOOL fNC; BOOL fWide */
 
-/* X:\... or X:/..., or \\server\...; not \\?\ and \\.\, which open devices and skip the checks of Windows, for which '/' is as good
- * as '\' there. No computer has a name that begins like that. */
-static bool lnv_clip_is_file_path_(const char *s, size_t n)
+static bool lnv_clip_is_slash_(char c)
+{
+    return c == '\\' || c == '/';
+}
+
+/* Whether s[at..end) is this name, in any case. */
+static bool lnv_clip_is_share_(const char *s, size_t at, size_t end, const char *name)
 {
     size_t i;
-    for (i = 0u; i < n; ++i) {
-        if ((unsigned char)s[i] < 0x20u || s[i] == 0x7F) return false;
+    for (i = 0u; name[i] != '\0'; ++i) {
+        if (at + i >= end || (char)(s[at + i] | 0x20) != name[i]) return false;
     }
-    if (n >= 3u && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')) {
+    return at + i == end;
+}
+
+/* X:\... or X:/..., or \\server\share...; not \\?\ and \\.\, which open devices and skip the checks of Windows, for which '/' is as
+ * good as '\' there: no computer has a name that begins like that. \\server\pipe\... is no file either, but another program that listens. */
+static bool lnv_clip_is_file_path_(const char *s, size_t n)
+{
+    size_t at = 2u, end;
+    if (!lnv_transfer_is_windows_name_(s, n)) return false;
+    if (n >= 3u && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && lnv_clip_is_slash_(s[2])) {
         return true;
     }
-    return n >= 5u && s[0] == '\\' && s[1] == '\\' && s[2] != '\\' && s[2] != '/' && s[2] != '?' && s[2] != '.' &&
-           memchr(s + 3, '\\', n - 3u) != NULL;
+    if (n < 5u || s[0] != '\\' || s[1] != '\\' || lnv_clip_is_slash_(s[2]) || s[2] == '.') return false;
+    while (at < n && !lnv_clip_is_slash_(s[at])) ++at;
+    if (at < n) ++at;
+    for (end = at; end < n && !lnv_clip_is_slash_(s[end]);) ++end;
+    return end > at && !lnv_clip_is_share_(s, at, end, "pipe") && !lnv_clip_is_share_(s, at, end, "mailslot");
 }
 
 /* One string of the block as UTF-8: its length, or 0 if it cannot be used. */

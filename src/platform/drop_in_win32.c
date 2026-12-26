@@ -167,7 +167,9 @@ static LnvDropReply lnv_w32i_tell_(LnvPlatform *p, const LnvDropInput *in)
     reply.action = LNV_DRAG_ACTION_NONE;
     reply.type = 0u;
     d->fn(d->user, in, &reply);
-    if ((reply.action & d->allowed) != reply.action || (reply.action & (reply.action - 1u)) != 0u || reply.type >= d->type_count) {
+    /* Whoever has got nothing cannot have moved it: that program would delete it. */
+    if ((reply.action & d->allowed) != reply.action || (reply.action & (reply.action - 1u)) != 0u || reply.type >= d->type_count ||
+        in->result != LNV_OK) {
         reply.action = LNV_DRAG_ACTION_NONE;
     }
     p->woken = true;                                       /* what it has changed wants to be drawn */
@@ -178,7 +180,7 @@ static LnvDropReply lnv_w32i_tell_(LnvPlatform *p, const LnvDropInput *in)
 static LnvPlatform *lnv_w32i_begin_(LnvW32DropTarget_ *t)
 {
     LnvPlatform *p = t->w != NULL ? t->w->platform : NULL;
-    if (p == NULL || p->drop_in == NULL || p->drop_in->busy) return NULL;
+    if (p == NULL || p->drop_in == NULL || p->drop_in->busy || t->w->deferred_destroy) return NULL;
     (void)InterlockedIncrement(&t->refs);
     p->drop_in->busy = true;
     lnv_platform_call_out_(p, true);
@@ -208,6 +210,7 @@ static void lnv_w32i_leave_(LnvPlatform *p, const LnvW32DropTarget_ *t)
     const LnvDropInput in = lnv_w32i_input_(p, t, LNV_DROP_PHASE_LEAVE);
     if (p->drop_in->over != t) return;
     p->drop_in->over = NULL;
+    if (t->w->deferred_destroy) return;                    /* the application has closed it */
     (void)lnv_w32i_tell_(p, &in);
 }
 
@@ -247,7 +250,7 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
     LnvW32Bytes_ bytes;
     LnvTransferFiles_ files;
     const char *why = "";
-    if (reply.action == LNV_DRAG_ACTION_NONE || !lnv_w32i_place_(t, keys, pt, &in)) {
+    if (reply.action == LNV_DRAG_ACTION_NONE || t->w->deferred_destroy || !lnv_w32i_place_(t, keys, pt, &in)) {
         lnv_w32i_leave_(p, t);
         return LNV_DRAG_ACTION_NONE;
     }

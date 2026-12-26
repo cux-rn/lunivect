@@ -89,7 +89,8 @@ static void lnv_win32_clip_render_(LnvPlatform *p, UINT id)
         if (block != NULL) {
             slot->made = SetClipboardData(id, block) != NULL;
             if (!slot->made) GlobalFree(block);
-            else if (content.len == 0u) lnv_win32_clip_note_empty_(o);
+            else p->clip_made++;
+            if (slot->made && content.len == 0u) lnv_win32_clip_note_empty_(o);
         }
     }
     lnv_strbuf_destroy(&content);

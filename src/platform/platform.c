@@ -230,6 +230,11 @@ void lnv_platform_call_back_(LnvPlatform *p, bool in_system)
     if (in_system) p->in_system_call--;
 }
 
+bool lnv_platform_in_callback_(const LnvPlatform *p)
+{
+    return p != NULL && (p->host_cb_depth > 0u || p->in_callback > 0u);
+}
+
 LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn)
 {
     LnvResult r = lnv_platform_enter_(p, fn);

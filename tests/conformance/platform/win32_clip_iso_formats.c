@@ -20,6 +20,8 @@ typedef int lnv_iso_formats_empty_;
 #include "lunivect/platform.h"
 #include "platform_internal.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -136,6 +138,38 @@ static int iso_formats_write_(LnvPlatform *p)
     ISO_CHECK(lnv_platform_clipboard_set_data(p, items, 1u) == LNV_OK);
     ISO_CHECK(!IsClipboardFormatAvailable(CF_HDROP) && iso_reads_(p, "text/uri-list", LNV_OK, "# nothing\r\n"));
 
+    /* Nor is one that is too long for it; that is no reason to refuse the rest. */
+    {
+        const size_t files = 70000u, line = 17u;
+        char *many = (char *)malloc(files * line + 1u);
+        LnvResult r;
+        size_t i;
+        ISO_CHECK(many != NULL);
+        for (i = 0u; i < files; ++i) (void)snprintf(many + i * line, line + 1u, "file:///C:/%04x\r\n", (unsigned)(i & 0xFFFFu));
+        items[0] = iso_item_("text/uri-list", many);
+        items[1] = iso_item_("text/plain", "plain");
+        r = lnv_platform_clipboard_set_data(p, items, 2u);
+        free(many);
+        ISO_CHECK(r == LNV_OK);
+        ISO_CHECK(!IsClipboardFormatAvailable(CF_HDROP) && iso_reads_(p, "text/plain", LNV_OK, "plain"));
+    }
+
+    /* What is there does not depend on whether somebody has the clipboard open. */
+    items[0] = iso_item_("image/png", "\x89PNG");
+    items[1] = iso_item_("text/html", "x");
+    items[2] = iso_item_("text/uri-list", list);
+    ISO_CHECK(lnv_platform_clipboard_set_data(p, items, 3u) == LNV_OK);
+    {
+        HWND other = CreateWindowExW(0u, L"STATIC", L"", 0u, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+        bool there = false;
+        ISO_CHECK(other != NULL && OpenClipboard(other));
+        there = lnv_platform_clipboard_has_format(p, "image/png") && lnv_platform_clipboard_has_format(p, "text/html") &&
+                lnv_platform_clipboard_has_format(p, "text/uri-list");
+        CloseClipboard();
+        DestroyWindow(other);
+        ISO_CHECK(there);
+    }
+
     /* Nothing is something, and a page stays a page. */
     items[0] = iso_item_("text/html", "");
     ISO_CHECK(lnv_platform_clipboard_set_data(p, items, 1u) == LNV_OK);
@@ -162,6 +196,29 @@ static size_t iso_dropfiles_(uint8_t *block, uint32_t first, bool wide, const wc
         if (wide) block[at++] = (uint8_t)(names[i] >> 8);
     }
     return at;
+}
+
+/* Content of `size` bytes and a record of lengths ("LCL1") that says something else about it, as anybody could write them. */
+static bool iso_set_with_lie_(UINT fmt, const char *type, size_t size, uint64_t said, uint16_t type_len)
+{
+    const UINT f_lengths = RegisterClipboardFormatW(L"Lunivect.ClipboardLengths.v1");
+    const uint32_t head[2] = { 0x314C434Cu, 1u };
+    const uint16_t entry[2] = { type_len, 0u };
+    HGLOBAL block[2];
+    uint8_t *mem;
+    bool ok;
+    block[0] = GlobalAlloc(GHND, size);
+    block[1] = GlobalAlloc(GHND, 20u + strlen(type));
+    if (block[0] == NULL || block[1] == NULL || !iso_open_clipboard_retry_()) return false;
+    mem = (uint8_t *)GlobalLock(block[1]);
+    memcpy(mem, head, 8u);
+    memcpy(mem + 8u, entry, 4u);
+    memcpy(mem + 12u, &said, 8u);
+    memcpy(mem + 20u, type, strlen(type));
+    GlobalUnlock(block[1]);
+    ok = EmptyClipboard() && SetClipboardData(fmt, block[0]) != NULL && SetClipboardData(f_lengths, block[1]) != NULL;
+    CloseClipboard();
+    return ok;
 }
 
 static int iso_formats_read_(LnvPlatform *p)
@@ -199,6 +256,36 @@ static int iso_formats_read_(LnvPlatform *p)
     n = iso_dropfiles_(block, 0x7FFFFFFFu, true, names, 4u);
     ISO_CHECK(iso_set_raw_win32_fmt_(CF_HDROP, block, n));
     ISO_CHECK(iso_reads_(p, "text/uri-list", LNV_ERR_INVALID_DATA, NULL));
+
+    {
+        const UINT f_raw = RegisterClipboardFormatW(L"x/raw");
+        uint8_t *data = NULL;
+        ISO_CHECK(iso_set_with_lie_(f_raw, "x/raw", 64u, 7u, 5u));
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "x/raw", &data, &n) == LNV_OK && n == 7u);
+        lnv_platform_clipboard_free(p, data);
+        ISO_CHECK(iso_set_with_lie_(f_raw, "x/raw", 64u, 1u << 20u, 5u));          /* more than there is */
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "x/raw", &data, &n) == LNV_OK && n >= 64u && n < 1024u);
+        lnv_platform_clipboard_free(p, data);
+        ISO_CHECK(iso_set_with_lie_(f_raw, "x/raw", 64u, 7u, 0xFFFFu));            /* a name that is longer than the record */
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "x/raw", &data, &n) == LNV_OK && n >= 64u && n < 1024u);
+        lnv_platform_clipboard_free(p, data);
+    }
+
+    /* Whoever has it promises two formats, and then only has the second one. */
+    {
+        HWND other = CreateWindowExW(0u, L"STATIC", L"", 0u, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+        HGLOBAL second = GlobalAlloc(GHND, 16u);
+        bool there;
+        ISO_CHECK(other != NULL && second != NULL && OpenClipboard(other) && EmptyClipboard());
+        memcpy(GlobalLock(second), "second", 7u);
+        GlobalUnlock(second);
+        (void)SetClipboardData(CF_UNICODETEXT, NULL);
+        there = SetClipboardData(CF_TEXT, second) != NULL;
+        CloseClipboard();
+        there = there && iso_reads_(p, "text/plain", LNV_OK, "second");
+        DestroyWindow(other);
+        ISO_CHECK(there);
+    }
 
     ISO_CHECK(iso_set_raw_win32_fmt_(CF_UNICODETEXT, bad_text, sizeof(bad_text)));
     ISO_CHECK(iso_reads_(p, "text/plain", LNV_OK, "a\xEF\xBF\xBD" "b"));
