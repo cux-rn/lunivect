@@ -108,10 +108,13 @@ void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *use
  * films, eight more than the pictures that the film refers to; MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT changes nothing. With eight
  * of nine held, the reader does not answer any more, and IMFSourceReader::Release never returns; with the software device of
  * the system there is an error after a second. So only the newest pictures stay in their places, and the others are copied to
- * textures of our own. All of them are before the reader is released, and also if it does not answer for a while: other
- * versions of Windows may have fewer places. */
+ * textures of our own. All of them are before the reader is released.
+ *
+ * How many may stay depends on what the decoder needs for itself (win_mf_may_stay_). Where that is not known, and there are too
+ * few, the reader does not answer: after a tenth of a second all of them are copied, it goes on, and fewer stay from then on. */
 #define LNV_MFV_IN_PLACE 6u          /* what a player holds that queues 4 pictures: those, the one it shows, the next one */
 #define LNV_MFV_ROOM_NS  100000000LL /* so long without an answer: the pictures may be in the way */
+#define LNV_MFV_ROOMED_NS 20000000LL /* if it answers so soon when they are not, they were */
 #define LNV_MFV_SPARES   4u
 
 static HRESULT WINAPI mfv_device_reason_(ID3D11Device *device) { return ID3D11Device_GetDeviceRemovedReason(device); }
@@ -119,6 +122,14 @@ static HRESULT WINAPI mfv_device_reason_(ID3D11Device *device) { return ID3D11De
 static HRESULT WINAPI mfv_texture_(ID3D11Device *device, const D3D11_TEXTURE2D_DESC *desc, ID3D11Texture2D **out)
 {
     return ID3D11Device_CreateTexture2D(device, desc, NULL, out);
+}
+
+/* An H.264 decoder on a GPU has all of its places in one texture. Others have a texture for each, and do not say how many. */
+static uint32_t mfv_places_(ID3D11Texture2D *tex)
+{
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Texture2D_GetDesc(tex, &td);
+    return td.ArraySize;
 }
 
 static bool win_mfv_open_(WinMfVidRt_ *rt)
@@ -148,6 +159,7 @@ static bool win_mfv_open_(WinMfVidRt_ *rt)
     rt->hurry_ns = LNV_MFV_HURRY_NS;
     rt->p_device_reason = mfv_device_reason_;
     rt->p_texture = mfv_texture_;
+    rt->p_places = mfv_places_;
     rt->room_ns = LNV_MFV_ROOM_NS;
     rt->in_place = LNV_MFV_IN_PLACE;
     return true;
@@ -1009,6 +1021,8 @@ typedef struct WinMfVidImpl_ {
     ID3D11Device         *d3d;         /* that of `dxgi_mgr`, which holds it */
     MfvPlaces_           *places;      /* only with `d3d` */
     uint32_t              in_place;    /* so many pictures may stay in places of the decoder */
+    uint32_t              roomed;      /* so many have left theirs because the reader took long; 0: none for this request */
+    int64_t               roomed_ns;
     bool                  device_lost; /* a new reader on that device would only say that it takes no such pictures */
     MfvByteStream_       *bs;
     MfvInbox_            *inbox;
@@ -1218,8 +1232,18 @@ static int64_t win_mf_patience_(const WinMfVidImpl_ *im)
     return ns < most ? ns : most;
 }
 
-/* The reader takes long. If it is because the pictures that the application holds are in the way, it goes on after this. Then
- * fewer of them stay there from now on. One or two are not the reason: then it is only slow, as after a jump. */
+/* The pictures that may stay in places of the decoder: it needs those that it keeps itself, one for the next picture, and one
+ * for that which waits to be taken. */
+static uint32_t win_mf_may_stay_(const WinMfVidImpl_ *im, ID3D11Texture2D *tex)
+{
+    const uint32_t places = im->rt.p_places(tex);
+    const uint32_t needs = (im->table->kept_pictures != 0u ? im->table->kept_pictures : 16u) + 2u; /* no codec keeps more */
+    uint32_t stay = im->in_place;
+    if (places > 1u && places < needs + stay) stay = places > needs ? places - needs : 0u;
+    return stay;
+}
+
+/* The reader takes long. If it is because the pictures that the application holds are in the way, it goes on after this. */
 static void win_mf_make_room_(WinMfVidImpl_ *im)
 {
     uint32_t count;
@@ -1227,8 +1251,18 @@ static void win_mf_make_room_(WinMfVidImpl_ *im)
     lnv_mutex_lock(&im->places->mtx);
     count = im->places->count;
     lnv_mutex_unlock(&im->places->mtx);
-    if (count == 0u) return;
-    if (mfv_places_clear_(im->places, im->d3d, 0u) && count > 2u && im->in_place >= count) im->in_place = count - 1u;
+    if (count == 0u || !mfv_places_clear_(im->places, im->d3d, 0u)) return;
+    im->roomed = count;
+    im->roomed_ns = lnv_time_now_ns();
+}
+
+/* An answer right after that says that they were: fewer of them stay from now on. After a longer time it was only slow, as
+ * after a jump. */
+static void win_mf_learn_places_(WinMfVidImpl_ *im, int64_t answered_ns)
+{
+    const int64_t after_ns = answered_ns - im->roomed_ns;
+    if (im->roomed != 0u && after_ns >= 0 && after_ns < LNV_MFV_ROOMED_NS && im->in_place > im->roomed / 2u) im->in_place = im->roomed / 2u;
+    im->roomed = 0u;
 }
 
 /* Waits for the answer to the request, up to `limit_ns` after that was made. LNV_ERR_CANCELLED: the request stays, and can be
@@ -1252,6 +1286,7 @@ static LnvResult win_mf_wait_(LnvMediaVideoDecoder *dec, int64_t limit_ns, MfvAn
         if (read_ns > since_ns) since_ns = read_ns;
         if (answered) { /* one that took longer than allowed was not waited for: the computer has slept, or nobody has asked */
             const int64_t took_ns = answered_ns - since_ns;
+            win_mf_learn_places_(im, answered_ns);
             if (took_ns > im->slowest_ns && took_ns <= win_mf_patience_(im)) im->slowest_ns = took_ns;
             return LNV_OK;
         }
@@ -1494,7 +1529,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     lnv_mutex_lock(&im->places->mtx);
                     mfv_places_add_locked_(im->places, surf);
                     lnv_mutex_unlock(&im->places->mtx);
-                    if (mfv_places_clear_(im->places, im->d3d, im->in_place)) {
+                    if (mfv_places_clear_(im->places, im->d3d, win_mf_may_stay_(im, tex))) {
                         *out_frame = f;
                         res = LNV_OK;
                     } else {

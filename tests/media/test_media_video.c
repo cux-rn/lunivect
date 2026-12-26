@@ -3330,6 +3330,57 @@ static void test_media_video_qa_nv12_bounds_and_copy(void)
     }
 }
 
+/* How many pictures a decoder keeps, from the headers of encoders. What was measured on Windows is eight less than the places
+ * that the decoder of the system has for the film. */
+static void test_media_video_h264_kept_pictures(void)
+{
+    static const struct {
+        const char *avcc;
+        uint32_t    kept;
+    } k[] = {
+        {"014d4028ffe1001a674d4028965603c0113f2e0220000003002000000781b41108a701000468ce3c80", 2u},             /* Media Foundation */
+        {"0164001effe100196764001eacb405017fcb8088000003000800000301e078b17501000568ef0f2c8bfdf8f800", 1u},     /* x264 from here on */
+        {"0164001effe1001a6764001eacd940a02ff970110000030001000003003c0f162d9601000668e938f2c8b0fdf8f800", 4u},
+        {"01640033ffe1001c67640033ac720440a02ff970110000030001000003003c0f1831846001000668e8438f2c8bfdf8f800", 16u},
+        {"0164101effe100166764101eacb81405ff2e02200000030020000007808001000568ee0f2c8bfdf8f800", 1u},           /* key frames only: 0 */
+        {"0142c01effe100196742c01eda0280bfe5c044000003000400000300f03c58ba8001000568ce0f2c80", 1u},             /* baseline */
+        {"0164001fffe1001a6764001facc84014016ec044000003000400000300f03c60c65801000668eae3cb22c0fdf8f800", 4u}, /* 3, and 4 to put them in order */
+        {"0164001fffe1001a6764001facd9805005bb0110000003001000000303c0f18319a001000768e978f2cc00b0fdf8f800", 5u},
+        {"01640020ffe1001a67640020acd940500bbf2e0220000003002000000783e2c5b2c001000668fba3cb22c0fdf8f800", 4u}, /* two fields */
+    };
+    uint8_t a[128];
+    size_t n, i, size = 0u, seen = 0u;
+    for (n = 0u; n < sizeof(k) / sizeof(k[0]); ++n) {
+        size = strlen(k[n].avcc) / 2u;
+        for (i = 0u; i < size; ++i) {
+            const char hex[3] = {k[n].avcc[i * 2u], k[n].avcc[i * 2u + 1u], '\0'};
+            a[i] = (uint8_t)strtoul(hex, NULL, 16);
+        }
+        LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(a, size), k[n].kept);
+        for (i = 0u; i <= size; ++i) { /* cut off anywhere: nothing behind the end is read (ASan), and it is never too many */
+            uint8_t *cut = (uint8_t *)malloc(i > 0u ? i : 1u);
+            LNV_REQUIRE(cut != NULL);
+            memcpy(cut, a, i);
+            LNV_CHECK(lnv_media_h264_kept_pictures_(cut, i) <= 16u);
+            free(cut);
+        }
+        for (i = 0u; i < size * 8u; ++i) { /* a wrong bit anywhere */
+            a[i / 8u] ^= (uint8_t)(1u << (i % 8u));
+            if (lnv_media_h264_kept_pictures_(a, size) != k[n].kept) seen++;
+            LNV_CHECK(lnv_media_h264_kept_pictures_(a, size) <= 16u);
+            a[i / 8u] ^= (uint8_t)(1u << (i % 8u));
+        }
+    }
+    LNV_CHECK(seen > 0u);
+    LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(NULL, 0u), 0u);
+    {
+        static const uint8_t none[] = {1u, 100u, 0u, 30u, 0xFFu, 0xE0u, 0u}; /* no sequence header at all */
+        static const uint8_t ones[] = {1u, 100u, 0u, 30u, 0xFFu, 0xE1u, 0u, 5u, 0x67u, 0u, 0u, 0u, 0u}; /* a number that never ends */
+        LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(none, sizeof(none)), 0u);
+        LNV_CHECK_EQ_U64(lnv_media_h264_kept_pictures_(ones, sizeof(ones)), 0u);
+    }
+}
+
 /* KI-386. The times of the system, in ns: none are below 0, and none so large that sums overflow. */
 static void test_times_of_the_system(void)
 {
@@ -3349,6 +3400,7 @@ static void test_times_of_the_system(void)
 
 LNV_TEST_SUITE(media_video) = {
     {"media.video.times_of_the_system", test_times_of_the_system},
+    {"media.video.h264_kept_pictures", test_media_video_h264_kept_pictures},
     {"media.video.caps", test_media_video_caps},
     {"media.video.qa_nv12_bounds_and_copy", test_media_video_qa_nv12_bounds_and_copy},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},

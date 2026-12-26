@@ -365,6 +365,7 @@ typedef struct LnvMediaVideoSampleTable_ {
     bool                  is_ivf;
     uint8_t              *extradata;      /* MP4 avcC/hvcC codec config bytes (owned by source->alloc) */
     uint32_t              extradata_size;
+    uint32_t              kept_pictures;  /* H.264: so many are kept to decode others and to put them in order. 0: not known */
     /* The times of the samples are those of the file: an MP4 edit list has been applied. Pictures before `start_ns`
      * and from `end_ns` on may be needed to decode others; the common part of the decoder leaves them out. All times
      * are far enough from the limits of the type to be added and subtracted. */
@@ -377,6 +378,9 @@ typedef struct LnvMediaVideoSampleTable_ {
     uint32_t              first_key;      /* the sample at which to begin decoding for the first picture */
     int64_t               trak_at;        /* where the type of the track's box is in the file */
 } LnvMediaVideoSampleTable_;
+
+/* How many pictures a decoder keeps for a film, as its H.264 configuration (avcC) says: at least 1. 0: that is broken. */
+uint32_t lnv_media_h264_kept_pictures_(const uint8_t *avcc, size_t size);
 
 #define LNV_VID_EDIT_ROUNDING_NS 1000000LL /* edits are often in ms, pictures are not */
 
