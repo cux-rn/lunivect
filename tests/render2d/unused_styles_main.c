@@ -34,12 +34,17 @@ int main(int argc, char **argv)
         LnvCanvasStroke dashed = lnv_canvas_stroke_default(2.0f);
         LnvCanvasPaint ink = lnv_canvas_paint_from(paint);
         const LnvColor8 colors[4] = {{0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}};
+        const LnvInsets widths = {1.0f, 1.0f, 2.0f, 2.0f};
+        LnvCanvasBorder border = lnv_canvas_border_default(rect, widths, colors[0]);
         LnvCanvasMeshGradient mesh = lnv_canvas_mesh_gradient_default(rect, 2u, 2u, colors);
         lnv_canvas_stroke_shape(c, &shape, &dashed, &ink);
         lnv_canvas_fill_shape(c, &shape, &ink);
         lnv_canvas_draw_mesh_gradient(c, &mesh);
         layer.blend = LNV_CANVAS_BLEND_OVERLAY;
         lnv_canvas_push_blend_layer(c, &layer);
+        lnv_canvas_push_edge_fade(c, rect, border.widths);
+        lnv_canvas_draw_border(c, &border);
+        lnv_canvas_pop(c);
         lnv_canvas_pop(c);
     }
 #endif

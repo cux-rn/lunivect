@@ -1526,6 +1526,54 @@ LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shap
  */
 LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);
 
+/* ---- Borders ---- */
+
+/** A border with a width and a colour for each side, as in CSS. @stability experimental */
+typedef struct LnvCanvasBorder {
+    uint32_t size;                   /* = sizeof(LnvCanvasBorder) */
+    LnvRect rect;                    /* the outer edge */
+    LnvCornerRadii radii;            /* of the outer edge; the inner ones are smaller by the widths */
+    LnvInsets widths;                /* DIP, >= 0. On whole pixels, but at least one, if snapping is on */
+    LnvColor8 left, top, right, bottom;
+} LnvCanvasBorder;
+
+/** All sides in one colour, square corners. @return Value. @ownership Value return. @thread any-thread
+ * @stability experimental */
+LNV_INLINE LnvCanvasBorder lnv_canvas_border_default(LnvRect rect, LnvInsets widths, LnvColor8 color)
+{
+    LnvCanvasBorder b;
+    memset(&b, 0, sizeof(b));
+    b.size = (uint32_t)sizeof(LnvCanvasBorder);
+    b.rect = rect;
+    b.widths = widths;
+    b.left = b.top = b.right = b.bottom = color;
+    return b;
+}
+
+/**
+ * Draw a border inside of `border->rect`. Two sides meet along the line from the outer to the inner corner, without a seam if
+ * they have the same colour. Two opposite widths that are more than the rectangle are made smaller in proportion.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `border` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *border);
+
+/* ---- Edges that fade ---- */
+
+/**
+ * Begin a layer whose edges fade out, for content that goes on beyond them. Nothing is drawn outside `rect`. `widths` says how far
+ * from each edge the content reaches its full opacity, in DIP; 0 = that edge does not fade, and if all are 0 this is only a clip.
+ * The fade is linear; in the corners both directions are multiplied. Two opposite widths that are more than the rectangle are made
+ * smaller in proportion. Ends with lnv_canvas_pop.
+ * @return void (errors recorded on canvas).
+ * @ownership Value arguments.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);
+
 /* ---- Mesh gradients ---- */
 
 #define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */

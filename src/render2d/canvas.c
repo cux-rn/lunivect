@@ -1244,6 +1244,12 @@ void lnv_canvas_pop(LnvCanvas *c)
         float comp_opacity = e->u.layer.composite_opacity;
         LnvCanvasBlend comp_blend = e->u.layer.composite_blend;
 
+        if (e->u.layer.pop != NULL) {
+            c->stack_depth++;   /* it is not over yet */
+            e->u.layer.pop(c);
+            return;
+        }
+
         c->current_pass = e->u.layer.prev_pass;
         c->pass_origin_x = e->u.layer.prev_origin_x;
         c->pass_origin_y = e->u.layer.prev_origin_y;

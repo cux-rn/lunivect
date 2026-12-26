@@ -15877,6 +15877,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_canvas_draw_border",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *border);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_push_edge_fade",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_draw_mesh_gradient",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);",
@@ -16099,6 +16111,11 @@
         },
         {
           "name": "LnvCanvasStroke",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasBorder",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },

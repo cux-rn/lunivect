@@ -62,6 +62,12 @@
       "outputs": ["src/render2d/shaders/generated/render2d_mesh.h"]
     },
     {
+      "name": "Render2D border shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_border.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_border.h"]
+    },
+    {
       "name": "Render2D blend shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_blend.shader.json", "--out", "{out}/src/render2d/shaders/generated"],

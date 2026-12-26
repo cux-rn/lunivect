@@ -479,6 +479,9 @@ typedef struct LnvR2dStackEntry_ {
             LnvCanvasBlend composite_blend;
             LnvR2dFilterChain_ *filters; /* arena-allocated; NULL = none */
             LnvR2dComposite_ composite;  /* NULL = as an image with `composite_blend` */
+            void (*pop)(LnvCanvas *c);   /* does all of lnv_canvas_pop, for edge_fade.c; NULL = as usual */
+            LnvRect fade_rect;
+            LnvInsets fade;
         } layer;
         float prev_opacity;
         LnvCanvasBlend prev_blend;
@@ -709,7 +712,7 @@ void lnv_r2d_filter_destroy_(LnvRender2D *r);
 LnvR2dShaderRec_ *lnv_r2d_shader_get_(LnvRender2D *r, LnvRender2DShader shader);
 void lnv_r2d_shader_release_gpu_(LnvRender2D *r, LnvR2dShaderRec_ *rec);
 
-/* ---- Shapes with styles (fx.c, stroke.c, fill.c, mesh.c, blend.c; RFC-0029 §5.1 to §5.3) --------------------------------- */
+/* ---- Shapes with styles (fx.c, stroke.c, fill.c, mesh.c, blend.c, border.c; RFC-0029 §5.1 to §5.3) --------------------------------- */
 /* A program that calls none of the functions that need this must not contain it: render2d.c and canvas.c reach it only through
  * LnvRender2D::fx, which those functions create. */
 
@@ -737,7 +740,8 @@ typedef uint32_t LnvR2dFxShader_;
 #define LNV_R2D_FX_FILL_PATH 2u              /* a record has one vertex shader: that for paths */
 #define LNV_R2D_FX_MESH 3u
 #define LNV_R2D_FX_BLEND 4u
-#define LNV_R2D_FX_SHADER_COUNT 5u
+#define LNV_R2D_FX_BORDER 5u
+#define LNV_R2D_FX_SHADER_COUNT 6u
 
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
