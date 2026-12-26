@@ -968,6 +968,13 @@ static void test_max_length(void)
         TD_HEARD(&f, "prepare(a) finish(a none)");
         td_undo(to[i]);
         TD_IS(to[i], "12345|6");
+        /* A part of it goes in, and by chance the text goes on with what is missing. */
+        td_set(&f.a, "[ab]");
+        td_set(to[i], "|xb345");
+        td_drag(&f.a, 0u, to[i], 1u);
+        TD_IS(to[i], "x[a]b345");
+        TD_IS(&f.a, "[ab]");
+        td_set(&f.a, "[\xC3\xA4" "bcd]ef");
         /* Pasting does the same. */
         td_set(to[i], "1|234");
         td_paste(to[i], "\xC3\xA4" "bcd");
@@ -990,6 +997,12 @@ static void td_shorten_hook(TdNode *self, LnvUiEvent *ev)
 {
     LNV_UNUSED(ev);
     LNV_CHECK_OK(lnv_node_set_string(self->f->ui, self->node, LNV_PROP_TEXT, "short"));
+}
+
+static void td_three_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    if (strlen(td_text(self)) > 3u) LNV_CHECK_OK(lnv_node_set_string(self->f->ui, self->node, LNV_PROP_TEXT, "ooo"));
 }
 
 static void td_destroy_hook(TdNode *self, LnvUiEvent *ev)
@@ -1040,6 +1053,22 @@ static void test_changed_by_handlers(void)
         LNV_CHECK(!td_dragging(&f));
         td_close(&f);
     }
+}
+
+/* The application has a limit of its own, and the text that is left looks as if the dragged one were in it. */
+static void test_limit_of_a_handler(void)
+{
+    TdUi f;
+    if (!td_open(&f, TD_FONT)) return;
+    td_set(&f.a, "[o]ne");
+    td_set(&f.b, "o|oo");
+    f.b.hook = td_three_hook;
+    f.b.hook_in = LNV_UI_EVENT_CHANGE;
+    td_drag(&f.a, 0u, &f.b, 1u);
+    LNV_CHECK(strcmp(td_text(&f.b), "ooo") == 0);
+    TD_IS(&f.a, "[o]ne");
+    f.b.hook = NULL;
+    td_close(&f);
 }
 
 /* ==== Who takes nothing ======================================================================= */
@@ -2397,7 +2426,8 @@ static bool td_random_run(uint32_t start)
         LnvRect r;
         if (step == 0u || what == 0u) { /* the program sets the text: nothing can be undone then */
             for (i = 0u; i < 3u; ++i) {
-                td_random_text(&seed, m[i].lines, 8u, text, sizeof(text));
+                td_random_text(&seed, m[i].lines, m[i].limit > 0u ? m[i].limit / 2u : 8u, text, sizeof(text)); /* undoing obeys the limit */
+                td_set(m[i].n, "?"); /* the text that is there already would be nothing new, and the steps would stay */
                 td_set(m[i].n, text);
                 td_select(m[i].n, 0u, 0u);
                 memcpy(m[i].now.text, text, sizeof(text));
@@ -2509,6 +2539,7 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.lines_into_a_field", test_lines_into_a_field},
     {"ui.text_drag.max_length", test_max_length},
     {"ui.text_drag.changed_by_handlers", test_changed_by_handlers},
+    {"ui.text_drag.limit_of_a_handler", test_limit_of_a_handler},
     {"ui.text_drag.who_takes_nothing", test_who_takes_nothing},
     {"ui.text_drag.around_the_control", test_around_the_control},
     {"ui.text_drag.who_gives_what", test_who_gives_what},

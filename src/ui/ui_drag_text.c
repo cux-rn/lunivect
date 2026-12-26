@@ -158,8 +158,9 @@ static bool lnv_uidrag_move_text_(LnvUi *ui, LnvNode node, size_t lo, size_t len
     return done;
 }
 
-/* All of `text` is at `at` in the control `node`: maxLength has cut nothing off, and no handler has changed it. */
-static bool lnv_uidrag_all_there_(const LnvUi *ui, LnvNode node, size_t at, const char *text, size_t len)
+/* All of `text` is at `at` in the control `node`, which had `before` bytes without it: maxLength has cut nothing off, and no handler has
+ * changed it. The length counts as well: what comes next in the control can be the same as what is missing. */
+static bool lnv_uidrag_all_there_(const LnvUi *ui, LnvNode node, size_t at, const char *text, size_t len, size_t before)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
@@ -175,7 +176,7 @@ static bool lnv_uidrag_all_there_(const LnvUi *ui, LnvNode node, size_t at, cons
         k++;
     }
     lnv_free(ui->alloc, got, len, 1u);
-    return i == len;
+    return i == len && hooks->read(ui, n, 0u, NULL, SIZE_MAX) >= before + k;
 }
 
 LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e, const LnvDropEventArgs *a,
@@ -183,7 +184,7 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const
 {
     const LnvUiNode_ *n;
     LnvUiEditPut_ in;
-    size_t lo;
+    size_t lo, before;
     (void)lnv_node_focus(ui, e->node, LNV_FOCUS_POINTER);
     n = lnv_ui_get_node_(ui, e->node); /* handlers have run: also those of the drop */
     action = n != NULL ? lnv_uidrag_text_may_(ui, n, p, action) : LNV_DRAG_ACTION_NONE;
@@ -197,8 +198,11 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const
     in.text = (const char *)a->data;
     in.len = a->data_size;
     in.sel_len = SIZE_MAX;
+    before = lnv_uidrag_edit_(ui, n)->read(ui, n, 0u, NULL, SIZE_MAX);
     if (!lnv_uidrag_edit_(ui, n)->put(ui, e->node, &in)) return LNV_DRAG_ACTION_NONE;
     /* The source deletes nothing that is not here. */
-    if (action == LNV_DRAG_ACTION_MOVE && !lnv_uidrag_all_there_(ui, e->node, e->text_at, in.text, in.len)) action = LNV_DRAG_ACTION_COPY;
+    if (action == LNV_DRAG_ACTION_MOVE && !lnv_uidrag_all_there_(ui, e->node, e->text_at, in.text, in.len, before)) {
+        action = LNV_DRAG_ACTION_COPY;
+    }
     return action;
 }

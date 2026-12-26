@@ -1620,7 +1620,7 @@ static size_t lnv_wtf_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
     const char *txt = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &tlen);
     if (lo > tlen) return 0u;
     if (len > tlen - lo) len = tlen - lo;
-    if (len > 0u) memcpy(out, txt + lo, len);
+    if (out != NULL && len > 0u) memcpy(out, txt + lo, len);
     return len;
 }
 

@@ -381,7 +381,7 @@ typedef struct LnvUiEditHooks_ {
     bool (*over)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at);
     /* The place between two characters that is nearest to `at`, and the caret there, which has no width; no height: out of view. */
     size_t (*place)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvRect *out_caret);
-    /* Copies up to `len` bytes from `lo` on; how many there were. */
+    /* Copies up to `len` bytes from `lo` on; how many there were. `out` NULL: only that. */
     size_t (*read)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t lo, char *out, size_t len);
     /* As pasting does. false: nothing has changed. Runs handlers. */
     bool (*put)(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in);

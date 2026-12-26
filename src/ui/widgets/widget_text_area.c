@@ -3632,7 +3632,7 @@ static size_t lnv_wta_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
     LNV_UNUSED(ui);
     if (lo > st->len) return 0u;
     if (len > st->len - lo) len = st->len - lo;
-    lnv_wta_copy_range_(st, lo, len, out);
+    if (out != NULL) lnv_wta_copy_range_(st, lo, len, out);
     return len;
 }
 
