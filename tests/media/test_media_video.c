@@ -2040,7 +2040,7 @@ typedef HRESULT (WINAPI *PFN_T_MFCreateMemoryBuffer_)(DWORD, IMFMediaBuffer **);
 typedef HRESULT (WINAPI *PFN_T_MFCreateSinkWriterFromURL_)(LPCWSTR, IMFByteStream *, IMFAttributes *, IMFSinkWriter **);
 
 /* Synthesize a tiny runtime-only H.264 MP4 via built-in Windows IMFSinkWriter (ADR-0008 OQ-3: zero repo files). */
-static bool synth_win_h264_mp4_from_(const wchar_t *out_wpath, uint32_t number0)
+static bool synth_win_h264_mp4_from_(const wchar_t *out_wpath, uint32_t number0, uint32_t height)
 {
     HMODULE h_plat = LoadLibraryW(L"mfplat.dll");
     HMODULE h_rw = LoadLibraryW(L"mfreadwrite.dll");
@@ -2072,7 +2072,7 @@ static bool synth_win_h264_mp4_from_(const wchar_t *out_wpath, uint32_t number0)
 
     if (SUCCEEDED(pCreateSW(out_wpath, NULL, NULL, &sw)) && sw != NULL &&
         SUCCEEDED(pCreateMT(&out_mt)) && SUCCEEDED(pCreateMT(&in_mt))) {
-        const uint32_t W = 128u, H = 64u, FPS = 30u, NF = 30u;
+        const uint32_t W = 128u, H = height, FPS = 30u, NF = 30u;
         const UINT64 fsz = ((UINT64)W << 32) | (UINT64)H;
         const UINT64 frt = ((UINT64)FPS << 32) | 1ULL;
         const UINT64 par = (1ULL << 32) | 1ULL;
@@ -2147,11 +2147,12 @@ done:
     return ok;
 }
 
-static bool synth_win_h264_mp4_(const wchar_t *out_wpath) { return synth_win_h264_mp4_from_(out_wpath, 0u); }
+static bool synth_win_h264_mp4_(const wchar_t *out_wpath) { return synth_win_h264_mp4_from_(out_wpath, 0u, 64u); }
 
-/* For test_media_video_mf.c: that file in memory, to be released with free(). NULL: it could not be made. */
-uint8_t *lnv_test_win_h264_(size_t *out_size);
-uint8_t *lnv_test_win_h264_(size_t *out_size)
+/* For test_media_video_mf.c: that file in memory, or one of another height, to be released with free(). NULL: it could not
+ * be made. */
+uint8_t *lnv_test_win_h264_(uint32_t height, size_t *out_size);
+uint8_t *lnv_test_win_h264_(uint32_t height, size_t *out_size)
 {
     const size_t most = 1u << 20;
     wchar_t dir[MAX_PATH], path[MAX_PATH];
@@ -2160,7 +2161,7 @@ uint8_t *lnv_test_win_h264_(size_t *out_size)
     *out_size = 0u;
     if (GetTempPathW(MAX_PATH, dir) == 0u) return NULL;
     swprintf(path, MAX_PATH, L"%slnv_mf_h264_%lu.mp4", dir, (unsigned long)GetCurrentProcessId());
-    if (!synth_win_h264_mp4_(path)) return NULL;
+    if (!synth_win_h264_mp4_from_(path, 0u, height)) return NULL;
     data = (uint8_t *)malloc(most);
     fp = _wfopen(path, L"rb");
     if (data != NULL && fp != NULL) *out_size = fread(data, 1u, most, fp);
@@ -2431,7 +2432,7 @@ static void test_media_video_win_mf_edit_lists(void)
     ed_run_reads_(ctx, &f);
     ed_run_border_(ctx, &f);
 
-    LNV_REQUIRE(synth_win_h264_mp4_from_(wpath, 2u));
+    LNV_REQUIRE(synth_win_h264_mp4_from_(wpath, 2u, 64u));
     other = f;
     fp = _wfopen(wpath, L"rb");
     LNV_REQUIRE(fp != NULL);
