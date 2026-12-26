@@ -1168,7 +1168,7 @@ static bool kt_told_(const LnvUi *ui, LnvSemanticEventKind kind, uint32_t sub_id
 {
     size_t i;
     for (i = 0u; i < ui->sem_events.count; ++i) {
-        const LnvUiSemEv_ *e = LNV_VEC_AT((LnvVec *)&ui->sem_events, LnvUiSemEv_, i);
+        const LnvUiSemEv_ *e = LNV_VEC_AT(&ui->sem_events, LnvUiSemEv_, i);
         if (e->kind == kind && e->id.sub_id == sub_id) return true;
     }
     return false;
