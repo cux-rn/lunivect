@@ -103,7 +103,23 @@ void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *use
     win_mfv_patch_user_ = user;
 }
 
+/* The decoder has a fixed number of places for pictures, and uses one again as soon as its sample is released. So a picture
+ * keeps its sample. But the application must not hold all of the places. On Windows 11 there are nine for the smallest H.264
+ * films, eight more than the pictures that the film refers to; MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT changes nothing. With eight
+ * of nine held, the reader does not answer any more, and IMFSourceReader::Release never returns; with the software device of
+ * the system there is an error after a second. So only the newest pictures stay in their places, and the others are copied to
+ * textures of our own. All of them are before the reader is released, and also if it does not answer for a while: other
+ * versions of Windows may have fewer places. */
+#define LNV_MFV_IN_PLACE 6u          /* what a player holds that queues 4 pictures: those, the one it shows, the next one */
+#define LNV_MFV_ROOM_NS  100000000LL /* so long without an answer: the pictures may be in the way */
+#define LNV_MFV_SPARES   4u
+
 static HRESULT WINAPI mfv_device_reason_(ID3D11Device *device) { return ID3D11Device_GetDeviceRemovedReason(device); }
+
+static HRESULT WINAPI mfv_texture_(ID3D11Device *device, const D3D11_TEXTURE2D_DESC *desc, ID3D11Texture2D **out)
+{
+    return ID3D11Device_CreateTexture2D(device, desc, NULL, out);
+}
 
 static bool win_mfv_open_(WinMfVidRt_ *rt)
 {
@@ -131,6 +147,9 @@ static bool win_mfv_open_(WinMfVidRt_ *rt)
     rt->answer_ns = LNV_MFV_ANSWER_NS;
     rt->hurry_ns = LNV_MFV_HURRY_NS;
     rt->p_device_reason = mfv_device_reason_;
+    rt->p_texture = mfv_texture_;
+    rt->room_ns = LNV_MFV_ROOM_NS;
+    rt->in_place = LNV_MFV_IN_PLACE;
     return true;
 fail:
     if (rt->h_mfreadwrite != NULL) FreeLibrary(rt->h_mfreadwrite);
@@ -789,23 +808,154 @@ static void mfv_inbox_close_(MfvInbox_ *in)
 
 /* ---- GPU Zero-Copy Surface Wrapper ---------------------------------------------------------- */
 
+/* What a decoder shares with the pictures on the GPU that it has given out, which may live longer. */
+typedef struct MfvPlaces_ {
+    LnvAtomicU32             refcount;
+    const LnvAllocator      *alloc;
+    PFN_V_Texture_           p_texture;
+    LnvMutex                 mtx;   /* for what follows and for all of the surfaces: pictures are released on any thread */
+    struct WinMfGpuSurface_ *first; /* the pictures that are in a place of the decoder, the oldest one first */
+    struct WinMfGpuSurface_ *last;
+    uint32_t                 count;
+    ID3D11Texture2D         *spare[LNV_MFV_SPARES]; /* own textures of pictures that are gone */
+    uint32_t                 spares;
+} MfvPlaces_;
+
 typedef struct WinMfGpuSurface_ {
-    const LnvAllocator *alloc;
-    ID3D11Texture2D    *tex;
-    UINT                subresource_index;
+    MfvPlaces_              *home;
+    struct WinMfGpuSurface_ *prev, *next; /* only with a sample */
+    IMFSample               *sample;      /* keeps the place. NULL: the texture is our own, or no decoder writes to it any more */
+    ID3D11Texture2D         *tex;
+    uint32_t                 subresource_index;
+    bool                     own;
 } WinMfGpuSurface_;
+
+static MfvPlaces_ *mfv_places_create_(const LnvAllocator *alloc, PFN_V_Texture_ p_texture)
+{
+    MfvPlaces_ *h = (MfvPlaces_ *)lnv_alloc(alloc, sizeof(*h), LNV_ALIGNOF(MfvPlaces_));
+    if (h == NULL) return NULL;
+    memset(h, 0, sizeof(*h));
+    if (lnv_mutex_init(&h->mtx) != LNV_OK) {
+        lnv_free(alloc, h, sizeof(*h), LNV_ALIGNOF(MfvPlaces_));
+        return NULL;
+    }
+    h->alloc = alloc;
+    h->p_texture = p_texture;
+    lnv_atomic_store_u32(&h->refcount, 1u, LNV_ORDER_RELAXED);
+    return h;
+}
+
+static void mfv_places_release_(MfvPlaces_ *h)
+{
+    uint32_t i;
+    if (h == NULL || lnv_atomic_fetch_sub_u32(&h->refcount, 1u, LNV_ORDER_ACQ_REL) != 1u) return;
+    for (i = 0u; i < h->spares; ++i) ID3D11Texture2D_Release(h->spare[i]);
+    lnv_mutex_destroy(&h->mtx);
+    lnv_free(h->alloc, h, sizeof(*h), LNV_ALIGNOF(MfvPlaces_));
+}
+
+static void mfv_places_add_locked_(MfvPlaces_ *h, WinMfGpuSurface_ *s)
+{
+    s->prev = h->last;
+    s->next = NULL;
+    if (h->last != NULL) h->last->next = s;
+    else h->first = s;
+    h->last = s;
+    h->count++;
+}
+
+/* The place is free after this. */
+static void mfv_places_leave_locked_(MfvPlaces_ *h, WinMfGpuSurface_ *s)
+{
+    if (s->prev != NULL) s->prev->next = s->next;
+    else h->first = s->next;
+    if (s->next != NULL) s->next->prev = s->prev;
+    else h->last = s->prev;
+    s->prev = s->next = NULL;
+    h->count--;
+    IMFSample_Release(s->sample);
+    s->sample = NULL;
+}
+
+/* A texture for one picture like that in `like`. */
+static ID3D11Texture2D *mfv_places_texture_locked_(MfvPlaces_ *h, ID3D11Device *device, ID3D11Texture2D *like)
+{
+    D3D11_TEXTURE2D_DESC want, td;
+    ID3D11Texture2D *tex = NULL;
+    ID3D11Texture2D_GetDesc(like, &want);
+    while (h->spares > 0u) {
+        tex = h->spare[--h->spares];
+        ID3D11Texture2D_GetDesc(tex, &td);
+        if (td.Width == want.Width && td.Height == want.Height && td.Format == want.Format) return tex;
+        ID3D11Texture2D_Release(tex);
+        tex = NULL;
+    }
+    memset(&td, 0, sizeof(td));
+    td.Width = want.Width;
+    td.Height = want.Height;
+    td.MipLevels = 1u;
+    td.ArraySize = 1u;
+    td.Format = want.Format;
+    td.SampleDesc.Count = 1u;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    return SUCCEEDED(h->p_texture(device, &td, &tex)) ? tex : NULL;
+}
+
+/* Copies the oldest pictures until only `stay` of them are in places of the decoder. False: there is no memory for that.
+ * This is on the thread that decodes, while the owner of the device may draw. Its context is protected for that, or there would
+ * be no decoding on the GPU (win_d3d11_is_mt_protected_), and a copy changes nothing that is set for drawing. */
+static bool mfv_places_clear_(MfvPlaces_ *h, ID3D11Device *device, uint32_t stay)
+{
+    ID3D11DeviceContext *dctx = NULL;
+    bool ok = true;
+    lnv_mutex_lock(&h->mtx);
+    while (h->count > stay) {
+        WinMfGpuSurface_ *s = h->first;
+        ID3D11Texture2D *own = mfv_places_texture_locked_(h, device, s->tex);
+        if (own == NULL) {
+            ok = false;
+            break;
+        }
+        if (dctx == NULL) ID3D11Device_GetImmediateContext(device, &dctx);
+        ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)own, 0u, 0u, 0u, 0u,
+                                                  (ID3D11Resource *)s->tex, s->subresource_index, NULL);
+        ID3D11Texture2D_Release(s->tex);
+        s->tex = own;
+        s->subresource_index = 0u;
+        s->own = true;
+        mfv_places_leave_locked_(h, s);
+    }
+    lnv_mutex_unlock(&h->mtx);
+    if (dctx != NULL) ID3D11DeviceContext_Release(dctx);
+    return ok;
+}
+
+/* The reader is about to be released, and must not wait for a place. Where there is no memory for a copy, or the device is
+ * lost, the pictures stay where they are: only what the decoder does until it stops could still write there. */
+static void mfv_places_give_back_(MfvPlaces_ *h, ID3D11Device *device)
+{
+    if (h == NULL) return;
+    if (device != NULL && mfv_places_clear_(h, device, 0u)) return;
+    lnv_mutex_lock(&h->mtx);
+    while (h->first != NULL) mfv_places_leave_locked_(h, h->first);
+    lnv_mutex_unlock(&h->mtx);
+}
 
 static void win_mf_gpu_frame_release_(LnvMediaVideoFrame *frame)
 {
     WinMfGpuSurface_ *surf = (WinMfGpuSurface_ *)frame->gpu_native;
-    if (surf != NULL) {
-        if (surf->tex != NULL) {
-            ID3D11Texture2D_Release(surf->tex);
-            surf->tex = NULL;
-        }
-        lnv_free(surf->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
-        frame->gpu_native = NULL;
-    }
+    MfvPlaces_ *h;
+    if (surf == NULL) return;
+    h = surf->home;
+    lnv_mutex_lock(&h->mtx);
+    if (surf->sample != NULL) mfv_places_leave_locked_(h, surf);
+    if (surf->own && h->spares < LNV_MFV_SPARES) h->spare[h->spares++] = surf->tex;
+    else ID3D11Texture2D_Release(surf->tex);
+    lnv_mutex_unlock(&h->mtx);
+    lnv_free(h->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
+    frame->gpu_native = NULL;
+    mfv_places_release_(h);
 }
 
 LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpuDevice *gpu,
@@ -823,9 +973,10 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     if (frame->info.gpu_generation != lnv_gpu_device_generation(gpu)) return LNV_ERR_DEVICE_LOST;
     surf = (WinMfGpuSurface_ *)frame->gpu_native;
     dctx = lnv_gpu_d3d11_context(gpu);
-    if (dctx == NULL || surf->tex == NULL) return LNV_ERR_DEVICE_LOST;
+    if (dctx == NULL) return LNV_ERR_DEVICE_LOST;
+    lnv_mutex_lock(&surf->home->mtx); /* the thread that decodes may be moving it to another texture */
     /* The decoder stores whole blocks, 1088 lines for 1080. What does not fit would be written behind the texture: the software
-     * device of the system is lost then. */
+     * device of the system is lost then (KI-2173). */
     ID3D11Texture2D_GetDesc(dst_nv12, &to);
     ID3D11Texture2D_GetDesc(surf->tex, &from);
     memset(&box, 0, sizeof(box));
@@ -834,6 +985,7 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     box.back = 1u;
     ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u,
                                               (ID3D11Resource *)surf->tex, surf->subresource_index, &box);
+    lnv_mutex_unlock(&surf->home->mtx);
     return LNV_OK;
 #else
     (void)frame; (void)gpu; (void)dst_nv12;
@@ -855,6 +1007,8 @@ typedef struct WinMfVidImpl_ {
     WinMfVidRt_          rt;
     IMFDXGIDeviceManager *dxgi_mgr;
     ID3D11Device         *d3d;         /* that of `dxgi_mgr`, which holds it */
+    MfvPlaces_           *places;      /* only with `d3d` */
+    uint32_t              in_place;    /* so many pictures may stay in places of the decoder */
     bool                  device_lost; /* a new reader on that device would only say that it takes no such pictures */
     MfvByteStream_       *bs;
     MfvInbox_            *inbox;
@@ -900,6 +1054,7 @@ static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
 static void win_mf_close_reader_(WinMfVidImpl_ *im)
 {
     mfv_detach_(im->bs); /* MF may still hold the stream after the reader is released */
+    mfv_places_give_back_(im->places, im->d3d);
     if (im->reader != NULL) IMFSourceReader_Release(im->reader);
     if (im->inbox != NULL) mfv_inbox_close_(im->inbox);
     if (im->bs != NULL) IMFByteStream_Release((IMFByteStream *)im->bs);
@@ -1063,6 +1218,19 @@ static int64_t win_mf_patience_(const WinMfVidImpl_ *im)
     return ns < most ? ns : most;
 }
 
+/* The reader takes long. If it is because the pictures that the application holds are in the way, it goes on after this. Then
+ * fewer of them stay there from now on. One or two are not the reason: then it is only slow, as after a jump. */
+static void win_mf_make_room_(WinMfVidImpl_ *im)
+{
+    uint32_t count;
+    if (im->places == NULL) return;
+    lnv_mutex_lock(&im->places->mtx);
+    count = im->places->count;
+    lnv_mutex_unlock(&im->places->mtx);
+    if (count == 0u) return;
+    if (mfv_places_clear_(im->places, im->d3d, 0u) && count > 2u && im->in_place >= count) im->in_place = count - 1u;
+}
+
 /* Waits for the answer to the request, up to `limit_ns` after that was made. LNV_ERR_CANCELLED: the request stays, and can be
  * waited for again. LNV_ERR_TIMEOUT: there is none yet. A file that is slow to read is not taken for that: the time counts
  * from when it was read last. */
@@ -1087,7 +1255,11 @@ static LnvResult win_mf_wait_(LnvMediaVideoDecoder *dec, int64_t limit_ns, MfvAn
             if (took_ns > im->slowest_ns && took_ns <= win_mf_patience_(im)) im->slowest_ns = took_ns;
             return LNV_OK;
         }
-        if (!reading && lnv_time_now_ns() - since_ns > limit_ns) return LNV_ERR_TIMEOUT;
+        if (!reading) {
+            const int64_t waited_ns = lnv_time_now_ns() - since_ns;
+            if (waited_ns > im->rt.room_ns) win_mf_make_room_(im);
+            if (waited_ns > limit_ns) return LNV_ERR_TIMEOUT;
+        }
         if (lnv_vid_gives_up_(dec)) return LNV_ERR_CANCELLED;
     }
 }
@@ -1284,7 +1456,8 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     }
                     f = (LnvMediaVideoFrame *)lnv_alloc(dec->alloc, sizeof(*f), LNV_ALIGNOF(LnvMediaVideoFrame));
                     surf = (WinMfGpuSurface_ *)lnv_alloc(dec->alloc, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
-                    if (f == NULL || surf == NULL) {
+                    if (im->places == NULL) im->places = mfv_places_create_(dec->alloc, im->rt.p_texture);
+                    if (f == NULL || surf == NULL || im->places == NULL) {
                         if (f != NULL) lnv_free(dec->alloc, f, sizeof(*f), LNV_ALIGNOF(LnvMediaVideoFrame));
                         if (surf != NULL) lnv_free(dec->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
                         ID3D11Texture2D_Release(tex);
@@ -1307,17 +1480,27 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     f->info.color_space = dec->track.color_space;
                     f->info.is_gpu_backed = true;
                     f->info.gpu_generation = im->gpu_gen;
-                    surf->alloc = dec->alloc;
-                    surf->tex = tex; /* takes ownership of GetResource ref */
+                    memset(surf, 0, sizeof(*surf));
+                    surf->home = im->places;
+                    (void)lnv_atomic_fetch_add_u32(&im->places->refcount, 1u, LNV_ORDER_RELAXED);
+                    surf->sample = sample; /* takes over the reference, and that to the texture */
+                    surf->tex = tex;
                     surf->subresource_index = subidx;
                     f->gpu_native = surf;
                     f->release_fn = win_mf_gpu_frame_release_;
-                    *out_frame = f;
-
                     IMFDXGIBuffer_Release(dxgi_buf);
                     IMFMediaBuffer_Release(buf);
-                    IMFSample_Release(sample);
-                    res = LNV_OK;
+
+                    lnv_mutex_lock(&im->places->mtx);
+                    mfv_places_add_locked_(im->places, surf);
+                    lnv_mutex_unlock(&im->places->mtx);
+                    if (mfv_places_clear_(im->places, im->d3d, im->in_place)) {
+                        *out_frame = f;
+                        res = LNV_OK;
+                    } else {
+                        lnv_media_video_frame_release(f);
+                        res = win_mf_result_(im, S_OK, LNV_ERR_OUT_OF_MEMORY);
+                    }
                     break;
                 }
                 if (tex != NULL) ID3D11Texture2D_Release(tex);
@@ -1524,6 +1707,7 @@ static void win_mf_destroy_(LnvMediaVideoDecoder *dec)
     mfv_detach_(im->bs);
     if (win_vcom_enter_(&com)) {
         win_mf_close_reader_(im);
+        mfv_places_release_(im->places);
         if (im->dxgi_mgr != NULL) IMFDXGIDeviceManager_Release(im->dxgi_mgr);
         win_mfv_close_(&im->rt);
         win_vcom_leave_(&com);
@@ -1597,6 +1781,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
         return lnv_context_fail(dec->ctx, LNV_ERR_UNSUPPORTED, "media/mf: Media Foundation unavailable");
     }
     if (win_mfv_patch_ != NULL) win_mfv_patch_(&im->rt, win_mfv_patch_user_);
+    im->in_place = im->rt.in_place;
 
     hr = win_mf_open_reader_(im, dec, try_dxva);
     if (FAILED(hr) && try_dxva && desc->allow_software_fallback) {
