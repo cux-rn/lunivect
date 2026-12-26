@@ -23,8 +23,26 @@ static void check(bool ok, const char *what)
 static void on_click(LnvUi *ui, LnvUiEvent *event, void *user)
 {
     LNV_UNUSED(ui);
-    LNV_UNUSED(event);
-    ++*(int *)user;
+    if (((const LnvClickEventArgs *)event->args)->button == LNV_BUTTON_LEFT) ++*(int *)user; /* onClick comes for each button */
+}
+
+static struct {
+    LnvPointerButton button;
+    uint32_t scancode;
+    LnvKey key;
+    int cancelled;
+} g_seen;
+
+static void on_input(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(user);
+    if (event->type == LNV_UI_EVENT_POINTER_DOWN) g_seen.button = event->input->u.pointer.button;
+    if (event->type == LNV_UI_EVENT_POINTER_CANCEL) ++g_seen.cancelled;
+    if (event->type == LNV_UI_EVENT_KEY_DOWN) {
+        g_seen.key = event->input->u.key.key;
+        g_seen.scancode = event->input->u.key.scancode;
+    }
 }
 
 static float scrolled(Host *h, LnvNode view)
@@ -110,6 +128,23 @@ int main(void)
     host_click(h, box.x + 5.0f, box.y + 5.0f, 0u);
     host_frame(h, 16u);
     check(clicks == 1, "a click is a click");
+    host_check(h, lnv_node_on(ui, column, LNV_UI_EVENT_POINTER_DOWN, LNV_HANDLER_HANDLED_TOO, on_input, NULL, NULL), "onPointerDown");
+    host_check(h, lnv_node_on(ui, column, LNV_UI_EVENT_POINTER_CANCEL, 0u, on_input, NULL, NULL), "onPointerCancel");
+    host_check(h, lnv_node_on(ui, column, LNV_UI_EVENT_KEY_DOWN, 0u, on_input, NULL, NULL), "onKeyDown");
+    host_right_click(h, box.x + 5.0f, box.y + 5.0f, 0u);
+    host_frame(h, 16u);
+    check(g_seen.button == LNV_BUTTON_RIGHT && clicks == 1, "the right button is another one");
+    host_key_at(h, (LnvKey)'&', 30u, 0u);
+    host_frame(h, 16u);
+    check(g_seen.key == (LnvKey)'&' && g_seen.scancode == 30u, "a key of another keyboard");
+    host_mouse_down(h, box.x + 5.0f, box.y + 5.0f, 1u, 0u);
+    host_frame(h, 16u);
+    host_window_focus(h, false);
+    host_frame(h, 16u);
+    host_mouse_up(h, box.x + 5.0f, box.y + 5.0f);
+    host_window_focus(h, true);
+    host_frame(h, 16u);
+    check(clicks == 1, "a press ends when the window loses the focus");
     box = lnv_node_window_bounds(ui, field);
     host_click(h, box.x + 5.0f, box.y + 5.0f, 0u);
     host_frame(h, 16u);
