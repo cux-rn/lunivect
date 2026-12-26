@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  * The input is a list of steps. After each of them the books have to be right: one onDragFinish for each drag, an
- * onDragLeave or onDrop for each control that a drag has entered, and one `release` for each content.
+ * onDragLeave or onDrop for each control that a drag has entered, and one `release` for each content. Two of the controls can be text
+ * controls, whose selected text is dragged as well and which take what is dropped: what they have then is always text.
  */
 #include "../../src/ui/ui_drag_internal.h"
 
@@ -38,6 +39,8 @@ typedef struct FuzzDrop {
     uint32_t record_count;
     uint32_t slot[FUZZ_DROP_NODES];  /* index of the record in use */
     uint32_t started, finished;
+    bool texts;                      /* two of the nodes are text controls */
+    bool ours;                       /* the drag that runs is one of fuzz_drop_start, not of selected text */
     uint32_t offered, released;
     uint32_t depth;
     const LnvDropInput *in;          /* what is going on in lnv_ui_drop_input */
@@ -101,6 +104,7 @@ static void fuzz_drop_start(FuzzDrop *f, LnvNode source, uint8_t how)
 {
     LnvUiDragDesc d = lnv_ui_drag_desc_default();
     LnvDataOffer offer = lnv_data_offer_default();
+    const bool ours = f->ours;
     LnvResult r;
     if ((how & 1u) != 0u) {
         d.local_type = "app/x";
@@ -124,10 +128,12 @@ static void fuzz_drop_start(FuzzDrop *f, LnvNode source, uint8_t how)
     if ((how & 0x80u) != 0u) d.flags = (LnvUiDragFlags)(how >> 4u) & 7u;
     if ((how & 0x0Cu) == 0x0Cu) d.preview = f->records[f->slot[how % FUZZ_DROP_NODES]].node;
     f->started++; /* onDragFinish can come before the function returns */
+    f->ours = true;
     if ((how & 8u) != 0u) f->offered++;
     r = lnv_ui_start_drag(f->ui, source, &d);
     if (r != LNV_OK) {
         f->started--;
+        f->ours = ours;
         if ((how & 8u) != 0u) f->offered--;
     }
 }
@@ -140,19 +146,25 @@ static void fuzz_drop_create(FuzzDrop *f, uint32_t i)
                                             LNV_UI_EVENT_DROP, LNV_UI_EVENT_DRAG_FINISH };
     static const LnvWidgetClassId kinds[] = { LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON, LNV_WIDGET_ABSOLUTE, LNV_WIDGET_SCROLL_VIEW,
                                               LNV_WIDGET_PANEL, LNV_WIDGET_SLIDER };
+    const LnvWidgetClassId kind = !f->texts || (i != 1u && i != 5u) ? kinds[i] : i == 1u ? LNV_WIDGET_TEXT_FIELD : LNV_WIDGET_TEXT_AREA;
     FuzzDropNode *n;
     LnvNode parent = i >= 2u && (i & 1u) == 0u ? f->records[f->slot[i - 2u]].node : f->board;
     size_t k;
     if (f->record_count == FUZZ_DROP_RECORDS) return;
     f->slot[i] = f->record_count++;
     n = &f->records[f->slot[i]];
-    if (lnv_node_create(f->ui, kinds[i], &n->node) != LNV_OK) return;
+    if (lnv_node_create(f->ui, kind, &n->node) != LNV_OK) return;
     if (lnv_node_append(f->ui, parent, n->node) != LNV_OK) (void)lnv_node_append(f->ui, f->board, n->node);
     (void)lnv_node_set_length(f->ui, n->node, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp((float)(i % 3u) * 60.0f));
     (void)lnv_node_set_length(f->ui, n->node, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp((float)(i / 3u) * 90.0f));
     (void)lnv_node_set_length(f->ui, n->node, LNV_PROP_WIDTH, lnv_length_dp(80.0f));
     (void)lnv_node_set_length(f->ui, n->node, LNV_PROP_HEIGHT, lnv_length_dp(90.0f));
     (void)lnv_node_set_string(f->ui, n->node, LNV_PROP_DROP_TYPES, g_fuzz_drop_lists[i % 6u]);
+    if (kind == LNV_WIDGET_TEXT_FIELD || kind == LNV_WIDGET_TEXT_AREA) {
+        (void)lnv_node_set_string(f->ui, n->node, LNV_PROP_DROP_TYPES, "");
+        (void)lnv_node_set_string(f->ui, n->node, LNV_PROP_TEXT, "ab \xC3\xA4\xE6\xBC\xA2 \xF0\x9F\x98\x80\nc d e\r\nf");
+        if (kind == LNV_WIDGET_TEXT_FIELD) (void)lnv_node_set_int(f->ui, n->node, LNV_PROP_MAX_LENGTH, 24);
+    }
     for (k = 0u; k < sizeof(types) / sizeof(types[0]); ++k) {
         /* The record is found again by its index, which has to stay the same while the array does not move. */
         (void)lnv_node_on(f->ui, n->node, types[k], 0u, fuzz_drop_handler, n, NULL);
@@ -217,6 +229,11 @@ static void fuzz_drop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
     }
     default: {
         const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)ev->args;
+        if (!f->ours) {
+            f->started++; /* selected text, which its control deletes itself */
+            FUZZ_DROP_CHECK(f->texts && !a->remove_source);
+        }
+        f->ours = false;
         f->finished++;
         FUZZ_DROP_CHECK(f->finished <= f->started);
         FUZZ_DROP_CHECK(!a->remove_source || a->action == LNV_DRAG_ACTION_MOVE);
@@ -307,8 +324,9 @@ static void fuzz_drop_input(FuzzDrop *f, LnvDropPhase phase)
             in.files = g_fuzz_drop_files;
             in.file_count = 2u;
         } else {
-            in.data = (const uint8_t *)"data";
-            in.data_size = 4u;
+            in.data = f->data + (f->at < f->size ? f->at : 0u); /* anything, also what is no text */
+            in.data_size = f->at < f->size ? f->size - f->at : 0u;
+            if (in.data_size > (more >> 4u)) in.data_size = more >> 4u;
         }
         if ((more & 1u) != 0u) in.result = LNV_ERR_IO;
         if ((more & 2u) != 0u) in.type = NULL; /* only right when there is no content */
@@ -336,6 +354,7 @@ static void fuzz_drop_pointer(FuzzDrop *f, LnvEventType type)
     if (type == LNV_EVENT_POINTER_MOVE) ev.u.pointer.button = LNV_BUTTON_NONE;
     ev.u.pointer.buttons = (who & 8u) != 0u ? LNV_BUTTON_MASK(LNV_BUTTON_LEFT) : 0u;
     ev.u.pointer.mods = (LnvKeyMods)(who >> 6u);
+    ev.u.pointer.clicks = (who & 4u) != 0u ? 2u : 1u; /* selects a word */
     ev.u.pointer.x = at.x;
     ev.u.pointer.y = at.y;
     (void)lnv_ui_push_event(f->ui, &ev);
@@ -358,8 +377,18 @@ static void fuzz_drop_books(const FuzzDrop *f)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(f->ui);
     uint32_t i;
-    FUZZ_DROP_CHECK(f->finished + (d->own != NULL ? 1u : 0u) == f->started);
+    FUZZ_DROP_CHECK(f->finished + (d->own != NULL && !d->own->by_text ? 1u : 0u) == f->started);
     FUZZ_DROP_CHECK(f->released <= f->offered);
+    for (i = 1u; f->texts && i < FUZZ_DROP_NODES; i += 4u) { /* whatever has been put into them */
+        const LnvNode node = f->records[f->slot[i]].node;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        if (lnv_ui_get_node_(f->ui, node) == NULL || lnv_node_get(f->ui, node, LNV_PROP_TEXT, &v) != LNV_OK) continue;
+        FUZZ_DROP_CHECK(v.type == LNV_VALUE_STRING && lnv_utf8_validate(v.u.str.ptr, v.u.str.len, NULL));
+        if (lnv_ui_semantic_info(f->ui, lnv_semantic_id_node(node), &info) != LNV_OK) continue;
+        FUZZ_DROP_CHECK(!info.has_text_selection || (info.text_sel_start <= info.text_sel_end && info.text_sel_end <= v.u.str.len));
+    }
     for (i = 0u; i < f->record_count; ++i) {
         const LnvUiNode_ *n = lnv_ui_get_node_(f->ui, f->records[i].node);
         if (n == NULL) continue;
@@ -481,6 +510,7 @@ static LnvUi *fuzz_drop_ui(FuzzDrop *f, uint32_t with_host)
     host.cancel = fuzz_drop_host_cancel;
     if (lnv_ui_create(g_fuzz_drop_ctx, NULL, ui) != LNV_OK ||
         lnv_ui_register_builtin_widgets(*ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) != LNV_OK ||
+        lnv_ui_register_widget_text_area(*ui) != LNV_OK ||
         lnv_ui_enable_drag_drop(*ui, with_host != 0u ? &host : NULL) != LNV_OK) {
         abort();
     }
@@ -505,6 +535,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     f->size = size;
     f->now = g_fuzz_drop_time;
     how = fuzz_drop_byte(f);
+    f->texts = (how & 0x10u) != 0u;
     f->ui = fuzz_drop_ui(f, how & 1u);
     if (lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &f->board) != LNV_OK ||
         lnv_node_append(f->ui, lnv_ui_root(f->ui), f->board) != LNV_OK ||
