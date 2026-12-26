@@ -626,6 +626,17 @@ static void test_press_in_selection(void)
             TD_IS(nodes[i], "o|o three");
             td_up(&f, td_at(nodes[i], 4u));
             TD_IS(nodes[i], "o|o three");
+            /* So it is when something else is selected now: that is not what has been pressed. */
+            td_set(nodes[i], "one [two] three");
+            td_down(&f, td_at(nodes[i], 5u));
+            td_key(&f, LNV_KEY_END, 0u);
+            td_key(&f, LNV_KEY_LEFT, LNV_MOD_SHIFT);
+            TD_IS(nodes[i], "one two thre[e]");
+            td_move(&f, td_at(nodes[i], 8u));
+            LNV_CHECK(!td_dragging(&f));
+            TD_IS(nodes[i], "one t[wo ]three");
+            td_up(&f, td_at(nodes[i], 8u));
+            f.len = 0u;
         }
         td_close(&f);
     }
@@ -1223,6 +1234,9 @@ static void test_drags_of_the_application(void)
         LnvVec2 p;
         if (!td_open(&f, TD_FONT)) return;
         td_add(&f, &card, LNV_WIDGET_PANEL, "card", lnv_rect(300.0f, 10.0f, 40.0f, 40.0f));
+        td_set(&f.a, "[t]");
+        td_carry(&f.a, 0u, lnv_vec2(300.0f, 250.0f)); /* one of text before it, which has other rules */
+        td_up(&f, lnv_vec2(300.0f, 250.0f));
         card.starts = true;
         card.desc.text = "song";
         card.desc.allowed = cases[i].allowed;
@@ -1513,12 +1527,15 @@ static void test_out_of_the_window(void)
     TD_IS(&f.a, "one [two] three");
     td_up(&f, lnv_vec2(500.0f, 20.0f));
 
-    /* And onto itself. */
+    /* And onto itself: that is no drop. */
+    td_listen_drops(&f.a);
+    f.len = 0u;
     td_carry(&f.a, 5u, lnv_vec2(500.0f, 20.0f));
     reply = td_over(&f, &h, LNV_DROP_PHASE_DROP, td_at(&f.a, 5u));
     LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
     td_finished(&f, &h, LNV_DRAG_ACTION_NONE);
     TD_IS(&f.a, "one [two] three");
+    TD_HEARD(&f, "prepare(a) over(a move text/plain) leave(a) over(a move text/plain) leave(a) finish(a none)");
     td_close(&f);
     td_close(&g);
 }
@@ -1653,11 +1670,19 @@ static void td_html_hook(TdNode *self, LnvUiEvent *ev)
     LNV_CHECK_OK(lnv_ui_drop_accept(self->f->ui, LNV_DRAG_ACTION_COPY, "text/html"));
 }
 
+static LnvResult td_provide_html(void *user, const char *type, LnvStrBuf *out)
+{
+    LNV_UNUSED(user);
+    return lnv_strbuf_append(out, strcmp(type, "text/html") == 0 ? lnv_str_make("<i>s</i>", 8u) : lnv_str_make("s", 1u));
+}
+
 /* The application asks for another type of the same drag: it is not inserted as if it were text. */
 static void test_another_type(void)
 {
     static const char *const types[] = { "text/html", "text/plain" };
     TdUi f;
+    TdNode card;
+    LnvDataOffer offer = lnv_data_offer_default();
     LnvDropInput in = lnv_drop_input_default();
     LnvDropReply reply;
     if (!td_open(&f, TD_FONT)) return;
@@ -1679,6 +1704,31 @@ static void test_another_type(void)
     LNV_CHECK_OK(lnv_ui_drop_input(f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
     TD_IS(&f.a, "x|y");
     TD_HEARD(&f, "over(a copy text/plain) drop(a copy text/html '<b>z</b>')");
+    /* Also when it comes from here. */
+    td_add(&f, &card, LNV_WIDGET_PANEL, "card", lnv_rect(300.0f, 10.0f, 40.0f, 40.0f));
+    offer.types = types;
+    offer.type_count = 2u;
+    offer.provide = td_provide_html;
+    card.starts = true;
+    card.desc.offer = &offer;
+    td_down(&f, lnv_vec2(310.0f, 20.0f));
+    td_move(&f, lnv_vec2(310.0f, 100.0f));
+    td_move(&f, td_at(&f.a, 1u));
+    td_up(&f, td_at(&f.a, 1u));
+    TD_IS(&f.a, "x|y");
+    f.len = 0u;
+    td_down(&f, lnv_vec2(310.0f, 20.0f));
+    td_move(&f, lnv_vec2(310.0f, 100.0f));
+    td_event(&f, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, td_at(&f.a, 1u)); /* asked and let go at once */
+    td_up(&f, td_at(&f.a, 1u));
+    TD_IS(&f.a, "x|y");
+    TD_HEARD(&f, "prepare(card) over(a copy text/plain) drop(a copy text/html '<i>s</i>') finish(card copy)");
+    f.a.hook = NULL;
+    td_down(&f, lnv_vec2(310.0f, 20.0f));
+    td_move(&f, lnv_vec2(310.0f, 100.0f));
+    td_move(&f, td_at(&f.a, 1u));
+    td_up(&f, td_at(&f.a, 1u));
+    TD_IS(&f.a, "x[s]y");
     td_close(&f);
 }
 
@@ -2100,7 +2150,7 @@ static void test_picture(void)
     one = td_picture(&f);
     LNV_CHECK(one.x > 12.0f && one.x < 60.0f && one.y > 12.0f && one.y < 40.0f);
     for (i = 0u; i + 1u < sizeof(text); ++i) text[i] = i % 8u == 7u ? ' ' : (char)('a' + i % 26u);
-    memcpy(text + 509, "\xE6\xBC\xA2\xE5\xAD\x97", 6u); /* the cut is in one of these */
+    memcpy(text + 510, "\xE6\xBC\xA2\xE5\xAD\x97", 6u); /* the cut is in one of these */
     text[sizeof(text) - 1u] = '\0';
     LNV_CHECK_OK(lnv_node_set_string(f.ui, f.area.node, LNV_PROP_TEXT, text));
     td_step(&f, 16);

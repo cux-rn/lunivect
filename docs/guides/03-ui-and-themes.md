@@ -246,7 +246,7 @@ LnvNode list = lnv_ui_find(ui, lnv_ui_root(ui), "playlist");
 - **列表里的行**：行的控件会被回收再用，所以用列表本身当来源，要删哪一项记在 `local` 里。
 - **文件没有全收下时**（`skipped` 不为 0）要不要保留原件由你定：调用 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)` 就保留。
 - **`onDrop` 里不要等用户**。先记下内容，返回之后再弹对话框。
-- **自定义控件**如果自己要用拖动手势，在 `onDragPrepare` 里设 `event->handled = true`，外面的卡片就不会被拖走。在内置的滑块、分隔条、文本框里按住拖动，本来就不会拖走外面的卡片。
+- **自定义控件**如果自己要用拖动手势，在 `onDragPrepare` 里设 `event->handled = true`，外面的卡片就不会被拖走。在内置的滑块、分隔条、文本框里按住拖动，本来就不会拖走外面的卡片（按住选中的文字是拖文字，见下面的“拖文字”）。
 - **自己的预览**：把一个不在树里的节点交给 `LnvUiDragDesc::preview`。
 - **样子**可以在主题里改：状态 `:dropTarget`（正要放上去的目标）和 `:dragged`（被拖走的来源），令牌 `drag.lineColor`、`drag.lineWidth`、`drag.sourceOpacity`。
 
@@ -355,6 +355,32 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 - **树的键盘**：Alt+↑、Alt+↓ 在同一个上级里移动，Alt+→ 放进上一项，Alt+← 放到上级后面。**标签页**用 Alt+←、Alt+→，竖的标签条用 Alt+↑、Alt+↓。
 - 树默认 `dropPlaces = "both"`，可以放进一项。只换次序、不许改层级时，在 `onDragOver` 里比较 `place.parent`，不合适就 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)`。
 - 拖着东西停在收起的节点或另一个标签上 0.7 秒，节点会展开，标签会切过去。
+
+### 拖文字
+
+打开拖放以后，`TextField` 和 `TextArea`（还有可编辑的组合框）不用写代码就能拖文字，在所有系统上都可以：
+
+- **拖出来**：按住选中的文字拖走。同一个框里和自己程序的别的框之间是移动，按住 Ctrl（macOS 是 Option）是复制。拖到别的程序总是复制，原来的不动。按下后没有拖就松开，和平常一样取消选择。
+- **拖进来**：插入符跟着鼠标走，松手插在那里，规则和粘贴一样（`maxLength`、单行框去掉换行）。每个框各记一步撤销。有一部分放不下时，原来的文字留着，不会丢。
+- **只读框**只能复制出去；**密码框**和禁用的框既不能拖出也不能拖进。
+- 不想要就写 `textDrag = false`。
+
+要换成自己的做法，在框上写 `onDrop`：先问你，你设了 `event->handled = true` 就不再插入。比如一个网址框，拖来的文字要替换全部内容而不是插进中间：
+
+```c
+static void on_address_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* TextField 的 onDrop */
+{
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)event->args;
+    LNV_UNUSED(user);
+    if (a->result != LNV_OK || a->data_size == 0u) return;
+    (void)lnv_node_set_string_n(ui, event->current, LNV_PROP_TEXT, (const char *)a->data, a->data_size);
+    event->handled = true; /* 不设的话，框会照常再插入一次 */
+}
+```
+
+- 自己的拖动（`lnv_ui_start_drag`）带了 `text`，放到文字框上时插入那段文字，而且总是复制：`remove_source` 是假，歌还在列表里。
+- 框要收别的类型，照常写 `dropTypes`。写了 `text/plain` 又有 `onDrop`，文字就完全归你处理，框不再画插入符。
+- `SpinBox` 和 `DateTimePicker` 不能拖文字。
 
 ### 从别的程序拖进来
 

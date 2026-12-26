@@ -676,8 +676,8 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
                                           p == NULL || !p->by_key, lnv_uidrag_point_(ui, n, pos), NULL, &a);
     d->asking = 0u;
     /* Without anybody who takes it nothing has been taken, and the source must not delete its original. */
-    if (ask.text && !handled) {
-        if (a.result == LNV_OK && ask.type == ask.offered) done.action = lnv_uidrag_text_drop_(ui, p, &ask, &a, d->answer);
+    if (ask.text && ask.type == ask.offered && !handled) { /* of another type is what the application has asked for */
+        if (a.result == LNV_OK) done.action = lnv_uidrag_text_drop_(ui, p, &ask, &a, d->answer);
     } else if (a.result == LNV_OK && (handled || handlers > d->head.unheard)) {
         done.action = d->answer;
     }
