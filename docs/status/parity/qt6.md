@@ -141,7 +141,7 @@
 | Qt HTTP Server | 嵌入式 HTTP 服务端 | n/a | — | 服务端组件，非客户端框架目标 |
 | Qt Image Formats | 扩展静态图格式（WebP/TIFF/BMP/ICO/TGA/HEIF/AVIF） | planned | `T6-PAR-06` | 1.0：WebP 解码；TIFF/BMP/ICO/TGA 可选；HEIF/AVIF 优先走系统解码器（WIC/ImageIO/Android），不内置大依赖 |
 | Qt Lottie Animation | Bodymovin/Lottie 矢量动画播放 | planned | `T6-PAR-09` | `RFC-0029` 已 Accepted（§9.4，1.0 之后，可选 `Ext::Lottie`，默认关） |
-| Qt Multimedia | 音视频播放、解码、混音、DSP、字幕与设备枚举 | implemented | `LnvAudioEngine`, `LnvAudioDsp`, `LnvMediaPlayer`, `LNV_WIDGET_VIDEO_VIEW` | 含 `EQ`/限幅器/波形/BPM；采集录屏归 `Ext::Capture` |
+| Qt Multimedia | 音视频播放、解码、混音、DSP、字幕与设备枚举 | implemented | `LnvAudioEngine`, `LnvAudioDsp`, `LnvMediaPlayer`, `LNV_WIDGET_VIDEO_VIEW` | 含 `EQ`/限幅器/波形；采集录屏归 `Ext::Capture` |
 | Qt Multimedia（摄像头采集/录制） | `QCamera` / `QMediaCaptureSession` 音视频录制与录屏 | planned | `T7-PAR-02` | 不进 1.0，有项目需要时再做；可选 `Ext::Capture`：摄像头/麦克风与录屏（WGC/ScreenCaptureKit/PipeWire portal）；需 RFC |
 | Qt Network Auth | OAuth2 鉴权客户端 | n/a | — | 应用层认证流程，不内置网络栈 |
 | Qt PDF | PDF 文档解析与页面渲染 | planned | `T5-PAR-09` | 不进 1.0，有项目需要时再做；可选 `Ext::PdfView`：先写 ADR 对比 PDFium（BSD-3，体积大）与系统渲染器（Windows.Data.Pdf/PDFKit/Android PdfRenderer），并说明 Linux 兜底 |
@@ -172,12 +172,12 @@
 1. `T5-PAR-01` / `T5-REF-01`：目录枚举与文件元信息（`Core`，`RFC-0039`，已实现）、文件操作（同上）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现；Windows 上的剪贴板和拖入已实现）。
 2. `T5-PAR-03`：公开 JSON 读写 API（`RFC-0039`，已实现）。
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
-4. `T5-REF-07`、`T5-PAR-10`（`RFC-0042`）：全局热键（Windows、X11、macOS 已实现，Wayland 未做）、托盘点击事件（等 SDL 3.6.0）、按语言排序（已实现）。
+4. `T5-REF-07`、`T5-PAR-10`（`RFC-0042`）：全局热键（Windows、X11、macOS 已实现；Wayland 不进 1.0）、托盘点击事件（不进 1.0）、按语言排序（已实现）。
 5. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（ICC、Display P3、HDR 输出，另写 RFC）。
 6. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
 7. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
 8. `T5-PAR-07`、`T5-PAR-08`：日期和时间、颜色与字体的选择（`RFC-0041`，自己的控件，已实现）。
-9. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
+9. `T5-REF-12`、`T5-REF-13`：中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查。NFC/NFD 规范化和 Apple Audio Workgroup（`T5-REF-14`）不进 1.0。
 
 ### B. 1.0 可选 `Ext` 模块（默认关闭，关掉不进二进制）
 

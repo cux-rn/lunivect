@@ -1237,6 +1237,8 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
 
 ### 12.2 `CodeEditor`（`include/lunivect/ext/code_editor.h`）
 
+> 2026-12-26：这一批控件由软件自己写，合入过的存储核、`lnv_ext_register_all` 和 `LNV_ENABLE_EXT` 已删掉，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`。
+
 - **存储引擎与架构边界（`Rev6-OQ-2` 定案）**：在 `src/ext/` 内独立实现编辑内核，不扩大 `ui_pro.h` 公共面：
   - 文本存储采用 **piece table 或 rope** 配合**行起点索引**，`line_index <-> byte_offset` 互相换算必须为亚线性（如 O(log N)），**严禁线性扫描全文**；
   - 保留原文件换行风格（**LF** 或 **CRLF**），通过 `get_text` / `get_range` / `get_line` 读取与保存时原样输出（不静默改写换行符）；

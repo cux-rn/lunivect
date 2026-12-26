@@ -17,7 +17,7 @@
 | :---: | :--- | :--- | :---: | :--- | :--- | :--- |
 | 1 | GPU 抽象、2D/3D 混合渲染、高刷新率同步与像素对齐 | 框架核心 | 8 / 8 | implemented | `LnvGpuDevice`, `LnvRender2D`, `LnvRender3D`, `LnvApp` | 已覆盖 D3D11/D3D12/Vulkan/Metal/GLES3；管线持久化缓存见 Opus 工作包 M |
 | 2 | 高精度文字整形（复杂脚本）、字体回退与 GPU 字形图集 | 框架核心 | 8 / 8 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout` | 已基于 HarfBuzz/FreeType/SheenBidi；文字装饰增强见 `RFC-0029`；COLRv1 彩色 emoji 核查见 `T5-REF-13` |
-| 3 | 全平台原生 IME、Unicode 断行/BiDi（RTL）与区域化格式 | 框架核心 | 8 / 8 | implemented | `LnvTextInputConfig`, `lnv_locale_text_direction`, `lnv_platform_preferred_locales` | Android/iOS 收尾见 `T7-AND-01` / `T7-IOS-01`；可选 NFC/NFD 规范化见 `T5-REF-12`；ICU 区域化数字日期归 1.x |
+| 3 | 全平台原生 IME、Unicode 断行/BiDi（RTL）与区域化格式 | 框架核心 | 8 / 8 | implemented | `LnvTextInputConfig`, `lnv_locale_text_direction`, `lnv_platform_preferred_locales` | Android/iOS 收尾见 `T7-AND-01` / `T7-IOS-01`；NFC/NFD 规范化不进 1.0；ICU 区域化数字日期归 1.x |
 | 4 | 低延迟指针/键盘管线、快捷键/手势路由与高回报率采样合并 | 框架核心 | 8 / 8 | implemented | `LnvPlatformRawInputCaps`, `lnv_ui_shortcut_text`, `LnvUiEvent` | 触控手势与精确滚动见 `T7-TOUCH-01`；运行时改键 `LnvKeymap` 见 `T5-WB-01` |
 | 5 | 虚拟化列表/树/表格/大视口底座（变高行与 64 位偏移） | 框架核心 | 8 / 8 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW`, `LnvFileView` | 百万行表格已落地；虚拟化网格与 64 位偏移 Hex/反汇编由软件自己写 |
 | 6 | 多窗口、多标签、停靠面板与跨屏独立 DPI/刷新率 | 框架核心 | 8 / 8 | implemented | `LnvPlatformWindow`, `LNV_WIDGET_TAB_VIEW`, `LNV_WIDGET_DOCK_SPACE`, `LnvDisplayInfoEx` | 已覆盖虚拟桌面坐标与混合 DPI 浮窗；Wayland `wp_fractional_scale_v1` 核查见 `T5-REF-13` |
@@ -84,12 +84,12 @@
 | :--- | :--- | :--- |
 | 安全解压与路径工具 | `Core` / `Platform`（`T5-REF-11`，不进 1.0） | 限定目标目录、默认拒绝外部符号链接、先校验后原子打开防 TOCTOU（对应 7-Zip `CVE-2025-11001`、WinRAR `CVE-2025-8088`） |
 | `LnvFileView` 外部截断防护 | `Core` | 核查文件被外部截断时的保护（POSIX `SIGBUS`、Windows `EXCEPTION_IN_PAGE_ERROR`）。已查：头文件写明只映射应用自己的文件，框架没有映射用户文件的地方 |
-| Unicode 规范化（NFC/NFD） | `Core`（1.0 可选开关，`T5-REF-12`） | 文件名比较与搜索共用，按构建开关裁剪 |
+| Unicode 规范化（NFC/NFD） | 不进 1.0，有软件要用时再做 | 文件名比较与搜索共用，按构建开关裁剪 |
 | 文本工具（中间省略与自然排序） | `Core` / `Text`（1.0，中间省略 `T5-REF-12`，自然排序 `T5-PAR-01`） | 路径中间省略截断模式、自然数字排序（文件管理器与曲库共用） |
 | Wayland `wp_fractional_scale_v1` | `Platform`（1.0，`T5-REF-13`） | 核对当前内置 SDL3 3.4.22 是否已处理 |
 | 彩色 emoji（COLRv1） | `Text`（1.0，`T5-REF-13`） | 核对 `Text` 现有字形管线支持状态 |
 | Render3D GLES3 Reversed-Z | `Render3D` / `GPU`（1.0，`T5-REF-13`） | 依赖 `EXT_clip_control`，无则退回标准深度；新增能力位并在 Adreno 650 实机核验 |
-| Apple Audio Workgroup | `Audio`（1.0，`T5-REF-14`） | macOS/iOS 音频工作线程调用 `os_workgroup_join`，避免调度至能效核导致爆音（同步在 `RFC-0031` 注明） |
+| Apple Audio Workgroup | `Audio`（不进 1.0，`T5-REF-14`） | macOS/iOS 音频工作线程调用 `os_workgroup_join`，避免调度至能效核导致爆音（同步在 `RFC-0031` 注明） |
 | 色彩管理 RFC 输入 | `T6-RFC-04`（1.0） | 纳入 Wayland `color-management-v1`、Windows scRGB `1.0 = 80 nits`、FP16 scRGB 与 10-bit PQ 交换链取舍与 `> 1.0` 发光语义、同画布可切换线性光/sRGB 混合 |
 | 渲染线程 RFC 输入 | `T6-RFC-05`（1.0） | 纳入显式帧调度原语（DXGI 可等待交换链、`CAMetalDisplayLink`、`wp_presentation`） |
 | 音画同步预算 | `Media`（1.0 性能预算） | 采用 ITU-R BT.1359 口径：可察觉阈值音频超前 45 ms / 滞后 125 ms；制作链路要求 `<=` 半帧 |

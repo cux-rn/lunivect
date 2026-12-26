@@ -42,14 +42,14 @@ Counts and statuses below are derived from [metadata/widgets/](metadata/widgets/
   - *Containers (7)*: `Dialog`, `DockSpace` (layout tree, JSON serialization, floating windows — cross-window drag tear-off/dock-back `in progress`), `Menu`, `Panel`, `Root`, `TabView`, `Window`
   - *Virtualized Data & Inspector (4)*: `ListView` (1M-row virtualized), `TableView` (1M-row virtualized with background-thread sorting), `TreeView` (100k-node virtualized), `PropertyGrid`
   - Dark / Light / High-Contrast built-in themes, Windows UIA (including `ITextProvider` / `ITextRangeProvider` rich text), and declarative Layout v1 (`.lnvl` / `.lnvlb` / `layoutc` / `lnvl-ls` LSP).
-- **Audio, Media & Game2D** — playback, `BITPERFECT` path, DSP (EQ, limiter, Signalsmith Stretch, FFT, BPM), audio/video decoding (Windows MF / macOS VideoToolbox zero-copy, `dav1d`, SRT/WebVTT subtitles), and `Game2D` (`.lnvpak`, fixed-step loop, tilemaps, particles).
+- **Audio, Media & Game2D** — playback, `BITPERFECT` path, DSP (EQ, limiter, Signalsmith Stretch, FFT), audio/video decoding (Windows MF / macOS VideoToolbox zero-copy, `dav1d`, SRT/WebVTT subtitles), and `Game2D` (`.lnvpak`, fixed-step loop, tilemaps, particles).
 
 ### Not Yet Finished (`in progress` / `not started` before 1.0)
 
 - **Desktop workbench controls & infra (`RFC-0028`)**: `MenuBar`, `ToolBar`, `StatusBar`, `CommandPalette`, two-chord keybindings, layered settings store, and document tab dirty/pin/MRU switching (`not started`); the document undo stack `LnvUndoStack` is merged (`T5-WB-05` `in progress`).
 - **`DockSpace` completion (`T5-UI-07`)**: pointer drag tear-off, cross-window dock guides/dock-back, and secondary floating-window UIA (`not started`; layout tree, JSON serialization, and floating-window restore are done).
 - **Pro widget completion (`T5-UI-05`)**: completion PRs for `TextArea`, `ComboBox`, `Toast`, `RichText`, and `SpinBox` are merged; the reopened known issues `KI-280`–`KI-282` are not yet closed (`in progress`).
-- **Inspector, Pro Extensions & Validation Apps**: `Lunivect::Inspect`, extension widgets (`CodeEditor`, `TerminalView`, `HexView`, `DisassemblyView`, `GraphView`, `NodeEditor`, etc.; the first batch's exact C API is accepted in `RFC-0023` Revision 6), `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
+- **Inspector, Pro Extensions & Validation Apps**: `Lunivect::Inspect`, `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
 - **Phase 7 (Compatibility & Mobile)**: OpenGL ES 3.0 / desktop OpenGL 3.3 backend (`in progress`: Render2D, Render3D/Scene3D/UI Golden, `AUTO` fallback, and the `gpu_gles3.h` embedding API are merged; `examples/embed-gles3` and Android external video texture import remain), Android (`GameActivity`) platform layer (`in progress`: lifecycle, IME mirror, insets, orientation, haptics, and system fonts are merged), iOS (`UIKit`), multi-touch gestures, non-Windows accessibility bridges (macOS/iOS/Android), and Windows ARM64 (`not started`).
 - **Phase R (1.0 Release)**: full 1.0 API/ABI freeze across new modules, full fuzz/security closure, and hardware/interactive acceptance (`not started`).
 
