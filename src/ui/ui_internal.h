@@ -1256,6 +1256,11 @@ LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId vi
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
+/* Who gets Copy, Paste and the like of a menu while `node` has the focus. */
+#define LNV_UI_EDIT_COMMAND 0u /* only the command of the item */
+#define LNV_UI_EDIT_TEXT    1u /* a text control: it, whatever state the command is in */
+#define LNV_UI_EDIT_ASK     2u /* a widget of the application with `event` of its own: it is asked before the command runs */
+uint32_t lnv_ui_edit_target_for_app_(const LnvUi *ui, LnvNode node);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);

@@ -1163,6 +1163,42 @@ static void test_kit_do_everywhere(void)
     pk_close(&f);
 }
 
+/* A number of a part for each callback, so that every one has its own events. */
+static bool kt_told_(const LnvUi *ui, LnvSemanticEventKind kind, uint32_t sub_id)
+{
+    size_t i;
+    for (i = 0u; i < ui->sem_events.count; ++i) {
+        const LnvUiSemEv_ *e = LNV_VEC_AT((LnvVec *)&ui->sem_events, LnvUiSemEv_, i);
+        if (e->kind == kind && e->id.sub_id == sub_id) return true;
+    }
+    return false;
+}
+static void kt_tell_(const LnvWidgetSelf *self, KtWhen_ when)
+{
+    const bool any = when <= KT_HIT || when == KT_APP || when == KT_ARRANGE;
+    const uint32_t part = (uint32_t)when + 1u;
+    lnv_node_semantics_changed(self->ui, self->node, part, LNV_SEM_CHANGE_VALUE);
+    LNV_CHECK_EQ_INT(kt_told_(self->ui, LNV_SEM_EVENT_VALUE_CHANGED, part), any);
+    lnv_node_semantic_states_changed(self->ui, self->node, part, LNV_SEM_STATE_SELECTED);
+    LNV_CHECK_EQ_INT(kt_told_(self->ui, LNV_SEM_EVENT_STATE_CHANGED, part), any);
+}
+static void kt_listen_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(events);
+    *(uint32_t *)user += count;
+}
+static void test_kit_tell_everywhere(void)
+{
+    PkUi f;
+    uint32_t heard = 0u;
+    if (!pk_open(&f, true)) return;
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, kt_listen_, &heard));
+    kt_everywhere_(&f, kt_tell_);
+    LNV_CHECK(heard > 0u);
+    pk_close(&f);
+}
+
 static void test_kit_key_mods(void)
 {
 #if defined(__APPLE__)
@@ -1197,6 +1233,7 @@ LNV_TEST_SUITE(ui_kit) = {
     {"ui.kit.parts_refused", test_kit_parts_refused},
     {"ui.kit.parts_init_fails", test_kit_parts_init_fails},
     {"ui.kit.do_everywhere", test_kit_do_everywhere},
+    {"ui.kit.tell_everywhere", test_kit_tell_everywhere},
     {"ui.kit.key_mods", test_kit_key_mods},
 };
 LNV_TEST_SUITE_COUNT(ui_kit);
