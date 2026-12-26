@@ -73,8 +73,8 @@
 | `QStyleHints` | 深浅色、高对比度、减少动画与强调色 | implemented | `LnvSystemPrefs`, `LNV_SYS_PREF_REDUCED_MOTION_KNOWN` | 缺少减少透明效果位（见 `T6-PAR-04` / `RFC-0029`） |
 | `QPainter` | 2D 填色、描边、渐变、圆角、阴影、裁剪与图层 | implemented | `LnvCanvas`, `lnv_canvas_fill_rounded_rect`, `lnv_canvas_draw_box_shadow`, `lnv_canvas_push_layer` | 特效/混合/模糊见 §5 |
 | `QPainterPath` / `QPainterPathStroker` | 矢量路径数据、布尔运算、偏移与描边转轮廓 | planned | `T6-PAR-01` | `RFC-0029` 已 Accepted（§2.3 路径运算，优先自研） |
-| `QBrush`（纹理图案填充） | 将图像作为平铺与可变换填充画刷 | planned | `T6-PAR-02` | `RFC-0029` 已 Accepted（§5.3） |
-| `QPen`（虚线 / 修剪 / 四边独立） | 虚线偏移、路径修剪与梯度描边 | planned | `T6-PAR-02` | `RFC-0029` 已 Accepted（§5.2） |
+| `QBrush`（纹理图案填充） | 将图像作为平铺与可变换填充画刷 | implemented | `lnv_canvas_fill_shape`、`LnvCanvasPaint`（`LNV_PAINT_PATTERN`、`transform`、`tile_x`/`tile_y`）、`lnv_canvas_draw_mesh_gradient` | 另有菱形渐变、网格渐变和抖动；没有 mipmap，缩小一半以上会有锯齿 |
+| `QPen`（虚线 / 修剪 / 四边独立） | 虚线偏移、路径修剪与梯度描边 | implemented | `lnv_canvas_stroke_shape`、`LnvCanvasStroke`、`lnv_canvas_draw_border` | 圆弧、直线、折线和路径只能居中描边，内外侧先用 `lnv_path_stroke_to_outline`；没有箭头等端点装饰；控件还没有四边边框的属性 |
 | `QColorSpace` / 感知色彩空间 | ICC 色彩管理、Display P3/Rec.2020、Oklab/OKLCH 与 HDR | planned | `T6-PAR-01`, `T6-REF-01` | 1.0 核心：Oklab/OKLCH 归 `RFC-0029`；ICC/Display P3/HDR 输出另开色彩管理 RFC（`T6-RFC-04`），CMYK 软打样放 1.x |
 | `QImage` / `QImageReader`（静态） | PNG/JPEG 头探测、解码与预乘转换 | implemented | `LnvImage`, `lnv_image_info`, `lnv_image_decode`, `lnv_image_premultiply_rgba8` | APNG 仅解首帧；WebP/TIFF/BMP/ICO/TGA 与动图见 `T6-PAR-06` |
 | `QMovie`（GIF / APNG / 动画 WebP） | 多帧动图增量解码与播放 | planned | `T6-PAR-06` | 1.0 可选构建开关（`RFC-0029` §9.2，纯 C17 归 `Lunivect::Image`） |
@@ -120,7 +120,7 @@
 | `MultiEffect`（图层模糊/阴影/发光/颜色矩阵/蒙版） | 高斯/Kawase 模糊、内外阴影、发光、4×5 矩阵、亮度蒙版与色调 | planned | `T6-FX-03`、`T6-FX-10a` 已有大部分：`LnvCanvasLayer::filters`；控件上是 `Node.filter`、`Control.boxShadow`，可以动画；大范围辉光是 `LNV_FILTER_BLOOM`（`T6-FX-04a`） | 亮度蒙版还没有 |
 | 背景滤镜与玻璃材质 | 延迟切分背景模糊、毛玻璃、液态玻璃与原生窗口材质 | planned | `T6-FX-05`、`T6-FX-10a` 已有大部分：`lnv_canvas_draw_backdrop`、`lnv_canvas_draw_glass`；控件上是 `Control.backdropFilter` | 液态玻璃控件（`T6-FX-10`）、原生窗口材质与透明交换链（`T6-FX-09`、`RFC-0030`）还没有 |
 | `Bloom` / 辉光与内置效果库 | 选择性/阈值辉光、暗角、色差、像素化、波浪、故障风、扫描线等 | planned | `T6-PAR-03` | `RFC-0029` 已 Accepted（§3.4、§3.6，内置效果预设默认关） |
-| `Blend` / 完整混合模式与 Porter-Duff | 全部 W3C/Photoshop 混合与合成模式 | planned | `T6-PAR-02` | `RFC-0029` 已 Accepted（§5.1） |
+| `Blend` / 完整混合模式与 Porter-Duff | 全部 W3C/Photoshop 混合与合成模式 | implemented | `lnv_canvas_push_blend_layer`（36 种） | 只在图层上，控件没有混合属性；没有 Photoshop 的 `Dissolve` |
 | `Qt Quick Particles` | 2D UI 粒子发射、力场、图片/文字 alpha 发射与精灵动画 | planned | `T6-PAR-05` | `RFC-0029` 已 Accepted（§6.2，默认关） |
 | `PathAnimation` / `SmoothedAnimation` / `Animator` | 沿路径运动、限速追踪、FLIP、退场保留、共享元素与渲染线程动画 | planned | `T6-PAR-05` | `RFC-0029` 已 Accepted（§8；渲染线程另开 `T6-RFC-05` 原型先行） |
 | `Qt Quick Effect Maker` | 可视化节点图效果编辑器工具 | n/a | — | 推迟至 1.x（`RFC-0029` OQ-6 #48 定案，Studio 可选工具 `T6-PAR-07`） |
