@@ -53,6 +53,7 @@ typedef struct Fake_ {
     uint32_t                 refusals;    /* so many jumps are refused as if a request was still open */
     uint32_t                 refused;
     uint32_t                 bad_jumps, bad_reads; /* so many of them fail */
+    uint32_t                 good_reads;  /* but not these, which come first */
     uint64_t                 length_100ns; /* what the reader says about the film; 0: the truth */
     LnvTrackingAllocator    *tracker;     /* its allocations fail from the first loss on, after so many more */
     int64_t                  allocations;
@@ -156,7 +157,9 @@ static HRESULT STDMETHODCALLTYPE fkr_read_(IMFSourceReader *This, DWORD i, DWORD
     if (fk_fails_()) return E_FAIL;
     if (f->number <= g_fk_.dead) return E_FAIL;
     if (g_fk_.device_gone != 0u) return f->number <= g_fk_.device_gone ? DXGI_ERROR_DEVICE_REMOVED : MF_E_INVALIDMEDIATYPE; /* as Windows 11 */
-    if (g_fk_.bad_reads > 0u) {
+    if (g_fk_.good_reads > 0u) {
+        g_fk_.good_reads--;
+    } else if (g_fk_.bad_reads > 0u) {
         g_fk_.bad_reads--;
         return E_FAIL;
     }
@@ -792,6 +795,41 @@ static void test_media_mf_give_up(void)
     LNV_CHECK(fk_next_is_(&m, dec, 15u) && fk_next_is_(&m, dec, 16u));
     lnv_media_video_decoder_destroy(dec);
     fk_end_();
+    film_close_(&m);
+}
+
+/* An exact jump gets there and fails while it decodes. That is one that fails, too: it goes on where it was before, and not
+ * somewhere between the key frame and the picture that was asked for. */
+static void test_media_mf_exact_fails_late(void)
+{
+    static Film_ m;
+    uint32_t k;
+    LNV_REQUIRE(film_open_(&m));
+    /* A request fails; also with a picture ready, or as the first thing. Three readers go silent. There is no memory for a
+     * picture, and the reader is still there. */
+    for (k = 0u; k < 5u; ++k) {
+        const uint32_t next = k == 1u ? 25u : k == 2u ? 0u : 2u;
+        const LnvResult fails = k == 3u ? LNV_ERR_IO : k == 4u ? LNV_ERR_OUT_OF_MEMORY : LNV_ERR_INVALID_DATA;
+        LnvMediaVideoDecoder *dec;
+        fk_begin_(k == 3u ? FK_MS(150) : FK_MS(2000));
+        dec = fk_decoder_(&m);
+        LNV_REQUIRE(dec != NULL);
+        if (k != 2u) LNV_CHECK(fk_next_is_(&m, dec, 0u) && fk_next_is_(&m, dec, 1u));
+        if (k == 1u) LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[25], LNV_MEDIA_SEEK_EXACT, NULL));
+        if (k == 3u) {
+            fk_lose_(3u, 3u);
+        } else if (k == 4u) {
+            lnv_tracking_allocator_fail_after(&m.tracker, 3);
+        } else {
+            g_fk_.good_reads = k == 2u ? 4u : 3u;
+            g_fk_.bad_reads = 1u;
+        }
+        LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[18], LNV_MEDIA_SEEK_EXACT, NULL), fails);
+        lnv_tracking_allocator_fail_after(&m.tracker, -1);
+        LNV_CHECK(fk_next_is_(&m, dec, next) && fk_next_is_(&m, dec, next + 1u));
+        lnv_media_video_decoder_destroy(dec);
+        fk_end_();
+    }
     film_close_(&m);
 }
 
@@ -1748,6 +1786,7 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.short_length", test_media_mf_short_length},
     {"media.mf.refused_jump", test_media_mf_refused_jump},
     {"media.mf.give_up", test_media_mf_give_up},
+    {"media.mf.exact_fails_late", test_media_mf_exact_fails_late},
     {"media.mf.second_jump", test_media_mf_second_jump},
     {"media.mf.late_size", test_media_mf_late_size},
     {"media.mf.dead_reader", test_media_mf_dead_reader},
