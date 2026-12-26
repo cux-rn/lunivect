@@ -15,6 +15,10 @@ typedef struct SettingsFaults {
     bool last_step_fails;               /* it does not get it */
     bool no_moves;                      /* no file gets another name, and not because that is taken */
     int moves;                          /* how often that was tried */
+    int no_opens;                       /* Windows: so many times a file that is opened to be read is said not to be there, ... */
+    uint32_t no_open_error;             /* ... with this */
+    int good_opens;                     /* Windows: so many work before that */
+    int opens;                          /* Windows: how often that was tried */
 } SettingsFaults;
 
 extern SettingsFaults settings_faults;
