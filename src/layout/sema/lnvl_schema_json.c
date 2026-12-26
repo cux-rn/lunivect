@@ -22,20 +22,20 @@ const char *lnvl_vtype_metadata_name(uint32_t vtype)
                                                                                               : NULL;
 }
 
-static void json_text_(LnvJsonWriter *w, const char *key, const char *value)
+static void wsjson_text_(LnvJsonWriter *w, const char *key, const char *value)
 {
     (void)lnv_json_write_key(w, key);
     (void)lnv_json_write_string(w, value);
 }
 
-static void json_flag_(LnvJsonWriter *w, const char *key, bool set)
+static void wsjson_flag_(LnvJsonWriter *w, const char *key, bool set)
 {
     if (!set) return;
     (void)lnv_json_write_key(w, key);
     (void)lnv_json_write_bool(w, true);
 }
 
-static void json_limit_(LnvJsonWriter *w, const char *key, bool set, double v)
+static void wsjson_limit_(LnvJsonWriter *w, const char *key, bool set, double v)
 {
     if (!set) return;
     (void)lnv_json_write_key(w, key);
@@ -43,7 +43,7 @@ static void json_limit_(LnvJsonWriter *w, const char *key, bool set, double v)
     else (void)lnv_json_write_f64(w, v);
 }
 
-static void json_prop_(LnvJsonWriter *w, const LnvlSchemaProp *p, const char *widget)
+static void wsjson_prop_(LnvJsonWriter *w, const LnvlSchemaProp *p, const char *widget)
 {
     const char *name = p->name;
     const size_t cls = strlen(widget);
@@ -51,21 +51,21 @@ static void json_prop_(LnvJsonWriter *w, const LnvlSchemaProp *p, const char *wi
     /* As in metadata/widgets: without its class, unless that is another one. */
     if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u && strncmp(name, widget, cls) == 0 && name[cls] == '.') name += cls + 1u;
     (void)lnv_json_begin_object(w);
-    json_text_(w, "name", name);
-    json_text_(w, "type", lnvl_vtype_metadata_name(p->value_type));
+    wsjson_text_(w, "name", name);
+    wsjson_text_(w, "type", lnvl_vtype_metadata_name(p->value_type));
     if (p->enum_count > 0u) {
         (void)lnv_json_write_key(w, "values");
         (void)lnv_json_begin_array(w);
         for (i = 0u; i < p->enum_count; ++i) (void)lnv_json_write_string(w, p->enum_names[i]);
         (void)lnv_json_end_array(w);
     }
-    json_limit_(w, "min", p->has_min, p->min_val);
-    json_limit_(w, "max", p->has_max, p->max_val);
-    json_flag_(w, "attached", (p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u);
-    json_flag_(w, "inherits", (p->flags & LNVL_PROP_FLAG_INHERITS) != 0u);
-    json_flag_(w, "bindable", (p->flags & LNVL_PROP_FLAG_BINDABLE) != 0u);
-    json_flag_(w, "animatable", (p->flags & LNVL_PROP_FLAG_ANIMATABLE) != 0u);
-    json_flag_(w, "deprecated", (p->flags & LNVL_PROP_FLAG_DEPRECATED) != 0u);
+    wsjson_limit_(w, "min", p->has_min, p->min_val);
+    wsjson_limit_(w, "max", p->has_max, p->max_val);
+    wsjson_flag_(w, "attached", (p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u);
+    wsjson_flag_(w, "inherits", (p->flags & LNVL_PROP_FLAG_INHERITS) != 0u);
+    wsjson_flag_(w, "bindable", (p->flags & LNVL_PROP_FLAG_BINDABLE) != 0u);
+    wsjson_flag_(w, "animatable", (p->flags & LNVL_PROP_FLAG_ANIMATABLE) != 0u);
+    wsjson_flag_(w, "deprecated", (p->flags & LNVL_PROP_FLAG_DEPRECATED) != 0u);
     (void)lnv_json_end_object(w);
 }
 
@@ -86,23 +86,23 @@ LnvResult lnvl_schema_write_json(const LnvlSchemaTable *sc, LnvStrBuf *io_text)
     for (i = lnvl_schema_first_app_widget(sc); i < sc->widget_count; ++i) {
         const LnvlSchemaWidget *c = &sc->widgets[i];
         (void)lnv_json_begin_object(&w);
-        json_text_(&w, "name", c->name);
-        json_text_(&w, "base", sc->widgets[c->base_idx].name);
-        json_flag_(&w, "abstract", c->is_abstract);
-        json_text_(&w, "content", contents[c->content_model]);
+        wsjson_text_(&w, "name", c->name);
+        wsjson_text_(&w, "base", sc->widgets[c->base_idx].name);
+        wsjson_flag_(&w, "abstract", c->is_abstract);
+        wsjson_text_(&w, "content", contents[c->content_model]);
         (void)lnv_json_write_key(&w, "focusable");
         (void)lnv_json_write_bool(&w, c->focusable);
         (void)lnv_json_write_key(&w, "properties");
         (void)lnv_json_begin_array(&w);
-        for (j = 0u; j < c->own_prop_count; ++j) json_prop_(&w, &sc->props[c->own_prop_start + j], c->name);
+        for (j = 0u; j < c->own_prop_count; ++j) wsjson_prop_(&w, &sc->props[c->own_prop_start + j], c->name);
         (void)lnv_json_end_array(&w);
         (void)lnv_json_write_key(&w, "events");
         (void)lnv_json_begin_array(&w);
         for (j = 0u; j < c->own_event_count; ++j) {
             const LnvlSchemaEvent *e = &sc->events[c->own_event_start + j];
             (void)lnv_json_begin_object(&w);
-            json_text_(&w, "name", e->name);
-            json_text_(&w, "routing", routings[e->routing]);
+            wsjson_text_(&w, "name", e->name);
+            wsjson_text_(&w, "routing", routings[e->routing]);
             (void)lnv_json_end_object(&w);
         }
         (void)lnv_json_end_array(&w);
