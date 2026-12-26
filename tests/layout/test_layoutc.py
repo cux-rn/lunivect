@@ -56,6 +56,7 @@ def test_widgets(layoutc):
             ([app, lib], f"{app}:1: there is no base class 'Graph' of 'NodeGraph'"),
             ([lib, lib], f"{lib}:1: a file that was given before has a widget 'Graph'"),
             ([lib, bad], f"{bad}:2: a widget has no 'propertys'"),
+            ([lib, app, bad], f"{bad}:2: a widget has no 'propertys'"),
             ([str(root / "none.json")], f"{root / 'none.json'}: cannot open the file"),
             ([put("newer.json", '{ "format": 2 }')], "'format' is 2: a later version of Lunivect"),
             ([put("text.json", "widgets")], f"{root / 'text.json'}:1:1: "),
@@ -64,8 +65,23 @@ def test_widgets(layoutc):
                 r = run([layoutc] + command + [a for f in files for a in ("--widgets", f)])
                 assert r.returncode == 2 and r.stderr.startswith("layoutc: --widgets: ") and text in r.stderr, (files, r.stderr)
                 assert not out.exists()
+        # A folder is no file, on Linux it can be opened all the same; and 8 MiB is all that is read.
+        r = run([layoutc, "check", ui, "--widgets", str(root)])
+        assert r.returncode == 2 and ("cannot open the file" in r.stderr or "cannot read the file" in r.stderr), r.stderr
+        with open(lib, encoding="utf-8") as f:
+            text = f.read()
+        big = put("big.json", text + " " * ((8 << 20) - len(text)))
+        assert run([layoutc, "check", ui, "--widgets", big, "--widgets", app]).returncode == 0
+        big = put("big.json", text + " " * ((8 << 20) + 1 - len(text)))
+        r = run([layoutc, "check", ui, "--widgets", big, "--widgets", app])
+        assert r.returncode == 2 and f"{big}: larger than 8 MiB" in r.stderr, r.stderr
+        for option in ("--handlers", "--model-schema"):
+            r = run([layoutc, "check", ui, "--widgets", lib, "--widgets", app, option, str(root / "none.json")])
+            assert r.returncode == 2 and f"failed to load {option} JSON" in r.stderr, r.stderr
         r = run([layoutc, "check", ui, "--widgets"])
-        assert r.returncode == 2, r.stderr
+        assert r.returncode == 2 and "--widgets: " not in r.stderr, r.stderr   # the option is wrong, not a file
+        r = run([layoutc, "check", ui] + ["--widgets", lib] * 65)
+        assert r.returncode == 2 and "more than 64 times --widgets" in r.stderr, r.stderr
 
         # A file of the metagen form, one widget each: all of metadata/widgets, under other names.
         metadata = pathlib.Path(__file__).resolve().parents[2] / "metadata" / "widgets"

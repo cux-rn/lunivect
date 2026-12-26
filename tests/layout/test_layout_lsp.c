@@ -1416,10 +1416,13 @@ static void test_wrong_widgets(void)
     /* No memory: an error each time, and then it works. */
     ws_open_(&w);
     for (left = 0; r != LNV_OK && left < 200; ++left) {
+        memset(why, 'x', sizeof(why) - 1u);
+        why[sizeof(why) - 1u] = '\0';
         lnv_tracking_allocator_fail_after(&w.tr, left);
         r = lnvl_lsp_server_add_widgets_json(w.srv, "hex.json", k_ws_hex_, strlen(k_ws_hex_), why, sizeof(why));
         lnv_tracking_allocator_fail_after(&w.tr, -1);
         LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK(why[0] == '\0' || (r != LNV_OK && strcmp(why, "hex.json: out of memory") == 0));
     }
     LNV_CHECK_OK(r);
     ws_close_(&w);

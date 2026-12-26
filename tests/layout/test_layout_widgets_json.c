@@ -121,6 +121,8 @@ static void test_wj_errors(void)
         {WT_FILE("{ \"name\": \"A\\u0000\" }"), "w.json:3: 'name' is not a text", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"A\", \"content\": \"none\",\n \"propertys\": [] }"), "w.json:4: a widget has no 'propertys'", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"A b\" }"), "w.json:3: no layout can use the name 'A b': it is not letters, digits and '_'", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"2x\" }"), "w.json:3: no layout can use the name '2x': it is not letters, digits and '_'", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"\" }"), "w.json:3: no layout can use the name '': it is not letters, digits and '_'", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"Slot\" }"), "w.json:3: no layout can use the name 'Slot': it means something else in a layout", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"end\" }"), "w.json:3: no layout can use the name 'end': it is a word of the layout language", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"A\" }"), "w.json:3: 'content' is missing", LNV_ERR_INVALID_DATA},
@@ -155,6 +157,8 @@ static void test_wj_errors(void)
         {WT_PROP("{ \"name\": \"q\", \"type\": \"int32\" }"), "w.json:5: property 'q' has the type 'int32', which there is not", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"q\", \"type\": \"Int32\",\n \"minimum\": 1 }"), "w.json:6: a property has no 'minimum'", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"q\", \"type\": \"Int32\", \"min\": \"1\" }"), "w.json:5: 'min' is not a number", LNV_ERR_INVALID_DATA},
+        {WT_PROP("{ \"name\": \"q\", \"type\": \"Int32\", \"min\": 1,\n \"max\": 5, \"attached\": false,\n \"bindable\": 1 }"),
+         "w.json:7: 'bindable' is neither true nor false", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"q\", \"type\": \"Int32\", \"bindable\": 1 }"), "w.json:5: 'bindable' is neither true nor false", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"p\", \"type\": \"Bool\" }"), "w.json:5: property 'p' is there twice in 'A'", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"id\", \"type\": \"Bool\" }"), "w.json:5: no layout can use the name 'id': it means something else in a layout",
@@ -163,6 +167,10 @@ static void test_wj_errors(void)
          LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"a.b.c\", \"type\": \"Bool\", \"attached\": true }"),
          "w.json:5: no layout can use the name 'a.b.c': an attached property needs a name such as 'Grid.row'", LNV_ERR_INVALID_DATA},
+        {WT_PROP("{ \"name\": \"a.\", \"type\": \"Bool\", \"attached\": true }"),
+         "w.json:5: no layout can use the name 'a.': an attached property needs a name such as 'Grid.row'", LNV_ERR_INVALID_DATA},
+        {WT_PROP("{ \"name\": \".b\", \"type\": \"Bool\", \"attached\": true }"),
+         "w.json:5: no layout can use the name '.b': an attached property needs a name such as 'Grid.row'", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"q\", \"type\": \"Enum\" }"), "w.json:5: property 'q' needs 'values'", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"q\", \"type\": \"CommandRef\",\n \"values\": [ \"a\" ] }"),
          "w.json:6: property 'q' has the type 'CommandRef', which has no 'values'", LNV_ERR_INVALID_DATA},
@@ -174,6 +182,14 @@ static void test_wj_errors(void)
          LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"seen\", \"type\": \"Enum\", \"values\": [ \"b\", \"a\" ] }"),
          "w.json:5: property 'seen' has another type or other values than that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_PROP("{ \"name\": \"seen\", \"type\": \"Enum\", \"values\": [ \"a\" ] }"),
+         "w.json:5: property 'seen' has another type or other values than that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"q\", \"type\": \"Bool\" }, { \"name\": \"p\", \"type\": \"Int32\" } ] },\n"
+                 "{ \"name\": \"B\", \"content\": \"none\", \"properties\": [ { \"name\": \"q\", \"type\": \"Bool\" }, { \"name\": \"p\", \"type\": \"Float\" } ] }"),
+         "w.json:4: property 'p' has another type or other values than that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"events\": [ { \"name\": \"onP\", \"routing\": \"direct\" }, { \"name\": \"onQ\", \"routing\": \"bubble\" } ] },\n"
+                 "{ \"name\": \"B\", \"content\": \"none\", \"events\": [ { \"name\": \"onP\", \"routing\": \"direct\" },\n{ \"name\": \"onQ\", \"routing\": \"direct\" } ] }"),
+         "w.json:5: event 'onQ' has another routing than that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"seen\", \"type\": \"Bool\" }"),
          "w.json:5: property 'seen' has another type or other values than that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
         /* an event */
@@ -186,6 +202,10 @@ static void test_wj_errors(void)
         {WT_EVENT("{ \"name\": \"onA\", \"routing\": \"direct\" }"), "w.json:4: event 'onA' is there twice in 'A'", LNV_ERR_INVALID_DATA},
         {WT_EVENT("{ \"name\": \"onSeen\", \"routing\": \"direct\" }"),
          "w.json:4: event 'onSeen' has another routing than that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_EVENT("{ \"name\": \"onAlso\", \"routing\": \"bubble\" }"),
+         "w.json:4: event 'onAlso' has another routing than that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_PROP("{ \"name\": \"also\", \"type\": \"Float\" }"),
+         "w.json:5: property 'also' has another type or other values than that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
         {WT_EVENT("{ \"name\": \"onB\", \"routing\": \"direct\", \"arg\": null }"), "w.json:4: an event has no 'arg'", LNV_ERR_INVALID_DATA},
     };
     WjT_ t;
@@ -194,7 +214,8 @@ static void test_wj_errors(void)
     wt_open(&t);
     wt_good(&t, "before.json",
             WT_FILE("{ \"name\": \"Before\", \"content\": \"none\", \"properties\": [ { \"name\": \"seen\", \"type\": \"Enum\", \"values\": [ \"a\", "
-                    "\"b\" ] } ], \"events\": [ { \"name\": \"onSeen\", \"routing\": \"bubble\" } ] }"));
+                    "\"b\" ] }, { \"name\": \"also\", \"type\": \"Int32\" } ], \"events\": [ { \"name\": \"onSeen\", \"routing\": \"bubble\" }, { \"name\": \"onAlso\", "
+                    "\"routing\": \"direct\" } ] }"));
     before = wt_dump(&t.s.table);
     for (i = 0u; i < LNV_ARRAY_COUNT(cases); ++i) {
         const LnvResult r = wt_add(&t, "w.json", cases[i].json);
@@ -207,16 +228,69 @@ static void test_wj_errors(void)
         wt_dump_free(after);
     }
     wt_dump_free(before);
+    /* What they had is not kept either. */
+    {
+        LnvAllocStats st;
+        uint64_t held = 0u;
+        for (i = 0u; i < 40u * LNV_ARRAY_COUNT(cases); ++i) {
+            (void)wt_add(&t, "w.json", cases[i % LNV_ARRAY_COUNT(cases)].json);
+            if (i + 1u == LNV_ARRAY_COUNT(cases)) {
+                lnv_tracking_allocator_stats(&t.ta, &st);
+                held = st.live_bytes;
+            }
+        }
+        lnv_tracking_allocator_stats(&t.ta, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, held);
+    }
     /* With a byte order mark and with CR LF the lines are the same. */
     LNV_CHECK_EQ_INT(wt_add(&t, "w.json", "\xEF\xBB\xBF{\r\n\"format\": 1,\r\n\"widgets\": [ { \"na\\\"me\": [ { }, \"]\" ] } ] }"), LNV_ERR_INVALID_DATA);
     LNV_CHECK(strcmp(t.why, "w.json:3: 'name' is missing") == 0);
     LNV_CHECK_EQ_INT(wt_add(&t, "w.json", "{ \"name\": \"A\", \"doc\": \"}\\\\\",\n \"examples\": [ [ { \"x\": -1.5e3 } ], null ],\r\n \"x\": 1 }"),
                      LNV_ERR_INVALID_DATA);
     LNV_CHECK(strcmp(t.why, "w.json:3: a widget has no 'x'") == 0);
+    LNV_CHECK_EQ_INT(wt_add(&t, "w.json", "{ \"name\": \"A\", \"doc\": \"a\\\"} , \\\\\",\n \"y\": [ \"\\\"\", 1 ],\n\n \"x\": 1 }"), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(strcmp(t.why, "w.json:2: a widget has no 'y'") == 0);
+    LNV_CHECK_EQ_INT(wt_add(&t, "w.json", "{ \"name\": \"A\", \"doc\": \"a\\\"} , \\\\\",\n \"since\": [ \"\\\"\", 1 ],\n\n \"x\": 1 }"), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(strcmp(t.why, "w.json:4: a widget has no 'x'") == 0);
+    LNV_CHECK_EQ_INT(wt_add(&t, "w.json", "\n \n{ \"name\": \"A\",\n \"x\": 1 }"), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(strcmp(t.why, "w.json:4: a widget has no 'x'") == 0);
     wt_close(&t);
 }
 
 /* ==== What is read =========================================================================== */
+
+/* Without any widgets it is the built-in table, with the tokens and the states. */
+static void test_wj_empty(void)
+{
+    const LnvlSchemaTable *b = lnvl_builtin_schema();
+    static const char wildcard[] = "--! lnvl 1\n{ StyleSheet; rules = { [\".x\"] = { opacity = 0.5; background = theme \"color.accent\"; orientation = \"vertical\"; }; }; }\n";
+    static const char none[] = "--! lnvl 1\n{ StyleSheet; rules = { [\".x\"] = { opacitty = 0.5; }; }; }\n";
+    WjT_ t;
+    char out[512], same[512];
+    wt_open(&t);
+    wt_good(&t, "e", "{ \"format\": 1, \"widgets\": [] }");
+    LNV_CHECK_EQ_U64(t.s.table.metadata_hash, b->metadata_hash);
+    LNV_CHECK(t.s.table.tokens == b->tokens && t.s.table.token_count == b->token_count && b->token_count > 0u);
+    LNV_CHECK(t.s.table.custom_states == b->custom_states && t.s.table.custom_state_count == b->custom_state_count);
+    LNV_CHECK(t.s.table.widget_count == b->widget_count && t.s.table.prop_count == b->prop_count && t.s.table.event_count == b->event_count);
+    /* A rule that is for no widget in particular can have the properties of all of them. */
+    wt_check(b, wildcard, out, sizeof(out));
+    LNV_CHECK(strcmp(out, "") == 0);
+    wt_check(&t.s.table, wildcard, out, sizeof(out));
+    LNV_CHECK(strcmp(out, "") == 0);
+    wt_check(b, none, out, sizeof(out));
+    LNV_CHECK(strncmp(out, "LNVL3002 ", 9u) == 0);
+    wt_check(b, "--! lnvl 1\n{ StyleSheet; rules = { [\".x\"] = { [\"Grid.row\"] = 1; }; }; }\n", out, sizeof(out));
+    LNV_CHECK(strcmp(out, "") == 0);
+    wt_good(&t, "a", "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"own\", \"type\": \"Int32\" } ] }");
+    wt_check(&t.s.table, wildcard, out, sizeof(out));
+    LNV_CHECK(strcmp(out, "") == 0);
+    wt_check(&t.s.table, none, same, sizeof(same));
+    LNV_CHECK(strncmp(same, "LNVL3002 ", 9u) == 0);
+    wt_check(&t.s.table, "--! lnvl 1\n{ StyleSheet; rules = { [\".x\"] = { own = 5; }; }; }\n", out, sizeof(out));
+    LNV_CHECK(strcmp(out, "") == 0);
+    wt_close(&t);
+}
 
 /* A file of the form of metadata/widgets, which has more in it than a layout needs. */
 static void test_wj_metagen_form(void)
@@ -250,6 +324,8 @@ static void test_wj_metagen_form(void)
     LNV_CHECK(strcmp(p[1].name, "Dial.slot") == 0 && p[1].flags == LNVL_PROP_FLAG_ATTACHED);
     LNV_CHECK_EQ_U64(p[2].flags, LNVL_PROP_FLAG_DEPRECATED | LNVL_PROP_FLAG_INHERITS);
     LNV_CHECK_EQ_U64(t.s.table.events[w->own_event_start].routing, 2u);
+    LNV_CHECK_EQ_U64(t.s.table.event_count, lnvl_builtin_schema()->event_count + 1u);
+    LNV_CHECK_EQ_U64(t.s.table.prop_count, lnvl_builtin_schema()->prop_count + 3u);
     wt_check(&t.s.table, "--! lnvl 1\n{ Dial; angle = 90; [\"Dial.slot\"] = 1; onTurn = \"t\"; { Text; }; }\n", out, sizeof(out));
     LNV_CHECK(out[0] == '\0');
     wt_check(&t.s.table, "--! lnvl 1\n{ Dial; old = \"x\"; angle = 360; }\n", out, sizeof(out));
@@ -359,6 +435,20 @@ static void test_wj_round_trip(void)
         wt_close(&a);
         wt_close(&b);
     }
+    {
+        /* -0 is 0 */
+        static const char *const zero[] = {
+            "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"min\": 0 } ] }",
+            "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"min\": -0.0 } ] }",
+        };
+        wt_open(&a);
+        wt_open(&b);
+        wt_good(&a, "a", zero[0]);
+        wt_good(&b, "b", zero[1]);
+        LNV_CHECK_EQ_U64(a.s.table.metadata_hash, b.s.table.metadata_hash);
+        wt_close(&a);
+        wt_close(&b);
+    }
     for (i = 0u; i < LNV_ARRAY_COUNT(types); ++i) {
         char text[160];
         snprintf(text, sizeof(text), "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"%s\" } ] }", types[i]);
@@ -460,6 +550,17 @@ static void test_wj_limits(void)
         LNV_CHECK(strcmp(t.why, "e:1: 'values' of 'g' is not a list of 1 to 32 texts") == 0);
     }
 
+    /* Many values that say nothing about layouts */
+    lnv_strbuf_init(&b, NULL);
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, "{ \"name\": \"Large\", \"content\": \"none\", \"examples\": [0"));
+    {
+        uint32_t i;
+        for (i = 0u; i < 2100000u; ++i) (void)lnv_strbuf_append_cstr(&b, ",0");
+    }
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, "] }"));
+    wt_good(&t, "l", b.data);
+    lnv_strbuf_destroy(&b);
+
     /* 8 MiB */
     lnv_strbuf_init(&b, NULL);
     LNV_CHECK_OK(lnv_strbuf_append_cstr(&b, "{\"format\":1,\"widgets\":[]}"));
@@ -481,7 +582,8 @@ static void test_wj_out_of_memory(void)
     static const char first[] = "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\" } ], \"events\": [ { "
                                 "\"name\": \"onA\", \"routing\": \"bubble\" } ] }";
     static const char json[] =
-        WT_FILE("{ \"name\": \"B\", \"base\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"slot\", \"type\": \"Enum\", \"values\": [ \"a\" ], "
+        WT_FILE("{ \"name\": \"B_with_a_name_that_is_longer_than_the_first_piece_of_memory_for_a_text_of_this_kind\", \"base\": \"A\", \"content\": "
+                "\"none\", \"properties\": [ { \"name\": \"slot\", \"type\": \"Enum\", \"values\": [ \"a\" ], "
                 "\"attached\": true } ], \"events\": [ { \"name\": \"onA\", \"routing\": \"bubble\" } ] }");
     WjT_ t;
     LnvResult r = LNV_ERR_OUT_OF_MEMORY;
@@ -505,6 +607,42 @@ static void test_wj_out_of_memory(void)
     LNV_CHECK_OK(r);
     LNV_CHECK(left > 5);
     wt_dump_free(before);
+    /* Writing: whatever it is that has no room, also the last character, the text is as before. */
+    {
+        size_t len;
+        uint32_t cut = 0u;
+        for (len = 0u; len < 600u; ++len) {
+            LnvStrBuf b;
+            for (r = LNV_ERR_OUT_OF_MEMORY, left = 0; r != LNV_OK && left < 50; ++left) {
+                size_t k;
+                lnv_strbuf_init(&b, &t.ta.iface);
+                for (k = 0u; k < len; ++k) LNV_CHECK_OK(lnv_strbuf_append_char(&b, 'x'));
+                lnv_tracking_allocator_fail_after(&t.ta, left);
+                r = lnvl_schema_write_json(&t.s.table, &b);
+                lnv_tracking_allocator_fail_after(&t.ta, -1);
+                if (r != LNV_OK) {
+                    cut++;
+                    LNV_CHECK_EQ_U64(b.len, len);
+                    LNV_CHECK_EQ_U64(strlen(lnv_strbuf_cstr(&b)), len);
+                }
+                lnv_strbuf_destroy(&b);
+            }
+            LNV_CHECK_OK(r);
+        }
+        LNV_CHECK(cut > 600u);
+    }
+    /* A file. */
+#if defined(LNV_TEST_METADATA_DIR)
+    for (r = LNV_ERR_OUT_OF_MEMORY, left = 0; r == LNV_ERR_OUT_OF_MEMORY && left < 200; ++left) {
+        lnv_tracking_allocator_fail_after(&t.ta, left);
+        r = lnvl_widgets_add_file(&t.s, LNV_TEST_METADATA_DIR "/Slider.json", t.why, sizeof(t.why));
+        lnv_tracking_allocator_fail_after(&t.ta, -1);
+        if (r == LNV_ERR_OUT_OF_MEMORY) LNV_CHECK(strstr(t.why, "/Slider.json: out of memory") != NULL);
+    }
+    LNV_CHECK_EQ_INT(r, LNV_ERR_INVALID_DATA);
+    LNV_CHECK(left > 3 && strstr(t.why, "/Slider.json:1: there is a built-in widget 'Slider'") != NULL);
+    if (strstr(t.why, "Slider.json:1: there is") == NULL) printf("%s\n", t.why);
+#endif
     wt_close(&t);
     {
         LnvTrackingAllocator ta;
@@ -565,6 +703,7 @@ static void test_wj_incremental(void)
 
 LNV_TEST_SUITE(layout_widgets_json) = {
     {"layout.sema.widgets_json.errors", test_wj_errors},
+    {"layout.sema.widgets_json.empty", test_wj_empty},
     {"layout.sema.widgets_json.metagen_form", test_wj_metagen_form},
     {"layout.sema.widgets_json.several_files", test_wj_several_files},
     {"layout.sema.widgets_json.round_trip", test_wj_round_trip},

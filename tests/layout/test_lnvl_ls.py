@@ -374,6 +374,10 @@ def main():
     run_utf8_session(exe)
     run_widgets_session(exe)
 
+    for wrong in (["--widgets"], ["--stdio", "--widgets"], ["--widget", "a.json"]):   # no file, and no such option
+        r = subprocess.run([exe] + wrong, input=b"", capture_output=True, timeout=15)
+        assert r.returncode == 2 and b"unknown option" in r.stderr, (wrong, r)
+
     # Abnormal termination (malformed LSP header) must exit non-zero (PR #139 follow-up)
     bad = subprocess.run([exe, "--stdio"], input=b"MalformedHeader\r\n\r\n", capture_output=True, timeout=15)
     assert bad.returncode == 1, f"expected non-zero exit code on malformed header, got {bad.returncode}"

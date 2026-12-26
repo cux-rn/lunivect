@@ -916,7 +916,8 @@ if(TARGET Lunivect::LayoutSyntax)
     if(TARGET lnvl_widgets_json)   # T5-UI-12
         target_sources(lnv_layout_sema_tests PRIVATE layout/test_layout_widgets_json.c)
         target_link_libraries(lnv_layout_sema_tests PRIVATE lnvl_widgets_json)
-        target_compile_definitions(lnv_layout_sema_tests PRIVATE LNV_TEST_WIDGETS_JSON=1)
+        target_compile_definitions(lnv_layout_sema_tests PRIVATE LNV_TEST_WIDGETS_JSON=1
+            LNV_TEST_METADATA_DIR="${CMAKE_SOURCE_DIR}/metadata/widgets")
     endif()
     if(WIN32)
         target_compile_definitions(lnv_layout_sema_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

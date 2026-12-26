@@ -93,7 +93,7 @@ static const LnvPropertyDesc k_lw_hex_props[] = {
     {.name = "shown", .type = LNV_VALUE_FLAGS, .value_names = k_lw_parts, .value_name_count = 3u},
     {.name = "zoom", .type = LNV_VALUE_FLOAT, .flags = LNV_PROP_ANIMATABLE,
      .default_value = {.type = LNV_VALUE_FLOAT, .u.f = 1.0f}, .min_value = 0.1f, .max_value = INFINITY},
-    {.name = "lineBrush", .type = LNV_VALUE_BRUSH, .flags = LNV_PROP_AFFECTS_RENDER},
+    {.name = "lineBrush", .type = LNV_VALUE_BRUSH, .flags = LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS},
     {.name = "ruler", .type = LNV_VALUE_NODE},
     {.name = "HexView.column", .type = LNV_VALUE_INT32, .flags = LNV_PROP_ATTACHED},
 };
@@ -273,11 +273,14 @@ static void test_lw_mistakes(void)
         {"{ HexView; bytesPerRow = \"16\"; }", "LNVL3003 2 "},
         {"{ HexView; zoom = 0.09; }", "LNVL3004 2 "},
         {"{ HexView; ruler = { Text; }; }", "LNVL3002 2 property 'ruler' of 'HexView' can only be set in C | \n"},
+        {"{ HexView; ruler = 5; }", "LNVL3002 2 property 'ruler' of 'HexView' can only be set in C | \n"},
+        {"{ HexView; style = { ruler = 5; }; }", "LNVL3002 2 property 'ruler' of 'HexView' can only be set in C | \n"},
         {"{ HexView; ruler = nil; }", "LNVL3002 2 property 'ruler' of 'HexView' can only be set in C | \n"},
         {"{ HexView; { Text; }; }", "LNVL3007 2 'HexView' does not accept child nodes (content model: none) | \n"},
         {"{ OneView; { Text; }; { Text; }; }", "LNVL3007 2 'OneView' accepts at most 1 child node (content model: single), got 2 | \n"},
         {"{ OneView; bytesPerRow = 4; }", "LNVL3002 2 'OneView' has no property 'bytesPerRow' | \n"},
         {"{ HexView; [\"HexView.colunm\"] = 1; }", "LNVL3002 2 unknown attached property 'HexView.colunm' | did you mean '[\"HexView.column\"]'?\n"},
+        {"{ HexView; [\"a.text\"] = 1; }", "LNVL3002 2 unknown attached property 'a.text' | \n"},
         {"{ HexView; style = { radix = \"none\"; }; }", "LNVL3005 2 unknown enum value 'none' for property 'radix' | \n"},
         {"{ HexView; style = { ruler = nil; }; }", "LNVL3002 2 property 'ruler' of 'HexView' can only be set in C | \n"},
     };
@@ -795,16 +798,17 @@ static void lw_fs_close(void *user, LnvFile *file)
     LNV_UNUSED(file);
 }
 
-/* The structure ends before `schema`, and behind it is whatever was there. */
+/* Structures of other sizes: what is not in them is not read. */
 static void test_lw_old_desc(void)
 {
     LwUi_ f;
     LnvFileSystem fs;
-    LnvLayoutLoadDesc old;
     LnvLayoutDoc *doc = NULL;
     LnvLayoutDiagList *diags = NULL;
     uint8_t *bytes = NULL;
-    size_t len = 0u, at = 0u;
+    size_t len = 0u, at = 0u, i;
+    /* A program that was made before there was the last field, and one that is made when there are more. */
+    volatile size_t sizes[2] = {offsetof(LnvLayoutLoadDesc, schema), sizeof(LnvLayoutLoadDesc) + 64u};
     if (!lw_open(&f, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC)) return;
     memset(&fs, 0, sizeof(fs));
     fs.size = (uint32_t)sizeof(fs);
@@ -813,24 +817,31 @@ static void test_lw_old_desc(void)
     fs.file_size = lw_fs_size;
     fs.close = lw_fs_close;
     fs.user = &at;
-    memset(&old, 0xA5, sizeof(old));
-    old.size = (uint32_t)offsetof(LnvLayoutLoadDesc, schema);
-    old.source_name = NULL;
-    old.fs = &fs;
-    old.flags = 0u;
-    LNV_CHECK_OK(lnv_layout_load_text(f.ctx, k_lw_file, sizeof(k_lw_file) - 1u, &old, &doc, &diags));
-    lnv_layout_diag_list_destroy(diags);
-    lnv_layout_doc_release(doc);
-    LNV_CHECK_OK(lnv_layout_load_uri(f.ctx, "res://a.lnvl", &old, &doc, NULL));
-    lnv_layout_doc_release(doc);
     LNV_REQUIRE(lw_compile(k_lw_file, NULL, &bytes, &len));
-    LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, &old, &doc, NULL));
-    lnv_layout_doc_release(doc);
-    old.size--; /* no program was ever made with this */
-    LNV_CHECK_EQ_INT(lnv_layout_load_text(f.ctx, k_lw_file, sizeof(k_lw_file) - 1u, &old, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_layout_load_uri(f.ctx, "res://a.lnvl", &old, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_layout_load_binary(f.ctx, bytes, len, &old, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK(doc == NULL);
+    for (i = 0u; i < 2u; ++i) {
+        const size_t size = sizes[i];
+        LnvLayoutLoadDesc *d = (LnvLayoutLoadDesc *)malloc(size); /* no byte more, for AddressSanitizer */
+        LNV_REQUIRE(d != NULL);
+        memset(d, 0xA5, size);
+        d->size = (uint32_t)size;
+        d->source_name = NULL;
+        d->fs = &fs;
+        d->flags = 0u;
+        if (size > offsetof(LnvLayoutLoadDesc, schema)) d->schema = NULL;
+        LNV_CHECK_OK(lnv_layout_load_text(f.ctx, k_lw_file, sizeof(k_lw_file) - 1u, d, &doc, &diags));
+        lnv_layout_diag_list_destroy(diags);
+        lnv_layout_doc_release(doc);
+        LNV_CHECK_OK(lnv_layout_load_uri(f.ctx, "res://a.lnvl", d, &doc, NULL));
+        lnv_layout_doc_release(doc);
+        LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, d, &doc, NULL));
+        lnv_layout_doc_release(doc);
+        d->size = (uint32_t)offsetof(LnvLayoutLoadDesc, schema) - 1u; /* no program was ever made with this */
+        LNV_CHECK_EQ_INT(lnv_layout_load_text(f.ctx, k_lw_file, sizeof(k_lw_file) - 1u, d, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_layout_load_uri(f.ctx, "res://a.lnvl", d, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_layout_load_binary(f.ctx, bytes, len, d, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(doc == NULL);
+        free(d);
+    }
     lnv_free(lnv_default_allocator(), bytes, len, 1u);
     lw_close(&f);
 }
@@ -849,7 +860,24 @@ static void test_lw_arguments(void)
     LNV_CHECK_EQ_INT(lnv_layout_schema_write_json(NULL, &b), LNV_ERR_INVALID_ARGUMENT);
     lnv_layout_schema_retain(NULL);
     lnv_layout_schema_release(NULL);
+    {
+        LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+        LnvLayoutDoc *doc = NULL;
+        ld.fs = lnv_native_file_system();
+        LNV_CHECK_EQ_INT(lnv_layout_load_uri(f.ctx, NULL, &ld, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_layout_load_uri(f.ctx, "res://a.lnvl", NULL, &doc, NULL), LNV_ERR_INVALID_ARGUMENT);
+    }
     schema = lw_schema(&f);
+    {
+        /* With the source text kept in the document, too. */
+        LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+        LnvLayoutDoc *doc = NULL;
+        ld.schema = schema;
+        ld.flags = LNV_LAYOUT_LOAD_KEEP_CST;
+        LNV_CHECK_OK(lnv_layout_load_text(f.ctx, k_lw_file, sizeof(k_lw_file) - 1u, &ld, &doc, NULL));
+        LNV_CHECK(doc != NULL);
+        lnv_layout_doc_release(doc);
+    }
     LNV_CHECK_EQ_INT(lnv_layout_schema_write_json(schema, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_OK(lnv_layout_schema_write_json(schema, &b)); /* no widgets */
     LNV_CHECK(strcmp(lnv_strbuf_cstr(&b), "{\n  \"format\": 1,\n  \"widgets\": []\n}\n") == 0);
@@ -1003,6 +1031,13 @@ static void test_lw_parts(void)
 
 /* ==== Names ================================================================================== */
 
+static uint32_t lw_times(const char *text, const char *what)
+{
+    uint32_t n = 0u;
+    for (text = strstr(text, what); text != NULL; text = strstr(text + 1, what)) n++;
+    return n;
+}
+
 /* What no layout can name is left out, and the log says each of them once. */
 static void test_lw_names(void)
 {
@@ -1019,7 +1054,7 @@ static void test_lw_names(void)
         {.name = "loose", .type = LNV_VALUE_INT32, .flags = LNV_PROP_ATTACHED},
         {.name = "Names.kept", .type = LNV_VALUE_INT32, .flags = LNV_PROP_ATTACHED},
     };
-    static const LnvEventDesc events[] = {{"onFine", LNV_ROUTING_BUBBLE}, {"changed", LNV_ROUTING_BUBBLE}, {"on-x", LNV_ROUTING_BUBBLE}};
+    static const LnvEventDesc events[] = {{"onFine", LNV_ROUTING_BUBBLE}, {"changed", LNV_ROUTING_BUBBLE}, {"on-x", LNV_ROUTING_BUBBLE}, {"onTwo", LNV_ROUTING_BUBBLE}};
     static const char want[] =
         "lnv_layout_schema_create: 'Names': no layout can use the property 'not-fine': it is not letters, digits and '_'\n"
         "lnv_layout_schema_create: 'Names': no layout can use the property 'end': it is a word of the layout language\n"
@@ -1040,7 +1075,8 @@ static void test_lw_names(void)
         {.name = "both", .type = LNV_VALUE_INT32},
     };
     static const LnvPropertyDesc both[] = {{.name = "both", .type = LNV_VALUE_INT32}};
-    static const LnvEventDesc base_events[] = {{"onBase", LNV_ROUTING_BUBBLE}};
+    static const LnvEventDesc base_events[] = {{"onBase", LNV_ROUTING_BUBBLE}, {"onFine", LNV_ROUTING_BUBBLE}, {"onTwo", LNV_ROUTING_BUBBLE}};
+    static const LnvEventDesc two_events[] = {{"onFine", LNV_ROUTING_BUBBLE}, {"onTwo", LNV_ROUTING_BUBBLE}};
     LwUi_ f;
     LnvLayoutSchema *schema;
     LnvLayoutInstance *inst;
@@ -1051,9 +1087,9 @@ static void test_lw_names(void)
     (void)lw_register(f.ui, "Names", NULL, LNV_CONTENT_NONE, props, LNV_ARRAY_COUNT(props), events, LNV_ARRAY_COUNT(events));
     (void)lw_register(f.ui, "Repeat", NULL, LNV_CONTENT_NONE, NULL, 0u, NULL, 0u);
     (void)lw_register(f.ui, "Slider", NULL, LNV_CONTENT_NONE, NULL, 0u, NULL, 0u); /* that group is not registered */
-    (void)lw_register(f.ui, "my view", "Names", LNV_CONTENT_MULTIPLE, base_props, 3u, base_events, 1u);
+    (void)lw_register(f.ui, "my view", "Names", LNV_CONTENT_MULTIPLE, base_props, 3u, base_events, 3u);
     (void)lw_register(f.ui, "theme", "my view", LNV_CONTENT_NONE, NULL, 0u, NULL, 0u);
-    (void)lw_register(f.ui, "Last", "theme", LNV_CONTENT_SINGLE, both, 1u, events, 1u);
+    (void)lw_register(f.ui, "Last", "theme", LNV_CONTENT_SINGLE, both, 1u, two_events, 2u);
     (void)lw_register(f.ui, "Later", "Last", LNV_CONTENT_SINGLE, NULL, 0u, NULL, 0u);
     f.warnings[0] = '\0'; /* registering has said something as well */
     schema = lw_schema(&f);
@@ -1064,6 +1100,11 @@ static void test_lw_names(void)
     /* The class behind them has what they had, and the next one that is there is its base. */
     LNV_CHECK(strstr(json.data, "\"name\": \"Last\",\n      \"base\": \"Names\"") != NULL);
     LNV_CHECK(strstr(json.data, "\"name\": \"Later\",\n      \"base\": \"Last\"") != NULL);
+    LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"onFine\""), 2u); /* of 'Names' and of 'Last', which had it twice */
+    LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"onTwo\""), 2u);
+    LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"both\""), 1u);
+    LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"onBase\""), 1u);
+    LNV_CHECK(strstr(json.data, "changed") == NULL && strstr(json.data, "on-x") == NULL);
     LNV_CHECK(strstr(json.data, "my view") == NULL && strstr(json.data, "not-fine") == NULL && strstr(json.data, "Repeat") == NULL);
     lnv_strbuf_destroy(&json);
     doc = lw_load(&f, "--! lnvl 1\n{ Later; fromBase = 9; both = 2; fine = 3; bind = 4; [\"Names.kept\"] = 5; onBase = \"b\"; onFine = \"f\"; }\n",
@@ -1338,7 +1379,8 @@ static void test_lw_committed_file(void)
                                     "        },\n"
                                     "        {\n"
                                     "          \"name\": \"lineBrush\",\n"
-                                    "          \"type\": \"Brush\"\n"
+                                    "          \"type\": \"Brush\",\n"
+                                    "          \"inherits\": true\n"
                                     "        },\n"
                                     "        {\n"
                                     "          \"name\": \"ruler\",\n"
