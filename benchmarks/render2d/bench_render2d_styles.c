@@ -53,7 +53,8 @@ static const Scene g_scenes[] = {
     {"full_linear_old", FILL, 4, LNV_PAINT_LINEAR_GRADIENT, "full_solid"},
     {"full_linear", FILL, 1, LNV_PAINT_LINEAR_GRADIENT, "full_solid"},
     {"full_diamond", FILL, 1, LNV_PAINT_DIAMOND_GRADIENT, "full_solid"},
-    {"full_pattern", FILL, 1, LNV_PAINT_PATTERN, "full_solid"},
+    {"full_image", FILL, 2, 0u, "full_solid"},
+    {"full_pattern", FILL, 1, LNV_PAINT_PATTERN, "full_image"},
     {"full_mesh_4x4", MESH, 4, 0u, "full_solid"},
     {"full_mesh_8x8", MESH, 8, 0u, "full_solid"},
     {"layer_none", LAYER, 0, 0u, "layer_none"},
@@ -151,6 +152,7 @@ static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
         break;
     case FILL:
         if (s->variant == 1) lnv_canvas_fill_shape(c, &shape, &paint);
+        else if (s->variant == 2) lnv_canvas_draw_image(c, b->image, NULL, full, lnv_color8(255u, 255u, 255u, 255u), LNV_CANVAS_SAMPLING_LINEAR);
         else lnv_canvas_fill_rect(c, full, &paint.paint);
         break;
     case MESH: {

@@ -26,7 +26,105 @@ if (r != LNV_OK) { /* handle error */ }
 - **矢量路径与裁剪**：使用 `LnvPathData`（经 `lnv_path_validate` 校验）调用 `lnv_canvas_fill_path`、`lnv_canvas_stroke_path`、`lnv_canvas_push_clip_path`；
 - **状态栈、图层与混合**：`lnv_canvas_push_transform` / `lnv_canvas_push_clip_rect` / `lnv_canvas_push_clip_rounded_rect` / `lnv_canvas_push_opacity` / `lnv_canvas_push_blend` / `lnv_canvas_push_layer` 配合 `lnv_canvas_pop`（注意嵌套圆角/旋转裁剪的 `SCREEN`/`MULTIPLY` 已知限制见 `KI-042`）。
 
-## 2.2 系统字体、应用字体与多脚本回退
+## 2.2 虚线、图案、网格渐变、混合与渐隐
+
+![描边、填充、边框、渐隐边缘和 36 种混合模式](images/render2d-styles.png)
+
+图中第一行：蚂蚁线选框、渐变圆点、修剪成进度环的圆弧、虚线路径、末段用虚线的折线图。第二行：棋盘格、转了 45° 的圆点图案、菱形渐变、4×4 网格渐变、四边不同的边框。第三行：上下渐隐的列表、左右渐隐的一排按钮、按常量次序排列的 36 种混合模式。
+
+**描边**：形状、线型、画笔分开给出，三者可以任意搭配。每帧只改 `dash_offset` 就是蚂蚁线，几何不会重新生成。
+
+```c
+static const float ants[2] = {4.0f, 3.0f};
+static double started = 0.0;                    /* 动画开始的时刻，秒 */
+LnvCanvasShape frame = lnv_canvas_shape_rounded_rect(lnv_rect(20.0f, 20.0f, 200.0f, 120.0f), lnv_corner_radii(6.0f));
+LnvCanvasPaint blue = lnv_canvas_paint_solid(lnv_color8(88, 101, 242, 255));
+LnvCanvasStroke line = lnv_canvas_stroke_default(1.5f);
+line.dashes = ants;
+line.dash_count = 2u;
+line.dash_offset = -20.0f * (float)((double)lnv_time_now_ns() * 1e-9 - started);   /* 每秒走 20 DIP */
+line.flags = LNV_CANVAS_STROKE_FIT_DASHES;      /* 起点处没有接缝 */
+lnv_canvas_stroke_shape(canvas, &frame, &line, &blue);
+
+/* 进度环：同一个圆，只画前 70%。 */
+LnvCanvasShape ring = lnv_canvas_shape_arc(lnv_vec2(320.0f, 80.0f), 40.0f, -1.5707963f, 6.2831853f);
+LnvCanvasStroke part = lnv_canvas_stroke_default(8.0f);
+part.stroke.cap = LNV_STROKE_CAP_ROUND;
+part.trim_end = 0.7f;
+lnv_canvas_stroke_shape(canvas, &ring, &part, &blue);
+```
+
+圆弧、直线、折线和路径只能居中描边。要画在路径的内侧或外侧，先用 `lnv_path_stroke_to_outline` 求出轮廓再填充。箭头等端点装饰由应用自己画。
+
+**填充**：`LnvCanvasPaint` 包着一个 `LnvPaint`，另有图案、菱形渐变、画笔自己的变换；渐变默认加抖动，深色的大面积渐变看不出色阶。
+
+```c
+static const uint32_t pixels[4] = {0xFFF2E8E4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFF2E8E4u};   /* 只需创建一次 */
+LnvRender2DImage image = {0};
+LnvRender2DImageDesc desc = lnv_render2d_image_desc_default();
+desc.width = desc.height = 2u;
+desc.pixels = pixels;
+LnvResult r = lnv_render2d_image_create(r2d, &desc, &image);
+if (r != LNV_OK) { /* handle error */ }
+
+LnvCanvasPaint tiles = lnv_canvas_paint_solid(lnv_color8(255, 255, 255, 255));   /* 图案的着色，白色 = 原样 */
+tiles.paint.kind = LNV_PAINT_PATTERN;
+tiles.image = image;
+tiles.tile = lnv_rect(0.0f, 0.0f, 16.0f, 16.0f);          /* 一格图案的位置和大小 */
+tiles.sampling = LNV_CANVAS_SAMPLING_NEAREST;             /* 棋盘格要清楚的边 */
+tiles.transform = lnv_mat3_rotate(0.7853982f);
+LnvCanvasShape disc = lnv_canvas_shape_ellipse(lnv_rect(20.0f, 160.0f, 100.0f, 100.0f));
+lnv_canvas_fill_shape(canvas, &disc, &tiles);
+
+/* 2×2 个点的网格渐变，最多 8×8；`points` 不给时均匀分布。 */
+static const LnvColor8 corners[4] = {{88, 101, 242, 255}, {250, 82, 130, 255}, {28, 194, 164, 255}, {255, 178, 66, 255}};
+LnvCanvasMeshGradient mesh = lnv_canvas_mesh_gradient_default(lnv_rect(140.0f, 160.0f, 160.0f, 100.0f), 2u, 2u, corners);
+lnv_canvas_draw_mesh_gradient(canvas, &mesh);
+```
+
+**四边不同的边框**，转角与 CSS 相同：
+
+```c
+LnvCanvasBorder border = lnv_canvas_border_default(lnv_rect(20.0f, 280.0f, 200.0f, 80.0f), lnv_insets(1.0f, 1.0f, 1.0f, 4.0f),
+                                                   lnv_color8(221, 225, 236, 255));
+border.radii = lnv_corner_radii(8.0f);
+border.bottom = lnv_color8(250, 82, 130, 255);
+lnv_canvas_draw_border(canvas, &border);
+```
+
+**混合**：`lnv_canvas_push_layer` 只有四种模式，不带额外的着色器；全部 36 种用 `lnv_canvas_push_blend_layer`。`DST_IN`、`DST_OUT` 这一类只作用于所在图层自己的内容，所以做蒙版时把内容和蒙版放进同一个图层。
+
+```c
+LnvPaint photo = lnv_paint_solid(lnv_color8(255, 178, 66, 255)), shade = lnv_paint_solid(lnv_color8(88, 101, 242, 200));
+LnvCanvasLayer group = lnv_canvas_layer_default(), tint = lnv_canvas_layer_default(), mask = lnv_canvas_layer_default();
+group.bounds = tint.bounds = mask.bounds = lnv_rect(240.0f, 280.0f, 160.0f, 80.0f);
+tint.blend = LNV_CANVAS_BLEND_OVERLAY;
+mask.blend = LNV_CANVAS_BLEND_DST_IN;
+lnv_canvas_push_layer(canvas, &group);
+lnv_canvas_fill_rect(canvas, group.bounds, &photo);
+lnv_canvas_push_blend_layer(canvas, &tint);
+lnv_canvas_fill_rect(canvas, group.bounds, &shade);
+lnv_canvas_pop(canvas);
+lnv_canvas_push_blend_layer(canvas, &mask);          /* 只留下椭圆里面的部分 */
+lnv_canvas_fill_ellipse(canvas, group.bounds, &shade);
+lnv_canvas_pop(canvas);
+lnv_canvas_pop(canvas);
+```
+
+**渐隐边缘**：内容还没完的那一边逐渐变透明。宽度取“渐隐宽度”和“朝那一边还能滚动的距离”中较小的一个，滚到头时就自然没有了。
+
+```c
+float scroll_y = 120.0f, content_height = 900.0f, view_height = 300.0f;   /* 应用自己的滚动状态 */
+const float fade = 24.0f, above = scroll_y, below = content_height - view_height - scroll_y;
+LnvInsets widths = lnv_insets(0.0f, above < fade ? above : fade, 0.0f, below < fade ? below : fade);
+lnv_canvas_push_edge_fade(canvas, lnv_rect(420.0f, 20.0f, 200.0f, view_height), widths);
+/* 在这里画列表的内容 */
+lnv_canvas_pop(canvas);
+```
+
+这些功能都按需付体积：没有调用的程序不含它们的着色器。
+
+## 2.3 系统字体、应用字体与多脚本回退
 
 - **默认系统字体（`fonts = NULL`）**：
   - Windows 使用 DirectWrite（含 `zh-Hans`/`ja` 汉字分流与泰文等 SA 脚本词级断行）；
@@ -35,7 +133,7 @@ if (r != LNV_OK) { /* handle error */ }
 - **自定义应用字体（`LnvFontCollection`）**：
   通过 `lnv_font_collection_create` 加载随应用分发的 TTF/OTF/TTC 字节流；可选择默认叠加系统回退，或设置 `LNV_FONT_COLLECTION_NO_SYSTEM` 获得跨平台完全一致的离线渲染结果（Golden 测试采用此模式）。
 
-## 2.3 段落排版与绘制
+## 2.4 段落排版与绘制
 
 ```c
 LnvTextStyle style;

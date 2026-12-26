@@ -57,6 +57,9 @@ static const int BLEND_XOR = 35;
 
 // Dividing by alpha gives 0.9999999 for some whites. Where a formula jumps at 0 or 1, all of this counts as the end.
 static const float BLEND_EPS = 1.0 / 1024.0;
+// Less than this is no difference: a filter also adds a little of the next pixel at the centre of one, if it calculates with floats.
+// The smallest step of an 8-bit sRGB target is 3e-4.
+static const float BLEND_TINY = 2e-4;
 
 float blend_dodge(float b, float s)
 {
@@ -108,7 +111,7 @@ float blend_channel(int mode, float b, float s)
     else if (mode == BLEND_DIFFERENCE) res = abs(b - s);
     else if (mode == BLEND_EXCLUSION) res = b + s - 2.0 * b * s;
     else if (mode == BLEND_SUBTRACT) res = max(b - s, 0.0);
-    else if (mode == BLEND_DIVIDE) res = (b <= 0.0) ? 0.0 : min(1.0, b / max(s, 1e-6));
+    else if (mode == BLEND_DIVIDE) res = (b <= BLEND_TINY) ? 0.0 : min(1.0, b / max(s, 1e-6));
     else if (mode == BLEND_LINEAR_BURN) res = max(b + s - 1.0, 0.0);
     else if (mode == BLEND_LINEAR_LIGHT) res = saturate(b + 2.0 * s - 1.0);
     else if (mode == BLEND_VIVID_LIGHT) res = (s <= 0.5) ? blend_burn(b, 2.0 * s) : blend_dodge(b, 2.0 * s - 1.0);
@@ -135,7 +138,7 @@ float3 blend_set_sat(float3 c, float s)
 {
     float n = min(c.r, min(c.g, c.b));
     float d = max(c.r, max(c.g, c.b)) - n;
-    return (d > 1e-6) ? ((c - n) * (s / d)) : float3(0.0, 0.0, 0.0);
+    return (d > BLEND_TINY) ? ((c - n) * (s / d)) : float3(0.0, 0.0, 0.0);
 }
 
 float3 blend_colors(int mode, float3 b, float3 s)
@@ -146,8 +149,8 @@ float3 blend_colors(int mode, float3 b, float3 s)
     else if (mode == BLEND_COLOR) res = blend_set_lum(s, blend_lum(b));
     else if (mode == BLEND_LUMINOSITY) res = blend_set_lum(b, blend_lum(s));
     // Equal colours that were divided by different alphas differ a little: then what is behind stays.
-    else if (mode == BLEND_DARKER_COLOR) res = (blend_lum(s) < blend_lum(b) - 1e-4) ? s : b;
-    else if (mode == BLEND_LIGHTER_COLOR) res = (blend_lum(s) > blend_lum(b) + 1e-4) ? s : b;
+    else if (mode == BLEND_DARKER_COLOR) res = (blend_lum(s) < blend_lum(b) - BLEND_TINY) ? s : b;
+    else if (mode == BLEND_LIGHTER_COLOR) res = (blend_lum(s) > blend_lum(b) + BLEND_TINY) ? s : b;
     else res = float3(blend_channel(mode, b.r, s.r), blend_channel(mode, b.g, s.g), blend_channel(mode, b.b, s.b));
     return res;
 }

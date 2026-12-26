@@ -149,10 +149,11 @@ static LnvCanvasStroke rp_stroke(RpState *s, const LnvCanvasShape *shape)
     return k;
 }
 
-static void rp_draw_one(LnvCanvas *c, RpState *s, const RpCase *k)
+/* `what`: 0..4 = a stroke, 5..7 = a fill, 8 = a mesh, 9 = a border, 10, 11 = what there was before. */
+static void rp_draw_what(LnvCanvas *c, RpState *s, const RpCase *k, uint32_t what)
 {
     LnvCanvasPaint paint = rp_paint(s, k);
-    uint32_t what = rp_next(s, 12u), i;
+    uint32_t i;
     if (what < 5u) {
         LnvCanvasShape shape = rp_shape(s);
         LnvCanvasStroke stroke = rp_stroke(s, &shape);
@@ -190,6 +191,8 @@ static void rp_draw_one(LnvCanvas *c, RpState *s, const RpCase *k)
         lnv_canvas_draw_image(c, k->image[rp_next(s, 2u)], NULL, rp_rect(s), rp_color(s), rp_next(s, 2u));
     }
 }
+
+static void rp_draw_one(LnvCanvas *c, RpState *s, const RpCase *k) { rp_draw_what(c, s, k, rp_next(s, 12u)); }
 
 static void rp_draw(LnvCanvas *c, void *user)
 {
@@ -270,6 +273,25 @@ typedef struct RpCells {
     int only;                  /* -1 = all of them */
 } RpCells;
 
+/* What the i-th drawing of a frame is: strokes, fills, meshes, borders and old functions take turns, so that each frame has several
+ * styles of each. The strokes are of all shapes, and those of paths and polylines keep their pieces in a buffer of their own. */
+static uint32_t rp_kind(int i) { static const uint32_t kinds[8] = {0u, 5u, 1u, 8u, 9u, 2u, 6u, 10u}; return kinds[i % 8]; }
+
+/* Forty drawings, one over the other. */
+static void rp_draw_stack(LnvCanvas *c, void *user)
+{
+    const RpCells *k = (const RpCells *)user;
+    RpState *s = (RpState *)calloc(1u, sizeof(RpState));
+    int i;
+    if (s == NULL) return;
+    for (i = 0; i < 40; ++i) {
+        if (k->only >= 0 && k->only != i) continue;
+        s->seed = k->k.seed * 40u + (uint32_t)i;
+        rp_draw_what(c, s, &k->k, rp_kind(i));
+    }
+    free(s);
+}
+
 /* Twelve cells of 40 x 40, each with a drawing of its own that cannot leave it. */
 static void rp_draw_cells(LnvCanvas *c, void *user)
 {
@@ -284,7 +306,7 @@ static void rp_draw_cells(LnvCanvas *c, void *user)
         uint32_t with;
         if (k->only >= 0 && k->only != i) continue;
         s->seed = k->k.seed * 12u + (uint32_t)i;
-        with = rp_next(s, 4u);
+        with = (uint32_t)(i + (int)k->k.seed) % 3u;   /* a blend mode, a fading edge, nothing */
         l.blend = rp_next(s, 36u);
         l.opacity = 0.8f;
         lnv_canvas_push_clip_rect(c, lnv_rect(40.0f * (float)(i % 4), 40.0f * (float)(i / 4), 40.0f, 40.0f));
@@ -292,7 +314,7 @@ static void rp_draw_cells(LnvCanvas *c, void *user)
         for (n = 0; n < 3; ++n) {
             if (n == 1 && with == 1u) lnv_canvas_push_blend_layer(c, &l);
             if (n == 1 && with == 2u) lnv_canvas_push_edge_fade(c, lnv_rect(2.0f, 2.0f, 36.0f, 36.0f), w);
-            rp_draw_one(c, s, &k->k);
+            rp_draw_what(c, s, &k->k, rp_kind(i * 3 + n));
         }
         if (with == 1u || with == 2u) lnv_canvas_pop(c);
         lnv_canvas_pop(c);
@@ -333,6 +355,19 @@ static void run_cells(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), rp_draw_cells, &k));
         sf_read(&f);
         snprintf(what, sizeof(what), "round %d, together and apart", round);
+        sf_expect_same(&f, apart, what);
+        /* The same with drawings that cover each other: each into what the ones before have left in the target. */
+        for (k.only = 0; k.only < 40; ++k.only) {
+            f.load = k.only == 0 ? LNV_GPU_LOAD_CLEAR : LNV_GPU_LOAD_LOAD;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), rp_draw_stack, &k));
+        }
+        f.load = LNV_GPU_LOAD_CLEAR;
+        sf_read(&f);
+        memcpy(apart, f.px, sizeof(apart));
+        k.only = -1;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), rp_draw_stack, &k));
+        sf_read(&f);
+        snprintf(what, sizeof(what), "round %d, one over the other", round);
         sf_expect_same(&f, apart, what);
     }
     sf_destroy(&f);
