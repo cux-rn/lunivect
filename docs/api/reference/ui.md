@@ -1357,6 +1357,18 @@ typedef struct LnvWidgetCallbacks {
      * scrolled or is inside of one. Return the directions in which a drag from there is for the widget itself, such as a
      * handle or an item that can be moved; the others scroll. It only reads. NULL = every drag scrolls. */
     uint32_t (*touch_drag)(const LnvWidgetSelf *self, LnvVec2 local_point);        /* LNV_TOUCH_DRAG_X | _Y */
+    /* Optional (RFC-0043 §17.1; checked via LNV_DESC_HAS), only for a class based on ScrollArea whose content is rows
+     * (LnvScrollContent.row_count, ui_custom.h). With `semantic_row` the UI makes a part for each row in view: its number, place,
+     * order, and the way to it from a point; the class says what is in the row.
+     * `io_info` has the role LNV_ROLE_LIST_ITEM, bounds_dip, the place among all rows (pos_in_set, set_size, row_index) and
+     * LNV_SEM_ACTION_SCROLL_INTO_VIEW, which the UI does itself. Fill in the name, and what is different or more: states,
+     * actions, another role. Strings have to stay valid as those of `semantic_info` do. */
+    LnvResult (*semantic_row)(const LnvWidgetSelf *self, uint64_t row, LnvSemanticInfo *io_info);
+    /* Do one of the actions that `semantic_row` has said. */
+    LnvResult (*semantic_row_action)(const LnvWidgetSelf *self, uint64_t row, uint32_t action, const LnvValue *arg);
+    /* The row that a screen reader is at while the widget has the focus, such as that of the caret; UINT64_MAX = none. It may be
+     * out of view: then the reader is at the widget itself. */
+    uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 } LnvWidgetCallbacks;
 ```
 
@@ -3934,14 +3946,26 @@ typedef struct LnvScrollContent {
     uint32_t size;
     uint32_t flags;                   /* LNV_SCROLL_* */
     LnvRect area;                     /* local to the node: the part of it that scrolls, with room for the bars. What is
-                                       * beside it, such as headers and row numbers, stays where it is */
+                                       * beside it, such as headers and row numbers, stays where it is. Its edges go to whole
+                                       * pixels, inwards from the middle of one */
     double x, y;                      /* where the content begins; usually 0 */
     double width, height;             /* >= 0. Exact to a pixel up to 1e13; no number of the content is beyond 1e30 */
+    /* What is at the top left corner of the view, inside of contentInsets, after this call; limited to what there is, so INFINITY
+     * is the end. NAN: the position stays. It raises no onScroll and ends an animation on that axis. For the first layout, and for
+     * when the widget lays out its content anew and knows where the reader was. */
+    double at_x, at_y;
+    double at_row;                    /* in place of at_y, where the content is rows: the row at the top; 12.5 is the middle of
+                                       * row 12. NAN: see at_y */
+    double row_height;                /* > 0: the content is row_count rows, one below the other from `y` on, and `height` is not
+                                       * read. Rounded to whole pixels, at least one: LnvScrollState.row_height. When it changes,
+                                       * the row at the top of the view stays there */
+    uint64_t row_count;
 } LnvScrollContent;
 ```
 
 What a widget based on ScrollArea has to scroll. All of it is in DIP. The content has coordinates of its own, which
-begin at x, y: they may be negative, and may change while it is scrolled.
+begin at x, y: they may be negative, and may change while it is scrolled. Begin with lnv_scroll_content_default: with 0 in all
+of it, at_x and at_y say that the content is at 0.
 @stability experimental
 
 #### `lnv_scroll_content_default`
@@ -3951,7 +3975,7 @@ LNV_INLINE LnvScrollContent lnv_scroll_content_default(void)
 ;
 ```
 
-@return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental
+@return `size` set, `at_*` NAN, the rest 0. @ownership Value return. @thread any-thread @stability experimental
 
 #### `LnvScrollState`
 
@@ -3966,6 +3990,12 @@ typedef struct LnvScrollState {
     double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
     double min_x, min_y;
     double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
+    /* 0 if the content is not rows: */
+    double row_height;                /* whole pixels */
+    uint64_t row_count;
+    uint64_t first_row;               /* the first one in view */
+    float first_row_y;                /* its top, local to the node: above view.y if a part of the row is cut off */
+    uint32_t rows_in_view;            /* with those that are cut off */
 } LnvScrollState;
 ```
 
@@ -3981,6 +4011,54 @@ LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
 
 @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental
 
+```c
+#define LNV_SCROLL_PART_ID 0x80000000u /* parts for screen readers that the class makes itself, besides rows, begin here */
+```
+
+#### `lnv_scroll_row_rect`
+
+```c
+LNV_INLINE LnvRect lnv_scroll_row_rect(const LnvScrollState *state, uint64_t row)
+;
+```
+
+Where a row is, local to the node, as wide as the view; it may be out of view. @return The rectangle. @ownership Pure function.
+@thread any-thread @stability experimental
+
+#### `lnv_scroll_row_in_view`
+
+```c
+LNV_INLINE bool lnv_scroll_row_in_view(const LnvScrollState *state, uint64_t row)
+;
+```
+
+Whether something of a row is in view. @return true if it is. @ownership Pure function. @thread any-thread
+@stability experimental
+
+#### `lnv_scroll_row_at`
+
+```c
+LNV_INLINE bool lnv_scroll_row_at(const LnvScrollState *state, float y, uint64_t *out_row)
+;
+```
+
+The row at `y` (local to the node), or beside the rows in view the nearest one of them, which is what selecting with the
+pointer wants.
+@return false if `y` is on no row in view; `*out_row` is the nearest one then, and 0 if there is none.
+@ownership Pure function.
+@thread any-thread
+@stability experimental
+
+#### `lnv_scroll_row_id`
+
+```c
+LNV_INLINE uint32_t lnv_scroll_row_id(uint64_t row)
+;
+```
+
+The number of a row as a part for screen readers, for lnv_node_semantics_changed. @return 1 to 0x7FFFFFFF. @ownership Pure
+function. @thread any-thread @stability experimental
+
 #### `lnv_scroll_area_set_content`
 
 ```c
@@ -3995,8 +4073,8 @@ A classic scrollbar takes room from `area`, and only this function knows whether
 the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
 stays, so the second answer is final.
 @param out_view  receives LnvScrollState.view; may be NULL.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite or beyond 1e30, a negative size,
-        unknown flags),
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite or beyond 1e30, but for `at_*`;
+        a negative size; unknown flags),
         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
         then, and nothing has changed.
 @ownership Copies `content`.
@@ -4061,6 +4139,19 @@ cancelled.
         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (also: `node` has not captured the pointer), LNV_ERR_WRONG_THREAD,
         LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies what it needs of `event`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_bar_width`
+
+```c
+LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);
+```
+
+How much of LnvScrollContent.area a classic scrollbar takes when there is one. For `measure`, where nobody knows yet whether
+there will be one: a widget that wants all of its columns to be seen asks for this much more.
+@return DIP; 0 if the bars float over the content, are never shown, or `node` is not based on ScrollArea.
+@ownership Pure query.
 @thread owner-thread
 @stability experimental
 

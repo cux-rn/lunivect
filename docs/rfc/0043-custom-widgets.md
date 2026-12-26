@@ -1507,7 +1507,7 @@ uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 10. 控件还可以有别的部分（光标所在的一个字节、一个格子）：照旧写 `semantic_virtual_children`、`semantic_info`、`semantic_action`、`semantic_focused_sub_id`、`semantic_hit_test_sub_id`，编号从 `LNV_SCROLL_PART_ID`（0x80000000）起，下面的都是行的。它们排在行的后面。按坐标找和焦点都先问控件自己的，答 0 才轮到行。自己的部分说有焦点、而 `semantic_info` 说没有它（`LNV_ERR_NOT_FOUND`）时，当作 0，所以“看不见的部分没有焦点”只要在 `semantic_info` 里判断一次。
 11. 看得见的行换了（滚动停下、换字号、`at_*`、行数变了），核心发一次结构变化。内容变了而行没变，控件自己说，和以前一样。
 12. 有 `semantic_row` 而基类不是 `ScrollArea` 的类，登记失败，写明原因。
-13. 范围里的 x 从视口左边起；`semantic_row` 可以把行号栏也算进去。按坐标找时，视口左边的行号栏算这一行，右边的（滚动条）不算。
+13. 范围里的 x 从视口左边起；`semantic_row` 可以把行号栏也算进去。按坐标找时，视口左边的行号栏算这一行，右边的（滚动条）不算；行上面盖着别的控件（一个编辑框）时找到的是那个控件。
 
 `semantic_focused_sub_id` 的部分要不要自己写 `LNV_SEM_STATE_FOCUSED`：不要。平台那一层问的是 `lnv_ui_semantic_focused`。
 
@@ -1540,7 +1540,7 @@ uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 | | `cornerRadius` | `radius.sm` |
 | `FOCUSED` | `borderBrush` | `color.focusRing` |
 
-前四条和 `ListView` 在内置主题里的一样。最后一条和 `TextField` 一样：`ListView` 用键盘到达时画一圈焦点框，那是它自己画的；以 `ScrollArea` 为基类的多半有光标，和文字框同类。派生类的规则盖过它们，主题里写了类名的规则盖过派生类的（§7.3 不变）。没有主题时一条也不生效。
+前四条和 `ListView` 在内置主题里的一样。最后一条和 `TextField` 一样：`ListView` 用键盘到达时画一圈焦点框，那是它自己画的；以 `ScrollArea` 为基类的多半有光标，和文字框同类。派生类的规则盖过它们，主题里写了类名的规则盖过派生类的（§7.3 不变）。
 
 滚动条默认仍是浮层，`ListView` 默认是 `classic`；要一样就在自己的规则里写 `scrollBarStyle`，指南给出那一条。
 

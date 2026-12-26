@@ -19165,6 +19165,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_scroll_area_bar_width",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_text_engine",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);",
@@ -22865,6 +22871,12 @@
           "name": "LNV_SCROLL_WHEEL_SIDEWAYS",
           "header": "lunivect/ui_custom.h",
           "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SCROLL_PART_ID",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x80000000u",
           "stability": "experimental"
         },
         {

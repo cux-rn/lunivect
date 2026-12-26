@@ -245,6 +245,13 @@ typedef struct LnvUiAreaHooks_ {
     /* Say how far it is scrolled, where the widget has not. */
     void (*semantic_info)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvSemanticInfo *io_info);
     LnvResult (*semantic_scroll)(LnvUi *ui, LnvNode node, const LnvValue *arg);
+    /* The rows in view as parts for a screen reader, for a class with `semantic_row` (RFC-0043 §17.1). Their numbers are below
+     * LNV_SCROLL_PART_ID; the others belong to the class. */
+    uint32_t (*row_parts)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t *out_ids, uint32_t max);
+    LnvResult (*row_info)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t id, LnvSemanticInfo *io_info);
+    LnvResult (*row_action)(LnvUi *ui, LnvNode node, uint32_t id, uint32_t action, const LnvValue *arg);
+    uint32_t (*row_focused)(const LnvUi *ui, const struct LnvUiNode_ *n);              /* 0: none */
+    uint32_t (*row_at)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 local);    /* 0: none */
 } LnvUiAreaHooks_;
 
 typedef struct LnvUiClassHooks_ {

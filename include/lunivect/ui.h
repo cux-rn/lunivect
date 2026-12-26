@@ -1016,6 +1016,18 @@ typedef struct LnvWidgetCallbacks {
      * scrolled or is inside of one. Return the directions in which a drag from there is for the widget itself, such as a
      * handle or an item that can be moved; the others scroll. It only reads. NULL = every drag scrolls. */
     uint32_t (*touch_drag)(const LnvWidgetSelf *self, LnvVec2 local_point);        /* LNV_TOUCH_DRAG_X | _Y */
+    /* Optional (RFC-0043 §17.1; checked via LNV_DESC_HAS), only for a class based on ScrollArea whose content is rows
+     * (LnvScrollContent.row_count, ui_custom.h). With `semantic_row` the UI makes a part for each row in view: its number, place,
+     * order, and the way to it from a point; the class says what is in the row.
+     * `io_info` has the role LNV_ROLE_LIST_ITEM, bounds_dip, the place among all rows (pos_in_set, set_size, row_index) and
+     * LNV_SEM_ACTION_SCROLL_INTO_VIEW, which the UI does itself. Fill in the name, and what is different or more: states,
+     * actions, another role. Strings have to stay valid as those of `semantic_info` do. */
+    LnvResult (*semantic_row)(const LnvWidgetSelf *self, uint64_t row, LnvSemanticInfo *io_info);
+    /* Do one of the actions that `semantic_row` has said. */
+    LnvResult (*semantic_row_action)(const LnvWidgetSelf *self, uint64_t row, uint32_t action, const LnvValue *arg);
+    /* The row that a screen reader is at while the widget has the focus, such as that of the caret; UINT64_MAX = none. It may be
+     * out of view: then the reader is at the widget itself. */
+    uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 } LnvWidgetCallbacks;
 
 /* What `touch_drag` returns. @stability experimental */

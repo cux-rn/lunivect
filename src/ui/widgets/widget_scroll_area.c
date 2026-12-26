@@ -43,6 +43,11 @@ typedef struct LnvUiAreaState_ {
     uint32_t flags;                    /* LNV_SCROLL_* */
     uint8_t want_align[2];             /* LnvListScrollAlign + 1; 0: nothing */
     double to_go[2];                   /* from `base` to the end, if it was there or a motion went there; else NaN */
+    double row;                        /* the height of the rows, in whole pixels; 0: the content is not rows */
+    double base_row, base_from;        /* `row` and origin[1] that base[1] is about */
+    uint64_t rows;                     /* how many */
+    uint64_t told_first;               /* what a screen reader has heard of */
+    uint32_t told_rows;
     bool bars[2];
     bool overlay;
     bool has_content;
@@ -109,6 +114,35 @@ static double lnv_uiarea_settle_(double to, double lo, double hi, double scale)
     return (to - lo) * scale < LNV_UIAREA_SNAP_ ? lo : to;
 }
 
+/* ==== Rows of one height (RFC-0043 §17.1) ==================================================== */
+
+/* A position among rows from `from` on that were `row` high, now that they begin at `to` and are `now` high: as far down in the same
+ * row. A row is counted as a whole, or its share of an error would grow with the number of them. */
+static double lnv_uiarea_same_row_(double pos, double from, double row, double to, double now, double scale)
+{
+    const double at = (pos - from) / row, whole = floor(at + 0.5);
+    const double in_rows = fabs(at - whole) * row * scale < LNV_UIAREA_SNAP_ ? whole : at;
+    return lnv_uiarea_settle_(to + in_rows * now, -INFINITY, INFINITY, scale);
+}
+
+/* The rows in view, from what is at the corner of it: io_state->y. */
+static void lnv_uiarea_rows_(const LnvUiAreaState_ *st, double scale, LnvScrollState *io_state)
+{
+    const double px = floor(st->row * scale + 0.5), high = floor((double)st->view.h * scale + 0.5);
+    const double top = floor((io_state->y - st->origin[1]) * scale + 0.5); /* pixels below the first row */
+    double first, end;
+    if (!(st->row > 0.0)) return;
+    first = top > 0.0 ? floor(top / px) : 0.0;
+    end = ceil((top + high) / px);
+    if (end > (double)st->rows) end = (double)st->rows;
+    if (first > (double)st->rows - 1.0) first = fmax(0.0, (double)st->rows - 1.0); /* none is in view: the nearest */
+    io_state->row_height = st->row;
+    io_state->row_count = st->rows;
+    io_state->first_row = (uint64_t)first;
+    io_state->first_row_y = io_state->view.y + (float)((first * px - top) / scale);
+    if (high > 0.0 && end > first && first * px + px > top) io_state->rows_in_view = (uint32_t)(end - first);
+}
+
 /* ==== Following a pointer ==================================================================== */
 
 /* How far the content goes in this frame, in whole pixels, and what is left of that. False: the pointer is inside, or gone, or
@@ -156,6 +190,18 @@ static bool lnv_uiarea_followed_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiArea
 
 /* ==== Moving ================================================================================= */
 
+static LnvScrollState lnv_uiarea_now_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st);
+
+/* Are other rows in view than a screen reader has heard of? From now on it has. */
+static bool lnv_uiarea_other_rows_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState_ *st)
+{
+    const LnvScrollState now = lnv_uiarea_now_(ui, n, st);
+    const bool other = st->told_first != now.first_row || st->told_rows != now.rows_in_view;
+    st->told_first = now.first_row;
+    st->told_rows = now.rows_in_view;
+    return other;
+}
+
 /* The content has come to rest, as far as anybody knows. */
 static void lnv_uiarea_rests_(LnvUi *ui, LnvNode node)
 {
@@ -170,7 +216,8 @@ static void lnv_uiarea_rests_(LnvUi *ui, LnvNode node)
     if (!st->moved || ui->bar_drag.node.id == node.id) return;
     st->moved = false;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
+    (void)lnv_uiarea_other_rows_(ui, n, st);
+    if (cls != NULL && (cls->resolved_cb.semantic_virtual_children != NULL || cls->resolved_cb.semantic_row != NULL)) {
         lnv_uisem_notify_structure_(ui, node); /* others are in view now */
     }
 }
@@ -350,6 +397,7 @@ static void lnv_uiarea_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvSemanticIn
         const double room = s.max[a] - s.min[a], all = a == 0 ? st->extent[0] : lnv_uiarea_height_(ui, n, st);
         float *percent = a == 0 ? &io_info->scroll_h_percent : &io_info->scroll_v_percent;
         float *seen = a == 0 ? &io_info->scroll_h_view_percent : &io_info->scroll_v_view_percent;
+        if (a == 1 && st->row > 0.0 && io_info->row_count == 0u && st->rows <= UINT32_MAX) io_info->row_count = (uint32_t)st->rows;
         if (!(room > 0.0)) continue;
         io_info->base.actions |= LNV_SEM_ACTION_SCROLL;
         if (*percent >= 0.0f) continue; /* the widget has said it */
@@ -378,6 +426,115 @@ static LnvResult lnv_uiarea_to_percent_(LnvUi *ui, LnvNode node, const LnvValue 
     lnv_uiarea_go_(ui, node, st, &s, at, none, LNV_LIST_SCROLL_START, false);
     lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
     return LNV_OK;
+}
+
+/* ==== Rows for a screen reader (RFC-0043 §17.1) ============================================== */
+
+static uint32_t lnv_uiarea_row_parts_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t *out_ids, uint32_t max)
+{
+    const LnvUiAreaState_ *st = lnv_uiarea_state_(ui, n);
+    LnvScrollState now;
+    uint32_t i;
+    if (st == NULL) return 0u;
+    now = lnv_uiarea_now_(ui, n, st);
+    for (i = 0u; i < now.rows_in_view && i < max; ++i) out_ids[i] = lnv_scroll_row_id(now.first_row + i);
+    return now.rows_in_view;
+}
+
+/* The row in view that has this number, and where the content is. */
+static bool lnv_uiarea_row_of_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t id, LnvScrollState *out_now, uint64_t *out_row)
+{
+    const LnvUiAreaState_ *st = lnv_uiarea_state_(ui, n);
+    uint32_t i;
+    if (st == NULL) return false;
+    *out_now = lnv_uiarea_now_(ui, n, st);
+    i = (id + 0x7FFFFFFFu - lnv_scroll_row_id(out_now->first_row)) % 0x7FFFFFFFu; /* they come round again */
+    *out_row = out_now->first_row + i;
+    return i < out_now->rows_in_view;
+}
+
+static LnvResult lnv_uiarea_row_info_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t id, LnvSemanticInfo *io_info)
+{
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    const LnvRect box = lnv_node_window_bounds(ui, n->self_handle);
+    LnvWidgetSelf self;
+    LnvScrollState now;
+    uint64_t row;
+    if (!lnv_uiarea_row_of_(ui, n, id, &now, &row)) return LNV_ERR_NOT_FOUND;
+    io_info->base.role = LNV_ROLE_LIST_ITEM;
+    io_info->base.actions = LNV_SEM_ACTION_SCROLL_INTO_VIEW;
+    io_info->bounds_dip = lnv_scroll_row_rect(&now, row);
+    io_info->bounds_dip.x += box.x;
+    io_info->bounds_dip.y += box.y;
+    if (row < UINT32_MAX) io_info->pos_in_set = io_info->row_index = (uint32_t)row + 1u;
+    if (now.row_count <= UINT32_MAX) io_info->set_size = (uint32_t)now.row_count;
+    lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_row), &self);
+    return cls->resolved_cb.semantic_row(&self, row, io_info);
+}
+
+/* Runs handlers. */
+static LnvResult lnv_uiarea_row_action_(LnvUi *ui, LnvNode node, uint32_t id, uint32_t action, const LnvValue *arg)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiClassEntry_ *cls;
+    LnvUiAreaState_ *st;
+    LnvUiAreaSpan_ s;
+    LnvScrollState now;
+    uint64_t row;
+    double at[2], len[2];
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (!lnv_uiarea_row_of_(ui, n, id, &now, &row)) return LNV_ERR_NOT_FOUND;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (cls->resolved_cb.semantic_row_action != NULL) {
+        LnvWidgetSelf self;
+        LnvResult r;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_row_action), &self);
+        r = cls->resolved_cb.semantic_row_action(&self, row, action, arg);
+        if (r != LNV_ERR_UNSUPPORTED) return r;
+        n = lnv_ui_get_node_(ui, node);
+    }
+    st = lnv_uiarea_state_(ui, n);
+    if (st == NULL) return LNV_ERR_STALE_HANDLE;
+    if (action != LNV_SEM_ACTION_SCROLL_INTO_VIEW) return LNV_ERR_UNSUPPORTED;
+    s = lnv_uiarea_span_(ui, n, st);
+    at[0] = (double)NAN;
+    at[1] = st->origin[1] + (double)row * st->row;
+    len[0] = 0.0;
+    len[1] = st->row;
+    lnv_uiarea_go_(ui, node, st, &s, at, len, LNV_LIST_SCROLL_NEAREST, false);
+    return LNV_OK;
+}
+
+static uint32_t lnv_uiarea_row_focused_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    const LnvNode node = n->self_handle;
+    const LnvUiAreaState_ *st;
+    LnvWidgetSelf self;
+    LnvScrollState now;
+    uint64_t row;
+    if (cls->resolved_cb.semantic_focused_row == NULL) return 0u;
+    lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_focused_row), &self);
+    ui->self_mut->callback_depth += LNV_UI_ASKING_;
+    row = cls->resolved_cb.semantic_focused_row(&self);
+    ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    n = lnv_ui_get_node_(ui, node);
+    st = lnv_uiarea_state_(ui, n);
+    if (st == NULL) return 0u;
+    now = lnv_uiarea_now_(ui, n, st);
+    return lnv_scroll_row_in_view(&now, row) ? lnv_scroll_row_id(row) : 0u;
+}
+
+/* What is left of the view, such as line numbers, belongs to the row; what is right of it does not: there is the scrollbar. */
+static uint32_t lnv_uiarea_row_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 local)
+{
+    const LnvUiAreaState_ *st = lnv_uiarea_state_(ui, n);
+    LnvScrollState now;
+    uint64_t row;
+    if (st == NULL) return 0u;
+    now = lnv_uiarea_now_(ui, n, st);
+    return local.x < now.view.x + now.view.w && lnv_scroll_row_at(&now, local.y, &row) ? lnv_scroll_row_id(row) : 0u;
 }
 
 static bool lnv_uiarea_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
@@ -470,6 +627,19 @@ static bool lnv_uiarea_extent_ok_(double from, double size)
     return fabs(from) <= LNV_UIAREA_MOST_ && size >= 0.0 && size <= LNV_UIAREA_MOST_; /* false for NaN, too */
 }
 
+/* To the next whole pixel; from the middle of one inwards. A border of 1.5 pixels is drawn with 2, which would be painted over (KI-2178). */
+static void lnv_uiarea_to_pixels_(LnvRect *io_area, double scale)
+{
+    const double half = 0.5 + 1.0 / 64.0;
+    const double x = floor((double)io_area->x * scale + half), y = floor((double)io_area->y * scale + half);
+    const double right = ceil(((double)io_area->x + (double)io_area->w) * scale - half);
+    const double bottom = ceil(((double)io_area->y + (double)io_area->h) * scale - half);
+    io_area->x = (float)(x / scale);
+    io_area->y = (float)(y / scale);
+    io_area->w = (float)(fmax(0.0, right - x) / scale);
+    io_area->h = (float)(fmax(0.0, bottom - y) / scale);
+}
+
 LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view)
 {
     static const uint32_t stick[2] = {LNV_SCROLL_STICK_RIGHT, LNV_SCROLL_STICK_BOTTOM};
@@ -478,6 +648,7 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     LnvUiAreaState_ *st;
     LnvUiAreaSpan_ s;
     LnvResult r;
+    double at[2], scale;
     bool in_layout, again;
     int a;
 
@@ -489,6 +660,15 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_set_content: size is not set; use lnv_scroll_content_default");
     }
     memcpy(&c, content, content->size < sizeof(c) ? content->size : sizeof(c));
+    scale = lnv_uiarea_scale_(ui, node);
+    if (c.row_height > 0.0) {
+        c.row_height = fmax(1.0, floor(c.row_height * scale + 0.5)) / scale;
+        c.height = (double)c.row_count * c.row_height;
+    } else {
+        if (c.row_height != 0.0) c.height = (double)NAN; /* it is refused below */
+        c.row_count = 0u;
+        c.at_row = (double)NAN;
+    }
     if (!isfinite(c.area.x) || !isfinite(c.area.y) || !lnv_uiarea_size_ok_((double)c.area.w) || !lnv_uiarea_size_ok_((double)c.area.h) ||
         !lnv_uiarea_extent_ok_(c.x, c.width) || !lnv_uiarea_extent_ok_(c.y, c.height)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_set_content: a number is not finite, a size is negative, or "
@@ -509,13 +689,34 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
             if (!st->laid || st->to_go[a] <= LNV_UIAREA_END_) st->to_go[a] = 0.0;
             else if (!(left > 0.0 && st->to_go[a] - left <= LNV_UIAREA_END_)) st->to_go[a] = (double)NAN;
         }
+        st->base_row = st->row;
+        st->base_from = st->origin[1];
         st->arrange = in_layout ? ui->layout_arrange : 0u;
         st->fresh = !st->laid;
         st->laid = st->laid || in_layout;
     }
+    if (st->row > 0.0 && c.row_height > 0.0 && st->row != c.row_height) {
+        st->goal[1] = lnv_uiarea_same_row_(st->goal[1], st->origin[1], st->row, c.y, c.row_height, scale);
+    }
+    at[0] = c.at_x;
+    at[1] = isnan(c.at_row) ? c.at_y : c.y + c.at_row * c.row_height;
+    for (a = 0; a < 2; ++a) {
+        if (isnan(at[a])) continue;
+        st->base[a] = lnv_uiarea_settle_(at[a], -INFINITY, INFINITY, scale);
+        st->to_go[a] = (double)NAN;
+        st->want_align[a] = 0u;
+        (void)lnv_uiscroll_halt_(ui, node, a);
+        if (a == 1) {
+            st->base_row = c.row_height;
+            st->base_from = c.y;
+        }
+    }
     st->has_content = true;
     st->flags = c.flags;
     st->area = c.area;
+    lnv_uiarea_to_pixels_(&st->area, scale);
+    st->row = c.row_height;
+    st->rows = c.row_count;
     st->origin[0] = c.x;
     st->origin[1] = c.y;
     st->extent[0] = c.width;
@@ -524,6 +725,9 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
 
     st->pos[0] = st->base[0];
     st->pos[1] = st->base[1];
+    if (st->base_row > 0.0 && st->row > 0.0 && st->base_row != st->row) {
+        st->pos[1] = lnv_uiarea_same_row_(st->pos[1], st->base_from, st->base_row, st->origin[1], st->row, scale);
+    }
     s = lnv_uiarea_span_(ui, n, st);
     for (a = 0; a < 2; ++a) {
         st->pos[a] = s.pos[a];
@@ -535,15 +739,39 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
             st->pos[a] = fmax(s.max[a] - st->to_go[a], s.min[a]);
             if (!st->goal_follows) st->goal[a] = s.max[a];
         }
+        if (!isnan(at[a]) && !st->goal_follows) st->goal[a] = st->pos[a];
+    }
+    if (!st->moved && lnv_uiarea_other_rows_(ui, n, st)) { /* or that is told when the content comes to rest */
+        const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+        if (cls != NULL && cls->resolved_cb.semantic_row != NULL) lnv_uisem_notify_structure_(ui, node);
     }
     if (!in_layout) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     if (out_view != NULL) *out_view = st->view;
     return LNV_OK;
 }
 
-LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state)
+static LnvScrollState lnv_uiarea_now_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st)
 {
     LnvScrollState out = lnv_scroll_state_init();
+    if (st->has_content) {
+        const LnvUiAreaSpan_ s = lnv_uiarea_span_(ui, n, st);
+        out.view = st->view;
+        out.x = lnv_uiarea_x_(ui, n, st, &s, 0);
+        out.y = lnv_uiarea_x_(ui, n, st, &s, 1);
+        out.pos_x = s.pos[0];
+        out.pos_y = s.pos[1];
+        out.min_x = s.min[0];
+        out.min_y = s.min[1];
+        out.max_x = s.max[0];
+        out.max_y = s.max[1];
+        lnv_uiarea_rows_(st, lnv_uiarea_scale_(ui, n->self_handle), &out);
+    }
+    return out;
+}
+
+LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state)
+{
+    LnvScrollState out;
     const LnvUiNode_ *n;
     const LnvUiAreaState_ *st;
     LnvResult r;
@@ -557,18 +785,7 @@ LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *i
     if (io_state->size < LNV_SIZE_THROUGH(LnvScrollState, max_y)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_state: size is not set; use lnv_scroll_state_init");
     }
-    if (st->has_content) {
-        const LnvUiAreaSpan_ s = lnv_uiarea_span_(ui, n, st);
-        out.view = st->view;
-        out.x = lnv_uiarea_x_(ui, n, st, &s, 0);
-        out.y = lnv_uiarea_x_(ui, n, st, &s, 1);
-        out.pos_x = s.pos[0];
-        out.pos_y = s.pos[1];
-        out.min_x = s.min[0];
-        out.min_y = s.min[1];
-        out.max_x = s.max[0];
-        out.max_y = s.max[1];
-    }
+    out = lnv_uiarea_now_(ui, n, st);
     out.size = io_state->size;
     memcpy(io_state, &out, out.size < sizeof(out) ? out.size : sizeof(out));
     return LNV_OK;
@@ -655,9 +872,21 @@ LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEve
     return LNV_OK;
 }
 
+float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n;
+    if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return 0.0f;
+    n = lnv_ui_get_node_(ui, node);
+    if (lnv_uiarea_state_(ui, n) == NULL || !lnv_uisb_wanted_(ui, n, true) || lnv_uisb_overlay_(ui, n, true)) return 0.0f;
+    return LNV_W_SCROLLBAR_THICKNESS;
+}
+
 /* ==== Registration =========================================================================== */
 
-static const LnvUiAreaHooks_ lnv_uiarea_more_ = {lnv_uiarea_rests_, lnv_uiarea_show_, lnv_uiarea_info_, lnv_uiarea_to_percent_};
+static const LnvUiAreaHooks_ lnv_uiarea_more_ = {
+    lnv_uiarea_rests_,     lnv_uiarea_show_,       lnv_uiarea_info_,        lnv_uiarea_to_percent_, lnv_uiarea_row_parts_,
+    lnv_uiarea_row_info_,  lnv_uiarea_row_action_, lnv_uiarea_row_focused_, lnv_uiarea_row_at_,
+};
 
 static const LnvUiClassHooks_ lnv_uiarea_hooks_ = {
     true, lnv_uiarea_child_area_, NULL, NULL, lnv_uiarea_range_, lnv_uiarea_by_, NULL, lnv_uiarea_bars_, NULL, NULL, NULL, NULL,
@@ -667,10 +896,44 @@ static const LnvUiClassHooks_ lnv_uiarea_hooks_ = {
 static const LnvUiCallbacksShort_ lnv_uiarea_cb_ = {(uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, NULL, NULL, NULL,
                                                     lnv_uiarea_event_, NULL, NULL, NULL};
 
+/* How it looks when nobody says anything (RFC-0043 §17.4): like a ListView, and with the focus like a TextField, as most of these
+ * widgets have a caret. A property and the token that it takes. */
+#define LNV_UIAREA_LOOKS_ 5u
+static const char *const lnv_uiarea_look_[LNV_UIAREA_LOOKS_][2] = {
+    {"background", "color.surface"},   {"borderBrush", "color.border"},    {"borderThickness", "border.thin"},
+    {"cornerRadius", "radius.sm"},     {"borderBrush", "color.focusRing"}, /* the last one: with the focus */
+};
+
 LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui)
 {
-    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_scroll_area_, &lnv_uiarea_cb_, sizeof(LnvUiAreaState_),
-                                                    LNV_ALIGNOF(LnvUiAreaState_));
-    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SCROLL_AREA, &lnv_uiarea_hooks_);
+    LnvStyleSetter setters[LNV_UIAREA_LOOKS_];
+    LnvStyleRule rules[2];
+    LnvTheme *look = NULL;
+    LnvResult r;
+    uint32_t i;
+    LNV_VERIFY_ARG(ui != NULL);
+    memset(setters, 0, sizeof(setters));
+    memset(rules, 0, sizeof(rules));
+    for (i = 0u; i < LNV_UIAREA_LOOKS_; ++i) {
+        setters[i].property = lnv_uiarea_look_[i][0];
+        setters[i].token = lnv_uiarea_look_[i][1];
+    }
+    rules[0].setters = setters;
+    rules[0].setter_count = LNV_UIAREA_LOOKS_ - 1u;
+    rules[1].states = LNV_STATE_FOCUSED;
+    rules[1].setters = &setters[LNV_UIAREA_LOOKS_ - 1u];
+    rules[1].setter_count = 1u;
+    r = lnv_theme_create_rules_(ui->ctx, rules, LNV_ARRAY_COUNT(rules), &look);
+    if (r != LNV_OK) return r;
+    r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_scroll_area_, &lnv_uiarea_cb_, sizeof(LnvUiAreaState_),
+                                          LNV_ALIGNOF(LnvUiAreaState_));
+    if (r == LNV_OK) {
+        LnvUiClassEntry_ *cls = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, ui->classes.count - 1u);
+        cls->hooks = &lnv_uiarea_hooks_;
+        cls->default_rules = look;
+        ui->default_rules += (uint32_t)LNV_ARRAY_COUNT(rules);
+        return LNV_OK;
+    }
+    lnv_theme_release(look);
     return r;
 }

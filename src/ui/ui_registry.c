@@ -894,9 +894,8 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
     LNV_VERIFY_ARG(ui != NULL && meta != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_register_widget_builtin");
     if (r != LNV_OK) return r;
-    if (lnv_uireg_class_by_name_(ui, meta->name) != NULL) {
-        return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_register_widget: '%s' is registered already", meta->name);
-    }
+    /* No mistake: a class of the application registers what it is based on, and somebody else may have done so before. */
+    if (lnv_uireg_class_by_name_(ui, meta->name) != NULL) return LNV_ERR_ALREADY_EXISTS;
     lnv_uireg_mark_(ui, &mark);
     memset(&cls, 0, sizeof(cls));
     cls.id = lnv_uireg_lookup_map_(lnv_uireg_builtin_widgets_, sizeof(lnv_uireg_builtin_widgets_) / sizeof(lnv_uireg_builtin_widgets_[0]),
@@ -1042,7 +1041,8 @@ static void lnv_uireg_check_name_(LnvUi *ui, const char *cls, const char *name)
 static const char lnv_uireg_cb_names_[] =
     "init\0fini\0measure\0arrange\0draw\0event\0semantics\0property_changed\0hit_test\0semantic_virtual_children\0"
     "semantic_info\0semantic_action\0semantic_focused_sub_id\0semantic_hit_test_sub_id\0semantic_text_unit_range\0"
-    "semantic_text_rects\0semantic_text_hit_test\0drag_items\0drop_place\0touch_drag";
+    "semantic_text_rects\0semantic_text_hit_test\0drag_items\0drop_place\0touch_drag\0semantic_row\0semantic_row_action\0"
+    "semantic_focused_row";
 
 /* LNV_UI_CB_(...) of all that `cb` has. */
 static uint32_t lnv_uireg_cb_mask_(const LnvWidgetCallbacks *cb)
@@ -1156,6 +1156,15 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
         }
     }
     return LNV_OK;
+}
+
+/* Rows are made for a screen reader by the code of ScrollArea, which others do not have. */
+static LnvResult lnv_uireg_check_row_cb_(LnvUi *ui, const LnvWidgetClassDesc *desc, const LnvUiClassEntry_ *cls)
+{
+    if ((cls->own_cb & (LNV_UI_CB_(semantic_row) | LNV_UI_CB_(semantic_row_action) | LNV_UI_CB_(semantic_focused_row))) == 0u) return LNV_OK;
+    if (cls->hooks != NULL && cls->hooks->area != NULL) return LNV_OK;
+    return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name, "semantic_row, semantic_row_action and semantic_focused_row are only "
+                             "for classes based on ScrollArea");
 }
 
 /* The property as it will be when its class is registered. `filled` is room for the description without gaps. */
@@ -1374,6 +1383,7 @@ static LnvResult lnv_uireg_check_(LnvUi *ui, const LnvWidgetClassDesc *desc, Lnv
         if (prev == NULL) lnv_uireg_check_name_(ui, name, ed->name);
     }
     r = lnv_uireg_extend_(ui, desc, base, cls);
+    if (r == LNV_OK) r = lnv_uireg_check_row_cb_(ui, desc, cls);
     if (r == LNV_OK && LNV_DESC_HAS(desc, LnvWidgetClassDesc, default_rule_count)) r = lnv_uireg_check_rules_(ui, desc, base, cls);
     if (r != LNV_OK) return r;
     cls->user = LNV_DESC_HAS(desc, LnvWidgetClassDesc, user) ? desc->user : NULL;
