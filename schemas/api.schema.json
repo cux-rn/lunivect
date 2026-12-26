@@ -18193,6 +18193,7 @@
     "ui": {
       "headers": [
         "lunivect/ui.h",
+        "lunivect/ui_custom.h",
         "lunivect/ui_drag.h",
         "lunivect/ui_pickers.h",
         "lunivect/ui_pro.h",
@@ -19131,6 +19132,36 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_scroll_area_set_content",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_state",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_scroll_to",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, double y, bool animate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_reveal",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, double y, double width, double height, LnvListScrollAlign align, bool animate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_follow_pointer",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_start_drag",
           "header": "lunivect/ui_drag.h",
           "signature": "LNV_API LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc);",
@@ -19759,6 +19790,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_row(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_scroll_area",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_scroll_view",
@@ -20603,6 +20640,16 @@
           "name": "LnvUiSafeInsets",
           "header": "lunivect/ui.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvScrollContent",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvScrollState",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvUiDragFlags",
@@ -22363,6 +22410,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_TOUCH_DRAG_X",
+          "header": "lunivect/ui.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TOUCH_DRAG_Y",
+          "header": "lunivect/ui.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_CONTENT_NONE",
           "header": "lunivect/ui.h",
           "value": "0u",
@@ -22378,6 +22437,12 @@
           "name": "LNV_CONTENT_MULTIPLE",
           "header": "lunivect/ui.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_CLASS_EXTENDS_BASE",
+          "header": "lunivect/ui.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {
@@ -22679,6 +22744,24 @@
           "header": "lunivect/ui.h",
           "value": "1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_SCROLL_STICK_BOTTOM",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SCROLL_STICK_RIGHT",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SCROLL_WHEEL_SIDEWAYS",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x4u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_UI_MAX_DROP_TYPES",
@@ -23290,6 +23373,12 @@
           "name": "LNV_WIDGET_FONT_PICKER",
           "header": "lunivect/ui_widgets.h",
           "value": "50u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_SCROLL_AREA",
+          "header": "lunivect/ui_widgets.h",
+          "value": "51u",
           "stability": "stable"
         },
         {

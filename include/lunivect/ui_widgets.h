@@ -66,6 +66,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_COLOR_PICKER 48u
 #define LNV_WIDGET_COLOR_WELL 49u
 #define LNV_WIDGET_FONT_PICKER 50u
+#define LNV_WIDGET_SCROLL_AREA 51u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -164,7 +165,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ITEM_EXTENT 93u /* Float · ListView, TreeView */
 #define LNV_PROP_LIVE_RESIZE 94u /* Bool · SplitView */
 #define LNV_PROP_OVERSCAN 95u /* Float · ListView */
-#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, PropertyGrid, TableView, TextArea, TreeView */
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, PropertyGrid, ScrollArea, TableView, TextArea, TreeView */
 #define LNV_PROP_SELECTION_MODE 97u /* Enum · ListView, TableView, TreeView */
 #define LNV_PROP_SPLITTER_HIT_THICKNESS 98u /* Float · SplitView */
 #define LNV_PROP_SPLITTER_THICKNESS 99u /* Float · DockSpace, SplitView */
@@ -217,9 +218,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
 #define LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU 147u /* Bool · MenuBar */
 #define LNV_PROP_SHOW_MNEMONICS 148u /* Enum · MenuBar */
-#define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
-#define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
-#define LNV_PROP_CONTENT_INSETS 151u /* Thickness · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollArea, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollArea, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_CONTENT_INSETS 151u /* Thickness · ListView, PropertyGrid, ScrollArea, ScrollView, TableView, TextArea, TreeView */
 #define LNV_PROP_MIN_TILE_EXTENT 152u /* Float · ListView */
 #define LNV_PROP_CROSS_GAP 153u /* Float · ListView */
 #define LNV_PROP_TILE_ASPECT 154u /* Float · ListView */
@@ -608,6 +609,14 @@ LNV_API LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_row(LnvUi *ui);
+/**
+ * Register the built-in `ScrollArea` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui);
 /**
  * Register the built-in `ScrollView` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

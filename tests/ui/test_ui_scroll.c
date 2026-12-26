@@ -6,6 +6,7 @@
 #include "lnv_test.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
+#include "ui_derived.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -1788,7 +1789,7 @@ static void test_ui_scroll_bar_always_and_disabled(void)
     sc_close_(&g);
 }
 
-/* A class derived from ScrollView keeps its own state, and its content is laid out. */
+/* A class derived from ScrollView keeps its own state, and scrolls. (ui.derived runs the other tests with such classes.) */
 static void test_ui_scroll_derived_class(void)
 {
     ScRig_ g;
@@ -1798,6 +1799,7 @@ static void test_ui_scroll_derived_class(void)
     LnvSemanticInfo si;
     LnvValue v;
     void *state = NULL;
+    float top;
     static const unsigned char want[4] = {0xA5u, 0xA5u, 0xA5u, 0xA5u};
     LNV_REQUIRE(sc_open_(&g, 100.0f));
     memset(&d, 0, sizeof(d));
@@ -1807,11 +1809,13 @@ static void test_ui_scroll_derived_class(void)
     d.content = LNV_CONTENT_SINGLE;
     d.state_size = 4u;
     d.state_align = 4u;
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
     LNV_REQUIRE(lnv_ui_register_widget(g.ui, &d, &id) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(g.ui, id, &view) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &child) == LNV_OK);
     LNV_CHECK_OK(lnv_node_set_length(g.ui, child, LNV_PROP_HEIGHT, lnv_length_dp(500.0f)));
     LNV_CHECK_OK(lnv_node_append(g.ui, view, child));
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, view, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
     LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), view));
     LNV_CHECK_OK(lnv_node_widget_state(g.ui, view, id, &state));
     LNV_REQUIRE(state != NULL);
@@ -1821,13 +1825,20 @@ static void test_ui_scroll_derived_class(void)
     LNV_CHECK(memcmp(state, want, sizeof(want)) == 0);
     si = lnv_semantic_info_init(); /* reads what is in the state of a ScrollView */
     LNV_CHECK_OK(lnv_ui_semantic_info(g.ui, lnv_semantic_id_node(view), &si));
-    LNV_CHECK((si.base.actions & LNV_SEM_ACTION_SCROLL) == 0u);
+    LNV_CHECK((si.base.actions & LNV_SEM_ACTION_SCROLL) != 0u);
     memset(&v, 0, sizeof(v));
     v.type = LNV_VALUE_POINT;
     v.u.vec2 = lnv_vec2(-1.0f, 50.0f);
-    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(view), LNV_SEM_ACTION_SCROLL, &v), LNV_ERR_UNSUPPORTED);
+    top = lnv_node_window_bounds(g.ui, child).y;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(view), LNV_SEM_ACTION_SCROLL, &v));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, child).y, top - 200.0f, 0.0f);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, view, lnv_vec2(0.0f, 30.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, child).y, top - 30.0f, 0.0f);
     LNV_CHECK_NEAR(lnv_node_window_bounds(g.ui, child).h, 500.0f, 0.0f);
     LNV_CHECK(lnv_node_window_bounds(g.ui, child).w > 0.0f);
+    LNV_CHECK(memcmp(state, want, sizeof(want)) == 0);
     sc_close_(&g);
 }
 

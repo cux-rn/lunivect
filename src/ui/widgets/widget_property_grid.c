@@ -1447,13 +1447,13 @@ static void lnv_wpg_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     io_range->forward[1] = max_y - cur_y;
 }
 
-static void lnv_wpg_scroll_by_(LnvUi *ui, LnvNode pg_node, LnvVec2 delta)
+static void lnv_wpg_scroll_by_(LnvUi *ui, LnvNode pg_node, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, pg_node);
     double cur_y;
     if (n == NULL) return;
     cur_y = fmin(fmax(0.0, (double)lnv_wpg_scroll_offset_(ui, n).y), lnv_wpg_max_scroll_(ui, n));
-    lnv_wpg_set_scroll_y_(ui, pg_node, n, cur_y + (double)delta.y);
+    lnv_wpg_set_scroll_y_(ui, pg_node, n, cur_y + (double)(float)delta[1]);
 }
 
 static void lnv_wpg_ensure_row_visible_(LnvUi *ui, LnvNode pg_node, LnvUiPropertyGridState_ *st,
@@ -1818,31 +1818,19 @@ static void lnv_wpg_open_editor_(LnvUi *ui, LnvNode pg_node, uint32_t row_idx)
         (void)lnv_node_focus(ui, ed_node, LNV_FOCUS_PROGRAM);
         if (want_id == LNV_WIDGET_TEXT_FIELD &&
             lnv_wpg_resolve_(ui, pg_node, &st, &n) == LNV_OK && st->editor_gen == open_gen) {
-            const LnvUiNode_ *ed_n = lnv_ui_get_node_(ui, ed_node);
-            const LnvUiClassEntry_ *ed_cls = (ed_n != NULL) ? lnv_uireg_class_by_id_(ui, ed_n->widget_id) : NULL;
-            if (ed_cls != NULL && ed_cls->resolved_cb.event != NULL) {
-                LnvEvent sel_in;
-                LnvUiEvent sel_uev;
-                LnvWidgetSelf wself;
-                memset(&sel_in, 0, sizeof(sel_in));
-                sel_in.type = LNV_EVENT_KEY_DOWN;
-                sel_in.u.key.key = (LnvKey)'a';
-                sel_in.u.key.mods = LNV_MOD_PRIMARY;
-                memset(&sel_uev, 0, sizeof(sel_uev));
-                sel_uev.type = LNV_UI_EVENT_KEY_DOWN;
-                sel_uev.phase = 2u; /* LNV_PHASE_TARGET */
-                sel_uev.target = ed_node;
-                sel_uev.current = ed_node;
-                sel_uev.input = &sel_in;
-                memset(&wself, 0, sizeof(wself));
-                wself.ui = ui;
-                wself.node = ed_node;
-                wself.state = ed_n->widget_state;
-                ui->callback_depth++;
-                (void)ed_cls->resolved_cb.event(&wself, &sel_uev);
-                ui->callback_depth--;
-                lnv_ui_flush_deferred_destroys_(ui);
-            }
+            LnvEvent sel_in;
+            LnvUiEvent sel_uev;
+            memset(&sel_in, 0, sizeof(sel_in));
+            sel_in.type = LNV_EVENT_KEY_DOWN;
+            sel_in.u.key.key = (LnvKey)'a';
+            sel_in.u.key.mods = LNV_MOD_PRIMARY;
+            memset(&sel_uev, 0, sizeof(sel_uev));
+            sel_uev.type = LNV_UI_EVENT_KEY_DOWN;
+            sel_uev.phase = 2u; /* LNV_PHASE_TARGET */
+            sel_uev.target = ed_node;
+            sel_uev.current = ed_node;
+            sel_uev.input = &sel_in;
+            (void)lnv_uiev_ask_class_(ui, ed_node, &sel_uev);
         }
         lnv_ui_mark_node_dirty_handle_(ui, pg_node, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     }
@@ -2651,7 +2639,7 @@ static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *o
 
 static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, NULL,
                                                            lnv_wpg_scroll_range_, lnv_wpg_scroll_by_,
-                                                           NULL, lnv_wpg_scroll_bars_, NULL, NULL, NULL, NULL};
+                                                           NULL, lnv_wpg_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 
 /* The line between the columns can be moved. */
 static bool lnv_wpg_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)

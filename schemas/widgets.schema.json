@@ -37,6 +37,7 @@
     "RichText",
     "Root",
     "Row",
+    "ScrollArea",
     "ScrollView",
     "Slider",
     "SpinBox",
@@ -794,6 +795,25 @@
         "wrap"
       ],
       "events": [],
+      "states": []
+    },
+    "ScrollArea": {
+      "id": 51,
+      "base": "Control",
+      "abstract": true,
+      "category": "layout",
+      "content": "none",
+      "focusable": false,
+      "summary": "Abstract base of custom widgets that scroll what they draw, in the same way as the built-in ones.",
+      "properties": [
+        "scrollBarStyle",
+        "scrollBarVisibility",
+        "contentInsets",
+        "smoothScroll"
+      ],
+      "events": [
+        "onScroll"
+      ],
       "states": []
     },
     "ScrollView": {

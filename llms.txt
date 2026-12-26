@@ -69,6 +69,7 @@
 - [RichText](docs/api/widgets/RichText.md): Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.
 - [Root](docs/api/widgets/Root.md): Built-in root container node created automatically with every LnvUi instance.
 - [Row](docs/api/widgets/Row.md): Horizontal flex-like linear layout container with optional wrapping and baseline alignment.
+- [ScrollArea](docs/api/widgets/ScrollArea.md): Abstract base of custom widgets that scroll what they draw, in the same way as the built-in ones.
 - [ScrollView](docs/api/widgets/ScrollView.md): Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars.
 - [Slider](docs/api/widgets/Slider.md): Continuous or stepped range input control supporting pointer drag and keyboard stepping.
 - [SpinBox](docs/api/widgets/SpinBox.md): Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.

@@ -213,8 +213,7 @@ static LnvResult lnv_wtb_resolve_(const LnvUi *ui, LnvNode node, LnvUiTableViewS
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    if (n->widget_id != LNV_WIDGET_TABLE_VIEW) return LNV_ERR_INVALID_ARGUMENT;
-    st = (LnvUiTableViewState_ *)n->widget_state;
+    st = (LnvUiTableViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TABLE_VIEW);
     if (st == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (out_st != NULL) *out_st = st;
     if (out_n != NULL) *out_n = n;
@@ -833,15 +832,15 @@ static void lnv_wtb_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     io_range->forward[1] = (double)(max.y - cur.y);
 }
 
-static void lnv_wtb_scroll_by_(LnvUi *ui, LnvNode table_view, LnvVec2 delta)
+static void lnv_wtb_scroll_by_(LnvUi *ui, LnvNode table_view, const double *delta)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, table_view);
     LnvVec2 cur, max;
     if (n == NULL) return;
     cur = lnv_wtb_scroll_offset_(ui, n);
     max = lnv_wtb_max_scroll_(ui, n);
-    lnv_wtb_set_scroll_(ui, table_view, n, (double)fminf(cur.x, max.x) + (double)delta.x,
-                        (double)fminf(cur.y, max.y) + (double)delta.y);
+    lnv_wtb_set_scroll_(ui, table_view, n, (double)fminf(cur.x, max.x) + (double)(float)delta[0],
+                        (double)fminf(cur.y, max.y) + (double)(float)delta[1]);
 }
 
 static void lnv_wtb_ensure_row_visible_(LnvUi *ui, LnvNode table_view, LnvUiTableViewState_ *st,
@@ -3059,7 +3058,7 @@ static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {
 
 static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, NULL,
                                                         lnv_wtb_scroll_range_, lnv_wtb_scroll_by_,
-                                                        NULL, lnv_wtb_scroll_bars_, NULL, NULL, NULL, NULL};
+                                                        NULL, lnv_wtb_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 
 /* The columns can be moved and resized at the header. */
 static bool lnv_wtb_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)

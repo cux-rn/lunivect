@@ -399,9 +399,12 @@ static const LnvStyleSetter lnv_theme_dark_r33_setters_[] = {
     { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_dark_r34_setters_[] = {
-    { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+    { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_dark_r35_setters_[] = {
+    { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+};
+static const LnvStyleSetter lnv_theme_dark_r36_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface.menu", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.border", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -412,31 +415,31 @@ static const LnvStyleSetter lnv_theme_dark_r35_setters_[] = {
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.3", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.popup", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r36_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r37_setters_[] = {
     { "minHeight", LNV_VAL_NONE_(LNV_VALUE_NONE), "control.height", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "padding", LNV_VAL_THICK_(8.0f, 4.0f, 8.0f, 4.0f), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "cornerRadius", LNV_VAL_NONE_(LNV_VALUE_NONE), "radius.sm", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "foreground", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.text", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r37_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r38_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.list.hover", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r38_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r39_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.list.selected", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r39_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r40_setters_[] = {
     { "foreground", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.textDisabled", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r40_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r41_setters_[] = {
     { "height", LNV_VAL_LENGTH_(9.0f, LNV_UNIT_DP), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "margin", LNV_VAL_THICK_(4.0f, 0.0f, 4.0f, 0.0f), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r41_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r42_setters_[] = {
     { "cornerRadius", LNV_VAL_NONE_(LNV_VALUE_NONE), "radius.md", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.4", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.popup", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r42_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r43_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface.dialog", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.borderStrong", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -446,7 +449,7 @@ static const LnvStyleSetter lnv_theme_dark_r42_setters_[] = {
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.5", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.dialog", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_dark_r43_setters_[] = {
+static const LnvStyleSetter lnv_theme_dark_r44_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.border", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -485,18 +488,19 @@ static const LnvStyleRule lnv_theme_dark_rules_[] = {
     { "TreeView", NULL, 0u, lnv_theme_dark_r29_setters_, 2u },
     { "TableView", NULL, 0u, lnv_theme_dark_r30_setters_, 2u },
     { "ScrollView", NULL, 0u, lnv_theme_dark_r31_setters_, 1u },
-    { "PropertyGrid", NULL, 0u, lnv_theme_dark_r32_setters_, 1u },
-    { "TextArea", NULL, 0u, lnv_theme_dark_r33_setters_, 1u },
-    { "SplitView", NULL, 0u, lnv_theme_dark_r34_setters_, 1u },
-    { "Menu", NULL, 0u, lnv_theme_dark_r35_setters_, 9u },
-    { "MenuItem", NULL, 0u, lnv_theme_dark_r36_setters_, 4u },
-    { "MenuItem", NULL, LNV_STATE_HOVER, lnv_theme_dark_r37_setters_, 1u },
-    { "MenuItem", NULL, LNV_STATE_SELECTED, lnv_theme_dark_r38_setters_, 1u },
-    { "MenuItem", NULL, LNV_STATE_DISABLED, lnv_theme_dark_r39_setters_, 1u },
-    { "MenuSeparator", NULL, 0u, lnv_theme_dark_r40_setters_, 2u },
-    { "CommandPalette", NULL, 0u, lnv_theme_dark_r41_setters_, 3u },
-    { "Dialog", NULL, 0u, lnv_theme_dark_r42_setters_, 8u },
-    { "TabView", NULL, 0u, lnv_theme_dark_r43_setters_, 4u },
+    { "ScrollArea", NULL, 0u, lnv_theme_dark_r32_setters_, 1u },
+    { "PropertyGrid", NULL, 0u, lnv_theme_dark_r33_setters_, 1u },
+    { "TextArea", NULL, 0u, lnv_theme_dark_r34_setters_, 1u },
+    { "SplitView", NULL, 0u, lnv_theme_dark_r35_setters_, 1u },
+    { "Menu", NULL, 0u, lnv_theme_dark_r36_setters_, 9u },
+    { "MenuItem", NULL, 0u, lnv_theme_dark_r37_setters_, 4u },
+    { "MenuItem", NULL, LNV_STATE_HOVER, lnv_theme_dark_r38_setters_, 1u },
+    { "MenuItem", NULL, LNV_STATE_SELECTED, lnv_theme_dark_r39_setters_, 1u },
+    { "MenuItem", NULL, LNV_STATE_DISABLED, lnv_theme_dark_r40_setters_, 1u },
+    { "MenuSeparator", NULL, 0u, lnv_theme_dark_r41_setters_, 2u },
+    { "CommandPalette", NULL, 0u, lnv_theme_dark_r42_setters_, 3u },
+    { "Dialog", NULL, 0u, lnv_theme_dark_r43_setters_, 8u },
+    { "TabView", NULL, 0u, lnv_theme_dark_r44_setters_, 4u },
 };
 
 static const LnvThemeToken lnv_theme_high_contrast_tokens_[] = {
@@ -725,9 +729,12 @@ static const LnvStyleSetter lnv_theme_high_contrast_r32_setters_[] = {
     { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_high_contrast_r33_setters_[] = {
-    { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+    { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_high_contrast_r34_setters_[] = {
+    { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+};
+static const LnvStyleSetter lnv_theme_high_contrast_r35_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface.menu", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.border", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -738,32 +745,32 @@ static const LnvStyleSetter lnv_theme_high_contrast_r34_setters_[] = {
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.3", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.popup", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r35_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r36_setters_[] = {
     { "minHeight", LNV_VAL_NONE_(LNV_VALUE_NONE), "control.height", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "padding", LNV_VAL_THICK_(8.0f, 4.0f, 8.0f, 4.0f), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "cornerRadius", LNV_VAL_NONE_(LNV_VALUE_NONE), "radius.sm", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "foreground", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.text", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r36_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r37_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surfaceHover", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "foreground", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.accentText", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r37_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r38_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.list.selected", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r38_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r39_setters_[] = {
     { "foreground", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.textDisabled", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r39_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r40_setters_[] = {
     { "height", LNV_VAL_LENGTH_(9.0f, LNV_UNIT_DP), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "margin", LNV_VAL_THICK_(4.0f, 0.0f, 4.0f, 0.0f), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r40_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r41_setters_[] = {
     { "cornerRadius", LNV_VAL_NONE_(LNV_VALUE_NONE), "radius.md", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.4", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.popup", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r41_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r42_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface.dialog", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.borderStrong", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -773,7 +780,7 @@ static const LnvStyleSetter lnv_theme_high_contrast_r41_setters_[] = {
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.5", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.dialog", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_high_contrast_r42_setters_[] = {
+static const LnvStyleSetter lnv_theme_high_contrast_r43_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.border", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -811,18 +818,19 @@ static const LnvStyleRule lnv_theme_high_contrast_rules_[] = {
     { "TreeView", NULL, 0u, lnv_theme_high_contrast_r28_setters_, 2u },
     { "TableView", NULL, 0u, lnv_theme_high_contrast_r29_setters_, 2u },
     { "ScrollView", NULL, 0u, lnv_theme_high_contrast_r30_setters_, 1u },
-    { "PropertyGrid", NULL, 0u, lnv_theme_high_contrast_r31_setters_, 1u },
-    { "TextArea", NULL, 0u, lnv_theme_high_contrast_r32_setters_, 1u },
-    { "SplitView", NULL, 0u, lnv_theme_high_contrast_r33_setters_, 1u },
-    { "Menu", NULL, 0u, lnv_theme_high_contrast_r34_setters_, 9u },
-    { "MenuItem", NULL, 0u, lnv_theme_high_contrast_r35_setters_, 4u },
-    { "MenuItem", NULL, LNV_STATE_HOVER, lnv_theme_high_contrast_r36_setters_, 2u },
-    { "MenuItem", NULL, LNV_STATE_SELECTED, lnv_theme_high_contrast_r37_setters_, 1u },
-    { "MenuItem", NULL, LNV_STATE_DISABLED, lnv_theme_high_contrast_r38_setters_, 1u },
-    { "MenuSeparator", NULL, 0u, lnv_theme_high_contrast_r39_setters_, 2u },
-    { "CommandPalette", NULL, 0u, lnv_theme_high_contrast_r40_setters_, 3u },
-    { "Dialog", NULL, 0u, lnv_theme_high_contrast_r41_setters_, 8u },
-    { "TabView", NULL, 0u, lnv_theme_high_contrast_r42_setters_, 4u },
+    { "ScrollArea", NULL, 0u, lnv_theme_high_contrast_r31_setters_, 1u },
+    { "PropertyGrid", NULL, 0u, lnv_theme_high_contrast_r32_setters_, 1u },
+    { "TextArea", NULL, 0u, lnv_theme_high_contrast_r33_setters_, 1u },
+    { "SplitView", NULL, 0u, lnv_theme_high_contrast_r34_setters_, 1u },
+    { "Menu", NULL, 0u, lnv_theme_high_contrast_r35_setters_, 9u },
+    { "MenuItem", NULL, 0u, lnv_theme_high_contrast_r36_setters_, 4u },
+    { "MenuItem", NULL, LNV_STATE_HOVER, lnv_theme_high_contrast_r37_setters_, 2u },
+    { "MenuItem", NULL, LNV_STATE_SELECTED, lnv_theme_high_contrast_r38_setters_, 1u },
+    { "MenuItem", NULL, LNV_STATE_DISABLED, lnv_theme_high_contrast_r39_setters_, 1u },
+    { "MenuSeparator", NULL, 0u, lnv_theme_high_contrast_r40_setters_, 2u },
+    { "CommandPalette", NULL, 0u, lnv_theme_high_contrast_r41_setters_, 3u },
+    { "Dialog", NULL, 0u, lnv_theme_high_contrast_r42_setters_, 8u },
+    { "TabView", NULL, 0u, lnv_theme_high_contrast_r43_setters_, 4u },
 };
 
 static const LnvUiShadow lnv_theme_light_tokens_37_[] = {
@@ -1079,9 +1087,12 @@ static const LnvStyleSetter lnv_theme_light_r33_setters_[] = {
     { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_light_r34_setters_[] = {
-    { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+    { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_light_r35_setters_[] = {
+    { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+};
+static const LnvStyleSetter lnv_theme_light_r36_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface.menu", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.border", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -1092,31 +1103,31 @@ static const LnvStyleSetter lnv_theme_light_r35_setters_[] = {
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.3", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.popup", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r36_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r37_setters_[] = {
     { "minHeight", LNV_VAL_NONE_(LNV_VALUE_NONE), "control.height", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "padding", LNV_VAL_THICK_(8.0f, 4.0f, 8.0f, 4.0f), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "cornerRadius", LNV_VAL_NONE_(LNV_VALUE_NONE), "radius.sm", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "foreground", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.text", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r37_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r38_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.list.hover", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r38_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r39_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.list.selected", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r39_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r40_setters_[] = {
     { "foreground", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.textDisabled", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r40_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r41_setters_[] = {
     { "height", LNV_VAL_LENGTH_(9.0f, LNV_UNIT_DP), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "margin", LNV_VAL_THICK_(4.0f, 0.0f, 4.0f, 0.0f), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r41_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r42_setters_[] = {
     { "cornerRadius", LNV_VAL_NONE_(LNV_VALUE_NONE), "radius.md", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.4", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.popup", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r42_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r43_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface.dialog", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.borderStrong", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -1126,7 +1137,7 @@ static const LnvStyleSetter lnv_theme_light_r42_setters_[] = {
     { "boxShadow", LNV_VAL_NONE_(LNV_VALUE_NONE), "shadow.5", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "backdropFilter", LNV_VAL_NONE_(LNV_VALUE_NONE), "material.dialog", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
-static const LnvStyleSetter lnv_theme_light_r43_setters_[] = {
+static const LnvStyleSetter lnv_theme_light_r44_setters_[] = {
     { "background", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.surface", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderBrush", LNV_VAL_NONE_(LNV_VALUE_NONE), "color.border", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
     { "borderThickness", LNV_VAL_NONE_(LNV_VALUE_NONE), "border.thin", 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -1165,18 +1176,19 @@ static const LnvStyleRule lnv_theme_light_rules_[] = {
     { "TreeView", NULL, 0u, lnv_theme_light_r29_setters_, 2u },
     { "TableView", NULL, 0u, lnv_theme_light_r30_setters_, 2u },
     { "ScrollView", NULL, 0u, lnv_theme_light_r31_setters_, 1u },
-    { "PropertyGrid", NULL, 0u, lnv_theme_light_r32_setters_, 1u },
-    { "TextArea", NULL, 0u, lnv_theme_light_r33_setters_, 1u },
-    { "SplitView", NULL, 0u, lnv_theme_light_r34_setters_, 1u },
-    { "Menu", NULL, 0u, lnv_theme_light_r35_setters_, 9u },
-    { "MenuItem", NULL, 0u, lnv_theme_light_r36_setters_, 4u },
-    { "MenuItem", NULL, LNV_STATE_HOVER, lnv_theme_light_r37_setters_, 1u },
-    { "MenuItem", NULL, LNV_STATE_SELECTED, lnv_theme_light_r38_setters_, 1u },
-    { "MenuItem", NULL, LNV_STATE_DISABLED, lnv_theme_light_r39_setters_, 1u },
-    { "MenuSeparator", NULL, 0u, lnv_theme_light_r40_setters_, 2u },
-    { "CommandPalette", NULL, 0u, lnv_theme_light_r41_setters_, 3u },
-    { "Dialog", NULL, 0u, lnv_theme_light_r42_setters_, 8u },
-    { "TabView", NULL, 0u, lnv_theme_light_r43_setters_, 4u },
+    { "ScrollArea", NULL, 0u, lnv_theme_light_r32_setters_, 1u },
+    { "PropertyGrid", NULL, 0u, lnv_theme_light_r33_setters_, 1u },
+    { "TextArea", NULL, 0u, lnv_theme_light_r34_setters_, 1u },
+    { "SplitView", NULL, 0u, lnv_theme_light_r35_setters_, 1u },
+    { "Menu", NULL, 0u, lnv_theme_light_r36_setters_, 9u },
+    { "MenuItem", NULL, 0u, lnv_theme_light_r37_setters_, 4u },
+    { "MenuItem", NULL, LNV_STATE_HOVER, lnv_theme_light_r38_setters_, 1u },
+    { "MenuItem", NULL, LNV_STATE_SELECTED, lnv_theme_light_r39_setters_, 1u },
+    { "MenuItem", NULL, LNV_STATE_DISABLED, lnv_theme_light_r40_setters_, 1u },
+    { "MenuSeparator", NULL, 0u, lnv_theme_light_r41_setters_, 2u },
+    { "CommandPalette", NULL, 0u, lnv_theme_light_r42_setters_, 3u },
+    { "Dialog", NULL, 0u, lnv_theme_light_r43_setters_, 8u },
+    { "TabView", NULL, 0u, lnv_theme_light_r44_setters_, 4u },
 };
 
 #ifndef LNV_META_BUILTIN_THEME_DEFINED_
@@ -1194,8 +1206,8 @@ typedef struct LnvMetaBuiltinTheme_ {
 #endif
 
 const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[] = {
-    { LNV_BUILTIN_THEME_DARK, "Default Dark", lnv_theme_dark_tokens_, 45u, { lnv_theme_dark_regular_tokens_, lnv_theme_dark_compact_tokens_, lnv_theme_dark_comfortable_tokens_ }, { 3u, 3u, 3u }, lnv_theme_dark_rules_, 44u },
-    { LNV_BUILTIN_THEME_HIGH_CONTRAST, "High Contrast", lnv_theme_high_contrast_tokens_, 45u, { lnv_theme_high_contrast_regular_tokens_, lnv_theme_high_contrast_compact_tokens_, lnv_theme_high_contrast_comfortable_tokens_ }, { 3u, 3u, 3u }, lnv_theme_high_contrast_rules_, 43u },
-    { LNV_BUILTIN_THEME_LIGHT, "Default Light", lnv_theme_light_tokens_, 45u, { lnv_theme_light_regular_tokens_, lnv_theme_light_compact_tokens_, lnv_theme_light_comfortable_tokens_ }, { 3u, 3u, 3u }, lnv_theme_light_rules_, 44u },
+    { LNV_BUILTIN_THEME_DARK, "Default Dark", lnv_theme_dark_tokens_, 45u, { lnv_theme_dark_regular_tokens_, lnv_theme_dark_compact_tokens_, lnv_theme_dark_comfortable_tokens_ }, { 3u, 3u, 3u }, lnv_theme_dark_rules_, 45u },
+    { LNV_BUILTIN_THEME_HIGH_CONTRAST, "High Contrast", lnv_theme_high_contrast_tokens_, 45u, { lnv_theme_high_contrast_regular_tokens_, lnv_theme_high_contrast_compact_tokens_, lnv_theme_high_contrast_comfortable_tokens_ }, { 3u, 3u, 3u }, lnv_theme_high_contrast_rules_, 44u },
+    { LNV_BUILTIN_THEME_LIGHT, "Default Light", lnv_theme_light_tokens_, 45u, { lnv_theme_light_regular_tokens_, lnv_theme_light_compact_tokens_, lnv_theme_light_comfortable_tokens_ }, { 3u, 3u, 3u }, lnv_theme_light_rules_, 45u },
 };
 const uint32_t lnv_meta_builtin_theme_count_ = 3u;

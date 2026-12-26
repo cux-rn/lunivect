@@ -227,6 +227,7 @@
       "args": "LnvScrollEventArgs",
       "argsByWidget": {
         "ListView": "LnvScrollEventArgs",
+        "ScrollArea": "LnvScrollEventArgs",
         "ScrollView": "LnvScrollEventArgs",
         "TableView": "LnvScrollEventArgs",
         "TextArea": "LnvScrollEventArgs",

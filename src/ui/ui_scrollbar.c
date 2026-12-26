@@ -229,8 +229,9 @@ void lnv_uisb_pointer_over_(LnvUi *ui, LnvNode hit)
 static void lnv_uisb_move_(LnvUi *ui, LnvNode node, const LnvUiClassHooks_ *hooks, const LnvUiScrollBars_ *bars,
                            int a, double thumb_delta)
 {
-    double d = bars->from_end[a] ? -thumb_delta : thumb_delta;
-    if (d != 0.0) hooks->scroll_by(ui, node, a == 0 ? lnv_vec2((float)d, 0.0f) : lnv_vec2(0.0f, (float)d));
+    double d[2] = {0.0, 0.0};
+    d[a] = bars->from_end[a] ? -thumb_delta : thumb_delta;
+    if (thumb_delta != 0.0) hooks->scroll_by(ui, node, d);
 }
 
 /* One page towards the pointer, unless the thumb is there or on its way there. */
@@ -263,6 +264,7 @@ void lnv_uisb_end_drag_(LnvUi *ui)
     lnv_ui_release_pointer(ui, pointer);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     lnv_uisb_use_(ui, node);
+    lnv_uiscroll_rested_(ui, node);
 }
 
 static void lnv_uisb_press_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHooks_ *hooks, const LnvUiEvent *ev, int a)
