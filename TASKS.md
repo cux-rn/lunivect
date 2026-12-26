@@ -252,7 +252,7 @@
 | T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | done (CI)（Neon，PR #430，2026-12-23；列表刷新时的操作见 `KI-330`；未在 macOS 与读屏软件上测试） |
 | T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | done (CI)（Neon、Claude，`LnvUndoStack` PR #372；`LnvSettings` PR #422，经 #435 合入，2026-12-23）；`TextField`/`TextArea` 空栈防穿透专项测试 not started |
 | T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
-| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26；第 1 部分 §4、§5、§10.2 写完，等审查，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`；第 2 部分 not started)（1.0 · 核心 `UI`） |
+| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26；第 1 部分 §4、§5、§10.2 写完，审查过，没有在 macOS 上测试，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`；第 2 部分 not started)（1.0 · 核心 `UI`） |
 | T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | not started（1.0 · `Layout`） |
 | T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | not started（1.0 · 文档） |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | in progress（构建骨架 PR #393、#399，`CodeEditor` 分片树存储核与 `fuzz_code_editor` PR #396 已合入；控件本体、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` not started；API 见 `RFC-0023` Revision 6） |
