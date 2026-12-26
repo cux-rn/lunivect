@@ -1,0 +1,71 @@
+/*
+ * Lunivect Media - internal: what the Windows video decoder uses of Media Foundation.
+ * SPDX-License-Identifier: MIT
+ * Not installed. Windows only.
+ */
+#ifndef LUNIVECT_SRC_MEDIA_MEDIA_MF_INTERNAL_H
+#define LUNIVECT_SRC_MEDIA_MEDIA_MF_INTERNAL_H
+
+#include "lunivect/gpu_d3d11.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef COBJMACROS
+#  define COBJMACROS
+#endif
+#include <windows.h>
+#include <objbase.h>
+#include <d3d11_1.h>
+#if defined(__clang__)
+#  pragma clang diagnostic push
+#  pragma clang diagnostic ignored "-Weverything"
+#elif defined(_MSC_VER)
+#  pragma warning(push, 0)
+#endif
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
+#if defined(__clang__)
+#  pragma clang diagnostic pop
+#elif defined(_MSC_VER)
+#  pragma warning(pop)
+#endif
+
+LNV_EXTERN_C_BEGIN
+
+typedef HRESULT (WINAPI *PFN_V_MFStartup_)(ULONG, DWORD);
+typedef HRESULT (WINAPI *PFN_V_MFShutdown_)(void);
+typedef HRESULT (WINAPI *PFN_V_MFCreateAttributes_)(IMFAttributes **, UINT32);
+typedef HRESULT (WINAPI *PFN_V_MFCreateMediaType_)(IMFMediaType **);
+typedef HRESULT (WINAPI *PFN_V_MFCreateAsyncResult_)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **);
+typedef HRESULT (WINAPI *PFN_V_MFInvokeCallback_)(IMFAsyncResult *);
+typedef HRESULT (WINAPI *PFN_V_MFCreateDXGIDeviceManager_)(UINT *, IMFDXGIDeviceManager **);
+typedef HRESULT (WINAPI *PFN_V_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *,
+                                           const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
+typedef HRESULT (WINAPI *PFN_V_MFCreateSourceReaderFromByteStream_)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
+
+typedef struct WinMfVidRt_ {
+    HMODULE                                   h_mfplat;
+    HMODULE                                   h_mfreadwrite;
+    PFN_V_MFStartup_                          p_MFStartup;
+    PFN_V_MFShutdown_                         p_MFShutdown;
+    PFN_V_MFCreateAttributes_                 p_MFCreateAttributes;
+    PFN_V_MFCreateMediaType_                  p_MFCreateMediaType;
+    PFN_V_MFCreateAsyncResult_                p_MFCreateAsyncResult;
+    PFN_V_MFInvokeCallback_                   p_MFInvokeCallback;
+    PFN_V_MFCreateDXGIDeviceManager_          p_MFCreateDXGIDeviceManager;
+    PFN_V_MFTEnumEx_                          p_MFTEnumEx;
+    PFN_V_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
+    bool                                      started;
+    int64_t                                   answer_ns; /* without an answer for so long, a request is taken for lost */
+} WinMfVidRt_;
+
+/* `patch` is called for each decoder that is created from now on, with what it will call: a test puts functions of its own
+ * in, for readers that lose a request, or calls that fail. NULL: nothing is changed. Not while a decoder is created. */
+void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *user), void *user);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_SRC_MEDIA_MEDIA_MF_INTERNAL_H */

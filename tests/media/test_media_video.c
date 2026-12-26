@@ -2150,6 +2150,30 @@ done:
 
 static bool synth_win_h264_mp4_(const wchar_t *out_wpath) { return synth_win_h264_mp4_from_(out_wpath, 0u); }
 
+/* For test_media_video_mf.c: that file in memory, to be released with free(). NULL: it could not be made. */
+uint8_t *lnv_test_win_h264_(size_t *out_size);
+uint8_t *lnv_test_win_h264_(size_t *out_size)
+{
+    const size_t most = 1u << 20;
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    uint8_t *data;
+    FILE *fp;
+    *out_size = 0u;
+    if (GetTempPathW(MAX_PATH, dir) == 0u) return NULL;
+    swprintf(path, MAX_PATH, L"%slnv_mf_h264_%lu.mp4", dir, (unsigned long)GetCurrentProcessId());
+    if (!synth_win_h264_mp4_(path)) return NULL;
+    data = (uint8_t *)malloc(most);
+    fp = _wfopen(path, L"rb");
+    if (data != NULL && fp != NULL) *out_size = fread(data, 1u, most, fp);
+    if (fp != NULL) (void)fclose(fp);
+    (void)DeleteFileW(path);
+    if (*out_size == 0u || *out_size == most) {
+        free(data);
+        return NULL;
+    }
+    return data;
+}
+
 /* The first picture cannot be decoded, nor can those that refer to it. The others are where they belong. */
 static void ed_run_without_first_(LnvContext *ctx, const EditFile_ *f)
 {

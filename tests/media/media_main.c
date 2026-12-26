@@ -6,6 +6,9 @@
 
 LNV_DECLARE_SUITE(media)
 LNV_DECLARE_SUITE(media_video)
+#if defined(LNV_TEST_MEDIA_MF)
+LNV_DECLARE_SUITE(media_video_mf)
+#endif
 LNV_DECLARE_SUITE(media_subtitle)
 LNV_DECLARE_SUITE(media_player)
 LNV_DECLARE_SUITE(media_player_transport)
@@ -15,6 +18,9 @@ int main(int argc, char **argv)
     const LnvTestSuiteRef suites[] = {
         LNV_SUITE_REF(media),
         LNV_SUITE_REF(media_video),
+#if defined(LNV_TEST_MEDIA_MF)
+        LNV_SUITE_REF(media_video_mf),
+#endif
         LNV_SUITE_REF(media_subtitle),
         LNV_SUITE_REF(media_player),
         LNV_SUITE_REF(media_player_transport),

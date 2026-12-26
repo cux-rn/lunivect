@@ -1,0 +1,1036 @@
+/*
+ * Lunivect Media - tests: the video decoder of Windows when the system does not answer (KI-364).
+ * SPDX-License-Identifier: MIT
+ *
+ * After a jump the IMFSourceReader of Windows loses a request once in some thousands of times, and never answers it. Here
+ * a reader stands between the decoder and the real one that does so when it is told to, holds answers back, or fails.
+ */
+#include "lnv_test.h"
+#include "lunivect/media.h"
+#include "lunivect/gpu.h"
+#include "media_internal.h"
+#include "media_mf_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* From test_media_video.c: 30 pictures of 128 x 64, a key frame every 10, not stored in the order they are shown in. */
+uint8_t *lnv_test_win_h264_(size_t *out_size);
+
+#define FK_PICTURES 30u
+#define FK_MS(ms)   ((int64_t)(ms) * 1000000LL)
+
+static const GUID K_FK_IID_UNKNOWN  = { 0x00000000, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static const GUID K_FK_IID_CALLBACK = { 0xdeec8d99, 0xfa1d, 0x4d82, { 0x84, 0xc2, 0x2c, 0x89, 0x69, 0x94, 0x48, 0x67 } };
+static const GUID K_FK_ASYNC        = { 0x1e3dbeac, 0xbb43, 0x4c35, { 0xb5, 0x07, 0xcd, 0x64, 0x44, 0x64, 0xc9, 0x65 } };
+
+/* ==== The system in between ================================================================== */
+
+/* What several threads touch is atomic. The rest belongs to the thread that decodes. */
+typedef struct Fake_ {
+    WinMfVidRt_              real;
+    int64_t                  answer_ns;   /* how long the decoder waits */
+    LnvAtomicU32             before;      /* so many requests are still answered */
+    LnvAtomicU32             lose;        /* then so many readers go silent, each for good */
+    LnvAtomicU32             lost;        /* requests that will never be answered */
+    LnvAtomicU32             opened, closed;
+    LnvAtomicU32             opening;     /* calls that open a reader, also those that are not back yet */
+    LnvAtomicU32             open_ms;     /* that takes so long */
+    LnvAtomicU32             counting;    /* calls count only when this is 1; it becomes 1 with the first loss if armed */
+    LnvAtomicU32             armed;
+    LnvAtomicU32             calls;
+    uint32_t                 fail_at;     /* this call fails, counted from 1; 0: none */
+    bool                     fail_on;     /* and all that follow */
+    bool                     hold;        /* requests are kept until fk_let_go_ */
+    IMFSourceReader         *held;
+    uint32_t                 refusals;    /* so many jumps are refused as if a request was still open */
+    uint32_t                 refused;
+    LnvTrackingAllocator    *tracker;     /* its allocations fail from the first loss on, after so many more */
+    int64_t                  allocations;
+    IMFSourceReaderCallback *callback;    /* what the last reader was to answer to; one reference */
+    bool                     keep_callback;
+} Fake_;
+
+static Fake_ g_fk_;
+
+static uint32_t fk_get_(const LnvAtomicU32 *a) { return lnv_atomic_load_u32(a, LNV_ORDER_ACQUIRE); }
+static void fk_set_(LnvAtomicU32 *a, uint32_t v) { lnv_atomic_store_u32(a, v, LNV_ORDER_RELEASE); }
+
+static bool fk_fails_(void)
+{
+    uint32_t n;
+    if (fk_get_(&g_fk_.counting) == 0u) return false;
+    n = lnv_atomic_fetch_add_u32(&g_fk_.calls, 1u, LNV_ORDER_ACQ_REL) + 1u;
+    return g_fk_.fail_at != 0u && (n == g_fk_.fail_at || (g_fk_.fail_on && n > g_fk_.fail_at));
+}
+
+typedef struct FakeReader_ {
+    IMFSourceReaderVtbl *lpVtbl;
+    LONG                 refcount;
+    IMFSourceReader     *real;
+    bool                 silent;
+} FakeReader_;
+
+static HRESULT STDMETHODCALLTYPE fkr_qi_(IMFSourceReader *This, REFIID riid, void **ppv)
+{
+    if (ppv == NULL) return E_POINTER;
+    *ppv = NULL;
+    if (!IsEqualGUID(riid, &K_FK_IID_UNKNOWN)) return E_NOINTERFACE;
+    *ppv = This;
+    InterlockedIncrement(&((FakeReader_ *)This)->refcount);
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE fkr_addref_(IMFSourceReader *This) { return (ULONG)InterlockedIncrement(&((FakeReader_ *)This)->refcount); }
+static ULONG STDMETHODCALLTYPE fkr_release_(IMFSourceReader *This)
+{
+    FakeReader_ *f = (FakeReader_ *)This;
+    const ULONG rc = (ULONG)InterlockedDecrement(&f->refcount);
+    if (rc == 0u) {
+        IMFSourceReader_Release(f->real);
+        free(f);
+        (void)lnv_atomic_fetch_add_u32(&g_fk_.closed, 1u, LNV_ORDER_ACQ_REL);
+    }
+    return rc;
+}
+static HRESULT STDMETHODCALLTYPE fkr_get_sel_(IMFSourceReader *This, DWORD i, BOOL *sel) { return IMFSourceReader_GetStreamSelection(((FakeReader_ *)This)->real, i, sel); }
+static HRESULT STDMETHODCALLTYPE fkr_set_sel_(IMFSourceReader *This, DWORD i, BOOL sel)
+{
+    return fk_fails_() ? E_FAIL : IMFSourceReader_SetStreamSelection(((FakeReader_ *)This)->real, i, sel);
+}
+static HRESULT STDMETHODCALLTYPE fkr_native_(IMFSourceReader *This, DWORD i, DWORD n, IMFMediaType **mt) { return IMFSourceReader_GetNativeMediaType(((FakeReader_ *)This)->real, i, n, mt); }
+static HRESULT STDMETHODCALLTYPE fkr_get_mt_(IMFSourceReader *This, DWORD i, IMFMediaType **mt)
+{
+    return fk_fails_() ? E_FAIL : IMFSourceReader_GetCurrentMediaType(((FakeReader_ *)This)->real, i, mt);
+}
+static HRESULT STDMETHODCALLTYPE fkr_set_mt_(IMFSourceReader *This, DWORD i, DWORD *res, IMFMediaType *mt)
+{
+    return fk_fails_() ? E_FAIL : IMFSourceReader_SetCurrentMediaType(((FakeReader_ *)This)->real, i, res, mt);
+}
+static HRESULT STDMETHODCALLTYPE fkr_set_pos_(IMFSourceReader *This, REFGUID format, REFPROPVARIANT pos)
+{
+    if (fk_fails_()) return E_FAIL;
+    if (g_fk_.refusals > 0u) {
+        g_fk_.refusals--;
+        g_fk_.refused++;
+        return MF_E_INVALIDREQUEST;
+    }
+    return IMFSourceReader_SetCurrentPosition(((FakeReader_ *)This)->real, format, pos);
+}
+static HRESULT STDMETHODCALLTYPE fkr_read_(IMFSourceReader *This, DWORD i, DWORD ctl, DWORD *act, DWORD *fl, LONGLONG *ts, IMFSample **smp)
+{
+    FakeReader_ *f = (FakeReader_ *)This;
+    if (!f->silent && fk_get_(&g_fk_.lose) > 0u) {
+        if (fk_get_(&g_fk_.before) > 0u) {
+            (void)lnv_atomic_fetch_sub_u32(&g_fk_.before, 1u, LNV_ORDER_ACQ_REL);
+        } else {
+            (void)lnv_atomic_fetch_sub_u32(&g_fk_.lose, 1u, LNV_ORDER_ACQ_REL);
+            f->silent = true;
+            if (fk_get_(&g_fk_.armed) != 0u) {
+                fk_set_(&g_fk_.counting, 1u);
+                if (g_fk_.tracker != NULL) lnv_tracking_allocator_fail_after(g_fk_.tracker, g_fk_.allocations);
+            }
+        }
+    }
+    if (f->silent) {
+        (void)lnv_atomic_fetch_add_u32(&g_fk_.lost, 1u, LNV_ORDER_ACQ_REL);
+        if (smp == NULL) return S_OK;
+        lnv_sleep_ns(FK_MS(5000)); /* the caller waits in here, and the system would not come back at all */
+        return E_ABORT;
+    }
+    if (fk_fails_()) return E_FAIL;
+    if (g_fk_.hold) {
+        g_fk_.held = f->real;
+        return S_OK;
+    }
+    return IMFSourceReader_ReadSample(f->real, i, ctl, act, fl, ts, smp);
+}
+static HRESULT STDMETHODCALLTYPE fkr_flush_(IMFSourceReader *This, DWORD i) { return IMFSourceReader_Flush(((FakeReader_ *)This)->real, i); }
+static HRESULT STDMETHODCALLTYPE fkr_service_(IMFSourceReader *This, DWORD i, REFGUID svc, REFIID riid, LPVOID *ppv) { return IMFSourceReader_GetServiceForStream(((FakeReader_ *)This)->real, i, svc, riid, ppv); }
+static HRESULT STDMETHODCALLTYPE fkr_attr_(IMFSourceReader *This, DWORD i, REFGUID attr, PROPVARIANT *v)
+{
+    return fk_fails_() ? E_FAIL : IMFSourceReader_GetPresentationAttribute(((FakeReader_ *)This)->real, i, attr, v);
+}
+
+static IMFSourceReaderVtbl K_FK_READER_VTBL_ = {
+    fkr_qi_, fkr_addref_, fkr_release_,
+    fkr_get_sel_, fkr_set_sel_, fkr_native_, fkr_get_mt_, fkr_set_mt_, fkr_set_pos_,
+    fkr_read_, fkr_flush_, fkr_service_, fkr_attr_
+};
+
+/* The request that was held back goes to the system now. */
+static void fk_let_go_(void)
+{
+    IMFSourceReader *r = g_fk_.held;
+    g_fk_.held = NULL;
+    g_fk_.hold = false;
+    if (r != NULL) {
+        LNV_CHECK(SUCCEEDED(IMFSourceReader_ReadSample(r, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0u, NULL, NULL, NULL, NULL)));
+    }
+}
+
+static HRESULT WINAPI fk_open_(IMFByteStream *bs, IMFAttributes *attrs, IMFSourceReader **out)
+{
+    FakeReader_ *f;
+    HRESULT hr;
+    *out = NULL;
+    (void)lnv_atomic_fetch_add_u32(&g_fk_.opening, 1u, LNV_ORDER_ACQ_REL);
+    if (fk_get_(&g_fk_.open_ms) > 0u) lnv_sleep_ns(FK_MS(fk_get_(&g_fk_.open_ms)));
+    if (fk_fails_()) return E_FAIL;
+    if (g_fk_.keep_callback && g_fk_.callback == NULL) {
+        (void)IMFAttributes_GetUnknown(attrs, &K_FK_ASYNC, &K_FK_IID_CALLBACK, (void **)&g_fk_.callback);
+    }
+    f = (FakeReader_ *)calloc(1u, sizeof(*f));
+    if (f == NULL) return E_OUTOFMEMORY;
+    hr = g_fk_.real.p_MFCreateSourceReaderFromByteStream(bs, attrs, &f->real);
+    if (FAILED(hr)) {
+        free(f);
+        return hr;
+    }
+    f->lpVtbl = &K_FK_READER_VTBL_;
+    f->refcount = 1;
+    (void)lnv_atomic_fetch_add_u32(&g_fk_.opened, 1u, LNV_ORDER_ACQ_REL);
+    *out = (IMFSourceReader *)f;
+    return S_OK;
+}
+static HRESULT WINAPI fk_attributes_(IMFAttributes **out, UINT32 n) { return fk_fails_() ? E_OUTOFMEMORY : g_fk_.real.p_MFCreateAttributes(out, n); }
+static HRESULT WINAPI fk_media_type_(IMFMediaType **out) { return fk_fails_() ? E_OUTOFMEMORY : g_fk_.real.p_MFCreateMediaType(out); }
+static HRESULT WINAPI fk_manager_(UINT *token, IMFDXGIDeviceManager **out) { return fk_fails_() ? E_FAIL : g_fk_.real.p_MFCreateDXGIDeviceManager(token, out); }
+static HRESULT WINAPI fk_result_(IUnknown *obj, IMFAsyncCallback *cb, IUnknown *state, IMFAsyncResult **out)
+{
+    return fk_fails_() ? E_OUTOFMEMORY : g_fk_.real.p_MFCreateAsyncResult(obj, cb, state, out);
+}
+static HRESULT WINAPI fk_invoke_(IMFAsyncResult *ar) { return fk_fails_() ? E_FAIL : g_fk_.real.p_MFInvokeCallback(ar); }
+
+static void fk_patch_(WinMfVidRt_ *rt, void *user)
+{
+    (void)user;
+    g_fk_.real = *rt;
+    rt->answer_ns = g_fk_.answer_ns;
+    rt->p_MFCreateAttributes = fk_attributes_;
+    rt->p_MFCreateMediaType = fk_media_type_;
+    rt->p_MFCreateDXGIDeviceManager = fk_manager_;
+    rt->p_MFCreateAsyncResult = fk_result_;
+    rt->p_MFInvokeCallback = fk_invoke_;
+    rt->p_MFCreateSourceReaderFromByteStream = fk_open_;
+}
+
+static void fk_begin_(int64_t answer_ns)
+{
+    memset(&g_fk_, 0, sizeof(g_fk_));
+    g_fk_.answer_ns = answer_ns;
+    lnv_media_mf_video_patch_for_test_(fk_patch_, NULL);
+}
+
+static void fk_end_(void)
+{
+    lnv_media_mf_video_patch_for_test_(NULL, NULL);
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), fk_get_(&g_fk_.closed));
+    if (g_fk_.callback != NULL) IMFSourceReaderCallback_Release(g_fk_.callback);
+    g_fk_.callback = NULL;
+}
+
+/* From the request after the next `before` ones on, so many readers go silent. */
+static void fk_lose_(uint32_t before, uint32_t readers)
+{
+    fk_set_(&g_fk_.before, before);
+    fk_set_(&g_fk_.lose, readers);
+}
+
+/* ==== The film =============================================================================== */
+
+typedef struct Film_ {
+    LnvTrackingAllocator tracker;
+    LnvContext          *ctx;
+    uint8_t             *data;
+    size_t               size;
+    LnvMediaSource      *src;
+    int64_t              pts[FK_PICTURES]; /* as a reader that answers gives them; the picture has its number in it */
+    int64_t              length[FK_PICTURES];
+} Film_;
+
+static uint32_t fk_number_(const LnvMediaVideoFrame *f)
+{
+    LnvMediaVideoCpuPlanes p;
+    uint32_t bit, seen = 0u;
+    if (lnv_media_video_frame_cpu_planes(f, &p) != LNV_OK) return UINT32_MAX;
+    for (bit = 0u; bit < 5u; ++bit) {
+        if (p.data[0][p.row_pitch[0] * 52u + 12u + 24u * bit] > 126u) seen |= 1u << bit;
+    }
+    return seen;
+}
+
+static LnvMediaVideoDecoder *fk_decoder_(Film_ *m)
+{
+    LnvMediaVideoDecoderDesc d = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoDecoder *dec = NULL;
+    d.prefer_hardware = false;
+    LNV_CHECK_OK(lnv_media_video_decoder_create(m->src, &d, &dec));
+    return dec;
+}
+
+/* The next picture is number `n`; FK_PICTURES: there is none any more. */
+static bool fk_next_is_(Film_ *m, LnvMediaVideoDecoder *dec, uint32_t n)
+{
+    LnvMediaVideoFrame *f = NULL;
+    LnvMediaVideoFrameInfo fi;
+    const LnvResult r = lnv_media_video_decoder_read_frame(dec, &f);
+    bool ok = r == LNV_OK && (f == NULL) == (n >= FK_PICTURES);
+    if (ok && f != NULL) {
+        LNV_CHECK_OK(lnv_media_video_frame_info(f, &fi));
+        ok = fk_number_(f) == n && fi.pts_ns == m->pts[n] && fi.duration_ns == m->length[n];
+        if (!ok) printf("  picture %u at %.3f ms, not %u\n", fk_number_(f), (double)fi.pts_ns / 1e6, n);
+    } else if (!ok) {
+        printf("  read: %d, %s, not picture %u\n", (int)r, f != NULL ? "a picture" : "no picture", n);
+    }
+    lnv_media_video_frame_release(f);
+    return ok;
+}
+
+static bool film_open_(Film_ *m)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvMediaVideoDecoder *dec;
+    uint32_t n;
+    memset(m, 0, sizeof(*m));
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&m->tracker, NULL));
+    cd.allocator = &m->tracker.iface;
+    LNV_CHECK_OK(lnv_context_create(&cd, &m->ctx));
+    m->data = lnv_test_win_h264_(&m->size);
+    LNV_CHECK(m->data != NULL);
+    if (m->data == NULL || lnv_media_source_open_memory(m->ctx, m->data, m->size, NULL, &m->src) != LNV_OK) return false;
+    dec = fk_decoder_(m);
+    if (dec == NULL) return false;
+    for (n = 0u; n < FK_PICTURES; ++n) {
+        LnvMediaVideoFrame *f = NULL;
+        LnvMediaVideoFrameInfo fi;
+        memset(&fi, 0, sizeof(fi));
+        LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f));
+        LNV_CHECK(f != NULL);
+        if (f == NULL) break;
+        LNV_CHECK_OK(lnv_media_video_frame_info(f, &fi));
+        LNV_CHECK_EQ_U64(fk_number_(f), n);
+        m->pts[n] = fi.pts_ns;
+        m->length[n] = fi.duration_ns;
+        lnv_media_video_frame_release(f);
+    }
+    lnv_media_video_decoder_destroy(dec);
+    return n == FK_PICTURES;
+}
+
+static void film_close_(Film_ *m)
+{
+    LnvAllocStats st;
+    lnv_media_source_destroy(m->src);
+    lnv_context_destroy(m->ctx);
+    lnv_tracking_allocator_stats(&m->tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&m->tracker);
+    free(m->data);
+}
+
+static double fk_ms_since_(int64_t t) { return (double)(lnv_time_now_ns() - t) / 1e6; }
+
+/* ==== Requests that are never answered ======================================================= */
+
+/* Wherever it happens, the pictures go on as if nothing had been. */
+static void test_media_video_win_mf_lost_request(void)
+{
+    static const uint32_t at[] = {0u, 1u, 2u, 3u, 9u, 10u, 12u, 19u, 28u, 29u, 30u};
+    static const uint32_t to[] = {0u, 5u, 13u, 20u, 29u};
+    static const uint32_t after[] = {0u, 1u, 4u};
+    static Film_ m;
+    uint32_t i, k, n, mode;
+    LNV_REQUIRE(film_open_(&m));
+
+    for (i = 0u; i < sizeof(at) / sizeof(at[0]); ++i) { /* from the start on; the last one is that for the end */
+        LnvMediaVideoDecoder *dec;
+        const int failed = lnv_test_current_failed();
+        const int64_t t = lnv_time_now_ns();
+        fk_begin_(FK_MS(200));
+        dec = fk_decoder_(&m);
+        LNV_REQUIRE(dec != NULL);
+        fk_lose_(at[i], 1u);
+        for (n = 0u; n <= FK_PICTURES; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+        LNV_CHECK(fk_get_(&g_fk_.lost) >= 1u && fk_get_(&g_fk_.opened) >= 2u);
+        LNV_CHECK(fk_next_is_(&m, dec, FK_PICTURES)); /* and stays there */
+        lnv_media_video_decoder_destroy(dec);
+        fk_end_();
+        LNV_CHECK(fk_ms_since_(t) < 3000.0);
+        if (lnv_test_current_failed() != failed) printf("  in request %u\n", at[i]);
+    }
+    for (i = 0u; i < sizeof(to) / sizeof(to[0]); ++i) {
+        for (k = 0u; k < sizeof(after) / sizeof(after[0]); ++k) {
+            for (mode = 0u; mode < 2u; ++mode) {
+                const LnvMediaSeekMode sm = mode == 0u ? LNV_MEDIA_SEEK_EXACT : LNV_MEDIA_SEEK_FAST;
+                const uint32_t lands = mode == 0u ? to[i] : to[i] / 10u * 10u;
+                const int failed = lnv_test_current_failed();
+                LnvMediaVideoDecoder *dec;
+                int64_t actual = -1, t;
+                fk_begin_(FK_MS(200));
+                dec = fk_decoder_(&m);
+                LNV_REQUIRE(dec != NULL);
+                for (n = 0u; n < 4u; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+                fk_lose_(after[k], 1u);
+                t = lnv_time_now_ns();
+                LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[to[i]], sm, &actual));
+                LNV_CHECK_EQ_INT(actual, m.pts[lands]);
+                for (n = lands; n <= FK_PICTURES && n < lands + 6u; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+                LNV_CHECK(fk_ms_since_(t) < 3000.0);
+                LNV_CHECK(fk_get_(&g_fk_.lost) >= 1u || lands + after[k] > FK_PICTURES);
+                LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[7], LNV_MEDIA_SEEK_EXACT, NULL)); /* the new reader jumps, too */
+                LNV_CHECK(fk_next_is_(&m, dec, 7u) && fk_next_is_(&m, dec, 8u));
+                lnv_media_video_decoder_destroy(dec);
+                fk_end_();
+                if (lnv_test_current_failed() != failed) printf("  in a jump to %u, mode %u, request %u\n", to[i], mode, after[k]);
+            }
+        }
+    }
+    { /* a jump as the first thing, and two readers one after the other */
+        LnvMediaVideoDecoder *dec;
+        fk_begin_(FK_MS(200));
+        dec = fk_decoder_(&m);
+        LNV_REQUIRE(dec != NULL);
+        fk_lose_(0u, 2u);
+        LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[14], LNV_MEDIA_SEEK_EXACT, NULL));
+        LNV_CHECK(fk_next_is_(&m, dec, 14u));
+        fk_lose_(3u, 2u);
+        for (n = 15u; n <= FK_PICTURES; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+        LNV_CHECK_EQ_U64(fk_get_(&g_fk_.lose), 0u);
+        lnv_media_video_decoder_destroy(dec);
+        fk_end_();
+    }
+    film_close_(&m);
+}
+
+/* It may be that no reader answers. That is an error, in time, and not for good. */
+static void test_media_video_win_mf_no_answer_at_all(void)
+{
+    static Film_ m;
+    LnvMediaVideoDecoder *dec;
+    LnvMediaVideoFrame *f = NULL;
+    int64_t t;
+    uint32_t n;
+    LNV_REQUIRE(film_open_(&m));
+    fk_begin_(FK_MS(100));
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    for (n = 0u; n < 12u; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+    for (n = 0u; n < 2u; ++n) {
+        fk_lose_(0u, UINT32_MAX);
+        t = lnv_time_now_ns();
+        LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &f), LNV_ERR_IO);
+        LNV_CHECK(f == NULL);
+        LNV_CHECK(fk_ms_since_(t) >= 100.0 && fk_ms_since_(t) < 3000.0);
+    }
+    fk_lose_(0u, 0u);
+    LNV_CHECK(fk_next_is_(&m, dec, 12u) && fk_next_is_(&m, dec, 13u)); /* where it was */
+    fk_lose_(0u, UINT32_MAX);
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[25], LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_IO);
+    fk_lose_(0u, 0u);
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[24], LNV_MEDIA_SEEK_EXACT, NULL));
+    LNV_CHECK(fk_next_is_(&m, dec, 24u) && fk_next_is_(&m, dec, 25u));
+    fk_lose_(0u, UINT32_MAX);
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &f), LNV_ERR_IO);
+    t = lnv_time_now_ns();
+    lnv_media_video_decoder_destroy(dec);
+    LNV_CHECK(fk_ms_since_(t) < 1000.0);
+    fk_end_();
+    film_close_(&m);
+}
+
+/* A reader that says there is a request left is asked again; the system does so for some ms after an answer. */
+static void test_media_video_win_mf_refused_jump(void)
+{
+    static Film_ m;
+    LnvMediaVideoDecoder *dec;
+    LNV_REQUIRE(film_open_(&m));
+    fk_begin_(FK_MS(300));
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    LNV_CHECK(fk_next_is_(&m, dec, 0u));
+    g_fk_.refusals = 3u;
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[23], LNV_MEDIA_SEEK_EXACT, NULL));
+    LNV_CHECK_EQ_U64(g_fk_.refused, 3u);
+    LNV_CHECK(fk_next_is_(&m, dec, 23u) && fk_next_is_(&m, dec, 24u));
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 1u);
+    g_fk_.refusals = UINT32_MAX; /* for good: also the new readers do */
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[5], LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_IO);
+    g_fk_.refusals = 0u;
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[5], LNV_MEDIA_SEEK_EXACT, NULL));
+    LNV_CHECK(fk_next_is_(&m, dec, 5u) && fk_next_is_(&m, dec, 6u));
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+    film_close_(&m);
+}
+
+/* ==== Giving up while it waits =============================================================== */
+
+typedef struct GiveUp_ {
+    uint32_t left;   /* asked so many times before the answer is yes */
+    bool     let_go; /* the request that is held goes to the system then */
+    uint32_t asked;
+} GiveUp_;
+
+static bool fk_gives_up_(void *user)
+{
+    GiveUp_ *g = (GiveUp_ *)user;
+    g->asked++;
+    if (g->left == UINT32_MAX) return false;
+    if (g->left > 0u) {
+        g->left--;
+        return false;
+    }
+    if (g->let_go) fk_let_go_();
+    return true;
+}
+
+static void test_media_video_win_mf_give_up(void)
+{
+    static Film_ m;
+    LnvMediaVideoDecoder *dec;
+    LnvMediaVideoFrame *f = NULL;
+    GiveUp_ g = {0u, false, 0u};
+    int64_t t;
+    LNV_REQUIRE(film_open_(&m));
+    fk_begin_(FK_MS(60000)); /* nothing here may wait for that */
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    dec->give_up = fk_gives_up_;
+    dec->give_up_user = &g;
+    g.left = UINT32_MAX;
+    LNV_CHECK(fk_next_is_(&m, dec, 0u) && fk_next_is_(&m, dec, 1u));
+
+    /* The answer comes after that: it is the next picture, and none is lost. */
+    g_fk_.hold = true;
+    g.left = 2u;
+    g.let_go = true;
+    t = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &f), LNV_ERR_CANCELLED);
+    LNV_CHECK(f == NULL && fk_ms_since_(t) < 1000.0);
+    g.left = UINT32_MAX;
+    LNV_CHECK(fk_next_is_(&m, dec, 2u) && fk_next_is_(&m, dec, 3u));
+
+    /* Or there is a jump first: it is from before, and not shown any more. */
+    g_fk_.hold = true;
+    g.left = 2u;
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &f), LNV_ERR_CANCELLED);
+    g.left = UINT32_MAX;
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[21], LNV_MEDIA_SEEK_EXACT, NULL));
+    LNV_CHECK(fk_next_is_(&m, dec, 21u) && fk_next_is_(&m, dec, 22u));
+
+    /* The jump is given up, too: while it waits for that answer, and while it waits for its own. */
+    g_fk_.hold = true;
+    g.left = 2u;
+    g.let_go = false;
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &f), LNV_ERR_CANCELLED);
+    g.left = 2u;
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[5], LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_CANCELLED);
+    fk_let_go_();
+    g.left = UINT32_MAX;
+    LNV_CHECK(fk_next_is_(&m, dec, 23u)); /* it has not jumped */
+    fk_lose_(1u, 1u);
+    g.left = 5u;
+    t = lnv_time_now_ns();
+    LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[15], LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_CANCELLED);
+    LNV_CHECK(fk_ms_since_(t) < 2000.0);
+    t = lnv_time_now_ns();
+    lnv_media_video_decoder_destroy(dec); /* with a request that is still open */
+    LNV_CHECK(fk_ms_since_(t) < 1000.0);
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 1u);
+    fk_end_();
+
+    /* The time that a request has waited counts on in the next call, or a slider that is dragged would keep a dead reader. */
+    fk_begin_(FK_MS(300));
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    dec->give_up = fk_gives_up_;
+    dec->give_up_user = &g;
+    fk_lose_(0u, 1u);
+    t = lnv_time_now_ns();
+    while (fk_ms_since_(t) < 5000.0) {
+        LnvResult r;
+        g.left = 1u;
+        r = lnv_media_video_decoder_seek(dec, m.pts[12], LNV_MEDIA_SEEK_FAST, NULL);
+        if (r == LNV_OK) break;
+        LNV_CHECK_EQ_INT(r, LNV_ERR_CANCELLED);
+        if (r != LNV_ERR_CANCELLED) break;
+    }
+    LNV_CHECK(fk_ms_since_(t) < 2500.0);
+    g.left = UINT32_MAX;
+    LNV_CHECK(fk_next_is_(&m, dec, 10u));
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+    film_close_(&m);
+}
+
+/* ==== The player ============================================================================= */
+
+typedef struct Seen_ {
+    uint32_t  errors, seeks;
+    LnvResult error;
+    int64_t   pts;      /* of the last picture; -1: none */
+} Seen_;
+
+static void fk_poll_(LnvMediaPlayer *p, Seen_ *s)
+{
+    LnvMediaPlayerEvent ev;
+    LnvMediaPresentedFrame pf;
+    while (lnv_media_player_poll_event(p, &ev)) {
+        if (ev.type == LNV_MEDIA_EVENT_ERROR) {
+            s->errors++;
+            s->error = ev.error;
+        }
+        if (ev.type == LNV_MEDIA_EVENT_SEEK_COMPLETED) s->seeks++;
+    }
+    memset(&pf, 0, sizeof(pf));
+    if (lnv_media_player_acquire_frame(p, 0, &pf) == LNV_OK && pf.changed) s->pts = pf.pts_ns;
+}
+
+static LnvMediaPlayer *fk_player_(Film_ *m, Seen_ *s)
+{
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    LnvMediaPlayer *p = NULL;
+    memset(s, 0, sizeof(*s));
+    s->pts = -1;
+    pd.flags = LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    LNV_CHECK_OK(lnv_media_player_create(m->ctx, &pd, &p));
+    if (p != NULL) LNV_CHECK_OK(lnv_media_player_open(p, m->src));
+    return p;
+}
+
+#define FK_UNTIL(cond, p, s)                                                                    \
+    do {                                                                                        \
+        const int64_t fk_t_ = lnv_time_now_ns();                                                \
+        while (!(cond) && fk_ms_since_(fk_t_) < 5000.0) {                                       \
+            fk_poll_(p, s);                                                                     \
+            lnv_sleep_ns(FK_MS(1));                                                             \
+        }                                                                                       \
+        LNV_CHECK(cond);                                                                        \
+    } while (0)
+
+static void test_media_video_win_mf_player(void)
+{
+    static Film_ m;
+    LnvMediaPlayer *p;
+    Seen_ s;
+    int64_t t;
+    uint32_t k;
+    LNV_REQUIRE(film_open_(&m));
+
+    /* It is closed, or changes its track, while the worker waits: at the first picture, or after a jump. */
+    for (k = 0u; k < 4u; ++k) {
+        fk_begin_(FK_MS(60000));
+        if (k < 2u) fk_lose_(0u, UINT32_MAX);
+        p = fk_player_(&m, &s);
+        LNV_REQUIRE(p != NULL);
+        if (k >= 2u) {
+            FK_UNTIL(s.pts >= 0, p, &s);
+            fk_lose_(0u, UINT32_MAX);
+            LNV_CHECK_OK(lnv_media_player_seek(p, m.pts[22], LNV_MEDIA_SEEK_EXACT));
+        }
+        FK_UNTIL(fk_get_(&g_fk_.lost) > 0u, p, &s);
+        t = lnv_time_now_ns();
+        if ((k & 1u) != 0u) {
+            LNV_CHECK_OK(lnv_media_player_select_video_track(p, UINT32_MAX));
+            LNV_CHECK(fk_ms_since_(t) < 1000.0);
+        }
+        lnv_media_player_destroy(p);
+        LNV_CHECK(fk_ms_since_(t) < 1000.0);
+        fk_end_();
+    }
+
+    /* While a new reader is opened. */
+    fk_begin_(FK_MS(50));
+    fk_set_(&g_fk_.open_ms, 300u);
+    fk_lose_(0u, UINT32_MAX);
+    p = fk_player_(&m, &s);
+    LNV_REQUIRE(p != NULL);
+    FK_UNTIL(fk_get_(&g_fk_.opening) > 1u, p, &s);
+    t = lnv_time_now_ns();
+    lnv_media_player_destroy(p);
+    LNV_CHECK(fk_ms_since_(t) < 1000.0);
+    fk_end_();
+
+    /* Lost after a jump: the jump is done all the same. A second one does not wait for the first. */
+    for (k = 0u; k < 2u; ++k) {
+        fk_begin_(FK_MS(300));
+        p = fk_player_(&m, &s);
+        LNV_REQUIRE(p != NULL);
+        FK_UNTIL(s.pts >= 0, p, &s);
+        fk_lose_(0u, 1u);
+        t = lnv_time_now_ns();
+        LNV_CHECK_OK(lnv_media_player_seek(p, m.pts[22], LNV_MEDIA_SEEK_EXACT));
+        if (k == 1u) {
+            FK_UNTIL(fk_get_(&g_fk_.lost) > 0u, p, &s);
+            LNV_CHECK_OK(lnv_media_player_seek(p, m.pts[14], LNV_MEDIA_SEEK_EXACT));
+        }
+        FK_UNTIL(s.seeks > 0u && s.pts == m.pts[k == 1u ? 14u : 22u], p, &s);
+        LNV_CHECK(fk_ms_since_(t) < 3000.0);
+        LNV_CHECK_EQ_U64(s.errors, 0u);
+        LNV_CHECK(fk_get_(&g_fk_.opened) >= 2u);
+        lnv_media_player_destroy(p);
+        fk_end_();
+    }
+
+    /* No reader answers: the player says so, and does not try on for ever. */
+    fk_begin_(FK_MS(50));
+    fk_lose_(0u, UINT32_MAX);
+    p = fk_player_(&m, &s);
+    LNV_REQUIRE(p != NULL);
+    FK_UNTIL(s.errors > 0u, p, &s);
+    LNV_CHECK_EQ_INT(s.error, LNV_ERR_IO);
+    lnv_media_player_destroy(p);
+    fk_end_();
+    film_close_(&m);
+}
+
+/* ==== Failures while a new reader is opened ================================================== */
+
+/* Every call of the system and every allocation fails once, and from then on. Nothing leaks, nothing hangs, and what is
+ * shown afterwards is right. */
+static void test_media_video_win_mf_failures(void)
+{
+    static Film_ m;
+    uint32_t kind, n, most = 0u;
+    LNV_REQUIRE(film_open_(&m));
+    for (kind = 0u; kind < 3u; ++kind) { /* one call, all calls from then on, all allocations from then on */
+        uint32_t errors = 0u;
+        for (n = 0u; n < 200u; ++n) {
+            LnvMediaVideoDecoder *dec;
+            LnvMediaVideoFrame *f = NULL;
+            LnvAllocStats before, after;
+            LnvResult r;
+            uint32_t k, next = 6u;
+            bool hit;
+            const int failed = lnv_test_current_failed();
+            lnv_tracking_allocator_stats(&m.tracker, &before);
+            fk_begin_(FK_MS(200));
+            dec = fk_decoder_(&m);
+            LNV_REQUIRE(dec != NULL);
+            LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[4], LNV_MEDIA_SEEK_EXACT, NULL));
+            LNV_CHECK(fk_next_is_(&m, dec, 4u) && fk_next_is_(&m, dec, 5u));
+            fk_set_(&g_fk_.armed, 1u);
+            if (kind < 2u) {
+                g_fk_.fail_at = n + 1u;
+                g_fk_.fail_on = kind == 1u;
+            } else {
+                g_fk_.tracker = &m.tracker;
+                g_fk_.allocations = (int64_t)n;
+            }
+            fk_lose_(0u, 1u);
+            r = lnv_media_video_decoder_read_frame(dec, &f);
+            fk_set_(&g_fk_.counting, 0u);
+            fk_set_(&g_fk_.armed, 0u);
+            lnv_tracking_allocator_fail_after(&m.tracker, -1);
+            lnv_tracking_allocator_stats(&m.tracker, &after);
+            hit = kind < 2u ? fk_get_(&g_fk_.calls) > n : after.failed_count > before.failed_count;
+            if (r == LNV_OK) {
+                LNV_CHECK(f != NULL && fk_number_(f) == 6u);
+                next = 7u;
+            } else {
+                LNV_CHECK(hit && f == NULL && r != LNV_ERR_CANCELLED && r != LNV_ERR_TIMEOUT);
+                if (kind == 2u) LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_INVALID_DATA || r == LNV_ERR_IO);
+                errors++;
+            }
+            lnv_media_video_frame_release(f);
+            f = NULL;
+            /* Without an error the next one comes; after one that one, unless it had arrived and there was no memory for it. */
+            LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f));
+            k = f != NULL ? fk_number_(f) : UINT32_MAX;
+            LNV_CHECK(k == next || (kind == 2u && r != LNV_OK && k == next + 1u));
+            lnv_media_video_frame_release(f);
+            LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[13], LNV_MEDIA_SEEK_EXACT, NULL));
+            LNV_CHECK(fk_next_is_(&m, dec, 13u) && fk_next_is_(&m, dec, 14u));
+            lnv_media_video_decoder_destroy(dec);
+            fk_end_();
+            lnv_tracking_allocator_stats(&m.tracker, &after);
+            LNV_CHECK_EQ_U64(after.live_count, before.live_count);
+            if (lnv_test_current_failed() != failed) printf("  in failure %u of kind %u, which gave %d\n", n, kind, (int)r);
+            if (!hit) break;
+        }
+        printf("  kind %u: %u places, %u of them give an error\n", kind, n, errors);
+        LNV_CHECK(n < 200u && errors > 0u);
+        if (n > most) most = n;
+    }
+    LNV_CHECK(most >= 8u);
+    film_close_(&m);
+}
+
+/* ==== Answers from other threads, too late =================================================== */
+
+typedef struct Late_ {
+    IMFSourceReaderCallback *cb;
+    IMFSample               *sample;
+    LnvAtomicU32             stop;
+    LnvAtomicU32             told;
+} Late_;
+
+static void fk_late_thread_(void *user)
+{
+    Late_ *l = (Late_ *)user;
+    while (fk_get_(&l->stop) == 0u) {
+        const uint32_t n = lnv_atomic_fetch_add_u32(&l->told, 1u, LNV_ORDER_ACQ_REL);
+        if ((n & 3u) == 3u) (void)IMFSourceReaderCallback_OnReadSample(l->cb, E_FAIL, 0u, 0u, 0, NULL);
+        else (void)IMFSourceReaderCallback_OnReadSample(l->cb, S_OK, 0u, 0u, 0, (n & 1u) != 0u ? l->sample : NULL);
+        (void)IMFSourceReaderCallback_OnFlush(l->cb, 0u);
+        if ((n & 63u) == 0u) lnv_sleep_ns(100000);
+    }
+    IMFSourceReaderCallback_Release(l->cb); /* the last one may be this */
+}
+
+typedef HRESULT (WINAPI *PFN_FK_MFCreateSample_)(IMFSample **);
+
+/* A reader that was given up may answer after all, while its successor works and when the decoder is gone. */
+static void test_media_video_win_mf_late_answers(void)
+{
+    static Film_ m;
+    HMODULE plat = LoadLibraryW(L"mfplat.dll");
+    PFN_FK_MFCreateSample_ create_sample = plat != NULL ? (PFN_FK_MFCreateSample_)(void *)GetProcAddress(plat, "MFCreateSample") : NULL;
+    uint32_t round;
+    LNV_REQUIRE(create_sample != NULL);
+    LNV_REQUIRE(film_open_(&m));
+    for (round = 0u; round < 12u; ++round) {
+        LnvMediaVideoDecoder *dec;
+        LnvAllocStats before, after;
+        LnvThread *th[2] = {NULL, NULL};
+        Late_ l;
+        uint32_t n, told;
+        memset(&l, 0, sizeof(l));
+        lnv_tracking_allocator_stats(&m.tracker, &before);
+        fk_begin_(FK_MS(150));
+        g_fk_.keep_callback = true;
+        dec = fk_decoder_(&m);
+        LNV_REQUIRE(dec != NULL);
+        LNV_CHECK(g_fk_.callback != NULL);
+        LNV_REQUIRE(g_fk_.callback != NULL);
+        LNV_REQUIRE(SUCCEEDED(create_sample(&l.sample)));
+        LNV_CHECK(fk_next_is_(&m, dec, 0u));
+        fk_lose_(0u, 1u);
+        LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[11], LNV_MEDIA_SEEK_EXACT, NULL));
+        LNV_CHECK(fk_get_(&g_fk_.opened) >= 2u);
+        l.cb = g_fk_.callback;
+        for (n = 0u; n < 2u; ++n) {
+            IMFSourceReaderCallback_AddRef(l.cb);
+            LNV_CHECK_OK(lnv_thread_create(NULL, fk_late_thread_, &l, "late", &th[n]));
+        }
+        for (n = 11u; n <= FK_PICTURES; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
+        LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[18], LNV_MEDIA_SEEK_EXACT, NULL));
+        LNV_CHECK(fk_next_is_(&m, dec, 18u));
+        if ((round & 1u) != 0u) { /* and the one that is in use when the decoder goes */
+            fk_lose_(0u, UINT32_MAX);
+            LNV_CHECK_EQ_INT(lnv_media_video_decoder_seek(dec, m.pts[2], LNV_MEDIA_SEEK_EXACT, NULL), LNV_ERR_IO);
+        }
+        lnv_media_video_decoder_destroy(dec);
+        fk_end_();
+        told = fk_get_(&l.told);
+        for (n = 0u; n < 5000u && fk_get_(&l.told) - told < 200u; ++n) lnv_sleep_ns(FK_MS(1));
+        LNV_CHECK(fk_get_(&l.told) - told >= 200u);
+        fk_set_(&l.stop, 1u);
+        for (n = 0u; n < 2u; ++n) lnv_thread_join(th[n]);
+        LNV_CHECK_EQ_U64(IMFSample_Release(l.sample), 0u); /* nobody keeps it */
+        lnv_tracking_allocator_stats(&m.tracker, &after);
+        LNV_CHECK_EQ_U64(after.live_count, before.live_count);
+    }
+    film_close_(&m);
+    (void)FreeLibrary(plat);
+}
+
+/* ==== Slow is not lost ======================================================================= */
+
+typedef struct Slow_ {
+    const uint8_t *data;
+    size_t         size, pos;
+    LnvAtomicU32   sleep_ms;  /* the next read takes so long */
+    LnvAtomicU32   slept;
+} Slow_;
+
+static int64_t fk_slow_read_(void *user, void *out_buf, size_t bytes)
+{
+    Slow_ *s = (Slow_ *)user;
+    const uint32_t ms = lnv_atomic_exchange_u32(&s->sleep_ms, 0u, LNV_ORDER_ACQ_REL);
+    if (ms > 0u) {
+        lnv_sleep_ns(FK_MS(ms));
+        (void)lnv_atomic_fetch_add_u32(&s->slept, 1u, LNV_ORDER_ACQ_REL);
+    }
+    if (bytes > s->size - s->pos) bytes = s->size - s->pos;
+    memcpy(out_buf, s->data + s->pos, bytes);
+    s->pos += bytes;
+    return (int64_t)bytes;
+}
+
+static int64_t fk_slow_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    Slow_ *s = (Slow_ *)user;
+    const int64_t to = offset + (origin == LNV_MEDIA_SEEK_CUR ? (int64_t)s->pos : origin == LNV_MEDIA_SEEK_END ? (int64_t)s->size : 0);
+    if (to < 0 || to > (int64_t)s->size) return -1;
+    s->pos = (size_t)to;
+    return to;
+}
+
+static int64_t fk_slow_size_(void *user) { return (int64_t)((Slow_ *)user)->size; }
+
+/* A disk or a network that takes longer than the limit: the reader is not given up for that. */
+static void test_media_video_win_mf_slow_file(void)
+{
+    static Film_ m;
+    static Slow_ s;
+    LnvMediaReader mr;
+    LnvMediaSource *mem;
+    LnvMediaVideoDecoder *dec;
+    int64_t t;
+    uint32_t n;
+    LNV_REQUIRE(film_open_(&m));
+    memset(&s, 0, sizeof(s));
+    memset(&mr, 0, sizeof(mr));
+    s.data = m.data;
+    s.size = m.size;
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = fk_slow_read_;
+    mr.seek = fk_slow_seek_;
+    mr.total_size = fk_slow_size_;
+    mr.user = &s;
+    mem = m.src;
+    m.src = NULL;
+    LNV_CHECK_OK(lnv_media_source_open_reader(m.ctx, &mr, NULL, &m.src));
+    LNV_REQUIRE(m.src != NULL);
+    fk_begin_(FK_MS(400));
+    dec = fk_decoder_(&m);
+    LNV_REQUIRE(dec != NULL);
+    LNV_CHECK(fk_next_is_(&m, dec, 0u));
+    for (n = 0u; n < 2u; ++n) {
+        fk_set_(&s.sleep_ms, 1200u);
+        t = lnv_time_now_ns();
+        LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[n == 0u ? 25u : 3u], LNV_MEDIA_SEEK_EXACT, NULL));
+        LNV_CHECK(fk_next_is_(&m, dec, n == 0u ? 25u : 3u));
+        LNV_CHECK_EQ_U64(fk_get_(&s.slept), n + 1u);
+        LNV_CHECK(fk_ms_since_(t) >= 1100.0);
+        LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 1u);
+    }
+    lnv_media_video_decoder_destroy(dec);
+    fk_end_();
+    lnv_media_source_destroy(m.src);
+    m.src = mem;
+    film_close_(&m);
+}
+
+/* ==== Pictures in the memory of the GPU ====================================================== */
+
+/* A new reader takes the same device. The pictures of the old one stay what they are, and in the end nothing holds the device. */
+static void test_media_video_win_mf_lost_request_d3d11(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static Film_ m;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *gpu = NULL;
+    LnvMediaVideoDecoderDesc d = lnv_media_video_decoder_desc_default();
+    const char *hw = getenv("LNV_TEST_D3D11_HARDWARE");
+    ULONG refs = 0u;
+    uint32_t round;
+    LNV_REQUIRE(film_open_(&m));
+    dd.backend = LNV_GPU_BACKEND_D3D11;
+    if (hw == NULL || hw[0] == '\0' || strcmp(hw, "0") == 0) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+    LNV_REQUIRE(lnv_gpu_device_create(m.ctx, &dd, &gpu) == LNV_OK);
+    d.prefer_hardware = true;
+    d.gpu = gpu;
+    for (round = 0u; round < 4u; ++round) {
+        LnvMediaVideoDecoder *dec = NULL;
+        LnvMediaVideoDecodeInfo di;
+        LnvMediaVideoFrame *f[8];
+        LnvMediaVideoFrameInfo fi;
+        ID3D11Device *dev = lnv_gpu_d3d11_device(gpu);
+        ULONG now;
+        uint32_t n;
+        memset(f, 0, sizeof(f));
+        fk_begin_(FK_MS(500));
+        LNV_REQUIRE(lnv_media_video_decoder_create(m.src, &d, &dec) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_video_decoder_info(dec, &di));
+        if (round == 0u) printf("  detail='%s' hw=%d\n", di.detail, di.hardware_active ? 1 : 0);
+        LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[11], LNV_MEDIA_SEEK_EXACT, NULL));
+        for (n = 0u; n < 8u; ++n) {
+            if (n == 4u) fk_lose_(0u, 1u);
+            LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f[n]));
+            LNV_CHECK(f[n] != NULL);
+            if (f[n] == NULL) continue;
+            LNV_CHECK_OK(lnv_media_video_frame_info(f[n], &fi));
+            LNV_CHECK_EQ_INT(fi.pts_ns, m.pts[11u + n]);
+            if (!fi.is_gpu_backed) LNV_CHECK_EQ_U64(fk_number_(f[n]), 11u + n);
+        }
+        LNV_CHECK_EQ_U64(fk_get_(&g_fk_.lose), 0u);
+        LNV_CHECK(fk_get_(&g_fk_.opened) >= 2u);
+        lnv_media_video_decoder_destroy(dec);
+        fk_end_();
+        for (n = 0u; n < 8u; ++n) lnv_media_video_frame_release(f[n]);
+        (void)lnv_gpu_wait_idle(gpu);
+        ID3D11Device_AddRef(dev);
+        now = ID3D11Device_Release(dev);
+        if (round == 1u) refs = now; /* the first one may leave something that is kept for the next */
+        if (round > 1u) LNV_CHECK_EQ_U64(now, refs);
+    }
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
+/* ==== The real one =========================================================================== */
+
+typedef struct Apartment_ {
+    Film_ *m;
+    bool   sta, ok;
+} Apartment_;
+
+static void fk_apartment_thread_(void *user)
+{
+    Apartment_ *a = (Apartment_ *)user;
+    LnvMediaVideoDecoder *dec;
+    uint32_t n;
+    bool ok = !a->sta || SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
+    dec = fk_decoder_(a->m);
+    if (dec != NULL) {
+        for (n = 0u; n < 5u; ++n) ok = fk_next_is_(a->m, dec, n) && ok;
+        for (n = 0u; n < 20u; ++n) {
+            const uint32_t to = n * 7u % FK_PICTURES;
+            ok = lnv_media_video_decoder_seek(dec, a->m->pts[to], LNV_MEDIA_SEEK_EXACT, NULL) == LNV_OK && ok;
+            ok = fk_next_is_(a->m, dec, to) && ok;
+        }
+        lnv_media_video_decoder_destroy(dec);
+    } else {
+        ok = false;
+    }
+    if (a->sta) CoUninitialize();
+    a->ok = ok;
+}
+
+/* On threads of either kind of COM: the answers come from others, and nothing here handles messages meanwhile. */
+static void test_media_video_win_mf_apartments(void)
+{
+    static Film_ m;
+    uint32_t i;
+    LNV_REQUIRE(film_open_(&m));
+    for (i = 0u; i < 2u; ++i) {
+        Apartment_ a = {NULL, false, false};
+        LnvThread *th = NULL;
+        a.m = &m;
+        a.sta = i == 0u;
+        LNV_CHECK_OK(lnv_thread_create(NULL, fk_apartment_thread_, &a, "apartment", &th));
+        lnv_thread_join(th);
+        LNV_CHECK(a.ok);
+    }
+    film_close_(&m);
+}
+
+LNV_TEST_SUITE(media_video_mf) = {
+    {"media.video.win_mf_lost_request", test_media_video_win_mf_lost_request},
+    {"media.video.win_mf_no_answer_at_all", test_media_video_win_mf_no_answer_at_all},
+    {"media.video.win_mf_refused_jump", test_media_video_win_mf_refused_jump},
+    {"media.video.win_mf_give_up", test_media_video_win_mf_give_up},
+    {"media.video.win_mf_player", test_media_video_win_mf_player},
+    {"media.video.win_mf_failures", test_media_video_win_mf_failures},
+    {"media.video.win_mf_late_answers", test_media_video_win_mf_late_answers},
+    {"media.video.win_mf_slow_file", test_media_video_win_mf_slow_file},
+    {"media.video.win_mf_lost_request_d3d11", test_media_video_win_mf_lost_request_d3d11},
+    {"media.video.win_mf_apartments", test_media_video_win_mf_apartments},
+};
+LNV_TEST_SUITE_COUNT(media_video_mf);

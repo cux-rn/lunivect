@@ -14,32 +14,7 @@
 
 #if defined(LNV_MEDIA_HAS_PLATFORM) && defined(_WIN32)
 
-#include "lunivect/gpu_d3d11.h"
-
-#ifndef WIN32_LEAN_AND_MEAN
-#  define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef COBJMACROS
-#  define COBJMACROS
-#endif
-#include <windows.h>
-#include <objbase.h>
-#include <d3d11_1.h>
-#if defined(__clang__)
-#  pragma clang diagnostic push
-#  pragma clang diagnostic ignored "-Weverything"
-#elif defined(_MSC_VER)
-#  pragma warning(push, 0)
-#endif
-#include <mfapi.h>
-#include <mfidl.h>
-#include <mfreadwrite.h>
-#include <mferror.h>
-#if defined(__clang__)
-#  pragma clang diagnostic pop
-#elif defined(_MSC_VER)
-#  pragma warning(pop)
-#endif
+#include "media_mf_internal.h"
 
 /* Local GUID constants (zero static linkage to mfuuid.lib / mfplat.lib). */
 static const GUID K_MF_MT_MAJOR_TYPE       = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
@@ -81,17 +56,6 @@ static const GUID K_D3D11_DEC_VP9_P2       = { 0xa4c749ef, 0x6ecf, 0x48aa, { 0x8
 static const GUID K_D3D11_DEC_AV1_P0       = { 0xb8be4ccb, 0xcf53, 0x46ba, { 0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a } };
 #endif
 
-typedef HRESULT (WINAPI *PFN_V_MFStartup_)(ULONG, DWORD);
-typedef HRESULT (WINAPI *PFN_V_MFShutdown_)(void);
-typedef HRESULT (WINAPI *PFN_V_MFCreateAttributes_)(IMFAttributes **, UINT32);
-typedef HRESULT (WINAPI *PFN_V_MFCreateMediaType_)(IMFMediaType **);
-typedef HRESULT (WINAPI *PFN_V_MFCreateAsyncResult_)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **);
-typedef HRESULT (WINAPI *PFN_V_MFInvokeCallback_)(IMFAsyncResult *);
-typedef HRESULT (WINAPI *PFN_V_MFCreateDXGIDeviceManager_)(UINT *, IMFDXGIDeviceManager **);
-typedef HRESULT (WINAPI *PFN_V_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *,
-                                           const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
-typedef HRESULT (WINAPI *PFN_V_MFCreateSourceReaderFromByteStream_)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
-
 typedef struct WinVComScope_ {
     bool need_uninit;
 } WinVComScope_;
@@ -119,20 +83,14 @@ static void win_vcom_leave_(WinVComScope_ *s)
     }
 }
 
-typedef struct WinMfVidRt_ {
-    HMODULE                                   h_mfplat;
-    HMODULE                                   h_mfreadwrite;
-    PFN_V_MFStartup_                          p_MFStartup;
-    PFN_V_MFShutdown_                         p_MFShutdown;
-    PFN_V_MFCreateAttributes_                 p_MFCreateAttributes;
-    PFN_V_MFCreateMediaType_                  p_MFCreateMediaType;
-    PFN_V_MFCreateAsyncResult_                p_MFCreateAsyncResult;
-    PFN_V_MFInvokeCallback_                   p_MFInvokeCallback;
-    PFN_V_MFCreateDXGIDeviceManager_          p_MFCreateDXGIDeviceManager;
-    PFN_V_MFTEnumEx_                          p_MFTEnumEx;
-    PFN_V_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
-    bool                                      started;
-} WinMfVidRt_;
+static void (*win_mfv_patch_)(WinMfVidRt_ *rt, void *user);
+static void *win_mfv_patch_user_;
+
+void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *user), void *user)
+{
+    win_mfv_patch_ = patch;
+    win_mfv_patch_user_ = user;
+}
 
 static bool win_mfv_open_(WinMfVidRt_ *rt)
 {
@@ -1231,6 +1189,7 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
         lnv_free(dec->alloc, im, sizeof(*im), LNV_ALIGNOF(WinMfVidImpl_));
         return lnv_context_fail(dec->ctx, LNV_ERR_UNSUPPORTED, "media/mf: Media Foundation unavailable");
     }
+    if (win_mfv_patch_ != NULL) win_mfv_patch_(&im->rt, win_mfv_patch_user_);
 
     hr = win_mf_open_reader_(im, dec, try_dxva);
     if (FAILED(hr) && try_dxva && desc->allow_software_fallback) {
