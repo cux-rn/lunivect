@@ -122,26 +122,41 @@ static const LnvlSchemaWidget *find_schema_widget_(const LnvlSchemaTable *sc, co
     return NULL;
 }
 
+/* What the widget has itself or from its base classes. */
+static const LnvlSchemaProp *find_schema_prop_in_chain_(const LnvlSchemaTable *sc, const LnvlSchemaWidget *w, const char *name, size_t len)
+{
+    int32_t cur = (int32_t)(w - sc->widgets);
+    uint32_t guard = 0u, i;
+    while (cur >= 0 && (uint32_t)cur < sc->widget_count && guard++ < 32u) {
+        const LnvlSchemaWidget *cw = &sc->widgets[cur];
+        for (i = 0u; i < cw->own_prop_count; i++) {
+            const LnvlSchemaProp *p = &sc->props[cw->own_prop_start + i];
+            if (strlen(p->name) == len && memcmp(p->name, name, len) == 0) {
+                return p;
+            }
+        }
+        cur = cw->base_idx;
+    }
+    return NULL;
+}
+
+/* One of the application that every widget can have, for those below it (RFC-0043 §9.5). */
+static const LnvlSchemaProp *find_schema_prop_for_all_(const LnvlSchemaTable *sc, const char *name, size_t len)
+{
+    const LnvlSchemaProp *p = lnvl_schema_find_prop_any(sc, name, len);
+    return p != NULL && lnvl_schema_prop_is_for_all(sc, p) ? p : NULL;
+}
+
 static const LnvlSchemaProp *find_schema_prop_for_widget_(const LnvlSchemaTable *sc,
                                                           const LnvlSchemaWidget *w,
                                                           const char *name, size_t len)
 {
     uint32_t i;
     if (sc == NULL || name == NULL || len == 0u) return NULL;
-    /* Check widget inheritance chain first. */
     if (w != NULL) {
-        int32_t cur = (int32_t)(w - sc->widgets);
-        uint32_t guard = 0u;
-        while (cur >= 0 && (uint32_t)cur < sc->widget_count && guard++ < 32u) {
-            const LnvlSchemaWidget *cw = &sc->widgets[cur];
-            for (i = 0u; i < cw->own_prop_count; i++) {
-                const LnvlSchemaProp *p = &sc->props[cw->own_prop_start + i];
-                if (strlen(p->name) == len && memcmp(p->name, name, len) == 0) {
-                    return p;
-                }
-            }
-            cur = cw->base_idx;
-        }
+        const LnvlSchemaProp *p = find_schema_prop_in_chain_(sc, w, name, len);
+        if (p == NULL) p = find_schema_prop_for_all_(sc, name, len);
+        if (p != NULL) return p;
     }
     /* Attached properties (e.g. Grid.row) or fallback global prop lookup. */
     for (i = 0u; i < sc->prop_count; i++) {
@@ -1131,6 +1146,15 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id
                     }
                 }
                 cur = cw->base_idx;
+            }
+            /* Two widgets can have declared the same one: it is there once. */
+            for (i = 0u; i < sc->prop_count && r == LNV_OK; i++) {
+                const LnvlSchemaProp *p = &sc->props[i];
+                const size_t n = strlen(p->name);
+                if (lnvl_schema_prop_is_for_all(sc, p) && (p->flags & LNVL_PROP_FLAG_C_ONLY) == 0u && ascii_starts_with_ci_(p->name, pref, pref_len) &&
+                    find_schema_prop_for_all_(sc, p->name, n) == p && find_schema_prop_in_chain_(sc, w, p->name, n) == NULL) {
+                    r = append_comp_item_(&b, &emitted, p->name, 10, lnvl_vtype_name(p->value_type), NULL);
+                }
             }
         }
         /* Attached properties */

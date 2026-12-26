@@ -566,6 +566,10 @@ int32_t sema_find_prop_for_widget_(const LnvlSchemaTable *sc, int32_t widx, cons
         }
         cur = w->base_idx;
     }
+    if (widx >= 0) {
+        const LnvlSchemaProp *p = lnvl_schema_find_prop_any(sc, name, len);
+        if (p != NULL && lnvl_schema_prop_is_for_all(sc, p)) return (int32_t)(p - sc->props);
+    }
     return -1;
 }
 

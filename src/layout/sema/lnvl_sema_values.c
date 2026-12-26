@@ -122,13 +122,15 @@ const char *sema_suggest_prop_(const LnvlSchemaTable *sc, int32_t widx, const ch
         }
         cur = w->base_idx;
     }
-    /* Also check attached properties when key contains '.' */
-    if (memchr(name, '.', len) != NULL) {
+    {
+        /* Those that every widget can have; attached ones when the key contains '.' */
+        const bool dotted = memchr(name, '.', len) != NULL;
         uint32_t i;
         for (i = 0u; i < sc->prop_count; i++) {
             const LnvlSchemaProp *p = &sc->props[i];
             uint32_t d;
-            if ((p->flags & (LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_C_ONLY)) != LNVL_PROP_FLAG_ATTACHED) continue;
+            if ((p->flags & LNVL_PROP_FLAG_C_ONLY) != 0u) continue;
+            if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u ? !dotted : !lnvl_schema_prop_is_for_all(sc, p)) continue;
             d = sema_edit_distance_(name, len, p->name, strlen(p->name));
             if (d < best_d) { best_d = d; best = p->name; }
         }

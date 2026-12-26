@@ -1252,6 +1252,45 @@ static void test_lw_int32_limits_and_names(void)
     lw_close(&f);
 }
 
+/* An inherited property is set where it is wanted for all below. */
+static void test_lw_inherited(void)
+{
+    static const char *const right[] = {
+        "{ Column; lineBrush = \"#102030\"; { Row; { HexView; id = \"hex\"; }; }; }",
+        "{ Column; style = { lineBrush = \"#102030\"; }; { Row; { HexView; id = \"hex\"; }; }; }",
+    };
+    LnvValue want;
+    LwUi_ f;
+    LnvLayoutSchema *schema;
+    char diags[256], text[256];
+    size_t i;
+    if (!lw_open(&f, LW_ALL)) return;
+    (void)lw_hex_view(f.ui);
+    schema = lw_schema(&f);
+    memset(&want, 0, sizeof(want));
+    want.type = LNV_VALUE_BRUSH;
+    want.u.brush = lnv_paint_solid(lnv_color8(0x10, 0x20, 0x30, 0xFF));
+    for (i = 0u; i < LNV_ARRAY_COUNT(right); ++i) {
+        LnvLayoutInstance *inst;
+        LnvLayoutDoc *doc;
+        LnvValue v;
+        snprintf(text, sizeof(text), "--! lnvl 1\n%s\n", right[i]);
+        doc = lw_load(&f, text, schema, LNV_OK, diags, sizeof(diags));
+        if (doc == NULL) continue;
+        inst = lw_show(&f, doc, NULL);
+        lw_step(&f);
+        v = lw_get(f.ui, lnv_ui_find(f.ui, lnv_ui_root(f.ui), "hex"), "lineBrush");
+        LNV_CHECK(lw_value_eq(&v, &want));
+        LNV_CHECK(f.warnings[0] == '\0');
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+    }
+    LNV_CHECK(lw_load(&f, "--! lnvl 1\n{ Column; bytesPerRow = 4; }\n", schema, LNV_ERR_PARSE, diags, sizeof(diags)) == NULL);
+    LNV_CHECK(lw_load(&f, "--! lnvl 1\n{ Column; lineBrush = \"#102030\"; }\n", NULL, LNV_ERR_PARSE, diags, sizeof(diags)) == NULL);
+    lnv_layout_schema_release(schema);
+    lw_close(&f);
+}
+
 /* An event that the checker knows, but the UI does not. */
 static void test_lw_event_not_registered(void)
 {
@@ -1523,6 +1562,7 @@ LNV_TEST_SUITE(layout_widgets) = {
     {"layout.runtime.widgets.too_many", test_lw_too_many},
     {"layout.runtime.widgets.not_registered", test_lw_not_registered},
     {"layout.runtime.widgets.int32_limits_and_names", test_lw_int32_limits_and_names},
+    {"layout.runtime.widgets.inherited", test_lw_inherited},
     {"layout.runtime.widgets.event_not_registered", test_lw_event_not_registered},
     {"layout.runtime.widgets.out_of_memory", test_lw_out_of_memory},
     {"layout.runtime.widgets.threads", test_lw_threads},

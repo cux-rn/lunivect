@@ -81,7 +81,9 @@ static void wt_check(const LnvlSchemaTable *s, const char *text, char *out, size
     LNV_CHECK_OK(lnvl_parse(al, text, strlen(text), LNVL_PARSE_DEFAULT, &cst));
     (void)lnvl_sema_analyze(al, cst, &so, &doc, &diags);
     for (i = 0u; diags != NULL && i < diags->count && at < cap; ++i) {
-        const int n = snprintf(out + at, cap - at, "%s %s\n", diags->items[i].code, diags->items[i].message);
+        const LnvlSemaDiag *d = &diags->items[i];
+        const bool fix = strncmp(d->hint, "did you", 7u) == 0;
+        const int n = snprintf(out + at, cap - at, "%s %s%s%s%s\n", d->code, d->message, fix ? " (" : "", fix ? d->hint : "", fix ? ")" : "");
         if (n > 0) at += (size_t)n;
     }
     lnvl_sema_diag_list_destroy(diags);
@@ -333,6 +335,54 @@ static void test_wj_metagen_form(void)
     wt_close(&t);
 }
 
+/* A property that is inherited can be on any widget, for those below it. The built-in ones stay as they were. */
+static void test_wj_inherited(void)
+{
+    static const char json[] = WT_FILE(
+        "{ \"name\": \"Meter\", \"base\": \"Node\", \"content\": \"none\", \"properties\": [ { \"name\": \"density\", \"type\": \"Int32\", \"min\": 0, \"max\": 9, "
+        "\"inherits\": true }, { \"name\": \"level\", \"type\": \"Int32\" }, { \"name\": \"gauge\", \"type\": \"NodeRef\", \"inherits\": true }, "
+        "{ \"name\": \"at\", \"type\": \"Int32\", \"attached\": true, \"inherits\": true }, { \"name\": \"old\", \"type\": \"Bool\", \"inherits\": true, "
+        "\"deprecated\": true } ] }");
+    static const char again[] = "{ \"name\": \"Own\", \"base\": \"Node\", \"content\": \"none\", \"properties\": [ { \"name\": \"fontSize\", \"type\": \"Float\", "
+                                "\"inherits\": true } ] }";
+    static const struct {
+        const char *text, *want;
+    } cases[] = {
+        {"{ Column; density = 2; { Meter; }; }", ""},
+        {"{ Column; style = { density = 2; }; { Meter; }; }", ""},
+        {"{ StyleSheet; rules = { Column = { density = 2; }; [\".x\"] = { density = 2; }; }; }", ""},
+        {"{ Library; { Component; name = \"C\"; { Column; { Meter; }; }; }; { Component; name = \"D\"; { C; density = 2; }; }; }", ""},
+        {"{ Column; density = bind \"n\"; { Meter; }; }", ""},
+        {"{ Column; density = 10; }", "LNVL3004 Int32 value out of allowed range\n"},
+        {"{ Column; densty = 2; }", "LNVL3002 'Column' has no property 'densty' (did you mean 'density'?)\n"},
+        {"{ Column; level = 2; }", "LNVL3002 'Column' has no property 'level'\n"},
+        {"{ Column; [\"Meter.at\"] = 2; }", ""},
+        {"{ Column; gauge = nil; }", "LNVL3002 property 'gauge' of 'Meter' can only be set in C"},
+        {"{ Column; old = true; }", "LNVL6006 property 'old' is deprecated\n"},
+        {"{ MenuSeparator; fontSize = 12; }", "LNVL3002 'MenuSeparator' has no property 'fontSize'\n"},
+    };
+    WjT_ t;
+    char out[512], text[256];
+    size_t i;
+    wt_open(&t);
+    wt_check(&t.s.table, "--! lnvl 1\n{ Column; density = 2; }\n", out, sizeof(out));
+    LNV_CHECK(strncmp(out, "LNVL3002 ", 9u) == 0);
+    wt_good(&t, "w.json", json);
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); ++i) {
+        snprintf(text, sizeof(text), "--! lnvl 1\n%s\n", cases[i].text);
+        wt_check(&t.s.table, text, out, sizeof(out));
+        if (strncmp(out, cases[i].want, strlen(cases[i].want)) != 0 || (cases[i].want[0] == '\0' && out[0] != '\0')) {
+            printf("%s\n%s", text, out);
+            LNV_CHECK(false);
+        }
+    }
+    /* Once the application has declared one with the name of a built-in one, it is a property of the application. */
+    wt_good(&t, "own.json", again);
+    wt_check(&t.s.table, "--! lnvl 1\n{ MenuSeparator; fontSize = 12; }\n", out, sizeof(out));
+    LNV_CHECK(strcmp(out, "") == 0);
+    wt_close(&t);
+}
+
 /* Several files: a base class in one that was given before. The order of the files counts for the hash, and for nothing else. */
 static void test_wj_several_files(void)
 {
@@ -499,7 +549,7 @@ static void test_wj_limits(void)
     wt_good(&t, "w", b.data);
     lnv_strbuf_destroy(&b);
     wt_check(&t.s.table, "--! lnvl 1\n{ W4095; width = 5; widht = 5; }\n", out, sizeof(out)); /* what the first has from Node */
-    LNV_CHECK(strcmp(out, "LNVL3002 'W4095' has no property 'widht'\n") == 0);
+    LNV_CHECK(strcmp(out, "LNVL3002 'W4095' has no property 'widht' (did you mean 'width'?)\n") == 0);
     LNV_CHECK_EQ_INT(wt_add(&t, "w", "{ \"name\": \"One\", \"content\": \"none\" }"), LNV_ERR_LIMIT_EXCEEDED);
     LNV_CHECK(strcmp(t.why, "w:1: more than 4096 widgets") == 0);
     wt_close(&t);
@@ -705,6 +755,7 @@ LNV_TEST_SUITE(layout_widgets_json) = {
     {"layout.sema.widgets_json.errors", test_wj_errors},
     {"layout.sema.widgets_json.empty", test_wj_empty},
     {"layout.sema.widgets_json.metagen_form", test_wj_metagen_form},
+    {"layout.sema.widgets_json.inherited", test_wj_inherited},
     {"layout.sema.widgets_json.several_files", test_wj_several_files},
     {"layout.sema.widgets_json.round_trip", test_wj_round_trip},
     {"layout.sema.widgets_json.limits", test_wj_limits},

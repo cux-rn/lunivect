@@ -1331,8 +1331,20 @@ static const char k_ws_hex_[] =
     "{ \"format\": 1, \"widgets\": [ { \"name\": \"HexView\", \"base\": \"ScrollArea\", \"content\": \"none\", \"focusable\": true,\n"
     "  \"properties\": [ { \"name\": \"bytesPerRow\", \"type\": \"Int32\", \"min\": 1, \"max\": 64 },\n"
     "    { \"name\": \"radix\", \"type\": \"Enum\", \"values\": [ \"hex\", \"octal\" ] },\n"
-    "    { \"name\": \"ruler\", \"type\": \"NodeRef\" }, { \"name\": \"column\", \"type\": \"Int32\", \"attached\": true } ],\n"
-    "  \"events\": [ { \"name\": \"onHexEdit\", \"routing\": \"bubble\" } ] } ] }\n";
+    "    { \"name\": \"ruler\", \"type\": \"NodeRef\" }, { \"name\": \"column\", \"type\": \"Int32\", \"attached\": true },\n"
+    "    { \"name\": \"shade\", \"type\": \"Enum\", \"values\": [ \"thin\", \"thick\" ], \"inherits\": true },\n"
+    "    { \"name\": \"shadow\", \"type\": \"NodeRef\", \"inherits\": true } ],\n"
+    "  \"events\": [ { \"name\": \"onHexEdit\", \"routing\": \"bubble\" } ] },\n"
+    "  { \"name\": \"Second\", \"base\": \"Node\", \"content\": \"none\", \"properties\": [\n"
+    "    { \"name\": \"shade\", \"type\": \"Enum\", \"values\": [ \"thin\", \"thick\" ], \"inherits\": true } ] } ] }\n";
+
+/* How often `item` is in the list. */
+static uint32_t ws_count_(const char *list, const char *item)
+{
+    uint32_t n = 0u;
+    for (; (list = strstr(list, item)) != NULL; list += strlen(item)) n++;
+    return n;
+}
 
 /* The editor knows them everywhere: errors, completion and hover. */
 static void test_widgets_of_the_application(void)
@@ -1376,6 +1388,24 @@ static void test_widgets_of_the_application(void)
     LNV_CHECK(strstr(a, "HexView.bytesPerRow: Int32") != NULL && strstr(a, "`[1, 64]`") != NULL && strstr(a, "only be set") == NULL);
     a = ws_ask_(&w, "hover", 33u);
     LNV_CHECK(strstr(a, "HexView.ruler") != NULL && strstr(a, "Can only be set in C.") != NULL);
+    /* One that is inherited is a property of all widgets, and is there once. */
+    a = ws_text_(&w, "--! lnvl 1\n{ Column; shade = \"thin\"; { HexView; }; }\n");
+    LNV_CHECK(strstr(a, "\"diagnostics\":[]") != NULL);
+    a = ws_ask_(&w, "hover", 12u);
+    LNV_CHECK(strstr(a, ".shade: Enum") != NULL && strstr(a, "`thin`, `thick`") != NULL);
+    (void)ws_text_(&w, "--! lnvl 1\n{ Column; shade = \"t\"; }\n");
+    a = ws_ask_(&w, "completion", 20u);
+    LNV_CHECK(strstr(a, "\"thin\"") != NULL && strstr(a, "\"thick\"") != NULL);
+    (void)ws_text_(&w, "--! lnvl 1\n{ Column; ; }\n");
+    a = ws_ask_(&w, "completion", 10u);
+    LNV_CHECK_EQ_U64(ws_count_(a, "\"label\":\"shade\""), 1u);
+    LNV_CHECK(strstr(a, "\"bytesPerRow\"") == NULL && strstr(a, "\"shadow\"") == NULL);
+    (void)ws_text_(&w, "--! lnvl 1\n{ HexView; ; }\n");
+    LNV_CHECK_EQ_U64(ws_count_(ws_ask_(&w, "completion", 11u), "\"label\":\"shade\""), 1u);
+    (void)ws_text_(&w, "--! lnvl 1\n{ Second; ; }\n");
+    LNV_CHECK_EQ_U64(ws_count_(ws_ask_(&w, "completion", 10u), "\"label\":\"shade\""), 1u);
+    (void)ws_text_(&w, "--! lnvl 1\n{ NoSuch; ; }\n");
+    LNV_CHECK_EQ_U64(ws_count_(ws_ask_(&w, "completion", 10u), "\"label\":\"shade\""), 0u);
     ws_close_(&w);
 }
 

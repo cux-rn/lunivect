@@ -249,6 +249,12 @@ uint32_t lnvl_schema_first_app_widget(const LnvlSchemaTable *sc)
     return n < sc->widget_count ? n : sc->widget_count;
 }
 
+bool lnvl_schema_prop_is_for_all(const LnvlSchemaTable *sc, const LnvlSchemaProp *p)
+{
+    return p->owner_widget_idx >= lnvl_schema_first_app_widget(sc) &&
+           (p->flags & (LNVL_PROP_FLAG_INHERITS | LNVL_PROP_FLAG_ATTACHED)) == LNVL_PROP_FLAG_INHERITS;
+}
+
 const LnvlSchemaProp *lnvl_schema_find_prop_any(const LnvlSchemaTable *sc, const char *name, size_t len)
 {
     const uint32_t builtin = lnvl_builtin_schema()->prop_count;

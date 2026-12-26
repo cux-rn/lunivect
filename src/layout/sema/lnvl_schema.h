@@ -206,6 +206,10 @@ void lnvl_app_schema_rewind(LnvlAppSchema *s, LnvlAppSchemaMark mark);
 /* The first widget in `sc` that is not built in; == widget_count: all are. */
 uint32_t lnvl_schema_first_app_widget(const LnvlSchemaTable *sc);
 
+/* A property of the application that every widget can have: it is inherited, so it is set where it is wanted for all below, as in
+ * C (RFC-0043 §9.5). Those of the built-in widgets are not: the table is for them what it has been. */
+bool lnvl_schema_prop_is_for_all(const LnvlSchemaTable *sc, const LnvlSchemaProp *p);
+
 /* A property by its name alone, whichever widget has it: those of the application first. The UI lets a widget of the application
  * have a property that is named like one of a built-in widget but of another type, as long as that widget is not registered,
  * and then the one of the application is meant. NULL: there is none. */
