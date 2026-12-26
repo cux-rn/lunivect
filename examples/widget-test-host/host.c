@@ -29,7 +29,7 @@ struct Host {
     int64_t now;
     double cpu_ms;
     float wheel_unit;
-    uint32_t mouse_buttons;
+    uint32_t mouse_buttons, mouse_clicks;
     char *clipboard;
     LnvSystemCursor cursor;
     bool text_input;
@@ -290,8 +290,14 @@ static void mouse(Host *h, LnvEventType type, LnvPointerButton button, float x, 
 {
     LnvEvent event;
     memset(&event, 0, sizeof(event));
-    if (type == LNV_EVENT_POINTER_DOWN) h->mouse_buttons = LNV_BUTTON_MASK(button);
-    if (type == LNV_EVENT_POINTER_UP) h->mouse_buttons = 0u;
+    if (type == LNV_EVENT_POINTER_DOWN) {
+        h->mouse_buttons = LNV_BUTTON_MASK(button);
+        h->mouse_clicks = clicks;
+    }
+    if (type == LNV_EVENT_POINTER_UP) {
+        h->mouse_buttons = 0u;
+        clicks = h->mouse_clicks; /* as the systems do it: DOUBLE_CLICK comes when the button goes up */
+    }
     event.u.pointer.pointer_type = LNV_POINTER_MOUSE;
     event.u.pointer.x = x;
     event.u.pointer.y = y;

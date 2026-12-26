@@ -134,6 +134,16 @@ int main(void)
     host_right_click(h, box.x + 5.0f, box.y + 5.0f, 0u);
     host_frame(h, 16u);
     check(g_seen.button == LNV_BUTTON_RIGHT && clicks == 1, "the right button is another one");
+    {
+        static int doubles; /* the handler stays */
+        host_check(h, lnv_node_on(ui, column, LNV_UI_EVENT_DOUBLE_CLICK, 0u, on_click, &doubles, NULL), "onDoubleClick");
+        host_click(h, box.x + 5.0f, box.y + 5.0f, 0u);
+        host_mouse_down(h, box.x + 5.0f, box.y + 5.0f, 2u, 0u);
+        host_mouse_up(h, box.x + 5.0f, box.y + 5.0f);
+        host_frame(h, 16u);
+        check(doubles == 1 && clicks == 3, "a double click is two clicks and a double click");
+        clicks = 1;
+    }
     host_key_at(h, (LnvKey)'&', 30u, 0u);
     host_frame(h, 16u);
     check(g_seen.key == (LnvKey)'&' && g_seen.scancode == 30u, "a key of another keyboard");

@@ -440,7 +440,7 @@ static void lnv_uisem_collect_virtual_(const LnvUi *ui, LnvNode owner_h, LnvUiSe
     uint32_t *buf = stack_ids;
     uint32_t cap = 256u;
     bool heap_buf = false;
-    uint32_t i, write_n;
+    uint32_t i, write_n, got;
 
     if (vcnt == 0u) return;
 
@@ -462,7 +462,9 @@ static void lnv_uisem_collect_virtual_(const LnvUi *ui, LnvNode owner_h, LnvUiSe
             heap_buf = true;
         }
     }
-    (void)lnv_uisem_parts_(ui, lnv_ui_get_node_(ui, owner_h), buf, write_n);
+    got = lnv_uisem_parts_(ui, lnv_ui_get_node_(ui, owner_h), buf, write_n);
+    if (got < vcnt) vcnt = got; /* now it says fewer, and has not written the others */
+    if (write_n > vcnt) write_n = vcnt;
     for (i = 0u; i < write_n; ++i) list->ids[list->total + i] = lnv_semantic_id_virtual(owner_h, buf[i]);
     if (heap_buf) {
         lnv_free(ui->alloc, buf, (size_t)cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
@@ -1828,7 +1830,7 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
         uint32_t *buf = stack_ids;
         uint32_t cap = 64u;
         bool heap_buf = false;
-        uint32_t vcnt, emit_n, i;
+        uint32_t vcnt, emit_n, got, i;
         ui->callback_depth += LNV_UI_ASKING_;
         vcnt = lnv_uisem_parts_(ui, n, NULL, 0u);
         if (vcnt > 0u) {
@@ -1845,7 +1847,8 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
                 }
                 if (!heap_buf) emit_n = cap;
             }
-            (void)lnv_uisem_parts_(ui, n, buf, emit_n);
+            got = lnv_uisem_parts_(ui, n, buf, emit_n);
+            if (emit_n > got) emit_n = got; /* it has not written the others */
             for (i = 0u; i < emit_n; ++i) {
                 memset(&ev, 0, sizeof(ev));
                 ev.kind = LNV_SEM_EVENT_NODE_DESTROYED;

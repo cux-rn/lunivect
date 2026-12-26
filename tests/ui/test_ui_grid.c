@@ -78,6 +78,9 @@ static void test_grid_cell_width(void)
     LNV_CHECK_EQ_U64(lnv_text_cell_width("\xE4\xB8\xAD\xE2\x9D\xA4\xEF\xB8\x8F", 6u), 3u); /* what comes after `len` does not count */
     LNV_CHECK_EQ_U64(lnv_text_cell_width("abc", 2u), 2u);
     LNV_CHECK_EQ_U64(lnv_text_cell_width("a\0b", 3u), 2u);
+    LNV_CHECK_EQ_U64(lnv_text_cell_width("a\xE4\xB8\xAD\0b", SIZE_MAX), 3u); /* up to its end */
+    LNV_CHECK_EQ_U64(lnv_text_cell_width("", SIZE_MAX), 0u);
+    LNV_CHECK_EQ_U64(lnv_text_cell_width(NULL, SIZE_MAX), 0u);
     longest[len++] = 'x';
     while (len + 2u < sizeof(longest)) { /* a letter with 150 accents is one character, however long */
         memcpy(longest + len, "\xCC\x81", 2u);
@@ -450,11 +453,55 @@ static void test_grid_draws(void)
             LNV_REQUIRE(looks[i] != NULL);
             for (k = 0u; k < i; ++k) LNV_CHECK(gd_differ_(looks[i], looks[k], &ink) > 50);
         }
+        one.style = 0xFFFFFFFCu | LNV_GLYPH_BOLD; /* bits that nobody knows yet */
+        whole = gd_picture_(&f, &one, 1u);
+        LNV_REQUIRE(whole != NULL);
+        LNV_CHECK_EQ_INT(gd_differ_(whole, looks[LNV_GLYPH_BOLD], &ink), 0);
+        free(whole);
         for (i = 0u; i < 4u; ++i) free(looks[i]);
     }
     /* wrongly, and nothing at all */
     LNV_CHECK_EQ_U64(lnv_glyph_grid_draw(NULL, NULL, lnv_vec2(0.0f, 0.0f), "a", 1u, pieces[0].color, 0u), 0u);
     LNV_CHECK_EQ_U64(lnv_glyph_grid_draw(g_gd_.grid, NULL, lnv_vec2(0.0f, 0.0f), "a", 1u, pieces[0].color, 0u), 0u);
+    gd_close_(&f);
+}
+
+/* A grid that has been made for one widget and is brought up to date for another one belongs to that: what the first one looks like,
+ * or whether it is still there, does not matter any more. */
+static void test_grid_of_another_widget(void)
+{
+    static const GdPiece_ text = {"another", 0u, 0u, 0u, GD_INK};
+    PkUi f;
+    LnvWidgetSelf first;
+    LnvGlyphGrid *moved = NULL;
+    uint8_t *want, *got;
+    int ink = 0;
+    if (!gd_open_(&f, true, 15.0f)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    memset(&first, 0, sizeof(first));
+    first.ui = f.ui;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &first.node));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, first.node, LNV_PROP_FONT_FAMILY, "LnvFeatures"));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, first.node, LNV_PROP_FONT_SIZE, 15.0f));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), first.node));
+    pk_step(&f);
+    LNV_CHECK_OK(lnv_glyph_grid_update(&first, &moved));
+    lnv_glyph_grid_destroy(g_gd_.grid);
+    g_gd_.grid = moved;
+    lnv_node_invalidate_layout(f.ui, f.node); /* the same font, the same size: the same key */
+    pk_step(&f);
+    lnv_node_destroy(f.ui, first.node);
+    got = gd_picture_(&f, &text, 1u);
+    lnv_glyph_grid_destroy(g_gd_.grid);
+    g_gd_.grid = NULL;
+    lnv_node_invalidate_layout(f.ui, f.node);
+    pk_step(&f);
+    want = gd_picture_(&f, &text, 1u);
+    LNV_REQUIRE(want != NULL && got != NULL);
+    LNV_CHECK_EQ_INT(gd_differ_(want, got, &ink), 0);
+    LNV_CHECK(ink > 100);
+    free(want);
+    free(got);
     gd_close_(&f);
 }
 
@@ -667,6 +714,7 @@ LNV_TEST_SUITE(ui_grid) = {
     {"ui.grid.cells", test_grid_cells},
     {"ui.grid.update", test_grid_update},
     {"ui.grid.draws", test_grid_draws},
+    {"ui.grid.of_another_widget", test_grid_of_another_widget},
     {"ui.grid.begins_anew", test_grid_begins_anew},
     {"ui.grid.keeps", test_grid_keeps},
     {"ui.grid.out_of_memory", test_grid_out_of_memory},

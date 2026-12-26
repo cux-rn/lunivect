@@ -46,6 +46,8 @@ typedef struct LnvUiAreaState_ {
     double to_go[2];                   /* from `base` to the end, if it was there or a motion went there; else NaN */
     double lost[2];                    /* what the area has lost when its edges went to whole pixels */
     double row;                        /* the height of the rows, in whole pixels; 0: the content is not rows */
+    double scale;                      /* the pixels per DIP that `view`, `row` and origin[1] are whole ones of. Until the next arrange the
+                                        * window can have others, and so can the one that is laid out while somebody asks */
     double base_row, base_from;        /* `row` and origin[1] that base[1] is about */
     double said_y, base_said;          /* origin[1] before it went to a whole pixel, and that of base_from */
     uint64_t rows;                     /* how many */
@@ -142,21 +144,25 @@ static bool lnv_uiarea_rows_moved_(double row, double from, double said, const L
 }
 
 /* The rows in view, from what is at the corner of it: io_state->y. */
-static void lnv_uiarea_rows_(const LnvUiAreaState_ *st, double scale, LnvScrollState *io_state)
+static void lnv_uiarea_rows_(const LnvUiAreaState_ *st, LnvScrollState *io_state)
 {
+    const double scale = st->scale;
     const double px = floor(st->row * scale + 0.5), high = floor((double)st->view.h * scale + 0.5);
     const double top = floor((io_state->y - st->origin[1]) * scale + 0.5); /* pixels below the first row */
     double first, end;
+    uint64_t last;
     if (!(st->row > 0.0)) return;
+    last = st->rows > 0u ? st->rows - 1u : 0u;
     first = top > 0.0 ? floor(top / px) : 0.0;
     end = ceil((top + high) / px);
     if (end > (double)st->rows) end = (double)st->rows;
-    if (first > (double)st->rows - 1.0) first = fmax(0.0, (double)st->rows - 1.0); /* none is in view: the nearest */
+    if (first > (double)last) first = (double)last; /* none is in view: the nearest */
     io_state->row_height = st->row;
     io_state->row_count = st->rows;
-    io_state->first_row = (uint64_t)first;
+    io_state->first_row = first < (double)last ? (uint64_t)first : last; /* (double)last can be 2^64 */
     io_state->first_row_y = io_state->view.y + (float)((first * px - top) / scale);
-    if (high > 0.0 && end > first && first * px + px > top) io_state->rows_in_view = (uint32_t)(end - first);
+    /* Not more than there are numbers for parts. */
+    if (high > 0.0 && end > first && first * px + px > top) io_state->rows_in_view = (uint32_t)fmin(end - first, 2147483647.0);
 }
 
 /* ==== Following a pointer ==================================================================== */
@@ -375,7 +381,7 @@ static void lnv_uiarea_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBa
 
 static double lnv_uiarea_x_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st, const LnvUiAreaSpan_ *s, int a)
 {
-    const double scale = lnv_uiarea_scale_(ui, n->self_handle);
+    const double scale = st->scale;
     const LnvVec2 over = lnv_uiscroll_over_(ui, n->self_handle);
     const double corner = s->pos[a] - (double)(a == 0 ? st->insets.left : st->insets.top);
     return floor(corner * scale + 0.5) / scale + (double)(a == 0 ? over.x : over.y);
@@ -746,6 +752,7 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     st->lost[0] = (double)c.area.w - (double)st->area.w + 1e-4;
     st->lost[1] = (double)c.area.h - (double)st->area.h + 1e-4;
     st->row = c.row_height;
+    st->scale = scale;
     st->rows = c.row_count;
     st->origin[0] = c.x;
     st->origin[1] = c.y;
@@ -779,6 +786,7 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
         }
         if (!isnan(at[a]) && !st->goal_follows) st->goal[a] = st->pos[a];
     }
+    if (want_row && !in_layout && st->laid) st->want_row = 0u; /* before the first layout the size can be another one then */
     if (!st->moved && lnv_uiarea_other_rows_(ui, n, st)) { /* or that is told when the content comes to rest */
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
         if (cls != NULL && cls->resolved_cb.semantic_row != NULL) lnv_uisem_notify_structure_(ui, node);
@@ -802,7 +810,7 @@ static LnvScrollState lnv_uiarea_now_(const LnvUi *ui, const LnvUiNode_ *n, cons
         out.min_y = s.min[1];
         out.max_x = s.max[0];
         out.max_y = s.max[1];
-        lnv_uiarea_rows_(st, lnv_uiarea_scale_(ui, n->self_handle), &out);
+        lnv_uiarea_rows_(st, &out);
     }
     return out;
 }

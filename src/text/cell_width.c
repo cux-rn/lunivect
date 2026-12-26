@@ -62,6 +62,7 @@ uint32_t lnv_text_cell_width(const char *text, size_t len)
 {
     uint32_t columns = 0u;
     size_t at = 0u;
+    if (text != NULL && len == SIZE_MAX) len = strlen(text);
     while (text != NULL && at < len) {
         const size_t end = lnv_text_cluster_end_(text, len, at);
         uint32_t before = 0u, first = 1u;
