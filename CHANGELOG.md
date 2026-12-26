@@ -114,6 +114,10 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - A property of the application with `LNV_PROP_INHERITS` can be on any widget, for those below it, as in C.
   - `layoutc check`, `layoutc build` and `lnvl-ls` read them from a file: `--widgets ui/widgets.json`, written by `lnv_layout_schema_write_json`.
   - Programs that call neither do not contain them.
+- A guide on writing widgets of one's own, `docs/guides/07-custom-widgets.md` (`T5-UI-13`, RFC-0043 §12): from one of 60 lines to hex viewers, terminals and timelines, with code that CI compiles.
+  - `examples/custom-widget`: a log of ten million lines with selection, keys, fingers, screen readers and themes, used in a layout. `examples/widget-test-host`: two files to copy into a project that test widgets without a window: input, frames, pictures, leaks.
+  - `docs/api/theme-tokens.md`: every token of the themes, what it is for and its values; generated.
+  - The SDK archive has the examples that the guides point to, the pages of the widgets and the layout language.
 
 - Controls to choose dates, colours and fonts (RFC-0041, `lunivect/ui_pickers.h`, `@stability experimental`). They are in none of the `LNV_WIDGETS_*` groups: a program registers those that it uses, and the others are not linked.
   - `Calendar` and `DateTimePicker` for a day, a time or both, written and typed as in the user's region if the program calls `lnv_app_set_date_language`; a program can mark days of a `Calendar` or switch them off (`lnv_calendar_set_day_flags`) (#494).

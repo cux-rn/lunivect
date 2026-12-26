@@ -128,6 +128,7 @@ int main(void)
 | `focusable` | 不能获得焦点，按键送不到它 |
 | `semantic_role` | 读屏软件不知道它是什么（7.11） |
 | `state_size` | 控件没有自己的状态。填了就有这么多字节，创建时全是 0，在回调里是 `self->state` |
+| `user` | 没有。给别的语言做绑定时放自己的指针，回调里用 `lnv_ui_widget_user` 取 |
 | 回调 | 用基类的。`Control` 没有绘制和事件 |
 
 `init` 可以失败：返回错误，节点就不会建成，这时**自己的** `fini` 不会被调用，`init` 里已经拿到的东西自己放掉。`fini` 里放掉状态里拿着的东西。
@@ -147,7 +148,8 @@ int main(void)
 | 函数 | 平时 | `measure` | `arrange` | `draw`、读屏的回调 |
 |---|---|---|---|---|
 | 读：`lnv_node_get*`、`lnv_scroll_area_state`、`lnv_ui_text_engine`、`lnv_ui_fonts`、`lnv_node_text_style`、`lnv_node_content_scale`、`lnv_ui_time_ns`、`lnv_node_theme_token` | 能 | 能 | 能 | 能 |
-| `lnv_widget_set_timer`、`lnv_widget_cancel_timer` | 能 | 能 | 能 | 能 |
+| `lnv_widget_set_timer`、`lnv_widget_cancel_timer`、`lnv_ui_post` | 能 | 能 | 能 | 能 |
+| `lnv_node_invalidate_render` | 能 | 能 | 能 | 不要：每一帧都要求下一帧，界面停不下来 |
 | `lnv_scroll_area_set_content` | 能 | 否 | 能 | 否 |
 | `lnv_node_semantics_changed`、`lnv_node_semantic_states_changed` | 能 | 否 | 能 | 否 |
 | `lnv_scroll_area_scroll_to`、`_reveal`、`_follow_pointer` | 能 | 否 | 否 | 否 |
@@ -216,7 +218,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 **属性**在 `LnvPropertyDesc` 里声明，于是主题、绑定、动画、`.lnvl` 都能用它。
 
-- `flags`：变了要重新量写 `AFFECTS_MEASURE`，只要重画写 `AFFECTS_RENDER`，读屏的内容会变写 `AFFECTS_SEMANTICS`；要能绑定写 `BINDABLE`，能做动画写 `ANIMATABLE`；子节点继承写 `INHERITS`。
+- `flags`（前面都有 `LNV_PROP_`）：变了要重新量写 `AFFECTS_MEASURE`，只要重画写 `AFFECTS_RENDER`，读屏的内容会变写 `AFFECTS_SEMANTICS`；要能绑定写 `BINDABLE`，能做动画写 `ANIMATABLE`；子节点继承写 `INHERITS`。
 - 清零的字段都有合理的默认：没有范围，默认值是这个类型的零值。
 - **和内置属性或事件同名时，得到的就是内置的那个**，用现成的编号，例如 `LNV_PROP_VALUE`、`LNV_PROP_READ_ONLY`、`LNV_UI_EVENT_SELECTION_CHANGE`。类型、枚举的名字、事件的路由必须和内置的一致，否则登记失败。内置的属性见[控件目录](../api/widgets/README.md)。
 - 字符串的值是 `LnvStr`：指针加长度，后面**不一定有 0**。
@@ -400,7 +402,7 @@ static LnvResult look_register(LnvUi *ui, const LnvWidgetCallbacks *callbacks)
 - `e->input` 是原来的输入事件：指针在 `e->input->u.pointer`，按键在 `e->input->u.key`，打的字在 `e->input->u.text.text`。不是由输入产生的事件，它是 `NULL`。
 - `e->timestamp_ns`：滚动、定时器、长按这些由界面发出的事件也有时间；`FOCUS_GAINED`、`FOCUS_LOST` 和 `lnv_ui_dispatch` 发的是 0，那时用 `lnv_ui_time_ns`。
 
-**指针**。`POINTER_DOWN` 时捕获指针，之后的移动都归自己，拖到控件外面也一样；松开时自动放掉。左右键都会来，先看 `button`。描述里 `focusable` 是真的控件，按下时自动得到焦点，点在它的子节点上也算。
+**指针**。`POINTER_DOWN` 时捕获指针，之后的移动都归自己，拖到控件外面也一样；松开时自动放掉。左右键都会来，先看 `button`。描述里 `focusable` 是真的控件，按下时自动得到焦点，点在它的子节点上也算；`FOCUS_GAINED` 比 `POINTER_DOWN` 先来。
 
 ```c
 typedef struct DragState {
@@ -824,7 +826,7 @@ static LnvResult load_layout(LnvUi *ui, const LnvFileSystem *files, LnvLayoutIns
 
 ## 7.14 测试
 
-[`examples/widget-test-host/`](../../examples/widget-test-host/) 的 `host.h`、`host.c` 是一个没有窗口的宿主。用软件渲染，不需要显示器和显卡，时间只在 `host_frame` 里走，结果每次一样。`host_test.c` 是用法，也是一个测试该有的样子。
+[`examples/widget-test-host/`](../../examples/widget-test-host/) 的 `host.h`、`host.c` 是一个没有窗口的宿主。用软件渲染，不需要显示器和显卡（macOS、iOS 没有软件设备，用真的显卡），时间只在 `host_frame` 里走，结果每次一样。`host_test.c` 是用法，也是一个测试该有的样子。
 
 ```c
 #include "host.h"
