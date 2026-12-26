@@ -964,9 +964,14 @@ if(TARGET Lunivect::Layout)
         layout/layout_runtime_main.c
         layout/test_layout_runtime.c
         layout/test_layout_text.c
+        layout/test_layout_widgets.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_runtime_tests PRIVATE unit)
     target_link_libraries(lnv_layout_runtime_tests PRIVATE Lunivect::Layout)
+    if(TARGET lnvl_widgets_json)   # what lnv_layout_schema_write_json writes, read by the tools
+        target_link_libraries(lnv_layout_runtime_tests PRIVATE lnvl_widgets_json)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_WIDGETS_JSON=1)
+    endif()
     if(ANDROID)
         target_compile_definitions(lnv_layout_runtime_tests PRIVATE
             LNV_LAYOUT_TEST_FONT_PATH="${LNV_ANDROID_LAYOUT_TEST_FONT_PATH}"

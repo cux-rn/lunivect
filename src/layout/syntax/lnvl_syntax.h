@@ -326,6 +326,9 @@ LNV_INLINE LnvlFormatOptions lnvl_format_options_default(void)
 LnvResult lnvl_format_cst(const LnvlCst *cst, const LnvlFormatOptions *opts,
                           const LnvAllocator *alloc, char **out_buf, size_t *out_len);
 
+/* What the lexer makes of a word of letters, digits and '_': LNVL_TOK_IDENT, LNVL_TOK_INTRINSIC or LNVL_TOK_KW_*. */
+LnvlTokenKind lnvl_word_kind(const char *word, uint32_t len);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_LAYOUT_SYNTAX_H */

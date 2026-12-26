@@ -4,14 +4,19 @@
  * SPDX-License-Identifier: MIT
  *
  * Depends ONLY on Lunivect::Core (no UI / Render2D / Text / Animation headers).
+ * An application's own widgets are put behind the built-in ones (RFC-0043 §9): LnvlAppSchema below.
  * Value type numeric codes match include/lunivect/ui.h LnvValueType (0..22) 1:1.
  */
 #ifndef LUNIVECT_LAYOUT_SCHEMA_H
 #define LUNIVECT_LAYOUT_SCHEMA_H
 
 #include "lunivect/core/base.h"
+#include "lunivect/core/containers.h"
+#include "lunivect/core/memory.h"
+#include "lunivect/core/text.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 LNV_EXTERN_C_BEGIN
@@ -81,6 +86,7 @@ typedef uint8_t LnvlLengthUnit;
 #define LNVL_PROP_FLAG_BINDABLE   0x04u
 #define LNVL_PROP_FLAG_ANIMATABLE 0x08u
 #define LNVL_PROP_FLAG_DEPRECATED 0x10u
+#define LNVL_PROP_FLAG_C_ONLY     0x20u   /* a layout has no way to write its value; it is here to say so */
 
 typedef struct LnvlSchemaProp {
     const char        *name;             /* e.g. "width", "Grid.row" */
@@ -145,6 +151,69 @@ const char *lnvl_vtype_name(uint32_t vtype);
 
 /* Parse a schema type name ("Bool", "INT32", "Int32", "String", ...) into LNVL_VTYPE_*. */
 uint32_t lnvl_vtype_from_name(const char *name, size_t len);
+
+/* ==== The built-in widgets and those of an application (RFC-0043 §9) ========================= */
+
+/* own_prop_start and the like are uint16_t. */
+#define LNVL_SCHEMA_MAX_ROWS        65535u
+#define LNVL_SCHEMA_MAX_APP_WIDGETS 4096u   /* LNV_UI_MAX_CUSTOM_WIDGETS */
+#define LNVL_SCHEMA_MAX_VALUE_NAMES 1024u
+
+/* The name of a type in metadata/widgets and in the files of `layoutc --widgets`: "Transform2D", "CommandRef". NULL: none. */
+const char *lnvl_vtype_metadata_name(uint32_t vtype);
+
+typedef uint32_t LnvlNameKind;
+#define LNVL_NAME_WIDGET   0u
+#define LNVL_NAME_PROP     1u
+#define LNVL_NAME_ATTACHED 2u   /* with its class: "Grid.row" */
+#define LNVL_NAME_EVENT    3u
+
+/* Why no layout can use `name`, such as "it is a word of the layout language" (static text); NULL: it can. */
+const char *lnvl_name_problem(LnvlNameKind kind, const char *name, size_t len);
+
+/* A copy of the built-in table with room for more widgets behind it. */
+typedef struct LnvlAppSchema {
+    LnvlSchemaTable table;     /* for LnvlSemaOptions.schema; valid until something is added */
+    const LnvAllocator *alloc;
+    LnvArena names;
+    LnvVec widgets, props, events;
+} LnvlAppSchema;
+
+typedef struct LnvlAppSchemaMark {
+    LnvArenaMark names;
+    uint32_t widgets, props, events;
+    uint64_t hash;
+} LnvlAppSchemaMark;
+
+/* Only the built-in widgets, with room for so many more rows; there can be more than that, and 0 will do. If it fails, nothing
+ * has to be released. */
+LnvResult lnvl_app_schema_init(LnvlAppSchema *s, const LnvAllocator *alloc, uint32_t more_widgets, uint32_t more_props,
+                               uint32_t more_events);
+void lnvl_app_schema_free(LnvlAppSchema *s);
+
+/* Add a widget, then what it has of its own: first all properties, then all events. Names are copied; indices, ids and counts
+ * are filled in here, and `base_idx` is that of a widget that is there already. The hash goes on from that of the built-in
+ * table, so equal widgets in equal order give equal hashes wherever they come from.
+ * LNV_ERR_OUT_OF_MEMORY or LNV_ERR_LIMIT_EXCEEDED leave the table as it was. */
+LnvResult lnvl_app_schema_add_widget(LnvlAppSchema *s, const LnvlSchemaWidget *w);
+LnvResult lnvl_app_schema_add_prop(LnvlAppSchema *s, const LnvlSchemaProp *p);
+LnvResult lnvl_app_schema_add_event(LnvlAppSchema *s, const LnvlSchemaEvent *e);
+
+/* Take everything away that was added since the mark. */
+LnvlAppSchemaMark lnvl_app_schema_mark(const LnvlAppSchema *s);
+void lnvl_app_schema_rewind(LnvlAppSchema *s, LnvlAppSchemaMark mark);
+
+/* The first widget in `sc` that is not built in; == widget_count: all are. */
+uint32_t lnvl_schema_first_app_widget(const LnvlSchemaTable *sc);
+
+/* A property by its name alone, whichever widget has it: those of the application first. The UI lets a widget of the application
+ * have a property that is named like one of a built-in widget but of another type, as long as that widget is not registered,
+ * and then the one of the application is meant. NULL: there is none. */
+const LnvlSchemaProp *lnvl_schema_find_prop_any(const LnvlSchemaTable *sc, const char *name, size_t len);
+
+/* The widgets that are not built in, as the text of a file for `layoutc --widgets`, at the end of `io_text`.
+ * On failure `io_text` is as before. */
+LnvResult lnvl_schema_write_json(const LnvlSchemaTable *sc, LnvStrBuf *io_text);
 
 LNV_EXTERN_C_END
 

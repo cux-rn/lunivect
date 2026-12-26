@@ -50,7 +50,7 @@ typedef struct LnvlSemaDiag {
     uint32_t         end_line;
     uint32_t         end_col;
     char             message[224];
-    char             hint[160];
+    char             hint[224];
     bool             has_fix;
     uint32_t         fix_offset;
     uint32_t         fix_length;
@@ -340,6 +340,7 @@ typedef struct LnvlSemaDoc {
     const LnvAllocator   *alloc;
     LnvlDocKind           doc_kind;
     uint64_t              metadata_hash;
+    const LnvlSchemaTable *schema;       /* for the names of values in styles; borrowed; NULL = the built-in one */
     bool                  has_debug;
     uint32_t              root_node_idx; /* UINT32_MAX if none (e.g. StyleSheet/Theme/Library) */
 

@@ -7,6 +7,7 @@
 #include "lnvl_binary.h"
 #include "lnvl_sema.h"
 #include "lnvl_syntax.h"
+#include "lnvl_widgets_json.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -405,6 +406,10 @@ static int cmd_check_or_build_(bool is_build, int argc, char **argv)
     bool strip_debug = false;
     const char *files[256];
     uint32_t file_cnt = 0u;
+    const char *widget_files[64];
+    uint32_t widget_file_cnt = 0u;
+    LnvlAppSchema widgets;       /* the built-in ones and those of --widgets */
+    bool has_widgets = false;
     int i;
 
     char **handlers = NULL;
@@ -418,10 +423,18 @@ static int cmd_check_or_build_(bool is_build, int argc, char **argv)
     uint32_t total_errs = 0u, total_warns = 0u;
     int exit_code = 0;
 
+    memset(&widgets, 0, sizeof(widgets));
     for (i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--res-root") == 0 && i + 1 < argc) { res_root = argv[++i]; }
         else if (strcmp(argv[i], "--handlers") == 0 && i + 1 < argc) { handlers_path = argv[++i]; }
         else if (strcmp(argv[i], "--model-schema") == 0 && i + 1 < argc) { model_schema_path = argv[++i]; }
+        else if (strcmp(argv[i], "--widgets") == 0 && i + 1 < argc) {
+            if (widget_file_cnt == sizeof(widget_files) / sizeof(widget_files[0])) {
+                fprintf(stderr, "layoutc: more than %u times --widgets\n", (unsigned)widget_file_cnt);
+                return 2;
+            }
+            widget_files[widget_file_cnt++] = argv[++i];
+        }
         else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) { out_path = argv[++i]; }
         else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             const char *f = argv[++i];
@@ -442,14 +455,28 @@ static int cmd_check_or_build_(bool is_build, int argc, char **argv)
 
     if (file_cnt == 0u || (is_build && (file_cnt != 1u || out_path == NULL))) {
         fprintf(stderr, is_build
-                ? "usage: layoutc build <input.lnvl> -o <out.lnvlb> [--res-root DIR] [--strip-debug] [--format text|json]\n"
-                : "usage: layoutc check <files...> [--res-root DIR] [--handlers FILE] [--model-schema FILE] [--format text|json] [--warnings-as-errors] [--no-lint]\n");
+                ? "usage: layoutc build <input.lnvl> -o <out.lnvlb> [--widgets FILE]... [--res-root DIR] [--strip-debug] [--format text|json]\n"
+                : "usage: layoutc check <files...> [--widgets FILE]... [--res-root DIR] [--handlers FILE] [--model-schema FILE] [--format text|json] [--warnings-as-errors] [--no-lint]\n");
         return 2;
     }
 
+    for (i = 0; i < (int)widget_file_cnt; i++) {
+        char why[LNVL_WIDGETS_ERROR_BYTES] = "out of memory";
+        LnvResult wr = has_widgets ? LNV_OK : lnvl_app_schema_init(&widgets, al, 0u, 0u, 0u);
+        if (wr == LNV_OK) {
+            has_widgets = true;
+            wr = lnvl_widgets_add_file(&widgets, widget_files[i], why, sizeof(why));
+        }
+        if (wr != LNV_OK) {
+            fprintf(stderr, "layoutc: --widgets: %s\n", why);
+            exit_code = 2;
+            goto cleanup;
+        }
+    }
     if (handlers_path != NULL && !load_handlers_json_(al, handlers_path, &handlers, &handler_cnt)) {
         fprintf(stderr, "layoutc: failed to load --handlers JSON '%s'\n", handlers_path);
-        return 2;
+        exit_code = 2;
+        goto cleanup;
     }
     if (model_schema_path != NULL && !load_model_schema_json_(al, model_schema_path, &mschema, &mschema_keys, &mschema_cnt)) {
         fprintf(stderr, "layoutc: failed to load --model-schema JSON '%s'\n", model_schema_path);
@@ -486,6 +513,7 @@ static int cmd_check_or_build_(bool is_build, int argc, char **argv)
 
             memset(&sopts, 0, sizeof(sopts));
             sopts.source_name = files[fi];
+            sopts.schema = has_widgets ? &widgets.table : NULL;
             sopts.res_resolver = (res_root != NULL) ? &rres : NULL;
             sopts.handlers = (const char *const *)handlers;
             sopts.handler_count = handler_cnt;
@@ -533,7 +561,7 @@ static int cmd_check_or_build_(bool is_build, int argc, char **argv)
     {
         bool ok = (total_errs == 0u) && !(werror && total_warns > 0u);
         if (json_fmt) {
-            emit_diags_json_(lnvl_builtin_schema()->metadata_hash, ok, all_diags, all_cnt);
+            emit_diags_json_(has_widgets ? widgets.table.metadata_hash : lnvl_builtin_schema()->metadata_hash, ok, all_diags, all_cnt);
         } else {
             emit_diags_text_(all_diags, all_cnt);
         }
@@ -541,6 +569,7 @@ static int cmd_check_or_build_(bool is_build, int argc, char **argv)
     }
 
 cleanup:
+    if (has_widgets) lnvl_app_schema_free(&widgets);
     if (all_diags != NULL) lnv_free(al, all_diags, (size_t)all_cap * sizeof(LnvlSemaDiag), LNV_ALIGNOF(LnvlSemaDiag));
     if (handlers != NULL) {
         uint32_t k;

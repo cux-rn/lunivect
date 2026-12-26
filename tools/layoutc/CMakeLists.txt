@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 add_executable(layoutc layoutc_main.c)
-target_link_libraries(layoutc PRIVATE Lunivect::LayoutSyntax)
+target_link_libraries(layoutc PRIVATE Lunivect::LayoutSyntax lnvl_widgets_json)
 if(WIN32)
     target_compile_definitions(layoutc PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()

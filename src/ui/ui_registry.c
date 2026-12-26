@@ -2,6 +2,7 @@
  * Lunivect UI - widget class, property, and event registries (T2-UI-01, RFC-0011 §4.2, §6, §7.1).
  * SPDX-License-Identifier: MIT
  */
+#include "ui_class_list.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -378,6 +379,39 @@ bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base
         cur = c->base_slot;
     }
     return false;
+}
+
+bool lnv_ui_class_at_(const LnvUi *ui, uint32_t index, LnvUiClassView_ *out)
+{
+    const LnvUiClassEntry_ *c = lnv_uireg_class_by_slot_(ui, index);
+    memset(out, 0, sizeof(*out));
+    if (c == NULL) return false;
+    out->id = c->id;
+    out->name = c->name;
+    out->base = c->base_slot;
+    out->content = c->content;
+    out->focusable = c->focusable;
+    out->props = c->own_props;
+    out->prop_count = c->own_prop_count;
+    out->attached = c->attached_props;
+    out->attached_count = c->attached_prop_count;
+    out->events = c->own_events;
+    out->event_count = c->own_event_count;
+    return true;
+}
+
+const char *lnv_ui_event_name_(const LnvUi *ui, LnvUiEventType type, uint32_t *out_routing)
+{
+    const LnvUiEventEntry_ *e = lnv_uireg_event_by_id_(ui, type);
+    if (e == NULL) return NULL;
+    *out_routing = e->routing;
+    return e->name;
+}
+
+LnvWidgetContent lnv_ui_class_content_(const LnvUi *ui, LnvWidgetClassId id)
+{
+    const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
+    return c != NULL ? c->content : LNV_CONTENT_NONE;
 }
 
 const LnvUiPropEntry_ *lnv_uireg_prop_by_slot_(const LnvUi *ui, uint32_t slot)

@@ -3117,6 +3117,13 @@ static LnvResult inst_build_comp_ref_node_(LnvLayoutInstance *inst, const LnvLay
     return LNV_OK;
 }
 
+static LnvResult inst_find_widget_(const LnvLayoutInstance *inst, const char *name, LnvWidgetClassId *out)
+{
+    LnvResult r = lnv_ui_find_widget(inst->ui, name, out);
+    if (r == LNV_ERR_NOT_FOUND) (void)lnv_context_fail(inst->ctx, r, "widget '%s' is not registered in this UI", name);
+    return r;
+}
+
 static LnvResult inst_build_widget_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t sema_idx,
                                          LnvNode parent_ui, LnvNode before_ui, const InstScope_ *scope,
                                          const char *stable_key_override,
@@ -3131,7 +3138,7 @@ static LnvResult inst_build_widget_node_(LnvLayoutInstance *inst, const LnvLayou
     InstScope_ sub_scope;
     LnvResult r;
 
-    r = lnv_ui_find_widget(inst->ui, wname, &wcls);
+    r = inst_find_widget_(inst, wname, &wcls);
     if (r != LNV_OK) return r;
     if (inst->live_node_count >= LNVL_SEMA_MAX_NODES) return LNV_ERR_LIMIT_EXCEEDED;
     r = lnv_node_create(inst->ui, wcls, &uin);
@@ -3251,17 +3258,9 @@ static LnvResult inst_build_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *d
     return LNV_ERR_INVALID_DATA;
 }
 
-static bool inst_widget_is_single_child_(LnvWidgetClassId wcls)
+static bool inst_widget_is_single_child_(const LnvLayoutInstance *inst, LnvWidgetClassId wcls)
 {
-    const LnvlSchemaTable *sch = lnvl_builtin_schema();
-    uint32_t i;
-    if (sch == NULL) return false;
-    for (i = 0u; i < sch->widget_count; ++i) {
-        if (sch->widgets[i].id == wcls) {
-            return sch->widgets[i].content_model == LNVL_CONTENT_SINGLE;
-        }
-    }
-    return false;
+    return lnv_ui_class_content_(inst->ui, wcls) == LNV_CONTENT_SINGLE;
 }
 
 static void inst_restore_child_order_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *parent,
@@ -3314,7 +3313,7 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
         new_sn->kind == LNVL_SNODE_WIDGET && !new_sn->has_when) {
         const char *new_wname = rt_doc_str_(new_doc, new_doc->sema->syms[new_sn->sym_widget].name_str);
         LnvWidgetClassId new_wcls = 0u;
-        r = lnv_ui_find_widget(inst->ui, new_wname, &new_wcls);
+        r = inst_find_widget_(inst, new_wname, &new_wcls);
         if (r != LNV_OK) return r;
 
         if (new_wcls == old_in->widget_class) {
@@ -3323,7 +3322,7 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
             LnvLayoutInstNode_ **new_order = NULL;
             LnvLayoutInstNode_ **old_order = NULL;
             LnvLayoutInstNode_ *oc_it;
-            bool container_is_single = inst_widget_is_single_child_(old_in->widget_class);
+            bool container_is_single = inst_widget_is_single_child_(inst, old_in->widget_class);
             uint32_t cidx, k = 0u;
             size_t ord_bytes = 0u;
             InstScope_ child_scope;
@@ -3480,7 +3479,7 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
         LnvLayoutInstNode_ *replacement = NULL;
         LnvNode anchor = (old_in != NULL) ? inst_first_live_ui_node_(old_in) : before_ui;
         bool parent_is_single = (old_in != NULL && parent_ui.id != 0u &&
-                                 inst_widget_is_single_child_(lnv_node_widget(inst->ui, parent_ui)));
+                                 inst_widget_is_single_child_(inst, lnv_node_widget(inst->ui, parent_ui)));
         if (parent_is_single) {
             /* Single-child parent container: detach old UI node(s) upfront, restore on failure (44-E). */
             LnvNode last_ui = inst_last_live_ui_node_(old_in);

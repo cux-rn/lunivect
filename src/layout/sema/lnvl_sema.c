@@ -1048,7 +1048,9 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
                            "Component.name must be a PascalCase identifier string", NULL);
             } else if (sema_find_widget_(S->schema, ns, nl) >= 0) {
                 char msg[224];
-                snprintf(msg, sizeof(msg), "Component name '%.*s' conflicts with built-in widget", (int)nl, ns);
+                snprintf(msg, sizeof(msg), "Component name '%.*s' conflicts with %s widget", (int)nl, ns,
+                         (uint32_t)sema_find_widget_(S->schema, ns, nl) < lnvl_schema_first_app_widget(S->schema)
+                             ? "built-in" : "the application's");
                 sema_diag_(S, "LNVL3006", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
                 lnv_free(S->alloc, ns, nl + 1u, 1u);
             } else {
@@ -1667,14 +1669,9 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 sn.sym_widget = (uint32_t)cidx;
             } else {
                 const char *sug = sema_suggest_widget_(S, tname.data, tname.len);
-                char msg[224], hint[160];
+                char msg[224];
                 snprintf(msg, sizeof(msg), "unknown widget or component '%.*s'", (int)tname.len, tname.data);
-                if (sug != NULL) {
-                    snprintf(hint, sizeof(hint), "did you mean '%s'?", sug);
-                    sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange, msg, hint);
-                } else {
-                    sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange, msg, NULL);
-                }
+                sema_unknown_widget_(S, nrange, msg, sug);
                 sn.kind = LNVL_SNODE_WIDGET;
                 (void)sema_intern_sym_(S, LNVL_SYM_WIDGET, tname.data, tname.len, LNVL_VTYPE_NONE, false, &sn.sym_widget);
             }
@@ -1984,7 +1981,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 lnv_free(S->alloc, ak, akl + 1u, 1u);
                 continue;
             }
-            {
+            if (!sema_refuse_c_only_(S, &S->schema->props[pidx], frange)) {
                 const LnvlSchemaProp *pm = &S->schema->props[pidx];
                 bool is_b = false;
                 uint32_t vidx = 0u, psym = 0u;
@@ -2011,6 +2008,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
         if (raw_key.len >= 3u && raw_key.data[0] == 'o' && raw_key.data[1] == 'n'
             && raw_key.data[2] >= 'A' && raw_key.data[2] <= 'Z') {
             int32_t eidx = (widx >= 0) ? sema_find_event_for_widget_(S->schema, widx, raw_key.data, raw_key.len) : -1;
+            if (widx < 0 && sn.kind == LNVL_SNODE_WIDGET) continue; /* nobody knows the widget: LNVL3001 has said so */
             if (eidx < 0) {
                 char msg[224];
                 snprintf(msg, sizeof(msg), "'%.*s' has no event '%.*s'",
@@ -2090,7 +2088,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 }
                 continue;
             }
-            {
+            if (!sema_refuse_c_only_(S, &S->schema->props[pidx], frange)) {
                 const LnvlSchemaProp *pm = &S->schema->props[pidx];
                 bool is_b = false;
                 uint32_t vidx = 0u, psym = 0u;

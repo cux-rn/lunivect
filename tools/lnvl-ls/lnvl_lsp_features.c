@@ -919,7 +919,7 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id
     LnvlLspDoc_ *doc;
     uint32_t off, pref_start, pref_len, scan;
     const char *pref;
-    const LnvlSchemaTable *sc = lnvl_builtin_schema();
+    const LnvlSchemaTable *sc = lnvl_lsp_schema_(srv);
     LnvlRedNode leaf, node_anc, field_anc, intr_anc;
     LocalSymList_ local_comps, local_tokens, comp_params;
     LnvStrBuf b;
@@ -1041,7 +1041,8 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id
         uint32_t i;
         for (i = 0u; i < sc->widget_count && r == LNV_OK; i++) {
             if (!sc->widgets[i].is_abstract && ascii_starts_with_ci_(sc->widgets[i].name, pref, pref_len)) {
-                r = append_comp_item_(&b, &emitted, sc->widgets[i].name, 7, "Built-in widget", NULL);
+                r = append_comp_item_(&b, &emitted, sc->widgets[i].name, 7,
+                                      i < lnvl_schema_first_app_widget(sc) ? "Built-in widget" : "Widget of the application", NULL);
             }
         }
         for (i = 0u; i < (uint32_t)(sizeof(k_structural_types_) / sizeof(k_structural_types_[0])) && r == LNV_OK; i++) {
@@ -1118,7 +1119,7 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id
                 const LnvlSchemaWidget *cw = &sc->widgets[cur];
                 for (i = 0u; i < cw->own_prop_count && r == LNV_OK; i++) {
                     const LnvlSchemaProp *p = &sc->props[cw->own_prop_start + i];
-                    if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u) continue;
+                    if ((p->flags & (LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_C_ONLY)) != 0u) continue;
                     if (ascii_starts_with_ci_(p->name, pref, pref_len)) {
                         r = append_comp_item_(&b, &emitted, p->name, 10, lnvl_vtype_name(p->value_type), NULL);
                     }
@@ -1135,7 +1136,8 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id
         /* Attached properties */
         for (i = 0u; i < sc->prop_count && r == LNV_OK; i++) {
             const LnvlSchemaProp *p = &sc->props[i];
-            if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u && ascii_starts_with_ci_(p->name, pref, pref_len)) {
+            if ((p->flags & (LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_C_ONLY)) == LNVL_PROP_FLAG_ATTACHED
+                && ascii_starts_with_ci_(p->name, pref, pref_len)) {
                 char ins[128];
                 (void)snprintf(ins, sizeof(ins), "[\"%s\"]", p->name);
                 r = append_comp_item_(&b, &emitted, p->name, 10, "Attached property", ins);
@@ -1172,7 +1174,7 @@ LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvJsonValue *id,
     LnvlLspDoc_ *doc;
     uint32_t off;
     LnvlRedNode leaf, type_anc, node_anc, field_anc, intr_anc;
-    const LnvlSchemaTable *sc = lnvl_builtin_schema();
+    const LnvlSchemaTable *sc = lnvl_lsp_schema_(srv);
     LnvStrBuf md;
     LnvlRange hl_rng = { 0u, 0u };
     bool found = false;
@@ -1304,6 +1306,7 @@ LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvJsonValue *id,
         if (sp != NULL) {
             const char *owner = sp->owner_widget_idx < sc->widget_count ? sc->widgets[sp->owner_widget_idx].name : "Node";
             r = lnv_strbuf_appendf(&md, "```lnvl\n%s.%s: %s\n```", owner, sp->name, lnvl_vtype_name(sp->value_type));
+            if (r == LNV_OK && (sp->flags & LNVL_PROP_FLAG_C_ONLY) != 0u) r = lnv_strbuf_append_cstr(&md, "\nCan only be set in C.");
             if (r == LNV_OK && sp->has_min && sp->has_max) {
                 r = lnv_strbuf_appendf(&md, "\nRange: `[%.6g, %.6g]`", sp->min_val, sp->max_val);
             } else if (r == LNV_OK && sp->has_min) {

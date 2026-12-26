@@ -12,6 +12,7 @@
 #include "lnvl_lsp_rpc.h"
 #include "lnvl_sema.h"
 #include "lnvl_syntax.h"
+#include "lnvl_widgets_json.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -37,6 +38,14 @@ typedef struct LnvlLspServerStats {
 
 LnvResult lnvl_lsp_server_create(const LnvAllocator *alloc, LnvlLspServer **out_srv);
 void      lnvl_lsp_server_destroy(LnvlLspServer *srv);
+
+/* The widgets of one file of --widgets, for the documents that are opened from now on (RFC-0043 §9.4). If the file is wrong, the
+ * server goes on without its widgets: `out_error` (LNVL_WIDGETS_ERROR_BYTES) says what it is, and so does the server to the
+ * editor, once, when it is initialized. */
+LnvResult lnvl_lsp_server_add_widgets(LnvlLspServer *srv, const char *path, char *out_error, size_t error_cap);
+/* The same with a text. */
+LnvResult lnvl_lsp_server_add_widgets_json(LnvlLspServer *srv, const char *file, const char *json, size_t len, char *out_error,
+                                           size_t error_cap);
 
 /* Handle one raw JSON-RPC 2.0 message body (UTF-8 JSON) and write any responses/notifications
  * via `out`. Safe on arbitrary/malformed input (returns LNV_OK after emitting a JSON-RPC error

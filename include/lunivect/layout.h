@@ -35,6 +35,8 @@ LNV_EXTERN_C_BEGIN
 typedef struct LnvLayoutDoc      LnvLayoutDoc;      /* immutable; ref-counted [any-thread] */
 typedef struct LnvLayoutInstance LnvLayoutInstance; /* bound to one LnvUi [owner-thread] */
 typedef struct LnvLayoutDiagList LnvLayoutDiagList; /* owned diagnostic list [any-thread read] */
+/** The widgets that a layout may use: the built-in ones and those of an application. Immutable, reference-counted. */
+typedef struct LnvLayoutSchema LnvLayoutSchema;
 
 typedef uint32_t LnvLayoutDocKind;
 #define LNV_LAYOUT_DOC_UI          0u
@@ -92,6 +94,41 @@ LNV_API LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t in
  */
 LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);
 
+/* ==== Widgets of the Application (RFC-0043 §9) =============================================== */
+
+/**
+ * Describe the widget classes that are registered in `ui` now, for LnvLayoutLoadDesc.schema. Classes that are registered
+ * later are not in it: create another one.
+ * What no layout can name is left out, with a line in the log for each: names that are not letters, digits and '_'; words of the
+ * layout language; `Repeat`, `Slot` and the like; properties called `id`, `class`, `when`, `style` or `dataContext`; events that do
+ * not begin with `on` and a capital letter, and properties that do; attached properties that are not called `Class.name`. If a class
+ * is left out, the classes based on it have its properties and events as their own, and rules in a style sheet of the layout that
+ * are for that class cannot be written, so they do not reach the classes based on it. A property that holds a node is known, but can
+ * only be set in C: using it in a layout is LNVL3002.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 65535 properties or events with those of the built-in
+ *         widgets), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+ * @ownership Caller owns 1 reference to `*out_schema`, which does not refer to `ui`, only to its context.
+ * @thread owner-thread of `ui`
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);
+
+/** @return None. @ownership Adds a reference; NULL is a no-op. @thread any-thread @stability experimental */
+LNV_API void lnv_layout_schema_retain(LnvLayoutSchema *schema);
+/** @return None. @ownership Releases a reference; NULL is a no-op. @thread any-thread @stability experimental */
+LNV_API void lnv_layout_schema_release(LnvLayoutSchema *schema);
+
+/**
+ * Append the widgets that are not built in as JSON, for `layoutc --widgets` and `lnvl-ls --widgets`. The same classes give the same
+ * bytes, in the order in which they were registered. Keep the file next to the layouts, and let a test of the application write it
+ * again and compare, so that the two do not drift apart.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY; if it fails, `io_text` is as before.
+ * @ownership `io_text` belongs to the caller.
+ * @thread any-thread (`io_text` is unsynchronized)
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, LnvStrBuf *io_text);
+
 /* ==== Document Loading (RFC-0015 §6.2) ======================================================= */
 
 #define LNV_LAYOUT_LOAD_FAST_NO_TRIVIA 0x1u /* text only: skip trivia retention when CST not needed */
@@ -102,6 +139,9 @@ typedef struct LnvLayoutLoadDesc {
     const char          *source_name; /* diagnostic label, e.g. "res://ui/main.lnvl"; NULL = "<memory>" */
     const LnvFileSystem *fs;          /* load_text (uses) / load_uri only; IGNORED by load_binary */
     uint32_t             flags;       /* LNV_LAYOUT_LOAD_* */
+    LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only.
+                                       * A compiled layout needs it if its style rules set an Enum or Flags property of a widget of
+                                       * the application (check with LNV_DESC_HAS). @stability experimental */
 } LnvLayoutLoadDesc;
 
 LNV_INLINE LnvLayoutLoadDesc lnv_layout_load_desc_default(void)
@@ -111,6 +151,7 @@ LNV_INLINE LnvLayoutLoadDesc lnv_layout_load_desc_default(void)
     d.source_name = NULL;
     d.fs = NULL;
     d.flags = 0u;
+    d.schema = NULL;
     return d;
 }
 

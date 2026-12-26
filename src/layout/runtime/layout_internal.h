@@ -23,11 +23,19 @@ struct LnvLayoutDiagList {
     LnvlSemaDiagList   *sema;
 };
 
+struct LnvLayoutSchema {
+    LnvContext         *ctx;
+    const LnvAllocator *alloc;
+    LnvAtomicU32        refcount;
+    LnvlAppSchema       app;
+};
+
 struct LnvLayoutDoc {
     LnvContext         *ctx;
     const LnvAllocator *alloc;
     LnvAtomicU32        refcount;
     LnvlSemaDoc        *sema;
+    LnvLayoutSchema    *schema;   /* what sema->schema belongs to; NULL: only built-in widgets */
     LnvlCst            *kept_cst; /* non-NULL only if LNV_LAYOUT_LOAD_KEEP_CST */
     char               *source_name;
     size_t              source_name_bytes;
@@ -147,9 +155,6 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
 /* Convert LnvlSemaVal easing payload to LnvEasing. */
 LnvEasing lnv_layout_make_easing_(uint8_t ease_kind, uint8_t step_jump, uint32_t step_count, const float bezier[4]);
 
-/* Resolve an enum/flag member name against the built-in schema for `prop_name`. */
-bool lnv_layout_schema_lookup_enum_(const char *prop_name, const char *ename, uint32_t *out_idx);
-
 /* Convert a float to int32_t without undefined behavior on NaN/Inf/out-of-range values. */
 LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out);
 
@@ -163,5 +168,7 @@ extern LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
 extern bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node);
 extern bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop);
 extern LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
+/* LNV_CONTENT_NONE for a class that is not registered. */
+extern LnvWidgetContent lnv_ui_class_content_(const LnvUi *ui, LnvWidgetClassId id);
 
 #endif /* LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H */
