@@ -1760,6 +1760,14 @@ bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
+/* If the model has changed since the last update, `prop_id` gets the value now and not in the next one. false: it could not. Runs handlers. */
+bool lnv_uibind_catch_up_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
+/* The model has what a two-way binding of `prop_id` would write there now: it has taken it, and nobody else has written since. Also true
+ * without such a binding. Asks the binding of the control that `node` is a part of as well. Runs code of the application. */
+bool lnv_uibind_is_saved_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
+/* `node` shows the same value of a model as `other`, which writes there, and does not write its own, or later (the field of a ComboBox):
+ * the next thing that `other` writes throws away what is in `node`. Runs code of the application. */
+bool lnv_uibind_is_at_risk_(LnvUi *ui, LnvNode node, const LnvUi *other_ui, LnvNode other, LnvPropId prop_id);
 void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 
 /* ui_popup.c */

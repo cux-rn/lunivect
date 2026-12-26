@@ -85,7 +85,6 @@ bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEventCb_ event,
     const LnvPointerEventData *p = ev->input != NULL ? &ev->input->u.pointer : NULL;
     if (lnv_uidrag_edit_(ui, n) == NULL) return false;
     if (ev->type == LNV_UI_EVENT_POINTER_DOWN && p != NULL) {
-        if (d->text_told) return false;
         d->text_press.id = 0u; /* with the other button it is the menu, which is for the selection */
         if (p->button != LNV_BUTTON_LEFT || p->clicks >= 2u || (p->mods & LNV_MOD_SHIFT) != 0u ||
             !lnv_uidrag_is_over_text_(ui, n, ev->position)) {
@@ -113,9 +112,7 @@ bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEventCb_ event,
         was.timestamp_ns = down.timestamp_ns;
         was.position = d->text_down_at;
         was.input = &down;
-        d->text_told = true;
         (void)event(self, &was);
-        d->text_told = false;
     } else if (ev->type == LNV_UI_EVENT_POINTER_CANCEL || ev->type == LNV_UI_EVENT_FOCUS_LOST) {
         d->text_press.id = 0u;
     }
@@ -167,17 +164,33 @@ static bool lnv_uidrag_text_is_there_(const LnvUi *ui, const LnvUiNode_ *n, cons
            lnv_uidrag_has_text_(ui, n, *out_lo, p->text, p->text_len, &len);
 }
 
-void lnv_uidrag_text_gone_(LnvUi *ui, const LnvUiDragPayload_ *p)
+bool lnv_uidrag_text_gone_(LnvUi *ui, const LnvUiDragPayload_ *p)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->source);
-    const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
+    const LnvUiNode_ *n;
+    const LnvUiEditHooks_ *hooks;
     LnvUiEditPut_ in;
+    size_t len;
+    /* The target can show the same document. Its model has the text in the new place by now, and what the source still has is an old one:
+     * the source would write that back, and the text would be gone. So it takes what is new first, and leaves everything as it is if the
+     * model has something else even then. */
+    if (!lnv_uibind_catch_up_(ui, p->source, LNV_PROP_TEXT) || !lnv_uibind_is_saved_(ui, p->source, LNV_PROP_TEXT)) return false;
+    n = lnv_ui_get_node_(ui, p->source);
+    hooks = lnv_uidrag_edit_(ui, n);
     memset(&in, 0, sizeof(in));
     /* It can have become read-only on the way: nothing is taken out of it then, just as nothing can be put into it. */
-    if (hooks == NULL || lnv_uidrag_text_may_(ui, n, NULL, LNV_DRAG_ACTION_MOVE) == 0u || !lnv_uidrag_text_is_there_(ui, n, p, &in.lo)) return;
+    if (hooks == NULL || lnv_uidrag_text_may_(ui, n, NULL, LNV_DRAG_ACTION_MOVE) == 0u) return false;
+    if (p->put_len > 0u && hooks->read(ui, n, 0u, NULL, SIZE_MAX) == p->put_size + p->put_len &&
+        lnv_uidrag_has_text_(ui, n, p->put_at, p->text, p->text_len, &len)) {
+        /* The same document. What has been put in before the text has pushed it away, and the selection has not gone along. If it has been
+         * put into the text itself, that is what goes again, and nothing has happened. */
+        in.lo = p->put_at <= p->put_from ? p->put_from + p->put_len : p->put_at < p->put_from + p->text_len ? p->put_at : p->put_from;
+        if (!lnv_uidrag_has_text_(ui, n, in.lo, p->text, p->text_len, &len)) return false;
+    } else if (!lnv_uidrag_text_is_there_(ui, n, p, &in.lo)) {
+        return false;
+    }
     in.hi = in.lo + p->text_len;
     in.text = "";
-    (void)hooks->put(ui, p->source, &in);
+    return hooks->put(ui, p->source, &in);
 }
 
 /* ==== The target ============================================================================= */
@@ -248,13 +261,13 @@ static bool lnv_uidrag_move_text_(LnvUi *ui, LnvNode node, size_t lo, size_t len
     return done;
 }
 
-LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e, const LnvDropEventArgs *a,
+LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e, const LnvDropEventArgs *a,
                                     LnvDragAction action)
 {
     const LnvUiNode_ *n;
     const LnvUiEditHooks_ *hooks;
     LnvUiEditPut_ in;
-    size_t lo, len, before, at = e->text_at;
+    size_t lo = 0u, len = 0u, before, size = 0u, at = e->text_at;
     char c;
     (void)lnv_node_focus(ui, e->node, LNV_FOCUS_POINTER);
     n = lnv_ui_get_node_(ui, e->node); /* handlers have run: also those of the drop */
@@ -269,6 +282,11 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const
         if (at >= lo && at <= lo + p->text_len) return LNV_DRAG_ACTION_NONE;
         return lnv_uidrag_move_text_(ui, e->node, lo, p->text_len, at) ? action : LNV_DRAG_ACTION_NONE;
     }
+    if (p != NULL && p->ui != NULL) {
+        const LnvUiNode_ *from = lnv_ui_get_node_(p->ui, p->source);
+        const LnvUiEditHooks_ *its = lnv_uidrag_edit_(p->ui, from);
+        if (its != NULL && lnv_uidrag_text_is_there_(p->ui, from, p, &lo)) size = its->read(p->ui, from, 0u, NULL, SIZE_MAX);
+    }
     memset(&in, 0, sizeof(in));
     in.lo = in.hi = at;
     in.text = (const char *)a->data;
@@ -276,10 +294,18 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const
     if (!hooks->put(ui, e->node, &in)) return LNV_DRAG_ACTION_NONE;
     n = lnv_ui_get_node_(ui, e->node);
     /* The source deletes nothing that is not here: maxLength can have cut something off, or a handler has changed it. The length counts
-     * as well: what comes next in the control can be the same as what is missing. */
+     * as well: what comes next in the control can be the same as what is missing. And what the model does not have is thrown away by the
+     * next change there, which would be the one that the source makes. */
     if (n == NULL || !lnv_uidrag_has_text_(ui, n, at, in.text, in.len, &len) ||
-        hooks->read(ui, n, 0u, NULL, SIZE_MAX) < before + len) {
+        hooks->read(ui, n, 0u, NULL, SIZE_MAX) < before + len || !lnv_uibind_is_saved_(ui, e->node, LNV_PROP_TEXT) ||
+        (p != NULL && p->ui != NULL && lnv_uibind_is_at_risk_(ui, e->node, p->ui, p->source, LNV_PROP_TEXT))) {
         action = e->allowed & LNV_DRAG_ACTION_COPY; /* not one that the source has never allowed */
+    }
+    if (size > 0u && action == LNV_DRAG_ACTION_MOVE) {
+        p->put_from = lo;
+        p->put_size = size;
+        p->put_at = at;
+        p->put_len = len;
     }
     return action;
 }

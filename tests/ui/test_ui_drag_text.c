@@ -2764,9 +2764,753 @@ static void test_random(void)
     }
 }
 
+/* ==== The same document in two controls ======================================================== */
+
+/* What the target writes into the model is news for the source, which must not delete anything from its old text: it would write the
+ * document back without what has just been moved. Whatever goes wrong, the text is in the model at least once. */
+
+typedef struct TdDoc {
+    LnvModel model;              /* a slow one, for td_doc_slow */
+    LnvContext *ctx;
+    LnvStore *store;
+    char text[256];              /* of the slow one */
+    bool refuses;
+    LnvModelChangedFn fn[4];
+    void *user[4];
+} TdDoc;
+
+static bool td_convert_fails;
+static uint32_t td_convert_calls, td_convert_at; /* in the call with this number it does something; 0: never */
+static int td_convert_does;
+static TdNode *td_convert_node[2];               /* the source and the target */
+static LnvSubscription td_convert_sub;           /* of the source */
+
+static void td_doc_open(TdDoc *d, const char *text, const LnvAllocator *alloc)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvValue v;
+    memset(d, 0, sizeof(*d));
+    cd.allocator = alloc;
+    LNV_CHECK_OK(lnv_context_create(&cd, &d->ctx));
+    LNV_CHECK_OK(lnv_store_create(d->ctx, NULL, &d->store));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = text;
+    v.u.str.len = strlen(text);
+    LNV_CHECK_OK(lnv_store_set(d->store, "doc", &v));
+}
+
+static void td_doc_close(TdDoc *d)
+{
+    lnv_store_destroy(d->store);
+    lnv_context_destroy(d->ctx);
+}
+
+static LnvSubscription td_doc_bind_as(TdUi *f, LnvNode node, LnvModel *model, LnvBindingConvertFn convert, LnvBindingMode mode)
+{
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvSubscription sub = { 0u };
+    bd.path = "doc";
+    bd.model = model;
+    bd.mode = mode;
+    bd.convert = convert;
+    LNV_CHECK_OK(lnv_node_bind(f->ui, node, LNV_PROP_TEXT, &bd, &sub));
+    return sub;
+}
+
+static void td_doc_bind(TdDoc *d, TdUi *f, LnvNode node)
+{
+    (void)td_doc_bind_as(f, node, lnv_store_model(d->store), NULL, LNV_BINDING_TWO_WAY);
+}
+
+static const char *td_doc_text(TdDoc *d)
+{
+    LnvValue v;
+    size_t len;
+    LNV_CHECK_OK(lnv_store_get(d->store, "doc", &v));
+    len = v.u.str.len < sizeof(d->text) ? v.u.str.len : sizeof(d->text) - 1u;
+    if (len > 0u) memcpy(d->text, v.u.str.ptr, len);
+    d->text[len] = '\0';
+    return d->text;
+}
+
+static void td_text_is(TdNode *n, const char *want, int line)
+{
+    if (strcmp(td_text(n), want) != 0) lnv_test_failf(__FILE__, line, "%s: is '%s', wanted '%s'", n->name, td_text(n), want);
+}
+
+static void td_doc_is(TdDoc *d, const char *want, int line)
+{
+    if (strcmp(td_doc_text(d), want) != 0) lnv_test_failf(__FILE__, line, "the model: is '%s', wanted '%s'", d->text, want);
+}
+
+static void td_pair(TdUi *f, size_t i, TdNode **out_from, TdNode **out_to)
+{
+    *out_from = i == 2u ? &f->area : &f->a;
+    *out_to = i == 0u ? &f->b : i == 1u ? &f->area : &f->a;
+}
+
+static void test_same_document(void)
+{
+    static const struct {
+        const char *text;
+        uint32_t at;             /* "two " at 4 goes here */
+        const char *want, *action;
+    } cases[] = {
+        { "one two three", 13u, "one threetwo ", "move" },
+        { "one two three", 9u, "one ttwo hree", "move" },
+        { "one two three", 8u, "one two three", "move" },
+        { "one two three", 4u, "one two three", "move" },
+        { "one two three", 3u, "onetwo  three", "move" },
+        { "one two three", 0u, "two one three", "move" },
+        { "two two two two", 0u, "two two two two", "move" },
+        { "two two two two", 15u, "two two twotwo ", "move" },
+        { "one two three", 6u, "one two three", "move" }, /* into itself, in the other view: nothing happens */
+    };
+    size_t i, k;
+    for (i = 0u; i < 3u; ++i) {
+        for (k = 0u; k < sizeof(cases) / sizeof(cases[0]); ++k) {
+            TdUi f;
+            TdDoc d;
+            TdNode *from, *to;
+            char want[64];
+            if (!td_open(&f, TD_FONT)) return;
+            td_doc_open(&d, cases[k].text, NULL);
+            td_pair(&f, i, &from, &to);
+            td_doc_bind(&d, &f, from->node);
+            td_doc_bind(&d, &f, to->node);
+            td_step(&f, 16);
+            td_select(from, 4u, 8u);
+            f.len = 0u;
+            td_drag(from, 5u, to, cases[k].at);
+            td_step(&f, 16);
+            td_text_is(from, cases[k].want, __LINE__);
+            td_text_is(to, cases[k].want, __LINE__);
+            td_doc_is(&d, cases[k].want, __LINE__);
+            (void)snprintf(want, sizeof(want), "finish(%s %s)", from->name, cases[k].action);
+            f.log[f.len] = '\0';
+            LNV_CHECK(strstr(f.log, want) != NULL);
+            td_close(&f);
+            td_doc_close(&d);
+        }
+    }
+}
+
+/* Texts of few different characters, where what has been moved is often the same as what is next to it. */
+static void test_same_document_random(void)
+{
+    static const char *const letters[] = { "a", "b", " ", "\xE6\xBC\xA2", "\xF0\x9F\x98\x80" };
+    uint32_t r = 20261227u, run, inside = 0u;
+    TdUi f;
+    TdDoc d;
+    TdNode *all[3];
+    size_t i;
+    if (!td_open(&f, TD_FONT)) return;
+    td_doc_open(&d, "", NULL);
+    all[0] = &f.a;
+    all[1] = &f.b;
+    all[2] = &f.area;
+    for (i = 0u; i < 3u; ++i) td_doc_bind(&d, &f, all[i]->node);
+    for (run = 0u; run < 400u; ++run) {
+        char text[96], part[96], want[256];
+        LnvValue v;
+        const uint32_t count = 1u + (td_random(&r) >> 4) % 8u, kinds = 1u + (td_random(&r) >> 4) % 5u;
+        const uint32_t source = (td_random(&r) >> 4) % 3u, target = (source + 1u + (td_random(&r) >> 4) % 2u) % 3u;
+        uint32_t lo, hi, at, places;
+        text[0] = '\0';
+        for (i = 0u; i < count; ++i) {
+            const char *c = letters[(td_random(&r) >> 4) % kinds];
+            const size_t len = strlen(text);
+            if (len + strlen(c) < sizeof(text)) memcpy(text + len, c, strlen(c) + 1u);
+        }
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_STRING;
+        v.u.str.ptr = text;
+        v.u.str.len = strlen(text);
+        LNV_CHECK_OK(lnv_store_set(d.store, "doc", &v));
+        td_step(&f, 16);
+        places = td_places(text);
+        lo = td_place(text, (td_random(&r) >> 4) % (places - 1u));
+        hi = td_next(text, lo);
+        while (text[hi] != '\0' && (td_random(&r) >> 4) % 2u == 0u) hi = td_next(text, hi);
+        at = td_place(text, (td_random(&r) >> 4) % places);
+        (void)snprintf(part, sizeof(part), "%.*s", (int)(hi - lo), text + lo);
+        if (at <= lo) (void)snprintf(want, sizeof(want), "%.*s%s%.*s%s", (int)at, text, part, (int)(lo - at), text + at, text + hi);
+        else if (at >= hi) (void)snprintf(want, sizeof(want), "%.*s%.*s%s%s", (int)lo, text, (int)(at - hi), text + hi, part, text + at);
+        else (void)snprintf(want, sizeof(want), "%s", text); /* into itself */
+        inside += at > lo && at < hi ? 1u : 0u;
+        td_select(all[source], lo, hi);
+        td_drag(all[source], lo, all[target], at);
+        td_step(&f, 16);
+        if (strcmp(td_doc_text(&d), want) != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "run %u: '%s' [%u, %u) from %s to %s at %u: is '%s', wanted '%s'", run, text, lo, hi,
+                           all[source]->name, all[target]->name, at, d.text, want);
+            break;
+        }
+        for (i = 0u; i < 3u; ++i) td_text_is(all[i], d.text, __LINE__);
+    }
+    LNV_CHECK(inside > 10u);
+    td_close(&f);
+    td_doc_close(&d);
+}
+
+/* Two windows, with and without a frame of the source before it hears that the drag is over. */
+static void test_same_document_in_windows(void)
+{
+    size_t i;
+    for (i = 0u; i < 8u; ++i) {
+        TdUi f, g;
+        TdHost h;
+        TdDoc d;
+        LnvUiDragHost host = td_host(&h);
+        TdNode *from, *to;
+        const uint32_t at = (i & 1u) != 0u ? 13u : 0u;
+        const char *want = (i & 1u) != 0u ? "one threetwo " : "two one three";
+        if (!td_open_with(&f, TD_FONT, &host) || !td_open(&g, TD_FONT)) return;
+        h.ui = f.ui;
+        td_doc_open(&d, "one two three", NULL);
+        from = (i & 2u) != 0u ? &f.area : &f.a;
+        to = (i & 2u) != 0u ? &g.b : &g.area;
+        td_doc_bind(&d, &f, from->node);
+        td_doc_bind(&d, &g, to->node);
+        td_step(&f, 16);
+        td_step(&g, 16);
+        td_select(from, 4u, 8u);
+        td_carry(from, 5u, lnv_vec2(500.0f, 20.0f));
+        (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(to, at));
+        LNV_CHECK_EQ_U64(td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(to, at)).action, LNV_DRAG_ACTION_MOVE);
+        if ((i & 4u) != 0u) td_step(&f, 16);
+        td_finished(&f, &h, LNV_DRAG_ACTION_COPY);
+        td_step(&f, 16);
+        td_step(&g, 16);
+        td_text_is(from, want, __LINE__);
+        td_text_is(to, want, __LINE__);
+        td_doc_is(&d, want, __LINE__);
+        td_up(&f, lnv_vec2(500.0f, 20.0f));
+        td_close(&f);
+        td_close(&g);
+        td_doc_close(&d);
+    }
+}
+
+static LnvResult td_convert(void *user, const LnvValue *in, LnvValue *out, bool to_model)
+{
+    LNV_UNUSED(user);
+    if (td_convert_fails && !to_model) return LNV_ERR_INVALID_ARGUMENT;
+    *out = *in;
+    if (++td_convert_calls == td_convert_at) {
+        LnvUi *ui = td_convert_node[0]->f->ui;
+        switch (td_convert_does) {
+        case 0: lnv_node_destroy(ui, td_convert_node[0]->node); break;
+        case 1: lnv_node_destroy(ui, td_convert_node[1]->node); break;
+        case 2: lnv_node_destroy(ui, td_convert_node[0]->f->board); break;
+        case 3: (void)lnv_ui_unsubscribe(ui, td_convert_sub); break;
+        case 4: (void)lnv_node_set_string(ui, td_convert_node[0]->node, LNV_PROP_TEXT, "one two three, and more"); break;
+        default: (void)lnv_node_set_bool(ui, td_convert_node[0]->node, LNV_PROP_ENABLED, false); break;
+        }
+    }
+    return LNV_OK;
+}
+
+/* The converters are asked in the middle of all this, and can do anything. */
+static void test_converters_that_destroy(void)
+{
+    uint32_t cases = 0u;
+    size_t i;
+    for (i = 0u; i < 36u; ++i) {
+        uint32_t k, most = 1u;
+        for (k = 1u; k <= most; ++k) {
+            const uint32_t at = i >= 18u ? 13u : 0u;
+            TdUi f;
+            TdDoc d;
+            TdNode *from, *to;
+            LnvVec2 p;
+            if (!td_open(&f, TD_FONT)) return;
+            td_doc_open(&d, "one two three", NULL);
+            td_pair(&f, i % 3u, &from, &to);
+            td_convert_node[0] = from;
+            td_convert_node[1] = to;
+            td_convert_does = (int)(i / 3u % 6u);
+            td_convert_at = 0u;
+            td_convert_sub = td_doc_bind_as(&f, from->node, lnv_store_model(d.store), td_convert, LNV_BINDING_TWO_WAY);
+            (void)td_doc_bind_as(&f, to->node, lnv_store_model(d.store), td_convert, LNV_BINDING_TWO_WAY);
+            td_step(&f, 16);
+            td_select(from, 4u, 8u);
+            p = td_at(to, at);
+            td_carry(from, 5u, p);
+            td_convert_calls = 0u;
+            td_convert_at = k;
+            td_up(&f, p);
+            td_step(&f, 16);
+            td_convert_at = 0u;
+            if (td_convert_calls > most) most = td_convert_calls < 40u ? td_convert_calls : 40u;
+            cases++;
+            LNV_CHECK(!td_dragging(&f));
+            if (strstr(td_doc_text(&d), "two") == NULL) {
+                lnv_test_failf(__FILE__, __LINE__, "%s to %s at %u, call %u does %d: the model has '%s'", from->name, to->name, at, k,
+                               td_convert_does, d.text);
+            }
+            td_close(&f);
+            td_doc_close(&d);
+        }
+    }
+    LNV_CHECK(cases > 100u);
+}
+
+static LnvStore *td_saves_to;
+
+static void td_save_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LnvValue v;
+    LNV_UNUSED(ev);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = td_text(self);
+    v.u.str.len = strlen(v.u.str.ptr);
+    LNV_CHECK_OK(lnv_store_set(td_saves_to, "doc", &v));
+}
+
+/* The target only shows the document. What is typed there goes into the model if the application puts it there, and else it is gone with
+ * the next change. */
+static void test_target_binds_one_way(void)
+{
+    size_t i;
+    for (i = 0u; i < 6u; ++i) {
+        const bool saves = i >= 3u;
+        TdUi f;
+        TdDoc d;
+        TdNode *from, *to;
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&d, "one two three", NULL);
+        td_pair(&f, i % 3u, &from, &to);
+        td_doc_bind(&d, &f, from->node);
+        (void)td_doc_bind_as(&f, to->node, lnv_store_model(d.store), NULL, LNV_BINDING_ONE_WAY);
+        td_step(&f, 16);
+        td_saves_to = d.store;
+        if (saves) {
+            to->hook = td_save_hook;
+            to->hook_in = LNV_UI_EVENT_CHANGE;
+        }
+        td_select(from, 4u, 8u);
+        td_drag(from, 5u, to, 13u);
+        td_step(&f, 16);
+        td_doc_is(&d, saves ? "one threetwo " : "one two three", __LINE__);
+        td_text_is(from, saves ? "one threetwo " : "one two three", __LINE__);
+        td_text_is(to, saves ? "one threetwo " : "one two threetwo ", __LINE__);
+        td_close(&f);
+        td_doc_close(&d);
+    }
+}
+
+/* The text of the model does not get into the source, or not all of it: it writes nothing back then. */
+static void test_source_is_behind(void)
+{
+    size_t i;
+    for (i = 0u; i < 4u; ++i) {
+        TdUi f;
+        TdDoc d;
+        TdNode *from;
+        const uint32_t at = (i & 1u) != 0u ? 13u : 0u;
+        const char *want = (i & 1u) != 0u ? "one two threetwo " : "two one two three";
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&d, "one two three", NULL);
+        from = (i & 2u) != 0u ? &f.area : &f.a;
+        if ((i & 2u) != 0u) LNV_CHECK_OK(lnv_node_set_int(f.ui, from->node, LNV_PROP_MAX_LENGTH, 13));
+        (void)td_doc_bind_as(&f, from->node, lnv_store_model(d.store), (i & 2u) != 0u ? NULL : td_convert, LNV_BINDING_TWO_WAY);
+        td_doc_bind(&d, &f, f.b.node);
+        td_step(&f, 16);
+        td_select(from, 4u, 8u);
+        td_carry(from, 5u, td_at(&f.b, at));
+        td_convert_fails = true;
+        td_up(&f, td_at(&f.b, at));
+        td_convert_fails = false;
+        td_step(&f, 16);
+        td_doc_is(&d, want, __LINE__);
+        td_text_is(&f.b, want, __LINE__);
+        td_close(&f);
+        td_doc_close(&d);
+    }
+}
+
+static LnvResult td_slow_get(LnvModel *m, const char *path, LnvValue *out)
+{
+    TdDoc *d = (TdDoc *)m;
+    LNV_UNUSED(path);
+    out->type = LNV_VALUE_STRING;
+    out->u.str.ptr = d->text;
+    out->u.str.len = strlen(d->text);
+    return LNV_OK;
+}
+
+static LnvResult td_slow_set(LnvModel *m, const char *path, const LnvValue *v)
+{
+    TdDoc *d = (TdDoc *)m;
+    LNV_UNUSED(path);
+    if (d->refuses) return LNV_ERR_PRECONDITION;
+    LNV_CHECK(v->u.str.len < sizeof(d->text));
+    memcpy(d->text, v->u.str.ptr, v->u.str.len);
+    d->text[v->u.str.len] = '\0';
+    return LNV_OK;
+}
+
+static LnvResult td_slow_subscribe(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    TdDoc *d = (TdDoc *)m;
+    uint64_t i = 0u;
+    LNV_UNUSED(path);
+    while (i < 3u && d->fn[i] != NULL) i++;
+    d->fn[i] = fn;
+    d->user[i] = user;
+    *out_token = i + 1u;
+    return LNV_OK;
+}
+
+static void td_slow_unsubscribe(LnvModel *m, uint64_t token) { ((TdDoc *)m)->fn[token - 1u] = NULL; }
+
+static const LnvModelVtbl td_slow = {(uint32_t)sizeof(LnvModelVtbl), td_slow_get, td_slow_set, td_slow_subscribe, td_slow_unsubscribe};
+
+/* A model of the application that says later that it has changed, and one that takes nothing. */
+static void test_slow_and_unwilling_models(void)
+{
+    size_t i, k;
+    for (i = 0u; i < 3u; ++i) {
+        TdUi f;
+        TdDoc d;
+        TdNode *from, *to;
+        if (!td_open(&f, TD_FONT)) return;
+        memset(&d, 0, sizeof(d));
+        d.model.vtbl = &td_slow;
+        (void)snprintf(d.text, sizeof(d.text), "one two three");
+        td_pair(&f, i, &from, &to);
+        (void)td_doc_bind_as(&f, from->node, &d.model, NULL, LNV_BINDING_TWO_WAY);
+        (void)td_doc_bind_as(&f, to->node, &d.model, NULL, LNV_BINDING_TWO_WAY);
+        td_step(&f, 16);
+        td_select(from, 4u, 8u);
+        td_drag(from, 5u, to, 13u);
+        for (k = 0u; k < 4u; ++k) {
+            if (d.fn[k] != NULL) d.fn[k](d.user[k], "doc");
+        }
+        td_step(&f, 16);
+        LNV_CHECK(strcmp(d.text, "one two threetwo ") == 0);
+        td_text_is(from, "one two threetwo ", __LINE__);
+        td_text_is(to, "one two threetwo ", __LINE__);
+        td_close(&f);
+
+        /* Another document this time, but nobody has saved what is in the target now. */
+        if (!td_open(&f, TD_FONT)) return;
+        td_pair(&f, i, &from, &to);
+        d.refuses = true;
+        (void)snprintf(d.text, sizeof(d.text), "xy");
+        (void)td_doc_bind_as(&f, to->node, &d.model, NULL, LNV_BINDING_TWO_WAY);
+        td_step(&f, 16);
+        td_set(from, "one [two] three");
+        f.len = 0u;
+        td_drag(from, 5u, to, 1u);
+        TD_IS(from, "one [two] three");
+        td_text_is(to, "xtwoy", __LINE__);
+        f.log[f.len] = '\0';
+        LNV_CHECK(strstr(f.log, " copy)") != NULL && strstr(f.log, " move)") == NULL);
+        td_close(&f);
+    }
+}
+
+/* The field of a ComboBox writes to the model of the box, and later: when it is left. */
+static void test_same_document_in_combo_box(void)
+{
+    size_t i;
+    for (i = 0u; i < 8u; ++i) {
+        const bool into = (i & 1u) != 0u, other = (i & 4u) != 0u;
+        const uint32_t at = (i & 2u) != 0u ? 13u : 0u;
+        const char *twice = at == 0u ? "two one two three" : "one two threetwo ";
+        TdUi f;
+        TdDoc d, d2;
+        TdNode field;
+        LnvNode combo;
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&d, "one two three", NULL);
+        td_doc_open(&d2, "one two three", NULL);
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &combo));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, combo, LNV_PROP_EDITABLE, true));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, combo, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, combo, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(230.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, combo, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.board, combo));
+        td_doc_bind(&d, &f, combo);
+        td_doc_bind(other ? &d2 : &d, &f, f.a.node);
+        td_step(&f, 16);
+        memset(&field, 0, sizeof(field));
+        field.f = &f;
+        field.name = "combo";
+        field.node = lnv_node_first_child(f.ui, combo);
+        while (field.node.id != 0u && lnv_ui_get_node_(f.ui, field.node)->widget_id != LNV_WIDGET_TEXT_FIELD) {
+            field.node = lnv_node_next_sibling(f.ui, field.node);
+        }
+        LNV_CHECK(field.node.id != 0u);
+        td_select(into ? &f.a : &field, 4u, 8u);
+        td_drag(into ? &f.a : &field, 5u, into ? &field : &f.a, at);
+        td_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.b.node, LNV_FOCUS_PROGRAM));
+        td_step(&f, 16);
+        td_step(&f, 16);
+        if (other) { /* nothing special about two documents */
+            td_text_is(into ? &f.a : &field, "one three", __LINE__);
+            td_text_is(into ? &field : &f.a, twice, __LINE__);
+            if (into) td_doc_is(&d, twice, __LINE__);
+        } else {
+            td_doc_is(&d, twice, __LINE__);
+            td_text_is(&f.a, twice, __LINE__);
+            td_text_is(&field, twice, __LINE__);
+        }
+        td_close(&f);
+        td_doc_close(&d);
+        td_doc_close(&d2);
+    }
+}
+
+typedef struct TdFail {
+    LnvAllocator iface;
+    uint32_t seen, at;           /* the allocation with this number fails; 0: none */
+    bool on;                     /* and all after it */
+} TdFail;
+
+static bool td_fail_now(TdFail *a)
+{
+    a->seen++;
+    return a->at != 0u && (a->on ? a->seen >= a->at : a->seen == a->at);
+}
+
+static void *td_fail_alloc(void *user, size_t size, size_t align)
+{
+    const LnvAllocator *d = lnv_default_allocator();
+    return td_fail_now((TdFail *)user) ? NULL : d->alloc(d->user, size, align);
+}
+
+static void *td_fail_realloc(void *user, void *p, size_t old_size, size_t size, size_t align)
+{
+    const LnvAllocator *d = lnv_default_allocator();
+    return td_fail_now((TdFail *)user) ? NULL : d->realloc(d->user, p, old_size, size, align);
+}
+
+static void td_fail_free(void *user, void *p, size_t size, size_t align)
+{
+    const LnvAllocator *d = lnv_default_allocator();
+    LNV_UNUSED(user);
+    d->free(d->user, p, size, align);
+}
+
+/* When it is let go there is no memory, once or from then on, in the UI or in the model. */
+static void test_same_document_without_memory(void)
+{
+    uint32_t cases = 0u;
+    size_t i;
+    for (i = 0u; i < 24u; ++i) { /* 3 pairs, 2 places, once or for good, in the UI or in the store */
+        const uint32_t at = (i / 3u & 1u) != 0u ? 13u : 0u;
+        const bool in_store = i >= 12u;
+        uint32_t k, most = 1u;
+        for (k = 1u; k <= most; ++k) {
+            TdUi f;
+            TdDoc d;
+            TdNode *from, *to;
+            TdFail fail;
+            LnvVec2 p;
+            memset(&fail, 0, sizeof(fail));
+            fail.iface = *lnv_default_allocator();
+            fail.iface.user = &fail;
+            fail.iface.alloc = td_fail_alloc;
+            fail.iface.realloc = td_fail_realloc;
+            fail.iface.free = td_fail_free;
+            fail.on = (i / 6u & 1u) != 0u;
+            if (!td_open(&f, TD_FONT)) return;
+            td_doc_open(&d, "one two three", in_store ? &fail.iface : NULL);
+            if (!in_store) f.tracker.parent = &fail.iface;
+            td_pair(&f, i % 3u, &from, &to);
+            td_doc_bind(&d, &f, from->node);
+            td_doc_bind(&d, &f, to->node);
+            td_step(&f, 16);
+            td_select(from, 4u, 8u);
+            p = td_at(to, at);
+            td_carry(from, 5u, p);
+            fail.seen = 0u;
+            fail.at = k;
+            td_event(&f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, LNV_BUTTON_LEFT, 1u, p);
+            (void)lnv_ui_update(f.ui);
+            fail.at = 0u;
+            if (fail.seen > most) most = fail.seen;
+            if (most > 200u) most = 200u;
+            td_step(&f, 16);
+            td_step(&f, 16);
+            cases++;
+            if (strstr(td_doc_text(&d), "two ") == NULL || strstr(d.text, "thr") == NULL) {
+                lnv_test_failf(__FILE__, __LINE__, "%s to %s at %u, allocation %u%s%s: the model has '%s'", from->name, to->name, at, k,
+                               fail.on ? " and on" : "", in_store ? " of the store" : "", d.text);
+            }
+            f.tracker.parent = lnv_default_allocator();
+            td_close(&f);
+            td_doc_close(&d);
+        }
+    }
+    LNV_CHECK(cases > 200u);
+}
+
+/* ==== What the review found missing ============================================================ */
+
+static void td_other_finger(TdUi *f, LnvEventType type, LnvVec2 at)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = f->now;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.pointer_id = 8u;
+    ev.u.pointer.x = at.x;
+    ev.u.pointer.y = at.y;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    td_step(f, 16);
+}
+
+/* A press waits for its own finger: another one that is lifted from the control does not end it. */
+static void test_two_fingers(void)
+{
+    TdUi f;
+    if (!td_open(&f, TD_FONT)) return;
+    td_set(&f.a, "one [two] three");
+    td_other_finger(&f, LNV_EVENT_POINTER_DOWN, td_on(&f.a, 9u));
+    td_set(&f.a, "one [two] three");
+    td_finger(&f, LNV_EVENT_POINTER_DOWN, td_on(&f.a, 5u));
+    td_other_finger(&f, LNV_EVENT_POINTER_UP, td_on(&f.a, 9u));
+    LNV_CHECK(lnv_uidrag_get_(f.ui)->text_press.id == f.a.node.id);
+    TD_IS(&f.a, "one [two] three");
+    td_step(&f, 600);
+    LNV_CHECK(td_dragging(&f));
+    td_finger(&f, LNV_EVENT_POINTER_CANCEL, td_on(&f.a, 5u));
+    td_close(&f);
+}
+
+/* Whoever goes on with the keyboard while the button is down has given the press up: nothing is dragged when the pointer moves. */
+static void test_focus_goes(void)
+{
+    TdUi f;
+    LnvVec2 p;
+    if (!td_open(&f, TD_FONT)) return;
+    td_set(&f.a, "one [two] three");
+    p = td_on(&f.a, 5u);
+    td_down(&f, p);
+    LNV_CHECK(lnv_uidrag_get_(f.ui)->text_press.id == f.a.node.id);
+    td_key(&f, LNV_KEY_TAB, 0u);
+    LNV_CHECK(!td_has_focus(&f.a));
+    td_move(&f, lnv_vec2(p.x + 20.0f, p.y));
+    LNV_CHECK(!td_dragging(&f));
+    td_up(&f, lnv_vec2(p.x + 20.0f, p.y));
+    td_close(&f);
+}
+
+/* While it composes, no line is drawn: it would be in the place that the text has without what is composed. */
+static void test_no_line_while_composing(void)
+{
+    TdUi f;
+    if (!td_open(&f, TD_FONT)) return;
+    td_set(&f.area, "one |two three");
+    td_focus(&f.area);
+    td_compose(&f, "ni hao");
+    (void)td_foreign(&f, td_at(&f.area, 9u), NULL, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK(td_asked(&f.area) && td_ask(&f.area)->mark.h == 0.0f);
+    td_close(&f);
+}
+
+static uint32_t td_row_count(const LnvListModel *m) { LNV_UNUSED(m); return 2u; }
+static LnvResult td_row_subscribe(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *out = 1u;
+    return LNV_OK;
+}
+static void td_row_unsubscribe(LnvListModel *m, uint64_t token)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(token);
+}
+
+static LnvResult td_row_create(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out)
+{
+    TdNode *row = (TdNode *)user;
+    LnvNode n;
+    LnvResult r = lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &n);
+    LNV_UNUSED(view_type);
+    if (r != LNV_OK) return r;
+    if (row->node.id == 0u) { /* the first one */
+        row->node = n;
+        td_listen(row, LNV_UI_EVENT_DRAG_PREPARE);
+    }
+    *out = n;
+    return LNV_OK;
+}
+
+static void td_row_bind(LnvUi *ui, LnvNode node, const LnvListModel *m, uint32_t index, void *user)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(index);
+    LNV_UNUSED(user);
+    LNV_CHECK_OK(lnv_node_set_string(ui, node, LNV_PROP_TEXT, "one two three"));
+}
+
+/* A TextField in the row of a list: it is the text that is dragged, not the row, and nobody is told of a row (td_handler looks). */
+static void test_in_a_row(void)
+{
+    static const LnvListModelVtbl vt = {(uint32_t)sizeof(LnvListModelVtbl), td_row_count, NULL, NULL, NULL, td_row_subscribe, td_row_unsubscribe};
+    size_t i;
+    for (i = 0u; i < 2u; ++i) {
+        TdUi f;
+        LnvListModel model;
+        LnvListViewDelegate dg = lnv_list_view_delegate_default();
+        TdNode row, list;
+        if (!td_open(&f, TD_FONT)) return;
+        memset(&row, 0, sizeof(row));
+        row.f = &f;
+        row.name = "row";
+        model.vtbl = &vt;
+        dg.create_item = td_row_create;
+        dg.bind_item = td_row_bind;
+        dg.user = &row;
+        td_add(&f, &list, LNV_WIDGET_LIST_VIEW, "list", lnv_rect(10.0f, 225.0f, 220.0f, 70.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, list.node, LNV_PROP_CAN_REORDER, i == 1u));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, list.node, &dg));
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, list.node, &model));
+        td_step(&f, 16);
+        LNV_CHECK(row.node.id != 0u);
+        td_select(&row, 4u, 7u);
+        td_set(&f.b, "x|y");
+        f.len = 0u;
+        td_carry(&row, 5u, td_at(&f.b, 1u));
+        LNV_CHECK(td_dragging(&f) && lnv_uidrag_get_(f.ui)->own->by_text);
+        td_up(&f, td_at(&f.b, 1u));
+        TD_IS(&f.b, "x[two]y");
+        LNV_CHECK(strcmp(td_text(&row), "one  three") == 0);
+        TD_HEARD(&f, "prepare(row) change(b) change(list)");
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, list.node, NULL));
+        td_close(&f);
+    }
+}
+
 /* ==== Suite =================================================================================== */
 
 LNV_TEST_SUITE(ui_drag_text) = {
+    {"ui.text_drag.two_fingers", test_two_fingers},
+    {"ui.text_drag.focus_goes", test_focus_goes},
+    {"ui.text_drag.no_line_while_composing", test_no_line_while_composing},
+    {"ui.text_drag.in_a_row", test_in_a_row},
+    {"ui.text_drag.same_document", test_same_document},
+    {"ui.text_drag.same_document_random", test_same_document_random},
+    {"ui.text_drag.same_document_in_windows", test_same_document_in_windows},
+    {"ui.text_drag.same_document_in_combo_box", test_same_document_in_combo_box},
+    {"ui.text_drag.same_document_without_memory", test_same_document_without_memory},
+    {"ui.text_drag.source_is_behind", test_source_is_behind},
+    {"ui.text_drag.converters_that_destroy", test_converters_that_destroy},
+    {"ui.text_drag.target_binds_one_way", test_target_binds_one_way},
+    {"ui.text_drag.slow_and_unwilling_models", test_slow_and_unwilling_models},
     {"ui.text_drag.property_numbers", test_property_numbers},
     {"ui.text_drag.press_in_selection", test_press_in_selection},
     {"ui.text_drag.other_presses", test_other_presses},

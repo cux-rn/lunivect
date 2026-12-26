@@ -47,6 +47,9 @@ typedef struct LnvUiDragPayload_ {
     LnvDragAction others;        /* to those who know nothing of it: other programs, and text controls that take its text. Without
                                   * LNV_UI_DRAG_MOVE_OUT they do not move it away */
     bool by_text;                /* the selection of the text control `source`, which deletes it itself */
+    /* by_text, moved. If the source has grown by `put_len` since, it shows the same document as the target, and what is where follows. */
+    size_t put_from, put_size;   /* where it was in the source when it was let go, and how long all of the text there was */
+    size_t put_at, put_len;      /* where the target has it, and how much it has become; 0: nobody knows */
     LnvDragItems items;          /* as it is now; events get a copy of it, see lnv_uidrag_lend_ */
     LnvUiDragRanges_ *ranges;    /* of `items`, or NULL */
     bool follows;                /* the rows of a built-in list, wherever they go */
@@ -161,7 +164,6 @@ typedef struct LnvUiDrag_ {
     LnvNode text_press;          /* a text control whose selection is pressed, and does not know of it; id 0: none */
     LnvEvent text_down;          /* text_press: the press, and where it is in the control */
     LnvVec2 text_down_at;
-    bool text_told;              /* now it hears of it */
     LnvKeyMods keys;             /* the modifier keys in the last event, normalized; also without a drag */
     bool tells_buttons;          /* the host fills LnvPointerEventData.buttons */
     bool closing;                /* the UI is being destroyed */
@@ -350,10 +352,10 @@ void lnv_uidrag_text_place_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPaylo
 /* The text goes back to where it comes from. */
 bool lnv_uidrag_text_stays_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e);
 /* Inserts what `a` has, and selects it. Returns what has been done with it: moving only if nothing of it is lost. Runs handlers. */
-LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e, const LnvDropEventArgs *a,
+LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e, const LnvDropEventArgs *a,
                                     LnvDragAction action);
-/* The text of `p` is somewhere else now: its source deletes it, if it is still what is selected there. Runs handlers. */
-void lnv_uidrag_text_gone_(LnvUi *ui, const LnvUiDragPayload_ *p);
+/* The text of `p` is somewhere else now: its source deletes it, if it is still what is selected there. false: it has not. Runs handlers. */
+bool lnv_uidrag_text_gone_(LnvUi *ui, const LnvUiDragPayload_ *p);
 /* What scrolls at the edges of `n` while something is over it; NULL: whatever does at other times. */
 const LnvUiClassHooks_ *lnv_uidrag_text_scroll_(const LnvUi *ui, const LnvUiNode_ *n);
 

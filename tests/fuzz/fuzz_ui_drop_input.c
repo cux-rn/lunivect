@@ -40,6 +40,7 @@ typedef struct FuzzDrop {
     uint32_t slot[FUZZ_DROP_NODES];  /* index of the record in use */
     uint32_t started, finished;
     bool texts;                      /* two of the nodes are text controls */
+    bool shared;                     /* which show the same text of a model */
     bool ours;                       /* the drag that runs is one of fuzz_drop_start, not of selected text */
     uint32_t offered, released;
     uint32_t depth;
@@ -53,6 +54,7 @@ typedef struct FuzzDrop {
 } FuzzDrop;
 
 static LnvContext *g_fuzz_drop_ctx;
+static LnvStore *g_fuzz_drop_store;
 
 static void fuzz_drop_noop_log(void *user, const LnvLogRecord *record)
 {
@@ -164,6 +166,13 @@ static void fuzz_drop_create(FuzzDrop *f, uint32_t i)
         (void)lnv_node_set_string(f->ui, n->node, LNV_PROP_DROP_TYPES, "");
         (void)lnv_node_set_string(f->ui, n->node, LNV_PROP_TEXT, "ab \xC3\xA4\xE6\xBC\xA2 \xF0\x9F\x98\x80\nc d e\r\nf");
         if (kind == LNV_WIDGET_TEXT_FIELD) (void)lnv_node_set_int(f->ui, n->node, LNV_PROP_MAX_LENGTH, 24);
+        if (f->shared) {
+            LnvBindingDesc bd = lnv_binding_desc_default();
+            bd.path = "doc";
+            bd.model = lnv_store_model(g_fuzz_drop_store);
+            bd.mode = LNV_BINDING_TWO_WAY;
+            FUZZ_DROP_CHECK(lnv_node_bind(f->ui, n->node, LNV_PROP_TEXT, &bd, NULL) == LNV_OK);
+        }
     }
     for (k = 0u; k < sizeof(types) / sizeof(types[0]); ++k) {
         /* The record is found again by its index, which has to stay the same while the array does not move. */
@@ -536,6 +545,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         LnvContextDesc cd = lnv_context_desc_default();
         cd.log = &g_fuzz_drop_log;
         if (lnv_context_create(&cd, &g_fuzz_drop_ctx) != LNV_OK) abort();
+        if (lnv_store_create(g_fuzz_drop_ctx, NULL, &g_fuzz_drop_store) != LNV_OK) abort();
     }
     memset(f, 0, sizeof(*f));
     f->data = data;
@@ -543,6 +553,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     f->now = g_fuzz_drop_time;
     how = fuzz_drop_byte(f);
     f->texts = (how & 0x10u) != 0u;
+    f->shared = (how & 0x30u) == 0x30u;
+    if (f->shared) {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_STRING;
+        v.u.str.ptr = "ab \xC3\xA4\xE6\xBC\xA2 \xF0\x9F\x98\x80 cde";
+        v.u.str.len = strlen(v.u.str.ptr);
+        FUZZ_DROP_CHECK(lnv_store_set(g_fuzz_drop_store, "doc", &v) == LNV_OK);
+    }
     f->ui = fuzz_drop_ui(f, how & 1u);
     if (lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &f->board) != LNV_OK ||
         lnv_node_append(f->ui, lnv_ui_root(f->ui), f->board) != LNV_OK ||

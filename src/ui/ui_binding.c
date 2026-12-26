@@ -1288,6 +1288,77 @@ LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding)
     return r;
 }
 
+bool lnv_uibind_catch_up_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvSubscription cur = { 0u };
+    LnvUiBindEntry_ *be;
+    if (n != NULL) cur = n->first_bind;
+    while ((be = lnv_uibind_get_(ui, cur)) != NULL && (be->prop_id != prop_id || !be->dirty)) cur = be->next_node_bind;
+    if (be == NULL || lnv_ui_binding_refresh_(ui, cur) == LNV_OK) return true;
+    be = lnv_uibind_get_(ui, cur);
+    if (be != NULL) be->dirty = ui->bind_overflow = true; /* the next update tries it again */
+    return false;
+}
+
+/* The binding of `prop_id` of `node`, or of the control that it is a part of, as the field of a ComboBox. `writes`: only a two-way one. */
+static const LnvUiBindEntry_ *lnv_uibind_of_(const LnvUi *ui, LnvNode node, LnvPropId prop_id, bool writes)
+{
+    const LnvUiNode_ *n;
+    for (; (n = lnv_ui_get_node_(ui, node)) != NULL; node = n->parent) {
+        const LnvUiBindEntry_ *be = lnv_uibind_get_(ui, n->first_bind);
+        while (be != NULL && (be->prop_id != prop_id || (writes && be->mode != LNV_BINDING_TWO_WAY))) be = lnv_uibind_get_(ui, be->next_node_bind);
+        if (be != NULL) return be;
+    }
+    return NULL;
+}
+
+/* The model has the value that the property would write there. The converter and the model are user code and may cancel the binding or
+ * set the property: what the property has is not looked at any more if they have. */
+static bool lnv_uibind_is_same_(LnvUi *ui, const LnvUiBindEntry_ *be)
+{
+    const LnvSubscription h = be->self_handle;
+    const LnvNode node = be->node;
+    const LnvPropId prop_id = be->prop_id;
+    const bool converts = be->convert != NULL;
+    const uint32_t seq = ui->write_seq;
+    LnvValue mine, has;
+    LnvResult r;
+    if (be->model == NULL || be->model->vtbl == NULL || be->model->vtbl->get == NULL) return true;
+    memset(&mine, 0, sizeof(mine));
+    memset(&has, 0, sizeof(has));
+    if (converts) {
+        LnvValue v;
+        if (lnv_node_get(ui, node, prop_id, &v) != LNV_OK) return false;
+        ui->callback_depth++;
+        r = be->convert(be->user, &v, &mine, true);
+        ui->callback_depth--;
+        be = lnv_uibind_get_(ui, h);
+        if (r != LNV_OK || be == NULL) return false;
+    }
+    ui->callback_depth++;
+    r = be->model->vtbl->get(be->model, be->path, &has);
+    ui->callback_depth--;
+    if (r == LNV_ERR_NOT_FOUND) return true;
+    if (r != LNV_OK || ui->write_seq != seq || lnv_uibind_get_(ui, h) == NULL) return false;
+    if (!converts && lnv_node_get(ui, node, prop_id, &mine) != LNV_OK) return false;
+    return lnv_uival_pub_equals_(&has, &mine);
+}
+
+bool lnv_uibind_is_saved_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    const LnvUiBindEntry_ *be = lnv_uibind_of_(ui, node, prop_id, true);
+    return be == NULL || lnv_uibind_is_same_(ui, be);
+}
+
+bool lnv_uibind_is_at_risk_(LnvUi *ui, LnvNode node, const LnvUi *other_ui, LnvNode other, LnvPropId prop_id)
+{
+    const LnvUiBindEntry_ *be = lnv_uibind_of_(ui, node, prop_id, false), *writer = lnv_uibind_of_(other_ui, other, prop_id, true);
+    if (be == NULL || writer == NULL || be->model != writer->model || strcmp(be->path, writer->path) != 0) return false;
+    /* A converter of a binding that only reads cannot be asked for the other way. */
+    return be->node.id != node.id || (be->mode != LNV_BINDING_TWO_WAY && (be->convert != NULL || !lnv_uibind_is_same_(ui, be)));
+}
+
 /* The user is in the middle of something that a new text would throw away: an input method is composing in `node` or in the
  * field of a ComboBox, or that field has a text that has not been taken over yet. */
 bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node)

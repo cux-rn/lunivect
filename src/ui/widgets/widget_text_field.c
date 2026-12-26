@@ -1533,7 +1533,9 @@ static size_t lnv_wtf_drag_place_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, Ln
     self.node = n->self_handle;
     self.state = n->widget_state;
     (void)lnv_wtf_sem_hit_test_(&self, 0u, lnv_vec2(box.x + at.x, box.y + at.y), &off);
-    *out_caret = lnv_rect(cr.x + lnv_wtf_caret_x_(ui, n, st, off) - st->scroll_x, cr.y + (cr.h - h) * 0.5f, 0.0f, h);
+    /* What an input method composes is drawn between, and `off` does not count it: no line then, as in a TextArea. */
+    *out_caret = st->preedit.len > 0u ? lnv_rect(0.0f, 0.0f, 0.0f, 0.0f)
+                                      : lnv_rect(cr.x + lnv_wtf_caret_x_(ui, n, st, off) - st->scroll_x, cr.y + (cr.h - h) * 0.5f, 0.0f, h);
     return off;
 }
 

@@ -276,7 +276,7 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     d->head.lift_row = LNV_LIST_NO_INDEX;
     if (p->by_text && a.remove_source) {
         a.remove_source = false; /* nothing is left to do for the application */
-        lnv_uidrag_text_gone_(ui, p);
+        if (!lnv_uidrag_text_gone_(ui, p)) a.action = LNV_DRAG_ACTION_COPY;
         n = lnv_ui_get_node_(ui, p->source);
     }
     if (n != NULL && !p->by_key) {
