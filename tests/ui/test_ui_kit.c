@@ -311,8 +311,9 @@ static void test_kit_nothing_there(void)
 
 typedef struct KtThread_ {
     PkUi *f;
-    LnvResult r[4];
+    LnvResult r[6];
     bool nothing;
+    LnvWidgetSelf self;
 } KtThread_;
 
 static void kt_thread_(void *arg)
@@ -332,6 +333,10 @@ static void kt_thread_(void *arg)
     a->nothing = lnv_ui_text_engine(ui) == NULL && lnv_ui_fonts(ui) == NULL && lnv_ui_time_ns(ui) == 0 &&
                  lnv_node_content_scale(ui, root) == 1.0f && lnv_ui_widget_user(ui, a->f->ui->next_custom_widget_id - 1u) == NULL;
     lnv_strbuf_destroy(&sb);
+    a->r[4] = lnv_widget_set_timer(&a->self, 1u, 0);
+    a->r[5] = lnv_widget_append_internal(&a->self, root);
+    lnv_widget_cancel_timer(&a->self, 2u);
+    lnv_node_invalidate_layout(ui, root);
 }
 
 static void test_kit_wrong_thread(void)
@@ -354,9 +359,14 @@ static void test_kit_wrong_thread(void)
     LNV_CHECK_OK(lnv_ui_update(f.ui));
     memset(&a, 0, sizeof(a));
     a.f = &f;
+    a.self.ui = f.ui;
+    a.self.node = f.node;
+    LNV_CHECK_OK(lnv_widget_set_timer(&a.self, 2u, INT64_MAX));
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
     LNV_REQUIRE(lnv_thread_create(NULL, kt_thread_, &a, "kit", &th) == LNV_OK);
     lnv_thread_join(th);
-    for (i = 0; i < 4; ++i) LNV_CHECK_EQ_INT(a.r[i], LNV_ERR_WRONG_THREAD);
+    for (i = 0; i < 6; ++i) LNV_CHECK_EQ_INT(a.r[i], LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(f.ui->timers.count == 1u && !lnv_ui_needs_frame(f.ui, NULL));
     LNV_CHECK(a.nothing);
     LNV_CHECK_EQ_U64(g_kt_clip.sets + g_kt_clip.gets, 0u);
     pk_close(&f);
@@ -665,6 +675,511 @@ static void test_kit_widget_user(void)
     pk_close(&f);
 }
 
+/* ==== Timers ================================================================================= */
+
+static struct {
+    char log[256];                      /* "A1 B0 ": which class has heard of which timer */
+    void (*then)(const LnvWidgetSelf *self, uint32_t id); /* in the class above */
+    uint32_t takes;                     /* the ids for which the class above returns true: a bit each */
+} g_kt_tm;
+
+static void kt_tm_note_(char who, const LnvUiEvent *e)
+{
+    const size_t len = strlen(g_kt_tm.log);
+    LNV_CHECK(e->args != NULL);
+    if (e->args == NULL) return;
+    snprintf(g_kt_tm.log + len, sizeof(g_kt_tm.log) - len, "%c%u ", who, (unsigned)((const LnvTimerEventArgs *)e->args)->id);
+}
+static bool kt_tm_below_(const LnvWidgetSelf *self, LnvUiEvent *e)
+{
+    LNV_UNUSED(self);
+    if (e->type == LNV_UI_EVENT_TIMER) kt_tm_note_('A', e);
+    return false;
+}
+static bool kt_tm_above_(const LnvWidgetSelf *self, LnvUiEvent *e)
+{
+    uint32_t id;
+    if (e->type != LNV_UI_EVENT_TIMER) return false;
+    kt_tm_note_('B', e);
+    id = ((const LnvTimerEventArgs *)e->args)->id;
+    if (g_kt_tm.then != NULL) g_kt_tm.then(self, id);
+    return id < 32u && (g_kt_tm.takes & (1u << id)) != 0u;
+}
+
+/* A node of a class with timers that extends another one with timers. */
+static bool kt_tm_open_(PkUi *f, LnvWidgetSelf *self)
+{
+    static LnvWidgetCallbacks below, above;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    memset(&g_kt_tm, 0, sizeof(g_kt_tm));
+    if (!pk_open(f, false)) return false;
+    below = lnv_widget_callbacks_init();
+    below.event = kt_tm_below_;
+    above = lnv_widget_callbacks_init();
+    above.event = kt_tm_above_;
+    d.name = "KtBelow";
+    d.callbacks = &below;
+    d.state_size = 4u;
+    LNV_CHECK_OK(lnv_ui_register_widget(f->ui, &d, NULL));
+    d.name = "KtAbove";
+    d.base = "KtBelow";
+    d.callbacks = &above;
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    LNV_CHECK_OK(lnv_ui_register_widget(f->ui, &d, &id));
+    LNV_CHECK_OK(lnv_node_create(f->ui, id, &f->node));
+    LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), f->node));
+    pk_step(f);
+    memset(self, 0, sizeof(*self));
+    self->ui = f->ui;
+    self->node = f->node;
+    return true;
+}
+static void kt_tm_logged_(PkUi *f, int steps, const char *want, int line)
+{
+    while (steps-- > 0) pk_step(f);
+    if (strcmp(g_kt_tm.log, want) != 0) {
+        printf("line %d: '%s' instead of '%s'\n", line, g_kt_tm.log, want);
+        LNV_CHECK(false);
+    }
+    g_kt_tm.log[0] = '\0';
+}
+#define KT_TM_LOGGED(steps, want) kt_tm_logged_(&f, steps, want, __LINE__)
+
+static void test_kit_timers(void)
+{
+    PkUi f;
+    LnvWidgetSelf self, gone;
+    int64_t deadline = INT64_MAX;
+    LnvNode other = {0u};
+    if (!kt_tm_open_(&f, &self)) return;
+    g_kt_tm.takes = 1u << 1;
+    /* Three at once, each on its own; what one class does not take, the one below sees. A step is 1 ms. */
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t + 3 * LNV_NS_PER_MS));
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, LNV_WIDGET_TIMER_ID_MAX, f.t + 2 * LNV_NS_PER_MS));
+    lnv_widget_request_timer(&self, f.t + 4 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK_EQ_INT(deadline, f.t + 2 * LNV_NS_PER_MS);
+    KT_TM_LOGGED(1, "");
+    KT_TM_LOGGED(1, "B65535 A65535 ");
+    KT_TM_LOGGED(1, "B1 ");
+    KT_TM_LOGGED(1, "B0 A0 ");
+    KT_TM_LOGGED(5, "");
+
+    /* Moved to later and to sooner; the plain one only goes to sooner, as before. */
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t + LNV_NS_PER_MS));
+    lnv_widget_request_timer(&self, f.t + 2 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t + 3 * LNV_NS_PER_MS));
+    lnv_widget_request_timer(&self, f.t + 9 * LNV_NS_PER_MS);
+    KT_TM_LOGGED(2, "B0 A0 ");
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t + 50 * LNV_NS_PER_MS));
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t)); /* now is the next frame */
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    KT_TM_LOGGED(1, "B1 ");
+    KT_TM_LOGGED(60, "");
+
+    /* Cancelled: that one and no other, also not of another node; none, and no timer of the plain sort. */
+    LNV_REQUIRE(lnv_node_create(f.ui, lnv_node_widget(f.ui, f.node), &other) == LNV_OK);
+    gone = self;
+    gone.node = other;
+    LNV_CHECK_OK(lnv_widget_set_timer(&gone, 1u, f.t + LNV_NS_PER_MS));
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t + LNV_NS_PER_MS));
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 2u, f.t + LNV_NS_PER_MS));
+    lnv_widget_request_timer(&self, f.t + LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(f.ui->timers.count, 4u);
+    lnv_widget_cancel_timer(&self, 1u);
+    LNV_CHECK_EQ_U64(f.ui->timers.count, 3u);
+    lnv_widget_cancel_timer(&self, 1u);
+    lnv_widget_cancel_timer(&self, 7u);
+    lnv_widget_cancel_timer(&self, 0u);
+    lnv_widget_cancel_timer(NULL, 1u);
+    LNV_CHECK_EQ_U64(f.ui->timers.count, 3u);
+    lnv_node_destroy(f.ui, other);
+    LNV_CHECK_EQ_U64(f.ui->timers.count, 2u); /* gone with the node */
+    KT_TM_LOGGED(1, "B0 A0 B2 A2 ");
+
+    LNV_CHECK_EQ_INT(lnv_widget_set_timer(NULL, 1u, 0), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_widget_set_timer(&self, 0u, 0), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_widget_set_timer(&self, LNV_WIDGET_TIMER_ID_MAX + 1u, 0), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_widget_set_timer(&gone, 1u, 0), LNV_ERR_STALE_HANDLE);
+    lnv_widget_cancel_timer(&gone, 1u);
+    LNV_CHECK_EQ_U64(f.ui->timers.count, 0u);
+    lnv_vec_destroy(&f.ui->timers); /* so that there is no room for one */
+    lnv_vec_init(&f.ui->timers, f.ui->alloc, sizeof(LnvUiTimerEntry_), LNV_ALIGNOF(LnvUiTimerEntry_));
+    lnv_tracking_allocator_fail_after(&f.tr, 0);
+    LNV_CHECK_EQ_INT(lnv_widget_set_timer(&self, 1u, 0), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&f.tr, -1);
+    KT_TM_LOGGED(2, "");
+    pk_close(&f);
+}
+
+static void kt_tm_again_(const LnvWidgetSelf *self, uint32_t id)
+{
+    if (id == 1u) LNV_CHECK_OK(lnv_widget_set_timer(self, 1u, lnv_ui_time_ns(self->ui)));
+}
+static void kt_tm_drop_other_(const LnvWidgetSelf *self, uint32_t id)
+{
+    lnv_widget_cancel_timer(self, 3u - id);
+}
+static void kt_tm_gone_(const LnvWidgetSelf *self, uint32_t id)
+{
+    LNV_UNUSED(id);
+    lnv_node_destroy(self->ui, self->node);
+    LNV_CHECK_EQ_INT(lnv_widget_set_timer(self, 1u, 0), LNV_ERR_STALE_HANDLE);
+    lnv_widget_cancel_timer(self, 2u);
+}
+
+/* What a handler does with the timers. */
+static void test_kit_timers_in_a_handler(void)
+{
+    PkUi f;
+    LnvWidgetSelf self;
+    if (!kt_tm_open_(&f, &self)) return;
+    g_kt_tm.takes = 0xFFu;
+    /* Again at once: with the next frame, not for ever in this one. */
+    g_kt_tm.then = kt_tm_again_;
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t));
+    KT_TM_LOGGED(1, "B1 ");
+    KT_TM_LOGGED(2, "B1 B1 ");
+    lnv_widget_cancel_timer(&self, 1u);
+    KT_TM_LOGGED(1, "");
+    /* Two are due, and the first cancels the second. */
+    g_kt_tm.then = kt_tm_drop_other_;
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t));
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 2u, f.t));
+    pk_step(&f);
+    LNV_CHECK(strcmp(g_kt_tm.log, "B1 ") == 0 || strcmp(g_kt_tm.log, "B2 ") == 0);
+    g_kt_tm.log[0] = '\0';
+    KT_TM_LOGGED(2, "");
+    /* The widget goes: with it its other timer, and the class below hears nothing. */
+    g_kt_tm.then = kt_tm_gone_;
+    g_kt_tm.takes = 0u;
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 1u, f.t + 5));
+    LNV_CHECK_OK(lnv_widget_set_timer(&self, 2u, f.t + 1000 * LNV_NS_PER_MS));
+    KT_TM_LOGGED(1, "B1 ");
+    LNV_CHECK_EQ_U64(f.ui->timers.count, 0u);
+    pk_close(&f);
+}
+
+/* ==== Layout again, and parts of a widget ==================================================== */
+
+static struct {
+    uint32_t measured, arranged;
+    LnvVec2 size;
+    LnvNode parts[2];           /* made in `init` */
+    int count;                  /* of them; negative: `init` fails after them */
+    LnvResult appended;
+} g_kt_pt;
+
+static LnvResult kt_pt_init_(const LnvWidgetSelf *self)
+{
+    int i;
+    const int count = g_kt_pt.count < 0 ? -g_kt_pt.count : g_kt_pt.count;
+    for (i = 0; i < count; ++i) {
+        LnvResult r = lnv_node_create(self->ui, LNV_WIDGET_PANEL, &g_kt_pt.parts[i]);
+        if (r == LNV_OK) {
+            r = lnv_widget_append_internal(self, g_kt_pt.parts[i]);
+            if (r != LNV_OK) lnv_node_destroy(self->ui, g_kt_pt.parts[i]);
+        }
+        if (r != LNV_OK) return r;
+    }
+    return g_kt_pt.count < 0 ? LNV_ERR_IO : LNV_OK;
+}
+static LnvMeasureResult kt_pt_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LnvNode ch;
+    g_kt_pt.measured++;
+    for (ch = lnv_node_first_child(self->ui, self->node); ch.id != 0u; ch = lnv_node_next_sibling(self->ui, ch)) {
+        (void)lnv_widget_measure_child(self, ch, c);
+    }
+    r.size = g_kt_pt.size;
+    r.baseline = NAN;
+    return r;
+}
+static void kt_pt_arrange_(const LnvWidgetSelf *self, LnvRect box)
+{
+    LnvNode ch;
+    float x = 0.0f;
+    LNV_UNUSED(box);
+    g_kt_pt.arranged++;
+    for (ch = lnv_node_first_child(self->ui, self->node); ch.id != 0u; ch = lnv_node_next_sibling(self->ui, ch)) {
+        lnv_widget_arrange_child(self, ch, lnv_rect(x, 0.0f, 10.0f, 10.0f));
+        x += 10.0f;
+    }
+}
+static LnvWidgetClassId kt_pt_class_(LnvUi *ui, const char *name, LnvWidgetContent content)
+{
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    cb = lnv_widget_callbacks_init();
+    cb.init = kt_pt_init_;
+    cb.measure = kt_pt_measure_;
+    cb.arrange = kt_pt_arrange_;
+    d.name = name;
+    d.content = content;
+    d.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &id));
+    return id;
+}
+static void kt_pt_open_(PkUi *f)
+{
+    memset(&g_kt_pt, 0, sizeof(g_kt_pt));
+    g_kt_pt.size = lnv_vec2(40.0f, 20.0f);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+}
+
+static void test_kit_invalidate_layout(void)
+{
+    PkUi f;
+    LnvNode row = {0u}, next = {0u};
+    if (!pk_open(&f, false)) return;
+    kt_pt_open_(&f);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &row) == LNV_OK && lnv_node_create(f.ui, LNV_WIDGET_PANEL, &next) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, kt_pt_class_(f.ui, "KtSized", LNV_CONTENT_NONE), &f.node) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), row));
+    LNV_CHECK_OK(lnv_node_append(f.ui, row, f.node));
+    LNV_CHECK_OK(lnv_node_append(f.ui, row, next));
+    pk_step(&f);
+    pk_step(&f);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK(lnv_node_window_bounds(f.ui, next).x == 40.0f);
+    g_kt_pt.measured = g_kt_pt.arranged = 0u;
+    g_kt_pt.size = lnv_vec2(70.0f, 20.0f);
+    pk_step(&f);
+    LNV_CHECK_EQ_U64(g_kt_pt.measured, 0u); /* nobody knows yet */
+    lnv_node_invalidate_layout(f.ui, f.node);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    pk_step(&f);
+    LNV_CHECK(g_kt_pt.measured > 0u && g_kt_pt.arranged > 0u);
+    LNV_CHECK(lnv_node_window_bounds(f.ui, next).x == 70.0f);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    g_kt_pt.measured = g_kt_pt.arranged = 0u;
+    lnv_node_invalidate_layout(f.ui, f.node); /* the same size: arranged again all the same */
+    pk_step(&f);
+    LNV_CHECK(g_kt_pt.measured > 0u && g_kt_pt.arranged > 0u);
+    lnv_node_destroy(f.ui, f.node);
+    pk_step(&f);
+    lnv_node_invalidate_layout(f.ui, f.node);
+    lnv_node_invalidate_layout(NULL, f.node);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    pk_close(&f);
+}
+
+/* A class that takes no children, or one, has parts besides. */
+static void test_kit_parts(void)
+{
+    static const LnvWidgetContent content[] = {LNV_CONTENT_NONE, LNV_CONTENT_SINGLE, LNV_CONTENT_MULTIPLE};
+    static const char *const names[] = {"KtNone", "KtSingle", "KtMultiple"};
+    int i;
+    for (i = 0; i < 3; ++i) {
+        PkUi f;
+        LnvNode kid[2] = {{0u}, {0u}}, parts[2], other = {0u};
+        LnvWidgetSelf self;
+        LnvWidgetClassId id;
+        if (!pk_open(&f, false)) return;
+        kt_pt_open_(&f);
+        id = kt_pt_class_(f.ui, names[i], content[i]);
+        g_kt_pt.count = 2;
+        LNV_REQUIRE(lnv_node_create(f.ui, id, &f.node) == LNV_OK);
+        memcpy(parts, g_kt_pt.parts, sizeof(parts));
+        g_kt_pt.count = 0;
+        LNV_REQUIRE(lnv_node_create(f.ui, id, &other) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), f.node));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &kid[0]) == LNV_OK && lnv_node_create(f.ui, LNV_WIDGET_PANEL, &kid[1]) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_node_append(f.ui, f.node, kid[0]), i == 0 ? LNV_ERR_INVALID_ARGUMENT : LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_node_append(f.ui, f.node, kid[1]), i < 2 ? LNV_ERR_INVALID_ARGUMENT : LNV_OK);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(f.ui, f.node), (uint32_t)(2 + i));
+        pk_step(&f);
+        LNV_CHECK(lnv_node_first_child(f.ui, f.node).id == parts[0].id);
+        LNV_CHECK(lnv_node_window_bounds(f.ui, parts[1]).x == 10.0f && lnv_node_window_bounds(f.ui, parts[1]).w == 10.0f);
+
+        /* Another order among them: it stays a part, and there is still room for one child or none. */
+        LNV_CHECK_OK(lnv_node_insert_before(f.ui, f.node, parts[1], parts[0]));
+        LNV_CHECK(lnv_node_first_child(f.ui, f.node).id == parts[1].id);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.node, parts[1]));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(f.ui, f.node), (uint32_t)(2 + i));
+        if (i == 1) {
+            LNV_CHECK_OK(lnv_node_detach(f.ui, kid[0]));
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.node, kid[1]));
+            LNV_CHECK_EQ_INT(lnv_node_append(f.ui, f.node, kid[0]), LNV_ERR_INVALID_ARGUMENT);
+        }
+
+        /* Taken out it is a part no more. */
+        LNV_CHECK_OK(lnv_node_detach(f.ui, parts[1]));
+        LNV_CHECK_EQ_INT(lnv_node_append(f.ui, other, parts[1]), i == 0 ? LNV_ERR_INVALID_ARGUMENT : LNV_OK);
+        if (i == 1) LNV_CHECK_EQ_INT(lnv_node_append(f.ui, other, parts[0]), LNV_ERR_INVALID_ARGUMENT);
+
+        /* A child can become one, and then there is room again. */
+        memset(&self, 0, sizeof(self));
+        self.ui = f.ui;
+        self.node = other;
+        LNV_CHECK_OK(lnv_widget_append_internal(&self, parts[1]));
+        LNV_CHECK_OK(lnv_widget_append_internal(&self, parts[0])); /* also from another parent */
+        if (i == 1) LNV_CHECK_OK(lnv_node_append(f.ui, other, kid[0]));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(f.ui, other), i == 1 ? 3u : 2u);
+        pk_step(&f);
+        lnv_node_destroy(f.ui, other);
+        LNV_CHECK(!lnv_node_is_valid(f.ui, parts[0]) && !lnv_node_is_valid(f.ui, parts[1]));
+        if (kid[0].id != 0u && lnv_node_is_valid(f.ui, kid[0])) lnv_node_destroy(f.ui, kid[0]);
+        if (lnv_node_is_valid(f.ui, kid[1])) lnv_node_destroy(f.ui, kid[1]);
+        pk_step(&f);
+        pk_close(&f);
+    }
+}
+
+static void test_kit_parts_refused(void)
+{
+    static const char *const bases[] = {"ListView", "ScrollView", "TabView", "TableView", "TreeView"};
+    PkUi f;
+    LnvWidgetSelf self;
+    LnvNode kid = {0u}, deep = {0u}, up = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvWidgetClassId id;
+    LnvResult r = LNV_OK;
+    size_t i;
+    if (!pk_open(&f, false)) return;
+    kt_pt_open_(&f);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    id = kt_pt_class_(f.ui, "KtPart", LNV_CONTENT_NONE);
+    LNV_REQUIRE(lnv_node_create(f.ui, id, &f.node) == LNV_OK && lnv_node_create(f.ui, LNV_WIDGET_PANEL, &kid) == LNV_OK);
+    memset(&self, 0, sizeof(self));
+    self.ui = f.ui;
+    self.node = f.node;
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(NULL, kid), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(&self, f.node), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(&self, lnv_ui_root(f.ui)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_widget_append_internal: ") != NULL);
+    LNV_CHECK_OK(lnv_widget_append_internal(&self, kid));
+    self.node = kid;
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(&self, f.node), LNV_ERR_INVALID_ARGUMENT); /* a cycle */
+    self.node = f.node;
+    LNV_CHECK_OK(lnv_node_detach(f.ui, kid));
+    pd.content = kid;
+    pd.anchor = lnv_ui_root(f.ui);
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(&self, kid), LNV_ERR_PRECONDITION);
+    lnv_ui_close_popup(f.ui, kid);
+    self.node.id = 0u;
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(&self, kid), LNV_ERR_STALE_HANDLE);
+    self.node = f.node;
+    lnv_node_destroy(f.ui, kid);
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(&self, kid), LNV_ERR_STALE_HANDLE);
+
+    /* Too deep. */
+    up = f.node;
+    for (i = 0u; i < 2u * LNV_UI_MAX_DEPTH && r == LNV_OK; ++i) {
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &deep) == LNV_OK);
+        self.node = up;
+        r = lnv_widget_append_internal(&self, deep);
+        up = deep;
+    }
+    LNV_CHECK_EQ_INT(r, LNV_ERR_LIMIT_EXCEEDED);
+    lnv_node_destroy(f.ui, deep);
+
+    /* Rows, pages and content are no parts. */
+    for (i = 0u; i < sizeof(bases) / sizeof(bases[0]); ++i) {
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvNode n = {0u}, part = {0u};
+        char name[32];
+        snprintf(name, sizeof(name), "KtOf%s", bases[i]);
+        d.name = name;
+        d.base = bases[i];
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+        LNV_REQUIRE(lnv_node_create(f.ui, id, &n) == LNV_OK && lnv_node_create(f.ui, LNV_WIDGET_PANEL, &part) == LNV_OK);
+        self.node = n;
+        LNV_CHECK_EQ_INT(lnv_widget_append_internal(&self, part), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(f.ui, n), 0u);
+        lnv_node_destroy(f.ui, n);
+        lnv_node_destroy(f.ui, part);
+    }
+    lnv_node_destroy(f.ui, f.node);
+    pk_close(&f);
+}
+
+/* `init` fails after it has made parts, or there is no memory in between: nothing is left. */
+static void test_kit_parts_init_fails(void)
+{
+    int64_t step;
+    bool done = false;
+    PkUi f;
+    LnvNode n = {0u};
+    if (!pk_open(&f, false)) return;
+    kt_pt_open_(&f);
+    g_kt_pt.count = -2;
+    LNV_CHECK_EQ_INT(lnv_node_create(f.ui, kt_pt_class_(f.ui, "KtFails", LNV_CONTENT_NONE), &n), LNV_ERR_IO);
+    LNV_CHECK(!lnv_node_is_valid(f.ui, g_kt_pt.parts[0]) && !lnv_node_is_valid(f.ui, g_kt_pt.parts[1]));
+    pk_step(&f);
+    pk_close(&f);
+    for (step = 0; step < 100 && !done; ++step) {
+        LnvWidgetClassId id;
+        LnvResult r;
+        if (!pk_open(&f, false)) return;
+        kt_pt_open_(&f);
+        id = kt_pt_class_(f.ui, "KtParts", LNV_CONTENT_NONE);
+        g_kt_pt.count = 2;
+        lnv_tracking_allocator_fail_after(&f.tr, step);
+        r = lnv_node_create(f.ui, id, &n);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        done = r == LNV_OK;
+        if (!done) {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK(!lnv_node_is_valid(f.ui, g_kt_pt.parts[0]) && !lnv_node_is_valid(f.ui, g_kt_pt.parts[1]));
+        } else {
+            lnv_node_destroy(f.ui, n);
+        }
+        pk_close(&f);
+    }
+    LNV_CHECK(done);
+}
+
+/* The rest of the table of RFC-0043 §3.3. */
+static void kt_do_(const LnvWidgetSelf *self, KtWhen_ when)
+{
+    LnvNode kid = {0u};
+    const uint16_t dirty = lnv_ui_get_node_(self->ui, self->node) != NULL ? lnv_ui_get_node_(self->ui, self->node)->dirty : 0u;
+    const bool any = KT_ANY(when);
+    LNV_CHECK_EQ_INT(lnv_widget_set_timer(self, 9u, INT64_MAX), when == KT_FINI ? LNV_ERR_STALE_HANDLE : LNV_OK);
+    lnv_widget_cancel_timer(self, 9u);
+    if (when == KT_FINI) return;
+    lnv_ui_get_node_(self->ui, self->node)->dirty = 0u;
+    lnv_node_invalidate_layout(self->ui, self->node);
+    LNV_CHECK_EQ_U64((lnv_ui_get_node_(self->ui, self->node)->dirty & LNV_UI_DIRTY_MEASURE) != 0u, any);
+    lnv_ui_get_node_(self->ui, self->node)->dirty |= dirty;
+    if (any) LNV_CHECK_OK(lnv_node_create(self->ui, LNV_WIDGET_PANEL, &kid));
+    LNV_CHECK_EQ_INT(lnv_widget_append_internal(self, kid), any ? LNV_OK : LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(self->ui, self->node), any ? 1u : 0u);
+    if (any) lnv_node_destroy(self->ui, kid);
+}
+
+static void test_kit_do_everywhere(void)
+{
+    PkUi f;
+    if (!pk_open(&f, true)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    kt_everywhere_(&f, kt_do_);
+    LNV_CHECK_EQ_U64(f.ui->timers.count, 0u);
+    pk_close(&f);
+}
+
+static void test_kit_key_mods(void)
+{
+#if defined(__APPLE__)
+    const LnvKeyMods main = LNV_MOD_SUPER, other = LNV_MOD_CTRL;
+#else
+    const LnvKeyMods main = LNV_MOD_CTRL, other = LNV_MOD_SUPER;
+#endif
+    LNV_CHECK_EQ_U64(lnv_key_mods_normalize(0u), 0u);
+    LNV_CHECK_EQ_U64(lnv_key_mods_normalize(LNV_MOD_CAPS | LNV_MOD_NUM), 0u);
+    LNV_CHECK_EQ_U64(lnv_key_mods_normalize(main | LNV_MOD_NUM), LNV_MOD_PRIMARY);
+    LNV_CHECK_EQ_U64(lnv_key_mods_normalize(LNV_MOD_PRIMARY), LNV_MOD_PRIMARY);
+    LNV_CHECK_EQ_U64(lnv_key_mods_normalize(LNV_MOD_PRIMARY | main | LNV_MOD_CAPS), LNV_MOD_PRIMARY);
+    LNV_CHECK_EQ_U64(lnv_key_mods_normalize(other), other);
+    LNV_CHECK_EQ_U64(lnv_key_mods_normalize(LNV_MOD_SHIFT | LNV_MOD_ALT | LNV_MOD_CTRL | LNV_MOD_SUPER),
+                     LNV_MOD_SHIFT | LNV_MOD_ALT | LNV_MOD_PRIMARY | other);
+}
+
 LNV_TEST_SUITE(ui_kit) = {
     {"ui.kit.ask_everywhere", test_kit_ask_everywhere},
     {"ui.kit.nothing_there", test_kit_nothing_there},
@@ -675,5 +1190,13 @@ LNV_TEST_SUITE(ui_kit) = {
     {"ui.kit.theme_token", test_kit_theme_token},
     {"ui.kit.clipboard", test_kit_clipboard},
     {"ui.kit.widget_user", test_kit_widget_user},
+    {"ui.kit.timers", test_kit_timers},
+    {"ui.kit.timers_in_a_handler", test_kit_timers_in_a_handler},
+    {"ui.kit.invalidate_layout", test_kit_invalidate_layout},
+    {"ui.kit.parts", test_kit_parts},
+    {"ui.kit.parts_refused", test_kit_parts_refused},
+    {"ui.kit.parts_init_fails", test_kit_parts_init_fails},
+    {"ui.kit.do_everywhere", test_kit_do_everywhere},
+    {"ui.kit.key_mods", test_kit_key_mods},
 };
 LNV_TEST_SUITE_COUNT(ui_kit);

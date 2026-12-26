@@ -5,7 +5,8 @@
  * A widget class is registered with lnv_ui_register_widget (ui.h). Here is ScrollArea, the base of widgets that scroll what they
  * draw: the class says how large its content is, and asks where it is when it draws. The wheel, smooth scrolling, scrollbars,
  * fingers, scrolling at the edges while something is dragged, and accessibility are the same as in the built-in widgets.
- * After that what a widget can ask the UI for: fonts, the text style and the theme that are in effect, and the clipboard.
+ * After that what a widget can ask the UI for: fonts, the text style and the theme that are in effect, and the clipboard; and what
+ * it is made of: timers, children of its own, and keys.
  * @stability experimental
  */
 #ifndef LUNIVECT_UI_CUSTOM_H
@@ -202,7 +203,7 @@ LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyl
 LNV_API float lnv_node_content_scale(const LnvUi *ui, LnvNode node);
 
 /**
- * The time of the current frame, or between two frames that of the last one, on the clock of lnv_widget_request_timer and
+ * The time of the current frame, or between two frames that of the last one, on the clock of lnv_widget_set_timer and
  * LnvUiEvent.timestamp_ns.
  * @return Nanoseconds; 0 before the first frame or on a wrong thread.
  * @ownership Pure query.
@@ -250,6 +251,74 @@ LNV_API LnvResult lnv_ui_get_clipboard_text(LnvUi *ui, LnvStrBuf *io_text);
  * @stability experimental
  */
 LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);
+
+/* ==== Layout, timers, parts and keys (RFC-0043 §10) ========================================== */
+
+/**
+ * Measure, arrange and draw `node` again with the next update, although no property has changed: what it shows has another
+ * size now. If only the picture is another one, lnv_node_invalidate_render is enough. Does nothing during layout, draw and
+ * semantics but log an error.
+ * @return none. Ignores stale handles.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_invalidate_layout(LnvUi *ui, LnvNode node);
+
+/** LNV_UI_EVENT_TIMER. @stability experimental */
+typedef struct LnvTimerEventArgs {
+    uint32_t id;                      /* of lnv_widget_set_timer; 0 = lnv_widget_request_timer */
+} LnvTimerEventArgs;
+
+#define LNV_WIDGET_TIMER_ID_MAX 0xFFFFu
+
+/**
+ * Send LNV_UI_EVENT_TIMER to `self->node` once, in the first frame at or after `time_ns` (lnv_ui_time_ns), which is
+ * requested from the host. A timer of the same id that waits already is moved to `time_ns`, sooner or later. Timers with
+ * other ids and that of lnv_widget_request_timer are not touched. Gone with the node.
+ * In `event` return true only for ids of your own: a base class can have timers as well.
+ * @param id  1 to LNV_WIDGET_TIMER_ID_MAX.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `self`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, int64_t time_ns);
+
+/**
+ * Cancel a timer of lnv_widget_set_timer; nothing if none waits.
+ * @return none.
+ * @ownership Borrows `self`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id);
+
+/**
+ * Add a child that is a part of the widget, usually in `init`: an editor, a button. It does not count as content, so a class
+ * with LNV_CONTENT_NONE can have some, and the application can still give one child to a class with LNV_CONTENT_SINGLE. The
+ * widget measures and arranges it like any other child, and finds it with lnv_node_first_child like any other. A part that is taken
+ * out or given to another parent is a part no more. Not for classes that extend ListView, ScrollView, TabView, TableView or
+ * TreeView, whose children are their rows, pages or content.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a cycle, the root of the UI, such a class), LNV_ERR_LIMIT_EXCEEDED (depth),
+ *         LNV_ERR_PRECONDITION (layout, draw, semantics; an open popup, or the root of a window), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD.
+ * @ownership The child is destroyed with the widget.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_widget_append_internal(const LnvWidgetSelf *self, LnvNode child);
+
+/**
+ * The modifiers of an event for comparing: LNV_MOD_PRIMARY instead of Ctrl, or of Command on Apple systems, and without Caps
+ * Lock and Num Lock. So `lnv_key_mods_normalize(k->mods) == (LNV_MOD_PRIMARY | LNV_MOD_SHIFT)` works everywhere, and also for the
+ * keys that the edit menu sends.
+ * @return LNV_MOD_*.
+ * @ownership Pure function.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods);
 
 LNV_EXTERN_C_END
 

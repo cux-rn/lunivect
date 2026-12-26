@@ -166,3 +166,91 @@ void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget)
     while (c != NULL && c->user == NULL) c = lnv_uireg_class_by_slot_(ui, c->base_slot);
     return c != NULL ? c->user : NULL;
 }
+
+/* ==== Layout, timers, parts and keys (RFC-0043 §10) ========================================== */
+
+void lnv_node_invalidate_layout(LnvUi *ui, LnvNode node)
+{
+    static const LnvNode none = {0u};
+    if (ui == NULL || lnv_ui_check_not_asking_(ui, "lnv_node_invalidate_layout", none) != LNV_OK) return;
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+}
+
+/* Where the timer `id` of `node` is in ui->timers, or their number. */
+static size_t lnv_uicus_timer_(const LnvUi *ui, LnvNode node, uint32_t id)
+{
+    size_t i;
+    for (i = 0u; i < ui->timers.count; ++i) {
+        const LnvUiTimerEntry_ *te = LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
+        if (te->node.id == node.id && te->id == id) break;
+    }
+    return i;
+}
+
+LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, int64_t time_ns)
+{
+    LnvUiTimerEntry_ te;
+    LnvResult r;
+    size_t i;
+    LNV_VERIFY_ARG(self != NULL && self->ui != NULL);
+    r = lnv_ui_enter_(self->ui, "lnv_widget_set_timer");
+    if (r != LNV_OK) return r;
+    if (id == 0u || id > LNV_WIDGET_TIMER_ID_MAX) {
+        return lnv_ui_fail_(self->ui, LNV_ERR_INVALID_ARGUMENT, "lnv_widget_set_timer: id is %u, not within 1 to %u", (unsigned)id,
+                            (unsigned)LNV_WIDGET_TIMER_ID_MAX);
+    }
+    if (lnv_ui_get_node_(self->ui, self->node) == NULL) return LNV_ERR_STALE_HANDLE;
+    memset(&te, 0, sizeof(te));
+    te.node = self->node;
+    te.deadline_ns = time_ns;
+    te.id = id;
+    i = lnv_uicus_timer_(self->ui, self->node, id);
+    if (i == self->ui->timers.count) return lnv_vec_push(&self->ui->timers, &te);
+    *LNV_VEC_AT(&self->ui->timers, LnvUiTimerEntry_, i) = te;
+    return LNV_OK;
+}
+
+void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id)
+{
+    LnvUi *ui;
+    size_t i;
+    if (self == NULL || self->ui == NULL || id == 0u) return;
+    ui = self->ui;
+    if (lnv_ui_enter_(ui, "lnv_widget_cancel_timer") != LNV_OK) return;
+    i = lnv_uicus_timer_(ui, self->node, id);
+    if (i < ui->timers.count) lnv_vec_swap_remove(&ui->timers, i);
+}
+
+LnvResult lnv_widget_append_internal(const LnvWidgetSelf *self, LnvNode child)
+{
+    static const LnvNode none = {0u};
+    const LnvUiNode_ *n;
+    LnvResult r;
+    LNV_VERIFY_ARG(self != NULL && self->ui != NULL);
+    r = lnv_ui_check_not_asking_(self->ui, "lnv_widget_append_internal", none);
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(self->ui, self->node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    switch (lnv_ui_kind_(self->ui, n)) {
+    case LNV_WIDGET_LIST_VIEW:
+    case LNV_WIDGET_SCROLL_VIEW:
+    case LNV_WIDGET_TAB_VIEW:
+    case LNV_WIDGET_TABLE_VIEW:
+    case LNV_WIDGET_TREE_VIEW:
+        return lnv_ui_fail_(self->ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_widget_append_internal: the children of this base class are its rows, pages or content");
+    default:
+        return lnv_uitree_insert_(self->ui, self->node, child, none, true, "lnv_widget_append_internal");
+    }
+}
+
+LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods)
+{
+#if defined(__APPLE__)
+    const LnvKeyMods primary = LNV_MOD_SUPER;
+#else
+    const LnvKeyMods primary = LNV_MOD_CTRL;
+#endif
+    if ((mods & primary) != 0u) mods |= LNV_MOD_PRIMARY;
+    return mods & ~(primary | LNV_MOD_CAPS | LNV_MOD_NUM);
+}

@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_workbench.h"
 
 #include <limits.h>
@@ -2431,8 +2432,10 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
                 *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, ui->timers.count - 1u);
             ui->timers.count--;
             if (lnv_ui_get_node_(ui, te.node) != NULL) {
+                LnvTimerEventArgs args;
+                args.id = te.id;
                 (void)lnv_uiev_dispatch_internal_(ui, te.node, LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT, now_ns, false,
-                                                  lnv_vec2(0.0f, 0.0f), NULL, NULL);
+                                                  lnv_vec2(0.0f, 0.0f), NULL, &args);
             }
         }
     }
@@ -3413,13 +3416,14 @@ void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns)
     if (lnv_ui_get_node_(ui, self->node) == NULL) return;
     for (i = 0u; i < ui->timers.count; ++i) {
         LnvUiTimerEntry_ *cur = LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
-        if (cur->node.id == self->node.id) {
+        if (cur->node.id == self->node.id && cur->id == 0u) {
             if (time_ns < cur->deadline_ns) cur->deadline_ns = time_ns;
             return;
         }
     }
     te.node = self->node;
     te.deadline_ns = time_ns;
+    te.id = 0u;
     (void)lnv_vec_push(&ui->timers, &te);
 }
 

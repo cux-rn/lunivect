@@ -36,6 +36,7 @@
 #define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
 #define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
+#define LNV_UI_NODE_FLAG_PART 0x2000u         /* of the widget that is its parent, and no content of it: lnv_widget_append_internal */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -692,6 +693,7 @@ typedef struct LnvUiQueuedEvent_ {
 typedef struct LnvUiTimerEntry_ {
     LnvNode node;
     int64_t deadline_ns;
+    uint32_t id;                 /* of lnv_widget_set_timer; 0: lnv_widget_request_timer */
 } LnvUiTimerEntry_;
 
 typedef struct LnvUiPropChange_ {
@@ -1222,6 +1224,8 @@ void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
 LnvResult lnv_ui_begin_call_(const LnvUi *ui);
 LnvResult lnv_ui_end_call_(const LnvUi *ui, LnvResult r);
 LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r);
+/* lnv_node_insert_before for the function `fn`. `part`: the child is not content (LNV_UI_NODE_FLAG_PART). */
+LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
