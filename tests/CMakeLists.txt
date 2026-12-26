@@ -78,25 +78,32 @@ set_tests_properties(core.numfmt_exit PROPERTIES TIMEOUT 60 LABELS "unit")
 if(NOT ANDROID AND NOT IOS)
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
-        foreach(_part_test unused used)
-            set(_map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_${_part_test}.map")
-            add_executable(lnv_parts_${_part_test} unit/unused_parts_main.c)
-            target_link_libraries(lnv_parts_${_part_test} PRIVATE Lunivect::Core)
-            lnv_apply_defaults(lnv_parts_${_part_test})
-            if(MSVC)
-                target_link_options(lnv_parts_${_part_test} PRIVATE "/MAP:${_map}" /INCREMENTAL:NO /OPT:REF)
-            elseif(APPLE)
-                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-map,${_map}" -Wl,-dead_strip)
-            else()
-                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-Map=${_map}" -Wl,--gc-sections)
-            endif()
-        endforeach()
-        target_compile_definitions(lnv_parts_used PRIVATE LNV_TEST_USE_ALL_PARTS)
-        add_test(NAME core.unused_parts
-            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py"
-                    --unused-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_unused.map"
-                    --used-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_used.map")
-        set_tests_properties(core.unused_parts PROPERTIES TIMEOUT 60 LABELS "unit")
+        # Two programs from one source: `prefix`_unused, and `prefix`_used with LNV_TEST_USE_ALL_PARTS.
+        function(lnv_add_parts_test name prefix source library parts)
+            foreach(_part_test unused used)
+                set(_map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_${_part_test}.map")
+                add_executable(${prefix}_${_part_test} ${source})
+                target_link_libraries(${prefix}_${_part_test} PRIVATE ${library})
+                lnv_apply_defaults(${prefix}_${_part_test})
+                if(MSVC)
+                    target_link_options(${prefix}_${_part_test} PRIVATE "/MAP:${_map}" /INCREMENTAL:NO /OPT:REF)
+                elseif(APPLE)
+                    target_link_options(${prefix}_${_part_test} PRIVATE "-Wl,-map,${_map}" -Wl,-dead_strip)
+                else()
+                    target_link_options(${prefix}_${_part_test} PRIVATE "-Wl,-Map=${_map}" -Wl,--gc-sections)
+                endif()
+            endforeach()
+            target_compile_definitions(${prefix}_used PRIVATE LNV_TEST_USE_ALL_PARTS)
+            add_test(NAME ${name}
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py" --of ${parts}
+                        --unused-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_unused.map"
+                        --used-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_used.map")
+            set_tests_properties(${name} PROPERTIES TIMEOUT 60 LABELS "unit")
+        endfunction()
+        lnv_add_parts_test(core.unused_parts lnv_parts unit/unused_parts_main.c Lunivect::Core core)
+        if(TARGET Lunivect::Render2D)
+            lnv_add_parts_test(render2d.unused_styles lnv_styles render2d/unused_styles_main.c Lunivect::Render2D render2d)
+        endif()
     endif()
 endif()
 
@@ -438,11 +445,13 @@ endif()
 # the CI machines.
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
-    set(_entries ${name}_filters.${suite})
+    set(_entries ${name}_filters.${suite} ${name}_styles.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
+    add_test(NAME ${name}_styles.${suite} COMMAND ${target} ${_prefix}.style)   # RFC-0029 section 5
     # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
     if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
-        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass)
+        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
+                 --skip=${_prefix}.style)
         list(APPEND _entries ${name}.${suite})
     endif()
     if(LNV_RENDER2D_FILTERS)
@@ -459,6 +468,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_cube_lut.c
         render2d/test_render2d.c
         render2d/test_render2d_filters.c
+        render2d/test_render2d_strokes.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)

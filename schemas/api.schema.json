@@ -15859,6 +15859,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_canvas_stroke_shape",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_stroke_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke, const LnvCanvasPaint *paint);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_render2d_stats",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);",
@@ -16057,6 +16063,26 @@
           "name": "LnvCanvasSampling",
           "header": "lunivect/render2d.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvCanvasShapeKind",
+          "header": "lunivect/render2d.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvCanvasShape",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasPaint",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasStroke",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvRender2DStats",
@@ -16393,6 +16419,84 @@
           "name": "LNV_CANVAS_SAMPLING_NEAREST",
           "header": "lunivect/render2d.h",
           "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_RECT",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_ROUNDED_RECT",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_ELLIPSE",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_ARC",
+          "header": "lunivect/render2d.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_LINE",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_POLYLINE",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_PATH",
+          "header": "lunivect/render2d.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PAINT_DIAMOND_GRADIENT",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PAINT_PATTERN",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_PAINT_NO_DITHER",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_DASHES",
+          "header": "lunivect/render2d.h",
+          "value": "64u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_STROKE_SEGMENTS",
+          "header": "lunivect/render2d.h",
+          "value": "65536u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_STROKE_FIT_DASHES",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {

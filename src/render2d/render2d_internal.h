@@ -93,6 +93,7 @@ typedef struct LnvR2dCustomInst_ {
 
 typedef struct LnvR2dShaderRec_ {
     LnvGpuShader ps;
+    LnvGpuShader vs;           /* 0 = the common one for the kind of the item */
     uint32_t uniform_size;
     LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
@@ -115,6 +116,7 @@ typedef struct LnvR2dYuvInst_ {
 #define LNV_R2D_DRAW_PATH   1u
 #define LNV_R2D_DRAW_CUSTOM 2u
 #define LNV_R2D_DRAW_YUV    3u
+#define LNV_R2D_DRAW_RUN    4u   /* many instances in a buffer of their own, with a shader of fx.c */
 
 /* 80-byte clip entry matching ClipTable (5 x float4: optional SDF + optional R8 mask rect). */
 typedef struct LnvR2dClipEntry_ {
@@ -131,20 +133,30 @@ typedef struct LnvR2dFrameParams_ {
     float target_info[4];
 } LnvR2dFrameParams_;
 
+/* Where the shader of an item from fx.c finds its table of styles, and the instances of a run. */
+typedef struct LnvR2dFxItem_ {
+    uint64_t table_buf, table_off;
+    uint64_t inst_buf, inst_off;
+    uint32_t inst_count, vert_count;       /* of a triangle strip */
+} LnvR2dFxItem_;
+
 /* Display list item recorded by LnvCanvas and batched by lnv_render2d_end. */
 typedef struct LnvR2dDrawItem_ {
     LnvR2dInstance_ inst;
-    LnvR2dCustomInst_ custom_inst;
+    union {
+        LnvR2dCustomInst_ custom_inst;   /* CUSTOM */
+        LnvR2dFxItem_ fx;                /* RUN, and UBER and PATH with a `custom_shader` */
+    };
     uint32_t blend;
     uint32_t scissor[4];       /* x, y, w, h in active pass physical pixels */
     uint32_t clip_chunk;       /* which 203-entry ClipTable chunk this item references */
     uint32_t pass_idx;         /* 0 = main target; >0 = offscreen layer / clip-mask pass */
     uint64_t extra_tex_id;     /* 0 = dummy_rgba_2d; else LnvGpuTexture.id */
     uint64_t mask_tex_id;      /* 0 = dummy_r8_2d; else R8 clip-mask LnvGpuTexture.id */
-    uint8_t draw_kind;         /* LNV_R2D_DRAW_UBER / PATH / CUSTOM */
+    uint8_t draw_kind;         /* LNV_R2D_DRAW_* */
     uint32_t path_vtx_first;
     uint32_t path_vtx_count;
-    LnvR2dShaderRec_ *custom_shader;
+    LnvR2dShaderRec_ *custom_shader;   /* CUSTOM, RUN; UBER, PATH: NULL = the usual one */
     const void *custom_uniforms; /* arena-allocated copy (custom_uniform_size bytes) */
     uint32_t custom_uniform_size;
     uint64_t custom_tex0_id;
@@ -544,6 +556,7 @@ struct LnvRender2D {
     LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
     LnvR2dShaderRec_ backdrop_shader;   /* created on first use */
     LnvR2dShaderRec_ glass_shader;      /* created on first use */
+    struct LnvR2dFx_ *fx;               /* fx.c: created on first use */
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
@@ -685,6 +698,74 @@ void lnv_r2d_filter_draw_(LnvRender2D *r, const LnvR2dFilterDraw_ *d, LnvGpuComm
 void lnv_r2d_filter_destroy_(LnvRender2D *r);
 #endif
 LnvR2dShaderRec_ *lnv_r2d_shader_get_(LnvRender2D *r, LnvRender2DShader shader);
+void lnv_r2d_shader_release_gpu_(LnvRender2D *r, LnvR2dShaderRec_ *rec);
+
+/* ---- Shapes with styles (fx.c, stroke.c; RFC-0029 §5.2, §5.3) --------------------------------- */
+/* A program that calls none of the functions that need this must not contain it: render2d.c and canvas.c reach it only through
+ * LnvRender2D::fx, which those functions create. */
+
+#define LNV_R2D_FX_TABLE_ROWS 1024u        /* of 4 floats: 16 KiB, StyleTable in shaders/render2d_fx.hlsli */
+#define LNV_R2D_FX_PAINT_ROWS 8u
+#define LNV_R2D_FX_STROKE_ROWS 4u
+#define LNV_R2D_FX_MAX_RANGES (LNV_CANVAS_MAX_DASHES - 1u)   /* an odd count is used twice */
+#define LNV_R2D_FX_STOP_ROWS (4u + LNV_CANVAS_MAX_GRADIENT_STOPS)
+#define LNV_R2D_FX_MAX_ROWS \
+    (LNV_R2D_FX_PAINT_ROWS + LNV_R2D_FX_STROKE_ROWS + (LNV_R2D_FX_MAX_RANGES + 1u) / 2u + LNV_R2D_FX_STOP_ROWS)
+
+/* A record of the table: the paint, then what the shader needs besides, then the stops of a gradient. The order of the first rows
+ * is that of the FX_* constants in shaders/render2d_fx.hlsli. */
+typedef struct LnvR2dFxStyle_ {
+    float row[LNV_R2D_FX_MAX_ROWS][4];
+    uint32_t rows;
+    float stops[LNV_R2D_FX_STOP_ROWS][4];
+    uint32_t stop_rows;
+    uint64_t extra_tex_id;                 /* the texture of an image that is not in the atlas */
+} LnvR2dFxStyle_;
+
+typedef uint32_t LnvR2dFxShader_;
+#define LNV_R2D_FX_STROKE 0u
+#define LNV_R2D_FX_SHADER_COUNT 1u
+
+typedef struct LnvR2dFx_ {
+    /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
+    void (*begin)(LnvRender2D *r);
+    void (*destroy)(LnvRender2D *r);
+    LnvR2dShaderRec_ shaders[LNV_R2D_FX_SHADER_COUNT];
+    /* The table that is being filled, and the record that was written last: lines often have the same style. */
+    LnvGpuTransient table;
+    uint64_t table_seq;                    /* LnvRender2D::pass_seq that it belongs to */
+    uint32_t table_rows;
+    uint32_t last_at, last_rows;
+    float last[LNV_R2D_FX_MAX_ROWS][4];
+    /* Geometry of long paths that is kept (stroke.c). */
+    struct LnvR2dStrokeCache_ *cache;
+    void (*cache_begin)(LnvRender2D *r);
+    void (*cache_destroy)(LnvRender2D *r);
+} LnvR2dFx_;
+
+/* Everything below reports its errors on the canvas and then returns NULL or false. */
+bool lnv_r2d_check_shape_(LnvCanvas *c, const LnvCanvasShape *shape, const char *fn);
+LnvR2dFx_ *lnv_r2d_fx_(LnvCanvas *c, const char *fn);
+/* `found` and `sd` are what the function of the generated header returned and wrote. */
+LnvR2dShaderRec_ *lnv_r2d_fx_shader_(LnvCanvas *c, LnvR2dFxShader_ which, bool found, const LnvGpuShaderDesc *sd,
+                                     const char *debug_name, const char *fn);
+/* Also false without an error if there is nothing to draw. */
+bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn, LnvR2dFxStyle_ *out);
+/* The paint as an LnvPaint, if the shaders that every program has can draw it, or NULL. */
+const LnvPaint *lnv_r2d_fx_plain_paint_(const LnvCanvasPaint *paint);
+/* Put the record into a table. Afterwards io_item->fx says which one, *out_index where. */
+bool lnv_r2d_fx_style_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const char *fn, LnvR2dDrawItem_ *io_item, uint32_t *out_index);
+/* Premultiplied, with the opacity. */
+void lnv_r2d_fx_color_(LnvColor8 col, float opacity, float out[4]);
+/* Fill in what every item needs and record it. */
+void lnv_r2d_fx_push_(LnvCanvas *c, LnvR2dDrawItem_ *item, const char *fn);
+
+/* From canvas.c, for the files above. */
+bool lnv_r2d_check_paint_(LnvCanvas *c, const LnvPaint *paint, const char *fn);
+bool lnv_r2d_check_stroke_(LnvCanvas *c, const LnvStroke *stroke, const char *fn);
+bool lnv_r2d_check_path_(LnvCanvas *c, const LnvPathData *path, const char *fn);
+LnvCornerRadii lnv_r2d_clamp_radii_(LnvCornerRadii radii, float w, float h);
+void lnv_r2d_aa_margin_(const float xform_m[4], float pad_px, float *out_mx, float *out_my);
 
 /* Path tessellation (src/render2d/path.c) */
 LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
@@ -693,6 +774,21 @@ LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path
 LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
                                           const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                           LnvR2dTessMesh_ *out_mesh);
+
+/* The straight pieces of a path, in DIP. `tol_px`: how far they may be from a curve, in physical pixels. */
+typedef struct LnvR2dFlatContour_ {
+    uint32_t first, count;
+    bool closed;
+} LnvR2dFlatContour_;
+
+typedef struct LnvR2dFlatPath_ {
+    double (*points)[2];
+    LnvR2dFlatContour_ *contours;
+    uint32_t point_count, contour_count;
+} LnvR2dFlatPath_;
+
+LnvResult lnv_r2d_path_flatten_(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
+                                LnvR2dFlatPath_ *out);
 
 /* Atlas & image lifecycle hooks called by render2d.c / canvas.c / glyph.c */
 LnvResult lnv_r2d_atlas_init_(LnvRender2D *r);

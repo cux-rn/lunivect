@@ -17,7 +17,7 @@ LNV_EXTERN_C_BEGIN
 #define LNV_PATH_OPS_MAX_VERBS          65536u
 #define LNV_PATH_OPS_MAX_POINTS         262144u
 #define LNV_PATH_OPS_MAX_OUTPUT_POINTS  524288u /* limits output point_count */
-#define LNV_PATH_OPS_MAX_DASHES         64u     /* shared with Render2D §5.2 LnvStrokeExt */
+#define LNV_PATH_OPS_MAX_DASHES         64u     /* shared with Render2D §5.2 LnvCanvasStroke */
 #define LNV_PATH_OPS_MAX_POLY_SIDES     1024u
 #define LNV_PATH_OPS_COORD_LIMIT        1048576.0f /* |x|, |y| <= 2^20; quantized at 1/1024 */
 #define LNV_PATH_OPS_DEFAULT_TOLERANCE  0.25f

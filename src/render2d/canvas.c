@@ -3356,3 +3356,18 @@ void lnv_canvas_draw_glass(LnvCanvas *c, const LnvCanvasGlass *glass)
     lnv_r2d_canvas_fail_(c, LNV_ERR_UNSUPPORTED, "%s: built without layer filters (LNV_RENDER2D_FILTERS=OFF)", fn);
 #endif
 }
+
+/* ---- For fx.c, stroke.c ---------------------------------------------------------------------- */
+
+bool lnv_r2d_check_paint_(LnvCanvas *c, const LnvPaint *paint, const char *fn) { return r2d_validate_paint(c, paint, fn); }
+
+bool lnv_r2d_check_stroke_(LnvCanvas *c, const LnvStroke *stroke, const char *fn) { return r2d_validate_stroke(c, stroke, fn); }
+
+bool lnv_r2d_check_path_(LnvCanvas *c, const LnvPathData *path, const char *fn) { return r2d_validate_path_arg(c, path, fn); }
+
+LnvCornerRadii lnv_r2d_clamp_radii_(LnvCornerRadii radii, float w, float h) { return r2d_clamp_radii(radii, w, h); }
+
+void lnv_r2d_aa_margin_(const float xform_m[4], float pad_px, float *out_mx, float *out_my)
+{
+    r2d_aa_margin(xform_m, pad_px, out_mx, out_my);
+}

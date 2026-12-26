@@ -7,7 +7,9 @@ set(LNV_RENDER2D_SOURCES
     canvas.c
     cube_lut.c
     filter.c
-    path.c)
+    fx.c
+    path.c
+    stroke.c)
 if(LNV_ENABLE_TEXT)
     list(APPEND LNV_RENDER2D_SOURCES glyph.c)
 endif()
