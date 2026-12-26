@@ -40,6 +40,10 @@ typedef uint32_t LnvMenuPlatformMask;
  * What an item with both `role` and `command_name` does, never more than one of the two:
  * - UNDO..SELECT_ALL: the `TextField` or `TextArea` that has the focus takes it. If there is none or it has no
  *   use for it (COPY without a selection), the command runs.
+ *   A widget of the application with an `event` callback of its own is asked the same way (RFC-0043 §10.3): it gets KEY_DOWN with
+ *   LNV_MOD_PRIMARY and 'z', 'y' (or 'z' with LNV_MOD_SHIFT), 'x', 'c', 'v' or 'a', and returns true if it has done it, so what it has for Ctrl+C is
+ *   enough. Nobody knows beforehand whether it has a use for it, so the item follows its command: disabled while that is. Without
+ *   a command it can always be chosen. For an item that says when the widget can copy, bind a command of the same name to the widget.
  * - QUIT, CLOSE_WINDOW: the command runs if one of that name is found, for example to ask about unsaved
  *   changes. Otherwise macOS does its default action (quit request, close request); a `MenuBar` disables it.
  * - HIDE, HIDE_OTHERS, SHOW_ALL, MINIMIZE, ZOOM, TOGGLE_FULLSCREEN: macOS does it by itself and ignores the

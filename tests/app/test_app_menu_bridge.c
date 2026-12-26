@@ -267,10 +267,84 @@ static void test_app_menu_macos_app_name(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* Copy in the native menu while different widgets have the focus: a text control always, a widget of the application with `event` of
+ * its own if no command is there that says otherwise, anything else only with a command (RFC-0043 §10.3). */
+static bool amb_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(ev);
+    return false;
+}
+static void test_app_menu_macos_edit_items(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvMenuModel *model = NULL;
+    LnvMenuModelItem copy, top;
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId own = 0u, plain = 0u;
+    LnvCommandDesc cmd = lnv_command_desc_default();
+    LnvCommand c = {0u};
+    int who, state;
+
+    LNV_CHECK_OK(lnv_context_create(&cd, &ctx));
+    LNV_CHECK_OK(lnv_ui_create(ctx, &ud, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    d.name = "AmbPlain";
+    d.focusable = true;
+    LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &plain));
+    cb.event = amb_event_;
+    d.name = "AmbOwn";
+    d.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &own));
+    memset(&copy, 0, sizeof(copy));
+    copy.kind = LNV_MENU_MODEL_COMMAND; copy.role = LNV_APP_MENU_ROLE_COPY; copy.command_name = "edit.copy";
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_MENU_MODEL_SUBMENU; top.label_utf8 = "&Edit"; top.children = &copy; top.child_count = 1u;
+    LNV_CHECK_OK(lnv_menu_model_create(ctx, &top, 1u, &model));
+    cmd.name = "edit.copy";
+    cmd.execute = amb_noop_;
+    for (state = 0; state < 3; ++state) { /* no command, one that is off, one that is on */
+        if (state == 1) LNV_CHECK_OK(lnv_ui_command_create(ui, &cmd, &c));
+        if (state > 0) lnv_ui_command_set_enabled(ui, c, state == 2);
+        for (who = 0; who < 4; ++who) {
+            static const bool want[3][4] = {{false, false, true, true}, {false, false, false, true}, {true, true, true, true}};
+            LnvAppMenuPlan_ plan;
+            LnvNode n = {0u};
+            uint32_t i;
+            bool found = false;
+            if (who > 0) {
+                LNV_CHECK_OK(lnv_node_create(ui, who == 1 ? plain : who == 2 ? own : LNV_WIDGET_TEXT_FIELD, &n));
+                LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), n));
+                LNV_CHECK_OK(lnv_node_focus(ui, n, LNV_FOCUS_PROGRAM));
+            }
+            LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, n.id);
+            LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+            for (i = 0u; i < plan.top_count; ++i) {
+                const LnvAppMenuItem *t = &plan.top_menus[i];
+                if (t->submenu_count != 1u || t->submenu_items[0].role != LNV_APP_MENU_ROLE_COPY) continue;
+                found = true;
+                if (t->submenu_items[0].enabled != want[state][who]) printf("state %d, widget %d\n", state, who);
+                LNV_CHECK_EQ_INT(t->submenu_items[0].enabled, want[state][who]);
+            }
+            LNV_CHECK(found);
+            lnv_app_menu_plan_destroy_(&plan);
+            if (who > 0) lnv_node_destroy(ui, n);
+        }
+    }
+    lnv_menu_model_destroy(model);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app_menu) = {
     {"app.menu.role_alignment", test_app_menu_role_alignment},
     {"app.menu.macos_auto_relocation_and_shortcuts", test_app_menu_macos_auto_relocation_and_shortcuts},
     {"app.menu.macos_custom_app_menu_preserved", test_app_menu_macos_custom_app_menu_preserved},
     {"app.menu.macos_app_name", test_app_menu_macos_app_name},
+    {"app.menu.macos_edit_items", test_app_menu_macos_edit_items},
 };
 LNV_TEST_SUITE_COUNT(app_menu);

@@ -1842,7 +1842,7 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
         lnv_ui_mark_node_dirty_handle_(ui, dock,
                                        LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                 LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+        lnv_uisem_notify_structure_(ui, dock);
 
         /* Safe boundary: move focus out of newly hidden panel subtree, then re-resolve & check state_gen. */
         if (need_refocus) {
@@ -1953,7 +1953,7 @@ static LnvResult lnv_wds_remove_panel_(LnvUi *ui, LnvNode dock, const char *pane
     lnv_ui_mark_node_dirty_handle_(ui, dock,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+    lnv_uisem_notify_structure_(ui, dock);
 
     /* Safe boundary: tear down associated floating viewport BEFORE destroying content subtree. */
     if (old_vp != LNV_VIEWPORT_MAIN) {
@@ -2072,7 +2072,7 @@ static LnvResult lnv_wds_activate_panel_internal_(LnvUi *ui, LnvNode dock, const
         lnv_ui_mark_node_dirty_handle_(ui, dock,
                                        LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                 LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+        lnv_uisem_notify_structure_(ui, dock);
 
         /* Safe boundary: switch active viewport and move focus safely, then re-verify state_gen. */
         if (ui->active_viewport != target_vp) {
@@ -2236,7 +2236,7 @@ static LnvResult lnv_wds_float_panel_(LnvUi *ui, LnvNode dock, const char *panel
     lnv_ui_mark_node_dirty_handle_(ui, dock,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+    lnv_uisem_notify_structure_(ui, dock);
 
     /* Safe boundary: activate the newly created floating viewport and emit DockSpace events. */
     (void)lnv_ui_set_active_viewport(ui, vp_id);
@@ -2426,7 +2426,7 @@ static LnvResult lnv_wds_dock_panel_(LnvUi *ui, LnvNode dock, const char *panel_
     lnv_ui_mark_node_dirty_handle_(ui, dock,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+    lnv_uisem_notify_structure_(ui, dock);
 
     /* Safe boundary: destroy old secondary viewport & native floating window, then check state_gen. */
     if (old_vp != LNV_VIEWPORT_MAIN) {
@@ -3527,7 +3527,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
             lnv_ui_mark_node_dirty_handle_(ui, dock,
                                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                     LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+            lnv_uisem_notify_structure_(ui, dock);
 
             /* Safe boundary: finalize detached viewports (callbacks + host.destroy_floating_window). */
             for (vi = 0u; vi < detached_count; ++vi) {

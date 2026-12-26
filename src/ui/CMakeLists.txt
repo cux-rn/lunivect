@@ -6,6 +6,7 @@ set(LNV_UI_SOURCES
     generated/builtin_themes.c
     ui_value.c
     ui_registry.c
+    ui_custom.c
     ui_tree.c
     ui_props.c
     ui_anim.c

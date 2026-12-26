@@ -130,7 +130,7 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b);
 #define LNV_UI_EVENT_SCROLL 20u
 #define LNV_UI_EVENT_VALUE_CHANGED 21u
 #define LNV_UI_EVENT_PROPERTY_CHANGED 22u
-#define LNV_UI_EVENT_TIMER 23u
+#define LNV_UI_EVENT_TIMER 23u               /* args: const LnvTimerEventArgs * (ui_custom.h) */
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
 #define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
 #define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
@@ -895,8 +895,8 @@ typedef struct LnvSemanticId {
 Identifies a semantic tree node (RFC-0017 §2.1):
 - `sub_id == 0`: primary semantic node corresponding directly to UI node `node`.
 - `sub_id != 0`: widget-owned virtual child under `node` (e.g. SplitView splitter 1..N,
-  TabView tab header 1..N). Virtual `sub_id`s must be non-zero and stable across frames for
-  the same logical sub-item.
+  TabView tab header 1..N). Virtual `sub_id`s must be non-zero, and that of the same logical sub-item
+  must stay the same while it is in view (ui_custom.h: rows without end).
 Zero-initialized `{ {0}, 0, 0 }` is always invalid.
 
 #### `lnv_semantic_id_node`
@@ -1223,7 +1223,8 @@ typedef struct LnvThemeToken {
 ```c
 typedef struct LnvStyleSetter {
     const char *property;             /* property name */
-    LnvValue value;                   /* used when token is NULL */
+    LnvValue value;                   /* used when token is NULL; in LnvWidgetClassDesc.default_rules also when the theme does not have
+                                       * the token, or has something else by that name */
     const char *token;                /* take the value from this token */
     int64_t transition_ns;            /* > 0: animate changes caused by this rule */
     LnvEasing transition_easing;
@@ -1460,7 +1461,7 @@ typedef struct LnvWidgetClassDesc {
     size_t state_size, state_align;   /* only what this class adds; align 0 = enough for every type */
     /* From here on read only if `size` covers it (RFC-0043). */
     uint32_t flags;                   /* LNV_WIDGET_CLASS_* */
-    const LnvStyleRule *default_rules;     /* must be NULL for now: LNV_ERR_NOT_IMPLEMENTED (RFC-0043 §7) */
+    const LnvStyleRule *default_rules;     /* how it looks if the theme has nothing for it; copied; NULL: like its base */
     uint32_t default_rule_count;
     void *user;                       /* borrowed; for the application */
 } LnvWidgetClassDesc;
@@ -2679,6 +2680,8 @@ LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns
 
 Schedule a one-shot LNV_UI_EVENT_TIMER delivery to `self->node` at `time_ns` on the UI clock
 (RFC-0011 §6.2). The earliest pending timer deadline is surfaced through `lnv_ui_needs_frame`.
+A node has one timer of this kind: while it waits, another call can only make it earlier, and a base class may use it. For more
+than one, or to move or cancel it, use lnv_widget_set_timer (ui_custom.h).
 @return None.
 @ownership Borrows `self`; timer is automatically cancelled if `self->node` is destroyed.
 @thread owner-thread
@@ -3892,6 +3895,8 @@ SPDX-License-Identifier: MIT
 A widget class is registered with lnv_ui_register_widget (ui.h). Here is ScrollArea, the base of widgets that scroll what they
 draw: the class says how large its content is, and asks where it is when it draws. The wheel, smooth scrolling, scrollbars,
 fingers, scrolling at the edges while something is dragged, and accessibility are the same as in the built-in widgets.
+After that what a widget can ask the UI for: fonts, the text style and the theme that are in effect, and the clipboard; what it is
+made of: timers, children of its own, and keys; and how a screen reader hears that something is different now.
 @stability experimental
 
 ### ScrollArea: the base of widgets that scroll (RFC-0043 §4)
@@ -4036,6 +4041,260 @@ cancelled.
         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (also: `node` has not captured the pointer), LNV_ERR_WRONG_THREAD,
         LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies what it needs of `event`.
+@thread owner-thread
+@stability experimental
+
+### What a widget can ask for (RFC-0043 §6)
+
+#### `lnv_ui_text_engine`
+
+```c
+LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);
+```
+
+The text engine that `ui` was created with, for layouts and for lnv_canvas_draw_glyph_run.
+@return Borrowed pointer, or NULL if the UI has none (measure text as empty then), or on a wrong thread.
+@ownership Owned by the application, which keeps it alive longer than `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_fonts`
+
+```c
+LNV_API LnvFontCollection *lnv_ui_fonts(const LnvUi *ui);
+```
+
+The fonts that the widgets of `ui` use, for LnvTextLayoutDesc.
+@return Borrowed pointer until the next lnv_ui_set_fonts, or NULL: the fonts of the system.
+@ownership Retained by `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_text_style`
+
+```c
+LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key);
+```
+
+The text style that is in effect on `node`: fontFamily, fontSize, fontWeight, fontStyle, lang, letterSpacing and
+fontFeatures, its own or inherited, and `foreground` as the color. When one of them but the color changes, `measure` is called
+again; `property_changed` is not if the value is inherited. So ask here in `measure`, and make layouts again when the key is
+another one. Between a change and the next lnv_ui_update, and before the first one, this can still be the style from before.
+@param out_key  may be NULL. Changes with everything that a kept layout depends on: the fields above except the color,
+                the fonts of the UI, and pixels per DIP. Never 0.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY (all but the
+        font features is there). After the other errors both are zero.
+@ownership The strings and features in `*out_style` are borrowed until the UI is changed or updated.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_content_scale`
+
+```c
+LNV_API float lnv_node_content_scale(const LnvUi *ui, LnvNode node);
+```
+
+Pixels per DIP where `node` is shown; windows on different monitors can differ. A change measures everything again.
+@return > 0; 1 if `node` is invalid or on a wrong thread.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_time_ns`
+
+```c
+LNV_API int64_t lnv_ui_time_ns(const LnvUi *ui);
+```
+
+The time of the current frame, or between two frames that of the last one, on the clock of lnv_widget_set_timer and
+LnvUiEvent.timestamp_ns.
+@return Nanoseconds; 0 before the first frame or on a wrong thread.
+@ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_theme_token`
+
+```c
+LNV_API LnvResult lnv_node_theme_token(const LnvUi *ui, LnvNode node, const char *name, LnvValue *out_value);
+```
+
+Look up a token, such as "color.accent", in the theme that is in effect on `node`: its own, or that of the nearest node above
+it that has one, or that of the UI. When it changes the node is drawn again.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD. The type of
+        `*out_value` is LNV_VALUE_NONE then.
+@ownership Pointers in `*out_value` are borrowed until the UI is changed or updated.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_set_clipboard_text`
+
+```c
+LNV_API LnvResult lnv_ui_set_clipboard_text(LnvUi *ui, const char *utf8);
+```
+
+Put text on the clipboard of the system, through LnvUiHostServices.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: not UTF-8), LNV_ERR_UNSUPPORTED (the host has no clipboard),
+        LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD, or what the host returns.
+@ownership Copies `utf8`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_get_clipboard_text`
+
+```c
+LNV_API LnvResult lnv_ui_get_clipboard_text(LnvUi *ui, LnvStrBuf *io_text);
+```
+
+Append the text on the clipboard of the system to `io_text`; nothing if there is none.
+@return As lnv_ui_set_clipboard_text, and LNV_ERR_OUT_OF_MEMORY.
+@ownership `io_text` belongs to the caller.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_widget_user`
+
+```c
+LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);
+```
+
+LnvWidgetClassDesc.user of `widget`, or of the nearest class above it that has one. For bindings to other languages, whose
+callbacks are the same functions for all classes.
+@return Borrowed pointer, or NULL.
+@ownership Owned by the application, which keeps it alive longer than `ui`.
+@thread owner-thread
+@stability experimental
+
+### Layout, timers, parts and keys (RFC-0043 §10)
+
+#### `lnv_node_invalidate_layout`
+
+```c
+LNV_API void lnv_node_invalidate_layout(LnvUi *ui, LnvNode node);
+```
+
+Measure, arrange and draw `node` again with the next update, although no property has changed: what it shows has another
+size now. If only the picture is another one, lnv_node_invalidate_render is enough. Does nothing during layout, draw and
+semantics but log an error.
+@return none. Ignores stale handles.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `LnvTimerEventArgs`
+
+```c
+typedef struct LnvTimerEventArgs {
+    uint32_t id;                      /* of lnv_widget_set_timer; 0 = lnv_widget_request_timer */
+} LnvTimerEventArgs;
+```
+
+LNV_UI_EVENT_TIMER. @stability experimental
+
+```c
+#define LNV_WIDGET_TIMER_ID_MAX 0xFFFFu
+```
+
+#### `lnv_widget_set_timer`
+
+```c
+LNV_API LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, int64_t time_ns);
+```
+
+Send LNV_UI_EVENT_TIMER to `self->node` once, in the first frame at or after `time_ns` (lnv_ui_time_ns), which is
+requested from the host. A timer of the same id that waits already is moved to `time_ns`, sooner or later. Timers with
+other ids and that of lnv_widget_request_timer are not touched. Gone with the node.
+In `event` return true only for ids of your own: a base class can have timers as well. The ids are those of the node, so a class
+that extends another one needs ids that the other does not use.
+@param id  1 to LNV_WIDGET_TIMER_ID_MAX.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Borrows `self`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_widget_cancel_timer`
+
+```c
+LNV_API void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id);
+```
+
+Cancel a timer of lnv_widget_set_timer; nothing if none waits.
+@return none.
+@ownership Borrows `self`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_widget_append_internal`
+
+```c
+LNV_API LnvResult lnv_widget_append_internal(const LnvWidgetSelf *self, LnvNode child);
+```
+
+Add a child that is a part of the widget, usually in `init`: an editor, a button. It does not count as content, so a class
+with LNV_CONTENT_NONE can have some, and the application can still give one child to a class with LNV_CONTENT_SINGLE. The
+widget measures and arranges it like any other child, and finds it with lnv_node_first_child like any other; Panel, Button and
+Window lay out only their first child, so a class that is based on one of them and has parts besides content needs `measure` and
+`arrange` of its own. A part that is taken out or given to another parent is a part no more. Set accessibleHidden if a screen
+reader should not find it. Not for classes that extend ListView, ScrollView, TabView, TableView or TreeView, whose children are
+their rows, pages or content.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a cycle, the root of the UI, such a class), LNV_ERR_LIMIT_EXCEEDED (depth),
+        LNV_ERR_PRECONDITION (layout, draw, semantics; an open popup, or the root of a window), LNV_ERR_STALE_HANDLE,
+        LNV_ERR_WRONG_THREAD.
+@ownership The child is destroyed with the widget.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_key_mods_normalize`
+
+```c
+LNV_API LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods);
+```
+
+The modifiers of an event for comparing: LNV_MOD_PRIMARY instead of Ctrl, or of Command on Apple systems, and without Caps
+Lock and Num Lock. So `lnv_key_mods_normalize(k->mods) == (LNV_MOD_PRIMARY | LNV_MOD_SHIFT)` works everywhere, and also for the
+keys that the edit menu sends.
+@return LNV_MOD_*.
+@ownership Pure function.
+@thread any-thread
+@stability experimental
+
+### Screen readers (RFC-0043 §8)
+
+```c
+#define LNV_SEM_CHANGE_NAME      0x01u /* name or description */
+#define LNV_SEM_CHANGE_VALUE     0x02u /* value or value_text */
+#define LNV_SEM_CHANGE_TEXT_SEL  0x04u /* text_sel_start, text_sel_end; only for sub_id 0 */
+#define LNV_SEM_CHANGE_STRUCTURE 0x08u /* virtual children have come, gone or moved */
+```
+
+#### `lnv_node_semantics_changed`
+
+```c
+LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changes);
+```
+
+Tell assistive technology that what the semantic callbacks of `node` answer has changed; call it after the change. The UI finds
+out by itself only about the focus, the state of the node, its built-in properties, scrolling, and properties of the class with
+LNV_PROP_AFFECTS_SEMANTICS, for which it says LNV_SEM_CHANGE_VALUE. Costs next to nothing while nobody listens; several calls in
+a frame are one event. Does nothing in measure, draw and semantics but log an error.
+@param sub_id   0 = the widget itself, else one of its virtual children.
+@param changes  LNV_SEM_CHANGE_*; unknown bits are ignored.
+@return none. Ignores stale handles.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_semantic_states_changed`
+
+```c
+LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changed_states);
+```
+
+The same for states that `semantics` or `semantic_info` report by themselves, such as a row that is selected now.
+LNV_STATE_* of the node are reported by the UI.
+@param changed_states  the LNV_SEM_STATE_* that are different now from before; the UI asks for what they are.
+@return none. Ignores stale handles, parts that are not there, and nodes whose `init` is not done: the UI cannot ask them yet.
+@ownership Borrows `ui`.
 @thread owner-thread
 @stability experimental
 
@@ -6251,6 +6510,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLOR 178u /* Color · ColorPicker, ColorWell */
 #define LNV_PROP_SHOW_ALPHA 179u /* Bool · ColorPicker, ColorWell */
 #define LNV_PROP_FAMILY 180u /* String · FontPicker */
+#define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
 ```
 
 ### Built-in enum property values
@@ -6261,6 +6521,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DOCK_SIDE_RIGHT 2u
 #define LNV_PROP_DOCK_SIDE_BOTTOM 3u
 #define LNV_PROP_DOCK_SIDE_FILL 4u
+#define LNV_PROP_ACCESSIBLE_HIDDEN_NONE 0u
+#define LNV_PROP_ACCESSIBLE_HIDDEN_SELF 1u
+#define LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE 2u
 #define LNV_PROP_CROSS_ALIGN_STRETCH 0u
 #define LNV_PROP_CROSS_ALIGN_START 1u
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u
@@ -7031,6 +7294,10 @@ Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
 What an item with both `role` and `command_name` does, never more than one of the two:
 - UNDO..SELECT_ALL: the `TextField` or `TextArea` that has the focus takes it. If there is none or it has no
   use for it (COPY without a selection), the command runs.
+  A widget of the application with an `event` callback of its own is asked the same way (RFC-0043 §10.3): it gets KEY_DOWN with
+  LNV_MOD_PRIMARY and 'z', 'y' (or 'z' with LNV_MOD_SHIFT), 'x', 'c', 'v' or 'a', and returns true if it has done it, so what it has for Ctrl+C is
+  enough. Nobody knows beforehand whether it has a use for it, so the item follows its command: disabled while that is. Without
+  a command it can always be chosen. For an item that says when the widget can copy, bind a command of the same name to the widget.
 - QUIT, CLOSE_WINDOW: the command runs if one of that name is found, for example to ask about unsaved
   changes. Otherwise macOS does its default action (quit request, close request); a `MenuBar` disables it.
 - HIDE, HIDE_OTHERS, SHOW_ALL, MINIMIZE, ZOOM, TOGGLE_FULLSCREEN: macOS does it by itself and ignores the

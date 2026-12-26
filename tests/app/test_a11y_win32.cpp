@@ -32,6 +32,9 @@
  *   7. a11y.win32.date_controls:
  *        The same with a window that is never shown: the name, the selection and the disabled state of the days of
  *        a Calendar, and the value, the text and the list of a DateTimePicker (RFC-0041 §10.3).
+ *   8. a11y.win32.own_widget:
+ *        What reaches a client that listens when a widget of the application says that something has changed, and that it does not
+ *        find what accessibleHidden leaves out (RFC-0043 §8). The window is never shown.
  */
 #if defined(_WIN32)
 
@@ -64,6 +67,7 @@ extern "C" {
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_workbench.h"
 
 namespace {
@@ -3839,6 +3843,307 @@ static void test_a11y_date_controls(void)
     DestroyWindow(hwnd);
 }
 
+/* ---- A widget of the application (RFC-0043 §8) -------------------------------------------------------------- */
+
+static struct {
+    const char *row1;
+    char value[16];
+    uint32_t rows, selected;
+} g_own;
+
+static void own_semantics(const LnvWidgetSelf *self, LnvSemantics *out)
+{
+    (void)self;
+    out->role = LNV_ROLE_LIST;
+    out->name = "Bytes";
+    out->value_text = g_own.value;
+}
+static uint32_t own_children(const LnvWidgetSelf *self, uint32_t *out, uint32_t max)
+{
+    (void)self;
+    for (uint32_t i = 0u; out != nullptr && i < g_own.rows && i < max; ++i) out[i] = i + 1u;
+    return g_own.rows;
+}
+static LnvResult own_info(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io)
+{
+    static const char *const names[] = {"", "one", "two", "three"};
+    (void)self;
+    if (sub_id == 0u) return LNV_OK;
+    if (sub_id > g_own.rows) return LNV_ERR_NOT_FOUND;
+    io->base.role = LNV_ROLE_LIST_ITEM;
+    io->base.name = sub_id == 1u ? g_own.row1 : names[sub_id];
+    if (sub_id == g_own.selected) io->base.states |= LNV_SEM_STATE_SELECTED;
+    return LNV_OK;
+}
+
+/* What the client has heard, as bits. */
+enum : LONG {
+    OWN_NAME = 1, OWN_VALUE = 2, OWN_SELECTED = 4, OWN_UNSELECTED = 8, OWN_STRUCTURE = 16, OWN_HIDDEN = 32, OWN_FOUND = 64
+};
+
+struct OwnClientArgs {
+    HWND   hwnd;
+    HANDLE listening, changed, hidden, done_event;
+    HRESULT last_hr;
+    volatile LONG heard;
+    int    rows, rows_after;
+    bool   found_mark, found_mark_after, found_inner, found_kept;
+};
+
+/* One object for both kinds of events. It lives on the stack of the client, which takes it off before it returns. */
+class OwnEvents final : public IUIAutomationPropertyChangedEventHandler, public IUIAutomationStructureChangedEventHandler {
+public:
+    explicit OwnEvents(OwnClientArgs *a) : a_(a), refs_(1) {}
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
+    ULONG STDMETHODCALLTYPE Release() override { return static_cast<ULONG>(InterlockedDecrement(&refs_)); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override
+    {
+        if (out == nullptr) return E_POINTER;
+        *out = nullptr;
+        if (iid == IID_IUnknown || iid == IID_IUIAutomationPropertyChangedEventHandler) {
+            *out = static_cast<IUIAutomationPropertyChangedEventHandler *>(this);
+        } else if (iid == IID_IUIAutomationStructureChangedEventHandler) {
+            *out = static_cast<IUIAutomationStructureChangedEventHandler *>(this);
+        } else {
+            return E_NOINTERFACE;
+        }
+        (void)AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE HandlePropertyChangedEvent(IUIAutomationElement *sender, PROPERTYID id, VARIANT value) override
+    {
+        BSTR name = nullptr;
+        LONG bit = 0;
+        (void)sender->get_CurrentName(&name);
+        if (name != nullptr) {
+            if (id == UIA_NamePropertyId && value.vt == VT_BSTR && wcscmp(value.bstrVal, L"ONE") == 0) bit = OWN_NAME;
+            if (id == UIA_ValueValuePropertyId && value.vt == VT_BSTR && wcscmp(value.bstrVal, L"7 of 9") == 0 &&
+                wcscmp(name, L"Bytes") == 0) {
+                bit = OWN_VALUE;
+            }
+            if (id == UIA_SelectionItemIsSelectedPropertyId && value.vt == VT_BOOL) {
+                if (value.boolVal != VARIANT_FALSE && wcscmp(name, L"two") == 0) bit = OWN_SELECTED;
+                if (value.boolVal == VARIANT_FALSE && wcscmp(name, L"ONE") == 0) bit = OWN_UNSELECTED;
+            }
+            if (wcscmp(name, L"mark") == 0) bit = OWN_HIDDEN;
+        }
+        SysFreeString(name);
+        if (bit != 0) (void)InterlockedOr(&a_->heard, bit);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE HandleStructureChangedEvent(IUIAutomationElement *sender, StructureChangeType type,
+                                                          SAFEARRAY *) override
+    {
+        BSTR name = nullptr;
+        (void)sender->get_CurrentName(&name);
+        if (name != nullptr && wcscmp(name, L"Bytes") == 0 && type == StructureChangeType_ChildrenInvalidated) {
+            (void)InterlockedOr(&a_->heard, OWN_STRUCTURE);
+        }
+        SysFreeString(name);
+        return S_OK;
+    }
+
+private:
+    OwnClientArgs *a_;
+    volatile LONG refs_;
+};
+
+static int own_count_rows(IUIAutomation *uia, IUIAutomationElement *root)
+{
+    IUIAutomationCondition *c = nullptr;
+    IUIAutomationElementArray *arr = nullptr;
+    VARIANT v = {};
+    int n = -1;
+    v.vt = VT_I4;
+    v.lVal = UIA_ListItemControlTypeId;
+    if (SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, v, &c)) && c != nullptr) {
+        if (SUCCEEDED(root->FindAll(TreeScope_Descendants, c, &arr)) && arr != nullptr) {
+            (void)arr->get_Length(&n);
+            arr->Release();
+        }
+        c->Release();
+    }
+    return n;
+}
+
+static bool own_finds(IUIAutomation *uia, IUIAutomationElement *root, const wchar_t *name)
+{
+    IUIAutomationCondition *c = nullptr;
+    IUIAutomationElement *el = nullptr;
+    VARIANT v = {};
+    v.vt = VT_BSTR;
+    v.bstrVal = SysAllocString(name);
+    if (SUCCEEDED(uia->CreatePropertyCondition(UIA_NamePropertyId, v, &c)) && c != nullptr) {
+        (void)root->FindFirst(TreeScope_Descendants, c, &el);
+        c->Release();
+    }
+    SysFreeString(v.bstrVal);
+    if (el == nullptr) return false;
+    el->Release();
+    return true;
+}
+
+static DWORD WINAPI own_uia_client_thread(LPVOID param)
+{
+    OwnClientArgs *a = static_cast<OwnClientArgs *>(param);
+    IUIAutomation *uia = nullptr;
+    IUIAutomationElement *root = nullptr;
+    OwnEvents events(a);
+    PROPERTYID ids[3] = {UIA_NamePropertyId, UIA_ValueValuePropertyId, UIA_SelectionItemIsSelectedPropertyId};
+    const LONG all = OWN_NAME | OWN_VALUE | OWN_SELECTED | OWN_UNSELECTED | OWN_STRUCTURE;
+    bool init_ok = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+
+    a->last_hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation,
+                                  reinterpret_cast<void **>(&uia));
+    if (SUCCEEDED(a->last_hr) && uia != nullptr) a->last_hr = uia->ElementFromHandle(a->hwnd, &root);
+    if (SUCCEEDED(a->last_hr) && root != nullptr) {
+        a->rows = own_count_rows(uia, root);
+        a->found_mark = own_finds(uia, root, L"mark");
+        a->last_hr = uia->AddPropertyChangedEventHandlerNativeArray(
+            root, TreeScope_Subtree, nullptr, static_cast<IUIAutomationPropertyChangedEventHandler *>(&events), ids, 3);
+        if (SUCCEEDED(a->last_hr)) {
+            a->last_hr = uia->AddStructureChangedEventHandler(
+                root, TreeScope_Subtree, nullptr, static_cast<IUIAutomationStructureChangedEventHandler *>(&events));
+        }
+        SetEvent(a->listening);
+        for (int i = 0; i < 400 && (InterlockedOr(&a->heard, 0) & all) != all; ++i) Sleep(20);
+        SetEvent(a->changed);
+        (void)WaitForSingleObject(a->hidden, 10000u);
+        a->rows_after = own_count_rows(uia, root);
+        a->found_mark_after = own_finds(uia, root, L"mark");
+        a->found_inner = own_finds(uia, root, L"inner");
+        a->found_kept = own_finds(uia, root, L"kept");
+        (void)uia->RemoveAllEventHandlers();
+    }
+    if (root != nullptr) root->Release();
+    if (uia != nullptr) uia->Release();
+    if (init_ok) CoUninitialize();
+    SetEvent(a->listening);
+    SetEvent(a->changed);
+    SetEvent(a->done_event);
+    return 0;
+}
+
+static void test_a11y_own_widget(void)
+{
+    ensure_uia_outer_sta();
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 480, 360, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    cb.semantics = own_semantics;
+    cb.semantic_virtual_children = own_children;
+    cb.semantic_info = own_info;
+    d.name = "A11yOwn";
+    d.callbacks = &cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &d, &id) == LNV_OK);
+    g_own.row1 = "one";
+    (void)snprintf(g_own.value, sizeof(g_own.value), "1 of 9");
+    g_own.rows = 2u;
+    g_own.selected = 1u;
+
+    /* Column [ own, Panel "mark" [ Column [ "inner", "kept" ] ] ] */
+    LnvNode col = {0u}, own = {0u}, mark = {0u}, in = {0u}, inner = {0u}, kept = {0u};
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, id, &own) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &mark) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &in) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &inner) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &kept) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, mark, LNV_PROP_ACCESSIBLE_NAME, "mark"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, inner, LNV_PROP_ACCESSIBLE_NAME, "inner"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, kept, LNV_PROP_ACCESSIBLE_NAME, "kept"));
+    LNV_CHECK_OK(lnv_node_append(ui, in, inner));
+    LNV_CHECK_OK(lnv_node_append(ui, in, kept));
+    LNV_CHECK_OK(lnv_node_append(ui, mark, in));
+    LNV_CHECK_OK(lnv_node_append(ui, col, own));
+    LNV_CHECK_OK(lnv_node_append(ui, col, mark));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+    int64_t t = 16000000LL;
+    prI_step_frame(ui, 480.0f, 360.0f, t);
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(bridge));
+
+    OwnClientArgs a = {};
+    a.hwnd = hwnd;
+    a.listening = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    a.changed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    a.hidden = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    a.done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    LNV_REQUIRE(a.listening != nullptr && a.changed != nullptr && a.hidden != nullptr && a.done_event != nullptr);
+    HANDLE th = CreateThread(nullptr, 0, own_uia_client_thread, &a, 0, nullptr);
+    LNV_REQUIRE(th != nullptr);
+    HANDLE both[2] = {a.done_event, th};
+    bool finished = false;
+    int stage = 0;
+    for (ULONGLONG start = GetTickCount64(); GetTickCount64() - start < 40000u;) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (stage == 0 && WaitForSingleObject(a.listening, 0u) == WAIT_OBJECT_0) {
+            stage = 1;
+            g_own.row1 = "ONE";
+            (void)snprintf(g_own.value, sizeof(g_own.value), "7 of 9");
+            g_own.rows = 3u;
+            g_own.selected = 2u;
+            lnv_node_semantics_changed(ui, own, 0u, LNV_SEM_CHANGE_STRUCTURE | LNV_SEM_CHANGE_VALUE);
+            lnv_node_semantics_changed(ui, own, 1u, LNV_SEM_CHANGE_NAME);
+            lnv_node_semantic_states_changed(ui, own, 1u, LNV_SEM_STATE_SELECTED);
+            lnv_node_semantic_states_changed(ui, own, 2u, LNV_SEM_STATE_SELECTED);
+        }
+        if (stage == 1 && WaitForSingleObject(a.changed, 0u) == WAIT_OBJECT_0) {
+            stage = 2;
+            LNV_CHECK_OK(lnv_node_set_enum(ui, mark, LNV_PROP_ACCESSIBLE_HIDDEN, LNV_PROP_ACCESSIBLE_HIDDEN_SELF));
+            LNV_CHECK_OK(lnv_node_set_enum(ui, inner, LNV_PROP_ACCESSIBLE_HIDDEN, LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE));
+            LNV_CHECK_OK(lnv_node_set_string(ui, inner, LNV_PROP_ACCESSIBLE_DESCRIPTION, "not told"));
+            SetEvent(a.hidden);
+        }
+        t += 16000000LL;
+        prI_step_frame(ui, 480.0f, 360.0f, t);
+        if (WaitForMultipleObjects(2u, both, TRUE, 0u) == WAIT_OBJECT_0) {
+            finished = true;
+            break;
+        }
+        (void)MsgWaitForMultipleObjects(1u, &th, FALSE, 20u, QS_ALLINPUT);
+    }
+    LNV_REQUIRE(finished);   /* otherwise the thread still uses `a` */
+    CloseHandle(th);
+    CloseHandle(a.listening);
+    CloseHandle(a.changed);
+    CloseHandle(a.hidden);
+    CloseHandle(a.done_event);
+    if (FAILED(a.last_hr)) printf("IUIAutomation: 0x%08lx\n", static_cast<unsigned long>(a.last_hr));
+    LNV_CHECK(SUCCEEDED(a.last_hr));
+
+    LNV_CHECK_EQ_INT(a.rows, 2);
+    LNV_CHECK_EQ_INT(a.rows_after, 3);
+    LNV_CHECK((a.heard & OWN_NAME) != 0);
+    LNV_CHECK((a.heard & OWN_VALUE) != 0);
+    LNV_CHECK((a.heard & OWN_SELECTED) != 0);
+    LNV_CHECK((a.heard & OWN_UNSELECTED) != 0);
+    LNV_CHECK((a.heard & OWN_STRUCTURE) != 0);
+    LNV_CHECK((a.heard & OWN_HIDDEN) == 0);
+    LNV_CHECK(a.found_mark);
+    LNV_CHECK(!a.found_mark_after);
+    LNV_CHECK(!a.found_inner);
+    LNV_CHECK(a.found_kept);
+
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -3860,6 +4165,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.workbench_toolbar_statusbar", test_a11y_workbench_toolbar_statusbar},
     {"a11y.win32.date_controls", test_a11y_date_controls},
     {"a11y.win32.color_and_font_controls", test_a11y_color_and_font_controls},
+    {"a11y.win32.own_widget", test_a11y_own_widget},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

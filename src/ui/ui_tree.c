@@ -155,7 +155,7 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
     n->parent.id = 0u;
     n->prev_sibling.id = 0u;
     n->next_sibling.id = 0u;
-    n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+    n->flags &= (uint16_t)(0xFFFFu ^ (LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT | LNV_UI_NODE_FLAG_PART));
     if (notify_tab_view && p != NULL) {
         lnv_w_tab_view_on_child_removed_(ui, p, removed_idx);
     }
@@ -1342,8 +1342,8 @@ static bool lnv_uitree_node_in_secondary_viewport_(const LnvUi *ui, LnvNode node
 
 /* Validates moving `child` under `parent` before `before` (RFC-0011 §3). Sets `*out_noop` when `before` is
    `child` itself. Used before the move and again after the callbacks that unlinking `child` can run. */
-static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, LnvUiNode_ **out_pn,
-                                          LnvUiNode_ **out_cn, LnvUiNode_ **out_bn, bool *out_noop)
+static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn,
+                                          LnvUiNode_ **out_pn, LnvUiNode_ **out_cn, LnvUiNode_ **out_bn, bool *out_noop)
 {
     LnvUiNode_ *pn, *cn, *bn = NULL;
     const LnvUiClassEntry_ *pcls;
@@ -1355,25 +1355,25 @@ static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode chi
     cn = lnv_ui_get_node_(ui, child);
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if ((cn->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: root node cannot be moved");
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: root node cannot be moved", fn);
     }
     if ((cn->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
-        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_node_insert_before: node is currently open as a popup");
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: node is currently open as a popup", fn);
     }
     if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
-                            "lnv_node_insert_before: node is the root of an active secondary viewport");
+                            "%s: node is the root of an active secondary viewport", fn);
     }
     if ((ui->viewport_count > 0u || ui->pending_vp_count > 0u) &&
         lnv_uitree_node_in_secondary_viewport_(ui, parent) && lnv_uitree_subtree_has_viewport_root_(ui, child)) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
-                            "lnv_node_insert_before: moving subtree would nest secondary viewports");
+                            "%s: moving subtree would nest secondary viewports", fn);
     }
     if (before.id != 0u) {
         bn = lnv_ui_get_node_(ui, before);
         if (bn == NULL) return LNV_ERR_STALE_HANDLE;
         if (bn->parent.id != parent.id) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: 'before' is not a child of 'parent'");
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: 'before' is not a child of 'parent'", fn);
         }
         if (before.id == child.id) {
             *out_noop = true;
@@ -1381,23 +1381,31 @@ static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode chi
         }
     }
     if (lnv_uitree_is_ancestor_(ui, child, parent)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: cycle detected");
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: cycle detected", fn);
     }
 
     pcls = lnv_uireg_class_by_slot_(ui, pn->class_slot);
     if (pcls == NULL) return LNV_ERR_PRECONDITION;
     same_parent = (cn->parent.id == parent.id);
-    if (pcls->content == LNV_CONTENT_NONE) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: '%s' does not accept children", pcls->name);
-    }
-    if (pcls->content == LNV_CONTENT_SINGLE && !same_parent && pn->child_count >= 1u) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: '%s' accepts at most one child", pcls->name);
+    if (part) {
+        /* no content, so what the class says about that does not matter */
+    } else if (pcls->content == LNV_CONTENT_NONE) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: '%s' does not accept children", fn, pcls->name);
+    } else if (pcls->content == LNV_CONTENT_SINGLE && !same_parent) {
+        LnvNode ch = pn->first_child;
+        while (ch.id != 0u) {
+            const LnvUiNode_ *in = lnv_ui_get_node_(ui, ch);
+            if (in == NULL || (in->flags & LNV_UI_NODE_FLAG_PART) == 0u) {
+                return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: '%s' accepts at most one child", fn, pcls->name);
+            }
+            ch = in->next_sibling;
+        }
     }
 
     pdepth = lnv_uitree_depth_from_root_(ui, pn);
     cheight = lnv_uitree_subtree_height_(ui, cn);
     if (pdepth + 1u + cheight > LNV_UI_MAX_DEPTH) {
-        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_node_insert_before: tree depth exceeds %u",
+        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "%s: tree depth exceeds %u", fn,
                             (unsigned)LNV_UI_MAX_DEPTH);
     }
     *out_pn = pn;
@@ -1406,16 +1414,18 @@ static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode chi
     return LNV_OK;
 }
 
-LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before)
+LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn)
 {
     LnvUiNode_ *pn = NULL, *cn = NULL, *bn = NULL;
     LnvResult r;
     bool noop = false;
 
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_check_mutable_(ui, "lnv_node_insert_before");
+    r = lnv_ui_check_mutable_(ui, fn);
     if (r != LNV_OK) return r;
-    r = lnv_uitree_check_insert_(ui, parent, child, before, &pn, &cn, &bn, &noop);
+    cn = lnv_ui_get_node_(ui, child);
+    if (cn != NULL && cn->parent.id == parent.id && (cn->flags & LNV_UI_NODE_FLAG_PART) != 0u) part = true; /* and stays one */
+    r = lnv_uitree_check_insert_(ui, parent, child, before, part, fn, &pn, &cn, &bn, &noop);
     if (r != LNV_OK || noop) return r;
 
     if (cn->parent.id == parent.id && lnv_ui_kind_(ui, pn) == LNV_WIDGET_TAB_VIEW) return lnv_w_tab_view_move_page_(ui, parent, child, before);
@@ -1428,12 +1438,12 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
         lnv_uitree_unlink_(ui, cn);
         if (old_parent.id != parent.id) {
             lnv_uiev_on_node_detach_(ui, cn, old_parent);
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
+            lnv_uisem_notify_structure_(ui, old_parent);
         }
         ui->callback_depth--;
-        r = lnv_uitree_check_insert_(ui, parent, child, before, &pn, &cn, &bn, &noop);
+        r = lnv_uitree_check_insert_(ui, parent, child, before, part, fn, &pn, &cn, &bn, &noop);
         if (r == LNV_OK && !noop && cn->parent.id != 0u) {
-            r = lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_node_insert_before: a callback re-attached the node");
+            r = lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: a callback re-attached the node", fn);
         }
         if (r != LNV_OK || noop) {
             lnv_ui_flush_deferred_destroys_(ui);
@@ -1441,6 +1451,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
         }
     }
     cn->parent = parent;
+    if (part) cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_PART;
     if (bn != NULL) {
         cn->next_sibling = before;
         cn->prev_sibling = bn->prev_sibling;
@@ -1467,7 +1478,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, parent);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(parent));
+    lnv_uisem_notify_structure_(ui, parent);
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
@@ -1503,7 +1514,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
         ui->callback_depth++;
         lnv_uitree_unlink_(ui, cn);
         lnv_uiev_on_node_detach_(ui, cn, old_parent);
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
+        lnv_uisem_notify_structure_(ui, old_parent);
         ui->callback_depth--;
         pn = lnv_ui_get_node_(ui, parent);
         cn = lnv_ui_get_node_(ui, child);
@@ -1536,7 +1547,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     cn->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(parent));
+    lnv_uisem_notify_structure_(ui, parent);
     return LNV_OK;
 }
 
@@ -1602,6 +1613,11 @@ void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, Lnv
         }
         pn->last_child = child;
     }
+}
+
+LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before)
+{
+    return lnv_uitree_insert_(ui, parent, child, before, false, "lnv_node_insert_before");
 }
 
 LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child)
@@ -2442,7 +2458,7 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
         LnvUiNode_ *pn = lnv_ui_get_node_(ui, rn->parent);
         if (pn != NULL) {
             lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(rn->parent));
+            lnv_uisem_notify_structure_(ui, rn->parent);
         }
     }
     *out_viewport = candidate_id;
@@ -2513,7 +2529,7 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
         LnvUiNode_ *pn = lnv_ui_get_node_(ui, old_parent);
         if (pn != NULL) {
             lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
+            lnv_uisem_notify_structure_(ui, old_parent);
         }
     }
 
@@ -2791,7 +2807,7 @@ bool lnv_ui_viewport_detach_no_callbacks_(LnvUi *ui, LnvViewportId viewport, Lnv
         LnvUiNode_ *pn = lnv_ui_get_node_(ui, old_parent);
         if (pn != NULL) {
             lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
+            lnv_uisem_notify_structure_(ui, old_parent);
         }
     }
     return true;
@@ -2831,7 +2847,7 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged)
         LnvUiNode_ *pn = lnv_ui_get_node_(ui, rn->parent);
         if (pn != NULL) {
             lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(rn->parent));
+            lnv_uisem_notify_structure_(ui, rn->parent);
         }
     }
     memset(staged, 0, sizeof(*staged));
