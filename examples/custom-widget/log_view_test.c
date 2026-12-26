@@ -117,6 +117,17 @@ static bool selected(Host *h, LnvNode log, uint64_t first, uint64_t count)
     return false;
 }
 
+/* The line that a screen reader finds at the top of the view, and where it is. */
+static uint64_t line_at(Host *h, float x, float y, LnvRect *out_place)
+{
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    host_check(h, lnv_ui_semantic_info(host_ui(h), lnv_ui_semantic_hit_test(host_ui(h), lnv_vec2(x, y)), &info), "a line");
+    *out_place = info.bounds_dip;
+    return info.pos_in_set - 1u;
+}
+
+static bool on_pixels(float dip, float scale) { return fabsf(dip * scale - roundf(dip * scale)) < 0.01f; }
+
 static void press(Host *h, LnvKey key, LnvKeyMods mods)
 {
     host_key(h, key, mods);
@@ -204,9 +215,16 @@ int main(int argc, char **argv)
     host_click(h, x, y + 5.5f * row, LNV_MOD_SHIFT);
     host_frame(h, 16u);
     check(selected(h, log, 2u, 4u), "Shift+click selects up to there");
+    host_right_click(h, x, y + 3.5f * row, 0u);
+    host_frame(h, 16u);
+    check(selected(h, log, 2u, 4u), "a right click on the selection keeps it for the menu");
     press(h, (LnvKey)'c', LNV_MOD_PRIMARY);
     check(strcmp(host_clipboard(h), "00000002  worker: nothing to do\n00000003  GET /caf\xC3\xA9 200\n"
                                     "00000004  worker: nothing to do\n00000005  worker: nothing to do\n") == 0, "copying");
+    host_right_click(h, x, y + 8.5f * row, 0u);
+    host_frame(h, 16u);
+    check(selected(h, log, 8u, 1u), "and elsewhere it selects that line first");
+    host_click(h, x, y + 5.5f * row, 0u);
     press(h, LNV_KEY_DOWN, 0u);
     check(selected(h, log, 6u, 1u), "Down");
     press(h, LNV_KEY_UP, LNV_MOD_SHIFT);
@@ -274,6 +292,28 @@ int main(int argc, char **argv)
     host_check(h, log_view_set_count(ui, log, LINES + 1000u), "log_view_set_count");
     host_frame(h, 16u);
     check(scroll_of(h, log).pos_y == 0.0, "elsewhere it stays where it is");
+
+    printf("== another font\n");
+    host_check(h, lnv_scroll_area_scroll_to(ui, log, NAN, 4999992.0 * (double)row, false), "lnv_scroll_area_scroll_to");
+    host_frame(h, 16u);
+    reads = line_at(h, x, y + 1.0f, &box);
+    check(reads == 4999992u, "a line in the middle");
+    host_check(h, lnv_node_set_float(ui, log, LNV_PROP_FONT_SIZE, 17.0f), "fontSize");
+    host_frame(h, 16u);
+    host_settle(h);
+    check(line_at(h, x, y + 1.0f, &box) == reads && box.h > row, "stays at the top when the font grows");
+    for (i = 0; i < 12; ++i) {
+        LnvRect next;
+        const bool right = line_at(h, x, box.y + box.h + 1.0f, &next) == reads + (uint64_t)i + 1u;
+        if (!right || !on_pixels(next.y, 1.5f) || !on_pixels(next.h, 1.5f) || fabsf(next.y - (box.y + box.h)) > 0.01f) break;
+        box = next;
+    }
+    check(i == 12, "all lines are whole pixels high, one below the other, also at 150 %");
+    host_check(h, lnv_node_set_float(ui, log, LNV_PROP_FONT_SIZE, 13.0f), "fontSize"); /* as in view.lnvl */
+    host_frame(h, 16u);
+    check(line_at(h, x, y + 1.0f, &box) == reads && fabsf(box.h - row) < 0.01f, "and when it is as before");
+    box = lnv_node_window_bounds(ui, log);
+    press(h, LNV_KEY_HOME, 0u);
 
     printf("== screen reader\n");
     press(h, LNV_KEY_DOWN, 0u);
