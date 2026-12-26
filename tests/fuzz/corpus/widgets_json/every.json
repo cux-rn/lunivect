@@ -1,0 +1,214 @@
+{
+  "format": 1,
+  "widgets": [
+    {
+      "name": "HexView",
+      "base": "ScrollArea",
+      "content": "none",
+      "focusable": true,
+      "properties": [
+        {
+          "name": "p0",
+          "type": "Bool",
+          "bindable": true,
+          "animatable": true,
+          "inherits": true
+        },
+        {
+          "name": "p1",
+          "type": "Int32",
+          "bindable": false,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p2",
+          "type": "Float",
+          "bindable": true,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p3",
+          "type": "Length",
+          "bindable": false,
+          "animatable": true,
+          "inherits": false
+        },
+        {
+          "name": "p4",
+          "type": "Color",
+          "bindable": true,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p5",
+          "type": "String",
+          "bindable": false,
+          "animatable": false,
+          "inherits": true
+        },
+        {
+          "name": "p6",
+          "type": "Thickness",
+          "bindable": true,
+          "animatable": true,
+          "inherits": false
+        },
+        {
+          "name": "p7",
+          "type": "CornerRadii",
+          "bindable": false,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p8",
+          "type": "Size",
+          "bindable": true,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p9",
+          "type": "Point",
+          "bindable": false,
+          "animatable": true,
+          "inherits": false
+        },
+        {
+          "name": "p10",
+          "type": "Transform2D",
+          "bindable": true,
+          "animatable": false,
+          "inherits": true
+        },
+        {
+          "name": "p11",
+          "type": "ImageRef",
+          "bindable": false,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p12",
+          "type": "Brush",
+          "bindable": true,
+          "animatable": true,
+          "inherits": false
+        },
+        {
+          "name": "p13",
+          "type": "Duration",
+          "bindable": false,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p14",
+          "type": "Easing",
+          "bindable": true,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p15",
+          "type": "NodeRef",
+          "bindable": false,
+          "animatable": true,
+          "inherits": true
+        },
+        {
+          "name": "p16",
+          "type": "CommandRef",
+          "bindable": true,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p17",
+          "type": "Tracks",
+          "bindable": false,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "p18",
+          "type": "Shadows",
+          "bindable": true,
+          "animatable": true,
+          "inherits": false
+        },
+        {
+          "name": "p19",
+          "type": "Filters",
+          "bindable": false,
+          "animatable": false,
+          "inherits": false
+        },
+        {
+          "name": "bytesPerRow",
+          "type": "Int32",
+          "min": 1,
+          "max": 64
+        },
+        {
+          "name": "radix",
+          "type": "Enum",
+          "values": [
+            "hex",
+            "a"
+          ]
+        },
+        {
+          "name": "shown",
+          "type": "Flags",
+          "values": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "name": "column",
+          "type": "Int32",
+          "attached": true
+        },
+        {
+          "name": "Other.x",
+          "type": "Float",
+          "min": -0.5,
+          "max": 1e+300,
+          "attached": true
+        }
+      ],
+      "events": [
+        {
+          "name": "onHexEdit",
+          "routing": "direct"
+        },
+        {
+          "name": "onSelect",
+          "routing": "bubble"
+        },
+        {
+          "name": "onKey",
+          "routing": "tunnelBubble"
+        }
+      ]
+    },
+    {
+      "name": "DeepHex",
+      "base": "HexView",
+      "content": "single",
+      "abstract": true
+    },
+    {
+      "name": "Graph",
+      "content": "multiple",
+      "focusable": false,
+      "properties": [],
+      "events": []
+    }
+  ]
+}

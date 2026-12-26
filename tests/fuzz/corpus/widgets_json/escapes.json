@@ -1,0 +1,2 @@
+﻿{ "name": "A", "content": "none",
+ "doc": "\ud83d\ude42 \"}", "properties": [ { "name": "p", "type": "Enum", "values": [ "\u00e9\n", "中" ] } ] }

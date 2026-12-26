@@ -61,6 +61,7 @@ TARGETS = [
     "layout_bind",
     "layout_sema_inc",
     "layout_binary",
+    "widgets_json",
     "lnvl_lsp",
     "settings_json",
     "json_read",
