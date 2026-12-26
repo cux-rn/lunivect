@@ -422,6 +422,7 @@ typedef struct Film_ {
 /* Each reader that is given up is told to the log: count that instead of filling the output of the tests with it. */
 static LnvAtomicU32 g_fk_told_;
 static LnvAtomicU32 g_fk_waited_ms_; /* what the last one says: how long that was waited for */
+static uint32_t     g_fk_waits_[3];  /* the last three; number n is at n % 3 */
 
 static void fk_log_(void *user, const LnvLogRecord *record)
 {
@@ -429,6 +430,7 @@ static void fk_log_(void *user, const LnvLogRecord *record)
     (void)user;
     if (for_ms != NULL) {
         fk_set_(&g_fk_waited_ms_, (uint32_t)strtoul(for_ms + sizeof("has not answered for ") - 1u, NULL, 10));
+        g_fk_waits_[fk_get_(&g_fk_told_) % 3u] = fk_get_(&g_fk_waited_ms_);
         (void)lnv_atomic_fetch_add_u32(&g_fk_told_, 1u, LNV_ORDER_ACQ_REL);
     } else {
         printf("  %s: %s\n", record->module, record->message);
@@ -648,7 +650,7 @@ static void test_media_mf_no_answer_at_all(void)
     LnvMediaVideoDecoder *dec;
     LnvMediaVideoFrame *f = NULL;
     int64_t t;
-    uint32_t n, told;
+    uint32_t n, k, told;
     LNV_REQUIRE(film_open_(&m));
     fk_begin_losing_(FK_MS(150));
     dec = fk_decoder_(&m);
@@ -661,7 +663,11 @@ static void test_media_mf_no_answer_at_all(void)
         LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &f), LNV_ERR_IO);
         LNV_CHECK(f == NULL);
         LNV_CHECK_EQ_U64(fk_get_(&g_fk_told_) - told, 3u);
-        LNV_CHECK(fk_ms_since_(t) >= 7.0 * 150.0 && fk_ms_since_(t) < 5000.0); /* each one gets twice the time of the last one */
+        LNV_CHECK(fk_ms_since_(t) >= 7.0 * 150.0 && fk_ms_since_(t) < 5000.0);
+        for (k = 1u; k < 3u; ++k) { /* each one gets twice the time of the last one, up to eight times the limit */
+            const uint32_t last = g_fk_waits_[(told + k - 1u) % 3u], now = g_fk_waits_[(told + k) % 3u];
+            LNV_CHECK(now == 8u * 150u || now == 2u * last || now == 2u * last + 1u); /* they are whole ms */
+        }
     }
     fk_lose_(0u, 0u);
     LNV_CHECK(fk_next_is_(&m, dec, 12u) && fk_next_is_(&m, dec, 13u)); /* where it was */
