@@ -323,27 +323,24 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
 
 /* ---- Minimal COM IMFByteStream around LnvMediaReader_ for MF video -------------------------- */
 
-/* For the objects that the system has a reference to: the file, a piece of it that was read, and what the answers come to.
- * A thread of the system may let go of them some ms after the reader is released, when the decoder and the context with its
- * allocator are gone, too. So they are on the heap of the process. All zero. */
-static LnvAtomicU32 mfv_shared_count_;
+static LnvAtomicU32 mf_shared_count_;
 
-uint32_t lnv_media_mf_video_shared_for_test_(void)
+uint32_t lnv_media_mf_shared_for_test_(void)
 {
-    return lnv_atomic_load_u32(&mfv_shared_count_, LNV_ORDER_ACQUIRE);
+    return lnv_atomic_load_u32(&mf_shared_count_, LNV_ORDER_ACQUIRE);
 }
 
-static void *mfv_shared_alloc_(size_t size)
+void *lnv_media_mf_shared_alloc_(size_t size)
 {
     void *p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
-    if (p != NULL) (void)lnv_atomic_fetch_add_u32(&mfv_shared_count_, 1u, LNV_ORDER_RELAXED);
+    if (p != NULL) (void)lnv_atomic_fetch_add_u32(&mf_shared_count_, 1u, LNV_ORDER_RELAXED);
     return p;
 }
 
-static void mfv_shared_free_(void *p)
+void lnv_media_mf_shared_free_(void *p)
 {
     (void)HeapFree(GetProcessHeap(), 0u, p);
-    (void)lnv_atomic_fetch_sub_u32(&mfv_shared_count_, 1u, LNV_ORDER_RELEASE);
+    (void)lnv_atomic_fetch_sub_u32(&mf_shared_count_, 1u, LNV_ORDER_RELEASE);
 }
 
 /* Media Foundation may keep the stream (and call it from its work queues) after the decoder is
@@ -402,7 +399,7 @@ static ULONG STDMETHODCALLTYPE mfvbs_release_(IMFByteStream *This)
     ULONG rc = (ULONG)InterlockedDecrement(&s->refcount);
     if (rc == 0u) {
         DeleteCriticalSection(&s->cs);
-        mfv_shared_free_(s);
+        lnv_media_mf_shared_free_(s);
     }
     return rc;
 }
@@ -534,7 +531,7 @@ static ULONG STDMETHODCALLTYPE mfvrt_release_(IUnknown *This)
 {
     MfvReadToken_ *t = (MfvReadToken_ *)This;
     ULONG rc = (ULONG)InterlockedDecrement(&t->refcount);
-    if (rc == 0u) mfv_shared_free_(t);
+    if (rc == 0u) lnv_media_mf_shared_free_(t);
     return rc;
 }
 static IUnknownVtbl K_MFV_TOKEN_VTBL_ = { mfvrt_qi_, mfvrt_addref_, mfvrt_release_ };
@@ -548,7 +545,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_begin_read_(IMFByteStream *This, BYTE *pb
     MfvReadToken_ *tok;
     IMFAsyncResult *ar = NULL;
     if (FAILED(hr)) return hr;
-    tok = (MfvReadToken_ *)mfv_shared_alloc_(sizeof(*tok));
+    tok = (MfvReadToken_ *)lnv_media_mf_shared_alloc_(sizeof(*tok));
     if (tok == NULL) return E_OUTOFMEMORY;
     tok->lpVtbl = &K_MFV_TOKEN_VTBL_;
     tok->refcount = 1;
@@ -735,7 +732,7 @@ static ULONG STDMETHODCALLTYPE mfvib_release_(IMFSourceReaderCallback *This)
         if (in->sample != NULL) IMFSample_Release(in->sample);
         lnv_cond_destroy(&in->cv);
         lnv_mutex_destroy(&in->mtx);
-        mfv_shared_free_(in);
+        lnv_media_mf_shared_free_(in);
     }
     return rc;
 }
@@ -773,7 +770,7 @@ static IMFSourceReaderCallbackVtbl K_MFV_INBOX_VTBL_ = {
 
 static MfvInbox_ *mfv_inbox_create_(void)
 {
-    MfvInbox_ *in = (MfvInbox_ *)mfv_shared_alloc_(sizeof(*in));
+    MfvInbox_ *in = (MfvInbox_ *)lnv_media_mf_shared_alloc_(sizeof(*in));
     if (in == NULL) return NULL;
     if (lnv_mutex_init(&in->mtx) != LNV_OK) goto fail;
     if (lnv_cond_init(&in->cv) != LNV_OK) {
@@ -784,7 +781,7 @@ static MfvInbox_ *mfv_inbox_create_(void)
     in->refcount = 1;
     return in;
 fail:
-    mfv_shared_free_(in);
+    lnv_media_mf_shared_free_(in);
     return NULL;
 }
 
@@ -1092,7 +1089,7 @@ static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, 
     im->default_stride = 0;
     im->inbox = mfv_inbox_create_();
     if (im->inbox == NULL) return E_OUTOFMEMORY;
-    im->bs = (MfvByteStream_ *)mfv_shared_alloc_(sizeof(*im->bs));
+    im->bs = (MfvByteStream_ *)lnv_media_mf_shared_alloc_(sizeof(*im->bs));
     if (im->bs == NULL) return E_OUTOFMEMORY;
     im->bs->lpVtbl = &K_MFV_BS_VTBL_;
     im->bs->attrVtbl = &K_MFV_ATTR_VTBL_;

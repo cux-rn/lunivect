@@ -177,7 +177,6 @@ typedef struct LnvMfByteStream_ {
     IMFByteStreamVtbl        *lpVtbl;
     IMFAttributesVtbl        *attrVtbl; /* secondary interface for content-type hint */
     LONG                      refcount;
-    const LnvAllocator       *alloc;
     LnvMediaReader_          *reader;
     PFN_MFCreateAsyncResult_  p_MFCreateAsyncResult;
     PFN_MFInvokeCallback_     p_MFInvokeCallback;
@@ -226,9 +225,8 @@ static ULONG STDMETHODCALLTYPE mfbs_release_(IMFByteStream *This)
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
     ULONG rc = (ULONG)InterlockedDecrement(&s->refcount);
     if (rc == 0u) {
-        const LnvAllocator *al = s->alloc;
         DeleteCriticalSection(&s->cs);
-        lnv_free(al, s, sizeof(*s), LNV_ALIGNOF(LnvMfByteStream_));
+        lnv_media_mf_shared_free_(s);
     }
     return rc;
 }
@@ -343,7 +341,6 @@ typedef struct MfReadState_ {
     IUnknownVtbl *lpVtbl;
     LONG          refcount;
     ULONG         bytes_read;
-    const LnvAllocator *alloc;
 } MfReadState_;
 
 static HRESULT STDMETHODCALLTYPE mfrs_qi_(IUnknown *This, REFIID riid, void **ppv)
@@ -362,7 +359,7 @@ static ULONG STDMETHODCALLTYPE mfrs_release_(IUnknown *This)
 {
     MfReadState_ *rs = (MfReadState_ *)This;
     ULONG rc = (ULONG)InterlockedDecrement(&rs->refcount);
-    if (rc == 0u) lnv_free(rs->alloc, rs, sizeof(*rs), LNV_ALIGNOF(MfReadState_));
+    if (rc == 0u) lnv_media_mf_shared_free_(rs);
     return rc;
 }
 static IUnknownVtbl g_mfrs_vtbl_ = { mfrs_qi_, mfrs_addref_, mfrs_release_ };
@@ -376,12 +373,11 @@ static HRESULT STDMETHODCALLTYPE mfbs_begin_read_(IMFByteStream *This, BYTE *pb,
     MfReadState_ *st;
     IMFAsyncResult *ar = NULL;
     if (FAILED(hr)) return hr;
-    st = (MfReadState_ *)lnv_alloc(s->alloc, sizeof(*st), LNV_ALIGNOF(MfReadState_));
+    st = (MfReadState_ *)lnv_media_mf_shared_alloc_(sizeof(*st));
     if (st == NULL) return E_OUTOFMEMORY;
     st->lpVtbl = &g_mfrs_vtbl_;
     st->refcount = 1;
     st->bytes_read = got;
-    st->alloc = s->alloc;
     hr = s->p_MFCreateAsyncResult((IUnknown *)st, pCb, pUnkState, &ar);
     mfrs_release_((IUnknown *)st);
     if (FAILED(hr)) return hr;
@@ -554,19 +550,26 @@ static void win_mf_close_reader_(WinMfDecImpl_ *imp)
     imp->bs = NULL;
 }
 
+static void (*win_mf_seen_)(IMFByteStream *file, void *user);
+static void *win_mf_seen_user_;
+
+void lnv_media_mf_sound_file_for_test_(void (*seen)(IMFByteStream *file, void *user), void *user)
+{
+    win_mf_seen_ = seen;
+    win_mf_seen_user_ = user;
+}
+
 /* A reader at the start of the file that gives PCM in the format of `dec->output_spec`. */
 static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
 {
-    LnvMfByteStream_ *bs = (LnvMfByteStream_ *)lnv_alloc(dec->alloc, sizeof(*bs), LNV_ALIGNOF(LnvMfByteStream_));
+    LnvMfByteStream_ *bs = (LnvMfByteStream_ *)lnv_media_mf_shared_alloc_(sizeof(*bs));
     IMFMediaType *req_mt = NULL;
     HRESULT hr;
 
     if (bs == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    memset(bs, 0, sizeof(*bs));
     bs->lpVtbl = &g_mfbs_vtbl_;
     bs->attrVtbl = &g_mfa_vtbl_;
     bs->refcount = 1;
-    bs->alloc = dec->alloc;
     bs->reader = &dec->source->reader;
     bs->p_MFCreateAsyncResult = imp->rt.p_MFCreateAsyncResult;
     bs->p_MFInvokeCallback = imp->rt.p_MFInvokeCallback;
@@ -574,6 +577,7 @@ static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *i
     bs->trak_at = dec->source->mp4_info.trak_at;
     InitializeCriticalSection(&bs->cs);
     imp->bs = bs;
+    if (win_mf_seen_ != NULL) win_mf_seen_((IMFByteStream *)bs, win_mf_seen_user_);
     if (!dec->source->reader.is_seekable) (void)lnv_mf_stream_seek_(&dec->source->reader, 0u, 0, false);
 
     hr = imp->rt.p_MFCreateSourceReaderFromByteStream((IMFByteStream *)bs, NULL, &imp->reader);

@@ -370,8 +370,8 @@ static void fk_end_but_(uint32_t kept)
     g_fk_.piece = NULL;
     g_fk_.stream = NULL;
     t = lnv_time_now_ns(); /* a thread of the system may need a moment */
-    while (lnv_media_mf_video_shared_for_test_() != kept && lnv_time_now_ns() - t < FK_MS(5000)) lnv_sleep_ns(FK_MS(1));
-    LNV_CHECK_EQ_U64(lnv_media_mf_video_shared_for_test_(), kept);
+    while (lnv_media_mf_shared_for_test_() != kept && lnv_time_now_ns() - t < FK_MS(5000)) lnv_sleep_ns(FK_MS(1));
+    LNV_CHECK_EQ_U64(lnv_media_mf_shared_for_test_(), kept);
 }
 static void fk_end_(void) { fk_end_but_(0u); }
 
@@ -1302,7 +1302,7 @@ static void test_media_mf_late_answers(void)
         fk_set_(&l.stop, 1u);
         for (n = 0u; n < 2u; ++n) lnv_thread_join(th[n]);
         LNV_CHECK_EQ_U64(IMFSample_Release(l.sample), 0u); /* nobody keeps it */
-        LNV_CHECK_EQ_U64(lnv_media_mf_video_shared_for_test_(), 0u);
+        LNV_CHECK_EQ_U64(lnv_media_mf_shared_for_test_(), 0u);
         lnv_tracking_allocator_stats(&m.tracker, &after);
         LNV_CHECK_EQ_U64(after.live_count, before.live_count);
     }
@@ -1342,7 +1342,108 @@ static void test_media_mf_outlives_all(void)
     LNV_CHECK(FAILED(IMFByteStream_GetLength(bs, &at)));
     IMFAsyncResult_Release(ar);
     LNV_CHECK_EQ_U64(IMFByteStream_Release(bs), 0u);
-    LNV_CHECK_EQ_U64(lnv_media_mf_video_shared_for_test_(), 0u);
+    LNV_CHECK_EQ_U64(lnv_media_mf_shared_for_test_(), 0u);
+}
+
+/* The same for sound: its decoder gives the system a file, too. */
+typedef struct SoundFile_ {
+    IMFAsyncCallbackVtbl *lpVtbl; /* what a piece that was read comes to; lives on the stack */
+    IMFByteStream        *file;
+    IMFAsyncResult       *piece;
+    LnvAtomicU32          came;
+} SoundFile_;
+
+static HRESULT STDMETHODCALLTYPE fk_piece_qi_(IMFAsyncCallback *This, REFIID iid, void **out)
+{
+    static const GUID known[2] = {{0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}},
+                                  {0xa27003cf, 0x2354, 0x4f2a, {0x8d, 0x6a, 0xab, 0x7c, 0xff, 0x15, 0x43, 0x7e}}};
+    *out = IsEqualGUID(iid, &known[0]) || IsEqualGUID(iid, &known[1]) ? This : NULL;
+    return *out != NULL ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE fk_piece_ref_(IMFAsyncCallback *This) { (void)This; return 1u; }
+static HRESULT STDMETHODCALLTYPE fk_piece_parameters_(IMFAsyncCallback *This, DWORD *flags, DWORD *queue)
+{
+    (void)This; (void)flags; (void)queue;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fk_piece_invoke_(IMFAsyncCallback *This, IMFAsyncResult *ar)
+{
+    SoundFile_ *s = (SoundFile_ *)This;
+    IMFAsyncResult_AddRef(ar);
+    s->piece = ar;
+    fk_set_(&s->came, 1u);
+    return S_OK;
+}
+static IMFAsyncCallbackVtbl K_FK_PIECE_VTBL_ = {fk_piece_qi_, fk_piece_ref_, fk_piece_ref_, fk_piece_parameters_, fk_piece_invoke_};
+
+static void fk_sound_file_(IMFByteStream *file, void *user)
+{
+    SoundFile_ *s = (SoundFile_ *)user;
+    if (s->file != NULL) return;
+    IMFByteStream_AddRef(file);
+    s->file = file;
+}
+
+static void test_media_mf_sound_outlives_all(void)
+{
+    static const uint8_t frame[13] = {0xFFu, 0xF1u, 0x50u, 0x80u, 0x01u, 0xBFu, 0xFCu, 0x21u, 0x00u, 0x00u, 0x00u, 0x00u, 0x1Cu}; /* silence */
+    static uint8_t file[13u * 120u];
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoderDesc ad = lnv_media_audio_decoder_desc_default();
+    LnvMediaAudioDecoder *dec = NULL;
+    LnvAllocStats st;
+    SoundFile_ s;
+    HMODULE plat = LoadLibraryW(L"mfplat.dll"); /* the system stays for as long as it has a reference */
+    PFN_V_MFStartup_ start = plat != NULL ? (PFN_V_MFStartup_)(void *)GetProcAddress(plat, "MFStartup") : NULL;
+    PFN_V_MFShutdown_ stop = plat != NULL ? (PFN_V_MFShutdown_)(void *)GetProcAddress(plat, "MFShutdown") : NULL;
+    static float pcm[4096u * 2u];
+    BYTE buf[16];
+    ULONG got = 0u;
+    QWORD at;
+    uint32_t n;
+    int64_t t;
+    for (n = 0u; n < 120u; ++n) memcpy(file + n * 13u, frame, 13u);
+    memset(&s, 0, sizeof(s));
+    s.lpVtbl = &K_FK_PIECE_VTBL_;
+    LNV_REQUIRE(start != NULL && stop != NULL && SUCCEEDED(start(MF_VERSION, MFSTARTUP_LITE)));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tracker, NULL) == LNV_OK);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, file, sizeof(file), NULL, &src) == LNV_OK);
+    lnv_media_mf_sound_file_for_test_(fk_sound_file_, &s);
+    if (lnv_media_audio_decoder_create(src, &ad, &dec) != LNV_OK) {
+        printf("  [skip] no AAC decoder on this system\n");
+    } else {
+        uint32_t frames = 0u;
+        LNV_CHECK_OK(lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &frames));
+        LNV_CHECK(frames > 0u);
+        LNV_REQUIRE(s.file != NULL);
+        LNV_CHECK(SUCCEEDED(IMFByteStream_BeginRead(s.file, buf, (ULONG)sizeof(buf), (IMFAsyncCallback *)&s, NULL)));
+        t = lnv_time_now_ns();
+        while (fk_get_(&s.came) == 0u && lnv_time_now_ns() - t < FK_MS(10000)) lnv_sleep_ns(FK_MS(1));
+        LNV_REQUIRE(fk_get_(&s.came) != 0u);
+        LNV_CHECK(SUCCEEDED(IMFByteStream_EndRead(s.file, s.piece, &got)));
+        lnv_media_audio_decoder_destroy(dec);
+    }
+    lnv_media_mf_sound_file_for_test_(NULL, NULL);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u); /* nothing is left in the allocator */
+    if (s.file != NULL && st.live_count == 0u) { /* if not, what follows would write to memory that is gone */
+        LNV_CHECK(FAILED(IMFByteStream_GetLength(s.file, &at)));
+        IMFAsyncResult_Release(s.piece);
+        IMFByteStream_Release(s.file);
+        t = lnv_time_now_ns();
+        while (lnv_media_mf_shared_for_test_() != 0u && lnv_time_now_ns() - t < FK_MS(5000)) lnv_sleep_ns(FK_MS(1));
+        LNV_CHECK_EQ_U64(lnv_media_mf_shared_for_test_(), 0u);
+    }
+    lnv_tracking_allocator_destroy(&tracker);
+    (void)stop();
+    (void)FreeLibrary(plat);
 }
 
 static ULONG fk_refs_(IMFSample *s)
@@ -2642,6 +2743,7 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.failures", test_media_mf_failures},
     {"media.mf.late_answers", test_media_mf_late_answers},
     {"media.mf.outlives_all", test_media_mf_outlives_all},
+    {"media.mf.sound_outlives_all", test_media_mf_sound_outlives_all},
     {"media.mf.unused_answers", test_media_mf_unused_answers},
     {"media.mf.slow_decoder", test_media_mf_slow_decoder},
     {"media.mf.late_look", test_media_mf_late_look},

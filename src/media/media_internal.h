@@ -583,6 +583,20 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
                                          struct ID3D11Texture2D *dst_nv12);
 #endif
 
+#if defined(_WIN32)
+/* For the objects that Media Foundation has a reference to: the file, a piece of it that was read, and what the answers come
+ * to. A thread of the system may let go of them some ms after the reader is released, when the decoder and the context with
+ * its allocator are gone, too. So they are on the heap of the process. All zero. */
+void    *lnv_media_mf_shared_alloc_(size_t size);
+void     lnv_media_mf_shared_free_(void *p);
+/* How many of them there are, of all decoders, also of those that are gone. */
+uint32_t lnv_media_mf_shared_for_test_(void);
+/* `seen` is called with each file that a decoder for sound gives to the system from now on. NULL: with none. Not while a
+ * decoder is created or jumps. */
+struct IMFByteStream;
+void     lnv_media_mf_sound_file_for_test_(void (*seen)(struct IMFByteStream *file, void *user), void *user);
+#endif
+
 /* Internal helpers for LnvMediaPlayer (player owns exclusive source attachment & worker serialization). */
 LnvResult lnv_media_video_decoder_create_for_player_(LnvMediaSource *source,
                                                      const LnvMediaVideoDecoderDesc *desc,
