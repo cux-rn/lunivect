@@ -1,7 +1,7 @@
 # RFC-0043 · 应用自己写控件
 
 - **状态**：Accepted（2026-12-26，Claude；§16.2 的七条都按建议定下）
-- **任务**：`T5-UI-11`（PR 1、2）、`T5-UI-12`（`.lnvl`）、`T5-UI-13`（指南、例子、复验）
+- **任务**：`T5-UI-11`（PR 1、2）、`T5-UI-12`（`.lnvl`）、`T5-UI-13`（指南、例子、复验）、`T5-UI-14`（盲测以后补的，§17）
 - **关联文档**：`docs/api/01-c-api-conventions.md`、`RFC-0011` §6（控件类）、`RFC-0015`（布局加载）、`RFC-0017` §2.4（虚拟子节点）、`RFC-0023` §12（取控件的状态）、`RFC-0025` §8（手指）、`RFC-0037`（滚动、滚动条）、`RFC-0040` §5.3（列表的拖放回调）、`KI-318`、`KI-329`
 - **修改已有决定**：`RFC-0023` §12 里“派生类的状态代替父类的”改为“默认代替，写了标志就接在后面”（§5）；`specs/lnvlb-format.md` 里 `metadata_hash` 的含义（§9.5）
 
@@ -1415,7 +1415,7 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 2. **派生**：默认拒绝，写 `LNV_WIDGET_CLASS_EXTENDS_BASE` 才接在父类后面（§5.3）。1.0 开放 `ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`；文字框不开放。实现时又加了三条，见开头。
 3. **隐藏节点**：`accessibleHidden` 用枚举 `none` / `self` / `subtree`（§8.2）。以后把布尔改成枚举会破坏兼容。
 4. **新回调 `touch_drag`**（§4.4）：做。没有它，时间轴和节点图里手指拖不动东西。
-5. **等宽格子画字**（§11.2）：另写一份 RFC，在第二次盲测之后。盲测会说明没有它还有多难；接口只加不改，不影响这里的任何东西。
+5. **等宽格子画字**（§11.2）：另写一份 RFC，在第二次盲测之后。盲测会说明没有它还有多难；接口只加不改，不影响这里的任何东西。（2026-12-27：盲测以后定在 §17.6。）
 6. **`.lnvl` 的描述文件**：由 C 代码导出、提交进应用的仓库、用测试防过期（§9.4），不在构建时生成。
 7. **64 位整数属性**：1.0 不做（§10）。
 
@@ -1429,3 +1429,204 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 6. Qt、WPF、GTK、Flutter 的做法来自官方文档，没有写程序试。
 7. “只输入 ASCII”在各平台的输入法接口里能不能做到（§10）。
 8. 数字 0043 没有被占用：只查了 2026-12-26 远端的 `main` 和分支名。
+
+## 17. 盲测以后补的（2026-12-27 审定）
+
+任务 `T5-UI-14`。第二次盲测（2026-12-27，只给 SDK，没看过源码）十条全部做到，1092 行，写了 3 个探针；同一天照指南重写的一份是 747 行，没有探针。两份各自卡住的地方一样：行放在哪里、读屏的行、换字号时跳走、滚动条占多宽、一个字符一个字符地画。盲测还查出仓库自己的例子 `LogView` 有两处错：在第 4 999 992 行把字号从 14 改成 16，跳到第 4 523 802 行；1.5 倍缩放时行距一行 28 像素、一行 29 像素。每个写这类控件的人都会犯，所以由核心来做。
+
+本节是对 §4、§6、§7、§8 的补充；有冲突时以本节为准。§16.2 第 5 条（等宽格子另写一份 RFC）改成 §17.6。
+
+### 17.1 等高的行
+
+内容是许多一样高的行时，控件只说行高和行数。
+
+```c
+typedef struct LnvScrollContent {
+    /* ... 到 height 为止不变 ... */
+    /* Added on 2026-12-27; lnv_scroll_content_default sets them. */
+    double at_x, at_y;                /* §17.2. NAN: the position stays */
+    double at_row;                    /* the same as a row, in place of at_y */
+    double row_height;                /* > 0: the content is rows, one below the other, from y on, and `height` is not read.
+                                       * Rounded to whole pixels, at least one */
+    uint64_t row_count;
+} LnvScrollContent;
+
+typedef struct LnvScrollState {
+    /* ... 到 max_y 为止不变 ... */
+    double row_height;                /* rounded; 0: the content is not rows */
+    uint64_t row_count;
+    uint64_t first_row;               /* the first one in view */
+    float first_row_y;                /* its top, local to the node; above view.y if a part of it is cut off */
+    uint32_t rows_in_view;            /* with those that are cut off */
+} LnvScrollState;
+
+/* Where a row is, local to the node, as wide as the view. It may be out of view. */
+LNV_INLINE LnvRect lnv_scroll_row_rect(const LnvScrollState *state, uint64_t row);
+LNV_INLINE bool lnv_scroll_row_in_view(const LnvScrollState *state, uint64_t row);
+/* The row at `y` (local to the node), or beside the rows in view the nearest of them. False: `y` is on none. */
+LNV_INLINE bool lnv_scroll_row_at(const LnvScrollState *state, float y, uint64_t *out_row);
+```
+
+三个查询都从 `LnvScrollState` 里算，不问 `LnvUi`，所以 `draw`、`event`、读屏的回调里都能用，也不占库的体积。画一屏是这样：
+
+```c
+LnvScrollState st = lnv_scroll_state_init();
+uint32_t i;
+if (lnv_scroll_area_state(self->ui, self->node, &st) != LNV_OK) return;
+for (i = 0u; i < st.rows_in_view; ++i) {
+    const LnvRect r = lnv_scroll_row_rect(&st, st.first_row + i);
+    /* draw line st.first_row + i in r */
+}
+```
+
+规则：
+
+1. **取整由核心做**：行高乘像素比，四舍五入到整数个像素，至少 1 个，再除回来。控件从 `LnvScrollState.row_height` 拿到取整后的；`lnv_scroll_area_set_content` 返回以后就能问，`arrange` 里也行。每一行的上边都在整像素上，每一行的像素数都一样。
+2. 高度是行数乘取整后的行高。一共 1e11 行、1e13 DIP 时，行的位置仍然准到像素：先算行号的差，再乘行高。
+3. **行高变了（换字号、换缩放）时，原来视口最上面的那一行还在最上面**，那一行被切掉的比例也不变。控件什么也不用写。正往一个地方去的动画，目标跟着换算。停在末尾而又写了 `LNV_SCROLL_STICK_BOTTOM` 的，还停在末尾。
+4. 只有行数变了：位置不动。每行的项数变了（十六进制的 `bytesPerRow`）时，行号的意思变了，只有控件知道停在哪里，用 `at_row` 说（§17.2）。
+5. `row_height` 是 0（还没有字体）和 `row_count` 是 0 都不是错误：没有行。行高是负数或不是有限的数是错误。
+6. `lnv_scroll_row_at` 夹到**看得见的**第一行和最后一行，不是内容的头尾：拖动选择时，指针在视口外面，选到边上那一行，其余的等内容滚过来。点在行上返回真；在行外面（内容比视口短，点了空的地方）返回假，同时仍给出最近的一行。没有行时返回假，行号是 0。
+7. 横向的位置不变：内容的 x 画在 `view.x - (float)x`。
+
+**读屏的行**。`LnvWidgetCallbacks` 末尾加三个回调，只给以 `ScrollArea` 为基类的类：
+
+```c
+/* What a screen reader hears of a row in view. The UI has filled in the role (LNV_ROLE_LIST_ITEM), bounds_dip, the position
+ * among all rows (pos_in_set, set_size, row_index) and LNV_SEM_ACTION_SCROLL_INTO_VIEW, which it does itself. Fill in the name,
+ * and what is different: states, actions, another role. */
+LnvResult (*semantic_row)(const LnvWidgetSelf *self, uint64_t row, LnvSemanticInfo *io_info);
+/* Do one of the actions that `semantic_row` has said. */
+LnvResult (*semantic_row_action)(const LnvWidgetSelf *self, uint64_t row, uint32_t action, const LnvValue *arg);
+/* The row that a screen reader is at when the widget has the focus: that of the caret. LNV_SCROLL_NO_ROW: none. */
+uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
+```
+
+8. 写了 `semantic_row`、而且内容是行，核心就把看得见的每一行做成一个虚拟子节点：编号、顺序、范围、按坐标找、滚到可见、焦点。编号是 `lnv_scroll_row_id(row)`，即 §8.3 的 `row % 0x7FFFFFFF + 1`；控件要用它说“这一行的状态变了”。
+9. 焦点：`semantic_focused_row` 说的那一行只要看不见，焦点就在控件自己身上。控件不用判断。
+10. 控件还可以有别的部分（光标所在的一个字节、一个格子）：照旧写 `semantic_virtual_children`、`semantic_info`、`semantic_action`、`semantic_focused_sub_id`、`semantic_hit_test_sub_id`，编号从 `LNV_SCROLL_PART_ID`（0x80000000）起，下面的都是行的。它们排在行的后面。按坐标找和焦点都先问控件自己的，答 0 才轮到行。自己的部分说有焦点、而 `semantic_info` 说没有它（`LNV_ERR_NOT_FOUND`）时，当作 0，所以“看不见的部分没有焦点”只要在 `semantic_info` 里判断一次。
+11. 看得见的行换了（滚动停下、换字号、`at_*`、行数变了），核心发一次结构变化。内容变了而行没变，控件自己说，和以前一样。
+12. 有 `semantic_row` 而基类不是 `ScrollArea` 的类，登记失败，写明原因。
+13. 范围里的 x 从视口左边起；`semantic_row` 可以把行号栏也算进去。按坐标找时，视口左边的行号栏算这一行，右边的（滚动条）不算。
+
+`semantic_focused_sub_id` 的部分要不要自己写 `LNV_SEM_STATE_FOCUSED`：不要。平台那一层问的是 `lnv_ui_semantic_focused`。
+
+### 17.2 在 `arrange` 里说停在哪里
+
+`at_x`、`at_y`：这次调用以后，视口左上角（`contentInsets` 里面）是内容的哪一点。`at_row`：最上面是第几行，可以有小数，12.5 是第 12 行的中间；行高由核心取整，用行号说就不必先知道取整后的数。
+
+1. 默认 NAN：不动。±INFINITY 是头和尾。夹到范围内。`at_row` 不是 NAN 时不看 `at_y`；内容不是行时不看 `at_row`。
+2. 不发 `onScroll`，和 `lnv_scroll_area_set_content` 别的改动一样。
+3. 那个方向上正在进行的动画停下；手指还按着的接着拖。
+4. 同一次 `arrange` 里第二次调用（为滚动条重排）可以不再写，位置仍是第一次说的，夹到新的范围里。
+5. 第一次布局之前 `lnv_scroll_area_scroll_to` 记下的位置让给它：控件在 `arrange` 里说的是最后算数的。
+6. 用途：第一次布局就停在第 n 行；折行变了以后停在同一段；以指针为中心缩放时，在 `event` 里一次说清大小和位置。
+
+一定要用 `lnv_scroll_content_default()` 填：全清零的结构说的是“停在 0”。
+
+### 17.3 内容框在整像素上
+
+`lnv_scroll_area_set_content` 把 `area` 的四条边取到整像素，`view` 就总是整像素。正好半个像素时往里收：1.5 倍时 1 DIP 的边框占 1.5 个像素、画成 2 个，往里收才不会盖住它。`KI-2178` 里内置控件的那一半见那一条。
+
+### 17.4 默认样子
+
+`lnv_ui_register_widget_scroll_area` 给 `ScrollArea` 带上默认规则（§7）：
+
+| 状态 | 属性 | 令牌 |
+|---|---|---|
+| | `background` | `color.surface` |
+| | `borderBrush` | `color.border` |
+| | `borderThickness` | `border.thin` |
+| | `cornerRadius` | `radius.sm` |
+| `FOCUSED` | `borderBrush` | `color.focusRing` |
+
+前四条和 `ListView` 在内置主题里的一样。最后一条和 `TextField` 一样：`ListView` 用键盘到达时画一圈焦点框，那是它自己画的；以 `ScrollArea` 为基类的多半有光标，和文字框同类。派生类的规则盖过它们，主题里写了类名的规则盖过派生类的（§7.3 不变）。没有主题时一条也不生效。
+
+滚动条默认仍是浮层，`ListView` 默认是 `classic`；要一样就在自己的规则里写 `scrollBarStyle`，指南给出那一条。
+
+### 17.5 滚动条占多宽，排一段文字
+
+```c
+/* How much of `area` a classic scrollbar takes when there is one; 0 if the bars float over the content or are never shown.
+ * For `measure`, which cannot know yet whether there will be one. */
+LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);
+
+/* Lay out text in the style that is in effect on the node: font, size, weight, language, features and foreground color.
+ * max_width: DIP, wraps between words; 0: does not wrap. line_height: DIP; 0: as the font wants it. len: bytes, or SIZE_MAX.
+ * The caller owns `*out_layout`, which is NULL after an error. */
+LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width,
+                                       float line_height, LnvTextLayout **out_layout);
+```
+
+`LnvTextLayoutDesc.line_height` 是字号的倍数，这里是 DIP：控件手里的是行高，这样不用自己除。多种样式、对齐、截断仍用 `lnv_text_layout_create`。
+
+### 17.6 等宽的格子
+
+终端、十六进制、反汇编、代码编辑都要：每个字符占整数个格子，每一格都在整像素上，一行里颜色随意变。
+
+```c
+/* Text in cells of one size, for terminals, hex and code: made from the font of a widget. */
+typedef struct LnvGlyphGrid LnvGlyphGrid;
+
+typedef struct LnvGlyphCell {         /* DIP, all of it whole pixels */
+    float width, height;
+    float baseline;                   /* from the top */
+    float underline, underline_height;/* the top of an underline, from the top, and how high it is */
+} LnvGlyphCell;
+
+#define LNV_GLYPH_BOLD   0x1u
+#define LNV_GLYPH_ITALIC 0x2u
+
+/* Make the grid, or make it again if the font, the size or the pixels per DIP are others now; else this costs next to nothing.
+ * Call it in `measure`, each time. `*io_grid` is NULL at first. */
+LNV_API LnvResult lnv_glyph_grid_update(const LnvWidgetSelf *self, LnvGlyphGrid **io_grid);
+LNV_API void lnv_glyph_grid_destroy(LnvGlyphGrid *grid);
+LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);           /* zero for NULL */
+/* Draw one line. `at`: the top left corner of its first cell. @return the columns that it takes, as lnv_text_cell_width. */
+LNV_API uint32_t lnv_glyph_grid_draw(LnvGlyphGrid *grid, LnvCanvas *canvas, LnvVec2 at, const char *utf8, size_t len,
+                                     LnvColor8 color, uint32_t style);
+
+/* text.h: the columns that `utf8` takes in a terminal: 2 for East Asian wide characters and emoji, 0 for what combines with the
+ * character before and for control characters, else 1. It depends on Unicode only, never on a font. */
+LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
+```
+
+1. **格子的大小**：宽是 U+0020～U+007E 里最宽的前进量，取到最近的整像素；高是字体的上伸加下伸加行间距，往上取整。要更松就把行高写大，字画在行的中间。
+2. **没有连字**：每个字（一个字素簇）单独排版，`<=>`、`fi` 不会连。阿拉伯文也不会连写，从左往右一格一个，和终端一样。
+3. **字体里没有的字**从后备字体来，和普通文字同一套规则。
+4. **一个字占几格**只看 Unicode，不看字体：第一个字符的 East Asian Width 是 W 或 F，或者默认显示成表情，或者后面有 U+FE0F，占两格；组合字符跟着前面的字；单独出现的组合字符、控制字符占零格，不画。含糊的（A 类）占一格。终端里跑的程序用自己的表算列，表的版本不同就会错位，这个问题每个终端都有。
+5. **粗体、斜体**的格子和常规体一样大：格子只从常规体算，字按列放。字体没有粗体时由文字引擎合成。
+6. 后备字体的字比它的格子窄或宽超过一个像素时放在中间；正好的从左边起。不缩小：宽一点的会伸进旁边的格子。
+7. **缓存**：每个字排一次版，记下字形，最多 4096 个，满了全部清掉重来。画的时候不分配内存，除非遇到没见过的字。
+8. **重建**：`lnv_glyph_grid_update` 自己比较 `lnv_node_text_style` 的 `key`，控件不用管。
+9. 相邻的同一种字体的字合成一次 `lnv_canvas_draw_glyph_run`。一段一种颜色，一行几种颜色就调几次。
+10. 不做：背景色、下划线、光标（控件用 `lnv_canvas_fill_rect` 画，数从 `LnvGlyphCell` 来）；画线字符 U+2500～U+257F 拼得严丝合缝（字形是什么样就画什么样，格子比字高时会有缝）；缩小太宽的字。
+
+速度要量：200 列 × 60 行，每格一种颜色。
+
+### 17.7 小的
+
+1. 属性的值超出范围、类型不对时，`lnv_context_last_error` 说出是哪个属性、范围是多少，用登记时检查默认值的那一段文字。
+2. 内置控件再登记一次仍返回 `LNV_ERR_ALREADY_EXISTS`，但不写日志，也不改 `lnv_context_last_error`：自定义控件登记自己的基类时，它本来就可能已经在了。
+3. `LNV_WIDGET_TIMER_ID_MAX` 以内的定时器编号全归写控件的人，库里的类一个也不用。写进头文件。
+4. 头文件写明：滚动条上的按下，`ScrollArea` 先拿走，类的 `event` 收不到。
+
+### 17.8 不做
+
+选择、移动键不做成接口：参数会比代码还多。指南给一段能照抄的，对“许多行、每行若干项”都适用。
+
+### 17.9 体积
+
+| 部分 | 谁会带上 | 预算 |
+|---|---|---|
+| 三个回调、`ui_semantics.c` 里转给行的地方、错误文字 | 每个有界面的程序 | 0.3 KB |
+| §17.1～§17.5 | 用了 `ScrollArea` 的程序 | 5 KB |
+| §17.6 | 只在被调用时 | 8 KB |
+
+### 17.10 测试
+
+- 行：取整（1.0～3.0 倍）、换字号、换缩放、行数变、头尾、1e11 行、`contentInsets`、越界回弹、粘在末尾、动画途中换行高、同一次 `arrange` 里调用两次。
+- 读屏：和一个照定义写的模型对照的随机测试，每一步比较子节点、每一个的范围和编号、焦点、按坐标找、动作；有和没有自己的部分各跑。
+- `LogView` 先写两个会失败的测试：换字号还在原来那一行；1.5 倍时每行像素数一样。
+- 格子：宽度表对照 Unicode 数据；粗体斜体同宽；后备字体；连字；缓存满了以后仍然对；像素比变了。
+- 验收：第二次盲测的 `hex_view.c` 改用这些接口，它原来的 115 项测试仍然全过，记下少了多少行。
