@@ -38,7 +38,8 @@
         "toolTip",
         "windowChrome",
         "accessibleName",
-        "accessibleDescription"
+        "accessibleDescription",
+        "accessibleHidden"
       ],
       "events": []
     },

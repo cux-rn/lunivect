@@ -541,7 +541,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     {
         LnvNode vp_root = lnv_ui_viewport_root_(ui, pe.viewport);
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(vp_root.id != 0u ? vp_root : ui->root));
+        lnv_uisem_notify_structure_(ui, vp_root.id != 0u ? vp_root : ui->root);
     }
 
     /* Modal popup takes focus into its viewport's modal scope unless NO_FOCUS is set (RFC-0011 §10). */

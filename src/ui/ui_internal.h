@@ -36,6 +36,7 @@
 #define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
 #define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
+#define LNV_UI_NODE_FLAG_PART 0x2000u         /* of the widget that is its parent, and no content of it: lnv_widget_append_internal */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -404,6 +405,7 @@ typedef struct LnvUiClassEntry_ {
     uint32_t own_prop_count;
     LnvPropId *attached_props;
     uint32_t attached_prop_count;
+    struct LnvTheme *default_rules;  /* LnvWidgetClassDesc.default_rules: a theme with rules only; NULL: none */
     LnvUiClassPropDefault_ *prop_defaults;
     uint32_t prop_default_count;
     uint32_t prop_default_cap;
@@ -692,6 +694,7 @@ typedef struct LnvUiQueuedEvent_ {
 typedef struct LnvUiTimerEntry_ {
     LnvNode node;
     int64_t deadline_ns;
+    uint32_t id;                 /* of lnv_widget_set_timer; 0: lnv_widget_request_timer */
 } LnvUiTimerEntry_;
 
 typedef struct LnvUiPropChange_ {
@@ -815,6 +818,7 @@ struct LnvUi {
     uint32_t next_custom_event_id;
     uint32_t custom_widget_count;
     uint32_t registry_version;   /* bumped on widget/property registration; invalidates compiled themes */
+    uint32_t default_rules;      /* of all classes together (LnvUiClassEntry_.default_rules) */
     uint32_t write_seq;          /* monotonic sequence for local vs binding precedence */
 
     /* Pointer-stable compiled themes, resolved style-set cache & reusable scratch */
@@ -1222,6 +1226,8 @@ void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
 LnvResult lnv_ui_begin_call_(const LnvUi *ui);
 LnvResult lnv_ui_end_call_(const LnvUi *ui, LnvResult r);
 LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r);
+/* lnv_node_insert_before for the function `fn`. `part`: the child is not content (LNV_UI_NODE_FLAG_PART). */
+LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
@@ -1250,6 +1256,11 @@ LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId vi
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
+/* Who gets Copy, Paste and the like of a menu while `node` has the focus. */
+#define LNV_UI_EDIT_COMMAND 0u /* only the command of the item */
+#define LNV_UI_EDIT_TEXT    1u /* a text control: it, whatever state the command is in */
+#define LNV_UI_EDIT_ASK     2u /* a widget of the application with `event` of its own: it is asked before the command runs */
+uint32_t lnv_ui_edit_target_for_app_(const LnvUi *ui, LnvNode node);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
@@ -1453,6 +1464,8 @@ const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNod
 LnvTheme *lnv_ui_effective_theme_(const LnvUi *ui, LnvNode node);
 void lnv_uistyle_gc_(LnvUi *ui);
 LnvContext *lnv_theme_context_(const LnvTheme *theme);
+/* The default rules of a class: only rules, and a setter keeps its value besides its token. */
+LnvResult lnv_theme_create_rules_(LnvContext *ctx, const LnvStyleRule *rules, uint32_t count, LnvTheme **out_theme);
 uint64_t lnv_theme_id_(const LnvTheme *theme);
 
 /* ui_layout.c */
@@ -1473,6 +1486,9 @@ void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, Ln
 void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, LnvVec2 percent_of, bool stretch_is_center);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
+/* ui_custom.c: the same, and refuses in a callback that a screen reader asks something as well. `arranged` may do it nevertheless
+ * while it is arranged itself; id 0: nobody. */
+LnvResult lnv_ui_check_not_asking_(const LnvUi *ui, const char *fn, LnvNode arranged);
 
 /* ui_scroll.c (RFC-0037 §3) */
 void lnv_uiscroll_init_(LnvUi *ui);
@@ -1774,7 +1790,10 @@ void lnv_uisem_notify_focus_(LnvUi *ui);
 void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
-void lnv_uisem_notify_structure_(LnvUi *ui, LnvSemanticId parent_id);
+void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
+void lnv_uisem_notify_states_(LnvUi *ui, LnvSemanticId id, uint32_t changed);
+/* After the focus has moved: a hidden node (accessibleHidden) is there for a screen reader while it has it. */
+void lnv_uisem_focus_moved_(LnvUi *ui, LnvNode from, LnvNode to);
 void lnv_uisem_notify_text_sel_(LnvUi *ui, LnvNode node);
 void lnv_uisem_notify_live_(LnvUi *ui, LnvSemanticId id, LnvLiveRegion politeness, const char *text, size_t len);
 void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode old_parent);

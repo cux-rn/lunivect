@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A program does not contain the code of what it does not use: drag and drop, the lazy clipboard (RFC-0040 §12, T5-REF-01), the
-controls that choose dates (RFC-0041 §11, T5-PAR-07) and the base of widgets that an application writes (RFC-0043 §13, T5-UI-11).
+controls that choose dates (RFC-0041 §11, T5-PAR-07), the base of widgets that an application writes and what these ask the UI for
+(RFC-0043 §13, T5-UI-11).
 
 Reads the link maps of MSVC and lld-link (/MAP), GNU ld and lld (-Wl,-Map) and Apple's linkers (-Wl,-map) and looks for
 names. Those of ui_drag.c, ui_drop.c and ui_drag_draw.c all begin with lnv_uidrag_; the reader of file lists belongs to them.
@@ -20,6 +21,9 @@ PARTS = {
     "choosing colors": r"lnv_wclr_\w+|lnv_wwell_\w+|lnv_color_picker_\w+",
     "choosing fonts": r"lnv_wfont_\w+|lnv_font_family_list_\w+",
     "scrolling in widgets of an application": r"lnv_uiarea_\w+|lnv_scroll_area_\w+|lnv_uiscroll_(?:follow|halt)_",
+    "what widgets of an application call": r"lnv_uicus_\w+|lnv_uisem_notify_states_|lnv_ui_(?:text_engine|fonts|time_ns|widget_user|[gs]et_clipboard_text)|"
+                                           r"lnv_node_(?:content_scale|text_style|theme_token|invalidate_layout|semantics_changed|semantic_states_changed)|"
+                                           r"lnv_widget_(?:set_timer|cancel_timer|append_internal)|lnv_key_mods_normalize",
 }
 # Parts of Platform (RFC-0040 §6 and §7): the program with --expect-present has only a UI, and need not have them.
 NOT_IN_UI = {

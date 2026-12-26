@@ -344,7 +344,7 @@ static void lnv_wcal_show_(LnvUi *ui, LnvNode node, LnvUiCalendarState_ *st, int
         st->hovered = LNV_WCAL_NONE_;   /* until the pointer moves: it is over something else now */
         st->pressed = LNV_WCAL_NONE_;
         lnv_uisem_notify_name_(ui, lnv_semantic_id_node(node));
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node));
+        lnv_uisem_notify_structure_(ui, node);
     }
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     if (ui->focused_node.id == node.id) lnv_uisem_notify_focus_(ui);   /* December of another year has the same id */
@@ -883,7 +883,7 @@ static void lnv_wcal_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
             st->week_numbers = v.type == LNV_VALUE_BOOL && v.u.b;
         } else {
             st->first_day = v.type == LNV_VALUE_ENUM && v.u.bits <= 7u ? (uint8_t)v.u.bits : 0u;
-            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(self->node));
+            lnv_uisem_notify_structure_(ui, self->node);
         }
         return;
     }
@@ -1171,7 +1171,7 @@ void lnv_wcal_show_hosted_(LnvUi *ui, LnvNode calendar, const LnvWcalShown_ *sho
         if (shown->week_numbers != st->week_numbers) lnv_ui_mark_node_dirty_handle_(ui, calendar, LNV_UI_DIRTY_MEASURE);
         st->first_day = shown->first_day;
         st->week_numbers = shown->week_numbers;
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(calendar));
+        lnv_uisem_notify_structure_(ui, calendar);
         lnv_ui_mark_node_dirty_handle_(ui, calendar, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     }
     st->min_day = shown->min_day >= 0 ? shown->min_day : 0;

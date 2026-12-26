@@ -852,7 +852,7 @@ static LnvResult lnv_wclr_set_show_alpha_(LnvUi *ui, LnvNode node, LnvUiColorPic
     if (!show_alpha && st->dragging == LNV_WCLR_OPACITY_) st->dragging = LNV_WCLR_GONE_;   /* what it has changed is committed on release */
     if (!show_alpha && st->part == LNV_WCLR_OPACITY_) lnv_wclr_go_to_(ui, node, st, LNV_WCLR_HUE_);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node));
+    lnv_uisem_notify_structure_(ui, node);
     return LNV_OK;
 }
 
@@ -1048,7 +1048,7 @@ LnvResult lnv_color_picker_set_swatches(LnvUi *ui, LnvNode node, const LnvColor8
     if (st->cursor >= count) st->cursor = 0u;
     if (st->part == LNV_WCLR_SWATCH_) lnv_wclr_go_to_(ui, node, st, count > 0u ? LNV_WCLR_SWATCH_ : st->plane_part);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node));
+    lnv_uisem_notify_structure_(ui, node);
     return LNV_OK;
 }
 

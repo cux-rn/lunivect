@@ -232,7 +232,8 @@
     "showSeconds": 177,
     "color": 178,
     "showAlpha": 179,
-    "family": 180
+    "family": 180,
+    "accessibleHidden": 181
   },
   "events": {
     "onChange": 256,
