@@ -49,7 +49,7 @@ x64、MSVC 发布版、静态链接（起点 `e15fee4e9`）：
 | `layout-demo.exe`（读 `.lnvl`，没有自己的控件） | 3 362 304 → 3 363 840，**+1 536**，估的是 0.3 KB |
 | 再调用 `lnv_layout_schema_create` | +9 728，估的是 2 KB |
 | 再调用 `lnv_layout_schema_write_json` | +6 144，估的是 1.5 KB；其中 2 892 是 Core 的 JSON 写出 |
-| `layoutc.exe`、`lnvl-ls.exe` | 281 088 → 314 368、333 824 → 358 912 |
+| `layoutc.exe`、`lnvl-ls.exe` | 281 088 → 314 880、333 824 → 358 912 |
 
 三项都超了估计，每一块和原因在 RFC §13。
 
@@ -64,11 +64,11 @@ x64、MSVC 发布版、静态链接（起点 `e15fee4e9`）：
 | `fuzz_widgets_json`（新）、`fuzz_layout_sema_inc`（加了应用的控件，中途换表） | 见下 |
 | `check_drag_zero_link.py` | `hello-ui`、`layout-demo` 里没有造 `schema` 和读写 JSON 的函数 |
 
-跑过的（本机，2026-12-26；都在并入 #511 以后；#506 只改了视频，并入以后重跑了 Windows Debug、ASan 的 `layout.` 和 GCC 发布配置）：
+跑过的（本机，2026-12-26；都在并入 #511 以后；#506 只改了视频，并入以后重跑了 Windows Debug、Release（静态）的 `layout.`、ASan 的 `layout.` 和 GCC 发布配置）：
 
 | 配置 | 结果 |
 |---|---|
-| Windows Debug（静态）、Release（静态）、Release（动态库），完整编译 | `layout.` 154（两套 Release 是 153，最后一条用例是后来加的）和两个 Python 脚本；Debug、动态库的 `ui.` 1218；动态库的还有 `ui.derived` 282、`platform.host.` 65、`golden.d3d11.ui_` 和 `golden.d3d12.ui_` 各 67；0 失败 |
+| Windows Debug（静态）、Release（静态）、Release（动态库），完整编译 | `layout.` 154（动态库的是 153，最后一条用例是后来加的）和两个 Python 脚本；Debug、动态库的 `ui.` 1218；动态库的还有 `ui.derived` 282、`platform.host.` 65、`golden.d3d11.ui_` 和 `golden.d3d12.ui_` 各 67；0 失败 |
 | Linux GCC 发布配置，完整编译 | `ui.` 1218、`layout.` 154、`platform.host.` 68、`golden.vulkan.ui_` 和 `golden.gles3.ui_` 各 67，0 失败 |
 | Linux Clang，ASan+UBSan+LSan | `ui.` 全部分组、`layout.` 154、两个脚本，0 失败 |
 | Linux Clang，TSan | `layout.runtime.widgets.*` 三遍，没有报告 |
