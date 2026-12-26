@@ -2442,11 +2442,10 @@ def gen_schemas(model, root, out_root):
         header_paths["ui_widgets.h"] = fresh_ui_widgets
 
     api_modules = {}
-    declared_modules = api_reference.load_declared_modules()
     define_re = re.compile(r"^#define\s+(LNV_[A-Z0-9_]+)\s+(.+)$")
     comment_tail_re = re.compile(r"(?:/\*.*?(?:\*/|$)|//.*$)")
     for rel in sorted(header_paths):
-        mod = api_reference.module_of(rel, declared_modules)
+        mod = api_reference.module_of(rel)
         entry = api_modules.setdefault(mod, {"headers": [], "functions": [], "types": [], "constants": []})
         entry["headers"].append(f"lunivect/{rel}")
         seen_consts = set()

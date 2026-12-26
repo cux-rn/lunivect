@@ -82,7 +82,7 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_SCROLL 20u
 #define LNV_UI_EVENT_VALUE_CHANGED 21u
 #define LNV_UI_EVENT_PROPERTY_CHANGED 22u
-#define LNV_UI_EVENT_TIMER 23u
+#define LNV_UI_EVENT_TIMER 23u               /* args: const LnvTimerEventArgs * (ui_custom.h) */
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
 #define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
 #define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
@@ -656,8 +656,8 @@ typedef struct LnvSemantics {
  * Identifies a semantic tree node (RFC-0017 §2.1):
  * - `sub_id == 0`: primary semantic node corresponding directly to UI node `node`.
  * - `sub_id != 0`: widget-owned virtual child under `node` (e.g. SplitView splitter 1..N,
- *   TabView tab header 1..N). Virtual `sub_id`s must be non-zero and stable across frames for
- *   the same logical sub-item.
+ *   TabView tab header 1..N). Virtual `sub_id`s must be non-zero, and that of the same logical sub-item
+ *   must stay the same while it is in view (ui_custom.h: rows without end).
  * Zero-initialized `{ {0}, 0, 0 }` is always invalid.
  */
 typedef struct LnvSemanticId {
@@ -890,7 +890,8 @@ typedef struct LnvThemeToken {
 
 typedef struct LnvStyleSetter {
     const char *property;             /* property name */
-    LnvValue value;                   /* used when token is NULL */
+    LnvValue value;                   /* used when token is NULL; in LnvWidgetClassDesc.default_rules also when the theme does not have
+                                       * the token, or has something else by that name */
     const char *token;                /* take the value from this token */
     int64_t transition_ns;            /* > 0: animate changes caused by this rule */
     LnvEasing transition_easing;
@@ -1041,6 +1042,16 @@ typedef struct LnvEventDesc {
  * even that way: put one inside of the widget. */
 #define LNV_WIDGET_CLASS_EXTENDS_BASE 0x1u
 
+/* LnvWidgetClassDesc.default_rules say how a class looks when the theme says nothing about it. A rule is for the class and the
+ * classes that are based on it: `widget` is NULL or the name of the class. Tokens are looked up in the theme that is in effect on the
+ * node, so light and dark, high contrast, the accent color and the theme of a subtree need nothing else.
+ *
+ * As in a theme, rules with `states` go over rules with `style_class`, and these over the rest; of two of the same sort the later
+ * one wins. In each of the three sorts, for each property: a default rule wins over what the theme has for its base classes and for
+ * all widgets, and loses if the theme has a rule that sets the property for the class itself, for one that is based on it, or with a
+ * `style_class`. A theme that is to change the border also while the widget has the focus says so for LNV_STATE_FOCUSED as well. The
+ * rules of a class win over those of its base class. */
+
 typedef struct LnvWidgetClassDesc {
     uint32_t size;                    /* sizeof(LnvWidgetClassDesc); lnv_widget_class_desc_default */
     const char *name;                 /* PascalCase, unique in the UI; letters, digits and '_', or a layout cannot use it */
@@ -1059,7 +1070,7 @@ typedef struct LnvWidgetClassDesc {
     size_t state_size, state_align;   /* only what this class adds; align 0 = enough for every type */
     /* From here on read only if `size` covers it (RFC-0043). */
     uint32_t flags;                   /* LNV_WIDGET_CLASS_* */
-    const LnvStyleRule *default_rules;     /* must be NULL for now: LNV_ERR_NOT_IMPLEMENTED (RFC-0043 §7) */
+    const LnvStyleRule *default_rules;     /* how it looks if the theme has nothing for it; copied; NULL: like its base */
     uint32_t default_rule_count;
     void *user;                       /* borrowed; for the application */
 } LnvWidgetClassDesc;
@@ -1937,6 +1948,8 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 /**
  * Schedule a one-shot LNV_UI_EVENT_TIMER delivery to `self->node` at `time_ns` on the UI clock
  * (RFC-0011 §6.2). The earliest pending timer deadline is surfaced through `lnv_ui_needs_frame`.
+ * A node has one timer of this kind: while it waits, another call can only make it earlier, and a base class may use it. For more
+ * than one, or to move or cancel it, use lnv_widget_set_timer (ui_custom.h).
  * @return None.
  * @ownership Borrows `self`; timer is automatically cancelled if `self->node` is destroyed.
  * @thread owner-thread

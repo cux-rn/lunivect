@@ -250,6 +250,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLOR 178u /* Color · ColorPicker, ColorWell */
 #define LNV_PROP_SHOW_ALPHA 179u /* Bool · ColorPicker, ColorWell */
 #define LNV_PROP_FAMILY 180u /* String · FontPicker */
+#define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -259,6 +260,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DOCK_SIDE_RIGHT 2u
 #define LNV_PROP_DOCK_SIDE_BOTTOM 3u
 #define LNV_PROP_DOCK_SIDE_FILL 4u
+#define LNV_PROP_ACCESSIBLE_HIDDEN_NONE 0u
+#define LNV_PROP_ACCESSIBLE_HIDDEN_SELF 1u
+#define LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE 2u
 #define LNV_PROP_CROSS_ALIGN_STRETCH 0u
 #define LNV_PROP_CROSS_ALIGN_START 1u
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u

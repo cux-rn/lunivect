@@ -338,6 +338,11 @@ typedef struct LnvDragOutEventData {
     LnvResult result;             /* LNV_OK (incl. cancel) or platform error */
     bool accepted;
     bool remove_source;           /* the content was moved, and the source has to delete the original (RFC-0040 §3.3) */
+    /* Only where the system tells, so far on Windows: */
+    bool dropped;                 /* the button was released; nobody wanted it if `accepted` is false. False: the drag was
+                                   * cancelled, or the system does not tell */
+    bool outside;                 /* dropped, and not over a window of this platform */
+    float x, y;                   /* dropped: where, in the source window, DIP; NAN: unknown */
 } LnvDragOutEventData;
 
 typedef struct LnvFileDialogEventData {

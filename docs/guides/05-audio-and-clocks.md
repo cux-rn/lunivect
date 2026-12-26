@@ -70,6 +70,6 @@ if (engine != NULL) lnv_audio_engine_destroy(engine);
 
 在 1.0 稳定化范围（[`specs/1.0-stable-scope.md`](../../specs/1.0-stable-scope.md)）中：
 - `Lunivect::Audio` 的核心播放、时钟、总线、EQ、限幅与频谱抽头为 **`@stability stable`**；
-- 独立变速变调（`LNV_AUDIO_DSP_STRETCH` / `LnvAudioStretchParams` / `lnv_audio_dsp_set_stretch`）、BPM 检测（`LnvAudioBpmResult` / `lnv_audio_bpm_detect`）、波形金字塔构建器（`LnvAudioWaveformBuilder` / `lnv_audio_waveform_builder_create`）以及整个 `Lunivect::Media`（音频/视频解码、字幕、`VideoView`）与 `Lunivect::Game2D` 模块在 1.0 中标注为 **`@stability experimental`**，可在 1.x 次版本中按需演进。
+- 独立变速变调（`LNV_AUDIO_DSP_STRETCH` / `LnvAudioStretchParams` / `lnv_audio_dsp_set_stretch`）、波形金字塔构建器（`LnvAudioWaveformBuilder` / `lnv_audio_waveform_builder_create`）以及整个 `Lunivect::Media`（音频/视频解码、字幕、`VideoView`）与 `Lunivect::Game2D` 模块在 1.0 中标注为 **`@stability experimental`**，可在 1.x 次版本中按需演进。
 
 下一步：[6. 嵌入既有 D3D11 / Vulkan / Metal 引擎](06-embedding.md)。

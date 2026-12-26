@@ -25,6 +25,7 @@
     "TabView.title",
     "acceptTab",
     "accessibleDescription",
+    "accessibleHidden",
     "accessibleLiveRegion",
     "accessibleName",
     "allowClose",
@@ -474,6 +475,24 @@
       "animatable": false,
       "affects": [
         "semantics"
+      ]
+    },
+    "accessibleHidden": {
+      "id": 181,
+      "owner": "Node",
+      "type": "Enum",
+      "default": "none",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ],
+      "values": [
+        "none",
+        "self",
+        "subtree"
       ]
     },
     "accessibleLiveRegion": {

@@ -35,6 +35,11 @@ bool lnv_menu_bar_next_(const LnvUi *ui, uint32_t *cursor, LnvNode *out_bar);
 const LnvMenuModel *lnv_menu_bar_model_(const LnvUi *ui, LnvNode menu_bar);
 /* A command called `name` whatever its scope is (src/ui/ui_events.c). */
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
+/* Who gets Copy, Paste and the like while `node` has the focus (src/ui/widgets/widget_menu_bar.c). */
+#define LNV_UI_EDIT_COMMAND 0u /* only the command of the item */
+#define LNV_UI_EDIT_TEXT    1u /* a text control: it, whatever state the command is in */
+#define LNV_UI_EDIT_ASK     2u /* a widget of the application with `event` of its own: it is asked before the command runs */
+uint32_t lnv_ui_edit_target_for_app_(const LnvUi *ui, LnvNode node);
 
 LNV_EXTERN_C_END
 

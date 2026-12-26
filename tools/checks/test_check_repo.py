@@ -671,25 +671,11 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertFlags("invalid parity status 'partial'")
 
-    def test_ext_module_fallback_and_zero_link_suite(self):
-        # Positive: header under include/lunivect/ext/ falls back to 'ext' when ext_<x> is undeclared.
-        mods = {"ext": {"target": "Lunivect::Ext", "deps": ["ui"]}, "ext_model_import": {"target": "Lunivect::Ext::ModelImport", "deps": []}}
-        self.assertEqual(check_repo.header_module("ext/ext.h", mods), "ext")
-        self.assertEqual(check_repo.header_module("ext/code_editor.h", mods), "ext")
-        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "ext.h"), mods), ("ext", None))
-        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "code_editor.h"), mods), ("ext", None))
-        # Negative: declared submodule still wins, and src/ext/<subdir>/ requires explicit declaration.
-        self.assertEqual(check_repo.header_module("ext/model_import.h", mods), "ext_model_import")
-        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "model_import.h"), mods), ("ext_model_import", None))
-        self.assertEqual(check_repo.owner_of(("src", "ext", "unknown_sub", "foo.c"), mods), ("ext_unknown_sub", None))
-        self.assertEqual(check_repo.header_module("ext/ext.h", {}), "ext_ext")
-        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "ext.h"), {}), ("ext_ext", None))
-        # Execute check_ext_zero_link unit tests as part of test_check_repo.py.
-        import test_check_ext_zero_link
-        suite = unittest.defaultTestLoader.loadTestsFromModule(test_check_ext_zero_link)
-        result = unittest.TestResult()
-        suite.run(result)
-        self.assertTrue(result.wasSuccessful(), f"test_check_ext_zero_link failed: {result.errors + result.failures}")
+    def test_ext_modules(self):
+        # Each header and each folder below ext/ is a module of its own.
+        self.assertEqual(check_repo.header_module("ext/model_import.h"), "ext_model_import")
+        self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "model_import.h")), ("ext_model_import", None))
+        self.assertEqual(check_repo.owner_of(("src", "ext", "unknown_sub", "foo.c")), ("ext_unknown_sub", None))
 
     def test_drag_zero_link_suite(self):
         import test_check_drag_zero_link

@@ -58,7 +58,6 @@ MODULE_ORDER = [
     "Lunivect::App (app + a11y_win32)",
     "Lunivect::Animation",
     "Lunivect::Platform",
-    "Lunivect::Ext",
     "Lunivect::Core",
     "Example Entry (hello-quad)",
     "CRT / OS / Linker",
@@ -66,7 +65,6 @@ MODULE_ORDER = [
 
 _DIR_TO_MODULE: Dict[str, str] = {
     "ext/model_import": "Lunivect::ModelImport",
-    "ext": "Lunivect::Ext",
     "gpu/vulkan": "GPU: Vulkan (vulkan.c + volk + VMA)",
     "gpu/d3d12": "GPU: D3D12",
     "gpu/gles3": "GPU: GLES3",
@@ -281,8 +279,6 @@ def classify_symbol(sym_name: str, obj_spec: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Animation", None
     if lib_l == "lunivect_platform":
         return "Lunivect::Platform", None
-    if lib_l == "lunivect_ext":
-        return "Lunivect::Ext", None
     if lib_l == "lunivect_core":
         return "Lunivect::Core", None
     if ":" not in obj_spec and lib_l.endswith(".obj"):

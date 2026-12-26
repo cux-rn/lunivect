@@ -825,6 +825,39 @@ static void test_area_largest(void)
     }
 }
 
+/* A motion ends in time, and where it should, also far from 0 and with short frames (KI-2148). */
+static void test_area_always_ends(void)
+{
+    static const struct { double at; float scale; int64_t frame_ns; } K[] = {
+        {1e15, 3.0f, 16666667LL}, {1e18, 1.25f, 16666667LL}, {1e15, 1.25f, 4166667LL}, /* never did with fused arithmetic */
+        {4.1e13, 1.25f, 1000000LL}, {5e12, 10.0f, 1000000LL}, {8.6e29, 3.0f, 1000000LL} /* nor these with any */
+    };
+    unsigned i, k;
+    for (i = 0u; i < LNV_ARRAY_COUNT(K); ++i) {
+        static ArRig_ g;
+        unsigned hangs = 0u;
+        double off = 0.0;
+        LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+        g.scale = K[i].scale;
+        ar_area_(&g, g.area, 200.0f, 200.0f, 0.0, 1e30);
+        ar_again_(&g);
+        for (k = 0u; k < 40u; ++k) {
+            const double to = K[i].at * (1.0 + 0.0037 * k) + 13.37 * k;
+            const double from = to - (k % 2u != 0u ? 1.0 : -1.0) * fmax(300.0 + 7.0 * k, to * 3e-15);
+            int64_t ns = 0, deadline = INT64_MAX;
+            LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, from, false));
+            ar_frame_(&g, K[i].frame_ns);
+            LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, to, true));
+            for (; lnv_ui_needs_frame(g.ui, &deadline) && ns < 3000000000LL; ns += K[i].frame_ns) ar_frame_(&g, K[i].frame_ns);
+            if (ns >= 3000000000LL) ++hangs;
+            off = fmax(off, fabs(ar_state_(&g).pos_y - to) / fmax(1.0, to * 4e-16));
+        }
+        if (hangs != 0u || off > 1.0) printf("%g, %g, %d ns: %u never end, %g off\n", K[i].at, (double)K[i].scale, (int)K[i].frame_ns, hangs, off);
+        LNV_CHECK(hangs == 0u && off <= 1.0);
+        ar_close_(&g);
+    }
+}
+
 static bool ar_gpu_open_(ArGpu_ *d, LnvContext *ctx)
 {
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
@@ -2982,6 +3015,7 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.finger_like_a_list", test_area_finger_like_a_list},
     {"ui.area.far", test_area_far},
     {"ui.area.largest", test_area_largest},
+    {"ui.area.always_ends", test_area_always_ends},
     {"ui.area.far_is_drawn", test_area_far_is_drawn},
     {"ui.area.origin", test_area_origin},
     {"ui.area.sticks_to_the_end", test_area_sticks_to_the_end},

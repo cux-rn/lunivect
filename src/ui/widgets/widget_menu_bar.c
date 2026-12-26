@@ -317,21 +317,31 @@ static LnvKey lnv_wmb_edit_role_key_(uint32_t role)
     }
 }
 
-/* Is `node` a text control that comes before the item's command for this role (RFC-0028 §2.3)? */
-static bool lnv_wmb_text_takes_role_(const LnvUi *ui, LnvNode node, uint32_t role)
+uint32_t lnv_ui_edit_target_for_app_(const LnvUi *ui, LnvNode node)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    if (n == NULL || lnv_wmb_edit_role_key_(role) == LNV_KEY_UNKNOWN) return false;
-    return n->widget_id == LNV_WIDGET_TEXT_FIELD || n->widget_id == LNV_WIDGET_TEXT_AREA;
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+    if (cls == NULL) return LNV_UI_EDIT_COMMAND;
+    if (cls->id == LNV_WIDGET_TEXT_FIELD || cls->id == LNV_WIDGET_TEXT_AREA) return LNV_UI_EDIT_TEXT;
+    for (; cls->id >= LNV_UI_CUSTOM_ID_FIRST; cls = lnv_ui_extended_(ui, cls)) { /* its base, extended or not */
+        if ((cls->own_cb & LNV_UI_CB_(event)) != 0u) return LNV_UI_EDIT_ASK;
+    }
+    return LNV_UI_EDIT_COMMAND;
 }
 
-/* Gives `role` to the text control as the key it stands for. False when the control has no use for it.
- * The key goes to the control alone: through the event queue a command shortcut could run as well. */
-static bool lnv_wmb_text_edit_(LnvUi *ui, LnvNode node, uint32_t role)
+/* Whom to ask before the item's command (RFC-0028 §2.3, RFC-0043 §10.3). */
+static uint32_t lnv_wmb_edit_target_(const LnvUi *ui, LnvNode node, uint32_t role)
+{
+    return lnv_wmb_edit_role_key_(role) != LNV_KEY_UNKNOWN ? lnv_ui_edit_target_for_app_(ui, node) : LNV_UI_EDIT_COMMAND;
+}
+
+/* Gives `role` to a text control or a widget of the application as the key it stands for. False when it has no use for it.
+ * The key goes to the widget alone: through the event queue a command shortcut could run as well. */
+static bool lnv_wmb_edit_(LnvUi *ui, LnvNode node, uint32_t role)
 {
     LnvEvent in;
     LnvUiEvent ev;
-    if (!lnv_wmb_text_takes_role_(ui, node, role) || !lnv_uiev_node_is_focusable_ext_(ui, node)) return false;
+    if (lnv_wmb_edit_target_(ui, node, role) == LNV_UI_EDIT_COMMAND || !lnv_uiev_node_is_focusable_ext_(ui, node)) return false;
     memset(&in, 0, sizeof(in));
     in.type = LNV_EVENT_KEY_DOWN;
     in.timestamp_ns = ui->has_frame ? ui->frame.time_ns : 0;
@@ -355,7 +365,8 @@ static LnvResult lnv_wmb_sync_item_(LnvUi *ui, const LnvUiMenuBarState_ *st, Lnv
     LnvCommandInfo info = lnv_command_info_default();
     LnvCommand cmd = {0u};
     LnvNode scope = {0u};
-    bool in_scope = false, known = false, text;
+    bool in_scope = false, known = false, text, enabled;
+    uint32_t target;
     LnvResult r = LNV_OK;
 
     if (lnv_ui_get_node_(ui, st->scope) != NULL) scope = st->scope;
@@ -382,8 +393,11 @@ static LnvResult lnv_wmb_sync_item_(LnvUi *ui, const LnvUiMenuBarState_ *st, Lnv
     if (r == LNV_OK) r = lnv_node_set_bool(ui, it->item, LNV_PROP_CHECKABLE, in_scope && info.checkable);
     if (r == LNV_OK) r = lnv_node_set_bool(ui, it->item, LNV_PROP_CHECKED, in_scope && info.checkable && info.checked);
 
-    /* A text control takes the role whatever state the command is in, so the item must not follow the command. */
-    text = lnv_wmb_text_takes_role_(ui, st->scope, it->role);
+    /* A text control takes the role whatever state the command is in, so the item must not follow the command. Of a widget of the
+     * application nobody knows whether it has a use for it: a command that is there decides, and what is off stays off. */
+    target = lnv_wmb_edit_target_(ui, st->scope, it->role);
+    text = target == LNV_UI_EDIT_TEXT || (target == LNV_UI_EDIT_ASK && !in_scope);
+    enabled = text || (in_scope && info.enabled);
     if (r == LNV_OK && in_scope && !text) {
         LnvValue v;
         memset(&v, 0, sizeof(v));
@@ -404,7 +418,7 @@ static LnvResult lnv_wmb_sync_item_(LnvUi *ui, const LnvUiMenuBarState_ *st, Lnv
             r = lnv_node_set_string(ui, it->item, LNV_PROP_SHORTCUT_TEXT, keys);
         }
     }
-    if (r == LNV_OK) r = lnv_node_set_bool(ui, it->item, LNV_PROP_ENABLED, text || (in_scope && info.enabled));
+    if (r == LNV_OK) r = lnv_node_set_bool(ui, it->item, LNV_PROP_ENABLED, enabled);
     return r;
 }
 
@@ -672,17 +686,17 @@ static void lnv_wmb_item_click_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     role = st->drop_items[i].role;
     memcpy(name, st->drop_items[i].command_name, sizeof(name));
     if (lnv_ui_get_node_(ui, st->scope) != NULL) scope = st->scope;
-    if (lnv_wmb_text_edit_(ui, scope, role) || name[0] == '\0') return;
+    if (lnv_wmb_edit_(ui, scope, role) || name[0] == '\0') return;
     if (lnv_ui_get_node_(ui, scope) == NULL) scope.id = 0u;
     if (lnv_ui_find_command(ui, name, scope, &cmd) == LNV_OK && lnv_ui_command_is_enabled(ui, cmd)) {
         (void)lnv_ui_command_execute(ui, cmd);
     }
 }
 
-/* The same choice for an edit role of the native menu of macOS: the text control first, else the command, once. */
+/* The same choice for an edit role of the native menu of macOS: the widget first, else the command, once. */
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command)
 {
-    if (lnv_wmb_text_edit_(ui, ui->focused_node, role)) return;
+    if (lnv_wmb_edit_(ui, ui->focused_node, role)) return;
     if (lnv_ui_command_is_enabled(ui, command)) (void)lnv_ui_command_execute(ui, command);
 }
 

@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 Depends ONLY on Core (04-modules); does NOT depend on GPU, Platform, UI, or Media.
 @stability stable (basic playback, clock, bus, EQ, limiter & FFT tap; lnv_audio_stream_follow and the Stretch,
-           Waveform & BPM section below are @stability experimental)
+           Waveform section below are @stability experimental)
 
 ### Limits, Handle Tags & Objects (RFC-0012 §1, §3.1)
 
@@ -1021,7 +1021,7 @@ Pull recent audio from `tap` and compute FFT magnitude spectrum in dBFS (RFC-001
 @thread owner-thread
 @stability stable
 
-### Experimental DSP & Offline Analysis: Stretch, Waveform Pyramid & BPM (@stability experimental)
+### Experimental DSP & Offline Analysis: Stretch & Waveform Pyramid (@stability experimental)
 
 ```c
 #define LNV_AUDIO_DSP_STRETCH 3u /* Signalsmith Stretch: tempo 0.5..2.0x, pitch -12..+12 st (@stability experimental) */
@@ -1087,16 +1087,6 @@ typedef struct LnvAudioWaveformDesc {
 ```c
 LNV_INLINE LnvAudioWaveformDesc lnv_audio_waveform_desc_default(void)
 ;
-```
-
-#### `LnvAudioBpmResult`
-
-```c
-typedef struct LnvAudioBpmResult {
-    float bpm;        /* detected tempo (e.g. 60.0..200.0); 0 if undetermined */
-    float phase_sec;  /* estimated first beat offset in seconds */
-    float confidence; /* [0.0, 1.0] */
-} LnvAudioBpmResult;
 ```
 
 #### `lnv_audio_waveform_builder_create`
@@ -1184,18 +1174,5 @@ LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint
 Query peak buckets for `level` in `wf` (returns 0 and sets `*out_peaks = NULL` if out of range; RFC-0012 §5.5).
 @return Bucket count for `level`.
 @ownership Borrowed read-only pointer valid until lnv_audio_waveform_destroy(wf).
-@thread any-thread
-@stability experimental
-
-#### `lnv_audio_bpm_detect`
-
-```c
-LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved_pcm, uint32_t frame_count,
-                                       uint32_t sample_rate, uint32_t channels, LnvAudioBpmResult *out_result);
-```
-
-Detect tempo (BPM), phase, and confidence from interleaved F32 PCM (RFC-0012 §5.5).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
-@ownership Borrows `interleaved_pcm`; writes into caller-owned `*out_result`.
 @thread any-thread
 @stability experimental

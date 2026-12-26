@@ -255,7 +255,6 @@ static void test_custom_errors_have_text(void)
 {
     static const char *const holes[] = {"a", "b", NULL, "d"};
     static const char *const other[] = {"left", "right"};
-    static const LnvStyleRule rule = {NULL, NULL, 0u, NULL, 0u};
     CuUi_ f;
     LnvPropertyDesc p[2];
     LnvEventDesc e[2];
@@ -316,11 +315,8 @@ static void test_custom_errors_have_text(void)
     d.flags = 0x82u;
     CU_REFUSED(&f, &d, LNV_ERR_INVALID_ARGUMENT, "'HexView'", "flags", "0x82");
     FRESH();
-    d.default_rules = &rule;
-    d.default_rule_count = 1u;
-    CU_REFUSED(&f, &d, LNV_ERR_NOT_IMPLEMENTED, "'HexView'", "default_rules");
-    d.default_rules = NULL;
-    CU_REFUSED(&f, &d, LNV_ERR_NOT_IMPLEMENTED, "'HexView'", "default_rules");
+    d.default_rule_count = 1u; /* more of them: ui.rules.refused */
+    CU_REFUSED(&f, &d, LNV_ERR_INVALID_ARGUMENT, "'HexView'", "default_rules is NULL");
     FRESH();
     d.properties = NULL;
     CU_REFUSED(&f, &d, LNV_ERR_INVALID_ARGUMENT, "'HexView'", "properties is NULL");

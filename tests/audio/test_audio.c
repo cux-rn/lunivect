@@ -227,7 +227,6 @@ static void test_core_lifecycle_and_modes(void)
         uint32_t written_bins = 0u;
         LnvAudioWaveformBuilder *wb = NULL;
         LnvAudioWaveform *wf = NULL;
-        LnvAudioBpmResult bpm;
 
         dd.kind = LNV_AUDIO_DSP_EQ;
         dd.bus = lnv_audio_output_master_bus(out);
@@ -247,8 +246,6 @@ static void test_core_lifecycle_and_modes(void)
         LNV_CHECK_EQ_INT(lnv_audio_waveform_level_count(wf), 1u);
         lnv_audio_waveform_destroy(wf);
         lnv_audio_waveform_builder_destroy(wb);
-
-        LNV_CHECK_EQ_INT(lnv_audio_bpm_detect(ctx, mixed, 256u, 48000u, 2u, &bpm), LNV_OK);
     }
 
     lnv_audio_stream_destroy(out, s1);

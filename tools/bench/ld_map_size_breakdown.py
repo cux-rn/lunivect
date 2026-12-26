@@ -53,7 +53,6 @@ MODULE_ORDER = [
     "Lunivect::Animation",
     "Lunivect::App",
     "Lunivect::Platform",
-    "Lunivect::Ext",
     "Lunivect::Core",
     "Merged Strings / Constants Pool",
     "Unwind / Exception Tables",
@@ -191,8 +190,6 @@ def classify_object(in_sec: str, obj_path: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::App", None
     if "src/platform/" in low or "lunivect_platform" in arch_l:
         return "Lunivect::Platform", None
-    if "src/ext/" in low or "lunivect_ext" in arch_l:
-        return "Lunivect::Ext", None
     if "src/core/" in low or "lunivect_core" in arch_l:
         return "Lunivect::Core", None
 

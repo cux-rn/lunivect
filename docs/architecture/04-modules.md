@@ -69,7 +69,7 @@ graph BT
 | Render3D | `Lunivect::Render3D` | 网格、材质、相机、光照、阴影、PBR、实例化、后处理 | 编辑器 | cgltf（导入器在工具或扩展中） |
 | Scene3D | `Lunivect::Scene3D` | 场景树、变换层级、骨骼动画、glTF 场景实例化 | 物理 | — |
 | Inspect | `Lunivect::Inspect` | 控件树导出、布局边界、截图、合法交互注入、溢出检测、性能计数器；可选本地 IPC | 远程网络访问 | 无 |
-| Extensions | `Lunivect::Ext::<Name>` | HexView、CodeEditor、TerminalView、DisassemblyView、MemoryView、GraphView、NodeEditor、Timeline、WaveformView、SpectrumView、VideoView、Viewport3D、Lua 绑定等 | — | 按扩展 |
+| Extensions | `Lunivect::Ext::<Name>` | `ModelImport`（glTF、OBJ）；1.0 之后按需要再加。十六进制、代码编辑、终端、时间轴这类专业控件由软件用 `RFC-0043` 自己写 | — | 按扩展 |
 
 工具（不进入运行时）：`lunivect`（CLI）、`layoutc`、`shaderc`、Studio、`lnvl-ls`（语言服务器）、`amalgamate`。
 

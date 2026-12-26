@@ -1304,6 +1304,182 @@ static void test_mb_edit_roles(void)
     mb_fini_(&e);
 }
 
+/* ==== Widgets of the application (RFC-0043 §10.3) ============================================ */
+
+static struct {
+    uint32_t keys, other;       /* key presses, and those that are not a key of the edit menu */
+    LnvKey key;
+    bool takes, ends;           /* has a use for it; destroys itself */
+} g_mb_own;
+
+static bool mb_own_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    if (ev->type != LNV_UI_EVENT_KEY_DOWN) return false;
+    if (ev->input->u.key.key != (LnvKey)'c' && ev->input->u.key.key != (LnvKey)'a') return false;
+    if (ev->input->u.key.mods != LNV_MOD_PRIMARY || ev->phase != LNV_PHASE_TARGET || ev->target.id != self->node.id ||
+        ev->current.id != self->node.id) {
+        g_mb_own.other++;
+    }
+    g_mb_own.keys++;
+    g_mb_own.key = ev->input->u.key.key;
+    if (g_mb_own.ends) lnv_node_destroy(self->ui, self->node);
+    return g_mb_own.takes;
+}
+static bool mb_own_deaf_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(ev);
+    return false;
+}
+
+/* A focusable node of a new class of the application. */
+static LnvNode mb_own_(MbEnv_ *e, const char *name, const char *base, uint32_t flags,
+                       bool (*event)(const LnvWidgetSelf *, LnvUiEvent *))
+{
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassId id = 0u;
+    LnvNode n = {0u};
+    cb.event = event;
+    d.name = name;
+    if (base != NULL) d.base = base;
+    d.flags = flags;
+    d.focusable = true;
+    if (event != NULL) d.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(e->ui, &d, &id));
+    LNV_CHECK_OK(lnv_node_create(e->ui, id, &n));
+    LNV_CHECK_OK(lnv_node_set_length(e->ui, n, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_append(e->ui, e->col, n));
+    mb_pump_(e);
+    return n;
+}
+/* Chooses item `i` of the Edit menu while `n` has the focus. */
+static void mb_own_choose_(MbEnv_ *e, LnvNode n, uint32_t i)
+{
+    g_mb_own.keys = 0u;
+    e->copy.n = 0u;
+    mb_set_focus_(e, n);
+    mb_click_button_(e, 1u);
+    mb_click_node_(e, mb_item_(e, i));
+    mb_pump_(e);
+    if (mb_popups_(e) > 0u) mb_key_(e, LNV_KEY_ESCAPE, 0u); /* it was grey */
+    LNV_CHECK_EQ_U64(g_mb_own.other, 0u);
+}
+static bool mb_own_grey_(MbEnv_ *e, LnvNode n, uint32_t i)
+{
+    bool grey;
+    mb_set_focus_(e, n);
+    mb_click_button_(e, 1u);
+    grey = mb_item_has_(e, i, LNV_SEM_STATE_DISABLED);
+    mb_key_(e, LNV_KEY_ESCAPE, 0u);
+    return grey;
+}
+
+static void test_mb_own_widgets(void)
+{
+    MbEnv_ e;
+    LnvNode own, child, mark, deaf;
+    LnvCommand here;
+    int i;
+    memset(&g_mb_own, 0, sizeof(g_mb_own));
+    mb_init_(&e, 0.0f);
+    mb_std_model_(&e);
+    own = mb_own_(&e, "MbOwn", NULL, 0u, mb_own_event_);
+    child = mb_own_(&e, "MbChild", "MbOwn", 0u, NULL);
+    mark = mb_own_(&e, "MbMark", "Button", LNV_WIDGET_CLASS_EXTENDS_BASE, NULL);
+    deaf = mb_own_(&e, "MbDeaf", NULL, 0u, mb_own_deaf_);
+
+    /* It is asked first, and the command runs if it has no use for it: once, and also for a class that is made from it. */
+    for (i = 0; i < 2; ++i) {
+        const LnvNode n = i == 0 ? own : child;
+        g_mb_own.takes = true;
+        mb_own_choose_(&e, n, 1u);
+        LNV_CHECK(g_mb_own.keys == 1u && g_mb_own.key == (LnvKey)'c' && e.copy.n == 0u);
+        LNV_CHECK_EQ_U64(mb_focus_(&e), n.id);
+        g_mb_own.takes = false;
+        mb_own_choose_(&e, n, 1u);
+        LNV_CHECK(g_mb_own.keys == 1u && e.copy.n == 1u);
+        /* Without a command it is its alone. */
+        LNV_CHECK(!mb_own_grey_(&e, n, 2u));
+        mb_own_choose_(&e, n, 2u);
+        LNV_CHECK(g_mb_own.keys == 1u && g_mb_own.key == (LnvKey)'a' && e.copy.n == 0u);
+    }
+    /* What is not in the edit menu is not for it. */
+    LNV_CHECK(mb_own_grey_(&e, own, 0u));
+    /* Of one that has no `event` of its own nothing changes: only the command. */
+    LNV_CHECK(!mb_own_grey_(&e, mark, 1u) && mb_own_grey_(&e, mark, 2u));
+    mb_own_choose_(&e, mark, 1u);
+    LNV_CHECK(g_mb_own.keys == 0u && e.copy.n == 1u);
+    /* Whether one has a use for it cannot be known before it is asked. */
+    LNV_CHECK(!mb_own_grey_(&e, deaf, 2u));
+
+    /* The application has said that it cannot be done now: grey, and nobody is asked. */
+    g_mb_own.takes = true;
+    lnv_ui_command_set_enabled(e.ui, e.c_copy, false);
+    LNV_CHECK(mb_own_grey_(&e, own, 1u));
+    mb_own_choose_(&e, own, 1u);
+    LNV_CHECK(g_mb_own.keys == 0u && e.copy.n == 0u);
+    /* It follows the command while the menu is open. */
+    mb_set_focus_(&e, own);
+    mb_click_button_(&e, 1u);
+    lnv_ui_command_set_enabled(e.ui, e.c_copy, true);
+    mb_pump_(&e);
+    LNV_CHECK(!mb_item_has_(&e, 1u, LNV_SEM_STATE_DISABLED));
+    lnv_ui_command_set_enabled(e.ui, e.c_copy, false);
+    mb_pump_(&e);
+    LNV_CHECK(mb_item_has_(&e, 1u, LNV_SEM_STATE_DISABLED));
+    mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+    /* The way around it: a command of the same name on the widget. */
+    here = mb_command_(&e, "edit.copy", "Copy", &e.copy, own);
+    LNV_CHECK(!mb_own_grey_(&e, own, 1u) && mb_own_grey_(&e, child, 1u));
+    mb_own_choose_(&e, own, 1u);
+    LNV_CHECK(g_mb_own.keys == 1u && e.copy.n == 0u);
+    g_mb_own.takes = false;
+    mb_own_choose_(&e, own, 1u);
+    LNV_CHECK(g_mb_own.keys == 1u && e.copy.n == 1u);
+    lnv_ui_command_destroy(e.ui, here);
+    /* No command of that name anywhere, and then not even a use for it. */
+    lnv_ui_command_destroy(e.ui, e.c_copy);
+    e.c_copy.id = 0u;
+    mb_pump_(&e);
+    LNV_CHECK(!mb_own_grey_(&e, own, 1u) && mb_own_grey_(&e, mark, 1u));
+    mb_own_choose_(&e, own, 1u);
+    LNV_CHECK(g_mb_own.keys == 1u && e.copy.n == 0u);
+    /* Not if it has been disabled while the menu was open. */
+    mb_set_focus_(&e, own);
+    g_mb_own.keys = 0u;
+    mb_click_button_(&e, 1u);
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, own, LNV_PROP_ENABLED, false));
+    mb_click_node_(&e, mb_item_(&e, 1u));
+    mb_pump_(&e);
+    LNV_CHECK_EQ_U64(g_mb_own.keys, 0u);
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, own, LNV_PROP_ENABLED, true));
+    mb_pump_(&e);
+    /* It can be gone afterwards. */
+    g_mb_own.ends = true;
+    mb_own_choose_(&e, own, 1u);
+    LNV_CHECK(g_mb_own.keys == 1u && lnv_node_widget(e.ui, own) == 0u);
+    mb_fini_(&e);
+}
+
+/* The way from the native menu of macOS: the widget, else the command, once. */
+static void test_mb_own_widgets_native(void)
+{
+    MbEnv_ e;
+    LnvNode own;
+    memset(&g_mb_own, 0, sizeof(g_mb_own));
+    mb_init_(&e, 0.0f);
+    own = mb_own_(&e, "MbOwn", NULL, 0u, mb_own_event_);
+    mb_set_focus_(&e, own);
+    g_mb_own.takes = true;
+    lnv_w_menu_bar_edit_role_(e.ui, LNV_APP_MENU_ROLE_COPY, e.c_copy);
+    LNV_CHECK(g_mb_own.keys == 1u && e.copy.n == 0u && g_mb_own.other == 0u);
+    g_mb_own.takes = false;
+    lnv_w_menu_bar_edit_role_(e.ui, LNV_APP_MENU_ROLE_COPY, e.c_copy);
+    LNV_CHECK(g_mb_own.keys == 2u && e.copy.n == 1u && g_mb_own.other == 0u);
+    mb_fini_(&e);
+}
+
 /* ==== Narrow and low windows ================================================================= */
 
 static void test_mb_overflow(void)
@@ -1804,6 +1980,8 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.separators_and_platforms", test_mb_separators_and_platforms},
     {"ui.workbench.menubar.role_labels", test_mb_role_labels},
     {"ui.workbench.menubar.edit_roles", test_mb_edit_roles},
+    {"ui.workbench.menubar.own_widgets", test_mb_own_widgets},
+    {"ui.workbench.menubar.own_widgets_native", test_mb_own_widgets_native},
     {"ui.workbench.menubar.overflow", test_mb_overflow},
     {"ui.workbench.menubar.long_dropdown", test_mb_long_dropdown},
     {"ui.workbench.menubar.model_switch", test_mb_model_switch},

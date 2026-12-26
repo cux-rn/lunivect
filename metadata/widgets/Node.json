@@ -37,7 +37,8 @@
     { "name": "toolTip", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Tooltip text shown on hover when non-empty." },
     { "name": "windowChrome", "type": "Enum", "default": "none", "values": ["none", "caption", "minimize", "maximize", "close"], "affects": ["render"], "bindable": true, "doc": "Custom title-bar hit-test role (RFC-0011 §15.2)." },
     { "name": "accessibleName", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Explicit accessible name overriding the widget's nameFrom property." },
-    { "name": "accessibleDescription", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Accessible description for assistive technologies." }
+    { "name": "accessibleDescription", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Accessible description for assistive technologies." },
+    { "name": "accessibleHidden", "type": "Enum", "default": "none", "values": ["none", "self", "subtree"], "affects": ["semantics"], "bindable": true, "doc": "What a screen reader does not find: self = this node, and what is in it counts as part of what is around it; subtree = this node and everything in it. The node that has the keyboard focus is found all the same. Has nothing to do with Tab or with what is drawn (RFC-0043 §8.2)." }
   ],
   "states": ["hover", "pressed", "focused", "focusVisible", "disabled", "dropTarget", "dragged"]
 }

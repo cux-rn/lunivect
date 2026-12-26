@@ -155,7 +155,7 @@ typedef struct LnvAmbCtx_ {
     const LnvAllocator *alloc;
     const LnvUi *ui;
     LnvNode scope;      /* the focused node of `ui` */
-    bool text_focus;    /* it is a text control */
+    uint32_t edit;      /* LNV_UI_EDIT_* of it */
     LnvAmbBuildNode_ nodes[LNV_APP_MENU_MAX_ITEMS];
     uint32_t node_count;
     char *str_buf;
@@ -354,7 +354,8 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
         enabled = lnv_amb_is_os_action_role_(role) || role == LNV_APP_MENU_ROLE_QUIT ||
                   role == LNV_APP_MENU_ROLE_CLOSE_WINDOW;
     }
-    if (c->text_focus && lnv_amb_is_edit_role_(role)) enabled = true;
+    /* As in the MenuBar: of a widget of the application only a command that is there says whether it has a use for it. */
+    if ((c->edit == LNV_UI_EDIT_TEXT || (c->edit == LNV_UI_EDIT_ASK && !in_scope)) && lnv_amb_is_edit_role_(role)) enabled = true;
     if (raw_lbl == NULL || raw_lbl[0] == '\0') raw_lbl = lnv_amb_role_default_label_(role);
     if (raw_lbl == NULL || raw_lbl[0] == '\0') raw_lbl = cmd_name;
     if (raw_lbl == NULL || raw_lbl[0] == '\0') return LNV_OK; /* skip empty anonymous item */
@@ -676,10 +677,8 @@ LnvResult lnv_app_menu_translate_model_(const LnvAllocator *alloc,
     ctx->alloc = alloc;
     ctx->ui = ui;
     if (ui != NULL) {
-        LnvWidgetClassId focused;
         ctx->scope = lnv_ui_focused(ui);
-        focused = lnv_node_widget(ui, ctx->scope);
-        ctx->text_focus = focused == LNV_WIDGET_TEXT_FIELD || focused == LNV_WIDGET_TEXT_AREA;
+        ctx->edit = lnv_ui_edit_target_for_app_(ui, ctx->scope);
     }
     ctx->next_item_id = 1u;
 

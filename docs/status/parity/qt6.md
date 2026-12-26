@@ -67,7 +67,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `QGuiApplication` / `QScreen` / `QWindow` | 应用循环、多屏信息、混合 DPI 与多窗口 | implemented | `LnvApp`, `LnvPlatform`, `LnvDisplayInfoEx`, `LnvPlatformWindow` | 含浮窗与多视口路由 |
 | `QPlatformIntegration`（移动端） | Android `GameActivity` 与 iOS `UIKit` 平台后端 | planned | `T7-AND-01`, `T7-IOS-01` | Android 骨架/IME/字体已合入主线，其余审定与 iOS 开发中 |
-| `QClipboard` / `QMimeData` / `QDrag` | 多格式剪贴板、图片剪贴板与拖到别的程序 | implemented | `lnv_platform_clipboard_set_data`, `lnv_platform_clipboard_set_image_rgba8`, `lnv_platform_clipboard_set_offer`, `lnv_platform_clipboard_read_async`, `LnvDragDesc` | 覆盖 Win32 / macOS / Linux；窗口内的控件级拖放（`QDrag`、`dropEvent`、QML `DropArea`）：`lnv_ui_start_drag`、`dropTypes`、`onDrop`，Windows 上也收别的程序拖来的；粘贴时才生成（`QMimeData::retrieveData`）和不等待地读目前在 Windows 上，其他系统当场生成；拖到别的窗口见 `T5-REF-01`（`RFC-0040`） |
+| `QClipboard` / `QMimeData` / `QDrag` | 多格式剪贴板、图片剪贴板与拖到别的程序 | implemented | `lnv_platform_clipboard_set_data`, `lnv_platform_clipboard_set_image_rgba8`, `lnv_platform_clipboard_set_offer`, `lnv_platform_clipboard_read_async`, `LnvDragDesc` | 覆盖 Win32 / macOS / Linux；窗口内的控件级拖放（`QDrag`、`dropEvent`、QML `DropArea`）：`lnv_ui_start_drag`、`dropTypes`、`onDrop`，Windows 上也收别的程序拖来的；粘贴时才生成（`QMimeData::retrieveData`）和不等待地读目前在 Windows 上，其他系统当场生成；控件拖到自己的别的窗口和别的程序（`QDrag::exec`）目前在 Windows 上，其他系统上留在窗口里，见 `T5-REF-01`（`RFC-0040`） |
 | `QInputMethod` | 跨窗 IME 组合、候选框定位与退格语义 | implemented | `LnvTextInputConfig`, `LnvTextEditingEventData`, `lnv_platform_window_set_text_input` | 含快速切窗 A→B→A 归属保护 |
 | `QAccessible` | 跨平台屏幕阅读器与语义树 | planned | `T7-A11Y-01` | Windows UIA 已落地（`lnv_a11y_win32_create`）；macOS/iOS/Android 待 `T7-A11Y-01` |
 | `QStyleHints` | 深浅色、高对比度、减少动画与强调色 | implemented | `LnvSystemPrefs`, `LNV_SYS_PREF_REDUCED_MOTION_KNOWN` | 缺少减少透明效果位（见 `T6-PAR-04` / `RFC-0029`） |
@@ -98,6 +98,7 @@
 | `QTextBrowser` | 只读富文本展示与链接点击 | implemented | `LNV_WIDGET_RICH_TEXT`, `lnv_rich_text_set_link_callback` | 链接暴露 `LNV_ROLE_LINK` 虚拟子项 |
 | `QListView` / `QTreeView` / `QTableView` | 虚拟化列表、十万节点树与百万行表格 | implemented | `LNV_WIDGET_LIST_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_TABLE_VIEW` | 支持异步排序与多选；列表、表格和树可以拖动、按 Alt+方向键换位置（`canReorder`，RFC-0040 §5），树里还能放进一项 |
 | `QAbstractScrollArea` | 自己画内容的滚动控件的基类 | implemented | `lnv_ui_register_widget_scroll_area`, `lnv_scroll_area_set_content`, `lnv_scroll_area_reveal`, `lnv_scroll_area_follow_pointer` | 位置是 `double`（Qt 的滚动条是 `int`，约 21 亿封顶）；带平滑滚动、触摸惯性和回弹、读屏（`T5-UI-11`，`RFC-0043`） |
+| `QWidget` 的派生类：`updateGeometry`、`QBasicTimer`、`QPalette`、`QFontMetrics`、`QAccessibleEvent` | 应用自己写的控件要用的东西：重新布局、定时器、主题颜色、字体、读屏通知 | implemented | `lnv_node_invalidate_layout`, `lnv_widget_set_timer`, `lnv_node_theme_token`, `lnv_node_text_style`, `lnv_node_semantics_changed`, `LNV_PROP_ACCESSIBLE_HIDDEN` | 类自己带的默认样式规则（`default_rules`）跟着主题、深浅色和高对比度变（`T5-UI-11`，`RFC-0043`） |
 | `QPropertyBrowser`（属性编辑面板） | 分类折叠属性表与内联编辑器 | implemented | `LNV_WIDGET_PROPERTY_GRID`, `LnvPropertySource` | 含悬停全文与描述区 |
 | `QScrollArea` / `QSplitter` / `QTabWidget` | 滚动容器、分隔视图与选项卡 | implemented | `LNV_WIDGET_SCROLL_VIEW`, `LNV_WIDGET_SPLIT_VIEW`, `LNV_WIDGET_TAB_VIEW` | 标签可以拖动、按 Alt+方向键换位置（`canReorder`，`QTabBar::movable`，RFC-0040 §5）；未保存标记/固定/MRU 见 `T5-WB-06` |
 | `QDockWidget` / 停靠布局系统 | 多面板停靠、拆分、浮动窗与布局 JSON 持久化 | implemented | `LNV_WIDGET_DOCK_SPACE`, `lnv_dock_space_float_panel`, `lnv_dock_space_save_layout` | 支持跨屏 DPI 与原子回滚 |
@@ -140,7 +141,7 @@
 | Qt HTTP Server | 嵌入式 HTTP 服务端 | n/a | — | 服务端组件，非客户端框架目标 |
 | Qt Image Formats | 扩展静态图格式（WebP/TIFF/BMP/ICO/TGA/HEIF/AVIF） | planned | `T6-PAR-06` | 1.0：WebP 解码；TIFF/BMP/ICO/TGA 可选；HEIF/AVIF 优先走系统解码器（WIC/ImageIO/Android），不内置大依赖 |
 | Qt Lottie Animation | Bodymovin/Lottie 矢量动画播放 | planned | `T6-PAR-09` | `RFC-0029` 已 Accepted（§9.4，1.0 之后，可选 `Ext::Lottie`，默认关） |
-| Qt Multimedia | 音视频播放、解码、混音、DSP、字幕与设备枚举 | implemented | `LnvAudioEngine`, `LnvAudioDsp`, `LnvMediaPlayer`, `LNV_WIDGET_VIDEO_VIEW` | 含 `EQ`/限幅器/波形/BPM；采集录屏归 `Ext::Capture` |
+| Qt Multimedia | 音视频播放、解码、混音、DSP、字幕与设备枚举 | implemented | `LnvAudioEngine`, `LnvAudioDsp`, `LnvMediaPlayer`, `LNV_WIDGET_VIDEO_VIEW` | 含 `EQ`/限幅器/波形；采集录屏归 `Ext::Capture` |
 | Qt Multimedia（摄像头采集/录制） | `QCamera` / `QMediaCaptureSession` 音视频录制与录屏 | planned | `T7-PAR-02` | 不进 1.0，有项目需要时再做；可选 `Ext::Capture`：摄像头/麦克风与录屏（WGC/ScreenCaptureKit/PipeWire portal）；需 RFC |
 | Qt Network Auth | OAuth2 鉴权客户端 | n/a | — | 应用层认证流程，不内置网络栈 |
 | Qt PDF | PDF 文档解析与页面渲染 | planned | `T5-PAR-09` | 不进 1.0，有项目需要时再做；可选 `Ext::PdfView`：先写 ADR 对比 PDFium（BSD-3，体积大）与系统渲染器（Windows.Data.Pdf/PDFKit/Android PdfRenderer），并说明 Linux 兜底 |
@@ -168,15 +169,15 @@
 
 ### A. 1.0 框架核心（仅放应用自己做不了的底层能力）
 
-1. `T5-PAR-01` / `T5-REF-01`：目录枚举与文件元信息（`Core`，`RFC-0039`，已实现）、文件操作（同上）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现；Windows 上的剪贴板和拖入已实现）。
+1. `T5-PAR-01` / `T5-REF-01`：目录枚举与文件元信息（`Core`，`RFC-0039`，已实现）、文件操作（同上）、文件监听（`Platform`，`RFC-0035`，已实现）、控件级拖放与延迟提供的剪贴板（`RFC-0040`，窗口内的拖放已实现；Windows 上的剪贴板、拖入和拖到别的窗口、别的程序已实现）。
 2. `T5-PAR-03`：公开 JSON 读写 API（`RFC-0039`，已实现）。
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
-4. `T5-REF-07`、`T5-PAR-10`（`RFC-0042`）：全局热键（Windows、X11、macOS 已实现，Wayland 未做）、托盘点击事件（等 SDL 3.6.0）、按语言排序（已实现）。
+4. `T5-REF-07`、`T5-PAR-10`（`RFC-0042`）：全局热键（Windows、X11、macOS 已实现；Wayland 不进 1.0）、托盘点击事件（不进 1.0）、按语言排序（已实现）。
 5. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（ICC、Display P3、HDR 输出，另写 RFC）。
 6. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
 7. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
 8. `T5-PAR-07`、`T5-PAR-08`：日期和时间、颜色与字体的选择（`RFC-0041`，自己的控件，已实现）。
-9. `T5-REF-12`–`T5-REF-14`：NFC/NFD 规范化开关、中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查、Apple Audio Workgroup。
+9. `T5-REF-12`、`T5-REF-13`：中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查。NFC/NFD 规范化和 Apple Audio Workgroup（`T5-REF-14`）不进 1.0。
 
 ### B. 1.0 可选 `Ext` 模块（默认关闭，关掉不进二进制）
 

@@ -11,8 +11,7 @@ set(LNV_AUDIO_SOURCES
     dsp/dsp_eq.c
     dsp/dsp_limiter.c
     analysis/analysis_fft.c
-    analysis/analysis_waveform.c
-    analysis/analysis_bpm.c)
+    analysis/analysis_waveform.c)
 list(TRANSFORM LNV_AUDIO_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_AUDIO_SOURCES ${LNV_AUDIO_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

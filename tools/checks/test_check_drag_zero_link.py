@@ -12,6 +12,7 @@ MSVC_DATE = " 0001:00006000       lnv_platform_date_style    0000000140007000 f 
 MSVC_COLOR = " 0001:00007000       lnv_wclr_set_host_         0000000140008000 f   lunivect_ui:widget_color_picker.c.obj\n"
 MSVC_FONT = " 0001:00008000       lnv_wfont_draw_row_        0000000140009000 f   lunivect_ui:widget_font_picker.c.obj\n"
 MSVC_AREA = " 0001:00009000       lnv_uiarea_place_          000000014000a000 f   lunivect_ui:widget_scroll_area.c.obj\n"
+MSVC_ASK = " 0001:0000a000       lnv_uicus_scale_           000000014000b000 f   lunivect_ui:ui_custom.c.obj\n"
 MSVC_DRAG = " 0001:00005000       lnv_uidrag_step_           0000000140006000 f   lunivect_ui:ui_drag.c.obj\n"
 GNU_GONE = (
     "Archive member included to satisfy reference by file (symbol)\n\n"
@@ -37,12 +38,12 @@ class TestCheckDragZeroLink(unittest.TestCase):
             self.assertEqual(len(guard.check(text, False)), 1)
             self.assertEqual(guard.check(text, True), [f"no name of {what} is in the map of a program that uses it"
                                                        for what in guard.PARTS if what != "drag and drop"])
-        self.assertEqual(guard.check(MSVC + MSVC_DRAG + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA, True), [])
+        self.assertEqual(guard.check(MSVC + MSVC_DRAG + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA + MSVC_ASK, True), [])
 
     def test_each_part_by_itself(self):
         self.assertEqual(guard.check(MSVC + MSVC_DATE, False),
                          ["choosing dates is linked into a program that does not use it: lnv_platform_date_style"])
-        self.assertEqual(guard.check(MSVC + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA, True),
+        self.assertEqual(guard.check(MSVC + MSVC_DATE + MSVC_COLOR + MSVC_FONT + MSVC_AREA + MSVC_ASK, True),
                          ["no name of drag and drop is in the map of a program that uses it"])
         for name in ("lnv_date_time_format", "lnv_uidate_copy_", "lnv_wcal_measure_", "lnv_wdtp_key_", "lnv_calendar_set_date"):
             self.assertEqual(len(guard.check(MSVC + MSVC_DATE.replace("lnv_platform_date_style", name), False)), 1, name)
@@ -63,18 +64,28 @@ class TestCheckDragZeroLink(unittest.TestCase):
                 [f"scrolling in widgets of an application is linked into a program that does not use it: {name}"]
             self.assertEqual(found, want)
 
+        for name in ("lnv_uicus_timer_", "lnv_uisem_notify_states_", "lnv_ui_get_clipboard_text", "lnv_node_semantics_changed", "lnv_widget_set_timer",
+                     "lnv_key_mods_normalize", "lnv_node_text_style", "lnv_uisem_notify_state_", "lnv_ui_check_not_asking_", "lnv_widget_request_timer"):
+            found = guard.check(MSVC + MSVC_ASK.replace("lnv_uicus_scale_", name), False)
+            want = [] if name in ("lnv_uisem_notify_state_", "lnv_ui_check_not_asking_", "lnv_widget_request_timer") else \
+                [f"what widgets of an application call is linked into a program that does not use it: {name}"]
+            self.assertEqual(found, want)
+
     def test_parts_of_the_platform(self):
         parts = {
             "the lazy clipboard": ("lnv_platform_clipboard_set_offer", "lnv_clip_offer_end_", "lnv_clip_read_done_", "lnv_win32_clip_offer_put_"),
             "receiving the drags of other programs": ("lnv_platform_set_drop_handler", "lnv_w32i_drop_"),
             "HTML and files for other programs": ("lnv_clip_html_find_", "lnv_clip_files_decode_"),
+            "giving a drag to the system": ("lnv_platform_start_drag", "lnv_w32d_outcome_", "lnv_app_drag_image_draw_"),
         }
         self.assertEqual(set(parts), set(guard.NOT_IN_UI))
         for what, names in parts.items():
             for name in names:
                 text = MSVC + f" 0001:00009000       {name} 000000014000a000 f   lunivect_platform:x.c.obj\n"
                 self.assertEqual(guard.check(text, False), [f"{what} is linked into a program that does not use it: {name}"])
-        for name in ("lnv_platform_clipboard_set_text", "lnv_win32_clip_read_", "lnv_clip_dib_prefix_"):   # every program can have these
+        for name in ("lnv_platform_clipboard_set_text", "lnv_win32_clip_read_", "lnv_clip_dib_prefix_",   # every program can have these
+                     "lnv_w32d_shell_unbind_", "$chain$4$lnv_w32d_shell_unbind_",
+                     "??_C@_0DJ@NCEHIBBO@lnv_platform_start_drag?3?5the?5ho@"):
             self.assertEqual(guard.check(MSVC + f" 0001:00009000       {name} 000000014000a000 f   lunivect_platform:x.c.obj\n", False), [])
 
     def test_reads_layouts(self):

@@ -99,10 +99,11 @@ static double lnv_uiarea_scale_(const LnvUi *ui, LnvNode node)
     return scale > 0.0f ? (double)scale : 1.0;
 }
 
-/* A step of a pixel is not a whole number of DIP, and far from 0 not even exact: without this the errors would add up. */
+/* A step of a pixel is not a whole number of DIP, and far from 0 not even exact: without this the errors would add up. A whole
+ * pixel has to be the same number as that of lnv_uiscroll_whole_, or a motion would be taken back in each frame. */
 static double lnv_uiarea_settle_(double to, double lo, double hi, double scale)
 {
-    const double whole = floor(to * scale + 0.5) / scale;
+    const double px = 1.0 / scale, whole = floor(to / px + 0.5) * px;
     if (fabs(whole - to) * scale < LNV_UIAREA_SNAP_) to = whole;
     if ((hi - to) * scale < LNV_UIAREA_SNAP_) return hi;
     return (to - lo) * scale < LNV_UIAREA_SNAP_ ? lo : to;
@@ -170,7 +171,7 @@ static void lnv_uiarea_rests_(LnvUi *ui, LnvNode node)
     st->moved = false;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(node)); /* others are in view now */
+        lnv_uisem_notify_structure_(ui, node); /* others are in view now */
     }
 }
 
@@ -446,16 +447,9 @@ static void lnv_uiarea_lay_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState
 static LnvResult lnv_uiarea_enter_(const LnvUi *ui, LnvNode node, const char *fn, bool in_arrange, LnvUiNode_ **out_n,
                                    LnvUiAreaState_ **out_st)
 {
-    LnvResult r = lnv_ui_enter_(ui, fn);
+    static const LnvNode none = {0u};
+    const LnvResult r = lnv_ui_check_not_asking_(ui, fn, in_arrange ? node : none);
     if (r != LNV_OK) return r;
-    if (ui->callback_depth >= LNV_UI_ASKING_) {
-        (void)lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: called in a callback that only reads", fn);
-        return LNV_ERR_PRECONDITION;
-    }
-    if (!(in_arrange && ui->layout_phase == 2u && ui->layout_active_node.id == node.id && !ui->in_draw && ui->read_only_depth == 0u)) {
-        r = lnv_ui_check_mutable_(ui, fn);
-        if (r != LNV_OK) return r;
-    }
     *out_n = lnv_ui_get_node_(ui, node);
     if (*out_n == NULL) return LNV_ERR_STALE_HANDLE;
     *out_st = lnv_uiarea_state_(ui, *out_n);

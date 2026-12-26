@@ -265,20 +265,17 @@ HEADER_MODULE_OVERRIDES = {
 }
 
 
-def header_module(name, modules=None):
-    """lunivect/<name>/... or lunivect/<name>.h -> module ('ext/x' -> 'ext_x' if declared, else 'ext')."""
+def header_module(name):
+    """lunivect/<name>/... or lunivect/<name>.h -> module ('ext/x' -> 'ext_x')."""
     base = name[:-2] if name.endswith(".h") else name
     if base in HEADER_MODULE_OVERRIDES:
         return HEADER_MODULE_OVERRIDES[base]
     if name.startswith("ext/"):
-        sub = "ext_" + name.split("/", 1)[1].split(".", 1)[0]
-        if modules is not None and sub not in modules and "ext" in modules:
-            return "ext"
-        return sub
+        return "ext_" + name.split("/", 1)[1].split(".", 1)[0]
     return name.split("_", 1)[0]
 
 
-def owner_of(rel_parts, modules=None):
+def owner_of(rel_parts):
     """(module, subdir) for files whose module is defined by location, else (None, None)."""
     if len(rel_parts) >= 4 and rel_parts[0] == "src" and rel_parts[1] == "ext":
         return f"ext_{rel_parts[2]}", (rel_parts[3] if len(rel_parts) >= 5 else None)
@@ -286,10 +283,7 @@ def owner_of(rel_parts, modules=None):
         return rel_parts[1], (rel_parts[2] if len(rel_parts) >= 4 else None)
     if len(rel_parts) >= 4 and rel_parts[0] == "include" and rel_parts[1] == "lunivect" and rel_parts[2] == "ext":
         name = rel_parts[3][:-2] if rel_parts[3].endswith(".h") else rel_parts[3]
-        sub = f"ext_{name}"
-        if modules is not None and sub not in modules and "ext" in modules:
-            return "ext", None
-        return sub, None
+        return f"ext_{name}", None
     if len(rel_parts) >= 3 and rel_parts[0] == "include" and rel_parts[1] == "lunivect":
         name = rel_parts[2]
         if len(rel_parts) == 3:
@@ -938,7 +932,7 @@ def run_checks(root, allow_missing_configs=False):
                     if matches and not all(TODO_OK.match(line, m.start()) for m in matches):
                         errors.append(f"{rel(path)}:{lineno}: TODO/FIXME without task id, use TODO(T<phase>-<AREA>-<n>)")
 
-        owner, subdir = owner_of(parts, modules)
+        owner, subdir = owner_of(parts)
         bridge_name = None
         if len(parts) == 3 and parts[0] == "include" and parts[1] == "lunivect":
             stem = parts[2][:-2] if parts[2].endswith(".h") else parts[2]
@@ -1006,7 +1000,7 @@ def run_checks(root, allow_missing_configs=False):
                                 errors.append(f"{rel(path)}:{lineno}: module {where} must not use bridge {raw_inc} "
                                               f"(requires {', '.join(missing)})")
                             continue
-                        dep = header_module(raw_inc, modules)
+                        dep = header_module(raw_inc)
                         if dep in SHARED_HEADERS:
                             continue
                         if dep not in modules:
