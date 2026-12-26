@@ -3524,8 +3524,9 @@ static size_t lnv_wta_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
 static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)n->widget_state;
+    LnvUiTextAreaState_ *st = n != NULL ? (LnvUiTextAreaState_ *)n->widget_state : NULL;
     LnvWidgetSelf self;
+    if (st == NULL) return false;
     if (st->preedit.len > 0u) {
         lnv_te_preedit_clear_(&st->preedit);
         st->doc_ver++;
