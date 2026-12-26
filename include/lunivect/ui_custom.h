@@ -49,7 +49,7 @@ typedef struct LnvScrollContent {
     LnvRect area;                     /* local to the node: the part of it that scrolls, with room for the bars. What is
                                        * beside it, such as headers and row numbers, stays where it is */
     double x, y;                      /* where the content begins; usually 0 */
-    double width, height;             /* >= 0. Exact to a pixel up to 1e13 */
+    double width, height;             /* >= 0. Exact to a pixel up to 1e13; no number of the content is beyond 1e30 */
 } LnvScrollContent;
 
 /** @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
@@ -95,7 +95,8 @@ LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
  * the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
  * stays, so the second answer is final.
  * @param out_view  receives LnvScrollState.view; may be NULL.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, a negative size, unknown flags),
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite or beyond 1e30, a negative size,
+ *         unknown flags),
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
  *         then, and nothing has changed.
  * @ownership Copies `content`.

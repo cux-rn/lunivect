@@ -798,6 +798,32 @@ static void test_area_far(void)
 
 static uint32_t ar_px_[4][AR_PX][AR_PX];
 
+/* Larger than this is refused (1e30): the steps of a double are so large there that a motion would not always get to its end. */
+static void test_area_largest(void)
+{
+    static const float scales[] = {1.0f, 1.25f, 1.5f};
+    static const double begins[] = {-1e30, 0.0, 1e30};
+    int i, k;
+    for (i = 0; i < 9; ++i) {
+        static ArRig_ g;
+        const double y = begins[i / 3];
+        LnvScrollState st;
+        LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+        g.scale = scales[i % 3];
+        ar_area_(&g, g.area, 200.0f, 200.0f, 0.0, 1e30);
+        g.says.c.y = y;
+        ar_again_(&g);
+        for (k = 0; k < 4; ++k) {
+            const double to = k == 0 ? y + 1e30 / 3.0 : (k == 1 ? y + 5e29 : (k == 2 ? (double)INFINITY : y));
+            LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, to, true));
+            LNV_CHECK(ar_settle_(&g) < 1000);
+            st = ar_state_(&g);
+            LNV_CHECK(isfinite(st.y) && fabs(st.pos_y - fmin(to, st.max_y)) <= 1e15);
+        }
+        ar_close_(&g);
+    }
+}
+
 static bool ar_gpu_open_(ArGpu_ *d, LnvContext *ctx)
 {
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
@@ -2705,8 +2731,8 @@ static void test_area_arguments(void)
         case 7: c.area.y = -INFINITY; break;
         case 8: c.area.w = -1.0f; break;
         case 9: c.area.h = NAN; break;
-        case 10: c.x = c.width = DBL_MAX; break;
-        case 11: c.y = c.height = DBL_MAX; break;
+        case 10: c.x = -1.01e30; break;
+        case 11: c.height = 1.01e30; break;
         case 12: c.size = 0u; break;
         case 13: c.size = (uint32_t)sizeof(c) - 1u; break;
         case 14: c.area.h = -1.0f; break;
@@ -2954,6 +2980,7 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.bar_like_a_list", test_area_bar_like_a_list},
     {"ui.area.finger_like_a_list", test_area_finger_like_a_list},
     {"ui.area.far", test_area_far},
+    {"ui.area.largest", test_area_largest},
     {"ui.area.far_is_drawn", test_area_far_is_drawn},
     {"ui.area.origin", test_area_origin},
     {"ui.area.sticks_to_the_end", test_area_sticks_to_the_end},

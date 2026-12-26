@@ -18,6 +18,7 @@
 
 #define LNV_UIAREA_END_ 0.5            /* DIP: so close to the end is at the end */
 #define LNV_UIAREA_SNAP_ 0.01          /* pixels: so close to a whole one, or to an end, is there */
+#define LNV_UIAREA_MOST_ 1e30          /* DIP: beyond it a motion can be too small to ever arrive, and sums are not finite */
 /* How fast the content goes after a pointer beside the view, DIP per second. */
 #define LNV_UIAREA_FOLLOW_MIN_ 60.0
 #define LNV_UIAREA_FOLLOW_MORE_ 24.0   /* for each DIP that it is away */
@@ -470,6 +471,11 @@ static bool lnv_uiarea_size_ok_(double v)
     return isfinite(v) && v >= 0.0;
 }
 
+static bool lnv_uiarea_extent_ok_(double from, double size)
+{
+    return fabs(from) <= LNV_UIAREA_MOST_ && size >= 0.0 && size <= LNV_UIAREA_MOST_; /* false for NaN, too */
+}
+
 LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view)
 {
     static const uint32_t stick[2] = {LNV_SCROLL_STICK_RIGHT, LNV_SCROLL_STICK_BOTTOM};
@@ -490,9 +496,9 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     }
     memcpy(&c, content, content->size < sizeof(c) ? content->size : sizeof(c));
     if (!isfinite(c.area.x) || !isfinite(c.area.y) || !lnv_uiarea_size_ok_((double)c.area.w) || !lnv_uiarea_size_ok_((double)c.area.h) ||
-        !isfinite(c.x) || !isfinite(c.y) || !lnv_uiarea_size_ok_(c.width) || !lnv_uiarea_size_ok_(c.height) ||
-        !isfinite(c.x + c.width) || !isfinite(c.y + c.height)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_set_content: a number is not finite, or a size is negative");
+        !lnv_uiarea_extent_ok_(c.x, c.width) || !lnv_uiarea_extent_ok_(c.y, c.height)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_set_content: a number is not finite, a size is negative, or "
+                            "the content is beyond 1e30");
     }
     if ((c.flags & ~(LNV_SCROLL_STICK_BOTTOM | LNV_SCROLL_STICK_RIGHT | LNV_SCROLL_WHEEL_SIDEWAYS)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_set_content: unknown bits in flags, which is 0x%x", (unsigned)c.flags);
