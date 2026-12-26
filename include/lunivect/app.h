@@ -150,7 +150,13 @@ LNV_API LnvResult lnv_app_run(LnvApp *app);
  * @thread app thread
  */
 LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
-/** Make lnv_app_run return after the current iteration. @thread any-thread @ownership Borrows `app`. @return None. */
+/**
+ * Make lnv_app_run return after the current iteration. On Windows a drag of a control that has left its window is cancelled for that,
+ * within about 15 ms; one that the application has begun itself with lnv_platform_start_drag is not (see lnv_platform_cancel_drag).
+ * @thread any-thread
+ * @ownership Borrows `app`.
+ * @return None.
+ */
 LNV_API void lnv_app_quit(LnvApp *app);
 /** Wake a sleeping lnv_app_run (e.g. after work on another thread changed what to draw). @thread any-thread @ownership Borrows `app`. @return None. */
 LNV_API void lnv_app_wake(LnvApp *app);
@@ -302,7 +308,13 @@ LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
  * @thread app thread
  */
 LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
-/** Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). @thread app thread @ownership Consumes `window`. @return None. */
+/**
+ * Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). While Windows runs a drag of a
+ * control (lnv_app_enable_drag_drop) that end comes when the user lets go; until then the window is hidden.
+ * @thread app thread
+ * @ownership Consumes `window`.
+ * @return None.
+ */
 LNV_API void lnv_window_destroy(LnvWindow *window);
 /** The id in LnvEvent::window_id. @thread app thread @ownership Borrows `window`. @return Window id, or 0 if `window == NULL`. */
 LNV_API uint32_t lnv_window_id(const LnvWindow *window);
@@ -492,8 +504,13 @@ typedef uint32_t LnvAppDragDropFlags;
  * functions are in ui_drag.h). Call it once, before or after creating windows; calling it again changes the flags.
  * Programs that never call it (or lnv_ui_enable_drag_drop) do not contain the code, and get LNV_EVENT_DROP_* as before.
  *
- * What there is now: dragging between the controls of a window, and on Windows also from other programs to the controls. A drag
- * cannot leave the window yet.
+ * What there is now: dragging between the controls of a window, and on Windows also between the windows of the application and from and
+ * to other programs. Elsewhere, and on Windows with a finger or a pen, a drag cannot leave its window yet.
+ *
+ * On Windows a drag that has left its window holds this thread until the button is released. Everything goes on inside of it, as when the
+ * user pulls at the border of a window: events that were waiting, updates and frames. A window that is destroyed meanwhile ends the drag that
+ * comes from it. LNV_EVENT_DRAG_OUT_COMPLETE only comes for drags of lnv_platform_start_drag that the application starts itself; such a
+ * drag has no LnvDragDesc.session that a control could understand, so with one no control takes it.
  *
  * On Windows LNV_EVENT_DROP_* do not come any more, and what no control takes is refused. With LNV_APP_DRAG_DROP_OLD_EVENTS files and
  * text that no control takes are accepted as a copy, and when they are dropped the events come in the usual order: _BEGIN,

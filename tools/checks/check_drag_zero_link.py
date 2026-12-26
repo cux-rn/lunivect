@@ -30,6 +30,8 @@ NOT_IN_UI = {
     "the lazy clipboard": r"lnv_platform_clipboard_(?:set_offer|flush|read_async|cancel_read)|lnv_clip_(?:offer|reads?)_\w+|lnv_win32_clip_offer_\w+",
     "receiving the drags of other programs": r"lnv_platform_set_drop_handler|lnv_w32i_\w+",
     "HTML and files for other programs": r"lnv_clip_(?:html|files)_\w+",
+    # Every platform ends a drag that still runs when it goes: that is what lnv_w32d_shell_unbind_ is for.
+    "giving a drag to the system": r"lnv_platform_start_drag|lnv_w32d_(?!shell_unbind_)\w+|lnv_app_drag_\w+",
 }
 # What the check of a date in a layout needs (lnvl_sema_values.c).
 IN_LAYOUTS = {"lnv_date_time_parse", "lnv_date_is_valid", "lnv_date_days_in_month"}
@@ -51,7 +53,8 @@ def check(text, expect_present, reads_layouts=False):
         return ["lnv_ui_create is not in the map: this is not the map of a program with a UI"]
     errors = []
     for what, pattern in (PARTS if expect_present else {**PARTS, **NOT_IN_UI}).items():
-        names = sorted(set(re.findall(rf"(?<![A-Za-z0-9_])_?({pattern})", part)))
+        # After an "@" it is the text of a string constant of MSVC (??_C@_0DJ@...@lnv_...), such as an error message.
+        names = sorted(set(re.findall(rf"(?<![A-Za-z0-9_@])_?({pattern})", part)))
         if reads_layouts:
             names = [n for n in names if n not in IN_LAYOUTS]
         if expect_present and not names:

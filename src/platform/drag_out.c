@@ -5,6 +5,7 @@
 #include "platform_internal.h"
 #include "../core/transfer_internal.h"
 #include "clip_formats.h"
+#include "clipboard_offer.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -66,7 +67,7 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: invalid allowed_actions 0x%x",
                                   fn, (unsigned)d->allowed_actions);
     }
-    if (d->text_utf8 == NULL && d->file_count == 0u && d->mime_count == 0u) {
+    if (d->text_utf8 == NULL && d->file_count == 0u && d->mime_count == 0u && d->offer == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: drag payload cannot be empty", fn);
     }
     if (d->file_count > 0u && d->file_paths_utf8 == NULL) {
@@ -268,8 +269,27 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
         memcpy(pl->preview_rgba8, d->preview_icon->rgba8, prev_bytes);
     }
 
+    pl->session = d->session;
+    if (d->offer != NULL) {
+        LnvResult r = LNV_OK;
+        pl->offer = lnv_clip_offer_copy_(p, d->offer, "drag", &r, fn);
+        if (pl->offer == NULL) {
+            lnv_drag_payload_free_(a, pl);
+            return r;
+        }
+        pl->end_offer = lnv_clip_offer_end_;
+    }
+
     *out_payload = pl;
     return LNV_OK;
+}
+
+/* The drag is over: nobody can ask any more. Calls the application. */
+static void lnv_platform_drag_let_go_(LnvPlatform *p, LnvDragPayload_ *pl)
+{
+    if (pl == NULL) return;
+    if (pl->offer != NULL) pl->end_offer(p, pl->offer);
+    lnv_drag_payload_free_(p->allocator, pl);
 }
 
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src)
@@ -306,29 +326,37 @@ void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src)
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted)
 {
+    LnvDragOutEventData end;
+    memset(&end, 0, sizeof(end));
+    end.drag_id = drag_id;
+    end.action = action;
+    end.result = result;
+    end.accepted = accepted;
+    end.remove_source = accepted && action == LNV_DRAG_ACTION_MOVE;
+    lnv_platform_drag_end_(p, &end);
+}
+
+void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end)
+{
+    LnvDragPayload_ *payload;
     LnvEvent ev;
-    if (p == NULL || drag_id == 0ull) return;
-    if (p->active_drag_id != drag_id || p->active_drag_complete_emitted) return;
+    if (p == NULL || end->drag_id == 0ull) return;
+    if (p->active_drag_id != end->drag_id || p->active_drag_complete_emitted) return;
     p->active_drag_complete_emitted = true;
     p->active_drag_cancel_emitted = false;
-    p->last_completed_drag_id = drag_id;
+    p->last_completed_drag_id = end->drag_id;
     p->active_drag_source_wid = 0u;
-    if (p->active_drag_payload != NULL) {
-        lnv_drag_payload_free_(p->allocator, p->active_drag_payload);
-        p->active_drag_payload = NULL;
-    }
+    payload = p->active_drag_payload;
+    p->active_drag_payload = NULL;
     p->active_drag_id = 0ull;
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
     ev.window_id = 0u; /* RFC-0026 §4.2 #4: never cleared when source window dies. */
     ev.timestamp_ns = lnv_time_now_ns();
-    ev.u.drag_out.drag_id = drag_id;
-    ev.u.drag_out.action = action;
-    ev.u.drag_out.result = result;
-    ev.u.drag_out.accepted = accepted;
-    ev.u.drag_out.remove_source = accepted && action == LNV_DRAG_ACTION_MOVE;
+    ev.u.drag_out = *end;
     (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
     lnv_platform_wake(p);
+    lnv_platform_drag_let_go_(p, payload);
 }
 
 bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev)
@@ -339,16 +367,16 @@ bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev)
         return false;
     }
     if (p->active_drag_id != 0ull && ev->u.drag_out.drag_id == p->active_drag_id) {
+        LnvDragPayload_ *payload = p->active_drag_payload;
+        if (p->kind != LNV_PLATFORM_BACKEND_HOST) return false;    /* only a host says that; here the system still has the content */
         if (p->active_drag_complete_emitted) return false;
         p->active_drag_complete_emitted = true;
         p->active_drag_cancel_emitted = false;
         p->last_completed_drag_id = ev->u.drag_out.drag_id;
         p->active_drag_source_wid = 0u;
-        if (p->active_drag_payload != NULL) {
-            lnv_drag_payload_free_(p->allocator, p->active_drag_payload);
-            p->active_drag_payload = NULL;
-        }
+        p->active_drag_payload = NULL;
         p->active_drag_id = 0ull;
+        lnv_platform_drag_let_go_(p, payload);
     }
     return true;
 }
@@ -371,10 +399,8 @@ void lnv_platform_drag_on_destroy_(LnvPlatform *p)
     if (p->be->cleanup_drag != NULL) {
         p->be->cleanup_drag(p, p->active_drag_id);
     }
-    if (p->active_drag_payload != NULL) {
-        lnv_drag_payload_free_(p->allocator, p->active_drag_payload);
-        p->active_drag_payload = NULL;
-    }
+    lnv_platform_drag_let_go_(p, p->active_drag_payload);
+    p->active_drag_payload = NULL;
     p->active_drag_id = 0ull;
     p->active_drag_source_wid = 0u;
     p->active_drag_complete_emitted = true;
@@ -386,8 +412,9 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     static const char fn[] = "lnv_platform_start_drag";
     LnvDragDesc d;
     LnvDragPayload_ *payload = NULL;
+    LnvResult (*start)(LnvPlatform *p, LnvPlatformWindow *src, uint64_t id, LnvDragPayload_ *pl, bool *out_is_sync);
     uint64_t drag_id;
-    bool is_sync = false;
+    bool is_sync = false, on_demand = false;
     LnvResult r;
     if (out_drag_id != NULL) *out_drag_id = 0ull;
     LNV_VERIFY_ARG(platform != NULL && source_window != NULL && desc != NULL);
@@ -402,7 +429,14 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     if (platform->in_drag_modal || platform->active_drag_id != 0ull) {
         return lnv_platform_fail_(platform, LNV_ERR_BUSY, "%s: another outgoing drag session is active", fn);
     }
-    if (platform->be->start_drag == NULL) {
+    start = platform->be->start_drag;
+#if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
+    if (platform->kind != LNV_PLATFORM_BACKEND_HOST) {      /* not in the table: only programs that drag something out contain it */
+        start = lnv_win32_start_drag_;
+        on_demand = true;
+    }
+#endif
+    if (start == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED,
                                   "%s: not supported by the %s backend", fn, platform->be->name);
     }
@@ -420,6 +454,12 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     if (LNV_DESC_HAS(desc, LnvDragDesc, preview_icon)) d.preview_icon = desc->preview_icon;
     if (LNV_DESC_HAS(desc, LnvDragDesc, preview_hotspot_x_dip)) d.preview_hotspot_x_dip = desc->preview_hotspot_x_dip;
     if (LNV_DESC_HAS(desc, LnvDragDesc, preview_hotspot_y_dip)) d.preview_hotspot_y_dip = desc->preview_hotspot_y_dip;
+    if (LNV_DESC_HAS(desc, LnvDragDesc, offer)) d.offer = desc->offer;
+    if (LNV_DESC_HAS(desc, LnvDragDesc, session)) d.session = desc->session;
+    if (!on_demand && (d.offer != NULL || d.session != NULL)) {
+        return lnv_platform_fail_(platform, LNV_ERR_NOT_IMPLEMENTED, "%s: `offer` and `session` do not work with the %s backend yet", fn,
+                                  platform->be->name);
+    }
 
     r = lnv_drag_build_payload_(platform, fn, &d, &payload);
     if (r != LNV_OK) return r;
@@ -431,24 +471,25 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     platform->active_drag_complete_emitted = false;
     platform->active_drag_cancel_emitted = false;
     platform->active_drag_payload = payload;
+    if (out_drag_id != NULL) *out_drag_id = drag_id;        /* it may only return when the drag has ended */
 
-    r = platform->be->start_drag(platform, source_window, drag_id, payload, &is_sync);
+    r = lnv_vec_reserve(&platform->queue, platform->queue.count + 1u);      /* for the event that ends it */
+    if (r == LNV_OK) r = start(platform, source_window, drag_id, payload, &is_sync);
+    else r = lnv_platform_fail_(platform, r, "%s: out of memory", fn);
     if (r != LNV_OK) {
+        if (out_drag_id != NULL) *out_drag_id = 0ull;
         if (platform->active_drag_id == drag_id) {
             platform->active_drag_id = 0ull;
             platform->active_drag_source_wid = 0u;
             platform->active_drag_complete_emitted = false;
             platform->active_drag_cancel_emitted = false;
             platform->active_drag_payload = NULL;
+            if (payload->offer != NULL) lnv_clip_offer_free_(platform, payload->offer);
             lnv_drag_payload_free_(platform->allocator, payload);
         }
         return r;
     }
-    if (!platform->active_drag_cancel_emitted) {
-        lnv_platform_drag_emit_cancel_(platform, source_window);
-    }
-    if (out_drag_id != NULL) *out_drag_id = drag_id;
-    LNV_UNUSED(is_sync);
+    if (!is_sync) lnv_platform_drag_emit_cancel_(platform, source_window);
     return LNV_OK;
 }
 

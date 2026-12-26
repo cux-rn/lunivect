@@ -84,7 +84,7 @@ static void lnv_win32_clip_render_(LnvPlatform *p, UINT id)
     if (slot == NULL || slot->made) return;                /* Windows has it: this message is not from there */
     o->busy++;
     lnv_strbuf_init(&content, p->allocator);
-    if (lnv_clip_offer_provide_(p, o, slot->type, &content) == LNV_OK && !o->lost) {
+    if (lnv_clip_offer_paste_(p, o, slot->type, &content) == LNV_OK && !o->lost) {
         HGLOBAL block = lnv_win32_clip_encode_(p, o, slot, &content);
         if (block != NULL) {
             slot->made = SetClipboardData(id, block) != NULL;
@@ -179,7 +179,7 @@ LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char
     for (t = 0u; t < o->offer.type_count && !o->lost; ++t) {
         bool needed = false;
         for (i = 0u; i < o->slot_count; ++i) needed = needed || (o->slots[i].type == t && !o->slots[i].made);
-        if (!needed || lnv_clip_offer_provide_(p, o, t, &content) != LNV_OK) continue;
+        if (!needed || lnv_clip_offer_paste_(p, o, t, &content) != LNV_OK) continue;
         if (content.len > LNV_TRANSFER_MAX_BYTES - total) {
             LNV_LOG_WARNF(p->ctx, "platform", "clipboard: '%s' is left out, there is more than 64 MiB", o->canon[t]);
             continue;

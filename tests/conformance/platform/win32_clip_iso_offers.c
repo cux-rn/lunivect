@@ -193,6 +193,8 @@ typedef struct IsoOffer {
     size_t zeros;                        /* "x-..." is so many bytes of nothing */
     void (*during)(struct IsoOffer *o);
     bool in_it;
+    bool late;                           /* it has make_files */
+    LnvResult made;                      /* and that says so */
 } IsoOffer;
 
 static LnvResult iso_provide_(void *user, const char *type, LnvStrBuf *out)
@@ -218,6 +220,19 @@ static LnvResult iso_provide_(void *user, const char *type, LnvStrBuf *out)
     return lnv_strbuf_append_cstr(out, text != NULL ? text : "");
 }
 
+static LnvResult iso_make_files_(void *user)
+{
+    IsoOffer *o = (IsoOffer *)user;
+    const size_t at = strlen(o->asked);
+    (void)snprintf(o->asked + at, sizeof(o->asked) - at, "make;");
+    if (o->during != NULL && !o->in_it) {
+        o->in_it = true;
+        o->during(o);
+        o->in_it = false;
+    }
+    return o->made;
+}
+
 static void iso_release_(void *user)
 {
     ((IsoOffer *)user)->releases++;
@@ -231,6 +246,7 @@ static LnvResult iso_offer_(IsoOffer *o, LnvPlatform *p, const char *const *type
     d.provide = iso_provide_;
     d.release = iso_release_;
     d.user = o;
+    if (o->late) d.make_files = iso_make_files_;
     o->p = p;
     return lnv_platform_clipboard_set_offer(p, &d);
 }
@@ -524,6 +540,66 @@ static void iso_asks_itself_(IsoOffer *o)
     LNV_UNUSED(o);
     iso_describe_("text", got, sizeof(got));
     ISO_NOTE(strcmp(got, "-") == 0);
+}
+
+/* Files that are only made when somebody pastes them. */
+static int iso_offers_files_(LnvPlatform *p, const wchar_t *desktop)
+{
+    static const char *const types[2] = { "text/uri-list", "text/plain" };
+    IsoOffer o;
+    LnvEvent ev;
+    int i;
+    ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
+    memset(&o, 0, sizeof(o));
+    o.late = true;
+    o.list = "file:///C:/a%20b\r\n";
+    o.plain = "p";
+    ISO_CHECK(iso_offer_(&o, p, types, 2u) == LNV_OK);
+    ISO_CHECK(iso_peer_does_(p, desktop, "paste text p") && strcmp(o.asked, "text/plain;") == 0);
+    ISO_CHECK(iso_peer_does_(p, desktop, "paste files \"1:C:\\a b\""));
+    ISO_CHECK(strcmp(o.asked, "text/plain;text/uri-list;make;") == 0 && o.releases == 0u);
+    /* In the other format as well, but they are there already. */
+    ISO_CHECK(iso_own_(p, "text/uri-list", o.list) && strcmp(o.asked, "text/plain;text/uri-list;make;text/uri-list;") == 0 && o.releases == 1u);
+
+    /* They cannot be made. */
+    memset(&o, 0, sizeof(o));
+    o.late = true;
+    o.made = LNV_ERR_IO;
+    o.list = "file:///C:/a%20b\r\n";
+    o.plain = "p";
+    ISO_CHECK(iso_offer_(&o, p, types, 2u) == LNV_OK);
+    ISO_CHECK(iso_peer_does_(p, desktop, "paste files -") && iso_peer_does_(p, desktop, "paste files -"));
+    ISO_CHECK(strcmp(o.asked, "text/uri-list;make;text/uri-list;") == 0 && o.releases == 0u);
+    ISO_CHECK(lnv_platform_clipboard_flush(p) == LNV_OK && iso_peer_does_(p, desktop, "paste files -") && iso_peer_does_(p, desktop, "paste text p"));
+    ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
+
+    /* Before the program ends they have to be there; without names there are none. */
+    for (i = 0; i < 2; ++i) {
+        memset(&o, 0, sizeof(o));
+        o.late = true;
+        o.list = i == 0 ? "file:///C:/a%20b\r\n" : "";
+        ISO_CHECK(iso_offer_(&o, p, types, 1u) == LNV_OK && lnv_platform_clipboard_flush(p) == LNV_OK && o.releases == (i == 0 ? 1u : 0u));
+        ISO_CHECK(strcmp(o.asked, i == 0 ? "text/uri-list;make;" : "text/uri-list;") == 0);
+        ISO_CHECK(iso_peer_does_(p, desktop, i == 0 ? "paste files \"1:C:\\a b\"" : "paste files -"));
+        ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
+    }
+
+    /* What it must not do in the middle of it; and somebody else empties the clipboard. */
+    memset(&o, 0, sizeof(o));
+    o.late = true;
+    o.list = "file:///C:/a%20b\r\n";
+    o.during = iso_misbehave_;
+    ISO_CHECK(iso_offer_(&o, p, types, 1u) == LNV_OK && iso_peer_does_(p, desktop, "paste files \"1:C:\\a b\"") && g_iso_bad_ == 0);
+    ISO_CHECK(strcmp(o.asked, "text/uri-list;make;") == 0);
+    ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 1u);
+    memset(&o, 0, sizeof(o));
+    o.late = true;
+    o.list = "file:///C:/a%20b\r\n";
+    o.during = iso_take_away_;
+    ISO_CHECK(iso_offer_(&o, p, types, 1u) == LNV_OK && lnv_platform_clipboard_flush(p) == LNV_OK);
+    ISO_CHECK(strcmp(o.asked, "text/uri-list;") == 0 && o.releases == 1u && CountClipboardFormats() == 0);   /* nobody wants them any more */
+    while (lnv_platform_poll_event(p, &ev)) {}
+    return 0;
 }
 
 static int iso_offers_in_the_middle_(LnvPlatform *p, const wchar_t *desktop)
@@ -968,6 +1044,7 @@ static int iso_offers_suite_(bool reads)
     } else {
         rc = iso_offers_basic_(p, desktop);
         if (rc == 0) rc = iso_offers_bitmaps_(p, desktop);
+        if (rc == 0) rc = iso_offers_files_(p, desktop);
         if (rc == 0) rc = iso_offers_in_the_middle_(p, desktop);
         if (rc == 0) rc = iso_offers_read_meanwhile_(p, desktop);
         lnv_platform_destroy(p);

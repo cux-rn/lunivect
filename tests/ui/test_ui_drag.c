@@ -2058,6 +2058,8 @@ typedef struct DrOffer {
     LnvUi *other;                /* the UI that it is dropped in, if that is another one */
     LnvNode other_node;
     const char *list;
+    uint32_t made;               /* the files */
+    LnvResult make_result;
 } DrOffer;
 
 static LnvResult dr_provide(void *user, const char *type, LnvStrBuf *out)
@@ -2075,6 +2077,20 @@ static LnvResult dr_provide(void *user, const char *type, LnvStrBuf *out)
 }
 
 static void dr_release(void *user) { ((DrOffer *)user)->released++; }
+
+/* Nothing may be changed in here either. */
+static LnvResult dr_make_files(void *user)
+{
+    DrOffer *o = (DrOffer *)user;
+    o->made++;
+    LNV_CHECK(o->provided > 0u && o->released == 0u);
+    LNV_CHECK_EQ_INT(lnv_node_set_bool(o->ui, o->node, LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_ui_cancel_drag(o->ui), LNV_ERR_PRECONDITION);
+    if (o->other != NULL) {
+        LNV_CHECK_EQ_INT(lnv_node_set_bool(o->other, o->other_node, LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
+    }
+    return o->make_result;
+}
 
 static uint32_t g_dr_type_count_;
 
@@ -2175,10 +2191,115 @@ static void test_offer(void)
     dr_close(&s.f);
 }
 
+/* Files that are only made when somebody is about to open them. */
+static void test_files_made_late(void)
+{
+    static const char *const types[] = { "text/uri-list", "text/html" };
+    static const struct {
+        const char *takes, *list;
+        LnvResult provide, make;
+        uint32_t provided, made;
+        const char *want;
+    } k[] = {
+#if defined(_WIN32)
+        { "text/uri-list", "file:///C:/a", LNV_OK, LNV_OK, 1u, 1u,
+          "over(box new move text/uri-list) drop(box move text/uri-list [C:\\a] 0 skipped) finish(card move remove)" },
+#else
+        { "text/uri-list", "file:///a", LNV_OK, LNV_OK, 1u, 1u,
+          "over(box new move text/uri-list) drop(box move text/uri-list [/a] 0 skipped) finish(card move remove)" },
+#endif
+        { "text/uri-list", "file:///C:/a", LNV_OK, LNV_ERR_IO, 1u, 1u,
+          "over(box new move text/uri-list) drop(box move text/uri-list failed) finish(card none)" },
+        { "text/uri-list", "file:///C:/a", LNV_ERR_IO, LNV_OK, 1u, 0u,
+          "over(box new move text/uri-list) drop(box move text/uri-list failed) finish(card none)" },
+        { "text/uri-list", "", LNV_OK, LNV_OK, 1u, 0u,
+          "over(box new move text/uri-list) drop(box move text/uri-list '') finish(card move remove)" },
+        { "text/html", "", LNV_OK, LNV_OK, 1u, 0u, "over(box new move text/html) drop(box move text/html 'text/html') finish(card move remove)" },
+        { "app/card", "", LNV_OK, LNV_OK, 0u, 0u, "over(box new move app/card) drop(box move app/card -) finish(card move remove)" },
+        { "app/none", "", LNV_OK, LNV_OK, 0u, 0u, "finish(card none)" },
+    };
+    LnvDataOffer offer = lnv_data_offer_default();
+    DrOffer o;
+    DrScene s;
+    size_t i;
+    LNV_CHECK(offer.make_files == NULL);
+    if (!dr_scene(&s)) return;
+    offer.types = types;
+    offer.type_count = 2u;
+    offer.provide = dr_provide;
+    offer.release = dr_release;
+    offer.make_files = dr_make_files;
+    offer.user = &o;
+    s.card->desc.offer = &offer;
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        memset(&o, 0, sizeof(o));
+        o.ui = s.f.ui;
+        o.node = s.box->node;
+        o.list = k[i].list;
+        o.result = k[i].provide;
+        o.make_result = k[i].make;
+        dr_types(s.box, k[i].takes);
+        dr_lift(&s);
+        dr_move(&s.f, 110.0f, 20.0f);
+        LNV_CHECK_EQ_U64(o.provided, 0u);
+        dr_up(&s.f, 110.0f, 20.0f);
+        DR_EXPECT(&s.f, k[i].want);
+        LNV_CHECK_EQ_U64(o.provided, k[i].provided);
+        LNV_CHECK_EQ_U64(o.made, k[i].made);
+        LNV_CHECK_EQ_U64(o.released, 1u);
+    }
+    /* Files of the description are there already. */
+    {
+#if defined(_WIN32)
+        static const char *const files[] = { "C:\\a" };
+#else
+        static const char *const files[] = { "/a" };
+#endif
+        memset(&o, 0, sizeof(o));
+        o.ui = s.f.ui;
+        o.node = s.box->node;
+        s.card->desc.files = files;
+        s.card->desc.file_count = 1u;
+        dr_types(s.box, "text/uri-list");
+        dr_lift(&s);
+        dr_move(&s.f, 110.0f, 20.0f);
+        dr_up(&s.f, 110.0f, 20.0f);
+#if defined(_WIN32)
+        DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [C:\\a] 0 skipped) finish(card move remove)");
+#else
+        DR_EXPECT(&s.f, "over(box new move text/uri-list) drop(box move text/uri-list [/a] 0 skipped) finish(card move remove)");
+#endif
+        LNV_CHECK(o.provided == 0u && o.made == 0u && o.released == 1u);
+        s.card->desc.files = NULL;
+        s.card->desc.file_count = 0u;
+    }
+    /* A program from before that: what is behind its structure is something else. */
+    memset(&o, 0, sizeof(o));
+    o.ui = s.f.ui;
+    o.node = s.box->node;
+    o.list = "";
+    offer.size = (uint32_t)LNV_SIZE_THROUGH(LnvDataOffer, user);
+    dr_types(s.box, "text/uri-list");
+    dr_lift(&s);
+    dr_move(&s.f, 110.0f, 20.0f);
+    o.list = "file:///C:/a";
+    dr_up(&s.f, 110.0f, 20.0f);
+    s.f.len = 0u;
+    LNV_CHECK(o.provided == 1u && o.made == 0u && o.released == 1u);
+    offer.size -= 1u;
+    dr_down(&s.f, 20.0f, 20.0f);
+    dr_move(&s.f, 60.0f, 100.0f);
+    LNV_CHECK_EQ_INT(s.card->started, LNV_ERR_INVALID_ARGUMENT);
+    dr_up(&s.f, 60.0f, 100.0f);
+    s.f.len = 0u;
+    dr_close(&s.f);
+}
+
 static void test_start_errors(void)
 {
     static const char *const relative[] = { "a.txt" };
     static const char *const bad_types[] = { "image" };
+    static const char *const good_types[] = { "text/html" };
     static char long_type[LNV_TRANSFER_MAX_TYPE_LEN + 2u];
     DrScene s;
     DrOffer o;
@@ -2199,7 +2320,7 @@ static void test_start_errors(void)
     d.allowed = 8u;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
     d = lnv_ui_drag_desc_default();
-    d.flags = 4u;
+    d.flags = 8u;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
     d = lnv_ui_drag_desc_default();
     d.files = relative;
@@ -2222,8 +2343,16 @@ static void test_start_errors(void)
     offer.provide = dr_provide;
     d.offer = &offer;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT); /* no types */
-    offer.types = bad_types;
     offer.type_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = good_types;
+    offer.type_count = 0u;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.type_count = 1u;
+    offer.provide = NULL;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.provide = dr_provide;
+    offer.types = bad_types;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
     offer.type_count = LNV_TRANSFER_MAX_TYPES + 1u;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_LIMIT_EXCEEDED);
@@ -2388,10 +2517,12 @@ typedef struct DrHost {
     bool has_offer;
     void *session;
     LnvDragAction allowed;
-    uint32_t prepared, started, cancelled;
+    uint32_t prepared, started, cancelled, looked;
+    bool copies;
     LnvResult result;
     uint64_t id;
     LnvUi *finish_in_start;
+    bool id_late;                  /* the UI hears the number of the drag only when `start` returns */
     void (*run)(struct DrHost *h); /* the whole drag before `start` returns, as on Windows */
     DrUi *from, *to;
 } DrHost;
@@ -2413,8 +2544,13 @@ static LnvResult dr_host_start(void *user, LnvViewportId viewport, const LnvData
     h->has_offer = true;
     h->session = session;
     h->allowed = allowed;
-    *out_drag_id = ++h->id;
-    if (h->finish_in_start != NULL) LNV_CHECK_OK(lnv_ui_cancel_drag(h->finish_in_start));
+    ++h->id;
+    if (!h->id_late) *out_drag_id = h->id;
+    if (h->finish_in_start != NULL) {
+        LNV_CHECK_OK(lnv_ui_cancel_drag(h->finish_in_start));
+        LNV_CHECK_EQ_U64(h->cancelled, h->id_late ? 0u : 1u); /* now: on Windows the drag goes on until this function returns */
+    }
+    *out_drag_id = h->id;
     if (h->run != NULL) h->run(h);
     if (h->result != LNV_OK) h->has_offer = false; /* then it owns nothing */
     return h->result;
@@ -2490,7 +2626,7 @@ static void test_two_uis(void)
     LNV_CHECK_EQ_U64(ha.started, 1u);
     LNV_CHECK_EQ_U64(ha.prepared, 1u);
     LNV_CHECK(ha.has_offer && ha.offer.type_count == 1u && strcmp(ha.offer.types[0], "text/plain") == 0);
-    LNV_CHECK_EQ_U64(ha.allowed, 3u);
+    LNV_CHECK_EQ_U64(ha.allowed, LNV_DRAG_ACTION_COPY); /* others may not move it; the second UI does, below */
     LNV_CHECK((dr_states(a.card) & LNV_STATE_DRAGGED) != 0u);
     /* Another program may ask for the content. */
     lnv_strbuf_init(&buf, lnv_default_allocator());
@@ -2575,13 +2711,75 @@ static void test_offer_for_another_ui(void)
     dr_close(&b.f);
 }
 
+/* The system asks the UI for them, and it does not make them twice. */
+static void test_files_for_the_system(void)
+{
+    static const char *const types[] = { "text/uri-list" };
+    int way;
+    for (way = 0; way < 4; ++way) {
+        DrScene a, b;
+        DrHost h;
+        DrOffer o;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDataOffer offer = lnv_data_offer_default();
+        LnvDragOutEventData end;
+        LnvStrBuf buf;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        memset(&o, 0, sizeof(o));
+        o.ui = a.f.ui;
+        o.node = a.box->node;
+        o.list = "file:///C:/a";
+        o.make_result = way == 2 ? LNV_ERR_IO : LNV_OK;
+        offer.types = types;
+        offer.type_count = 1u;
+        offer.provide = dr_provide;
+        offer.release = dr_release;
+        offer.make_files = way == 3 ? NULL : dr_make_files;
+        offer.user = &o;
+        a.card->desc.offer = &offer;
+        dr_types(b.box, "text/uri-list");
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        LNV_CHECK(h.has_offer && (h.offer.make_files != NULL) == (way != 3));
+        lnv_strbuf_init(&buf, lnv_default_allocator());
+        LNV_CHECK_OK(h.offer.provide(h.offer.user, "text/uri-list", &buf));
+        lnv_strbuf_destroy(&buf);
+        LNV_CHECK_EQ_U64(o.made, 0u);
+        if (way == 3) {
+            /* there is nothing to ask */
+        } else if (way == 0) {
+            /* Released over the second window: that one makes them, if its control wants files. */
+            o.other = b.f.ui;
+            o.other_node = b.box->node;
+            (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+            LNV_CHECK_OK(h.offer.make_files(h.offer.user));
+            LNV_CHECK_EQ_U64(o.made, 0u);
+            (void)dr_over(&b.f, &h, LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
+            LNV_CHECK_EQ_U64(o.made, 1u);
+        } else {
+            LNV_CHECK_EQ_INT(h.offer.make_files(h.offer.user), o.make_result);
+            LNV_CHECK_EQ_INT(h.offer.make_files(h.offer.user), o.make_result);
+            LNV_CHECK_EQ_U64(o.made, 1u);
+        }
+        b.f.len = 0u;
+        end = dr_ended(&h, way == 1 || way == 3 ? LNV_DRAG_ACTION_COPY : LNV_DRAG_ACTION_NONE, way == 1 || way == 3);
+        end.result = o.make_result;
+        dr_host_release(&h);
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        DR_EXPECT(&a.f, way == 0 ? "finish(card move remove)" : (way == 2 ? "finish(card none failed)" : "finish(card copy external)"));
+        LNV_CHECK_EQ_U64(o.released, 1u);
+        dr_close(&a.f);
+        dr_close(&b.f);
+    }
+}
+
 /* While the system drags, both windows go on, and the drop comes before the function that has started it returns. */
 static void dr_run_in_start(DrHost *h)
 {
     LnvDropReply reply = dr_over(h->to, h, LNV_DROP_PHASE_OVER, 60.0f, 100.0f);
     LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
     reply = dr_over(h->to, h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
-    LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_MOVE);
+    LNV_CHECK_EQ_U64(reply.action, h->copies ? LNV_DRAG_ACTION_COPY : LNV_DRAG_ACTION_MOVE);
     dr_step(h->from, 16);
     dr_step(h->to, 700);
     (void)dr_over(h->to, h, LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
@@ -2620,40 +2818,119 @@ static void test_other_programs_take_it(void)
         bool accepted, remove;
         LnvResult result;
         const char *want;
+        const char *unasked;     /* without LNV_UI_DRAG_MOVE_OUT nothing is deleted, whatever the host says; NULL: the same */
     } k[] = {
-        { LNV_DRAG_ACTION_COPY, true, false, LNV_OK, "finish(card copy external)" },
-        { LNV_DRAG_ACTION_MOVE, true, true, LNV_OK, "finish(card move remove external)" },
-        { LNV_DRAG_ACTION_MOVE, true, false, LNV_OK, "finish(card move external)" }, /* the other one has moved it already */
-        { LNV_DRAG_ACTION_NONE, false, false, LNV_OK, "finish(card none cancelled)" },
+        { LNV_DRAG_ACTION_COPY, true, false, LNV_OK, "finish(card copy external)", NULL },
+        { LNV_DRAG_ACTION_MOVE, true, true, LNV_OK, "finish(card move remove external)", "finish(card move external)" },
+        { LNV_DRAG_ACTION_MOVE, true, false, LNV_OK, "finish(card move external)", NULL }, /* the other one has moved it already */
+        { LNV_DRAG_ACTION_NONE, false, false, LNV_OK, "finish(card none cancelled)", NULL },
         /* Only what has been moved is deleted, whatever else the host says. */
-        { LNV_DRAG_ACTION_COPY, true, true, LNV_OK, "finish(card copy external)" },
-        { LNV_DRAG_ACTION_NONE, true, true, LNV_OK, "finish(card none external)" },
-        { LNV_DRAG_ACTION_MOVE, true, true, LNV_ERR_IO, "finish(card move external failed)" },
-        { LNV_DRAG_ACTION_MOVE, false, true, LNV_ERR_IO, "finish(card none cancelled failed)" },
+        { LNV_DRAG_ACTION_COPY, true, true, LNV_OK, "finish(card copy external)", NULL },
+        { LNV_DRAG_ACTION_NONE, true, true, LNV_OK, "finish(card none external)", NULL },
+        { LNV_DRAG_ACTION_MOVE, true, true, LNV_ERR_IO, "finish(card move external failed)", NULL },
+        { LNV_DRAG_ACTION_MOVE, false, true, LNV_ERR_IO, "finish(card none failed)", NULL },
     };
     size_t i;
-    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+    for (i = 0u; i < 2u * sizeof(k) / sizeof(k[0]); ++i) {
+        const size_t way = i / 2u;
+        const bool may = (i & 1u) != 0u;
         DrScene s;
         DrHost h;
         LnvUiDragHost host = dr_host(&h);
         LnvDragOutEventData end;
         if (!dr_scene_with(&s, &host)) return;
+        if (may) s.card->desc.flags = LNV_UI_DRAG_MOVE_OUT;
         dr_lift(&s);
         dr_move(&s.f, 60.0f, -1.0f);
+        LNV_CHECK_EQ_U64(h.allowed, may ? 3u : LNV_DRAG_ACTION_COPY);
         LNV_CHECK(h.has_offer && h.offer.type_count == 1u);
         LNV_CHECK(strcmp(h.offer.types[0], "application/x-lunivect-drag") == 0); /* nothing for others */
-        end = dr_ended(&h, k[i].action, k[i].accepted);
-        end.remove_source = k[i].remove;
-        end.result = k[i].result;
+        end = dr_ended(&h, k[way].action, k[way].accepted);
+        end.remove_source = k[way].remove;
+        end.result = k[way].result;
         dr_host_release(&h);
         LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
-        DR_EXPECT(&s.f, k[i].want);
+        DR_EXPECT(&s.f, may || k[way].unasked == NULL ? k[way].want : k[way].unasked);
         /* The button is up; the next press is a new one. */
         dr_down(&s.f, 20.0f, 20.0f);
         dr_up(&s.f, 20.0f, 20.0f);
         DR_EXPECT(&s.f, "");
         dr_close(&s.f);
     }
+}
+
+/* What others may do with it and get to see, and what our own windows may do. */
+static void test_what_others_may(void)
+{
+    static const struct {
+        LnvDragAction allowed;
+        LnvUiDragFlags flags;
+        LnvDragAction others;
+        bool shown;                    /* the text; else there is only what no other program knows */
+        LnvDragAction ours;            /* what a control of our second window gets proposed */
+    } k[] = {
+        { 3u, 0u, 1u, true, LNV_DRAG_ACTION_MOVE },
+        { 7u, 0u, 5u, true, LNV_DRAG_ACTION_MOVE },
+        { LNV_DRAG_ACTION_COPY, 0u, LNV_DRAG_ACTION_COPY, true, LNV_DRAG_ACTION_COPY },
+        { LNV_DRAG_ACTION_LINK, 0u, LNV_DRAG_ACTION_LINK, true, LNV_DRAG_ACTION_LINK },
+        { LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK, 0u, LNV_DRAG_ACTION_LINK, true, LNV_DRAG_ACTION_MOVE },
+        { LNV_DRAG_ACTION_MOVE, 0u, LNV_DRAG_ACTION_COPY, false, LNV_DRAG_ACTION_MOVE },
+        { LNV_DRAG_ACTION_MOVE, LNV_UI_DRAG_MOVE_OUT, LNV_DRAG_ACTION_MOVE, true, LNV_DRAG_ACTION_MOVE },
+        { 7u, LNV_UI_DRAG_MOVE_OUT, 7u, true, LNV_DRAG_ACTION_MOVE },
+        { LNV_DRAG_ACTION_COPY, LNV_UI_DRAG_MOVE_OUT, LNV_DRAG_ACTION_COPY, true, LNV_DRAG_ACTION_COPY },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        const bool move = k[i].ours == LNV_DRAG_ACTION_MOVE, link = k[i].ours == LNV_DRAG_ACTION_LINK;
+        DrScene a, b;
+        DrHost h;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDragOutEventData end;
+        LnvDropInput in = lnv_drop_input_default();
+        LnvDropReply reply;
+        LnvValue all;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        memset(&all, 0, sizeof(all));
+        all.type = LNV_VALUE_FLAGS;
+        all.u.bits = 7u;
+        LNV_CHECK_OK(lnv_node_set(b.f.ui, b.box->node, LNV_PROP_DROP_ACTIONS, &all));
+        a.card->desc.text = "words";
+        a.card->desc.allowed = k[i].allowed;
+        a.card->desc.flags = k[i].flags;
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        LNV_CHECK(h.has_offer && h.offer.type_count == 1u);
+        LNV_CHECK_EQ_U64(h.allowed, k[i].others);
+        LNV_CHECK(strcmp(h.offer.types[0], k[i].shown ? "text/plain" : "application/x-lunivect-drag") == 0);
+        /* The system proposes one of those that it knows; that says something only if they are all there are. */
+        in.position = lnv_vec2(110.0f, 20.0f);
+        in.allowed = h.allowed;
+        in.proposed = h.allowed & (0u - h.allowed);
+        in.types = h.offer.types;
+        in.type_count = h.offer.type_count;
+        in.session = h.session;
+        LNV_CHECK_OK(lnv_ui_drop_input(b.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_U64(reply.action, h.allowed == k[i].allowed ? in.proposed : k[i].ours);
+        reply = dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+        LNV_CHECK_EQ_U64(reply.action, k[i].ours);
+        b.f.len = 0u;
+        reply = dr_over(&b.f, &h, LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
+        LNV_CHECK_EQ_U64(reply.action, k[i].ours);
+        DR_EXPECT(&b.f, move ? "drop(box move app/card -)" : (link ? "drop(box link app/card -)" : "drop(box copy app/card -)"));
+        end = dr_ended(&h, reply.action & h.allowed, (reply.action & h.allowed) != 0u);
+        dr_host_release(&h);
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        DR_EXPECT(&a.f, move ? "finish(card move remove)" : (link ? "finish(card link)" : "finish(card copy)"));
+        dr_close(&a.f);
+        dr_close(&b.f);
+    }
+}
+
+static LnvVec2 g_dr_place_;
+static void dr_note_place(DrNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(self);
+    g_dr_place_ = ((const LnvDragFinishEventArgs *)ev->args)->position;
 }
 
 static void test_host_cannot(void)
@@ -2683,17 +2960,121 @@ static void test_host_cannot(void)
     dr_close(&s.f);
 }
 
+/* Another program drags something: the drag goes on inside, and now and then the host is asked again. */
+static void test_host_is_busy(void)
+{
+    DrScene s;
+    DrHost h;
+    LnvUiDragHost host = dr_host(&h);
+    LnvDragOutEventData end;
+    int64_t deadline = INT64_MAX, since;
+    int i;
+    if (!dr_scene_with(&s, &host)) return;
+    h.result = LNV_ERR_BUSY;
+    dr_lift(&s);
+    dr_move(&s.f, 500.0f, 20.0f);
+    since = s.f.now;
+    LNV_CHECK_EQ_U64(h.started, 1u);
+    LNV_CHECK_EQ_U64(h.prepared, 1u);
+    for (i = 0; i < 4; ++i) dr_move(&s.f, 500.0f + (float)i, 20.0f);     /* not with each movement */
+    LNV_CHECK_EQ_U64(h.started, 1u);
+    (void)lnv_ui_needs_frame(s.f.ui, &deadline);
+    LNV_CHECK(deadline == since + 500000000LL);
+    dr_step(&s.f, 499 - (s.f.now - since) / 1000000);
+    LNV_CHECK_EQ_U64(h.started, 1u);
+    dr_step(&s.f, 1);                                           /* the mouse need not move for it */
+    LNV_CHECK_EQ_U64(h.started, 2u);
+    /* Inside there is nothing to ask for, and a control works as always. */
+    dr_move(&s.f, 110.0f, 20.0f);
+    dr_step(&s.f, 600);
+    LNV_CHECK_EQ_U64(h.started, 2u);
+    deadline = INT64_MAX;
+    (void)lnv_ui_needs_frame(s.f.ui, &deadline);
+    LNV_CHECK(deadline > s.f.now);                              /* it does not go on asking for frames */
+    s.f.len = 0u;
+    /* Outside again: at once. It goes out this time. */
+    h.result = LNV_OK;
+    dr_move(&s.f, 500.0f, 20.0f);
+    DR_EXPECT(&s.f, "leave(box)");
+    LNV_CHECK_EQ_U64(h.started, 3u);
+    LNV_CHECK(h.has_offer);
+    dr_host_release(&h);
+    end = dr_ended(&h, LNV_DRAG_ACTION_COPY, true);
+    LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
+    DR_EXPECT(&s.f, "finish(card copy external)");
+    /* The next drag does not wait for what the one before has met. */
+    h.result = LNV_ERR_BUSY;
+    dr_lift(&s);
+    dr_move(&s.f, 500.0f, 20.0f);
+    dr_up(&s.f, 500.0f, 20.0f);
+    DR_EXPECT(&s.f, "finish(card none outside)");
+    LNV_CHECK_EQ_U64(h.started, 4u);
+    dr_lift(&s);
+    dr_move(&s.f, 500.0f, 20.0f);
+    LNV_CHECK_EQ_U64(h.started, 5u);
+    dr_up(&s.f, 500.0f, 20.0f);
+    DR_EXPECT(&s.f, "finish(card none outside)");
+    deadline = INT64_MAX;
+    LNV_CHECK(!lnv_ui_needs_frame(s.f.ui, &deadline) && deadline == INT64_MAX);     /* nothing is left of it */
+    dr_step(&s.f, 600);
+    LNV_CHECK_EQ_U64(h.started, 5u);
+    dr_close(&s.f);
+}
+
+/* What the system tells about a drag that nobody has taken. */
+static void test_let_go_outside(void)
+{
+    static const struct {
+        bool dropped, outside;
+        LnvResult result;
+        const char *want;
+        bool known;                                             /* the place */
+    } k[] = {
+        { true, true, LNV_OK, "finish(card none outside)", true },
+        { true, false, LNV_OK, "finish(card none)", true },     /* over one of our windows */
+        { false, false, LNV_OK, "finish(card none cancelled)", false },
+        { false, true, LNV_OK, "finish(card none cancelled)", false },   /* it says nothing without the other */
+        { false, false, LNV_ERR_IO, "finish(card none failed)", false },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        DrScene s;
+        DrHost h;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDragOutEventData end;
+        if (!dr_scene_with(&s, &host)) return;
+        s.card->hook_in = LNV_UI_EVENT_DRAG_FINISH;
+        s.card->hook = dr_note_place;
+        g_dr_place_ = lnv_vec2(1.0f, 1.0f);
+        dr_lift(&s);
+        dr_move(&s.f, 500.0f, 20.0f);
+        dr_host_release(&h);
+        end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+        end.dropped = k[i].dropped;
+        end.outside = k[i].outside;
+        end.result = k[i].result;
+        end.x = -30.0f;
+        end.y = 700.0f;
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
+        DR_EXPECT(&s.f, k[i].want);
+        if (k[i].known) LNV_CHECK(g_dr_place_.x == -30.0f && g_dr_place_.y == 700.0f);
+        else LNV_CHECK(isnan(g_dr_place_.x) && isnan(g_dr_place_.y));
+        dr_close(&s.f);
+    }
+}
+
 static void test_cancel_outside(void)
 {
     int way;
-    for (way = 0; way < 4; ++way) {
+    for (way = 0; way < 5; ++way) {
         DrScene s;
         DrHost h;
         LnvUiDragHost host = dr_host(&h);
         LnvDragOutEventData end;
         if (!dr_scene_with(&s, &host)) return;
         dr_lift(&s);
-        if (way == 3) h.finish_in_start = s.f.ui;
+        if (way >= 3) h.finish_in_start = s.f.ui;
+        h.id_late = way == 4;
         dr_move(&s.f, 500.0f, 20.0f);
         if (way == 0) LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui));
         if (way == 1) lnv_node_destroy(s.f.ui, s.card->node);
@@ -2712,6 +3093,109 @@ static void test_cancel_outside(void)
         dr_host_release(&h);
         dr_close(&s.f);
     }
+}
+
+/* It has been dropped in a window of this program, and then the source goes before the host reports the end: what has become of
+ * the content is known, and it must not be reported as cancelled. */
+static void test_dropped_and_gone(void)
+{
+    int way;
+    for (way = 0; way < 6; ++way) {
+        const bool copy = way >= 3;
+        DrScene a, b;
+        DrHost h;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDragOutEventData end;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        if (copy) a.card->desc.allowed = LNV_DRAG_ACTION_COPY;
+        h.run = dr_run_in_start;
+        h.copies = copy;
+        h.from = &a.f;
+        h.to = &b.f;
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        DR_EXPECT(&a.f, "");
+        end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+        if (way % 3 == 0) {
+            LNV_CHECK_OK(lnv_ui_cancel_drag(a.f.ui)); /* too late: nothing happens, and the end comes as usual */
+            DR_EXPECT(&a.f, "");
+            LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        } else if (way % 3 == 1) {
+            lnv_node_destroy(a.f.ui, a.card->node);
+        } else {
+            lnv_ui_destroy(a.f.ui);
+            a.f.ui = NULL;
+        }
+        DR_EXPECT(&a.f, copy ? "finish(card copy)" : "finish(card move remove)");
+        LNV_CHECK_EQ_U64(h.cancelled, 0u);
+        if (a.f.ui != NULL) LNV_CHECK_EQ_INT(lnv_ui_drag_out_finished(a.f.ui, &end), LNV_ERR_NOT_FOUND);
+        dr_host_release(&h);
+        dr_close(&a.f);
+        dr_close(&b.f);
+    }
+}
+
+/* Another window can lie over ours: then the pointer is in the viewport, and what is below it is something else. */
+static bool dr_covered(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours)
+{
+    LNV_CHECK_EQ_U64(viewport, LNV_VIEWPORT_MAIN);
+    ((DrHost *)user)->looked++;
+    *out_ours = at.x < 120.0f; /* ours from 100 to 120, and that of another program from there on */
+    return at.x >= 100.0f && at.x < 130.0f;
+}
+
+static void test_another_window_above(void)
+{
+    DrScene s;
+    DrHost h;
+    LnvUiDragHost host = dr_host(&h);
+    LnvDragOutEventData end;
+    if (!dr_scene_with(&s, &host)) return;
+    lnv_uidrag_set_covered_for_app_(s.f.ui, dr_covered);
+    dr_lift(&s);
+    dr_move(&s.f, 60.0f, 100.0f);
+    LNV_CHECK_EQ_U64(h.started, 0u);
+    LNV_CHECK(h.looked > 0u);
+    dr_move(&s.f, 110.0f, 20.0f);
+    LNV_CHECK_EQ_U64(h.started, 1u);
+    DR_EXPECT(&s.f, ""); /* the box is not asked */
+    dr_host_release(&h);
+    end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+    LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
+    DR_EXPECT(&s.f, "finish(card none cancelled)");
+    /* The box is not asked either if the drag does not leave, or if the system does not take it. */
+    s.card->desc.flags = LNV_UI_DRAG_STAY_INSIDE;
+    dr_lift(&s);
+    dr_move(&s.f, 110.0f, 20.0f);
+    LNV_CHECK_EQ_U64(h.started, 1u);
+    LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_NOT_ALLOWED); /* the picture of the drag may be hidden by that window */
+    dr_move(&s.f, 60.0f, 100.0f);
+    LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_DEFAULT);
+    dr_move(&s.f, 110.0f, 20.0f);
+    LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_NOT_ALLOWED);
+    dr_up(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
+    LNV_CHECK_EQ_INT(s.f.cursor, LNV_CURSOR_DEFAULT);
+    /* Above the viewport there is the title bar of the window itself: that is not outside of the program. Further to the right there is
+     * another program. */
+    dr_lift(&s);
+    dr_move(&s.f, 60.0f, -10.0f);
+    dr_up(&s.f, 60.0f, -10.0f);
+    DR_EXPECT(&s.f, "finish(card none)");
+    dr_lift(&s);
+    dr_move(&s.f, 300.0f, -10.0f);
+    dr_up(&s.f, 300.0f, -10.0f);
+    DR_EXPECT(&s.f, "finish(card none outside)");
+    s.card->desc.flags = 0u;
+    h.result = LNV_ERR_UNSUPPORTED;
+    dr_lift(&s);
+    dr_move(&s.f, 135.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(box new move app/card)");
+    dr_move(&s.f, 125.0f, 20.0f);
+    LNV_CHECK_EQ_U64(h.started, 2u);
+    dr_up(&s.f, 125.0f, 20.0f);
+    DR_EXPECT(&s.f, "leave(box) finish(card none outside)");
+    dr_close(&s.f);
 }
 
 /* ==== Drags from other programs =============================================================== */
@@ -3142,7 +3626,10 @@ static void test_built_in_rows_into_rows(void)
         DrScene s;
         DrNode *list;
         float top = 100.0f;
-        if (!dr_scene(&s)) return;
+        DrHost h;
+        LnvUiDragHost host = dr_host(&h);
+        int may;
+        if (!dr_scene_with(&s, &host)) return;
         list = dr_node(&s.f, s.board, widgets[table], "list", lnv_rect(200.0f, 100.0f, 160.0f, 150.0f));
         if (table == 2) {
             LnvTreeViewDelegate dg = lnv_tree_view_delegate_default();
@@ -3195,6 +3682,20 @@ static void test_built_in_rows_into_rows(void)
         dr_move(&s.f, 320.0f, top + 50.0f);
         dr_up(&s.f, 320.0f, top + 50.0f);
         DR_EXPECT(&s.f, want[table]);
+        for (may = 0; may < 2; ++may) {     /* out of the window: rows are like everything else */
+            LnvDragOutEventData end;
+            list->desc.flags = may != 0 ? LNV_UI_DRAG_MOVE_OUT : 0u;
+            dr_down(&s.f, 210.0f, top + 30.0f);
+            dr_move(&s.f, 220.0f, top + 30.0f);
+            dr_move(&s.f, 500.0f, top + 30.0f);
+            LNV_CHECK_EQ_U64(h.started, (uint64_t)may + 1u);
+            LNV_CHECK_EQ_U64(h.allowed, may != 0 ? 3u : LNV_DRAG_ACTION_COPY);
+            s.f.len = 0u;
+            end = dr_ended(&h, LNV_DRAG_ACTION_MOVE, true);
+            dr_host_release(&h);
+            LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
+            DR_EXPECT(&s.f, may != 0 ? "finish(list move remove external)" : "finish(list move external)");
+        }
         dr_close(&s.f);
     }
 }
@@ -5106,6 +5607,10 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.cancelled_with_the_release", test_cancelled_with_the_release},
     {"ui.drag.release_that_never_comes", test_release_that_never_comes},
     {"ui.drag.escape", test_escape},
+    {"ui.drag.host_is_busy", test_host_is_busy},
+    {"ui.drag.let_go_outside", test_let_go_outside},
+    {"ui.drag.files_made_late", test_files_made_late},
+    {"ui.drag.files_for_the_system", test_files_for_the_system},
     {"ui.drag.let_go_over_nothing", test_let_go_over_nothing},
     {"ui.drag.destroyed_in_handlers", test_destroyed_in_handlers},
     {"ui.drag.ended_while_the_library_asks", test_ended_while_the_library_asks},
@@ -5145,8 +5650,11 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.inside_start", test_inside_start},
     {"ui.drag.offer_for_another_ui", test_offer_for_another_ui},
     {"ui.drag.other_programs_take_it", test_other_programs_take_it},
+    {"ui.drag.what_others_may", test_what_others_may},
     {"ui.drag.host_cannot", test_host_cannot},
     {"ui.drag.cancel_outside", test_cancel_outside},
+    {"ui.drag.dropped_and_gone", test_dropped_and_gone},
+    {"ui.drag.another_window_above", test_another_window_above},
     {"ui.drag.foreign", test_foreign},
     {"ui.drag.foreign_forgotten", test_foreign_forgotten},
     {"ui.drag.held_and_another_drag", test_held_and_another_drag},

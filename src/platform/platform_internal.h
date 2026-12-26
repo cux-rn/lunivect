@@ -32,6 +32,9 @@ typedef struct LnvDragPayload_ {
     int32_t preview_hotspot_x_dip;
     int32_t preview_hotspot_y_dip;
     const struct LnvClipConv_ *conv;   /* Windows: how HTML and files are written (clip_formats.h) */
+    struct LnvClipOffer_ *offer;       /* clipboard_offer.h; NULL: everything is in the fields above */
+    void (*end_offer)(LnvPlatform *p, struct LnvClipOffer_ *o);   /* so that only programs with offers contain what is behind it */
+    void *session;
 } LnvDragPayload_;
 
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
@@ -296,6 +299,15 @@ typedef struct LnvClipOffer_ LnvClipOffer_;   /* clipboard_offer.h */
 typedef struct LnvClipReads_ LnvClipReads_;
 typedef struct LnvHotkeys_ LnvHotkeys_;    /* hotkeys.c */
 
+#if defined(_WIN32)
+/* What a drag asks Windows for. The tests cannot use it: there is one mouse, and one drag at a time in the whole session. */
+typedef struct LnvWin32DragForTest_ {
+    int32_t (*do_drag)(void *data, void *source, uint32_t allowed, uint32_t *out_effect);   /* DoDragDrop */
+    void *(*window_at)(int32_t x, int32_t y);                                               /* WindowFromPoint */
+    bool (*cursor)(int32_t *out_x, int32_t *out_y);                                         /* GetCursorPos */
+} LnvWin32DragForTest_;
+#endif
+
 struct LnvPlatform {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -331,12 +343,14 @@ struct LnvPlatform {
     /* outgoing OS drag-and-drop state (RFC-0026 §4.2) */
     uint64_t next_drag_id;
     bool in_drag_modal;                /* inside sync DoDragDrop modal loop */
+    int64_t drag_frame_ns;             /* not before that lnv_platform_drag_frame_ calls live_fn again */
     uint64_t active_drag_id;
     uint32_t active_drag_source_wid;
     bool active_drag_complete_emitted;
     bool active_drag_cancel_emitted;
     uint64_t last_completed_drag_id;
     LnvDragPayload_ *active_drag_payload;
+    bool own_drag_moves;               /* it is over one of our windows, which moves the content, but Windows has been told something else */
     /* global application menu bar state (RFC-0026 §7.1-7.2) */
     uint32_t focused_window_id;        /* last known focused window ID (0 = none) */
     uint64_t app_menu_epoch;
@@ -380,6 +394,7 @@ struct LnvPlatform {
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
     void *win32_drag_shell;            /* active Win32 OLE drag shell during DoDragDrop */
+    const LnvWin32DragForTest_ *win32_drag_for_test;   /* NULL: the real ones */
 #endif
 };
 
@@ -443,8 +458,11 @@ LnvResult lnv_media_controls_emit_event_for_test_(LnvMediaControls *mc,
 void lnv_platform_app_menu_free_(LnvPlatform *p);
 bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
-void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
+void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);   /* without `offer`: lnv_platform_drag_end_ */
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
+/* The drag `end->drag_id` is over: queues the event and lets go of the content. */
+void lnv_platform_drag_end_(LnvPlatform *p, const LnvDragOutEventData *end);
+/* The same where "moved" always means that the source deletes the original. */
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
 void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
@@ -527,6 +545,11 @@ void lnv_platform_signal_wake_(LnvPlatform *p);
 bool lnv_platform_scale_ok_(float scale);
 int32_t lnv_platform_scaled_px_(int32_t dip, float scale);
 
+#define LNV_PLATFORM_DRAG_FRAME_NS_ (4 * LNV_NS_PER_MS)
+
+/* The thread belongs to a drag of the system that is new enough to know of LnvDragDesc.offer or .session: the program may draw. Everything
+ * that Windows calls while it runs may call this, as often as it likes. */
+void lnv_platform_drag_frame_(LnvPlatform *p);
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
 
 /* Pure-C Android GameTextInput codec & mirror diff helpers (backend_android.c; testable on all hosts). */
@@ -578,6 +601,11 @@ void lnv_win32_clip_set_fail_at_for_test_(LnvPlatform *p, uint32_t one_based_ind
 LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
                                 LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_win32_cancel_drag_(LnvPlatform *p, uint64_t drag_id);
+LNV_EXTERN_C_BEGIN
+/* The user sees another window than `w` at `at` (DIP from the corner of its client area). `*out_ours`: what is there, `w` or another one,
+ * belongs to this platform; false as well if nobody knows. For App. */
+bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
+LNV_EXTERN_C_END
 void lnv_win32_cleanup_drag_(LnvPlatform *p, uint64_t drag_id);
 /* Internal test hooks for verifying IDataObject extraction, preview helper, button release & post-unbind safety. */
 void *lnv_win32_drag_create_shell_for_test_(LnvDragPayload_ *payload);
@@ -602,6 +630,7 @@ uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
+bool lnv_platform_in_drag_(const LnvPlatform *p);       /* Windows runs DoDragDrop, and waits for everything that we do in there */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);

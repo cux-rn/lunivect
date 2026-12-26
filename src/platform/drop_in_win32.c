@@ -18,6 +18,7 @@
 #endif
 #include <windows.h>
 #include <ole2.h>
+#include <shlobj.h>
 
 #include "drop_in.h"
 #include "win32_formats.h"
@@ -34,18 +35,40 @@ static const IID LNV_IID_IDropTarget_ = {
     0x00000122u, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}
 };
 
+static const IID LNV_IID_IDropTargetHelper_ = {
+    0x4657278Bu, 0x411Bu, 0x11D2u, {0x83u, 0x9Au, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x18u, 0xD0u}
+};
+
+#if defined(__cplusplus)
+#  define LNV_W32I_GUID_(g) (g)
+#  define LNV_W32I_PIC_ENTER_(h, w, o, pt, e) ((void)(h)->DragEnter((w), (o), (pt), (e)))
+#  define LNV_W32I_PIC_OVER_(h, pt, e) ((void)(h)->DragOver((pt), (e)))
+#  define LNV_W32I_PIC_LEAVE_(h) ((void)(h)->DragLeave())
+#  define LNV_W32I_PIC_DROP_(h, o, pt, e) ((void)(h)->Drop((o), (pt), (e)))
+#else
+#  define LNV_W32I_GUID_(g) (&(g))
+#  define LNV_W32I_PIC_ENTER_(h, w, o, pt, e) ((void)(h)->lpVtbl->DragEnter((h), (w), (o), (pt), (e)))
+#  define LNV_W32I_PIC_OVER_(h, pt, e) ((void)(h)->lpVtbl->DragOver((h), (pt), (e)))
+#  define LNV_W32I_PIC_LEAVE_(h) ((void)(h)->lpVtbl->DragLeave(h))
+#  define LNV_W32I_PIC_DROP_(h, o, pt, e) ((void)(h)->lpVtbl->Drop((h), (o), (pt), (e)))
+#endif
+
 #if defined(__cplusplus)
 #  define LNV_W32I_ADDREF_(o) ((void)(o)->AddRef())
 #  define LNV_W32I_RELEASE_(o) ((void)(o)->Release())
 #  define LNV_W32I_ENUM_(o, e) ((o)->EnumFormatEtc(DATADIR_GET, (e)))
 #  define LNV_W32I_NEXT_(e, f, n) ((e)->Next(1u, (f), (n)))
 #  define LNV_W32I_GET_(o, f, m) ((o)->GetData((f), (m)))
+#  define LNV_W32I_SET_(o, f, m) ((o)->SetData((f), (m), TRUE))
+#  define LNV_W32I_QUERY_(o, f) ((o)->QueryGetData(f))
 #else
 #  define LNV_W32I_ADDREF_(o) ((void)(o)->lpVtbl->AddRef(o))
 #  define LNV_W32I_RELEASE_(o) ((void)(o)->lpVtbl->Release(o))
 #  define LNV_W32I_ENUM_(o, e) ((o)->lpVtbl->EnumFormatEtc((o), DATADIR_GET, (e)))
 #  define LNV_W32I_NEXT_(e, f, n) ((e)->lpVtbl->Next((e), 1u, (f), (n)))
 #  define LNV_W32I_GET_(o, f, m) ((o)->lpVtbl->GetData((o), (f), (m)))
+#  define LNV_W32I_SET_(o, f, m) ((o)->lpVtbl->SetData((o), (f), (m), TRUE))
+#  define LNV_W32I_QUERY_(o, f) ((o)->lpVtbl->QueryGetData((o), (f)))
 #endif
 
 typedef struct LnvW32DropTarget_ LnvW32DropTarget_;
@@ -85,8 +108,12 @@ struct LnvDropIn_ {
     LnvDropFn fn;
     void *user;
     const LnvW32DropTarget_ *over;      /* the drag is over this one; NULL: there is none */
+    IDropTargetHelper *picture;         /* Windows shows the picture of a drag over our windows only if it is told where that is; NULL: it will not */
+    DWORD effect;                       /* what the last answer was */
     bool busy;                          /* one of the functions below runs */
     LnvDragAction allowed;
+    void *session;                      /* of lnv_platform_start_drag: it is a drag of our own */
+    bool files;                         /* there are files among the types */
     uint32_t type_count;
     LnvW32DropType_ types[LNV_TRANSFER_MAX_TYPES];
     const char *names[LNV_TRANSFER_MAX_TYPES];
@@ -132,6 +159,44 @@ static void lnv_w32i_look_into_(struct LnvDropIn_ *d, IDataObject *data)
     LNV_W32I_RELEASE_(e);
 }
 
+static FORMATETC lnv_w32i_format_(UINT id)
+{
+    FORMATETC f;
+    memset(&f, 0, sizeof(f));
+    f.cfFormat = (CLIPFORMAT)id;
+    f.dwAspect = (DWORD)DVASPECT_CONTENT;
+    f.lindex = -1;
+    f.tymed = (DWORD)TYMED_HGLOBAL;
+    return f;
+}
+
+/* Whether this is the drag that lnv_platform_start_drag is busy with. The object can be another one, which OLE has put around ours, so
+ * it is asked. A program that lied would only get us to take something of our own. */
+static void *lnv_w32i_session_(const LnvPlatform *p, IDataObject *data)
+{
+    FORMATETC f = lnv_w32i_format_(lnv_w32_own_drag_());
+    if (p->active_drag_payload == NULL || p->active_drag_payload->session == NULL) return NULL;
+    return LNV_W32I_QUERY_(data, &f) == S_OK ? p->active_drag_payload->session : NULL;
+}
+
+/* What has become of the content, for the program that it comes from. Not all of them listen. */
+static void lnv_w32i_say_(IDataObject *data, const WCHAR *name, DWORD effect)
+{
+    FORMATETC f = lnv_w32i_format_(RegisterClipboardFormatW(name));
+    STGMEDIUM m;
+    void *mem;
+    memset(&m, 0, sizeof(m));
+    m.tymed = (DWORD)TYMED_HGLOBAL;
+    m.hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof(effect));
+    mem = m.hGlobal != NULL ? GlobalLock(m.hGlobal) : NULL;
+    if (mem != NULL) {
+        memcpy(mem, &effect, sizeof(effect));
+        GlobalUnlock(m.hGlobal);
+        if (LNV_W32I_SET_(data, &f, &m) == S_OK) return;
+    }
+    if (m.hGlobal != NULL) GlobalFree(m.hGlobal);
+}
+
 /* ==== Telling the application ====================================================================================== */
 
 static LnvDropInput lnv_w32i_input_(const LnvPlatform *p, const LnvW32DropTarget_ *t, LnvDropPhase phase)
@@ -143,6 +208,7 @@ static LnvDropInput lnv_w32i_input_(const LnvPlatform *p, const LnvW32DropTarget
     in.allowed = d->allowed;
     in.types = d->names;
     in.type_count = d->type_count;
+    in.session = d->session;
     return in;
 }
 
@@ -163,12 +229,14 @@ static bool lnv_w32i_place_(const LnvW32DropTarget_ *t, DWORD keys, POINTL pt, L
 static LnvDropReply lnv_w32i_tell_(LnvPlatform *p, const LnvDropInput *in)
 {
     struct LnvDropIn_ *d = p->drop_in;
+    LnvDragAction allowed = d->allowed;
     LnvDropReply reply;
     reply.action = LNV_DRAG_ACTION_NONE;
     reply.type = 0u;
     d->fn(d->user, in, &reply);
+    if (d->session != NULL && reply.action == LNV_DRAG_ACTION_MOVE) allowed |= LNV_DRAG_ACTION_MOVE;   /* other programs may not */
     /* Whoever has got nothing cannot have moved it: that program would delete it. */
-    if ((reply.action & d->allowed) != reply.action || (reply.action & (reply.action - 1u)) != 0u || reply.type >= d->type_count ||
+    if ((reply.action & allowed) != reply.action || (reply.action & (reply.action - 1u)) != 0u || reply.type >= d->type_count ||
         in->result != LNV_OK) {
         reply.action = LNV_DRAG_ACTION_NONE;
     }
@@ -223,15 +291,10 @@ static void lnv_w32i_leave_(LnvPlatform *p, const LnvW32DropTarget_ *t)
 static LnvResult lnv_w32i_fetch_(LnvPlatform *p, IDataObject *data, const LnvW32DropType_ *type, LnvW32Bytes_ *bytes,
                                  LnvTransferFiles_ *files, const char **why)
 {
-    FORMATETC f;
+    FORMATETC f = lnv_w32i_format_(type->format);
     STGMEDIUM m;
     LnvResult r = LNV_ERR_IO;
-    memset(&f, 0, sizeof(f));
     memset(&m, 0, sizeof(m));
-    f.cfFormat = (CLIPFORMAT)type->format;
-    f.dwAspect = (DWORD)DVASPECT_CONTENT;
-    f.lindex = -1;
-    f.tymed = (DWORD)TYMED_HGLOBAL;
     *why = "the program that has it gives nothing";
     if (LNV_W32I_GET_(data, &f, &m) != S_OK) return r;
     if (m.tymed == (DWORD)TYMED_HGLOBAL && m.hGlobal != NULL) {
@@ -260,7 +323,7 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
     memset(&bytes, 0, sizeof(bytes));
     memset(&files, 0, sizeof(files));
     in.type = d->names[reply.type];
-    in.result = lnv_w32i_fetch_(p, data, &d->types[reply.type], &bytes, &files, &why);
+    if (d->session == NULL) in.result = lnv_w32i_fetch_(p, data, &d->types[reply.type], &bytes, &files, &why);
     if (in.result != LNV_OK) {
         LNV_LOG_WARNF(p->ctx, "platform", "drop: '%s': %s", in.type, why);
     } else {
@@ -278,7 +341,24 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
     return reply.action;
 }
 
+/* What Windows hears of the answer. An effect that the source has not allowed means to it that nobody takes the drag, so it hears of one
+ * that is allowed when our own window moves what no other program may move; the source is told by the window what has really happened. */
+static DWORD lnv_w32i_effect_(LnvPlatform *p, LnvDragAction action)
+{
+    const LnvDragAction allowed = p->drop_in->allowed;
+    p->own_drag_moves = (action & ~allowed) != 0u;
+    return lnv_w32_effects_of_(p->own_drag_moves ? allowed & (0u - allowed) : action);
+}
+
 /* ==== IDropTarget ================================================================================================== */
+
+static POINT lnv_w32i_point_(POINTL pt)
+{
+    POINT at;
+    at.x = pt.x;
+    at.y = pt.y;
+    return at;
+}
 
 static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
 {
@@ -290,17 +370,25 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
-    if (p->drop_in->over != NULL) lnv_w32i_leave_(p, p->drop_in->over);   /* the last one has not said good-bye */
+    if (p->drop_in->over != NULL) {                        /* the last one has not said good-bye */
+        if (p->drop_in->picture != NULL) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
+        lnv_w32i_leave_(p, p->drop_in->over);
+    }
     p->drop_in->over = t;
     p->drop_in->allowed = lnv_w32_actions_of_(offered);
+    p->drop_in->session = lnv_w32i_session_(p, data);
+    p->drop_in->files = false;
     lnv_w32i_look_into_(p->drop_in, data);
-    /* "Moved" tells the other program to delete them: too early, we only have their names. */
     for (i = 0u; i < p->drop_in->type_count; ++i) {
-        if (strcmp(p->drop_in->names[i], "text/uri-list") == 0) p->drop_in->allowed &= ~LNV_DRAG_ACTION_MOVE;
+        if (strcmp(p->drop_in->names[i], "text/uri-list") == 0) p->drop_in->files = true;
     }
     action = lnv_w32i_over_(p, t, keys, pt).action;
+    *effect = p->drop_in->effect = lnv_w32i_effect_(p, action);
+    if (p->drop_in->picture != NULL) {
+        POINT at = lnv_w32i_point_(pt);
+        LNV_W32I_PIC_ENTER_(p->drop_in->picture, t->hwnd, data, &at, *effect);
+    }
     lnv_w32i_end_(p, t);
-    *effect = lnv_w32_effects_of_(action);
     return S_OK;
 }
 
@@ -311,8 +399,13 @@ static HRESULT lnv_w32i_do_over_(LnvW32DropTarget_ *t, DWORD keys, POINTL pt, DW
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
-    *effect = lnv_w32_effects_of_(lnv_w32i_over_(p, t, keys, pt).action);
+    *effect = p->drop_in->effect = lnv_w32i_effect_(p, lnv_w32i_over_(p, t, keys, pt).action);
+    if (p->drop_in->picture != NULL && p->drop_in->over == t) {
+        POINT at = lnv_w32i_point_(pt);
+        LNV_W32I_PIC_OVER_(p->drop_in->picture, &at, *effect);
+    }
     lnv_w32i_end_(p, t);
+    lnv_platform_drag_frame_(p);
     return S_OK;
 }
 
@@ -320,7 +413,9 @@ static HRESULT lnv_w32i_do_leave_(LnvW32DropTarget_ *t)
 {
     LnvPlatform *p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
+    if (p->drop_in->picture != NULL && p->drop_in->over == t) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
     lnv_w32i_leave_(p, t);
+    p->own_drag_moves = false;
     lnv_w32i_end_(p, t);
     return S_OK;
 }
@@ -328,11 +423,28 @@ static HRESULT lnv_w32i_do_leave_(LnvW32DropTarget_ *t)
 static HRESULT lnv_w32i_do_drop_(LnvW32DropTarget_ *t, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
 {
     LnvPlatform *p;
+    LnvDragAction action;
+    bool ours_to_move;
     if (data == NULL || effect == NULL) return E_INVALIDARG;
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
-    *effect = lnv_w32_effects_of_(lnv_w32i_drop_(p, t, data, keys, pt));
+    if (p->drop_in->picture != NULL && p->drop_in->over == t) {   /* first: what the application does now can take long */
+        POINT at = lnv_w32i_point_(pt);
+        LNV_W32I_PIC_DROP_(p->drop_in->picture, data, &at, p->drop_in->effect);
+    }
+    action = lnv_w32i_drop_(p, t, data, keys, pt);
+    /* The application only has the names of the files. "Moved" would make the other program delete them, before they are copied or although
+     * the application has moved them itself: say that it has nothing to do (an optimized move, see lnv_w32d_outcome_). */
+    ours_to_move = action == LNV_DRAG_ACTION_MOVE && p->drop_in->files && p->drop_in->session == NULL;
+    if (ours_to_move) {
+        lnv_w32i_say_(data, L"Performed DropEffect", DROPEFFECT_NONE);
+        lnv_w32i_say_(data, L"Logical Performed DropEffect", DROPEFFECT_MOVE);
+        *effect = DROPEFFECT_COPY;
+    } else if (action != LNV_DRAG_ACTION_NONE) {
+        *effect = lnv_w32i_effect_(p, action);
+        lnv_w32i_say_(data, L"Performed DropEffect", *effect);
+    }
     lnv_w32i_end_(p, t);
     return S_OK;
 }
@@ -444,7 +556,10 @@ static void lnv_w32i_window_off_(LnvPlatform *p, LnvPlatformWindow *w)
     if (t == NULL) return;
     (void)RevokeDragDrop(t->hwnd);
     w->drop_target = NULL;
-    if (p->drop_in->over == t) p->drop_in->over = NULL;
+    if (p->drop_in->over == t) {
+        if (p->drop_in->picture != NULL) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
+        p->drop_in->over = NULL;
+    }
     t->w = NULL;
     lnv_w32i_target_release_(t);
 }
@@ -457,6 +572,7 @@ static LnvResult lnv_w32i_drop_window_(LnvPlatform *p, LnvPlatformWindow *w, boo
         return LNV_OK;
     }
     for (w = p->windows; w != NULL; w = w->next) lnv_w32i_window_off_(p, w);
+    if (p->drop_in->picture != NULL) LNV_W32I_RELEASE_(p->drop_in->picture);
     lnv_free(p->allocator, p->drop_in, sizeof(struct LnvDropIn_), LNV_ALIGNOF(struct LnvDropIn_));
     p->drop_in = NULL;
     p->drop_window = NULL;
@@ -481,10 +597,20 @@ LnvResult lnv_win32_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, 
             (void)lnv_w32i_drop_window_(p, NULL, false);
             return r;
         }
+        if (FAILED(CoCreateInstance(LNV_W32I_GUID_(lnv_w32_clsid_drag_drop_helper_), NULL, CLSCTX_INPROC_SERVER,
+                                    LNV_W32I_GUID_(LNV_IID_IDropTargetHelper_), (void **)&p->drop_in->picture))) {
+            p->drop_in->picture = NULL;                    /* everything else works */
+        }
     }
     p->drop_in->fn = fn;
     p->drop_in->user = user;
     return LNV_OK;
+}
+
+void lnv_win32_drop_picture_for_test_(LnvPlatform *p, void *helper)
+{
+    if (p->drop_in->picture != NULL) LNV_W32I_RELEASE_(p->drop_in->picture);
+    p->drop_in->picture = (IDropTargetHelper *)helper;
 }
 
 void *lnv_win32_drop_target_for_test_(const LnvPlatformWindow *w)

@@ -43,6 +43,7 @@ typedef struct LnvUiDragPayload_ {
     uint32_t file_count;
     const char *local_type;
     void *local;
+    LnvDragAction allowed;       /* to the windows of this program; others may do less, see lnv_uidrag_hand_over_ */
     LnvDragItems items;          /* as it is now; events get a copy of it, see lnv_uidrag_lend_ */
     LnvUiDragRanges_ *ranges;    /* of `items`, or NULL */
     bool follows;                /* the rows of a built-in list, wherever they go */
@@ -55,9 +56,14 @@ typedef struct LnvUiDragPayload_ {
     /* A UI of this program has taken it from a drag of the system. */
     LnvDragAction dropped;
     bool dropped_on_source;
+    bool files_made;             /* offer.make_files has run; it does so once */
+    LnvResult files_result;      /* what it said */
+    uint64_t out_id;             /* of the drag of the system; here, because the host writes it while it runs LnvUiDragHost.start */
+    bool out_cancelled;          /* the host has been told */
 } LnvUiDragPayload_;
 
 #define LNV_UIDRAG_DWELL_NS_ (700LL * LNV_NS_PER_MS)
+#define LNV_UIDRAG_OUT_AGAIN_NS_ (500LL * LNV_NS_PER_MS)
 
 #define LNV_UIDRAG_LOCAL_ UINT32_MAX /* as the index of a type: local_type */
 #define LNV_UIDRAG_NO_TYPE_ (UINT32_MAX - 1u) /* rows of a list that change places in it: `items` says it all */
@@ -104,13 +110,15 @@ typedef struct LnvUiDrag_ {
     LnvUiDragHead_ head;         /* first */
     LnvUiDragHost host;
     bool has_host;
+    /* App: whether the user sees another window than that of `viewport` at `at`, which can lie outside of it. `*out_ours`: what is there
+     * is one of this program; false as well if nobody knows. NULL: nobody knows at all. `user` is that of the host. */
+    bool (*covered)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours);
 
     /* The drag that this UI has started. */
     LnvUiDragPayload_ *own;      /* NULL: none */
     LnvUiDragStage_ stage;
     uint32_t serial;             /* changes when a drag ends: a handler may have done that */
     LnvUiDragFlags flags;
-    LnvDragAction own_allowed;
     LnvViewportId viewport;
     uint64_t pointer_id;
     LnvPointerType pointer_type;
@@ -137,7 +145,10 @@ typedef struct LnvUiDrag_ {
     LnvUiTextCache_ count_text;
     bool want_prepare;
     bool no_out;                 /* the host could not start a drag of the system */
-    uint64_t out_id;
+    int64_t out_again_ns;        /* it was busy: ask again then; 0: at any time, and also when there is no drag */
+    bool inside;                 /* `at` is in the viewport */
+    bool under;                  /* and another window lies over it there */
+    bool outside;                /* the window at `at` is none of this program, as far as somebody knows */
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
     bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
@@ -202,6 +213,8 @@ int64_t lnv_uidrag_now_(const LnvUi *ui);
 void lnv_uidrag_payload_release_(LnvUiDragPayload_ *p);
 /* The content of p->types[type]. While it is made, the UI that has started the drag can only be read. */
 LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, LnvStrBuf *out);
+/* The files that the offer has named are about to be opened. LNV_OK: they are there. */
+LnvResult lnv_uidrag_make_files_(LnvUiDragPayload_ *p);
 bool lnv_uidrag_type_ok_(const char *type, bool mime);
 /* The arguments of an event about `p` have to live until its last handler is through, whatever that does. */
 LnvDragItems lnv_uidrag_lend_(LnvUiDragPayload_ *p);
@@ -214,7 +227,14 @@ LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source);
 /* The end of the drag that this UI has started; nobody is asked any more. */
 void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d);
 
+/* For App (app.c), after lnv_ui_enable_drag_drop with a host. */
+LNV_EXTERN_C_BEGIN
+void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
+LNV_EXTERN_C_END
+
 /* ui_drop.c */
+/* The pointer is over the UI, as far as controls are concerned. */
+bool lnv_uidrag_is_over_(const LnvUi *ui, const LnvUiDrag_ *d);
 bool lnv_uidrag_in_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pos);
 /* `pos` of a viewport in the coordinates that lnv_uiev_vp_to_local_ wants for `n`. */
 LnvVec2 lnv_uidrag_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pos);

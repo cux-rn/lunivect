@@ -375,12 +375,54 @@ static void on_files_drop(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrop，
 ```
 
 - **`a->external` 为真时内容来自别的程序，不可信。** 平台查过长度、编码和路径的写法，没有查文件在不在、内容对不对。
-- 文件只给“复制”和“链接”，不给“移动”：你收到的只是路径，答“移动”对方会马上删掉原件。
+- 默认是“复制”。按住 Shift 时 `a->action` 是 `LNV_DRAG_ACTION_MOVE`：文件由你自己搬走（现在或以后），对方不会删；你什么也不做，文件就留在原处。只想导入就写 `dropActions = { "copy" }`。
 - 内容在松开鼠标时才取，对方慢的话界面会跟着等。
 - 旧的 `LNV_EVENT_DROP_*` 不再来了。还要它们，就用 `lnv_app_enable_drag_drop(app, LNV_APP_DRAG_DROP_OLD_EVENTS)`：没有控件要的文件和文字照旧用事件通知。
 - 其他系统上控件收不到别的程序拖来的东西，旧事件照旧。
 
-从自己的窗口拖到别的窗口、别的程序还没有实现，见 [`RFC-0040`](../rfc/0040-drag-and-drop.md) §15。标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
+### 拖到别的窗口和别的程序
+
+**目前只有 Windows。** 打开了 `lnv_app_enable_drag_drop` 就有，不用另写：鼠标离开窗口，拖动就交给系统；回到自己的任何一个窗口，控件收到的还是 `local` 那个对象。用触摸和笔，或者在其他系统上，拖动留在窗口里。
+
+给别的程序的是 `text`、`files`，或者用到时才生成的 `offer`：
+
+```c
+static LnvResult provide_song(void *user, const char *type, LnvStrBuf *out)
+{
+    /* 有程序来要才调用，可能一次也不来。这时不能改界面。 */
+    if (strcmp(type, "text/plain") == 0) return lnv_strbuf_append(out, lnv_str_from_cstr((const char *)user));
+    if (strcmp(type, "text/html") == 0) return lnv_strbuf_append(out, lnv_str_from_cstr("<b>Seven Hills</b>"));
+    return LNV_ERR_NOT_FOUND;
+}
+
+static void on_song_drag_out(LnvUi *ui, LnvUiEvent *event, void *user) /* onDragPrepare */
+{
+    static const char *const types[] = { "text/html", "text/plain" }; /* 靠前的优先 */
+    LnvDataOffer offer = lnv_data_offer_default();
+    LnvUiDragDesc d = lnv_ui_drag_desc_default();
+    offer.types = types;
+    offer.type_count = 2u;
+    offer.provide = provide_song;
+    offer.user = user; /* 要活到 offer.release；这里是一直在的数据，所以不用写 release */
+    d.offer = &offer;
+    d.local_type = "app/song";
+    d.local = user;
+    (void)lnv_ui_start_drag(ui, event->current, &d);
+}
+```
+
+- **`onDragFinish` 照旧恰好来一次**，`a->external` 为真表示别的程序收下了。要不要删原来的，还是只看 `a->remove_source`：别的程序默认只能复制，所以一首歌拖到记事本，歌还在。
+- **`allowed` 里的“移动”只管自己的窗口。** 别的程序也可以把它搬走时，加 `d.flags = LNV_UI_DRAG_MOVE_OUT`：文字编辑器里选中的文字、文件管理器里的文件，用户本来就这么期待。加了以后，资源管理器在同一个盘里会直接搬走文件（`remove_source` 是假，没有东西要你删），写字板会把文字“移动”过去（`remove_source` 是真，由你删）。拿不准就不加。只允许“移动”又没有这个标志的，别的程序什么也得不到。
+- **没人收下时**：按了 Esc 是 `a->cancelled`；在没人要的地方松了手，`a->action` 是 `LNV_DRAG_ACTION_NONE`，`a->cancelled` 是假。松在自己所有窗口之外时 `a->outside` 为真，`a->position` 是松开的位置（以来源所在的窗口为准），可以在那里开一个新窗口。
+- **文件要现造的**（解压、下载附件）写 `offer.make_files`：`provide` 只给出文件名，文件可以还不存在；真的放下时才调用 `make_files`，返回时文件必须都在。不要在 `provide` 里造：鼠标经过资源管理器它就会来要文件名，那时造就卡住了。
+- 只在窗口里有意义的东西，加 `LNV_UI_DRAG_STAY_INSIDE`，就不会交给系统。
+- 拖动期间 Windows 占着界面线程，界面照常出帧。关掉来源所在的窗口，或者调用 `lnv_app_quit`，拖动就取消。
+- 鼠标下是盖在上面的别的窗口时，下面那个看不见的控件不会收到东西，拖动留在窗口里（`LNV_UI_DRAG_STAY_INSIDE`、触摸）时也一样。
+- 别的程序正在拖东西时 Windows 不让第二个拖动开始：你的拖动先留在窗口里，过一会儿自动再试。
+- 预览图不超过 256×256 像素；鼠标一按下就冲出窗口时可能还没画好，那次就没有图。
+- 不经过控件、自己直接拖文件出去，用 `lnv_platform_start_drag`。它在 Windows 上要等拖完才返回，**不要在控件的事件处理函数里调用**：那时自己的窗口收不了。
+
+标签拖出去变成新窗口要等 `DockSpace`（`T5-UI-07`）。
 
 ## 3.8 日期和时间
 

@@ -1,5 +1,6 @@
 /*
- * Lunivect Platform - content for the clipboard that is made when it is asked for, and reading without waiting (RFC-0040 §7).
+ * Lunivect Platform - content for the clipboard and for a drag that is made when it is asked for, and reading without waiting
+ * (RFC-0040 §6.2, §7).
  * SPDX-License-Identifier: MIT
  */
 #ifndef LUNIVECT_PLATFORM_CLIPBOARD_OFFER_H
@@ -9,7 +10,7 @@
 
 LNV_EXTERN_C_BEGIN
 
-/* ---- What is on the clipboard and has not been made yet ----------------------------------------------------------- */
+/* ---- What has been offered and has not been made yet --------------------------------------------------------------- */
 
 /* Windows: one format that has been announced for a type. */
 typedef struct LnvClipSlot_ {
@@ -21,17 +22,29 @@ typedef struct LnvClipSlot_ {
 
 struct LnvClipOffer_ {
     LnvDataOffer offer;                 /* `types` are copies of what the application has written, without doubles */
+    const char *what;                   /* "clipboard" or "drag", for the log */
     const char *const *canon;           /* the same types, canonical */
     LnvClipSlot_ *slots;                /* 2 * type_count */
     uint32_t slot_count;
     uint64_t empty;                     /* a bit for each type whose content has turned out to be nothing */
+    bool files_made;                    /* make_files has run; it does so once */
+    LnvResult files_result;             /* what it said */
     uint32_t busy;                      /* the application is making content: it is not released before that is done */
     bool lost;                          /* nobody can ask any more */
     size_t bytes;                       /* of this block */
 };
 
+/* A copy of the offer with the names, without those that mean the same as an earlier one. NULL: `out_r` says why, and it is in the log. */
+LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, const char *what, LnvResult *out_r, const char *fn);
+/* The caller still owns what was offered. */
+void lnv_clip_offer_free_(LnvPlatform *p, LnvClipOffer_ *o);
 /* The content of a type; logs why there is none. `out` is empty after an error. */
 LnvResult lnv_clip_offer_provide_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t type, LnvStrBuf *out);
+bool lnv_clip_offer_is_files_(const LnvClipOffer_ *o, uint32_t type);
+/* Somebody is about to open the files that `provide` has named: LNV_OK if they are there. */
+LnvResult lnv_clip_offer_files_(LnvPlatform *p, LnvClipOffer_ *o);
+/* Both, for the clipboard: whoever gets the names opens the files. */
+LnvResult lnv_clip_offer_paste_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t type, LnvStrBuf *out);
 /* Nobody can ask any more: releases it, or lets the one do that who is busy with it. */
 void lnv_clip_offer_end_(LnvPlatform *p, LnvClipOffer_ *o);
 

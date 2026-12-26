@@ -2337,6 +2337,11 @@ typedef struct LnvDragOutEventData {
     LnvResult result;             /* LNV_OK (incl. cancel) or platform error */
     bool accepted;
     bool remove_source;           /* the content was moved, and the source has to delete the original (RFC-0040 §3.3) */
+    /* Only where the system tells, so far on Windows: */
+    bool dropped;                 /* the button was released; nobody wanted it if `accepted` is false. False: the drag was
+                                   * cancelled, or the system does not tell */
+    bool outside;                 /* dropped, and not over a window of this platform */
+    float x, y;                   /* dropped: where, in the source window, DIP; NAN: unknown */
 } LnvDragOutEventData;
 ```
 
@@ -7497,6 +7502,7 @@ typedef struct LnvDataOffer {
     LnvResult (*provide)(void *user, const char *type, LnvStrBuf *out);
     void (*release)(void *user);
     void *user;
+    LnvResult (*make_files)(void *user);   /* default NULL: the files are there; read only when `size` covers it */
 } LnvDataOffer;
 ```
 
@@ -7506,7 +7512,13 @@ Content that is made when somebody asks for it. Used for dragging and for the cl
   "text/uri-list" files, as file: URLs separated by CRLF (RFC 2483)
 `provide` appends the content of one type to `out`. It runs on the platform thread, possibly in the middle of an
 event of the application: it may read application data, but not change the UI, the clipboard or a drag, and not
-wait for the user. It may run several times or never. After a failure the receiver gets nothing for that type.
+wait for the user. It may run several times or never, and long before anything is dropped: the Explorer asks for the
+files as soon as the pointer comes over one of its windows. After a failure the receiver gets nothing for that type.
+`make_files` (optional) is for programs that first have to make the files, such as those in an archive: `provide` may
+give "text/uri-list" the names of files that are not there yet then. It runs under the same rules, at most once, when
+the receiver is about to open them: when a drag was dropped somewhere and somebody has asked for the files, or after
+`provide` when they are pasted. All of them have to be there when it returns. After a failure nothing was dropped or
+pasted. Where a clipboard cannot ask later, that is right after they were copied.
 `release` (optional) runs exactly once, when nobody can ask any more.
 A function that takes an offer owns it after LNV_OK and calls `release` later; after an error it does not own it
 and `release` does not run. The array `types` and its strings are copied.
@@ -7548,7 +7560,8 @@ typedef struct LnvDropInput {
     uint64_t window_id;
     LnvVec2 position;                  /* in the window, DIP */
     LnvKeyMods mods;
-    LnvDragAction allowed;             /* by the source; COPY when the system does not tell */
+    LnvDragAction allowed;             /* by the source; COPY when the system does not tell. With `session`: to other programs,
+                                        * lnv_ui_drop_input knows itself what its own windows may do */
     LnvDragAction proposed;            /* by the system, one of `allowed`; NONE: it does not tell */
     const char *const *types;          /* MIME types, best first */
     uint32_t type_count;
