@@ -107,6 +107,37 @@ static uint32_t wj_line_(const Wj_ *w)
 
 /* ==== Errors ================================================================================= */
 
+void lnvl_one_line(char *text, bool utf8)
+{
+    const unsigned char *from = (const unsigned char *)text;
+    while (*from != 0u) {
+        if (utf8 && from[0] == 0xC2u && from[1] >= 0x80u && from[1] <= 0x9Fu) {
+            *text++ = '?';
+            from += 2;
+        } else {
+            *text++ = *from < 0x20u || *from == 0x7Fu ? '?' : (char)*from;
+            from++;
+        }
+    }
+    *text = '\0';
+}
+
+static void wj_say_(const char *file, char *out_error, size_t error_cap, const char *fmt, ...) LNV_PRINTF_FORMAT(4, 5);
+
+/* All that is ever put into `out_error`: the name of the file and what comes behind it. */
+static void wj_say_(const char *file, char *out_error, size_t error_cap, const char *fmt, ...)
+{
+    char why[440];
+    va_list ap;
+    if (error_cap == 0u) return;
+    va_start(ap, fmt);
+    (void)vsnprintf(why, sizeof(why), fmt, ap);
+    va_end(ap);
+    lnvl_one_line(why, true);
+    (void)snprintf(out_error, error_cap, "%.400s%s", file, why);
+    lnvl_one_line(out_error, false);
+}
+
 static LnvResult wj_fail_(const Wj_ *w, LnvResult r, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 
 /* "file:line: ..." with the line that the reader is at. */
@@ -117,13 +148,13 @@ static LnvResult wj_fail_(const Wj_ *w, LnvResult r, const char *fmt, ...)
     va_start(ap, fmt);
     (void)vsnprintf(why, sizeof(why), fmt, ap);
     va_end(ap);
-    (void)snprintf(w->out_error, w->error_cap, "%.400s:%u: %s", w->file, (unsigned)wj_line_(w), why);
+    wj_say_(w->file, w->out_error, w->error_cap, ":%u: %s", (unsigned)wj_line_(w), why);
     return r;
 }
 
 static LnvResult wj_no_memory_(const Wj_ *w)
 {
-    (void)snprintf(w->out_error, w->error_cap, "%.400s: out of memory", w->file);
+    wj_say_(w->file, w->out_error, w->error_cap, ": out of memory");
     return LNV_ERR_OUT_OF_MEMORY;
 }
 
@@ -569,8 +600,8 @@ LnvResult lnvl_widgets_add_json(LnvlAppSchema *io_schema, const char *file, cons
     r = lnv_json_parse(io_schema->alloc, json, len, &desc, &doc, &err);
     if (r == LNV_ERR_OUT_OF_MEMORY) return wj_no_memory_(&w);
     if (r != LNV_OK) {
-        if (err.line > 0u) (void)snprintf(out_error, error_cap, "%.400s:%u:%u: %s", file, (unsigned)err.line, (unsigned)err.column, err.message);
-        else (void)snprintf(out_error, error_cap, "%.400s: %s", file, err.message);
+        if (err.line > 0u) wj_say_(file, out_error, error_cap, ":%u:%u: %s", (unsigned)err.line, (unsigned)err.column, err.message);
+        else wj_say_(file, out_error, error_cap, ": %s", err.message);
         return r;
     }
     wj_names_init_(&w.props, io_schema->alloc);
@@ -593,7 +624,7 @@ LnvResult lnvl_widgets_add_file(LnvlAppSchema *io_schema, const char *path, char
     LnvResult r = LNV_OK;
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
-        (void)snprintf(out_error, error_cap, "%.400s: cannot open the file", path);
+        wj_say_(path, out_error, error_cap, ": cannot open the file");
         return LNV_ERR_IO;
     }
     lnv_strbuf_init(&text, io_schema->alloc);
@@ -601,12 +632,12 @@ LnvResult lnvl_widgets_add_file(LnvlAppSchema *io_schema, const char *path, char
         r = lnv_strbuf_append(&text, lnv_str_make(piece, got));
     }
     if (r != LNV_OK) {
-        (void)snprintf(out_error, error_cap, "%.400s: out of memory", path);
+        wj_say_(path, out_error, error_cap, ": out of memory");
     } else if (ferror(f) != 0) {
-        (void)snprintf(out_error, error_cap, "%.400s: cannot read the file", path);
+        wj_say_(path, out_error, error_cap, ": cannot read the file");
         r = LNV_ERR_IO;
     } else if (text.len >= cap) {
-        (void)snprintf(out_error, error_cap, "%.400s: larger than %u MiB", path, (unsigned)(LNVL_WIDGETS_MAX_FILE_BYTES >> 20));
+        wj_say_(path, out_error, error_cap, ": larger than %u MiB", (unsigned)(LNVL_WIDGETS_MAX_FILE_BYTES >> 20));
         r = LNV_ERR_LIMIT_EXCEEDED;
     }
     (void)fclose(f);

@@ -65,6 +65,17 @@ def test_widgets(layoutc):
                 r = run([layoutc] + command + [a for f in files for a in ("--widgets", f)])
                 assert r.returncode == 2 and r.stderr.startswith("layoutc: --widgets: ") and text in r.stderr, (files, r.stderr)
                 assert not out.exists()
+        # An error is one line, whatever is in the file, and nothing of it gets to the terminal as a command.
+        odd = put("odd.json", '{ "name": "A", "content": "none", "base": "x\\n\\u001b[31my" }')
+        r = run([layoutc, "check", ui, "--widgets", odd])
+        assert r.returncode == 2 and r.stderr.count("\n") == 1 and "\x1b" not in r.stderr and "'x??[31my'" in r.stderr, repr(r.stderr)
+        odd = put("odd.json", '{ "name": "A", "content": "none", "properties": [ { "name": "p", "type": "Enum", "values": [ "x\\n\\u001by" ] } ] }')
+        odd_ui = put("odd.lnvl", '--! lnvl 1\n{ A; p = "xy"; ["a\\n\\27.b"] = 1; }\n')
+        r = run([layoutc, "check", odd_ui, "--widgets", odd])
+        assert r.returncode == 1 and r.stderr.count("\n") == 3 and "\x1b" not in r.stderr, repr(r.stderr)
+        assert "did you mean 'x??y'?" in r.stderr and "'a??.b'" in r.stderr, repr(r.stderr)
+        r = run([layoutc, "check", odd_ui, "--widgets", odd, "--format", "json"])
+        assert r.returncode == 1 and any("'x\n\x1by'" in d.get("hint", "") for d in json.loads(r.stdout)["diagnostics"]), r.stdout
         # A folder is no file, on Linux it can be opened all the same; and 8 MiB is all that is read.
         r = run([layoutc, "check", ui, "--widgets", str(root)])
         assert r.returncode == 2 and ("cannot open the file" in r.stderr or "cannot read the file" in r.stderr), r.stderr

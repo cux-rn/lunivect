@@ -194,6 +194,12 @@ static void test_wj_errors(void)
          "w.json:5: event 'onQ' has another routing than that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},
         {WT_PROP("{ \"name\": \"seen\", \"type\": \"Bool\" }"),
          "w.json:5: property 'seen' has another type or other values than that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        /* Control characters of the file do not get into the text: LF, ESC, DEL and the ones that take two bytes. */
+        {WT_FILE("{ \"name\": \"A\\n\\u001b[31m\", \"content\": \"none\" }"), "w.json:3: no layout can use the name 'A??[31m': it is not", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"base\": \"\\u0085\\u007f\\u009b\\u00a0\\u00e9\\u0001\\r\\n\" }"),
+         "w.json:3: there is no base class '???\xC2\xA0\xC3\xA9???' of 'A'", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"a\\nb\" }"), "w.json:3: 'content' is \"a?b\", which", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"\\n\": 1 }"), "w.json:3: a widget has no '?'", LNV_ERR_INVALID_DATA},
         /* an event */
 #define WT_EVENT(e) WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"events\": [ { \"name\": \"onA\", \"routing\": \"direct\" },\n" e " ] }")
         {WT_EVENT("{ \"name\": \"onB\" }"), "w.json:4: 'routing' is missing", LNV_ERR_INVALID_DATA},
@@ -244,6 +250,19 @@ static void test_wj_errors(void)
         lnv_tracking_allocator_stats(&t.ta, &st);
         LNV_CHECK_EQ_U64(st.live_bytes, held);
     }
+    /* Nor do those of the name of the file, with whatever is wrong. */
+    LNV_CHECK_EQ_INT(wt_add(&t, "a\nb", "{"), LNV_ERR_PARSE);
+    LNV_CHECK(strncmp(t.why, "a?b:1:2: ", 9u) == 0);
+    LNV_CHECK_EQ_INT(wt_add(&t, "a\nb", "{}"), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(strcmp(t.why, "a?b:1: 'name' is missing") == 0);
+    LNV_CHECK_EQ_INT(lnvl_widgets_add_file(&t.s, "no\nsuch/file\x1b", t.why, sizeof(t.why)), LNV_ERR_IO);
+    LNV_CHECK(strcmp(t.why, "no?such/file?: cannot open the file") == 0);
+    LNV_CHECK_EQ_INT(wt_add(&t, "\xC2\x9B", "{}"), LNV_ERR_INVALID_DATA); /* a Chinese letter in the encoding that Windows gives a path in */
+    LNV_CHECK(strcmp(t.why, "\xC2\x9B:1: 'name' is missing") == 0);
+    lnv_tracking_allocator_fail_after(&t.ta, 0);
+    LNV_CHECK_EQ_INT(wt_add(&t, "a\nb", "{}"), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&t.ta, -1);
+    LNV_CHECK(strcmp(t.why, "a?b: out of memory") == 0);
     /* With a byte order mark and with CR LF the lines are the same. */
     LNV_CHECK_EQ_INT(wt_add(&t, "w.json", "\xEF\xBB\xBF{\r\n\"format\": 1,\r\n\"widgets\": [ { \"na\\\"me\": [ { }, \"]\" ] } ] }"), LNV_ERR_INVALID_DATA);
     LNV_CHECK(strcmp(t.why, "w.json:3: 'name' is missing") == 0);

@@ -354,11 +354,14 @@ static void emit_diags_text_(const LnvlSemaDiag *items, uint32_t count)
 {
     uint32_t i;
     for (i = 0u; i < count; i++) {
-        const LnvlSemaDiag *d = &items[i];
+        LnvlSemaDiag d = items[i];
+        lnvl_one_line(d.file, false);
+        lnvl_one_line(d.message, true);
+        lnvl_one_line(d.hint, true);
         fprintf(stderr, "%s:%u:%u: %s[%s]: %s\n",
-                d->file, d->start_line, d->start_col, sev_str_(d->severity), d->code, d->message);
-        if (d->hint[0] != '\0') {
-            fprintf(stderr, "  hint: %s\n", d->hint);
+                d.file, d.start_line, d.start_col, sev_str_(d.severity), d.code, d.message);
+        if (d.hint[0] != '\0') {
+            fprintf(stderr, "  hint: %s\n", d.hint);
         }
     }
 }

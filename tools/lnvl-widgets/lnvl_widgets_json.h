@@ -24,6 +24,11 @@ LnvResult lnvl_widgets_add_json(LnvlAppSchema *io_schema, const char *file, cons
 /* Read `path` and do that. Also LNV_ERR_IO. */
 LnvResult lnvl_widgets_add_file(LnvlAppSchema *io_schema, const char *path, char *out_error, size_t error_cap);
 
+/* Text with names from a file, before it goes to a terminal: a '?' for each control character, so that it is one line and says
+ * nothing to the terminal. `utf8`: also for U+0080 to U+009F; false for paths, which can be in another encoding, where these bytes
+ * are a letter. `out_error` has been through it. */
+void lnvl_one_line(char *text, bool utf8);
+
 LNV_EXTERN_C_END
 
 #endif /* LNVL_WIDGETS_JSON_H */

@@ -338,6 +338,8 @@ def run_widgets_session(exe):
             {"name": "HexView", "content": "none", "properties": [{"name": "bytesPerRow", "type": "Int32"}]}]}), encoding="utf-8")
         bad = pathlib.Path(td) / "bad.json"
         bad.write_text('{ "format": 1 }', encoding="utf-8")
+        odd = pathlib.Path(td) / "odd.json"
+        odd.write_text('{ "name": "A", "content": "none", "base": "x\\n\\u001by" }', encoding="utf-8")
         text = "--! lnvl 1\n{ HexView; bytesPerRow = 4; }\n"
         messages = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -347,15 +349,17 @@ def run_widgets_session(exe):
             {"jsonrpc": "2.0", "id": 2, "method": "shutdown"},
             {"jsonrpc": "2.0", "method": "exit"},
         ]
-        done = subprocess.run([exe, "--stdio", "--widgets", str(bad), "--widgets", str(good)],
+        done = subprocess.run([exe, "--stdio", "--widgets", str(bad), "--widgets", str(good), "--widgets", str(odd)],
                               input=b"".join(encode_msg(m) for m in messages), capture_output=True, timeout=30)
         assert done.returncode == 0, done
         assert b"'widgets' is missing" in done.stderr, done.stderr
+        assert b"'x??y'" in done.stderr and done.stderr.count(b"\n") == 2 and b"\x1b" not in done.stderr, done.stderr
         out = io.BytesIO(done.stdout)
         assert read_msg(out)["id"] == 1
         said = read_msg(out)
         assert said["method"] == "window/showMessage" and said["params"]["type"] == 1, said
-        assert said["params"]["message"] == f"--widgets: {bad}:1: 'widgets' is missing", said
+        first, second = said["params"]["message"].split("\n")   # a line for each file
+        assert first == f"--widgets: {bad}:1: 'widgets' is missing" and second.startswith(f"--widgets: {odd}:1: ") and "'x??y'" in second, said
         shown = read_msg(out)
         assert shown["method"] == "textDocument/publishDiagnostics" and shown["params"]["diagnostics"] == [], shown
         assert read_msg(out)["id"] == 2
