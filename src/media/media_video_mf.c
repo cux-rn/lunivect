@@ -814,6 +814,8 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
 #if defined(LNV_HAS_GPU)
     WinMfGpuSurface_ *surf;
     ID3D11DeviceContext *dctx;
+    D3D11_TEXTURE2D_DESC from, to;
+    D3D11_BOX box;
     if (frame == NULL || gpu == NULL || dst_nv12 == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!frame->info.is_gpu_backed || frame->gpu_native == NULL) return LNV_ERR_UNSUPPORTED;
     if (lnv_gpu_device_backend(gpu) != LNV_GPU_BACKEND_D3D11) return LNV_ERR_UNSUPPORTED;
@@ -822,8 +824,16 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     surf = (WinMfGpuSurface_ *)frame->gpu_native;
     dctx = lnv_gpu_d3d11_context(gpu);
     if (dctx == NULL || surf->tex == NULL) return LNV_ERR_DEVICE_LOST;
+    /* The decoder stores whole blocks, 1088 lines for 1080. What does not fit would be written behind the texture: the software
+     * device of the system is lost then. */
+    ID3D11Texture2D_GetDesc(dst_nv12, &to);
+    ID3D11Texture2D_GetDesc(surf->tex, &from);
+    memset(&box, 0, sizeof(box));
+    box.right = to.Width < from.Width ? to.Width : from.Width;
+    box.bottom = to.Height < from.Height ? to.Height : from.Height;
+    box.back = 1u;
     ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u,
-                                              (ID3D11Resource *)surf->tex, surf->subresource_index, NULL);
+                                              (ID3D11Resource *)surf->tex, surf->subresource_index, &box);
     return LNV_OK;
 #else
     (void)frame; (void)gpu; (void)dst_nv12;
