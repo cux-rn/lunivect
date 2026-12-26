@@ -16,8 +16,8 @@
 |---|---|
 | `src/ui/widgets/widget_scroll_area.c` | 新文件：`ScrollArea` 全部，符号都以 `lnv_uiarea_` 开头 |
 | `include/lunivect/ui_custom.h` | 新头文件：`LnvScrollContent`、`LnvScrollState` 和五个函数 |
-| `src/ui/ui_registry.c` | 登记时的检查；派生类接在父类后面的规则（`lnv_uireg_extend_`） |
-| `src/ui/ui_tree.c` | 取状态的几个函数：`lnv_ui_state_`（某一层的）、`lnv_ui_builtin_state_`（内置类的） |
+| `src/ui/ui_registry.c` | 登记时的检查；派生类接在父类后面的规则（`lnv_uireg_extend_`）；取状态的函数 `lnv_ui_state_`（某一层的）、`lnv_ui_builtin_state_`（内置类的） |
+| `src/ui/ui_tree.c`、`ui_events.c`、`ui_props.c` | 一层层地 `init`、`fini`、`event`、`property_changed` |
 | `src/ui/ui_scroll.c`、七个会滚动的控件 | 一次滚多少改成 `double` |
 | `tests/ui/test_ui_area.c`、`test_ui_custom.c`、`ui_derived.c` | 见“测试” |
 
