@@ -22,7 +22,8 @@ typedef enum LnvTeEditKind_ {
     LNV_TE_EDIT_OTHER = 0,
     LNV_TE_EDIT_INSERT = 1,
     LNV_TE_EDIT_DELETE_BACK = 2,
-    LNV_TE_EDIT_DELETE_FWD = 3
+    LNV_TE_EDIT_DELETE_FWD = 3,
+    LNV_TE_EDIT_MOVE = 4     /* characters have only changed places */
 } LnvTeEditKind_;
 
 typedef enum LnvTeDragUnit_ {

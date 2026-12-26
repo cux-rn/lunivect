@@ -327,7 +327,7 @@ bool lnv_te_can_coalesce_(bool undo_break, LnvTeEditKind_ prev_kind, int64_t pre
                           LnvTeEditKind_ kind, int64_t now_ns,
                           size_t pos, size_t old_len, size_t new_len)
 {
-    if (undo_break || kind == LNV_TE_EDIT_OTHER || prev_kind != kind) return false;
+    if (undo_break || kind == LNV_TE_EDIT_OTHER || kind == LNV_TE_EDIT_MOVE || prev_kind != kind) return false;
     if (now_ns < prev_time_ns || (now_ns - prev_time_ns) >= LNV_TE_COALESCE_NS) return false;
     if (kind == LNV_TE_EDIT_INSERT) {
         return prev_old_len == 0u && old_len == 0u && pos == prev_pos + prev_new_len;

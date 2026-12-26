@@ -421,6 +421,13 @@ static void lnv_wtf_undo_commit_owned_(LnvUi *ui, LnvUiTextFieldState_ *st, size
     st->undo_gen++;
 }
 
+/* Undoing or redoing a move cannot make the text longer: maxLength, which may be smaller by now, takes nothing away from it. */
+static const LnvUiEditPut_ *lnv_wtf_undo_put_(const LnvWtfUndoEntry_ *e)
+{
+    static const LnvUiEditPut_ as_is = {0u, 0u, NULL, 0u, SIZE_MAX, 0u, true};
+    return e->kind == LNV_TE_EDIT_MOVE ? &as_is : NULL;
+}
+
 /* ==== Text Mutation ========================================================================== */
 
 static void lnv_wtf_emit_text_change_(LnvUi *ui, LnvNode node, const char *old_s, size_t old_l, const char *new_s,
@@ -1215,7 +1222,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
                     bool noop_clamped = false;
                     if (pos <= tlen && new_len <= tlen - pos) {
                         if (lnv_wtf_replace_range_ex_(self, pos, pos + new_len, e->old_text, e->old_len, false,
-                                                      LNV_TE_EDIT_OTHER, NULL, &actual_ins, &noop_clamped) ||
+                                                      LNV_TE_EDIT_OTHER, lnv_wtf_undo_put_(e), &actual_ins, &noop_clamped) ||
                             noop_clamped) {
                             const LnvUiNode_ *n2 = lnv_ui_get_node_(self->ui, self->node);
                             if (n2 != NULL && n2->widget_state != NULL) {
@@ -1254,7 +1261,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
                     bool noop_clamped = false;
                     if (pos <= tlen && old_len <= tlen - pos) {
                         if (lnv_wtf_replace_range_ex_(self, pos, pos + old_len, e->new_text, e->new_len, false,
-                                                      LNV_TE_EDIT_OTHER, NULL, &actual_ins, &noop_clamped) ||
+                                                      LNV_TE_EDIT_OTHER, lnv_wtf_undo_put_(e), &actual_ins, &noop_clamped) ||
                             noop_clamped) {
                             const LnvUiNode_ *n2 = lnv_ui_get_node_(self->ui, self->node);
                             if (n2 != NULL && n2->widget_state != NULL) {
@@ -1624,7 +1631,8 @@ static bool lnv_wtf_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
     self.node = node;
     self.state = lnv_ui_get_node_(ui, node)->widget_state;
     lnv_te_preedit_clear_(&((LnvUiTextFieldState_ *)self.state)->preedit);
-    return lnv_wtf_replace_range_ex_(&self, in->lo, in->hi, in->text, in->len, true, LNV_TE_EDIT_OTHER, in, NULL, NULL);
+    return lnv_wtf_replace_range_ex_(&self, in->lo, in->hi, in->text, in->len, true, in->as_is ? LNV_TE_EDIT_MOVE : LNV_TE_EDIT_OTHER,
+                                     in, NULL, NULL);
 }
 
 static void lnv_wtf_drag_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
