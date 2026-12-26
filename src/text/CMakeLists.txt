@@ -6,6 +6,7 @@ set(LNV_TEXT_SOURCES
     font_match.c
     font_list.c
     boundaries.c
+    cell_width.c
     layout.c
     caret.c
     raster.c

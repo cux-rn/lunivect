@@ -282,6 +282,21 @@ LNV_API LnvFontCollection *lnv_ui_fonts(const LnvUi *ui);
 LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key);
 
 /**
+ * Lay out text in the style that is in effect on the widget, as in lnv_node_text_style, with the fonts of the UI. Draw it with
+ * lnv_canvas_draw_text_layout (render2d_text.h). Several styles, other alignment or "..." at the end: lnv_text_layout_create.
+ * @param len         bytes, or SIZE_MAX: `utf8` ends with a NUL.
+ * @param max_width   DIP: lines are broken between words; 0 = only where the text has a line break.
+ * @param line_height DIP from line to line; 0 = as the font wants it.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (the UI has no text engine), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY. `*out_layout` is NULL then.
+ * @ownership The caller owns `*out_layout`, and destroys it with lnv_text_layout_destroy, at the latest in `fini`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height,
+                                       LnvTextLayout **out_layout);
+
+/**
  * Pixels per DIP where `node` is shown; windows on different monitors can differ. A change measures everything again.
  * @return > 0; 1 if `node` is invalid or on a wrong thread.
  * @ownership Pure query.
@@ -340,6 +355,63 @@ LNV_API LnvResult lnv_ui_get_clipboard_text(LnvUi *ui, LnvStrBuf *io_text);
  */
 LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);
 
+/* ==== Text in cells (RFC-0043 §17.6) ========================================================= */
+/*
+ * For terminals, bytes and code: every character takes one cell or two, all cells have the same size, and that is whole pixels.
+ * Each character is laid out by itself, so there are no ligatures; characters that the font does not have come from other fonts, as
+ * in all text; bold and italic do not change the cells.
+ *
+ *     measure:  (void)lnv_glyph_grid_update(self, &s->grid);                 each time; it is NULL at first
+ *               cell = lnv_glyph_grid_cell(s->grid);                         zero while there is no font
+ *     draw:     lnv_glyph_grid_draw(s->grid, canvas, lnv_vec2(x + column * cell.width, row_top), text, len, color, 0u);
+ *     fini:     lnv_glyph_grid_destroy(s->grid);
+ *
+ * Draw what is behind the text, underlines and the caret with lnv_canvas_fill_rect.
+ */
+
+typedef struct LnvGlyphGrid LnvGlyphGrid;
+
+/** The size of a cell in DIP; all of it is whole pixels. @stability experimental */
+typedef struct LnvGlyphCell {
+    float width, height;
+    float baseline;                   /* below the top of the cell */
+    float underline, underline_height;/* the top of an underline, below that of the cell, and how high it is */
+} LnvGlyphCell;
+
+#define LNV_GLYPH_BOLD   0x1u
+#define LNV_GLYPH_ITALIC 0x2u
+
+/**
+ * Make the grid for the font that is in effect on the widget, or make it anew if the font, its size or the pixels per DIP are
+ * others than before; else it does next to nothing. Call it in `measure`, each time.
+ * @param io_grid  points to NULL at first. After an error it is as before.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (the UI has no text engine), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership `*io_grid` belongs to the caller: destroy it in `fini`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_glyph_grid_update(const LnvWidgetSelf *self, LnvGlyphGrid **io_grid);
+
+/** Destroy a grid; NULL is ignored. @return none. @ownership Consumes `grid`. @thread owner-thread @stability experimental */
+LNV_API void lnv_glyph_grid_destroy(LnvGlyphGrid *grid);
+
+/** @return The size of a cell; zero if `grid` is NULL. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);
+
+/**
+ * Draw a piece of one line in one color. Each character begins a cell, from left to right, also in scripts that go the other way;
+ * those without a width and control characters are not drawn.
+ * @param at     the top left corner of the first cell.
+ * @param style  LNV_GLYPH_*.
+ * @return The columns that the text takes: those of lnv_text_cell_width. 0 if `grid`, `canvas` or `utf8` is NULL.
+ * @ownership Borrows `utf8`. Keeps the glyphs of up to 4096 characters.
+ * @thread owner-thread, in `draw`
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_glyph_grid_draw(LnvGlyphGrid *grid, LnvCanvas *canvas, LnvVec2 at, const char *utf8, size_t len, LnvColor8 color,
+                                     uint32_t style);
+
 /* ==== Layout, timers, parts and keys (RFC-0043 §10) ========================================== */
 
 /**
@@ -365,7 +437,8 @@ typedef struct LnvTimerEventArgs {
  * requested from the host. A timer of the same id that waits already is moved to `time_ns`, sooner or later. Timers with
  * other ids and that of lnv_widget_request_timer are not touched. Gone with the node.
  * In `event` return true only for ids of your own: a base class can have timers as well. The ids are those of the node, so a class
- * that extends another one needs ids that the other does not use.
+ * that extends another one needs ids that the other does not use. None of the classes of Lunivect uses one, ScrollArea and the
+ * other built-in widgets included: all ids up to LNV_WIDGET_TIMER_ID_MAX are for the classes of applications.
  * @param id  1 to LNV_WIDGET_TIMER_ID_MAX.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `self`.

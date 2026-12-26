@@ -176,6 +176,7 @@ typedef struct RwRig_ {
     int64_t t;
     float scale;
     LnvWidgetClassId plain, rows, cells; /* no rows for a reader, rows, rows and a cell */
+    LnvWidgetClassId kid;                /* goes on where `cells` ends, with a state of its own */
     LnvNode node;
     RwSays_ says;
     uint32_t told;                       /* LNV_SEM_EVENT_STRUCTURE_CHANGED of `node` */
@@ -197,9 +198,19 @@ static LnvWidgetClassId rw_class_(LnvUi *ui, const char *name, const LnvWidgetCa
     return id;
 }
 
+#define RW_MAGIC 0x51C0A5EDu
+static LnvResult rw_kid_init_(const LnvWidgetSelf *self)
+{
+    LNV_CHECK_EQ_U64(*(const uint32_t *)self->state, 0u);
+    *(uint32_t *)self->state = RW_MAGIC;
+    return LNV_OK;
+}
+static void rw_kid_fini_(const LnvWidgetSelf *self) { LNV_CHECK_EQ_U64(*(const uint32_t *)self->state, RW_MAGIC); }
+
 static bool rw_open_(RwRig_ *g)
 {
-    static LnvWidgetCallbacks plain, rows, cells;
+    static LnvWidgetCallbacks plain, rows, cells, kid;
+    LnvWidgetClassDesc kd = lnv_widget_class_desc_default();
     LnvContextDesc cd = lnv_context_desc_default();
     LnvUiDesc ud = lnv_ui_desc_default();
     memset(g, 0, sizeof(*g));
@@ -231,6 +242,16 @@ static bool rw_open_(RwRig_ *g)
     g->plain = rw_class_(g->ui, "RwPlain", &plain);
     g->rows = rw_class_(g->ui, "RwRows", &rows);
     g->cells = rw_class_(g->ui, "RwCells", &cells);
+    kid = lnv_widget_callbacks_init();
+    kid.init = rw_kid_init_;
+    kid.fini = rw_kid_fini_;
+    kd.name = "RwKid";
+    kd.base = "RwCells";
+    kd.semantic_role = LNV_ROLE_LIST;
+    kd.focusable = true;
+    kd.callbacks = &kid;
+    kd.state_size = 64u;
+    LNV_CHECK_OK(lnv_ui_register_widget(g->ui, &kd, &g->kid));
     return g->plain != 0u && g->rows != 0u && g->cells != 0u;
 }
 
@@ -1003,7 +1024,7 @@ static bool rw_reader_(RwRig_ *g, LnvWidgetClassId cls, const char *when)
 {
     const LnvScrollState s = rw_at_(g);
     const LnvRect box = lnv_node_window_bounds(g->ui, g->node);
-    const bool rows = cls != g->plain && s.row_height > 0.0, cell = cls == g->cells && g->says.cell;
+    const bool rows = cls != g->plain && s.row_height > 0.0, cell = (cls == g->cells || cls == g->kid) && g->says.cell;
     const uint64_t count = g->says.c.row_height > 0.0 ? g->says.c.row_count : 0u, caret = g->says.caret;
     const bool caret_seen = rows && caret != RW_NONE && lnv_scroll_row_in_view(&s, caret);
     const LnvSemanticId self = lnv_semantic_id_node(g->node), focus = lnv_ui_semantic_focused(g->ui);
@@ -1282,12 +1303,14 @@ static void test_rows_anything(void)
         bool ok = true;
         g_rw_seed = (uint32_t)seed * 7919u;
         LNV_REQUIRE(rw_open_(&g));
-        cls = rw_rnd_(3u) == 0u ? g.plain : rw_rnd_(2u) == 0u ? g.rows : g.cells;
+        cls = rw_rnd_(4u) == 0u ? g.plain : rw_rnd_(3u) == 0u ? g.rows : rw_rnd_(2u) == 0u ? g.cells : g.kid;
         g.says.left = (float)(rw_rnd_(3u) * 20u);
         rw_make_(&g, cls, 200.0f, 200.0f, 20.0, 1000u);
         LNV_CHECK_OK(lnv_ui_set_semantic_observer_v2(g.ui, rw_heard_, &g));
         LNV_CHECK_OK(lnv_node_focus(g.ui, g.node, LNV_FOCUS_PROGRAM));
         rw_settle_(&g);
+        n[0] = rw_list_(&g, ids[0]);
+        told = g.told;
         for (step = 0; step < 200 && ok; ++step) {
             LnvScrollState was = rw_at_(&g);
             bool same_row = false;
@@ -1323,7 +1346,7 @@ static void test_rows_anything(void)
                 break;
             case 12: case 13:
                 g.says.caret = rw_rnd_(4u) == 0u ? RW_NONE : was.first_row + (uint64_t)rw_rnd_(14u);
-                g.says.cell = cls == g.cells && g.says.caret != RW_NONE && rw_rnd_(2u) != 0u;
+                g.says.cell = (cls == g.cells || cls == g.kid) && g.says.caret != RW_NONE && rw_rnd_(2u) != 0u;
                 lnv_node_semantics_changed(g.ui, g.node, 0u, LNV_SEM_CHANGE_STRUCTURE); /* the cell */
                 break;
             case 14: g.says.c.flags = rw_rnd_(2u) != 0u ? LNV_SCROLL_STICK_BOTTOM : 0u; break;
@@ -1352,7 +1375,7 @@ static void test_rows_anything(void)
             if (ok && rw_rnd_(2u) == 0u) {
                 rw_settle_(&g);
                 n[1] = rw_list_(&g, ids[1]);
-                if ((n[0] != n[1] || memcmp(ids[0], ids[1], n[1] * sizeof(uint32_t)) != 0) && step > 0 && g.told == told) {
+                if ((n[0] != n[1] || memcmp(ids[0], ids[1], n[1] * sizeof(uint32_t)) != 0) && g.told == told) {
                     printf("%s: other parts, and nobody has heard of it\n", when);
                     LNV_CHECK(false);
                     ok = false;
