@@ -694,14 +694,9 @@ static uint32_t lnv_uisem_focused_part_(const LnvUi *ui, LnvNode h)
         id = cls->resolved_cb.semantic_focused_sub_id(&self);
         ui->self_mut->callback_depth -= LNV_UI_ASKING_;
         lnv_ui_flush_deferred_destroys_(ui->self_mut);
-        if (id != 0u && rows) { /* the class may leave it to `semantic_info` to say that the part is out of view */
-            LnvSemanticInfo info = lnv_semantic_info_init();
-            if (lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(h, id), &info) == LNV_ERR_NOT_FOUND) id = 0u;
-        }
-        n = lnv_ui_get_node_(ui, h);
-        if (n == NULL) return 0u;
+        if (lnv_ui_get_node_(ui, h) == NULL) return 0u;
     }
-    return id == 0u && rows ? cls->hooks->area->row_focused(ui, n) : id;
+    return rows ? cls->hooks->area->row_focused(ui, h, id) : id;
 }
 
 LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)

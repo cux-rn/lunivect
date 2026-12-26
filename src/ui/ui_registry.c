@@ -1151,8 +1151,7 @@ static LnvResult lnv_uireg_check_row_cb_(LnvUi *ui, const LnvWidgetClassDesc *de
 {
     if ((cls->own_cb & (LNV_UI_CB_(semantic_row) | LNV_UI_CB_(semantic_row_action) | LNV_UI_CB_(semantic_focused_row))) == 0u) return LNV_OK;
     if (cls->hooks != NULL && cls->hooks->area != NULL) return LNV_OK;
-    return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name, "semantic_row, semantic_row_action and semantic_focused_row are only "
-                             "for classes based on ScrollArea");
+    return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name, "semantic_row* and semantic_focused_row need the base ScrollArea");
 }
 
 /* The property as it will be when its class is registered. `filled` is room for the description without gaps. */

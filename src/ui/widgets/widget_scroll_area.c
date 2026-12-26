@@ -505,14 +505,21 @@ static LnvResult lnv_uiarea_row_action_(LnvUi *ui, LnvNode node, uint32_t id, ui
     return LNV_OK;
 }
 
-static uint32_t lnv_uiarea_row_focused_(const LnvUi *ui, const LnvUiNode_ *n)
+static uint32_t lnv_uiarea_row_focused_(const LnvUi *ui, LnvNode node, uint32_t part)
 {
-    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    const LnvNode node = n->self_handle;
+    const LnvUiNode_ *n;
+    const LnvUiClassEntry_ *cls;
     const LnvUiAreaState_ *st;
     LnvWidgetSelf self;
     LnvScrollState now;
     uint64_t row;
+    if (part != 0u) { /* the class may leave it to `semantic_info` to say that the part is out of view */
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(node, part), &info) != LNV_ERR_NOT_FOUND) return part;
+    }
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return 0u;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls->resolved_cb.semantic_focused_row == NULL) return 0u;
     lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_focused_row), &self);
     ui->self_mut->callback_depth += LNV_UI_ASKING_;

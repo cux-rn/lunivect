@@ -250,7 +250,8 @@ typedef struct LnvUiAreaHooks_ {
     uint32_t (*row_parts)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t *out_ids, uint32_t max);
     LnvResult (*row_info)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t id, LnvSemanticInfo *io_info);
     LnvResult (*row_action)(LnvUi *ui, LnvNode node, uint32_t id, uint32_t action, const LnvValue *arg);
-    uint32_t (*row_focused)(const LnvUi *ui, const struct LnvUiNode_ *n);              /* 0: none */
+    /* `part`: what the class says, or 0. Returns that if it is in view, else the row that has the focus, or 0. */
+    uint32_t (*row_focused)(const LnvUi *ui, LnvNode node, uint32_t part);
     uint32_t (*row_at)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 local);    /* 0: none */
 } LnvUiAreaHooks_;
 
