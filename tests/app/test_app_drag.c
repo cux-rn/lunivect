@@ -23,6 +23,7 @@
 #include "../platform/drop_in.h"
 #include "../platform/platform_internal.h"
 #include "lunivect/ui_drag.h"
+#include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
 
 #include <math.h>
@@ -1000,6 +1001,91 @@ static void test_ad_covered(void)
     ad_close_(&f);
 }
 
+/* ==== Out of a floating window ================================================================== */
+
+static LnvNode g_ad_dock_;
+static uint32_t g_ad_floating_;          /* its window */
+static bool g_ad_redock_;
+static void ad_redock_(AdFx *f)
+{
+    f->on_over = NULL;
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(f->ui[0], g_ad_dock_, "cards", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+}
+
+static void ad_script_floating_(AdFx *f)
+{
+    LNV_CHECK_EQ_U64(f->plat->active_drag_source_wid, g_ad_floating_);
+    if (g_ad_redock_) {                                          /* its window goes, and with that the drag */
+        ad_script_until_told_(f);
+        return;
+    }
+    LNV_CHECK(ad_enter_(f, 0, 0u) == DROPEFFECT_MOVE);           /* the window that it belongs to is another one for the system */
+    LNV_CHECK(ad_rest_(f, 40) == S_OK);
+    ad_drop_(f, 0, 0u);
+}
+
+static void ad_floating_pointer_(AdFx *f, LnvEventType type, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.window_id = g_ad_floating_;
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = 1u;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+
+static void test_ad_floating(void)
+{
+    AdFx f;
+    LnvDockPanelDesc pd = lnv_dock_panel_desc_default();
+    LnvPlatformWindow *w;
+    LnvRect at;
+    LnvNode card;
+    int i;
+    if (!ad_open_(&f, 0u)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui[0], LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(f.ui[0], LNV_WIDGET_DOCK_SPACE, &g_ad_dock_));
+    LNV_CHECK_OK(lnv_node_append(f.ui[0], lnv_ui_root(f.ui[0]), g_ad_dock_));
+    card = ad_panel_(&f, f.ui[0], 0.0f, lnv_color8(200u, 100u, 50u, 255u));
+    pd.panel_id = "cards";
+    pd.title_utf8 = "Cards";
+    pd.content = card;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui[0], g_ad_dock_, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    ad_settle_(&f);
+    for (i = 0; i < 2; ++i) {
+        g_ad_redock_ = i == 1;
+        LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui[0], g_ad_dock_, "cards", lnv_rect(900.0f, 60.0f, 200.0f, 160.0f)));
+        ad_settle_(&f);
+        g_ad_floating_ = 0u;
+        for (w = f.plat->windows; w != NULL; w = w->next) {
+            if (w != lnv_window_platform(f.w[0]) && w != lnv_window_platform(f.w[1])) g_ad_floating_ = w->id;
+        }
+        LNV_CHECK(g_ad_floating_ != 0u);
+        at = lnv_node_window_bounds(f.ui[0], card);
+        f.script = ad_script_floating_;
+        f.on_over = i == 1 ? ad_redock_ : NULL;
+        ad_floating_pointer_(&f, LNV_EVENT_POINTER_DOWN, at.x + 10.0f, at.y + 10.0f);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        ad_floating_pointer_(&f, LNV_EVENT_POINTER_MOVE, at.x + 20.0f, at.y + 20.0f);
+        ad_settle_(&f);
+        ad_floating_pointer_(&f, LNV_EVENT_POINTER_MOVE, 900.0f, at.y + 20.0f);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        LNV_CHECK_EQ_U64(f.drags, (uint64_t)i + 1u);
+        ad_settle_(&f);
+        LNV_CHECK(ad_said_(&f, i == 0 ? "start drop0(app/card move) finish0(move remove)" : "start finish0(none cancelled)"));
+        LNV_CHECK(f.released == (uint32_t)i + 1u && f.errors == 0u);
+        if (i == 0) LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui[0], g_ad_dock_, "cards", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        ad_settle_(&f);
+    }
+    ad_close_(&f);
+}
+
 /* ==== A drag of the application itself ========================================================= */
 
 static void ad_script_not_ours_(AdFx *f)
@@ -1103,6 +1189,7 @@ LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.picture", test_ad_picture},
     {"conformance.app.drag.device_loss", test_ad_device_loss},
     {"conformance.app.drag.covered", test_ad_covered},
+    {"conformance.app.drag.floating", test_ad_floating},
     {"conformance.app.drag.own_drag", test_ad_own_drag},
     {"conformance.app.drag.without_memory", test_ad_without_memory},
 #endif
