@@ -146,10 +146,13 @@ layoutc build ui/main.lnvl -o out/main.lnvlb   # 编译为二进制 .lnvlb
 layoutc fmt --check ui/main.lnvl               # 无损格式化校验（去掉 --check 原地格式化）
 ```
 
+布局里有应用自己写的控件时，`check` 和 `build` 都加上 `--widgets ui/widgets.json`（可以写多次）。这个文件由 `lnv_layout_schema_write_json` 从登记好的控件类导出；运行时加载文本则把 `lnv_layout_schema_create` 的结果放进 `LnvLayoutLoadDesc.schema`（`RFC-0043` §9）。
+
 ## 4.4 `lnvl-ls` 语言服务器（LSP）
 
 构建目标 `lnvl-ls`（`tools/lnvl-ls/`，同样仅依赖 `Lunivect::Core`）通过标准输入输出提供 JSON-RPC 2.0 LSP 服务：
 - 支持 `utf-8` / `utf-16` 位置编码协商、增量同步（万行文档单字符编辑 P95 ≈ 4.1 ms）、实时诊断与 QuickFix、文档格式化、控件/属性/枚举补全、悬停文档、跳转定义、符号重命名、语义高亮与颜色装饰器。
 - 在支持自定义 LSP 的编辑器（VS Code / Neovim / Helix / Zed）中将 `.lnvl` 关联至 `lnvl-ls` 可执行文件即可启用。
+- 应用自己写的控件：启动参数加 `--widgets ui/widgets.json`，补全、悬停和检查就都认识。文件有错时编辑器里会提示一次，其余照常。
 
 下一步：[5. Audio 音频播放与时钟同步](05-audio-and-clocks.md)。

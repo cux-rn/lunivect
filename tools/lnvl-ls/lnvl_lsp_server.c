@@ -194,6 +194,7 @@ static LnvResult doc_analyze_(LnvlLspServer *srv, LnvlLspDoc_ *doc)
 
     memset(&opts, 0, sizeof(opts));
     opts.source_name = doc->uri;
+    opts.schema = lnvl_lsp_schema_(srv);
     r = lnvl_sema_analyze_incremental(srv->alloc, doc->cst, &opts, doc->sema_cache, &new_diags);
     doc->diags = new_diags;
     if (r == LNV_ERR_OUT_OF_MEMORY) return r;
@@ -698,8 +699,61 @@ LnvResult lnvl_lsp_server_create(const LnvAllocator *alloc, LnvlLspServer **out_
     memset(srv, 0, sizeof(*srv));
     srv->alloc = alloc;
     srv->pos_encoding = LNVL_POS_UTF16;
+    lnv_strbuf_init(&srv->widget_errors, alloc);
     *out_srv = srv;
     return LNV_OK;
+}
+
+const LnvlSchemaTable *lnvl_lsp_schema_(const LnvlLspServer *srv)
+{
+    return srv->has_widgets ? &srv->widgets.table : lnvl_builtin_schema();
+}
+
+/* `json` == NULL: read `file`. */
+static LnvResult add_widgets_(LnvlLspServer *srv, const char *file, const char *json, size_t len, char *out_error, size_t error_cap)
+{
+    LnvResult r = LNV_OK;
+    if (srv == NULL || file == NULL || out_error == NULL || error_cap == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    out_error[0] = '\0';
+    if (!srv->has_widgets) {
+        r = lnvl_app_schema_init(&srv->widgets, srv->alloc, 0u, 0u, 0u);
+        if (r != LNV_OK) return r;
+        srv->has_widgets = true;
+    }
+    r = json != NULL ? lnvl_widgets_add_json(&srv->widgets, file, json, len, out_error, error_cap)
+                     : lnvl_widgets_add_file(&srv->widgets, file, out_error, error_cap);
+    if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) {
+        /* If there is no memory for it, the caller has the text. */
+        (void)lnv_strbuf_appendf(&srv->widget_errors, "%s--widgets: %s", srv->widget_errors.len > 0u ? "\n" : "", out_error);
+    }
+    return r;
+}
+
+LnvResult lnvl_lsp_server_add_widgets(LnvlLspServer *srv, const char *path, char *out_error, size_t error_cap)
+{
+    return add_widgets_(srv, path, NULL, 0u, out_error, error_cap);
+}
+
+LnvResult lnvl_lsp_server_add_widgets_json(LnvlLspServer *srv, const char *file, const char *json, size_t len, char *out_error,
+                                           size_t error_cap)
+{
+    return json != NULL ? add_widgets_(srv, file, json, len, out_error, error_cap) : LNV_ERR_INVALID_ARGUMENT;
+}
+
+/* window/showMessage, once: a file of --widgets that could not be used. */
+static LnvResult tell_widget_errors_(LnvlLspServer *srv, LnvlRpcWriter *out)
+{
+    LnvStrBuf b;
+    LnvResult r;
+    if (srv->widget_errors.len == 0u || out == NULL) return LNV_OK;
+    lnv_strbuf_init(&b, srv->alloc);
+    r = lnv_strbuf_append_cstr(&b, "{\"jsonrpc\":\"2.0\",\"method\":\"window/showMessage\",\"params\":{\"type\":1,\"message\":");
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(&b, srv->widget_errors.data, srv->widget_errors.len);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "}}");
+    if (r == LNV_OK) r = lnvl_rpc_write_frame(out, lnv_strbuf_cstr(&b), b.len);
+    lnv_strbuf_destroy(&b);
+    lnv_strbuf_clear(&srv->widget_errors);
+    return r;
 }
 
 void lnvl_lsp_server_destroy(LnvlLspServer *srv)
@@ -714,6 +768,8 @@ void lnvl_lsp_server_destroy(LnvlLspServer *srv)
     if (srv->docs != NULL) {
         lnv_free(alloc, srv->docs, (size_t)srv->doc_cap * sizeof(LnvlLspDoc_), LNV_ALIGNOF(LnvlLspDoc_));
     }
+    if (srv->has_widgets) lnvl_app_schema_free(&srv->widgets);
+    lnv_strbuf_destroy(&srv->widget_errors);
     lnv_free(alloc, srv, sizeof(LnvlLspServer), LNV_ALIGNOF(LnvlLspServer));
 }
 
@@ -790,7 +846,7 @@ LnvResult lnvl_lsp_server_handle_message(LnvlLspServer *srv, const char *json_bo
     if (method_len == 10u && memcmp(method, "initialize", 10u) == 0) {
         r = handle_initialize_(srv, id_val, params_val, out);
     } else if (method_len == 11u && memcmp(method, "initialized", 11u) == 0) {
-        r = LNV_OK;
+        r = tell_widget_errors_(srv, out);
     } else if (method_len == 8u && memcmp(method, "shutdown", 8u) == 0) {
         srv->shutdown_requested = true;
         r = has_id ? send_result_raw_(srv, out, id_val, "null", 4u) : LNV_OK;

@@ -215,6 +215,14 @@ static void lnvl_classify_word_(const char *s, uint32_t len,
     *out_kind = LNVL_TOK_IDENT;
 }
 
+LnvlTokenKind lnvl_word_kind(const char *word, uint32_t len)
+{
+    LnvlTokenKind kind;
+    LnvlIntrinsicKind ik;
+    lnvl_classify_word_(word, len, &kind, &ik);
+    return kind;
+}
+
 /* ==== Long Bracket Helper: checks `[=*[` at `pos`, returns eq_count or -1 ==================== */
 
 static int lnvl_match_open_long_bracket_(const char *src, uint32_t pos, uint32_t end_off)

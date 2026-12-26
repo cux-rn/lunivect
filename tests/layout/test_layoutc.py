@@ -3,6 +3,7 @@
 SPDX-License-Identifier: MIT
 """
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -11,6 +12,112 @@ import tempfile
 
 def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+
+
+def test_widgets(layoutc):
+    """--widgets: the widgets of an application, for `check` and `build` (RFC-0043 section 9.4)."""
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+
+        def put(name, text):
+            path = root / name
+            path.write_text(text, encoding="utf-8", newline="\n")
+            return str(path)
+
+        lib = put("lib.json", json.dumps({"format": 1, "widgets": [
+            {"name": "Graph", "content": "multiple", "focusable": True,
+             "properties": [{"name": "zoomLevel", "type": "Float", "min": 0.1, "max": 8, "bindable": True},
+                            {"name": "slot", "type": "Int32", "attached": True}],
+             "events": [{"name": "onConnect", "routing": "bubble"}]}]}))
+        app = put("app.json", json.dumps({"format": 1, "widgets": [
+            {"name": "NodeGraph", "base": "Graph", "content": "multiple"}]}))
+        ui = put("main.lnvl", "--! lnvl 1\n{ NodeGraph; zoomLevel = 0.1; onConnect = \"c\"; { Text; text = \"a\"; [\"Graph.slot\"] = 2; }; }\n")
+        out = root / "main.lnvlb"
+
+        r = run([layoutc, "check", ui, "--format", "json"])
+        assert r.returncode == 1, r.stdout
+        plain = json.loads(r.stdout)
+        first = plain["diagnostics"][0]
+        assert first["code"] == "LNVL3001" and "--widgets to layoutc" in first["hint"], first
+        assert not any(d["code"] == "LNVL3008" for d in plain["diagnostics"]), plain
+
+        r = run([layoutc, "check", ui, "--widgets", lib, "--widgets", app, "--format", "json"])
+        assert r.returncode == 0, r.stdout + r.stderr
+        with_both = json.loads(r.stdout)
+        assert with_both["diagnostics"] == [] and with_both["metadata_hash"] != plain["metadata_hash"], with_both
+        # The option can stand anywhere.
+        r = run([layoutc, "build", "--widgets", lib, ui, "-o", str(out), "--widgets", app])
+        assert r.returncode == 0, r.stderr
+        assert "0x%016x" % int.from_bytes(out.read_bytes()[16:24], "little") == with_both["metadata_hash"]
+
+        # What is wrong, and in which file. Nothing is written.
+        out.unlink()
+        bad = put("bad.json", '{ "format": 1,\n  "widgets": [ { "name": "Bad", "content": "none", "propertys": [] } ] }\n')
+        for files, text in (
+            ([app, lib], f"{app}:1: there is no base class 'Graph' of 'NodeGraph'"),
+            ([lib, lib], f"{lib}:1: a file that was given before has a widget 'Graph'"),
+            ([lib, bad], f"{bad}:2: a widget has no 'propertys'"),
+            ([lib, app, bad], f"{bad}:2: a widget has no 'propertys'"),
+            ([str(root / "none.json")], f"{root / 'none.json'}: cannot open the file"),
+            ([put("newer.json", '{ "format": 2 }')], "'format' is 2: a later version of Lunivect"),
+            ([put("text.json", "widgets")], f"{root / 'text.json'}:1:1: "),
+        ):
+            for command in (["check", ui], ["build", ui, "-o", str(out)]):
+                r = run([layoutc] + command + [a for f in files for a in ("--widgets", f)])
+                assert r.returncode == 2 and r.stderr.startswith("layoutc: --widgets: ") and text in r.stderr, (files, r.stderr)
+                assert not out.exists()
+        # An error is one line, whatever is in the file, and nothing of it gets to the terminal as a command.
+        odd = put("odd.json", '{ "name": "A", "content": "none", "base": "x\\n\\u001b[31my" }')
+        r = run([layoutc, "check", ui, "--widgets", odd])
+        assert r.returncode == 2 and r.stderr.count("\n") == 1 and "\x1b" not in r.stderr and "'x??[31my'" in r.stderr, repr(r.stderr)
+        odd = put("odd.json", '{ "name": "A", "content": "none", "properties": [ { "name": "p", "type": "Enum", "values": [ "x\\n\\u001by" ] }, '
+                              '{ "name": "q", "type": "Enum", "values": [ "z\\u009b" ] } ] }')
+        odd_ui = put("odd.lnvl", '--! lnvl 1\n{ A; p = "xy"; q = "z"; ["a\\n\\27\u009b.b"] = 1; }\n')
+        r = run([layoutc, "check", odd_ui, "--widgets", odd])
+        assert r.returncode == 1 and r.stderr.count("\n") == 5 and "\x1b" not in r.stderr, repr(r.stderr)
+        assert "did you mean 'x??y'?" in r.stderr and "did you mean 'z?'?" in r.stderr and "'a???.b'" in r.stderr, repr(r.stderr)
+        r = run([layoutc, "check", odd_ui, "--widgets", odd, "--format", "json"])
+        assert r.returncode == 1 and any("'x\n\x1by'" in d.get("hint", "") for d in json.loads(r.stdout)["diagnostics"]), r.stdout
+        if os.name == "posix":   # other systems have no such names; bytes above 127 are a letter in some encoding
+            odd_path = os.fsencode(td) + b"/a\n\xc2\x9b.lnvl"
+            with open(odd_path, "wb") as f:
+                f.write(b"--! lnvl 1\n{ NoSuch; }\n")
+            err = subprocess.run([layoutc, "check", odd_path], capture_output=True, timeout=60).stderr
+            assert b"/a?\xc2\x9b.lnvl:2:" in err, err
+        # A folder is no file, on Linux it can be opened all the same; and 8 MiB is all that is read.
+        r = run([layoutc, "check", ui, "--widgets", str(root)])
+        assert r.returncode == 2 and ("cannot open the file" in r.stderr or "cannot read the file" in r.stderr), r.stderr
+        with open(lib, encoding="utf-8") as f:
+            text = f.read()
+        big = put("big.json", text + " " * ((8 << 20) - len(text)))
+        assert run([layoutc, "check", ui, "--widgets", big, "--widgets", app]).returncode == 0
+        big = put("big.json", text + " " * ((8 << 20) + 1 - len(text)))
+        r = run([layoutc, "check", ui, "--widgets", big, "--widgets", app])
+        assert r.returncode == 2 and f"{big}: larger than 8 MiB" in r.stderr, r.stderr
+        for option in ("--handlers", "--model-schema"):
+            r = run([layoutc, "check", ui, "--widgets", lib, "--widgets", app, option, str(root / "none.json")])
+            assert r.returncode == 2 and f"failed to load {option} JSON" in r.stderr, r.stderr
+        r = run([layoutc, "check", ui, "--widgets"])
+        assert r.returncode == 2 and "--widgets: " not in r.stderr, r.stderr   # the option is wrong, not a file
+        r = run([layoutc, "check", ui] + ["--widgets", lib] * 65)
+        assert r.returncode == 2 and "more than 64 times --widgets" in r.stderr, r.stderr
+
+        # A file of the metagen form, one widget each: all of metadata/widgets, under other names.
+        metadata = pathlib.Path(__file__).resolve().parents[2] / "metadata" / "widgets"
+        if metadata.is_dir():
+            files, names = [], []
+            for path in sorted(metadata.glob("*.json")):
+                widget = json.loads(path.read_text(encoding="utf-8"))
+                if widget["name"] == "Node":
+                    continue
+                widget["name"] = "My" + widget["name"]
+                files.append(put(path.name, json.dumps(widget)))
+                if not widget.get("abstract"):
+                    names.append(widget["name"])
+            assert len(files) > 40
+            every = put("every.lnvl", "--! lnvl 1\n{ Column; " + " ".join(f"{{ {n}; width = 1; }};" for n in names) + " }\n")
+            r = run([layoutc, "check", every, "--no-lint"] + [a for f in files for a in ("--widgets", f)])
+            assert r.returncode == 0, r.stderr
 
 
 def main():
@@ -137,6 +244,7 @@ def main():
         r_chk2 = run([layoutc, "fmt", "--check", str(ugly)])
         assert r_chk2.returncode == 0
 
+    test_widgets(layoutc)
     print("PASS: all layoutc CLI tests (check, build, --strip-debug, fmt, --version, JSON diagnostics)")
     return 0
 

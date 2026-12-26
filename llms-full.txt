@@ -17,7 +17,7 @@
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (109 functions, 100 types)
   - [Module image](#module-image) (17 functions, 18 types)
-  - [Module layout](#module-layout) (16 functions, 11 types)
+  - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
   - [Module render2d](#module-render2d) (47 functions, 37 types)
@@ -1641,12 +1641,16 @@ LNV_API LnvResult lnv_image_fetch_file(void *user, const char *uri, const LnvAto
 
 Headers: `lunivect/layout.h`
 
-Types: `LnvLayoutDoc`, `LnvLayoutInstance`, `LnvLayoutDiagList`, `LnvLayoutDocKind`, `LnvLayoutSeverity`, `LnvLayoutDiag`, `LnvLayoutLoadDesc`, `LnvLayoutResolveHooks`, `LnvLayoutEvalErrorFn`, `LnvLayoutInstantiateDesc`, `LnvLayoutPatchStats`
+Types: `LnvLayoutDoc`, `LnvLayoutInstance`, `LnvLayoutDiagList`, `LnvLayoutSchema`, `LnvLayoutDocKind`, `LnvLayoutSeverity`, `LnvLayoutDiag`, `LnvLayoutLoadDesc`, `LnvLayoutResolveHooks`, `LnvLayoutEvalErrorFn`, `LnvLayoutInstantiateDesc`, `LnvLayoutPatchStats`
 
 ```c
 LNV_API uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list);;
 LNV_API LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t index, LnvLayoutDiag *out_diag);;
 LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);;
+LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);;
+LNV_API void lnv_layout_schema_retain(LnvLayoutSchema *schema);;
+LNV_API void lnv_layout_schema_release(LnvLayoutSchema *schema);;
+LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, LnvStrBuf *io_text);;
 LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);;
 LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);;
 LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri, const LnvLayoutLoadDesc *desc, LnvLayoutDoc **out_doc, LnvLayoutDiagList **out_diags);;

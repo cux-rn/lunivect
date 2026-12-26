@@ -115,6 +115,12 @@ const char *sema_suggest_widget_(const SemaCtx_ *S, const char *name, size_t len
 const char *sema_suggest_prop_(const LnvlSchemaTable *sc, int32_t widx, const char *name, size_t len);
 const char *sema_suggest_enum_(const LnvlSchemaProp *p, const char *name, size_t len);
 
+/* LNVL3001 for a name that no widget has: the message, then what it could be (`suggestion` may be NULL), and how the widgets of
+ * an application get here. */
+void sema_unknown_widget_(SemaCtx_ *S, LnvlRange span, const char *msg, const char *suggestion);
+/* LNVL3002 for a property that is there, but of a type that no layout can write; false: it is not one of those. */
+bool sema_refuse_c_only_(SemaCtx_ *S, const LnvlSchemaProp *p, LnvlRange span);
+
 /* Value / intrinsic / style / theme parsers (lnvl_sema_values.c) */
 bool sema_decode_str_view_(SemaCtx_ *S, LnvlValueView v, char **out_s, size_t *out_len);
 bool sema_parse_color_str_(const char *s, size_t len, uint8_t out_rgba[4]);

@@ -16,7 +16,7 @@ All multi-byte integers are **Little-Endian**. IEEE-754 `float` (32-bit) and `do
 | `6` | 2 | `u16` | `lang_major` | Must equal `1` (otherwise `LNV_ERR_UNSUPPORTED`) |
 | `8` | 4 | `u32` | `flags` | Bit `0`: `HAS_DEBUG (0x1)`; Bit `1`: `HAS_THEME (0x2)`; bits `2..31` reserved (must be `0`) |
 | `12` | 4 | `u32` | `total_size` | Must equal exact input byte length; range `[64, 8 388 608]` (8 MiB) |
-| `16` | 8 | `u64` | `metadata_hash` | 64-bit FNV-1a hash of built-in widget/property/event/token schema at compile time |
+| `16` | 8 | `u64` | `metadata_hash` | 64-bit FNV-1a hash of the widget/property/event/token table that was used when compiling: the built-in one, going on over the widgets of the application if `layoutc --widgets` gave some (RFC-0043 §9.5). Not checked on load: properties are found by name |
 | `24` | 4 | `u32` | `crc32c` | Castagnoli CRC32C (poly `0x82F63B78`, init `~0`, final XOR `~0`) over `[0..total_size)` with bytes `[24..28)` zeroed |
 | `28` | 2 | `u16` | `doc_kind` | `0=UI`, `1=Library`, `2=Component`, `3=StyleSheet`, `4=Theme` (`>4` → `LNV_ERR_INVALID_DATA`) |
 | `30` | 2 | `u16` | `section_count` | Number of section directory entries; `<= 32` |

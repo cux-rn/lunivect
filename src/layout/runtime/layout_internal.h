@@ -23,14 +23,24 @@ struct LnvLayoutDiagList {
     LnvlSemaDiagList   *sema;
 };
 
+struct LnvLayoutSchema {
+    LnvContext         *ctx;
+    const LnvAllocator *alloc;
+    LnvAtomicU32        refcount;
+    void              (*destroy)(LnvLayoutSchema *schema);   /* so that only a program that makes one has the code for it */
+    LnvlAppSchema       app;
+};
+
 struct LnvLayoutDoc {
     LnvContext         *ctx;
     const LnvAllocator *alloc;
     LnvAtomicU32        refcount;
     LnvlSemaDoc        *sema;
+    LnvLayoutSchema    *schema;   /* what sema->schema belongs to; NULL: only built-in widgets */
     LnvlCst            *kept_cst; /* non-NULL only if LNV_LAYOUT_LOAD_KEEP_CST */
     char               *source_name;
     size_t              source_name_bytes;
+    LnvAtomicU32        told_no_schema; /* 1: the log has said that a theme from it can be wrong */
 };
 
 /* ==== Bounded Binding VM (RFC-0015 §3.2–§3.3) ================================================ */
@@ -136,19 +146,18 @@ LnvResult lnv_layout_sema_val_to_ui_(const LnvlSemaDoc *doc,
                                      LnvStrBuf *str_scratch,
                                      LnvValue *out_val);
 
-/* Build an LnvTheme* from an LnvlSemaStyleBlock (used by lnv_layout_doc_create_theme & inline style). */
+/* Build an LnvTheme* from an LnvlSemaStyleBlock (used by lnv_layout_doc_create_theme & inline style).
+ * `ui`: where it is for, which knows the names of the values; NULL: they are looked up in doc->schema, or among the built-in ones. */
 LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                              const LnvAllocator *alloc,
                                              const LnvlSemaDoc *doc,
+                                             const LnvUi *ui,
                                              const LnvlSemaStyleBlock *blk,
                                              LnvTheme *base_override,
                                              LnvTheme **out_theme);
 
 /* Convert LnvlSemaVal easing payload to LnvEasing. */
 LnvEasing lnv_layout_make_easing_(uint8_t ease_kind, uint8_t step_jump, uint32_t step_count, const float bezier[4]);
-
-/* Resolve an enum/flag member name against the built-in schema for `prop_name`. */
-bool lnv_layout_schema_lookup_enum_(const char *prop_name, const char *ename, uint32_t *out_idx);
 
 /* Convert a float to int32_t without undefined behavior on NaN/Inf/out-of-range values. */
 LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out);

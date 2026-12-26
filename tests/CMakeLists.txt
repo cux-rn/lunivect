@@ -929,6 +929,12 @@ if(TARGET Lunivect::LayoutSyntax)
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_sema_tests PRIVATE unit)
     target_link_libraries(lnv_layout_sema_tests PRIVATE Lunivect::LayoutSyntax)
+    if(TARGET lnvl_widgets_json)   # T5-UI-12
+        target_sources(lnv_layout_sema_tests PRIVATE layout/test_layout_widgets_json.c)
+        target_link_libraries(lnv_layout_sema_tests PRIVATE lnvl_widgets_json)
+        target_compile_definitions(lnv_layout_sema_tests PRIVATE LNV_TEST_WIDGETS_JSON=1
+            LNV_TEST_METADATA_DIR="${CMAKE_SOURCE_DIR}/metadata/widgets")
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_layout_sema_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
@@ -980,9 +986,14 @@ if(TARGET Lunivect::Layout)
         layout/layout_runtime_main.c
         layout/test_layout_runtime.c
         layout/test_layout_text.c
+        layout/test_layout_widgets.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_runtime_tests PRIVATE unit)
     target_link_libraries(lnv_layout_runtime_tests PRIVATE Lunivect::Layout)
+    if(TARGET lnvl_widgets_json)   # what lnv_layout_schema_write_json writes, read by the tools
+        target_link_libraries(lnv_layout_runtime_tests PRIVATE lnvl_widgets_json)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_WIDGETS_JSON=1)
+    endif()
     if(ANDROID)
         target_compile_definitions(lnv_layout_runtime_tests PRIVATE
             LNV_LAYOUT_TEST_FONT_PATH="${LNV_ANDROID_LAYOUT_TEST_FONT_PATH}"
@@ -1600,6 +1611,10 @@ if(TARGET Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_syntax Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_bind Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_sema_inc Lunivect::LayoutSyntax)
+endif()
+if(TARGET lnvl_widgets_json)
+    list(APPEND LNV_FUZZ_TARGETS widgets_json)               # T5-UI-12 (RFC-0043 §9.4)
+    set(LNV_FUZZ_LIB_widgets_json lnvl_widgets_json)
 endif()
 if(TARGET lnvl_ls_core)
     list(APPEND LNV_FUZZ_TARGETS lnvl_lsp)                   # T4-LSP-01
