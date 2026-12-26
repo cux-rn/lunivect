@@ -1000,6 +1000,9 @@ LNV_API void lnv_media_video_decoder_destroy(LnvMediaVideoDecoder *decoder);
 
 Destroy an LnvMediaVideoDecoder and detach it from its source. Accepts NULL.
 
+With pictures decoded on a D3D11 device this waits for threads of the system that use the device. Whoever calls it, or waits
+for the thread that does, must not have the lock of the device (ID3D10Multithread::Enter), or it never returns.
+
 @thread owner-thread of `gpu` if created with `gpu != NULL`; otherwise any-thread
 @ownership Releases `decoder` (does not destroy `source` or `gpu`).
 @return void
@@ -1668,6 +1671,11 @@ LNV_API void lnv_media_player_destroy(LnvMediaPlayer *player);
 
 Stop playback, join background threads, release GPU presentation textures, and destroy `player`.
 Accepts NULL. Does not destroy borrowed `source`, `gpu`, or `audio_output`.
+
+All functions of the player that wait for its thread need that the caller does not have the lock of the D3D11 device
+(ID3D10Multithread::Enter): the thread may be waiting for it. These are lnv_media_player_destroy, _close, _open, _open_item,
+_select_audio_track, _select_video_track, _set_audio_output, and _on_device_lost. Pictures can be acquired and released with
+the lock.
 
 @thread owner-thread
 @ownership Releases `player` and detaches any open source.
