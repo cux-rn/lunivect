@@ -553,6 +553,17 @@ static void ad_script_word_(AdFx *f)
     f->effect = DROPEFFECT_COPY;
 }
 
+/* The end of another drag, which the application has begun itself, comes out of the queue just before that of this one. */
+static void ad_script_foreign_(AdFx *f)
+{
+    LnvEvent ev;
+    ad_script_other_(f);                                         /* whatever is queued before is handled while the drag runs */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_DRAG_OUT_COMPLETE;
+    ev.u.drag_out.drag_id = UINT64_C(0xF00);
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+
 static void test_ad_out(void)
 {
     static const struct {
@@ -579,6 +590,12 @@ static void test_ad_out(void)
         LNV_CHECK_EQ_U64(f.provided, i < 4u ? 0u : 1u);          /* our own windows do not need it */
         LNV_CHECK(f.own_ends == 0u && f.errors == 0u);
     }
+    f.script = ad_script_foreign_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop1(app/card move) finish0(move remove)"));
+    LNV_CHECK(f.own_ends == 1u && f.released == 6u && f.errors == 0u);    /* the application hears of it, the control does not */
     /* A control works as before. */
     f.script = NULL;
     ad_lift_(&f);
@@ -586,7 +603,7 @@ static void test_ad_out(void)
     ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 90.0f, 20.0f);
     ad_settle_(&f);
     LNV_CHECK(ad_said_(&f, "start drop0(app/card move) finish0(move remove)"));
-    LNV_CHECK_EQ_U64(f.drags, 5u);
+    LNV_CHECK_EQ_U64(f.drags, 6u);
     ad_close_(&f);
 }
 

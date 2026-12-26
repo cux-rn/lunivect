@@ -61,7 +61,25 @@ Windows 上，调用过 `lnv_app_enable_drag_drop` 的程序不用另写代码�
 | `conformance.app.drag.*` 14 个 | 另一个窗口、回来、别的程序、Esc、松在外面、忙、现造的文件、触摸、途中关窗口和销毁来源、浮动窗口作来源（途中也关掉它）、设备丢失、预览图、上面压着别的窗口、没有内存 |
 | `ui.drag.host_is_busy`、`let_go_outside`、`files_made_late`、`files_for_the_system`、`dropped_and_gone`、`another_window_above` | 界面这一层 |
 
-@@RESULTS@@
+在并入 `main`（`7cc64b8eb`）以后的代码上，本机结果（CI 还没跑）：
+
+| 在哪里 | 结果 |
+|---|---|
+| Windows Debug、Release | `ui.` 1176 个、`platform.host.` 66 个、`conformance.platform.clipboard*` 8 个、`conformance.app.drag.*` 14 个等，全部通过 |
+| Windows，AddressSanitizer | 拖出、拖入、剪贴板的四套隔离用例，`platform.host.` 和 `conformance.app.drag.*`，没有报告。“拖完以后、平台没有了以后再来要内容”只有这里查得到 |
+| Linux，ASan、UBSan、LSan | `ui.` 1176 个、`platform.host.` 69 个、布局和播放器；五个 App 用例在 Xvfb 里跑，全部通过 |
+| GCC 发布配置，单文件版（GCC、Clang） | 编译没有警告，用例全部通过 |
+| clang-cl、NDK 只查语法 | 这次改的文件没有新的问题。NDK 报的两个文件（`backend_sdl3.c`、`test_platform_sdl3.c`）在 `main` 上一样 |
+
+**故意改坏**，看用例能不能发现：
+
+| 部分 | 改坏 | 发现 | 没发现 |
+|---|---|---|---|
+| 平台（Windows） | 611，其中 39 处编译不过或跳过 | 434 | 138 |
+| 界面 | 178 | 145 | 33 |
+| App | 从 376 处里抽了 60 处 | 42 | 18 |
+
+没发现的逐条看过。平台和界面的：有意义的补了用例，其余是等价的改动、只影响收尾，或者由别的用例发现。App 的 18 处里有 **8 处是出帧的节奏和交换链名额，隔离的桌面不显示画面，查不出来**；其余 10 处是多一层的防护、收尾或等价改动。平台和界面的数字是并入 `main` 之前的，之后没有重跑。
 
 ## 代价
 
@@ -75,6 +93,7 @@ Windows x64 Release，和 `main` 的 `7cc64b8eb` 比，整个程序：
 ## 没测的
 
 - **真的 `DoDragDrop` 配上真的程序**。负责人用探针量过系统的行为（RFC §16.2），框架本身没有用真鼠标拖过。建议合并前试：从程序拖文字、拖文件到资源管理器（同一个盘、不同的盘，按住 Ctrl、Shift），拖到自己的第二个窗口，按 Esc，松在桌面上；看插入线动不动、预览图对不对、光标卡不卡。
+- 拖动期间真的一秒出多少帧。用例只确认会出帧、不超过刷新率；真的显示画面时交换链给不给名额，要在真实桌面上看。
 - 拖动途中换到缩放比例不同的显示器。
 - 远程桌面、以管理员身份运行的程序（系统不让普通程序往里拖）。
 - X11、Wayland、macOS、Android、iOS 上只跑了各系统共用的部分。
