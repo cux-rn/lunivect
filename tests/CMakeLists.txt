@@ -773,7 +773,7 @@ if(TARGET Lunivect::Media)
     # Mostly waiting: 1 minute, but over 2 where timers are late (the macOS machines of the CI).
     set_tests_properties(media.player PROPERTIES TIMEOUT 300)
     if(_lnv_media_has_mf)
-        set_tests_properties(media.mf PROPERTIES TIMEOUT 300) # waits for what does not come, too: 40 s
+        set_tests_properties(media.mf PROPERTIES TIMEOUT 600) # waits for what does not come, too: 80 s, and over 5 minutes on a busy computer
     endif()
     if(_lnv_media_has_golden AND TARGET lnv_dav1d)
         foreach(_mbackend d3d11 vulkan metal)
