@@ -46,6 +46,8 @@ typedef HRESULT (WINAPI *PFN_V_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE
                                            const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
 typedef HRESULT (WINAPI *PFN_V_MFCreateSourceReaderFromByteStream_)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
 
+typedef HRESULT (WINAPI *PFN_V_DeviceReason_)(ID3D11Device *);
+
 typedef struct WinMfVidRt_ {
     HMODULE                                   h_mfplat;
     HMODULE                                   h_mfreadwrite;
@@ -58,8 +60,10 @@ typedef struct WinMfVidRt_ {
     PFN_V_MFCreateDXGIDeviceManager_          p_MFCreateDXGIDeviceManager;
     PFN_V_MFTEnumEx_                          p_MFTEnumEx;
     PFN_V_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
+    PFN_V_DeviceReason_                       p_device_reason; /* a failure if the device is lost */
     bool                                      started;
     int64_t                                   answer_ns; /* without an answer for so long, a request is taken for lost */
+    int64_t                                   hurry_ns;  /* the same for one that a jump has made useless */
 } WinMfVidRt_;
 
 /* `patch` is called for each decoder that is created from now on, with what it will call: a test puts functions of its own
