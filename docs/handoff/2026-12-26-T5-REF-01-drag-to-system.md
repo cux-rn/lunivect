@@ -65,10 +65,11 @@ Windows 上，调用过 `lnv_app_enable_drag_drop` 的程序不用另写代码�
 
 | 在哪里 | 结果 |
 |---|---|
-| Windows Debug、Release | `ui.` 1176 个、`platform.host.` 66 个、`conformance.platform.clipboard*` 8 个、`conformance.app.drag.*` 14 个等，全部通过 |
+| Windows Debug、Release | `ui.` 1224 个、`platform.host.` 66 个、`conformance.platform.clipboard*` 8 个、`conformance.app.drag.*` 21 个等，全部通过 |
 | Windows，AddressSanitizer | 拖出、拖入、剪贴板的四套隔离用例，`platform.host.` 和 `conformance.app.drag.*`，没有报告。“拖完以后、平台没有了以后再来要内容”只有这里查得到 |
-| Linux，ASan、UBSan、LSan | `ui.` 1176 个、`platform.host.` 69 个、布局和播放器；五个 App 用例在 Xvfb 里跑，全部通过 |
+| Linux，ASan、UBSan、LSan | `ui.` 1224 个、`platform.host.` 69 个、布局和播放器；五个 App 用例在 Xvfb 里跑，全部通过 |
 | GCC 发布配置，单文件版（GCC、Clang） | 编译没有警告，用例全部通过 |
+| 模糊测试 `ui_drop_input` | 4.5 万次（121 秒），没有发现问题；种子在 Windows Debug 和 Release 上重放通过 |
 | clang-cl、NDK 只查语法 | 这次改的文件没有新的问题。NDK 报的两个文件（`backend_sdl3.c`、`test_platform_sdl3.c`）在 `main` 上一样 |
 
 **故意改坏**，看用例能不能发现：
