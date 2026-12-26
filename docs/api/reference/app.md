@@ -193,7 +193,11 @@ frame (rendering may still wait for the display, see lnv_gpu_swapchain_wait).
 LNV_API void lnv_app_quit(LnvApp *app);
 ```
 
-Make lnv_app_run return after the current iteration. @thread any-thread @ownership Borrows `app`. @return None.
+Make lnv_app_run return after the current iteration. On Windows a drag of a control that has left its window is cancelled for that,
+within about 15 ms; one that the application has begun itself with lnv_platform_start_drag is not (see lnv_platform_cancel_drag).
+@thread any-thread
+@ownership Borrows `app`.
+@return None.
 
 #### `lnv_app_wake`
 
@@ -404,7 +408,11 @@ secondary viewports work automatically on desktop platforms.
 LNV_API void lnv_window_destroy(LnvWindow *window);
 ```
 
-Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). @thread app thread @ownership Consumes `window`. @return None.
+Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). While Windows runs a drag of a
+control (lnv_app_enable_drag_drop) that end comes when the user lets go; until then the window is hidden.
+@thread app thread
+@ownership Consumes `window`.
+@return None.
 
 #### `lnv_window_id`
 

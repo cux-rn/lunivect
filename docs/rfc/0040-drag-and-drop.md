@@ -280,7 +280,10 @@ typedef struct LnvDragFinishEventArgs {
 } LnvDragFinishEventArgs;
 ```
 
-`remove_source` 为真要同时满足：动作是 `MOVE`；目标不是同一个列表；目标没有自己搬走。最后一条在 Windows 上按微软的规定判断：`DoDragDrop` 返回的效果和 `CFSTR_PERFORMEDDROPEFFECT` 都是 `DROPEFFECT_MOVE` 才由来源删除，否则目标已经搬走了，只报告 `action = MOVE`，应用刷新显示即可。
+`remove_source` 为真要同时满足：动作是 `MOVE`；目标不是同一个列表；目标没有自己搬走。最后一条在 Windows 上看内容里有没有文件（`file_paths`，或者有 `text/uri-list` 这个类型）：
+
+- **有文件**，按微软给外壳定的规定：`DoDragDrop` 返回的效果和 `CFSTR_PERFORMEDDROPEFFECT` 都是 `DROPEFFECT_MOVE` 才由来源删除，否则目标已经搬走了，只报告 `action = MOVE`，应用刷新显示即可。
+- **没有文件**（2026-12-26 审查时改）：目标写了 `Performed DropEffect`，仍然要两处都是“移动”；**根本没写**，就按 OLE 的老规矩，返回值是“移动”就由来源删除。写字板、Word 这类目标收下文字后只返回 `DROPEFFECT_MOVE`，不写第二处；照文件的规定判断，“移动”就变成了复制。“写了 0”和“没写”是两回事，写得读不懂也算写了。还有一道保险：目标一次内容都没有要过，就什么也没拿到，这时不删。
 
 资源管理器搬文件时正是后一种（2026-12-26 实测，同一个盘和两个盘之间一样）：`DoDragDrop` 返回 `DRAGDROP_S_DROP`，效果是 **0**，`Performed DropEffect` 和 `Logical Performed DropEffect` 都是 2（移动），原文件已经不在了。所以效果是 0 不等于没有放下，要看后两个值；复制时三个值都是 1，按 Esc 时后两个没有写。判断之前先去掉 `DROPEFFECT_SCROLL`（0x80000000），第一次回调的效果可能是 7，不能用“等于”。
 
@@ -725,7 +728,9 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 1. 指针离开客户区，或者系统能告诉我们鼠标下是别的窗口（Windows、X11、macOS；Wayland 不能）。
 2. 等本次 `lnv_ui_update` 结束，App 才调用 `lnv_platform_start_drag`：`DoDragDrop` 会一直占住线程，不能在事件处理函数中间进去。
 3. 没有给别的程序的内容时，用私有类型 `application/x-lunivect-drag` 占位，别的程序不认识，自己的其他窗口靠 `session` 认出来。带 `STAY_INSIDE` 的不走这一步，光标显示“不能放”。
-4. 启动失败（没有这个能力、X11 上抢不到指针）就留在界面内继续拖，不报错。返回 `LNV_ERR_BUSY` 时，过半秒、指针还在外面就再试一次，鼠标不动也试；别的错误不再试。
+4. 交不出去的时候（别的程序在拖、触摸和笔、`STAY_INSIDE`）仍然要问“鼠标下是不是别的窗口”：是的话，松手就是没有人要，不能放进用户看不见的控件；那个窗口不是本程序的，`outside` 才为真（2026-12-26 审查时补）。
+5. 拖动期间线程被系统占着，所以 `lnv_app_quit` 要先取消拖动；被关掉的窗口要等松手才能真的销毁，先隐藏（2026-12-26 审查时补）。
+6. 启动失败（没有这个能力、X11 上抢不到指针）就留在界面内继续拖，不报错。返回 `LNV_ERR_BUSY` 时，过半秒、指针还在外面就再试一次，鼠标不动也试；别的错误不再试。
 
 **同一个桌面同时只能有一次拖动**（2026-12-26 实测）。别的程序正在拖，或者卡在拖动里时，`DoDragDrop` 在 2 ms 内返回 `E_FAIL`，一个回调都没有。`lnv_platform_start_drag` 这时返回 `LNV_ERR_BUSY`：没有结束事件，指针仍归窗口。所以“指针取消”要等第一个回调来了才发，在那之前系统还可能拒绝。旧程序（没有 `offer`、`session`）也是这样，以前它们得到的是 `LNV_OK` 和一个 `LNV_ERR_IO` 的结束事件。自己的窗口站隔不开这个限制，所以测试不能调用真的 `DoDragDrop`：卡住一次，用户所有的程序都拖不动。
 
@@ -745,6 +750,8 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 | `DoDragDrop` 分发 `WM_TIMER`（定时器设 10 ms） | 中位数 15.6 ms，95 % 在 40 ms 以内，最长 148 ms（进入资源管理器窗口时） |
 | 鼠标在动时的回调 | 中位数 1 ms |
 | 鼠标不动时的 `QueryContinueDrag`、`GiveFeedback` | 中位数 6～7 ms，最长 67 ms |
+
+**系统在等我们，所以每次回调都不能久**（2026-12-26 审查时改）。交换链没有名额的窗口这次就不画，等下一次回调；不能调用 `lnv_gpu_swapchain_acquire` 去等，它最长等一秒，每个窗口一次（锁屏、窗口在别的虚拟桌面上时会遇到）。应用自己用 `lnv_platform_start_drag` 加 `offer` 开始的拖动也一样。
 
 只靠定时器就有约 60 帧，回调让它跟得上更高的刷新率。别的线程发来的消息也照常分发。只有用了 `offer` 或 `session` 的拖动才这样做，旧程序的行为不变。
 

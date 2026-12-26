@@ -150,7 +150,13 @@ LNV_API LnvResult lnv_app_run(LnvApp *app);
  * @thread app thread
  */
 LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
-/** Make lnv_app_run return after the current iteration. @thread any-thread @ownership Borrows `app`. @return None. */
+/**
+ * Make lnv_app_run return after the current iteration. On Windows a drag of a control that has left its window is cancelled for that,
+ * within about 15 ms; one that the application has begun itself with lnv_platform_start_drag is not (see lnv_platform_cancel_drag).
+ * @thread any-thread
+ * @ownership Borrows `app`.
+ * @return None.
+ */
 LNV_API void lnv_app_quit(LnvApp *app);
 /** Wake a sleeping lnv_app_run (e.g. after work on another thread changed what to draw). @thread any-thread @ownership Borrows `app`. @return None. */
 LNV_API void lnv_app_wake(LnvApp *app);
@@ -302,7 +308,13 @@ LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
  * @thread app thread
  */
 LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);
-/** Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). @thread app thread @ownership Consumes `window`. @return None. */
+/**
+ * Accepts NULL. Allowed inside callbacks (the window is then destroyed at the end of the iteration). While Windows runs a drag of a
+ * control (lnv_app_enable_drag_drop) that end comes when the user lets go; until then the window is hidden.
+ * @thread app thread
+ * @ownership Consumes `window`.
+ * @return None.
+ */
 LNV_API void lnv_window_destroy(LnvWindow *window);
 /** The id in LnvEvent::window_id. @thread app thread @ownership Borrows `window`. @return Window id, or 0 if `window == NULL`. */
 LNV_API uint32_t lnv_window_id(const LnvWindow *window);

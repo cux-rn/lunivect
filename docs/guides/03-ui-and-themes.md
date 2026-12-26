@@ -411,11 +411,12 @@ static void on_song_drag_out(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrag
 }
 ```
 
-- **`onDragFinish` 照旧恰好来一次**，`a->external` 为真表示别的程序收下了。要不要删原来的，还是只看 `a->remove_source`：资源管理器自己搬走文件时它是假的，因为没有东西要你删。
+- **`onDragFinish` 照旧恰好来一次**，`a->external` 为真表示别的程序收下了。要不要删原来的，还是只看 `a->remove_source`：资源管理器自己搬走文件时它是假的，因为没有东西要你删；写字板把文字“移动”过去时它是真的。
 - **没人收下时**：按了 Esc 是 `a->cancelled`；在没人要的地方松了手，`a->action` 是 `LNV_DRAG_ACTION_NONE`，`a->cancelled` 是假。松在自己所有窗口之外时 `a->outside` 为真，`a->position` 是松开的位置（以来源所在的窗口为准），可以在那里开一个新窗口。
 - **文件要现造的**（解压、下载附件）写 `offer.make_files`：`provide` 只给出文件名，文件可以还不存在；真的放下时才调用 `make_files`，返回时文件必须都在。不要在 `provide` 里造：鼠标经过资源管理器它就会来要文件名，那时造就卡住了。
 - 只在窗口里有意义的东西，加 `LNV_UI_DRAG_STAY_INSIDE`，就不会交给系统。
-- 拖动期间 Windows 占着界面线程，界面照常出帧。关掉来源所在的窗口，拖动就取消。
+- 拖动期间 Windows 占着界面线程，界面照常出帧。关掉来源所在的窗口，或者调用 `lnv_app_quit`，拖动就取消。
+- 鼠标下是盖在上面的别的窗口时，下面那个看不见的控件不会收到东西，拖动留在窗口里（`LNV_UI_DRAG_STAY_INSIDE`、触摸）时也一样。
 - 别的程序正在拖东西时 Windows 不让第二个拖动开始：你的拖动先留在窗口里，过一会儿自动再试。
 - 预览图不超过 256×256 像素；鼠标一按下就冲出窗口时可能还没画好，那次就没有图。
 - 不经过控件、自己直接拖文件出去，用 `lnv_platform_start_drag`。它在 Windows 上要等拖完才返回，**不要在控件的事件处理函数里调用**：那时自己的窗口收不了。

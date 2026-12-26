@@ -350,8 +350,8 @@ LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent 
  * wait. While a callback is set, the expose events of the modal loop are not queued. Backends
  * without modal loops (X11, Wayland, host) never call it.
  * On Windows lnv_platform_start_drag does not return either. If that drag has LnvDragDesc.offer or .session, the platform calls `fn`
- * during it, too, with the window that it comes from, about every 15 ms, and up to every 4 ms while the mouse moves; nothing has a new
- * size then, and any window can want to be redrawn.
+ * during it, too, with the window that it comes from, every 4 to 15 ms, also while the mouse rests; nothing has a new size then, and any
+ * window can want to be redrawn. Windows waits for `fn`: before drawing, ask lnv_gpu_swapchain_wait with a timeout of 0.
  * See lnv_platform_set_resize_ahead for calls that come before the border moves.
  * @param fn NULL turns it off.
  * @ownership Borrows `platform` and `user` until cleared or platform destroy.
@@ -1182,9 +1182,11 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
  * LNV_ERR_OUT_OF_MEMORY it is called again. If `make_files` fails, nothing was dropped, and LnvDragOutEventData.result says why. What
  * the other fields have for a type comes first. `offer->release` runs when nobody can ask any more, before LNV_EVENT_DRAG_OUT_COMPLETE.
  *
- * LnvDragOutEventData.remove_source is true on Windows only if the other program has said in both ways which Windows has for that that
- * the source is to delete the original; one that has moved it by itself, as Explorer does with files, reports only
- * LNV_DRAG_ACTION_MOVE. After a drag that nobody has taken, LnvDragOutEventData.dropped tells there whether the button was released
+ * LnvDragOutEventData.remove_source is true on Windows if the source has to delete the original. With files (`file_paths_utf8`, or
+ * "text/uri-list" in `mime_items` or `offer`) the other program has to say so in both ways which Windows has for that: what DoDragDrop
+ * returns, and "Performed DropEffect". One that has moved them by itself, as Explorer does, reports only LNV_DRAG_ACTION_MOVE. Without
+ * files the first way is enough if the program does not use the second one at all and has read something of the content: WordPad and
+ * others move text like that. After a drag that nobody has taken, LnvDragOutEventData.dropped tells there whether the button was released
  * or the drag was cancelled.
  * @thread platform-thread
  * @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return). Takes over `desc->offer` on
@@ -1219,6 +1221,8 @@ LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_
  * It gets LNV_DROP_PHASE_OVER for every movement, then either LEAVE, or once more OVER and DROP with the content of the type that it has
  * asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
  * LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE.
+ * With lnv_app_enable_drag_drop, App has set its own function. Do not replace it: a drag that is over a window then never leaves it for
+ * the control that it comes from, and LnvDataOffer.make_files is not called when the files are dropped into another program.
  *
  * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. If you answer
  * LNV_DRAG_ACTION_MOVE for files of another program, you move them yourself, now or later: that program is told not to delete them.
