@@ -1248,7 +1248,7 @@ c.height = (g->bounds_y1 - g->bounds_y0) * g->zoom + 2.0 * box.h;
 
 | 放在哪里 | 内容 |
 |---|---|
-| `examples/custom-widget/` | 一个完整控件，300 行以内：1000 万行的日志列表，自己画，能选择、复制、按键、读屏，用在 `.lnvl` 里。`widgets.json` 和检查它的那条测试 |
+| `examples/custom-widget/` | 一个完整控件，420 行以内（2026-12-27 从 300 行放宽：不删读屏、拖出边缘接着选、全部移动键）：1000 万行的日志列表，自己画，能选择、复制、按键、读屏，用在 `.lnvl` 里。`widgets.json` 和检查它的那条测试 |
 | `examples/widget-test-host/` | 盲测用的 `host.c`、`host.h`（287 行加头文件）：没有窗口，送输入，跑一帧，存图，查泄漏，问要不要下一帧。加上触摸、滚轮单位、两张图比较 |
 
 两个都进 CI 并运行，不需要显示器，和 `embed-ui` 一样（`examples/CMakeLists.txt:84-98`）。`host` 不进库，应用拷走用。

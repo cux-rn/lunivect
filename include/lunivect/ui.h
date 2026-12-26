@@ -416,7 +416,8 @@ typedef struct LnvUiEvent {
     uint32_t phase;
     LnvNode target;                   /* original target */
     LnvNode current;                  /* node whose handler runs */
-    int64_t timestamp_ns;             /* from the input event (H clock); 0 if synthesized */
+    int64_t timestamp_ns;             /* that of `input`; without one that of the frame, as in SCROLL, TIMER, LONG_PRESS and the changes of
+                                       * a value; 0 for FOCUS_GAINED, FOCUS_LOST and lnv_ui_dispatch (lnv_ui_time_ns has the time) */
     LnvVec2 position;                 /* pointer events: in `current`'s local space, DIP; else 0 */
     const LnvEvent *input;            /* the input event, NULL if synthesized */
     const void *args;                 /* per type; NULL if none */
@@ -954,6 +955,23 @@ typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
  * goes for functions that only format or count something, such as `format_item` of a ComboBox. The functions of a list, tree
  * or table that create and bind its rows may change them, although they run during layout.
  *
+ * `measure` and `arrange` are about the content box: padding and border of the node are outside of it, and the UI adds them to what
+ * `measure` returns. `draw` gets the border box in `bounds`, always at 0, 0; background, border and shadow are drawn already, the
+ * children come after it. Everything local to a node counts from the corner of its border box: `content_rect`, `bounds`,
+ * LnvUiEvent.position.
+ *
+ * `event` is asked in the target and in the bubble phase, before the handlers of the application on the same node, and not in the
+ * tunnel phase. After `true` no further node and no handler gets the event, except for those with LNV_HANDLER_HANDLED_TOO.
+ *
+ * The callbacks whose names begin with `semantic` answer a screen reader. The UI asks between frames, at any time, and at the end of
+ * lnv_ui_update for what has been reported as changed. All but `semantic_action` only read. First
+ * comes `semantics`, with everything filled in that the UI knows by itself, then `semantic_info` with sub_id 0, which begins with that
+ * result. The strings that they return belong to the widget: keep them until the same callback is called again or the UI changes; one
+ * buffer is enough. For a sub_id other than 0 nothing is filled in, so `bounds_dip` is needed as well: in window coordinates, that is
+ * from the corner of lnv_node_window_bounds. All virtual children are children of the node itself, also the cells of a table: they are
+ * not inside of their rows, but say `row_index` and `col_index`. `semantic_action` gets one of the actions that the info has, never for
+ * something disabled; for sub_id 0 it can leave an action to the UI with LNV_ERR_UNSUPPORTED.
+ *
  * What the class does not fill in is that of its base class. With LNV_WIDGET_CLASS_EXTENDS_BASE both have their say: `init` and
  * `property_changed` of the base run before those of the class, `fini` after it, and `event` of the base gets what that of the
  * class has not handled.
@@ -970,6 +988,7 @@ typedef struct LnvWidgetCallbacks {
     void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
     bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);              /* NULL = border box */
     /* Optional virtual-child & extended semantics callbacks (RFC-0017 §2.4; checked via LNV_DESC_HAS): */
+    /* Return how many there are, and write as many of their ids as `max` allows; first asked with NULL and 0. */
     uint32_t (*semantic_virtual_children)(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max);
     LnvResult (*semantic_info)(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info);
     LnvResult (*semantic_action)(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg);

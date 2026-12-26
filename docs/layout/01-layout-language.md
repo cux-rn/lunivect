@@ -59,7 +59,7 @@
             Text;
             when = bind "recentProjects.count == 0";   -- 结构性条件：为假时节点不存在
             text = tr "home.empty";
-            color = theme "colors.textSecondary";
+            foreground = theme "color.textMuted";
         };
     };
 };
@@ -96,7 +96,7 @@ items        = item , { sep , item } , [ sep ] ;
 item         = field | value ;
 intrinsic    = intrinsic_name , ( string | value_table | "(" , [ value , { "," , value } ] , ")" ) ;
 intrinsic_name = "bind" | "res" | "theme" | "tr" | "cmd" | "param" | "style" ;
-type_name    = name , { "." , name } ;            (* 例如 Ext.HexView *)
+type_name    = name , { "." , name } ;            (* 控件和组件的名字都不带点 *)
 sep          = "," | ";" ;
 ```
 
@@ -106,7 +106,8 @@ sep          = "," | ";" ;
 
 ### 5.1 节点
 
-- 第一项是类型名，解析为：已注册控件类型 → 组件（`Component`）→ 错误。
+- 第一项是类型名，解析为：控件 → 组件（`Component`）→ 错误。
+- 内置控件直接可用。应用自己用 C 写的控件要先告诉解析它的一方：运行时加载时给 `LnvLayoutLoadDesc.schema`，`layoutc` 和 `lnvl-ls` 用 `--widgets widgets.json`，否则报 `LNVL3001`。两样都由应用导出，见[怎么自己做控件](../guides/07-custom-widgets.md)。
 - 字段：属性（元数据中声明）、事件（`on` 前缀，元数据中声明）、通用字段（`id`、`class`、`when`、`style`）。
 - 位置项（无名节点）：子节点。控件元数据声明内容模型：`none`（不接受子节点）、`single`、`multiple`、`slots`。
 - 具名插槽：属性值是节点，例如 `header = { Text; text = "Title" }`（元数据声明 `slot` 类型的属性）。
@@ -121,7 +122,7 @@ sep          = "," | ";" ;
 | `"#RRGGBB"`、`"#RRGGBBAA"` | Color | sRGB |
 | `"center"` | Enum | 必须是元数据中的值 |
 | `res "res://img/logo.png"` | ImageRef / FontRef / 资源 | 只允许 `res://` |
-| `theme "colors.accent"` | 任意 | 主题令牌引用，类型由令牌定义检查 |
+| `theme "color.accent"` | 任意 | 主题令牌引用，类型由令牌定义检查；内置主题的令牌和用途见[令牌表](../api/theme-tokens.md) |
 | `tr "home.empty"` | String | 本地化键 |
 | `cmd "app.save"` | CommandRef | 命令 ID |
 | `bind …` | 与属性同类型 | 见 §6 |
@@ -147,9 +148,9 @@ Lua 关键字（`and break do else elseif end false for function goto if in loca
 |---|---|
 | `Repeat` | `items = bind …`、`key = "字段名"`（稳定键，热重载与 diff 用）、唯一子节点为模板。适合 < 1000 项；更大列表 Layout 编译器提示改用 `ListView` |
 | `Component` | 定义可复用组件：`name`、`params = { title = "String", count = "Int" }`、唯一子节点为模板 |
-| `StyleSheet` | `rules = { ["Button.primary:hover"] = { background = theme "colors.accentHover" } }` |
-| `Theme` | `name`、`base`、`tokens = { colors = {…}, spacing = {…}, radii = {…}, typography = {…}, motion = {…} }` |
-| `when = …` | 任意节点的结构性条件：为假时节点及其子树不实例化（区别于 `visible = false` 只隐藏） |
+| `StyleSheet` | `rules = { ["Button.primary:hover"] = { background = theme "color.accentHover" } }` |
+| `Theme` | `name`、`base`、`tokens = { ["color.accent"] = "#7C3AED", ["radius.sm"] = 6 }` |
+| `when = …` | 任意节点的结构性条件：为假时节点及其子树不实例化（区别于 `visibility = "hidden"`，它只是看不见，还占着位置） |
 
 文件的根节点类型决定文件种类：`Window`/控件 → 界面；`Component` → 组件库（可多个，根为 `Library`）；`StyleSheet`；`Theme`。
 
@@ -164,7 +165,7 @@ Lua 关键字（`and break do else elseif end false for function goto if in loca
 ```lua
 text    = bind "user.name";                                   -- 路径，单向
 value   = bind { "player.volume", mode = "twoway" };           -- 双向
-visible = bind "tracks.count > 0 and not settings.compact";    -- 表达式
+visibility = bind "if(tracks.count > 0 and not settings.compact, 'visible', 'collapsed')";    -- 表达式
 text    = bind "fmt('{0} / {1}', time(position), time(duration))";
 ```
 
@@ -187,15 +188,13 @@ text    = bind "fmt('{0} / {1}', time(position), time(duration))";
 | 代码 | `LNVL1xxx` 词法、`2xxx` 语法、`3xxx` 语义（类型/名称）、`4xxx` 绑定、`5xxx` 资源、`6xxx` 规范检查（lint） |
 | 严重性 | error / warning / info / hint |
 | 范围 | 字节偏移 + 行列（LSP 中协商 UTF-8 或 UTF-16 位置编码） |
-| 修复建议 | 例如未知属性 `colour` → 建议 `color`（编辑距离） |
+| 修复建议 | 例如未知属性 `foregroud` → 建议 `foreground`（编辑距离） |
 
 示例：
 
 ```
-main.lnvl:14:13: error LNVL3002: 'Button' has no property 'colour'
-    colour = "#ff0000";
-    ^~~~~~
-  hint: did you mean 'color'?
+main.lnvl:14:13: error[LNVL3002]: 'Button' has no property 'foregroud'
+  hint: did you mean 'foreground'?
 ```
 
 **错误恢复**：解析器在 `}`、`;`、`,` 处同步，产生带错误节点的 CST，后续部分仍可分析；Studio 保留最后一次有效预览。

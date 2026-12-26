@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "widgets": [
+    {
+      "name": "LogView",
+      "base": "ScrollArea",
+      "content": "none",
+      "focusable": true,
+      "properties": [
+        {
+          "name": "selectionColor",
+          "type": "Color",
+          "bindable": true
+        }
+      ],
+      "events": [
+        {
+          "name": "onSelectionChange",
+          "routing": "bubble"
+        },
+        {
+          "name": "onLineActivate",
+          "routing": "bubble"
+        }
+      ]
+    }
+  ]
+}
