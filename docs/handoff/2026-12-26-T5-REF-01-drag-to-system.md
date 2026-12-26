@@ -62,15 +62,15 @@ Windows 上，调用过 `lnv_app_enable_drag_drop` 的程序不用另写代码�
 | `conformance.app.drag.*` 23 个 | 另一个窗口、回来、别的程序、Esc、松在外面、忙、现造的文件、触摸、途中关窗口和销毁来源、浮动窗口作来源（途中也关掉它）、设备丢失、预览图、上面压着别的窗口、没有内存；审查之后加的 9 个见下面 |
 | `ui.drag.host_is_busy`、`let_go_outside`、`files_made_late`、`files_for_the_system`、`dropped_and_gone`、`another_window_above`、`what_others_may`、`other_programs_take_it`、`built_in_rows_into_rows` | 界面这一层 |
 
-审查之后的代码（并入 `main` 的 `e15fee4e9`），本机结果：
+两次审查之后的代码（并入 `main` 的 `d847d80f9`），本机结果：
 
 | 在哪里 | 结果 |
 |---|---|
-| Windows Debug、Release | `ui.` 1224 个、`platform.host.` 66 个、`conformance.platform.clipboard*` 8 个、`conformance.app.drag.*` 21 个等，全部通过 |
+| Windows Debug、Release | `ui.` 1225 个、`platform.host.` 66 个、`conformance.platform.clipboard*` 8 个、`conformance.app.drag.*` 23 个等，全部通过 |
 | Windows，AddressSanitizer | 拖出、拖入、剪贴板的四套隔离用例，`platform.host.` 和 `conformance.app.drag.*`，没有报告。“拖完以后、平台没有了以后再来要内容”只有这里查得到 |
-| Linux，ASan、UBSan、LSan | `ui.` 1224 个、`platform.host.` 69 个、布局和播放器；五个 App 用例在 Xvfb 里跑，全部通过 |
+| Linux，ASan、UBSan、LSan | `ui.` 1225 个、`platform.host.` 69 个、布局和播放器；五个 App 用例在 Xvfb 里跑，全部通过 |
 | GCC 发布配置，单文件版（GCC、Clang） | 编译没有警告，用例全部通过 |
-| 模糊测试 `ui_drop_input` | 4.5 万次（121 秒），没有发现问题；种子在 Windows Debug 和 Release 上重放通过 |
+| 模糊测试 `ui_drop_input` | 11 万次（241 秒），没有发现问题，它也核对“别的程序默认搬不走”；种子在 Windows Debug 和 Release 上重放通过 |
 | clang-cl、NDK 只查语法 | 这次改的文件没有新的问题。NDK 报的两个文件（`backend_sdl3.c`、`test_platform_sdl3.c`）在 `main` 上一样 |
 
 **故意改坏**，看用例能不能发现：
@@ -117,12 +117,12 @@ Windows 上，调用过 `lnv_app_enable_drag_drop` 的程序不用另写代码�
 
 ## 代价
 
-Windows x64 Release，改完审查意见以后，和 `main` 的 `e15fee4e9` 比，整个程序：
+Windows x64 Release，改完两次审查的意见以后，和 `main` 的 `d847d80f9` 比，整个程序：
 
 - **没有用到的程序（`hello-ui`）少 8.6 KB**，拖出的代码不再进每个程序。`check_drag_zero_link.py` 新增一项检查这件事。它不算两样东西：错误信息里的函数名，和平台销毁时的清理（240 字节，一直都在）。
-- **App 5.1 KB，预算 4 KB**：预览图 2.1，其余 3.0。审查之前是 4.7，架构师接受了；改审查意见又多 0.4。
+- **App 5.1 KB，预算 4 KB**：预览图 2.1，其余 3.0。审查之前是 4.7，改审查意见又多 0.4；架构师接受了 5.1。
 - KI-2160 是 1.0 KB，和预算一样。
-- 打开了拖放的 `player-demo` 多 24.8 KB，其中 8.7 KB 是现有的代码第一次被用到。每一块见 RFC-0040 §12。
+- 打开了拖放的 `player-demo` 多 25.0 KB，其中 8.7 KB 是现有的代码第一次被用到。每一块见 RFC-0040 §12。
 
 ## 没测的
 
