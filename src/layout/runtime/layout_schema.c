@@ -10,11 +10,18 @@
 #include <math.h>
 #include <string.h>
 
-/* One line for each name that no layout can use. `what` and `name` say which: "property", "my-prop". */
-static void schema_warn_(const LnvContext *ctx, const char *cls, const char *what, const char *name, const char *why)
+/* One line for each name that no layout can use. `what` and `name` say which: "property", "my-prop"; `where`: "", or " in a style". */
+static void schema_warn_(const LnvContext *ctx, const char *cls, const char *what, const char *name, const char *where, const char *why)
 {
     lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
-                  "lnv_layout_schema_create: '%s': no layout can use the %s '%s': %s", cls, what, name, why);
+                  "lnv_layout_schema_create: '%s': no layout can use the %s '%s'%s: %s", cls, what, name, where, why);
+}
+
+/* Where a property cannot be used, although it can be elsewhere: the layout language has a field of that name there. */
+static const char *schema_prop_not_where_(const char *name)
+{
+    if (strcmp(name, "model") == 0 || strcmp(name, "uses") == 0) return " on the root node of a layout or component";
+    return strcmp(name, "transition") == 0 ? " in a style" : NULL;
 }
 
 /* Why a class is not in the table; NULL: it is, or it is built in. */
@@ -124,18 +131,20 @@ static void schema_warn_names_(const LnvUi *ui, const LnvUiClassView_ *c)
     const LnvContext *ctx = lnv_ui_context(ui);
     const char *why = schema_class_problem_(c);
     uint32_t i;
-    if (why != NULL) schema_warn_(ctx, c->name, "widget", c->name, why);
+    if (why != NULL) schema_warn_(ctx, c->name, "widget", c->name, "", why);
     for (i = 0u; i < c->prop_count + c->attached_count; ++i) {
         LnvPropertyInfo info;
+        const char *where = "";
         if (lnv_ui_property_info(ui, i < c->prop_count ? c->props[i] : c->attached[i - c->prop_count], &info) != LNV_OK) continue;
         why = schema_prop_problem_(&info);
-        if (why != NULL) schema_warn_(ctx, c->name, "property", info.name, why);
+        if (why == NULL && (where = schema_prop_not_where_(info.name)) != NULL) why = "it means something else there";
+        if (why != NULL) schema_warn_(ctx, c->name, "property", info.name, where, why);
     }
     for (i = 0u; i < c->event_count; ++i) {
         uint32_t routing = 0u;
         const char *name = lnv_ui_event_name_(ui, c->events[i], &routing);
         why = name != NULL ? lnvl_name_problem(LNVL_NAME_EVENT, name, strlen(name)) : NULL;
-        if (why != NULL) schema_warn_(ctx, c->name, "event", name, why);
+        if (why != NULL) schema_warn_(ctx, c->name, "event", name, "", why);
     }
 }
 

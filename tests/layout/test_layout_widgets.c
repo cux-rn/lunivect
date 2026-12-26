@@ -1232,6 +1232,52 @@ static void test_lw_names(void)
     lw_close(&f);
 }
 
+/* Names that mean something else in one place only: they are in the table, and the log says where they cannot be used. */
+static void test_lw_names_in_one_place(void)
+{
+    static const LnvPropertyDesc props[] = {
+        {.name = "model", .type = LNV_VALUE_STRING},      {.name = "uses", .type = LNV_VALUE_INT32},
+        {.name = "transition", .type = LNV_VALUE_INT32},  {.name = "models", .type = LNV_VALUE_INT32},
+        {.name = "Car.model", .type = LNV_VALUE_INT32, .flags = LNV_PROP_ATTACHED},
+    };
+    static const char want[] =
+        "lnv_layout_schema_create: 'Car': no layout can use the property 'model' on the root node of a layout or component: it means something else "
+        "there\n"
+        "lnv_layout_schema_create: 'Car': no layout can use the property 'uses' on the root node of a layout or component: it means something else "
+        "there\n"
+        "lnv_layout_schema_create: 'Car': no layout can use the property 'transition' in a style: it means something else there\n";
+    LwUi_ f;
+    LnvLayoutSchema *schema;
+    LnvLayoutInstance *inst;
+    LnvLayoutDoc *doc;
+    LnvNode n;
+    char diags[1024];
+    if (!lw_open(&f, LNV_WIDGETS_LAYOUT)) return;
+    (void)lw_register(f.ui, "Car", NULL, LNV_CONTENT_NONE, props, LNV_ARRAY_COUNT(props), NULL, 0u);
+    f.warnings[0] = '\0';
+    schema = lw_schema(&f);
+    if (strcmp(f.warnings, want) != 0) printf("%s", f.warnings);
+    LNV_CHECK(strcmp(f.warnings, want) == 0);
+    f.warnings[0] = '\0';
+    doc = lw_load(&f, "--! lnvl 1\n{ Column; { Car; id = \"c\"; model = \"T\"; uses = 2; transition = 3; style = { model = \"S\"; uses = 4; }; }; }\n", schema,
+                  LNV_OK, diags, sizeof(diags));
+    LNV_CHECK(diags[0] == '\0');
+    inst = lw_show(&f, doc, NULL);
+    lnv_layout_doc_release(doc);
+    lw_step(&f);
+    n = lnv_ui_find(f.ui, lnv_ui_root(f.ui), "c");
+    LNV_CHECK_EQ_INT(lw_get(f.ui, n, "uses").u.i, 2);
+    LNV_CHECK_EQ_INT(lw_get(f.ui, n, "transition").u.i, 3);
+    LNV_CHECK(f.warnings[0] == '\0');
+    lnv_layout_instance_destroy(inst);
+    LNV_CHECK(lw_load(&f, "--! lnvl 1\n{ Car; model = \"T\"; }\n", schema, LNV_ERR_PARSE, diags, sizeof(diags)) == NULL);
+    LNV_CHECK(strncmp(diags, "LNVL5001 2 ", 11u) == 0);
+    LNV_CHECK(lw_load(&f, "--! lnvl 1\n{ Car; style = { transition = 3; }; }\n", schema, LNV_ERR_PARSE, diags, sizeof(diags)) == NULL);
+    LNV_CHECK(strncmp(diags, "LNVL3003 2 ", 11u) == 0);
+    lnv_layout_schema_release(schema);
+    lw_close(&f);
+}
+
 /* A property of the application may be called like one of a built-in widget and be something else, as long as the UI does not have
  * that widget. Then the names of values are those of the application, also in rules that are for no widget. */
 static void test_lw_named_like_a_builtin(void)
@@ -1670,6 +1716,7 @@ LNV_TEST_SUITE(layout_widgets) = {
     {"layout.runtime.widgets.derived", test_lw_derived},
     {"layout.runtime.widgets.parts", test_lw_parts},
     {"layout.runtime.widgets.names", test_lw_names},
+    {"layout.runtime.widgets.names_in_one_place", test_lw_names_in_one_place},
     {"layout.runtime.widgets.named_like_a_builtin", test_lw_named_like_a_builtin},
     {"layout.runtime.widgets.too_many", test_lw_too_many},
     {"layout.runtime.widgets.not_registered", test_lw_not_registered},

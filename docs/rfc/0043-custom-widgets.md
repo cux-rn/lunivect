@@ -839,12 +839,14 @@ layoutc build ui/main.lnvl --widgets ui/widgets.json -o main.lnvlb
    - `LNVL3001` 不认识的名字，提示加一句：`if it is a widget of the application, pass LnvLayoutLoadDesc.schema, or --widgets to layoutc`。
    - 控件不认识时，不再对它的事件报 `LNVL3008`（`lnvl_sema.c:2013`）。
      表里已经有应用的类时换成：`if it is a widget of the application, register it before lnv_layout_schema_create, or export the file for --widgets again`。有相近的名字时先说 `did you mean 'HexView'?`。样式规则里不认识的控件也这样提示。
-   - 实例化时类没有登记，现在只返回 `LNV_ERR_NOT_FOUND`。加文字：`widget 'HexView' is not registered in this UI`。
+   - 实例化时类没有登记，现在只返回 `LNV_ERR_NOT_FOUND`。加文字：`widget 'HexView' is not registered in this UI`。事件没有登记时同样：`event 'onHexEdit' is not registered in this UI`。
 7. `NodeRef` 在 `.lnvl` 里写不出来。应用的这种属性留在表里，带“只能在 C 里设”的标志，也写进 JSON；用到时报 `LNVL3002`：`property 'ruler' of 'HexView' can only be set in C`。补全里没有它，悬停会说明。别的类型都写得出来，图片是 `res "…"`。内置的只有 `MenuItem.submenu` 是这种类型，检查通过、运行时失败，见 `KI-2176`，不在这里修。
 8. 名字在布局里写不出来的不进表，每个在日志里有一行，说是哪个类的什么、为什么：
    - 不是字母、数字和 `_`；语言的关键字；控件叫 `Repeat`、`Slot`、`Library`、`Component`、`StyleSheet`、`Theme`，或者和内置控件同名（那一组没有登记时可以这样）；
    - 属性叫 `id`、`class`、`when`、`style`、`dataContext`，或者以 `on` 加大写字母开头；取值名不是 UTF-8；
    - 事件不以 `on` 加大写字母开头；附加属性不是 `类名.名字`。
+
+   属性叫 `model`、`uses`、`transition` 的留在表里，因为只在一处不能用：前两个写在布局或组件的根节点上是文档的字段，后一个写在 `style` 和规则里是过渡。日志里各说一行，写明是哪里。
 
    一个类不进表时，它的属性和事件算到派生类上，派生类的 `base` 是再上面的一个。布局里也就写不了给这个类的样式规则，派生类得不到它们。
 9. 应用的类可以有一个属性和内置控件的同名、类型却不同，只要那个控件没有登记。所以只按名字查属性时（通配的样式规则、样式里的枚举名），先查应用的。
