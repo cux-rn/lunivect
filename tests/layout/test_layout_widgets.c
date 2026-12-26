@@ -1075,8 +1075,8 @@ static void test_lw_names(void)
         {.name = "both", .type = LNV_VALUE_INT32},
     };
     static const LnvPropertyDesc both[] = {{.name = "both", .type = LNV_VALUE_INT32}};
-    static const LnvEventDesc base_events[] = {{"onBase", LNV_ROUTING_BUBBLE}, {"onFine", LNV_ROUTING_BUBBLE}, {"onTwo", LNV_ROUTING_BUBBLE}};
-    static const LnvEventDesc two_events[] = {{"onTwo", LNV_ROUTING_BUBBLE}, {"onFine", LNV_ROUTING_BUBBLE}};
+    static const LnvEventDesc base_events[] = {{"onBase", LNV_ROUTING_BUBBLE}, {"onFine", LNV_ROUTING_BUBBLE}, {"onTwo", LNV_ROUTING_BUBBLE}, {"onOwn", LNV_ROUTING_BUBBLE}};
+    static const LnvEventDesc last_events[] = {{"onFine", LNV_ROUTING_BUBBLE}, {"onOwn", LNV_ROUTING_BUBBLE}};
     LwUi_ f;
     LnvLayoutSchema *schema;
     LnvLayoutInstance *inst;
@@ -1087,9 +1087,9 @@ static void test_lw_names(void)
     (void)lw_register(f.ui, "Names", NULL, LNV_CONTENT_NONE, props, LNV_ARRAY_COUNT(props), events, LNV_ARRAY_COUNT(events));
     (void)lw_register(f.ui, "Repeat", NULL, LNV_CONTENT_NONE, NULL, 0u, NULL, 0u);
     (void)lw_register(f.ui, "Slider", NULL, LNV_CONTENT_NONE, NULL, 0u, NULL, 0u); /* that group is not registered */
-    (void)lw_register(f.ui, "my view", "Names", LNV_CONTENT_MULTIPLE, base_props, 3u, base_events, 3u);
+    (void)lw_register(f.ui, "my view", "Names", LNV_CONTENT_MULTIPLE, base_props, 3u, base_events, 4u);
     (void)lw_register(f.ui, "theme", "my view", LNV_CONTENT_NONE, NULL, 0u, NULL, 0u);
-    (void)lw_register(f.ui, "Last", "theme", LNV_CONTENT_SINGLE, both, 1u, two_events, 2u);
+    (void)lw_register(f.ui, "Last", "theme", LNV_CONTENT_SINGLE, both, 1u, last_events, 2u);
     (void)lw_register(f.ui, "Later", "Last", LNV_CONTENT_SINGLE, NULL, 0u, NULL, 0u);
     f.warnings[0] = '\0'; /* registering has said something as well */
     schema = lw_schema(&f);
@@ -1102,6 +1102,7 @@ static void test_lw_names(void)
     LNV_CHECK(strstr(json.data, "\"name\": \"Later\",\n      \"base\": \"Last\"") != NULL);
     LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"onFine\""), 2u); /* of 'Names' and of 'Last', which had it twice */
     LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"onTwo\""), 2u);
+    LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"onOwn\""), 1u);
     LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"both\""), 1u);
     LNV_CHECK_EQ_U64(lw_times(json.data, "\"name\": \"onBase\""), 1u);
     LNV_CHECK(strstr(json.data, "changed") == NULL && strstr(json.data, "on-x") == NULL);

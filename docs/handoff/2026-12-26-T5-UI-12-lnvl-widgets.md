@@ -1,0 +1,91 @@
+# 交接：T5-UI-12 · `.lnvl` 认识应用自己写的控件（RFC-0043 §9）
+
+- **日期**：2026-12-26
+- **分支**：`claude/T5-UI-12-lnvl-widgets`（从 `main` 的 `e15fee4e9` 开，已并入 #511、#506）
+- **状态**：implemented (untested on macOS、Android、iOS)，还没有审查
+- **作者**：Claude
+
+## 现在的样子
+
+布局里用应用自己写的控件，和用内置的一样检查：属性、事件、取值、范围、子节点。
+
+- **运行时**：登记完控件以后调一次 `lnv_layout_schema_create(ui, &schema)`，放进 `LnvLayoutLoadDesc.schema`。它是一份拷贝，后台线程加载时界面线程可以接着登记新的类。文档自己留一个引用。
+- **命令行和编辑器**：`lnv_layout_schema_write_json` 把同一张表写成文件，`layoutc check`、`layoutc build` 和 `lnvl-ls` 用 `--widgets ui/widgets.json` 读，可以写多次。文件提交到应用的仓库；应用的测试再导出一次来比，写法见用例 `layout.runtime.widgets.committed_file`。
+- **没有用到就不进程序**：`hello-ui.exe` 大小不变。
+
+| 文件 | 内容 |
+|---|---|
+| `src/layout/sema/lnvl_schema_app.c` | 合并的表：内置的抄一份，后面接上应用的；散列；哪些名字布局里写不出来 |
+| `src/layout/sema/lnvl_schema_json.c` | 写 JSON |
+| `src/layout/runtime/layout_schema.c` | 从 `LnvUi` 收集 |
+| `src/ui/ui_class_list.h` | 界面那边的遍历函数，只有这一件事；登记进了 `check_repo.py` 允许的内部头 |
+| `tools/lnvl-widgets/` | 读 `--widgets` 的文件，两个工具共用 |
+
+## 需要知道的
+
+- **只按名字查属性时先查应用的**（`lnvl_schema_find_prop_any`）。应用的类可以有一个属性和内置控件的同名、类型却不同，只要那个控件没有登记；通配的样式规则和样式里的枚举名都靠它。
+- **范围存的是十进制最短的数**：`0.1f` 存成 `0.1`。不这样，布局里写 `0.1` 会报超出范围，导出再读回散列也不同。
+- **表变了散列就变**，`lnvl-ls` 的增量缓存靠它区分。`.lnvlb` 里的散列加载时仍然不检查。
+- **编译好的布局通常不需要 `schema`**：属性按名字问 `LnvUi`。例外是样式里用了应用的 `Enum`、`Flags` 取值名，没有表就认不出，会跳过那一条并在日志里说。
+- **释放表的函数记在表里**，只有调用了 `schema_create` 的程序才带着它。
+- **`--widgets` 的文件是不可信输入**：有一处错就整个文件不要（先记下位置，出错退回去）。
+
+## 和 RFC 不同的地方
+
+都写进了 RFC 开头的“PR 3 实现时定”和 §9，由主开发者审定：
+
+- `NodeRef` 的属性不是“不进表”，而是带着标志留在表里，这样能说“只能在 C 里设”，而不是“没有这个属性”。
+- 写不出来的名字各在日志里说一行；基类被并掉时属性和事件归派生类。
+- 文件里多出来的键是错误；`format` 大于 1 单独报；一个文件可以只有一个控件。
+- `lnvl-ls` 碰到坏文件，标准错误和 `window/showMessage` 各说一次，然后接着工作。
+
+## 体积
+
+x64、MSVC 发布版、静态链接（起点 `e15fee4e9`）：
+
+| | 字节 |
+|---|---|
+| `hello-ui.exe` | 4 966 400，**不变** |
+| `layout-demo.exe`（读 `.lnvl`，没有自己的控件） | 3 362 304 → 3 363 840，**+1 536**，估的是 0.3 KB |
+| 再调用 `lnv_layout_schema_create` | +9 728，估的是 2 KB |
+| 再调用 `lnv_layout_schema_write_json` | +6 144，估的是 1.5 KB；其中 2 892 是 Core 的 JSON 写出 |
+| `layoutc.exe`、`lnvl-ls.exe` | 281 088 → 314 368、333 824 → 358 912 |
+
+三项都超了估计，每一块和原因在 RFC §13。
+
+## 测试
+
+| 用例 | 内容 |
+|---|---|
+| `layout.runtime.widgets.*`（16 条） | 有和没有 `schema`；每种写错的提示逐字核对；一个有 21 种类型属性的控件，用布局建出来的和用 C 建出来的逐项相同（值、绑定、事件、命令、样式类、主题规则）；`Theme` 文档里的规则；导出、读回、再导出逐字节相同，编译成 `.lnvlb` 再加载；旧大小的 `LnvLayoutLoadDesc`；`ScrollArea` 和八个开放的类各派生一个；内部子节点不算内容，换布局时也不动；写不出来的名字和日志的每一行；65535 个属性；类没有登记；每一次分配失败；后台线程加载时界面线程登记 200 个类；应用照抄的那条测试 |
+| `layout.sema.widgets_json.*`（8 条） | 近 70 种写坏的文件，核对文件、行号和文字，而且表和读之前一样；空的文件就是内置表；metagen 的文件；几个文件；每一处不同都让散列不同；上限；每一次分配失败；编辑器的缓存换表 |
+| `layout.lsp.widgets_of_the_application`、`layout.lsp.wrong_widgets` | 检查、补全、悬停；坏文件只说一次，接着工作 |
+| `test_layoutc.py`、`test_lnvl_ls.py` | `--widgets` 的真程序；`metadata/widgets` 全部改名后作为应用的控件读一遍 |
+| `fuzz_widgets_json`（新）、`fuzz_layout_sema_inc`（加了应用的控件，中途换表） | 见下 |
+| `check_drag_zero_link.py` | `hello-ui`、`layout-demo` 里没有造 `schema` 和读写 JSON 的函数 |
+
+跑过的（本机，2026-12-26；都在并入 #511 以后；#506 只改了视频，并入以后重跑了 Windows Debug、ASan 的 `layout.` 和 GCC 发布配置）：
+
+| 配置 | 结果 |
+|---|---|
+| Windows Debug（静态）、Release（静态）、Release（动态库），完整编译 | `layout.` 154（两套 Release 是 153，最后一条用例是后来加的）和两个 Python 脚本；Debug、动态库的 `ui.` 1218；动态库的还有 `ui.derived` 282、`platform.host.` 65、`golden.d3d11.ui_` 和 `golden.d3d12.ui_` 各 67；0 失败 |
+| Linux GCC 发布配置，完整编译 | `ui.` 1218、`layout.` 154、`platform.host.` 68、`golden.vulkan.ui_` 和 `golden.gles3.ui_` 各 67，0 失败 |
+| Linux Clang，ASan+UBSan+LSan | `ui.` 全部分组、`layout.` 154、两个脚本，0 失败 |
+| Linux Clang，TSan | `layout.runtime.widgets.*` 三遍，没有报告 |
+| 单文件版（GCC、Clang，C 和 C++），clang-cl，NDK 的语法检查 | 都没有警告 |
+| `player-demo` 的两张图（D3D11），和 `d847d80f9` 比 | 逐字节相同。Vulkan 的在这台 Windows 上跑不了（没有软件设备），`main` 也一样 |
+| 仓库里 204 个 `.lnvl`，用 `d847d80f9` 和现在的 `layoutc` 各检查、编译一遍 | `.lnvlb`、错误和 JSON 全部相同 |
+| 模糊测试（libFuzzer，ASan+UBSan） | `widgets_json` 890 万次、`lnvl_lsp` 23 万次、`layout_sema_inc` 4.9 万次，没有崩溃。先前一轮找到一处：给 `CommandRef` 写了 `values` 没有报错，已改，输入放进了种子 |
+
+**故意改坏**：新代码里能改的 880 处各改坏一处，50 处编不过，99 处测试没发现。补了用例以后再跑这 99 处，剩下 45 处，逐个看过：
+
+- 12 处只是预留多少内存，22 处是清零或清掉马上会写、或者调用者已经清过的字段；
+- 1 处（合并基类时比较事件名）又补了用例，已经发现；
+- `layoutc` 退出前不释放表，只有 LeakSanitizer 能发现，试过，确实发现；
+- 其余 9 处是走不到的防护、改完结果一样的分支，和不关文件、不调 `va_end`。
+
+## 还没有做、没有测
+
+- 没有在 macOS、Android、iOS 上测试。
+- `KI-2176`（open）：内置的 `MenuItem.submenu` 写在布局里，检查通过，运行时整个文档建不出来。这次只登记，没有修；子菜单归谁所有 RFC-0015 没写。
+- 指南、例子和盲测（§12、§14.3）是 `T5-UI-13`。
