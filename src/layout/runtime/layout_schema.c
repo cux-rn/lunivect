@@ -83,11 +83,14 @@ static LnvResult schema_add_props_(LnvlAppSchema *app, const LnvUi *ui, const Ln
         if (info.type == LNV_VALUE_INT32 || info.type == LNV_VALUE_FLOAT) {
             p.has_min = isfinite(info.min_value) != 0;
             p.has_max = isfinite(info.max_value) != 0;
-            if (p.has_min) p.min_val = schema_limit_(info.min_value);
-            if (p.has_max) p.max_val = schema_limit_(info.max_value);
+            /* An Int32 has the limit that the UI compares with: the shortest number for (float)INT32_MAX is 2147483600. */
+            if (p.has_min) p.min_val = info.type == LNV_VALUE_INT32 ? (double)info.min_value : schema_limit_(info.min_value);
+            if (p.has_max) p.max_val = info.type == LNV_VALUE_INT32 ? (double)info.max_value : schema_limit_(info.max_value);
         }
-        p.enum_names = info.value_names;
-        p.enum_count = (uint16_t)info.value_name_count; /* 1024 at most */
+        if (info.type == LNV_VALUE_ENUM || info.type == LNV_VALUE_FLAGS) { /* the UI lets others have names as well */
+            p.enum_names = info.value_names;
+            p.enum_count = (uint16_t)info.value_name_count; /* 1024 at most */
+        }
         r = lnvl_app_schema_add_prop(app, &p);
         if (r != LNV_OK) return r;
     }

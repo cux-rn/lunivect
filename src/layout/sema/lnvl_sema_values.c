@@ -1611,9 +1611,10 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
             sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "expected integer Int32 literal", NULL);
             return false;
         }
+        /* The UI has floats for the limits and for the number that it compares with them: 16777217 is within 16777216. */
         if (iv < INT32_MIN || iv > INT32_MAX
-            || (prop_meta != NULL && prop_meta->has_min && (double)iv < prop_meta->min_val)
-            || (prop_meta != NULL && prop_meta->has_max && (double)iv > prop_meta->max_val)) {
+            || (prop_meta != NULL && prop_meta->has_min && (double)iv < prop_meta->min_val && (double)(float)iv < prop_meta->min_val)
+            || (prop_meta != NULL && prop_meta->has_max && (double)iv > prop_meta->max_val && (double)(float)iv > prop_meta->max_val)) {
             sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, span, "Int32 value out of allowed range", NULL);
             return false;
         }

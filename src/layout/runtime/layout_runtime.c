@@ -1889,6 +1889,7 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         const LnvlSemaEventAssign *ea = &doc->sema->event_assigns[sn->event_start + i];
         const char *ev_name = rt_doc_str_(doc, doc->sema->syms[ea->sym_event].name_str);
         r = lnv_ui_find_event(inst->ui, ev_name, &new_ev_types[i]);
+        if (r == LNV_ERR_NOT_FOUND) (void)lnv_context_fail(inst->ctx, r, "event '%s' is not registered in this UI", ev_name);
         if (r != LNV_OK) goto prep_fail;
     }
 

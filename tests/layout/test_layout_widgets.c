@@ -1193,6 +1193,89 @@ static void test_lw_too_many(void)
     free(names);
 }
 
+/* A number of an Int32 can be as large as it gets, and the UI does not mind names for other types than Enum and Flags. */
+static void test_lw_int32_limits_and_names(void)
+{
+    static const LnvPropertyDesc props[] = {
+        {.name = "samples", .type = LNV_VALUE_INT32, .min_value = (float)INT32_MIN, .max_value = (float)INT32_MAX},
+        {.name = "level", .type = LNV_VALUE_INT32, .value_names = k_lw_modes, .value_name_count = 3u},
+        {.name = "frames", .type = LNV_VALUE_INT32, .min_value = -(float)16777217, .max_value = (float)16777217}, /* a float is even there */
+    };
+    static const char *const right[] = {"samples = 2147483647", "samples = -2147483648", "level = 2", "frames = 16777217", "frames = -16777217"};
+    static const char *const wrong[] = {"frames = 16777219", "frames = -16777219"};
+    LwUi_ f;
+    LnvLayoutSchema *schema;
+    LnvStrBuf json;
+    char diags[256], text[128];
+    size_t i;
+    if (!lw_open(&f, LW_ALL)) return;
+    (void)lw_register(f.ui, "Meter", NULL, LNV_CONTENT_NONE, props, LNV_ARRAY_COUNT(props), NULL, 0u);
+    schema = lw_schema(&f);
+    for (i = 0u; i < LNV_ARRAY_COUNT(right); ++i) {
+        LnvLayoutInstance *inst;
+        LnvLayoutDoc *doc;
+        snprintf(text, sizeof(text), "--! lnvl 1\n{ Meter; %s; }\n", right[i]);
+        doc = lw_load(&f, text, schema, LNV_OK, diags, sizeof(diags));
+        if (doc == NULL) continue;
+        inst = lw_show(&f, doc, NULL);
+        LNV_CHECK(f.warnings[0] == '\0');
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(wrong); ++i) { /* the UI refuses them as well */
+        LnvWidgetClassId cls = 0u;
+        LnvPropId id = 0u;
+        LnvNode n;
+        snprintf(text, sizeof(text), "--! lnvl 1\n{ Meter; %s; }\n", wrong[i]);
+        LNV_CHECK(lw_load(&f, text, schema, LNV_ERR_PARSE, diags, sizeof(diags)) == NULL);
+        LNV_CHECK(strncmp(diags, "LNVL3004 2 ", 11u) == 0);
+        LNV_CHECK_OK(lnv_ui_find_property(f.ui, "frames", &id));
+        LNV_CHECK_OK(lnv_ui_find_widget(f.ui, "Meter", &cls));
+        LNV_CHECK_OK(lnv_node_create(f.ui, cls, &n));
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, n, id, i == 0u ? 16777217 : -16777217));
+        LNV_CHECK_EQ_INT(lnv_node_set_int(f.ui, n, id, i == 0u ? 16777219 : -16777219), LNV_ERR_INVALID_ARGUMENT);
+        lnv_node_destroy(f.ui, n);
+    }
+    lnv_strbuf_init(&json, NULL);
+    LNV_CHECK_OK(lnv_layout_schema_write_json(schema, &json));
+#if defined(LNV_TEST_WIDGETS_JSON)
+    {
+        LnvlAppSchema read;
+        char why[LNVL_WIDGETS_ERROR_BYTES];
+        LNV_CHECK_OK(lnvl_app_schema_init(&read, lnv_default_allocator(), 0u, 0u, 0u));
+        LNV_CHECK_OK(lnvl_widgets_add_json(&read, "widgets.json", json.data, json.len, why, sizeof(why)));
+        lnvl_app_schema_free(&read);
+    }
+#endif
+    lnv_strbuf_destroy(&json);
+    lnv_layout_schema_release(schema);
+    lw_close(&f);
+}
+
+/* An event that the checker knows, but the UI does not. */
+static void test_lw_event_not_registered(void)
+{
+    LwUi_ f, other;
+    LnvLayoutSchema *schema;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutDoc *doc;
+    char diags[256];
+    if (!lw_open(&f, LW_ALL)) return;
+    if (!lw_open(&other, LW_ALL)) return;
+    (void)lw_hex_view(other.ui);
+    LNV_CHECK_OK(lnv_ui_register_widget_scroll_area(f.ui));
+    (void)lw_register(f.ui, "HexView", "ScrollArea", LNV_CONTENT_NONE, NULL, 0u, NULL, 0u);
+    schema = lw_schema(&other);
+    doc = lw_load(&f, "--! lnvl 1\n{ HexView; onHexEdit = \"x\"; }\n", schema, LNV_OK, diags, sizeof(diags));
+    LNV_CHECK_EQ_INT(lnv_layout_instantiate(f.ui, doc, NULL, &inst), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(inst == NULL);
+    LNV_CHECK(strcmp(lnv_context_last_error(f.ctx), "event 'onHexEdit' is not registered in this UI") == 0);
+    lnv_layout_doc_release(doc);
+    lnv_layout_schema_release(schema);
+    lw_close(&f);
+    lw_close(&other);
+}
+
 /* A widget that the checker knows, but the UI does not. */
 static void test_lw_not_registered(void)
 {
@@ -1439,6 +1522,8 @@ LNV_TEST_SUITE(layout_widgets) = {
     {"layout.runtime.widgets.named_like_a_builtin", test_lw_named_like_a_builtin},
     {"layout.runtime.widgets.too_many", test_lw_too_many},
     {"layout.runtime.widgets.not_registered", test_lw_not_registered},
+    {"layout.runtime.widgets.int32_limits_and_names", test_lw_int32_limits_and_names},
+    {"layout.runtime.widgets.event_not_registered", test_lw_event_not_registered},
     {"layout.runtime.widgets.out_of_memory", test_lw_out_of_memory},
     {"layout.runtime.widgets.threads", test_lw_threads},
     {"layout.runtime.widgets.committed_file", test_lw_committed_file},
