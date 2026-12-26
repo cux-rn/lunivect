@@ -3,7 +3,7 @@
 十六进制查看器、终端、时间轴、节点图这类专业控件，由应用自己写。这一章讲写它们要用到的全部接口。不需要看 Lunivect 的源码，公共头文件和这一章就够。
 
 - 要包含的头文件：`lunivect/ui_custom.h`（它包含 `ui.h`）；写字再加 `lunivect/render2d_text.h`；用在 `.lnvl` 里再加 `lunivect/layout.h`。
-- 完整的例子：[`examples/custom-widget/`](../../examples/custom-widget/)，1000 万行的日志列表，364 行，下面讲的大半都用到了，带着自己的 `CMakeLists.txt`。先跑通 7.2 的最小控件，再读它。
+- 完整的例子：[`examples/custom-widget/`](../../examples/custom-widget/)，1000 万行的日志列表，361 行，下面讲的大半都用到了，带着自己的 `CMakeLists.txt`。先跑通 7.2 的最小控件，再读它。
 - 没有窗口也能测试的宿主：[`examples/widget-test-host/`](../../examples/widget-test-host/)，两个文件，拷进自己的项目就能用。
 - 本章的 C 代码都能编译，C 和 C++ 都行。
 
