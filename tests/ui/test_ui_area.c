@@ -34,6 +34,7 @@ typedef struct ArSays_ {
     const LnvUiDragDesc *start_drag; /* in onDragPrepare */
     double letters;           /* > 0: the height is `letters` / the width of the view, in whole rows */
     uint32_t touch_drag;      /* for the left half of the widget */
+    bool guess;               /* say first that there is nothing, and then what there is */
     bool follow;              /* select with the pointer, and follow it */
     uint64_t pointer;
     LnvUiEventType destroy;   /* in this event, `victim` */
@@ -106,6 +107,11 @@ static void ar_arrange_(const LnvWidgetSelf *self, LnvRect box)
     }
     c.width *= s->zoom;
     c.height *= s->zoom;
+    if (y->guess) {
+        LnvScrollContent none = c;
+        none.width = none.height = 0.0;
+        LNV_CHECK_OK(lnv_scroll_area_set_content(self->ui, self->node, &none, NULL));
+    }
     for (i = 0; i < 8; ++i) { /* until the width that the text was laid out in is the one that there is */
         const float w = i == 0 ? c.area.w : y->view.w;
         if (y->aspect > 0.0) c.height = y->aspect * (double)w;
@@ -927,6 +933,11 @@ static void test_area_origin(void)
     LNV_CHECK_EQ_U64(g.events, 1u);
     LNV_CHECK_NEAR(g.says.last.offset.x, -500.0f, 0.0f);
     LNV_CHECK_NEAR(g.says.last.delta.y, 500.0f, 0.0f);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, -300.0, 450.0, false));
+    LNV_CHECK_NEAR(g.says.last.delta.x, 200.0f, 0.0f);
+    LNV_CHECK_NEAR(g.says.last.delta.y, -50.0f, 0.0f);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, -500.0, 500.0, false));
+    g.events = 1u;
     /* The first node is dragged further out: nothing moves. */
     g.says.c.x = -700.0;
     g.says.c.width = 1200.0;
@@ -976,6 +987,24 @@ static void test_area_origin(void)
     s = ar_state_(&g);
     LNV_CHECK(s.pos_y == 80000.0 && s.min_y == s.max_y);
     LNV_CHECK_EQ_U64(g.events, 0u); /* that is not scrolling */
+    /* It begins between two pixels: from there the wheel goes to a whole one, and back to the beginning, not beside it. */
+    g.scale = 1.5f;
+    g.says.c.y = -100.3;
+    g.says.c.height = 1000.0;
+    ar_again_(&g);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, -INFINITY, false));
+    LNV_CHECK(ar_state_(&g).pos_y == -100.3);
+    ar_wheel_(&g, 20.0f, 20.0f, 0.0f, -1.0f, 0u, 0u);
+    for (i = 0; i < 5; ++i) {
+        ar_frame_(&g, AR_FRAME);
+        s = ar_state_(&g);
+        LNV_CHECK(s.pos_y > -100.3);
+        LNV_CHECK_NEAR(s.pos_y * 1.5, floor(s.pos_y * 1.5 + 0.5), 1e-6);
+    }
+    (void)ar_settle_(&g);
+    ar_wheel_(&g, 20.0f, 20.0f, 0.0f, 5.0f, 0u, 0u);
+    (void)ar_settle_(&g);
+    LNV_CHECK(ar_state_(&g).pos_y == -100.3);
     ar_close_(&g);
 }
 
@@ -989,6 +1018,7 @@ static void ar_grow_(ArRig_ *g, double by)
 static void test_area_sticks_to_the_end(void)
 {
     static ArRig_ g;
+    double left;
     int i;
     LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
     ar_area_(&g, g.area, 200.0f, 200.0f, 1000.0, 1000.0);
@@ -1027,6 +1057,12 @@ static void test_area_sticks_to_the_end(void)
     LNV_CHECK(ar_state_(&g).pos_y == 982.0);
     /* On the way to the end, which goes away: it follows, and stays there. */
     LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, INFINITY, true));
+    for (i = 0; i < 3; ++i) ar_frame_(&g, AR_FRAME);
+    left = ar_state_(&g).max_y - ar_state_(&g).pos_y;
+    LNV_CHECK(left > 10.0);
+    g.says.c.height += 300.0;
+    LNV_CHECK_OK(lnv_scroll_area_set_content(g.ui, g.node, &g.says.c, NULL));
+    LNV_CHECK_NEAR(ar_state_(&g).max_y - ar_state_(&g).pos_y, left, 1e-6); /* as far as before */
     for (i = 0; i < 60; ++i) ar_grow_(&g, 7.0);
     LNV_CHECK(ar_state_(&g).pos_y == ar_state_(&g).max_y);
     ar_grow_(&g, 500.0);
@@ -1105,6 +1141,21 @@ static void test_area_bar_takes_room(void)
     LNV_CHECK(g.says.view.w == 192.0f && g.says.view.h == 192.0f);
     s = ar_state_(&g);
     LNV_CHECK(s.max_x == 9.0 && s.max_y == 3.0);
+    /* The corner between them is free, and they are as round as the widget is. */
+    {
+        ArLooks_ l;
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_CORNER_RADII;
+        v.u.radii = lnv_corner_radii(5.0f);
+        LNV_CHECK_OK(lnv_node_set(g.ui, g.node, LNV_PROP_CORNER_RADIUS, &v));
+        l = ar_looks_(&g);
+        LNV_CHECK(l.bars.shown[0] && l.bars.shown[1] && !l.bars.overlay);
+        LNV_CHECK(l.bars.area[0].w == 192.0f && l.bars.area[0].h == 200.0f);
+        LNV_CHECK(l.bars.area[1].w == 200.0f && l.bars.area[1].h == 192.0f);
+        LNV_CHECK(l.bars.view[0] == 192.0 && l.bars.view[1] == 192.0);
+        LNV_CHECK(memcmp(&l.bars.outline, &v.u.radii, sizeof(v.u.radii)) == 0);
+    }
     /* Children end where the bars begin. */
     {
         const LnvUiNode_ *n = lnv_ui_get_node_(g.ui, g.node);
@@ -1112,6 +1163,142 @@ static void test_area_bar_takes_room(void)
         LNV_CHECK(lnv_uireg_class_by_slot_(g.ui, n->class_slot)->hooks->child_area(g.ui, n, &area));
         LNV_CHECK(area.w == 192.0f && area.h == 192.0f);
     }
+    /* The one at the side needs the one below: 195 fit without it. */
+    g.says.c.width = 195.0;
+    g.says.c.height = 500.0;
+    ar_again_(&g);
+    LNV_CHECK(ar_state_(&g).max_x == 3.0 && ar_state_(&g).max_y == 308.0);
+    /* What floats over both sides counts on both. */
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    LNV_CHECK_OK(ar_thickness_(&g, g.node, LNV_PROP_CONTENT_INSETS, lnv_thickness(20.0f, 25.0f, 20.0f, 25.0f)));
+    g.says.c.width = 170.0;
+    g.says.c.height = 170.0;
+    ar_again_(&g);
+    LNV_CHECK(ar_looks_(&g).bars.shown[0] && ar_looks_(&g).bars.shown[1]);
+    LNV_CHECK(ar_state_(&g).max_x == 10.0 && ar_state_(&g).max_y == 20.0);
+    LNV_CHECK_OK(ar_thickness_(&g, g.node, LNV_PROP_CONTENT_INSETS, lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+    /* A first guess that there is nothing to scroll: the position is not lost, in no direction. */
+    g.says.c.width = 900.0;
+    g.says.c.height = 800.0;
+    ar_again_(&g);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 300.0, 400.0, false));
+    g.says.guess = true;
+    ar_again_(&g);
+    s = ar_state_(&g);
+    LNV_CHECK(s.pos_x == 300.0 && s.pos_y == 400.0);
+    LNV_CHECK(s.max_x == 900.0 - 192.0 && s.max_y == 800.0 - 192.0);
+    ar_close_(&g);
+}
+
+/* A finger pulls the content away from its beginning, along one axis: it is drawn there, and the position stays. */
+static void test_area_pulled_beyond(void)
+{
+    static ArRig_ g;
+    LnvScrollState s;
+    LnvVec2 over;
+    int a;
+    for (a = 0; a < 2; ++a) {
+        LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+        ar_area_(&g, g.area, 200.0f, 200.0f, 1000.0, 1000.0);
+        ar_frame_(&g, AR_FRAME);
+        ar_finger_(&g, AR_DOWN, 50.0f, 50.0f, AR_FRAME);
+        ar_finger_(&g, AR_MOVE, a == 0 ? 80.0f : 50.0f, a == 0 ? 50.0f : 80.0f, AR_FRAME);
+        ar_finger_(&g, AR_MOVE, a == 0 ? 130.0f : 50.0f, a == 0 ? 50.0f : 130.0f, AR_FRAME);
+        s = ar_state_(&g);
+        over = lnv_uiscroll_over_(g.ui, g.node);
+        LNV_CHECK(s.pos_x == 0.0 && s.pos_y == 0.0);
+        LNV_CHECK(a == 0 ? s.x < -5.0 && s.x == (double)over.x && s.y == 0.0 : s.y < -5.0 && s.y == (double)over.y && s.x == 0.0);
+        ar_finger_(&g, AR_UP, a == 0 ? 130.0f : 50.0f, a == 0 ? 50.0f : 130.0f, AR_FRAME);
+        (void)ar_settle_(&g);
+        s = ar_state_(&g);
+        LNV_CHECK(s.x == 0.0 && s.y == 0.0);
+        ar_close_(&g);
+    }
+}
+
+/* A pointer far outside; a display with 1.5 pixels per DIP; and the application goes elsewhere meanwhile. */
+static void test_area_follows_far(void)
+{
+    static ArRig_ g;
+    double was;
+    int i;
+    LNV_REQUIRE(ar_open_(&g, 600.0f, 600.0f));
+    g.scale = 1.5f;
+    ar_area_(&g, g.area, 200.0f, 200.0f, 1000.0, 1e6);
+    g.says.follow = true;
+    ar_frame_(&g, AR_FRAME);
+    ar_mouse_(&g, AR_DOWN, 100.0f, 100.0f, AR_FRAME);
+    ar_mouse_(&g, AR_MOVE, 100.0f, 213.0f, AR_FRAME);
+    was = ar_state_(&g).pos_y;
+    for (i = 0; i < 60; ++i) {
+        double at;
+        ar_frame_(&g, AR_FRAME);
+        at = ar_state_(&g).pos_y * 1.5;
+        LNV_CHECK_NEAR(at, floor(at + 0.5), 1e-6);
+    }
+    LNV_CHECK_NEAR(ar_state_(&g).pos_y - was, 372.0, 1.5);
+    ar_mouse_(&g, AR_MOVE, 100.0f, 590.0f, AR_FRAME); /* not faster than 2400 */
+    was = ar_state_(&g).pos_y;
+    for (i = 0; i < 60; ++i) ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_NEAR(ar_state_(&g).pos_y - was, 2400.0, 5.0);
+    /* Somebody presses a key that goes to a line: it goes there, and then on from there. */
+    ar_mouse_(&g, AR_MOVE, 100.0f, 201.0f, AR_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 50000.0, true));
+    for (i = 0; i < 60; ++i) ar_frame_(&g, AR_FRAME);
+    LNV_CHECK(ar_state_(&g).pos_y >= 49990.0 && ar_state_(&g).pos_y < 50090.0);
+    was = ar_state_(&g).pos_y;
+    for (i = 0; i < 60; ++i) ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_NEAR(ar_state_(&g).pos_y - was, 84.0, 1.5);
+    ar_mouse_(&g, AR_UP, 100.0f, 201.0f, AR_FRAME);
+    LNV_CHECK(ar_settle_(&g) <= 1);
+    ar_close_(&g);
+}
+
+/* A class that never says what it has to scroll. */
+static void test_area_says_nothing(void)
+{
+    static ArRig_ g;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    LnvScrollState s;
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    const double by[2] = {10.0, 10.0};
+    LnvRect area = lnv_rect(1.0f, 2.0f, 3.0f, 4.0f);
+    const LnvUiNode_ *n;
+    const LnvUiClassHooks_ *hooks;
+    LnvValue v;
+    LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+    d.name = "Quiet";
+    d.base = "ScrollArea";
+    d.content = LNV_CONTENT_MULTIPLE;
+    LNV_CHECK_OK(lnv_ui_register_widget(g.ui, &d, &id));
+    g.node = ar_make_(&g, id, 200.0f, 200.0f);
+    LNV_CHECK_OK(lnv_node_on(g.ui, g.node, LNV_UI_EVENT_SCROLL, 0u, ar_on_scroll_, &g, NULL));
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 10.0, 10.0, false));
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 10.0, 10.0, true));
+    ar_wheel_(&g, 20.0f, 20.0f, 0.0f, -1.0f, 0u, 0u);
+    ar_finger_(&g, AR_DOWN, 100.0f, 180.0f, AR_FRAME);
+    ar_finger_(&g, AR_MOVE, 100.0f, 80.0f, AR_FRAME);
+    ar_finger_(&g, AR_UP, 100.0f, 80.0f, AR_FRAME);
+    ar_mouse_(&g, AR_DOWN, 196.0f, 100.0f, AR_FRAME);
+    ar_mouse_(&g, AR_UP, 196.0f, 100.0f, AR_FRAME);
+    n = lnv_ui_get_node_(g.ui, g.node);
+    hooks = lnv_uireg_class_by_slot_(g.ui, n->class_slot)->hooks;
+    LNV_CHECK(!hooks->child_area(g.ui, n, &area));
+    LNV_CHECK(area.x == 1.0f && area.y == 2.0f && area.w == 3.0f && area.h == 4.0f);
+    hooks->scroll_by(g.ui, g.node, by);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2 = lnv_vec2(50.0f, 50.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_info(g.ui, lnv_semantic_id_node(g.node), &info));
+    LNV_CHECK((info.base.actions & LNV_SEM_ACTION_SCROLL) == 0u);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(g.node), LNV_SEM_ACTION_SCROLL, &v), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(ar_settle_(&g) < 100);
+    s = ar_state_(&g);
+    LNV_CHECK(s.pos_x == 0.0 && s.pos_y == 0.0 && s.max_x == 0.0 && s.max_y == 0.0 && s.view.w == 0.0f);
+    LNV_CHECK_EQ_U64(g.events, 0u);
     ar_close_(&g);
 }
 
@@ -1281,6 +1468,23 @@ static void test_area_axes_apart(void)
 {
     static ArRig_ g;
     int how, i;
+    for (how = 0; how < 4; ++how) { /* the same, but sideways while the application scrolls up and down */
+        double x, y;
+        LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+        ar_area_(&g, g.area, 200.0f, 200.0f, 5000.0, 5000.0);
+        ar_frame_(&g, AR_FRAME);
+        if ((how & 2) != 0) LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 144.0, NAN, true));
+        else ar_wheel_(&g, 20.0f, 20.0f, 3.0f, 0.0f, 0u, 0u);
+        for (i = 0; i < 80; ++i) {
+            ar_frame_(&g, AR_FRAME);
+            if (i < 40) LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 5.0 * (double)i, (how & 1) != 0));
+        }
+        x = ar_state_(&g).pos_x;
+        y = ar_state_(&g).pos_y;
+        if (x != 144.0 || y != 195.0) printf("sideways %d: %f, %f\n", how, x, y);
+        LNV_CHECK(x == 144.0 && y == 195.0);
+        ar_close_(&g);
+    }
     for (how = 0; how < 4; ++how) { /* 1: scroll_to with a motion, 2: the other axis has one with a goal */
         LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
         ar_area_(&g, g.area, 200.0f, 200.0f, 5000.0, 5000.0);
@@ -1296,6 +1500,20 @@ static void test_area_axes_apart(void)
         if (ar_state_(&g).pos_y != 144.0 || ar_state_(&g).pos_x != 195.0) printf("%d: %f, %f\n", how, ar_state_(&g).pos_x, ar_state_(&g).pos_y);
         LNV_CHECK(ar_state_(&g).pos_y == 144.0 && ar_state_(&g).pos_x == 195.0);
         LNV_CHECK_EQ_INT(ar_settle_(&g), 0);
+        ar_close_(&g);
+    }
+    /* What asks for nothing disturbs nothing. */
+    for (how = 0; how < 2; ++how) {
+        LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+        ar_area_(&g, g.area, 200.0f, 200.0f, 5000.0, 5000.0);
+        ar_frame_(&g, AR_FRAME);
+        ar_wheel_(&g, 20.0f, 20.0f, 0.0f, -3.0f, 0u, 0u);
+        ar_frame_(&g, AR_FRAME);
+        ar_frame_(&g, AR_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, NAN, how != 0));
+        LNV_CHECK(ar_state_(&g).pos_y > 0.0 && ar_state_(&g).pos_y < 144.0);
+        LNV_CHECK(ar_settle_(&g) > 3);
+        LNV_CHECK(ar_state_(&g).pos_y == 144.0);
         ar_close_(&g);
     }
     /* Without smooth motion there is none, but the position is the same. */
@@ -1565,6 +1783,52 @@ static void test_area_zooms(void)
     ar_close_(&g);
 }
 
+/* The view of the area is itself only seen in part: what is around it scrolls as well, by what is still missing then. And a child
+ * that is under the header is not there. */
+static void test_area_into_view_through_both(void)
+{
+    static ArRig_ g;
+    LnvNode outer = {0u}, child = {0u};
+    LnvRect r;
+    int animate;
+    for (animate = 0; animate < 2; ++animate) {
+        LNV_REQUIRE(ar_open_(&g, 600.0f, 600.0f));
+        outer = ar_make_(&g, LNV_WIDGET_SCROLL_VIEW, 250.0f, 100.0f);
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, outer, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
+        ar_area_(&g, g.area, 400.0f, 300.0f, 1000.0, 1000.0);
+        LNV_CHECK_OK(lnv_node_append(g.ui, outer, g.node));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TEXT_FIELD, &child));
+        LNV_CHECK_OK(lnv_node_append(g.ui, g.node, child));
+        g.says.child = child;
+        g.says.child_rect = lnv_rect(700.0f, 900.0f, 100.0f, 30.0f);
+        ar_frame_(&g, AR_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 50.0, 60.0, false));
+        ar_frame_(&g, AR_FRAME);
+        LNV_CHECK_OK(lnv_node_scroll_into_view(g.ui, child, animate != 0));
+        ar_frame_(&g, AR_FRAME);
+        (void)ar_settle_(&g);
+        LNV_CHECK(ar_state_(&g).pos_x == 400.0 && ar_state_(&g).pos_y == 630.0);
+        r = lnv_node_window_bounds(g.ui, child);
+        if (r.x != 150.0f || r.y != 70.0f) printf("%d: at %f, %f\n", animate, (double)r.x, (double)r.y);
+        LNV_CHECK(r.x == 150.0f && r.y == 70.0f);
+        LNV_CHECK_EQ_U64(lnv_ui_hit_test(g.ui, lnv_vec2(200.0f, 85.0f)).id, child.id);
+        ar_close_(&g);
+    }
+    LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+    ar_area_(&g, g.area, 200.0f, 200.0f, 200.0, 1000.0);
+    g.says.top = 20.0f;
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TEXT_FIELD, &child));
+    LNV_CHECK_OK(lnv_node_append(g.ui, g.node, child));
+    g.says.child = child;
+    g.says.child_rect = lnv_rect(0.0f, 0.0f, 100.0f, 60.0f);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 30.0, false));
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(g.ui, lnv_vec2(50.0f, 25.0f)).id, child.id);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(g.ui, lnv_vec2(50.0f, 15.0f)).id, g.node.id);
+    ar_close_(&g);
+}
+
 /* A ScrollView inside gets the wheel first, and what is around the area when that is at its end. */
 static void test_area_nested(void)
 {
@@ -1617,7 +1881,10 @@ static void test_area_child_into_view(void)
 {
     static ArRig_ g;
     LnvNode child = {0u};
+    static ArSays_ quiet;
+    LnvNode other = {0u};
     LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    LnvScrollState s = lnv_scroll_state_init();
     LnvRect r;
     int animate;
     LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
@@ -1625,6 +1892,13 @@ static void test_area_child_into_view(void)
     g.says.top = 20.0f;
     g.says.left = 30.0f;
     LNV_CHECK_OK(ar_thickness_(&g, g.node, LNV_PROP_MARGIN, lnv_thickness(10.0f, 5.0f, 0.0f, 0.0f)));
+    memset(&quiet, 0, sizeof(quiet));
+    quiet.c = lnv_scroll_content_default();
+    quiet.c.height = 1000.0;
+    g_ar_says = &quiet;
+    LNV_CHECK_OK(lnv_node_create(g.ui, g.area, &other));
+    ar_size_(&g, other, 100.0f, 100.0f);
+    LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), other));
     LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TEXT_FIELD, &child));
     LNV_CHECK_OK(lnv_node_append(g.ui, g.node, child));
     g.says.child = child;
@@ -1657,6 +1931,8 @@ static void test_area_child_into_view(void)
     ar_frame_(&g, AR_FRAME);
     ar_frame_(&g, AR_FRAME);
     LNV_CHECK(ar_state_(&g).max_y == 740.0 + 150.0);
+    LNV_CHECK_OK(lnv_scroll_area_state(g.ui, other, &s));
+    LNV_CHECK(s.max_y == 900.0); /* the other one has no more than before */
     r = lnv_node_window_bounds(g.ui, child);
     LNV_CHECK(r.y + r.h <= 300.0f - 150.0f + 30.0f && r.y > 20.0f);
     LNV_CHECK(ar_state_(&g).pos_y > 740.0);
@@ -1721,6 +1997,18 @@ static void test_area_follows_the_pointer(void)
         ar_frame_(&g, 100 * AR_MS);
         LNV_CHECK_NEAR(ar_state_(&g).pos_y - was, -30.0, 1.0);
         LNV_CHECK_NEAR(ar_state_(&g).pos_x, 78.0 + 13.0, 2.0);
+        AR_AT(AR_MOVE, 213.0f, 100.0f, AR_FRAME); /* 6.2 in a frame, sideways */
+        was = ar_state_(&g).pos_x;
+        for (i = 0; i < 60; ++i) ar_frame_(&g, AR_FRAME);
+        LNV_CHECK_NEAR(ar_state_(&g).pos_x - was, 372.0, 1.5);
+        /* Inside for a while, and out again: that begins anew. */
+        AR_AT(AR_MOVE, 100.0f, 100.0f, AR_FRAME);
+        (void)ar_settle_(&g);
+        ar_frame_(&g, 1000 * AR_MS);
+        was = ar_state_(&g).pos_x;
+        AR_AT(AR_MOVE, 213.0f, 100.0f, AR_FRAME);
+        LNV_CHECK_NEAR(ar_state_(&g).pos_x - was, 6.0, 1.5);
+        AR_AT(AR_MOVE, 230.0f, 10.0f, AR_FRAME);
         /* The wheel meanwhile: then it goes on. */
         ar_wheel_(&g, 100.0f, 100.0f, 0.0f, 1.0f, 0u, 0u);
         for (i = 0; i < 60; ++i) ar_frame_(&g, AR_FRAME);
@@ -1751,6 +2039,18 @@ static void test_area_follows_the_pointer(void)
         AR_AT(AR_UP, 100.0f, -100.0f, AR_FRAME);
         LNV_CHECK(ar_settle_(&g) <= 1);
         LNV_CHECK(ar_state_(&g).pos_y == was);
+        /* Up to the beginning, which is not at 0. */
+        g.says.c.y = -500.0;
+        ar_dirty_(&g);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 0.0, false));
+        ar_frame_(&g, AR_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, -450.0, false));
+        AR_AT(AR_DOWN, 100.0f, 100.0f, AR_FRAME);
+        if (touch != 0) ar_frame_(&g, 600 * AR_MS);
+        AR_AT(AR_MOVE, 100.0f, -100.0f, AR_FRAME);
+        LNV_CHECK(ar_settle_(&g) < 10);
+        LNV_CHECK(ar_state_(&g).pos_y == -500.0);
+        AR_AT(AR_UP, 100.0f, -100.0f, AR_FRAME);
         ar_close_(&g);
 #undef AR_AT
     }
@@ -2361,6 +2661,30 @@ static void test_area_arguments(void)
     s.size = 8u;
     LNV_CHECK_EQ_INT(lnv_scroll_area_state(g.ui, g.node, &s), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(s.max_y == 0.0);
+    { /* what a later version may have more is not looked at */
+        struct {
+            LnvScrollContent c;
+            double more[32];
+        } later;
+        memset(&later, 0x5A, sizeof(later));
+        later.c = lnv_scroll_content_default();
+        later.c.size = (uint32_t)sizeof(later);
+        later.c.area = lnv_rect(0.0f, 0.0f, 200.0f, 200.0f);
+        later.c.height = 1000.0;
+        LNV_CHECK_OK(lnv_scroll_area_set_content(g.ui, g.node, &later.c, NULL));
+        LNV_CHECK(ar_state_(&g).max_y == 800.0);
+    }
+    { /* one of a later version, with more behind it */
+        struct {
+            LnvScrollState s;
+            uint64_t more[4];
+        } later;
+        memset(&later, 0x5A, sizeof(later));
+        later.s.size = (uint32_t)sizeof(later);
+        LNV_CHECK_OK(lnv_scroll_area_state(g.ui, g.node, &later.s));
+        LNV_CHECK(later.s.size == sizeof(later) && later.s.max_y == 800.0);
+        LNV_CHECK(later.more[0] == 0x5A5A5A5A5A5A5A5Aull && later.more[3] == 0x5A5A5A5A5A5A5A5Aull);
+    }
     LNV_CHECK_EQ_INT(lnv_scroll_area_scroll_to(NULL, g.node, 0.0, 0.0, false), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_scroll_area_scroll_to(g.ui, other, 0.0, 0.0, false), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_scroll_area_reveal(g.ui, g.node, 0.0, 0.0, 1.0, -1.0, LNV_LIST_SCROLL_START, false), LNV_ERR_INVALID_ARGUMENT);
@@ -2566,6 +2890,7 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.origin", test_area_origin},
     {"ui.area.sticks_to_the_end", test_area_sticks_to_the_end},
     {"ui.area.bar_takes_room", test_area_bar_takes_room},
+    {"ui.area.says_nothing", test_area_says_nothing},
     {"ui.area.insets", test_area_insets},
     {"ui.area.before_the_first_layout", test_area_before_the_first_layout},
     {"ui.area.reveal", test_area_reveal},
@@ -2579,6 +2904,9 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.nested", test_area_nested},
     {"ui.area.child_into_view", test_area_child_into_view},
     {"ui.area.follows_the_pointer", test_area_follows_the_pointer},
+    {"ui.area.follows_far", test_area_follows_far},
+    {"ui.area.pulled_beyond", test_area_pulled_beyond},
+    {"ui.area.into_view_through_both", test_area_into_view_through_both},
     {"ui.area.follow_wrongly", test_area_follow_wrongly},
     {"ui.area.scrolls_under_a_drag", test_area_scrolls_under_a_drag},
     {"ui.area.semantics", test_area_semantics},
