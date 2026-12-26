@@ -41,11 +41,21 @@
 - 滚轮和手指一次走的量仍是 `float`。
 - 正往末尾去的动作，内容变长时离末尾的距离不变。
 
-另外，`lnv_menu_open`、`lnv_dialog_open` 仍然能打开填满回调的老派生类，只是不再碰它的状态；RFC §5.3 说的是返回错误，那会让原来能用的程序不能用。
+另外，`lnv_menu_open`、`lnv_dialog_open` 仍然能打开填满回调的老派生类，只是不再碰它的状态（RFC §5.3 原来说返回错误，那会让原来能用的程序不能用）。
 
 ## 体积
 
-SIZE
+x64、MSVC 发布版、静态链接（起点 `40a0bf188`）：
+
+| | 字节 |
+|---|---|
+| `hello-ui.exe`（没有 `ScrollArea`） | 4 965 376 → 4 967 936，**+2 560**；上限 2.8 KB |
+| 其中登记和派生 | +512 |
+| `ScrollArea` 自己（只有注册了它的程序才带） | **15 608**，RFC §13 估的是 3.5 KB |
+
+`hello-ui` 多出来的 2 560 字节分在：`ui_events.c` +736（滚轮改成可以从 `ScrollArea` 里问，事件交给父类和子类两层）、`ui_semantics.c` +532（按层取状态、滚动百分比）、`ui_layout.c` +504（滚到可见、输入法避让认识 `ScrollArea`）、`builtin_themes.c` +464（三套主题各一条 `ScrollArea` 规则）、`ui_tree.c` +384（一层层 `init`、`fini`）、`ui_props.c` +284、`ui_touch.c` +232、`ui_scroll.c` +204；`ui_registry.c` −736、`widget_menu.c` −380。每个目标文件的数是从链接映射里减出来的，合计和文件大小差在对齐上。
+
+`ScrollArea` 比估计大，原因写在 RFC §13。
 
 ## 测试
 

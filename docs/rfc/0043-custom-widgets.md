@@ -437,7 +437,7 @@ ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be ext
 
 **1.0 开放哪些内置类**：`ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`，以及 `Button`、`Slider`、`Text`。没有状态的内置类写了标志都能接。中间五个合计 16 处判断，KI-329 正好说的是它们，测试也已经有架子（`ui.scroll.derived_class`、`ui.reorder.derived_classes`）。后三个有状态但很简单，“自己的按钮”是最常见的派生。`TextField`、`TextArea` 不开放：判断太散，而且想改它们的多半是要一个自己的编辑器，那要用 `Lunivect::Ext`。
 
-**同时修**：`lnv_list_view_*`、`lnv_video_view_*` 等取状态时改用一个函数，它只在状态真的是这个类的时候给指针，否则返回 `LNV_ERR_INVALID_ARGUMENT`（§2.2）。
+**同时修**：`lnv_list_view_*`、`lnv_video_view_*` 等取状态时改用一个函数，它只在状态真的是这个类的时候给指针，否则返回 `LNV_ERR_INVALID_ARGUMENT`（§2.2）。`lnv_menu_open`、`lnv_dialog_open` 是例外：填满回调的老派生类照旧能打开，只是不再碰它的状态，拒绝会让原来能用的程序不能用。
 
 **会受影响的程序**：没填满回调、碰巧能跑的（`state_size` 填得很大，或者父类是 `ScrollView`）。它们以后在登记时得到错误，写进 `CHANGELOG.md`。仓库里的两个测试就是这样写的，改成写标志。
 
@@ -1213,6 +1213,8 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 内存：每个类多约 60 字节；每个 `ScrollArea` 节点约 200 字节；`LnvUiNode_` 不变。`schema` 约 25 KB，只在创建后。
 
 每个 PR 附体积增量，超出要说明原因。`RFC-0040` 的估计低了约三倍，所以 PR 1 写完登记部分就先量一次。
+
+**PR 1 量到的**（x64、MSVC 发布版、静态链接）：没有用 `ScrollArea` 的 `hello-ui.exe` 多 2 560 字节，前两行合计的预算是 2.8 KB；登记那部分单独是 512 字节，因为检查和错误文字只从 `lnv_ui_register_widget` 走到，没有自己的控件类的程序不带。`ScrollArea` 自己是 15 608 字节，估的是 3.5 KB：代码 12 496，错误文字 1 048，异常表和函数表 2 064。估计时只算了平移和滚动条，没有算粘在末尾、滚到可见、读屏、滚到子节点和每个函数的参数检查。只有注册了它的程序才带。
 
 ## 14. 测试
 
