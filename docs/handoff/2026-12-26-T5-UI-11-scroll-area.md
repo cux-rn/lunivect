@@ -29,6 +29,7 @@
 - **`ScrollArea` 的位置是 `double`，画的时候只把差值转成 `float`**。应用也要这样做：先减 `x`、`y`，再转 `float`。先转再减，从八百多万 DIP 起就会差半个 DIP（`float` 在那里只能表示整数）。
 - **`lnv_scroll_area_set_content` 不发 `onScroll`**，也不打断正在进行的动作。
 - **`default_rules` 还没有做**：给了就返回 `LNV_ERR_NOT_IMPLEMENTED`（第 2 部分）。
+- **接着内置控件的类也能收到捏合**：它的 `event` 收到 `LNV_UI_EVENT_PINCH`、`LNV_UI_EVENT_ROTATE`，返回 `true` 就归它，和别的自定义类一样。除此之外手指照那个内置控件的规矩：先等，再滚动。
 - **每个类记下了自己登记的事件**（`own_events`），第 3 部分读写 schema 时要用，现在没有人读，只有测试 `ui.custom.own_events`。
 
 ## 和 RFC 不同的地方
@@ -73,9 +74,9 @@ x64、MSVC 发布版、静态链接（起点 `40a0bf188`）：
 |---|---|
 | Windows Debug（静态）、Windows Release（动态库） | 各：`ui.` 1164、`ui.derived` 282、`layout.` 128、`platform.host.` 43、`golden.d3d11.ui_` 和 `golden.d3d12.ui_` 各 66，0 失败 |
 | Linux Clang，ASan+UBSan+LSan | `ui.` 1164、`ui.derived` 282、`layout.` 128、`platform.host.` 46、`golden.vulkan.ui_`（lavapipe）和 `golden.gles3.ui_`（llvmpipe）各 66，0 失败；`ui.area.anything` 另跑 6000 轮，每轮 400 步，没有失败 |
-| Linux GCC 发布配置，完整编译 | GCCREL |
-| 单文件版（GCC、Clang） | AMAL |
-| 七个会滚动的内置控件和起点提交逐帧比较（随机输入，每轮 300 步，ASan+UBSan） | CMP |
+| Linux GCC 发布配置，完整编译 | `ui.` 1164、`layout.` 128、`platform.host.` 46、`golden.vulkan.ui_` 和 `golden.gles3.ui_` 各 66，0 失败 |
+| 单文件版（GCC、Clang） | Clang（C 和 C++，小的和完整的两份）、GCC（完整的）都编得过 |
+| 七个会滚动的内置控件和起点提交逐帧比较（随机输入，每轮 300 步，ASan+UBSan） | 鼠标 1200 轮、手指 900 轮，0 轮不同。用接着内置控件的类代替时：鼠标 1200 轮 0 不同；手指 900 轮里 10 轮、拖放 900 轮里 15 轮不同，只因为这种类现在也能收到捏合（KI-2151），临时关掉这一条后 1800 轮 0 不同 |
 
 **故意改坏**：
 - 从改过的库代码里随机取 160 处：11 处编不过，24 处测试没发现；补用例后其中 8 处能发现。
