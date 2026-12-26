@@ -38,6 +38,7 @@ static void test_grid_cell_width(void)
         {"\xF0\x9F\x98\x80", 2u},                         /* a face */
         {"\xE2\x9D\xA4", 1u},                             /* a heart as text */
         {"\xE2\x9D\xA4\xEF\xB8\x8F", 2u},                 /* and as an emoji */
+        {"\xE2\x9D\xA4\xEF\xB8\x8F\xEF\xB8\x8F", 2u},     /* which it can say twice */
         {"1\xEF\xB8\x8F\xE2\x83\xA3", 2u},                /* a key */
         {"\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8", 2u},         /* a flag */
         {"\xF0\x9F\x87\xBA", 2u},                         /* half of one */
@@ -103,6 +104,7 @@ static struct {
     bool one_by_one;                  /* each character in a call of its own */
     bool by_layout;                   /* without the grid: a text layout for each character */
     uint32_t columns;                 /* that the last call has said */
+    float scale;
     uint8_t *fonts[2];                /* the collection reads from them */
 } g_gd_;
 
@@ -123,7 +125,7 @@ static void gd_reference_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvVec2 
     LnvTextLayout *layout = NULL;
     LnvTextStyle st;
     LnvTextLine line;
-    float room;
+    double room; /* pixels */
     LNV_CHECK_OK(lnv_node_text_style(self->ui, self->node, &st, NULL));
     if ((p->style & LNV_GLYPH_BOLD) != 0u) st.font.weight = 700u;
     if ((p->style & LNV_GLYPH_ITALIC) != 0u) st.font.style = LNV_FONT_STYLE_ITALIC;
@@ -136,8 +138,8 @@ static void gd_reference_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvVec2 
     d.wrap = LNV_TEXT_WRAP_NONE;
     LNV_REQUIRE(lnv_text_layout_create(lnv_ui_text_engine(self->ui), &d, &layout) == LNV_OK);
     LNV_CHECK(lnv_text_layout_line(layout, 0u, &line));
-    room = (float)lnv_text_cell_width(text, len) * g_gd_.cell.width - line.width;
-    at.x += fabsf(room) >= 1.0f ? floorf(room * 0.5f + 0.5f) : 0.0f;
+    room = floor((double)(g_gd_.cell.width * g_gd_.scale) + 0.5) * (double)lnv_text_cell_width(text, len) - (double)line.width * (double)g_gd_.scale;
+    if (fabs(room) >= 1.0) at.x += (float)(floor(room * 0.5 + 0.5) / (double)g_gd_.scale); /* in the middle, on a whole pixel */
     at.y += g_gd_.cell.baseline - line.baseline;
     lnv_canvas_draw_text_layout(canvas, layout, at);
     lnv_text_layout_destroy(layout);
@@ -150,7 +152,7 @@ static void gd_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bound
     for (i = 0u; i < g_gd_.count; ++i) {
         const GdPiece_ *p = &g_gd_.pieces[i];
         const size_t len = strlen(p->text);
-        LnvVec2 at = lnv_vec2(4.0f + (float)p->column * g_gd_.cell.width, 3.0f + (float)p->row * g_gd_.cell.height);
+        LnvVec2 at = lnv_vec2(4.0f + (float)p->column * g_gd_.cell.width, 4.0f + (float)p->row * g_gd_.cell.height);
         size_t from = 0u;
         if (!g_gd_.one_by_one && !g_gd_.by_layout) {
             g_gd_.columns = lnv_glyph_grid_draw(g_gd_.grid, canvas, at, p->text, i % 2u == 0u ? len : SIZE_MAX, p->color, p->style);
@@ -187,6 +189,7 @@ static bool gd_open_(PkUi *f, bool gpu, float font_size)
     LnvFontSource src[2];
     LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
     memset(&g_gd_, 0, sizeof(g_gd_));
+    g_gd_.scale = 1.0f;
     memset(src, 0, sizeof(src));
     src[0].data = g_gd_.fonts[0] = lnv_build_synth_features_ttf("LnvFeatures", &src[0].data_size);
     src[1].data = g_gd_.fonts[1] = lnv_build_synth_emoji_pres_ttf("LnvFaces", false, &src[1].data_size);
@@ -332,6 +335,7 @@ static void test_grid_update(void)
     self.node = f.node;
     lnv_tracking_allocator_stats(&f.tr, &before);
     LNV_CHECK_OK(lnv_glyph_grid_update(&self, &g_gd_.grid));
+    LNV_CHECK(g_gd_.grid == was);
     lnv_node_invalidate_layout(f.ui, f.node);
     pk_step(&f);
     lnv_tracking_allocator_stats(&f.tr, &after);
@@ -391,11 +395,27 @@ static void test_grid_draws(void)
         {"the quick brown fox jumps over the lazy dog and does so again and again and again and again, until there are more than 128 "
          "of these characters in one line, and that is now", 0u, 8u, 0u, GD_INK},
     };
+    static const float scales[] = {1.5f, 1.75f, 1.0f};
     PkUi f;
     uint8_t *whole, *single, *layouts;
     int ink = 0;
     size_t i;
     if (!gd_open_(&f, true, 15.0f)) return;
+    for (i = 0u; i < LNV_ARRAY_COUNT(scales); ++i) {
+        f.scale = g_gd_.scale = scales[i];
+        pk_step(&f);
+        g_gd_.by_layout = false;
+        whole = gd_picture_(&f, pieces, LNV_ARRAY_COUNT(pieces));
+        g_gd_.by_layout = true;
+        layouts = gd_picture_(&f, pieces, LNV_ARRAY_COUNT(pieces));
+        LNV_REQUIRE(whole != NULL && layouts != NULL);
+        /* A glyph is put on a quarter of a pixel; an accent that is between two of them can go to either. */
+        LNV_CHECK(gd_differ_(whole, layouts, &ink) < 40);
+        LNV_CHECK(ink > 3000);
+        free(whole);
+        free(layouts);
+    }
+    g_gd_.by_layout = false;
     whole = gd_picture_(&f, pieces, LNV_ARRAY_COUNT(pieces));
     LNV_CHECK_EQ_U64(g_gd_.columns, lnv_text_cell_width(pieces[LNV_ARRAY_COUNT(pieces) - 1u].text, strlen(pieces[LNV_ARRAY_COUNT(pieces) - 1u].text)));
     g_gd_.one_by_one = true;
@@ -441,7 +461,7 @@ static void test_grid_draws(void)
 /* It keeps 4096 characters. With more it begins anew, also in the middle of a line, and nobody sees that. */
 static void test_grid_begins_anew(void)
 {
-    static char many[5000u * 3u + 1u];
+    static char many[4][5000u * 3u + 1u];
     GdPiece_ pieces[2];
     PkUi f;
     uint8_t *before, *after;
@@ -449,14 +469,14 @@ static void test_grid_begins_anew(void)
     int ink = 0;
     uint32_t i;
     if (!gd_open_(&f, true, 15.0f)) return;
-    for (i = 0u; i < 5000u; ++i) (void)lnv_utf8_encode(0x4E00u + i, many + 3u * i);
-    many[sizeof(many) - 1u] = '\0';
+    for (i = 0u; i < 20000u; ++i) (void)lnv_utf8_encode(0x4E00u + i, many[i / 5000u] + 3u * (i % 5000u));
+    for (i = 0u; i < 4u; ++i) many[i][sizeof(many[i]) - 1u] = '\0';
     memset(pieces, 0, sizeof(pieces));
     pieces[0].text = "Hello \xE4\xB8\x81 cells";
     pieces[0].color = lnv_color8(200u, 30u, 60u, 255u);
     before = gd_picture_(&f, pieces, 1u);
     pieces[1] = pieces[0];
-    pieces[1].text = many;
+    pieces[1].text = many[0];
     pieces[1].row = 100u; /* nobody sees it */
     after = gd_picture_(&f, pieces, 2u);
     LNV_CHECK_EQ_U64(g_gd_.columns, 10000u);
@@ -464,15 +484,18 @@ static void test_grid_begins_anew(void)
     LNV_CHECK_EQ_INT(gd_differ_(before, after, &ink), 0);
     LNV_CHECK(ink > 100);
     free(after);
-    lnv_tracking_allocator_stats(&f.tr, &full);
-    for (i = 0u; i < 3u; ++i) {
+    for (i = 1u; i < 4u; ++i) {
+        pieces[1].text = many[i];
         after = gd_picture_(&f, pieces, 2u);
         LNV_REQUIRE(after != NULL);
         LNV_CHECK_EQ_INT(gd_differ_(before, after, &ink), 0);
         free(after);
     }
+    lnv_tracking_allocator_stats(&f.tr, &full); /* and it does not grow for ever: what goes with it is not more than 4096 of them take */
+    lnv_glyph_grid_destroy(g_gd_.grid);
+    g_gd_.grid = NULL;
     lnv_tracking_allocator_stats(&f.tr, &again);
-    LNV_CHECK(again.live_bytes < full.live_bytes + 65536u); /* it does not grow for ever */
+    LNV_CHECK(full.live_bytes - again.live_bytes < 600000u);
     free(before);
     gd_close_(&f);
 }

@@ -27,6 +27,8 @@ typedef struct RwSays_ { /* what the test says and hears; the widget points to i
     bool twice;               /* say it twice in an arrange, the second time without at_* */
     LnvResult row_result;     /* of semantic_row */
     LnvNode child;            /* over the third row in view */
+    bool ask;                 /* scroll from `arrange` */
+    LnvResult asked;
     /* heard */
     LnvRect area;             /* as it was said, not on whole pixels */
     LnvRect view;
@@ -67,6 +69,7 @@ static void rw_arrange_(const LnvWidgetSelf *self, LnvRect box)
         c.at_x = c.at_y = c.at_row = (double)NAN;
         LNV_CHECK_OK(lnv_scroll_area_set_content(self->ui, self->node, &c, &y->view));
     }
+    if (y->ask) y->asked = lnv_scroll_area_reveal_row(self->ui, self->node, 9u, NAN, 0.0, LNV_LIST_SCROLL_START, false);
     y->arranged = lnv_scroll_state_init();
     LNV_CHECK_OK(lnv_scroll_area_state(self->ui, self->node, &y->arranged));
     if (y->child.id != 0u) lnv_widget_arrange_child(self, y->child, lnv_scroll_row_rect(&y->arranged, y->arranged.first_row + 2u));
@@ -183,6 +186,7 @@ typedef struct RwRig_ {
     RwSays_ says;
     uint32_t told;                       /* LNV_SEM_EVENT_STRUCTURE_CHANGED of `node` */
     LnvSemanticId focus;                 /* the last that a reader has heard of */
+    uint32_t gone[8], gone_count;        /* parts that it has heard to be gone */
 } RwRig_;
 
 static LnvWidgetClassId rw_class_(LnvUi *ui, const char *name, const LnvWidgetCallbacks *cb)
@@ -564,6 +568,32 @@ static void test_rows_ends_stay(void)
             LNV_CHECK_EQ_U64(rw_at_(&g).first_row, s.first_row);
         }
     }
+    rw_close_(&g);
+}
+
+/* A terminal forgets its oldest lines: the content begins further down, and what is in view stays there. */
+static void test_rows_forget_the_oldest(void)
+{
+    static RwRig_ g;
+    LnvScrollState s;
+    int k;
+    LNV_REQUIRE(rw_open_(&g));
+    g.scale = 1.5f;
+    rw_make_(&g, g.plain, 200.0f, 200.0f, 17.3, 1000u);
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 700u, NAN, 0.0, LNV_LIST_SCROLL_START, false));
+    s = rw_at_(&g);
+    g.says.scrolls = 0u;
+    for (k = 1; k <= 30; ++k) {
+        g.says.c.y += 10.0 * rw_at_(&g).row_height;
+        g.says.c.row_count -= 10u;
+        rw_again_(&g);
+        LNV_CHECK(rw_at_(&g).pos_y == s.pos_y && rw_at_(&g).first_row == (uint64_t)(700 - 10 * k) && rw_at_(&g).first_row_y == s.view.y);
+    }
+    LNV_CHECK_EQ_U64(g.says.scrolls, 0u);
+    /* and then another size of the font: the same row */
+    g.says.c.row_height = 25.0;
+    rw_again_(&g);
+    LNV_CHECK(rw_at_(&g).first_row == 400u && rw_at_(&g).first_row_y == s.view.y);
     rw_close_(&g);
 }
 
@@ -1123,6 +1153,7 @@ static void rw_heard_(LnvUi *ui, const LnvSemanticEventV2 *events, uint32_t coun
         const LnvSemanticEvent *e = &events[i].base;
         if (e->kind == LNV_SEM_EVENT_STRUCTURE_CHANGED && e->id.node.id == g->node.id) g->told++;
         if (e->kind == LNV_SEM_EVENT_FOCUS_CHANGED) g->focus = e->id;
+        if (e->kind == LNV_SEM_EVENT_NODE_DESTROYED && e->id.sub_id != 0u && e->id.node.id == g->node.id) g->gone[g->gone_count++ % 8u] = e->id.sub_id;
     }
 }
 
@@ -1221,9 +1252,23 @@ static void test_rows_reader(void)
             s = rw_at_(&g);
             id = lnv_semantic_id_virtual(g.node, lnv_scroll_row_id(s.first_row));
             LNV_CHECK(s.first_row == 99u && s.first_row_y < s.view.y);
+            g.says.c.width = 500.0;
+            g.says.c.at_x = 30.0;
+            rw_again_(&g);
             LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, id, LNV_SEM_ACTION_SCROLL_INTO_VIEW, NULL));
+            LNV_CHECK(rw_at_(&g).pos_y == 1980.0 && rw_at_(&g).pos_x == 30.0); /* at once, and not sideways */
             rw_settle_(&g);
-            LNV_CHECK(rw_at_(&g).pos_y == 1980.0);
+            LNV_CHECK(rw_at_(&g).pos_y == 1980.0 && rw_at_(&g).pos_x == 30.0);
+            { /* no more of them than there is room for, the first ones */
+                LnvSemanticId ids[8];
+                uint32_t room, i;
+                const uint32_t all = rw_at_(&g).rows_in_view + (g.says.cell ? 1u : 0u);
+                for (room = 0u; room <= 8u; room += 4u) {
+                    memset(ids, 0xEE, sizeof(ids));
+                    LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(g.ui, lnv_semantic_id_node(g.node), ids, room), all);
+                    for (i = 0u; i < 8u; ++i) LNV_CHECK_EQ_U64(ids[i].sub_id, i < room ? lnv_scroll_row_id(99u + i) : 0xEEEEEEEEu);
+                }
+            }
             LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, id, LNV_SEM_ACTION_SELECT, NULL));
             LNV_CHECK(g.says.acted_row == 99u && g.says.acted == LNV_SEM_ACTION_SELECT);
             LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(g.ui, id, LNV_SEM_ACTION_CLICK, NULL), LNV_ERR_UNSUPPORTED);
@@ -1349,6 +1394,15 @@ static void test_rows_reader_is_told(void)
     LNV_CHECK_EQ_U64(g.told, was + 2u);
     rw_again_(&g); /* they are the same as when it came to rest */
     LNV_CHECK_EQ_U64(g.told, was + 2u);
+    { /* each row goes with the widget */
+        const LnvScrollState s = rw_at_(&g);
+        uint32_t i;
+        LNV_CHECK(s.first_row > 0u && s.rows_in_view > 0u && s.rows_in_view <= 8u);
+        lnv_node_destroy(g.ui, g.node);
+        rw_frame_(&g);
+        LNV_CHECK_EQ_U64(g.gone_count, s.rows_in_view);
+        for (i = 0u; i < s.rows_in_view; ++i) LNV_CHECK_EQ_U64(g.gone[i], lnv_scroll_row_id(s.first_row + i));
+    }
     LNV_CHECK_OK(lnv_ui_set_semantic_observer_v2(g.ui, NULL, NULL));
     rw_close_(&g);
 }
@@ -1424,6 +1478,12 @@ static void test_rows_reveal(void)
     LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, lnv_ui_root(g.ui), 1u, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false),
                      LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(NULL, g.node, 1u, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false), LNV_ERR_INVALID_ARGUMENT);
+    s = rw_at_(&g);
+    g.says.ask = true;
+    rw_again_(&g);
+    g.says.ask = false;
+    LNV_CHECK_EQ_INT(g.says.asked, LNV_ERR_PRECONDITION);
+    LNV_CHECK(rw_at_(&g).pos_y == s.pos_y);
     g.says.c.row_height = 0.0;
     g.says.c.height = 5000.0;
     rw_again_(&g);
@@ -1450,6 +1510,8 @@ static void test_rows_reveal_early(void)
         LNV_CHECK_OK(lnv_node_create(g.ui, g.plain, &g.node));
         rw_size_(&g, 200.0f, 200.0f);
         LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 500u, 300.0, 5.0, LNV_LIST_SCROLL_CENTER, true));
+        LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, g.node, 5u, 300.0, -5.0, LNV_LIST_SCROLL_CENTER, true), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, g.node, 5u, 300.0, 5.0, LNV_LIST_SCROLL_END + 1u, true), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), g.node));
         g.says.c.width = 1000.0;
         g.says.c.flags = LNV_SCROLL_STICK_BOTTOM; /* that is asked for wins */
@@ -1466,7 +1528,7 @@ static void test_rows_reveal_early(void)
         }
         LNV_CHECK(rw_shown_(&g, late_height || late_count ? 600u : 500u, LNV_LIST_SCROLL_CENTER, "early"));
         s = rw_at_(&g);
-        LNV_CHECK(s.pos_x > 190.0 && s.pos_x < 310.0);
+        LNV_CHECK(fabs(s.pos_x - ((late_height || late_count ? 400.0 : 300.0) - 97.5)) <= 0.81); /* 5 DIP in the middle of 200 */
         LNV_CHECK_EQ_U64(g.says.scrolls, 0u);
         /* once: from now on it stays where the user goes */
         rw_wheel_(&g, 2.0f);
@@ -1483,6 +1545,22 @@ static void test_rows_reveal_early(void)
         rw_again_(&g);
         rw_again_(&g);
         LNV_CHECK(rw_at_(&g).pos_y == 0.0 && rw_at_(&g).pos_x == 0.0);
+        rw_close_(&g);
+    }
+    /* the last row is higher than the view: its beginning, not its end */
+    for (how = 0; how < 2; ++how) {
+        static RwRig_ g;
+        LNV_REQUIRE(rw_open_(&g));
+        g_rw_says = &g.says;
+        LNV_CHECK_OK(lnv_node_create(g.ui, g.plain, &g.node));
+        rw_size_(&g, 200.0f, 200.0f);
+        g.says.c.row_height = 300.0;
+        g.says.c.row_count = 7u;
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), g.node));
+        if (how == 1) rw_frame_(&g);
+        LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, UINT64_MAX, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false));
+        rw_frame_(&g);
+        LNV_CHECK(rw_at_(&g).first_row == 6u && rw_at_(&g).first_row_y == rw_at_(&g).view.y);
         rw_close_(&g);
     }
     /* what is said later counts */
@@ -1502,6 +1580,21 @@ static void test_rows_reveal_early(void)
         rw_again_(&g);
         /* `at_row` is what the class shows when nobody has asked for anything */
         LNV_CHECK_EQ_U64(rw_at_(&g).first_row, how == 0 ? 0u : how == 1 ? 2u : 500u);
+        rw_close_(&g);
+    }
+    { /* without a row that anybody has asked for, the first layout counts */
+        static RwRig_ g;
+        LNV_REQUIRE(rw_open_(&g));
+        g_rw_says = &g.says;
+        LNV_CHECK_OK(lnv_node_create(g.ui, g.plain, &g.node));
+        rw_size_(&g, 200.0f, 200.0f);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 40.0, false));
+        g.says.c.at_row = 30.0;
+        g.says.c.row_height = 20.0;
+        g.says.c.row_count = 1000u;
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), g.node));
+        rw_frame_(&g);
+        LNV_CHECK_EQ_U64(rw_at_(&g).first_row, 30u);
         rw_close_(&g);
     }
     /* and sideways, each for itself */
@@ -1532,6 +1625,10 @@ static void test_rows_reveal_early(void)
         {
             const double x = how == 2 ? rw_at_(&g).pos_x : 60.0;
             if (how != 1) LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 500u, NAN, 0.0, LNV_LIST_SCROLL_START, false));
+            if (how == 0) { /* that is there before the rows are */
+                rw_frame_(&g);
+                LNV_CHECK(rw_at_(&g).pos_x == 60.0);
+            }
             g.says.c.row_height = 20.0;
             g.says.c.row_count = 1000u;
             rw_again_(&g);
@@ -1715,6 +1812,7 @@ LNV_TEST_SUITE(ui_rows) = {
     {"ui.rows.whole_pixels", test_rows_whole_pixels},
     {"ui.rows.first_row_stays", test_rows_first_row_stays},
     {"ui.rows.ends_stay", test_rows_ends_stay},
+    {"ui.rows.forget_the_oldest", test_rows_forget_the_oldest},
     {"ui.rows.leave_the_end", test_rows_leave_the_end},
     {"ui.rows.far", test_rows_far},
     {"ui.rows.motion", test_rows_motion},
