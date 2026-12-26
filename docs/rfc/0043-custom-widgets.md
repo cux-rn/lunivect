@@ -33,6 +33,8 @@
 - 布局里写不出来的名字不进表，每个在日志里说一行。基类被并掉时，它的属性和事件归派生类（§9.5 第 8 条）。
 - `--widgets` 的文件：多出来的键是错误，`metadata/widgets/*.json` 有的键都收；`format` 大于 1 单独报；一个文件可以只有一个控件（§9.4）。
 - `lnvl-ls` 碰到坏的 `--widgets` 文件，说一次，然后接着用别的（§9.4）。
+- 应用声明的可继承属性可以写在任何控件上，和 C 里一样；内置控件的不变（§9.5 第 12 条，审查后加）。
+- 编译好的主题和样式表忘了带 `schema` 时，应用的 `Enum`、`Flags` 可能得到另一个值，日志里每个文档说一次；节点上的 `style` 问 `LnvUi`，没有这个问题（§9.5 第 5 条，审查后加）。
 
 依据是一次盲测：一个没看过源码的 AI 只凭文档写了一个十六进制控件 `HexView`（1418 行）。做出来了，但约 500 行在重做库里已有的东西，`.lnvl` 用不了，还要写 5 个探针程序才弄清行为。下文叫它“盲测”；报告不在仓库里，用到的内容都写在本文里。
 
@@ -739,6 +741,9 @@ typedef struct LnvLayoutSchema LnvLayoutSchema;
  * is left out, the classes based on it have its properties and events as their own, and rules in a style sheet of the layout that
  * are for that class cannot be written, so they do not reach the classes based on it. A property that holds a node is known, but can
  * only be set in C: using it in a layout is LNVL3002.
+ * Properties called `model` or `uses` are in it, but a layout cannot set them on its root node or on that of a component, and one
+ * called `transition` cannot be in a style; the log has a line for each of these, too.
+ * A property with LNV_PROP_INHERITS can be on any widget in a layout, for those below it, as in C.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 65535 properties or events with those of the built-in
  *         widgets), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Caller owns 1 reference to `*out_schema`, which does not refer to `ui`, only to its context.

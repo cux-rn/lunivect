@@ -107,6 +107,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 - Layouts know the widgets of an application (`T5-UI-12`, RFC-0043 §9, `@stability experimental`): their properties, events and children are checked like those of built-in widgets.
   - Text that a program loads: `lnv_layout_schema_create` describes the classes that are registered in a `LnvUi`, and `LnvLayoutLoadDesc.schema` gives them to `lnv_layout_load_*`, also on another thread.
+  - A property of the application with `LNV_PROP_INHERITS` can be on any widget, for those below it, as in C.
   - `layoutc check`, `layoutc build` and `lnvl-ls` read them from a file: `--widgets ui/widgets.json`, written by `lnv_layout_schema_write_json`.
   - Programs that call neither do not contain them.
 
