@@ -22893,6 +22893,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_UI_DRAG_MOVE_OUT",
+          "header": "lunivect/ui_drag.h",
+          "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_DROP_CONTROL",
           "header": "lunivect/ui_drag.h",
           "value": "0u",

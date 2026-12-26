@@ -1,6 +1,6 @@
 /*
- * Lunivect Platform - content for the clipboard that is made when it is asked for, and reading without waiting (RFC-0040 §7): the
- * part that does not depend on the system, and what is done where the system cannot ask later.
+ * Lunivect Platform - content for the clipboard and for a drag that is made when it is asked for, and reading without waiting
+ * (RFC-0040 §6.2, §7): the part that does not depend on the system, and what is done where the system cannot ask later.
  * SPDX-License-Identifier: MIT
  */
 #include "clip_formats.h"
@@ -36,14 +36,47 @@ LnvResult lnv_clip_offer_provide_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t typ
     if (r == LNV_OK && out->len > LNV_TRANSFER_MAX_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
     if (r != LNV_OK) {
         lnv_strbuf_clear(out);
-        LNV_LOG_WARNF(p->ctx, "platform", "clipboard: the content of '%s' could not be made (%s)", o->canon[type], lnv_result_name(r));
+        LNV_LOG_WARNF(p->ctx, "platform", "%s: the content of '%s' could not be made (%s)", o->what, o->canon[type], lnv_result_name(r));
     } else if (out->len == 0u) {
         o->empty |= (uint64_t)1u << type;
     }
     return r;
 }
 
-static void lnv_clip_offer_free_(LnvPlatform *p, LnvClipOffer_ *o)
+bool lnv_clip_offer_is_files_(const LnvClipOffer_ *o, uint32_t type)
+{
+    return strcmp(o->canon[type], "text/uri-list") == 0;
+}
+
+LnvResult lnv_clip_offer_files_(LnvPlatform *p, LnvClipOffer_ *o)
+{
+    const bool before = p->in_provide;
+    if (o->offer.make_files == NULL || o->files_made) return o->files_result;
+    o->files_made = true;
+    o->busy++;
+    p->in_provide = true;
+    lnv_platform_call_out_(p, true);
+    o->files_result = o->offer.make_files(o->offer.user);
+    lnv_platform_call_back_(p, true);
+    p->in_provide = before;
+    o->busy--;
+    if (o->files_result != LNV_OK) {
+        LNV_LOG_WARNF(p->ctx, "platform", "%s: the files could not be made (%s)", o->what, lnv_result_name(o->files_result));
+    }
+    return o->files_result;
+}
+
+LnvResult lnv_clip_offer_paste_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t type, LnvStrBuf *out)
+{
+    LnvResult r = lnv_clip_offer_provide_(p, o, type, out);
+    if (r == LNV_OK && out->len > 0u && !o->lost && lnv_clip_offer_is_files_(o, type)) {
+        r = lnv_clip_offer_files_(p, o);
+        if (r != LNV_OK) lnv_strbuf_clear(out);
+    }
+    return r;
+}
+
+void lnv_clip_offer_free_(LnvPlatform *p, LnvClipOffer_ *o)
 {
     lnv_free(p->allocator, o, o->bytes, LNV_ALIGNOF(LnvClipOffer_));
 }
@@ -64,10 +97,9 @@ void lnv_clip_offer_end_(LnvPlatform *p, LnvClipOffer_ *o)
     lnv_clip_offer_free_(p, o);
 }
 
-/* A copy of the names, without those that mean the same as an earlier one. NULL: `out_r` says why. */
-static LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, LnvResult *out_r, const char *fn)
+LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, const char *what, LnvResult *out_r, const char *fn)
 {
-    const uint32_t n = offer->type_count;
+    uint32_t n;
     char (*canon)[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     const char **types, **names;
     LnvClipOffer_ *o;
@@ -75,6 +107,15 @@ static LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *o
     char *at;
     uint32_t i, k, count = 0u;
     bool plain = false;
+    if (!LNV_DESC_HAS(offer, LnvDataOffer, user) || offer->provide == NULL || offer->types == NULL || offer->type_count == 0u) {
+        *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: no types, no `provide`, or a wrong `size`", fn);
+        return NULL;
+    }
+    n = offer->type_count;
+    if (n > LNV_TRANSFER_MAX_TYPES) {
+        *out_r = lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED, "%s: more than %u types", fn, (unsigned)LNV_TRANSFER_MAX_TYPES);
+        return NULL;
+    }
     for (i = 0u; i < n; ++i) {
         char c[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
         if (!lnv_platform_mime_canonicalize_(offer->types[i], c, NULL)) {   /* NULL is none either */
@@ -119,7 +160,12 @@ static LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *o
         at += len;
         ++count;
     }
-    o->offer = *offer;
+    o->what = what;
+    o->offer.size = (uint32_t)sizeof(LnvDataOffer);
+    o->offer.provide = offer->provide;
+    o->offer.release = offer->release;
+    o->offer.user = offer->user;
+    if (LNV_DESC_HAS(offer, LnvDataOffer, make_files)) o->offer.make_files = offer->make_files;
     o->offer.types = types;
     o->offer.type_count = count;
     o->canon = names;
@@ -155,7 +201,7 @@ static LnvResult lnv_clip_offer_now_(LnvPlatform *p, LnvClipOffer_ *o, const cha
     items = (LnvClipboardItem *)(void *)(made + n);
     for (i = 0u; i < n; ++i) {
         lnv_strbuf_init(&made[i], p->allocator);
-        r = lnv_clip_offer_provide_(p, o, i, &made[i]);
+        r = lnv_clip_offer_paste_(p, o, i, &made[i]);
         if (r == LNV_OK && made[i].len > 0u && lnv_platform_mime_is_plain_utf8_(o->canon[i]) &&
             (memchr(made[i].data, 0, made[i].len) != NULL || !lnv_utf8_validate(made[i].data, made[i].len, NULL))) {
             LNV_LOG_WARNF(p->ctx, "platform", "clipboard: the content of '%s' is no UTF-8 text", o->canon[i]);
@@ -199,17 +245,12 @@ LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataO
     LNV_VERIFY_ARG(platform != NULL && offer != NULL);
     r = lnv_platform_clip_enter_(platform, fn);
     if (r != LNV_OK) return r;
-    if (offer->size < sizeof(LnvDataOffer) || offer->provide == NULL || offer->types == NULL || offer->type_count == 0u) {
-        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: no types, no `provide`, or a wrong `size`", fn);
-    }
-    if (offer->type_count > LNV_TRANSFER_MAX_TYPES) {
-        return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED, "%s: more than %u types", fn, (unsigned)LNV_TRANSFER_MAX_TYPES);
-    }
+    o = lnv_clip_offer_copy_(platform, offer, "clipboard", &r, fn);
+    if (o == NULL) return r;
     if (platform->be->clipboard_set_data == NULL && platform->be->clipboard_set_text == NULL) {
+        lnv_clip_offer_free_(platform, o);
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
     }
-    o = lnv_clip_offer_copy_(platform, offer, &r, fn);
-    if (o == NULL) return r;
     platform->clip_offer_last = lnv_clip_offer_last_;
 #if defined(_WIN32)
     platform->clip_conv = lnv_clip_conv_();

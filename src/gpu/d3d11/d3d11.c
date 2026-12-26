@@ -2618,7 +2618,7 @@ static LnvResult lnv_d3d_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNat
     LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
     HRESULT hr;
     if (s->width == 0 || s->height == 0) return LNV_ERR_BUSY;
-    if (s->waitable != NULL && !s->slot_ready) (void)WaitForSingleObjectEx(s->waitable, 1000, TRUE);
+    if (s->waitable != NULL && !s->slot_ready) (void)WaitForSingleObjectEx(s->waitable, lnv_gpu_acquire_wait_ms_(), TRUE);
     s->slot_ready = false;
     if (s->back.texture == NULL) {
         D3D11_RENDER_TARGET_VIEW_DESC rd;

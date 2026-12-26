@@ -178,6 +178,7 @@ typedef struct Offerer {
     LnvResult fail_result;
     const char *big;                    /* these are 40 MiB */
     const char *broken;                 /* no text */
+    LnvResult make_result;              /* of the files */
     uint32_t mode;                      /* what else it does in the middle of it */
     uint32_t did;
 } Offerer;
@@ -249,6 +250,15 @@ static LnvResult offerer_provide(void *user, const char *type, LnvStrBuf *out)
     }
     if (strstr(type, "empty") != NULL) return LNV_OK;
     return lnv_strbuf_append_cstr(out, strncmp(type, "text/", 5u) == 0 ? type + 5 : "binary");
+}
+
+static LnvResult offerer_make_files(void *user)
+{
+    Offerer *o = (Offerer *)user;
+    offer_log(o->asked, sizeof(o->asked), "make", ";");
+    LNV_CHECK_EQ_INT(o->releases, 0);
+    if (o->mode != 0u && (o->mode & OFFER_IN_RELEASE) == 0u) offerer_misbehaves(o);
+    return o->make_result;
 }
 
 static void offerer_release(void *user)
@@ -333,6 +343,69 @@ static void test_offer_leaves_out(void)
     f.host.set_result = LNV_ERR_BUSY;
     LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_BUSY);
     LNV_CHECK_EQ_INT(o.releases, 0);
+    offer_fx_end(&f);
+}
+
+/* Here nobody asks later, so the files have to be there when the clipboard has their names. */
+static void test_offer_makes_files(void)
+{
+    static const char *const types[3] = { "text/plain", "text/uri-list", "x/one" };
+    OfferFx f;
+    Offerer o;
+    LnvDataOffer d;
+    LnvEvent ev;
+    LNV_REQUIRE(offer_fx_begin(&f, OFFER_ALL));
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    d = offerer_offer(&o, types, 3u);
+    d.make_files = offerer_make_files;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(strcmp(o.asked, "text/plain;text/uri-list;make;x/one;") == 0 && o.releases == 1u && f.host.count == 3u);
+    /* They cannot be made: then their names are not there either, but the rest is. */
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    o.make_result = LNV_ERR_IO;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(o.releases == 1u && f.host.count == 2u && strcmp(f.host.type[1], "x/one") == 0);
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    o.make_result = LNV_ERR_OUT_OF_MEMORY;
+    d.types = &types[1];
+    d.type_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK(strcmp(o.asked, "text/uri-list;make;") == 0 && o.releases == 0u && f.host.sets == 2u);
+    /* Without names there are no files. */
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    o.fail = "text/uri-list";
+    o.fail_result = LNV_ERR_IO;
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_IO);
+    LNV_CHECK(strcmp(o.asked, "text/uri-list;") == 0);
+    d.types = types;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(strcmp(o.asked, "text/uri-list;text/plain;") == 0);
+    /* What must not be done in the middle of it. */
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    o.mode = OFFER_DOES_ALL;
+    d.types = &types[1];
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(o.did == 2u && o.releases == 1u);
+    o.mode = OFFER_CLOSES;
+    o.releases = 0u;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(o.did == 4u && o.releases == 1u);
+    while (lnv_platform_poll_event(f.p, &ev)) {}
+    LNV_CHECK(f.p->windows == NULL);
+    f.w = NULL;
+    /* A program from before that: what is behind its structure is something else. */
+    memset(&o, 0, sizeof(o));
+    o.f = &f;
+    d.size = (uint32_t)LNV_SIZE_THROUGH(LnvDataOffer, user);
+    LNV_CHECK_OK(lnv_platform_clipboard_set_offer(f.p, &d));
+    LNV_CHECK(strcmp(o.asked, "text/uri-list;") == 0 && o.releases == 1u);
+    d.size -= 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_INVALID_ARGUMENT);
     offer_fx_end(&f);
 }
 
@@ -818,6 +891,7 @@ static void test_drop_handler_of_a_host(void)
 LNV_TEST_SUITE(clip_offer) = {
     { "platform.host.offer_made_at_once", test_offer_made_at_once },
     { "platform.host.offer_leaves_out", test_offer_leaves_out },
+    { "platform.host.offer_makes_files", test_offer_makes_files },
     { "platform.host.offer_arguments", test_offer_arguments },
     { "platform.host.offer_other_hosts", test_offer_other_hosts },
     { "platform.host.offer_hands_off", test_offer_hands_off },

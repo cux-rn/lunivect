@@ -235,11 +235,13 @@ bool lnv_platform_in_callback_(const LnvPlatform *p)
     return p != NULL && (p->host_cb_depth > 0u || p->in_callback > 0u);
 }
 
+bool lnv_platform_in_drag_(const LnvPlatform *p) { return p->in_drag_modal; }
+
 LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn)
 {
     LnvResult r = lnv_platform_enter_(p, fn);
     if (r == LNV_OK && p->in_provide) {
-        r = lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "%s: called while content for the clipboard is being made", fn);
+        r = lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "%s: called while content is being made", fn);
     }
     return r;
 }
@@ -480,7 +482,9 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
             return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "platform event queue: out of memory");
         }
     }
-    if (lnv_vec_push(&p->queue, &q) != LNV_OK) {
+    /* While a drag runs there is always room for the event that ends it: whoever has begun it waits for that one. */
+    if (lnv_vec_reserve(&p->queue, p->queue.count + (p->active_drag_id != 0ull ? 2u : 1u)) != LNV_OK ||
+        lnv_vec_push(&p->queue, &q) != LNV_OK) {
         p->pool.count = q.str_offset;
         return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "platform event queue: out of memory");
     }
@@ -1088,6 +1092,16 @@ void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w)
     p->in_live = true;
     p->live_fn(p->live_user, p, w->id);
     p->in_live = false;
+}
+
+void lnv_platform_drag_frame_(LnvPlatform *p)
+{
+    const LnvDragPayload_ *payload = p->active_drag_payload;
+    const int64_t now = lnv_time_now_ns();
+    if (!p->in_drag_modal || payload == NULL || (payload->offer == NULL && payload->session == NULL)) return;
+    if (lnv_platform_in_callback_(p) || p->in_provide || now < p->drag_frame_ns) return;
+    p->drag_frame_ns = now + LNV_PLATFORM_DRAG_FRAME_NS_;
+    lnv_platform_live_resize_(p, lnv_platform_find_window_(p, p->active_drag_source_wid));
 }
 
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p)

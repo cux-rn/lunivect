@@ -4764,6 +4764,15 @@ static LnvResult mock_host_cancel_drag_(void *user, uint64_t drag_id)
     return LNV_OK;
 }
 
+static LnvResult mock_drag_provide_(void *user, const char *type, LnvStrBuf *out)
+{
+    LNV_UNUSED(type);
+    ++*(uint32_t *)user;
+    return lnv_strbuf_append(out, lnv_str_from_cstr("x"));
+}
+
+static void mock_drag_release_(void *user) { *(uint32_t *)user += 100u; }
+
 static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
 {
     LnvTrackingAllocator tr;
@@ -4856,6 +4865,27 @@ static void test_host_outgoing_dnd_validation_lifecycle_and_cancel(void)
     dd.mime_items = bad_mimes;
     dd.mime_count = 1u;
     LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_INVALID_DATA);
+    /* A host is not asked for content later, and cannot tell whose drag it is (RFC-0040 §6.2). */
+    {
+        static const char *const types[] = {"text/plain"};
+        LnvDataOffer offer = lnv_data_offer_default();
+        uint32_t calls = 0u;
+        offer.types = types;
+        offer.type_count = 1u;
+        offer.provide = mock_drag_provide_;
+        offer.release = mock_drag_release_;
+        offer.user = &calls;
+        dd = lnv_drag_desc_default();
+        LNV_CHECK(dd.offer == NULL && dd.session == NULL);
+        dd.offer = &offer;
+        LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_NOT_IMPLEMENTED);
+        dd.offer = NULL;
+        dd.text_utf8 = "text";
+        dd.session = &calls;
+        LNV_CHECK_EQ_INT(lnv_platform_start_drag(p, w, &dd, &did), LNV_ERR_NOT_IMPLEMENTED);
+        LNV_CHECK_EQ_U64(did, 0ull);
+        LNV_CHECK_EQ_U64(calls, 0u);
+    }
     LNV_CHECK_EQ_U64(g_mock_drag_.start_calls, 0u);
 
     /* Valid async drag with eager deep copy + busy check. */

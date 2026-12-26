@@ -4299,7 +4299,7 @@ static LnvResult lnv_d12_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNat
         return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D12: device removed before swapchain acquire");
     }
     if (s->width == 0u || s->height == 0u) return LNV_ERR_BUSY;
-    if (s->waitable != NULL && !s->slot_ready) (void)WaitForSingleObjectEx(s->waitable, 1000u, TRUE);
+    if (s->waitable != NULL && !s->slot_ready) (void)WaitForSingleObjectEx(s->waitable, lnv_gpu_acquire_wait_ms_(), TRUE);
     s->slot_ready = false;
     idx = LNV_D12_COM0(s->swapchain, GetCurrentBackBufferIndex);
     if (idx >= s->buffer_count) idx = 0u;
