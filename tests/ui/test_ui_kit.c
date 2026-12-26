@@ -1187,7 +1187,8 @@ static void kt_tell_(const LnvWidgetSelf *self, KtWhen_ when)
     lnv_node_semantics_changed(self->ui, self->node, part, LNV_SEM_CHANGE_VALUE);
     LNV_CHECK_EQ_INT(kt_told_(self->ui, LNV_SEM_EVENT_VALUE_CHANGED, part), any);
     lnv_node_semantic_states_changed(self->ui, self->node, part, LNV_SEM_STATE_SELECTED);
-    LNV_CHECK_EQ_INT(kt_told_(self->ui, LNV_SEM_EVENT_STATE_CHANGED, part), any);
+    /* For the states the UI asks the widget, and not before `init` is done. */
+    LNV_CHECK_EQ_INT(kt_told_(self->ui, LNV_SEM_EVENT_STATE_CHANGED, part), any && when != KT_INIT);
 }
 static void kt_listen_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
 {

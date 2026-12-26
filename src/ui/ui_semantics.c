@@ -101,6 +101,14 @@ static LnvUiSemStrings_ lnv_uisem_strings_(const LnvUi *ui, const LnvUiNode_ *n,
     return s;
 }
 
+/* The class of `n` as far as its callbacks can be asked something: NULL before all of `init` is done and after it has failed, because
+ * the state of the class, or that of one that extends it, is not there. `init` can add parts and set properties, and with a screen
+ * reader that asks. */
+static const LnvUiClassEntry_ *lnv_uisem_class_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    return n->layout.not_begun == 0u ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+}
+
 /* A widget has been asked, and what its callback has destroyed goes now. With that the node can be gone (false), or its strings: `was`
  * is what they were before. */
 static bool lnv_uisem_asked_(const LnvUi *ui, LnvNode node, const LnvUiSemStrings_ *was, LnvSemantics *io)
@@ -134,7 +142,7 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
 
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    cls = lnv_uisem_class_(ui, n);
     memset(out, 0, sizeof(*out));
     out->role = lnv_uisem_role_(ui, n);
     out->value = NAN;
@@ -273,7 +281,7 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
     /* A container exposing widget-owned virtual children (e.g. SplitView) is never transparent. */
     n = lnv_ui_get_node_(ui, h);
     if (n != NULL) {
-        cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+        cls = lnv_uisem_class_(ui, n);
         if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
             LnvWidgetSelf self;
             uint32_t vcnt;
@@ -430,7 +438,7 @@ static void lnv_uisem_collect_virtual_(const LnvUi *ui, LnvNode owner_h, LnvUiSe
     uint32_t i, write_n;
 
     if (n == NULL) return;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    cls = lnv_uisem_class_(ui, n);
     if (cls == NULL || cls->resolved_cb.semantic_virtual_children == NULL) return;
     lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_virtual_children), &self);
 
@@ -446,7 +454,7 @@ static void lnv_uisem_collect_virtual_(const LnvUi *ui, LnvNode owner_h, LnvUiSe
 
     n = lnv_ui_get_node_(ui, owner_h);
     if (n == NULL) return;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    cls = lnv_uisem_class_(ui, n);
     if (cls == NULL || cls->resolved_cb.semantic_virtual_children == NULL) return;
     write_n = list->max - list->total;
     if (write_n > vcnt) write_n = vcnt;
@@ -522,7 +530,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
     }
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    cls = lnv_uisem_class_(ui, n);
 
     memset(&tmp, 0, sizeof(tmp));
     tmp.size = (uint32_t)copy_sz;
@@ -547,7 +555,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         /* Re-lookup node and class after lnv_ui_semantics (which may invoke widget callbacks). */
         n = lnv_ui_get_node_(ui, id.node);
         if (n == NULL) return LNV_ERR_STALE_HANDLE;
-        cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+        cls = lnv_uisem_class_(ui, n);
 
         if (n->layout.has_arranged) {
             tmp.bounds_dip = lnv_node_window_bounds(ui, id.node);
@@ -677,7 +685,7 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
     n = lnv_ui_get_node_(ui, ui->focused_node);
     if (n == NULL) return none;
 
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    cls = lnv_uisem_class_(ui, n);
     if (cls != NULL && cls->resolved_cb.semantic_focused_sub_id != NULL) {
         LnvWidgetSelf self;
         uint32_t sid;
@@ -698,7 +706,7 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
         const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
         if (pn != NULL && (pn->widget_id == LNV_WIDGET_COMBO_BOX ||
                            pn->widget_id == LNV_WIDGET_COMMAND_PALETTE) && lnv_uisem_is_there_(ui, pn)) {
-            const LnvUiClassEntry_ *pcls = lnv_uireg_class_by_slot_(ui, pn->class_slot);
+            const LnvUiClassEntry_ *pcls = lnv_uisem_class_(ui, pn);
             if (pcls != NULL && pcls->resolved_cb.semantic_focused_sub_id != NULL) {
                 LnvWidgetSelf pself;
                 LnvNode parent_h = n->parent;
@@ -743,7 +751,7 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
         const LnvUiClassEntry_ *cls;
         if (cn == NULL) break;
-        cls = lnv_uireg_class_by_slot_(ui, cn->class_slot);
+        cls = lnv_uisem_class_(ui, cn);
         if (cls != NULL && cls->resolved_cb.semantic_hit_test_sub_id != NULL && lnv_uisem_is_there_(ui, cn)) {
             LnvRect wb = lnv_node_window_bounds(ui, cur);
             LnvVec2 local_pt = lnv_vec2(point_dip.x - wb.x, point_dip.y - wb.y);
@@ -801,7 +809,7 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
     /* Re-lookup node and class after lnv_ui_semantic_info (which may invoke widget callbacks). */
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    cls = lnv_uisem_class_(ui, n);
     if (id.sub_id != 0u) {
         if (cls == NULL || cls->resolved_cb.semantic_action == NULL) {
             return LNV_ERR_UNSUPPORTED;
@@ -1712,15 +1720,27 @@ void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent)
     lnv_uisem_push_structure_(ui, parent);
 }
 
+/* Whose child `n` is for a screen reader; the content of a popup is that of the window. Id 0: `n` is NULL or has none. */
+static LnvNode lnv_uisem_around_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvNode around = {0u};
+    if (n != NULL) around = n->parent;
+    if (n != NULL && around.id == 0u && (n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+        around = lnv_ui_viewport_root_(ui, lnv_ui_node_viewport_(ui, n->self_handle));
+    }
+    return around;
+}
+
 void lnv_uisem_focus_moved_(LnvUi *ui, LnvNode from, LnvNode to)
 {
     int i;
     if (!lnv_uisem_has_observer_(ui)) return;
     for (i = 0; i < 2; ++i) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, i == 0 ? from : to);
-        if (n != NULL && n->parent.id != 0u && (lnv_uisem_hides_(ui, n) != LNV_PROP_ACCESSIBLE_HIDDEN_NONE ||
-                                                lnv_uisem_hidden_by_(ui, n, NULL) != NULL)) {
-            lnv_uisem_push_structure_(ui, n->parent);
+        const LnvNode around = lnv_uisem_around_(ui, n);
+        if (around.id != 0u && (lnv_uisem_hides_(ui, n) != LNV_PROP_ACCESSIBLE_HIDDEN_NONE ||
+                                lnv_uisem_hidden_by_(ui, n, NULL) != NULL)) {
+            lnv_uisem_push_structure_(ui, around);
         }
     }
 }
@@ -1795,7 +1815,7 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     }
 
     /* Disconnect any widget-owned virtual children before disconnecting owner node (10#13). */
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    cls = lnv_uisem_class_(ui, n);
     if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
         uint32_t stack_ids[64];
         uint32_t *buf = stack_ids;
@@ -1925,10 +1945,7 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
             if (n == NULL) return;
         }
         if (prop_id == LNV_PROP_VISIBILITY || prop_id == LNV_PROP_ACCESSIBLE_HIDDEN) {
-            LnvNode owner = n->parent;
-            if (owner.id == 0u && (n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
-                owner = lnv_ui_viewport_root_(ui, lnv_ui_node_viewport_(ui, node));
-            }
+            const LnvNode owner = lnv_uisem_around_(ui, n);
             if ((n->flags & LNV_UISEM_WINDOW_ROOT_) != 0u) lnv_uisem_push_structure_(ui, node); /* what is in it comes or goes */
             else if (owner.id != 0u) lnv_uisem_notify_structure_(ui, owner);
         }

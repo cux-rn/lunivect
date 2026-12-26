@@ -905,6 +905,131 @@ static void test_a11y_hidden_any(void)
     LNV_CHECK(hidden_focus > 100);
 }
 
+/* ==== Before `init` is done ================================================================== */
+
+/* The callbacks for a screen reader read what `init` has made, so nobody may ask them before it is there, although a part that is
+ * added in `init` changes the tree, and a property the name or the state. */
+typedef struct AyDoc_ { const char *text; } AyDoc_;
+
+static struct {
+    uint32_t asked, early;
+    bool fail;
+} g_ay_doc;
+
+static LnvResult ay_part_init_(const LnvWidgetSelf *self)
+{
+    LnvNode part = {0u};
+    LNV_CHECK_OK(lnv_node_create(self->ui, LNV_WIDGET_BUTTON, &part));
+    LNV_CHECK_OK(lnv_widget_append_internal(self, part));
+    LNV_CHECK_OK(lnv_node_set_bool(self->ui, self->node, LNV_PROP_ENABLED, false));
+    LNV_CHECK_OK(lnv_node_set_string(self->ui, self->node, LNV_PROP_ACCESSIBLE_NAME, "doc"));
+    return LNV_OK;
+}
+static LnvResult ay_doc_init_(const LnvWidgetSelf *self)
+{
+    if (g_ay_doc.fail) return LNV_ERR_IO;
+    ((AyDoc_ *)self->state)->text = "text";
+    return LNV_OK;
+}
+static LnvResult ay_part_and_doc_init_(const LnvWidgetSelf *self)
+{
+    const LnvResult r = ay_part_init_(self);
+    return r == LNV_OK ? ay_doc_init_(self) : r;
+}
+static void ay_doc_ask_(const LnvWidgetSelf *self)
+{
+    g_ay_doc.asked++;
+    if (((const AyDoc_ *)self->state)->text == NULL) g_ay_doc.early++;
+}
+static void ay_doc_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
+{
+    LNV_UNUSED(out);
+    ay_doc_ask_(self);
+}
+static uint32_t ay_doc_children_(const LnvWidgetSelf *self, uint32_t *out, uint32_t max)
+{
+    ay_doc_ask_(self);
+    if (out != NULL && max > 0u) out[0] = 1u;
+    return 1u;
+}
+static LnvResult ay_doc_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io)
+{
+    LNV_UNUSED(sub_id);
+    LNV_UNUSED(io);
+    ay_doc_ask_(self);
+    return LNV_OK;
+}
+
+static void test_a11y_not_before_init(void)
+{
+    int round;
+    for (round = 0; round < 4; ++round) { /* bit 0: one class instead of two; bit 1: `init` fails */
+        static LnvWidgetCallbacks below, cb;
+        PkUi f;
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvWidgetClassId id = 0u;
+        LnvNode n = {0u};
+        if (!ay_open_(&f, false)) return;
+        memset(&g_ay_doc, 0, sizeof(g_ay_doc));
+        g_ay_doc.fail = round >= 2;
+        below = lnv_widget_callbacks_init();
+        cb = lnv_widget_callbacks_init();
+        below.init = ay_part_init_;
+        cb.init = round % 2 != 0 ? ay_part_and_doc_init_ : ay_doc_init_;
+        cb.semantics = ay_doc_semantics_;
+        cb.semantic_virtual_children = ay_doc_children_;
+        cb.semantic_info = ay_doc_info_;
+        d.name = "AyPart";
+        d.callbacks = &below;
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+        d.name = "AyDoc";
+        d.base = round % 2 != 0 ? NULL : "AyPart";
+        d.callbacks = &cb;
+        d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+        d.state_size = sizeof(AyDoc_);
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+        LNV_CHECK_EQ_INT(lnv_node_create(f.ui, id, &n), g_ay_doc.fail ? LNV_ERR_IO : LNV_OK);
+        LNV_CHECK_EQ_U64(g_ay_doc.asked, 0u);
+        if (!g_ay_doc.fail) {
+            LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(n), NULL, 0u), 2u);
+            LNV_CHECK(g_ay_doc.asked > 0u);
+        }
+        pk_step(&f);
+        LNV_CHECK_EQ_U64(g_ay_doc.early, 0u);
+        pk_close(&f);
+    }
+}
+
+/* What a popup shows has no parent. That it is there while it has the focus is told as a change of the window. */
+static void test_a11y_hidden_popup_with_the_focus(void)
+{
+    uint32_t how;
+    for (how = AY_SELF; how <= AY_ALL; ++how) {
+        PkUi f;
+        LnvNode pop, none = {0u};
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        if (!ay_open_(&f, false)) return;
+        pop = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "one");
+        LNV_CHECK_OK(lnv_node_detach(f.ui, pop));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, pop, LNV_PROP_FOCUSABLE, true));
+        ay_hide_(&f, pop, how);
+        pd.content = pop;
+        pd.flags = LNV_POPUP_NO_FOCUS;
+        LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+        pk_step(&f);
+        g_ay_log.text[0] = '\0';
+        AY_TREE("0");
+        LNV_CHECK_OK(lnv_node_focus(f.ui, pop, LNV_FOCUS_PROGRAM));
+        AY_TREE("0(1)");
+        AY_LOGGED("structure#0 focus#1 ");
+        LNV_CHECK_OK(lnv_node_focus(f.ui, none, LNV_FOCUS_PROGRAM));
+        AY_TREE("0");
+        AY_LOGGED("structure#0 focus#99 ");
+        pk_close(&f);
+    }
+}
+
 /* ==== The numbers of the parts =============================================================== */
 
 /* As ui_custom.h has them. */
@@ -946,6 +1071,8 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.hidden_live_region", test_a11y_hidden_live_region},
     {"ui.a11y.hidden_by_a_style", test_a11y_hidden_by_a_style},
     {"ui.a11y.hidden_any", test_a11y_hidden_any},
+    {"ui.a11y.not_before_init", test_a11y_not_before_init},
+    {"ui.a11y.hidden_popup_with_the_focus", test_a11y_hidden_popup_with_the_focus},
     {"ui.a11y.row_numbers", test_a11y_row_numbers},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);

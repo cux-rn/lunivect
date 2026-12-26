@@ -642,7 +642,7 @@ LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id
  * The same for states that `semantics` or `semantic_info` report by themselves, such as a row that is selected now.
  * LNV_STATE_* of the node are reported by the UI.
  * @param changed_states  the LNV_SEM_STATE_* that are different now from before; the UI asks for what they are.
- * @return none. Ignores stale handles, and parts that are not there.
+ * @return none. Ignores stale handles, parts that are not there, and nodes whose `init` is not done: the UI cannot ask them yet.
  * @ownership Borrows `ui`.
  * @thread owner-thread
  * @stability experimental
@@ -653,6 +653,8 @@ LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t 
 内部通知函数已经有了（`ui_semantics.c:1607-1700`），这里只分派。状态单独一个函数，因为系统要知道**哪一个**状态变了：事件里带新旧两个值，Windows 的桥接按两者的差别逐项上报（`a11y_win32.cpp:2785`），两个相同时内部函数直接不发（`ui_semantics.c:1631`）。控件说出变了哪几位，旧值由新值反推。同一帧里说几次（例如先选中、又展开），变过的位合起来报一次；说了两次的位也算变过，因为中间那一下读屏可能已经问过。
 
 任何时候都能调，`arrange` 里也行；`measure`、`draw` 和读屏的回调里不行，只记一条错误。不在的虚拟子节点、已经没有的节点，不出声地忽略。
+
+`init` 全部做完以前（包括子类的），以及 `init` 失败以后，框架不问这个控件任何读屏的回调：它的状态还没有。所以在 `init` 里报告状态变了不发事件，这时读屏手里也还没有这个节点（2026-12-26 审查后定）。
 
 带 `LNV_PROP_AFFECTS_SEMANTICS` 的自定义属性改变时，自动发一次 `VALUE`。现在什么也不发，标志等于没用（`ui_props.c:25` 只标脏）。
 

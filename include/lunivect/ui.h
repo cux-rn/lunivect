@@ -82,7 +82,7 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_SCROLL 20u
 #define LNV_UI_EVENT_VALUE_CHANGED 21u
 #define LNV_UI_EVENT_PROPERTY_CHANGED 22u
-#define LNV_UI_EVENT_TIMER 23u
+#define LNV_UI_EVENT_TIMER 23u               /* args: const LnvTimerEventArgs * (ui_custom.h) */
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
 #define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
 #define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */

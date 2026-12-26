@@ -130,7 +130,7 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b);
 #define LNV_UI_EVENT_SCROLL 20u
 #define LNV_UI_EVENT_VALUE_CHANGED 21u
 #define LNV_UI_EVENT_PROPERTY_CHANGED 22u
-#define LNV_UI_EVENT_TIMER 23u
+#define LNV_UI_EVENT_TIMER 23u               /* args: const LnvTimerEventArgs * (ui_custom.h) */
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
 #define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
 #define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
@@ -4077,8 +4077,8 @@ LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyl
 ```
 
 The text style that is in effect on `node`: fontFamily, fontSize, fontWeight, fontStyle, lang, letterSpacing and
-fontFeatures, its own or inherited, and `foreground` as the color. When one of them changes, `measure` is called again, but not
-`property_changed` if the value is inherited or from the theme. So ask here in `measure`, and make layouts again when the key is
+fontFeatures, its own or inherited, and `foreground` as the color. When one of them but the color changes, `measure` is called
+again; `property_changed` is not if the value is inherited. So ask here in `measure`, and make layouts again when the key is
 another one. Between a change and the next lnv_ui_update, and before the first one, this can still be the style from before.
 @param out_key  may be NULL. Changes with everything that a kept layout depends on: the fields above except the color,
                 the fonts of the UI, and pixels per DIP. Never 0.
@@ -4204,7 +4204,8 @@ LNV_API LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, i
 Send LNV_UI_EVENT_TIMER to `self->node` once, in the first frame at or after `time_ns` (lnv_ui_time_ns), which is
 requested from the host. A timer of the same id that waits already is moved to `time_ns`, sooner or later. Timers with
 other ids and that of lnv_widget_request_timer are not touched. Gone with the node.
-In `event` return true only for ids of your own: a base class can have timers as well.
+In `event` return true only for ids of your own: a base class can have timers as well. The ids are those of the node, so a class
+that extends another one needs ids that the other does not use.
 @param id  1 to LNV_WIDGET_TIMER_ID_MAX.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `self`.
@@ -4231,9 +4232,11 @@ LNV_API LnvResult lnv_widget_append_internal(const LnvWidgetSelf *self, LnvNode 
 
 Add a child that is a part of the widget, usually in `init`: an editor, a button. It does not count as content, so a class
 with LNV_CONTENT_NONE can have some, and the application can still give one child to a class with LNV_CONTENT_SINGLE. The
-widget measures and arranges it like any other child, and finds it with lnv_node_first_child like any other. A part that is taken
-out or given to another parent is a part no more. Set accessibleHidden if a screen reader should not find it. Not for classes that extend ListView, ScrollView, TabView, TableView or
-TreeView, whose children are their rows, pages or content.
+widget measures and arranges it like any other child, and finds it with lnv_node_first_child like any other; Panel, Button and
+Window lay out only their first child, so a class that is based on one of them and has parts besides content needs `measure` and
+`arrange` of its own. A part that is taken out or given to another parent is a part no more. Set accessibleHidden if a screen
+reader should not find it. Not for classes that extend ListView, ScrollView, TabView, TableView or TreeView, whose children are
+their rows, pages or content.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a cycle, the root of the UI, such a class), LNV_ERR_LIMIT_EXCEEDED (depth),
         LNV_ERR_PRECONDITION (layout, draw, semantics; an open popup, or the root of a window), LNV_ERR_STALE_HANDLE,
         LNV_ERR_WRONG_THREAD.
@@ -4290,7 +4293,7 @@ LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t 
 The same for states that `semantics` or `semantic_info` report by themselves, such as a row that is selected now.
 LNV_STATE_* of the node are reported by the UI.
 @param changed_states  the LNV_SEM_STATE_* that are different now from before; the UI asks for what they are.
-@return none. Ignores stale handles, and parts that are not there.
+@return none. Ignores stale handles, parts that are not there, and nodes whose `init` is not done: the UI cannot ask them yet.
 @ownership Borrows `ui`.
 @thread owner-thread
 @stability experimental
