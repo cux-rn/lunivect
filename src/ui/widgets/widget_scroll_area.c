@@ -446,16 +446,9 @@ static void lnv_uiarea_lay_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState
 static LnvResult lnv_uiarea_enter_(const LnvUi *ui, LnvNode node, const char *fn, bool in_arrange, LnvUiNode_ **out_n,
                                    LnvUiAreaState_ **out_st)
 {
-    LnvResult r = lnv_ui_enter_(ui, fn);
+    static const LnvNode none = {0u};
+    const LnvResult r = lnv_ui_check_not_asking_(ui, fn, in_arrange ? node : none);
     if (r != LNV_OK) return r;
-    if (ui->callback_depth >= LNV_UI_ASKING_) {
-        (void)lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: called in a callback that only reads", fn);
-        return LNV_ERR_PRECONDITION;
-    }
-    if (!(in_arrange && ui->layout_phase == 2u && ui->layout_active_node.id == node.id && !ui->in_draw && ui->read_only_depth == 0u)) {
-        r = lnv_ui_check_mutable_(ui, fn);
-        if (r != LNV_OK) return r;
-    }
     *out_n = lnv_ui_get_node_(ui, node);
     if (*out_n == NULL) return LNV_ERR_STALE_HANDLE;
     *out_st = lnv_uiarea_state_(ui, *out_n);

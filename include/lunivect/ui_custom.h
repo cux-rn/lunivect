@@ -5,6 +5,7 @@
  * A widget class is registered with lnv_ui_register_widget (ui.h). Here is ScrollArea, the base of widgets that scroll what they
  * draw: the class says how large its content is, and asks where it is when it draws. The wheel, smooth scrolling, scrollbars,
  * fingers, scrolling at the edges while something is dragged, and accessibility are the same as in the built-in widgets.
+ * After that what a widget can ask the UI for: fonts, the text style and the theme that are in effect, and the clipboard.
  * @stability experimental
  */
 #ifndef LUNIVECT_UI_CUSTOM_H
@@ -153,6 +154,102 @@ LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, doub
  * @stability experimental
  */
 LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);
+
+/* ==== What a widget can ask for (RFC-0043 §6) ================================================ */
+/* All of these can be called everywhere, also in `measure`, `arrange`, `draw` and the callbacks of a screen reader; only the two
+ * for the clipboard cannot be called there. */
+
+/**
+ * The text engine that `ui` was created with, for layouts and for lnv_canvas_draw_glyph_run.
+ * @return Borrowed pointer, or NULL if the UI has none (measure text as empty then), or on a wrong thread.
+ * @ownership Owned by the application, which keeps it alive longer than `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);
+
+/**
+ * The fonts that the widgets of `ui` use, for LnvTextLayoutDesc.
+ * @return Borrowed pointer until the next lnv_ui_set_fonts, or NULL: the fonts of the system.
+ * @ownership Retained by `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvFontCollection *lnv_ui_fonts(const LnvUi *ui);
+
+/**
+ * The text style that is in effect on `node`: fontFamily, fontSize, fontWeight, fontStyle, lang, letterSpacing and
+ * fontFeatures, its own or inherited, and `foreground` as the color. When one of them changes, `measure` is called again, but not
+ * `property_changed` if the value is inherited or from the theme. So ask here in `measure`, and make layouts again when the key is
+ * another one. Between a change and the next lnv_ui_update, and before the first one, this can still be the style from before.
+ * @param out_key  may be NULL. Changes with everything that a kept layout depends on: the fields above except the color,
+ *                 the fonts of the UI, and pixels per DIP. Never 0.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY (all but the
+ *         font features is there). After the other errors both are zero.
+ * @ownership The strings and features in `*out_style` are borrowed until the UI is changed or updated.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key);
+
+/**
+ * Pixels per DIP where `node` is shown; windows on different monitors can differ. A change measures everything again.
+ * @return > 0; 1 if `node` is invalid or on a wrong thread.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API float lnv_node_content_scale(const LnvUi *ui, LnvNode node);
+
+/**
+ * The time of the current frame, or between two frames that of the last one, on the clock of lnv_widget_request_timer and
+ * LnvUiEvent.timestamp_ns.
+ * @return Nanoseconds; 0 before the first frame or on a wrong thread.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API int64_t lnv_ui_time_ns(const LnvUi *ui);
+
+/**
+ * Look up a token, such as "color.accent", in the theme that is in effect on `node`: its own, or that of the nearest node above
+ * it that has one, or that of the UI. When it changes the node is drawn again.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD. The type of
+ *         `*out_value` is LNV_VALUE_NONE then.
+ * @ownership Pointers in `*out_value` are borrowed until the UI is changed or updated.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_theme_token(const LnvUi *ui, LnvNode node, const char *name, LnvValue *out_value);
+
+/**
+ * Put text on the clipboard of the system, through LnvUiHostServices.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: not UTF-8), LNV_ERR_UNSUPPORTED (the host has no clipboard),
+ *         LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD, or what the host returns.
+ * @ownership Copies `utf8`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_clipboard_text(LnvUi *ui, const char *utf8);
+
+/**
+ * Append the text on the clipboard of the system to `io_text`; nothing if there is none.
+ * @return As lnv_ui_set_clipboard_text, and LNV_ERR_OUT_OF_MEMORY.
+ * @ownership `io_text` belongs to the caller.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_get_clipboard_text(LnvUi *ui, LnvStrBuf *io_text);
+
+/**
+ * LnvWidgetClassDesc.user of `widget`, or of the nearest class above it that has one. For bindings to other languages, whose
+ * callbacks are the same functions for all classes.
+ * @return Borrowed pointer, or NULL.
+ * @ownership Owned by the application, which keeps it alive longer than `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);
 
 LNV_EXTERN_C_END
 

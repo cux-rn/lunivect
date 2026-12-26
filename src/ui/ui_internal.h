@@ -1473,6 +1473,9 @@ void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, Ln
 void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, LnvVec2 percent_of, bool stretch_is_center);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
+/* ui_custom.c: the same, and refuses in a callback that a screen reader asks something as well. `arranged` may do it nevertheless
+ * while it is arranged itself; id 0: nobody. */
+LnvResult lnv_ui_check_not_asking_(const LnvUi *ui, const char *fn, LnvNode arranged);
 
 /* ui_scroll.c (RFC-0037 §3) */
 void lnv_uiscroll_init_(LnvUi *ui);
