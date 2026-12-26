@@ -32,6 +32,7 @@ LNV_EXTERN_C_BEGIN
  * - lnv_ui_push_native_event_viewport_for_app_: marks native App/Platform text events with the
  *   UI's active IME session generation so stale inputs are dropped at the boundary or before update. */
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
@@ -49,6 +50,7 @@ uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
+bool lnv_platform_in_callback_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 LNV_EXTERN_C_END
@@ -162,6 +164,7 @@ struct LnvApp {
      * without the code (RFC-0040 §12). */
     LnvResult (*enable_drag)(LnvUi *ui, const LnvUiDragHost *host);
     LnvAppDragDropFlags drag_flags;
+    bool drop_is_old;             /* no control takes what is dragged over a window, but LNV_EVENT_DROP_* are to tell of it */
     /* lnv_app_apply_date_style_ once lnv_app_set_date_language has been called, for the same reason (RFC-0041 §5). */
     LnvResult (*apply_date_style)(LnvApp *app, const char *language, LnvWindow *only);
     char *date_language;          /* NULL: the regional settings of the user */
@@ -485,8 +488,15 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev);
 static LnvResult lnv_app_host_set_clipboard_(void *user, const char *utf8)
 {
     LnvWindow *w = (LnvWindow *)user;
+    LnvUi *ui;
+    LnvResult r;
     if (w == NULL || w->app == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_platform_clipboard_set_text(w->app->platform, utf8);
+    /* What the application has offered before is let go of now, with LnvDataOffer.release, and the control that copies is not done. */
+    ui = w->ui;
+    if (ui != NULL) lnv_ui_hold_for_app_(ui, true);
+    r = lnv_platform_clipboard_set_text(w->app->platform, utf8);
+    if (ui != NULL) lnv_ui_hold_for_app_(ui, false);
+    return r;
 }
 
 static LnvResult lnv_app_host_get_clipboard_(void *user, LnvStrBuf *out)
@@ -2959,7 +2969,7 @@ void lnv_app_destroy(LnvApp *app)
         (void)lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "lnv_app_destroy: called from a thread that does not own the app");
         return;
     }
-    if (lnv_app_busy_(app)) {
+    if (lnv_app_busy_(app) || lnv_platform_in_callback_(app->platform)) {
         (void)lnv_context_fail(ctx, LNV_ERR_PRECONDITION, "lnv_app_destroy: called from inside a callback");
         return;
     }
@@ -3462,6 +3472,89 @@ LnvResult lnv_app_set_has_back_stack(LnvApp *app, bool has_back_stack)
     return LNV_OK;
 }
 
+static LnvResult lnv_app_push_drop_(LnvApp *app, const LnvDropInput *in, LnvEventType type, const char *text)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.window_id = (uint32_t)in->window_id;
+    ev.u.drop.x = type == LNV_EVENT_DROP_BEGIN ? 0.0f : in->position.x;
+    ev.u.drop.y = type == LNV_EVENT_DROP_BEGIN ? 0.0f : in->position.y;
+    ev.u.drop.text = text;
+    return lnv_platform_push_event(app->platform, &ev);
+}
+
+/* The events that come without lnv_app_enable_drag_drop: one for every file, or for every line of a text that is not empty. */
+static LnvResult lnv_app_push_drops_(LnvApp *app, const LnvDropInput *in)
+{
+    LnvResult r = lnv_app_push_drop_(app, in, LNV_EVENT_DROP_BEGIN, NULL);
+    uint32_t i;
+    if (r == LNV_OK) r = lnv_app_push_drop_(app, in, LNV_EVENT_DROP_POSITION, NULL);
+    for (i = 0u; i < in->file_count && r == LNV_OK; ++i) r = lnv_app_push_drop_(app, in, LNV_EVENT_DROP_FILE, in->files[i]);
+    if (in->type != NULL && strcmp(in->type, "text/uri-list") != 0) {
+        LnvStrBuf line;
+        size_t at = 0u;
+        lnv_strbuf_init(&line, lnv_context_allocator(app->ctx));
+        for (i = 0u; at < in->data_size && i < LNV_TRANSFER_MAX_FILES && r == LNV_OK;) {
+            size_t end = at;
+            while (end < in->data_size && in->data[end] != (uint8_t)'\n' && in->data[end] != (uint8_t)'\r') ++end;
+            if (end > at) {
+                lnv_strbuf_clear(&line);
+                r = lnv_strbuf_append(&line, lnv_str_make((const char *)in->data + at, end - at));
+                if (r == LNV_OK) r = lnv_app_push_drop_(app, in, LNV_EVENT_DROP_TEXT, lnv_strbuf_cstr(&line));
+                ++i;
+            }
+            at = end + 1u;
+        }
+        lnv_strbuf_destroy(&line);
+    }
+    /* Also after an error: whoever has seen the first one waits for this one. */
+    {
+        const LnvResult last = lnv_app_push_drop_(app, in, LNV_EVENT_DROP_COMPLETE, NULL);
+        return r != LNV_OK ? r : last;
+    }
+}
+
+/* A drag of another program is over a window (RFC-0040 §6.1). The controls come first. */
+static void lnv_app_on_drop_(void *user, const LnvDropInput *in, LnvDropReply *out)
+{
+    LnvApp *app = (LnvApp *)user;
+    LnvWindow *w = lnv_app_find_(app, (uint32_t)in->window_id);
+    LnvWindow *owner = w != NULL && w->is_floating_aux ? w->owner_window : w;
+    const bool was_old = app->drop_is_old;
+    app->drop_is_old = false;
+    if (owner != NULL && !owner->dead && owner->ui != NULL && !lnv_ui_is_in_callback_for_app_(owner->ui)) {
+        const LnvViewportId viewport = w->is_floating_aux ? w->viewport_id : LNV_VIEWPORT_MAIN;
+        LnvDropInput ui_in = *in;
+        if (was_old && in->phase == LNV_DROP_PHASE_DROP) ui_in.phase = LNV_DROP_PHASE_LEAVE;   /* this is not for the controls */
+        (void)lnv_ui_drop_input(owner->ui, viewport, &ui_in, out);
+        w = lnv_app_find_(app, (uint32_t)in->window_id);   /* a handler can have closed it */
+    }
+    if (w == NULL || out->action != LNV_DRAG_ACTION_NONE || (app->drag_flags & LNV_APP_DRAG_DROP_OLD_EVENTS) == 0u) return;
+    if (in->phase == LNV_DROP_PHASE_OVER && (in->allowed & LNV_DRAG_ACTION_COPY) != 0u) {
+        uint32_t i;
+        for (i = 0u; i < in->type_count; ++i) {
+            const bool files = strcmp(in->types[i], "text/uri-list") == 0;
+            if (!files && (app->drop_is_old || strcmp(in->types[i], "text/plain") != 0)) continue;
+            app->drop_is_old = true;
+            out->action = LNV_DRAG_ACTION_COPY;
+            out->type = i;
+            if (files) break;                              /* they come before a text */
+        }
+    } else if (in->phase == LNV_DROP_PHASE_DROP && was_old && in->result == LNV_OK) {
+        const LnvResult r = lnv_app_push_drops_(app, in);
+        if (r == LNV_OK) out->action = LNV_DRAG_ACTION_COPY;
+        else LNV_LOG_ERRORF(app->ctx, "app", "a drop on window %u is lost (%s)", (unsigned)w->id, lnv_result_name(r));
+    }
+}
+
+void lnv_app_drop_for_test_(LnvApp *app, const LnvDropInput *in, LnvDropReply *out)
+{
+    out->action = LNV_DRAG_ACTION_NONE;
+    out->type = 0u;
+    lnv_app_on_drop_(app, in, out);
+}
+
 LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags)
 {
     LnvWindow *w;
@@ -3479,7 +3572,9 @@ LnvResult lnv_app_enable_drag_drop(LnvApp *app, LnvAppDragDropFlags flags)
     }
     app->enable_drag = lnv_ui_enable_drag_drop;
     app->drag_flags = flags;
-    return LNV_OK;
+    /* It has written into the log what is wrong. Without it there is no drag of another program, but everything else works. */
+    r = lnv_platform_set_drop_handler(app->platform, lnv_app_on_drop_, app);
+    return r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_PRECONDITION ? r : LNV_OK;
 }
 
 /* Give the date controls of `only`, or of all windows, the style of the system for `language`: all of them or, on error, none. */

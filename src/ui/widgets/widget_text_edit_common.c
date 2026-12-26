@@ -358,10 +358,15 @@ void lnv_te_clipboard_copy_(LnvUi *ui, const char *utf8, size_t len)
 
 bool lnv_te_clipboard_paste_(LnvUi *ui, LnvStrBuf *out_sb)
 {
+    LnvResult r;
     if (ui == NULL || out_sb == NULL || !ui->has_host || ui->host.get_clipboard_text == NULL) {
         return false;
     }
-    return ui->host.get_clipboard_text(ui->host.user, out_sb) == LNV_OK && out_sb->len > 0u;
+    /* This program can have offered the text itself, and makes it now: LnvDataOffer.provide (RFC-0040 §7.4). */
+    lnv_ui_begin_read_only_(ui);
+    r = ui->host.get_clipboard_text(ui->host.user, out_sb);
+    lnv_ui_end_read_only_(ui);
+    return r == LNV_OK && out_sb->len > 0u;
 }
 
 void lnv_te_preedit_fini_(const LnvAllocator *alloc, LnvTePreedit_ *pre)

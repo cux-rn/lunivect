@@ -1,0 +1,75 @@
+/*
+ * Lunivect Platform - content for the clipboard that is made when it is asked for, and reading without waiting (RFC-0040 §7).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_PLATFORM_CLIPBOARD_OFFER_H
+#define LUNIVECT_PLATFORM_CLIPBOARD_OFFER_H
+
+#include "platform_internal.h"
+
+LNV_EXTERN_C_BEGIN
+
+/* ---- What is on the clipboard and has not been made yet ----------------------------------------------------------- */
+
+/* Windows: one format that has been announced for a type. */
+typedef struct LnvClipSlot_ {
+    uint32_t format;
+    uint8_t kind;                       /* LnvW32Kind_ */
+    uint8_t type;                       /* index in offer.types */
+    bool made;                          /* Windows has it, and does not ask again */
+} LnvClipSlot_;
+
+struct LnvClipOffer_ {
+    LnvDataOffer offer;                 /* `types` are copies of what the application has written, without doubles */
+    const char *const *canon;           /* the same types, canonical */
+    LnvClipSlot_ *slots;                /* 2 * type_count */
+    uint32_t slot_count;
+    uint64_t empty;                     /* a bit for each type whose content has turned out to be nothing */
+    uint32_t busy;                      /* the application is making content: it is not released before that is done */
+    bool lost;                          /* nobody can ask any more */
+    size_t bytes;                       /* of this block */
+};
+
+/* The content of a type; logs why there is none. `out` is empty after an error. */
+LnvResult lnv_clip_offer_provide_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t type, LnvStrBuf *out);
+/* Nobody can ask any more: releases it, or lets the one do that who is busy with it. */
+void lnv_clip_offer_end_(LnvPlatform *p, LnvClipOffer_ *o);
+
+/* ---- Reading ------------------------------------------------------------------------------------------------------ */
+
+#define LNV_CLIP_MAX_READS_ 8u
+
+typedef struct LnvClipRead_ {
+    struct LnvClipRead_ *next;
+    uint64_t id;
+    LnvClipboardReadFn fn;
+    void *user;
+    bool cancelled;
+    char want[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];   /* canonical; "image/" + "*" */
+} LnvClipRead_;
+
+struct LnvClipReads_ {
+    LnvClipRead_ *first, *last;
+    uint32_t count;
+    uint64_t next_id;
+    bool closing;
+    struct LnvW32ClipReader_ *reader;   /* Windows: shared with the thread that reads */
+};
+
+/* Takes the read out of the list and calls its function. */
+void lnv_clip_read_done_(LnvPlatform *p, LnvClipRead_ *read, LnvResult result, const char *type, const uint8_t *data, size_t size);
+
+#if defined(_WIN32)
+LnvResult lnv_win32_clip_offer_put_(LnvPlatform *p, LnvClipOffer_ *o, const char *fn);
+/* Makes the rest, and tries this often, each 5 ms, to open the clipboard. */
+LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char *fn);
+
+LnvResult lnv_win32_clip_read_start_(LnvPlatform *p, LnvClipReads_ *reads, const LnvClipRead_ *read);
+void lnv_win32_clip_read_forget_(LnvClipReads_ *reads, uint64_t id);
+void lnv_win32_clip_reads_take_(LnvPlatform *p, LnvClipReads_ *reads);
+void lnv_win32_clip_reads_end_(LnvClipReads_ *reads);
+#endif
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_PLATFORM_CLIPBOARD_OFFER_H */

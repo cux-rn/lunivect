@@ -38,6 +38,10 @@ LnvResult lnv_transfer_decode_uri_list_(const LnvAllocator *alloc, const uint8_t
                                         LnvTransferFiles_ *out);
 void lnv_transfer_files_free_(const LnvAllocator *alloc, LnvTransferFiles_ *files);
 
+/* Whether Windows lets a file be called like that. A ':' that does not follow the drive names a stream of the file ("a.txt:x"), which
+ * its size and its other content say nothing about. */
+bool lnv_transfer_is_windows_name_(const char *path, size_t n);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_CORE_TRANSFER_INTERNAL_H */

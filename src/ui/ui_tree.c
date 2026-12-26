@@ -2519,6 +2519,13 @@ bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui)
     return ui->callback_depth > 0u || ui->in_update || ui->in_draw || ui->in_layout_depth > 0u;
 }
 
+/* lnv_ui_begin_read_only_ and lnv_ui_end_read_only_ around what App calls for a control. */
+void lnv_ui_hold_for_app_(LnvUi *ui, bool on)
+{
+    if (on) lnv_ui_begin_read_only_(ui);
+    else lnv_ui_end_read_only_(ui);
+}
+
 static void lnv_ui_viewport_release_pending_(LnvUi *ui, LnvViewportId candidate_id)
 {
     uint32_t pi;

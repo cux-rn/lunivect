@@ -69,6 +69,11 @@ static void test_transfer_decode(void)
 #if defined(_WIN32)
     TR_EXPECT("file:///home/a\r\nfile:///\r\nfile:///C:\r\nfile:///C:/", "C:\\|", 3u);
     TR_EXPECT("file:///C%3A/a%2Fb", "C:\\a\\b|", 0u);
+    /* A stream of a file, and what no file is called: from another program that is not what it looks like. */
+    {
+        static const char odd[] = "file:///C:/a:x\r\nfile:///C:/a%3Ax\r\nfile:///C:/%3F\r\nfile:///C:/%0A\r\nfile:///C:/%7C\r\nfile:///C:/ok";
+        tr_expect_at(__LINE__, odd, sizeof(odd) - 1u, false, "C:\\ok|", 5u);
+    }
 #else
     TR_EXPECT("file:///home/a\r\nfile:///", "/home/a|/|", 0u);
 #endif

@@ -4,6 +4,7 @@
  */
 #include "platform_internal.h"
 #include "../core/transfer_internal.h"
+#include "clip_formats.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -17,91 +18,6 @@ static bool lnv_drag_valid_text_utf8_(const char *s, size_t max_bytes, size_t *o
     if (len > 0u && !lnv_utf8_validate(s, len, NULL)) return false;
     *out_len = len;
     return true;
-}
-
-static uint16_t lnv_drag_rd_u16_(const uint8_t *p)
-{
-    return (uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8u);
-}
-
-static uint32_t lnv_drag_rd_u32_(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8u) | ((uint32_t)p[2] << 16u) | ((uint32_t)p[3] << 24u);
-}
-
-LnvResult lnv_drag_bmp_inspect_(LnvPlatform *p, const uint8_t *data, size_t size, const char *fn,
-                                uint32_t *out_bi_size, size_t *out_dib_prefix, size_t *out_bf_off_bits)
-{
-    const uint8_t *dib;
-    size_t dib_sz, rem, mask_sz = 0u, pal_sz = 0u, color_sz = 0u, prefix_sz = 0u, compact_off = 0u;
-    uint32_t bf_off_bits, bi_size, bi_comp, bi_clr_used;
-    uint16_t bi_bpp;
-
-    if (data == NULL || size < 54u || data[0] != 'B' || data[1] != 'M') {
-        return p != NULL
-                   ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                        "%s: image/bmp lacks a valid 14-byte BM header + DIB", fn)
-                   : LNV_ERR_INVALID_DATA;
-    }
-    bf_off_bits = lnv_drag_rd_u32_(data + 10u);
-    dib = data + 14u;
-    dib_sz = size - 14u;
-    bi_size = lnv_drag_rd_u32_(dib);
-    bi_bpp = lnv_drag_rd_u16_(dib + 14u);
-    bi_comp = lnv_drag_rd_u32_(dib + 16u);
-    bi_clr_used = lnv_drag_rd_u32_(dib + 32u);
-    if (bi_size < 40u || (size_t)bi_size > dib_sz) {
-        return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                              "%s: invalid BMP DIB header size %u", fn, (unsigned)bi_size)
-                         : LNV_ERR_INVALID_DATA;
-    }
-    rem = dib_sz - (size_t)bi_size;
-    if (bi_comp == 0u /* BI_RGB */ || bi_comp == 1u /* BI_RLE8 */ || bi_comp == 2u /* BI_RLE4 */) {
-        if (bi_bpp == 1u || bi_bpp == 2u || bi_bpp == 4u || bi_bpp == 8u) {
-            size_t colors = (bi_clr_used == 0u) ? ((size_t)1u << bi_bpp) : (size_t)bi_clr_used;
-            if (lnv_mul_overflow_size(colors, 4u, &pal_sz)) return LNV_ERR_INVALID_DATA;
-        } else if (bi_bpp == 16u || bi_bpp == 24u || bi_bpp == 32u) {
-            if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-                return LNV_ERR_INVALID_DATA;
-            }
-        } else {
-            return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                                  "%s: invalid BMP bit count %u", fn, (unsigned)bi_bpp)
-                             : LNV_ERR_INVALID_DATA;
-        }
-    } else if (bi_comp == 3u /* BI_BITFIELDS */) {
-        if (bi_size == 40u) mask_sz = 12u;
-        else if (bi_size < 52u) return LNV_ERR_INVALID_DATA;
-        if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-            return LNV_ERR_INVALID_DATA;
-        }
-    } else if (bi_comp == 6u /* BI_ALPHABITFIELDS */) {
-        if (bi_size == 40u) mask_sz = 16u;
-        else if (bi_size < 56u) return LNV_ERR_INVALID_DATA;
-        if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-            return LNV_ERR_INVALID_DATA;
-        }
-    } else if (bi_comp == 4u /* BI_JPEG */ || bi_comp == 5u /* BI_PNG */) {
-        if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
-            return LNV_ERR_INVALID_DATA;
-        }
-    } else {
-        return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                              "%s: unknown BMP compression %u", fn, (unsigned)bi_comp)
-                         : LNV_ERR_INVALID_DATA;
-    }
-    if (lnv_add_overflow_size(mask_sz, pal_sz, &color_sz) || color_sz > rem ||
-        lnv_add_overflow_size((size_t)bi_size, color_sz, &prefix_sz) ||
-        lnv_add_overflow_size(14u, prefix_sz, &compact_off) ||
-        (size_t)bf_off_bits < compact_off || (size_t)bf_off_bits > size) {
-        return p != NULL ? lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
-                                              "%s: image/bmp has invalid DIB bounds or bfOffBits", fn)
-                         : LNV_ERR_INVALID_DATA;
-    }
-    if (out_bi_size != NULL) *out_bi_size = bi_size;
-    if (out_dib_prefix != NULL) *out_dib_prefix = prefix_sz;
-    if (out_bf_off_bits != NULL) *out_bf_off_bits = (size_t)bf_off_bits;
-    return LNV_OK;
 }
 
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl)
@@ -236,6 +152,9 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
     pl = (LnvDragPayload_ *)lnv_alloc(a, sizeof(LnvDragPayload_), LNV_ALIGNOF(LnvDragPayload_));
     if (pl == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(pl, 0, sizeof(*pl));
+#if defined(_WIN32)
+    pl->conv = lnv_clip_conv_();
+#endif
     pl->allowed_actions = d->allowed_actions;
     pl->preview_hotspot_x_dip = d->preview_hotspot_x_dip;
     pl->preview_hotspot_y_dip = d->preview_hotspot_y_dip;
@@ -318,10 +237,11 @@ static LnvResult lnv_drag_build_payload_(LnvPlatform *p, const char *fn, const L
                 }
             }
             if (strcmp(pl->mimes[i].canon_mime, "image/bmp") == 0) {
-                LnvResult br = lnv_drag_bmp_inspect_(p, it->data, it->size, fn, NULL, NULL, NULL);
+                const char *why = NULL;
+                LnvResult br = lnv_clip_bmp_inspect_(it->data, it->size, NULL, NULL, NULL, &why);
                 if (br != LNV_OK) {
                     lnv_drag_payload_free_(a, pl);
-                    return br;
+                    return lnv_platform_fail_(p, br, "%s: image/bmp: %s", fn, why);
                 }
             }
             pl->mimes[i].size = it->size;
@@ -476,7 +396,7 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     if (source_window->platform != platform || source_window->deferred_destroy || source_window->native_lost) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: invalid source_window", fn);
     }
-    if (platform->host_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u || platform->in_system_call > 0u) {
         return lnv_platform_fail_(platform, LNV_ERR_PRECONDITION, "%s: called re-entrantly from host callback", fn);
     }
     if (platform->in_drag_modal || platform->active_drag_id != 0ull) {
