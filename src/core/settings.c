@@ -1265,20 +1265,27 @@ static LnvResult st_resolve_real_path_(const LnvAllocator *alloc, const char *pa
 }
 
 #if defined(_WIN32)
-static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, DWORD access, DWORD share, DWORD how, HANDLE *out,
-                              DWORD *out_error)
+#define ST_WIN_OPEN_TRIES_ 4u
+
+/* To read it. While another program, or another instance of this one, puts a new file in the place of the old one, Windows can say for
+ * a moment that there is none, or that nobody may open it (KI-2146). Whoever believes that saves without what is in the file. */
+static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDLE *out, DWORD *out_error)
 {
     LnvOsPath_ os;
     LnvResult r = st_path_result_(lnv_os_path_system_(alloc, path, false, &os));
+    DWORD error = 0u;
+    uint32_t i;
     *out = INVALID_HANDLE_VALUE;
-    *out_error = 0u;
-    if (r == LNV_OK) {
-        *out = CreateFileW(os.text, access, share, NULL, how, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (*out == INVALID_HANDLE_VALUE) {
-            *out_error = GetLastError();
-            r = LNV_ERR_IO;
-        }
+    for (i = 0u; i < ST_WIN_OPEN_TRIES_ && r == LNV_OK && *out == INVALID_HANDLE_VALUE; ++i) {
+        /* First only to let others run: when the program starts for the first time there is no file, and this waits for nothing. */
+        if (i > 0u) Sleep(i + 1u < ST_WIN_OPEN_TRIES_ ? 0u : 1u);
+        *out = CreateFileW(os.text, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+        error = *out == INVALID_HANDLE_VALUE ? GetLastError() : 0u;
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) break;
     }
+    if (r == LNV_OK && *out == INVALID_HANDLE_VALUE) r = LNV_ERR_IO;
+    *out_error = error;
     lnv_os_path_free_(&os);
     return r;
 }
@@ -1290,8 +1297,7 @@ static bool st_probe_future_version_file_(const LnvAllocator *alloc, const char 
     DWORD err;
     char buf[4096];
     StVerProbe_ vp;
-    if (st_win_open_(alloc, path_utf8, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &h,
-                     &err) != LNV_OK) return false;
+    if (st_win_open_(alloc, path_utf8, &h, &err) != LNV_OK) return false;
     st_vp_init_(&vp);
     while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
         DWORD rd = 0u;
@@ -1324,7 +1330,7 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
     *out_len = 0u;
     *out_alloc_len = 0u;
     *out_missing = false;
-    r = st_win_open_(alloc, path_utf8, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &h, &err);
+    r = st_win_open_(alloc, path_utf8, &h, &err);
     if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
         *out_missing = true;
         return LNV_OK;

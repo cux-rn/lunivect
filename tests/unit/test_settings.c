@@ -2181,6 +2181,56 @@ static void test_settings_corrupt_file_comes_back(void)
 }
 
 #if defined(_WIN32)
+/* While another program puts a new file in the place of the old one, Windows can say for a moment that there is none, or that nobody
+ * may open it (KI-2146). What is in the file is not lost by that. */
+static void test_settings_read_while_replaced(void)
+{
+    static const uint32_t errors[] = { ERROR_FILE_NOT_FOUND, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION };
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    FilesFolder f;
+    uint32_t i;
+    LNV_REQUIRE(files_folder_begin(&f, "replaced"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (i = 0u; i < 3u; ++i) {
+        LnvSettings *mine = NULL, *now = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        int64_t a = 0, b = 0;
+        LNV_REQUIRE(lnv_settings_create(ctx, NULL, &now) == LNV_OK && faulty_settings_create(ctx, NULL, &mine) == LNV_OK);
+        LNV_CHECK_OK(lnv_settings_set_i64(now, U, "a", 1));
+        LNV_CHECK_OK(lnv_settings_save_file(now, U, files_in(&f, "s.json")));
+        LNV_CHECK_OK(faulty_settings_set_i64(mine, U, "b", 2));
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        settings_faults.no_opens = 1;
+        settings_faults.no_open_error = errors[i];
+        LNV_CHECK_OK(faulty_settings_save_file(mine, U, files_in(&f, "s.json")));
+        LNV_CHECK_OK(lnv_settings_load_file(now, U, files_in(&f, "s.json"), &rep));
+        LNV_CHECK(lnv_settings_get_i64(now, "a", &a) == LNV_OK && lnv_settings_get_i64(now, "b", &b) == LNV_OK && a == 1 && b == 2);
+        settings_faults.no_opens = 1;
+        LNV_CHECK_OK(faulty_settings_load_file(mine, U, files_in(&f, "s.json"), &rep));
+        LNV_CHECK(!rep.file_missing);
+        lnv_settings_destroy(now);
+        faulty_settings_destroy(mine);
+        LNV_CHECK(files_remove(files_in(&f, "s.json")));
+    }
+    /* A file that is not there is found not to be there, and soon. */
+    {
+        LnvSettings *s = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        LNV_REQUIRE(faulty_settings_create(ctx, NULL, &s) == LNV_OK);
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        LNV_CHECK_OK(faulty_settings_load_file(s, U, files_in(&f, "s.json"), &rep));
+        LNV_CHECK(rep.file_missing && settings_faults.opens > 1 && settings_faults.opens <= 4);
+        settings_faults.opens = 0;
+        LNV_CHECK_OK(faulty_settings_load_file(s, U, files_in(&f, "no/s.json"), &rep));    /* no folder: nobody is saving there */
+        LNV_CHECK(rep.file_missing && settings_faults.opens == 1);
+        faulty_settings_destroy(s);
+    }
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+
 /* "n:s" is a stream of the file "n". Settings cannot be saved there, and then no empty "n" is left either. */
 static void test_settings_no_streams(void)
 {
@@ -2566,6 +2616,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},
     {"settings.corrupt_file_comes_back", test_settings_corrupt_file_comes_back},
 #if defined(_WIN32)
+    {"settings.read_while_replaced", test_settings_read_while_replaced},
     {"settings.no_streams", test_settings_no_streams},
 #else
     {"settings.modes", test_settings_modes},

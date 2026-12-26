@@ -2813,12 +2813,20 @@ static void test_race(void)
         lnv_atomic_store_u32(&go, (uint32_t)round + 1u, LNV_ORDER_RELEASE);
         do {
             char got[64];
-            const int64_t n = files_read(files_in(&f, "doc"), got, sizeof(got));
-            bool whole = n == 64;
-            for (i = 1; whole && i < 64; ++i) whole = got[i] == got[0];
+            int64_t n = files_read(files_in(&f, "doc"), got, sizeof(got));
+            bool whole;
 #if defined(_WIN32)
-            if (n < 0 && GetLastError() == ERROR_SHARING_VIOLATION) whole = true;       /* it cannot be read for a moment */
+            /* Windows can say for a moment that it cannot be opened, or is not there (KI-2146). */
+            for (i = 0; n < 0 && i < 1000; ++i) {
+                const DWORD error = GetLastError();
+                if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED && error != ERROR_FILE_NOT_FOUND) break;
+                lnv_thread_yield();
+                n = files_read(files_in(&f, "doc"), got, sizeof(got));
+            }
+            if (n != 64) printf("  %d bytes, error %u\n", (int)n, (unsigned)GetLastError());
 #endif
+            whole = n == 64;
+            for (i = 1; whole && i < 64; ++i) whole = got[i] == got[0];
             LNV_CHECK(whole);
             ++reads;
         } while (lnv_atomic_load_u32(&done, LNV_ORDER_ACQUIRE) < (uint32_t)(FO_THREADS * (round + 2)));

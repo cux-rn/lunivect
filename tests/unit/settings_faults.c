@@ -68,6 +68,16 @@ static BOOL faulty_move_(const WCHAR *from, const WCHAR *to, DWORD flags)
     return FALSE;
 }
 #  define MoveFileExW(from, to, flags) faulty_move_(from, to, flags)
+
+static HANDLE faulty_open_(const WCHAR *path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD how, DWORD flags, HANDLE like)
+{
+    ++settings_faults.opens;
+    if (settings_faults.no_opens <= 0) return CreateFileW(path, access, share, sa, how, flags, like);
+    --settings_faults.no_opens;
+    SetLastError(settings_faults.no_open_error);
+    return INVALID_HANDLE_VALUE;
+}
+#  define CreateFileW(path, access, share, sa, how, flags, like) faulty_open_(path, access, share, sa, how, flags, like)
 #else
 static int faulty_move_(const char *from, const char *to)
 {
