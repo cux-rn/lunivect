@@ -590,6 +590,164 @@ static bool mp4_read_box_hdr_(LnvMediaReader_ *r, int64_t pos, int64_t end,
 
 #define MP4_FCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
+/* The bits of an H.264 sequence header, without the bytes that keep it from looking like a start code. */
+typedef struct H264Bits_ {
+    const uint8_t *p;
+    size_t         size;
+    size_t         at;     /* in bits */
+    bool           failed; /* there are no more */
+} H264Bits_;
+
+static uint32_t h264_u_(H264Bits_ *b, uint32_t count)
+{
+    uint32_t v = 0u;
+    while (count-- > 0u) {
+        size_t i = b->at >> 3;
+        if ((b->at & 7u) == 0u && i >= 2u && i < b->size && b->p[i] == 3u && b->p[i - 1u] == 0u && b->p[i - 2u] == 0u) {
+            b->at += 8u;
+            i++;
+        }
+        if (i >= b->size) {
+            b->failed = true;
+            return 0u;
+        }
+        v = (v << 1) | ((uint32_t)(b->p[i] >> (7u - (b->at & 7u))) & 1u);
+        b->at++;
+    }
+    return v;
+}
+
+static uint32_t h264_ue_(H264Bits_ *b)
+{
+    uint32_t zeros = 0u;
+    while (zeros < 32u && !b->failed && h264_u_(b, 1u) == 0u) zeros++;
+    if (zeros == 32u || b->failed) {
+        b->failed = true;
+        return 0u;
+    }
+    return (1u << zeros) - 1u + h264_u_(b, zeros);
+}
+
+static void h264_skip_scaling_(H264Bits_ *b, uint32_t count)
+{
+    uint32_t last = 8u, i;
+    for (i = 0u; i < count && last != 0u && !b->failed; ++i) { /* once it is 0, nothing more is stored */
+        const uint32_t k = h264_ue_(b); /* the difference to the last one; k = 2n - 1 is n, and k = 2n is -n */
+        const uint32_t d = (k & 1u) != 0u ? (k >> 1) + 1u : 0u - (k >> 1);
+        last = (last + d) & 255u;
+    }
+}
+
+static void h264_skip_hrd_(H264Bits_ *b)
+{
+    uint32_t n = h264_ue_(b) + 1u;
+    (void)h264_u_(b, 8u);
+    for (; n > 0u && !b->failed; --n) {
+        (void)h264_ue_(b);
+        (void)h264_ue_(b);
+        (void)h264_u_(b, 1u);
+    }
+    (void)h264_u_(b, 20u);
+}
+
+/* ITU-T H.264, 7.3.2.1.1 and E.1.1: the larger one of max_num_ref_frames and max_dec_frame_buffering. 0: it is broken. */
+static uint32_t h264_sps_kept_(const uint8_t *sps, size_t size)
+{
+    H264Bits_ b;
+    uint32_t profile, kind, refs, i;
+    bool hrd;
+    memset(&b, 0, sizeof(b));
+    b.p = sps;
+    b.size = size;
+    (void)h264_u_(&b, 8u);
+    profile = h264_u_(&b, 8u);
+    (void)h264_u_(&b, 16u);
+    (void)h264_ue_(&b);
+    if (profile == 100u || profile == 110u || profile == 122u || profile == 244u || profile == 44u || profile == 83u ||
+        profile == 86u || profile == 118u || profile == 128u || profile == 138u || profile == 139u || profile == 134u || profile == 135u) {
+        const uint32_t chroma = h264_ue_(&b);
+        if (chroma == 3u) (void)h264_u_(&b, 1u);
+        (void)h264_ue_(&b);
+        (void)h264_ue_(&b);
+        (void)h264_u_(&b, 1u);
+        if (h264_u_(&b, 1u) != 0u) {
+            for (i = 0u; i < (chroma == 3u ? 12u : 8u); ++i) {
+                if (h264_u_(&b, 1u) != 0u) h264_skip_scaling_(&b, i < 6u ? 16u : 64u);
+            }
+        }
+    }
+    (void)h264_ue_(&b);
+    kind = h264_ue_(&b); /* how the order of the pictures is stored */
+    if (kind == 0u) (void)h264_ue_(&b);
+    if (kind == 1u) {
+        (void)h264_u_(&b, 1u);
+        (void)h264_ue_(&b);
+        (void)h264_ue_(&b);
+        for (i = h264_ue_(&b); i > 0u && !b.failed; --i) (void)h264_ue_(&b);
+    }
+    refs = h264_ue_(&b);
+    if (b.failed || refs > 16u) return 0u;
+    if (refs == 0u) refs = 1u;
+
+    /* What follows may be missing, or cut off by a careless writer: then that is all. */
+    (void)h264_u_(&b, 1u);
+    (void)h264_ue_(&b);
+    (void)h264_ue_(&b);
+    if (h264_u_(&b, 1u) == 0u) (void)h264_u_(&b, 1u);
+    (void)h264_u_(&b, 1u);
+    if (h264_u_(&b, 1u) != 0u) for (i = 0u; i < 4u; ++i) (void)h264_ue_(&b);
+    if (h264_u_(&b, 1u) == 0u) return refs;
+    if (h264_u_(&b, 1u) != 0u && h264_u_(&b, 8u) == 255u) (void)h264_u_(&b, 32u);
+    if (h264_u_(&b, 1u) != 0u) (void)h264_u_(&b, 1u);
+    if (h264_u_(&b, 1u) != 0u) {
+        (void)h264_u_(&b, 4u);
+        if (h264_u_(&b, 1u) != 0u) (void)h264_u_(&b, 24u);
+    }
+    if (h264_u_(&b, 1u) != 0u) {
+        (void)h264_ue_(&b);
+        (void)h264_ue_(&b);
+    }
+    if (h264_u_(&b, 1u) != 0u) {
+        (void)h264_u_(&b, 32u);
+        (void)h264_u_(&b, 32u);
+        (void)h264_u_(&b, 1u);
+    }
+    hrd = false;
+    for (i = 0u; i < 2u; ++i) {
+        if (h264_u_(&b, 1u) == 0u) continue;
+        h264_skip_hrd_(&b);
+        hrd = true;
+    }
+    if (hrd) (void)h264_u_(&b, 1u);
+    (void)h264_u_(&b, 1u);
+    if (h264_u_(&b, 1u) == 0u) return refs;
+    (void)h264_u_(&b, 1u);
+    for (i = 0u; i < 5u; ++i) (void)h264_ue_(&b);
+    i = h264_ue_(&b);
+    return !b.failed && i > refs && i <= 16u ? i : refs;
+}
+
+uint32_t lnv_media_h264_kept_pictures_(const uint8_t *avcc, size_t size)
+{
+    uint32_t most = 0u, n, count;
+    size_t at = 6u;
+    if (avcc == NULL || size < 6u) return 0u;
+    count = avcc[5] & 31u;
+    for (n = 0u; n < count; ++n) {
+        size_t bytes;
+        uint32_t kept;
+        if (size - at < 2u) return 0u;
+        bytes = ((size_t)avcc[at] << 8) | avcc[at + 1u];
+        at += 2u;
+        if (size - at < bytes) return 0u;
+        kept = h264_sps_kept_(avcc + at, bytes);
+        if (kept == 0u) return 0u;
+        if (kept > most) most = kept;
+        at += bytes;
+    }
+    return most;
+}
+
 static LnvResult mp4_parse_stsd_(const LnvAllocator *alloc, LnvMediaReader_ *r,
                                  int64_t start, int64_t end, Mp4TrackBuild_ *tb)
 {
@@ -1253,6 +1411,9 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                     snprintf(vi->language, sizeof(vi->language), "%s", tb.language);
                                     stbl.extradata = tb.extradata;
                                     stbl.extradata_size = tb.extradata_size;
+                                    if (tb.video_codec == LNV_MEDIA_CODEC_H264 && stbl.extradata != NULL) {
+                                        stbl.kept_pictures = lnv_media_h264_kept_pictures_(stbl.extradata, stbl.extradata_size);
+                                    }
                                     tb.extradata = NULL;
                                     tb.extradata_size = 0u;
                                     stbl.trak_at = mpos + 4;
