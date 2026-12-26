@@ -451,6 +451,24 @@ static void test_a11y_hidden_self_with_the_focus(void)
     pk_close(&f);
 }
 
+/* A client can have a node from before it was hidden: that it is taken out is told all the same. */
+static void test_a11y_hidden_and_taken_out(void)
+{
+    PkUi f;
+    LnvNode n;
+    if (!ay_open_(&f, false)) return;
+    n = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "one");
+    pk_step(&f);
+    ay_hide_(&f, n, AY_ALL);
+    pk_step(&f);
+    g_ay_log.text[0] = '\0';
+    LNV_CHECK_OK(lnv_node_detach(f.ui, n));
+    pk_step(&f);
+    LNV_CHECK(strstr(g_ay_log.text, "destroyed#1 ") != NULL);
+    lnv_node_destroy(f.ui, n);
+    pk_close(&f);
+}
+
 /* The root of the window hides what is in it, and not itself. Popups are not in it. */
 static void test_a11y_hidden_root(void)
 {
@@ -743,6 +761,7 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
     {"ui.a11y.hidden", test_a11y_hidden},
     {"ui.a11y.hidden_self_with_the_focus", test_a11y_hidden_self_with_the_focus},
+    {"ui.a11y.hidden_and_taken_out", test_a11y_hidden_and_taken_out},
     {"ui.a11y.hidden_root", test_a11y_hidden_root},
     {"ui.a11y.hidden_hit_test", test_a11y_hidden_hit_test},
     {"ui.a11y.hidden_live_region", test_a11y_hidden_live_region},

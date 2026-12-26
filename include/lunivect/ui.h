@@ -1948,6 +1948,8 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 /**
  * Schedule a one-shot LNV_UI_EVENT_TIMER delivery to `self->node` at `time_ns` on the UI clock
  * (RFC-0011 §6.2). The earliest pending timer deadline is surfaced through `lnv_ui_needs_frame`.
+ * A node has one timer of this kind: while it waits, another call can only make it earlier, and a base class may use it. For more
+ * than one, or to move or cancel it, use lnv_widget_set_timer (ui_custom.h).
  * @return None.
  * @ownership Borrows `self`; timer is automatically cancelled if `self->node` is destroyed.
  * @thread owner-thread
