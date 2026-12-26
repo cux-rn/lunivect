@@ -40,12 +40,16 @@ static const IID LNV_IID_IDropTarget_ = {
 #  define LNV_W32I_ENUM_(o, e) ((o)->EnumFormatEtc(DATADIR_GET, (e)))
 #  define LNV_W32I_NEXT_(e, f, n) ((e)->Next(1u, (f), (n)))
 #  define LNV_W32I_GET_(o, f, m) ((o)->GetData((f), (m)))
+#  define LNV_W32I_SET_(o, f, m) ((o)->SetData((f), (m), TRUE))
+#  define LNV_W32I_QUERY_(o, f) ((o)->QueryGetData(f))
 #else
 #  define LNV_W32I_ADDREF_(o) ((void)(o)->lpVtbl->AddRef(o))
 #  define LNV_W32I_RELEASE_(o) ((void)(o)->lpVtbl->Release(o))
 #  define LNV_W32I_ENUM_(o, e) ((o)->lpVtbl->EnumFormatEtc((o), DATADIR_GET, (e)))
 #  define LNV_W32I_NEXT_(e, f, n) ((e)->lpVtbl->Next((e), 1u, (f), (n)))
 #  define LNV_W32I_GET_(o, f, m) ((o)->lpVtbl->GetData((o), (f), (m)))
+#  define LNV_W32I_SET_(o, f, m) ((o)->lpVtbl->SetData((o), (f), (m), TRUE))
+#  define LNV_W32I_QUERY_(o, f) ((o)->lpVtbl->QueryGetData((o), (f)))
 #endif
 
 typedef struct LnvW32DropTarget_ LnvW32DropTarget_;
@@ -87,6 +91,8 @@ struct LnvDropIn_ {
     const LnvW32DropTarget_ *over;      /* the drag is over this one; NULL: there is none */
     bool busy;                          /* one of the functions below runs */
     LnvDragAction allowed;
+    void *session;                      /* of lnv_platform_start_drag: it is a drag of our own */
+    bool files;                         /* there are files among the types */
     uint32_t type_count;
     LnvW32DropType_ types[LNV_TRANSFER_MAX_TYPES];
     const char *names[LNV_TRANSFER_MAX_TYPES];
@@ -132,6 +138,44 @@ static void lnv_w32i_look_into_(struct LnvDropIn_ *d, IDataObject *data)
     LNV_W32I_RELEASE_(e);
 }
 
+static FORMATETC lnv_w32i_format_(UINT id)
+{
+    FORMATETC f;
+    memset(&f, 0, sizeof(f));
+    f.cfFormat = (CLIPFORMAT)id;
+    f.dwAspect = (DWORD)DVASPECT_CONTENT;
+    f.lindex = -1;
+    f.tymed = (DWORD)TYMED_HGLOBAL;
+    return f;
+}
+
+/* Whether this is the drag that lnv_platform_start_drag is busy with. The object can be another one, which OLE has put around ours, so
+ * it is asked. A program that lied would only get us to take something of our own. */
+static void *lnv_w32i_session_(const LnvPlatform *p, IDataObject *data)
+{
+    FORMATETC f = lnv_w32i_format_(lnv_w32_own_drag_());
+    if (!p->in_drag_modal || p->active_drag_payload == NULL || p->active_drag_payload->session == NULL) return NULL;
+    return LNV_W32I_QUERY_(data, &f) == S_OK ? p->active_drag_payload->session : NULL;
+}
+
+/* What has become of the content, for the program that it comes from. Not all of them listen. */
+static void lnv_w32i_say_(IDataObject *data, const WCHAR *name, DWORD effect)
+{
+    FORMATETC f = lnv_w32i_format_(RegisterClipboardFormatW(name));
+    STGMEDIUM m;
+    void *mem;
+    memset(&m, 0, sizeof(m));
+    m.tymed = (DWORD)TYMED_HGLOBAL;
+    m.hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof(effect));
+    mem = m.hGlobal != NULL ? GlobalLock(m.hGlobal) : NULL;
+    if (mem != NULL) {
+        memcpy(mem, &effect, sizeof(effect));
+        GlobalUnlock(m.hGlobal);
+        if (LNV_W32I_SET_(data, &f, &m) == S_OK) return;
+    }
+    if (m.hGlobal != NULL) GlobalFree(m.hGlobal);
+}
+
 /* ==== Telling the application ====================================================================================== */
 
 static LnvDropInput lnv_w32i_input_(const LnvPlatform *p, const LnvW32DropTarget_ *t, LnvDropPhase phase)
@@ -143,6 +187,7 @@ static LnvDropInput lnv_w32i_input_(const LnvPlatform *p, const LnvW32DropTarget
     in.allowed = d->allowed;
     in.types = d->names;
     in.type_count = d->type_count;
+    in.session = d->session;
     return in;
 }
 
@@ -223,15 +268,10 @@ static void lnv_w32i_leave_(LnvPlatform *p, const LnvW32DropTarget_ *t)
 static LnvResult lnv_w32i_fetch_(LnvPlatform *p, IDataObject *data, const LnvW32DropType_ *type, LnvW32Bytes_ *bytes,
                                  LnvTransferFiles_ *files, const char **why)
 {
-    FORMATETC f;
+    FORMATETC f = lnv_w32i_format_(type->format);
     STGMEDIUM m;
     LnvResult r = LNV_ERR_IO;
-    memset(&f, 0, sizeof(f));
     memset(&m, 0, sizeof(m));
-    f.cfFormat = (CLIPFORMAT)type->format;
-    f.dwAspect = (DWORD)DVASPECT_CONTENT;
-    f.lindex = -1;
-    f.tymed = (DWORD)TYMED_HGLOBAL;
     *why = "the program that has it gives nothing";
     if (LNV_W32I_GET_(data, &f, &m) != S_OK) return r;
     if (m.tymed == (DWORD)TYMED_HGLOBAL && m.hGlobal != NULL) {
@@ -260,7 +300,7 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
     memset(&bytes, 0, sizeof(bytes));
     memset(&files, 0, sizeof(files));
     in.type = d->names[reply.type];
-    in.result = lnv_w32i_fetch_(p, data, &d->types[reply.type], &bytes, &files, &why);
+    if (d->session == NULL) in.result = lnv_w32i_fetch_(p, data, &d->types[reply.type], &bytes, &files, &why);
     if (in.result != LNV_OK) {
         LNV_LOG_WARNF(p->ctx, "platform", "drop: '%s': %s", in.type, why);
     } else {
@@ -293,10 +333,11 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
     if (p->drop_in->over != NULL) lnv_w32i_leave_(p, p->drop_in->over);   /* the last one has not said good-bye */
     p->drop_in->over = t;
     p->drop_in->allowed = lnv_w32_actions_of_(offered);
+    p->drop_in->session = lnv_w32i_session_(p, data);
+    p->drop_in->files = false;
     lnv_w32i_look_into_(p->drop_in, data);
-    /* "Moved" tells the other program to delete them: too early, we only have their names. */
     for (i = 0u; i < p->drop_in->type_count; ++i) {
-        if (strcmp(p->drop_in->names[i], "text/uri-list") == 0) p->drop_in->allowed &= ~LNV_DRAG_ACTION_MOVE;
+        if (strcmp(p->drop_in->names[i], "text/uri-list") == 0) p->drop_in->files = true;
     }
     action = lnv_w32i_over_(p, t, keys, pt).action;
     lnv_w32i_end_(p, t);
@@ -328,11 +369,24 @@ static HRESULT lnv_w32i_do_leave_(LnvW32DropTarget_ *t)
 static HRESULT lnv_w32i_do_drop_(LnvW32DropTarget_ *t, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
 {
     LnvPlatform *p;
+    LnvDragAction action;
+    bool ours_to_move;
     if (data == NULL || effect == NULL) return E_INVALIDARG;
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
-    *effect = lnv_w32_effects_of_(lnv_w32i_drop_(p, t, data, keys, pt));
+    action = lnv_w32i_drop_(p, t, data, keys, pt);
+    /* The application only has the names of the files. "Moved" would make the other program delete them, before they are copied or although
+     * the application has moved them itself: say that it has nothing to do (an optimized move, see lnv_w32d_outcome_). */
+    ours_to_move = action == LNV_DRAG_ACTION_MOVE && p->drop_in->files && p->drop_in->session == NULL;
+    if (ours_to_move) {
+        lnv_w32i_say_(data, L"Performed DropEffect", DROPEFFECT_NONE);
+        lnv_w32i_say_(data, L"Logical Performed DropEffect", DROPEFFECT_MOVE);
+        *effect = DROPEFFECT_COPY;
+    } else if (action != LNV_DRAG_ACTION_NONE) {
+        *effect = lnv_w32_effects_of_(action);
+        lnv_w32i_say_(data, L"Performed DropEffect", *effect);
+    }
     lnv_w32i_end_(p, t);
     return S_OK;
 }

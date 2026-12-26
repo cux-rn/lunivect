@@ -1,5 +1,5 @@
 /*
- * Lunivect Platform - native Win32 OLE outgoing drag-and-drop (RFC-0026 §4.2).
+ * Lunivect Platform - native Win32 OLE outgoing drag-and-drop (RFC-0026 §4.2, RFC-0040 §6.2).
  * SPDX-License-Identifier: MIT
  *
  * Pure C17 manual COM vtables (IDataObject, IEnumFORMATETC, IDropSource) with zero __uuidof
@@ -8,6 +8,8 @@
  *   - Readers hold CRITICAL_SECTION only while locating format data and copying into an
  *     independent GlobalAlloc(GMEM_MOVEABLE) buffer; payload is never dereferenced after unlock.
  *   - Platform thread unbinds shell->payload = NULL under lock before freeing LnvDragPayload_.
+ * Content that is made on demand (payload->offer) is different: the application makes it, on the platform thread and without the
+ * lock. OLE asks there, since the object is made and given to DoDragDrop there; whoever asks on another thread gets nothing.
  */
 #include "platform_internal.h"
 
@@ -26,6 +28,7 @@
 #include <ole2.h>
 #include <shlobj.h>
 
+#include "clipboard_offer.h"
 #include "win32_formats.h"
 #include "win32_ole.h"
 
@@ -70,9 +73,11 @@ typedef struct LnvW32DragFmtEntry_ {
     FORMATETC fmt;
     LnvW32Kind_ kind;
     uint32_t source;                   /* index in mimes, or one of these */
+    HGLOBAL made;                      /* of an offer: its content, once somebody has asked for it */
 } LnvW32DragFmtEntry_;
 #define LNV_W32D_OF_TEXT_  UINT32_MAX          /* payload->text_utf8 */
 #define LNV_W32D_OF_FILES_ (UINT32_MAX - 1u)   /* payload->file_paths */
+#define LNV_W32D_OF_OFFER_ 0x10000u            /* and the index in payload->offer */
 
 typedef struct LnvW32ExtraDataItem_ {
     FORMATETC fmt;
@@ -130,6 +135,8 @@ struct LnvW32DragShell_ {
 #endif
     LONG ref_count;
     LONG cancel_requested;
+    LnvPlatform *platform;             /* only used on its thread, and as long as there is a payload */
+    DWORD thread;
     CRITICAL_SECTION cs;
     LnvDragPayload_ *payload;          /* NULL once unbound on platform thread */
     LnvW32DragFmtEntry_ *entries;      /* allocated on process heap; immutable after init */
@@ -429,10 +436,37 @@ static HGLOBAL lnv_w32d_dup_hglobal_(HGLOBAL src)
     return dst;
 }
 
+/* Somebody asks for something that the application makes. It stays until the end of the drag: programs ask several times, some of them
+ * with every movement of the mouse. */
+static HRESULT lnv_w32d_make_(LnvW32DragShell_ *s, LnvW32DragFmtEntry_ *ent, HGLOBAL *out)
+{
+    LnvPlatform *p = s->platform;
+    if (GetCurrentThreadId() != s->thread) return RPC_E_WRONG_THREAD;
+    if (s->payload == NULL || p->in_provide) return DV_E_FORMATETC;      /* it is over, or `provide` looks for messages itself */
+    if (ent->made == NULL) {
+        LnvClipOffer_ *o = s->payload->offer;
+        const uint32_t type = ent->source - LNV_W32D_OF_OFFER_;
+        const char *why = "";
+        LnvStrBuf content;
+        LnvResult r;
+        lnv_strbuf_init(&content, p->allocator);
+        r = lnv_clip_offer_provide_(p, o, type, &content);
+        if (r == LNV_OK) {
+            r = lnv_w32_encode_(s->payload->conv, ent->kind, (const uint8_t *)content.data, content.len, &ent->made, &why);
+            if (r != LNV_OK) LNV_LOG_WARNF(p->ctx, "platform", "drag: '%s': %s", o->canon[type], why);
+        }
+        lnv_strbuf_destroy(&content);
+        if (r != LNV_OK) return r == LNV_ERR_OUT_OF_MEMORY ? E_OUTOFMEMORY : E_FAIL;
+    }
+    *out = lnv_w32d_dup_hglobal_(ent->made);
+    return *out != NULL ? S_OK : E_OUTOFMEMORY;
+}
+
 static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, STGMEDIUM *med)
 {
     int idx;
     HGLOBAL hg = NULL;
+    HRESULT hr = DV_E_FORMATETC;
     if (fmt == NULL || med == NULL) return E_INVALIDARG;
     memset(med, 0, sizeof(*med));
     idx = lnv_w32d_find_entry_(s, fmt);
@@ -464,12 +498,16 @@ static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, ST
         return ehr;
     }
 
-    /* RFC-0026 §4.2 #2: copy exclusively inside lock into an independent OS HGLOBAL buffer. */
-    EnterCriticalSection(&s->cs);
-    if (s->payload != NULL) hg = lnv_w32d_content_(s->payload, &s->entries[idx]);
-    LeaveCriticalSection(&s->cs);
+    if (s->entries[idx].source >= LNV_W32D_OF_OFFER_ && s->entries[idx].source < LNV_W32D_OF_FILES_) {
+        hr = lnv_w32d_make_(s, &s->entries[idx], &hg);
+    } else {
+        /* RFC-0026 §4.2 #2: copy exclusively inside lock into an independent OS HGLOBAL buffer. */
+        EnterCriticalSection(&s->cs);
+        if (s->payload != NULL) hg = lnv_w32d_content_(s->payload, &s->entries[idx]);
+        LeaveCriticalSection(&s->cs);
+    }
 
-    if (hg == NULL) return DV_E_FORMATETC;
+    if (hg == NULL) return hr;
     med->tymed = TYMED_HGLOBAL;
     med->hGlobal = hg;
     med->pUnkForRelease = NULL;
@@ -562,8 +600,36 @@ static HRESULT lnv_w32d_do_querygetdata_impl_(LnvW32DragShell_ *s, FORMATETC *fm
     }
     EnterCriticalSection(&s->cs);
     alive = (lnv_w32d_find_extra_locked_(s, fmt) >= 0);
+    /* So that our own windows know it again (drop_in_win32.c); it is not in the list for others. */
+    if (!alive && fmt != NULL && s->payload != NULL && s->payload->session != NULL) alive = fmt->cfFormat == lnv_w32_own_drag_();
     LeaveCriticalSection(&s->cs);
     return alive ? S_OK : DV_E_FORMATETC;
+}
+
+/* What the target has said with IDataObject::SetData; false: nothing. */
+static bool lnv_w32d_told_(LnvW32DragShell_ *s, const WCHAR *name, DWORD *out)
+{
+    FORMATETC f;
+    int idx;
+    bool told = false;
+    memset(&f, 0, sizeof(f));
+    f.cfFormat = (CLIPFORMAT)RegisterClipboardFormatW(name);
+    f.dwAspect = DVASPECT_CONTENT;
+    f.lindex = -1;
+    f.tymed = TYMED_HGLOBAL;
+    EnterCriticalSection(&s->cs);
+    idx = lnv_w32d_find_extra_locked_(s, &f);
+    if (idx >= 0) {
+        HGLOBAL mem = s->extra_items[idx].med.hGlobal;
+        const void *at = GlobalSize(mem) >= sizeof(*out) ? GlobalLock(mem) : NULL;
+        if (at != NULL) {
+            memcpy(out, at, sizeof(*out));
+            GlobalUnlock(mem);
+            told = true;
+        }
+    }
+    LeaveCriticalSection(&s->cs);
+    return told;
 }
 
 static HRESULT lnv_w32d_do_enumfmt_impl_(LnvW32DragShell_ *s, DWORD dir, IEnumFORMATETC **ppenum)
@@ -809,6 +875,21 @@ static void lnv_w32d_add_entry_(LnvW32DragShell_ *s, UINT id, LnvW32Kind_ kind, 
     e->source = source;
 }
 
+/* The types that the application makes; they come last, so what is there already is taken first. */
+static LnvResult lnv_w32d_add_offer_(LnvPlatform *p, LnvW32DragShell_ *s, const LnvClipOffer_ *o)
+{
+    uint32_t i, k;
+    for (i = 0u; i < o->offer.type_count; ++i) {
+        LnvW32Format_ fmts[LNV_W32_FORMATS_PER_TYPE_];
+        const uint32_t n = lnv_w32_formats_of_(o->canon[i], fmts);
+        if (n == 0u) {
+            return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_start_drag: Windows has no room for the name '%s'", o->canon[i]);
+        }
+        for (k = 0u; k < n; ++k) lnv_w32d_add_entry_(s, fmts[k].id, fmts[k].kind, LNV_W32D_OF_OFFER_ + i);
+    }
+    return LNV_OK;
+}
+
 static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ *pl, LnvResult *out_err)
 {
     LnvW32DragShell_ *s;
@@ -816,9 +897,10 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ 
     size_t mime_slots = 0u;
     size_t entries_bytes = 0u;
     uint32_t i, k, n;
+    const uint32_t offered = pl->offer != NULL ? pl->offer->offer.type_count : 0u;     /* at most 64 */
 
     if (out_err != NULL) *out_err = LNV_ERR_OUT_OF_MEMORY;
-    if (lnv_mul_overflow_size((size_t)pl->mime_count, LNV_W32_FORMATS_PER_TYPE_, &mime_slots) ||
+    if (lnv_mul_overflow_size((size_t)pl->mime_count + offered, LNV_W32_FORMATS_PER_TYPE_, &mime_slots) ||
         lnv_add_overflow_size(max_entries, mime_slots, &max_entries) ||
         lnv_mul_overflow_size(max_entries, sizeof(LnvW32DragFmtEntry_), &entries_bytes)) {
         return NULL;
@@ -835,6 +917,8 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ 
     s->drop_src.lpVtbl = &g_lnv_w32d_ds_vtbl_;
 #endif
     s->ref_count = 1;
+    s->platform = p;
+    s->thread = GetCurrentThreadId();
     InitializeCriticalSection(&s->cs);
     s->payload = pl;
     s->entries = (LnvW32DragFmtEntry_ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, entries_bytes);
@@ -872,15 +956,28 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ 
             lnv_w32d_add_entry_(s, fmts[k].id, kind, i);
         }
     }
+    if (pl->offer != NULL) {
+        const LnvResult r = lnv_w32d_add_offer_(p, s, pl->offer);
+        if (r != LNV_OK) {
+            if (out_err != NULL) *out_err = r;
+            lnv_w32d_shell_release_(s);
+            return NULL;
+        }
+    }
     return s;
 }
 
 static void lnv_w32d_shell_unbind_(LnvW32DragShell_ *s)
 {
+    ULONG i;
     if (s == NULL) return;
     EnterCriticalSection(&s->cs);
     s->payload = NULL;
     LeaveCriticalSection(&s->cs);
+    for (i = 0u; i < s->entry_count; ++i) {                 /* somebody can keep the object for longer than the drag */
+        if (s->entries[i].made != NULL) GlobalFree(s->entries[i].made);
+        s->entries[i].made = NULL;
+    }
 }
 
 static LnvDragAction lnv_w32d_effect_to_action_(DWORD eff)
@@ -889,6 +986,29 @@ static LnvDragAction lnv_w32d_effect_to_action_(DWORD eff)
     if ((eff & DROPEFFECT_LINK) != 0u) return LNV_DRAG_ACTION_LINK;
     if ((eff & DROPEFFECT_COPY) != 0u) return LNV_DRAG_ACTION_COPY;
     return LNV_DRAG_ACTION_NONE;
+}
+
+/* What has become of the content, after the button was released over somebody. A target can move files itself, as Explorer does; then
+ * the source must not delete anything. Only if both what DoDragDrop returns and what the target has told the object are "moved", it has
+ * to: https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#handling-optimized-move-operations */
+static LnvDragAction lnv_w32d_outcome_(LnvW32DragShell_ *s, LnvDragAction allowed, DWORD effect, bool *out_remove)
+{
+    DWORD performed = DROPEFFECT_NONE, logical = DROPEFFECT_NONE;
+    LnvDragAction action = lnv_w32d_effect_to_action_(effect);
+    bool moved;
+    (void)lnv_w32d_told_(s, L"Performed DropEffect", &performed);
+    (void)lnv_w32d_told_(s, L"Logical Performed DropEffect", &logical);          /* what the user sees */
+    moved = action == LNV_DRAG_ACTION_MOVE || lnv_w32d_effect_to_action_(performed) == LNV_DRAG_ACTION_MOVE ||
+            lnv_w32d_effect_to_action_(logical) == LNV_DRAG_ACTION_MOVE;
+    if (moved && (allowed & LNV_DRAG_ACTION_MOVE) == 0u) {
+        *out_remove = false;
+        return LNV_DRAG_ACTION_COPY;                       /* a mistake of that program */
+    }
+    *out_remove = effect == DROPEFFECT_MOVE && performed == DROPEFFECT_MOVE;
+    if (moved) return LNV_DRAG_ACTION_MOVE;
+    if (action == LNV_DRAG_ACTION_NONE) action = lnv_w32d_effect_to_action_(logical);
+    if (action == LNV_DRAG_ACTION_NONE) action = lnv_w32d_effect_to_action_(performed);
+    return action;
 }
 
 static HWND lnv_w32d_src_hwnd_(const LnvPlatformWindow *src)
@@ -1020,6 +1140,16 @@ static uint32_t lnv_w32d_post_released_buttons_(HWND hwnd, uint32_t init_mask, u
     return posted;
 }
 
+/* The buttons that were pressed as far as the application knows. If one is up by now, DoDragDrop takes away the message that says so. */
+static uint32_t lnv_w32d_known_buttons_(const LnvPlatformWindow *src)
+{
+    uint32_t mask = 0u;
+    if ((src->pointer_buttons_down & LNV_BUTTON_MASK(LNV_BUTTON_LEFT)) != 0u) mask |= MK_LBUTTON;
+    if ((src->pointer_buttons_down & LNV_BUTTON_MASK(LNV_BUTTON_RIGHT)) != 0u) mask |= MK_RBUTTON;
+    if ((src->pointer_buttons_down & LNV_BUTTON_MASK(LNV_BUTTON_MIDDLE)) != 0u) mask |= MK_MBUTTON;
+    return mask;
+}
+
 LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
                                 LnvDragPayload_ *payload, bool *out_is_sync)
 {
@@ -1036,9 +1166,11 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     HRESULT hr;
     LnvDragAction accepted_action = LNV_DRAG_ACTION_NONE;
     LnvResult complete_rc = LNV_OK;
-    bool accepted = false;
+    bool accepted = false, remove_source = false;
 
     if (out_is_sync != NULL) *out_is_sync = true;
+    /* DoDragDrop follows the mouse: with a finger or a pen it would let go at once. Not for the log: App asks each time. */
+    if ((payload->offer != NULL || payload->session != NULL) && src->last_pointer_type != LNV_POINTER_MOUSE) return LNV_ERR_UNSUPPORTED;
 
     apt_hr = CoGetApartmentType(&apt_type, &apt_qual);
     if (apt_hr == CO_E_NOTINITIALIZED) {
@@ -1071,15 +1203,22 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
         (void)lnv_w32d_attach_preview_(shell, payload, scale);
     }
     src_hwnd = lnv_w32d_src_hwnd_(src);
-    init_buttons = lnv_w32d_query_logical_buttons_();
+    init_buttons = lnv_w32d_query_logical_buttons_() | lnv_w32d_known_buttons_(src);
     allowed_eff = lnv_w32_effects_of_(payload->allowed_actions);
 
     lnv_platform_drag_emit_cancel_(p, src);
     p->in_drag_modal = true;
     p->win32_drag_shell = shell;
-    hr = DoDragDrop(&shell->data_obj, &shell->drop_src, allowed_eff, &out_eff);
+    if (p->win32_do_drag_for_test != NULL) {
+        uint32_t eff = 0u;
+        hr = (HRESULT)p->win32_do_drag_for_test(&shell->data_obj, &shell->drop_src, (uint32_t)allowed_eff, &eff);
+        out_eff = (DWORD)eff;
+    } else {
+        hr = DoDragDrop(&shell->data_obj, &shell->drop_src, allowed_eff, &out_eff);
+    }
     p->win32_drag_shell = NULL;
     p->in_drag_modal = false;
+    if (hr == DRAGDROP_S_DROP) accepted_action = lnv_w32d_outcome_(shell, payload->allowed_actions, out_eff, &remove_source);
 
     /* Unbind payload under lock BEFORE freeing on platform thread (RFC-0026 §4.2 #2). */
     lnv_w32d_shell_unbind_(shell);
@@ -1090,18 +1229,9 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     now_buttons = lnv_w32d_query_logical_buttons_();
     (void)lnv_w32d_post_released_buttons_(src_hwnd, init_buttons, now_buttons);
 
-    if (hr == DRAGDROP_S_DROP) {
-        accepted_action = lnv_w32d_effect_to_action_(out_eff);
-        accepted = (accepted_action != LNV_DRAG_ACTION_NONE);
-        complete_rc = LNV_OK;
-    } else if (hr == DRAGDROP_S_CANCEL) {
-        accepted_action = LNV_DRAG_ACTION_NONE;
-        accepted = false;
-        complete_rc = LNV_OK;
-    } else {
-        complete_rc = LNV_ERR_IO;
-    }
-    lnv_platform_drag_finish_(p, drag_id, accepted_action, complete_rc, accepted);
+    accepted = accepted_action != LNV_DRAG_ACTION_NONE;
+    if (hr != DRAGDROP_S_DROP && hr != DRAGDROP_S_CANCEL) complete_rc = LNV_ERR_IO;
+    lnv_platform_drag_end_(p, drag_id, accepted_action, complete_rc, accepted, remove_source);
     return LNV_OK;
 }
 

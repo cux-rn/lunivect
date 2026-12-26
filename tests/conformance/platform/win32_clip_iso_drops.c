@@ -45,13 +45,16 @@ typedef struct IsoItem {
 #define ISO_LIE_DEVICE    6u             /* it lists it for a device, which the caller has to free */
 #define ISO_LIE_BIG       7u             /* 64 MiB and one more byte */
 
+#define ISO_SILENT 9999u
+
 typedef struct IsoData {
     IDataObject iface;                   /* first */
     LONG refs;
     const IsoItem *items;
     uint32_t count;
-    bool endless, no_list;
+    bool endless, no_list, deaf;         /* deaf: it does not want to know what has become of its content */
     uint32_t gets;
+    DWORD performed, logical;            /* what the target has said; ISO_SILENT: nothing */
     IDropTarget *second;                 /* somebody drags something else while we fetch */
     LnvPlatformWindow *closes;           /* the application closes this one while we fetch */
     LnvPlatform *p;
@@ -243,11 +246,19 @@ static HRESULT STDMETHODCALLTYPE iso_do_canonical_(IDataObject *self, FORMATETC 
 }
 static HRESULT STDMETHODCALLTYPE iso_do_set_(IDataObject *self, FORMATETC *f, STGMEDIUM *m, BOOL release)
 {
-    LNV_UNUSED(self);
-    LNV_UNUSED(f);
-    LNV_UNUSED(m);
-    LNV_UNUSED(release);
-    return E_NOTIMPL;
+    IsoData *d = (IsoData *)self;
+    const DWORD *value;
+    if (d->deaf) return E_NOTIMPL;
+    if (!release || f->tymed != (DWORD)TYMED_HGLOBAL || f->dwAspect != (DWORD)DVASPECT_CONTENT || f->lindex != -1 ||
+        m->tymed != (DWORD)TYMED_HGLOBAL || GlobalSize(m->hGlobal) < sizeof(DWORD)) {
+        return E_INVALIDARG;
+    }
+    value = (const DWORD *)GlobalLock(m->hGlobal);
+    if (f->cfFormat == (CLIPFORMAT)RegisterClipboardFormatW(L"Performed DropEffect")) d->performed = *value;
+    if (f->cfFormat == (CLIPFORMAT)RegisterClipboardFormatW(L"Logical Performed DropEffect")) d->logical = *value;
+    GlobalUnlock(m->hGlobal);
+    ReleaseStgMedium(m);
+    return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE iso_do_enum_(IDataObject *self, DWORD dir, IEnumFORMATETC **out)
 {
@@ -298,6 +309,7 @@ static IsoData iso_data_(const IsoItem *items, uint32_t count)
     d.refs = 1;
     d.items = items;
     d.count = count;
+    d.performed = d.logical = ISO_SILENT;
     return d;
 }
 
@@ -435,18 +447,22 @@ static int iso_drops_basic_(IsoDrops *o)
 
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_MOVE);
     ISO_CHECK(iso_logged_(o, "text/plain | text/plain:0:a\xC3\xA9") && o->overs == 4u && o->drops == 1u && o->leaves == 1u && d.gets == 1u);
+    ISO_CHECK(d.performed == DROPEFFECT_MOVE && d.logical == ISO_SILENT);        /* a text we have: the other program deletes its own */
     effect = DROPEFFECT_COPY;                                   /* it is over */
     ISO_CHECK(IDropTarget_Drop(o->t[0], &d.iface, 0u, pt, &effect) == S_OK && effect == DROPEFFECT_NONE && o->drops == 1u && d.gets == 1u);
 
     /* Answers that are none. */
+    d.performed = ISO_SILENT;
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE && iso_logged_(o, "text/plain leave;") && d.gets == 1u);
     o->answer = LNV_DRAG_ACTION_COPY;
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE && o->drops == 2u && d.gets == 2u);   /* what was done says "moved" */
+    ISO_CHECK(d.performed == ISO_SILENT);
     o->answer = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY | DROPEFFECT_MOVE) == DROPEFFECT_NONE && o->drops == 2u);
     o->answer = LNV_DRAG_ACTION_LINK;
     o->done = LNV_DRAG_ACTION_LINK;
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_LINK) == DROPEFFECT_LINK && o->last.allowed == LNV_DRAG_ACTION_LINK);
+    ISO_CHECK(d.performed == DROPEFFECT_LINK);
     o->want = "";
     o->want_index = 1u;                                         /* there is one */
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_LINK) == DROPEFFECT_NONE && o->drops == 3u);
@@ -526,7 +542,7 @@ static int iso_drops_formats_(IsoDrops *o)
     o->want = "text/plain";
     ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY);
     ISO_CHECK(iso_logged_(o, "text/plain text/html image/png text/uri-list application/x-iso | text/plain:0:x\r\ny"));
-    ISO_CHECK(o->last.allowed == (LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_LINK));   /* files cannot be moved */
+    ISO_CHECK(o->last.allowed == (LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK) && d.performed == DROPEFFECT_COPY);
     o->want = "text/html";
     ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && strstr(o->log, "| text/html:0:<b>h</b>") != NULL);
     o->want = "image/png";
@@ -537,8 +553,22 @@ static int iso_drops_formats_(IsoDrops *o)
     o->want = "text/uri-list";
     ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY);
     ISO_CHECK(strstr(o->log, "| text/uri-list:0:file:///C:/a%20b\r\nfile://pc/share/c\r\n [C:\\a b] [\\\\pc\\share\\c] -1") != NULL);
+    /* Moved: the application does it, and the other program must not delete them. */
     o->answer = o->done = LNV_DRAG_ACTION_MOVE;
-    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_NONE);
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && d.performed == DROPEFFECT_NONE && d.logical == DROPEFFECT_MOVE);
+    ISO_CHECK(strstr(o->log, " [C:\\a b]") != NULL);
+    d.performed = d.logical = ISO_SILENT;
+    d.deaf = true;
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && d.performed == ISO_SILENT);
+    d.deaf = false;
+    o->want = "text/plain";                                     /* neither if it takes only the text: that can be a name */
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && d.performed == DROPEFFECT_NONE && d.logical == DROPEFFECT_MOVE);
+    o->want = "text/uri-list";
+    ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE);
+    d.performed = d.logical = ISO_SILENT;
+    o->answer = LNV_DRAG_ACTION_MOVE;
+    o->done = LNV_DRAG_ACTION_NONE;                             /* it has not been able to */
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_NONE && d.performed == ISO_SILENT && d.logical == ISO_SILENT);
     o->answer = o->done = LNV_DRAG_ACTION_COPY;
     /* The same if they are listed the other way round. */
     for (i = 0u; i < 11u; ++i) reversed[i] = items[10u - i];

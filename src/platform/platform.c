@@ -239,7 +239,7 @@ LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn)
 {
     LnvResult r = lnv_platform_enter_(p, fn);
     if (r == LNV_OK && p->in_provide) {
-        r = lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "%s: called while content for the clipboard is being made", fn);
+        r = lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "%s: called while content is being made", fn);
     }
     return r;
 }

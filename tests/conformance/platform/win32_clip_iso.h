@@ -35,5 +35,7 @@ bool iso_run_formats_(const char *mode, int *out_rc);
 bool iso_run_offers_(int argc, char **argv, int *out_rc);
 /* win32_clip_iso_drops.c. */
 bool iso_run_drops_(const char *mode, int *out_rc);
+/* win32_clip_iso_out.c. */
+bool iso_run_out_(const char *mode, int *out_rc);
 
 #endif /* LUNIVECT_TESTS_WIN32_CLIP_ISO_H */

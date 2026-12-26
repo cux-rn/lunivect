@@ -1117,8 +1117,8 @@ LNV_API LnvResult lnv_platform_clipboard_get_image_rgba8(LnvPlatform *platform,
 #define LNV_DRAG_MAX_PREVIEW_DIM 256u
 
 /**
- * Outgoing OS drag-and-drop descriptor (RFC-0026 §4.3).
- * All pointers and payloads are deep-copied before `lnv_platform_start_drag` returns.
+ * Outgoing OS drag-and-drop descriptor (RFC-0026 §4.3, RFC-0040 §6.2).
+ * Everything but `offer->user` and `session` is deep-copied before `lnv_platform_start_drag` returns.
  * @stability experimental
  */
 struct LnvDragDesc {
@@ -1132,6 +1132,10 @@ struct LnvDragDesc {
     const LnvPlatformIcon *preview_icon;  /* default NULL; optional drag preview (<= 256x256) */
     int32_t preview_hotspot_x_dip;        /* default 0 */
     int32_t preview_hotspot_y_dip;        /* default 0 */
+    /* So far only on Windows, elsewhere a drag with one of these is LNV_ERR_NOT_IMPLEMENTED. */
+    const LnvDataOffer *offer;            /* default NULL; more types, whose content is made when a program asks for it */
+    void *session;                        /* default NULL; comes back in LnvDropInput.session when the drag is over a window
+                                           * of this platform */
 };
 
 /**
@@ -1151,18 +1155,35 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
     d.preview_icon = NULL;
     d.preview_hotspot_x_dip = 0;
     d.preview_hotspot_y_dip = 0;
+    d.offer = NULL;
+    d.session = NULL;
     return d;
 }
 
 /**
- * Start an external OS drag-and-drop session with eager-copied payloads (RFC-0026 §4.2-4.3).
+ * Start an external OS drag-and-drop session (RFC-0026 §4.2-4.3, RFC-0040 §6.2).
  * On Windows runs a synchronous OLE DoDragDrop modal loop (requires COM STA; MTA returns
  * LNV_ERR_PRECONDITION). Completes with a platform-level LNV_EVENT_DRAG_OUT_COMPLETE (window_id == 0).
+ *
+ * On Windows it returns when the drag has ended; the LnvDropFn of this platform and `offer->provide` run inside it. So do not call it
+ * in an event handler of an LnvUi: its controls cannot take the drag then, because the UI is busy, and the cursor says so. Call it
+ * when the handler has returned, or use lnv_ui_start_drag, which does that by itself.
+ *
+ * `offer`: the content of a type is made when a program asks for the first time, which can be before the button is released, and is
+ * kept until the drag is over. While `offer->provide` runs, the functions of the clipboard and this one return
+ * LNV_ERR_PRECONDITION. If it fails, or makes more than LNV_TRANSFER_MAX_BYTES, that program gets nothing. What the other fields have
+ * for a type comes first. `offer->release` runs when nobody can ask any more, before LNV_EVENT_DRAG_OUT_COMPLETE.
+ *
+ * LnvDragOutEventData.remove_source is true on Windows only if the other program has said in both ways which Windows has for that that
+ * the source is to delete the original; one that has moved it by itself, as Explorer does with files, reports only
+ * LNV_DRAG_ACTION_MOVE.
  * @thread platform-thread
- * @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return).
- *            Writes optional non-zero `*out_drag_id` (0 on error when non-NULL).
+ * @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return). Takes over `desc->offer` on
+ *            LNV_OK, else leaves it to the caller. Borrows `desc->session` until LNV_EVENT_DRAG_OUT_COMPLETE.
+ *            Writes optional non-zero `*out_drag_id` (0 on error when non-NULL), before the drag begins.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_NOT_IMPLEMENTED (`offer` or `session` on another system than Windows, or with the host backend),
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
@@ -1189,8 +1210,9 @@ LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_
  * asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
  * LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE.
  *
- * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. For files
- * LNV_DRAG_ACTION_MOVE is never allowed: that program would delete them before you have copied them.
+ * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. If you answer
+ * LNV_DRAG_ACTION_MOVE for files of another program, you move them yourself, now or later: that program is told not to delete them.
+ * A drag that this platform has started with LnvDragDesc.session comes with that session and without content.
  * @thread platform-thread
  * @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows, and with the host backend: nothing is written to the log, the
  *         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,

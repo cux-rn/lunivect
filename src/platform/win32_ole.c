@@ -30,6 +30,11 @@ bool lnv_w32_iid_is_(REFIID a, const IID *b)
 #endif
 }
 
+UINT lnv_w32_own_drag_(void)
+{
+    return RegisterClipboardFormatW(L"Lunivect.DragSession.v1");   /* the same number each time */
+}
+
 DWORD lnv_w32_effects_of_(LnvDragAction actions)
 {
     DWORD e = DROPEFFECT_NONE;

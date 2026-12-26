@@ -32,6 +32,9 @@ typedef struct LnvDragPayload_ {
     int32_t preview_hotspot_x_dip;
     int32_t preview_hotspot_y_dip;
     const struct LnvClipConv_ *conv;   /* Windows: how HTML and files are written (clip_formats.h) */
+    struct LnvClipOffer_ *offer;       /* clipboard_offer.h; NULL: everything is in the fields above */
+    void (*end_offer)(LnvPlatform *p, struct LnvClipOffer_ *o);   /* so that only programs with offers contain what is behind it */
+    void *session;
 } LnvDragPayload_;
 
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
@@ -380,6 +383,8 @@ struct LnvPlatform {
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
     uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
     void *win32_drag_shell;            /* active Win32 OLE drag shell during DoDragDrop */
+    /* Instead of DoDragDrop, which the tests cannot call: it follows the real mouse. The arguments are its own. */
+    int32_t (*win32_do_drag_for_test)(void *data, void *source, uint32_t allowed, uint32_t *out_effect);
 #endif
 };
 
@@ -443,8 +448,11 @@ LnvResult lnv_media_controls_emit_event_for_test_(LnvMediaControls *mc,
 void lnv_platform_app_menu_free_(LnvPlatform *p);
 bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
-void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
+void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);   /* without `offer`: lnv_platform_drag_end_ */
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
+void lnv_platform_drag_end_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action, LnvResult result, bool accepted,
+                            bool remove_source);
+/* The same where "moved" always means that the source deletes the original. */
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
 void lnv_platform_drag_on_window_destroy_(LnvPlatform *p, uint32_t window_id);
