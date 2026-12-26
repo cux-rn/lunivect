@@ -4,6 +4,8 @@
 > 输入：`ROADMAP.md` 与 `DECISIONS.md`（2026-12-14 负责人两条决定：① 1.0 范围扩大至 Phase 5–7 经 Phase R 统一发布、取消 3 MB 体积目标；② 法律终审完成、版权人改 `cux-rn`、商标检索完成保留 "Lunivect"、安全审查改用免费工具组合）、`docs/tasks/phase4s-taskbook.md`、`docs/rendering/03-renderer3d-scene3d.md`、`docs/rendering/04-backend-fit-d3d12-gles3.md`（`T4S-GPU-01`，PR #216 及 B-01–B-10 定案）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md`、`docs/architecture/00-requirements-review.md`（R-12、R-13、R-15、R-22）、`docs/architecture/04-modules.md`、`docs/architecture/10-platform.md`、`docs/architecture/11-cross-platform.md`、`docs/architecture/14-dependencies.md`、`docs/performance/01-budget.md`、`docs/release/1.0-checklist.md`。
 > 使用方式与 Phase 1–4S 任务书相同：审定后同步状态至 `TASKS.md`，按编号领取，开始前改为 `in progress (<名字>, 日期)`；完成后附 PR、验收结果与独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`。**所有前置 RFC/ADR 在状态转为 `Accepted` 之前不得写破坏性或公共 API 代码；本任务书不提前预设任何未审定的公共 API 签名或枚举值。**
 
+> **范围后来又改了**（任务表 `TASKS.md` 为准）：`docs/decisions/2026-12-23-base-only-scope.md`、`docs/decisions/2026-12-25-optional-modules-after-1.0.md`、`docs/decisions/2026-12-26-software-features-out-of-1.0.md`。`T5-EXT-01`、`T5-EXT-02`、`T5-VAL-01`、`T5-SEC-02` 等不进 1.0，下文里它们作为依赖和门禁的地方不再算数。
+
 ---
 
 ## 0. 方向与取舍
