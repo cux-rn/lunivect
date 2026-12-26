@@ -1117,7 +1117,6 @@ static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
     return raw_ns - im->time_shift;
 }
 
-/* The old one is dead, or not needed any more. It lets go of all it has at once, also when it has lost a request: some ms. */
 static VOID CALLBACK mfv_places_timer_(PTP_CALLBACK_INSTANCE instance, PVOID user, PTP_TIMER timer)
 {
     (void)instance;
@@ -1152,6 +1151,7 @@ static void win_mf_release_reader_(IMFSourceReader *reader, MfvPlaces_ *held)
     }
 }
 
+/* The old one is dead, or not needed any more. It lets go of all it has at once, also when it has lost a request: some ms. */
 static void win_mf_close_reader_(WinMfVidImpl_ *im)
 {
     bool left = false; /* there are pictures in places of the decoder */
