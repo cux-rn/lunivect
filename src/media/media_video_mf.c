@@ -1140,6 +1140,7 @@ typedef struct WinMfVidImpl_ {
     ID3D11Device         *d3d;         /* that of `dxgi_mgr`, which holds it */
     MfvPlaces_           *places;      /* only with `d3d` */
     uint32_t              in_place;    /* so many pictures may stay in places of the decoder */
+    bool                  counted;     /* the number of its places is known */
     uint32_t              roomed;      /* so many have left theirs because the reader took long; 0: none for this request */
     int64_t               roomed_ns;
     bool                  device_lost; /* a new reader on that device would only say that it takes no such pictures */
@@ -1389,11 +1390,12 @@ static int64_t win_mf_patience_(const WinMfVidImpl_ *im)
 
 /* The pictures that may stay in places of the decoder: it needs those that it keeps itself, one for the next picture, and one
  * for that which waits to be taken. For all H.264 films that were measured, one more was too many when the reader was released. */
-static uint32_t win_mf_may_stay_(const WinMfVidImpl_ *im, ID3D11Texture2D *tex)
+static uint32_t win_mf_may_stay_(WinMfVidImpl_ *im, ID3D11Texture2D *tex)
 {
     const uint32_t places = im->rt.p_places(tex);
     const uint32_t needs = (im->table->kept_pictures != 0u ? im->table->kept_pictures : 16u) + 2u; /* no codec keeps more */
     uint32_t stay = im->in_place;
+    im->counted = places > 1u;
     if (places > 1u && places < needs + stay) stay = places > needs ? places - needs : 0u;
     return stay;
 }
@@ -1518,6 +1520,9 @@ static LnvResult win_mf_ready_(LnvMediaVideoDecoder *dec)
         if (at->has_last) {
             raw_ns = win_mf_key_before_(im, at->last_ns + LNV_MFV_ROUNDING_NS) + im->time_shift + LNV_MFV_ROUNDING_NS;
         }
+        /* After a jump the reader decodes ahead at once. If it runs out of places then, it waits with a lock that each call to it
+         * needs: this thread would wait in one, and nobody would make room. */
+        if (im->places != NULL && !im->counted) (void)mfv_places_clear_(im->places, im->d3d, 0u);
         r = win_mf_jump_(dec, raw_ns > 0 ? raw_ns : 0);
         if (r == LNV_OK) {
             im->placed = true;

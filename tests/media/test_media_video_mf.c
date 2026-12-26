@@ -2180,6 +2180,7 @@ static void test_media_mf_pictures_queue(void)
             LnvMediaVideoDecoder *dec;
             fk_begin_losing_(FK_MS(400));
             g_fk_.room_ns = FK_MS(60000); /* on a busy computer all pictures would leave now and then */
+            g_fk_.places = 24u; /* or they leave with each jump: the software device does not say how many there are */
             dec = k == 0u ? fk_decoder_(&m) : fk_gpu_decoder_(&m, gpu);
             LNV_REQUIRE(dec != NULL);
             for (n = 0u; n < 60u; ++n) {
@@ -2461,6 +2462,47 @@ static void test_media_mf_pictures_stolen_places(void)
         fk_end_();
         if (lnv_test_current_failed() != failed) printf("  with %u places taken\n", steals);
         if (slow >= 10u && tries++ < 2u) steals--; /* or the computer is busy: once more */
+    }
+    for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
+    back_close_(&b);
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
+/* After a jump the reader decodes ahead at once. If it runs out of places then, it waits with a lock that every call to it needs,
+ * and nothing would make room any more. So when it is not known how many there are, a jump leaves no picture in one. */
+static void test_media_mf_pictures_jump_makes_room(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static const uint32_t places[] = {1u, 24u}, copies[] = {5u, 0u};
+    static Film_ m;
+    static LnvMediaVideoFrame *want[FK_PICTURES];
+    LnvGpuDevice *gpu;
+    Back_ b;
+    uint32_t i, n;
+    LNV_REQUIRE(film_open_(&m) && film_software_(&m, want));
+    gpu = fk_gpu_(m.ctx);
+    LNV_REQUIRE(gpu != NULL && back_open_(&b, gpu, want[0]));
+    for (i = 0u; i < 2u; ++i) {
+        LnvMediaVideoFrame *f[6];
+        LnvMediaVideoDecoder *dec;
+        fk_begin_(FK_MS(2000));
+        g_fk_.places = places[i];
+        g_fk_.room_ns = FK_MS(60000);
+        dec = fk_gpu_decoder_(&m, gpu);
+        LNV_REQUIRE(dec != NULL);
+        for (n = 0u; n < 5u; ++n) LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f[n]));
+        LNV_CHECK_EQ_U64(fk_get_(&g_fk_.textures), 0u);
+        LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[10], LNV_MEDIA_SEEK_FAST, NULL));
+        LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f[5]));
+        LNV_CHECK_EQ_U64(fk_get_(&g_fk_.textures), copies[i]);
+        for (n = 0u; n < 6u; ++n) LNV_CHECK(back_same_(&b, f[n], want[n < 5u ? n : 10u]));
+        lnv_media_video_decoder_destroy(dec);
+        for (n = 0u; n < 6u; ++n) lnv_media_video_frame_release(f[n]);
+        fk_end_();
     }
     for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
     back_close_(&b);
@@ -2946,6 +2988,7 @@ static void test_media_mf_pictures_player(void)
         pd.video_frame_queue_count = queue[i];
         fk_begin_(FK_MS(2000));
         g_fk_.room_ns = FK_MS(60000);
+        g_fk_.places = 24u;
         LNV_CHECK_OK(lnv_media_player_create(m.ctx, &pd, &p));
         LNV_REQUIRE(p != NULL);
         LNV_CHECK_OK(lnv_media_player_open(p, m.src));
@@ -3159,6 +3202,7 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.pictures_slow_answer", test_media_mf_pictures_slow_answer},
     {"media.mf.pictures_few_places", test_media_mf_pictures_few_places},
     {"media.mf.pictures_stolen_places", test_media_mf_pictures_stolen_places},
+    {"media.mf.pictures_jump_makes_room", test_media_mf_pictures_jump_makes_room},
     {"media.mf.pictures_released_without_device", test_media_mf_pictures_released_without_device},
     {"media.mf.pictures_leaving", test_media_mf_pictures_leaving},
     {"media.mf.pictures_no_memory", test_media_mf_pictures_no_memory},
