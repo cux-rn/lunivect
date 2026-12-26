@@ -91,11 +91,14 @@ static LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *o
     }
     memset(o, 0, sizeof(*o));
     o->bytes = bytes;
-    types = (const char **)(void *)(o + 1);
+    at = (char *)o + sizeof(LnvClipOffer_);                /* one after the other, those that want to be aligned first */
+    types = (const char **)(void *)at;
     names = types + n;
-    o->slots = (LnvClipSlot_ *)(void *)(names + n);
-    canon = (char (*)[LNV_CLIPBOARD_MAX_MIME_LEN + 1u])(void *)(o->slots + 2u * n);
-    at = (char *)(canon + n);
+    at += 2u * n * sizeof(char *);
+    o->slots = (LnvClipSlot_ *)(void *)at;
+    at += 2u * n * sizeof(LnvClipSlot_);
+    canon = (char (*)[LNV_CLIPBOARD_MAX_MIME_LEN + 1u])(void *)at;
+    at += n * sizeof(*canon);
     for (i = 0u; i < n; ++i) {
         const size_t len = strlen(offer->types[i]) + 1u;
         (void)lnv_platform_mime_canonicalize_(offer->types[i], canon[count], NULL);

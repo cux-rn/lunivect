@@ -47,7 +47,10 @@ static const char *clip_html_block(char *buf, size_t cap, long html0, long html1
     for (i = 0; i < 4; ++i) {
         if (v[i] == -2) continue;
         n = snprintf(buf + at, cap - at, "%s:%08ld\r\n", keys[i], v[i]);
-        LNV_ASSERT(n > 0 && (size_t)n < cap - at);
+        if (n < 0 || (size_t)n >= cap - at) {
+            LNV_ASSERT(false);
+            return buf;
+        }
         at += (size_t)n;
     }
     n = snprintf(buf + at, cap - at, "%s", body);
