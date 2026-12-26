@@ -406,9 +406,10 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, LnvUiDragPayload_ *p, const LnvUi
         hooks->read(ui, n, 0u, NULL, SIZE_MAX) < before + len || (p != NULL && p->by_text && !known)) {
         return e->allowed & LNV_DRAG_ACTION_COPY; /* not one that the source has never allowed */
     }
-    if (known && action == LNV_DRAG_ACTION_MOVE) {
+    if (known && action == LNV_DRAG_ACTION_MOVE && p->ui != NULL) { /* else a handler has ended the drag, and nobody will ask */
         LnvUiDrag_ *d = lnv_uidrag_get_(ui);
         lnv_uidrag_untake_(d);
+        if (p->put_ui != NULL) lnv_uidrag_untake_(lnv_uidrag_get_(p->put_ui)); /* the host drops it for the second time */
         p->refs++;
         d->took = p;
         p->put_ui = ui;

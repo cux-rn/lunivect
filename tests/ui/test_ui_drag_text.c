@@ -3899,6 +3899,76 @@ static void test_windows_that_go(void)
     }
 }
 
+static void td_ends_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    self->hook = NULL;
+    if (td_go == 0) {
+        lnv_node_destroy(td_go_f->ui, td_go_f->a.node);
+    } else if (td_go == 1) {
+        lnv_ui_destroy(td_go_f->ui);
+        td_go_f->ui = NULL;
+    } else {
+        td_finished(td_go_f, td_convert_host, LNV_DRAG_ACTION_COPY);
+    }
+}
+
+/* The source, or its window, goes while the target puts the text in, or the drag is over in there: the target keeps nothing of it. */
+static void test_source_goes_while_it_is_put_in(void)
+{
+    for (td_go = 0; td_go < 3; ++td_go) {
+        TdUi f, g;
+        TdHost h;
+        LnvUiDragHost host = td_host(&h);
+        if (!td_open_with(&f, TD_FONT, &host) || !td_open(&g, TD_FONT)) return;
+        h.ui = f.ui;
+        td_set(&f.a, "one [two ]three");
+        td_set(&g.b, "xy");
+        td_carry(&f.a, 5u, lnv_vec2(500.0f, 20.0f));
+        (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(&g.b, 1u));
+        td_go_f = &f;
+        td_convert_host = &h;
+        g.b.hook = td_ends_hook;
+        g.b.hook_in = LNV_UI_EVENT_CHANGE;
+        (void)td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(&g.b, 1u));
+        LNV_CHECK(g.b.hook == NULL && lnv_uidrag_get_(g.ui)->took == NULL);
+        td_text_is(&g.b, "xtwo y", __LINE__);
+        if (td_go == 2) TD_IS(&f.a, "one [two ]three");
+        else h.offer.release(h.offer.user);
+        td_close(&f); /* all of its memory has to be back now */
+        td_step(&g, 16);
+        td_close(&g);
+    }
+}
+
+/* A host that drops the same thing in two windows: only the last one counts. */
+static void test_dropped_twice(void)
+{
+    TdUi f, g, k;
+    TdHost h;
+    LnvUiDragHost host = td_host(&h);
+    if (!td_open_with(&f, TD_FONT, &host) || !td_open(&g, TD_FONT) || !td_open(&k, TD_FONT)) return;
+    h.ui = f.ui;
+    td_set(&f.a, "one [two ]three");
+    td_set(&g.b, "xy");
+    td_set(&k.b, "uv");
+    td_carry(&f.a, 5u, lnv_vec2(500.0f, 20.0f));
+    (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(&g.b, 1u));
+    (void)td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(&g.b, 1u));
+    LNV_CHECK(lnv_uidrag_get_(g.ui)->took != NULL);
+    (void)td_over(&k, &h, LNV_DROP_PHASE_OVER, td_at(&k.b, 1u));
+    (void)td_over(&k, &h, LNV_DROP_PHASE_DROP, td_at(&k.b, 1u));
+    LNV_CHECK(lnv_uidrag_get_(g.ui)->took == NULL && lnv_uidrag_get_(k.ui)->took != NULL);
+    td_finished(&f, &h, LNV_DRAG_ACTION_COPY);
+    LNV_CHECK(lnv_uidrag_get_(k.ui)->took == NULL);
+    TD_IS(&f.a, "one |three");
+    td_text_is(&g.b, "xtwo y", __LINE__);
+    td_text_is(&k.b, "utwo v", __LINE__);
+    td_close(&f);
+    td_close(&g);
+    td_close(&k);
+}
+
 /* The system says that the drag is over in the middle of an update, while the bindings of the source or of the target are at it: nobody can
  * tell what is there, and nothing goes. */
 static void test_over_in_an_update(void)
@@ -4428,6 +4498,8 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.two_go_back", test_two_go_back},
     {"ui.text_drag.goes_back_without_memory", test_goes_back_without_memory},
     {"ui.text_drag.windows_that_go", test_windows_that_go},
+    {"ui.text_drag.source_goes_while_it_is_put_in", test_source_goes_while_it_is_put_in},
+    {"ui.text_drag.dropped_twice", test_dropped_twice},
     {"ui.text_drag.over_in_an_update", test_over_in_an_update},
     {"ui.text_drag.same_document_by_another_name", test_same_document_by_another_name},
     {"ui.text_drag.model_with_its_own_spelling", test_model_with_its_own_spelling},
