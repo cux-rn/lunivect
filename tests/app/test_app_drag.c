@@ -56,6 +56,7 @@ typedef struct AdFx {
     bool kept;                           /* onDragFinish has not told to delete the original */
     void (*on_over)(struct AdFx *f);
     void (*on_drop)(struct AdFx *f);
+    void (*on_user)(struct AdFx *f);     /* LNV_EVENT_USER */
 #if defined(_WIN32)
     void (*script)(struct AdFx *f);
     IDataObject *data;
@@ -163,6 +164,7 @@ static bool ad_event_(void *user, LnvApp *app, const LnvEvent *ev)
     LNV_UNUSED(app);
     if (ev->type == LNV_EVENT_DRAG_OUT_COMPLETE) ((AdFx *)user)->own_ends++;     /* only those of the application itself */
     if (ev->type >= LNV_EVENT_DROP_BEGIN && ev->type <= LNV_EVENT_DROP_COMPLETE) ad_note_((AdFx *)user, "old");
+    if (ev->type == LNV_EVENT_USER && ((AdFx *)user)->on_user != NULL) ((AdFx *)user)->on_user((AdFx *)user);
     return false;
 }
 
@@ -1204,10 +1206,12 @@ static void test_ad_covered_and_stays(void)
             ad_settle_(&f);
             LNV_CHECK_EQ_U64(f.drags, drags);
             if (foreign == 1) g_ad_above_ = above;
+            f.overs = 0u;
             ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, kind, 100.0f, 20.0f);
             LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
             LNV_CHECK_EQ_U64(f.drags, drags + (way == 0 ? 1u : 0u));
-            f.overs = 0u;
+            lnv_window_request_frame(f.w[0]);                    /* and the mouse rests there */
+            ad_settle_(&f);
             ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, kind, 100.0f, 20.0f);
             ad_settle_(&f);
             if (!ad_said_(&f, foreign == 1 ? "start finish0(none outside)" : "start finish0(none)")) printf("  way %d, foreign %d\n", way, foreign);
@@ -1229,12 +1233,13 @@ static void test_ad_covered_and_stays(void)
 /* ==== Out of a floating window ================================================================== */
 
 static LnvNode g_ad_dock_;
+static int g_ad_dock_in_;               /* this window */
 static uint32_t g_ad_floating_;          /* its window */
 static int g_ad_into_;
 static void ad_redock_(AdFx *f)
 {
     f->on_over = NULL;
-    LNV_CHECK_OK(lnv_dock_space_dock_panel(f->ui[0], g_ad_dock_, "cards", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(f->ui[g_ad_dock_in_], g_ad_dock_, "cards", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
 }
 
 static void ad_script_floating_(AdFx *f)
@@ -1261,26 +1266,28 @@ static void ad_floating_pointer_(AdFx *f, LnvEventType type, float x, float y)
     LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
 }
 
-/* A DockSpace in the first window, with one panel. */
-static void ad_dock_(AdFx *f, LnvNode content)
+/* A DockSpace in that window, with one panel. */
+static void ad_dock_(AdFx *f, int window, LnvNode content)
 {
+    LnvUi *ui = f->ui[window];
     LnvDockPanelDesc pd = lnv_dock_panel_desc_default();
-    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui[0], LNV_WIDGETS_PRO));
-    LNV_CHECK_OK(lnv_node_create(f->ui[0], LNV_WIDGET_DOCK_SPACE, &g_ad_dock_));
-    LNV_CHECK_OK(lnv_node_set_length(f->ui[0], g_ad_dock_, LNV_PROP_WIDTH, lnv_length_dp(10.0f)));
-    LNV_CHECK_OK(lnv_node_set_length(f->ui[0], g_ad_dock_, LNV_PROP_HEIGHT, lnv_length_dp(10.0f)));
-    LNV_CHECK_OK(lnv_node_append(f->ui[0], lnv_ui_root(f->ui[0]), g_ad_dock_));
+    g_ad_dock_in_ = window;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &g_ad_dock_));
+    LNV_CHECK_OK(lnv_node_set_length(ui, g_ad_dock_, LNV_PROP_WIDTH, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, g_ad_dock_, LNV_PROP_HEIGHT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), g_ad_dock_));
     pd.panel_id = "cards";
     pd.title_utf8 = "Cards";
     pd.content = content;
-    LNV_CHECK_OK(lnv_dock_space_add_panel(f->ui[0], g_ad_dock_, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    LNV_CHECK_OK(lnv_dock_space_add_panel(ui, g_ad_dock_, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
     ad_settle_(f);
 }
 
 static LnvPlatformWindow *ad_float_(AdFx *f)
 {
     LnvPlatformWindow *w, *found = NULL;
-    LNV_CHECK_OK(lnv_dock_space_float_panel(f->ui[0], g_ad_dock_, "cards", lnv_rect(900.0f, 60.0f, 200.0f, 160.0f)));
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f->ui[g_ad_dock_in_], g_ad_dock_, "cards", lnv_rect(900.0f, 60.0f, 200.0f, 160.0f)));
     ad_settle_(f);
     for (w = f->plat->windows; w != NULL; w = w->next) {
         if (w != lnv_window_platform(f->w[0]) && w != lnv_window_platform(f->w[1])) found = w;
@@ -1298,7 +1305,7 @@ static void test_ad_floating(void)
     int i;
     if (!ad_open_(&f, 0u)) return;
     card = ad_panel_(&f, f.ui[0], 0.0f, lnv_color8(200u, 100u, 50u, 255u));
-    ad_dock_(&f, card);
+    ad_dock_(&f, 0, card);
     /* Into the window that it belongs to, which is another one for the system. Then into the second one, while the floating window is
      * closed: the card is still there, in the first one, so the drag goes on. */
     for (i = 0; i < 2; ++i) {
@@ -1357,27 +1364,30 @@ static void ad_script_redocked_and_explorer_(AdFx *f)
 static void test_ad_files_after_a_docked_panel(void)
 {
     static const char *const types[] = { "text/uri-list" };
-    AdFx f;
-    LnvNode box;
-    LnvRect at;
-    if (!ad_open_(&f, 0u)) return;
-    box = ad_panel_(&f, f.ui[0], 60.0f, lnv_color8(0u, 0u, 255u, 255u));
-    ad_dock_(&f, box);
-    if (ad_float_(&f) == NULL) return;
-    at = lnv_node_window_bounds(f.ui[0], box);
-    g_ad_box_ = lnv_vec2(at.x + 20.0f, at.y + 20.0f);
-    g_ad_made_ = 0u;
-    f.offer.types = types;
-    f.offer.provide = ad_provide_files_;
-    f.offer.make_files = ad_make_files_;
-    f.on_over = ad_redock_;
-    f.script = ad_script_redocked_and_explorer_;
-    ad_lift_(&f);
-    ad_leave_(&f);
-    ad_let_go_(&f);
-    LNV_CHECK(ad_said_(&f, "start finish0(copy external)"));
-    LNV_CHECK(f.provided == 1u && g_ad_made_ == 1u && f.released == 1u);
-    ad_close_(&f);
+    int i;
+    for (i = 0; i < 2; ++i) {                                    /* the panel belongs to the window of the card, or to the other one */
+        AdFx f;
+        LnvNode box;
+        LnvRect at;
+        if (!ad_open_(&f, 0u)) return;
+        box = ad_panel_(&f, f.ui[i], 60.0f, lnv_color8(0u, 0u, 255u, 255u));
+        ad_dock_(&f, i, box);
+        if (ad_float_(&f) == NULL) return;
+        at = lnv_node_window_bounds(f.ui[i], box);
+        g_ad_box_ = lnv_vec2(at.x + 20.0f, at.y + 20.0f);
+        g_ad_made_ = 0u;
+        f.offer.types = types;
+        f.offer.provide = ad_provide_files_;
+        f.offer.make_files = ad_make_files_;
+        f.on_over = ad_redock_;
+        f.script = ad_script_redocked_and_explorer_;
+        ad_lift_(&f);
+        ad_leave_(&f);
+        ad_let_go_(&f);
+        LNV_CHECK(ad_said_(&f, "start finish0(copy external)"));
+        LNV_CHECK(f.provided == 1u && g_ad_made_ == 1u && f.released == 1u);
+        ad_close_(&f);
+    }
 }
 
 /* ==== A drag of the application itself ========================================================= */
@@ -1445,6 +1455,20 @@ static void ad_on_press_(LnvUi *ui, LnvUiEvent *ev, void *user)
     ad_start_own_((AdFx *)user);
 }
 
+static void ad_push_user_(AdFx *f)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_USER;
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+static void ad_start_and_draw_(AdFx *f)
+{
+    f->on_user = NULL;
+    ad_start_own_(f);
+    lnv_window_request_frame(f->w[0]);                           /* the frame after it comes in this iteration */
+}
+
 /* With an offer, windows are drawn while it runs. It should not begin in an event handler of a control; if it does, the UI cannot be updated,
  * and the log is not filled with that. */
 static void test_ad_own_offer(void)
@@ -1459,6 +1483,10 @@ static void test_ad_own_offer(void)
     ad_pointer_(&f, 0, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 90.0f, 20.0f);
     ad_settle_(&f);
     LNV_CHECK(f.drags == 2u && f.own_ends == 2u && f.released == 2u && f.errors == 0u);
+    f.on_user = ad_start_and_draw_;
+    ad_push_user_(&f);
+    ad_settle_(&f);
+    LNV_CHECK(f.drags == 3u && f.own_ends == 3u && f.released == 3u && f.errors == 0u);
     ad_close_(&f);
 }
 
@@ -1484,10 +1512,20 @@ static void ad_script_full_(AdFx *f)
     while (lnv_platform_push_event(f->plat, &ev) == LNV_OK) {}
 }
 
+/* The queue is full before it begins, and it is over before Windows has asked for anything. */
+static void ad_script_starved_(AdFx *f) { lnv_tracking_allocator_fail_after(&f->tr, 0); }
+
 static void test_ad_end_without_memory(void)
 {
     AdFx f;
     if (!ad_open_(&f, 0u)) return;
+    f.script = ad_script_starved_;
+    do ad_push_user_(&f); while (f.plat->queue.count < f.plat->queue.capacity);
+    ad_start_own_(&f);
+    lnv_tracking_allocator_fail_after(&f.tr, -1);
+    ad_settle_(&f);
+    LNV_CHECK(f.own_ends == 1u && f.released == 1u);
+    f.own_ends = f.released = f.drags = 0u;
     f.script = ad_script_full_;
     ad_lift_(&f);
     ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 400.0f, 20.0f);

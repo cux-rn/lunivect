@@ -2708,10 +2708,6 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     live = app->counters.live_resize_frames;
     lnv_app_drain_events_(app);
     t_input = lnv_time_now_ns();
-    if (app->counters.live_resize_frames != live) {   /* the time of a frame is not before that of the last one */
-        live = app->counters.live_resize_frames;
-        t_wait_end = t_input;
-    }
     if (!app->lost && app->fatal == LNV_OK) {
         for (w = app->windows; w != NULL; w = w->next) {
             if (!w->dead && w->present_cb != NULL && w->present_q.count > 0u) {
@@ -2753,12 +2749,11 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             if (app->drag != NULL && app->drag->held_thread && !nested) {   /* a whole drag has run in there */
                 app->drag->held_thread = false;
                 t_wait_end = t_input = lnv_time_now_ns();
-            } else if (app->counters.live_resize_frames != live) {          /* or one that a handler has begun itself */
-                live = app->counters.live_resize_frames;
-                t_wait_end = t_input = lnv_time_now_ns();
             }
         }
     }
+    /* A border was pulled in there, or a handler has begun a drag itself: the time of a frame is not before that of the last one. */
+    if (app->counters.live_resize_frames != live) t_wait_end = t_input = lnv_time_now_ns();
     /* 3. render */
     if (!app->lost && app->fatal == LNV_OK) {
         for (w = app->windows; w != NULL; w = w->next) {
