@@ -285,6 +285,13 @@ static void lnv_uidrag_finish_(LnvUi *ui, LnvUiDrag_ *d, const LnvDragFinishEven
     if (d->serial == serial) lnv_uidrag_tell_source_(ui, d); /* else a handler has destroyed the source */
 }
 
+/* A UI of this program has taken it from the drag of the system: too late to cancel, whatever the system thinks of it. */
+static void lnv_uidrag_end_dropped_(const LnvUiDragPayload_ *p, LnvDragFinishEventArgs *a)
+{
+    a->action = p->dropped;
+    a->remove_source = p->dropped == LNV_DRAG_ACTION_MOVE && !p->dropped_on_source;
+}
+
 /* `button_down`: the rest of the press goes to nobody. */
 static void lnv_uidrag_cancel_(LnvUi *ui, LnvUiDrag_ *d, bool button_down)
 {
@@ -297,12 +304,18 @@ static void lnv_uidrag_cancel_(LnvUi *ui, LnvUiDrag_ *d, bool button_down)
     if (d->head.has_pointer && !d->closing) lnv_uiev_set_cursor_(ui, LNV_CURSOR_DEFAULT);
     if (d->serial != serial) return; /* the host has ended it in there */
     source = d->own->source;
-    out_id = d->out_id;
+    out_id = d->own->out_id;
     outside = d->stage == LNV_UIDRAG_OUTSIDE_;
     held = d->stage == LNV_UIDRAG_HELD_;
     a = lnv_uidrag_end_args_(d);
-    a.cancelled = true;
     if (outside) a.position = lnv_vec2(NAN, NAN);
+    if (outside && d->own->dropped != LNV_DRAG_ACTION_NONE) { /* its source goes before the host has said that it is over */
+        lnv_uidrag_end_dropped_(d->own, &a);
+        lnv_uidrag_finish_(ui, d, &a);
+        return;
+    }
+    a.cancelled = true;
+    d->own->out_cancelled = out_id != 0u;
     if (button_down && d->head.has_pointer) {
         d->dead = true;
         d->dead_viewport = d->viewport;
@@ -356,7 +369,7 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
         a.action = done.action;
         a.remove_source = done.action == LNV_DRAG_ACTION_MOVE && !done.on_source;
     } else {
-        a.outside = !lnv_uidrag_in_viewport_(ui, d->viewport, d->at);
+        a.outside = d->under || !lnv_uidrag_in_viewport_(ui, d->viewport, d->at);
     }
     lnv_uidrag_finish_(ui, d, &a);
     if (done.action != LNV_DRAG_ACTION_NONE) lnv_uidrag_dropped_(ui, target, p, &done, p->shown);
@@ -398,8 +411,11 @@ static bool lnv_uidrag_moved_(LnvUi *ui, LnvUiDrag_ *d)
     }
     d->pos = d->at;
     d->mods = d->keys;
+    d->under = false;
     if (d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u) {
-        d->stage = lnv_uidrag_in_viewport_(ui, d->viewport, d->at) ? LNV_UIDRAG_INSIDE_ : LNV_UIDRAG_WANT_OUT_;
+        const bool in = lnv_uidrag_in_viewport_(ui, d->viewport, d->at);
+        d->under = in && d->covered != NULL && d->covered(d->host.user, d->viewport, d->at);
+        d->stage = in && !d->under ? LNV_UIDRAG_INSIDE_ : LNV_UIDRAG_WANT_OUT_;
     }
     return true;
 }
@@ -581,26 +597,26 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     LnvUiDragPayload_ *p = d->own;
     uint32_t serial = d->serial;
     LnvDataOffer offer = lnv_data_offer_default();
-    uint64_t id = 0u;
     LnvResult r;
     d->stage = LNV_UIDRAG_OUTSIDE_;
     lnv_uidrag_leave_(ui, d);
     if (d->serial != serial) return;
     d->head.has_pointer = false;
-    d->out_id = 0u;
     offer.types = p->type_count > 0u ? p->types : lnv_uidrag_private_types_;
     offer.type_count = p->type_count > 0u ? p->type_count : 1u;
     offer.provide = lnv_uidrag_offer_provide_;
     offer.release = lnv_uidrag_offer_release_;
     offer.user = p;
     p->refs += 2u; /* one for the host, one for this function */
-    r = d->host.start(d->host.user, d->viewport, &offer, d->own_allowed, p, &id);
+    r = d->host.start(d->host.user, d->viewport, &offer, d->own_allowed, p, &p->out_id);
     if (r != LNV_OK) p->refs--;
     if (d->serial != serial) { /* over already: the source is gone, or the program has cancelled it */
-        if (r == LNV_OK && d->host.cancel != NULL) d->host.cancel(d->host.user, id);
-    } else if (r == LNV_OK) {
-        d->out_id = id;
-    } else {
+        if (r == LNV_OK && !p->out_cancelled && p->dropped == LNV_DRAG_ACTION_NONE && d->host.cancel != NULL) {
+            d->host.cancel(d->host.user, p->out_id);
+        }
+    } else if (r != LNV_OK) {
+        p->out_id = 0u;
+        d->under = false;
         d->no_out = true;
         d->head.has_pointer = true;
         (void)lnv_uidrag_come_in_(ui, d);
@@ -725,6 +741,11 @@ LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host)
     }
     ui->drag = &d->head;
     return LNV_OK;
+}
+
+void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at))
+{
+    lnv_uidrag_get_(ui)->covered = fn;
 }
 
 /* The pointer that has pressed `source`: the latest one if there are several, and any other one if there is none. */
@@ -905,7 +926,10 @@ LnvResult lnv_ui_cancel_drag(LnvUi *ui)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_cancel_drag");
     if (r != LNV_OK) return r;
-    if (ui->drag != NULL) lnv_uidrag_cancel_(ui, lnv_uidrag_get_(ui), true);
+    if (ui->drag != NULL) {
+        LnvUiDrag_ *d = lnv_uidrag_get_(ui);
+        if (d->own == NULL || d->own->dropped == LNV_DRAG_ACTION_NONE) lnv_uidrag_cancel_(ui, d, true);
+    }
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
@@ -920,7 +944,7 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
     r = lnv_ui_check_mutable_(ui, "lnv_ui_drag_out_finished");
     if (r != LNV_OK) return r;
     d = lnv_uidrag_get_(ui);
-    if (d == NULL || d->own == NULL || d->stage != LNV_UIDRAG_OUTSIDE_ || d->out_id != end->drag_id) return LNV_ERR_NOT_FOUND;
+    if (d == NULL || d->own == NULL || d->stage != LNV_UIDRAG_OUTSIDE_ || d->own->out_id != end->drag_id) return LNV_ERR_NOT_FOUND;
     serial = d->serial;
     lnv_uidrag_take_in_(ui, NULL); /* the source is told which rows to delete */
     if (d->serial != serial) {
@@ -930,9 +954,8 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
     a = lnv_uidrag_end_args_(d);
     a.position = lnv_vec2(NAN, NAN);
     a.result = end->result;
-    if (d->own->dropped != LNV_DRAG_ACTION_NONE) { /* by one of our own windows, whatever the system thinks of it */
-        a.action = d->own->dropped;
-        a.remove_source = a.action == LNV_DRAG_ACTION_MOVE && !d->own->dropped_on_source;
+    if (d->own->dropped != LNV_DRAG_ACTION_NONE) {
+        lnv_uidrag_end_dropped_(d->own, &a);
     } else if (end->accepted) {
         a.action = end->action;
         a.remove_source = end->remove_source && a.action == LNV_DRAG_ACTION_MOVE && a.result == LNV_OK;

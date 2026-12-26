@@ -55,6 +55,8 @@ typedef struct LnvUiDragPayload_ {
     /* A UI of this program has taken it from a drag of the system. */
     LnvDragAction dropped;
     bool dropped_on_source;
+    uint64_t out_id;             /* of the drag of the system; here, because the host writes it while it runs LnvUiDragHost.start */
+    bool out_cancelled;          /* the host has been told */
 } LnvUiDragPayload_;
 
 #define LNV_UIDRAG_DWELL_NS_ (700LL * LNV_NS_PER_MS)
@@ -104,6 +106,8 @@ typedef struct LnvUiDrag_ {
     LnvUiDragHead_ head;         /* first */
     LnvUiDragHost host;
     bool has_host;
+    /* App: whether another window lies over `viewport` at `at`; NULL: nobody knows. `user` is that of the host. */
+    bool (*covered)(void *user, LnvViewportId viewport, LnvVec2 at);
 
     /* The drag that this UI has started. */
     LnvUiDragPayload_ *own;      /* NULL: none */
@@ -137,7 +141,7 @@ typedef struct LnvUiDrag_ {
     LnvUiTextCache_ count_text;
     bool want_prepare;
     bool no_out;                 /* the host could not start a drag of the system */
-    uint64_t out_id;
+    bool under;                  /* `at` is in the viewport, but another window lies over it there */
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
     bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
@@ -214,7 +218,12 @@ LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source);
 /* The end of the drag that this UI has started; nobody is asked any more. */
 void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d);
 
+/* For App (app.c), after lnv_ui_enable_drag_drop with a host. */
+void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at));
+
 /* ui_drop.c */
+/* The pointer is over the UI, as far as controls are concerned. */
+bool lnv_uidrag_is_over_(const LnvUi *ui, const LnvUiDrag_ *d);
 bool lnv_uidrag_in_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pos);
 /* `pos` of a viewport in the coordinates that lnv_uiev_vp_to_local_ wants for `n`. */
 LnvVec2 lnv_uidrag_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pos);

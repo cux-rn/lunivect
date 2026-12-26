@@ -24,6 +24,11 @@ bool lnv_uidrag_in_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 po
     return pos.x >= 0.0f && pos.y >= 0.0f && pos.x < w && pos.y < h;
 }
 
+bool lnv_uidrag_is_over_(const LnvUi *ui, const LnvUiDrag_ *d)
+{
+    return (d->system || !d->under) && lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos);
+}
+
 LnvVec2 lnv_uidrag_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pos)
 {
     uint32_t guard = 0u;
@@ -400,7 +405,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
     LnvNode target = { 0u };
     LnvNode cur = { 0u };
 
-    if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
+    if (lnv_uidrag_is_over_(ui, d)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
     }
     /* After the hit test: a class of the application can end the drag in it. */
@@ -697,7 +702,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
     LnvNode cur = { 0u };
     uint32_t guard = 0u, serial = d->over_serial;
     d->scrolling = false;
-    if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
+    if (lnv_uidrag_is_over_(ui, d)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
         if (d->over_serial != serial) return; /* ended in there */
         cur = lnv_uidrag_out_of_page_(ui, d, cur);
@@ -777,7 +782,7 @@ void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d)
     uint32_t guard = 0u, serial = d->over_serial;
     const LnvUiRowsHooks_ *rows = NULL;
     uint64_t what = 0u;
-    if (lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos)) {
+    if (lnv_uidrag_is_over_(ui, d)) {
         cur = lnv_uiev_hit_test_viewport_(ui, d->over_viewport, d->pos);
         if (d->over_serial != serial) return; /* ended in there */
         cur = lnv_uidrag_out_of_page_(ui, d, cur);

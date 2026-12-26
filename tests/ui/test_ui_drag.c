@@ -2388,7 +2388,8 @@ typedef struct DrHost {
     bool has_offer;
     void *session;
     LnvDragAction allowed;
-    uint32_t prepared, started, cancelled;
+    uint32_t prepared, started, cancelled, looked;
+    bool copies;
     LnvResult result;
     uint64_t id;
     LnvUi *finish_in_start;
@@ -2414,7 +2415,10 @@ static LnvResult dr_host_start(void *user, LnvViewportId viewport, const LnvData
     h->session = session;
     h->allowed = allowed;
     *out_drag_id = ++h->id;
-    if (h->finish_in_start != NULL) LNV_CHECK_OK(lnv_ui_cancel_drag(h->finish_in_start));
+    if (h->finish_in_start != NULL) {
+        LNV_CHECK_OK(lnv_ui_cancel_drag(h->finish_in_start));
+        LNV_CHECK_EQ_U64(h->cancelled, 1u); /* now: on Windows the drag goes on until this function returns */
+    }
     if (h->run != NULL) h->run(h);
     if (h->result != LNV_OK) h->has_offer = false; /* then it owns nothing */
     return h->result;
@@ -2581,7 +2585,7 @@ static void dr_run_in_start(DrHost *h)
     LnvDropReply reply = dr_over(h->to, h, LNV_DROP_PHASE_OVER, 60.0f, 100.0f);
     LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
     reply = dr_over(h->to, h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
-    LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_MOVE);
+    LNV_CHECK_EQ_U64(reply.action, h->copies ? LNV_DRAG_ACTION_COPY : LNV_DRAG_ACTION_MOVE);
     dr_step(h->from, 16);
     dr_step(h->to, 700);
     (void)dr_over(h->to, h, LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
@@ -2712,6 +2716,94 @@ static void test_cancel_outside(void)
         dr_host_release(&h);
         dr_close(&s.f);
     }
+}
+
+/* It has been dropped in a window of this program, and then the source goes before the host reports the end: what has become of
+ * the content is known, and it must not be reported as cancelled. */
+static void test_dropped_and_gone(void)
+{
+    int way;
+    for (way = 0; way < 6; ++way) {
+        const bool copy = way >= 3;
+        DrScene a, b;
+        DrHost h;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDragOutEventData end;
+        if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+        if (copy) a.card->desc.allowed = LNV_DRAG_ACTION_COPY;
+        h.run = dr_run_in_start;
+        h.copies = copy;
+        h.from = &a.f;
+        h.to = &b.f;
+        dr_lift(&a);
+        dr_move(&a.f, 500.0f, 20.0f);
+        DR_EXPECT(&a.f, "");
+        end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+        if (way % 3 == 0) {
+            LNV_CHECK_OK(lnv_ui_cancel_drag(a.f.ui)); /* too late: nothing happens, and the end comes as usual */
+            DR_EXPECT(&a.f, "");
+            LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        } else if (way % 3 == 1) {
+            lnv_node_destroy(a.f.ui, a.card->node);
+        } else {
+            lnv_ui_destroy(a.f.ui);
+            a.f.ui = NULL;
+        }
+        DR_EXPECT(&a.f, copy ? "finish(card copy)" : "finish(card move remove)");
+        LNV_CHECK_EQ_U64(h.cancelled, 0u);
+        if (a.f.ui != NULL) LNV_CHECK_EQ_INT(lnv_ui_drag_out_finished(a.f.ui, &end), LNV_ERR_NOT_FOUND);
+        dr_host_release(&h);
+        dr_close(&a.f);
+        dr_close(&b.f);
+    }
+}
+
+/* Another window can lie over ours: then the pointer is in the viewport, and what is below it is something else. */
+static bool dr_covered(void *user, LnvViewportId viewport, LnvVec2 at)
+{
+    LNV_CHECK_EQ_U64(viewport, LNV_VIEWPORT_MAIN);
+    ((DrHost *)user)->looked++;
+    return at.x >= 100.0f && at.x < 130.0f;
+}
+
+static void test_another_window_above(void)
+{
+    DrScene s;
+    DrHost h;
+    LnvUiDragHost host = dr_host(&h);
+    LnvDragOutEventData end;
+    if (!dr_scene_with(&s, &host)) return;
+    lnv_uidrag_set_covered_for_app_(s.f.ui, dr_covered);
+    dr_lift(&s);
+    dr_move(&s.f, 60.0f, 100.0f);
+    LNV_CHECK_EQ_U64(h.started, 0u);
+    LNV_CHECK(h.looked > 0u);
+    dr_move(&s.f, 110.0f, 20.0f);
+    LNV_CHECK_EQ_U64(h.started, 1u);
+    DR_EXPECT(&s.f, ""); /* the box is not asked */
+    dr_host_release(&h);
+    end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+    LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
+    DR_EXPECT(&s.f, "finish(card none cancelled)");
+    /* Nobody asks for a drag that does not leave, or that the system does not take. */
+    h.looked = 0u;
+    s.card->desc.flags = LNV_UI_DRAG_STAY_INSIDE;
+    dr_lift(&s);
+    dr_move(&s.f, 110.0f, 20.0f);
+    LNV_CHECK(h.started == 1u && h.looked == 0u);
+    dr_up(&s.f, 110.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
+    s.card->desc.flags = 0u;
+    h.result = LNV_ERR_UNSUPPORTED;
+    dr_lift(&s);
+    dr_move(&s.f, 110.0f, 20.0f);
+    LNV_CHECK_EQ_U64(h.started, 2u);
+    h.looked = 0u;
+    dr_move(&s.f, 111.0f, 20.0f);
+    LNV_CHECK(h.started == 2u && h.looked == 0u);
+    dr_up(&s.f, 111.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
+    dr_close(&s.f);
 }
 
 /* ==== Drags from other programs =============================================================== */
@@ -5147,6 +5239,8 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.other_programs_take_it", test_other_programs_take_it},
     {"ui.drag.host_cannot", test_host_cannot},
     {"ui.drag.cancel_outside", test_cancel_outside},
+    {"ui.drag.dropped_and_gone", test_dropped_and_gone},
+    {"ui.drag.another_window_above", test_another_window_above},
     {"ui.drag.foreign", test_foreign},
     {"ui.drag.foreign_forgotten", test_foreign_forgotten},
     {"ui.drag.held_and_another_drag", test_held_and_another_drag},
