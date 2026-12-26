@@ -3019,7 +3019,7 @@ static void test_converters_that_destroy(void)
     size_t i;
     for (i = 0u; i < 36u; ++i) {
         uint32_t k, most = 1u;
-        for (k = 1u; k <= most; ++k) {
+        for (k = 0u; k <= most; ++k) { /* the first one goes undisturbed, and counts */
             const uint32_t at = i >= 18u ? 13u : 0u;
             TdUi f;
             TdDoc d;
@@ -3054,7 +3054,13 @@ static void test_converters_that_destroy(void)
             td_doc_close(&d);
         }
     }
-    LNV_CHECK(cases > 100u);
+    LNV_CHECK(cases > 200u);
+}
+
+static void td_longer_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_node_set_string(self->f->ui, td_convert_node[0]->node, LNV_PROP_TEXT, "one two threeabcd"));
 }
 
 static LnvStore *td_saves_to;
@@ -3124,6 +3130,8 @@ static void test_source_is_behind(void)
         td_convert_fails = true;
         td_up(&f, td_at(&f.b, at));
         td_convert_fails = false;
+        f.log[f.len] = '\0';
+        LNV_CHECK(strstr(f.log, " copy)") != NULL && strstr(f.log, " move)") == NULL);
         td_step(&f, 16);
         td_doc_is(&d, want, __LINE__);
         td_text_is(&f.b, want, __LINE__);
@@ -3267,6 +3275,53 @@ static void test_same_document_in_combo_box(void)
     }
 }
 
+/* Close to the same document, and not the same: everything is as ever. */
+static void test_other_documents(void)
+{
+    size_t i;
+    for (i = 0u; i < 9u; ++i) {
+        TdUi f;
+        TdDoc d;
+        TdNode *from, *to;
+        LnvValue v;
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&d, "one two three", NULL);
+        td_pair(&f, i % 3u, &from, &to);
+        td_set(from, "one [two ]three");
+        td_set(to, "xy|");
+        if (i < 3u) { /* another value of the same model, which the target only shows */
+            LnvBindingDesc bd = lnv_binding_desc_default();
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_STRING;
+            v.u.str.ptr = "xy";
+            v.u.str.len = 2u;
+            LNV_CHECK_OK(lnv_store_set(d.store, "other", &v));
+            td_doc_bind(&d, &f, from->node);
+            bd.path = "other";
+            bd.model = lnv_store_model(d.store);
+            LNV_CHECK_OK(lnv_node_bind(f.ui, to->node, LNV_PROP_TEXT, &bd, NULL));
+        } else if (i < 6u) { /* the model has no such value yet */
+            LnvBindingDesc bd = lnv_binding_desc_default();
+            bd.path = "nothing";
+            bd.model = lnv_store_model(d.store);
+            bd.mode = LNV_BINDING_TWO_WAY;
+            LNV_CHECK_OK(lnv_node_bind(f.ui, from->node, LNV_PROP_TEXT, &bd, NULL));
+        } else { /* the application adds as much to the source as has been put into the target */
+            td_convert_node[0] = from;
+            to->hook = td_longer_hook;
+            to->hook_in = LNV_UI_EVENT_CHANGE;
+        }
+        td_step(&f, 16);
+        td_select(from, 4u, 8u);
+        td_drag(from, 5u, to, 1u);
+        td_step(&f, 16);
+        td_text_is(from, i < 6u ? "one three" : "one threeabcd", __LINE__);
+        td_text_is(to, "xtwo y", __LINE__);
+        td_close(&f);
+        td_doc_close(&d);
+    }
+}
+
 typedef struct TdFail {
     LnvAllocator iface;
     uint32_t seen, at;           /* the allocation with this number fails; 0: none */
@@ -3307,7 +3362,7 @@ static void test_same_document_without_memory(void)
         const uint32_t at = (i / 3u & 1u) != 0u ? 13u : 0u;
         const bool in_store = i >= 12u;
         uint32_t k, most = 1u;
-        for (k = 1u; k <= most; ++k) {
+        for (k = 0u; k <= most; ++k) { /* the first one goes undisturbed, and counts */
             TdUi f;
             TdDoc d;
             TdNode *from, *to;
@@ -3344,6 +3399,10 @@ static void test_same_document_without_memory(void)
                 lnv_test_failf(__FILE__, __LINE__, "%s to %s at %u, allocation %u%s%s: the model has '%s'", from->name, to->name, at, k,
                                fail.on ? " and on" : "", in_store ? " of the store" : "", d.text);
             }
+            /* What it could not get at once it gets later. (What could not be written, from a TextArea or into the store, is only written
+             * with the next change, as when something is typed.) */
+            if (!in_store && from != &f.area) td_text_is(from, d.text, __LINE__);
+            LNV_CHECK(strcmp(td_text(from), "one two three") != 0 || strcmp(d.text, "one two three") == 0);
             f.tracker.parent = lnv_default_allocator();
             td_close(&f);
             td_doc_close(&d);
@@ -3409,14 +3468,21 @@ static void test_focus_goes(void)
 /* While it composes, no line is drawn: it would be in the place that the text has without what is composed. */
 static void test_no_line_while_composing(void)
 {
-    TdUi f;
-    if (!td_open(&f, TD_FONT)) return;
-    td_set(&f.area, "one |two three");
-    td_focus(&f.area);
-    td_compose(&f, "ni hao");
-    (void)td_foreign(&f, td_at(&f.area, 9u), NULL, LNV_DRAG_ACTION_COPY);
-    LNV_CHECK(td_asked(&f.area) && td_ask(&f.area)->mark.h == 0.0f);
-    td_close(&f);
+    size_t i;
+    for (i = 0u; i < 2u; ++i) {
+        TdUi f;
+        TdNode *n;
+        if (!td_open(&f, TD_FONT)) return;
+        n = i == 0u ? &f.a : &f.area;
+        td_set(n, "one |two three");
+        td_focus(n);
+        (void)td_foreign(&f, td_at(n, 9u), NULL, LNV_DRAG_ACTION_COPY);
+        LNV_CHECK(td_asked(n) && td_ask(n)->mark.h > 0.0f);
+        td_compose(&f, "ni hao");
+        (void)td_foreign(&f, td_at(n, 9u), NULL, LNV_DRAG_ACTION_COPY);
+        LNV_CHECK(td_asked(n) && td_ask(n)->mark.h <= 0.0f);
+        td_close(&f);
+    }
 }
 
 static uint32_t td_row_count(const LnvListModel *m) { LNV_UNUSED(m); return 2u; }
@@ -3508,6 +3574,7 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.same_document_in_combo_box", test_same_document_in_combo_box},
     {"ui.text_drag.same_document_without_memory", test_same_document_without_memory},
     {"ui.text_drag.source_is_behind", test_source_is_behind},
+    {"ui.text_drag.other_documents", test_other_documents},
     {"ui.text_drag.converters_that_destroy", test_converters_that_destroy},
     {"ui.text_drag.target_binds_one_way", test_target_binds_one_way},
     {"ui.text_drag.slow_and_unwilling_models", test_slow_and_unwilling_models},
