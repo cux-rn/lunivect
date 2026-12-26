@@ -20,6 +20,9 @@
 const IID lnv_w32_iid_unknown_ = {
     0x00000000u, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}
 };
+const CLSID lnv_w32_clsid_drag_drop_helper_ = {
+    0x4657278Au, 0x411Bu, 0x11D2u, {0x83u, 0x9Au, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x18u, 0xD0u}
+};
 
 bool lnv_w32_iid_is_(REFIID a, const IID *b)
 {
@@ -28,6 +31,11 @@ bool lnv_w32_iid_is_(REFIID a, const IID *b)
 #else
     return a != NULL && memcmp(a, b, sizeof(IID)) == 0;
 #endif
+}
+
+UINT lnv_w32_own_drag_(void)
+{
+    return RegisterClipboardFormatW(L"Lunivect.DragSession.v1");   /* the same number each time */
 }
 
 DWORD lnv_w32_effects_of_(LnvDragAction actions)

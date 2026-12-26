@@ -273,6 +273,10 @@ LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t timeout_ns)
     return lnv_gpu_backend_result_(dev, r, fn);
 }
 
+static uint32_t g_lnv_gpu_acquire_wait_ms_ = 1000u;
+uint32_t lnv_gpu_acquire_wait_ms_(void) { return g_lnv_gpu_acquire_wait_ms_; }
+void lnv_gpu_set_acquire_wait_for_test_(uint32_t ms) { g_lnv_gpu_acquire_wait_ms_ = ms; }
+
 LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture)
 {
     static const char fn[] = "lnv_gpu_swapchain_acquire";

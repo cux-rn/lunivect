@@ -127,6 +127,7 @@ typedef struct LnvAppPresentHooksForTest_ {
     LnvResult (*acquire_swapchain)(LnvGpuSwapchain *sc, LnvGpuTexture *out_texture);
     void (*on_present)(LnvGpuSwapchain *sc, LnvResult r);
     void (*on_wait_event)(int64_t timeout_ns);
+    LnvResult (*wait_swapchain)(LnvGpuSwapchain *sc, int64_t timeout_ns);
 } LnvAppPresentHooksForTest_;
 
 void lnv_app_set_present_hooks_for_test_(const LnvAppPresentHooksForTest_ *hooks);

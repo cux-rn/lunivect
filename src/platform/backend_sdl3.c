@@ -3670,7 +3670,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_tray_set_tooltip,
     lnv_sdl_tray_set_menu,
 #if defined(_WIN32)
-    lnv_win32_start_drag_,
+    NULL,   /* start_drag: lnv_platform_start_drag calls lnv_win32_start_drag_ itself */
     lnv_win32_cancel_drag_,
     lnv_win32_cleanup_drag_,
 #elif defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
