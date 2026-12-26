@@ -23,6 +23,12 @@
 #define TD_FONT 0x1u             /* text is laid out with a font; else every character is as wide as any other */
 #define TD_NO_DRAG 0x2u          /* the program has not enabled drag and drop */
 #define TD_GPU 0x4u              /* can be drawn */
+/* Held down: what another program or the application drags is moved where that is possible. */
+#if defined(__APPLE__)
+#define TD_MOVES LNV_MOD_SUPER
+#else
+#define TD_MOVES LNV_MOD_SHIFT
+#endif
 #define TD_W 400
 #define TD_H 300
 
@@ -1241,7 +1247,7 @@ static void test_more_handlers(void)
     td_set(&f.area, "x|y");
     f.area.hook = td_lines_hook;
     f.area.hook_in = LNV_UI_EVENT_CHANGE;
-    f.mods = LNV_MOD_SHIFT; /* the other program would delete it */
+    f.mods = TD_MOVES; /* the other program would delete it */
     reply = td_foreign(&f, td_at(&f.area, 1u), "a\nb", LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE);
     LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_COPY);
     f.mods = 0u;
@@ -1361,7 +1367,7 @@ static void test_who_gives_what(void)
         LNV_CHECK_OK(lnv_node_set_bool(f.ui, n->node, LNV_PROP_READ_ONLY, true));
         td_carry(n, 5u, td_at(&f.b, 1u));
         LNV_CHECK_EQ_U64(td_ask(&f.b)->allowed, LNV_DRAG_ACTION_COPY);
-        f.mods = LNV_MOD_SHIFT; /* "move" where it is possible */
+        f.mods = TD_MOVES; /* "move" where it is possible */
         td_move(&f, td_at(&f.b, 1u));
         LNV_CHECK_EQ_U64(td_ask(&f.b)->action, LNV_DRAG_ACTION_COPY);
         td_up(&f, td_at(&f.b, 1u));
@@ -1410,7 +1416,7 @@ static void test_drags_of_the_application(void)
     } cases[] = {
         { LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE, 0u, 0u, "over(b copy text/plain) drop(b copy text/plain 'song') change(b) finish(card copy)",
           "x[song]y" },
-        { LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE, 0u, LNV_MOD_SHIFT,
+        { LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE, 0u, TD_MOVES,
           "over(b copy text/plain) drop(b copy text/plain 'song') change(b) finish(card copy)", "x[song]y" },
         { LNV_DRAG_ACTION_MOVE, 0u, 0u, "finish(card none)", "x|y" },
         { LNV_DRAG_ACTION_LINK, 0u, 0u, "finish(card none)", "x|y" },
@@ -1779,7 +1785,7 @@ static void test_from_other_programs(void)
         /* That program deletes its text if it is asked to: only when all of it is here. */
         LNV_CHECK_OK(lnv_node_set_int(f.ui, n->node, LNV_PROP_MAX_LENGTH, 4));
         td_set(n, "|ab");
-        f.mods = LNV_MOD_SHIFT;
+        f.mods = TD_MOVES;
         reply = td_foreign(&f, td_at(n, 1u), "12", LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE);
         LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_MOVE);
         TD_IS(n, "a[12]b");
@@ -1935,7 +1941,12 @@ static void test_edge_scroll(void)
     size_t len = 0u, before;
     int i;
     if (!td_open(&f, TD_FONT | TD_GPU)) return;
-    for (i = 0; i < 30; ++i) len += (size_t)snprintf(text + len, sizeof(text) - len, "zeile %02d\n", i);
+    for (i = 0; i < 30 && len + 16u < sizeof(text); ++i) {
+        const int n = snprintf(text + len, sizeof(text) - len, "zeile %02d\n", i);
+        if (n < 0 || (size_t)n >= sizeof(text) - len) break;
+        len += (size_t)n;
+    }
+    LNV_CHECK(i == 30);
     td_set(&f.a, "[xy]z");
     LNV_CHECK_OK(lnv_node_set_string(f.ui, f.area.node, LNV_PROP_TEXT, text));
     td_step(&f, 16);
