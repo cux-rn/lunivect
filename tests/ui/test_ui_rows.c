@@ -567,6 +567,38 @@ static void test_rows_ends_stay(void)
     rw_close_(&g);
 }
 
+/* A log that sticks to its end gets a line in each frame; whoever goes a little way up gets there. */
+static void test_rows_leave_the_end(void)
+{
+    static const double up[] = {0.6, 3.0, 17.0, 40.0, 2000.0};
+    static RwRig_ g;
+    size_t i;
+    int k;
+    LNV_REQUIRE(rw_open_(&g));
+    g.says.c.flags = LNV_SCROLL_STICK_BOTTOM;
+    rw_make_(&g, g.plain, 200.0f, 200.0f, 20.0, 1000u);
+    for (i = 0u; i < LNV_ARRAY_COUNT(up); ++i) {
+        double to;
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, INFINITY, false));
+        rw_frame_(&g);
+        LNV_CHECK(rw_at_(&g).pos_y == rw_at_(&g).max_y);
+        to = rw_at_(&g).pos_y - up[i];
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, to, true));
+        for (k = 0; k < 60; ++k) {
+            g.says.c.row_count++;
+            rw_again_(&g);
+        }
+        LNV_CHECK(fabs(rw_at_(&g).pos_y - to) <= 0.5);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, INFINITY, true)); /* and back, to an end that goes away */
+        for (k = 0; k < 60; ++k) {
+            g.says.c.row_count++;
+            rw_again_(&g);
+        }
+        LNV_CHECK(rw_at_(&g).pos_y == rw_at_(&g).max_y);
+    }
+    rw_close_(&g);
+}
+
 static void test_rows_far(void)
 {
     static const uint64_t at[] = {0u, 1u, 4999999999u, 99999999000u, 99999999990u};
@@ -1539,11 +1571,14 @@ static void test_rows_anything(void)
             LnvValue v;
             char when[64];
             const uint32_t what = rw_rnd_(18u);
+            /* Not in the arguments of a call: each compiler has its own order there, and a seed would be another one for each. */
+            const uint32_t place = rw_rnd_(30000u), some = rw_rnd_(300u), few = rw_rnd_(20u);
+            const bool yes = rw_rnd_(2u) != 0u, both = rw_rnd_(2u) != 0u;
             memset(&v, 0, sizeof(v));
             switch (what) {
             case 0: rw_wheel_(&g, (float)rw_rnd_(9u) - 4.0f); break;
-            case 1: LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, (double)rw_rnd_(30000u) - 100.0, rw_rnd_(2u) != 0u)); break;
-            case 2: LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, rw_rnd_(2u) != 0u ? INFINITY : 0.0, rw_rnd_(2u) != 0u)); break;
+            case 1: LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, (double)place - 100.0, yes)); break;
+            case 2: LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, both ? INFINITY : 0.0, yes)); break;
             case 3: case 4:
                 rw_settle_(&g);
                 was = rw_at_(&g);
@@ -1560,10 +1595,10 @@ static void test_rows_anything(void)
             case 7: g.says.c.at_row = (double)rw_rnd_(3000u) * 0.5; break;
             case 8: g.says.c.at_y = (double)rw_rnd_(30000u); break;
             case 9: g.says.c.y = (double)rw_rnd_(4000u) * 0.25 - 500.0; break;
-            case 10: rw_size_(&g, 100.0f + (float)rw_rnd_(200u), (float)rw_rnd_(300u)); break;
+            case 10: rw_size_(&g, 100.0f + (float)(place % 200u), (float)some); break;
             case 11:
                 v.type = LNV_VALUE_THICKNESS;
-                v.u.thickness = lnv_thickness(0.0f, (float)rw_rnd_(50u), 0.0f, (float)rw_rnd_(20u));
+                v.u.thickness = lnv_thickness(0.0f, (float)(some % 50u), 0.0f, (float)few);
                 LNV_CHECK_OK(lnv_node_set(g.ui, g.node, LNV_PROP_CONTENT_INSETS, &v));
                 break;
             case 12: case 13:
@@ -1572,9 +1607,9 @@ static void test_rows_anything(void)
                 lnv_node_semantics_changed(g.ui, g.node, 0u, LNV_SEM_CHANGE_STRUCTURE); /* the cell */
                 break;
             case 16: case 17:
-                to_row = (uint64_t)rw_rnd_(3500u) + (was.row_count > 4000u && rw_rnd_(2u) != 0u ? was.row_count - 2000u : 0u);
+                to_row = (uint64_t)(place % 3500u) + (was.row_count > 4000u && both ? was.row_count - 2000u : 0u);
                 align = (LnvListScrollAlign)rw_rnd_(4u);
-                LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, to_row, NAN, 0.0, align, rw_rnd_(2u) != 0u));
+                LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, to_row, NAN, 0.0, align, yes));
                 if (to_row >= was.row_count) to_row = was.row_count - 1u;
                 shown = was.row_count > 0u && (double)was.view.h >= was.row_height;
                 break;
@@ -1625,6 +1660,7 @@ LNV_TEST_SUITE(ui_rows) = {
     {"ui.rows.whole_pixels", test_rows_whole_pixels},
     {"ui.rows.first_row_stays", test_rows_first_row_stays},
     {"ui.rows.ends_stay", test_rows_ends_stay},
+    {"ui.rows.leave_the_end", test_rows_leave_the_end},
     {"ui.rows.far", test_rows_far},
     {"ui.rows.motion", test_rows_motion},
     {"ui.rows.insets_and_pull", test_rows_insets_and_pull},

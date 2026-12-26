@@ -590,7 +590,7 @@ static bool caret_key(const LnvKeyEventData *key, uint64_t count, uint32_t per_r
     /* `count` items, `per_row` of them in a row; `page` rows fit into the view: view.h / row_height. false: not one of these keys */
     const LnvKeyMods mods = lnv_key_mods_normalize(key->mods);
     const uint64_t at = *io_at, last = count > 0u ? count - 1u : 0u, column = at % per_row;
-    const uint64_t far = (uint64_t)(page > 2u ? page - 1u : 1u) * per_row; /* one row stays in view */
+    const uint64_t jump = (uint64_t)(page > 2u ? page - 1u : 1u) * per_row; /* one row stays in view */
     const bool all = (mods & LNV_MOD_PRIMARY) != 0u || per_row == 1u;      /* to the beginning, not to that of the row */
     if (count == 0u || (mods & ~(LNV_MOD_SHIFT | LNV_MOD_PRIMARY)) != 0u) return false;
     if ((mods & LNV_MOD_PRIMARY) != 0u && key->key != LNV_KEY_HOME && key->key != LNV_KEY_END) return false;
@@ -599,8 +599,8 @@ static bool caret_key(const LnvKeyEventData *key, uint64_t count, uint32_t per_r
     case LNV_KEY_RIGHT: *io_at = at < last ? at + 1u : last; return true;
     case LNV_KEY_UP: *io_at = at >= per_row ? at - per_row : at; return true;
     case LNV_KEY_DOWN: *io_at = last - at >= per_row ? at + per_row : (at / per_row < last / per_row ? last : at); return true;
-    case LNV_KEY_PAGEUP: *io_at = at >= far ? at - far : column; return true;
-    case LNV_KEY_PAGEDOWN: *io_at = last - at >= far ? at + far : last; return true;
+    case LNV_KEY_PAGEUP: *io_at = at >= jump ? at - jump : column; return true;
+    case LNV_KEY_PAGEDOWN: *io_at = last - at >= jump ? at + jump : last; return true;
     case LNV_KEY_HOME: *io_at = all ? 0u : at - column; return true;
     case LNV_KEY_END: *io_at = all || last - at < per_row - column ? last : at + (per_row - 1u - column); return true;
     default: return false;

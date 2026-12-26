@@ -710,11 +710,11 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     if (!again) { /* what is said in the same arrange is about the same change */
         s = lnv_uiarea_span_(ui, n, st);
         for (a = 0; a < 2; ++a) {
-            const double left = lnv_uiscroll_left_(ui, node, a);
+            const double left = lnv_uiscroll_left_(ui, node, a), to_go = s.max[a] - s.pos[a];
+            const bool goes_there = to_go - left <= LNV_UIAREA_END_; /* also if it is there and does not move */
             st->base[a] = s.pos[a];
-            st->to_go[a] = s.max[a] - s.pos[a];
-            if (!st->laid || st->to_go[a] <= LNV_UIAREA_END_) st->to_go[a] = 0.0;
-            else if (!(left > 0.0 && st->to_go[a] - left <= LNV_UIAREA_END_)) st->to_go[a] = (double)NAN;
+            if (!st->laid || (to_go <= LNV_UIAREA_END_ && (left >= 0.0 || goes_there))) st->to_go[a] = 0.0;
+            else st->to_go[a] = left > 0.0 && goes_there ? to_go : (double)NAN; /* nor if it has only just begun to go away */
         }
         st->base_row = st->row;
         st->base_from = st->origin[1];
