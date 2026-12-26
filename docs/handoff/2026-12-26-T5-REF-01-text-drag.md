@@ -28,7 +28,9 @@
 
 - **按在选区上时，控件根本没有收到按下。** 拖放代码先留着，等清楚没有人拖（松手、`onDragStart`、长按），再用原来的位置把按下补给控件，后面全是控件原来的代码。所以没有打开拖放的程序一点没变，打开以后除了“晚一点取消选区”也没有别的不同。
 - **来源删不删，看目标多了多少字**，不只看放下的地方是不是那几个字。随机程序找到过：目标满了，只放进 `a`，后面本来就是 `b`，看上去 `ab` 都在，来源就删错了。用例是 `ui.text_drag.max_length`、`ui.text_drag.limit_of_a_handler`。
-- **两个框显示同一份文档时，来源删之前要先取模型的新内容**（`lnv_uibind_catch_up_`），再问一次“写回去会不会改变模型”（`lnv_uibind_is_saved_`）。以后别的控件要做“先改别处，再改自己”，也要想到这一点。规则在 RFC §8.4。
+- **来源删完再看目标里的文字还在不在，不在就放回来源**（`lnv_uidrag_text_gone_`、`lnv_uidrag_text_stayed_`）。两个框可能显示同一份内容，怎么绑定的猜不全：前两版事先判断哪些绑定危险，两次审查各查出一种漏掉的。以后别的控件要做“先改别处，再改自己”，也照这个办法。规则在 RFC §8.4。
+- “取模型的新内容”用的是更新里的同一个函数 `lnv_uibind_flush_`，它不能套着自己运行：谁调用谁先看、再设 `bind_flushing`。正在取的时候碰上拖动结束，就当作说不准。
+- 放回去时没有内存，文字留在 `LnvUiDrag_.owed`，每次更新再试。
 - **同一个框里移动是一次替换**：两段字对调位置，字数不变，所以不看 `maxLength`，撤销也不看（`LNV_TE_EDIT_MOVE`）。`TextField` 别的撤销仍然受 `maxLength` 限制（KI-1102），`TextArea` 从来不受。
 - **新的内置属性要在 `ui_registry.c` 的 `lnv_uireg_builtin_props_` 里手写一行**，生成工具不管。漏了不会报错，属性会得到一个 0x10000 以上的编号，`LNV_PROP_...` 全部失效。现在 `ui.text_drag.property_numbers` 检查所有内置属性。
 - 拖进十六进制框的颜色是插在原来的颜色旁边的，和粘贴一样；要替换就先选中再粘贴。
@@ -68,8 +70,18 @@
 | 同上，目标是可编辑的 `ComboBox`，离开时才写模型 | `same_document_in_combo_box` |
 | 同上，目标是单向绑定，从来不写 | `target_binds_one_way` |
 | 同上，来源拿不到模型的新文字，或者被 `maxLength` 截短 | `source_is_behind` |
-| 没有删来源，`onDragFinish` 却听到“移动” | `same_document_in_combo_box`、`slow_and_unwilling_models` |
+| 没有删来源，`onDragFinish` 却听到“移动” | `same_document_in_combo_box` |
 | `TextField` 组字时，插入符画错位置 | `no_line_while_composing` |
+
+第二轮审查以后换成“删完再看”，又查出来的：
+
+| 错误 | 用例 |
+|---|---|
+| 布局里 `text = bind "doc"` 的框显示来源写的字段，走的是代理模型：文字没了 | `layout.runtime.drag_text`、`same_document_by_another_name` |
+| 列表的行显示同一份内容，文字由委托填进去：文字没了 | `into_a_row_of_the_same_document` |
+| 模型先存好、晚一点才通知，目标是单向绑定、`ComboBox` 或另一个 `LnvModel`：文字没了 | `models_that_say_it_late` |
+| 模型会改写文字（转成大写），移动变成复制 | `model_with_its_own_spelling` |
+| 放下时没有内存记住来源原来的样子，来源就不再核对，照删 | `goes_back_without_memory` |
 
 ## 没有测的
 

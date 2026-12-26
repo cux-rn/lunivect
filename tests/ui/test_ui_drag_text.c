@@ -3156,6 +3156,37 @@ static void test_as_many_as_before(void)
     }
 }
 
+static void td_other_text_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    LNV_CHECK_OK(lnv_node_set_string(self->f->ui, td_convert_node[1]->node, LNV_PROP_TEXT, "two abcde"));
+}
+
+/* The application puts another text into the target when the source has given its own away. That is as long, and has the same words where
+ * they would be if the source had been before them in the same document. */
+static void test_as_long_as_before(void)
+{
+    size_t i;
+    for (i = 0u; i < 3u; ++i) {
+        TdUi f;
+        TdNode *from, *to;
+        if (!td_open(&f, TD_FONT)) return;
+        td_pair(&f, i, &from, &to);
+        td_set(from, "one [two ]three");
+        td_set(to, "two x");
+        from->hook = td_other_text_hook;
+        from->hook_in = LNV_UI_EVENT_CHANGE;
+        td_convert_node[1] = to;
+        td_drag(from, 5u, to, 4u);
+        from->hook = NULL;
+        td_step(&f, 16);
+        TD_IS(from, "one [two ]three");
+        td_text_is(to, "two abcde", __LINE__);
+        LNV_CHECK(td_told(&f, from, "copy"));
+        td_close(&f);
+    }
+}
+
 /* The text of the model does not get into the source, or not all of it. What the source would write back is without the new text then, or
  * without the end: either everything is as it was before, or nothing goes. */
 static void test_source_is_behind(void)
@@ -3910,15 +3941,53 @@ static void test_over_in_an_update(void)
     }
 }
 
+static void td_finish_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    self->hook = NULL;
+    td_finished(td_convert_node[0]->f, td_convert_host, LNV_DRAG_ACTION_COPY);
+}
+
+/* The system says that the drag is over while the target, or what is around it, is being destroyed: it is still there, with the text. */
+static void test_over_while_the_target_goes(void)
+{
+    size_t i;
+    for (i = 0u; i < 2u; ++i) {
+        TdUi f, g;
+        TdHost h;
+        LnvUiDragHost host = td_host(&h);
+        if (!td_open_with(&f, TD_FONT, &host) || !td_open(&g, TD_FONT)) return;
+        h.ui = f.ui;
+        td_set(&f.a, "one [two ]three");
+        td_set(&g.b, "xy");
+        td_carry(&f.a, 5u, lnv_vec2(500.0f, 20.0f));
+        (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(&g.b, 1u));
+        (void)td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(&g.b, 1u));
+        td_text_is(&g.b, "xtwo y", __LINE__);
+        LNV_CHECK_OK(lnv_node_focus(g.ui, g.b.node, LNV_FOCUS_PROGRAM));
+        td_listen(&g.b, LNV_UI_EVENT_FOCUS_LOST);
+        g.b.hook = td_finish_hook;
+        g.b.hook_in = LNV_UI_EVENT_FOCUS_LOST;
+        td_convert_node[0] = &f.a;
+        td_convert_host = &h;
+        lnv_node_destroy(g.ui, i == 0u ? g.b.node : g.board);
+        LNV_CHECK(g.b.hook == NULL && td_told(&f, &f.a, "copy"));
+        td_step(&f, 16);
+        TD_IS(&f.a, "one [two ]three");
+        td_close(&f);
+        td_close(&g);
+    }
+}
+
 /* The text cannot go back at once because there is no memory: later it does. */
 static void test_goes_back_without_memory(void)
 {
-    uint32_t cases = 0u, owed = 0u;
+    uint32_t cases = 0u, owed = 0u, typed = 0u;
     size_t i;
-    for (i = 0u; i < 12u; ++i) { /* 3 pairs, once or for good, with something typed before it is back */
+    for (i = 0u; i < 6u; ++i) { /* 3 pairs, once or for good */
         uint32_t k, most = 1u;
         for (k = 0u; k <= most; ++k) { /* the first one goes undisturbed, and counts */
-            const bool types = i >= 6u;
+            const bool types = (k & 1u) != 0u;
             TdUi f;
             TdDoc d;
             TdNode *from, *to;
@@ -3955,6 +4024,7 @@ static void test_goes_back_without_memory(void)
             owed += waits ? 1u : 0u;
             LNV_CHECK(!waits || lnv_ui_needs_frame(f.ui, NULL));
             if (types && waits) { /* a key comes before it is back */
+                typed++;
                 (void)snprintf(f.clip, sizeof(f.clip), "x");
                 LNV_CHECK_OK(lnv_node_focus(f.ui, from->node, LNV_FOCUS_PROGRAM));
                 td_key(&f, (LnvKey)'v', LNV_MOD_PRIMARY);
@@ -3981,7 +4051,7 @@ static void test_goes_back_without_memory(void)
             td_doc_close(&d);
         }
     }
-    LNV_CHECK(cases > 100u && owed > 10u);
+    if (cases <= 100u || owed <= 3u || typed <= 1u) lnv_test_failf(__FILE__, __LINE__, "%u cases, %u waited, %u typed", cases, owed, typed);
 }
 
 static TdFail *td_low;
@@ -3997,6 +4067,7 @@ static void td_low_hook(TdNode *self, LnvUiEvent *ev)
 static void test_two_go_back(void)
 {
     static char text[9001];
+    int64_t deadline = INT64_MAX;
     TdUi f;
     TdDoc d;
     TdFail fail;
@@ -4029,6 +4100,7 @@ static void test_two_go_back(void)
     td_text_is(&f.b, "two", __LINE__);
     TD_IS(&f.area, "one [two] three");
     f.a.hook = NULL;
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, &deadline)); /* it is tried again at once, not when somebody moves the mouse */
     fail.big = 0u;
     td_step(&f, 16);
     td_step(&f, 16);
@@ -4351,6 +4423,8 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.goes_back", test_goes_back},
     {"ui.text_drag.target_goes_with_what_is_around_it", test_target_goes_with_what_is_around_it},
     {"ui.text_drag.as_many_as_before", test_as_many_as_before},
+    {"ui.text_drag.as_long_as_before", test_as_long_as_before},
+    {"ui.text_drag.over_while_the_target_goes", test_over_while_the_target_goes},
     {"ui.text_drag.two_go_back", test_two_go_back},
     {"ui.text_drag.goes_back_without_memory", test_goes_back_without_memory},
     {"ui.text_drag.windows_that_go", test_windows_that_go},

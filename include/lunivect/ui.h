@@ -788,6 +788,8 @@ typedef struct LnvModelVtbl {
     /* LNV_ERR_NOT_FOUND: there is no such value. LNV_ERR_OUT_OF_MEMORY: there is no telling now; a `when` or `Repeat` of a
      * layout stays as it is and asks again in the next update, and a layout that is being made is not made. */
     LnvResult (*get)(LnvModel *model, const char *path, LnvValue *out_value);
+    /* Afterwards `get` has the new value, or what the model has made of it. `fn` can be called later, but a model that also stores it later
+     * loses text that is dragged from one control to another one with the same value. */
     LnvResult (*set)(LnvModel *model, const char *path, const LnvValue *value);
     LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvModel *model, uint64_t token);

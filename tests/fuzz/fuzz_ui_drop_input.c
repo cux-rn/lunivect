@@ -41,6 +41,7 @@ typedef struct FuzzDrop {
     uint32_t started, finished;
     bool texts;                      /* two of the nodes are text controls */
     bool shared;                     /* which show the same text of a model */
+    bool shows[2];                   /* and only that: the field, the area */
     bool ours;                       /* the drag that runs is one of fuzz_drop_start, not of selected text */
     uint32_t offered, released;
     uint32_t depth;
@@ -170,7 +171,7 @@ static void fuzz_drop_create(FuzzDrop *f, uint32_t i)
             LnvBindingDesc bd = lnv_binding_desc_default();
             bd.path = "doc";
             bd.model = lnv_store_model(g_fuzz_drop_store);
-            bd.mode = LNV_BINDING_TWO_WAY;
+            bd.mode = f->shows[kind == LNV_WIDGET_TEXT_AREA ? 1 : 0] ? LNV_BINDING_ONE_WAY : LNV_BINDING_TWO_WAY;
             FUZZ_DROP_CHECK(lnv_node_bind(f->ui, n->node, LNV_PROP_TEXT, &bd, NULL) == LNV_OK);
         }
     }
@@ -554,6 +555,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     how = fuzz_drop_byte(f);
     f->texts = (how & 0x10u) != 0u;
     f->shared = (how & 0x30u) == 0x30u;
+    f->shows[0] = (how & 0x40u) != 0u;
+    f->shows[1] = (how & 0x80u) != 0u;
     if (f->shared) {
         LnvValue v;
         memset(&v, 0, sizeof(v));
