@@ -1672,6 +1672,257 @@ static void test_media_mf_fallback(void)
 #endif
 }
 
+/* ==== What the pictures show ================================================================= */
+
+/* The pictures of the film as they are without a GPU, all 30. */
+static bool film_software_(Film_ *m, LnvMediaVideoFrame *out[FK_PICTURES])
+{
+    LnvMediaVideoDecoder *dec = fk_decoder_(m);
+    uint32_t n;
+    memset(out, 0, sizeof(out[0]) * FK_PICTURES);
+    if (dec == NULL) return false;
+    for (n = 0u; n < FK_PICTURES; ++n) {
+        if (lnv_media_video_decoder_read_frame(dec, &out[n]) != LNV_OK || out[n] == NULL || fk_number_(out[n]) != n) break;
+    }
+    lnv_media_video_decoder_destroy(dec);
+    return n == FK_PICTURES;
+}
+
+static bool fk_same_planes_(const LnvMediaVideoFrame *want, const uint8_t *y, uint32_t y_pitch, const uint8_t *uv, uint32_t uv_pitch)
+{
+    LnvMediaVideoCpuPlanes p;
+    uint32_t i;
+    if (lnv_media_video_frame_cpu_planes(want, &p) != LNV_OK || p.plane_count != 2u) return false;
+    for (i = 0u; i < p.height[0]; ++i) {
+        if (memcmp(p.data[0] + (size_t)i * p.row_pitch[0], y + (size_t)i * y_pitch, p.width[0]) != 0) return false;
+    }
+    for (i = 0u; i < p.height[1]; ++i) {
+        if (memcmp(p.data[1] + (size_t)i * p.row_pitch[1], uv + (size_t)i * uv_pitch, (size_t)p.width[1] * 2u) != 0) return false;
+    }
+    return true;
+}
+
+/* In the memory of the CPU each picture has always been a copy. */
+static void test_media_mf_pictures_software(void)
+{
+    static Film_ m;
+    static LnvMediaVideoFrame *want[FK_PICTURES], *f[FK_PICTURES];
+    uint32_t n;
+    LNV_REQUIRE(film_open_sized_(&m, 72u));
+    LNV_REQUIRE(film_software_(&m, want) && film_software_(&m, f));
+    for (n = 0u; n < FK_PICTURES; ++n) {
+        LnvMediaVideoCpuPlanes p;
+        LNV_CHECK_OK(lnv_media_video_frame_cpu_planes(f[n], &p));
+        LNV_CHECK(fk_same_planes_(want[n], p.data[0], p.row_pitch[0], p.data[1], p.row_pitch[1]));
+        LNV_CHECK(n == 0u || !fk_same_planes_(want[n - 1u], p.data[0], p.row_pitch[0], p.data[1], p.row_pitch[1]));
+    }
+    for (n = 0u; n < FK_PICTURES; ++n) {
+        lnv_media_video_frame_release(want[n]);
+        lnv_media_video_frame_release(f[n]);
+    }
+    film_close_(&m);
+}
+
+#if defined(LNV_HAS_GPU)
+/* The software device of the system; LNV_TEST_D3D11_HARDWARE=1: the GPU. */
+static LnvGpuDevice *fk_gpu_(LnvContext *ctx)
+{
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *gpu = NULL;
+    const char *hw = getenv("LNV_TEST_D3D11_HARDWARE");
+    dd.backend = LNV_GPU_BACKEND_D3D11;
+    if (hw == NULL || hw[0] == '\0' || strcmp(hw, "0") == 0) dd.flags |= LNV_GPU_DEVICE_SOFTWARE;
+    LNV_CHECK_OK(lnv_gpu_device_create(ctx, &dd, &gpu));
+    return gpu;
+}
+
+static LnvMediaVideoDecoder *fk_gpu_decoder_(Film_ *m, LnvGpuDevice *gpu)
+{
+    LnvMediaVideoDecoderDesc d = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoDecoder *dec = NULL;
+    d.prefer_hardware = true;
+    d.gpu = gpu;
+    LNV_CHECK_OK(lnv_media_video_decoder_create(m->src, &d, &dec));
+    return dec;
+}
+
+/* Reads pictures back, the way that a player takes them. */
+typedef struct Back_ {
+    LnvGpuDevice    *gpu;
+    ID3D11Texture2D *mid, *staging;
+    uint32_t         on_gpu; /* so many of them were */
+} Back_;
+
+static bool back_open_(Back_ *b, LnvGpuDevice *gpu, const LnvMediaVideoFrame *like)
+{
+    D3D11_TEXTURE2D_DESC td;
+    LnvMediaVideoFrameInfo fi;
+    memset(b, 0, sizeof(*b));
+    memset(&td, 0, sizeof(td));
+    b->gpu = gpu;
+    if (lnv_media_video_frame_info(like, &fi) != LNV_OK) return false;
+    td.Width = fi.width;
+    td.Height = fi.height;
+    td.MipLevels = 1u;
+    td.ArraySize = 1u;
+    td.Format = DXGI_FORMAT_NV12;
+    td.SampleDesc.Count = 1u;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(ID3D11Device_CreateTexture2D(lnv_gpu_d3d11_device(gpu), &td, NULL, &b->mid))) return false;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = 0u;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    return SUCCEEDED(ID3D11Device_CreateTexture2D(lnv_gpu_d3d11_device(gpu), &td, NULL, &b->staging));
+}
+
+static void back_close_(Back_ *b)
+{
+    if (b->mid != NULL) ID3D11Texture2D_Release(b->mid);
+    if (b->staging != NULL) ID3D11Texture2D_Release(b->staging);
+}
+
+/* Whether every byte of the picture is right. */
+static bool back_same_(Back_ *b, const LnvMediaVideoFrame *f, const LnvMediaVideoFrame *want)
+{
+    ID3D11DeviceContext *dctx = lnv_gpu_d3d11_context(b->gpu);
+    D3D11_MAPPED_SUBRESOURCE at;
+    D3D11_TEXTURE2D_DESC td;
+    LnvMediaVideoFrameInfo fi, wi;
+    bool same;
+    if (f == NULL || lnv_media_video_frame_info(f, &fi) != LNV_OK || lnv_media_video_frame_info(want, &wi) != LNV_OK) return false;
+    if (fi.pts_ns != wi.pts_ns || fi.width != wi.width || fi.height != wi.height) return false;
+    if (!fi.is_gpu_backed) {
+        LnvMediaVideoCpuPlanes p;
+        return lnv_media_video_frame_cpu_planes(f, &p) == LNV_OK && fk_same_planes_(want, p.data[0], p.row_pitch[0], p.data[1], p.row_pitch[1]);
+    }
+    b->on_gpu++;
+    if (lnv_media_mf_frame_copy_d3d11_(f, b->gpu, b->mid) != LNV_OK) return false;
+    ID3D11DeviceContext_CopyResource(dctx, (ID3D11Resource *)b->staging, (ID3D11Resource *)b->mid);
+    if (FAILED(ID3D11DeviceContext_Map(dctx, (ID3D11Resource *)b->staging, 0u, D3D11_MAP_READ, 0u, &at))) return false;
+    ID3D11Texture2D_GetDesc(b->staging, &td);
+    same = fk_same_planes_(want, (const uint8_t *)at.pData, at.RowPitch, (const uint8_t *)at.pData + (size_t)at.RowPitch * td.Height, at.RowPitch);
+    ID3D11DeviceContext_Unmap(dctx, (ID3D11Resource *)b->staging, 0u);
+    return same;
+}
+#endif
+
+/* The application keeps every picture of the film. None changes, also not when the decoder is gone. */
+static void test_media_mf_pictures_kept(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static const uint32_t height[] = {64u, 72u, 64u}; /* the second one is stored with eight more lines */
+    static Film_ m;
+    static LnvMediaVideoFrame *want[FK_PICTURES], *f[FK_PICTURES];
+    uint32_t round;
+    for (round = 0u; round < 3u; ++round) {
+        LnvMediaVideoDecoder *dec;
+        LnvMediaVideoDecodeInfo di;
+        LnvGpuDevice *gpu;
+        Back_ b;
+        uint32_t n, k, wrong = 0u;
+        LNV_REQUIRE(film_open_sized_(&m, height[round]) && film_software_(&m, want));
+        gpu = fk_gpu_(m.ctx);
+        LNV_REQUIRE(gpu != NULL && back_open_(&b, gpu, want[0]));
+        fk_begin_(FK_MS(2000));
+        dec = fk_gpu_decoder_(&m, gpu);
+        LNV_REQUIRE(dec != NULL);
+        LNV_CHECK_OK(lnv_media_video_decoder_info(dec, &di));
+        memset(f, 0, sizeof(f));
+        for (n = 0u; n < FK_PICTURES; ++n) {
+            LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f[n]));
+            if (n % 7u != 0u && n + 1u != FK_PICTURES) continue;
+            for (k = 0u; k <= n; ++k) if (!back_same_(&b, f[k], want[k])) wrong++;
+        }
+        LNV_CHECK_EQ_U64(wrong, 0u);
+        LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 1u);
+        lnv_media_video_decoder_destroy(dec);
+        for (n = 0u; n < FK_PICTURES; ++n) if (!back_same_(&b, f[n], want[n])) wrong++;
+        LNV_CHECK_EQ_U64(wrong, 0u);
+        fk_end_();
+        printf("  %u lines, detail='%s': %u of %u looks at pictures on the GPU were wrong\n", height[round], di.detail, wrong, b.on_gpu);
+        for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(f[n * 7u % FK_PICTURES]);
+        for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
+        back_close_(&b);
+        lnv_gpu_device_destroy(gpu);
+        film_close_(&m);
+    }
+#endif
+}
+
+/* A queue, as in the player. As long as it holds no more than the decoder has places for, nothing is copied. */
+static void test_media_mf_pictures_queue(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static const uint32_t holds[] = {1u, 6u, 7u, 16u};
+    static Film_ m;
+    static LnvMediaVideoFrame *want[FK_PICTURES];
+    LnvGpuDevice *gpu;
+    Back_ b;
+    ULONG refs[2] = {0u, 0u};
+    uint32_t i, n, k;
+    LNV_REQUIRE(film_open_sized_(&m, 72u) && film_software_(&m, want));
+    gpu = fk_gpu_(m.ctx);
+    LNV_REQUIRE(gpu != NULL && back_open_(&b, gpu, want[0]));
+    for (k = 0u; k < 2u; ++k) {
+        for (i = 0u; i < sizeof(holds) / sizeof(holds[0]); ++i) {
+            LnvMediaVideoFrame *q[16];
+            uint32_t shows[16], head = 0u, count = 0u, wrong = 0u, next = 0u;
+            LnvMediaVideoDecoder *dec;
+            fk_begin_(FK_MS(400));
+            dec = fk_gpu_decoder_(&m, gpu);
+            LNV_REQUIRE(dec != NULL);
+            for (n = 0u; n < 60u; ++n) {
+                LnvMediaVideoFrame *f = NULL;
+                if (n == 20u) { /* what is in the queue is still shown after a jump, and after a reader that is given up */
+                    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[4], LNV_MEDIA_SEEK_EXACT, NULL));
+                    next = 4u;
+                }
+                if (n == 40u) fk_lose_(0u, 1u);
+                if (next == FK_PICTURES) {
+                    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[0], LNV_MEDIA_SEEK_FAST, NULL));
+                    next = 0u;
+                }
+                if (count == holds[i]) {
+                    if (!back_same_(&b, q[head], want[shows[head]])) wrong++;
+                    lnv_media_video_frame_release(q[head]);
+                    head = (head + 1u) % 16u;
+                    count--;
+                }
+                LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f));
+                LNV_CHECK(f != NULL);
+                if (f == NULL) break;
+                shows[(head + count) % 16u] = next++;
+                q[(head + count++) % 16u] = f;
+            }
+            LNV_CHECK_EQ_U64(wrong, 0u);
+            (void)0;
+            lnv_media_video_decoder_destroy(dec);
+            while (count > 0u) {
+                if (!back_same_(&b, q[head], want[shows[head]])) wrong++;
+                lnv_media_video_frame_release(q[head]);
+                head = (head + 1u) % 16u;
+                count--;
+            }
+            LNV_CHECK_EQ_U64(wrong, 0u);
+            fk_end_();
+        }
+        (void)lnv_gpu_wait_idle(gpu);
+        ID3D11Device_AddRef(lnv_gpu_d3d11_device(gpu));
+        refs[k] = ID3D11Device_Release(lnv_gpu_d3d11_device(gpu));
+    }
+    LNV_CHECK_EQ_U64(refs[1], refs[0]);
+    LNV_CHECK(b.on_gpu > 0u);
+    for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
+    back_close_(&b);
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
 /* ==== The real one =========================================================================== */
 
 typedef struct Apartment_ {
@@ -1763,6 +2014,9 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.read_error", test_media_mf_read_error},
     {"media.mf.lost_request_d3d11", test_media_mf_lost_request_d3d11},
     {"media.mf.device_reason", test_media_mf_device_reason},
+    {"media.mf.pictures_software", test_media_mf_pictures_software},
+    {"media.mf.pictures_kept", test_media_mf_pictures_kept},
+    {"media.mf.pictures_queue", test_media_mf_pictures_queue},
     {"media.mf.fallback", test_media_mf_fallback},
     {"media.mf.apartments", test_media_mf_apartments},
     {"media.mf.wakes_at_once", test_media_mf_wakes_at_once},
