@@ -705,6 +705,59 @@ static void test_lw_compiled(void)
 }
 #endif
 
+/* The rules of a theme document, for a widget, for its base, for a class of it and with a token. */
+static void test_lw_theme(void)
+{
+    static const char text[] =
+        "--! lnvl 1\n"
+        "{ Theme; name = \"mine\"; base = \"dark\"; tokens = { [\"color.accent\"] = \"#102030\"; };\n"
+        "  rules = {\n"
+        "    [\"HexView\"] = { radix = \"octal\"; shown = { \"bytes\", \"text\" }; bytesPerRow = 8; zoom = 0.1; };\n"
+        "    [\"HexView.wide\"] = { bytesPerRow = 32; lineBrush = theme \"color.accent\"; };\n"
+        "    [\"ScrollArea\"] = { smoothScroll = false; };\n"
+        "  };\n"
+        "}\n";
+    LwUi_ f;
+    LnvLayoutSchema *schema;
+    LnvLayoutInstance *inst;
+    LnvLayoutDoc *doc;
+    LnvTheme *theme = NULL;
+    LnvNode a, b;
+    LnvValue v;
+    char diags[1024];
+    if (!lw_open(&f, LW_ALL)) return;
+    (void)lw_hex_view(f.ui);
+    LNV_CHECK(lw_load(&f, text, NULL, LNV_ERR_PARSE, diags, sizeof(diags)) == NULL);
+    schema = lw_schema(&f);
+    doc = lw_load(&f, text, schema, LNV_OK, diags, sizeof(diags));
+    if (diags[0] != '\0') printf("%s", diags);
+    LNV_CHECK(lnv_layout_doc_kind(doc) == LNV_LAYOUT_DOC_THEME);
+    LNV_CHECK_OK(lnv_layout_doc_create_theme(doc, NULL, &theme));
+    lnv_layout_doc_release(doc);
+    LNV_CHECK(f.warnings[0] == '\0');
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, theme));
+    lnv_theme_release(theme);
+    doc = lw_load(&f, "--! lnvl 1\n{ Column; { HexView; id = \"a\"; }; { HexView; id = \"b\"; class = \"wide\"; radix = \"hex\"; }; }\n", schema, LNV_OK,
+                  diags, sizeof(diags));
+    inst = lw_show(&f, doc, NULL);
+    lnv_layout_doc_release(doc);
+    lw_step(&f);
+    a = lnv_ui_find(f.ui, lnv_ui_root(f.ui), "a");
+    b = lnv_ui_find(f.ui, lnv_ui_root(f.ui), "b");
+    LNV_CHECK_EQ_U64(lw_get(f.ui, a, "radix").u.bits, 1u);
+    LNV_CHECK_EQ_U64(lw_get(f.ui, a, "shown").u.bits, 6u);
+    LNV_CHECK_EQ_INT(lw_get(f.ui, a, "bytesPerRow").u.i, 8);
+    LNV_CHECK_NEAR(lw_get(f.ui, a, "zoom").u.f, 0.1f, 0.0f);
+    LNV_CHECK(!lw_get(f.ui, a, "smoothScroll").u.b);
+    LNV_CHECK_EQ_U64(lw_get(f.ui, b, "radix").u.bits, 0u); /* what the layout says itself */
+    LNV_CHECK_EQ_INT(lw_get(f.ui, b, "bytesPerRow").u.i, 32);
+    v = lw_get(f.ui, b, "lineBrush");
+    LNV_CHECK(v.type == LNV_VALUE_BRUSH && v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.b > v.u.brush.color.r);
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_schema_release(schema);
+    lw_close(&f);
+}
+
 /* ==== Programs that were made before there was a schema ====================================== */
 
 static const char k_lw_file[] = "--! lnvl 1\n{ Column; { Button; text = \"b\"; }; }\n";
@@ -1334,6 +1387,7 @@ LNV_TEST_SUITE(layout_widgets) = {
 #if defined(LNV_TEST_WIDGETS_JSON)
     {"layout.runtime.widgets.compiled", test_lw_compiled},
 #endif
+    {"layout.runtime.widgets.theme", test_lw_theme},
     {"layout.runtime.widgets.old_desc", test_lw_old_desc},
     {"layout.runtime.widgets.arguments", test_lw_arguments},
     {"layout.runtime.widgets.derived", test_lw_derived},
