@@ -23,8 +23,8 @@
   - [Module render2d](#module-render2d) (47 functions, 37 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
-  - [Module text](#module-text) (35 functions, 38 types)
-  - [Module ui](#module-ui) (339 functions, 171 types)
+  - [Module text](#module-text) (36 functions, 38 types)
+  - [Module ui](#module-ui) (346 functions, 173 types)
 
 ## Error Codes
 
@@ -694,145 +694,145 @@ Source: `include/lunivect/core/base.h`
 ## Built-in Themes & Tokens
 
 ### Default Dark (`dark`)
-- `window.background` (`Color`): `"#111419FF"`
-- `color.surface` (`Color`): `"#181C24FF"`
-- `color.surfaceSubtle` (`Color`): `"#202632FF"`
-- `color.surfaceHover` (`Color`): `"#2A3242FF"`
-- `color.surfacePressed` (`Color`): `"#343E52FF"`
-- `color.border` (`Color`): `"#2C3442FF"`
-- `color.borderStrong` (`Color`): `"#455166FF"`
-- `color.text` (`Color`): `"#F0F3F8FF"`
-- `color.textMuted` (`Color`): `"#9AA6BAFF"`
-- `color.textDisabled` (`Color`): `"#707D92FF"`
-- `color.accent` (`Color`): `"#2F6FEBFF"`
-- `color.accentHover` (`Color`): `"#255FD1FF"`
-- `color.accentPressed` (`Color`): `"#1B49A8FF"`
-- `color.accentText` (`Color`): `"#FFFFFFFF"`
-- `color.danger` (`Color`): `"#D9383AFF"`
-- `color.dangerHover` (`Color`): `"#C22C2EFF"`
-- `color.dangerPressed` (`Color`): `"#A52022FF"`
-- `color.focusRing` (`Color`): `"#60A5FAFF"`
-- `color.scrim` (`Color`): `"#00000099"`
-- `color.splitter` (`Color`): `"#2C3442FF"`
-- `color.splitter.hover` (`Color`): `"#60A5FAFF"`
-- `color.list.selected` (`Color`): `"#1E3250FF"`
-- `color.list.selectedHover` (`Color`): `"#274066FF"`
-- `color.list.selectedPressed` (`Color`): `"#172740FF"`
-- `color.list.hover` (`Color`): `"#242C3BFF"`
-- `color.surface.menu` (`Color`): `"#1E2430FF"`
-- `color.surface.dialog` (`Color`): `"#1C222CFF"`
-- `color.tab.active` (`Color`): `"#181C24FF"`
-- `color.tab.inactive` (`Color`): `"#13171DFF"`
-- `font.size` (`Float`): `14.0`
-- `font.mono` (`String`): `"monospace"`
-- `focus.ringWidth` (`Float`): `1.5`
-- `radius.sm` (`CornerRadii`): `5`
-- `radius.md` (`CornerRadii`): `8`
-- `border.thin` (`Thickness`): `1`
-- `control.height` (`Length`): `"28dp"`
-- `control.padding` (`Thickness`): `[12, 4, 12, 4]`
-- `shadow.1` (`Shadows`): `[{"y": 1, "blur": 2, "color": "#00000047"}, {"blur": 2, "color": "#0000003D"}]`
-- `shadow.2` (`Shadows`): `[{"y": 3, "blur": 8, "color": "#00000052"}, {"blur": 2, "color": "#0000003D"}]`
-- `shadow.3` (`Shadows`): `[{"y": 6, "blur": 16, "color": "#0000005C"}, {"blur": 3, "color": "#00000047"}]`
-- `shadow.4` (`Shadows`): `[{"y": 10, "blur": 28, "color": "#00000066"}, {"blur": 4, "color": "#00000047"}]`
-- `shadow.5` (`Shadows`): `[{"y": 18, "blur": 48, "color": "#00000075"}, {"blur": 6, "color": "#00000052"}]`
-- `material.popup` (`Filters`): `[]`
-- `material.dialog` (`Filters`): `[]`
-- `material.acrylic` (`Filters`): `[{"type": "blur", "sigma": 20}, {"type": "saturate", "amount": 1.25}, {"type": "noise", "amount": 0.02}]`
+- `window.background` (`Color`): `"#111419FF"` — What lies behind everything in a window.
+- `color.surface` (`Color`): `"#181C24FF"` — Background of a control: panels, lists, text fields, buttons.
+- `color.surfaceSubtle` (`Color`): `"#202632FF"` — Background that is a little apart from `color.surface`: header rows, gutters, the track of a bar, a field that cannot be edited.
+- `color.surfaceHover` (`Color`): `"#2A3242FF"` — Background of a button under the pointer. Text on it: `color.text`, but `color.accentText` in the high contrast theme; for rows with text take `color.list.hover`.
+- `color.surfacePressed` (`Color`): `"#343E52FF"` — Background of a button that is held down. Text on it as on `color.surfaceHover`.
+- `color.border` (`Color`): `"#2C3442FF"` — Quiet lines: borders of panels, separators, grid lines.
+- `color.borderStrong` (`Color`): `"#455166FF"` — Lines that have to be seen: borders of buttons, fields, menus and dialogs, the thumb of a scrollbar.
+- `color.text` (`Color`): `"#F0F3F8FF"` — Text and icons.
+- `color.textMuted` (`Color`): `"#9AA6BAFF"` — Text that matters less: line numbers, column headers, placeholders, hints.
+- `color.textDisabled` (`Color`): `"#707D92FF"` — Text and icons of something that is disabled.
+- `color.accent` (`Color`): `"#2F6FEBFF"` — The color of the application, for the one thing that stands out: main button, checked box, progress, text cursor, border of the field with the focus.
+- `color.accentHover` (`Color`): `"#255FD1FF"` — `color.accent` under the pointer.
+- `color.accentPressed` (`Color`): `"#1B49A8FF"` — `color.accent` while it is held down.
+- `color.accentText` (`Color`): `"#FFFFFFFF"` — Text and icons on `color.accent`, `color.danger` and what goes with them.
+- `color.danger` (`Color`): `"#D9383AFF"` — Something that destroys, has failed or is invalid.
+- `color.dangerHover` (`Color`): `"#C22C2EFF"` — `color.danger` under the pointer.
+- `color.dangerPressed` (`Color`): `"#A52022FF"` — `color.danger` while it is held down.
+- `color.focusRing` (`Color`): `"#60A5FAFF"` — The ring around what has the keyboard focus, `focus.ringWidth` wide.
+- `color.scrim` (`Color`): `"#00000099"` — Dims the window behind a modal dialog.
+- `color.splitter` (`Color`): `"#2C3442FF"` — The line between two panes.
+- `color.splitter.hover` (`Color`): `"#60A5FAFF"` — That line while the pointer is over it or drags it.
+- `color.list.selected` (`Color`): `"#1E3250FF"` — Background of selected rows, cells and text. Text on it: `color.text`.
+- `color.list.selectedHover` (`Color`): `"#274066FF"` — A selected row under the pointer.
+- `color.list.selectedPressed` (`Color`): `"#172740FF"` — A selected row that is held down.
+- `color.list.hover` (`Color`): `"#242C3BFF"` — Background of a row under the pointer. Text on it: `color.text`.
+- `color.surface.menu` (`Color`): `"#1E2430FF"` — Background of menus, tooltips and other small popups.
+- `color.surface.dialog` (`Color`): `"#1C222CFF"` — Background of dialogs.
+- `color.tab.active` (`Color`): `"#181C24FF"` — Background of the tab in view.
+- `color.tab.inactive` (`Color`): `"#13171DFF"` — Background of the strip with the tabs.
+- `font.size` (`Float`): `14.0` — Size of text, DIP. Inherited: a control has it in `fontSize`.
+- `font.mono` (`String`): `"monospace"` — Font family in which all characters are equally wide: code, numbers in columns, hex dumps.
+- `focus.ringWidth` (`Float`): `1.5` — Width of the focus ring, DIP.
+- `radius.sm` (`CornerRadii`): `5` — Corners of controls: buttons, fields, lists.
+- `radius.md` (`CornerRadii`): `8` — Corners of panels, menus and dialogs.
+- `border.thin` (`Thickness`): `1` — Width of the usual border. 2 DIP in the high contrast theme, so do not take 1 for granted.
+- `control.height` (`Length`): `"28dp"` — Least height of a control with one line of text; depends on the density.
+- `control.padding` (`Thickness`): `[12, 4, 12, 4]` — Room between the border of a control and its text; depends on the density.
+- `shadow.1` (`Shadows`): `[{"y": 1, "blur": 2, "color": "#00000047"}, {"blur": 2, "color": "#0000003D"}]` — Shadow of something that lies on the page: a card. The high contrast theme has no shadows.
+- `shadow.2` (`Shadows`): `[{"y": 3, "blur": 8, "color": "#00000052"}, {"blur": 2, "color": "#0000003D"}]` — A card under the pointer.
+- `shadow.3` (`Shadows`): `[{"y": 6, "blur": 16, "color": "#0000005C"}, {"blur": 3, "color": "#00000047"}]` — Menus, tooltips, dropdowns.
+- `shadow.4` (`Shadows`): `[{"y": 10, "blur": 28, "color": "#00000066"}, {"blur": 4, "color": "#00000047"}]` — Command palette, messages that pop up.
+- `shadow.5` (`Shadows`): `[{"y": 18, "blur": 48, "color": "#00000075"}, {"blur": 6, "color": "#00000052"}]` — Dialogs.
+- `material.popup` (`Filters`): `[]` — Filters for what is behind a menu or tooltip, for a theme with frosted glass; needs a background that is not opaque.
+- `material.dialog` (`Filters`): `[]` — The same behind a dialog.
+- `material.acrylic` (`Filters`): `[{"type": "blur", "sigma": 20}, {"type": "saturate", "amount": 1.25}, {"type": "noise", "amount": 0.02}]` — Frosted glass, ready for `backdropFilter` of a panel with a background that is not opaque.
 
 ### High Contrast (`highContrast`)
-- `window.background` (`Color`): `"#000000FF"`
-- `color.surface` (`Color`): `"#000000FF"`
-- `color.surfaceSubtle` (`Color`): `"#121212FF"`
-- `color.surfaceHover` (`Color`): `"#1AEBFFFF"`
-- `color.surfacePressed` (`Color`): `"#FFFF00FF"`
-- `color.border` (`Color`): `"#FFFFFFFF"`
-- `color.borderStrong` (`Color`): `"#FFFFFFFF"`
-- `color.text` (`Color`): `"#FFFFFFFF"`
-- `color.textMuted` (`Color`): `"#E0E0E0FF"`
-- `color.textDisabled` (`Color`): `"#3FF23FFF"`
-- `color.accent` (`Color`): `"#FFFF00FF"`
-- `color.accentHover` (`Color`): `"#1AEBFFFF"`
-- `color.accentPressed` (`Color`): `"#FFFFFFFF"`
-- `color.accentText` (`Color`): `"#000000FF"`
-- `color.danger` (`Color`): `"#FF4040FF"`
-- `color.dangerHover` (`Color`): `"#1AEBFFFF"`
-- `color.dangerPressed` (`Color`): `"#FFFFFFFF"`
-- `color.focusRing` (`Color`): `"#FFFF00FF"`
-- `color.scrim` (`Color`): `"#000000BF"`
-- `color.splitter` (`Color`): `"#FFFFFFFF"`
-- `color.splitter.hover` (`Color`): `"#1AEBFFFF"`
-- `color.list.selected` (`Color`): `"#004080FF"`
-- `color.list.selectedHover` (`Color`): `"#0055AAFF"`
-- `color.list.selectedPressed` (`Color`): `"#003060FF"`
-- `color.list.hover` (`Color`): `"#1A1A1AFF"`
-- `color.surface.menu` (`Color`): `"#000000FF"`
-- `color.surface.dialog` (`Color`): `"#000000FF"`
-- `color.tab.active` (`Color`): `"#000000FF"`
-- `color.tab.inactive` (`Color`): `"#121212FF"`
-- `font.size` (`Float`): `14.0`
-- `font.mono` (`String`): `"monospace"`
-- `focus.ringWidth` (`Float`): `2.5`
-- `radius.sm` (`CornerRadii`): `2`
-- `radius.md` (`CornerRadii`): `2`
-- `border.thin` (`Thickness`): `2`
-- `control.height` (`Length`): `"28dp"`
-- `control.padding` (`Thickness`): `[10, 4, 10, 4]`
-- `shadow.1` (`Shadows`): `[]`
-- `shadow.2` (`Shadows`): `[]`
-- `shadow.3` (`Shadows`): `[]`
-- `shadow.4` (`Shadows`): `[]`
-- `shadow.5` (`Shadows`): `[]`
-- `material.popup` (`Filters`): `[]`
-- `material.dialog` (`Filters`): `[]`
-- `material.acrylic` (`Filters`): `[]`
+- `window.background` (`Color`): `"#000000FF"` — What lies behind everything in a window.
+- `color.surface` (`Color`): `"#000000FF"` — Background of a control: panels, lists, text fields, buttons.
+- `color.surfaceSubtle` (`Color`): `"#121212FF"` — Background that is a little apart from `color.surface`: header rows, gutters, the track of a bar, a field that cannot be edited.
+- `color.surfaceHover` (`Color`): `"#1AEBFFFF"` — Background of a button under the pointer. Text on it: `color.text`, but `color.accentText` in the high contrast theme; for rows with text take `color.list.hover`.
+- `color.surfacePressed` (`Color`): `"#FFFF00FF"` — Background of a button that is held down. Text on it as on `color.surfaceHover`.
+- `color.border` (`Color`): `"#FFFFFFFF"` — Quiet lines: borders of panels, separators, grid lines.
+- `color.borderStrong` (`Color`): `"#FFFFFFFF"` — Lines that have to be seen: borders of buttons, fields, menus and dialogs, the thumb of a scrollbar.
+- `color.text` (`Color`): `"#FFFFFFFF"` — Text and icons.
+- `color.textMuted` (`Color`): `"#E0E0E0FF"` — Text that matters less: line numbers, column headers, placeholders, hints.
+- `color.textDisabled` (`Color`): `"#3FF23FFF"` — Text and icons of something that is disabled.
+- `color.accent` (`Color`): `"#FFFF00FF"` — The color of the application, for the one thing that stands out: main button, checked box, progress, text cursor, border of the field with the focus.
+- `color.accentHover` (`Color`): `"#1AEBFFFF"` — `color.accent` under the pointer.
+- `color.accentPressed` (`Color`): `"#FFFFFFFF"` — `color.accent` while it is held down.
+- `color.accentText` (`Color`): `"#000000FF"` — Text and icons on `color.accent`, `color.danger` and what goes with them.
+- `color.danger` (`Color`): `"#FF4040FF"` — Something that destroys, has failed or is invalid.
+- `color.dangerHover` (`Color`): `"#1AEBFFFF"` — `color.danger` under the pointer.
+- `color.dangerPressed` (`Color`): `"#FFFFFFFF"` — `color.danger` while it is held down.
+- `color.focusRing` (`Color`): `"#FFFF00FF"` — The ring around what has the keyboard focus, `focus.ringWidth` wide.
+- `color.scrim` (`Color`): `"#000000BF"` — Dims the window behind a modal dialog.
+- `color.splitter` (`Color`): `"#FFFFFFFF"` — The line between two panes.
+- `color.splitter.hover` (`Color`): `"#1AEBFFFF"` — That line while the pointer is over it or drags it.
+- `color.list.selected` (`Color`): `"#004080FF"` — Background of selected rows, cells and text. Text on it: `color.text`.
+- `color.list.selectedHover` (`Color`): `"#0055AAFF"` — A selected row under the pointer.
+- `color.list.selectedPressed` (`Color`): `"#003060FF"` — A selected row that is held down.
+- `color.list.hover` (`Color`): `"#1A1A1AFF"` — Background of a row under the pointer. Text on it: `color.text`.
+- `color.surface.menu` (`Color`): `"#000000FF"` — Background of menus, tooltips and other small popups.
+- `color.surface.dialog` (`Color`): `"#000000FF"` — Background of dialogs.
+- `color.tab.active` (`Color`): `"#000000FF"` — Background of the tab in view.
+- `color.tab.inactive` (`Color`): `"#121212FF"` — Background of the strip with the tabs.
+- `font.size` (`Float`): `14.0` — Size of text, DIP. Inherited: a control has it in `fontSize`.
+- `font.mono` (`String`): `"monospace"` — Font family in which all characters are equally wide: code, numbers in columns, hex dumps.
+- `focus.ringWidth` (`Float`): `2.5` — Width of the focus ring, DIP.
+- `radius.sm` (`CornerRadii`): `2` — Corners of controls: buttons, fields, lists.
+- `radius.md` (`CornerRadii`): `2` — Corners of panels, menus and dialogs.
+- `border.thin` (`Thickness`): `2` — Width of the usual border. 2 DIP in the high contrast theme, so do not take 1 for granted.
+- `control.height` (`Length`): `"28dp"` — Least height of a control with one line of text; depends on the density.
+- `control.padding` (`Thickness`): `[10, 4, 10, 4]` — Room between the border of a control and its text; depends on the density.
+- `shadow.1` (`Shadows`): `[]` — Shadow of something that lies on the page: a card. The high contrast theme has no shadows.
+- `shadow.2` (`Shadows`): `[]` — A card under the pointer.
+- `shadow.3` (`Shadows`): `[]` — Menus, tooltips, dropdowns.
+- `shadow.4` (`Shadows`): `[]` — Command palette, messages that pop up.
+- `shadow.5` (`Shadows`): `[]` — Dialogs.
+- `material.popup` (`Filters`): `[]` — Filters for what is behind a menu or tooltip, for a theme with frosted glass; needs a background that is not opaque.
+- `material.dialog` (`Filters`): `[]` — The same behind a dialog.
+- `material.acrylic` (`Filters`): `[]` — Frosted glass, ready for `backdropFilter` of a panel with a background that is not opaque.
 
 ### Default Light (`light`)
-- `window.background` (`Color`): `"#F2F4F8FF"`
-- `color.surface` (`Color`): `"#FFFFFFFF"`
-- `color.surfaceSubtle` (`Color`): `"#EEF1F6FF"`
-- `color.surfaceHover` (`Color`): `"#E4E9F2FF"`
-- `color.surfacePressed` (`Color`): `"#D5DDEAFF"`
-- `color.border` (`Color`): `"#D8DEE8FF"`
-- `color.borderStrong` (`Color`): `"#B4BFCEFF"`
-- `color.text` (`Color`): `"#14181FFF"`
-- `color.textMuted` (`Color`): `"#525D6EFF"`
-- `color.textDisabled` (`Color`): `"#7A8699FF"`
-- `color.accent` (`Color`): `"#2563EBFF"`
-- `color.accentHover` (`Color`): `"#1D4ED8FF"`
-- `color.accentPressed` (`Color`): `"#1E40AFFF"`
-- `color.accentText` (`Color`): `"#FFFFFFFF"`
-- `color.danger` (`Color`): `"#D92D20FF"`
-- `color.dangerHover` (`Color`): `"#B42318FF"`
-- `color.dangerPressed` (`Color`): `"#912018FF"`
-- `color.focusRing` (`Color`): `"#2563EBFF"`
-- `color.scrim` (`Color`): `"#0F172A59"`
-- `color.splitter` (`Color`): `"#D8DEE8FF"`
-- `color.splitter.hover` (`Color`): `"#2563EBFF"`
-- `color.list.selected` (`Color`): `"#E3EEFCFF"`
-- `color.list.selectedHover` (`Color`): `"#D2E4FAFF"`
-- `color.list.selectedPressed` (`Color`): `"#BFD8F8FF"`
-- `color.list.hover` (`Color`): `"#EEF2F8FF"`
-- `color.surface.menu` (`Color`): `"#FFFFFFFF"`
-- `color.surface.dialog` (`Color`): `"#FFFFFFFF"`
-- `color.tab.active` (`Color`): `"#FFFFFFFF"`
-- `color.tab.inactive` (`Color`): `"#ECEFF5FF"`
-- `font.size` (`Float`): `14.0`
-- `font.mono` (`String`): `"monospace"`
-- `focus.ringWidth` (`Float`): `1.5`
-- `radius.sm` (`CornerRadii`): `5`
-- `radius.md` (`CornerRadii`): `8`
-- `border.thin` (`Thickness`): `1`
-- `control.height` (`Length`): `"28dp"`
-- `control.padding` (`Thickness`): `[12, 4, 12, 4]`
-- `shadow.1` (`Shadows`): `[{"y": 1, "blur": 2, "color": "#0000001F"}, {"blur": 2, "color": "#0000001A"}]`
-- `shadow.2` (`Shadows`): `[{"y": 3, "blur": 8, "color": "#00000024"}, {"blur": 2, "color": "#0000001A"}]`
-- `shadow.3` (`Shadows`): `[{"y": 6, "blur": 16, "color": "#00000029"}, {"blur": 3, "color": "#0000001F"}]`
-- `shadow.4` (`Shadows`): `[{"y": 10, "blur": 28, "color": "#0000002E"}, {"blur": 4, "color": "#0000001F"}]`
-- `shadow.5` (`Shadows`): `[{"y": 18, "blur": 48, "color": "#00000038"}, {"blur": 6, "color": "#00000024"}]`
-- `material.popup` (`Filters`): `[]`
-- `material.dialog` (`Filters`): `[]`
-- `material.acrylic` (`Filters`): `[{"type": "blur", "sigma": 20}, {"type": "saturate", "amount": 1.25}, {"type": "noise", "amount": 0.02}]`
+- `window.background` (`Color`): `"#F2F4F8FF"` — What lies behind everything in a window.
+- `color.surface` (`Color`): `"#FFFFFFFF"` — Background of a control: panels, lists, text fields, buttons.
+- `color.surfaceSubtle` (`Color`): `"#EEF1F6FF"` — Background that is a little apart from `color.surface`: header rows, gutters, the track of a bar, a field that cannot be edited.
+- `color.surfaceHover` (`Color`): `"#E4E9F2FF"` — Background of a button under the pointer. Text on it: `color.text`, but `color.accentText` in the high contrast theme; for rows with text take `color.list.hover`.
+- `color.surfacePressed` (`Color`): `"#D5DDEAFF"` — Background of a button that is held down. Text on it as on `color.surfaceHover`.
+- `color.border` (`Color`): `"#D8DEE8FF"` — Quiet lines: borders of panels, separators, grid lines.
+- `color.borderStrong` (`Color`): `"#B4BFCEFF"` — Lines that have to be seen: borders of buttons, fields, menus and dialogs, the thumb of a scrollbar.
+- `color.text` (`Color`): `"#14181FFF"` — Text and icons.
+- `color.textMuted` (`Color`): `"#525D6EFF"` — Text that matters less: line numbers, column headers, placeholders, hints.
+- `color.textDisabled` (`Color`): `"#7A8699FF"` — Text and icons of something that is disabled.
+- `color.accent` (`Color`): `"#2563EBFF"` — The color of the application, for the one thing that stands out: main button, checked box, progress, text cursor, border of the field with the focus.
+- `color.accentHover` (`Color`): `"#1D4ED8FF"` — `color.accent` under the pointer.
+- `color.accentPressed` (`Color`): `"#1E40AFFF"` — `color.accent` while it is held down.
+- `color.accentText` (`Color`): `"#FFFFFFFF"` — Text and icons on `color.accent`, `color.danger` and what goes with them.
+- `color.danger` (`Color`): `"#D92D20FF"` — Something that destroys, has failed or is invalid.
+- `color.dangerHover` (`Color`): `"#B42318FF"` — `color.danger` under the pointer.
+- `color.dangerPressed` (`Color`): `"#912018FF"` — `color.danger` while it is held down.
+- `color.focusRing` (`Color`): `"#2563EBFF"` — The ring around what has the keyboard focus, `focus.ringWidth` wide.
+- `color.scrim` (`Color`): `"#0F172A59"` — Dims the window behind a modal dialog.
+- `color.splitter` (`Color`): `"#D8DEE8FF"` — The line between two panes.
+- `color.splitter.hover` (`Color`): `"#2563EBFF"` — That line while the pointer is over it or drags it.
+- `color.list.selected` (`Color`): `"#E3EEFCFF"` — Background of selected rows, cells and text. Text on it: `color.text`.
+- `color.list.selectedHover` (`Color`): `"#D2E4FAFF"` — A selected row under the pointer.
+- `color.list.selectedPressed` (`Color`): `"#BFD8F8FF"` — A selected row that is held down.
+- `color.list.hover` (`Color`): `"#EEF2F8FF"` — Background of a row under the pointer. Text on it: `color.text`.
+- `color.surface.menu` (`Color`): `"#FFFFFFFF"` — Background of menus, tooltips and other small popups.
+- `color.surface.dialog` (`Color`): `"#FFFFFFFF"` — Background of dialogs.
+- `color.tab.active` (`Color`): `"#FFFFFFFF"` — Background of the tab in view.
+- `color.tab.inactive` (`Color`): `"#ECEFF5FF"` — Background of the strip with the tabs.
+- `font.size` (`Float`): `14.0` — Size of text, DIP. Inherited: a control has it in `fontSize`.
+- `font.mono` (`String`): `"monospace"` — Font family in which all characters are equally wide: code, numbers in columns, hex dumps.
+- `focus.ringWidth` (`Float`): `1.5` — Width of the focus ring, DIP.
+- `radius.sm` (`CornerRadii`): `5` — Corners of controls: buttons, fields, lists.
+- `radius.md` (`CornerRadii`): `8` — Corners of panels, menus and dialogs.
+- `border.thin` (`Thickness`): `1` — Width of the usual border. 2 DIP in the high contrast theme, so do not take 1 for granted.
+- `control.height` (`Length`): `"28dp"` — Least height of a control with one line of text; depends on the density.
+- `control.padding` (`Thickness`): `[12, 4, 12, 4]` — Room between the border of a control and its text; depends on the density.
+- `shadow.1` (`Shadows`): `[{"y": 1, "blur": 2, "color": "#0000001F"}, {"blur": 2, "color": "#0000001A"}]` — Shadow of something that lies on the page: a card. The high contrast theme has no shadows.
+- `shadow.2` (`Shadows`): `[{"y": 3, "blur": 8, "color": "#00000024"}, {"blur": 2, "color": "#0000001A"}]` — A card under the pointer.
+- `shadow.3` (`Shadows`): `[{"y": 6, "blur": 16, "color": "#00000029"}, {"blur": 3, "color": "#0000001F"}]` — Menus, tooltips, dropdowns.
+- `shadow.4` (`Shadows`): `[{"y": 10, "blur": 28, "color": "#0000002E"}, {"blur": 4, "color": "#0000001F"}]` — Command palette, messages that pop up.
+- `shadow.5` (`Shadows`): `[{"y": 18, "blur": 48, "color": "#00000038"}, {"blur": 6, "color": "#00000024"}]` — Dialogs.
+- `material.popup` (`Filters`): `[]` — Filters for what is behind a menu or tooltip, for a theme with frosted glass; needs a background that is not opaque.
+- `material.dialog` (`Filters`): `[]` — The same behind a dialog.
+- `material.acrylic` (`Filters`): `[{"type": "blur", "sigma": 20}, {"type": "saturate", "amount": 1.25}, {"type": "noise", "amount": 0.02}]` — Frosted glass, ready for `backdropFilter` of a panel with a background that is not opaque.
 
 ## Public C API Signatures
 
@@ -2057,13 +2057,14 @@ LNV_API size_t lnv_text_next_grapheme(const char *text, size_t len, size_t offse
 LNV_API size_t lnv_text_prev_grapheme(const char *text, size_t len, size_t offset);;
 LNV_API size_t lnv_text_next_word(const char *text, size_t len, size_t offset, const char *lang);;
 LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, const char *lang);;
+LNV_API uint32_t lnv_text_cell_width(const char *text, size_t len);;
 ```
 
 ### Module ui
 
 Headers: `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h`
 
-Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvPinchEventArgs`, `LnvRotateEventArgs`, `LnvSwipeEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvScrollContent`, `LnvScrollState`, `LnvTimerEventArgs`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvCalendarDayFlags`, `LnvCalendarDayFlagsFn`, `LnvTextRange`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
+Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvPinchEventArgs`, `LnvRotateEventArgs`, `LnvSwipeEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvScrollContent`, `LnvScrollState`, `LnvGlyphGrid`, `LnvGlyphCell`, `LnvTimerEventArgs`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvCalendarDayFlags`, `LnvCalendarDayFlagsFn`, `LnvTextRange`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -2225,16 +2226,23 @@ LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const Lnv
 LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);;
 LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, double y, bool animate);;
 LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, double y, double width, double height, LnvListScrollAlign align, bool animate);;
+LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width, LnvListScrollAlign align, bool animate);;
 LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);;
+LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);;
 LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);;
 LNV_API LnvFontCollection *lnv_ui_fonts(const LnvUi *ui);;
 LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key);;
+LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height, LnvTextLayout **out_layout);;
 LNV_API float lnv_node_content_scale(const LnvUi *ui, LnvNode node);;
 LNV_API int64_t lnv_ui_time_ns(const LnvUi *ui);;
 LNV_API LnvResult lnv_node_theme_token(const LnvUi *ui, LnvNode node, const char *name, LnvValue *out_value);;
 LNV_API LnvResult lnv_ui_set_clipboard_text(LnvUi *ui, const char *utf8);;
 LNV_API LnvResult lnv_ui_get_clipboard_text(LnvUi *ui, LnvStrBuf *io_text);;
 LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);;
+LNV_API LnvResult lnv_glyph_grid_update(const LnvWidgetSelf *self, LnvGlyphGrid **io_grid);;
+LNV_API void lnv_glyph_grid_destroy(LnvGlyphGrid *grid);;
+LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);;
+LNV_API uint32_t lnv_glyph_grid_draw(LnvGlyphGrid *grid, LnvCanvas *canvas, LnvVec2 at, const char *utf8, size_t len, LnvColor8 color, uint32_t style);;
 LNV_API void lnv_node_invalidate_layout(LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, int64_t time_ns);;
 LNV_API void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id);;

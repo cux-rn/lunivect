@@ -146,7 +146,7 @@ layoutc build ui/main.lnvl -o out/main.lnvlb   # 编译为二进制 .lnvlb
 layoutc fmt --check ui/main.lnvl               # 无损格式化校验（去掉 --check 原地格式化）
 ```
 
-布局里有应用自己写的控件时，`check` 和 `build` 都加上 `--widgets ui/widgets.json`（可以写多次）。这个文件由 `lnv_layout_schema_write_json` 从登记好的控件类导出；运行时加载文本则把 `lnv_layout_schema_create` 的结果放进 `LnvLayoutLoadDesc.schema`（`RFC-0043` §9）。
+布局里有应用自己写的控件时，`check` 和 `build` 都加上 `--widgets ui/widgets.json`（可以写多次）。这个文件由 `lnv_layout_schema_write_json` 从登记好的控件类导出；运行时加载文本则把 `lnv_layout_schema_create` 的结果放进 `LnvLayoutLoadDesc.schema`，见 [怎么自己做控件](07-custom-widgets.md) 的 7.13。
 
 ## 4.4 `lnvl-ls` 语言服务器（LSP）
 

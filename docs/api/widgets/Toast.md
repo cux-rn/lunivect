@@ -3,7 +3,7 @@
 Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.
 
 - **ID**: `LNV_WIDGET_TOAST` (`35`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

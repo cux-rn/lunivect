@@ -3,7 +3,7 @@
 A box for a date, a time or both, edited part by part; it opens a calendar. Include lunivect/ui_pickers.h.
 
 - **ID**: `LNV_WIDGET_DATE_TIME_PICKER` (`47`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `lnv_ui_register_widget_date_time_picker`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

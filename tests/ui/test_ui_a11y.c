@@ -12,6 +12,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AY_NONE LNV_PROP_ACCESSIBLE_HIDDEN_NONE
@@ -25,6 +26,7 @@ typedef struct AyRow_ { bool selected, gone; } AyRow_;
 static struct {
     AyRow_ rows[4];
     uint32_t count, asked;
+    uint32_t fewer;                     /* there are when it writes their numbers */
     uint32_t role;
     float value;
     LnvPropId told, untold;             /* properties with and without LNV_PROP_AFFECTS_SEMANTICS */
@@ -42,8 +44,8 @@ static uint32_t ay_children_(const LnvWidgetSelf *self, uint32_t *out, uint32_t 
     uint32_t i;
     LNV_UNUSED(self);
     g_ay.asked++;
-    for (i = 0u; out != NULL && i < g_ay.count && i < max; ++i) out[i] = i + 1u;
-    return g_ay.count;
+    for (i = 0u; out != NULL && i < g_ay.count - g_ay.fewer && i < max; ++i) out[i] = i + 1u;
+    return g_ay.count - (out != NULL ? g_ay.fewer : 0u);
 }
 static LnvResult ay_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io)
 {
@@ -645,11 +647,16 @@ static void test_a11y_hidden_and_windows(void)
     m.content_scale = 1.0f;
     LNV_REQUIRE(lnv_ui_viewport_create_(f.ui, own, "Two", lnv_rect(0.0f, 0.0f, 100.0f, 100.0f), &m, &vp) == LNV_OK);
     pk_step(&f);
-    for (step = 0; step < 4; ++step) { /* the focus in there; the node around it hidden; or its own root */
+    for (step = 0; step < 6; ++step) { /* the focus in there; the node around it hidden, also the nearest one; or its own root */
         if (step == 1) ay_hide_(&f, around, AY_ALL);
         if (step == 2) LNV_CHECK_OK(lnv_node_focus(f.ui, in, LNV_FOCUS_PROGRAM));
         if (step == 3) ay_hide_(&f, own, AY_ALL);
-        AY_TREE(step == 0 ? "0(1(2))" : "0");
+        if (step == 4) {
+            ay_hide_(&f, around, AY_NONE);
+            ay_hide_(&f, mid, AY_ALL);
+        }
+        if (step == 5) ay_hide_(&f, own, AY_NONE);
+        AY_TREE(step == 0 ? "0(1(2))" : step < 4 ? "0" : "0(1)");
         root = lnv_ui_semantic_root_for_viewport(f.ui, vp);
         LNV_CHECK(root.node.id == own.id);
         LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, root, &kid, 1u), 1u);
@@ -1030,6 +1037,41 @@ static void test_a11y_hidden_popup_with_the_focus(void)
     }
 }
 
+/* A widget that says fewer parts when it writes their numbers than when it has been asked how many: only those that it has written. */
+static void test_a11y_fewer_parts(void)
+{
+    static const struct { uint32_t count, left; } all[] = {{5u, 2u}, {5u, 0u}, {100u, 40u}, {300u, 40u}};
+    static LnvSemanticId ids[400];
+    size_t i, k;
+    for (i = 0u; i < LNV_ARRAY_COUNT(all); ++i) {
+        PkUi f;
+        LnvNode n;
+        uint32_t heard = 0u;
+        const char *at;
+        if (!ay_open_(&f, false)) return;
+        n = ay_add_(&f, ay_class_(f.ui), lnv_ui_root(f.ui), NULL);
+        g_ay.count = all[i].count;
+        pk_step(&f);
+        g_ay.fewer = all[i].count - all[i].left;
+        memset(ids, 0, sizeof(ids));
+        LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(n), ids, 400u), all[i].left);
+        for (k = 0u; k < 400u; ++k) {
+            LNV_CHECK(ids[k].node.id == (k < all[i].left ? n.id : 0u) && ids[k].sub_id == (k < all[i].left ? (uint32_t)k + 1u : 0u));
+        }
+        memset(ids, 0, sizeof(ids));
+        LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(n), ids, 1u), all[i].left);
+        LNV_CHECK(ids[0].sub_id == (all[i].left > 0u ? 1u : 0u) && ids[1].node.id == 0u);
+        g_ay_log.text[0] = '\0';
+        lnv_node_destroy(f.ui, n);
+        pk_step(&f);
+        for (at = g_ay_log.text; (at = strstr(at, "destroyed#1.")) != NULL; at += 12) {
+            LNV_CHECK_EQ_INT(atoi(at + 12), (int)++heard);
+        }
+        LNV_CHECK_EQ_U64(heard, all[i].left);
+        pk_close(&f);
+    }
+}
+
 /* ==== The numbers of the parts =============================================================== */
 
 /* As ui_custom.h has them. */
@@ -1073,6 +1115,7 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.hidden_any", test_a11y_hidden_any},
     {"ui.a11y.not_before_init", test_a11y_not_before_init},
     {"ui.a11y.hidden_popup_with_the_focus", test_a11y_hidden_popup_with_the_focus},
+    {"ui.a11y.fewer_parts", test_a11y_fewer_parts},
     {"ui.a11y.row_numbers", test_a11y_row_numbers},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);

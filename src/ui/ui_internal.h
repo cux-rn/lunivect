@@ -245,6 +245,14 @@ typedef struct LnvUiAreaHooks_ {
     /* Say how far it is scrolled, where the widget has not. */
     void (*semantic_info)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvSemanticInfo *io_info);
     LnvResult (*semantic_scroll)(LnvUi *ui, LnvNode node, const LnvValue *arg);
+    /* The rows in view as parts for a screen reader, for a class with `semantic_row` (RFC-0043 §17.1). Their numbers are below
+     * LNV_SCROLL_PART_ID; the others belong to the class. */
+    uint32_t (*row_parts)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t *out_ids, uint32_t max);
+    LnvResult (*row_info)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t id, LnvSemanticInfo *io_info);
+    LnvResult (*row_action)(LnvUi *ui, LnvNode node, uint32_t id, uint32_t action, const LnvValue *arg);
+    /* `part`: what the class says, or 0. Returns that if it is in view, else the row that has the focus, or 0. */
+    uint32_t (*row_focused)(const LnvUi *ui, LnvNode node, uint32_t part);
+    uint32_t (*row_at)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 local);    /* 0: none */
 } LnvUiAreaHooks_;
 
 typedef struct LnvUiClassHooks_ {
@@ -1286,6 +1294,8 @@ char *lnv_uival_strdup_(const LnvAllocator *alloc, const char *s, size_t len);
 void lnv_uival_strfree_(const LnvAllocator *alloc, char *s);
 
 LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, const LnvValue *val);
+/* Fails with `r`, which lnv_uival_validate_ has returned for `v`, and says why. `what`: "lnv_node_set: the value". */
+LnvResult lnv_uival_refuse_(const LnvUi *ui, LnvResult r, const char *what, const LnvUiPropEntry_ *p, const LnvValue *v);
 LnvResult lnv_uival_copy_in_(LnvUi *ui, const LnvValue *src, LnvUiStoredVal_ *dst);
 void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v);
 void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValue *dst);

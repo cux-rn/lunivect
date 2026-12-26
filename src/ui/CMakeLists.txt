@@ -7,6 +7,7 @@ set(LNV_UI_SOURCES
     ui_value.c
     ui_registry.c
     ui_custom.c
+    ui_glyph_grid.c
     ui_tree.c
     ui_props.c
     ui_anim.c

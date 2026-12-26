@@ -238,6 +238,25 @@ const char *lnv_uival_str_cstr_(const LnvUiStrPool_ *pool, uint32_t id, size_t *
 
 LNV_STATIC_ASSERT(sizeof(((LnvValue *)0)->u) == sizeof(LnvPaint), "a new kind of value must not grow LnvValue");
 
+LnvResult lnv_uival_refuse_(const LnvUi *ui, LnvResult r, const char *what, const LnvUiPropEntry_ *p, const LnvValue *v)
+{
+    if (r == LNV_ERR_OUT_OF_MEMORY) return r;
+    if (v->type != p->type) {
+        return lnv_ui_fail_(ui, r, "%s of property '%s' has the type %u, not %u (LNV_VALUE_*)", what, p->name, (unsigned)v->type,
+                            (unsigned)p->type);
+    }
+    if (v->type == LNV_VALUE_SHADOWS || v->type == LNV_VALUE_FILTERS) return r; /* it has been said which one of them, and why */
+    if (v->type == LNV_VALUE_INT32 || v->type == LNV_VALUE_FLOAT) {
+        return lnv_ui_fail_(ui, r, "%s of property '%s' is %g, not within %g to %g", what, p->name,
+                            v->type == LNV_VALUE_FLOAT ? (double)v->u.f : (double)v->u.i, (double)p->min_value, (double)p->max_value);
+    }
+    if (v->type == LNV_VALUE_ENUM || v->type == LNV_VALUE_FLAGS) {
+        return lnv_ui_fail_(ui, r, "%s of property '%s' is 0x%x, but there are only %u value_names", what, p->name,
+                            (unsigned)v->u.bits, (unsigned)p->value_name_count);
+    }
+    return lnv_ui_fail_(ui, r, "%s of property '%s' is not a valid value", what, p->name);
+}
+
 LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, const LnvValue *val)
 {
     uint32_t i;

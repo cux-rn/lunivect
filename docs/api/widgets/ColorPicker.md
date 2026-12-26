@@ -3,7 +3,7 @@
 A panel to choose a color by hue, saturation, brightness, opacity or text. Include lunivect/ui_pickers.h.
 
 - **ID**: `LNV_WIDGET_COLOR_PICKER` (`48`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `lnv_ui_register_widget_color_picker`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

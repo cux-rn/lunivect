@@ -3,7 +3,7 @@
 A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own.
 
 - **ID**: `LNV_WIDGET_FONT_PICKER` (`50`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `lnv_ui_register_widget_font_picker`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
