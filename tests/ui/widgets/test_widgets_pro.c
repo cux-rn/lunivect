@@ -8843,12 +8843,12 @@ static void test_pro_paste_what_is_made_now(void)
     LNV_CHECK_OK(lnv_node_append(f.ui, f.root, m.tf));
     ta_step_frame_(f.ui, 300.0f, 300.0f, 16);
     LNV_CHECK_OK(lnv_node_focus(f.ui, m.ta, LNV_FOCUS_PROGRAM));
-    ta_push_key_(f.ui, (LnvKey)'v', LNV_MOD_CTRL, 32);
+    ta_push_key_(f.ui, (LnvKey)'v', LNV_MOD_PRIMARY, 32);
     ta_step_frame_(f.ui, 300.0f, 300.0f, 48);
     LNV_CHECK_OK(lnv_text_area_get_text(f.ui, m.ta, 0u, buf, sizeof(buf), &written));
     LNV_CHECK(m.asked == 1u && written == 4u && memcmp(buf, "made", 4u) == 0);
     LNV_CHECK_OK(lnv_node_focus(f.ui, m.tf, LNV_FOCUS_PROGRAM));
-    ta_push_key_(f.ui, (LnvKey)'v', LNV_MOD_CTRL, 64);
+    ta_push_key_(f.ui, (LnvKey)'v', LNV_MOD_PRIMARY, 64);
     ta_step_frame_(f.ui, 300.0f, 300.0f, 80);
     text = lnv_node_get_string(f.ui, m.tf, LNV_PROP_TEXT, NULL);
     LNV_CHECK(m.asked == 2u && text != NULL && strcmp(text, "made") == 0);

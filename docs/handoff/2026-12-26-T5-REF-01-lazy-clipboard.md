@@ -105,7 +105,7 @@
 ## 没测的
 
 - **真实的桌面**：没有用鼠标拖过，没有和真的浏览器、Office、资源管理器互相复制或拖放过。建议负责人试一次：从资源管理器复制文件粘贴、把文件拖进来、从浏览器复制一段网页。
-- macOS、Android、iOS；X11 和 Wayland 上只跑了宿主后端的用例。
+- Android、iOS；X11 和 Wayland 上只跑了宿主后端的用例。macOS 在 `5104fc81e` 上跑过：Debug 270 项、Release 281 项各失败 1 项，是新用例 `ui.pro.paste_what_is_made_now` 写死了 Ctrl+V，已改成各系统自己的键，改后没有再跑。
 - 触摸、笔拖入。远程桌面、Win+V 历史记录会不会马上来要全部格式。
 - `conformance.app.dock_space_floating_window_lifecycle` 在本机 Windows 上没有跑成：隔离的窗口站里没有桌面合成，出帧要等满 1 秒。在 Linux 上过了，Windows 上要看 CI。
 
