@@ -1,0 +1,1268 @@
+# RFC-0043 · 应用自己写控件
+
+- **状态**：Accepted（2026-12-26，Claude；§16.2 的七条都按建议定下）
+- **任务**：`T5-UI-11`（PR 1、2）、`T5-UI-12`（`.lnvl`）、`T5-UI-13`（指南、例子、复验）
+- **关联文档**：`docs/api/01-c-api-conventions.md`、`RFC-0011` §6（控件类）、`RFC-0015`（布局加载）、`RFC-0017` §2.4（虚拟子节点）、`RFC-0023` §12（取控件的状态）、`RFC-0025` §8（手指）、`RFC-0037`（滚动、滚动条）、`RFC-0040` §5.3（列表的拖放回调）、`KI-318`、`KI-329`
+- **修改已有决定**：`RFC-0023` §12 里“派生类的状态代替父类的”改为“默认代替，写了标志就接在后面”（§5）；`specs/lnvlb-format.md` 里 `metadata_hash` 的含义（§9.5）
+
+目标：应用能自己做出十六进制、反汇编、终端、时间轴、节点图这类控件，只写它们特有的部分，其余用库里现成的。
+
+依据是一次盲测：一个没看过源码的 AI 只凭文档写了一个十六进制控件 `HexView`（1418 行）。做出来了，但约 500 行在重做库里已有的东西，`.lnvl` 用不了，还要写 5 个探针程序才弄清行为。下文叫它“盲测”；报告不在仓库里，用到的内容都写在本文里。
+
+文件和行号都以提交 `238ec3629` 为准。写“盲测实测”的是那次测的，我没有重跑；写“读代码得出”的没有运行。没有核实的汇总在 §16.3。接口声明和 §11 的代码用 clang 21 按 C17 查过语法，声明另按 C++17 查过；没有实现，也没有运行。
+
+---
+
+## 1. 结论
+
+| 项目 | 怎么做 |
+|---|---|
+| 滚动 | 新的基类 `ScrollArea`。控件说内容多大、哪一块滚动，画的时候问现在在哪里。滚轮、平滑、滚动条、手指、读屏、拖到边缘自动滚动都由核心做，和内置控件同一套代码 |
+| 从有状态的控件派生 | 默认拒绝并说清原因；写 `LNV_WIDGET_CLASS_EXTENDS_BASE` 就真的接着父类做。自己填满回调的老程序不受影响 |
+| 控件要用的东西 | 文本引擎、字体集合、文字样式、像素比、时间、主题令牌、剪贴板，都有函数可问 |
+| 默认样子 | 类描述带默认样式规则，主题写了就用主题的 |
+| 读屏 | 一个函数通知变化，一个属性隐藏内部节点。编号仍是 32 位，写明几十亿行怎么编 |
+| `.lnvl` | 一份“控件描述”：运行时从 `LnvUi` 取，离线用同一份的 JSON 文件。依赖方向不变 |
+| 小项 | 做 8 件，不做 4 件（§10） |
+| 文档 | 指南一章、一个 300 行以内的例子、没有窗口的测试宿主、生成的令牌表 |
+
+一个控件用上这些以后，`HexView` 约少 320 行（§11.1）。没有用到的程序预计最多多 3 KB（§13）。
+
+## 2. 现状
+
+| 能力 | 已有 | 缺什么 |
+|---|---|---|
+| 滚动 | 一张内部函数表 `LnvUiClassHooks_`（`src/ui/ui_internal.h:237`），滚轮、平滑、滚动条、手指、拖放时的边缘滚动都只认它 | 只能给本类设（`lnv_uireg_set_hooks_`，`ui_registry.c:296`），公开的类描述里没有 |
+| 派生 | 没填的回调用父类的（`ui_registry.c:524-540`） | 状态不接着父类的（`:755`），于是父类的回调把子类的状态当成自己的 |
+| 文字、比例、主题 | 内置控件用内部函数 | 没有公开函数 |
+| 默认样子 | 内置主题里给每个内置控件写了规则 | 应用的控件没有地方写 |
+| 读屏变化 | 8 个内部通知函数（`ui_semantics.c:1607-1700`） | 没有公开函数 |
+| `.lnvl` | 实例化时按名字在 `LnvUi` 里找类、属性、事件（`layout_runtime.c:3134`） | 加载时的检查只认内置表（`layout_doc.c:323`） |
+
+### 2.1 盲测报告里要更正的
+
+| 报告里的说法 | 实际 |
+|---|---|
+| 内置 `ListView`、`ScrollView` 不支持手指拖动；27～31 号事件留给手势、还没做 | 报告用的是旧版。`238ec3629`（PR #500）已经做了：手指滚动、滑行、回弹在 `ui_touch.c`、`ui_scroll.c`，事件是 27～29（`ui.h:89-91`），30、31 不用 |
+| 语义变化只有状态位和 `semantic_focused_sub_id` 会发 | 不全。名字叫 `value`、`min`、`max`、`selectedIndex`、`text`、`title`、`accessibleName`、`accessibleDescription` 的属性变了也发（`ui_semantics.c:1770` 起）。自己起名字的属性不发，结论不变 |
+| 定时器“没有编号，不能取消” | 比这更糟：一个节点只有一个定时器，第二次请求比第一次晚时**直接丢掉**（`ui_events.c:3402-3408`） |
+| 说支持 `.lnvl` 要给加载器一份描述 | 对。但实例化已经按名字查，不用改；写死内置表的只有三处：`layout_doc.c:323`、`:858`、`layout_runtime.c:3256` |
+| `ui.h` 说 `LNV_WIDGETS_PRO` 含 `ToolBar`、`StatusBar`，和控件目录矛盾 | `ui.h` 说得对，错的是生成的目录和 `SKILL.md`：`metagen.py:1301` 的分组表漏了它们。`ui.h:1392` 自己也漏了 `CommandPalette`、`MenuBar`，实际登记 13 个（`ui_layout.c:2020-2034`） |
+| 引用的 `ui.h` 行号 | 来自旧版头文件，对不上现在的。例如 `:985` 现在是 `:1023` |
+
+起草时的前提“不许让 Layout 依赖 UI”也要改一下：`Lunivect::Layout` 本来就依赖 `Lunivect::UI`（`tools/checks/modules.json`，`src/layout/CMakeLists.txt:58`）。真正要守住的是：`syntax/`、`sema/`、`binary/` 和 `layoutc`、`lnvl-ls` 只依赖 Core，UI 不依赖 Layout。本文两条都守住，不加新的依赖。
+
+### 2.2 顺带发现的问题
+
+读代码得出，没有运行。第一条登记为 KI-2139，§10.3 的编辑菜单登记为 KI-2150：
+
+- `lnv_list_view_*` 认派生类，只看状态指针不为空（`widget_list_view.c:2761`），然后把它当 `ListView` 的状态用。派生类自己填满回调、只有几字节状态时，调用 `lnv_list_view_set_model` 会写坏内存。`VideoView` 相同（`widget_video_view.c:713`）。§5 一起修。
+- 滚动的移动量在内部变成 `float`（`ui_scroll.c:185`、`:498`，`ui_scrollbar.c:233`）。内容高 1.2e12 DIP 时，把滑块拖到底会差约 5.7 万 DIP（按 `float` 舍入算出来的）。现有控件到不了这么高，`ScrollArea` 会，§4.6 修。
+- `ScrollView` 的测量结果不含自己的 classic 滚动条（报告说对了，`ui_layout.c:1608-1637`）。单独修，不在本文。
+
+## 3. 共同的规则
+
+### 3.1 放在哪里
+
+- 类描述、回调表的新字段加在 `ui.h` 原结构的**末尾**。
+- 函数放在新头文件 `include/lunivect/ui_custom.h`，它包含 `ui.h`。写控件的人只看这一个头文件。
+- 布局的部分放 `layout.h`。
+
+所有新函数标 `@stability experimental`，盲测复验（§14.3）通过后再改 `stable`。
+
+### 3.2 结构怎么长大
+
+`lnv_ui_register_widget` 现在要求 `desc->size >= sizeof(LnvWidgetClassDesc)`（`ui_registry.c:641`），直接加字段会让老程序登记失败。改成不小于**现在的**大小，也就是 `offsetof(LnvWidgetClassDesc, flags)`，新字段用 `LNV_DESC_HAS` 判断。`LnvLayoutLoadDesc` 同样处理（`layout_doc.c:294`、`:397`、`:449`）。先例：`LnvUiDesc.fonts`（`ui_tree.c:458`）。
+
+`check_abi.py` 的规则都满足：不改已有的函数和常量，稳定的函数不引用试验的类型，稳定结构里的试验成员在注释里标明（`LnvLayoutLoadDesc.schema`）。它不比较结构的大小，所以老大小另有测试（§14.1“老程序”）。新字段的起点等于旧结构的大小，这一点在 x64 上用编译器核对过。
+
+`LnvWidgetSelf`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvStyleSetter`、`LnvStyleRule`、`LnvScrollEventArgs` 没有 `size`，而且应用自己会建 `LnvWidgetSelf`，所以一个字段都不能加。要给控件的新东西一律用函数。
+
+### 3.3 线程和时机
+
+除 §9 里标明的，全部只能在 UI 线程调用；别的线程调用返回 `LNV_ERR_WRONG_THREAD`，返回值不是 `LnvResult` 的返回 0 或 NULL。
+
+“平时”指 `init`、`event`、`property_changed`、定时器、应用自己的代码。“否”：返回 `LNV_ERR_PRECONDITION`，什么也不做；没有返回值的记一条错误日志。
+
+| 函数 | 平时 | `measure` | `arrange` | `draw` 和读屏回调 |
+|---|---|---|---|---|
+| `lnv_scroll_area_set_content` | 能 | 否 | 能 | 否 |
+| `lnv_scroll_area_state` | 能 | 能 | 能 | 能 |
+| `lnv_scroll_area_scroll_to`、`_reveal`、`_follow_pointer` | 能 | 否 | 否 | 否 |
+| `lnv_ui_text_engine`、`lnv_ui_fonts`、`lnv_node_text_style`、`lnv_node_content_scale`、`lnv_ui_time_ns`、`lnv_node_theme_token`、`lnv_ui_widget_user` | 能 | 能 | 能 | 能 |
+| `lnv_ui_set_clipboard_text`、`lnv_ui_get_clipboard_text` | 能 | 否 | 否 | 否 |
+| `lnv_node_semantics_changed`、`lnv_node_semantic_states_changed` | 能 | 否 | 能 | 否 |
+| `lnv_node_invalidate_layout`、`lnv_widget_append_internal` | 能 | 否 | 否 | 否 |
+| `lnv_widget_set_timer`、`lnv_widget_cancel_timer`、`lnv_layout_schema_create` | 能 | 能 | 能 | 能 |
+
+## 4. 滚动
+
+### 4.1 核心已经有什么
+
+七个内置控件（`ScrollView`、`ListView`、`TreeView`、`TableView`、`PropertyGrid`、`TextArea`、`Menu`）都只填一张表，说三件事：还能往两边走多远（`scroll_range`）、走这么多（`scroll_by`）、滚动条放哪里（`scroll_bars`）。其余是共用的：
+
+- 滚轮和平滑、手指滑行、回弹：`ui_scroll.c`（“控件自己记位置，动作只知道还差多远”，`:4-7`）。
+- 滚动条的样子、拖动、翻页、淡出：`ui_scrollbar.c`。
+- 手指归谁、什么时候算滚动：`ui_touch.c:297-341`、`:515-561`。
+- 拖放到边缘时滚动：`ui_drop.c:708-729`。
+
+所以缺的只是一条公开的路：替应用的类填这张表。
+
+### 4.2 选哪条路
+
+| | 甲：`LnvScroller` 对象（盲测报告的建议） | 乙：类描述里一个开关 | 丙：基类 `ScrollArea`（**建议**） |
+|---|---|---|---|
+| 应用写什么 | 创建、排列、转发每个事件、画、销毁 | 开关，再说内容多大 | `base = "ScrollArea"`，再说内容多大 |
+| 忘了一步会怎样 | 少转发一种事件，手指或滚动条就不灵，没有提示 | 不会忘 | 不会忘 |
+| 手指 | 核心要先知道这个控件能滚，才会把按下压住不发。对象在控件里面，核心看不到，还得另加接口 | 自然就有 | 自然就有 |
+| 拖放的边缘滚动、读屏的滚动、`scroll_into_view` | 各要再接一次 | 自然就有 | 自然就有 |
+| `smoothScroll`、`scrollBarStyle`、`scrollBarVisibility`、`contentInsets` 属性，`onScroll` 事件 | 应用自己声明、自己传进去 | 核心要偷偷给这个类加属性 | 从基类继承，现成的机制 |
+| 主题里的规则（内置主题打开平滑滚动） | 写不到 | 要另想办法 | 给 `ScrollArea` 写一条，派生类都有（`ui_theme.c:1255`） |
+| `.lnvl` | 每个控件自己带 | 要另外说明 | 基类在内置表里，自动认识 |
+| 不用的程序 | 不链接 | 登记函数引用那张表，每个有界面的程序都带上 | 只有调用 `lnv_ui_register_widget_scroll_area` 的才有，和其他内置控件一样 |
+| 一个控件里放两个滚动区 | 能 | 不能 | 不能，拆成两个控件 |
+
+丙胜在它用的都是已有的机制：继承、主题、按需登记。甲唯一的好处是一个控件里能有几个滚动区，这很少见，而且拆成两个节点更好（焦点和读屏也要分开）。
+
+代价：派生自 `ScrollArea` 就不能再派生自 `Panel` 白得它的背景和边框。§7 的默认规则补上了这一点，三行就有同样的样子。
+
+### 4.3 别家怎么做
+
+| | 控件说什么 | 控件还要自己做什么 | 数的类型 |
+|---|---|---|---|
+| Qt [`QAbstractScrollArea`](https://doc.qt.io/qt-6/qabstractscrollarea.html) | 每次尺寸变化时设两个滚动条的范围和页长 | 按滚动条的值画；`scrollContentsBy` 里决定怎么重画；冻结的表头用 `setViewportMargins` 留边，另放一个控件 | [`int`](https://doc.qt.io/qt-6/qabstractslider.html) |
+| WPF [`IScrollInfo`](https://learn.microsoft.com/en-us/dotnet/api/system.windows.controls.primitives.iscrollinfo) | 范围、视口、偏移各两个 | 24 个成员全部自己写：一行、一页、滚轮在四个方向上各一个方法 | `double` |
+| GTK [`GtkScrollable`](https://docs.gtk.org/gtk4/iface.Scrollable.html) | 收到两个 `GtkAdjustment`，分配尺寸时用 [`gtk_adjustment_configure`](https://docs.gtk.org/gtk4/method.Adjustment.configure.html) 填好 | 监听值的变化，移动内容；要放进 `GtkScrolledWindow` 才有滚动条和手势；`get_border` 说出不滚动的边 | `double` |
+| Flutter [`Scrollable`](https://api.flutter.dev/flutter/widgets/Scrollable-class.html) 和 [`ViewportOffset`](https://api.flutter.dev/flutter/rendering/ViewportOffset-class.html) | 排版时报告视口大小、最小和最大位置；`correctBy` 不打断滚动地修正 | 自己写视口或 [`RenderSliver`](https://api.flutter.dev/flutter/rendering/RenderSliver-class.html)（收到约束，回报几何）；两个方向要另一套 [`TwoDimensionalScrollable`](https://api.flutter.dev/flutter/widgets/TwoDimensionalScrollable-class.html) | `double` |
+
+我们的选法：
+
+- **像 Flutter 和 GTK**：控件在排列时报告内容大小，核心管位置和动作。位置用 `double`。
+- **不像 GTK 和 WPF**：滚动条属于控件自己，不用外面再套一层。应用少一个节点，滚动区也可以只是控件的一部分。
+- **不像 WPF**：控件不实现“往下一行”之类的方法。
+- **不像 Qt**：没有整数范围，1 TB 的数据不用换算比例。
+- 起点可以不是 0（Flutter 的 `minScrollExtent` 也是这样）。这一个字段解决了节点图的负坐标，也解决了终端丢掉最旧的行（§4.5），所以不需要 `correctBy`。
+
+### 4.4 接口
+
+`metadata/widgets/ScrollArea.json`：抽象类，基类 `Control`，内容模型 `none`，角色 `scroll_view`，属性 `smoothScroll`、`scrollBarStyle`、`scrollBarVisibility`、`contentInsets`，事件 `onScroll`。登记函数照例生成在 `ui_widgets.h`：`lnv_ui_register_widget_scroll_area`。它**不进任何一组**，和 `Calendar`、`ColorPicker` 一样：`lnv_ui_register_builtin_widgets` 一个函数引用了所有组的控件，放进去的话几乎每个程序都会带上它。自定义控件的登记函数里先调一次，重复调用返回 `LNV_ERR_ALREADY_EXISTS`。忘了的话，错误文字直接说出该调哪个函数。
+
+`ui_custom.h`：
+
+```c
+/* ==== ScrollArea: the base of widgets that scroll (RFC-0043 §4) ============================== */
+
+#define LNV_SCROLL_STICK_BOTTOM   0x1u /* while the end is in view it stays in view when the content or the view changes */
+#define LNV_SCROLL_STICK_RIGHT    0x2u
+#define LNV_SCROLL_WHEEL_SIDEWAYS 0x4u /* the wheel moves the content sideways, and with Shift up and down */
+
+/**
+ * What a widget based on ScrollArea has to scroll. All of it is in DIP. The content has coordinates of its own, which
+ * begin at x, y: they may be negative, and may change while it is scrolled.
+ * @stability experimental
+ */
+typedef struct LnvScrollContent {
+    uint32_t size;
+    uint32_t flags;                   /* LNV_SCROLL_* */
+    LnvRect area;                     /* local to the node: the part of it that scrolls, with room for the bars. What is
+                                       * beside it, such as headers and row numbers, stays where it is */
+    double x, y;                      /* where the content begins; usually 0 */
+    double width, height;             /* >= 0. Exact to a pixel up to 1e13 */
+} LnvScrollContent;
+
+/** @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
+LNV_INLINE LnvScrollContent lnv_scroll_content_default(void)
+{
+    LnvScrollContent c;
+    memset(&c, 0, sizeof(c));
+    c.size = (uint32_t)sizeof(LnvScrollContent);
+    return c;
+}
+
+/**
+ * Where the content of a ScrollArea is now.
+ * @stability experimental
+ */
+typedef struct LnvScrollState {
+    uint32_t size;
+    uint32_t reserved;                /* 0 */
+    LnvRect view;                     /* local to the node: where the content is seen. Clip to it, and draw what is at
+                                       * (cx, cy) of the content at (view.x + (float)(cx - x), view.y + (float)(cy - y)) */
+    double x, y;                      /* the content at the top left corner of `view`; on a whole pixel. Before the
+                                       * beginning or beyond the end while a finger pulls it there, or below contentInsets */
+    double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
+    double min_x, min_y;
+    double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
+} LnvScrollState;
+
+/** @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
+LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
+{
+    LnvScrollState s;
+    memset(&s, 0, sizeof(s));
+    s.size = (uint32_t)sizeof(LnvScrollState);
+    return s;
+}
+
+/**
+ * Say what `node`, whose class is based on ScrollArea, has to scroll. Only for the class itself: call it in `arrange`,
+ * each time, and in `event` when the content changes together with the position, as with zooming.
+ * The position stays where it is in the content if that is still possible. This raises no onScroll and does not end a
+ * motion that runs. Out of layout the widget is arranged and drawn again.
+ * A classic scrollbar takes room from `area`, and only this function knows whether there is one: lay out what depends on
+ * the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
+ * stays, so the second answer is final.
+ * @param out_view  receives LnvScrollState.view; may be NULL.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, or a negative size),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
+ *         then, and nothing has changed.
+ * @ownership Copies `content`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view);
+
+/**
+ * Where the content is now. Can be called everywhere, also in `draw`. Zero until lnv_scroll_area_set_content was called.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership Writes to `*io_state`, as much as its `size` says.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);
+
+/**
+ * Scroll to a position, limited to what there is. A NaN leaves that axis alone. Raises onScroll if something has moved.
+ * Before the first layout the position is kept and taken with the first lnv_scroll_area_set_content.
+ * @param animate  go there smoothly; at once with reduced motion.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if an onScroll handler has destroyed `node`),
+ *         LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, double y, bool animate);
+
+/**
+ * Scroll as little as needed to show a rectangle of the content, clear of contentInsets. If it is larger than the view,
+ * its beginning is shown. `x` or `y` NaN: leave that axis alone.
+ * @param align  LNV_LIST_SCROLL_NEAREST, or where to put it: _START, _CENTER, _END.
+ * @return As lnv_scroll_area_scroll_to.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, double y, double width, double height,
+                                         LnvListScrollAlign align, bool animate);
+
+/**
+ * For selecting with the pointer: while it is outside of the view the content moves after it, the faster the further out.
+ * Call this in `event` for each POINTER_MOVE of the selection, with the pointer captured. After each step the class gets
+ * LNV_UI_EVENT_SCROLL, and can select up to the pointer again. Ends by itself when the pointer is back inside, released or
+ * cancelled.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: not a pointer event), LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Copies what it needs of `event`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);
+```
+
+`LnvWidgetCallbacks` 末尾加一个回调。时间轴和节点图需要它（§11.3、§11.4），道理和内部的 `touch_part` 一样：
+
+```c
+    /* Optional (RFC-0043 §4.5; checked via LNV_DESC_HAS): a finger comes down at `local_point`, in a widget that can be
+     * scrolled or is inside of one. Return the directions in which a drag from there is for the widget itself, such as a
+     * handle or an item that can be moved; the others scroll. It only reads. NULL = every drag scrolls. */
+    uint32_t (*touch_drag)(const LnvWidgetSelf *self, LnvVec2 local_point);        /* LNV_TOUCH_DRAG_X | _Y */
+```
+
+```c
+#define LNV_TOUCH_DRAG_X 0x1u
+#define LNV_TOUCH_DRAG_Y 0x2u
+```
+
+### 4.5 规则
+
+**滚轮**
+1. 控件的 `event` 先收到。返回 `true` 就到此为止，所以 Ctrl+滚轮缩放由控件自己接。返回 `false` 才由核心滚动。
+2. 只有横向能滚时，竖着的滚轮也横着走，和横向的 `ListView` 一样（`widget_list_view.c:2205-2208`）。
+3. 已经到头时不处理，外面的滚动控件接着滚。
+
+**键盘**：核心不处理。带光标的控件自己移动光标，再调 `reveal`。`ScrollView` 现在也不处理按键（`ui_layout.c` 里没有按键）。
+
+**手指**：核心照 `RFC-0025` §8.2 做，给鼠标写的选择代码对手指也对，不用另写：
+1. 按下先压着不发。移动了就是滚动，控件什么也收不到。
+2. 停住 500 ms，才发 `POINTER_DOWN`，接着发 `LONG_PRESS`。控件在 `POINTER_DOWN` 里捕获指针，后面的拖动就归它，于是长按之后拖动是选择。
+3. 轻点时 `POINTER_DOWN`、`POINTER_UP`、`CLICK` 一起来。
+4. 哪里一按就能拖、不用等，用 `touch_drag` 说。
+
+现在自定义类有 `event`、而内容又不够滚动时，按下是马上发的（`ui_touch.c:325-327`，给画布用）。从 `ScrollArea` 派生的类改成和 `TextArea` 一样总是先等，否则同一个控件的手感会随内容多少改变。
+
+**事件**
+1. `onScroll` 只在位置真的变了时发；`set_content` 引起的不发，和现有控件一致。
+2. `onScroll` 会冒泡，子节点里的滚动控件也会发到这里来。控件的 `event` 要先看 `event->target` 是不是自己。
+3. `LnvScrollEventArgs` 是 `float`，不能改（§3.2）。要准的位置用 `lnv_scroll_area_state`，头注释写明。
+4. 没有 `scrollOffset` 属性：`float` 过了 839 万 DIP，相邻两个数就差 1 DIP。需要绑定时再说。
+
+**坐标起点**
+1. 节点图：`x`、`y` 是最左上的节点，可以是负数。
+2. 终端：行的坐标用“从开始到现在的第几行 × 行高”。丢掉最旧的 1000 行，就把 `y` 加上 1000 行。画面不动，正在进行的滚动也不断。
+3. 上面的内容量出来比估计的高：把 `y` 减掉同样多，下面的一切都不用动。
+
+**冻结的部分**：`area` 之外的由控件自己在 `draw` 里画，横向的表头用 `state.x` 对齐。子节点一律裁剪到 `view`；冻结区里要放子节点时，做成旁边的另一个控件。滚轮和手指在整个节点上都有效，包括冻结的部分。
+
+**精度**：核心里位置、范围、移动量全用 `double`。1e12 DIP 时 `double` 的间隔是 1.2e-4 DIP，1e13 时是 0.002。控件要守一条：先用 `double` 减掉 `state.x`、`state.y`，再转成 `float` 去画。头注释里的公式就是这样写的。
+
+**从右到左**：位置总是从内容的左边算。要一开始停在右端就用 `LNV_SCROLL_STICK_RIGHT`。
+
+### 4.6 实现要点
+
+1. 状态记录（起点、大小、位置、`area`、`view`、条的显示、没用上的目标、跟随指针）约 200 字节，就是 `ScrollArea` 这个类的状态，按 §5 放在派生类的状态前面。`LnvUiNode_` 不变大，不另外分配。
+2. 一张 `LnvUiClassHooks_`：`clips_children`、`child_area`、`scroll_range`、`scroll_by`、`scroll_bars`。其余用现成的。
+3. 内部移动量改成 `double[2]`：`scroll_by`、`lnv_uiscroll_add_`、`_to_`、`_hold_`、`lnv_uisb_move_`。不是公共接口。七个内置控件跟着改签名，位置本来就是 `float` 的（`ScrollView`、`PropertyGrid`）在自己里面转。
+4. `scroll_by` 之后标 `ARRANGE | RENDER`，和 `ListView` 一样，这样子节点的位置跟着更新。只画图的控件多花一次很短的 `arrange`。
+5. 读屏：查询控件自己的信息以后，如果类有 `scroll_range` 而控件没有填滚动百分比，核心填上，并加 `LNV_SEM_ACTION_SCROLL`；动作也由核心做。类有虚拟子节点时，滚动**停下来**以后发一次 `STRUCTURE_CHANGED`，不是每帧一次。
+6. `lnv_node_scroll_into_view` 和输入法避让把 `ScrollArea` 也算作能滚动的祖先。现在只认 `ScrollView`（`ui_layout.c:2458`、`:2556`）。
+7. 跟随指针复用拖放边缘滚动的写法（离边缘越远越快，每帧一步，走整数像素）。用核心自己的定时器，应用的 `event` 看不到它。
+8. 按下先等：`ui_touch.c:321` 现在按编号认 `TextArea`，改成也认从 `ScrollArea` 派生的类。
+9. `touch_drag` 接到 `lnv_uitouch_part_`（`ui_touch.c:108`）：没有内部 `touch_part` 而有这个回调的类，方向由它给。
+
+### 4.7 不做
+
+- 停在整行上（snap）、翻页式滚动：需要时在 `LnvScrollContent` 末尾加字段。
+- 滚到一个位置还会变的目标（`ListView` 对没量过的行有，`wants_goal`）：控件可以再调一次 `reveal`。
+- 滚动条上画标记（查找结果、改动）：代码编辑器会想要，以后加一个 `scroll_bar_marks` 回调。
+
+## 5. 从有状态的控件派生
+
+### 5.1 现在为什么崩溃
+
+登记时，没填的回调抄父类的（`ui_registry.c:524-540`），状态大小却只用子类的（`:755`）。父类的回调拿到子类的状态，按自己的结构去读。`ListView` 的派生类 `state_size` 为 0 时，建节点就访问空指针（KI-329）。从 `Menu` 派生也一样（KI-318）。填满全部回调的不崩溃（盲测实测）。
+
+滚动、换位置、手指三样也都不继承：函数表只设在一个类上，换位置的表按编号查（`ui_reorder.c:15-23`）。
+
+### 5.2 两种做法
+
+| | (a) 接在父类后面 | (b) 登记时拒绝 |
+|---|---|---|
+| 应用得到什么 | 派生的 `ListView` 能滚动、换位置，只加自己的部分 | 清楚的错误，改用组合：把 `ListView` 放在自己的控件里面 |
+| 崩溃 | 没有 | 没有 |
+| 代码 | 约 1.2 KB。造 `LnvWidgetSelf` 的 29 处改成从一个函数取状态 | 约 0.3 KB |
+| 每个内置控件 | 要把“编号等于我”改成“是我或接着我的”，并各有一个测试。`ScrollView` 6 处、`ListView` 1 处、`TreeView` 2 处、`TableView` 2 处、`TabView` 5 处；`TextField` 13 处、`TextArea` 17 处，散在 9 个文件里 | 不用动 |
+| 以后的负担 | 内置控件的行为成了派生类的约定，改内部要多想一层 | 没有 |
+| 已有程序 | 如果默认打开：填满回调的派生类会突然多出父类的状态和函数表，行为会变 | 填满的照旧能用 |
+
+### 5.3 建议：默认 (b)，写标志才 (a)
+
+`ScrollArea` 一定要 (a)，所以那套机制反正要写。区别只在对谁开放。
+
+`LnvWidgetClassDesc` 末尾：
+
+```c
+    /* From here on read only if `size` covers it (RFC-0043). */
+    uint32_t flags;                        /* LNV_WIDGET_CLASS_* */
+    const LnvStyleRule *default_rules;     /* §7; copied */
+    uint32_t default_rule_count;
+    void *user;                            /* borrowed; lnv_ui_widget_user */
+```
+
+```c
+/* The class goes on where its base class ends: both have their own state, and each callback gets the state of the class that
+ * it was written for. Needed if the base has a state, unless the class fills in every callback that the base has. */
+#define LNV_WIDGET_CLASS_EXTENDS_BASE 0x1u
+```
+
+登记时的规则：
+
+| 父类（或更上面的）有状态 | 标志 | 父类有的回调全填了 | 结果 |
+|---|---|---|---|
+| 没有 | 不论 | 不论 | 和现在一样 |
+| 有 | 写了 | 不论 | 接在后面。父类没有开放：`LNV_ERR_INVALID_ARGUMENT` |
+| 有 | 没写 | 是 | 和现在一样：自己的状态、自己的回调，不继承函数表 |
+| 有 | 没写 | 否 | `LNV_ERR_INVALID_ARGUMENT` |
+
+错误文字：
+
+```text
+lnv_ui_register_widget: 'HexList' is based on 'ListView', which has a state of its own. Set LNV_WIDGET_CLASS_EXTENDS_BASE in
+`flags`, or fill in the callbacks that would get the wrong state: draw, event, semantic_info
+lnv_ui_register_widget: 'MyField' cannot extend 'TextField'. Put a TextField inside with lnv_widget_append_internal
+```
+
+**接在后面时的行为**
+
+| 回调 | 怎么调 |
+|---|---|
+| `init` | 父类先，子类后。子类失败时，父类已经做的由它的 `fini` 收拾 |
+| `fini` | 子类先，父类后 |
+| `event` | 子类先；返回 `false` 才轮到父类 |
+| `property_changed` | 父类先，子类后 |
+| 其余 | 子类填了用子类的，没填用父类的 |
+
+- 内部函数表、换位置的表、手指的表都从最近的有表的父类继承。
+- `state_size`、`state_align` 仍然只写自己的。父类的在前面，内存还是一块。父类的状态在开头，所以内置代码里直接转换 `n->widget_state` 的地方照样对。
+- `semantic_role`、`focusable`、`content` 仍然不继承（现在就这样，`ui_registry.c:749-753`），写进指南。
+- `lnv_node_widget_state` 放宽：`expected_class` 是节点的类，或者它一路接下来的某个父类，返回那个类自己的一段。现在只认完全相同（`ui_tree.c:1702`）。返回内置类的状态仍然不行。
+- 应用自己的类之间也能接。
+
+**1.0 开放哪些内置类**：`ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`。后面五个合计 16 处判断，KI-329 正好说的是它们，测试也已经有架子（`ui.scroll.derived_class`、`ui.reorder.derived_classes`）。`TextField`、`TextArea` 不开放：判断太散，而且想改它们的多半是要一个自己的编辑器，那要用 `Lunivect::Ext`。
+
+**同时修**：`lnv_list_view_*`、`lnv_video_view_*` 等取状态时改用一个函数，它只在状态真的是这个类的时候给指针，否则返回 `LNV_ERR_INVALID_ARGUMENT`（§2.2）。
+
+**会受影响的程序**：没填满回调、碰巧能跑的（`state_size` 填得很大，或者父类是 `ScrollView`）。它们以后在登记时得到错误，写进 `CHANGELOG.md`。仓库里的两个测试就是这样写的，改成写标志。
+
+**要记在 `ui_registry.c` 注释里的一条**：以后给内置控件补一个它从前没有的回调时，填满了回调的老派生类会因此“没填满”。这种回调只对写了标志的类继承，不参与检查。
+
+## 6. 控件要用的东西
+
+### 6.1 现状
+
+内置控件用的内部函数都在：`ui->text`、`ui->fonts`，按节点生效的字体填样式的 `lnv_w_text_style_`（`widget_common.c:322`），像素比 `lnv_ui_effective_content_scale_`（`ui_internal.h:1212`），`ui->frame.time_ns`，节点生效的主题 `lnv_ui_effective_theme_`（`ui_theme.c:2248`），剪贴板 `ui->host`（`widget_text_edit_common.c:347-364`）。每个公开函数都只是薄薄一层。
+
+参数一律是 `(ui, node)`，不用 `LnvWidgetSelf`：控件自己的公开函数（`hex_view_set_source(ui, node, …)`）不在回调里，手上没有 `self`。
+
+### 6.2 接口（`ui_custom.h`）
+
+```c
+/**
+ * The text engine that `ui` was created with, for layouts and for lnv_canvas_draw_glyph_run.
+ * @return Borrowed pointer, or NULL if the UI has none (measure text as empty then), or on a wrong thread.
+ * @ownership Owned by the application, which keeps it alive longer than `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);
+
+/**
+ * The fonts that the widgets of `ui` use, for LnvTextLayoutDesc.
+ * @return Borrowed pointer until the next lnv_ui_set_fonts, or NULL: the fonts of the system.
+ * @ownership Retained by `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvFontCollection *lnv_ui_fonts(const LnvUi *ui);
+
+/**
+ * The text style that is in effect on `node`: fontFamily, fontSize, fontWeight, fontStyle, lang, letterSpacing and
+ * fontFeatures, its own or inherited, and `foreground` as the color.
+ * When one of them changes, `measure` is called again, but not `property_changed` if the value is inherited. So ask here in
+ * `measure`, and make layouts again when the key is another one.
+ * @param out_key  may be NULL. Changes with everything that a kept layout depends on: the fields above except the color,
+ *                 the fonts of the UI, and pixels per DIP. Never 0.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY (all but the
+ *         font features is there).
+ * @ownership The strings and features in `*out_style` are borrowed until the UI is changed or updated.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key);
+
+/**
+ * Pixels per DIP where `node` is shown; windows on different monitors can differ. A change measures everything again.
+ * @return > 0; 1 if `node` is invalid or on a wrong thread.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API float lnv_node_content_scale(const LnvUi *ui, LnvNode node);
+
+/**
+ * The time of the current frame, or between two frames that of the last one, on the clock of lnv_widget_set_timer and
+ * LnvUiEvent.timestamp_ns.
+ * @return Nanoseconds; 0 before the first frame or on a wrong thread.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API int64_t lnv_ui_time_ns(const LnvUi *ui);
+
+/**
+ * Look up a token in the theme that is in effect on `node`. What the class gives as default rules (LnvWidgetClassDesc)
+ * follows the theme by itself; this is for colors that are not properties.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership Pointers in `*out_value` are borrowed until the UI is changed or updated.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_node_theme_token(const LnvUi *ui, LnvNode node, const char *name, LnvValue *out_value);
+
+/**
+ * Put text on the clipboard of the system, through LnvUiHostServices.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (the host has no clipboard), LNV_ERR_PRECONDITION (layout,
+ *         draw, semantics), LNV_ERR_WRONG_THREAD, or what the host returns.
+ * @ownership Copies `utf8`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_clipboard_text(LnvUi *ui, const char *utf8);
+
+/**
+ * Append the text on the clipboard of the system to `io_text`; nothing if there is none.
+ * @return As lnv_ui_set_clipboard_text, and LNV_ERR_OUT_OF_MEMORY.
+ * @ownership `io_text` belongs to the caller.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_get_clipboard_text(LnvUi *ui, LnvStrBuf *io_text);
+
+/**
+ * LnvWidgetClassDesc.user of `widget`, or of the nearest class above it that has one. For bindings to other languages, whose
+ * callbacks are the same functions for all classes.
+ * @return Borrowed pointer, or NULL.
+ * @ownership Owned by the application, which keeps it alive longer than `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);
+```
+
+### 6.3 说明
+
+- **键值 `out_key`**：对内容做散列（家族名和语言的字节、字号、字重……），不用内部的字符串编号，因为编号会被收回再用。没有它，每个控件都要自己记七个字段再逐个比较。
+- **继承来的字体变了不调用 `property_changed`**：保持现状。改成调用会让已有的控件多收到它没见过的调用。`measure` 一定会再来（`ui_theme.c:1700` 附近标了 `MEASURE`），所以在 `measure` 里问就够了，写进头注释和指南。
+- **字体特性**：内部表内存不足时，特性要存在调用方给的地方（`ui_text_ext.c:316-327`）。公开接口不露出这件事：这时返回 `LNV_ERR_OUT_OF_MEMORY`，其余字段照填。
+- **剪贴板**只有文字，和 `LnvUiHostServices` 一致。图片和文件走 `RFC-0040` 的接口。
+
+## 7. 默认样子
+
+### 7.1 现状
+
+内置控件的样子写在内置主题里。应用的控件只能自己造一个主题叠上去，应用在深浅色切换时还要重做一遍。类型规则会被派生类继承（`ui_theme.c:1255`），这一点文档没写。
+
+### 7.2 接口
+
+用 §5.3 的 `default_rules`、`default_rule_count`，类型是现成的 `LnvStyleRule`：
+
+```c
+static const LnvStyleSetter hex_box[] = {
+    {.property = "background", .token = "color.surface"},
+    {.property = "borderBrush", .token = "color.border"},
+    {.property = "borderThickness", .token = "border.thin"},
+    {.property = "cornerRadius", .token = "radius.sm"},
+    {.property = "fontFamily", .token = "font.mono", .value = {.type = LNV_VALUE_STRING, .u.str = {"monospace", 9}}},
+    {.property = "selectionColor", .token = "color.list.selected"},
+};
+static const LnvStyleSetter hex_focused[] = {{.property = "borderBrush", .token = "color.focusRing"}};
+static const LnvStyleRule hex_rules[] = {
+    {.setters = hex_box, .setter_count = 6},
+    {.states = LNV_STATE_FOCUSED, .setters = hex_focused, .setter_count = 1},
+};
+```
+
+规则：
+
+1. `widget` 写 NULL 或自己的类名，指这个类和它的派生类。写别的类名返回 `LNV_ERR_INVALID_ARGUMENT`。
+2. 登记时检查属性名、值的类型，错了就登记失败，文字里有属性名。令牌不能在登记时查，因为还不知道用哪个主题。
+3. 令牌在**节点生效的主题**里找，所以深浅色、高对比度、强调色都自动跟着变。
+4. 主题里没有这个令牌：用同一条里的 `value`；`value` 也没有就跳过，每个主题记一次警告。主题规则里两个都写时现在只看令牌，不变。
+
+### 7.3 和主题谁说了算
+
+现在的次序是三层：类型规则、样式类规则、状态规则，后一层盖过前一层；同一层里排在后面的盖过前面的（`ui_theme.c:1254-1284`）。默认规则插进同样的三层，在每一层里、对每个属性：
+
+- 主题里只要有一条规则**写到这个类**（或它的派生类），或者写了样式类，并设了这个属性，就照主题算。
+- 否则默认规则盖过主题写给它的基类或所有控件的规则。
+
+第二条是必需的。否则从 `Panel` 派生的控件，自己的默认背景永远输给内置主题给 `Panel` 写的那条。
+
+状态仍然是上面一层：主题只写了 `HexView` 的边框颜色时，默认规则的 `:focused` 边框在有焦点时照样生效。应用主题叠在内置主题上时，现在就是这样，保持一致。要全改就把 `HexView:focused` 也写上。
+
+父类和子类都带默认规则时，子类的盖过父类的。
+
+### 7.4 实现要点
+
+- 默认规则随类复制，跟着主题一起编译，缓存键本来就有登记表的版本（`ui_theme.c:989`）。没有默认规则的程序，编译主题时只多一次判断。
+- 每个属性每一层多记一个位：“主题专门写过”。
+
+## 8. 读屏
+
+### 8.1 通知变化
+
+```c
+#define LNV_SEM_CHANGE_NAME      0x01u /* name or description */
+#define LNV_SEM_CHANGE_VALUE     0x02u /* value or value_text */
+#define LNV_SEM_CHANGE_TEXT_SEL  0x04u /* text_sel_start, text_sel_end; only for sub_id 0 */
+#define LNV_SEM_CHANGE_STRUCTURE 0x08u /* virtual children have come, gone or moved */
+
+/**
+ * Tell assistive technology that what the semantic callbacks of `node` answer has changed. The UI finds out by itself only
+ * about the focus, the state of the node, its built-in properties, and scrolling. Costs next to nothing while nobody
+ * listens; several calls in a frame are one event.
+ * @param sub_id   0 = the widget itself, else one of its virtual children.
+ * @param changes  LNV_SEM_CHANGE_*; unknown bits are ignored.
+ * @return none. Ignores stale handles.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changes);
+
+/**
+ * The same for states that `semantics` or `semantic_info` report by themselves, such as a row that is selected now.
+ * LNV_STATE_* of the node are reported by the UI.
+ * @param changed_states  the LNV_SEM_STATE_* that are different now from before; the UI asks for what they are.
+ * @return none. Ignores stale handles.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changed_states);
+```
+
+内部通知函数已经有了（`ui_semantics.c:1607-1700`），这里只分派。状态单独一个函数，因为系统要知道**哪一个**状态变了：事件里带新旧两个值，Windows 的桥接按两者的差别逐项上报（`a11y_win32.cpp:2785`），两个相同时内部函数直接不发（`ui_semantics.c:1631`）。控件说出变了哪几位，旧值由新值反推。
+
+带 `LNV_PROP_AFFECTS_SEMANTICS` 的自定义属性改变时，自动发一次 `VALUE`。现在什么也不发，标志等于没用（`ui_props.c:25` 只标脏）。
+
+### 8.2 隐藏内部节点
+
+`Node` 新属性 `accessibleHidden`，枚举：
+
+| 值 | 含义 |
+|---|---|
+| `none`（默认） | 照常 |
+| `self` | 这个节点不出现，它的子节点上移 |
+| `subtree` | 这个节点和里面的全部不出现 |
+
+- 机制已有：内部标志 `LNV_UI_NODE_FLAG_FRAME` 就是 `self`（`ui_semantics.c:213`，`FontPicker` 在用）。它还会让 Tab 跳过，新属性不管 Tab。
+- 有键盘焦点的节点始终出现，否则读屏用户会丢失位置。
+- 盲测报告建议的是布尔值，也就是只有 `self`。装饰性的一整块（图表里的几十个小节点）要逐个设，所以建议用枚举（§16.2 第 3 条）。
+
+### 8.3 虚拟子节点编号只有 32 位
+
+不改宽。编号最后要变成系统的东西，Windows 的 `RuntimeId` 就是一串 32 位整数，里面一个是它（`a11y_win32.cpp:1631-1644`）。改成 64 位要动公开的 `LnvSemanticId`，而 Windows 那一边仍然只能拆成两个数。
+
+也不需要：编号只要求**同时存在的子节点**之间不同，而控件只报告看得见的那几十个。规定写法：
+
+```c
+/* rows in view never collide: they are fewer than 2^31 - 1 */
+static uint32_t row_id(uint64_t row) { return (uint32_t)(row % 0x7FFFFFFFu) + 1u; }
+/* back from an id: the row in view that has it */
+static uint64_t row_of(const HexView *s, uint32_t id)
+{
+    uint64_t first = s->first_row, base = first % 0x7FFFFFFFu;
+    return first + ((uint64_t)(id - 1u) + 0x7FFFFFFFu - base) % 0x7FFFFFFFu;
+}
+```
+
+`0x80000000` 以上留给单元格、按钮等别的东西。
+
+`row_count`、`row_index`、`set_size`、`pos_in_set` 也是 32 位：放不下时填 0（“不知道”），把真正的位置写进名字，例如“地址 0x1F4000000”。改 `ui.h` 里 `sub_id` 的注释，把“同一个东西跨帧要同一个编号”改成“在它看得见的期间”。
+
+## 9. `.lnvl` 认识自定义控件
+
+### 9.1 现状
+
+- 语义检查可以换一张表：`LnvlSemaOptions.schema`（`lnvl_sema.h:460`）。运行时加载固定传内置的（`layout_doc.c:323`）。
+- 实例化按名字查 `LnvUi`，自定义类已经能用。
+- `layoutc`、`lnvl-ls` 只链接 `Lunivect::LayoutSyntax`，看不到 `LnvUi`。
+
+所以要做的是：造一张“内置表加上应用的类”，运行时和离线工具各有办法拿到它。
+
+### 9.2 选哪条路
+
+| | 甲：加载时不检查不认识的控件 | 乙：手写 JSON，生成 C 的登记代码 | 丙：C 里登记，导出 JSON（**建议**） |
+|---|---|---|---|
+| 写错属性名 | 运行到那里才知道 | 编译期 | 编译期 |
+| 事实来源 | — | JSON；应用的构建要跑 Python | C 代码，本来就要写 |
+| 两边不一致 | — | 不会 | 靠一条测试发现（§9.4） |
+
+`RFC-0011` §13 说过应用可以用 metagen 生成表。乙仍然可以走：文件格式相同，两边都认。
+
+### 9.3 接口（`layout.h`）
+
+```c
+/** The widgets that a layout may use: the built-in ones and those of an application. Immutable, reference-counted. */
+typedef struct LnvLayoutSchema LnvLayoutSchema;
+
+/**
+ * Describe the widget classes that are registered in `ui` now, for LnvLayoutLoadDesc.schema. Classes that are registered
+ * later are not in it: create another one. A class or property whose name cannot be written in a layout is left out, with a
+ * warning in the log.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 65535 properties), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD.
+ * @ownership Caller owns 1 reference to `*out_schema`, which does not refer to `ui`.
+ * @thread owner-thread of `ui`
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_schema_create(const LnvUi *ui, LnvLayoutSchema **out_schema);
+
+/** @return None. @ownership Adds a reference; NULL is a no-op. @thread any-thread @stability experimental */
+LNV_API void lnv_layout_schema_retain(LnvLayoutSchema *schema);
+/** @return None. @ownership Releases a reference; NULL is a no-op. @thread any-thread @stability experimental */
+LNV_API void lnv_layout_schema_release(LnvLayoutSchema *schema);
+
+/**
+ * Append the widgets that are not built in as JSON, for `layoutc --widgets`. The same classes give the same bytes, in the
+ * order in which they were registered.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership `io_text` belongs to the caller.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_layout_schema_write_json(const LnvLayoutSchema *schema, LnvStrBuf *io_text);
+```
+
+`LnvLayoutLoadDesc` 末尾：
+
+```c
+    LnvLayoutSchema     *schema;      /* the widgets that the layout may use; retained by the document; NULL = built-in only
+                                       * (check with LNV_DESC_HAS). @stability experimental */
+```
+
+用法，后台线程加载也行：
+
+```c
+LnvLayoutSchema *schema = NULL;
+LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+if (lnv_layout_schema_create(ui, &schema) == LNV_OK) {        /* on the UI thread, once, after registering */
+    ld.schema = schema;
+    r = lnv_layout_load_uri(ctx, "res://main.lnvl", &ld, &doc, &diags);
+}
+lnv_layout_schema_release(schema);                             /* the document has its own reference */
+```
+
+### 9.4 离线编译
+
+```text
+layoutc check ui/main.lnvl --widgets ui/widgets.json
+layoutc build ui/main.lnvl --widgets ui/widgets.json -o main.lnvlb
+```
+
+`--widgets` 可以写多次（几个控件库）。重名或基类找不到：报错并指出文件。`lnvl-ls` 有同样的参数，补全和检查就都认识。
+
+文件长这样，字段是 `metadata/widgets/*.json` 的一个子集：
+
+```json
+{
+  "format": 1,
+  "widgets": [
+    {
+      "name": "HexView", "base": "ScrollArea", "content": "none", "focusable": true,
+      "properties": [
+        { "name": "bytesPerRow", "type": "Int32", "min": 1, "max": 64, "bindable": true },
+        { "name": "readOnly", "type": "Bool", "bindable": true }
+      ],
+      "events": [ { "name": "onSelectionChange", "routing": "bubble" } ]
+    }
+  ]
+}
+```
+
+文件提交到应用的仓库。防止过期的办法：应用自己的测试里导出一次，和提交的文件比，不同就失败并说怎么更新。例子（§12.2）里有这条测试，可以照抄。不在构建时运行程序来生成，因为交叉编译到 Android、iOS 时跑不了。
+
+### 9.5 实现要点
+
+1. 合并后的表放在 `src/layout/sema/`，只依赖 Core：把内置表的三个数组抄一份，后面接上应用的。约 25 KB 堆内存。`own_prop_start` 等是连续区间（`lnvl_schema.h:113`），追加天然满足。
+2. 从 `LnvUi` 收集在 `src/layout/runtime/`，用一个内部的遍历函数。登记表里每个类现在**没有记自己有哪些事件**，只进了全局表（`ui_registry.c:876-884`），要加一个数组。
+3. JSON 读写用 Core 的 `core/json.h`。读的部分只给工具用，不进运行时。
+4. 写死内置表的另外两处：样式里的枚举名（`layout_doc.c:858`）改查文档带的表；“只收一个子节点”（`layout_runtime.c:3256`）改问 `LnvUi` 里登记的类。
+5. `metadata_hash` 有应用的类时，在内置的散列后面接着算。增量检查的缓存按它区分（`lnvl_sema.c:2764`），所以必须变。`.lnvlb` 里的同一字段含义改成“编译时用的那张表”，加载时仍然不检查：属性按名字找，找不到会报错。
+6. 错误文字：
+   - `LNVL3001` 不认识的名字，提示加一句：`if it is a widget of the application, pass LnvLayoutLoadDesc.schema, or --widgets to layoutc`。
+   - 控件不认识时，不再对它的事件报 `LNVL3008`（`lnvl_sema.c:2013`）。
+   - 实例化时类没有登记，现在只返回 `LNV_ERR_NOT_FOUND`。加文字：`widget 'HexView' is not registered in this UI`。
+7. 某些类型在 `.lnvl` 里写不出来（节点、命令以外的句柄）。这样的属性不进表，使用时报“只能在 C 里设”。
+
+依赖不变：`sema` 只用 Core，`runtime` 用 UI（本来就有），UI 不知道 Layout。
+
+### 9.6 不做
+
+- 应用自己的状态名（`LnvStates` 高 16 位）在样式里用名字写：内置表里也没有这种名字。
+- 应用自己的令牌的类型检查：主题文件里可以定义，和现在一样。
+
+## 10. 小项
+
+| 项目 | 做不做 | 理由和做法 |
+|---|---|---|
+| 请重新测量我 | 做 | `lnv_node_invalidate_layout`。盲测用一个假属性每次加一来代替 |
+| 带编号、能取消的定时器 | 做 | 现在第二次请求会被丢掉（§2.1），两个用途就写不对 |
+| 内部子节点 | 做 | 13 处内置代码在用 `lnv_uitree_attach_internal_`。不做就只能把内容模型改成 `single`，应用会往里塞东西 |
+| 描述没填好时的错误 | 做 | 见 §10.2 |
+| 主修饰键的判断 | 做 | 见 §10.3。不只是省事：编辑菜单送来的按键带的就是 `LNV_MOD_PRIMARY` |
+| 编辑菜单的“复制”等送给自己写的控件 | 做，没有新接口 | 见 §10.3 |
+| 描述的 `*_default()` | 只给有 `size` 的 `LnvWidgetClassDesc` | 其余三个没有 `size`，改成**清零就对**（§10.2），比再加三个函数好：静态表里也能用 |
+| 类描述的 `user` | 做 | `lnv_ui_widget_user`（§6.2），给别的语言的绑定用 |
+| 64 位整数属性 | **不做** | 要动值类型、绑定、动画、`.lnvl` 和 `.lnvlb`。盲测里只有数据长度需要，它本来就和数据回调一起用 C 函数设 |
+| `LNV_TEXT_INPUT_ASCII` | **不做** | 没有找到每个平台都能保证的做法（没有逐个核实）。不要输入法的控件可以不开文字输入，只用 `KEY_DOWN`；指南写明什么时候用哪一种 |
+| 继承的属性变了也调 `property_changed` | **不做** | §6.3 |
+| 从子类调用父类的 `draw` | **不做** | 接在后面的类现在的用途是加行为。要画在上面时用一个内部子节点。以后加不影响已有接口 |
+
+### 10.1 接口（`ui_custom.h`）
+
+```c
+/**
+ * Measure, arrange and draw `node` again with the next update, although no property has changed: what it shows has another
+ * size now. If only the picture is another one, lnv_node_invalidate_render is enough.
+ * @return none. Ignores stale handles.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_node_invalidate_layout(LnvUi *ui, LnvNode node);
+
+/** LNV_UI_EVENT_TIMER. @stability experimental */
+typedef struct LnvTimerEventArgs {
+    uint32_t id;                      /* of lnv_widget_set_timer; 0 = lnv_widget_request_timer */
+} LnvTimerEventArgs;
+
+#define LNV_WIDGET_TIMER_ID_MAX 0xFFFFu
+
+/**
+ * Send LNV_UI_EVENT_TIMER to `self->node` once, in the first frame at or after `time_ns` (lnv_ui_time_ns), which is
+ * requested from the host. A timer of the same id that waits already is moved to `time_ns`, sooner or later. Timers with
+ * other ids and that of lnv_widget_request_timer are not touched. Gone with the node.
+ * In `event` return true only for ids of your own: a base class can have timers as well.
+ * @param id  1 to LNV_WIDGET_TIMER_ID_MAX.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `self`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, int64_t time_ns);
+
+/** Cancel a timer of lnv_widget_set_timer; nothing if none waits. @return none. @ownership Borrows `self`.
+ * @thread owner-thread @stability experimental */
+LNV_API void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id);
+
+/**
+ * Add a child that is a part of the widget, usually in `init`: an editor, a button. It does not count as content, so a class
+ * with LNV_CONTENT_NONE can have some, and the application can still give one child to a class with LNV_CONTENT_SINGLE. The
+ * widget measures and arranges it like any other child. Set accessibleHidden if a screen reader should not find it.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a cycle), LNV_ERR_LIMIT_EXCEEDED (depth), LNV_ERR_PRECONDITION (layout, draw,
+ *         semantics, or the root of a window), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @ownership The child is destroyed with the widget.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_widget_append_internal(const LnvWidgetSelf *self, LnvNode child);
+
+/**
+ * The modifiers of an event for comparing: LNV_MOD_PRIMARY instead of Ctrl, or of Command on Apple systems, and without Caps
+ * Lock and Num Lock. So `lnv_key_mods_normalize(k->mods) == (LNV_MOD_PRIMARY | LNV_MOD_SHIFT)` works everywhere.
+ * @return LNV_MOD_*.
+ * @ownership Pure function.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods);
+```
+
+`ui.h`：
+
+```c
+/** @return `size` set, the rest 0, which is a class without properties, children and state. @ownership Value return.
+ * @thread any-thread @stability experimental */
+LNV_INLINE LnvWidgetClassDesc lnv_widget_class_desc_default(void);
+```
+
+内部子节点要用掉一个节点标志位（空着的有三个），计数时不算它：`single` 的检查现在看 `child_count`（`ui_tree.c:1370`）。`lnv_node_first_child` 仍然会走到它，和内置控件现在一样。
+
+`lnv_widget_request_timer` 的行为不变，文档改成推荐新的。`TIMER` 事件的 `args` 从 NULL 变成有值，老代码不看它。
+
+### 10.2 描述没填好
+
+三处现在只返回 `LNV_ERR_INVALID_ARGUMENT`，`lnv_context_last_error` 是空的：默认值不合范围或类型不对（`ui_registry.c:840`）、与已有属性同名时默认值不对（`:779-783`）、枚举名是 NULL（`:825`）。
+
+1. **清零就是合理默认**（约定 §2.1 的要求）：
+   - `min_value` 和 `max_value` 都是 0：没有范围。现在它们的含义是“只能是 0”，没有人会要。
+   - `default_value.type` 是 0：这个类型的零值（枚举第 0 个、空字符串、透明色）。零值不在范围里时仍然报错，文字见下。
+     和已有属性同名时，沿用那个属性原来的默认值。
+   - `state_align` 是 0：按最大对齐。现在是错误。
+2. **剩下的错误都有文字**，写出类、属性、原因和收到的值：
+
+```text
+lnv_ui_register_widget: 'HexView': default of property 'bytesPerRow' is 0, not within 1 to 64
+lnv_ui_register_widget: 'HexView': property 'mode' is an Enum, but value_names[2] is NULL
+lnv_ui_register_widget: LnvWidgetClassDesc.size is 0; use lnv_widget_class_desc_default()
+lnv_node_get: property 149 'bytesPerRow' (of HexView) does not apply to Panel
+```
+
+3. 类名、属性名不是标识符的（`.lnvl` 里写不出来）：登记照样成功，记一条警告。现在不检查，拒绝会伤到已有程序。
+4. `ui.h` 的注释让人用 `INFINITY`、`NaN`，却没有包含 `<math.h>`。加上。
+
+### 10.3 主修饰键和编辑菜单
+
+菜单项的 `COPY`、`PASTE` 等角色，现在只给有焦点的 `TextField`、`TextArea`：造一个带 `LNV_MOD_PRIMARY` 的 `KEY_DOWN`，直接交给它的 `event`（`widget_menu_bar.c:330-361`）。自己写的控件收不到，只会执行命令。读代码得出：macOS 上菜单里有“拷贝”时，Command+C 走的是菜单，控件连按键也收不到，也就没法复制。
+
+改法：有焦点的是自己写的控件、有 `event` 回调时，同样送这个按键。返回 `true` 就是接了；返回 `false` 照旧执行命令。不加接口，因为控件本来就要处理 Ctrl+C。这个按键的 `mods` 是 `LNV_MOD_PRIMARY` 而不是 Ctrl 或 Command，所以自己写 `#ifdef __APPLE__` 的控件会认不出，要用 `lnv_key_mods_normalize`。
+
+## 11. 走查：四个控件
+
+### 11.1 HexView
+
+只写和本文有关的部分。
+
+```c
+enum { TIMER_BLINK = 1 };
+
+static LnvMeasureResult on_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    HexView *s = (HexView *)self->state;
+    LnvTextStyle style;
+    LnvMeasureResult r;
+    uint64_t key;
+    if (lnv_node_text_style(self->ui, self->node, &style, &key) == LNV_OK && key != s->text_key) {
+        s->text_key = key;
+        build_glyphs(s, lnv_ui_text_engine(self->ui), lnv_ui_fonts(self->ui), &style,
+                     lnv_node_content_scale(self->ui, self->node));          /* sets row_h and cell */
+    }
+    r.size = lnv_vec2(lnv_clampf(line_width(s), c.min_width, c.max_width),
+                      lnv_clampf(16.0f * s->row_h, c.min_height, c.max_height));
+    r.baseline = NAN;
+    return r;
+}
+
+static void on_arrange(const LnvWidgetSelf *self, LnvRect box)
+{
+    HexView *s = (HexView *)self->state;
+    LnvScrollContent c = lnv_scroll_content_default();
+    c.area = lnv_rect(box.x, box.y + s->row_h, box.w, fmaxf(0.0f, box.h - s->row_h)); /* the column numbers stay */
+    c.width = (double)line_width(s);
+    c.height = (double)s->rows * (double)s->row_h;
+    (void)lnv_scroll_area_set_content(self->ui, self->node, &c, NULL);
+}
+
+static void on_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    HexView *s = (HexView *)self->state;
+    LnvScrollState sc = lnv_scroll_state_init();
+    uint64_t row;
+    (void)bounds;                                                             /* background and border are drawn already */
+    (void)lnv_scroll_area_state(self->ui, self->node, &sc);
+    draw_column_numbers(self, canvas, sc.view.x - (float)sc.x);
+    lnv_canvas_push_clip_rect(canvas, sc.view);
+    for (row = sc.y > 0.0 ? (uint64_t)(sc.y / (double)s->row_h) : 0u; row < s->rows; ++row) {
+        const float y = sc.view.y + (float)((double)row * (double)s->row_h - sc.y);
+        if (y >= sc.view.y + sc.view.h) break;
+        draw_row(self, canvas, row, sc.view.x - (float)sc.x, y);
+    }
+    lnv_canvas_pop(canvas);
+}
+
+static void select_to(const LnvWidgetSelf *self, HexView *s, LnvVec2 at)
+{
+    s->caret = byte_at_point(self, s, at);
+    lnv_node_invalidate_render(self->ui, self->node);
+    lnv_node_semantics_changed(self->ui, self->node, 0u, LNV_SEM_CHANGE_VALUE | LNV_SEM_CHANGE_TEXT_SEL);
+}
+
+static bool on_event(const LnvWidgetSelf *self, LnvUiEvent *e)
+{
+    HexView *s = (HexView *)self->state;
+    switch (e->type) {
+    case LNV_UI_EVENT_POINTER_DOWN:     /* of a finger: only when it was tapped or held, not when it scrolls */
+        (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
+        s->drag = lnv_node_capture_pointer(self->ui, self->node, e->input->u.pointer.pointer_id) == LNV_OK;
+        s->drag_at = e->position;
+        s->anchor = byte_at_point(self, s, s->drag_at);
+        select_to(self, s, s->drag_at);
+        return true;
+    case LNV_UI_EVENT_POINTER_MOVE:
+        if (!s->drag) return false;
+        s->drag_at = e->position;
+        select_to(self, s, s->drag_at);
+        (void)lnv_scroll_area_follow_pointer(self->ui, self->node, e);
+        return true;
+    case LNV_UI_EVENT_SCROLL:           /* the content went on under the pointer */
+        if (e->target.id == self->node.id && s->drag) select_to(self, s, s->drag_at);
+        return false;
+    case LNV_UI_EVENT_POINTER_UP:
+    case LNV_UI_EVENT_POINTER_CANCEL: s->drag = false; return true;
+    case LNV_UI_EVENT_KEY_DOWN: return on_key(self, s, &e->input->u.key);
+    case LNV_UI_EVENT_TIMER:
+        if (((const LnvTimerEventArgs *)e->args)->id != TIMER_BLINK) return false;
+        s->caret_shown = !s->caret_shown;
+        lnv_node_invalidate_render(self->ui, self->node);
+        (void)lnv_widget_set_timer(self, TIMER_BLINK, lnv_ui_time_ns(self->ui) + 500 * LNV_NS_PER_MS);
+        return true;
+    default: return false;
+    }
+}
+
+static bool on_key(const LnvWidgetSelf *self, HexView *s, const LnvKeyEventData *k)
+{
+    if (lnv_key_mods_normalize(k->mods) == LNV_MOD_PRIMARY && k->key == (LnvKey)'c') {
+        char *text = selection_as_text(self, s);                              /* at most 1 MiB */
+        const bool ok = text != NULL && lnv_ui_set_clipboard_text(self->ui, text) == LNV_OK;
+        free_text(self, text);
+        return ok;
+    }
+    if (!move_caret(s, k)) return false;
+    (void)lnv_scroll_area_reveal(self->ui, self->node, NAN, (double)(s->caret / s->per_row) * (double)s->row_h, 0.0,
+                                 (double)s->row_h, LNV_LIST_SCROLL_NEAREST, false);
+    return true;
+}
+
+LnvResult hex_view_register(LnvUi *ui)
+{
+    static LnvWidgetCallbacks cb;                                             /* must outlive the UI */
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvResult r = lnv_ui_register_widget_scroll_area(ui);
+    if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
+    cb = lnv_widget_callbacks_init();
+    cb.measure = on_measure;
+    cb.arrange = on_arrange;
+    cb.draw = on_draw;
+    cb.event = on_event;
+    d.name = "HexView";
+    d.base = "ScrollArea";
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    d.focusable = true;
+    d.callbacks = &cb;
+    d.state_size = sizeof(HexView);
+    d.properties = hex_properties;
+    d.property_count = LNV_ARRAY_COUNT(hex_properties);
+    d.default_rules = hex_rules;
+    d.default_rule_count = 2u;
+    return lnv_ui_register_widget(ui, &d, NULL);
+}
+```
+
+绕路去了哪里：
+
+| 盲测里的绕路 | 行 | 现在 | 约剩 |
+|---|---|---|---|
+| 空节点类、内嵌 `ScrollView`、两套位置换算、猜是不是在拖滑块、150 ms 后对齐 | 147 | 没有了，`on_arrange` 里 5 行 | 15 |
+| 触摸拖动、滑行、长按 | 48 | 没有了，用鼠标的那段代码（§4.5） | 0 |
+| 自己造主题、颜色退路 | 47 | 默认规则的表 | 12 |
+| 鼠标选择、拖出边缘自动滚动 | 71 | 一次 `follow_pointer`，加一个 `SCROLL` 分支 | 40 |
+| 定时器分派 | 27 | 编号 | 6 |
+| 取字体、猜像素比、摆字形 | 81 | 摆字形还在（见下） | 60 |
+| 应用交文本引擎、字体、剪贴板；平台判断；假属性；给别人看见的内部节点 | 约 45 | 没有了 | 5 |
+| 合计 | 466 | | 138 |
+
+约少 320 行，是按盲测报告的分类估的，不是量的。
+
+### 11.2 终端
+
+```c
+/* term->first: how many lines have been thrown away since the start; term->count: lines kept, with the screen */
+c.y = (double)term->first * line_h;
+c.height = (double)term->count * line_h;
+c.flags = LNV_SCROLL_STICK_BOTTOM;
+```
+
+- **新输出**：在底部时跟着走，往上翻看时不动。丢掉旧行时 `y` 变大，画面不动。一行代码都不用写。
+- **程序自己要鼠标**（vim、tmux）：`event` 里先接滚轮，返回 `true`。
+- **全屏程序**：内容高度就是屏幕高度，自然没有滚动条。
+- **窗口大小变了要告诉对面的进程**：在 `arrange` 里算行列数，用 `lnv_ui_post` 发出去。已有。
+- **每秒几千行输出**：应用自己攒着，每帧调用一次 `lnv_node_invalidate_layout`。
+- **缺的**：等宽格子里画字。汉字占两格，缺字时换的字体宽度不对，每格一种颜色，现在只能自己拆 `LnvGlyphRun` 再摆。HexView 那 60 行、终端、反汇编、代码编辑器都要这个。另写一份 RFC，见 §16.2 第 5 条。
+
+### 11.3 时间轴
+
+左边轨道名、上面刻度不动，中间横竖都能滚，横向可缩放。
+
+```c
+c.area = lnv_rect(box.x + HEADER_W, box.y + RULER_H, box.w - HEADER_W, box.h - RULER_H);
+c.width = tl->seconds * tl->px_per_s;                /* 24 h at 48000 px/s is 4.1e9 */
+c.height = (double)tl->tracks * TRACK_H;
+c.flags = LNV_SCROLL_WHEEL_SIDEWAYS;
+
+/* in event: Ctrl + wheel zooms, and what is under the pointer stays there */
+case LNV_UI_EVENT_POINTER_WHEEL: {
+    const LnvPointerEventData *p = &e->input->u.pointer;
+    LnvScrollState sc = lnv_scroll_state_init();
+    double at, second;
+    if (lnv_key_mods_normalize(p->mods) != LNV_MOD_PRIMARY) return false;      /* ScrollArea scrolls */
+    (void)lnv_scroll_area_state(self->ui, self->node, &sc);
+    at = (double)(e->position.x - sc.view.x);
+    second = (sc.x + at) / tl->px_per_s;
+    tl->px_per_s = clamp_zoom(tl->px_per_s * pow(1.1, (double)p->wheel_y));
+    set_content(self);                                                         /* the same as in arrange */
+    (void)lnv_scroll_area_scroll_to(self->ui, self->node, second * tl->px_per_s - at, NAN, false);
+    return true;
+}
+```
+
+- **两步之间不闪**：`set_content` 不发事件、不画，紧接着 `scroll_to` 定下最后的位置。
+- **播放头跟随**：每帧一个定时器，出了视口就 `reveal`。
+- **把片段拖到边上**：`follow_pointer`。
+- **手指拖片段的边**：`touch_drag` 在边上返回 `LNV_TOUCH_DRAG_X`，别处返回 0，于是手指照样能滚。没有这个回调就做不到，这是走查补出来的。
+- **两个控件一起滚**（刻度单独成一个控件时）：一个的 `onScroll` 里对另一个 `scroll_to(…, false)`。位置没变不发事件，所以不会来回响应。
+- **捏合**：`LNV_UI_EVENT_PINCH` 已有，写法同上，用 `center` 和 `scale`；`BEGIN` 时返回 `true` 就接管那两根手指。Windows 的触控板现在不报告捏合（`RFC-0025` §8.3）。
+- **缺的**：没有。
+
+### 11.4 节点图
+
+两个方向自由平移，不要滚动条。
+
+```c
+/* defaults of the class, with the names of ScrollArea's own properties */
+{.name = "scrollBarVisibility", .type = LNV_VALUE_ENUM, .value_names = visibility_names, .value_name_count = 3,
+ .default_value = {.type = LNV_VALUE_ENUM, .u.bits = 2u /* never */}},
+
+/* arrange: all nodes, and a view more on each side, so that every node can be moved to the middle */
+c.x = g->bounds_x0 * g->zoom - box.w;
+c.y = g->bounds_y0 * g->zoom - box.h;
+c.width = (g->bounds_x1 - g->bounds_x0) * g->zoom + 2.0 * box.w;
+c.height = (g->bounds_y1 - g->bounds_y0) * g->zoom + 2.0 * box.h;
+
+/* event: panning with the middle button; `grab` is the content under the pointer when it went down */
+(void)lnv_scroll_area_scroll_to(self->ui, self->node, g->grab_x - (double)(e->position.x - sc.view.x),
+                                g->grab_y - (double)(e->position.y - sc.view.y), false);
+```
+
+- **负坐标**：`x`、`y` 可以是负数。节点拖到更左边，范围跟着变，别的不动。
+- **触控板**两个方向一起滚、惯性、Ctrl+滚轮和捏合缩放：同时间轴。
+- **手指**：按在节点上拖节点，按在空白处平移。`touch_drag` 在节点和接口上返回两个方向。
+- **节点里有真的控件**（下拉框、输入框）：内容模型 `multiple`，`arrange` 里按 `state.x` 摆。滚动时会再调 `arrange`（§4.6）。
+- **缩放时里面的控件跟着变大**：把它们放进一个内部子节点，缩放时设它的 `transform`。点击位置会自动换算。没有试过，实现时要验证文字是否清楚。
+- **几千个节点**：自己画，只给正在编辑的那个建真的控件。
+- **缺的**：连线用现有的路径函数。没有别的。
+
+## 12. 文档
+
+### 12.1 指南新的一章：`docs/guides/07-custom-widgets.md`
+
+照盲测报告建议的 15 步：先选做法、最小的类、一帧里发生什么、坐标、属性和事件、写字、主题、输入、滚动和很大的内容、剪贴板和命令和右键菜单、读屏、基类、在 `.lnvl` 里用、测试、检查清单。
+
+每一步给出能编译的代码。CI 会把指南里的 C 段落按 C 和 C++ 各编一遍，所以段落里不用指定初始化器，或标明不参加编译。
+
+报告列的“没有写，只能实测”都要写进去，至少：
+
+- `measure`、`arrange` 用内容框（已减去内边距和边框），`draw` 的 `bounds` 是边框框，背景和边框已画好。
+- 类的 `event` 在目标和冒泡阶段调用，在应用的处理器**之前**（`ui_events.c:483-503`），预览阶段不调用。返回 `true` 后应用的处理器收不到。
+- §3.3 的那张表。什么会引起下一帧。
+- 派生类继承什么、不继承什么：属性、主题规则、没填的回调继承；角色、可获得焦点、内容模型不继承。
+- 和内置属性、事件同名时得到内置的编号，类型和枚举名必须一致。
+- 读屏回调什么时候被问，返回的字符串要活到下一次同样的调用。
+- 打字用 `TEXT_INPUT`，快捷键和移动用 `KEY_DOWN`；十六进制输入不要输入法时怎么办。
+- 事件的 `timestamp_ns`：合成的 `SCROLL`、`TIMER` 有时间，`FOCUS_GAINED` 是 0。
+
+### 12.2 例子和测试宿主
+
+| 放在哪里 | 内容 |
+|---|---|
+| `examples/custom-widget/` | 一个完整控件，300 行以内：1000 万行的日志列表，自己画，能选择、复制、按键、读屏，用在 `.lnvl` 里。`widgets.json` 和检查它的那条测试 |
+| `examples/widget-test-host/` | 盲测用的 `host.c`、`host.h`（287 行加头文件）：没有窗口，送输入，跑一帧，存图，查泄漏，问要不要下一帧。加上触摸、滚轮单位、两张图比较 |
+
+两个都进 CI 并运行，不需要显示器，和 `embed-ui` 一样（`examples/CMakeLists.txt:84-98`）。`host` 不进库，应用拷走用。
+
+### 12.3 令牌表由工具生成
+
+`metagen` 生成 `docs/api/theme-tokens.md` 和 `SKILL.md` 第 10 节的表：名字、类型、用途、三套主题里的值，现在 45 个。主题的元数据里令牌只有名字、类型和值，要给每个补一句用途，缺了就让 `metagen` 报错。
+
+### 12.4 要改的错误
+
+行号已按 `238ec3629` 核对。
+
+| 位置 | 改成 |
+|---|---|
+| `docs/layout/01-layout-language.md:99`、`:109` | 写明自定义控件要给 `schema` 或 `--widgets` |
+| 同文件 `:62`、`:124`、`:150` | `color.textMuted`、`color.accent`、`color.accentHover` |
+| 同文件 `:62`、`:152`、`:167` | `foreground`、`visibility` |
+| `SKILL.md:15` | 有 `size` 的描述用 `*_default()`，没有的清零 |
+| `ui.h:418` | 写明哪些合成事件有时间 |
+| `ui.h:1390` | `Tooltip` |
+| `ui.h:1392` | 加 `CommandPalette`、`MenuBar`，13 个 |
+| `metagen.py:1292` 的分组表 | 加 `ToolBar`、`StatusBar`、`CommandPalette`、`MenuBar`；登记函数和这张表不一致时让检查失败 |
+| `docs/guides/03-ui-and-themes.md:3`、`:18` | 加 `LNV_WIDGETS_PRO`，个数由工具生成 |
+| 同文件 `:178` | 加上怎样通知变化 |
+| `ui.h` 语义回调的注释 | 何时调用、字符串活多久、行和格子的上下级 |
+| `docs/architecture/12-build-test-release.md`、SDK 打包 | 把指南引用到的 `examples/` 一起放进 SDK |
+
+头文件里 `RFC-0011 §6.2` 这样的注释对外面的人没有用，但它们是仓库内部的线索，不删。新写的注释不靠它们也能看懂。
+
+## 13. 体积
+
+x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrollbar.c` 525 行 9.9 KB（`RFC-0040` §12）。
+
+| 部分 | 谁会带上 | 预算 |
+|---|---|---|
+| 登记：派生规则、串起来的调用、默认规则、错误文字 | 每个有界面的程序 | 2.2 KB |
+| 定时器编号、隐藏节点、`touch_drag`、内部移动量改 `double` | 同上 | 0.6 KB |
+| `ScrollArea`，含自动滚动 | 调用了它的登记函数的程序 | 3.5 KB |
+| §6、§8、§10 的函数 | 各自只在被调用时 | 合计 1.5 KB |
+| 布局：`schema` 字段、错误文字 | 用布局的程序 | 0.3 KB |
+| `lnv_layout_schema_create` | 只在被调用时 | 2 KB |
+| `lnv_layout_schema_write_json` | 同上 | 1.5 KB |
+| 读 JSON | 只有 `layoutc`、`lnvl-ls` | 3 KB |
+
+**不用就不带**：没有用本文任何东西的程序最多多 3 KB。靠三件事：`ScrollArea` 有自己的登记函数，不在组里（§4.4）；读写 JSON 在单独的源文件；登记代码不直接引用 `ScrollArea` 的表。PR 1 在链接映射检查里加一项：`hello-ui` 里不能出现 `lnv_uiarea_`，`layout-demo` 里不能出现写 JSON 的函数。
+
+内存：每个类多约 60 字节；每个 `ScrollArea` 节点约 200 字节；`LnvUiNode_` 不变。`schema` 约 25 KB，只在创建后。
+
+每个 PR 附体积增量，超出要说明原因。`RFC-0040` 的估计低了约三倍，所以 PR 1 写完登记部分就先量一次。
+
+## 14. 测试
+
+### 14.1 单元测试
+
+| 部分 | 用例 |
+|---|---|
+| 滚动 | 和同样内容的 `ListView` 逐帧对照：滚轮、平滑、拖滑块、翻页、手指、滑行、回弹。手指：轻点、长按再拖、内容不够滚动、`touch_drag` 的两个方向 |
+| 很大的内容 | 高 1e12 和 1e13：开头、中间、末尾各走一像素，画出的位置恰好差一像素；滑块拖到底正好到底；100%、150%、175% |
+| 起点 | 负坐标；`y` 变大时画面不动、滚动不断；内容变短；`STICK_BOTTOM` 在底部和不在底部 |
+| 布局里 | classic 滚动条出现使宽度变小、内容变高、再调用一次，能停下来；第一次排列前的 `scroll_to` |
+| 时机 | §3.3 的表逐格检查：不该调的返回 `PRECONDITION` 而且什么也没变 |
+| 事件里被销毁 | `onScroll`、`TIMER`、`init` 里销毁自己或父节点，接在后面的父类和子类都要对 |
+| 派生 | §5.3 的四种情况；三层派生；每一层 `init` 失败；`state_align` 不同；六个开放的类各一个派生类，滚动和换位置和原来的一样；填满回调的派生类行为不变 |
+| 老程序 | 用旧的 `LnvWidgetClassDesc`、`LnvWidgetCallbacks`、`LnvLayoutLoadDesc` 大小登记和加载 |
+| 默认规则 | §7.3 每条规则；切换深浅色；子树有自己的主题；令牌不存在；基类规则排在后面 |
+| 读屏 | 每种变化各发一次、合并；`accessibleHidden` 三个值；有焦点的不隐藏；滚动停下后只发一次结构变化 |
+| `.lnvl` | 有和没有 `schema`；写错属性名、事件名、枚举；主题文件里的规则；`.lnvlb` 往返；导出、读回、再导出逐字节相同 |
+| 错误文字 | 每条登记错误都查 `lnv_context_last_error` 不为空，而且含属性名 |
+
+渲染：`ScrollArea` 一张 Golden，三套主题。
+
+### 14.2 模糊测试
+
+- `fuzz_widgets_json`：`--widgets` 的文件是不可信输入。上限 8 MiB、4096 个类、65535 个属性。
+- `fuzz_layout_sema_inc` 加一张带自定义类的表。
+
+### 14.3 验收：再做一次盲测
+
+换一个没看过源码的 AI，给同样的任务、新的文档和 SDK。目标：
+
+1. 10 条全部做到，包括 `.lnvl`。
+2. 控件行数少 300 行以上（上次 1418 行）。
+3. 不需要探针程序。
+
+没做到的写成 KI，修完再把接口标成 `stable`。读屏和真触摸屏盲测测不了，另外人工各走一遍。
+
+## 15. 实现顺序
+
+| PR | 内容 | 完成标准 | 依赖 |
+|---|---|---|---|
+| 1 | §4 滚动、§5 派生、§10.2 错误文字，类描述的全部新字段 | §14.1 前八行和“错误文字”；`KI-318`、`KI-329` 关闭；体积先量后写；链接检查 | PR #500 |
+| 2 | §6 能问到的、§7 默认规则、§8 读屏、§10 其余 | §14.1 对应的行；Golden；Windows 上用读屏软件走一遍 | 1（类描述的字段） |
+| 3 | §9 `.lnvl`：运行时、`layoutc`、`lnvl-ls` | §14.1 对应的行；§14.2；`player-demo` 不变 | 1（事件的记录） |
+| 4 | §12 指南、例子、测试宿主、令牌表、改错误 | 例子在 Windows、Linux 的 CI 上编译并运行；§14.3 的盲测 | 1、2、3 |
+
+2 和 3 可以同时做。每个 PR 都要：头注释齐全、`check_abi.py` 通过、更新 `docs/status/parity/qt6.md` 和 `feature-matrix.md`、`CHANGELOG.md`、附体积增量。macOS 写 `implemented (untested on macOS)`，直到每周那次跑过。
+
+## 16. 决定、开放问题、没有核实
+
+### 16.1 起草时定下的
+
+1. 新函数放 `ui_custom.h`，参数用 `(ui, node)`（§3.1、§6.1）。
+2. 内容的起点可以不是 0，代替“修正位置”的接口（§4.5）。
+3. 没有 `scrollOffset` 属性，`onScroll` 的参数仍是 `float`（§4.5）。
+4. 键盘滚动由控件自己做，和 `ScrollView` 一致（§4.5）。
+5. 默认规则和主题共用“类型、样式类、状态”三层（§7.3）。
+6. 虚拟子节点编号不改宽（§8.3）。
+7. 清零的属性描述是合理的，不再加三个 `*_default()`（§10.2）。
+
+### 16.2 审定时定下的（2026-12-26）
+
+1. **滚动用基类 `ScrollArea`**，不用 `LnvScroller` 对象，也不在类描述里放开关（§4.2）。一个控件只有一个滚动区；要两个就拆成两个控件。
+2. **派生**：默认拒绝，写 `LNV_WIDGET_CLASS_EXTENDS_BASE` 才接在父类后面（§5.3）。1.0 开放 `ScrollArea`、`ScrollView`、`ListView`、`TreeView`、`TableView`、`TabView`；文字框不开放。
+3. **隐藏节点**：`accessibleHidden` 用枚举 `none` / `self` / `subtree`（§8.2）。以后把布尔改成枚举会破坏兼容。
+4. **新回调 `touch_drag`**（§4.4）：做。没有它，时间轴和节点图里手指拖不动东西。
+5. **等宽格子画字**（§11.2）：另写一份 RFC，在第二次盲测之后。盲测会说明没有它还有多难；接口只加不改，不影响这里的任何东西。
+6. **`.lnvl` 的描述文件**：由 C 代码导出、提交进应用的仓库、用测试防过期（§9.4），不在构建时生成。
+7. **64 位整数属性**：1.0 不做（§10）。
+
+### 16.3 没有核实
+
+1. §11.1 的行数、§13 的体积：估计。
+2. macOS 上菜单截走 Command+C：读代码得出，没有在 macOS 上试（§10.3）。
+3. 派生类配 `lnv_list_view_set_model` 会写坏内存：读代码得出，没有运行（§2.2）。
+4. 节点图里用 `transform` 放大真的控件，文字是否清楚（§11.4）。
+5. 每帧一次 `lnv_node_invalidate_layout` 在大界面里要多久（终端，§11.2）。要量；不行就加一个只重新排列的。
+6. Qt、WPF、GTK、Flutter 的做法来自官方文档，没有写程序试。
+7. “只输入 ASCII”在各平台的输入法接口里能不能做到（§10）。
+8. 数字 0043 没有被占用：只查了 2026-12-26 远端的 `main` 和分支名。
