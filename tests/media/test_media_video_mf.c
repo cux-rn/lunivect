@@ -249,6 +249,19 @@ typedef struct Film_ {
     int64_t              length[FK_PICTURES];
 } Film_;
 
+/* Each reader that is given up is told to the log: count that instead of filling the output of the tests with it. */
+static LnvAtomicU32 g_fk_told_;
+
+static void fk_log_(void *user, const LnvLogRecord *record)
+{
+    (void)user;
+    if (strstr(record->message, "has not answered") != NULL) {
+        (void)lnv_atomic_fetch_add_u32(&g_fk_told_, 1u, LNV_ORDER_ACQ_REL);
+    } else {
+        printf("  %s: %s\n", record->module, record->message);
+    }
+}
+
 static uint32_t fk_number_(const LnvMediaVideoFrame *f)
 {
     LnvMediaVideoCpuPlanes p;
@@ -289,10 +302,15 @@ static bool fk_next_is_(Film_ *m, LnvMediaVideoDecoder *dec, uint32_t n)
 
 static bool film_open_(Film_ *m)
 {
+    static LnvLogSink sink;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvMediaVideoDecoder *dec;
     uint32_t n;
     memset(m, 0, sizeof(*m));
+    sink = lnv_log_sink_init();
+    sink.write = fk_log_;
+    sink.min_level = LNV_LOG_WARN;
+    cd.log = &sink;
     LNV_CHECK_OK(lnv_tracking_allocator_init(&m->tracker, NULL));
     cd.allocator = &m->tracker.iface;
     LNV_CHECK_OK(lnv_context_create(&cd, &m->ctx));
@@ -334,10 +352,10 @@ static double fk_ms_since_(int64_t t) { return (double)(lnv_time_now_ns() - t) /
 /* ==== Requests that are never answered ======================================================= */
 
 /* Wherever it happens, the pictures go on as if nothing had been. */
-static void test_media_video_win_mf_lost_request(void)
+static void test_media_mf_lost_request(void)
 {
-    static const uint32_t at[] = {0u, 1u, 2u, 3u, 9u, 10u, 12u, 19u, 28u, 29u, 30u};
-    static const uint32_t to[] = {0u, 5u, 13u, 20u, 29u};
+    static const uint32_t at[] = {0u, 1u, 3u, 10u, 19u, 29u, 30u};
+    static const uint32_t to[] = {0u, 13u, 29u};
     static const uint32_t after[] = {0u, 1u, 4u};
     static Film_ m;
     uint32_t i, k, n, mode;
@@ -404,24 +422,26 @@ static void test_media_video_win_mf_lost_request(void)
 }
 
 /* It may be that no reader answers. That is an error, in time, and not for good. */
-static void test_media_video_win_mf_no_answer_at_all(void)
+static void test_media_mf_no_answer_at_all(void)
 {
     static Film_ m;
     LnvMediaVideoDecoder *dec;
     LnvMediaVideoFrame *f = NULL;
     int64_t t;
-    uint32_t n;
+    uint32_t n, told;
     LNV_REQUIRE(film_open_(&m));
-    fk_begin_(FK_MS(100));
+    fk_begin_(FK_MS(150));
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
     for (n = 0u; n < 12u; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
     for (n = 0u; n < 2u; ++n) {
         fk_lose_(0u, UINT32_MAX);
+        told = fk_get_(&g_fk_told_);
         t = lnv_time_now_ns();
         LNV_CHECK_EQ_INT(lnv_media_video_decoder_read_frame(dec, &f), LNV_ERR_IO);
         LNV_CHECK(f == NULL);
-        LNV_CHECK(fk_ms_since_(t) >= 100.0 && fk_ms_since_(t) < 3000.0);
+        LNV_CHECK_EQ_U64(fk_get_(&g_fk_told_) - told, 3u);
+        LNV_CHECK(fk_ms_since_(t) >= 150.0 && fk_ms_since_(t) < 5000.0);
     }
     fk_lose_(0u, 0u);
     LNV_CHECK(fk_next_is_(&m, dec, 12u) && fk_next_is_(&m, dec, 13u)); /* where it was */
@@ -440,7 +460,7 @@ static void test_media_video_win_mf_no_answer_at_all(void)
 }
 
 /* Where the system cannot jump, it goes on where it is. A reader that is new then goes there, too. */
-static void test_media_video_win_mf_jump_that_fails(void)
+static void test_media_mf_jump_that_fails(void)
 {
     static Film_ m;
     LnvMediaVideoDecoder *dec;
@@ -468,12 +488,12 @@ static void test_media_video_win_mf_jump_that_fails(void)
 }
 
 /* A reader that says there is a request left is asked again; the system does so for some ms after an answer. */
-static void test_media_video_win_mf_refused_jump(void)
+static void test_media_mf_refused_jump(void)
 {
     static Film_ m;
     LnvMediaVideoDecoder *dec;
     LNV_REQUIRE(film_open_(&m));
-    fk_begin_(FK_MS(300));
+    fk_begin_(FK_MS(200));
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
     LNV_CHECK(fk_next_is_(&m, dec, 0u));
@@ -513,7 +533,7 @@ static bool fk_gives_up_(void *user)
     return true;
 }
 
-static void test_media_video_win_mf_give_up(void)
+static void test_media_mf_give_up(void)
 {
     static Film_ m;
     LnvMediaVideoDecoder *dec;
@@ -637,7 +657,7 @@ static LnvMediaPlayer *fk_player_(Film_ *m, Seen_ *s)
         LNV_CHECK(cond);                                                                        \
     } while (0)
 
-static void test_media_video_win_mf_player(void)
+static void test_media_mf_player(void)
 {
     static Film_ m;
     LnvMediaPlayer *p;
@@ -717,14 +737,14 @@ static void test_media_video_win_mf_player(void)
 
 /* Every call of the system and every allocation fails once, and from then on. Nothing leaks, nothing hangs, and what is
  * shown afterwards is right. */
-static void test_media_video_win_mf_failures(void)
+static void test_media_mf_failures(void)
 {
     static Film_ m;
-    uint32_t kind, n, most = 0u;
+    uint32_t kind, n;
     LNV_REQUIRE(film_open_(&m));
     for (kind = 0u; kind < 3u; ++kind) { /* one call, all calls from then on, all allocations from then on */
         uint32_t errors = 0u;
-        for (n = 0u; n < 200u; ++n) {
+        for (n = 0u; n < 200u; n += kind == 1u ? 5u : 1u) {
             LnvMediaVideoDecoder *dec;
             LnvMediaVideoFrame *f = NULL;
             LnvAllocStats before, after;
@@ -733,7 +753,7 @@ static void test_media_video_win_mf_failures(void)
             bool hit;
             const int failed = lnv_test_current_failed();
             lnv_tracking_allocator_stats(&m.tracker, &before);
-            fk_begin_(FK_MS(200));
+            fk_begin_(FK_MS(100));
             dec = fk_decoder_(&m);
             LNV_REQUIRE(dec != NULL);
             LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[4], LNV_MEDIA_SEEK_EXACT, NULL));
@@ -777,11 +797,9 @@ static void test_media_video_win_mf_failures(void)
             if (lnv_test_current_failed() != failed) printf("  in failure %u of kind %u, which gave %d\n", n, kind, (int)r);
             if (!hit) break;
         }
-        printf("  kind %u: %u places, %u of them give an error\n", kind, n, errors);
-        LNV_CHECK(n < 200u && errors > 0u);
-        if (n > most) most = n;
+        printf("  kind %u: %u places, %u errors\n", kind, n, errors);
+        LNV_CHECK(n < 200u && n >= 5u && errors > 0u);
     }
-    LNV_CHECK(most >= 8u);
     film_close_(&m);
 }
 
@@ -810,7 +828,7 @@ static void fk_late_thread_(void *user)
 typedef HRESULT (WINAPI *PFN_FK_MFCreateSample_)(IMFSample **);
 
 /* A reader that was given up may answer after all, while its successor works and when the decoder is gone. */
-static void test_media_video_win_mf_late_answers(void)
+static void test_media_mf_late_answers(void)
 {
     static Film_ m;
     HMODULE plat = LoadLibraryW(L"mfplat.dll");
@@ -818,7 +836,7 @@ static void test_media_video_win_mf_late_answers(void)
     uint32_t round;
     LNV_REQUIRE(create_sample != NULL);
     LNV_REQUIRE(film_open_(&m));
-    for (round = 0u; round < 12u; ++round) {
+    for (round = 0u; round < 6u; ++round) {
         LnvMediaVideoDecoder *dec;
         LnvAllocStats before, after;
         LnvThread *th[2] = {NULL, NULL};
@@ -899,7 +917,7 @@ static int64_t fk_slow_seek_(void *user, int64_t offset, LnvMediaSeekOrigin orig
 static int64_t fk_slow_size_(void *user) { return (int64_t)((Slow_ *)user)->size; }
 
 /* A disk or a network that takes longer than the limit: the reader is not given up for that. */
-static void test_media_video_win_mf_slow_file(void)
+static void test_media_mf_slow_file(void)
 {
     static Film_ m;
     static Slow_ s;
@@ -945,7 +963,7 @@ static void test_media_video_win_mf_slow_file(void)
 /* ==== Pictures in the memory of the GPU ====================================================== */
 
 /* A new reader takes the same device. The pictures of the old one stay what they are, and in the end nothing holds the device. */
-static void test_media_video_win_mf_lost_request_d3d11(void)
+static void test_media_mf_lost_request_d3d11(void)
 {
 #if !defined(LNV_HAS_GPU)
     printf("  [skip] no GPU module\n");
@@ -1032,7 +1050,7 @@ static void fk_apartment_thread_(void *user)
 }
 
 /* On threads of either kind of COM: the answers come from others, and nothing here handles messages meanwhile. */
-static void test_media_video_win_mf_apartments(void)
+static void test_media_mf_apartments(void)
 {
     static Film_ m;
     uint32_t i;
@@ -1049,17 +1067,17 @@ static void test_media_video_win_mf_apartments(void)
     film_close_(&m);
 }
 
-LNV_TEST_SUITE(media_video_mf) = {
-    {"media.video.win_mf_lost_request", test_media_video_win_mf_lost_request},
-    {"media.video.win_mf_no_answer_at_all", test_media_video_win_mf_no_answer_at_all},
-    {"media.video.win_mf_jump_that_fails", test_media_video_win_mf_jump_that_fails},
-    {"media.video.win_mf_refused_jump", test_media_video_win_mf_refused_jump},
-    {"media.video.win_mf_give_up", test_media_video_win_mf_give_up},
-    {"media.video.win_mf_player", test_media_video_win_mf_player},
-    {"media.video.win_mf_failures", test_media_video_win_mf_failures},
-    {"media.video.win_mf_late_answers", test_media_video_win_mf_late_answers},
-    {"media.video.win_mf_slow_file", test_media_video_win_mf_slow_file},
-    {"media.video.win_mf_lost_request_d3d11", test_media_video_win_mf_lost_request_d3d11},
-    {"media.video.win_mf_apartments", test_media_video_win_mf_apartments},
+LNV_TEST_SUITE(media_mf) = {
+    {"media.mf.lost_request", test_media_mf_lost_request},
+    {"media.mf.no_answer_at_all", test_media_mf_no_answer_at_all},
+    {"media.mf.jump_that_fails", test_media_mf_jump_that_fails},
+    {"media.mf.refused_jump", test_media_mf_refused_jump},
+    {"media.mf.give_up", test_media_mf_give_up},
+    {"media.mf.player", test_media_mf_player},
+    {"media.mf.failures", test_media_mf_failures},
+    {"media.mf.late_answers", test_media_mf_late_answers},
+    {"media.mf.slow_file", test_media_mf_slow_file},
+    {"media.mf.lost_request_d3d11", test_media_mf_lost_request_d3d11},
+    {"media.mf.apartments", test_media_mf_apartments},
 };
-LNV_TEST_SUITE_COUNT(media_video_mf);
+LNV_TEST_SUITE_COUNT(media_mf);

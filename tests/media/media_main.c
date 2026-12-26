@@ -7,7 +7,7 @@
 LNV_DECLARE_SUITE(media)
 LNV_DECLARE_SUITE(media_video)
 #if defined(LNV_TEST_MEDIA_MF)
-LNV_DECLARE_SUITE(media_video_mf)
+LNV_DECLARE_SUITE(media_mf)
 #endif
 LNV_DECLARE_SUITE(media_subtitle)
 LNV_DECLARE_SUITE(media_player)
@@ -19,7 +19,7 @@ int main(int argc, char **argv)
         LNV_SUITE_REF(media),
         LNV_SUITE_REF(media_video),
 #if defined(LNV_TEST_MEDIA_MF)
-        LNV_SUITE_REF(media_video_mf),
+        LNV_SUITE_REF(media_mf),
 #endif
         LNV_SUITE_REF(media_subtitle),
         LNV_SUITE_REF(media_player),
