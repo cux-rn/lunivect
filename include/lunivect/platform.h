@@ -994,7 +994,8 @@ LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
  * lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect afterwards. If it fails, that program
  * gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody can ask any more: another program has
  * copied something, the clipboard was set or cleared here, everything has been made, or the platform was destroyed;
- * lnv_platform_destroy first makes what has not been asked for, as lnv_platform_clipboard_flush does.
+ * lnv_platform_destroy first makes what has not been asked for, as lnv_platform_clipboard_flush does. `offer->make_files` runs after
+ * `provide` when files are pasted; if it fails, that offer has no files any more.
  *
  * Elsewhere, and with the host backend, everything is made at once, and `release` runs before the function returns. Types that fail,
  * or pass 64 MiB together, are left out then; if none remains, the clipboard does not change and the first error is returned.
@@ -1183,13 +1184,15 @@ LNV_INLINE LnvDragDesc lnv_drag_desc_default(void)
  *
  * LnvDragOutEventData.remove_source is true on Windows only if the other program has said in both ways which Windows has for that that
  * the source is to delete the original; one that has moved it by itself, as Explorer does with files, reports only
- * LNV_DRAG_ACTION_MOVE.
+ * LNV_DRAG_ACTION_MOVE. After a drag that nobody has taken, LnvDragOutEventData.dropped tells there whether the button was released
+ * or the drag was cancelled.
  * @thread platform-thread
  * @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return). Takes over `desc->offer` on
  *            LNV_OK, else leaves it to the caller. Borrows `desc->session` until LNV_EVENT_DRAG_OUT_COMPLETE.
  *            Writes optional non-zero `*out_drag_id` (0 on error when non-NULL), before the drag begins.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED,
+ *         (on Windows also with `offer` or `session` for a finger or a pen: the system follows the mouse),
  *         LNV_ERR_NOT_IMPLEMENTED (`offer` or `session` on another system than Windows, or with the host backend),
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
