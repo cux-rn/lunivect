@@ -647,16 +647,18 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 
 /* ==== Mutation, Notifications & Inherited Reconciliation ===================================== */
 
-/* First of the class that `cls` extends, then its own. Whoever refuses the value has the last word. */
-static void lnv_uiprop_tell_class_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, LnvPropId prop_id)
+/* First of the class that `cls` extends, then its own. Whoever refuses the value has the last word. `above`: how many classes extend
+ * `cls` in this node. */
+static void lnv_uiprop_tell_class_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, uint32_t above, LnvPropId prop_id)
 {
     if (cls->extends) {
-        lnv_uiprop_tell_class_(ui, n, lnv_ui_extended_(ui, cls), prop_id);
+        lnv_uiprop_tell_class_(ui, n, lnv_ui_extended_(ui, cls), above + 1u, prop_id);
         if ((cls->own_cb & LNV_UI_CB_(property_changed)) == 0u || ui->prop_refused != LNV_OK ||
             (n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) {
             return;
         }
     }
+    if (above + 1u < n->layout.not_begun) return; /* `init` of a class below sets a property: this one has no state yet */
     if (cls->resolved_cb.property_changed != NULL) {
         LnvWidgetSelf self;
         lnv_ui_self_(ui, n, cls, LNV_UI_CB_(property_changed), &self);
@@ -676,7 +678,7 @@ static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_i
         const LnvNode node = n->self_handle;
         ui->prop_refused = LNV_OK;
         ui->callback_depth++;
-        lnv_uiprop_tell_class_(ui, n, cls, prop_id);
+        lnv_uiprop_tell_class_(ui, n, cls, 0u, prop_id);
         ui->callback_depth--;
         if (out_refused != NULL) *out_refused = ui->prop_refused;
         ui->prop_refused = outer;

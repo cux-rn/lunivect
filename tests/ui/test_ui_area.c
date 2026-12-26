@@ -1749,6 +1749,7 @@ static void test_area_wheel_directions(void)
     AR_ROLLS(1.0f, 0.0f, 0u, LNV_MOD_SHIFT, 0.0f, 48.0f); /* macOS turns it itself with Shift down */
     AR_ROLLS(1.0f, 0.0f, 0u, 0u, 48.0f, 0.0f);
     AR_ROLLS(7.0f, -9.0f, LNV_WHEEL_PRECISE, 0u, 7.0f, 9.0f);
+    AR_ROLLS(0.0f, -9.0f, LNV_WHEEL_PRECISE, 0u, 0.0f, 9.0f);
     AR_ROLLS(0.0f, -9.0f, 0u, 0u, 180.0f, 0.0f);
     AR_ROLLS(0.0f, -9.0f, 0u, LNV_MOD_SHIFT, 0.0f, 90.0f);
     /* Nothing but sideways to go. */
@@ -2183,6 +2184,55 @@ static void ar_observe_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t coun
         t->structure += events[i].kind == LNV_SEM_EVENT_STRUCTURE_CHANGED ? 1u : 0u;
         t->value += events[i].kind == LNV_SEM_EVENT_VALUE_CHANGED ? 1u : 0u;
     }
+}
+
+/* What contentInsets keep free is not where a child is shown, nor does it count as being further on. */
+static void test_area_child_into_view_with_insets(void)
+{
+    static ArRig_ g;
+    LnvNode child = {0u};
+    LnvRect at;
+    LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+    ar_area_(&g, g.area, 200.0f, 200.0f, 1000.0, 1000.0);
+    LNV_CHECK_OK(ar_thickness_(&g, g.node, LNV_PROP_CONTENT_INSETS, lnv_thickness(20.0f, 30.0f, 0.0f, 0.0f)));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_STACK, &child));
+    LNV_CHECK_OK(lnv_node_append(g.ui, g.node, child));
+    g.says.child = child;
+    g.says.child_rect = lnv_rect(500.0f, 700.0f, 60.0f, 30.0f);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(g.ui, child, false));
+    LNV_CHECK(ar_state_(&g).pos_x == 380.0 && ar_state_(&g).pos_y == 560.0);
+    ar_frame_(&g, AR_FRAME);
+    at = lnv_node_window_bounds(g.ui, child);
+    LNV_CHECK(at.x == 140.0f && at.y == 170.0f); /* at the right and at the bottom */
+    g.says.child_rect = lnv_rect(100.0f, 200.0f, 60.0f, 30.0f);
+    ar_dirty_(&g);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(g.ui, child, false));
+    ar_frame_(&g, AR_FRAME);
+    at = lnv_node_window_bounds(g.ui, child);
+    LNV_CHECK(at.x == 20.0f && at.y == 30.0f); /* clear of the insets */
+    ar_close_(&g);
+}
+
+/* A screen reader says -1 for the direction that it means to leave alone. */
+static void test_area_semantics_one_axis(void)
+{
+    static ArRig_ g;
+    LnvValue v;
+    LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+    ar_area_(&g, g.area, 200.0f, 200.0f, 1000.0, 1000.0);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 100.0, 40.0, false));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2 = lnv_vec2(-1.0f, 50.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(g.node), LNV_SEM_ACTION_SCROLL, &v));
+    LNV_CHECK(ar_state_(&g).pos_x == 100.0 && ar_state_(&g).pos_y == 400.0);
+    v.u.vec2 = lnv_vec2(25.0f, -1.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(g.node), LNV_SEM_ACTION_SCROLL, &v));
+    LNV_CHECK(ar_state_(&g).pos_x == 200.0 && ar_state_(&g).pos_y == 400.0);
+    ar_close_(&g);
 }
 
 static void test_area_semantics(void)
@@ -2927,7 +2977,9 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.into_view_through_both", test_area_into_view_through_both},
     {"ui.area.follow_wrongly", test_area_follow_wrongly},
     {"ui.area.scrolls_under_a_drag", test_area_scrolls_under_a_drag},
+    {"ui.area.child_into_view_with_insets", test_area_child_into_view_with_insets},
     {"ui.area.semantics", test_area_semantics},
+    {"ui.area.semantics_one_axis", test_area_semantics_one_axis},
     {"ui.area.extends_without_a_flag", test_area_extends_without_a_flag},
     {"ui.area.destroys_itself", test_area_destroys_itself},
     {"ui.area.when", test_area_when},

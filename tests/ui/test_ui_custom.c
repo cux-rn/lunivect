@@ -1223,12 +1223,14 @@ static void test_custom_every_base(void)
             }
             if (!fits) {
                 LNV_CHECK(strstr(text, name) != NULL && strstr(text, base.name) != NULL);
+                LNV_CHECK(flag || is_open || strstr(text, "LNV_WIDGET_CLASS_EXTENDS_BASE") == NULL);
                 if (flag || !some) { /* no code: the flag alone would not help */
                     for (k = 0u; flag && k < LNV_ARRAY_COUNT(open); ++k) LNV_CHECK(strstr(text, open[k]) != NULL);
                     LNV_CHECK(!flag || strstr(text, "ScrollArea") != NULL);
                     LNV_CHECK(!flag || strstr(text, "inside") != NULL);
                 } else {
-                    LNV_CHECK(strstr(text, "LNV_WIDGET_CLASS_EXTENDS_BASE") != NULL);
+                    LNV_CHECK_EQ_INT(strstr(text, "LNV_WIDGET_CLASS_EXTENDS_BASE") != NULL, is_open); /* else that is no way out */
+                    LNV_CHECK_EQ_INT(strstr(text, "inside of the widget") != NULL, !is_open);
                     LNV_CHECK_EQ_INT(strstr(text, "init") != NULL, (missing & LNV_UI_CB_(init)) != 0u);
                     LNV_CHECK_EQ_INT(strstr(text, "fini") != NULL, false);
                     LNV_CHECK_EQ_INT(strstr(text, "semantic_action") != NULL, (missing & LNV_UI_CB_(semantic_action)) != 0u);
@@ -1292,6 +1294,117 @@ static void test_custom_without_the_flag(void)
     cu_step(&f);
     lnv_node_destroy(f.ui, n);
     CU_LOGGED("B.init B.event A.fini");
+    cu_close(&f);
+}
+
+/* ==== What a class hears before its `init`, and after ======================================== */
+
+typedef struct CuTwo_ {
+    uint32_t ready; /* `init` has run */
+} CuTwo_;
+
+static uint32_t g_cu_heard[2], g_cu_early;
+
+static LnvResult cu_low_init(const LnvWidgetSelf *self)
+{
+    ((CuTwo_ *)self->state)->ready = 1u;
+    LNV_CHECK_OK(lnv_node_set_bool(self->ui, self->node, LNV_PROP_ENABLED, false)); /* its own default */
+    (void)lnv_ui_dispatch(self->ui, self->node, LNV_UI_EVENT_FOCUS_GAINED, NULL);
+    return LNV_OK;
+}
+
+static LnvResult cu_high_init(const LnvWidgetSelf *self)
+{
+    ((CuTwo_ *)self->state)->ready = 1u;
+    return LNV_OK;
+}
+
+static void cu_hears(const LnvWidgetSelf *self, uint32_t level)
+{
+    g_cu_heard[level]++;
+    if (((const CuTwo_ *)self->state)->ready == 0u) g_cu_early++;
+}
+
+static void cu_low_changed(const LnvWidgetSelf *self, LnvPropId prop) { LNV_UNUSED(prop); cu_hears(self, 0u); }
+static void cu_high_changed(const LnvWidgetSelf *self, LnvPropId prop) { LNV_UNUSED(prop); cu_hears(self, 1u); }
+static bool cu_low_event(const LnvWidgetSelf *self, LnvUiEvent *e) { LNV_UNUSED(e); cu_hears(self, 0u); return false; }
+
+static bool cu_high_event(const LnvWidgetSelf *self, LnvUiEvent *e)
+{
+    cu_hears(self, 1u);
+    if (e->type == LNV_UI_EVENT_KEY_DOWN) e->handled = true; /* the other way to say it */
+    return false;
+}
+
+/* What `init` of the class below does to the node is not for one whose state is not there yet. */
+static void test_custom_not_before_init(void)
+{
+    LnvWidgetCallbacks cb[2];
+    CuUi_ f;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u, low = 0u;
+    LnvNode n = {0u};
+    if (!cu_open(&f, LNV_WIDGETS_LAYOUT)) return;
+    g_cu_heard[0] = g_cu_heard[1] = g_cu_early = 0u;
+    cb[0] = cb[1] = lnv_widget_callbacks_init();
+    cb[0].init = cu_low_init;
+    cb[0].property_changed = cu_low_changed;
+    cb[0].event = cu_low_event;
+    cb[1].init = cu_high_init;
+    cb[1].property_changed = cu_high_changed;
+    cb[1].event = cu_high_event;
+    d.name = "Low";
+    d.callbacks = &cb[0];
+    d.state_size = sizeof(CuTwo_);
+    d.focusable = true;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &low));
+    d.name = "High";
+    d.base = "Low";
+    d.callbacks = &cb[1];
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+    LNV_REQUIRE(lnv_node_create(f.ui, id, &n) == LNV_OK);
+    LNV_CHECK_EQ_U64(g_cu_early, 0u);
+    LNV_CHECK_EQ_U64(g_cu_heard[1], 0u);
+    LNV_CHECK(g_cu_heard[0] >= 1u);
+    /* From then on both hear everything, and `handled` is as good as returning true. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_ENABLED, true));
+    LNV_CHECK_EQ_U64(g_cu_heard[1], 1u);
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, n, LNV_FOCUS_PROGRAM));
+    cu_step(&f);
+    g_cu_heard[0] = g_cu_heard[1] = 0u;
+    cu_key(&f);
+    cu_step(&f);
+    LNV_CHECK(g_cu_heard[1] >= 1u);
+    LNV_CHECK_EQ_U64(g_cu_heard[0], 0u);
+    cu_close(&f);
+}
+
+/* The state of a class that the one of the node is derived from, but does not extend, is not in the node. */
+static void test_custom_no_state_of_a_replaced_base(void)
+{
+    const LnvWidgetCallbacks all = cu_all_callbacks();
+    CuUi_ f;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId low = 0u, high = 0u;
+    LnvNode n = {0u};
+    void *state = &f;
+    if (!cu_open(&f, LNV_WIDGETS_LAYOUT)) return;
+    d.name = "Low";
+    d.callbacks = &all;
+    d.state_size = 64u;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &low));
+    d.name = "High";
+    d.base = "Low";
+    d.state_size = 8u;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &high));
+    LNV_REQUIRE(lnv_node_create(f.ui, high, &n) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_node_widget_state(f.ui, n, low, &state), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(state == NULL);
+    LNV_CHECK_OK(lnv_node_widget_state(f.ui, n, high, &state));
+    LNV_CHECK(state != NULL);
+    lnv_node_destroy(f.ui, n);
     cu_close(&f);
 }
 
@@ -1624,6 +1737,8 @@ LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.builtin_defaults", test_custom_builtin_defaults},
     {"ui.custom.every_base", test_custom_every_base},
     {"ui.custom.without_the_flag", test_custom_without_the_flag},
+    {"ui.custom.not_before_init", test_custom_not_before_init},
+    {"ui.custom.no_state_of_a_replaced_base", test_custom_no_state_of_a_replaced_base},
     {"ui.custom.state_is_not_that_of_the_base", test_custom_state_is_not_that_of_the_base},
     {"ui.custom.own_events", test_custom_own_events},
     {"ui.custom.each_callback_has_its_state", test_custom_each_callback_has_its_state},

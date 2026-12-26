@@ -471,9 +471,11 @@ bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
     bool handled = false;
+    uint32_t above = 0u; /* how many classes extend `cls` in this node */
     ui->callback_depth++;
-    while (cls != NULL) {
-        if (cls->resolved_cb.event != NULL && (!cls->extends || (cls->own_cb & LNV_UI_CB_(event)) != 0u)) {
+    for (; cls != NULL; ++above) {
+        if (above + 1u >= n->layout.not_begun && /* else `init` of a class below has raised it */
+            cls->resolved_cb.event != NULL && (!cls->extends || (cls->own_cb & LNV_UI_CB_(event)) != 0u)) {
             LnvWidgetSelf self;
             lnv_ui_self_(ui, n, cls, LNV_UI_CB_(event), &self);
             handled = cls->resolved_cb.event(&self, ev) || ev->handled;

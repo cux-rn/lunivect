@@ -1036,8 +1036,9 @@ typedef struct LnvEventDesc {
  * written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
  * and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
  * built-in ones without a state, and for Button, ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView.
- * Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults:
- * these always go on where the base ends. */
+ * Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
+ * one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
+ * even that way: put one inside of the widget. */
 #define LNV_WIDGET_CLASS_EXTENDS_BASE 0x1u
 
 typedef struct LnvWidgetClassDesc {

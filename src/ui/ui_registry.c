@@ -941,7 +941,7 @@ static LnvResult lnv_uireg_refuse_(LnvUi *ui, LnvResult r, const char *cls, cons
 
 static LnvResult lnv_uireg_refuse_(LnvUi *ui, LnvResult r, const char *cls, const char *fmt, ...)
 {
-    char why[384];
+    char why[480]; /* lnv_ui_fail_ has room for 511 with the name of the class */
     va_list ap;
     va_start(ap, fmt);
     (void)vsnprintf(why, sizeof(why), fmt, ap);
@@ -1105,6 +1105,12 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
                 len += n;
             }
             list[len] = '\0';
+            if (!lnv_uireg_is_open_(base->id)) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
+                                         "its base '%s' has a state of its own and cannot be extended. Put a %s inside of the widget "
+                                         "instead, or fill in the callbacks that would get the wrong state: %s", base->name, base->name,
+                                         list);
+            }
             return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
                                      "its base '%s' has a state of its own. Set LNV_WIDGET_CLASS_EXTENDS_BASE in `flags`, or fill in "
                                      "the callbacks that would get the wrong state: %s", base->name, list);

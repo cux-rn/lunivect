@@ -28,6 +28,10 @@ LNV_EXTERN_C_BEGIN
  * second, does the class hear of it as of a mouse, so that code which selects with the mouse selects with a finger as well. What
  * a finger can drag without waiting is said with the callback `touch_drag`. No key scrolls: move the caret and call
  * lnv_scroll_area_reveal.
+ *
+ * Children of the node are part of the content: `arrange` puts them where it is, and they are seen and hit only in
+ * LnvScrollState.view. What is beside `area`, such as a header, the class draws itself; an editor or a button there is a widget
+ * next to this one.
  */
 
 #define LNV_SCROLL_STICK_BOTTOM   0x1u /* while the end is in view it stays in view when the content or the view changes */
