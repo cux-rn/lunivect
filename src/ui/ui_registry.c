@@ -989,21 +989,9 @@ static LnvResult lnv_uireg_refuse_(LnvUi *ui, LnvResult r, const char *cls, cons
 static LnvResult lnv_uireg_refuse_value_(LnvUi *ui, LnvResult r, const char *cls, const char *what, const LnvUiPropEntry_ *p,
                                          const LnvValue *v)
 {
-    if (r == LNV_ERR_OUT_OF_MEMORY) return r;
-    if (v->type != p->type) {
-        return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' has the type %u, not %u (LNV_VALUE_*)", what, p->name,
-                                 (unsigned)v->type, (unsigned)p->type);
-    }
-    if (v->type == LNV_VALUE_INT32 || v->type == LNV_VALUE_FLOAT) {
-        return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' is %g, not within %g to %g", what, p->name,
-                                 v->type == LNV_VALUE_FLOAT ? (double)v->u.f : (double)v->u.i, (double)p->min_value,
-                                 (double)p->max_value);
-    }
-    if (v->type == LNV_VALUE_ENUM || v->type == LNV_VALUE_FLAGS) {
-        return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' is 0x%x, but there are only %u value_names", what, p->name,
-                                 (unsigned)v->u.bits, (unsigned)p->value_name_count);
-    }
-    return lnv_uireg_refuse_(ui, r, cls, "%s of property '%s' is not a valid value", what, p->name);
+    char where[96];
+    (void)snprintf(where, sizeof(where), "lnv_ui_register_widget: '%s': %s", cls, what);
+    return lnv_uival_refuse_(ui, r, where, p, v);
 }
 
 /* What nobody has filled in: 0 of its type, and no limits. */

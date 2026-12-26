@@ -1293,6 +1293,8 @@ char *lnv_uival_strdup_(const LnvAllocator *alloc, const char *s, size_t len);
 void lnv_uival_strfree_(const LnvAllocator *alloc, char *s);
 
 LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, const LnvValue *val);
+/* Fails with `r`, which lnv_uival_validate_ has returned for `v`, and says why. `what`: "lnv_node_set: the value". */
+LnvResult lnv_uival_refuse_(const LnvUi *ui, LnvResult r, const char *what, const LnvUiPropEntry_ *p, const LnvValue *v);
 LnvResult lnv_uival_copy_in_(LnvUi *ui, const LnvValue *src, LnvUiStoredVal_ *dst);
 void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v);
 void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValue *dst);
