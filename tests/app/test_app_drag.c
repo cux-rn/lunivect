@@ -50,6 +50,7 @@ typedef struct AdFx {
     uint32_t frames[2];
     int64_t last_present_ns[2];
     bool backwards;                      /* a frame was told an earlier time than the one before */
+    LnvVec2 let_go;                      /* what onDragFinish has said about the place */
     bool kept;                           /* onDragFinish has not told to delete the original */
     void (*on_over)(struct AdFx *f);
     void (*on_drop)(struct AdFx *f);
@@ -126,6 +127,7 @@ static void ad_on_finish_(LnvUi *ui, LnvUiEvent *ev, void *user)
     AdFx *f = (AdFx *)user;
     const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)ev->args;
     char text[96];
+    f->let_go = a->position;
     (void)snprintf(text, sizeof(text), "finish%d(%s%s%s%s%s)", ad_window_of_(f, ui), ad_action_(a->action), a->remove_source ? " remove" : "",
                    a->cancelled ? " cancelled" : "", a->external ? " external" : "", a->outside ? " outside" : "");
     ad_note_(f, text);
@@ -576,6 +578,165 @@ static void test_ad_out(void)
     ad_close_(&f);
 }
 
+/* ==== Another program is dragging something ==================================================== */
+
+static void ad_script_busy_(AdFx *f) { f->hr = E_FAIL; }        /* Windows says so without a question to anybody */
+
+static void test_ad_busy(void)
+{
+    AdFx f;
+    int64_t since;
+    if (!ad_open_(&f, 0u)) return;
+    f.script = ad_script_busy_;
+    ad_lift_(&f);
+    since = lnv_time_now_ns();
+    ad_leave_(&f);
+    LNV_CHECK_EQ_U64(f.drags, 1u);
+    f.script = ad_script_word_;                                  /* the other program is done */
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 410.0f, 20.0f);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    if (lnv_time_now_ns() - since < 500 * LNV_NS_PER_MS) LNV_CHECK_EQ_U64(f.drags, 1u);
+    /* The mouse rests outside, and after half a second it is tried again. */
+    while (f.drags < 2u && lnv_time_now_ns() - since < 10000 * LNV_NS_PER_MS) {
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+        lnv_sleep_ns(5 * LNV_NS_PER_MS);
+    }
+    LNV_CHECK(lnv_time_now_ns() - since >= 500 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(f.drags, 2u);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(copy external)"));
+    LNV_CHECK(f.released == 1u && f.errors == 0u && f.own_ends == 0u);
+
+    /* Or it is dropped inside, because the user has given up. */
+    f.script = ad_script_busy_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    LNV_CHECK_EQ_U64(f.drags, 3u);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+    ad_settle_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop0(app/card move) finish0(move remove)"));
+    LNV_CHECK(f.released == 2u && f.errors == 0u);
+    ad_close_(&f);
+}
+
+/* ==== Where it was let go ======================================================================= */
+
+static void ad_script_tear_off_(AdFx *f)
+{
+    LNV_CHECK(ad_rest_(f, 20) == S_OK);
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    f->hr = DRAGDROP_S_DROP;
+}
+
+static void test_ad_let_go(void)
+{
+    AdFx f;
+    POINTL pt;
+    if (!ad_open_(&f, 0u)) return;
+    f.script = ad_script_tear_off_;
+    /* On the desktop, below the first window: a panel would become a window there. */
+    pt = ad_screen_(&f, 0, 30.0f, 400.0f);
+    g_ad_mouse_[0] = pt.x;
+    g_ad_mouse_[1] = pt.y;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(none outside)"));
+    LNV_CHECK(fabsf(f.let_go.x - 30.0f) <= 1.0f && fabsf(f.let_go.y - 400.0f) <= 1.0f);
+    /* Over the second window, on nothing that takes it. */
+    pt = ad_screen_(&f, 1, 10.0f, 100.0f);
+    g_ad_mouse_[0] = pt.x;
+    g_ad_mouse_[1] = pt.y;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(none)"));
+    LNV_CHECK(f.let_go.x > 200.0f);
+    ad_close_(&f);
+}
+
+/* ==== Files that are made late ================================================================== */
+
+static uint32_t g_ad_made_;
+static LnvResult ad_make_files_(void *user)
+{
+    AdFx *f = (AdFx *)user;
+    g_ad_made_++;
+    LNV_CHECK_EQ_INT(lnv_node_set_bool(f->ui[0], f->card[0], LNV_PROP_ENABLED, false), LNV_ERR_PRECONDITION);
+    return LNV_OK;
+}
+static LnvResult ad_provide_files_(void *user, const char *type, LnvStrBuf *out)
+{
+    ((AdFx *)user)->provided++;
+    LNV_CHECK(strcmp(type, "text/uri-list") == 0);
+    return lnv_strbuf_append_cstr(out, "file:///C:/late.txt");
+}
+
+static HRESULT ad_ask_(AdFx *f, UINT id)
+{
+    FORMATETC fmt;
+    STGMEDIUM m;
+    HRESULT hr;
+    memset(&fmt, 0, sizeof(fmt));
+    memset(&m, 0, sizeof(m));
+    fmt.cfFormat = (CLIPFORMAT)id;
+    fmt.dwAspect = (DWORD)DVASPECT_CONTENT;
+    fmt.lindex = -1;
+    fmt.tymed = (DWORD)TYMED_HGLOBAL;
+    hr = IDataObject_GetData(f->data, &fmt, &m);
+    if (hr == S_OK) ReleaseStgMedium(&m);
+    return hr;
+}
+
+static void ad_script_explorer_(AdFx *f)
+{
+    int i;
+    for (i = 0; i < 4; ++i) LNV_CHECK(ad_ask_(f, CF_HDROP) == S_OK);
+    LNV_CHECK(IDropSource_GiveFeedback(f->source, DROPEFFECT_COPY) == DRAGDROP_S_USEDEFAULTCURSORS);
+    LNV_CHECK_EQ_U64(g_ad_made_, 0u);
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    LNV_CHECK_EQ_U64(g_ad_made_, 1u);
+    for (i = 0; i < 7; ++i) LNV_CHECK(ad_ask_(f, CF_HDROP) == S_OK);
+    f->hr = DRAGDROP_S_DROP;
+    f->effect = DROPEFFECT_COPY;
+}
+
+/* Explorer has asked for the names, and then it is dropped into our other window. */
+static void ad_script_explorer_and_back_(AdFx *f)
+{
+    LNV_CHECK(ad_ask_(f, CF_HDROP) == S_OK);
+    (void)ad_enter_(f, 1, 0u);
+    LNV_CHECK(IDropSource_GiveFeedback(f->source, DROPEFFECT_MOVE) == DRAGDROP_S_USEDEFAULTCURSORS);
+    ad_drop_(f, 1, 0u);
+}
+
+static void test_ad_files_made_late(void)
+{
+    static const char *const types[] = { "text/uri-list" };
+    AdFx f;
+    if (!ad_open_(&f, 0u)) return;
+    g_ad_made_ = 0u;
+    f.offer.types = types;
+    f.offer.provide = ad_provide_files_;
+    f.offer.make_files = ad_make_files_;
+    f.script = ad_script_explorer_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(copy external)"));
+    LNV_CHECK(f.provided == 1u && g_ad_made_ == 1u && f.released == 1u);
+    LNV_CHECK_EQ_U64(f.errors, 1u);                              /* what make_files has tried */
+    /* The box takes the card, and nobody needs the files. */
+    f.script = ad_script_explorer_and_back_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop1(app/card move) finish0(move remove)"));
+    LNV_CHECK(f.provided == 2u && g_ad_made_ == 1u && f.released == 2u && f.errors == 1u);
+    ad_close_(&f);
+}
+
 /* Windows wants a mouse for it: with a finger the drag stays inside, and nothing is written to the log. */
 static void test_ad_finger(void)
 {
@@ -926,6 +1087,9 @@ LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.stays_inside", test_ad_stays_inside},
 #if defined(_WIN32)
     {"conformance.app.drag.out", test_ad_out},
+    {"conformance.app.drag.busy", test_ad_busy},
+    {"conformance.app.drag.let_go", test_ad_let_go},
+    {"conformance.app.drag.files_made_late", test_ad_files_made_late},
     {"conformance.app.drag.finger", test_ad_finger},
     {"conformance.app.drag.windows_go", test_ad_windows_go},
     {"conformance.app.drag.source_node_goes", test_ad_source_node_goes},
