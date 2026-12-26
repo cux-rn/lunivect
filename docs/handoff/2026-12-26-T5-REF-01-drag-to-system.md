@@ -58,7 +58,7 @@ Windows 上，调用过 `lnv_app_enable_drag_drop` 的程序不用另写代码�
 | `conformance.platform.clipboard_drags_out_win32` | 内容和格式；松开前要 4 次、松开后 7 次只生成一次；`make_files` 的 8 种情况和里面不能做的事；`remove_source` 的 24 种组合（含实测的数值）；自己的窗口认得出来；取消、关窗口；忙；松在哪里；定时器和三个回调；别的线程来问；结束以后、平台没有了以后再来要；没有内存 |
 | `conformance.platform.clipboard_drops_win32` | 新增：优化的移动、来源的图像 |
 | `conformance.platform.clipboard_offers_win32`、`platform.host.offer_makes_files` | 剪贴板上的 `make_files` |
-| `conformance.app.drag.*` 13 个 | 另一个窗口、回来、别的程序、Esc、松在外面、忙、现造的文件、触摸、途中关窗口和销毁来源、设备丢失、预览图、上面压着别的窗口、没有内存 |
+| `conformance.app.drag.*` 14 个 | 另一个窗口、回来、别的程序、Esc、松在外面、忙、现造的文件、触摸、途中关窗口和销毁来源、浮动窗口作来源（途中也关掉它）、设备丢失、预览图、上面压着别的窗口、没有内存 |
 | `ui.drag.host_is_busy`、`let_go_outside`、`files_made_late`、`files_for_the_system`、`dropped_and_gone`、`another_window_above` | 界面这一层 |
 
 @@RESULTS@@
@@ -70,7 +70,6 @@ Windows 上，调用过 `lnv_app_enable_drag_drop` 的程序不用另写代码�
 ## 没测的
 
 - **真的 `DoDragDrop` 配上真的程序**。负责人用探针量过系统的行为（RFC §16.2），框架本身没有用真鼠标拖过。建议合并前试：从程序拖文字、拖文件到资源管理器（同一个盘、不同的盘，按住 Ctrl、Shift），拖到自己的第二个窗口，按 Esc，松在桌面上；看插入线动不动、预览图对不对、光标卡不卡。
-- 浮动窗口作来源：只读过代码，没有用例。
 - 拖动途中换到缩放比例不同的显示器。
 - 远程桌面、以管理员身份运行的程序（系统不让普通程序往里拖）。
 - X11、Wayland、macOS、Android、iOS 上只跑了各系统共用的部分。
