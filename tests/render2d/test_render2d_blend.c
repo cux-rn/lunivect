@@ -7,6 +7,47 @@
  */
 #include "styles_fixture.h"
 
+#if defined(LNV_RENDER2D_HAS_FILTERS) && !LNV_RENDER2D_HAS_FILTERS
+
+/* ---- Built with LNV_RENDER2D_FILTERS=OFF ------------------------------------------------------------ */
+
+static void bm_draw_disabled(LnvCanvas *c, void *user)
+{
+    LnvPaint ink = lnv_paint_solid(lnv_color8(200u, 40u, 30u, 255u));
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    l.blend = (LnvCanvasBlend)*(const uint32_t *)user;
+    lnv_canvas_push_blend_layer(c, &l);
+    lnv_canvas_fill_rect(c, lnv_rect(20.0f, 20.0f, 40.0f, 40.0f), &ink);
+    lnv_canvas_pop(c);
+}
+
+/* The modes that need what is behind a layer are refused, and the message says which option to turn on. The others work. */
+static void run_blend_disabled(LnvGpuBackend backend)
+{
+    uint32_t mode;
+    SfFx f;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (mode = 0u; mode <= (uint32_t)LNV_CANVAS_BLEND_XOR + 1u; ++mode) {
+        LnvResult want = mode <= (uint32_t)LNV_CANVAS_BLEND_MULTIPLY ? LNV_OK : mode <= (uint32_t)LNV_CANVAS_BLEND_XOR ? LNV_ERR_UNSUPPORTED : LNV_ERR_INVALID_ARGUMENT;
+        LNV_CHECK_EQ_INT(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), bm_draw_disabled, &mode), want);
+        if (want == LNV_ERR_UNSUPPORTED) LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "LNV_RENDER2D_FILTERS") != NULL);
+        if (want != LNV_OK) continue;
+        sf_read(&f);
+        LNV_CHECK(sf_at(&f, 40, 40)[2] < 60);
+        LNV_CHECK(sf_at(&f, 80, 40)[2] == 255);
+    }
+    sf_destroy(&f);
+}
+
+#define DEFINE_BLEND_SUITE(name, backend_enum)                                                       \
+    static void bm_##name##_disabled(void) { run_blend_disabled(backend_enum); }                     \
+    LNV_TEST_SUITE(render2d_blend_##name) = {                                                        \
+        {"render2d." #name ".style_blend_disabled", bm_##name##_disabled},                           \
+    };                                                                                               \
+    LNV_TEST_SUITE_COUNT(render2d_blend_##name);
+
+#else
+
 #define BM_COUNT 36
 
 static const char *const bm_names[BM_COUNT] = {
@@ -544,6 +585,8 @@ static void run_blend_errors(LnvGpuBackend backend)
         {"render2d." #name ".style_blend_errors", bm_##name##_errors},                               \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_blend_##name);
+
+#endif /* LNV_RENDER2D_HAS_FILTERS */
 
 #if defined(LNV_TEST_D3D11)
 DEFINE_BLEND_SUITE(d3d11, LNV_GPU_BACKEND_D3D11)

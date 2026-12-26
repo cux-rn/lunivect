@@ -6,6 +6,15 @@
  */
 #include "styles_fixture.h"
 
+/* Without the filters there are only the blend modes of the GPU. */
+#if defined(LNV_RENDER2D_HAS_FILTERS) && !LNV_RENDER2D_HAS_FILTERS
+#  define RP_FILTERS 0
+#  define RP_BLENDS 4u
+#else
+#  define RP_FILTERS 1
+#  define RP_BLENDS 36u
+#endif
+
 typedef struct RpCase {
     uint32_t seed;
     bool wild;                 /* also numbers that make no sense */
@@ -219,7 +228,7 @@ static void rp_draw(LnvCanvas *c, void *user)
         }
         if (rp_next(s, 2u) == 0u) l.bounds = rp_rect(s);
         l.opacity = rp_next(s, 2u) == 0u ? 1.0f : rp_float(s, 0.0f, 1.0f);
-        if (rp_next(s, 4u) == 0u) {
+        if (rp_next(s, 4u) == 0u && RP_FILTERS != 0) {
             ops[0] = rp_next(s, 2u) == 0u ? lnv_filter_blur(rp_float(s, 0.0f, 9.0f)) : lnv_filter_saturate(rp_float(s, 0.0f, 2.0f));
             ops[1] = lnv_filter_drop_shadow(lnv_vec2(rp_float(s, -9.0f, 9.0f), 4.0f), rp_float(s, 0.0f, 5.0f), rp_color(s));
             l.filters = ops;
@@ -256,7 +265,7 @@ static void rp_draw(LnvCanvas *c, void *user)
             layer = 2;
             break;
         default:
-            l.blend = rp_next(s, 36u);
+            l.blend = rp_next(s, RP_BLENDS);
             lnv_canvas_push_blend_layer(c, &l);
             layer = 1;
             break;
@@ -307,7 +316,7 @@ static void rp_draw_cells(LnvCanvas *c, void *user)
         if (k->only >= 0 && k->only != i) continue;
         s->seed = k->k.seed * 12u + (uint32_t)i;
         with = (uint32_t)(i + (int)k->k.seed) % 3u;   /* a blend mode, a fading edge, nothing */
-        l.blend = rp_next(s, 36u);
+        l.blend = rp_next(s, RP_BLENDS);
         l.opacity = 0.8f;
         lnv_canvas_push_clip_rect(c, lnv_rect(40.0f * (float)(i % 4), 40.0f * (float)(i / 4), 40.0f, 40.0f));
         lnv_canvas_push_transform(c, &m);
