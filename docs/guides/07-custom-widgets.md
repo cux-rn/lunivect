@@ -3,7 +3,7 @@
 十六进制查看器、终端、时间轴、节点图这类专业控件，由应用自己写。这一章讲写它们要用到的全部接口。不需要看 Lunivect 的源码，公共头文件和这一章就够。
 
 - 要包含的头文件：`lunivect/ui_custom.h`（它包含 `ui.h`）；写字再加 `lunivect/render2d_text.h`；用在 `.lnvl` 里再加 `lunivect/layout.h`。
-- 完整的例子：[`examples/custom-widget/`](../../examples/custom-widget/)，1000 万行的日志列表，420 行，下面讲的它都用到了。先跑通 7.2 的最小控件，再读它。
+- 完整的例子：[`examples/custom-widget/`](../../examples/custom-widget/)，1000 万行的日志列表，364 行，下面讲的大半都用到了，带着自己的 `CMakeLists.txt`。先跑通 7.2 的最小控件，再读它。
 - 没有窗口也能测试的宿主：[`examples/widget-test-host/`](../../examples/widget-test-host/)，两个文件，拷进自己的项目就能用。
 - 本章的 C 代码都能编译，C 和 C++ 都行。
 
@@ -17,17 +17,21 @@
 | 过一会儿做一件事，光标闪烁 | `lnv_widget_set_timer` | 7.3 |
 | 对齐到像素 | `lnv_node_content_scale` | 7.4 |
 | 自己的属性、事件 | `LnvPropertyDesc`、`LnvEventDesc`、`lnv_ui_dispatch` | 7.5 |
-| 写字，用生效的字体 | `lnv_node_text_style`、`lnv_ui_text_engine`、`lnv_ui_fonts` | 7.6 |
+| 写字，用生效的字体 | `lnv_node_text_style`、`lnv_widget_make_text` | 7.6 |
+| 等宽的格子：终端、十六进制、代码 | `lnv_glyph_grid_update`、`lnv_glyph_grid_draw`、`lnv_text_cell_width` | 7.6 |
 | 颜色跟着主题 | `default_rules`、`lnv_node_theme_token` | 7.7 |
 | 拖动、选择、键盘、打字、手指 | `event`、`lnv_node_capture_pointer`、`lnv_key_mods_normalize`、`lnv_widget_set_text_input` | 7.8 |
 | 滚动，任意大的内容 | 基类 `ScrollArea`、`lnv_scroll_area_*` | 7.9 |
+| 许多一样高的行 | `LnvScrollContent.row_height`、`lnv_scroll_row_rect`、`lnv_scroll_row_at` | 7.9 |
+| 停在第 n 行、折行以后停在同一段、缩放 | `LnvScrollContent.at_row`、`at_x`、`at_y` | 7.9 |
 | 拖到边缘外接着滚 | `lnv_scroll_area_follow_pointer` | 7.9 |
 | 复制、粘贴、右键菜单 | `lnv_ui_set_clipboard_text`、`lnv_menu_open_context` | 7.10 |
-| 读屏软件 | `semantics`、`semantic_info`、`lnv_node_semantics_changed` | 7.11 |
+| 读屏软件 | `semantic_row`、`semantic_info`、`lnv_node_semantics_changed` | 7.11 |
 | 在现成的控件上加一点东西 | `base`、`LNV_WIDGET_CLASS_EXTENDS_BASE` | 7.12 |
 | 控件里面放一个输入框 | `lnv_widget_append_internal` | 7.12 |
 | 写在布局文件里 | `lnv_layout_schema_create`、`lnv_layout_schema_write_json` | 7.13 |
 | 测试 | `host_open`、`host_frame`、`host_picture_diff` | 7.14 |
+| 写一个终端，写一个节点图 | 上面这些怎么合在一起 | 7.15 |
 
 ## 7.1 先选做法
 
@@ -115,6 +119,8 @@ int main(void)
 }
 ```
 
+例子也这样编译：`cmake -S examples/custom-widget -B build -DCMAKE_PREFIX_PATH=<SDK 的文件夹>`，Windows 上在“x64 Native Tools”命令行里运行。`snprintf` 要自己包含 `<stdio.h>`，Lunivect 的头文件不带它。
+
 在有窗口的应用里只有两处不同：`ui` 来自 `lnv_window_ui(win)`，帧由应用的循环跑。登记对每个 `LnvUi` 各做一次。
 
 描述里要填什么：
@@ -123,7 +129,7 @@ int main(void)
 |---|---|
 | `size` | 由 `lnv_widget_class_desc_default()` 填好。有 `size` 的结构都用它的 `*_default()` 或 `*_init()`；没有 `size` 的（`LnvPropertyDesc`、`LnvEventDesc`、`LnvStyleSetter`、`LnvStyleRule`）整个清零再填 |
 | `name` | 必填。字母、数字、下划线，首字母大写 |
-| `base` | `"Control"`：有背景、边框、圆角、内边距和字体属性 |
+| `base` | `"Control"`：有背景、边框、圆角、内边距和字体属性，但样子要自己写（7.7）。`"ScrollArea"` 自带样子 |
 | `content` | 0：应用不能给它加子节点。要加时写 `LNV_CONTENT_SINGLE` 或 `LNV_CONTENT_MULTIPLE` |
 | `focusable` | 不能获得焦点，按键送不到它 |
 | `semantic_role` | 读屏软件不知道它是什么（7.11） |
@@ -147,7 +153,8 @@ int main(void)
 
 | 函数 | 平时 | `measure` | `arrange` | `draw`、读屏的回调 |
 |---|---|---|---|---|
-| 读：`lnv_node_get*`、`lnv_scroll_area_state`、`lnv_ui_text_engine`、`lnv_ui_fonts`、`lnv_node_text_style`、`lnv_node_content_scale`、`lnv_ui_time_ns`、`lnv_node_theme_token` | 能 | 能 | 能 | 能 |
+| 读：`lnv_node_get*`、`lnv_scroll_area_state`、`lnv_scroll_area_bar_width`、`lnv_ui_text_engine`、`lnv_ui_fonts`、`lnv_node_text_style`、`lnv_node_content_scale`、`lnv_ui_time_ns`、`lnv_node_theme_token` | 能 | 能 | 能 | 能 |
+| 排字：`lnv_widget_make_text`、`lnv_text_layout_create`、`lnv_glyph_grid_update` | 能 | 能 | 能 | 能，但 `draw` 每帧都来：只在变了时才排 |
 | `lnv_widget_set_timer`、`lnv_widget_cancel_timer`、`lnv_ui_post` | 能 | 能 | 能 | 能 |
 | `lnv_node_invalidate_render` | 能 | 能 | 能 | 不要：每一帧都要求下一帧，界面停不下来 |
 | `lnv_scroll_area_set_content` | 能 | 否 | 能 | 否 |
@@ -160,7 +167,7 @@ int main(void)
 
 **什么会引起下一帧**：输入事件；带 `LNV_PROP_AFFECTS_*` 的属性变了；`lnv_node_invalidate_render`（只是画面变了）、`lnv_node_invalidate_layout`（大小变了）；动画；滚动；定时器；`lnv_ui_post`。没有这些就没有下一帧，应用不耗电。改了自己的状态、画面要变，就必须调前两个之一。
 
-定时器只响一次，要重复就再设一次。同一个编号再设是改时间。下面是闪烁的光标：
+定时器只响一次，要重复就再设一次。同一个编号再设是改时间。编号 1 到 `LNV_WIDGET_TIMER_ID_MAX`（65535）全归写控件的人，库里的类（包括 `ScrollArea`）一个也不用；只要不和自己派生的上一级重复就行。下面是闪烁的光标：
 
 ```c
 typedef struct BlinkState {
@@ -209,7 +216,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 | `lnv_node_window_bounds` | 边框框在窗口里的位置 |
 
 - 画到边框框外面不会被剪掉，除非节点的 `clip` 是真，或基类是 `ScrollArea`。
-- 节点的左上角总在整像素上。细线和格子要清楚，自己把位置取整：`roundf(x * scale) / scale`，`scale` 来自 `lnv_node_content_scale`。窗口移到另一个显示器时它会变，那时会重新 `measure`。
+- **整像素**：节点的左上角总在整像素上，`ScrollArea` 的视口（`LnvScrollState.view`）和它的每一行也是。别的不是：1 DIP 的边框在 1.25、1.5、1.75 倍时不是整数个像素，所以 `arrange` 拿到的内容框会带小数。细线和格子要清楚，自己把位置取整：`roundf(x * scale) / scale`，`scale` 来自 `lnv_node_content_scale`。窗口移到另一个显示器时它会变，那时会重新 `measure`。
 - `float` 到 16 777 216 以后就分不清相邻的整数了。大的位置用 `double` 算，减掉滚动位置以后再变成 `float`（7.9）。
 
 画图的函数在 `lunivect/render2d.h`：`lnv_canvas_fill_rect`、`_fill_rounded_rect`、`_stroke_rect`、`_stroke_line`、`_stroke_polyline`（很多点的折线，一次画完）、`_fill_path`、`_stroke_path`（贝塞尔曲线）、`_draw_image`；`_push_clip_rect`、`_push_transform` 和 `_pop` 成对用。描边的 `LnvStroke` 清零再填 `width`，框线画在里面写 `align = LNV_STROKE_INSIDE`。更多见 [Render2D 与 Text 绘制](02-render2d-and-text.md)。
@@ -224,7 +231,48 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 - 字符串的值是 `LnvStr`：指针加长度，后面**不一定有 0**。
 - 不要取名 `id`、`class`、`when`、`style`、`dataContext`、`model`、`uses`、`transition`，布局语言用掉了。
 - 没有 64 位整数的属性。数据的长度这类东西，和数据回调一起用自己的 C 函数设。
+- 超出范围、类型不对的值设不进去：函数返回 `LNV_ERR_INVALID_ARGUMENT`，原来的值不变，`lnv_context_last_error` 说是哪个属性、范围是多少；`.lnvl` 里的在加载时报错，写明行和列。
 - 自己的属性没有固定的编号：登记以后用 `lnv_ui_find_property(ui, "bytesPerRow", &id)` 查，存在状态里。
+
+有默认值和范围的数字，和一个枚举：
+
+```c
+static LnvResult bytes_register(LnvUi *ui, const LnvWidgetCallbacks *callbacks)
+{
+    static const char *const cases[] = {"upper", "lower"}; /* 0 and 1, and what a layout file says */
+    static LnvPropertyDesc p[2];
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    p[0].name = "bytesPerRow";
+    p[0].type = LNV_VALUE_INT32;
+    p[0].default_value = lnv_value_int(16);
+    p[0].min_value = 4.0f;
+    p[0].max_value = 64.0f;
+    p[0].flags = LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE;
+    p[1].name = "digitCase";
+    p[1].type = LNV_VALUE_ENUM;
+    p[1].value_names = cases;
+    p[1].value_name_count = LNV_ARRAY_COUNT(cases);
+    p[1].flags = LNV_PROP_AFFECTS_RENDER;
+    d.name = "BytesView";
+    d.callbacks = callbacks;
+    d.properties = p;
+    d.property_count = LNV_ARRAY_COUNT(p);
+    return lnv_ui_register_widget(ui, &d, NULL);
+}
+```
+
+| `type` | 做一个值 | 设 | 读 |
+|---|---|---|---|
+| `LNV_VALUE_BOOL` | `lnv_value_bool` | `lnv_node_set_bool` | `lnv_node_get_bool` |
+| `LNV_VALUE_INT32` | `lnv_value_int` | `lnv_node_set_int` | `lnv_node_get_int` |
+| `LNV_VALUE_FLOAT` | `lnv_value_float` | `lnv_node_set_float` | `lnv_node_get_float` |
+| `LNV_VALUE_STRING` | `lnv_value_string(ptr, len)` | `lnv_node_set_string` | `lnv_node_get_string` |
+| `LNV_VALUE_ENUM` | `lnv_value_enum` | `lnv_node_set_enum` | `lnv_node_get`，`v.u.bits` |
+| `LNV_VALUE_FLAGS` | `lnv_value_flags` | `lnv_node_set` | `lnv_node_get`，`v.u.bits` |
+| `LNV_VALUE_COLOR` | `lnv_value_color` | `lnv_node_set_color` | `lnv_node_get`，`v.u.color` |
+| `LNV_VALUE_LENGTH` | `lnv_value_length` | `lnv_node_set_length` | `lnv_node_get`，`v.u.length` |
+| `LNV_VALUE_THICKNESS`、`_BRUSH`、`_COMMAND` | `lnv_value_thickness`、`_brush`、`_command` | `lnv_node_set` | `lnv_node_get`，`v.u.thickness`…… |
+| `LNV_VALUE_CORNER_RADII`、`_SIZE`、`_POINT`、`_DURATION`、`_EASING` | 没有函数：`LnvValue` 清零，填 `type` 和 `u.radii`、`u.vec2`、`u.vec2`、`u.duration_ns`、`u.easing` | `lnv_node_set` | `lnv_node_get` |
 
 `property_changed` 在这个节点上的值变了时调用：C 里设的、绑定、动画、样式都算。继承来的值变了**不调用**，字体因此要在 `measure` 里看（7.6）。
 
@@ -254,6 +302,29 @@ static void range_select(const LnvWidgetSelf *self, uint64_t first, uint64_t cou
 
 发完还要调界面函数的话，用 `self->ui` 和 `self->node`：节点不在了，它们返回 `LNV_ERR_STALE_HANDLE`，不会出错。
 
+**调应用给的函数时也一样**，例如把改过的字节写回去的 `write(user, offset, value)`：应用在里面也可能销毁这个控件，或者换一份数据。把要用的先记在局部变量里，调它，然后**重新取一次状态**，取不到就停下：
+
+```c
+typedef struct PatchState {
+    bool (*write)(void *user, uint64_t at, uint8_t value); /* of the application; false: it refuses */
+    void *user;
+    uint64_t caret;
+} PatchState;
+
+static void patch_byte(const LnvWidgetSelf *self, LnvWidgetClassId cls, uint8_t value)
+{
+    const PatchState *before = (const PatchState *)self->state;
+    const uint64_t at = before->caret;
+    void *state = NULL;
+    if (!before->write(before->user, at, value)) return;
+    if (lnv_node_widget_state(self->ui, self->node, cls, &state) != LNV_OK) return; /* the application has destroyed the node */
+    ((PatchState *)state)->caret = at + 1u;
+    lnv_node_invalidate_render(self->ui, self->node);
+}
+```
+
+`cls` 是登记时 `lnv_ui_register_widget` 的最后一个参数给的编号，或者用 `lnv_ui_find_widget` 查。
+
 给应用用的函数（`hex_view_set_source(ui, node, …)`）这样取状态。指针只在这一次调用里有效，不要存起来。要用只收 `const LnvWidgetSelf *` 的函数，或者和回调共用代码时，自己拼一个：`self.ui = ui; self.node = node; self.state = state;`。
 
 ```c
@@ -268,7 +339,7 @@ static RangeState *range_state(LnvUi *ui, LnvNode node)
 
 ## 7.6 写字
 
-文字先排好（`LnvTextLayout`），再画。排版慢，画很快，所以排好的留着。生效的字体、字号、颜色一次取到：`lnv_node_text_style`。它给的 `key` 在字体、字号、像素比变了时不同，颜色不算在内。
+文字先排好（`LnvTextLayout`），再画。排版慢，画很快，所以排好的留着。一段一种样式的文字用 `lnv_widget_make_text`，它取控件上生效的字体、字号、颜色。`lnv_node_text_style` 给的 `key` 在字体、字号、像素比变了时不同，用它判断要不要重排：
 
 ```c
 typedef struct LabelState {
@@ -279,22 +350,14 @@ typedef struct LabelState {
 static LnvMeasureResult label_measure(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LabelState *s = (LabelState *)self->state;
-    LnvTextLayoutDesc d = lnv_text_layout_desc_default();
     LnvTextStyle style;
     LnvTextMetrics metrics;
     LnvMeasureResult m;
     uint64_t key = 0u;
     if (lnv_node_text_style(self->ui, self->node, &style, &key) == LNV_OK && (s->text == NULL || key != s->key)) {
-        d.fonts = lnv_ui_fonts(self->ui);
-        d.text = "Lunivect";
-        d.text_len = strlen(d.text);
-        d.styles = &style;
-        d.style_count = 1u;
-        d.wrap = LNV_TEXT_WRAP_NONE;
         lnv_text_layout_destroy(s->text);
-        s->text = NULL;
         s->key = key;
-        (void)lnv_text_layout_create(lnv_ui_text_engine(self->ui), &d, &s->text); /* stays NULL if it fails: draw nothing */
+        (void)lnv_widget_make_text(self, "Lunivect", SIZE_MAX, 0.0f, 0.0f, &s->text); /* NULL if it fails: draw nothing */
     }
     memset(&metrics, 0, sizeof(metrics));
     if (s->text != NULL) lnv_text_layout_metrics(s->text, &metrics);
@@ -311,35 +374,80 @@ static void label_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bou
 }
 ```
 
-- 颜色随排好的文字走。`foreground` 变了（换主题、变灰）而 `key` 不变，所以在 `draw` 里把 `style.color` 和上次的比一下，不同就重排。例子里的 `update_text` 就是这样。
-- 一个排版里可以有几种样式（`styles` 和 `runs`），例如行号用次要的颜色。
+- 颜色随排好的文字走。`foreground` 变了（换主题、变成禁用）而 `key` 不变，所以在 `draw` 里把 `style.color` 和上次的比一下，不同就重排。例子里的 `update_text` 就是这样。
+- `max_width` 大于 0 时在词之间折行；`line_height` 是行距，DIP。
+- 一段里有几种样式（行号用次要的颜色）、居中、末尾省略号：自己填 `LnvTextLayoutDesc`，用 `lnv_text_layout_create(lnv_ui_text_engine(ui), …)`，`fonts` 写 `lnv_ui_fonts(ui)`。
 
-**等宽的格子**（十六进制、终端、代码）有两种写法：
+**许多行字**有两种写法：
 
-1. **一次排看得见的所有行**，行与行之间用 `\n`。字体用令牌 `font.mono`，格宽是排版 `"0"` 得到的宽度，第 n 列就在 `n * 格宽`。`d.line_height = 行高 / style.size` 让每一行一样高，某一行用到别的字体也不会变高。等宽字体有连字的（`!=` 画成一个符号），在 `style.features` 里关掉 `liga` 和 `calt`。大多数控件用这一种。
-2. **自己摆每个字形**：汉字要占两格，或每格要对齐到整像素。先排一次，从 `lnv_text_layout_run` 取出字体和字形编号，再自己给位置：
+1. **一次排看得见的所有行**，行与行之间用 `\n`，`line_height` 写取整后的行高（`LnvScrollState.row_height`），某一行用到别的字体也不会变高。例子就是这样。适合整行一种颜色的列表和日志。
+2. **等宽的格子**，终端、十六进制、反汇编、代码都用它。每个字符单独画在第 n 列，颜色随便换：
 
 ```c
-static void grid_draw_digits(const LnvWidgetSelf *self, LnvCanvas *canvas, const LnvTextLayout *digits, float cell, LnvVec2 origin)
+typedef struct CellsState {
+    LnvGlyphGrid *grid; /* NULL at first */
+    LnvGlyphCell cell;
+} CellsState;
+
+static LnvMeasureResult cells_measure(const LnvWidgetSelf *self, LnvConstraints c)
 {
-    /* `digits` is the layout of "0123456789ABCDEF"; draw C, A, F, E, one in each cell, with the baseline at `origin` */
-    static const uint32_t wanted[4] = {12u, 10u, 15u, 14u};
-    LnvGlyphRun run;
-    uint32_t glyphs[4], i;
-    LnvVec2 positions[4];
-    if (!lnv_text_layout_run(digits, 0u, &run) || run.glyph_count < 16u) return;
-    for (i = 0u; i < 4u; ++i) {
-        glyphs[i] = run.glyphs[wanted[i]];
-        positions[i] = lnv_vec2((float)i * cell, 0.0f);
+    CellsState *s = (CellsState *)self->state;
+    LnvMeasureResult m;
+    (void)lnv_glyph_grid_update(self, &s->grid); /* each time: it finds out by itself whether the font is another one */
+    s->cell = lnv_glyph_grid_cell(s->grid);      /* all 0 while there is no font */
+    m.size = lnv_vec2(lnv_clampf(80.0f * s->cell.width, c.min_width, c.max_width),
+                      lnv_clampf(24.0f * s->cell.height, c.min_height, c.max_height));
+    m.baseline = s->cell.baseline;
+    return m;
+}
+
+static void cells_fini(const LnvWidgetSelf *self) { lnv_glyph_grid_destroy(((CellsState *)self->state)->grid); }
+
+typedef struct CellsPiece { /* a part of a line in which all characters look the same */
+    const char *text;
+    uint32_t style;      /* LNV_GLYPH_BOLD, LNV_GLYPH_ITALIC */
+    LnvColor8 color, behind; /* behind.a is 0: nothing */
+    bool underline;
+} CellsPiece;
+
+static void cells_draw_line(const CellsState *s, LnvCanvas *canvas, LnvVec2 at, const CellsPiece *pieces, uint32_t count)
+{
+    uint32_t i, column = 0u;
+    for (i = 0u; i < count; ++i) {
+        const CellsPiece *p = &pieces[i];
+        const size_t len = strlen(p->text);
+        const float x = at.x + (float)column * s->cell.width;
+        const uint32_t columns = lnv_text_cell_width(p->text, len); /* 2 for each of the Chinese ones */
+        const LnvPaint behind = lnv_paint_solid(p->behind), color = lnv_paint_solid(p->color);
+        if (p->behind.a != 0u) {
+            lnv_canvas_fill_rect(canvas, lnv_rect(x, at.y, (float)columns * s->cell.width, s->cell.height), &behind);
+        }
+        (void)lnv_glyph_grid_draw(s->grid, canvas, lnv_vec2(x, at.y), p->text, len, p->color, p->style);
+        if (p->underline) {
+            lnv_canvas_fill_rect(canvas, lnv_rect(x, at.y + s->cell.underline, (float)columns * s->cell.width,
+                                                  s->cell.underline_height), &color);
+        }
+        column += columns;
     }
-    run.glyphs = glyphs;
-    run.positions = positions;
-    run.glyph_count = 4u; /* face, size and color stay as they are */
-    lnv_canvas_draw_glyph_run(canvas, lnv_ui_text_engine(self->ui), &run, origin);
+}
+
+static void cells_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    static const CellsPiece line[3] = {
+        {"if ", LNV_GLYPH_BOLD, {0u, 90u, 200u, 255u}, {0u, 0u, 0u, 0u}, false},
+        {"(a != b) ", 0u, {60u, 60u, 60u, 255u}, {255u, 240u, 150u, 255u}, false},
+        {"/* \xE4\xB8\xAD\xE6\x96\x87 */", LNV_GLYPH_ITALIC, {0u, 120u, 60u, 255u}, {0u, 0u, 0u, 0u}, true},
+    };
+    LNV_UNUSED(bounds);
+    cells_draw_line((const CellsState *)self->state, canvas, lnv_vec2(0.0f, 0.0f), line, 3u);
 }
 ```
 
-`digits` 要一直留着，字体属于它。按颜色分几次画，每次换 `run.color`；一行一次就行，不用攒成一大批。
+- 字体用令牌 `font.mono`（7.7）。格子的宽、高、基线都是整像素；粗体、斜体的格子和常规体一样大；没有连字，`!=` 就是两个字符；字体里没有的字从别的字体来。
+- **一个字占几格**只看 Unicode，不看字体：汉字、假名、表情占两格，组合记号占零格，其余占一格。`lnv_text_cell_width` 和画的时候用的是同一个答案。终端里跑的程序用自己的表算，Unicode 版本不同时个别字会差一格，每个终端都有这个问题。
+- 换颜色不用重排，一段一种颜色就调一次。**要多少时间**：200 列、60 行，全部写满（12 000 个字），平常的终端（一行五段颜色）每帧约 1.0 毫秒，每一格一种颜色约 1.2 毫秒，和 `TextArea` 画同样多的字（0.9 毫秒）差不多。这是 CPU 上 `lnv_ui_update` 加 `lnv_ui_draw` 的时间，**不含显卡画的时间**；2026-12-27 在 Windows 11、Core i7-14650HX（笔记本）、D3D11、独立显卡、Release 上量的。测试宿主用软件设备，那里是 2.2 和 2.5 毫秒。
+- 没有做：画线字符（`U+2500` 到 `U+257F`）不保证上下拼得严，要严就自己用 `lnv_canvas_fill_rect` 画；从右往左的文字一格一格从左往右放，不连写。
+- 还要更细，自己给每个字形位置：从 `lnv_text_layout_run` 取一段的字体和字形编号，改 `positions`，用 `lnv_canvas_draw_glyph_run` 画。排版要一直留着，字体属于它。
 
 ## 7.7 主题
 
@@ -349,31 +457,32 @@ static void grid_draw_digits(const LnvWidgetSelf *self, LnvCanvas *canvas, const
 static LnvResult look_register(LnvUi *ui, const LnvWidgetCallbacks *callbacks)
 {
     static LnvPropertyDesc caret; /* a property for each color that the theme of an application may want to change */
-    static LnvStyleSetter setters[6];
+    static LnvStyleSetter setters[5];
     static LnvStyleRule rules[2];
     LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvResult r = lnv_ui_register_widget_scroll_area(ui); /* the base class first */
+    if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
     caret.name = "caretColor";
     caret.type = LNV_VALUE_COLOR;
     caret.flags = LNV_PROP_AFFECTS_RENDER;
-    setters[0].property = "background";
-    setters[0].token = "color.surface";
-    setters[1].property = "borderBrush";
-    setters[1].token = "color.border";
-    setters[2].property = "borderThickness";
-    setters[2].token = "border.thin";
-    setters[3].property = "fontFamily";
-    setters[3].token = "font.mono";
-    setters[4].property = "caretColor";
-    setters[4].token = "color.accent";
-    setters[4].value = lnv_value_color(lnv_color8(37u, 99u, 235u, 255u)); /* if the theme does not have the token */
+    setters[0].property = "fontFamily";
+    setters[0].token = "font.mono";
+    setters[1].property = "caretColor";
+    setters[1].token = "color.accent";
+    setters[1].value = lnv_value_color(lnv_color8(37u, 99u, 235u, 255u)); /* if the theme does not have the token */
+    setters[2].property = "scrollBarStyle";
+    setters[2].value = lnv_value_enum(LNV_PROP_SCROLL_BAR_STYLE_CLASSIC); /* a value and no token */
     rules[0].setters = setters;
-    rules[0].setter_count = 5u;
-    setters[5].property = "borderBrush";
-    setters[5].token = "color.focusRing";
-    rules[1].states = LNV_STATE_FOCUSED;
-    rules[1].setters = &setters[5];
-    rules[1].setter_count = 1u;
+    rules[0].setter_count = 3u;
+    setters[3].property = "foreground";
+    setters[3].token = "color.textDisabled";
+    setters[4].property = "caretColor";
+    setters[4].token = "color.textDisabled";
+    rules[1].states = LNV_STATE_DISABLED; /* nothing turns gray by itself */
+    rules[1].setters = &setters[3];
+    rules[1].setter_count = 2u;
     d.name = "LookView";
+    d.base = "ScrollArea"; /* background, border and corners, and the border with the focus, are those of ScrollArea */
     d.focusable = true;
     d.callbacks = callbacks;
     d.properties = &caret;
@@ -384,8 +493,19 @@ static LnvResult look_register(LnvUi *ui, const LnvWidgetCallbacks *callbacks)
 }
 ```
 
+- **`ScrollArea` 自带样子**，和 `ListView` 一致，得到焦点时边框换颜色；自己的规则盖过它的。`Control` 什么也没有，以它为基类时自己写齐：
+
+| 状态 | 属性 | 令牌 |
+|---|---|---|
+| 平时 | `background` | `color.surface` |
+| 平时 | `borderBrush` | `color.border` |
+| 平时 | `borderThickness` | `border.thin` |
+| 平时 | `cornerRadius` | `radius.sm` |
+| `LNV_STATE_FOCUSED` | `borderBrush` | `color.focusRing` |
+
+- **禁用**（`enabled` 是假）的控件收不到输入，也得不到焦点，但样子**不会自己变**：写一条 `LNV_STATE_DISABLED` 的规则，至少把 `foreground` 换成 `color.textDisabled`，自己画的颜色也换掉。读屏的“不可用”状态由界面填。
 - **令牌、用途和三套主题里的值**见[令牌表](../api/theme-tokens.md)。
-- 不取令牌、直接给值也行：`setters[i].property = "cursor"; setters[i].value = lnv_value_enum(LNV_CURSOR_TEXT);`。
+- 不取令牌、直接给值也行，像上面的 `scrollBarStyle`；光标形状是 `setters[i].property = "cursor"; setters[i].value = lnv_value_enum(LNV_CURSOR_TEXT);`。
 - 不想做成属性的颜色，在 `draw` 里用 `lnv_node_theme_token` 取；主题换了会重画。应用的主题可能没有某个令牌，要准备自己的颜色。
 - 高对比度主题里 `color.surfaceHover`、`color.surfacePressed` 是很亮的颜色，上面的字要用 `color.accentText`。行和格子用 `color.list.hover`、`color.list.selected`，上面的字在三套主题里都是 `color.text`。
 - 高对比度主题的边框是 2 DIP 宽，没有阴影。内边距和边框由界面处理，不要自己假定是 1。
@@ -435,6 +555,8 @@ static bool drag_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 ```
 
 - `CLICK` 在松开之后来，`DOUBLE_CLICK` 紧跟在第二次 `CLICK` 后面。
+- 拖到一半，窗口失去焦点、控件被禁用时，`POINTER_CANCEL` 会来，不用另外处理。
+- 滚动条上的按下，`ScrollArea` 先拿走，`event` 收不到；左键一律返回 `true` 也不会让滚动条拖不动。
 - 光标形状是属性 `cursor`，整个控件一种就写进默认规则；一部分不同，在 `POINTER_MOVE` 里用 `lnv_node_set_enum(ui, node, LNV_PROP_CURSOR, LNV_CURSOR_TEXT)` 换，值没变时没有代价。
 - 不是矩形的控件填 `hit_test`。
 
@@ -455,6 +577,33 @@ static uint32_t clip_touch_drag(const LnvWidgetSelf *self, LnvVec2 local_point)
 - `KEY_DOWN` 送给有焦点的控件，然后冒泡。没有人返回 `true` 时，Tab 移动焦点，其余的去找命令的快捷键。所以不认识的键一定返回 `false`。
 - 修饰键一律先过 `lnv_key_mods_normalize`：Windows、Linux 的 Ctrl 和苹果系统的 Command 都变成 `LNV_MOD_PRIMARY`，大写锁定去掉。编辑菜单送来的“复制”就带着 `LNV_MOD_PRIMARY`，自己判断 Ctrl 的控件会收不到。
 - 字母键是小写的字符：`(LnvKey)'c'`。
+
+方向键、翻页、行首行尾，每个控件都要写一遍，差别只在一行几项。下面这段可以照抄，列表写 `per_row = 1`：
+
+```c
+/* Where a key takes the caret: `count` items, `per_row` of them in a row, `page` rows in view. false: not one of these keys. */
+static bool caret_key(const LnvKeyEventData *key, uint64_t count, uint32_t per_row, uint32_t page, uint64_t *io_at)
+{
+    const LnvKeyMods mods = lnv_key_mods_normalize(key->mods);
+    const uint64_t at = *io_at, last = count > 0u ? count - 1u : 0u, column = at % per_row;
+    const uint64_t far = (uint64_t)(page > 2u ? page - 1u : 1u) * per_row; /* one row stays in view */
+    const bool all = (mods & LNV_MOD_PRIMARY) != 0u || per_row == 1u;      /* to the beginning, not to that of the row */
+    if (count == 0u || (mods & ~(LNV_MOD_SHIFT | LNV_MOD_PRIMARY)) != 0u) return false;
+    switch (key->key) {
+    case LNV_KEY_LEFT: *io_at = at > 0u ? at - 1u : 0u; return true;
+    case LNV_KEY_RIGHT: *io_at = at < last ? at + 1u : last; return true;
+    case LNV_KEY_UP: *io_at = at >= per_row ? at - per_row : at; return true;
+    case LNV_KEY_DOWN: *io_at = last - at >= per_row ? at + per_row : (at / per_row < last / per_row ? last : at); return true;
+    case LNV_KEY_PAGEUP: *io_at = at >= far ? at - far : column; return true;
+    case LNV_KEY_PAGEDOWN: *io_at = last - at >= far ? at + far : last; return true;
+    case LNV_KEY_HOME: *io_at = all ? 0u : at - column; return true;
+    case LNV_KEY_END: *io_at = all || last - at < per_row - column ? last : at + (per_row - 1u - column); return true;
+    default: return false;
+    }
+}
+```
+
+选择是两个数：起点和光标。按着 Shift 移动，或拖动时，只动光标；否则起点跟着光标走。选中的是两个数之间的全部。然后调 `lnv_scroll_area_reveal` 露出光标，发 `SELECTION_CHANGE`。
 
 **打字**。两种办法：
 
@@ -491,58 +640,77 @@ static bool typing_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 ## 7.9 滚动和很大的内容
 
-基类写 `"ScrollArea"`，先调一次 `lnv_ui_register_widget_scroll_area(ui)`（再调返回 `LNV_ERR_ALREADY_EXISTS`，没有关系）。滚轮、平滑、滚动条、触控板、手指和惯性、拖放到边缘时的滚动就和内置控件一样。控件只做两件事：说内容多大，画的时候问在哪里。
+基类写 `"ScrollArea"`，先调一次 `lnv_ui_register_widget_scroll_area(ui)`（再调返回 `LNV_ERR_ALREADY_EXISTS`，不写日志，没有关系）。滚轮、平滑、滚动条、触控板、手指和惯性、拖放到边缘时的滚动就和内置控件一样。控件只做两件事：说内容多大，画的时候问在哪里。
+
+**滚动条的样式和 `ListView` 不同**：`ScrollArea` 默认是浮在内容上面、过一会儿淡掉的，`ListView`、`TreeView`、`TableView` 默认是占位置的。要一样，在自己的默认规则里把 `scrollBarStyle` 写成 `LNV_PROP_SCROLL_BAR_STYLE_CLASSIC`（7.7 的例子就是）。
+
+内容是**许多一样高的行**时，说行高和行数，其余的由界面算：
 
 ```c
 typedef struct RowsState {
-    uint64_t count; /* can be 10^11 */
-    float row_h;    /* set in `measure` */
+    uint64_t count;   /* can be 10^11 */
+    float row_height; /* set in `measure`, from the font */
 } RowsState;
 
 static void rows_arrange(const LnvWidgetSelf *self, LnvRect box)
 {
     const RowsState *s = (const RowsState *)self->state;
     LnvScrollContent c = lnv_scroll_content_default();
-    c.area = lnv_rect(box.x, box.y + s->row_h, box.w, fmaxf(0.0f, box.h - s->row_h)); /* a header that stays: outside of `area` */
+    c.area = lnv_rect(box.x, box.y + 24.0f, box.w, fmaxf(0.0f, box.h - 24.0f)); /* a header that stays: outside of `area` */
     c.width = 900.0;
-    c.height = (double)s->count * (double)s->row_h;
+    c.row_height = (double)s->row_height; /* rounded to whole pixels */
+    c.row_count = s->count;
     (void)lnv_scroll_area_set_content(self->ui, self->node, &c, NULL); /* each time */
 }
 
 static void rows_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
-    const RowsState *s = (const RowsState *)self->state;
     const LnvPaint paint = lnv_paint_solid(lnv_color8(128u, 128u, 128u, 40u));
     LnvScrollState scroll = lnv_scroll_state_init();
-    uint64_t row;
+    uint32_t i;
     LNV_UNUSED(bounds);
-    if (lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK || s->row_h <= 0.0f) return;
+    if (lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK) return;
     lnv_canvas_push_clip_rect(canvas, scroll.view);
-    for (row = scroll.y > 0.0 ? (uint64_t)(scroll.y / (double)s->row_h) : 0u; row < s->count; ++row) { /* only what is in view */
-        const float y = scroll.view.y + (float)((double)row * (double)s->row_h - scroll.y); /* subtract as double */
-        if (y >= scroll.view.y + scroll.view.h) break;
-        if (row % 2u == 1u) lnv_canvas_fill_rect(canvas, lnv_rect(scroll.view.x, y, scroll.view.w, s->row_h), &paint);
+    for (i = 0u; i < scroll.rows_in_view; ++i) { /* only what is in view */
+        const uint64_t row = scroll.first_row + i;
+        if (row % 2u == 1u) lnv_canvas_fill_rect(canvas, lnv_scroll_row_rect(&scroll, row), &paint);
     }
     lnv_canvas_pop(canvas);
 }
 
+static uint64_t rows_at(const LnvWidgetSelf *self, LnvVec2 at) /* for a click, and for each move of the pointer while selecting */
+{
+    LnvScrollState scroll = lnv_scroll_state_init();
+    uint64_t row = 0u;
+    if (lnv_scroll_area_state(self->ui, self->node, &scroll) == LNV_OK) (void)lnv_scroll_row_at(&scroll, at.y, &row);
+    return row; /* above and below the view: the first and the last one in view. The function returns false then */
+}
+
 static bool rows_reveal(const LnvWidgetSelf *self, uint64_t row)
 {
-    const RowsState *s = (const RowsState *)self->state;
-    const double h = (double)s->row_h;
-    return lnv_scroll_area_reveal(self->ui, self->node, NAN, (double)row * h, 0.0, h, LNV_LIST_SCROLL_NEAREST, false) == LNV_OK;
+    LnvScrollState scroll = lnv_scroll_state_init();
+    if (lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK) return false;
+    return lnv_scroll_area_reveal(self->ui, self->node, NAN, (double)row * scroll.row_height, 0.0, scroll.row_height,
+                                  LNV_LIST_SCROLL_NEAREST, false) == LNV_OK;
 }
 ```
 
-- `measure` 里按内容定大小时，不用给滚动条留地方：它默认浮在内容上面。应用把 `scrollBarStyle` 设成 `classic` 时它占右边一条，`measure` 里不知道有多宽，放不下的部分横着滚。
-- **精度**：位置是 `double`，内容可以高 1e13 DIP（64 位的行号乘行高）。只有一条规矩：先用 `double` 减掉 `scroll.x`、`scroll.y`，再变成 `float` 去画。
-- 经典样式的滚动条占位置，`set_content` 的最后一个参数给出真正能看见的区域；高度取决于宽度时（折行），按它再排一次、再调一次。
-- `area` 外面的部分（表头、行号）不滚，自己在 `draw` 里画，横向用 `scroll.x` 对齐。
-- **按键不会滚动**：自己移动光标，再调 `lnv_scroll_area_reveal`。内容变大了、要滚到新的部分，先在 `event` 里调 `set_content`。
+- **行高由界面取成整数个像素**，至少一个。取整以后的在 `LnvScrollState.row_height` 里，排文字、算位置都用它，不用自己的那个。每一行都从整像素开始，1.5 倍时也一样高。
+- **换字号、换缩放时，原来最上面的一行还在最上面**，什么也不用写。只有行数变了，位置也不动。
+- **每行的项数变了**（十六进制的 `bytesPerRow`），行号的意思就变了，只有控件知道该停在哪里。在 `arrange` 里说一次：`c.at_row = (double)(原来最上面的第一个字节 / 新的每行字节数);`。第一次显示就停在第 n 行，也这样写。不写（`NAN`）就不动。一次调用以后，下一次 `arrange` 就不要再写了，不然滚不动。
+- 横向的位置是 `scroll.view.x - (float)scroll.x`，表头、行号栏自己在 `draw` 里画，横向用同一个数对齐。
+
+内容**不是一样高的行**时（时间轴、节点图、折行的文字），填 `c.width` 和 `c.height`，自己把内容的位置换成控件里的位置：`scroll.view.x + (float)(x - scroll.x)`，`y` 也一样。
+
+- **精度**：位置是 `double`，内容可以高 1e13 DIP。只有一条规矩：先用 `double` 减掉 `scroll.x`、`scroll.y`，再变成 `float` 去画。
+- 高度取决于宽度时（折行）：`set_content` 的最后一个参数给出真正能看见的区域，按它再排一次、再调一次。折行变了、要停在同一段：用 `c.at_y` 说那一段现在在哪里。
+- **占位置的滚动条有多宽**：`measure` 里用 `lnv_scroll_area_bar_width(self->ui, self->node)` 问，浮着的是 0。想让所有的列都看得见，就多要这么宽；不然一出现竖的滚动条，就跟着出现横的。
+- **按键不会滚动**：自己移动光标（7.8），再调 `lnv_scroll_area_reveal`。内容变大了、要滚到新的部分，先在 `event` 里调 `set_content`。
 - **滚轮**先到 `event`，是 `LNV_UI_EVENT_POINTER_WHEEL`，数字在 `e->input->u.pointer` 的 `wheel_x`、`wheel_y`（格数，往下是负的）。要用 Ctrl+滚轮缩放，自己处理并返回 `true`；其余返回 `false`，界面就滚动。
 - **停在末尾**：`flags` 写 `LNV_SCROLL_STICK_BOTTOM`，看着末尾时新的行会跟着走，往上翻了就不动。一开始也停在末尾。
-- **内容的起点可以不是 0**（`c.x`、`c.y`）。终端丢掉最旧的 1000 行：`c.y` 加上 1000 行，画面不动。节点图的坐标可以是负数。
+- **内容的起点可以不是 0**（`c.x`、`c.y`），也可以是负数。终端丢掉最旧的 1000 行：`c.y` 加上 1000 行的高度，画面不动（7.15）。
 - 滚动位置变了会来 `LNV_UI_EVENT_SCROLL`。它会冒泡，先看 `e->target` 是不是自己。
+- 从右到左的界面里，滚动条仍在右边。
 
 **拖出边缘接着选**：每次 `POINTER_MOVE` 调 `lnv_scroll_area_follow_pointer`，指针在外面时内容就跟着走，越远越快；每走一步来一次 `SCROLL`，在那里选到指针下面的位置：
 
@@ -572,43 +740,47 @@ static bool pick_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 **读数据**：控件通过应用给的函数取看得见的部分，数据不要复制进来。`draw` 每一帧都来，已经读过的留着，滚动时只读新出现的。
 
-**以鼠标为中心缩放**：指针下面的那一点缩放以后跑远了多少，就跟着滚多少。先 `set_content` 再滚，两步之间不会画，所以不闪：
+**以鼠标为中心缩放**：指针下面的那一点，缩放以后还要在指针下面。它在内容里移动了多少，位置就跟着移动多少。大小和位置在同一次 `set_content` 里说：
 
 ```c
 typedef struct ZoomState {
-    double scale;    /* DIP for one second of a timeline, set in `init` */
-    double duration; /* seconds */
-    LnvRect area;    /* kept by `arrange` */
+    double scale;   /* DIP for one unit of the content, set in `init` */
+    LnvRect bounds; /* all of the content at scale 1; it may begin below 0 */
+    LnvRect area;   /* kept by `arrange` */
 } ZoomState;
 
-static LnvResult zoom_set_content(const LnvWidgetSelf *self) /* `arrange` calls it as well */
+static LnvResult zoom_set_content(const LnvWidgetSelf *self, double at_x, double at_y) /* NAN: the position stays */
 {
     const ZoomState *s = (const ZoomState *)self->state;
     LnvScrollContent c = lnv_scroll_content_default();
     c.area = s->area;
-    c.width = s->duration * s->scale;
-    c.height = (double)s->area.h;
+    c.x = (double)s->bounds.x * s->scale;
+    c.y = (double)s->bounds.y * s->scale;
+    c.width = (double)s->bounds.w * s->scale;
+    c.height = (double)s->bounds.h * s->scale;
+    c.at_x = at_x;
+    c.at_y = at_y;
     return lnv_scroll_area_set_content(self->ui, self->node, &c, NULL);
 }
 
 static void zoom_arrange(const LnvWidgetSelf *self, LnvRect box)
 {
     ((ZoomState *)self->state)->area = box;
-    (void)zoom_set_content(self);
+    (void)zoom_set_content(self, (double)NAN, (double)NAN);
 }
 
 static bool zoom_at(const LnvWidgetSelf *self, LnvVec2 at, double factor)
 {
     ZoomState *s = (ZoomState *)self->state;
     LnvScrollState scroll = lnv_scroll_state_init();
-    double before, second;
+    double scale, more;
     if (lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK) return false;
-    before = scroll.x + (double)(at.x - scroll.view.x); /* what is under the pointer, in the content */
-    second = before / s->scale;
-    s->scale = fmin(fmax(s->scale * factor, 0.01), 10000.0);
-    if (zoom_set_content(self) != LNV_OK) return false;
+    scale = fmin(fmax(s->scale * factor, 0.1), 100.0);
+    more = scale / s->scale - 1.0;
+    s->scale = scale;
     lnv_node_invalidate_render(self->ui, self->node);
-    return lnv_scroll_area_scroll_to(self->ui, self->node, scroll.pos_x + (second * s->scale - before), NAN, false) == LNV_OK;
+    return zoom_set_content(self, scroll.pos_x + (scroll.x + (double)(at.x - scroll.view.x)) * more,
+                            scroll.pos_y + (scroll.y + (double)(at.y - scroll.view.y)) * more) == LNV_OK;
 }
 
 static bool zoom_event(const LnvWidgetSelf *self, LnvUiEvent *e)
@@ -622,6 +794,8 @@ static bool zoom_event(const LnvWidgetSelf *self, LnvUiEvent *e)
     return zoom_at(self, e->position, pow(1.2, (double)e->input->u.pointer.wheel_y));
 }
 ```
+
+时间轴只缩放横向：高度不乘比例，`at_y` 总是 `NAN`。
 
 ## 7.10 剪贴板、命令、右键菜单
 
@@ -649,76 +823,116 @@ static void open_menu(LnvUi *ui, LnvUiEvent *e, void *user) /* POINTER_DOWN of t
 - 能选的数据可能没有尽头：**给复制的字节数定一个上限**，并写在头文件里。
 - 窗口的“编辑”菜单里，“复制”“粘贴”“全选”会作为按键送给有焦点的控件，和按 Ctrl+C 走同一段代码，不用另写。
 - 命令（`lnv_ui_command_create`）写了 `scope = 控件的节点` 时，只在焦点在里面时有效。控件返回 `false` 的按键才会去找命令。
-- 右键在 `event` 里返回 `false`，应用就能自己开菜单。先按左键的规矩把右键下面的东西选中，菜单才有对象。
+- **右键先选中，再开菜单**，菜单才有对象：点在选中的东西上，保持选择；点在别处，先选中那里。然后返回 `false`，应用的处理器（上面的 `open_menu`）接着开菜单。例子里是两行：`if (button == LNV_BUTTON_RIGHT && !is_selected(…)) select_lines(…);`，再 `if (button != LNV_BUTTON_LEFT) return false;`。
 
 ## 7.11 读屏
 
 自己画的控件，读屏软件什么也看不见，要自己说。
 
-1. 类描述里写 `semantic_role`：列表 `LNV_ROLE_LIST`，表格 `LNV_ROLE_TABLE`，文字区 `LNV_ROLE_TEXT_AREA`，图 `LNV_ROLE_CANVAS`。名字由应用给：属性 `accessibleName`。
-2. 看得见的每一行（格、节点）是一个**虚拟子节点**，用 32 位的编号代表。
-3. 光标在哪里由 `semantic_focused_sub_id` 说。它变了，界面自己通知读屏软件，于是移动光标就会念出新的一行。
+1. 类描述里写 `semantic_role`：列表 `LNV_ROLE_LIST`，表格 `LNV_ROLE_TABLE`，文字区 `LNV_ROLE_TEXT_AREA`，图 `LNV_ROLE_GRAPH`。名字由应用给：属性 `accessibleName`。
+2. 看得见的每一行是读屏软件里的一项。内容是一样高的行时（7.9），界面把它们做好：编号、位置、第几个、点在哪一行、滚到看得见。控件只填名字和状态。
+3. 光标在哪一行由 `semantic_focused_row` 说。它变了，界面自己通知读屏软件，于是移动光标就会念出新的一行。滚出视野时，焦点自动回到控件自己身上。
 4. 其余变化自己通知。
+
+```c
+typedef struct LinesState {
+    uint64_t caret; /* a byte; 16 of them in a row */
+    char name[64];
+} LinesState;
+
+static LnvResult lines_row(const LnvWidgetSelf *self, uint64_t row, LnvSemanticInfo *info)
+{
+    LinesState *s = (LinesState *)self->state;
+    if (snprintf(s->name, sizeof(s->name), "address %llX", (unsigned long long)(row * 16u)) < 0) return LNV_ERR_IO;
+    info->base.name = s->name; /* role, place, number and "scroll into view" are filled in already */
+    info->base.states = row == s->caret / 16u ? LNV_SEM_STATE_SELECTED : 0u;
+    info->base.actions |= LNV_SEM_ACTION_SELECT;
+    return LNV_OK;
+}
+
+static LnvResult lines_row_action(const LnvWidgetSelf *self, uint64_t row, uint32_t action, const LnvValue *arg)
+{
+    LinesState *s = (LinesState *)self->state;
+    const uint64_t before = s->caret / 16u;
+    LNV_UNUSED(arg);
+    if (action != LNV_SEM_ACTION_SELECT) return LNV_ERR_UNSUPPORTED;
+    s->caret = row * 16u;
+    lnv_node_invalidate_render(self->ui, self->node);
+    lnv_node_semantic_states_changed(self->ui, self->node, lnv_scroll_row_id(before), LNV_SEM_STATE_SELECTED); /* not any more */
+    lnv_node_semantic_states_changed(self->ui, self->node, lnv_scroll_row_id(row), LNV_SEM_STATE_SELECTED);
+    return LNV_OK;
+}
+
+static uint64_t lines_focused_row(const LnvWidgetSelf *self) /* UINT64_MAX: none */
+{
+    return ((const LinesState *)self->state)->caret / 16u;
+}
+```
 
 | 回调 | 回答 |
 |---|---|
 | `semantics` | 控件自己的值和状态。角色、名字、焦点这些已经填好，只改要改的 |
-| `semantic_virtual_children` | 看得见的部分的编号。先用 `NULL, 0` 问个数 |
-| `semantic_info` | 编号 0：控件自己的更多信息（行数、可以多选）。别的编号：那一部分的角色、名字、位置、状态、动作，**全部自己填** |
-| `semantic_action` | 做一个动作，例如选中。编号 0 不会做的返回 `LNV_ERR_UNSUPPORTED`，由界面做 |
-| `semantic_focused_sub_id` | 光标在哪一部分，0 是控件自己。**光标滚出视野后要返回 0**：那时它不在虚拟子节点里，读屏软件会找不到 |
-| `semantic_hit_test_sub_id` | 这一点下面是哪一部分 |
+| `semantic_row`、`semantic_row_action`、`semantic_focused_row` | 上面这三个，只给以 `ScrollArea` 为基类、内容是行的控件 |
+| `semantic_info` | 编号 0：控件自己的更多信息（可以多选）。别的编号：自己加的那一部分，角色、名字、位置、状态、动作**全部自己填** |
+| `semantic_virtual_children` | 自己加的部分的编号。先用 `NULL, 0` 问个数 |
+| `semantic_action` | 对自己加的部分做一个动作。编号 0 不会做的返回 `LNV_ERR_UNSUPPORTED`，由界面做 |
+| `semantic_focused_sub_id` | 光标在自己加的哪一部分，0 是没有 |
+| `semantic_hit_test_sub_id` | 这一点下面是自己加的哪一部分，0 是没有 |
+
+**自己加的部分**，例如光标所在的一个字节：读屏软件要一个一个字节念，就给它一个单独的编号，光标每动一次编号就不同。和行一起用时，编号从 `LNV_SCROLL_PART_ID` 起，下面的归行用；没有行的控件（节点图，7.15）用 1 以上的任何数。
+
+```c
+static uint32_t lines_byte_id(const LinesState *s) { return LNV_SCROLL_PART_ID + (uint32_t)(s->caret % 0x7FFFFFFFu); }
+
+static uint32_t lines_parts(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
+{
+    if (max > 0u) out_ids[0] = lines_byte_id((const LinesState *)self->state);
+    return 1u;
+}
+
+static uint32_t lines_focused_part(const LnvWidgetSelf *self) { return lines_byte_id((const LinesState *)self->state); }
+
+static LnvResult lines_part_info(const LnvWidgetSelf *self, uint32_t id, LnvSemanticInfo *info)
+{
+    LinesState *s = (LinesState *)self->state;
+    const LnvRect box = lnv_node_window_bounds(self->ui, self->node);
+    LnvScrollState scroll = lnv_scroll_state_init();
+    LnvRect row;
+    if (id == 0u) return LNV_OK; /* the widget itself: nothing to add */
+    if (id != lines_byte_id(s) || lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK ||
+        !lnv_scroll_row_in_view(&scroll, s->caret / 16u)) {
+        return LNV_ERR_NOT_FOUND; /* out of view: the widget itself has the focus then */
+    }
+    if (snprintf(s->name, sizeof(s->name), "byte %llX", (unsigned long long)s->caret) < 0) return LNV_ERR_IO;
+    row = lnv_scroll_row_rect(&scroll, s->caret / 16u);
+    info->base.role = LNV_ROLE_TABLE_CELL;
+    info->base.name = s->name;
+    info->bounds_dip = lnv_rect(box.x + row.x + 20.0f * (float)(s->caret % 16u), box.y + row.y, 20.0f, row.h);
+    return LNV_OK;
+}
+```
 
 规矩：
 
 - 回调在两帧之间随时会来，只读，不改界面。返回的字符串由控件保管，到**同一个回调下一次被调用**或界面改变为止，所以一块缓冲就够。
 - `bounds_dip` 是**窗口**里的位置：`lnv_node_window_bounds` 的左上角加上控件里的位置。
-- `semantic_action` 的 `arg` 只有 `LNV_SEM_ACTION_SET_VALUE` 一定有，类型自己查；字符串是 `LnvStr`，后面不一定有 0。
-- 要让读屏软件念出光标所在的一格（一个字节、一个单元格），给它一个单独的编号，光标每动一次编号就不同，例如 `0x80000000u + 位置 % 0x7FFFFFFFu`。
-- 虚拟子节点只有一层。表格的格子不在行里面，和行并列，用 `row_index`、`col_index`（从 1 数）说明自己在哪里。
-- 编号在看得见的期间不变，不是 0。64 位的行号取余，`0x80000000` 以上留给格子和按钮：
+- 焦点不用填进 `states`：读屏软件问的是 `semantic_focused_row` 和 `semantic_focused_sub_id`，不看 `LNV_SEM_STATE_FOCUSED`。
+- `semantic_row_action`、`semantic_action` 的 `arg` 只有 `LNV_SEM_ACTION_SET_VALUE` 一定有，类型自己查；字符串是 `LnvStr`，后面不一定有 0。
+- 只有一层。表格的格子不在行里面，和行并列，用 `row_index`、`col_index`（从 1 数）说明自己在哪里。
+
+变了要说的：
 
 ```c
-typedef struct RowsSpoken {
-    uint64_t first; /* row in view */
-    uint32_t in_view;
-    float row_h;
-    char name[64];
-} RowsSpoken;
-
-static uint32_t spoken_children(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
-{
-    const RowsSpoken *s = (const RowsSpoken *)self->state;
-    uint32_t i;
-    for (i = 0u; i < s->in_view && i < max; ++i) out_ids[i] = (uint32_t)((s->first + i) % 0x7FFFFFFFu) + 1u;
-    return s->in_view;
-}
-
-static LnvResult spoken_info(const LnvWidgetSelf *self, uint32_t id, LnvSemanticInfo *info)
-{
-    RowsSpoken *s = (RowsSpoken *)self->state;
-    const LnvRect box = lnv_node_window_bounds(self->ui, self->node);
-    const uint64_t at = ((uint64_t)(id - 1u) + 0x7FFFFFFFu - s->first % 0x7FFFFFFFu) % 0x7FFFFFFFu; /* how far below the first */
-    if (id == 0u) return LNV_OK;
-    if (at >= s->in_view) return LNV_ERR_NOT_FOUND;
-    if (snprintf(s->name, sizeof(s->name), "address %llX", (unsigned long long)((s->first + at) * 16u)) < 0) return LNV_ERR_IO;
-    info->base.role = LNV_ROLE_LIST_ITEM;
-    info->base.name = s->name;
-    info->base.actions = LNV_SEM_ACTION_SELECT; /* semantic_action gets it with this id */
-    info->bounds_dip = lnv_rect(box.x, box.y + (float)at * s->row_h, box.w, s->row_h);
-    return LNV_OK; /* pos_in_set and set_size have 32 bits too: 0 when the numbers do not fit */
-}
-
-static void spoken_changed(const LnvWidgetSelf *self, uint32_t row_id)
+static void lines_changed(const LnvWidgetSelf *self, uint64_t row)
 {
     lnv_node_semantics_changed(self->ui, self->node, 0u, LNV_SEM_CHANGE_VALUE);                    /* what `semantics` says */
-    lnv_node_semantics_changed(self->ui, self->node, row_id, LNV_SEM_CHANGE_NAME);                 /* the text of a row */
-    lnv_node_semantic_states_changed(self->ui, self->node, row_id, LNV_SEM_STATE_SELECTED);        /* selected, or not any more */
-    lnv_node_semantics_changed(self->ui, self->node, 0u, LNV_SEM_CHANGE_STRUCTURE);                /* other rows */
+    lnv_node_semantics_changed(self->ui, self->node, lnv_scroll_row_id(row), LNV_SEM_CHANGE_NAME); /* the text of a row */
+    lnv_node_semantic_states_changed(self->ui, self->node, lnv_scroll_row_id(row), LNV_SEM_STATE_SELECTED); /* or not any more */
+    lnv_node_semantics_changed(self->ui, self->node, 0u, LNV_SEM_CHANGE_STRUCTURE);                /* other data, other parts */
 }
 ```
 
-- 不用通知：焦点，节点自己的状态，内置的属性，滚动，带 `LNV_PROP_AFFECTS_SEMANTICS` 的自己的属性。没有读屏软件时，通知几乎不花时间。
+- 不用通知：焦点，节点自己的状态，内置的属性，滚动，行数变了，带 `LNV_PROP_AFFECTS_SEMANTICS` 的自己的属性。没有读屏软件时，通知几乎不花时间。
 - 只在这时要说的话（“已复制 3 行”）用 `lnv_ui_semantic_announce`。
 - 只是装饰的内部节点，把属性 `accessibleHidden` 设成 `LNV_PROP_ACCESSIBLE_HIDDEN_SELF`（里面的还在）或 `_SUBTREE`（全部不要）。
 - 检查：`host_print_semantics` 打印读屏软件会看到的树；有没有通知，用 `lnv_ui_set_semantic_observer` 登记一个函数来数。真的读屏软件目前只在 Windows 上接通（UI Automation）。
@@ -731,7 +945,7 @@ static void spoken_changed(const LnvWidgetSelf *self, uint32_t row_id)
 |---|---|
 | 属性和事件；主题给基类写的规则；没填的回调 | `semantic_role`、`focusable`、`content` |
 
-基类有自己的状态时（多数内置控件有），写 `flags = LNV_WIDGET_CLASS_EXTENDS_BASE`：两个类各有自己的状态，`init` 和 `property_changed` 基类先，`event` 和 `fini` 派生类先，`event` 返回 `false` 才轮到基类。可以这样用的内置控件：`Button`、`ListView`、`ScrollArea`、`ScrollView`、`Slider`、`TabView`、`TableView`、`Text`、`TreeView`，以及没有状态的（`Panel`、`Row`……）。不写而写错时，登记失败，错误文字说缺什么。`ScrollArea` 不用写这个标志；只加属性、没有回调的类也不用。
+基类有自己的状态时（多数内置控件有），写 `flags = LNV_WIDGET_CLASS_EXTENDS_BASE`：两个类各有自己的状态，`init` 和 `property_changed` 基类先，`event` 和 `fini` 派生类先，`event` 返回 `false` 才轮到基类。可以这样用的内置控件：`Button`、`ListView`、`ScrollArea`、`ScrollView`、`Slider`、`TabView`、`TableView`、`Text`、`TreeView`，以及没有状态的（`Panel`、`Row`……）。不写而写错时，登记失败，错误文字说缺什么。`ScrollArea` 不用写这个标志，它的样子、滚动、读屏的行都自动得到；只加属性、没有回调的类也不用。
 
 ```c
 static bool hold_event(const LnvWidgetSelf *self, LnvUiEvent *e)
@@ -851,16 +1065,272 @@ static void rows_test(Host *h, LnvNode view)
 }
 ```
 
-- 要按键而不点它：`lnv_node_focus(ui, node, LNV_FOCUS_PROGRAM)`。宿主没有的输入，用 `lnv_ui_push_event` 自己送。
-- `host_close` 会查泄漏：还有对象没放掉就报错退出。
+- 要按键而不点它：`lnv_node_focus(ui, node, LNV_FOCUS_PROGRAM)`。
+- 右键是 `host_right_click`，别的键盘布局是 `host_key_at`（给出 `scancode`），切换到别的窗口再回来是 `host_window_focus`。还没有的输入，用 `lnv_ui_push_event` 自己送。
+- `host_close` 会查泄漏：还有 Lunivect 的对象、还有内存没放掉就报错退出。内存只查从 `lnv_context_allocator(lnv_ui_context(ui))` 拿的，所以控件自己要内存时用 `lnv_alloc` 和它，不用 `malloc`。
 - 图里的字随系统的字体变，所以和同一次运行里拍的图比较，不要和另一台机器上存的文件比较。
 - 把图存下来**看一看**，再写检查。大小正确、位置错开一格的控件，只查数值是发现不了的。
 
-## 7.15 检查清单
+## 7.15 终端和节点图
+
+**终端**。内容是等高的行（7.9），行高用格子的高度，`flags` 写 `LNV_SCROLL_STICK_BOTTOM`；字用格子画（7.6），一行里每段颜色一次。光标闪烁在 7.3，选择和复制在 7.8～7.10。
+
+丢掉最旧的行时，把丢掉的总行数记着：`c.y = (double)丢掉的 * (double)cell.height;`，`c.row_count` 是还在的。往上翻着看的人，画面不动；行号从还在的第一行算起。
+
+按键要变成字节发给里面的程序。**会写出字的键，`KEY_DOWN` 和 `TEXT_INPUT` 都会来**，只在一处处理，否则字母发两次。Ctrl+C 要发给程序，不是复制；macOS 上 Command+C 是复制，Ctrl+C 发给程序：
+
+```c
+typedef struct TermState {
+    void (*send)(void *user, const char *bytes, size_t len); /* to the program in the terminal */
+    void *user;
+} TermState;
+
+static bool term_send(const TermState *s, const char *bytes)
+{
+    s->send(s->user, bytes, strlen(bytes));
+    return true;
+}
+
+static bool term_key(const LnvWidgetSelf *self, const LnvKeyEventData *key)
+{
+    const TermState *s = (const TermState *)self->state;
+    const bool ctrl = (key->mods & LNV_MOD_CTRL) != 0u; /* of the keyboard as it is: here Ctrl and Command are not the same */
+    const bool primary = (lnv_key_mods_normalize(key->mods) & LNV_MOD_PRIMARY) != 0u;
+    char control[2] = {0, 0};
+    if (key->key == (LnvKey)'c' && primary && (!ctrl || (key->mods & LNV_MOD_SHIFT) != 0u)) {
+        return lnv_ui_set_clipboard_text(self->ui, "what is selected") == LNV_OK; /* Command+C, the Edit menu, Ctrl+Shift+C */
+    }
+    if (ctrl && (key->mods & LNV_MOD_ALT) == 0u && key->key >= (LnvKey)'a' && key->key <= (LnvKey)'z') { /* Ctrl+Alt is AltGr */
+        control[0] = (char)(key->key - (LnvKey)'a' + 1u); /* Ctrl+C is 3 */
+        return term_send(s, control);
+    }
+    switch (key->key) {
+    case LNV_KEY_RETURN: return term_send(s, "\r");
+    case LNV_KEY_BACKSPACE: return term_send(s, "\x7F");
+    case LNV_KEY_ESCAPE: return term_send(s, "\x1B");
+    case LNV_KEY_TAB: return term_send(s, "\t"); /* Tab does not leave the terminal: say so where the user can read it */
+    case LNV_KEY_UP: return term_send(s, "\x1B[A");
+    case LNV_KEY_DOWN: return term_send(s, "\x1B[B");
+    case LNV_KEY_RIGHT: return term_send(s, "\x1B[C");
+    case LNV_KEY_LEFT: return term_send(s, "\x1B[D");
+    default: return false; /* what a key writes comes as TEXT_INPUT */
+    }
+}
+
+static bool term_event(const LnvWidgetSelf *self, LnvUiEvent *e)
+{
+    switch (e->type) {
+    case LNV_UI_EVENT_FOCUS_GAINED:
+        lnv_widget_set_text_input(self, true, lnv_rect(0.0f, 0.0f, 1.0f, 17.0f)); /* where the caret is; again when it moves */
+        return false;
+    case LNV_UI_EVENT_TEXT_INPUT: return term_send((const TermState *)self->state, e->input->u.text.text);
+    case LNV_UI_EVENT_KEY_DOWN: return term_key(self, &e->input->u.key);
+    default: return false;
+    }
+}
+```
+
+**输出很快时**，读输出的线程一秒能给几千次。攒在一起，一帧取一次：
+
+```c
+typedef struct TermFeed { /* between the thread that reads and the UI. Stop the thread before the UI is destroyed */
+    LnvMutex lock;        /* for `bytes` and `asked` */
+    LnvStrBuf bytes;
+    bool asked;           /* term_take is waiting to run */
+    LnvUi *ui;
+    LnvNode node;
+} TermFeed;
+
+static void term_take(LnvUi *ui, void *user) /* on the thread of the UI, at the beginning of the next frame */
+{
+    TermFeed *f = (TermFeed *)user;
+    LnvStrBuf got;
+    lnv_mutex_lock(&f->lock);
+    got = f->bytes; /* all of it, and the thread can go on at once */
+    lnv_strbuf_init(&f->bytes, lnv_context_allocator(lnv_ui_context(ui)));
+    f->asked = false;
+    lnv_mutex_unlock(&f->lock);
+    /* change the lines of the terminal with got.data and got.len here */
+    lnv_strbuf_destroy(&got);
+    lnv_node_invalidate_layout(ui, f->node); /* once, however much has come */
+}
+
+static LnvResult term_give(TermFeed *f, const char *bytes, size_t len) /* on the thread that reads */
+{
+    LnvResult r;
+    bool ask;
+    lnv_mutex_lock(&f->lock);
+    r = lnv_strbuf_append(&f->bytes, lnv_str_make(bytes, len));
+    ask = r == LNV_OK && !f->asked;
+    if (ask) f->asked = true;
+    lnv_mutex_unlock(&f->lock);
+    if (!ask) return r;
+    r = lnv_ui_post(f->ui, term_take, f); /* also asks for a frame */
+    if (r != LNV_OK) {
+        lnv_mutex_lock(&f->lock);
+        f->asked = false;
+        lnv_mutex_unlock(&f->lock);
+    }
+    return r;
+}
+```
+
+程序不停地输出时，给 `bytes` 定一个上限（例如 1 MB），满了就让读的线程等，不然内存一直涨。
+
+**节点图**。坐标可以是负数，两个方向都滚、都缩放，就是 7.9 的 `ZoomState`。画的时候把整个图放进一个变换里，节点和文字都按 1 倍的坐标画。文字只排一次：字形按最后的大小重新生成，放大、缩小以后都清楚，不用每一级重新排版。
+
+```c
+typedef struct GraphNode {
+    LnvRect box;         /* at scale 1 */
+    LnvTextLayout *name; /* made once, at scale 1 */
+    const char *spoken;  /* "Blur, from Image, to Output": the links of a node belong to what is read out */
+} GraphNode;
+
+typedef struct GraphState {
+    ZoomState zoom;         /* first: the functions of 7.9 take it from here */
+    const GraphNode *nodes; /* the last one lies on top */
+    uint32_t count;
+} GraphState;
+
+static bool graph_view(const LnvWidgetSelf *self, LnvScrollState *out_scroll, LnvRect *out_seen) /* what is in view, at scale 1 */
+{
+    const double scale = ((const GraphState *)self->state)->zoom.scale;
+    *out_scroll = lnv_scroll_state_init();
+    if (lnv_scroll_area_state(self->ui, self->node, out_scroll) != LNV_OK || scale <= 0.0) return false;
+    *out_seen = lnv_rect((float)(out_scroll->x / scale), (float)(out_scroll->y / scale), (float)((double)out_scroll->view.w / scale),
+                         (float)((double)out_scroll->view.h / scale));
+    return true;
+}
+
+static bool graph_in_view(const GraphNode *n, LnvRect seen)
+{
+    return n->box.x < seen.x + seen.w && seen.x < n->box.x + n->box.w && n->box.y < seen.y + seen.h && seen.y < n->box.y + n->box.h;
+}
+
+static void graph_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const GraphState *s = (const GraphState *)self->state;
+    const float scale = (float)s->zoom.scale;
+    const LnvPaint fill = lnv_paint_solid(lnv_color8(200u, 215u, 240u, 255u));
+    LnvScrollState scroll;
+    LnvRect seen;
+    LnvMat3 to_view;
+    uint32_t i;
+    LNV_UNUSED(bounds);
+    if (!graph_view(self, &scroll, &seen)) return;
+    to_view = lnv_mat3_mul(lnv_mat3_translate((float)((double)scroll.view.x - scroll.x), (float)((double)scroll.view.y - scroll.y)),
+                           lnv_mat3_scale(scale, scale));
+    lnv_canvas_push_clip_rect(canvas, scroll.view);
+    lnv_canvas_push_transform(canvas, &to_view);
+    for (i = 0u; i < s->count; ++i) {
+        const GraphNode *n = &s->nodes[i];
+        if (!graph_in_view(n, seen)) continue;
+        lnv_canvas_fill_rounded_rect(canvas, n->box, lnv_corner_radii(6.0f), &fill);
+        if (n->name != NULL && scale >= 0.4f) { /* smaller than that nobody can read it */
+            lnv_canvas_draw_text_layout(canvas, n->name, lnv_vec2(n->box.x + 8.0f, n->box.y + 6.0f));
+        }
+    }
+    lnv_canvas_pop(canvas);
+    lnv_canvas_pop(canvas);
+}
+
+static uint32_t graph_node_at(const LnvWidgetSelf *self, LnvVec2 at) /* UINT32_MAX: none */
+{
+    const GraphState *s = (const GraphState *)self->state;
+    LnvScrollState scroll;
+    LnvRect seen;
+    LnvVec2 p;
+    uint32_t i;
+    if (!graph_view(self, &scroll, &seen)) return UINT32_MAX;
+    p = lnv_vec2(seen.x + (at.x - scroll.view.x) / (float)s->zoom.scale, seen.y + (at.y - scroll.view.y) / (float)s->zoom.scale);
+    for (i = s->count; i > 0u; --i) {
+        if (lnv_rect_contains(s->nodes[i - 1u].box, p)) return i - 1u;
+    }
+    return UINT32_MAX;
+}
+
+/* How far `p` is from a link, which is a cubic Bezier curve: from 24 straight pieces of it. */
+static float curve_distance(const LnvVec2 c[4], LnvVec2 p)
+{
+    LnvVec2 from = c[0];
+    float best = INFINITY;
+    int i;
+    for (i = 1; i <= 24; ++i) {
+        const float t = (float)i / 24.0f, u = 1.0f - t;
+        const float k0 = u * u * u, k1 = 3.0f * u * u * t, k2 = 3.0f * u * t * t, k3 = t * t * t;
+        const LnvVec2 to = lnv_vec2(k0 * c[0].x + k1 * c[1].x + k2 * c[2].x + k3 * c[3].x,
+                                    k0 * c[0].y + k1 * c[1].y + k2 * c[2].y + k3 * c[3].y);
+        const LnvVec2 along = lnv_vec2_sub(to, from), away = lnv_vec2_sub(p, from);
+        const float length2 = lnv_vec2_dot(along, along);
+        const float part = length2 > 0.0f ? lnv_clampf(lnv_vec2_dot(away, along) / length2, 0.0f, 1.0f) : 0.0f;
+        const LnvVec2 miss = lnv_vec2_sub(away, lnv_vec2_scale(along, part));
+        best = fminf(best, sqrtf(lnv_vec2_dot(miss, miss)));
+        from = to;
+    }
+    return best;
+}
+```
+
+- **找看得见的、点中的**：从头到尾查一遍就行，一万个约 10 微秒（和 7.6 同一台机器）。几十万个才值得用 `lunivect/game2d.h` 的 `LnvG2dSpatialGrid`（模块 `Lunivect::Game2D`，还在试验阶段）。
+- 点连线的容差按屏幕算：`curve_distance(…) * scale < 6.0f`。先用四个控制点的外框筛掉离得远的。
+- 每换一次比例，看得见的字形都要按新的大小重新生成。五十来个节点、每个一行字，一直不停地缩放时每帧约 0.4 毫秒，停着时 0.1 毫秒（同一台机器，独立显卡）。
+- 一开始停在内容的 (0, 0)，不是最左上角；要停在别处，第一次 `set_content` 时用 `at_x`、`at_y` 说。
+- **读屏**：控件的角色写 `LNV_ROLE_GRAPH`，看得见的每个节点是自己加的一部分，角色 `LNV_ROLE_LIST_ITEM`，**连到哪里写进名字里**：没有“连线”这种角色，读屏软件的用户靠名字知道图的样子。
+
+```c
+static uint32_t graph_parts(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
+{
+    const GraphState *s = (const GraphState *)self->state;
+    LnvScrollState scroll;
+    LnvRect seen;
+    uint32_t i, count = 0u;
+    if (!graph_view(self, &scroll, &seen)) return 0u;
+    for (i = 0u; i < s->count; ++i) {
+        if (!graph_in_view(&s->nodes[i], seen)) continue;
+        if (count < max) out_ids[count] = i + 1u; /* never 0: that is the widget */
+        ++count;
+    }
+    return count;
+}
+
+static LnvResult graph_part_info(const LnvWidgetSelf *self, uint32_t id, LnvSemanticInfo *info)
+{
+    const GraphState *s = (const GraphState *)self->state;
+    const LnvRect box = lnv_node_window_bounds(self->ui, self->node);
+    const float scale = (float)s->zoom.scale;
+    const GraphNode *n;
+    LnvScrollState scroll;
+    LnvRect seen;
+    if (id == 0u) return LNV_OK;
+    if (id > s->count || !graph_view(self, &scroll, &seen) || !graph_in_view(&s->nodes[id - 1u], seen)) return LNV_ERR_NOT_FOUND;
+    n = &s->nodes[id - 1u];
+    info->base.role = LNV_ROLE_LIST_ITEM;
+    info->base.name = n->spoken;
+    info->base.actions = LNV_SEM_ACTION_SELECT; /* semantic_action gets it with this id */
+    info->bounds_dip = lnv_rect(box.x + scroll.view.x + (n->box.x - seen.x) * scale, box.y + scroll.view.y + (n->box.y - seen.y) * scale,
+                                n->box.w * scale, n->box.h * scale);
+    return LNV_OK;
+}
+
+static uint32_t graph_part_at(const LnvWidgetSelf *self, LnvVec2 local_point)
+{
+    const uint32_t i = graph_node_at(self, local_point);
+    return i == UINT32_MAX ? 0u : i + 1u;
+}
+```
+
+- **撤销**：`lunivect/core/undo.h` 的 `LnvUndoStack`，每个改动登记“做”和“撤销”两个函数，一串拖动能合成一步。
+
+**没有现成的接口，要自己写的**：点到曲线的距离（上面那段）、框选、对齐和吸附、自动排布、连线绕开节点、终端的控制序列解析、画线字符拼严、折行的长文字编辑。
+
+## 7.16 检查清单
 
 - [ ] 浅色、深色、高对比度三套主题各存一张图，字都看得清
 - [ ] 100%、150%、200% 各一张，细线不发虚，格子不参差
-- [ ] 字号改大、换字体以后，行高、滚动范围、点击位置都跟着变
+- [ ] 字号改大、换字体以后，行高、滚动范围、点击位置都跟着变；**在几百万行的中间改，最上面还是原来那一行**
+- [ ] 每行的项数变了以后，看着的内容还在
+- [ ] 禁用以后看得出来
+- [ ] 右键：点在选中的东西上保持选择，点在别处先选中
 - [ ] 只用键盘能做完所有的事；Tab 能进来，也能出去
 - [ ] Shift、Ctrl（Command）加方向键；到头以后不再动，也不再发事件
 - [ ] 拖到控件外面接着选；在外面松手；拖的时候按 Esc 或切换窗口

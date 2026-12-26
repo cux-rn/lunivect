@@ -1498,7 +1498,7 @@ for (i = 0u; i < st.rows_in_view; ++i) {
 LnvResult (*semantic_row)(const LnvWidgetSelf *self, uint64_t row, LnvSemanticInfo *io_info);
 /* Do one of the actions that `semantic_row` has said. */
 LnvResult (*semantic_row_action)(const LnvWidgetSelf *self, uint64_t row, uint32_t action, const LnvValue *arg);
-/* The row that a screen reader is at when the widget has the focus: that of the caret. LNV_SCROLL_NO_ROW: none. */
+/* The row that a screen reader is at when the widget has the focus: that of the caret. UINT64_MAX: none. */
 uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 ```
 
@@ -1602,7 +1602,17 @@ LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
 9. 相邻的同一种字体的字合成一次 `lnv_canvas_draw_glyph_run`。一段一种颜色，一行几种颜色就调几次。
 10. 不做：背景色、下划线、光标（控件用 `lnv_canvas_fill_rect` 画，数从 `LnvGlyphCell` 来）；画线字符 U+2500～U+257F 拼得严丝合缝（字形是什么样就画什么样，格子比字高时会有缝）；缩小太宽的字。
 
-速度要量：200 列 × 60 行，每格一种颜色。
+**速度**。200 列 × 60 行，全部写满（12 000 个字），每一帧都重画，只算 CPU 上 `lnv_ui_update` 加 `lnv_ui_draw` 的时间，**不含显卡画的时间**，取 300 帧里最短的一帧。2026-12-27 在 Windows 11、Core i7-14650HX（笔记本）、D3D11、Release 上用一个临时程序量的，不是基准工具的结果：
+
+| | 独立显卡 | 软件设备（测试宿主） |
+|---|---|---|
+| 平常的终端：一行五段颜色 | 0.99 毫秒 | 2.2 毫秒 |
+| 每一格一种颜色 | 1.17 毫秒 | 2.5 毫秒 |
+| 一行一种颜色 | 0.95 毫秒 | 2.1 毫秒 |
+| `TextArea` 写同样多的字 | 0.85 毫秒 | 2.1 毫秒 |
+| 什么也不画的窗口 | 0.01 毫秒 | 0.05 毫秒 |
+
+时间几乎都花在每个字形的矩形上，换颜色只加一两成；粗体、斜体、汉字差不多。
 
 ### 17.7 小的
 
@@ -1610,6 +1620,10 @@ LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
 2. 内置控件再登记一次仍返回 `LNV_ERR_ALREADY_EXISTS`，但不写日志，也不改 `lnv_context_last_error`：自定义控件登记自己的基类时，它本来就可能已经在了。
 3. `LNV_WIDGET_TIMER_ID_MAX` 以内的定时器编号全归写控件的人，库里的类一个也不用。写进头文件。
 4. 头文件写明：滚动条上的按下，`ScrollArea` 先拿走，类的 `event` 收不到。
+5. 测试宿主加右键、按键的位置（`scancode`）、窗口失去和得到焦点；`host_close` 除了对象，还用 `LnvTrackingAllocator` 数没放掉的内存。
+6. `examples/custom-widget/` 带自己的 `CMakeLists.txt`，和指南 7.2 的片段一致。`check_install_smoke.py` 解开打好的包，只用包里的东西编译它、跑它的测试。
+7. **SDK 里的文档不指向包里没有的东西**：`package_sdk.py` 查每一个相对链接。指向的东西在包里，按包里的位置改写（`SKILL.md` 在 `docs/`）；是只有仓库才有的（RFC、ADR、状态、已知问题、源码、工具），改成指向仓库网页的链接；都不是，打包失败，列出全部断的。`schemas/`、`specs/`、指南引用的 `apps/` 因此也进包。
+8. `SKILL.md` 第 6 节分成“用 Lunivect”和“开发 Lunivect”。
 
 ### 17.8 不做
 
