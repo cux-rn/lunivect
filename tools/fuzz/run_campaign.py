@@ -38,6 +38,8 @@ TARGETS = [
     "image_png",
     "image_jpeg",
     "clipboard_bmp",
+    "clip_html",
+    "drop_hdrop",
     "locale_tag",
     "single_instance_ipc",
     "fs_watch_queue",

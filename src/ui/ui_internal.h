@@ -1242,6 +1242,7 @@ void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged);
 void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host);
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);

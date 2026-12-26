@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A program does not contain the code of what it does not use: drag and drop (RFC-0040 §12, T5-REF-01), the controls that
-choose dates (RFC-0041 §11, T5-PAR-07) and the base of widgets that an application writes (RFC-0043 §13, T5-UI-11).
+"""A program does not contain the code of what it does not use: drag and drop, the lazy clipboard (RFC-0040 §12, T5-REF-01), the
+controls that choose dates (RFC-0041 §11, T5-PAR-07) and the base of widgets that an application writes (RFC-0043 §13, T5-UI-11).
 
 Reads the link maps of MSVC and lld-link (/MAP), GNU ld and lld (-Wl,-Map) and Apple's linkers (-Wl,-map) and looks for
 names. Those of ui_drag.c, ui_drop.c and ui_drag_draw.c all begin with lnv_uidrag_; the reader of file lists belongs to them.
@@ -21,6 +21,12 @@ PARTS = {
     "choosing fonts": r"lnv_wfont_\w+|lnv_font_family_list_\w+",
     "scrolling in widgets of an application": r"lnv_uiarea_\w+|lnv_scroll_area_\w+|lnv_uiscroll_(?:follow|halt)_",
 }
+# Parts of Platform (RFC-0040 §6 and §7): the program with --expect-present has only a UI, and need not have them.
+NOT_IN_UI = {
+    "the lazy clipboard": r"lnv_platform_clipboard_(?:set_offer|flush|read_async|cancel_read)|lnv_clip_(?:offer|reads?)_\w+|lnv_win32_clip_offer_\w+",
+    "receiving the drags of other programs": r"lnv_platform_set_drop_handler|lnv_w32i_\w+",
+    "HTML and files for other programs": r"lnv_clip_(?:html|files)_\w+",
+}
 # What the check of a date in a layout needs (lnvl_sema_values.c).
 IN_LAYOUTS = {"lnv_date_time_parse", "lnv_date_is_valid", "lnv_date_days_in_month"}
 UI = re.compile(r"(?<![A-Za-z0-9_])_?lnv_ui_create(?![A-Za-z0-9_])")
@@ -40,7 +46,7 @@ def check(text, expect_present, reads_layouts=False):
     if not UI.search(part):
         return ["lnv_ui_create is not in the map: this is not the map of a program with a UI"]
     errors = []
-    for what, pattern in PARTS.items():
+    for what, pattern in (PARTS if expect_present else {**PARTS, **NOT_IN_UI}).items():
         names = sorted(set(re.findall(rf"(?<![A-Za-z0-9_])_?({pattern})", part)))
         if reads_layouts:
             names = [n for n in names if n not in IN_LAYOUTS]
