@@ -116,19 +116,21 @@ const char *sema_suggest_prop_(const LnvlSchemaTable *sc, int32_t widx, const ch
         for (i = 0u; i < w->own_prop_count; i++) {
             const LnvlSchemaProp *p = &sc->props[w->own_prop_start + i];
             uint32_t d;
-            if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u) continue;
+            if ((p->flags & (LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_C_ONLY)) != 0u) continue;
             d = sema_edit_distance_(name, len, p->name, strlen(p->name));
             if (d < best_d) { best_d = d; best = p->name; }
         }
         cur = w->base_idx;
     }
-    /* Also check attached properties when key contains '.' */
-    if (memchr(name, '.', len) != NULL) {
+    {
+        /* Those that every widget can have; attached ones when the key contains '.' */
+        const bool dotted = memchr(name, '.', len) != NULL;
         uint32_t i;
         for (i = 0u; i < sc->prop_count; i++) {
             const LnvlSchemaProp *p = &sc->props[i];
             uint32_t d;
-            if ((p->flags & LNVL_PROP_FLAG_ATTACHED) == 0u) continue;
+            if ((p->flags & LNVL_PROP_FLAG_C_ONLY) != 0u) continue;
+            if ((p->flags & LNVL_PROP_FLAG_ATTACHED) != 0u ? !dotted : !lnvl_schema_prop_is_for_all(sc, p)) continue;
             d = sema_edit_distance_(name, len, p->name, strlen(p->name));
             if (d < best_d) { best_d = d; best = p->name; }
         }
@@ -146,6 +148,27 @@ const char *sema_suggest_enum_(const LnvlSchemaProp *p, const char *name, size_t
         if (d < best_d) { best_d = d; best = p->enum_names[i]; }
     }
     return best;
+}
+
+void sema_unknown_widget_(SemaCtx_ *S, LnvlRange span, const char *msg, const char *suggestion)
+{
+    char hint[256]; /* LnvlSemaDiag.hint has room for the longer of the two with a name of 40 */
+    const bool has_app = lnvl_schema_first_app_widget(S->schema) < S->schema->widget_count;
+    snprintf(hint, sizeof(hint), "%s%.64s%sif it is a widget of the application, %s", suggestion != NULL ? "did you mean '" : "",
+             suggestion != NULL ? suggestion : "", suggestion != NULL ? "'? " : "",
+             has_app ? "register it before lnv_layout_schema_create, or export the file for --widgets again"
+                     : "pass LnvLayoutLoadDesc.schema, or --widgets to layoutc");
+    sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, span, msg, hint);
+}
+
+bool sema_refuse_c_only_(SemaCtx_ *S, const LnvlSchemaProp *p, LnvlRange span)
+{
+    char msg[224];
+    if ((p->flags & LNVL_PROP_FLAG_C_ONLY) == 0u) return false;
+    snprintf(msg, sizeof(msg), "property '%.80s' of '%.80s' can only be set in C", p->name,
+             S->schema->widgets[p->owner_widget_idx].name);
+    sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+    return true;
 }
 
 /* ==== Primitive Literal Parsers ============================================================== */
@@ -1590,9 +1613,10 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
             sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "expected integer Int32 literal", NULL);
             return false;
         }
+        /* The UI has floats for the limits and for the number that it compares with them: 16777217 is within 16777216. */
         if (iv < INT32_MIN || iv > INT32_MAX
-            || (prop_meta != NULL && prop_meta->has_min && (double)iv < prop_meta->min_val)
-            || (prop_meta != NULL && prop_meta->has_max && (double)iv > prop_meta->max_val)) {
+            || (prop_meta != NULL && prop_meta->has_min && (double)iv < prop_meta->min_val && (double)(float)iv < prop_meta->min_val)
+            || (prop_meta != NULL && prop_meta->has_max && (double)iv > prop_meta->max_val && (double)(float)iv > prop_meta->max_val)) {
             sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, span, "Int32 value out of allowed range", NULL);
             return false;
         }
@@ -2159,16 +2183,9 @@ static bool sema_parse_rule_body_(SemaCtx_ *S, LnvlTableView body, int32_t widge
             } else if (widget_idx >= 0) {
                 pidx = sema_find_prop_for_widget_(S->schema, widget_idx, kptr, key_len);
             } else {
-                /* Wildcard rule (e.g. `.primary`): search all non-attached properties in schema. */
-                uint32_t k;
-                for (k = 0u; k < S->schema->prop_count; k++) {
-                    const LnvlSchemaProp *p = &S->schema->props[k];
-                    if ((p->flags & LNVL_PROP_FLAG_ATTACHED) == 0u
-                        && strlen(p->name) == key_len && memcmp(p->name, kptr, key_len) == 0) {
-                        pidx = (int32_t)k;
-                        break;
-                    }
-                }
+                /* Wildcard rule (e.g. `.primary`): any property that is not attached. */
+                const LnvlSchemaProp *p = lnvl_schema_find_prop_any(S->schema, kptr, key_len);
+                if (p != NULL && (p->flags & LNVL_PROP_FLAG_ATTACHED) == 0u) pidx = (int32_t)(p - S->schema->props);
             }
             if (pidx < 0) {
                 const char *sug = sema_suggest_prop_(S->schema, widget_idx >= 0 ? widget_idx : 0, kptr, key_len);
@@ -2181,7 +2198,7 @@ static bool sema_parse_rule_body_(SemaCtx_ *S, LnvlTableView body, int32_t widge
                 } else {
                     sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
                 }
-            } else {
+            } else if (!sema_refuse_c_only_(S, &S->schema->props[pidx], lnvl_field_range(fv))) {
                 const LnvlSchemaProp *pm = &S->schema->props[pidx];
                 bool is_bind = false;
                 uint32_t vidx = 0u;
@@ -2407,7 +2424,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                     if (widx < 0) {
                         char msg[224];
                         snprintf(msg, sizeof(msg), "unknown widget '%.*s' in style selector", (int)wl, wp);
-                        sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(rfv), msg, NULL);
+                        sema_unknown_widget_(S, lnvl_field_range(rfv), msg, sema_suggest_widget_(S, wp, wl));
                         if (sel_alloc != NULL) lnv_free(S->alloc, sel_alloc, sel_l + 1u, 1u);
                         continue;
                     }

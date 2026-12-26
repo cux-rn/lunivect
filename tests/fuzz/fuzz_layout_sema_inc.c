@@ -10,6 +10,8 @@
  *      diagnostic-for-diagnostic (count, error/warning counts, code, severity, byte offset/len,
  *      recomputed start/end line/col, message, hint, and QuickFix metadata);
  *   2. Zero memory leaks (LnvTrackingAllocator live_bytes == 0 after teardown).
+ * With bit 6 of the first byte the table has widgets of an application as well (T5-UI-12), and an edit can take them away and
+ * bring them back: the cache must not keep what it knew with the other table.
  */
 #include "lnvl_sema.h"
 #include "lunivect/core/alloc.h"
@@ -99,6 +101,20 @@ static const char *const k_templates[] = {
     "}\n",
 };
 
+/* The same with widgets of the application, for the odd templates above. */
+static const char *const k_app_templates[] = {
+    "--! lnvl 1\n"
+    "{ Column;\n"
+    "  { HexView; id = \"hex\"; bytesPerRow = 16; radix = \"octal\"; shown = { \"text\" }; onHexEdit = \"e\"; [\"HexView.column\"] = 1; };\n"
+    "  { DeepHex; bytesPerRow = 65; { Text; text = \"a\"; }; { Text; }; };\n"
+    "  { Row; { HexView; ruler = nil; radix = \"hexx\"; }; };\n"
+    "}\n",
+    "--! lnvl 1\n"
+    "{ StyleSheet;\n"
+    "  rules = { [\"HexView.wide\"] = { bytesPerRow = 32; radix = \"hex\"; }; [\"HexVeiw\"] = { radix = \"no\"; }; [\"*\"] = { shown = { \"bytes\" }; }; };\n"
+    "}\n",
+};
+
 static const char *const k_snippets[] = {
     "\n",
     " ",
@@ -129,7 +145,63 @@ static const char *const k_snippets[] = {
     "}",
     "a",
     "0",
+    "{ HexView; bytesPerRow = 0; };\n",
+    "{ DeepHex; { Text; }; };\n",
+    "bytesPerRow = 8; ",
+    "radix = \"octal\"; ",
+    "shown = { \"text\", \"no\" }; ",
+    "[\"HexView.column\"] = 2; ",
+    "onHexEdit = \"e\"; ",
 };
+
+/* What an application would have, made with the functions that also read a file and ask a UI. */
+static bool app_schema_(LnvlAppSchema *s, const LnvAllocator *al)
+{
+    static const char *const radix[] = {"hex", "octal"}, *const shown[] = {"bytes", "text"};
+    LnvlSchemaWidget w;
+    LnvlSchemaProp p;
+    LnvlSchemaEvent e;
+    uint32_t i;
+    bool ok;
+    if (lnvl_app_schema_init(s, al, 2u, 5u, 1u) != LNV_OK) return false;
+    memset(&w, 0, sizeof(w));
+    memset(&p, 0, sizeof(p));
+    memset(&e, 0, sizeof(e));
+    w.name = "HexView";
+    for (i = 0u; i < s->table.widget_count; ++i) {
+        if (strcmp(s->table.widgets[i].name, "Control") == 0) w.base_idx = (int32_t)i;
+    }
+    ok = lnvl_app_schema_add_widget(s, &w) == LNV_OK;
+    p.name = "bytesPerRow";
+    p.value_type = LNVL_VTYPE_INT32;
+    p.has_min = p.has_max = true;
+    p.min_val = 1.0;
+    p.max_val = 64.0;
+    ok = ok && lnvl_app_schema_add_prop(s, &p) == LNV_OK;
+    p.has_min = p.has_max = false;
+    p.name = "HexView.column";
+    p.flags = LNVL_PROP_FLAG_ATTACHED;
+    ok = ok && lnvl_app_schema_add_prop(s, &p) == LNV_OK;
+    p.flags = 0u;
+    p.name = "ruler";
+    p.value_type = LNVL_VTYPE_NODE;
+    ok = ok && lnvl_app_schema_add_prop(s, &p) == LNV_OK;
+    p.name = "radix";
+    p.value_type = LNVL_VTYPE_ENUM;
+    p.enum_names = radix;
+    p.enum_count = 2u;
+    ok = ok && lnvl_app_schema_add_prop(s, &p) == LNV_OK;
+    p.name = "shown";
+    p.value_type = LNVL_VTYPE_FLAGS;
+    p.enum_names = shown;
+    ok = ok && lnvl_app_schema_add_prop(s, &p) == LNV_OK;
+    e.name = "onHexEdit";
+    ok = ok && lnvl_app_schema_add_event(s, &e) == LNV_OK;
+    w.name = "DeepHex";
+    w.content_model = LNVL_CONTENT_SINGLE;
+    w.base_idx = (int32_t)s->table.widget_count - 1;
+    return ok && lnvl_app_schema_add_widget(s, &w) == LNV_OK;
+}
 
 static void assert_diags_identical_(const LnvlSemaDiagList *inc, const LnvlSemaDiagList *full)
 {
@@ -203,6 +275,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     LnvlCst *cst = NULL;
     LnvlSemaDiagCache *cache = NULL;
     LnvlSemaOptions opts;
+    LnvlAppSchema app;
+    bool with_app;
     const char *init_src;
     size_t init_len;
     size_t pos;
@@ -212,12 +286,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     if (lnv_tracking_allocator_init(&trk, NULL) != LNV_OK) return 0;
     al = &trk.iface;
+    with_app = (data[0] & 0x40u) != 0u;
 
     /* Select either one of the curated templates (0..6) or raw fuzz bytes (7). */
     {
         uint8_t sel = (uint8_t)(data[0] & 7u);
         if (sel < (uint8_t)(sizeof(k_templates) / sizeof(k_templates[0]))) {
-            init_src = k_templates[sel];
+            init_src = with_app && (sel & 1u) != 0u ? k_app_templates[(sel >> 1u) & 1u] : k_templates[sel];
             init_len = strlen(init_src);
             pos = 1u;
         } else {
@@ -230,13 +305,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
 
+    if (with_app && !app_schema_(&app, al)) abort();
     if (lnvl_parse(al, init_src, init_len, LNVL_PARSE_DEFAULT, &cst) != LNV_OK || cst == NULL) {
+        if (with_app) lnvl_app_schema_free(&app);
         lnv_tracking_allocator_destroy(&trk);
         return 0;
     }
     cache = lnvl_sema_diag_cache_create(al);
     if (cache == NULL) {
         lnvl_cst_destroy(cst);
+        if (with_app) lnvl_app_schema_free(&app);
         lnv_tracking_allocator_destroy(&trk);
         return 0;
     }
@@ -244,6 +322,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memset(&opts, 0, sizeof(opts));
     opts.source_name = "fuzz_sema_inc.lnvl";
     opts.disable_lint = (data[0] & 0x80u) != 0u;
+    opts.schema = with_app ? &app.table : NULL;
 
     /* Step 0: initial cold analysis equivalence. */
     check_step_equiv_(al, cst, &opts, cache);
@@ -260,7 +339,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
         if ((op & 3u) == 3u) {
             /* Toggle disable_lint without changing text to exercise option sensitivity. */
-            opts.disable_lint = !opts.disable_lint;
+            if (with_app && (op & 4u) != 0u) opts.schema = opts.schema != NULL ? NULL : &app.table;
+            else opts.disable_lint = !opts.disable_lint;
             check_step_equiv_(al, cst, &opts, cache);
             continue;
         }
@@ -305,6 +385,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     lnvl_cst_destroy(cst);
     lnvl_sema_diag_cache_destroy(cache);
+    if (with_app) lnvl_app_schema_free(&app);
     {
         LnvAllocStats st;
         lnv_tracking_allocator_stats(&trk, &st);

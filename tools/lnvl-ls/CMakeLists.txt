@@ -10,7 +10,7 @@ add_library(lnvl_ls_core STATIC
     lnvl_lsp_server.c)
 target_include_directories(lnvl_ls_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
-target_link_libraries(lnvl_ls_core PUBLIC Lunivect::LayoutSyntax)
+target_link_libraries(lnvl_ls_core PUBLIC Lunivect::LayoutSyntax lnvl_widgets_json)
 if(WIN32)
     target_compile_definitions(lnvl_ls_core PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()

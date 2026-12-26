@@ -209,7 +209,8 @@ static bool make_ui_effects_(LnvlSemaDoc *doc)
     return true;
 }
 
-static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept_cst, const char *src_name)
+static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept_cst, const char *src_name,
+                               LnvLayoutSchema *schema)
 {
     const LnvAllocator *alloc = lnv_context_allocator(ctx);
     LnvLayoutDoc *doc;
@@ -233,8 +234,34 @@ static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept
         doc->source_name[n] = '\0';
         doc->source_name_bytes = n + 1u;
     }
+    if (schema != NULL) {
+        lnv_layout_schema_retain(schema);
+        doc->schema = schema;
+        sema->schema = &schema->app.table;
+    }
     lnv_context_object_created(ctx);
     return doc;
+}
+
+/* The fields that an application of any version has; what came later is asked for with LNV_DESC_HAS. */
+static bool load_desc_ok_(const LnvLayoutLoadDesc *desc)
+{
+    return desc->size >= offsetof(LnvLayoutLoadDesc, schema);
+}
+
+static LnvLayoutSchema *load_desc_schema_(const LnvLayoutLoadDesc *desc)
+{
+    return desc != NULL && LNV_DESC_HAS(desc, LnvLayoutLoadDesc, schema) ? desc->schema : NULL;
+}
+
+void lnv_layout_schema_retain(LnvLayoutSchema *schema)
+{
+    if (schema != NULL) (void)lnv_atomic_fetch_add_u32(&schema->refcount, 1u, LNV_ORDER_RELAXED);
+}
+
+void lnv_layout_schema_release(LnvLayoutSchema *schema)
+{
+    if (schema != NULL && lnv_atomic_fetch_sub_u32(&schema->refcount, 1u, LNV_ORDER_ACQ_REL) == 1u) schema->destroy(schema);
 }
 
 void lnv_layout_doc_retain(LnvLayoutDoc *doc)
@@ -258,6 +285,7 @@ void lnv_layout_doc_release(LnvLayoutDoc *doc)
     }
     if (doc->kept_cst != NULL) lnvl_cst_destroy(doc->kept_cst);
     if (doc->sema != NULL) lnvl_sema_doc_destroy(doc->sema);
+    lnv_layout_schema_release(doc->schema);
     lnv_free(alloc, doc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
     lnv_context_object_destroyed(ctx);
 }
@@ -291,7 +319,7 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (desc != NULL) {
-        if (desc->size < sizeof(LnvLayoutLoadDesc)) return LNV_ERR_INVALID_ARGUMENT;
+        if (!load_desc_ok_(desc)) return LNV_ERR_INVALID_ARGUMENT;
         if ((desc->flags & ~(LNV_LAYOUT_LOAD_FAST_NO_TRIVIA | LNV_LAYOUT_LOAD_KEEP_CST)) != 0u) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
@@ -320,7 +348,7 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
 
     memset(&sopts, 0, sizeof(sopts));
     sopts.source_name = src_name;
-    sopts.schema = lnvl_builtin_schema();
+    if (load_desc_schema_(desc) != NULL) sopts.schema = &load_desc_schema_(desc)->app.table;
     if (desc != NULL && desc->fs != NULL) {
         fctx.fs = desc->fs;
         rres.user = &fctx;
@@ -361,11 +389,11 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
     }
 
     if (desc != NULL && (desc->flags & LNV_LAYOUT_LOAD_KEEP_CST) != 0u) {
-        doc = doc_wrap_(ctx, sema, cst, src_name);
+        doc = doc_wrap_(ctx, sema, cst, src_name, load_desc_schema_(desc));
     } else {
         lnvl_cst_destroy(cst);
         cst = NULL;
-        doc = doc_wrap_(ctx, sema, NULL, src_name);
+        doc = doc_wrap_(ctx, sema, NULL, src_name, load_desc_schema_(desc));
     }
     if (doc == NULL) {
         if (cst != NULL) lnvl_cst_destroy(cst);
@@ -394,7 +422,7 @@ LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (desc != NULL) {
-        if (desc->size < sizeof(LnvLayoutLoadDesc)) return LNV_ERR_INVALID_ARGUMENT;
+        if (!load_desc_ok_(desc)) return LNV_ERR_INVALID_ARGUMENT;
         /* desc->fs is intentionally ignored by load_binary (self-contained .lnvlb, RFC-0015 §6.2). */
         if (desc->source_name != NULL && desc->source_name[0] != '\0') src_name = desc->source_name;
     }
@@ -419,7 +447,7 @@ LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
         return r != LNV_OK ? r : LNV_ERR_INVALID_DATA;
     }
 
-    doc = doc_wrap_(ctx, sema, NULL, src_name);
+    doc = doc_wrap_(ctx, sema, NULL, src_name, load_desc_schema_(desc));
     if (doc == NULL) {
         lnvl_sema_doc_destroy(sema);
         return LNV_ERR_OUT_OF_MEMORY;
@@ -446,7 +474,7 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
     if (ctx == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (res_uri == NULL || desc == NULL || desc->size < sizeof(LnvLayoutLoadDesc) ||
+    if (res_uri == NULL || desc == NULL || !load_desc_ok_(desc) ||
         desc->fs == NULL || out_doc == NULL) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "lnv_layout_load_uri: invalid arguments (res_uri, desc, desc->fs, and out_doc must be valid)");
@@ -471,7 +499,8 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
         return lnv_context_fail(ctx, r, "lnv_layout_load_uri: failed to read '%s' (%s)", res_uri, lnv_result_name(r));
     }
 
-    sub_desc = *desc;
+    memset(&sub_desc, 0, sizeof(sub_desc)); /* `desc` may be shorter */
+    memcpy(&sub_desc, desc, desc->size < sizeof(sub_desc) ? desc->size : sizeof(sub_desc));
     if (sub_desc.source_name == NULL || sub_desc.source_name[0] == '\0') {
         sub_desc.source_name = res_uri;
     }
@@ -853,35 +882,34 @@ LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out)
     return LNV_OK;
 }
 
-static bool schema_lookup_enum_for_prop_(const char *prop_name, const char *ename, uint32_t *out_idx)
+/* Which value of the property `ename` is; `type`: Enum or Flags. */
+static bool style_value_name_(const LnvlSemaDoc *doc, const LnvUi *ui, const char *prop_name, LnvValueType type, const char *ename,
+                              uint32_t *out_idx)
 {
-    const LnvlSchemaTable *sch = lnvl_builtin_schema();
-    uint32_t i;
-    if (sch == NULL || prop_name == NULL || ename == NULL) return false;
-    for (i = 0u; i < sch->prop_count; ++i) {
-        if (strcmp(sch->props[i].name, prop_name) == 0) {
-            uint32_t j;
-            for (j = 0u; j < sch->props[i].enum_count; ++j) {
-                if (sch->props[i].enum_names != NULL &&
-                    strcmp(sch->props[i].enum_names[j], ename) == 0) {
-                    *out_idx = j;
-                    return true;
-                }
-            }
-            return false;
+    const LnvlSchemaProp *p;
+    uint32_t j;
+    if (prop_name == NULL || ename == NULL) return false;
+    if (ui != NULL) {
+        LnvPropertyInfo info;
+        LnvPropId id = 0u;
+        return lnv_ui_find_property(ui, prop_name, &id) == LNV_OK && lnv_ui_property_info(ui, id, &info) == LNV_OK && info.type == type &&
+               lookup_enum_name_(&info, ename, out_idx);
+    }
+    p = lnvl_schema_find_prop_any(doc->schema != NULL ? doc->schema : lnvl_builtin_schema(), prop_name, strlen(prop_name));
+    if (p == NULL || p->enum_names == NULL) return false;
+    for (j = 0u; j < p->enum_count; ++j) {
+        if (strcmp(p->enum_names[j], ename) == 0) {
+            *out_idx = j;
+            return true;
         }
     }
     return false;
 }
 
-bool lnv_layout_schema_lookup_enum_(const char *prop_name, const char *ename, uint32_t *out_idx)
-{
-    return schema_lookup_enum_for_prop_(prop_name, ename, out_idx);
-}
-
 LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                              const LnvAllocator *alloc,
                                              const LnvlSemaDoc *doc,
+                                             const LnvUi *ui,
                                              const LnvlSemaStyleBlock *blk,
                                              LnvTheme *base_override,
                                              LnvTheme **out_theme)
@@ -1015,7 +1043,7 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
         tokens[i].name = doc_str_(doc, tk->name_str, NULL);
         if (sv->kind == LNVL_VALP_ENUM) {
             uint32_t eidx = 0u;
-            if (!schema_lookup_enum_for_prop_(tokens[i].name, doc_str_(doc, sv->u.str_idx, NULL), &eidx)) {
+            if (!style_value_name_(doc, ui, tokens[i].name, LNV_VALUE_ENUM, doc_str_(doc, sv->u.str_idx, NULL), &eidx)) {
                 r = LNV_ERR_NOT_FOUND;
                 goto cleanup;
             }
@@ -1027,9 +1055,8 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
             if (sv->u.list.start + sv->u.list.count > doc->u32_count) { r = LNV_ERR_INVALID_DATA; goto cleanup; }
             for (fi = 0u; fi < sv->u.list.count; ++fi) {
                 uint32_t eidx = 0u;
-                if (!schema_lookup_enum_for_prop_(tokens[i].name,
-                                                  doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL),
-                                                  &eidx) || eidx >= 32u) {
+                if (!style_value_name_(doc, ui, tokens[i].name, LNV_VALUE_FLAGS,
+                                       doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL), &eidx) || eidx >= 32u) {
                     r = LNV_ERR_NOT_FOUND;
                     goto cleanup;
                 }
@@ -1076,7 +1103,7 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
             } else if (sv->kind == LNVL_VALP_ENUM) {
                 uint32_t eidx = 0u;
                 const char *ename = doc_str_(doc, sv->u.str_idx, NULL);
-                if (!schema_lookup_enum_for_prop_(pname, ename, &eidx)) {
+                if (!style_value_name_(doc, ui, pname, LNV_VALUE_ENUM, ename, &eidx)) {
                     lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
                                   "unknown enum value '%s' for style property '%s'; skipped (RFC-0015 §4.3)",
                                   ename, pname);
@@ -1092,7 +1119,7 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                 for (fi = 0u; fi < sv->u.list.count; ++fi) {
                     uint32_t eidx = 0u;
                     const char *fname = doc_str_(doc, doc->u32_pool[sv->u.list.start + fi], NULL);
-                    if (!schema_lookup_enum_for_prop_(pname, fname, &eidx) || eidx >= 32u) {
+                    if (!style_value_name_(doc, ui, pname, LNV_VALUE_FLAGS, fname, &eidx) || eidx >= 32u) {
                         lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
                                       "unknown flag value '%s' for style property '%s'; skipped (RFC-0015 §4.3)",
                                       fname, pname);
@@ -1159,6 +1186,38 @@ cleanup:
     return r;
 }
 
+static bool val_has_names_(const LnvlSemaVal *v)
+{
+    return v->kind == LNVL_VALP_ENUM || (v->kind == LNVL_VALP_FLAGS && v->u.list.count > 0u);
+}
+
+/* Not in its tokens: the checker gives none the type Enum or Flags. */
+static bool style_has_value_names_(const LnvlSemaDoc *doc, const LnvlSemaStyleBlock *blk)
+{
+    uint32_t i, k;
+    for (i = 0u; i < blk->rule_count; ++i) {
+        const LnvlSemaStyleRule *rule = &doc->style_rules[blk->rule_start + i];
+        for (k = 0u; k < rule->setter_count; ++k) {
+            if (val_has_names_(&doc->vals[doc->style_setters[rule->setter_start + k].val_idx])) return true;
+        }
+    }
+    return false;
+}
+
+/* The values of Enum and Flags are names in the file. If it was compiled with a table that is not here, "vertical" can be the
+ * second value of one property and the first of another, and nobody would know why. */
+static void doc_tell_no_schema_(LnvLayoutDoc *doc, const LnvlSemaStyleBlock *blk)
+{
+    if (doc->sema->schema != NULL || doc->sema->metadata_hash == lnvl_builtin_schema()->metadata_hash ||
+        !style_has_value_names_(doc->sema, blk) || lnv_atomic_exchange_u32(&doc->told_no_schema, 1u, LNV_ORDER_RELAXED) != 0u) {
+        return;
+    }
+    lnv_log_write(lnv_context_log_sink(doc->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                  "lnv_layout_doc_create_theme: '%s' was compiled with other widgets than those built in here: if a rule sets an Enum or Flags "
+                  "property of a widget of the application, pass LnvLayoutLoadDesc.schema, or it can get another value",
+                  doc->source_name != NULL ? doc->source_name : "<memory>");
+}
+
 LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme)
 {
     if (out_theme != NULL) *out_theme = NULL;
@@ -1167,6 +1226,7 @@ LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override
         return LNV_ERR_PRECONDITION;
     }
     if (doc->sema->style_count == 0u) return LNV_ERR_PRECONDITION;
-    return lnv_layout_build_theme_from_block_(doc->ctx, doc->alloc, doc->sema, &doc->sema->styles[0],
+    doc_tell_no_schema_(doc, &doc->sema->styles[0]);
+    return lnv_layout_build_theme_from_block_(doc->ctx, doc->alloc, doc->sema, NULL, &doc->sema->styles[0],
                                               base_override, out_theme);
 }

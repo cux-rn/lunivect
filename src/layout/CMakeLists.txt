@@ -9,6 +9,8 @@ set(LNV_LAYOUT_SYNTAX_SOURCES
     syntax/lnvl_ast.c
     syntax/lnvl_format.c
     sema/generated/layout_schema_tables.c
+    sema/lnvl_schema_app.c
+    sema/lnvl_schema_json.c
     sema/lnvl_bind.c
     sema/lnvl_sema_values.c
     sema/lnvl_sema.c
@@ -36,6 +38,7 @@ install(TARGETS lunivect_layout_syntax EXPORT LunivectTargets
 if(LNV_ENABLE_LAYOUT AND TARGET Lunivect::UI)
     set(LNV_LAYOUT_RUNTIME_SOURCES
         runtime/layout_doc.c
+        runtime/layout_schema.c
         runtime/layout_vm.c
         runtime/layout_runtime.c)
 
