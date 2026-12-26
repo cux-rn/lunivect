@@ -1623,6 +1623,8 @@ static void test_area_child_into_view(void)
     LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
     ar_area_(&g, g.area, 200.0f, 280.0f, 400.0, 1000.0);
     g.says.top = 20.0f;
+    g.says.left = 30.0f;
+    LNV_CHECK_OK(ar_thickness_(&g, g.node, LNV_PROP_MARGIN, lnv_thickness(10.0f, 5.0f, 0.0f, 0.0f)));
     LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TEXT_FIELD, &child));
     LNV_CHECK_OK(lnv_node_append(g.ui, g.node, child));
     g.says.child = child;
@@ -1635,7 +1637,7 @@ static void test_area_child_into_view(void)
         LNV_CHECK_EQ_INT(ar_state_(&g).pos_y == 370.0, animate == 0);
         ar_frame_(&g, AR_FRAME);
         (void)ar_settle_(&g);
-        LNV_CHECK(ar_state_(&g).pos_x == 150.0 && ar_state_(&g).pos_y == 370.0);
+        LNV_CHECK(ar_state_(&g).pos_x == 180.0 && ar_state_(&g).pos_y == 370.0);
         r = lnv_node_bounds(g.ui, child);
         LNV_CHECK(r.x == 100.0f && r.y == 250.0f);
     }
@@ -1688,8 +1690,8 @@ static void test_area_follows_the_pointer(void)
         AR_AT(AR_MOVE, 100.0f, 180.0f, AR_FRAME);
         LNV_CHECK_EQ_INT(ar_settle_(&g), 0); /* inside nothing happens */
         LNV_CHECK_EQ_U64(g.says.selected, 0u);
-        /* 10 below: it goes on without a further move, in whole pixels, and the class hears of each step. */
-        AR_AT(AR_MOVE, 100.0f, 210.0f, AR_FRAME);
+        /* 13 below, 6.2 in a frame: it goes on without a further move, in whole pixels, and the class hears of each step. */
+        AR_AT(AR_MOVE, 100.0f, 213.0f, AR_FRAME);
         was = ar_state_(&g).pos_y;
         g.events = 0u;
         selected = g.says.selected;
@@ -1699,7 +1701,7 @@ static void test_area_follows_the_pointer(void)
             LNV_CHECK(ar_state_(&g).pos_y == floor(ar_state_(&g).pos_y));
         }
         slow = ar_state_(&g).pos_y - was;
-        LNV_CHECK_NEAR(slow, 300.0, 1.5); /* 60 and 24 for each DIP, in a second */
+        LNV_CHECK_NEAR(slow, 372.0, 1.5); /* 60 and 24 for each DIP, in a second */
         LNV_CHECK(ar_state_(&g).pos_x == 0.0);
         LNV_CHECK_EQ_U64(g.says.selected - selected, g.events);
         LNV_CHECK(g.events >= 59u);
@@ -1907,6 +1909,22 @@ static void test_area_semantics(void)
     v.u.vec2.y = 1000.0f;
     LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, self, LNV_SEM_ACTION_SCROLL, &v));
     LNV_CHECK(ar_state_(&g).pos_y == 800.0);
+    /* Of the way that there is, wherever that begins. */
+    g.says.c.y = -500.0;
+    ar_dirty_(&g);
+    ar_frame_(&g, AR_FRAME);
+    v.u.vec2.y = 25.0f;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, self, LNV_SEM_ACTION_SCROLL, &v));
+    LNV_CHECK(ar_state_(&g).pos_y == -300.0);
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(g.ui, self, &info));
+    LNV_CHECK(info.scroll_v_percent == 25.0f && info.scroll_v_view_percent == 20.0f);
+    g.says.c.y = 0.0;
+    ar_dirty_(&g);
+    ar_frame_(&g, AR_FRAME);
+    v.u.vec2.y = 100.0f;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, self, LNV_SEM_ACTION_SCROLL, &v));
+    LNV_CHECK(ar_state_(&g).pos_y == 800.0);
     v.u.vec2.y = NAN;
     LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(g.ui, self, LNV_SEM_ACTION_SCROLL, &v), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(g.ui, self, LNV_SEM_ACTION_SCROLL, NULL), LNV_ERR_INVALID_ARGUMENT);
@@ -1949,6 +1967,10 @@ static void test_area_semantics(void)
     for (i = 1; i <= 10; ++i) ar_mouse_(&g, AR_MOVE, 196.0f, 10.0f + 5.0f * (float)i, AR_FRAME);
     LNV_CHECK(ar_state_(&g).pos_y > 100.0);
     LNV_CHECK_EQ_U64(told.structure, 0u);
+    ar_mouse_(&g, AR_UP, 196.0f, 60.0f, AR_FRAME);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_EQ_U64(told.structure, 1u);
+    ar_mouse_(&g, AR_DOWN, 196.0f, 60.0f, AR_FRAME); /* held, but not moved */
     ar_mouse_(&g, AR_UP, 196.0f, 60.0f, AR_FRAME);
     ar_frame_(&g, AR_FRAME);
     LNV_CHECK_EQ_U64(told.structure, 1u);
@@ -2383,6 +2405,33 @@ static void test_area_out_of_memory(void)
     ar_close_(&g);
 }
 
+/* What is said out of a layout counts at once; and the widget is arranged and drawn with it. */
+static void test_area_said_out_of_layout(void)
+{
+    static ArRig_ g;
+    LnvScrollContent c;
+    LnvRect view;
+    int64_t deadline = INT64_MAX;
+    uint32_t arranges;
+    LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+    ar_area_(&g, g.area, 200.0f, 200.0f, 100.0, 1000.0);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK(ar_settle_(&g) < 100);
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, &deadline));
+    arranges = g.says.arranges;
+    g.says.c.height = 3000.0;
+    c = g.says.c;
+    c.area = lnv_rect(0.0f, 0.0f, 200.0f, 200.0f);
+    LNV_CHECK_OK(lnv_scroll_area_set_content(g.ui, g.node, &c, &view));
+    LNV_CHECK_NEAR(ar_state_(&g).max_y, 2800.0, 1e-9);
+    LNV_CHECK_EQ_U64(g.says.arranges, arranges);
+    LNV_CHECK(lnv_ui_needs_frame(g.ui, &deadline));
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK(g.says.arranges > arranges);
+    LNV_CHECK_NEAR(ar_state_(&g).max_y, 2800.0, 1e-9);
+    ar_close_(&g);
+}
+
 /* ==== Anything at all ======================================================================== */
 
 #ifndef AR_SEEDS
@@ -2538,6 +2587,7 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.when", test_area_when},
     {"ui.area.arguments", test_area_arguments},
     {"ui.area.out_of_memory", test_area_out_of_memory},
+    {"ui.area.said_out_of_layout", test_area_said_out_of_layout},
     {"ui.area.anything", test_area_anything},
 };
 LNV_TEST_SUITE_COUNT(ui_area);

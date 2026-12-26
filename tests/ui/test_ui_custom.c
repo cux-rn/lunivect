@@ -5,8 +5,10 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "ui_drag_internal.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -934,6 +936,11 @@ static void test_custom_destroyed_in_a_callback(void)
 /* Every allocation fails once, while the classes are registered and while a node is made. */
 static void test_custom_out_of_memory(void)
 {
+    static const char *const letters[] = {"alpha", "beta"};
+    static const LnvEventDesc events[] = {{"onCuOne", LNV_ROUTING_BUBBLE}, {"onCuTwo", LNV_ROUTING_DIRECT}};
+    LnvPropertyDesc props[3];
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    bool did = false;
     static const size_t size[CU_LEVELS] = {8u, 24u, 40u}, align[CU_LEVELS] = {8u, 64u, 8u};
     static const uint32_t with[CU_LEVELS] = {3u, 0u, 0u};
     int64_t step;
@@ -961,6 +968,51 @@ static void test_custom_out_of_memory(void)
         }
         LNV_CHECK(done && step > 1);
     }
+
+    /* Nothing is left of a class that has not been registered, so that it can be registered again. */
+    memset(props, 0, sizeof(props));
+    props[0].name = "cuFresh";
+    props[0].type = LNV_VALUE_STRING;
+    props[1].name = "cuLetter";
+    props[1].type = LNV_VALUE_ENUM;
+    props[1].value_names = letters;
+    props[1].value_name_count = 2u;
+    props[2].name = "cuPlace";
+    props[2].type = LNV_VALUE_INT32;
+    props[2].flags = LNV_PROP_ATTACHED;
+    d.name = "Fresh";
+    d.properties = props;
+    d.property_count = 3u;
+    d.events = events;
+    d.event_count = 2u;
+    for (step = 0; step < 200 && !did; ++step) {
+        CuUi_ f;
+        LnvWidgetClassId id = 0u;
+        size_t was[3];
+        if (!cu_open(&f, LNV_WIDGETS_LAYOUT)) return;
+        was[0] = f.ui->classes.count;
+        was[1] = f.ui->props.count;
+        was[2] = f.ui->events.count;
+        lnv_tracking_allocator_fail_after(&f.ta, step);
+        did = lnv_ui_register_widget(f.ui, &d, &id) == LNV_OK;
+        lnv_tracking_allocator_fail_after(&f.ta, -1);
+        if (!did) {
+            LnvEventDesc other = events[1];
+            LNV_CHECK_EQ_U64(id, 0u);
+            LNV_CHECK_EQ_U64(f.ui->classes.count, was[0]);
+            LNV_CHECK_EQ_U64(f.ui->props.count, was[1]);
+            LNV_CHECK_EQ_U64(f.ui->events.count, was[2]);
+            other.routing = LNV_ROUTING_BUBBLE; /* no conflict with one that is not there */
+            d.events = &other;
+            d.event_count = 1u;
+            LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+            LNV_CHECK_EQ_U64(f.ui->events.count, was[2] + 1u);
+            d.events = events;
+            d.event_count = 2u;
+        }
+        cu_close(&f);
+    }
+    LNV_CHECK(did && step > 5);
 }
 
 static void test_custom_too_many_levels(void)
@@ -1348,6 +1400,213 @@ static void test_custom_own_events(void)
     cu_close(&f);
 }
 
+/* ==== Each callback has the state of the class that it is from =============================== */
+
+typedef struct CuAsk_ {
+    uint32_t magic;           /* its class, which `init` has said */
+} CuAsk_;
+
+static uint32_t g_cu_asked[2];/* LNV_UI_CB_(...) of what has run, of the class below and of the one that goes on from it */
+
+static void cu_asked(const LnvWidgetSelf *self, uint32_t level, uint32_t callback)
+{
+    const CuAsk_ *s = (const CuAsk_ *)self->state;
+    if (s == NULL || s->magic != 0xC0DE0000u + level) {
+        printf("callback %x of class %u has the state %08x\n", (unsigned)callback, (unsigned)level, s != NULL ? (unsigned)s->magic : 0u);
+        LNV_CHECK(false);
+    }
+    g_cu_asked[level] |= callback;
+}
+
+static LnvResult cu_ask_init0(const LnvWidgetSelf *self)
+{
+    ((CuAsk_ *)self->state)->magic = 0xC0DE0000u;
+    return LNV_OK;
+}
+
+static LnvResult cu_ask_init1(const LnvWidgetSelf *self)
+{
+    ((CuAsk_ *)self->state)->magic = 0xC0DE0001u;
+    return LNV_OK;
+}
+
+static LnvMeasureResult cu_ask_size(void)
+{
+    LnvMeasureResult r;
+    r.size = lnv_vec2(100.0f, 100.0f);
+    r.baseline = NAN;
+    return r;
+}
+
+static LnvResult cu_ask_info(uint32_t sub_id, LnvSemanticInfo *io)
+{
+    io->base.role = LNV_ROLE_TEXT_FIELD;
+    io->base.actions |= LNV_SEM_ACTION_CLICK;
+    LNV_UNUSED(sub_id);
+    return LNV_OK;
+}
+
+/* A callback for the class below and for the one above. */
+#define CU_ASK(type, name, params, result)                                                                     \
+    static type cu_ask_##name##0 params { cu_asked(self, 0u, LNV_UI_CB_(name)); return result; }               \
+    static type cu_ask_##name##1 params { cu_asked(self, 1u, LNV_UI_CB_(name)); return result; }
+#define CU_ASK_VOID(name, params, other)                                                                       \
+    static void cu_ask_##name##0 params { LNV_UNUSED(other); cu_asked(self, 0u, LNV_UI_CB_(name)); }           \
+    static void cu_ask_##name##1 params { LNV_UNUSED(other); cu_asked(self, 1u, LNV_UI_CB_(name)); }
+
+CU_ASK_VOID(fini, (const LnvWidgetSelf *self), self)
+CU_ASK(LnvMeasureResult, measure, (const LnvWidgetSelf *self, LnvConstraints c), (LNV_UNUSED(c), cu_ask_size()))
+CU_ASK_VOID(arrange, (const LnvWidgetSelf *self, LnvRect r), r)
+CU_ASK(bool, event, (const LnvWidgetSelf *self, LnvUiEvent *e), (LNV_UNUSED(e), false))
+CU_ASK_VOID(semantics, (const LnvWidgetSelf *self, LnvSemantics *out), out)
+CU_ASK_VOID(property_changed, (const LnvWidgetSelf *self, LnvPropId prop), prop)
+CU_ASK(bool, hit_test, (const LnvWidgetSelf *self, LnvVec2 at), (LNV_UNUSED(at), true))
+CU_ASK(uint32_t, semantic_virtual_children, (const LnvWidgetSelf *self, uint32_t *ids, uint32_t max),
+       (LNV_UNUSED(ids), LNV_UNUSED(max), 0u))
+CU_ASK(LnvResult, semantic_info, (const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io), cu_ask_info(sub_id, io))
+CU_ASK(LnvResult, semantic_action, (const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg),
+       (LNV_UNUSED(sub_id), LNV_UNUSED(action), LNV_UNUSED(arg), LNV_OK))
+CU_ASK(uint32_t, semantic_focused_sub_id, (const LnvWidgetSelf *self), 0u)
+CU_ASK(uint32_t, semantic_hit_test_sub_id, (const LnvWidgetSelf *self, LnvVec2 at), (LNV_UNUSED(at), 0u))
+CU_ASK(LnvResult, semantic_text_unit_range, (const LnvWidgetSelf *self, uint32_t sub_id, uint32_t unit, uint32_t at, uint32_t *start,
+       uint32_t *end), (LNV_UNUSED(sub_id), LNV_UNUSED(unit), *start = *end = at, LNV_OK))
+CU_ASK(LnvResult, semantic_text_rects, (const LnvWidgetSelf *self, uint32_t sub_id, uint32_t start, uint32_t end, LnvRect *rects,
+       uint32_t max, uint32_t *total),
+       (LNV_UNUSED(sub_id), LNV_UNUSED(start), LNV_UNUSED(end), LNV_UNUSED(rects), LNV_UNUSED(max), *total = 0u, LNV_OK))
+CU_ASK(LnvResult, semantic_text_hit_test, (const LnvWidgetSelf *self, uint32_t sub_id, LnvVec2 at, uint32_t *offset),
+       (LNV_UNUSED(sub_id), LNV_UNUSED(at), *offset = 0u, LNV_OK))
+CU_ASK(bool, drag_items, (const LnvWidgetSelf *self, LnvVec2 at, LnvDragItems *out), (LNV_UNUSED(at), LNV_UNUSED(out), false))
+CU_ASK(bool, drop_place, (const LnvWidgetSelf *self, LnvVec2 at, LnvDropPlace *out, LnvRect *mark),
+       (LNV_UNUSED(at), LNV_UNUSED(out), LNV_UNUSED(mark), false))
+CU_ASK(uint32_t, touch_drag, (const LnvWidgetSelf *self, LnvVec2 at), (LNV_UNUSED(at), LNV_TOUCH_DRAG_X))
+
+/* Fill in the callbacks of `level` that are in `which`. */
+static LnvWidgetCallbacks cu_ask_callbacks(uint32_t level, uint32_t which)
+{
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    cb.init = level == 0u ? cu_ask_init0 : cu_ask_init1;
+#define CU_FILL(name) \
+    if ((which & LNV_UI_CB_(name)) != 0u) cb.name = level == 0u ? cu_ask_##name##0 : cu_ask_##name##1
+    CU_FILL(fini);
+    CU_FILL(measure);
+    CU_FILL(arrange);
+    CU_FILL(event);
+    CU_FILL(semantics);
+    CU_FILL(property_changed);
+    CU_FILL(hit_test);
+    CU_FILL(semantic_virtual_children);
+    CU_FILL(semantic_info);
+    CU_FILL(semantic_action);
+    CU_FILL(semantic_focused_sub_id);
+    CU_FILL(semantic_hit_test_sub_id);
+    CU_FILL(semantic_text_unit_range);
+    CU_FILL(semantic_text_rects);
+    CU_FILL(semantic_text_hit_test);
+    CU_FILL(drag_items);
+    CU_FILL(drop_place);
+    CU_FILL(touch_drag);
+#undef CU_FILL
+    return cb;
+}
+
+/* Make everything run that a class can fill in, but `draw`, which needs a canvas (golden.*.ui_scroll_area_*). */
+static void cu_ask_all(CuUi_ *f, LnvNode n)
+{
+    static const char *const types[] = {"text/plain"};
+    const LnvSemanticId id = lnv_semantic_id_node(n);
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    LnvDropInput in = lnv_drop_input_default();
+    LnvDropReply reply;
+    LnvDragItems items;
+    LnvVec rows;
+    LnvEvent ev;
+    LnvRect rect;
+    uint32_t a = 0u, b = 0u;
+    cu_step(f);
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f->ui, lnv_vec2(5.0f, 5.0f)).id, n.id);
+    LNV_CHECK_OK(lnv_node_set_int(f->ui, n, LNV_PROP_Z_INDEX, 1));
+    LNV_CHECK_OK(lnv_node_focus(f->ui, n, LNV_FOCUS_PROGRAM));
+    cu_key(f);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f->ui, id, &info));
+    (void)lnv_ui_semantic_children_ex(f->ui, id, NULL, 0u);
+    (void)lnv_ui_semantic_focused(f->ui);
+    (void)lnv_ui_semantic_hit_test(f->ui, lnv_vec2(5.0f, 5.0f));
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f->ui, id, LNV_SEM_ACTION_CLICK, NULL));
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(f->ui, id, 0u, 0u, &a, &b));
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(f->ui, id, 0u, 0u, &rect, 1u, &a));
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f->ui, id, lnv_vec2(1.0f, 1.0f), &a));
+    lnv_vec_init(&rows, &f->ta.iface, sizeof(LnvListRange), LNV_ALIGNOF(LnvListRange));
+    LNV_CHECK_OK(lnv_uidrag_find_items_(f->ui, n, n, lnv_vec2(5.0f, 5.0f), false, &rows, &items, NULL));
+    lnv_vec_destroy(&rows);
+    in.phase = LNV_DROP_PHASE_OVER;
+    in.position = lnv_vec2(5.0f, 5.0f);
+    in.allowed = LNV_DRAG_ACTION_COPY;
+    in.types = types;
+    in.type_count = 1u;
+    LNV_CHECK_OK(lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    in.phase = LNV_DROP_PHASE_LEAVE;
+    LNV_CHECK_OK(lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = f->t;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.pointer_id = 7u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = ev.u.pointer.y = 5.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+}
+
+/* A class of two that fills in only one callback, whichever that is: that one has the state of its class, all the others have the
+ * one of the class below. */
+static void test_custom_each_callback_has_its_state(void)
+{
+    const uint32_t all = LNV_UI_CB_(fini) | LNV_UI_CB_(measure) | LNV_UI_CB_(arrange) | LNV_UI_CB_(event) | LNV_UI_CB_(semantics) |
+                         LNV_UI_CB_(property_changed) | LNV_UI_CB_(hit_test) | LNV_UI_CB_(semantic_virtual_children) |
+                         LNV_UI_CB_(semantic_info) | LNV_UI_CB_(semantic_action) | LNV_UI_CB_(semantic_focused_sub_id) |
+                         LNV_UI_CB_(semantic_hit_test_sub_id) | LNV_UI_CB_(semantic_text_unit_range) | LNV_UI_CB_(semantic_text_rects) |
+                         LNV_UI_CB_(semantic_text_hit_test) | LNV_UI_CB_(drag_items) | LNV_UI_CB_(drop_place) | LNV_UI_CB_(touch_drag);
+    const uint32_t both = LNV_UI_CB_(fini) | LNV_UI_CB_(event) | LNV_UI_CB_(property_changed); /* the class below hears of these as well */
+    uint32_t bit, count = 0u;
+    for (bit = 1u; bit != 0u && bit <= all; bit <<= 1u) {
+        CuUi_ f;
+        LnvWidgetCallbacks low = cu_ask_callbacks(0u, all), up = cu_ask_callbacks(1u, bit);
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvWidgetClassId id = 0u;
+        LnvNode n = {0u};
+        if ((all & bit) == 0u) continue;
+        count++;
+        if (!cu_open(&f, LNV_WIDGETS_LAYOUT)) return;
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(f.ui, NULL));
+        d.name = "Low";
+        d.callbacks = &low;
+        d.state_size = sizeof(CuAsk_);
+        d.focusable = true;
+        d.semantic_role = LNV_ROLE_TEXT_FIELD;
+        LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &id) == LNV_OK);
+        d.name = "Up";
+        d.base = "Low";
+        d.callbacks = &up;
+        d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+        LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &id) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, id, &n) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, n, LNV_PROP_DROP_TYPES, "*/*"));
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+        g_cu_asked[0] = g_cu_asked[1] = 0u;
+        cu_ask_all(&f, n);
+        cu_step(&f);
+        lnv_node_destroy(f.ui, n);
+        if (g_cu_asked[1] != bit || g_cu_asked[0] != (all & ~(bit & ~both))) {
+            printf("callback %x: the class ran %x, the one below ran %x, and not %x\n", (unsigned)bit, (unsigned)g_cu_asked[1],
+                   (unsigned)g_cu_asked[0], (unsigned)(all & ~(bit & ~both) & ~g_cu_asked[0]));
+            LNV_CHECK(false);
+        }
+        cu_close(&f);
+    }
+    LNV_CHECK_EQ_U64(count, 18u);
+}
+
 LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.zeroed_property", test_custom_zeroed_property},
     {"ui.custom.known_property", test_custom_known_property},
@@ -1367,5 +1626,6 @@ LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.without_the_flag", test_custom_without_the_flag},
     {"ui.custom.state_is_not_that_of_the_base", test_custom_state_is_not_that_of_the_base},
     {"ui.custom.own_events", test_custom_own_events},
+    {"ui.custom.each_callback_has_its_state", test_custom_each_callback_has_its_state},
 };
 LNV_TEST_SUITE_COUNT(ui_custom);

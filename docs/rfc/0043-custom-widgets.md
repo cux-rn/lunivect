@@ -337,16 +337,16 @@ LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const 
 
 ### 4.6 实现要点
 
-1. 状态记录（起点、大小、位置、`area`、`view`、条的显示、没用上的目标、跟随指针）约 200 字节，就是 `ScrollArea` 这个类的状态，按 §5 放在派生类的状态前面。`LnvUiNode_` 不变大，不另外分配。
+1. 状态记录（起点、大小、位置、`area`、`view`、条的显示、没用上的目标、跟随指针）248 字节（x64），就是 `ScrollArea` 这个类的状态，按 §5 放在派生类的状态前面。`LnvUiNode_` 不变大，不另外分配。
 2. 一张 `LnvUiClassHooks_`：`clips_children`、`child_area`、`scroll_range`、`scroll_by`、`scroll_bars`。其余用现成的。
 3. 内部移动量改成 `double[2]`：`scroll_by`、`lnv_uisb_move_`。不是公共接口。七个内置控件跟着改签名，在自己里面照旧转成 `float`。`lnv_uiscroll_add_`、`_hold_` 仍收 `float`：滚轮和手指一次走的量很小。动画滚到远处时目标是 `double`，由控件在 `scroll_range` 里给（`has_goal`）。
 4. `scroll_by` 之后标 `ARRANGE | RENDER`，和 `ListView` 一样，这样子节点的位置跟着更新。只画图的控件多花一次很短的 `arrange`。
-5. 读屏：查询控件自己的信息以后，如果类有 `scroll_range` 而控件没有填滚动百分比，核心填上，并加 `LNV_SEM_ACTION_SCROLL`；动作也由核心做。类有虚拟子节点时，滚动**停下来**以后发一次 `STRUCTURE_CHANGED`，不是每帧一次。
+5. 读屏：查询控件自己的信息以后，如果类是 `ScrollArea` 或接着它，而控件没有填滚动百分比，核心填上，并加 `LNV_SEM_ACTION_SCROLL`；动作也由核心做。类有虚拟子节点时，滚动**停下来**以后发一次 `STRUCTURE_CHANGED`，不是每帧一次。
 6. `lnv_node_scroll_into_view` 和输入法避让把 `ScrollArea` 也算作能滚动的祖先。现在只认 `ScrollView`（`ui_layout.c:2458`、`:2556`）。
-7. 跟随指针复用拖放边缘滚动的写法（离边缘越远越快，每帧一步，走整数像素）。用核心自己的定时器，应用的 `event` 看不到它。
+7. 跟随指针复用拖放边缘滚动的写法（离边缘越远越快，每帧一步，走整数像素）。它是 `ui_scroll.c` 里的一个动作，不用定时器，应用的 `event` 只看到 `SCROLL`。每秒走 60 DIP，每远 1 DIP 再加 24，最多 2400；减少动态效果时也走。
 8. 按下先等：`ui_touch.c:321` 现在按编号认 `TextArea`，改成也认从 `ScrollArea` 派生的类。
 9. `touch_drag` 接到 `lnv_uitouch_part_`（`ui_touch.c:108`）：有这个回调的类先问它，返回 0 时再看内部的 `touch_part`。接着 `Slider`、`TableView` 的类也能用。
-10. `clips_children` 之类的表里只加一个指针，指向只有 `ScrollArea` 有的四个函数（停下来了、滚到子节点、读屏的百分比和动作），别的控件只多 8 字节。
+10. `LnvUiClassHooks_` 末尾加一个指针 `area`，指向只有 `ScrollArea` 有的四个函数：停下来了、滚到子节点、读屏的百分比、读屏的滚动动作。别的控件每张表只多 8 字节。
 
 ### 4.7 不做
 
