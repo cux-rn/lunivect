@@ -3,7 +3,7 @@
 Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.
 
 - **ID**: `LNV_WIDGET_MENU_ITEM` (`29`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `basic` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties

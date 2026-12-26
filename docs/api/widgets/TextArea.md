@@ -3,7 +3,7 @@
 Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition.
 
 - **ID**: `LNV_WIDGET_TEXT_AREA` (`33`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

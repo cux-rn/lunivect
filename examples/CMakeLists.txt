@@ -99,6 +99,35 @@ if(TARGET Lunivect::UI)
     endif()
 endif()
 
+# widget-test-host: tests of widgets without a window. host.h and host.c are meant to be copied into other projects.
+if(TARGET Lunivect::UI AND TARGET Lunivect::Image)
+    add_executable(widget-test-host widget-test-host/host_test.c widget-test-host/host.c widget-test-host/host.h)
+    target_link_libraries(widget-test-host PRIVATE Lunivect::UI Lunivect::Image)
+    if(NOT WIN32)
+        target_link_libraries(widget-test-host PRIVATE m)
+    endif()
+    lnv_apply_defaults(widget-test-host)
+    if(LNV_BUILD_TESTS AND NOT ANDROID)
+        add_test(NAME example.widget_test_host COMMAND widget-test-host)
+        set_tests_properties(example.widget_test_host PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
+# custom-widget: LogView, a widget of an application for ten million lines, used in a layout, with its test.
+if(TARGET Lunivect::Layout)
+    add_executable(custom-widget custom-widget/log_view_test.c custom-widget/log_view.c custom-widget/log_view.h
+        widget-test-host/host.c widget-test-host/host.h)
+    target_link_libraries(custom-widget PRIVATE Lunivect::Layout)
+    if(NOT WIN32)
+        target_link_libraries(custom-widget PRIVATE m)
+    endif()
+    lnv_apply_defaults(custom-widget)
+    if(LNV_BUILD_TESTS AND NOT ANDROID)
+        add_test(NAME example.custom_widget COMMAND custom-widget --res-dir "${CMAKE_CURRENT_SOURCE_DIR}/custom-widget")
+        set_tests_properties(example.custom_widget PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # drag-out-demo: manual outgoing OS drag-and-drop demo (Win32 OLE / macOS Cocoa / Linux X11 & Wayland).
 if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
     add_executable(drag-out-demo drag-out-demo/main.c)

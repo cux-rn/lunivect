@@ -3,7 +3,7 @@
 Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting.
 
 - **ID**: `LNV_WIDGET_TABLE_VIEW` (`38`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

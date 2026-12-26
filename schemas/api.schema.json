@@ -18020,6 +18020,12 @@
           "header": "lunivect/text.h",
           "signature": "LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, const char *lang);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_text_cell_width",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API uint32_t lnv_text_cell_width(const char *text, size_t len);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -19513,9 +19519,21 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_scroll_area_reveal_row",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width, LnvListScrollAlign align, bool animate);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_scroll_area_follow_pointer",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_bar_width",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);",
           "stability": "experimental"
         },
         {
@@ -19534,6 +19552,12 @@
           "name": "lnv_node_text_style",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_widget_make_text",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height, LnvTextLayout **out_layout);",
           "stability": "experimental"
         },
         {
@@ -19570,6 +19594,30 @@
           "name": "lnv_ui_widget_user",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_glyph_grid_update",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_glyph_grid_update(const LnvWidgetSelf *self, LnvGlyphGrid **io_grid);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_glyph_grid_destroy",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API void lnv_glyph_grid_destroy(LnvGlyphGrid *grid);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_glyph_grid_cell",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_glyph_grid_draw",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API uint32_t lnv_glyph_grid_draw(LnvGlyphGrid *grid, LnvCanvas *canvas, LnvVec2 at, const char *utf8, size_t len, LnvColor8 color, uint32_t style);",
           "stability": "experimental"
         },
         {
@@ -21101,6 +21149,16 @@
         },
         {
           "name": "LnvScrollState",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGlyphGrid",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGlyphCell",
           "header": "lunivect/ui_custom.h",
           "stability": "experimental"
         },
@@ -23219,6 +23277,24 @@
           "name": "LNV_SCROLL_WHEEL_SIDEWAYS",
           "header": "lunivect/ui_custom.h",
           "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SCROLL_PART_ID",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x80000000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GLYPH_BOLD",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GLYPH_ITALIC",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x2u",
           "stability": "experimental"
         },
         {

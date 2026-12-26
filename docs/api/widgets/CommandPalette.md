@@ -3,7 +3,7 @@
 Command palette overlay with multi-field fuzzy matching and async query cancellation.
 
 - **ID**: `LNV_WIDGET_COMMAND_PALETTE` (`44`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `advanced` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

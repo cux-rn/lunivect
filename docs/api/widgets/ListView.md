@@ -3,7 +3,7 @@
 Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.
 
 - **ID**: `LNV_WIDGET_LIST_VIEW` (`25`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties

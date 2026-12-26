@@ -121,8 +121,11 @@ lunivect-1.0.0-<os>-<arch>/
   docs/
     api/reference/...             # API 参考
     guides/...                    # 教程与迁移指南 0.x-to-1.0.md
+    api/widgets/...、layout/...   # 控件目录、布局语言（2026-12-27 补，RFC-0043 §12.4）
     SKILL.md
-    llms.txt
+    llms.txt、llms-full.txt
+  schemas/...、specs/...          # 文档引用到的（2026-12-27 补，RFC-0043 §17.7）
+  examples/...、apps/...          # 指南和 SKILL.md 引用到的例子，相对位置和仓库里一样（2026-12-27 补，RFC-0043 §12.4、§17.7）
   LICENSE
   TRADEMARK.md
   THIRD_PARTY_NOTICES.txt         # 完整第三方许可与 Unicode License v3（KI-031）

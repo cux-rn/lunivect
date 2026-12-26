@@ -709,7 +709,7 @@ LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const Lnv
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_animate_to: property %u is not animatable", (unsigned)prop);
     }
     r = lnv_uival_validate_(ui, pe, to);
-    if (r != LNV_OK) return lnv_ui_fail_(ui, r, "lnv_node_animate_to: invalid target value");
+    if (r != LNV_OK) return lnv_uival_refuse_(ui, r, "lnv_node_animate_to: the target", pe, to);
 
     memset(&d, 0, sizeof(d));
     d.size = (uint32_t)sizeof(d);

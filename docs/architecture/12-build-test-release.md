@@ -157,7 +157,7 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 
 | 产物 | 内容 |
 |---|---|
-| SDK（每平台） | 头文件、静态库与动态库、CMake 包配置、工具（`lunivect`、`layoutc`、`shaderc`）、`THIRD_PARTY_NOTICES.txt`、SBOM |
+| SDK（每平台） | 头文件、静态库与动态库、CMake 包配置、工具（`lunivect`、`layoutc`、`shaderc`）、指南和 API 参考、指南引用到的 `examples/`（由 `tools/sdk/package_sdk.py` 收集，引用了却没有就报错）、`THIRD_PARTY_NOTICES.txt`、SBOM |
 | 合并发行版 | 见 Context/嵌入文档 §5.1 |
 | 源码包 | 完整源码 + 第三方源码 |
 | Studio | 安装包/便携包（Windows 签名、macOS 公证在 Phase 8 处理） |

@@ -3,7 +3,7 @@
 Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing.
 
 - **ID**: `LNV_WIDGET_PROPERTY_GRID` (`40`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

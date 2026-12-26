@@ -6,6 +6,8 @@ SPDX-License-Identifier: MIT
 import json
 import os
 import pathlib
+import posixpath
+import re
 import stat
 import sys
 import tarfile
@@ -87,6 +89,94 @@ class PackageSdkTests(unittest.TestCase):
                 sbom = json.loads(zf.read("lunivect-1.0.0-windows-x64/SBOM.spdx.json").decode("utf-8"))
                 pkg_names = {p["name"] for p in sbom.get("packages", [])}
                 self.assertNotIn("dav1d", pkg_names)
+
+    def test_widget_guide_works_without_the_repository(self):
+        """Who has only the SDK has to find what the guide on widgets of one's own points to (RFC-0043 §12.4)."""
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            prefix = make_fake_prefix(pathlib.Path(tmp), windows=True)
+            entries = package_sdk.collect_entries(prefix, ROOT, "1.0.0", "windows-x64", None, include_docs=True)
+            names = {e["rel"] for e in entries}
+            guide = "docs/guides/07-custom-widgets.md"
+            self.assertIn(guide, names)
+            self.assertGreater(self.check_links(entries), 100)
+            for name in ("api", "events", "layout", "properties", "widgets"):
+                self.assertIn(f"schemas/{name}.schema.json", names)
+            for name in ("custom-widget/log_view.c", "custom-widget/view.lnvl", "custom-widget/widgets.json",
+                         "widget-test-host/host.c", "widget-test-host/host.h", "hello-ui/main.c",
+                         "hello-quad/shaders/generated/quad.h"):
+                self.assertIn("examples/" + name, names)
+            self.assertFalse([n for n in names if n.startswith("examples/android")])
+            self.assertFalse([n for n in names if n.startswith("examples/") and n.endswith((".png", ".obj", ".o"))])
+
+    def check_links(self, entries) -> int:
+        """Every relative link of every document leads to something in the SDK. Returns how many there are."""
+        names = {e["rel"] for e in entries}
+        count = 0
+        for e in entries:
+            if not e["rel"].endswith((".md", ".txt")):
+                continue
+            text = re.sub(r"^\s*```.*?^\s*```", "", e["data"].decode("utf-8"), flags=re.M | re.S)
+            for link in re.findall(r"\]\(([^)#:\s]+)(?:#[^)]*)?\)", text):
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(e["rel"]), link))
+                self.assertTrue(target in names or any(n.startswith(target + "/") for n in names), f"{e['rel']}: {link}")
+                count += 1
+        return count
+
+    def test_paths_that_the_guides_name_are_there(self):
+        """`docs/...` and the like in SKILL.md and the guides are read from the root of the SDK."""
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            prefix = make_fake_prefix(pathlib.Path(tmp), windows=True)
+            entries = package_sdk.collect_entries(prefix, ROOT, "1.0.0", "windows-x64", None, include_docs=True)
+            names = {e["rel"] for e in entries}
+            count = 0
+            for e in entries:
+                if not re.fullmatch(r"docs/(SKILL|guides/.*|migration/.*)\.md", e["rel"]):
+                    continue
+                for line in e["data"].decode("utf-8").splitlines():
+                    for path in re.findall(r"`((?:docs|schemas|specs|examples|apps)/[^`\s*<]*)", line):
+                        path = path.rstrip("/")
+                        found = path in names or any(n.startswith(path + "/") for n in names)
+                        self.assertTrue(found or "repository" in line, f"{e['rel']}: {path}")
+                        count += 1
+            self.assertGreater(count, 20)
+
+    def test_links_are_made_for_the_sdk(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "docs" / "rfc").mkdir(parents=True)
+            (repo / "docs" / "rfc" / "0001.md").write_text("x\n", encoding="utf-8")
+            (repo / "LATER.md").write_text("x\n", encoding="utf-8")
+
+            def link(text, rel="docs/guides/01.md", source="docs/guides/01.md"):
+                entries = {rel: {"data": text.encode("utf-8")}, "docs/SKILL.md": {"data": b""}, "examples/one/main.c": {"data": b""}}
+                package_sdk.link_docs(entries, {rel: source, "docs/SKILL.md": "SKILL.md"}, repo)
+                return entries[rel]["data"].decode("utf-8")
+
+            self.assertEqual(link("[a](../../SKILL.md) [b](../../SKILL.md#x)"), "[a](../SKILL.md) [b](../SKILL.md#x)")
+            self.assertEqual(link("[a](../../examples/one/) [b](#here) [c](https://example.org/x)"),
+                             "[a](../../examples/one/) [b](#here) [c](https://example.org/x)")
+            self.assertEqual(link("[a](../rfc/0001.md#2)"), f"[a]({package_sdk.REPOSITORY_URL}/blob/main/docs/rfc/0001.md#2)")
+            self.assertEqual(link("[a](../rfc/)"), f"[a]({package_sdk.REPOSITORY_URL}/tree/main/docs/rfc)")
+            self.assertEqual(link("[a](SKILL.md) [b](examples/one/main.c)", "docs/llms.txt", "llms.txt"),
+                             "[a](SKILL.md) [b](../examples/one/main.c)")
+            self.assertEqual(link("```\nm[a](b)\n```\n"), "```\nm[a](b)\n```\n")
+            for lost in ("../rfc/0002.md", "../../LATER.md", "../../examples/two/", "02.md"):
+                with self.assertRaisesRegex(package_sdk.SdkPackageError, re.escape(lost)):
+                    link(f"[a]({lost})")
+
+    def test_cited_example_has_to_exist(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            repo = pathlib.Path(tmp) / "repo"
+            (repo / "docs" / "guides").mkdir(parents=True)
+            (repo / "examples" / "one").mkdir(parents=True)
+            (repo / "examples" / "one" / "main.c").write_text("int x;\n", encoding="utf-8")
+            (repo / "examples" / "one" / "picture.png").write_bytes(b"left over from a run")
+            guide = repo / "docs" / "guides" / "01.md"
+            guide.write_text("see [one](../../examples/one/) and `examples/one/main.c`\n", encoding="utf-8")
+            self.assertEqual([rel for rel, _ in package_sdk.cited_example_files(repo)], ["examples/one/main.c"])
+            guide.write_text("see [two](../../examples/two/)\n", encoding="utf-8")
+            with self.assertRaisesRegex(package_sdk.SdkPackageError, "examples/two"):
+                package_sdk.cited_example_files(repo)
 
     def test_targz_reproducible_and_zero_metadata(self):
         with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:

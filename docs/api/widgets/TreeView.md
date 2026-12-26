@@ -3,7 +3,7 @@
 Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.
 
 - **ID**: `LNV_WIDGET_TREE_VIEW` (`39`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
