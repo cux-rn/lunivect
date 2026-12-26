@@ -2295,7 +2295,7 @@ static void test_media_mf_pictures_queue(void)
         }
         (void)lnv_gpu_wait_idle(gpu);
         now = fk_device_refs_(gpu, refs);
-        if (k == 2u) LNV_CHECK(now <= refs); /* the first decoder on the GPU may leave something for the next ones */
+        LNV_CHECK(k == 0u || now <= refs);
         refs = now;
     }
     LNV_CHECK(b.on_gpu > 0u);
