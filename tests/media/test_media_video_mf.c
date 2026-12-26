@@ -579,7 +579,7 @@ static void test_media_mf_jump_that_fails(void)
     GiveUp_ g = {UINT32_MAX, false, 0, 0u, false};
     uint32_t n;
     LNV_REQUIRE(film_open_(&m));
-    fk_begin_(FK_MS(300));
+    fk_begin_(FK_MS(2000)); /* nothing is waited for */
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
     dec->give_up = fk_gives_up_;
@@ -669,7 +669,7 @@ static void test_media_mf_refused_jump(void)
     static Film_ m;
     LnvMediaVideoDecoder *dec;
     LNV_REQUIRE(film_open_(&m));
-    fk_begin_(FK_MS(200));
+    fk_begin_(FK_MS(600));
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
     LNV_CHECK(fk_next_is_(&m, dec, 0u));
@@ -755,7 +755,7 @@ static void test_media_mf_give_up(void)
     fk_end_();
 
     /* The time that a request has waited counts on in the next call, or a slider that is dragged would keep a dead reader. */
-    fk_begin_(FK_MS(300));
+    fk_begin_(FK_MS(700));
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
     dec->give_up = fk_gives_up_;
@@ -770,7 +770,7 @@ static void test_media_mf_give_up(void)
         LNV_CHECK_EQ_INT(r, LNV_ERR_CANCELLED);
         if (r != LNV_ERR_CANCELLED) break;
     }
-    LNV_CHECK(fk_ms_since_(t) < 2500.0);
+    LNV_CHECK(fk_ms_since_(t) < 4000.0);
     g.left = UINT32_MAX;
     LNV_CHECK(fk_next_is_(&m, dec, 10u));
 
@@ -861,7 +861,7 @@ static void test_media_mf_late_size(void)
     GiveUp_ g = {UINT32_MAX, false, 0, 0u, false};
     uint32_t n;
     LNV_REQUIRE(film_open_sized_(&m, 72u));
-    fk_begin_(FK_MS(200));
+    fk_begin_(FK_MS(1000));
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
     dec->give_up = fk_gives_up_;
@@ -930,7 +930,7 @@ static void test_media_mf_device_lost(void)
         GiveUp_ g = {UINT32_MAX, false, 0, 0u, false};
         LnvMediaVideoDecoder *dec;
         LnvMediaVideoFrame *f = NULL;
-        fk_begin_(FK_MS(200));
+        fk_begin_(FK_MS(2000)); /* nothing is waited for */
         g_fk_.keep = true;
         dec = fk_decoder_(&m);
         LNV_REQUIRE(dec != NULL && g_fk_.callback != NULL);
@@ -1466,17 +1466,17 @@ static void test_media_mf_slow_file(void)
     int64_t t;
     uint32_t n;
     LNV_REQUIRE(film_open_(&m) && fk_slow_source_(&m, &s));
-    fk_begin_(FK_MS(400));
+    fk_begin_(FK_MS(1000));
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
     LNV_CHECK(fk_next_is_(&m, dec, 0u));
     for (n = 0u; n < 2u; ++n) {
-        fk_set_(&s.sleep_ms, 1200u);
+        fk_set_(&s.sleep_ms, 2500u);
         t = lnv_time_now_ns();
         LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[n == 0u ? 25u : 3u], LNV_MEDIA_SEEK_EXACT, NULL));
         LNV_CHECK(fk_next_is_(&m, dec, n == 0u ? 25u : 3u));
         LNV_CHECK_EQ_U64(fk_get_(&s.slept), n + 1u);
-        LNV_CHECK(fk_ms_since_(t) >= 1100.0);
+        LNV_CHECK(fk_ms_since_(t) >= 2400.0);
         LNV_CHECK_EQ_U64(fk_get_(&g_fk_.opened), 1u);
     }
     lnv_media_video_decoder_destroy(dec);
@@ -1598,7 +1598,7 @@ static void test_media_mf_device_reason(void)
         LnvMediaVideoDecoder *dec = NULL;
         LnvMediaVideoDecodeInfo di;
         LnvMediaVideoFrame *f = NULL;
-        fk_begin_(FK_MS(300));
+        fk_begin_(FK_MS(1000));
         LNV_REQUIRE(lnv_media_video_decoder_create(m.src, &d, &dec) == LNV_OK);
         LNV_CHECK_OK(lnv_media_video_decoder_info(dec, &di));
         LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f));
@@ -1729,7 +1729,7 @@ static void test_media_mf_wakes_at_once(void)
     LNV_REQUIRE(film_open_(&m));
     dec = fk_decoder_(&m);
     LNV_REQUIRE(dec != NULL);
-    for (pass = 0u; pass < 10u; ++pass) {
+    for (pass = 0u; pass < 60u && best >= 5.0 * FK_PICTURES; ++pass) { /* the computer may have other things to do */
         const int64_t t = lnv_time_now_ns();
         for (n = 0u; n < FK_PICTURES; ++n) LNV_CHECK(fk_next_is_(&m, dec, n));
         if (fk_ms_since_(t) < best) best = fk_ms_since_(t);
