@@ -38,6 +38,7 @@ typedef struct Fake_ {
     uint32_t                 in_place;    /* so many pictures may stay in the memory of the decoder. 0: as always */
     uint32_t                 places;      /* what the decoder says about the number of its places. 0: the truth */
     uint32_t                 steals;      /* somebody else holds so many of them until the reader is gone */
+    uint32_t                 steals_after; /* not the first ones */
     bool                     no_textures; /* there is no memory for a copy of a picture */
     LnvAtomicU32             textures;    /* made for copies */
     LnvAtomicU32             before;      /* so many requests are still answered */
@@ -207,7 +208,7 @@ typedef struct Thief_ {
     LONG                         refcount;
     IMFSourceReaderCallback     *to;
     IMFSample                   *kept[16];
-    uint32_t                     count, wants;
+    uint32_t                     count, wants, waits;
 } Thief_;
 
 static HRESULT STDMETHODCALLTYPE fk_thief_qi_(IMFSourceReaderCallback *This, REFIID iid, void **out)
@@ -236,7 +237,9 @@ static ULONG STDMETHODCALLTYPE fk_thief_release_(IMFSourceReaderCallback *This)
 static HRESULT STDMETHODCALLTYPE fk_thief_read_(IMFSourceReaderCallback *This, HRESULT hr, DWORD stream, DWORD flags, LONGLONG time, IMFSample *sample)
 {
     Thief_ *t = (Thief_ *)This;
-    if (sample != NULL && t->count < t->wants) {
+    if (sample != NULL && t->waits > 0u) {
+        t->waits--;
+    } else if (sample != NULL && t->count < t->wants) {
         IMFSample_AddRef(sample);
         t->kept[t->count++] = sample;
     }
@@ -256,6 +259,7 @@ static HRESULT fk_steal_(IMFAttributes *attrs)
     t->lpVtbl = &K_FK_THIEF_VTBL_;
     t->refcount = 1;
     t->wants = g_fk_.steals < 16u ? g_fk_.steals : 16u;
+    t->waits = g_fk_.steals_after;
     hr = IMFAttributes_GetUnknown(attrs, &K_FK_ASYNC, &K_FK_IID_CALLBACK, (void **)&t->to);
     if (FAILED(hr)) {
         free(t);
@@ -2259,6 +2263,57 @@ static void test_media_mf_pictures_stolen_places(void)
 #endif
 }
 
+/* The decoder has fewer places than it says, and there is no memory to move the pictures that the application holds. Whether
+ * the reader still answers or not, it can be released: that does not wait for ever for a place. */
+static void test_media_mf_pictures_no_way_out(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static Film_ m;
+    LnvMediaVideoFrame *f[24];
+    LnvMediaVideoDecoder *dec;
+    LnvGpuDevice *gpu;
+    uint32_t steals, n, more = 0u;
+    LNV_REQUIRE(film_open_(&m));
+    gpu = fk_gpu_(m.ctx);
+    LNV_REQUIRE(gpu != NULL);
+    for (steals = 1u; steals <= 5u; ++steals) {
+        uint32_t none = 0u, other = 0u;
+        double closed;
+        int64_t t = lnv_time_now_ns();
+        fk_begin_(FK_MS(300));
+        g_fk_.steals = steals;
+        g_fk_.steals_after = 6u; /* those that the application gets */
+        g_fk_.places = 24u;
+        g_fk_.no_textures = true;
+        dec = fk_gpu_decoder_(&m, gpu);
+        LNV_REQUIRE(dec != NULL);
+        for (n = 0u; n < 24u; ++n) {
+            LnvResult r;
+            f[n] = NULL;
+            r = lnv_media_video_decoder_read_frame(dec, &f[n]);
+            LNV_CHECK((r == LNV_OK) == (f[n] != NULL));
+            if (r == LNV_ERR_OUT_OF_MEMORY) none++;
+            else if (r != LNV_OK) other++;
+        }
+        LNV_CHECK(fk_ms_since_(t) < 30000.0);
+        t = lnv_time_now_ns();
+        lnv_media_video_decoder_destroy(dec);
+        closed = fk_ms_since_(t);
+        LNV_CHECK(closed < 5000.0);
+        printf("  %u taken: %u times no memory, %u other errors, %u readers, closed in %.0f ms\n", steals, none, other,
+               fk_get_(&g_fk_.opened), closed);
+        if (fk_get_(&g_fk_.opened) > 1u) more++;
+        for (n = 0u; n < 24u; ++n) lnv_media_video_frame_release(f[n]);
+        fk_end_();
+    }
+    LNV_CHECK(more > 0u); /* or this test tests nothing */
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
 /* There is no memory for a copy: that is an error, and no picture is shown for another. */
 static void test_media_mf_pictures_no_memory(void)
 {
@@ -2276,7 +2331,9 @@ static void test_media_mf_pictures_no_memory(void)
     LNV_REQUIRE(film_open_(&m) && film_software_(&m, want));
     gpu = fk_gpu_(m.ctx);
     LNV_REQUIRE(gpu != NULL && back_open_(&b, gpu, want[0]));
-    for (k = 0u; k < 2u; ++k) { /* and then the device is lost */
+    for (k = 0u; k < 12u; ++k) { /* the decoder still works on when it is closed: not every time. The last time the device is lost */
+        const int failed = lnv_test_current_failed();
+        uint32_t wrong = 0u;
         int64_t t;
         fk_begin_(FK_MS(2000));
         dec = fk_gpu_decoder_(&m, gpu);
@@ -2293,7 +2350,7 @@ static void test_media_mf_pictures_no_memory(void)
             lnv_media_video_frame_release(more);
             more = NULL;
             g_fk_.no_textures = true;
-            if (k == 1u) {
+            if (k == 11u) {
                 lnv_media_video_frame_release(f[5]); /* one place is free, so the reader is the first to fail */
                 g_fk_.reason = DXGI_ERROR_DEVICE_HUNG;
                 g_fk_.bad_reads = 1u;
@@ -2306,10 +2363,12 @@ static void test_media_mf_pictures_no_memory(void)
         lnv_media_video_decoder_destroy(dec);
         LNV_CHECK(fk_ms_since_(t) < 5000.0);
         for (n = 0u; n < 6u; ++n) {
-            LNV_CHECK(f[n] == NULL || back_same_(&b, f[n], want[n]));
+            if (f[n] != NULL && !back_same_(&b, f[n], want[n])) wrong++;
             lnv_media_video_frame_release(f[n]);
         }
+        LNV_CHECK_EQ_U64(wrong, 0u);
         fk_end_();
+        if (lnv_test_current_failed() != failed) printf("  in round %u\n", k);
     }
     for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
     back_close_(&b);
@@ -2771,6 +2830,7 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.pictures_few_places", test_media_mf_pictures_few_places},
     {"media.mf.pictures_stolen_places", test_media_mf_pictures_stolen_places},
     {"media.mf.pictures_no_memory", test_media_mf_pictures_no_memory},
+    {"media.mf.pictures_no_way_out", test_media_mf_pictures_no_way_out},
     {"media.mf.pictures_threads", test_media_mf_pictures_threads},
     {"media.mf.fallback", test_media_mf_fallback},
     {"media.mf.apartments", test_media_mf_apartments},

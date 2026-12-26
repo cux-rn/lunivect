@@ -106,15 +106,17 @@ void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *use
 /* The decoder has a fixed number of places for pictures, and uses one again as soon as its sample is released. So a picture
  * keeps its sample. But the application must not hold all of the places. On Windows 11 there are nine for the smallest H.264
  * films, eight more than the pictures that the film refers to; MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT changes nothing. With eight
- * of nine held, the reader does not answer any more, and IMFSourceReader::Release never returns; with the software device of
- * the system there is an error after a second. So only the newest pictures stay in their places, and the others are copied to
- * textures of our own. All of them are before the reader is released.
+ * of nine held, the reader does not answer any more. With seven of ten it goes on answering, but IMFSourceReader::Release
+ * never returns. With six held both were fine for all of 15 films (NVIDIA). With the software device of the system there is an
+ * error after a second instead. So only the newest pictures stay in their places, and the others are copied to textures of our
+ * own. All of them are before the reader is released.
  *
  * How many may stay depends on what the decoder needs for itself (win_mf_may_stay_). Where that is not known, and there are too
  * few, the reader does not answer: after a tenth of a second all of them are copied, it goes on, and fewer stay from then on. */
 #define LNV_MFV_IN_PLACE 6u          /* what a player holds that queues 4 pictures: those, the one it shows, the next one */
 #define LNV_MFV_ROOM_NS  100000000LL /* so long without an answer: the pictures may be in the way */
 #define LNV_MFV_ROOMED_NS 20000000LL /* if it answers so soon when they are not, they were */
+#define LNV_MFV_LET_GO_NS 1000000000LL /* so long may releasing a reader take before the pictures give up their places */
 #define LNV_MFV_SPARES   4u
 
 static HRESULT WINAPI mfv_device_reason_(ID3D11Device *device) { return ID3D11Device_GetDeviceRemovedReason(device); }
@@ -981,12 +983,9 @@ static bool mfv_places_clear_(MfvPlaces_ *h, ID3D11Device *device, uint32_t stay
     return ok;
 }
 
-/* The reader is about to be released, and must not wait for a place. Where there is no memory for a copy, or the device is
- * lost, the pictures stay where they are: only what the decoder does until it stops could still write there. */
-static void mfv_places_give_back_(MfvPlaces_ *h, ID3D11Device *device)
+/* The pictures stay where they are, and the decoder may have the places. */
+static void mfv_places_let_go_(MfvPlaces_ *h)
 {
-    if (h == NULL) return;
-    if (device != NULL && mfv_places_clear_(h, device, 0u)) return;
     for (;;) {
         IMFSample *sample;
         lnv_mutex_lock(&h->mtx);
@@ -1119,11 +1118,47 @@ static int64_t win_mf_picture_time_(WinMfVidImpl_ *im, LONGLONG time_100ns)
 }
 
 /* The old one is dead, or not needed any more. It lets go of all it has at once, also when it has lost a request: some ms. */
+static VOID CALLBACK mfv_places_timer_(PTP_CALLBACK_INSTANCE instance, PVOID user, PTP_TIMER timer)
+{
+    (void)instance;
+    (void)timer;
+    mfv_places_let_go_((MfvPlaces_ *)user);
+}
+
+/* `held`: the pictures that are in places of the decoder because there was no memory for copies, or the device is lost. They
+ * have to stay there until the reader is gone, or the decoder would write to them before it stops. But it may wait for a place
+ * then, and for ever. So after a second they give up theirs: a wrong picture is better than that. */
+static void win_mf_release_reader_(IMFSourceReader *reader, MfvPlaces_ *held)
+{
+    PTP_TIMER timer = NULL;
+    if (held != NULL) {
+        timer = CreateThreadpoolTimer(mfv_places_timer_, held, NULL);
+        if (timer != NULL) {
+            ULARGE_INTEGER due;
+            FILETIME ft;
+            due.QuadPart = 0u - (ULONGLONG)(LNV_MFV_LET_GO_NS / 100); /* negative: from now on */
+            ft.dwLowDateTime = due.LowPart;
+            ft.dwHighDateTime = due.HighPart;
+            SetThreadpoolTimer(timer, &ft, 0u, 0u);
+        } else {
+            mfv_places_let_go_(held);
+        }
+    }
+    IMFSourceReader_Release(reader);
+    if (timer != NULL) {
+        SetThreadpoolTimer(timer, NULL, 0u, 0u);
+        WaitForThreadpoolTimerCallbacks(timer, TRUE);
+        CloseThreadpoolTimer(timer);
+    }
+}
+
 static void win_mf_close_reader_(WinMfVidImpl_ *im)
 {
+    bool left = false; /* there are pictures in places of the decoder */
     mfv_detach_(im->bs); /* MF may still hold the stream after the reader is released */
-    mfv_places_give_back_(im->places, im->d3d);
-    if (im->reader != NULL) IMFSourceReader_Release(im->reader);
+    if (im->places != NULL) left = im->d3d == NULL || !mfv_places_clear_(im->places, im->d3d, 0u);
+    if (im->reader != NULL) win_mf_release_reader_(im->reader, left ? im->places : NULL);
+    if (left) mfv_places_let_go_(im->places);
     if (im->inbox != NULL) mfv_inbox_close_(im->inbox);
     if (im->bs != NULL) IMFByteStream_Release((IMFByteStream *)im->bs);
     im->reader = NULL;
@@ -1287,7 +1322,7 @@ static int64_t win_mf_patience_(const WinMfVidImpl_ *im)
 }
 
 /* The pictures that may stay in places of the decoder: it needs those that it keeps itself, one for the next picture, and one
- * for that which waits to be taken. */
+ * for that which waits to be taken. For all H.264 films that were measured, one more was too many when the reader was released. */
 static uint32_t win_mf_may_stay_(const WinMfVidImpl_ *im, ID3D11Texture2D *tex)
 {
     const uint32_t places = im->rt.p_places(tex);
