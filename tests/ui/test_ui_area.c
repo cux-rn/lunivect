@@ -37,6 +37,7 @@ typedef struct ArSays_ {
     bool guess;               /* say first that there is nothing, and then what there is */
     bool follow;              /* select with the pointer, and follow it */
     uint64_t pointer;
+    bool aside;               /* in each onScroll up or down it goes a pixel to the right by itself */
     LnvUiEventType destroy;   /* in this event, `victim` */
     LnvNode victim;
     LnvUiEventType handles;   /* `event` returns true for this one */
@@ -158,6 +159,11 @@ static bool ar_event_(const LnvWidgetSelf *self, LnvUiEvent *e)
         y->last = *(const LnvScrollEventArgs *)e->args;
         y->moved_y += (double)y->last.delta.y;
         if (y->follow) y->selected++;
+        if (y->aside && y->last.delta.y != 0.0f) {
+            LnvScrollState sc = lnv_scroll_state_init();
+            LNV_CHECK_OK(lnv_scroll_area_state(self->ui, self->node, &sc));
+            LNV_CHECK_OK(lnv_scroll_area_scroll_to(self->ui, self->node, sc.pos_x + 1.0, NAN, false));
+        }
     }
     if (e->type == LNV_UI_EVENT_POINTER_DOWN && y->follow) {
         LNV_CHECK_OK(lnv_node_capture_pointer(self->ui, self->node, e->input->u.pointer.pointer_id));
@@ -1238,6 +1244,13 @@ static void test_area_follows_far(void)
         LNV_CHECK_NEAR(at, floor(at + 0.5), 1e-6);
     }
     LNV_CHECK_NEAR(ar_state_(&g).pos_y - was, 372.0, 1.5);
+    /* A widget that scrolls in onScroll itself: no time counts twice, and none is lost. */
+    g.says.aside = true;
+    was = ar_state_(&g).pos_y;
+    for (i = 0; i < 60; ++i) ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_NEAR(ar_state_(&g).pos_y - was, 372.0, 1.5);
+    LNV_CHECK(ar_state_(&g).pos_x > 39.0);
+    g.says.aside = false;
     ar_mouse_(&g, AR_MOVE, 100.0f, 590.0f, AR_FRAME); /* not faster than 2400 */
     was = ar_state_(&g).pos_y;
     for (i = 0; i < 60; ++i) ar_frame_(&g, AR_FRAME);
@@ -1788,7 +1801,7 @@ static void test_area_zooms(void)
 static void test_area_into_view_through_both(void)
 {
     static ArRig_ g;
-    LnvNode outer = {0u}, child = {0u};
+    LnvNode outer = {0u}, col = {0u}, tail = {0u}, child = {0u};
     LnvRect r;
     int animate;
     for (animate = 0; animate < 2; ++animate) {
@@ -1796,7 +1809,12 @@ static void test_area_into_view_through_both(void)
         outer = ar_make_(&g, LNV_WIDGET_SCROLL_VIEW, 250.0f, 100.0f);
         LNV_CHECK_OK(lnv_node_set_enum(g.ui, outer, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO));
         ar_area_(&g, g.area, 400.0f, 300.0f, 1000.0, 1000.0);
-        LNV_CHECK_OK(lnv_node_append(g.ui, outer, g.node));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &col)); /* with more beside and below: the end is not the place */
+        LNV_CHECK_OK(lnv_node_append(g.ui, outer, col));
+        LNV_CHECK_OK(lnv_node_append(g.ui, col, g.node));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_COLUMN, &tail));
+        ar_size_(&g, tail, 900.0f, 800.0f);
+        LNV_CHECK_OK(lnv_node_append(g.ui, col, tail));
         LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TEXT_FIELD, &child));
         LNV_CHECK_OK(lnv_node_append(g.ui, g.node, child));
         g.says.child = child;
