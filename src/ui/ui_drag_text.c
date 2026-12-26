@@ -138,28 +138,21 @@ void lnv_uidrag_start_text_(LnvUi *ui, LnvUiDrag_ *d, LnvNode node)
     lnv_free(ui->alloc, text, len + 1u, 1u);
 }
 
-/* `got` begins with `text`. In a control with a single line, line breaks can be missing. */
-static bool lnv_uidrag_is_text_(const char *got, size_t have, bool single_line, const char *text, size_t len, size_t *out_len)
-{
-    size_t i, k = 0u;
-    for (i = 0u; i < len; ++i) {
-        if (k < have && got[k] == text[i]) k++;
-        else if (!single_line || (text[i] != '\n' && text[i] != '\r')) break;
-    }
-    *out_len = k;
-    return i == len;
-}
-
-/* `n` has `text` at `at`. */
+/* `n` has `text` at `at`. In a control with a single line, line breaks can be missing. */
 static bool lnv_uidrag_has_text_(const LnvUi *ui, const LnvUiNode_ *n, size_t at, const char *text, size_t len, size_t *out_len)
 {
     const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
     char *got = (char *)lnv_alloc(ui->alloc, len, 1u);
-    bool is;
+    size_t have, i, k = 0u;
     if (got == NULL) return false;
-    is = lnv_uidrag_is_text_(got, hooks->read(ui, n, at, got, len), hooks->single_line, text, len, out_len);
+    have = hooks->read(ui, n, at, got, len);
+    for (i = 0u; i < len; ++i) {
+        if (k < have && got[k] == text[i]) k++;
+        else if (!hooks->single_line || (text[i] != '\n' && text[i] != '\r')) break;
+    }
     lnv_free(ui->alloc, got, len, 1u);
-    return is;
+    *out_len = k;
+    return i == len;
 }
 
 /* The dragged text is still what is selected in its source `n`. */
@@ -216,69 +209,54 @@ static bool lnv_uidrag_catch_up_(LnvUi *ui)
     return ok;
 }
 
-/* The target `n` (or, if not NULL, what its model `has`) has the text: either it is as long as right after the drop, or shorter by the
- * text, which the source has given away, because both show the same document. */
-static bool lnv_uidrag_text_is_kept_(const LnvUi *to, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvValue *has)
-{
-    const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(to, n);
-    const size_t size = has != NULL ? has->u.str.len : hooks->read(to, n, 0u, NULL, SIZE_MAX);
-    size_t at = p->put_at, len;
-    if (size != p->put_all && size + p->text_len != p->put_all) return false;
-    for (;;) {
-        if (has == NULL ? lnv_uidrag_has_text_(to, n, at, p->text, p->text_len, &len)
-                        : at < size && lnv_uidrag_is_text_(has->u.str.ptr + at, size - at, hooks->single_line, p->text, p->text_len, &len)) {
-            return true;
-        }
-        if (size == p->put_all || at != p->put_at || at < p->text_len) return false;
-        at -= p->text_len;
-    }
-}
-
-/* The target has the text, also after the models have been heard that have said that they have changed. false as well if nobody can tell.
- * Runs handlers.
- * A model can also have changed and say so later. So the one of the target is asked as well: `*io_sum` is a hash of what it had before
- * (1: nothing, or there is none; 0: nobody has asked), and if it has something else now, that has to have the text, too. */
+/* The target still has the text, also after its models have been heard: either it is as long as right after the drop, or shorter by the
+ * text, which the source has given away, because both show the same document. false as well if nobody can tell. Runs handlers.
+ * A model can also have changed and say so later. So that of the target is asked: `*io_sum` is a hash of what it had the last time (0: this
+ * is the first time), and if it has something else now, the target shows that from here on. */
 static bool lnv_uidrag_text_stayed_(LnvUi *ui, const LnvUiDragPayload_ *p, uint64_t *io_sum)
 {
     LnvUi *to = p->put_ui;
     const uint64_t was = *io_sum;
     const LnvUiNode_ *n;
+    const LnvUiEditHooks_ *hooks;
+    LnvSubscription h;
     LnvValue v;
-    bool ok, has;
+    size_t size, len;
+    bool ok;
     if (to == NULL) return false;
     ui->callback_depth++; /* the handlers of that UI must not destroy this one */
     ok = lnv_uidrag_catch_up_(to);
-    has = lnv_uibind_peek_(to, p->put_node, LNV_PROP_TEXT, &v) && v.type == LNV_VALUE_STRING;
+    h = lnv_uibind_peek_(to, p->put_node, LNV_PROP_TEXT, &v);
+    *io_sum = v.type == LNV_VALUE_STRING ? lnv_uidrag_sum_(LNV_UIDRAG_SUM_, v.u.str.ptr, v.u.str.len)
+                                         : lnv_uidrag_sum_(LNV_UIDRAG_SUM_, (const char *)&v, sizeof(v));
+    if (was != 0u && *io_sum != was) ok = lnv_ui_binding_refresh_(to, h) == LNV_OK && ok;
     ui->callback_depth--;
     n = lnv_ui_get_node_(to, p->put_node);
-    if (!ok || lnv_uidrag_edit_(to, n) == NULL || lnv_ui_node_in_teardown_(to, p->put_node)) return false;
-    *io_sum = has ? lnv_uidrag_sum_(LNV_UIDRAG_SUM_, v.u.str.ptr, v.u.str.len) : 1u;
-    if (was != 0u && *io_sum != was && (!has || !lnv_uidrag_text_is_kept_(to, n, p, &v))) return false;
-    return lnv_uidrag_text_is_kept_(to, n, p, NULL);
+    hooks = lnv_uidrag_edit_(to, n);
+    if (!ok || hooks == NULL || lnv_ui_node_in_teardown_(to, p->put_node)) return false;
+    size = hooks->read(to, n, 0u, NULL, SIZE_MAX);
+    if (size != p->put_all && size + p->text_len != p->put_all) return false;
+    return lnv_uidrag_has_text_(to, n, p->put_at, p->text, p->text_len, &len) ||
+           (size != p->put_all && p->put_at >= p->text_len &&
+            lnv_uidrag_has_text_(to, n, p->put_at - p->text_len, p->text, p->text_len, &len));
 }
 
 void lnv_uidrag_text_back_(LnvUi *ui, LnvUiDrag_ *d)
 {
-    LnvUiDragPayload_ *p;
-    while ((p = d->owed) != NULL) {
-        const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->source);
-        const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
-        d->owed = p->owed_next; /* handlers can come by here again */
-        if (hooks != NULL) {    /* else there is no source any more */
-            LnvUiEditPut_ in;
-            memset(&in, 0, sizeof(in));
-            in.lo = in.hi = lnv_uidrag_text_clamp_(ui, n, hooks, p->put_from);
-            in.text = p->text;
-            in.len = p->text_len;
-            in.back = true;
-            if (!hooks->put(ui, p->source, &in)) { /* no memory: the next update tries it again */
-                p->owed_next = d->owed;
-                d->owed = p;
-                return;
-            }
-        }
-        lnv_uidrag_payload_release_(p);
+    LnvUiDragPayload_ *p = d->owed;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, p->source);
+    const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
+    if (hooks != NULL) { /* else there is no source any more */
+        LnvUiEditPut_ in;
+        memset(&in, 0, sizeof(in));
+        in.lo = in.hi = lnv_uidrag_text_clamp_(ui, n, hooks, p->put_from);
+        in.text = p->text;
+        in.len = p->text_len;
+        in.back = true;
+        if (!hooks->put(ui, p->source, &in)) return; /* no memory: the next update tries it again */
     }
+    d->owed = NULL;
+    lnv_uidrag_payload_release_(p);
 }
 
 void lnv_uidrag_untake_(LnvUiDrag_ *d)
@@ -302,7 +280,7 @@ bool lnv_uidrag_text_gone_(LnvUi *ui, LnvUiDragPayload_ *p)
     bool grown, inside = false;
     /* The target can show the same document. Its model has the text in the new place by now, and what the source still has is an old one:
      * the source would write that back, and the text would be gone. So it takes what is new first. */
-    if ((ours && !lnv_uidrag_text_stayed_(ui, p, &sum)) || !lnv_uidrag_catch_up_(ui)) return false;
+    if (d->owed != NULL || (ours && !lnv_uidrag_text_stayed_(ui, p, &sum)) || !lnv_uidrag_catch_up_(ui)) return false;
     n = lnv_ui_get_node_(ui, p->source);
     hooks = lnv_uidrag_edit_(ui, n);
     /* It can have become read-only on the way: nothing is taken out of it then, just as nothing can be put into it. */
@@ -316,7 +294,7 @@ bool lnv_uidrag_text_gone_(LnvUi *ui, LnvUiDragPayload_ *p)
         inside = p->put_at > p->put_from && p->put_at < p->put_from + p->text_len;
         in.lo = inside ? p->put_at : p->put_at <= p->put_from ? p->put_from + p->put_len : p->put_from;
         if (!lnv_uidrag_has_text_(ui, n, in.lo, p->text, p->text_len, &len)) return false;
-    } else if ((ours && !grown && (size != p->put_size || lnv_uidrag_text_sum_(ui, n, hooks) != p->put_sum)) ||
+    } else if ((ours && !grown && lnv_uidrag_text_sum_(ui, n, hooks) != p->put_sum) ||
                !lnv_uidrag_text_is_there_(ui, n, p, &in.lo)) {
         return false; /* somebody has changed it, or it does not show all of the document */
     }
@@ -327,7 +305,6 @@ bool lnv_uidrag_text_gone_(LnvUi *ui, LnvUiDragPayload_ *p)
     if (!ours || inside || lnv_uidrag_text_stayed_(ui, p, &sum)) return true;
     p->put_from = in.lo;
     p->refs++;
-    p->owed_next = d->owed;
     d->owed = p;
     lnv_uidrag_text_back_(ui, d);
     return false;

@@ -54,7 +54,6 @@ typedef struct LnvUiDragPayload_ {
     LnvNode put_node;
     size_t put_at, put_len;      /* where the target has it, and how much it has become */
     size_t put_all;              /* how long all of the text is there with it; 0: the control has not put it in itself */
-    struct LnvUiDragPayload_ *owed_next;
     LnvDragItems items;          /* as it is now; events get a copy of it, see lnv_uidrag_lend_ */
     LnvUiDragRanges_ *ranges;    /* of `items`, or NULL */
     bool follows;                /* the rows of a built-in list, wherever they go */
@@ -167,7 +166,7 @@ typedef struct LnvUiDrag_ {
     bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
     bool by_text;                /* the text control does */
     LnvUiDragPayload_ *took;     /* a reference: a text control here has it, and its source has not had its onDragFinish; NULL: none */
-    LnvUiDragPayload_ *owed;     /* references: their sources are here and have given the text away, but nobody has it; NULL: none */
+    LnvUiDragPayload_ *owed;     /* a reference: its source is here and has given the text away, but nobody has it; NULL: none */
     LnvNode text_press;          /* a text control whose selection is pressed, and does not know of it; id 0: none */
     LnvEvent text_down;          /* text_press: the press, and where it is in the control */
     LnvVec2 text_down_at;
@@ -363,7 +362,7 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, LnvUiDragPayload_ *p, const LnvUi
                                     LnvDragAction action);
 /* The text of `p` is somewhere else now: its source deletes it, if it is still what is selected there. false: it has not. Runs handlers. */
 bool lnv_uidrag_text_gone_(LnvUi *ui, LnvUiDragPayload_ *p);
-/* What is in `d->owed` goes back to its places in the sources, as if it had never been taken out. Runs handlers. */
+/* `d->owed` goes back to its place in the source, as if it had never been taken out. Runs handlers. */
 void lnv_uidrag_text_back_(LnvUi *ui, LnvUiDrag_ *d);
 /* Nobody asks the UI of `d` any more what has become of the text that it has got. */
 void lnv_uidrag_untake_(LnvUiDrag_ *d);

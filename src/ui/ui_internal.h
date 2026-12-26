@@ -1764,9 +1764,11 @@ bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
-/* What the model has now for `prop_id` of `node`, or else of the ComboBox that `node` is the field of, whether it has told the UI or not.
- * It stays there. false: there is no binding, or no value. Runs code of the application. */
-bool lnv_uibind_peek_(LnvUi *ui, LnvNode node, LnvPropId prop_id, LnvValue *out);
+/* The binding of `prop_id` of `node`, or else of the ComboBox that `node` is the field of; id 0: there is none. `out`: what its model has now,
+ * before any conversion, whether it has told the UI or not; all zero: nothing. Runs code of the application. */
+LnvSubscription lnv_uibind_peek_(LnvUi *ui, LnvNode node, LnvPropId prop_id, LnvValue *out);
+/* The property gets what the model has now and not in the next update. Runs handlers. */
+LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
 void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 
 /* ui_popup.c */

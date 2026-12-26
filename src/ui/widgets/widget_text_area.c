@@ -1618,21 +1618,6 @@ static void lnv_wta_commit_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ 
     st->undo_break = false;
 }
 
-/* `text` is at `pos` again: the step that has taken it out goes. If something else has come since, the older steps do not fit any more. */
-static void lnv_wta_undo_take_back_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st, size_t pos, const char *text, size_t len)
-{
-    LnvWtaUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
-    if (e == NULL || st->undo_pos != st->undo_count || e->pos != pos || e->new_len != 0u || e->old_len != len ||
-        memcmp(e->old_text, text, len) != 0) {
-        lnv_wta_clear_undo_(alloc, st);
-        return;
-    }
-    lnv_wta_free_undo_entry_(alloc, e);
-    st->undo_bytes -= len + 2u;
-    st->undo_count = --st->undo_pos;
-    st->undo_break = true;
-}
-
 /* ==== Lazy Contiguous Snapshot (33#19: LNV_PROP_TEXT up to 16 MiB on read) =================== */
 
 static LnvResult lnv_wta_ensure_snapshot_(const LnvUi *ui, LnvUiTextAreaState_ *st)
@@ -3536,6 +3521,20 @@ static size_t lnv_wta_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
     return len;
 }
 
+/* The text of `len` bytes is at `pos` again: the step that has taken it out goes. If something else has come since, the older steps do not fit any more. */
+static void lnv_wta_undo_take_back_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st, size_t pos, size_t len)
+{
+    LnvWtaUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
+    if (e == NULL || st->undo_pos != st->undo_count || e->pos != pos || e->new_len != 0u || e->old_len != len) {
+        lnv_wta_clear_undo_(alloc, st);
+        return;
+    }
+    lnv_wta_free_undo_entry_(alloc, e);
+    st->undo_bytes -= len + 2u;
+    st->undo_count = --st->undo_pos;
+    st->undo_break = true;
+}
+
 static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
@@ -3556,7 +3555,7 @@ static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
                                   !in->back, LNV_TE_EDIT_OTHER) != LNV_OK) {
             return false;
         }
-        if (in->back) lnv_wta_undo_take_back_(ui->alloc, st, in->lo, in->text, in->len);
+        if (in->back) lnv_wta_undo_take_back_(ui->alloc, st, in->lo, in->len);
         lnv_wta_ensure_caret_visible_(ui, n, st);
         lnv_wta_sync_events_(ui, node, true, true);
     }

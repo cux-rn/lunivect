@@ -699,7 +699,7 @@ static void lnv_uidrag_updated_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     if (d->own == NULL && !d->over && d->owed == NULL) return;
-    lnv_uidrag_text_back_(ui, d);
+    if (d->owed != NULL) lnv_uidrag_text_back_(ui, d);
     lnv_uidrag_after_update_(ui, d);
     lnv_ui_flush_deferred_destroys_(ui); /* what delegates and handlers have destroyed in there */
 }
@@ -745,11 +745,7 @@ static void lnv_uidrag_destroy_(LnvUi *ui)
     lnv_uidrag_cancel_(ui, d, false);
     lnv_uidrag_leave_(ui, d);
     lnv_uidrag_untake_(d);
-    while (d->owed != NULL) {
-        LnvUiDragPayload_ *p = d->owed;
-        d->owed = p->owed_next;
-        lnv_uidrag_payload_release_(p);
-    }
+    if (d->owed != NULL) lnv_uidrag_payload_release_(d->owed);
     lnv_vec_destroy(&d->parts);
     lnv_w_text_cache_fini_(ui, &d->count_text);
     lnv_vec_destroy(&d->asks);
