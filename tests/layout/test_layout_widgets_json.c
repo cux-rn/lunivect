@@ -197,7 +197,7 @@ static void test_wj_errors(void)
         /* Control characters of the file do not get into the text: LF, ESC, DEL and the ones that take two bytes. */
         {WT_FILE("{ \"name\": \"A\\n\\u001b[31m\", \"content\": \"none\" }"), "w.json:3: no layout can use the name 'A??[31m': it is not", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"base\": \"\\u0085\\u007f\\u009b\\u00a0\\u00e9\\u0001\\r\\n\" }"),
-         "w.json:3: there is no base class '???\xC2\xA0\xC3\xA9???' of 'A'", LNV_ERR_INVALID_DATA},
+         "w.json:3: there is no base class '???\xC2\xA0\xC3\xA9??\?' of 'A'", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"A\", \"content\": \"a\\nb\" }"), "w.json:3: 'content' is \"a?b\", which", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"\\n\": 1 }"), "w.json:3: a widget has no '?'", LNV_ERR_INVALID_DATA},
         /* an event */
