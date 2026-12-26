@@ -75,7 +75,7 @@ x64、MSVC 发布版、静态链接（起点 `e15fee4e9`）：
 | 单文件版（GCC、Clang，C 和 C++），clang-cl，NDK 的语法检查 | 都没有警告 |
 | `player-demo` 的两张图（D3D11），和 `d847d80f9` 比 | 逐字节相同。Vulkan 的在这台 Windows 上跑不了（没有软件设备），`main` 也一样 |
 | 仓库里 204 个 `.lnvl`，用 `d847d80f9` 和现在的 `layoutc` 各检查、编译一遍 | `.lnvlb`、错误和 JSON 全部相同 |
-| 模糊测试（libFuzzer，ASan+UBSan） | `widgets_json` 890 万次、`lnvl_lsp` 23 万次、`layout_sema_inc` 4.9 万次，没有崩溃。先前一轮找到一处：给 `CommandRef` 写了 `values` 没有报错，已改，输入放进了种子 |
+| 模糊测试（libFuzzer，ASan+UBSan） | `widgets_json` 890 万次、`lnvl_lsp` 23 万次、`layout_sema_inc` 4.9 万次，没有崩溃；读文件的代码最后整理过一次，之后 `widgets_json` 又跑了 240 万次，也没有。先前一轮找到一处：给 `CommandRef` 写了 `values` 没有报错，已改，输入放进了种子 |
 
 **故意改坏**：新代码里能改的 880 处各改坏一处，50 处编不过，99 处测试没发现。补了用例以后再跑这 99 处，剩下 45 处，逐个看过：
 
