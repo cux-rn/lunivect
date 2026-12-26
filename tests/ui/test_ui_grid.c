@@ -60,6 +60,8 @@ static void test_grid_cell_width(void)
         {"\xE0\xB8\x81\xE0\xB8\xB4", 1u},
         {"\xF0\x9F\x8F\xBD", 2u},                         /* the color of a skin, alone */
         {"\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x94\xA5", 2u}, /* a heart on fire */
+        {"\xF0\x9F\x98\x80\xEF\xB8\x8F", 2u},             /* an emoji that is asked to be one */
+        {"\xF3\xA0\x81\xA7", 0u},                         /* a tag, as in the flag of Scotland */
         {GD_FAMILY, 2u},                                  /* 25 bytes: more than are looked at first */
         {GD_FAMILY GD_FAMILY "a", 5u},
         {"\xE2\x80\xAA\xE2\x81\xA0\xEF\xBF\xB9", 0u},     /* nor these */

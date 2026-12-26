@@ -128,12 +128,10 @@ static double lnv_uiarea_settle_(double to, double lo, double hi, double scale)
 /* ==== Rows of one height (RFC-0043 §17.1) ==================================================== */
 
 /* A position among rows from `from` on that were `row` high, now that they begin at `to` and are `now` high: as far down in the same
- * row. A row is counted as a whole, or its share of an error would grow with the number of them. */
+ * row. */
 static double lnv_uiarea_same_row_(double pos, double from, double row, double to, double now, double scale)
 {
-    const double at = (pos - from) / row, whole = floor(at + 0.5);
-    const double in_rows = fabs(at - whole) * row * scale < LNV_UIAREA_SNAP_ ? whole : at;
-    return lnv_uiarea_settle_(to + in_rows * now, -INFINITY, INFINITY, scale);
+    return lnv_uiarea_settle_(to + (pos - from) / row * now, -INFINITY, INFINITY, scale);
 }
 
 /* Have the rows changed so that the position is another one, for the same row? If only the place of the first one is another, that is

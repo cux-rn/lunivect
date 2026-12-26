@@ -604,6 +604,7 @@ static void test_rows_far(void)
     static const uint64_t at[] = {0u, 1u, 4999999999u, 99999999000u, 99999999990u};
     static RwRig_ g;
     size_t i;
+    int k;
     LNV_REQUIRE(rw_open_(&g));
     g.scale = 1.5f;
     rw_make_(&g, g.plain, 200.0f, 200.0f, 100.0, 100000000000u); /* 1e11 rows, 1e13 DIP */
@@ -622,6 +623,17 @@ static void test_rows_far(void)
         g.says.c.row_height = 100.0;
         rw_again_(&g);
         LNV_CHECK_EQ_U64(rw_at_(&g).first_row, at[i]);
+        if (i + 1u == LNV_ARRAY_COUNT(at)) break; /* lower ones cannot be at the top so close to the end */
+        for (k = 0; k < 200; ++k) { /* nothing adds up */
+            g.says.c.row_height = 7.0 + (double)((k * 13) % 89);
+            g.scale = 1.0f + 0.25f * (float)(k % 7);
+            rw_again_(&g);
+        }
+        LNV_CHECK_EQ_U64(rw_at_(&g).first_row, at[i]);
+        LNV_CHECK(rw_at_(&g).first_row_y == s.view.y);
+        g.scale = 1.5f;
+        g.says.c.row_height = 100.0;
+        rw_again_(&g);
     }
     rw_close_(&g);
 }
