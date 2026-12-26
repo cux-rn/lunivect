@@ -35,6 +35,7 @@ RENDER2D_PARTS = {
     "strokes with dashes": r"\b_?lnv_canvas_stroke_shape\b",
     "fills with patterns": r"\b_?lnv_canvas_fill_shape\b",
     "mesh gradients": r"\b_?lnv_canvas_draw_mesh_gradient\b",
+    "blend modes with a shader": r"\b_?lnv_canvas_push_blend_layer\b",
 }
 ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS}
 

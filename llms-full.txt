@@ -20,7 +20,7 @@
   - [Module layout](#module-layout) (16 functions, 11 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (50 functions, 42 types)
+  - [Module render2d](#module-render2d) (51 functions, 42 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (35 functions, 38 types)
@@ -1928,6 +1928,7 @@ LNV_API void lnv_canvas_draw_texture(LnvCanvas *canvas, LnvGpuTexture texture, c
 LNV_API void lnv_canvas_draw_yuv(LnvCanvas *canvas, const LnvGpuYuvFrame *frame, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);;
 LNV_API void lnv_canvas_stroke_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke, const LnvCanvasPaint *paint);;
 LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasPaint *paint);;
+LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);;
 LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);;
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);;
 LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);;

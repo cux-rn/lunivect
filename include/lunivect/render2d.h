@@ -1468,6 +1468,64 @@ LNV_API void lnv_canvas_stroke_shape(LnvCanvas *canvas, const LnvCanvasShape *sh
  */
 LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasPaint *paint);
 
+/* ---- Blend modes ---- */
+
+/* More values of LnvCanvasBlend, for lnv_canvas_push_blend_layer only. Cb, Cs: the colours of what is behind and of the layer,
+ * unpremultiplied, 0..1. The first thirteen are those of CSS and of the W3C (Compositing and Blending Level 1). */
+#define LNV_CANVAS_BLEND_OVERLAY 4u
+#define LNV_CANVAS_BLEND_DARKEN 5u
+#define LNV_CANVAS_BLEND_LIGHTEN 6u
+#define LNV_CANVAS_BLEND_COLOR_DODGE 7u
+#define LNV_CANVAS_BLEND_COLOR_BURN 8u
+#define LNV_CANVAS_BLEND_HARD_LIGHT 9u
+#define LNV_CANVAS_BLEND_SOFT_LIGHT 10u
+#define LNV_CANVAS_BLEND_DIFFERENCE 11u
+#define LNV_CANVAS_BLEND_EXCLUSION 12u
+#define LNV_CANVAS_BLEND_HUE 13u
+#define LNV_CANVAS_BLEND_SATURATION 14u
+#define LNV_CANVAS_BLEND_COLOR 15u
+#define LNV_CANVAS_BLEND_LUMINOSITY 16u
+#define LNV_CANVAS_BLEND_SUBTRACT 17u      /* max(Cb - Cs, 0) */
+#define LNV_CANVAS_BLEND_DIVIDE 18u        /* min(Cb / Cs, 1); 0 / 0 = 0 */
+#define LNV_CANVAS_BLEND_LINEAR_BURN 19u   /* max(Cb + Cs - 1, 0) */
+#define LNV_CANVAS_BLEND_LINEAR_LIGHT 20u  /* Cb + 2 Cs - 1, clamped */
+#define LNV_CANVAS_BLEND_VIVID_LIGHT 21u   /* Cs <= 0.5: burn with 2 Cs, else dodge with 2 Cs - 1 */
+#define LNV_CANVAS_BLEND_PIN_LIGHT 22u     /* Cs <= 0.5: min(Cb, 2 Cs), else max(Cb, 2 Cs - 1) */
+#define LNV_CANVAS_BLEND_HARD_MIX 23u      /* Cb + Cs >= 1 ? 1 : 0 */
+#define LNV_CANVAS_BLEND_DARKER_COLOR 24u  /* the whole colour with the smaller luminosity; equal: Cb */
+#define LNV_CANVAS_BLEND_LIGHTER_COLOR 25u
+/* Porter-Duff: with NORMAL (SRC_OVER) and ADD (PLUS) the twelve operators. */
+#define LNV_CANVAS_BLEND_SRC 26u
+#define LNV_CANVAS_BLEND_DST 27u           /* the layer is not seen */
+#define LNV_CANVAS_BLEND_DST_OVER 28u
+#define LNV_CANVAS_BLEND_SRC_IN 29u
+#define LNV_CANVAS_BLEND_DST_IN 30u        /* the layer is a mask for what is behind it */
+#define LNV_CANVAS_BLEND_SRC_OUT 31u
+#define LNV_CANVAS_BLEND_DST_OUT 32u       /* the layer is an eraser */
+#define LNV_CANVAS_BLEND_SRC_ATOP 33u
+#define LNV_CANVAS_BLEND_DST_ATOP 34u
+#define LNV_CANVAS_BLEND_XOR 35u
+#define LNV_CANVAS_BLEND_SRC_OVER LNV_CANVAS_BLEND_NORMAL
+#define LNV_CANVAS_BLEND_PLUS LNV_CANVAS_BLEND_ADD
+
+/**
+ * lnv_canvas_push_layer with every LnvCanvasBlend in `layer->blend`. What is behind the layer is drawn a second time, where the
+ * layer is, for all modes but NORMAL, ADD, SCREEN, SRC, DST, DST_IN and DST_OUT. The colours are mixed as the target stores them.
+ *
+ * The modes up to LIGHTER_COLOR see through plain groups (opacity 1, NORMAL, no filters) to what is behind those. The operators
+ * from SRC on change only the layer that this one lies in, and there also where this layer is transparent: SRC, SRC_IN, SRC_OUT,
+ * DST_IN and DST_ATOP clear everything within `bounds` and the clip that it does not cover. To cut something out, put it and its
+ * mask into a layer of their own.
+ *
+ * What was on a target that is opened with LNV_GPU_LOAD_LOAD counts as transparent. Built without layer filters
+ * (LNV_RENDER2D_FILTERS=OFF): LNV_ERR_UNSUPPORTED for all modes from OVERLAY on, and MULTIPLY is that of lnv_canvas_push_layer.
+ * @return void (errors recorded on canvas).
+ * @ownership Copies `layer` and its filters.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);
+
 /* ---- Mesh gradients ---- */
 
 #define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */

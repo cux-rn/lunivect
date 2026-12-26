@@ -15871,6 +15871,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_canvas_push_blend_layer",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_draw_mesh_gradient",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);",
@@ -16514,6 +16520,210 @@
           "name": "LNV_CANVAS_STROKE_FIT_DASHES",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_OVERLAY",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DARKEN",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LIGHTEN",
+          "header": "lunivect/render2d.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_COLOR_DODGE",
+          "header": "lunivect/render2d.h",
+          "value": "7u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_COLOR_BURN",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_HARD_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "9u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SOFT_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "10u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DIFFERENCE",
+          "header": "lunivect/render2d.h",
+          "value": "11u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_EXCLUSION",
+          "header": "lunivect/render2d.h",
+          "value": "12u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_HUE",
+          "header": "lunivect/render2d.h",
+          "value": "13u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SATURATION",
+          "header": "lunivect/render2d.h",
+          "value": "14u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "15u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LUMINOSITY",
+          "header": "lunivect/render2d.h",
+          "value": "16u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SUBTRACT",
+          "header": "lunivect/render2d.h",
+          "value": "17u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DIVIDE",
+          "header": "lunivect/render2d.h",
+          "value": "18u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LINEAR_BURN",
+          "header": "lunivect/render2d.h",
+          "value": "19u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LINEAR_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "20u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_VIVID_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "21u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_PIN_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "22u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_HARD_MIX",
+          "header": "lunivect/render2d.h",
+          "value": "23u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DARKER_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "24u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LIGHTER_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "25u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC",
+          "header": "lunivect/render2d.h",
+          "value": "26u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST",
+          "header": "lunivect/render2d.h",
+          "value": "27u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_OVER",
+          "header": "lunivect/render2d.h",
+          "value": "28u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_IN",
+          "header": "lunivect/render2d.h",
+          "value": "29u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_IN",
+          "header": "lunivect/render2d.h",
+          "value": "30u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_OUT",
+          "header": "lunivect/render2d.h",
+          "value": "31u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_OUT",
+          "header": "lunivect/render2d.h",
+          "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_ATOP",
+          "header": "lunivect/render2d.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_ATOP",
+          "header": "lunivect/render2d.h",
+          "value": "34u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_XOR",
+          "header": "lunivect/render2d.h",
+          "value": "35u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_OVER",
+          "header": "lunivect/render2d.h",
+          "value": "LNV_CANVAS_BLEND_NORMAL",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_PLUS",
+          "header": "lunivect/render2d.h",
+          "value": "LNV_CANVAS_BLEND_ADD",
           "stability": "stable"
         },
         {

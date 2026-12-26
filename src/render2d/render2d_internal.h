@@ -56,7 +56,7 @@
 #define LNV_R2D_CLIP_FLAG_SDF 1u
 #define LNV_R2D_CLIP_FLAG_MASK 2u
 #define LNV_R2D_BLEND_COUNT 4u
-#define LNV_R2D_BLEND_ERASE LNV_R2D_BLEND_COUNT          /* dst * (1 - src.a), for custom items only */
+#define LNV_R2D_BLEND_ERASE LNV_R2D_BLEND_COUNT          /* dst * (1 - src.a); not in the API */
 #define LNV_R2D_BLEND_STATE_COUNT (LNV_R2D_BLEND_COUNT + 1u)
 #define LNV_R2D_TARGET_FMT_COUNT 6u    /* 0..4 user color formats, 5 = R8_UNORM internal mask */
 #define LNV_R2D_LAYER_POOL_IDLE_FRAMES 180u /* release idle pooled textures unused for >= 180 frames */
@@ -429,6 +429,12 @@ typedef uint32_t LnvR2dStackKind_;
 #define LNV_R2D_STACK_CLIP_MASK       7u
 #define LNV_R2D_STACK_CLIP_PATH       8u
 
+struct LnvR2dStackEntry_;
+/* Draws a finished layer in lnv_canvas_pop, in place of an image: `layer` with the coordinates `uv` is what belongs into `box` (in
+ * pixels of the main canvas); NULL = the layer is empty or not visible. */
+typedef void (*LnvR2dComposite_)(LnvCanvas *c, const struct LnvR2dStackEntry_ *e, const LnvR2dPass_ *layer, const LnvR2dBox_ *box,
+                                 const float uv[4]);
+
 typedef struct LnvR2dStackEntry_ {
     LnvR2dStackKind_ kind;
     union {
@@ -472,6 +478,7 @@ typedef struct LnvR2dStackEntry_ {
             float composite_opacity;
             LnvCanvasBlend composite_blend;
             LnvR2dFilterChain_ *filters; /* arena-allocated; NULL = none */
+            LnvR2dComposite_ composite;  /* NULL = as an image with `composite_blend` */
         } layer;
         float prev_opacity;
         LnvCanvasBlend prev_blend;
@@ -551,9 +558,9 @@ struct LnvRender2D {
     LnvGpuTexture dummy_r8_2d;
     LnvGpuBuffer empty_clip_buf;
     LnvGpuBuffer empty_custom_ubuf;
-    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
-    LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
-    LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_COUNT];
+    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
+    LnvGpuPipeline path_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
+    LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
     LnvR2dShaderRec_ backdrop_shader;   /* created on first use */
     LnvR2dShaderRec_ glass_shader;      /* created on first use */
     struct LnvR2dFx_ *fx;               /* fx.c: created on first use */
@@ -688,6 +695,8 @@ LnvResult lnv_r2d_backdrop_resolve_(LnvCanvas *c, const LnvFilterOp *ops, uint32
 LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint32_t layer_pass, LnvR2dFilterOut_ *out);
 /* Append a pass that shows `area` of what is visible in front of the current position: `passes`, innermost
  * first, as recorded so far. */
+/* The passes that, one over the other, show what is on the canvas now (canvas.c). Innermost first; the count is returned. */
+uint32_t lnv_r2d_backdrop_passes_(const LnvCanvas *c, uint32_t passes[LNV_CANVAS_MAX_LAYER_DEPTH + 1u]);
 LnvResult lnv_r2d_backdrop_replay_(LnvCanvas *c, const uint32_t *passes, uint32_t count, LnvR2dBox_ area, uint32_t *out_pass);
 /* The shader record of lnv_canvas_draw_backdrop, created on first use. */
 LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out);
@@ -700,7 +709,7 @@ void lnv_r2d_filter_destroy_(LnvRender2D *r);
 LnvR2dShaderRec_ *lnv_r2d_shader_get_(LnvRender2D *r, LnvRender2DShader shader);
 void lnv_r2d_shader_release_gpu_(LnvRender2D *r, LnvR2dShaderRec_ *rec);
 
-/* ---- Shapes with styles (fx.c, stroke.c, fill.c, mesh.c; RFC-0029 §5.2, §5.3) --------------------------------- */
+/* ---- Shapes with styles (fx.c, stroke.c, fill.c, mesh.c, blend.c; RFC-0029 §5.1 to §5.3) --------------------------------- */
 /* A program that calls none of the functions that need this must not contain it: render2d.c and canvas.c reach it only through
  * LnvRender2D::fx, which those functions create. */
 
@@ -727,12 +736,15 @@ typedef uint32_t LnvR2dFxShader_;
 #define LNV_R2D_FX_FILL 1u
 #define LNV_R2D_FX_FILL_PATH 2u              /* a record has one vertex shader: that for paths */
 #define LNV_R2D_FX_MESH 3u
-#define LNV_R2D_FX_SHADER_COUNT 4u
+#define LNV_R2D_FX_BLEND 4u
+#define LNV_R2D_FX_SHADER_COUNT 5u
 
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
     void (*begin)(LnvRender2D *r);
     void (*destroy)(LnvRender2D *r);
+    /* Called while drawing, with the pipeline set: bind the table of the item, and draw it if it is a RUN. */
+    void (*bind)(LnvGpuCommandBuffer *cmd, const LnvR2dDrawItem_ *item);
     LnvR2dShaderRec_ shaders[LNV_R2D_FX_SHADER_COUNT];
     /* The table that is being filled, and the record that was written last: lines often have the same style. */
     LnvGpuTransient table;

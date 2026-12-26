@@ -43,6 +43,25 @@ static void r2d_fx_destroy(LnvRender2D *r)
     r->fx = NULL;
 }
 
+static void r2d_fx_bind(LnvGpuCommandBuffer *cmd, const LnvR2dDrawItem_ *item)
+{
+    LnvGpuBindGroupEntry g;
+    LnvGpuBindGroupDesc d;
+    memset(&g, 0, sizeof(g));
+    g.buffer.id = item->fx.table_buf;
+    g.offset = item->fx.table_off;
+    g.range = (uint64_t)LNV_R2D_FX_TABLE_ROWS * 16u;
+    d.entries = &g;
+    d.entry_count = 1u;
+    lnv_gpu_cmd_set_bind_group(cmd, 2u, &d);
+    if (item->draw_kind == LNV_R2D_DRAW_RUN) {
+        LnvGpuBuffer own;
+        own.id = item->fx.inst_buf;
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, own, item->fx.inst_off);
+        lnv_gpu_cmd_draw(cmd, item->fx.vert_count, item->fx.inst_count, 0u, 0u);
+    }
+}
+
 LnvR2dFx_ *lnv_r2d_fx_(LnvCanvas *c, const char *fn)
 {
     LnvRender2D *r = c->r2d;
@@ -54,6 +73,7 @@ LnvR2dFx_ *lnv_r2d_fx_(LnvCanvas *c, const char *fn)
         }
         fx->begin = r2d_fx_begin;
         fx->destroy = r2d_fx_destroy;
+        fx->bind = r2d_fx_bind;
         r->fx = fx;
     }
     return r->fx;

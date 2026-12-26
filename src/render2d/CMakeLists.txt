@@ -4,6 +4,7 @@
 set(LNV_RENDER2D_SOURCES
     render2d.c
     atlas.c
+    blend.c
     canvas.c
     cube_lut.c
     fill.c

@@ -38,6 +38,9 @@ int main(int argc, char **argv)
         lnv_canvas_stroke_shape(c, &shape, &dashed, &ink);
         lnv_canvas_fill_shape(c, &shape, &ink);
         lnv_canvas_draw_mesh_gradient(c, &mesh);
+        layer.blend = LNV_CANVAS_BLEND_OVERLAY;
+        lnv_canvas_push_blend_layer(c, &layer);
+        lnv_canvas_pop(c);
     }
 #endif
     r += (int)lnv_render2d_end(r2d, c, NULL);
