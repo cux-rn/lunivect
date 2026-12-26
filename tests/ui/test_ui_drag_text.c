@@ -2995,9 +2995,17 @@ static void test_same_document_in_windows(void)
 
 static LnvResult td_convert(void *user, const LnvValue *in, LnvValue *out, bool to_model)
 {
+    /* What it returns is its own: `in` can be gone after what it does below, which can also come by here again. */
+    static char texts[4][256];
+    static uint32_t next;
+    char *text = texts[next++ % 4u];
     LNV_UNUSED(user);
     if (td_convert_fails && !to_model) return LNV_ERR_INVALID_ARGUMENT;
+    LNV_CHECK(in->u.str.len < sizeof(texts[0]));
+    if (in->u.str.len > 0u) memcpy(text, in->u.str.ptr, in->u.str.len);
+    text[in->u.str.len] = '\0';
     *out = *in;
+    out->u.str.ptr = text;
     if (++td_convert_calls == td_convert_at) {
         LnvUi *ui = td_convert_node[0]->f->ui;
         switch (td_convert_does) {
