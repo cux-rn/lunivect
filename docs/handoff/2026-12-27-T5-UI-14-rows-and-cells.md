@@ -52,4 +52,29 @@
 
 ## 测试
 
-@@TESTS@@
+本机跑的，在最后的源码上，都是 0 失败：
+
+| 在哪里 | 跑了什么 |
+|---|---|
+| Windows Debug、Release 静态、Release 共享（MSVC） | 全量编译，含指南的 C 段落按 C 和 C++ 编译 |
+| Windows Debug、Release 静态 | `ui.` 42 组 1303 条（有的条目在两组里）、派生类那一遍 282 条、`layout.` 160 条 |
+| 三棵树 | 两个例子、`embed_ui`、`doc.*`、打包自测；共享那棵还有安装冒烟检查，它从 SDK 压缩包里拿出例子编译并运行 |
+| Linux GCC 发布版、Clang ASan+UBSan+LSan | GCC 全量编译（不含 `apps/` 和基准），ASan 只编用到的目标；`ui.` 1256 条、`layout.` 160 条、两个例子 |
+| Linux Clang TSan | 同样的测试；整个 `ui.` 在一个进程里跑了四次，有一次报了一处竞争，见下面 |
+| 参考图 `ui_` 67 张 | D3D11、D3D12（WARP），Vulkan、GLES3（lavapipe、llvmpipe） |
+| clang-cl、NDK r30 的 clang | 改过的 C 文件，只查语法和警告 |
+| 单文件版 | `render2d` 和 `full` 用 clang、clang++ 查警告，`full` 用 GCC `-O3` 编译 |
+| 仓库检查 | `check_repo`、`check_abi`、`known_issues`、`metagen` 和打包的测试、登记的测试 |
+
+**行和读屏的随机测试** `ui.rows.anything`：每一步按定义重新算一遍哪几行看得见、每一行的读屏信息、按坐标找、焦点，和实现比。平时 30 个种子；本机跑过 1 万多个种子，每个 200 步。它在 Linux 上查出了上面“粘在末尾”的错误，因为同一个种子在不同编译器上原来不是同一串操作，现在是了。
+
+**故意改坏** 709 处：621 处有测试发现，22 处编译不过，66 处没有发现。逐个看过：等价的、只影响快慢的、只在内存用完时有差别的，或由别的组管的（试验只跑 `ui.rows.`、`ui.grid.`、`ui.area.`、`ui.custom.` 四组）。留下一处真的没有测试：控件自己的部分比给的位置还多时，`lnv_uisem_parts_` 告诉它还剩几个位置。
+
+**指南的段落**另外登记成控件跑过一遍（临时程序，不在仓库里），0 失败。
+
+### 审查和合并前要知道的
+
+- **`ScrollArea` 的三张参考图换了**（`ui_scroll_area_light`、`_dark`、`_contrast`）：现在有默认的背景、边框和圆角，内容在边框里面。**Metal 的三张没有换**，要用 macOS CI 产出的图；在那之前这三张在 macOS 上会失败。
+- **TSan 的那一次**：一边是 lavapipe 的工作线程（在 `libgcc_s` 里），另一边是 `fontconfig` 映射文件，两边都不是我们的代码，之后三次没有再出现；按组分开跑（CI 的跑法）时 `ui.grid.` 九次都没有。`tsan.supp` 里没有为它加条目。
+
+没有测：macOS、Android、iOS，真的读屏软件、触摸屏和输入法。
