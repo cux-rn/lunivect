@@ -137,6 +137,7 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
     p->has_text = has_text;
     p->file_count = desc->file_count;
     p->local = desc->local;
+    p->allowed = desc->allowed;
     p->items = *items;
     p->shown = desc->count > 0u ? desc->count : items->count;
     lnv_vec_init(&p->keys, ui->alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
@@ -418,7 +419,7 @@ static bool lnv_uidrag_come_in_(LnvUi *ui, LnvUiDrag_ *d)
     if (d->serial != serial) return false;
     d->pos = d->at;
     d->mods = d->keys;
-    lnv_uidrag_enter_(ui, d, d->own, d->viewport, d->own_allowed);
+    lnv_uidrag_enter_(ui, d, d->own, d->viewport, d->own->allowed);
     return true;
 }
 
@@ -630,20 +631,24 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     LnvUiDragPayload_ *p = d->own;
     uint32_t serial = d->serial;
     LnvDataOffer offer = lnv_data_offer_default();
+    /* Without the flag no other program moves anything away. If moving is all there is, others get nothing, but the drag still has to be able
+     * to go to our other windows: they ask the content itself what is allowed. */
+    const LnvDragAction others = (d->flags & LNV_UI_DRAG_MOVE_OUT) != 0u ? p->allowed : p->allowed & ~LNV_DRAG_ACTION_MOVE;
+    const bool shows = others != LNV_DRAG_ACTION_NONE && p->type_count > 0u;
     LnvResult r;
     d->stage = LNV_UIDRAG_OUTSIDE_;
     lnv_uidrag_leave_(ui, d);
     if (d->serial != serial) return;
     d->head.has_pointer = false;
     d->out_again_ns = 0;
-    offer.types = p->type_count > 0u ? p->types : lnv_uidrag_private_types_;
-    offer.type_count = p->type_count > 0u ? p->type_count : 1u;
+    offer.types = shows ? p->types : lnv_uidrag_private_types_;
+    offer.type_count = shows ? p->type_count : 1u;
     offer.provide = lnv_uidrag_offer_provide_;
     offer.release = lnv_uidrag_offer_release_;
-    if (p->offer.make_files != NULL) offer.make_files = lnv_uidrag_offer_make_files_;
+    if (shows && p->offer.make_files != NULL) offer.make_files = lnv_uidrag_offer_make_files_;
     offer.user = p;
     p->refs += 2u; /* one for the host, one for this function */
-    r = d->host.start(d->host.user, d->viewport, &offer, d->own_allowed, p, &p->out_id);
+    r = d->host.start(d->host.user, d->viewport, &offer, others != LNV_DRAG_ACTION_NONE ? others : LNV_DRAG_ACTION_COPY, p, &p->out_id);
     if (r != LNV_OK) p->refs--;
     if (d->serial != serial) { /* over already: the source is gone, or the program has cancelled it */
         if (r == LNV_OK && !p->out_cancelled && p->dropped == LNV_DRAG_ACTION_NONE && d->host.cancel != NULL) {
@@ -833,7 +838,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     LnvResult r;
     if (desc->size < sizeof(LnvUiDragDesc) || desc->allowed == 0u ||
         (desc->allowed & ~(LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK)) != 0u ||
-        (desc->flags & ~(LNV_UI_DRAG_STAY_INSIDE | LNV_UI_DRAG_NO_PREVIEW)) != 0u ||
+        (desc->flags & ~(LNV_UI_DRAG_STAY_INSIDE | LNV_UI_DRAG_NO_PREVIEW | LNV_UI_DRAG_MOVE_OUT)) != 0u ||
         (desc->file_count > 0u && desc->files == NULL) || isinf(desc->hotspot.x) || isinf(desc->hotspot.y)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: invalid descriptor", fn);
     }
@@ -870,7 +875,6 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     n = lnv_ui_get_node_(ui, source);
     d->own = p;
     d->flags = desc->flags;
-    d->own_allowed = desc->allowed;
     d->viewport = was.viewport;
     d->pointer_id = was.pointer_id;
     d->pointer_type = was.pointer_type;
@@ -994,7 +998,8 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         lnv_uidrag_end_dropped_(d->own, &a);
     } else if (end->accepted) {
         a.action = end->action;
-        a.remove_source = end->remove_source && a.action == LNV_DRAG_ACTION_MOVE && a.result == LNV_OK;
+        a.remove_source = end->remove_source && a.action == LNV_DRAG_ACTION_MOVE && a.result == LNV_OK &&
+                          (d->flags & LNV_UI_DRAG_MOVE_OUT) != 0u;
         a.external = true;
     } else {
         a.outside = end->dropped && end->outside;
@@ -1069,18 +1074,19 @@ static LnvResult lnv_uidrag_input_(LnvUi *ui, LnvUiDrag_ *d, LnvUiDragPayload_ *
 {
     uint32_t serial, type_count = 0u;
     bool same = p != NULL || lnv_uidrag_index_types_(d, in, &type_count);
+    const LnvDragAction allowed = p != NULL ? p->allowed : in->allowed;     /* the system only knows what other programs may do */
     LnvResult r;
     if (d->over && (d->content != p || d->over_viewport != viewport || !same)) lnv_uidrag_leave_(ui, d);
     if (!d->over) {
-        lnv_uidrag_enter_(ui, d, p, viewport, in->allowed);
+        lnv_uidrag_enter_(ui, d, p, viewport, allowed);
         d->system = true;
     } else if (!d->system) {
         return LNV_OK; /* one of those handlers has begun a drag */
     }
     d->pos = in->position;
     d->mods = lnv_uiev_normalize_mods_(in->mods);
-    d->allowed = in->allowed;
-    d->asked = in->proposed;
+    d->allowed = allowed;
+    d->asked = (allowed & ~in->allowed) == 0u ? in->proposed : LNV_DRAG_ACTION_NONE;     /* else it has chosen from too few */
     if (p == NULL) {
         /* Most of the time there is nothing to copy; a drag that has just come has none yet. */
         r = d->type_count != type_count ? lnv_uidrag_copy_types_(d, in, type_count) : LNV_OK;

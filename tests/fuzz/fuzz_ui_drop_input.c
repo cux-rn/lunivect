@@ -121,7 +121,7 @@ static void fuzz_drop_start(FuzzDrop *f, LnvNode source, uint8_t how)
         d.offer = &offer;
     }
     d.allowed = 1u + (LnvDragAction)((how >> 4u) & 7u) % 7u;
-    if ((how & 0x80u) != 0u) d.flags = (LnvUiDragFlags)(1u + (how >> 4u) % 3u);
+    if ((how & 0x80u) != 0u) d.flags = (LnvUiDragFlags)(how >> 4u) & 7u;
     if ((how & 0x0Cu) == 0x0Cu) d.preview = f->records[f->slot[how % FUZZ_DROP_NODES]].node;
     f->started++; /* onDragFinish can come before the function returns */
     if ((how & 8u) != 0u) f->offered++;
@@ -215,11 +215,16 @@ static void fuzz_drop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
         which = 3u;
         break;
     }
-    default:
+    default: {
+        const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)ev->args;
         f->finished++;
         FUZZ_DROP_CHECK(f->finished <= f->started);
+        FUZZ_DROP_CHECK(!a->remove_source || a->action == LNV_DRAG_ACTION_MOVE);
+        /* No other program takes anything away that it may not. */
+        FUZZ_DROP_CHECK(!a->remove_source || !a->external || (lnv_uidrag_get_(ui)->flags & LNV_UI_DRAG_MOVE_OUT) != 0u);
         which = 4u;
         break;
+    }
     }
     if (n->when != which || f->depth >= 4u) return;
     f->depth++;
@@ -242,7 +247,14 @@ static LnvResult fuzz_drop_host_start(void *user, LnvViewportId viewport, const 
                                       void *session, uint64_t *out_drag_id)
 {
     FuzzDrop *f = (FuzzDrop *)user;
+    const LnvDragAction real = ((const LnvUiDragPayload_ *)session)->allowed;
+    const bool may = (lnv_uidrag_get_(f->ui)->flags & LNV_UI_DRAG_MOVE_OUT) != 0u;
     LNV_UNUSED(viewport);
+    FUZZ_DROP_CHECK(allowed != 0u && ((allowed & LNV_DRAG_ACTION_MOVE) == 0u || may));
+    if (allowed != (may ? real : real & ~LNV_DRAG_ACTION_MOVE)) {   /* only moving, and that is not for others: they see nothing of it */
+        FUZZ_DROP_CHECK(real == LNV_DRAG_ACTION_MOVE && offer->type_count == 1u && offer->make_files == NULL);
+        FUZZ_DROP_CHECK(strcmp(offer->types[0], "application/x-lunivect-drag") == 0);
+    }
     if (f->has_out || (f->started & 7u) == 7u) return LNV_ERR_BUSY;
     f->out = *offer;
     f->session = session;
@@ -271,6 +283,7 @@ static void fuzz_drop_input(FuzzDrop *f, LnvDropPhase phase)
     LnvDropReply reply;
     const char *types[8];
     LnvResult r;
+    LnvDragAction may;
     uint8_t mask = fuzz_drop_byte(f), more = fuzz_drop_byte(f);
     uint32_t i;
     in.phase = phase;
@@ -300,11 +313,12 @@ static void fuzz_drop_input(FuzzDrop *f, LnvDropPhase phase)
         if ((more & 1u) != 0u) in.result = LNV_ERR_IO;
         if ((more & 2u) != 0u) in.type = NULL; /* only right when there is no content */
     }
+    may = in.session != NULL ? ((const LnvUiDragPayload_ *)in.session)->allowed : in.allowed;
     f->in = &in;
     r = lnv_ui_drop_input(f->ui, LNV_VIEWPORT_MAIN, &in, &reply);
     f->in = NULL;
     FUZZ_DROP_CHECK(r == LNV_OK || reply.action == LNV_DRAG_ACTION_NONE);
-    FUZZ_DROP_CHECK((reply.action & (reply.action - 1u)) == 0u && (reply.action & ~in.allowed) == 0u);
+    FUZZ_DROP_CHECK((reply.action & (reply.action - 1u)) == 0u && (reply.action & ~may) == 0u);
     FUZZ_DROP_CHECK(reply.type == 0u || reply.type < in.type_count);
 }
 

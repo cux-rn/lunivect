@@ -85,7 +85,8 @@ typedef struct LnvDropInput {
     uint64_t window_id;
     LnvVec2 position;                  /* in the window, DIP */
     LnvKeyMods mods;
-    LnvDragAction allowed;             /* by the source; COPY when the system does not tell */
+    LnvDragAction allowed;             /* by the source; COPY when the system does not tell. With `session`: to other programs,
+                                        * lnv_ui_drop_input knows itself what its own windows may do */
     LnvDragAction proposed;            /* by the system, one of `allowed`; NONE: it does not tell */
     const char *const *types;          /* MIME types, best first */
     uint32_t type_count;

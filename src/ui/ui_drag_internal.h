@@ -43,6 +43,7 @@ typedef struct LnvUiDragPayload_ {
     uint32_t file_count;
     const char *local_type;
     void *local;
+    LnvDragAction allowed;       /* to the windows of this program; others may do less, see lnv_uidrag_hand_over_ */
     LnvDragItems items;          /* as it is now; events get a copy of it, see lnv_uidrag_lend_ */
     LnvUiDragRanges_ *ranges;    /* of `items`, or NULL */
     bool follows;                /* the rows of a built-in list, wherever they go */
@@ -118,7 +119,6 @@ typedef struct LnvUiDrag_ {
     LnvUiDragStage_ stage;
     uint32_t serial;             /* changes when a drag ends: a handler may have done that */
     LnvUiDragFlags flags;
-    LnvDragAction own_allowed;
     LnvViewportId viewport;
     uint64_t pointer_id;
     LnvPointerType pointer_type;

@@ -2264,9 +2264,9 @@ the other fields have for a type comes first. `offer->release` runs when nobody 
 LnvDragOutEventData.remove_source is true on Windows if the source has to delete the original. With files (`file_paths_utf8`, or
 "text/uri-list" in `mime_items` or `offer`) the other program has to say so in both ways which Windows has for that: what DoDragDrop
 returns, and "Performed DropEffect". One that has moved them by itself, as Explorer does, reports only LNV_DRAG_ACTION_MOVE. Without
-files the first way is enough if the program does not use the second one at all and has read something of the content: WordPad and
-others move text like that. After a drag that nobody has taken, LnvDragOutEventData.dropped tells there whether the button was released
-or the drag was cancelled.
+files the first way is enough if the program does not use the second one at all and has read something of the content after the
+button was released: WordPad and others move text like that. After a drag that nobody has taken, LnvDragOutEventData.dropped tells
+there whether the button was released or the drag was cancelled.
 @thread platform-thread
 @ownership Borrows `platform`, `source_window`, and `desc` (all payloads copied before return). Takes over `desc->offer` on
            LNV_OK, else leaves it to the caller. Borrows `desc->session` until LNV_EVENT_DRAG_OUT_COMPLETE.
@@ -2310,7 +2310,9 @@ the control that it comes from, and LnvDataOffer.make_files is not called when t
 
 On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. If you answer
 LNV_DRAG_ACTION_MOVE for files of another program, you move them yourself, now or later: that program is told not to delete them.
-A drag that this platform has started with LnvDragDesc.session comes with that session and without content.
+A drag that this platform has started with LnvDragDesc.session comes with that session and without content. `fn` knows itself what its
+own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. Windows is told one of `allowed`
+then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and the cursor is a plain arrow, without the sign for copying.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows, and with the host backend: nothing is written to the log, the
         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,

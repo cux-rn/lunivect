@@ -229,12 +229,14 @@ static bool lnv_w32i_place_(const LnvW32DropTarget_ *t, DWORD keys, POINTL pt, L
 static LnvDropReply lnv_w32i_tell_(LnvPlatform *p, const LnvDropInput *in)
 {
     struct LnvDropIn_ *d = p->drop_in;
+    LnvDragAction allowed = d->allowed;
     LnvDropReply reply;
     reply.action = LNV_DRAG_ACTION_NONE;
     reply.type = 0u;
     d->fn(d->user, in, &reply);
+    if (d->session != NULL && reply.action == LNV_DRAG_ACTION_MOVE) allowed |= LNV_DRAG_ACTION_MOVE;   /* other programs may not */
     /* Whoever has got nothing cannot have moved it: that program would delete it. */
-    if ((reply.action & d->allowed) != reply.action || (reply.action & (reply.action - 1u)) != 0u || reply.type >= d->type_count ||
+    if ((reply.action & allowed) != reply.action || (reply.action & (reply.action - 1u)) != 0u || reply.type >= d->type_count ||
         in->result != LNV_OK) {
         reply.action = LNV_DRAG_ACTION_NONE;
     }
@@ -339,6 +341,15 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
     return reply.action;
 }
 
+/* What Windows hears of the answer. An effect that the source has not allowed means to it that nobody takes the drag, so it hears of one
+ * that is allowed when our own window moves what no other program may move; the source is told by the window what has really happened. */
+static DWORD lnv_w32i_effect_(LnvPlatform *p, LnvDragAction action)
+{
+    const LnvDragAction allowed = p->drop_in->allowed;
+    p->own_drag_moves = (action & ~allowed) != 0u;
+    return lnv_w32_effects_of_(p->own_drag_moves ? allowed & (0u - allowed) : action);
+}
+
 /* ==== IDropTarget ================================================================================================== */
 
 static POINT lnv_w32i_point_(POINTL pt)
@@ -372,7 +383,7 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
         if (strcmp(p->drop_in->names[i], "text/uri-list") == 0) p->drop_in->files = true;
     }
     action = lnv_w32i_over_(p, t, keys, pt).action;
-    *effect = p->drop_in->effect = lnv_w32_effects_of_(action);
+    *effect = p->drop_in->effect = lnv_w32i_effect_(p, action);
     if (p->drop_in->picture != NULL) {
         POINT at = lnv_w32i_point_(pt);
         LNV_W32I_PIC_ENTER_(p->drop_in->picture, t->hwnd, data, &at, *effect);
@@ -388,7 +399,7 @@ static HRESULT lnv_w32i_do_over_(LnvW32DropTarget_ *t, DWORD keys, POINTL pt, DW
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
-    *effect = p->drop_in->effect = lnv_w32_effects_of_(lnv_w32i_over_(p, t, keys, pt).action);
+    *effect = p->drop_in->effect = lnv_w32i_effect_(p, lnv_w32i_over_(p, t, keys, pt).action);
     if (p->drop_in->picture != NULL && p->drop_in->over == t) {
         POINT at = lnv_w32i_point_(pt);
         LNV_W32I_PIC_OVER_(p->drop_in->picture, &at, *effect);
@@ -404,6 +415,7 @@ static HRESULT lnv_w32i_do_leave_(LnvW32DropTarget_ *t)
     if (p == NULL) return S_OK;
     if (p->drop_in->picture != NULL && p->drop_in->over == t) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
     lnv_w32i_leave_(p, t);
+    p->own_drag_moves = false;
     lnv_w32i_end_(p, t);
     return S_OK;
 }
@@ -430,7 +442,7 @@ static HRESULT lnv_w32i_do_drop_(LnvW32DropTarget_ *t, IDataObject *data, DWORD 
         lnv_w32i_say_(data, L"Logical Performed DropEffect", DROPEFFECT_MOVE);
         *effect = DROPEFFECT_COPY;
     } else if (action != LNV_DRAG_ACTION_NONE) {
-        *effect = lnv_w32_effects_of_(action);
+        *effect = lnv_w32i_effect_(p, action);
         lnv_w32i_say_(data, L"Performed DropEffect", *effect);
     }
     lnv_w32i_end_(p, t);

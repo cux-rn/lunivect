@@ -411,7 +411,8 @@ static void on_song_drag_out(LnvUi *ui, LnvUiEvent *event, void *user) /* onDrag
 }
 ```
 
-- **`onDragFinish` 照旧恰好来一次**，`a->external` 为真表示别的程序收下了。要不要删原来的，还是只看 `a->remove_source`：资源管理器自己搬走文件时它是假的，因为没有东西要你删；写字板把文字“移动”过去时它是真的。
+- **`onDragFinish` 照旧恰好来一次**，`a->external` 为真表示别的程序收下了。要不要删原来的，还是只看 `a->remove_source`：别的程序默认只能复制，所以一首歌拖到记事本，歌还在。
+- **`allowed` 里的“移动”只管自己的窗口。** 别的程序也可以把它搬走时，加 `d.flags = LNV_UI_DRAG_MOVE_OUT`：文字编辑器里选中的文字、文件管理器里的文件，用户本来就这么期待。加了以后，资源管理器在同一个盘里会直接搬走文件（`remove_source` 是假，没有东西要你删），写字板会把文字“移动”过去（`remove_source` 是真，由你删）。拿不准就不加。只允许“移动”又没有这个标志的，别的程序什么也得不到。
 - **没人收下时**：按了 Esc 是 `a->cancelled`；在没人要的地方松了手，`a->action` 是 `LNV_DRAG_ACTION_NONE`，`a->cancelled` 是假。松在自己所有窗口之外时 `a->outside` 为真，`a->position` 是松开的位置（以来源所在的窗口为准），可以在那里开一个新窗口。
 - **文件要现造的**（解压、下载附件）写 `offer.make_files`：`provide` 只给出文件名，文件可以还不存在；真的放下时才调用 `make_files`，返回时文件必须都在。不要在 `provide` 里造：鼠标经过资源管理器它就会来要文件名，那时造就卡住了。
 - 只在窗口里有意义的东西，加 `LNV_UI_DRAG_STAY_INSIDE`，就不会交给系统。

@@ -63,6 +63,9 @@ typedef struct AdFx {
     IDropSource *source;
     HRESULT hr;
     DWORD effect;
+    DWORD may;                           /* what the source allows, as Windows knows it */
+    DWORD told;                          /* the last answer of a window to it */
+    bool arrow;                          /* we show the cursor ourselves */
 #endif
     uint32_t drags;
 } AdFx;
@@ -275,7 +278,10 @@ static int32_t ad_do_drag_(void *data, void *source, uint32_t allowed, uint32_t 
     f->hr = DRAGDROP_S_CANCEL;
     f->effect = DROPEFFECT_NONE;
     f->drags++;
-    LNV_CHECK((allowed & ~7u) == 0u);
+    f->may = allowed;
+    f->told = DROPEFFECT_NONE;
+    f->arrow = false;
+    LNV_CHECK(allowed != 0u && (allowed & ~7u) == 0u);
     if (f->script != NULL) f->script(f);
     *out_effect = (uint32_t)f->effect;
     return (int32_t)f->hr;
@@ -470,6 +476,37 @@ static IDropTarget *ad_target_(const AdFx *f, int window)
     return t;
 }
 
+/* A window has answered, and Windows asks for the cursor. What really happens to the content: that can be a move that Windows does not know
+ * of, because it would let other programs do it as well. Then there is an arrow, not the sign for a copy. */
+static DWORD ad_shows_(AdFx *f, DWORD told)
+{
+    HRESULT hr;
+    LNV_CHECK((told & f->may) == told);                          /* else Windows takes it for a refusal */
+    f->told = told;
+    (void)SetCursor(LoadCursor(NULL, IDC_CROSS));
+    hr = IDropSource_GiveFeedback(f->source, told);
+    f->arrow = hr == S_OK;
+    if (!f->arrow) {
+        LNV_CHECK(hr == DRAGDROP_S_USEDEFAULTCURSORS);
+        return told;
+    }
+    LNV_CHECK(GetCursor() == LoadCursor(NULL, IDC_ARROW));
+    LNV_CHECK(told != DROPEFFECT_NONE && (f->may & DROPEFFECT_MOVE) == 0u);
+    return DROPEFFECT_MOVE;
+}
+
+/* What Windows hears of a move in one of our windows. */
+static DWORD ad_moved_(const AdFx *f) { return (f->may & DROPEFFECT_MOVE) != 0u ? DROPEFFECT_MOVE : DROPEFFECT_COPY; }
+
+static void ad_away_(AdFx *f, IDropTarget *t)
+{
+    const HRESULT hr = IDropTarget_DragLeave(t);
+    LNV_CHECK(hr == S_OK);
+    LNV_CHECK(ad_shows_(f, DROPEFFECT_NONE) == DROPEFFECT_NONE);
+    /* Over another program, which copies. */
+    LNV_CHECK(IDropSource_GiveFeedback(f->source, DROPEFFECT_COPY) == DRAGDROP_S_USEDEFAULTCURSORS);
+}
+
 /* The mouse rests for `ms` with the button down, and Windows asks again and again. S_OK, or what the source wants. */
 static HRESULT ad_rest_(AdFx *f, int ms)
 {
@@ -477,7 +514,7 @@ static HRESULT ad_rest_(AdFx *f, int ms)
     HRESULT hr;
     do {
         hr = IDropSource_QueryContinueDrag(f->source, FALSE, MK_LBUTTON);
-        LNV_CHECK(IDropSource_GiveFeedback(f->source, DROPEFFECT_MOVE) == DRAGDROP_S_USEDEFAULTCURSORS);
+        LNV_CHECK(IDropSource_GiveFeedback(f->source, f->told) == (f->arrow ? S_OK : DRAGDROP_S_USEDEFAULTCURSORS));
         lnv_sleep_ns(2 * LNV_NS_PER_MS);
     } while (hr == S_OK && lnv_time_now_ns() < until);
     return hr;
@@ -486,16 +523,16 @@ static HRESULT ad_rest_(AdFx *f, int ms)
 /* Over the box of a window. What the cursor says. */
 static DWORD ad_enter_(AdFx *f, int window, DWORD keys)
 {
-    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DWORD effect = f->may;
     LNV_CHECK(IDropTarget_DragEnter(ad_target_(f, window), f->data, keys | MK_LBUTTON, ad_screen_(f, window, 90.0f, 20.0f), &effect) == S_OK);
-    return effect;
+    return ad_shows_(f, effect);
 }
 
 static DWORD ad_over_(AdFx *f, int window, DWORD keys)
 {
-    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DWORD effect = f->may;
     LNV_CHECK(IDropTarget_DragOver(ad_target_(f, window), keys | MK_LBUTTON, ad_screen_(f, window, 91.0f, 21.0f), &effect) == S_OK);
-    return effect;
+    return ad_shows_(f, effect);
 }
 
 static void ad_drop_(AdFx *f, int window, DWORD keys)
@@ -503,9 +540,25 @@ static void ad_drop_(AdFx *f, int window, DWORD keys)
     IDropTarget *t = ad_target_(f, window);
     const POINTL pt = ad_screen_(f, window, 90.0f, 20.0f);
     LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
-    f->effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    f->effect = f->may;
     LNV_CHECK(IDropTarget_Drop(t, f->data, keys, pt, &f->effect) == S_OK);
     f->hr = DRAGDROP_S_DROP;
+}
+
+static HRESULT ad_ask_(AdFx *f, UINT id)
+{
+    FORMATETC fmt;
+    STGMEDIUM m;
+    HRESULT hr;
+    memset(&fmt, 0, sizeof(fmt));
+    memset(&m, 0, sizeof(m));
+    fmt.cfFormat = (CLIPFORMAT)id;
+    fmt.dwAspect = (DWORD)DVASPECT_CONTENT;
+    fmt.lindex = -1;
+    fmt.tymed = (DWORD)TYMED_HGLOBAL;
+    hr = IDataObject_GetData(f->data, &fmt, &m);
+    if (hr == S_OK) ReleaseStgMedium(&m);
+    return hr;
 }
 
 /* ==== The other window, and home ============================================================== */
@@ -529,16 +582,16 @@ static void ad_script_other_(AdFx *f)
     LNV_CHECK(f->frames[0] > before[0]);                         /* the preview has left the first one */
     LNV_CHECK(f->frames[1] > before[1]);                         /* and the box in the second one is marked */
     LNV_CHECK(c1.live_resize_frames == c0.live_resize_frames);
-    LNV_CHECK(ad_over_(f, 1, MK_CONTROL) == DROPEFFECT_COPY);
+    LNV_CHECK(ad_over_(f, 1, MK_CONTROL) == (DWORD)((f->desc.allowed & LNV_DRAG_ACTION_COPY) != 0u ? DROPEFFECT_COPY : DROPEFFECT_MOVE));
     LNV_CHECK(ad_over_(f, 1, 0u) == DROPEFFECT_MOVE);
     ad_drop_(f, 1, 0u);
-    LNV_CHECK(f->effect == DROPEFFECT_MOVE);
+    LNV_CHECK(f->effect == ad_moved_(f));
 }
 
 static void ad_script_home_(AdFx *f)
 {
     LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
-    LNV_CHECK(IDropTarget_DragLeave(ad_target_(f, 1)) == S_OK);
+    ad_away_(f, ad_target_(f, 1));
     LNV_CHECK(ad_enter_(f, 0, MK_CONTROL) == DROPEFFECT_COPY);
     LNV_CHECK(ad_rest_(f, 60) == S_OK);
     ad_drop_(f, 0, MK_CONTROL);
@@ -547,13 +600,13 @@ static void ad_script_home_(AdFx *f)
 
 static void ad_script_nowhere_(AdFx *f)
 {
-    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DWORD effect = f->may;
     LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
-    LNV_CHECK(IDropTarget_DragLeave(ad_target_(f, 1)) == S_OK);
+    ad_away_(f, ad_target_(f, 1));
     /* Where no control wants it. The events of before are not for that: it is our own. */
     LNV_CHECK(IDropTarget_DragEnter(ad_target_(f, 1), f->data, MK_LBUTTON, ad_screen_(f, 1, 10.0f, 100.0f), &effect) == S_OK);
     LNV_CHECK_EQ_U64(effect, DROPEFFECT_NONE);
-    LNV_CHECK(IDropTarget_DragLeave(ad_target_(f, 1)) == S_OK);
+    ad_away_(f, ad_target_(f, 1));
     LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
     f->hr = DRAGDROP_S_DROP;                                     /* nobody has set an effect */
 }
@@ -598,6 +651,96 @@ static void ad_script_foreign_(AdFx *f)
     LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
 }
 
+/* A program that moves what it takes if it may, as an editor does with text, and copies it otherwise. */
+static void ad_script_mover_(AdFx *f)
+{
+    LNV_CHECK(IDropSource_GiveFeedback(f->source, ad_moved_(f)) == DRAGDROP_S_USEDEFAULTCURSORS);
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    f->hr = DRAGDROP_S_DROP;
+    if (ad_ask_(f, CF_UNICODETEXT) == S_OK) f->effect = ad_moved_(f);
+}
+
+static void ad_script_there_and_mover_(AdFx *f)
+{
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
+    LNV_CHECK(ad_rest_(f, 20) == S_OK);
+    ad_away_(f, ad_target_(f, 1));
+    LNV_CHECK(ad_enter_(f, 0, 0u) == DROPEFFECT_MOVE);
+    ad_away_(f, ad_target_(f, 0));
+    ad_script_mover_(f);
+}
+
+/* It says so by itself, as Windows does while another program drags; the next time it goes on with this one. */
+static void (*g_ad_after_)(AdFx *f);
+static void ad_script_busy_once_(AdFx *f)
+{
+    f->script = g_ad_after_;
+    f->hr = E_FAIL;
+}
+
+/* Other programs take nothing away unless the application has said that they may; its own windows do, in any case. */
+static void test_ad_move_out(void)
+{
+    static const struct {
+        void (*script)(AdFx *f);
+        const char *said[2][2];                                  /* only MOVE is allowed or not; the flag */
+    } ways[] = {
+        { ad_script_mover_, { { "start finish0(copy external)", "start finish0(move remove external)" },
+                              { "start finish0(none outside)", "start finish0(move remove external)" } } },
+        { ad_script_there_and_mover_, { { "start finish0(copy external)", "start finish0(move remove external)" },
+                                        { "start finish0(none outside)", "start finish0(move remove external)" } } },
+        { ad_script_other_, { { "start drop1(app/card move) finish0(move remove)", "start drop1(app/card move) finish0(move remove)" },
+                              { "start drop1(app/card move) finish0(move remove)", "start drop1(app/card move) finish0(move remove)" } } },
+    };
+    AdFx f;
+    uint32_t i, drags = 0u;
+    int only, flag, busy;
+    if (!ad_open_(&f, 0u)) return;
+    for (i = 0u; i < 3u * 8u; ++i) {                             /* the ways change first: one drag must not leave anything to the next one */
+        const uint32_t way = i % 3u;
+        only = (int)(i / 3u & 1u);
+        flag = (int)(i / 6u & 1u);
+        busy = (int)(i / 12u & 1u);
+        f.desc.allowed = only != 0 ? LNV_DRAG_ACTION_MOVE : LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+        f.desc.flags = flag != 0 ? LNV_UI_DRAG_MOVE_OUT : 0u;
+        g_ad_after_ = ways[way].script;
+        f.script = busy != 0 ? ad_script_busy_once_ : g_ad_after_;
+        drags = f.drags;
+        ad_lift_(&f);
+        ad_leave_(&f);
+        if (busy != 0) {                                         /* half a second later it is tried again */
+            const int64_t until = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+            while (f.drags < drags + 2u && lnv_time_now_ns() < until) {
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(5 * LNV_NS_PER_MS);
+            }
+        }
+        LNV_CHECK_EQ_U64(f.drags, drags + (busy != 0 ? 2u : 1u));
+        LNV_CHECK_EQ_U64(f.may, flag == 0 ? DROPEFFECT_COPY : (only != 0 ? DROPEFFECT_MOVE : DROPEFFECT_COPY | DROPEFFECT_MOVE));
+        ad_let_go_(&f);
+        if (!ad_said_(&f, ways[way].said[only][flag])) {
+            LNV_CHECK(false);
+            printf("  way %u, only %d, flag %d, busy %d\n", (unsigned)way, only, flag, busy);
+        }
+        LNV_CHECK(f.released == i + 1u && f.errors == 0u && f.own_ends == 0u);
+    }
+    /* A finger stays inside, where nothing is different. */
+    f.desc.allowed = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    drags = f.drags;
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_DOWN, LNV_POINTER_TOUCH, 20.0f, 10.0f);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    lnv_sleep_ns(700 * LNV_NS_PER_MS);
+    ad_settle_(&f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_TOUCH, 400.0f, 20.0f);
+    ad_settle_(&f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_TOUCH, 90.0f, 20.0f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_TOUCH, 90.0f, 20.0f);
+    ad_settle_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop0(app/card move) finish0(move remove)"));
+    LNV_CHECK(f.drags == drags && f.errors == 0u);
+    ad_close_(&f);
+}
+
 static void test_ad_out(void)
 {
     static const struct {
@@ -613,6 +756,7 @@ static void test_ad_out(void)
     AdFx f;
     uint32_t i;
     if (!ad_open_(&f, LNV_APP_DRAG_DROP_OLD_EVENTS)) return;
+    f.desc.flags = LNV_UI_DRAG_MOVE_OUT;                         /* Windows hears what happens; else see move_out */
     for (i = 0u; i < 5u; ++i) {
         f.script = ways[i].script;
         ad_lift_(&f);
@@ -768,22 +912,6 @@ static LnvResult ad_provide_files_(void *user, const char *type, LnvStrBuf *out)
     return lnv_strbuf_append_cstr(out, "file:///C:/late.txt");
 }
 
-static HRESULT ad_ask_(AdFx *f, UINT id)
-{
-    FORMATETC fmt;
-    STGMEDIUM m;
-    HRESULT hr;
-    memset(&fmt, 0, sizeof(fmt));
-    memset(&m, 0, sizeof(m));
-    fmt.cfFormat = (CLIPFORMAT)id;
-    fmt.dwAspect = (DWORD)DVASPECT_CONTENT;
-    fmt.lindex = -1;
-    fmt.tymed = (DWORD)TYMED_HGLOBAL;
-    hr = IDataObject_GetData(f->data, &fmt, &m);
-    if (hr == S_OK) ReleaseStgMedium(&m);
-    return hr;
-}
-
 static void ad_script_explorer_(AdFx *f)
 {
     int i;
@@ -801,8 +929,7 @@ static void ad_script_explorer_(AdFx *f)
 static void ad_script_explorer_and_back_(AdFx *f)
 {
     LNV_CHECK(ad_ask_(f, CF_HDROP) == S_OK);
-    (void)ad_enter_(f, 1, 0u);
-    LNV_CHECK(IDropSource_GiveFeedback(f->source, DROPEFFECT_MOVE) == DRAGDROP_S_USEDEFAULTCURSORS);
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
     ad_drop_(f, 1, 0u);
 }
 
@@ -844,7 +971,7 @@ static void ad_script_closed_and_explorer_(AdFx *f)
     (void)ad_enter_(f, 1, 0u);
     LNV_CHECK(IsWindow(hwnd) && !ad_shown_(hwnd));         /* it only goes when the drag is over */
     LNV_CHECK(ad_rest_(f, 40) == S_OK);
-    LNV_CHECK(IDropTarget_DragLeave(t) == S_OK);
+    ad_away_(f, t);
     IDropTarget_Release(t);
     ad_script_explorer_(f);
 }
@@ -1130,11 +1257,15 @@ static void test_ad_picture(void)
 static void ad_script_loss_(AdFx *f)
 {
     uint32_t before;
+    int64_t until;
     LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
     LNV_CHECK_OK(lnv_gpu_device_simulate_loss(lnv_app_device(f->app)));
-    LNV_CHECK(ad_rest_(f, 400) == S_OK);
+    until = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;             /* another one is made while the drag goes on; that can take some time */
+    do {
+        LNV_CHECK(ad_rest_(f, 50) == S_OK);
+    } while (lnv_gpu_device_is_lost(lnv_app_device(f->app)) && lnv_time_now_ns() < until);
     LNV_CHECK(!lnv_gpu_device_is_lost(lnv_app_device(f->app)));
-    LNV_CHECK(IDropTarget_DragLeave(ad_target_(f, 1)) == S_OK);
+    ad_away_(f, ad_target_(f, 1));
     LNV_CHECK(ad_rest_(f, 100) == S_OK);
     before = f->frames[1];
     LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
@@ -1297,6 +1428,41 @@ static LnvPlatformWindow *ad_float_(AdFx *f)
     return found;
 }
 
+/* The second window is closed while the drag is over it, and it has a floating one: both have to go at once, not when the user lets go. */
+static void ad_script_closed_with_floating_(AdFx *f)
+{
+    IDropTarget *t = ad_target_(f, 1);
+    LnvPlatformWindow *aux = lnv_platform_find_window_(f->plat, g_ad_floating_);
+    const HWND hwnd = (HWND)lnv_window_platform(f->w[1])->surface.window;
+    const HWND floating = aux != NULL ? (HWND)aux->surface.window : NULL;
+    IDropTarget_AddRef(t);
+    LNV_CHECK(ad_shown_(hwnd) && floating != NULL && ad_shown_(floating));
+    (void)ad_enter_(f, 1, 0u);
+    LNV_CHECK(IsWindow(hwnd) && !ad_shown_(hwnd));
+    LNV_CHECK(IsWindow(floating) && !ad_shown_(floating));
+    ad_away_(f, t);
+    IDropTarget_Release(t);
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    f->hr = DRAGDROP_S_DROP;
+}
+
+static void test_ad_closed_with_floating(void)
+{
+    AdFx f;
+    if (!ad_open_(&f, 0u)) return;
+    ad_dock_(&f, 1, ad_panel_(&f, f.ui[1], 0.0f, lnv_color8(200u, 100u, 50u, 255u)));
+    if (ad_float_(&f) == NULL) return;
+    f.on_over = ad_close_target_;
+    f.script = ad_script_closed_with_floating_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    f.w[1] = NULL;
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(none outside)"));
+    LNV_CHECK(lnv_platform_find_window_(f.plat, g_ad_floating_) == NULL);
+    ad_close_(&f);
+}
+
 static void test_ad_floating(void)
 {
     AdFx f;
@@ -1339,7 +1505,7 @@ static void ad_script_redocked_and_explorer_(AdFx *f)
     IDropTarget *t = pw != NULL ? (IDropTarget *)lnv_win32_drop_target_for_test_(pw) : NULL;
     const HWND hwnd = pw != NULL ? (HWND)pw->surface.window : NULL;
     const float scale = pw != NULL ? lnv_platform_window_content_scale(pw) : 1.0f;
-    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DWORD effect = f->may;
     POINT pt;
     POINTL at;
     LNV_CHECK(t != NULL);
@@ -1356,7 +1522,7 @@ static void ad_script_redocked_and_explorer_(AdFx *f)
     LNV_CHECK(f->on_over == NULL);
     LNV_CHECK(ad_rest_(f, 40) == S_OK);
     LNV_CHECK(IsWindow(hwnd) && !ad_shown_(hwnd));
-    LNV_CHECK(IDropTarget_DragLeave(t) == S_OK);
+    ad_away_(f, t);
     IDropTarget_Release(t);
     ad_script_explorer_(f);
 }
@@ -1600,6 +1766,7 @@ LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.stays_inside", test_ad_stays_inside},
 #if defined(_WIN32)
     {"conformance.app.drag.out", test_ad_out},
+    {"conformance.app.drag.move_out", test_ad_move_out},
     {"conformance.app.drag.no_room", test_ad_no_room},
     {"conformance.app.drag.busy", test_ad_busy},
     {"conformance.app.drag.let_go", test_ad_let_go},
@@ -1614,6 +1781,7 @@ LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.covered", test_ad_covered},
     {"conformance.app.drag.covered_and_stays", test_ad_covered_and_stays},
     {"conformance.app.drag.floating", test_ad_floating},
+    {"conformance.app.drag.closed_with_floating", test_ad_closed_with_floating},
     {"conformance.app.drag.files_after_a_docked_panel", test_ad_files_after_a_docked_panel},
     {"conformance.app.drag.own_drag", test_ad_own_drag},
     {"conformance.app.drag.own_offer", test_ad_own_offer},

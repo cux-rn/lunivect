@@ -177,6 +177,7 @@ LNV_INLINE LnvDataOffer lnv_data_offer_default(void)
 typedef uint32_t LnvUiDragFlags;
 #define LNV_UI_DRAG_STAY_INSIDE 0x1u   /* never leaves this LnvUi: no system drag */
 #define LNV_UI_DRAG_NO_PREVIEW  0x2u
+#define LNV_UI_DRAG_MOVE_OUT    0x4u   /* other programs may move it away, too (§3.3) */
 
 /** Rows [first, first + count) of a list. @stability experimental */
 typedef struct LnvListRange {
@@ -202,7 +203,7 @@ typedef struct LnvDragItems {
 typedef struct LnvUiDragDesc {
     uint32_t size;
     LnvUiDragFlags flags;
-    LnvDragAction allowed;             /* default COPY | MOVE */
+    LnvDragAction allowed;             /* default COPY | MOVE; other programs may not MOVE without LNV_UI_DRAG_MOVE_OUT */
     const char *local_type;            /* a name for `local`, such as "app/track"; targets list it in dropTypes */
     void *local;                       /* given to targets of this program; must live until onDragFinish */
     const char *text;                  /* UTF-8 text, or NULL */
@@ -283,11 +284,27 @@ typedef struct LnvDragFinishEventArgs {
 `remove_source` 为真要同时满足：动作是 `MOVE`；目标不是同一个列表；目标没有自己搬走。最后一条在 Windows 上看内容里有没有文件（`file_paths`，或者有 `text/uri-list` 这个类型）：
 
 - **有文件**，按微软给外壳定的规定：`DoDragDrop` 返回的效果和 `CFSTR_PERFORMEDDROPEFFECT` 都是 `DROPEFFECT_MOVE` 才由来源删除，否则目标已经搬走了，只报告 `action = MOVE`，应用刷新显示即可。
-- **没有文件**（2026-12-26 审查时改）：目标写了 `Performed DropEffect`，仍然要两处都是“移动”；**根本没写**，就按 OLE 的老规矩，返回值是“移动”就由来源删除。写字板、Word 这类目标收下文字后只返回 `DROPEFFECT_MOVE`，不写第二处；照文件的规定判断，“移动”就变成了复制。“写了 0”和“没写”是两回事，写得读不懂也算写了。还有一道保险：目标一次内容都没有要过，就什么也没拿到，这时不删。
+- **没有文件**（2026-12-26 审查时改）：目标写了 `Performed DropEffect`，仍然要两处都是“移动”；**根本没写**，就按 OLE 的老规矩，返回值是“移动”就由来源删除。写字板、Word 这类目标收下文字后只返回 `DROPEFFECT_MOVE`，不写第二处；照文件的规定判断，“移动”就变成了复制。“写了 0”和“没写”是两回事，写得读不懂也算写了。还有一道保险：**松手以后**目标一次内容都没有要过，就算它什么也没拿到，这时不删。松手以前读的不算：浏览器在拖动一进来就读全部内容，网页不要它也照样返回“移动”（Firefox 在允许 `COPY | MOVE` 时默认就是移动）。代价是浏览器的文本框收下时“移动”变成复制。
 
 资源管理器搬文件时正是后一种（2026-12-26 实测，同一个盘和两个盘之间一样）：`DoDragDrop` 返回 `DRAGDROP_S_DROP`，效果是 **0**，`Performed DropEffect` 和 `Logical Performed DropEffect` 都是 2（移动），原文件已经不在了。所以效果是 0 不等于没有放下，要看后两个值；复制时三个值都是 1，按 Esc 时后两个没有写。判断之前先去掉 `DROPEFFECT_SCROLL`（0x80000000），第一次回调的效果可能是 7，不能用“等于”。
 
 `outside` 和 `position` 供面板“拖出去变成新窗口”使用（`T5-UI-07`）。Wayland 上位置未知，新窗口由系统放。
+
+**拖到别的程序，默认只许复制**（2026-12-26 架构师定）。`allowed` 默认含“移动”，是给程序内换位置用的。原样交给系统会丢东西：带文件的一项拖到同一个盘的文件夹，资源管理器直接把文件搬走；一首歌拖到记事本，`remove_source` 为真，歌从应用里消失，那边只剩歌名。不能指望每个应用都记得防这个，所以：
+
+| 来源的 `allowed` | 自己的窗口（包括别的窗口） | 别的程序，没有 `LNV_UI_DRAG_MOVE_OUT` | 别的程序，有这个标志 |
+|---|---|---|---|
+| 含 `MOVE`，还有别的 | 都可以 | 去掉 `MOVE` | 都可以 |
+| 只有 `MOVE` | 可以移动 | 什么也得不到：给系统的类型只有私有的那一个，允许的动作填 `COPY`，因为系统要求至少有一个 | 可以移动 |
+| 不含 `MOVE` | 照 `allowed` | 照 `allowed` | 照 `allowed`，标志不起作用 |
+
+- 没有标志时，别的程序收下的拖动 `remove_source` 永远是假，不管系统或宿主怎么说。所以应用的 `onDragFinish` 仍然只写 `if (a->remove_source)`。
+- 什么时候用标志：用户本来就期待能搬走的东西。文字编辑器里选中的文字，文件管理器里的文件。
+- **自己的窗口问的是来源真正允许的动作**（放在 `session` 里），不是系统知道的那一份；系统从那一份里挑出来的建议也不算，由修饰键决定。
+- 自己的窗口要“移动”，而系统不知道可以移动时，答复系统的是它允许的动作里的一个（通常是“复制”）：OLE 把不允许的动作当成“不收”。真正做了什么由窗口告诉来源，不看系统的结果。光标不能出现复制的加号：`GiveFeedback` 这时自己设普通箭头，返回 `S_OK`。
+- 列表、表格、树、标签页自己开始的拖动不离开窗口（`STAY_INSIDE`），所以没有开关。要让行能拖出去，在列表的 `onDragPrepare` 里自己调用 `lnv_ui_start_drag`，标志写在那里，和别的控件一样。
+- 直接用 `lnv_platform_start_drag` 的不变：`allowed_actions` 是什么，系统听到的就是什么。
+- 苹果系统本来就分程序内外（`draggingSession:sourceOperationMaskForDraggingContext:` 的 `context`）。以后 X11、Wayland、macOS 照同样的规矩：给系统的是去掉 `MOVE` 的那一份，自己的窗口靠 `session`。
 
 **松开之后、结束之前**（2026-12-25 补）：
 
@@ -645,7 +662,7 @@ typedef struct LnvDropInput {
     uint64_t window_id;
     LnvVec2 position;                  /* in the window, DIP */
     LnvKeyMods mods;
-    LnvDragAction allowed;             /* by the source; COPY when the system does not tell */
+    LnvDragAction allowed;             /* by the source; COPY when the system does not tell. With `session`: to other programs */
     LnvDragAction proposed;
     const char *const *types;          /* MIME types, best first */
     uint32_t type_count;
@@ -679,7 +696,8 @@ typedef void (*LnvDropFn)(void *user, const LnvDropInput *in, LnvDropReply *out)
  * `fn` runs inside lnv_platform_poll_event and _wait_event, and on Windows also inside lnv_platform_start_drag. A wait ends after it.
  * It gets LNV_DROP_PHASE_OVER for every movement, then either LEAVE, or once more OVER and DROP with the content of the type that it has
  * asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
- * LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE.
+ * LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE; only for a drag with
+ * `session` it may be LNV_DRAG_ACTION_MOVE nevertheless (§3.3).
  *
  * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. For files
  * LNV_DRAG_ACTION_MOVE is never allowed: that program would delete them before you have copied them.
@@ -727,7 +745,7 @@ LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn
 
 1. 指针离开客户区，或者系统能告诉我们鼠标下是别的窗口（Windows、X11、macOS；Wayland 不能）。
 2. 等本次 `lnv_ui_update` 结束，App 才调用 `lnv_platform_start_drag`：`DoDragDrop` 会一直占住线程，不能在事件处理函数中间进去。
-3. 没有给别的程序的内容时，用私有类型 `application/x-lunivect-drag` 占位，别的程序不认识，自己的其他窗口靠 `session` 认出来。带 `STAY_INSIDE` 的不走这一步，光标显示“不能放”。
+3. 没有给别的程序的内容时，或者只许移动而别的程序又不许移动时（§3.3），用私有类型 `application/x-lunivect-drag` 占位，别的程序不认识，自己的其他窗口靠 `session` 认出来。带 `STAY_INSIDE` 的不走这一步，光标显示“不能放”。
 4. 交不出去的时候（别的程序在拖、触摸和笔、`STAY_INSIDE`）仍然要问“鼠标下是不是别的窗口”：是的话，松手就是没有人要，不能放进用户看不见的控件；那个窗口不是本程序的，`outside` 才为真（2026-12-26 审查时补）。
 5. 拖动期间线程被系统占着，所以 `lnv_app_quit` 要先取消拖动；被关掉的窗口要等松手才能真的销毁，先隐藏（2026-12-26 审查时补）。
 6. 启动失败（没有这个能力、X11 上抢不到指针）就留在界面内继续拖，不报错。返回 `LNV_ERR_BUSY` 时，过半秒、指针还在外面就再试一次，鼠标不动也试；别的错误不再试。
@@ -789,7 +807,8 @@ typedef struct LnvUiDragHost {
     /* A drag has begun that may leave the window: get its picture ready with lnv_ui_draw_drag_image. Optional. */
     void (*prepare)(void *user, LnvViewportId viewport);
     /* The pointer has left the window: go on as a drag of the system. Called after lnv_ui_update. The host takes over
-     * `offer`; it owns nothing after an error, and the drag then goes on inside. */
+     * `offer`; it owns nothing after an error, and the drag then goes on inside. `allowed` is for other programs (§3.3): over a
+     * window of this one the UI can answer LNV_DRAG_ACTION_MOVE although that is not in it; tell the system one that is. */
     LnvResult (*start)(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed,
                        void *session, uint64_t *out_drag_id);
     void (*cancel)(void *user, uint64_t drag_id);

@@ -508,9 +508,12 @@ static int iso_out_in_provide_(IsoOut *o)
 
 static DWORD g_iso_effect_;
 static UINT g_iso_takes_;                /* the format that the other program takes; 0: none */
+static bool g_iso_looks_;                /* and it does before the button is released, not afterwards, as browsers do */
 static void iso_script_ends_(IsoOut *o)
 {
-    if (g_iso_takes_ != 0u) ISO_NOTE(iso_out_get_(o->data, g_iso_takes_) == S_OK);
+    if (g_iso_takes_ != 0u && g_iso_looks_) ISO_NOTE(iso_out_get_(o->data, g_iso_takes_) == S_OK);
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    if (g_iso_takes_ != 0u && !g_iso_looks_) ISO_NOTE(iso_out_get_(o->data, g_iso_takes_) == S_OK);
     iso_script_says_(o);
     o->effect = g_iso_effect_;
 }
@@ -607,12 +610,14 @@ static int iso_out_who_deletes_(IsoOut *o)
         const bool files = c >= FILES;
         for (e = 0u; e < sizeof(effects) / sizeof(effects[0]); ++e) {
             for (t = 0u; t < sizeof(told) / sizeof(told[0]); ++t) {
-                for (way = 0u; way < 3u; ++way) {              /* 1: it must not be moved; 2: nobody has asked for any of it */
+                /* 1: it must not be moved; 2: nobody has asked for any of it; 3: only before the button was released */
+                for (way = 0u; way < 4u; ++way) {
                     LnvDragDesc desc = lnv_drag_desc_default();
                     LnvDataOffer offer = iso_out_offer_(o, c == OFFER_LIST ? list_types : text_types, 2u);
                     LnvDragOutEventData end;
                     bool want = e < 2u && (files ? told[t].files : told[t].text);
-                    if (way == 1u || (way == 2u && told[t].performed == ISO_NOT_SET)) want = false;
+                    if (way == 1u || (way >= 2u && told[t].performed == ISO_NOT_SET)) want = false;
+                    g_iso_looks_ = way == 3u;
                     desc.allowed_actions = way == 1u ? LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_LINK : 7u;
                     if (c == TEXT || c == TEXT_AND_FILES) desc.text_utf8 = "x";
                     if (c == FILES || c == TEXT_AND_FILES) {
@@ -641,6 +646,7 @@ static int iso_out_who_deletes_(IsoOut *o)
         }
     }
     g_iso_takes_ = 0u;
+    g_iso_looks_ = false;
     return 0;
 }
 

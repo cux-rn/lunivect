@@ -350,6 +350,7 @@ struct LnvPlatform {
     bool active_drag_cancel_emitted;
     uint64_t last_completed_drag_id;
     LnvDragPayload_ *active_drag_payload;
+    bool own_drag_moves;               /* it is over one of our windows, which moves the content, but Windows has been told something else */
     /* global application menu bar state (RFC-0026 §7.1-7.2) */
     uint32_t focused_window_id;        /* last known focused window ID (0 = none) */
     uint64_t app_menu_epoch;

@@ -4328,6 +4328,7 @@ typedef uint32_t LnvUiDragFlags;
 ```c
 #define LNV_UI_DRAG_STAY_INSIDE 0x1u       /* never leaves this LnvUi: no drag of the system */
 #define LNV_UI_DRAG_NO_PREVIEW  0x2u       /* no picture at the pointer; the cursor says whether it can be dropped */
+#define LNV_UI_DRAG_MOVE_OUT    0x4u       /* other programs may move it away, too, if `allowed` has MOVE; see lnv_ui_start_drag */
 ```
 
 #### `LnvListRange`
@@ -4367,7 +4368,7 @@ they are in a closed node or not in the tree any more. Borrowed for the duration
 typedef struct LnvUiDragDesc {
     uint32_t size;                         /* = sizeof(LnvUiDragDesc) */
     LnvUiDragFlags flags;
-    LnvDragAction allowed;                 /* default COPY | MOVE */
+    LnvDragAction allowed;                 /* default COPY | MOVE; other programs may not MOVE without LNV_UI_DRAG_MOVE_OUT */
     const char *local_type;                /* a name for `local`, such as "app/track"; targets list it in dropTypes */
     void *local;                           /* given to targets of this program; must live until onDragFinish */
     const char *text;                      /* UTF-8 text, or NULL */
@@ -4416,6 +4417,10 @@ tree or a table; without either it is all of `source`, so a board that starts th
 the card. `source` itself can still be a target, and then `remove_source` is false.
 Without text, files and offer the content can still go to other windows of this program, unless
 LNV_UI_DRAG_STAY_INSIDE is set.
+Windows of this program may do all that `allowed` has. Other programs may only copy or link, so that nothing disappears because
+somebody has dragged it to the desktop: `remove_source` is false for them. LNV_UI_DRAG_MOVE_OUT lets them move it, too. Set it where
+users expect that, for selected text in an editor or the files in a file manager; then Explorer moves files that are dropped into a
+folder of the same drive, and a text editor takes text away. If `allowed` is only MOVE, other programs get nothing without the flag.
 @thread owner-thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if `source` is just being destroyed),
         LNV_ERR_PRECONDITION (not enabled, no pointer is down, the UI can only be read now, or it is being destroyed),
@@ -4649,10 +4654,12 @@ typedef struct LnvUiDragHost {
     void (*prepare)(void *user, LnvViewportId viewport);
     /* The pointer has left the window: go on as a drag of the system. Called at the end of lnv_ui_update. On LNV_OK the
      * host takes over `offer`, gives `session` back in LnvDropInput when the drag comes over a window of this program,
-     * and reports the end with lnv_ui_drag_out_finished after `start` has returned. It may update and draw the UI and call
-     * lnv_ui_drop_input before that, as Windows wants it, but not destroy the UI. After an error it owns nothing, and the
-     * drag goes on inside; after LNV_ERR_BUSY (another program drags something) it is called again half a second later if
-     * the pointer is still outside. It writes `out_drag_id` as soon as there is a number: `cancel` can come before `start` returns.
+     * and reports the end with lnv_ui_drag_out_finished after `start` has returned. `allowed` is for other programs: over a
+     * window of this one the UI can answer LNV_DRAG_ACTION_MOVE although that is not in it; tell the system one that is.
+     * `start` may update and draw the UI and call lnv_ui_drop_input before it returns, as Windows wants it, but not destroy the
+     * UI. After an error it owns nothing, and the drag goes on inside; after LNV_ERR_BUSY (another program drags something) it is
+     * called again half a second later if the pointer is still outside. It writes `out_drag_id` as soon as there is a number:
+     * `cancel` can come before `start` returns.
      * The content is in the memory of the context of this UI, which has to outlive the last `offer.release`. Another UI
      * that the drag is over lets go of it when the drag ends; if it is inside an update or a handler then, with its next
      * update. */

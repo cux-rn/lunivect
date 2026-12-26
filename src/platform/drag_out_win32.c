@@ -138,7 +138,7 @@ struct LnvW32DragShell_ {
     bool begun;                        /* Windows has called back: it is our drag now, and not one of another program */
     bool files;                        /* there are files in it, as far as its types say */
     bool files_wanted;                 /* somebody has asked for the files of the offer */
-    LONG given;                        /* somebody has got something of it; any thread */
+    LONG given;                        /* somebody has got something of it since the button is up; any thread */
     DWORD feedback;                    /* what the target would do, as far as Windows has told */
     LnvDragOutEventData end;           /* what is known about it; `dropped`: the button is up, and it was not Escape */
     CRITICAL_SECTION cs;
@@ -761,6 +761,7 @@ static HRESULT lnv_w32d_ds_query_continue_impl_(LnvW32DragShell_ *s, BOOL fEsc, 
     }
     if ((grfKeyState & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {
         s->begun = true;
+        InterlockedExchange(&s->given, 0);      /* who has only looked while the mouse went over it has not taken it */
         if (s->payload != NULL && GetCurrentThreadId() == s->thread) {
             lnv_w32d_where_(s);
             /* Somebody takes it, and has the names of the files already: now they have to be there. */
@@ -779,6 +780,10 @@ static HRESULT lnv_w32d_ds_give_feedback_impl_(LnvW32DragShell_ *s, DWORD effect
 {
     s->feedback = effect;
     lnv_w32d_goes_on_(s);
+    if (effect != DROPEFFECT_NONE && s->payload != NULL && s->platform->own_drag_moves) {
+        (void)SetCursor(LoadCursor(NULL, IDC_ARROW));     /* that of Windows would say that it is copied */
+        return S_OK;
+    }
     return DRAGDROP_S_USEDEFAULTCURSORS;
 }
 
@@ -1108,7 +1113,8 @@ static LnvDragAction lnv_w32d_outcome_(LnvW32DragShell_ *s, LnvDragAction allowe
         *out_remove = false;
         return LNV_DRAG_ACTION_COPY;                       /* a mistake of that program */
     }
-    /* Whoever has asked for nothing has nothing now, whatever it returns. */
+    /* Whoever has asked for nothing since the drop has nothing, whatever it returns. Browsers read everything when the drag comes in, and
+     * answer "moved" for a page that does not want it. */
     if (!told && !s->files && InterlockedCompareExchange(&s->given, 0, 0) != 0) performed = effect;
     *out_remove = (effect & ~DROPEFFECT_SCROLL) == DROPEFFECT_MOVE && (performed & ~DROPEFFECT_SCROLL) == DROPEFFECT_MOVE;
     if (moved) return LNV_DRAG_ACTION_MOVE;
@@ -1349,6 +1355,7 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     allowed_eff = lnv_w32_effects_of_(payload->allowed_actions);
 
     p->in_drag_modal = true;
+    p->own_drag_moves = false;
     p->drag_frame_ns = 0;
     p->win32_drag_shell = shell;
     if (is_new) lnv_w32d_timer_(shell, src_hwnd, true);
