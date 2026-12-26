@@ -367,6 +367,8 @@ typedef struct LnvUiEditPut_ {
     const char *text;
     size_t len;
     bool moves;                  /* the control had these characters already, in another order: maxLength does not count */
+    bool back;                   /* it had them until the last step, which was to take them out, and has them again now: as if neither of
+                                  * the two had been. Also into a control that is read-only by now. lo == hi */
     size_t sel, sel_len;         /* moves: what of it is selected afterwards; else it is all of it */
 } LnvUiEditPut_;
 
@@ -1006,6 +1008,7 @@ struct LnvUi {
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
+    bool bind_flushing;
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
 
@@ -1754,20 +1757,16 @@ bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
-LnvResult lnv_uibind_flush_(LnvUi *ui); /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next */
+/* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next. LNV_ERR_BUSY: it is at it, and this is a handler in there. */
+LnvResult lnv_uibind_flush_(LnvUi *ui);
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
-/* If the model has changed since the last update, `prop_id` gets the value now and not in the next one. false: it could not. Runs handlers. */
-bool lnv_uibind_catch_up_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
-/* The model has what a two-way binding of `prop_id` would write there now: it has taken it, and nobody else has written since. Also true
- * without such a binding. Asks the binding of the control that `node` is a part of as well. Runs code of the application. */
-bool lnv_uibind_is_saved_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
-/* `node` shows the same value of a model as `other`, which writes there, and does not write its own, or later (the field of a ComboBox):
- * the next thing that `other` writes throws away what is in `node`. Runs code of the application. */
-bool lnv_uibind_is_at_risk_(LnvUi *ui, LnvNode node, const LnvUi *other_ui, LnvNode other, LnvPropId prop_id);
+/* What the model has now for `prop_id` of `node`, or else of the ComboBox that `node` is the field of, whether it has told the UI or not.
+ * It stays there. false: there is no binding, or no value. Runs code of the application. */
+bool lnv_uibind_peek_(LnvUi *ui, LnvNode node, LnvPropId prop_id, LnvValue *out);
 void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 
 /* ui_popup.c */

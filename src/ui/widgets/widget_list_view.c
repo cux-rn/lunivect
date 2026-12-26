@@ -1534,7 +1534,7 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
     size_t i;
     if (n == NULL || n->widget_state == NULL) return;
     st = (LnvUiListViewState_ *)n->widget_state;
-    if (!st->pending_reset && st->pending_count == 0u && !st->pending_work && !st->pending_sel_event) return;
+    if (st->in_sync_or_flush || (!st->pending_reset && st->pending_count == 0u && !st->pending_work && !st->pending_sel_event)) return;
 
     st->in_sync_or_flush = st->taking_in = true;
     st->delegate_depth++;

@@ -421,6 +421,21 @@ static void lnv_wtf_undo_commit_owned_(LnvUi *ui, LnvUiTextFieldState_ *st, size
     st->undo_gen++;
 }
 
+/* `text` is at `pos` again: the step that has taken it out goes. If something else has come since, the older steps do not fit any more. */
+static void lnv_wtf_undo_take_back_(const LnvAllocator *alloc, LnvUiTextFieldState_ *st, size_t pos, const char *text, size_t len)
+{
+    LnvWtfUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
+    if (e == NULL || st->undo_pos != st->undo_count || e->pos != pos || e->new_len != 0u || e->old_len != len ||
+        e->old_text == NULL || memcmp(e->old_text, text, len) != 0) {
+        lnv_wtf_undo_clear_(alloc, st);
+        return;
+    }
+    lnv_wtf_undo_free_entry_(alloc, e);
+    st->undo_count = --st->undo_pos;
+    st->undo_break = true;
+    st->undo_gen++;
+}
+
 /* ==== Text Mutation ========================================================================== */
 
 static void lnv_wtf_emit_text_change_(LnvUi *ui, LnvNode node, const char *old_s, size_t old_l, const char *new_s,
@@ -457,11 +472,12 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
     char *undo_new = NULL;
     size_t del_len, next_len;
     size_t old_caret, old_anchor;
+    const bool had = edit_kind == LNV_TE_EDIT_MOVE || edit_kind == LNV_TE_EDIT_BACK;
     bool read_only;
     LnvResult sr;
 
     if (out_noop_clamped != NULL) *out_noop_clamped = false;
-    if (st == NULL || n == NULL || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return false;
+    if (st == NULL || n == NULL || (edit_kind != LNV_TE_EDIT_BACK && lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY))) return false;
     cur = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &cur_len);
     start = lnv_te_clamp_utf8_boundary_(cur, cur_len, start);
     end = lnv_te_clamp_utf8_boundary_(cur, cur_len, end);
@@ -474,7 +490,7 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
 
     /* What only changes places does not make the text longer, also when that is undone: a maxLength that is smaller by now takes
      * nothing away from it. */
-    max_len = edit_kind == LNV_TE_EDIT_MOVE ? 0 : lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
+    max_len = had ? 0 : lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
     if (ins != NULL && ins_len > 0u) {
         uint32_t kept_cps = lnv_te_count_cps_(cur, start) + lnv_te_count_cps_(cur + end, cur_len - end);
         uint32_t allowed_cps = (max_len > 0) ? ((kept_cps < (uint32_t)max_len) ? ((uint32_t)max_len - kept_cps) : 0u)
@@ -482,7 +498,7 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
         if (max_len > 0 && kept_cps >= (uint32_t)max_len) {
             clean_len = 0u;
         } else if (lnv_te_sanitize_utf8_alloc_(self->ui->alloc, ins, ins_len, allowed_cps,
-                                               LNV_UI_MAX_STRING_BYTES, edit_kind != LNV_TE_EDIT_MOVE, &clean, &clean_len) != LNV_OK) {
+                                               LNV_UI_MAX_STRING_BYTES, !had, &clean, &clean_len) != LNV_OK) {
             return false;
         }
     }
@@ -572,7 +588,7 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
     }
 
     st->caret = start + clean_len;
-    st->anchor = st->caret;
+    st->anchor = edit_kind == LNV_TE_EDIT_BACK ? start : st->caret;
     st->drag_base_lo = st->caret;
     st->drag_base_hi = st->caret;
     st->dragging = false;
@@ -583,6 +599,8 @@ static bool lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t start, s
     if (record_undo) {
         lnv_wtf_undo_commit_owned_(self->ui, st, start, undo_old, del_len, undo_new, clean_len, old_caret, old_anchor,
                                    st->caret, st->anchor, edit_kind);
+    } else if (edit_kind == LNV_TE_EDIT_BACK) {
+        lnv_wtf_undo_take_back_(self->ui->alloc, st, start, clean, clean_len);
     }
     lnv_te_arm_blink_(self, read_only);
     if (!st->in_ime_replace) {
@@ -1561,6 +1579,7 @@ static bool lnv_wtf_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
     self.node = node;
     self.state = st;
     lnv_te_preedit_clear_(&st->preedit);
+    if (in->back) return lnv_wtf_replace_range_(&self, in->lo, in->hi, in->text, in->len, false, LNV_TE_EDIT_BACK);
     if (!lnv_wtf_replace_range_ex_(&self, in->lo, in->hi, in->text, in->len, true, in->moves ? LNV_TE_EDIT_MOVE : LNV_TE_EDIT_OTHER, &len,
                                    NULL)) {
         return false;

@@ -290,6 +290,7 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
         lnv_uidrag_source_ended_(p->over);
         ui->callback_depth--;
     }
+    if (p->put_ui != NULL) lnv_uidrag_untake_(lnv_uidrag_get_(p->put_ui));
     lnv_uidrag_give_back_(p, &items);
     lnv_uidrag_payload_release_(p);
 }
@@ -697,7 +698,8 @@ static void lnv_uidrag_after_update_(LnvUi *ui, LnvUiDrag_ *d)
 static void lnv_uidrag_updated_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    if (d->own == NULL && !d->over) return;
+    if (d->own == NULL && !d->over && d->owed == NULL) return;
+    lnv_uidrag_text_back_(ui, d);
     lnv_uidrag_after_update_(ui, d);
     lnv_ui_flush_deferred_destroys_(ui); /* what delegates and handlers have destroyed in there */
 }
@@ -706,7 +708,7 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     size_t i;
-    if (d->own != NULL && d->rows_lost) return true;
+    if ((d->own != NULL && d->rows_lost) || d->owed != NULL) return true;
     if (d->out_again_ns != 0 && d->out_again_ns < *io_deadline_ns) *io_deadline_ns = d->out_again_ns;
     if (!d->over) return false;
     if (d->look_again || d->scrolling || lnv_uidrag_is_gone_(ui, d)) return true;
@@ -742,6 +744,12 @@ static void lnv_uidrag_destroy_(LnvUi *ui)
     d->closing = true;
     lnv_uidrag_cancel_(ui, d, false);
     lnv_uidrag_leave_(ui, d);
+    lnv_uidrag_untake_(d);
+    while (d->owed != NULL) {
+        LnvUiDragPayload_ *p = d->owed;
+        d->owed = p->owed_next;
+        lnv_uidrag_payload_release_(p);
+    }
     lnv_vec_destroy(&d->parts);
     lnv_w_text_cache_fini_(ui, &d->count_text);
     lnv_vec_destroy(&d->asks);

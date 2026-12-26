@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "test_font_features_cases.h"
 #include "lunivect/layout.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
 #include "lnvl_binary.h"
@@ -2470,7 +2471,78 @@ static void test_lt_one_of_two_goes(void)
     }
 }
 
+static void lt_pointer_(LtEnv_ *e, LnvEventType type, LnvVec2 at)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    e->t += 1000000LL;
+    ev.timestamp_ns = e->t;
+    ev.type = type;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.x = at.x;
+    ev.u.pointer.y = at.y;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    lt_pump_(e);
+}
+
+/* Text is dragged from a field that writes `doc` to another control of the layout. Whatever that shows, "two " is not gone afterwards. */
+static void test_lt_drag_text(void)
+{
+    static const struct {
+        const char *text, *first, *second, *doc;
+    } cases[] = {
+        { "{ \"doc\", mode = \"twoway\" }", "two one three", "two one three", "two one three" },
+        { "\"doc\"", "one two three", "one two three", "one two three" },             /* it shows the document again, and only that */
+        { "\"upper(doc)\"", "one two three", "ONE TWO THREE", "one two three" },
+        { "\"fmt('{0}!', doc)\"", "one two three", "one two three!", "one two three" },
+        { "{ \"other\", mode = \"twoway\" }", "one three", "two x", "one three" },
+        { "\"other\"", "one three", "two x", "one three" },
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        LtEnv_ e;
+        LnvNode a, b;
+        LnvRect ra, rb;
+        LnvValue v;
+        char src[512];
+        int k;
+        LNV_REQUIRE(lt_init_(&e));
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(e.ui, NULL));
+        lt_set_(&e, "doc", lt_str_("one two three"));
+        lt_set_(&e, "other", lt_str_("x"));
+        (void)snprintf(src, sizeof(src),
+                       "--! lnvl 1\n{ Column; id = \"c\";\n"
+                       "  { TextField; id = \"a\"; width = 300; height = 40; text = bind { \"doc\", mode = \"twoway\" }; };\n"
+                       "  { TextField; id = \"b\"; width = 300; height = 40; text = bind %s; };\n}\n",
+                       cases[i].text);
+        LNV_REQUIRE(lt_load_(&e, src) == LNV_OK);
+        LNV_REQUIRE(lt_make_(&e, true) == LNV_OK);
+        lt_pump_(&e);
+        a = lt_find_(&e, "c/a");
+        b = lt_find_(&e, "c/b");
+        LNV_CHECK_OK(lnv_node_focus(e.ui, a, LNV_FOCUS_PROGRAM));
+        lt_key_(&e, LNV_KEY_HOME, 0u);
+        for (k = 0; k < 8; ++k) lt_key_(&e, LNV_KEY_RIGHT, k < 4 ? 0u : LNV_MOD_SHIFT);
+        ra = lnv_node_window_bounds(e.ui, a);
+        rb = lnv_node_window_bounds(e.ui, b);
+        /* Without a font every character is 0.55 em wide. */
+        lt_pointer_(&e, LNV_EVENT_POINTER_DOWN, lnv_vec2(ra.x + 13.0f + 5.5f * 7.7f, ra.y + 14.0f));
+        lt_pointer_(&e, LNV_EVENT_POINTER_MOVE, lnv_vec2(ra.x + 13.0f + 7.5f * 7.7f, ra.y + 14.0f));
+        lt_pointer_(&e, LNV_EVENT_POINTER_MOVE, lnv_vec2(rb.x + 13.0f, rb.y + 14.0f));
+        lt_pointer_(&e, LNV_EVENT_POINTER_UP, lnv_vec2(rb.x + 13.0f, rb.y + 14.0f));
+        lt_pump_(&e);
+        LNV_CHECK(lt_text_is_(&e, "c/a", LNV_PROP_TEXT, cases[i].first));
+        LNV_CHECK(lt_text_is_(&e, "c/b", LNV_PROP_TEXT, cases[i].second));
+        LNV_CHECK_OK(lnv_store_get(e.store, "doc", &v));
+        LNV_CHECK(v.u.str.len == strlen(cases[i].doc) && memcmp(v.u.str.ptr, cases[i].doc, v.u.str.len) == 0);
+        lt_done_(&e);
+    }
+}
+
 LNV_TEST_SUITE(layout_text) = {
+    {"layout.runtime.drag_text", test_lt_drag_text},
     {"layout.runtime.changed_in_a_formatter", test_lt_changed_in_a_formatter},
     {"layout.runtime.one_of_two_goes", test_lt_one_of_two_goes},
     {"layout.runtime.font_features_from_binding", test_lt_font_features_from_binding},
