@@ -27,6 +27,7 @@ typedef struct PkUi {
     LnvRender2D *r2d;
     LnvTextEngine *te;
     LnvFontCollection *fc;
+    float scale; /* of the content; 0: 1 */
     LnvGpuTexture tex;
     uint8_t *ttf;
     LnvUi *ui;
@@ -124,7 +125,7 @@ static inline void pk_step(PkUi *f)
     f->t += LNV_NS_PER_MS;
     fi.width = (float)PK_W_;
     fi.height = (float)PK_H_;
-    fi.content_scale = 1.0f;
+    fi.content_scale = f->scale > 0.0f ? f->scale : 1.0f;
     fi.time_ns = f->t;
     LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
     LNV_CHECK_OK(lnv_ui_update(f->ui));
@@ -217,7 +218,7 @@ static inline void pk_draw(PkUi *f)
     rt.size = (uint32_t)sizeof(rt);
     rt.texture = f->tex;
     rt.load = LNV_GPU_LOAD_CLEAR;
-    rt.content_scale = 1.0f;
+    rt.content_scale = f->scale > 0.0f ? f->scale : 1.0f;
     LNV_REQUIRE(lnv_gpu_begin_frame(f->dev, NULL) == LNV_OK);
     LNV_REQUIRE(lnv_render2d_begin(f->r2d, &rt, &canvas) == LNV_OK);
     LNV_CHECK_OK(lnv_ui_draw(f->ui, canvas));

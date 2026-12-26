@@ -462,14 +462,25 @@ static void test_kit_text_style(void)
     LNV_CHECK_OK(lnv_node_clear(f.ui, outer, LNV_PROP_FONT_FEATURES));
     pk_step(&f);
     LNV_CHECK_EQ_U64(kt_key_(f.ui, inner), kt_key_(f.ui, lnv_ui_root(f.ui)));
+    /* A family of that name, or a language: not the same. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_FONT_FAMILY, "de"));
+    pk_step(&f);
+    key = kt_key_(f.ui, inner);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, outer, LNV_PROP_FONT_FAMILY));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, outer, LNV_PROP_LANG, "de"));
+    pk_step(&f);
+    LNV_CHECK_OK(lnv_node_text_style(f.ui, inner, &st, NULL));
+    LNV_CHECK(st.font.family == NULL && st.lang != NULL && kt_key_(f.ui, inner) != key);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, outer, LNV_PROP_LANG));
+    pk_step(&f);
     LNV_CHECK(kt_key_(f.ui, inner) != first); /* these fonts were set again: they count as others */
     pk_close(&f);
 }
 
 static struct {
-    LnvNode node[2];
-    float seen[2][2];       /* [who asks][about which] */
-    uint64_t key[2][2];
+    LnvNode node[3];        /* in the main window, in the other one, in a popup of the main one */
+    float seen[2][3];       /* [who asks][about which] */
+    uint64_t key[2][3];
     uint32_t asked[2];
 } g_kt_win;
 
@@ -480,7 +491,7 @@ static LnvMeasureResult kt_win_measure_(const LnvWidgetSelf *self, LnvConstraint
     int i;
     LNV_UNUSED(c);
     g_kt_win.asked[me]++;
-    for (i = 0; i < 2; ++i) {
+    for (i = 0; i < 3; ++i) {
         g_kt_win.seen[me][i] = lnv_node_content_scale(self->ui, g_kt_win.node[i]);
         g_kt_win.key[me][i] = kt_key_(self->ui, g_kt_win.node[i]);
     }
@@ -498,6 +509,7 @@ static void test_kit_two_windows(void)
     LnvWidgetClassId id = 0u;
     LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvPopupDesc pop = lnv_popup_desc_default();
     LnvViewportId vp = 0u;
     LnvNode alone = {0u};
     int i, k;
@@ -509,13 +521,15 @@ static void test_kit_two_windows(void)
     d.name = "KtWin";
     d.callbacks = &cb;
     LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
-    for (i = 0; i < 2; ++i) LNV_REQUIRE(lnv_node_create(f.ui, id, &g_kt_win.node[i]) == LNV_OK);
+    for (i = 0; i < 3; ++i) LNV_REQUIRE(lnv_node_create(f.ui, id, &g_kt_win.node[i]) == LNV_OK);
     LNV_REQUIRE(lnv_node_create(f.ui, id, &alone) == LNV_OK);
     LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), g_kt_win.node[0]));
     m.width = 200.0f;
     m.height = 150.0f;
     m.content_scale = 2.0f;
     LNV_REQUIRE(lnv_ui_viewport_create_(f.ui, g_kt_win.node[1], "Two", lnv_rect(0.0f, 0.0f, 200.0f, 150.0f), &m, &vp) == LNV_OK);
+    pop.content = g_kt_win.node[2];
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pop));
     f.t += LNV_NS_PER_MS;
     fi.time_ns = f.t;
     fi.content_scale = 1.25f;
@@ -523,8 +537,8 @@ static void test_kit_two_windows(void)
     LNV_CHECK_OK(lnv_ui_update(f.ui));
     LNV_CHECK(g_kt_win.asked[0] > 0u && g_kt_win.asked[1] > 0u);
     for (i = 0; i < 2; ++i) {
-        for (k = 0; k < 2; ++k) {
-            LNV_CHECK(g_kt_win.seen[i][k] == (k == 0 ? 1.25f : 2.0f));
+        for (k = 0; k < 3; ++k) {
+            LNV_CHECK(g_kt_win.seen[i][k] == (k != 1 ? 1.25f : 2.0f));
             LNV_CHECK_EQ_U64(g_kt_win.key[i][k], g_kt_win.key[1 - i][k]);
         }
         LNV_CHECK(lnv_node_content_scale(f.ui, g_kt_win.node[i]) == (i == 0 ? 1.25f : 2.0f));

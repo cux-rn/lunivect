@@ -3,7 +3,7 @@
 Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles.
 
 - **ID**: `LNV_WIDGET_DOCK_SPACE` (`41`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `container` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

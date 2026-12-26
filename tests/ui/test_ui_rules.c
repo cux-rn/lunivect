@@ -894,6 +894,30 @@ static void test_rules_out_of_memory(void)
     }
 }
 
+/* A class that begins with nothing, not even a font, can say what its children inherit. */
+static void test_rules_inherited(void)
+{
+    static LnvStyleSetter s[1];
+    static LnvStyleRule rule;
+    PkUi f;
+    RuLog_ log;
+    LnvNode box, kid;
+    LnvValue v;
+    if (!ru_open_(&f, &log)) return;
+    s[0].property = "fontSize";
+    s[0].value = ru_float_(31.0f);
+    rule.setters = s;
+    rule.setter_count = 1u;
+    box = ru_node_(&f, ru_class_(f.ui, "RuBox", "Node", &rule, 1u), lnv_ui_root(f.ui));
+    LNV_CHECK(!lnv_uireg_class_has_prop_(f.ui, lnv_uireg_class_by_name_(f.ui, "RuBox")->slot, LNV_PROP_FONT_SIZE));
+    kid = ru_node_(&f, LNV_WIDGET_TEXT, box);
+    pk_step(&f);
+    LNV_CHECK_OK(lnv_node_get(f.ui, kid, LNV_PROP_FONT_SIZE, &v));
+    LNV_CHECK(v.u.f == 31.0f);
+    LNV_CHECK(log.text[0] == '\0');
+    pk_close(&f);
+}
+
 LNV_TEST_SUITE(ui_rules) = {
     {"ui.rules.follow_the_theme", test_rules_follow_the_theme},
     {"ui.rules.missing_token", test_rules_missing_token},
@@ -901,6 +925,7 @@ LNV_TEST_SUITE(ui_rules) = {
     {"ui.rules.who_wins", test_rules_who_wins},
     {"ui.rules.against_the_builtin_theme", test_rules_against_the_builtin_theme},
     {"ui.rules.own_properties", test_rules_own_properties},
+    {"ui.rules.inherited", test_rules_inherited},
     {"ui.rules.refused", test_rules_refused},
     {"ui.rules.strings_are_given_back", test_rules_strings_are_given_back},
     {"ui.rules.old_size", test_rules_old_size},

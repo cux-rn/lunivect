@@ -3,7 +3,7 @@
 Clickable push button supporting text, optional centered child content, and command binding.
 
 - **ID**: `LNV_WIDGET_BUTTON` (`4`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_BASIC`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_BASIC`
 - **Category**: `basic` · **Content**: `single` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties

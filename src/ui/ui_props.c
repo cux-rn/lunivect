@@ -778,7 +778,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
 
     if (layer != LNV_SOURCE_LOCAL && layer != LNV_SOURCE_BINDING) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_uival_validate_(ui, prop, val);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) return val == NULL ? r : lnv_uival_refuse_(ui, r, "the value", prop, val);
 
     /* Fast-path equality check BEFORE deep copy (avoids temporary stop/track allocs on equal writes).
      * TextArea skips this check whenever the document changed after the last property write (RFC-0023 §11). */

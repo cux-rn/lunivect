@@ -3,7 +3,7 @@
 The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h.
 
 - **ID**: `LNV_WIDGET_CALENDAR` (`46`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `lnv_ui_register_widget_calendar`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

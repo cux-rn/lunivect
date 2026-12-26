@@ -3,7 +3,7 @@
 Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.
 
 - **ID**: `LNV_WIDGET_RICH_TEXT` (`37`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

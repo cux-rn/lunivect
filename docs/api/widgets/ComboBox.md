@@ -3,7 +3,7 @@
 Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.
 
 - **ID**: `LNV_WIDGET_COMBO_BOX` (`34`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

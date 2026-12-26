@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "lunivect/ui_custom.h"
 
 #include <math.h>
 #include <string.h>
@@ -262,11 +263,30 @@ static const LnvUiNode_ *lnv_uisem_focus_in_(const LnvUi *ui, const LnvUiNode_ *
     return up != NULL && (up->flags & LNV_UISEM_WINDOW_ROOT_) == 0u ? f : NULL;
 }
 
+/* The parts that a widget makes itself: how many there are, and the numbers of as many as there is room for. The rows of a
+ * ScrollArea come first. What the callback has destroyed stays until the caller flushes it. */
+static uint32_t lnv_uisem_parts_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t *out_ids, uint32_t max)
+{
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uisem_class_(ui, n) : NULL;
+    uint32_t count = 0u;
+    if (cls == NULL) return 0u;
+    if (cls->resolved_cb.semantic_row != NULL) count = cls->hooks->area->row_parts(ui, n, out_ids, max);
+    if (cls->resolved_cb.semantic_virtual_children != NULL) {
+        const uint32_t room = count < max ? max - count : 0u;
+        LnvWidgetSelf self;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_virtual_children), &self);
+        ui->self_mut->callback_depth += LNV_UI_ASKING_;
+        count += cls->resolved_cb.semantic_virtual_children(&self, room > 0u ? out_ids + count : NULL, room);
+        ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+    }
+    return count;
+}
+
 static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
 {
     LnvSemantics sem;
     const LnvUiNode_ *n;
-    const LnvUiClassEntry_ *cls;
+    uint32_t count;
     n = lnv_ui_get_node_(ui, h);
     if (n != NULL && (n->flags & LNV_UI_NODE_FLAG_FRAME) != 0u) return true;
     if (n != NULL) {
@@ -279,21 +299,9 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
     if (sem.name != NULL && sem.name[0] != '\0') return false;
     if (sem.description != NULL && sem.description[0] != '\0') return false;
     /* A container exposing widget-owned virtual children (e.g. SplitView) is never transparent. */
-    n = lnv_ui_get_node_(ui, h);
-    if (n != NULL) {
-        cls = lnv_uisem_class_(ui, n);
-        if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
-            LnvWidgetSelf self;
-            uint32_t vcnt;
-            lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_virtual_children), &self);
-            ui->self_mut->callback_depth += LNV_UI_ASKING_;
-            vcnt = cls->resolved_cb.semantic_virtual_children(&self, NULL, 0u);
-            ui->self_mut->callback_depth -= LNV_UI_ASKING_;
-            lnv_ui_flush_deferred_destroys_(ui->self_mut);
-            if (vcnt > 0u) return false;
-        }
-    }
-    return true;
+    count = lnv_uisem_parts_(ui, lnv_ui_get_node_(ui, h), NULL, 0u);
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
+    return count == 0u;
 }
 
 static bool lnv_uisem_has_observer_(const LnvUi *ui)
@@ -427,24 +435,13 @@ uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, u
 
 static void lnv_uisem_collect_virtual_(const LnvUi *ui, LnvNode owner_h, LnvUiSemList_ *list)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, owner_h);
-    const LnvUiClassEntry_ *cls;
-    LnvWidgetSelf self;
-    uint32_t vcnt;
+    uint32_t vcnt = lnv_uisem_parts_(ui, lnv_ui_get_node_(ui, owner_h), NULL, 0u);
     uint32_t stack_ids[256];
     uint32_t *buf = stack_ids;
     uint32_t cap = 256u;
     bool heap_buf = false;
-    uint32_t i, write_n;
+    uint32_t i, write_n, got;
 
-    if (n == NULL) return;
-    cls = lnv_uisem_class_(ui, n);
-    if (cls == NULL || cls->resolved_cb.semantic_virtual_children == NULL) return;
-    lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_virtual_children), &self);
-
-    ui->self_mut->callback_depth += LNV_UI_ASKING_;
-    vcnt = cls->resolved_cb.semantic_virtual_children(&self, NULL, 0u);
-    ui->self_mut->callback_depth -= LNV_UI_ASKING_;
     if (vcnt == 0u) return;
 
     if (list->ids == NULL || list->total >= list->max) {
@@ -452,10 +449,6 @@ static void lnv_uisem_collect_virtual_(const LnvUi *ui, LnvNode owner_h, LnvUiSe
         return;
     }
 
-    n = lnv_ui_get_node_(ui, owner_h);
-    if (n == NULL) return;
-    cls = lnv_uisem_class_(ui, n);
-    if (cls == NULL || cls->resolved_cb.semantic_virtual_children == NULL) return;
     write_n = list->max - list->total;
     if (write_n > vcnt) write_n = vcnt;
     if (write_n > cap) {
@@ -469,9 +462,9 @@ static void lnv_uisem_collect_virtual_(const LnvUi *ui, LnvNode owner_h, LnvUiSe
             heap_buf = true;
         }
     }
-    ui->self_mut->callback_depth += LNV_UI_ASKING_;
-    (void)cls->resolved_cb.semantic_virtual_children(&self, buf, write_n);
-    ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+    got = lnv_uisem_parts_(ui, lnv_ui_get_node_(ui, owner_h), buf, write_n);
+    if (got < vcnt) vcnt = got; /* now it says fewer, and has not written the others */
+    if (write_n > vcnt) write_n = vcnt;
     for (i = 0u; i < write_n; ++i) list->ids[list->total + i] = lnv_semantic_id_virtual(owner_h, buf[i]);
     if (heap_buf) {
         lnv_free(ui->alloc, buf, (size_t)cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
@@ -505,10 +498,17 @@ LnvViewportId lnv_ui_semantic_viewport(const LnvUi *ui, LnvSemanticId id)
     return lnv_ui_node_viewport_(ui, id.node);
 }
 
+/* Who knows the part `sub_id` of a ScrollArea with rows: NULL if that is not a row. */
+static const LnvUiAreaHooks_ *lnv_uisem_rows_(const LnvUiClassEntry_ *cls, uint32_t sub_id)
+{
+    return cls != NULL && cls->resolved_cb.semantic_row != NULL && sub_id < LNV_SCROLL_PART_ID ? cls->hooks->area : NULL;
+}
+
 LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *out_info)
 {
     const LnvUiNode_ *n;
     const LnvUiClassEntry_ *cls;
+    const LnvUiAreaHooks_ *rows;
     LnvSemanticInfo tmp;
     uint32_t saved_size;
     size_t copy_sz;
@@ -595,14 +595,19 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
     }
 
     /* Virtual child (`sub_id != 0`). */
-    if (cls == NULL || cls->resolved_cb.semantic_info == NULL) {
+    rows = lnv_uisem_rows_(cls, id.sub_id);
+    if (rows == NULL && (cls == NULL || cls->resolved_cb.semantic_info == NULL)) {
         return LNV_ERR_NOT_FOUND;
     }
     {
         LnvWidgetSelf self;
-        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_info), &self);
         ui->self_mut->callback_depth += LNV_UI_ASKING_;
-        r = cls->resolved_cb.semantic_info(&self, id.sub_id, &tmp);
+        if (rows != NULL) {
+            r = rows->row_info(ui, n, id.sub_id, &tmp);
+        } else {
+            lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_info), &self);
+            r = cls->resolved_cb.semantic_info(&self, id.sub_id, &tmp);
+        }
         ui->self_mut->callback_depth -= LNV_UI_ASKING_;
         lnv_ui_flush_deferred_destroys_(ui->self_mut);
         if (r != LNV_OK) return r;
@@ -675,30 +680,38 @@ uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id, LnvSeman
     return list.total;
 }
 
+/* The part of the widget that has the focus; 0: the widget itself, or it is gone. */
+static uint32_t lnv_uisem_focused_part_(const LnvUi *ui, LnvNode h)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, h);
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uisem_class_(ui, n) : NULL;
+    LnvWidgetSelf self;
+    uint32_t id = 0u;
+    bool rows;
+    if (cls == NULL) return 0u;
+    rows = cls->resolved_cb.semantic_row != NULL;
+    if (cls->resolved_cb.semantic_focused_sub_id != NULL) {
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_focused_sub_id), &self);
+        ui->self_mut->callback_depth += LNV_UI_ASKING_;
+        id = cls->resolved_cb.semantic_focused_sub_id(&self);
+        ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
+        if (lnv_ui_get_node_(ui, h) == NULL) return 0u;
+    }
+    return rows ? cls->hooks->area->row_focused(ui, h, id) : id;
+}
+
 LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
 {
     LnvSemanticId none = {{0u}, 0u, 0u};
     const LnvUiNode_ *n;
-    const LnvUiClassEntry_ *cls;
+    LnvNode focused;
+    uint32_t sid;
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
-    if (ui->focused_node.id == 0u) return none;
-    n = lnv_ui_get_node_(ui, ui->focused_node);
-    if (n == NULL) return none;
-
-    cls = lnv_uisem_class_(ui, n);
-    if (cls != NULL && cls->resolved_cb.semantic_focused_sub_id != NULL) {
-        LnvWidgetSelf self;
-        uint32_t sid;
-        LnvNode focused_h = ui->focused_node;
-        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_focused_sub_id), &self);
-        ui->self_mut->callback_depth += LNV_UI_ASKING_;
-        sid = cls->resolved_cb.semantic_focused_sub_id(&self);
-        ui->self_mut->callback_depth -= LNV_UI_ASKING_;
-        lnv_ui_flush_deferred_destroys_(ui->self_mut);
-        if (sid != 0u && lnv_ui_get_node_(ui, focused_h) != NULL) {
-            return lnv_semantic_id_virtual(focused_h, sid);
-        }
-    }
+    focused = ui->focused_node;
+    if (lnv_ui_get_node_(ui, focused) == NULL) return none;
+    sid = lnv_uisem_focused_part_(ui, focused);
+    if (sid != 0u) return lnv_semantic_id_virtual(focused, sid);
     /* Editable ComboBox keeps keyboard focus on its internal TextField child; expose the
      * ComboBox's highlighted dropdown row as the focused semantic item (43#18). */
     n = lnv_ui_get_node_(ui, ui->focused_node);
@@ -706,20 +719,9 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
         const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
         if (pn != NULL && (pn->widget_id == LNV_WIDGET_COMBO_BOX ||
                            pn->widget_id == LNV_WIDGET_COMMAND_PALETTE) && lnv_uisem_is_there_(ui, pn)) {
-            const LnvUiClassEntry_ *pcls = lnv_uisem_class_(ui, pn);
-            if (pcls != NULL && pcls->resolved_cb.semantic_focused_sub_id != NULL) {
-                LnvWidgetSelf pself;
-                LnvNode parent_h = n->parent;
-                uint32_t psid;
-                lnv_ui_self_(ui, pn, pcls, LNV_UI_CB_(semantic_focused_sub_id), &pself);
-                ui->self_mut->callback_depth += LNV_UI_ASKING_;
-                psid = pcls->resolved_cb.semantic_focused_sub_id(&pself);
-                ui->self_mut->callback_depth -= LNV_UI_ASKING_;
-                lnv_ui_flush_deferred_destroys_(ui->self_mut);
-                if (psid != 0u && lnv_ui_get_node_(ui, parent_h) != NULL) {
-                    return lnv_semantic_id_virtual(parent_h, psid);
-                }
-            }
+            const LnvNode parent_h = n->parent;
+            sid = lnv_uisem_focused_part_(ui, parent_h);
+            if (sid != 0u) return lnv_semantic_id_virtual(parent_h, sid);
         }
     }
     return lnv_uisem_nearest_nontransparent_(ui, ui->focused_node);
@@ -752,18 +754,25 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
         const LnvUiClassEntry_ *cls;
         if (cn == NULL) break;
         cls = lnv_uisem_class_(ui, cn);
-        if (cls != NULL && cls->resolved_cb.semantic_hit_test_sub_id != NULL && lnv_uisem_is_there_(ui, cn)) {
+        if (cls != NULL && (cls->resolved_cb.semantic_hit_test_sub_id != NULL || cls->resolved_cb.semantic_row != NULL) &&
+            lnv_uisem_is_there_(ui, cn)) {
             LnvRect wb = lnv_node_window_bounds(ui, cur);
             LnvVec2 local_pt = lnv_vec2(point_dip.x - wb.x, point_dip.y - wb.y);
             LnvWidgetSelf self;
-            uint32_t sid;
-            lnv_ui_self_(ui, cn, cls, LNV_UI_CB_(semantic_hit_test_sub_id), &self);
-            ui->self_mut->callback_depth += LNV_UI_ASKING_;
-            sid = cls->resolved_cb.semantic_hit_test_sub_id(&self, local_pt);
-            ui->self_mut->callback_depth -= LNV_UI_ASKING_;
-            lnv_ui_flush_deferred_destroys_(ui->self_mut);
-            cn = lnv_ui_get_node_(ui, cur);
-            if (cn == NULL) break;
+            uint32_t sid = 0u;
+            if (cls->resolved_cb.semantic_hit_test_sub_id != NULL) {
+                lnv_ui_self_(ui, cn, cls, LNV_UI_CB_(semantic_hit_test_sub_id), &self);
+                ui->self_mut->callback_depth += LNV_UI_ASKING_;
+                sid = cls->resolved_cb.semantic_hit_test_sub_id(&self, local_pt);
+                ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                cn = lnv_ui_get_node_(ui, cur);
+                if (cn == NULL) break;
+            }
+            /* Not where a child is, such as an editor in the row. */
+            if (sid == 0u && cls->resolved_cb.semantic_row != NULL && lnv_uisem_nearest_nontransparent_(ui, hit).node.id == cur.id) {
+                sid = cls->hooks->area->row_at(ui, cn, local_pt);
+            }
             if (sid != 0u) return lnv_semantic_id_virtual(cur, sid);
         }
         cur = cn->parent;
@@ -811,6 +820,8 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     cls = lnv_uisem_class_(ui, n);
     if (id.sub_id != 0u) {
+        const LnvUiAreaHooks_ *rows = lnv_uisem_rows_(cls, id.sub_id);
+        if (rows != NULL) return rows->row_action(ui, id.node, id.sub_id, action, arg);
         if (cls == NULL || cls->resolved_cb.semantic_action == NULL) {
             return LNV_ERR_UNSUPPORTED;
         }
@@ -1795,7 +1806,6 @@ void lnv_uisem_notify_live_(LnvUi *ui, LnvSemanticId id, LnvLiveRegion politenes
 
 void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode old_parent)
 {
-    const LnvUiClassEntry_ *cls;
     LnvSemanticId sem_parent = {{0u}, 0u, 0u};
     LnvViewportId vp;
     LnvUiSemEv_ ev;
@@ -1815,17 +1825,14 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     }
 
     /* Disconnect any widget-owned virtual children before disconnecting owner node (10#13). */
-    cls = lnv_uisem_class_(ui, n);
-    if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
+    {
         uint32_t stack_ids[64];
         uint32_t *buf = stack_ids;
         uint32_t cap = 64u;
         bool heap_buf = false;
-        LnvWidgetSelf self;
-        uint32_t vcnt, emit_n, i;
-        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_virtual_children), &self);
+        uint32_t vcnt, emit_n, got, i;
         ui->callback_depth += LNV_UI_ASKING_;
-        vcnt = cls->resolved_cb.semantic_virtual_children(&self, NULL, 0u);
+        vcnt = lnv_uisem_parts_(ui, n, NULL, 0u);
         if (vcnt > 0u) {
             emit_n = vcnt;
             if (vcnt > cap) {
@@ -1840,7 +1847,8 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
                 }
                 if (!heap_buf) emit_n = cap;
             }
-            (void)cls->resolved_cb.semantic_virtual_children(&self, buf, emit_n);
+            got = lnv_uisem_parts_(ui, n, buf, emit_n);
+            if (emit_n > got) emit_n = got; /* it has not written the others */
             for (i = 0u; i < emit_n; ++i) {
                 memset(&ev, 0, sizeof(ev));
                 ev.kind = LNV_SEM_EVENT_NODE_DESTROYED;

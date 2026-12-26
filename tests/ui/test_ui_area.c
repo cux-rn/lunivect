@@ -419,6 +419,16 @@ static LnvResult ar_thickness_(ArRig_ *g, LnvNode n, LnvPropId prop, LnvThicknes
     return lnv_node_set(g->ui, n, prop, &v);
 }
 
+/* Without the border and the round corners that a ScrollArea has by itself: for numbers and pictures that are easy. */
+static void ar_bare_(ArRig_ *g, LnvNode n)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_CORNER_RADII;
+    LNV_CHECK_OK(lnv_node_set(g->ui, n, LNV_PROP_CORNER_RADIUS, &v));
+    LNV_CHECK_OK(ar_thickness_(g, n, LNV_PROP_BORDER_THICKNESS, lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f)));
+}
+
 /* A node of `cls` in the root. */
 static LnvNode ar_make_(ArRig_ *g, LnvWidgetClassId cls, float w, float h)
 {
@@ -426,6 +436,7 @@ static LnvNode ar_make_(ArRig_ *g, LnvWidgetClassId cls, float w, float h)
     g_ar_says = &g->says;
     LNV_CHECK_OK(lnv_node_create(g->ui, cls, &n));
     ar_size_(g, n, w, h);
+    if (lnv_ui_kind_(g->ui, lnv_ui_get_node_(g->ui, n)) == LNV_WIDGET_SCROLL_AREA) ar_bare_(g, n);
     LNV_CHECK_OK(lnv_node_append(g->ui, lnv_ui_root(g->ui), n));
     return n;
 }
@@ -1976,6 +1987,7 @@ static void test_area_child_into_view(void)
     quiet.c.height = 1000.0;
     g_ar_says = &quiet;
     LNV_CHECK_OK(lnv_node_create(g.ui, g.area, &other));
+    ar_bare_(&g, other);
     ar_size_(&g, other, 100.0f, 100.0f);
     LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), other));
     LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_TEXT_FIELD, &child));
@@ -2768,7 +2780,7 @@ static void test_area_arguments(void)
         case 10: c.x = -1.01e30; break;
         case 11: c.height = 1.01e30; break;
         case 12: c.size = 0u; break;
-        case 13: c.size = (uint32_t)sizeof(c) - 1u; break;
+        case 13: c.size = LNV_SIZE_THROUGH(LnvScrollContent, height) - 1u; break;
         case 14: c.area.h = -1.0f; break;
         case 15: c.flags = 8u; break;
         default: c.area.w = INFINITY; break;

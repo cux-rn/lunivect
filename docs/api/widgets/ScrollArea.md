@@ -3,7 +3,7 @@
 Abstract base of custom widgets that scroll what they draw, in the same way as the built-in ones.
 
 - **ID**: `LNV_WIDGET_SCROLL_AREA` (`51`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `lnv_ui_register_widget_scroll_area`
 - **Category**: `layout` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
 
 The widget says how large its content is and asks where it is when it draws. Register it with lnv_ui_register_widget_scroll_area, then a class with this base. The functions are in ui_custom.h.

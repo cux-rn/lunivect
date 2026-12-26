@@ -3,7 +3,7 @@
 Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu.
 
 - **ID**: `LNV_WIDGET_TOOL_BAR` (`43`)
-- **Base**: `Control` · **Registration group**: —
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `container` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties
