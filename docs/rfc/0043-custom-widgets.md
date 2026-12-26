@@ -1598,12 +1598,13 @@ typedef struct LnvGlyphCell {         /* DIP, all of it whole pixels */
 LNV_API LnvResult lnv_glyph_grid_update(const LnvWidgetSelf *self, LnvGlyphGrid **io_grid);
 LNV_API void lnv_glyph_grid_destroy(LnvGlyphGrid *grid);
 LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);           /* zero for NULL */
-/* Draw one line. `at`: the top left corner of its first cell. len: bytes, or SIZE_MAX. @return the columns that it takes, as lnv_text_cell_width. */
+/* Draw one line. `at`: the top left corner of its first cell. len: bytes, or SIZE_MAX. @return the columns that it takes, as
+ * lnv_text_cell_width. */
 LNV_API uint32_t lnv_glyph_grid_draw(LnvGlyphGrid *grid, LnvCanvas *canvas, LnvVec2 at, const char *utf8, size_t len,
                                      LnvColor8 color, uint32_t style);
 
-/* text.h: the columns that `utf8` takes in a terminal (len: bytes, or SIZE_MAX): 2 for East Asian wide characters and emoji, 0 for what combines with the
- * character before and for control characters, else 1. It depends on Unicode only, never on a font. */
+/* text.h: the columns that `utf8` takes in a terminal (len: bytes, or SIZE_MAX): 2 for East Asian wide characters and emoji, 0 for
+ * what combines with the character before and for control characters, else 1. It depends on Unicode only, never on a font. */
 LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
 ```
 
