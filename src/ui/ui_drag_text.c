@@ -274,7 +274,7 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const
      * as well: what comes next in the control can be the same as what is missing. */
     if (n == NULL || !lnv_uidrag_has_text_(ui, n, at, in.text, in.len, &len) ||
         hooks->read(ui, n, 0u, NULL, SIZE_MAX) < before + len) {
-        action = LNV_DRAG_ACTION_COPY;
+        action = e->allowed & LNV_DRAG_ACTION_COPY; /* not one that the source has never allowed */
     }
     return action;
 }

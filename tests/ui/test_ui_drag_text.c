@@ -1784,6 +1784,15 @@ static void test_from_other_programs(void)
         LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_MOVE);
         TD_IS(n, "a[12]b");
         td_set(n, "|ab");
+        /* A source that has not allowed a copy does not hear of one. */
+        td_set(n, "|ab");
+        reply = td_foreign(&f, td_at(n, 1u), "123", LNV_DRAG_ACTION_MOVE);
+        LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_NONE);
+        TD_IS(n, "a[12]b");
+        td_set(n, "|ab");
+        reply = td_foreign(&f, td_at(n, 1u), "12", LNV_DRAG_ACTION_MOVE);
+        LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_MOVE);
+        td_set(n, "|ab");
         reply = td_foreign(&f, td_at(n, 1u), "123", LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE);
         LNV_CHECK_EQ_U64(reply.action, LNV_DRAG_ACTION_COPY);
         TD_IS(n, "a[12]b");
