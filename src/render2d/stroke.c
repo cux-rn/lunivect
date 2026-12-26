@@ -368,10 +368,6 @@ static void r2d_stk_line(R2dStk_ *k, LnvVec2 from, LnvVec2 to)
 
 /* ---- Straight pieces -------------------------------------------------------------------------- */
 
-typedef struct R2dStkBox_ {
-    float x0, y0, x1, y1;
-} R2dStkBox_;
-
 /* What two pieces that meet have in common: the line between the pixels of the one and of the other, the same for both. */
 typedef struct R2dStkCorner_ {
     uint32_t type;                             /* R2D_STK_OPEN .. */
@@ -451,7 +447,7 @@ static double r2d_stk_dir(const R2dStkContour_ *q, uint32_t i, double out[2])
 
 /* Write the instances of a contour. `before`: length of the contours before it. */
 static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q, double half_w, double before,
-                                      LnvR2dInstance_ *dst, R2dStkBox_ *box)
+                                      LnvR2dInstance_ *dst, float box[4])
 {
     const float *m = k->phys.m;
     R2dStkCorner_ at0, at1, first;
@@ -531,10 +527,10 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         cy = inst.xform_t_size[1] + inst.xform_m[1] * inst.quad[0];
         ax = fabsf(inst.xform_m[0] * inst.quad[2]) + fabsf(inst.xform_m[2] * inst.quad[3]);
         ay = fabsf(inst.xform_m[1] * inst.quad[2]) + fabsf(inst.xform_m[3] * inst.quad[3]);
-        if (cx - ax < box->x0) box->x0 = cx - ax;
-        if (cy - ay < box->y0) box->y0 = cy - ay;
-        if (cx + ax > box->x1) box->x1 = cx + ax;
-        if (cy + ay > box->y1) box->y1 = cy + ay;
+        if (cx - ax < box[0]) box[0] = cx - ax;
+        if (cy - ay < box[1]) box[1] = cy - ay;
+        if (cx + ax > box[2]) box[2] = cx + ax;
+        if (cy + ay > box[3]) box[3] = cy + ay;
         *dst++ = inst;
 
         s += len;
@@ -647,7 +643,7 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
     uint32_t i, j, n = 0u;
     LnvGpuTransient mem;
     LnvR2dInstance_ *dst, *own = NULL;
-    R2dStkBox_ box = {FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX};
+    float box[4] = {FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX};   /* left, top, right, bottom */
     LnvResult res;
 
     if (flat->contour_count == 0u) return;
@@ -713,7 +709,7 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
     }
     dst = own != NULL ? own : (LnvR2dInstance_ *)mem.data;
     for (i = 0u; i < n; ++i) {
-        dst = r2d_stk_write(k, &list[i], half_w, before, dst, &box);
+        dst = r2d_stk_write(k, &list[i], half_w, before, dst, box);
         before += list[i].length;
     }
     if (own != NULL) {
@@ -737,9 +733,9 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
         entry->frame = frame;
         entry->count = (uint32_t)pieces;
         entry->total = total;
-        memcpy(entry->box, &box, sizeof(entry->box));
+        memcpy(entry->box, box, sizeof(entry->box));
     }
-    r2d_stk_push_run(k, half_w, mem.buffer.id, mem.offset, (uint32_t)pieces, total, &box.x0);
+    r2d_stk_push_run(k, half_w, mem.buffer.id, mem.offset, (uint32_t)pieces, total, box);
 }
 
 /* Everything that the instances depend on. */
