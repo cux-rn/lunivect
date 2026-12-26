@@ -2912,7 +2912,10 @@ static void test_media_mf_pictures_give_memory_back(void)
         LNV_CHECK_OK(lnv_media_player_create(m.ctx, &pd, &p));
         LNV_REQUIRE(p != NULL);
         LNV_CHECK_OK(lnv_media_player_open(p, m.src));
+        while (fk_get_(&g_fk_.textures) < 4u && fk_ms_since_(t) < 30000.0) lnv_sleep_ns(FK_MS(1)); /* it fills the queue */
+        LNV_CHECK(fk_get_(&g_fk_.textures) >= 4u);
         LNV_CHECK_OK(lnv_media_player_play(p));
+        t = lnv_time_now_ns();
         while (!ended && fk_ms_since_(t) < 30000.0) {
             LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
             LNV_CHECK_OK(lnv_media_player_acquire_frame(p, 0, &pf));
@@ -2921,7 +2924,6 @@ static void test_media_mf_pictures_give_memory_back(void)
             lnv_sleep_ns(FK_MS(2));
         }
         LNV_CHECK(ended);
-        LNV_CHECK(fk_get_(&g_fk_.textures) >= 4u);
         t = lnv_time_now_ns();
         while (fk_alive_() > 1u && fk_ms_since_(t) < 10000.0) lnv_sleep_ns(FK_MS(5)); /* the last picture stays */
         printf("  %u textures, %u of them left %.0f ms after the end\n", fk_get_(&g_fk_.textures), fk_alive_(), fk_ms_since_(t));
