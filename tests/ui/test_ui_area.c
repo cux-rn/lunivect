@@ -647,8 +647,9 @@ static void ar_run_(const char *what, const ArStep_ *steps, size_t count, double
     }
     same = ar_same_(&r[0], &r[1], name, -1, &late);
     for (i = 0u; i < count && same; ++i) {
+        static const char kinds[] = "dmuDMUs";
         const ArStep_ s = steps[i];
-        const char *at = strchr("dmuDMUs", s.kind);
+        const char *at = strchr(kinds, s.kind);
         frames = s.kind == '.' ? (int)s.x : 1;
         for (k = 0; k < 2; ++k) {
             ArRig_ *g = &r[k];
@@ -657,7 +658,7 @@ static void ar_run_(const char *what, const ArStep_ *steps, size_t count, double
             if (s.kind == 'p') ar_wheel_(g, 20.0f, 20.0f, 0.0f, s.x, LNV_WHEEL_PRECISE, 0u);
             if (at != NULL) {
                 static const LnvEventType types[3] = {LNV_EVENT_POINTER_DOWN, LNV_EVENT_POINTER_MOVE, LNV_EVENT_POINTER_UP};
-                const int j = (int)(at - "dmuDMUs");
+                const int j = (int)(at - kinds);
                 ar_push_(g, types[j % 3], j >= 3 && j < 6 ? LNV_POINTER_TOUCH : LNV_POINTER_MOUSE, s.x, s.y, j == 6 ? LNV_MOD_SHIFT : 0u, t);
             }
         }
