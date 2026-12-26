@@ -193,6 +193,63 @@ static void run_fill_gradients(LnvGpuBackend backend)
 }
 
 /* Dithering hides steps: the mean of a small area is the true colour, though every pixel has one of the two next to it. */
+/* A target with floats has steps that nobody sees: no noise is added there, so that the columns of a horizontal gradient are even. */
+static void pf_expect_no_dither(SfFx *f)
+{
+    static const LnvGradientStop stops[2] = {{0.0f, {20, 24, 30, 255}}, {1.0f, {26, 30, 34, 255}}};
+    const uint32_t need = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+    const int width = (int)(SF_PITCH / 8u);   /* as much of a row as fits */
+    LnvGpuTexture before = f->rt, wide;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    LnvGpuTextureDesc td;
+    PfCase k = pf_case(pf_all(), pf_paint(LNV_PAINT_LINEAR_GRADIENT, 0u));
+    int x, y, uneven = 0, steps = 0;
+    if ((lnv_gpu_device_format_features(f->dev, LNV_GPU_FORMAT_RGBA16_FLOAT) & need) != need) {
+        printf("  SKIP: this device cannot blend into RGBA16_FLOAT\n");
+        return;
+    }
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+    td.width = SF_W;
+    td.height = SF_H;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f->dev, &td, NULL, &wide) == LNV_OK);
+    k.paint.paint.p0 = lnv_vec2(0.0f, 0.0f);
+    k.paint.paint.p1 = lnv_vec2((float)SF_W, 0.0f);
+    k.paint.paint.stops = stops;
+    k.paint.paint.stop_count = 2u;
+    k.paint.flags = 0u;
+    f->rt = wide;
+    LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(0, 0, 0, 0), pf_draw, &k));
+    f->rt = before;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = (uint32_t)width;
+    reg.height = SF_H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, wide, &reg, f->rb, 0u, SF_PITCH);
+    LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, f->rb, 0u, f->px, (uint64_t)SF_PITCH * SF_H));
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < width; ++x) {
+            uint16_t top, here, left;
+            memcpy(&top, f->px + (size_t)x * 8u, 2u);
+            memcpy(&here, f->px + (size_t)y * SF_PITCH + (size_t)x * 8u, 2u);
+            memcpy(&left, f->px + (size_t)(x > 0 ? x - 1 : 0) * 8u, 2u);
+            uneven += abs((int)here - (int)top) > 1;
+            steps += y == 0 && here != left;
+        }
+    }
+    if (uneven != 0 || steps < width / 2) lnv_test_failf(__FILE__, __LINE__, "a float target: %d pixels are not as their column, %d steps", uneven, steps);
+    lnv_gpu_texture_destroy(f->dev, wide);
+}
+
 static void run_fill_dither(LnvGpuBackend backend)
 {
     static const LnvGradientStop stops[2] = {{0.0f, {20, 24, 30, 255}}, {1.0f, {26, 30, 34, 255}}};
@@ -249,6 +306,7 @@ static void run_fill_dither(LnvGpuBackend backend)
             }
         }
     }
+    pf_expect_no_dither(&f);
     sf_destroy(&f);
     free(first);
 }

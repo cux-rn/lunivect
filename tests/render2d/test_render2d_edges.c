@@ -323,6 +323,17 @@ static void run_edge_border(LnvGpuBackend backend)
     eb_expect(&f, &k, "turned", 50.0, 14);
     k = eb_case(1.0f, 1.0f, 1.0f, 1.0f, 40.0f, 40.0f, 40.0f, 40.0f);
     eb_expect(&f, &k, "thin and round", 62.0, 200);
+    /* However thin: with snapping it is one pixel. */
+    k = eb_case(1.0f, 1.0f, 1.0f, 1.0f, 6.0f, 6.0f, 6.0f, 6.0f);
+    k.snap = true;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), eb_draw, &k));
+    sf_read(&f);
+    memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
+    k = eb_case(0.3f, 0.01f, 0.49f, 0.7f, 6.0f, 6.0f, 6.0f, 6.0f);
+    k.snap = true;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), eb_draw, &k));
+    sf_read(&f);
+    sf_expect_same(&f, want, "thinner than a pixel");
     /* Four equal sides are a stroke that lies inside: with snapping, scaled, and with a clip. */
     for (i = 0; i < 4; ++i) {
         k = eb_case(3.0f, 3.0f, 3.0f, 3.0f, i == 1 ? 0.0f : 12.0f, i == 1 ? 0.0f : 12.0f, i == 1 ? 0.0f : 12.0f, i == 1 ? 0.0f : 12.0f);

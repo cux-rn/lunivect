@@ -29,7 +29,6 @@ static void r2d_fade_pop(LnvCanvas *c)
     LnvR2dStackEntry_ *e = &c->stack[c->stack_depth - 1u];
     LnvRect r = e->u.layer.fade_rect;
     LnvInsets w = e->u.layer.fade;
-    LnvCanvasBlend blend = c->blend;
     e->u.layer.pop = NULL;
     c->blend = LNV_R2D_BLEND_ERASE;
     if (c->r2d->passes[c->current_pass].item_count == 0u) w.left = w.top = w.right = w.bottom = 0.0f;   /* nothing is there */
@@ -37,8 +36,7 @@ static void r2d_fade_pop(LnvCanvas *c)
     r2d_fade_side(c, lnv_rect(r.x + r.w - w.right, r.y, w.right, r.h), lnv_vec2(r.x + r.w, 0.0f), lnv_vec2(r.x + r.w - w.right, 0.0f));
     r2d_fade_side(c, lnv_rect(r.x, r.y, r.w, w.top), lnv_vec2(0.0f, r.y), lnv_vec2(0.0f, r.y + w.top));
     r2d_fade_side(c, lnv_rect(r.x, r.y + r.h - w.bottom, r.w, w.bottom), lnv_vec2(0.0f, r.y + r.h), lnv_vec2(0.0f, r.y + r.h - w.bottom));
-    c->blend = blend;
-    lnv_canvas_pop(c);   /* the layer */
+    lnv_canvas_pop(c);   /* the layer, and what the blend mode was before it */
     lnv_canvas_pop(c);   /* the clip */
 }
 
