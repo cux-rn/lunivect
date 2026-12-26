@@ -830,6 +830,20 @@ static void test_rows_at(void)
     rw_again_(&g);
     s = rw_at_(&g);
     LNV_CHECK(s.pos_x == 7.0 && s.pos_y == 225.0);
+    /* and with another beginning of the content */
+    g.says.c.y = 1000.0;
+    g.says.c.at_row = 9.0;
+    rw_again_(&g);
+    s = rw_at_(&g);
+    LNV_CHECK(s.min_y == 1000.0 && s.pos_y == 1225.0 && s.first_row == 9u);
+    g.says.c.y = 1000.3; /* which goes to the same pixel */
+    g.says.c.at_y = 1300.0;
+    rw_again_(&g);
+    LNV_CHECK(rw_at_(&g).pos_y == 1300.0);
+    g.says.c.y = 0.0;
+    g.says.c.at_y = 225.0;
+    rw_again_(&g);
+    LNV_CHECK(rw_at_(&g).pos_y == 225.0);
     /* limited to what there is */
     g.says.c.at_row = 1e9;
     rw_again_(&g);
@@ -1321,6 +1335,8 @@ static void test_rows_reader_is_told(void)
     LNV_CHECK_EQ_U64(g.told, was + 1u);
     rw_settle_(&g);
     LNV_CHECK_EQ_U64(g.told, was + 2u);
+    rw_again_(&g); /* they are the same as when it came to rest */
+    LNV_CHECK_EQ_U64(g.told, was + 2u);
     LNV_CHECK_OK(lnv_ui_set_semantic_observer_v2(g.ui, NULL, NULL));
     rw_close_(&g);
 }
@@ -1441,6 +1457,16 @@ static void test_rows_reveal_early(void)
         LNV_CHECK(s.pos_x > 190.0 && s.pos_x < 310.0);
         LNV_CHECK_EQ_U64(g.says.scrolls, 0u);
         /* once: from now on it stays where the user goes */
+        rw_wheel_(&g, 2.0f);
+        rw_frame_(&g);
+        rw_settle_(&g);
+        {
+            const double there = rw_at_(&g).pos_y;
+            LNV_CHECK(there < s.pos_y);
+            rw_again_(&g);
+            rw_again_(&g);
+            LNV_CHECK(rw_at_(&g).pos_y == there);
+        }
         LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 0.0, 0.0, false));
         rw_again_(&g);
         rw_again_(&g);

@@ -62,6 +62,7 @@ static void test_grid_cell_width(void)
         {"\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x94\xA5", 2u}, /* a heart on fire */
         {GD_FAMILY, 2u},                                  /* 25 bytes: more than are looked at first */
         {GD_FAMILY GD_FAMILY "a", 5u},
+        {"\xE2\x80\xAA\xE2\x81\xA0\xEF\xBF\xB9", 0u},     /* nor these */
     };
     char longest[4u + 300u];
     size_t i, len = 0u;
@@ -71,6 +72,7 @@ static void test_grid_cell_width(void)
         LNV_CHECK_EQ_U64(n, all[i].columns);
     }
     LNV_CHECK_EQ_U64(lnv_text_cell_width(NULL, 5u), 0u);
+    LNV_CHECK_EQ_U64(lnv_text_cell_width("\xE4\xB8\xAD\xE2\x9D\xA4\xEF\xB8\x8F", 6u), 3u); /* what comes after `len` does not count */
     LNV_CHECK_EQ_U64(lnv_text_cell_width("abc", 2u), 2u);
     LNV_CHECK_EQ_U64(lnv_text_cell_width("a\0b", 3u), 2u);
     longest[len++] = 'x';
@@ -207,6 +209,7 @@ static bool gd_open_(PkUi *f, bool gpu, float font_size)
     LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), f->node));
     pk_step(f);
     LNV_CHECK_OK(g_gd_.result);
+    LNV_CHECK(g_gd_.grid != NULL); /* or the tests would be skipped */
     return g_gd_.grid != NULL;
 }
 
@@ -287,10 +290,16 @@ static void test_grid_cells(void)
             for (ch = ' '; ch <= '~'; ++ch) {
                 LnvTextLayout *text = NULL;
                 LnvTextMetrics m;
+                LnvGlyphRun run;
                 LNV_REQUIRE(lnv_widget_make_text(&self, &ch, 1u, 0.0f, 0.0f, &text) == LNV_OK);
                 lnv_text_layout_metrics(text, &m);
                 widest = fmaxf(widest, m.width);
                 LNV_CHECK(m.height <= c->height + 0.011f && c->height < m.height + 1.0f / scale);
+                if (lnv_text_layout_run(text, 0u, &run)) {
+                    LnvFontMetrics fm;
+                    lnv_font_face_metrics(run.face, run.size, &fm);
+                    LNV_CHECK(fabsf(c->underline_height * scale - fmaxf(1.0f, floorf(fm.underline_thickness * scale + 0.5f))) < 0.01f);
+                }
                 { /* as much room above the text as below it */
                     LnvTextLine line;
                     LNV_CHECK(lnv_text_layout_line(text, 0u, &line));
@@ -409,6 +418,18 @@ static void test_grid_draws(void)
         free(single);
     }
     free(whole);
+    { /* bold and italic can be told from the rest */
+        GdPiece_ one = pieces[0];
+        uint8_t *looks[4];
+        size_t k;
+        for (i = 0u; i < 4u; ++i) {
+            one.style = (uint32_t)i;
+            looks[i] = gd_picture_(&f, &one, 1u);
+            LNV_REQUIRE(looks[i] != NULL);
+            for (k = 0u; k < i; ++k) LNV_CHECK(gd_differ_(looks[i], looks[k], &ink) > 50);
+        }
+        for (i = 0u; i < 4u; ++i) free(looks[i]);
+    }
     /* wrongly, and nothing at all */
     LNV_CHECK_EQ_U64(lnv_glyph_grid_draw(NULL, NULL, lnv_vec2(0.0f, 0.0f), "a", 1u, pieces[0].color, 0u), 0u);
     LNV_CHECK_EQ_U64(lnv_glyph_grid_draw(g_gd_.grid, NULL, lnv_vec2(0.0f, 0.0f), "a", 1u, pieces[0].color, 0u), 0u);
@@ -477,6 +498,9 @@ static void test_grid_keeps(void)
             (void)lnv_glyph_grid_draw(g_gd_.grid, canvas, lnv_vec2(4.0f, 3.0f), text, SIZE_MAX, lnv_color8(0u, 0u, 0u, 255u), (uint32_t)k);
         }
     }
+    /* what comes after `len` does not count */
+    LNV_CHECK_EQ_U64(lnv_glyph_grid_draw(g_gd_.grid, canvas, lnv_vec2(4.0f, 3.0f), "\xE4\xB8\xAD\xE2\x9D\xA4\xEF\xB8\x8F", 6u,
+                                         lnv_color8(0u, 0u, 0u, 255u), 0u), 3u);
     LNV_CHECK(st[1].total_count - st[0].total_count > 40u);
     LNV_CHECK(st[2].total_count - st[1].total_count < 8u); /* the canvas may want some */
     (void)lnv_render2d_end(f.r2d, canvas, NULL);
