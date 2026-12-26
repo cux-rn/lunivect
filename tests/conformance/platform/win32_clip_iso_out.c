@@ -507,8 +507,10 @@ static int iso_out_in_provide_(IsoOut *o)
 /* ==== Who deletes the original ====================================================================================== */
 
 static DWORD g_iso_effect_;
+static UINT g_iso_takes_;                /* the format that the other program takes; 0: none */
 static void iso_script_ends_(IsoOut *o)
 {
+    if (g_iso_takes_ != 0u) ISO_NOTE(iso_out_get_(o->data, g_iso_takes_) == S_OK);
     iso_script_says_(o);
     o->effect = g_iso_effect_;
 }
@@ -520,7 +522,7 @@ static int iso_out_moved_(IsoOut *o)
         LnvDragAction allowed, action;
         bool remove;
     } k[] = {
-        /* RFC-0040 §3.3: only if both say so. */
+        /* RFC-0040 §3.3: with files, only if both say so; iso_out_who_deletes_ has the rest. */
         { DROPEFFECT_MOVE, DROPEFFECT_MOVE, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_MOVE, true },
         { DROPEFFECT_MOVE, DROPEFFECT_NONE, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_MOVE, false },
         { DROPEFFECT_NONE, DROPEFFECT_MOVE, ISO_NOT_SET, 3u, LNV_DRAG_ACTION_MOVE, false },
@@ -554,7 +556,10 @@ static int iso_out_moved_(IsoOut *o)
     uint32_t i;
     LnvDragDesc desc = lnv_drag_desc_default();
     LnvDragOutEventData end;
-    desc.text_utf8 = "x";
+    static const char *const paths[] = { "C:\\x" };
+    desc.file_paths_utf8 = paths;
+    desc.file_count = 1u;
+    g_iso_takes_ = CF_HDROP;
     for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
         o->script = iso_script_ends_;
         g_iso_effect_ = k[i].effect;
@@ -572,11 +577,99 @@ static int iso_out_moved_(IsoOut *o)
     return 0;
 }
 
+/* Files are moved by the rules of the shell: both the effect that DoDragDrop returns and "Performed DropEffect" have to be "moved". WordPad
+ * and its like take text, return DROPEFFECT_MOVE and tell the object nothing; then that is enough. What it tells counts all the same. */
+static int iso_out_who_deletes_(IsoOut *o)
+{
+    static const char *const paths[] = { "C:\\x" };
+    static const char *const text_types[] = { "text/plain", "text/html" }, *const list_types[] = { "text/plain", "text/uri-list" };
+    static const LnvClipboardItem html = { "text/html", (const uint8_t *)"<b>h</b>", 8u };
+    static const LnvClipboardItem list = { "text/uri-list", (const uint8_t *)"file:///C:/x", 12u };
+    static const LnvClipboardItem links = { "text/uri-list", (const uint8_t *)"https://a.example/", 18u };
+    enum { TEXT, HTML, OFFER, FILES, TEXT_AND_FILES, LIST, LINKS, OFFER_LIST, CONTENTS };
+    static const DWORD effects[] = { DROPEFFECT_MOVE, DROPEFFECT_MOVE | DROPEFFECT_SCROLL, DROPEFFECT_NONE, DROPEFFECT_COPY,
+                                     DROPEFFECT_MOVE | DROPEFFECT_COPY, DROPEFFECT_LINK };
+    static const struct {
+        DWORD performed;
+        bool text, files;                /* whether the source deletes it, if DROPEFFECT_MOVE was returned */
+    } told[] = {
+        { ISO_NOT_SET, true, false },
+        { DROPEFFECT_NONE, false, false },
+        { DROPEFFECT_MOVE, true, true },
+        { DROPEFFECT_MOVE | DROPEFFECT_SCROLL, true, true },
+        { DROPEFFECT_COPY, false, false },
+        { DROPEFFECT_MOVE | DROPEFFECT_COPY, false, false },
+    };
+    uint32_t c, e, t, way;
+    o->script = iso_script_ends_;
+    o->logical = ISO_NOT_SET;
+    for (c = 0u; c < CONTENTS; ++c) {
+        const bool files = c >= FILES;
+        for (e = 0u; e < sizeof(effects) / sizeof(effects[0]); ++e) {
+            for (t = 0u; t < sizeof(told) / sizeof(told[0]); ++t) {
+                for (way = 0u; way < 3u; ++way) {              /* 1: it must not be moved; 2: nobody has asked for any of it */
+                    LnvDragDesc desc = lnv_drag_desc_default();
+                    LnvDataOffer offer = iso_out_offer_(o, c == OFFER_LIST ? list_types : text_types, 2u);
+                    LnvDragOutEventData end;
+                    bool want = e < 2u && (files ? told[t].files : told[t].text);
+                    if (way == 1u || (way == 2u && told[t].performed == ISO_NOT_SET)) want = false;
+                    desc.allowed_actions = way == 1u ? LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_LINK : 7u;
+                    if (c == TEXT || c == TEXT_AND_FILES) desc.text_utf8 = "x";
+                    if (c == FILES || c == TEXT_AND_FILES) {
+                        desc.file_paths_utf8 = paths;
+                        desc.file_count = 1u;
+                    }
+                    if (c == HTML) desc.mime_items = &html;
+                    if (c == LIST) desc.mime_items = &list;
+                    if (c == LINKS) desc.mime_items = &links;
+                    if (desc.mime_items != NULL) desc.mime_count = 1u;
+                    if (c == LINKS) desc.text_utf8 = "x";
+                    if (c == OFFER || c == OFFER_LIST) desc.offer = &offer;
+                    g_iso_takes_ = way == 2u ? 0u : (c == HTML ? RegisterClipboardFormatW(L"HTML Format") :
+                                                     (c == FILES || c == LIST ? CF_HDROP : CF_UNICODETEXT));
+                    g_iso_effect_ = effects[e];
+                    o->performed = told[t].performed;
+                    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+                    if (end.remove_source != want || (want && end.action != LNV_DRAG_ACTION_MOVE)) {
+                        fprintf(stderr, "content %u, effect 0x%lx, told 0x%lx, way %u: action %u, remove %d\n", (unsigned)c,
+                                (unsigned long)effects[e], (unsigned long)told[t].performed, (unsigned)way, (unsigned)end.action,
+                                (int)end.remove_source);
+                        ISO_CHECK(false);
+                    }
+                }
+            }
+        }
+    }
+    g_iso_takes_ = 0u;
+    return 0;
+}
+
 static void iso_script_short_(IsoOut *o)
 {
+    ISO_NOTE(iso_out_get_(o->data, CF_UNICODETEXT) == S_OK);
     o->hr = DRAGDROP_S_DROP;
     o->effect = DROPEFFECT_MOVE;
     iso_out_set_(o->data, L"Performed DropEffect", 2u, 1u);     /* no DWORD */
+}
+/* It says something, but not where or how it should: that is not silence. */
+static void iso_script_odd_(IsoOut *o)
+{
+    FORMATETC f = iso_out_format_(RegisterClipboardFormatW(L"Performed DropEffect"));
+    STGMEDIUM m;
+    memset(&m, 0, sizeof(m));
+    ISO_NOTE(iso_out_get_(o->data, CF_UNICODETEXT) == S_OK);
+    o->hr = DRAGDROP_S_DROP;
+    o->effect = DROPEFFECT_MOVE;
+    if (o->performed == 0u) {
+        m.tymed = (DWORD)TYMED_ISTREAM;
+        ISO_NOTE(CreateStreamOnHGlobal(NULL, TRUE, &m.pstm) == S_OK);
+    } else {
+        f.lindex = 0;
+        m.tymed = (DWORD)TYMED_HGLOBAL;
+        m.hGlobal = GlobalAlloc(GHND, 4u);
+    }
+    f.tymed = m.tymed;
+    ISO_NOTE(IDataObject_SetData(o->data, &f, &m, TRUE) == S_OK);
 }
 static void iso_script_cancelled_(IsoOut *o)
 {
@@ -598,6 +691,12 @@ static int iso_out_not_moved_(IsoOut *o)
     o->script = iso_script_short_;
     ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
     ISO_CHECK(end.accepted && end.action == LNV_DRAG_ACTION_MOVE && !end.remove_source);
+    o->script = iso_script_odd_;
+    for (o->performed = 0u; o->performed < 2u; ++o->performed) {
+        ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
+        ISO_CHECK(end.accepted && end.action == LNV_DRAG_ACTION_MOVE && !end.remove_source);
+    }
+    o->performed = ISO_NOT_SET;
     o->script = iso_script_cancelled_;
     ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
     ISO_CHECK(!end.accepted && end.action == LNV_DRAG_ACTION_NONE && !end.remove_source && end.result == LNV_OK);
@@ -1341,6 +1440,7 @@ static int iso_out_suite_(void)
     if (rc == 0) rc = iso_out_content_(&o);
     if (rc == 0) rc = iso_out_in_provide_(&o);
     if (rc == 0) rc = iso_out_moved_(&o);
+    if (rc == 0) rc = iso_out_who_deletes_(&o);
     if (rc == 0) rc = iso_out_not_moved_(&o);
     if (rc == 0) rc = iso_out_without_memory_(&o, &tr);
     if (rc == 0) rc = iso_out_home_(&o);

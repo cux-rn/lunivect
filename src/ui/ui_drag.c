@@ -391,7 +391,7 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
         a.action = done.action;
         a.remove_source = done.action == LNV_DRAG_ACTION_MOVE && !done.on_source;
     } else {
-        a.outside = d->under || !lnv_uidrag_in_viewport_(ui, d->viewport, d->at);
+        a.outside = d->outside;
     }
     lnv_uidrag_finish_(ui, d, &a);
     if (done.action != LNV_DRAG_ACTION_NONE) lnv_uidrag_dropped_(ui, target, p, &done, p->shown);
@@ -422,9 +422,21 @@ static bool lnv_uidrag_come_in_(LnvUi *ui, LnvUiDrag_ *d)
     return true;
 }
 
+/* Whether the user sees at the pointer what is there in this viewport. If another window lies over it, no control gets the drag, also if
+ * the drag cannot leave: nobody would know where it went. */
+static void lnv_uidrag_look_above_(const LnvUi *ui, LnvUiDrag_ *d)
+{
+    bool ours = false;
+    const bool other = d->covered != NULL && d->covered(d->host.user, d->viewport, d->at, &ours);
+    d->inside = lnv_uidrag_in_viewport_(ui, d->viewport, d->at);
+    d->under = d->inside && other;
+    d->outside = other ? !ours : (!d->inside && !ours);
+}
+
 /* false: the drag has ended. */
 static bool lnv_uidrag_moved_(LnvUi *ui, LnvUiDrag_ *d)
 {
+    lnv_uidrag_look_above_(ui, d);
     if (d->stage == LNV_UIDRAG_HELD_) {
         float dx = d->at.x - d->down.x, dy = d->at.y - d->down.y;
         if (sqrtf(dx * dx + dy * dy) <= lnv_uiev_drag_threshold_(ui, d->pointer_type)) return true;
@@ -433,11 +445,8 @@ static bool lnv_uidrag_moved_(LnvUi *ui, LnvUiDrag_ *d)
     }
     d->pos = d->at;
     d->mods = d->keys;
-    d->under = false;
     if (d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u && lnv_uidrag_now_(ui) >= d->out_again_ns) {
-        const bool in = lnv_uidrag_in_viewport_(ui, d->viewport, d->at);
-        d->under = in && d->covered != NULL && d->covered(d->host.user, d->viewport, d->at);
-        d->stage = in && !d->under ? LNV_UIDRAG_INSIDE_ : LNV_UIDRAG_WANT_OUT_;
+        d->stage = d->inside && !d->under ? LNV_UIDRAG_INSIDE_ : LNV_UIDRAG_WANT_OUT_;
     }
     return true;
 }
@@ -608,7 +617,7 @@ static void lnv_uidrag_step_(LnvUi *ui)
     }
     if (d->own != NULL) lnv_uidrag_lift_(ui, d);
     if (d->own != NULL && d->head.has_pointer) {
-        bool nowhere = d->target.id == 0u && ((d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u ||
+        bool nowhere = d->target.id == 0u && ((d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u || d->under ||
                                               !lnv_uidrag_in_viewport_(ui, d->viewport, d->at));
         /* Nothing has been lifted yet, or the system shows it from now on. */
         if (d->stage == LNV_UIDRAG_HELD_ || d->stage == LNV_UIDRAG_WANT_OUT_) nowhere = false;
@@ -642,7 +651,6 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
         }
     } else if (r != LNV_OK) {
         p->out_id = 0u;
-        d->under = false;
         if (r == LNV_ERR_BUSY) d->out_again_ns = lnv_ui_deadline_add_(lnv_uidrag_now_(ui), LNV_UIDRAG_OUT_AGAIN_NS_);
         else d->no_out = true;
         d->head.has_pointer = true;
@@ -771,7 +779,7 @@ LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host)
     return LNV_OK;
 }
 
-void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at))
+void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours))
 {
     lnv_uidrag_get_(ui)->covered = fn;
 }

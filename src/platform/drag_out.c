@@ -368,6 +368,7 @@ bool lnv_platform_drag_note_host_complete_(LnvPlatform *p, const LnvEvent *ev)
     }
     if (p->active_drag_id != 0ull && ev->u.drag_out.drag_id == p->active_drag_id) {
         LnvDragPayload_ *payload = p->active_drag_payload;
+        if (p->kind != LNV_PLATFORM_BACKEND_HOST) return false;    /* only a host says that; here the system still has the content */
         if (p->active_drag_complete_emitted) return false;
         p->active_drag_complete_emitted = true;
         p->active_drag_cancel_emitted = false;
@@ -472,7 +473,9 @@ LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *sour
     platform->active_drag_payload = payload;
     if (out_drag_id != NULL) *out_drag_id = drag_id;        /* it may only return when the drag has ended */
 
-    r = start(platform, source_window, drag_id, payload, &is_sync);
+    r = lnv_vec_reserve(&platform->queue, platform->queue.count + 1u);      /* for the event that ends it */
+    if (r == LNV_OK) r = start(platform, source_window, drag_id, payload, &is_sync);
+    else r = lnv_platform_fail_(platform, r, "%s: out of memory", fn);
     if (r != LNV_OK) {
         if (out_drag_id != NULL) *out_drag_id = 0ull;
         if (platform->active_drag_id == drag_id) {

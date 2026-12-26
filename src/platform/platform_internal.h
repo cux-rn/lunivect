@@ -601,8 +601,9 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
                                 LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_win32_cancel_drag_(LnvPlatform *p, uint64_t drag_id);
 LNV_EXTERN_C_BEGIN
-/* `at` (DIP) of the client area of `w` belongs to a window that lies above `w`. For App. */
-bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at);
+/* The user sees another window than `w` at `at` (DIP from the corner of its client area). `*out_ours`: what is there, `w` or another one,
+ * belongs to this platform; false as well if nobody knows. For App. */
+bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
 LNV_EXTERN_C_END
 void lnv_win32_cleanup_drag_(LnvPlatform *p, uint64_t drag_id);
 /* Internal test hooks for verifying IDataObject extraction, preview helper, button release & post-unbind safety. */
@@ -628,6 +629,7 @@ uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
+bool lnv_platform_in_drag_(const LnvPlatform *p);       /* Windows runs DoDragDrop, and waits for everything that we do in there */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);

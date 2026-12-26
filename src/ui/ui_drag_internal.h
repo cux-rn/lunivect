@@ -109,8 +109,9 @@ typedef struct LnvUiDrag_ {
     LnvUiDragHead_ head;         /* first */
     LnvUiDragHost host;
     bool has_host;
-    /* App: whether another window lies over `viewport` at `at`; NULL: nobody knows. `user` is that of the host. */
-    bool (*covered)(void *user, LnvViewportId viewport, LnvVec2 at);
+    /* App: whether the user sees another window than that of `viewport` at `at`, which can lie outside of it. `*out_ours`: what is there
+     * is one of this program; false as well if nobody knows. NULL: nobody knows at all. `user` is that of the host. */
+    bool (*covered)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours);
 
     /* The drag that this UI has started. */
     LnvUiDragPayload_ *own;      /* NULL: none */
@@ -145,7 +146,9 @@ typedef struct LnvUiDrag_ {
     bool want_prepare;
     bool no_out;                 /* the host could not start a drag of the system */
     int64_t out_again_ns;        /* it was busy: ask again then; 0: at any time, and also when there is no drag */
-    bool under;                  /* `at` is in the viewport, but another window lies over it there */
+    bool inside;                 /* `at` is in the viewport */
+    bool under;                  /* and another window lies over it there */
+    bool outside;                /* the window at `at` is none of this program, as far as somebody knows */
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
     bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
@@ -226,7 +229,7 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d);
 
 /* For App (app.c), after lnv_ui_enable_drag_drop with a host. */
 LNV_EXTERN_C_BEGIN
-void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at));
+void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
 LNV_EXTERN_C_END
 
 /* ui_drop.c */

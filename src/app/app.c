@@ -52,11 +52,12 @@ bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
 bool lnv_platform_in_callback_(const LnvPlatform *p);
+bool lnv_platform_in_drag_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #if defined(_WIN32)
-void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at));
-bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at);
+void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
+bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours);
 #endif
 LNV_EXTERN_C_END
 
@@ -71,7 +72,6 @@ LNV_EXTERN_C_END
 #define LNV_APP_STATS_DEFAULT 10000u
 #define LNV_APP_RETRY_NS (250 * LNV_NS_PER_MS)          /* device recovery retry while the driver resets */
 #define LNV_APP_SLOT_WAIT_NS (1000 * LNV_NS_PER_MS)     /* longest wait for a swapchain slot */
-#define LNV_APP_DRAG_SLOT_NS (100 * LNV_NS_PER_MS)      /* the same while the system runs a drag, which must not wait for us */
 
 struct LnvWindow {
     LnvApp *app;
@@ -1245,6 +1245,7 @@ static void lnv_app_host_destroy_floating_window_(void *user, uint64_t host_win_
     aux->hidden_with_owner = false;
     if (app->depth != 0 || (owner->ui != NULL && lnv_ui_is_in_callback_for_app_(owner->ui))) {
         aux->dead = true;
+        if (app->drag != NULL && app->drag->holds_thread) (void)lnv_platform_window_hide(aux->pw);   /* as lnv_app_hide_closed_ */
         return;
     }
     lnv_window_free_(aux);
@@ -2565,6 +2566,12 @@ static void lnv_app_reap_(LnvApp *app)
     }
 }
 
+static LnvResult lnv_app_wait_slot_(LnvWindow *w, int64_t timeout_ns)
+{
+    if (g_app_present_hooks_for_test_.wait_swapchain != NULL) return g_app_present_hooks_for_test_.wait_swapchain(w->sc, timeout_ns);
+    return lnv_gpu_swapchain_wait(w->sc, timeout_ns);
+}
+
 /* ==== Live resize (Platform callback, RFC-0003 §2) ============================================== */
 
 static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep);
@@ -2574,8 +2581,9 @@ static void lnv_app_live_resize_(void *user, LnvPlatform *platform, uint32_t win
     LnvWindow *w;
     int64_t t;
     LnvResult r;
-    LNV_UNUSED(platform);
     if (app->drag != NULL && app->drag->holds_thread) {   /* nobody pulls at a border: whatever wants a frame gets one (RFC-0040 §6.2) */
+        /* The main loop would only end when the user lets go. */
+        if (lnv_app_quitting_(app)) app->drag->cancel(app->drag->source, *app->drag->running);
         t = lnv_time_now_ns();
         if (app->in_frame || t < app->drag->next_frame_ns) return;
         app->drag->next_frame_ns = t + app->refresh_ns - app->refresh_ns / 10;   /* a timer of 15.6 ms must not miss every other one of 16.7 */
@@ -2586,11 +2594,14 @@ static void lnv_app_live_resize_(void *user, LnvPlatform *platform, uint32_t win
     app->depth++;
     lnv_app_drain_events_(app);   /* the events received so far; the platform does not pump here */
     w = lnv_app_find_(app, window_id);
+    /* In a drag that the application has begun itself the system waits for us: without room in the swapchain there is no frame now. */
+    if (w != NULL && w->sc != NULL && lnv_platform_in_drag_(platform) && lnv_app_wait_slot_(w, 0) == LNV_ERR_TIMEOUT) w = NULL;
     if (w != NULL && w->visible && !w->minimized) {
         LnvWindow *ui_owner = w->is_floating_aux ? w->owner_window : w;
         t = lnv_time_now_ns();
         w->blocked = false;
-        if (ui_owner != NULL && !ui_owner->dead && ui_owner->ui != NULL) {
+        /* Such a drag can have begun in an event handler of the UI. */
+        if (ui_owner != NULL && !ui_owner->dead && ui_owner->ui != NULL && !lnv_ui_is_in_callback_for_app_(ui_owner->ui)) {
             lnv_app_update_ui_(app, ui_owner, t + app->refresh_ns);
         }
         if (!w->dead && w->visible && !w->minimized) {
@@ -2613,6 +2624,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     const bool nested = app->drag != NULL && app->drag->holds_thread;
     const int64_t slot_wait_ns = nested ? 0 : LNV_APP_SLOT_WAIT_NS;
     int64_t t_wait_end, t_input;
+    uint64_t live;
     LnvResult r;
     t_wait_end = lnv_time_now_ns();
     for (w = app->windows; w != NULL; w = w->next) {
@@ -2647,7 +2659,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
                 w->slot_ready = true;
                 continue;
             }
-            r = lnv_gpu_swapchain_wait(w->sc, slot_wait_ns);
+            r = lnv_app_wait_slot_(w, slot_wait_ns);
             if (r == LNV_OK) {
                 w->slot_ready = true;
             } else if (r != LNV_ERR_TIMEOUT) {
@@ -2693,8 +2705,13 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
         t_wait_end = lnv_time_now_ns();
     }
     /* 2. sample input */
+    live = app->counters.live_resize_frames;
     lnv_app_drain_events_(app);
     t_input = lnv_time_now_ns();
+    if (app->counters.live_resize_frames != live) {   /* the time of a frame is not before that of the last one */
+        live = app->counters.live_resize_frames;
+        t_wait_end = t_input;
+    }
     if (!app->lost && app->fatal == LNV_OK) {
         for (w = app->windows; w != NULL; w = w->next) {
             if (!w->dead && w->present_cb != NULL && w->present_q.count > 0u) {
@@ -2736,6 +2753,9 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             if (app->drag != NULL && app->drag->held_thread && !nested) {   /* a whole drag has run in there */
                 app->drag->held_thread = false;
                 t_wait_end = t_input = lnv_time_now_ns();
+            } else if (app->counters.live_resize_frames != live) {          /* or one that a handler has begun itself */
+                live = app->counters.live_resize_frames;
+                t_wait_end = t_input = lnv_time_now_ns();
             }
         }
     }
@@ -2750,13 +2770,13 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
                                                t_input, NULL, &present_override);
             }
             if (!w->slot_ready && w->sc != NULL) {
-                r = lnv_gpu_swapchain_wait(w->sc, slot_wait_ns);
+                r = lnv_app_wait_slot_(w, slot_wait_ns);
+                if (r == LNV_ERR_TIMEOUT && nested) continue;   /* lnv_gpu_swapchain_acquire would wait for it, up to a second */
                 if (r != LNV_OK && r != LNV_ERR_TIMEOUT) {
                     lnv_app_after_gpu_error_(app, r);
                     if (app->lost) break;
                     continue;
                 }
-                if (r == LNV_ERR_TIMEOUT && nested && t_input - w->t_frame_ns < LNV_APP_DRAG_SLOT_NS) continue;
             }
             w->slot_ready = false;   /* used now; the loop that a drag runs in looks at it again afterwards */
             r = lnv_app_render_(app, w, false, t_wait_end, t_input, present_override);
@@ -3380,6 +3400,16 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     return LNV_OK;
 }
 
+/* While Windows runs a drag, nothing is destroyed before the user lets go, which can be long: until then nobody is to see it. */
+static void lnv_app_hide_closed_(LnvApp *app, LnvWindow *window)
+{
+    LnvWindow *aux;
+    (void)lnv_platform_window_hide(window->pw);
+    for (aux = app->windows; aux != NULL; aux = aux->next) {
+        if (aux->is_floating_aux && aux->owner_window == window) (void)lnv_platform_window_hide(aux->pw);
+    }
+}
+
 void lnv_window_destroy(LnvWindow *window)
 {
     LnvApp *app;
@@ -3403,8 +3433,11 @@ void lnv_window_destroy(LnvWindow *window)
         if (!window->dead) {
             window->dead = true;
             window->visible = false;
-            /* The mouse would have to be let go before the window can go. */
-            if (app->drag != NULL && app->drag->source == window && app->drag->holds_thread) app->drag->cancel(window, *app->drag->running);
+            if (app->drag != NULL && app->drag->holds_thread) {
+                /* The mouse would have to be let go before the window can go. */
+                if (app->drag->source == window) app->drag->cancel(window, *app->drag->running);
+                lnv_app_hide_closed_(app, window);
+            }
         }
         return;
     }
@@ -3576,13 +3609,15 @@ static LnvResult lnv_app_push_drops_(LnvApp *app, const LnvDropInput *in)
 static void lnv_app_on_drop_(void *user, const LnvDropInput *in, LnvDropReply *out)
 {
     LnvApp *app = (LnvApp *)user;
-    LnvWindow *w = lnv_app_find_(app, (uint32_t)in->window_id);
+    /* Closed while the drag was over it: its UI is still there, and has to hear that the drag has gone. */
+    const bool leaves = in->phase == LNV_DROP_PHASE_LEAVE;
+    LnvWindow *w = leaves ? lnv_app_find_any_(app, (uint32_t)in->window_id) : lnv_app_find_(app, (uint32_t)in->window_id);
     LnvWindow *owner = w != NULL && w->is_floating_aux ? w->owner_window : w;
     LnvAppDrag_ *drag = app->drag;
     const bool was_old = drag->drop_is_old;
     drag->drop_is_old = false;
     if (in->session != NULL && in->session != drag->session) return;   /* the application has given it to the platform: not for a UI */
-    if (owner != NULL && !owner->dead && owner->ui != NULL && !lnv_ui_is_in_callback_for_app_(owner->ui)) {
+    if (owner != NULL && (leaves || !owner->dead) && owner->ui != NULL && !lnv_ui_is_in_callback_for_app_(owner->ui)) {
         const LnvViewportId viewport = w->is_floating_aux ? w->viewport_id : LNV_VIEWPORT_MAIN;
         LnvDropInput ui_in = *in;
         if (was_old && in->phase == LNV_DROP_PHASE_DROP) ui_in.phase = LNV_DROP_PHASE_LEAVE;   /* this is not for the controls */
@@ -3629,10 +3664,10 @@ static void lnv_app_drag_prepare_(void *user, LnvViewportId viewport)
     lnv_app_drag_image_want_(&owner->app->drag->image, owner->app->device, owner->ui, viewport);
 }
 
-static bool lnv_app_drag_covered_(void *user, LnvViewportId viewport, LnvVec2 at)
+static bool lnv_app_drag_covered_(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours)
 {
     const LnvWindow *w = lnv_app_drag_window_((LnvWindow *)user, viewport);
-    return w != NULL && lnv_win32_window_covered_(w->pw, at);
+    return w != NULL && lnv_win32_window_covered_(w->pw, at, out_ours);
 }
 
 static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const LnvDataOffer *offer, LnvDragAction allowed, void *session,

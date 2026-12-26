@@ -378,6 +378,11 @@ const char *lnv_gpu_android_vk_blacklist_reason_(uint32_t vendor_id, const char 
 uint32_t lnv_gpu_desktop_auto_candidates_(bool is_windows, bool is_linux, bool is_apple,
                                           uint32_t avail_mask, LnvGpuBackend out[4]);
 
+/* How long the Direct3D backends let lnv_gpu_swapchain_acquire wait for room: a second. On a desktop that is not shown no frame is ever
+ * done, and each frame of a test would take that long there. */
+uint32_t lnv_gpu_acquire_wait_ms_(void);
+void lnv_gpu_set_acquire_wait_for_test_(uint32_t ms);
+
 /* Thread-local quiet probe mode for AUTO fallback (common/device.c):
  * when enabled, lnv_gpu_init_fail_ records the reason in a thread-local buffer and logs at DEBUG
  * instead of ERROR via lnv_context_fail so benign fallback probes emit no [error] logs. */

@@ -3064,10 +3064,11 @@ static void test_dropped_and_gone(void)
 }
 
 /* Another window can lie over ours: then the pointer is in the viewport, and what is below it is something else. */
-static bool dr_covered(void *user, LnvViewportId viewport, LnvVec2 at)
+static bool dr_covered(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours)
 {
     LNV_CHECK_EQ_U64(viewport, LNV_VIEWPORT_MAIN);
     ((DrHost *)user)->looked++;
+    *out_ours = at.x < 120.0f; /* ours from 100 to 120, and that of another program from there on */
     return at.x >= 100.0f && at.x < 130.0f;
 }
 
@@ -3090,24 +3091,22 @@ static void test_another_window_above(void)
     end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
     LNV_CHECK_OK(lnv_ui_drag_out_finished(s.f.ui, &end));
     DR_EXPECT(&s.f, "finish(card none cancelled)");
-    /* Nobody asks for a drag that does not leave, or that the system does not take. */
-    h.looked = 0u;
+    /* The box is not asked either if the drag does not leave, or if the system does not take it. */
     s.card->desc.flags = LNV_UI_DRAG_STAY_INSIDE;
     dr_lift(&s);
     dr_move(&s.f, 110.0f, 20.0f);
-    LNV_CHECK(h.started == 1u && h.looked == 0u);
+    LNV_CHECK_EQ_U64(h.started, 1u);
     dr_up(&s.f, 110.0f, 20.0f);
-    DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
+    DR_EXPECT(&s.f, "finish(card none)");
     s.card->desc.flags = 0u;
     h.result = LNV_ERR_UNSUPPORTED;
     dr_lift(&s);
-    dr_move(&s.f, 110.0f, 20.0f);
+    dr_move(&s.f, 135.0f, 20.0f);
+    DR_EXPECT(&s.f, "over(box new move app/card)");
+    dr_move(&s.f, 125.0f, 20.0f);
     LNV_CHECK_EQ_U64(h.started, 2u);
-    h.looked = 0u;
-    dr_move(&s.f, 111.0f, 20.0f);
-    LNV_CHECK(h.started == 2u && h.looked == 0u);
-    dr_up(&s.f, 111.0f, 20.0f);
-    DR_EXPECT(&s.f, "over(box new move app/card) drop(box move app/card -) finish(card move remove)");
+    dr_up(&s.f, 125.0f, 20.0f);
+    DR_EXPECT(&s.f, "leave(box) finish(card none outside)");
     dr_close(&s.f);
 }
 

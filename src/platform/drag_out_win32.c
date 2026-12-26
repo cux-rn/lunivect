@@ -136,7 +136,9 @@ struct LnvW32DragShell_ {
     LnvPlatform *platform;             /* only used on its thread, and as long as there is a payload */
     DWORD thread;
     bool begun;                        /* Windows has called back: it is our drag now, and not one of another program */
+    bool files;                        /* there are files in it, as far as its types say */
     bool files_wanted;                 /* somebody has asked for the files of the offer */
+    LONG given;                        /* somebody has got something of it; any thread */
     DWORD feedback;                    /* what the target would do, as far as Windows has told */
     LnvDragOutEventData end;           /* what is known about it; `dropped`: the button is up, and it was not Escape */
     CRITICAL_SECTION cs;
@@ -528,6 +530,7 @@ static HRESULT lnv_w32d_do_getdata_impl_(LnvW32DragShell_ *s, FORMATETC *fmt, ST
     }
 
     if (hg == NULL) return hr;
+    InterlockedExchange(&s->given, 1);
     med->tymed = TYMED_HGLOBAL;
     med->hGlobal = hg;
     med->pUnkForRelease = NULL;
@@ -627,24 +630,22 @@ static HRESULT lnv_w32d_do_querygetdata_impl_(LnvW32DragShell_ *s, FORMATETC *fm
 }
 
 /* What the target has said with IDataObject::SetData; 0: nothing. */
-static DWORD lnv_w32d_told_(LnvW32DragShell_ *s, const WCHAR *name)
+static bool lnv_w32d_told_(LnvW32DragShell_ *s, const WCHAR *name, DWORD *out)
 {
-    FORMATETC f;
-    DWORD told = DROPEFFECT_NONE;
-    int idx;
-    memset(&f, 0, sizeof(f));
-    f.cfFormat = (CLIPFORMAT)RegisterClipboardFormatW(name);
-    f.dwAspect = DVASPECT_CONTENT;
-    f.lindex = -1;
-    f.tymed = TYMED_HGLOBAL;
+    const CLIPFORMAT id = (CLIPFORMAT)RegisterClipboardFormatW(name);
+    bool told = false;
+    ULONG i;
+    *out = DROPEFFECT_NONE;
     EnterCriticalSection(&s->cs);
-    idx = lnv_w32d_find_extra_locked_(s, &f);
-    if (idx >= 0) {
-        HGLOBAL mem = s->extra_items[idx].med.hGlobal;
-        const void *at = GlobalSize(mem) >= sizeof(told) ? GlobalLock(mem) : NULL;
+    for (i = 0u; i < s->extra_count && !told; ++i) {
+        const LnvW32ExtraDataItem_ *e = &s->extra_items[i];
+        const void *at;
+        if (e->fmt.cfFormat != id) continue;
+        told = true;                                       /* also if it cannot be read: that is not the same as silence */
+        at = e->med.tymed == TYMED_HGLOBAL && GlobalSize(e->med.hGlobal) >= sizeof(*out) ? GlobalLock(e->med.hGlobal) : NULL;
         if (at != NULL) {
-            memcpy(&told, at, sizeof(told));
-            GlobalUnlock(mem);
+            memcpy(out, at, sizeof(*out));
+            GlobalUnlock(e->med.hGlobal);
         }
     }
     LeaveCriticalSection(&s->cs);
@@ -713,11 +714,20 @@ static HWND lnv_w32d_window_at_(const LnvPlatform *p, POINT pt)
     return there != NULL ? GetAncestor(there, GA_ROOT) : NULL;
 }
 
+static bool lnv_w32d_is_ours_(const LnvPlatform *p, HWND there)
+{
+    const LnvPlatformWindow *w;
+    for (w = p->windows; w != NULL; w = w->next) {
+        if (there == lnv_w32d_src_hwnd_(w)) return true;
+    }
+    return false;
+}
+
 /* The button is released: where that is, before the other program takes its time. */
 static void lnv_w32d_where_(LnvW32DragShell_ *s)
 {
     const LnvPlatform *p = s->platform;
-    const LnvPlatformWindow *src = lnv_platform_find_window_(s->platform, p->active_drag_source_wid), *w;
+    const LnvPlatformWindow *src = lnv_platform_find_window_(s->platform, p->active_drag_source_wid);
     const HWND hwnd = src != NULL ? lnv_w32d_src_hwnd_(src) : NULL;
     HWND there;
     bool known;
@@ -735,10 +745,7 @@ static void lnv_w32d_where_(LnvW32DragShell_ *s)
     }
     if (!known) return;
     there = lnv_w32d_window_at_(p, pt);
-    s->end.outside = true;
-    for (w = p->windows; w != NULL; w = w->next) {
-        if (there != NULL && there == lnv_w32d_src_hwnd_(w)) s->end.outside = false;
-    }
+    s->end.outside = there == NULL || !lnv_w32d_is_ours_(p, there);
     if (hwnd != NULL && ScreenToClient(hwnd, &pt)) {
         const float scale = src->scale > 0.0f ? src->scale : 1.0f;
         s->end.x = (float)pt.x / scale;
@@ -1048,6 +1055,9 @@ static LnvW32DragShell_ *lnv_w32d_shell_create_(LnvPlatform *p, LnvDragPayload_ 
             lnv_w32d_add_entry_(s, fmts[k].id, kind, i);
         }
     }
+    s->files = pl->file_count > 0u;
+    for (i = 0u; i < pl->mime_count; ++i) s->files = s->files || strcmp(pl->mimes[i].canon_mime, "text/uri-list") == 0;
+    for (i = 0u; i < offered; ++i) s->files = s->files || lnv_clip_offer_is_files_(pl->offer, i);
     if (pl->offer != NULL) {
         const LnvResult r = lnv_w32d_add_offer_(p, s, pl->offer);
         if (r != LNV_OK) {
@@ -1082,19 +1092,24 @@ static LnvDragAction lnv_w32d_effect_to_action_(DWORD eff)
 
 /* What has become of the content, after the button was released over somebody. A target can move files itself, as Explorer does; then
  * the source must not delete anything. Only if both what DoDragDrop returns and what the target has told the object are "moved", it has
- * to: https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#handling-optimized-move-operations */
+ * to: https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios#handling-optimized-move-operations
+ * That is a rule of the shell, for files. Programs that take text or pictures can be older than it, or not know it, and tell the object
+ * nothing; there the rule of OLE is all there is: DROPEFFECT_MOVE means that the source has to delete it. */
 static LnvDragAction lnv_w32d_outcome_(LnvW32DragShell_ *s, LnvDragAction allowed, DWORD effect, bool *out_remove)
 {
-    const DWORD performed = lnv_w32d_told_(s, L"Performed DropEffect");
-    const DWORD logical = lnv_w32d_told_(s, L"Logical Performed DropEffect");      /* what the user sees */
+    DWORD performed, logical;
+    const bool told = lnv_w32d_told_(s, L"Performed DropEffect", &performed);
     LnvDragAction action = lnv_w32d_effect_to_action_(effect);
     bool moved;
+    (void)lnv_w32d_told_(s, L"Logical Performed DropEffect", &logical);            /* what the user sees */
     moved = action == LNV_DRAG_ACTION_MOVE || lnv_w32d_effect_to_action_(performed) == LNV_DRAG_ACTION_MOVE ||
             lnv_w32d_effect_to_action_(logical) == LNV_DRAG_ACTION_MOVE;
     if (moved && (allowed & LNV_DRAG_ACTION_MOVE) == 0u) {
         *out_remove = false;
         return LNV_DRAG_ACTION_COPY;                       /* a mistake of that program */
     }
+    /* Whoever has asked for nothing has nothing now, whatever it returns. */
+    if (!told && !s->files && InterlockedCompareExchange(&s->given, 0, 0) != 0) performed = effect;
     *out_remove = (effect & ~DROPEFFECT_SCROLL) == DROPEFFECT_MOVE && (performed & ~DROPEFFECT_SCROLL) == DROPEFFECT_MOVE;
     if (moved) return LNV_DRAG_ACTION_MOVE;
     if (action == LNV_DRAG_ACTION_NONE) action = lnv_w32d_effect_to_action_(logical);
@@ -1102,7 +1117,7 @@ static LnvDragAction lnv_w32d_outcome_(LnvW32DragShell_ *s, LnvDragAction allowe
     return action;
 }
 
-bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at)
+bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours)
 {
     const HWND own = lnv_w32d_src_hwnd_(w);
     const float scale = own != NULL && w->scale > 0.0f ? w->scale : 1.0f;
@@ -1110,9 +1125,12 @@ bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at)
     POINT pt;
     pt.x = (LONG)floorf(at.x * scale);
     pt.y = (LONG)floorf(at.y * scale);
+    *out_ours = false;
     if (own == NULL || !ClientToScreen(own, &pt)) return false;
     there = lnv_w32d_window_at_(w->platform, pt);
-    return there != NULL && there != GetAncestor(own, GA_ROOT);
+    if (there == NULL) return false;
+    *out_ours = lnv_w32d_is_ours_(w->platform, there);
+    return there != GetAncestor(own, GA_ROOT);
 }
 
 /* ---- The timer --------------------------------------------------------------------------------------------------------
