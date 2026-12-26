@@ -1,7 +1,7 @@
 # 交接：T5-REF-01 第 5 个 PR 的后一半 · Windows 上把拖动交给系统（RFC-0040 §3.3、§3.4、§6.2）
 
 - **日期**：2026-12-26
-- **分支**：`claude/T5-REF-01-drag-to-system`（从 `claude/T5-REF-01-lazy-clipboard` 的 `a0784be46` 开，已并入 `main` 的 `955913c11`）
+- **分支**：`claude/T5-REF-01-drag-to-system`（从 `claude/T5-REF-01-lazy-clipboard` 的 `a0784be46` 开，已并入 `main` 的 `7cc64b8eb`）
 - **状态**：in progress（等审查和 CI）
 - **作者**：Claude
 
@@ -65,7 +65,12 @@ Windows 上，调用过 `lnv_app_enable_drag_drop` 的程序不用另写代码�
 
 ## 代价
 
-@@SIZES@@
+Windows x64 Release，和 `main` 的 `7cc64b8eb` 比，整个程序：
+
+- **没有用到的程序（`hello-ui`）少 9.2 KB**，拖出的代码不再进每个程序。`check_drag_zero_link.py` 新增一项检查这件事。它不算两样东西：错误信息里的函数名，和平台销毁时的清理（240 字节，一直都在）。
+- **App 4.7 KB，预算 4 KB**：预览图 2.1，其余 2.6。
+- KI-2160 是 1.0 KB，和预算一样。
+- 打开了拖放的 `player-demo` 多 23.7 KB，其中 8.7 KB 是现有的代码第一次被用到。每一块见 RFC-0040 §12。
 
 ## 没测的
 
