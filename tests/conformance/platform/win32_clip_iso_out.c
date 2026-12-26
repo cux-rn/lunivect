@@ -462,9 +462,26 @@ static LnvPlatformWindow *iso_out_window_(LnvPlatform *p)
     return lnv_platform_window_create(p, &wd, &w) == LNV_OK ? w : NULL;
 }
 
+/* There was no memory for it, and the next time there is. */
+static LnvResult g_iso_first_;
+static LnvResult iso_out_provide_second_(void *user, const char *type, LnvStrBuf *out)
+{
+    const LnvResult first = g_iso_first_;
+    g_iso_first_ = LNV_OK;
+    return first != LNV_OK ? first : iso_out_provide_(user, type, out);
+}
+static void iso_script_asks_twice_(IsoOut *o)
+{
+    g_iso_first_ = LNV_ERR_OUT_OF_MEMORY;
+    ISO_NOTE(iso_out_get_(o->data, CF_HDROP) == E_OUTOFMEMORY && g_iso_first_ == LNV_OK && o->provided == 0u);
+    ISO_NOTE(iso_out_get_(o->data, CF_HDROP) == S_OK && iso_out_get_(o->data, RegisterClipboardFormatA("text/uri-list")) == S_OK);
+    ISO_NOTE(o->provided == 1u);
+}
+
 static int iso_out_in_provide_(IsoOut *o)
 {
     static const char *const types[] = { "text/plain", "application/x-iso" };
+    static const char *const files = "text/uri-list";
     LnvDataOffer offer = iso_out_offer_(o, types, 2u);
     LnvDragDesc desc = lnv_drag_desc_default();
     LnvDragOutEventData end;
@@ -477,6 +494,13 @@ static int iso_out_in_provide_(IsoOut *o)
     ISO_CHECK(iso_out_ended_(o, &end) && !IsWindow(second));
     o->w[1] = iso_out_window_(o->p);
     ISO_CHECK(o->w[1] != NULL);
+    offer.types = &files;
+    offer.type_count = 1u;
+    offer.provide = iso_out_provide_second_;
+    o->provided = 0u;
+    o->in_provide = NULL;
+    o->script = iso_script_asks_twice_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
     return 0;
 }
 
@@ -794,6 +818,18 @@ static void iso_script_feedback_first_(IsoOut *o)
     o->hr = E_FAIL;
 }
 
+/* The user has let go or given up, and then the other program goes wrong: that was a drag. */
+static void iso_script_fails_at_last_(IsoOut *o)
+{
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    o->hr = E_FAIL;
+}
+static void iso_script_fails_after_escape_(IsoOut *o)
+{
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+    o->hr = E_FAIL;
+}
+
 /* How many events of each kind are waiting. */
 static void iso_out_count_(IsoOut *o, uint32_t *cancels, uint32_t *ends, LnvResult *result)
 {
@@ -841,6 +877,10 @@ static int iso_out_busy_(IsoOut *o)
         ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0);
         iso_out_count_(o, &cancels, &ends, &result);
         ISO_CHECK(cancels == 1u && ends == 1u && result == LNV_ERR_IO && o->released == (i == 1 ? 1u : 0u));
+        o->script = i == 0 ? iso_script_fails_at_last_ : iso_script_fails_after_escape_;
+        ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0);
+        iso_out_count_(o, &cancels, &ends, &result);
+        ISO_CHECK(ends == 1u && result == LNV_ERR_IO);
         /* Also if it is over before Windows has called back. */
         o->w[0]->pointer_buttons_down = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
         o->script = NULL;
@@ -1100,11 +1140,47 @@ static uint32_t iso_out_pump_(void)
     return g_iso_lives_ - n;
 }
 
+/* COM can bring a question from another thread. No frame is drawn there, and the application is not asked. */
+static DWORD WINAPI iso_out_other_source_(LPVOID user)
+{
+    IsoOut *o = (IsoOut *)user;
+    const uint32_t n = g_iso_lives_;
+    Sleep(6);
+    if (IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) != S_OK) return 1u;
+    if (IDropSource_GiveFeedback(o->source, DROPEFFECT_COPY) != DRAGDROP_S_USEDEFAULTCURSORS || g_iso_lives_ != n) return 2u;
+    return IDropSource_QueryContinueDrag(o->source, FALSE, 0u) == DRAGDROP_S_DROP ? 0u : 3u;
+}
+
 static void iso_script_rests_(IsoOut *o)
 {
+    DWORD got = 9u;
+    HANDLE thread = CreateThread(NULL, 0u, iso_out_other_source_, o, 0u, NULL);
+    ISO_NOTE(thread != NULL && WaitForSingleObject(thread, 20000u) == WAIT_OBJECT_0 && GetExitCodeThread(thread, &got) && got == 0u);
+    if (thread != NULL) CloseHandle(thread);
     ISO_NOTE(GetPropW((HWND)o->w[0]->surface.window, L"Lunivect.Drag") != NULL);
     ISO_NOTE(iso_out_pump_() >= 6u);                            /* every 15.6 ms on an idle computer */
 }
+/* The application looks for messages while it makes content or answers: no frame in the middle of that. */
+static void iso_out_pumps_(IsoOut *o)
+{
+    LNV_UNUSED(o);
+    ISO_NOTE(iso_out_pump_() == 0u);
+}
+static void iso_out_pumps_over_(IsoOut *o, const LnvDropInput *in)
+{
+    LNV_UNUSED(in);
+    iso_out_pumps_(o);
+}
+static void iso_script_pumps_(IsoOut *o)
+{
+    DWORD effect = o->allowed;
+    ISO_NOTE(iso_out_get_(o->data, CF_UNICODETEXT) == S_OK);
+    o->during = iso_out_pumps_over_;
+    ISO_NOTE(IDropTarget_DragEnter(o->t[1], o->data, MK_LBUTTON, iso_out_at_(o->w[1], 10, 10), &effect) == S_OK);
+    o->during = NULL;
+    ISO_NOTE(IDropTarget_DragLeave(o->t[1]) == S_OK);
+}
+
 static void iso_script_rests_old_(IsoOut *o)
 {
     LNV_UNUSED(o);
@@ -1147,6 +1223,13 @@ static int iso_out_frames_(IsoOut *o)
     o->script = iso_script_rests_;
     ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));
     ISO_CHECK(GetPropW(hwnd, L"Lunivect.Drag") == NULL && iso_out_pump_() == 0u);
+    desc.text_utf8 = NULL;
+    o->provided = 0u;
+    o->in_provide = iso_out_pumps_;
+    o->script = iso_script_pumps_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && o->provided == 1u);
+    o->in_provide = NULL;
+    desc.text_utf8 = "x";
     desc.offer = NULL;
     o->script = iso_script_rests_old_;
     ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end));

@@ -791,6 +791,7 @@ static void ad_script_over_and_away_(AdFx *f)
 {
     LNV_CHECK(ad_enter_(f, 1, 0u) != DROPEFFECT_COPY);
     LNV_CHECK(ad_rest_(f, 40) == S_OK);
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
     f->hr = DRAGDROP_S_DROP;
 }
 

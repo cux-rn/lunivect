@@ -592,7 +592,8 @@ static int iso_drops_picture_(IsoDrops *o)
     ISO_CHECK(pic->hwnd == iso_hwnd_(o->w[0]) && pic->data == &d.iface && pic->at.x == pt.x && pic->at.y == pt.y && iso_pic_said_(pic, "E2 "));
     o->answer = LNV_DRAG_ACTION_NONE;                           /* it is shown there, too */
     ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, to, &effect) == S_OK && pic->at.x == to.x && pic->at.y == to.y);
-    ISO_CHECK(IDropTarget_DragLeave(o->t[0]) == S_OK && IDropTarget_DragLeave(o->t[0]) == S_OK && iso_pic_said_(pic, "O0 L "));
+    ISO_CHECK(IDropTarget_DragLeave(o->t[0]) == S_OK && iso_pic_said_(pic, "O0 L "));
+    ISO_CHECK(IDropTarget_DragLeave(o->t[0]) == S_OK && iso_pic_said_(pic, ""));
     ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, to, &effect) == S_OK);                    /* it is not there */
     ISO_CHECK(IDropTarget_Drop(o->t[0], &d.iface, 0u, to, &effect) == S_OK && iso_pic_said_(pic, ""));
 
