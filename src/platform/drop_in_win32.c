@@ -411,11 +411,12 @@ static HRESULT lnv_w32i_do_over_(LnvW32DropTarget_ *t, DWORD keys, POINTL pt, DW
 
 static HRESULT lnv_w32i_do_leave_(LnvW32DropTarget_ *t)
 {
-    LnvPlatform *p = lnv_w32i_begin_(t);
+    LnvPlatform *p;
+    if (t->w != NULL) t->w->platform->own_drag_moves = false;      /* also if the window is closed already */
+    p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
     if (p->drop_in->picture != NULL && p->drop_in->over == t) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
     lnv_w32i_leave_(p, t);
-    p->own_drag_moves = false;
     lnv_w32i_end_(p, t);
     return S_OK;
 }
@@ -559,6 +560,7 @@ static void lnv_w32i_window_off_(LnvPlatform *p, LnvPlatformWindow *w)
     if (p->drop_in->over == t) {
         if (p->drop_in->picture != NULL) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
         p->drop_in->over = NULL;
+        p->own_drag_moves = false;
     }
     t->w = NULL;
     lnv_w32i_target_release_(t);

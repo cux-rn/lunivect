@@ -1131,6 +1131,67 @@ static int iso_out_home_(IsoOut *o)
     return 0;
 }
 
+/* Our window moves what no other program may move: Windows hears one action that is allowed, and the arrow stays for no longer than that. */
+static void iso_script_own_moves_(IsoOut *o)
+{
+    DWORD effect = o->allowed;
+    const POINTL b = iso_out_at_(o->w[1], 20, 30);
+    ISO_NOTE(o->allowed == (DROPEFFECT_COPY | DROPEFFECT_LINK));
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, MK_LBUTTON) == S_OK);
+    ISO_NOTE(IDropTarget_DragEnter(o->t[1], o->data, MK_LBUTTON, b, &effect) == S_OK && effect == DROPEFFECT_COPY);
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, effect) == S_OK);
+    ISO_NOTE(IDropTarget_DragLeave(o->t[1]) == S_OK && IDropSource_GiveFeedback(o->source, DROPEFFECT_COPY) == DRAGDROP_S_USEDEFAULTCURSORS);
+    effect = o->allowed;
+    ISO_NOTE(IDropTarget_DragEnter(o->t[1], o->data, MK_LBUTTON, b, &effect) == S_OK);
+    effect = o->allowed;
+    ISO_NOTE(IDropTarget_DragOver(o->t[1], MK_LBUTTON, b, &effect) == S_OK && effect == DROPEFFECT_COPY);
+    ISO_NOTE(IDropSource_QueryContinueDrag(o->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    effect = o->allowed;
+    ISO_NOTE(IDropTarget_Drop(o->t[1], o->data, 0u, b, &effect) == S_OK && effect == DROPEFFECT_COPY);
+    o->hr = DRAGDROP_S_DROP;
+    o->effect = effect;
+}
+
+static void iso_out_closes_other_(IsoOut *o, const LnvDropInput *in)
+{
+    if (in->phase == LNV_DROP_PHASE_OVER) lnv_platform_window_destroy(o->w[1]);
+}
+
+static void iso_script_own_moves_closed_(IsoOut *o)
+{
+    DWORD effect = o->allowed;
+    IDropTarget *t = o->t[1];
+    IDropTarget_AddRef(t);
+    ISO_NOTE(IDropTarget_DragEnter(t, o->data, MK_LBUTTON, iso_out_at_(o->w[1], 20, 30), &effect) == S_OK);
+    ISO_NOTE(IDropTarget_DragLeave(t) == S_OK);
+    ISO_NOTE(IDropSource_GiveFeedback(o->source, DROPEFFECT_COPY) == DRAGDROP_S_USEDEFAULTCURSORS);     /* another program copies it */
+    IDropTarget_Release(t);
+}
+
+static int iso_out_own_moves_(IsoOut *o)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvDataOffer offer = iso_out_offer_(o, types, 1u);
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDragOutEventData end;
+    ISO_CHECK(lnv_platform_set_drop_handler(o->p, iso_out_on_drop_, o) == LNV_OK);
+    o->t[1] = (IDropTarget *)lnv_win32_drop_target_for_test_(o->w[1]);
+    desc.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_LINK;
+    desc.offer = &offer;
+    desc.session = g_iso_session_;
+    o->answer = LNV_DRAG_ACTION_MOVE;
+    o->script = iso_script_own_moves_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0);
+    ISO_CHECK(iso_out_ended_(o, &end) && end.accepted && end.action == LNV_DRAG_ACTION_COPY && !end.remove_source);
+    o->script = iso_script_own_moves_closed_;
+    o->during = iso_out_closes_other_;
+    ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && !end.accepted);
+    o->during = NULL;
+    o->w[1] = iso_out_window_(o->p);
+    ISO_CHECK(o->w[1] != NULL && lnv_platform_set_drop_handler(o->p, NULL, NULL) == LNV_OK);
+    return 0;
+}
+
 /* ==== Without memory ================================================================================================ */
 
 static int iso_out_without_memory_(IsoOut *o, LnvTrackingAllocator *tr)
@@ -1450,6 +1511,7 @@ static int iso_out_suite_(void)
     if (rc == 0) rc = iso_out_not_moved_(&o);
     if (rc == 0) rc = iso_out_without_memory_(&o, &tr);
     if (rc == 0) rc = iso_out_home_(&o);
+    if (rc == 0) rc = iso_out_own_moves_(&o);
     if (rc == 0) rc = iso_out_frames_(&o);
     if (rc == 0) rc = iso_out_many_(&o);
     if (rc == 0) rc = iso_out_files_(&o);

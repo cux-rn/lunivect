@@ -415,6 +415,31 @@ static void ad_leave_(AdFx *f)
     LNV_CHECK_OK(lnv_app_poll(f->app, NULL));
 }
 
+/* The content is let go of while its window is taken apart. The application must not destroy the app in there. */
+static void ad_release_and_destroy_(void *user)
+{
+    AdFx *f = (AdFx *)user;
+    f->released++;
+    lnv_app_destroy(f->app);
+}
+
+static void test_ad_app_destroyed_in_release(void)
+{
+    AdFx f;
+    LnvWindow *w;
+    if (!ad_open_(&f, 0u)) return;
+    f.offer.release = ad_release_and_destroy_;
+    f.desc.flags = LNV_UI_DRAG_STAY_INSIDE;
+    ad_lift_(&f);
+    w = f.w[0];
+    f.w[0] = NULL;
+    lnv_window_destroy(w);
+    LNV_CHECK(f.released == 1u && f.errors == 1u);               /* it says that it does not do that */
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    f.log[0] = '\0';
+    ad_close_(&f);
+}
+
 /* A drag that stays, or that nobody can take further: it goes on inside, silently, and ends there. */
 static void test_ad_stays_inside(void)
 {
@@ -1052,6 +1077,26 @@ static void ad_script_over_and_away_(AdFx *f)
     LNV_CHECK(ad_rest_(f, 40) == S_OK);
     LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
     f->hr = DRAGDROP_S_DROP;
+}
+
+static void ad_script_close_source_(AdFx *f)
+{
+    ad_close_source_(f);
+    f->hr = ad_rest_(f, 100);
+}
+
+static void test_ad_app_destroyed_in_release_outside(void)
+{
+    AdFx f;
+    if (!ad_open_(&f, 0u)) return;
+    f.offer.release = ad_release_and_destroy_;
+    f.script = ad_script_close_source_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_settle_(&f);
+    LNV_CHECK(f.drags == 1u && f.released == 1u && f.errors == 1u);
+    f.log[0] = '\0';
+    ad_close_(&f);
 }
 
 static void test_ad_windows_go(void)
@@ -1764,6 +1809,7 @@ static void test_ad_without_memory(void)
 
 LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.stays_inside", test_ad_stays_inside},
+    {"conformance.app.drag.app_destroyed_in_release", test_ad_app_destroyed_in_release},
 #if defined(_WIN32)
     {"conformance.app.drag.out", test_ad_out},
     {"conformance.app.drag.move_out", test_ad_move_out},
@@ -1774,6 +1820,7 @@ LNV_TEST_SUITE(app_drag) = {
     {"conformance.app.drag.files_after_a_closed_window", test_ad_files_after_a_closed_window},
     {"conformance.app.drag.finger", test_ad_finger},
     {"conformance.app.drag.windows_go", test_ad_windows_go},
+    {"conformance.app.drag.app_destroyed_in_release_outside", test_ad_app_destroyed_in_release_outside},
     {"conformance.app.drag.quit", test_ad_quit},
     {"conformance.app.drag.source_node_goes", test_ad_source_node_goes},
     {"conformance.app.drag.picture", test_ad_picture},

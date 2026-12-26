@@ -2304,7 +2304,8 @@ they are not produced while there is a handler. `fn` NULL ends it, and calling i
 `fn` runs inside lnv_platform_poll_event and _wait_event, and on Windows also inside lnv_platform_start_drag. A wait ends after it.
 It gets LNV_DROP_PHASE_OVER for every movement, then either LEAVE, or once more OVER and DROP with the content of the type that it has
 asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
-LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE.
+LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE,
+with one exception for drags of this platform, see below.
 With lnv_app_enable_drag_drop, App has set its own function. Do not replace it: a drag that is over a window then never leaves it for
 the control that it comes from, and LnvDataOffer.make_files is not called when the files are dropped into another program.
 
@@ -2312,7 +2313,8 @@ On Windows the content is fetched while the program that has it waits: if it is 
 LNV_DRAG_ACTION_MOVE for files of another program, you move them yourself, now or later: that program is told not to delete them.
 A drag that this platform has started with LnvDragDesc.session comes with that session and without content. `fn` knows itself what its
 own drag allows: it may answer LNV_DRAG_ACTION_MOVE there also if `allowed` does not contain that. Windows is told one of `allowed`
-then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and the cursor is a plain arrow, without the sign for copying.
+then, LNV_EVENT_DRAG_OUT_COMPLETE has that one, too, and the cursor is a plain arrow, without the sign for copying;
+`remove_source` is false there, and `fn` has to say itself that it has moved it.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows, and with the host backend: nothing is written to the log, the
         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,

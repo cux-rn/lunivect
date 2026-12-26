@@ -2486,7 +2486,9 @@ static void lnv_window_free_(LnvWindow *w)
         lnv_app_menu_bridge_on_window_destroyed_(app, w);
         /* Destroy window UI before swapchain and platform window (RFC-0011 §15.1).
          * lnv_ui_destroy notifies host.destroy_floating_window for all secondary viewports. */
+        app->depth++;                          /* it can still call the application, which must not destroy the app in there */
         lnv_ui_destroy(w->ui);
+        app->depth--;
         if (app->drag != NULL) {
             if (app->drag->source == w) app->drag->source = NULL;
             if (app->drag->image.ui == w->ui) app->drag->tidy_image(&app->drag->image, true);
