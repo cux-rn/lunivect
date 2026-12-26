@@ -69,7 +69,9 @@ class TestCheckDragZeroLink(unittest.TestCase):
             for name in names:
                 text = MSVC + f" 0001:00009000       {name} 000000014000a000 f   lunivect_platform:x.c.obj\n"
                 self.assertEqual(guard.check(text, False), [f"{what} is linked into a program that does not use it: {name}"])
-        for name in ("lnv_platform_clipboard_set_text", "lnv_win32_clip_read_", "lnv_clip_dib_prefix_"):   # every program can have these
+        for name in ("lnv_platform_clipboard_set_text", "lnv_win32_clip_read_", "lnv_clip_dib_prefix_",   # every program can have these
+                     "lnv_w32d_shell_unbind_", "$chain$4$lnv_w32d_shell_unbind_",
+                     "??_C@_0DJ@NCEHIBBO@lnv_platform_start_drag?3?5the?5ho@"):
             self.assertEqual(guard.check(MSVC + f" 0001:00009000       {name} 000000014000a000 f   lunivect_platform:x.c.obj\n", False), [])
 
     def test_reads_layouts(self):
