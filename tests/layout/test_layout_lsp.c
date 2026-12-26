@@ -1333,7 +1333,7 @@ static const char k_ws_hex_[] =
     "    { \"name\": \"radix\", \"type\": \"Enum\", \"values\": [ \"hex\", \"octal\" ] },\n"
     "    { \"name\": \"ruler\", \"type\": \"NodeRef\" }, { \"name\": \"column\", \"type\": \"Int32\", \"attached\": true },\n"
     "    { \"name\": \"shade\", \"type\": \"Enum\", \"values\": [ \"thin\", \"thick\" ], \"inherits\": true },\n"
-    "    { \"name\": \"shadow\", \"type\": \"NodeRef\", \"inherits\": true } ],\n"
+    "    { \"name\": \"shadow\", \"type\": \"NodeRef\", \"inherits\": true }, { \"name\": \"tint\", \"type\": \"Color\", \"inherits\": true } ],\n"
     "  \"events\": [ { \"name\": \"onHexEdit\", \"routing\": \"bubble\" } ] },\n"
     "  { \"name\": \"Second\", \"base\": \"Node\", \"content\": \"none\", \"properties\": [\n"
     "    { \"name\": \"shade\", \"type\": \"Enum\", \"values\": [ \"thin\", \"thick\" ], \"inherits\": true } ] } ] }\n";
@@ -1388,6 +1388,8 @@ static void test_widgets_of_the_application(void)
     LNV_CHECK(strstr(a, "HexView.bytesPerRow: Int32") != NULL && strstr(a, "`[1, 64]`") != NULL && strstr(a, "only be set") == NULL);
     a = ws_ask_(&w, "hover", 33u);
     LNV_CHECK(strstr(a, "HexView.ruler") != NULL && strstr(a, "Can only be set in C.") != NULL);
+    (void)ws_text_(&w, "--! lnvl 1\n{ HexView; smoothScroll = true; }\n");
+    LNV_CHECK(strstr(ws_ask_(&w, "hover", 14u), "ScrollArea.smoothScroll: Bool") != NULL);
     /* One that is inherited is a property of all widgets, and is there once. */
     a = ws_text_(&w, "--! lnvl 1\n{ Column; shade = \"thin\"; { HexView; }; }\n");
     LNV_CHECK(strstr(a, "\"diagnostics\":[]") != NULL);
@@ -1399,7 +1401,12 @@ static void test_widgets_of_the_application(void)
     (void)ws_text_(&w, "--! lnvl 1\n{ Column; ; }\n");
     a = ws_ask_(&w, "completion", 10u);
     LNV_CHECK_EQ_U64(ws_count_(a, "\"label\":\"shade\""), 1u);
+    LNV_CHECK_EQ_U64(ws_count_(a, "\"label\":\"tint\""), 1u);
     LNV_CHECK(strstr(a, "\"bytesPerRow\"") == NULL && strstr(a, "\"shadow\"") == NULL);
+    (void)ws_text_(&w, "--! lnvl 1\n{ Column; bytesPerRow = 1; onHexEdit = \"e\"; none = 1; }\n"); /* not for a Column */
+    LNV_CHECK(strstr(ws_ask_(&w, "hover", 12u), "\"result\":null") != NULL);
+    LNV_CHECK(strstr(ws_ask_(&w, "hover", 30u), "event HexView.onHexEdit") != NULL);
+    LNV_CHECK(strstr(ws_ask_(&w, "hover", 47u), "\"result\":null") != NULL);
     (void)ws_text_(&w, "--! lnvl 1\n{ HexView; ; }\n");
     LNV_CHECK_EQ_U64(ws_count_(ws_ask_(&w, "completion", 11u), "\"label\":\"shade\""), 1u);
     (void)ws_text_(&w, "--! lnvl 1\n{ Second; ; }\n");

@@ -3,6 +3,7 @@
 SPDX-License-Identifier: MIT
 """
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -69,13 +70,20 @@ def test_widgets(layoutc):
         odd = put("odd.json", '{ "name": "A", "content": "none", "base": "x\\n\\u001b[31my" }')
         r = run([layoutc, "check", ui, "--widgets", odd])
         assert r.returncode == 2 and r.stderr.count("\n") == 1 and "\x1b" not in r.stderr and "'x??[31my'" in r.stderr, repr(r.stderr)
-        odd = put("odd.json", '{ "name": "A", "content": "none", "properties": [ { "name": "p", "type": "Enum", "values": [ "x\\n\\u001by" ] } ] }')
-        odd_ui = put("odd.lnvl", '--! lnvl 1\n{ A; p = "xy"; ["a\\n\\27.b"] = 1; }\n')
+        odd = put("odd.json", '{ "name": "A", "content": "none", "properties": [ { "name": "p", "type": "Enum", "values": [ "x\\n\\u001by" ] }, '
+                              '{ "name": "q", "type": "Enum", "values": [ "z\\u009b" ] } ] }')
+        odd_ui = put("odd.lnvl", '--! lnvl 1\n{ A; p = "xy"; q = "z"; ["a\\n\\27\u009b.b"] = 1; }\n')
         r = run([layoutc, "check", odd_ui, "--widgets", odd])
-        assert r.returncode == 1 and r.stderr.count("\n") == 3 and "\x1b" not in r.stderr, repr(r.stderr)
-        assert "did you mean 'x??y'?" in r.stderr and "'a??.b'" in r.stderr, repr(r.stderr)
+        assert r.returncode == 1 and r.stderr.count("\n") == 5 and "\x1b" not in r.stderr, repr(r.stderr)
+        assert "did you mean 'x??y'?" in r.stderr and "did you mean 'z?'?" in r.stderr and "'a???.b'" in r.stderr, repr(r.stderr)
         r = run([layoutc, "check", odd_ui, "--widgets", odd, "--format", "json"])
         assert r.returncode == 1 and any("'x\n\x1by'" in d.get("hint", "") for d in json.loads(r.stdout)["diagnostics"]), r.stdout
+        if os.name == "posix":   # other systems have no such names; bytes above 127 are a letter in some encoding
+            odd_path = os.fsencode(td) + b"/a\n\xc2\x9b.lnvl"
+            with open(odd_path, "wb") as f:
+                f.write(b"--! lnvl 1\n{ NoSuch; }\n")
+            err = subprocess.run([layoutc, "check", odd_path], capture_output=True, timeout=60).stderr
+            assert b"/a?\xc2\x9b.lnvl:2:" in err, err
         # A folder is no file, on Linux it can be opened all the same; and 8 MiB is all that is read.
         r = run([layoutc, "check", ui, "--widgets", str(root)])
         assert r.returncode == 2 and ("cannot open the file" in r.stderr or "cannot read the file" in r.stderr), r.stderr

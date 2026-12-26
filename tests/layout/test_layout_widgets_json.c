@@ -374,6 +374,7 @@ static void test_wj_inherited(void)
         {"{ Column; density = bind \"n\"; { Meter; }; }", ""},
         {"{ Column; density = 10; }", "LNVL3004 Int32 value out of allowed range\n"},
         {"{ Column; densty = 2; }", "LNVL3002 'Column' has no property 'densty' (did you mean 'density'?)\n"},
+        {"{ Column; gauges = 2; }", "LNVL3002 'Column' has no property 'gauges'\n"}, /* nothing that only C can set */
         {"{ Column; level = 2; }", "LNVL3002 'Column' has no property 'level'\n"},
         {"{ Column; [\"Meter.at\"] = 2; }", ""},
         {"{ Column; gauge = nil; }", "LNVL3002 property 'gauge' of 'Meter' can only be set in C"},

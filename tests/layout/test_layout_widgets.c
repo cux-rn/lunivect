@@ -727,6 +727,9 @@ static void test_lw_compiled_without_schema(void)
         {"orientation = \"both\"; opacity = 0.5", "unknown enum value 'both' for style property 'orientation'; skipped (RFC-0015 §4.3)\n", 0u},
         {"sides = { \"both\" }", "unknown flag value 'both' for style property 'sides'; skipped (RFC-0015 §4.3)\n", 0u},
         {"opacity = 0.5", NULL, 0u},
+        {"sides = {}", NULL, 0u}, /* no name */
+        /* in the second rule */
+        {"opacity = 0.5; }; [\".x\"] = { opacity = 0.4; sides = { \"both\" }", "unknown flag value 'both' for style property 'sides'; skipped (RFC-0015 §4.3)\n", 0u},
     };
     LwUi_ f;
     LnvlAppSchema app;

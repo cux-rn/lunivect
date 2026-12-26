@@ -1191,12 +1191,10 @@ static bool val_has_names_(const LnvlSemaVal *v)
     return v->kind == LNVL_VALP_ENUM || (v->kind == LNVL_VALP_FLAGS && v->u.list.count > 0u);
 }
 
+/* Not in its tokens: the checker gives none the type Enum or Flags. */
 static bool style_has_value_names_(const LnvlSemaDoc *doc, const LnvlSemaStyleBlock *blk)
 {
     uint32_t i, k;
-    for (i = 0u; i < blk->token_count; ++i) {
-        if (val_has_names_(&doc->vals[doc->theme_tokens[blk->token_start + i].val_idx])) return true;
-    }
     for (i = 0u; i < blk->rule_count; ++i) {
         const LnvlSemaStyleRule *rule = &doc->style_rules[blk->rule_start + i];
         for (k = 0u; k < rule->setter_count; ++k) {
