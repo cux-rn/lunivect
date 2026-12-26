@@ -479,7 +479,7 @@ bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev)
             handled = cls->resolved_cb.event(&self, ev) || ev->handled;
             n = lnv_ui_get_node_(ui, node);
         }
-        cls = cls->extends && !handled && n != NULL ? lnv_uireg_class_by_slot_(ui, cls->base_slot) : NULL;
+        cls = cls->extends && !handled && n != NULL ? lnv_ui_extended_(ui, cls) : NULL;
     }
     ui->callback_depth--;
     lnv_ui_flush_deferred_destroys_(ui);

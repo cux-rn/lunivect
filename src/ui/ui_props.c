@@ -651,7 +651,7 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 static void lnv_uiprop_tell_class_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, LnvPropId prop_id)
 {
     if (cls->extends) {
-        lnv_uiprop_tell_class_(ui, n, lnv_uireg_class_by_slot_(ui, cls->base_slot), prop_id);
+        lnv_uiprop_tell_class_(ui, n, lnv_ui_extended_(ui, cls), prop_id);
         if ((cls->own_cb & LNV_UI_CB_(property_changed)) == 0u || ui->prop_refused != LNV_OK ||
             (n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) {
             return;

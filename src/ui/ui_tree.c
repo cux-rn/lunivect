@@ -211,7 +211,7 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
                 lnv_ui_self_(ui, n, level, LNV_UI_CB_(fini), &self);
                 level->resolved_cb.fini(&self);
             }
-            level = level->extends ? lnv_uireg_class_by_slot_(ui, level->base_slot) : NULL;
+            level = level->extends ? lnv_ui_extended_(ui, level) : NULL;
         }
         ui->callback_depth--;
     }
@@ -1725,7 +1725,7 @@ LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expect
     }
     /* Only a class that the one of the node extends has a state in it (RFC-0043 §5.3). */
     for (cls = lnv_uireg_class_by_slot_(ui, n->class_slot); cls != NULL && cls->id != expected_class;) {
-        cls = cls->extends ? lnv_uireg_class_by_slot_(ui, cls->base_slot) : NULL;
+        cls = cls->extends ? lnv_ui_extended_(ui, cls) : NULL;
     }
     if (cls == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
