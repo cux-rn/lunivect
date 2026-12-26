@@ -338,7 +338,7 @@ uint32_t lnv_uidrag_new_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDr
 void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last);
 
 /* ui_drag_text.c: text controls (RFC-0040 §8.4) */
-bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEvent *ev, bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *ev));
+bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEventCb_ event, LnvUiEvent *ev);
 /* The text control whose selection `tr` holds; id 0: none. */
 LnvNode lnv_uidrag_held_text_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
 /* A drag of the selected text of `node`, if there is enough memory. */

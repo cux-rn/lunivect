@@ -370,6 +370,8 @@ typedef struct LnvUiEditPut_ {
     size_t sel, sel_len;         /* moves: what of it is selected afterwards; else it is all of it */
 } LnvUiEditPut_;
 
+typedef bool (*LnvUiEventCb_)(const LnvWidgetSelf *self, LnvUiEvent *ev); /* LnvWidgetCallbacks.event */
+
 /* What a text control tells ui_drag_text.c, for dragging selected text and dropping text into it (RFC-0040 §8.4). Offsets are
  * bytes. As with LnvUiRowsHooks_, only that file refers to the two tables. */
 typedef struct LnvUiEditHooks_ {
@@ -693,10 +695,10 @@ typedef struct LnvUiDragHooks_ {
     LnvResult (*move_rows)(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
     bool (*key)(LnvUi *ui, const struct LnvUiNode_ *n, LnvKey key); /* Alt and this arrow; false: it is not for these rows */
     LnvVec2 (*tab_shift)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row); /* how far from its place a tab is drawn */
-    /* A text control has got `ev`, and asks before it does anything with it; true: that is all. A press on its selection may become a
-     * drag of that: the control does not hear of it before it is clear that nobody drags. Then `event`, its own callback, is called
-     * with the press, as if it came only now. */
-    bool (*text_event)(const LnvWidgetSelf *self, LnvUiEvent *ev, bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *ev));
+    /* `self` is about to get `ev` with its callback `event`; true: it does not get it. A press on the selection of a text control may
+     * become a drag of that: the control does not hear of it before it is clear that nobody drags. Then `event` is called with the
+     * press, as if it came only now. */
+    bool (*text_event)(const LnvWidgetSelf *self, LnvUiEventCb_ event, LnvUiEvent *ev);
 } LnvUiDragHooks_;
 
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */

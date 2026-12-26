@@ -885,10 +885,6 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     const char *txt;
     bool read_only, pwd;
 
-    if (self->ui->drag != NULL) {
-        if (self->ui->drag->hooks->text_event(self, ev, lnv_wtf_event_)) return true;
-        n = lnv_ui_get_node_(self->ui, self->node);
-    }
     if (st == NULL || n == NULL) return false;
     if (ev->type == LNV_UI_EVENT_TIMER) {
         read_only = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);

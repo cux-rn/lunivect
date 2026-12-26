@@ -77,13 +77,13 @@ LnvNode lnv_uidrag_held_text_(LnvUi *ui, const LnvUiPointerTrack_ *tr)
     return n != NULL && lnv_uidrag_is_over_text_(ui, n, d->text_down_at) ? n->self_handle : none;
 }
 
-bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEvent *ev, bool (*event)(const LnvWidgetSelf *self, LnvUiEvent *ev))
+bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEventCb_ event, LnvUiEvent *ev)
 {
     LnvUi *ui = self->ui;
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     const LnvPointerEventData *p = ev->input != NULL ? &ev->input->u.pointer : NULL;
-    if (n == NULL) return false;
+    if (lnv_uidrag_edit_(ui, n) == NULL) return false;
     if (ev->type == LNV_UI_EVENT_POINTER_DOWN && p != NULL) {
         if (d->text_told) return false;
         d->text_press.id = 0u; /* with the other button it is the menu, which is for the selection */

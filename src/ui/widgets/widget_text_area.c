@@ -2356,10 +2356,6 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     bool ro;
-    if (self->ui->drag != NULL && event != NULL) {
-        if (self->ui->drag->hooks->text_event(self, event, lnv_wta_event_)) return true;
-        n = lnv_ui_get_node_(self->ui, self->node);
-    }
     if (n == NULL || st == NULL || event == NULL) return false;
 
     if (event->type == LNV_UI_EVENT_TIMER) {
