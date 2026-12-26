@@ -656,8 +656,8 @@ typedef struct LnvSemantics {
  * Identifies a semantic tree node (RFC-0017 §2.1):
  * - `sub_id == 0`: primary semantic node corresponding directly to UI node `node`.
  * - `sub_id != 0`: widget-owned virtual child under `node` (e.g. SplitView splitter 1..N,
- *   TabView tab header 1..N). Virtual `sub_id`s must be non-zero and stable while the item is in view, for
- *   the same logical sub-item.
+ *   TabView tab header 1..N). Virtual `sub_id`s must be non-zero, and that of the same logical sub-item
+ *   must stay the same while it is in view (ui_custom.h: rows without end).
  * Zero-initialized `{ {0}, 0, 0 }` is always invalid.
  */
 typedef struct LnvSemanticId {

@@ -298,7 +298,7 @@ LNV_API void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id);
  * Add a child that is a part of the widget, usually in `init`: an editor, a button. It does not count as content, so a class
  * with LNV_CONTENT_NONE can have some, and the application can still give one child to a class with LNV_CONTENT_SINGLE. The
  * widget measures and arranges it like any other child, and finds it with lnv_node_first_child like any other. A part that is taken
- * out or given to another parent is a part no more. Not for classes that extend ListView, ScrollView, TabView, TableView or
+ * out or given to another parent is a part no more. Set accessibleHidden if a screen reader should not find it. Not for classes that extend ListView, ScrollView, TabView, TableView or
  * TreeView, whose children are their rows, pages or content.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a cycle, the root of the UI, such a class), LNV_ERR_LIMIT_EXCEEDED (depth),
  *         LNV_ERR_PRECONDITION (layout, draw, semantics; an open popup, or the root of a window), LNV_ERR_STALE_HANDLE,

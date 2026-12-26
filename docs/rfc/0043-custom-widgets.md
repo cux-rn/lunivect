@@ -18,6 +18,15 @@
 - 滚轮横着走（`LNV_SCROLL_WHEEL_SIDEWAYS`）只管鼠标滚轮；触控板的两个方向照原样（§4.5）。
 - 停在末尾和正往末尾去的，内容变长时离末尾的距离不变，否则动作永远追不上不断变长的内容（§4.5）。
 
+**PR 2 实现时定**（2026-12-26；正文已照此改）：
+
+- 编辑菜单：菜单项能不能点仍然由作用域里的命令决定，命令不可用就是灰的；找不到命令、而有焦点的是自己写了 `event` 的控件时才变成可点（§10.3）。
+- 默认规则里的令牌在主题里有、类型却不对的，当作没有这个令牌（§7.2）。
+- 默认规则写了这个类没有、又不能继承的属性，登记失败（§7.2）。
+- 隐藏的节点不发任何变化，虚拟子节点跟着它一起隐藏；从隐藏变成显示时先发一次结构变化，隐藏期间变过的不补发（§8.2）。
+- 同一帧里几次 `lnv_node_semantic_states_changed`，变过的位合起来，不会互相抵掉（§8.1）。
+- 父类是 `ListView`、`ScrollView`、`TabView`、`TableView`、`TreeView` 的类不能有内部子节点（§10.1）。
+
 依据是一次盲测：一个没看过源码的 AI 只凭文档写了一个十六进制控件 `HexView`（1418 行）。做出来了，但约 500 行在重做库里已有的东西，`.lnvl` 用不了，还要写 5 个探针程序才弄清行为。下文叫它“盲测”；报告不在仓库里，用到的内容都写在本文里。
 
 文件和行号都以提交 `238ec3629` 为准。写“盲测实测”的是那次测的，我没有重跑；写“读代码得出”的没有运行。没有核实的汇总在 §16.3。接口声明和 §11 的代码用 clang 21 按 C17 查过语法，声明另按 C++17 查过；没有实现，也没有运行。
@@ -552,6 +561,7 @@ LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);
 - **继承来的字体变了不调用 `property_changed`**：保持现状。改成调用会让已有的控件多收到它没见过的调用。`measure` 一定会再来（`ui_theme.c:1700` 附近标了 `MEASURE`），所以在 `measure` 里问就够了，写进头注释和指南。
 - **字体特性**：内部表内存不足时，特性要存在调用方给的地方（`ui_text_ext.c:316-327`）。公开接口不露出这件事：这时返回 `LNV_ERR_OUT_OF_MEMORY`，其余字段照填。
 - **剪贴板**只有文字，和 `LnvUiHostServices` 一致。图片和文件走 `RFC-0040` 的接口。
+- **什么时候能调**：剪贴板的两个不能在布局、绘制、读屏的回调里调，其余的到处都能调。属性改了、还没有 `lnv_ui_update` 之前，`lnv_node_text_style` 给的可能还是原来的样式。
 
 ## 7. 默认样子
 
@@ -582,9 +592,9 @@ static const LnvStyleRule hex_rules[] = {
 规则：
 
 1. `widget` 写 NULL 或自己的类名，指这个类和它的派生类。写别的类名返回 `LNV_ERR_INVALID_ARGUMENT`。
-2. 登记时检查属性名、值的类型，错了就登记失败，文字里有属性名。令牌不能在登记时查，因为还不知道用哪个主题。
+2. 登记时检查属性名、值的类型，错了就登记失败，文字里有属性名，而且什么都不留下。这个类没有、又不能继承的属性也是错误：设了没有任何作用，多半是写错了名字。令牌不能在登记时查，因为还不知道用哪个主题。
 3. 令牌在**节点生效的主题**里找，所以深浅色、高对比度、强调色都自动跟着变。
-4. 主题里没有这个令牌：用同一条里的 `value`；`value` 也没有就跳过，每个主题记一次警告。主题规则里两个都写时现在只看令牌，不变。
+4. 主题里没有这个令牌：用同一条里的 `value`；`value` 也没有就跳过，每个主题记一次警告。令牌在、类型却和属性不合（例如主题把 `radius.md` 写成了颜色），当作没有。主题规则里两个都写时现在只看令牌，不变。
 
 ### 7.3 和主题谁说了算
 
@@ -615,9 +625,10 @@ static const LnvStyleRule hex_rules[] = {
 #define LNV_SEM_CHANGE_STRUCTURE 0x08u /* virtual children have come, gone or moved */
 
 /**
- * Tell assistive technology that what the semantic callbacks of `node` answer has changed. The UI finds out by itself only
- * about the focus, the state of the node, its built-in properties, and scrolling. Costs next to nothing while nobody
- * listens; several calls in a frame are one event.
+ * Tell assistive technology that what the semantic callbacks of `node` answer has changed; call it after the change. The UI finds
+ * out by itself only about the focus, the state of the node, its built-in properties, scrolling, and properties of the class with
+ * LNV_PROP_AFFECTS_SEMANTICS, for which it says LNV_SEM_CHANGE_VALUE. Costs next to nothing while nobody listens; several calls in
+ * a frame are one event. Does nothing in measure, draw and semantics but log an error.
  * @param sub_id   0 = the widget itself, else one of its virtual children.
  * @param changes  LNV_SEM_CHANGE_*; unknown bits are ignored.
  * @return none. Ignores stale handles.
@@ -631,7 +642,7 @@ LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id
  * The same for states that `semantics` or `semantic_info` report by themselves, such as a row that is selected now.
  * LNV_STATE_* of the node are reported by the UI.
  * @param changed_states  the LNV_SEM_STATE_* that are different now from before; the UI asks for what they are.
- * @return none. Ignores stale handles.
+ * @return none. Ignores stale handles, and parts that are not there.
  * @ownership Borrows `ui`.
  * @thread owner-thread
  * @stability experimental
@@ -639,7 +650,9 @@ LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id
 LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changed_states);
 ```
 
-内部通知函数已经有了（`ui_semantics.c:1607-1700`），这里只分派。状态单独一个函数，因为系统要知道**哪一个**状态变了：事件里带新旧两个值，Windows 的桥接按两者的差别逐项上报（`a11y_win32.cpp:2785`），两个相同时内部函数直接不发（`ui_semantics.c:1631`）。控件说出变了哪几位，旧值由新值反推。
+内部通知函数已经有了（`ui_semantics.c:1607-1700`），这里只分派。状态单独一个函数，因为系统要知道**哪一个**状态变了：事件里带新旧两个值，Windows 的桥接按两者的差别逐项上报（`a11y_win32.cpp:2785`），两个相同时内部函数直接不发（`ui_semantics.c:1631`）。控件说出变了哪几位，旧值由新值反推。同一帧里说几次（例如先选中、又展开），变过的位合起来报一次；说了两次的位也算变过，因为中间那一下读屏可能已经问过。
+
+任何时候都能调，`arrange` 里也行；`measure`、`draw` 和读屏的回调里不行，只记一条错误。不在的虚拟子节点、已经没有的节点，不出声地忽略。
 
 带 `LNV_PROP_AFFECTS_SEMANTICS` 的自定义属性改变时，自动发一次 `VALUE`。现在什么也不发，标志等于没用（`ui_props.c:25` 只标脏）。
 
@@ -654,7 +667,11 @@ LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t 
 | `subtree` | 这个节点和里面的全部不出现 |
 
 - 机制已有：内部标志 `LNV_UI_NODE_FLAG_FRAME` 就是 `self`（`ui_semantics.c:213`，`FontPicker` 在用）。它还会让 Tab 跳过，新属性不管 Tab。
-- 有键盘焦点的节点始终出现，否则读屏用户会丢失位置。
+- 有键盘焦点的节点始终出现，否则读屏用户会丢失位置。它在一个 `subtree` 里时，出现在最外面那个隐藏节点的位置；它自己的虚拟子节点跟着出现，它真的子节点仍然不出现。焦点进来和离开时，各发一次结构变化。
+- 隐藏的节点连同它的虚拟子节点一起隐藏，指针下面也找不到。名字、值、状态、选区、结构、实时播报区的变化都不发；应用自己调 `lnv_ui_semantic_announce` 的照发。先发了变化、同一帧里又隐藏的，也不发。
+- 从隐藏变成显示：先发一次结构变化，之后才有它的名字、值、状态。隐藏期间变过的不补发，读屏反正要重新问。
+- 窗口的根节点始终在：`subtree` 藏的是它里面的内容，`self` 对它没有作用。弹出层有自己的根，不跟着打开它的节点一起隐藏。
+- 样式规则和默认规则也能设它；它不影响绘制和命中测试。
 - 盲测报告建议的是布尔值，也就是只有 `self`。装饰性的一整块（图表里的几十个小节点）要逐个设，所以建议用枚举（§16.2 第 3 条）。
 
 ### 8.3 虚拟子节点编号只有 32 位
@@ -857,9 +874,12 @@ LNV_API void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id);
 /**
  * Add a child that is a part of the widget, usually in `init`: an editor, a button. It does not count as content, so a class
  * with LNV_CONTENT_NONE can have some, and the application can still give one child to a class with LNV_CONTENT_SINGLE. The
- * widget measures and arranges it like any other child. Set accessibleHidden if a screen reader should not find it.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a cycle), LNV_ERR_LIMIT_EXCEEDED (depth), LNV_ERR_PRECONDITION (layout, draw,
- *         semantics, or the root of a window), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * widget measures and arranges it like any other child, and finds it with lnv_node_first_child like any other. A part that is taken
+ * out or given to another parent is a part no more. Set accessibleHidden if a screen reader should not find it. Not for classes that extend ListView, ScrollView, TabView, TableView or
+ * TreeView, whose children are their rows, pages or content.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a cycle, the root of the UI, such a class), LNV_ERR_LIMIT_EXCEEDED (depth),
+ *         LNV_ERR_PRECONDITION (layout, draw, semantics; an open popup, or the root of a window), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership The child is destroyed with the widget.
  * @thread owner-thread
  * @stability experimental
@@ -885,7 +905,9 @@ LNV_API LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods);
 LNV_INLINE LnvWidgetClassDesc lnv_widget_class_desc_default(void);
 ```
 
-内部子节点要用掉一个节点标志位（空着的有三个），计数时不算它：`single` 的检查现在看 `child_count`（`ui_tree.c:1370`）。`lnv_node_first_child` 仍然会走到它，和内置控件现在一样。
+内部子节点要用掉一个节点标志位（空着的有三个），计数时不算它：`single` 的检查现在看 `child_count`（`ui_tree.c:1370`）。`lnv_node_first_child` 仍然会走到它，和内置控件现在一样。拿出来或者给了别的父节点，就不再是内部子节点；在同一个父节点里换位置仍然是。
+
+接在 `ListView`、`ScrollView`、`TabView`、`TableView`、`TreeView` 后面的类不能用，返回 `LNV_ERR_INVALID_ARGUMENT`：它们的子节点就是行、页或者内容，内置代码会把多出来的那个也当成一行或一页。
 
 `lnv_widget_request_timer` 的行为不变，文档改成推荐新的。`TIMER` 事件的 `args` 从 NULL 变成有值，老代码不看它。
 
@@ -914,7 +936,21 @@ lnv_node_get: property 149 'bytesPerRow' (of HexView) does not apply to Panel
 
 菜单项的 `COPY`、`PASTE` 等角色，现在只给有焦点的 `TextField`、`TextArea`：造一个带 `LNV_MOD_PRIMARY` 的 `KEY_DOWN`，直接交给它的 `event`（`widget_menu_bar.c:330-361`）。自己写的控件收不到，只会执行命令。读代码得出：macOS 上菜单里有“拷贝”时，Command+C 走的是菜单，控件连按键也收不到，也就没法复制。
 
-改法：有焦点的是自己写的控件、有 `event` 回调时，同样送这个按键。返回 `true` 就是接了；返回 `false` 照旧执行命令。不加接口，因为控件本来就要处理 Ctrl+C。这个按键的 `mods` 是 `LNV_MOD_PRIMARY` 而不是 Ctrl 或 Command，所以自己写 `#ifdef __APPLE__` 的控件会认不出，要用 `lnv_key_mods_normalize`。
+改法：有焦点的是自己写的控件、有 `event` 回调时，同样送这个按键。返回 `true` 就是接了；返回 `false` 照旧执行命令。不加接口，因为控件本来就要处理 Ctrl+C。
+
+“自己写的控件”指这个节点的类或它的某个基类是应用的类、而且自己填了 `event`。只给 `Button` 加了几个属性的类不算，和以前一样只执行命令。
+
+菜单项什么时候能点：
+
+| 有焦点的是 | 作用域里有命令 | 没有命令 |
+|---|---|---|
+| `TextField`、`TextArea` | 总是能点（不变） | 总是能点（不变） |
+| 自己写的控件 | 看命令：不可用就是灰的，控件也不会被问 | 能点 |
+| 别的 | 看命令（不变） | 灰的（不变） |
+
+自己写的控件现在有没有东西可复制，不问它就不知道，所以不能像文字框那样总是能点：应用明确把命令设成不可用，就该是灰的，现有的程序也不变。菜单里的“拷贝”绑着一个应用自己管的命令、而它常常不可用时，在控件上另绑一个同名的命令：作用域近的先找到，由它决定能不能点。
+
+这个按键的 `mods` 是 `LNV_MOD_PRIMARY` 而不是 Ctrl 或 Command，所以自己写 `#ifdef __APPLE__` 的控件会认不出，要用 `lnv_key_mods_normalize`。
 
 ## 11. 走查：四个控件
 
@@ -1216,6 +1252,20 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 
 **PR 1 量到的**（x64、MSVC 发布版、静态链接）：没有用 `ScrollArea` 的 `hello-ui.exe` 多 2 560 字节，前两行合计的预算是 2.8 KB；登记那部分单独是 512 字节，因为检查和错误文字只从 `lnv_ui_register_widget` 走到，没有自己的控件类的程序不带。`ScrollArea` 自己是 15 608 字节，估的是 3.5 KB：代码 12 496，错误文字 1 048，异常表和函数表 2 064。估计时只算了平移和滚动条，没有算粘在末尾、滚到可见、读屏、滚到子节点和每个函数的参数检查。只有注册了它的程序才带。
 
+**PR 2 量到的**：`hello-ui.exe` 再多 1 024 字节，两部分合计 3 584，比上面的 3 KB 多 512。`layout-demo.exe` 也是多 1 024。按链接映射算，内容多了 1 940 字节（代码 1 392，异常表 548），文件大小按 512 对齐。§6、§8、§10 的函数一个也没有进来，`check_drag_zero_link.py` 加了这一项。
+
+| 部分 | 字节 |
+|---|---|
+| 读屏 `ui_semantics.c`：`accessibleHidden` 的判断、有焦点的节点照样出现、焦点进出时的结构变化、隐藏的不发事件 | +1 876 |
+| 编辑菜单 `widget_menu_bar.c`（§10.3） | +240 |
+| 内部子节点 `ui_tree.c`（§10.1） | +224 |
+| `accessibleHidden` 的属性表 `widget_tables.c` | +152 |
+| `ui_events.c`、`ui_registry.c` | 各 +64 |
+| 编译主题 `ui_theme.c`：加了默认规则，但一个大函数拆开后重复的代码没了 | −864 |
+| 其余几个文件 | 约 −100 |
+
+多出来的都在读屏。估计时把隐藏节点当成“内部标志 `FRAME` 已经有了，换成属性就行”，没有算另外三件事：`subtree` 要往上一直找到根；有焦点的节点在哪里出现；隐藏的不发事件而出现、消失要发。读屏正确比 512 字节重要，所以接受。
+
 ## 14. 测试
 
 ### 14.1 单元测试
@@ -1231,11 +1281,11 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 | 派生 | §5.3 的四种情况；三层派生；每一层 `init` 失败；`state_align` 不同；六个开放的类各一个派生类，滚动和换位置和原来的一样；填满回调的派生类行为不变 |
 | 老程序 | 用旧的 `LnvWidgetClassDesc`、`LnvWidgetCallbacks`、`LnvLayoutLoadDesc` 大小登记和加载 |
 | 默认规则 | §7.3 每条规则；切换深浅色；子树有自己的主题；令牌不存在；基类规则排在后面 |
-| 读屏 | 每种变化各发一次、合并；`accessibleHidden` 三个值；有焦点的不隐藏；滚动停下后只发一次结构变化 |
+| 读屏 | 每种变化各发一次、合并；`accessibleHidden` 三个值；有焦点的不隐藏，在 `subtree` 里失去焦点；从隐藏变成显示；滚动停下后只发一次结构变化；Windows 上用真的 UI Automation 客户端核对事件和内容 |
 | `.lnvl` | 有和没有 `schema`；写错属性名、事件名、枚举；主题文件里的规则；`.lnvlb` 往返；导出、读回、再导出逐字节相同 |
 | 错误文字 | 每条登记错误都查 `lnv_context_last_error` 不为空，而且含属性名 |
 
-渲染：`ScrollArea` 一张 Golden，三套主题。
+渲染：`ScrollArea` 一张 Golden，三套主题。默认规则一张：一个窗口的三部分各用一套主题。
 
 ### 14.2 模糊测试
 
@@ -1288,7 +1338,7 @@ x64、MSVC 发布版，代码加只读数据，都是估计。参照：`ui_scrol
 ### 16.3 没有核实
 
 1. §11.1 的行数、§13 的体积：估计。
-2. macOS 上菜单截走 Command+C：读代码得出，没有在 macOS 上试（§10.3）。
+2. macOS 上菜单截走 Command+C：读代码得出，没有在 macOS 上试（§10.3）。菜单项变灰的时候，Command+C 是到控件，还是也被菜单吃掉，也没有核实。
 3. 派生类配 `lnv_list_view_set_model` 会写坏内存：读代码得出，没有运行（§2.2）。
 4. 节点图里用 `transform` 放大真的控件，文字是否清楚（§11.4）。
 5. 每帧一次 `lnv_node_invalidate_layout` 在大界面里要多久（终端，§11.2）。要量；不行就加一个只重新排列的。
