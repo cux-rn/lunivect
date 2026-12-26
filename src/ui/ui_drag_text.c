@@ -189,6 +189,7 @@ static uint64_t lnv_uidrag_text_sum_(const LnvUi *ui, const LnvUiNode_ *n, const
 /* `text` in place of [lo, hi) of `node`; `back`: LnvUiEditPut_.back. false: nothing has changed. Runs handlers. */
 static bool lnv_uidrag_put_(LnvUi *ui, LnvNode node, size_t lo, size_t hi, const char *text, size_t len, bool back)
 {
+    const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, lnv_ui_get_node_(ui, node));
     LnvUiEditPut_ in;
     memset(&in, 0, sizeof(in));
     in.lo = lo;
@@ -196,7 +197,7 @@ static bool lnv_uidrag_put_(LnvUi *ui, LnvNode node, size_t lo, size_t hi, const
     in.text = text;
     in.len = len;
     in.back = back;
-    return lnv_uidrag_edit_(ui, lnv_ui_get_node_(ui, node))->put(ui, node, &in);
+    return hooks != NULL && hooks->put(ui, node, &in);
 }
 
 /* `ui` gets what its models have told it by now, and not with the next update: what its controls show then is what they are going to show.
