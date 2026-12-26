@@ -536,7 +536,7 @@ static uint32_t lnv_uiarea_row_focused_(const LnvUi *ui, LnvNode node, uint32_t 
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return 0u;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    if (cls->resolved_cb.semantic_focused_row == NULL) return 0u;
+    if (cls == NULL || cls->resolved_cb.semantic_focused_row == NULL) return 0u;
     lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_focused_row), &self);
     ui->self_mut->callback_depth += LNV_UI_ASKING_;
     row = cls->resolved_cb.semantic_focused_row(&self);
