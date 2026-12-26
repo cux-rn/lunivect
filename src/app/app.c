@@ -3681,6 +3681,10 @@ static LnvResult lnv_app_drag_start_(void *user, LnvViewportId viewport, const L
     if (r != LNV_ERR_BUSY) lnv_app_drag_image_drop_(&drag->image);     /* else it is still wanted */
     lnv_free(app->allocator, pixels, bytes, 1u);
     drag->out_id = *out_drag_id;
+    if (r != LNV_OK) {
+        drag->source = NULL;
+        drag->session = NULL;
+    }
     return r;
 }
 

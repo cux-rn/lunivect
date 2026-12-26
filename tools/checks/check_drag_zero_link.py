@@ -25,6 +25,7 @@ NOT_IN_UI = {
     "the lazy clipboard": r"lnv_platform_clipboard_(?:set_offer|flush|read_async|cancel_read)|lnv_clip_(?:offer|reads?)_\w+|lnv_win32_clip_offer_\w+",
     "receiving the drags of other programs": r"lnv_platform_set_drop_handler|lnv_w32i_\w+",
     "HTML and files for other programs": r"lnv_clip_(?:html|files)_\w+",
+    "giving a drag to the system": r"lnv_platform_start_drag|lnv_w32d_\w+|lnv_app_drag_\w+",
 }
 # What the check of a date in a layout needs (lnvl_sema_values.c).
 IN_LAYOUTS = {"lnv_date_time_parse", "lnv_date_is_valid", "lnv_date_days_in_month"}

@@ -48,7 +48,7 @@ typedef struct AdFx {
     char log[1024];
     uint32_t overs;
     uint32_t frames[2];
-    int64_t last_present_ns[2];
+    int64_t last_present_ns[2], refresh_ns;
     bool backwards;                      /* a frame was told an earlier time than the one before */
     LnvVec2 let_go;                      /* what onDragFinish has said about the place */
     bool kept;                           /* onDragFinish has not told to delete the original */
@@ -151,6 +151,7 @@ static bool ad_frame_(void *user, LnvApp *app, const LnvAppFrame *fr)
     lnv_gpu_cmd_end_render_pass(fr->cmd);
     if (fr->present_time_ns < f->last_present_ns[i]) f->backwards = true;
     f->last_present_ns[i] = fr->present_time_ns;
+    f->refresh_ns = fr->refresh_interval_ns;
     f->frames[i]++;
     return false;
 }
@@ -482,12 +483,17 @@ static void ad_script_other_(AdFx *f)
     const uint32_t before[2] = { f->frames[0], f->frames[1] };
     const uint32_t overs = f->overs;
     LnvAppCounters c0, c1;
+    int64_t since;
     LNV_CHECK(ad_rest_(f, 40) == S_OK);
     LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
     LNV_CHECK(f->overs > overs);
     lnv_app_counters(f->app, &c0);
+    since = lnv_time_now_ns();
     LNV_CHECK(ad_rest_(f, 200) == S_OK);
+    since = lnv_time_now_ns() - since;
     lnv_app_counters(f->app, &c1);
+    /* Windows calls back far more often than there are frames to show. */
+    LNV_CHECK(f->refresh_ns > 0 && c1.frames - c0.frames <= 2u * (uint64_t)(since * 10 / (f->refresh_ns * 9) + 2));
     LNV_CHECK(f->frames[0] > before[0]);                         /* the preview has left the first one */
     LNV_CHECK(f->frames[1] > before[1]);                         /* and the box in the second one is marked */
     LNV_CHECK(c1.live_resize_frames == c0.live_resize_frames);

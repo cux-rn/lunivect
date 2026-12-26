@@ -62,6 +62,7 @@ class TestCheckDragZeroLink(unittest.TestCase):
             "the lazy clipboard": ("lnv_platform_clipboard_set_offer", "lnv_clip_offer_end_", "lnv_clip_read_done_", "lnv_win32_clip_offer_put_"),
             "receiving the drags of other programs": ("lnv_platform_set_drop_handler", "lnv_w32i_drop_"),
             "HTML and files for other programs": ("lnv_clip_html_find_", "lnv_clip_files_decode_"),
+            "giving a drag to the system": ("lnv_platform_start_drag", "lnv_w32d_outcome_", "lnv_app_drag_image_draw_"),
         }
         self.assertEqual(set(parts), set(guard.NOT_IN_UI))
         for what, names in parts.items():

@@ -263,6 +263,7 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     d->own = NULL;
     d->stage = LNV_UIDRAG_NONE_;
     d->head.has_pointer = false;
+    d->out_again_ns = 0;
     d->serial++;
     d->long_press.id = 0u;
     p->ui = NULL; /* before the source hears of it: that can free what `local` points to, and then let more input in */
@@ -597,7 +598,7 @@ static void lnv_uidrag_step_(LnvUi *ui)
     /* They may be there again, or a tree, which looks only when it is asked, does not know yet that they have gone. */
     if (d->rows_lost || (d->own != NULL && d->own->tree != NULL)) lnv_uidrag_take_in_(ui, NULL);
     if (d->rows_lost) lnv_uidrag_cancel_(ui, d, true);
-    if (d->own != NULL && d->head.has_pointer && d->out_again_ns != 0 && lnv_uidrag_now_(ui) >= d->out_again_ns) {
+    if (d->out_again_ns != 0 && lnv_uidrag_now_(ui) >= d->out_again_ns) {
         d->out_again_ns = 0;
         (void)lnv_uidrag_moved_(ui, d); /* if the pointer is still outside */
     }
@@ -627,6 +628,7 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     lnv_uidrag_leave_(ui, d);
     if (d->serial != serial) return;
     d->head.has_pointer = false;
+    d->out_again_ns = 0;
     offer.types = p->type_count > 0u ? p->types : lnv_uidrag_private_types_;
     offer.type_count = p->type_count > 0u ? p->type_count : 1u;
     offer.provide = lnv_uidrag_offer_provide_;
@@ -682,7 +684,7 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     size_t i;
     if (d->own != NULL && d->rows_lost) return true;
-    if (d->own != NULL && d->head.has_pointer && d->out_again_ns != 0 && d->out_again_ns < *io_deadline_ns) *io_deadline_ns = d->out_again_ns;
+    if (d->out_again_ns != 0 && d->out_again_ns < *io_deadline_ns) *io_deadline_ns = d->out_again_ns;
     if (!d->over) return false;
     if (d->look_again || d->scrolling || lnv_uidrag_is_gone_(ui, d)) return true;
     for (i = 0u; i < d->asks.count; ++i) {
@@ -886,7 +888,6 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
         }
     }
     d->no_out = false;
-    d->out_again_ns = 0;
     d->want_prepare = d->has_host && d->host.prepare != NULL && (desc->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u;
     d->dead = false;
     d->long_press.id = 0u;

@@ -144,7 +144,7 @@ typedef struct LnvUiDrag_ {
     LnvUiTextCache_ count_text;
     bool want_prepare;
     bool no_out;                 /* the host could not start a drag of the system */
-    int64_t out_again_ns;        /* it was busy: not before that; 0: at any time */
+    int64_t out_again_ns;        /* it was busy: ask again then; 0: at any time, and also when there is no drag */
     bool under;                  /* `at` is in the viewport, but another window lies over it there */
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */

@@ -2299,6 +2299,7 @@ static void test_start_errors(void)
 {
     static const char *const relative[] = { "a.txt" };
     static const char *const bad_types[] = { "image" };
+    static const char *const good_types[] = { "text/html" };
     static char long_type[LNV_TRANSFER_MAX_TYPE_LEN + 2u];
     DrScene s;
     DrOffer o;
@@ -2342,8 +2343,16 @@ static void test_start_errors(void)
     offer.provide = dr_provide;
     d.offer = &offer;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT); /* no types */
-    offer.types = bad_types;
     offer.type_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = good_types;
+    offer.type_count = 0u;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.type_count = 1u;
+    offer.provide = NULL;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.provide = dr_provide;
+    offer.types = bad_types;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
     offer.type_count = LNV_TRANSFER_MAX_TYPES + 1u;
     LNV_CHECK_EQ_INT(lnv_ui_start_drag(ui, s.card->node, &d), LNV_ERR_LIMIT_EXCEEDED);
@@ -2513,6 +2522,7 @@ typedef struct DrHost {
     LnvResult result;
     uint64_t id;
     LnvUi *finish_in_start;
+    bool id_late;                  /* the UI hears the number of the drag only when `start` returns */
     void (*run)(struct DrHost *h); /* the whole drag before `start` returns, as on Windows */
     DrUi *from, *to;
 } DrHost;
@@ -2534,11 +2544,13 @@ static LnvResult dr_host_start(void *user, LnvViewportId viewport, const LnvData
     h->has_offer = true;
     h->session = session;
     h->allowed = allowed;
-    *out_drag_id = ++h->id;
+    ++h->id;
+    if (!h->id_late) *out_drag_id = h->id;
     if (h->finish_in_start != NULL) {
         LNV_CHECK_OK(lnv_ui_cancel_drag(h->finish_in_start));
-        LNV_CHECK_EQ_U64(h->cancelled, 1u); /* now: on Windows the drag goes on until this function returns */
+        LNV_CHECK_EQ_U64(h->cancelled, h->id_late ? 0u : 1u); /* now: on Windows the drag goes on until this function returns */
     }
+    *out_drag_id = h->id;
     if (h->run != NULL) h->run(h);
     if (h->result != LNV_OK) h->has_offer = false; /* then it owns nothing */
     return h->result;
@@ -2930,6 +2942,10 @@ static void test_host_is_busy(void)
     LNV_CHECK_EQ_U64(h.started, 5u);
     dr_up(&s.f, 500.0f, 20.0f);
     DR_EXPECT(&s.f, "finish(card none outside)");
+    deadline = INT64_MAX;
+    LNV_CHECK(!lnv_ui_needs_frame(s.f.ui, &deadline) && deadline == INT64_MAX);     /* nothing is left of it */
+    dr_step(&s.f, 600);
+    LNV_CHECK_EQ_U64(h.started, 5u);
     dr_close(&s.f);
 }
 
@@ -2978,14 +2994,15 @@ static void test_let_go_outside(void)
 static void test_cancel_outside(void)
 {
     int way;
-    for (way = 0; way < 4; ++way) {
+    for (way = 0; way < 5; ++way) {
         DrScene s;
         DrHost h;
         LnvUiDragHost host = dr_host(&h);
         LnvDragOutEventData end;
         if (!dr_scene_with(&s, &host)) return;
         dr_lift(&s);
-        if (way == 3) h.finish_in_start = s.f.ui;
+        if (way >= 3) h.finish_in_start = s.f.ui;
+        h.id_late = way == 4;
         dr_move(&s.f, 500.0f, 20.0f);
         if (way == 0) LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui));
         if (way == 1) lnv_node_destroy(s.f.ui, s.card->node);
