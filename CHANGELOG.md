@@ -121,6 +121,14 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - `examples/custom-widget`: a log of ten million lines with selection, keys, fingers, screen readers and themes, used in a layout. `examples/widget-test-host`: two files to copy into a project that test widgets without a window: input, frames, pictures, leaks.
   - `docs/api/theme-tokens.md`: every token of the themes, what it is for and its values; generated.
   - The SDK archive has the examples that the guides point to, the pages of the widgets and the layout language.
+- Less to write for a widget of one's own (`T5-UI-14`, RFC-0043 §17, `@stability experimental`); `examples/custom-widget` has 361 lines in place of 420, and does more.
+  - A `ScrollArea` whose content is rows of one height: `LnvScrollContent.row_height` and `row_count`. Rows are whole pixels high, the one at the top stays there when the height changes, and `LnvScrollState` says which are in view. `lnv_scroll_row_rect`, `lnv_scroll_row_at`, `lnv_scroll_row_in_view`; `lnv_scroll_area_reveal_row` goes to line n, also when it is called before there are lines.
+  - The rows of a screen reader are made by the framework; the widget says the name of a row (`semantic_row`).
+  - `LnvScrollContent.at_x`, `at_y` and `at_row` say in a layout what is at the top left: for zooming, and for text that is wrapped anew.
+  - A `ScrollArea` has the look of a `ListView` unless a style says something else, its content does not cover the border at a scale of 1.5, and `lnv_scroll_area_bar_width` says how much room a classic scroll bar takes.
+  - `lnv_widget_make_text` lays out text in the style of the widget. `lnv_glyph_grid_*` draws lines of a font in which all characters are as wide, for terminals, hex viewers and code: a window of 200 by 60 characters, each in a color of its own, takes about 1.2 ms of CPU time (Core i7-14650HX, Direct3D 11). `lnv_text_cell_width` says how many cells a text takes. Programs that do not call them do not contain them.
+  - A value that a property refuses is named in the error, with what is allowed.
+- Fixed: content that sticks to its end took back an animation that goes less than a line away from it.
 
 - Controls to choose dates, colours and fonts (RFC-0041, `lunivect/ui_pickers.h`, `@stability experimental`). They are in none of the `LNV_WIDGETS_*` groups: a program registers those that it uses, and the others are not linked.
   - `Calendar` and `DateTimePicker` for a day, a time or both, written and typed as in the user's region if the program calls `lnv_app_set_date_language`; a program can mark days of a `Calendar` or switch them off (`lnv_calendar_set_day_flags`) (#494).

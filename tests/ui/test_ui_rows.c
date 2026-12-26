@@ -689,6 +689,15 @@ static void test_rows_insets_and_pull(void)
     LNV_CHECK(s.first_row == 0u && s.first_row_y > s.view.y + 30.0f);
     rw_finger_(&g, LNV_EVENT_POINTER_UP, 140.0f);
     rw_settle_(&g);
+    /* all of them are above the view, clear of what is at the bottom: the last one is the nearest */
+    v.u.thickness = lnv_thickness(0.0f, 0.0f, 0.0f, 250.0f);
+    LNV_CHECK_OK(lnv_node_set(g.ui, g.node, LNV_PROP_CONTENT_INSETS, &v));
+    rw_frame_(&g);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, INFINITY, false));
+    s = rw_at_(&g);
+    LNV_CHECK(s.y == 1000.0 * 30.0 + 50.0);
+    LNV_CHECK(s.rows_in_view == 0u && s.first_row == 999u && s.first_row_y == s.view.y - 80.0f);
+    LNV_CHECK(rw_sound_(&g, "beyond the end"));
     rw_close_(&g);
 }
 
@@ -1559,6 +1568,13 @@ static void test_rows_anything(void)
         cls = rw_rnd_(4u) == 0u ? g.plain : rw_rnd_(3u) == 0u ? g.rows : rw_rnd_(2u) == 0u ? g.cells : g.kid;
         g.says.left = (float)(rw_rnd_(3u) * 20u);
         rw_make_(&g, cls, 200.0f, 200.0f, 20.0, 1000u);
+        { /* not at the corner of the window */
+            LnvValue v;
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_THICKNESS;
+            v.u.thickness = lnv_thickness((float)(seed % 3) * 7.0f, (float)(seed % 4) * 5.0f, 0.0f, 0.0f);
+            LNV_CHECK_OK(lnv_node_set(g.ui, g.node, LNV_PROP_MARGIN, &v));
+        }
         LNV_CHECK_OK(lnv_ui_set_semantic_observer_v2(g.ui, rw_heard_, &g));
         LNV_CHECK_OK(lnv_node_focus(g.ui, g.node, LNV_FOCUS_PROGRAM));
         rw_settle_(&g);

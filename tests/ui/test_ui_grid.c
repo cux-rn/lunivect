@@ -10,6 +10,10 @@
 
 #include <math.h>
 
+/* A family of four: one character of four people. */
+#define GD_JOIN "\xE2\x80\x8D"
+#define GD_FAMILY "\xF0\x9F\x91\xA9" GD_JOIN "\xF0\x9F\x91\xA9" GD_JOIN "\xF0\x9F\x91\xA7" GD_JOIN "\xF0\x9F\x91\xA6"
+
 /* ==== Columns ================================================================================ */
 
 static void test_grid_cell_width(void)
@@ -36,6 +40,7 @@ static void test_grid_cell_width(void)
         {"\xE2\x9D\xA4\xEF\xB8\x8F", 2u},                 /* and as an emoji */
         {"1\xEF\xB8\x8F\xE2\x83\xA3", 2u},                /* a key */
         {"\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8", 2u},         /* a flag */
+        {"\xF0\x9F\x87\xBA", 2u},                         /* half of one */
         {"\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7", 2u}, /* two people who are one character */
         {"\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 2u},         /* with the color of a skin */
         {"\xE2\x94\x80\xE2\x94\x82", 2u},                 /* lines; ambiguous is narrow */
@@ -55,6 +60,8 @@ static void test_grid_cell_width(void)
         {"\xE0\xB8\x81\xE0\xB8\xB4", 1u},
         {"\xF0\x9F\x8F\xBD", 2u},                         /* the color of a skin, alone */
         {"\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x94\xA5", 2u}, /* a heart on fire */
+        {GD_FAMILY, 2u},                                  /* 25 bytes: more than are looked at first */
+        {GD_FAMILY GD_FAMILY "a", 5u},
     };
     char longest[4u + 300u];
     size_t i, len = 0u;
@@ -142,7 +149,8 @@ static void gd_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bound
         LnvVec2 at = lnv_vec2(4.0f + (float)p->column * g_gd_.cell.width, 3.0f + (float)p->row * g_gd_.cell.height);
         size_t from = 0u;
         if (!g_gd_.one_by_one && !g_gd_.by_layout) {
-            g_gd_.columns = lnv_glyph_grid_draw(g_gd_.grid, canvas, at, p->text, len, p->color, p->style);
+            g_gd_.columns = lnv_glyph_grid_draw(g_gd_.grid, canvas, at, p->text, i % 2u == 0u ? len : SIZE_MAX, p->color, p->style);
+            LNV_CHECK_EQ_U64(g_gd_.columns, lnv_text_cell_width(p->text, len));
             continue;
         }
         while (from < len) {
@@ -283,6 +291,11 @@ static void test_grid_cells(void)
                 lnv_text_layout_metrics(text, &m);
                 widest = fmaxf(widest, m.width);
                 LNV_CHECK(m.height <= c->height + 0.011f && c->height < m.height + 1.0f / scale);
+                { /* as much room above the text as below it */
+                    LnvTextLine line;
+                    LNV_CHECK(lnv_text_layout_line(text, 0u, &line));
+                    LNV_CHECK(fabsf((c->baseline - line.ascent) - (c->height - c->baseline - line.descent)) * scale <= 1.02f);
+                }
                 lnv_text_layout_destroy(text);
             }
             LNV_CHECK(fabsf(widest - c->width) * scale <= 0.51f);
@@ -359,10 +372,11 @@ static void test_grid_draws(void)
         {"italic, too", 12u, 2u, LNV_GLYPH_ITALIC, GD_INK},
         {"both", 24u, 2u, LNV_GLYPH_BOLD | LNV_GLYPH_ITALIC, GD_BLUE},
         {"\xE4\xB8\x80\xE4\xB8\x81|\xE6\x96\x87|", 3u, 3u, 0u, GD_INK},                    /* two cells each */
-        {"e\xCC\x81|a\xCC\x81|\xC3\xA9|", 0u, 4u, 0u, GD_INK},
+        {"e\xCC\x81|a\xCC\x81|\xC3\xA9|1|1\xEF\xB8\x8F\xE2\x83\xA3|", 0u, 4u, 0u, GD_INK}, /* not the "1" from before */
         {"\xF0\x9F\x98\x80|\xE2\x9D\xA4|\xF0\x9F\x98\x80", 2u, 5u, 0u, GD_BLUE},           /* from the other font */
         {"a\tb\x1b" "c\xE2\x80\x8B" "d", 0u, 6u, 0u, GD_INK},                              /* what nobody sees takes no cell */
         {"\xD7\x90\xD7\x91\xD7\x92 abc", 0u, 7u, 0u, GD_INK},                              /* Hebrew, from left to right */
+        {GD_FAMILY "|" GD_FAMILY "\xF0\x9F\x98\x80|", 0u, 9u, 0u, GD_INK},                /* long characters */
         {"the quick brown fox jumps over the lazy dog and does so again and again and again and again, until there are more than 128 "
          "of these characters in one line, and that is now", 0u, 8u, 0u, GD_INK},
     };
@@ -437,6 +451,36 @@ static void test_grid_begins_anew(void)
     lnv_tracking_allocator_stats(&f.tr, &again);
     LNV_CHECK(again.live_bytes < full.live_bytes + 65536u); /* it does not grow for ever */
     free(before);
+    gd_close_(&f);
+}
+
+/* What has been drawn is not laid out again. */
+static void test_grid_keeps(void)
+{
+    static const char text[] = "Hello \xE4\xB8\x80\xE4\xB8\x81\xE6\x96\x87 e\xCC\x81 " GD_FAMILY;
+    PkUi f;
+    LnvAllocStats st[3];
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    int i, k;
+    if (!gd_open_(&f, true, 15.0f)) return;
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = f.tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.content_scale = 1.0f;
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_begin(f.r2d, &rt, &canvas) == LNV_OK);
+    for (i = 0; i < 3; ++i) {
+        lnv_tracking_allocator_stats(&f.tr, &st[i]);
+        for (k = 0; k < 4 && i < 2; ++k) { /* each style by itself */
+            (void)lnv_glyph_grid_draw(g_gd_.grid, canvas, lnv_vec2(4.0f, 3.0f), text, SIZE_MAX, lnv_color8(0u, 0u, 0u, 255u), (uint32_t)k);
+        }
+    }
+    LNV_CHECK(st[1].total_count - st[0].total_count > 40u);
+    LNV_CHECK(st[2].total_count - st[1].total_count < 8u); /* the canvas may want some */
+    (void)lnv_render2d_end(f.r2d, canvas, NULL);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
     gd_close_(&f);
 }
 
@@ -575,6 +619,7 @@ LNV_TEST_SUITE(ui_grid) = {
     {"ui.grid.update", test_grid_update},
     {"ui.grid.draws", test_grid_draws},
     {"ui.grid.begins_anew", test_grid_begins_anew},
+    {"ui.grid.keeps", test_grid_keeps},
     {"ui.grid.out_of_memory", test_grid_out_of_memory},
     {"ui.grid.make_text", test_grid_make_text},
 };
