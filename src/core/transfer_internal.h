@@ -40,15 +40,7 @@ void lnv_transfer_files_free_(const LnvAllocator *alloc, LnvTransferFiles_ *file
 
 /* Whether Windows lets a file be called like that. A ':' that does not follow the drive names a stream of the file ("a.txt:x"), which
  * its size and its other content say nothing about. */
-LNV_INLINE bool lnv_transfer_is_windows_name_(const char *path, size_t n)
-{
-    size_t i;
-    for (i = 0u; i < n; ++i) {
-        const unsigned char c = (unsigned char)path[i];
-        if (c < 0x20u || c == 0x7Fu || c == '"' || c == '*' || c == '<' || c == '>' || c == '?' || c == '|' || (c == ':' && i != 1u)) return false;
-    }
-    return true;
-}
+bool lnv_transfer_is_windows_name_(const char *path, size_t n);
 
 LNV_EXTERN_C_END
 
