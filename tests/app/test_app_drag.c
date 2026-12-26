@@ -1,0 +1,909 @@
+/*
+ * Lunivect App - drags that leave a window (RFC-0040 §6.2, §9) on real windows.
+ * Nothing is dragged and no mouse is moved: pointer events are made up, and instead of DoDragDrop a function of this file runs, which
+ * plays Windows. It calls the source and the windows as Windows would.
+ * SPDX-License-Identifier: MIT
+ */
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef COBJMACROS
+#    define COBJMACROS
+#  endif
+#  include <windows.h>
+#  include <ole2.h>
+#endif
+
+#include "lnv_test.h"
+#include "app_internal.h"
+#include "../platform/drop_in.h"
+#include "../platform/platform_internal.h"
+#include "lunivect/ui_drag.h"
+#include "lunivect/ui_widgets.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Two windows, 200 x 150. Each has a card (0, 0, 60, 40), from which a drag begins, and to the right of it a box (60, 0, 60, 40), which takes
+ * cards and text. */
+typedef struct AdFx {
+    LnvTrackingAllocator tr;
+    LnvContext *ctx;
+    LnvApp *app;
+    LnvPlatform *plat;
+    LnvLogSink sink;
+    uint32_t errors;                     /* in the log */
+    LnvWindow *w[2];
+    LnvUi *ui[2];
+    LnvNode card[2], box[2];
+    LnvUiDragDesc desc;
+    LnvDataOffer offer;
+    uint32_t provided, released, own_ends;
+    char log[1024];
+    uint32_t overs;
+    uint32_t frames[2];
+    int64_t last_present_ns[2];
+    bool backwards;                      /* a frame was told an earlier time than the one before */
+    bool kept;                           /* onDragFinish has not told to delete the original */
+    void (*on_over)(struct AdFx *f);
+    void (*on_drop)(struct AdFx *f);
+#if defined(_WIN32)
+    void (*script)(struct AdFx *f);
+    IDataObject *data;
+    IDropSource *source;
+    HRESULT hr;
+    DWORD effect;
+#endif
+    uint32_t drags;
+} AdFx;
+
+static void ad_note_(AdFx *f, const char *text)
+{
+    const size_t at = strlen(f->log);
+    if (at + strlen(text) + 2u < sizeof(f->log)) (void)snprintf(f->log + at, sizeof(f->log) - at, "%s%s", at > 0u ? " " : "", text);
+}
+
+static bool ad_said_(AdFx *f, const char *want)
+{
+    const bool same = strcmp(f->log, want) == 0;
+    if (!same) printf("  '%s', not '%s'\n", f->log, want);
+    f->log[0] = '\0';
+    return same;
+}
+
+static const char *ad_action_(LnvDragAction action)
+{
+    return action == LNV_DRAG_ACTION_MOVE ? "move" : (action == LNV_DRAG_ACTION_COPY ? "copy" : (action == 0u ? "none" : "?"));
+}
+
+static int ad_window_of_(const AdFx *f, const LnvUi *ui) { return ui == f->ui[1] ? 1 : 0; }
+
+static LnvResult ad_provide_(void *user, const char *type, LnvStrBuf *out)
+{
+    AdFx *f = (AdFx *)user;
+    f->provided++;
+    return strcmp(type, "text/plain") == 0 ? lnv_strbuf_append(out, lnv_str_from_cstr("a card")) : LNV_ERR_IO;
+}
+
+static void ad_release_(void *user) { ((AdFx *)user)->released++; }
+
+static void ad_on_prepare_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AdFx *f = (AdFx *)user;
+    if (lnv_ui_start_drag(ui, ev->current, &f->desc) == LNV_OK) ad_note_(f, "start");
+}
+
+static void ad_on_over_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AdFx *f = (AdFx *)user;
+    const LnvDragOverEventArgs *a = (const LnvDragOverEventArgs *)ev->args;
+    LNV_CHECK(a->external == (a->local == NULL));
+    LNV_CHECK(a->external || a->local == f);
+    LNV_UNUSED(ui);
+    f->overs++;
+    if (f->on_over != NULL) f->on_over(f);
+}
+
+static void ad_on_drop_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AdFx *f = (AdFx *)user;
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
+    char text[96];
+    (void)snprintf(text, sizeof(text), "drop%d(%s %s%s%.*s)", ad_window_of_(f, ui), a->type, ad_action_(a->action), a->data_size > 0u ? " " : "",
+                   (int)a->data_size, a->data != NULL ? (const char *)a->data : "");
+    ad_note_(f, text);
+    if (f->on_drop != NULL) f->on_drop(f);
+}
+
+static void ad_on_finish_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    AdFx *f = (AdFx *)user;
+    const LnvDragFinishEventArgs *a = (const LnvDragFinishEventArgs *)ev->args;
+    char text[96];
+    (void)snprintf(text, sizeof(text), "finish%d(%s%s%s%s%s)", ad_window_of_(f, ui), ad_action_(a->action), a->remove_source ? " remove" : "",
+                   a->cancelled ? " cancelled" : "", a->external ? " external" : "", a->outside ? " outside" : "");
+    ad_note_(f, text);
+}
+
+static bool ad_frame_(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    AdFx *f = (AdFx *)user;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+    const int i = fr->window == f->w[1] ? 1 : 0;
+    LNV_UNUSED(app);
+    memset(&att, 0, sizeof(att));
+    att.texture = fr->target;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.store = LNV_GPU_STORE_STORE;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(fr->cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(fr->cmd);
+    if (fr->present_time_ns < f->last_present_ns[i]) f->backwards = true;
+    f->last_present_ns[i] = fr->present_time_ns;
+    f->frames[i]++;
+    return false;
+}
+
+static bool ad_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_DRAG_OUT_COMPLETE) ((AdFx *)user)->own_ends++;     /* only those of the application itself */
+    if (ev->type >= LNV_EVENT_DROP_BEGIN && ev->type <= LNV_EVENT_DROP_COMPLETE) ad_note_((AdFx *)user, "old");
+    return false;
+}
+
+static void ad_log_(void *user, const LnvLogRecord *rec)
+{
+    AdFx *f = (AdFx *)user;
+    if (rec->level >= LNV_LOG_ERROR) f->errors++;
+    if (rec->level >= lnv_log_default_sink()->min_level) lnv_log_default_sink()->write(lnv_log_default_sink()->user, rec);
+}
+
+static void ad_settle_(AdFx *f)
+{
+    LnvAppCounters c;
+    uint64_t last;
+    int i, quiet = 0;
+    for (i = 0; i < 200 && quiet < 4; ++i) {
+        lnv_app_counters(f->app, &c);
+        last = c.frames;
+        LNV_CHECK_OK(lnv_app_poll(f->app, NULL));
+        lnv_sleep_ns(3 * LNV_NS_PER_MS);
+        lnv_app_counters(f->app, &c);
+        quiet = c.frames == last ? quiet + 1 : 0;
+    }
+}
+
+static LnvNode ad_panel_(AdFx *f, LnvUi *ui, float x, LnvColor8 color)
+{
+    LnvNode n = { 0u };
+    LnvValue fill;
+    memset(&fill, 0, sizeof(fill));
+    fill.type = LNV_VALUE_BRUSH;
+    fill.u.brush.kind = LNV_PAINT_SOLID;
+    fill.u.brush.color = color;
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &n));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_BACKGROUND, &fill));
+    if (x == 0.0f) {
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_DRAG_PREPARE, 0u, ad_on_prepare_, f, NULL));
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_DRAG_FINISH, 0u, ad_on_finish_, f, NULL));
+    } else {
+        LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_DROP_TYPES, "app/card, text/plain"));
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_DRAG_OVER, 0u, ad_on_over_, f, NULL));
+        LNV_CHECK_OK(lnv_node_on(ui, n, LNV_UI_EVENT_DROP, 0u, ad_on_drop_, f, NULL));
+    }
+    return n;
+}
+
+static bool ad_window_(AdFx *f, int i)
+{
+    LnvWindowDesc d = lnv_window_desc_default();
+    LnvNode row = { 0u };
+    d.title = i == 0 ? "drag 0" : "drag 1";
+    d.width = 200;
+    d.height = 150;
+    d.frame_mode = LNV_FRAME_ON_DEMAND;
+    d.ui = true;
+    LNV_CHECK_OK(lnv_window_create(f->app, &d, &f->w[i]));
+    if (f->w[i] == NULL) return false;
+    f->ui[i] = lnv_window_ui(f->w[i]);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui[i], LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_CHECK_OK(lnv_node_create(f->ui[i], LNV_WIDGET_ROW, &row));
+    f->card[i] = ad_panel_(f, f->ui[i], 0.0f, lnv_color8(255u, 0u, 0u, 255u));
+    f->box[i] = ad_panel_(f, f->ui[i], 60.0f, lnv_color8(0u, 0u, 255u, 255u));
+    LNV_CHECK_OK(lnv_node_append(f->ui[i], row, f->card[i]));
+    LNV_CHECK_OK(lnv_node_append(f->ui[i], row, f->box[i]));
+    LNV_CHECK_OK(lnv_node_append(f->ui[i], lnv_ui_root(f->ui[i]), row));
+    return true;
+}
+
+static void ad_close_(AdFx *f)
+{
+    LnvAllocStats st;
+    int i;
+    for (i = 0; i < 2; ++i) lnv_window_destroy(f->w[i]);
+    lnv_app_destroy(f->app);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f->ctx), 0u);
+    lnv_context_destroy(f->ctx);
+    lnv_tracking_allocator_stats(&f->tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&f->tr);
+    LNV_CHECK(!f->backwards);
+}
+
+#if defined(_WIN32)
+static AdFx *g_ad_;                      /* the function that stands for DoDragDrop has no user pointer */
+static int32_t ad_do_drag_(void *data, void *source, uint32_t allowed, uint32_t *out_effect)
+{
+    AdFx *f = g_ad_;
+    f->data = (IDataObject *)data;
+    f->source = (IDropSource *)source;
+    f->hr = DRAGDROP_S_CANCEL;
+    f->effect = DROPEFFECT_NONE;
+    f->drags++;
+    LNV_CHECK((allowed & ~7u) == 0u);
+    if (f->script != NULL) f->script(f);
+    *out_effect = (uint32_t)f->effect;
+    return (int32_t)f->hr;
+}
+#endif
+
+static bool ad_open_(AdFx *f, LnvAppDragDropFlags flags)
+{
+    static const char *const types[] = { "text/plain" };
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    const char *optional = getenv("LNV_TEST_PLATFORM_OPTIONAL");
+    LnvResult r;
+    memset(f, 0, sizeof(*f));
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&f->tr, NULL));
+    f->sink = lnv_log_sink_init();
+    f->sink.write = ad_log_;
+    f->sink.user = f;
+    f->sink.min_level = LNV_LOG_WARN;
+    cd.allocator = &f->tr.iface;
+    cd.log = &f->sink;
+    LNV_CHECK_OK(lnv_context_create(&cd, &f->ctx));
+#if defined(__APPLE__)
+    gd.flags = LNV_GPU_DEVICE_DEBUG;     /* Metal has no software device (RFC-0006) */
+#else
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    ad.app_name = "Lunivect drag tests";
+    ad.gpu = &gd;
+    ad.callbacks.user = f;
+    ad.callbacks.event = ad_event_;
+    ad.callbacks.frame = ad_frame_;
+    r = lnv_app_create(f->ctx, &ad, &f->app);
+    if (r != LNV_OK) {
+        if (r == LNV_ERR_UNSUPPORTED && optional != NULL && optional[0] == '1') printf("  SKIP: %s\n", lnv_context_last_error(f->ctx));
+        else LNV_CHECK_OK(r);
+        lnv_context_destroy(f->ctx);
+        lnv_tracking_allocator_destroy(&f->tr);
+        return false;
+    }
+    f->plat = lnv_app_platform(f->app);
+    if (!ad_window_(f, 0)) return false;
+    LNV_CHECK_OK(lnv_app_enable_drag_drop(f->app, flags));       /* for the window that is there, and for the next one */
+    if (!ad_window_(f, 1)) return false;
+    f->offer = lnv_data_offer_default();
+    f->offer.types = types;
+    f->offer.type_count = 1u;
+    f->offer.provide = ad_provide_;
+    f->offer.release = ad_release_;
+    f->offer.user = f;
+    f->desc = lnv_ui_drag_desc_default();
+    f->desc.local_type = "app/card";
+    f->desc.local = f;
+    f->desc.offer = &f->offer;
+#if defined(_WIN32)
+    g_ad_ = f;
+    f->plat->win32_do_drag_for_test = ad_do_drag_;
+#endif
+    ad_settle_(f);
+    f->errors = 0u;
+    return true;
+}
+
+static void ad_pointer_(AdFx *f, int window, LnvEventType type, LnvPointerType kind, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.window_id = lnv_window_id(f->w[window]);
+    ev.timestamp_ns = lnv_time_now_ns();
+    ev.u.pointer.pointer_type = kind;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = type == LNV_EVENT_POINTER_UP ? 0u : 1u;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+
+/* The card of the first window is held, and is still inside of it. */
+static void ad_lift_(AdFx *f)
+{
+    ad_pointer_(f, 0, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 20.0f, 10.0f);
+    LNV_CHECK_OK(lnv_app_poll(f->app, NULL));
+    ad_pointer_(f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 30.0f, 20.0f);
+    ad_settle_(f);
+}
+
+static void ad_leave_(AdFx *f)
+{
+    ad_pointer_(f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 400.0f, 20.0f);
+    LNV_CHECK_OK(lnv_app_poll(f->app, NULL));
+}
+
+/* Whatever comes after the drag. */
+static void ad_let_go_(AdFx *f)
+{
+    if (f->w[0] != NULL) ad_pointer_(f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 400.0f, 20.0f);
+    ad_settle_(f);
+}
+
+/* A drag that stays, or that nobody can take further: it goes on inside, silently, and ends there. */
+static void test_ad_stays_inside(void)
+{
+    AdFx f;
+    int way;
+    if (!ad_open_(&f, 0u)) return;
+    for (way = 0; way < 2; ++way) {
+        if (way == 1) f.desc.flags = LNV_UI_DRAG_STAY_INSIDE;
+#if defined(_WIN32)
+        if (way == 0) continue;                                  /* there somebody can: the other tests */
+#endif
+        ad_lift_(&f);
+        ad_leave_(&f);
+        ad_settle_(&f);
+        LNV_CHECK(ad_said_(&f, "start"));
+        ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+        ad_settle_(&f);
+        ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+        ad_settle_(&f);
+        LNV_CHECK(ad_said_(&f, "drop0(app/card move) finish0(move remove)"));
+        LNV_CHECK(f.drags == 0u && f.errors == 0u && f.released == 1u);
+        f.released = 0u;
+    }
+    ad_close_(&f);
+}
+
+#if defined(_WIN32)
+
+/* ==== What Windows does ======================================================================= */
+
+static POINTL ad_screen_(const AdFx *f, int window, float x, float y)
+{
+    LnvPlatformWindow *pw = lnv_window_platform(f->w[window]);
+    const float scale = lnv_platform_window_content_scale(pw);
+    POINT pt;
+    POINTL out;
+    pt.x = (LONG)(x * scale);
+    pt.y = (LONG)(y * scale);
+    LNV_CHECK(ClientToScreen((HWND)pw->surface.window, &pt));
+    out.x = pt.x;
+    out.y = pt.y;
+    return out;
+}
+
+static IDropTarget *ad_target_(const AdFx *f, int window)
+{
+    IDropTarget *t = (IDropTarget *)lnv_win32_drop_target_for_test_(lnv_window_platform(f->w[window]));
+    LNV_CHECK(t != NULL);
+    return t;
+}
+
+/* The mouse rests for `ms` with the button down, and Windows asks again and again. S_OK, or what the source wants. */
+static HRESULT ad_rest_(AdFx *f, int ms)
+{
+    const int64_t until = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS;
+    HRESULT hr;
+    do {
+        hr = IDropSource_QueryContinueDrag(f->source, FALSE, MK_LBUTTON);
+        LNV_CHECK(IDropSource_GiveFeedback(f->source, DROPEFFECT_MOVE) == DRAGDROP_S_USEDEFAULTCURSORS);
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    } while (hr == S_OK && lnv_time_now_ns() < until);
+    return hr;
+}
+
+/* Over the box of a window. What the cursor says. */
+static DWORD ad_enter_(AdFx *f, int window, DWORD keys)
+{
+    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    LNV_CHECK(IDropTarget_DragEnter(ad_target_(f, window), f->data, keys | MK_LBUTTON, ad_screen_(f, window, 90.0f, 20.0f), &effect) == S_OK);
+    return effect;
+}
+
+static DWORD ad_over_(AdFx *f, int window, DWORD keys)
+{
+    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    LNV_CHECK(IDropTarget_DragOver(ad_target_(f, window), keys | MK_LBUTTON, ad_screen_(f, window, 91.0f, 21.0f), &effect) == S_OK);
+    return effect;
+}
+
+static void ad_drop_(AdFx *f, int window, DWORD keys)
+{
+    IDropTarget *t = ad_target_(f, window);
+    const POINTL pt = ad_screen_(f, window, 90.0f, 20.0f);
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    f->effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    LNV_CHECK(IDropTarget_Drop(t, f->data, keys, pt, &f->effect) == S_OK);
+    f->hr = DRAGDROP_S_DROP;
+}
+
+/* ==== The other window, and home ============================================================== */
+
+static void ad_script_other_(AdFx *f)
+{
+    const uint32_t before[2] = { f->frames[0], f->frames[1] };
+    const uint32_t overs = f->overs;
+    LnvAppCounters c0, c1;
+    LNV_CHECK(ad_rest_(f, 40) == S_OK);
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
+    LNV_CHECK(f->overs > overs);
+    lnv_app_counters(f->app, &c0);
+    LNV_CHECK(ad_rest_(f, 200) == S_OK);
+    lnv_app_counters(f->app, &c1);
+    LNV_CHECK(f->frames[0] > before[0]);                         /* the preview has left the first one */
+    LNV_CHECK(f->frames[1] > before[1]);                         /* and the box in the second one is marked */
+    LNV_CHECK(c1.live_resize_frames == c0.live_resize_frames);
+    LNV_CHECK(ad_over_(f, 1, MK_CONTROL) == DROPEFFECT_COPY);
+    LNV_CHECK(ad_over_(f, 1, 0u) == DROPEFFECT_MOVE);
+    ad_drop_(f, 1, 0u);
+    LNV_CHECK(f->effect == DROPEFFECT_MOVE);
+}
+
+static void ad_script_home_(AdFx *f)
+{
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
+    LNV_CHECK(IDropTarget_DragLeave(ad_target_(f, 1)) == S_OK);
+    LNV_CHECK(ad_enter_(f, 0, MK_CONTROL) == DROPEFFECT_COPY);
+    LNV_CHECK(ad_rest_(f, 60) == S_OK);
+    ad_drop_(f, 0, MK_CONTROL);
+    LNV_CHECK(f->effect == DROPEFFECT_COPY);
+}
+
+static void ad_script_nowhere_(AdFx *f)
+{
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
+    LNV_CHECK(IDropTarget_DragLeave(ad_target_(f, 1)) == S_OK);
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, FALSE, 0u) == DRAGDROP_S_DROP);
+    f->hr = DRAGDROP_S_DROP;                                     /* nobody has set an effect */
+}
+
+static void ad_script_escape_(AdFx *f)
+{
+    LNV_CHECK(IDropSource_QueryContinueDrag(f->source, TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+}
+
+static void ad_script_word_(AdFx *f)
+{
+    FORMATETC fmt;
+    STGMEDIUM m;
+    memset(&fmt, 0, sizeof(fmt));
+    memset(&m, 0, sizeof(m));
+    fmt.cfFormat = CF_UNICODETEXT;
+    fmt.dwAspect = (DWORD)DVASPECT_CONTENT;
+    fmt.lindex = -1;
+    fmt.tymed = (DWORD)TYMED_HGLOBAL;
+    LNV_CHECK(IDataObject_GetData(f->data, &fmt, &m) == S_OK);
+    if (m.hGlobal != NULL) {
+        const WCHAR *text = (const WCHAR *)GlobalLock(m.hGlobal);
+        LNV_CHECK(text != NULL && wcscmp(text, L"a card") == 0);
+        GlobalUnlock(m.hGlobal);
+        ReleaseStgMedium(&m);
+    }
+    f->hr = DRAGDROP_S_DROP;
+    f->effect = DROPEFFECT_COPY;
+}
+
+static void test_ad_out(void)
+{
+    static const struct {
+        void (*script)(AdFx *f);
+        const char *said;
+    } ways[] = {
+        { ad_script_other_, "start drop1(app/card move) finish0(move remove)" },
+        { ad_script_home_, "start drop0(app/card copy) finish0(copy)" },
+        { ad_script_nowhere_, "start finish0(none cancelled)" },
+        { ad_script_escape_, "start finish0(none cancelled)" },
+        { ad_script_word_, "start finish0(copy external)" },
+    };
+    AdFx f;
+    uint32_t i;
+    if (!ad_open_(&f, LNV_APP_DRAG_DROP_OLD_EVENTS)) return;
+    for (i = 0u; i < 5u; ++i) {
+        f.script = ways[i].script;
+        ad_lift_(&f);
+        ad_leave_(&f);
+        LNV_CHECK_EQ_U64(f.drags, i + 1u);
+        ad_let_go_(&f);
+        if (!ad_said_(&f, ways[i].said)) printf("  in way %u\n", (unsigned)i);
+        LNV_CHECK_EQ_U64(f.released, i + 1u);
+        LNV_CHECK_EQ_U64(f.provided, i < 4u ? 0u : 1u);          /* our own windows do not need it */
+        LNV_CHECK(f.own_ends == 0u && f.errors == 0u);
+    }
+    /* A control works as before. */
+    f.script = NULL;
+    ad_lift_(&f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+    ad_settle_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop0(app/card move) finish0(move remove)"));
+    LNV_CHECK_EQ_U64(f.drags, 5u);
+    ad_close_(&f);
+}
+
+/* Windows wants a mouse for it: with a finger the drag stays inside, and nothing is written to the log. */
+static void test_ad_finger(void)
+{
+    AdFx f;
+    if (!ad_open_(&f, 0u)) return;
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_DOWN, LNV_POINTER_TOUCH, 20.0f, 10.0f);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    lnv_sleep_ns(700 * LNV_NS_PER_MS);
+    ad_settle_(&f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_TOUCH, 400.0f, 20.0f);
+    ad_settle_(&f);
+    LNV_CHECK(ad_said_(&f, "start"));
+    LNV_CHECK(f.drags == 0u && f.errors == 0u);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_TOUCH, 90.0f, 20.0f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_UP, LNV_POINTER_TOUCH, 90.0f, 20.0f);
+    ad_settle_(&f);
+    LNV_CHECK(ad_said_(&f, "drop0(app/card move) finish0(move remove)"));
+    ad_close_(&f);
+}
+
+/* ==== The windows go =========================================================================== */
+
+static void ad_close_source_(AdFx *f)
+{
+    f->on_over = NULL;
+    f->on_drop = NULL;
+    lnv_window_destroy(f->w[0]);
+    f->w[0] = NULL;
+}
+
+static void ad_close_target_(AdFx *f)
+{
+    f->on_over = NULL;
+    f->on_drop = NULL;
+    lnv_window_destroy(f->w[1]);
+}
+
+static void ad_script_until_told_(AdFx *f)
+{
+    (void)ad_enter_(f, 1, 0u);
+    f->hr = ad_rest_(f, 100);                                    /* at once: the user must not have to let go first */
+    LNV_CHECK(f->hr == DRAGDROP_S_CANCEL);
+}
+
+static void ad_script_drop_(AdFx *f)
+{
+    (void)ad_enter_(f, 1, 0u);
+    ad_drop_(f, 1, 0u);
+}
+
+static void ad_script_over_and_away_(AdFx *f)
+{
+    LNV_CHECK(ad_enter_(f, 1, 0u) != DROPEFFECT_COPY);
+    LNV_CHECK(ad_rest_(f, 40) == S_OK);
+    f->hr = DRAGDROP_S_DROP;
+}
+
+static void test_ad_windows_go(void)
+{
+    AdFx f;
+    /* The source goes while the drag is over the other window: that cancels it. */
+    if (!ad_open_(&f, 0u)) return;
+    f.on_over = ad_close_source_;
+    f.script = ad_script_until_told_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(none cancelled)"));
+    LNV_CHECK(f.released == 1u && f.errors == 0u && f.own_ends == 0u);
+    ad_close_(&f);
+
+    /* It goes in onDrop: the target has the content, so nothing is cancelled. */
+    if (!ad_open_(&f, 0u)) return;
+    f.on_drop = ad_close_source_;
+    f.script = ad_script_drop_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop1(app/card move) finish0(move remove)"));
+    LNV_CHECK(f.released == 1u && f.errors == 0u && f.own_ends == 0u);
+    ad_close_(&f);
+
+    /* The target goes. */
+    if (!ad_open_(&f, 0u)) return;
+    f.on_over = ad_close_target_;
+    f.script = ad_script_over_and_away_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    f.w[1] = NULL;
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(none cancelled)"));
+    LNV_CHECK(f.released == 1u && f.errors == 0u);
+    ad_close_(&f);
+
+    if (!ad_open_(&f, 0u)) return;
+    f.on_drop = ad_close_target_;
+    f.script = ad_script_drop_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    f.w[1] = NULL;
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop1(app/card move) finish0(move remove)"));
+    LNV_CHECK(f.released == 1u && f.errors == 0u);
+    ad_close_(&f);
+}
+
+/* The control that the drag comes from is destroyed while the drag is over the other window. */
+static void ad_destroy_card_(AdFx *f)
+{
+    f->on_over = NULL;
+    lnv_node_destroy(f->ui[0], f->card[0]);
+}
+
+static void test_ad_source_node_goes(void)
+{
+    AdFx f;
+    if (!ad_open_(&f, 0u)) return;
+    f.on_over = ad_destroy_card_;
+    f.script = ad_script_until_told_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start finish0(none cancelled)"));
+    LNV_CHECK(f.released == 1u && f.errors == 0u && f.own_ends == 0u);
+    ad_close_(&f);
+}
+
+/* ==== The picture ============================================================================== */
+
+static uint32_t g_ad_pictures_;
+static void ad_script_picture_(AdFx *f)
+{
+    const LnvDragPayload_ *p = f->plat->active_drag_payload;
+    const float scale = lnv_platform_window_content_scale(lnv_window_platform(f->w[0]));
+    const uint32_t want_w = (uint32_t)ceilf(60.0f * scale), want_h = (uint32_t)ceilf(40.0f * scale);
+    if (p == NULL || p->preview_rgba8 == NULL) return;
+    g_ad_pictures_++;
+    LNV_CHECK_EQ_U64(p->preview_w, want_w);
+    LNV_CHECK_EQ_U64(p->preview_h, want_h);
+    LNV_CHECK(p->preview_hotspot_x_dip == 20 && p->preview_hotspot_y_dip == 10);  /* where the card was pressed */
+    if (p->preview_w == want_w && p->preview_h == want_h) {
+        const uint8_t *px = p->preview_rgba8 + ((size_t)(want_h / 2u) * want_w + want_w / 2u) * 4u;
+        LNV_CHECK(px[0] >= 253u && px[1] <= 2u && px[2] <= 2u && px[3] >= 253u);
+    }
+}
+
+static void test_ad_picture(void)
+{
+    AdFx f;
+    if (!ad_open_(&f, 0u)) return;
+    f.script = ad_script_picture_;
+    g_ad_pictures_ = 0u;
+    ad_lift_(&f);
+    LNV_CHECK_OK(lnv_gpu_wait_idle(lnv_app_device(f.app)));
+    ad_leave_(&f);
+    LNV_CHECK(f.drags == 1u && g_ad_pictures_ == 1u);
+    ad_let_go_(&f);
+
+    /* Out of the window at once: nobody waits for the picture. */
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 20.0f, 10.0f);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    ad_leave_(&f);
+    LNV_CHECK(f.drags == 2u && g_ad_pictures_ == 1u);
+    ad_let_go_(&f);
+
+    /* The device is lost when the picture has been drawn: it is drawn again. */
+    ad_lift_(&f);
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(lnv_app_device(f.app)));
+    ad_settle_(&f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 31.0f, 21.0f);
+    ad_settle_(&f);
+    LNV_CHECK_OK(lnv_gpu_wait_idle(lnv_app_device(f.app)));
+    ad_leave_(&f);
+    LNV_CHECK(f.drags == 3u && g_ad_pictures_ == 2u);
+    ad_let_go_(&f);
+
+    /* None is wanted. */
+    f.desc.flags = LNV_UI_DRAG_NO_PREVIEW;
+    ad_lift_(&f);
+    LNV_CHECK_OK(lnv_gpu_wait_idle(lnv_app_device(f.app)));
+    ad_leave_(&f);
+    LNV_CHECK(f.drags == 4u && g_ad_pictures_ == 2u);
+    ad_let_go_(&f);
+    ad_close_(&f);
+}
+
+/* ==== The device is lost while Windows holds the thread ======================================== */
+
+static void ad_script_loss_(AdFx *f)
+{
+    uint32_t before;
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(lnv_app_device(f->app)));
+    LNV_CHECK(ad_rest_(f, 400) == S_OK);
+    LNV_CHECK(!lnv_gpu_device_is_lost(lnv_app_device(f->app)));
+    LNV_CHECK(IDropTarget_DragLeave(ad_target_(f, 1)) == S_OK);
+    LNV_CHECK(ad_rest_(f, 100) == S_OK);
+    before = f->frames[1];
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_MOVE);
+    LNV_CHECK(ad_rest_(f, 200) == S_OK);
+    LNV_CHECK(f->frames[1] > before);
+    ad_drop_(f, 1, 0u);
+}
+
+static void test_ad_device_loss(void)
+{
+    AdFx f;
+    if (!ad_open_(&f, 0u)) return;
+    f.script = ad_script_loss_;
+    ad_lift_(&f);
+    ad_leave_(&f);
+    ad_let_go_(&f);
+    LNV_CHECK(ad_said_(&f, "start drop1(app/card move) finish0(move remove)"));
+    LNV_CHECK_EQ_U64(f.released, 1u);
+    ad_close_(&f);
+}
+
+/* ==== Another window lies above ================================================================ */
+
+/* As WindowFromPoint, which finds nothing on a desktop that is not shown. */
+static void *ad_window_at_(int32_t x, int32_t y)
+{
+    int i;
+    for (i = 1; i >= 0; --i) {
+        const HWND hwnd = (HWND)lnv_window_platform(g_ad_->w[i])->surface.window;
+        RECT r;
+        POINT pt;
+        pt.x = x;
+        pt.y = y;
+        if (GetWindowRect(hwnd, &r) && PtInRect(&r, pt)) return hwnd;
+    }
+    return NULL;
+}
+
+static void test_ad_covered(void)
+{
+    AdFx f;
+    int32_t x = 0, y = 0;
+    if (!ad_open_(&f, 0u)) return;
+    f.plat->win32_window_at_for_test = ad_window_at_;
+    LNV_CHECK_OK(lnv_platform_window_set_position(lnv_window_platform(f.w[0]), 300, 300));
+    LNV_CHECK_OK(lnv_platform_window_get_position(lnv_window_platform(f.w[0]), &x, &y));
+    LNV_CHECK(SetWindowPos((HWND)lnv_window_platform(f.w[1])->surface.window, HWND_TOP, x, y + 100, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE));
+    ad_settle_(&f);
+    ad_lift_(&f);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 90.0f, 20.0f);
+    ad_settle_(&f);
+    LNV_CHECK_EQ_U64(f.drags, 0u);
+    ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 90.0f, 145.0f);
+    LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    LNV_CHECK_EQ_U64(f.drags, 1u);
+    ad_let_go_(&f);
+    ad_close_(&f);
+}
+
+/* ==== A drag of the application itself ========================================================= */
+
+static void ad_script_not_ours_(AdFx *f)
+{
+    LNV_CHECK(ad_enter_(f, 1, 0u) == DROPEFFECT_NONE);           /* it has a session, but not one that a UI could read */
+    ad_drop_(f, 1, 0u);
+    LNV_CHECK(f->effect == DROPEFFECT_NONE);
+}
+
+static void test_ad_own_drag(void)
+{
+    AdFx f;
+    LnvDragDesc d = lnv_drag_desc_default();
+    uint64_t id = 0u;
+    if (!ad_open_(&f, LNV_APP_DRAG_DROP_OLD_EVENTS)) return;
+    d.text_utf8 = "x";
+    d.allowed_actions = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+    d.session = &f;
+    f.script = ad_script_not_ours_;
+    lnv_window_platform(f.w[0])->last_pointer_type = LNV_POINTER_MOUSE;
+    LNV_CHECK_OK(lnv_platform_start_drag(f.plat, lnv_window_platform(f.w[0]), &d, &id));
+    ad_settle_(&f);
+    LNV_CHECK(ad_said_(&f, ""));
+    LNV_CHECK(id != 0u && f.own_ends == 1u && f.overs == 0u);    /* and it hears of the end itself */
+    ad_close_(&f);
+}
+
+/* ==== Without memory =========================================================================== */
+
+static uint32_t ad_count_(const AdFx *f, const char *what)
+{
+    const char *at;
+    uint32_t n = 0u;
+    for (at = strstr(f->log, what); at != NULL; at = strstr(at + 1, what)) ++n;
+    return n;
+}
+
+static void test_ad_without_memory(void)
+{
+    AdFx f;
+    int where;
+    if (!ad_open_(&f, 0u)) return;
+    f.script = ad_script_drop_;
+    for (where = 0; where < 2; ++where) {                        /* from the start of the drag on, with its picture, or from where it leaves */
+        uint32_t went = 0u, stayed = 0u;
+        bool through = false;
+        int64_t n;
+        for (n = 0; n < 400 && !through; ++n) {
+            const uint32_t drags = f.drags, released = f.released;
+            LnvAllocStats before, after;
+            uint32_t starts, ends;
+            int i;
+            if (where == 0) {
+                ad_pointer_(&f, 0, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 20.0f, 10.0f);
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 30.0f, 20.0f);
+            } else {
+                ad_lift_(&f);
+                ad_pointer_(&f, 0, LNV_EVENT_POINTER_MOVE, LNV_POINTER_MOUSE, 400.0f, 20.0f);
+            }
+            lnv_tracking_allocator_stats(&f.tr, &before);
+            lnv_tracking_allocator_fail_after(&f.tr, n);
+            LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+            lnv_tracking_allocator_stats(&f.tr, &after);
+            through = after.failed_count == before.failed_count;
+            lnv_tracking_allocator_fail_after(&f.tr, -1);
+            if (where == 0) ad_leave_(&f);
+            if (f.drags > drags) went++;
+            else stayed++;
+            ad_let_go_(&f);
+            for (i = 0; i < 100 && ad_count_(&f, "finish0") < ad_count_(&f, "start"); ++i) {   /* after an error the App lets the UI rest */
+                LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+                lnv_sleep_ns(10 * LNV_NS_PER_MS);
+            }
+            starts = ad_count_(&f, "start");
+            ends = ad_count_(&f, "finish0");
+            if (ends != starts || starts > 1u || f.released != released + starts) {
+                printf("  %d, %lld: '%s', released %u times\n", where, (long long)n, f.log, (unsigned)(f.released - released));
+                LNV_CHECK(false);
+                break;
+            }
+            f.log[0] = '\0';
+        }
+        printf("  %lld places, %u drags went out, %u did not\n", (long long)n, (unsigned)went, (unsigned)stayed);
+        LNV_CHECK(through && went > 1u && stayed > 1u);
+    }
+    ad_close_(&f);
+}
+#endif
+
+LNV_TEST_SUITE(app_drag) = {
+    {"conformance.app.drag.stays_inside", test_ad_stays_inside},
+#if defined(_WIN32)
+    {"conformance.app.drag.out", test_ad_out},
+    {"conformance.app.drag.finger", test_ad_finger},
+    {"conformance.app.drag.windows_go", test_ad_windows_go},
+    {"conformance.app.drag.source_node_goes", test_ad_source_node_goes},
+    {"conformance.app.drag.picture", test_ad_picture},
+    {"conformance.app.drag.device_loss", test_ad_device_loss},
+    {"conformance.app.drag.covered", test_ad_covered},
+    {"conformance.app.drag.own_drag", test_ad_own_drag},
+    {"conformance.app.drag.without_memory", test_ad_without_memory},
+#endif
+};
+LNV_TEST_SUITE_COUNT(app_drag);

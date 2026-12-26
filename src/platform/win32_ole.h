@@ -13,6 +13,7 @@ LNV_EXTERN_C_BEGIN
 
 extern const IID lnv_w32_iid_unknown_;      /* written out: no __uuidof, no uuid.lib */
 bool lnv_w32_iid_is_(REFIID a, const IID *b);
+extern const CLSID lnv_w32_clsid_drag_drop_helper_;   /* draws the picture of a drag: IDragSourceHelper, IDropTargetHelper */
 
 /* The objects of lnv_platform_start_drag say that they have this format if there is a session. Nobody else has to know. */
 UINT lnv_w32_own_drag_(void);

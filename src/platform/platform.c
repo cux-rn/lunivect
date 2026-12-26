@@ -1090,6 +1090,16 @@ void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w)
     p->in_live = false;
 }
 
+void lnv_platform_drag_frame_(LnvPlatform *p)
+{
+    const LnvDragPayload_ *payload = p->active_drag_payload;
+    const int64_t now = lnv_time_now_ns();
+    if (!p->in_drag_modal || payload == NULL || (payload->offer == NULL && payload->session == NULL)) return;
+    if (lnv_platform_in_callback_(p) || p->in_provide || now < p->drag_frame_ns) return;
+    p->drag_frame_ns = now + LNV_PLATFORM_DRAG_FRAME_NS_;
+    lnv_platform_live_resize_(p, lnv_platform_find_window_(p, p->active_drag_source_wid));
+}
+
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p)
 {
     return p != NULL ? p->focused_window_id : 0u;

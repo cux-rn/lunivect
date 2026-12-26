@@ -219,7 +219,9 @@ LnvUiPointerTrack_ *lnv_uidrag_pressed_(LnvUi *ui, LnvNode source);
 void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d);
 
 /* For App (app.c), after lnv_ui_enable_drag_drop with a host. */
+LNV_EXTERN_C_BEGIN
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at));
+LNV_EXTERN_C_END
 
 /* ui_drop.c */
 /* The pointer is over the UI, as far as controls are concerned. */

@@ -18,6 +18,7 @@
 #endif
 #include <windows.h>
 #include <ole2.h>
+#include <shlobj.h>
 
 #include "drop_in.h"
 #include "win32_formats.h"
@@ -33,6 +34,24 @@
 static const IID LNV_IID_IDropTarget_ = {
     0x00000122u, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}
 };
+
+static const IID LNV_IID_IDropTargetHelper_ = {
+    0x4657278Bu, 0x411Bu, 0x11D2u, {0x83u, 0x9Au, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x18u, 0xD0u}
+};
+
+#if defined(__cplusplus)
+#  define LNV_W32I_GUID_(g) (g)
+#  define LNV_W32I_PIC_ENTER_(h, w, o, pt, e) ((void)(h)->DragEnter((w), (o), (pt), (e)))
+#  define LNV_W32I_PIC_OVER_(h, pt, e) ((void)(h)->DragOver((pt), (e)))
+#  define LNV_W32I_PIC_LEAVE_(h) ((void)(h)->DragLeave())
+#  define LNV_W32I_PIC_DROP_(h, o, pt, e) ((void)(h)->Drop((o), (pt), (e)))
+#else
+#  define LNV_W32I_GUID_(g) (&(g))
+#  define LNV_W32I_PIC_ENTER_(h, w, o, pt, e) ((void)(h)->lpVtbl->DragEnter((h), (w), (o), (pt), (e)))
+#  define LNV_W32I_PIC_OVER_(h, pt, e) ((void)(h)->lpVtbl->DragOver((h), (pt), (e)))
+#  define LNV_W32I_PIC_LEAVE_(h) ((void)(h)->lpVtbl->DragLeave(h))
+#  define LNV_W32I_PIC_DROP_(h, o, pt, e) ((void)(h)->lpVtbl->Drop((h), (o), (pt), (e)))
+#endif
 
 #if defined(__cplusplus)
 #  define LNV_W32I_ADDREF_(o) ((void)(o)->AddRef())
@@ -89,6 +108,8 @@ struct LnvDropIn_ {
     LnvDropFn fn;
     void *user;
     const LnvW32DropTarget_ *over;      /* the drag is over this one; NULL: there is none */
+    IDropTargetHelper *picture;         /* Windows shows the picture of a drag over our windows only if it is told where that is; NULL: it will not */
+    DWORD effect;                       /* what the last answer was */
     bool busy;                          /* one of the functions below runs */
     LnvDragAction allowed;
     void *session;                      /* of lnv_platform_start_drag: it is a drag of our own */
@@ -320,6 +341,14 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
 
 /* ==== IDropTarget ================================================================================================== */
 
+static POINT lnv_w32i_point_(POINTL pt)
+{
+    POINT at;
+    at.x = pt.x;
+    at.y = pt.y;
+    return at;
+}
+
 static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD keys, POINTL pt, DWORD *effect)
 {
     LnvPlatform *p;
@@ -330,7 +359,10 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
-    if (p->drop_in->over != NULL) lnv_w32i_leave_(p, p->drop_in->over);   /* the last one has not said good-bye */
+    if (p->drop_in->over != NULL) {                        /* the last one has not said good-bye */
+        if (p->drop_in->picture != NULL) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
+        lnv_w32i_leave_(p, p->drop_in->over);
+    }
     p->drop_in->over = t;
     p->drop_in->allowed = lnv_w32_actions_of_(offered);
     p->drop_in->session = lnv_w32i_session_(p, data);
@@ -340,8 +372,12 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
         if (strcmp(p->drop_in->names[i], "text/uri-list") == 0) p->drop_in->files = true;
     }
     action = lnv_w32i_over_(p, t, keys, pt).action;
+    *effect = p->drop_in->effect = lnv_w32_effects_of_(action);
+    if (p->drop_in->picture != NULL && p->drop_in->over == t) {
+        POINT at = lnv_w32i_point_(pt);
+        LNV_W32I_PIC_ENTER_(p->drop_in->picture, t->hwnd, data, &at, *effect);
+    }
     lnv_w32i_end_(p, t);
-    *effect = lnv_w32_effects_of_(action);
     return S_OK;
 }
 
@@ -352,8 +388,13 @@ static HRESULT lnv_w32i_do_over_(LnvW32DropTarget_ *t, DWORD keys, POINTL pt, DW
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
-    *effect = lnv_w32_effects_of_(lnv_w32i_over_(p, t, keys, pt).action);
+    *effect = p->drop_in->effect = lnv_w32_effects_of_(lnv_w32i_over_(p, t, keys, pt).action);
+    if (p->drop_in->picture != NULL && p->drop_in->over == t) {
+        POINT at = lnv_w32i_point_(pt);
+        LNV_W32I_PIC_OVER_(p->drop_in->picture, &at, *effect);
+    }
     lnv_w32i_end_(p, t);
+    lnv_platform_drag_frame_(p);
     return S_OK;
 }
 
@@ -361,6 +402,7 @@ static HRESULT lnv_w32i_do_leave_(LnvW32DropTarget_ *t)
 {
     LnvPlatform *p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
+    if (p->drop_in->picture != NULL && p->drop_in->over == t) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
     lnv_w32i_leave_(p, t);
     lnv_w32i_end_(p, t);
     return S_OK;
@@ -375,6 +417,10 @@ static HRESULT lnv_w32i_do_drop_(LnvW32DropTarget_ *t, IDataObject *data, DWORD 
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
     if (p == NULL) return S_OK;
+    if (p->drop_in->picture != NULL && p->drop_in->over == t) {   /* first: what the application does now can take long */
+        POINT at = lnv_w32i_point_(pt);
+        LNV_W32I_PIC_DROP_(p->drop_in->picture, data, &at, p->drop_in->effect);
+    }
     action = lnv_w32i_drop_(p, t, data, keys, pt);
     /* The application only has the names of the files. "Moved" would make the other program delete them, before they are copied or although
      * the application has moved them itself: say that it has nothing to do (an optimized move, see lnv_w32d_outcome_). */
@@ -498,7 +544,10 @@ static void lnv_w32i_window_off_(LnvPlatform *p, LnvPlatformWindow *w)
     if (t == NULL) return;
     (void)RevokeDragDrop(t->hwnd);
     w->drop_target = NULL;
-    if (p->drop_in->over == t) p->drop_in->over = NULL;
+    if (p->drop_in->over == t) {
+        if (p->drop_in->picture != NULL) LNV_W32I_PIC_LEAVE_(p->drop_in->picture);
+        p->drop_in->over = NULL;
+    }
     t->w = NULL;
     lnv_w32i_target_release_(t);
 }
@@ -511,6 +560,7 @@ static LnvResult lnv_w32i_drop_window_(LnvPlatform *p, LnvPlatformWindow *w, boo
         return LNV_OK;
     }
     for (w = p->windows; w != NULL; w = w->next) lnv_w32i_window_off_(p, w);
+    if (p->drop_in->picture != NULL) LNV_W32I_RELEASE_(p->drop_in->picture);
     lnv_free(p->allocator, p->drop_in, sizeof(struct LnvDropIn_), LNV_ALIGNOF(struct LnvDropIn_));
     p->drop_in = NULL;
     p->drop_window = NULL;
@@ -535,10 +585,20 @@ LnvResult lnv_win32_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, 
             (void)lnv_w32i_drop_window_(p, NULL, false);
             return r;
         }
+        if (FAILED(CoCreateInstance(LNV_W32I_GUID_(lnv_w32_clsid_drag_drop_helper_), NULL, CLSCTX_INPROC_SERVER,
+                                    LNV_W32I_GUID_(LNV_IID_IDropTargetHelper_), (void **)&p->drop_in->picture))) {
+            p->drop_in->picture = NULL;                    /* everything else works */
+        }
     }
     p->drop_in->fn = fn;
     p->drop_in->user = user;
     return LNV_OK;
+}
+
+void lnv_win32_drop_picture_for_test_(LnvPlatform *p, void *helper)
+{
+    if (p->drop_in->picture != NULL) LNV_W32I_RELEASE_(p->drop_in->picture);
+    p->drop_in->picture = (IDropTargetHelper *)helper;
 }
 
 void *lnv_win32_drop_target_for_test_(const LnvPlatformWindow *w)

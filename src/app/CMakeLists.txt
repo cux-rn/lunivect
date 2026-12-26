@@ -4,7 +4,7 @@
 # Phase 1 App drives GPU directly; from Phase 2 it reaches the GPU through UI (tools/checks/modules.json:
 # app -> platform, ui -> render2d -> gpu).
 
-set(LNV_APP_SOURCES app.c app_menu_bridge.c)
+set(LNV_APP_SOURCES app.c app_menu_bridge.c drag_image.c)
 if(WIN32)
     list(APPEND LNV_APP_SOURCES a11y_win32.cpp)
 else()

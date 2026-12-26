@@ -334,6 +334,8 @@ struct LnvPlatform {
     /* outgoing OS drag-and-drop state (RFC-0026 §4.2) */
     uint64_t next_drag_id;
     bool in_drag_modal;                /* inside sync DoDragDrop modal loop */
+    void *(*win32_window_at_for_test)(int32_t x, int32_t y);   /* instead of WindowFromPoint; a HWND */
+    int64_t drag_frame_ns;             /* not before that lnv_platform_drag_frame_ calls live_fn again */
     uint64_t active_drag_id;
     uint32_t active_drag_source_wid;
     bool active_drag_complete_emitted;
@@ -535,6 +537,11 @@ void lnv_platform_signal_wake_(LnvPlatform *p);
 bool lnv_platform_scale_ok_(float scale);
 int32_t lnv_platform_scaled_px_(int32_t dip, float scale);
 
+#define LNV_PLATFORM_DRAG_FRAME_NS_ (4 * LNV_NS_PER_MS)
+
+/* The thread belongs to a drag of the system that is new enough to know of LnvDragDesc.offer or .session: the program may draw. Everything
+ * that Windows calls while it runs may call this, as often as it likes. */
+void lnv_platform_drag_frame_(LnvPlatform *p);
 void lnv_platform_live_resize_(LnvPlatform *p, LnvPlatformWindow *w);
 
 /* Pure-C Android GameTextInput codec & mirror diff helpers (backend_android.c; testable on all hosts). */
@@ -586,6 +593,10 @@ void lnv_win32_clip_set_fail_at_for_test_(LnvPlatform *p, uint32_t one_based_ind
 LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t drag_id,
                                 LnvDragPayload_ *payload, bool *out_is_sync);
 LnvResult lnv_win32_cancel_drag_(LnvPlatform *p, uint64_t drag_id);
+LNV_EXTERN_C_BEGIN
+/* `at` (DIP) of the client area of `w` belongs to a window that lies above `w`. For App. */
+bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at);
+LNV_EXTERN_C_END
 void lnv_win32_cleanup_drag_(LnvPlatform *p, uint64_t drag_id);
 /* Internal test hooks for verifying IDataObject extraction, preview helper, button release & post-unbind safety. */
 void *lnv_win32_drag_create_shell_for_test_(LnvDragPayload_ *payload);

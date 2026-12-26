@@ -180,6 +180,8 @@ static HRESULT STDMETHODCALLTYPE iso_do_get_(IDataObject *self, FORMATETC *f, ST
     IsoData *d = (IsoData *)self;
     uint32_t i;
     memset(m, 0, sizeof(*m));
+    for (i = 0u; i < d->count && d->items[i].format != f->cfFormat; ++i) {}
+    if (i == d->count) return DV_E_FORMATETC;                   /* Windows looks for a picture of the drag */
     d->gets++;
     if (d->closes != NULL) lnv_platform_window_destroy(d->closes);
     d->closes = NULL;
@@ -485,6 +487,136 @@ static int iso_drops_basic_(IsoDrops *o)
     ISO_CHECK(IDropTarget_DragEnter(o->t[0], &d.iface, 0u, pt, NULL) == E_INVALIDARG);
     ISO_CHECK(IDropTarget_DragOver(o->t[0], 0u, pt, NULL) == E_INVALIDARG);
     ISO_CHECK(IDropTarget_Drop(o->t[0], NULL, 0u, pt, &effect) == E_INVALIDARG && IDropTarget_Drop(o->t[0], &d.iface, 0u, pt, NULL) == E_INVALIDARG);
+    return 0;
+}
+
+/* ==== The picture of the drag ======================================================================================= */
+
+typedef struct IsoPicture {
+    IDropTargetHelper iface;
+    int32_t refs;
+    char log[128];                       /* E(nter), O(ver), L(eave), D(rop); the effect */
+    HWND hwnd;
+    POINT at;
+    const IDataObject *data;
+} IsoPicture;
+
+static void iso_pic_note_(IDropTargetHelper *self, const char *what, DWORD effect, const POINT *at)
+{
+    IsoPicture *d = (IsoPicture *)self;
+    const size_t n = strlen(d->log);
+    (void)snprintf(d->log + n, sizeof(d->log) - n, effect == ISO_SILENT ? "%s " : "%s%u ", what, (unsigned)effect);
+    if (at != NULL) d->at = *at;
+}
+static HRESULT STDMETHODCALLTYPE iso_pic_qi_(IDropTargetHelper *self, REFIID riid, void **out)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(riid);
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE iso_pic_addref_(IDropTargetHelper *self) { return (ULONG)++((IsoPicture *)self)->refs; }
+static ULONG STDMETHODCALLTYPE iso_pic_release_(IDropTargetHelper *self) { return (ULONG)--((IsoPicture *)self)->refs; }
+static HRESULT STDMETHODCALLTYPE iso_pic_enter_(IDropTargetHelper *self, HWND hwnd, IDataObject *data, POINT *at, DWORD effect)
+{
+    iso_pic_note_(self, "E", effect, at);
+    ((IsoPicture *)self)->hwnd = hwnd;
+    ((IsoPicture *)self)->data = data;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE iso_pic_leave_(IDropTargetHelper *self)
+{
+    iso_pic_note_(self, "L", ISO_SILENT, NULL);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE iso_pic_over_(IDropTargetHelper *self, POINT *at, DWORD effect)
+{
+    iso_pic_note_(self, "O", effect, at);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE iso_pic_drop_(IDropTargetHelper *self, IDataObject *data, POINT *at, DWORD effect)
+{
+    iso_pic_note_(self, "D", effect, at);
+    ((IsoPicture *)self)->data = data;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE iso_pic_show_(IDropTargetHelper *self, BOOL show)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(show);
+    return S_OK;
+}
+static IDropTargetHelperVtbl g_iso_pic_vtbl_ = {
+    iso_pic_qi_, iso_pic_addref_, iso_pic_release_, iso_pic_enter_, iso_pic_leave_, iso_pic_over_, iso_pic_drop_, iso_pic_show_
+};
+
+static bool iso_pic_said_(IsoPicture *pic, const char *want)
+{
+    const bool same = strcmp(pic->log, want) == 0;
+    if (!same) fprintf(stderr, "picture '%s'\nnot '%s'\n", pic->log, want);
+    pic->log[0] = '\0';
+    return same;
+}
+
+static IsoPicture g_iso_pic_;
+static void iso_pic_gone_before_(IsoDrops *o, const LnvDropInput *in)
+{
+    LNV_UNUSED(o);
+    if (in->phase == LNV_DROP_PHASE_DROP && strstr(g_iso_pic_.log, "D") == NULL) strcat(g_iso_pic_.log, "late ");
+}
+static void iso_pic_close_(IsoDrops *o, const LnvDropInput *in)
+{
+    if (in->phase == LNV_DROP_PHASE_OVER) lnv_platform_window_destroy(o->w[1]);
+}
+
+/* Windows only shows it over a window that says what goes on (KI-2160). */
+static int iso_drops_picture_(IsoDrops *o)
+{
+    static const WCHAR text[] = L"a";
+    const IsoItem items[1] = { { CF_UNICODETEXT, text, sizeof(text), 0u } };
+    IsoData d = iso_data_(items, 1u);
+    IsoPicture *pic = &g_iso_pic_;
+    LnvEvent ev;
+    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    POINTL pt = iso_at_(o, 30, 40), to = iso_at_(o, 31, 42);
+    memset(pic, 0, sizeof(*pic));
+    pic->iface.lpVtbl = &g_iso_pic_vtbl_;
+    pic->refs = 2;
+    lnv_win32_drop_picture_for_test_(o->p, &pic->iface);
+    o->w[1] = iso_window_(o->p);
+    ISO_CHECK(o->w[1] != NULL && o->w[1] != o->w[0]);
+    o->t[1] = (IDropTarget *)lnv_win32_drop_target_for_test_(o->w[1]);
+    o->want = NULL;
+    o->answer = o->done = LNV_DRAG_ACTION_MOVE;
+    ISO_CHECK(IDropTarget_DragEnter(o->t[0], &d.iface, MK_LBUTTON, pt, &effect) == S_OK && effect == DROPEFFECT_MOVE);
+    ISO_CHECK(pic->hwnd == iso_hwnd_(o->w[0]) && pic->data == &d.iface && pic->at.x == pt.x && pic->at.y == pt.y && iso_pic_said_(pic, "E2 "));
+    o->answer = LNV_DRAG_ACTION_NONE;                           /* it is shown there, too */
+    ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, to, &effect) == S_OK && pic->at.x == to.x && pic->at.y == to.y);
+    ISO_CHECK(IDropTarget_DragLeave(o->t[0]) == S_OK && IDropTarget_DragLeave(o->t[0]) == S_OK && iso_pic_said_(pic, "O0 L "));
+    ISO_CHECK(IDropTarget_DragOver(o->t[0], MK_LBUTTON, to, &effect) == S_OK && iso_pic_said_(pic, ""));
+
+    o->answer = LNV_DRAG_ACTION_MOVE;
+    o->during = iso_pic_gone_before_;                           /* what the application does then can take long */
+    pic->data = NULL;
+    ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_MOVE) == DROPEFFECT_MOVE && pic->data == &d.iface && iso_pic_said_(pic, "E2 D2 "));
+    o->during = NULL;
+
+    effect = DROPEFFECT_MOVE;                                   /* no good-bye, and then the window goes */
+    ISO_CHECK(IDropTarget_DragEnter(o->t[0], &d.iface, MK_LBUTTON, pt, &effect) == S_OK);
+    ISO_CHECK(IDropTarget_DragEnter(o->t[1], &d.iface, MK_LBUTTON, pt, &effect) == S_OK);
+    ISO_CHECK(pic->hwnd == iso_hwnd_(o->w[1]) && iso_pic_said_(pic, "E2 L E2 "));
+    o->during = iso_pic_close_;
+    ISO_CHECK(IDropTarget_DragOver(o->t[1], MK_LBUTTON, pt, &effect) == S_OK);
+    o->during = NULL;
+    while (lnv_platform_poll_event(o->p, &ev)) {}
+    ISO_CHECK(iso_pic_said_(pic, "O2 L "));
+    o->w[1] = NULL;
+    o->t[1] = NULL;
+
+    ISO_CHECK(d.refs == 1 && pic->refs == 2);
+    lnv_win32_drop_picture_for_test_(o->p, NULL);
+    ISO_CHECK(pic->refs == 1 && iso_drag_(o, &d, DROPEFFECT_MOVE) == DROPEFFECT_MOVE);
+    lnv_win32_drop_picture_for_test_(o->p, &pic->iface);         /* the platform gives it back */
     return 0;
 }
 
@@ -957,12 +1089,13 @@ static int iso_drops_suite_(void)
     if (rc == 0) rc = iso_drops_formats_(&o);
     if (rc == 0) rc = iso_drops_lies_(&o);
     if (rc == 0) rc = iso_drops_in_the_middle_(&o);
+    if (rc == 0) rc = iso_drops_picture_(&o);
     ISO_CHECK(rc == 0);
-    lnv_platform_window_destroy(o.w[1]);
+    lnv_platform_window_destroy(o.w[0]);
     lnv_platform_destroy(o.p);                                  /* with the handler still on */
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &left);
-    ISO_CHECK(left.live_bytes == 0u);
+    ISO_CHECK(left.live_bytes == 0u && g_iso_pic_.refs == 0);
     lnv_tracking_allocator_destroy(&tr);
     return 0;
 }

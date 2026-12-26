@@ -52,9 +52,6 @@ static const IID LNV_IID_IEnumFORMATETC_ = {
 static const IID LNV_IID_IDropSource_ = {
     0x00000121u, 0x0000u, 0x0000u, {0xC0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}
 };
-static const CLSID LNV_CLSID_DragDropHelper_ = {
-    0x4657278Au, 0x411Bu, 0x11D2u, {0x83u, 0x9Au, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x18u, 0xD0u}
-};
 static const IID LNV_IID_IDragSourceHelper_ = {
     0xDE5BF786u, 0x477Au, 0x11D2u, {0x83u, 0x9Du, 0x00u, 0xC0u, 0x4Fu, 0xD9u, 0x18u, 0xD0u}
 };
@@ -669,6 +666,11 @@ static HRESULT lnv_w32d_ds_qi_impl_(LnvW32DragShell_ *s, REFIID riid, void **ppv
     return E_NOINTERFACE;
 }
 
+static void lnv_w32d_frame_(LnvW32DragShell_ *s)
+{
+    if (s->platform != NULL && s->payload != NULL && GetCurrentThreadId() == s->thread) lnv_platform_drag_frame_(s->platform);
+}
+
 static HRESULT lnv_w32d_ds_query_continue_impl_(LnvW32DragShell_ *s, BOOL fEsc, DWORD grfKeyState)
 {
     if (InterlockedCompareExchange(&s->cancel_requested, 0, 0) != 0 || fEsc) {
@@ -677,7 +679,14 @@ static HRESULT lnv_w32d_ds_query_continue_impl_(LnvW32DragShell_ *s, BOOL fEsc, 
     if ((grfKeyState & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) == 0u) {
         return DRAGDROP_S_DROP;
     }
-    return S_OK;
+    lnv_w32d_frame_(s);
+    return InterlockedCompareExchange(&s->cancel_requested, 0, 0) != 0 ? DRAGDROP_S_CANCEL : S_OK;   /* the program has ended it now */
+}
+
+static HRESULT lnv_w32d_ds_give_feedback_impl_(LnvW32DragShell_ *s)
+{
+    lnv_w32d_frame_(s);
+    return DRAGDROP_S_USEDEFAULTCURSORS;
 }
 
 #if defined(__cplusplus)
@@ -747,7 +756,7 @@ HRESULT STDMETHODCALLTYPE LnvW32DropSrcCpp_::QueryContinueDrag(BOOL fEsc, DWORD 
 HRESULT STDMETHODCALLTYPE LnvW32DropSrcCpp_::GiveFeedback(DWORD dwEffect)
 {
     LNV_UNUSED(dwEffect);
-    return DRAGDROP_S_USEDEFAULTCURSORS;
+    return lnv_w32d_ds_give_feedback_impl_(owner);
 }
 #else
 static HRESULT STDMETHODCALLTYPE lnv_w32d_do_qi_(IDataObject *self, REFIID riid, void **ppv)
@@ -846,9 +855,8 @@ static HRESULT STDMETHODCALLTYPE lnv_w32d_ds_query_continue_(IDropSource *self, 
 }
 static HRESULT STDMETHODCALLTYPE lnv_w32d_ds_give_feedback_(IDropSource *self, DWORD dwEffect)
 {
-    LNV_UNUSED(self);
     LNV_UNUSED(dwEffect);
-    return DRAGDROP_S_USEDEFAULTCURSORS;
+    return lnv_w32d_ds_give_feedback_impl_(lnv_w32d_from_source_(self));
 }
 static IDropSourceVtbl g_lnv_w32d_ds_vtbl_ = {
     lnv_w32d_ds_qi_,
@@ -1018,6 +1026,20 @@ static HWND lnv_w32d_src_hwnd_(const LnvPlatformWindow *src)
     return (HWND)src->surface.window;
 }
 
+bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at)
+{
+    const HWND own = lnv_w32d_src_hwnd_(w);
+    const float scale = own != NULL && w->scale > 0.0f ? w->scale : 1.0f;
+    HWND there;
+    POINT pt;
+    pt.x = (LONG)floorf(at.x * scale);
+    pt.y = (LONG)floorf(at.y * scale);
+    if (own == NULL || !ClientToScreen(own, &pt)) return false;
+    there = w->platform->win32_window_at_for_test != NULL ? (HWND)w->platform->win32_window_at_for_test((int32_t)pt.x, (int32_t)pt.y)
+                                                          : WindowFromPoint(pt);
+    return there != NULL && GetAncestor(there, GA_ROOT) != GetAncestor(own, GA_ROOT);
+}
+
 static void lnv_w32d_clamp_hotspot_(int32_t hx_dip, int32_t hy_dip, float eff_scale,
                                     uint32_t w, uint32_t h, LONG *out_x, LONG *out_y)
 {
@@ -1048,7 +1070,7 @@ static HRESULT lnv_w32d_attach_preview_(LnvW32DragShell_ *s, const LnvDragPayloa
     if (s == NULL || pl == NULL || pl->preview_rgba8 == NULL || pl->preview_w == 0u || pl->preview_h == 0u) {
         return S_OK;
     }
-    hr = CoCreateInstance(LNV_W32D_REFGUID_(LNV_CLSID_DragDropHelper_), NULL, CLSCTX_INPROC_SERVER,
+    hr = CoCreateInstance(LNV_W32D_REFGUID_(lnv_w32_clsid_drag_drop_helper_), NULL, CLSCTX_INPROC_SERVER,
                           LNV_W32D_REFGUID_(LNV_IID_IDragSourceHelper_), (void **)&helper);
     if (FAILED(hr) || helper == NULL) return FAILED(hr) ? hr : E_FAIL;
 

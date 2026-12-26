@@ -349,6 +349,9 @@ LNV_API LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent 
  * new size among them) without asking the system for more, and lnv_platform_wait_event does not
  * wait. While a callback is set, the expose events of the modal loop are not queued. Backends
  * without modal loops (X11, Wayland, host) never call it.
+ * On Windows lnv_platform_start_drag does not return either. If that drag has LnvDragDesc.offer or .session, the platform calls `fn`
+ * during it, too, with the window that it comes from and at most every 4 ms, but only when Windows calls back; nothing has a new size
+ * then, and any window can want to be redrawn.
  * See lnv_platform_set_resize_ahead for calls that come before the border moves.
  * @param fn NULL turns it off.
  * @ownership Borrows `platform` and `user` until cleared or platform destroy.
