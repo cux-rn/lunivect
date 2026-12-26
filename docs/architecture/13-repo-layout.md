@@ -45,6 +45,7 @@ lunivect/
 ├── tools/
 │   ├── cli/                          # lunivect 命令行
 │   ├── layoutc/  lnvl-ls/            # 布局编译器、语言服务器
+│   ├── lnvl-widgets/                 # 两者共用：读 --widgets 的文件
 │   ├── shaderc/
 │   ├── amalgamate/
 │   ├── metagen/                      # 从控件元数据生成 Schema/文档/绑定

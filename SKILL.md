@@ -1034,7 +1034,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 109 | 100 |
 | `image` | `lunivect/image.h`, `lunivect/image_provider.h` | 17 | 18 |
-| `layout` | `lunivect/layout.h` | 16 | 11 |
+| `layout` | `lunivect/layout.h` | 20 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 124 | 65 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 47 | 37 |

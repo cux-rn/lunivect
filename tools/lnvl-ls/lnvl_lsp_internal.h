@@ -42,7 +42,13 @@ struct LnvlLspServer {
     uint32_t              doc_cap;
     uint64_t              inc_parse_count;
     LnvlIncrementalStats  last_inc_stats;
+    LnvlAppSchema         widgets;       /* the built-in ones and those of --widgets */
+    bool                  has_widgets;
+    LnvStrBuf             widget_errors; /* for the user; empty once it was told */
 };
+
+/* What a layout may use. */
+const LnvlSchemaTable *lnvl_lsp_schema_(const LnvlLspServer *srv);
 
 /* Shared helpers implemented in lnvl_lsp_server.c */
 LnvlLspDoc_ *lnvl_lsp_find_doc_(LnvlLspServer *srv, const char *uri, size_t uri_len, uint32_t *out_idx);
