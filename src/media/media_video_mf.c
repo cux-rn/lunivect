@@ -295,8 +295,25 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
 /* For the objects that the system has a reference to: the file, a piece of it that was read, and what the answers come to.
  * A thread of the system may let go of them some ms after the reader is released, when the decoder and the context with its
  * allocator are gone, too. So they are on the heap of the process. All zero. */
-static void *mfv_shared_alloc_(size_t size) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size); }
-static void  mfv_shared_free_(void *p) { (void)HeapFree(GetProcessHeap(), 0u, p); }
+static LnvAtomicU32 mfv_shared_count_;
+
+uint32_t lnv_media_mf_video_shared_for_test_(void)
+{
+    return lnv_atomic_load_u32(&mfv_shared_count_, LNV_ORDER_ACQUIRE);
+}
+
+static void *mfv_shared_alloc_(size_t size)
+{
+    void *p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    if (p != NULL) (void)lnv_atomic_fetch_add_u32(&mfv_shared_count_, 1u, LNV_ORDER_RELAXED);
+    return p;
+}
+
+static void mfv_shared_free_(void *p)
+{
+    (void)HeapFree(GetProcessHeap(), 0u, p);
+    (void)lnv_atomic_fetch_sub_u32(&mfv_shared_count_, 1u, LNV_ORDER_RELEASE);
+}
 
 /* Media Foundation may keep the stream (and call it from its work queues) after the decoder is
  * destroyed, so the stream owns copies of the MF entry points it calls and is detached from the
@@ -1114,10 +1131,9 @@ static LnvResult win_mf_ready_(LnvMediaVideoDecoder *dec)
         }
         if (im->placed) return LNV_OK;
         if (im->inbox->asked) { /* for a picture from before the jump. The reader does not take the jump until that has come */
-            const int64_t most_ns = win_mf_patience_(im);
-            int64_t limit_ns = im->slowest_ns > im->rt.hurry_ns / 2 ? im->slowest_ns * 2 : im->rt.hurry_ns;
+            const int64_t slow_ns = im->slowest_ns * 2;
             MfvAnswer_ old;
-            r = win_mf_wait_(dec, limit_ns < most_ns ? limit_ns : most_ns, &old);
+            r = win_mf_wait_(dec, slow_ns > im->rt.hurry_ns ? slow_ns : im->rt.hurry_ns, &old);
             if (r == LNV_ERR_CANCELLED) return r;
             if (r == LNV_OK && old.sample != NULL) IMFSample_Release(old.sample);
             if (r != LNV_OK || FAILED(old.hr)) {

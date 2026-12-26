@@ -70,6 +70,9 @@ typedef struct WinMfVidRt_ {
  * in, for readers that lose a request, or calls that fail. NULL: nothing is changed. Not while a decoder is created. */
 void lnv_media_mf_video_patch_for_test_(void (*patch)(WinMfVidRt_ *rt, void *user), void *user);
 
+/* How many objects there are that the system may have a reference to, of all decoders, also of those that are gone. */
+uint32_t lnv_media_mf_video_shared_for_test_(void);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_SRC_MEDIA_MEDIA_MF_INTERNAL_H */
