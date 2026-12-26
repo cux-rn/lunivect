@@ -437,6 +437,7 @@ static void test_wj_round_trip(void)
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Float\" } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"min\": 0 } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"max\": 0 } ] }",
+        "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"max\": 5 } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"min\": -7.25 } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"min\": 1e300 } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"bindable\": true } ] }",
@@ -445,6 +446,8 @@ static void test_wj_round_trip(void)
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"deprecated\": true } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"attached\": true } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"B.p\", \"type\": \"Int32\", \"attached\": true } ] }",
+        /* an attached property of another class, whose name begins like this one */
+        "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"A2.p\", \"type\": \"Int32\", \"attached\": true } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Enum\", \"values\": [ \"a\", \"bc\" ] } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Enum\", \"values\": [ \"ab\", \"c\" ] } ] }",
         "{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Flags\", \"values\": [ \"\\\"\\n\\u00e9\" ] } ] }",
