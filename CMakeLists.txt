@@ -57,7 +57,6 @@ option(LNV_ENABLE_GAME2D "Game2D module (fixed loop, input, sprites, tilemap, pa
 option(LNV_ENABLE_RENDER3D "Render3D module (3D meshes, cameras, reverse-Z, MSAA, PBR, lighting, IBL, CSM shadows; needs GPU)" ON)
 option(LNV_ENABLE_SCENE3D "Scene3D module (3D scene graph, skeletal skinning, 3D animation; needs Render3D and Animation)" ON)
 option(LNV_ENABLE_MODEL_IMPORT "Ext::ModelImport (glTF 2.0 via cgltf + Wavefront OBJ; needs Scene3D)" ON)
-option(LNV_ENABLE_EXT "Extensions widget library (T5-EXT-01; needs UI)" OFF)
 option(LNV_BUILD_EXAMPLES "Build the examples in examples/" ${_lnv_dev})
 option(LNV_BUILD_BENCHMARKS "Build the benchmark programs in benchmarks/" ${_lnv_dev})
 option(LNV_BUILD_MANUAL_TESTS "Build the acceptance programs in tests/manual/ (they take over the mouse; never run by ctest)" OFF)
@@ -95,10 +94,6 @@ endif()
 if(LNV_ENABLE_MODEL_IMPORT AND NOT LNV_ENABLE_SCENE3D)
     message(STATUS "Lunivect: Ext::ModelImport is off because it needs Scene3D")
     set(LNV_ENABLE_MODEL_IMPORT OFF)
-endif()
-if(LNV_ENABLE_EXT AND NOT LNV_ENABLE_UI)
-    message(STATUS "Lunivect: Ext is off because it needs UI")
-    set(LNV_ENABLE_EXT OFF)
 endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -170,9 +165,6 @@ endif()
 if(LNV_ENABLE_MODEL_IMPORT)
     add_subdirectory(src/ext/model_import)
 endif()
-if(LNV_ENABLE_EXT)
-    add_subdirectory(src/ext)
-endif()
 
 # ---- One shared library with every enabled module (LNV_BUILD_SHARED) --------------------
 # Built from the same sources as the module libraries, with LNV_API exporting the public API and
@@ -183,7 +175,7 @@ if(LNV_BUILD_SHARED)
                                 ${LNV_TEXT_SOURCES} ${LNV_ANIMATION_SOURCES} ${LNV_AUDIO_SOURCES}
                                 ${LNV_MEDIA_SOURCES} ${LNV_UI_SOURCES} ${LNV_LAYOUT_SOURCES}
                                 ${LNV_GAME2D_SOURCES} ${LNV_RENDER3D_SOURCES} ${LNV_SCENE3D_SOURCES}
-                                ${LNV_MODEL_IMPORT_SOURCES} ${LNV_EXT_SOURCES})
+                                ${LNV_MODEL_IMPORT_SOURCES})
     add_library(Lunivect::Lunivect ALIAS lunivect)
     set_target_properties(lunivect PROPERTIES EXPORT_NAME Lunivect OUTPUT_NAME lunivect)
     target_compile_definitions(lunivect PUBLIC LNV_SHARED PRIVATE LNV_BUILDING_LIBRARY)
@@ -242,9 +234,6 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_MODEL_IMPORT)
         lnv_model_import_setup(lunivect)
-    endif()
-    if(LNV_ENABLE_EXT)
-        lnv_ext_setup(lunivect)
     endif()
     lnv_apply_defaults(lunivect)
     install(TARGETS lunivect EXPORT LunivectTargets

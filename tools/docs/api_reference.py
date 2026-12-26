@@ -13,7 +13,6 @@ headers (no dates), so check_repo.py (tools/checks/generated.json) can require i
 SPDX-License-Identifier: MIT
 """
 import argparse
-import json
 import pathlib
 import re
 import sys
@@ -22,14 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / "include" / "lunivect"
 BANNER = re.compile(r"^/\*\s*=+\s*(.*?)\s*=+\s*\*/$")
 STABILITY_RE = re.compile(r"@stability\s+(stable|experimental)\b")
-MODULE_ORDER = ["core", "gpu", "render2d", "render3d", "scene3d", "ext_model_import", "text", "animation", "audio", "media", "platform", "image", "ui", "ext", "layout", "app", "game2d"]
-
-
-def load_declared_modules():
-    path = ROOT / "tools" / "checks" / "modules.json"
-    if not path.is_file():
-        return set()
-    return set(json.loads(path.read_text(encoding="utf-8")).get("modules", {}))
+MODULE_ORDER = ["core", "gpu", "render2d", "render3d", "scene3d", "ext_model_import", "text", "animation", "audio", "media", "platform", "image", "ui", "layout", "app", "game2d"]
 
 
 HEADER_MODULE_OVERRIDES = {
@@ -41,8 +33,8 @@ HEADER_MODULE_OVERRIDES = {
 }
 
 
-def module_of(rel, declared=None):
-    """lunivect/core/x.h, config.h -> core; gpu.h, gpu_d3d11.h, backend/gpu.h -> gpu; ext/x.h -> ext_x or ext."""
+def module_of(rel):
+    """lunivect/core/x.h, config.h -> core; gpu.h, gpu_d3d11.h, backend/gpu.h -> gpu; ext/x.h -> ext_x."""
     stem = rel[:-2] if rel.endswith(".h") else rel
     if stem in HEADER_MODULE_OVERRIDES:
         return HEADER_MODULE_OVERRIDES[stem]
@@ -50,10 +42,7 @@ def module_of(rel, declared=None):
     if parts[0] == "core" or rel == "config.h":
         return "core"
     if parts[0] == "ext" and len(parts) >= 2:
-        sub = "ext_" + parts[1].split(".")[0]
-        if declared and sub not in declared and "ext" in declared:
-            return "ext"
-        return sub
+        return "ext_" + parts[1].split(".")[0]
     if parts[0] == "backend":
         return parts[1].split(".")[0].split("_")[0]
     return parts[0].split(".")[0].split("_")[0]
@@ -234,10 +223,9 @@ def render_header(rel, items):
 
 def generate(out_dir):
     headers = sorted(p.relative_to(INCLUDE).as_posix() for p in INCLUDE.rglob("*.h"))
-    declared = load_declared_modules()
     by_module = {}
     for rel in headers:
-        by_module.setdefault(module_of(rel, declared), []).append(rel)
+        by_module.setdefault(module_of(rel), []).append(rel)
     modules = [m for m in MODULE_ORDER if m in by_module] + sorted(m for m in by_module if m not in MODULE_ORDER)
     files = {}
     index = ["# Lunivect API reference", "",

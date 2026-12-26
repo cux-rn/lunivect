@@ -59,7 +59,7 @@ jobs:
       - name: Build Lunivect (Linux GCC Release preset)
         if: matrix.language == 'c-cpp'
         run: |
-          cmake --preset linux-gcc-release -DLNV_WARNINGS_AS_ERRORS=ON -DLNV_ENABLE_EXT=ON
+          cmake --preset linux-gcc-release -DLNV_WARNINGS_AS_ERRORS=ON
           cmake --build --preset linux-gcc-release
 
       - name: Perform CodeQL Analysis

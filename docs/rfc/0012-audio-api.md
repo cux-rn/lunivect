@@ -488,6 +488,8 @@ LNV_API LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTa
 
 #### 5.5 非实时音频分析辅助（波形金字塔与自研 BPM）
 
+> 2026-12-26：BPM 检测（`LnvAudioBpmResult`、`lnv_audio_bpm_detect`）已删掉，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`。
+
 ```c
 typedef struct LnvAudioPeak {
     float min_sample;

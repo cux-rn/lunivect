@@ -110,7 +110,7 @@
 | T3-RFC-01..04 | Phase 3 公共 API RFC（RFC-0012–0015） | ADR-0013–0015 | done（PR #103、#106、#109、#112，Accepted） |
 | T3-DEP-01 | Audio / Media 第三方依赖入库与许可核验 | ADR-0013–0016 | done（PR #113，CI） |
 | T3-AUD-01 | Audio 核心引擎、4 模式、`BITPERFECT` 与内容时钟 | RFC-0012, DEP-01 | done（PR #114，CI）；硬件 `BITPERFECT` 回采 `blocked (待负责人验收)` |
-| T3-AUD-02 | Audio DSP 节点、KISS FFT、波形金字塔与 BPM | AUD-01 | done（PR #115，CI）；变速变调盲听 `blocked (待负责人验收)` |
+| T3-AUD-02 | Audio DSP 节点、KISS FFT、波形金字塔与 BPM | AUD-01 | done（PR #115，CI；BPM 检测 2026-12-26 删掉，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`）；变速变调盲听 `blocked (待负责人验收)` |
 | T3-MED-01 | Media 音频解码（Layer 1–3）、元数据解析与 Feeder | RFC-0013, AUD-01 | done（PR #117，CI） |
 | T3-UI-03 | `ListView` 虚拟化与 `SplitView`（`LNV_WIDGETS_EXTENDED`） | RFC-0014 | done（PR #107，CI） |
 | T3-UI-04 | `Menu`/`ContextMenu`、`Dialog`、`TabView` 与 Gallery 页 | UI-03 | done（PR #110，CI） |
@@ -255,7 +255,7 @@
 | T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26；第 1 部分 §4、§5、§10.2 写完，审查过，macOS CI 通过，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`；第 2 部分 §6–§8、§10 写完，审查过，没有用真的读屏软件试过，见 `docs/handoff/2026-12-26-T5-UI-11-part-2.md`)（1.0 · 核心 `UI`） |
 | T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | not started（1.0 · `Layout`） |
 | T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | not started（1.0 · 文档） |
-| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（不进 1.0，由软件自己写；构建骨架 PR #393、#399，`CodeEditor` 分片树存储核与 `fuzz_code_editor` PR #396 已合入；控件本体、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` not started；API 见 `RFC-0023` Revision 6） |
+| T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（不进 1.0，由软件自己写；合入过的构建骨架和 `CodeEditor` 存储核 2026-12-26 删掉，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`；API 见 `RFC-0023` Revision 6） |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started（不进 1.0，由软件自己写） |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started（不做） |
 
@@ -384,12 +384,12 @@
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |
-| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，审查过，负责人 2026-12-26 在真实的 Windows 桌面上试过，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；还差 Wayland 的热键和托盘点击，后者等 SDL 3.6.0 正式版） |
+| T5-REF-07 | （4/8）全局热键、托盘图标点击事件（`RFC-0042`）；嵌入第三方原生子窗口不进 1.0 | T5-PLAT-01 | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042`；全局热键在 Windows、X11、macOS 上写完，审查过，负责人 2026-12-26 在真实的 Windows 桌面上试过，`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`；Wayland 的热键和托盘点击不进 1.0，有软件要用时再做，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`） |
 | T7-REF-02 | （3/8）`Ext::Midi` MIDI 1.0/2.0/UMP I/O（OSC 与其他 HID 1.x） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Midi` 默认关 · 需要 RFC） |
 | T5-REF-08 | （2/8）`Ext::System` 进程列表/性能计数器、外壳图标/缩略图、系统右键菜单与提权辅助（向资源管理器提供我方扩展 1.x） | T5-PLAT-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::System` 默认关 · 需要 RFC） |
 | T5-REF-09 | （2/8）`Ext::PluginHost` 音频插件宿主（CLAP/VST3[3.8+ MIT]/AU，延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；LV2 1.x） | T5-REF-03, T5-REF-07 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PluginHost` 默认关 · 需要 RFC + ADR） |
 | T5-REF-10 | （2/8）`Ext::Document` 分页排版（表格、浮动图文绕排、脚注；数学公式 1.x） | T5-PAR-05 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Document` 默认关 · 需要 RFC） |
 | T5-REF-11 | （DR 补充）限定根目录的写入与安全解压（路径中间各段也不能经链接逃出）+ `LnvFileView` 外部截断防护（`SIGBUS`/`EXCEPTION_IN_PAGE_ERROR`）核查；单个路径的防替换归 `RFC-0039` | T5-PAR-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Core`/`Platform` · 需要 RFC / 核查 KI） |
-| T5-REF-12 | （DR 补充）可选 Unicode 规范化（NFC/NFD 开关）+ 路径中间省略截断；自然数字排序已并入 `T5-PAR-01`（`RFC-0039` §5.3） | — | not started（1.0 · 核心 `Core`/`Text` · 可选构建开关 · 需要 RFC） |
+| T5-REF-12 | （DR 补充）文字在中间省略（路径、文件名）；自然数字排序已并入 `T5-PAR-01`（`RFC-0039` §5.3）；Unicode 规范化（NFC/NFD）不进 1.0，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md` | — | not started（1.0 · `Text`/`UI` · 需要 RFC） |
 | T5-REF-13 | （DR 补充）核查项：Wayland `wp_fractional_scale_v1`（SDL3）、`Text` 彩色 emoji COLRv1、GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 验证、自定义标题栏 `HTMAXBUTTON`/`DWMWA_USE_IMMERSIVE_DARK_MODE` | — | not started（1.0 · 核查与能力位补齐） |
-| T5-REF-14 | （DR 补充）Apple 音频工作线程接入 Audio Workgroup（`os_workgroup_join`，防能效核爆音）与 Media 音画同步预算（ITU-R BT.1359） | — | not started（1.0 · `Audio`/`Media`） |
+| T5-REF-14 | （DR 补充）Apple 音频工作线程接入 Audio Workgroup（`os_workgroup_join`，防能效核爆音）与 Media 音画同步预算（ITU-R BT.1359） | — | not started（不进 1.0，有软件要用时再做，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`） |

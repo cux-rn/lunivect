@@ -1501,9 +1501,6 @@ if(LNV_BUILD_SHARED)
     if(LNV_ENABLE_MODEL_IMPORT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/model_import.h")
     endif()
-    if(LNV_ENABLE_EXT)
-        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/ext.h")
-    endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(WIN32)
         find_program(_lnv_dumpbin NAMES dumpbin)
@@ -1572,10 +1569,6 @@ if(TARGET Lunivect::Text)
     set(LNV_FUZZ_LIB_font Lunivect::Text)
     set(LNV_FUZZ_LIB_text_layout Lunivect::Text)
     set(LNV_FUZZ_LIB_android_fonts_xml Lunivect::Text lnv_harfbuzz)
-endif()
-if(TARGET Lunivect::Core)
-    list(APPEND LNV_FUZZ_TARGETS code_editor)              # T5-EXT-01 (RFC-0023 §12.2)
-    set(LNV_FUZZ_LIB_code_editor Lunivect::Core)
 endif()
 if(TARGET Lunivect::UI)
     list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout keymap_json)   # T2-UI-02, T5-UI-05, T5-UI-07, T5-WB-01
@@ -1882,11 +1875,6 @@ foreach(t ${LNV_FUZZ_TARGETS})
     elseif(t STREQUAL "url")
         target_sources(lnv_fuzz_${t}_replay PRIVATE unit/file_path_rules_windows.c unit/file_path_rules_posix.c
             unit/url_rules_windows.c unit/url_rules_posix.c)
-    elseif(t STREQUAL "code_editor")
-        target_sources(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/ext/code_editor_buf.c")
-        target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/ext")
-        target_compile_definitions(lnv_fuzz_${t}_replay PRIVATE
-            LNV_CODE_BUF_CHUNK_BYTES=32u LNV_CODE_BUF_COMPACT_MIN_ADD=512u)
     endif()
     lnv_apply_defaults(lnv_fuzz_${t}_replay)
     if(WIN32)
@@ -1917,31 +1905,12 @@ foreach(t ${LNV_FUZZ_TARGETS})
         elseif(t STREQUAL "url")
             target_sources(lnv_fuzz_${t} PRIVATE unit/file_path_rules_windows.c unit/file_path_rules_posix.c
                 unit/url_rules_windows.c unit/url_rules_posix.c)
-        elseif(t STREQUAL "code_editor")
-            target_sources(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/ext/code_editor_buf.c")
-            target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/ext")
-            target_compile_definitions(lnv_fuzz_${t} PRIVATE
-                LNV_CODE_BUF_CHUNK_BYTES=32u LNV_CODE_BUF_COMPACT_MIN_ADD=512u)
         endif()
         lnv_apply_defaults(lnv_fuzz_${t})
         target_compile_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
         target_link_options(lnv_fuzz_${t} PRIVATE -fsanitize=fuzzer)
     endif()
 endforeach()
-
-# ---- Extensions widget library tests (T5-EXT-01, RFC-0023 §12) -----------------------------
-if(TARGET Lunivect::Ext)
-    add_executable(lnv_ext_tests
-        ext/test_ext.c
-        ext/test_code_editor_buf.c
-        unit/lnv_test_runner.c)
-    target_include_directories(lnv_ext_tests PRIVATE unit "${PROJECT_SOURCE_DIR}/src/ext")
-    target_link_libraries(lnv_ext_tests PRIVATE Lunivect::Ext)
-    lnv_apply_defaults(lnv_ext_tests)
-    add_test(NAME ext.skeleton COMMAND lnv_ext_tests ext.skeleton.)
-    add_test(NAME ext.code_buf COMMAND lnv_ext_tests ext.code_buf.)
-    set_tests_properties(ext.skeleton ext.code_buf PROPERTIES TIMEOUT 60 LABELS "unit")
-endif()
 
 # ---- Android: custom GameActivity_onCreate compile/link check (RFC-0025 §3.1.1, §10.1) ------
 # Compiles backend_android_entry.c with LNV_ANDROID_DEFAULT_ENTRY=0 alongside a custom
