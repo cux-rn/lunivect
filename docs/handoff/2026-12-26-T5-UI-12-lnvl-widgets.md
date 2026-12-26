@@ -1,7 +1,7 @@
 # 交接：T5-UI-12 · `.lnvl` 认识应用自己写的控件（RFC-0043 §9）
 
 - **日期**：2026-12-26
-- **分支**：`claude/T5-UI-12-lnvl-widgets`（从 `main` 的 `e15fee4e9` 开，已并入 #511、#506）
+- **分支**：`claude/T5-UI-12-lnvl-widgets`（从 `main` 的 `e15fee4e9` 开，已并入 #511、#506、#509）
 - **状态**：implemented (untested on macOS、Android、iOS)；审查过一次，查出的已改（见“审查以后改的”）
 - **作者**：Claude
 
@@ -74,7 +74,18 @@ x64、MSVC 发布版、静态链接（起点 `e15fee4e9`）：
 | `fuzz_widgets_json`（新）、`fuzz_layout_sema_inc`（加了应用的控件，中途换表） | 见下 |
 | `check_drag_zero_link.py` | `hello-ui`、`layout-demo` 里没有造 `schema` 和读写 JSON 的函数 |
 
-跑过的（本机，2026-12-26；都在并入 #511 以后；#506 只改了视频，并入以后重跑了 Windows Debug、Release（静态）的 `layout.`、ASan 的 `layout.` 和 GCC 发布配置）：
+跑过的（本机，2026-12-26）。审查以后、并入 #509 以后：
+
+| 配置 | 结果 |
+|---|---|
+| Windows Debug（静态），完整编译 | `ui.` 1225、`ui.derived` 282、`layout.` 160、`platform.host.` 66、`golden.d3d11.ui_` 和 `golden.d3d12.ui_` 各 67、两个 Python 脚本，0 失败 |
+| Linux Clang，ASan+UBSan+LSan | `ui.` 1225、`layout.` 160、两个脚本，0 失败 |
+| Linux GCC 发布配置，完整编译 | `ui.` 1225、`layout.` 160、`platform.host.` 69、`golden.vulkan.ui_` 和 `golden.gles3.ui_` 各 67，0 失败 |
+| 单文件版（GCC、Clang，C 和 C++），clang-cl，NDK 的语法检查 | 都没有错误 |
+| 模糊测试（libFuzzer，ASan+UBSan） | `widgets_json` 162 万次、`layout_binary` 77 万次、`lnvl_lsp` 4.2 万次，没有崩溃 |
+| Windows Release（静态），完整编译 | 并入 #509 以前跑过 `layout.` 160 和两个脚本，0 失败；体积也是那时量的 |
+
+审查以前（都在并入 #511 以后）：
 
 | 配置 | 结果 |
 |---|---|
@@ -93,6 +104,8 @@ x64、MSVC 发布版、静态链接（起点 `e15fee4e9`）：
 - 1 处（合并基类时比较事件名）又补了用例，已经发现；
 - `layoutc` 退出前不释放表，只有 LeakSanitizer 能发现，试过，确实发现；
 - 其余 9 处是走不到的防护、改完结果一样的分支，和不关文件、不调 `va_end`。
+
+审查以后改的代码里又改坏 124 处，9 处编不过，18 处没发现。删了一段走不到的，补了用例，剩 5 处：3 处在样式令牌的 `Flags` 里（只换了行，检查器不会给令牌这种类型），1 处是防止基类成环的计数，1 处是 `va_end`。
 
 ## 留给 T5-UI-13 的指南
 
