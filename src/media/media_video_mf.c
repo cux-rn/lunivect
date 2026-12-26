@@ -830,13 +830,16 @@ typedef struct MfvPlaces_ {
     struct WinMfGpuSurface_ *first; /* the pictures that are in a place of the decoder, the oldest one first */
     struct WinMfGpuSurface_ *last;
     uint32_t                 count;
-    ID3D11Texture2D         *spare[LNV_MFV_SPARES]; /* own textures of pictures that are gone */
+    uint32_t                 leaving; /* so many samples are with threads that will release them any moment */
+    struct WinMfGpuSurface_ *spare;   /* what is left of pictures that are gone and had a texture of our own: by `next` */
     uint32_t                 spares;
+    bool                     closed;  /* the decoder is gone */
+    ID3D11Texture2D         *unused;  /* made for a picture that was released meanwhile. Only for the thread that decodes */
 } MfvPlaces_;
 
 typedef struct WinMfGpuSurface_ {
     MfvPlaces_              *home;
-    struct WinMfGpuSurface_ *prev, *next; /* only with a sample */
+    struct WinMfGpuSurface_ *prev, *next; /* only with a sample, or as a spare one */
     IMFSample               *sample;      /* keeps the place. NULL: the texture is our own, or no decoder writes to it any more */
     ID3D11Texture2D         *tex;
     uint32_t                 subresource_index;
@@ -858,11 +861,34 @@ static MfvPlaces_ *mfv_places_create_(const LnvAllocator *alloc, PFN_V_Texture_ 
     return h;
 }
 
+/* The texture of a spare one, if there are more than `keep`. */
+static ID3D11Texture2D *mfv_places_take_spare_(MfvPlaces_ *h, uint32_t keep)
+{
+    WinMfGpuSurface_ *s = NULL;
+    ID3D11Texture2D *tex;
+    lnv_mutex_lock(&h->mtx);
+    if (h->spares > keep) {
+        s = h->spare;
+        h->spare = s->next;
+        h->spares--;
+    }
+    lnv_mutex_unlock(&h->mtx);
+    if (s == NULL) return NULL;
+    tex = s->tex;
+    lnv_free(h->alloc, s, sizeof(*s), LNV_ALIGNOF(WinMfGpuSurface_));
+    return tex;
+}
+
+static void mfv_places_trim_(MfvPlaces_ *h, uint32_t keep)
+{
+    ID3D11Texture2D *tex;
+    while ((tex = mfv_places_take_spare_(h, keep)) != NULL) ID3D11Texture2D_Release(tex);
+}
+
 static void mfv_places_release_(MfvPlaces_ *h)
 {
-    uint32_t i;
     if (h == NULL || lnv_atomic_fetch_sub_u32(&h->refcount, 1u, LNV_ORDER_ACQ_REL) != 1u) return;
-    for (i = 0u; i < h->spares; ++i) ID3D11Texture2D_Release(h->spare[i]);
+    mfv_places_trim_(h, 0u);
     lnv_mutex_destroy(&h->mtx);
     lnv_free(h->alloc, h, sizeof(*h), LNV_ALIGNOF(MfvPlaces_));
 }
@@ -891,16 +917,21 @@ static IMFSample *mfv_places_leave_locked_(MfvPlaces_ *h, WinMfGpuSurface_ *s)
     return sample;
 }
 
-/* `tex` is an own texture that no picture uses any more. */
-static void mfv_places_spare_(MfvPlaces_ *h, ID3D11Texture2D *tex)
+/* A picture with a texture of our own is gone. The texture is left to the thread that decodes: to release it can take the lock
+ * of the device, which another thread may have that waits for what this one holds, such as the lock of the player. */
+static void mfv_places_spare_(MfvPlaces_ *h, WinMfGpuSurface_ *s)
 {
     lnv_mutex_lock(&h->mtx);
-    if (h->spares < LNV_MFV_SPARES) {
-        h->spare[h->spares++] = tex;
-        tex = NULL;
+    if (!h->closed) {
+        s->next = h->spare;
+        h->spare = s;
+        h->spares++;
+        s = NULL;
     }
     lnv_mutex_unlock(&h->mtx);
-    if (tex != NULL) ID3D11Texture2D_Release(tex);
+    if (s == NULL) return;
+    ID3D11Texture2D_Release(s->tex);
+    lnv_free(h->alloc, s, sizeof(*s), LNV_ALIGNOF(WinMfGpuSurface_));
 }
 
 /* A texture for one picture like that in `like`. */
@@ -910,9 +941,9 @@ static ID3D11Texture2D *mfv_places_texture_(MfvPlaces_ *h, ID3D11Device *device,
     ID3D11Texture2D *tex;
     ID3D11Texture2D_GetDesc(like, &want);
     for (;;) {
-        lnv_mutex_lock(&h->mtx);
-        tex = h->spares > 0u ? h->spare[--h->spares] : NULL;
-        lnv_mutex_unlock(&h->mtx);
+        tex = h->unused;
+        h->unused = NULL;
+        if (tex == NULL) tex = mfv_places_take_spare_(h, 0u);
         if (tex == NULL) break;
         ID3D11Texture2D_GetDesc(tex, &td);
         if (td.Width == want.Width && td.Height == want.Height && td.Format == want.Format) return tex;
@@ -974,12 +1005,13 @@ static bool mfv_places_clear_(MfvPlaces_ *h, ID3D11Device *device, uint32_t stay
             ID3D11Texture2D_Release(tex); /* what the picture had */
             IMFSample_Release(left);
         } else if (own != NULL) {
-            mfv_places_spare_(h, own);
+            h->unused = own;
         }
         ID3D11Texture2D_Release(tex);
         IMFSample_Release(sample);
     }
     if (dctx != NULL) ID3D11DeviceContext_Release(dctx);
+    mfv_places_trim_(h, LNV_MFV_SPARES);
     return ok;
 }
 
@@ -996,6 +1028,33 @@ static void mfv_places_let_go_(MfvPlaces_ *h)
     }
 }
 
+/* Another thread than the one that decodes has counted the sample in `leaving`. */
+static void mfv_places_left_(MfvPlaces_ *h, IMFSample *sample)
+{
+    IMFSample_Release(sample);
+    lnv_mutex_lock(&h->mtx);
+    h->leaving--;
+    lnv_mutex_unlock(&h->mtx);
+}
+
+/* The decoder is gone, and nobody will need or release a spare texture any more. The code that a sample is released with goes
+ * with Media Foundation, so a thread that is at it has to be done first: some microseconds, if the computer lets it run. */
+static void mfv_places_close_(MfvPlaces_ *h)
+{
+    bool leaving = true;
+    if (h == NULL) return;
+    while (leaving) {
+        lnv_mutex_lock(&h->mtx);
+        h->closed = true;
+        leaving = h->leaving != 0u;
+        lnv_mutex_unlock(&h->mtx);
+        if (leaving) lnv_sleep_ns(100000);
+    }
+    mfv_places_trim_(h, 0u);
+    if (h->unused != NULL) ID3D11Texture2D_Release(h->unused);
+    mfv_places_release_(h);
+}
+
 static void win_mf_gpu_frame_release_(LnvMediaVideoFrame *frame)
 {
     WinMfGpuSurface_ *surf = (WinMfGpuSurface_ *)frame->gpu_native;
@@ -1005,11 +1064,15 @@ static void win_mf_gpu_frame_release_(LnvMediaVideoFrame *frame)
     h = surf->home;
     lnv_mutex_lock(&h->mtx);
     sample = surf->sample != NULL ? mfv_places_leave_locked_(h, surf) : NULL;
+    if (sample != NULL) h->leaving++;
     lnv_mutex_unlock(&h->mtx);
-    if (sample != NULL) IMFSample_Release(sample);
-    if (surf->own) mfv_places_spare_(h, surf->tex);
-    else ID3D11Texture2D_Release(surf->tex);
-    lnv_free(h->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
+    if (sample != NULL) mfv_places_left_(h, sample);
+    if (surf->own) {
+        mfv_places_spare_(h, surf);
+    } else {
+        ID3D11Texture2D_Release(surf->tex);
+        lnv_free(h->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
+    }
     frame->gpu_native = NULL;
     mfv_places_release_(h);
 }
@@ -1038,7 +1101,10 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     sample = surf->sample;
     sub = surf->subresource_index;
     ID3D11Texture2D_AddRef(tex);
-    if (sample != NULL) IMFSample_AddRef(sample);
+    if (sample != NULL) {
+        IMFSample_AddRef(sample);
+        surf->home->leaving++;
+    }
     lnv_mutex_unlock(&surf->home->mtx);
     /* The decoder stores whole blocks, 1088 lines for 1080. What does not fit would be written behind the texture: the software
      * device of the system is lost then (KI-2173). */
@@ -1050,7 +1116,7 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     box.back = 1u;
     ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u, (ID3D11Resource *)tex, sub, &box);
     ID3D11Texture2D_Release(tex);
-    if (sample != NULL) IMFSample_Release(sample);
+    if (sample != NULL) mfv_places_left_(surf->home, sample);
     return LNV_OK;
 #else
     (void)frame; (void)gpu; (void)dst_nv12;
@@ -1834,7 +1900,7 @@ static void win_mf_destroy_(LnvMediaVideoDecoder *dec)
     mfv_detach_(im->bs);
     if (win_vcom_enter_(&com)) {
         win_mf_close_reader_(im);
-        mfv_places_release_(im->places);
+        mfv_places_close_(im->places);
         if (im->dxgi_mgr != NULL) IMFDXGIDeviceManager_Release(im->dxgi_mgr);
         win_mfv_close_(&im->rt);
         win_vcom_leave_(&com);

@@ -43,6 +43,7 @@ typedef struct Fake_ {
     uint32_t                 places;      /* what the decoder says about the number of its places. 0: the truth */
     uint32_t                 steals;      /* somebody else holds so many of them until the reader is gone */
     uint32_t                 steals_after; /* not the first ones */
+    struct Leaving_         *leaving;     /* this stands in for the first picture that comes */
     bool                     no_textures; /* there is no memory for a copy of a picture */
     LnvAtomicU32             textures;    /* made for copies */
     LnvAtomicU32             before;      /* so many requests are still answered */
@@ -210,6 +211,42 @@ static void fk_let_go_(void)
     }
 }
 
+/* A sample that takes long to release. The decoder calls nothing else of it. */
+typedef struct Leaving_ {
+    IMFSampleVtbl *lpVtbl;
+    IMFSampleVtbl  vtbl;
+    LONG           refcount; /* the first one is that of the test */
+    IMFSample     *real;
+    LnvAtomicU32   in, out;
+} Leaving_;
+
+static ULONG STDMETHODCALLTYPE fk_leaving_addref_(IMFSample *This) { return (ULONG)InterlockedIncrement(&((Leaving_ *)This)->refcount); }
+static ULONG STDMETHODCALLTYPE fk_leaving_release_(IMFSample *This)
+{
+    Leaving_ *l = (Leaving_ *)This;
+    const ULONG left = (ULONG)InterlockedDecrement(&l->refcount);
+    if (left == 1u) {
+        fk_set_(&l->in, 1u);
+        lnv_sleep_ns(FK_MS(1500));
+        IMFSample_Release(l->real);
+        fk_set_(&l->out, 1u);
+    }
+    return left;
+}
+static HRESULT STDMETHODCALLTYPE fk_leaving_duration_(IMFSample *This, LONGLONG *out) { return IMFSample_GetSampleDuration(((Leaving_ *)This)->real, out); }
+static HRESULT STDMETHODCALLTYPE fk_leaving_buffer_(IMFSample *This, DWORD i, IMFMediaBuffer **out) { return IMFSample_GetBufferByIndex(((Leaving_ *)This)->real, i, out); }
+
+static void fk_leaving_open_(Leaving_ *l)
+{
+    memset(l, 0, sizeof(*l));
+    l->lpVtbl = &l->vtbl;
+    l->vtbl.AddRef = fk_leaving_addref_;
+    l->vtbl.Release = fk_leaving_release_;
+    l->vtbl.GetSampleDuration = fk_leaving_duration_;
+    l->vtbl.GetBufferByIndex = fk_leaving_buffer_;
+    l->refcount = 1;
+}
+
 /* Between the reader and the decoder: keeps the first pictures, so that their places are not free any more. */
 typedef struct Thief_ {
     IMFSourceReaderCallbackVtbl *lpVtbl;
@@ -245,6 +282,12 @@ static ULONG STDMETHODCALLTYPE fk_thief_release_(IMFSourceReaderCallback *This)
 static HRESULT STDMETHODCALLTYPE fk_thief_read_(IMFSourceReaderCallback *This, HRESULT hr, DWORD stream, DWORD flags, LONGLONG time, IMFSample *sample)
 {
     Thief_ *t = (Thief_ *)This;
+    if (sample != NULL && g_fk_.leaving != NULL) {
+        IMFSample_AddRef(sample);
+        g_fk_.leaving->real = sample;
+        sample = (IMFSample *)g_fk_.leaving;
+        g_fk_.leaving = NULL;
+    }
     if (sample != NULL && t->waits > 0u) {
         t->waits--;
     } else if (sample != NULL && t->count < t->wants) {
@@ -293,7 +336,7 @@ static HRESULT WINAPI fk_open_(IMFByteStream *bs, IMFAttributes *attrs, IMFSourc
         g_fk_.stream = bs;
     }
     if (g_fk_.lost_ns != 0) g_fk_.rt->answer_ns = g_fk_.answer_ns;
-    if (g_fk_.steals > 0u && FAILED(fk_steal_(attrs))) return E_FAIL;
+    if ((g_fk_.steals > 0u || g_fk_.leaving != NULL) && FAILED(fk_steal_(attrs))) return E_FAIL;
     f = (FakeReader_ *)calloc(1u, sizeof(*f));
     if (f == NULL) return E_OUTOFMEMORY;
     hr = g_fk_.real.p_MFCreateSourceReaderFromByteStream(bs, attrs, &f->real);
@@ -2426,6 +2469,117 @@ static void test_media_mf_pictures_stolen_places(void)
 #endif
 }
 
+/* The host has the lock of its device, and another thread releases pictures, as the worker of the player does with its own lock
+ * held after a jump. The host may ask the player for a picture then: if to release one waited for the device, both would wait
+ * for each other. */
+#if defined(LNV_HAS_GPU)
+typedef struct Host_ {
+    ID3D10Multithread *mt;
+    LnvAtomicU32       has, leaves;
+    LnvAtomicU32       had_enough;
+} Host_;
+
+static void fk_host_(void *user)
+{
+    Host_ *h = (Host_ *)user;
+    const int64_t t = lnv_time_now_ns();
+    ID3D10Multithread_Enter(h->mt);
+    fk_set_(&h->has, 1u);
+    while (fk_get_(&h->leaves) == 0u && fk_ms_since_(t) < 5000.0) lnv_sleep_ns(FK_MS(1));
+    if (fk_get_(&h->leaves) == 0u) fk_set_(&h->had_enough, 1u);
+    ID3D10Multithread_Leave(h->mt);
+}
+#endif
+
+static void test_media_mf_pictures_released_without_device(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static const GUID mt_id = {0x9b7e4e00, 0x342c, 0x4106, {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
+    static Film_ m;
+    LnvMediaVideoFrame *f[24];
+    LnvMediaVideoDecoder *dec;
+    LnvGpuDevice *gpu;
+    LnvThread *th = NULL;
+    Host_ h;
+    uint32_t n;
+    LNV_REQUIRE(film_open_(&m));
+    gpu = fk_gpu_(m.ctx);
+    LNV_REQUIRE(gpu != NULL);
+    memset(&h, 0, sizeof(h));
+    LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(lnv_gpu_d3d11_device(gpu), &mt_id, (void **)&h.mt)));
+    fk_begin_(FK_MS(2000));
+    dec = fk_gpu_decoder_(&m, gpu);
+    LNV_REQUIRE(dec != NULL);
+    for (n = 0u; n < 24u; ++n) LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f[n]));
+    LNV_CHECK(fk_get_(&g_fk_.textures) >= 18u);
+    LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(m.ctx), fk_host_, &h, "host", &th) == LNV_OK);
+    while (fk_get_(&h.has) == 0u) lnv_sleep_ns(FK_MS(1));
+    for (n = 0u; n < 24u; ++n) lnv_media_video_frame_release(f[n]);
+    fk_set_(&h.leaves, 1u);
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_U64(fk_get_(&h.had_enough), 0u);
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, m.pts[0], LNV_MEDIA_SEEK_FAST, NULL));
+    for (n = 0u; n < 24u; ++n) LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f[n]));
+    lnv_media_video_decoder_destroy(dec);
+    for (n = 0u; n < 24u; ++n) lnv_media_video_frame_release(f[n]);
+    fk_end_();
+    ID3D10Multithread_Release(h.mt);
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
+/* A thread is just releasing a picture when the decoder is destroyed, and the computer does not let it go on for a while. The
+ * code that it is in belongs to Media Foundation, which may be unloaded with the last decoder: that has to wait. */
+#if defined(LNV_HAS_GPU)
+static void fk_release_(void *user) { lnv_media_video_frame_release((LnvMediaVideoFrame *)user); }
+#endif
+
+static void test_media_mf_pictures_leaving(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static const wchar_t *const names[] = {L"mfplat.dll", L"mfreadwrite.dll", L"msmpeg2vdec.dll"};
+    static Film_ m;
+    HMODULE stay[3]; /* so that it is a failure, and not a crash */
+    LnvMediaVideoFrame *f[5];
+    LnvMediaVideoDecoder *dec;
+    LnvGpuDevice *gpu;
+    LnvThread *th = NULL;
+    Leaving_ l;
+    int64_t t;
+    uint32_t n;
+    LNV_REQUIRE(film_open_(&m));
+    gpu = fk_gpu_(m.ctx);
+    LNV_REQUIRE(gpu != NULL);
+    for (n = 0u; n < 3u; ++n) stay[n] = LoadLibraryW(names[n]);
+    fk_leaving_open_(&l);
+    fk_begin_(FK_MS(2000));
+    g_fk_.leaving = &l;
+    dec = fk_gpu_decoder_(&m, gpu);
+    LNV_REQUIRE(dec != NULL);
+    for (n = 0u; n < 5u; ++n) LNV_CHECK_OK(lnv_media_video_decoder_read_frame(dec, &f[n]));
+    LNV_CHECK_EQ_U64(fk_get_(&g_fk_.textures), 0u);
+    LNV_CHECK_EQ_INT(l.refcount, 2);
+    LNV_REQUIRE(lnv_thread_create(lnv_context_allocator(m.ctx), fk_release_, f[0], "release", &th) == LNV_OK);
+    t = lnv_time_now_ns();
+    while (fk_get_(&l.in) == 0u && fk_ms_since_(t) < 5000.0) lnv_sleep_ns(FK_MS(1));
+    LNV_CHECK_EQ_U64(fk_get_(&l.in), 1u);
+    lnv_media_video_decoder_destroy(dec);
+    LNV_CHECK_EQ_U64(fk_get_(&l.out), 1u);
+    printf("  destroyed after %.0f ms\n", fk_ms_since_(t));
+    lnv_thread_join(th);
+    for (n = 1u; n < 5u; ++n) lnv_media_video_frame_release(f[n]);
+    fk_end_();
+    for (n = 0u; n < 3u; ++n) if (stay[n] != NULL) (void)FreeLibrary(stay[n]);
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
 /* The decoder has fewer places than it says, and there is no memory to move the pictures that the application holds. Whether
  * the reader still answers or not, it can be released: that does not wait for ever for a place. */
 static void test_media_mf_pictures_no_way_out(void)
@@ -3005,6 +3159,8 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.pictures_slow_answer", test_media_mf_pictures_slow_answer},
     {"media.mf.pictures_few_places", test_media_mf_pictures_few_places},
     {"media.mf.pictures_stolen_places", test_media_mf_pictures_stolen_places},
+    {"media.mf.pictures_released_without_device", test_media_mf_pictures_released_without_device},
+    {"media.mf.pictures_leaving", test_media_mf_pictures_leaving},
     {"media.mf.pictures_no_memory", test_media_mf_pictures_no_memory},
     {"media.mf.pictures_no_way_out", test_media_mf_pictures_no_way_out},
     {"media.mf.pictures_threads", test_media_mf_pictures_threads},
