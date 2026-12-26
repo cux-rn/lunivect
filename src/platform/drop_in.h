@@ -1,0 +1,23 @@
+/*
+ * Lunivect Platform - drags of other programs over our windows (RFC-0040 §6).
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_PLATFORM_DROP_IN_H
+#define LUNIVECT_PLATFORM_DROP_IN_H
+
+#include "platform_internal.h"
+
+LNV_EXTERN_C_BEGIN
+
+#if defined(_WIN32)
+LnvResult lnv_win32_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, const char *name);
+/* The IDropTarget of the window; NULL: it has none. */
+void *lnv_win32_drop_target_for_test_(const LnvPlatformWindow *w);
+/* backend_sdl3.c */
+float lnv_sdl_win32_pixels_per_dip_(const LnvPlatformWindow *w);
+void lnv_sdl_win32_accept_drops_(bool on);
+#endif
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_PLATFORM_DROP_IN_H */

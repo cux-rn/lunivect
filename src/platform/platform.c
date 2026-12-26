@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "platform_internal.h"
+#include "clip_formats.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -193,7 +194,8 @@ static LnvResult lnv_platform_be_set_text_input_(LnvPlatform *p, LnvPlatformWind
 
 static void lnv_platform_reap_deferred_windows_(LnvPlatform *p)
 {
-    if (p == NULL || p->host_cb_depth > 0u) return;
+    if (p == NULL || p->host_cb_depth > 0u || p->in_system_call > 0u) return;
+    p->reap_windows = false;
     for (;;) {
         LnvPlatformWindow *w = p->windows;
         while (w != NULL && !w->deferred_destroy) w = w->next;
@@ -214,6 +216,32 @@ static void lnv_platform_reap_deferred_windows_(LnvPlatform *p)
         }
         lnv_platform_window_free_now_(p, w);
     }
+}
+
+void lnv_platform_call_out_(LnvPlatform *p, bool in_system)
+{
+    p->in_callback++;
+    if (in_system) p->in_system_call++;
+}
+
+void lnv_platform_call_back_(LnvPlatform *p, bool in_system)
+{
+    p->in_callback--;
+    if (in_system) p->in_system_call--;
+}
+
+bool lnv_platform_in_callback_(const LnvPlatform *p)
+{
+    return p != NULL && (p->host_cb_depth > 0u || p->in_callback > 0u);
+}
+
+LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn)
+{
+    LnvResult r = lnv_platform_enter_(p, fn);
+    if (r == LNV_OK && p->in_provide) {
+        r = lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "%s: called while content for the clipboard is being made", fn);
+    }
+    return r;
 }
 
 void lnv_platform_host_cb_enter_(LnvPlatform *p)
@@ -863,11 +891,13 @@ void lnv_platform_destroy(LnvPlatform *platform)
                                  "lnv_platform_destroy: called re-entrantly during live resize callback");
         return;
     }
-    if (platform->host_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u || platform->in_callback > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_destroy: called re-entrantly from host callback");
+                                 "lnv_platform_destroy: called inside a handler or a callback of the host");
         return;
     }
+    if (platform->clip_reads_end != NULL) platform->clip_reads_end(platform);
+    if (platform->clip_offer_last != NULL) platform->clip_offer_last(platform);
     lnv_platform_reap_deferred_windows_(platform);
     ctx = platform->ctx;
     a = platform->allocator;
@@ -890,6 +920,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
                        platform->windows->title);
         lnv_platform_window_destroy(platform->windows);
     }
+    if (platform->drop_window != NULL) (void)platform->drop_window(platform, NULL, false);
     platform->be->destroy(platform);
     if (platform->clip_allocs.count > 0u) {
         LNV_LOG_ERRORF(ctx, "platform",
@@ -946,11 +977,12 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
     LNV_VERIFY_ARG_RET(platform != NULL && out != NULL, false);
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_poll_event") != LNV_OK) return false;
-    if (platform->host_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u || platform->in_callback > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_poll_event: called re-entrantly from host callback");
+                                 "lnv_platform_poll_event: called inside a handler or a callback of the host");
         return false;
     }
+    if (platform->reap_windows) lnv_platform_reap_deferred_windows_(platform);
     if (platform->attached_si != NULL) {
         lnv_si_drain_to_platform_(platform->attached_si, platform);
     }
@@ -963,6 +995,7 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
     if (platform->mc_pump != NULL) {
         platform->mc_pump(platform);
     }
+    if (platform->clip_reads_pump != NULL) platform->clip_reads_pump(platform);
     platform->woken = false;
     return lnv_platform_pop_(platform, out);
 }
@@ -973,11 +1006,12 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
     LNV_VERIFY_ARG_RET(platform != NULL && out != NULL, false);
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_wait_event") != LNV_OK) return false;
-    if (platform->host_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u || platform->in_callback > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_wait_event: called re-entrantly from host callback");
+                                 "lnv_platform_wait_event: called inside a handler or a callback of the host");
         return false;
     }
+    if (platform->reap_windows) lnv_platform_reap_deferred_windows_(platform);
     if (platform->attached_si != NULL) {
         lnv_si_drain_to_platform_(platform->attached_si, platform);
     }
@@ -995,6 +1029,7 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
         if (platform->mc_pump != NULL) {
             platform->mc_pump(platform);
         }
+        if (platform->clip_reads_pump != NULL) platform->clip_reads_pump(platform);
         if (platform->attached_si != NULL) {
             lnv_si_drain_to_platform_(platform->attached_si, platform);
         }
@@ -1265,6 +1300,7 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     }
     w->next = platform->windows;
     platform->windows = w;
+    if (platform->drop_window != NULL) (void)platform->drop_window(platform, w, true);   /* it has written into the log why not */
     *out_window = w;
     return LNV_OK;
 }
@@ -1280,7 +1316,8 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     wid = window->id;
     if (p->focused_window_id == wid) p->focused_window_id = 0u;
     lnv_platform_drag_on_window_destroy_(p, wid);
-    if (p->host_cb_depth > 0u) {
+    if (p->host_cb_depth > 0u || p->in_system_call > 0u) {
+        p->reap_windows = true;
         /* Defer actual unlink/free until the active host callback unwinds (KI-182 / KI-404). */
         window->deferred_destroy = true;
         if ((window->text_input_active || p->active_text_input_window_id == wid) && !window->ime_stopping) {
@@ -2311,7 +2348,7 @@ LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf
     static const char fn[] = "lnv_platform_clipboard_set_text";
     LnvResult r;
     LNV_VERIFY_ARG(platform != NULL && utf8 != NULL);
-    r = lnv_platform_enter_(platform, fn);
+    r = lnv_platform_clip_enter_(platform, fn);
     if (r != LNV_OK) return r;
     if (!lnv_utf8_validate(utf8, strlen(utf8), NULL)) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: the text is not valid UTF-8", fn);
@@ -2327,7 +2364,7 @@ LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out)
     static const char fn[] = "lnv_platform_clipboard_get_text";
     LnvResult r;
     LNV_VERIFY_ARG(platform != NULL && out != NULL);
-    r = lnv_platform_enter_(platform, fn);
+    r = lnv_platform_clip_enter_(platform, fn);
     if (r != LNV_OK) return r;
     if (platform->be->clipboard_get_text == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
@@ -2525,7 +2562,7 @@ LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipbo
     size_t total_bytes = 0u;
     LnvResult r;
     LNV_VERIFY_ARG(platform != NULL && items != NULL && count != 0u);
-    r = lnv_platform_enter_(platform, fn);
+    r = lnv_platform_clip_enter_(platform, fn);
     if (r != LNV_OK) return r;
     if (count > LNV_CLIPBOARD_MAX_MIME_TYPES) {
         return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED, "%s: %u formats exceeds limit %u", fn,
@@ -2611,6 +2648,9 @@ LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipbo
             return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
                                       platform->be->name);
         }
+#if defined(_WIN32)
+        platform->clip_conv = lnv_clip_conv_();
+#endif
         return platform->be->clipboard_set_data(platform, merged, merged_count);
     }
 }
@@ -2624,7 +2664,7 @@ LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mim
     if (out_data != NULL) *out_data = NULL;
     if (out_size != NULL) *out_size = 0u;
     LNV_VERIFY_ARG(platform != NULL && mime_type != NULL && out_data != NULL && out_size != NULL);
-    r = lnv_platform_enter_(platform, fn);
+    r = lnv_platform_clip_enter_(platform, fn);
     if (r != LNV_OK) return r;
     if (!lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: invalid MIME type", fn);
@@ -2633,6 +2673,9 @@ LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mim
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
                                   platform->be->name);
     }
+#if defined(_WIN32)
+    platform->clip_conv = lnv_clip_conv_();
+#endif
     r = platform->be->clipboard_get_data(platform, mime_type, out_data, out_size);
     if (r != LNV_OK) {
         *out_data = NULL;
@@ -2668,7 +2711,7 @@ bool lnv_platform_clipboard_has_format(LnvPlatform *platform, const char *mime_t
 {
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     if (platform == NULL || mime_type == NULL) return false;
-    if (lnv_platform_enter_(platform, "lnv_platform_clipboard_has_format") != LNV_OK) return false;
+    if (lnv_platform_clip_enter_(platform, "lnv_platform_clipboard_has_format") != LNV_OK) return false;
     if (!lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) return false;
     if (platform->be->clipboard_has_format == NULL) return false;
     return platform->be->clipboard_has_format(platform, mime_type);
@@ -2681,7 +2724,7 @@ LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform, LnvStrBuf *
     uint32_t count = 0u;
     LnvResult r;
     LNV_VERIFY_ARG(platform != NULL && out_nul_separated != NULL);
-    r = lnv_platform_enter_(platform, fn);
+    r = lnv_platform_clip_enter_(platform, fn);
     if (r != LNV_OK) return r;
     if (platform->be->clipboard_list_formats == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
@@ -2703,7 +2746,7 @@ LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform)
     static const char fn[] = "lnv_platform_clipboard_clear";
     LnvResult r;
     LNV_VERIFY_ARG(platform != NULL);
-    r = lnv_platform_enter_(platform, fn);
+    r = lnv_platform_clip_enter_(platform, fn);
     if (r != LNV_OK) return r;
     if (platform->be->clipboard_clear == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,

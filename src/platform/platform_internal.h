@@ -31,6 +31,7 @@ typedef struct LnvDragPayload_ {
     size_t preview_bytes;
     int32_t preview_hotspot_x_dip;
     int32_t preview_hotspot_y_dip;
+    const struct LnvClipConv_ *conv;   /* Windows: how HTML and files are written (clip_formats.h) */
 } LnvDragPayload_;
 
 /* Forward-declared tray mirror types (src/platform/tray.c; RFC-0026 §5). */
@@ -233,6 +234,7 @@ struct LnvPlatformWindow {
     LnvWindowInsets insets;            /* cached safe-area/IME/gesture insets in DIP (RFC-0025 §4.2) */
     uint64_t focus_edit_gen;           /* monotonic per-window focus/edit version (RFC-0026 §7.1) */
     LnvNativeSurface surface;
+    struct LnvW32DropTarget_ *drop_target; /* Windows */
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
     void *hit_test_user;
@@ -290,6 +292,8 @@ typedef struct LnvClipListBuilder_ {
     uint32_t count;
 } LnvClipListBuilder_;
 
+typedef struct LnvClipOffer_ LnvClipOffer_;   /* clipboard_offer.h */
+typedef struct LnvClipReads_ LnvClipReads_;
 typedef struct LnvHotkeys_ LnvHotkeys_;    /* hotkeys.c */
 
 struct LnvPlatform {
@@ -343,6 +347,22 @@ struct LnvPlatform {
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
     LnvVec clip_allocs;                /* LnvClipAllocRec_ */
+    /* RFC-0040 §7: set by the functions that need them, so that programs without them do not contain what is behind them. */
+    LnvClipOffer_ *clip_offer;         /* Windows: on the clipboard, and can still be asked for */
+    void (*clip_offer_last)(LnvPlatform *p);  /* makes what has not been made and lets go of it: the platform ends */
+    LnvClipReads_ *clip_reads;
+    void (*clip_reads_pump)(LnvPlatform *p);
+    void (*clip_reads_end)(LnvPlatform *p);
+    struct LnvDropIn_ *drop_in;        /* lnv_platform_set_drop_handler: drop_in_win32.c */
+    /* Lets a window receive drags, or ends that. Without a window: ends it for all of them. */
+    LnvResult (*drop_window)(LnvPlatform *p, LnvPlatformWindow *w, bool on);
+    bool in_provide;                   /* LnvDataOffer.provide or .release runs: hands off the clipboard */
+    uint32_t in_callback;              /* > 0 while the application runs inside poll or wait: no events, no destroying */
+    uint32_t in_system_call;           /* > 0 while the system waits for the application: windows are closed later */
+    bool reap_windows;                 /* one was closed then */
+    const struct LnvClipConv_ *clip_conv; /* Windows: how HTML and files are read and written; NULL until a type is asked for */
+    void (*clip_wait)(uint32_t ms);    /* Windows: how to wait for the clipboard while we have an offer on it; NULL: just sleep */
+    uint32_t clip_made;                /* Windows: how often another program has got content that was made for it */
     /* RFC-0032 single-instance attachment (protected by inst->mu on wake) & keep-awake state. */
     LnvSingleInstance *attached_si;
     LnvKeepAwake keep_awake;
@@ -424,8 +444,6 @@ void lnv_platform_app_menu_free_(LnvPlatform *p);
 bool lnv_platform_app_menu_accept_event_(const LnvPlatform *p, const LnvEvent *ev);
 uint32_t lnv_platform_focused_window_id_(const LnvPlatform *p);
 void lnv_drag_payload_free_(const LnvAllocator *a, LnvDragPayload_ *pl);
-LnvResult lnv_drag_bmp_inspect_(LnvPlatform *p, const uint8_t *data, size_t size, const char *fn,
-                                uint32_t *out_bi_size, size_t *out_dib_prefix, size_t *out_bf_off_bits);
 void lnv_platform_drag_emit_cancel_(LnvPlatform *p, LnvPlatformWindow *src);
 void lnv_platform_drag_finish_(LnvPlatform *p, uint64_t drag_id, LnvDragAction action,
                                LnvResult result, bool accepted);
@@ -460,6 +478,11 @@ bool lnv_drag_shell_take_pending_complete_(LnvDragShell_ *shell, uint64_t *out_d
                                            LnvDragAction *out_action, LnvResult *out_result,
                                            bool *out_accepted);
 LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
+/* The same for the functions of the clipboard, which cannot be used while content for it is being made. */
+LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn);
+/* Around every call into the application from inside poll or wait. `in_system`: the system has called us, and waits. */
+void lnv_platform_call_out_(LnvPlatform *p, bool in_system);
+void lnv_platform_call_back_(LnvPlatform *p, bool in_system);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);
@@ -578,6 +601,7 @@ void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
 uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
+bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
  * native display handle exists; false silently without setting last_error or logging ERROR. */
 bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurface *out_surface);
@@ -632,9 +656,6 @@ void lnv_win32_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_win32_system_prefs_take_dirty_(void *state);
 bool lnv_win32_system_prefs_take_locale_changed_(void *state);   /* WM_SETTINGCHANGE "intl", which SDL does not report */
 LnvResult lnv_win32_system_prefs_query_(LnvSystemPrefs *out);
-LnvResult lnv_win32_clip_dib_prefix_size_(LnvPlatform *p, const uint8_t *dib, size_t dib_sz,
-                                          const char *fn, uint32_t *out_bi_size,
-                                          size_t *out_prefix_size);
 #endif
 #if defined(__APPLE__)
 void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);

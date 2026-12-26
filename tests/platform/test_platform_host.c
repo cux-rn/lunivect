@@ -12,6 +12,7 @@
 #include "lunivect/platform.h"
 #include "lunivect/media_controls.h"
 #include "lunivect/platform_android.h"
+#include "clip_formats.h"
 #include "platform_internal.h"
 #include "../../src/core/transfer_internal.h"
 
@@ -6877,10 +6878,8 @@ static void test_host_b4_platform_fixes(void)
         uint8_t bad_bmp[16] = {'X', 'X', 0};
         uint32_t bi = 0u;
         size_t pref = 0u, off = 0u;
-        LNV_CHECK_EQ_INT(lnv_drag_bmp_inspect_(NULL, bad_bmp, sizeof(bad_bmp), "test", &bi, &pref, &off),
-                         LNV_ERR_INVALID_DATA);
-        LNV_CHECK_EQ_INT(lnv_drag_bmp_inspect_(NULL, NULL, 0u, "test", &bi, &pref, &off),
-                         LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bad_bmp, sizeof(bad_bmp), &bi, &pref, &off, NULL), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(NULL, 0u, &bi, &pref, &off, NULL), LNV_ERR_INVALID_DATA);
     }
 }
 

@@ -126,7 +126,7 @@ LNV_INLINE LnvDropInput lnv_drop_input_default(void)
 /**
  * The answer to an LnvDropInput.
  * OVER: `action` NONE refuses; `type` is an index into `types`, the content to fetch when it is released.
- * DROP: `action` is what was done with the content; NONE: nothing.
+ * DROP: `action` is what was done with the content; NONE: nothing, which it always is when LnvDropInput.result is not LNV_OK.
  * @stability experimental
  */
 typedef struct LnvDropReply {

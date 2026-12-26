@@ -14186,6 +14186,30 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_clipboard_set_offer",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataOffer *offer);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_flush",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_flush(LnvPlatform *platform);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_read_async",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *type, LnvClipboardReadFn fn, void *user, uint64_t *out_read_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_clipboard_cancel_read",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_clipboard_cancel_read(LnvPlatform *platform, uint64_t read_id);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_clipboard_set_image_rgba8",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform, uint32_t width, uint32_t height, const uint8_t *rgba8);",
@@ -14207,6 +14231,12 @@
           "name": "lnv_platform_cancel_drag",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_set_drop_handler",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn fn, void *user);",
           "stability": "experimental"
         },
         {
@@ -14629,6 +14659,11 @@
         },
         {
           "name": "LnvPlatformIcon",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvClipboardReadFn",
           "header": "lunivect/platform.h",
           "stability": "experimental"
         },

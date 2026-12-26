@@ -888,9 +888,9 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
 
 /* ==== Clipboard =============================================================================== */
 
-/** Set the UTF-8 clipboard text. @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. */
+/** Set the UTF-8 clipboard text. @thread platform thread @ownership Borrows `platform` and `utf8`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);
-/** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). @thread platform thread @ownership Borrows `platform`; appends into caller-owned `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
+/** Append the clipboard's text to `out` (empty clipboard: nothing appended, LNV_OK). @thread platform thread @ownership Borrows `platform`; appends into caller-owned `out`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO. */
 LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out);
 
 /**
@@ -903,12 +903,15 @@ LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrB
  * If both `text/plain` and `text/plain;charset=utf-8` are supplied in one call, they are treated
  * as the same plain-text format: byte-identical payloads are merged into one entry, while differing
  * payloads return `LNV_ERR_INVALID_ARGUMENT`.
+ * On Windows `text/html` (UTF-8, a page or a part of one) is written as "HTML Format", and `text/uri-list` also as a list of
+ * files if it names nothing but local files, so that other programs can use them (RFC-0040 §7.3).
  * @thread platform-thread
  * @ownership Borrows `platform` and `items`; all names and payloads are deep-copied before return.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, count == 0, invalid/duplicate MIME),
  *         LNV_ERR_INVALID_DATA (`text/plain` contains NUL or invalid UTF-8, or malformed `image/bmp`),
  *         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
  *         LNV_ERR_BUSY (OS clipboard locked by another process), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
  *         the OS clipboard, the clipboard may have been cleared to avoid leaving partial formats).
  * @stability experimental
@@ -918,12 +921,17 @@ LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
 
 /**
  * Atomically read clipboard bytes for `mime_type` into memory allocated by `platform`'s allocator (RFC-0026 §3.3).
+ * On Windows "HTML Format" is read as `text/html`: the whole page in UTF-8, or only the copied part if there is just an empty page
+ * around it. Files that were copied in the Explorer are read as `text/uri-list` (RFC-0040 §7.3). What another program has written is
+ * checked, but not trustworthy.
+ * This can wait for the program that has the content, on Windows for up to 30 s; lnv_platform_clipboard_read_async does not.
  * @thread platform-thread
  * @ownership Borrows `platform` and `mime_type`. On LNV_OK, caller owns `*out_data` (NULL when
  *            `*out_size == 0`) and MUST release it via `lnv_platform_clipboard_free(platform, *out_data)`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (format absent),
  *         LNV_ERR_INVALID_DATA (corrupt OS payload), LNV_ERR_LIMIT_EXCEEDED (payload > 64 MiB),
- *         LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_BUSY (OS clipboard locked), LNV_ERR_TIMEOUT (the program that has the content does not answer),
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide), LNV_ERR_OUT_OF_MEMORY,
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  *         On error sets `*out_data = NULL` and `*out_size = 0` (when non-NULL).
  * @stability experimental
@@ -954,6 +962,7 @@ LNV_API bool lnv_platform_clipboard_has_format(LnvPlatform *platform, const char
  * @thread platform-thread
  * @ownership Borrows `platform`; appends to `out_nul_separated` and writes optional `*out_count`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
  *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  *         On error `out_nul_separated` is rolled back to its original length.
  * @stability experimental
@@ -967,10 +976,87 @@ LNV_API LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform,
  * @thread platform-thread
  * @ownership Borrows `platform`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide),
  *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
+
+/**
+ * Put content on the clipboard that is made when somebody pastes it (RFC-0040 §7). Replaces the clipboard. Pasting can come
+ * minutes later: what `offer->user` points to has to be the content of the moment of copying, not data that is still edited.
+ *
+ * On Windows `offer->provide` runs when a program asks for one of the types, inside lnv_platform_poll_event / _wait_event or any
+ * other call that talks to Windows; that program waits for up to 30 s. While it runs, the functions of the clipboard and
+ * lnv_platform_start_drag return LNV_ERR_PRECONDITION, and closing a window takes effect afterwards. If it fails, that program
+ * gets nothing, and the clipboard stays as it is. `offer->release` runs as soon as nobody can ask any more: another program has
+ * copied something, the clipboard was set or cleared here, everything has been made, or the platform was destroyed;
+ * lnv_platform_destroy first makes what has not been asked for, as lnv_platform_clipboard_flush does.
+ *
+ * Elsewhere, and with the host backend, everything is made at once, and `release` runs before the function returns. Types that fail,
+ * or pass 64 MiB together, are left out then; if none remains, the clipboard does not change and the first error is returned.
+ * With a host that only has a clipboard for text, "text/plain" is copied.
+ *
+ * If there are "text/plain" and "text/plain;charset=utf-8", only the first of them is asked for. "text/uri-list" is a list of files
+ * for other programs on Windows only if it names nothing but local files. Small content that is there already is copied faster with
+ * lnv_platform_clipboard_set_data.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, no types, an invalid or repeated type), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY (another program holds the clipboard), LNV_ERR_UNSUPPORTED (no
+ *         clipboard: the host has none, Android), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_WRONG_THREAD, or an error of `provide`.
+ * @ownership Copies the type names; takes over `offer` on LNV_OK, else leaves it to the caller.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataOffer *offer);
+
+/**
+ * Make all content of the offer on the clipboard now, so that it stays when the program ends. Does nothing when the clipboard belongs
+ * to somebody else. Types that fail, or pass 64 MiB together, are gone when the program ends; the others stay.
+ * lnv_platform_destroy does the same, so this is for programs that end in another way, or that want to have it behind them.
+ * @thread platform-thread (blocks while the content is made)
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (Linux: on Wayland nothing can keep the content, and on X11 it is not implemented yet to
+ *         hand it to a clipboard manager), LNV_ERR_PRECONDITION (inside `provide`), LNV_ERR_BUSY, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
+ * @ownership None.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_flush(LnvPlatform *platform);
+
+/**
+ * Gets what lnv_platform_clipboard_read_async has read. `result` is LNV_OK, or why there is no data: LNV_ERR_NOT_FOUND (the type is
+ * not on the clipboard), LNV_ERR_TIMEOUT (the program that has it, or that holds the clipboard, takes too long),
+ * LNV_ERR_LIMIT_EXCEEDED (more than 64 MiB), LNV_ERR_INVALID_DATA, LNV_ERR_CANCELLED, LNV_ERR_OUT_OF_MEMORY or LNV_ERR_IO.
+ * `type` is what has been read; `data` (NULL if `size` is 0) is valid during the call. It may do everything but take events and
+ * destroy the platform.
+ * @stability experimental
+ */
+typedef void (*LnvClipboardReadFn)(void *user, LnvResult result, const char *type, const uint8_t *data, size_t size);
+
+/**
+ * Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
+ * lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
+ * destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
+ * Only Windows reads on another thread so far; elsewhere the content is read inside that later call, which can take as long as
+ * lnv_platform_clipboard_get_data.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
+ *         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or while the platform is destroyed), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD.
+ * @ownership Copies `type`; borrows `user` until `fn` has run. `out_read_id` may be NULL.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *type,
+                                                    LnvClipboardReadFn fn, void *user, uint64_t *out_read_id);
+
+/**
+ * End a read early. Its `fn` still runs, with LNV_ERR_CANCELLED, inside a later lnv_platform_poll_event or _wait_event.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_NOT_FOUND (it has already ended), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (inside
+ *         LnvDataOffer.provide), LNV_ERR_WRONG_THREAD.
+ * @ownership None.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_clipboard_cancel_read(LnvPlatform *platform, uint64_t read_id);
 
 /**
  * Decoded clipboard RGBA8 image (RFC-0026 §3.3).
@@ -1092,6 +1178,27 @@ LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWind
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);
+
+/**
+ * Receive the drags of other programs on all windows, with their types and actions and the possibility to refuse (RFC-0040 §6). `fn`
+ * answers during the call, because Windows wants to know at once what the cursor shall look like. This replaces LNV_EVENT_DROP_*:
+ * they are not produced while there is a handler. `fn` NULL ends it, and calling it again only changes `fn` and `user`.
+ *
+ * `fn` runs inside lnv_platform_poll_event and _wait_event, and on Windows also inside lnv_platform_start_drag. A wait ends after it.
+ * It gets LNV_DROP_PHASE_OVER for every movement, then either LEAVE, or once more OVER and DROP with the content of the type that it has
+ * asked for. It must not take events, start a drag or destroy the platform; closing a window takes effect afterwards, and there is no
+ * LEAVE for a window that is closed. An answer that `allowed` does not contain counts as LNV_DRAG_ACTION_NONE.
+ *
+ * On Windows the content is fetched while the program that has it waits: if it is slow, this thread waits, too. For files
+ * LNV_DRAG_ACTION_MOVE is never allowed: that program would delete them before you have copied them.
+ * @thread platform-thread
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (so far everywhere but on Windows, and with the host backend: nothing is written to the log, the
+ *         events come as before), LNV_ERR_PRECONDITION (inside `fn`), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, LNV_ERR_INVALID_ARGUMENT,
+ *         LNV_ERR_WRONG_THREAD. After an error everything is as before.
+ * @ownership Borrows `user` until `fn` is NULL or the platform is destroyed.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_set_drop_handler(LnvPlatform *platform, LnvDropFn fn, void *user);
 
 /* ==== File dialogs ============================================================================ */
 

@@ -104,6 +104,16 @@ static bool lnv_transfer_starts_(const uint8_t *s, size_t n, const char *word)
     return true;
 }
 
+bool lnv_transfer_is_windows_name_(const char *path, size_t n)
+{
+    size_t i;
+    for (i = 0u; i < n; ++i) {
+        const unsigned char c = (unsigned char)path[i];
+        if (c < 0x20u || c == 0x7Fu || c == '"' || c == '*' || c == '<' || c == '>' || c == '?' || c == '|' || (c == ':' && i != 1u)) return false;
+    }
+    return true;
+}
+
 /* The path in one line; its length, or 0 if it is not a local file that can be named here. */
 static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char out[LNV_TRANSFER_MAX_PATH_BYTES_ + 1u])
 {
@@ -155,6 +165,7 @@ static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char 
         len -= skip;
         memmove(out, out + skip, len);
     }
+    if (!own && !lnv_transfer_is_windows_name_(out, len)) return 0u;
 #endif
     out[len] = '\0';
     return lnv_utf8_validate(out, len, NULL) ? len : 0u;
