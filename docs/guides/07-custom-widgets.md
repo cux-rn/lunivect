@@ -23,7 +23,8 @@
 | 拖动、选择、键盘、打字、手指 | `event`、`lnv_node_capture_pointer`、`lnv_key_mods_normalize`、`lnv_widget_set_text_input` | 7.8 |
 | 滚动，任意大的内容 | 基类 `ScrollArea`、`lnv_scroll_area_*` | 7.9 |
 | 许多一样高的行 | `LnvScrollContent.row_height`、`lnv_scroll_row_rect`、`lnv_scroll_row_at` | 7.9 |
-| 停在第 n 行、折行以后停在同一段、缩放 | `LnvScrollContent.at_row`、`at_x`、`at_y` | 7.9 |
+| 露出光标那一行，转到第 n 行 | `lnv_scroll_area_reveal_row` | 7.9 |
+| 每行项数变了、折行变了以后停在同一处，缩放 | `LnvScrollContent.at_row`、`at_x`、`at_y` | 7.9 |
 | 拖到边缘外接着滚 | `lnv_scroll_area_follow_pointer` | 7.9 |
 | 复制、粘贴、右键菜单 | `lnv_ui_set_clipboard_text`、`lnv_menu_open_context` | 7.10 |
 | 读屏软件 | `semantic_row`、`semantic_info`、`lnv_node_semantics_changed` | 7.11 |
@@ -159,7 +160,7 @@ int main(void)
 | `lnv_node_invalidate_render` | 能 | 能 | 能 | 不要：每一帧都要求下一帧，界面停不下来 |
 | `lnv_scroll_area_set_content` | 能 | 否 | 能 | 否 |
 | `lnv_node_semantics_changed`、`lnv_node_semantic_states_changed` | 能 | 否 | 能 | 否 |
-| `lnv_scroll_area_scroll_to`、`_reveal`、`_follow_pointer` | 能 | 否 | 否 | 否 |
+| `lnv_scroll_area_scroll_to`、`_reveal`、`_reveal_row`、`_follow_pointer` | 能 | 否 | 否 | 否 |
 | `lnv_node_invalidate_layout`、`lnv_widget_append_internal`、剪贴板 | 能 | 否 | 否 | 否 |
 | 其余会改界面的：建节点、设属性、发事件、开弹出层 | 能 | 否 | 否 | 否 |
 
@@ -401,7 +402,10 @@ static LnvMeasureResult cells_measure(const LnvWidgetSelf *self, LnvConstraints 
     return m;
 }
 
-static void cells_fini(const LnvWidgetSelf *self) { lnv_glyph_grid_destroy(((CellsState *)self->state)->grid); }
+static void cells_fini(const LnvWidgetSelf *self)
+{
+    lnv_glyph_grid_destroy(((CellsState *)self->state)->grid);
+}
 
 typedef struct CellsPiece { /* a part of a line in which all characters look the same */
     const char *text;
@@ -581,14 +585,15 @@ static uint32_t clip_touch_drag(const LnvWidgetSelf *self, LnvVec2 local_point)
 方向键、翻页、行首行尾，每个控件都要写一遍，差别只在一行几项。下面这段可以照抄，列表写 `per_row = 1`：
 
 ```c
-/* Where a key takes the caret: `count` items, `per_row` of them in a row, `page` rows in view. false: not one of these keys. */
 static bool caret_key(const LnvKeyEventData *key, uint64_t count, uint32_t per_row, uint32_t page, uint64_t *io_at)
 {
+    /* `count` items, `per_row` of them in a row; `page` rows fit into the view: view.h / row_height. false: not one of these keys */
     const LnvKeyMods mods = lnv_key_mods_normalize(key->mods);
     const uint64_t at = *io_at, last = count > 0u ? count - 1u : 0u, column = at % per_row;
     const uint64_t far = (uint64_t)(page > 2u ? page - 1u : 1u) * per_row; /* one row stays in view */
     const bool all = (mods & LNV_MOD_PRIMARY) != 0u || per_row == 1u;      /* to the beginning, not to that of the row */
     if (count == 0u || (mods & ~(LNV_MOD_SHIFT | LNV_MOD_PRIMARY)) != 0u) return false;
+    if ((mods & LNV_MOD_PRIMARY) != 0u && key->key != LNV_KEY_HOME && key->key != LNV_KEY_END) return false;
     switch (key->key) {
     case LNV_KEY_LEFT: *io_at = at > 0u ? at - 1u : 0u; return true;
     case LNV_KEY_RIGHT: *io_at = at < last ? at + 1u : last; return true;
@@ -603,7 +608,7 @@ static bool caret_key(const LnvKeyEventData *key, uint64_t count, uint32_t per_r
 }
 ```
 
-选择是两个数：起点和光标。按着 Shift 移动，或拖动时，只动光标；否则起点跟着光标走。选中的是两个数之间的全部。然后调 `lnv_scroll_area_reveal` 露出光标，发 `SELECTION_CHANGE`。
+选择是两个数：起点和光标。按着 Shift 移动，或拖动时，只动光标；否则起点跟着光标走。选中的是两个数之间的全部。然后调 `lnv_scroll_area_reveal_row` 露出光标（7.9），发 `SELECTION_CHANGE`。
 
 **打字**。两种办法：
 
@@ -685,19 +690,21 @@ static uint64_t rows_at(const LnvWidgetSelf *self, LnvVec2 at) /* for a click, a
     if (lnv_scroll_area_state(self->ui, self->node, &scroll) == LNV_OK) (void)lnv_scroll_row_at(&scroll, at.y, &row);
     return row; /* above and below the view: the first and the last one in view. The function returns false then */
 }
+```
 
-static bool rows_reveal(const LnvWidgetSelf *self, uint64_t row)
+光标动了，露出它那一行；“转到第 n 行”把 `NEAREST` 换成 `LNV_LIST_SCROLL_CENTER`。第一次布局之前、还没有数据时也能调，记着，有了行再滚过去：
+
+```c
+static void rows_reveal(const LnvWidgetSelf *self, uint64_t row, double x, double width) /* x, width: the column of the caret, or NAN */
 {
-    LnvScrollState scroll = lnv_scroll_state_init();
-    if (lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK) return false;
-    return lnv_scroll_area_reveal(self->ui, self->node, NAN, (double)row * scroll.row_height, 0.0, scroll.row_height,
-                                  LNV_LIST_SCROLL_NEAREST, false) == LNV_OK;
+    (void)lnv_scroll_area_reveal_row(self->ui, self->node, row, x, width, LNV_LIST_SCROLL_NEAREST, false);
 }
 ```
 
 - **行高由界面取成整数个像素**，至少一个。取整以后的在 `LnvScrollState.row_height` 里，排文字、算位置都用它，不用自己的那个。每一行都从整像素开始，1.5 倍时也一样高。
+- **自己算位置只用 `row_height`，它是 `double`，不用 `float` 的格高。** 第 r 行在内容里的 `min_y + (double)r * row_height`。`LnvGlyphCell.height` 是 `float`，1.5 倍时的 17.33 存不准，乘上几百亿行就差几千行。能用 `lnv_scroll_row_rect`、`lnv_scroll_row_at`、`lnv_scroll_area_reveal_row` 的地方都用它们，就不用自己算。7.14 有一条查这个的测试。
 - **换字号、换缩放时，原来最上面的一行还在最上面**，什么也不用写。只有行数变了，位置也不动。
-- **每行的项数变了**（十六进制的 `bytesPerRow`），行号的意思就变了，只有控件知道该停在哪里。在 `arrange` 里说一次：`c.at_row = (double)(原来最上面的第一个字节 / 新的每行字节数);`。第一次显示就停在第 n 行，也这样写。不写（`NAN`）就不动。一次调用以后，下一次 `arrange` 就不要再写了，不然滚不动。
+- **每行的项数变了**（十六进制的 `bytesPerRow`），行号的意思就变了，只有控件知道该停在哪里。在 `arrange` 里说一次：`c.at_row = (double)(原来最上面的第一个字节 / 新的每行字节数);`。不写（`NAN`）就不动。一次调用以后，下一次 `arrange` 就不要再写了，不然滚不动。
 - 横向的位置是 `scroll.view.x - (float)scroll.x`，表头、行号栏自己在 `draw` 里画，横向用同一个数对齐。
 
 内容**不是一样高的行**时（时间轴、节点图、折行的文字），填 `c.width` 和 `c.height`，自己把内容的位置换成控件里的位置：`scroll.view.x + (float)(x - scroll.x)`，`y` 也一样。
@@ -705,7 +712,7 @@ static bool rows_reveal(const LnvWidgetSelf *self, uint64_t row)
 - **精度**：位置是 `double`，内容可以高 1e13 DIP。只有一条规矩：先用 `double` 减掉 `scroll.x`、`scroll.y`，再变成 `float` 去画。
 - 高度取决于宽度时（折行）：`set_content` 的最后一个参数给出真正能看见的区域，按它再排一次、再调一次。折行变了、要停在同一段：用 `c.at_y` 说那一段现在在哪里。
 - **占位置的滚动条有多宽**：`measure` 里用 `lnv_scroll_area_bar_width(self->ui, self->node)` 问，浮着的是 0。想让所有的列都看得见，就多要这么宽；不然一出现竖的滚动条，就跟着出现横的。
-- **按键不会滚动**：自己移动光标（7.8），再调 `lnv_scroll_area_reveal`。内容变大了、要滚到新的部分，先在 `event` 里调 `set_content`。
+- **按键不会滚动**：自己移动光标（7.8），再调 `lnv_scroll_area_reveal_row`；内容不是行时用 `lnv_scroll_area_reveal`，给一个矩形。内容变大了、要滚到新的部分，先在 `event` 里调 `set_content`。
 - **滚轮**先到 `event`，是 `LNV_UI_EVENT_POINTER_WHEEL`，数字在 `e->input->u.pointer` 的 `wheel_x`、`wheel_y`（格数，往下是负的）。要用 Ctrl+滚轮缩放，自己处理并返回 `true`；其余返回 `false`，界面就滚动。
 - **停在末尾**：`flags` 写 `LNV_SCROLL_STICK_BOTTOM`，看着末尾时新的行会跟着走，往上翻了就不动。一开始也停在末尾。
 - **内容的起点可以不是 0**（`c.x`、`c.y`），也可以是负数。终端丢掉最旧的 1000 行：`c.y` 加上 1000 行的高度，画面不动（7.15）。
@@ -882,7 +889,10 @@ static uint64_t lines_focused_row(const LnvWidgetSelf *self) /* UINT64_MAX: none
 **自己加的部分**，例如光标所在的一个字节：读屏软件要一个一个字节念，就给它一个单独的编号，光标每动一次编号就不同。和行一起用时，编号从 `LNV_SCROLL_PART_ID` 起，下面的归行用；没有行的控件（节点图，7.15）用 1 以上的任何数。
 
 ```c
-static uint32_t lines_byte_id(const LinesState *s) { return LNV_SCROLL_PART_ID + (uint32_t)(s->caret % 0x7FFFFFFFu); }
+static uint32_t lines_byte_id(const LinesState *s)
+{
+    return LNV_SCROLL_PART_ID + (uint32_t)(s->caret % 0x7FFFFFFFu);
+}
 
 static uint32_t lines_parts(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
 {
@@ -890,7 +900,10 @@ static uint32_t lines_parts(const LnvWidgetSelf *self, uint32_t *out_ids, uint32
     return 1u;
 }
 
-static uint32_t lines_focused_part(const LnvWidgetSelf *self) { return lines_byte_id((const LinesState *)self->state); }
+static uint32_t lines_focused_part(const LnvWidgetSelf *self)
+{
+    return lines_byte_id((const LinesState *)self->state);
+}
 
 static LnvResult lines_part_info(const LnvWidgetSelf *self, uint32_t id, LnvSemanticInfo *info)
 {
@@ -1065,6 +1078,31 @@ static void rows_test(Host *h, LnvNode view)
 }
 ```
 
+内容能很大的控件，抄这一条：缩放 1.5 倍，数据是 1 TB（回调里现算，不用真的有），走到末尾。`float` 算出来的位置在这里露馅：
+
+```c
+static void far_end_test(Host *h, LnvNode view)
+{
+    /* host_open with a scale of 1.5; `view` has 1 TB, for example 2^36 rows of 16 bytes */
+    const LnvRect box = lnv_node_window_bounds(host_ui(h), view);
+    LnvScrollState s = lnv_scroll_state_init();
+    LnvRect row;
+    uint64_t last;
+    host_check(h, lnv_node_focus(host_ui(h), view, LNV_FOCUS_PROGRAM), "focus");
+    host_key(h, LNV_KEY_END, LNV_MOD_PRIMARY);
+    host_frame(h, 16u);
+    host_settle(h);
+    host_check(h, lnv_scroll_area_state(host_ui(h), view, &s), "lnv_scroll_area_state");
+    last = s.row_count - 1u;
+    row = lnv_scroll_row_rect(&s, last);
+    if (!lnv_scroll_row_in_view(&s, last) || fabsf(row.y + row.h - (s.view.y + s.view.h)) > 0.01f) {
+        printf("FAILED: Ctrl+End does not show the end\n");
+    }
+    host_click(h, box.x + s.view.x + 20.0f, box.y + row.y + 1.0f, 0u); /* a scroll bar may lie over the lower part of it */
+    host_frame(h, 16u); /* now ask the widget what is selected: something in the row `last` */
+}
+```
+
 - 要按键而不点它：`lnv_node_focus(ui, node, LNV_FOCUS_PROGRAM)`。
 - 右键是 `host_right_click`，别的键盘布局是 `host_key_at`（给出 `scancode`），切换到别的窗口再回来是 `host_window_focus`。还没有的输入，用 `lnv_ui_push_event` 自己送。
 - `host_close` 会查泄漏：还有 Lunivect 的对象、还有内存没放掉就报错退出。内存只查从 `lnv_context_allocator(lnv_ui_context(ui))` 拿的，所以控件自己要内存时用 `lnv_alloc` 和它，不用 `malloc`。
@@ -1075,7 +1113,7 @@ static void rows_test(Host *h, LnvNode view)
 
 **终端**。内容是等高的行（7.9），行高用格子的高度，`flags` 写 `LNV_SCROLL_STICK_BOTTOM`；字用格子画（7.6），一行里每段颜色一次。光标闪烁在 7.3，选择和复制在 7.8～7.10。
 
-丢掉最旧的行时，把丢掉的总行数记着：`c.y = (double)丢掉的 * (double)cell.height;`，`c.row_count` 是还在的。往上翻着看的人，画面不动；行号从还在的第一行算起。
+丢掉最旧的行时，把内容的起点往下挪同样多：`c.y` 加上 `(double)丢掉的行数 * scroll.row_height`（`scroll` 是丢之前的状态），`c.row_count` 减去丢掉的。往上翻着看的人，画面不动；行号从还在的第一行算起。同一次 `arrange` 里字号也变了的话，起点不挪，改说 `c.at_row = (double)scroll.first_row - (double)丢掉的行数;`。
 
 按键要变成字节发给里面的程序。**会写出字的键，`KEY_DOWN` 和 `TEXT_INPUT` 都会来**，只在一处处理，否则字母发两次。Ctrl+C 要发给程序，不是复制；macOS 上 Command+C 是复制，Ctrl+C 发给程序：
 

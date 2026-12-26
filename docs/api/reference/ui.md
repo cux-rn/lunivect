@@ -3947,8 +3947,9 @@ typedef struct LnvScrollContent {
     uint32_t flags;                   /* LNV_SCROLL_* */
     LnvRect area;                     /* local to the node: the part of it that scrolls, with room for the bars. What is
                                        * beside it, such as headers and row numbers, stays where it is. Its edges go to whole
-                                       * pixels, inwards from the middle of one */
-    double x, y;                      /* where the content begins; usually 0 */
+                                       * pixels, inwards from the middle of one; content that has room in it before that does
+                                       * not scroll */
+    double x, y;                      /* where the content begins; usually 0. With rows, `y` goes to a whole pixel */
     double width, height;             /* >= 0. Exact to a pixel up to 1e13; no number of the content is beyond 1e30 */
     /* What is at the top left corner of the view, inside of contentInsets, after this call; limited to what there is, so INFINITY
      * is the end. NAN: the position stays. It raises no onScroll and ends an animation on that axis. For the first layout, and for
@@ -3988,10 +3989,11 @@ typedef struct LnvScrollState {
     double x, y;                      /* the content at the top left corner of `view`; on a whole pixel. Before the
                                        * beginning or beyond the end while a finger pulls it there, or below contentInsets */
     double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
-    double min_x, min_y;
+    double min_x, min_y;              /* where the content begins: LnvScrollContent.x and y */
     double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
     /* 0 if the content is not rows: */
-    double row_height;                /* whole pixels */
+    double row_height;                /* whole pixels. Row `r` begins at min_y + (double)r * row_height; a float, such as
+                                       * LnvGlyphCell.height, is not exact enough for that */
     uint64_t row_count;
     uint64_t first_row;               /* the first one in view */
     float first_row_y;                /* its top, local to the node: above view.y if a part of the row is cut off */
@@ -4120,6 +4122,26 @@ its beginning is shown. `x` or `y` NaN: leave that axis alone. What is beyond th
 lnv_scroll_area_set_content gave cannot be shown: when the content has grown, call that first.
 @param align  LNV_LIST_SCROLL_NEAREST, or where to put it: _START, _CENTER, _END.
 @return As lnv_scroll_area_scroll_to.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_reveal_row`
+
+```c
+LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width, LnvListScrollAlign align,
+                                             bool animate);
+```
+
+lnv_scroll_area_reveal for a row, where the content is rows: "go to line n", and after each move of a caret. Nobody has to know
+where the row is. While there are no rows yet, because there has been no layout, no font or nothing to show, this is kept, and
+done without a motion and without onScroll as soon as there are some, whatever `at_*` say in lnv_scroll_area_set_content. The last
+call counts, and so does a later one of lnv_scroll_area_scroll_to or lnv_scroll_area_reveal.
+@param row    beyond the last one: the last one, so UINT64_MAX is the end. As with lnv_scroll_area_reveal, when there are more rows
+              now, call lnv_scroll_area_set_content first.
+@param x      with `width`: what of the row has to be seen, such as the column of the caret. NaN: do not scroll sideways.
+@param align  LNV_LIST_SCROLL_NEAREST: no more than needed; or _START, _CENTER, _END.
+@return As lnv_scroll_area_scroll_to; LNV_ERR_INVALID_ARGUMENT also if the content is not rows.
 @ownership Borrows `ui`.
 @thread owner-thread
 @stability experimental

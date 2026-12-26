@@ -28,6 +28,7 @@ typedef struct RwSays_ { /* what the test says and hears; the widget points to i
     LnvResult row_result;     /* of semantic_row */
     LnvNode child;            /* over the third row in view */
     /* heard */
+    LnvRect area;             /* as it was said, not on whole pixels */
     LnvRect view;
     LnvScrollState arranged, drawn;
     uint32_t arranges, scrolls;
@@ -58,6 +59,7 @@ static void rw_arrange_(const LnvWidgetSelf *self, LnvRect box)
     RwSays_ *y = rw_says_(self);
     LnvScrollContent c = y->c;
     if (!(c.area.w > 0.0f)) c.area = lnv_rect(box.x + y->left, box.y, fmaxf(0.0f, box.w - y->left), box.h);
+    y->area = c.area;
     y->arranges++;
     LNV_CHECK_OK(lnv_scroll_area_set_content(self->ui, self->node, &c, &y->view));
     y->c.at_x = y->c.at_y = y->c.at_row = (double)NAN; /* it is said once */
@@ -370,7 +372,8 @@ static bool rw_sound_(const RwRig_ *g, const char *when)
     const LnvScrollState s = rw_at_(g);
     const double scale = (double)g->scale, h = g->says.c.row_height;
     const double px = fmax(1.0, floor(h * scale + 0.5));
-    const double top = floor((s.y - g->says.c.y) * scale + 0.5), high = floor((double)s.view.h * scale + 0.5); /* pixels */
+    const double from = floor(g->says.c.y * scale + 0.5) / scale; /* the first row is on a whole pixel as well */
+    const double top = floor((s.y - from) * scale + 0.5), high = floor((double)s.view.h * scale + 0.5); /* pixels */
     const uint64_t count = g->says.c.row_count;
     uint64_t r = s.first_row > 3u ? s.first_row - 3u : 0u, hit = 0u;
     uint32_t in_view = 0u;
@@ -379,7 +382,10 @@ static bool rw_sound_(const RwRig_ *g, const char *when)
     LnvValue in;
     LNV_CHECK_OK(lnv_node_get(g->ui, g->node, LNV_PROP_CONTENT_INSETS, &in));
     if (count > 0u) all += (double)in.u.thickness.top + (double)in.u.thickness.bottom;
-    ok = ok && fabs((s.max_y - s.min_y) - fmax(0.0, all - (double)s.view.h)) <= 0.01 + 1e-15 * (double)count * px;
+    ok = ok && fabs(s.min_y - from) < 1e-9;
+    all -= (double)s.view.h;
+    if (all <= (double)g->says.area.h - (double)s.view.h + 1e-4) all = 0.0; /* there was room for all of it before the area went to pixels */
+    ok = ok && fabs((s.max_y - s.min_y) - all) <= 0.01 + 1e-15 * (double)count * px;
     for (; ok && r < count && r < s.first_row + s.rows_in_view + 3u; ++r) {
         const double y0 = (double)r * px - top; /* below the top of the view */
         const bool seen = high > 0.0 && y0 < high && y0 + px > 0.0;
@@ -456,6 +462,25 @@ static void test_rows_first_row_stays(void)
     LNV_CHECK(fabs(s.row_height * 1.5 - 32.0) < 1e-9);
     LNV_CHECK(s.first_row_y == s.view.y);
     LNV_CHECK(rw_sound_(&g, "another scale"));
+    /* the rows are as high on both monitors, but the first one is not on a whole pixel of the one: it goes to another place, and all of
+     * them with it */
+    g.scale = 1.0f;
+    g.says.c.y = -68.5;
+    g.says.c.row_height = 41.0;
+    rw_again_(&g);
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 319u, NAN, 0.0, LNV_LIST_SCROLL_START, false));
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 919u, NAN, 0.0, LNV_LIST_SCROLL_START, true));
+    rw_frame_(&g);
+    g.scale = 2.0f;
+    rw_frame_(&g);
+    rw_settle_(&g);
+    s = rw_at_(&g);
+    LNV_CHECK(s.min_y == -68.5 && s.first_row == 919u && s.first_row_y == s.view.y);
+    g.scale = 1.0f;
+    rw_frame_(&g);
+    s = rw_at_(&g);
+    LNV_CHECK(s.min_y == -68.0 && s.first_row == 919u && s.first_row_y == s.view.y);
+    g.says.c.y = 0.0;
     /* a part of it is cut off, and as much afterwards */
     g.scale = 1.0f;
     g.says.c.row_height = 20.0;
@@ -888,6 +913,24 @@ static void test_rows_area_on_pixels(void)
         LNV_CHECK(rw_whole_((double)v.x, scale) && rw_whole_((double)v.y, scale) && rw_whole_((double)(v.x + v.w), scale) &&
                   rw_whole_((double)(v.y + v.h), scale));
         LNV_CHECK(fabs((double)v.x - 10.3) * scale <= 0.51 && fabs((double)(v.y + v.h) - 120.8) * scale <= 0.51);
+        /* A widget that is as large as its content has nothing to scroll and no bars, though the view is up to a pixel smaller. */
+        g.says.c.area = lnv_rect(1.0f, 1.0f, 198.0f, 198.0f);
+        g.says.c.row_height = 0.0;
+        g.says.c.width = g.says.c.height = 198.0;
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO));
+        rw_again_(&g);
+        LNV_CHECK(rw_at_(&g).max_x == 0.0 && rw_at_(&g).max_y == 0.0);
+        LNV_CHECK((double)rw_at_(&g).view.w > 198.0 - 1.01 / scale);
+        g.says.c.width += 1.5 / scale; /* and one that is larger has */
+        rw_again_(&g);
+        LNV_CHECK(rw_at_(&g).max_x >= 1.49 / scale);
+        g.says.c.width = 198.0;
+        g.says.c.height += 1.5 / scale;
+        rw_again_(&g);
+        LNV_CHECK(rw_at_(&g).max_y >= 1.49 / scale);
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER));
+        g.says.c.row_height = 20.0;
         g.says.c.area = lnv_rect(10.0f, 20.0f, 0.2f, 0.0f); /* never less than nothing */
         rw_again_(&g);
         LNV_CHECK(rw_at_(&g).view.w >= 0.0f && rw_at_(&g).view.h >= 0.0f);
@@ -1241,6 +1284,183 @@ static void test_rows_reader_is_told(void)
     rw_close_(&g);
 }
 
+/* A row is where lnv_scroll_area_reveal_row was asked to put it, to the pixel, unless the content ends before that. */
+static bool rw_shown_(const RwRig_ *g, uint64_t row, LnvListScrollAlign align, const char *when)
+{
+    const LnvScrollState s = rw_at_(g);
+    const LnvRect at = lnv_scroll_row_rect(&s, row);
+    const float px = 1.0f / g->scale;
+    float above, below, off;
+    LnvValue in;
+    bool ok;
+    LNV_CHECK_OK(lnv_node_get(g->ui, g->node, LNV_PROP_CONTENT_INSETS, &in));
+    above = at.y - (s.view.y + in.u.thickness.top);
+    below = s.view.y + s.view.h - in.u.thickness.bottom - (at.y + at.h);
+    off = in.u.thickness.top + in.u.thickness.bottom > 0.0f ? px : 0.01f; /* insets need not be whole pixels */
+    if (above + below < 0.0f) align = LNV_LIST_SCROLL_START; /* no room for all of it: its beginning */
+    ok = above > -off && (below > -off || above + below < 0.0f);
+    if (align == LNV_LIST_SCROLL_START) ok = ok && (above < off || s.pos_y == s.max_y);
+    if (align == LNV_LIST_SCROLL_END) ok = ok && (below < off || s.pos_y == s.min_y);
+    if (align == LNV_LIST_SCROLL_CENTER) ok = ok && (fabsf(above - below) < 2.0f * px || s.pos_y == s.min_y || s.pos_y == s.max_y);
+    if (!ok) {
+        printf("%s: row %llu, align %u: %g above it and %g below, position %g of %g to %g\n", when, (unsigned long long)row, (unsigned)align,
+               (double)above, (double)below, s.pos_y, s.min_y, s.max_y);
+        LNV_CHECK(false);
+    }
+    return ok;
+}
+
+static void test_rows_reveal(void)
+{
+    static const LnvListScrollAlign aligns[] = {LNV_LIST_SCROLL_NEAREST, LNV_LIST_SCROLL_START, LNV_LIST_SCROLL_CENTER, LNV_LIST_SCROLL_END};
+    static const uint64_t rows[] = {68719476735u, 0u, 5u, 5000000000u, 5000000003u, 34359738367u, 68719476700u, 1u};
+    static RwRig_ g;
+    LnvScrollState s;
+    size_t i, k;
+    double x;
+    LNV_REQUIRE(rw_open_(&g));
+    g.scale = 1.5f;
+    g.says.c.y = -77.0; /* the first row is not at 0 */
+    rw_make_(&g, g.plain, 200.0f, 200.0f, 17.3, 68719476736u); /* 1 TB, 16 bytes in a row */
+    g.says.c.width = 1000.0;
+    rw_again_(&g);
+    for (i = 0u; i < LNV_ARRAY_COUNT(rows); ++i) {
+        for (k = 0u; k < LNV_ARRAY_COUNT(aligns); ++k) {
+            LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, rows[i], NAN, 0.0, aligns[k], false));
+            LNV_CHECK(rw_shown_(&g, rows[i], aligns[k], "reveal"));
+        }
+    }
+    /* as far as needed, and not at all if it is in view */
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 1000u, NAN, 0.0, LNV_LIST_SCROLL_START, false));
+    s = rw_at_(&g);
+    LNV_CHECK(s.first_row == 1000u && fabs(s.min_y * 1.5 + 115.0) < 1e-9);
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 1003u, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false));
+    LNV_CHECK(rw_at_(&g).pos_y == s.pos_y);
+    /* beyond the last one is the last one */
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, UINT64_MAX, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false));
+    s = rw_at_(&g);
+    LNV_CHECK(s.pos_y == s.max_y && s.first_row + s.rows_in_view == 68719476736u);
+    /* sideways only when asked, and then for a part of the row */
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 7u, 600.0, 10.0, LNV_LIST_SCROLL_NEAREST, false));
+    x = rw_at_(&g).pos_x;
+    LNV_CHECK(x > 400.0 && x <= 600.0);
+    LNV_CHECK(rw_shown_(&g, 7u, LNV_LIST_SCROLL_NEAREST, "both ways"));
+    LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 9000u, NAN, 0.0, LNV_LIST_SCROLL_CENTER, true));
+    rw_settle_(&g);
+    LNV_CHECK(rw_at_(&g).pos_x == x && rw_shown_(&g, 9000u, LNV_LIST_SCROLL_CENTER, "with a motion"));
+    /* what cannot be */
+    LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, g.node, 1u, 0.0, -1.0, LNV_LIST_SCROLL_NEAREST, false), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, g.node, 1u, NAN, 0.0, LNV_LIST_SCROLL_END + 1u, false), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, lnv_ui_root(g.ui), 1u, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(NULL, g.node, 1u, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false), LNV_ERR_INVALID_ARGUMENT);
+    g.says.c.row_height = 0.0;
+    g.says.c.height = 5000.0;
+    rw_again_(&g);
+    LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, g.node, 1u, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(strstr(lnv_context_last_error(g.ctx), "rows") != NULL);
+    lnv_node_destroy(g.ui, g.node);
+    LNV_CHECK_EQ_INT(lnv_scroll_area_reveal_row(g.ui, g.node, 1u, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false), LNV_ERR_STALE_HANDLE);
+    rw_close_(&g);
+}
+
+/* Before there are rows it is kept: "go to line n" can be said before the first layout, before there is a font, and before there is
+ * something to show. */
+static void test_rows_reveal_early(void)
+{
+    int how;
+    for (how = 0; how < 8; ++how) {
+        static RwRig_ g;
+        LnvScrollState s;
+        const bool late_height = (how & 1) != 0, late_count = (how & 2) != 0;
+        LNV_REQUIRE(rw_open_(&g));
+        g.scale = 1.25f;
+        g.says.twice = (how & 4) != 0;
+        g_rw_says = &g.says;
+        LNV_CHECK_OK(lnv_node_create(g.ui, g.plain, &g.node));
+        rw_size_(&g, 200.0f, 200.0f);
+        LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 500u, 300.0, 5.0, LNV_LIST_SCROLL_CENTER, true));
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), g.node));
+        g.says.c.width = 1000.0;
+        g.says.c.flags = LNV_SCROLL_STICK_BOTTOM; /* that is asked for wins */
+        g.says.c.row_height = late_height ? 0.0 : 21.0;
+        g.says.c.row_count = late_count ? 0u : 1000u;
+        rw_frame_(&g);
+        if (late_height || late_count) {
+            LNV_CHECK_EQ_U64(rw_at_(&g).rows_in_view, 0u);
+            LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 600u, 400.0, 5.0, LNV_LIST_SCROLL_CENTER, false)); /* no, there */
+            rw_again_(&g);
+            g.says.c.row_height = 21.0;
+            g.says.c.row_count = 1000u;
+            rw_again_(&g);
+        }
+        LNV_CHECK(rw_shown_(&g, late_height || late_count ? 600u : 500u, LNV_LIST_SCROLL_CENTER, "early"));
+        s = rw_at_(&g);
+        LNV_CHECK(s.pos_x > 190.0 && s.pos_x < 310.0);
+        LNV_CHECK_EQ_U64(g.says.scrolls, 0u);
+        /* once: from now on it stays where the user goes */
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 0.0, 0.0, false));
+        rw_again_(&g);
+        rw_again_(&g);
+        LNV_CHECK(rw_at_(&g).pos_y == 0.0 && rw_at_(&g).pos_x == 0.0);
+        rw_close_(&g);
+    }
+    /* what is said later counts */
+    for (how = 0; how < 3; ++how) {
+        static RwRig_ g;
+        LNV_REQUIRE(rw_open_(&g));
+        g_rw_says = &g.says;
+        LNV_CHECK_OK(lnv_node_create(g.ui, g.plain, &g.node));
+        rw_size_(&g, 200.0f, 200.0f);
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), g.node));
+        if (how != 1) rw_frame_(&g); /* no rows yet */
+        LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 500u, NAN, 0.0, LNV_LIST_SCROLL_START, false));
+        if (how < 2) LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, how == 0 ? 0.0 : 40.0, false));
+        else g.says.c.at_row = 3.0;
+        g.says.c.row_height = 20.0;
+        g.says.c.row_count = 1000u;
+        rw_again_(&g);
+        /* `at_row` is what the class shows when nobody has asked for anything */
+        LNV_CHECK_EQ_U64(rw_at_(&g).first_row, how == 0 ? 0u : how == 1 ? 2u : 500u);
+        rw_close_(&g);
+    }
+    /* and sideways, each for itself */
+    for (how = 0; how < 3; ++how) {
+        static RwRig_ g;
+        LNV_REQUIRE(rw_open_(&g));
+        g_rw_says = &g.says;
+        g.says.c.width = 1000.0;
+        LNV_CHECK_OK(lnv_node_create(g.ui, g.plain, &g.node));
+        rw_size_(&g, 200.0f, 200.0f);
+        LNV_CHECK_OK(lnv_node_append(g.ui, lnv_ui_root(g.ui), g.node));
+        if (how != 0) rw_frame_(&g);
+        if (how == 1) LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 500u, 300.0, 5.0, LNV_LIST_SCROLL_START, false));
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 60.0, NAN, false));
+        if (how == 2) { /* the user goes elsewhere before that */
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_WHEEL;
+            ev.timestamp_ns = g.t;
+            ev.u.pointer.x = ev.u.pointer.y = 50.0f;
+            ev.u.pointer.wheel_x = 20.0f;
+            ev.u.pointer.wheel_unit_dip = 48.0f;
+            LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+            rw_frame_(&g);
+            rw_settle_(&g);
+            LNV_CHECK(rw_at_(&g).pos_x != 60.0);
+        }
+        {
+            const double x = how == 2 ? rw_at_(&g).pos_x : 60.0;
+            if (how != 1) LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, 500u, NAN, 0.0, LNV_LIST_SCROLL_START, false));
+            g.says.c.row_height = 20.0;
+            g.says.c.row_count = 1000u;
+            rw_again_(&g);
+            LNV_CHECK(rw_at_(&g).pos_x == x && rw_at_(&g).first_row == 500u);
+        }
+        rw_close_(&g);
+    }
+}
+
 /* The callbacks for rows are of no use without a ScrollArea. */
 static void test_rows_need_an_area(void)
 {
@@ -1313,10 +1533,12 @@ static void test_rows_anything(void)
         told = g.told;
         for (step = 0; step < 200 && ok; ++step) {
             LnvScrollState was = rw_at_(&g);
-            bool same_row = false;
+            bool same_row = false, shown = false;
+            uint64_t to_row = 0u;
+            LnvListScrollAlign align = LNV_LIST_SCROLL_NEAREST;
             LnvValue v;
             char when[64];
-            const uint32_t what = rw_rnd_(16u);
+            const uint32_t what = rw_rnd_(18u);
             memset(&v, 0, sizeof(v));
             switch (what) {
             case 0: rw_wheel_(&g, (float)rw_rnd_(9u) - 4.0f); break;
@@ -1349,6 +1571,13 @@ static void test_rows_anything(void)
                 g.says.cell = (cls == g.cells || cls == g.kid) && g.says.caret != RW_NONE && rw_rnd_(2u) != 0u;
                 lnv_node_semantics_changed(g.ui, g.node, 0u, LNV_SEM_CHANGE_STRUCTURE); /* the cell */
                 break;
+            case 16: case 17:
+                to_row = (uint64_t)rw_rnd_(3500u) + (was.row_count > 4000u && rw_rnd_(2u) != 0u ? was.row_count - 2000u : 0u);
+                align = (LnvListScrollAlign)rw_rnd_(4u);
+                LNV_CHECK_OK(lnv_scroll_area_reveal_row(g.ui, g.node, to_row, NAN, 0.0, align, rw_rnd_(2u) != 0u));
+                if (to_row >= was.row_count) to_row = was.row_count - 1u;
+                shown = was.row_count > 0u && (double)was.view.h >= was.row_height;
+                break;
             case 14: g.says.c.flags = rw_rnd_(2u) != 0u ? LNV_SCROLL_STICK_BOTTOM : 0u; break;
             default: LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, rw_rnd_(3u))); break;
             }
@@ -1358,7 +1587,7 @@ static void test_rows_anything(void)
                 lnv_node_semantics_changed(g.ui, g.node, 0u, LNV_SEM_CHANGE_STRUCTURE);
             }
             rw_again_(&g);
-            if (rw_rnd_(3u) == 0u || same_row) rw_settle_(&g);
+            if (rw_rnd_(3u) == 0u || same_row || shown) rw_settle_(&g);
             (void)snprintf(when, sizeof(when), "seed %d, step %d, what %u", seed, step, (unsigned)what);
             ok = rw_sound_(&g, when) && rw_reader_(&g, cls, when);
             if (ok && same_row && was.rows_in_view > 0u && (g.says.c.flags & LNV_SCROLL_STICK_BOTTOM) == 0u) {
@@ -1371,6 +1600,7 @@ static void test_rows_anything(void)
                     ok = false;
                 }
             }
+            if (ok && shown) ok = rw_shown_(&g, to_row, align, when);
             /* when it is at rest, all has been told */
             if (ok && rw_rnd_(2u) == 0u) {
                 rw_settle_(&g);
@@ -1408,6 +1638,8 @@ LNV_TEST_SUITE(ui_rows) = {
     {"ui.rows.reader", test_rows_reader},
     {"ui.rows.own_parts", test_rows_own_parts},
     {"ui.rows.reader_is_told", test_rows_reader_is_told},
+    {"ui.rows.reveal", test_rows_reveal},
+    {"ui.rows.reveal_early", test_rows_reveal_early},
     {"ui.rows.need_an_area", test_rows_need_an_area},
     {"ui.rows.anything", test_rows_anything},
 };

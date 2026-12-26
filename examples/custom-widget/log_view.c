@@ -161,10 +161,7 @@ static void select_lines(const LnvWidgetSelf *self, uint64_t anchor, uint64_t ca
         }
         (void)lnv_ui_dispatch(self->ui, self->node, LNV_UI_EVENT_SELECTION_CHANGE, &now);
     }
-    if (reveal) {
-        (void)lnv_scroll_area_reveal(self->ui, self->node, NAN, (double)caret * scroll.row_height, 0.0, scroll.row_height,
-                                     LNV_LIST_SCROLL_NEAREST, false);
-    }
+    if (reveal) (void)lnv_scroll_area_reveal_row(self->ui, self->node, caret, NAN, 0.0, LNV_LIST_SCROLL_NEAREST, false);
 }
 
 static bool copy_selection(const LnvWidgetSelf *self)

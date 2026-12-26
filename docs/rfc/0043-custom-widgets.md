@@ -123,7 +123,7 @@
 |---|---|---|---|---|
 | `lnv_scroll_area_set_content` | 能 | 否 | 能 | 否 |
 | `lnv_scroll_area_state` | 能 | 能 | 能 | 能 |
-| `lnv_scroll_area_scroll_to`、`_reveal`、`_follow_pointer` | 能 | 否 | 否 | 否 |
+| `lnv_scroll_area_scroll_to`、`_reveal`、`_reveal_row`（§17.1）、`_follow_pointer` | 能 | 否 | 否 | 否 |
 | `lnv_ui_text_engine`、`lnv_ui_fonts`、`lnv_node_text_style`、`lnv_node_content_scale`、`lnv_ui_time_ns`、`lnv_node_theme_token`、`lnv_ui_widget_user` | 能 | 能 | 能 | 能 |
 | `lnv_ui_set_clipboard_text`、`lnv_ui_get_clipboard_text` | 能 | 否 | 否 | 否 |
 | `lnv_node_semantics_changed`、`lnv_node_semantic_states_changed` | 能 | 否 | 能 | 否 |
@@ -1488,6 +1488,22 @@ for (i = 0u; i < st.rows_in_view; ++i) {
 5. `row_height` 是 0（还没有字体）和 `row_count` 是 0 都不是错误：没有行。行高是负数或不是有限的数是错误。
 6. `lnv_scroll_row_at` 夹到**看得见的**第一行和最后一行，不是内容的头尾：拖动选择时，指针在视口外面，选到边上那一行，其余的等内容滚过来。点在行上返回真；在行外面（内容比视口短，点了空的地方）返回假，同时仍给出最近的一行。没有行时返回假，行号是 0。
 7. 横向的位置不变：内容的 x 画在 `view.x - (float)x`。
+7a. 内容从 `y` 开始，`y` 也取到整像素，否则没有一行在整像素上。只是取整的结果变了（换缩放），原来那一行还在原处。
+
+**露出一行**（2026-12-27 加，架构师批准）。写法是 `lnv_scroll_area_reveal`，只是说行号：
+
+```c
+LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width,
+                                             LnvListScrollAlign align, bool animate);
+```
+
+为什么要它：把盲测的十六进制查看器改用这一节的接口时，写接口的人自己把行号乘上了 `LnvGlyphCell.height`，那是 `float`，1.5 倍时 1 TB 的末尾差了 2600 行。行怎样取整、内容从哪里开始，是核心的事，控件不必知道。
+
+- 行号超出最后一行，就是最后一行（`UINT64_MAX` 是末尾）：数据正好变短时不用先问。
+- 还没有行时（没有布局过、没有字体、没有数据）记下来，有了行就滚过去，没有动画，不发 `onScroll`。最后一次说的算数，之后的 `lnv_scroll_area_scroll_to`、`lnv_scroll_area_reveal` 也盖过它。`at_*` 盖不过：还没有行，就没有什么位置要保住，控件第一次 `arrange` 顺手写的 `at_row = 0` 不该把应用要看的那一行冲掉（改盲测的 `hex_view.c` 时真的发生了）。盲测 2.7 就卡在这里。
+- `x`、`width` 是这一行里要露出的部分，`x` 是 NAN 时横向不动。
+- 内容不是行时返回 `LNV_ERR_INVALID_ARGUMENT`。
+- `LnvScrollState` 里内容的起点就是 `min_x`、`min_y`，不另加字段，写进注释。
 
 **读屏的行**。`LnvWidgetCallbacks` 末尾加三个回调，只给以 `ScrollArea` 为基类的类：
 
@@ -1526,7 +1542,7 @@ uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 
 ### 17.3 内容框在整像素上
 
-`lnv_scroll_area_set_content` 把 `area` 的四条边取到整像素，`view` 就总是整像素。正好半个像素时往里收：1.5 倍时 1 DIP 的边框占 1.5 个像素、画成 2 个，往里收才不会盖住它。`KI-2178` 里内置控件的那一半见那一条。
+`lnv_scroll_area_set_content` 把 `area` 的四条边取到整像素，`view` 就总是整像素。正好半个像素时往里收：1.5 倍时 1 DIP 的边框占 1.5 个像素、画成 2 个，往里收才不会盖住它。这样 `view` 会比给的 `area` 最多小一个像素；内容放得进给的 `area` 就不滚动、不出滚动条，否则按内容量大小的控件在 1.5 倍时总能横着滚一个像素。`KI-2178` 里内置控件的那一半见那一条。
 
 ### 17.4 默认样子
 

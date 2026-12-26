@@ -19165,6 +19165,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_scroll_area_reveal_row",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width, LnvListScrollAlign align, bool animate);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_scroll_area_follow_pointer",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);",

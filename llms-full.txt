@@ -24,7 +24,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (36 functions, 38 types)
-  - [Module ui](#module-ui) (345 functions, 173 types)
+  - [Module ui](#module-ui) (346 functions, 173 types)
 
 ## Error Codes
 
@@ -2226,6 +2226,7 @@ LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const Lnv
 LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);;
 LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, double y, bool animate);;
 LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, double y, double width, double height, LnvListScrollAlign align, bool animate);;
+LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width, LnvListScrollAlign align, bool animate);;
 LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);;
 LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);;
 LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);;

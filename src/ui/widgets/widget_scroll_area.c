@@ -42,9 +42,12 @@ typedef struct LnvUiAreaState_ {
     uint32_t arrange;                  /* the arrange that `base` is about */
     uint32_t flags;                    /* LNV_SCROLL_* */
     uint8_t want_align[2];             /* LnvListScrollAlign + 1; 0: nothing */
+    uint8_t want_row;                  /* want[1] is a row. 1: to be shown as soon as there are rows; 2: that is done in `arrange` */
     double to_go[2];                   /* from `base` to the end, if it was there or a motion went there; else NaN */
+    double lost[2];                    /* what the area has lost when its edges went to whole pixels */
     double row;                        /* the height of the rows, in whole pixels; 0: the content is not rows */
     double base_row, base_from;        /* `row` and origin[1] that base[1] is about */
+    double said_y, base_said;          /* origin[1] before it went to a whole pixel, and that of base_from */
     uint64_t rows;                     /* how many */
     uint64_t told_first;               /* what a screen reader has heard of */
     uint32_t told_rows;
@@ -84,6 +87,14 @@ static LnvRect lnv_uiarea_inner_(const LnvUiAreaState_ *st)
     return lnv_uiscroll_inside_(st->view, st->insets);
 }
 
+/* lnv_uiscroll_max_, but 0 for content that has room in the area as the class has given it: a widget that is as wide as its content
+ * must not scroll by the pixel that the area has lost. */
+static double lnv_uiarea_most_(const LnvUiAreaState_ *st, int a, double all, double insets, double view)
+{
+    const double most = lnv_uiscroll_max_(all, insets, view);
+    return most <= st->lost[a] ? 0.0 : most;
+}
+
 static LnvUiAreaSpan_ lnv_uiarea_span_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st)
 {
     const double ins[2] = {(double)st->insets.left + (double)st->insets.right, (double)st->insets.top + (double)st->insets.bottom};
@@ -92,7 +103,7 @@ static LnvUiAreaSpan_ lnv_uiarea_span_(const LnvUi *ui, const LnvUiNode_ *n, con
     for (a = 0; a < 2; ++a) {
         const double all = a == 0 ? st->extent[0] : lnv_uiarea_height_(ui, n, st);
         s.min[a] = st->origin[a];
-        s.max[a] = st->origin[a] + lnv_uiscroll_max_(all, ins[a], (double)(a == 0 ? st->view.w : st->view.h));
+        s.max[a] = st->origin[a] + lnv_uiarea_most_(st, a, all, ins[a], (double)(a == 0 ? st->view.w : st->view.h));
         s.pos[a] = lnv_uiarea_clamp_(st->pos[a], s.min[a], s.max[a]);
     }
     return s;
@@ -123,6 +134,13 @@ static double lnv_uiarea_same_row_(double pos, double from, double row, double t
     const double at = (pos - from) / row, whole = floor(at + 0.5);
     const double in_rows = fabs(at - whole) * row * scale < LNV_UIAREA_SNAP_ ? whole : at;
     return lnv_uiarea_settle_(to + in_rows * now, -INFINITY, INFINITY, scale);
+}
+
+/* Have the rows changed so that the position is another one, for the same row? If only the place of the first one is another, that is
+ * so when it has only gone to another pixel: else the class has said that what it shows is at the same place as before. */
+static bool lnv_uiarea_rows_moved_(double row, double from, double said, const LnvUiAreaState_ *st)
+{
+    return row > 0.0 && st->row > 0.0 && (row != st->row || (from != st->origin[1] && said == st->said_y));
 }
 
 /* The rows in view, from what is at the corner of it: io_state->y. */
@@ -585,10 +603,10 @@ static void lnv_uiarea_lay_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState
     const bool overlay = lnv_uisb_overlay_(ui, n, true);
     const float space = overlay ? 0.0f : LNV_W_SCROLLBAR_THICKNESS;
     bool x = again && !overlay && st->bars[0], y = again && !overlay && st->bars[1]; /* or it would come and go for ever */
-    y = y || lnv_uisb_wanted_(ui, n, lnv_uiscroll_max_(height, down, (double)(r.h - (x ? space : 0.0f))) > LNV_UIAREA_END_);
-    x = x || lnv_uisb_wanted_(ui, n, lnv_uiscroll_max_(st->extent[0], across, (double)(r.w - (y ? space : 0.0f))) > LNV_UIAREA_END_);
+    y = y || lnv_uisb_wanted_(ui, n, lnv_uiarea_most_(st, 1, height, down, (double)(r.h - (x ? space : 0.0f))) > LNV_UIAREA_END_);
+    x = x || lnv_uisb_wanted_(ui, n, lnv_uiarea_most_(st, 0, st->extent[0], across, (double)(r.w - (y ? space : 0.0f))) > LNV_UIAREA_END_);
     /* One bar may need the other. */
-    y = y || (x && lnv_uisb_wanted_(ui, n, lnv_uiscroll_max_(height, down, (double)(r.h - space)) > LNV_UIAREA_END_));
+    y = y || (x && lnv_uisb_wanted_(ui, n, lnv_uiarea_most_(st, 1, height, down, (double)(r.h - space)) > LNV_UIAREA_END_));
     /* A bar at the edge takes its room from the view. One that is further in has content on both of its sides, and is one more
      * thing that the content has to come out from under. */
     if (y) {
@@ -655,8 +673,8 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     LnvUiAreaState_ *st;
     LnvUiAreaSpan_ s;
     LnvResult r;
-    double at[2], scale;
-    bool in_layout, again;
+    double at[2], scale, said_y, was[3];
+    bool in_layout, again, want_row;
     int a;
 
     if (out_view != NULL) *out_view = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
@@ -668,8 +686,10 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     }
     memcpy(&c, content, content->size < sizeof(c) ? content->size : sizeof(c));
     scale = lnv_uiarea_scale_(ui, node);
+    said_y = c.y;
     if (c.row_height > 0.0) {
         c.row_height = fmax(1.0, floor(c.row_height * scale + 0.5)) / scale;
+        if (fabs(c.y) <= LNV_UIAREA_MOST_) c.y = floor(c.y * scale + 0.5) / scale; /* or no row would begin on a whole pixel */
         c.height = (double)c.row_count * c.row_height;
     } else {
         if (c.row_height != 0.0) c.height = (double)NAN; /* it is refused below */
@@ -698,48 +718,61 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
         }
         st->base_row = st->row;
         st->base_from = st->origin[1];
+        st->base_said = st->said_y;
         st->arrange = in_layout ? ui->layout_arrange : 0u;
         st->fresh = !st->laid;
         st->laid = st->laid || in_layout;
+        if (st->want_row == 2u) st->want_row = 0u;
     }
-    if (st->row > 0.0 && c.row_height > 0.0 && st->row != c.row_height) {
-        st->goal[1] = lnv_uiarea_same_row_(st->goal[1], st->origin[1], st->row, c.y, c.row_height, scale);
-    }
+    was[0] = st->row;
+    was[1] = st->origin[1];
+    was[2] = st->said_y;
     at[0] = c.at_x;
     at[1] = isnan(c.at_row) ? c.at_y : c.y + c.at_row * c.row_height;
     for (a = 0; a < 2; ++a) {
         if (isnan(at[a])) continue;
         st->base[a] = lnv_uiarea_settle_(at[a], -INFINITY, INFINITY, scale);
         st->to_go[a] = (double)NAN;
-        st->want_align[a] = 0u;
+        if (st->want_row == 0u) st->want_align[a] = 0u; /* somebody has asked for a row: that is more than what the class begins with */
         (void)lnv_uiscroll_halt_(ui, node, a);
         if (a == 1) {
             st->base_row = c.row_height;
             st->base_from = c.y;
+            st->base_said = said_y;
         }
     }
     st->has_content = true;
     st->flags = c.flags;
     st->area = c.area;
     lnv_uiarea_to_pixels_(&st->area, scale);
+    st->lost[0] = (double)c.area.w - (double)st->area.w + 1e-4;
+    st->lost[1] = (double)c.area.h - (double)st->area.h + 1e-4;
     st->row = c.row_height;
     st->rows = c.row_count;
     st->origin[0] = c.x;
     st->origin[1] = c.y;
+    st->said_y = said_y;
+    if (lnv_uiarea_rows_moved_(was[0], was[1], was[2], st)) {
+        st->goal[1] = lnv_uiarea_same_row_(st->goal[1], was[1], was[0], c.y, st->row, scale);
+    }
     st->extent[0] = c.width;
     st->extent[1] = c.height;
     lnv_uiarea_lay_(ui, n, st, again);
 
     st->pos[0] = st->base[0];
     st->pos[1] = st->base[1];
-    if (st->base_row > 0.0 && st->row > 0.0 && st->base_row != st->row) {
+    if (lnv_uiarea_rows_moved_(st->base_row, st->base_from, st->base_said, st)) {
         st->pos[1] = lnv_uiarea_same_row_(st->pos[1], st->base_from, st->base_row, st->origin[1], st->row, scale);
     }
     s = lnv_uiarea_span_(ui, n, st);
+    want_row = st->want_row != 0u && st->rows > 0u && st->view.h > 0.0f;
+    if (want_row && in_layout) st->want_row = 2u;
     for (a = 0; a < 2; ++a) {
         st->pos[a] = s.pos[a];
-        if (st->fresh && st->want_align[a] != 0u) {
-            st->pos[a] = lnv_uiarea_target_(st, &s, a, st->want[a], st->want_len[a], (LnvListScrollAlign)(st->want_align[a] - 1u));
+        if (st->want_align[a] != 0u && (want_row || (st->fresh && (a == 0 || st->want_row == 0u)))) {
+            const bool row = want_row && a == 1;
+            st->pos[a] = lnv_uiarea_target_(st, &s, a, row ? c.y + fmin(st->want[1], (double)(st->rows - 1u)) * st->row : st->want[a],
+                                            row ? st->row : st->want_len[a], (LnvListScrollAlign)(st->want_align[a] - 1u));
         } else if ((st->flags & stick[a]) != 0u && !isnan(st->to_go[a])) {
             /* As far from the end as it was. A motion that goes there has as far to go as before: it would never catch up with an
              * end that goes away from it. */
@@ -798,6 +831,14 @@ LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *i
     return LNV_OK;
 }
 
+static LnvResult lnv_uiarea_check_(const LnvUi *ui, const char *fn, const double *at, const double *len, LnvListScrollAlign align)
+{
+    if (align <= LNV_LIST_SCROLL_END && (isnan(at[0]) || lnv_uiarea_size_ok_(len[0])) && (isnan(at[1]) || lnv_uiarea_size_ok_(len[1]))) {
+        return LNV_OK;
+    }
+    return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: a size is negative or not finite, or `align` is none of LNV_LIST_SCROLL_*", fn);
+}
+
 static LnvResult lnv_uiarea_ask_(LnvUi *ui, LnvNode node, const char *fn, const double *at, const double *len,
                                  LnvListScrollAlign align, bool animate)
 {
@@ -809,10 +850,10 @@ static LnvResult lnv_uiarea_ask_(LnvUi *ui, LnvNode node, const char *fn, const 
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_uiarea_enter_(ui, node, fn, false, &n, &st);
     if (r != LNV_OK) return r;
-    if (align > LNV_LIST_SCROLL_END || (!isnan(at[0]) && !lnv_uiarea_size_ok_(len[0])) || (!isnan(at[1]) && !lnv_uiarea_size_ok_(len[1]))) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: a size is negative or not finite, or `align` is none of LNV_LIST_SCROLL_*", fn);
-    }
-    for (a = 0; a < 2 && !st->laid; ++a) {
+    r = lnv_uiarea_check_(ui, fn, at, len, align);
+    if (r != LNV_OK) return r;
+    if (!isnan(at[1])) st->want_row = 0u;
+    for (a = 0; a < 2; ++a) { /* for the first layout, and until there are rows that lnv_scroll_area_reveal_row waits for */
         if (isnan(at[a])) continue;
         st->want[a] = at[a];
         st->want_len[a] = len[a];
@@ -835,6 +876,41 @@ LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, double y, do
 {
     const double at[2] = {x, y}, len[2] = {width, height};
     return lnv_uiarea_ask_(ui, node, "lnv_scroll_area_reveal", at, len, align, animate);
+}
+
+LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width, LnvListScrollAlign align,
+                                     bool animate)
+{
+    static const char fn[] = "lnv_scroll_area_reveal_row";
+    double at[2], len[2];
+    LnvUiNode_ *n;
+    LnvUiAreaState_ *st;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_uiarea_enter_(ui, node, fn, false, &n, &st);
+    if (r != LNV_OK) return r;
+    if (!(st->row > 0.0) && st->extent[1] > 0.0) return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: the content is not rows", fn);
+    at[0] = x;
+    len[0] = width;
+    at[1] = (double)NAN;
+    len[1] = st->row;
+    if (st->laid && st->rows > 0u) {
+        at[1] = st->origin[1] + (double)(row < st->rows ? row : st->rows - 1u) * st->row;
+        return lnv_uiarea_ask_(ui, node, fn, at, len, align, animate);
+    }
+    r = lnv_uiarea_check_(ui, fn, at, len, align);
+    if (r != LNV_OK) return r;
+    if (!isnan(x)) {
+        st->want[0] = x;
+        st->want_len[0] = width;
+        st->want_align[0] = (uint8_t)(align + 1u);
+    } else if (st->laid) {
+        st->want_align[0] = 0u; /* that has been done */
+    }
+    st->want[1] = (double)row;
+    st->want_align[1] = (uint8_t)(align + 1u);
+    st->want_row = 1u;
+    return LNV_OK;
 }
 
 LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event)
