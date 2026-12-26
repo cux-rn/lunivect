@@ -26,6 +26,7 @@ set(LNV_UI_SOURCES
     ui_drag_draw.c
     ui_date_style.c
     ui_reorder.c
+    ui_drag_text.c
     ui_list_move.c
     ui_effects.c
     ui_icons.c

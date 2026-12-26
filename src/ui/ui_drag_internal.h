@@ -1,8 +1,8 @@
 /*
- * Lunivect UI - what ui_drag.c, ui_drop.c, ui_reorder.c and ui_drag_draw.c share (RFC-0040).
+ * Lunivect UI - what ui_drag.c, ui_drop.c, ui_reorder.c, ui_drag_text.c and ui_drag_draw.c share (RFC-0040).
  * SPDX-License-Identifier: MIT
  *
- * Everything in the four files is reached through LnvUi.drag, so that a program without drag and drop does not contain it.
+ * Everything in the five files is reached through LnvUi.drag, so that a program without drag and drop does not contain it.
  * Names begin with lnv_uidrag_; tools/checks/check_drag_zero_link.py looks for them in programs that should have none.
  */
 #ifndef LUNIVECT_SRC_UI_DRAG_INTERNAL_H
@@ -43,7 +43,10 @@ typedef struct LnvUiDragPayload_ {
     uint32_t file_count;
     const char *local_type;
     void *local;
-    LnvDragAction allowed;       /* to the windows of this program; others may do less, see lnv_uidrag_hand_over_ */
+    LnvDragAction allowed;       /* to the windows of this program */
+    LnvDragAction others;        /* to those who know nothing of it: other programs, and text controls that take its text. Without
+                                  * LNV_UI_DRAG_MOVE_OUT they do not move it away */
+    bool by_text;                /* the selection of the text control `source`, which deletes it itself */
     LnvDragItems items;          /* as it is now; events get a copy of it, see lnv_uidrag_lend_ */
     LnvUiDragRanges_ *ranges;    /* of `items`, or NULL */
     bool follows;                /* the rows of a built-in list, wherever they go */
@@ -83,6 +86,8 @@ typedef struct LnvUiDropAsk_ {
     uint32_t offered;            /* the type that was proposed */
     LnvDragAction action;        /* the answer; NONE: refused */
     uint32_t type;
+    bool text;                   /* the text control inserts it itself, unless the application does something with it */
+    size_t text_at;              /* text: where; `mark` is the caret there */
     bool stops;                  /* refused for the parents as well */
     bool dwelt;
     int64_t since_ns;            /* the pointer has been at this place */
@@ -152,6 +157,7 @@ typedef struct LnvUiDrag_ {
     LnvDragFinishEventArgs end;  /* ENDING */
     LnvUiPointerTrack_ *preparing; /* onDragPrepare runs for this pointer */
     bool by_list;                /* the list starts the drag, not the application: of rows, or not at all */
+    bool by_text;                /* the text control does */
     LnvKeyMods keys;             /* the modifier keys in the last event, normalized; also without a drag */
     bool tells_buttons;          /* the host fills LnvPointerEventData.buttons */
     bool closing;                /* the UI is being destroyed */
@@ -326,6 +332,26 @@ uint32_t lnv_uidrag_new_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDr
 /* The rows of `list` have been dropped, the first one at `row` if the application has done what it was told: says so, and shows the first
  * one, or the `last`. */
 void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last);
+
+/* ui_drag_text.c: text controls (RFC-0040 §8.4) */
+bool lnv_uidrag_hook_holds_text_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at);
+/* The text control whose selection `tr` holds; id 0: none. */
+LnvNode lnv_uidrag_held_text_(LnvUi *ui, const LnvUiPointerTrack_ *tr);
+/* A drag of the selected text of `node`, if there is enough memory. */
+void lnv_uidrag_start_text_(LnvUi *ui, LnvUiDrag_ *d, LnvNode node);
+/* What `n` itself can do with text of `p` (NULL: of another program), of `allowed`; NONE: it takes none. */
+LnvDragAction lnv_uidrag_text_may_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, LnvDragAction allowed);
+/* Fills in `text_at` and `mark` of `e`, which is for `n`. */
+void lnv_uidrag_text_place_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, LnvUiDropAsk_ *e);
+/* The text goes back to where it comes from. */
+bool lnv_uidrag_text_stays_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e);
+/* Inserts what `a` has, and selects it. Returns what has been done with it: moving only if nothing of it is lost. Runs handlers. */
+LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *e, const LnvDropEventArgs *a,
+                                    LnvDragAction action);
+/* The text of `p` is somewhere else now: its source deletes it, if it is still what is selected there. Runs handlers. */
+void lnv_uidrag_text_gone_(LnvUi *ui, const LnvUiDragPayload_ *p);
+/* What scrolls at the edges of `n` while something is over it; NULL: whatever does at other times. */
+const LnvUiClassHooks_ *lnv_uidrag_text_scroll_(const LnvUi *ui, const LnvUiNode_ *n);
 
 /* ui_drag_draw.c */
 void lnv_uidrag_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);

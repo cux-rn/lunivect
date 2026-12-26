@@ -361,6 +361,36 @@ typedef struct LnvUiRowsHooks_ {
 extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_, lnv_uidrag_rows_tree_view_,
     lnv_uidrag_rows_tab_view_;
 
+/* Text for a text control, in one step of undo. */
+typedef struct LnvUiEditPut_ {
+    size_t lo, hi;               /* what it replaces, in bytes */
+    const char *text;
+    size_t len;
+    size_t sel, sel_len;         /* what of it is selected afterwards; more than there is means its end */
+    bool as_is;                  /* the control had these characters already, in another order: maxLength does not count */
+} LnvUiEditPut_;
+
+/* What a text control tells ui_drag_text.c, for dragging selected text and dropping text into it (RFC-0040 §8.4). Offsets are
+ * bytes. As with LnvUiRowsHooks_, only that file refers to the two tables. */
+typedef struct LnvUiEditHooks_ {
+    /* The length of the selection, and where it begins; 0: there is none, or an input method is composing in it. */
+    size_t (*selected)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t *out_lo);
+    /* A press on the selection waits: it becomes a drag, or puts the caret there when it is let go. */
+    bool (*held)(const LnvUi *ui, const struct LnvUiNode_ *n);
+    /* Selected text is highlighted at this point of the control. */
+    bool (*over)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at);
+    /* The place between two characters that is nearest to `at`, and the caret there, which has no width; no height: out of view. */
+    size_t (*place)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvRect *out_caret);
+    /* Copies up to `len` bytes from `lo` on; how many there were. */
+    size_t (*read)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t lo, char *out, size_t len);
+    /* As pasting does. false: nothing has changed. Runs handlers. */
+    bool (*put)(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in);
+    const LnvUiClassHooks_ *scroll; /* what scrolls at its edges while text is over it; NULL: as at any other time */
+    bool single_line;            /* line breaks are left out */
+} LnvUiEditHooks_;
+
+extern const LnvUiEditHooks_ lnv_uidrag_edit_field_, lnv_uidrag_edit_area_;
+
 /* widget_list_view.c: rows as ascending LnvUiListRange_ that do not touch. Puts them into that order. */
 void lnv_w_list_ranges_sort_(LnvVec *ranges);
 /* What INSERT, REMOVE or MOVE makes of them, if it fits the rows. true: some rows have gone. `tmp`: scratch. */
@@ -665,6 +695,8 @@ typedef struct LnvUiDragHooks_ {
     LnvResult (*move_rows)(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
     bool (*key)(LnvUi *ui, const struct LnvUiNode_ *n, LnvKey key); /* Alt and this arrow; false: it is not for these rows */
     LnvVec2 (*tab_shift)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row); /* how far from its place a tab is drawn */
+    /* The text control `n` is pressed at this point of it: that may become a drag of its selection, which stays until then. */
+    bool (*holds_text)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at);
 } LnvUiDragHooks_;
 
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */

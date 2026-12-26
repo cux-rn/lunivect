@@ -65,6 +65,10 @@ static bool lnv_uidrag_fits_(const char *pattern, size_t len, const char *type)
     return true;
 }
 
+static const char lnv_uidrag_plain_[] = "text/plain";
+
+static bool lnv_uidrag_is_text_(const char *type) { return lnv_uidrag_fits_(lnv_uidrag_plain_, sizeof(lnv_uidrag_plain_) - 1u, type); }
+
 bool lnv_uidrag_match_(const char *drop_types, size_t len, const char *const *types, uint32_t type_count, uint32_t only,
                        const char *local_type, uint32_t *out_type)
 {
@@ -239,39 +243,47 @@ static bool lnv_uidrag_place_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiN
     return true;
 }
 
-/* Whether `n` would take this drag; then what it can do, and with which type. `asked`: what it has said before, or NULL.
- * (What is disabled is never below the pointer, nor is anything in it.) */
-static bool lnv_uidrag_wants_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiNode_ *n, const LnvUiDropAsk_ *asked,
-                              LnvDragAction *out_allowed, uint32_t *out_type)
-{
-    const LnvUiPropEntry_ *types = lnv_uireg_prop_by_id_(ui, LNV_PROP_DROP_TYPES);
-    const LnvUiPropEntry_ *actions = lnv_uireg_prop_by_id_(ui, LNV_PROP_DROP_ACTIONS);
-    LnvValue v;
-    if (lnv_uidrag_is_reorder_(ui, d->content, n)) { /* whatever else is on offer, and to others */
-        *out_allowed = LNV_DRAG_ACTION_MOVE;
-        *out_type = LNV_UIDRAG_NO_TYPE_;
-        return true;
-    }
-    if (types == NULL || actions == NULL || (n->own_prop_count == 0u && n->style_set == NULL)) return false;
-    if (!lnv_uiprop_is_applicable_(ui, n, types)) return false;
-    (void)lnv_uiprop_eval_(ui, n, actions, &v);
-    *out_allowed = d->allowed & (v.type == LNV_VALUE_FLAGS ? v.u.bits : 0u);
-    if (*out_allowed == 0u) return false;
-    (void)lnv_uiprop_eval_(ui, n, types, &v);
-    if (v.type != LNV_VALUE_STRING || v.u.str.len == 0u) return false;
-    if (lnv_uidrag_match_(v.u.str.ptr, v.u.str.len, d->types, d->type_count, d->only,
-                          d->content != NULL ? d->content->local_type : NULL, out_type)) {
-        return true;
-    }
-    /* It has asked for this type with lnv_ui_drop_accept, which may be one that dropTypes does not name. */
-    *out_type = d->only;
-    return d->only != UINT32_MAX && asked != NULL && asked->action != LNV_DRAG_ACTION_NONE && asked->type == d->only;
-}
-
 static const char *lnv_uidrag_type_name_(const LnvUiDrag_ *d, const char *const *types, uint32_t type)
 {
     if (type == LNV_UIDRAG_NO_TYPE_) return "";
     return type == LNV_UIDRAG_LOCAL_ ? d->content->local_type : types[type];
+}
+
+/* Whether `n` would take this drag; then `out` has what it can do, with which type, and whether it is a text control that inserts
+ * the text itself. `asked`: what it has said before, or NULL. (What is disabled is never below the pointer, nor is anything in it.) */
+static bool lnv_uidrag_wants_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiNode_ *n, const LnvUiDropAsk_ *asked, LnvUiDropAsk_ *out)
+{
+    const LnvUiPropEntry_ *types = lnv_uireg_prop_by_id_(ui, LNV_PROP_DROP_TYPES);
+    const LnvUiPropEntry_ *actions = lnv_uireg_prop_by_id_(ui, LNV_PROP_DROP_ACTIONS);
+    LnvDragAction by_itself;
+    LnvValue v;
+    if (lnv_uidrag_is_reorder_(ui, d->content, n)) { /* whatever else is on offer, and to others */
+        out->allowed = LNV_DRAG_ACTION_MOVE;
+        out->offered = LNV_UIDRAG_NO_TYPE_;
+        return true;
+    }
+    if (types == NULL || actions == NULL || !lnv_uiprop_is_applicable_(ui, n, types)) return false;
+    (void)lnv_uiprop_eval_(ui, n, actions, &v);
+    out->allowed = d->allowed & (v.type == LNV_VALUE_FLAGS ? v.u.bits : 0u);
+    by_itself = lnv_uidrag_text_may_(ui, n, d->content, out->allowed);
+    if (out->allowed == 0u || (by_itself == 0u && n->own_prop_count == 0u && n->style_set == NULL)) return false;
+    (void)lnv_uiprop_eval_(ui, n, types, &v);
+    if (v.type == LNV_VALUE_STRING && v.u.str.len > 0u &&
+        lnv_uidrag_match_(v.u.str.ptr, v.u.str.len, d->types, d->type_count, d->only,
+                          d->content != NULL ? d->content->local_type : NULL, &out->offered) &&
+        (by_itself == 0u || !lnv_uidrag_is_text_(lnv_uidrag_type_name_(d, d->types, out->offered)) ||
+         lnv_uiev_count_handlers_(ui, n->self_handle, LNV_UI_EVENT_DROP) > 0u)) {
+        return true; /* dropTypes names it, and somebody is there who does it */
+    }
+    if (by_itself != 0u && lnv_uidrag_match_(lnv_uidrag_plain_, sizeof(lnv_uidrag_plain_) - 1u, d->types, d->type_count, d->only, NULL,
+                                             &out->offered)) {
+        out->allowed = by_itself;
+        out->text = true;
+        return true;
+    }
+    /* It has asked for this type with lnv_ui_drop_accept, which may be one that dropTypes does not name. */
+    out->offered = d->only;
+    return d->only != UINT32_MAX && asked != NULL && asked->action != LNV_DRAG_ACTION_NONE && asked->type == d->only;
 }
 
 /* The rows of the source, or those of `target`, have other numbers in their model. */
@@ -441,7 +453,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         memset(&now_at, 0, sizeof(now_at));
         now_at.at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
         if ((i < itself && chain[i].id != d->content->source.id) ||
-            !lnv_uidrag_wants_(ui, d, n, e, &now_at.allowed, &now_at.offered) ||
+            !lnv_uidrag_wants_(ui, d, n, e, &now_at) ||
             !lnv_uidrag_place_(ui, d, n, now_at.at, &now_at.place, &now_at.mark)) {
             if (e == NULL) continue;
             if (!ask) return true;
@@ -450,6 +462,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
             continue;
         }
         now_at.node = chain[i];
+        if (now_at.text) lnv_uidrag_text_place_(ui, n, d->content, &now_at);
         now_at.mods = d->mods;
         now_at.proposed = lnv_uidrag_propose_(d, now_at.allowed);
         now_at.since_ns = now;
@@ -556,7 +569,7 @@ static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiD
     if (n == NULL || d->over || ask->action == LNV_DRAG_ACTION_NONE || lnv_uidrag_is_behind_(ui, ask->node)) return false;
     if (p == NULL) return true;
     if (p->ui == NULL || (p->follows && (p->items.count == 0u || lnv_uidrag_is_behind_(p->ui, p->items.list)))) return false;
-    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place)) return false;
+    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place) || lnv_uidrag_text_stays_(ui, p, ask)) return false;
     return ask->type != LNV_UIDRAG_NO_TYPE_ || lnv_uidrag_is_reorder_(ui, p, n);
 }
 
@@ -663,7 +676,11 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
                                           p == NULL || !p->by_key, lnv_uidrag_point_(ui, n, pos), NULL, &a);
     d->asking = 0u;
     /* Without anybody who takes it nothing has been taken, and the source must not delete its original. */
-    if (a.result == LNV_OK && (handled || handlers > d->head.unheard)) done.action = d->answer;
+    if (ask.text && !handled) {
+        if (a.result == LNV_OK && ask.type == ask.offered) done.action = lnv_uidrag_text_drop_(ui, p, &ask, &a, d->answer);
+    } else if (a.result == LNV_OK && (handled || handlers > d->head.unheard)) {
+        done.action = d->answer;
+    }
     lnv_transfer_files_free_(ui->alloc, &files);
     if (d->buf.capacity > 65536u) lnv_strbuf_destroy(&d->buf);
     if (p != NULL) {
@@ -716,6 +733,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
         const bool bar = rows != NULL && rows->bar != NULL;
         if (n == NULL) break;
         if (bar) hooks = rows->bar;
+        else if (d->target.id == cur.id && lnv_uidrag_text_scroll_(ui, n) != NULL) hooks = lnv_uidrag_text_scroll_(ui, n);
         if (hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL) {
             LnvRect area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
             LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));

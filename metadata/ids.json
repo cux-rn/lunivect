@@ -233,7 +233,8 @@
     "color": 178,
     "showAlpha": 179,
     "family": 180,
-    "accessibleHidden": 181
+    "accessibleHidden": 181,
+    "textDrag": 182
   },
   "events": {
     "onChange": 256,
