@@ -72,7 +72,10 @@ static BOOL faulty_move_(const WCHAR *from, const WCHAR *to, DWORD flags)
 static HANDLE faulty_open_(const WCHAR *path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD how, DWORD flags, HANDLE like)
 {
     ++settings_faults.opens;
-    if (settings_faults.no_opens <= 0) return CreateFileW(path, access, share, sa, how, flags, like);
+    if (settings_faults.good_opens > 0 || settings_faults.no_opens <= 0) {
+        if (settings_faults.good_opens > 0) --settings_faults.good_opens;
+        return CreateFileW(path, access, share, sa, how, flags, like);
+    }
     --settings_faults.no_opens;
     SetLastError(settings_faults.no_open_error);
     return INVALID_HANDLE_VALUE;

@@ -2213,6 +2213,53 @@ static void test_settings_read_while_replaced(void)
         faulty_settings_destroy(mine);
         LNV_CHECK(files_remove(files_in(&f, "s.json")));
     }
+    /* Longer than we try, as on a network share that remembers for some seconds that there was no file. */
+    {
+        LnvSettings *mine = NULL, *now = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        int64_t a = 0, b = 0;
+        LNV_REQUIRE(lnv_settings_create(ctx, NULL, &now) == LNV_OK && faulty_settings_create(ctx, NULL, &mine) == LNV_OK);
+        LNV_CHECK_OK(lnv_settings_set_i64(now, U, "a", 1));
+        LNV_CHECK_OK(lnv_settings_save_file(now, U, files_in(&f, "s.json")));
+        LNV_CHECK_OK(faulty_settings_set_i64(mine, U, "b", 2));
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        settings_faults.no_opens = 1000;
+        settings_faults.no_open_error = ERROR_FILE_NOT_FOUND;
+        LNV_CHECK_EQ_INT(faulty_settings_save_file(mine, U, files_in(&f, "s.json")), LNV_ERR_IO);
+        settings_faults.no_opens = 10;
+        LNV_CHECK_OK(faulty_settings_save_file(mine, U, files_in(&f, "s.json")));
+        LNV_CHECK_OK(lnv_settings_load_file(now, U, files_in(&f, "s.json"), &rep));
+        LNV_CHECK(lnv_settings_get_i64(now, "a", &a) == LNV_OK && lnv_settings_get_i64(now, "b", &b) == LNV_OK && a == 1 && b == 2);
+        lnv_settings_destroy(now);
+        faulty_settings_destroy(mine);
+        LNV_CHECK(files_remove(files_in(&f, "s.json")));
+    }
+    /* A large file that can be opened once, but not a second time to look for its version: it could be of a newer one, so it stays. */
+    {
+        static const char head[] = "{\"version\":2,\"pad\":\"";
+        const size_t size = (size_t)LNV_SETTINGS_MAX_JSON_BYTES + 100u;
+        char *big = (char *)malloc(size);
+        LnvSettings *s = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        LNV_REQUIRE(big != NULL && faulty_settings_create(ctx, NULL, &s) == LNV_OK);
+        memset(big, 'a', size);
+        memcpy(big, head, sizeof(head) - 1u);
+        memcpy(big + size - 2u, "\"}", 2u);
+        LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "s.json"), big, size, 0u));
+        for (i = 0u; i < 2u; ++i) {
+            memset(&settings_faults, 0, sizeof(settings_faults));
+            settings_faults.good_opens = 1;
+            settings_faults.no_opens = 4;
+            settings_faults.no_open_error = ERROR_SHARING_VIOLATION;
+            if (i == 0u) LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, files_in(&f, "s.json")), LNV_ERR_IO);
+            else LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, files_in(&f, "s.json"), &rep), LNV_ERR_IO);
+            LNV_CHECK(settings_faults.no_opens == 0 && !rep.corrupt && rep.backup_path[0] == '\0');
+            LNV_CHECK_EQ_INT(files_read(files_in(&f, "s.json"), big, size), (int64_t)size);
+        }
+        free(big);
+        faulty_settings_destroy(s);
+        LNV_CHECK(files_remove(files_in(&f, "s.json")));
+    }
     /* A file that is not there is found not to be there, and soon. */
     {
         LnvSettings *s = NULL;

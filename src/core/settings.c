@@ -1278,7 +1278,7 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDL
     *out = INVALID_HANDLE_VALUE;
     for (i = 0u; i < ST_WIN_OPEN_TRIES_ && r == LNV_OK && *out == INVALID_HANDLE_VALUE; ++i) {
         /* First only to let others run: when the program starts for the first time there is no file, and this waits for nothing. */
-        if (i > 0u) Sleep(i + 1u < ST_WIN_OPEN_TRIES_ ? 0u : 1u);
+        if (i > 0u) lnv_sleep_ns(i + 1u < ST_WIN_OPEN_TRIES_ ? 0 : LNV_NS_PER_MS);      /* Sleep(1) can take 16 ms */
         *out = CreateFileW(os.text, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
         error = *out == INVALID_HANDLE_VALUE ? GetLastError() : 0u;
@@ -1290,29 +1290,34 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDL
     return r;
 }
 
-static bool st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
-                                          uint32_t *out_ver)
+/* Whether a file that is too large to be read is of a newer version. After an error nobody knows, so it must not be touched. */
+static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
+                                               bool *out_future, uint32_t *out_ver)
 {
     HANDLE h;
     DWORD err;
     char buf[4096];
     StVerProbe_ vp;
-    if (st_win_open_(alloc, path_utf8, &h, &err) != LNV_OK) return false;
+    LnvResult r = st_win_open_(alloc, path_utf8, &h, &err);
+    *out_future = false;
+    if (r != LNV_OK) return r;
     st_vp_init_(&vp);
     while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
         DWORD rd = 0u;
-        if (!ReadFile(h, buf, (DWORD)sizeof(buf), &rd, NULL) || rd == 0u) break;
+        if (!ReadFile(h, buf, (DWORD)sizeof(buf), &rd, NULL)) r = LNV_ERR_IO;
+        if (r != LNV_OK || rd == 0u) break;
         st_vp_feed_(&vp, buf, (size_t)rd);
     }
     CloseHandle(h);
+    if (r != LNV_OK) return r;
     if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
         st_vp_finish_ver_(&vp);
     }
     if (vp.is_future) {
         if (out_ver != NULL) *out_ver = vp.future_ver;
-        return true;
+        *out_future = true;
     }
-    return false;
+    return LNV_OK;
 }
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
@@ -1374,34 +1379,39 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
 
 #else /* POSIX */
 
-static bool st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
-                                          uint32_t *out_ver)
+/* Whether a file that is too large to be read is of a newer version. After an error nobody knows, so it must not be touched. */
+static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
+                                               bool *out_future, uint32_t *out_ver)
 {
+    LnvResult r = LNV_OK;
     int fd;
     char buf[4096];
     StVerProbe_ vp;
     LNV_UNUSED(alloc);
+    *out_future = false;
     fd = open(path_utf8, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
+    if (fd < 0) return LNV_ERR_IO;
     st_vp_init_(&vp);
     while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
         ssize_t rd = read(fd, buf, sizeof(buf));
         if (rd < 0) {
             if (errno == EINTR) continue;
+            r = LNV_ERR_IO;
             break;
         }
         if (rd == 0) break;
         st_vp_feed_(&vp, buf, (size_t)rd);
     }
     close(fd);
+    if (r != LNV_OK) return r;
     if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
         st_vp_finish_ver_(&vp);
     }
     if (vp.is_future) {
         if (out_ver != NULL) *out_ver = vp.future_ver;
-        return true;
+        *out_future = true;
     }
-    return false;
+    return LNV_OK;
 }
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
@@ -1503,9 +1513,11 @@ static bool st_rename_corrupt_file_(const char *real_path, char *out_backup, siz
     return true;
 }
 
-/* The new contents are on the disk before the broken file is renamed, so a full disk never loses it. */
-static LnvResult st_write_file_(const char *real_path, const char *data, size_t len, bool backup_corrupt)
+/* The new contents are on the disk before the broken file is renamed, so a full disk never loses it. `is_new`: there was no file. If
+ * there is one now, it stays as it is, and the result is LNV_ERR_ALREADY_EXISTS. */
+static LnvResult st_write_file_(const char *real_path, const char *data, size_t len, bool backup_corrupt, bool is_new)
 {
+    LnvResult r;
     LnvFileSave_ save;
     char backup[LNV_FS_MAX_PATH_BYTES + 1u];
     const LnvOsChar_ *target;
@@ -1522,7 +1534,8 @@ static LnvResult st_write_file_(const char *real_path, const char *data, size_t 
     backup[0] = '\0';
     if (lnv_file_save_begin_(&save, target, data, len, 0644u) != LNV_OK) return LNV_ERR_IO;
     if (backup_corrupt && !st_rename_corrupt_file_(real_path, backup, sizeof(backup))) target = NULL;
-    if (lnv_file_save_end_(&save, target, true) == LNV_OK) return LNV_OK;
+    r = lnv_file_save_end_(&save, target, !is_new);
+    if (r == LNV_OK || (is_new && r == LNV_ERR_ALREADY_EXISTS)) return r;
     /* Never leave the settings file missing: put the broken one back, unless somebody has saved a good one by now. */
     if (backup[0] != '\0') (void)st_move_(backup, real_path);
     return LNV_ERR_IO;
@@ -1932,8 +1945,12 @@ LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
     }
     if (r == LNV_ERR_LIMIT_EXCEEDED) {
         uint32_t future_ver = 0u;
+        bool future = false;
         /* Probe >1 MiB files before treating them as corrupt. */
-        if (st_probe_future_version_file_(alloc, real_path, &future_ver)) {
+        r = st_probe_future_version_file_(alloc, real_path, &future, &future_ver);
+        if (r != LNV_OK) {
+            /* not read, as if it could not be opened the first time */
+        } else if (future) {
             rep.loaded_format_version = future_ver;
             rep.newer_version = true;
             st_copy_cstr_trunc_(rep.diagnostic, sizeof(rep.diagnostic), "newer settings format version");
@@ -2002,6 +2019,7 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
     bool all_keys = false;
     bool keeps_state = false;
     bool need_corrupt_backup = false;
+    uint32_t reads = 0u;
 
     if (s == NULL || path_utf8 == NULL || path_utf8[0] == '\0' ||
         (layer != LNV_SETTINGS_LAYER_USER && layer != LNV_SETTINGS_LAYER_WORKSPACE)) {
@@ -2034,14 +2052,15 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
         return r;
     }
 
+read_again:
     memset(&merged, 0, sizeof(merged));
     r = st_read_file_bounded_(alloc, real_path, &disk_data, &disk_len, &disk_alloc_len, &missing);
     if (r == LNV_ERR_LIMIT_EXCEEDED) {
         /* Never overwrite a >1 MiB future-version file or corrupt symlink; do not alter layer state. */
-        if (st_probe_future_version_file_(alloc, real_path, NULL) || is_symlink) {
-            r = LNV_ERR_PRECONDITION;
-            goto fail;
-        }
+        bool future = false;
+        r = st_probe_future_version_file_(alloc, real_path, &future, NULL);
+        if (r == LNV_OK && (future || is_symlink)) r = LNV_ERR_PRECONDITION;
+        if (r != LNV_OK) goto fail;
         need_corrupt_backup = true;
     } else if (r != LNV_OK) {
         goto fail;
@@ -2116,8 +2135,13 @@ LnvResult lnv_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const c
         goto fail;
     }
 
-    r = st_write_file_(real_path, lnv_strbuf_cstr(&sb), sb.len, need_corrupt_backup);
+    r = st_write_file_(real_path, lnv_strbuf_cstr(&sb), sb.len, need_corrupt_backup, missing);
     lnv_strbuf_destroy(&sb);
+    if (r == LNV_ERR_ALREADY_EXISTS) {
+        /* Another program has saved the first one by now, or the system was wrong when it said that there is none (KI-2146). */
+        if (++reads < 4u) goto read_again;                  /* nothing of the last time is left: there was no file to merge */
+        r = LNV_ERR_IO;
+    }
     if (r == LNV_OK && !keeps_state) {
         if (merged_active && merged_sv > s->layers[layer].loaded_schema_version) {
             s->layers[layer].loaded_schema_version = merged_sv;

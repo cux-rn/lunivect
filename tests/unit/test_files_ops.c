@@ -2797,7 +2797,7 @@ static void test_race(void)
     LnvThread *threads[FO_THREADS];
     LnvAtomicU32 go = {0u}, done = {0u};
     FilesFolder f;
-    int i, round, reads = 0;
+    int i, round, reads = 0, gone = 0;
     LNV_REQUIRE(files_folder_begin(&f, "race"));
     LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "doc"), "0000000000000000000000000000000000000000000000000000000000000000", 64u, 0u));
     for (i = 0; i < FO_THREADS; ++i) {
@@ -2816,7 +2816,9 @@ static void test_race(void)
             int64_t n = files_read(files_in(&f, "doc"), got, sizeof(got));
             bool whole;
 #if defined(_WIN32)
-            /* Windows can say for a moment that it cannot be opened, or is not there (KI-2146). */
+            /* Windows can say for a moment that it cannot be opened, or is not there (KI-2146). Very rarely: if the old one were deleted
+             * before the new one gets its name, this would happen all the time. */
+            if (n < 0 && GetLastError() == ERROR_FILE_NOT_FOUND) ++gone;
             for (i = 0; n < 0 && i < 1000; ++i) {
                 const DWORD error = GetLastError();
                 if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED && error != ERROR_FILE_NOT_FOUND) break;
@@ -2833,6 +2835,8 @@ static void test_race(void)
     }
     for (i = 0; i < FO_THREADS; ++i) lnv_thread_join(threads[i]);
     LNV_CHECK(reads >= FO_ROUNDS);
+    if (gone > 2) printf("  missed %d of %d times\n", gone, reads);
+    LNV_CHECK(gone <= 2);
     for (round = 0; round < FO_ROUNDS; ++round) {
         int made = 0, renamed = 0;
         for (i = 0; i < FO_THREADS; ++i) {
