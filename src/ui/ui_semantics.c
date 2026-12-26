@@ -739,11 +739,6 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
 
     /* Check hit node and ancestors for virtual child hit-test (e.g. TabView header, SplitView splitter). */
     cur = hit;
-    {
-        LnvNode focused = {0u};
-        const LnvUiNode_ *by = lnv_uisem_hidden_by_(ui, lnv_ui_get_node_(ui, hit), &focused);
-        if (by != NULL) cur = focused.id != 0u ? focused : by->self_handle;
-    }
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
         const LnvUiClassEntry_ *cls;

@@ -25,7 +25,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (35 functions, 38 types)
-  - [Module ui](#module-ui) (337 functions, 171 types)
+  - [Module ui](#module-ui) (339 functions, 171 types)
 
 ## Error Codes
 
@@ -2246,6 +2246,8 @@ LNV_API LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, i
 LNV_API void lnv_widget_cancel_timer(const LnvWidgetSelf *self, uint32_t id);;
 LNV_API LnvResult lnv_widget_append_internal(const LnvWidgetSelf *self, LnvNode child);;
 LNV_API LnvKeyMods lnv_key_mods_normalize(LnvKeyMods mods);;
+LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changes);;
+LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changed_states);;
 LNV_API LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc);;
 LNV_API LnvResult lnv_ui_cancel_drag(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type);;

@@ -19246,6 +19246,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_node_semantics_changed",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changes);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_semantic_states_changed",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API void lnv_node_semantic_states_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32_t changed_states);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_start_drag",
           "header": "lunivect/ui_drag.h",
           "signature": "LNV_API LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc);",
@@ -22856,6 +22868,30 @@
           "name": "LNV_WIDGET_TIMER_ID_MAX",
           "header": "lunivect/ui_custom.h",
           "value": "0xFFFFu",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEM_CHANGE_NAME",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x01u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEM_CHANGE_VALUE",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x02u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEM_CHANGE_TEXT_SEL",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x04u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEM_CHANGE_STRUCTURE",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x08u",
           "stability": "experimental"
         },
         {

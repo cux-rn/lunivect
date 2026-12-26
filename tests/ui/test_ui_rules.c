@@ -542,7 +542,7 @@ static void test_rules_own_properties(void)
     LnvPropId size = 0u, letter = 0u;
     LnvValue v;
     float last;
-    int i;
+    int i, between = 0;
     memset(props, 0, sizeof(props));
     memset(s, 0, sizeof(s));
     memset(rules, 0, sizeof(rules));
@@ -561,7 +561,7 @@ static void test_rules_own_properties(void)
     s[2].property = "ruSize";
     s[2].value = ru_float_(104.0f);
     s[2].transition_ns = 100 * LNV_NS_PER_MS;
-    s[2].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    s[2].transition_easing = lnv_easing_steps(2u, LNV_STEP_JUMP_END); /* there is only one value on the way */
     rules[0].setters = s;
     rules[0].setter_count = 2u;
     rules[1].states = LNV_STATE_FOCUSED;
@@ -595,9 +595,11 @@ static void test_rules_own_properties(void)
     for (i = 0; i < 100; ++i) {
         pk_step(&f);
         LNV_CHECK_OK(lnv_node_get(f.ui, n, size, &v));
-        LNV_CHECK(v.u.f >= last && v.u.f - last < 3.0f);
+        LNV_CHECK(v.u.f >= last && (v.u.f == 4.0f || v.u.f == 54.0f || v.u.f == 104.0f));
+        between += v.u.f == 54.0f;
         last = v.u.f;
     }
+    LNV_CHECK(between > 10);
     pk_step(&f);
     pk_step(&f);
     LNV_CHECK_OK(lnv_node_get(f.ui, n, size, &v));
@@ -700,6 +702,51 @@ static void test_rules_refused(void)
         LNV_CHECK_EQ_U64(lnv_context_live_objects(f.ctx), live);
         LNV_CHECK_EQ_U64(after.live_bytes, before.live_bytes);
     }
+    pk_close(&f);
+}
+
+/* The name of a style class is held as long as a compiled theme needs it, and no longer: the count does not grow with the themes. */
+static void test_rules_strings_are_given_back(void)
+{
+    PkUi f;
+    LnvStyleSetter s;
+    LnvStyleRule rule;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    LnvNode none = {0u}, n;
+    uint32_t str = 0u, held = 0u;
+    int i;
+    memset(&s, 0, sizeof(s));
+    memset(&rule, 0, sizeof(rule));
+    s.property = "opacity";
+    s.value = ru_float_(0.5f);
+    rule.style_class = "ruTagged";
+    rule.setters = &s;
+    rule.setter_count = 1u;
+    d.name = "RuTags";
+    d.default_rules = &rule;
+    d.default_rule_count = 1u;
+    if (!pk_open(&f, false)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, RU_GROUPS));
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+    n = ru_node_(&f, id, none);
+    LNV_CHECK_OK(lnv_node_add_class(f.ui, n, "ruTagged"));
+    LNV_CHECK_OK(lnv_uival_intern_(&f.ui->strings, "ruTagged", 8u, &str));
+    for (i = 0; i < 40; ++i) {
+        LnvValue v;
+        LnvTheme *th = NULL;
+        LNV_CHECK_OK(lnv_theme_create_builtin(f.ctx, i % 2 == 0 ? LNV_BUILTIN_THEME_DARK : LNV_BUILTIN_THEME_LIGHT, NULL, &th));
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+        lnv_theme_release(th);
+        pk_step(&f);
+        pk_step(&f);
+        LNV_CHECK_OK(lnv_node_get(f.ui, n, LNV_PROP_OPACITY, &v));
+        LNV_CHECK(v.u.f == 0.5f);
+        if (i == 10) held = f.ui->strings.entries[str].refcount;
+    }
+    LNV_CHECK(held >= 3u); /* the node, a theme, and this */
+    LNV_CHECK(f.ui->strings.entries[str].refcount <= held + 1u);
+    lnv_uival_str_release_(&f.ui->strings, str);
     pk_close(&f);
 }
 
@@ -841,6 +888,7 @@ LNV_TEST_SUITE(ui_rules) = {
     {"ui.rules.against_the_builtin_theme", test_rules_against_the_builtin_theme},
     {"ui.rules.own_properties", test_rules_own_properties},
     {"ui.rules.refused", test_rules_refused},
+    {"ui.rules.strings_are_given_back", test_rules_strings_are_given_back},
     {"ui.rules.old_size", test_rules_old_size},
     {"ui.rules.out_of_memory", test_rules_out_of_memory},
 };

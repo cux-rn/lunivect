@@ -6,6 +6,7 @@
 #include "lnv_test.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_custom.h"
+#include "lunivect/ui_pro.h"
 #include "ui_internal.h"
 #include "widgets/picker_ui.h"
 
@@ -428,6 +429,117 @@ static void test_a11y_hidden(void)
     pk_close(&f);
 }
 
+/* The first ones if there is no room for all, in the same order, and nothing behind them. Of a SplitView the virtual ones are the
+ * last, of everything else the first. */
+static void test_a11y_children_in_part(void)
+{
+    PkUi f;
+    LnvNode parent[2], kid[2][3];
+    LnvSemanticId all[8], some[8];
+    LnvNode real[8];
+    uint32_t i, k, max, count;
+    if (!ay_open_(&f, false)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_EXTENDED));
+    parent[0] = ay_add_(&f, ay_class_(f.ui), lnv_ui_root(f.ui), "list");
+    parent[1] = ay_add_(&f, LNV_WIDGET_SPLIT_VIEW, lnv_ui_root(f.ui), "split");
+    g_ay.count = 2u;
+    for (i = 0u; i < 2u; ++i) {
+        for (k = 0u; k < 3u; ++k) kid[i][k] = ay_add_(&f, g_ay_log.box, parent[i], "kid");
+    }
+    pk_step(&f);
+    for (i = 0u; i < 2u; ++i) {
+        count = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(parent[i]), all, 8u);
+        LNV_CHECK_EQ_U64(count, 5u);
+        for (k = 0u; k < 5u; ++k) LNV_CHECK_EQ_INT(all[k].sub_id != 0u, i == 0u ? k < 2u : k >= 3u);
+        for (k = 0u; k < 3u; ++k) LNV_CHECK(all[i == 0u ? k + 2u : k].node.id == kid[i][k].id);
+        for (max = 0u; max < 8u; ++max) {
+            memset(some, 0xAB, sizeof(some));
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(parent[i]), some, max), 5u);
+            for (k = 0u; k < 8u; ++k) {
+                if (k < max && k < 5u) LNV_CHECK(lnv_semantic_id_equal(some[k], all[k]) && some[k].reserved == 0u);
+                else LNV_CHECK(some[k].sub_id == 0xABABABABu);
+            }
+            memset(real, 0xAB, sizeof(real));
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_children(f.ui, parent[i], real, max), 3u);
+            for (k = 0u; k < 8u; ++k) {
+                LNV_CHECK(real[k].id == (k < max && k < 3u ? kid[i][k].id : 0xABABABABABABABABull));
+            }
+        }
+    }
+    pk_close(&f);
+}
+
+/* Which part has the focus only the widget itself says, or the box whose text field is inside of it, while that is there. */
+static void test_a11y_focus_in_a_part(void)
+{
+    static const char *const items[] = {"one", "two", "three"};
+    PkUi f;
+    LnvNode list, kid, box, field = {0u};
+    LnvSemanticId at;
+    if (!ay_open_(&f, false)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    list = ay_add_(&f, ay_class_(f.ui), lnv_ui_root(f.ui), "list");
+    kid = ay_add_(&f, g_ay_log.box, list, "kid");
+    g_ay.count = 2u;
+    LNV_CHECK_OK(lnv_node_focus(f.ui, kid, LNV_FOCUS_PROGRAM));
+    pk_step(&f);
+    at = lnv_ui_semantic_focused(f.ui);
+    LNV_CHECK(at.node.id == kid.id && at.sub_id == 0u);
+
+    box = ay_add_(&f, LNV_WIDGET_COMBO_BOX, lnv_ui_root(f.ui), "box");
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, box, items, 3u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, box, LNV_PROP_EDITABLE, true));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, box, LNV_PROP_SELECTED_INDEX, 1));
+    pk_step(&f);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, box, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, box, true));
+    pk_step(&f);
+    pk_step(&f);
+    field = lnv_ui_focused(f.ui);
+    LNV_CHECK(field.id != 0u && field.id != box.id);
+    at = lnv_ui_semantic_focused(f.ui);
+    LNV_CHECK(at.node.id == box.id && at.sub_id != 0u);
+    ay_hide_(&f, box, AY_SELF);
+    at = lnv_ui_semantic_focused(f.ui);
+    LNV_CHECK(at.node.id == field.id && at.sub_id == 0u);
+    pk_close(&f);
+}
+
+/* Whatever changes the children tells it once, about the node that has them for a screen reader. */
+static void test_a11y_structure(void)
+{
+    PkUi f;
+    LnvNode a, b, n, pop = {0u};
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    if (!ay_open_(&f, false)) return;
+    a = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "a");
+    b = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "b");
+    n = ay_add_(&f, g_ay_log.box, a, "n");
+    pk_step(&f);
+    g_ay_log.text[0] = '\0';
+    LNV_CHECK_OK(lnv_node_append(f.ui, b, n));
+    AY_LOGGED("structure#1 structure#2 ");
+    LNV_CHECK_OK(lnv_node_detach(f.ui, n));
+    AY_LOGGED("destroyed#3 structure#2 ");
+    LNV_CHECK_OK(lnv_node_insert_before(f.ui, a, n, pop));
+    AY_LOGGED("structure#1 ");
+    LNV_CHECK_OK(lnv_node_create(f.ui, g_ay_log.box, &pop));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, pop, LNV_PROP_ACCESSIBLE_NAME, "pop"));
+    g_ay_log.ids[g_ay_log.count++] = pop;
+    pd.content = pop;
+    pd.anchor = a;
+    pd.flags = LNV_POPUP_NO_FOCUS;
+    AY_LOGGED("name#4 ");
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    AY_TREE("0(1(3) 2 4)");
+    AY_LOGGED("structure#0 ");
+    lnv_ui_close_popup(f.ui, pop);
+    AY_TREE("0(1(3) 2)");
+    pk_step(&f);
+    LNV_CHECK(strstr(g_ay_log.text, "structure#0 ") != NULL);
+    pk_close(&f);
+}
+
 /* Hidden by itself, with the focus: it is there, and what is in it is in it again. */
 static void test_a11y_hidden_self_with_the_focus(void)
 {
@@ -759,6 +871,9 @@ static void test_a11y_row_numbers(void)
 LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.changes", test_a11y_changes},
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
+    {"ui.a11y.children_in_part", test_a11y_children_in_part},
+    {"ui.a11y.focus_in_a_part", test_a11y_focus_in_a_part},
+    {"ui.a11y.structure", test_a11y_structure},
     {"ui.a11y.hidden", test_a11y_hidden},
     {"ui.a11y.hidden_self_with_the_focus", test_a11y_hidden_self_with_the_focus},
     {"ui.a11y.hidden_and_taken_out", test_a11y_hidden_and_taken_out},
