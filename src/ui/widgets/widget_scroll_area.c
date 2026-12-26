@@ -226,7 +226,7 @@ static void lnv_uiarea_by_(LnvUi *ui, LnvNode node, const double *delta)
     s = lnv_uiarea_span_(ui, n, st);
     to[0] = s.pos[0] + delta[0];
     to[1] = s.pos[1] + delta[1];
-    if (st->following && ui->scroll_mover.id == node.id) (void)lnv_uiarea_followed_(ui, n, st, false); /* a handler may ask for more */
+    if (st->following && ui->scroll_mover.id == node.id) (void)lnv_uiarea_followed_(ui, n, st, false); /* handlers may scroll, too */
     lnv_uiarea_place_(ui, node, to);
 }
 
