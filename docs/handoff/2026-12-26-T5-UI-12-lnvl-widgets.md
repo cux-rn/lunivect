@@ -47,9 +47,9 @@ x64、MSVC 发布版、静态链接（起点 `e15fee4e9`）：
 |---|---|
 | `hello-ui.exe` | 4 966 400，**不变** |
 | `layout-demo.exe`（读 `.lnvl`，没有自己的控件） | 3 362 304 → 3 363 840，**+1 536**，估的是 0.3 KB |
-| 再调用 `lnv_layout_schema_create` | +9 728，估的是 2 KB |
-| 再调用 `lnv_layout_schema_write_json` | +6 144，估的是 1.5 KB；其中 2 892 是 Core 的 JSON 写出 |
-| `layoutc.exe`、`lnvl-ls.exe` | 281 088 → 314 880、333 824 → 358 912 |
+| 再调用 `lnv_layout_schema_create` | +10 240，估的是 2 KB |
+| 再调用 `lnv_layout_schema_write_json` | +5 632，估的是 1.5 KB；其中 2 892 是 Core 的 JSON 写出 |
+| `layoutc.exe`、`lnvl-ls.exe` | 281 088 → 314 880、333 824 → 360 448 |
 
 三项都超了估计，每一块和原因在 RFC §13。
 
