@@ -644,8 +644,7 @@ typedef struct MfvInbox_ {
     const LnvAllocator          *alloc;
     LnvMutex                     mtx;      /* for what follows, but only the thread that decodes changes `asked` */
     LnvCondVar                   cv;
-    bool                         closed;
-    bool                         asked;    /* there is a request, answered or not */
+    bool                         asked;    /* there is a request, answered or not. Never again after the end */
     int64_t                      asked_ns;
     bool                         answered;
     HRESULT                      hr;
@@ -691,7 +690,7 @@ static HRESULT STDMETHODCALLTYPE mfvib_on_sample_(IMFSourceReaderCallback *This,
     MfvInbox_ *in = (MfvInbox_ *)This;
     (void)stream;
     lnv_mutex_lock(&in->mtx);
-    if (!in->closed && in->asked && !in->answered) {
+    if (in->asked && !in->answered) {
         in->answered = true;
         in->hr = hr;
         in->flags = flags;
@@ -758,7 +757,6 @@ static void mfv_inbox_close_(MfvInbox_ *in)
 {
     MfvAnswer_ last;
     lnv_mutex_lock(&in->mtx);
-    in->closed = true;
     mfv_inbox_take_locked_(in, &last);
     lnv_mutex_unlock(&in->mtx);
     if (last.sample != NULL) IMFSample_Release(last.sample);
@@ -1087,7 +1085,6 @@ static LnvResult win_mf_ready_(LnvMediaVideoDecoder *dec)
         const HRESULT hr = win_mf_open_reader_(im, dec, im->using_dxva);
         if (FAILED(hr)) return win_mf_result_(hr, hr == E_OUTOFMEMORY ? LNV_ERR_OUT_OF_MEMORY : LNV_ERR_IO);
         im->placed = !at->jumped && !at->has_last;
-        im->skipping = false;
         fresh = true;
     }
     if (im->placed) return LNV_OK;
@@ -1397,7 +1394,6 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
     WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
     WinVComScope_ com;
     MfvPlace_ before;
-    bool skipping;
     LnvResult res;
     int64_t key_ns;
 
@@ -1415,20 +1411,17 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
     if (!win_vcom_enter_(&com)) return LNV_ERR_IO;
 
     before = im->place;
-    skipping = im->skipping;
     memset(&im->place, 0, sizeof(im->place));
     im->place.jumped = true;
     im->place.jump_ns = key_ns + im->time_shift + LNV_MFV_ROUNDING_NS;
     if (im->place.jump_ns < 0) im->place.jump_ns = 0;
     im->placed = false;
-    im->skipping = false;
     res = win_mf_ask_(dec, NULL);
     win_vcom_leave_(&com);
     if (res != LNV_OK) {
         if (res != LNV_ERR_CANCELLED && im->reader != NULL) { /* it takes no jump, and goes on where it was */
             im->place = before;
             im->placed = true;
-            im->skipping = skipping;
         }
         return res;
     }
