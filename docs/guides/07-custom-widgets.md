@@ -705,6 +705,7 @@ static void rows_reveal(const LnvWidgetSelf *self, uint64_t row, double x, doubl
 - **自己算位置只用 `row_height`，它是 `double`，不用 `float` 的格高。** 第 r 行在内容里的 `min_y + (double)r * row_height`。`LnvGlyphCell.height` 是 `float`，1.5 倍时的 17.33 存不准，乘上几百亿行就差几千行。能用 `lnv_scroll_row_rect`、`lnv_scroll_row_at`、`lnv_scroll_area_reveal_row` 的地方都用它们，就不用自己算。7.14 有一条查这个的测试。
 - **换字号、换缩放时，原来最上面的一行还在最上面**，什么也不用写。只有行数变了，位置也不动。
 - **每行的项数变了**（十六进制的 `bytesPerRow`），行号的意思就变了，只有控件知道该停在哪里。在 `arrange` 里说一次：`c.at_row = (double)(原来最上面的第一个字节 / 新的每行字节数);`。不写（`NAN`）就不动。一次调用以后，下一次 `arrange` 就不要再写了，不然滚不动。
+- `lnv_scroll_row_at` 返回 `false` 时，点在行的外面。一行有许多项的（十六进制、文字），那时就不看横向：在上面取那一行的第一项，在下面取最后一项。
 - 横向的位置是 `scroll.view.x - (float)scroll.x`，表头、行号栏自己在 `draw` 里画，横向用同一个数对齐。
 
 内容**不是一样高的行**时（时间轴、节点图、折行的文字），填 `c.width` 和 `c.height`，自己把内容的位置换成控件里的位置：`scroll.view.x + (float)(x - scroll.x)`，`y` 也一样。

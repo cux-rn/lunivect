@@ -2,8 +2,10 @@
 
 - **日期**：2026-12-27
 - **分支**：`claude/T5-UI-13-widget-guide`（从 #513 的头 `d2b459e38` 开）
-- **状态**：implemented (untested on macOS、Android、iOS)，等审查；§14.3 的盲测还没有做
+- **状态**：implemented (untested on macOS、Android、iOS)，等审查
 - **作者**：Claude
+
+> 后来（2026-12-27）：§14.3 的盲测做了，十条要求都做到，1024 行，3 个探针。它查出的缺口和下面“还缺的接口”四条，都在 `T5-UI-14` 里补了，见 `2026-12-27-T5-UI-14-rows-and-cells.md`。例子现在是 361 行；下面的数字是当时的。
 
 ## 现在的样子
 
