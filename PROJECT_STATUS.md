@@ -59,4 +59,4 @@
 
 ## 给接手者的起点
 - 先读 `HANDOFF.md`、`docs/handoff/` 最新条目（2026-12-21 各 PR 交接文件）、`DECISIONS.md`（含 2026-12-20/21 决定）、`ROADMAP.md`、`AGENTS.md`、`TASKS.md` 与 `docs/tasks/phase5-7-taskbook.md`。
-- 当前优先级：Gemini 第 4 批审查结果已核实分诊，按模块逐项修复（首个修复 PR `#373` 待审）；`T5-EXT-01`（`CodeEditor` 等，`RFC-0023` Rev6 已定案、`LnvUndoStack` 已合入）；`T7-AND-01` 剩余部分（审查中的 `#362`/`#365`/`#366` 及音频/媒体）；`T5-UI-07` 剩余切片；`T5-WB-01`–`06`；`T5-SEC-02`；文档同步。
+- 当前优先级：见 `TASKS.md` 的“当前任务顺序”和 `HANDOFF.md`。
