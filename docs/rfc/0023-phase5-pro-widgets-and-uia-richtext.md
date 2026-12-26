@@ -757,6 +757,8 @@ LNV_API void lnv_byte_source_destroy(LnvByteSource *source);
 
 ### 3.2 第一批扩展控件（`T5-EXT-01`）
 
+> 不进 1.0，由软件用 `RFC-0043` 自己写（2026-12-26，`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）。设计留着作参考。
+
 1. **`CodeEditor`**（`include/lunivect/ext/code_editor.h`）：
    - 复用 `TextArea` 行存储与编辑内核，叠加：行号边栏（gutter）、当前行高亮、可折叠行区间、基于词法标记（token）回调的按可见行增量语法高亮：
    ```c
@@ -793,6 +795,8 @@ LNV_API void lnv_byte_source_destroy(LnvByteSource *source);
    - 两控件零依赖 `Lunivect::Audio`，仅依赖 `Render2D` 与 `UI`。
 
 ### 3.3 第二批扩展控件（`T5-EXT-02`）
+
+> 不进 1.0，由软件用 `RFC-0043` 自己写（2026-12-26，`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）。设计留着作参考。
 
 1. **`HexView`**（`include/lunivect/ext/hex_view.h`）：
    - 绑定 `LnvByteSource`；支持 64 位地址列、可配每行字节数（8/16/32，默认 16）、十六进制区与 ASCII 区同步选区与光标、字节范围高亮标注（如节/段着色）、64 位偏移即时跳转 `lnv_hex_view_goto(ui, node, uint64_t offset)`。

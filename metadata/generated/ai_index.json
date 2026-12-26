@@ -596,6 +596,24 @@
       "events": []
     },
     {
+      "name": "ScrollArea",
+      "id": 51,
+      "base": "Control",
+      "abstract": true,
+      "category": "layout",
+      "content": "none",
+      "summary": "Abstract base of custom widgets that scroll what they draw, in the same way as the built-in ones.",
+      "properties": [
+        "scrollBarStyle",
+        "scrollBarVisibility",
+        "contentInsets",
+        "smoothScroll"
+      ],
+      "events": [
+        "onScroll"
+      ]
+    },
+    {
       "name": "ScrollView",
       "id": 17,
       "base": "Control",

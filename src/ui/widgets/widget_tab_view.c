@@ -1311,16 +1311,16 @@ static void lnv_wtab_drag_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     io_range->forward[axis] = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent - st->bar_scroll);
 }
 
-static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, LnvVec2 delta)
+static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, const double *delta)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiTabViewState_ *st = n != NULL ? (const LnvUiTabViewState_ *)n->widget_state : NULL;
     if (st == NULL) return;
-    lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (st->vertical_bar ? delta.y : delta.x));
+    lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (float)delta[st->vertical_bar ? 1 : 0]);
 }
 
 static const LnvUiClassHooks_ lnv_wtab_drag_scroll_ = {
-    false, lnv_wtab_drag_area_, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL
+    false, lnv_wtab_drag_area_, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 const LnvUiRowsHooks_ lnv_uidrag_rows_tab_view_ = {
@@ -1372,7 +1372,7 @@ bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t in
     const LnvUiTabSlot_ *sl;
     if (ui == NULL) return false;
     n = lnv_ui_get_node_(ui, tab_view);
-    if (n == NULL || n->widget_id != LNV_WIDGET_TAB_VIEW || n->widget_state == NULL) return false;
+    if (lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TAB_VIEW) == NULL) return false;
     st = (const LnvUiTabViewState_ *)n->widget_state;
     if (index >= (uint32_t)st->slots.count) return false;
     sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, index);

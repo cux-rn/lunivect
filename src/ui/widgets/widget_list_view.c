@@ -911,13 +911,13 @@ static void lnv_wlv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScr
     }
 }
 
-static void lnv_wlv_scroll_by_(LnvUi *ui, LnvNode list_view, LnvVec2 delta)
+static void lnv_wlv_scroll_by_(LnvUi *ui, LnvNode list_view, const double *delta)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, list_view);
     LnvUiListViewState_ *st = n != NULL ? (LnvUiListViewState_ *)n->widget_state : NULL;
     if (st == NULL) return;
     lnv_wlv_set_scroll_d_(ui, n, st, fmin(st->scroll_pos_d, lnv_wlv_max_scroll_(ui, n, st)) +
-                          (double)(lnv_wlv_is_horizontal_(ui, n) ? delta.x : delta.y), true);
+                          (double)(float)delta[lnv_wlv_is_horizontal_(ui, n) ? 0 : 1], true);
 }
 
 /* The anchor is another row now, whose key nobody knows yet. */
@@ -2514,8 +2514,8 @@ bool lnv_w_list_view_row_semantic_info_(const LnvUi *ui, const LnvUiNode_ *lv_no
     const LnvUiListViewState_ *st;
     size_t i;
     uint32_t sel_mode;
-    if (ui == NULL || lv_node == NULL || lv_node->widget_state == NULL || io_info == NULL) return false;
-    st = (const LnvUiListViewState_ *)lv_node->widget_state;
+    st = (const LnvUiListViewState_ *)lnv_ui_builtin_state_(ui, lv_node, LNV_WIDGET_LIST_VIEW);
+    if (st == NULL) return false;
     sel_mode = lnv_wlv_sel_mode_(ui, lv_node);
 
     for (i = 0u; i < st->active.count; ++i) {
@@ -2554,8 +2554,9 @@ LnvResult lnv_w_list_view_row_semantic_action_(LnvUi *ui, LnvNode lv_node, LnvNo
     /* The row keeps its node, and what is moved has to have its number in the model. */
     if (action == LNV_SEM_ACTION_MOVE_BACKWARD || action == LNV_SEM_ACTION_MOVE_FORWARD) lnv_w_list_view_catch_up_(ui);
     ln = lnv_ui_get_node_(ui, lv_node);
-    if (ln == NULL || ln->widget_state == NULL) return LNV_ERR_STALE_HANDLE;
-    st = (LnvUiListViewState_ *)ln->widget_state;
+    if (ln == NULL) return LNV_ERR_STALE_HANDLE;
+    st = (LnvUiListViewState_ *)lnv_ui_builtin_state_(ui, ln, LNV_WIDGET_LIST_VIEW);
+    if (st == NULL) return LNV_ERR_UNSUPPORTED;
 
     for (i = 0u; i < st->active.count; ++i) {
         const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
@@ -2734,7 +2735,7 @@ static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
-                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL};
+                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {
@@ -2750,19 +2751,19 @@ static LnvResult lnv_wlv_get_state_(const LnvUi *ui, LnvNode list_view, const ch
                                     LnvUiListViewState_ **out_st)
 {
     LnvUiNode_ *n;
-    const LnvUiClassEntry_ *lv_cls;
+    LnvUiListViewState_ *st;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_enter_(ui, fn);
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, list_view);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    lv_cls = lnv_uireg_class_by_id_(ui, LNV_WIDGET_LIST_VIEW);
-    if (lv_cls == NULL || !lnv_uireg_class_is_a_(ui, n->class_slot, lv_cls->slot) || n->widget_state == NULL) {
+    st = (LnvUiListViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_LIST_VIEW);
+    if (st == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: node is not a ListView", fn);
     }
     if (out_node != NULL) *out_node = n;
-    if (out_st != NULL) *out_st = (LnvUiListViewState_ *)n->widget_state;
+    if (out_st != NULL) *out_st = st;
     return LNV_OK;
 }
 

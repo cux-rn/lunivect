@@ -3,6 +3,7 @@
  * (T2-UI-02 PR 1, RFC-0011 §6, §13).
  * SPDX-License-Identifier: MIT
  */
+#include "../ui_derived.h"
 #include "lnv_test.h"
 #include "test_synth_font.h"
 #include "lunivect/render2d.h"

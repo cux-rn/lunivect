@@ -1350,6 +1350,10 @@ typedef struct LnvWidgetCallbacks {
     /* The place that a drop at `local_point` would go to, and where to draw it (node-local DIP): the row, or for
      * LNV_DROP_BEFORE a rectangle along whose longer side the insertion line goes. false = the control as a whole. */
     bool (*drop_place)(const LnvWidgetSelf *self, LnvVec2 local_point, LnvDropPlace *out, LnvRect *out_mark);
+    /* Optional (RFC-0043 §4.5; checked via LNV_DESC_HAS): a finger comes down at `local_point`, in a widget that can be
+     * scrolled or is inside of one. Return the directions in which a drag from there is for the widget itself, such as a
+     * handle or an item that can be moved; the others scroll. It only reads. NULL = every drag scrolls. */
+    uint32_t (*touch_drag)(const LnvWidgetSelf *self, LnvVec2 local_point);        /* LNV_TOUCH_DRAG_X | _Y */
 } LnvWidgetCallbacks;
 ```
 
@@ -1364,6 +1368,17 @@ Avoid positional initializer lists so optional trailing callbacks stay NULL acro
 commands or popups returns LNV_ERR_PRECONDITION in there (where a comment says "layout/draw"), and does nothing. The same
 goes for functions that only format or count something, such as `format_item` of a ComboBox. The functions of a list, tree
 or table that create and bind its rows may change them, although they run during layout.
+
+What the class does not fill in is that of its base class. With LNV_WIDGET_CLASS_EXTENDS_BASE both have their say: `init` and
+`property_changed` of the base run before those of the class, `fini` after it, and `event` of the base gets what that of the
+class has not handled.
+
+```c
+#define LNV_TOUCH_DRAG_X 0x1u
+#define LNV_TOUCH_DRAG_Y 0x2u
+```
+
+What `touch_drag` returns. @stability experimental
 
 #### `lnv_widget_callbacks_init`
 
@@ -1390,15 +1405,18 @@ typedef uint32_t LnvWidgetContent;
 
 ```c
 typedef struct LnvPropertyDesc {
-    const char *name;
+    const char *name;                 /* letters, digits and '_', or a layout cannot use it */
     LnvValueType type;
     LnvPropFlags flags;
-    LnvValue default_value;
+    LnvValue default_value;           /* type 0 (LNV_VALUE_NONE): 0 of `type`, such as the first of the names, "", transparent or no
+                                       * transform; the default that a property of this name already has if there is one */
     const char *const *value_names;   /* ENUM / FLAGS: names, index = value */
     uint32_t value_name_count;
-    float min_value, max_value;       /* numeric; use -INFINITY / INFINITY for none */
+    float min_value, max_value;       /* numeric; both 0, or -INFINITY and INFINITY: no limits */
 } LnvPropertyDesc;
 ```
+
+What is left at 0 is a sensible default, except for `name` and `type`.
 
 #### `LnvEventDesc`
 
@@ -1409,13 +1427,27 @@ typedef struct LnvEventDesc {
 } LnvEventDesc;
 ```
 
+```c
+#define LNV_WIDGET_CLASS_EXTENDS_BASE 0x1u
+```
+
+The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
+written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
+and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
+built-in ones without a state, and for Button, ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView.
+Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
+one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
+even that way: put one inside of the widget.
+
 #### `LnvWidgetClassDesc`
 
 ```c
 typedef struct LnvWidgetClassDesc {
-    uint32_t size;
-    const char *name;                 /* PascalCase, unique in the UI */
-    const char *base;                 /* base class name; NULL = "Control" */
+    uint32_t size;                    /* sizeof(LnvWidgetClassDesc); lnv_widget_class_desc_default */
+    const char *name;                 /* PascalCase, unique in the UI; letters, digits and '_', or a layout cannot use it */
+    const char *base;                 /* base class name; NULL = "Control". Its properties, the rules that a theme has for it, and
+                                       * the callbacks that are not filled in here are those of this class as well; `content`,
+                                       * `semantic_role` and `focusable` are not */
     LnvWidgetContent content;
     const LnvPropertyDesc *properties;
     uint32_t property_count;
@@ -1425,9 +1457,24 @@ typedef struct LnvWidgetClassDesc {
     uint32_t semantic_role;           /* LNV_ROLE_* */
     bool focusable;                   /* default of the focusable property */
     const LnvWidgetCallbacks *callbacks;   /* borrowed; must outlive the UI */
-    size_t state_size, state_align;
+    size_t state_size, state_align;   /* only what this class adds; align 0 = enough for every type */
+    /* From here on read only if `size` covers it (RFC-0043). */
+    uint32_t flags;                   /* LNV_WIDGET_CLASS_* */
+    const LnvStyleRule *default_rules;     /* must be NULL for now: LNV_ERR_NOT_IMPLEMENTED (RFC-0043 §7) */
+    uint32_t default_rule_count;
+    void *user;                       /* borrowed; for the application */
 } LnvWidgetClassDesc;
 ```
+
+#### `lnv_widget_class_desc_default`
+
+```c
+LNV_INLINE LnvWidgetClassDesc lnv_widget_class_desc_default(void)
+;
+```
+
+@return `size` set, the rest 0, which is a class without properties, children and state. @ownership Value return.
+@thread any-thread @stability experimental
 
 ### UI Creation & Frame Protocol (RFC-0011 §2)
 
@@ -1781,9 +1828,9 @@ LNV_API LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node,
 Retrieve the widget-class-private instance state pointer for `node` (RFC-0023 §12.1 / Rev6, §12.6 errata).
 Restricted to dynamically registered classes (`>= LNV_UI_CUSTOM_ID_FIRST`); built-in widget state
 layouts are private to `src/ui` and always fail with LNV_ERR_INVALID_ARGUMENT.
-Performs an exact class match (`lnv_node_widget(ui, node) == expected_class`): subclasses in
-Lunivect replace `state_size` / `state_align` rather than extending the base class state struct,
-so subclass matching is intentionally rejected to prevent type confusion.
+`expected_class` is the class of `node`, or one that it extends (LNV_WIDGET_CLASS_EXTENDS_BASE), directly or through
+others: each has a state of its own, and this returns that of `expected_class`. A class that is only derived from
+another, without that flag, has no state of the other one, so that fails.
 On any failure, writes NULL to `*out_state` (when non-NULL).
 For classes registered with `state_size == 0`, returns LNV_OK with `*out_state = NULL`.
 The returned pointer is valid ONLY during the current synchronous call; NEVER cache it across
@@ -1868,8 +1915,9 @@ Retrieve the opaque application user pointer attached to `node` (RFC-0011 §3).
 LNV_API LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvWidgetClassId *out_widget);
 ```
 
-Register a custom (or built-in) widget class on `ui` (RFC-0011 §6).
-Base class must already be registered; same-name properties must have matching types.
+Register a custom widget class on `ui` (RFC-0011 §6).
+Base class must already be registered; same-name properties must have matching types. A property or event with the name of a
+built-in one is that one, with its id. When this fails, lnv_context_last_error says which class and property it is about.
 Allowed inside layout (`measure`/`arrange`) and `draw` callbacks (entry pointers stay stable across growth).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.
@@ -3834,6 +3882,161 @@ Select automatic (default) or manual safe-area layout mode on `ui` (RFC-0025 §4
 @thread owner-thread
 @ownership Borrows `ui`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+## `lunivect/ui_custom.h`
+
+Lunivect UI - what widgets need that an application writes itself (RFC-0043).
+SPDX-License-Identifier: MIT
+
+A widget class is registered with lnv_ui_register_widget (ui.h). Here is ScrollArea, the base of widgets that scroll what they
+draw: the class says how large its content is, and asks where it is when it draws. The wheel, smooth scrolling, scrollbars,
+fingers, scrolling at the edges while something is dragged, and accessibility are the same as in the built-in widgets.
+@stability experimental
+
+### ScrollArea: the base of widgets that scroll (RFC-0043 §4)
+
+```c
+#define LNV_SCROLL_STICK_BOTTOM   0x1u /* while the end is in view it stays in view when the content or the view changes */
+#define LNV_SCROLL_STICK_RIGHT    0x2u
+#define LNV_SCROLL_WHEEL_SIDEWAYS 0x4u /* the wheel moves the content sideways, and with Shift up and down */
+```
+
+#### `LnvScrollContent`
+
+```c
+typedef struct LnvScrollContent {
+    uint32_t size;
+    uint32_t flags;                   /* LNV_SCROLL_* */
+    LnvRect area;                     /* local to the node: the part of it that scrolls, with room for the bars. What is
+                                       * beside it, such as headers and row numbers, stays where it is */
+    double x, y;                      /* where the content begins; usually 0 */
+    double width, height;             /* >= 0. Exact to a pixel up to 1e13; no number of the content is beyond 1e30 */
+} LnvScrollContent;
+```
+
+What a widget based on ScrollArea has to scroll. All of it is in DIP. The content has coordinates of its own, which
+begin at x, y: they may be negative, and may change while it is scrolled.
+@stability experimental
+
+#### `lnv_scroll_content_default`
+
+```c
+LNV_INLINE LnvScrollContent lnv_scroll_content_default(void)
+;
+```
+
+@return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental
+
+#### `LnvScrollState`
+
+```c
+typedef struct LnvScrollState {
+    uint32_t size;
+    uint32_t reserved;                /* 0 */
+    LnvRect view;                     /* local to the node: where the content is seen. Clip to it, and draw what is at
+                                       * (cx, cy) of the content at (view.x + (float)(cx - x), view.y + (float)(cy - y)) */
+    double x, y;                      /* the content at the top left corner of `view`; on a whole pixel. Before the
+                                       * beginning or beyond the end while a finger pulls it there, or below contentInsets */
+    double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
+    double min_x, min_y;
+    double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
+} LnvScrollState;
+```
+
+Where the content of a ScrollArea is now.
+@stability experimental
+
+#### `lnv_scroll_state_init`
+
+```c
+LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
+;
+```
+
+@return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_scroll_area_set_content`
+
+```c
+LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view);
+```
+
+Say what `node`, whose class is based on ScrollArea, has to scroll. Only for the class itself: call it in `arrange`,
+each time, and in `event` when the content changes together with the position, as with zooming.
+The position stays where it is in the content if that is still possible. This raises no onScroll and does not end a
+motion that runs. Out of layout the widget is arranged and drawn again.
+A classic scrollbar takes room from `area`, and only this function knows whether there is one: lay out what depends on
+the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
+stays, so the second answer is final.
+@param out_view  receives LnvScrollState.view; may be NULL.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite or beyond 1e30, a negative size,
+        unknown flags),
+        LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
+        then, and nothing has changed.
+@ownership Copies `content`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_state`
+
+```c
+LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);
+```
+
+Where the content is now. Can be called everywhere, also in `draw`. Zero until lnv_scroll_area_set_content was called.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Writes to `*io_state`, as much as its `size` says.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_scroll_to`
+
+```c
+LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, double y, bool animate);
+```
+
+Scroll to a position, limited to what there is: INFINITY is the end. A NaN leaves that axis alone. Raises onScroll if something
+has moved. Before the first layout the position is kept and taken with the first lnv_scroll_area_set_content.
+@param animate  go there smoothly; at once with reduced motion.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if an onScroll handler has destroyed `node`),
+        LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_reveal`
+
+```c
+LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, double y, double width, double height,
+                                         LnvListScrollAlign align, bool animate);
+```
+
+Scroll as little as needed to show a rectangle of the content, clear of contentInsets. If it is larger than the view,
+its beginning is shown. `x` or `y` NaN: leave that axis alone. What is beyond the end that the last
+lnv_scroll_area_set_content gave cannot be shown: when the content has grown, call that first.
+@param align  LNV_LIST_SCROLL_NEAREST, or where to put it: _START, _CENTER, _END.
+@return As lnv_scroll_area_scroll_to.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_follow_pointer`
+
+```c
+LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);
+```
+
+For selecting with the pointer: while it is outside of the view, or over contentInsets, the content moves after it, the faster
+the further out.
+Call this in `event` for each POINTER_MOVE of the selection, with the pointer captured. After each step the class gets
+LNV_UI_EVENT_SCROLL, and can select up to the pointer again. Ends by itself when the pointer is back inside, released or
+cancelled.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: `event` is not of the pointer, or its `current` is not `node`),
+        LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (also: `node` has not captured the pointer), LNV_ERR_WRONG_THREAD,
+        LNV_ERR_OUT_OF_MEMORY.
+@ownership Copies what it needs of `event`.
+@thread owner-thread
 @stability experimental
 
 ## `lunivect/ui_drag.h`
@@ -5864,6 +6067,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_COLOR_PICKER 48u
 #define LNV_WIDGET_COLOR_WELL 49u
 #define LNV_WIDGET_FONT_PICKER 50u
+#define LNV_WIDGET_SCROLL_AREA 51u
 ```
 
 ### Built-in property IDs
@@ -5964,7 +6168,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ITEM_EXTENT 93u /* Float · ListView, TreeView */
 #define LNV_PROP_LIVE_RESIZE 94u /* Bool · SplitView */
 #define LNV_PROP_OVERSCAN 95u /* Float · ListView */
-#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, PropertyGrid, TableView, TextArea, TreeView */
+#define LNV_PROP_SCROLL_BAR_VISIBILITY 96u /* Enum · ListView, PropertyGrid, ScrollArea, TableView, TextArea, TreeView */
 #define LNV_PROP_SELECTION_MODE 97u /* Enum · ListView, TableView, TreeView */
 #define LNV_PROP_SPLITTER_HIT_THICKNESS 98u /* Float · SplitView */
 #define LNV_PROP_SPLITTER_THICKNESS 99u /* Float · DockSpace, SplitView */
@@ -6017,9 +6221,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_OVERFLOW_ENABLED 146u /* Bool · ToolBar */
 #define LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU 147u /* Bool · MenuBar */
 #define LNV_PROP_SHOW_MNEMONICS 148u /* Enum · MenuBar */
-#define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
-#define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
-#define LNV_PROP_CONTENT_INSETS 151u /* Thickness · ListView, PropertyGrid, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_SMOOTH_SCROLL 149u /* Bool · ListView, Menu, PropertyGrid, ScrollArea, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_SCROLL_BAR_STYLE 150u /* Enum · ListView, PropertyGrid, ScrollArea, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_CONTENT_INSETS 151u /* Thickness · ListView, PropertyGrid, ScrollArea, ScrollView, TableView, TextArea, TreeView */
 #define LNV_PROP_MIN_TILE_EXTENT 152u /* Float · ListView */
 #define LNV_PROP_CROSS_GAP 153u /* Float · ListView */
 #define LNV_PROP_TILE_ASPECT 154u /* Float · ListView */
@@ -6527,6 +6731,18 @@ Register the built-in `Row` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_scroll_area`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui);
+```
+
+Register the built-in `ScrollArea` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_scroll_view`
 

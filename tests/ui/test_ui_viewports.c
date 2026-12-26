@@ -1979,7 +1979,7 @@ static bool prC_sticky_ime_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
 static const LnvWidgetCallbacks g_prC_sticky_ime_cb_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     NULL, NULL, NULL, NULL, NULL, prC_sticky_ime_event_,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
 static void test_vp_prC_focus_lost_reentrant_ime(void)

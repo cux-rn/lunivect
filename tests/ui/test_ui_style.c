@@ -2094,8 +2094,6 @@ static void test_variant_of_class_oom(void)
     wd.size = (uint32_t)sizeof(wd);
     wd.name = "StopButton";
     wd.base = "Button";
-    wd.state_size = 1024u; /* the callbacks of Button want theirs, and nothing is inherited (KI-329) */
-    wd.state_align = 16u;
     wd.properties = &p;
     wd.property_count = 1u;
     LNV_REQUIRE(lnv_ui_register_widget(f.ui, &wd, &id) == LNV_OK);

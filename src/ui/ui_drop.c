@@ -227,9 +227,7 @@ static bool lnv_uidrag_place_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiN
         LnvRect mark = *out_mark;
         bool found;
         memset(&place, 0, sizeof(place));
-        self.ui = ui->self_mut;
-        self.node = n->self_handle;
-        self.state = n->widget_state;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(drop_place), &self);
         lnv_ui_begin_read_only_(ui->self_mut);
         found = cls->resolved_cb.drop_place(&self, at, &place, &mark);
         lnv_ui_end_read_only_(ui->self_mut);
@@ -766,7 +764,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
                 }
                 d->scrolling = true;
                 if (move[0] != 0.0 || move[1] != 0.0) {
-                    hooks->scroll_by(ui, cur, lnv_vec2((float)move[0], (float)move[1])); /* ends a motion that runs */
+                    hooks->scroll_by(ui, cur, move); /* ends a motion that runs */
                 }
                 return;
             }

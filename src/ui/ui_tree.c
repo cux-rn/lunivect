@@ -127,7 +127,7 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
     if (n->parent.id == 0u) return;
     p = lnv_ui_get_node_(ui, n->parent);
     if (p != NULL) {
-        if (p->widget_id == LNV_WIDGET_TAB_VIEW && (p->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) {
+        if (lnv_ui_kind_(ui, p) == LNV_WIDGET_TAB_VIEW && (p->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) {
             LnvNode cur = p->first_child;
             while (cur.id != 0u && cur.id != n->self_handle.id) {
                 const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
@@ -199,13 +199,20 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
     /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
     n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    if (cls != NULL && cls->resolved_cb.fini != NULL && (n->flags & LNV_UI_NODE_FLAG_INIT_FAILED) == 0u) {
-        LnvWidgetSelf self;
-        self.ui = ui;
-        self.node = handle;
-        self.state = n->widget_state;
+    if (cls != NULL && cls->resolved_cb.fini != NULL) {
+        const LnvUiClassEntry_ *level = cls;
+        uint32_t skip = n->layout.not_begun;
         ui->callback_depth++;
-        cls->resolved_cb.fini(&self);
+        while (level != NULL) {
+            if (skip > 0u) {
+                skip--;
+            } else if (level->resolved_cb.fini != NULL && (!level->extends || (level->own_cb & LNV_UI_CB_(fini)) != 0u)) {
+                LnvWidgetSelf self;
+                lnv_ui_self_(ui, n, level, LNV_UI_CB_(fini), &self);
+                level->resolved_cb.fini(&self);
+            }
+            level = level->extends ? lnv_ui_extended_(ui, level) : NULL;
+        }
         ui->callback_depth--;
     }
     if (n->widget_state != NULL && cls != NULL && cls->state_size > 0u) {
@@ -275,6 +282,25 @@ LnvResult lnv_ui_end_widget_call_(const LnvUi *ui, LnvNode widget, LnvResult r)
     return r == LNV_OK && lnv_ui_get_node_(ui, widget) == NULL ? LNV_ERR_STALE_HANDLE : r;
 }
 
+/* `init` of what `cls` extends, from the bottom up, and its own; `above`: how many classes extend it in this node. Stops where one
+ * fails or destroys the node, and n->layout.not_begun says how many are left. */
+static LnvResult lnv_uitree_init_state_(LnvUi *ui, LnvUiNode_ *n, const LnvUiClassEntry_ *cls, uint32_t above)
+{
+    LnvResult r = LNV_OK;
+    if (cls->extends) {
+        r = lnv_uitree_init_state_(ui, n, lnv_ui_extended_(ui, cls), above + 1u);
+        if (r != LNV_OK || (n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) return r;
+    }
+    n->layout.not_begun = (uint8_t)(above + 1u);
+    if (cls->resolved_cb.init != NULL && (!cls->extends || (cls->own_cb & LNV_UI_CB_(init)) != 0u)) {
+        LnvWidgetSelf self;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(init), &self);
+        r = cls->resolved_cb.init(&self);
+    }
+    if (r == LNV_OK) n->layout.not_begun = (uint8_t)above;
+    return r;
+}
+
 static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls, bool is_root, LnvNode *out_node)
 {
     uint64_t raw = 0u;
@@ -307,16 +333,13 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
         memset(n->widget_state, 0, cls->state_size);
     }
     if (cls->resolved_cb.init != NULL) {
-        LnvWidgetSelf self;
-        self.ui = ui;
-        self.node = created;
-        self.state = n->widget_state;
         ui->callback_depth++;
-        r = cls->resolved_cb.init(&self);
+        r = lnv_uitree_init_state_(ui, n, cls, 0u);
         ui->callback_depth--;
         if (r != LNV_OK) {
             /* The node was never created, but init may have linked it, given it children, a name, handlers or
-               bindings. Undo all of that through the normal destroy path, without fini. Nothing is reclaimed while
+               bindings. Undo all of that through the normal destroy path; `fini` only of those below the class that
+               has failed. Nothing is reclaimed while
                init runs (callback_depth > 0), so `n` is still valid; it is DESTROYING if init destroyed it. */
             n->flags = (uint16_t)((n->flags & (0xFFFFu ^ LNV_UI_NODE_FLAG_ROOT)) | LNV_UI_NODE_FLAG_INIT_FAILED);
             if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) lnv_node_destroy(ui, created);
@@ -1395,7 +1418,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     r = lnv_uitree_check_insert_(ui, parent, child, before, &pn, &cn, &bn, &noop);
     if (r != LNV_OK || noop) return r;
 
-    if (cn->parent.id == parent.id && pn->widget_id == LNV_WIDGET_TAB_VIEW) return lnv_w_tab_view_move_page_(ui, parent, child, before);
+    if (cn->parent.id == parent.id && lnv_ui_kind_(ui, pn) == LNV_WIDGET_TAB_VIEW) return lnv_w_tab_view_move_page_(ui, parent, child, before);
     if (cn->parent.id != 0u) {
         /* Unlinking may notify a TabView and move focus out of `child`: user code that may destroy or move any
            of the three nodes. Hold callback_depth so nothing is reclaimed, then validate again from the handles
@@ -1674,7 +1697,8 @@ LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node)
 
 LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expected_class, void **out_state)
 {
-    LnvUiNode_ *n;
+    const LnvUiNode_ *n;
+    const LnvUiClassEntry_ *cls;
     LnvResult r;
     if (out_state != NULL) *out_state = NULL;
     if (ui == NULL || expected_class == 0u || out_state == NULL) {
@@ -1699,14 +1723,16 @@ LnvResult lnv_node_widget_state(LnvUi *ui, LnvNode node, LnvWidgetClassId expect
                             "lnv_node_widget_state: node class %u is built-in (expected %u)",
                             n->widget_id, expected_class);
     }
-    /* Subclasses replace state_size/state_align rather than extending the parent struct;
-     * require an exact class ID match to prevent type confusion (RFC-0023 §12.1). */
-    if (n->widget_id != expected_class) {
+    /* Only a class that the one of the node extends has a state in it (RFC-0043 §5.3). */
+    for (cls = lnv_uireg_class_by_slot_(ui, n->class_slot); cls != NULL && cls->id != expected_class;) {
+        cls = cls->extends ? lnv_ui_extended_(ui, cls) : NULL;
+    }
+    if (cls == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
                             "lnv_node_widget_state: class mismatch (expected %u, actual %u)",
                             expected_class, n->widget_id);
     }
-    *out_state = n->widget_state;
+    *out_state = lnv_ui_state_(n, cls);
     return LNV_OK;
 }
 

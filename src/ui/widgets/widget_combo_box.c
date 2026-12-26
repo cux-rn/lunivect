@@ -2760,7 +2760,7 @@ static bool lnv_wcb_text_pending_(const LnvUi *ui, const LnvUiNode_ *n)
 }
 
 static const LnvUiClassHooks_ lnv_hooks_combo_box_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       lnv_wcb_text_pending_, NULL, NULL};
+                                                       lnv_wcb_text_pending_, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui)
 {

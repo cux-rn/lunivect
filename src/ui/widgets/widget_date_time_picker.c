@@ -1531,7 +1531,7 @@ static const LnvUiCallbacksSem_ lnv_cb_date_time_picker_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_date_time_picker_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                              lnv_wdtp_text_ok_, lnv_wdtp_wants_escape_};
+                                                              lnv_wdtp_text_ok_, lnv_wdtp_wants_escape_, NULL};
 
 LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui)
 {

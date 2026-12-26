@@ -55,7 +55,7 @@ PUBLIC = {
     "text": ["include/lunivect/text.h"],
     "animation": ["include/lunivect/animation.h"],
     "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h", "include/lunivect/ui_workbench.h",
-           "include/lunivect/ui_drag.h", "include/lunivect/ui_pickers.h"],
+           "include/lunivect/ui_drag.h", "include/lunivect/ui_custom.h", "include/lunivect/ui_pickers.h"],
     "layout": ["include/lunivect/layout.h"],
     "app": ["include/lunivect/app.h"],
     "audio": ["include/lunivect/audio.h"],

@@ -515,14 +515,12 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
     }
 }
 
-/* Built-in widgets that do something of their own with the movement when they hold the pointer. (A class derived from one
- * of them has another state and so none of its behaviour; it is asked like any other.) */
+/* Built-in widgets that do something of their own with the movement when they hold the pointer, and classes that extend one. (One
+ * that is derived from it and does not extend it has none of its behaviour; it is asked like any other.) */
 static bool lnv_uidrag_is_busy_(const LnvUi *ui, const LnvUiPointerTrack_ *tr)
 {
     const LnvUiNode_ *n = tr->held ? lnv_ui_get_node_(ui, tr->capture_node) : NULL;
-    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
-    if (cls == NULL) return false;
-    switch (cls->id) {
+    switch (lnv_ui_kind_(ui, n)) {
     case LNV_WIDGET_SLIDER:
     case LNV_WIDGET_SPLIT_VIEW:
     case LNV_WIDGET_TABLE_VIEW: /* its header; the rows do not hold the pointer */

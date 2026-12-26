@@ -425,7 +425,7 @@ LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor)
      * clicks alive and close on Escape only while focus is inside the dialog (handled in lnv_wdlg_on_event_). */
     pd.flags = is_modal ? (LNV_POPUP_MODAL | LNV_POPUP_SCRIM | (is_dismissible ? LNV_POPUP_LIGHT_DISMISS : 0u)) : 0u;
 
-    st = (LnvUiDialogState_ *)dn->widget_state;
+    st = (LnvUiDialogState_ *)lnv_ui_builtin_state_(ui, dn, LNV_WIDGET_DIALOG);
     if (st != NULL) {
         st->has_pending_result = false;
         st->pending_result = LNV_DIALOG_RESULT_NONE;
@@ -460,7 +460,7 @@ void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result)
     if (!lnv_uipop_is_open_(ui, dialog)) return;
     dn = lnv_ui_get_node_(ui, dialog);
     if (dn == NULL || !lnv_wdlg_is_dialog_(ui, dn)) return;
-    st = (LnvUiDialogState_ *)dn->widget_state;
+    st = (LnvUiDialogState_ *)lnv_ui_builtin_state_(ui, dn, LNV_WIDGET_DIALOG);
     if (st != NULL) {
         st->has_pending_result = true;
         st->pending_result = result;

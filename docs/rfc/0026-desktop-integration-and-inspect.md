@@ -1062,6 +1062,8 @@ LNV_API LnvResult lnv_platform_app_menu_set_item_state(LnvPlatform *platform, ui
 
 ## 8. 运行时 UI 检查器与调试叠加层（`Lunivect::Inspect`，`T5-DEV-01`）
 
+> 2026-12-26 负责人决定（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）：1.0 只做这一节的快照，把界面的结构和位置导出成文字；叠加层和运行时检查器不进 1.0，设计留着。
+
 ### 8.1 模块定位、编译期裁剪、多视口构建依赖与数据安全边界
 
 - **模块目标与依赖**：`Lunivect::Inspect`（`include/lunivect/inspect.h`，`src/inspect/`），在 `tools/checks/modules.json` 中已定义 `"inspect": { "target": "Lunivect::Inspect", "deps": ["ui"] }`。**绝不依赖 `platform` 或 `app`**，同时适用于 Standalone 与 Embedded。

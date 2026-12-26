@@ -4,6 +4,9 @@
  */
 #include "ui_internal.h"
 
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct LnvUiBuiltinIdMap_ {
@@ -29,6 +32,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"RadioButton", LNV_WIDGET_RADIO_BUTTON},
     {"Root", LNV_WIDGET_ROOT},
     {"Row", LNV_WIDGET_ROW},
+    {"ScrollArea", LNV_WIDGET_SCROLL_AREA},
     {"ScrollView", LNV_WIDGET_SCROLL_VIEW},
     {"Slider", LNV_WIDGET_SLIDER},
     {"Stack", LNV_WIDGET_STACK},
@@ -318,6 +322,40 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot)
     return *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, slot);
 }
 
+LnvWidgetClassId lnv_ui_kind_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+    return cls != NULL ? cls->kind : 0u;
+}
+
+void *lnv_ui_state_(const LnvUiNode_ *n, const LnvUiClassEntry_ *cls)
+{
+    return n->widget_state != NULL && cls->own_state_size > 0u ? (char *)n->widget_state + cls->own_state_at : NULL;
+}
+
+const LnvUiClassEntry_ *lnv_ui_extended_(const LnvUi *ui, const LnvUiClassEntry_ *cls)
+{
+    return *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cls->base_slot);
+}
+
+const LnvUiClassEntry_ *lnv_ui_level_(const LnvUi *ui, const LnvUiClassEntry_ *cls, uint32_t callback)
+{
+    while (cls->extends && (cls->own_cb & callback) == 0u) cls = lnv_ui_extended_(ui, cls);
+    return cls;
+}
+
+void *lnv_ui_builtin_state_(const LnvUi *ui, const LnvUiNode_ *n, LnvWidgetClassId id)
+{
+    return lnv_ui_kind_(ui, n) == id ? n->widget_state : NULL;
+}
+
+void lnv_ui_self_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, uint32_t callback, LnvWidgetSelf *out)
+{
+    out->ui = ui->self_mut;
+    out->node = n->self_handle;
+    out->state = lnv_ui_state_(n, lnv_ui_level_(ui, cls, callback));
+}
+
 const LnvUiClassEntry_ *lnv_uireg_class_by_name_(const LnvUi *ui, const char *name)
 {
     size_t i;
@@ -554,6 +592,13 @@ static void lnv_uireg_free_class_defaults_(LnvUi *ui, LnvUiClassEntry_ *c)
     c->prop_default_cap = 0u;
 }
 
+static void lnv_uireg_free_class_events_(LnvUi *ui, LnvUiClassEntry_ *c)
+{
+    if (c->own_events == NULL) return;
+    lnv_free(ui->alloc, c->own_events, (size_t)c->own_event_count * sizeof(LnvUiEventType), LNV_ALIGNOF(LnvUiEventType));
+    c->own_events = NULL;
+}
+
 static LnvResult lnv_uireg_add_class_default_(LnvUi *ui, LnvUiClassEntry_ *c, const LnvUiPropEntry_ *prev,
                                               const LnvValue *def_val)
 {
@@ -624,169 +669,85 @@ static void lnv_uireg_rollback_(LnvUi *ui, LnvUiClassEntry_ *cls, uint32_t own_c
     if (cls->attached_props != NULL) {
         lnv_free(ui->alloc, cls->attached_props, (size_t)att_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
     }
+    lnv_uireg_free_class_events_(ui, cls);
     lnv_uival_strfree_(ui->alloc, cls->name);
     memset(cls, 0, sizeof(*cls));
 }
 
-static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDesc *desc, bool is_builtin,
-                                              bool abstract_class, LnvWidgetClassId *out_widget)
+static void lnv_uireg_mark_(const LnvUi *ui, LnvUiRegMark_ *mark)
 {
-    LnvUiClassEntry_ cls;
+    mark->props = ui->props.count;
+    mark->events = ui->events.count;
+    mark->next_widget = ui->next_custom_widget_id;
+    mark->next_prop = ui->next_custom_prop_id;
+    mark->next_event = ui->next_custom_event_id;
+}
+
+/* Puts a class into the registry whose description has been checked: that of a built-in widget by metagen, that of an application by
+ * lnv_uireg_check_. `cls` has what does not come from `desc`, such as the state; `fill` completes a property. Undoes everything since
+ * `mark` if it fails. */
+static LnvResult lnv_uireg_add_class_(LnvUi *ui, const LnvMetaClassDesc_ *desc, const LnvWidgetCallbacks *callbacks,
+                                      LnvUiClassEntry_ *cls, const LnvUiRegMark_ *mark, void (*fill)(LnvPropertyDesc *pd))
+{
     const LnvUiClassEntry_ *base_cls = NULL;
-    uint32_t base_slot = UINT32_MAX;
+    LnvUiClassEntry_ *heap_cls;
     uint32_t i, own_cnt = 0u, att_cnt = 0u;
-    LnvWidgetClassId cid;
-    LnvUiRegMark_ mark;
+    LnvResult r = LNV_ERR_OUT_OF_MEMORY;
 
-    if (desc == NULL || desc->size < sizeof(LnvWidgetClassDesc) || desc->name == NULL || desc->name[0] == '\0') {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: invalid descriptor");
-    }
-    if (desc->content > LNV_CONTENT_MULTIPLE) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: invalid content mode");
-    }
-    if (desc->property_count > LNV_UI_MAX_CLASS_PROPERTIES ||
-        (desc->property_count > 0u && desc->properties == NULL)) {
-        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_register_widget: property_count exceeds %u",
-                            (unsigned)LNV_UI_MAX_CLASS_PROPERTIES);
-    }
-    if (desc->event_count > 0u && desc->events == NULL) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: events is NULL");
-    }
-    if (desc->state_size > 0u && (desc->state_align == 0u || (desc->state_align & (desc->state_align - 1u)) != 0u)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: state_align must be power of two");
-    }
-    if (desc->callbacks != NULL &&
-        desc->callbacks->size < offsetof(LnvWidgetCallbacks, semantic_virtual_children)) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: invalid callbacks size");
-    }
-    if (lnv_uireg_class_by_name_(ui, desc->name) != NULL) {
-        return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_register_widget: class '%s' already registered", desc->name);
-    }
-    if (!is_builtin && ui->custom_widget_count >= LNV_UI_MAX_CUSTOM_WIDGETS) {
-        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_register_widget: max custom widgets (%u) reached",
-                            (unsigned)LNV_UI_MAX_CUSTOM_WIDGETS);
-    }
-
-    /* Resolve base class: Node has NULL base; any other class with NULL base defaults to Control. */
-    if (!(is_builtin && strcmp(desc->name, "Node") == 0)) {
-        const char *bname = desc->base != NULL ? desc->base : "Control";
-        base_cls = lnv_uireg_class_by_name_(ui, bname);
-        if (base_cls == NULL) {
-            return lnv_ui_fail_(ui, LNV_ERR_NOT_FOUND, "lnv_ui_register_widget: base class '%s' not registered", bname);
-        }
-        base_slot = base_cls->slot;
-    }
-
-    /* Validate all properties upfront before mutating registries. */
     for (i = 0u; i < desc->property_count; ++i) {
-        const LnvPropertyDesc *pd = &desc->properties[i];
-        const LnvUiPropEntry_ *prev;
-        uint32_t j;
-        if (pd->name == NULL || pd->name[0] == '\0' || pd->type == LNV_VALUE_NONE || pd->type > LNV_VALUE_FILTERS) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: invalid property at index %u", (unsigned)i);
-        }
-        for (j = 0u; j < i; ++j) {
-            if (strcmp(desc->properties[j].name, pd->name) == 0) {
-                return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: duplicate property '%s'", pd->name);
-            }
-        }
-        if (pd->value_name_count > 1024u) {
-            return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED,
-                                "lnv_ui_register_widget: property '%s' value_name_count exceeds 1024", pd->name);
-        }
-        if ((pd->type == LNV_VALUE_ENUM || pd->type == LNV_VALUE_FLAGS) &&
-            (pd->value_name_count == 0u || pd->value_names == NULL)) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: property '%s' needs value_names", pd->name);
-        }
-        if (pd->type == LNV_VALUE_FLAGS && pd->value_name_count > 32u) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: Flags '%s' > 32 values", pd->name);
-        }
-        prev = lnv_uireg_prop_by_name_(ui, pd->name);
-        if (prev != NULL && !lnv_uireg_prop_matches_(prev, pd)) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
-                                "lnv_ui_register_widget: property '%s' conflicts with existing definition", pd->name);
-        }
-        if (pd->flags & LNV_PROP_ATTACHED) att_cnt++;
+        if (desc->properties[i].flags & LNV_PROP_ATTACHED) att_cnt++;
         else own_cnt++;
     }
-
-    /* Validate events upfront. */
-    for (i = 0u; i < desc->event_count; ++i) {
-        const LnvEventDesc *ed = &desc->events[i];
-        const LnvUiEventEntry_ *prev;
-        if (ed->name == NULL || ed->name[0] == '\0' || ed->routing > LNV_ROUTING_TUNNEL_BUBBLE) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: invalid event at index %u", (unsigned)i);
-        }
-        prev = lnv_uireg_event_by_name_(ui, ed->name);
-        if (prev != NULL && prev->routing != ed->routing) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_widget: event '%s' routing conflict", ed->name);
-        }
-    }
-
-    mark.props = ui->props.count;
-    mark.events = ui->events.count;
-    mark.next_widget = ui->next_custom_widget_id;
-    mark.next_prop = ui->next_custom_prop_id;
-    mark.next_event = ui->next_custom_event_id;
-
-    cid = 0u;
-    if (is_builtin) {
-        cid = lnv_uireg_lookup_map_(lnv_uireg_builtin_widgets_,
-                                    sizeof(lnv_uireg_builtin_widgets_) / sizeof(lnv_uireg_builtin_widgets_[0]),
-                                    desc->name);
-    }
-    if (cid == 0u) cid = ui->next_custom_widget_id++;
-
-    memset(&cls, 0, sizeof(cls));
-    cls.id = cid;
-    cls.slot = (uint32_t)ui->classes.count;
-    cls.name = lnv_uival_strdup_(ui->alloc, desc->name, strlen(desc->name));
-    if (cls.name == NULL) {
-        lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    cls.base_slot = base_slot;
-    cls.content = desc->content;
-    cls.abstract_class = abstract_class;
-    cls.states = desc->states | (base_cls != NULL ? base_cls->states : 0u);
-    cls.semantic_role = desc->semantic_role;
-    cls.focusable = desc->focusable;
-    lnv_uireg_merge_callbacks_(&cls.resolved_cb, base_cls != NULL ? &base_cls->resolved_cb : NULL, desc->callbacks);
-    cls.state_size = desc->state_size;
-    cls.state_align = desc->state_align;
+    if (desc->base != NULL) base_cls = lnv_uireg_class_by_name_(ui, desc->base); /* there is one: only Node has none */
+    cls->slot = (uint32_t)ui->classes.count;
+    if (!cls->extends || cls->kind == 0u) cls->kind = cls->id;
+    cls->name = lnv_uival_strdup_(ui->alloc, desc->name, strlen(desc->name));
+    if (cls->name == NULL) goto fail;
+    cls->base_slot = base_cls != NULL ? base_cls->slot : UINT32_MAX;
+    cls->content = desc->content;
+    cls->states = desc->states | (base_cls != NULL ? base_cls->states : 0u);
+    cls->semantic_role = desc->semantic_role;
+    cls->focusable = desc->focusable;
+    lnv_uireg_merge_callbacks_(&cls->resolved_cb, base_cls != NULL ? &base_cls->resolved_cb : NULL, callbacks);
 
     if (own_cnt > 0u) {
-        cls.own_props = (LnvPropId *)lnv_alloc(ui->alloc, (size_t)own_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
-        if (cls.own_props == NULL) {
-            lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
+        cls->own_props = (LnvPropId *)lnv_alloc(ui->alloc, (size_t)own_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
+        if (cls->own_props == NULL) goto fail;
     }
     if (att_cnt > 0u) {
-        cls.attached_props = (LnvPropId *)lnv_alloc(ui->alloc, (size_t)att_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
-        if (cls.attached_props == NULL) {
-            lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
+        cls->attached_props = (LnvPropId *)lnv_alloc(ui->alloc, (size_t)att_cnt * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
+        if (cls->attached_props == NULL) goto fail;
     }
 
     /* Register properties. */
     for (i = 0u; i < desc->property_count; ++i) {
         const LnvPropertyDesc *pd = &desc->properties[i];
+        LnvPropertyDesc filled; /* `pd` may point to it to the end */
         const LnvUiPropEntry_ *prev = lnv_uireg_prop_by_name_(ui, pd->name);
         LnvPropId pid;
         if (prev != NULL) {
-            LnvResult dr = lnv_uireg_add_class_default_(ui, &cls, prev, &pd->default_value);
-            if (dr != LNV_OK) {
-                lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-                return dr;
+            /* Without a default of its own it has the one that is there. */
+            r = LNV_ERR_INVALID_ARGUMENT;
+            if (lnv_uireg_prop_matches_(prev, pd)) {
+                r = pd->default_value.type != LNV_VALUE_NONE ? lnv_uireg_add_class_default_(ui, cls, prev, &pd->default_value) : LNV_OK;
+            }
+            if (r != LNV_OK) {
+                if (r != LNV_ERR_OUT_OF_MEMORY) {
+                    r = lnv_ui_fail_(ui, r, "lnv_ui_register_widget: '%s': property '%s' conflicts with the one of that name that there "
+                                     "is already: other type, value_names or limits, or only one is attached", desc->name, pd->name);
+                }
+                goto fail;
             }
             pid = prev->id;
         } else {
             LnvUiPropEntry_ pe;
-            LnvResult r;
             uint32_t k;
             memset(&pe, 0, sizeof(pe));
+            if (fill != NULL) {
+                filled = *pd;
+                fill(&filled);
+                pd = &filled;
+            }
             pid = lnv_uireg_lookup_map_(lnv_uireg_builtin_props_,
                                         sizeof(lnv_uireg_builtin_props_) / sizeof(lnv_uireg_builtin_props_[0]),
                                         pd->name);
@@ -796,7 +757,7 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
             pe.name = lnv_uival_strdup_(ui->alloc, pd->name, strlen(pd->name));
             pe.type = pd->type;
             pe.flags = pd->flags;
-            pe.owner = cid;
+            pe.owner = cls->id;
             pe.min_value = pd->min_value;
             pe.max_value = pd->max_value;
             if (pe.name == NULL) {
@@ -821,10 +782,6 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                             r = LNV_ERR_OUT_OF_MEMORY;
                         } else {
                             for (k = 0u; k < pd->value_name_count; ++k) {
-                                if (pd->value_names[k] == NULL) {
-                                    r = LNV_ERR_INVALID_ARGUMENT;
-                                    break;
-                                }
                                 pe.value_names[k] = lnv_uival_strdup_(ui->alloc, pd->value_names[k],
                                                                       strlen(pd->value_names[k]));
                                 if (pe.value_names[k] == NULL) {
@@ -835,9 +792,6 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
                             }
                         }
                     }
-                }
-                if (r == LNV_OK) {
-                    r = lnv_uival_validate_(ui, &pe, &pd->default_value);
                 }
                 if (r == LNV_OK) {
                     r = lnv_uival_copy_in_(ui, &pd->default_value, &pe.default_val);
@@ -865,43 +819,59 @@ static LnvResult lnv_uireg_register_internal_(LnvUi *ui, const LnvWidgetClassDes
             }
             if (r != LNV_OK) {
                 lnv_uireg_free_prop_entry_(ui, &pe);
-                lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-                return r;
+                goto fail;
             }
         }
-        if (pd->flags & LNV_PROP_ATTACHED) cls.attached_props[cls.attached_prop_count++] = pid;
-        else cls.own_props[cls.own_prop_count++] = pid;
+        if (pd->flags & LNV_PROP_ATTACHED) cls->attached_props[cls->attached_prop_count++] = pid;
+        else cls->own_props[cls->own_prop_count++] = pid;
     }
 
-    /* Register events. */
-    for (i = 0u; i < desc->event_count; ++i) {
-        const LnvEventDesc *ed = &desc->events[i];
-        LnvResult er = lnv_uireg_add_event_(ui, ed->name, ed->routing, 0u, NULL);
-        if (er != LNV_OK && er != LNV_ERR_ALREADY_EXISTS) {
-            lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-            return er;
-        }
+    r = LNV_ERR_OUT_OF_MEMORY;
+    heap_cls = (LnvUiClassEntry_ *)lnv_alloc(ui->alloc, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
+    if (heap_cls == NULL) goto fail;
+    *heap_cls = *cls;
+    if (lnv_vec_push(&ui->classes, &heap_cls) != LNV_OK) {
+        lnv_free(ui->alloc, heap_cls, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
+        goto fail;
     }
-
-    {
-        LnvUiClassEntry_ *heap_cls = (LnvUiClassEntry_ *)lnv_alloc(ui->alloc, sizeof(LnvUiClassEntry_),
-                                                                   LNV_ALIGNOF(LnvUiClassEntry_));
-        if (heap_cls == NULL) {
-            lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-        *heap_cls = cls;
-        if (lnv_vec_push(&ui->classes, &heap_cls) != LNV_OK) {
-            lnv_free(ui->alloc, heap_cls, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
-            lnv_uireg_rollback_(ui, &cls, own_cnt, att_cnt, &mark);
-            return LNV_ERR_OUT_OF_MEMORY;
-        }
-    }
-    if (!is_builtin) ui->custom_widget_count++;
     ui->registry_version++;
     ui->style_gc_needed = true;
-    if (out_widget != NULL) *out_widget = cid;
     return LNV_OK;
+
+fail:
+    lnv_uireg_rollback_(ui, cls, own_cnt, att_cnt, mark);
+    return r;
+}
+
+LNV_STATIC_ASSERT(sizeof(LnvMetaClassDesc_) == offsetof(LnvWidgetClassDesc, flags) &&
+                      offsetof(LnvMetaClassDesc_, callbacks) == offsetof(LnvWidgetClassDesc, callbacks) &&
+                      offsetof(LnvMetaClassDesc_, state_align) == offsetof(LnvWidgetClassDesc, state_align),
+                  "LnvMetaClassDesc_ is the beginning of LnvWidgetClassDesc");
+
+LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *meta, const void *callbacks, size_t state_size,
+                                            size_t state_align)
+{
+    LnvUiClassEntry_ cls;
+    LnvUiRegMark_ mark;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && meta != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_builtin");
+    if (r != LNV_OK) return r;
+    if (lnv_uireg_class_by_name_(ui, meta->name) != NULL) {
+        return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_register_widget: '%s' is registered already", meta->name);
+    }
+    lnv_uireg_mark_(ui, &mark);
+    memset(&cls, 0, sizeof(cls));
+    cls.id = lnv_uireg_lookup_map_(lnv_uireg_builtin_widgets_, sizeof(lnv_uireg_builtin_widgets_) / sizeof(lnv_uireg_builtin_widgets_[0]),
+                                   meta->name);
+    cls.state_size = cls.own_state_size = state_size;
+    cls.state_align = state_align;
+    cls.abstract_class = cls.id == LNV_WIDGET_NODE || cls.id == LNV_WIDGET_CONTROL || cls.id == LNV_WIDGET_SCROLL_AREA;
+    cls.uses_date_style = cls.id == LNV_WIDGET_CALENDAR || cls.id == LNV_WIDGET_DATE_TIME_PICKER;
+    cls.uses_builtin_strs = cls.uses_date_style || cls.id == LNV_WIDGET_TEXT_FIELD || cls.id == LNV_WIDGET_TEXT_AREA ||
+                            cls.id == LNV_WIDGET_COMBO_BOX || cls.id == LNV_WIDGET_TOAST || cls.id == LNV_WIDGET_SPIN_BOX ||
+                            cls.id == LNV_WIDGET_COLOR_PICKER;
+    return lnv_uireg_add_class_(ui, meta, (const LnvWidgetCallbacks *)callbacks, &cls, &mark, NULL);
 }
 
 LnvResult lnv_uireg_init_(LnvUi *ui)
@@ -925,11 +895,9 @@ LnvResult lnv_uireg_init_(LnvUi *ui)
     }
 
     /* Built-in base classes registered at UI creation (RFC-0011 §6). */
-    r = lnv_uireg_register_internal_(ui, &lnv_meta_widget_node_, true, true, NULL);
-    if (r != LNV_OK) return r;
-    r = lnv_uireg_register_internal_(ui, &lnv_meta_widget_control_, true, true, NULL);
-    if (r != LNV_OK) return r;
-    r = lnv_uireg_register_internal_(ui, &lnv_meta_widget_root_, true, false, NULL);
+    r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_node_, NULL, 0u, 0u);
+    if (r == LNV_OK) r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_control_, NULL, 0u, 0u);
+    if (r == LNV_OK) r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_root_, NULL, 0u, 0u);
     return r;
 }
 
@@ -943,6 +911,7 @@ void lnv_uireg_destroy_(LnvUi *ui)
             lnv_free(ui->alloc, c->own_props, (size_t)c->own_prop_count * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
         }
         lnv_uireg_free_class_defaults_(ui, c);
+        lnv_uireg_free_class_events_(ui, c);
         if (c->attached_props != NULL) {
             lnv_free(ui->alloc, c->attached_props, (size_t)c->attached_prop_count * sizeof(LnvPropId), LNV_ALIGNOF(LnvPropId));
         }
@@ -965,44 +934,382 @@ void lnv_uireg_destroy_(LnvUi *ui)
     lnv_vec_destroy(&ui->events);
 }
 
-LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc *meta_desc,
-                                            const void *callbacks, size_t state_size, size_t state_align)
+/* ==== Public Registry APIs =================================================================== */
+
+/* Why the class cannot be registered. */
+static LnvResult lnv_uireg_refuse_(LnvUi *ui, LnvResult r, const char *cls, const char *fmt, ...) LNV_PRINTF_FORMAT(4, 5);
+
+static LnvResult lnv_uireg_refuse_(LnvUi *ui, LnvResult r, const char *cls, const char *fmt, ...)
 {
-    LnvWidgetClassDesc d;
-    LnvResult r;
-    LNV_VERIFY_ARG(ui != NULL && meta_desc != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_builtin");
-    if (r != LNV_OK) return r;
-    d = *meta_desc;
-    d.callbacks = (const LnvWidgetCallbacks *)callbacks; /* read only as far as its `size` */
-    d.state_size = state_size;
-    d.state_align = state_align;
-    r = lnv_uireg_register_internal_(ui, &d, true, false, NULL);
-    if (r == LNV_OK && d.name != NULL) {
-        const LnvUiClassEntry_ *c = lnv_uireg_class_by_name_(ui, d.name);
-        if (c != NULL &&
-            (c->id == LNV_WIDGET_TEXT_FIELD || c->id == LNV_WIDGET_TEXT_AREA ||
-             c->id == LNV_WIDGET_COMBO_BOX || c->id == LNV_WIDGET_TOAST ||
-             c->id == LNV_WIDGET_SPIN_BOX || c->id == LNV_WIDGET_CALENDAR || c->id == LNV_WIDGET_DATE_TIME_PICKER ||
-             c->id == LNV_WIDGET_COLOR_PICKER)) {
-            LnvUiClassEntry_ *entry = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot);
-            entry->uses_builtin_strs = true;
-            entry->uses_date_style = c->id == LNV_WIDGET_CALENDAR || c->id == LNV_WIDGET_DATE_TIME_PICKER;
-        }
-    }
-    return r;
+    char why[480]; /* lnv_ui_fail_ has room for 511 with the name of the class */
+    va_list ap;
+    va_start(ap, fmt);
+    (void)vsnprintf(why, sizeof(why), fmt, ap);
+    va_end(ap);
+    return lnv_ui_fail_(ui, r, "lnv_ui_register_widget: '%s': %s", cls, why);
 }
 
-/* ==== Public Registry APIs =================================================================== */
+static LnvResult lnv_uireg_refuse_default_(LnvUi *ui, LnvResult r, const char *cls, const LnvUiPropEntry_ *p, const LnvValue *v)
+{
+    if (r == LNV_ERR_OUT_OF_MEMORY) return r;
+    if (v->type != p->type) {
+        return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' has the type %u, not %u (LNV_VALUE_*)", p->name,
+                                 (unsigned)v->type, (unsigned)p->type);
+    }
+    if (v->type == LNV_VALUE_INT32 || v->type == LNV_VALUE_FLOAT) {
+        return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' is %g, not within %g to %g", p->name,
+                                 v->type == LNV_VALUE_FLOAT ? (double)v->u.f : (double)v->u.i, (double)p->min_value,
+                                 (double)p->max_value);
+    }
+    if (v->type == LNV_VALUE_ENUM || v->type == LNV_VALUE_FLAGS) {
+        return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' is 0x%x, but there are only %u value_names", p->name,
+                                 (unsigned)v->u.bits, (unsigned)p->value_name_count);
+    }
+    return lnv_uireg_refuse_(ui, r, cls, "default of property '%s' is not a valid value", p->name);
+}
+
+/* What nobody has filled in: 0 of its type, and no limits. */
+static void lnv_uireg_fill_in_(LnvPropertyDesc *pd)
+{
+    if (pd->default_value.type == LNV_VALUE_NONE) {
+        memset(&pd->default_value, 0, sizeof(pd->default_value));
+        pd->default_value.type = pd->type;
+        if (pd->type == LNV_VALUE_TRANSFORM) pd->default_value.u.transform = lnv_mat3_identity();
+    }
+    if (pd->min_value == 0.0f && pd->max_value == 0.0f) {
+        pd->min_value = -INFINITY;
+        pd->max_value = INFINITY;
+    }
+}
+
+/* Can a layout name it? */
+static void lnv_uireg_check_name_(LnvUi *ui, const char *cls, const char *name)
+{
+    const char *c = name;
+    char last = '.'; /* names can have parts, and each of them begins with a letter */
+    for (; *c != '\0'; ++c) {
+        const bool letter = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || *c == '_';
+        if (!letter && (last == '.' || (*c != '.' && !(*c >= '0' && *c <= '9')))) break;
+        last = *c;
+    }
+    if (*c != '\0' || last == '.') {
+        lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                      "lnv_ui_register_widget: '%s': no layout can use the name '%s', which is not letters, digits and '_'", cls,
+                      name);
+    }
+}
+
+/* In the order of LnvWidgetCallbacks. */
+static const char lnv_uireg_cb_names_[] =
+    "init\0fini\0measure\0arrange\0draw\0event\0semantics\0property_changed\0hit_test\0semantic_virtual_children\0"
+    "semantic_info\0semantic_action\0semantic_focused_sub_id\0semantic_hit_test_sub_id\0semantic_text_unit_range\0"
+    "semantic_text_rects\0semantic_text_hit_test\0drag_items\0drop_place\0touch_drag";
+
+/* LNV_UI_CB_(...) of all that `cb` has. */
+static uint32_t lnv_uireg_cb_mask_(const LnvWidgetCallbacks *cb)
+{
+    uint32_t mask = 0u, bit = 1u;
+    size_t at = offsetof(LnvWidgetCallbacks, init);
+    size_t end = cb == NULL ? 0u : cb->size < sizeof(*cb) ? cb->size : sizeof(*cb);
+    for (; at + sizeof(void (*)(void)) <= end; at += sizeof(void (*)(void)), bit <<= 1u) {
+        void (*fn)(void);
+        memcpy(&fn, (const char *)cb + at, sizeof(fn));
+        if (fn != NULL) mask |= bit;
+    }
+    return mask;
+}
+
+/* The built-in classes with a state that others can extend. What they know a node of theirs by is lnv_ui_kind_, and each has a test
+ * (ui.custom.*). */
+static bool lnv_uireg_is_open_(LnvWidgetClassId id)
+{
+    switch (id) {
+    case LNV_WIDGET_BUTTON:
+    case LNV_WIDGET_LIST_VIEW:
+    case LNV_WIDGET_SCROLL_AREA:
+    case LNV_WIDGET_SCROLL_VIEW:
+    case LNV_WIDGET_SLIDER:
+    case LNV_WIDGET_TAB_VIEW:
+    case LNV_WIDGET_TABLE_VIEW:
+    case LNV_WIDGET_TEXT:
+    case LNV_WIDGET_TREE_VIEW:
+        return true;
+    default:
+        return id >= LNV_UI_CUSTOM_ID_FIRST;
+    }
+}
+
+/* Does the class go on where `base` ends (RFC-0043 §5.3)? Fills in all that depends on it.
+ *
+ * A class that does not, and whose base has a state, must have every callback of the base itself, or those of the base would take
+ * its state for their own. So a callback that a built-in widget gets one day, and did not have before, would make a class that is
+ * complete now fail. Then: give it only to classes with `extends`, and leave it out here. */
+static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, const LnvUiClassEntry_ *base, LnvUiClassEntry_ *cls)
+{
+    const size_t align = desc->state_align != 0u ? desc->state_align : 16u;
+    const bool wanted = LNV_DESC_HAS(desc, LnvWidgetClassDesc, flags) &&
+                        (desc->flags & LNV_WIDGET_CLASS_EXTENDS_BASE) != 0u;
+    cls->own_cb = lnv_uireg_cb_mask_(desc->callbacks);
+    cls->levels = 1u;
+    cls->state_size = cls->own_state_size = desc->state_size;
+    cls->state_align = align;
+    /* A class that only adds properties and defaults cannot mean anything else, and a ScrollArea is of no use without its state. */
+    cls->extends = wanted || base->kind == LNV_WIDGET_SCROLL_AREA || (cls->own_cb == 0u && desc->state_size == 0u && lnv_uireg_is_open_(base->id));
+    if (cls->extends) {
+        if (base->state_size > 0u && !lnv_uireg_is_open_(base->id)) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
+                                     "cannot extend '%s'. Of the built-in classes with a state only Button, ListView, ScrollArea, "
+                                     "ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
+                                     "of the widget instead", base->name, base->name);
+        }
+        if (base->levels >= LNV_UI_MAX_CLASS_LEVELS) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_LIMIT_EXCEEDED, desc->name, "more than %u classes that extend each other",
+                                     (unsigned)LNV_UI_MAX_CLASS_LEVELS);
+        }
+        cls->levels = (uint8_t)(base->levels + 1u);
+        if (base->state_size > 0u) cls->kind = base->kind;
+        cls->hooks = base->hooks;
+        cls->fonts_changed = base->fonts_changed;
+        cls->touch_part = base->touch_part;
+        cls->uses_builtin_strs = base->uses_builtin_strs;
+        cls->uses_date_style = base->uses_date_style;
+        if (desc->state_size == 0u) {
+            cls->state_size = base->state_size;
+            cls->state_align = base->state_align;
+        } else {
+            size_t at = 0u;
+            if (lnv_add_overflow_size(base->state_size, align - 1u, &at) ||
+                lnv_add_overflow_size(at & ~(align - 1u), desc->state_size, &cls->state_size)) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_LIMIT_EXCEEDED, desc->name, "state_size is too large");
+            }
+            cls->own_state_at = at & ~(align - 1u);
+            if (cls->state_align < base->state_align) cls->state_align = base->state_align;
+        }
+        return LNV_OK;
+    }
+    if (base->state_size > 0u) {
+        const uint32_t missing = lnv_uireg_cb_mask_(&base->resolved_cb) & ~cls->own_cb;
+        if (missing != 0u) {
+            const char *name = lnv_uireg_cb_names_;
+            char list[320];
+            size_t len = 0u;
+            uint32_t bit;
+            for (bit = 1u; bit != 0u && bit <= missing; bit <<= 1u, name += strlen(name) + 1u) {
+                const size_t n = strlen(name);
+                if ((missing & bit) == 0u || len + n + 3u > sizeof(list)) continue;
+                if (len > 0u) {
+                    list[len++] = ',';
+                    list[len++] = ' ';
+                }
+                memcpy(list + len, name, n);
+                len += n;
+            }
+            list[len] = '\0';
+            if (!lnv_uireg_is_open_(base->id)) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
+                                         "its base '%s' has a state of its own and cannot be extended. Put a %s inside of the widget "
+                                         "instead, or fill in the callbacks that would get the wrong state: %s", base->name, base->name,
+                                         list);
+            }
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
+                                     "its base '%s' has a state of its own. Set LNV_WIDGET_CLASS_EXTENDS_BASE in `flags`, or fill in "
+                                     "the callbacks that would get the wrong state: %s", base->name, list);
+        }
+    }
+    return LNV_OK;
+}
+
+/* Says what is wrong with the description of an application, and fills in what lnv_uireg_add_class_ wants in `cls`. */
+static LnvResult lnv_uireg_check_(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvUiClassEntry_ *cls)
+{
+    const LnvUiClassEntry_ *base;
+    const char *name;
+    uint32_t i;
+    LnvResult r;
+
+    if (desc->size < offsetof(LnvWidgetClassDesc, flags)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_ui_register_widget: LnvWidgetClassDesc.size is %u; use lnv_widget_class_desc_default()",
+                            (unsigned)desc->size);
+    }
+    name = desc->name;
+    if (name == NULL || name[0] == '\0') {
+        return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, "", "a class needs a name");
+    }
+    if (desc->content > LNV_CONTENT_MULTIPLE) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "content is %u, which is no LNV_CONTENT_*",
+                                 (unsigned)desc->content);
+    }
+    if (desc->property_count > LNV_UI_MAX_CLASS_PROPERTIES) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_LIMIT_EXCEEDED, name, "%u properties, more than %u", (unsigned)desc->property_count,
+                                 (unsigned)LNV_UI_MAX_CLASS_PROPERTIES);
+    }
+    if ((desc->property_count > 0u && desc->properties == NULL) || (desc->event_count > 0u && desc->events == NULL)) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "%s is NULL, but its count is not 0",
+                                 desc->property_count > 0u && desc->properties == NULL ? "properties" : "events");
+    }
+    if ((desc->state_align & (desc->state_align - 1u)) != 0u) { /* 0 is fine */
+        return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "state_align must be a power of two");
+    }
+    if (desc->callbacks != NULL &&
+        desc->callbacks->size < offsetof(LnvWidgetCallbacks, semantic_virtual_children)) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name,
+                                 "LnvWidgetCallbacks.size is %u; use lnv_widget_callbacks_init()", (unsigned)desc->callbacks->size);
+    }
+    if (LNV_DESC_HAS(desc, LnvWidgetClassDesc, flags) && (desc->flags & ~LNV_WIDGET_CLASS_EXTENDS_BASE) != 0u) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "unknown bits in flags, which is 0x%x", (unsigned)desc->flags);
+    }
+    if (LNV_DESC_HAS(desc, LnvWidgetClassDesc, default_rule_count) &&
+        (desc->default_rules != NULL || desc->default_rule_count != 0u)) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_NOT_IMPLEMENTED, name, "default_rules is not implemented yet");
+    }
+    if (lnv_uireg_class_by_name_(ui, name) != NULL) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_ALREADY_EXISTS, name, "a class of this name is registered already");
+    }
+    if (ui->custom_widget_count >= LNV_UI_MAX_CUSTOM_WIDGETS) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_LIMIT_EXCEEDED, name, "more than %u classes", (unsigned)LNV_UI_MAX_CUSTOM_WIDGETS);
+    }
+
+    base = lnv_uireg_class_by_name_(ui, desc->base != NULL ? desc->base : "Control");
+    if (base == NULL && lnv_uireg_lookup_map_(lnv_uireg_builtin_widgets_,
+                                              sizeof(lnv_uireg_builtin_widgets_) / sizeof(lnv_uireg_builtin_widgets_[0]),
+                                              desc->base) != 0u) {
+        char fn[64];
+        size_t at = 0u;
+        for (i = 0u; desc->base[i] != '\0' && at + 2u < sizeof(fn); ++i) { /* ScrollArea -> scroll_area */
+            const char c = desc->base[i];
+            const bool big = c >= 'A' && c <= 'Z';
+            if (big && i > 0u) fn[at++] = '_';
+            fn[at++] = big ? (char)(c - 'A' + 'a') : c;
+        }
+        fn[at] = '\0';
+        return lnv_uireg_refuse_(ui, LNV_ERR_NOT_FOUND, name, "base class '%s' is not registered; call lnv_ui_register_widget_%s first",
+                                 desc->base, fn);
+    }
+    if (base == NULL) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_NOT_FOUND, name, "base class '%s' is not registered", desc->base);
+    }
+
+    for (i = 0u; i < desc->property_count; ++i) {
+        const LnvPropertyDesc *pd = &desc->properties[i];
+        LnvPropertyDesc filled;
+        const LnvUiPropEntry_ *prev;
+        LnvUiPropEntry_ made;
+        uint32_t j;
+        if (pd->name == NULL || pd->name[0] == '\0') {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "properties[%u] has no name", (unsigned)i);
+        }
+        if (pd->type == LNV_VALUE_NONE || pd->type > LNV_VALUE_FILTERS) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "type of property '%s' is %u, which is no LNV_VALUE_*",
+                                     pd->name, (unsigned)pd->type);
+        }
+        for (j = 0u; j < i; ++j) {
+            if (strcmp(desc->properties[j].name, pd->name) == 0) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "property '%s' is there twice", pd->name);
+            }
+        }
+        if (pd->value_name_count > 1024u || (pd->type == LNV_VALUE_FLAGS && pd->value_name_count > 32u)) {
+            return lnv_uireg_refuse_(ui, pd->value_name_count > 1024u ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_INVALID_ARGUMENT, name,
+                                     "property '%s' has %u value_names, more than %u", pd->name, (unsigned)pd->value_name_count,
+                                     pd->type == LNV_VALUE_FLAGS ? 32u : 1024u);
+        }
+        if ((pd->type == LNV_VALUE_ENUM || pd->type == LNV_VALUE_FLAGS || pd->value_name_count > 0u) &&
+            (pd->value_name_count == 0u || pd->value_names == NULL)) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "property '%s' needs value_names", pd->name);
+        }
+        for (j = 0u; j < pd->value_name_count; ++j) {
+            if (pd->value_names[j] == NULL) {
+                return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "value_names[%u] of property '%s' is NULL", (unsigned)j,
+                                         pd->name);
+            }
+        }
+        prev = lnv_uireg_prop_by_name_(ui, pd->name);
+        if (prev != NULL && !lnv_uireg_prop_matches_(prev, pd)) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name,
+                                     "property '%s' conflicts with the one of that name that there is already: another type, other "
+                                     "value_names, or only one of them is attached", pd->name);
+        }
+        if (prev == NULL) {
+            lnv_uireg_check_name_(ui, name, pd->name);
+            filled = *pd;
+            lnv_uireg_fill_in_(&filled);
+            pd = &filled;
+            memset(&made, 0, sizeof(made));
+            made.id = lnv_uireg_lookup_map_(lnv_uireg_builtin_props_, sizeof(lnv_uireg_builtin_props_) / sizeof(lnv_uireg_builtin_props_[0]),
+                                            pd->name);
+            made.name = (char *)(uintptr_t)pd->name;
+            made.type = pd->type;
+            made.value_name_count = pd->value_name_count;
+            made.min_value = pd->min_value;
+            made.max_value = pd->max_value;
+            prev = &made;
+        }
+        if (pd->default_value.type != LNV_VALUE_NONE) {
+            r = lnv_uival_validate_(ui, prev, &pd->default_value);
+            if (r != LNV_OK) return lnv_uireg_refuse_default_(ui, r, name, prev, &pd->default_value);
+        }
+    }
+
+    for (i = 0u; i < desc->event_count; ++i) {
+        const LnvEventDesc *ed = &desc->events[i];
+        const LnvUiEventEntry_ *prev;
+        if (ed->name == NULL || ed->name[0] == '\0') {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "events[%u] has no name", (unsigned)i);
+        }
+        prev = lnv_uireg_event_by_name_(ui, ed->name);
+        if (ed->routing > LNV_ROUTING_TUNNEL_BUBBLE || (prev != NULL && prev->routing != ed->routing)) {
+            return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, name, "routing of event '%s' is %u, which is no LNV_ROUTING_*, or "
+                                     "not that of the event of that name that there is already", ed->name, (unsigned)ed->routing);
+        }
+        if (prev == NULL) lnv_uireg_check_name_(ui, name, ed->name);
+    }
+    r = lnv_uireg_extend_(ui, desc, base, cls);
+    if (r != LNV_OK) return r;
+    cls->user = LNV_DESC_HAS(desc, LnvWidgetClassDesc, user) ? desc->user : NULL;
+    lnv_uireg_check_name_(ui, name, name);
+    return LNV_OK;
+}
 
 LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvWidgetClassId *out_widget)
 {
+    LnvUiClassEntry_ cls;
+    LnvUiRegMark_ mark;
+    LnvMetaClassDesc_ d;
+    uint32_t i;
     LnvResult r;
-    LNV_VERIFY_ARG(ui != NULL && desc != NULL);
     if (out_widget != NULL) *out_widget = 0u;
+    LNV_VERIFY_ARG(ui != NULL && desc != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_register_widget");
     if (r != LNV_OK) return r;
-    return lnv_uireg_register_internal_(ui, desc, false, false, out_widget);
+    memset(&cls, 0, sizeof(cls));
+    r = lnv_uireg_check_(ui, desc, &cls);
+    if (r != LNV_OK) return r;
+
+    lnv_uireg_mark_(ui, &mark);
+    cls.id = ui->next_custom_widget_id++;
+    if (desc->event_count > 0u) {
+        size_t bytes = 0u;
+        if (!lnv_mul_overflow_size((size_t)desc->event_count, sizeof(LnvUiEventType), &bytes)) {
+            cls.own_events = (LnvUiEventType *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(LnvUiEventType));
+        }
+        r = cls.own_events != NULL ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
+        if (r == LNV_OK) cls.own_event_count = desc->event_count;
+        for (i = 0u; r == LNV_OK && i < desc->event_count; ++i) {
+            r = lnv_uireg_add_event_(ui, desc->events[i].name, desc->events[i].routing, 0u, &cls.own_events[i]);
+            if (r == LNV_ERR_ALREADY_EXISTS) r = LNV_OK;
+        }
+        if (r != LNV_OK) {
+            lnv_uireg_rollback_(ui, &cls, 0u, 0u, &mark);
+            return r;
+        }
+    }
+    memcpy(&d, desc, sizeof(d));
+    if (d.base == NULL) d.base = "Control";
+    r = lnv_uireg_add_class_(ui, &d, desc->callbacks, &cls, &mark, lnv_uireg_fill_in_);
+    if (r != LNV_OK) return r;
+    ui->custom_widget_count++;
+    if (out_widget != NULL) *out_widget = cls.id;
+    return LNV_OK;
 }
 
 LnvResult lnv_ui_find_widget(const LnvUi *ui, const char *name, LnvWidgetClassId *out_widget)
