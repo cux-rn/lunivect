@@ -976,13 +976,15 @@ static bool lnv_wc_sl_apply_value_(const LnvWidgetSelf *self, float target_val, 
     return true;
 }
 
-static void lnv_wc_sl_release_(const LnvWidgetSelf *self, LnvUiSliderState_ *st)
+static void lnv_wc_sl_release_(const LnvWidgetSelf *self, LnvUiSliderState_ *st, bool release_capture)
 {
     bool changed = st->changed_in_drag;
     uint64_t pid = st->drag_pointer_id;
     st->dragging = false;
     st->changed_in_drag = false;
-    (void)lnv_ui_release_pointer(self->ui, pid);
+    /* Only drop the pointer track on UP/CANCEL; calling lnv_ui_release_pointer on a still-active
+     * first finger during second-finger takeover removes that finger from two-finger gestures (pinch). */
+    if (release_capture) (void)lnv_ui_release_pointer(self->ui, pid);
     if (changed) {
         (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
     }
@@ -1006,7 +1008,7 @@ static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (st == NULL || lnv_wc_is_disabled_(n)) return true;
         if (st->dragging) {
             /* Commit the first pointer's drag before another pointer takes over. */
-            lnv_wc_sl_release_(self, st);
+            lnv_wc_sl_release_(self, st, false);
             n = lnv_ui_get_node_(self->ui, self->node);
             st = (n != NULL && n->widget_id == LNV_WIDGET_SLIDER) ? (LnvUiSliderState_ *)n->widget_state : NULL;
             if (st == NULL || lnv_wc_is_disabled_(n)) return true;
@@ -1038,7 +1040,7 @@ static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     }
     if ((event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) && st->dragging) {
         if (event->input == NULL || event->input->u.pointer.pointer_id == st->drag_pointer_id) {
-            lnv_wc_sl_release_(self, st);
+            lnv_wc_sl_release_(self, st, true);
             return true;
         }
     }

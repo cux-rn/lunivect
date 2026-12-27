@@ -2637,6 +2637,7 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         int32_t idx = lnv_wcb_int_(self->ui, n, LNV_PROP_SELECTED_INDEX, -1);
         LnvResult r;
         st->value_epoch++;
+        st->readonly_text_update = 0u; /* a later selection supersedes an earlier read-only text write */
         if (idx >= 0 && total == 0u) { /* lnv_wcb_items_changed_ looks at it again */
             st->selected_index = -1;
             st->highlighted_index = -1;
