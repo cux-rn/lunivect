@@ -233,7 +233,6 @@ void lnv_uidrag_payload_release_(LnvUiDragPayload_ *p);
 LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, LnvStrBuf *out);
 /* The files that the offer has named are about to be opened. LNV_OK: they are there. */
 LnvResult lnv_uidrag_make_files_(LnvUiDragPayload_ *p);
-bool lnv_uidrag_type_ok_(const char *type, bool mime);
 /* The arguments of an event about `p` have to live until its last handler is through, whatever that does. */
 LnvDragItems lnv_uidrag_lend_(LnvUiDragPayload_ *p);
 void lnv_uidrag_give_back_(LnvUiDragPayload_ *p, const LnvDragItems *lent);

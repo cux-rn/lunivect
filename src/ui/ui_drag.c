@@ -18,15 +18,13 @@ int64_t lnv_uidrag_now_(const LnvUi *ui) { return ui->has_frame ? ui->frame.time
 
 /* ==== The content ============================================================================ */
 
-bool lnv_uidrag_type_ok_(const char *type, bool mime)
+static bool lnv_uidrag_type_ok_(const char *type)
 {
     uint32_t i;
-    bool slash = false;
     for (i = 0u; type[i] != '\0'; ++i) {
         if (i >= LNV_TRANSFER_MAX_TYPE_LEN || type[i] < 0x20 || type[i] > 0x7E || type[i] == ',') return false;
-        if (type[i] == '/') slash = true;
     }
-    return i > 0u && type[0] != ' ' && type[i - 1u] != ' ' && (slash || !mime);
+    return i > 0u && type[0] != ' ' && type[i - 1u] != ' ';
 }
 
 static bool lnv_uidrag_add_(size_t *total, size_t count, size_t size)
@@ -51,6 +49,7 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
     const LnvDataOffer *offer = desc->offer;
     const LnvTreeModel *tree = lnv_uidrag_tree_of_(ui, items->list);
     const char *types[LNV_TRANSFER_MAX_TYPES + 2u];
+    char canons[LNV_TRANSFER_MAX_TYPES + 2u][LNV_TRANSFER_MAX_TYPE_LEN + 1u];
     uint32_t type_count = 0u, i, k;
     size_t bytes = sizeof(LnvUiDragPayload_), text_len = 0u, local_len = 0u, list_len = 0u;
     bool has_text = false;
@@ -60,7 +59,7 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
     LnvResult r;
 
     if (desc->local_type != NULL && desc->local_type[0] != '\0') {
-        if (!lnv_uidrag_type_ok_(desc->local_type, false)) {
+        if (!lnv_uidrag_type_ok_(desc->local_type)) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: local_type is not a name of up to %u ASCII characters", fn,
                                 (unsigned)LNV_TRANSFER_MAX_TYPE_LEN);
         }
@@ -72,6 +71,7 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
         }
         r = lnv_transfer_encode_uri_list_(desc->files, desc->file_count, LNV_TRANSFER_MAX_BYTES, NULL, 0u, &list_len);
         if (r != LNV_OK) return lnv_ui_fail_(ui, r, "%s: files have to be absolute UTF-8 paths", fn);
+        memcpy(canons[type_count], lnv_uidrag_files_type_, sizeof(lnv_uidrag_files_type_));
         types[type_count++] = lnv_uidrag_files_type_;
     }
     if (offer != NULL) {
@@ -82,11 +82,17 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
             return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "%s: more than %u types", fn, (unsigned)LNV_TRANSFER_MAX_TYPES);
         }
         for (i = 0u; i < offer->type_count; ++i) {
-            if (offer->types[i] == NULL || !lnv_uidrag_type_ok_(offer->types[i], true)) {
+            /* Share platform's canonical MIME rules so types accepted here cannot later be rejected on drag-out. */
+            if (!lnv_transfer_mime_canonicalize_(offer->types[i], canons[type_count], NULL)) {
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: types[%u] of the offer is not a MIME type", fn, (unsigned)i);
             }
-            for (k = 0u; k < type_count && strcmp(types[k], offer->types[i]) != 0; ++k) {}
-            if (k == type_count) types[type_count++] = offer->types[i];
+            for (k = 0u; k < type_count; ++k) {
+                if (strcmp(canons[k], canons[type_count]) == 0) {
+                    return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: types[%u] of the offer is a duplicate MIME type", fn,
+                                        (unsigned)i);
+                }
+            }
+            types[type_count++] = offer->types[i];
         }
     }
     if (desc->text != NULL) {
@@ -1060,7 +1066,7 @@ static bool lnv_uidrag_index_types_(LnvUiDrag_ *d, const LnvDropInput *in, uint3
     bool known = d->over && d->content == NULL, same = true;
     uint32_t i, count = 0u;
     for (i = 0u; i < in->type_count && i < LNV_TRANSFER_MAX_TYPES; ++i) {
-        if (!lnv_uidrag_type_ok_(in->types[i], false)) continue;
+        if (!lnv_uidrag_type_ok_(in->types[i])) continue;
         if (known) same = same && count < d->type_count && strcmp(d->foreign[count], in->types[i]) == 0;
         d->foreign_index[count++] = (uint8_t)i;
     }

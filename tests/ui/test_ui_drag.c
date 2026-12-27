@@ -2102,7 +2102,7 @@ static void dr_type_count_hook(DrNode *self, LnvUiEvent *ev)
 
 static void test_offer(void)
 {
-    static const char *const types[] = { "image/png", "text/html", "image/png", "text/uri-list", "text/plain" };
+    static const char *const types[] = { "image/png", "text/html", "text/uri-list", "text/plain" };
     DrScene s;
     DrOffer o;
     LnvDataOffer offer = lnv_data_offer_default();
@@ -2117,7 +2117,7 @@ static void test_offer(void)
     o.list = "# comment\r\nfile:///%C3%A4%20b.txt\r\nhttp://example.com/x\r\nfile://localhost/c";
 #endif
     offer.types = types;
-    offer.type_count = 4u;
+    offer.type_count = 3u;
     offer.provide = dr_provide;
     offer.release = dr_release;
     offer.user = &o;
@@ -2154,7 +2154,7 @@ static void test_offer(void)
 #endif
     /* An offer with a text of its own is asked for it, also when the description has another one. */
     dr_types(s.box, "text/plain");
-    offer.types = &types[4];
+    offer.types = &types[3];
     offer.type_count = 1u;
     for (i = 0; i < 2; ++i) {
         o.provided = 0u;
@@ -2169,7 +2169,7 @@ static void test_offer(void)
     LNV_CHECK_EQ_U64(o.released, 5u);
     dr_types(s.box, "text/uri-list");
     offer.types = types;
-    offer.type_count = 4u;
+    offer.type_count = 3u;
     o.released = 3u;
     /* It cannot be made: the target is told, and the original stays. */
     o.result = LNV_ERR_IO;
@@ -2248,7 +2248,7 @@ static void test_files_made_late(void)
         LNV_CHECK_EQ_U64(o.made, k[i].made);
         LNV_CHECK_EQ_U64(o.released, 1u);
     }
-    /* Files of the description are there already. */
+    /* Files of the description are there already (offer carries another type, plus make_files). */
     {
 #if defined(_WIN32)
         static const char *const files[] = { "C:\\a" };
@@ -2258,6 +2258,8 @@ static void test_files_made_late(void)
         memset(&o, 0, sizeof(o));
         o.ui = s.f.ui;
         o.node = s.box->node;
+        offer.types = &types[1];
+        offer.type_count = 1u;
         s.card->desc.files = files;
         s.card->desc.file_count = 1u;
         dr_types(s.box, "text/uri-list");
@@ -2272,6 +2274,8 @@ static void test_files_made_late(void)
         LNV_CHECK(o.provided == 0u && o.made == 0u && o.released == 1u);
         s.card->desc.files = NULL;
         s.card->desc.file_count = 0u;
+        offer.types = types;
+        offer.type_count = 2u;
     }
     /* A program from before that: what is behind its structure is something else. */
     memset(&o, 0, sizeof(o));
@@ -5713,6 +5717,71 @@ static void test_destroy_in_callbacks(void)
     }
 }
 
+/* KI-1219: lnv_ui_start_drag uses the same MIME canonicalization as platform and rejects malformed or
+ * canonically duplicate offer types (including text/uri-list when files are also given), while leaving local_type alone. */
+static void test_offer_mime_validation(void)
+{
+    static const char *const bad_mimes[] = {
+        "/", "text/", "/plain", "a/b/c", "text/plain;bad", "text/plain; k=", "text/plain;  k=v", "text /plain",
+    };
+    static const char *const dup_exact[] = { "image/png", "image/png" };
+    static const char *const dup_case[] = { "text/html", "TEXT/HTML" };
+    static const char *const dup_param[] = { "text/plain; charset=utf-8", "TEXT/PLAIN;CHARSET=utf-8" };
+    static const char *const uri_lower[] = { "text/uri-list" };
+    static const char *const uri_upper[] = { "TEXT/URI-LIST" };
+    static const char *const ok_distinct[] = { "text/plain", "text/plain; charset=utf-8", "text/plain; k=A", "text/plain; k=a" };
+#if defined(_WIN32)
+    static const char *const abs_files[] = { "C:\\a.txt" };
+#else
+    static const char *const abs_files[] = { "/a.txt" };
+#endif
+    DrScene s;
+    DrOffer o;
+    LnvDataOffer offer = lnv_data_offer_default();
+    LnvUiDragDesc d;
+    size_t i;
+    if (!dr_scene(&s)) return;
+    memset(&o, 0, sizeof(o));
+    offer.provide = dr_provide;
+    offer.release = dr_release;
+    offer.user = &o;
+    dr_down(&s.f, 20.0f, 20.0f);
+    for (i = 0u; i < sizeof(bad_mimes) / sizeof(bad_mimes[0]); ++i) {
+        d = lnv_ui_drag_desc_default();
+        offer.types = &bad_mimes[i];
+        offer.type_count = 1u;
+        d.offer = &offer;
+        LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    }
+    d = lnv_ui_drag_desc_default();
+    d.offer = &offer;
+    offer.type_count = 2u;
+    offer.types = dup_exact;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = dup_case;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = dup_param;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    d.files = abs_files;
+    d.file_count = 1u;
+    offer.type_count = 1u;
+    offer.types = uri_lower;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = uri_upper;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(o.released, 0u);
+    /* Valid distinct canonical types and a non-MIME local_type still start cleanly. */
+    d = lnv_ui_drag_desc_default();
+    d.local_type = "custom item (v1)";
+    offer.types = ok_distinct;
+    offer.type_count = 4u;
+    d.offer = &offer;
+    LNV_CHECK_OK(lnv_ui_start_drag(s.f.ui, s.card->node, &d));
+    LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui));
+    LNV_CHECK_EQ_U64(o.released, 1u);
+    dr_close(&s.f);
+}
+
 LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.source_ends_in_another_handler", test_source_ends_in_another_handler},
     {"ui.drag.back_on_its_source", test_back_on_its_source},
@@ -5781,6 +5850,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.pen", test_pen},
     {"ui.drag.controls_in_a_card", test_controls_in_a_card},
     {"ui.drag.offer", test_offer},
+    {"ui.drag.offer_mime_validation", test_offer_mime_validation},
     {"ui.drag.start_errors", test_start_errors},
     {"ui.drag.out_of_memory", test_out_of_memory},
     {"ui.drag.matching", test_matching},
