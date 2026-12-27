@@ -146,6 +146,7 @@ static bool folder_takes_(LnvStr line, size_t *at, const char *text)
 LnvResult lnv_user_dir_(LnvStr text, const char *name, LnvStr home, LnvStrBuf *out)
 {
     LnvResult r = LNV_OK;
+    bool found = false;
     size_t len;
     lnv_strbuf_clear(out);
     while (text.len > 0u && r == LNV_OK) {
@@ -153,24 +154,51 @@ LnvResult lnv_user_dir_(LnvStr text, const char *name, LnvStr home, LnvStrBuf *o
         const LnvStr line = lnv_str_make(text.ptr, end != NULL ? (size_t)(end - text.ptr) : text.len);
         size_t at = folder_skip_blanks_(line, 0u);
         const size_t next = line.len + (end != NULL ? 1u : 0u);
-        bool in_home;
+        size_t scan;
+        bool in_home = false, home_only = false;
         text = lnv_str_make(text.ptr + next, text.len - next);
         if (!folder_takes_(line, &at, "XDG_") || !folder_takes_(line, &at, name) || !folder_takes_(line, &at, "_DIR")) continue;
         at = folder_skip_blanks_(line, at);
         if (!folder_takes_(line, &at, "=")) continue;
         at = folder_skip_blanks_(line, at);
         if (!folder_takes_(line, &at, "\"")) continue;
-        in_home = folder_takes_(line, &at, "$HOME/");
-        if (!in_home && (at == line.len || line.ptr[at] != '/')) continue;
+        if (folder_takes_(line, &at, "$HOME")) {
+            if (at < line.len && line.ptr[at] == '/') {
+                in_home = true;
+                ++at;
+            } else if (at < line.len && line.ptr[at] == '"') {
+                in_home = true;
+                home_only = true;
+            } else {
+                continue;
+            }
+        } else if (at == line.len || line.ptr[at] != '/') {
+            continue;
+        }
+        /* Require a closing quote before discarding an earlier valid line. */
+        scan = at;
+        while (scan < line.len && line.ptr[scan] != '"') {
+            if (line.ptr[scan] == '\\') {
+                if (scan + 1u >= line.len) {
+                    scan = line.len;
+                    break;
+                }
+                scan += 2u;
+            } else {
+                ++scan;
+            }
+        }
+        if (scan >= line.len) continue;
         lnv_strbuf_clear(out);
         if (in_home) r = lnv_strbuf_append(out, home);
-        if (in_home && r == LNV_OK) r = lnv_strbuf_append_char(out, '/');
-        for (; r == LNV_OK && at < line.len && line.ptr[at] != '"'; ++at) {
-            if (line.ptr[at] == '\\' && at + 1u < line.len) ++at;
+        if (in_home && !home_only && r == LNV_OK) r = lnv_strbuf_append_char(out, '/');
+        for (; r == LNV_OK && at < scan; ++at) {
+            if (line.ptr[at] == '\\' && at + 1u < scan) ++at;
             r = lnv_strbuf_append_char(out, line.ptr[at]);
         }
+        if (r == LNV_OK) found = true;
     }
-    if (r == LNV_OK && out->len == 0u) return LNV_ERR_NOT_FOUND;
+    if (r == LNV_OK && !found) return LNV_ERR_NOT_FOUND;
     for (len = out->len; len > 0u && lnv_strbuf_cstr(out)[len - 1u] == '/'; --len) {}
     while (home.len > 0u && home.ptr[home.len - 1u] == '/') --home.len;
     if (r != LNV_OK || (len == home.len && memcmp(lnv_strbuf_cstr(out), home.ptr, len) == 0)) lnv_strbuf_clear(out);

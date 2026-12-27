@@ -124,23 +124,43 @@ static void check_wakes(Hx *f, uint32_t id)
 /* There is no display with this driver, so nothing that could have a hotkey. */
 static void test_no_display(void)
 {
-    const LnvHotkey h = hk(1u, F(9), 0u, "a");
+    /* Scancode 116 has no OS key code, so even a regression cannot grab a real host key. */
+    const LnvHotkey h = hk(1u, LNV_KEY_FROM_SCANCODE(116u), CA, "a");
     Hx f;
     (void)SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     if (hx_open(&f)) {
-#if defined(LNV_PLATFORM_LINUX) || defined(__ANDROID__)
         LnvHotkeyState s = lnv_hotkey_state_default();
-        const char *const wayland = getenv("WAYLAND_DISPLAY"), *const session = getenv("XDG_SESSION_TYPE");
-        if ((wayland == NULL || wayland[0] == '\0') && (session == NULL || strcmp(session, "wayland") != 0)) {
-            LNV_CHECK_EQ_INT(lnv_platform_hotkeys_set(f.p, &h, 1u), LNV_ERR_UNSUPPORTED);
-            LNV_CHECK_EQ_INT(lnv_platform_hotkey_state(f.p, 1u, &s), LNV_ERR_NOT_FOUND);
-        }
-#else
-        LNV_UNUSED(h);                                     /* a message window needs no display on Windows */
-#endif
+        LNV_CHECK_EQ_INT(lnv_platform_hotkeys_set(f.p, &h, 1u), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_platform_hotkey_state(f.p, 1u, &s), LNV_ERR_NOT_FOUND);
         LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
         hx_close(&f);
     }
+#if defined(LNV_PLATFORM_LINUX) && !defined(__ANDROID__)
+    {
+        /* Wayland session env vars must not turn a headless dummy driver into the Wayland stub. */
+        char before_w[256], before_s[256];
+        const char *const old_w = getenv("WAYLAND_DISPLAY"), *const old_s = getenv("XDG_SESSION_TYPE");
+        const bool had_w = old_w != NULL && strlen(old_w) < sizeof(before_w);
+        const bool had_s = old_s != NULL && strlen(old_s) < sizeof(before_s);
+        if (had_w) memcpy(before_w, old_w, strlen(old_w) + 1u);
+        if (had_s) memcpy(before_s, old_s, strlen(old_s) + 1u);
+        (void)setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+        (void)setenv("XDG_SESSION_TYPE", "wayland", 1);
+        /* SDL_Quit inside the first hx_close clears hints; re-apply dummy before reopening. */
+        (void)SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+        if (hx_open(&f)) {
+            LnvHotkeyState s = lnv_hotkey_state_default();
+            LNV_CHECK_EQ_INT(lnv_platform_hotkeys_set(f.p, &h, 1u), LNV_ERR_UNSUPPORTED);
+            LNV_CHECK_EQ_INT(lnv_platform_hotkey_state(f.p, 1u, &s), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
+            hx_close(&f);
+        }
+        if (had_w) (void)setenv("WAYLAND_DISPLAY", before_w, 1);
+        else (void)unsetenv("WAYLAND_DISPLAY");
+        if (had_s) (void)setenv("XDG_SESSION_TYPE", before_s, 1);
+        else (void)unsetenv("XDG_SESSION_TYPE");
+    }
+#endif
     (void)SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
 }
 
@@ -691,6 +711,38 @@ static void test_x11_focus(void)
         user_key(&u, XK_F9, false);
         LNV_CHECK_EQ_INT(wait_hotkey(&f, 50), 0);
     }
+    /* Lost release after focus leaves: a later plain press of the same key in our window must get its release too. */
+    {
+        const LnvHotkey chord = hk(2u, 'k', CA, "chord");
+        bool saw_down = false, saw_up = false;
+        int64_t end;
+        LnvEvent ev;
+        LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &chord, 1u));
+        (void)u.focus(u.dpy, ours, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
+        user_key(&u, XK_CTRL, true);
+        user_key(&u, XK_ALT, true);
+        user_key(&u, 'k', true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 1000), 2);
+        (void)u.focus(u.dpy, other, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
+        user_key(&u, 'k', false);
+        user_key(&u, XK_ALT, false);
+        user_key(&u, XK_CTRL, false);
+        (void)u.focus(u.dpy, ours, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        while (lnv_platform_wait_event(f.p, 100 * LNV_NS_PER_MS, &ev)) {}
+        user_tap(&u, 'k');
+        end = lnv_time_now_ns() + 1000 * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < end && (!saw_down || !saw_up)) {
+            if (!lnv_platform_wait_event(f.p, 20 * LNV_NS_PER_MS, &ev)) continue;
+            if (ev.type == LNV_EVENT_KEY_DOWN && ev.u.key.key == 'k') saw_down = true;
+            if (ev.type == LNV_EVENT_KEY_UP && ev.u.key.key == 'k') saw_up = true;
+        }
+        LNV_CHECK(saw_down && saw_up);
+    }
     lnv_platform_window_destroy(window);
     x11_close(&f, &u);
 }
@@ -699,16 +751,16 @@ static void test_x11_focus(void)
  * layouts write with a number from before Unicode. */
 static void test_x11_second_layout(void)
 {
-    static const unsigned char codes[3] = {29, 52, 34};
-    static const unsigned long two[3][4] = {{'y', 'Y', 'z', 'Z'}, {'z', 'Z', 'y', 'Y'}, {'[', '{', 0x2BBul, 0x2ABul}};   /* gbreve */
-    unsigned long *old[3];
-    int per[3], i;
-    LnvHotkey list[2];
+    static const unsigned char codes[4] = {29, 52, 34, 47};
+    static const unsigned long two[4][4] = {{'y', 'Y', 'z', 'Z'}, {'z', 'Z', 'y', 'Y'}, {'[', '{', 0x2BBul, 0x2ABul}, {';', ':', 0xF6ul, 0xD6ul}};   /* gbreve, odiaeresis */
+    unsigned long *old[4];
+    int per[4], i;
+    LnvHotkey list[3];
     User u;
     Hx f;
     if (!x11_open(&f, &u)) return;
     user_tap(&u, XK_SHIFT);
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 4; ++i) {
         old[i] = u.mapping(u.dpy, codes[i], 1, &per[i]);
         LNV_REQUIRE(old[i] != NULL && per[i] >= 4);
         (void)u.change(u.dpy, codes[i], 4, (unsigned long *)(uintptr_t)two[i], 1);
@@ -717,13 +769,15 @@ static void test_x11_second_layout(void)
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 300), 0);
     list[0] = hk(1u, 'z', CA, "z");
     list[1] = hk(2u, 0x11Fu, CA, "g");
-    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 2u));
+    list[2] = hk(3u, 0xF6u, CA, "oe");
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 3u));
     for (i = 0; i < 2; ++i) {
         (void)u.lock_group(u.dpy, 0x100u, (unsigned int)i);
         (void)u.sync(u.dpy, 0);
         LNV_CHECK_EQ_INT(wait_hotkey(&f, 300), i == 0 ? 0 : 1000);
         LNV_CHECK_EQ_INT(state_of(&f, 1u), LNV_OK);
         LNV_CHECK_EQ_INT(state_of(&f, 2u), i == 0 ? LNV_ERR_UNSUPPORTED : LNV_OK);
+        LNV_CHECK_EQ_INT(state_of(&f, 3u), i == 0 ? LNV_ERR_UNSUPPORTED : LNV_OK);
         user_key(&u, XK_CTRL, true);
         user_key(&u, XK_ALT, true);
         (void)u.fake(u.dpy, codes[i == 0 ? 1 : 0], 1, 0ul);
@@ -734,11 +788,15 @@ static void test_x11_second_layout(void)
         (void)u.fake(u.dpy, codes[2], 0, 0ul);
         (void)u.sync(u.dpy, 0);
         LNV_CHECK_EQ_INT(wait_hotkey(&f, i == 0 ? 200 : 1000), i == 0 ? 0 : 2);
+        (void)u.fake(u.dpy, codes[3], 1, 0ul);
+        (void)u.fake(u.dpy, codes[3], 0, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, i == 0 ? 200 : 1000), i == 0 ? 0 : 3);
         user_key(&u, XK_ALT, false);
         user_key(&u, XK_CTRL, false);
     }
     (void)u.lock_group(u.dpy, 0x100u, 0u);
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 4; ++i) {
         (void)u.change(u.dpy, codes[i], per[i], old[i], 1);
         (void)u.free_(old[i]);
     }
@@ -837,6 +895,11 @@ static void test_x11_other_library(void)
         LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
         LNV_REQUIRE(g_other_found != NULL);
         (void)u.on_error(g_other_found);                   /* the other library puts back what it found: ours */
+        /* With our trap left chained after hotkeys_set returned, errors on SDL's own display must still forward. */
+        g_x_error = 0;
+        (void)u.map(dpy, 0x1FFFFFFFul);
+        (void)u.sync(dpy, 0);
+        LNV_CHECK_EQ_INT(g_x_error, 3);
     }
     (void)u.on_error(before);
     lnv_platform_window_destroy(window);

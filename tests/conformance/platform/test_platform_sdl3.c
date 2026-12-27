@@ -2603,6 +2603,48 @@ static bool mime_list_contains_(const LnvStrBuf *sb, size_t start_off, const cha
 }
 #endif
 
+#if defined(LNV_PLATFORM_LINUX)
+static const void *SDLCALL sdl3_ext_clip_cb_(void *userdata, const char *mime_type, size_t *size)
+{
+    LNV_UNUSED(userdata);
+    if (mime_type != NULL && strcmp(mime_type, "text/html; charset=utf-8") == 0) {
+        *size = 11u;
+        return "<b>utf8</b>";
+    }
+    if (mime_type != NULL && strcmp(mime_type, "Text/HTML") == 0) {
+        *size = 11u;
+        return "<b>caps</b>";
+    }
+    *size = 0u;
+    return NULL;
+}
+
+typedef struct Sdl3ClipReadCap_ {
+    bool called;
+    LnvResult result;
+    char type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    char body[64];
+    size_t size;
+} Sdl3ClipReadCap_;
+
+static void sdl3_clip_read_cb_(void *user, LnvResult result, const char *type, const uint8_t *data, size_t size)
+{
+    Sdl3ClipReadCap_ *cap = (Sdl3ClipReadCap_ *)user;
+    cap->called = true;
+    cap->result = result;
+    cap->size = size;
+    if (type != NULL) (void)snprintf(cap->type, sizeof(cap->type), "%s", type);
+    else cap->type[0] = '\0';
+    if (data != NULL && size > 0u) {
+        const size_t n = size < sizeof(cap->body) - 1u ? size : sizeof(cap->body) - 1u;
+        memcpy(cap->body, data, n);
+        cap->body[n] = '\0';
+    } else {
+        cap->body[0] = '\0';
+    }
+}
+#endif
+
 static void test_clipboard_mime_sdl3(void)
 {
 #if defined(_WIN32)
@@ -2796,6 +2838,23 @@ static void test_clipboard_mime_sdl3(void)
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
         LNV_CHECK(got == NULL && got_sz == 0u);
         got = NULL;
+        LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain"));
+        got = (uint8_t *)(uintptr_t)0x1u;
+        got_sz = 42u;
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain", &got, &got_sz));
+        LNV_CHECK(got == NULL && got_sz == 0u);
+        got = NULL;
+
+        {
+            LnvClipboardItem empty_plain = {"text/plain", NULL, 0u};
+            LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &empty_plain, 1u));
+            LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain;charset=utf-8"));
+            got = (uint8_t *)(uintptr_t)0x1u;
+            got_sz = 42u;
+            LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
+            LNV_CHECK(got == NULL && got_sz == 0u);
+            got = NULL;
+        }
 
         /* 2c. Plain-text alias pair: byte-identical merges, differing rejects (35#6). */
         {
@@ -2816,6 +2875,48 @@ static void test_clipboard_mime_sdl3(void)
             got = NULL;
             LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, diff, 2u), LNV_ERR_INVALID_ARGUMENT);
         }
+
+#if defined(LNV_PLATFORM_LINUX)
+        /* 2d. External non-canonical MIME spellings (KI-1230): has_format, get_data, and read_async match canonically. */
+        {
+            static const char *const ext_mimes[2] = {"text/html; charset=utf-8", "Text/HTML"};
+            LnvStrBuf flist;
+            uint32_t fcnt = 0u;
+            Sdl3ClipReadCap_ cap;
+            LnvEvent ev;
+            LNV_CHECK(SDL_SetClipboardData(sdl3_ext_clip_cb_, NULL, NULL, ext_mimes, 2u));
+
+            lnv_strbuf_init(&flist, &tr.iface);
+            LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &flist, &fcnt));
+            LNV_CHECK(mime_list_contains_(&flist, 0u, "text/html;charset=utf-8"));
+            LNV_CHECK(mime_list_contains_(&flist, 0u, "text/html"));
+            lnv_strbuf_destroy(&flist);
+
+            LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/html;charset=utf-8"));
+            LNV_CHECK(lnv_platform_clipboard_has_format(p, "TEXT/HTML; CHARSET=utf-8"));
+            LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/html"));
+
+            LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/html;charset=utf-8", &got, &got_sz));
+            LNV_CHECK(got != NULL && got_sz == 11u && memcmp(got, "<b>utf8</b>", 11u) == 0);
+            if (got != NULL) lnv_platform_clipboard_free(p, got);
+            got = NULL;
+
+            LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/html", &got, &got_sz));
+            LNV_CHECK(got != NULL && got_sz == 11u && memcmp(got, "<b>caps</b>", 11u) == 0);
+            if (got != NULL) lnv_platform_clipboard_free(p, got);
+            got = NULL;
+
+            memset(&cap, 0, sizeof(cap));
+            LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "text/html;charset=utf-8", sdl3_clip_read_cb_, &cap, NULL));
+            while (!cap.called && lnv_platform_wait_event(p, 50 * LNV_NS_PER_MS, &ev)) {}
+            LNV_CHECK(cap.called && cap.result == LNV_OK && strcmp(cap.type, "text/html;charset=utf-8") == 0 && strcmp(cap.body, "<b>utf8</b>") == 0);
+
+            memset(&cap, 0, sizeof(cap));
+            LNV_CHECK_OK(lnv_platform_clipboard_read_async(p, "text/*", sdl3_clip_read_cb_, &cap, NULL));
+            while (!cap.called && lnv_platform_wait_event(p, 50 * LNV_NS_PER_MS, &ev)) {}
+            LNV_CHECK(cap.called && cap.result == LNV_OK && cap.size == 11u);
+        }
+#endif
     }
 
     /* 3. Leave clipboard populated across lnv_platform_destroy -> zero leaks under tracking allocator,

@@ -40,6 +40,9 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <unistd.h>
 #endif
 
 SettingsFaults settings_faults;
@@ -81,6 +84,14 @@ static HANDLE faulty_open_(const WCHAR *path, DWORD access, DWORD share, LPSECUR
     return INVALID_HANDLE_VALUE;
 }
 #  define CreateFileW(path, access, share, sa, how, flags, like) faulty_open_(path, access, share, sa, how, flags, like)
+
+static BOOL faulty_read_win_(HANDLE h, LPVOID buf, DWORD len, LPDWORD out_rd, LPOVERLAPPED ov)
+{
+    BOOL ok = ReadFile(h, buf, len, out_rd, ov);
+    if (ok && out_rd != NULL) settings_faults.bytes_read += (size_t)*out_rd;
+    return ok;
+}
+#  define ReadFile(h, buf, len, out_rd, ov) faulty_read_win_(h, buf, len, out_rd, ov)
 #else
 static int faulty_move_(const char *from, const char *to)
 {
@@ -88,9 +99,47 @@ static int faulty_move_(const char *from, const char *to)
     return settings_faults.no_moves ? EIO : lnv_os_rename_new_(from, to);
 }
 #  define lnv_os_rename_new_ faulty_move_
+
+static int faulty_open_posix_(const char *path, int flags)
+{
+    ++settings_faults.opens;
+    if ((flags & (O_NONBLOCK | O_NOCTTY)) != (O_NONBLOCK | O_NOCTTY)) {
+        ++settings_faults.open_missing_flags;
+    }
+    if (settings_faults.before_open != NULL) {
+        settings_faults.before_open(path, settings_faults.opens);
+    }
+    return open(path, flags);
+}
+#  define open(path, flags) faulty_open_posix_(path, flags)
+
+static ssize_t faulty_read_posix_(int fd, void *buf, size_t len)
+{
+    ssize_t n = read(fd, buf, len);
+    if (n > 0) settings_faults.bytes_read += (size_t)n;
+    return n;
+}
+#  define read(fd, buf, len) faulty_read_posix_(fd, buf, len)
 #endif
 
 #define time(out) faulty_time_(out)
 #define lnv_file_save_end_ faulty_last_step_
 
 #include "../../src/core/settings.c"
+
+bool faulty_settings_vp_depth_clamped(void)
+{
+    StVerProbe_ vp;
+    st_vp_init_(&vp);
+    vp.bom_active = false;
+    vp.depth = UINT32_MAX;
+    vp.st = ST_VP_SKIP_VAL_;
+    st_vp_feed_(&vp, "[{", 2u);
+    if (vp.depth != UINT32_MAX || vp.st != ST_VP_STOP_) return false;
+    st_vp_init_(&vp);
+    vp.bom_active = false;
+    vp.depth = UINT32_MAX;
+    vp.st = ST_VP_VAL_START_;
+    st_vp_feed_(&vp, "{", 1u);
+    return vp.depth == UINT32_MAX && vp.st == ST_VP_STOP_;
+}

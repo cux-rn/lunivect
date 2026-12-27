@@ -71,6 +71,14 @@ typedef struct SemaCtx_ {
     bool                   inc_child_saw_text;
     bool                   inc_had_dup_id;
 
+    /* Active Theme.tokens scope (KI-1320) */
+    bool                   in_theme_tokens;
+    bool                   theme_has_base;
+    uint32_t               theme_tok_start;
+    LnvlTableView          theme_tokens_tbl;
+    uint32_t               theme_tok_cur_idx;
+    bool                   in_tr;
+
     bool                   oom;
 } SemaCtx_;
 

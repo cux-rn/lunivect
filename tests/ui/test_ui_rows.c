@@ -909,6 +909,43 @@ static void test_rows_arguments(void)
     rw_close_(&g);
 }
 
+/* KI-1270: row_height > 1e6 DIP must be rejected with LNV_ERR_INVALID_ARGUMENT so float first_row_y
+ * stays accurate to sub-pixel, while row_height == 1e6 remains valid and accurate. */
+static void test_rows_row_height_limit(void)
+{
+    static RwRig_ g;
+    LnvScrollContent c;
+    LnvScrollState s;
+    uint64_t row = 99u;
+
+    LNV_REQUIRE(rw_open_(&g));
+    rw_make_(&g, g.plain, 200.0f, 400.0f, 20.0, 2u);
+
+    /* Reject row_height > 1e6 DIP (both with rows and with row_count == 0). */
+    c = g.says.c;
+    c.area = lnv_rect(0.0f, 0.0f, 200.0f, 400.0f);
+    c.row_height = 1e6 + 1.0;
+    c.row_count = 2u;
+    LNV_CHECK_EQ_INT(lnv_scroll_area_set_content(g.ui, g.node, &c, NULL), LNV_ERR_INVALID_ARGUMENT);
+    c.row_height = 8589934592.0;
+    LNV_CHECK_EQ_INT(lnv_scroll_area_set_content(g.ui, g.node, &c, NULL), LNV_ERR_INVALID_ARGUMENT);
+    c.row_count = 0u;
+    LNV_CHECK_EQ_INT(lnv_scroll_area_set_content(g.ui, g.node, &c, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Boundary row_height == 1e6 DIP is accepted and keeps row 1 / hit-testing accurate near row 0 bottom. */
+    g.says.c.row_height = 1e6;
+    g.says.c.row_count = 2u;
+    rw_again_(&g);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 1e6 - 200.0, false));
+    s = rw_at_(&g);
+    LNV_CHECK_EQ_U64(s.first_row, 0u);
+    LNV_CHECK_NEAR(lnv_scroll_row_rect(&s, 1u).y, 200.0f, 0.05f);
+    LNV_CHECK(lnv_scroll_row_at(&s, 100.0f, &row) && row == 0u);
+    LNV_CHECK(lnv_scroll_row_at(&s, 250.0f, &row) && row == 1u);
+
+    rw_close_(&g);
+}
+
 /* ==== Where to stop (§17.2) ================================================================== */
 
 static void test_rows_at(void)
@@ -2043,6 +2080,7 @@ LNV_TEST_SUITE(ui_rows) = {
     {"ui.rows.insets_and_pull", test_rows_insets_and_pull},
     {"ui.rows.row_at", test_rows_row_at},
     {"ui.rows.arguments", test_rows_arguments},
+    {"ui.rows.row_height_limit", test_rows_row_height_limit},
     {"ui.rows.at", test_rows_at},
     {"ui.rows.at_and_motions", test_rows_at_and_motions},
     {"ui.rows.area_on_pixels", test_rows_area_on_pixels},

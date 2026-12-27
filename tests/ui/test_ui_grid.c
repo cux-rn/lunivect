@@ -109,6 +109,7 @@ static struct {
     uint32_t count;
     bool one_by_one;                  /* each character in a call of its own */
     bool by_layout;                   /* without the grid: a text layout for each character */
+    bool fail_update;                 /* simulate OOM in lnv_glyph_grid_update so old grid stays */
     uint32_t columns;                 /* that the last call has said */
     float scale;
     uint8_t *fonts[2];                /* the collection reads from them */
@@ -117,7 +118,7 @@ static struct {
 static LnvMeasureResult gd_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvMeasureResult m;
-    g_gd_.result = lnv_glyph_grid_update(self, &g_gd_.grid);
+    if (!g_gd_.fail_update) g_gd_.result = lnv_glyph_grid_update(self, &g_gd_.grid);
     g_gd_.cell = lnv_glyph_grid_cell(g_gd_.grid);
     m.size = lnv_vec2(c.max_width, c.max_height);
     m.baseline = NAN;
@@ -712,6 +713,54 @@ static void test_grid_make_text(void)
     pk_close(&f);
 }
 
+/* KI-1268: LnvGlyphGrid must lay out uncached characters using its own retained g->fonts rather than
+ * lnv_ui_fonts(ui), so switching and releasing UI fonts while keeping an existing grid never leaves a
+ * dangling LnvFontFace* in g->faces. */
+static void test_grid_font_swap_keeps_own_fonts(void)
+{
+    PkUi f;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+    LnvFontCollection *fc2 = NULL;
+    uint8_t *ttf2 = NULL;
+    GdPiece_ piece;
+    if (!gd_open_(&f, true, 16.0f)) return;
+    memset(&src, 0, sizeof(src));
+    src.data = ttf2 = lnv_build_synth_features_ttf("LnvFeatures", &src.data_size);
+    LNV_REQUIRE(ttf2 != NULL);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(lnv_ui_text_engine(f.ui), &fcd, &fc2) == LNV_OK);
+
+    /* Swap UI fonts to fc2 and drop caller's reference while keeping the existing grid
+     * (e.g. lnv_glyph_grid_update failed under OOM and preserved *io_grid per ui_custom.h). */
+    g_gd_.fail_update = true;
+    LNV_CHECK_OK(lnv_ui_set_fonts(f.ui, fc2));
+    lnv_font_collection_release(fc2);
+    pk_step(&f);
+
+    /* Draw an uncached glyph 'Z' using the existing grid (must lay out from grid->fonts, not fc2). */
+    memset(&piece, 0, sizeof(piece));
+    piece.text = "Z";
+    piece.color = lnv_color8(20u, 30u, 40u, 255u);
+    g_gd_.pieces = &piece;
+    g_gd_.count = 1u;
+    g_gd_.columns = 0u;
+    pk_draw(&f);
+    LNV_CHECK_EQ_U64(g_gd_.columns, 1u);
+
+    /* Release fc2 by clearing UI fonts, re-arrange while still keeping the old grid, then draw 'Z' again. */
+    LNV_CHECK_OK(lnv_ui_set_fonts(f.ui, NULL));
+    pk_step(&f);
+    g_gd_.columns = 0u;
+    pk_draw(&f);
+    LNV_CHECK_EQ_U64(g_gd_.columns, 1u);
+
+    gd_close_(&f);
+    free(ttf2);
+}
+
 LNV_TEST_SUITE(ui_grid) = {
     {"ui.grid.cell_width", test_grid_cell_width},
     {"ui.grid.cells", test_grid_cells},
@@ -722,5 +771,6 @@ LNV_TEST_SUITE(ui_grid) = {
     {"ui.grid.keeps", test_grid_keeps},
     {"ui.grid.out_of_memory", test_grid_out_of_memory},
     {"ui.grid.make_text", test_grid_make_text},
+    {"ui.grid.font_swap_keeps_own_fonts", test_grid_font_swap_keeps_own_fonts},
 };
 LNV_TEST_SUITE_COUNT(ui_grid);

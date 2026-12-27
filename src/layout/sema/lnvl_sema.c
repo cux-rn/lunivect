@@ -1645,7 +1645,16 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
         sn.kind = LNVL_SNODE_SLOT;
         if (!scope->in_component) {
             sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange,
-                       "Slot is only valid inside a Component template", NULL);
+                       "Slot is only valid inside a Component template",
+                       "move Slot inside a { Component; ... } template");
+        } else if (parent_idx == UINT32_MAX) {
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange,
+                       "Slot cannot be the root node of a Component template",
+                       "wrap Slot inside a container widget such as { Panel; { Slot; }; } or { Column; { Slot; }; }");
+        } else if (S->doc->nodes[parent_idx].kind == LNVL_SNODE_REPEAT) {
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange,
+                       "Slot cannot be the direct item template of Repeat",
+                       "wrap Slot inside a container widget such as { Column; { Slot; }; }");
         }
     } else {
         widx = sema_find_widget_(S->schema, tname.data, tname.len);
@@ -1841,6 +1850,22 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 }
             } else {
                 sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, "unknown field on Slot (expected name)", NULL);
+            }
+            continue;
+        }
+
+        /* Named slot target on direct children of a Component invocation (KI-1310). */
+        if (!brk && raw_key.len == 4u && memcmp(raw_key.data, "slot", 4) == 0
+            && parent_idx != UINT32_MAX && S->doc->nodes[parent_idx].kind == LNVL_SNODE_COMPONENT_REF) {
+            char *ss = NULL; size_t sl = 0u;
+            if (!sema_decode_str_view_(S, fval, &ss, &sl) || sl == 0u) {
+                if (ss != NULL) lnv_free(S->alloc, ss, sl + 1u, 1u);
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                           "slot target expects a non-empty String",
+                           "set slot = \"slotName\" matching a named { Slot; name = \"slotName\"; } in the Component");
+            } else {
+                (void)sema_intern_(S, ss, sl, &sn.slot_name_str);
+                lnv_free(S->alloc, ss, sl + 1u, 1u);
             }
             continue;
         }

@@ -325,13 +325,15 @@ static void test_user_dirs_text(void)
         {"XDG_MUSIC_DIR=$HOME/Music\n", NULL}, {"XDG_MUSIC_DIR='$HOME/Music'\n", NULL}, {"XDG_MUSIC_DIR=\"Music\"\n", NULL}, {"XDG_MUSIC_DIR=\"~/Music\"\n", NULL},
         {"XDG_MUSIC_DIR=\"$HOMES/Music\"\n", NULL}, {"XDG_MUSIC_DIR=\"\"\n", NULL}, {"XDG_MUSIC_DIR\n", NULL}, {"XDG_MUSIC_DIR=\n", NULL}, {"XDG_MUSIC_DIR=\"", NULL},
         {"XDG_MUSIC_DIR=\"/tmp/$HOME\"\n", "/tmp/$HOME"}, {"XDG_MUSIC_DIR=\"$HOME/$(touch x)`y`\"\n", "/home/u/$(touch x)`y`"},
-        {"XDG_MUSIC_DIR=\"$HOME/a b\"\n", "/home/u/a b"}, {"XDG_MUSIC_DIR=\"$HOME/a\\\"b\\\\c\\d\"\n", "/home/u/a\"b\\cd"}, {"XDG_MUSIC_DIR=\"$HOME/a", "/home/u/a"},
-        {"XDG_MUSIC_DIR=\"$HOME/a\nXDG_VIDEOS_DIR=\"/v\"\n", "/home/u/a"}, {"XDG_MUSIC_DIR=\"$HOME/a\\\nb\"\n", "/home/u/a\\"},
+        {"XDG_MUSIC_DIR=\"$HOME/a b\"\n", "/home/u/a b"}, {"XDG_MUSIC_DIR=\"$HOME/a\\\"b\\\\c\\d\"\n", "/home/u/a\"b\\cd"}, {"XDG_MUSIC_DIR=\"$HOME/a\\\\\"\n", "/home/u/a\\"},
+        {"XDG_MUSIC_DIR=\"$HOME/a", NULL}, {"XDG_MUSIC_DIR=\"$HOME/a\nXDG_VIDEOS_DIR=\"/v\"\n", NULL}, {"XDG_MUSIC_DIR=\"$HOME/a\\\nb\"\n", NULL},
+        {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"$HOME/unclosed\n", "/a"}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"$HOME/unclosed\\\"\n", "/a"},
         {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"/b\"\n", "/b"}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"b\"\n", "/a"},
         {"XDG_MUSICS_DIR=\"/a\"\nXDG_MUSI_DIR=\"/b\"\nXDG_MUSIC_DIRS=\"/c\"\nMUSIC_DIR=\"/d\"\nxdg_music_dir=\"/e\"\nexport XDG_MUSIC_DIR=\"/f\"\n", NULL},
         /* "": the home itself, so the user wants none. */
-        {"XDG_MUSIC_DIR=\"$HOME/\"\n", ""}, {"XDG_MUSIC_DIR=\"$HOME\"\n", NULL}, {"XDG_MUSIC_DIR=\"/home/u\"\n", ""}, {"XDG_MUSIC_DIR=\"/home/u/\"\n", ""},
-        {"XDG_MUSIC_DIR=\"$HOME//\"\n", ""}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"$HOME/\"\n", ""}, {"XDG_MUSIC_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"/a\"\n", "/a"},
+        {"XDG_MUSIC_DIR=\"$HOME/\"\n", ""}, {"XDG_MUSIC_DIR=\"$HOME\"\n", ""}, {"XDG_MUSIC_DIR=\"$HOME\"\r\n", ""}, {"XDG_MUSIC_DIR=\"/home/u\"\n", ""}, {"XDG_MUSIC_DIR=\"/home/u/\"\n", ""},
+        {"XDG_MUSIC_DIR=\"$HOME//\"\n", ""}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"$HOME/\"\n", ""}, {"XDG_MUSIC_DIR=\"/a\"\nXDG_MUSIC_DIR=\"$HOME\"\n", ""},
+        {"XDG_MUSIC_DIR=\"$HOME/\"\nXDG_MUSIC_DIR=\"/a\"\n", "/a"}, {"XDG_MUSIC_DIR=\"$HOME\"\nXDG_MUSIC_DIR=\"/a\"\n", "/a"},
         {"XDG_MUSIC_DIR=\"/home/user\"\n", "/home/user"}, {"XDG_MUSIC_DIR=\"/\"\n", "/"}, {"XDG_MUSIC_DIR=\"$HOME/a\"\r\n", "/home/u/a"}};
     LnvStrBuf out;
     size_t i;
@@ -353,7 +355,11 @@ static void test_user_dirs_text(void)
     LNV_CHECK(dir_is(&out, "/home/u//x") || dir_is(&out, "/home/u/x"));
     LNV_CHECK_OK(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME/\""), "A", LNV_STR("/home/u/"), &out));
     LNV_CHECK(dir_is(&out, ""));
+    LNV_CHECK_OK(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME\""), "A", LNV_STR("/home/u/"), &out));
+    LNV_CHECK(dir_is(&out, ""));
     LNV_CHECK_OK(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME/\""), "A", LNV_STR("/"), &out));
+    LNV_CHECK(dir_is(&out, ""));
+    LNV_CHECK_OK(lnv_user_dir_(LNV_STR("XDG_A_DIR=\"$HOME\""), "A", LNV_STR("/"), &out));
     LNV_CHECK(dir_is(&out, ""));
     lnv_strbuf_destroy(&out);
 }
@@ -401,6 +407,8 @@ static void test_user_dirs(void)
     dir_set("HOME", f.path);
     /* The user wants no desktop: that is not the same as not having said it. */
     LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), "XDG_DESKTOP_DIR=\"$HOME/\"\n"));
+    LNV_CHECK_EQ_INT(lnv_folder_path(NULL, LNV_FOLDER_DESKTOP, NULL, &out), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), "XDG_DESKTOP_DIR=\"$HOME\"\n"));
     LNV_CHECK_EQ_INT(lnv_folder_path(NULL, LNV_FOLDER_DESKTOP, NULL, &out), LNV_ERR_NOT_FOUND);
     for (place = 0; place < 2; ++place) {
         LNV_CHECK(files_put(files_in(&f, "conf/user-dirs.dirs"), place == 0 ? "" : "XDG_MUSIC_DIR=\"$HOME/a\"\n"));

@@ -2719,6 +2719,151 @@ static void test_vp_without_a_main_frame(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct VpSubDestroyLog_ {
+    LnvSemanticEventV2 evs[16];
+    uint32_t count;
+} VpSubDestroyLog_;
+
+static void vp_sub_destroy_obs_(LnvUi *ui, const LnvSemanticEventV2 *events, uint32_t count, void *user)
+{
+    VpSubDestroyLog_ *log = (VpSubDestroyLog_ *)user;
+    uint32_t i;
+    (void)ui;
+    for (i = 0u; i < count; ++i) {
+        if (events[i].base.kind == LNV_SEM_EVENT_NODE_DESTROYED && log->count < 16u) {
+            log->evs[log->count++] = events[i];
+        }
+    }
+}
+
+static struct {
+    LnvNode rescue_target;
+    bool armed;
+    bool tried;
+    LnvResult append_res;
+    LnvResult detach_res;
+} g_vp_sub_rescue_;
+
+static uint32_t vp_sub_vparts_(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
+{
+    if (g_vp_sub_rescue_.armed && !g_vp_sub_rescue_.tried) {
+        g_vp_sub_rescue_.tried = true;
+        g_vp_sub_rescue_.append_res = lnv_node_append(self->ui, lnv_ui_root(self->ui), g_vp_sub_rescue_.rescue_target);
+        g_vp_sub_rescue_.detach_res = lnv_node_detach(self->ui, g_vp_sub_rescue_.rescue_target);
+    }
+    if (out_ids != NULL && max > 0u) out_ids[0] = 1u;
+    return 1u;
+}
+
+/* KI-1265: Destroying a subtree must notify NODE_DESTROYED for all descendants before unlinking or marking
+ * DESTROYING so descendant events keep their pre-destroy parent_id and owning secondary viewport, while
+ * callbacks still cannot detach or reparent any tearing-down descendant. */
+static void test_vp_destroy_subtree_descendant_semantics(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc wd;
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassId wcls = 0u;
+    LnvNode vp_root = {0u}, p = {0u}, c = {0u}, w = {0u}, d = {0u};
+    LnvViewportId vp2 = LNV_VIEWPORT_MAIN;
+    LnvUiViewportMetrics m2 = lnv_ui_viewport_metrics_default();
+    VpSubDestroyLog_ log;
+    uint32_t cnt_p = 0u, cnt_c = 0u, cnt_w = 0u, cnt_wv = 0u, cnt_d = 0u;
+    uint32_t i;
+
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    memset(&g_vp_sub_rescue_, 0, sizeof(g_vp_sub_rescue_));
+    cb = lnv_widget_callbacks_init();
+    cb.semantic_virtual_children = vp_sub_vparts_;
+    wd = lnv_widget_class_desc_default();
+    wd.name = "VpSubParts";
+    wd.callbacks = &cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &wcls) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &p) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &c) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, wcls, &w) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &d) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, vp_root, LNV_PROP_ACCESSIBLE_NAME, "VpRoot"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, p, LNV_PROP_ACCESSIBLE_NAME, "SubPanel"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, c, LNV_PROP_TEXT, "SubBtn"));
+    LNV_CHECK_OK(lnv_node_set_string(ui, d, LNV_PROP_TEXT, "SiblingBtn"));
+
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), vp_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, vp_root, p) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, p, c) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, p, w) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, vp_root, d) == LNV_OK);
+
+    m2.width = 200.0f;
+    m2.height = 120.0f;
+    m2.content_scale = 1.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, vp_root, "SubVP", lnv_rect(0, 0, 200, 120), &m2, &vp2) == LNV_OK);
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(lnv_ui_set_semantic_observer_v2(ui, vp_sub_destroy_obs_, &log) == LNV_OK);
+
+    /* Destroy subtree P inside secondary viewport vp2; callback tries to rescue C and must fail. */
+    g_vp_sub_rescue_.rescue_target = c;
+    g_vp_sub_rescue_.armed = true;
+    lnv_node_destroy(ui, p);
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK(g_vp_sub_rescue_.tried);
+    LNV_CHECK_EQ_INT(g_vp_sub_rescue_.append_res, LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(g_vp_sub_rescue_.detach_res, LNV_ERR_STALE_HANDLE);
+    for (i = 0u; i < log.count; ++i) {
+        const LnvSemanticEventV2 *e = &log.evs[i];
+        if (e->base.id.node.id == p.id && e->base.id.sub_id == 0u) {
+            cnt_p++;
+            LNV_CHECK_EQ_U64(e->viewport, vp2);
+            LNV_CHECK_EQ_U64(e->base.parent_id.node.id, vp_root.id);
+        } else if (e->base.id.node.id == c.id && e->base.id.sub_id == 0u) {
+            cnt_c++;
+            LNV_CHECK_EQ_U64(e->viewport, vp2);
+            LNV_CHECK_EQ_U64(e->base.parent_id.node.id, p.id);
+        } else if (e->base.id.node.id == w.id && e->base.id.sub_id == 0u) {
+            cnt_w++;
+            LNV_CHECK_EQ_U64(e->viewport, vp2);
+            LNV_CHECK_EQ_U64(e->base.parent_id.node.id, p.id);
+        } else if (e->base.id.node.id == w.id && e->base.id.sub_id == 1u) {
+            cnt_wv++;
+            LNV_CHECK_EQ_U64(e->viewport, vp2);
+            LNV_CHECK_EQ_U64(e->base.parent_id.node.id, w.id);
+        }
+    }
+    LNV_CHECK_EQ_U64(cnt_p, 1u);
+    LNV_CHECK_EQ_U64(cnt_c, 1u);
+    LNV_CHECK_EQ_U64(cnt_w, 1u);
+    LNV_CHECK_EQ_U64(cnt_wv, 1u);
+
+    /* Destroy the secondary viewport root itself: remaining child D must also keep vp2 and parent vp_root. */
+    log.count = 0u;
+    lnv_node_destroy(ui, vp_root);
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 48 * LNV_NS_PER_MS);
+    for (i = 0u; i < log.count; ++i) {
+        const LnvSemanticEventV2 *e = &log.evs[i];
+        if (e->base.id.node.id == d.id && e->base.id.sub_id == 0u) {
+            cnt_d++;
+            LNV_CHECK_EQ_U64(e->viewport, vp2);
+            LNV_CHECK_EQ_U64(e->base.parent_id.node.id, vp_root.id);
+        }
+    }
+    LNV_CHECK_EQ_U64(cnt_d, 1u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.without_a_main_frame", test_vp_without_a_main_frame},
     {"ui.viewports.lifecycle_cap_and_node_destroy", test_vp_lifecycle_cap_and_node_destroy},
@@ -2747,5 +2892,6 @@ LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.popup_anchor_destroyed_keeps_viewport_dir", test_popup_anchor_destroyed_keeps_viewport_dir},
     {"ui.viewports.popup_close_focus_lost_destroys_content", test_popup_close_focus_lost_destroys_content},
     {"ui.viewports.shared_grid_converges_in_popup_and_viewport", test_shared_grid_converges_in_popup_and_viewport},
+    {"ui.viewports.destroy_subtree_descendant_semantics", test_vp_destroy_subtree_descendant_semantics},
 };
 LNV_TEST_SUITE_COUNT(ui_viewports);

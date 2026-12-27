@@ -98,9 +98,9 @@ LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_s
     const LnvUiNode_ *n;
     LnvUiTextExtView_ ext;
     LnvResult r;
+    if (out_style != NULL) memset(out_style, 0, sizeof(*out_style));
     if (out_key != NULL) *out_key = 0u;
     LNV_VERIFY_ARG(ui != NULL && out_style != NULL);
-    memset(out_style, 0, sizeof(*out_style));
     r = lnv_ui_enter_(ui, "lnv_node_text_style");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
@@ -228,6 +228,7 @@ LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, int64_t t
     te.node = self->node;
     te.deadline_ns = time_ns;
     te.id = id;
+    te.defer = self->ui->firing_timers;
     i = lnv_uicus_timer_(self->ui, self->node, id);
     if (i == self->ui->timers.count) return lnv_vec_push(&self->ui->timers, &te);
     *LNV_VEC_AT(&self->ui->timers, LnvUiTimerEntry_, i) = te;
@@ -293,7 +294,7 @@ void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32
 {
     const LnvSemanticId id = lnv_semantic_id_virtual(node, sub_id);
     if (!lnv_uicus_can_tell_(ui, node, "lnv_node_semantics_changed")) return;
-    if ((changes & LNV_SEM_CHANGE_STRUCTURE) != 0u) lnv_uisem_notify_structure_(ui, node); /* first: a name can be that of a new part */
+    if ((changes & LNV_SEM_CHANGE_STRUCTURE) != 0u) lnv_uisem_notify_parts_structure_(ui, node); /* first: a name can be that of a new part */
     if ((changes & LNV_SEM_CHANGE_NAME) != 0u) lnv_uisem_notify_name_(ui, id);
     if ((changes & LNV_SEM_CHANGE_VALUE) != 0u) lnv_uisem_notify_value_(ui, id);
     if ((changes & LNV_SEM_CHANGE_TEXT_SEL) != 0u && sub_id == 0u) lnv_uisem_notify_text_sel_(ui, node);

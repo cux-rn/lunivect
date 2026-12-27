@@ -5164,7 +5164,7 @@ LNV_API const char *lnv_mime_from_data(const void *data, size_t size);
 ```
 
 By the first bytes; pass LNV_MIME_SNIFF_BYTES, or the whole file if it is shorter. Text is "text/plain" in any encoding
-without binary bytes (control characters other than tab, line ends, form feed and escape), also UTF-16 with a byte order
+without binary bytes (C0 control characters other than tab, line ends, form feed and escape), also UTF-16 with a byte order
 mark. Not told apart here, because the start does not say it: HTML, XML, scripts and other kinds of text; MP3 without a tag
 in front (NULL).
 @thread any-thread
@@ -6512,8 +6512,10 @@ overwritten: without a successful `clear_layer` or `load_json`, a key in the fil
 disappears because of `unset`.
 - To the bound path: writes the keys changed since the last load or save, so several running
   instances can share one file. After `clear_layer` or `load_json` the layer replaces the file.
-- To any other path (an export): writes every key of the layer and removes the unset ones. The
-  bound path and the recorded changes stay, so a later save to the bound path is still complete.
+- To any other path (an export): always merges into the file even after `clear_layer` or
+  `load_json`, keeping its other keys and higher `schema_version`, writing every key of the
+  layer, and removing the unset ones. The bound path and the recorded changes stay, so a later
+  save to the bound path is still complete.
 The bound path is the string last passed to `lnv_settings_load_file`, or to the first successful
 save if nothing was loaded; paths are compared as strings. An application that moves its settings
 to a new file calls `lnv_settings_load_file` once for the new path after saving there.

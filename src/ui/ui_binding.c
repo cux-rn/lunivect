@@ -1041,6 +1041,7 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
             ui->dirty_bindings.count = kept;
         }
     }
+    lnv_ui_flush_deferred_destroys_(ui);
     return r;
 }
 

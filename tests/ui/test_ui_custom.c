@@ -1024,13 +1024,15 @@ static void test_custom_too_many_levels(void)
     d.state_size = 4u;
     d.state_align = 4u;
     snprintf(name[0], sizeof(name[0]), "Control");
-    for (i = 1u; i <= LNV_UI_MAX_CLASS_LEVELS; ++i) {
+    /* Node + Control already occupy 2 levels of the 64-level inheritance chain (KI-1266). */
+    for (i = 1u; i <= LNV_UI_MAX_CLASS_LEVELS - 2u; ++i) {
         d.base = name[(i + 1u) % 2u];
         d.name = name[i % 2u];
         snprintf(name[i % 2u], sizeof(name[0]), "L%u", (unsigned)i);
         LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &id) == LNV_OK);
     }
     LNV_CHECK_OK(lnv_node_create(f.ui, id, &n));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_WIDTH, lnv_length_dp(10.0f)));
     lnv_node_destroy(f.ui, n);
     d.base = name[(i + 1u) % 2u];
     d.name = "OneMore";
@@ -1770,6 +1772,66 @@ static void test_custom_wrong_value(void)
     cu_close(&f);
 }
 
+/* KI-1266: Total inheritance depth (including built-in classes and non-EXTENDS_BASE subclasses)
+ * must not exceed LNV_UI_MAX_CLASS_LEVELS (64) so base-class property and theme walks never truncate. */
+static void test_custom_inheritance_depth_limit(void)
+{
+    CuUi_ f;
+    LnvWidgetClassDesc d;
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassId id = 0u;
+    LnvNode n = {0u};
+    char name[2][16];
+    uint32_t i;
+
+    if (!cu_open(&f, LNV_WIDGETS_BASIC)) return;
+
+    /* 1. EXTENDS_BASE chain from Button (Node -> Control -> Button = 3 built-in levels). */
+    d = lnv_widget_class_desc_default();
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    d.state_size = 4u;
+    d.state_align = 4u;
+    snprintf(name[0], sizeof(name[0]), "Button");
+    for (i = 1u; i <= LNV_UI_MAX_CLASS_LEVELS - 3u; ++i) {
+        d.base = name[(i + 1u) % 2u];
+        d.name = name[i % 2u];
+        snprintf(name[i % 2u], sizeof(name[0]), "EB%u", (unsigned)i);
+        LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &id) == LNV_OK);
+    }
+    LNV_CHECK_OK(lnv_node_create(f.ui, id, &n));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_ENABLED, false));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, n, LNV_PROP_TEXT, "ok"));
+    lnv_node_destroy(f.ui, n);
+    d.base = name[(i + 1u) % 2u];
+    d.name = "EBOver";
+    CU_REFUSED(&f, &d, LNV_ERR_LIMIT_EXCEEDED, "'EBOver'", "64 classes");
+
+    /* 2. Non-EXTENDS_BASE chain from Control (Node -> Control = 2 built-in levels). */
+    cb = lnv_widget_callbacks_init();
+    cb.draw = cu_any_draw;
+    d = lnv_widget_class_desc_default();
+    d.callbacks = &cb;
+    d.state_size = 4u;
+    d.state_align = 4u;
+    snprintf(name[0], sizeof(name[0]), "Control");
+    for (i = 1u; i <= LNV_UI_MAX_CLASS_LEVELS - 2u; ++i) {
+        d.base = name[(i + 1u) % 2u];
+        d.name = name[i % 2u];
+        snprintf(name[i % 2u], sizeof(name[0]), "PB%u", (unsigned)i);
+        LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &id) == LNV_OK);
+    }
+    LNV_CHECK_OK(lnv_node_create(f.ui, id, &n));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_WIDTH, lnv_length_dp(24.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_ENABLED, false));
+    lnv_node_destroy(f.ui, n);
+    d.base = name[(i + 1u) % 2u];
+    d.name = "PBOver";
+    CU_REFUSED(&f, &d, LNV_ERR_LIMIT_EXCEEDED, "'PBOver'", "64 classes");
+
+    cu_close(&f);
+}
+
 LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.zeroed_property", test_custom_zeroed_property},
     {"ui.custom.known_property", test_custom_known_property},
@@ -1784,6 +1846,7 @@ LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.destroyed_in_a_callback", test_custom_destroyed_in_a_callback},
     {"ui.custom.out_of_memory", test_custom_out_of_memory},
     {"ui.custom.too_many_levels", test_custom_too_many_levels},
+    {"ui.custom.inheritance_depth_limit", test_custom_inheritance_depth_limit},
     {"ui.custom.builtin_defaults", test_custom_builtin_defaults},
     {"ui.custom.every_base", test_custom_every_base},
     {"ui.custom.without_the_flag", test_custom_without_the_flag},

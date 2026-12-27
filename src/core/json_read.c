@@ -14,12 +14,16 @@
 #include "lunivect/core/overflow.h"
 #include "lunivect/core/time.h"
 
-#include <math.h>
 #include <string.h>
 
 #define JSON_SMALL_OBJECT_ 32u        /* members; finding duplicate keys in a larger object needs memory. A power of two */
 #define JSON_NO_PARENT_ UINT32_MAX
-#define JSON_MAX_EXACT_ 9007199254740992.0   /* 2^53 */
+#define JSON_MAX_EXACT_U64_ UINT64_C(9007199254740992)   /* 2^53 */
+
+/* Stored in LnvJsonValue.len for LNV_JSON_DOUBLE: exact-integer check done on the decimal text. */
+#define JSON_DBL_NOT_WHOLE_ 0u
+#define JSON_DBL_WHOLE_OK_  1u
+#define JSON_DBL_OVERFLOW_  2u
 
 /* Larger functions that are called from several places; copies of them would only make the program larger. */
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -30,7 +34,7 @@
 
 struct LnvJsonValue {
     uint32_t type;                    /* LnvJsonType; a key: its place in the text, for duplicate keys */
-    uint32_t len;                     /* bytes of a string, items, members; an integer: 1 if only uint64_t holds it */
+    uint32_t len;                     /* string bytes, items, members; integer: 1 if uint64-only; double: JSON_DBL_* */
     union {
         bool b;
         int64_t i;
@@ -266,6 +270,68 @@ static JSON_ONCE_ bool json_pass_digits_(JsonReader_ *r)
     return r->pos > start;
 }
 
+/* Classify a valid JSON number directly from its decimal text (without rounding through double). */
+static uint32_t json_classify_double_(const char *s, size_t len)
+{
+    size_t i = 0u, int_len = 0u, dig = 0u, first = SIZE_MAX, last = 0u;
+    int64_t exp_val = 0, low_pow, total_digits, z;
+    uint64_t mag = 0u;
+    bool exp_neg = false;
+    if (i < len && s[i] == '-') ++i;
+    while (i < len && json_is_digit_(s[i])) {
+        if (s[i] != '0') {
+            if (first == SIZE_MAX) first = dig;
+            last = dig;
+        }
+        ++int_len;
+        ++dig;
+        ++i;
+    }
+    if (i < len && s[i] == '.') {
+        ++i;
+        while (i < len && json_is_digit_(s[i])) {
+            if (s[i] != '0') {
+                if (first == SIZE_MAX) first = dig;
+                last = dig;
+            }
+            ++dig;
+            ++i;
+        }
+    }
+    if (first == SIZE_MAX) return JSON_DBL_WHOLE_OK_;
+    if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+        /* Any exponent larger than len + 64 guarantees overflow (if positive) or fractional (if negative). */
+        const int64_t cap = (int64_t)len + 64;
+        ++i;
+        if (i < len && (s[i] == '+' || s[i] == '-')) {
+            exp_neg = s[i] == '-';
+            ++i;
+        }
+        while (i < len && json_is_digit_(s[i])) {
+            if (exp_val < cap) exp_val = exp_val * 10 + (int64_t)(s[i] - '0');
+            ++i;
+        }
+        if (exp_neg) exp_val = -exp_val;
+    }
+    low_pow = (int64_t)int_len - 1 - (int64_t)last + exp_val;
+    if (low_pow < 0) return JSON_DBL_NOT_WHOLE_;
+    total_digits = (int64_t)int_len - (int64_t)first + exp_val;
+    if (total_digits > 16) return JSON_DBL_OVERFLOW_;
+    if (total_digits < 16) return JSON_DBL_WHOLE_OK_;
+    /* Exactly 16 decimal digits: build the integer and compare against 2^53. */
+    i = (s[0] == '-') ? 1u : 0u;
+    dig = 0u;
+    while (i < len && s[i] != 'e' && s[i] != 'E') {
+        if (s[i] != '.') {
+            if (dig >= first && dig <= last) mag = mag * 10u + (uint64_t)(s[i] - '0');
+            ++dig;
+        }
+        ++i;
+    }
+    for (z = 0; z < low_pow; ++z) mag *= 10u;
+    return mag <= JSON_MAX_EXACT_U64_ ? JSON_DBL_WHOLE_OK_ : JSON_DBL_OVERFLOW_;
+}
+
 static LnvResult json_read_number_(JsonReader_ *r)
 {
     const size_t start = r->pos;
@@ -309,6 +375,7 @@ static LnvResult json_read_number_(JsonReader_ *r)
         v->len = !negative && n > (uint64_t)INT64_MAX ? 1u : 0u;
         v->u.u = negative ? 0u - n : n;
     } else {
+        v->len = json_classify_double_(r->text + start, r->pos - start);
         v->u.d = d;
     }
     return LNV_OK;
@@ -629,9 +696,9 @@ static JSON_ONCE_ LnvResult json_whole_(const LnvJsonValue *value, uint64_t *out
     }
     r = json_expect_(value, LNV_JSON_DOUBLE);
     if (r != LNV_OK) return r;
-    if (!(fabs(value->u.d) <= JSON_MAX_EXACT_)) return LNV_ERR_OVERFLOW;   /* all doubles above it are whole */
+    if (value->len == JSON_DBL_NOT_WHOLE_) return LNV_ERR_INVALID_DATA;
+    if (value->len != JSON_DBL_WHOLE_OK_) return LNV_ERR_OVERFLOW;
     n = (int64_t)value->u.d;
-    if ((double)n != value->u.d) return LNV_ERR_INVALID_DATA;
     *out = (uint64_t)n;
     *out_negative = n < 0;
     return LNV_OK;

@@ -3070,6 +3070,9 @@ void lnv_app_destroy(LnvApp *app)
     if (app->app_name != NULL) {
         lnv_free(app->allocator, app->app_name, app->app_name_len + 1u, 1u);
     }
+    if (app->date_language != NULL) {
+        lnv_free(app->allocator, app->date_language, strlen(app->date_language) + 1u, 1u);
+    }
     lnv_free(app->allocator, app->drag, sizeof(LnvAppDrag_), LNV_ALIGNOF(LnvAppDrag_));
     lnv_free(app->allocator, app->stats_gpu_frame, (size_t)app->stats_cap * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
     lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));

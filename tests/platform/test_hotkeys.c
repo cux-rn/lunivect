@@ -322,10 +322,20 @@ static void test_hotkeys_events(void)
     fx_close(&f);
 }
 
+static uint32_t serial_of(Fx *f, LnvKey key, LnvKeyMods mods)
+{
+    const uint32_t code = fake_code(&f->fake, key);
+    uint32_t i;
+    for (i = 0u; i < f->fake.count; ++i) {
+        if (f->fake.ours[i].code == code && f->fake.ours[i].mods == mods) return f->fake.ours[i].serial;
+    }
+    return 0u;
+}
+
 static void test_hotkeys_replace(void)
 {
     LnvHotkey list[3];
-    uint32_t serial, adds, removes;
+    uint32_t serial, serial_a, serial_b, serial_d, adds, removes;
     Fx f;
     if (!fx_open(&f)) return;
     list[0] = hk(1u, 'a', CA, "a");
@@ -348,18 +358,28 @@ static void test_hotkeys_replace(void)
     LNV_CHECK(next_event(&f) == 1u && next_event(&f) == 0u);   /* the presses of b and c meant something that is not there any more */
     LNV_CHECK(press(&f, 'b', LNV_MOD_CTRL) && !press(&f, 'b', CA) && !press(&f, 'c', CA) && next_event(&f) == 2u);
 
-    /* The same keys, other ids: nothing is registered anew, but what was pressed before is not reported under the new id. */
+    /* The same keys, other ids: re-registered with fresh serials so late messages with the old serial are ignored; unchanged id stays. */
     LNV_CHECK(press(&f, 'a', CA) && press(&f, 'd', CA) && press(&f, 'b', LNV_MOD_CTRL));
+    serial_a = serial_of(&f, 'a', CA);
+    serial_b = serial_of(&f, 'b', LNV_MOD_CTRL);
+    serial_d = serial_of(&f, 'd', CA);
+    LNV_CHECK(serial_a != 0u && serial_b != 0u && serial_d != 0u);
     adds = f.fake.adds;
     removes = f.fake.removes;
     list[0].id = 1u;
     list[2].id = 4u;
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 3u));
-    LNV_CHECK(f.fake.adds == adds && f.fake.removes == removes);
+    LNV_CHECK_EQ_INT(f.fake.adds, adds + 2u);
+    LNV_CHECK_EQ_INT(f.fake.removes, removes + 2u);
+    LNV_CHECK(serial_of(&f, 'b', LNV_MOD_CTRL) == serial_b);
+    LNV_CHECK(serial_of(&f, 'a', CA) != serial_a && serial_of(&f, 'd', CA) != serial_d);
+    LNV_CHECK(!lnv_hotkeys_pressed_(f.p, serial_a) && !lnv_hotkeys_pressed_(f.p, serial_d));
     LNV_CHECK(next_event(&f) == 2u && next_event(&f) == 0u);
     LNV_CHECK(press(&f, 'a', CA) && press(&f, 'd', CA) && next_event(&f) == 4u && next_event(&f) == 1u);
 
     /* Nothing changes: nothing happens, and what was pressed stays. */
+    adds = f.fake.adds;
+    removes = f.fake.removes;
     LNV_CHECK(press(&f, 'a', CA));
     LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 3u));
     LNV_CHECK(f.fake.adds == adds && f.fake.removes == removes && next_event(&f) == 4u);

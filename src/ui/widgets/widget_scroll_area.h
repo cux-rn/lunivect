@@ -9,6 +9,7 @@
 #include "lunivect/ui_custom.h"
 
 #define LNV_UIAREA_MOST_ 1e30          /* DIP: beyond it a motion can be too small to ever arrive, and sums are not finite */
+#define LNV_UIAREA_ROW_MOST_ 1e6       /* DIP: keeps float LnvScrollState.first_row_y accurate to sub-pixel */
 #define LNV_UIAREA_END_ 0.5            /* DIP: so close to the end is at the end */
 
 typedef struct LnvUiAreaState_ {

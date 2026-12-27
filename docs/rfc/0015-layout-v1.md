@@ -184,7 +184,7 @@ sep            = "," | ";" ;
      - 项模板内 `index` 为当前 `int32` 下标（`0..count-1`），`item` 指向路径前缀 `"<items_path>[<i>]"`，因此 `item.name` 在运行期解析为 `LnvModel::get("<items_path>[<i>].name")`；
      - 超过 1 000 项的动态列表应使用 `ListView` + `LnvListModel`（`RFC-0014`），`layoutc` 在可静态识别的大列表上给出 lint 警告 `LNVL6004`。
 2. **`Component`**：
-   - 字段：`name = "TrackRow"`（PascalCase，不能与内置控件重名）、`params = { title = "String", duration = { type = "Float", default = 0 } }`、唯一子节点作为模板；模板内在字段位置可用 `param "title"` 引用参数，在绑定表达式内可用 **`param.title`**（编译为 `OP_LOAD_PARAM`）参与求值，并用 `{ Slot; }`（最多一个默认插槽，可选 `name = "footer"` 具名插槽）承接调用方传入的子节点。
+   - 字段：`name = "TrackRow"`（PascalCase，不能与内置控件重名）、`params = { title = "String", duration = { type = "Float", default = 0 } }`、唯一子节点作为模板；模板内在字段位置可用 `param "title"` 引用参数，在绑定表达式内可用 **`param.title`**（编译为 `OP_LOAD_PARAM`）参与求值，并用 `{ Slot; }`（默认插槽）或 `{ Slot; name = "footer"; }`（具名插槽）承接调用方传入的子节点；调用方直接子节点通过 `slot = "footer"` 指定目标具名插槽，未指定者落入默认插槽。组件可把自身的 `{ Slot; }`（含具名）作为子节点转交给内层组件，任意层数均保持最外层调用方作用域。`Slot` 不能作为 `Component` 模板根节点，也不能直接作为 `Repeat` 的项模板子节点（须包裹在容器控件内，否则编译期报 `LNVL3007`）。
    - 组件实例化时，其根节点以调用方指定的 `id`（若提供）命名，组件内部后代的 `id` 形成 `id` 路径层级（如 `"header/playBtn"`），外部通过 `lnv_ui_find(ui, root, "header/playBtn")` 定位。
    - 禁止直接或间接递归引用自身（编译期循环检测报 `LNVL3009`）。
 3. **`StyleSheet` & `Theme`**：
@@ -542,9 +542,9 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
   5. 新增/删除节点：仅增删变化子树；删除节点含焦点时，按 `RFC-0011` §7.3 由 UI 将焦点安全移至最近可聚焦祖先或清空；
   6. 仅样式/主题变更：重建实例局部 `LnvTheme` 并调用 `lnv_node_set_theme`，触发最小范围重新协调；
   7. **补丁失败后的契约（如中途 OOM，须在 `T3-LAY-03` 配 OOM 注入测试验证）**：
-     - 失败后返回 `LNV_ERR_OUT_OF_MEMORY`（或对应错误码）并记错误日志，**`inst` 仍然有效**（可继续渲染、交互、再次打补丁或正常销毁）；
-     - 树上每个节点要么完整保持旧状态，要么完整处于新状态，绝不遗留半初始化节点或悬空订阅；
-     - 实例内部映射表、绑定记录与实际 UI 节点树保持严格一致；
+     - 失败后返回 `LNV_ERR_OUT_OF_MEMORY`（或对应错误码）并记错误日志，不要求将已生效的节点或属性完全退回旧状态，但 **`inst` 仍然有效**（可继续渲染、交互、换语言、再次打补丁或正常销毁）；
+     - 绝不遗留半初始化绑定槽位（绑定失败、`ui_bind_sub` 为 0 的槽位绝不挂入节点链表）或悬空模型/事件订阅；
+     - 节点查找名称与内容保持一致（类与局部主题准备失败时不会提前改名），且此后调用 `lnv_layout_instance_retranslate` 不会产生虚假错误；
      - 再次调用 `lnv_layout_apply_patch`（无论传入同一份 `new_doc` 还是更新的文档）都能可靠收敛到目标状态；
      - **文档引用保活防 UAF**：实例持有的 `LnvLayoutDoc` 引用集合必须覆盖树上仍在使用的全部字节码与字符串（部分应用失败时同时保留对旧文档与新文档的 `retain` 引用，直至下一次成功的 `apply_patch` 替换全部引用或 `lnv_layout_instance_destroy` 统一释放），确保调用方在 `apply_patch` 返回后立刻 `release(new_doc)` 绝不触发 UAF。
 

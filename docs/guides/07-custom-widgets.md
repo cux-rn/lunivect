@@ -720,6 +720,7 @@ static void rows_reveal(const LnvWidgetSelf *self, uint64_t row, double x, doubl
 - **行高由界面取成整数个像素**，至少一个。取整以后的在 `LnvScrollState.row_height` 里，排文字、算位置都用它，不用自己的那个。每一行都从整像素开始，1.5 倍时也一样高。
 - **自己算位置只用 `row_height`，它是 `double`，不用 `float` 的格高。** 第 r 行在内容里的 `min_y + (double)r * row_height`。`LnvGlyphCell.height` 是 `float`，1.5 倍时的 17.33 存不准，乘上几百亿行就差几千行。能用 `lnv_scroll_row_rect`、`lnv_scroll_row_at`、`lnv_scroll_area_reveal_row` 的地方都用它们，就不用自己算。7.14 有一条查这个的测试。
 - **换字号、换缩放时，原来最上面的一行还在最上面**，什么也不用写。只有行数变了，位置也不动。
+- **数据源变短或换掉时**，除了 `lnv_node_invalidate_layout`，如果已经布局过（记住上一次 `arrange` 的 `box`），立刻再调一次 `lnv_scroll_area_set_content` 更新 `row_count`，不要等下一帧：两帧之间读屏软件随时会来问可见行。
 - **每行的项数变了**（十六进制的 `bytesPerRow`），行号的意思就变了，只有控件知道该停在哪里。在 `arrange` 里说一次：`c.at_row = (double)(原来最上面的第一个字节 / 新的每行字节数);`。不写（`NAN`）就不动。一次调用以后，下一次 `arrange` 就不要再写了，不然滚不动。
 - `lnv_scroll_row_at` 返回 `false` 时，点在行的外面。一行有许多项的（十六进制、文字），那时就不看横向：在上面取那一行的第一项，在下面取最后一项。
 - 横向的位置是 `scroll.view.x - (float)scroll.x`，表头、行号栏自己在 `draw` 里画，横向用同一个数对齐。
@@ -883,6 +884,7 @@ static void open_menu(LnvUi *ui, LnvUiEvent *e, void *user) /* POINTER_DOWN of t
 
 ```c
 typedef struct LinesState {
+    uint64_t count; /* rows */
     uint64_t caret; /* a byte; 16 of them in a row */
     char name[64];
 } LinesState;
@@ -890,6 +892,7 @@ typedef struct LinesState {
 static LnvResult lines_row(const LnvWidgetSelf *self, uint64_t row, LnvSemanticInfo *info)
 {
     LinesState *s = (LinesState *)self->state;
+    if (row >= s->count) return LNV_ERR_NOT_FOUND;
     if (snprintf(s->name, sizeof(s->name), "address %llX", (unsigned long long)(row * 16u)) < 0) return LNV_ERR_IO;
     info->base.name = s->name; /* role, place, number and "scroll into view" are filled in already */
     info->base.states = row == s->caret / 16u ? LNV_SEM_STATE_SELECTED : 0u;
@@ -902,6 +905,7 @@ static LnvResult lines_row_action(const LnvWidgetSelf *self, uint64_t row, uint3
     LinesState *s = (LinesState *)self->state;
     const uint64_t before = s->caret / 16u;
     LNV_UNUSED(arg);
+    if (row >= s->count) return LNV_ERR_NOT_FOUND;
     if (action != LNV_SEM_ACTION_SELECT) return LNV_ERR_UNSUPPORTED;
     s->caret = row * 16u;
     lnv_node_invalidate_render(self->ui, self->node);
@@ -967,7 +971,7 @@ static LnvResult lines_part_info(const LnvWidgetSelf *self, uint32_t id, LnvSema
 
 规矩：
 
-- 回调在两帧之间随时会来，只读，不改界面。返回的字符串由控件保管，到**同一个回调下一次被调用**或界面改变为止，所以一块缓冲就够。
+- 回调在两帧之间随时会来，只读，不改界面。`semantic_row` 和 `semantic_row_action` 要检查行号不超过当前行数（超界返回 `LNV_ERR_NOT_FOUND`），数据源变短时立即再调一次 `lnv_scroll_area_set_content` 更新行数。返回的字符串由控件保管，到**同一个回调下一次被调用**或界面改变为止，所以一块缓冲就够。
 - `bounds_dip` 是**窗口**里的位置：`lnv_node_window_bounds` 的左上角加上控件里的位置。
 - 焦点不用填进 `states`：读屏软件问的是 `semantic_focused_row` 和 `semantic_focused_sub_id`，不看 `LNV_SEM_STATE_FOCUSED`。
 - `semantic_row_action`、`semantic_action` 的 `arg` 只有 `LNV_SEM_ACTION_SET_VALUE` 一定有，类型自己查；字符串是 `LnvStr`，后面不一定有 0。

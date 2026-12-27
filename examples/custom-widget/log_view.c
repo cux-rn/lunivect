@@ -13,7 +13,9 @@ typedef struct LogView { /* all 0 at first */
     uint64_t anchor, caret; /* the selection goes from one to the other, in either direction */
     LnvVec2 pointer;
     bool dragging;
+    bool arranged;
     float row_height;    /* 0 until there is a font */
+    LnvRect area;        /* last box from arrange, so set_source/set_count can sync ScrollArea before the next frame */
     LnvTextLayout *text; /* the lines in view, made for: */
     LogViewRange text_lines;
     double text_row_height;
@@ -46,8 +48,9 @@ static bool is_selected(LogViewRange r, uint64_t line) { return line >= r.first 
  * from Windows, becomes spaces: all lines below would be one too low. */
 static size_t read_line(const LogView *s, uint64_t line, char *buf)
 {
-    const size_t n = s->source.read(s->source.user, line, buf, LOG_VIEW_MAX_LINE);
-    size_t i;
+    size_t n, i;
+    if (s->source.read == NULL || line >= s->source.count) return 0u;
+    n = s->source.read(s->source.user, line, buf, LOG_VIEW_MAX_LINE);
     for (i = 0u; i < n; ++i) {
         if ((buf[i] >= '\n' && buf[i] <= '\r') || (buf[i] >= '\x1C' && buf[i] <= '\x1E')) buf[i] = ' ';
         else if (n - i >= 2u && memcmp(buf + i, "\xC2\x85", 2u) == 0) memset(buf + i, ' ', 2u);
@@ -96,15 +99,22 @@ static LnvMeasureResult on_measure(const LnvWidgetSelf *self, LnvConstraints c)
     return m;
 }
 
-static void on_arrange(const LnvWidgetSelf *self, LnvRect box)
+static void set_scroll_content(LnvUi *ui, LnvNode node, const LogView *s)
 {
-    const LogView *s = (const LogView *)self->state;
     LnvScrollContent c = lnv_scroll_content_default();
     c.flags = LNV_SCROLL_STICK_BOTTOM;
-    c.area = box;
+    c.area = s->area;
     c.row_height = (double)s->row_height;
     c.row_count = s->source.count;
-    (void)lnv_scroll_area_set_content(self->ui, self->node, &c, NULL);
+    (void)lnv_scroll_area_set_content(ui, node, &c, NULL);
+}
+
+static void on_arrange(const LnvWidgetSelf *self, LnvRect box)
+{
+    LogView *s = (LogView *)self->state;
+    s->area = box;
+    s->arranged = true;
+    set_scroll_content(self->ui, self->node, s);
 }
 
 /* One layout for all lines in view. `draw` runs in each frame, so it is kept until something else is needed. */
@@ -260,6 +270,7 @@ static bool on_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 static LnvResult on_row(const LnvWidgetSelf *self, uint64_t line, LnvSemanticInfo *info)
 {
     LogView *s = (LogView *)self->state;
+    if (line >= s->source.count) return LNV_ERR_NOT_FOUND;
     s->spoken[read_line(s, line, s->spoken)] = '\0';
     info->base.name = s->spoken;
     info->base.states = is_selected(s->selected, line) ? LNV_SEM_STATE_SELECTED : 0u;
@@ -269,7 +280,9 @@ static LnvResult on_row(const LnvWidgetSelf *self, uint64_t line, LnvSemanticInf
 
 static LnvResult on_row_action(const LnvWidgetSelf *self, uint64_t line, uint32_t action, const LnvValue *arg)
 {
+    const LogView *s = (const LogView *)self->state;
     LNV_UNUSED(arg);
+    if (line >= s->source.count) return LNV_ERR_NOT_FOUND;
     if (action != LNV_SEM_ACTION_SELECT) return LNV_ERR_UNSUPPORTED;
     select_lines(self, line, line, true);
     return LNV_OK;
@@ -278,7 +291,7 @@ static LnvResult on_row_action(const LnvWidgetSelf *self, uint64_t line, uint32_
 static uint64_t on_focused_row(const LnvWidgetSelf *self)
 {
     const LogView *s = (const LogView *)self->state;
-    return s->selected.count > 0u ? s->caret : UINT64_MAX;
+    return s->selected.count > 0u && s->caret < s->source.count ? s->caret : UINT64_MAX;
 }
 
 static LnvResult on_info(const LnvWidgetSelf *self, uint32_t id, LnvSemanticInfo *info)
@@ -357,13 +370,15 @@ static LogView *state_of(LnvUi *ui, LnvNode node)
 LnvResult log_view_set_source(LnvUi *ui, LnvNode node, const LogViewSource *source)
 {
     LogView *s = state_of(ui, node);
+    LnvResult r;
     if (s == NULL || source == NULL || source->read == NULL) return LNV_ERR_INVALID_ARGUMENT;
     memset(&s->selected, 0, sizeof(s->selected));
     s->anchor = s->caret = 0u;
     s->source = *source;
     s->text_lines.count = 0u; /* read again */
-    lnv_node_semantics_changed(ui, node, 0u, LNV_SEM_CHANGE_STRUCTURE);
-    return log_view_set_count(ui, node, source->count);
+    r = log_view_set_count(ui, node, source->count);
+    if (r == LNV_OK) lnv_node_semantics_changed(ui, node, 0u, LNV_SEM_CHANGE_STRUCTURE);
+    return r;
 }
 
 LnvResult log_view_set_count(LnvUi *ui, LnvNode node, uint64_t count)
@@ -371,6 +386,7 @@ LnvResult log_view_set_count(LnvUi *ui, LnvNode node, uint64_t count)
     LogView *s = state_of(ui, node);
     if (s == NULL || s->source.read == NULL || count < s->source.count) return LNV_ERR_INVALID_ARGUMENT;
     s->source.count = count;
+    if (s->arranged && s->row_height > 0.0f) set_scroll_content(ui, node, s);
     lnv_node_invalidate_layout(ui, node);
     return LNV_OK;
 }
