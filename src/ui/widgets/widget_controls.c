@@ -1004,13 +1004,13 @@ static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         float nv;
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
         n = lnv_ui_get_node_(self->ui, self->node);
-        st = (n != NULL && n->widget_id == LNV_WIDGET_SLIDER) ? (LnvUiSliderState_ *)n->widget_state : NULL;
+        st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, n, LNV_WIDGET_SLIDER);
         if (st == NULL || lnv_wc_is_disabled_(n)) return true;
         if (st->dragging) {
             /* Commit the first pointer's drag before another pointer takes over. */
             lnv_wc_sl_release_(self, st, false);
             n = lnv_ui_get_node_(self->ui, self->node);
-            st = (n != NULL && n->widget_id == LNV_WIDGET_SLIDER) ? (LnvUiSliderState_ *)n->widget_state : NULL;
+            st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, n, LNV_WIDGET_SLIDER);
             if (st == NULL || lnv_wc_is_disabled_(n)) return true;
         }
         (void)lnv_node_capture_pointer(self->ui, self->node, pid);
@@ -1019,10 +1019,8 @@ static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         st->drag_pointer_id = pid;
         nv = lnv_wc_sl_value_from_point_(self->ui, n, event->position);
         if (lnv_wc_sl_apply_value_(self, nv, false)) {
-            n = lnv_ui_get_node_(self->ui, self->node);
-            if (n != NULL && n->widget_id == LNV_WIDGET_SLIDER && n->widget_state != NULL) {
-                ((LnvUiSliderState_ *)n->widget_state)->changed_in_drag = true;
-            }
+            st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, lnv_ui_get_node_(self->ui, self->node), LNV_WIDGET_SLIDER);
+            if (st != NULL) st->changed_in_drag = true;
         }
         return true;
     }
@@ -1030,10 +1028,8 @@ static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (event->input == NULL || event->input->u.pointer.pointer_id == st->drag_pointer_id) {
             float nv = lnv_wc_sl_value_from_point_(self->ui, n, event->position);
             if (lnv_wc_sl_apply_value_(self, nv, false)) {
-                n = lnv_ui_get_node_(self->ui, self->node);
-                if (n != NULL && n->widget_id == LNV_WIDGET_SLIDER && n->widget_state != NULL) {
-                    ((LnvUiSliderState_ *)n->widget_state)->changed_in_drag = true;
-                }
+                st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, lnv_ui_get_node_(self->ui, self->node), LNV_WIDGET_SLIDER);
+                if (st != NULL) st->changed_in_drag = true;
             }
             return true;
         }
