@@ -140,8 +140,7 @@ void lnv_uidrag_start_text_(LnvUi *ui, LnvUiDrag_ *d, LnvNode node)
     lnv_uidrag_text_commit_(ui, node, false); /* whoever shows the same has to have what has been typed when the text is dropped there */
     n = lnv_ui_get_node_(ui, node);
     hooks = lnv_uidrag_edit_(ui, n);
-    if (hooks == NULL) return;
-    len = hooks->selected(ui, n, &lo);
+    if (hooks == NULL || (len = hooks->selected(ui, n, &lo)) == 0u) return; /* a handler has emptied it */
     text = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
     if (text == NULL) return;
     text[hooks->read(ui, n, lo, text, len)] = '\0';

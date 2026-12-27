@@ -3646,20 +3646,28 @@ static void test_out_of_a_combo_box_with_items(void)
     }
 }
 
+static void td_clear(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(user);
+    LNV_CHECK_OK(lnv_node_set_string(ui, ev->current, LNV_PROP_TEXT, ""));
+}
+
 /* What has been typed there is stored when the drag starts, as if the user had left the box, and not when the text is only pressed. A finger
- * that rests lifts the text: that is a drag, also if it does not go anywhere. */
+ * that rests lifts the text: that is a drag, also if it does not go anywhere. If the application empties the box when it hears of the text, there is nothing to drag. */
 static void test_combo_box_only_pressed(void)
 {
     size_t i;
-    for (i = 0u; i < 4u; ++i) { /* the mouse goes up again, or it rests before; a finger rests; the drag is cancelled */
+    for (i = 0u; i < 5u; ++i) { /* the mouse goes up again, or it rests before; a finger rests; the drag is cancelled; the box is emptied */
         TdUi f;
         TdDoc d;
         TdNode field;
+        LnvNode combo;
         LnvVec2 p;
         const LnvPointerType kind = i == 2u ? LNV_POINTER_TOUCH : LNV_POINTER_MOUSE;
         if (!td_open(&f, TD_FONT)) return;
         td_doc_open(&d, "one two three", NULL);
-        td_doc_bind(&d, &f, td_combo(&f, &field));
+        combo = td_combo(&f, &field);
+        td_doc_bind(&d, &f, combo);
         td_step(&f, 16);
         td_focus(&field);
         td_key(&f, LNV_KEY_END, 0u);
@@ -3675,14 +3683,18 @@ static void test_combo_box_only_pressed(void)
             LNV_CHECK(td_dragging(&f));
             td_key(&f, LNV_KEY_ESCAPE, 0u);
         }
+        if (i == 4u) {
+            LNV_CHECK_OK(lnv_node_on(f.ui, combo, LNV_UI_EVENT_CHANGE, 0u, td_clear, NULL, NULL));
+            td_move(&f, lnv_vec2(p.x + 30.0f, p.y));
+        }
         LNV_CHECK(td_dragging(&f) == (i == 2u));
         td_event(&f, LNV_EVENT_POINTER_UP, kind, LNV_BUTTON_LEFT, 1u, p);
         td_step(&f, 16);
-        td_doc_is(&d, i < 2u ? "one two three" : "one two threeNEW", __LINE__);
-        td_text_is(&field, "one two threeNEW", __LINE__);
+        td_doc_is(&d, i < 2u ? "one two three" : i == 4u ? "" : "one two threeNEW", __LINE__);
+        td_text_is(&field, i == 4u ? "" : "one two threeNEW", __LINE__);
         td_focus(&f.a);
         td_step(&f, 16);
-        td_doc_is(&d, "one two threeNEW", __LINE__); /* which is what happens then in any case */
+        td_doc_is(&d, i == 4u ? "" : "one two threeNEW", __LINE__); /* which is what happens then in any case */
         td_close(&f);
         td_doc_close(&d);
     }

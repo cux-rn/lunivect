@@ -1606,7 +1606,7 @@ static void lnv_wtf_drag_scroll_by_(LnvUi *ui, LnvNode node, const double *delta
 }
 
 static const LnvUiClassHooks_ lnv_wtf_drag_scroll_ = {false, NULL, NULL, NULL, lnv_wtf_drag_scroll_range_, lnv_wtf_drag_scroll_by_,
-                                                       NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 const LnvUiEditHooks_ lnv_uidrag_edit_field_ = {
     lnv_wtf_drag_selected_, lnv_wtf_sem_rects_, lnv_wtf_drag_place_, lnv_wtf_drag_read_, lnv_wtf_drag_put_, &lnv_wtf_drag_scroll_, true
