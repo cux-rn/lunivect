@@ -22752,6 +22752,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_TIME",
+          "header": "lunivect/ui.h",
+          "value": "20u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",

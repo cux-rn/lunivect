@@ -458,18 +458,22 @@ static bool lnv_wclr_swatch_key_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_
     return true;
 }
 
-static void lnv_wclr_end_drag_(LnvUi *ui, LnvUiColorPickerState_ *st)
+static void lnv_wclr_end_drag_(LnvUi *ui, LnvUiColorPickerState_ *st, bool release_capture)
 {
     if (st->dragging == LNV_WCLR_NONE_) return;
     st->dragging = LNV_WCLR_NONE_;
-    lnv_ui_release_pointer(ui, st->pointer);
+    /* Only drop the pointer track on UP/CANCEL/Escape; during second-finger takeover the first
+     * finger is still active and needed for two-finger gestures (pinch/rotate) (KI-1201). */
+    if (release_capture) lnv_ui_release_pointer(ui, st->pointer);
 }
 
 /* The user lets go. */
-static void lnv_wclr_release_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st)
+static void lnv_wclr_release_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st, bool release_capture)
 {
-    lnv_wclr_end_drag_(ui, st);
-    if (st->changed_in_drag) lnv_wclr_commit_(ui, node);
+    const bool changed = st->changed_in_drag;
+    st->changed_in_drag = false;
+    lnv_wclr_end_drag_(ui, st, release_capture);
+    if (changed) lnv_wclr_commit_(ui, node);
 }
 
 static bool lnv_wclr_key_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st, LnvKey key, LnvKeyMods mods)
@@ -478,7 +482,7 @@ static bool lnv_wclr_key_(LnvUi *ui, LnvNode node, LnvUiColorPickerState_ *st, L
     float by, to;
     mods &= LNV_MOD_CTRL | LNV_MOD_ALT | LNV_MOD_SUPER | LNV_MOD_SHIFT;
     if (key == LNV_KEY_ESCAPE && mods == 0u && st->dragging != LNV_WCLR_NONE_) {
-        lnv_wclr_end_drag_(ui, st);
+        lnv_wclr_end_drag_(ui, st, true);
         (void)lnv_wclr_apply_(ui, node, st, st->before);
         return true;
     }
@@ -557,7 +561,7 @@ static bool lnv_wclr_pointer_down_(LnvUi *ui, LnvNode node, LnvVec2 at, uint64_t
         return true;
     }
     if (st->dragging != LNV_WCLR_NONE_) {   /* another finger takes over */
-        lnv_wclr_release_(ui, node, st);
+        lnv_wclr_release_(ui, node, st, false);
         n = lnv_ui_get_node_(ui, node);
         st = lnv_wclr_state_(ui, node);
         if (st == NULL || (n->states & LNV_STATE_DISABLED) != 0u) return true;
@@ -626,7 +630,7 @@ static bool lnv_wclr_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
             lnv_wclr_drag_to_(ui, node, n, st, event->position);
         } else {
-            lnv_wclr_release_(ui, node, st);
+            lnv_wclr_release_(ui, node, st, true);
         }
         return true;
     case LNV_UI_EVENT_CLICK: {
@@ -1007,7 +1011,7 @@ LnvResult lnv_wclr_show_hosted_(LnvUi *ui, LnvNode picker, LnvColor8 color, bool
 void lnv_wclr_leave_hosted_(LnvUi *ui, LnvNode picker)
 {
     LnvUiColorPickerState_ *st = lnv_wclr_state_(ui, picker);
-    if (st != NULL) lnv_wclr_end_drag_(ui, st);
+    if (st != NULL) lnv_wclr_end_drag_(ui, st, true);
 }
 
 /* ==== API ==================================================================================== */

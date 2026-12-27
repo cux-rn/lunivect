@@ -2477,6 +2477,8 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_HUE           17u /* "Hue"        — the first bar */
 #define LNV_UI_STR_OPACITY       18u /* "Opacity"    — the second bar */
 #define LNV_UI_STR_HEX_COLOR     19u /* "Hex color"  — the text field */
+/* DateTimePicker (RFC-0041): only for screen readers */
+#define LNV_UI_STR_TIME          20u /* "Time"       — the time field in the popup */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
