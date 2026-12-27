@@ -1385,10 +1385,9 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                         int64_t dur_ticks = (tb.duration_ticks > (uint64_t)INT64_MAX)
                                                                 ? INT64_MAX
                                                                 : (int64_t)tb.duration_ticks;
-                                        vi->duration_ns = lnv_muldiv_i64_(dur_ticks, 1000000000LL, (int64_t)tb.timescale);
+                                        vi->duration_ns = lnv_vid_time_(lnv_muldiv_i64_(dur_ticks, 1000000000LL, (int64_t)tb.timescale));
                                     } else if (stbl.count > 0u) {
-                                        vi->duration_ns = lnv_add_sat_i64_(stbl.samples[stbl.count - 1u].pts_ns,
-                                                                           stbl.samples[stbl.count - 1u].duration_ns);
+                                        vi->duration_ns = lnv_vid_time_(stbl.shown_end_ns);
                                     }
                                     if (vi->duration_ns > 0 && stbl.count > 0u) {
                                         double fps_d = ((double)stbl.count * 1e9) / (double)vi->duration_ns + 0.5;
@@ -1404,7 +1403,7 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                     } else {
                                         vi->fps_den = 1u;
                                     }
-                                    if (tb.edit.valid) vi->duration_ns = stbl.shown_end_ns;
+                                    if (tb.edit.valid) vi->duration_ns = lnv_vid_time_(stbl.shown_end_ns);
                                     if (vi->duration_ns < 0) vi->duration_ns = 0;
                                     vi->is_seekable = true;
                                     snprintf(vi->container_name, sizeof(vi->container_name), "%s", "mp4");

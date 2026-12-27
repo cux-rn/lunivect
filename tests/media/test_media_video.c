@@ -1810,6 +1810,98 @@ static void test_media_video_mp4_times_out_of_range(void)
     }
 }
 
+/* [KI-1252] MP4 mdhd.duration == 0 uses display-order shown_end_ns (B-frame reorder),
+ * and huge mdhd.duration_ticks is clamped to LNV_MEDIA_TIME_LIMIT_NS. */
+static void test_media_video_mp4_duration_bframes_and_limit(void)
+{
+    /* Case 1: 4 frames with ctts (DTS 0,40,80,120 ms; PTS 0,120,40,80 ms; each 40 ms), mdhd.duration == 0, no elst. */
+    {
+        uint8_t mp4[512];
+        uint8_t *p = mp4;
+        uint8_t *moov, *trak, *mdia, *minf, *stbl;
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaVideoTrackInfo vti;
+        static const int32_t cto[4] = { 0, 80, -40, -40 };
+        uint32_t i;
+        memset(mp4, 0, sizeof(mp4));
+        wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+        moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+        wr_u32be_(p, 32u); memcpy(p + 4, "mvhd", 4); wr_u32be_(p + 20, 1000u); p += 32u;
+        trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+        mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+        wr_u32be_(p, 32u); memcpy(p + 4, "mdhd", 4); wr_u32be_(p + 20, 1000u); wr_u32be_(p + 24, 0u); p += 32u;
+        wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+        minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+        stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+        wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+        wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4); p[8 + 25] = 16u; p[8 + 27] = 16u; p += 86u;
+        wr_u32be_(p, 24u); memcpy(p + 4, "stts", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 4u); wr_u32be_(p + 20, 40u); p += 24u;
+        wr_u32be_(p, 16u + 32u); memcpy(p + 4, "ctts", 4); p[8] = 1u; wr_u32be_(p + 12, 4u); p += 16u;
+        for (i = 0u; i < 4u; ++i) {
+            wr_u32be_(p, 1u); wr_u32be_(p + 4, (uint32_t)cto[i]); p += 8u;
+        }
+        wr_u32be_(p, 20u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 4u); wr_u32be_(p + 16, 4u); p += 20u;
+        wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+        wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 4u); wr_u32be_(p + 24, 1u); p += 28u;
+        wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); p += 20u;
+        wr_u32be_(stbl, (uint32_t)(p - stbl));
+        wr_u32be_(minf, (uint32_t)(p - minf));
+        wr_u32be_(mdia, (uint32_t)(p - mdia));
+        wr_u32be_(trak, (uint32_t)(p - trak));
+        wr_u32be_(moov, (uint32_t)(p - moov));
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_source_video_track_info(src, 0u, &vti));
+        LNV_CHECK_EQ_U64(vti.frame_count, 4u);
+        LNV_CHECK_EQ_INT(vti.duration_ns, 160000000LL);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Case 2: mdhd v1 duration_ticks = UINT64_MAX (timescale = 1), no elst -> clamped to LNV_MEDIA_TIME_LIMIT_NS. */
+    {
+        uint8_t mp4[512];
+        uint8_t *p = mp4;
+        uint8_t *moov, *trak, *mdia, *minf, *stbl;
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaVideoTrackInfo vti;
+        memset(mp4, 0, sizeof(mp4));
+        wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+        moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+        wr_u32be_(p, 32u); memcpy(p + 4, "mvhd", 4); wr_u32be_(p + 20, 1u); p += 32u;
+        trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+        mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+        /* mdhd v1 (44 bytes): version=1 at +8, timescale at +28, duration (u64) at +32 */
+        wr_u32be_(p, 44u); memcpy(p + 4, "mdhd", 4); p[8] = 1u;
+        wr_u32be_(p + 28, 1u); memset(p + 32, 0xFF, 8u); p += 44u;
+        wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+        minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+        stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+        wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+        wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4); p[8 + 25] = 16u; p[8 + 27] = 16u; p += 86u;
+        wr_u32be_(p, 24u); memcpy(p + 4, "stts", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 1u); p += 24u;
+        wr_u32be_(p, 20u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 4u); wr_u32be_(p + 16, 1u); p += 20u;
+        wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+        wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 1u); wr_u32be_(p + 24, 1u); p += 28u;
+        wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); p += 20u;
+        wr_u32be_(stbl, (uint32_t)(p - stbl));
+        wr_u32be_(minf, (uint32_t)(p - minf));
+        wr_u32be_(mdia, (uint32_t)(p - mdia));
+        wr_u32be_(trak, (uint32_t)(p - trak));
+        wr_u32be_(moov, (uint32_t)(p - moov));
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_source_video_track_info(src, 0u, &vti));
+        LNV_CHECK_EQ_INT(vti.duration_ns, LNV_MEDIA_TIME_LIMIT_NS);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+}
+
 /* Regression (KI-070): multi-track MP4 with fixed sample size and overlapping chunk offsets
  * must NOT amplify ~23 KiB of input into ~1.5 GiB of sample-table allocations. Also tests
  * cross-track cumulative sample-byte budget when each track individually fits inside file_size. */
@@ -3572,6 +3664,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
     {"media.video.mp4_zero_size_sample", test_media_video_mp4_zero_size_sample},
     {"media.video.mp4_times_out_of_range", test_media_video_mp4_times_out_of_range},
+    {"media.video.mp4_duration_bframes_and_limit", test_media_video_mp4_duration_bframes_and_limit},
     {"media.video.mp4_multitrack_sample_amplification", test_media_video_mp4_multitrack_sample_amplification},
     {"media.video.ivf_probe_fail_no_leak", test_media_video_ivf_probe_fail_no_leak},
     {"media.video.mp4_minf_before_hdlr", test_media_video_mp4_minf_before_hdlr},
