@@ -2073,6 +2073,39 @@ static void test_mb_read_only_model_change(void)
     }
 }
 
+/* Alt+Shift+<letter> must not be hijacked as a MenuBar mnemonic when not on the bar (KI-1289). */
+static void test_mb_alt_shift_not_mnemonic(void)
+{
+    MbEnv_ e;
+    LnvCommandDesc cd = lnv_command_desc_default();
+    LnvCommand fmt = {0u};
+    MbCount_ hit;
+    memset(&hit, 0, sizeof(hit));
+    mb_init_(&e, 0.0f);
+    mb_std_model_(&e);
+    cd.name = "edit.format";
+    cd.label = "Format";
+    cd.shortcut.key = (LnvKey)'f';
+    cd.shortcut.mods = LNV_MOD_ALT | LNV_MOD_SHIFT;
+    cd.execute = mb_run_;
+    cd.user = &hit;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &fmt));
+    mb_set_focus_(&e, e.tf);
+    mb_key_(&e, (LnvKey)'f', LNV_MOD_ALT | LNV_MOD_SHIFT);
+    LNV_CHECK_EQ_U64(hit.n, 1u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+    /* Plain Alt+F still opens &File, and on the bar Shift+F still opens &File. */
+    mb_alt_letter_(&e, 'f');
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+    mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+    mb_key_(&e, MB_F10, 0u);
+    mb_key_(&e, (LnvKey)'f', LNV_MOD_SHIFT);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    mb_fini_(&e);
+}
+
 LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.mouse", test_mb_mouse},
     {"ui.workbench.menubar.offset", test_mb_offset},
@@ -2103,5 +2136,6 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.oom_open", test_mb_oom_open},
     {"ui.workbench.menubar.oom_create", test_mb_oom_create},
     {"ui.workbench.menubar.read_only_model_change", test_mb_read_only_model_change},
+    {"ui.workbench.menubar.alt_shift_not_mnemonic", test_mb_alt_shift_not_mnemonic},
 };
 LNV_TEST_SUITE_COUNT(ui_menu_bar);

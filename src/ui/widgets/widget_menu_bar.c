@@ -924,9 +924,10 @@ static void lnv_wmb_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (ev->type != LNV_UI_EVENT_KEY_DOWN) return;
     on_bar = st->active && st->open_menu.id == 0u && ui->focused_node.id == bar.id;
 
-    /* Alt+letter: the left Alt alone, never AltGr, never while composing. On the bar the letter is enough. */
+    /* Alt+letter: the left Alt alone (no Shift), never AltGr, never while composing. On the bar the letter is enough. */
     if (key >= 32u && key < 127u && !st->right_alt_down && !ui->ime_composing &&
-        (mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) == 0u && ((mods & LNV_MOD_ALT) != 0u || on_bar)) {
+        (mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) == 0u &&
+        (((mods & (LNV_MOD_ALT | LNV_MOD_SHIFT)) == LNV_MOD_ALT) || on_bar)) {
         unsigned char ch = lnv_wmb_lower_((unsigned char)key);
         uint32_t i;
         for (i = 0u; i < st->top_count; ++i) {
