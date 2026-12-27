@@ -407,10 +407,7 @@ static uint64_t mp_frames_in_(const LnvMediaPlayer *p, int64_t ns)
 
 static int64_t mp_frame_to_ns_(uint64_t frame, uint32_t rate)
 {
-    uint64_t ns = 0u;
-    if (frame == 0u) return 0;
-    if (!lnv_media_mul_div_u64_(frame, 1000000000ULL, rate, &ns)) return INT64_MAX;
-    return ns > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)ns;
+    return lnv_media_frames_to_ns_(frame, rate);
 }
 
 static int64_t mp_line_frame_to_ns_(const MpLine_ *l, uint64_t frame)

@@ -153,14 +153,12 @@ LNV_INLINE bool lnv_media_wait_for_flush_(int64_t *since_ns, uint32_t writable, 
 
 LNV_INLINE int64_t lnv_media_frames_to_ns_(uint64_t frames, uint32_t sample_rate)
 {
+    uint64_t ns = 0u;
     if (frames == 0u || sample_rate == 0u) return 0;
-    {
-        uint64_t secs = frames / (uint64_t)sample_rate;
-        uint64_t rem  = frames % (uint64_t)sample_rate;
-        uint64_t ns_sec = secs * 1000000000ULL;
-        uint64_t ns_rem = (rem * 1000000000ULL) / (uint64_t)sample_rate;
-        return (int64_t)(ns_sec + ns_rem);
+    if (!lnv_media_mul_div_u64_(frames, 1000000000ULL, (uint64_t)sample_rate, &ns) || ns > (uint64_t)INT64_MAX) {
+        return INT64_MAX;
     }
+    return (int64_t)ns;
 }
 
 LNV_INLINE uint32_t lnv_media_bytes_per_sample_(LnvAudioFormat fmt)
