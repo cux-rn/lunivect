@@ -216,6 +216,13 @@ static LnvRender2DTarget r2d_target(R2dFx *f, LnvColor8 clear_col, float scale)
     return t;
 }
 
+/* The first error of the canvas, or what the end returns. */
+static LnvResult r2d_end(LnvRender2D *r2d, LnvCanvas *c)
+{
+    LnvResult err = lnv_canvas_error(c), res = lnv_render2d_end(r2d, c, NULL);
+    return err != LNV_OK ? err : res;
+}
+
 static bool px_near(const unsigned char *px, uint32_t x, uint32_t y, int r, int g, int b, int a, int tol)
 {
     const unsigned char *p = px + (y * R2D_SZ + x) * 4u;
@@ -321,7 +328,7 @@ static void run_validate(LnvGpuBackend backend)
     lnv_canvas_fill_rect(c, lnv_rect(nan_v, 0, 50, 50), &red);
     LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
     lnv_canvas_fill_rect(c, lnv_rect(0, 0, 128, 128), &green); /* ignored */
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
     /* Unpopped stack at end -> PRECONDITION */
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
@@ -334,7 +341,7 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_push_snapping(c, true);
     }
     LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
 
     /* Bad gradient stops -> INVALID_ARGUMENT */
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
@@ -349,7 +356,7 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_fill_rect(c, lnv_rect(0, 0, 64, 64), &gp);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
     }
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
     /* Layer validation: size too small -> INVALID_ARGUMENT, larger -> OK, bad opacity/blend -> INVALID_ARGUMENT,
      * depth > LNV_CANVAS_MAX_LAYER_DEPTH -> LIMIT_EXCEEDED (RFC-0007 §6). */
@@ -361,7 +368,7 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_push_layer(c, &bad_ly);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
     }
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     {
@@ -372,7 +379,7 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_push_layer(c, &bad_ly);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
     }
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     {
@@ -387,7 +394,7 @@ static void run_validate(LnvGpuBackend backend)
         }
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
     }
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
 
     LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
 
@@ -420,7 +427,7 @@ static void run_validate(LnvGpuBackend backend)
             lnv_canvas_fill_rect(c, lnv_rect(0, 0, 10, 10), &gp);
         }
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(r_small, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(r2d_end(r_small, c), LNV_ERR_LIMIT_EXCEEDED);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
         lnv_render2d_destroy(r_small);
     }
@@ -1251,7 +1258,7 @@ static void run_images(LnvGpuBackend backend)
     lnv_canvas_draw_image(c, img_blue, NULL, lnv_rect(0, 0, 16, 16),
                           lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
     LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_STALE_HANDLE);
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_STALE_HANDLE);
     LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
 
     lnv_render2d_image_destroy(f.r2d, img_red);
@@ -2263,19 +2270,19 @@ static void run_paths_and_clip_path(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_fill_path(c, NULL, LNV_FILL_NONZERO, &red);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_fill_path(c, &over_p, LNV_FILL_NONZERO, &red);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_fill_path(c, &bad_p, LNV_FILL_NONZERO, &red);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_fill_path(c, &ok_p, 99u, &red);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         {
@@ -2284,7 +2291,7 @@ static void run_paths_and_clip_path(LnvGpuBackend backend)
                 lnv_canvas_push_clip_path(c, &ok_p, LNV_FILL_NONZERO);
             }
         }
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
     }
 
@@ -2612,11 +2619,11 @@ static void run_custom_shaders(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_draw_custom(c, lnv_rect(0, 0, 32, 32), sh, NULL, zero_tex, zero_tex);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_draw_custom(c, lnv_rect(0, 0, 32, 32), stale, &u, zero_tex, zero_tex);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_STALE_HANDLE);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_STALE_HANDLE);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
     }
 
@@ -2708,7 +2715,7 @@ static void run_custom_shaders(LnvGpuBackend backend)
     LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     lnv_canvas_draw_custom(c, lnv_rect(0, 0, 16, 16), sh, &u, zero_tex, zero_tex);
-    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_STALE_HANDLE);
     LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
 
     lnv_gpu_texture_destroy(f.dev, tex0);
@@ -3050,18 +3057,18 @@ static void run_path_followups(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_fill_path(c, &bad_coord, LNV_FILL_NONZERO, &red);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_stroke_path(c, &bad_coord, &st, &red);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_push_clip_path(c, &bad_coord, LNV_FILL_NONZERO);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
         lnv_canvas_pop(c);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
     }
 
@@ -3181,22 +3188,22 @@ static void run_glyphs(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_draw_text_layout(c, NULL, lnv_vec2(4.0f, 4.0f));
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_draw_text_layout(c, other_ly, lnv_vec2(4.0f, 4.0f));
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_draw_glyph_run(c, other_eng, &other_run, lnv_vec2(4.0f, 4.0f));
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
 
         LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
         lnv_canvas_draw_glyph_run(c, eng1, &other_run, lnv_vec2(NAN, 0.0f));
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
 
         LNV_REQUIRE(r2d_readback(&f, px));
@@ -4053,7 +4060,7 @@ static void run_color_glyphs(LnvGpuBackend backend)
                 LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
                 LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
                 lnv_canvas_draw_glyph_run(c, eng2, &cross_run, lnv_vec2(0.0f, 0.0f));
-                LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_INVALID_ARGUMENT);
+                LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
                 LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
             }
 
@@ -4754,7 +4761,7 @@ static void run_yuv(LnvGpuBackend backend)
         lnv_canvas_draw_yuv(cv, &yf, lnv_rect(0.0f, 0.0f, 16.0f, 16.0f),
                             lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
         LNV_CHECK_EQ_INT(lnv_canvas_error(cv), LNV_ERR_STALE_HANDLE);
-        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, cv, NULL), LNV_ERR_STALE_HANDLE);
+        LNV_CHECK_EQ_INT(r2d_end(f.r2d, cv), LNV_ERR_STALE_HANDLE);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
     }
 

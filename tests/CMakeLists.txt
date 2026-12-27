@@ -472,6 +472,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_edges.c
         render2d/test_render2d_fills.c
         render2d/test_render2d_mesh.c
+        render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
         render2d/test_render2d_strokes.c
         unit/lnv_test_runner.c)
