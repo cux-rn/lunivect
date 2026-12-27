@@ -1911,6 +1911,86 @@ static void test_settings_export_keeps_changes(void)
     lnv_context_destroy(ctx);
 }
 
+/* [KI-1202] Whole-layer replacement applies only to the bound path (or the first save when
+ * unbound); exporting to another file always merges, keeping its other keys and higher schema_version. */
+static void test_settings_export_merges_after_replace(void)
+{
+    static const char k_a[] =
+        "{\"version\":1,\"schema_version\":1,\"values\":{\"old_a\":1,\"keep\":2}}\n";
+    static const char k_b_hi[] =
+        "{\"version\":1,\"schema_version\":5,\"values\":{\"mine\":5,\"drop_me\":9,\"fresh\":0}}\n";
+    static const char k_b_lo[] =
+        "{\"version\":1,\"schema_version\":2,\"values\":{\"mine\":5,\"drop_me\":9}}\n";
+    static const char k_imp[] =
+        "{\"version\":1,\"schema_version\":4,\"values\":{\"from_json\":7}}\n";
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    FilesFolder f;
+    const char *p_a, *p_b;
+
+    LNV_REQUIRE(files_folder_begin(&f, "expmrg"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    p_a = files_in(&f, "a.json");
+    p_b = files_in(&f, "b.json");
+
+    /* 1. Bound to a.json -> clear_layer -> export to b.json merges; later save to a.json still replaces. */
+    LNV_CHECK(files_write(p_a, k_a, sizeof(k_a) - 1u));
+    LNV_CHECK(files_write(p_b, k_b_hi, sizeof(k_b_hi) - 1u));
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_load_file(s, U, p_a, NULL));
+    LNV_CHECK_OK(lnv_settings_clear_layer(s, U));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "fresh", 1));
+    LNV_CHECK_OK(lnv_settings_unset(s, U, "drop_me"));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
+    LNV_CHECK(st_has_(p_b, "\"mine\":5"));
+    LNV_CHECK(st_has_(p_b, "\"fresh\":1"));
+    LNV_CHECK(!st_has_(p_b, "drop_me"));
+    LNV_CHECK(st_has_(p_b, "\"schema_version\":5"));
+    /* Pending replace on a.json survived export, and a.json did not inherit b.json's schema_version. */
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"fresh\":1") && !st_has_(p_a, "old_a") && !st_has_(p_a, "keep"));
+    LNV_CHECK(st_has_(p_a, "\"schema_version\":1"));
+    lnv_settings_destroy(s);
+
+    /* 2. Bound to a.json -> load_json (schema_version 4) -> export to b.json (schema_version 2) merges and keeps max(4, 2). */
+    LNV_CHECK(files_write(p_a, k_a, sizeof(k_a) - 1u));
+    LNV_CHECK(files_write(p_b, k_b_lo, sizeof(k_b_lo) - 1u));
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_load_file(s, U, p_a, NULL));
+    LNV_CHECK_OK(lnv_settings_load_json(s, U, k_imp, sizeof(k_imp) - 1u, NULL));
+    LNV_CHECK_OK(lnv_settings_unset(s, U, "drop_me"));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
+    LNV_CHECK(st_has_(p_b, "\"mine\":5"));
+    LNV_CHECK(st_has_(p_b, "\"from_json\":7"));
+    LNV_CHECK(!st_has_(p_b, "drop_me"));
+    LNV_CHECK(st_has_(p_b, "\"schema_version\":4"));
+    /* Saving to bound a.json replaces it with the imported layer. */
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_a));
+    LNV_CHECK(st_has_(p_a, "\"from_json\":7") && !st_has_(p_a, "old_a") && !st_has_(p_a, "keep"));
+    LNV_CHECK(st_has_(p_a, "\"schema_version\":4"));
+    lnv_settings_destroy(s);
+
+    /* 3. Unbound layer -> clear_layer / load_json -> first save counts as bound path and replaces target. */
+    LNV_CHECK(files_write(p_b, k_b_hi, sizeof(k_b_hi) - 1u));
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_clear_layer(s, U));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "only", 3));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
+    LNV_CHECK(st_has_(p_b, "\"only\":3") && !st_has_(p_b, "mine") && st_has_(p_b, "\"schema_version\":1"));
+    lnv_settings_destroy(s);
+
+    LNV_CHECK(files_write(p_b, k_b_hi, sizeof(k_b_hi) - 1u));
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+    LNV_CHECK_OK(lnv_settings_load_json(s, U, k_imp, sizeof(k_imp) - 1u, NULL));
+    LNV_CHECK_OK(lnv_settings_save_file(s, U, p_b));
+    LNV_CHECK(st_has_(p_b, "\"from_json\":7") && !st_has_(p_b, "mine") && st_has_(p_b, "\"schema_version\":4"));
+    lnv_settings_destroy(s);
+
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+
 /* A file that could not be read: a failed reload keeps the layer, another project's file empties it. */
 static void test_settings_unread_file(void)
 {
@@ -2656,6 +2736,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.r77_b2_regressions", test_settings_r77_b2_regressions},
     {"settings.r77_b2_randomized_model", test_settings_r77_b2_randomized_model},
     {"settings.export_keeps_changes", test_settings_export_keeps_changes},
+    {"settings.export_merges_after_replace", test_settings_export_merges_after_replace},
     {"settings.unread_file", test_settings_unread_file},
     {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},

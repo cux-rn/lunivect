@@ -2091,7 +2091,9 @@ read_again:
             }
             need_corrupt_backup = true;
         } else if (pr == LNV_OK) {
-            if (s->layers[layer].save_mode != ST_SAVE_REPLACE_) {
+            /* Whole-layer replacement applies only to the bound path (or first save when unbound);
+             * exports to another file always merge so existing keys there are preserved. */
+            if (s->layers[layer].save_mode != ST_SAVE_REPLACE_ || keeps_state) {
                 merged_active = true;
             } else {
                 st_layer_destroy_(alloc, &merged);
