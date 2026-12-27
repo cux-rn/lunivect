@@ -343,8 +343,12 @@ LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);
 LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);
 
 /**
- * Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions so bindings
- * keep their fallback/default values) and re-evaluate all bindings, `when`, and `Repeat` blocks.
+ * Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions and restores
+ * bindings, including `TWO_WAY` bindings, to their `fallback` values when present) and re-evaluate
+ * all bindings, `when`, and `Repeat` blocks across the entire tree.
+ * If rebinding fails on one node, that binding falls back to its `fallback` value while traversal
+ * continues for the rest of the tree, any pending sync queue is still drained, and the first error
+ * is returned.
  * Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
  * deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
  * during layout and draw and in a function that formats an item.

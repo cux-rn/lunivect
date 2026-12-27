@@ -6602,6 +6602,167 @@ static void test_ki1311_apply_patch_failure_hygiene_and_retry(void)
     LNV_CHECK(saw_bind_fail > 0u);
 }
 
+typedef struct Ki1312PartialModel_ {
+    LnvModel     base;
+    LnvModelVtbl vtbl;
+    LnvStore    *store;
+    LnvModel    *inner;
+    const char  *fail_sub_path;
+    bool         trigger_show_on_a_get;
+} Ki1312PartialModel_;
+
+static LnvResult ki1312_pm_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    Ki1312PartialModel_ *pm = (Ki1312PartialModel_ *)m;
+    if (pm->trigger_show_on_a_get && strcmp(path, "a") == 0) {
+        LnvValue tv = mk_bool_(true);
+        pm->trigger_show_on_a_get = false;
+        (void)lnv_store_set(pm->store, "show", &tv);
+    }
+    return pm->inner->vtbl->get(pm->inner, path, out);
+}
+
+static LnvResult ki1312_pm_sub_(LnvModel *m, const char *path, LnvModelChangedFn cb, void *user, uint64_t *tok)
+{
+    Ki1312PartialModel_ *pm = (Ki1312PartialModel_ *)m;
+    if (pm->fail_sub_path != NULL && strcmp(path, pm->fail_sub_path) == 0) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    return pm->inner->vtbl->subscribe(pm->inner, path, cb, user, tok);
+}
+
+static void ki1312_pm_unsub_(LnvModel *m, uint64_t tok)
+{
+    Ki1312PartialModel_ *pm = (Ki1312PartialModel_ *)m;
+    pm->inner->vtbl->unsubscribe(pm->inner, tok);
+}
+
+static LnvResult ki1312_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count, LnvStrBuf *out)
+{
+    const char *const *prefix = (const char *const *)user;
+    return ki1311_tr_((void *)(*prefix), key, args, arg_count, out);
+}
+
+/* KI-1312: set_model traverses whole tree on single-node failure, applies fallback on failed slot,
+ * drains sync queue even on error, and restores TWO_WAY fallback (with fallback_hash) on NULL. */
+static void test_ki1312_set_model_full_traversal_and_null_twoway_fallback(void)
+{
+    static const char k_twoway[] =
+        "--! lnvl 1\n"
+        "{ Column; { TextField; id = \"tf\"; text = bind { \"name\", mode = \"twoway\", fallback = tr(\"anon\") }; }; }\n";
+    static const char k_multi[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Text; id = \"t1\"; text = bind { \"a\", fallback = \"fa\" }; };\n"
+        "  { Text; id = \"t2\"; text = bind { \"b\", fallback = \"fb\" }; };\n"
+        "  { Text; id = \"t3\"; text = bind { \"c\", fallback = \"fc\" }; };\n"
+        "  { Panel; id = \"p_when\"; when = bind \"show\"; };\n"
+        "}\n";
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *s1 = NULL, *s2 = NULL;
+    LnvLayoutDoc *d_tw = NULL, *d_multi = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    const char *lang = "en:";
+    LnvNode tf, t1, t2, t3;
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &s1) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &s2) == LNV_OK);
+
+    /* Part 1: set_model(NULL) restores TWO_WAY fallback and updates fallback_hash for retranslate. */
+    v = mk_str_("Alice"); LNV_REQUIRE(lnv_store_set(s1, "name", &v) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_twoway, strlen(k_twoway), NULL, &d_tw, NULL) == LNV_OK);
+    hooks.resolve_tr = ki1312_tr_;
+    hooks.user = (void *)&lang;
+    idesc.model = lnv_store_model(s1);
+    idesc.hooks = &hooks;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, d_tw, &idesc, &inst) == LNV_OK);
+    tf = lnv_ui_find(ui, lnv_layout_instance_root(inst), "tf");
+    LNV_REQUIRE(tf.id != 0u);
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 5u && memcmp(v.u.str.ptr, "Alice", 5u) == 0);
+
+    LNV_CHECK_OK(lnv_layout_instance_set_model(inst, NULL));
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 7u && memcmp(v.u.str.ptr, "en:anon", 7u) == 0);
+
+    /* Change translation prefix and retranslate: fallback_hash must have been recorded so it updates. */
+    lang = "de:";
+    LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+    LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 7u && memcmp(v.u.str.ptr, "de:anon", 7u) == 0);
+    lnv_layout_instance_destroy(inst);
+    inst = NULL;
+
+    /* Part 2: 3 bound nodes + when; node 2 subscribe fails -> node 1 & 3 bind to s2, node 2 gets fallback,
+     * sync queue drains, and set_model returns the first error. */
+    v = mk_str_("a1"); LNV_REQUIRE(lnv_store_set(s1, "a", &v) == LNV_OK);
+    v = mk_str_("b1"); LNV_REQUIRE(lnv_store_set(s1, "b", &v) == LNV_OK);
+    v = mk_str_("c1"); LNV_REQUIRE(lnv_store_set(s1, "c", &v) == LNV_OK);
+    v = mk_bool_(false); LNV_REQUIRE(lnv_store_set(s1, "show", &v) == LNV_OK);
+
+    v = mk_str_("a2"); LNV_REQUIRE(lnv_store_set(s2, "a", &v) == LNV_OK);
+    v = mk_str_("b2"); LNV_REQUIRE(lnv_store_set(s2, "b", &v) == LNV_OK);
+    v = mk_str_("c2"); LNV_REQUIRE(lnv_store_set(s2, "c", &v) == LNV_OK);
+    v = mk_bool_(false); LNV_REQUIRE(lnv_store_set(s2, "show", &v) == LNV_OK);
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_multi, strlen(k_multi), NULL, &d_multi, NULL) == LNV_OK);
+    idesc = lnv_layout_instantiate_desc_default();
+    idesc.model = lnv_store_model(s1);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, d_multi, &idesc, &inst) == LNV_OK);
+    t1 = lnv_ui_find(ui, lnv_layout_instance_root(inst), "t1");
+    t2 = lnv_ui_find(ui, lnv_layout_instance_root(inst), "t2");
+    t3 = lnv_ui_find(ui, lnv_layout_instance_root(inst), "t3");
+    LNV_REQUIRE(t1.id != 0u && t2.id != 0u && t3.id != 0u);
+
+    {
+        Ki1312PartialModel_ pm;
+        memset(&pm, 0, sizeof(pm));
+        pm.vtbl.size = (uint32_t)sizeof(pm.vtbl);
+        pm.vtbl.get = ki1312_pm_get_;
+        pm.vtbl.subscribe = ki1312_pm_sub_;
+        pm.vtbl.unsubscribe = ki1312_pm_unsub_;
+        pm.base.vtbl = &pm.vtbl;
+        pm.store = s2;
+        pm.inner = lnv_store_model(s2);
+        pm.fail_sub_path = "b";
+        pm.trigger_show_on_a_get = true;
+
+        LNV_CHECK_EQ_INT(lnv_layout_instance_set_model(inst, &pm.base), LNV_ERR_OUT_OF_MEMORY);
+        step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+        LNV_CHECK_OK(lnv_node_get(ui, t1, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 2u && memcmp(v.u.str.ptr, "a2", 2u) == 0);
+        LNV_CHECK_OK(lnv_node_get(ui, t2, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 2u && memcmp(v.u.str.ptr, "fb", 2u) == 0);
+        LNV_CHECK_OK(lnv_node_get(ui, t3, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 2u && memcmp(v.u.str.ptr, "c2", 2u) == 0);
+        LNV_CHECK(lnv_ui_find(ui, lnv_layout_instance_root(inst), "p_when").id != 0u);
+
+        /* Verify t3 is actively subscribed to s2 despite t2's failure. */
+        v = mk_str_("c3"); LNV_REQUIRE(lnv_store_set(s2, "c", &v) == LNV_OK);
+        step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_get(ui, t3, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 2u && memcmp(v.u.str.ptr, "c3", 2u) == 0);
+    }
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(d_multi);
+    lnv_layout_doc_release(d_tw);
+    lnv_store_destroy(s2);
+    lnv_store_destroy(s1);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -6664,5 +6825,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1315_comp_eval_params_error_and_destroy", test_ki1315_comp_eval_params_error_and_destroy },
     { "layout.runtime.ki1316_instantiate_read_only_precondition", test_ki1316_instantiate_read_only_precondition },
     { "layout.runtime.ki1311_apply_patch_failure_hygiene_and_retry", test_ki1311_apply_patch_failure_hygiene_and_retry },
+    { "layout.runtime.ki1312_set_model_full_traversal_and_null_twoway_fallback", test_ki1312_set_model_full_traversal_and_null_twoway_fallback },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

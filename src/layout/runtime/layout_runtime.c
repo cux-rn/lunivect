@@ -709,7 +709,9 @@ static LnvResult eval_slot_prop_or_tr_(LnvLayoutInstance *inst, LnvLayoutBindSlo
     const uint32_t *param_raw_val_idxs = NULL;
     memset(&env, 0, sizeof(env));
     env.doc = slot->doc->sema;
-    env.model = inst->model;
+    /* Only query inst->model when this slot is subscribed to the current model generation;
+     * a slot whose subscribe failed falls through to its fallback cleanly via LNV_SOURCE_BINDING. */
+    env.model = (slot->bound_model_gen == inst->model_gen) ? inst->model : NULL;
     env.repeat_prefix = (slot->owner != NULL) ? slot->owner->repeat_prefix : NULL;
     env.repeat_index = (slot->owner != NULL) ? slot->owner->repeat_index : -1;
     inst_find_params_ex_(slot->owner, &env.param_vals, &param_raw_doc, &param_raw_val_idxs, &env.param_count);
@@ -1761,6 +1763,56 @@ static LnvResult prepare_prop_slot_(LnvLayoutInstance *inst, const LnvLayoutDoc 
     return LNV_OK;
 }
 
+static LnvResult apply_twoway_fallback_(LnvLayoutInstance *inst, const LnvLayoutInstNode_ *in,
+                                        LnvLayoutBindSlot_ *slot, const LnvPropertyInfo *pinfo_opt,
+                                        const InstScope_ *scope_opt, const LnvlSemaPropAssign *pa_opt)
+{
+    const LnvlSemaDoc *sd = slot->doc->sema;
+    const LnvlSemaBcod *bc = &sd->bcods[slot->bcod_or_val_idx];
+    LnvPropertyInfo pinfo_local;
+    const LnvPropertyInfo *pinfo = pinfo_opt;
+    const LnvValue *param_vals = NULL;
+    const LnvlSemaDoc *param_raw_doc = NULL;
+    const uint32_t *param_raw_val_idxs = NULL;
+    uint32_t param_count = 0u;
+    LnvValue fval;
+    LnvResult fr;
+
+    if (!bc->has_fallback || bc->fallback_val_idx >= sd->val_count) return LNV_OK;
+    if (pinfo == NULL) {
+        if (lnv_ui_property_info(inst->ui, slot->prop_id, &pinfo_local) != LNV_OK) return LNV_OK;
+        pinfo = &pinfo_local;
+    }
+    if (scope_opt != NULL) {
+        param_vals = scope_opt->param_vals;
+        param_raw_doc = scope_opt->param_raw_doc;
+        param_raw_val_idxs = scope_opt->param_raw_val_idxs;
+        param_count = scope_opt->param_count;
+    } else {
+        inst_find_params_ex_(in, &param_vals, &param_raw_doc, &param_raw_val_idxs, &param_count);
+    }
+    inst->eval_depth++;
+    fr = lnv_layout_sema_val_to_ui_ex_(sd, &sd->vals[bc->fallback_val_idx], pinfo->type, pinfo,
+                                       inst->ui, slot->ui_node, lnv_ui_effective_theme_(inst->ui, slot->ui_node),
+                                       &inst->hooks, param_vals, param_raw_doc, param_raw_val_idxs, param_count,
+                                       inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
+                                       inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                                       &inst->tr_scratch, &fval);
+    inst->eval_depth--;
+    if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+    if (fr == LNV_OK && fval.type != LNV_VALUE_NONE) {
+        slot->fallback_hash = rt_text_hash_(&fval);
+        fr = lnv_node_set(inst->ui, slot->ui_node, slot->prop_id, &fval);
+        if (fr == LNV_ERR_INVALID_ARGUMENT && fval.type == LNV_VALUE_STRING) {
+            slot->fallback_hash = rt_text_hash_as_is_(inst->ui, slot->ui_node, slot->prop_id);
+            if (pa_opt != NULL) {
+                layout_emit_not_settable_(inst, slot->doc, pa_opt, slot->ui_node, slot->prop_id);
+            }
+        }
+    }
+    return fr == LNV_ERR_OUT_OF_MEMORY ? fr : LNV_OK;
+}
+
 static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in,
                                           const LnvLayoutDoc *doc, const LnvlSemaNode *sn,
                                           const InstScope_ *scope, bool is_patch,
@@ -2208,7 +2260,6 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                 prep[i].slot = NULL;
                 slot->owner = in;
                 if (slot->kind == LNV_LAYOUT_BIND_KIND_TWOWAY) {
-                    const LnvlSemaBcod *bc = &doc->sema->bcods[prep[i].val_or_bcod];
                     if (inst->model != NULL) {
                         bd.model = inst->model;
                         bd.path = slot->twoway_path;
@@ -2216,26 +2267,9 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                         bd.convert = twoway_convert_cb_;
                         bd.user = slot;
                         r = lnv_node_bind(inst->ui, in->ui_node, pid, &bd, &slot->ui_bind_sub);
-                    } else if (bc->has_fallback && bc->fallback_val_idx < doc->sema->val_count) {
-                        LnvValue fval;
-                        LnvResult fr = lnv_layout_sema_val_to_ui_ex_(
-                            doc->sema, &doc->sema->vals[bc->fallback_val_idx], prep[i].pinfo.type, &prep[i].pinfo,
-                            inst->ui, in->ui_node, lnv_ui_effective_theme_(inst->ui, in->ui_node), &inst->hooks,
-                            scope->param_vals, scope->param_raw_doc, scope->param_raw_val_idxs, scope->param_count,
-                            inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS, inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                            &inst->tr_scratch, &fval);
-                        if (fr == LNV_OK) {
-                            slot->fallback_hash = rt_text_hash_(&fval);
-                            fr = lnv_node_set(inst->ui, in->ui_node, pid, &fval);
-                            if (fr == LNV_ERR_INVALID_ARGUMENT && fval.type == LNV_VALUE_STRING) {
-                                slot->fallback_hash = rt_text_hash_as_is_(inst->ui, in->ui_node, pid);
-                                layout_emit_not_settable_(inst, doc, &doc->sema->prop_assigns[sn->prop_start + i],
-                                                          in->ui_node, pid);
-                            }
-                        }
-                        r = fr == LNV_ERR_OUT_OF_MEMORY ? fr : LNV_OK;
                     } else {
-                        r = LNV_OK;
+                        r = apply_twoway_fallback_(inst, in, slot, &prep[i].pinfo, scope,
+                                                   &doc->sema->prop_assigns[sn->prop_start + i]);
                     }
                 } else {
                     bd.model = &inst->proxy_model;
@@ -3686,6 +3720,7 @@ static LnvResult inst_rebind_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNo
 {
     LnvLayoutBindSlot_ *s;
     LnvLayoutInstNode_ *c;
+    LnvResult first_err = LNV_OK;
     LnvResult r;
     if (in == NULL) return LNV_OK;
 
@@ -3705,13 +3740,21 @@ static LnvResult inst_rebind_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNo
                 bd.convert = twoway_convert_cb_;
                 bd.user = s;
                 r = lnv_node_bind(inst->ui, s->ui_node, s->prop_id, &bd, &s->ui_bind_sub);
-                if (r != LNV_OK) return r;
+                if (r != LNV_OK) {
+                    if (first_err == LNV_OK) first_err = r;
+                    (void)apply_twoway_fallback_(inst, in, s, NULL, NULL, NULL);
+                }
+            } else {
+                LnvResult fr = apply_twoway_fallback_(inst, in, s, NULL, NULL, NULL);
+                if (fr != LNV_OK && first_err == LNV_OK) first_err = fr;
             }
             s->bound_model_gen = inst->model_gen;
         } else {
             r = bind_slot_sub_model_(inst, s);
-            if (r != LNV_OK) return r;
+            if (r != LNV_OK && first_err == LNV_OK) first_err = r;
             if ((s->kind == LNV_LAYOUT_BIND_KIND_PROP || s->kind == LNV_LAYOUT_BIND_KIND_TR) && s->ui_cb != NULL) {
+                /* Even when subscribe failed, bound_model_gen != model_gen makes eval_slot_prop_or_tr_
+                 * evaluate with env.model == NULL so the binding applies its fallback cleanly. */
                 s->ui_cb(s->ui_cb_user, s->proxy_path);
             }
         }
@@ -3720,18 +3763,19 @@ static LnvResult inst_rebind_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNo
 
     if (in->kind == LNV_LAYOUT_INST_KIND_WHEN) {
         r = when_sync_(inst, in);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK && first_err == LNV_OK) first_err = r;
     } else if (in->kind == LNV_LAYOUT_INST_KIND_REPEAT) {
         r = repeat_sync_(inst, in);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK && first_err == LNV_OK) first_err = r;
     }
     if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
 
     for (c = in->first_child; c != NULL; c = c->next_sibling) {
         r = inst_rebind_model_rec_(inst, c);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK && first_err == LNV_OK) first_err = r;
+        if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
     }
-    return LNV_OK;
+    return first_err;
 }
 
 static void inst_unsub_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in)
@@ -4175,7 +4219,7 @@ LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model
     inst->model_gen++;
     if (inst->model_gen == 0u) inst->model_gen = 1u;
     r = inst_rebind_model_rec_(inst, inst->root);
-    if (r == LNV_OK && !inst->destroying && !inst->destroy_pending) {
+    if (!inst->destroying && !inst->destroy_pending) {
         sync_queue_drain_(inst);
     }
     inst->struct_sync_active = false;
