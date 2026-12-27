@@ -735,7 +735,7 @@ static bool lnv_uidrag_tree_place_(const LnvUi *ui, const LnvUiNode_ *n, const L
 /* The place of the tab in `p` at `at`: the gap that is nearest to it, and not to the pointer. The others count where they are without the
  * drag, or they would move to and fro. */
 static bool lnv_uidrag_tab_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiRows_ *rows,
-                                  const LnvUiDragPayload_ *p, LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark)
+                                  const LnvUiDragPayload_ *p, LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark, bool *out_own_mark)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     const uint32_t row = p->items.ranges[0].first;
@@ -761,9 +761,14 @@ static bool lnv_uidrag_tab_place_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
         before += rows->horizontal ? t.w : t.h;
     }
     out->key = lnv_uidrag_page_(ui, n, out->index);
-    if (itself) *out_mark = rows->horizontal ? lnv_rect(start, r.y, r.w, r.h) : lnv_rect(r.x, start, r.w, r.h);
-    else if (rows->horizontal) *out_mark = lnv_rect(mirrored ? first.x + first.w - gap : first.x + gap, r.y, 0.0f, r.h);
-    else *out_mark = lnv_rect(r.x, first.y + gap, r.w, 0.0f);
+    if (itself) {
+        *out_mark = rows->horizontal ? lnv_rect(start, r.y, r.w, r.h) : lnv_rect(r.x, start, r.w, r.h);
+        *out_own_mark = true;
+    } else if (rows->horizontal) {
+        *out_mark = lnv_rect(mirrored ? first.x + first.w - gap : first.x + gap, r.y, 0.0f, r.h);
+    } else {
+        *out_mark = lnv_rect(r.x, first.y + gap, r.w, 0.0f);
+    }
     return true;
 }
 
@@ -810,7 +815,7 @@ LnvVec2 lnv_uidrag_hook_shift_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t ro
 }
 
 static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks,
-                                       const LnvUiDragPayload_ *p, LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark)
+                                       const LnvUiDragPayload_ *p, LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark, bool *out_own_mark)
 {
     uint32_t places = lnv_uidrag_places_(ui, n), row;
     LnvUiRows_ rows;
@@ -823,7 +828,9 @@ static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, con
     a = rows.area;
     at = lnv_vec2(fmaxf(a.x, fminf(at.x, a.x + a.w)), fmaxf(a.y, fminf(at.y, a.y + a.h)));
     if (rows.tree != NULL) return lnv_uidrag_tree_place_(ui, n, hooks, &rows, p, places, at, out, out_mark);
-    if (hooks->bar != NULL) return !lnv_uidrag_is_reorder_(ui, p, n) || lnv_uidrag_tab_place_(ui, n, hooks, &rows, p, at, out, out_mark);
+    if (hooks->bar != NULL) {
+        return !lnv_uidrag_is_reorder_(ui, p, n) || lnv_uidrag_tab_place_(ui, n, hooks, &rows, p, at, out, out_mark, out_own_mark);
+    }
     row = hooks->at(ui, n, at);
     sideways = rows.grid != rows.horizontal;
     mirrored = rows.grid && !rows.horizontal && n->layout_cache.direction == 2u;
@@ -862,7 +869,7 @@ static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, con
 }
 
 bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiDragPayload_ *p,
-                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark)
+                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark, bool *out_own_mark)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     const LnvDropPlace nowhere = *out;
@@ -870,11 +877,14 @@ bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRow
     uint32_t tries;
     for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
         uint32_t changes = d->changes;
-        bool fits = lnv_uidrag_rows_place_now_(ui, n, hooks, p, at, out, out_mark);
+        bool fits;
+        *out_own_mark = false;
+        fits = lnv_uidrag_rows_place_now_(ui, n, hooks, p, at, out, out_mark, out_own_mark);
         if (d->changes == changes) return fits;
         *out = nowhere;
         *out_mark = all;
     }
+    *out_own_mark = false;
     return false;
 }
 

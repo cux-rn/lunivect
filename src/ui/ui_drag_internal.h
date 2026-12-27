@@ -95,6 +95,7 @@ typedef struct LnvUiDropAsk_ {
     uint32_t type;
     bool text;                   /* the text control inserts it itself, unless the application does something with it */
     size_t text_at;              /* text: where; `mark` is the caret there */
+    bool own_mark;               /* the control draws the drag mark itself (e.g. TabView lifted tab); ui_drag_draw skips line */
     bool stops;                  /* refused for the parents as well */
     bool dwelt;
     int64_t since_ns;            /* the pointer has been at this place */
@@ -309,7 +310,7 @@ bool lnv_uidrag_has_row_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvU
 uint32_t lnv_uidrag_row_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvNode hit, LnvVec2 at);
 /* The place for a drop at `at`. false: not between these rows, or on them. */
 bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiDragPayload_ *p,
-                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark);
+                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark, bool *out_own_mark);
 /* Whether all rows, which are some of `n`, would be where they are. */
 bool lnv_uidrag_stays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvDropPlace *place);
 void lnv_uidrag_set_ranges_(LnvUiDragPayload_ *p, LnvUiDragRanges_ *ranges);

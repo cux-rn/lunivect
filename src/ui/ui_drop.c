@@ -212,16 +212,17 @@ void lnv_uidrag_leave_(LnvUi *ui, LnvUiDrag_ *d)
 
 /* false: it would go into itself. */
 static bool lnv_uidrag_place_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiNode_ *n, LnvVec2 at, LnvDropPlace *out,
-                              LnvRect *out_mark)
+                              LnvRect *out_mark, bool *out_own_mark)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     const LnvUiRowsHooks_ *rows = lnv_uidrag_rows_(ui, n);
     memset(out, 0, sizeof(*out));
     *out_mark = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+    *out_own_mark = false;
     if (rows != NULL) {
         bool fits;
         lnv_ui_begin_read_only_(ui->self_mut);
-        fits = lnv_uidrag_rows_place_(ui, n, rows, d->content, at, out, out_mark);
+        fits = lnv_uidrag_rows_place_(ui, n, rows, d->content, at, out, out_mark, out_own_mark);
         lnv_ui_end_read_only_(ui->self_mut);
         return fits;
     }
@@ -454,7 +455,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         now_at.at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
         if ((i < itself && chain[i].id != d->content->source.id) ||
             !lnv_uidrag_wants_(ui, d, n, e, &now_at) ||
-            !lnv_uidrag_place_(ui, d, n, now_at.at, &now_at.place, &now_at.mark)) {
+            !lnv_uidrag_place_(ui, d, n, now_at.at, &now_at.place, &now_at.mark, &now_at.own_mark)) {
             if (e == NULL) continue;
             if (!ask) return true;
             lnv_uidrag_leave_one_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
