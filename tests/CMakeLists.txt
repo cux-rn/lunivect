@@ -470,7 +470,8 @@ function(lnv_add_render2d_tests target name suite labels)
     # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
     if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
         add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
-                 --skip=${_prefix}.style)
+                 --skip=${_prefix}.style_stroke --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh --skip=${_prefix}.style_blend
+                 --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together)
         list(APPEND _entries ${name}.${suite})
     endif()
     if(LNV_RENDER2D_FILTERS)

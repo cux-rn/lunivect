@@ -763,6 +763,15 @@ static void sk_draw_in_clip(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
+static void sk_draw_deep(LnvCanvas *c, void *user)
+{
+    const LnvCanvasLayer l = lnv_canvas_layer_default();
+    uint32_t i;
+    for (i = 0u; i < LNV_CANVAS_MAX_LAYER_DEPTH; ++i) lnv_canvas_push_layer(c, &l);
+    sk_draw_in_clip(c, user);
+    for (i = 0u; i < LNV_CANVAS_MAX_LAYER_DEPTH; ++i) lnv_canvas_pop(c);
+}
+
 /* Flat ones, too, with lines that are wider than their ends are round. INSIDE never comes out of the shape. */
 static void run_stroke_ellipses(LnvGpuBackend backend)
 {
@@ -791,6 +800,7 @@ static void run_stroke_ellipses(LnvGpuBackend backend)
                 k.stroke.dashes = whole;                                 /* one dash that is longer than the line: a circle is not passed on */
                 k.stroke.dash_count = 2u;
                 k.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_rotate((float)angle));
+                k.snapping = m == 0;                                     /* as it is without lnv_canvas_push_snapping; nothing to an ellipse */
                 for (y = 0; y < SF_H; ++y) {
                     for (x = 0; x < SF_W; ++x) {
                         int n = 0;
@@ -824,9 +834,39 @@ static void run_stroke_ellipses(LnvGpuBackend backend)
                 k.stroke.dash_count = 0u;
                 LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
                 sf_read(&f);
-                (void)sf_expect_near(&f, seen, what, sharp ? 160 : 30);
+                /* A line that covers all of it is drawn once when it is whole; before, its edge is smoothed twice in a few pixels. */
+                (void)sf_expect_near(&f, seen, what, sharp ? 160 : align == LNV_STROKE_INSIDE && w >= (a < b ? a : b) ? 80 : 30);
+                if (align == LNV_STROKE_INSIDE && w >= (a < b ? a : b)) {   /* it covers all of the ellipse: only once */
+                    int dark = 0;
+                    k.color = lnv_color8(0, 0, 0, 128);
+                    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+                    sf_read(&f);
+                    for (y = 0; y < SF_H; ++y) for (x = 0; x < SF_W; ++x) dark += sf_at(&f, x, y)[0] < 125;
+                    if (dark != 0) lnv_test_failf(__FILE__, __LINE__, "%s: %d pixels are drawn twice", what, dark);
+                    k.color = lnv_color8(0, 0, 0, 255);
+                    k.stroke.stroke.cap = LNV_STROKE_CAP_BUTT;
+                    k.stroke.trim_end = 0.25f;                          /* only a part of it */
+                    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+                    sf_read(&f);
+                    d = sk_diff(&f, cov);
+                    LNV_CHECK(d.area > 0.15f * d.ref_area && d.area < 0.85f * d.ref_area);
+                }
             }
         }
+    }
+    for (i = 0; i < 2; ++i) {   /* a clip in a clip takes a layer. Without one the line may come out at the ends, but it is no box */
+        SkCase k = sk_case(lnv_canvas_shape_ellipse(lnv_rect(10.0f, 40.0f, 140.0f, 40.0f)), i == 0 ? 12.0f : 25.0f);
+        int out = 0;
+        k.stroke.stroke.align = LNV_STROKE_INSIDE;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw_deep, &k));
+        sf_read(&f);
+        for (y = 0; y < SF_H; ++y) {
+            for (x = 0; x < SF_W; ++x) {
+                const double u = (x + 0.5 - 80.0) / 71.0, v = (y + 0.5 - 60.0) / 21.0;
+                out += u * u + v * v > 1.0 && sf_at(&f, x, y)[0] < 200;
+            }
+        }
+        if (out > 150) lnv_test_failf(__FILE__, __LINE__, "no layer left: %d pixels outside of the ellipse", out);
     }
     sf_destroy(&f);
     free(cov);
@@ -1684,7 +1724,7 @@ static void sk_expect_no_buffer(SfFx *f)
     k = sk_case(lnv_canvas_shape_polyline(pts, 400u, false), 3.0f);
     for (i = 0; i < 12; ++i) {
         SkCase other = k;
-        LnvResult r;
+        LnvResult r, at_once;
         bool kept;
         k.transform = lnv_mat3_translate(0.0f, 0.75f * (float)i);   /* another line, which has not been seen yet */
         LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
@@ -1697,6 +1737,7 @@ static void sk_expect_no_buffer(SfFx *f)
         lnv_tracking_allocator_fail_after(&f->tracker, i);
         r = sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k);
         lnv_tracking_allocator_fail_after(&f->tracker, -1);
+        at_once = r;
         for (n = 0; n < 3; ++n) {
             if (n > 0) r = sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k);
             if (r != LNV_OK && n == 0) continue;
@@ -1706,6 +1747,7 @@ static void sk_expect_no_buffer(SfFx *f)
         }
         lnv_render2d_stats(f->r2d, &st);
         kept = st.upload_bytes < 34000u;
+        if (!kept) LNV_CHECK_OK(at_once);   /* also in the frame in which there is no memory for the buffer */
         without += !kept;
         if (kept && r == LNV_OK && i > 8) break;
     }
