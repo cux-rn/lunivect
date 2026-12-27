@@ -947,6 +947,31 @@ static void test_font_list_empty_local_name(void)
     free(data);
 }
 
+/* KI-1305: BCP-47 singleton extensions (-u-, -x-, -t-) must terminate script/region scanning. */
+static void test_font_list_lang_extension_subtags(void)
+{
+    int s_us = 0, s_ca = 0;
+
+    /* fl_region_ via lnv_text_lang_score_ */
+    LNV_CHECK(lnv_text_lang_score_("zh-CN", "zh-x-tw") > 0);
+    LNV_CHECK(lnv_text_lang_score_("zh-TW", "zh-x-tw") == 0);
+    LNV_CHECK(lnv_text_lang_score_("zh-CN", "zh-u-ca-hant") > 0);
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("en-US", "en-u-ca-gregory"),
+                     lnv_text_lang_score_("en-CA", "en-u-ca-gregory"));
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("en", "en-u-ca-gregory"), 3);
+    /* Real region before extension still applies. */
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("zh-TW", "zh-TW-u-ca-gregory"), 3);
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("zh-CN", "zh-TW-u-ca-gregory"), 0);
+
+    /* Same rule in Android fonts.xml BCP-47 parser (and_parse_bcp47_). */
+    LNV_CHECK(lnv_and_fonts_lang_matches_("zh-Hans", "zh-x-tw", &s_us));
+    LNV_CHECK(s_us > 0);
+    s_us = s_ca = 0;
+    LNV_CHECK(lnv_and_fonts_lang_matches_("en-US", "en-u-ca-gregory", &s_us));
+    LNV_CHECK(lnv_and_fonts_lang_matches_("en-CA", "en-u-ca-gregory", &s_ca));
+    LNV_CHECK_EQ_INT(s_us, s_ca);
+}
+
 LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.app_fonts", test_font_list_app_fonts},
     {"text.font_list.names_outside", test_font_list_names_outside},
@@ -962,5 +987,6 @@ LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.release_elsewhere", test_font_list_release_elsewhere},
     {"text.font_list.threads", test_font_list_threads},
     {"text.font_list.empty_local_name", test_font_list_empty_local_name},
+    {"text.font_list.lang_extension_subtags", test_font_list_lang_extension_subtags},
 };
 LNV_TEST_SUITE_COUNT(text_font_list);
