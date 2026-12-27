@@ -1842,6 +1842,87 @@ static void test_ui_scroll_derived_class(void)
     sc_close_(&g);
 }
 
+/* KI-1272: Scrollbar step must clamp negative dt across clock_generation jumps to 0 (no negative
+ * thumb width / endless redraws) and saturate deadline additions near INT64_MAX without signed UB. */
+static void test_ui_scroll_bar_clock_jump_and_max_time(void)
+{
+    ScRig_ g;
+    LnvUiFrameInfo fi;
+    int i;
+
+    /* 1. Clock generation jump backwards while overlay bar is mid-fade-in / widening. */
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    fi = lnv_ui_frame_info_default();
+    fi.width = 200.0f;
+    fi.height = 200.0f;
+    fi.content_scale = 1.0f;
+    fi.clock_generation = 0u;
+    fi.time_ns = INT64_C(100) * LNV_NS_PER_SEC;
+    g.t = fi.time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+
+    /* Hover over scrollbar track so fade-in and widening are in progress (!settled). */
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 100.0f, 0u);
+    fi.time_ns += SC_FRAME_60;
+    g.t = fi.time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+
+    /* Jump backwards in time with a new clock_generation. */
+    fi.clock_generation = 1u;
+    fi.time_ns = LNV_NS_PER_SEC;
+    g.t = fi.time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+    /* Stepping 60 frames (~1s) must settle cleanly while hovered (negative dt would diverge for ~99s). */
+    for (i = 0; i < 60; ++i) {
+        fi.time_ns += SC_FRAME_60;
+        g.t = fi.time_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(g.ui));
+    }
+    LNV_CHECK(sb_over_view_(&g, 196.0f, 100.0f));
+    LNV_CHECK(!lnv_ui_needs_frame(g.ui, NULL));
+    sc_close_(&g);
+
+    /* 2. Timestamps near INT64_MAX must saturate deadline additions without signed overflow UB. */
+    LNV_REQUIRE(sc_open_(&g, 1000.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    fi = lnv_ui_frame_info_default();
+    fi.width = 200.0f;
+    fi.height = 200.0f;
+    fi.content_scale = 1.0f;
+    fi.clock_generation = 1u;
+    fi.time_ns = INT64_MAX - 1000;
+    g.t = fi.time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+    sb_pointer_(&g, LNV_EVENT_POINTER_MOVE, 196.0f, 150.0f, 0u);
+    fi.time_ns = INT64_MAX - 700;
+    g.t = fi.time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+    sb_pointer_(&g, LNV_EVENT_POINTER_DOWN, 196.0f, 150.0f, 0u);
+    fi.time_ns = INT64_MAX - 500;
+    g.t = fi.time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+    LNV_CHECK_EQ_U64(g.ui->bar_drag.node.id, g.view.id);
+    LNV_CHECK(g.ui->bar_drag.page_at_ns == INT64_MAX);
+    /* Advancing to INT64_MAX hits the repeat branch (now >= page_at_ns) without signed overflow. */
+    fi.time_ns = INT64_MAX;
+    g.t = fi.time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+    LNV_CHECK(g.ui->bar_drag.page_at_ns == INT64_MAX);
+    sb_pointer_(&g, LNV_EVENT_POINTER_UP, 196.0f, 150.0f, 0u);
+    LNV_CHECK_OK(lnv_ui_begin_frame(g.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(g.ui));
+    sc_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.wheel_glides", test_wheel_glides},
     {"ui.scroll.same_path_at_60_and_144_hz", test_same_path_at_60_and_144_hz},
@@ -1880,5 +1961,6 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.bar_into_view", test_ui_scroll_bar_into_view},
     {"ui.scroll.bar_always_and_disabled", test_ui_scroll_bar_always_and_disabled},
     {"ui.scroll.derived_class", test_ui_scroll_derived_class},
+    {"ui.scroll.bar_clock_jump_and_max_time", test_ui_scroll_bar_clock_jump_and_max_time},
 };
 LNV_TEST_SUITE_COUNT(ui_scroll);

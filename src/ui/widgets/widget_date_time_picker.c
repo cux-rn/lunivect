@@ -1574,6 +1574,9 @@ LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
     LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_date_time_picker");
+    if (r != LNV_OK) return r;
+    if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_DATE_TIME_PICKER) != NULL) return LNV_ERR_ALREADY_EXISTS;
     /* What the popup consists of. */
     if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_PANEL) == NULL) r = lnv_ui_register_widget_panel(ui);
     if (r == LNV_OK && lnv_uireg_class_by_id_(ui, LNV_WIDGET_COLUMN) == NULL) r = lnv_ui_register_widget_column(ui);

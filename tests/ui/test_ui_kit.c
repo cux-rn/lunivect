@@ -291,8 +291,20 @@ static void test_kit_nothing_there(void)
     memset(&st, 0xFF, sizeof(st));
     LNV_CHECK_EQ_INT(lnv_node_text_style(f.ui, gone, &st, &key), LNV_ERR_STALE_HANDLE);
     LNV_CHECK(st.size == 0.0f && st.font.family == NULL && st.features == NULL && key == 0u);
+    key = 9u;
     LNV_CHECK_EQ_INT(lnv_node_text_style(f.ui, lnv_ui_root(f.ui), NULL, &key), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_node_text_style(NULL, gone, &st, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(key, 0u);
+    {
+        LnvTextStyle zero_st;
+        LnvTextLayout *lay = (LnvTextLayout *)&f;
+        memset(&zero_st, 0, sizeof(zero_st));
+        memset(&st, 0xAA, sizeof(st));
+        key = 7u;
+        LNV_CHECK_EQ_INT(lnv_node_text_style(NULL, gone, &st, &key), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(memcmp(&st, &zero_st, sizeof(st)) == 0 && key == 0u);
+        LNV_CHECK_EQ_INT(lnv_widget_make_text(NULL, "a", 1u, 0.0f, 0.0f, &lay), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(lay == NULL);
+    }
     LNV_CHECK_OK(lnv_node_text_style(f.ui, lnv_ui_root(f.ui), &st, NULL));
 
     memset(&v, 0xFF, sizeof(v));
@@ -304,7 +316,9 @@ static void test_kit_nothing_there(void)
     LNV_CHECK_EQ_INT(lnv_node_theme_token(f.ui, lnv_ui_root(f.ui), "", &v), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_node_theme_token(f.ui, lnv_ui_root(f.ui), NULL, &v), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_node_theme_token(f.ui, lnv_ui_root(f.ui), "color.accent", NULL), LNV_ERR_INVALID_ARGUMENT);
+    memset(&v, 0xAA, sizeof(v));
     LNV_CHECK_EQ_INT(lnv_node_theme_token(NULL, gone, "color.accent", &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_NONE);
     lnv_strbuf_destroy(&sb);
     pk_close(&f);
 }
@@ -587,6 +601,46 @@ static void test_kit_text_style_out_of_memory(void)
         pk_close(&f);
     }
     LNV_CHECK(done && lost > 0);
+
+    /* Whitespace-only fontFeatures has no features to lose when text_ext falls back to LOST (KI-1278). */
+    {
+        PkUi f;
+        LnvTextStyle st;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvNode sib = {0u};
+        uint64_t key = 0u;
+        uint32_t k;
+        if (!pk_open(&f, false)) return;
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &f.node) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), f.node));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_LETTER_SPACING, 1.0f));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_FONT_FEATURES, "   "));
+        /* Keep f.node's initial entry refcounted and fill the initial text_exts capacity so growing hits OOM. */
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &sib) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), sib));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, sib, LNV_PROP_LETTER_SPACING, 1.0f));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, sib, LNV_PROP_FONT_FEATURES, "   "));
+        pk_step(&f);
+        for (k = 0u; f.ui->text_exts.count < f.ui->text_exts.cap && k < 16u; ++k) {
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &sib) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), sib));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, sib, LNV_PROP_LETTER_SPACING, 10.0f + (float)k));
+            pk_step(&f);
+        }
+        LNV_CHECK_EQ_U64(f.ui->text_exts.count, f.ui->text_exts.cap);
+        f.t += LNV_NS_PER_MS;
+        fi.time_ns = f.t;
+        LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+        lnv_tracking_allocator_fail_after(&f.tr, 0);
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_LETTER_SPACING, 2.0f));
+        (void)lnv_ui_update(f.ui);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        LNV_CHECK_EQ_U64(lnv_ui_get_node_(f.ui, f.node)->layout_cache.text_ext, LNV_UI_TEXT_EXT_LOST);
+        LNV_CHECK_EQ_INT(lnv_node_text_style(f.ui, f.node, &st, &key), LNV_OK);
+        LNV_CHECK(st.features == NULL && st.feature_count == 0u && st.letter_spacing == 2.0f && key != 0u);
+        pk_close(&f);
+    }
 }
 
 /* The theme of the node, of the nearest above it, of the UI. In a popup it is that of what the popup belongs to. */
