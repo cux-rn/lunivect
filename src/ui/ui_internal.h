@@ -633,7 +633,7 @@ typedef struct LnvUiTouchSample_ {
 
 typedef struct LnvUiTouchTrack_ {
     uint8_t mode;               /* LNV_UITOUCH_* */
-    uint8_t axis;               /* PANS: 0 x, 1 y */
+    uint8_t axis;               /* PANS: 0 x, 1 y, 2 both */
     uint8_t claimed;            /* a drag that nothing scrolls with: LNV_UITOUCH_BY_*, 0: nobody follows it */
     uint8_t count;              /* of `samples` */
     bool alone;                 /* no other finger has been down with it */
@@ -1042,8 +1042,7 @@ struct LnvUi {
     bool has_active_cursor;
     /* What was under the pointer when the cursor was decided last, and what that is good for: this place of the pointer. */
     bool cursor_stale;           /* something can have moved since: to be looked for again */
-    LnvVec2 cursor_pos;
-    LnvNode cursor_over, cursor_at; /* `hovered_node` then, and what was found */
+    LnvNode cursor_at;           /* what was found */
     LnvVec2 last_pointer_pos;
     bool has_last_pointer_pos;
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
@@ -1695,6 +1694,7 @@ void lnv_uiev_destroy_(LnvUi *ui);
 void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
+void lnv_uiev_pointer_at_(LnvUi *ui, LnvVec2 pt); /* it has moved there, or gone down */
 void lnv_uiev_refresh_cursor_(LnvUi *ui);
 bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id);
 void lnv_uiev_process_queue_(LnvUi *ui);

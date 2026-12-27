@@ -901,6 +901,12 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
     }
 }
 
+void lnv_uiev_pointer_at_(LnvUi *ui, LnvVec2 pt)
+{
+    ui->last_pointer_pos = pt;
+    ui->has_last_pointer_pos = ui->cursor_stale = true;
+}
+
 void lnv_uiev_refresh_cursor_(LnvUi *ui)
 {
     LnvNode at = ui->hovered_node;
@@ -916,13 +922,8 @@ void lnv_uiev_refresh_cursor_(LnvUi *ui)
     /* The content may have moved below a pointer that rests. To look for what is there takes 0.3 ms with ten thousand nodes, so not
      * in each frame of an animation somewhere else. */
     if (at.id != 0u && ui->has_last_pointer_pos) {
-        const LnvVec2 pos = ui->last_pointer_pos;
-        if (ui->cursor_stale || ui->cursor_over.id != at.id || ui->cursor_pos.x != pos.x || ui->cursor_pos.y != pos.y) {
-            ui->cursor_over = at;
-            ui->cursor_pos = pos;
-            ui->cursor_at = lnv_uiev_hit_test_viewport_(ui, lnv_ui_node_viewport_(ui, at), pos);
-            ui->cursor_stale = false;
-        }
+        if (ui->cursor_stale) ui->cursor_at = lnv_uiev_hit_test_viewport_(ui, lnv_ui_node_viewport_(ui, at), ui->last_pointer_pos);
+        ui->cursor_stale = false;
         at = ui->cursor_at;
     }
     if (at.id != 0u || ui->has_active_cursor) lnv_uiev_sync_cursor_(ui, at, false);
@@ -950,6 +951,7 @@ void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 v
     }
 
     ui->hovered_node = new_hit;
+    ui->cursor_stale = true;
 
     /* 1. Leave old non-overlapping suffix from deep to shallow (RFC-0011 §7.2). */
     for (i = old_len; i > common; --i) {
@@ -1692,8 +1694,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
         LnvNode target = {0u};
-        ui->last_pointer_pos = pt;
-        ui->has_last_pointer_pos = true;
+        lnv_uiev_pointer_at_(ui, pt);
         if (finger && tr != NULL) {
             aimed = *ev;
             aimed.u.pointer.x = pt.x += tr->touch.shift.x;
@@ -1759,8 +1760,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
             LnvNode hit, held = {0u};
             uint32_t waits = LNV_UITOUCH_TOLD_;
-            ui->last_pointer_pos = pt;
-            ui->has_last_pointer_pos = true;
+            lnv_uiev_pointer_at_(ui, pt);
             ui->popup_dismiss_anchor.id = 0u;
             lnv_uiev_hide_tooltip_(ui);
             if (lnv_uipop_on_pointer_down_(ui, viewport, pt)) {

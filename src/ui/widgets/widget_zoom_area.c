@@ -669,8 +669,7 @@ static bool lnv_uizoom_pointer_(LnvUi *ui, const LnvEvent *ev)
             m->mode = LNV_UIZOOM_NOTHING_; /* it was let go where nobody told us */
             return false;
         }
-        ui->last_pointer_pos = pt;
-        ui->has_last_pointer_pos = true;
+        lnv_uiev_pointer_at_(ui, pt);
         if (m->mode == LNV_UIZOOM_PANS_) {
             LnvUiPointerTrack_ *tr = lnv_uizoom_track_(ui);
             if (tr != NULL) tr->last_pos = pt;
@@ -691,7 +690,7 @@ static bool lnv_uizoom_pointer_(LnvUi *ui, const LnvEvent *ev)
     lnv_uizoom_let_go_(ui, LNV_UIZOOM_NOTHING_);
     if (ev->type == LNV_EVENT_POINTER_UP) {
         const LnvViewportId viewport = m->viewport;
-        ui->last_pointer_pos = pt;
+        lnv_uiev_pointer_at_(ui, pt);
         lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns, pt, ev);
     }
     return true;

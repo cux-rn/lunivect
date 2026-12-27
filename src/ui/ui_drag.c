@@ -495,8 +495,7 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
             return ev->type == LNV_EVENT_POINTER_CANCEL;
         }
         d->at = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        ui->last_pointer_pos = d->at;
-        ui->has_last_pointer_pos = true;
+        lnv_uiev_pointer_at_(ui, d->at);
         if (ev->type == LNV_EVENT_POINTER_UP) d->head.has_pointer = false; /* whoever cancels it now: no button is down */
         if (lnv_uidrag_moved_(ui, d) && ev->type == LNV_EVENT_POINTER_UP) {
             if (d->stage == LNV_UIDRAG_HELD_) { /* lifted and put back: that was a long press after all */
