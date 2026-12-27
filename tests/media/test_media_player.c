@@ -1344,6 +1344,238 @@ static void test_media_player_pres_ring_reuse_updates_last_used_frame(void)
 #endif
 }
 
+typedef struct MpFailMemReader_ {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    bool           fail;
+} MpFailMemReader_;
+
+static int64_t mp_fail_mem_read_(void *user, void *buf, size_t bytes)
+{
+    MpFailMemReader_ *r = (MpFailMemReader_ *)user;
+    size_t left;
+    if (r->fail) return -1;
+    if (r->pos >= r->size) return 0;
+    left = r->size - r->pos;
+    if (bytes > left) bytes = left;
+    memcpy(buf, r->data + r->pos, bytes);
+    r->pos += bytes;
+    return (int64_t)bytes;
+}
+
+static int64_t mp_fail_mem_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    MpFailMemReader_ *r = (MpFailMemReader_ *)user;
+    int64_t base = origin == LNV_MEDIA_SEEK_CUR ? (int64_t)r->pos
+                 : origin == LNV_MEDIA_SEEK_END ? (int64_t)r->size : 0;
+    int64_t to = base + offset;
+    if (to < 0 || (size_t)to > r->size) return -1;
+    r->pos = (size_t)to;
+    return to;
+}
+
+static int64_t mp_fail_mem_size_(void *user) { return (int64_t)((MpFailMemReader_ *)user)->size; }
+
+static uint8_t *mp_load_file_(const char *path, size_t *out_size)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf = NULL;
+    long sz;
+    if (f == NULL) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    buf = (uint8_t *)malloc((size_t)sz);
+    if (buf == NULL || fread(buf, 1u, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *out_size = (size_t)sz;
+    return buf;
+}
+
+/* [KI-1249] Verify on_device_restored rollback on seek/worker-start failure and deferred
+   select_video_track during DEVICE_LOST. */
+static void test_media_player_device_lost_rollback_and_track_select(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.device_lost_rollback_and_track_select: LNV_MEDIA_CODEC_AV1=OFF\n");
+    return;
+#else
+    char path[512];
+    size_t file_sz = 0u;
+    uint8_t *file_buf = NULL;
+
+    mp_fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
+    file_buf = mp_load_file_(path, &file_sz);
+    LNV_REQUIRE(file_buf != NULL && file_sz > 0u);
+
+    /* Subcase 1: seek failure inside on_device_restored rolls back video_dec and stays DEVICE_LOST. */
+    {
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaPlayerDesc pd;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaReader rd;
+        MpFailMemReader_ mr;
+        LnvMediaPosition pos;
+        LnvResult r;
+
+        memset(&mr, 0, sizeof(mr));
+        mr.data = file_buf;
+        mr.size = file_sz;
+        memset(&rd, 0, sizeof(rd));
+        rd.size = (uint32_t)sizeof(rd);
+        rd.read = mp_fail_mem_read_;
+        rd.seek = mp_fail_mem_seek_;
+        rd.total_size = mp_fail_mem_size_;
+        rd.user = &mr;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &rd, NULL, &src) == LNV_OK);
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_play(player), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_lost(player), LNV_OK);
+        LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) == NULL);
+
+        mr.fail = true;
+        r = lnv_media_player_on_device_restored(player);
+        LNV_CHECK(r != LNV_OK);
+        LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) == NULL);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_DEVICE_LOST);
+        LNV_CHECK(!mp_drain_find_event_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, NULL));
+
+        /* Retry after transient IO failure resolves must succeed cleanly. */
+        mr.fail = false;
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_restored(player), LNV_OK);
+        LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) != NULL);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_PLAYING);
+        LNV_CHECK(mp_drain_find_event_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, NULL));
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Subcase 2: worker-start OOM inside on_device_restored rolls back cleanly to DEVICE_LOST. */
+    {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaPlayerDesc pd;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPosition pos;
+        LnvAllocStats st;
+        int64_t deadline;
+        int n;
+        bool reached_ok = false;
+
+        lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, file_buf, file_sz, NULL, &src) == LNV_OK);
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.flags = LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+        deadline = lnv_time_now_ns() + 5000000000LL;
+        while (!mp_drain_find_event_(player, LNV_MEDIA_EVENT_FIRST_FRAME_READY, NULL) &&
+               lnv_time_now_ns() < deadline) {
+            lnv_thread_yield();
+        }
+        LNV_CHECK_EQ_INT(lnv_media_player_play(player), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_lost(player), LNV_OK);
+        (void)mp_drain_find_event_(player, LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED, NULL);
+
+        /* Sweep allocator failure point from 0 up until restore succeeds (covering decoder, seek, and thread create). */
+        for (n = 0; n < 64 && !reached_ok; ++n) {
+            LnvResult r;
+            lnv_tracking_allocator_fail_after(&tracker, n);
+            r = lnv_media_player_on_device_restored(player);
+            lnv_tracking_allocator_fail_after(&tracker, -1);
+            if (r == LNV_OK) {
+                reached_ok = true;
+                LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+                LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_PLAYING);
+                LNV_CHECK(mp_drain_find_event_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, NULL));
+            } else {
+                LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) == NULL);
+                LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+                LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_DEVICE_LOST);
+                LNV_CHECK(!mp_drain_find_event_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, NULL));
+            }
+        }
+        LNV_CHECK(reached_ok && n >= 2);
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+
+    /* Subcase 3: select_video_track during DEVICE_LOST only records the choice and defers opening until restore. */
+    {
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaPlayerDesc pd;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPosition pos;
+        LnvMediaPresentedFrame pf;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, file_buf, file_sz, NULL, &src) == LNV_OK);
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_lost(player), LNV_OK);
+
+        /* Re-selecting track 0 during DEVICE_LOST must NOT open a decoder yet. */
+        LNV_CHECK_EQ_INT(lnv_media_player_select_video_track(player, 0u), LNV_OK);
+        LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) == NULL);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_DEVICE_LOST);
+
+        /* Selecting video OFF during DEVICE_LOST takes effect upon restore. */
+        LNV_CHECK_EQ_INT(lnv_media_player_select_video_track(player, UINT32_MAX), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_DEVICE_LOST);
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_restored(player), LNV_OK);
+        LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) == NULL);
+
+        /* Re-enabling track 0 during a second DEVICE_LOST opens it on restore and delivers frames. */
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_lost(player), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_select_video_track(player, 0u), LNV_OK);
+        LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) == NULL);
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_restored(player), LNV_OK);
+        LNV_CHECK(lnv_media_player_video_decoder_for_test_(player) != NULL);
+        LNV_CHECK_EQ_INT(lnv_media_player_acquire_frame(player, 0, &pf), LNV_OK);
+        LNV_CHECK(pf.has_frame);
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+
+    free(file_buf);
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
@@ -1358,5 +1590,6 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.qa_pres_ring_in_flight_no_overwrite", test_media_player_qa_pres_ring_in_flight_no_overwrite},
     {"media.player.qa_video_timeout_retries_without_error_or_eof", test_media_player_qa_video_timeout_retries_without_error_or_eof},
     {"media.player.pres_ring_reuse_updates_last_used_frame", test_media_player_pres_ring_reuse_updates_last_used_frame},
+    {"media.player.device_lost_rollback_and_track_select", test_media_player_device_lost_rollback_and_track_select},
 };
 LNV_TEST_SUITE_COUNT(media_player);

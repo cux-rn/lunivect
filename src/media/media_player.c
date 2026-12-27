@@ -3417,8 +3417,24 @@ LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t t
     if (track_index != UINT32_MAX && (mp_has_next_(player, false) || mp_item_is_part_(player->cur))) return LNV_ERR_UNSUPPORTED;
 
     if (mp_track_change_refused_(player, track_index,
-                                 track_index == player->video_track_index && player->video_dec != NULL, &r)) {
+                                 track_index == player->video_track_index &&
+                                     (player->video_dec != NULL || player->state == LNV_MEDIA_PLAYER_DEVICE_LOST),
+                                 &r)) {
         return r;
+    }
+
+    if (player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) {
+        /* Keep DEVICE_LOST and defer opening the GPU video decoder until on_device_restored (KI-1249). */
+        lnv_mutex_lock(&player->mtx);
+        player->video_track_index = track_index;
+        player->video_off = (track_index == UINT32_MAX);
+        player->video_eof = (track_index == UINT32_MAX);
+        player->generation++;
+#if defined(LNV_HAS_AUDIO)
+        if (player->video_off && player->range_end_ns > 0 && player->cur->d.dec != NULL) player->audio_restart = true;
+#endif
+        lnv_mutex_unlock(&player->mtx);
+        return LNV_OK;
     }
 
     was_running = mp_begin_track_change_(player);
@@ -3960,6 +3976,25 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
     return LNV_OK;
 }
 
+static void mp_restore_rollback_owner_(LnvMediaPlayer *player)
+{
+    mp_pres_ring_destroy_all_(player);
+    if (player->video_dec != NULL) {
+        lnv_media_video_decoder_destroy(player->video_dec);
+        player->video_dec = NULL;
+    }
+    lnv_mutex_lock(&player->mtx);
+    mp_video_q_clear_locked_(player);
+    player->seek_pending = false;
+    player->video_eof = true;
+    player->video_end_ns = 0;
+    mp_video_forget_locked_(player);
+    mp_set_anchor_locked_(player, player->resume_pts_ns);
+    player->state = LNV_MEDIA_PLAYER_DEVICE_LOST;
+    lnv_mutex_unlock(&player->mtx);
+    mp_audio_service_owner_(player);
+}
+
 LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
 {
     LnvResult r;
@@ -3981,7 +4016,10 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
     }
 
     r = mp_open_video_decoder_owner_(player);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) {
+        mp_restore_rollback_owner_(player);
+        return r;
+    }
 
     /* Seek exact to resume_pts_ns and restore playback state (RFC-0019 §5.3.3). A change of the track or the rate in the
      * meantime has asked for a jump to the same place. */
@@ -3990,17 +4028,29 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
     lnv_mutex_unlock(&player->mtx);
     r = mp_worker_exec_seek_(player, player->resume_pts_ns, LNV_MEDIA_SEEK_EXACT, player->seek_announce,
                              player->seek_seq);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) {
+        mp_restore_rollback_owner_(player);
+        return r;
+    }
 
+    /* Start the worker while holding mtx so a thread-creation failure rolls back cleanly without
+     * leaving DEVICE_LOST or emitting DEVICE_RESTORED (KI-1249). */
     lnv_mutex_lock(&player->mtx);
-    player->seek_announce = false;
-    mp_set_state_locked_(player, player->resume_state, player->anchor_content_ns);
-    mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, player->anchor_content_ns, LNV_OK, false,
-                           LNV_MEDIA_HW_FALLBACK_NONE, "GPU device restored");
+    r = mp_worker_start_(player);
+    if (r == LNV_OK) {
+        player->seek_announce = false;
+        mp_set_state_locked_(player, player->resume_state, player->anchor_content_ns);
+        mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, player->anchor_content_ns, LNV_OK, false,
+                               LNV_MEDIA_HW_FALLBACK_NONE, "GPU device restored");
+    }
     lnv_mutex_unlock(&player->mtx);
+    if (r != LNV_OK) {
+        mp_restore_rollback_owner_(player);
+        return r;
+    }
 
     mp_audio_service_owner_(player);
-    return mp_worker_start_(player);
+    return LNV_OK;
 }
 
 LnvResult lnv_media_player_trim_memory(LnvMediaPlayer *player)
