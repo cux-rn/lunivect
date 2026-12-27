@@ -3423,6 +3423,30 @@ static void test_media_feeder_seek_applies_to_heard_track(void)
     oa_rig_close_(&r);
 }
 
+/* [KI-1253] Huge target_frame in lnv_media_frames_to_ns_ / feeder_seek must saturate to INT64_MAX, never wrap. */
+static void test_media_feeder_seek_large_frame_saturates(void)
+{
+    OaFeederRig_ r;
+    int64_t tns = 0;
+
+    LNV_CHECK_EQ_INT(lnv_media_frames_to_ns_(0u, 48000u), 0);
+    LNV_CHECK_EQ_INT(lnv_media_frames_to_ns_(48000u, 48000u), 1000000000LL);
+    LNV_CHECK_EQ_INT(lnv_media_frames_to_ns_(48000ULL * 18446744074ULL, 48000u), INT64_MAX);
+    LNV_CHECK_EQ_INT(lnv_media_frames_to_ns_(48000ULL * 10000000000ULL, 48000u), INT64_MAX);
+    LNV_CHECK_EQ_INT(lnv_media_frames_to_ns_(UINT64_MAX, 48000u), INT64_MAX);
+
+    oa_rig_open_(&r, LNV_MEDIA_FEEDER_MANUAL);
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 48000ULL * 18446744074ULL, LNV_MEDIA_SEEK_EXACT, &tns), LNV_OK);
+    LNV_CHECK_EQ_INT(tns, INT64_MAX);
+    tns = 0;
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, 48000ULL * 10000000000ULL, LNV_MEDIA_SEEK_EXACT, &tns), LNV_OK);
+    LNV_CHECK_EQ_INT(tns, INT64_MAX);
+    tns = 0;
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(r.feeder, UINT64_MAX, LNV_MEDIA_SEEK_EXACT, &tns), LNV_OK);
+    LNV_CHECK_EQ_INT(tns, INT64_MAX);
+    oa_rig_close_(&r);
+}
+
 #endif /* LNV_HAS_AUDIO */
 
 /* ---- M4A: 1 s of a sweep, 0.4 * sin(2 pi (200 t + 900 t^2)), mono, 44.1 kHz (fixtures/README.md) ---- */
@@ -5203,6 +5227,7 @@ LNV_TEST_SUITE(media) = {
     { "media.feeder.error_ends_stream", test_media_feeder_error_ends_stream },
     { "media.feeder.boundary_after_seek", test_media_feeder_boundary_after_seek },
     { "media.feeder.seek_applies_to_heard_track", test_media_feeder_seek_applies_to_heard_track },
+    { "media.feeder.seek_large_frame_saturates", test_media_feeder_seek_large_frame_saturates },
 #endif
 };
 LNV_TEST_SUITE_COUNT(media);

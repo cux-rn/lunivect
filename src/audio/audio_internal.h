@@ -290,6 +290,7 @@ typedef struct LnvAudioStreamRt_ {
     double              rt_tail_frames;      /* device frames of silence fed to the stream DSPs after EOS */
     uint64_t            rt_underrun_count;
     uint32_t            rt_generation;
+    uint64_t            rt_eos_pos; /* per-block RT snapshot of eos_write_pos (KI-1246) */
 
     /* Where the content is: `rt_dev_frames` frames at the device rate came out since the resampler was last empty,
      * at ring position `rt_dev_base`. Also written by the owner while a device change keeps the RT thread out. */
@@ -663,6 +664,8 @@ struct LnvAudioOutput {
     double               offline_sim_clock_drift_ppm;
     int64_t              offline_sim_jitter_ns;
     uint64_t             offline_rng_state;
+    void               (*offline_after_follow_at_hook)(LnvAudioOutput *output, uint64_t stream_id, void *user);
+    void                *offline_hook_user;
 
     void                *backend_output;
 };
