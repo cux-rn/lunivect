@@ -783,6 +783,8 @@ static void lnv_wcb_on_tf_focus_lost_(LnvUi *ui, LnvUiEvent *ev, void *user)
     LNV_UNUSED(ui);
     LNV_UNUSED(ev);
     if (ctx == NULL || lnv_wcb_resolve_(ctx->ui, ctx->combo_node, &st, &cn) != LNV_OK) return;
+    /* Destruction clears focus first; discard pending text instead of committing or emitting events. */
+    if ((cn->flags & LNV_UI_NODE_FLAG_TEARDOWN) != 0u) return;
     if (st->user_edited_text || st->filter_len > 0u) {
         lnv_wcb_commit_from_open_(ctx->ui, ctx->combo_node, st, true);
     } else if (st->is_open) {

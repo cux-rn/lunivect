@@ -414,7 +414,9 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         st = (n != NULL && n->widget_id == LNV_WIDGET_SPIN_BOX) ? (LnvUiSpinBoxState_ *)n->widget_state : NULL;
         if (st != NULL) {
             st->wheel_rest = 0.0f;
-            lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
+            if ((n->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u) {
+                lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
+            }
         }
         return false;
     }
