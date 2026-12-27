@@ -3307,6 +3307,7 @@ void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputC
         memcpy(&fwd, cfg, copy_sz);
         fwd.size = (uint32_t)sizeof(fwd);
     }
+    if (self->ui->ui_destroying && fwd.enabled) return;
 
     vp = lnv_ui_node_viewport_(self->ui, self->node);
     if (vp == LNV_VIEWPORT_MAIN) {
@@ -3372,6 +3373,7 @@ void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect 
     bool vp_focused = true;
     if (self == NULL || self->ui == NULL) return;
     if (lnv_context_check_thread(self->ui->ctx) != LNV_OK) return;
+    if (self->ui->ui_destroying && enabled) return;
     vp = lnv_ui_node_viewport_(self->ui, self->node);
     if (vp == LNV_VIEWPORT_MAIN) {
         vp_focused = self->ui->main_window_focused;
@@ -3509,6 +3511,10 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_node_focus");
     if (r != LNV_OK) return r;
+    if (ui->ui_destroying) {
+        if (node.id == 0u) ui->focused_node.id = 0u;
+        return LNV_OK;
+    }
     if (reason > LNV_FOCUS_ARROW) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_focus: invalid focus reason %u", (unsigned)reason);
     }

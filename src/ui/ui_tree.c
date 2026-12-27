@@ -2112,6 +2112,7 @@ void lnv_ui_viewport_set_ime_state_ex_(LnvUi *ui, LnvViewportId viewport, const 
     bool enabled;
     if (ui == NULL || cfg == NULL) return;
     enabled = cfg->enabled;
+    if (ui->ui_destroying && enabled) return;
     if (!enabled) ui->ime_session_gen++;
     if (viewport == LNV_VIEWPORT_MAIN) {
         ui->main_ime_active = enabled;
