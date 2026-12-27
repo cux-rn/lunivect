@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(LNV_PLATFORM_LINUX) && defined(LNV_PLATFORM_HAS_SDL3)
+#  include <SDL3/SDL.h>
+#endif
+
 typedef struct LnvHotkeyEntry_ {
     uint32_t id;
     LnvKey key;
@@ -284,6 +288,12 @@ static LnvResult lnv_hotkeys_open_system_(LnvPlatform *p, const char *fn, const 
 #  elif defined(LNV_PLATFORM_MACOS)
         return lnv_macos_hotkeys_open_(p, out_system, out_state);
 #  elif defined(LNV_PLATFORM_LINUX)
+        {
+            const char *const driver = SDL_GetCurrentVideoDriver();
+            if (driver == NULL || (strcmp(driver, "x11") != 0 && strcmp(driver, "wayland") != 0)) {
+                return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "%s: SDL has no desktop display (driver \"%s\")", fn, driver != NULL ? driver : "");
+            }
+        }
         if (lnv_hotkeys_wayland_session_()) {
             static const LnvHotkeySystem_ none = {NULL, NULL, NULL, NULL, lnv_hotkeys_none_close_};
             LNV_LOG_WARNF(p->ctx, "platform", "%s: global hotkeys are not supported in a Wayland session yet", fn);

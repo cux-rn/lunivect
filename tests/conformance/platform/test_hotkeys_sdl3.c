@@ -124,23 +124,41 @@ static void check_wakes(Hx *f, uint32_t id)
 /* There is no display with this driver, so nothing that could have a hotkey. */
 static void test_no_display(void)
 {
-    const LnvHotkey h = hk(1u, F(9), 0u, "a");
+    /* Scancode 116 has no OS key code, so even a regression cannot grab a real host key. */
+    const LnvHotkey h = hk(1u, LNV_KEY_FROM_SCANCODE(116u), CA, "a");
     Hx f;
     (void)SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     if (hx_open(&f)) {
-#if defined(LNV_PLATFORM_LINUX) || defined(__ANDROID__)
         LnvHotkeyState s = lnv_hotkey_state_default();
-        const char *const wayland = getenv("WAYLAND_DISPLAY"), *const session = getenv("XDG_SESSION_TYPE");
-        if ((wayland == NULL || wayland[0] == '\0') && (session == NULL || strcmp(session, "wayland") != 0)) {
-            LNV_CHECK_EQ_INT(lnv_platform_hotkeys_set(f.p, &h, 1u), LNV_ERR_UNSUPPORTED);
-            LNV_CHECK_EQ_INT(lnv_platform_hotkey_state(f.p, 1u, &s), LNV_ERR_NOT_FOUND);
-        }
-#else
-        LNV_UNUSED(h);                                     /* a message window needs no display on Windows */
-#endif
+        LNV_CHECK_EQ_INT(lnv_platform_hotkeys_set(f.p, &h, 1u), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_platform_hotkey_state(f.p, 1u, &s), LNV_ERR_NOT_FOUND);
         LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
         hx_close(&f);
     }
+#if defined(LNV_PLATFORM_LINUX) && !defined(__ANDROID__)
+    {
+        /* Wayland session env vars must not turn a headless dummy driver into the Wayland stub. */
+        char before_w[256], before_s[256];
+        const char *const old_w = getenv("WAYLAND_DISPLAY"), *const old_s = getenv("XDG_SESSION_TYPE");
+        const bool had_w = old_w != NULL && strlen(old_w) < sizeof(before_w);
+        const bool had_s = old_s != NULL && strlen(old_s) < sizeof(before_s);
+        if (had_w) memcpy(before_w, old_w, strlen(old_w) + 1u);
+        if (had_s) memcpy(before_s, old_s, strlen(old_s) + 1u);
+        (void)setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+        (void)setenv("XDG_SESSION_TYPE", "wayland", 1);
+        if (hx_open(&f)) {
+            LnvHotkeyState s = lnv_hotkey_state_default();
+            LNV_CHECK_EQ_INT(lnv_platform_hotkeys_set(f.p, &h, 1u), LNV_ERR_UNSUPPORTED);
+            LNV_CHECK_EQ_INT(lnv_platform_hotkey_state(f.p, 1u, &s), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
+            hx_close(&f);
+        }
+        if (had_w) (void)setenv("WAYLAND_DISPLAY", before_w, 1);
+        else (void)unsetenv("WAYLAND_DISPLAY");
+        if (had_s) (void)setenv("XDG_SESSION_TYPE", before_s, 1);
+        else (void)unsetenv("XDG_SESSION_TYPE");
+    }
+#endif
     (void)SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
 }
 
