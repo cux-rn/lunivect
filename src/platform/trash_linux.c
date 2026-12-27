@@ -32,6 +32,8 @@ typedef struct Trash_ {
     char item[LNV_OS_PATH_CHARS_];                          /* what goes there; no link in the folders in front of it */
     size_t folder_len;                                      /* of these; 0 for "/" */
     dev_t volume;
+    dev_t item_dev;
+    ino_t item_ino;
     char place[LNV_OS_PATH_CHARS_ + TRASH_NAME_MAX_ + 8u];  /* a trash, and behind it for a while the name of something in it */
     size_t place_len;
 } Trash_;
@@ -99,6 +101,8 @@ static LnvResult trash_find_item_(Trash_ *t, const char *path)
     t->item[t->folder_len] = '/';
     memcpy(t->item + t->folder_len + 1u, name, len + 1u);
     if (lstat(t->item, &st) != 0) return lnv_os_result_((uint32_t)errno);
+    t->item_dev = st.st_dev;
+    t->item_ino = st.st_ino;
     return trash_is_in_one_(t) ? LNV_ERR_UNSUPPORTED : LNV_OK;
 }
 
@@ -144,10 +148,10 @@ static int trash_write_(int fd, const char *text, size_t size)
     return error;
 }
 
-/* Into the trash at t->place, with this text. */
-static LnvResult trash_move_(Trash_ *t, LnvStr text)
+/* Into the trash at t->place, with this text. `allow_links`: true only for the user's own home trash. */
+static LnvResult trash_move_(Trash_ *t, LnvStr text, bool allow_links)
 {
-    static const char *const folders[] = {"info", "files"};     /* on another volume: the rename says it */
+    static const char *const folders[] = {"info", "files"};     /* on another volume: checked before writing info */
     char name[TRASH_NAME_MAX_ + 1u];
     size_t max = TRASH_NAME_MAX_ - (sizeof(TRASH_ENDING_) - 1u);
     struct stat st;
@@ -155,8 +159,10 @@ static LnvResult trash_move_(Trash_ *t, LnvStr text)
     for (i = 0u; i < 2u; ++i) {
         const char *const folder = trash_in_(t, folders[i], "", 0u, "");
         if (mkdir(folder, 0700) != 0 && errno != EEXIST) return trash_unusable_(errno);
-        if (stat(folder, &st) != 0) return trash_unusable_(errno);
+        if ((allow_links ? stat(folder, &st) : lstat(folder, &st)) != 0) return trash_unusable_(errno);
         if (!S_ISDIR(st.st_mode)) return LNV_ERR_UNSUPPORTED;
+        if (!allow_links && (st.st_uid != getuid() || (st.st_mode & 0022u) != 0u)) return LNV_ERR_UNSUPPORTED;
+        if (i == 1u && st.st_dev != t->volume) return LNV_ERR_UNSUPPORTED;
     }
     for (i = 1u; i <= TRASH_TRIES_; ++i) {
         int fd, error;
@@ -169,8 +175,17 @@ static LnvResult trash_move_(Trash_ *t, LnvStr text)
         }
         error = trash_write_(fd, text.ptr, text.len);
         if (error == 0) {
-            error = lnv_os_rename_new_(t->item, trash_in_(t, "files", name, strlen(name), ""));
+            const char *const dst = trash_in_(t, "files", name, strlen(name), "");
+            error = lnv_os_rename_new_(t->item, dst);
             if (error == 0) return LNV_OK;
+            /* Network filesystems can report an error after the rename already committed (KI-2106): keep .trashinfo. */
+            if (error != EEXIST) {
+                struct stat dst_st, src_st;
+                if (lstat(dst, &dst_st) == 0 && dst_st.st_dev == t->item_dev && dst_st.st_ino == t->item_ino &&
+                    lstat(t->item, &src_st) != 0 && errno == ENOENT) {
+                    return LNV_OK;
+                }
+            }
         }
         (void)unlink(trash_in_(t, "info", name, strlen(name), TRASH_ENDING_));
         if (error != EEXIST) return lnv_os_result_((uint32_t)error);    /* EEXIST: something is there that has no text */
@@ -179,7 +194,7 @@ static LnvResult trash_move_(Trash_ *t, LnvStr text)
 }
 
 /* `was`: where it is, as the text says it. LNV_ERR_UNSUPPORTED: another trash may be able to take it. */
-static LnvResult trash_put_(Trash_ *t, const char *was)
+static LnvResult trash_put_(Trash_ *t, const char *was, bool allow_links)
 {
     const time_t now = time(NULL);
     char date[40];
@@ -191,7 +206,7 @@ static LnvResult trash_put_(Trash_ *t, const char *was)
     r = lnv_strbuf_append_cstr(&text, "[Trash Info]\nPath=");
     if (r == LNV_OK) r = lnv_url_append_encoded(&text, lnv_str_from_cstr(was), LNV_URL_KEEP_SLASH);
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(&text, date);
-    if (r == LNV_OK) r = trash_move_(t, lnv_strbuf_view(&text));
+    if (r == LNV_OK) r = trash_move_(t, lnv_strbuf_view(&text), allow_links);
     lnv_strbuf_destroy(&text);
     return r;
 }
@@ -228,17 +243,19 @@ static LnvResult trash_in_home_(Trash_ *t, bool *far)
         if (*far) return LNV_ERR_UNSUPPORTED;
         r = lnv_fs_make_dir(t->place, LNV_FS_PARENTS | LNV_FS_PRIVATE);
     }
-    if (r == LNV_OK) return trash_put_(t, t->item);
+    if (r == LNV_OK) return trash_put_(t, t->item, true);
     return r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_NO_SPACE ? r : LNV_ERR_UNSUPPORTED;
 }
 
-/* The folder t->place, which is made if it is not there. Others can write to the folder that it is in: it must be ours, and no link. */
+/* The folder t->place, which is made if it is not there. Others can write to the folder that it is in: it must be ours, no link,
+ * and not group/other writable. */
 static LnvResult trash_in_own_(Trash_ *t, size_t top)
 {
     struct stat st;
     if (mkdir(t->place, 0700) != 0 && errno != EEXIST) return trash_unusable_(errno);
     if (lstat(t->place, &st) != 0) return trash_unusable_(errno);
-    return S_ISDIR(st.st_mode) && st.st_uid == getuid() ? trash_put_(t, t->item + top + 1u) : LNV_ERR_UNSUPPORTED;
+    return S_ISDIR(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 0022u) == 0u ? trash_put_(t, t->item + top + 1u, false)
+                                                                                      : LNV_ERR_UNSUPPORTED;
 }
 
 static LnvResult trash_in_volume_(Trash_ *t)
@@ -257,8 +274,9 @@ static LnvResult trash_in_volume_(Trash_ *t)
         if (!same) break;
         top = up;
     }
-    /* A folder for everybody, made by the administrator. */
-    if (trash_set_place_(t, t->item, top, "/.Trash") && lstat(t->place, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX) != 0u) {
+    /* A folder for everybody, made by the administrator (or the user themselves). */
+    if (trash_set_place_(t, t->item, top, "/.Trash") && lstat(t->place, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX) != 0u &&
+        (st.st_uid == 0u || st.st_uid == getuid())) {
         (void)snprintf(own, sizeof(own), "/%lu", (unsigned long)getuid());
         if (trash_set_place_(t, t->place, t->place_len, own)) r = trash_in_own_(t, top);
     }

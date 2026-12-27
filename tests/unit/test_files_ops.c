@@ -506,6 +506,10 @@ static void fo_rename(FoRename rename_it)
     LNV_CHECK_OK(rename_it(files_in(&f, "b"), files_in(&f, "b2"), 0u));
 #else
     LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "b2"), 0u), LNV_ERR_ALREADY_EXISTS);
+    /* Same basename in different folders (KI-2106 #2): hard links in two directories are still two entries. */
+    LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "DIR/b")));
+    LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "DIR/b"), 0u), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_has(files_in(&f, "DIR/b"), "a") && files_remove(files_in(&f, "DIR/b")));
 #endif
     LNV_CHECK(files_has(files_in(&f, "b2"), "a") && files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "b2")));
 

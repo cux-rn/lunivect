@@ -341,15 +341,21 @@ static bool files_has_more_names_(const char *folder, ino_t file, const char *a,
 static bool files_is_one_name_(const char *from, const char *to, char *out)
 {
     const char *name = strrchr(from, '/'), *last = strrchr(to, '/');
+    const size_t from_folder = name != NULL ? (size_t)(name + 1 - from) : 0u;
     const size_t folder = last != NULL ? (size_t)(last + 1 - to) : 0u;
-    struct stat a, b, c;
+    char from_dir[LNV_OS_PATH_CHARS_];
+    struct stat a, b, c, da, db;
     size_t len;
     name = name != NULL ? name + 1 : from;
     len = strlen(name);
-    if (folder + len >= LNV_OS_PATH_CHARS_) return false;
+    if (folder + len >= LNV_OS_PATH_CHARS_ || from_folder >= LNV_OS_PATH_CHARS_) return false;
     if (files_look_(from, &a) != 0 || files_look_(to, &b) != 0 || !files_is_same_(&a, &b)) return false;
+    if (from_folder > 0u) memcpy(from_dir, from, from_folder);
+    from_dir[from_folder] = '\0';
     memcpy(out, to, folder);
     out[folder] = '\0';
+    /* Hard links in different directories are distinct entries even when they share a basename (KI-2106). */
+    if (stat(from_folder != 0u ? from_dir : ".", &da) != 0 || stat(folder != 0u ? out : ".", &db) != 0 || !files_is_same_(&da, &db)) return false;
     /* Not in other letters either: then there is nothing to do, and other names of the file do not matter. */
     if (!S_ISDIR(b.st_mode) && strcmp(name, to + folder) != 0 && files_has_more_names_(folder != 0u ? out : ".", b.st_ino, name, to + folder)) return false;
     memcpy(out + folder, name, len + 1u);
