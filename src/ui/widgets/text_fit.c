@@ -146,10 +146,10 @@ void lnv_w_text_fit_arrange_(LnvUi *ui, LnvUiNode_ *n, LnvUiTextFit_ *f, const L
             (void)lnv_wtf_try_(ui, n, f, wanted, size, box.x, 0u, wanted->max_lines);
         }
     }
-    if (!f->out_of_memory && f->overflow == 1u && (!f->fits || f->shown.truncated) && f->shown.layout != NULL) {
+    if (!f->out_of_memory && f->overflow != 0u && (!f->fits || f->shown.truncated) && f->shown.layout != NULL) {
         uint32_t lines = wanted->max_lines;
         if (!f->fits && f->mode == LNV_PROP_FIT_MODE_BOTH) lines = lnv_wtf_whole_lines_(f);
-        (void)lnv_wtf_try_(ui, n, f, wanted, size, box.x, 1u, lines);
+        (void)lnv_wtf_try_(ui, n, f, wanted, size, box.x, f->overflow, lines);
     }
     if (f->out_of_memory) {
         f->valid = false;

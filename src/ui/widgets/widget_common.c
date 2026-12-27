@@ -472,7 +472,9 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         case 1u:
         default: ld.wrap = LNV_TEXT_WRAP_WORD; break;
         }
-        ld.overflow = (p->overflow == 1u) ? LNV_TEXT_OVERFLOW_ELLIPSIS : LNV_TEXT_OVERFLOW_CLIP;
+        ld.overflow = (p->overflow <= LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE)
+                          ? (LnvTextOverflow)p->overflow
+                          : LNV_TEXT_OVERFLOW_CLIP;
         ld.line_height = p->line_height > 0.0f ? p->line_height : 0.0f;
 
         {
@@ -507,7 +509,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
                 if (lines < 1u) lines = 1u;
             }
             raw_w = norm_max_w;
-        } else if (p->overflow == 1u && norm_max_w > 0.0f && raw_w > norm_max_w) {
+        } else if (p->overflow != 0u && norm_max_w > 0.0f && raw_w > norm_max_w) {
             tc->truncated = true;
             raw_w = norm_max_w;
         }

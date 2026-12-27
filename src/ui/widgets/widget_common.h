@@ -48,7 +48,7 @@ typedef struct LnvUiTextParams_ {
     float line_height;
     uint8_t align;     /* 0=start, 1=center, 2=end, 3=justify */
     uint8_t wrap;      /* 0=none, 1=word, 2=character */
-    uint8_t overflow;  /* 0=clip, 1=ellipsis */
+    uint8_t overflow;  /* LnvTextOverflow */
     uint8_t decoration;       /* LnvTextDecorationLine flags */
     uint8_t decoration_style; /* LnvTextDecorationStyle */
     bool keep_width;   /* align in max_width also if the text neither wraps nor gets an ellipsis */

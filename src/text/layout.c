@@ -475,6 +475,9 @@ typedef struct LyLineDraft_ {
     size_t cp_start;
     size_t cp_end;       /* full logical end (incl. trailing separator) */
     size_t vis_cp_end;   /* visual shaping end (excl. trailing separator / trimmed for ellipsis) */
+    size_t c0;           /* first cluster index in paragraph */
+    size_t vis_c1;       /* exclusive cluster index of visual end */
+    float raw_width;     /* sum of cluster advances in [c0, vis_c1) */
     uint32_t para_index;
     bool rtl;
     bool soft_wrapped;
@@ -1004,7 +1007,7 @@ static LnvResult ly_validate_desc(LnvTextEngine *engine, const LnvTextLayoutDesc
     }
     if (desc->direction > LNV_TEXT_DIRECTION_RTL || desc->align > LNV_TEXT_ALIGN_CENTER ||
         desc->wrap > LNV_TEXT_WRAP_NONE || desc->line_break > LNV_TEXT_LINE_BREAK_STRICT ||
-        desc->overflow > LNV_TEXT_OVERFLOW_ELLIPSIS) {
+        desc->overflow > LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE) {
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_text_layout_create: invalid layout enum value");
     }
 
@@ -1134,6 +1137,367 @@ static LnvResult ly_emit_line_decorations(const LnvTextStyle *styles, LyBuilder_
         }
     }
     return LNV_OK;
+}
+
+typedef struct LyEllSeg_ {
+    size_t cp0;
+    size_t cp1;
+    uint8_t level;
+    bool is_ellipsis;
+    bool is_suffix;
+} LyEllSeg_;
+
+typedef struct LyParaEmitCtx_ {
+    LnvTextEngine *engine;
+    const LnvAllocator *alloc;
+    const LnvTextLayoutDesc *desc;
+    hb_buffer_t *hb_buf;
+    const char *text_copy;
+    const uint32_t *cps;
+    const size_t *byte_starts;
+    const LyItemRun_ *items;
+    size_t nitems;
+    float tab_stop;
+    LyBuilder_ *b;
+    uint32_t *missing_glyphs;
+} LyParaEmitCtx_;
+
+static bool ly_is_l1_ws_or_iso(SBBidiType bt)
+{
+    return bt == SBBidiTypeWS || bt == SBBidiTypeFSI || bt == SBBidiTypeLRI || bt == SBBidiTypeRLI ||
+           bt == SBBidiTypePDI || bt == SBBidiTypeBN;
+}
+
+static LnvResult ly_emit_item_range(const LyParaEmitCtx_ *ec, uint32_t line_idx, size_t r0, size_t r1, uint8_t rlevel,
+                                    size_t ctx_start, size_t ctx_end, float *io_pen_x)
+{
+    bool run_rtl = (rlevel & 1u) != 0u;
+    size_t lo = 0u, hi = ec->nitems, first_it, last_it, span, k;
+
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        ec->b->perf_scan_steps++;
+        if (ec->items[mid].cp_end <= r0) lo = mid + 1u;
+        else hi = mid;
+    }
+    first_it = lo;
+    hi = ec->nitems;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        ec->b->perf_scan_steps++;
+        if (ec->items[mid].cp_start < r1) lo = mid + 1u;
+        else hi = mid;
+    }
+    last_it = lo;
+    span = last_it - first_it;
+
+    for (k = 0u; k < span; ++k) {
+        size_t it_idx = run_rtl ? (last_it - 1u - k) : (first_it + k);
+        const LyItemRun_ *it = &ec->items[it_idx];
+        size_t s0 = it->cp_start > r0 ? it->cp_start : r0;
+        size_t s1 = it->cp_end < r1 ? it->cp_end : r1;
+        const LnvTextStyle *st;
+        LnvResult res;
+
+        ec->b->perf_scan_steps++;
+        if (s0 >= s1 || it->is_hard_break) continue;
+        st = &ec->desc->styles[it->style_idx];
+
+        if (it->is_tab) {
+            *io_pen_x = (floorf(*io_pen_x / ec->tab_stop) + 1.0f) * ec->tab_stop;
+            continue;
+        }
+        if (it->face == NULL) {
+            size_t z;
+            for (z = s0; z < s1; ++z) {
+                if (!ly_is_whitespace_cp(ec->cps[z]) && !ly_is_default_ignorable(ec->cps[z])) {
+                    (*ec->missing_glyphs)++;
+                }
+            }
+            continue;
+        }
+
+        if (s0 == it->cp_start && s1 == it->cp_end && rlevel == it->bidi_level) {
+            res = ly_emit_shaped_run(ec->b, line_idx, it->face, it->synthesis, it->style_idx, st, rlevel,
+                                     it->hb_script, false, ec->byte_starts[s0], ec->byte_starts[s1], it->glyphs,
+                                     it->glyph_count, io_pen_x, ec->missing_glyphs, ec->cps, ec->byte_starts, s0, s1);
+        } else {
+            const char *lang = (st->lang != NULL && st->lang[0] != '\0') ? st->lang : ec->engine->default_lang;
+            LnvTextShapedGlyph_ *sub_g = NULL;
+            uint32_t sub_ng = 0u;
+            res = ly_shape_slice(ec->engine, ec->hb_buf, it->face, ec->text_copy, ec->cps, ec->byte_starts, ctx_start,
+                                 ctx_end, s0, s1, it->hb_script, run_rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang,
+                                 st->features, st->feature_count, ly_style_is_spaced(st, it->hb_script), &sub_g,
+                                 &sub_ng);
+            if (res == LNV_OK) {
+                res = ly_emit_shaped_run(ec->b, line_idx, it->face, it->synthesis, it->style_idx, st, rlevel,
+                                         it->hb_script, false, ec->byte_starts[s0], ec->byte_starts[s1], sub_g, sub_ng,
+                                         io_pen_x, ec->missing_glyphs, ec->cps, ec->byte_starts, s0, s1);
+            }
+            if (sub_g != NULL) {
+                lnv_free(ec->alloc, sub_g, (size_t)sub_ng * sizeof(LnvTextShapedGlyph_),
+                         LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
+            }
+        }
+        if (res != LNV_OK) return res;
+    }
+    return LNV_OK;
+}
+
+static bool ly_ell_push_seg(const LnvAllocator *alloc, LyEllSeg_ **segs, uint32_t *cnt, uint32_t *cap,
+                            LyEllSeg_ *stack_buf, const LyEllSeg_ *s)
+{
+    if (*cnt == *cap) {
+        uint32_t nc = (*cap) * 2u;
+        size_t nb = 0u;
+        LyEllSeg_ *na;
+        if (lnv_mul_overflow_size((size_t)nc, sizeof(LyEllSeg_), &nb)) return false;
+        na = (LyEllSeg_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(LyEllSeg_));
+        if (na == NULL) return false;
+        memcpy(na, *segs, (size_t)(*cnt) * sizeof(LyEllSeg_));
+        if (*segs != stack_buf) {
+            lnv_free(alloc, *segs, (size_t)(*cap) * sizeof(LyEllSeg_), LNV_TEXT_ALIGNOF(LyEllSeg_));
+        }
+        *segs = na;
+        *cap = nc;
+    }
+    (*segs)[(*cnt)++] = *s;
+    return true;
+}
+
+/* Append codepoint range [cp0, cp1) split into contiguous bidi-level runs with UAX #9 L1 applied. */
+static bool ly_ell_append_range(const LnvAllocator *alloc, LyEllSeg_ **segs, uint32_t *cnt, uint32_t *cap,
+                                LyEllSeg_ *stack_buf, size_t para_cp, const SBLevel *levels,
+                                const SBBidiType *bidi_types, uint8_t base_lvl, size_t cp0, size_t cp1,
+                                bool is_suffix, size_t l1_tail_start)
+{
+    size_t cp = cp0;
+    while (cp < cp1) {
+        uint8_t lvl = (uint8_t)levels[cp - para_cp];
+        SBBidiType bt = bidi_types[cp];
+        if (cp >= l1_tail_start || bt == SBBidiTypeS || bt == SBBidiTypeB) {
+            lvl = base_lvl;
+        } else if (ly_is_l1_ws_or_iso(bt)) {
+            /* UAX #9 L1: whitespace/isolate immediately preceding S or B resets to base level. */
+            size_t look = cp + 1u;
+            while (look < cp1 && ly_is_l1_ws_or_iso(bidi_types[look])) look++;
+            if (look < cp1 && (bidi_types[look] == SBBidiTypeS || bidi_types[look] == SBBidiTypeB)) {
+                lvl = base_lvl;
+            }
+        }
+        if (*cnt > 0u && !(*segs)[*cnt - 1u].is_ellipsis && (*segs)[*cnt - 1u].is_suffix == is_suffix &&
+            (*segs)[*cnt - 1u].level == lvl && (*segs)[*cnt - 1u].cp1 == cp) {
+            (*segs)[*cnt - 1u].cp1 = cp + 1u;
+        } else {
+            LyEllSeg_ seg;
+            seg.cp0 = cp;
+            seg.cp1 = cp + 1u;
+            seg.level = lvl;
+            seg.is_ellipsis = false;
+            seg.is_suffix = is_suffix;
+            if (!ly_ell_push_seg(alloc, segs, cnt, cap, stack_buf, &seg)) return false;
+        }
+        cp++;
+    }
+    return true;
+}
+
+static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line_idx, const LyLineDraft_ *dr,
+                                         LnvTextOverflow eff_ov, const LyCluster_ *clusters, size_t c_lo, size_t c_hi,
+                                         size_t para_cp, size_t para_vis_end, const SBLevel *levels,
+                                         const SBBidiType *bidi_types, const LnvFontFace *ell_face, uint32_t ell_synth,
+                                         const LnvTextShapedGlyph_ *ell_glyphs, uint32_t ell_ng, float ell_w,
+                                         float *out_pen_x)
+{
+    size_t p_end = c_lo, s_start = c_hi;
+    uint8_t base_lvl = dr->rtl ? 1u : 0u;
+    bool shrink_prefix_turn = true;
+    LnvResult res = LNV_OK;
+
+    /* Pick kept prefix [c_lo, p_end) and suffix [s_start, c_hi) in O(visible clusters). */
+    if (ec->desc->max_width <= 0.0f) {
+        p_end = c_hi;
+        while (p_end > c_lo && clusters[p_end - 1u].is_space) {
+            ec->b->perf_scan_steps++;
+            p_end--;
+        }
+    } else {
+        float avail = ec->desc->max_width - ell_w;
+        if (avail > 0.0f) {
+            if (eff_ov == LNV_TEXT_OVERFLOW_ELLIPSIS) {
+                float acc = 0.0f;
+                size_t c;
+                for (c = c_lo; c < c_hi; ++c) {
+                    ec->b->perf_scan_steps++;
+                    if (acc + clusters[c].advance > avail + 1e-4f) break;
+                    acc += clusters[c].advance;
+                    if (!clusters[c].is_space) p_end = c + 1u;
+                }
+            } else if (eff_ov == LNV_TEXT_OVERFLOW_ELLIPSIS_START) {
+                float acc = 0.0f;
+                size_t c;
+                for (c = c_hi; c > c_lo; --c) {
+                    ec->b->perf_scan_steps++;
+                    if (acc + clusters[c - 1u].advance > avail + 1e-4f) break;
+                    acc += clusters[c - 1u].advance;
+                    if (!clusters[c - 1u].is_space) s_start = c - 1u;
+                }
+            } else {
+                float half = avail * 0.5f, p_raw = 0.0f, p_used = 0.0f;
+                float s_raw = 0.0f, s_used = 0.0f, rem;
+                size_t c;
+                for (c = c_lo; c < c_hi; ++c) {
+                    ec->b->perf_scan_steps++;
+                    if (p_raw + clusters[c].advance > half + 1e-4f) break;
+                    p_raw += clusters[c].advance;
+                    if (!clusters[c].is_space) { p_end = c + 1u; p_used = p_raw; }
+                }
+                rem = avail - p_used;
+                for (c = c_hi; c > p_end; --c) {
+                    ec->b->perf_scan_steps++;
+                    if (s_raw + clusters[c - 1u].advance > rem + 1e-4f) break;
+                    s_raw += clusters[c - 1u].advance;
+                    if (!clusters[c - 1u].is_space) { s_start = c - 1u; s_used = s_raw; }
+                }
+                rem = avail - s_used;
+                p_raw = p_used;
+                for (c = p_end; c < s_start; ++c) {
+                    ec->b->perf_scan_steps++;
+                    if (p_raw + clusters[c].advance > rem + 1e-4f) break;
+                    p_raw += clusters[c].advance;
+                    if (!clusters[c].is_space) { p_end = c + 1u; p_used = p_raw; }
+                }
+            }
+        }
+    }
+    if (p_end > s_start) s_start = p_end;
+
+    /* Emit with UAX #9 L1/L2 visual ordering; if post-shape width exceeds max_width (Rule 6), shrink adjacent to "...". */
+    for (;;) {
+        LyEllSeg_ stack_segs[64];
+        LyEllSeg_ *segs = stack_segs;
+        uint32_t nsegs = 0u, seg_cap = 64u, si;
+        size_t p_cp0 = dr->cp_start;
+        size_t p_cp1 = (p_end > c_lo) ? clusters[p_end - 1u].cp_end : dr->cp_start;
+        size_t s_cp0 = (s_start < c_hi) ? clusters[s_start].cp_start : para_vis_end;
+        size_t s_cp1 = (s_start < c_hi) ? clusters[c_hi - 1u].cp_end : para_vis_end;
+        uint8_t ell_lvl = base_lvl;
+        size_t l1_tail_start = s_cp1;
+        uint32_t b_run0 = ec->b->run_count;
+        uint32_t b_glyph0 = ec->b->glyph_count;
+        uint32_t saved_missing = *ec->missing_glyphs;
+        float pen_x = 0.0f;
+        uint8_t max_lvl = 0u, min_odd = 255u;
+
+        if (p_cp1 > p_cp0 && s_cp1 > s_cp0) {
+            uint8_t ll = (uint8_t)levels[p_cp1 - 1u - para_cp];
+            uint8_t lr = (uint8_t)levels[s_cp0 - para_cp];
+            ell_lvl = (ll == lr) ? ll : base_lvl;
+        }
+        /* UAX #9 L1 trailing whitespace/isolate reset at logical end of kept suffix (ellipsis is ON, stops L1). */
+        if (s_cp1 > s_cp0) {
+            while (l1_tail_start > s_cp0) {
+                SBBidiType bt = bidi_types[l1_tail_start - 1u];
+                if (ly_is_l1_ws_or_iso(bt) || bt == SBBidiTypeS || bt == SBBidiTypeB) l1_tail_start--;
+                else break;
+            }
+        }
+
+        if (!ly_ell_append_range(ec->alloc, &segs, &nsegs, &seg_cap, stack_segs, para_cp, levels, bidi_types, base_lvl,
+                                 p_cp0, p_cp1, false, p_cp1)) {
+            res = LNV_ERR_OUT_OF_MEMORY;
+        }
+        if (res == LNV_OK) {
+            LyEllSeg_ es;
+            es.cp0 = p_cp1;
+            es.cp1 = (eff_ov == LNV_TEXT_OVERFLOW_ELLIPSIS) ? p_cp1 : s_cp0;
+            es.level = ell_lvl;
+            es.is_ellipsis = true;
+            es.is_suffix = false;
+            if (!ly_ell_push_seg(ec->alloc, &segs, &nsegs, &seg_cap, stack_segs, &es)) {
+                res = LNV_ERR_OUT_OF_MEMORY;
+            }
+        }
+        if (res == LNV_OK &&
+            !ly_ell_append_range(ec->alloc, &segs, &nsegs, &seg_cap, stack_segs, para_cp, levels, bidi_types, base_lvl,
+                                 s_cp0, s_cp1, true, l1_tail_start)) {
+            res = LNV_ERR_OUT_OF_MEMORY;
+        }
+
+        if (res == LNV_OK) {
+            /* UAX #9 Rule L2: reverse maximal contiguous runs at level >= lvl, from max_lvl down to min_odd. */
+            for (si = 0u; si < nsegs; ++si) {
+                if (segs[si].level > max_lvl) max_lvl = segs[si].level;
+                if ((segs[si].level & 1u) != 0u && segs[si].level < min_odd) min_odd = segs[si].level;
+            }
+            if (min_odd <= max_lvl) {
+                uint8_t lvl;
+                for (lvl = max_lvl; lvl >= min_odd; --lvl) {
+                    uint32_t a = 0u;
+                    while (a < nsegs) {
+                        uint32_t b_idx;
+                        if (segs[a].level < lvl) { a++; continue; }
+                        b_idx = a + 1u;
+                        while (b_idx < nsegs && segs[b_idx].level >= lvl) b_idx++;
+                        {
+                            uint32_t l = a, r = b_idx - 1u;
+                            while (l < r) {
+                                LyEllSeg_ tmp = segs[l];
+                                segs[l] = segs[r];
+                                segs[r] = tmp;
+                                l++;
+                                r--;
+                            }
+                        }
+                        a = b_idx;
+                    }
+                    if (lvl == 0u) break;
+                }
+            }
+
+            for (si = 0u; si < nsegs && res == LNV_OK; ++si) {
+                if (segs[si].is_ellipsis) {
+                    if (ell_face != NULL && ell_ng > 0u) {
+                        res = ly_emit_shaped_run(ec->b, line_idx, ell_face, ell_synth, dr->ellipsis_style,
+                                                 &ec->desc->styles[dr->ellipsis_style], segs[si].level,
+                                                 HB_SCRIPT_COMMON, true, ec->byte_starts[segs[si].cp0],
+                                                 ec->byte_starts[segs[si].cp1], ell_glyphs, ell_ng, &pen_x, NULL, NULL,
+                                                 NULL, 0u, 0u);
+                    }
+                } else {
+                    size_t c0_ctx = segs[si].is_suffix ? s_cp0 : p_cp0;
+                    size_t c1_ctx = segs[si].is_suffix ? s_cp1 : p_cp1;
+                    res = ly_emit_item_range(ec, line_idx, segs[si].cp0, segs[si].cp1, segs[si].level, c0_ctx, c1_ctx,
+                                             &pen_x);
+                }
+            }
+        }
+
+        if (segs != stack_segs) {
+            lnv_free(ec->alloc, segs, (size_t)seg_cap * sizeof(LyEllSeg_), LNV_TEXT_ALIGNOF(LyEllSeg_));
+        }
+        if (res != LNV_OK) return res;
+
+        /* Rule 6: if re-shaping widened past max_width, drop one cluster adjacent to "..." and retry. */
+        if (ec->desc->max_width > 0.0f && pen_x > ec->desc->max_width + 1e-4f &&
+            (p_end > c_lo || s_start < c_hi)) {
+            ec->b->run_count = b_run0;
+            ec->b->glyph_count = b_glyph0;
+            *ec->missing_glyphs = saved_missing;
+            if (p_end > c_lo && (s_start >= c_hi || eff_ov == LNV_TEXT_OVERFLOW_ELLIPSIS || shrink_prefix_turn)) {
+                p_end--;
+                while (p_end > c_lo && clusters[p_end - 1u].is_space) p_end--;
+            } else if (s_start < c_hi) {
+                s_start++;
+                while (s_start < c_hi && clusters[s_start].is_space) s_start++;
+            }
+            shrink_prefix_turn = !shrink_prefix_turn;
+            continue;
+        }
+
+        *out_pen_x = pen_x;
+        return LNV_OK;
+    }
 }
 
 LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc, LnvTextLayout **out_layout)
@@ -1607,6 +1971,9 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                     dr.cp_start = clusters[line_c0].cp_start;
                     dr.cp_end = (line_c1 < nclusters) ? clusters[line_c1].cp_start : (para_cp + para_len);
                     dr.vis_cp_end = (vis_end_c > line_c0) ? clusters[vis_end_c - 1u].cp_end : dr.cp_start;
+                    dr.c0 = line_c0;
+                    dr.vis_c1 = vis_end_c;
+                    dr.raw_width = cur_w;
                     dr.rtl = para_rtl;
                     dr.soft_wrapped = soft_wrapped;
                     dr.ellipsis_style =
@@ -1640,7 +2007,7 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                     if (desc->max_lines > 0u && (b.line_count + (uint32_t)ndrafts) >= desc->max_lines) {
                         if (line_c0 < nclusters || (para_cp + para_len < ncp) || sep_len > 0u) {
                             truncated = true;
-                            if (desc->overflow == LNV_TEXT_OVERFLOW_ELLIPSIS) {
+                            if (desc->overflow != LNV_TEXT_OVERFLOW_CLIP) {
                                 drafts[ndrafts - 1u].has_ellipsis = true;
                             }
                         }
@@ -1651,270 +2018,130 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
 
             /* Stage 7 & 8: For each finalized line, handle ellipsis trimming, UAX #9 L1-L2 visual
              * reordering, re-shaping split runs, positioning, line height, and decorations. */
-            for (i = 0u; i < ndrafts; ++i) {
-                LyLineDraft_ *dr = &drafts[i];
-                const LnvFontFace *ell_face = NULL;
-                uint32_t ell_synth = 0u;
-                LnvTextShapedGlyph_ *ell_glyphs = NULL;
-                uint32_t ell_ng = 0u;
-                float ell_w = 0.0f;
-                size_t vis_cp_end = dr->vis_cp_end;
-                uint32_t line_idx = 0u;
-                uint32_t run_begin = b.run_count;
-                LnvTextLine ln;
-                float pen_x = 0.0f;
-                float line_adv_width = 0.0f;
-                size_t trim_vis_end;
+            {
+                LyParaEmitCtx_ ec;
+                const SBBidiType *bidi_types = SBAlgorithmGetBidiTypesPtr(algo);
+                size_t para_vis_c1 = nclusters;
+                size_t para_vis_end;
 
-                /* Check WRAP_NONE + max_width overflow (CLIP sets truncated; ELLIPSIS trims & appends "…"). */
-                if (!dr->has_ellipsis && desc->wrap == LNV_TEXT_WRAP_NONE && desc->max_width > 0.0f) {
-                    float raw_w = 0.0f;
-                    size_t ci;
-                    for (ci = 0u; ci < nclusters; ++ci) {
-                        if (clusters[ci].cp_start >= dr->cp_start && clusters[ci].cp_end <= vis_cp_end) {
-                            raw_w += clusters[ci].advance;
-                        }
-                    }
-                    if (raw_w > desc->max_width + 1e-4f) {
+                while (para_vis_c1 > 0u && clusters[para_vis_c1 - 1u].is_hard_break) para_vis_c1--;
+                para_vis_end = (para_vis_c1 > 0u) ? clusters[para_vis_c1 - 1u].cp_end : para_cp;
+
+                ec.engine = engine;
+                ec.alloc = alloc;
+                ec.desc = desc;
+                ec.hb_buf = hb_buf;
+                ec.text_copy = text_copy;
+                ec.cps = cps;
+                ec.byte_starts = byte_starts;
+                ec.items = items;
+                ec.nitems = nitems;
+                ec.tab_stop = tab_stop;
+                ec.b = &b;
+                ec.missing_glyphs = &missing_glyphs;
+
+                for (i = 0u; i < ndrafts; ++i) {
+                    LyLineDraft_ *dr = &drafts[i];
+                    uint32_t line_idx = 0u;
+                    uint32_t run_begin = b.run_count;
+                    LnvTextLine ln;
+                    float pen_x = 0.0f;
+                    LnvTextOverflow eff_ov = desc->overflow;
+
+                    /* Check WRAP_NONE + max_width overflow (CLIP sets truncated; ELLIPSIS* trims with "..."). */
+                    if (!dr->has_ellipsis && desc->wrap == LNV_TEXT_WRAP_NONE && desc->max_width > 0.0f &&
+                        dr->raw_width > desc->max_width + 1e-4f) {
                         truncated = true;
-                        if (desc->overflow == LNV_TEXT_OVERFLOW_ELLIPSIS) {
+                        if (desc->overflow != LNV_TEXT_OVERFLOW_CLIP) {
                             dr->has_ellipsis = true;
                         }
                     }
-                }
 
-                if (dr->has_ellipsis) {
-                    const LnvTextStyle *est = &desc->styles[dr->ellipsis_style];
-                    const char *elang =
-                        (est->lang != NULL && est->lang[0] != '\0') ? est->lang : engine->default_lang;
-                    res = ly_shape_ellipsis(engine, fonts, hb_buf, est, elang, dr->rtl, &ell_face, &ell_synth,
-                                            &ell_glyphs, &ell_ng, &ell_w);
+                    if (dr->has_ellipsis) {
+                        bool cut_by_max_lines = (desc->max_lines > 0u &&
+                                                 (b.line_count + (uint32_t)ndrafts) >= desc->max_lines &&
+                                                 i + 1u == ndrafts);
+                        bool has_hidden_paras = cut_by_max_lines && ((para_cp + para_len < ncp) || sep_len > 0u);
+                        if (eff_ov > LNV_TEXT_OVERFLOW_ELLIPSIS && (desc->max_width <= 0.0f || has_hidden_paras)) {
+                            eff_ov = LNV_TEXT_OVERFLOW_ELLIPSIS;
+                        }
+                    }
+
+                    memset(&ln, 0, sizeof(ln));
+                    ln.start = byte_starts[dr->cp_start];
+                    ln.end = (dr->has_ellipsis && eff_ov > LNV_TEXT_OVERFLOW_ELLIPSIS)
+                                 ? byte_starts[para_cp + para_len]
+                                 : byte_starts[dr->cp_end];
+                    ln.rtl = dr->rtl;
+                    res = ly_builder_push_line(&b, &ln, &line_idx);
                     if (res != LNV_OK) goto para_cleanup;
 
-                    /* Trim trailing clusters (and trailing spaces) to make room for ellipsis. */
-                    if (desc->max_width > 0.0f) {
-                        float avail = desc->max_width - ell_w;
-                        float acc = 0.0f;
-                        size_t keep_cp_end = dr->cp_start;
-                        size_t lo = 0u, hi = nclusters, ci;
-                        if (avail < 0.0f) avail = 0.0f;
-                        while (lo < hi) {
-                            size_t mid = lo + (hi - lo) / 2u;
-                            b.perf_scan_steps++;
-                            if (clusters[mid].cp_start < dr->cp_start) lo = mid + 1u;
-                            else hi = mid;
+                    if (dr->has_ellipsis) {
+                        const LnvTextStyle *est = &desc->styles[dr->ellipsis_style];
+                        const char *elang =
+                            (est->lang != NULL && est->lang[0] != '\0') ? est->lang : engine->default_lang;
+                        const LnvFontFace *ell_face = NULL;
+                        uint32_t ell_synth = 0u;
+                        LnvTextShapedGlyph_ *ell_glyphs = NULL;
+                        uint32_t ell_ng = 0u;
+                        float ell_w = 0.0f;
+                        size_t c_hi = (eff_ov == LNV_TEXT_OVERFLOW_ELLIPSIS) ? dr->vis_c1 : para_vis_c1;
+
+                        res = ly_shape_ellipsis(engine, fonts, hb_buf, est, elang, dr->rtl, &ell_face, &ell_synth,
+                                                &ell_glyphs, &ell_ng, &ell_w);
+                        if (res == LNV_OK) {
+                            res = ly_emit_ellipsized_line(&ec, line_idx, dr, eff_ov, clusters, dr->c0, c_hi, para_cp,
+                                                          para_vis_end, levels, bidi_types, ell_face, ell_synth,
+                                                          ell_glyphs, ell_ng, ell_w, &pen_x);
                         }
-                        for (ci = lo; ci < nclusters; ++ci) {
-                            b.perf_scan_steps++;
-                            if (clusters[ci].cp_end > vis_cp_end) break;
-                            if (acc + clusters[ci].advance <= avail + 1e-4f) {
-                                acc += clusters[ci].advance;
-                                if (!clusters[ci].is_space) keep_cp_end = clusters[ci].cp_end;
-                            } else {
-                                break;
-                            }
+                        if (ell_glyphs != NULL) {
+                            lnv_free(alloc, ell_glyphs, (size_t)ell_ng * sizeof(LnvTextShapedGlyph_),
+                                     LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
                         }
-                        vis_cp_end = keep_cp_end;
+                        if (res != LNV_OK) goto para_cleanup;
                     } else {
-                        /* Unlimited width but max_lines truncated: strip trailing spaces before ellipsis. */
-                        size_t lo = 0u, hi = nclusters, ci;
-                        while (lo < hi) {
-                            size_t mid = lo + (hi - lo) / 2u;
-                            b.perf_scan_steps++;
-                            if (clusters[mid].cp_end <= vis_cp_end) lo = mid + 1u;
-                            else hi = mid;
-                        }
-                        ci = lo;
-                        while (ci > 0u) {
-                            ci--;
-                            b.perf_scan_steps++;
-                            if (clusters[ci].cp_start < dr->cp_start) break;
-                            if (clusters[ci].is_space) vis_cp_end = clusters[ci].cp_start;
-                            else break;
-                        }
-                    }
-                }
-
-                /* Compute visual end excluding trailing collapsible spaces on soft-wrapped lines. */
-                trim_vis_end = vis_cp_end;
-                if (dr->soft_wrapped && !dr->has_ellipsis) {
-                    size_t lo = 0u, hi = nclusters, ci;
-                    while (lo < hi) {
-                        size_t mid = lo + (hi - lo) / 2u;
-                        b.perf_scan_steps++;
-                        if (clusters[mid].cp_end <= trim_vis_end) lo = mid + 1u;
-                        else hi = mid;
-                    }
-                    ci = lo;
-                    while (ci > 0u) {
-                        ci--;
-                        b.perf_scan_steps++;
-                        if (clusters[ci].cp_start < dr->cp_start) break;
-                        if (clusters[ci].is_space) trim_vis_end = clusters[ci].cp_start;
-                        else break;
-                    }
-                }
-
-                memset(&ln, 0, sizeof(ln));
-                ln.start = byte_starts[dr->cp_start];
-                ln.end = byte_starts[dr->cp_end];
-                ln.rtl = dr->rtl;
-                res = ly_builder_push_line(&b, &ln, &line_idx);
-                if (res != LNV_OK) {
-                    if (ell_glyphs != NULL) {
-                        lnv_free(alloc, ell_glyphs, (size_t)ell_ng * sizeof(LnvTextShapedGlyph_),
-                                 LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-                    }
-                    goto para_cleanup;
-                }
-
-                /* In RTL paragraphs, logical-end ellipsis sits on the visual LEFT edge. */
-                if (dr->has_ellipsis && dr->rtl && ell_face != NULL && ell_ng > 0u) {
-                    res = ly_emit_shaped_run(&b, line_idx, ell_face, ell_synth, dr->ellipsis_style,
-                                             &desc->styles[dr->ellipsis_style], 1u, HB_SCRIPT_COMMON, true,
-                                             byte_starts[vis_cp_end], byte_starts[vis_cp_end], ell_glyphs, ell_ng,
-                                             &pen_x, NULL, NULL, NULL, 0u, 0u);
-                    if (res != LNV_OK) {
-                        lnv_free(alloc, ell_glyphs, (size_t)ell_ng * sizeof(LnvTextShapedGlyph_),
-                                 LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-                        goto para_cleanup;
-                    }
-                }
-
-                /* Stage 7: SheenBidi in-line visual reordering (UAX #9 L1-L2). */
-                if (trim_vis_end > dr->cp_start) {
-                    SBLineRef sb_line = SBParagraphCreateLine(para, (SBUInteger)dr->cp_start,
-                                                              (SBUInteger)(trim_vis_end - dr->cp_start));
-                    if (sb_line == NULL) {
-                        if (ell_glyphs != NULL) {
-                            lnv_free(alloc, ell_glyphs, (size_t)ell_ng * sizeof(LnvTextShapedGlyph_),
-                                     LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-                        }
-                        res = LNV_ERR_OUT_OF_MEMORY;
-                        goto para_cleanup;
-                    }
-                    {
-                        SBUInteger rc = SBLineGetRunCount(sb_line);
-                        const SBRun *sbruns = SBLineGetRunsPtr(sb_line);
-                        SBUInteger ridx;
-                        for (ridx = 0u; ridx < rc; ++ridx) {
-                            size_t r0 = (size_t)sbruns[ridx].offset;
-                            size_t r1 = r0 + (size_t)sbruns[ridx].length;
-                            uint8_t rlevel = (uint8_t)sbruns[ridx].level;
-                            bool run_rtl = (rlevel & 1u) != 0u;
-                            size_t k;
-
-                            /* Binary-search overlapping item runs in O(log nitems) and walk in visual order. */
-                            size_t lo = 0u, hi = nitems, first_it, last_it, span;
-                            while (lo < hi) {
-                                size_t mid = lo + (hi - lo) / 2u;
+                        size_t trim_vis_end = dr->vis_cp_end;
+                        if (dr->soft_wrapped) {
+                            size_t ci = dr->vis_c1;
+                            while (ci > dr->c0) {
+                                ci--;
                                 b.perf_scan_steps++;
-                                if (items[mid].cp_end <= r0) lo = mid + 1u;
-                                else hi = mid;
+                                if (clusters[ci].is_space) trim_vis_end = clusters[ci].cp_start;
+                                else break;
                             }
-                            first_it = lo;
-                            hi = nitems;
-                            while (lo < hi) {
-                                size_t mid = lo + (hi - lo) / 2u;
-                                b.perf_scan_steps++;
-                                if (items[mid].cp_start < r1) lo = mid + 1u;
-                                else hi = mid;
-                            }
-                            last_it = lo;
-                            span = last_it - first_it;
-                            for (k = 0u; k < span; ++k) {
-                                size_t it_idx = run_rtl ? (last_it - 1u - k) : (first_it + k);
-                                const LyItemRun_ *it = &items[it_idx];
-                                size_t s0 = it->cp_start > r0 ? it->cp_start : r0;
-                                size_t s1 = it->cp_end < r1 ? it->cp_end : r1;
-                                const LnvTextStyle *st;
-                                b.perf_scan_steps++;
-                                if (s0 >= s1 || it->is_hard_break) continue;
-                                st = &desc->styles[it->style_idx];
+                        }
 
-                                if (it->is_tab) {
-                                    float next_stop = (floorf(pen_x / tab_stop) + 1.0f) * tab_stop;
-                                    pen_x = next_stop;
-                                    continue;
-                                }
-                                if (it->face == NULL) {
-                                    /* NO_SYSTEM + zero app fonts: count visible clusters as missing glyphs. */
-                                    size_t z;
-                                    for (z = s0; z < s1; ++z) {
-                                        if (!ly_is_whitespace_cp(cps[z]) && !ly_is_default_ignorable(cps[z])) {
-                                            missing_glyphs++;
-                                        }
-                                    }
-                                    continue;
-                                }
-
-                                if (s0 == it->cp_start && s1 == it->cp_end && rlevel == it->bidi_level) {
-                                    /* Reuse pre-shaped glyphs without re-shaping! */
-                                    res = ly_emit_shaped_run(&b, line_idx, it->face, it->synthesis, it->style_idx, st,
-                                                             rlevel, it->hb_script, false, byte_starts[s0],
-                                                             byte_starts[s1], it->glyphs, it->glyph_count, &pen_x,
-                                                             &missing_glyphs, cps, byte_starts, s0, s1);
-                                } else {
-                                    /* Soft wrap or L1 level reset split this run: re-shape exact slice cleanly. */
-                                    const char *lang =
-                                        (st->lang != NULL && st->lang[0] != '\0') ? st->lang : engine->default_lang;
-                                    LnvTextShapedGlyph_ *sub_g = NULL;
-                                    uint32_t sub_ng = 0u;
-                                    res = ly_shape_slice(engine, hb_buf, it->face, text_copy, cps, byte_starts,
-                                                         dr->cp_start, trim_vis_end, s0, s1, it->hb_script,
-                                                         run_rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR, lang,
-                                                         st->features, st->feature_count,
-                                                         ly_style_is_spaced(st, it->hb_script), &sub_g, &sub_ng);
-                                    if (res == LNV_OK) {
-                                        res = ly_emit_shaped_run(&b, line_idx, it->face, it->synthesis, it->style_idx,
-                                                                 st, rlevel, it->hb_script, false, byte_starts[s0],
-                                                                 byte_starts[s1], sub_g, sub_ng, &pen_x,
-                                                                 &missing_glyphs, cps, byte_starts, s0, s1);
-                                    }
-                                    if (sub_g != NULL) {
-                                        lnv_free(alloc, sub_g, (size_t)sub_ng * sizeof(LnvTextShapedGlyph_),
-                                                 LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-                                    }
-                                }
-                                if (res != LNV_OK) break;
+                        /* Stage 7: SheenBidi in-line visual reordering (UAX #9 L1-L2). */
+                        if (trim_vis_end > dr->cp_start) {
+                            SBLineRef sb_line = SBParagraphCreateLine(para, (SBUInteger)dr->cp_start,
+                                                                      (SBUInteger)(trim_vis_end - dr->cp_start));
+                            if (sb_line == NULL) {
+                                res = LNV_ERR_OUT_OF_MEMORY;
+                                goto para_cleanup;
                             }
-                            if (res != LNV_OK) break;
+                            {
+                                SBUInteger rc = SBLineGetRunCount(sb_line);
+                                const SBRun *sbruns = SBLineGetRunsPtr(sb_line);
+                                SBUInteger ridx;
+                                for (ridx = 0u; ridx < rc; ++ridx) {
+                                    size_t r0 = (size_t)sbruns[ridx].offset;
+                                    size_t r1 = r0 + (size_t)sbruns[ridx].length;
+                                    res = ly_emit_item_range(&ec, line_idx, r0, r1, (uint8_t)sbruns[ridx].level,
+                                                             dr->cp_start, trim_vis_end, &pen_x);
+                                    if (res != LNV_OK) break;
+                                }
+                            }
+                            SBLineRelease(sb_line);
+                            if (res != LNV_OK) goto para_cleanup;
                         }
                     }
-                    SBLineRelease(sb_line);
-                    if (res != LNV_OK) {
-                        if (ell_glyphs != NULL) {
-                            lnv_free(alloc, ell_glyphs, (size_t)ell_ng * sizeof(LnvTextShapedGlyph_),
-                                     LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-                        }
-                        goto para_cleanup;
-                    }
-                }
 
-                /* In LTR paragraphs, logical-end ellipsis sits on the visual RIGHT edge. */
-                if (dr->has_ellipsis && !dr->rtl && ell_face != NULL && ell_ng > 0u) {
-                    res = ly_emit_shaped_run(&b, line_idx, ell_face, ell_synth, dr->ellipsis_style,
-                                             &desc->styles[dr->ellipsis_style], 0u, HB_SCRIPT_COMMON, true,
-                                             byte_starts[vis_cp_end], byte_starts[vis_cp_end], ell_glyphs, ell_ng,
-                                             &pen_x, NULL, NULL, NULL, 0u, 0u);
-                    if (res != LNV_OK) {
-                        lnv_free(alloc, ell_glyphs, (size_t)ell_ng * sizeof(LnvTextShapedGlyph_),
-                                 LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-                        goto para_cleanup;
-                    }
+                    b.lines[line_idx].width = pen_x;
+                    ly_finalize_line_metrics(fonts, desc->styles, engine->default_lang, desc, &b, line_idx, run_begin,
+                                             b.run_count, dr->ellipsis_style, &cur_y);
+                    res = ly_emit_line_decorations(desc->styles, &b, line_idx, run_begin, b.run_count);
+                    if (res != LNV_OK) goto para_cleanup;
                 }
-
-                if (ell_glyphs != NULL) {
-                    lnv_free(alloc, ell_glyphs, (size_t)ell_ng * sizeof(LnvTextShapedGlyph_),
-                             LNV_TEXT_ALIGNOF(LnvTextShapedGlyph_));
-                }
-
-                line_adv_width = pen_x;
-                b.lines[line_idx].width = line_adv_width;
-                ly_finalize_line_metrics(fonts, desc->styles, engine->default_lang, desc, &b, line_idx, run_begin,
-                                         b.run_count, dr->ellipsis_style, &cur_y);
-                res = ly_emit_line_decorations(desc->styles, &b, line_idx, run_begin, b.run_count);
-                if (res != LNV_OK) goto para_cleanup;
             }
 
         para_cleanup:

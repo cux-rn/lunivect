@@ -18473,6 +18473,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_TEXT_OVERFLOW_ELLIPSIS_START",
+          "header": "lunivect/text.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE",
+          "header": "lunivect/text.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_TEXT_MAX_LAYOUT_BYTES",
           "header": "lunivect/text.h",
           "value": "(16u << 20)",

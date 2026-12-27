@@ -334,7 +334,9 @@ typedef uint32_t LnvTextLineBreak;
 
 typedef uint32_t LnvTextOverflow;
 #define LNV_TEXT_OVERFLOW_CLIP 0u
-#define LNV_TEXT_OVERFLOW_ELLIPSIS 1u   /* "…" at the end of the last line kept */
+#define LNV_TEXT_OVERFLOW_ELLIPSIS 1u        /* "…" at the end of the last line kept */
+#define LNV_TEXT_OVERFLOW_ELLIPSIS_START 2u  /* "…" at its start: what is kept is the end of the paragraph */
+#define LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE 3u /* "…" in its middle, between the start of the line and the end of the paragraph */
 
 #define LNV_TEXT_MAX_LAYOUT_BYTES (16u << 20)
 #define LNV_TEXT_MAX_STYLES 65535u

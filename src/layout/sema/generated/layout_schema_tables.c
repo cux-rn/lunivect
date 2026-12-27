@@ -52,7 +52,7 @@ static const char *const lnvl_enum_table_view_scroll_bar_style_[] = { "auto", "c
 static const char *const lnvl_enum_table_view_drop_places_[] = { "before", "on", "both" };
 static const char *const lnvl_enum_text_text_align_[] = { "start", "end", "left", "right", "center", "justify" };
 static const char *const lnvl_enum_text_text_wrap_[] = { "word", "character", "none" };
-static const char *const lnvl_enum_text_text_overflow_[] = { "clip", "ellipsis" };
+static const char *const lnvl_enum_text_text_overflow_[] = { "clip", "ellipsis", "ellipsisStart", "ellipsisMiddle" };
 static const char *const lnvl_enum_text_fit_mode_[] = { "none", "width", "both" };
 static const char *const lnvl_enum_text_text_decoration_[] = { "underline", "strikethrough", "overline" };
 static const char *const lnvl_enum_text_text_decoration_style_[] = { "solid", "dotted", "thick", "wavy", "dashed", "double" };
@@ -288,7 +288,7 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "text", 70u, 42u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "textAlign", 71u, 42u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_align_, 6u },
     { "textWrap", 73u, 42u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_wrap_, 3u },
-    { "textOverflow", 72u, 42u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_overflow_, 2u },
+    { "textOverflow", 72u, 42u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_overflow_, 4u },
     { "maxLines", 49u, 42u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
     { "lineHeight", 43u, 42u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
     { "fitMode", 155u, 42u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_fit_mode_, 3u },
@@ -662,7 +662,7 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x5D84B521519EF398ULL,
+    0x33071E914F090CC3ULL,
     lnvl_schema_widgets_,
     51u,
     lnvl_schema_props_,

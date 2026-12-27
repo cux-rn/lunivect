@@ -2727,7 +2727,9 @@
       ],
       "values": [
         "clip",
-        "ellipsis"
+        "ellipsis",
+        "ellipsisStart",
+        "ellipsisMiddle"
       ]
     },
     "textWrap": {
