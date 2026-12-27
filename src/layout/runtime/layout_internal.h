@@ -154,6 +154,10 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                              const LnvUi *ui,
                                              const LnvlSemaStyleBlock *blk,
                                              LnvTheme *base_override,
+                                             const LnvValue *param_vals,
+                                             const LnvlSemaDoc *param_raw_doc,
+                                             const uint32_t *param_raw_val_idxs,
+                                             uint32_t param_count,
                                              LnvTheme **out_theme);
 
 /* Convert LnvlSemaVal easing payload to LnvEasing. */

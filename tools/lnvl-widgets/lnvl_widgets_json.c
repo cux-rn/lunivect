@@ -325,9 +325,16 @@ static LnvResult wj_add_prop_(Wj_ *w, const LnvlSchemaProp *p)
     if (seen->widget == widget) {
         return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' is there twice in '%.80s'", p->name, w->schema->table.widgets[widget].name);
     }
-    if (seen->row != UINT32_MAX && !wj_same_prop_(&w->schema->table.props[seen->row], p)) {
-        return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' has another type or other values than that of '%.80s': a UI cannot have both",
-                        p->name, w->schema->table.widgets[w->schema->table.props[seen->row].owner_widget_idx].name);
+    if (seen->row != UINT32_MAX) {
+        const LnvlSchemaProp *prev = &w->schema->table.props[seen->row];
+        if (!wj_same_prop_(prev, p)) {
+            return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' has another type or other values than that of '%.80s': a UI cannot have both",
+                            p->name, w->schema->table.widgets[prev->owner_widget_idx].name);
+        }
+        if (((prev->flags ^ p->flags) & (LNVL_PROP_FLAG_INHERITS | LNVL_PROP_FLAG_ATTACHED)) != 0u) {
+            return wj_fail_(w, LNV_ERR_INVALID_DATA, "property '%.80s' differs in 'inherits' or 'attached' from that of '%.80s': a UI cannot have both",
+                            p->name, w->schema->table.widgets[prev->owner_widget_idx].name);
+        }
     }
     r = lnvl_app_schema_add_prop(w->schema, p);
     if (r == LNV_ERR_LIMIT_EXCEEDED) {

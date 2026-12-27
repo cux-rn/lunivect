@@ -643,7 +643,8 @@ static void test_file(void)
         {"file://host.example.com/Share/path/to/file.txt", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//host.example.com/Share/path/to/file.txt", LNV_ERR_UNSUPPORTED, ""},
         {"file://server/share/a/../../../b", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//server/share/b", LNV_ERR_UNSUPPORTED, ""},
         {"file:////server/share/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//server/share/a", LNV_OK, "/server/share/a"},
-        {"file://localhost//server/share/a", LNV_ERR_UNSUPPORTED, "", LNV_OK, "//server/share/a", LNV_OK, "/server/share/a"},
+        {"file://localhost//server/share/a", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_OK, "/server/share/a"},
+        {"file://localhost//C:/a", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_OK, "/C:/a"},
         {"file://///server/share/a", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_OK, "/server/share/a"},      /* RFC 8089, E.3.2: Firefox */
         {"file://server", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_ERR_UNSUPPORTED, ""},
         {"file://server/", LNV_ERR_UNSUPPORTED, "", NS, "", LNV_ERR_UNSUPPORTED, ""},

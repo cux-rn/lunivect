@@ -470,7 +470,7 @@ LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out)
     elsewhere = u.host.len > 0u && !url_is_word_(u.host, "localhost");
 #if LNV_FILE_PATH_WINDOWS_
     /* A share of this computer, which "\\localhost\share" gives: only with a drive "localhost" says nothing. */
-    if (u.host.len > 0u && !url_next_is_(u.path, 1u, '/') && !url_is_drive_(u.path)) elsewhere = true;
+    if (u.host.len > 0u && !url_is_drive_(u.path)) elsewhere = true;
     if (elsewhere) {
         text[len++] = '/';
         text[len++] = '/';

@@ -10,6 +10,7 @@
 #include "lnvl_sema.h"
 #include "lnvl_sema_internal.h"
 #include "lnvl_syntax.h"
+#include "lunivect/core/text.h"
 
 #include <locale.h>
 #include <math.h>
@@ -2166,6 +2167,292 @@ static void test_effects_oom(void)
     lnvl_cst_destroy(cst);
 }
 
+/* KI-1318: finite doubles above FLT_MAX must be rejected without UB across all float-valued parsers. */
+static void test_float_overflow(void)
+{
+    static const struct {
+        const char *src;
+        const char *code;
+    } cases[] = {
+        { "--! lnvl 1\n{ Panel; width = 1e39; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; width = \"1e39dp\"; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; width = \"1e39%\"; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; width = \"1e39*\"; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; padding = 1e39; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; padding = { 1e39, 0 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; cornerRadius = { 1e39, 0, 0, 0 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; transform = { 1e39, 0, 0, 1, 0, 0 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; transform = { translate = { 1e39, 0 } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; transform = { rotate = 1e39 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; background = { type = \"radial\", radius = 1e39, stops = { { 0, \"#000\" }, { 1, \"#fff\" } } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", min = 1e39 } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", max = 1e39 } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Slider; value = 1e39; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Slider; value = -1e39; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Text; text = tr(\"k\", 1e39); }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Panel; boxShadow = { { x = 1e39, color = \"#000\" } }; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Panel; filter = { { type = \"matrix\", m = { 1e39,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0 } } }; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Panel; style = { background = \"#000\", transition = { duration = \"100ms\", easing = { cubicBezier = { 0, 1e39, 1, 1 } } } }; }\n", "LNVL3003" },
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(cases[i].src, NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, cases[i].code)) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u failed: r=%d want=%s", (unsigned)i, (int)r, cases[i].code);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
+/* KI-1319: reversed gradient stops, track max < min, and oversized track group must fail at compile time. */
+static void test_brush_and_tracks_validation(void)
+{
+    LnvlSemaDoc *doc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    static const char *const bad_cases[] = {
+        "--! lnvl 1\n{ Panel; background = { type = \"linear\", stops = { { 1, \"#fff\" }, { 0, \"#000\" } } }; }\n",
+        "--! lnvl 1\n{ Panel; style = style { background = { type = \"linear\", stops = { { 0.5, \"#fff\" }, { 0.2, \"#000\" } } }; }; }\n",
+        "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", min = 200, max = 100 } }; }\n",
+        "--! lnvl 1\n{ Grid; style = style { columns = { { size = \"1*\", min = 50, max = 10 } }; }; }\n",
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Panel; background = { type = \"linear\", stops = { { 0, \"#fff\" }, { 0.5, \"#888\" }, { 0.5, \"#444\" }, { 1, \"#000\" } } }; }\n",
+        "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", min = 100, max = 100, group = \"g\" }, { size = \"1*\", min = 50 } }; }\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(bad_cases[i], NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3004"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(ok_cases[i], NULL, &doc, &diags), LNV_OK);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    /* Track group longer than LNVL_BIND_MAX_STRING_BYTES (65536). */
+    {
+        const size_t gl = LNVL_BIND_MAX_STRING_BYTES + 1u;
+        const size_t total = gl + 128u;
+        char *buf = (char *)malloc(total);
+        size_t pos;
+        LNV_REQUIRE(buf != NULL);
+        pos = (size_t)snprintf(buf, total, "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", group = \"");
+        memset(buf + pos, 'a', gl);
+        pos += gl;
+        pos += (size_t)snprintf(buf + pos, total - pos, "\" } }; }\n");
+        (void)pos;
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(buf, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3004"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        free(buf);
+    }
+}
+
+/* KI-1320: Theme.tokens rejects nil, forward refs, and built-in refs without base; accepts earlier refs. */
+static void test_theme_tokens_rules(void)
+{
+    static const struct {
+        const char *src;
+        const char *code;
+    } bad_cases[] = {
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.tok\"] = nil; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; base = \"dark\"; tokens = { [\"my.tok\"] = nil; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.b\"] = theme \"my.a\"; [\"my.a\"] = \"#ff0000\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; base = \"dark\"; tokens = { [\"my.b\"] = theme \"my.a\"; [\"my.a\"] = \"#ff0000\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.a\"] = theme \"my.a\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; base = nil; tokens = { [\"my.b\"] = theme \"color.accent\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.b\"] = theme \"color.accent\"; }; }\n", "LNVL5004" },
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.a\"] = \"#ff0000\"; [\"my.b\"] = theme \"my.a\"; [\"my.c\"] = theme \"my.b\"; }; rules = { Panel = { background = theme \"my.c\"; }; }; }\n",
+        "--! lnvl 1\n{ Theme; name = \"T\"; base = nil; tokens = { [\"color.accent\"] = \"#112233\"; [\"my.b\"] = theme \"color.accent\"; }; }\n",
+        "--! lnvl 1\n{ Theme; name = \"T\"; base = \"dark\"; tokens = { [\"my.b\"] = theme \"color.accent\"; }; }\n",
+        "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.b\"] = theme \"color.accent\"; }; base = \"dark\"; }\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(bad_cases[i].src, NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, bad_cases[i].code)) {
+            lnv_test_failf(__FILE__, __LINE__, "bad case %u failed: r=%d want=%s", (unsigned)i, (int)r, bad_cases[i].code);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(ok_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK) {
+            lnv_test_failf(__FILE__, __LINE__, "ok case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
+/* KI-1321: tr() inherits allow_bind and forbids nesting; style rules reject nil; inline style accepts param. */
+static void test_tr_and_inline_style_rules(void)
+{
+    static const struct {
+        const char *src;
+        const char *code;
+    } bad_cases[] = {
+        { "--! lnvl 1\n{ Text; style = style { text = tr(\"k\", bind \"x\"); }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ StyleSheet; rules = { Text = { text = tr(\"k\", bind \"x\"); }; }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; rules = { Text = { text = tr(\"k\", bind \"x\"); }; }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Text; text = bind { \"a\", fallback = tr(\"k\", bind \"x\") }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Library; { Component; name = \"C\"; params = { s = { type = \"String\", default = tr(\"k\", bind \"x\") } }; { Text; text = param \"s\"; }; }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Text; text = tr(\"outer\", tr(\"inner\")); }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Text; text = tr(\"outer\", tr(\"inner\", bind \"x\")); }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; style = style { background = nil; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ StyleSheet; rules = { Panel = { background = nil; }; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; rules = { Panel = { background = nil; }; }; }\n", "LNVL3003" },
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Text; text = tr(\"k\", bind \"x\"); }\n",
+        "--! lnvl 1\n{ Text; style = style { text = tr(\"k\", 42); }; }\n",
+        "--! lnvl 1\n{ Library; { Component; name = \"Card\"; params = { bg = { type = \"Color\", default = \"#112233\" } }; { Panel; style = style { background = param \"bg\"; }; }; }; }\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(bad_cases[i].src, NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, bad_cases[i].code)) {
+            lnv_test_failf(__FILE__, __LINE__, "bad case %u failed: r=%d want=%s", (unsigned)i, (int)r, bad_cases[i].code);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(ok_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK) {
+            lnv_test_failf(__FILE__, __LINE__, "ok case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
+/* KI-1310: Slot as template root or direct Repeat child fails at compile time; forwarded & named slots pass. */
+static void test_slot_placement_and_named_target(void)
+{
+    static const char *const bad_cases[] = {
+        "--! lnvl 1\n{ Library; { Component; name = \"BadRoot\"; { Slot; }; }; }\n",
+        "--! lnvl 1\n{ Library; { Component; name = \"BadRootNamed\"; { Slot; name = \"body\"; }; }; }\n",
+        "--! lnvl 1\n{ Library; { Component; name = \"BadRep\"; { Column; { Repeat; items = bind \"xs\"; { Slot; }; }; }; }; }\n",
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Library; { Component; name = \"GoodRep\"; { Column; { Repeat; items = bind \"xs\"; { Column; { Slot; }; }; }; }; }; }\n",
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"Inner\"; { Column; { Slot; name = \"header\"; }; { Slot; }; }; };\n"
+        "  { Component; name = \"Outer\"; { Inner; { Slot; name = \"header\"; }; { Slot; }; }; };\n"
+        "  { Component; name = \"Caller\"; { Outer; { Text; slot = \"header\"; text = \"H\"; }; { Text; text = \"B\"; }; }; };\n"
+        "}\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(bad_cases[i], NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, "LNVL3007")) {
+            lnv_test_failf(__FILE__, __LINE__, "bad case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(ok_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK) {
+            lnv_test_failf(__FILE__, __LINE__, "ok case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
+/* A child of a component call that fits no Slot would be missing without a word. */
+static void test_slot_targets(void)
+{
+#define LIB_ "--! lnvl 1\n{ Library;\n" \
+    "  { Component; name = \"Both\"; { Column; { Slot; name = \"head\"; }; { Slot; }; }; };\n" \
+    "  { Component; name = \"Named\"; { Column; { Slot; name = \"head\"; }; { Slot; name = \"foot\"; }; }; };\n" \
+    "  { Component; name = \"None\"; { Column; { Text; text = \"x\"; }; }; };\n"
+    static const struct { const char *src; const char *code; const char *message; const char *hint; } cases[] = {
+        {LIB_ "  { Component; name = \"C\"; { Both; { Text; slot = \"heda\"; text = \"H\"; }; }; };\n}\n",
+         "LNVL3007", "'Both' has no Slot named 'heda'", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Text; text = \"H\"; }; }; };\n}\n",
+         "LNVL3007", "'Named' has no default Slot", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { None; { Text; text = \"H\"; }; }; };\n}\n",
+         "LNVL3007", "'None' does not accept child nodes: its template has no Slot", "add { Slot; } inside the template of 'None'"},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Slot; }; }; };\n}\n",
+         "LNVL3007", "'Named' has no default Slot", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Slot; name = \"other\"; }; }; };\n}\n",
+         "LNVL3007", "'Named' has no Slot named 'other'", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { Both; { Slot; slot = \"head\"; }; }; };\n}\n",
+         "LNVL3002", "unknown field on Slot (expected name)",
+         "a Slot goes into the Slot of the same name; for another one, put it in a container: "
+         "{ Column; slot = \"other\"; { Slot; name = \"mine\"; }; }"},
+        {LIB_ "  { Component; name = \"C\"; { Both; { Text; slot = 3; text = \"H\"; }; }; };\n}\n",
+         "LNVL3003", "slot target expects a non-empty String", NULL},
+        /* right ones */
+        {LIB_ "  { Component; name = \"C\"; { Both; { Repeat; slot = \"head\"; items = bind \"xs\"; { Text; text = \"r\"; }; }; "
+              "{ Slot; name = \"goesToTheDefault\"; }; }; };\n"
+              "  { Component; name = \"D\"; { C; { Text; slot = \"goesToTheDefault\"; text = \"t\"; }; }; };\n}\n",
+         NULL, NULL, NULL},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Column; slot = \"foot\"; { Slot; }; }; "
+              "{ Text; slot = \"head\"; when = bind \"on\"; text = \"t\"; }; }; };\n}\n",
+         NULL, NULL, NULL},
+    };
+#undef LIB_
+    LnvStrBuf sb;
+    uint32_t i, n;
+    for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(cases[i].src, NULL, &doc, &diags);
+        const LnvlSemaDiag *d = cases[i].code != NULL ? find_diag_code_(diags, cases[i].code) : NULL;
+        if (cases[i].code == NULL) {
+            if (r != LNV_OK || diags->count != 0u) lnv_test_failf(__FILE__, __LINE__, "case %u: r=%d", (unsigned)i, (int)r);
+        } else if (r != LNV_ERR_PARSE || d == NULL || diags->count != 1u || strcmp(d->message, cases[i].message) != 0 ||
+                   (cases[i].hint != NULL && strcmp(d->hint, cases[i].hint) != 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u: r=%d count=%u '%s' '%s'", (unsigned)i, (int)r,
+                           (unsigned)(diags != NULL ? diags->count : 0u), d != NULL ? d->message : "-", d != NULL ? d->hint : "-");
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    /* At most 64 names in one component. */
+    for (n = 64u; n <= 65u; n++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        lnv_strbuf_init(&sb, lnv_default_allocator());
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "--! lnvl 1\n{ Library; { Component; name = \"Many\"; { Column; "));
+        for (i = 0u; i < n * 2u; i++) LNV_CHECK_OK(lnv_strbuf_appendf(&sb, "{ Slot; name = \"s%u\"; }; ", (unsigned)(i % n)));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "}; }; }\n"));
+        LNV_CHECK_EQ_INT(run_sema_(lnv_strbuf_cstr(&sb), NULL, &doc, &diags), n == 64u ? LNV_OK : LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3007") == (n == 65u));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        lnv_strbuf_destroy(&sb);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2179,6 +2466,12 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.date_time_literals", test_date_time_literals },
     { "layout.sema.effects_literals", test_effects_literals },
     { "layout.sema.effects_oom", test_effects_oom },
+    { "layout.sema.float_overflow", test_float_overflow },
+    { "layout.sema.brush_and_tracks_validation", test_brush_and_tracks_validation },
+    { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },
+    { "layout.sema.tr_and_inline_style_rules", test_tr_and_inline_style_rules },
+    { "layout.sema.slot_placement_and_named_target", test_slot_placement_and_named_target },
+    { "layout.sema.slot_targets", test_slot_targets },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },

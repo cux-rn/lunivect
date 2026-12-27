@@ -189,6 +189,17 @@ static void test_wj_errors(void)
         {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"q\", \"type\": \"Bool\" }, { \"name\": \"p\", \"type\": \"Int32\" } ] },\n"
                  "{ \"name\": \"B\", \"content\": \"none\", \"properties\": [ { \"name\": \"q\", \"type\": \"Bool\" }, { \"name\": \"p\", \"type\": \"Float\" } ] }"),
          "w.json:4: property 'p' has another type or other values than that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"inherits\": true } ] },\n"
+                 "{ \"name\": \"B\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\" } ] }"),
+         "w.json:4: property 'p' differs in 'inherits' or 'attached' from that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\" } ] },\n"
+                 "{ \"name\": \"B\", \"content\": \"none\", \"properties\": [ { \"name\": \"p\", \"type\": \"Int32\", \"inherits\": true } ] }"),
+         "w.json:4: property 'p' differs in 'inherits' or 'attached' from that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"properties\": [ { \"name\": \"A.x\", \"type\": \"Int32\", \"attached\": true, \"inherits\": true } ] },\n"
+                 "{ \"name\": \"B\", \"content\": \"none\", \"properties\": [ { \"name\": \"A.x\", \"type\": \"Int32\", \"attached\": true } ] }"),
+         "w.json:4: property 'A.x' differs in 'inherits' or 'attached' from that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},
+        {WT_PROP("{ \"name\": \"also\", \"type\": \"Int32\", \"inherits\": true }"),
+         "w.json:5: property 'also' differs in 'inherits' or 'attached' from that of 'Before': a UI cannot have both", LNV_ERR_INVALID_DATA},
         {WT_FILE("{ \"name\": \"A\", \"content\": \"none\", \"events\": [ { \"name\": \"onP\", \"routing\": \"direct\" }, { \"name\": \"onQ\", \"routing\": \"bubble\" } ] },\n"
                  "{ \"name\": \"B\", \"content\": \"none\", \"events\": [ { \"name\": \"onP\", \"routing\": \"direct\" },\n{ \"name\": \"onQ\", \"routing\": \"direct\" } ] }"),
          "w.json:5: event 'onQ' has another routing than that of 'A': a UI cannot have both", LNV_ERR_INVALID_DATA},

@@ -17,6 +17,7 @@ struct LnvAppMenuBridge_ {
     LnvUi *observed_ui;          /* whose commands the native menu shows */
     uint64_t cmd_listener;
     LnvNode scope;               /* the focused node of observed_ui when the native menu was made */
+    uint64_t keymap_gen;         /* keymap generation when the native menu was made */
     LnvAppMenuPlan_ plan;        /* the native menu, as the platform has it */
     uint64_t menu_epoch;         /* of `plan` */
     bool has_plan;
@@ -153,7 +154,7 @@ typedef struct LnvAmbBuildNode_ {
 
 typedef struct LnvAmbCtx_ {
     const LnvAllocator *alloc;
-    const LnvUi *ui;
+    LnvUi *ui;
     LnvNode scope;      /* the focused node of `ui` */
     uint32_t edit;      /* LNV_UI_EDIT_* of it */
     LnvAmbBuildNode_ nodes[LNV_APP_MENU_MAX_ITEMS];
@@ -315,11 +316,14 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
     LnvCommand cmd = {0u};
     LnvNode scope = c->scope;
     LnvCommandInfo info = lnv_command_info_default();
+    bool has_chords = false;
+    LnvKeyChord eff_chord;
     int32_t ni;
     size_t off = 0u;
     LnvResult r;
 
     memset(&sc, 0, sizeof(sc));
+    memset(&eff_chord, 0, sizeof(eff_chord));
     if (c->ui != NULL && cmd_name != NULL && cmd_name[0] != '\0') {
         in_scope = lnv_ui_find_command(c->ui, cmd_name, scope, &cmd) == LNV_OK && cmd.id != 0u;
         /* One bound elsewhere still tells the name and the shortcut: only the state of the item then changes
@@ -333,17 +337,16 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
                 checked = in_scope && info.checked;
             }
         }
-        /* RFC-0028 §2.4: map ONLY single-stroke chords[0] to macOS NSMenu. */
+        /* RFC-0028 §2.4: inspect effective chords[0]; only single-stroke chords may bind to NSMenu. */
         {
             LnvKeyChord chords[LNV_KEYMAP_MAX_CHORDS_PER_COMMAND];
             uint32_t cnt = 0u;
             LnvKeybindingOrigin orig = LNV_KEYBINDING_DEFAULT;
             if (lnv_ui_keymap_get_effective(c->ui, cmd_name, scope,
                                             chords, LNV_KEYMAP_MAX_CHORDS_PER_COMMAND, &cnt, &orig) == LNV_OK &&
-                cnt > 0u &&
-                chords[0].first.key != LNV_KEY_UNKNOWN &&
-                chords[0].second.key == LNV_KEY_UNKNOWN) {
-                (void)lnv_amb_take_unique_shortcut_(c, chords[0].first.key, chords[0].first.mods, &sc);
+                cnt > 0u) {
+                has_chords = true;
+                eff_chord = chords[0];
             }
         }
     }
@@ -360,12 +363,38 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
     if (raw_lbl == NULL || raw_lbl[0] == '\0') raw_lbl = cmd_name;
     if (raw_lbl == NULL || raw_lbl[0] == '\0') return LNV_OK; /* skip empty anonymous item */
 
-    /* Apply standard macOS shortcut for relocated Quit/Settings if none bound yet. */
+    /* Resolve single-stroke shortcut against the same keymap dispatch query as real key-down:
+     * - active in-scope enabled command gets the key only when dispatch resolves to this exact command;
+     * - disabled or out-of-scope item keeps a gray shortcut only when dispatch resolves to NONE (first wins). */
+    if (c->ui != NULL && has_chords &&
+        eff_chord.first.key != LNV_KEY_UNKNOWN &&
+        eff_chord.second.key == LNV_KEY_UNKNOWN) {
+        LnvCommand winner = {0u};
+        uint32_t km_res = lnv_ui_keymap_resolve_first_stroke_(c->ui, c->scope,
+                                                              eff_chord.first.key, eff_chord.first.mods,
+                                                              &winner);
+        bool allow_sc = (in_scope && info.enabled)
+                            ? (km_res == LNV_KEYMAP_RESOLVE_COMMAND && winner.id == cmd.id)
+                            : (km_res == LNV_KEYMAP_RESOLVE_NONE);
+        if (allow_sc) {
+            (void)lnv_amb_take_unique_shortcut_(c, eff_chord.first.key, eff_chord.first.mods, &sc);
+        }
+    }
+
+    /* Without a shortcut of its own that the menu can show, Quit, Settings and Hide have the standard one of macOS, unless
+     * that key does something else now. */
     if (sc.key == LNV_KEY_UNKNOWN) {
-        if (role == LNV_APP_MENU_ROLE_QUIT) (void)lnv_amb_take_unique_shortcut_(c, (LnvKey)'q', LNV_MOD_SUPER, &sc);
-        else if (role == LNV_APP_MENU_ROLE_SETTINGS) (void)lnv_amb_take_unique_shortcut_(c, (LnvKey)',', LNV_MOD_SUPER, &sc);
-        else if (role == LNV_APP_MENU_ROLE_HIDE) (void)lnv_amb_take_unique_shortcut_(c, (LnvKey)'h', LNV_MOD_SUPER, &sc);
-        else if (role == LNV_APP_MENU_ROLE_HIDE_OTHERS) (void)lnv_amb_take_unique_shortcut_(c, (LnvKey)'h', LNV_MOD_SUPER | LNV_MOD_ALT, &sc);
+        LnvKey dk = LNV_KEY_UNKNOWN;
+        LnvKeyMods dm = 0u;
+        if (role == LNV_APP_MENU_ROLE_QUIT) { dk = (LnvKey)'q'; dm = LNV_MOD_SUPER; }
+        else if (role == LNV_APP_MENU_ROLE_SETTINGS) { dk = (LnvKey)','; dm = LNV_MOD_SUPER; }
+        else if (role == LNV_APP_MENU_ROLE_HIDE) { dk = (LnvKey)'h'; dm = LNV_MOD_SUPER; }
+        else if (role == LNV_APP_MENU_ROLE_HIDE_OTHERS) { dk = (LnvKey)'h'; dm = LNV_MOD_SUPER | LNV_MOD_ALT; }
+        if (dk != LNV_KEY_UNKNOWN &&
+            (c->ui == NULL ||
+             lnv_ui_keymap_resolve_first_stroke_(c->ui, c->scope, dk, dm, NULL) == LNV_KEYMAP_RESOLVE_NONE)) {
+            (void)lnv_amb_take_unique_shortcut_(c, dk, dm, &sc);
+        }
     }
 
     r = lnv_amb_intern_label_(c, raw_lbl, &off);
@@ -651,7 +680,7 @@ static LnvResult lnv_amb_populate_auto_app_menu_(LnvAmbCtx_ *c, int32_t app_idx,
 
 LnvResult lnv_app_menu_translate_model_(const LnvAllocator *alloc,
                                         const LnvMenuModel *model,
-                                        const LnvUi *ui,
+                                        LnvUi *ui,
                                         const char *app_name,
                                         LnvAppMenuPlan_ *out_plan)
 {
@@ -916,10 +945,15 @@ static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, uint32_t changed, v
     const LnvMenuModelNode_ *tops;
     uint32_t count = 0u;
     if (b->dirty || b->model == NULL || cmd.id == 0u || changed == LNV_COMMAND_CHANGE_ICON) return;
-    tops = lnv_menu_model_top_menus_(b->model, &count);
-    if (lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK && info.name != NULL &&
-        !lnv_amb_model_uses_(tops, count, info.name)) {
-        return;
+    /* Changes to existence, enabled state, or shortcuts on ANY command (even outside the menu)
+     * can shadow, un-shadow, or turn a menu item's key into a chord prefix. */
+    if ((changed & (LNV_COMMAND_CHANGE_CREATED | LNV_COMMAND_CHANGE_DESTROYED |
+                    LNV_COMMAND_CHANGE_ENABLED | LNV_COMMAND_CHANGE_SHORTCUT)) == 0u) {
+        tops = lnv_menu_model_top_menus_(b->model, &count);
+        if (lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK && info.name != NULL &&
+            !lnv_amb_model_uses_(tops, count, info.name)) {
+            return;
+        }
     }
     b->dirty = true;
 }
@@ -1005,13 +1039,17 @@ static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
     LnvPlatform *plat = lnv_app_get_platform_internal_(b->app);
     LnvUi *ui = (b->model != NULL) ? lnv_amb_active_ui_(b) : NULL;
     LnvAppMenuPlan_ next;
+    LnvNode next_scope = {0u};
+    uint64_t next_km_gen = 0u;
     LnvResult r = LNV_OK;
 
     b->dirty = false;
     memset(&next, 0, sizeof(next));
     lnv_amb_observe_ui_(b, ui);
-    b->scope.id = 0u;
-    if (ui != NULL) b->scope = lnv_ui_focused(ui);
+    if (ui != NULL) {
+        next_scope = lnv_ui_focused(ui);
+        next_km_gen = lnv_ui_keymap_gen_(ui);
+    }
     if (b->model != NULL) {
         r = lnv_app_menu_translate_model_(lnv_app_get_alloc_internal_(b->app), b->model, ui,
                                           lnv_app_get_name_internal_(b->app), &next);
@@ -1030,6 +1068,8 @@ static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
             if (b->has_plan) lnv_app_menu_plan_destroy_(&b->plan);
             b->plan = next;
             b->has_plan = true;
+            b->scope = next_scope;
+            b->keymap_gen = next_km_gen;
             return LNV_OK;
         }
         lnv_app_menu_plan_destroy_(&next);
@@ -1048,6 +1088,8 @@ static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
         lnv_app_menu_plan_destroy_(&b->plan);
         b->has_plan = false;
     }
+    b->scope = next_scope;
+    b->keymap_gen = next_km_gen;
     return r;
 }
 
@@ -1135,7 +1177,10 @@ void lnv_app_menu_bridge_flush_(LnvApp *app)
         lnv_amb_observe_ui_(b, ui);
         if (b->cmd_listener != 0u) b->dirty = true;
     }
-    if (!b->dirty && ui == b->observed_ui && (ui == NULL || lnv_ui_focused(ui).id == b->scope.id)) return;
+    if (!b->dirty && ui == b->observed_ui &&
+        (ui == NULL || (lnv_ui_focused(ui).id == b->scope.id && lnv_ui_keymap_gen_(ui) == b->keymap_gen))) {
+        return;
+    }
     shown = b->has_plan;
     (void)lnv_amb_update_native_(b);
     if (b->has_plan != shown) (void)lnv_amb_sync_all_(b, b->model);

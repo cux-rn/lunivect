@@ -400,7 +400,8 @@ LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
 Instantiate a `LNV_LAYOUT_DOC_UI` document into `ui` under `desc->parent` (or `lnv_ui_root(ui)`).
 On failure (including OOM, or if a callback invoked during instantiation destroys the instance),
 atomically rolls back all created nodes and model subscriptions (returning `LNV_ERR_PRECONDITION`
-on callback-triggered destruction).
+on callback-triggered destruction). Calling during layout and draw or in a function that formats
+an item fails with `LNV_ERR_PRECONDITION` without modifying `ui` or subscribing to `desc->model`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
         LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
@@ -448,8 +449,12 @@ pending deferred destruction, or called on the wrong thread).
 LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);
 ```
 
-Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions so bindings
-keep their fallback/default values) and re-evaluate all bindings, `when`, and `Repeat` blocks.
+Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions and restores
+bindings, including `TWO_WAY` bindings, to their `fallback` values when present) and re-evaluate
+all bindings, `when`, and `Repeat` blocks across the entire tree.
+If rebinding fails on one node, that binding falls back to its `fallback` value while traversal
+continues for the rest of the tree, any pending sync queue is still drained, and the first error
+is returned.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
 deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
 during layout and draw and in a function that formats an item.
@@ -486,8 +491,12 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
 Differentially hot-reload `inst` to `new_doc`, preserving matched `LnvNode` instances (focus,
 scroll offset, TextField content/cursor/undo, active animations) while updating only changed
 properties, bindings, and subtrees (RFC-0015 §6.3).
-On partial failure (e.g. OOM), `inst` remains valid, consistent, convergent on retry, and retains
-all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases `new_doc`.
+On partial failure (e.g. OOM), already-applied mutations are not rolled back, but `inst` returns
+the error, leaves no half-initialized binding slots (`ui_bind_sub == 0`) or dangling
+subscriptions, keeps node names consistent with their content, keeps subsequent
+`lnv_layout_instance_retranslate` error-free, converges when retrying the same `new_doc`, and
+retains all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases
+`new_doc`.
 Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
 deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
 during layout and draw and in a function that formats an item.

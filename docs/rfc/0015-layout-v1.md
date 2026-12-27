@@ -184,7 +184,7 @@ sep            = "," | ";" ;
      - 项模板内 `index` 为当前 `int32` 下标（`0..count-1`），`item` 指向路径前缀 `"<items_path>[<i>]"`，因此 `item.name` 在运行期解析为 `LnvModel::get("<items_path>[<i>].name")`；
      - 超过 1 000 项的动态列表应使用 `ListView` + `LnvListModel`（`RFC-0014`），`layoutc` 在可静态识别的大列表上给出 lint 警告 `LNVL6004`。
 2. **`Component`**：
-   - 字段：`name = "TrackRow"`（PascalCase，不能与内置控件重名）、`params = { title = "String", duration = { type = "Float", default = 0 } }`、唯一子节点作为模板；模板内在字段位置可用 `param "title"` 引用参数，在绑定表达式内可用 **`param.title`**（编译为 `OP_LOAD_PARAM`）参与求值，并用 `{ Slot; }`（最多一个默认插槽，可选 `name = "footer"` 具名插槽）承接调用方传入的子节点。
+   - 字段：`name = "TrackRow"`（PascalCase，不能与内置控件重名）、`params = { title = "String", duration = { type = "Float", default = 0 } }`、唯一子节点作为模板；模板内在字段位置可用 `param "title"` 引用参数，在绑定表达式内可用 **`param.title`**（编译为 `OP_LOAD_PARAM`）参与求值，并用 `{ Slot; }`（默认插槽）或 `{ Slot; name = "footer"; }`（具名插槽）承接调用方传入的子节点；调用方直接子节点通过 `slot = "footer"` 指定目标具名插槽，未指定者落入默认插槽。组件可把自身的 `{ Slot; }`（含具名）作为子节点转交给内层组件，任意层数均保持最外层调用方作用域。`Slot` 不能作为 `Component` 模板根节点，也不能直接作为 `Repeat` 的项模板子节点（须包裹在容器控件内，否则编译期报 `LNVL3007`）。调用方的子节点找不到对应的插槽时（名字不存在、没有默认插槽、模板里一个插槽都没有）也报 `LNVL3007`，不会悄悄丢掉；转交的具名 `Slot` 在内层没有同名插槽时落入内层的默认插槽。`Slot` 自己不能写 `slot`：它进入同名的插槽，要换名字就包一层容器，由容器写 `slot`。一个组件的插槽名最多 64 种。
    - 组件实例化时，其根节点以调用方指定的 `id`（若提供）命名，组件内部后代的 `id` 形成 `id` 路径层级（如 `"header/playBtn"`），外部通过 `lnv_ui_find(ui, root, "header/playBtn")` 定位。
    - 禁止直接或间接递归引用自身（编译期循环检测报 `LNVL3009`）。
 3. **`StyleSheet` & `Theme`**：
@@ -315,7 +315,7 @@ typedef struct LnvlbSectionEntry_ {
 
 - 严格校验：文件长度 `[64, 8 MiB]`、魔数、`format_version == 1`、`lang_major == 1`、`total_size == input_len`、保留字段为 0、CRC32C 匹配、节表无越界/无重叠、所有字符串/符号/值/节点索引在界内、节点树无环且深度 ≤ 256、节点总数 ≤ 200 000、字节码跳转目标与栈深静态验证（验证器确保执行不会栈下溢或栈上溢超 64）。
 - 任一结构校验失败返回 `LNV_ERR_INVALID_DATA`（超资源上限返回 `LNV_ERR_LIMIT_EXCEEDED`；不支持的新版本或未知 `REQUIRED` 节返回 `LNV_ERR_UNSUPPORTED`），绝不崩溃或越界读取。
-- **`metadata_hash` 不匹配与 `ENUM`/`FLAGS` 按名重映射**：`metadata_hash` 不匹配时不直接拒载，而是按 `SYMT` 名称在 `lnv_layout_instantiate` 时逐项查询 `lnv_ui_find_widget`/`lnv_ui_find_property`/`lnv_ui_find_event` 并核对 `LnvValueType`；同时 `VALP` 中所有 `ENUM`/`FLAGS` 常量在实例化时一律按值名对照当前属性的 `value_names` 重映射为运行时下标/位掩码（无论 `metadata_hash` 是否变化）。属性缺失、类型变化或枚举/标志值名找不到时，均按同一规则处理：产出诊断并跳过该属性（若控件本身不存在则返回 `LNV_ERR_NOT_FOUND`）。
+- **`metadata_hash` 不匹配与 `ENUM`/`FLAGS` 按名重映射**：`metadata_hash` 不匹配时不直接拒载，而是按 `SYMT` 名称在 `lnv_layout_instantiate` 时逐项查询 `lnv_ui_find_widget`/`lnv_ui_find_property`/`lnv_ui_find_event` 并核对 `LnvValueType`；同时 `VALP` 中所有 `ENUM`/`FLAGS` 常量在实例化时一律按值名对照当前属性的 `value_names` 重映射为运行时下标/位掩码（无论 `metadata_hash` 是否变化）。属性缺失、类型变化或枚举/标志值名找不到时，均按同一规则处理：产出诊断并跳过该属性（若控件本身不存在则返回 `LNV_ERR_NOT_FOUND`）。热重载（`lnv_layout_apply_patch`）时被跳过的属性保持节点现有的值，不清成默认；以后的文档不再写这个属性时才清除（KI-1314）。
 
 ---
 
@@ -542,9 +542,9 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
   5. 新增/删除节点：仅增删变化子树；删除节点含焦点时，按 `RFC-0011` §7.3 由 UI 将焦点安全移至最近可聚焦祖先或清空；
   6. 仅样式/主题变更：重建实例局部 `LnvTheme` 并调用 `lnv_node_set_theme`，触发最小范围重新协调；
   7. **补丁失败后的契约（如中途 OOM，须在 `T3-LAY-03` 配 OOM 注入测试验证）**：
-     - 失败后返回 `LNV_ERR_OUT_OF_MEMORY`（或对应错误码）并记错误日志，**`inst` 仍然有效**（可继续渲染、交互、再次打补丁或正常销毁）；
-     - 树上每个节点要么完整保持旧状态，要么完整处于新状态，绝不遗留半初始化节点或悬空订阅；
-     - 实例内部映射表、绑定记录与实际 UI 节点树保持严格一致；
+     - 失败后返回 `LNV_ERR_OUT_OF_MEMORY`（或对应错误码）并记错误日志，不要求将已生效的节点或属性完全退回旧状态，但 **`inst` 仍然有效**（可继续渲染、交互、换语言、再次打补丁或正常销毁）；
+     - 绝不遗留半初始化绑定槽位（绑定失败、`ui_bind_sub` 为 0 的槽位绝不挂入节点链表）或悬空模型/事件订阅；
+     - 节点查找名称与内容保持一致（类与局部主题准备失败时不会提前改名），且此后调用 `lnv_layout_instance_retranslate` 不会产生虚假错误；
      - 再次调用 `lnv_layout_apply_patch`（无论传入同一份 `new_doc` 还是更新的文档）都能可靠收敛到目标状态；
      - **文档引用保活防 UAF**：实例持有的 `LnvLayoutDoc` 引用集合必须覆盖树上仍在使用的全部字节码与字符串（部分应用失败时同时保留对旧文档与新文档的 `retain` 引用，直至下一次成功的 `apply_patch` 替换全部引用或 `lnv_layout_instance_destroy` 统一释放），确保调用方在 `apply_patch` 返回后立刻 `release(new_doc)` 绝不触发 UAF。
 
