@@ -415,6 +415,8 @@ static void test_offer_arguments(void)
     static const char *const bad[2] = { "text/plain", "nothing" };
     static const char *const null_type[2] = { "text/plain", NULL };
     static const char *const twice[2] = { "x/a;B=c", "X/A; b=c" };
+    static const char *const dup_skipped_plain[3] = { "text/plain", "text/plain;charset=utf-8", "text/plain;charset=utf-8" };
+    static const char *const dup_skipped_plain2[3] = { "text/plain; charset=utf-8", "text/plain", "TEXT/PLAIN" };
     const char *many[65];
     char names[65][16];
     OfferFx f;
@@ -443,6 +445,10 @@ static void test_offer_arguments(void)
     d = offerer_offer(&o, null_type, 2u);
     LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_INVALID_ARGUMENT);
     d = offerer_offer(&o, twice, 2u);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_INVALID_ARGUMENT);
+    d = offerer_offer(&o, dup_skipped_plain, 3u);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_INVALID_ARGUMENT);
+    d = offerer_offer(&o, dup_skipped_plain2, 3u);
     LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_INVALID_ARGUMENT);
     d = offerer_offer(&o, many, 65u);
     LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_LIMIT_EXCEEDED);

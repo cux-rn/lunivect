@@ -123,6 +123,7 @@ void lnv_clip_offer_end_(LnvPlatform *p, LnvClipOffer_ *o)
 
 LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, const char *what, LnvResult *out_r, const char *fn)
 {
+    char seen[LNV_TRANSFER_MAX_TYPES][LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     uint32_t n;
     char (*canon)[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     const char **types, **names;
@@ -141,10 +142,16 @@ LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, c
         return NULL;
     }
     for (i = 0u; i < n; ++i) {
-        char c[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-        if (!lnv_platform_mime_canonicalize_(offer->types[i], c, NULL)) {   /* NULL is none either */
+        if (!lnv_platform_mime_canonicalize_(offer->types[i], seen[i], NULL)) {   /* NULL is none either */
             *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: types[%u] is no MIME type", fn, (unsigned)i);
             return NULL;
+        }
+        /* Compare against every prior input entry, not only kept ones, so skipped plain-text aliases still catch duplicates. */
+        for (k = 0u; k < i; ++k) {
+            if (strcmp(seen[k], seen[i]) == 0) {
+                *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: '%s' is there twice", fn, seen[i]);
+                return NULL;
+            }
         }
         text += strlen(offer->types[i]) + 1u;             /* at most 129 each: it is a MIME type */
     }
@@ -166,18 +173,11 @@ LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, c
     at += n * sizeof(*canon);
     for (i = 0u; i < n; ++i) {
         const size_t len = strlen(offer->types[i]) + 1u;
-        (void)lnv_platform_mime_canonicalize_(offer->types[i], canon[count], NULL);
-        for (k = 0u; k < count; ++k) {
-            if (strcmp(canon[k], canon[count]) == 0) {
-                *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: '%s' is there twice", fn, canon[count]);
-                lnv_clip_offer_free_(p, o);
-                return NULL;
-            }
-        }
-        if (lnv_platform_mime_is_plain_utf8_(canon[count])) {
+        if (lnv_platform_mime_is_plain_utf8_(seen[i])) {
             if (plain) continue;
             plain = true;
         }
+        memcpy(canon[count], seen[i], strlen(seen[i]) + 1u);
         memcpy(at, offer->types[i], len);
         types[count] = at;
         names[count] = canon[count];
