@@ -972,20 +972,37 @@ void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 v
             lnv_uiev_set_managed_state_(ui, on, LNV_STATE_HOVER, false);
             (void)lnv_uiev_dispatch_internal_(ui, h, LNV_UI_EVENT_POINTER_LEAVE, LNV_ROUTING_DIRECT, ts_ns, true,
                                               vp_pt, in_ev, NULL);
+            if (ui->hovered_node.id != new_hit.id) {
+                /* Stop dispatching once a callback changes hovered_node, but clear stale HOVER bits on the
+                 * remaining old suffix nodes that are not on the current hovered chain (KI-1263). */
+                uint32_t j;
+                for (j = i - 1u; j > common; --j) {
+                    LnvNode rh = old_chain[j - 1u];
+                    LnvUiNode_ *rn = lnv_ui_get_node_(ui, rh);
+                    if (rn != NULL && !lnv_uiev_is_ancestor_(ui, rh, ui->hovered_node)) {
+                        lnv_uiev_set_managed_state_(ui, rn, LNV_STATE_HOVER, false);
+                    }
+                }
+                break;
+            }
         }
     }
 
     /* 2. Enter new non-overlapping suffix from shallow to deep (RFC-0011 §7.2). */
-    for (i = common; i < new_len; ++i) {
+    for (i = common; i < new_len && ui->hovered_node.id == new_hit.id; ++i) {
         LnvNode h = new_chain[i];
         LnvUiNode_ *nn = lnv_ui_get_node_(ui, h);
-        if (nn != NULL) {
+        if (nn != NULL && lnv_uiev_is_ancestor_(ui, h, ui->hovered_node)) {
             lnv_uiev_set_managed_state_(ui, nn, LNV_STATE_HOVER, true);
             (void)lnv_uiev_dispatch_internal_(ui, h, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT, ts_ns, true,
                                               vp_pt, in_ev, NULL);
         }
     }
-    lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns, vp_pt);
+    if (ui->hovered_node.id != new_hit.id) {
+        ui->cursor_stale = true;
+        lnv_uisb_pointer_over_(ui, ui->hovered_node);
+    }
+    lnv_uiev_update_tooltip_for_hover_(ui, ui->hovered_node, ts_ns, vp_pt);
 }
 
 LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, LnvViewportId viewport, uint64_t pointer_id, bool create)

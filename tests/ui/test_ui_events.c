@@ -2948,6 +2948,120 @@ static void test_property_changed_without_memory(void)
     }
 }
 
+typedef struct HoverMutCtx_ {
+    LnvNode target;
+    LnvNode new_parent;
+    int mode;
+    int target_enters;
+} HoverMutCtx_;
+
+static void hover_mut_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HoverMutCtx_ *c = (HoverMutCtx_ *)user;
+    LNV_UNUSED(ev);
+    if (c->mode == 1) {
+        LNV_CHECK_OK(lnv_node_append(ui, c->new_parent, c->target));
+    } else {
+        LNV_CHECK_OK(lnv_node_detach(ui, c->target));
+    }
+}
+
+static void hover_count_enter_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HoverMutCtx_ *c = (HoverMutCtx_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    c->target_enters++;
+}
+
+/* KI-1263: When POINTER_LEAVE or an ancestor's POINTER_ENTER detaches or moves the new hover target,
+ * lnv_uiev_update_hover_ must stop entering the stale chain, leave no stuck LNV_STATE_HOVER on detached
+ * or old-chain nodes, and sync tooltip/cursor against the current hovered_node. */
+static void test_hover_callback_detaches_or_moves_target(void)
+{
+    int mode;
+    for (mode = 0; mode < 3; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode root, row, p0, a, p1, b, p2;
+        HoverMutCtx_ hc;
+        LnvEvent ev;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+        root = lnv_ui_root(ui);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &a) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &b) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_append(ui, root, row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, row, p0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, p0, a) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, row, p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, p1, b) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, row, p2) == LNV_OK);
+
+        LNV_CHECK_OK(lnv_node_set_length(ui, a, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, a, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, b, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, b, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, p2, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, p2, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_string(ui, b, LNV_PROP_TOOL_TIP, "b tip"));
+
+        memset(&hc, 0, sizeof(hc));
+        hc.target = b;
+        hc.new_parent = p2;
+        hc.mode = mode;
+        LNV_CHECK_OK(lnv_node_on(ui, b, LNV_UI_EVENT_POINTER_ENTER, 0u, hover_count_enter_cb_, &hc, NULL));
+        if (mode == 2) {
+            LNV_CHECK_OK(lnv_node_on(ui, p1, LNV_UI_EVENT_POINTER_ENTER, 0u, hover_mut_cb_, &hc, NULL));
+        } else {
+            LNV_CHECK_OK(lnv_node_on(ui, a, LNV_UI_EVENT_POINTER_LEAVE, 0u, hover_mut_cb_, &hc, NULL));
+        }
+
+        step_frame(ui, 600.0f, 300.0f, 10 * LNV_NS_PER_MS);
+
+        /* Hover onto A (50, 50). */
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 50.0f, 50.0f, 20 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 600.0f, 300.0f, 20 * LNV_NS_PER_MS);
+        LNV_CHECK((lnv_node_states(ui, a) & LNV_STATE_HOVER) != 0u);
+        LNV_CHECK((lnv_node_states(ui, p0) & LNV_STATE_HOVER) != 0u);
+
+        /* Move onto B (150, 50): callback detaches or reparents B. */
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 150.0f, 50.0f, 30 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 600.0f, 300.0f, 30 * LNV_NS_PER_MS);
+
+        LNV_CHECK_EQ_INT(hc.target_enters, 0);
+        LNV_CHECK((lnv_node_states(ui, b) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, p0) & LNV_STATE_HOVER) == 0u);
+        {
+            int64_t deadline = 0;
+            (void)lnv_ui_needs_frame(ui, &deadline);
+            LNV_CHECK(deadline == INT64_MAX);
+        }
+
+        /* Move pointer to empty space (500, 250): nothing remains hovered. */
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 500.0f, 250.0f, 40 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 600.0f, 300.0f, 40 * LNV_NS_PER_MS);
+        LNV_CHECK((lnv_node_states(ui, b) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, p0) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, p1) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, a) & LNV_STATE_HOVER) == 0u);
+
+        if (mode != 1) lnv_node_destroy(ui, b);
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.property_changed_values_stay", test_property_changed_values_stay},
@@ -2972,5 +3086,6 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.captured_control_disabled_or_hidden_cancels", test_captured_control_disabled_or_hidden_cancels},
     {"ui.events.hit_test_zorder_oom_fallback", test_hit_test_zorder_oom_fallback},
     {"ui.events.window_focus_lost_closes_light_dismiss_only", test_window_focus_lost_closes_light_dismiss_only},
+    {"ui.events.hover_callback_detaches_or_moves_target", test_hover_callback_detaches_or_moves_target},
 };
 LNV_TEST_SUITE_COUNT(ui_events);
