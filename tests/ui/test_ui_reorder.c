@@ -6016,6 +6016,446 @@ static void test_place_is_lost_for_good(void)
     }
 }
 
+typedef struct RlInDropCtx {
+    RlUi *target;
+    LnvNode row_node;
+    LnvDragAction want_accept;
+    uint32_t over_calls;
+    uint32_t drop_calls;
+    LnvResult over_drop_input_r;
+    LnvResult over_move_r;
+    LnvResult move_r;
+    LnvResult sem_fwd_r;
+    LnvResult sem_bwd_r;
+    LnvResult drop_input_r;
+    LnvResult accept_r;
+    uint8_t first_byte;
+    uint8_t last_byte;
+} RlInDropCtx;
+
+static void rl_in_drop_over_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    RlInDropCtx *c = (RlInDropCtx *)user;
+    LnvDropInput probe = lnv_drop_input_default();
+    LnvDropReply rep;
+    LNV_UNUSED(ev);
+    c->over_calls++;
+    c->over_drop_input_r = lnv_ui_drop_input(ui, LNV_VIEWPORT_MAIN, &probe, &rep);
+    c->over_move_r = lnv_ui_move_selected(ui, c->target->list, 1);
+}
+
+static void rl_in_drop_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    RlInDropCtx *c = (RlInDropCtx *)user;
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
+    LnvDropInput probe = lnv_drop_input_default();
+    LnvDropReply rep;
+    c->drop_calls++;
+    c->move_r = lnv_ui_move_selected(ui, c->target->list, 1);
+    c->sem_fwd_r = lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(c->row_node), LNV_SEM_ACTION_MOVE_FORWARD, NULL);
+    c->sem_bwd_r = lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(c->row_node), LNV_SEM_ACTION_MOVE_BACKWARD, NULL);
+    c->drop_input_r = lnv_ui_drop_input(ui, LNV_VIEWPORT_MAIN, &probe, &rep);
+    if (a->data != NULL && a->data_size > 0u) {
+        c->first_byte = a->data[0];
+        c->last_byte = a->data[a->data_size - 1u];
+    }
+    c->accept_r = lnv_ui_drop_accept(ui, c->want_accept, NULL);
+    ev->handled = true;
+}
+
+/* KI-1214: calling lnv_ui_move_selected or semantic move actions during onDrop must return LNV_ERR_BUSY and never
+ * clobber d->asking/d->answer or free the outer drop buffer. */
+static void test_commands_in_drop(void)
+{
+    static const char *const types[] = { "text/plain" };
+    char *big = (char *)malloc(70001u);
+    int mode;
+    LNV_REQUIRE(big != NULL);
+    memset(big, 'Z', 70000u);
+    big[70000] = '\0';
+
+    for (mode = 0; mode < 2; ++mode) {
+        LnvUiDragHost host = lnv_ui_drag_host_default();
+        LnvDropInput in = lnv_drop_input_default();
+        LnvDragOutEventData end;
+        LnvDropReply reply;
+        RlHost h;
+        RlUi a, b;
+        RlInDropCtx ctx;
+        LnvNode slot;
+        bool opened;
+        memset(&h, 0, sizeof(h));
+        host.user = &h;
+        host.start = rl_host_start;
+        g_rl_host = &host;
+        opened = rl_open(&a, RL_LIST, 4u);
+        g_rl_host = NULL;
+        if (!opened) {
+            free(big);
+            return;
+        }
+        if (!rl_open(&b, RL_LIST, 4u)) {
+            rl_close(&a);
+            free(big);
+            return;
+        }
+        rl_select(&b, 1u, 1u);
+        rl_step(&b, 16);
+        slot = rl_child(&b, LNV_WIDGET_PANEL, lnv_rect(320.0f, 120.0f, 70.0f, 70.0f));
+        LNV_CHECK_OK(lnv_node_set_string(b.ui, slot, LNV_PROP_DROP_TYPES, "text/plain"));
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.target = &b;
+        ctx.row_node = lnv_ui_hit_test(b.ui, rl_at(&b, 1u, 0.5f));
+        ctx.want_accept = mode == 1 ? LNV_DRAG_ACTION_NONE : LNV_DRAG_ACTION_COPY;
+        LNV_REQUIRE(ctx.row_node.id != 0u);
+        LNV_CHECK_OK(lnv_node_on(b.ui, slot, LNV_UI_EVENT_DRAG_OVER, 0u, rl_in_drop_over_cb, &ctx, NULL));
+        LNV_CHECK_OK(lnv_node_on(b.ui, slot, LNV_UI_EVENT_DROP, 0u, rl_in_drop_cb, &ctx, NULL));
+        rl_step(&b, 16);
+
+        g_rl_desc = lnv_ui_drag_desc_default();
+        g_rl_desc.allowed = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+        g_rl_desc.text = big;
+        a.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        rl_lift(&a, 0u);
+        rl_to(&a, lnv_vec2(-50.0f, -50.0f));
+        rl_step(&a, 16);
+        LNV_REQUIRE(h.started == 1u && h.session != NULL);
+
+        in.phase = LNV_DROP_PHASE_OVER;
+        in.position = lnv_vec2(340.0f, 140.0f);
+        in.allowed = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+        in.proposed = LNV_DRAG_ACTION_COPY;
+        in.types = types;
+        in.type_count = 1u;
+        in.session = h.session;
+        LNV_CHECK_OK(lnv_ui_drop_input(b.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_COPY);
+        LNV_CHECK_EQ_U64(ctx.over_calls, 1u);
+        LNV_CHECK_EQ_INT(ctx.over_drop_input_r, LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(ctx.over_move_r, LNV_ERR_BUSY);
+
+        in.phase = LNV_DROP_PHASE_DROP;
+        LNV_CHECK_OK(lnv_ui_drop_input(b.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_U64(ctx.drop_calls, 1u);
+        LNV_CHECK_EQ_INT(ctx.move_r, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(ctx.sem_fwd_r, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(ctx.sem_bwd_r, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(ctx.drop_input_r, LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(ctx.accept_r, LNV_OK);
+        LNV_CHECK_EQ_U64(ctx.first_byte, (uint8_t)'Z');
+        LNV_CHECK_EQ_U64(ctx.last_byte, (uint8_t)'Z');
+        LNV_CHECK_EQ_INT(reply.action, ctx.want_accept);
+        RL_ORDER(&b, "0 1 2 3");
+
+        memset(&end, 0, sizeof(end));
+        end.drag_id = 1u;
+        end.accepted = ctx.want_accept != LNV_DRAG_ACTION_NONE;
+        end.action = ctx.want_accept;
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(a.ui, &end));
+        LNV_CHECK_EQ_U64(a.finishes, 1u);
+        if (h.offer.release != NULL) h.offer.release(h.offer.user);
+
+        /* After the drop ends, moving rows works again. */
+        LNV_CHECK_OK(lnv_ui_move_selected(b.ui, b.list, 1));
+        RL_ORDER(&b, "0 2 1 3");
+        rl_close(&b);
+        rl_close(&a);
+    }
+    free(big);
+}
+
+typedef struct RlStuckCtx {
+    RlUi *f;
+    bool armed;
+    uint32_t enters;
+} RlStuckCtx;
+
+static void rl_stuck_remove_row1(RlUi *f) { rl_remove(&f->model, 1u, 1u); }
+
+static void rl_stuck_reinsert_reset(RlUi *f)
+{
+    if (f->model.count < RL_ROWS) {
+        memmove(f->model.ids + 1u, f->model.ids, f->model.count * sizeof(f->model.ids[0]));
+        f->model.ids[0] = 1u;
+        f->model.count++;
+        rl_change(&f->model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    }
+}
+
+static void rl_stuck_enter(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    RlStuckCtx *c = (RlStuckCtx *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (!c->armed) return;
+    c->armed = false;
+    c->enters++;
+    rl_stuck_reinsert_reset(c->f);
+}
+
+/* KI-1216 (ListView): removing the dragged row during POINTER_UP's onDragOver sets rows_lost=true, then restoring it via
+ * RESET during onPointerEnter clears rows_lost=false before lnv_uidrag_step_. Also checks release outside viewport with a
+ * host enabled so POINTER_UP never transitions to WANT_OUT and starts a system drag. */
+static void test_list_stuck_on_release(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) {
+        LnvUiDragHost host = lnv_ui_drag_host_default();
+        RlHost h;
+        RlUi f;
+        RlStuckCtx c;
+        bool opened;
+        memset(&h, 0, sizeof(h));
+        host.user = &h;
+        host.start = rl_host_start;
+        g_rl_host = mode == 1 ? &host : NULL;
+        opened = rl_open(&f, RL_LIST, 6u);
+        g_rl_host = NULL;
+        if (!opened) return;
+        memset(&c, 0, sizeof(c));
+        c.f = &f;
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.list, LNV_UI_EVENT_POINTER_ENTER, 0u, rl_stuck_enter, &c, NULL));
+        if (mode == 1) {
+            g_rl_desc = lnv_ui_drag_desc_default();
+            g_rl_desc.text = "row";
+            f.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        }
+        rl_lift(&f, 1u);
+        rl_to(&f, rl_at(&f, 3u, 0.8f));
+        LNV_REQUIRE(rl_dragging(&f));
+        if (mode == 0) {
+            f.hook[RL_IN_OVER] = rl_stuck_remove_row1;
+            c.armed = true;
+            rl_up(&f, rl_at(&f, 3u, 0.9f));
+        } else {
+            /* Mark rows_lost before releasing outside the viewport, then restore via RESET before step_. */
+            rl_stuck_remove_row1(&f);
+            rl_pointer(&f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, -50.0f, -50.0f, 0u);
+            rl_stuck_reinsert_reset(&f);
+            rl_step(&f, 16);
+        }
+        rl_step(&f, 16);
+        if (mode == 0) LNV_CHECK_EQ_U64(c.enters, 1u);
+        else LNV_CHECK_EQ_U64(h.started, 0u);
+        LNV_CHECK(!rl_dragging(&f));
+        LNV_CHECK_EQ_U64(f.finishes, 1u);
+        /* Must be able to start and finish another drag immediately. */
+        rl_lift(&f, 0u);
+        LNV_CHECK(rl_dragging(&f));
+        rl_up(&f, rl_at(&f, 2u, 0.8f));
+        rl_step(&f, 16);
+        LNV_CHECK(!rl_dragging(&f));
+        LNV_CHECK_EQ_U64(f.finishes, 2u);
+        if (h.started > 0u && h.offer.release != NULL) h.offer.release(h.offer.user);
+        rl_close(&f);
+    }
+}
+
+typedef struct RlRandCbCtx {
+    RlUi *f;
+    uint32_t seed;
+    uint32_t next_id;
+    uint32_t lifted_id;
+    bool active;
+} RlRandCbCtx;
+
+static RlRandCbCtx *g_rl_rand_cb;
+
+static uint32_t rl_rand_cb_u32(RlRandCbCtx *c, uint32_t below)
+{
+    c->seed ^= c->seed << 13;
+    c->seed ^= c->seed >> 17;
+    c->seed ^= c->seed << 5;
+    return below == 0u ? 0u : c->seed % below;
+}
+
+static void rl_rand_cb_mutate(RlUi *f)
+{
+    RlRandCbCtx *c = g_rl_rand_cb;
+    uint32_t act;
+    if (c == NULL || !c->active) return;
+    act = rl_rand_cb_u32(c, 6u);
+    if (act == 0u && f->model.count < 16u) {
+        rl_insert(&f->model, rl_rand_cb_u32(c, f->model.count + 1u), c->next_id++);
+    } else if (act == 1u && f->model.count > 2u) {
+        uint32_t at = rl_rand_cb_u32(c, f->model.count);
+        rl_remove(&f->model, at, 1u);
+    } else if (act == 2u && f->model.count > 2u) {
+        /* Remove the lifted row if present. */
+        uint32_t i;
+        for (i = 0u; i < f->model.count; ++i) {
+            if (f->model.ids[i] == c->lifted_id) {
+                rl_remove(&f->model, i, 1u);
+                break;
+            }
+        }
+    } else if (act == 3u && f->model.count < 16u) {
+        /* Re-insert the lifted row with RESET so rows_lost can flip back to false. */
+        uint32_t i;
+        bool has = false;
+        for (i = 0u; i < f->model.count; ++i) has = has || f->model.ids[i] == c->lifted_id;
+        if (!has) {
+            uint32_t at = rl_rand_cb_u32(c, f->model.count + 1u);
+            memmove(f->model.ids + at + 1u, f->model.ids + at, (f->model.count - at) * sizeof(f->model.ids[0]));
+            f->model.ids[at] = c->lifted_id;
+            f->model.count++;
+            rl_change(&f->model, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+        }
+    } else if (act == 4u && f->model.count > 2u) {
+        LnvListRange r;
+        r.first = rl_rand_cb_u32(c, f->model.count);
+        r.count = 1u;
+        rl_move_rows(&f->model, &r, 1u, rl_rand_cb_u32(c, f->model.count + 1u));
+    } else if (f->model.count > 1u) {
+        rl_reverse(&f->model);
+    }
+}
+
+static void rl_rand_cb_rearm(RlUi *f)
+{
+    rl_rand_cb_mutate(f);
+    if (g_rl_rand_cb != NULL && g_rl_rand_cb->active) {
+        f->hook[RL_IN_OVER] = rl_rand_cb_rearm;
+        f->hook[RL_IN_LEAVE] = rl_rand_cb_rearm;
+        f->hook[RL_IN_DROP] = rl_rand_cb_rearm;
+    }
+}
+
+static void rl_rand_cb_enter(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    rl_rand_cb_mutate((RlUi *)user);
+}
+
+/* KI-1216 randomized: mutate/insert/remove/move rows in every callback; within at most 2 lnv_ui_update calls after
+ * POINTER_UP, every started drag must receive onDragFinish exactly once and allow a new drag immediately. */
+static void test_random_callbacks_release(void)
+{
+    uint32_t round;
+    uint32_t seed = 0x51A9D3C7u;
+    for (round = 0u; round < 80u; ++round) {
+        RlUi f;
+        RlRandCbCtx ctx;
+        uint32_t steps, s, start_row;
+        bool had_drag = false;
+        if (!rl_open(&f, (round % 3u == 0u) ? RL_TABLE : RL_LIST, 6u)) return;
+        if (round % 4u == 0u) rl_drop_keys(&f);
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.f = &f;
+        ctx.seed = seed ^ (round * 2654435761u + 1u);
+        ctx.next_id = 100u;
+        ctx.active = true;
+        g_rl_rand_cb = &ctx;
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.list, LNV_UI_EVENT_POINTER_ENTER, 0u, rl_rand_cb_enter, &f, NULL));
+
+        start_row = rl_rand_cb_u32(&ctx, f.model.count);
+        ctx.lifted_id = f.model.ids[start_row];
+        f.hook[RL_IN_PREPARE] = rl_rand_cb_rearm;
+        f.hook[RL_IN_OVER] = rl_rand_cb_rearm;
+        f.hook[RL_IN_LEAVE] = rl_rand_cb_rearm;
+        f.hook[RL_IN_DROP] = rl_rand_cb_rearm;
+
+        rl_down(&f, rl_at(&f, start_row, 0.5f), 0u);
+        steps = 2u + rl_rand_cb_u32(&ctx, 4u);
+        for (s = 0u; s < steps; ++s) {
+            uint32_t target = f.model.count > 0u ? rl_rand_cb_u32(&ctx, f.model.count) : 0u;
+            rl_to(&f, rl_at(&f, target, 0.2f + 0.6f * (float)(s & 1u)));
+            if (rl_dragging(&f)) had_drag = true;
+        }
+        /* Release pointer, then run at most 2 lnv_ui_update calls. */
+        {
+            LnvVec2 up_at = rl_at(&f, f.model.count > 0u ? rl_rand_cb_u32(&ctx, f.model.count) : 0u, 0.8f);
+            rl_pointer(&f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, up_at.x, up_at.y, 0u);
+        }
+        rl_step(&f, 16);
+        if (rl_dragging(&f)) rl_step(&f, 16);
+        ctx.active = false;
+        memset(f.hook, 0, sizeof(f.hook));
+        LNV_CHECK(!rl_dragging(&f));
+        if (had_drag || f.finishes > 0u) LNV_CHECK_EQ_U64(f.finishes, 1u);
+
+        /* Must be able to start and complete a fresh drag afterwards. */
+        if (f.model.count < 2u) {
+            rl_insert(&f.model, 0u, ctx.next_id++);
+            rl_insert(&f.model, 0u, ctx.next_id++);
+            rl_step(&f, 16);
+        }
+        {
+            uint32_t before_fin = f.finishes;
+            rl_lift(&f, 0u);
+            LNV_CHECK(rl_dragging(&f));
+            rl_up(&f, rl_at(&f, 1u, 0.9f));
+            rl_step(&f, 16);
+            LNV_CHECK(!rl_dragging(&f));
+            LNV_CHECK_EQ_U64(f.finishes, before_fin + 1u);
+        }
+        g_rl_rand_cb = NULL;
+        seed = ctx.seed;
+        rl_close(&f);
+        if (lnv_test_current_failed()) {
+            printf("round %u\n", (unsigned)round);
+            return;
+        }
+    }
+}
+
+/* KI-1220: dragging a reorderable row out to a system drag and dropping it back onto its original slot
+ * must suppress onDrop (reply NONE + onDragLeave), matching in-window release. */
+static void test_system_drag_back_to_same_slot(void)
+{
+    static const char *const types[] = { "text/plain" };
+    int slot;
+    for (slot = 0; slot < 3; ++slot) {
+        LnvUiDragHost host = lnv_ui_drag_host_default();
+        LnvDropInput in = lnv_drop_input_default();
+        LnvDragOutEventData end;
+        LnvDropReply reply;
+        RlHost h;
+        RlUi a;
+        bool opened;
+        memset(&h, 0, sizeof(h));
+        host.user = &h;
+        host.start = rl_host_start;
+        g_rl_host = &host;
+        opened = rl_open(&a, RL_LIST, 6u);
+        g_rl_host = NULL;
+        if (!opened) return;
+        g_rl_desc = lnv_ui_drag_desc_default();
+        g_rl_desc.text = "row";
+        a.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        rl_lift(&a, 1u);
+        rl_to(&a, lnv_vec2(-50.0f, -50.0f));
+        rl_step(&a, 16);
+        LNV_REQUIRE(h.started == 1u && h.session != NULL);
+        in.phase = LNV_DROP_PHASE_OVER;
+        in.position = slot == 0 ? rl_at(&a, 1u, 0.2f) : (slot == 1 ? rl_at(&a, 1u, 0.8f) : rl_at(&a, 4u, 0.8f));
+        in.allowed = LNV_DRAG_ACTION_MOVE;
+        in.types = types;
+        in.type_count = 1u;
+        in.session = h.session;
+        a.drops = 0u;
+        LNV_CHECK_OK(lnv_ui_drop_input(a.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_MOVE);
+        in.phase = LNV_DROP_PHASE_DROP;
+        LNV_CHECK_OK(lnv_ui_drop_input(a.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        if (slot < 2) {
+            LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_NONE);
+            LNV_CHECK_EQ_U64(a.drops, 0u);
+        } else {
+            LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_MOVE);
+            LNV_CHECK_EQ_U64(a.drops, 1u);
+        }
+        memset(&end, 0, sizeof(end));
+        end.drag_id = 1u;
+        end.accepted = reply.action != LNV_DRAG_ACTION_NONE;
+        end.action = reply.action;
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(a.ui, &end));
+        if (h.offer.release != NULL) h.offer.release(h.offer.user);
+        rl_close(&a);
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.move_items_random", test_move_items_random},
     {"ui.reorder.move_items_far_apart", test_move_items_far_apart},
@@ -6116,5 +6556,9 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.beside_the_bar", test_beside_the_bar},
     {"ui.reorder.no_delegate_while_cells_come_back", test_no_delegate_while_cells_come_back},
     {"ui.reorder.place_is_lost_for_good", test_place_is_lost_for_good},
+    {"ui.reorder.commands_in_drop", test_commands_in_drop},
+    {"ui.reorder.list_stuck_on_release", test_list_stuck_on_release},
+    {"ui.reorder.random_callbacks_release", test_random_callbacks_release},
+    {"ui.reorder.system_drag_back_to_same_slot", test_system_drag_back_to_same_slot},
 };
 LNV_TEST_SUITE_COUNT(ui_reorder);

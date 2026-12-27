@@ -52,13 +52,27 @@ static LnvResult files_make_one_(const char *path, LnvFsFlags flags)
 LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags)
 {
     char text[LNV_FS_MAX_PATH_BYTES + 1u];
+#if defined(LNV_PLATFORM_WINDOWS)
+    char norm[LNV_FS_MAX_PATH_BYTES + 1u];
+    size_t root = 0u;
+#endif
+    const char *base = path;
     size_t len, at;
     LnvResult r;
     LNV_VERIFY_ARG(path != NULL && (flags & ~(LNV_FS_PARENTS | LNV_FS_PRIVATE)) == 0u);
     r = files_make_one_(path, flags);
     if ((flags & LNV_FS_PARENTS) == 0u || (r != LNV_ERR_NOT_FOUND && r != LNV_ERR_ALREADY_EXISTS)) return r;
-    at = len = strlen(path);
-    memcpy(text, path, len + 1u);
+#if defined(LNV_PLATFORM_WINDOWS)
+    /* Collapse "b/.." lexically before walking up so missing ancestors do not materialize eliminated segments. */
+    if (lnv_file_path_write_(lnv_str_from_cstr(path), true, norm, &root, &len) != LNV_OK) return r;
+    if (len == 0u) norm[len++] = '.';
+    norm[len] = '\0';
+    base = norm;
+#else
+    len = strlen(path);
+#endif
+    at = len;
+    memcpy(text, base, len + 1u);
     /* Up, to a folder that is there or can be made; */
     while (r == LNV_ERR_NOT_FOUND) {
         at = lnv_file_path_parent(lnv_str_make(text, at)).len;
@@ -70,7 +84,7 @@ LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags)
     for (;;) {
         if (r == LNV_ERR_ALREADY_EXISTS && files_is_folder_(text)) r = LNV_OK;
         if (r != LNV_OK || at == len) return r;
-        text[at] = path[at];
+        text[at] = base[at];
         at += strlen(text + at);
         r = files_make_one_(text, flags);
     }
@@ -195,7 +209,8 @@ LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t 
         const DWORD n = h != INVALID_HANDLE_VALUE ? GetFinalPathNameByHandleW(h, real, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) : 0u;
         error = GetLastError();
         if (h != INVALID_HANDLE_VALUE) (void)CloseHandle(h);
-        if (n > 0u && n < LNV_OS_PATH_CHARS_) {
+        if (n >= LNV_OS_PATH_CHARS_) return LNV_ERR_LIMIT_EXCEEDED;
+        if (n > 0u) {
             wcsrchr(real, L'\\')[1] = 0;
             error = GetDiskFreeSpaceExW(real, &available, &total, NULL) ? 0u : GetLastError();
         }
@@ -280,10 +295,14 @@ static int files_rename_by_steps_(const char *from, const char *to)
     if (!folder && strlen(from) < FILES_ROOM_ && strlen(to) < FILES_ROOM_) {
         if (linkat(AT_FDCWD, from, AT_FDCWD, to, 0) == 0) {
             /* `from` can have been something newer than `file` by then. As long as `to` has it nothing else gets its number. */
+            const struct stat *linked = &file;
             error = files_look_(to, &now);
-            if (error == 0 && !files_is_same_(&now, &file) && files_look_(from, &st) == 0 && files_is_same_(&st, &file)) return EEXIST;      /* no, somebody has replaced `to` */
-            if (error == 0) error = files_unlink_if_(from, &now, to);
-            if (error != 0) (void)files_unlink_if_(to, &file, from);
+            if (error == 0) {
+                if (!files_is_same_(&now, &file) && files_look_(from, &st) == 0 && files_is_same_(&st, &file)) return EEXIST;      /* no, somebody has replaced `to` */
+                linked = &now;
+                error = files_unlink_if_(from, &now, to);
+            }
+            if (error != 0) (void)files_unlink_if_(to, linked, from);
             return error;
         }
         if (errno == EEXIST || errno == EXDEV) return errno;
@@ -322,15 +341,21 @@ static bool files_has_more_names_(const char *folder, ino_t file, const char *a,
 static bool files_is_one_name_(const char *from, const char *to, char *out)
 {
     const char *name = strrchr(from, '/'), *last = strrchr(to, '/');
+    const size_t from_folder = name != NULL ? (size_t)(name + 1 - from) : 0u;
     const size_t folder = last != NULL ? (size_t)(last + 1 - to) : 0u;
-    struct stat a, b, c;
+    char from_dir[LNV_OS_PATH_CHARS_];
+    struct stat a, b, c, da, db;
     size_t len;
     name = name != NULL ? name + 1 : from;
     len = strlen(name);
-    if (folder + len >= LNV_OS_PATH_CHARS_) return false;
+    if (folder + len >= LNV_OS_PATH_CHARS_ || from_folder >= LNV_OS_PATH_CHARS_) return false;
     if (files_look_(from, &a) != 0 || files_look_(to, &b) != 0 || !files_is_same_(&a, &b)) return false;
+    if (from_folder > 0u) memcpy(from_dir, from, from_folder);
+    from_dir[from_folder] = '\0';
     memcpy(out, to, folder);
     out[folder] = '\0';
+    /* Hard links in different directories are distinct entries even when they share a basename (KI-2106). */
+    if (stat(from_folder != 0u ? from_dir : ".", &da) != 0 || stat(folder != 0u ? out : ".", &db) != 0 || !files_is_same_(&da, &db)) return false;
     /* Not in other letters either: then there is nothing to do, and other names of the file do not matter. */
     if (!S_ISDIR(b.st_mode) && strcmp(name, to + folder) != 0 && files_has_more_names_(folder != 0u ? out : ".", b.st_ino, name, to + folder)) return false;
     memcpy(out + folder, name, len + 1u);

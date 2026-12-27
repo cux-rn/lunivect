@@ -9,6 +9,8 @@
 #include "hotkeys_internal.h"
 #include "x11_internal.h"
 
+#include "lunivect/core/atomic.h"
+
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
 
 #include <SDL3/SDL.h>
@@ -70,16 +72,37 @@ typedef struct LnvX11Hotkeys_ {
     } grabs[LNV_HOTKEYS_MAX];
 } LnvX11Hotkeys_;
 
-static int lnv_x11_hotkeys_error_;   /* the first error code since it was set to 0 */
-static void *lnv_x11_hotkeys_trap_dpy_;
-static LnvX11ErrorHandlerFn_ lnv_x11_hotkeys_before_;
+static LnvAtomicU32 lnv_x11_hotkeys_error_;     /* the first error code since it was set to 0 */
+static LnvAtomicPtr lnv_x11_hotkeys_trap_dpy_;
+static LnvAtomicU64 lnv_x11_hotkeys_before_;    /* LnvX11ErrorHandlerFn_ encoded via memcpy for strict ISO C */
+
+static LnvX11ErrorHandlerFn_ lnv_x11_hotkeys_load_before_(void)
+{
+    uint64_t raw = lnv_atomic_load_u64(&lnv_x11_hotkeys_before_, LNV_ORDER_ACQUIRE);
+    LnvX11ErrorHandlerFn_ fn = NULL;
+    LNV_STATIC_ASSERT(sizeof(fn) <= sizeof(raw), "X11 error handler pointer fits in uint64_t");
+    memcpy(&fn, &raw, sizeof(fn));
+    return fn;
+}
+
+static void lnv_x11_hotkeys_store_before_(LnvX11ErrorHandlerFn_ fn)
+{
+    uint64_t raw = 0u;
+    memcpy(&raw, &fn, sizeof(fn));
+    lnv_atomic_store_u64(&lnv_x11_hotkeys_before_, raw, LNV_ORDER_RELEASE);
+}
 
 static int lnv_x11_hotkeys_trap_(void *dpy, LnvX11ErrorEvent_ *ev)
 {
     /* There is one handler in a process: this can be the error of another library on its own connection, in another thread. */
-    const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_before_;
-    if (dpy != lnv_x11_hotkeys_trap_dpy_) return before != NULL ? before(dpy, ev) : 0;
-    if (lnv_x11_hotkeys_error_ == 0) lnv_x11_hotkeys_error_ = ev->error_code;
+    const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_load_before_();
+    if (dpy == NULL || dpy != lnv_atomic_load_ptr(&lnv_x11_hotkeys_trap_dpy_, LNV_ORDER_ACQUIRE)) {
+        return before != NULL ? before(dpy, ev) : 0;
+    }
+    {
+        uint32_t zero = 0u;
+        (void)lnv_atomic_cas_u32(&lnv_x11_hotkeys_error_, &zero, (uint32_t)(unsigned char)ev->error_code, LNV_ORDER_ACQ_REL);
+    }
     return 0;
 }
 
@@ -101,18 +124,6 @@ static unsigned long lnv_x11_hotkeys_keysym_(LnvKey key)
     return key <= 0xFFu ? key : 0x01000000ul + key;        /* Latin-1, else Unicode */
 }
 
-/* The scancode of the key that LnvKeyEventData calls `key` with the layout of now, else of one that types it with Shift; 0: none. */
-static uint32_t lnv_x11_hotkeys_scancode_(LnvKey key)
-{
-    SDL_Keymod mods = SDL_KMOD_NONE;
-    uint32_t sc;
-    for (sc = LNV_SCANCODE_A; sc <= 100u; ++sc) {
-        if (SDL_GetKeyFromScancode((SDL_Scancode)sc, SDL_KMOD_NONE, true) == (SDL_Keycode)key) return sc;
-    }
-    sc = (uint32_t)SDL_GetScancodeFromKey((SDL_Keycode)key, &mods);   /* for a character that is not there, its place on a US keyboard */
-    return SDL_GetKeyFromScancode((SDL_Scancode)sc, mods, false) == (SDL_Keycode)key ? sc : 0u;
-}
-
 /* 0 is AnyKey for XGrabKey: a key that is not there must never get to it. */
 static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
 {
@@ -126,9 +137,10 @@ static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
     /* A character: SDL knows on which key the layout of now has it. XKeysymToKeycode takes the first layout that the user has set
      * up, also while another one is in use, and knows many letters only by older numbers than Unicode. */
     if ((key & LNV_KEY_SCANCODE_MASK) == 0u && h->api.keysym_to_keycode(h->dpy, 0xFF0Dul) == 36 && h->api.keysym_to_keycode(h->dpy, ' ') == 65) {
-        const uint32_t scancode = lnv_x11_hotkeys_scancode_(key);
+        const uint32_t scancode = lnv_hotkeys_sdl_scancode_(key);
         if (scancode >= LNV_SCANCODE_A && scancode < LNV_SCANCODE_A + LNV_ARRAY_COUNT(main_block)) return main_block[scancode - LNV_SCANCODE_A];
         if (scancode == 100u) return 94u;                  /* next to the left Shift */
+        if (scancode == 0u) return 0u;                     /* absent from the active layout; do not fall back to other XKB groups */
     }
     return keysym != 0ul ? h->api.keysym_to_keycode(h->dpy, keysym) : 0u;
 }
@@ -184,17 +196,22 @@ static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t cod
     LnvX11ErrorHandlerFn_ before;
     int error;
     (void)h->api.sync(h->dpy, 0);                          /* errors of others are not ours */
-    lnv_x11_hotkeys_error_ = 0;
-    lnv_x11_hotkeys_trap_dpy_ = h->dpy;
+    lnv_atomic_store_u32(&lnv_x11_hotkeys_error_, 0u, LNV_ORDER_RELAXED);
     before = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
     /* It is there already if another thread has put back what it found while we were here: never call ourselves. */
-    if (before != lnv_x11_hotkeys_trap_) lnv_x11_hotkeys_before_ = before;
+    if (before != lnv_x11_hotkeys_trap_) lnv_x11_hotkeys_store_before_(before);
+    lnv_atomic_store_ptr(&lnv_x11_hotkeys_trap_dpy_, h->dpy, LNV_ORDER_RELEASE);
     lnv_x11_hotkeys_each_(h, code, m, h->num_mask, true);
     (void)h->api.sync(h->dpy, 0);
-    error = lnv_x11_hotkeys_error_;
+    error = (int)lnv_atomic_load_u32(&lnv_x11_hotkeys_error_, LNV_ORDER_ACQUIRE);
     if (error != 0) lnv_x11_hotkeys_each_(h, code, m, h->num_mask, false);   /* all or nothing: with Caps Lock it would work, without it not */
     (void)h->api.sync(h->dpy, 0);
-    (void)h->api.set_error_handler(lnv_x11_hotkeys_before_ != NULL ? lnv_x11_hotkeys_before_ : before);
+    /* Clear trap_dpy before restoring so that if our trap stays chained, every future error forwards to `before`. */
+    lnv_atomic_store_ptr(&lnv_x11_hotkeys_trap_dpy_, NULL, LNV_ORDER_RELEASE);
+    {
+        const LnvX11ErrorHandlerFn_ prev = lnv_x11_hotkeys_load_before_();
+        (void)h->api.set_error_handler(prev != NULL ? prev : before);
+    }
     if (error == LNV_X11_BAD_ACCESS_) return LNV_ERR_ALREADY_EXISTS;
     if (error != 0) {
         LNV_LOG_WARNF(h->p->ctx, "platform", "XGrabKey failed with X11 error %d", error);
@@ -267,6 +284,10 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
             }
             h->grabs[i].down = true;
             h->grabs[i].pressed_ms = now_ms;
+        } else {
+            /* A new press of this key with non-matching modifiers proves any earlier hotkey release was lost. */
+            h->grabs[i].down = false;
+            h->grabs[i].unsure = false;
         }
     }
     return !ours;

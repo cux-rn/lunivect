@@ -87,9 +87,14 @@ static int32_t iso_out_drag_(void *data, void *source, uint32_t allowed, uint32_
 /* The desktop of this station: nothing lies on it but our two windows, and the mouse is where the test says. */
 static POINT g_iso_mouse_;
 static bool g_iso_no_mouse_;
+static uint32_t g_iso_window_at_calls_;
+static int32_t g_iso_window_at_x_, g_iso_window_at_y_;
 static void *iso_out_window_at_(int32_t x, int32_t y)
 {
     int i;
+    g_iso_window_at_calls_++;
+    g_iso_window_at_x_ = x;
+    g_iso_window_at_y_ = y;
     for (i = 1; i >= 0; --i) {
         const HWND hwnd = g_iso_out_->w[i] != NULL ? (HWND)g_iso_out_->w[i]->surface.window : NULL;
         RECT r;
@@ -903,6 +908,27 @@ static int iso_out_where_(IsoOut *o)
     g_iso_no_mouse_ = false;
     o->script = NULL;                                           /* cancelled */
     ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && !end.dropped && !end.outside);
+    /* KI-1222: non-finite and out-of-LONG-range coordinates must not trigger float-cast-overflow UB. */
+    {
+        bool ours = true;
+        g_iso_window_at_calls_ = 0u;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(NAN, 0.0f), &ours) && !ours);
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(0.0f, INFINITY), &ours) && !ours);
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(-INFINITY, NAN), &ours) && !ours);
+        ISO_CHECK(g_iso_window_at_calls_ == 0u);
+        ISO_CHECK(lnv_platform_window_set_position(o->w[0], -100, -100) == LNV_OK);
+        g_iso_window_at_calls_ = 0u;
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(1e20f, 1e20f), &ours) && !ours);
+        ISO_CHECK(g_iso_window_at_calls_ == 1u && g_iso_window_at_x_ > 0 && g_iso_window_at_y_ > 0);
+        ISO_CHECK(lnv_platform_window_set_position(o->w[0], 50, 60) == LNV_OK);
+        g_iso_window_at_calls_ = 0u;
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(-1e20f, -1e20f), &ours) && !ours);
+        ISO_CHECK(g_iso_window_at_calls_ == 1u && g_iso_window_at_x_ < 0 && g_iso_window_at_y_ < 0);
+    }
     return 0;
 }
 
@@ -1475,6 +1501,73 @@ static int iso_out_kept_(IsoOut *o)
     return 0;
 }
 
+/* ==== KI-1224: COM-only STA thread without prior OleInitialize ======================================================= */
+
+static void iso_script_ole_ready_(IsoOut *o)
+{
+    HRESULT probe = OleInitialize(NULL);
+    LNV_UNUSED(o);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    /* S_FALSE proves lnv_win32_start_drag_ called OleInitialize on this COM-only STA thread. */
+    ISO_NOTE(probe == S_FALSE);
+}
+
+static int iso_out_ole_sta_(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDragOutEventData end;
+    IsoOut local;
+    APTTYPE apt = APTTYPE_CURRENT;
+    APTTYPEQUALIFIER qual = APTTYPEQUALIFIER_NONE;
+    HRESULT probe;
+    uint32_t sdl_ole = 0u;
+    memset(&local, 0, sizeof(local));
+    g_iso_out_ = &local;
+    /* Start with COM STA initialized, OLE uninitialized (cOleInits == 0). */
+    ISO_CHECK(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED) == S_OK);
+    ISO_CHECK(CoGetApartmentType(&apt, &qual) == S_OK && (apt == APTTYPE_STA || apt == APTTYPE_MAINSTA));
+    probe = OleInitialize(NULL);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    ISO_CHECK(probe == S_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    ISO_CHECK(lnv_context_create(&cd, &ctx) == LNV_OK && lnv_platform_create(ctx, &pd, &local.p) == LNV_OK);
+    /* Unwind SDL3's own OleInitialize (simulating WIN_VideoInit's OleInitialize failing or external STA host). */
+    while (sdl_ole < 8u) {
+        probe = OleInitialize(NULL);
+        if (SUCCEEDED(probe)) OleUninitialize();
+        if (probe == S_OK) break;
+        OleUninitialize();
+        sdl_ole++;
+    }
+    ISO_CHECK(CoGetApartmentType(&apt, &qual) == S_OK && (apt == APTTYPE_STA || apt == APTTYPE_MAINSTA));
+    probe = OleInitialize(NULL);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    ISO_CHECK(probe == S_OK);
+    local.p->win32_drag_for_test = &iso_out_windows_;
+    wd.flags |= LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.width = 64;
+    wd.height = 64;
+    ISO_CHECK(lnv_platform_window_create(local.p, &wd, &local.w[0]) == LNV_OK);
+    desc.text_utf8 = "ole-sta";
+    local.script = iso_script_ole_ready_;
+    ISO_CHECK(iso_out_start_(&local, &desc, LNV_OK) == 0 && iso_out_ended_(&local, &end));
+    /* OleUninitialize must restore this thread's OLE refcount back to 0 on exit. */
+    probe = OleInitialize(NULL);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    ISO_CHECK(probe == S_OK);
+    while (sdl_ole-- > 0u) ISO_CHECK(SUCCEEDED(OleInitialize(NULL)));
+    lnv_platform_window_destroy(local.w[0]);
+    lnv_platform_destroy(local.p);
+    lnv_context_destroy(ctx);
+    CoUninitialize();
+    g_iso_out_ = NULL;
+    return 0;
+}
+
 /* ==== The suite ===================================================================================================== */
 
 static int iso_out_suite_(void)
@@ -1531,6 +1624,7 @@ static int iso_out_suite_(void)
     ISO_CHECK(left.live_bytes == 0u);
     lnv_tracking_allocator_destroy(&tr);
     OleUninitialize();
+    ISO_CHECK(iso_out_ole_sta_() == 0);
     return 0;
 }
 

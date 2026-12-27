@@ -97,6 +97,8 @@ typedef struct FilesFaults {
     const wchar_t *name;    /* Windows: the first entry of a folder that is long enough has this name instead */
     const wchar_t *at, *really;     /* Windows: what seems to be at the first path is at the second one */
     bool no_final_paths;    /* Windows: GetFinalPathNameByHandleW does not work, as on some RAM disks */
+    uint32_t final_path_need;   /* Windows: if > 0, GetFinalPathNameByHandleW returns this required length */
+    uint32_t final_path_error;  /* Windows: LastError set alongside final_path_need */
     bool marks_work;        /* Windows: somebody handles the reparse points of files_mark */
     void *through;          /* Windows: the last handle that was opened to follow reparse points, as long as it is open */
 } FilesFaults;

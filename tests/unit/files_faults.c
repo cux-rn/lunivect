@@ -630,6 +630,10 @@ static BOOL faulty_FlushFileBuffers_(HANDLE h)
 static DWORD faulty_GetFinalPathNameByHandleW_(HANDLE h, wchar_t *out, DWORD cap, DWORD flags)
 {
     if (faulty_fails_("GetFinalPathNameByHandleW")) return 0u;
+    if (files_faults.final_path_need > 0u) {
+        SetLastError(files_faults.final_path_error);
+        return files_faults.final_path_need;
+    }
     if (!files_faults.no_final_paths) return GetFinalPathNameByHandleW(h, out, cap, flags);
     out[0] = 0;
     SetLastError(ERROR_INVALID_FUNCTION);

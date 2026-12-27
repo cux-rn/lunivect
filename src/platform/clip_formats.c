@@ -137,14 +137,28 @@ LnvResult lnv_clip_html_decode_(const uint8_t *data, size_t size, LnvStrBuf *out
     LnvClipHtml_ h;
     const size_t begin = out->len;
     LnvResult r = lnv_clip_html_find_(data, size, &h);
-    uint32_t i;
+    size_t lens[3] = { 0u, 0u, 0u };
+    size_t raw_total = 0u, san_total = 0u;
+    uint32_t parts = 0u, i;
+    /* Check total raw and sanitized length across all parts before allocating in `out`. */
     for (i = 0u; i < 3u && r == LNV_OK; ++i) {
         const uint8_t *part = data + h.at[i];
-        const uint8_t *nul = h.len[i] > 0u ? (const uint8_t *)memchr(part, 0, h.len[i]) : NULL;
-        const size_t n = nul != NULL ? (size_t)(nul - part) : h.len[i];
-        if (n > LNV_TRANSFER_MAX_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
-        else if (n > 0u) r = lnv_utf8_sanitize((const char *)part, n, out);
+        const size_t rem = LNV_TRANSFER_MAX_BYTES - raw_total;
+        const size_t scan = h.len[i] > rem ? rem + 1u : h.len[i];
+        const uint8_t *nul = scan > 0u ? (const uint8_t *)memchr(part, 0, scan) : NULL;
+        const size_t n = nul != NULL ? (size_t)(nul - part) : scan;
+        size_t san = 0u;
+        if (n > rem || !lnv_transfer_utf8_sanitized_fits_(part, n, LNV_TRANSFER_MAX_BYTES - san_total, &san)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            break;
+        }
+        raw_total += n;
+        san_total += san;
+        lens[parts++] = n;
         if (nul != NULL) break;
+    }
+    for (i = 0u; i < parts && r == LNV_OK; ++i) {
+        if (lens[i] > 0u) r = lnv_utf8_sanitize((const char *)(data + h.at[i]), lens[i], out);
     }
     if (r == LNV_OK && out->len - begin > LNV_TRANSFER_MAX_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
     if (r != LNV_OK && out->data != NULL) {

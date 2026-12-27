@@ -1126,13 +1126,22 @@ static LnvDragAction lnv_w32d_outcome_(LnvW32DragShell_ *s, LnvDragAction allowe
 bool lnv_win32_window_covered_(const LnvPlatformWindow *w, LnvVec2 at, bool *out_ours)
 {
     const HWND own = lnv_w32d_src_hwnd_(w);
-    const float scale = own != NULL && w->scale > 0.0f ? w->scale : 1.0f;
+    const float scale = (own != NULL && w->scale > 0.0f && isfinite(w->scale)) ? w->scale : 1.0f;
+    double px, py;
     HWND there;
     POINT pt;
-    pt.x = (LONG)floorf(at.x * scale);
-    pt.y = (LONG)floorf(at.y * scale);
     *out_ours = false;
-    if (own == NULL || !ClientToScreen(own, &pt)) return false;
+    if (own == NULL || !isfinite(at.x) || !isfinite(at.y)) return false;
+    px = floor((double)at.x * (double)scale);
+    py = floor((double)at.y * (double)scale);
+    if (!isfinite(px) || !isfinite(py)) return false;
+    if (px < (double)LONG_MIN) px = (double)LONG_MIN;
+    else if (px > (double)LONG_MAX) px = (double)LONG_MAX;
+    if (py < (double)LONG_MIN) py = (double)LONG_MIN;
+    else if (py > (double)LONG_MAX) py = (double)LONG_MAX;
+    pt.x = (LONG)px;
+    pt.y = (LONG)py;
+    if (!ClientToScreen(own, &pt)) return false;
     there = lnv_w32d_window_at_(w->platform, pt);
     if (there == NULL) return false;
     *out_ours = lnv_w32d_is_ours_(w->platform, there);
@@ -1321,18 +1330,19 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     if (is_new && src->last_pointer_type != LNV_POINTER_MOUSE) return LNV_ERR_UNSUPPORTED;
 
     apt_hr = CoGetApartmentType(&apt_type, &apt_qual);
-    if (apt_hr == CO_E_NOTINITIALIZED) {
+    if (SUCCEEDED(apt_hr) && apt_type != APTTYPE_STA && apt_type != APTTYPE_MAINSTA) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_start_drag: COM apartment must be STA (not MTA)");
+    }
+    /* Always pair OleInitialize/OleUninitialize (ref-counted): COM-only STA via CoInitializeEx does not
+     * initialize OLE drag-and-drop, and SDL3's WIN_VideoInit ignores OleInitialize failures. */
+    {
         HRESULT ihr = OleInitialize(NULL);
         if (FAILED(ihr)) {
             return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
                                       "lnv_platform_start_drag: OleInitialize failed (0x%08lx)", (unsigned long)ihr);
         }
         did_ole_init = true;
-    } else if (SUCCEEDED(apt_hr)) {
-        if (apt_type != APTTYPE_STA && apt_type != APTTYPE_MAINSTA) {
-            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
-                                      "lnv_platform_start_drag: COM apartment must be STA (not MTA)");
-        }
     }
 
     {

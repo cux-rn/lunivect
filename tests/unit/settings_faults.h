@@ -18,7 +18,12 @@ typedef struct SettingsFaults {
     int no_opens;                       /* Windows: so many times a file that is opened to be read is said not to be there, ... */
     uint32_t no_open_error;             /* ... with this */
     int good_opens;                     /* Windows: so many work before that */
-    int opens;                          /* Windows: how often that was tried */
+    int opens;                          /* how often opening a file was tried */
+    size_t bytes_read;                  /* total bytes read by ReadFile/read in settings.c */
+#if !defined(_WIN32)
+    void (*before_open)(const char *path, int call);    /* POSIX: called before open() in settings.c */
+    int open_missing_flags;             /* POSIX: open() calls missing O_NONBLOCK or O_NOCTTY */
+#endif
 } SettingsFaults;
 
 extern SettingsFaults settings_faults;
@@ -28,5 +33,6 @@ void faulty_settings_destroy(LnvSettings *settings);
 LnvResult faulty_settings_set_i64(LnvSettings *s, LnvSettingsLayer layer, const char *key, int64_t v);
 LnvResult faulty_settings_load_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8, LnvSettingsLoadReport *out_report);
 LnvResult faulty_settings_save_file(LnvSettings *s, LnvSettingsLayer layer, const char *path_utf8);
+bool faulty_settings_vp_depth_clamped(void);
 
 #endif

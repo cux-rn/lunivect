@@ -126,8 +126,9 @@ static bool trash_is_set_(HKEY root, const wchar_t *key, const wchar_t *name)
 }
 
 /*
- * Has the user, or the administrator, turned the recycle bin off for the volume of this file? Then Explorer deletes for good. What
- * RecycleItem does has been seen on Windows Server 2025 only (an error), so it is not tried. True also if the volume is not known, as on a network drive.
+ * Has the user, or the administrator, turned the recycle bin off for the volume of this file, or is the volume removable? Then
+ * Explorer deletes for good. What RecycleItem does has been seen on Windows Server 2025 only (an error), so it is not tried.
+ * True also if the volume is not known, as on a network drive.
  */
 static bool trash_is_off_(const wchar_t *os)
 {
@@ -135,7 +136,7 @@ static bool trash_is_off_(const wchar_t *os)
     static const wchar_t volumes[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\";
     static const wchar_t head[] = L"\\\\?\\Volume";
     const size_t head_len = LNV_ARRAY_COUNT(head) - 1u, key_len = LNV_ARRAY_COUNT(volumes) - 1u;
-    wchar_t path[LNV_OS_PATH_CHARS_ + 60u], key[LNV_ARRAY_COUNT(volumes) + 38u];
+    wchar_t path[LNV_OS_PATH_CHARS_ + 60u], vol[LNV_ARRAY_COUNT(head) + 39u], key[LNV_ARRAY_COUNT(volumes) + 38u];
     size_t n = wcslen(os);
     HANDLE folder;
     DWORD got;
@@ -147,6 +148,11 @@ static bool trash_is_off_(const wchar_t *os)
     got = GetFinalPathNameByHandleW(folder, path, (DWORD)LNV_ARRAY_COUNT(path), VOLUME_NAME_GUID);
     (void)CloseHandle(folder);
     if (got < head_len + 38u || got >= LNV_ARRAY_COUNT(path) || wmemcmp(path, head, head_len) != 0) return true;
+    /* Check the file's real volume (resolving mount points) before touching the shell: removable drives have no recycle bin. */
+    memcpy(vol, path, (head_len + 38u) * sizeof(wchar_t));
+    vol[head_len + 38u] = L'\\';
+    vol[head_len + 39u] = 0;
+    if (GetDriveTypeW(vol) == DRIVE_REMOVABLE) return true;
     memcpy(key, volumes, key_len * sizeof(wchar_t));
     memcpy(key + key_len, path + head_len, 38u * sizeof(wchar_t));      /* "{01234567-0123-0123-0123-0123456789ab}" */
     key[key_len + 38u] = 0;

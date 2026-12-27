@@ -698,8 +698,13 @@ static int iso_drops_formats_(IsoDrops *o)
     d.deaf = true;
     ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && d.performed == ISO_SILENT);
     d.deaf = false;
-    o->want = "text/plain";                                     /* neither if it takes only the text: that can be a name */
-    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && d.performed == DROPEFFECT_NONE && d.logical == DROPEFFECT_MOVE);
+    /* KI-1218: optimized move applies only when text/uri-list is actually taken, not when another offered format is moved. */
+    d.performed = d.logical = ISO_SILENT;
+    o->want = "text/plain";
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_MOVE && d.performed == DROPEFFECT_MOVE && d.logical == ISO_SILENT);
+    d.performed = d.logical = ISO_SILENT;
+    o->want = "text/html";
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_MOVE && d.performed == DROPEFFECT_MOVE && d.logical == ISO_SILENT);
     o->want = "text/uri-list";
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE);
     d.performed = d.logical = ISO_SILENT;
@@ -985,6 +990,21 @@ static int iso_drops_on_and_off_(LnvPlatform *p)
     ISO_CHECK(iso_drag_(&o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY && o.drops == 1u);
     ISO_CHECK(lnv_platform_set_drop_handler(p, iso_on_drop_, &other) == LNV_OK && lnv_win32_drop_target_for_test_(w) == (void *)o.t[0]);
     ISO_CHECK(iso_drag_(&o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY && o.drops == 1u && other.drops == 1u);
+
+    /* KI-1225: NULL fn while a drop target is registered must be treated as refuse without crashing. */
+    lnv_win32_drop_clear_fn_for_test_(p);
+    ISO_CHECK(iso_drag_(&o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE && o.drops == 1u && other.drops == 1u);
+    {
+        DWORD eff = DROPEFFECT_COPY;
+        POINTL pt = iso_at_(&o, 10, 10);
+        ISO_CHECK(IDropTarget_DragEnter(o.t[0], &d.iface, MK_LBUTTON, pt, &eff) == S_OK && eff == DROPEFFECT_NONE);
+        eff = DROPEFFECT_COPY;
+        ISO_CHECK(IDropTarget_DragOver(o.t[0], MK_LBUTTON, pt, &eff) == S_OK && eff == DROPEFFECT_NONE);
+        eff = DROPEFFECT_COPY;
+        ISO_CHECK(IDropTarget_Drop(o.t[0], &d.iface, 0u, pt, &eff) == S_OK && eff == DROPEFFECT_NONE);
+        ISO_CHECK(IDropTarget_DragLeave(o.t[0]) == S_OK);
+    }
+    ISO_CHECK(lnv_platform_set_drop_handler(p, iso_on_drop_, &other) == LNV_OK);
 
     /* A child goes with its parent. */
     wd.flags |= LNV_PLATFORM_WINDOW_HIDDEN;

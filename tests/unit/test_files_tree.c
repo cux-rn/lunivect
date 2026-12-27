@@ -941,6 +941,87 @@ static void test_read_only_folders(void)
     files_faults_reset(0, 0u);
     ft_leave(&f);
 }
+
+/* [KI-1206] Windows: an entry enumerated as a file is replaced by a non-empty folder before being
+ * opened; remove_tree reopens with FILE_LIST_DIRECTORY and still clears the subtree safely. */
+static int ft_nt_opens;
+static bool ft_swap_to_junction;
+
+static void ft_before_file_to_folder(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    if (strcmp(name, "NtCreateFile") != 0) return;
+    ++ft_nt_opens;
+    if (ft_nt_opens == 1) {
+        /* 1: right after GetFileInformationByHandleEx cached `x` as a file, replace it with a non-empty folder. */
+        LNV_CHECK(files_remove(files_in(ft_folder, "work/tree/x")) &&
+                  files_make_dir(files_in(ft_folder, "work/tree/x")) &&
+                  files_put(files_in(ft_folder, "work/tree/x/child"), "in"));
+    } else if (ft_swap_to_junction && ft_nt_opens == 2) {
+        /* 2: right before reopening with FILE_LIST_DIRECTORY, swap the folder to a junction to work_bait. */
+        LNV_CHECK(files_remove(files_in(ft_folder, "work/tree/x/child")) &&
+                  files_remove(files_in(ft_folder, "work/tree/x")) &&
+                  files_junction(files_in(ft_folder, "work_bait"), files_in(ft_folder, "work/tree/x")));
+    }
+}
+
+static void test_file_became_folder(void)
+{
+    FilesFolder f;
+    LNV_REQUIRE(ft_enter(&f, "became_dir"));
+    ft_folder = &f;
+
+    /* 1. Normal race: sole entry `x` replaced by non-empty folder between directory read and open. */
+    LNV_REQUIRE(files_make_dir(files_in(&f, "work/tree")) &&
+                files_put(files_in(&f, "work/tree/x"), "x"));
+    files_faults_reset(0, 0u);
+    ft_nt_opens = 0;
+    ft_swap_to_junction = false;
+    files_faults.before = ft_before_file_to_folder;
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    files_faults.before = NULL;
+    LNV_CHECK_EQ_INT(ft_nt_opens, 3); /* 1: x (no list), 2: reopen x (with list), 3: child */
+    LNV_CHECK(!files_exists(files_in(&f, "work/tree")) && files_count(files_in(&f, "work")) == 0);
+    LNV_CHECK_EQ_INT(files_faults.open, 0);
+    if (files_exists(files_in(&f, "work/tree"))) {
+        files_faults_reset(0, 0u);
+        LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    }
+
+    /* 2. Reopen fails: reports the reopen error cleanly without leaking handles. */
+    LNV_REQUIRE(files_make_dir(files_in(&f, "work/tree")) &&
+                files_put(files_in(&f, "work/tree/x"), "x"));
+    files_faults_reset(0, 0u);
+    ft_nt_opens = 0;
+    ft_swap_to_junction = false;
+    files_faults.before = ft_before_file_to_folder;
+    files_faults.fail_name = "NtCreateFile";
+    files_faults.fail_nth = 2;
+    files_faults.fail_error = ERROR_SHARING_VIOLATION;
+    LNV_CHECK_EQ_INT(lnv_fs_remove_tree("work/tree", NULL, NULL), LNV_ERR_BUSY);
+    files_faults.before = NULL;
+    LNV_CHECK(files_faults.failed != NULL && files_faults.open == 0);
+    files_faults_reset(0, 0u);
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    LNV_CHECK(files_count(files_in(&f, "work")) == 0);
+
+    /* 3. Double swap: folder swapped to a junction to work_bait right before reopen; bait stays intact. */
+    LNV_REQUIRE(files_make_dir(files_in(&f, "work/tree")) &&
+                files_put(files_in(&f, "work/tree/x"), "x"));
+    files_faults_reset(0, 0u);
+    ft_nt_opens = 0;
+    ft_swap_to_junction = true;
+    files_faults.before = ft_before_file_to_folder;
+    LNV_CHECK_OK(lnv_fs_remove_tree("work/tree", NULL, NULL));
+    files_faults.before = NULL;
+    ft_swap_to_junction = false;
+    LNV_CHECK_EQ_INT(ft_nt_opens, 2); /* 1: x (no list), 2: reopen junction and delete immediately */
+    LNV_CHECK(!files_exists(files_in(&f, "work/tree")) && files_count(files_in(&f, "work")) == 0);
+    LNV_CHECK(files_faults.open == 0 && ft_bait_is_whole(&f));
+
+    files_faults_reset(0, 0u);
+    ft_leave(&f);
+}
 #endif
 
 /* Something in there cannot be deleted: everything else is. */
@@ -1480,6 +1561,7 @@ LNV_TEST_SUITE(files_tree) = {
     {"files_tree.other_names", test_other_names},
 #if defined(_WIN32)
     {"files_tree.read_only_folders", test_read_only_folders},
+    {"files_tree.file_became_folder", test_file_became_folder},
 #endif
     {"files_tree.in_use", test_in_use},
     {"files_tree.mounted", test_mounted},

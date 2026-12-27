@@ -428,7 +428,7 @@ void lnv_uidrag_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas)
     if (d->own != NULL && d->head.has_pointer && d->viewport == viewport) {
         lnv_uidrag_draw_preview_(ui, d, canvas, e != NULL ? e->action : LNV_DRAG_ACTION_NONE);
     }
-    if (e != NULL && (e->text || (e->place.where == LNV_DROP_BEFORE && (e->mark.w <= 0.0f || e->mark.h <= 0.0f)))) {
+    if (e != NULL && (e->text || (e->place.where == LNV_DROP_BEFORE && !e->own_mark))) {
         lnv_uidrag_draw_mark_(ui, d, e, canvas); /* not below the preview */
     }
 }
