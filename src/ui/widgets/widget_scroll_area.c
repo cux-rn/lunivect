@@ -16,8 +16,6 @@
 #include <string.h>
 
 #define LNV_UIAREA_END_ 0.5            /* DIP: so close to the end is at the end */
-#define LNV_UIAREA_KEEP_ 48.0          /* DIP: with LNV_ZOOM_ENDS_FREE so much of the content stays in view */
-#define LNV_UIAREA_ENDLESS_ 1073741824.0
 #define LNV_UIAREA_SNAP_ 0.01          /* pixels: so close to a whole one, or to an end, is there */
 /* How fast the content goes after a pointer beside the view, DIP per second. */
 #define LNV_UIAREA_FOLLOW_MIN_ 60.0
@@ -56,27 +54,6 @@ static double lnv_uiarea_most_(const LnvUiAreaState_ *st, int a, double all, dou
     return most <= st->lost[a] ? 0.0 : most;
 }
 
-/* Along axis `a`, how far the content can go that has not the ends of a text. `most`: how much larger it is than the view. */
-static void lnv_uiarea_other_ends_(const LnvUiAreaState_ *st, int a, double all, double view, double most, LnvUiAreaSpan_ *io)
-{
-    const double room = fmax(0.0, view);
-    if (st->ends[a] == LNV_ZOOM_ENDS_CENTER) {
-        if (most == 0.0) io->min[a] = io->max[a] = st->origin[a] - fmax(0.0, room - all) * 0.5;
-        return;
-    }
-    if (st->ends[a] == LNV_ZOOM_ENDS_FREE) {
-        const double keep = fmin(fmin(all, room), LNV_UIAREA_KEEP_);
-        io->min[a] = st->origin[a] - room + keep;
-        io->max[a] = st->origin[a] + all - keep;
-    } else { /* as far as anybody scrolls in one go; a sum with it is still exact */
-        io->min[a] = st->pos[a] - LNV_UIAREA_ENDLESS_;
-        io->max[a] = st->pos[a] + LNV_UIAREA_ENDLESS_;
-    }
-    io->beyond[a] = st->pos[a] - lnv_uiarea_clamp_(st->pos[a], io->min[a], io->max[a]);
-    if (io->beyond[a] < 0.0) io->min[a] = st->pos[a];
-    if (io->beyond[a] > 0.0) io->max[a] = st->pos[a];
-}
-
 LnvUiAreaSpan_ lnv_uiarea_span_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st)
 {
     const double ins[2] = {(double)st->insets.left + (double)st->insets.right, (double)st->insets.top + (double)st->insets.bottom};
@@ -88,7 +65,7 @@ LnvUiAreaSpan_ lnv_uiarea_span_(const LnvUi *ui, const LnvUiNode_ *n, const LnvU
         s.min[a] = st->origin[a];
         s.max[a] = st->origin[a] + most;
         s.beyond[a] = 0.0;
-        if (st->ends[a] != LNV_ZOOM_ENDS_HARD) lnv_uiarea_other_ends_(st, a, all, view - ins[a], most, &s);
+        if (st->ends[a] != LNV_ZOOM_ENDS_HARD) ui->zoom->hooks->ends(st, a, all, view - ins[a], &s);
         s.pos[a] = lnv_uiarea_clamp_(st->pos[a], s.min[a], s.max[a]);
     }
     return s;

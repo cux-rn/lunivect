@@ -680,6 +680,7 @@ typedef struct LnvUiDragHooks_ {
 /* What the rest of the UI asks of widget_zoom_area.c. LnvUi has it only after lnv_scroll_area_set_zoom_content, as with
  * LnvUiDragHooks_: a program without content that can be zoomed is linked without all of that (RFC-0043 §18.1). */
 struct LnvUiAreaState_;
+struct LnvUiAreaSpan_;
 typedef struct LnvUiZoomHooks_ {
     /* true: the event is one of those that move the content; the controls do not get it. */
     bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
@@ -692,6 +693,9 @@ typedef struct LnvUiZoomHooks_ {
     bool (*pinches)(const LnvUi *ui, const struct LnvUiNode_ *n);      /* two fingers zoom it */
     /* For widget_scroll_area.c, of a node that has LnvUiAreaState_.zoom: */
     bool (*area_event)(LnvUi *ui, LnvNode node, LnvUiEvent *event);    /* what the class has not handled */
+    /* `io` is how far the content could go along axis `a` if it had the ends of a text: this makes other ones of them. `all`, `view`:
+     * how large the content and the view are. */
+    void (*ends)(const struct LnvUiAreaState_ *st, int a, double all, double view, struct LnvUiAreaSpan_ *io);
     void (*stop)(LnvUi *ui, LnvNode node);               /* a command scrolls: it stays as large as it is now */
     void (*fini)(LnvUi *ui, struct LnvUiAreaState_ *st);
     void (*destroy)(LnvUi *ui);
