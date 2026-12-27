@@ -21,6 +21,7 @@ PARTS = {
     "choosing colors": r"lnv_wclr_\w+|lnv_wwell_\w+|lnv_color_picker_\w+",
     "choosing fonts": r"lnv_wfont_\w+|lnv_font_family_list_\w+",
     "scrolling in widgets of an application": r"lnv_uiarea_\w+|lnv_scroll_area_\w+|lnv_uiscroll_(?:follow|halt)_",
+    "content that can be zoomed": r"lnv_uizoom_\w+",
     "what widgets of an application call": r"lnv_uicus_\w+|lnv_uisem_notify_states_|lnv_ui_(?:text_engine|fonts|time_ns|widget_user|[gs]et_clipboard_text)|"
                                            r"lnv_node_(?:content_scale|text_style|theme_token|invalidate_layout|semantics_changed|semantic_states_changed)|"
                                            r"lnv_widget_(?:set_timer|cancel_timer|append_internal)|lnv_key_mods_normalize",

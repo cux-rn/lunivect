@@ -869,6 +869,8 @@ static void test_enum_property_ordinals_match_c_constants(void)
     check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_NOT_ALLOWED, "notAllowed");
     check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_POINTER, "pointer");
     check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_HIDDEN, "hidden");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_GRAB, "grab");
+    check_enum_prop_value_(ui, LNV_PROP_CURSOR, LNV_CURSOR_GRABBING, "grabbing");
 
     /* VideoView sampling -> LnvCanvasSampling (in render2d.h); must be registered via LNV_WIDGETS_EXTENDED. */
     {

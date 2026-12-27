@@ -852,7 +852,9 @@
         "move",
         "notAllowed",
         "pointer",
-        "hidden"
+        "hidden",
+        "grab",
+        "grabbing"
       ]
     },
     "date": {

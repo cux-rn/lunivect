@@ -273,6 +273,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         if(APPLE)
             list(APPEND _amal_full_backends
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_cursor_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_app_menu_cocoa.m"

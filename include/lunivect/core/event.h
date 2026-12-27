@@ -571,7 +571,11 @@ typedef uint32_t LnvSystemCursor;
 #define LNV_CURSOR_NOT_ALLOWED 10u
 #define LNV_CURSOR_POINTER 11u   /* the hand over links */
 #define LNV_CURSOR_HIDDEN 12u
-#define LNV_CURSOR_COUNT 13u
+/* The system's own on macOS. Windows has none, and SDL does not have those of Linux: there it is the hand over links, and the
+ * arrows of LNV_CURSOR_MOVE. */
+#define LNV_CURSOR_GRAB 13u      /* an open hand: this can be moved around */
+#define LNV_CURSOR_GRABBING 14u  /* a closed one: it is being moved */
+#define LNV_CURSOR_COUNT 15u     /* a host treats what it does not know as LNV_CURSOR_DEFAULT: there may be more one day */
 
 /**
  * Custom title-bar hit-test region (RFC-0011 §15.2, shared by UI and Platform; resize borders are

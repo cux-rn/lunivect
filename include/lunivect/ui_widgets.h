@@ -353,32 +353,32 @@ typedef struct LnvUi LnvUi;
 
 /* ==== Built-in widget event IDs ============================================================ */
 
-#define LNV_UI_EVENT_CLICK 14u
-#define LNV_UI_EVENT_SCROLL 20u
-#define LNV_UI_EVENT_PINCH 27u
-#define LNV_UI_EVENT_ROTATE 28u
-#define LNV_UI_EVENT_SWIPE 29u
-#define LNV_UI_EVENT_DRAG_PREPARE 32u
-#define LNV_UI_EVENT_DRAG_OVER 33u
-#define LNV_UI_EVENT_DRAG_LEAVE 34u
-#define LNV_UI_EVENT_DROP 35u
-#define LNV_UI_EVENT_DRAG_FINISH 36u
-#define LNV_UI_EVENT_CHANGE 256u
-#define LNV_UI_EVENT_SUBMIT 257u
-#define LNV_UI_EVENT_VALUE_COMMITTED 258u
-#define LNV_UI_EVENT_ITEM_ACTIVATE 259u
-#define LNV_UI_EVENT_RESIZE 260u
-#define LNV_UI_EVENT_SELECTION_CHANGE 261u
-#define LNV_UI_EVENT_CLOSE 262u
-#define LNV_UI_EVENT_TAB_CHANGE 263u
-#define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u
-#define LNV_UI_EVENT_SORT_REQUEST 265u
-#define LNV_UI_EVENT_PROPERTY_CHANGE 266u
-#define LNV_UI_EVENT_ACTIVE_PANEL_CHANGE 267u
-#define LNV_UI_EVENT_LAYOUT_CHANGE 268u
-#define LNV_UI_EVENT_PANEL_CLOSE 269u
-#define LNV_UI_EVENT_TOAST_ACTION 270u
-#define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u
+#define LNV_UI_EVENT_CLICK 14u /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_SCROLL 20u /* bubbles; args: LnvScrollEventArgs */
+#define LNV_UI_EVENT_PINCH 27u /* preview, bubbles; args: LnvPinchEventArgs */
+#define LNV_UI_EVENT_ROTATE 28u /* preview, bubbles; args: LnvRotateEventArgs */
+#define LNV_UI_EVENT_SWIPE 29u /* preview, bubbles; args: LnvSwipeEventArgs */
+#define LNV_UI_EVENT_DRAG_PREPARE 32u /* bubbles; args: LnvDragPrepareEventArgs */
+#define LNV_UI_EVENT_DRAG_OVER 33u /* only the node itself; args: LnvDragOverEventArgs */
+#define LNV_UI_EVENT_DRAG_LEAVE 34u /* only the node itself */
+#define LNV_UI_EVENT_DROP 35u /* only the node itself; args: LnvDropEventArgs */
+#define LNV_UI_EVENT_DRAG_FINISH 36u /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_CHANGE 256u /* bubbles */
+#define LNV_UI_EVENT_SUBMIT 257u /* bubbles */
+#define LNV_UI_EVENT_VALUE_COMMITTED 258u /* bubbles */
+#define LNV_UI_EVENT_ITEM_ACTIVATE 259u /* bubbles; args: LnvListItemEventArgs */
+#define LNV_UI_EVENT_RESIZE 260u /* bubbles; args: LnvSplitResizeEventArgs */
+#define LNV_UI_EVENT_SELECTION_CHANGE 261u /* bubbles; args: LnvListSelectionEventArgs */
+#define LNV_UI_EVENT_CLOSE 262u /* only the node itself; args: LnvDialogCloseEventArgs or LnvToastEventArgs */
+#define LNV_UI_EVENT_TAB_CHANGE 263u /* bubbles; args: LnvTabChangeEventArgs */
+#define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u /* bubbles; args: LnvTabCloseEventArgs */
+#define LNV_UI_EVENT_SORT_REQUEST 265u /* bubbles; args: LnvTableSortRequestArgs */
+#define LNV_UI_EVENT_PROPERTY_CHANGE 266u /* bubbles */
+#define LNV_UI_EVENT_ACTIVE_PANEL_CHANGE 267u /* bubbles; args: LnvDockEventArgs */
+#define LNV_UI_EVENT_LAYOUT_CHANGE 268u /* bubbles; args: LnvDockEventArgs */
+#define LNV_UI_EVENT_PANEL_CLOSE 269u /* bubbles; args: LnvDockEventArgs */
+#define LNV_UI_EVENT_TOAST_ACTION 270u /* bubbles; args: LnvToastEventArgs */
+#define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u /* bubbles */
 
 /* ==== Per-widget registration (linker strips unused widgets) ================================ */
 

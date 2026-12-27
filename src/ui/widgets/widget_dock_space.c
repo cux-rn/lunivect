@@ -3754,10 +3754,23 @@ static bool lnv_wds_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at
     return found;
 }
 
+static LnvSystemCursor lnv_wds_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiDockSpaceState_ *st = (const LnvUiDockSpaceState_ *)n->widget_state;
+    const int32_t at = st->dragging_splitter_node >= 0 ? st->dragging_splitter_node : st->hovered_splitter_node;
+    LNV_UNUSED(ui);
+    if (at < 0 || (uint32_t)at >= st->nodes_cap || st->nodes[at].kind != LNV_DOCK_NODE_SPLIT_) return LNV_CURSOR_DEFAULT;
+    return st->nodes[at].vertical ? LNV_CURSOR_RESIZE_NS : LNV_CURSOR_RESIZE_EW;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_dock_space_ = {false, NULL, NULL, lnv_wds_cursor_, NULL, NULL, NULL, NULL, NULL,
+                                                       NULL, NULL, NULL, NULL, NULL};
+
 LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_space_, &lnv_cb_dock_space_,
                                                     sizeof(LnvUiDockSpaceState_), LNV_ALIGNOF(LnvUiDockSpaceState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_DOCK_SPACE, &lnv_hooks_dock_space_);
     if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_DOCK_SPACE, lnv_wds_touch_part_);
     return r;
 }

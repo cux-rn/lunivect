@@ -1513,6 +1513,85 @@ static void test_reentry_move_focus_lost(void)
     lnv_context_destroy(ctx);
 }
 
+/* What a handler wants to do with a node that is being destroyed (KI-2204). */
+typedef struct ReSave_ {
+    int how;
+    LnvNode parent, child, to, before, fresh; /* `parent` is destroyed, and `child` is in it and has the focus */
+    LnvResult result;
+    uint32_t heard;
+} ReSave_;
+
+static void re_save_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    ReSave_ *s = (ReSave_ *)user;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LNV_UNUSED(ev);
+    if (s->heard++ != 0u) return;
+    switch (s->how) {
+    case 0: s->result = lnv_node_append(ui, s->to, s->parent); break;
+    case 1: s->result = lnv_node_insert_before(ui, s->to, s->parent, s->before); break;
+    case 2: s->result = lnv_node_append(ui, s->to, s->child); break;
+    case 3: s->result = lnv_node_detach(ui, s->child); break;
+    case 4: s->result = lnv_uitree_attach_internal_(ui, s->to, s->parent); break;
+    case 5:
+        pd.content = s->parent;
+        s->result = lnv_ui_open_popup(ui, &pd);
+        break;
+    default: /* one that is new goes with it, if it is put into it */
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &s->fresh));
+        s->result = lnv_node_append(ui, s->child, s->fresh);
+        break;
+    }
+}
+
+/* A node is destroyed, and a handler of FOCUS_LOST puts it, or something in it, somewhere else: it is gone all the same, and nothing
+   is left of it there. Before, the new parent had a child that was none, and the UI asked for frames for ever. */
+static void test_reentry_destroyed_is_not_saved(void)
+{
+    int how;
+    for (how = 0; how < 7; ++how) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvWidgetClassId re_id = 0u;
+        LnvNode later = {0u};
+        ReSave_ s;
+        int i;
+        memset(&s, 0, sizeof(s));
+        s.how = how;
+        re_reset_globals();
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+        LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &s.to));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), s.to));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &s.before));
+        LNV_CHECK_OK(lnv_node_append(ui, s.to, s.before));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &s.parent));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), s.parent));
+        LNV_CHECK_OK(lnv_node_create(ui, re_id, &s.child));
+        LNV_CHECK_OK(lnv_node_append(ui, s.parent, s.child));
+        LNV_CHECK_OK(lnv_node_on(ui, s.child, LNV_UI_EVENT_FOCUS_LOST, 0u, re_save_, &s, NULL));
+        re_step(ui, 10 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(ui, s.child, LNV_FOCUS_PROGRAM));
+        lnv_node_destroy(ui, s.parent);
+        LNV_CHECK_EQ_U64(s.heard, 1u);
+        LNV_CHECK_EQ_INT(s.result, how < 5 ? LNV_ERR_STALE_HANDLE : LNV_OK); /* 5: a popup is closed with its content */
+        LNV_CHECK(!lnv_node_is_valid(ui, s.parent) && !lnv_node_is_valid(ui, s.child) && !lnv_node_is_valid(ui, s.fresh));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, s.to), 1u);
+        LNV_CHECK_EQ_U64(re_walk_children(ui, s.to), 1u);
+        LNV_CHECK_EQ_U64(ui->popups.count, 0u);
+        for (i = 0; i < 100 && lnv_ui_needs_frame(ui, NULL); ++i) re_step(ui, (20 + i) * LNV_NS_PER_MS);
+        LNV_CHECK(i < 100);
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &later));
+        LNV_CHECK_OK(lnv_node_append(ui, s.to, later));
+        LNV_CHECK_EQ_U64(re_walk_children(ui, s.to), 2u);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 /* [10#3] lnv_node_detach: same as above without a new parent. */
 static void test_reentry_detach_focus_lost(void)
 {
@@ -2861,6 +2940,7 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.reentry_set_prop_changed_destroy", test_reentry_set_prop_changed_destroy},
     {"ui.core.reentry_destroy_focus_lost", test_reentry_destroy_focus_lost},
     {"ui.core.reentry_move_focus_lost", test_reentry_move_focus_lost},
+    {"ui.core.reentry_destroyed_is_not_saved", test_reentry_destroyed_is_not_saved},
     {"ui.core.reentry_detach_focus_lost", test_reentry_detach_focus_lost},
     {"ui.core.reentry_anim_complete_grows_slots", test_reentry_anim_complete_grows_slots},
     {"ui.core.reentry_deferred_destroy_oom", test_reentry_deferred_destroy_oom},

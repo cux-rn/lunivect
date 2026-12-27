@@ -28,6 +28,7 @@
   "color.surface.dialog": "Background of dialogs.",
   "color.tab.active": "Background of the tab in view.",
   "color.tab.inactive": "Background of the strip with the tabs.",
+  "theme.highContrast": "Whether this is a theme for those who need strong contrast: a widget that draws something itself leaves out faint lines, shadows and half transparent colors, and says with a line or a shape what else is only a color. A theme of the application that is for them sets it as well.",
   "font.size": "Size of text, DIP. Inherited: a control has it in `fontSize`.",
   "font.mono": "Font family in which all characters are equally wide: code, numbers in columns, hex dumps.",
   "focus.ringWidth": "Width of the focus ring, DIP.",

@@ -819,6 +819,8 @@ LnvResult lnv_cocoa_app_menu_set_(LnvPlatform *p, void *state, const LnvAppMenuM
 LnvResult lnv_cocoa_app_menu_set_item_state_(void *state, uint32_t item_id, bool enabled, bool checked);
 bool lnv_cocoa_app_menu_filter_sdl_event_(void *state, const void *sdl_event);
 void lnv_cocoa_app_menu_end_pump_(void *state);
+/* The hand that is open, or the closed one (src/platform/cursor_cocoa.m); NULL: there is none. */
+struct SDL_Cursor *lnv_cocoa_hand_cursor_(bool closed);
 #  endif
 #  if defined(__linux__) && !defined(__ANDROID__)
 /* Linux X11 XDND v5 outgoing drag-and-drop (src/platform/drag_out_x11.c; runtime dlopen libX11.so.6). */

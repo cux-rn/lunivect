@@ -784,6 +784,24 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("src/ui/bad.c:7: LNV_PROP_FOREGROUND is a Color, and is never set to a Brush")
         self.assertFlags("src/ui/bad.c:9: LNV_PROP_FOREGROUND is a Color, and is never set to a Float")
 
+    def test_event_routes(self):
+        mods = json.loads(json.dumps(MODULES))
+        mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
+        self.t.write("tools/checks/modules.json", json.dumps(mods))
+        self.t.write("src/ui/ui_registry.c", SPDX + 'static const E e[] = {\n    {"onKeyDown", LNV_UI_EVENT_KEY_DOWN, LNV_ROUTING_TUNNEL_BUBBLE},\n'
+                                                    '    {"onTimer", LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT},\n};\n')
+        self.t.write("metadata/widgets/Button.json", '{"events": [{"name": "onDoubleClick", "routing": "bubble"}]}\n')
+        good = ("#define LNV_UI_EVENT_KEY_DOWN 8u     /* preview, bubbles; event->input->u.key */\n"
+                "#define LNV_UI_EVENT_DOUBLE_CLICK 15u /* bubbles; args: LnvClickEventArgs */\n")
+        self.t.write("include/lunivect/ui.h", SPDX + good + "#define LNV_UI_EVENT_TIMER 23u /* only the node itself */\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("include/lunivect/ui.h", SPDX + good + "#define LNV_UI_EVENT_TIMER 23u /* bubbles */\n")
+        self.assertFlags("ui.h:4: LNV_UI_EVENT_TIMER: the comment behind it says 'bubbles', but it is registered as 'only the node itself'")
+        self.t.write("include/lunivect/ui.h", SPDX + good + "#define LNV_UI_EVENT_TIMER 23u\n")
+        self.assertFlags("ui.h:4: LNV_UI_EVENT_TIMER: the comment behind it says ''")
+        self.t.write("include/lunivect/ui.h", SPDX + good + "#define LNV_UI_EVENT_OTHER 24u /* bubbles */\n")
+        self.assertFlags("ui.h:4: LNV_UI_EVENT_OTHER is registered neither in")
+
     def test_property_without_a_type(self):
         mods = json.loads(json.dumps(MODULES))
         mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}

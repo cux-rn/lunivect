@@ -6,6 +6,8 @@ Single-line text input widget with Unicode grapheme editing, selection, clipboar
 - **Base**: `Control` · **Registered by**: `LNV_WIDGETS_BASIC`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
+Enter raises `onSubmit`. Escape only ends a composition of an input method; else it is not used and bubbles as a key press, so that what is around the field can take back an edit. The built-in themes give it a `minHeight` of `control.height` (28 DIP at normal density): in a cell, or over a title that is edited in place, set `minHeight` to 0. `lnv_text_field_set_selection` selects from code.
+
 ## Properties
 
 | Name | Macro | Type | Default | Flags | Description |

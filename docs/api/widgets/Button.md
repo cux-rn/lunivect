@@ -18,7 +18,7 @@ Clickable push button supporting text, optional centered child content, and comm
 
 | Name | Macro | Routing | Args | Description |
 |---|---|---|---|---|
-| `onClick` | `LNV_UI_EVENT_CLICK` | `bubble` | — | Raised when the button is activated by pointer or keyboard. |
+| `onClick` | `LNV_UI_EVENT_CLICK` | `bubble` | `LnvClickEventArgs` | Raised when the button is activated by pointer or keyboard. |
 
 ## States
 

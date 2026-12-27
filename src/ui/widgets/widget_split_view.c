@@ -745,14 +745,6 @@ static bool lnv_wsv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 st->hover_splitter = hit;
                 lnv_node_invalidate_render(ui, self->node);
             }
-            if (hit >= 0) {
-                LnvSystemCursor cur = lnv_wsv_is_vertical_(ui, n) ? LNV_CURSOR_RESIZE_NS : LNV_CURSOR_RESIZE_EW;
-                if (ui->has_host && ui->host.set_cursor != NULL && (!ui->has_active_cursor || ui->active_cursor != cur)) {
-                    ui->active_cursor = cur;
-                    ui->has_active_cursor = true;
-                    (void)ui->host.set_cursor(ui->host.user, cur);
-                }
-            }
         }
         return false;
     }

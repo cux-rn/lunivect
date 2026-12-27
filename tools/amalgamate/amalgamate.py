@@ -105,6 +105,13 @@ EXTRA_BACKENDS = [
     },
     {
         "module": "platform",
+        "out": "backends/lunivect_platform_cursor_cocoa.m",
+        "source": "src/platform/cursor_cocoa.m",
+        "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
+        "desc": "the open and the closed hand of macOS (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_sdl3.c on macOS",
+    },
+    {
+        "module": "platform",
         "out": "backends/lunivect_platform_system_prefs_cocoa.m",
         "source": "src/platform/system_prefs_cocoa.m",
         "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
@@ -413,6 +420,13 @@ def generate(profile, out_root, commit):
                   f"#include \"../lunivect.h\"\n{extra_inc}#if defined({b['define']})\n" +
                   src.text() + f"#endif /* {b['define']} */\n")
 
+    # Only a Mac compiles these, and links without one that is missing here; this says so everywhere.
+    listed = {b["source"] for b in GPU_BACKENDS + EXTRA_BACKENDS}
+    unlisted = sorted(p for m in modules for f in (ROOT / "src" / m).rglob("*.m")
+                      if (p := f.relative_to(ROOT).as_posix()) not in listed)
+    if unlisted:
+        sys.exit("amalgamate: add to EXTRA_BACKENDS and to tests/amalgamation/CMakeLists.txt: " + ", ".join(unlisted))
+
     for eb in EXTRA_BACKENDS:
         if eb["module"] not in modules:
             continue
@@ -473,7 +487,8 @@ def generate(profile, out_root, commit):
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
-                  "    backends/lunivect_platform_system_prefs_cocoa.m and backends/lunivect_platform_drag_out_cocoa.m\n"
+                  "    backends/lunivect_platform_cursor_cocoa.m, backends/lunivect_platform_system_prefs_cocoa.m,\n"
+                  "    backends/lunivect_platform_drag_out_cocoa.m and backends/lunivect_platform_app_menu_cocoa.m\n"
                   "    with -fno-objc-arc, and backends/lunivect_platform_hotkeys_macos.c, linking -framework AppKit -framework Carbon\n"
                   "    -weak_framework UniformTypeIdentifiers on macOS),\n"
                   "    and link SDL3 (+ comctl32, dwmapi, gdi32 on Windows).\n"

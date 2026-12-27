@@ -56,6 +56,7 @@ set(LNV_UI_SOURCES
     widgets/widget_color_well.c
     widgets/widget_font_picker.c
     widgets/widget_scroll_area.c
+    widgets/widget_zoom_area.c
     widgets/widget_rich_text.c
     widgets/widget_tree_view.c
     widgets/widget_table_view.c
