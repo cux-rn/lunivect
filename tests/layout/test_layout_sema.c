@@ -2166,6 +2166,46 @@ static void test_effects_oom(void)
     lnvl_cst_destroy(cst);
 }
 
+/* KI-1318: finite doubles above FLT_MAX must be rejected without UB across all float-valued parsers. */
+static void test_float_overflow(void)
+{
+    static const struct {
+        const char *src;
+        const char *code;
+    } cases[] = {
+        { "--! lnvl 1\n{ Panel; width = 1e39; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; width = \"1e39dp\"; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; width = \"1e39%\"; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; width = \"1e39*\"; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; padding = 1e39; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; padding = { 1e39, 0 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; cornerRadius = { 1e39, 0, 0, 0 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; transform = { 1e39, 0, 0, 1, 0, 0 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; transform = { translate = { 1e39, 0 } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; transform = { rotate = 1e39 }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; background = { type = \"radial\", radius = 1e39, stops = { { 0, \"#000\" }, { 1, \"#fff\" } } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", min = 1e39 } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", max = 1e39 } }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Slider; value = 1e39; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Slider; value = -1e39; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Text; text = tr(\"k\", 1e39); }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Panel; boxShadow = { { x = 1e39, color = \"#000\" } }; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Panel; filter = { { type = \"matrix\", m = { 1e39,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0 } } }; }\n", "LNVL3004" },
+        { "--! lnvl 1\n{ Panel; style = { background = \"#000\", transition = { duration = \"100ms\", easing = { cubicBezier = { 0, 1e39, 1, 1 } } } }; }\n", "LNVL3003" },
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(cases[i].src, NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, cases[i].code)) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u failed: r=%d want=%s", (unsigned)i, (int)r, cases[i].code);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2179,6 +2219,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.date_time_literals", test_date_time_literals },
     { "layout.sema.effects_literals", test_effects_literals },
     { "layout.sema.effects_oom", test_effects_oom },
+    { "layout.sema.float_overflow", test_float_overflow },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },
