@@ -209,7 +209,8 @@ LnvResult lnv_fs_disk_space(const char *path, uint64_t *out_available, uint64_t 
         const DWORD n = h != INVALID_HANDLE_VALUE ? GetFinalPathNameByHandleW(h, real, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) : 0u;
         error = GetLastError();
         if (h != INVALID_HANDLE_VALUE) (void)CloseHandle(h);
-        if (n > 0u && n < LNV_OS_PATH_CHARS_) {
+        if (n >= LNV_OS_PATH_CHARS_) return LNV_ERR_LIMIT_EXCEEDED;
+        if (n > 0u) {
             wcsrchr(real, L'\\')[1] = 0;
             error = GetDiskFreeSpaceExW(real, &available, &total, NULL) ? 0u : GetLastError();
         }

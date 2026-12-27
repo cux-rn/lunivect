@@ -2562,6 +2562,37 @@ static void test_disk_space(void)
     files_folder_end(&f);
 }
 
+#if defined(_WIN32)
+/* [KI-1212] Windows: lnv_fs_disk_space returns LNV_ERR_LIMIT_EXCEEDED and leaves outputs zeroed
+ * when GetFinalPathNameByHandleW needs >= LNV_OS_PATH_CHARS_. */
+static void test_disk_space_long_final(void)
+{
+    static const struct { uint32_t need, err; } cases[] = {
+        {LNV_OS_PATH_CHARS_, 0u},
+        {LNV_OS_PATH_CHARS_ + 10u, 0u},
+        {LNV_OS_PATH_CHARS_, ERROR_NOT_ENOUGH_MEMORY},
+        {LNV_OS_PATH_CHARS_ + 64u, ERROR_DIRECTORY}
+    };
+    FilesFolder f;
+    size_t i;
+
+    LNV_REQUIRE(files_folder_begin(&f, "spclong"));
+    LNV_REQUIRE(files_put(files_in(&f, "a"), "a"));
+    for (i = 0u; i < LNV_ARRAY_COUNT(cases); ++i) {
+        uint64_t available = 7u, total = 9u;
+        files_faults_reset(0, 0u);
+        files_faults.final_path_need = cases[i].need;
+        files_faults.final_path_error = cases[i].err;
+        LNV_CHECK_EQ_INT(faulty_fs_disk_space(files_in(&f, "a"), &available, &total), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(available, 0u);
+        LNV_CHECK_EQ_U64(total, 0u);
+        LNV_CHECK_EQ_INT(files_faults.open, 0);
+    }
+    files_faults_reset(0, 0u);
+    files_folder_end(&f);
+}
+#endif
+
 static void test_current_dir(void)
 {
     LnvFileInfo a = lnv_file_info_default(), b = lnv_file_info_default();
@@ -3084,6 +3115,9 @@ LNV_TEST_SUITE(files_ops) = {
 #endif
     {"files_ops.no_space", test_no_space},
     {"files_ops.disk_space", test_disk_space},
+#if defined(_WIN32)
+    {"files_ops.disk_space_long_final", test_disk_space_long_final},
+#endif
     {"files_ops.current_dir", test_current_dir},
     {"files_ops.random", test_random},
     {"files_ops.small_faults", test_small_faults},
