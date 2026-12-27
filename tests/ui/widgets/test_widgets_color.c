@@ -1816,8 +1816,42 @@ static void test_color_text_rtl(void)
     pk_close(&f);
 }
 
+static void cw_count_log_errors_(void *user, const LnvLogRecord *rec)
+{
+    if (rec != NULL && rec->level >= LNV_LOG_ERROR) (*(uint32_t *)user)++;
+}
+
+/* Registering ColorWell before LNV_WIDGETS_BASIC does not log ALREADY_EXISTS errors (KI-2124). */
+static void test_color_register_before_basic(void)
+{
+    LnvLogSink sink = lnv_log_sink_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode n_well = {0u}, n_panel = {0u}, n_field = {0u};
+    uint32_t errors = 0u;
+    sink.write = cw_count_log_errors_;
+    sink.user = &errors;
+    sink.min_level = LNV_LOG_ERROR;
+    cd.log = &sink;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_widget_color_well(ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC));
+    LNV_CHECK_EQ_INT(errors, 0u);
+    LNV_CHECK_EQ_INT(lnv_context_last_error(ctx)[0], '\0');
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLOR_WELL, &n_well));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &n_panel));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &n_field));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_EQ_INT(errors, 0u);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.text_rtl", test_color_text_rtl},
+    {"ui.widgets.color.register_before_basic", test_color_register_before_basic},
     {"ui.widgets.color.convert", test_color_convert},
     {"ui.widgets.color.keys", test_color_keys},
     {"ui.widgets.color.tab_order", test_color_tab_order},

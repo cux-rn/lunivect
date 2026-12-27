@@ -1341,6 +1341,127 @@ static void test_font_destroyed_in_a_handler(void)
     }
 }
 
+/* On OOM, FontPicker retries relisting (lang change) and stale row accessibleName on the next frame (KI-2124). */
+static void test_font_oom_retry(void)
+{
+    /* 1. Relist in lnv_wfont_late_ fails with OOM after lang changes, then retries next frame. */
+    {
+        FpUi f;
+        LnvUi *ui;
+        LnvNode area;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        uint32_t oom_hits = 0u;
+        int64_t n;
+        bool done = false;
+        if (!fp_open(&f, false)) return;
+        ui = f.ui.ui;
+        area = lnv_node_parent(ui, f.ui.node);
+        fi.width = (float)PK_W_;
+        fi.height = (float)PK_H_;
+        fi.content_scale = 1.0f;
+        LNV_CHECK_OK(lnv_node_set_string(ui, f.ui.node, LNV_PROP_FAMILY, "New Hei"));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, f.ui.node, LNV_PROP_OPEN, true));
+        pk_step(&f.ui);
+        FP_CHECK("New Hei", "New Hei", true, 0u);
+        for (n = 0; n < 200 && !done; ++n) {
+            /* Start in English, switch to zh-Hans; first frame schedules lnv_wfont_late_ from measure_. */
+            LNV_CHECK_OK(lnv_node_set_string(ui, area, LNV_PROP_LANG, "en"));
+            pk_step(&f.ui);
+            pk_step(&f.ui);
+            FP_CHECK("New Hei", "New Hei", true, 0u);
+            LNV_CHECK_OK(lnv_node_set_string(ui, area, LNV_PROP_LANG, "zh-Hans"));
+            pk_step(&f.ui);
+            LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+            fi.time_ns = f.ui.t += LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            lnv_tracking_allocator_fail_after(&f.ui.tr, n);
+            (void)lnv_ui_update(ui);
+            lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
+            if (strcmp(fp_text(&f), FP_ZH_HEI) == 0 && strstr(fp_items(&f), FP_ZH_HEI) != NULL) {
+                done = true;
+            } else {
+                oom_hits++;
+                LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+                pk_step(&f.ui);
+                FP_CHECK("New Hei", FP_ZH_HEI, true, 0u);
+                LNV_CHECK(strstr(fp_items(&f), FP_ZH_HEI) != NULL);
+                LNV_CHECK(strstr(fp_items(&f), "New Hei|") == NULL);
+            }
+        }
+        LNV_CHECK(done && oom_hits > 0u);
+        fp_close(&f);
+    }
+
+    /* 2. Row accessibleName write in lnv_wfont_row_bind_ fails with OOM, then retries next frame. */
+    {
+        enum { COUNT = 24 };
+        static char names[COUNT][16];
+        LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+        LnvFontSource sources[COUNT];
+        uint8_t *data[COUNT];
+        FpUi f;
+        LnvUi *ui;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        uint32_t i, stale_hits = 0u;
+        int64_t n;
+        bool done = false;
+        memset(&f, 0, sizeof(f));
+        memset(sources, 0, sizeof(sources));
+        for (i = 0u; i < COUNT; ++i) {
+            FpFont font = {NULL, NULL, 0u};
+            (void)snprintf(names[i], sizeof(names[i]), "Family %03u", (unsigned)i);
+            font.name = names[i];
+            data[i] = fp_make_font(&font, &sources[i].data_size);
+            sources[i].data = data[i];
+        }
+        cd.sources = sources;
+        cd.source_count = COUNT;
+        cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        if (pk_open_fonts(&f.ui, false, &cd)) {
+            ui = f.ui.ui;
+            fp_add(&f, NULL);
+            LNV_CHECK_OK(lnv_node_set_length(ui, f.ui.node, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(60.0f)));
+            pk_step(&f.ui);
+            LNV_CHECK_OK(lnv_node_focus(ui, f.ui.node, LNV_FOCUS_TAB));
+            fi.width = (float)PK_W_;
+            fi.height = (float)PK_H_;
+            fi.content_scale = 1.0f;
+            for (n = 0; n < 300 && !done; ++n) {
+                LnvEvent ev;
+                /* Open fresh with Family 000 at row 0 and Family 023 off-screen (uninterned). */
+                pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
+                pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
+                LNV_REQUIRE(fp_row(&f, "Family 000").id != 0u);
+                LNV_REQUIRE(fp_row(&f, "Family 023").id == 0u);
+                /* Filter to Family 023 while limiting allocations so row_bind_ fails accessibleName. */
+                memset(&ev, 0, sizeof(ev));
+                ev.type = LNV_EVENT_TEXT_INPUT;
+                ev.u.text.text = "023";
+                fi.time_ns = ev.timestamp_ns = f.ui.t += LNV_NS_PER_MS;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                lnv_tracking_allocator_fail_after(&f.ui.tr, n);
+                (void)lnv_ui_update(ui);
+                lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
+                if (strcmp(fp_items(&f), "Family 023") == 0) {
+                    if (fp_row(&f, "Family 023").id != 0u) {
+                        done = true;
+                    } else {
+                        stale_hits++;
+                        LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+                        pk_step(&f.ui);
+                        LNV_CHECK(fp_row(&f, "Family 023").id != 0u);
+                        LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+                    }
+                }
+            }
+            LNV_CHECK(done && stale_hits > 0u);
+            pk_close(&f.ui);
+        }
+        for (i = 0u; i < COUNT; ++i) free(data[i]);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.list_and_filter", test_font_list_and_filter},
     {"ui.widgets.font.language", test_font_language},
@@ -1364,5 +1485,6 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.out_of_memory_typed", test_font_out_of_memory_typed},
     {"ui.widgets.font.drawn_without_memory", test_font_drawn_without_memory},
     {"ui.widgets.font.destroyed_in_a_handler", test_font_destroyed_in_a_handler},
+    {"ui.widgets.font.oom_retry", test_font_oom_retry},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_font);

@@ -55,6 +55,7 @@ typedef struct LnvWfontRow_ {
     struct LnvUiFontPickerState_ *owner;
     LnvNode node;                /* a Canvas */
     uint32_t item;
+    bool name_stale;             /* accessibleName write failed on OOM; retry in lnv_wfont_late_ */
     LnvUiTextCache_ name;        /* in the font of the UI */
 } LnvWfontRow_;
 
@@ -317,17 +318,33 @@ static void lnv_wfont_late_(void *user)
 {
     LnvUiFontPickerState_ *st = (LnvUiFontPickerState_ *)user;
     const int64_t end = lnv_time_now_ns() + st->budget_ns;
-    bool more;
+    bool more, retry = false;
+    size_t i;
     if (st->relist) {
         st->relist = false;
-        (void)lnv_wfont_read_list_(st->ui, st, true);
+        if (lnv_wfont_read_list_(st->ui, st, true) == LNV_ERR_OUT_OF_MEMORY) {
+            st->relist = true;
+            retry = true;
+        }
+    }
+    for (i = 0u; i < st->rows.count; ++i) {
+        LnvWfontRow_ *row = *LNV_VEC_AT(&st->rows, LnvWfontRow_ *, i);
+        if (!row->name_stale) continue;
+        if (row->item >= lnv_wfont_count_(st) || lnv_ui_get_node_(st->ui, row->node) == NULL) {
+            row->name_stale = false;
+        } else {
+            const LnvResult r = lnv_node_set_string(st->ui, row->node, LNV_PROP_ACCESSIBLE_NAME,
+                                                    lnv_wfont_item_(st, row->item, false));
+            row->name_stale = r == LNV_ERR_OUT_OF_MEMORY;
+            if (row->name_stale) retry = true;
+        }
     }
     lnv_mutex_lock(&st->mu);
     do {
         more = !st->running && lnv_wfont_make_next_(st);
     } while (more && lnv_time_now_ns() < end);
     lnv_mutex_unlock(&st->mu);
-    if (more) lnv_ui_late_(st->ui, &st->late);
+    if (more || retry) lnv_ui_late_(st->ui, &st->late);
     lnv_wfont_show_ready_(st->ui, st);
 }
 
@@ -566,6 +583,7 @@ static LnvResult lnv_wfont_row_create_(void *user, LnvUi *ui, LnvNode *out_node)
     if (r == LNV_OK) {
         row->item = LNV_WFONT_NONE_;
         row->node = node;
+        row->name_stale = false;
         r = lnv_ui_canvas_set_draw(ui, node, lnv_wfont_draw_row_, row);
     }
     if (r != LNV_OK) {
@@ -595,10 +613,13 @@ static void lnv_wfont_row_bind_(void *user, LnvUi *ui, LnvNode node, uint32_t in
                 lnv_mutex_unlock(&st->mu);
             }
             row->item = index;
+            row->name_stale = false;
             return;
         }
         row->item = index;
-        (void)lnv_node_set_string(ui, node, LNV_PROP_ACCESSIBLE_NAME, lnv_wfont_item_(st, index, false));
+        row->name_stale =
+            lnv_node_set_string(ui, node, LNV_PROP_ACCESSIBLE_NAME, lnv_wfont_item_(st, index, false)) == LNV_ERR_OUT_OF_MEMORY;
+        if (row->name_stale) lnv_ui_late_(ui, &st->late);
         lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
         return;
     }
@@ -672,17 +693,21 @@ static LnvResult lnv_wfont_read_list_(LnvUi *ui, LnvUiFontPickerState_ *st, bool
     lang = lnv_uival_str_cstr_(&ui->strings, lang_ref, &len);
     r = lnv_font_family_list_create(ui->fonts != NULL ? ui->fonts : lnv_text_engine_system_fonts(ui->text), len > 0u ? lang : NULL, &list);
     if (r != LNV_OK) return r;
-    lnv_uival_str_retain_(&ui->strings, lang_ref);
-    lnv_uival_str_release_(&ui->strings, st->lang_ref);
-    st->lang_ref = lang_ref;
     /* A family that was missing can be there now, and the one that is chosen now can have been chosen from the list. */
     if (lnv_wfont_same_list_(list, st->list) && (st->missing == NULL || strcmp(st->missing, lnv_wfont_chosen_(ui, st)) == 0)) {
         lnv_font_family_list_destroy(list);
-        return LNV_OK;
+    } else {
+        r = lnv_wfont_show_(ui, st, list);
+        if (r != LNV_OK) {
+            lnv_font_family_list_destroy(list);
+            return r;
+        }
     }
-    r = lnv_wfont_show_(ui, st, list);
-    if (r != LNV_OK) lnv_font_family_list_destroy(list);
-    return r;
+    lnv_uival_str_retain_(&ui->strings, lang_ref);
+    lnv_uival_str_release_(&ui->strings, st->lang_ref);
+    st->lang_ref = lang_ref;
+    st->relist = false;
+    return LNV_OK;
 }
 
 static void lnv_wfont_on_focus_(LnvUi *ui, LnvUiEvent *ev, void *user)
