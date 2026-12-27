@@ -2139,11 +2139,86 @@ static void test_tabs_ki2137_disable_viewed_page(void)
     tb_close(&f);
 }
 
+/* KI-2135: selecting an off-screen tab (property, keyboard, semantics) scrolls it into view without stealing arrow scroll. */
+static void test_tabs_ki2135_scroll_selected_tab_into_view(void)
+{
+    /* 1. Horizontal LTR: selectedIndex, Home key, semantic select, and arrow non-theft. */
+    {
+        TbUi f;
+        LnvRect r, r_after;
+        if (!tb_open(&f, "aBCDEFGHIJ", false)) return;
+        /* Select off-screen tab 9 via property. */
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 9));
+        tb_step(&f, 16);
+        r = tb_drawn(&f, 9u);
+        LNV_CHECK(r.x >= 23.5f && r.x + r.w <= 276.5f);
+
+        /* Click prev arrow repeatedly without changing selection -> tab 9 moves right and stays scrolled! */
+        tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 12.0f, 16.0f);
+        tb_pointer(&f, LNV_EVENT_POINTER_UP, 12.0f, 16.0f);
+        tb_pointer(&f, LNV_EVENT_POINTER_DOWN, 12.0f, 16.0f);
+        tb_pointer(&f, LNV_EVENT_POINTER_UP, 12.0f, 16.0f);
+        r_after = tb_drawn(&f, 9u);
+        LNV_CHECK(r_after.x > r.x + 80.0f);
+        /* An extra frame must NOT snap back to tab 9. */
+        tb_step(&f, 16);
+        LNV_CHECK_NEAR(tb_drawn(&f, 9u).x, r_after.x, 0.5f);
+
+        /* Focus tab bar and press Home -> scrolls tab 0 into view. */
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.tabs, LNV_FOCUS_PROGRAM));
+        tb_key(&f, LNV_KEY_HOME, 0u);
+        r = tb_drawn(&f, 0u);
+        LNV_CHECK(r.x >= 23.5f && r.x + r.w <= 276.5f);
+
+        /* Semantic select tab 8 -> scrolls tab 8 into view. */
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.tabs, 9u), LNV_SEM_ACTION_SELECT, NULL));
+        tb_step(&f, 16);
+        r = tb_drawn(&f, 8u);
+        LNV_CHECK(r.x >= 23.5f && r.x + r.w <= 276.5f);
+        tb_close(&f);
+    }
+
+    /* 2. Horizontal RTL & Vertical bar: selecting off-screen last tab scrolls it into view. */
+    {
+        uint32_t mode;
+        for (mode = 0u; mode < 2u; ++mode) {
+            TbUi f;
+            LnvRect r;
+            if (!tb_open(&f, "aBCDEFGHIJ", false)) return;
+            if (mode == 0u) {
+                LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_DIRECTION, 2u));
+            } else {
+                LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tabs, LNV_PROP_TAB_PLACEMENT, 2u));
+            }
+            tb_step(&f, 16);
+            LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 9));
+            tb_step(&f, 16);
+            r = tb_drawn(&f, 9u);
+            if (mode == 0u) {
+                LNV_CHECK(r.x >= 23.5f && r.x + r.w <= 276.5f);
+                /* In RTL tab 0 is at the far right end; selecting it must scroll it into view too. */
+                LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 0));
+                tb_step(&f, 16);
+                r = tb_drawn(&f, 0u);
+                LNV_CHECK(r.x >= 23.5f && r.x + r.w <= 276.5f);
+            } else {
+                LNV_CHECK(r.y >= 23.5f && r.y + r.h <= 176.5f);
+                LNV_CHECK_OK(lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 0));
+                tb_step(&f, 16);
+                r = tb_drawn(&f, 0u);
+                LNV_CHECK(r.y >= 23.5f && r.y + r.h <= 176.5f);
+            }
+            tb_close(&f);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.ki2130_insert_before_viewed", test_tabs_ki2130_insert_before_viewed },
     { "ui.tabs.ki2131_destroy_viewed_same_index", test_tabs_ki2131_destroy_viewed_same_index },
     { "ui.tabs.ki2136_close_button_across_insert_remove", test_tabs_ki2136_close_button_across_insert_remove },
     { "ui.tabs.ki2137_disable_viewed_page", test_tabs_ki2137_disable_viewed_page },
+    { "ui.tabs.ki2135_scroll_selected_tab_into_view", test_tabs_ki2135_scroll_selected_tab_into_view },
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
     { "ui.tabs.move_before_the_first_layout", test_tabs_move_before_the_first_layout },
