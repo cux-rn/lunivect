@@ -1099,6 +1099,42 @@ static void test_amw_native_edit_roles(void)
     amw_fini_(&f);
 }
 
+/* Swapping a menu item's command_name while keeping label/state identical must bump menu_epoch (KI-1286). */
+static void test_amw_native_command_swap_bumps_epoch(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ safe, danger;
+    LnvMenuModelItem item, top;
+    AmwItem_ queued;
+    uint64_t old_epoch;
+    memset(&safe, 0, sizeof(safe));
+    memset(&danger, 0, sizeof(danger));
+    if (!amw_init_(&f, true)) return;
+    amw_two_windows_(&f);
+    (void)amw_command_(f.u1, "cmd.safe", "Apply", &safe, none, '\0');
+    (void)amw_command_(f.u1, "cmd.danger", "Apply", &danger, none, '\0');
+    item = amw_cmd_("cmd.safe", 0u, "Apply");
+    top = amw_sub_("&File", &item, 1u);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &f.m));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    queued = *amw_item_("Apply");
+    old_epoch = g_amw_menu.epoch;
+    LNV_CHECK(queued.id != 0u);
+
+    /* Queue an activation from the old menu, then swap command_name before polling it. */
+    amw_choose_(&f, &queued, f.id1);
+    item = amw_cmd_("cmd.danger", 0u, "Apply");
+    top = amw_sub_("&File", &item, 1u);
+    LNV_CHECK_OK(lnv_menu_model_set_items(f.m, &top, 1u));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK(g_amw_menu.epoch != old_epoch);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(safe.n, 0u);
+    LNV_CHECK_EQ_U64(danger.n, 0u);
+    amw_fini_(&f);
+}
+
 LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.late_bars", test_amw_late_bars},
     {"conformance.app.menu.own_model", test_amw_own_model},
@@ -1112,5 +1148,6 @@ LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.native_refused", test_amw_native_refused},
     {"conformance.app.menu.native_command_roles", test_amw_native_command_roles},
     {"conformance.app.menu.native_edit_roles", test_amw_native_edit_roles},
+    {"conformance.app.menu.native_command_swap_bumps_epoch", test_amw_native_command_swap_bumps_epoch},
 };
 LNV_TEST_SUITE_COUNT(app_menu_windows);

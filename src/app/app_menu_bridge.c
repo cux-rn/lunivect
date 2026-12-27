@@ -969,6 +969,25 @@ static LnvAmbDiff_ lnv_amb_compare_level_(const LnvAppMenuItem *a, uint32_t an, 
     return diff;
 }
 
+static LnvAmbDiff_ lnv_amb_compare_plans_(const LnvAppMenuPlan_ *a, const LnvAppMenuPlan_ *n)
+{
+    uint32_t i;
+    /* A changed command_name under the same label and item_id must still bump menu_epoch
+     * so activations queued from the previous menu cannot run the replacement command. */
+    if (a->id_count != n->id_count) return LNV_AMB_OTHER_MENU;
+    for (i = 0u; i < a->id_count; ++i) {
+        const LnvAppMenuIdEntry_ *ai = &a->id_map[i];
+        const LnvAppMenuIdEntry_ *ni = &n->id_map[i];
+        if (ai->item_id != ni->item_id || ai->role != ni->role ||
+            ai->command_name_len != ni->command_name_len ||
+            (ai->command_name == NULL) != (ni->command_name == NULL) ||
+            (ai->command_name != NULL && memcmp(ai->command_name, ni->command_name, ai->command_name_len) != 0)) {
+            return LNV_AMB_OTHER_MENU;
+        }
+    }
+    return lnv_amb_compare_level_(a->top_menus, a->top_count, n->top_menus, n->top_count);
+}
+
 static LnvResult lnv_amb_push_states_(LnvPlatform *plat, const LnvAppMenuItem *a, const LnvAppMenuItem *n, uint32_t count)
 {
     LnvResult r = LNV_OK;
@@ -999,8 +1018,7 @@ static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
         r = lnv_app_menu_translate_model_(lnv_app_get_alloc_internal_(b->app), b->model, ui,
                                           lnv_app_get_name_internal_(b->app), &next);
         if (r == LNV_OK) {
-            LnvAmbDiff_ diff = b->has_plan ? lnv_amb_compare_level_(b->plan.top_menus, b->plan.top_count,
-                                                                    next.top_menus, next.top_count)
+            LnvAmbDiff_ diff = b->has_plan ? lnv_amb_compare_plans_(&b->plan, &next)
                                            : LNV_AMB_OTHER_MENU;
             if (diff == LNV_AMB_STATES &&
                 lnv_amb_push_states_(plat, b->plan.top_menus, next.top_menus, next.top_count) != LNV_OK) {
