@@ -6438,9 +6438,9 @@ static void ki1311_eval_err_(void *user, LnvNode node, LnvPropId prop, LnvResult
     dc->count++;
 }
 
-static LnvResult ki1311_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count, LnvStrBuf *out)
+static LnvResult ki1311_tr_impl_(const char *prefix, const char *key, const LnvValue *args, uint32_t arg_count,
+                                 LnvStrBuf *out)
 {
-    const char *prefix = (const char *)user;
     LnvResult r = lnv_strbuf_append_cstr(out, prefix);
     if (r != LNV_OK) return r;
     r = lnv_strbuf_append_cstr(out, key);
@@ -6451,6 +6451,12 @@ static LnvResult ki1311_tr_(void *user, const char *key, const LnvValue *args, u
         r = lnv_strbuf_append(out, lnv_str_make(args[0].u.str.ptr, args[0].u.str.len));
     }
     return r;
+}
+
+static LnvResult ki1311_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count, LnvStrBuf *out)
+{
+    const char *const *prefix = (const char *const *)user;
+    return ki1311_tr_impl_(*prefix, key, args, arg_count, out);
 }
 
 /* KI-1311: mid-patch failure keeps node name consistent with content, leaves no ui_bind_sub==0 slot
@@ -6558,8 +6564,9 @@ static void test_ki1311_apply_patch_failure_hygiene_and_retry(void)
         cm.base.vtbl = &cm.vtbl;
         cm.inner = lnv_store_model(store);
 
+        const char *tr_pref = "en:";
         hooks.resolve_tr = ki1311_tr_;
-        hooks.user = (void *)"en:";
+        hooks.user = &tr_pref;
         idesc.model = &cm.base;
         idesc.hooks = &hooks;
         idesc.on_eval_error = ki1311_eval_err_;
@@ -6640,7 +6647,7 @@ static void ki1312_pm_unsub_(LnvModel *m, uint64_t tok)
 static LnvResult ki1312_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count, LnvStrBuf *out)
 {
     const char *const *prefix = (const char *const *)user;
-    return ki1311_tr_((void *)(*prefix), key, args, arg_count, out);
+    return ki1311_tr_impl_(*prefix, key, args, arg_count, out);
 }
 
 /* KI-1312: set_model traverses whole tree on single-node failure, applies fallback on failed slot,
@@ -6680,7 +6687,7 @@ static void test_ki1312_set_model_full_traversal_and_null_twoway_fallback(void)
     v = mk_str_("Alice"); LNV_REQUIRE(lnv_store_set(s1, "name", &v) == LNV_OK);
     LNV_REQUIRE(lnv_layout_load_text(ctx, k_twoway, strlen(k_twoway), NULL, &d_tw, NULL) == LNV_OK);
     hooks.resolve_tr = ki1312_tr_;
-    hooks.user = (void *)&lang;
+    hooks.user = &lang;
     idesc.model = lnv_store_model(s1);
     idesc.hooks = &hooks;
     LNV_REQUIRE(lnv_layout_instantiate(ui, d_tw, &idesc, &inst) == LNV_OK);

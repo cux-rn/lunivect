@@ -106,6 +106,7 @@ typedef struct LnvLayoutCallerFrame_ {
     char                               *owned_repeat_prefix; /* non-NULL only in cloned chains */
     int32_t                             repeat_index;
     const struct LnvLayoutCallerFrame_ *parent;
+    struct LnvLayoutCallerFrame_       *owned_next;          /* non-NULL only in cloned chains */
 } LnvLayoutCallerFrame_;
 
 struct LnvLayoutInstNode_ {
@@ -611,7 +612,7 @@ static uint32_t inst_node_depth_(const LnvLayoutInstNode_ *in);
 static void inst_free_caller_chain_(const LnvAllocator *alloc, LnvLayoutCallerFrame_ *head)
 {
     while (head != NULL) {
-        LnvLayoutCallerFrame_ *next = (LnvLayoutCallerFrame_ *)(uintptr_t)head->parent;
+        LnvLayoutCallerFrame_ *next = head->owned_next;
         rt_strfree_(alloc, head->owned_repeat_prefix);
         lnv_free(alloc, head, sizeof(*head), LNV_ALIGNOF(LnvLayoutCallerFrame_));
         head = next;
@@ -622,7 +623,7 @@ static LnvResult inst_clone_caller_chain_(const LnvAllocator *alloc, const LnvLa
                                           LnvLayoutCallerFrame_ **out_head)
 {
     LnvLayoutCallerFrame_ *head = NULL;
-    LnvLayoutCallerFrame_ **tail = &head;
+    LnvLayoutCallerFrame_ *prev = NULL;
     const LnvLayoutCallerFrame_ *cur = src;
     *out_head = NULL;
     while (cur != NULL) {
@@ -635,6 +636,7 @@ static LnvResult inst_clone_caller_chain_(const LnvAllocator *alloc, const LnvLa
         *copy = *cur;
         copy->owned_repeat_prefix = NULL;
         copy->parent = NULL;
+        copy->owned_next = NULL;
         if (cur->repeat_prefix != NULL) {
             copy->owned_repeat_prefix = rt_strdup_(alloc, cur->repeat_prefix, strlen(cur->repeat_prefix));
             if (copy->owned_repeat_prefix == NULL) {
@@ -644,8 +646,13 @@ static LnvResult inst_clone_caller_chain_(const LnvAllocator *alloc, const LnvLa
             }
             copy->repeat_prefix = copy->owned_repeat_prefix;
         }
-        *tail = copy;
-        tail = (LnvLayoutCallerFrame_ **)&copy->parent;
+        if (prev == NULL) {
+            head = copy;
+        } else {
+            prev->parent = copy;
+            prev->owned_next = copy;
+        }
+        prev = copy;
         cur = cur->parent;
     }
     *out_head = head;
