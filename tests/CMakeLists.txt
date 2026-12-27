@@ -454,13 +454,19 @@ if(TARGET Lunivect::GPU)
 endif()
 
 # ---- Render2D (T2-R2D-01, RFC-0007) --------------------------------------------------------
-# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes up to 240 s on
-# the CI machines.
+# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes about 200 s on the
+# CI machines.
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
-    set(_entries ${name}_filters.${suite} ${name}_styles.${suite})
+    set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
+        ${name}_together.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
-    add_test(NAME ${name}_styles.${suite} COMMAND ${target} ${_prefix}.style)   # RFC-0029 section 5
+    # RFC-0029 section 5
+    add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke)
+    add_test(NAME ${name}_fills.${suite} COMMAND ${target} ${_prefix}.style_fill ${_prefix}.style_mesh)
+    add_test(NAME ${name}_blends.${suite} COMMAND ${target} ${_prefix}.style_blend ${_prefix}.style_edge)
+    add_test(NAME ${name}_random.${suite} COMMAND ${target} ${_prefix}.style_random)
+    add_test(NAME ${name}_together.${suite} COMMAND ${target} ${_prefix}.style_together)
     # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
     if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
         add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass

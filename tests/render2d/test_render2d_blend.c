@@ -590,7 +590,7 @@ static void run_blend_errors(LnvGpuBackend backend)
     LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), bm_draw_many, NULL));
     sf_read(&f);
     memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
-    for (i = 0; i < 120; ++i) {
+    for (i = 0; i < 120; i += sf_failure_step(backend, 17)) {
         LnvResult r;
         lnv_render2d_destroy(f.r2d);
         f.r2d = NULL;

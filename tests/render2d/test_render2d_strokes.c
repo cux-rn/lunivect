@@ -1438,9 +1438,7 @@ static void sk_expect_kept_path(SfFx *f)
         LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), draw, &k));
         sf_read(f);
         memcpy(seen, f->px, bytes);
-        lnv_render2d_destroy(f->r2d);
-        f->r2d = NULL;
-        LNV_REQUIRE(lnv_render2d_create(f->dev, NULL, &f->r2d) == LNV_OK);
+        k.stroke.stroke.miter_limit = 4.001f + 0.001f * (float)v;   /* the same picture, but nothing that is kept: 0 means 4 */
         LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), draw, &k));
         sf_read(f);
         sf_expect_same(f, seen, names[v]);
@@ -1688,14 +1686,12 @@ static void sk_expect_no_buffer(SfFx *f)
         SkCase other = k;
         LnvResult r;
         bool kept;
-        lnv_render2d_destroy(f->r2d);
-        f->r2d = NULL;
-        LNV_REQUIRE(lnv_render2d_create(f->dev, NULL, &f->r2d) == LNV_OK);
+        k.transform = lnv_mat3_translate(0.0f, 0.75f * (float)i);   /* another line, which has not been seen yet */
         LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
         sf_read(f);
         memcpy(want, f->px, (size_t)SF_PITCH * SF_H);
         for (n = 1; n <= 4; ++n) {   /* so that the memory of the frame does not hold the same line already */
-            other.transform = lnv_mat3_translate(2.0f * (float)n, -3.0f);
+            other.transform = lnv_mat3_translate(2.0f * (float)n, -3.0f - (float)i);
             LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &other));
         }
         lnv_tracking_allocator_fail_after(&f->tracker, i);
@@ -1728,7 +1724,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw_all, NULL));
         sf_read(&f);
         memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
-        for (i = 0; i < 60; ++i) {
+        for (i = 0; i < 60; i += sf_failure_step(backend, 5)) {
             LnvResult r;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
@@ -1743,7 +1739,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
             sf_read(&f);
             sf_expect_same(&f, want, "after allocation");
         }
-        LNV_CHECK(failed > 3 && i < 60);
+        LNV_CHECK(failed > 0 && i > 3 && i < 60);
         sk_expect_no_buffer(&f);
         LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
         LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));

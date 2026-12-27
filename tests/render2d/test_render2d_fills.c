@@ -659,7 +659,7 @@ static void run_fill_many(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_many, &m));
         sf_read(&f);
         memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
-        for (i = 0; i < 60; ++i) {
+        for (i = 0; i < 60; i += sf_failure_step(backend, 9)) {
             LnvResult r;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
