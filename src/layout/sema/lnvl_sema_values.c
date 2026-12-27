@@ -1381,6 +1381,67 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
 
 /* ==== Unified 20-Type Value & Intrinsic Parser (RFC-0015 §2.4-§2.5) ========================== */
 
+static int32_t sema_find_token_in_scope_(const SemaCtx_ *S, const char *name, size_t len, uint8_t *out_vtype)
+{
+    uint32_t i;
+    if (!S->in_theme_tokens) return sema_find_token_(S, name, len, out_vtype);
+    /* Inside Theme.tokens: only earlier tokens of THIS Theme, plus built-in tokens if Theme has a base. */
+    for (i = S->doc->theme_token_count; i > S->theme_tok_start; i--) {
+        const LnvlSemaThemeToken *tk = &S->doc->theme_tokens[i - 1u];
+        if (S->doc->string_lens[tk->name_str] == len
+            && memcmp(S->doc->strings[tk->name_str], name, len) == 0) {
+            if (out_vtype != NULL) *out_vtype = tk->vtype;
+            return (int32_t)(i - 1u);
+        }
+    }
+    if (S->theme_has_base) {
+        for (i = 0u; i < S->schema->token_count; i++) {
+            if (strlen(S->schema->tokens[i].name) == len
+                && memcmp(S->schema->tokens[i].name, name, len) == 0) {
+                if (out_vtype != NULL) *out_vtype = S->schema->tokens[i].value_type;
+                return (int32_t)i;
+            }
+        }
+    }
+    return -1;
+}
+
+static bool sema_token_defined_later_(SemaCtx_ *S, const char *name, size_t len)
+{
+    uint32_t cnt = lnvl_table_item_count(S->theme_tokens_tbl), j;
+    for (j = S->theme_tok_cur_idx; j < cnt; j++) {
+        LnvlFieldView tfv;
+        bool tbrk = false;
+        LnvlStr rk;
+        if (!lnvl_table_item_is_field(S->theme_tokens_tbl, j)) continue;
+        tfv = lnvl_table_item_as_field(S->theme_tokens_tbl, j);
+        rk = lnvl_field_key(tfv, &tbrk);
+        if (tbrk) {
+            char *tk_alloc = NULL;
+            size_t tlen = 0u;
+            LnvResult ur = lnvl_unescape_string(S->alloc, rk, &tk_alloc, &tlen);
+            if (ur == LNV_ERR_OUT_OF_MEMORY) { S->oom = true; return false; }
+            if (ur == LNV_OK) {
+                bool eq = (tlen == len && memcmp(tk_alloc, name, len) == 0);
+                lnv_free(S->alloc, tk_alloc, tlen + 1u, 1u);
+                if (eq) return true;
+            }
+        } else if (rk.len == len && memcmp(rk.data, name, len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool sema_is_builtin_token_(const LnvlSchemaTable *sc, const char *name, size_t len)
+{
+    uint32_t i;
+    for (i = 0u; i < sc->token_count; i++) {
+        if (strlen(sc->tokens[i].name) == len && memcmp(sc->tokens[i].name, name, len) == 0) return true;
+    }
+    return false;
+}
+
 bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtype,
                              const LnvlSchemaProp *prop_meta, const SemaScope_ *scope,
                              bool allow_bind, bool *out_is_bind, uint32_t *out_idx)
@@ -1435,11 +1496,24 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
                            "theme expects a single token name string", NULL);
                 return false;
             }
-            tidx = sema_find_token_(S, tname, tlen, &tvt);
+            tidx = sema_find_token_in_scope_(S, tname, tlen, &tvt);
             if (tidx < 0) {
                 char msg[224];
-                snprintf(msg, sizeof(msg), "unknown theme token '%.*s'", (int)tlen, tname);
-                sema_diag_(S, "LNVL5004", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+                if (S->in_theme_tokens && sema_token_defined_later_(S, tname, tlen)) {
+                    snprintf(msg, sizeof(msg), "theme token '%.*s' is referenced before it is defined in this Theme",
+                             (int)tlen, tname);
+                    sema_diag_(S, "LNVL5004", LNVL_SEMA_DIAG_ERROR, span, msg,
+                               "define the token earlier in 'tokens' before referencing it");
+                } else if (S->in_theme_tokens && !S->theme_has_base
+                           && sema_is_builtin_token_(S->schema, tname, tlen)) {
+                    snprintf(msg, sizeof(msg), "theme token '%.*s' is a built-in token, but this Theme has no base",
+                             (int)tlen, tname);
+                    sema_diag_(S, "LNVL5004", LNVL_SEMA_DIAG_ERROR, span, msg,
+                               "set base = \"light\", \"dark\", or \"high_contrast\", or define the token earlier in 'tokens'");
+                } else {
+                    snprintf(msg, sizeof(msg), "unknown theme token '%.*s'", (int)tlen, tname);
+                    sema_diag_(S, "LNVL5004", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+                }
                 lnv_free(S->alloc, tname, tlen + 1u, 1u);
                 return false;
             }
@@ -2317,10 +2391,11 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
 {
     LnvlSemaStyleBlock sb;
     uint32_t fcnt = lnvl_node_field_count(node), i;
-    LnvlValueView rules_val;
-    bool has_rules = false;
+    LnvlValueView tokens_val, rules_val;
+    bool has_tokens = false, has_rules = false;
 
     memset(&sb, 0, sizeof(sb));
+    memset(&tokens_val, 0, sizeof(tokens_val));
     memset(&rules_val, 0, sizeof(rules_val));
     sb.is_theme = is_theme ? 1u : 0u;
     sb.token_start = S->doc->theme_token_count;
@@ -2330,7 +2405,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                    is_theme ? "Theme cannot contain child nodes" : "StyleSheet cannot contain child nodes", NULL);
     }
 
-    /* Pass 1: parse name, base, tokens first so rules can reference newly defined tokens! */
+    /* Pass 1a: collect name, base, tokens table, and rules table (order-independent so base is known for tokens). */
     for (i = 0u; i < fcnt; i++) {
         LnvlFieldView fv = lnvl_node_field(node, i);
         bool brk = false;
@@ -2369,62 +2444,8 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                 }
             }
         } else if (is_theme && key.len == 6u && memcmp(key.data, "tokens", 6) == 0) {
-            LnvlValueView tv = lnvl_field_value(fv);
-            if (lnvl_value_kind(tv) != LNVL_VAL_TABLE) {
-                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(tv), "Theme.tokens expects a table", NULL);
-            } else {
-                LnvlTableView ttb = lnvl_value_as_table(tv);
-                uint32_t tcnt = lnvl_table_item_count(ttb), j;
-                for (j = 0u; j < tcnt; j++) {
-                    LnvlFieldView tfv;
-                    bool tbrk = false;
-                    LnvlStr rk;
-                    char *tk_alloc = NULL;
-                    const char *tptr;
-                    size_t tlen = 0u;
-                    uint8_t tvt = LNVL_VTYPE_NONE;
-                    bool is_bind = false;
-                    uint32_t vidx = 0u, nidx = 0u;
-                    if (!lnvl_table_item_is_field(ttb, j)) {
-                        sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(tv), "Theme.tokens expects key = value", NULL);
-                        continue;
-                    }
-                    tfv = lnvl_table_item_as_field(ttb, j);
-                    rk = lnvl_field_key(tfv, &tbrk);
-                    if (tbrk) {
-                        LnvResult ur = lnvl_unescape_string(S->alloc, rk, &tk_alloc, &tlen);
-                        if (ur != LNV_OK) {
-                            if (ur == LNV_ERR_OUT_OF_MEMORY) { S->oom = true; return false; }
-                            continue;
-                        }
-                        tptr = tk_alloc;
-                    } else {
-                        tptr = rk.data;
-                        tlen = rk.len;
-                    }
-                    if (sema_find_token_(S, tptr, tlen, &tvt) < 0) {
-                        /* New custom token: infer type from literal (Color, Length, Float, String, Bool, Shadows, Filters). */
-                        LnvlValueView val_v = lnvl_field_value(tfv);
-                        uint8_t dummy_rgba[4];
-                        float dummy_f = 0.0f; uint8_t dummy_u = 0u;
-                        if (sema_parse_color_val_(S, val_v, dummy_rgba)) tvt = LNVL_VTYPE_COLOR;
-                        else if (lnvl_value_kind(val_v) == LNVL_VAL_BOOL) tvt = LNVL_VTYPE_BOOL;
-                        else if (sema_parse_length_val_(S, val_v, &dummy_f, &dummy_u)) tvt = LNVL_VTYPE_LENGTH;
-                        else if (lnvl_value_kind(val_v) == LNVL_VAL_STRING) tvt = LNVL_VTYPE_STRING;
-                        else tvt = sema_guess_effects_(val_v);
-                    }
-                    if (sema_parse_typed_value_(S, lnvl_field_value(tfv), tvt, NULL, scope, false, &is_bind, &vidx)
-                        && sema_intern_(S, tptr, tlen, &nidx)) {
-                        LnvlSemaThemeToken tk = { nidx, tvt, vidx };
-                        if (!sema_push_theme_token_(S->doc, &tk)) {
-                            S->oom = true;
-                            if (tk_alloc != NULL) lnv_free(S->alloc, tk_alloc, tlen + 1u, 1u);
-                            return false;
-                        }
-                    }
-                    if (tk_alloc != NULL) lnv_free(S->alloc, tk_alloc, tlen + 1u, 1u);
-                }
-            }
+            tokens_val = lnvl_field_value(fv);
+            has_tokens = true;
         } else if (key.len == 5u && memcmp(key.data, "rules", 5) == 0) {
             rules_val = lnvl_field_value(fv);
             has_rules = true;
@@ -2433,6 +2454,92 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
             snprintf(msg, sizeof(msg), "unknown field '%.*s' on %s",
                      (int)key.len, key.data, is_theme ? "Theme" : "StyleSheet");
             sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
+        }
+    }
+
+    /* Pass 1b: parse Theme.tokens in declaration order so later tokens and rules can reference earlier ones. */
+    if (is_theme && has_tokens) {
+        if (lnvl_value_kind(tokens_val) != LNVL_VAL_TABLE) {
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(tokens_val), "Theme.tokens expects a table", NULL);
+        } else {
+            LnvlTableView ttb = lnvl_value_as_table(tokens_val);
+            uint32_t tcnt = lnvl_table_item_count(ttb), j;
+            S->in_theme_tokens = true;
+            S->theme_has_base = (sb.base_str != 0u);
+            S->theme_tok_start = sb.token_start;
+            S->theme_tokens_tbl = ttb;
+            for (j = 0u; j < tcnt; j++) {
+                LnvlFieldView tfv;
+                LnvlValueView val_v;
+                bool tbrk = false;
+                LnvlStr rk;
+                char *tk_alloc = NULL;
+                const char *tptr;
+                size_t tlen = 0u;
+                uint8_t tvt = LNVL_VTYPE_NONE;
+                bool is_bind = false;
+                uint32_t vidx = 0u, nidx = 0u;
+                S->theme_tok_cur_idx = j;
+                if (!lnvl_table_item_is_field(ttb, j)) {
+                    sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(tokens_val), "Theme.tokens expects key = value", NULL);
+                    continue;
+                }
+                tfv = lnvl_table_item_as_field(ttb, j);
+                val_v = lnvl_field_value(tfv);
+                if (lnvl_value_kind(val_v) == LNVL_VAL_NIL) {
+                    sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(val_v),
+                               "theme token value cannot be nil",
+                               "provide a concrete value or remove this token entry");
+                    continue;
+                }
+                rk = lnvl_field_key(tfv, &tbrk);
+                if (tbrk) {
+                    LnvResult ur = lnvl_unescape_string(S->alloc, rk, &tk_alloc, &tlen);
+                    if (ur != LNV_OK) {
+                        if (ur == LNV_ERR_OUT_OF_MEMORY) {
+                            S->in_theme_tokens = false;
+                            S->oom = true;
+                            return false;
+                        }
+                        continue;
+                    }
+                    tptr = tk_alloc;
+                } else {
+                    tptr = rk.data;
+                    tlen = rk.len;
+                }
+                if (sema_find_token_(S, tptr, tlen, &tvt) < 0) {
+                    /* New custom token: infer type from literal or from a referenced earlier/base token. */
+                    uint8_t dummy_rgba[4];
+                    float dummy_f = 0.0f; uint8_t dummy_u = 0u;
+                    if (lnvl_value_kind(val_v) == LNVL_VAL_INTRINSIC) {
+                        LnvlIntrinsicView iv = lnvl_value_as_intrinsic(val_v);
+                        if (lnvl_intrinsic_kind(iv) == LNVL_INTRINSIC_THEME && lnvl_intrinsic_arg_count(iv) == 1u) {
+                            char *ref = NULL; size_t rlen = 0u;
+                            if (sema_decode_str_view_(S, lnvl_intrinsic_arg(iv, 0u), &ref, &rlen)) {
+                                (void)sema_find_token_in_scope_(S, ref, rlen, &tvt);
+                                lnv_free(S->alloc, ref, rlen + 1u, 1u);
+                            }
+                        }
+                    } else if (sema_parse_color_val_(S, val_v, dummy_rgba)) tvt = LNVL_VTYPE_COLOR;
+                    else if (lnvl_value_kind(val_v) == LNVL_VAL_BOOL) tvt = LNVL_VTYPE_BOOL;
+                    else if (sema_parse_length_val_(S, val_v, &dummy_f, &dummy_u)) tvt = LNVL_VTYPE_LENGTH;
+                    else if (lnvl_value_kind(val_v) == LNVL_VAL_STRING) tvt = LNVL_VTYPE_STRING;
+                    else tvt = sema_guess_effects_(val_v);
+                }
+                if (sema_parse_typed_value_(S, val_v, tvt, NULL, scope, false, &is_bind, &vidx)
+                    && sema_intern_(S, tptr, tlen, &nidx)) {
+                    LnvlSemaThemeToken tk = { nidx, tvt, vidx };
+                    if (!sema_push_theme_token_(S->doc, &tk)) {
+                        S->in_theme_tokens = false;
+                        S->oom = true;
+                        if (tk_alloc != NULL) lnv_free(S->alloc, tk_alloc, tlen + 1u, 1u);
+                        return false;
+                    }
+                }
+                if (tk_alloc != NULL) lnv_free(S->alloc, tk_alloc, tlen + 1u, 1u);
+            }
+            S->in_theme_tokens = false;
         }
     }
     sb.token_count = S->doc->theme_token_count - sb.token_start;

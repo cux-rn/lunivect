@@ -2256,6 +2256,50 @@ static void test_brush_and_tracks_validation(void)
     }
 }
 
+/* KI-1320: Theme.tokens rejects nil, forward refs, and built-in refs without base; accepts earlier refs. */
+static void test_theme_tokens_rules(void)
+{
+    static const struct {
+        const char *src;
+        const char *code;
+    } bad_cases[] = {
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.tok\"] = nil; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; base = \"dark\"; tokens = { [\"my.tok\"] = nil; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.b\"] = theme \"my.a\"; [\"my.a\"] = \"#ff0000\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; base = \"dark\"; tokens = { [\"my.b\"] = theme \"my.a\"; [\"my.a\"] = \"#ff0000\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.a\"] = theme \"my.a\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; base = nil; tokens = { [\"my.b\"] = theme \"color.accent\"; }; }\n", "LNVL5004" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.b\"] = theme \"color.accent\"; }; }\n", "LNVL5004" },
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.a\"] = \"#ff0000\"; [\"my.b\"] = theme \"my.a\"; [\"my.c\"] = theme \"my.b\"; }; rules = { Panel = { background = theme \"my.c\"; }; }; }\n",
+        "--! lnvl 1\n{ Theme; name = \"T\"; base = nil; tokens = { [\"color.accent\"] = \"#112233\"; [\"my.b\"] = theme \"color.accent\"; }; }\n",
+        "--! lnvl 1\n{ Theme; name = \"T\"; base = \"dark\"; tokens = { [\"my.b\"] = theme \"color.accent\"; }; }\n",
+        "--! lnvl 1\n{ Theme; name = \"T\"; tokens = { [\"my.b\"] = theme \"color.accent\"; }; base = \"dark\"; }\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(bad_cases[i].src, NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, bad_cases[i].code)) {
+            lnv_test_failf(__FILE__, __LINE__, "bad case %u failed: r=%d want=%s", (unsigned)i, (int)r, bad_cases[i].code);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(ok_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK) {
+            lnv_test_failf(__FILE__, __LINE__, "ok case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2271,6 +2315,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.effects_oom", test_effects_oom },
     { "layout.sema.float_overflow", test_float_overflow },
     { "layout.sema.brush_and_tracks_validation", test_brush_and_tracks_validation },
+    { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },

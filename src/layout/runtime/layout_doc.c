@@ -1065,16 +1065,37 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
             tokens[i].value.type = LNV_VALUE_FLAGS;
             tokens[i].value.u.bits = bits;
         } else {
-            r = lnv_layout_sema_val_to_ui_(doc, sv, (LnvValueType)tk->vtype, NULL, NULL, doc_null_node_(),
-                                           eff_base, NULL, NULL, 0u,
-                                           stops_pool != NULL ? stops_pool + stop_cursor : NULL,
-                                           total_stops - stop_cursor,
-                                           tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
-                                           total_tracks - track_cursor,
-                                           NULL, &tokens[i].value);
-            if (r != LNV_OK) goto cleanup;
-            if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
-            if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
+            bool resolved_local = false;
+            if (sv->kind == LNVL_VALP_THEME_TOKEN) {
+                const char *ref_name = doc_str_(doc, sv->u.str_idx, NULL);
+                uint32_t k;
+                /* Earlier tokens in the same Theme override the base theme (KI-1320). */
+                for (k = i; k > 0u; --k) {
+                    if (strcmp(tokens[k - 1u].name, ref_name) == 0) {
+                        const LnvValue *tv = &tokens[k - 1u].value;
+                        if ((LnvValueType)tk->vtype == LNV_VALUE_BRUSH && tv->type == LNV_VALUE_COLOR) {
+                            tokens[i].value.type = LNV_VALUE_BRUSH;
+                            tokens[i].value.u.brush = lnv_paint_solid(tv->u.color);
+                        } else {
+                            tokens[i].value = *tv;
+                        }
+                        resolved_local = true;
+                        break;
+                    }
+                }
+            }
+            if (!resolved_local) {
+                r = lnv_layout_sema_val_to_ui_(doc, sv, (LnvValueType)tk->vtype, NULL, NULL, doc_null_node_(),
+                                               eff_base, NULL, NULL, 0u,
+                                               stops_pool != NULL ? stops_pool + stop_cursor : NULL,
+                                               total_stops - stop_cursor,
+                                               tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
+                                               total_tracks - track_cursor,
+                                               NULL, &tokens[i].value);
+                if (r != LNV_OK) goto cleanup;
+                if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
+                if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
+            }
         }
     }
 

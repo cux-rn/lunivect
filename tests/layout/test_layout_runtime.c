@@ -5798,6 +5798,48 @@ static void test_drop_without_a_handler(void)
     }
 }
 
+/* KI-1320: Theme.tokens referencing earlier tokens in the same Theme resolves at runtime. */
+static void test_ki1320_theme_tokens_earlier_ref(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvTheme *th = NULL;
+    LnvValue v;
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Theme;\n"
+        "  name = \"SelfRef\";\n"
+        "  tokens = {\n"
+        "    [\"my.a\"] = \"#112233\";\n"
+        "    [\"my.b\"] = theme \"my.a\";\n"
+        "    [\"my.c\"] = theme \"my.b\";\n"
+        "    [\"my.sh\"] = { { y = 3, color = \"#445566\" } };\n"
+        "    [\"my.sh2\"] = theme \"my.sh\";\n"
+        "  };\n"
+        "  rules = {\n"
+        "    [\"Panel\"] = { background = theme \"my.c\"; boxShadow = theme \"my.sh2\"; };\n"
+        "  };\n"
+        "}\n";
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_layout_doc_create_theme(doc, NULL, &th));
+    if (th != NULL) {
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_theme_token(th, "my.c", &v));
+        LNV_CHECK_EQ_INT(v.type, LNV_VALUE_COLOR);
+        LNV_CHECK(v.u.color.r == 0x11u && v.u.color.g == 0x22u && v.u.color.b == 0x33u);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_theme_token(th, "my.sh2", &v));
+        LNV_CHECK_EQ_INT(v.type, LNV_VALUE_SHADOWS);
+        LNV_CHECK_EQ_U64(v.u.shadows.count, 1u);
+        lnv_theme_release(th);
+    }
+    lnv_layout_doc_release(doc);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -5852,5 +5894,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.effects_amplification", test_effects_amplification },
     { "layout.runtime.effects_oom", test_effects_oom },
     { "layout.runtime.ki1104_concat_scratch_and_single_tr_call", test_ki1104_concat_scratch_and_single_tr_call },
+    { "layout.runtime.ki1320_theme_tokens_earlier_ref", test_ki1320_theme_tokens_earlier_ref },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
