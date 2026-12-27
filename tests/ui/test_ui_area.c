@@ -3091,6 +3091,23 @@ static void test_area_follow_stops_when_pos_stalls(void)
     }
 }
 
+/* KI-1279: Re-registering ScrollArea under OOM must check thread and already-registered before
+ * allocating its default theme rules, returning LNV_ERR_ALREADY_EXISTS with zero allocations. */
+static void test_area_register_already_exists_under_oom(void)
+{
+    static ArRig_ g;
+    LnvAllocStats before, after;
+    LNV_REQUIRE(ar_open_(&g, 200.0f, 200.0f));
+    lnv_tracking_allocator_stats(&g.ta, &before);
+    lnv_tracking_allocator_fail_after(&g.ta, 0);
+    LNV_CHECK_EQ_INT(lnv_ui_register_widget_scroll_area(g.ui), LNV_ERR_ALREADY_EXISTS);
+    lnv_tracking_allocator_fail_after(&g.ta, -1);
+    lnv_tracking_allocator_stats(&g.ta, &after);
+    LNV_CHECK_EQ_U64(after.total_count, before.total_count);
+    LNV_CHECK_EQ_U64(after.failed_count, before.failed_count);
+    ar_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_area) = {
     {"ui.area.wheel_like_a_list", test_area_wheel_like_a_list},
     {"ui.area.bar_like_a_list", test_area_bar_like_a_list},
@@ -3133,5 +3150,6 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.anything", test_area_anything},
     {"ui.area.area_and_empty_row_limits", test_area_area_and_empty_row_limits},
     {"ui.area.follow_stops_when_pos_stalls", test_area_follow_stops_when_pos_stalls},
+    {"ui.area.register_already_exists_under_oom", test_area_register_already_exists_under_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_area);

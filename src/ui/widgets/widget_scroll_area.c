@@ -1026,6 +1026,9 @@ LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui)
     LnvResult r;
     uint32_t i;
     LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_scroll_area");
+    if (r != LNV_OK) return r;
+    if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_SCROLL_AREA) != NULL) return LNV_ERR_ALREADY_EXISTS;
     memset(setters, 0, sizeof(setters));
     memset(rules, 0, sizeof(rules));
     for (i = 0u; i < LNV_UIAREA_LOOKS_; ++i) {
