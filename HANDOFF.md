@@ -48,6 +48,7 @@ Neon（Gemini）从 2026-12-27 起重新参与，额度用完为止：它写，C
 |---|---|---|
 | `neon/T3-LAY-04-component-binding` | 组件的参数可以绑定数据（`RFC-0044`） | in progress（写完，审查没有通过：布局运行时大了 40 KB。`RFC-0044` §3 已重写，运行时要重做） |
 | `neon/T6-FX-06-edge-fade` | 滚动控件的 `edgeFade` 属性、`lnv_scroll_area_push_view`（`RFC-0029` §5.4） | in progress（Neon） |
+| `claude/T5-WB-06-rfc` | 文档标签的细节（`RFC-0028` §8.4），只有设计，跟着实现一起合 | 实现 not started（排给 Neon） |
 
 ### 接下来
 
