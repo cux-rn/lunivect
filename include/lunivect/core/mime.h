@@ -30,7 +30,7 @@ LNV_API const char *lnv_mime_from_name(LnvStr name);
 
 /**
  * By the first bytes; pass LNV_MIME_SNIFF_BYTES, or the whole file if it is shorter. Text is "text/plain" in any encoding
- * without binary bytes (control characters other than tab, line ends, form feed and escape), also UTF-16 with a byte order
+ * without binary bytes (C0 control characters other than tab, line ends, form feed and escape), also UTF-16 with a byte order
  * mark. Not told apart here, because the start does not say it: HTML, XML, scripts and other kinds of text; MP3 without a tag
  * in front (NULL).
  * @thread any-thread

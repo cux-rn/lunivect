@@ -180,7 +180,7 @@ typedef struct LnvMenuModel LnvMenuModel;
  */
 LnvResult lnv_app_menu_translate_model_(const LnvAllocator *alloc,
                                         const LnvMenuModel *model,
-                                        const LnvUi *ui,
+                                        LnvUi *ui,
                                         const char *app_name,
                                         LnvAppMenuPlan_ *out_plan);
 

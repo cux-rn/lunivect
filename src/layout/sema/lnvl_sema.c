@@ -1159,8 +1159,8 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
     }
 
     /* Register component slot BEFORE analyzing template so self-recursion is caught as LNVL3009!
-     * Keep comps and comp_visiting capacity checks independent so partial OOM never leaves
-     * comp_cap > comp_visit_cap (KI-121). */
+     * Keep comps and comp_info capacity checks independent so partial OOM never leaves
+     * comp_cap > comp_info_cap (KI-121). */
     if (S->doc->comp_count == S->doc->comp_cap) {
         uint32_t nc = S->doc->comp_cap == 0u ? 8u : S->doc->comp_cap * 2u;
         LnvlSemaComp *nb = (LnvlSemaComp *)lnv_realloc(S->alloc, S->doc->comps,
@@ -1170,19 +1170,20 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
         S->doc->comps = nb;
         S->doc->comp_cap = nc;
     }
-    if (S->doc->comp_count >= S->comp_visit_cap) {
+    if (S->doc->comp_count >= S->comp_info_cap) {
         uint32_t nc = S->doc->comp_cap;
-        bool *nv = (bool *)lnv_realloc(S->alloc, S->comp_visiting,
-                                       (size_t)S->comp_visit_cap * sizeof(bool),
-                                       (size_t)nc * sizeof(bool), LNV_ALIGNOF(bool));
+        SemaCompInfo_ *nv = (SemaCompInfo_ *)lnv_realloc(S->alloc, S->comp_info,
+                                                         (size_t)S->comp_info_cap * sizeof(SemaCompInfo_),
+                                                         (size_t)nc * sizeof(SemaCompInfo_), LNV_ALIGNOF(SemaCompInfo_));
         if (nv == NULL) { S->oom = true; return false; }
-        memset(nv + S->comp_visit_cap, 0, (size_t)(nc - S->comp_visit_cap) * sizeof(bool));
-        S->comp_visiting = nv;
-        S->comp_visit_cap = nc;
+        memset(nv + S->comp_info_cap, 0, (size_t)(nc - S->comp_info_cap) * sizeof(SemaCompInfo_));
+        S->comp_info = nv;
+        S->comp_info_cap = nc;
     }
     comp_idx = S->doc->comp_count++;
     S->doc->comps[comp_idx] = comp;
-    S->comp_visiting[comp_idx] = true;
+    S->comp_info[comp_idx].visiting = true;
+    S->comp_info[comp_idx].slot_start = S->slot_name_count;
 
     if (ccnt != 1u) {
         sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, lnvl_node_range(node),
@@ -1200,8 +1201,82 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
         }
     }
 
-    S->comp_visiting[comp_idx] = false;
+    S->comp_info[comp_idx].visiting = false;
     return true;
+}
+
+static void sema_free_comp_info_(SemaCtx_ *S)
+{
+    if (S->comp_info != NULL) {
+        lnv_free(S->alloc, S->comp_info, (size_t)S->comp_info_cap * sizeof(SemaCompInfo_), LNV_ALIGNOF(SemaCompInfo_));
+        S->comp_info = NULL;
+    }
+    if (S->slot_names != NULL) {
+        lnv_free(S->alloc, S->slot_names, (size_t)S->slot_name_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        S->slot_names = NULL;
+    }
+}
+
+static bool sema_comp_has_slot_(const SemaCtx_ *S, uint32_t comp_idx, uint32_t name_str)
+{
+    const SemaCompInfo_ *ci = &S->comp_info[comp_idx];
+    uint32_t i;
+    for (i = 0u; i < ci->slot_count; i++) {
+        if (S->slot_names[ci->slot_start + i] == name_str) return true;
+    }
+    return false;
+}
+
+/* A Slot in the template that is being read: that of the newest component. */
+static void sema_note_slot_(SemaCtx_ *S, uint32_t name_str, LnvlRange nrange)
+{
+    uint32_t comp_idx = S->doc->comp_count - 1u;
+    SemaCompInfo_ *ci = &S->comp_info[comp_idx];
+    if (sema_comp_has_slot_(S, comp_idx, name_str)) return;
+    if (ci->slot_count >= LNVL_SEMA_MAX_SLOT_NAMES) {
+        sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange, "a Component can have Slots with at most 64 different names",
+                   NULL);
+        return;
+    }
+    if (S->slot_name_count == S->slot_name_cap) {
+        uint32_t nc = S->slot_name_cap == 0u ? 8u : S->slot_name_cap * 2u;
+        uint32_t *nn = (uint32_t *)lnv_realloc(S->alloc, S->slot_names, (size_t)S->slot_name_cap * sizeof(uint32_t),
+                                               (size_t)nc * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        if (nn == NULL) { S->oom = true; return; }
+        S->slot_names = nn;
+        S->slot_name_cap = nc;
+    }
+    S->slot_names[S->slot_name_count++] = name_str;
+    ci->slot_count++;
+}
+
+/* A child of a component call goes into a Slot of the template. Without one it would be missing without a word. */
+static void sema_check_slot_target_(SemaCtx_ *S, const LnvlSemaNode *sn, uint32_t comp_idx, LnvlRange nrange)
+{
+    const SemaCompInfo_ *ci = &S->comp_info[comp_idx];
+    const char *comp = S->doc->strings[S->doc->comps[comp_idx].name_str];
+    char msg[224], hint[160];
+    if (ci->visiting) return;   /* it calls itself, which is reported */
+    if (sema_comp_has_slot_(S, comp_idx, sn->slot_name_str)) return;
+    /* A named Slot that is passed on to a component without one of that name goes into the default Slot. */
+    if (sn->kind == LNVL_SNODE_SLOT && sema_comp_has_slot_(S, comp_idx, 0u)) return;
+    if (ci->slot_count == 0u) {
+        (void)snprintf(msg, sizeof(msg), "'%.80s' does not accept child nodes: its template has no Slot", comp);
+        (void)snprintf(hint, sizeof(hint), "add { Slot; } inside the template of '%.80s'", comp);
+    } else {
+        const uint32_t first = S->slot_names[ci->slot_start];
+        if (sn->slot_name_str != 0u) {
+            (void)snprintf(msg, sizeof(msg), "'%.80s' has no Slot named '%.80s'", comp, S->doc->strings[sn->slot_name_str]);
+        } else {
+            (void)snprintf(msg, sizeof(msg), "'%.80s' has no default Slot", comp);
+        }
+        if (first != 0u) {
+            (void)snprintf(hint, sizeof(hint), "set slot = \"%.80s\"", S->doc->strings[first]);
+        } else {
+            (void)snprintf(hint, sizeof(hint), "leave out 'slot' for the default Slot");
+        }
+    }
+    sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange, msg, hint);
 }
 
 static bool sema_check_handler_allowed_(const SemaCtx_ *S, const char *name, size_t len)
@@ -1581,6 +1656,8 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
     LnvlSemaEventAssign *local_events = NULL;
     uint32_t             local_event_cnt = 0u;
     bool                 heap_locals = false;
+    bool                 slot_target_bad = false;
+    const bool           in_comp_call = parent_idx != UINT32_MAX && S->doc->nodes[parent_idx].kind == LNVL_SNODE_COMPONENT_REF;
 
     if (S->inc_new != NULL && parent_idx != UINT32_MAX && scope == S->inc_root_scope
         && !scope->in_component && !scope->in_repeat && scope->data_context == NULL
@@ -1645,7 +1722,16 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
         sn.kind = LNVL_SNODE_SLOT;
         if (!scope->in_component) {
             sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, nrange,
-                       "Slot is only valid inside a Component template", NULL);
+                       "Slot is only valid inside a Component template",
+                       "move Slot inside a { Component; ... } template");
+        } else if (parent_idx == UINT32_MAX) {
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange,
+                       "Slot cannot be the root node of a Component template",
+                       "wrap Slot inside a container widget such as { Panel; { Slot; }; } or { Column; { Slot; }; }");
+        } else if (S->doc->nodes[parent_idx].kind == LNVL_SNODE_REPEAT) {
+            sema_diag_(S, "LNVL3007", LNVL_SEMA_DIAG_ERROR, nrange,
+                       "Slot cannot be the direct item template of Repeat",
+                       "wrap Slot inside a container widget such as { Column; { Slot; }; }");
         }
     } else {
         widx = sema_find_widget_(S->schema, tname.data, tname.len);
@@ -1663,7 +1749,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
         } else {
             cidx = sema_find_comp_(S, tname.data, tname.len);
             if (cidx >= 0) {
-                if (S->comp_visiting != NULL && S->comp_visiting[cidx]) {
+                if (S->comp_info[cidx].visiting) {
                     char msg[224];
                     snprintf(msg, sizeof(msg), "cyclic component reference to '%.*s' (RFC-0015 §2.6)",
                              (int)tname.len, tname.data);
@@ -1792,6 +1878,22 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
         fval = lnvl_field_value(fv);
         frange = lnvl_field_range(fv);
 
+        /* Named slot target on direct children of a Component invocation (KI-1310). A Slot has a name of its own there. */
+        if (in_comp_call && sn.kind != LNVL_SNODE_SLOT && !brk && raw_key.len == 4u && memcmp(raw_key.data, "slot", 4) == 0) {
+            char *ss = NULL; size_t sl = 0u;
+            if (!sema_decode_str_view_(S, fval, &ss, &sl) || sl == 0u) {
+                if (ss != NULL) lnv_free(S->alloc, ss, sl + 1u, 1u);
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                           "slot target expects a non-empty String",
+                           "set slot = \"slotName\" matching a named { Slot; name = \"slotName\"; } in the Component");
+                slot_target_bad = true;
+            } else {
+                (void)sema_intern_(S, ss, sl, &sn.slot_name_str);
+                lnv_free(S->alloc, ss, sl + 1u, 1u);
+            }
+            continue;
+        }
+
         /* Handle Repeat fields */
         if (sn.kind == LNVL_SNODE_REPEAT) {
             if (!brk && raw_key.len == 5u && memcmp(raw_key.data, "items", 5) == 0) {
@@ -1835,12 +1937,16 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 if (!sema_decode_str_view_(S, fval, &ss, &sl) || sl == 0u) {
                     if (ss != NULL) lnv_free(S->alloc, ss, sl + 1u, 1u);
                     sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "Slot.name expects non-empty String", NULL);
+                    slot_target_bad = true;
                 } else {
                     (void)sema_intern_(S, ss, sl, &sn.slot_name_str);
                     lnv_free(S->alloc, ss, sl + 1u, 1u);
                 }
             } else {
-                sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, "unknown field on Slot (expected name)", NULL);
+                sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, "unknown field on Slot (expected name)",
+                           in_comp_call ? "a Slot goes into the Slot of the same name; for another one, put it in a container: "
+                                          "{ Column; slot = \"other\"; { Slot; name = \"mine\"; }; }"
+                                        : NULL);
             }
             continue;
         }
@@ -2118,6 +2224,11 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
     if (sn.kind == LNVL_SNODE_REPEAT && sn.repeat_items_bcod == UINT32_MAX) {
         sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, nrange,
                    "Repeat is missing required 'items = bind \"...\"' field", NULL);
+    }
+
+    if (!slot_target_bad && !S->oom) {
+        if (sn.kind == LNVL_SNODE_SLOT && scope->in_component) sema_note_slot_(S, sn.slot_name_str, nrange);
+        if (in_comp_call) sema_check_slot_target_(S, &sn, S->doc->nodes[parent_idx].sym_widget, nrange);
     }
 
     /* Content model check (LNVL3007) */
@@ -2645,9 +2756,7 @@ finish:
         }
         lnv_free(alloc, S.loaded_uses, (size_t)S.loaded_uses_cap * sizeof(char *), LNV_ALIGNOF(char *));
     }
-    if (S.comp_visiting != NULL) {
-        lnv_free(alloc, S.comp_visiting, (size_t)S.comp_visit_cap * sizeof(bool), LNV_ALIGNOF(bool));
-    }
+    sema_free_comp_info_(&S);
 
     if (res == LNV_OK && out_doc != NULL) {
         *out_doc = S.doc;
@@ -2860,9 +2969,7 @@ LnvResult lnvl_sema_analyze_incremental(const LnvAllocator *alloc, const LnvlCst
         }
         lnv_free(alloc, S.loaded_uses, (size_t)S.loaded_uses_cap * sizeof(char *), LNV_ALIGNOF(char *));
     }
-    if (S.comp_visiting != NULL) {
-        lnv_free(alloc, S.comp_visiting, (size_t)S.comp_visit_cap * sizeof(bool), LNV_ALIGNOF(bool));
-    }
+    sema_free_comp_info_(&S);
     lnvl_sema_doc_destroy(S.doc);
 
     if (!S.oom) {
