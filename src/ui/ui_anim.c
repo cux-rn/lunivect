@@ -164,9 +164,9 @@ static bool lnv_uianim_store_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, LnvUiNode_ *n
 
 static void lnv_uianim_set_over_(LnvUi *ui, LnvUiAnimSlot_ *slot, bool over)
 {
+    slot->holding = false;
     if (slot->over == over) return;
     slot->over = over;
-    slot->holding = false;
     if (!over) ui->active_anim_count++;
     else if (ui->active_anim_count > 0u) ui->active_anim_count--;
 }
@@ -234,21 +234,26 @@ static void lnv_uianim_finish_recycled_(LnvUi *ui, LnvAnim anim, bool allow_hold
 {
     LnvUiAnimSlot_ *slot = lnv_uianim_find_slot_by_anim_(ui, anim);
     LnvAnimState st;
+    bool hold;
     if (slot == NULL) return;
     st = lnv_anim_state(ui->anim_driver, anim);
     if (st == LNV_ANIM_STATE_RUNNING || st == LNV_ANIM_STATE_DELAYED ||
         st == LNV_ANIM_STATE_PAUSED || st == LNV_ANIM_STATE_IDLE) {
         return;
     }
-    if (!allow_hold || slot->over || st != LNV_ANIM_STATE_FINISHED) {
+    hold = allow_hold &&
+           (slot->holding || (st == LNV_ANIM_STATE_FINISHED && !slot->over &&
+                              (slot->fill_mode & LNV_ANIM_FILL_FORWARDS) != 0u));
+    if (!hold) {
         lnv_uianim_drop_val_(ui, slot, true);
     } else {
         /* What the slot still holds stays without the handle, until another animation takes its place. */
+        lnv_uianim_set_over_(ui, slot, true);
+        slot->holding = true;
         lnv_uifx_anim_free_(ui, slot->lists);
         slot->lists = NULL;
         slot->active = false;
         slot->anim.id = 0u;
-        if (ui->active_anim_count > 0u) ui->active_anim_count--;
     }
     if (st != LNV_ANIM_STATE_INVALID) lnv_anim_destroy(ui->anim_driver, anim);
 }
@@ -270,8 +275,8 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
         lnv_uianim_drop_val_(ui, slot, false);
     } else {
         /* FORWARDS / BOTH holds final value in this pool slot until cancelled, replaced, or node destroyed.
-           property_changed (via notify) may start animations and grow anim_slots, so the slot is fully updated
-           before the notification and not touched after it (ui_internal.h, re-entrancy rules). */
+           Mark the animation over so active_anim_count decrements and replacing it preserves the caller's
+           handle in LNV_ANIM_STATE_FINISHED (KI-1261). Update the slot fully before property_changed. */
         LnvUiNode_ *n = lnv_ui_get_node_(ui, slot->node);
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
         bool notify = false;
@@ -279,6 +284,7 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
             LnvValue val = lnv_uianim_value_at_(slot, pe, &info->value);
             notify = lnv_uianim_store_val_(ui, slot, n, pe, &val, false);
         }
+        lnv_uianim_set_over_(ui, slot, true);
         slot->holding = true;
         if (notify) (void)lnv_uiprop_notify_change_(ui, n, pe);
     }
@@ -293,7 +299,7 @@ static void lnv_uianim_on_cancel_(const LnvAnimCallbackInfo *info, void *user)
     LnvAnimCallbackFn user_cb;
     void *user_data;
     bool recycled;
-    if (slot == NULL || slot->over) return;
+    if (slot == NULL || (slot->over && !slot->holding)) return;
     user_cb = slot->user_on_cancel;
     user_data = slot->user_data;
     recycled = slot->auto_destroy;
@@ -453,7 +459,7 @@ static void lnv_uianim_cancel_matching_skip_(LnvUi *ui, LnvNode node, LnvPropId 
         uint32_t idx = *link;
         LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, idx);
         if (idx != skip_slot && (s->active || s->holding) && s->prop_id == prop_id &&
-            (!transitions_only || s->is_transition) && (over || !s->over)) {
+            (!transitions_only || s->is_transition) && (over || !s->over || s->holding)) {
             LnvAnim ah = s->anim;
             bool was_active = s->active && !s->over;
             *link = s->next_node_slot;
@@ -500,8 +506,15 @@ static bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, LnvNode node, LnvProp
     idx = n->first_anim_slot;
     while (idx != LNV_UI_ANIM_SLOT_NONE && idx < ui->anim_slots.count) {
         const LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, idx);
-        if (s->active && !s->over && !s->is_transition && s->prop_id == prop_id &&
-            (s->has_val || lnv_anim_state(ui->anim_driver, s->anim) != LNV_ANIM_STATE_FINISHED)) return true;
+        if (!s->is_transition && s->prop_id == prop_id) {
+            /* A completed FILL_FORWARDS animation (with or without a handle) still owns the property until
+             * another explicit animation replaces it, so style transitions must not overwrite it (KI-1261). */
+            if (s->holding) return true;
+            if (s->active && !s->over &&
+                (s->has_val || lnv_anim_state(ui->anim_driver, s->anim) != LNV_ANIM_STATE_FINISHED)) {
+                return true;
+            }
+        }
         idx = s->next_node_slot;
     }
     return false;

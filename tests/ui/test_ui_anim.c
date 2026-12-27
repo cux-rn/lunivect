@@ -1532,6 +1532,82 @@ static void test_recycled_callback_reentry_no_leak(void)
     }
 }
 
+/* KI-1261: (1) Replacing a completed FILL_FORWARDS animation keeps the caller's handle valid and
+ * decrements active_anim_count on completion; (2) a completed handleless FILL_FORWARDS animation still
+ * counts as an explicit animation so style transitions cannot overwrite its held end value. */
+static void test_fill_forwards_replace_and_transitions(void)
+{
+    /* 1. Completed FILL_FORWARDS with handle: replacing it keeps handle valid in FINISHED state. */
+    {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim a1 = {0u}, a2 = {0u};
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        d.from = lnv_anim_value_f32(0.8f);
+        d.to = lnv_anim_value_f32(0.3f);
+        d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &a1));
+        uat_step(&f, 0);
+        uat_step(&f, 100);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, a1), LNV_ANIM_STATE_FINISHED);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+
+        d.from = lnv_anim_value_f32(0.9f);
+        d.to = lnv_anim_value_f32(0.4f);
+        d.fill_mode = LNV_ANIM_FILL_NONE;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &a2));
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, a1), LNV_ANIM_STATE_FINISHED);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.65f, 1e-4f);
+        lnv_anim_destroy(f.driver, a1);
+        lnv_anim_destroy(f.driver, a2);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        uat_close(&f);
+    }
+
+    /* 2. Completed handleless FILL_FORWARDS: style transitions must not clobber the held value. */
+    {
+        AnimUi f;
+        LnvAnimDesc d;
+        LNV_REQUIRE(uat_open(&f));
+        uat_theme(&f);
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        d.from = lnv_anim_value_f32(0.8f);
+        d.to = lnv_anim_value_f32(0.3f);
+        d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+        uat_step(&f, 0);
+        uat_step(&f, 100);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, f.node, LNV_STATE_CHECKED, true));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+        uat_step(&f, 50);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+
+        /* Explicit animation still replaces the held value. */
+        d.from = lnv_anim_value_f32(0.9f);
+        d.to = lnv_anim_value_f32(0.7f);
+        d.fill_mode = LNV_ANIM_FILL_NONE;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+        uat_step(&f, 0);
+        uat_step(&f, 100);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.5f, 1e-4f);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        uat_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.destroy", test_destroy},
     {"ui.anim.destroy_other_values", test_destroy_other_values},
@@ -1558,5 +1634,6 @@ LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.told_of_the_start_of_lists", test_told_of_the_start_of_lists},
     {"ui.anim.events_of_values_in_between", test_events_of_values_in_between},
     {"ui.anim.recycled_callback_reentry_no_leak", test_recycled_callback_reentry_no_leak},
+    {"ui.anim.fill_forwards_replace_and_transitions", test_fill_forwards_replace_and_transitions},
 };
 LNV_TEST_SUITE_COUNT(ui_anim);
