@@ -5922,6 +5922,98 @@ static void test_ki1321_inline_style_param(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-1309: deferred params (Enum / theme Shadows) work in initial Repeat, Slot expansion, and bind fallback. */
+static void test_ki1309_deferred_params_in_repeat_slot_fallback(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvLayoutInstantiateDesc id = lnv_layout_instantiate_desc_default();
+    LnvNode root, rep_t0, rep_t1, slot_t, fb_t;
+    LnvValue v;
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Box\";\n"
+        "    { Panel; { Slot; }; };\n"
+        "  };\n"
+        "  { Component; name = \"Holder\";\n"
+        "    params = { align = { type = \"Enum\", default = \"center\" } };\n"
+        "    { Column;\n"
+        "      { Repeat; items = bind \"rows\"; key = \"id\";\n"
+        "        { Text; text = bind \"item.name\"; textAlign = param \"align\"; };\n"
+        "      };\n"
+        "      { Box;\n"
+        "        { Text; id = \"slotTxt\"; text = \"s\"; textAlign = param \"align\"; };\n"
+        "      };\n"
+        "      { Text; id = \"fbTxt\"; text = \"f\"; textAlign = bind { \"no.such\", fallback = param \"align\" }; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://lib.lnvl\" };\n"
+        "  { Holder; align = \"end\"; };\n"
+        "}\n";
+    files[0].path = "lib.lnvl";
+    files[0].data = k_lib;
+    files[0].len = strlen(k_lib);
+    mctx.files = files;
+    mctx.count = 1u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(store, "rows.count", &v));
+    v = mk_str_("r0"); LNV_CHECK_OK(lnv_store_set(store, "rows[0].id", &v));
+    v = mk_str_("A");  LNV_CHECK_OK(lnv_store_set(store, "rows[0].name", &v));
+    v = mk_str_("r1"); LNV_CHECK_OK(lnv_store_set(store, "rows[1].id", &v));
+    v = mk_str_("B");  LNV_CHECK_OK(lnv_store_set(store, "rows[1].name", &v));
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), &ld, &doc, NULL) == LNV_OK);
+    id.model = lnv_store_model(store);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &id, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 0u);
+
+    root = lnv_node_first_child(ui, lnv_layout_instance_root(inst)); /* Holder's Column */
+    rep_t0 = lnv_node_first_child(ui, root);
+    rep_t1 = lnv_node_next_sibling(ui, rep_t0);
+    slot_t = lnv_ui_find(ui, root, "slotTxt");
+    fb_t = lnv_ui_find(ui, root, "fbTxt");
+    LNV_REQUIRE(rep_t0.id != 0u && rep_t1.id != 0u && slot_t.id != 0u && fb_t.id != 0u);
+
+    LNV_CHECK_OK(lnv_node_get(ui, rep_t0, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_END);
+    LNV_CHECK_OK(lnv_node_get(ui, rep_t1, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_END);
+    LNV_CHECK_OK(lnv_node_get(ui, slot_t, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_END);
+    LNV_CHECK_OK(lnv_node_get(ui, fb_t, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_END);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -5978,5 +6070,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1104_concat_scratch_and_single_tr_call", test_ki1104_concat_scratch_and_single_tr_call },
     { "layout.runtime.ki1320_theme_tokens_earlier_ref", test_ki1320_theme_tokens_earlier_ref },
     { "layout.runtime.ki1321_inline_style_param", test_ki1321_inline_style_param },
+    { "layout.runtime.ki1309_deferred_params_in_repeat_slot_fallback", test_ki1309_deferred_params_in_repeat_slot_fallback },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
