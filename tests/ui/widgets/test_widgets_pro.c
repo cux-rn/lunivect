@@ -19275,6 +19275,103 @@ static void test_pro_drag_ends_when_disabled_or_hidden(void)
     }
 }
 
+typedef struct SbHostImeRec_ {
+    LnvTextInputConfig cfg;
+    uint32_t calls;
+} SbHostImeRec_;
+
+static LnvResult sb_mock_set_text_input_ex_(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg)
+{
+    SbHostImeRec_ *r = (SbHostImeRec_ *)user;
+    LNV_UNUSED(viewport);
+    if (r != NULL && cfg != NULL) {
+        r->cfg = *cfg;
+        r->calls++;
+    }
+    return LNV_OK;
+}
+
+static void test_pro_spin_box_text_input(void)
+{
+    ProFx_ f;
+    SbHostImeRec_ ime;
+    LnvUiHostServices host;
+    LnvNode box = {0u}, sb = {0u}, btn = {0u};
+    LnvValue thv;
+    LnvRect wb;
+    uint32_t calls;
+    int64_t ts = 1000000LL;
+
+    memset(&ime, 0, sizeof(ime));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &ime;
+    host.set_text_input_ex = sb_mock_set_text_input_ex_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, box, LNV_PROP_FOCUSABLE, true));
+    memset(&thv, 0, sizeof(thv));
+    thv.type = LNV_VALUE_THICKNESS;
+    thv.u.thickness = lnv_thickness(40.0f, 30.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, box, LNV_PROP_PADDING, &thv));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_SPIN_BOX, &sb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, sb, LNV_PROP_WIDTH, lnv_length_dp(140.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, sb, LNV_PROP_HEIGHT, lnv_length_dp(34.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, box));
+    LNV_CHECK_OK(lnv_node_append(f.ui, box, sb));
+    LNV_CHECK_OK(lnv_node_append(f.ui, box, btn));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts);
+    wb = lnv_node_window_bounds(f.ui, sb);
+
+    /* Focus gained asks for decimal input inside the box. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, sb, LNV_FOCUS_TAB));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK(ime.calls > 0u && ime.cfg.enabled);
+    LNV_CHECK_EQ_INT(ime.cfg.kind, LNV_TEXT_INPUT_DECIMAL);
+    LNV_CHECK(!ime.cfg.autocorrect);
+    LNV_CHECK(ime.cfg.caret_dip.x >= wb.x && ime.cfg.caret_dip.x < wb.x + wb.w);
+    LNV_CHECK(ime.cfg.caret_dip.y >= wb.y && ime.cfg.caret_dip.y < wb.y + wb.h);
+    LNV_CHECK(ime.cfg.caret_dip.w > 0.0f && ime.cfg.caret_dip.h > 0.0f);
+
+    /* Focus lost to another non-text control turns it off; later value writes do not reopen it. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, btn, LNV_FOCUS_TAB));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK(!ime.cfg.enabled);
+    calls = ime.calls;
+    LNV_CHECK_OK(lnv_spin_box_set_value(f.ui, sb, 12.0));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK_EQ_U64(ime.calls, calls);
+    LNV_CHECK(!ime.cfg.enabled);
+
+    /* Disabling a focused SpinBox turns text input off even when focus falls back to a focusable parent. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, sb, LNV_FOCUS_POINTER));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK(ime.cfg.enabled);
+    LNV_CHECK_EQ_INT(ime.cfg.kind, LNV_TEXT_INPUT_DECIMAL);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, sb, LNV_PROP_ENABLED, false));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, box.id);
+    LNV_CHECK(!ime.cfg.enabled);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, sb, LNV_PROP_ENABLED, true));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK(!ime.cfg.enabled);
+
+    /* Destroying a focused SpinBox turns text input off even when focus falls back to a focusable parent. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, sb, LNV_FOCUS_TAB));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK(ime.cfg.enabled);
+    LNV_CHECK_EQ_INT(ime.cfg.kind, LNV_TEXT_INPUT_DECIMAL);
+    lnv_node_destroy(f.ui, sb);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, box.id);
+    LNV_CHECK(!ime.cfg.enabled);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -19433,5 +19530,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_rebinds_what_changed", test_pro_table_rebinds_what_changed},
     {"ui.pro.tree_rebinds_what_changed", test_pro_tree_rebinds_what_changed},
     {"ui.pro.drag_ends_when_disabled_or_hidden", test_pro_drag_ends_when_disabled_or_hidden},
+    {"ui.pro.spin_box_text_input", test_pro_spin_box_text_input},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
