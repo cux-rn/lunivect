@@ -280,10 +280,14 @@ static int files_rename_by_steps_(const char *from, const char *to)
     if (!folder && strlen(from) < FILES_ROOM_ && strlen(to) < FILES_ROOM_) {
         if (linkat(AT_FDCWD, from, AT_FDCWD, to, 0) == 0) {
             /* `from` can have been something newer than `file` by then. As long as `to` has it nothing else gets its number. */
+            const struct stat *linked = &file;
             error = files_look_(to, &now);
-            if (error == 0 && !files_is_same_(&now, &file) && files_look_(from, &st) == 0 && files_is_same_(&st, &file)) return EEXIST;      /* no, somebody has replaced `to` */
-            if (error == 0) error = files_unlink_if_(from, &now, to);
-            if (error != 0) (void)files_unlink_if_(to, &file, from);
+            if (error == 0) {
+                if (!files_is_same_(&now, &file) && files_look_(from, &st) == 0 && files_is_same_(&st, &file)) return EEXIST;      /* no, somebody has replaced `to` */
+                linked = &now;
+                error = files_unlink_if_(from, &now, to);
+            }
+            if (error != 0) (void)files_unlink_if_(to, linked, from);
             return error;
         }
         if (errno == EEXIST || errno == EXDEV) return errno;

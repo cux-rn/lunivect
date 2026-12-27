@@ -1114,6 +1114,91 @@ static void test_rename_others_twice(void)
     }
     files_faults_reset(0, 0u);
 }
+
+/* [KI-1203] files_rename_by_steps_ rollback after files_look_(to, &now) succeeds must target `now`, not stale `file`. */
+static int fo_rb_phase;
+static bool fo_rb_put_a;
+
+static void fo_rb_before(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    if (fo_rb_phase == 0 && strcmp(name, "linkat") == 0) {
+        fo_rb_phase = 1;
+        /* Replace `from` (inode A) with a fresh file (inode B) right before linkat(from, to). */
+        LNV_CHECK(files_put(files_in(&fo_folder, "new"), "new_b") &&
+                  files_rename(files_in(&fo_folder, "new"), files_in(&fo_folder, "one/a")));
+    } else if (fo_rb_put_a && fo_rb_phase == 1 && strcmp(name, "create") == 0) {
+        fo_rb_phase = 2;
+        /* Path A: another process places inode A (still kept via keep_a, nlink >= 2) at `to`. */
+        LNV_CHECK(files_hard_link(files_in(&fo_folder, "one/keep_a"), files_in(&fo_folder, "one/put_a")) &&
+                  files_rename(files_in(&fo_folder, "one/put_a"), files_in(&fo_folder, "one/b")));
+    }
+}
+
+static void test_rename_rollback_newer(void)
+{
+    LnvResult r;
+
+    /* Path A: must not delete inode A that another process put at `to`. */
+    LNV_REQUIRE(files_folder_begin(&fo_folder, "rb_a"));
+    LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")));
+    LNV_CHECK(files_put(files_in(&fo_folder, "one/a"), "old_a") &&
+              files_hard_link(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/keep_a")));
+    files_faults_reset(0, 0u);
+    files_faults.old_ways = true;
+    files_faults.before = fo_rb_before;
+    fo_rb_phase = 0;
+    fo_rb_put_a = true;
+    r = faulty_fs_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/b"), 0u);
+    files_faults.before = NULL;
+    LNV_CHECK_EQ_INT(fo_rb_phase, 2);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK(files_has(files_in(&fo_folder, "one/a"), "new_b"));
+    LNV_CHECK(files_has(files_in(&fo_folder, "one/b"), "old_a"));
+    LNV_CHECK(files_has(files_in(&fo_folder, "one/keep_a"), "old_a"));
+    LNV_CHECK_EQ_INT(files_faults.open, 0);
+    files_folder_end(&fo_folder);
+
+    /* Path B: when unlinking `from` (inode B) fails, rollback must remove the duplicate link at `to`. */
+    LNV_REQUIRE(files_folder_begin(&fo_folder, "rb_b"));
+    LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")));
+    LNV_CHECK(files_put(files_in(&fo_folder, "one/a"), "old_a"));
+    files_faults_reset(0, 0u);
+    files_faults.old_ways = true;
+    files_faults.before = fo_rb_before;
+    files_faults.fail_name = "rename";
+    files_faults.fail_nth = 1;
+    files_faults.fail_error = EIO;
+    fo_rb_phase = 0;
+    fo_rb_put_a = false;
+    r = faulty_fs_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/b"), 0u);
+    files_faults.before = NULL;
+    LNV_CHECK_EQ_INT(fo_rb_phase, 1);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
+    LNV_CHECK(files_has(files_in(&fo_folder, "one/a"), "new_b"));
+    LNV_CHECK(!files_exists(files_in(&fo_folder, "one/b")));
+    LNV_CHECK_EQ_INT(files_count(files_in(&fo_folder, "one")), 1);
+    LNV_CHECK_EQ_INT(files_faults.open, 0);
+    files_folder_end(&fo_folder);
+
+    /* Path C: when files_look_(to, &now) itself fails, rollback still uses `&file` to undo `to`. */
+    LNV_REQUIRE(files_folder_begin(&fo_folder, "rb_c"));
+    LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")));
+    LNV_CHECK(files_put(files_in(&fo_folder, "one/a"), "old_a"));
+    files_faults_reset(0, 0u);
+    files_faults.old_ways = true;
+    files_faults.fail_name = "lstat";
+    files_faults.fail_nth = 2;
+    files_faults.fail_error = EIO;
+    r = faulty_fs_rename(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/b"), 0u);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_IO);
+    LNV_CHECK(files_has(files_in(&fo_folder, "one/a"), "old_a"));
+    LNV_CHECK(!files_exists(files_in(&fo_folder, "one/b")));
+    LNV_CHECK_EQ_INT(files_count(files_in(&fo_folder, "one")), 1);
+    LNV_CHECK_EQ_INT(files_faults.open, 0);
+    files_folder_end(&fo_folder);
+    files_faults_reset(0, 0u);
+}
 #endif
 
 /* From one volume to another. Windows: only with LNV_TEST_WSL, because this starts the Linux that the tests run in elsewhere. */
@@ -2865,6 +2950,7 @@ LNV_TEST_SUITE(files_ops) = {
 #if !defined(_WIN32)
     {"files_ops.rename_others", test_rename_others},
     {"files_ops.rename_others_twice", test_rename_others_twice},
+    {"files_ops.rename_rollback_newer", test_rename_rollback_newer},
 #endif
     {"files_ops.other_volume", test_other_volume},
     {"files_ops.remove", test_remove},
