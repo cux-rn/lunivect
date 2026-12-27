@@ -3779,6 +3779,144 @@ static uint32_t r2d_count_color_px(const unsigned char *px,
     return n;
 }
 
+static void run_text_decorations(LnvGpuBackend backend)
+{
+    R2dFx f;
+    LnvTextEngine *eng1 = NULL, *eng2 = NULL;
+    LnvFontCollection *col1 = NULL, *col2 = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource fsrc;
+    size_t ttf_sz = 0u;
+    uint8_t *ttf = lnv_build_synth_multiscript_ttf("R2dDecoFont", &ttf_sz);
+    unsigned char px_a[R2D_SZ * R2D_SZ * 4u];
+    unsigned char px_b[R2D_SZ * R2D_SZ * 4u];
+    LnvColor8 white = lnv_color8(255, 255, 255, 255);
+    LnvColor8 red = lnv_color8(210, 30, 30, 255);
+    LnvColor8 blue = lnv_color8(24, 90, 210, 255);
+    LnvCanvas *c = NULL;
+    LnvRender2DTarget t;
+    LnvContext *other_ctx = NULL;
+    LnvTextLayout *ly_sol, *ly_thk, *ly_dot, *ly_str, *ly_other;
+    static const float scales[3] = {1.0f, 1.25f, 2.0f};
+    uint32_t si;
+
+    LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
+    if (!r2d_fx_init(&f, backend)) {
+        free(ttf);
+        return;
+    }
+
+    LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng1) == LNV_OK);
+    LNV_REQUIRE(lnv_context_create(NULL, &other_ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(other_ctx, NULL, &eng2) == LNV_OK);
+
+    memset(&fsrc, 0, sizeof(fsrc));
+    fsrc.data = ttf;
+    fsrc.data_size = ttf_sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &fsrc;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng1, &fcd, &col1) == LNV_OK);
+    LNV_REQUIRE(lnv_font_collection_create(eng2, &fcd, &col2) == LNV_OK);
+
+    ly_sol = r2d_make_layout(eng1, col1, "R2dDecoFont", "ABCDE", 16.0f, red,
+                             LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_SOLID);
+    ly_thk = r2d_make_layout(eng1, col1, "R2dDecoFont", "ABCDE", 16.0f, red,
+                             LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_THICK);
+    ly_dot = r2d_make_layout(eng1, col1, "R2dDecoFont", "ABCDE", 16.0f, red,
+                             LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_DOTTED);
+    ly_str = r2d_make_layout(eng1, col1, "R2dDecoFont", "ABCDE", 16.0f, red,
+                             LNV_TEXT_STRIKETHROUGH, LNV_TEXT_DECORATION_SOLID);
+    ly_other = r2d_make_layout(eng2, col2, "R2dDecoFont", "ABC", 16.0f, red,
+                               LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_SOLID);
+
+    memset(&t, 0, sizeof(t));
+    t.size = (uint32_t)sizeof(t);
+    t.texture = f.rt;
+    t.load = LNV_GPU_LOAD_CLEAR;
+    t.clear_color = white;
+    t.content_scale = 1.0f;
+
+    /* 1. Validation: NULL layout, non-finite origin, wrong-context layout. */
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_text_decorations(c, NULL, lnv_vec2(0.0f, 0.0f), lnv_color8(0, 0, 0, 0));
+    LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_text_decorations(c, ly_sol, lnv_vec2(NAN, 0.0f), lnv_color8(0, 0, 0, 0));
+    LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_text_decorations(c, ly_other, lnv_vec2(4.0f, 4.0f), lnv_color8(0, 0, 0, 0));
+    LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+
+    /* 2. Bit-exact equivalence vs lnv_canvas_draw_text_layout across SOLID, THICK, DOTTED, STRIKETHROUGH at 1/1.25/2x. */
+    for (si = 0u; si < 3u; ++si) {
+        LnvTextLayout *lys[4] = {ly_sol, ly_thk, ly_dot, ly_str};
+        uint32_t li, ri;
+        t.content_scale = scales[si];
+
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        for (li = 0u; li < 4u; ++li) {
+            lnv_canvas_draw_text_layout(c, lys[li], lnv_vec2(4.0f, 4.0f + (float)li * 24.0f));
+        }
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px_a));
+
+        LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+        for (li = 0u; li < 4u; ++li) {
+            LnvVec2 org = lnv_vec2(4.0f, 4.0f + (float)li * 24.0f);
+            uint32_t rc = lnv_text_layout_run_count(lys[li]);
+            for (ri = 0u; ri < rc; ++ri) {
+                LnvGlyphRun run;
+                if (lnv_text_layout_run(lys[li], ri, &run)) {
+                    lnv_canvas_draw_glyph_run(c, eng1, &run, org);
+                }
+            }
+            lnv_canvas_draw_text_decorations(c, lys[li], org, lnv_color8(0, 0, 0, 0));
+        }
+        LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        LNV_REQUIRE(r2d_readback(&f, px_b));
+
+        LNV_CHECK(memcmp(px_a, px_b, sizeof(px_a)) == 0);
+    }
+
+    /* 3. Color override (alpha != 0) replaces layout color and draws decorations without glyphs. */
+    t.content_scale = 1.0f;
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
+    lnv_canvas_draw_text_decorations(c, ly_thk, lnv_vec2(6.0f, 10.0f), blue);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    LNV_REQUIRE(r2d_readback(&f, px_a));
+    LNV_CHECK(r2d_count_color_px(px_a, 0, 60, 60, 120, 180, 255) >= 20u);
+    LNV_CHECK_EQ_INT(r2d_count_color_px(px_a, 180, 255, 0, 60, 0, 60), 0u);
+
+    lnv_text_layout_destroy(ly_other);
+    lnv_text_layout_destroy(ly_str);
+    lnv_text_layout_destroy(ly_dot);
+    lnv_text_layout_destroy(ly_thk);
+    lnv_text_layout_destroy(ly_sol);
+    lnv_font_collection_release(col2);
+    lnv_font_collection_release(col1);
+    lnv_text_engine_destroy(eng2);
+    lnv_context_destroy(other_ctx);
+    lnv_text_engine_destroy(eng1);
+    r2d_fx_destroy(&f);
+    free(ttf);
+}
+
 static void run_color_glyphs(LnvGpuBackend backend)
 {
     R2dFx f;
@@ -5153,9 +5291,11 @@ static void run_qa_audit_regressions(LnvGpuBackend backend)
 #if defined(LNV_HAS_TEXT)
 #  define R2D_DEFINE_GLYPHS_FN(name, backend_enum)                                  \
      static void r2d_##name##_glyphs(void) { run_glyphs(backend_enum); }            \
+     static void r2d_##name##_text_decorations(void) { run_text_decorations(backend_enum); } \
      static void r2d_##name##_color_glyphs(void) { run_color_glyphs(backend_enum); }
 #  define R2D_REGISTER_GLYPHS_ENTRY(name)                                           \
      {"render2d." #name ".glyphs", r2d_##name##_glyphs},                            \
+     {"render2d." #name ".text_decorations", r2d_##name##_text_decorations},        \
      {"render2d." #name ".color_glyphs", r2d_##name##_color_glyphs},
 #else
 #  define R2D_DEFINE_GLYPHS_FN(name, backend_enum)

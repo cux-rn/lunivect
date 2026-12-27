@@ -547,7 +547,7 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
                              bool should_clip, LnvColor8 color, float width)
 {
     LnvTextEngine *engine;
-    uint32_t run_count, dec_count, i;
+    uint32_t run_count, i;
 
     if (canvas == NULL || tc == NULL || tc->layout == NULL || color.a == 0u) return;
     engine = lnv_text_layout_engine(tc->layout);
@@ -567,47 +567,8 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
         }
     }
 
-    /* Which line one of these belongs to is not known. lnv_w_text_style_ asks for none. */
-    dec_count = lnv_text_layout_decoration_count(tc->layout);
-    if (dec_count > 0u) {
-        LnvNode no_node = {0u};
-        float scale = (ui != NULL) ? lnv_ui_effective_content_scale_(ui, no_node) : 1.0f;
-        float min_h = 1.0f / (scale > 1e-6f ? scale : 1.0f);
-        LnvPaint paint = lnv_paint_solid(color);
-        for (i = 0u; i < dec_count; ++i) {
-            LnvTextDecorationRect dec;
-            if (lnv_text_layout_decoration(tc->layout, i, &dec)) {
-                LnvRect r = dec.rect;
-                r.x += origin.x;
-                r.y += origin.y;
-                if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) continue;
-                if (r.w <= 0.0f || r.h <= 0.0f) continue;
-                if (r.h < min_h) r.h = min_h;
-                if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
-                    double dot = (double)r.h;
-                    double step = dot * 2.0;
-                    double count_d = ceil((double)r.w / step);
-                    uint32_t dot_count, di;
-                    if (!isfinite(count_d) || count_d <= 0.0) continue;
-                    if (count_d > 4096.0) {
-                        dot_count = 4096u;
-                        step = (double)r.w / (double)dot_count;
-                    } else {
-                        dot_count = (uint32_t)count_d;
-                    }
-                    for (di = 0u; di < dot_count; ++di) {
-                        double dx = (double)r.x + (double)di * step;
-                        double rem = ((double)r.x + (double)r.w) - dx;
-                        double dw;
-                        if (rem <= 0.0) break;
-                        dw = (rem < dot) ? rem : dot;
-                        lnv_canvas_fill_rect(canvas, lnv_rect((float)dx, r.y, (float)dw, r.h), &paint);
-                    }
-                } else {
-                    lnv_canvas_fill_rect(canvas, r, &paint);
-                }
-            }
-        }
+    if (lnv_text_layout_decoration_count(tc->layout) > 0u) {
+        lnv_canvas_draw_text_decorations(canvas, tc->layout, origin, color);
     }
 
     if (should_clip) {

@@ -39,6 +39,17 @@ LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout 
 LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run,
                                        LnvVec2 origin);
 
+/**
+ * Draw the decorations of `layout` as lnv_canvas_draw_text_layout does, without the text: for a
+ * widget that draws the glyph runs itself. `color` with alpha 0: the colours of the layout.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `layout` for the call.
+ * @thread same thread as the canvas
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout,
+                                              LnvVec2 origin, LnvColor8 color);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_RENDER2D_TEXT_H */

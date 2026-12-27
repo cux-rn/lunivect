@@ -1068,26 +1068,99 @@ void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const L
     r2d_draw_run_internal(canvas, engine, run, origin);
 }
 
-void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin)
+static bool r2d_validate_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
+                                     const char *fn_name, LnvTextEngine **out_engine)
 {
     LnvTextEngine *engine;
-    uint32_t run_count, dec_count, i;
 
-    if (!lnv_r2d_canvas_usable_(canvas)) return;
+    if (!lnv_r2d_canvas_usable_(canvas)) return false;
     if (layout == NULL) {
-        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_text_layout: layout is NULL");
-        return;
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "%s: layout is NULL", fn_name);
+        return false;
     }
     if (!isfinite(origin.x) || !isfinite(origin.y)) {
-        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_text_layout: non-finite origin");
-        return;
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "%s: non-finite origin", fn_name);
+        return false;
     }
     engine = lnv_text_layout_engine(layout);
     if (engine == NULL || lnv_text_engine_context(engine) != canvas->r2d->ctx) {
         lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT,
-                             "lnv_canvas_draw_text_layout: layout engine belongs to a different LnvContext");
-        return;
+                             "%s: layout engine belongs to a different LnvContext", fn_name);
+        return false;
     }
+    if (out_engine != NULL) *out_engine = engine;
+    return true;
+}
+
+static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
+                                          LnvColor8 color)
+{
+    uint32_t dec_count = lnv_text_layout_decoration_count(layout);
+    uint32_t i;
+    LnvMat3 mp;
+    float scale_y, min_h;
+
+    if (dec_count == 0u) return;
+    mp = lnv_r2d_canvas_phys_transform_(canvas);
+    scale_y = sqrtf(mp.m[3] * mp.m[3] + mp.m[4] * mp.m[4]);
+    if (scale_y <= 1e-6f) return;
+    min_h = 1.0f / scale_y;
+
+    for (i = 0u; i < dec_count; ++i) {
+        LnvTextDecorationRect dec;
+        if (lnv_text_layout_decoration(layout, i, &dec)) {
+            LnvColor8 c8 = (color.a != 0u) ? color : dec.color;
+            LnvPaint paint = lnv_paint_solid(c8);
+            LnvRect r = dec.rect;
+            r.x += origin.x;
+            r.y += origin.y;
+            if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) continue;
+            if (r.w <= 0.0f || r.h <= 0.0f) continue;
+            /* Guarantee at least 1 physical pixel thickness across SOLID, THICK, and DOTTED. */
+            if (r.h < min_h) r.h = min_h;
+
+            if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
+                double dot = (double)r.h;
+                double step = dot * 2.0;
+                double count_d = ceil((double)r.w / step);
+                uint32_t dot_count, di;
+                if (!isfinite(count_d) || count_d <= 0.0) continue;
+                if (count_d > (double)LNV_R2D_MAX_DOTTED_DOTS) {
+                    dot_count = LNV_R2D_MAX_DOTTED_DOTS;
+                    step = (double)r.w / (double)dot_count;
+                } else {
+                    dot_count = (uint32_t)count_d;
+                }
+                for (di = 0u; di < dot_count; ++di) {
+                    double dx = (double)r.x + (double)di * step;
+                    double rem = ((double)r.x + (double)r.w) - dx;
+                    double dw;
+                    if (rem <= 0.0) break;
+                    dw = (rem < dot) ? rem : dot;
+                    lnv_canvas_fill_rect(canvas, lnv_rect((float)dx, r.y, (float)dw, r.h), &paint);
+                    if (canvas->error != LNV_OK) return;
+                }
+            } else {
+                lnv_canvas_fill_rect(canvas, r, &paint);
+                if (canvas->error != LNV_OK) return;
+            }
+        }
+    }
+}
+
+void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
+                                      LnvColor8 color)
+{
+    if (!r2d_validate_text_layout(canvas, layout, origin, "lnv_canvas_draw_text_decorations", NULL)) return;
+    r2d_draw_decorations_internal(canvas, layout, origin, color);
+}
+
+void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin)
+{
+    LnvTextEngine *engine = NULL;
+    uint32_t run_count, i;
+
+    if (!r2d_validate_text_layout(canvas, layout, origin, "lnv_canvas_draw_text_layout", &engine)) return;
 
     run_count = lnv_text_layout_run_count(layout);
     for (i = 0u; i < run_count; ++i) {
@@ -1098,51 +1171,5 @@ void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout,
         }
     }
 
-    dec_count = lnv_text_layout_decoration_count(layout);
-    if (dec_count > 0u) {
-        LnvMat3 mp = lnv_r2d_canvas_phys_transform_(canvas);
-        float scale_y = sqrtf(mp.m[3] * mp.m[3] + mp.m[4] * mp.m[4]);
-        float min_h = (scale_y > 1e-6f) ? (1.0f / scale_y) : 0.0f;
-        if (scale_y <= 1e-6f) return;
-
-        for (i = 0u; i < dec_count; ++i) {
-            LnvTextDecorationRect dec;
-            if (lnv_text_layout_decoration(layout, i, &dec)) {
-                LnvPaint paint = lnv_paint_solid(dec.color);
-                LnvRect r = dec.rect;
-                r.x += origin.x;
-                r.y += origin.y;
-                if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) continue;
-                if (r.w <= 0.0f || r.h <= 0.0f) continue;
-                /* Guarantee at least 1 physical pixel thickness across SOLID, THICK, and DOTTED. */
-                if (r.h < min_h) r.h = min_h;
-
-                if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
-                    double dot = (double)r.h;
-                    double step = dot * 2.0;
-                    double count_d = ceil((double)r.w / step);
-                    uint32_t dot_count, di;
-                    if (!isfinite(count_d) || count_d <= 0.0) continue;
-                    if (count_d > (double)LNV_R2D_MAX_DOTTED_DOTS) {
-                        dot_count = LNV_R2D_MAX_DOTTED_DOTS;
-                        step = (double)r.w / (double)dot_count;
-                    } else {
-                        dot_count = (uint32_t)count_d;
-                    }
-                    for (di = 0u; di < dot_count; ++di) {
-                        double dx = (double)r.x + (double)di * step;
-                        double rem = ((double)r.x + (double)r.w) - dx;
-                        double dw;
-                        if (rem <= 0.0) break;
-                        dw = (rem < dot) ? rem : dot;
-                        lnv_canvas_fill_rect(canvas, lnv_rect((float)dx, r.y, (float)dw, r.h), &paint);
-                        if (canvas->error != LNV_OK) return;
-                    }
-                } else {
-                    lnv_canvas_fill_rect(canvas, r, &paint);
-                    if (canvas->error != LNV_OK) return;
-                }
-            }
-        }
-    }
+    r2d_draw_decorations_internal(canvas, layout, origin, lnv_color8(0u, 0u, 0u, 0u));
 }

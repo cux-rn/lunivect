@@ -528,7 +528,7 @@ static void lnv_wrt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     LnvTextLayout *layout;
     LnvTextEngine *engine;
     LnvColor8 fg;
-    uint32_t run_count, dec_count, i;
+    uint32_t run_count, i;
     if (st == NULL || n == NULL || st->plain_len == 0u) return;
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
@@ -570,20 +570,8 @@ static void lnv_wrt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         }
     }
 
-    /* 3. Draw per-span underline / strikethrough decorations. */
-    dec_count = lnv_text_layout_decoration_count(layout);
-    for (i = 0u; i < dec_count; ++i) {
-        LnvTextDecorationRect dec;
-        if (lnv_text_layout_decoration(layout, i, &dec)) {
-            LnvRect r = lnv_rect(dec.rect.x + cr.x, dec.rect.y + cr.y, dec.rect.w, dec.rect.h);
-            LnvColor8 dc = dec.color.a != 0u ? dec.color : fg;
-            LnvPaint dp = lnv_paint_solid(dc);
-            if (r.w > 0.0f && r.h > 0.0f) {
-                if (r.h < 1.0f) r.h = 1.0f;
-                lnv_canvas_fill_rect(canvas, r, &dp);
-            }
-        }
-    }
+    /* 3. Draw per-span underline / strikethrough decorations via the unified Render2D path. */
+    lnv_canvas_draw_text_decorations(canvas, layout, lnv_vec2(cr.x, cr.y), lnv_color8(0u, 0u, 0u, 0u));
 
     /* 4. Draw focus ring around the currently focused link span. */
     if ((n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u && st->focused_link_idx >= 0) {
