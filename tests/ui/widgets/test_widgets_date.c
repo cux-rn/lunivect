@@ -3155,6 +3155,46 @@ static void test_picker_destroyed_while_typing(void)
     }
 }
 
+/* KI-1298: two-digit year expansion across century boundary and "00". */
+static void test_picker_two_digit_year(void)
+{
+    static const struct {
+        const char *today;
+        const char *init;
+        const char *keys;
+        const char *want;
+        uint32_t changes;
+        uint32_t commits;
+    } cases[] = {
+        /* Century wrap forward: 2090 + "05" -> 2105, "10" -> 2110, "11" -> 2011, "00" -> 2100. */
+        {"2090-06-15", "2090-06-15", ">>05\n", "2105-06-15", 1u, 1u},
+        {"2090-06-15", "2090-06-15", ">>10\n", "2110-06-15", 1u, 1u},
+        {"2090-06-15", "2090-06-15", ">>11\n", "2011-06-15", 1u, 1u},
+        {"2090-06-15", "2090-06-15", ">>00\n", "2100-06-15", 1u, 1u},
+        /* Year 2000 via "00" in 2026. */
+        {"2026-06-15", "2026-06-15", ">>00\n", "2000-06-15", 1u, 1u},
+        /* Near LNV_DATE_MAX_YEAR (9999): cannot wrap past 9999. */
+        {"9990-06-15", "9990-06-15", ">>05\n", "9905-06-15", 1u, 1u},
+        /* Four zeros remain invalid. */
+        {"2026-06-15", "2026-06-15", ">>0000\n", "2026-06-15", 0u, 0u},
+        /* Year 0000 via "00" when today is 0050 is invalid (below LNV_DATE_MIN_YEAR). */
+        {"0050-06-15", "0050-06-15", ">>00\n", "0050-06-15", 0u, 0u},
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        DwUi f;
+        if (!dw_open_picker(&f, &dw_german, DW_D, cases[i].init)) return;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_TODAY, cases[i].today));
+        dw_step(&f, LNV_NS_PER_MS);
+        f.changes = f.commits = 0u;
+        dw_do(&f, cases[i].keys);
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), cases[i].want);
+        LNV_CHECK_EQ_INT(f.changes, cases[i].changes);
+        LNV_CHECK_EQ_INT(f.commits, cases[i].commits);
+        dw_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3208,5 +3248,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_unicode_typing", test_picker_unicode_typing},
     {"ui.widgets.date.picker_popup_time_name", test_picker_popup_time_name},
     {"ui.widgets.date.picker_destroyed_while_typing", test_picker_destroyed_while_typing},
+    {"ui.widgets.date.picker_two_digit_year", test_picker_two_digit_year},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);

@@ -544,16 +544,20 @@ static bool lnv_wdtp_take_typed_(LnvUi *ui, LnvUiDateTimePickerState_ *st)
     uint32_t v = 0u, i;
     for (i = 0u; i < len; ++i) v = v * 10u + (uint32_t)(st->typed[i] - '0');
     st->typed_len = 0u;
-    if (len == 0u || (v == 0u && (bit & LNV_WDTP_DATE_BITS_) != 0u)) return false;
+    if (len == 0u || (v == 0u && st->part != LNV_DATE_TOKEN_YEAR_ && (bit & LNV_WDTP_DATE_BITS_) != 0u)) return false;
     switch (st->part) {
-    case LNV_DATE_TOKEN_YEAR_:
-        if (len <= 2u) {   /* "26": the one that is at most 20 years ahead */
+    case LNV_DATE_TOKEN_YEAR_: {
+        int32_t y = (int32_t)v;
+        if (len <= 2u) {   /* "26": the nearest year that is at most 20 years ahead */
             const int32_t now = lnv_wdtp_now_(ui, st).date.year;
-            v += (uint32_t)(now - now % 100);
-            if ((int32_t)v > now + 20 && v > 100u) v -= 100u;
+            y += now - now % 100;
+            if (y > now + 20 && y - 100 >= LNV_DATE_MIN_YEAR) y -= 100;
+            else if (y + 100 <= now + 20 && y + 100 <= LNV_DATE_MAX_YEAR) y += 100;
         }
-        st->draft.date.year = (int32_t)v;
+        if (y < LNV_DATE_MIN_YEAR || y > LNV_DATE_MAX_YEAR) return false;
+        st->draft.date.year = y;
         break;
+    }
     case LNV_DATE_TOKEN_MONTH_: st->draft.date.month = (uint8_t)v; break;
     case LNV_DATE_TOKEN_DAY_: st->draft.date.day = (uint8_t)v; break;
     case LNV_DATE_TOKEN_HOUR_:
