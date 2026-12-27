@@ -2961,6 +2961,170 @@ static void test_settings_probe_bounded_and_depth_guard(void)
     files_folder_end(&f);
 }
 
+/* [KI-1210] Re-entrant load of another layer inside a migrate callback preserves outer
+ * in_load_migrate and migrate_keys during and after the inner load, and handles destroy safely. */
+typedef struct StMigReentCtx_ {
+    const char *p_user;
+    const char *p_ws;
+    int u_notify_count;
+    int ws_notify_count;
+    int64_t u_seen_val;
+    int mode; /* 0: nested v1->v1 migrate, 1: nested v1->v2 listener, 2: destroy in inner migrate (ok),
+               * 3: destroy in inner migrate (fail), 4: destroy in inner load_file migrate */
+    LnvResult inner_save_u;
+    LnvResult inner_save_ws;
+    LnvResult after_save_u;
+    LnvResult inner_load_r;
+} StMigReentCtx_;
+
+static void st_mig_reent_lis_(LnvSettings *s, const char *key, LnvSettingsLayer eff, void *user)
+{
+    StMigReentCtx_ *c = (StMigReentCtx_ *)user;
+    LNV_UNUSED(eff);
+    if (strcmp(key, "u_k") == 0) {
+        c->u_notify_count++;
+        (void)lnv_settings_get_i64(s, "u_k", &c->u_seen_val);
+    } else if (strcmp(key, "ws_k") == 0) {
+        c->ws_notify_count++;
+        if (c->mode == 1) {
+            c->inner_save_u = lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, c->p_user);
+            (void)lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "u_k", 55);
+        }
+    }
+}
+
+static LnvResult st_mig_reent_cb_(uint32_t from_sv, LnvSettingsLayer layer,
+                                  LnvSettings *s, void *user)
+{
+    static const char k_ws_v1[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"ws_k\":10}}";
+    static const char k_ws_v2[] = "{\"version\":1,\"schema_version\":2,\"values\":{\"ws_k\":20}}";
+    StMigReentCtx_ *c = (StMigReentCtx_ *)user;
+    LNV_UNUSED(from_sv);
+
+    if (layer == LNV_SETTINGS_LAYER_USER) {
+        if (c->mode == 0) {
+            c->inner_load_r = lnv_settings_load_json(s, LNV_SETTINGS_LAYER_WORKSPACE,
+                                                     k_ws_v1, sizeof(k_ws_v1) - 1u, NULL);
+            c->after_save_u = lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, c->p_user);
+            (void)lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "u_k", 300);
+        } else if (c->mode == 1) {
+            c->inner_load_r = lnv_settings_load_json(s, LNV_SETTINGS_LAYER_WORKSPACE,
+                                                     k_ws_v2, sizeof(k_ws_v2) - 1u, NULL);
+            c->after_save_u = lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, c->p_user);
+            (void)lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "u_k", 66);
+        } else if (c->mode == 2 || c->mode == 3) {
+            c->inner_load_r = lnv_settings_load_json(s, LNV_SETTINGS_LAYER_WORKSPACE,
+                                                     k_ws_v1, sizeof(k_ws_v1) - 1u, NULL);
+        } else if (c->mode == 4) {
+            c->inner_load_r = lnv_settings_load_file(s, LNV_SETTINGS_LAYER_WORKSPACE,
+                                                     c->p_ws, NULL);
+        }
+        return LNV_OK;
+    }
+
+    /* Inner WORKSPACE migrate callback. */
+    if (c->mode == 0) {
+        c->inner_save_ws = lnv_settings_save_file(s, LNV_SETTINGS_LAYER_WORKSPACE, c->p_ws);
+        c->inner_save_u = lnv_settings_save_file(s, LNV_SETTINGS_LAYER_USER, c->p_user);
+        (void)lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_WORKSPACE, "ws_k", 11);
+        /* Mutating outer USER's migrating key during inner migrate must not notify prematurely. */
+        (void)lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "u_k", 200);
+        return LNV_OK;
+    }
+    if (c->mode == 2 || c->mode == 4) {
+        lnv_settings_destroy(s);
+        return LNV_OK;
+    }
+    if (c->mode == 3) {
+        lnv_settings_destroy(s);
+        return LNV_ERR_IO;
+    }
+    return LNV_OK;
+}
+
+static void test_settings_migrate_reentrant_load(void)
+{
+    static const char k_u_v1[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"u_k\":1}}";
+    static const char k_ws_v1[] = "{\"version\":1,\"schema_version\":1,\"values\":{\"ws_k\":10}}";
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvTrackingAllocator tr;
+    LnvAllocStats stats;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    FilesFolder f;
+    char p_u[512], p_ws[512];
+    int mode;
+
+    LNV_REQUIRE(files_folder_begin(&f, "migre"));
+    (void)snprintf(p_u, sizeof(p_u), "%s/u.json", f.path);
+    (void)snprintf(p_ws, sizeof(p_ws), "%s/ws.json", f.path);
+    LNV_REQUIRE(files_write(p_u, k_u_v1, sizeof(k_u_v1) - 1u));
+    LNV_REQUIRE(files_write(p_ws, k_ws_v1, sizeof(k_ws_v1) - 1u));
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    for (mode = 0; mode < 5; ++mode) {
+        StMigReentCtx_ mc;
+        LnvSettingsDesc sd = lnv_settings_desc_default();
+        LnvSettings *s = NULL;
+        LnvSettingsListenerId lid = 0u;
+        memset(&mc, 0, sizeof(mc));
+        mc.p_user = p_u;
+        mc.p_ws = p_ws;
+        mc.mode = mode;
+        sd.schema_version = 2u;
+        sd.migrate = st_mig_reent_cb_;
+        sd.migrate_user = &mc;
+
+        LNV_REQUIRE(lnv_settings_create(ctx, &sd, &s) == LNV_OK);
+        LNV_CHECK_OK(lnv_settings_add_listener(s, NULL, st_mig_reent_lis_, &mc, &lid));
+        if (mode == 4) {
+            LNV_CHECK_OK(lnv_settings_load_file(s, U, p_u, NULL));
+        } else {
+            LNV_CHECK_OK(lnv_settings_load_json(s, U, k_u_v1, sizeof(k_u_v1) - 1u, NULL));
+        }
+        if (mode == 0) {
+            LNV_CHECK_OK(mc.inner_load_r);
+            LNV_CHECK_EQ_INT(mc.inner_save_ws, LNV_ERR_PRECONDITION);
+            LNV_CHECK_EQ_INT(mc.inner_save_u, LNV_ERR_PRECONDITION);
+            LNV_CHECK_EQ_INT(mc.after_save_u, LNV_ERR_PRECONDITION);
+            LNV_CHECK_EQ_INT(mc.u_notify_count, 1);
+            LNV_CHECK_EQ_INT(mc.ws_notify_count, 1);
+            LNV_CHECK_EQ_INT((int)mc.u_seen_val, 300);
+            /* Saving works again once outer migrate has returned. */
+            LNV_CHECK_OK(lnv_settings_save_file(s, U, p_u));
+            LNV_CHECK(st_has_(p_u, "\"u_k\":300"));
+            LNV_REQUIRE(files_write(p_u, k_u_v1, sizeof(k_u_v1) - 1u));
+            lnv_settings_destroy(s);
+        } else if (mode == 1) {
+            LNV_CHECK_OK(mc.inner_load_r);
+            LNV_CHECK_EQ_INT(mc.inner_save_u, LNV_ERR_PRECONDITION);
+            LNV_CHECK_EQ_INT(mc.after_save_u, LNV_ERR_PRECONDITION);
+            LNV_CHECK_EQ_INT(mc.u_notify_count, 1);
+            LNV_CHECK_EQ_INT(mc.ws_notify_count, 1);
+            LNV_CHECK_EQ_INT((int)mc.u_seen_val, 66);
+            lnv_settings_destroy(s);
+        } else if (mode == 2 || mode == 4) {
+            /* s was already destroyed inside inner migrate. */
+            LNV_CHECK_OK(mc.inner_load_r);
+            LNV_CHECK_EQ_INT(mc.u_notify_count, 0);
+            LNV_CHECK_EQ_INT(mc.ws_notify_count, 0);
+        } else {
+            LNV_CHECK_EQ_INT(mc.inner_load_r, LNV_ERR_IO);
+            LNV_CHECK_EQ_INT(mc.u_notify_count, 0);
+            LNV_CHECK_EQ_INT(mc.ws_notify_count, 0);
+        }
+    }
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &stats);
+    LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    files_folder_end(&f);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
@@ -2976,6 +3140,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
     {"settings.path_too_long", test_settings_path_too_long},
     {"settings.probe_bounded_and_depth_guard", test_settings_probe_bounded_and_depth_guard},
+    {"settings.migrate_reentrant_load", test_settings_migrate_reentrant_load},
     {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},
     {"settings.corrupt_file_comes_back", test_settings_corrupt_file_comes_back},
 #if defined(_WIN32)

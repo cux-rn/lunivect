@@ -94,6 +94,13 @@ typedef struct StListener_ {
     void *user;
 } StListener_;
 
+typedef struct StMigrateFrame_ {
+    char *const *keys;
+    const size_t *lens;
+    uint32_t count;
+    struct StMigrateFrame_ *prev;
+} StMigrateFrame_;
+
 struct LnvSettings {
     LnvContext *ctx;
     const LnvAllocator *alloc;
@@ -106,9 +113,7 @@ struct LnvSettings {
     uint32_t dispatch_depth;
     bool destroy_pending;
     bool in_load_migrate;
-    char *const *migrate_keys;
-    const size_t *migrate_lens;
-    uint32_t migrate_key_count;
+    StMigrateFrame_ *migrate_frame;
 };
 
 /* ==== Small helpers ================================================================= */
@@ -560,11 +565,14 @@ static void st_settings_free_now_(LnvSettings *settings)
 
 static bool st_key_in_migrate_list_(const LnvSettings *s, const char *key, size_t key_len)
 {
-    uint32_t i;
-    for (i = 0u; i < s->migrate_key_count; ++i) {
-        if (s->migrate_lens[i] == key_len &&
-            memcmp(s->migrate_keys[i], key, key_len) == 0) {
-            return true;
+    const StMigrateFrame_ *f;
+    for (f = s->migrate_frame; f != NULL; f = f->prev) {
+        uint32_t i;
+        for (i = 0u; i < f->count; ++i) {
+            if (f->lens[i] == key_len &&
+                memcmp(f->keys[i], key, key_len) == 0) {
+                return true;
+            }
         }
     }
     return false;
@@ -1202,17 +1210,19 @@ static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer lay
     if (s->migrate != NULL &&
         s->layers[layer].loaded_schema_version > 0u &&
         s->layers[layer].loaded_schema_version < s->schema_version) {
+        const bool prev_in_migrate = s->in_load_migrate;
+        StMigrateFrame_ frame;
+        frame.keys = notify_keys;
+        frame.lens = notify_lens;
+        frame.count = notify_count;
+        frame.prev = s->migrate_frame;
         s->in_load_migrate = true;
-        s->migrate_keys = notify_keys;
-        s->migrate_lens = notify_lens;
-        s->migrate_key_count = notify_count;
+        s->migrate_frame = &frame;
         s->dispatch_depth++;
         mig_res = s->migrate(s->layers[layer].loaded_schema_version, layer, s, s->migrate_user);
         s->dispatch_depth--;
-        s->in_load_migrate = false;
-        s->migrate_keys = NULL;
-        s->migrate_lens = NULL;
-        s->migrate_key_count = 0u;
+        s->in_load_migrate = prev_in_migrate;
+        s->migrate_frame = frame.prev;
         if (s->dispatch_depth == 0u && s->destroy_pending) {
             st_settings_free_now_(s);
             goto done;
