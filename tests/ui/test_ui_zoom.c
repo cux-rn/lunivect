@@ -1762,6 +1762,49 @@ static void test_zoom_other_content(void)
     }
 }
 
+/* A command that zooms around another place, while a button holds the content: that goes on from where the content is then. */
+static void test_zoom_elsewhere_while_held(void)
+{
+    static ZmRig_ g;
+    ZmPoint_ p;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    zm_down_(&g, LNV_BUTTON_MIDDLE, 200.0f, 150.0f);
+    zm_move_(&g, 210.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_state_(&g).panning);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(0.0f, 0.0f), 2.0, 2.0, false));
+    zm_frame_(&g, ZM_FRAME);
+    p = zm_under_(&g, 210.0f, 150.0f);
+    zm_move_(&g, 230.0f, 160.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_off_(&g, p, 230.0f, 160.0f) <= 1.0);
+    zm_up_(&g, LNV_BUTTON_MIDDLE, 230.0f, 160.0f);
+    (void)zm_settle_(&g);
+    LNV_CHECK(zm_off_(&g, p, 230.0f, 160.0f) <= 1.0);
+    zm_close_(&g);
+}
+
+/* One notch of the wheel after the other: the next one does not begin from a stand. */
+static void test_zoom_goes_on(void)
+{
+    static ZmRig_ g;
+    double a, b, c;
+    int i;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 4.0, 4.0, true));
+    for (i = 0; i < 4; ++i) zm_frame_(&g, 8 * ZM_MS);
+    a = zm_state_(&g).zoom_x;
+    zm_frame_(&g, 8 * ZM_MS);
+    b = zm_state_(&g).zoom_x;
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 5.0, 5.0, true));
+    zm_frame_(&g, 8 * ZM_MS);
+    c = zm_state_(&g).zoom_x;
+    LNV_CHECK(b > 1.05 * a && log(c / b) > 0.8 * log(b / a) && log(c / b) < 1.6 * log(b / a));
+    zm_close_(&g);
+}
+
 /* The zoom grows by the same factor in the same time, so closer and away again look alike. */
 static void test_zoom_evenly(void)
 {
@@ -2394,6 +2437,8 @@ LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.is_heard", test_zoom_is_heard},
     {"ui.zoom.straight", test_zoom_straight},
     {"ui.zoom.other_content", test_zoom_other_content},
+    {"ui.zoom.elsewhere_while_held", test_zoom_elsewhere_while_held},
+    {"ui.zoom.goes_on", test_zoom_goes_on},
     {"ui.zoom.evenly", test_zoom_evenly},
     {"ui.zoom.turns_around", test_zoom_turns_around},
     {"ui.zoom.in_a_glide", test_zoom_in_a_glide},

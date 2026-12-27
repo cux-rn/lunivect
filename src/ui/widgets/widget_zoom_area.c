@@ -181,7 +181,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_fit_(const LnvUiAreaState_ *st, cons
     for (a = 0; a < 2; ++a) {
         const bool all = isnan(part[a]) || isnan(part[a + 2]);
         const double room = fmax(view[a] - 2.0 * (double)z->fit_room, view[a] * 0.5);
-        at[a] = all ? (axes == other[a] ? (double)NAN : z->begin[a]) : part[a];
+        at[a] = all ? z->begin[a] : part[a];
         len[a] = all ? z->size[a] : part[a + 2];
         if (axes == other[a]) continue; /* this one is not zoomed */
         f = fmin(f, z->fit_zoom / io->zoom[a]);
@@ -194,7 +194,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_fit_(const LnvUiAreaState_ *st, cons
     for (a = 0; a < 2; ++a) {
         const double from = at[a] * io->zoom[a], size = len[a] * io->zoom[a];
         if (axes != other[a]) io->pos[a] = from + (size - view[a]) * 0.5;
-        else if (!isnan(from)) io->pos[a] = lnv_uiscroll_nearest_(io->pos[a], from, from + size, view[a]);
+        else io->pos[a] = lnv_uiscroll_nearest_(io->pos[a], from, from + size, view[a]);
     }
 }
 
