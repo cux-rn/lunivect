@@ -1812,7 +1812,7 @@ static void graph_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bou
 9. **动画**：滚轮一格和 `animate` 用滚动那条弹簧（0.18 秒），`smoothScroll` 是假、减少动画、触控板、两指时立即到。动画中再滚一格，从当时的样子接着走，绕当时的指针。缩放和位置沿同一条直线走，所以绕着一点缩放时那一点从头到尾不动，“看全部”也不会先飞出去再回来。
 10. **告诉控件**：位置或倍数变了就来 `LNV_UI_EVENT_SCROLL`，不管是谁改的。在 `arrange` 里变的（第一次布局、`STICK_FIT`、倍数超出新的范围）在下一帧来，所以控件在 `SCROLL` 里问一次倍数、发自己的 `onZoom` 就够，不用在 `arrange` 里想办法（§18.6）。`lnv_scroll_area_set_content` 不变，仍然不发。
 11. **别的函数照常**：`lnv_scroll_area_state`、`_scroll_to`、`_reveal`、`_follow_pointer` 仍以 DIP 为单位，内容里的一点在 `x * zoom_x`。`_reveal_row` 不适用。任何一个新的命令都结束正在进行的缩放。
-12. 第一次布局之前调 `zoom_to`、`zoom_to_show`，记着，布局好了再做，和 `_scroll_to` 一样；`zoom_by` 那时改的是开始时的倍数。没有人说过时倍数是 1，夹在范围里。
+12. 第一次布局之前调 `zoom_to`、`zoom_to_show`，记着，布局好了再做，和 `_scroll_to` 一样；`zoom_by` 那时改的是开始时的倍数。没有人说过时倍数是 1，夹在范围里。**说过内容变了、还没有重新排版时也这样**（`lnv_node_invalidate_layout` 以后）：换一份文档，说一声，再“看全部”，看到的是新的那份，不是按旧内容算的地方；要求平滑的照样平滑（移植盲测的节点图时查出来的）。之后又滚动或缩放过，就不做了。
 13. **精度**：`x * zoom` 在 1e13 以内准到像素。(1e9, −2e9) 放大 64 倍是 1.3e11，还差两个数量级。
 14. 错误：不是以 `ScrollArea` 为基类、数不是有限的、`min_zoom` 不大于 0 或大于 `max_zoom`、`flags` 里有不认识的位，返回 `LNV_ERR_INVALID_ARGUMENT`，什么也不改。没有用 `set_zoom_content` 的节点问 `zoom_state`，倍数是 1、`x` 和 `y` 是滚动位置，也能画。能在哪里调用和 `_set_content`、`_state`、`_scroll_to` 一样（§3.3）。
 15. **键盘**：缩放的快捷键不做进核心，指南给一段能照抄的（Ctrl +、−、0，看全部，看选中的），这样用键盘和读屏软件的人也能缩放。

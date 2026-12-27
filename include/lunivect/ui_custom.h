@@ -465,7 +465,8 @@ LNV_API LnvResult lnv_scroll_area_zoom_state(const LnvUi *ui, LnvNode node, LnvZ
 LNV_API LnvResult lnv_scroll_area_zoom_by(LnvUi *ui, LnvNode node, LnvVec2 at, double factor_x, double factor_y, bool animate);
 
 /**
- * Bring a point of the content to the middle of the view. Before the first layout this is kept, and done with it.
+ * Bring a point of the content to the middle of the view. Before the first layout this is kept, and done with it. So it is while
+ * a layout is due, because lnv_node_invalidate_layout has said that there is other content: that layout says what there is.
  * @param x, y            in the units of the content; NAN: what is there now.
  * @param zoom_x, zoom_y  limited to what LnvZoomContent says; NAN: as it is.
  * @return As lnv_scroll_area_zoom_by.
@@ -478,7 +479,8 @@ LNV_API LnvResult lnv_scroll_area_zoom_to(LnvUi *ui, LnvNode node, double x, dou
 /**
  * Show a part of the content in the middle of the view, as large as there is room for: LnvZoomContent.fit_zoom, fit_room. Only
  * what the user can zoom is zoomed (LNV_ZOOM_X, _Y): a timeline shows these seconds, and scrolls to these tracks. Before the
- * first layout this is kept, and done with it.
+ * first layout, and while one is due, this is kept, as with lnv_scroll_area_zoom_to: to show another document, say
+ * lnv_node_invalidate_layout and then this.
  * @param x, width   in the units of the content; NAN, one of them: all of it from left to right.
  * @param y, height  the same from top to bottom; where Y is not zoomed, NAN leaves it where it is.
  * @return As lnv_scroll_area_zoom_by; LNV_ERR_INVALID_ARGUMENT also for a negative size.

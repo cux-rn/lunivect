@@ -840,7 +840,7 @@ static bool sheet_key(const LnvWidgetSelf *self, const LnvKeyEventData *key, con
 }
 ```
 
-应用的“放大”“看全部”按钮也调这几个函数。第一次布局之前调 `zoom_to`、`zoom_to_show`，记着，布局好了再做；`zoom_by` 那时改的是开始时的倍数。
+应用的“放大”“看全部”按钮也调这几个函数。第一次布局之前调 `zoom_to`、`zoom_to_show`，记着，布局好了再做；`zoom_by` 那时改的是开始时的倍数。内容变了、已经调过 `lnv_node_invalidate_layout` 时也一样：换一份文档，调它，再调 `zoom_to_show`，看到的就是新的那份。
 
 ## 7.10 剪贴板、命令、右键菜单
 
@@ -1527,7 +1527,7 @@ static float curve_distance(const LnvVec2 c[4], LnvVec2 p)
 }
 ```
 
-- **打开时看全部**：给控件数据以后调一次 `lnv_scroll_area_zoom_to_show(ui, node, NAN, NAN, NAN, NAN, false)`，第一次布局之前也行。
+- **打开、换一份图时看全部**：换了数据，先调 `lnv_node_invalidate_layout`，再调 `lnv_scroll_area_zoom_to_show(ui, node, NAN, NAN, NAN, NAN, false)`，第一次布局之前也行。
 - **连线用折线画**，不用 `_stroke_path`：代价差十倍（7.16）。渐变色每个窗口每帧只有 256 种，一条连线一种颜色组合，够几十种用；超过了整个窗口这一帧都不画。
 - **找看得见的、点中的**：从头到尾查一遍就行，一万个约 10 微秒（和 7.6 同一台机器）。几十万个才值得用 `lunivect/game2d.h` 的 `LnvG2dSpatialGrid`（模块 `Lunivect::Game2D`，还在试验阶段）。
 - 点连线的容差按屏幕算：`curve_distance(…) * (float)z.zoom_x < 6.0f`。先用四个控制点的外框筛掉离得远的。

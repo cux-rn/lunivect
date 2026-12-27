@@ -1704,6 +1704,64 @@ static void test_zoom_straight(void)
     zm_close_(&g);
 }
 
+/* The application has another document, and wants to see all of it, or a part, before the class has said what there is now. */
+static void test_zoom_other_content(void)
+{
+    static ZmRig_ g;
+    static const double other[4] = {10000.0, -7000.0, 3000.0, 1500.0};
+    LnvZoomState z;
+    ZmPoint_ middle = {11500.0, -6250.0}, part = {12900.0, -5600.0};
+    double fit, before;
+    int i;
+    for (i = 0; i < 10; ++i) {
+        const bool animate = i == 4 || i == 5;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 500.0, i == 3 ? LNV_ZOOM_ENDS_HARD : LNV_ZOOM_ENDS_FREE));
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        g.says.heard[LNV_UI_EVENT_SCROLL] = 0u;
+        before = zm_state_(&g).zoom_x;
+        g.says.c.x = other[0];
+        g.says.c.y = other[1];
+        g.says.c.width = other[2];
+        g.says.c.height = other[3];
+        fit = 352.0 / other[2];
+        lnv_node_invalidate_layout(g.ui, g.node);
+        if (i == 5) LNV_CHECK_OK(lnv_node_set_bool(g.ui, g.node, LNV_PROP_SMOOTH_SCROLL, false));
+        if (i == 6) LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 5.0, 5.0, true)); /* it was on its way */
+        if (i == 6) zm_frame_(&g, 8 * ZM_MS);
+        if (i == 6) lnv_node_invalidate_layout(g.ui, g.node);
+        if (i == 1 || i == 3 || i == 8) LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, part.x, part.y, 1.0, 1.0, false));
+        else LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, NAN, NAN, NAN, animate));
+        if (i == 2) LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 40.0, 30.0, false)); /* the last one counts */
+        if (i == 7) LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, part.x, part.y, 0.5, 0.5, false));
+        if (i == 9) LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(0.0f, 0.0f), 2.0, 2.0, true));
+        if (i == 8) LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(NAN, NAN), 3.0, 3.0, false));
+        zm_frame_(&g, ZM_FRAME);
+        z = zm_state_(&g);
+        LNV_CHECK_EQ_INT(z.moving, i == 4 || i == 9); /* smoothly, if that was asked for */
+        if (i == 4) LNV_CHECK(z.zoom_x != fit);
+        (void)zm_settle_(&g);
+        z = zm_state_(&g);
+        switch (i) {
+        case 0: case 4: case 5: case 6:
+            ZM_NEAR(z.zoom_x, fit, 1e-9);
+            LNV_CHECK(zm_off_(&g, middle, 200.0f, 150.0f) <= 0.5);
+            break;
+        case 1: LNV_CHECK(z.zoom_x == 1.0 && zm_off_(&g, part, 200.0f, 150.0f) <= 0.5); break;
+        case 2: LNV_CHECK(z.zoom_x == before); break;
+        case 9: ZM_NEAR(z.zoom_x, 2.0 * before, 1e-12); break;
+        case 3: LNV_CHECK(z.zoom_x == 1.0 && z.x == 12600.0 && z.y == -5800.0); break; /* the end of what is there now */
+        case 7: LNV_CHECK(z.zoom_x == 0.5 && zm_off_(&g, part, 200.0f, 150.0f) <= 0.5); break;
+        default: LNV_CHECK(z.zoom_x == 3.0 && zm_off_(&g, part, 200.0f, 150.0f) <= 0.5); break;
+        }
+        if (i != 4 && i != 6 && i != 9) LNV_CHECK(g.says.heard[LNV_UI_EVENT_SCROLL] <= 2u && g.says.heard[LNV_UI_EVENT_SCROLL] >= 1u);
+        lnv_node_invalidate_layout(g.ui, g.node);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK(zm_state_(&g).x == z.x && zm_state_(&g).zoom_x == z.zoom_x); /* and only once */
+        zm_close_(&g);
+    }
+}
+
 /* The zoom grows by the same factor in the same time, so closer and away again look alike. */
 static void test_zoom_evenly(void)
 {
@@ -2335,6 +2393,7 @@ LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.comes_to_rest", test_zoom_comes_to_rest},
     {"ui.zoom.is_heard", test_zoom_is_heard},
     {"ui.zoom.straight", test_zoom_straight},
+    {"ui.zoom.other_content", test_zoom_other_content},
     {"ui.zoom.evenly", test_zoom_evenly},
     {"ui.zoom.turns_around", test_zoom_turns_around},
     {"ui.zoom.in_a_glide", test_zoom_in_a_glide},

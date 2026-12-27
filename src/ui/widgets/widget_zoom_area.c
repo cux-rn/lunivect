@@ -56,14 +56,15 @@ typedef struct LnvUiZoomArea_ {
     double begin[2], size[2], least[2], most[2];
     double zoom[2];
     double said[2];            /* the zoom that the last onScroll was about */
-    double want[4];            /* the arguments of a command that waits for the first layout */
+    double want[4];            /* the arguments of a command that waits for a layout, which says what the content is now */
     uint8_t wants;             /* LNV_UIZOOM_TO_, _SHOW_; 0: there is none */
+    bool wants_smooth;
     uint32_t wanted_in;        /* the arrange that has done it: another one does not */
     bool given;                /* there has been a lnv_scroll_area_set_zoom_content */
     bool touched;              /* somebody has zoomed before that */
     bool fits;                 /* LNV_ZOOM_STICK_FIT: all of it is in view, and will be */
     bool fits_then;            /* when the motion has come to its end */
-    double fit[2];             /* the position that this has led to: with another one somebody has scrolled */
+    double fit[2];             /* the position that this has led to, or at which `wants` came: with another one somebody has scrolled */
     /* The motion. All of it goes along one straight line, so that a point stays where it is that is at the same place at both ends. */
     uint8_t mode;              /* LNV_UIZOOM_* */
     int64_t time_ns;           /* followed up to here; INT64_MIN: not yet begun */
@@ -208,6 +209,13 @@ static void lnv_uizoom_center_(const LnvUiAreaState_ *st, const double *to, LnvU
         if (!isnan(to[a + 2])) io->zoom[a] = lnv_uizoom_clamp_(to[a + 2], st->zoom->least[a], st->zoom->most[a]);
         io->pos[a] = x * io->zoom[a] - half[a];
     }
+}
+
+/* Where a command leads to, `kind` LNV_UIZOOM_TO_ or _SHOW_. */
+static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_goal_(const LnvUiAreaState_ *st, uint8_t kind, const double *what, LnvUiZoomPlace_ *io)
+{
+    if (kind == LNV_UIZOOM_TO_) lnv_uizoom_center_(st, what, io);
+    else lnv_uizoom_fit_(st, what, io);
 }
 
 static LnvUiZoomPlace_ lnv_uizoom_now_(const LnvUiAreaState_ *st)
@@ -407,6 +415,7 @@ static void lnv_uizoom_by_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st, LnvVec2
     lnv_uizoom_in_view_(st, at, in);
     lnv_uizoom_keep_(st, in, &to);
     z->fits = z->fits_then = false;
+    z->wants = 0u;
     lnv_uizoom_go_(ui, node, st, to, animate);
 }
 
@@ -942,7 +951,7 @@ LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoo
     LnvUiZoomPlace_ p;
     LnvResult r;
     double begin[2], size[2];
-    bool first, in_layout, wants, limited;
+    bool first, in_layout, wants, limited, smooth;
     int i;
 
     if (out_view != NULL) *out_view = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
@@ -981,7 +990,7 @@ LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoo
     st->ends[1] = (uint8_t)c.ends_y;
 
     in_layout = ui->in_layout_depth > 0u;
-    if (z->wants != 0u && z->wanted_in != 0u && z->wanted_in != ui->layout_arrange) z->wants = 0u;
+    if (z->wants != 0u && z->wanted_in != ui->layout_arrange && (z->wanted_in != 0u || (st->laid && lnv_uizoom_differs_(st->pos, z->fit)))) z->wants = 0u;
     wants = z->wants != 0u && in_layout;
     p = lnv_uizoom_now_(st);
     memcpy(begin, p.zoom, sizeof(begin));
@@ -992,9 +1001,21 @@ LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoo
         lnv_uizoom_keep_(st, begin, &p);
     }
     if (limited || z->fits) lnv_uizoom_stop_(ui, node);
-    if (!z->fits && !wants) {
+    smooth = wants && z->wants_smooth && lnv_uizoom_is_smooth_(ui, n);
+    if ((!z->fits && !wants) || smooth) {
         lnv_uizoom_lay_(ui, node, n, st, limited && st->laid ? &p : NULL);
         if (limited && !st->laid) memcpy(z->zoom, p.zoom, sizeof(z->zoom));
+        if (smooth) {
+            double shift[2];
+            p = lnv_uizoom_now_(st);
+            lnv_uizoom_goal_(st, z->wants, z->want, &p);
+            lnv_uizoom_limit_(ui, n, st, &p);
+            lnv_uizoom_shift_(st, st->pos, shift);
+            lnv_uizoom_spring_(st, &p, shift);
+            z->wanted_in = ui->layout_arrange;
+            z->fits_then = z->fits;
+            z->fits = false;
+        }
     } else {
         /* How much room there is depends on the bars, and these on how large the content is. First as if there were none. */
         const LnvUiZoomPlace_ from = p;
@@ -1004,8 +1025,7 @@ LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoo
         for (i = 0; i < 3; ++i) {
             was = st->view;
             p = from;
-            if (wants && z->wants == LNV_UIZOOM_TO_) lnv_uizoom_center_(st, z->want, &p);
-            else lnv_uizoom_fit_(st, wants ? z->want : all, &p);
+            lnv_uizoom_goal_(st, wants ? z->wants : LNV_UIZOOM_SHOW_, wants ? z->want : all, &p);
             lnv_uizoom_lay_(ui, node, n, st, &p);
             if (st->view.w == was.w && st->view.h == was.h) break;
         }
@@ -1097,13 +1117,14 @@ LnvResult lnv_scroll_area_zoom_by(LnvUi *ui, LnvNode node, LnvVec2 at, double fa
     }
     r = lnv_uizoom_enter_(ui, node, fn, &st);
     if (r != LNV_OK) return r;
-    if (lnv_uizoom_is_laid_(st)) {
+    if (lnv_uizoom_is_laid_(st) && (st->zoom->wants != LNV_UIZOOM_TO_ || st->zoom->wanted_in != 0u)) {
         lnv_uizoom_by_(ui, node, st, at, by, animate);
         return lnv_ui_get_node_(ui, node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
     }
     for (a = 0; a < 2; ++a) {
-        double *zoom = st->zoom->wants == LNV_UIZOOM_TO_ && !isnan(st->zoom->want[a + 2]) ? &st->zoom->want[a + 2] : &st->zoom->zoom[a];
-        *zoom = lnv_uizoom_clamp_(*zoom * by[a], 1e-30, 1e30); /* the content says later how far it may go */
+        const bool waits = st->zoom->wants == LNV_UIZOOM_TO_;
+        const double zoom = waits && !isnan(st->zoom->want[a + 2]) ? st->zoom->want[a + 2] : st->zoom->zoom[a];
+        *(waits ? &st->zoom->want[a + 2] : &st->zoom->zoom[a]) = lnv_uizoom_clamp_(zoom * by[a], 1e-30, 1e30); /* the content says later how far it may go */
     }
     st->zoom->touched = true;
     st->zoom->fits = false;
@@ -1117,21 +1138,29 @@ static LnvResult lnv_uizoom_command_(LnvUi *ui, LnvNode node, const char *fn, ui
     LnvUiZoomArea_ *z;
     LnvUiZoomPlace_ p;
     LnvResult r = lnv_uizoom_enter_(ui, node, fn, &st);
-    bool all;
+    bool all, laid;
     if (r != LNV_OK) return r;
     z = st->zoom;
     all = kind == LNV_UIZOOM_SHOW_ && (z->flags & LNV_ZOOM_STICK_FIT) != 0u && (isnan(what[0]) || isnan(what[2])) &&
           (isnan(what[1]) || isnan(what[3]));
-    if (!lnv_uizoom_is_laid_(st)) {
+    laid = lnv_uizoom_is_laid_(st);
+    if (!laid || (lnv_ui_get_node_(ui, node)->dirty & LNV_UI_DIRTY_MEASURE) != 0u) { /* there may be other content now */
+        if (laid) {
+            lnv_uizoom_stop_scrolling_(ui, node);
+            lnv_uizoom_stop_(ui, node);
+            memcpy(z->fit, st->pos, sizeof(z->fit));
+        }
         memcpy(z->want, what, sizeof(z->want));
         z->wants = kind;
+        z->wants_smooth = animate && laid;
         z->wanted_in = 0u;
         z->fits = all;
+        z->fits_then = false;
         return LNV_OK;
     }
     p = lnv_uizoom_now_(st);
-    if (kind == LNV_UIZOOM_TO_) lnv_uizoom_center_(st, what, &p);
-    else lnv_uizoom_fit_(st, what, &p);
+    lnv_uizoom_goal_(st, kind, what, &p);
+    z->wants = 0u;
     z->fits = false;
     lnv_uizoom_go_(ui, node, st, p, animate);
     st = lnv_uizoom_state_(ui, lnv_ui_get_node_(ui, node));
