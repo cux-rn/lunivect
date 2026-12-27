@@ -2030,7 +2030,6 @@ static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvSt
     uint32_t i, k, n = 0u;
     LnvResult res;
 
-    if (stroke->join == LNV_STROKE_JOIN_BEVEL && path->point_count > 2u) return false;
     if (!isfinite(px)) return false;
     res = lnv_r2d_path_flatten_(arena, path, mp, 0.25, &flat);
     if (res != LNV_OK) {

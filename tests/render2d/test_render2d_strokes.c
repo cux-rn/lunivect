@@ -811,6 +811,91 @@ static void sk_path_of(LnvPathData *path, const SkPoly *p)
 }
 
 /* KI-2190: lnv_canvas_stroke_path, and polylines with MITER or BEVEL joins, are as wide as they should be, in every scale. */
+typedef struct SkThin {
+    LnvPathData path;
+    float width;
+    bool gradient;
+} SkThin;
+
+static void sk_draw_thin(LnvCanvas *c, void *user)
+{
+    const SkThin *t = (const SkThin *)user;
+    const LnvColor8 blue = {30u, 60u, 220u, 255u};
+    LnvGradientStop stops[3];
+    LnvPaint paint = lnv_paint_solid(blue);
+    LnvStroke st;
+    int i;
+    memset(&st, 0, sizeof(st));
+    st.width = t->width;
+    for (i = 0; i < 3; ++i) {
+        stops[i].offset = 0.5f * (float)i;
+        stops[i].color = blue;
+    }
+    if (t->gradient) {
+        paint.kind = LNV_PAINT_LINEAR_GRADIENT;
+        paint.p0 = lnv_vec2(20.0f, 0.0f);
+        paint.p1 = lnv_vec2(140.0f, 0.0f);
+        paint.stops = stops;
+        paint.stop_count = 3u;
+    }
+    lnv_canvas_stroke_path(c, &t->path, &st, &paint);
+}
+
+/* How lnv_canvas_stroke_path divides a line into pieces. */
+static void sk_expect_pieces(SfFx *f, SkPoly *p)
+{
+    static const LnvVec2 roof[3] = {{40.5f, 100.0f}, {80.5f, 30.0f}, {120.5f, 100.0f}};   /* half of the corner is a column of pixels */
+    unsigned char *before = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    LnvPathData path;
+    SkThin thin;
+    uint32_t seed = 7u;
+    int i, x, y, darker = 0, holes = 0;
+    LNV_REQUIRE(before != NULL);
+    p->count = p->verb_count = 0u;
+    for (i = 0; i < 3; ++i) (i == 0 ? sk_move : sk_line)(p, roof[i].x, roof[i].y);
+    sk_path_of(&path, p);
+    for (i = 0; i < 2; ++i) {   /* translucent: no pixel belongs to two pieces, and none to nobody */
+        SkCase k = sk_case(lnv_canvas_shape_path(&path), 11.0f);
+        k.old = true;
+        k.color = lnv_color8(0, 0, 0, i ? 128 : 255);
+        LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+        sf_read(f);
+        if (i == 0) memcpy(before, f->px, (size_t)SF_PITCH * SF_H);
+    }
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            int v = sf_at(f, x, y)[0], w = before[(size_t)y * SF_PITCH + (size_t)x * 4u];
+            darker += v < 125;
+            holes += w == 0 && v > 130;
+        }
+    }
+    if (darker != 0 || holes != 0) lnv_test_failf(__FILE__, __LINE__, "a roof: %d pixels drawn twice, %d holes", darker, holes);
+
+    memset(&thin, 0, sizeof(thin));   /* thinner than a pixel: a gradient is as faint as one colour */
+    thin.path = path;
+    thin.width = 0.3f;
+    for (i = 0; i < 2; ++i) {
+        thin.gradient = i == 1;
+        LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw_thin, &thin));
+        sf_read(f);
+        if (i == 0) memcpy(before, f->px, (size_t)SF_PITCH * SF_H);
+    }
+    (void)sf_expect_near(f, before, "a thin line with a gradient", 2);
+
+    p->count = p->verb_count = 0u;   /* pieces that are shorter than the line is wide are no pieces: they could not divide the pixels */
+    for (i = 0; i < 35; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        (i == 0 ? sk_move : sk_line)(p, 10.0 + 4.0 * i, 60.0 + 25.0 * sin(0.09 * i) + (double)(seed >> 24) / 256.0 * 24.0 - 12.0);
+    }
+    sk_path_of(&path, p);
+    {
+        SkCase k = sk_case(lnv_canvas_shape_path(&path), 9.0f);
+        k.old = true;
+        sk_check(f, &k, p, "a chart, with triangles", 0.55f, 220);
+    }
+    free(before);
+}
+
 static void run_stroke_triangles(LnvGpuBackend backend)
 {
     static const float widths[6] = {0.5f, 1.0f, 1.7f, 2.0f, 5.0f, 10.0f};
@@ -906,6 +991,7 @@ static void run_stroke_triangles(LnvGpuBackend backend)
             sk_check(&f, &k, p, what, 0.26f, 60);   /* straight pieces up to 0.25 pixels beside the curve, for a 380 pixels long line */
         }
     }
+    sk_expect_pieces(&f, p);
     sf_destroy(&f);
     free(p);
 }
