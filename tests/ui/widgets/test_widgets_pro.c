@@ -19571,6 +19571,81 @@ static void test_pro_destroy_while_typing_no_events(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void test_pro_combo_box_tab_index(void)
+{
+    static const char *const k_items[] = {"One", "Two", "Three"};
+    ProFx_ f;
+    LnvNode before = {0u}, cb = {0u}, after = {0u}, tf;
+    LnvEvent kev;
+    int64_t ts = 1000000LL;
+    uint32_t i;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &before) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &after) == LNV_OK);
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_items, 3u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_FILTERABLE, true));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, before));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, after));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts);
+
+    tf = lnv_node_first_child(f.ui, cb);
+    LNV_REQUIRE(tf.id != 0u);
+
+    /* Setting tabIndex = -1 AFTER filterable=true (when combo already has tabIndex = -1 internally)
+     * must still propagate -1 to the internal TextField so Tab skips it. */
+    memset(&kev, 0, sizeof(kev));
+    kev.type = LNV_EVENT_KEY_DOWN;
+    kev.u.key.key = LNV_KEY_TAB;
+
+    for (i = 0u; i < 4u; ++i) {
+        static const int32_t indices[] = {-1, 4, -1, 0};
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_TAB_INDEX, indices[i]));
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tf, LNV_PROP_TAB_INDEX), indices[i]);
+
+        LNV_CHECK_OK(lnv_node_focus(f.ui, before, LNV_FOCUS_TAB));
+        kev.u.key.mods = 0u;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &kev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, indices[i] == 0 ? tf.id : after.id);
+
+        LNV_CHECK_OK(lnv_node_focus(f.ui, before, LNV_FOCUS_TAB));
+        kev.u.key.mods = LNV_MOD_SHIFT;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &kev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, indices[i] == 4 ? tf.id : after.id);
+    }
+
+    /* Setting tabIndex BEFORE enabling editable must propagate to the newly created TextField,
+     * and turning editable off must restore the application's tabIndex on the ComboBox. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_FILTERABLE, false));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_TAB_INDEX, -1));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_EDITABLE, true));
+    tf = lnv_node_first_child(f.ui, cb);
+    LNV_REQUIRE(tf.id != 0u);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tf, LNV_PROP_TAB_INDEX), -1);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, before, LNV_FOCUS_TAB));
+    kev.u.key.mods = 0u;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &kev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, after.id);
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_EDITABLE, false));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_TAB_INDEX), -1);
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_TAB_INDEX, 2));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_EDITABLE, true));
+    tf = lnv_node_first_child(f.ui, cb);
+    LNV_REQUIRE(tf.id != 0u);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tf, LNV_PROP_TAB_INDEX), 2);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_EDITABLE, false));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_TAB_INDEX), 2);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -19731,5 +19806,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.drag_ends_when_disabled_or_hidden", test_pro_drag_ends_when_disabled_or_hidden},
     {"ui.pro.spin_box_text_input", test_pro_spin_box_text_input},
     {"ui.pro.destroy_while_typing_no_events", test_pro_destroy_while_typing_no_events},
+    {"ui.pro.combo_box_tab_index", test_pro_combo_box_tab_index},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

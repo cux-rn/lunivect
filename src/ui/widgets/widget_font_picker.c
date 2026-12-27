@@ -910,12 +910,9 @@ static void lnv_wfont_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     case LNV_PROP_ACCESSIBLE_NAME:   /* a screen reader finds the box, not this control: LNV_UI_NODE_FLAG_FRAME */
     case LNV_PROP_ACCESSIBLE_DESCRIPTION:
     case LNV_PROP_ACCESSIBLE_LIVE_REGION:
-        r = lnv_node_get(ui, self->node, prop, &v);
-        if (r == LNV_OK) r = lnv_node_set(ui, st->combo, prop, &v);
-        break;
     case LNV_PROP_TAB_INDEX:
         r = lnv_node_get(ui, self->node, prop, &v);
-        if (r == LNV_OK) r = lnv_node_set(ui, lnv_node_first_child(ui, st->combo), prop, &v);   /* the box would keep it (KI-2122) */
+        if (r == LNV_OK) r = lnv_node_set(ui, st->combo, prop, &v);
         break;
     default: return;
     }

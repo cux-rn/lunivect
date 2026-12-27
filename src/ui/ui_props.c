@@ -785,9 +785,13 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     slot = lnv_uiprop_find_own_(n, prop_id);
     existed = (slot != NULL);
     {
+        /* An editable/filterable ComboBox forces its own tabIndex to -1 while the internal TextField may hold
+         * another value, so writing -1 again must still reach property_changed (KI-2122). */
         bool skip_eq = (n->widget_id == LNV_WIDGET_TEXT_AREA && prop_id == LNV_PROP_TEXT &&
                         ui->text_area_prop_text_stale != NULL &&
-                        ui->text_area_prop_text_stale(ui, n));
+                        ui->text_area_prop_text_stale(ui, n)) ||
+                       (n->widget_id == LNV_WIDGET_COMBO_BOX && prop_id == LNV_PROP_TAB_INDEX &&
+                        val->type == LNV_VALUE_INT32 && val->u.i == -1);
         if (!skip_eq && existed && slot->source == (uint8_t)layer) {
             LnvValue cur_pub;
             lnv_uival_materialize_(ui, &slot->value, &cur_pub);

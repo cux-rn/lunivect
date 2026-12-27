@@ -658,6 +658,13 @@ static LnvResult lnv_wcb_sync_tf_padding_(LnvUi *ui, const LnvUiNode_ *cn, const
     return lnv_node_set(ui, st->tf_node, LNV_PROP_PADDING, &pv);
 }
 
+static LnvResult lnv_wcb_sync_tf_tab_index_(LnvUi *ui, const LnvUiComboBoxState_ *st)
+{
+    if (st->tf_node.id == 0u || lnv_ui_get_node_(ui, st->tf_node) == NULL) return LNV_OK;
+    return lnv_node_set_int(ui, st->tf_node, LNV_PROP_TAB_INDEX,
+                            st->has_saved_tab_index ? st->saved_tab_index : 0);
+}
+
 static LnvResult lnv_wcb_set_tab_index_internal_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, int32_t ti)
 {
     LnvResult r;
@@ -1236,6 +1243,7 @@ static LnvResult lnv_wcb_create_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     if (r == LNV_OK) r = lnv_node_set(ui, st->tf_node, LNV_PROP_BORDER_THICKNESS, &v);
     if (r == LNV_OK) r = lnv_wcb_sync_tf_padding_(ui, cn, st);
     if (r == LNV_OK) r = lnv_wcb_sync_tf_placeholder_(ui, cn, st);
+    if (r == LNV_OK) r = lnv_wcb_sync_tf_tab_index_(ui, st);
     st->tf_ctx.ui = ui;
     st->tf_ctx.combo_node = node;
     for (i = 0u; r == LNV_OK && i < sizeof(on) / sizeof(on[0]); ++i) {
@@ -2494,8 +2502,19 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         }
         if (!on) lnv_wcb_refresh_selected_(self->ui, self->node, st, false); /* an editable box did not follow its item */
     } else if (prop == LNV_PROP_TAB_INDEX && st->forced_neg_tab_index) {
+        int32_t old_saved = st->saved_tab_index;
+        bool old_has = st->has_saved_tab_index;
+        LnvResult r;
         st->saved_tab_index = lnv_wcb_int_(self->ui, n, LNV_PROP_TAB_INDEX, 0);
         st->has_saved_tab_index = true;
+        r = lnv_wcb_sync_tf_tab_index_(self->ui, st);
+        if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return;
+        if (r != LNV_OK) {
+            st->saved_tab_index = old_saved;
+            st->has_saved_tab_index = old_has;
+            self->ui->prop_refused = r;
+            return;
+        }
         if (st->saved_tab_index != -1) {
             (void)lnv_wcb_set_tab_index_internal_(self->ui, self->node, st, -1);
         }
