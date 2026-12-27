@@ -1,7 +1,7 @@
 # RFC-0043 · 应用自己写控件
 
 - **状态**：Accepted（2026-12-26，Claude；§16.2 的七条都按建议定下）
-- **任务**：`T5-UI-11`（PR 1、2）、`T5-UI-12`（`.lnvl`）、`T5-UI-13`（指南、例子、复验）、`T5-UI-14`（盲测以后补的，§17）
+- **任务**：`T5-UI-11`（PR 1、2）、`T5-UI-12`（`.lnvl`）、`T5-UI-13`（指南、例子、复验）、`T5-UI-14`（盲测以后补的，§17）、`T5-UI-15`（第三次盲测以后补的，§18，接口待审）
 - **关联文档**：`docs/api/01-c-api-conventions.md`、`RFC-0011` §6（控件类）、`RFC-0015`（布局加载）、`RFC-0017` §2.4（虚拟子节点）、`RFC-0023` §12（取控件的状态）、`RFC-0025` §8（手指）、`RFC-0037`（滚动、滚动条）、`RFC-0040` §5.3（列表的拖放回调）、`KI-318`、`KI-329`
 - **修改已有决定**：`RFC-0023` §12 里“派生类的状态代替父类的”改为“默认代替，写了标志就接在后面”（§5）；`specs/lnvlb-format.md` 里 `metadata_hash` 的含义（§9.5）
 
@@ -1678,3 +1678,264 @@ LNV_API uint32_t lnv_text_cell_width(const char *utf8, size_t len);
 - `LogView` 先写两个会失败的测试：换字号还在原来那一行；1.5 倍时每行像素数一样。
 - 格子：宽度表对照 Unicode 数据；粗体斜体同宽；后备字体；连字；缓存满了以后仍然对；像素比变了。
 - 验收：第二次盲测的 `hex_view.c` 改用这些接口，它原来的 115 项测试仍然全过，记下少了多少行。
+
+## 18. 第三次盲测以后补的（2026-12-27，接口待审）
+
+任务 `T5-UI-15`。第三次盲测（2026-12-27）只给 SDK，做一个节点图编辑器：13 条做到 12 条，2520 行，5 个探针。做不到的一条是拖动中换光标，那是库的错误（`KI-2203`）。它自己估计约 1430 行是每个这类控件都要重写的，最大的一块是平移、缩放和坐标换算（230 行），而且指南的例子照抄以后有四处不对：边缘会夹住，两指一边缩放一边拖会漂，离原点远了会抖，滑块长短随着平移变。
+
+本节是对 §3、§4、§10 的补充；有冲突时以本节为准。画曲线和渐变的那一半（`lnv_canvas_stroke_curves`）在另一个任务里，不在这里。
+
+### 18.1 能缩放的内容
+
+图片查看器、时间轴、画布、地图、节点图都用它。以 `ScrollArea` 为基类，`arrange` 里把 `lnv_scroll_area_set_content` 换成 `lnv_scroll_area_set_zoom_content`，只此一处。**手势不用写代码**：哪些要，写在 `flags` 里，由 `ScrollArea` 处理。
+
+```c
+/* How far the content can be moved, along one axis. */
+typedef uint32_t LnvZoomEnds;
+#define LNV_ZOOM_ENDS_HARD   0u /* as with a text: nothing is seen beyond the ends. Content that is smaller than the view is at its beginning */
+#define LNV_ZOOM_ENDS_CENTER 1u /* the same, but content that is smaller is in the middle: a picture */
+#define LNV_ZOOM_ENDS_FREE   2u /* until only a little of it is in view, 48 DIP: a graph, a canvas */
+#define LNV_ZOOM_ENDS_NONE   3u /* there are none, and no scroll bar: a map */
+
+/* LnvZoomContent.flags, together with LNV_SCROLL_STICK_* and LNV_SCROLL_WHEEL_SIDEWAYS. */
+#define LNV_ZOOM_X            0x00000100u /* what the user zooms: both, or for a timeline only X */
+#define LNV_ZOOM_Y            0x00000200u
+#define LNV_ZOOM_STICK_FIT    0x00000400u /* begins with all of the content in view, and keeps it so when the size or the content changes, until
+                                           * somebody zooms or scrolls */
+#define LNV_ZOOM_WHEEL        0x00001000u /* the wheel zooms. Without it, and always on a touchpad, it scrolls */
+#define LNV_ZOOM_CTRL_WHEEL   0x00002000u /* the wheel with Ctrl, or Command, zooms. So does a pinch on a touchpad in Windows */
+#define LNV_ZOOM_PINCH        0x00004000u /* two fingers zoom and move, on the screen and on a touchpad */
+#define LNV_ZOOM_MIDDLE_DRAG  0x00008000u /* the middle button moves the content */
+#define LNV_ZOOM_SPACE_DRAG   0x00010000u /* so does the left one while Space is held */
+#define LNV_ZOOM_LEFT_DRAG    0x00020000u /* and the left one alone, where the class does not want the press: a map, a picture */
+
+typedef struct LnvZoomContent {
+    uint32_t size;
+    uint32_t flags;
+    LnvRect area;                       /* as in LnvScrollContent: local to the node. A ruler or a header is outside of it */
+    double x, y, width, height;         /* all of the content in its own units, which are DIP at zoom 1. It may begin below 0.
+                                         * With LNV_ZOOM_ENDS_NONE only lnv_scroll_area_zoom_to_show wants to know it */
+    LnvZoomEnds ends_x, ends_y;
+    double min_zoom, max_zoom;          /* > 0 */
+    double min_zoom_y, max_zoom_y;      /* if they are others for Y; 0: the same */
+    double fit_zoom;                    /* showing all of something does not make it larger than that */
+    float fit_room;                     /* and leaves so much around it, DIP */
+} LnvZoomContent;
+
+/* flags: X, Y, CTRL_WHEEL, PINCH, MIDDLE_DRAG, SPACE_DRAG; ends HARD; zoom 0.1 to 10; fit_zoom 1, fit_room 24. */
+LNV_INLINE LnvZoomContent lnv_zoom_content_default(void);
+
+typedef struct LnvZoomState {
+    uint32_t size;
+    bool moving;                        /* a zoom is under way: an animation, or two fingers */
+    bool panning;                       /* the user moves the content with a button; none of that comes to the class */
+    LnvRect view;                       /* LnvScrollState.view */
+    double x, y;                        /* what is at the top left corner of `view`, in the units of the content */
+    double zoom_x, zoom_y;              /* DIP for one unit */
+    /* For drawing: subtract the origin from everything, as doubles, and draw the rest as floats with `to_view`. That is exact however
+     * far away it is. The origin is near the view and stays the same for a while: what has been worked out with it is good until it
+     * is another one. */
+    double origin_x, origin_y;
+    LnvMat3 to_view;
+} LnvZoomState;
+
+LNV_INLINE LnvZoomState lnv_zoom_state_init(void);
+
+/* A point of the content, local to the node; and back, for the pointer. */
+LNV_INLINE LnvVec2 lnv_zoom_to_view(const LnvZoomState *state, double x, double y);
+LNV_INLINE void lnv_zoom_from_view(const LnvZoomState *state, LnvVec2 local, double *out_x, double *out_y);
+/* A part of the content, local to the node: for lnv_widget_arrange_child, for `bounds_dip`. */
+LNV_INLINE LnvRect lnv_zoom_rect(const LnvZoomState *state, double x, double y, double width, double height);
+LNV_INLINE bool lnv_zoom_in_view(const LnvZoomState *state, double x, double y, double width, double height);
+
+/* In place of lnv_scroll_area_set_content, in `arrange`, each time. */
+LNV_API LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoomContent *content, LnvRect *out_view);
+/* Everywhere, also in `draw`. */
+LNV_API LnvResult lnv_scroll_area_zoom_state(const LnvUi *ui, LnvNode node, LnvZoomState *io_state);
+
+/* Zoom around a point, local to the node, which stays where it is; NAN: the middle of the view. 1.2 is a step closer, 1.0 leaves that
+ * axis alone. While a zoom is under way it is about where that one goes. */
+LNV_API LnvResult lnv_scroll_area_zoom_by(LnvUi *ui, LnvNode node, LnvVec2 at, double factor_x, double factor_y, bool animate);
+/* Bring a point of the content to the middle of the view, with this zoom. NAN: x, y: what is there now; zoom: as it is. */
+LNV_API LnvResult lnv_scroll_area_zoom_to(LnvUi *ui, LnvNode node, double x, double y, double zoom_x, double zoom_y, bool animate);
+/* Show a part of the content, as large as there is room for; NAN: all of it. */
+LNV_API LnvResult lnv_scroll_area_zoom_to_show(LnvUi *ui, LnvNode node, double x, double y, double width, double height, bool animate);
+```
+
+一个节点图因此是这样，没有一行事件代码：
+
+```c
+static void graph_arrange(const LnvWidgetSelf *self, LnvRect box)
+{
+    const Graph *g = (const Graph *)self->state;
+    LnvZoomContent c = lnv_zoom_content_default();
+    c.flags |= LNV_ZOOM_WHEEL | LNV_ZOOM_STICK_FIT;
+    c.area = box;
+    c.x = g->all.x0;
+    c.y = g->all.y0;
+    c.width = g->all.x1 - g->all.x0;
+    c.height = g->all.y1 - g->all.y0;
+    c.ends_x = c.ends_y = LNV_ZOOM_ENDS_FREE;
+    (void)lnv_scroll_area_set_zoom_content(self->ui, self->node, &c, NULL);
+}
+
+static void graph_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const Graph *g = (const Graph *)self->state;
+    LnvZoomState z = lnv_zoom_state_init();
+    uint32_t i;
+    LNV_UNUSED(bounds);
+    if (lnv_scroll_area_zoom_state(self->ui, self->node, &z) != LNV_OK) return;
+    lnv_canvas_push_clip_rect(canvas, z.view);
+    lnv_canvas_push_transform(canvas, &z.to_view);
+    for (i = 0u; i < g->count; ++i) {
+        const GraphNode *n = &g->nodes[i];
+        if (lnv_zoom_in_view(&z, n->x, n->y, n->w, n->h)) draw_node(self, canvas, n, (float)(n->x - z.origin_x), (float)(n->y - z.origin_y));
+    }
+    lnv_canvas_pop(canvas);
+    lnv_canvas_pop(canvas);
+}
+```
+
+时间轴另写 `c.flags = LNV_ZOOM_X | LNV_ZOOM_CTRL_WHEEL | LNV_ZOOM_PINCH | LNV_ZOOM_MIDDLE_DRAG`，一个单位是一秒，`area` 让开左边的轨道名和上面的刻度尺；刻度的横坐标用 `lnv_zoom_to_view`，和内容对得上。
+
+规则：
+
+1. **指针下面的点不动**。滚轮、两指、`zoom_by` 都是。位置和倍数是 `double`，只在画的时候取整，所以来回缩放多少次也不会偏。画出来的位置停着时取到整像素（线和字清楚），差不超过半个像素；缩放正在进行时不取整，否则整个画面会一帧一帧地抖。
+2. **边缘**。`FREE` 和 `NONE`：缩放时完全不夹，内容可以因此整个到视野外面；之后往外不能再推，往回可以。`HARD` 和 `CENTER`：缩小到露出边时，边贴着视口，这时指针下面的点会动。图片和时间轴要的正是这样（0 秒之前没有东西），所以由控件选，不强求“从不夹住”。
+3. **滚动条**：长短只取决于内容、视口和倍数，不随平移变。`FREE` 时能去的范围是内容四周各加将近一屏，对同一个倍数是固定的；因为缩放出了这个范围的，滑块停在头上。`NONE` 没有滚动条，也不报滚动的百分比给读屏软件。
+4. **谁先拿到输入**。和滚动条上的按下一样，这几样 `ScrollArea` 先拿走，`event` 收不到：中键（写了 `MIDDLE_DRAG`）、按着空格时的左键（写了 `SPACE_DRAG`），以及它们之后的移动和松开。控件自己正捕获着指针时（拖节点拖到一半）不拿。其余先到 `event`，返回 `false` 才轮到 `ScrollArea`：滚轮、两指、空格键、`LEFT_DRAG` 的左键。滚轮写成缩放时，Shift+滚轮仍然横着滚。空格只在这个控件自己有焦点时算，在它里面的输入框里打空格不算。
+5. **拖着节点时滚轮照样缩放**，之后来 `SCROLL`，控件用 `lnv_zoom_from_view` 重新算指针下面是哪里。
+6. **光标**：按着空格、或能用左键拖的地方，是张开的手（`LNV_CURSOR_GRAB`）；正在移动时是抓住的手。`LEFT_DRAG` 的那种由控件的 `cursor` 属性决定平时的样子。
+7. **收得住**：松开、Esc、窗口失去焦点、控件被停用或销毁、指针被别人抢走，都结束移动，停在当时的位置。窗口失去焦点时空格算松开，因为松开的那一下收不到。
+8. **触摸屏**：一根手指仍然是滚动和滑行，但能缩放的内容可以斜着走。现在的 `ScrollArea` 一次只走一个方向（`ui_touch.c:575`），看文字那样是对的，看图不对。两根手指按中点移动，按间距缩放，两样同时。
+9. **动画**：滚轮一格和 `animate` 用滚动那条弹簧（0.18 秒），`smoothScroll` 是假、减少动画、触控板、两指时立即到。动画中再滚一格，从当时的样子接着走，绕当时的指针。缩放和位置沿同一条直线走，所以绕着一点缩放时那一点从头到尾不动，“看全部”也不会先飞出去再回来。
+10. **告诉控件**：位置或倍数变了就来 `LNV_UI_EVENT_SCROLL`，不管是谁改的。在 `arrange` 里变的（第一次布局、`STICK_FIT`、倍数超出新的范围）在下一帧来，所以控件在 `SCROLL` 里问一次倍数、发自己的 `onZoom` 就够，不用在 `arrange` 里想办法（§18.6）。`lnv_scroll_area_set_content` 不变，仍然不发。
+11. **别的函数照常**：`lnv_scroll_area_state`、`_scroll_to`、`_reveal`、`_follow_pointer` 仍以 DIP 为单位，内容里的一点在 `x * zoom_x`。`_reveal_row` 不适用。任何一个新的命令都结束正在进行的缩放。
+12. 第一次布局之前调 `zoom_to`、`zoom_to_show`，记着，布局好了再做，和 `_scroll_to` 一样；`zoom_by` 那时改的是开始时的倍数。没有人说过时倍数是 1，夹在范围里。
+13. **精度**：`x * zoom` 在 1e13 以内准到像素。(1e9, −2e9) 放大 64 倍是 1.3e11，还差两个数量级。
+14. 错误：不是以 `ScrollArea` 为基类、数不是有限的、`min_zoom` 不大于 0 或大于 `max_zoom`、`flags` 里有不认识的位，返回 `LNV_ERR_INVALID_ARGUMENT`，什么也不改。没有用 `set_zoom_content` 的节点问 `zoom_state`，倍数是 1、`x` 和 `y` 是滚动位置，也能画。能在哪里调用和 `_set_content`、`_state`、`_scroll_to` 一样（§3.3）。
+
+**只在用到时进程序**：和拖放一样（`ui->drag`），第一次 `set_zoom_content` 时建一个带函数表的对象挂在 `LnvUi` 上，核心里只留几处“有没有”的判断。
+
+**和任务书不同的一处**：任务书要“一个函数处理所有手势”，由控件在 `event` 里调。这里改成写在 `flags` 里。理由：按着空格的左键必须在控件之前拿走，否则每个控件都要记得先问“现在是不是在平移”，漏了就会一边平移一边框选；中键拖动时的捕获、Esc、失去焦点也都不用控件配合。
+
+### 18.2 光标马上换（`KI-2203`）
+
+不加函数。现在光标在控件收到 `POINTER_MOVE` **之前**定（`ui_events.c:906`、`:941`），所以晚一次移动；按着键时那一段代码不走，所以完全不变。改成：
+
+- **什么时候定**：每个指针事件派发完；每次 `lnv_ui_update` 的最后。于是鼠标不动时改 `cursor` 也生效，内容在鼠标下面滚过去也对。
+- **按谁的**：有节点捕获着指针（按着键）时，从那个节点开始往上找；否则从指针下面的节点。拖放进行中仍归拖放（`ui_drag.c:625`）。
+- 每次都比较，没有变就不调用 `set_cursor`，和现在一样。
+- 现有的程序会看到：按着键拖动时，光标停在被拖的那个控件的样子上，不会随着经过别的控件变。内置的分隔条、表头、文字框要逐个检查。
+
+加两个形状，`.lnvl` 里写 `grab`、`grabbing`：
+
+```c
+#define LNV_CURSOR_GRAB 13u      /* an open hand: this can be moved around */
+#define LNV_CURSOR_GRABBING 14u  /* a closed one: it is being moved */
+#define LNV_CURSOR_COUNT 15u
+```
+
+| 平台 | `GRAB` | `GRABBING` |
+|---|---|---|
+| macOS | 系统的 `openHandCursor` | 系统的 `closedHandCursor` |
+| Windows、Linux | 指着的手（和 `POINTER` 一样） | 四个方向的箭头（和 `MOVE` 一样） |
+| Android、iOS | 现在什么光标都不能设，不变 | 同左 |
+| 应用自己的窗口（`LnvPlatformHostServices`） | 原样给它 13 | 14 |
+
+Windows 没有这两个系统光标；Linux 的主题里有，但 SDL 没有给出取它们的办法。要一样就得自己带两张图，这次不做。
+
+### 18.3 用代码选中 `TextField` 的文字
+
+照 `lnv_text_area_*` 的样子，放在 `ui_pro.h` 里它们旁边。位置是 `text` 属性里的字节，也对着密码框：
+
+```c
+LNV_API LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
+/* start_byte is where the selection begins, end_byte the caret; UINT32_MAX: the end of the text, so {0, UINT32_MAX} is all of it. */
+LNV_API LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
+```
+
+`UINT32_MAX` 对 `lnv_text_area_set_selection` 也开始有效（以前返回 `LNV_ERR_INVALID_ARGUMENT`）。先选后给焦点、先给焦点后选都行，结果一样。返回值照 `TextArea`：不在字符边界上、超出文字、不是 `TextField`，是 `LNV_ERR_INVALID_ARGUMENT`。
+
+### 18.4 启用以后马上能得到焦点
+
+现在 `lnv_node_focus` 看的是上一次 `lnv_ui_update` 算好的样子，所以刚把 `enabled` 设回真、`visibility` 设回可见，要等一帧。改成看属性**现在**的值，从这个节点一直看到窗口的根。反过来也一样：刚停用的，马上给焦点会失败。头文件写明什么情况返回 `LNV_ERR_PRECONDITION`。命令不可用、样式规则改了 `enabled` 引起的停用，仍以上一帧为准。
+
+### 18.5 事件的路由写在旁边
+
+`ui.h` 里每个 `LNV_UI_EVENT_*` 后面写上它怎么走，例如：
+
+```c
+#define LNV_UI_EVENT_KEY_DOWN 8u    /* preview, bubbles */
+#define LNV_UI_EVENT_FOCUS_LOST 13u /* only the node itself */
+#define LNV_UI_EVENT_CLICK 14u      /* bubbles; args: const LnvClickEventArgs * */
+```
+
+对得上靠两道检查：`check_repo.py` 拿注释和登记表（`ui_registry.c`、`metadata/widgets/*.json`）逐个比，缺一个、错一个都失败；调试构建里派发时断言用的路由和登记的一致。这样注释、登记、实际三样是一回事。
+
+### 18.6 在 `arrange` 里想告诉应用一件事
+
+现有的定时器就能用，不加函数：`lnv_widget_set_timer(self, 自己的编号, lnv_ui_time_ns(self->ui))` 在 `arrange` 里能调，下一帧一开始就来 `LNV_UI_EVENT_TIMER`，在那里发事件；节点没有了它也跟着没有。`lnv_ui_post` 不合适：它只带一个指针，控件可能在那之前被销毁，状态也会挪动。写进指南。缩放这件最常见的事，§18.1 第 10 条已经不需要它。
+
+### 18.7 现在是不是高对比度
+
+现在问不到。加一个主题令牌 `theme.highContrast`（`Bool`），三套内置主题都有，应用自己的高对比度主题也能写：
+
+```c
+LnvValue v;
+const bool loud = lnv_node_theme_token(self->ui, self->node, "theme.highContrast", &v) == LNV_OK && v.type == LNV_VALUE_BOOL && v.u.b;
+```
+
+用令牌而不用函数：不加接口，子树用别的主题时也对，主题换了控件本来就会重画。
+
+### 18.8 测试宿主
+
+```c
+Host *host_open_gpu(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme); /* the graphics card, for measuring time */
+void host_button(Host *h, LnvPointerButton button, bool down, float x, float y, uint32_t clicks, LnvKeyMods mods); /* any button */
+void host_mouse_move_with(Host *h, float x, float y, LnvKeyMods mods); /* host_mouse_move while Shift or something else is held */
+void host_key_down(Host *h, LnvKey key, LnvKeyMods mods);         /* again while it is held: the keyboard repeats it */
+void host_key_up(Host *h, LnvKey key, LnvKeyMods mods);
+void host_pinch(Host *h, LnvGesturePhase phase, float x, float y, float scale); /* on a touchpad; `scale` since the last one */
+```
+
+触控板两指平移已经有了（`host_touchpad`）。原来的函数不变。
+
+### 18.9 指南
+
+(c) 表里的每一条；7.9 的缩放例子换成 §18.1；7.15 的节点图补上画连线、拉线、框选、拖节点的骨架；加一个时间轴的骨架：刻度间隔随倍数选、左边和上面固定的部分、播放头。加一张代价表：圆角矩形、线、曲线、一行字、新字形、渐变、半透明的层，各要多少毫秒、多少内存、上限是多少，真显卡和软件设备各量一遍，写明机器和日期。
+
+### 18.10 第 17 节留下的三条
+
+- 例子 `LogView` 的 `read_line` 漏了 U+001C～U+001E。
+- `lnv_scroll_area_reveal_row` 的头文件说“whatever `at_*` say”，补上：只在等着的行露出来的那一次。
+- 行数接近 2^53 时，看得见的行偶尔多报一行：用大数减大数算的，改成只用离第一行的距离算。
+
+### 18.11 这次不做
+
+- **控件的画面缓存**（没有变的控件不重画）：另外设计。它和裁剪、半透明、像素比、显存上限都有关系，不是加一个标志能说清的。
+- 读屏的“连线”角色。
+- Windows 和 Linux 上真正的抓手图案（§18.2）。
+- 旋转内容。两指转动的事件（`LNV_UI_EVENT_ROTATE`）照旧送给控件。
+
+### 18.12 体积和测试
+
+| 部分 | 谁会带上 | 预算 |
+|---|---|---|
+| 核心里的判断、光标、焦点、令牌 | 每个有界面的程序 | 0.5 KB |
+| §18.1 | 调用了 `lnv_scroll_area_set_zoom_content` 的程序 | 6 KB |
+| §18.3 | 只在被调用时 | — |
+
+- 平移缩放：和一个照定义写的模型（一个点、一个倍数，不看实现）用随机操作对照：滚轮、两指、各种拖动、三个命令、动画途中打断、换大小、换像素比、换内容；每一步比指针下面的点，差不超过半个像素，(1e9, −2e9) 附近也一样；滑块的长短在只平移时不变。
+- 收不住的每一种（规则 7）各一条；控件在 `SCROLL` 里销毁自己；内存不够。
+- 光标：三种情形（移动中、按着、静止）先写会失败的；全部内置控件拖动时的样子。
+- 验收：盲测的 `node_graph.c` 改用这些接口，它自己的 115 项仍然全过；去掉绕光标、绕全选的办法；记下少了多少行，改了哪几项比较。
+
+### 18.13 要架构师定的
+
+1. **手势写在 `flags` 里**，不用在 `event` 里调函数（§18.1 末尾）。建议这样。
+2. **`HARD`、`CENTER` 的边缘仍然夹住**，`FREE`、`NONE` 不夹（规则 2）。建议这样；任务书说的是“边缘也不夹住”。
+3. **`LNV_CURSOR_COUNT` 从 13 变 15**。它在 ABI 基线里标着 `stable`，检查会报错。建议改基线：还没有发布过 1.0；留着 13 的话，拿它当数组大小的宿主遇到 13、14 会越界，更糟。
+4. **`theme.highContrast` 做成令牌**（§18.7）。建议这样。
+5. **Windows、Linux 上抓手用最接近的**（§18.2），不带自己的图。建议这样。
