@@ -368,8 +368,8 @@ static bool lnv_wmb_edit_(LnvUi *ui, LnvNode node, uint32_t role)
 
 /* ==== Dropdown =============================================================================== */
 
-/* Sets what the item shows from its command. `gone` is a command that is being destroyed but can still be found. */
-static LnvResult lnv_wmb_sync_item_(LnvUi *ui, const LnvUiMenuBarState_ *st, LnvWmbDropItem_ *it, LnvCommand gone)
+/* Sets what the item shows from its command. */
+static LnvResult lnv_wmb_sync_item_(LnvUi *ui, const LnvUiMenuBarState_ *st, LnvWmbDropItem_ *it)
 {
     LnvCommandInfo info = lnv_command_info_default();
     LnvCommand cmd = {0u};
@@ -380,7 +380,7 @@ static LnvResult lnv_wmb_sync_item_(LnvUi *ui, const LnvUiMenuBarState_ *st, Lnv
 
     if (lnv_ui_get_node_(ui, st->scope) != NULL) scope = st->scope;
     if (it->command_name_len > 0u) {
-        in_scope = lnv_ui_find_command(ui, it->command_name, scope, &cmd) == LNV_OK && cmd.id != 0u && cmd.id != gone.id;
+        in_scope = lnv_ui_find_command(ui, it->command_name, scope, &cmd) == LNV_OK && cmd.id != 0u;
         /* One bound elsewhere still tells the name and the icon, as in the ToolBar. */
         known = in_scope || (lnv_uiev_find_any_command_(ui, it->command_name, &cmd) && cmd.id != 0u);
         if (known && lnv_ui_command_get_info(ui, cmd, &info) != LNV_OK) known = in_scope = false;
@@ -437,16 +437,15 @@ static void lnv_wmb_command_changed_(LnvUi *ui, LnvCommand cmd, uint32_t changed
     LnvUiMenuBarState_ *st = (LnvUiMenuBarState_ *)user;
     LnvNode bar = st->self_handle;
     LnvCommandInfo info = lnv_command_info_default();
-    LnvCommand gone = {0u};
     const char *name = NULL;
     uint32_t i;
+    LNV_UNUSED(changed);
     if (cmd.id == 0u || lnv_wmb_state_(ui, bar) == NULL || st->model_pending || st->open_menu.id == 0u) return;
     if (lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK) name = info.name;
-    if (changed == LNV_COMMAND_CHANGE_DESTROYED) gone = cmd;
     for (i = 0u; i < st->drop_item_count; ++i) {
         LnvWmbDropItem_ *it = &st->drop_items[i];
         if (it->cmd.id == cmd.id || (name != NULL && strcmp(name, it->command_name) == 0)) {
-            (void)lnv_wmb_sync_item_(ui, st, it, gone);
+            (void)lnv_wmb_sync_item_(ui, st, it);
         }
     }
 }
@@ -536,7 +535,6 @@ static LnvResult lnv_wmb_add_command_(LnvUi *ui, LnvUiMenuBarState_ *st, LnvNode
 {
     LnvWmbDropItem_ *it;
     LnvNode item = {0u};
-    LnvCommand none = {0u};
     LnvResult r = lnv_wmb_new_item_(ui, menu, LNV_WIDGET_MENU_ITEM, &item);
     if (r != LNV_OK) return r;
     LNV_ASSERT(st->drop_item_count < st->drop_item_cap);
@@ -554,7 +552,7 @@ static LnvResult lnv_wmb_add_command_(LnvUi *ui, LnvUiMenuBarState_ *st, LnvNode
         it->fixed_label = true;
         r = lnv_node_set_string(ui, item, LNV_PROP_TEXT, label);
     }
-    if (r == LNV_OK) r = lnv_wmb_sync_item_(ui, st, it, none);
+    if (r == LNV_OK) r = lnv_wmb_sync_item_(ui, st, it);
     if (r == LNV_OK) r = lnv_node_on(ui, item, LNV_UI_EVENT_CLICK, 0u, lnv_wmb_item_click_cb_, st, &it->click_sub);
     return r;
 }

@@ -2156,6 +2156,49 @@ static void test_mb_alt_state_blur_and_chord(void)
     }
 }
 
+/* Destroying an inner scoped command while a dropdown is open must fall back to the outer/global command (KI-1292). */
+static void test_mb_destroy_scoped_command_falls_back(void)
+{
+    MbEnv_ e;
+    LnvCommandDesc cd = lnv_command_desc_default();
+    LnvCommand gcmd = {0u}, lcmd = {0u};
+    MbCount_ ghit, lhit;
+    LnvMenuModelItem mi, top;
+    LnvNode item = {0u};
+    memset(&ghit, 0, sizeof(ghit));
+    memset(&lhit, 0, sizeof(lhit));
+    mb_init_(&e, 0.0f);
+    cd.name = "doc.save";
+    cd.label = "Global Save";
+    cd.execute = mb_run_;
+    cd.user = &ghit;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &gcmd));
+    cd.label = "Local Save";
+    cd.scope = e.scope;
+    cd.user = &lhit;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &lcmd));
+    mi = mb_cmd_("doc.save");
+    top = mb_sub_("&File", &mi, 1u);
+    LNV_CHECK_OK(lnv_menu_model_create(e.ctx, &top, 1u, &e.m));
+    LNV_CHECK_OK(lnv_menu_bar_set_model(e.ui, e.bar, e.m));
+    mb_pump_(&e);
+
+    mb_set_focus_(&e, e.stf);
+    mb_alt_letter_(&e, 'f');
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    item = mb_item_(&e, 0u);
+    LNV_CHECK(lnv_node_get_bool(e.ui, item, LNV_PROP_ENABLED));
+    LNV_CHECK(strcmp(lnv_node_get_string(e.ui, item, LNV_PROP_TEXT, NULL), "Local Save") == 0);
+
+    lnv_ui_command_destroy(e.ui, lcmd);
+    LNV_CHECK(lnv_node_get_bool(e.ui, item, LNV_PROP_ENABLED));
+    LNV_CHECK(strcmp(lnv_node_get_string(e.ui, item, LNV_PROP_TEXT, NULL), "Global Save") == 0);
+    mb_key_(&e, LNV_KEY_RETURN, 0u);
+    LNV_CHECK_EQ_U64(ghit.n, 1u);
+    LNV_CHECK_EQ_U64(lhit.n, 0u);
+    mb_fini_(&e);
+}
+
 LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.mouse", test_mb_mouse},
     {"ui.workbench.menubar.offset", test_mb_offset},
@@ -2188,5 +2231,6 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.read_only_model_change", test_mb_read_only_model_change},
     {"ui.workbench.menubar.alt_shift_not_mnemonic", test_mb_alt_shift_not_mnemonic},
     {"ui.workbench.menubar.alt_state_blur_and_chord", test_mb_alt_state_blur_and_chord},
+    {"ui.workbench.menubar.destroy_scoped_command_falls_back", test_mb_destroy_scoped_command_falls_back},
 };
 LNV_TEST_SUITE_COUNT(ui_menu_bar);
