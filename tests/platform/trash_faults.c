@@ -254,6 +254,13 @@ static LSTATUS faulty_setting_(HKEY root, const wchar_t *key, const wchar_t *nam
     return RegGetValueW(root, key, name, flags, type, data, size);
 }
 
+static UINT faulty_drive_type_(const wchar_t *root)
+{
+    if (root != NULL) (void)wcsncpy_s(trash_faults.drive_root, LNV_ARRAY_COUNT(trash_faults.drive_root), root, _TRUNCATE);
+    if (trash_faults.removable) return DRIVE_REMOVABLE;
+    return GetDriveTypeW(root);
+}
+
 static LnvResult faulty_stat_(const char *path, LnvFsFlags flags, LnvFileInfo *info)
 {
     return faulty_now_("lnv_fs_stat") ? LNV_ERR_IO : lnv_fs_stat(path, flags, info);
@@ -270,6 +277,7 @@ static LnvResult faulty_thread_(const LnvAllocator *allocator, LnvThreadFn fn, v
 #define CoInitializeEx(reserved, flags) faulty_init_(reserved, flags)
 #define CreateFileW(path, access, share, security, how, flags, like) faulty_open_folder_(path, access, share, security, how, flags, like)
 #define GetFinalPathNameByHandleW(file, path, cap, flags) faulty_final_(file, path, cap, flags)
+#define GetDriveTypeW(root) faulty_drive_type_(root)
 #define RegGetValueW(root, key, name, flags, type, data, size) faulty_setting_(root, key, name, flags, type, data, size)
 #define lnv_fs_stat(path, flags, info) faulty_stat_(path, flags, info)
 #define lnv_thread_create(allocator, fn, user, name, out) faulty_thread_(allocator, fn, user, name, out)

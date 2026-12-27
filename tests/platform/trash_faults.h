@@ -29,6 +29,8 @@ typedef struct TrashFaults {
     bool in_jail;           /* the root is the folder of the test */
     /* Windows */
     int off;                /* 1: the user has turned the recycle bin off, 2: a policy for the user, 3: for the computer; -1: whatever is set, it is not looked at */
+    bool removable;         /* GetDriveTypeW reports DRIVE_REMOVABLE */
+    wchar_t drive_root[64]; /* last root path passed to GetDriveTypeW */
 } TrashFaults;
 extern TrashFaults trash_faults;
 

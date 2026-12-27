@@ -1027,10 +1027,11 @@ static void test_too_large(void)
     tw_leave();
 }
 
-/* The user wants no recycle bin: Explorer would delete for good. */
+/* The user wants no recycle bin, or the volume is removable: Explorer would delete for good. */
 static void test_off(void)
 {
     int off;
+    LnvResult r;
     LNV_REQUIRE(tw_enter("off"));
     LNV_CHECK(files_put(tw_in("a"), "doc"));
     for (off = 1; off <= 3; ++off) {
@@ -1039,6 +1040,24 @@ static void test_off(void)
         LNV_CHECK_EQ_INT(faulty_trash(tw_in("a")), LNV_ERR_UNSUPPORTED);
         LNV_CHECK(files_has(tw_in("a"), "doc") && tw_find(NULL, NULL) == 0);
     }
+    trash_faults_reset(0, 0u);
+    trash_faults.removable = true;
+    r = faulty_trash(tw_in("a"));
+    LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+    if (r == LNV_OK) LNV_CHECK(tw_take(L"a") && files_put(tw_in("a"), "doc"));
+    LNV_CHECK(files_has(tw_in("a"), "doc") && tw_find(NULL, NULL) == 0);
+    LNV_CHECK(wcsncmp(trash_faults.drive_root, L"\\\\?\\Volume{", 11u) == 0 && wcslen(trash_faults.drive_root) == 49u &&
+              trash_faults.drive_root[47] == L'}' && trash_faults.drive_root[48] == L'\\');
+    /* Through a junction/mount point: the check still inspects the target volume GUID, not the path's drive letter. */
+    LNV_CHECK(files_make_dir(tw_in("target")) && files_put(tw_in("target/b"), "doc") && files_junction(tw_in("target"), tw_in("mnt")));
+    trash_faults_reset(0, 0u);
+    trash_faults.removable = true;
+    r = faulty_trash(tw_in("mnt/b"));
+    LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+    if (r == LNV_OK) LNV_CHECK(tw_take(L"mnt\\b") && files_put(tw_in("target/b"), "doc"));
+    LNV_CHECK(files_has(tw_in("target/b"), "doc") && tw_find(NULL, NULL) == 0);
+    LNV_CHECK(wcsncmp(trash_faults.drive_root, L"\\\\?\\Volume{", 11u) == 0 && wcslen(trash_faults.drive_root) == 49u &&
+              trash_faults.drive_root[47] == L'}' && trash_faults.drive_root[48] == L'\\');
     tw_leave();
 }
 
