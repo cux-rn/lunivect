@@ -795,7 +795,18 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         if (!skip_eq && existed && slot->source == (uint8_t)layer) {
             LnvValue cur_pub;
             lnv_uival_materialize_(ui, &slot->value, &cur_pub);
-            if (lnv_uival_pub_equals_(&cur_pub, val)) return LNV_OK;
+            if (lnv_uival_pub_equals_(&cur_pub, val)) {
+                /* A read-only ComboBox tracks whether text was explicitly written in this update even if equal to stale text (KI-2003). */
+                if (notify_widget && n->widget_id == LNV_WIDGET_COMBO_BOX && prop_id == LNV_PROP_TEXT) {
+                    const LnvUiPropEntry_ *ep = lnv_uireg_prop_by_id_(ui, LNV_PROP_EDITABLE);
+                    LnvValue ev;
+                    memset(&ev, 0, sizeof(ev));
+                    if (ep == NULL || lnv_uiprop_eval_(ui, n, ep, &ev) != LNV_OK || ev.type != LNV_VALUE_BOOL || !ev.u.b) {
+                        (void)lnv_uiprop_notify_widget_(ui, n, prop_id, &r);
+                    }
+                }
+                return LNV_OK;
+            }
         }
     }
 

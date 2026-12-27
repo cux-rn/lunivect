@@ -868,6 +868,7 @@ struct LnvUi {
     uint32_t registry_version;   /* bumped on widget/property registration; invalidates compiled themes */
     uint32_t default_rules;      /* of all classes together (LnvUiClassEntry_.default_rules) */
     uint32_t write_seq;          /* monotonic sequence for local vs binding precedence */
+    uint64_t update_seq;         /* starts at 1; bumped at the end of each lnv_ui_update */
 
     /* Pointer-stable compiled themes, resolved style-set cache & reusable scratch */
     LnvVec compiled_themes;      /* LnvUiCompiledTheme_ * (pointer-stable) */
@@ -1773,6 +1774,7 @@ LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
 /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next. The caller sets `bind_flushing` meanwhile. */
 LnvResult lnv_uibind_flush_(LnvUi *ui);
+bool lnv_uibind_is_dirty_(const LnvUi *ui, LnvNode node, LnvPropId prop_id);
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);

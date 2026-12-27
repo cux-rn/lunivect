@@ -94,6 +94,7 @@ struct LnvUiComboBoxState_ {
     char *editable_text;
     size_t editable_text_len;
     size_t editable_text_cap;
+    uint64_t readonly_text_update; /* ui->update_seq when LNV_PROP_TEXT was set while !editable (KI-2003) */
 
     /* Read-only KEY_DOWN prefix-jump buffer (never requests system text input). */
     char ro_prefix[64];
@@ -1288,24 +1289,50 @@ static LnvResult lnv_wcb_fill_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *
 {
     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
     const bool editable = lnv_wcb_is_editable_(ui, cn);
+    const bool app_set_text_now = editable && st->readonly_text_update == ui->update_seq;
+    const bool text_bind_pending = editable && lnv_uibind_is_dirty_(ui, node, LNV_PROP_TEXT);
     size_t len = 0u;
     const char *txt = "";
     LnvResult r = LNV_OK;
     if (typing && (!editable || st->editable_text_len > 0u)) return LNV_OK;
+    if (editable && app_set_text_now) {
+        /* Application set text in the same update as editable=true: honour it over the read-only selection (KI-2003). */
+        txt = lnv_wcb_str_(ui, cn, LNV_PROP_TEXT, &len);
+        if (!typing) r = lnv_wcb_sync_tf_text_(ui, node, st, txt, len);
+        if (r != LNV_OK) return r;
+        r = lnv_wcb_take_text_(ui, node, &st);
+        if (r == LNV_ERR_STALE_HANDLE) return r;
+        if (r == LNV_OK) {
+            st->readonly_text_update = 0u;
+            if (typing) st->user_edited_text = true;
+        } else if (!typing) {
+            lnv_wcb_sync_tf_current_(ui, node, st);
+        }
+        return r;
+    }
     if ((!editable || st->editable_text_len == 0u) && st->selected_index >= 0 &&
         (uint32_t)st->selected_index < lnv_wcb_total_count_(st)) {
         LnvStrBuf sb;
         lnv_strbuf_init(&sb, ui->alloc);
         txt = lnv_wcb_item_text_or_(st, (uint32_t)st->selected_index, &sb, &len, &r);
         if (r != LNV_ERR_OUT_OF_MEMORY) r = LNV_OK; /* another error of the formatter: an item without a text */
+        if (r == LNV_OK && editable && st->model == NULL && len > 0u) {
+            r = lnv_strbuf_append(&sb, lnv_str_make(txt, len)); /* keep a copy across property/model callbacks */
+            txt = lnv_strbuf_cstr(&sb);
+        }
         if (r == LNV_OK && editable) {
-            if (lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len, &st->editable_text_cap, txt, len)) {
-                txt = st->editable_text;
-            } else if (len <= LNV_WCB_MAX_ITEM_BYTES) {
+            if (!lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len, &st->editable_text_cap, txt, len) &&
+                len <= LNV_WCB_MAX_ITEM_BYTES) {
                 r = LNV_ERR_OUT_OF_MEMORY;
             }
         }
         if (r == LNV_OK && !typing) r = lnv_wcb_sync_tf_text_(ui, node, st, txt, len);
+        if (r == LNV_OK && editable && !text_bind_pending) {
+            /* Mirror the selected item's text into LNV_PROP_TEXT and any two-way binding (KI-2003). */
+            r = lnv_wcb_own_set_string_(ui, node, st, LNV_PROP_TEXT, len > 0u ? txt : "");
+            if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) r = LNV_ERR_STALE_HANDLE;
+            else if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) r = LNV_OK;
+        }
         if (r == LNV_OK && !editable && st->model != NULL) { /* it can have changed when there was no memory for it */
             const char *old = st->sem_value_buf != NULL ? st->sem_value_buf : "";
             if (!lnv_wcb_str_eq_(old, strlen(old), txt, len)) {
@@ -1383,7 +1410,10 @@ static LnvResult lnv_wcb_sync_mode_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
         if (!had) (void)lnv_wcb_drop_input_(ui, node, st);
         return r;
     }
-    if (!lnv_wcb_is_editable_(ui, cn)) lnv_wcb_forget_text_(st); /* it would be an old one the next time */
+    if (!lnv_wcb_is_editable_(ui, cn)) {
+        lnv_wcb_forget_text_(st); /* it would be an old one the next time */
+        st->readonly_text_update = 0u;
+    }
     return LNV_OK;
 }
 
@@ -2599,6 +2629,8 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 lnv_wcb_sync_tf_current_(self->ui, self->node, st);
             }
             lnv_wcb_value_set_(self->ui, self->node);
+        } else {
+            st->readonly_text_update = self->ui->update_seq;
         }
     } else if (prop == LNV_PROP_SELECTED_INDEX) {
         const uint32_t total = lnv_wcb_total_count_(st);

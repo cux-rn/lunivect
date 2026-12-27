@@ -19839,6 +19839,106 @@ static void test_pro_combo_box_selected_index_cb_mutates(void)
     }
 }
 
+static void test_pro_combo_box_readonly_to_editable_text(void)
+{
+    static const char *const k_items[] = {"red", "green", "blue"};
+    static CbBound_ b;
+    int mode, order;
+
+    /* 1. Main rule: read-only (or filterable) with an item selected, then editable=true in a later update
+     *    writes that item's text to LNV_PROP_TEXT and back to a two-way model. */
+    for (mode = 0; mode < 3; ++mode) {
+        LNV_REQUIRE(cb_bound_open_(&b, 1, "old"));
+        LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+        if (mode == 1) LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+        if (mode == 2) {
+            /* Previously editable with "old", then switched to read-only and item 1 selected. */
+            LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+            cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
+            cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+            cb_bound_step_(&b);
+            LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, false));
+            cb_bound_set_(&b, "i", 1, NULL);
+            cb_bound_step_(&b);
+        } else {
+            cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
+            cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+            cb_bound_step_(&b);
+        }
+        LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+        cb_bound_step_(&b);
+        CB_IS("green", 1, 1, "green");
+        LNV_CHECK(strcmp(lnv_node_get_string(b.f.ui, b.cb, LNV_PROP_TEXT, NULL), "green") == 0);
+        cb_bound_close_(&b);
+    }
+
+    /* 2. Exception (direct API): application sets another text in the same update as editable=true. */
+    {
+        static const struct {
+            const char *txt;
+            int32_t want_idx;
+        } k_cases[] = {
+            {"custom", -1},
+            {"old", -1},   /* same string as stale prior LNV_PROP_TEXT, explicitly rewritten this update */
+            {"blue", 2},   /* matches an item */
+            {"", -1},      /* explicitly cleared to empty */
+        };
+        size_t ci;
+        for (ci = 0u; ci < sizeof(k_cases) / sizeof(k_cases[0]); ++ci) {
+            LNV_REQUIRE(cb_bound_open_(&b, 1, "old"));
+            LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+            cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
+            cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+            cb_bound_step_(&b);
+            LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, k_cases[ci].txt));
+            LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
+            cb_bound_step_(&b);
+            CB_IS(k_cases[ci].txt, k_cases[ci].want_idx, k_cases[ci].want_idx, k_cases[ci].txt);
+            cb_bound_close_(&b);
+        }
+    }
+
+    /* 3. Exception (bindings): same update changes both editable and text via model in either binding order,
+     *    versus changing only editable (text model unchanged -> item text written back). */
+    for (order = 0; order < 2; ++order) {
+        int with_new_text;
+        for (with_new_text = 0; with_new_text < 2; ++with_new_text) {
+            LnvValue bv;
+            LNV_REQUIRE(cb_bound_open_(&b, 1, "old"));
+            LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
+            memset(&bv, 0, sizeof(bv));
+            bv.type = LNV_VALUE_BOOL;
+            bv.u.b = false;
+            LNV_CHECK_OK(lnv_store_set(b.store, "e", &bv));
+            if (order == 0) {
+                cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
+                cb_bound_bind_(&b, LNV_PROP_EDITABLE, "e");
+            } else {
+                cb_bound_bind_(&b, LNV_PROP_EDITABLE, "e");
+                cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
+            }
+            cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
+            cb_bound_step_(&b);
+
+            bv.u.b = true;
+            if (order == 0) {
+                if (with_new_text) cb_bound_set_(&b, "t", 0, "custom");
+                LNV_CHECK_OK(lnv_store_set(b.store, "e", &bv));
+            } else {
+                LNV_CHECK_OK(lnv_store_set(b.store, "e", &bv));
+                if (with_new_text) cb_bound_set_(&b, "t", 0, "custom");
+            }
+            cb_bound_step_(&b);
+            if (with_new_text) {
+                CB_IS("custom", -1, -1, "custom");
+            } else {
+                CB_IS("green", 1, 1, "green");
+            }
+            cb_bound_close_(&b);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -20002,5 +20102,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_tab_index", test_pro_combo_box_tab_index},
     {"ui.pro.combo_box_popup_width_follows", test_pro_combo_box_popup_width_follows},
     {"ui.pro.combo_box_selected_index_cb_mutates", test_pro_combo_box_selected_index_cb_mutates},
+    {"ui.pro.combo_box_readonly_to_editable_text", test_pro_combo_box_readonly_to_editable_text},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
