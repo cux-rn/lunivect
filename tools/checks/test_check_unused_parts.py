@@ -71,6 +71,7 @@ GNU_USED = GNU_UNUSED + """\
 APPLE_UNUSED = """\
 # Symbols:
 0x100003F20\t0x00000008\t[  2] _lnv_version
+0x100007A10\t0x00000035\t[  2] literal string: %s: too long for lnv_json_parse and lnv_fs_copy_file\n
 
 # Dead Stripped Symbols:
 <<dead>>\t0x000005D0\t[  3] _lnv_json_parse
