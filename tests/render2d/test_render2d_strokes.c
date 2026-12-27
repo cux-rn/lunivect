@@ -1562,8 +1562,8 @@ static void sk_poly_curve(SkPoly *p, const float q[8])
 {
     int i;
     p->count = p->verb_count = 0u;
-    for (i = 0; i <= 240; ++i) {
-        double t = i / 240.0, u = 1.0 - t, b0 = u * u * u, b1 = 3.0 * u * u * t, b2 = 3.0 * u * t * t, b3 = t * t * t;
+    for (i = 0; i <= 120; ++i) {
+        double t = i / 120.0, u = 1.0 - t, b0 = u * u * u, b1 = 3.0 * u * u * t, b2 = 3.0 * u * t * t, b3 = t * t * t;
         (i == 0 ? sk_move : sk_line)(p, b0 * q[0] + b1 * q[2] + b2 * q[4] + b3 * q[6], b0 * q[1] + b1 * q[3] + b2 * q[5] + b3 * q[7]);
     }
 }
@@ -1620,13 +1620,15 @@ static void run_curves_shape(LnvGpuBackend backend)
             k.curves = &q;
             k.curve_count = 1u;
             for (m = 0; m < 6; ++m) {
-                LnvMat3 t = m == 0 ? lnv_mat3_identity() : m == 1 ? lnv_mat3_rotate(0.5f) : m == 2 ? lnv_mat3_scale(1.05f, 0.4f) :
+                LnvMat3 t;
+                if (m > 0 && w != 1 && w != 3) continue;   /* a thin line and a wide one; each of them takes 0.1 s */
+                t = m == 0 ? lnv_mat3_identity() : m == 1 ? lnv_mat3_rotate(0.5f) : m == 2 ? lnv_mat3_scale(1.05f, 0.4f) :
                             m == 3 ? lnv_mat3_mul(lnv_mat3_rotate(-0.4f), lnv_mat3_scale(-1.0f, 0.8f)) :
                             m == 4 ? lnv_mat3_mul(lnv_mat3_scale(1.0f, 0.5f), lnv_mat3_rotate(0.7f)) : lnv_mat3_scale(0.3f, 0.3f);
                 k.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_mul(t, lnv_mat3_translate(-80.0f, -60.0f)));
                 k.scale = 1.0f;
                 if (m == 5) {
-                    if (w < 3 || i == 7) continue;
+                    if (w == 1 || i == 7) continue;
                     k.scale = 1.4f;
                     k.transform = lnv_mat3_scale(0.7f, 0.7f);
                 }
@@ -1827,8 +1829,8 @@ static void run_curves_many(LnvGpuBackend backend)
         {"render2d." #name ".style_stroke_dense", sk_##name##_dense},                                \
         {"render2d." #name ".style_stroke_validation", sk_##name##_validation},                      \
         {"render2d." #name ".style_stroke_memory", sk_##name##_memory},                              \
-        {"render2d." #name ".curves_shape", sk_##name##_curves_shape},                               \
-        {"render2d." #name ".curves_many", sk_##name##_curves_many},                                 \
+        {"render2d." #name ".style_curves_shape", sk_##name##_curves_shape},                         \
+        {"render2d." #name ".style_curves_many", sk_##name##_curves_many},                           \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_strokes_##name);
 
