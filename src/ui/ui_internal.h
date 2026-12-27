@@ -45,6 +45,7 @@
 #define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
 #define LNV_UI_NODE_FLAG_PART 0x2000u         /* of the widget that is its parent, and no content of it: lnv_widget_append_internal */
 #define LNV_UI_NODE_FLAG_NO_TAB 0x4000u       /* Tab does not stop on this node; unlike FRAME, a screen reader still sees it */
+#define LNV_UI_NODE_FLAG_SEM_DESTROYED 0x8000u /* NODE_DESTROYED already emitted before subtree unlink/teardown */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
