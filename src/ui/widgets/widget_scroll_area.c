@@ -121,7 +121,7 @@ static void lnv_uiarea_rows_(const LnvUiAreaState_ *st, LnvScrollState *io_state
     io_state->row_height = st->row;
     io_state->row_count = st->rows;
     io_state->first_row = first < (double)last ? (uint64_t)first : last; /* (double)last can be 2^64 */
-    io_state->first_row_y = io_state->view.y + (float)(below / scale);
+    io_state->first_row_y = (float)((double)io_state->view.y + below / scale);
     if (!(high > 0.0) || !(below + px > 0.0) || !(below < high) || st->rows == 0u) return;
     seen = fmin(ceil((high - below) / px), 2147483647.0); /* not more than there are numbers for parts */
     left = st->rows - io_state->first_row;
@@ -774,6 +774,10 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     scale = lnv_uiarea_scale_(ui, node);
     said_y = c.y;
     if (c.row_height > 0.0) {
+        if (!(c.row_height <= LNV_UIAREA_ROW_MOST_)) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_scroll_area_set_content: row_height must be finite and at most 1e6 DIP");
+        }
         c.row_height = fmax(1.0, floor(c.row_height * scale + 0.5)) / scale;
         if (fabs(c.y) <= LNV_UIAREA_MOST_) c.y = floor(c.y * scale + 0.5) / scale; /* or no row would begin on a whole pixel */
         c.height = (double)c.row_count * c.row_height;
