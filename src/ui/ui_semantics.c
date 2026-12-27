@@ -747,8 +747,11 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
     lnv_ui_flush_deferred_destroys_(ui->self_mut);
     if (hit.id == 0u) return none;
 
-    /* Check hit node and ancestors for virtual child hit-test (e.g. TabView header, SplitView splitter). */
+    /* Check hit node and ancestors for virtual child hit-test (e.g. TabView header, SplitView splitter).
+     * Keep callback_depth raised across the walk so callbacks invoked by hit-test or transparency queries
+     * cannot reclaim nodes mid-loop, and re-lookup `cn`/`cls` after each callback (KI-1257). */
     cur = hit;
+    ui->self_mut->callback_depth++;
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
         const LnvUiClassEntry_ *cls;
@@ -765,18 +768,32 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
                 ui->self_mut->callback_depth += LNV_UI_ASKING_;
                 sid = cls->resolved_cb.semantic_hit_test_sub_id(&self, local_pt);
                 ui->self_mut->callback_depth -= LNV_UI_ASKING_;
-                lnv_ui_flush_deferred_destroys_(ui->self_mut);
                 cn = lnv_ui_get_node_(ui, cur);
                 if (cn == NULL) break;
+                cls = lnv_uisem_class_(ui, cn);
             }
             /* Not where a child is, such as an editor in the row. */
-            if (sid == 0u && cls->resolved_cb.semantic_row != NULL && lnv_uisem_nearest_nontransparent_(ui, hit).node.id == cur.id) {
-                sid = cls->hooks->area->row_at(ui, cn, local_pt);
+            if (sid == 0u && cls != NULL && cls->resolved_cb.semantic_row != NULL &&
+                lnv_uisem_nearest_nontransparent_(ui, hit).node.id == cur.id) {
+                cn = lnv_ui_get_node_(ui, cur);
+                cls = cn != NULL ? lnv_uisem_class_(ui, cn) : NULL;
+                if (cn == NULL) break;
+                if (cls != NULL && cls->hooks != NULL && cls->hooks->area != NULL) {
+                    sid = cls->hooks->area->row_at(ui, cn, local_pt);
+                }
             }
-            if (sid != 0u) return lnv_semantic_id_virtual(cur, sid);
+            if (sid != 0u) {
+                ui->self_mut->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                return lnv_semantic_id_virtual(cur, sid);
+            }
+            cn = lnv_ui_get_node_(ui, cur);
+            if (cn == NULL) break;
         }
         cur = cn->parent;
     }
+    ui->self_mut->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
 
     return lnv_uisem_nearest_nontransparent_(ui, hit);
 }
