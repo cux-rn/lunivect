@@ -1623,7 +1623,7 @@ static void lnv_wpg_ed_blur_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvWpgEditorCtx_ *ctx = (LnvWpgEditorCtx_ *)user;
     LnvUiPropertyGridState_ *st = NULL;
-    LnvUiNode_ *pg_n = NULL;
+    const LnvUiNode_ *pg_n = NULL;
     const LnvUiNode_ *ed_n;
     LNV_UNUSED(ui); LNV_UNUSED(ev);
     if (ctx == NULL) return;
