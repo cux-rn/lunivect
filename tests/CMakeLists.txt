@@ -74,6 +74,19 @@ lnv_apply_defaults(lnv_numfmt_exit_test)
 add_test(NAME core.numfmt_exit COMMAND lnv_numfmt_exit_test)
 set_tests_properties(core.numfmt_exit PROPERTIES TIMEOUT 60 LABELS "unit")
 
+# The options of the test programs themselves.
+if(NOT ANDROID AND NOT IOS)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(lnv_runner_probe unit/runner_probe_main.c unit/lnv_test_runner.c)
+        target_include_directories(lnv_runner_probe PRIVATE $<TARGET_PROPERTY:Lunivect::Core,INTERFACE_INCLUDE_DIRECTORIES>)
+        lnv_apply_defaults(lnv_runner_probe)
+        add_test(NAME tests.runner_options
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_runner_options.py" $<TARGET_FILE:lnv_runner_probe>)
+        set_tests_properties(tests.runner_options PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # What a program does not use of Core is not linked into it (RFC-0039 section 10).
 if(NOT ANDROID AND NOT IOS)
     find_package(Python3 COMPONENTS Interpreter)
