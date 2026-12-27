@@ -186,7 +186,7 @@ static void lnv_hotkeys_replace_(LnvPlatform *p, LnvHotkeyEntry_ *next, uint32_t
         for (k = 0u; k < count; ++k) {
             if (next[k].key != old->key || next[k].mods != old->mods) continue;
             same_id = next[k].id == old->id;
-            if (old->serial != 0u) {                     /* goes on without a gap */
+            if (same_id && old->serial != 0u) {          /* goes on without a gap; a changed id gets a fresh serial */
                 next[k].serial = old->serial;
                 next[k].code = old->code;
                 next[k].result = LNV_OK;
