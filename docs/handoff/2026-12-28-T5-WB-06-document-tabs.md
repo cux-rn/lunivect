@@ -70,4 +70,6 @@
 3. **长标题时不念**：标题在第 300 个字节处截断，正好落在一个汉字中间时整句都被拒绝。现在截在两个字之间。没有标题的页只念位置。用例 `ui.doc_tabs.switcher_announcement`。
 4. `lnv_node_destroy` 里新加的一行缩进错了，还占了上一行的注释；`ui_internal.h` 里一条注释留在了别的段落上。
 
+体积在改完以后是 `widget_tab_view.c` 23,215 B、`ui_tab_switch.c` 7,643 B，合计比基线多 14.25 KB（上限 15 KB）。Gallery 的 “Workbench” 页补了参考图 `gallery_workbench_100`。写那一页时记下的 5 处别扭，定了怎么办，写在 RFC-0028 §8.5，下一批做。
+
 登记了 KI-2240（读屏的说明用一块公用的缓冲，以前 `ComboBox`、`PropertyGrid` 也这样）。
