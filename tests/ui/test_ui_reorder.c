@@ -6016,6 +6016,154 @@ static void test_place_is_lost_for_good(void)
     }
 }
 
+typedef struct RlInDropCtx {
+    RlUi *target;
+    LnvNode row_node;
+    LnvDragAction want_accept;
+    uint32_t over_calls;
+    uint32_t drop_calls;
+    LnvResult over_drop_input_r;
+    LnvResult over_move_r;
+    LnvResult move_r;
+    LnvResult sem_fwd_r;
+    LnvResult sem_bwd_r;
+    LnvResult drop_input_r;
+    LnvResult accept_r;
+    uint8_t first_byte;
+    uint8_t last_byte;
+} RlInDropCtx;
+
+static void rl_in_drop_over_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    RlInDropCtx *c = (RlInDropCtx *)user;
+    LnvDropInput probe = lnv_drop_input_default();
+    LnvDropReply rep;
+    LNV_UNUSED(ev);
+    c->over_calls++;
+    c->over_drop_input_r = lnv_ui_drop_input(ui, LNV_VIEWPORT_MAIN, &probe, &rep);
+    c->over_move_r = lnv_ui_move_selected(ui, c->target->list, 1);
+}
+
+static void rl_in_drop_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    RlInDropCtx *c = (RlInDropCtx *)user;
+    const LnvDropEventArgs *a = (const LnvDropEventArgs *)ev->args;
+    LnvDropInput probe = lnv_drop_input_default();
+    LnvDropReply rep;
+    c->drop_calls++;
+    c->move_r = lnv_ui_move_selected(ui, c->target->list, 1);
+    c->sem_fwd_r = lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(c->row_node), LNV_SEM_ACTION_MOVE_FORWARD, NULL);
+    c->sem_bwd_r = lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(c->row_node), LNV_SEM_ACTION_MOVE_BACKWARD, NULL);
+    c->drop_input_r = lnv_ui_drop_input(ui, LNV_VIEWPORT_MAIN, &probe, &rep);
+    if (a->data != NULL && a->data_size > 0u) {
+        c->first_byte = a->data[0];
+        c->last_byte = a->data[a->data_size - 1u];
+    }
+    c->accept_r = lnv_ui_drop_accept(ui, c->want_accept, NULL);
+    ev->handled = true;
+}
+
+/* KI-1214: calling lnv_ui_move_selected or semantic move actions during onDrop must return LNV_ERR_BUSY and never
+ * clobber d->asking/d->answer or free the outer drop buffer. */
+static void test_commands_in_drop(void)
+{
+    static const char *const types[] = { "text/plain" };
+    char *big = (char *)malloc(70001u);
+    int mode;
+    LNV_REQUIRE(big != NULL);
+    memset(big, 'Z', 70000u);
+    big[70000] = '\0';
+
+    for (mode = 0; mode < 2; ++mode) {
+        LnvUiDragHost host = lnv_ui_drag_host_default();
+        LnvDropInput in = lnv_drop_input_default();
+        LnvDragOutEventData end;
+        LnvDropReply reply;
+        RlHost h;
+        RlUi a, b;
+        RlInDropCtx ctx;
+        LnvNode slot;
+        bool opened;
+        memset(&h, 0, sizeof(h));
+        host.user = &h;
+        host.start = rl_host_start;
+        g_rl_host = &host;
+        opened = rl_open(&a, RL_LIST, 4u);
+        g_rl_host = NULL;
+        if (!opened) {
+            free(big);
+            return;
+        }
+        if (!rl_open(&b, RL_LIST, 4u)) {
+            rl_close(&a);
+            free(big);
+            return;
+        }
+        rl_select(&b, 1u, 1u);
+        rl_step(&b, 16);
+        slot = rl_child(&b, LNV_WIDGET_PANEL, lnv_rect(320.0f, 120.0f, 70.0f, 70.0f));
+        LNV_CHECK_OK(lnv_node_set_string(b.ui, slot, LNV_PROP_DROP_TYPES, "text/plain"));
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.target = &b;
+        ctx.row_node = lnv_ui_hit_test(b.ui, rl_at(&b, 1u, 0.5f));
+        ctx.want_accept = mode == 1 ? LNV_DRAG_ACTION_NONE : LNV_DRAG_ACTION_COPY;
+        LNV_REQUIRE(ctx.row_node.id != 0u);
+        LNV_CHECK_OK(lnv_node_on(b.ui, slot, LNV_UI_EVENT_DRAG_OVER, 0u, rl_in_drop_over_cb, &ctx, NULL));
+        LNV_CHECK_OK(lnv_node_on(b.ui, slot, LNV_UI_EVENT_DROP, 0u, rl_in_drop_cb, &ctx, NULL));
+        rl_step(&b, 16);
+
+        g_rl_desc = lnv_ui_drag_desc_default();
+        g_rl_desc.allowed = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+        g_rl_desc.text = big;
+        a.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        rl_lift(&a, 0u);
+        rl_to(&a, lnv_vec2(-50.0f, -50.0f));
+        rl_step(&a, 16);
+        LNV_REQUIRE(h.started == 1u && h.session != NULL);
+
+        in.phase = LNV_DROP_PHASE_OVER;
+        in.position = lnv_vec2(340.0f, 140.0f);
+        in.allowed = LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE;
+        in.proposed = LNV_DRAG_ACTION_COPY;
+        in.types = types;
+        in.type_count = 1u;
+        in.session = h.session;
+        LNV_CHECK_OK(lnv_ui_drop_input(b.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_COPY);
+        LNV_CHECK_EQ_U64(ctx.over_calls, 1u);
+        LNV_CHECK_EQ_INT(ctx.over_drop_input_r, LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(ctx.over_move_r, LNV_ERR_BUSY);
+
+        in.phase = LNV_DROP_PHASE_DROP;
+        LNV_CHECK_OK(lnv_ui_drop_input(b.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_U64(ctx.drop_calls, 1u);
+        LNV_CHECK_EQ_INT(ctx.move_r, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(ctx.sem_fwd_r, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(ctx.sem_bwd_r, LNV_ERR_BUSY);
+        LNV_CHECK_EQ_INT(ctx.drop_input_r, LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(ctx.accept_r, LNV_OK);
+        LNV_CHECK_EQ_U64(ctx.first_byte, (uint8_t)'Z');
+        LNV_CHECK_EQ_U64(ctx.last_byte, (uint8_t)'Z');
+        LNV_CHECK_EQ_INT(reply.action, ctx.want_accept);
+        RL_ORDER(&b, "0 1 2 3");
+
+        memset(&end, 0, sizeof(end));
+        end.drag_id = 1u;
+        end.accepted = ctx.want_accept != LNV_DRAG_ACTION_NONE;
+        end.action = ctx.want_accept;
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(a.ui, &end));
+        LNV_CHECK_EQ_U64(a.finishes, 1u);
+        if (h.offer.release != NULL) h.offer.release(h.offer.user);
+
+        /* After the drop ends, moving rows works again. */
+        LNV_CHECK_OK(lnv_ui_move_selected(b.ui, b.list, 1));
+        RL_ORDER(&b, "0 2 1 3");
+        rl_close(&b);
+        rl_close(&a);
+    }
+    free(big);
+}
+
 LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.move_items_random", test_move_items_random},
     {"ui.reorder.move_items_far_apart", test_move_items_far_apart},
@@ -6116,5 +6264,6 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.beside_the_bar", test_beside_the_bar},
     {"ui.reorder.no_delegate_while_cells_come_back", test_no_delegate_while_cells_come_back},
     {"ui.reorder.place_is_lost_for_good", test_place_is_lost_for_good},
+    {"ui.reorder.commands_in_drop", test_commands_in_drop},
 };
 LNV_TEST_SUITE_COUNT(ui_reorder);

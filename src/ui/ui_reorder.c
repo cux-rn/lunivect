@@ -1468,7 +1468,7 @@ static LnvResult lnv_uidrag_can_move_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode li
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     if (lnv_uidrag_rows_(ui, n) == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (d->closing || !lnv_uiev_can_reorder_(ui, n)) return LNV_ERR_PRECONDITION;
-    return d->own != NULL || d->over || d->asks.count > 0u || d->landing != NULL ? LNV_ERR_BUSY : LNV_OK;
+    return d->own != NULL || d->over || d->asks.count > 0u || d->landing != NULL || d->asking != 0u ? LNV_ERR_BUSY : LNV_OK;
 }
 
 LnvResult lnv_uidrag_hook_move_(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines)
