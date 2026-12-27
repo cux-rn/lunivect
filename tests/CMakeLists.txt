@@ -448,18 +448,18 @@ function(lnv_add_render2d_tests target name suite labels)
     set(_entries ${name}_filters.${suite} ${name}_styles.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
     add_test(NAME ${name}_styles.${suite} COMMAND ${target} ${_prefix}.style)   # RFC-0029 section 5
-    # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
-    if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
-        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
-                 --skip=${_prefix}.style)
-        list(APPEND _entries ${name}.${suite})
-    endif()
+    add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
+             --skip=${_prefix}.style --skip=${_prefix}.far_corners)
+    list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
         add_test(NAME ${name}_glass.${suite} COMMAND ${target} ${_prefix}.glass)
         list(APPEND _entries ${name}_backdrop.${suite} ${name}_glass.${suite})
     endif()
     set_tests_properties(${_entries} PROPERTIES TIMEOUT 600 LABELS "${labels}")
+    # A software device never ends with a corner at infinity, if one gets through to it. Usually this takes a second.
+    add_test(NAME ${name}_far_corners.${suite} COMMAND ${target} ${_prefix}.far_corners)
+    set_tests_properties(${name}_far_corners.${suite} PROPERTIES TIMEOUT 20 LABELS "${labels}")
 endfunction()
 
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))

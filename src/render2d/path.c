@@ -1597,35 +1597,43 @@ static void r2d_stroke_seg(const R2dStroke_ *k, const R2dPt_ *a, const R2dPt_ *b
     }
 }
 
+/* Moves the corners between s[0] and s[1] on one side to where their lines meet; `limited`: only if neither of the two is too short
+ * for that. True if the inner lines have met. */
+static bool r2d_stroke_meet(R2dSeg_ *const s[2], int side, bool limited)
+{
+    double sign = side == 0 ? 1.0 : -1.0, n[2][2], q[2];
+    bool met = false;
+    int i, line;
+    for (i = 0; i < 2; ++i) {
+        n[i][0] = sign * s[i]->n[0];
+        n[i][1] = sign * s[i]->n[1];
+    }
+    for (line = 0; line < 2; ++line) {
+        if (!r2d_stroke_cross(n[0], s[0]->dist[line], n[1], s[1]->dist[line], q)) continue;
+        if (limited && !(-r2d_dot2(q, s[0]->t) < 0.95 * s[0]->len && r2d_dot2(q, s[1]->t) < 0.95 * s[1]->len)) continue;
+        for (i = 0; i < 2; ++i) memcpy(s[i]->at[1 - i][side][line], q, sizeof(q));
+        met = line == R2D_LINE_IN || met;
+    }
+    return met;
+}
+
 /* Moves the corners between s0 and s1 to where their edges meet and fills what is open between them. */
 static bool r2d_stroke_join(R2dStroke_ *k, R2dSeg_ *s0, R2dSeg_ *s1)
 {
     static const double zero[2] = {0.0, 0.0};
+    R2dSeg_ *s[2];
     const double *c = s0->p[1];
     double turn = s0->dt[0] * s1->dt[1] - s0->dt[1] * s1->dt[0]; /* > 0: bends towards the left side */
-    double dot = r2d_dot2(s0->dt, s1->dt);
+    double dot = r2d_dot2(s0->dt, s1->dt), sign = turn >= 0.0 ? -1.0 : 1.0;
     int outer = turn >= 0.0 ? 1 : 0, inner = 1 - outer, line, i;
-    double sign = turn >= 0.0 ? -1.0 : 1.0;
-    double o0[2], o1[2], i0[2], i1[2], q[2];
-    bool cut = false;
-    LnvR2dTessVert_ mid, a, b;
+    LnvR2dTessVert_ mid, v[2][2];
+    bool cut;
 
     if (fabs(turn) < 1e-6 && dot > 0.0) return true; /* straight continuation */
-    for (i = 0; i < 2; ++i) {
-        o0[i] = sign * s0->n[i];
-        o1[i] = sign * s1->n[i];
-        i0[i] = -o0[i];
-        i1[i] = -o1[i];
-    }
+    s[0] = s0; /* its end, at[1], is here */
+    s[1] = s1; /* and the start of this one, at[0] */
     /* Inside of the bend the two are cut where they meet, so that nothing is covered twice, unless one is too short for that. */
-    for (line = 0; line < 2; ++line) {
-        if (r2d_stroke_cross(i0, s0->dist[line], i1, s1->dist[line], q) && -r2d_dot2(q, s0->t) < 0.95 * s0->len &&
-            r2d_dot2(q, s1->t) < 0.95 * s1->len) {
-            memcpy(s0->at[1][inner][line], q, sizeof(q));
-            memcpy(s1->at[0][inner][line], q, sizeof(q));
-            cut = line == R2D_LINE_IN || cut;
-        }
-    }
+    cut = r2d_stroke_meet(s, inner, true);
     mid = r2d_stroke_vert(k, c, zero, s0->cov);
     if (k->join == LNV_STROKE_JOIN_ROUND) {
         double a0 = atan2(sign * s0->dt[0], -sign * s0->dt[1]);
@@ -1640,43 +1648,39 @@ static bool r2d_stroke_join(R2dStroke_ *k, R2dSeg_ *s0, R2dSeg_ *s1)
         if (!r2d_stroke_fan(k, c, a0, sw, s0->cov)) return false;
     } else if (k->join == LNV_STROKE_JOIN_MITER && k->miter_limit >= 1.0 && fabs(turn) >= 1e-6 &&
                2.0 <= k->miter_limit * k->miter_limit * (1.0 + dot)) {
-        for (line = 0; line < 2; ++line) {
-            if (!r2d_stroke_cross(o0, s0->dist[line], o1, s1->dist[line], q)) continue;
-            memcpy(s0->at[1][outer][line], q, sizeof(q));
-            memcpy(s1->at[0][outer][line], q, sizeof(q));
-        }
+        (void)r2d_stroke_meet(s, outer, false);
         if (cut) return true; /* they end in the same line, through the middle */
     } else { /* BEVEL, or beyond the miter limit: an edge between the corners of the outline */
-        double b0[2], b1[2], edge[2], n[2], dist[2];
-        r2d_stroke_map(k, -sign * s0->dt[1] * k->hw, sign * s0->dt[0] * k->hw, b0);
-        r2d_stroke_map(k, -sign * s1->dt[1] * k->hw, sign * s1->dt[0] * k->hw, b1);
-        edge[0] = b1[0] - b0[0];
-        edge[1] = b1[1] - b0[1];
+        double b[2][2], edge[2], n[2], dist[2], q[2];
+        for (i = 0; i < 2; ++i) r2d_stroke_map(k, -sign * s[i]->dt[1] * k->hw, sign * s[i]->dt[0] * k->hw, b[i]);
+        edge[0] = b[1][0] - b[0][0];
+        edge[1] = b[1][1] - b[0][1];
         r2d_stroke_normal(edge, s0->t, n); /* s0 runs towards it */
-        r2d_stroke_lines(k, r2d_dot2(b0, n), dist);
-        for (line = 0; line < 2; ++line) {
-            if (r2d_stroke_cross(o0, s0->dist[line], n, dist[line], q) && fabs(r2d_dot2(q, s0->t)) < 0.95 * s0->len + 1.0) {
-                memcpy(s0->at[1][outer][line], q, sizeof(q));
-            }
-            if (r2d_stroke_cross(o1, s1->dist[line], n, dist[line], q) && fabs(r2d_dot2(q, s1->t)) < 0.95 * s1->len + 1.0) {
-                memcpy(s1->at[0][outer][line], q, sizeof(q));
+        r2d_stroke_lines(k, r2d_dot2(b[0], n), dist);
+        for (i = 0; i < 2; ++i) {
+            double side[2];
+            side[0] = sign * s[i]->n[0];
+            side[1] = sign * s[i]->n[1];
+            for (line = 0; line < 2; ++line) {
+                double *at = s[i]->at[1 - i][outer][line];
+                if (r2d_stroke_cross(side, s[i]->dist[line], n, dist[line], q) && fabs(r2d_dot2(q, s[i]->t)) < 0.95 * s[i]->len + 1.0) {
+                    memcpy(at, q, sizeof(q));
+                }
+                v[i][line] = r2d_stroke_vert(k, c, at, line == R2D_LINE_IN ? s[i]->cov : 0.0f);
             }
         }
-        a = r2d_stroke_vert(k, c, s0->at[1][outer][R2D_LINE_IN], s0->cov);
-        b = r2d_stroke_vert(k, c, s1->at[0][outer][R2D_LINE_IN], s1->cov);
-        if (!r2d_stroke_tri(k, mid, a, b) ||
-            !r2d_stroke_fringe(k, a, b, r2d_stroke_vert(k, c, s1->at[0][outer][R2D_LINE_OUT], 0.0f),
-                               r2d_stroke_vert(k, c, s0->at[1][outer][R2D_LINE_OUT], 0.0f))) {
+        if (!r2d_stroke_tri(k, mid, v[0][R2D_LINE_IN], v[1][R2D_LINE_IN]) ||
+            !r2d_stroke_fringe(k, v[0][R2D_LINE_IN], v[1][R2D_LINE_IN], v[1][R2D_LINE_OUT], v[0][R2D_LINE_OUT])) {
             return false;
         }
     }
     /* From the middle to the ends of both, which no longer pass through it. */
-    a = r2d_stroke_vert(k, c, s0->at[1][inner][R2D_LINE_IN], s0->cov);
-    b = r2d_stroke_vert(k, c, s0->at[1][outer][R2D_LINE_IN], s0->cov);
-    if (!r2d_stroke_tri(k, mid, a, b)) return false;
-    a = r2d_stroke_vert(k, c, s1->at[0][inner][R2D_LINE_IN], s1->cov);
-    b = r2d_stroke_vert(k, c, s1->at[0][outer][R2D_LINE_IN], s1->cov);
-    return r2d_stroke_tri(k, mid, a, b);
+    for (i = 0; i < 2; ++i) {
+        LnvR2dTessVert_ x = r2d_stroke_vert(k, c, s[i]->at[1 - i][inner][R2D_LINE_IN], s[i]->cov);
+        LnvR2dTessVert_ y = r2d_stroke_vert(k, c, s[i]->at[1 - i][outer][R2D_LINE_IN], s[i]->cov);
+        if (!r2d_stroke_tri(k, mid, x, y)) return false;
+    }
+    return true;
 }
 
 /* The start (end = 0) or the end of an open line. `alone`: the other end of this segment has a cap, too. */

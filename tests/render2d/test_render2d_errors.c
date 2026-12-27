@@ -126,7 +126,7 @@ static LnvResult er_bad(LnvCanvas *c, int which)
         path.verbs = wrong;
         path.verb_count = 2u;
         path.points = pts;
-        path.point_count = 4u;
+        path.point_count = 3u;   /* one is missing */
         lnv_canvas_fill_path(c, &path, LNV_FILL_NONZERO, &ink);
         return LNV_ERR_INVALID_ARGUMENT;
     case 8:
@@ -310,6 +310,8 @@ static void er_draw_unbalanced(LnvCanvas *c, int which)
     if (which == 0) lnv_canvas_push_snapping(c, true);
     if (which == 1) lnv_canvas_pop(c);
     if (which == 2) er_bad_push(c, 0);
+    if (which == 3) lnv_canvas_pop_guard(c);
+    if (which == 4) lnv_canvas_push_guard(c, "Knob");
     er_rect(c, 40.0f, er_red);
 }
 
@@ -339,7 +341,7 @@ static void run_errors_push(LnvGpuBackend backend)
     }
     /* The whole canvas is lost if the pushes and pops do not fit: what the target had is still there. */
     e.draw = er_draw_unbalanced;
-    for (e.which = 0; e.which < 3; ++e.which) {
+    for (e.which = 0; e.which < 5; ++e.which) {
         er_frame(&f, &e);
         sf_read(&f);
         LNV_CHECK_EQ_INT(e.ended, LNV_ERR_PRECONDITION);
@@ -389,62 +391,72 @@ static void run_errors_log(LnvGpuBackend backend)
 
 /* ---- Guards -------------------------------------------------------------------------------------- */
 
-static LnvResult er_guard_results[3];
+#define ER_GUARD_COUNT 10
 
 static void er_draw_guard(LnvCanvas *c, int which)
 {
     LnvMat3 m = lnv_mat3_translate(30.0f, 0.0f);
-    LnvCanvasGuard g, inner;
+    int i, n = 0;
     lnv_canvas_push_transform(c, &m);
-    g = lnv_canvas_guard_begin(c, "Knob");
-    er_rect(c, -20.0f, er_green);                   /* at 10 */
+    if (which == 8) er_bad_push(c, 0);
+    if (which == 9) for (n = (int)LNV_CANVAS_MAX_STACK_DEPTH - 1, i = 0; i < n; ++i) lnv_canvas_push_opacity(c, 1.0f);
+    lnv_canvas_push_guard(c, "Knob");
+    if (which != 8) er_rect(c, -20.0f, er_green);   /* at 10 */
     if (which == 0) { lnv_canvas_push_opacity(c, 0.2f); lnv_canvas_push_clip_rect(c, lnv_rect(0.0f, 0.0f, 1.0f, 1.0f)); }
-    if (which == 1) { lnv_canvas_pop(c); lnv_canvas_pop(c); lnv_canvas_pop(c); }
+    if (which == 1 || which == 8) { lnv_canvas_pop(c); lnv_canvas_pop(c); lnv_canvas_pop(c); }
     if (which == 2) { lnv_canvas_push_opacity(c, 1.0f); lnv_canvas_pop(c); }
     if (which == 3) er_bad_push(c, 0);
     if (which == 4) (void)er_bad(c, 0);
     if (which == 5) {
-        inner = lnv_canvas_guard_begin(c, "Label");
+        lnv_canvas_push_guard(c, "Label");
         lnv_canvas_pop(c);
         lnv_canvas_push_opacity(c, 0.1f);
-        er_guard_results[1] = lnv_canvas_guard_end(c, inner);
+        lnv_canvas_pop_guard(c);
         lnv_canvas_push_opacity(c, 1.0f);
         lnv_canvas_pop(c);
     }
     if (which == 6) lnv_canvas_push_edge_fade(c, lnv_rect(-30.0f, 0.0f, 160.0f, 120.0f), lnv_insets(0.0f, 1.0f, 0.0f, 0.0f));
-    er_guard_results[0] = lnv_canvas_guard_end(c, g);
+    if (which == 7) {   /* more than there are places for: hidden, and still in order */
+        for (i = 0; i < 40; ++i) lnv_canvas_push_guard(c, "Many");
+        er_rect(c, 0.0f, er_red);
+        for (i = 0; i < 5; ++i) lnv_canvas_pop(c);
+        lnv_canvas_push_opacity(c, 1.0f);
+        er_rect(c, 0.0f, er_red);
+        for (i = 0; i < 40; ++i) lnv_canvas_pop_guard(c);
+    }
+    if (which == 8) er_rect(c, 0.0f, er_red);       /* still hidden: the pops did not get at the push that failed before */
+    lnv_canvas_pop_guard(c);
+    if (which == 8) { er_rect(c, 0.0f, er_red); lnv_canvas_pop(c); er_rect(c, -20.0f, er_green); }
+    for (i = 0; i < n; ++i) lnv_canvas_pop(c);
     er_rect(c, 10.0f, er_blue);                     /* at 40, if the transform is still there */
     lnv_canvas_pop(c);
     er_rect(c, 70.0f, er_blue);
-    er_guard_results[2] = lnv_canvas_guard_end(c, g);
 }
 
 static void run_errors_guard(LnvGpuBackend backend)
 {
-    static const LnvResult want[7] = {LNV_ERR_PRECONDITION, LNV_ERR_PRECONDITION, LNV_OK, LNV_ERR_PRECONDITION, LNV_OK, LNV_OK, LNV_ERR_PRECONDITION};
-    static const LnvResult seen[7] = {LNV_ERR_PRECONDITION, LNV_ERR_PRECONDITION, LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_PRECONDITION};
-    static const char *const text[7] = {"Knob: 2 lnv_canvas_push_*", "3 lnv_canvas_pop too many", "", "Knob: lnv_canvas_push_transform", "Knob: lnv_canvas_fill_rect", "Label: 1 lnv_canvas_push_*",
-                                        "Knob: 1 lnv_canvas_push_*"};
+    static const LnvResult want[ER_GUARD_COUNT] = {LNV_ERR_PRECONDITION, LNV_ERR_PRECONDITION, LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION,
+                                                   LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_INVALID_ARGUMENT, LNV_OK};
+    static const char *const text[ER_GUARD_COUNT] = {"Knob: 2 lnv_canvas_push_*", "Knob: 3 lnv_canvas_pop too many", "", "Knob: lnv_canvas_push_transform", "Knob: lnv_canvas_fill_rect",
+                                                     "Label: 1 lnv_canvas_push_*", "Knob: 1 lnv_canvas_push_*", "Many: lnv_canvas_push_guard: more than 16", "lnv_canvas_push_transform", ""};
     SfFx f;
     ErLog log;
     ErFrame e;
     if (!er_init(&f, &log, backend)) return;
     memset(&e, 0, sizeof(e));
     e.draw = er_draw_guard;
-    for (e.which = 0; e.which < 7; ++e.which) {
-        er_guard_results[1] = LNV_ERR_PRECONDITION;
+    for (e.which = 0; e.which < ER_GUARD_COUNT; ++e.which) {
         er_frame(&f, &e);
         sf_read(&f);
-        if (e.ended != LNV_OK || er_guard_results[0] != want[e.which] || e.seen != seen[e.which] || strstr(e.text, text[e.which]) == NULL) {
-            lnv_test_failf(__FILE__, __LINE__, "guard %d: end %d, result %d, error %d, \"%s\"", e.which, (int)e.ended, (int)er_guard_results[0], (int)e.seen, e.text);
+        if (e.ended != LNV_OK || e.seen != want[e.which] || strncmp(e.text, text[e.which], strlen(text[e.which])) != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "guard %d: end %d, error %d, \"%s\"", e.which, (int)e.ended, (int)e.seen, e.text);
         }
-        if (!er_is(&f, 20, 60, 0, 160, 0) || !er_is(&f, 50, 60, 0, 0, 255) || !er_is(&f, 80, 60, 0, 0, 255)) {
+        if (!er_is(&f, 20, 60, 0, 160, 0) || !er_is(&f, 50, 60, 0, 0, 255) || !er_is(&f, 80, 60, 0, 0, 255) || !er_is(&f, 35, 60, 255, 255, 255)) {
             lnv_test_failf(__FILE__, __LINE__, "guard %d: the picture is wrong", e.which);
         }
-        LNV_CHECK_EQ_INT(er_guard_results[1], LNV_ERR_PRECONDITION);
-        LNV_CHECK_EQ_INT(er_guard_results[2], LNV_ERR_INVALID_ARGUMENT);   /* there is none any more */
     }
-    LNV_CHECK_EQ_INT(lnv_canvas_guard_end(NULL, lnv_canvas_guard_begin(NULL, NULL)), LNV_ERR_INVALID_ARGUMENT);
+    lnv_canvas_push_guard(NULL, "nobody");
+    lnv_canvas_pop_guard(NULL);
     sf_destroy(&f);
 }
 
@@ -472,10 +484,9 @@ static void er_draw_gradients(LnvCanvas *c, int which)
     }
 }
 
-static double er_srgb(double v) { return v * 255.0; }
 
-/* The colour of a gradient at t: premultiplied, over white. */
-static void er_expect_gradient(const SfFx *f, int x, int y, LnvColor8 a, LnvColor8 b, double t, const char *what)
+/* The colour of a gradient at t: premultiplied, over white. The edge of a filled path is half a pixel further out than its gradient. */
+static void er_expect_gradient(const SfFx *f, int x, int y, LnvColor8 a, LnvColor8 b, double t, double limit, const char *what)
 {
     double aa = a.a / 255.0, ba = b.a / 255.0, alpha = aa + (ba - aa) * t;
     double want[3];
@@ -484,8 +495,9 @@ static void er_expect_gradient(const SfFx *f, int x, int y, LnvColor8 a, LnvColo
     want[1] = (a.g / 255.0 * aa) + (b.g / 255.0 * ba - a.g / 255.0 * aa) * t + 1.0 - alpha;
     want[2] = (a.b / 255.0 * aa) + (b.b / 255.0 * ba - a.b / 255.0 * aa) * t + 1.0 - alpha;
     for (i = 0; i < 3; ++i) {
-        if (fabs(sf_at(f, x, y)[i] - er_srgb(want[i])) > 1.6) {
-            lnv_test_failf(__FILE__, __LINE__, "%s at (%d, %d): component %d is %d instead of %.1f", what, x, y, i, sf_at(f, x, y)[i], er_srgb(want[i]));
+        double d = fabs(sf_at(f, x, y)[i] - want[i] * 255.0);
+        if (d > limit) {
+            lnv_test_failf(__FILE__, __LINE__, "%s at (%d, %d): component %d is %d instead of %.1f", what, x, y, i, sf_at(f, x, y)[i], want[i] * 255.0);
             return;
         }
     }
@@ -507,6 +519,7 @@ static void er_draw_two_colors(LnvCanvas *c, void *user)
     memset(&st, 0, sizeof(st));
     memset(&path, 0, sizeof(path));
     st.width = 200.0f;
+    st.join = LNV_STROKE_JOIN_MITER;   /* a polyline with ROUND ones draws each line for itself: they overlap */
     path.verbs = verbs;
     path.verb_count = k->shape == 4 ? 3u : 5u;
     path.points = k->shape == 4 ? mid : pts;
@@ -514,7 +527,7 @@ static void er_draw_two_colors(LnvCanvas *c, void *user)
     if (k->shape == 0) lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 160.0f, 120.0f), &k->paint);
     else if (k->shape == 1) lnv_canvas_fill_path(c, &path, LNV_FILL_NONZERO, &k->paint);
     else if (k->shape == 2) lnv_canvas_stroke_line(c, mid[0], mid[2], &st, &k->paint);
-    else if (k->shape == 3) lnv_canvas_stroke_polyline(c, mid, 2u, &st, &k->paint);
+    else if (k->shape == 3) lnv_canvas_stroke_polyline(c, mid, 3u, &st, &k->paint);
     else lnv_canvas_stroke_path(c, &path, &st, &k->paint);
 }
 
@@ -524,7 +537,8 @@ static void run_errors_gradients(LnvGpuBackend backend)
     ErLog log;
     ErFrame e;
     ErTwo k;
-    int kind, spread, x, y;
+    uint32_t kind, spread;
+    int x, y;
     if (!er_init(&f, &log, backend)) return;
     memset(&e, 0, sizeof(e));
     e.draw = er_draw_gradients;
@@ -535,15 +549,15 @@ static void run_errors_gradients(LnvGpuBackend backend)
     LNV_CHECK_EQ_INT(e.seen, LNV_OK);
     LNV_CHECK_EQ_INT(e.stats.dropped_commands, 0u);
     LNV_CHECK_EQ_INT(e.stats.gradients, 256u);
-    LNV_CHECK_EQ_INT(e.stats.mean_color_gradients, 44u);
+    LNV_CHECK_EQ_INT(e.stats.approximated_gradients, 44u);
     LNV_CHECK_EQ_INT(log.warnings, 1);
     LNV_CHECK_EQ_INT(log.errors, 0);
-    /* Number 290: 43, 72, 0 up to a half of the first quarter, 0, 200, 34 from there to 0.625, then 200, 0, 0. */
-    LNV_CHECK(er_is(&f, 84, 116, (int)(34 * 0.125 + 200 * 0.375 + 0.5), (int)(72 * 0.125 + 200 * 0.5 + 0.5), (int)(34 * 0.5 + 0.5)));
+    /* Number 290: from 34, 72, 0 to 200, 0, 0, without what is between them. */
+    LNV_CHECK(er_is(&f, 84, 116, (int)(34.0 + (200.0 - 34.0) * 84.5 / 160.0 + 0.5), (int)(72.0 - 72.0 * 84.5 / 160.0 + 0.5), 0));
     e.which = 1;
     er_frame(&f, &e);
     LNV_CHECK_EQ_INT(e.stats.gradients, 0u);
-    LNV_CHECK_EQ_INT(e.stats.mean_color_gradients, 0u);
+    LNV_CHECK_EQ_INT(e.stats.approximated_gradients, 0u);
 
     /* Two colours: against the formula, for each kind of gradient, each way to go on, and everything that can have a gradient. */
     memset(&k, 0, sizeof(k));
@@ -551,12 +565,12 @@ static void run_errors_gradients(LnvGpuBackend backend)
     k.stops[1].color = lnv_color8(10, 220, 60, 90);
     k.stops[1].offset = 1.0f;
     for (kind = LNV_PAINT_LINEAR_GRADIENT; kind <= LNV_PAINT_CONIC_GRADIENT; ++kind) {
-        for (spread = 0; spread < 3; ++spread) {
+        for (spread = 0u; spread < 3u; ++spread) {
             for (k.shape = 0; k.shape < 5; ++k.shape) {
                 char what[60];
                 k.paint = lnv_paint_solid(er_white);
-                k.paint.kind = (uint32_t)kind;
-                k.paint.spread = (uint32_t)spread;
+                k.paint.kind = kind;
+                k.paint.spread = spread;
                 k.paint.p0 = lnv_vec2(40.0f, 45.0f);
                 k.paint.p1 = lnv_vec2(90.0f, 60.0f);
                 k.paint.radius = 47.0f;
@@ -565,7 +579,7 @@ static void run_errors_gradients(LnvGpuBackend backend)
                 k.paint.stop_count = 2u;
                 LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_two_colors, &k));
                 sf_read(&f);
-                snprintf(what, sizeof(what), "kind %d, spread %d, shape %d", kind, spread, k.shape);
+                snprintf(what, sizeof(what), "kind %u, spread %u, shape %d", (unsigned)kind, (unsigned)spread, k.shape);
                 for (y = 7; y < 120; y += 13) {
                     for (x = 3; x < 160; x += 11) {
                         double dx = x + 0.5 - 40.0, dy = y + 0.5 - 45.0, t, w;
@@ -580,7 +594,7 @@ static void run_errors_gradients(LnvGpuBackend backend)
                             t = fabs(t - 2.0 * floor(0.5 * t + 0.5));
                         }
                         t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
-                        er_expect_gradient(&f, x, y, k.stops[0].color, k.stops[1].color, t, what);
+                        er_expect_gradient(&f, x, y, k.stops[0].color, k.stops[1].color, t, k.shape == 1 ? 3.5 : 1.6, what);
                     }
                 }
             }
@@ -591,38 +605,39 @@ static void run_errors_gradients(LnvGpuBackend backend)
 
 /* ---- Large things --------------------------------------------------------------------------------- */
 
-#define ER_HUGE_COUNT 13
+#define ER_HUGE_COUNT 17
 
 static float er_big;
 
-/* Numbers that are finite, and what they lead to is not. */
+/* Numbers that are finite, and what they lead to is not. With a corner at infinity WARP never ends: ctest runs this for itself, with
+ * a short time limit. */
 static void er_draw_huge(LnvCanvas *c, int which)
 {
     static const LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CLOSE};
     LnvPaint ink = lnv_paint_solid(er_red);
     LnvCanvasPaint any = lnv_canvas_paint_solid(er_red);
-    LnvRect r = lnv_rect(200.0f, 10.0f, er_big, er_big);   /* outside of the canvas */
+    LnvRect r = lnv_rect(110.0f, 10.0f, er_big, er_big);
     LnvVec2 pts[5];
     LnvStroke st;
     LnvCanvasStroke ks = lnv_canvas_stroke_default(3.0f);
     LnvPathData path;
     LnvCanvasCurve q;
-    LnvMat3 m = lnv_mat3_scale(1e6f, 1e6f);
+    LnvMat3 m = lnv_mat3_mul(lnv_mat3_translate(-110.0f, -10.0f), lnv_mat3_scale(2.0f, 2.0f));
     static const float dash[2] = {3.0f, 2.0f};
     memset(&st, 0, sizeof(st));
     st.width = 4.0f;
-    pts[0] = lnv_vec2(200.0f, 10.0f);
-    pts[1] = lnv_vec2(er_big, 40.0f);
-    pts[2] = lnv_vec2(300.0f, er_big);
-    pts[3] = lnv_vec2(300.0f, 50.0f);
-    pts[4] = lnv_vec2(200.0f, 40.0f);
+    pts[0] = lnv_vec2(110.0f, 10.0f);
+    pts[1] = lnv_vec2(er_big, 10.0f);   /* only the end is far away */
+    pts[2] = lnv_vec2(120.0f, er_big);
+    pts[3] = lnv_vec2(130.0f, 50.0f);
+    pts[4] = lnv_vec2(110.0f, 40.0f);
     memset(&path, 0, sizeof(path));
     path.verbs = verbs;
     path.verb_count = 4u;
     path.points = pts;
     path.point_count = 5u;
     er_rect(c, 10.0f, er_green);
-    lnv_canvas_push_opacity(c, 1.0f);
+    lnv_canvas_push_clip_rect(c, lnv_rect(100.0f, 0.0f, 60.0f, 120.0f));   /* where it is does not matter: floats have only 24 bits */
     if (which & 1) lnv_canvas_push_transform(c, &m);
     switch (which / 2) {
     case 0: lnv_canvas_fill_rect(c, r, &ink); break;
@@ -637,6 +652,23 @@ static void er_draw_huge(LnvCanvas *c, int which)
     case 9: { LnvCanvasShape s = lnv_canvas_shape_rect(r); ks.dashes = dash; ks.dash_count = 2u; lnv_canvas_stroke_shape(c, &s, &ks, &any); break; }
     case 10: { LnvBoxShadow sh; memset(&sh, 0, sizeof(sh)); sh.color = er_red; sh.blur = 5.0f; sh.offset = lnv_vec2(er_big, 0.0f); lnv_canvas_draw_box_shadow(c, r, lnv_corner_radii(3.0f), &sh); break; }
     case 11: { LnvCanvasBorder b = lnv_canvas_border_default(r, lnv_insets(3.0f, 3.0f, 3.0f, 3.0f), er_red); b.left = er_blue; lnv_canvas_draw_border(c, &b); break; }
+    case 12: case 13: case 14: {   /* where it can be seen, and wider than everything */
+        LnvVec2 zig[4] = {{110.0f, 20.0f}, {150.0f, 60.0f}, {110.0f, 61.0f}, {150.0f, 100.0f}};
+        LnvCanvasShape s = lnv_canvas_shape_polyline(zig, 4u, which / 2 == 13);
+        ks.stroke.width = er_big;
+        ks.stroke.cap = which / 2 == 14 ? LNV_STROKE_CAP_SQUARE : LNV_STROKE_CAP_BUTT;
+        ks.stroke.miter_limit = 100.0f;
+        ks.dashes = dash;
+        ks.dash_count = 2u;
+        lnv_canvas_stroke_shape(c, &s, &ks, &any);
+        break;
+    }
+    case 15: {
+        LnvColor8 four[4] = {{255, 0, 0, 255}, {0, 0, 0, 255}, {255, 255, 0, 255}, {0, 255, 0, 255}};
+        LnvCanvasMeshGradient g = lnv_canvas_mesh_gradient_default(lnv_rect(110.0f, 10.0f, er_big, er_big), 2u, 2u, four);
+        lnv_canvas_draw_mesh_gradient(c, &g);
+        break;
+    }
     default:
         memcpy(q.p, pts, sizeof(q.p));
         q.from = q.to = er_red;
@@ -789,7 +821,7 @@ static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
         {"render2d." #name ".errors_log", er_##name##_log},                                          \
         {"render2d." #name ".errors_guard", er_##name##_guard},                                      \
         {"render2d." #name ".errors_gradients", er_##name##_gradients},                              \
-        {"render2d." #name ".errors_huge", er_##name##_huge},                                        \
+        {"render2d." #name ".far_corners", er_##name##_huge},                                        \
         {"render2d." #name ".errors_long", er_##name##_long},                                        \
         {"render2d." #name ".errors_parts", er_##name##_parts},                                      \
     };                                                                                               \

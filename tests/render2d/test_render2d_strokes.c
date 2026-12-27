@@ -862,10 +862,11 @@ static void run_stroke_triangles(LnvGpuBackend backend)
                     k.stroke.stroke.cap = (LnvStrokeCap)cap;
                     k.stroke.stroke.join = (LnvStrokeJoin)join;
                     snprintf(what, sizeof(what), "path, %s, %s, %s, width %.1f", i ? "ring" : "zigzag", sk_caps[cap], sk_joins[join], (double)widths[w]);
-                    sk_check(&f, &k, p, what, 0.42f, 12);
+                    /* A round end of a line with BEVEL joins is a polygon, up to 0.25 pixels inside of the circle. */
+                    sk_check(&f, &k, p, what, 0.42f, 18);
                     if (join == 0 || i == 1) continue;   /* with ROUND joins another function draws it */
                     k.shape = lnv_canvas_shape_polyline(pts, count, false);
-                    sk_check(&f, &k, p, what + 6, 0.42f, 12);
+                    sk_check(&f, &k, p, what + 6, 0.42f, 18);
                 }
             }
         }
@@ -902,7 +903,7 @@ static void run_stroke_triangles(LnvGpuBackend backend)
             k.old = true;
             k.stroke.stroke.join = (LnvStrokeJoin)join;
             snprintf(what, sizeof(what), "path, curve, %s, width %.1f", sk_joins[join], (double)widths[w]);
-            sk_check(&f, &k, p, what, 0.42f, 40);
+            sk_check(&f, &k, p, what, 0.26f, 60);   /* straight pieces up to 0.25 pixels beside the curve, for a 380 pixels long line */
         }
     }
     sf_destroy(&f);
@@ -1446,7 +1447,7 @@ static void run_stroke_validation(LnvGpuBackend backend)
         /* From here on it is only strange. */
         case 28: b.stroke.stroke.width = 0.0f; want = LNV_OK; break;
         case 29: b.stroke.dashes = big; b.stroke.dash_offset = 1e38f; want = LNV_OK; break;
-        case 30: b.shape = lnv_canvas_shape_line(lnv_vec2(-3e38f, 0), lnv_vec2(3e38f, 50)); want = LNV_OK; break;
+        case 30: b.shape = lnv_canvas_shape_line(lnv_vec2(-3e38f, 0), lnv_vec2(3e38f, 50)); want = LNV_ERR_LIMIT_EXCEEDED; break;   /* its length is infinite */
         case 31: b.shape = lnv_canvas_shape_rect(lnv_rect(-1e30f, -1e30f, 2e30f, 2e30f)); want = LNV_OK; break;
         case 32: b.shape.rect.w = 0.0f; want = LNV_OK; break;
         case 33: b.shape = lnv_canvas_shape_polyline(NULL, 0u, true); want = LNV_OK; break;
@@ -1482,6 +1483,29 @@ static void sk_draw_all(LnvCanvas *c, void *user)
     for (i = 0; i < 7; ++i) {
         LnvCanvasShape shape = sk_shape(i);
         lnv_canvas_stroke_shape(c, &shape, &s, &ink);
+    }
+    {
+        LnvCanvasCurve q[3];
+        LnvPathData path;
+        LnvPathVerb verbs[2] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO};
+        LnvPaint plain = lnv_paint_solid(lnv_color8(0, 90, 0, 255));
+        for (i = 0; i < 3; ++i) {
+            q[i].p[0] = lnv_vec2(5.0f, 20.0f * (float)i);
+            q[i].p[1] = lnv_vec2(900.0f * (float)i, 10.0f);
+            q[i].p[2] = lnv_vec2(-20.0f, 110.0f);
+            q[i].p[3] = lnv_vec2(150.0f, 100.0f);
+            q[i].from = lnv_color8(0, 0, 200, 255);
+            q[i].to = lnv_color8(200, 100, 0, 90);
+            q[i].width = 2.0f + (float)i;
+        }
+        lnv_canvas_stroke_curves(c, q, 3u);
+        memset(&path, 0, sizeof(path));
+        path.verbs = verbs;
+        path.verb_count = 2u;
+        path.points = q[1].p;
+        path.point_count = 4u;
+        s.stroke.width = 5.0f;
+        lnv_canvas_stroke_path(c, &path, &s.stroke, &plain);
     }
 }
 

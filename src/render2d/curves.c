@@ -215,13 +215,13 @@ void lnv_canvas_stroke_curves(LnvCanvas *c, const LnvCanvasCurve *curves, uint32
     for (i = 0u; i < count; ++i) {
         const LnvCanvasCurve *in = &curves[i];
         R2dCurveInst_ out;
-        float box[4], pad, bend, steps;
+        float box[4], pad, far, bend, steps;
         uint32_t parts;
         k.left = count - i;
         for (n = 0u; n < 4u; ++n) out.p[n] = lnv_mat3_transform_point(m, in->p[n]);
         pad = in->width * scale + 2.0f;
-        /* Also numbers that are finite but lead to one that is not. */
-        if (!isfinite(out.p[0].x + out.p[1].x + out.p[2].x + out.p[3].x + out.p[0].y + out.p[1].y + out.p[2].y + out.p[3].y + pad)) {
+        for (far = pad, n = 0u; n < 4u; ++n) far += fabsf(out.p[n].x) + fabsf(out.p[n].y);
+        if (!(far < LNV_R2D_FAR_PX)) {   /* true for NaN, too */
             bad = true;
             continue;
         }
@@ -261,5 +261,5 @@ void lnv_canvas_stroke_curves(LnvCanvas *c, const LnvCanvasCurve *curves, uint32
         }
     }
     r2d_curves_flush(&k);
-    if (bad) lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: a curve with a number that is not finite", r2d_curves_fn);
+    if (bad) lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: a curve with a number that is not finite, or more than %g pixels away", r2d_curves_fn, (double)LNV_R2D_FAR_PX);
 }

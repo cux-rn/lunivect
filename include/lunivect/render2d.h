@@ -12,7 +12,8 @@
  *    targets).
  *  - Recording functions return void. A command that cannot be drawn (a value that is not finite, a limit that is exceeded, a
  *    handle that is stale, a feature that is not built in) is left out, and the rest of the canvas is drawn. The error is in the
- *    log, once and not in every frame; lnv_canvas_error returns the first one, and lnv_context_last_error its text.
+ *    log, once and not in every frame; before lnv_render2d_end, lnv_canvas_error returns the first one, and
+ *    lnv_context_last_error its text.
  *    If a push fails, nothing is drawn until the lnv_canvas_pop that belongs to it.
  *  - Only without memory (LNV_ERR_OUT_OF_MEMORY), without a device (LNV_ERR_DEVICE_LOST) or when pushes and pops do not fit
  *    (LNV_ERR_PRECONDITION) the whole canvas is not drawn: later calls are ignored, and lnv_render2d_end returns the error.
@@ -153,34 +154,29 @@ LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
  * What is pushed beyond that is not drawn, but its pops still fit. */
 #define LNV_CANVAS_MAX_STACK_DEPTH 64u
 
-/** What lnv_canvas_guard_begin returns; its fields are for Render2D only. @stability experimental */
-typedef struct LnvCanvasGuard {
-    const char *who;
-    uint32_t floor;
-    uint32_t extra_pops;
-} LnvCanvasGuard;
-
 /**
- * Before code of somebody else draws on the canvas: a widget, a plugin, a script. Until lnv_canvas_guard_end its pops cannot
- * remove what was pushed before, and errors are recorded with `who` in front. Guards can be nested. Lunivect::UI has one around
+ * Before code of somebody else draws on the canvas: a widget, a plugin, a script. Until lnv_canvas_pop_guard, lnv_canvas_pop cannot
+ * remove what was pushed before: one too many is recorded as LNV_ERR_PRECONDITION, but the canvas is drawn. All errors in between
+ * have `who` in front. Guards can be nested, and take none of the LNV_CANVAS_MAX_STACK_DEPTH places. Lunivect::UI has one around
  * each widget.
- * @param who For the log, such as the name of a class; borrowed until the end of the guard. May be NULL.
- * @return Hand this to lnv_canvas_guard_end.
- * @ownership Borrows `who`.
+ * @param who For the log, such as the name of a class; borrowed until the guard is popped. May be NULL.
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `who` until lnv_canvas_pop_guard.
  * @thread owner thread
  * @stability experimental
  */
-LNV_API LnvCanvasGuard lnv_canvas_guard_begin(LnvCanvas *canvas, const char *who);
+LNV_API void lnv_canvas_push_guard(LnvCanvas *canvas, const char *who);
 
 /**
- * After that code: removes what it has pushed and not popped, so that the rest of the canvas is drawn as if nothing were wrong.
- * @return LNV_OK; LNV_ERR_PRECONDITION if pushes and pops did not fit (also recorded on the canvas and in the log, but the canvas
- *         is drawn); LNV_ERR_INVALID_ARGUMENT if there is no guard.
+ * After that code: pops what it has pushed and not popped, which is recorded as LNV_ERR_PRECONDITION, but the canvas is drawn;
+ * then the guard itself. See lnv_canvas_error for whether there was a mistake. Without a guard the canvas is lost, as with a
+ * lnv_canvas_pop too many.
+ * @return void (errors recorded on canvas).
  * @ownership Ends the borrowing of `who`.
  * @thread owner thread
  * @stability experimental
  */
-LNV_API LnvResult lnv_canvas_guard_end(LnvCanvas *canvas, LnvCanvasGuard guard);
+LNV_API void lnv_canvas_pop_guard(LnvCanvas *canvas);
 
 typedef uint32_t LnvCanvasBlend;
 #define LNV_CANVAS_BLEND_NORMAL 0u     /* source-over (premultiplied) */
@@ -1630,7 +1626,8 @@ typedef struct LnvCanvasCurve {
  * Stroke many cubic Bezier curves: the wires of a node graph, a timeline, a chart. For thousands of them this costs a fraction of
  * lnv_canvas_stroke_path. They are drawn in the order of the array, their ends are cut straight, and those outside of the clip
  * cost next to nothing. The number of colours is not limited.
- * A curve with a number that is not finite is left out, and the canvas records LNV_ERR_INVALID_ARGUMENT; the others are drawn.
+ * A curve with a number that is not finite, or more than 1e9 pixels away, is left out, and the canvas records
+ * LNV_ERR_INVALID_ARGUMENT; the others are drawn.
  * @param curves Borrowed for the call; `count` at most LNV_CANVAS_MAX_CURVES (else LNV_ERR_LIMIT_EXCEEDED, and nothing is drawn).
  * @return void (errors recorded on canvas).
  * @ownership Borrows `curves` for the call.
@@ -1697,7 +1694,7 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
     uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
     uint32_t dropped_commands;       /* commands that could not be drawn; the rest of the canvas is there */
-    uint32_t mean_color_gradients;   /* commands in the mean colour of their gradient: gradient_cache_size was used up */
+    uint32_t approximated_gradients; /* commands with only the first and the last colour of their gradient: gradient_cache_size was used up */
 } LnvRender2DStats;
 
 /** Frozen 1.0 minimum byte size of LnvRender2DStats (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
@@ -1722,7 +1719,7 @@ LNV_INLINE LnvRender2DStats lnv_render2d_stats_init(void)
     s.glyph_paths = 0u;
     s.filter_passes = 0u;
     s.dropped_commands = 0u;
-    s.mean_color_gradients = 0u;
+    s.approximated_gradients = 0u;
     return s;
 }
 

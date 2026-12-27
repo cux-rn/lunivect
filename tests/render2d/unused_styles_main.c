@@ -40,6 +40,7 @@ int main(int argc, char **argv)
         lnv_canvas_stroke_shape(c, &shape, &dashed, &ink);
         lnv_canvas_fill_shape(c, &shape, &ink);
         lnv_canvas_draw_mesh_gradient(c, &mesh);
+        lnv_canvas_stroke_curves(c, NULL, 0u);
         layer.blend = LNV_CANVAS_BLEND_OVERLAY;
         lnv_canvas_push_blend_layer(c, &layer);
         lnv_canvas_push_edge_fade(c, rect, border.widths);

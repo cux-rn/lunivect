@@ -527,6 +527,7 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         cy = inst.xform_t_size[1] + inst.xform_m[1] * inst.quad[0];
         ax = fabsf(inst.xform_m[0] * inst.quad[2]) + fabsf(inst.xform_m[2] * inst.quad[3]);
         ay = fabsf(inst.xform_m[1] * inst.quad[2]) + fabsf(inst.xform_m[3] * inst.quad[3]);
+        if (!isfinite(fabsf(cx) + fabsf(cy) + ax + ay)) box[0] = -INFINITY;   /* it is refused; NaN alone would not be seen here */
         if (cx - ax < box[0]) box[0] = cx - ax;
         if (cy - ay < box[1]) box[1] = cy - ay;
         if (cx + ax > box[2]) box[2] = cx + ax;

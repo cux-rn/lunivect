@@ -113,7 +113,7 @@ class TestCheckUnusedParts(unittest.TestCase):
         parts = guard.ALL_PARTS["render2d"]
         used = MSVC_UNUSED + "".join(f" 0001:0000{i:04x}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(
             ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fill_shape", "lnv_canvas_draw_mesh_gradient",
-             "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade")))
+             "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves")))
         self.assertEqual(guard.check(MSVC_UNUSED, used, parts), [])
         self.assertEqual(len(guard.check(used, used, parts)), len(parts))
         self.assertEqual(len(guard.check(MSVC_UNUSED, MSVC_UNUSED, parts)), len(parts))

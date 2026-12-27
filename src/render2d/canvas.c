@@ -196,28 +196,12 @@ static float r2d_pack_rgb(LnvColor8 c)
     return (float)((uint32_t)c.r | (uint32_t)c.g << 8 | (uint32_t)c.b << 16);   /* 24 bits: exact in a float */
 }
 
-/* The table of gradients is full: one colour, that of the whole gradient on average. */
-static void r2d_mean_paint(LnvCanvas *c, const LnvPaint *paint, LnvR2dInstance_ *inst)
+/* The table of gradients is full: only the first and the last colour. */
+static void r2d_approximated_gradient(LnvRender2D *r)
 {
-    static const char text[] = "render2d: more gradients with other than two colours in a frame than LnvRender2DDesc.gradient_cache_size; the rest have one colour";
-    const LnvGradientStop *s = paint->stops;
-    float sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    uint32_t i, n = paint->stop_count;
-    for (i = 0u; i < n; ++i) {
-        /* Half of the way to each neighbour; the ends go on to 0 and 1. */
-        float from = i == 0u ? 0.0f : 0.5f * (s[i - 1u].offset + s[i].offset), to = i + 1u == n ? 1.0f : 0.5f * (s[i].offset + s[i + 1u].offset);
-        float a = (to > from ? to - from : 0.0f) * ((float)s[i].color.a / 255.0f);
-        sum[0] += a * ((float)s[i].color.r / 255.0f);
-        sum[1] += a * ((float)s[i].color.g / 255.0f);
-        sum[2] += a * ((float)s[i].color.b / 255.0f);
-        sum[3] += a;
-    }
-    for (i = 0u; i < 4u; ++i) inst->paint0[i] = sum[i] * c->opacity;
-    inst->paint1[0] = 0.0f;
-    inst->paint1[1] = 1.0f;
-    inst->meta[1] = 0.0f;
-    c->r2d->pass_mean_gradients++;
-    if (lnv_r2d_is_news_(c->r2d, text)) lnv_context_log(c->r2d->ctx, LNV_LOG_WARN, "render2d", __FILE__, __LINE__, "%s", text);
+    static const char text[] = "render2d: more gradients with other than two colours in a frame than LnvRender2DDesc.gradient_cache_size; the rest have only their first and last colour";
+    r->pass_approximated_gradients++;
+    if (lnv_r2d_is_news_(r, text)) lnv_context_log(r->ctx, LNV_LOG_WARN, "render2d", __FILE__, __LINE__, "%s", text);
 }
 
 /* Fill paint0/paint1/meta[1], and meta[2] of a gradient, for a paint whose coordinates are in DIP (`paint->p0/p1`).
@@ -234,18 +218,18 @@ static bool r2d_fill_paint(LnvCanvas *c, const LnvPaint *paint, const LnvMat3 *l
     }
 
     {
-        const LnvGradientStop *stops = paint->stops;
-        if (paint->stop_count == 2u && stops[0].offset <= 0.0f && stops[1].offset >= 1.0f) {
-            /* Nearly every gradient: the instance has room for two colours. The others share a table. */
-            inst->paint1[0] = r2d_pack_rgb(stops[0].color);
-            inst->meta[2] = r2d_pack_rgb(stops[1].color);
-            inst->meta[1] = (float)(paint->kind | paint->spread << 2 | 16u | (uint32_t)stops[0].color.a << 5 | (uint32_t)stops[1].color.a << 13);
+        const LnvGradientStop *first = &paint->stops[0], *last = &paint->stops[paint->stop_count - 1u];
+        bool two = paint->stop_count == 2u && first->offset <= 0.0f && last->offset >= 1.0f;
+        uint32_t row = 0u;
+        if (!two && lnv_r2d_grad_acquire_(c->r2d, paint, &row) != LNV_OK) {
+            r2d_approximated_gradient(c->r2d);
+            two = true;
+        }
+        if (two) {   /* nearly every gradient: the instance has room for two colours. The others share a table. */
+            inst->paint1[0] = r2d_pack_rgb(first->color);
+            inst->meta[2] = r2d_pack_rgb(last->color);
+            inst->meta[1] = (float)(paint->kind | paint->spread << 2 | 16u | (uint32_t)first->color.a << 5 | (uint32_t)last->color.a << 13);
         } else {
-            uint32_t row = 0u;
-            if (lnv_r2d_grad_acquire_(c->r2d, paint, &row) != LNV_OK) {
-                r2d_mean_paint(c, paint, inst);
-                return true;
-            }
             inst->paint1[0] = ((float)row + 0.5f) / (float)c->r2d->grad_capacity;
             inst->meta[1] = (float)(paint->kind | (paint->spread << 2));
         }
@@ -512,7 +496,7 @@ static void r2d_phys_bounds(const LnvMat3 *mp, LnvRect r, float *x0, float *y0, 
 static LnvR2dStackEntry_ *r2d_push_slot(LnvCanvas *c, LnvR2dStackKind_ kind, const char *fn)
 {
     LnvR2dStackEntry_ *e;
-    if (c->stack_depth >= LNV_CANVAS_MAX_STACK_DEPTH) {
+    if (c->stack_depth - c->guards >= LNV_CANVAS_MAX_STACK_DEPTH) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "%s: state stack exceeded %u entries", fn,
                              (unsigned)LNV_CANVAS_MAX_STACK_DEPTH);
         return NULL;
@@ -1311,8 +1295,8 @@ void lnv_canvas_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
 void lnv_canvas_pop(LnvCanvas *c)
 {
     const LnvR2dStackEntry_ *e;
-    if (c != NULL && c->guarded && c->stack_depth + c->lost_depth <= c->floor) {
-        c->extra_pops++;   /* lnv_canvas_guard_end tells */
+    if (c != NULL && lnv_r2d_at_guard_(c)) {
+        c->guard.extra_pops++;   /* lnv_canvas_pop_guard tells */
         return;
     }
     if (c != NULL && c->lost_depth > 0u && c->error == LNV_OK) {

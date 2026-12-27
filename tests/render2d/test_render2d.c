@@ -322,13 +322,21 @@ static void run_validate(LnvGpuBackend backend)
     LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_OK);
     LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
 
-    /* Sticky error: NaN rect -> draws nothing (background stays blue, NOT cleared to red) */
-    t = r2d_target(&f, lnv_color8(200, 0, 0, 255), 1.0f);
+    /* A NaN rect is not drawn, and the error stays; what comes after it is drawn (RFC-0029 §5.6). */
+    t = r2d_target(&f, lnv_color8(0, 0, 200, 255), 1.0f);
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     lnv_canvas_fill_rect(c, lnv_rect(nan_v, 0, 50, 50), &red);
     LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
-    lnv_canvas_fill_rect(c, lnv_rect(0, 0, 128, 128), &green); /* ignored */
-    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
+    lnv_canvas_fill_rect(c, lnv_rect(0, 0, 50, 50), &green);
+    LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+    if (r2d_readback(&f, px)) {
+        CHECK_PX_TOL(px, 20, 20, 0, 255, 0, 255, 1);
+        CHECK_PX_TOL(px, 64, 64, 0, 0, 200, 255, 1);
+    }
+    LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
+    t = r2d_target(&f, lnv_color8(200, 0, 0, 255), 1.0f);   /* of the canvases that are lost: it must not be seen */
 
     /* Unpopped stack at end -> PRECONDITION */
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
@@ -341,9 +349,10 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_push_snapping(c, true);
     }
     LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_PRECONDITION);   /* there are no pops */
 
     /* Bad gradient stops -> INVALID_ARGUMENT */
+    t.clear_color = lnv_color8(0, 0, 200, 255);
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     {
         LnvGradientStop bad_stops[2] = {{0.8f, lnv_color8(255, 0, 0, 255)}, {0.2f, lnv_color8(0, 0, 255, 255)}};
@@ -356,7 +365,8 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_fill_rect(c, lnv_rect(0, 0, 64, 64), &gp);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
     }
-    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_OK);
+    t.clear_color = lnv_color8(200, 0, 0, 255);
 
     /* Layer validation: size too small -> INVALID_ARGUMENT, larger -> OK, bad opacity/blend -> INVALID_ARGUMENT,
      * depth > LNV_CANVAS_MAX_LAYER_DEPTH -> LIMIT_EXCEEDED (RFC-0007 §6). */
@@ -368,7 +378,7 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_push_layer(c, &bad_ly);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
     }
-    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_PRECONDITION);
 
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     {
@@ -379,7 +389,7 @@ static void run_validate(LnvGpuBackend backend)
         lnv_canvas_push_layer(c, &bad_ly);
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
     }
-    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_PRECONDITION);
 
     LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
     {
@@ -394,7 +404,7 @@ static void run_validate(LnvGpuBackend backend)
         }
         LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
     }
-    LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), LNV_ERR_PRECONDITION);
 
     LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
 
@@ -403,7 +413,7 @@ static void run_validate(LnvGpuBackend backend)
         CHECK_PX_TOL(px, 64, 64, 0, 0, 200, 255, 1);
     }
 
-    /* Gradient cache full in a single frame -> LIMIT_EXCEEDED (with small cache size = 4) */
+    /* Gradient cache full in a single frame: the fifth is drawn without the colour in its middle (with small cache size = 4) */
     {
         LnvRender2DDesc small_d;
         LnvRender2D *r_small = NULL;
@@ -414,8 +424,9 @@ static void run_validate(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
         LNV_CHECK_EQ_INT(lnv_render2d_begin(r_small, &t, &c), LNV_OK);
         for (i = 0u; i < 5u; ++i) {
-            LnvGradientStop st[2] = {
+            LnvGradientStop st[3] = {
                 {0.0f, lnv_color8((uint8_t)(i * 40u), 0, 0, 255)},
+                {0.5f, lnv_color8(0, 200, 0, 255)},
                 {1.0f, lnv_color8(0, 0, 255, 255)},
             };
             LnvPaint gp;
@@ -423,13 +434,16 @@ static void run_validate(LnvGpuBackend backend)
             gp.kind = LNV_PAINT_LINEAR_GRADIENT;
             gp.p1 = lnv_vec2(100, 0);
             gp.stops = st;
-            gp.stop_count = 2u;
-            lnv_canvas_fill_rect(c, lnv_rect(0, 0, 10, 10), &gp);
+            gp.stop_count = 3u;
+            lnv_canvas_fill_rect(c, lnv_rect((float)i * 10.0f, 0, 10, 10), &gp);
         }
-        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_LIMIT_EXCEEDED);
-        LNV_CHECK_EQ_INT(r2d_end(r_small, c), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_render2d_end(r_small, c, NULL), LNV_OK);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
+        if (r2d_readback(&f, px)) CHECK_PX_TOL(px, 45, 5, 87, 0, 116, 255, 1);   /* 160, 0, 0 to 0, 0, 255 */
         lnv_render2d_destroy(r_small);
+        LNV_CHECK_EQ_INT(f.log.warnings, 1);
+        f.log.warnings = 0;
     }
 
     r2d_fx_destroy(&f);
@@ -672,7 +686,7 @@ static void run_inset_shadow(LnvGpuBackend backend)
             if (k == 4) r.w = (float)NAN;
             LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
             lnv_canvas_draw_inset_shadow(c, r, square, arg);
-            LNV_CHECK_EQ_INT(lnv_render2d_end(f.r2d, c, NULL), k < 5 ? LNV_ERR_INVALID_ARGUMENT : LNV_OK);
+            LNV_CHECK_EQ_INT(r2d_end(f.r2d, c), k < 5 ? LNV_ERR_INVALID_ARGUMENT : LNV_OK);
         }
         lnv_canvas_draw_inset_shadow(NULL, rect, square, &sh);
         LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_OK);
@@ -879,7 +893,7 @@ static void run_batch_and_zero_alloc(LnvGpuBackend backend)
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
     LnvPaint red = lnv_paint_solid(lnv_color8(220, 50, 50, 255));
-    LnvGradientStop stops[2] = {{0.0f, lnv_color8(255, 0, 0, 255)}, {1.0f, lnv_color8(0, 255, 0, 255)}};
+    LnvGradientStop stops[3] = {{0.0f, lnv_color8(255, 0, 0, 255)}, {1.0f, lnv_color8(0, 255, 0, 255)}, {1.0f, lnv_color8(0, 0, 255, 255)}};
     LnvPaint grad;
     LnvStroke st;
     LnvBoxShadow sh;
@@ -893,7 +907,7 @@ static void run_batch_and_zero_alloc(LnvGpuBackend backend)
     grad.kind = LNV_PAINT_LINEAR_GRADIENT;
     grad.p1 = lnv_vec2(128.0f, 128.0f);
     grad.stops = stops;
-    grad.stop_count = 2u;
+    grad.stop_count = 3u;
     memset(&st, 0, sizeof(st));
     st.width = 2.0f;
     memset(&sh, 0, sizeof(sh));
@@ -920,7 +934,9 @@ static void run_batch_and_zero_alloc(LnvGpuBackend backend)
             lnv_canvas_fill_rect(c, lnv_rect(x, y, 16, 12), &red);
             lnv_canvas_fill_rounded_rect(c, lnv_rect(x + 2, y + 2, 16, 12), lnv_corner_radii(4.0f), &grad);
             lnv_canvas_fill_ellipse(c, lnv_rect(x, y, 10, 10), &red);
+            grad.stop_count = 2u;   /* two colours need no row of the table */
             lnv_canvas_stroke_line(c, lnv_vec2(x, y), lnv_vec2(x + 12, y + 8), &st, &grad);
+            grad.stop_count = 3u;
             lnv_canvas_draw_box_shadow(c, lnv_rect(x, y, 16, 12), lnv_corner_radii(3.0f), &sh);
         }
 

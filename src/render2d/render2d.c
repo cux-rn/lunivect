@@ -90,7 +90,7 @@ void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...)
     int n = 0;
     va_list ap;
     if (c == NULL || c->error != LNV_OK) return;
-    if (c->who != NULL) n = snprintf(buf, sizeof(buf), "%.60s: ", c->who);
+    if (c->guard.who != NULL) n = snprintf(buf, sizeof(buf), "%.60s: ", c->guard.who);
     if (n < 0) n = 0;
     va_start(ap, fmt);
     vsnprintf(buf + n, sizeof(buf) - (size_t)n, fmt, ap);
@@ -129,42 +129,61 @@ void lnv_r2d_push_end_(LnvCanvas *c, LnvR2dPushMark_ mark)
 
 /* ---- One canvas, many authors ------------------------------------------------------------------ */
 
-LnvCanvasGuard lnv_canvas_guard_begin(LnvCanvas *c, const char *who)
+void lnv_canvas_push_guard(LnvCanvas *c, const char *who)
 {
-    LnvCanvasGuard g;
-    memset(&g, 0, sizeof(g));
-    if (c == NULL) return g;
-    g.who = c->who;
-    g.floor = c->guarded ? c->floor + 1u : 0u;
-    g.extra_pops = c->extra_pops;
-    c->who = who;
-    c->guarded = true;
-    c->floor = c->stack_depth + c->lost_depth;
-    c->extra_pops = 0u;
-    return g;
+    LnvR2dStackEntry_ *e;
+    if (c == NULL || c->r2d == NULL || !c->r2d->canvas_open || c != &c->r2d->canvas || c->error != LNV_OK) return;
+    if (c->lost_guards > 0u || c->guards == LNV_R2D_MAX_GUARDS) {   /* as a push that fails: nothing is drawn until its pop */
+        if (c->lost_guards++ > 0u) return;
+        if (c->lost_depth == 0u) lnv_r2d_canvas_fail_(c, LNV_ERR_LIMIT_EXCEEDED, "lnv_canvas_push_guard: more than %u guards", (unsigned)LNV_R2D_MAX_GUARDS);
+        c->lost_at = c->lost_depth++;
+        return;
+    }
+    e = &c->stack[c->stack_depth++];
+    e->kind = LNV_R2D_STACK_GUARD;
+    e->u.prev_guard = c->guard;
+    c->guards++;
+    c->guard.who = who;
+    c->guard.at = c->stack_depth;
+    c->guard.lost = c->lost_depth;
+    c->guard.extra_pops = 0u;
 }
 
-LnvResult lnv_canvas_guard_end(LnvCanvas *c, LnvCanvasGuard g)
+bool lnv_r2d_at_guard_(const LnvCanvas *c)
 {
-    uint32_t left = 0u, extra;
-    if (c == NULL || !c->guarded) return LNV_ERR_INVALID_ARGUMENT;
-    extra = c->extra_pops;
-    while (c->error == LNV_OK && c->stack_depth + c->lost_depth > c->floor) {
+    if (c->lost_guards > 0u) return c->lost_depth == c->lost_at + 1u;
+    return c->guard.at != 0u && c->stack_depth == c->guard.at && c->lost_depth == c->guard.lost;
+}
+
+static void r2d_guard_report(LnvCanvas *c, uint32_t n, const char *what)
+{
+    char buf[160];
+    if (n == 0u) return;
+    (void)snprintf(buf, sizeof(buf), "%.60s: %u %s", c->guard.who != NULL ? c->guard.who : "canvas", (unsigned)n, what);
+    r2d_report(c->r2d, LNV_ERR_PRECONDITION, buf);
+    if (c->first_error == LNV_OK) c->first_error = LNV_ERR_PRECONDITION;   /* not `error`: everything is in order again */
+}
+
+void lnv_canvas_pop_guard(LnvCanvas *c)
+{
+    uint32_t left = 0u;
+    if (c == NULL || c->r2d == NULL || !c->r2d->canvas_open || c != &c->r2d->canvas || c->error != LNV_OK) return;
+    if (c->lost_guards > 0u) {
+        if (--c->lost_guards == 0u) c->lost_depth = c->lost_at;
+        return;
+    }
+    if (c->guard.at == 0u) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_PRECONDITION, "lnv_canvas_pop_guard: there is no guard");
+        return;
+    }
+    for (; !lnv_r2d_at_guard_(c); ++left) {
         lnv_canvas_pop(c);
-        left++;
+        if (c->error != LNV_OK) return;
     }
-    if (c->error == LNV_OK && (left > 0u || extra > 0u)) {
-        char buf[160];
-        (void)snprintf(buf, sizeof(buf), "%.60s: %u lnv_canvas_push_* without lnv_canvas_pop, %u lnv_canvas_pop too many", c->who != NULL ? c->who : "canvas",
-                       (unsigned)left, (unsigned)extra);
-        r2d_report(c->r2d, LNV_ERR_PRECONDITION, buf);
-        if (c->first_error == LNV_OK) c->first_error = LNV_ERR_PRECONDITION;
-    }
-    c->who = g.who;
-    c->guarded = g.floor != 0u;
-    c->floor = g.floor != 0u ? g.floor - 1u : 0u;
-    c->extra_pops = g.extra_pops;
-    return left > 0u || extra > 0u ? LNV_ERR_PRECONDITION : LNV_OK;
+    r2d_guard_report(c, left, "lnv_canvas_push_* without lnv_canvas_pop");   /* two messages: each of them is in the log once */
+    r2d_guard_report(c, c->guard.extra_pops, "lnv_canvas_pop too many");
+    c->guard = c->stack[--c->stack_depth].u.prev_guard;
+    c->guards--;
 }
 
 /* ---- Format & pipeline helpers --------------------------------------------------------------- */
@@ -1540,7 +1559,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->pass_first_run = r->pass_last_run = 0u;
     r->pass_seq++;
     r->pass_grad_used = 0u;
-    r->pass_mean_gradients = 0u;
+    r->pass_approximated_gradients = 0u;
     r->pass_glyph_hits = 0u;
     r->pass_glyph_misses = 0u;
     r->pass_glyph_paths = 0u;
@@ -2086,7 +2105,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     stats.size = (uint32_t)sizeof(stats);
     stats.gradients = r->pass_grad_used;
     stats.dropped_commands = c->failed;
-    stats.mean_color_gradients = r->pass_mean_gradients;
+    stats.approximated_gradients = r->pass_approximated_gradients;
     stats.upload_bytes = r->pending_upload_bytes_for_pass;
     stats.glyph_cache_hits = r->pass_glyph_hits;
     stats.glyph_cache_misses = r->pass_glyph_misses;

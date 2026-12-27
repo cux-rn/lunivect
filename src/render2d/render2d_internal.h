@@ -179,6 +179,7 @@ typedef struct LnvR2dLayerTex_ {
 /* ---- Layer filters (filter.c, RFC-0029 §3.2) ------------------------------------------------- */
 
 #define LNV_R2D_BOX_LIMIT (1 << 20)   /* coordinates of boxes, in pixels */
+#define LNV_R2D_FAR_PX 1e9f           /* a vertex shader can still take the square of a length: no corner becomes infinite */
 #define LNV_R2D_BLOOM_LEVELS 7u       /* the coarsest cells of a bloom are 128 pixels wide */
 
 /* Half-open integer box in main-canvas pixels; may lie partly or wholly outside the canvas. */
@@ -429,12 +430,22 @@ typedef uint32_t LnvR2dStackKind_;
 #define LNV_R2D_STACK_LAYER           6u
 #define LNV_R2D_STACK_CLIP_MASK       7u
 #define LNV_R2D_STACK_CLIP_PATH       8u
+#define LNV_R2D_STACK_GUARD           9u
+#define LNV_R2D_MAX_GUARDS            16u   /* on the stack, besides LNV_CANVAS_MAX_STACK_DEPTH others */
 
 struct LnvR2dStackEntry_;
 /* Draws a finished layer in lnv_canvas_pop, in place of an image: `layer` with the coordinates `uv` is what belongs into `box` (in
  * pixels of the main canvas); NULL = the layer is empty or not visible. */
 typedef void (*LnvR2dComposite_)(LnvCanvas *c, const struct LnvR2dStackEntry_ *e, const LnvR2dPass_ *layer, const LnvR2dBox_ *box,
                                  const float uv[4]);
+
+/* The innermost guard: pops stop at its entry, and at the pushes that had been lost before it. */
+typedef struct LnvR2dGuard_ {
+    const char *who;
+    uint32_t at;               /* `stack_depth` with it on the stack; 0 = there is none */
+    uint32_t lost;             /* `lost_depth` when it was pushed */
+    uint32_t extra_pops;
+} LnvR2dGuard_;
 
 typedef struct LnvR2dStackEntry_ {
     LnvR2dStackKind_ kind;
@@ -484,6 +495,7 @@ typedef struct LnvR2dStackEntry_ {
             LnvRect fade_rect;
             LnvInsets fade;
         } layer;
+        LnvR2dGuard_ prev_guard;
         float prev_opacity;
         LnvCanvasBlend prev_blend;
         bool prev_snapping;
@@ -505,9 +517,10 @@ struct LnvCanvas {
     LnvResult first_error;     /* also those that only cost one command */
     uint32_t failed;           /* errors so far */
     uint32_t lost_depth;       /* pushes that failed, and all pushes since: until their pops nothing is drawn */
-    const char *who;           /* lnv_canvas_guard_begin */
-    bool guarded;
-    uint32_t floor, extra_pops;   /* of the guard: pops do not go below it */
+    LnvR2dGuard_ guard;
+    uint32_t guards;           /* on the stack */
+    uint32_t lost_guards;      /* that had no place on it; `lost_at`: `lost_depth` at the first of them */
+    uint32_t lost_at;
 
     /* Active pass state (pass 0 = main target; >0 = offscreen layer / clip-mask pass) */
     uint32_t current_pass;
@@ -534,7 +547,7 @@ struct LnvCanvas {
     bool snapping;
 
     uint32_t stack_depth;
-    LnvR2dStackEntry_ stack[LNV_CANVAS_MAX_STACK_DEPTH];
+    LnvR2dStackEntry_ stack[LNV_CANVAS_MAX_STACK_DEPTH + LNV_R2D_MAX_GUARDS];
 };
 
 /* An error or warning that has been in the log. */
@@ -558,7 +571,7 @@ struct LnvRender2D {
     uint32_t atlas_max_arrays;
     uint32_t grad_capacity;
     LnvR2dSeen_ seen[LNV_R2D_SEEN_COUNT];
-    uint32_t pass_mean_gradients;
+    uint32_t pass_approximated_gradients;
 
     /* GPU resources owned by Render2D */
     LnvGpuShader vs;
@@ -683,6 +696,8 @@ typedef struct LnvR2dPushMark_ {
     uint32_t depth, failed;
 } LnvR2dPushMark_;
 bool lnv_r2d_push_begin_(LnvCanvas *c, LnvR2dPushMark_ *out);
+/* Nothing is left to pop but the guard itself. */
+bool lnv_r2d_at_guard_(const LnvCanvas *c);
 void lnv_r2d_push_end_(LnvCanvas *c, LnvR2dPushMark_ mark);
 /* Whether this has not been in the log for the last 600 frames. Numbers in it do not count. */
 bool lnv_r2d_is_news_(LnvRender2D *r, const char *text);

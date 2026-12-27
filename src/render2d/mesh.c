@@ -69,7 +69,7 @@ static bool r2d_mesh_points(const LnvCanvas *c, const LnvCanvasMeshGradient *g, 
             if (snap) p = lnv_vec2(x0 + at.x * (x1 - x0), y0 + at.y * (y1 - y0));
             else if (g->points == NULL) p = lnv_mat3_transform_point(m, lnv_vec2(g->rect.x + at.x * g->rect.w, g->rect.y + at.y * g->rect.h));
             else p = lnv_mat3_transform_point(m, g->points[y * g->columns + x]);
-            if (!(fabsf(p.x) < 1e9f) || !(fabsf(p.y) < 1e9f)) return false;   /* nobody sees such a mesh as it is meant */
+            if (!(fabsf(p.x) < LNV_R2D_FAR_PX) || !(fabsf(p.y) < LNV_R2D_FAR_PX)) return false;   /* nobody sees such a mesh as it is meant */
             out[y * g->columns + x] = p;
         }
     }
