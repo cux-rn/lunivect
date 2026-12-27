@@ -508,6 +508,7 @@ static void test_doc_tabs_tab_view_dirty_layout_hover_a11y_and_hc(void)
     dt_step_(&f, 420.0f, 220.0f, 16);
     LNV_CHECK_EQ_INT((int)rec.close_count, 1);
     LNV_CHECK_EQ_INT(rec.last_close_idx, 2);
+    LNV_CHECK(rec.last_close_page.id == p_clos.id);
 
     /* Semantic children follow visual order: [p_pin (sub_id=2), p_uncl (1), p_clos (3)], pos_in_set 1..3. */
     kcnt = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(tv), kids, 8u);
