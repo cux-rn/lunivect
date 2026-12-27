@@ -5574,6 +5574,145 @@ static void test_class_takes_the_drop(void)
     dr_close(&s.f);
 }
 
+typedef struct DrReentryProbe {
+    LnvUi *watch_ui;
+    uint32_t calls;
+    uint32_t seen_depth;
+    LnvResult update_r;
+} DrReentryProbe;
+
+static void dr_reentry_check(DrReentryProbe *p)
+{
+    p->calls++;
+    p->seen_depth = p->watch_ui->callback_depth;
+    p->update_r = lnv_ui_update(p->watch_ui);
+#if !defined(LNV_DEBUG)
+    lnv_ui_destroy(p->watch_ui); /* refused re-entrantly; debug build asserts */
+#endif
+}
+
+static void dr_reentry_release(void *user) { dr_reentry_check((DrReentryProbe *)user); }
+
+static void dr_reentry_prepare(void *user, LnvViewportId viewport)
+{
+    LNV_UNUSED(viewport);
+    dr_reentry_check((DrReentryProbe *)user);
+}
+
+static void dr_reentry_in_host_start(DrHost *h)
+{
+    LnvUi *ui = h->from->ui;
+    LNV_CHECK_EQ_U64(ui->callback_depth, 0u);
+    LNV_CHECK(ui->no_destroy_depth > 0u);
+    LNV_CHECK_OK(lnv_ui_update(ui)); /* host.start may still update the UI */
+#if !defined(LNV_DEBUG)
+    lnv_ui_destroy(ui); /* refused re-entrantly; debug build asserts */
+#endif
+}
+
+static LnvResult dr_reentry_provide(void *user, const char *type, LnvStrBuf *out)
+{
+    LNV_UNUSED(user);
+    return lnv_strbuf_append_cstr(out, type);
+}
+
+/* KI-1215: drag entry points that invoke offer.release or host.prepare must hold callback_depth so a callback cannot
+ * destroy LnvUi mid-call (and lnv_uidrag_destroy_ / host.start must reject re-entrant lnv_ui_destroy too). */
+static void test_destroy_in_callbacks(void)
+{
+    int way;
+    for (way = 0; way < 7; ++way) {
+        DrScene a, b;
+        DrHost h;
+        DrReentryProbe probe;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDataOffer offer = lnv_data_offer_default();
+        memset(&probe, 0, sizeof(probe));
+        offer.types = g_dr_html;
+        offer.type_count = 1u;
+        offer.provide = dr_reentry_provide;
+        offer.release = dr_reentry_release;
+        offer.user = &probe;
+
+        if (way == 6) {
+            /* lnv_uidrag_updated_ -> host.start: update still allowed, destroy refused. */
+            if (!dr_scene_with(&a, &host)) return;
+            h.from = &a.f;
+            h.run = dr_reentry_in_host_start;
+            dr_lift(&a);
+            dr_move(&a.f, 500.0f, 20.0f);
+            LNV_CHECK_EQ_U64(h.started, 1u);
+            LNV_CHECK_EQ_U64(a.f.ui->no_destroy_depth, 0u);
+            dr_host_release(&h);
+            dr_close(&a.f);
+            continue;
+        }
+
+        if (way == 3) {
+            /* lnv_uidrag_updated_ -> host.prepare */
+            host.prepare = dr_reentry_prepare;
+            host.user = &probe;
+            if (!dr_scene_with(&a, &host)) return;
+            probe.watch_ui = a.f.ui;
+            dr_lift(&a); /* triggers update -> lnv_uidrag_updated_ -> host.prepare */
+            LNV_CHECK_EQ_U64(probe.calls, 1u);
+            LNV_CHECK(probe.seen_depth > 0u);
+            LNV_CHECK_EQ_INT(probe.update_r, LNV_ERR_PRECONDITION);
+            dr_close(&a.f);
+            continue;
+        }
+
+        if (way == 2) {
+            /* lnv_ui_drop_input releasing the last payload ref after onDrop cancelled the source UI. */
+            host.cancel = dr_host_cancel_and_release;
+            if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+            a.card->desc.offer = &offer;
+            g_dr_source_ui = a.f.ui;
+            b.box->hook = dr_cancel_source_hook;
+            b.box->hook_in = LNV_UI_EVENT_DROP;
+            probe.watch_ui = b.f.ui;
+            dr_lift(&a);
+            dr_move(&a.f, 500.0f, 20.0f);
+            (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+            (void)dr_over(&b.f, &h, LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
+            LNV_CHECK_EQ_U64(probe.calls, 1u);
+            LNV_CHECK(probe.seen_depth > 0u);
+            LNV_CHECK_EQ_INT(probe.update_r, LNV_ERR_PRECONDITION);
+            dr_close(&a.f);
+            dr_close(&b.f);
+            continue;
+        }
+
+        if (!dr_scene_with(&a, way == 1 ? &host : NULL)) return;
+        a.card->desc.offer = &offer;
+        probe.watch_ui = a.f.ui;
+        dr_lift(&a);
+        if (way == 0) {
+            /* lnv_ui_cancel_drag -> offer.release */
+            LNV_CHECK_OK(lnv_ui_cancel_drag(a.f.ui));
+        } else if (way == 1) {
+            /* lnv_ui_drag_out_finished -> offer.release (host already released its ref) */
+            LnvDragOutEventData end;
+            dr_move(&a.f, 500.0f, 20.0f);
+            LNV_REQUIRE(h.started == 1u);
+            dr_host_release(&h);
+            end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+            LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        } else if (way == 4) {
+            /* lnv_node_destroy -> lnv_uidrag_node_leaving_ -> offer.release */
+            lnv_node_destroy(a.f.ui, a.card->node);
+        } else {
+            /* lnv_ui_destroy -> lnv_uidrag_destroy_ -> offer.release */
+            lnv_ui_destroy(a.f.ui);
+            a.f.ui = NULL;
+        }
+        LNV_CHECK_EQ_U64(probe.calls, 1u);
+        LNV_CHECK(probe.seen_depth > 0u);
+        LNV_CHECK_EQ_INT(probe.update_r, LNV_ERR_PRECONDITION);
+        dr_close(&a.f);
+    }
+}
+
 LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.source_ends_in_another_handler", test_source_ends_in_another_handler},
     {"ui.drag.back_on_its_source", test_back_on_its_source},
@@ -5672,6 +5811,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.started_in_what_is_destroyed", test_started_in_what_is_destroyed},
     {"ui.drag.source_in_a_target", test_source_in_a_target},
     {"ui.drag.class_takes_the_drop", test_class_takes_the_drop},
+    {"ui.drag.destroy_in_callbacks", test_destroy_in_callbacks},
     {"ui.drag.content_is_released", test_content_is_released},
     {"ui.drag.source_gone_before_the_drop", test_source_gone_before_the_drop},
     {"ui.drag.source_gone_while_over_another_ui", test_source_gone_while_over_another_ui},

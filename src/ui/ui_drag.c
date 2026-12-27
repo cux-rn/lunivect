@@ -661,7 +661,12 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     if (shows && p->offer.make_files != NULL) offer.make_files = lnv_uidrag_offer_make_files_;
     offer.user = p;
     p->refs += 2u; /* one for the host, one for this function */
+    /* host.start may update, draw and call lnv_ui_drop_input before returning (Windows modal drag loop), but must not destroy ui. */
+    (void)lnv_ui_end_call_(ui, LNV_OK);
+    ui->no_destroy_depth++;
     r = d->host.start(d->host.user, d->viewport, &offer, others != LNV_DRAG_ACTION_NONE ? others : LNV_DRAG_ACTION_COPY, p, &p->out_id);
+    ui->no_destroy_depth--;
+    (void)lnv_ui_begin_call_(ui);
     if (r != LNV_OK) p->refs--;
     if (d->serial != serial) { /* over already: the source is gone, or the program has cancelled it */
         if (r == LNV_OK && !p->out_cancelled && p->dropped == LNV_DRAG_ACTION_NONE && d->host.cancel != NULL) {
@@ -699,9 +704,10 @@ static void lnv_uidrag_updated_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     if (d->own == NULL && !d->over && d->owed == NULL) return;
+    if (lnv_ui_begin_call_(ui) != LNV_OK) return;
     if (d->owed != NULL) lnv_uidrag_text_back_(ui, d);
     lnv_uidrag_after_update_(ui, d);
-    lnv_ui_flush_deferred_destroys_(ui); /* what delegates and handlers have destroyed in there */
+    (void)lnv_ui_end_call_(ui, LNV_OK); /* flushes what delegates and handlers have destroyed in there */
 }
 
 static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
@@ -727,7 +733,8 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 static void lnv_uidrag_node_leaving_(LnvUi *ui, LnvNode node)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    if (node.id == ui->root.id) return; /* the root cannot be destroyed */
+    if (node.id == ui->root.id || d->own == NULL) return; /* the root cannot be destroyed */
+    if (lnv_ui_begin_call_(ui) != LNV_OK) return;
     /* Its onDragFinish can begin again, with another pointer that is down. */
     while (d->own != NULL && lnv_uiev_is_ancestor_ext_(ui, node, d->own->source)) {
         if (d->stage >= LNV_UIDRAG_DROPPING_) {
@@ -736,16 +743,19 @@ static void lnv_uidrag_node_leaving_(LnvUi *ui, LnvNode node)
             lnv_uidrag_cancel_(ui, d, true);
         }
     }
+    (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 
 static void lnv_uidrag_destroy_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     d->closing = true;
+    (void)lnv_ui_begin_call_(ui);
     lnv_uidrag_cancel_(ui, d, false);
     lnv_uidrag_leave_(ui, d);
     lnv_uidrag_untake_(d);
     if (d->owed != NULL) lnv_uidrag_payload_release_(d->owed);
+    (void)lnv_ui_end_call_(ui, LNV_OK);
     lnv_vec_destroy(&d->parts);
     lnv_w_text_cache_fini_(ui, &d->count_text);
     lnv_vec_destroy(&d->asks);
@@ -974,7 +984,8 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
     LNV_VERIFY_ARG(ui != NULL && desc != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_start_drag");
     if (r != LNV_OK) return r;
-    ui->callback_depth++;
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     return lnv_ui_end_call_(ui, lnv_uidrag_start_(ui, source, desc));
 }
 
@@ -984,12 +995,13 @@ LnvResult lnv_ui_cancel_drag(LnvUi *ui)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_cancel_drag");
     if (r != LNV_OK) return r;
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     if (ui->drag != NULL) {
         LnvUiDrag_ *d = lnv_uidrag_get_(ui);
         if (d->own == NULL || d->own->dropped == LNV_DRAG_ACTION_NONE) lnv_uidrag_cancel_(ui, d, true);
     }
-    lnv_ui_flush_deferred_destroys_(ui);
-    return LNV_OK;
+    return lnv_ui_end_call_(ui, LNV_OK);
 }
 
 LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
@@ -1009,6 +1021,12 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         lnv_ui_flush_deferred_destroys_(ui);
         return LNV_ERR_NOT_FOUND;
     }
+    /* Reclaim lists destroyed during take_in_ (their unsubscribe callbacks run with callback_depth > 0 inside reclaim)
+     * before reading final row numbers and dispatching onDragFinish. */
+    lnv_ui_flush_deferred_destroys_(ui);
+    if (d->serial != serial) return LNV_OK;
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     a = lnv_uidrag_end_args_(d);
     a.position = end->dropped ? lnv_vec2(end->x, end->y) : lnv_vec2(NAN, NAN);
     a.result = end->result;
@@ -1024,8 +1042,7 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         a.cancelled = !end->dropped && end->result == LNV_OK; /* or the system does not tell that nobody wanted it */
     }
     lnv_uidrag_finish_(ui, d, &a);
-    lnv_ui_flush_deferred_destroys_(ui);
-    return LNV_OK;
+    return lnv_ui_end_call_(ui, LNV_OK);
 }
 
 /* Which of `in->types` can be types, in `d->foreign_index`. false: a drag of another program is over the UI, and it had
@@ -1173,6 +1190,8 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_drop_input: invalid input");
     }
     if (d->over && !d->system) return LNV_OK; /* the pointer drags something of our own: there cannot be two */
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     p = (LnvUiDragPayload_ *)in->session;
     if (p != NULL && p->thread_id != lnv_thread_current_id()) p = NULL; /* only its types can be used here */
     r = in->phase == LNV_DROP_PHASE_LEAVE ? LNV_OK : lnv_uidrag_check_input_(ui, p, in);
@@ -1184,6 +1203,5 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
         r = lnv_uidrag_input_(ui, d, p, viewport, in, out);
         if (p != NULL) lnv_uidrag_payload_release_(p);
     }
-    lnv_ui_flush_deferred_destroys_(ui);
-    return r;
+    return lnv_ui_end_call_(ui, r);
 }
