@@ -6400,6 +6400,62 @@ static void test_random_callbacks_release(void)
     }
 }
 
+/* KI-1220: dragging a reorderable row out to a system drag and dropping it back onto its original slot
+ * must suppress onDrop (reply NONE + onDragLeave), matching in-window release. */
+static void test_system_drag_back_to_same_slot(void)
+{
+    static const char *const types[] = { "text/plain" };
+    int slot;
+    for (slot = 0; slot < 3; ++slot) {
+        LnvUiDragHost host = lnv_ui_drag_host_default();
+        LnvDropInput in = lnv_drop_input_default();
+        LnvDragOutEventData end;
+        LnvDropReply reply;
+        RlHost h;
+        RlUi a;
+        bool opened;
+        memset(&h, 0, sizeof(h));
+        host.user = &h;
+        host.start = rl_host_start;
+        g_rl_host = &host;
+        opened = rl_open(&a, RL_LIST, 6u);
+        g_rl_host = NULL;
+        if (!opened) return;
+        g_rl_desc = lnv_ui_drag_desc_default();
+        g_rl_desc.text = "row";
+        a.hook[RL_IN_PREPARE] = rl_start_with_desc;
+        rl_lift(&a, 1u);
+        rl_to(&a, lnv_vec2(-50.0f, -50.0f));
+        rl_step(&a, 16);
+        LNV_REQUIRE(h.started == 1u && h.session != NULL);
+        in.phase = LNV_DROP_PHASE_OVER;
+        in.position = slot == 0 ? rl_at(&a, 1u, 0.2f) : (slot == 1 ? rl_at(&a, 1u, 0.8f) : rl_at(&a, 4u, 0.8f));
+        in.allowed = LNV_DRAG_ACTION_MOVE;
+        in.types = types;
+        in.type_count = 1u;
+        in.session = h.session;
+        a.drops = 0u;
+        LNV_CHECK_OK(lnv_ui_drop_input(a.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_MOVE);
+        in.phase = LNV_DROP_PHASE_DROP;
+        LNV_CHECK_OK(lnv_ui_drop_input(a.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+        if (slot < 2) {
+            LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_NONE);
+            LNV_CHECK_EQ_U64(a.drops, 0u);
+        } else {
+            LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_MOVE);
+            LNV_CHECK_EQ_U64(a.drops, 1u);
+        }
+        memset(&end, 0, sizeof(end));
+        end.drag_id = 1u;
+        end.accepted = reply.action != LNV_DRAG_ACTION_NONE;
+        end.action = reply.action;
+        LNV_CHECK_OK(lnv_ui_drag_out_finished(a.ui, &end));
+        if (h.offer.release != NULL) h.offer.release(h.offer.user);
+        rl_close(&a);
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.move_items_random", test_move_items_random},
     {"ui.reorder.move_items_far_apart", test_move_items_far_apart},
@@ -6503,5 +6559,6 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.commands_in_drop", test_commands_in_drop},
     {"ui.reorder.list_stuck_on_release", test_list_stuck_on_release},
     {"ui.reorder.random_callbacks_release", test_random_callbacks_release},
+    {"ui.reorder.system_drag_back_to_same_slot", test_system_drag_back_to_same_slot},
 };
 LNV_TEST_SUITE_COUNT(ui_reorder);

@@ -389,11 +389,7 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
     target = d->target;
     memset(&done, 0, sizeof(done));
     e = lnv_uidrag_ask_of_(d, target);
-    if (e != NULL && lnv_uidrag_is_reorder_(ui, p, lnv_ui_get_node_(ui, target))) {
-        stays = lnv_uidrag_stays_(ui, lnv_ui_get_node_(ui, target), p, &e->place);
-    } else if (e != NULL) {
-        stays = lnv_uidrag_text_stays_(ui, p, e);
-    }
+    stays = lnv_uidrag_drop_stays_(ui, lnv_ui_get_node_(ui, target), p, e);
     if (stays) {
         /* Nothing changes: the control gets onDragLeave. */
     } else if (target.id != 0u) {

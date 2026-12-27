@@ -273,6 +273,8 @@ void lnv_uidrag_leave_(LnvUi *ui, LnvUiDrag_ *d);
 void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags);
 /* onDrop at the target. `in`: where the content is if it comes from another program. Runs handlers. */
 LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *in);
+/* Whether dropping `p` at `ask` would leave rows or text in the place they already occupy. */
+bool lnv_uidrag_drop_stays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *ask);
 /* Scrolls what is below the pointer if that is near an edge. Runs handlers. */
 void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d);
 

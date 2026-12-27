@@ -561,6 +561,13 @@ LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type)
 
 /* ==== The drop =============================================================================== */
 
+bool lnv_uidrag_drop_stays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *ask)
+{
+    if (n == NULL || p == NULL || ask == NULL) return false;
+    if (lnv_uidrag_is_reorder_(ui, p, n)) return lnv_uidrag_stays_(ui, n, p, &ask->place);
+    return lnv_uidrag_text_stays_(ui, p, ask);
+}
+
 /* Code of the application has run: `ask` can still be dropped. Otherwise the target or the source has gone, another drag has begun, or
  * nobody knows the numbers of the rows. */
 static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *ask)
@@ -569,7 +576,7 @@ static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiD
     if (n == NULL || d->over || ask->action == LNV_DRAG_ACTION_NONE || lnv_uidrag_is_behind_(ui, ask->node)) return false;
     if (p == NULL) return true;
     if (p->ui == NULL || (p->follows && (p->items.count == 0u || lnv_uidrag_is_behind_(p->ui, p->items.list)))) return false;
-    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place) || lnv_uidrag_text_stays_(ui, p, ask)) return false;
+    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place) || lnv_uidrag_drop_stays_(ui, n, p, ask)) return false;
     return ask->type != LNV_UIDRAG_NO_TYPE_ || lnv_uidrag_is_reorder_(ui, p, n);
 }
 
