@@ -1323,7 +1323,8 @@ LNV_API LnvNode lnv_ui_root(const LnvUi *ui);
 
 /**
  * Append `child` as the last child of `parent` (detaching it from any prior parent; RFC-0011 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also: `child` is being destroyed), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of both nodes.
  * @thread owner-thread
  * @stability stable
@@ -1335,7 +1336,8 @@ LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);
  * A page that is in the same TabView already moves: the page in view stays in view with its focus, scroll positions and
  * animations, nobody hears FOCUS_LOST, `selectedIndex` follows it, and onTabChange comes once, at the end, if that is another
  * number now.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also: `child` is being destroyed), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of nodes.
  * @thread owner-thread
  * @stability stable
@@ -1344,7 +1346,8 @@ LNV_API LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode chil
 
 /**
  * Detach `node` from its parent while keeping it and its properties alive (RFC-0011 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_PRECONDITION (root of an active secondary viewport), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_PRECONDITION (root of an active secondary viewport), LNV_ERR_STALE_HANDLE (also: `node` is being
+ *         destroyed), LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of `node`.
  * @thread owner-thread
  * @stability stable

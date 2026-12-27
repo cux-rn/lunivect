@@ -1034,7 +1034,6 @@ void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui)
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
 {
     if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
-    if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
     lnv_uiev_clear_pointers_for_viewport_(ui, viewport);
     if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
         lnv_uiev_clear_hover_after_viewport_detach_(ui);

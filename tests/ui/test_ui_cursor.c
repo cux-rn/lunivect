@@ -875,26 +875,112 @@ static void test_finger_holds(void)
     cu_frame_(&g);
     LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 250.0f, 50.0f), LNV_CURSOR_TEXT);
     LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 350.0f, 50.0f), LNV_CURSOR_DEFAULT);
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.x = 250.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.u.pointer.buttons = 0u;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT); /* nothing rests where the finger was */
     cu_close_(&g);
 }
 
-/* The keyboard on the screen is there, and the focus goes to a field below it: everything moves up under a mouse that rests. */
+static void cu_begins_drag_(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    LnvUiDragDesc d = lnv_ui_drag_desc_default();
+    LNV_UNUSED(user);
+    d.allowed = LNV_DRAG_ACTION_MOVE;
+    d.flags = LNV_UI_DRAG_STAY_INSIDE;
+    LNV_CHECK_OK(lnv_ui_start_drag(ui, e->current, &d));
+}
+
+/* A drag has been cancelled, and the button is still down: the arrow, until the pointer moves. Also when it had not moved yet. */
+static void test_drag_is_cancelled(void)
+{
+    int moved;
+    for (moved = 0; moved < 2; ++moved) {
+        CuRig_ g;
+        LnvNode n;
+        LNV_REQUIRE(cu_open_(&g));
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(g.ui, NULL));
+        n = cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 0.0f, CU_W, CU_H), LNV_CURSOR_TEXT);
+        LNV_CHECK_OK(lnv_node_on(g.ui, n, LNV_UI_EVENT_DRAG_PREPARE, 0u, cu_begins_drag_, NULL, NULL));
+        cu_frame_(&g);
+        LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_DOWN, 100.0f, 100.0f), LNV_CURSOR_TEXT);
+        (void)cu_send_(&g, LNV_EVENT_POINTER_MOVE, 120.0f, 100.0f);
+        LNV_CHECK(g.ui->drag->has_pointer);
+        if (moved != 0) (void)cu_send_(&g, LNV_EVENT_POINTER_MOVE, 130.0f, 100.0f);
+        LNV_CHECK_OK(lnv_ui_cancel_drag(g.ui));
+        cu_frame_(&g);
+        LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+        (void)cu_send_(&g, LNV_EVENT_POINTER_UP, 130.0f, 100.0f);
+        LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 131.0f, 100.0f), LNV_CURSOR_TEXT);
+        cu_close_(&g);
+    }
+}
+
+/* A link is one from the first pixel of its first letter to the last pixel of its last, and nothing beside it is. */
+static void test_all_of_a_link(void)
+{
+    CuRig_ g;
+    LnvRichTextSpan spans[5];
+    LnvNode text;
+    LnvRect box;
+    float x, letter;
+    uint32_t i;
+    LNV_REQUIRE(cu_open_(&g));
+    text = cu_node_(&g, g.board, LNV_WIDGET_RICH_TEXT, 0.0f, 0.0f, 0.0f, 0.0f);
+    memset(spans, 0, sizeof(spans));
+    for (i = 0u; i < LNV_ARRAY_COUNT(spans); ++i) { /* AA AA AA AA AA: the second and the third are links, and the last */
+        spans[i].text_utf8 = "AA";
+        spans[i].text_len = 2u;
+        spans[i].link_id = i == 1u || i == 2u || i == 4u ? i : 0u;
+    }
+    LNV_CHECK_OK(lnv_rich_text_set_spans(g.ui, text, spans, LNV_ARRAY_COUNT(spans)));
+    cu_frame_(&g);
+    cu_frame_(&g);
+    box = lnv_node_window_bounds(g.ui, text);
+    letter = box.w / 10.0f;
+    LNV_REQUIRE(letter > 4.0f);
+    for (x = 0.5f; x < box.w; x += 1.0f) {
+        const float at = x / letter;
+        const bool link = (at > 2.0f && at < 6.0f) || at > 8.0f;
+        const bool edge = fabsf(x - 2.0f * letter) < 0.6f || fabsf(x - 6.0f * letter) < 0.6f || fabsf(x - 8.0f * letter) < 0.6f || box.w - x < 0.6f;
+        const LnvSystemCursor c = cu_send_(&g, LNV_EVENT_POINTER_MOVE, box.x + x, box.y + box.h * 0.5f);
+        if (!edge) LNV_CHECK_EQ_INT(c == LNV_CURSOR_POINTER, link);
+    }
+    cu_close_(&g);
+}
+
+/* The keyboard on the screen is there, and the caret goes to a line below it: everything moves up under a mouse that rests. That is
+ * neither a layout nor another style. */
 static void test_keyboard_pushes(void)
 {
     CuRig_ g;
     LnvUiSafeInsets in = lnv_ui_safe_insets_default();
-    LnvNode field;
+    LnvNode area;
+    LnvEvent ev;
     LNV_REQUIRE(cu_open_(&g));
     (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 0.0f, CU_W, 200.0f), LNV_CURSOR_MOVE);
     (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 200.0f, CU_W, 150.0f), LNV_CURSOR_CROSSHAIR);
-    field = cu_node_(&g, g.board, LNV_WIDGET_TEXT_FIELD, 0.0f, 350.0f, 200.0f, 40.0f);
+    area = cu_node_(&g, g.board, LNV_WIDGET_TEXT_AREA, 0.0f, 150.0f, 200.0f, 240.0f);
+    LNV_CHECK_OK(lnv_node_set_string(g.ui, area, LNV_PROP_TEXT, "0\n1\n2\n3\n4\n5\n6\n7\n8\n9"));
     in.ime.bottom = 200.0f;
     in.ime_visible = true;
     LNV_CHECK_OK(lnv_ui_set_safe_insets(g.ui, &in));
     cu_frame_(&g);
     LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 250.0f, 100.0f), LNV_CURSOR_MOVE);
+    LNV_CHECK_OK(lnv_node_focus(g.ui, area, LNV_FOCUS_PROGRAM));
     cu_frame_(&g);
-    LNV_CHECK_OK(lnv_node_focus(g.ui, field, LNV_FOCUS_PROGRAM));
+    cu_frame_(&g);
+    LNV_CHECK(g.ui->ime_pan_y == 0.0f && g.cursor == LNV_CURSOR_MOVE);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = g.t;
+    ev.u.key.key = LNV_KEY_END;
+    ev.u.key.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
     cu_frame_(&g);
     LNV_CHECK(g.ui->ime_pan_y < -110.0f && g.ui->ime_pan_y > -240.0f);
     LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_CROSSHAIR);
@@ -903,6 +989,8 @@ static void test_keyboard_pushes(void)
 
 LNV_TEST_SUITE(ui_cursor) = {
     {"ui.cursor.finger_holds", test_finger_holds},
+    {"ui.cursor.drag_is_cancelled", test_drag_is_cancelled},
+    {"ui.cursor.all_of_a_link", test_all_of_a_link},
     {"ui.cursor.keyboard_pushes", test_keyboard_pushes},
     {"ui.cursor.popup_goes", test_popup_goes},
     {"ui.cursor.bar_comes", test_bar_comes},

@@ -540,7 +540,7 @@ static bool is_high_contrast(const LnvWidgetSelf *self)
 - `e->input` 是原来的输入事件：指针在 `e->input->u.pointer`，按键在 `e->input->u.key`，打的字在 `e->input->u.text.text`。不是由输入产生的事件，它是 `NULL`。
 - `e->timestamp_ns`：滚动、定时器、长按这些由界面发出的事件也有时间；`FOCUS_GAINED`、`FOCUS_LOST` 和 `lnv_ui_dispatch` 发的是 0，那时用 `lnv_ui_time_ns`。
 
-**指针**。`POINTER_DOWN` 时捕获指针，之后的移动都归自己，拖到控件外面也一样；松开时自动放掉。左右键都会来，先看 `button`。描述里 `focusable` 是真的控件，按下时自动得到焦点，点在它的子节点上也算；`FOCUS_GAINED` 比 `POINTER_DOWN` 先来。
+**指针**。`POINTER_DOWN` 时捕获指针，之后的移动都归自己，拖到控件外面也一样；松开时自动放掉。左右键都会来，按下和松开时都先看 `button`：拖到一半点一下右键，不能算放下。描述里 `focusable` 是真的控件，按下时自动得到焦点，点在它的子节点上也算；`FOCUS_GAINED` 比 `POINTER_DOWN` 先来。
 
 ```c
 typedef struct DragState {
@@ -563,6 +563,8 @@ static bool drag_event(const LnvWidgetSelf *self, LnvUiEvent *e)
         lnv_node_invalidate_render(self->ui, self->node);
         return true;
     case LNV_UI_EVENT_POINTER_UP:
+        if (e->input->u.pointer.button == LNV_BUTTON_LEFT) s->dragging = false; /* the right one can be clicked in between */
+        return false;
     case LNV_UI_EVENT_POINTER_CANCEL: /* taken away: by the system, or because a finger scrolls now */
         s->dragging = false;
         return false;
@@ -814,7 +816,7 @@ static void sheet_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bou
 
 前两种缩小到露出边时，边贴着视口，这时指针下面的点会动；后两种不会。
 
-**手势选哪些**：默认有 Ctrl+滚轮、两指、中键、空格加左键。`LNV_ZOOM_WHEEL` 让滚轮直接缩放（画布、地图）；看文档时不要写，滚轮留给滚动。左键没有别的用处时（图片、地图）写 `LNV_ZOOM_LEFT_DRAG`。空格只在这个控件自己有焦点时算，应用的快捷键照样收得到它；空格在应用里是播放时，去掉 `LNV_ZOOM_SPACE_DRAG`。
+**手势选哪些**：默认有 Ctrl+滚轮、两指、中键、空格加左键。`LNV_ZOOM_WHEEL` 让滚轮直接缩放（画布、地图）；看文档时不要写，滚轮留给滚动。左键没有别的用处时（图片、地图）写 `LNV_ZOOM_LEFT_DRAG`；里面能拖的东西（地图上的图钉）照样能拖：移动超过门槛时先问 `onDragPrepare`、`onDragStart`，有人开始拖，或者把 `onDragStart` 当成处理了，就不平移。内容里放着能滚动的列表时，滚轮在列表上只滚列表，滚到头了也不缩放；Ctrl+滚轮在哪里都缩放。空格只在这个控件自己有焦点时算，应用的快捷键照样收得到它；空格在应用里是播放时，去掉 `LNV_ZOOM_SPACE_DRAG`。
 
 **键盘也要能缩放**：没有滚轮的人、用读屏软件的人靠它。照抄这一段，“看选中的”没有时去掉：
 
@@ -1489,7 +1491,7 @@ static bool graph_event(const LnvWidgetSelf *self, LnvUiEvent *e)
         if (s->drag != GRAPH_NOTHING) lnv_node_invalidate_render(self->ui, self->node);
         return false;
     case LNV_UI_EVENT_POINTER_UP:
-        if (s->drag == GRAPH_NOTHING) return false;
+        if (s->drag == GRAPH_NOTHING || e->input->u.pointer.button != LNV_BUTTON_LEFT) return false; /* the right one can be clicked in between */
         s->pointer = e->position;
         graph_drop(self, s);
         return true;

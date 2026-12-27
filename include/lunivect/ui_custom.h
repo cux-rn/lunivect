@@ -320,13 +320,17 @@ typedef uint32_t LnvZoomEnds;
                                           * when a part of it is dragged. Showing all of it with lnv_scroll_area_zoom_to_show begins that
                                           * again */
 #define LNV_ZOOM_WHEEL       0x00001000u /* the wheel zooms; with Shift it scrolls sideways. Without this, and always on a touchpad, it
-                                          * scrolls */
-#define LNV_ZOOM_CTRL_WHEEL  0x00002000u /* the wheel with Ctrl, or Command, zooms. So does a pinch on a touchpad in Windows */
+                                          * scrolls. Over something inside that the wheel can scroll, a list, it scrolls that; and if that is
+                                          * at its end, what is around the widget may scroll, but nothing is zoomed */
+#define LNV_ZOOM_CTRL_WHEEL  0x00002000u /* the wheel with Ctrl, or Command, zooms, over such a list as well. So does a pinch on a touchpad
+                                          * in Windows */
 #define LNV_ZOOM_PINCH       0x00004000u /* two fingers zoom and move, on the screen and on a touchpad */
 #define LNV_ZOOM_MIDDLE_DRAG 0x00008000u /* the middle button moves the content */
 #define LNV_ZOOM_SPACE_DRAG  0x00010000u /* so does the left one while Space is held, if the widget itself has the focus */
 #define LNV_ZOOM_LEFT_DRAG   0x00020000u /* and the left one alone, where the class does not want the press: a map, a picture. It is still a
-                                          * click if the pointer does not move away */
+                                          * click if the pointer does not move away. What can be dragged in it comes first: a pin on a map.
+                                          * Nothing moves if LNV_UI_EVENT_DRAG_PREPARE or _DRAG_START, which go up to the widget, begins a
+                                          * drag, captures the pointer, or, for _DRAG_START, is handled */
 
 /**
  * What a widget based on ScrollArea has to show at any size. Begin with lnv_zoom_content_default.
@@ -339,9 +343,9 @@ typedef struct LnvZoomContent {
     double x, y, width, height;         /* all of the content in its own units, which are DIP at zoom 1. It may begin below 0. With
                                          * LNV_ZOOM_ENDS_NONE only lnv_scroll_area_zoom_to_show wants to know it */
     LnvZoomEnds ends_x, ends_y;
-    double min_zoom, max_zoom;          /* > 0 */
+    double min_zoom, max_zoom;          /* 1e-30 to 1e30 */
     double min_zoom_y, max_zoom_y;      /* if they are others for Y; 0: the same */
-    double fit_zoom;                    /* > 0: showing all of something does not make it larger than that */
+    double fit_zoom;                    /* the same: showing all of something does not make it larger than that */
     float fit_room;                     /* and leaves so much around it, DIP */
 } LnvZoomContent;
 
@@ -430,7 +434,7 @@ LNV_INLINE bool lnv_zoom_in_view(const LnvZoomState *state, double x, double y, 
  * `arrange`, each time. The place and the zoom stay as they are if that is still possible.
  * @param out_view  receives LnvZoomState.view; may be NULL.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, or beyond 1e30 DIP at the largest
- *         zoom; a negative size; a zoom that is not above 0, or a `min_zoom` above `max_zoom`; unknown flags or ends),
+ *         zoom; a negative size; a zoom that is not between 1e-30 and 1e30, or a `min_zoom` above `max_zoom`; unknown flags or ends),
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  *         `*out_view` is zero then, and nothing has changed.
  * @ownership Copies `content`.
@@ -452,12 +456,15 @@ LNV_API LnvResult lnv_scroll_area_zoom_state(const LnvUi *ui, LnvNode node, LnvZ
 /**
  * Zoom around a point, which stays where it is unless an end of the content is in the way (LNV_ZOOM_ENDS_HARD, _CENTER). While a zoom
  * is under way this is about where that one goes. Before the first layout it changes the zoom that the content begins with.
+ *
+ * This and the next two are for content of lnv_scroll_area_set_zoom_content. As long as `arrange` calls lnv_scroll_area_set_content
+ * they return LNV_OK, too, and nothing is seen of them: they are kept until it calls the other one.
  * @param at        local to the node; NAN: the middle of the view.
  * @param factor_x  1.2 is a step closer, 1.0 leaves that axis alone. If both are the same, both axes stop when one is at its limit.
  * @param animate   go there smoothly; at once with reduced motion.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: a factor that is not above 0, or not finite), LNV_ERR_STALE_HANDLE (also if an
- *         onScroll handler has destroyed `node`), LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD,
- *         LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: a factor or a zoom that is not between 1e-30 and 1e30, another number beyond 1e30),
+ *         LNV_ERR_STALE_HANDLE (also if an onScroll handler has destroyed `node`), LNV_ERR_PRECONDITION (layout, draw, semantics),
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `ui`.
  * @thread owner-thread
  * @stability experimental
@@ -478,7 +485,8 @@ LNV_API LnvResult lnv_scroll_area_zoom_to(LnvUi *ui, LnvNode node, double x, dou
 
 /**
  * Show a part of the content in the middle of the view, as large as there is room for: LnvZoomContent.fit_zoom, fit_room. Only
- * what the user can zoom is zoomed (LNV_ZOOM_X, _Y): a timeline shows these seconds, and scrolls to these tracks. Before the
+ * what the user can zoom is zoomed (LNV_ZOOM_X, _Y): a timeline shows these seconds, and scrolls to these tracks. The room is that
+ * beside the scroll bars that there are at that zoom. Before the
  * first layout, and while one is due, this is kept, as with lnv_scroll_area_zoom_to: to show another document, say
  * lnv_node_invalidate_layout and then this.
  * @param x, width   in the units of the content; NAN, one of them: all of it from left to right.
