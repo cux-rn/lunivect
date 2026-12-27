@@ -787,6 +787,7 @@ typedef struct LnvUiTimerEntry_ {
     LnvNode node;
     int64_t deadline_ns;
     uint32_t id;                 /* of lnv_widget_set_timer; 0: lnv_widget_request_timer */
+    bool defer;                  /* added or updated while firing timers: waits for the next frame (KI-1264) */
 } LnvUiTimerEntry_;
 
 typedef struct LnvUiPropChange_ {
@@ -1050,6 +1051,7 @@ struct LnvUi {
     bool ev_prop_lost;           /* no memory for a PROPERTY_CHANGED: the next update says so */
     LnvResult ev_dispatch_error; /* sticky OOM error during handler snapshot */
     LnvVec timers;               /* LnvUiTimerEntry_ */
+    bool firing_timers;          /* true inside lnv_uiev_fire_timers_ timer pass (KI-1264) */
     LnvNode focused_node;
     LnvNode hovered_node;
     LnvSystemCursor active_cursor;

@@ -228,6 +228,7 @@ LnvResult lnv_widget_set_timer(const LnvWidgetSelf *self, uint32_t id, int64_t t
     te.node = self->node;
     te.deadline_ns = time_ns;
     te.id = id;
+    te.defer = self->ui->firing_timers;
     i = lnv_uicus_timer_(self->ui, self->node, id);
     if (i == self->ui->timers.count) return lnv_vec_push(&self->ui->timers, &te);
     *LNV_VEC_AT(&self->ui->timers, LnvUiTimerEntry_, i) = te;

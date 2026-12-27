@@ -6,6 +6,7 @@
 #include "lnv_test.h"
 
 #include <lunivect/ui.h>
+#include <lunivect/ui_custom.h>
 #include <lunivect/ui_pro.h>
 
 #include <math.h>
@@ -3062,6 +3063,120 @@ static void test_hover_callback_detaches_or_moves_target(void)
     }
 }
 
+typedef struct TimerSwapCtx_ {
+    int mode;
+    LnvNode victim;
+    int fires_id1;
+    int fires_id2;
+} TimerSwapCtx_;
+
+static TimerSwapCtx_ g_timer_swap_;
+
+static LnvResult timer_swap_a_init_(const LnvWidgetSelf *self)
+{
+    LNV_CHECK_OK(lnv_widget_set_timer(self, 1u, 1100 * LNV_NS_PER_MS));
+    if (g_timer_swap_.mode != 1) {
+        LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+    }
+    return LNV_OK;
+}
+
+static LnvResult timer_swap_b_init_(const LnvWidgetSelf *self)
+{
+    LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+    return LNV_OK;
+}
+
+static bool timer_swap_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    const LnvTimerEventArgs *ta;
+    if (ev->type != LNV_UI_EVENT_TIMER || ev->args == NULL) return false;
+    ta = (const LnvTimerEventArgs *)ev->args;
+    if (ta->id == 1u) {
+        g_timer_swap_.fires_id1++;
+        return true;
+    }
+    if (ta->id == 2u) {
+        g_timer_swap_.fires_id2++;
+        if (g_timer_swap_.fires_id2 == 1) {
+            if (g_timer_swap_.mode == 0) {
+                LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+                lnv_widget_cancel_timer(self, 1u);
+            } else if (g_timer_swap_.mode == 1) {
+                LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+                lnv_node_destroy(self->ui, g_timer_swap_.victim);
+            } else {
+                LNV_CHECK_OK(lnv_widget_set_timer(self, 1u, 100 * LNV_NS_PER_MS));
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+/* KI-1264: A timer re-set or updated to a due deadline during a timer handler must wait until the next frame
+ * even if another timer is cancelled or its owner node is destroyed in the same handler. */
+static void test_timer_reset_and_cancel_waits_for_next_frame(void)
+{
+    int mode;
+    for (mode = 0; mode < 3; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvWidgetClassDesc wd;
+        LnvWidgetCallbacks cb_a, cb_b;
+        LnvWidgetClassId cls_a = 0u, cls_b = 0u;
+        LnvNode na = {0u}, nb = {0u};
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+        memset(&g_timer_swap_, 0, sizeof(g_timer_swap_));
+        g_timer_swap_.mode = mode;
+
+        cb_a = lnv_widget_callbacks_init();
+        cb_a.init = timer_swap_a_init_;
+        cb_a.event = timer_swap_event_;
+        wd = lnv_widget_class_desc_default();
+        wd.name = "TimerSwapA";
+        wd.callbacks = &cb_a;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &cls_a) == LNV_OK);
+
+        cb_b = lnv_widget_callbacks_init();
+        cb_b.init = timer_swap_b_init_;
+        cb_b.event = timer_swap_event_;
+        wd = lnv_widget_class_desc_default();
+        wd.name = "TimerSwapB";
+        wd.callbacks = &cb_b;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &cls_b) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, cls_a, &na) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), na) == LNV_OK);
+        if (mode == 1) {
+            g_timer_swap_.victim = na;
+            LNV_REQUIRE(lnv_node_create(ui, cls_b, &nb) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), nb) == LNV_OK);
+        }
+
+        /* Frame 1 at 100ms: only the pre-existing due timer (id 2) fires once. */
+        step_frame(ui, 200.0f, 100.0f, 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(g_timer_swap_.fires_id2, 1);
+        LNV_CHECK_EQ_INT(g_timer_swap_.fires_id1, 0);
+
+        /* Frame 2 at 116ms: the re-set/updated timer fires now. */
+        step_frame(ui, 200.0f, 100.0f, 116 * LNV_NS_PER_MS);
+        if (mode == 2) {
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id1, 1);
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id2, 1);
+        } else {
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id2, 2);
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id1, 0);
+        }
+
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.property_changed_values_stay", test_property_changed_values_stay},
@@ -3087,5 +3202,6 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.hit_test_zorder_oom_fallback", test_hit_test_zorder_oom_fallback},
     {"ui.events.window_focus_lost_closes_light_dismiss_only", test_window_focus_lost_closes_light_dismiss_only},
     {"ui.events.hover_callback_detaches_or_moves_target", test_hover_callback_detaches_or_moves_target},
+    {"ui.events.timer_reset_and_cancel_waits_for_next_frame", test_timer_reset_and_cancel_waits_for_next_frame},
 };
 LNV_TEST_SUITE_COUNT(ui_events);

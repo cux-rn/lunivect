@@ -2487,26 +2487,29 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
     if (!ui->has_frame) return;
     now_ns = ui->frame.time_ns;
 
-    /* 1. Fire widget timers whose deadline <= now_ns. Walk down from the entries present now: `i` only decreases,
-       so the pass ends after at most that many steps. A timer requested by a handler is appended past `i` and, even
-       if already due, waits for the next frame instead of firing again and again in this one. */
-    i = ui->timers.count;
-    while (i > 0u) {
-        LnvUiTimerEntry_ te;
-        i--;
-        if (i >= ui->timers.count) continue; /* handlers removed timers (destroyed nodes) */
-        te = *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
-        if (te.deadline_ns <= now_ns) {
-            *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i) =
-                *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, ui->timers.count - 1u);
-            ui->timers.count--;
-            if (lnv_ui_get_node_(ui, te.node) != NULL) {
-                LnvTimerEventArgs args;
-                args.id = te.id;
-                (void)lnv_uiev_dispatch_internal_(ui, te.node, LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT, now_ns, false,
-                                                  lnv_vec2(0.0f, 0.0f), NULL, &args);
-            }
+    /* 1. Fire pre-existing widget timers whose deadline <= now_ns. Any timer added or updated by a handler
+       during this pass is marked `defer` so it waits for the next frame even if another timer is cancelled
+       or its owner node is destroyed via swap-remove (KI-1264). Restart from index 0 after each dispatch so
+       swap-removes by handlers can never skip a pre-existing due timer. */
+    ui->firing_timers = true;
+    for (i = 0u; i < ui->timers.count;) {
+        LnvUiTimerEntry_ te = *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
+        if (te.defer || te.deadline_ns > now_ns) {
+            i++;
+            continue;
         }
+        lnv_vec_swap_remove(&ui->timers, i);
+        if (lnv_ui_get_node_(ui, te.node) != NULL) {
+            LnvTimerEventArgs args;
+            args.id = te.id;
+            (void)lnv_uiev_dispatch_internal_(ui, te.node, LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT, now_ns, false,
+                                              lnv_vec2(0.0f, 0.0f), NULL, &args);
+        }
+        i = 0u;
+    }
+    ui->firing_timers = false;
+    for (i = 0u; i < ui->timers.count; ++i) {
+        LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i)->defer = false;
     }
 
     /* 2. Fire pen long-press gestures whose 500ms deadline <= now_ns (RFC-0011 §7.5). A finger may have gone on before that,
@@ -3487,13 +3490,18 @@ void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns)
     for (i = 0u; i < ui->timers.count; ++i) {
         LnvUiTimerEntry_ *cur = LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
         if (cur->node.id == self->node.id && cur->id == 0u) {
-            if (time_ns < cur->deadline_ns) cur->deadline_ns = time_ns;
+            if (time_ns < cur->deadline_ns) {
+                if (ui->firing_timers && cur->deadline_ns > ui->frame.time_ns) cur->defer = true;
+                cur->deadline_ns = time_ns;
+            }
             return;
         }
     }
+    memset(&te, 0, sizeof(te));
     te.node = self->node;
     te.deadline_ns = time_ns;
     te.id = 0u;
+    te.defer = ui->firing_timers;
     (void)lnv_vec_push(&ui->timers, &te);
 }
 
