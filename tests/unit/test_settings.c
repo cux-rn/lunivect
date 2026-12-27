@@ -28,6 +28,7 @@
 #  include <signal.h>
 #  include <sys/resource.h>
 #  include <sys/stat.h>
+#  include <sys/wait.h>
 #  include <unistd.h>
 #endif
 
@@ -2424,6 +2425,150 @@ static void test_settings_modes(void)
     lnv_context_destroy(ctx);
     files_folder_end(&f);
 }
+
+/* [KI-1204] POSIX settings load/save must open with O_NONBLOCK | O_NOCTTY, reject non-regular
+ * files (FIFOs, devices) with LNV_ERR_IO, and never block, rename, or overwrite them. */
+static const char *st_fifo_swap_path_;
+
+static void st_fifo_swap_on_probe_(const char *path, int call)
+{
+    LNV_UNUSED(path);
+    if (call == 2 && st_fifo_swap_path_ != NULL) {
+        (void)unlink(st_fifo_swap_path_);
+        (void)files_make_pipe(st_fifo_swap_path_);
+    }
+}
+
+static bool st_is_fifo_(const char *path)
+{
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISFIFO(st.st_mode);
+}
+
+static int st_fifo_run_child_(int mode, const char *path, const char *sym)
+{
+    const LnvSettingsLayer W = LNV_SETTINGS_LAYER_WORKSPACE;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    int rc = 0;
+
+    (void)alarm(2u);
+    if (lnv_context_create(NULL, &ctx) != LNV_OK) return 10;
+    if (mode == 0) {
+        /* Direct load/save against a no-writer FIFO and a symlink to it. */
+        if (lnv_settings_create(ctx, NULL, &s) != LNV_OK) { rc = 11; goto out; }
+        if (lnv_settings_load_file(s, W, path, &rep) != LNV_ERR_IO) rc = 12;
+        else if (rep.corrupt || rep.newer_version || rep.backup_path[0] != '\0') rc = 13;
+        else if (lnv_settings_set_i64(s, W, "k", 1) != LNV_OK) rc = 14;
+        else if (lnv_settings_save_file(s, W, path) != LNV_ERR_IO) rc = 15;
+        else if (lnv_settings_load_file(s, W, sym, &rep) != LNV_ERR_IO) rc = 16;
+        else if (lnv_settings_save_file(s, W, sym) != LNV_ERR_IO) rc = 17;
+        lnv_settings_destroy(s);
+    } else if (mode == 1) {
+        /* Fault-hooked load/save against FIFO checks O_NONBLOCK | O_NOCTTY on first open. */
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        if (faulty_settings_create(ctx, NULL, &s) != LNV_OK) { rc = 21; goto out; }
+        if (faulty_settings_load_file(s, W, path, &rep) != LNV_ERR_IO) rc = 22;
+        else if (settings_faults.opens != 1 || settings_faults.open_missing_flags != 0) rc = 23;
+        else if (faulty_settings_set_i64(s, W, "k", 1) != LNV_OK) rc = 24;
+        else if (faulty_settings_save_file(s, W, path) != LNV_ERR_IO) rc = 25;
+        else if (settings_faults.opens != 2 || settings_faults.open_missing_flags != 0) rc = 26;
+        faulty_settings_destroy(s);
+    } else {
+        /* Mode 2 (load) & Mode 3 (save): >1 MiB file swapped to FIFO right before probe open(). */
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        st_fifo_swap_path_ = path;
+        settings_faults.before_open = st_fifo_swap_on_probe_;
+        if (faulty_settings_create(ctx, NULL, &s) != LNV_OK) { rc = 31; goto out; }
+        if (mode == 2) {
+            if (faulty_settings_load_file(s, W, path, &rep) != LNV_ERR_IO) rc = 32;
+            else if (rep.corrupt || rep.newer_version || rep.backup_path[0] != '\0') rc = 33;
+            else if (settings_faults.opens != 2 || settings_faults.open_missing_flags != 0) rc = 34;
+        } else {
+            if (faulty_settings_set_i64(s, W, "k", 1) != LNV_OK) rc = 35;
+            else if (faulty_settings_save_file(s, W, path) != LNV_ERR_IO) rc = 36;
+            else if (settings_faults.opens != 2 || settings_faults.open_missing_flags != 0) rc = 37;
+        }
+        settings_faults.before_open = NULL;
+        st_fifo_swap_path_ = NULL;
+        faulty_settings_destroy(s);
+    }
+out:
+    lnv_context_destroy(ctx);
+    return rc;
+}
+
+static void test_settings_pipes_and_special_files(void)
+{
+    FilesFolder f;
+    char p_fifo[512], p_sym[512], p_big[512];
+    int mode;
+
+    LNV_REQUIRE(files_folder_begin(&f, "fifo"));
+    (void)snprintf(p_fifo, sizeof(p_fifo), "%s/pipe.json", f.path);
+    (void)snprintf(p_sym, sizeof(p_sym), "%s/sym.json", f.path);
+    (void)snprintf(p_big, sizeof(p_big), "%s/big.json", f.path);
+    LNV_REQUIRE(files_make_pipe(p_fifo));
+    LNV_REQUIRE(files_symlink("pipe.json", p_sym, false));
+
+    for (mode = 0; mode < 4; ++mode) {
+        pid_t pid;
+        int status = 0;
+        const char *target = (mode < 2) ? p_fifo : p_big;
+        if (mode >= 2) {
+            static const char k_hdr[] = "{\"version\":2,\"pad\":\"";
+            const size_t sz = (size_t)LNV_SETTINGS_MAX_JSON_BYTES + 128u;
+            char *big = (char *)malloc(sz);
+            LNV_REQUIRE(big != NULL);
+            memset(big, 'a', sz);
+            memcpy(big, k_hdr, sizeof(k_hdr) - 1u);
+            memcpy(big + sz - 2u, "\"}", 2u);
+            (void)unlink(p_big);
+            LNV_REQUIRE(files_write(p_big, big, sz));
+            free(big);
+        }
+        (void)fflush(stdout);
+        pid = fork();
+        LNV_REQUIRE(pid >= 0);
+        if (pid == 0) {
+            _exit(st_fifo_run_child_(mode, target, p_sym));
+        }
+        LNV_REQUIRE(waitpid(pid, &status, 0) == pid);
+        LNV_CHECK(WIFEXITED(status));
+        if (WIFEXITED(status)) LNV_CHECK_EQ_INT(WEXITSTATUS(status), 0);
+        LNV_CHECK(st_is_fifo_(p_fifo));
+        LNV_CHECK(files_is_link(p_sym));
+        if (mode >= 2) {
+            LNV_CHECK(st_is_fifo_(p_big));
+            LNV_CHECK_EQ_INT(files_count(f.path), 3);
+            (void)unlink(p_big);
+        } else {
+            LNV_CHECK_EQ_INT(files_count(f.path), 2);
+        }
+    }
+
+    /* Also verify a FIFO with a writer open (non-blocking EOF if writer closes) is never renamed. */
+    {
+        const LnvSettingsLayer W = LNV_SETTINGS_LAYER_WORKSPACE;
+        LnvContext *ctx = NULL;
+        LnvSettings *s = NULL;
+        LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+        int rw_fd = open(p_fifo, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        LNV_REQUIRE(rw_fd >= 0);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_settings_load_file(s, W, p_fifo, &rep), LNV_ERR_IO);
+        LNV_CHECK(!rep.corrupt && rep.backup_path[0] == '\0');
+        LNV_CHECK(st_is_fifo_(p_fifo));
+        LNV_CHECK_EQ_INT(files_count(f.path), 2);
+        lnv_settings_destroy(s);
+        lnv_context_destroy(ctx);
+        (void)close(rw_fd);
+    }
+
+    files_folder_end(&f);
+}
 #endif
 
 #if defined(_WIN32)
@@ -2748,6 +2893,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.no_streams", test_settings_no_streams},
 #else
     {"settings.modes", test_settings_modes},
+    {"settings.pipes_and_special_files", test_settings_pipes_and_special_files},
 #endif
 #if defined(_WIN32)
     {"settings.save_while_open", test_settings_save_while_open},

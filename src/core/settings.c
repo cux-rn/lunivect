@@ -1281,6 +1281,12 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDL
         if (i > 0u) lnv_sleep_ns(i + 1u < ST_WIN_OPEN_TRIES_ ? 0 : LNV_NS_PER_MS);      /* Sleep(1) can take 16 ms */
         *out = CreateFileW(os.text, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
+        if (*out != INVALID_HANDLE_VALUE && GetFileType(*out) != FILE_TYPE_DISK) {
+            CloseHandle(*out);
+            *out = INVALID_HANDLE_VALUE;
+            error = ERROR_INVALID_FUNCTION;
+            break;
+        }
         error = *out == INVALID_HANDLE_VALUE ? GetLastError() : 0u;
         if (error != ERROR_FILE_NOT_FOUND && error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) break;
     }
@@ -1379,18 +1385,45 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
 
 #else /* POSIX */
 
+/* Opens a regular file without blocking on FIFOs or acquiring a controlling terminal. */
+static LnvResult st_posix_open_reg_(const char *path_utf8, int *out_fd, struct stat *out_st,
+                                    bool *out_missing)
+{
+    int fd;
+    struct stat st;
+    *out_fd = -1;
+    if (out_missing != NULL) *out_missing = false;
+    do {
+        fd = open(path_utf8, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        if (out_missing != NULL && errno == ENOENT) {
+            *out_missing = true;
+            return LNV_OK;
+        }
+        return LNV_ERR_IO;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        close(fd);
+        return LNV_ERR_IO;
+    }
+    *out_fd = fd;
+    if (out_st != NULL) *out_st = st;
+    return LNV_OK;
+}
+
 /* Whether a file that is too large to be read is of a newer version. After an error nobody knows, so it must not be touched. */
 static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
                                                bool *out_future, uint32_t *out_ver)
 {
     LnvResult r = LNV_OK;
-    int fd;
+    int fd = -1;
     char buf[4096];
     StVerProbe_ vp;
     LNV_UNUSED(alloc);
     *out_future = false;
-    fd = open(path_utf8, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return LNV_ERR_IO;
+    r = st_posix_open_reg_(path_utf8, &fd, NULL, NULL);
+    if (r != LNV_OK) return r;
     st_vp_init_(&vp);
     while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
         ssize_t rd = read(fd, buf, sizeof(buf));
@@ -1418,28 +1451,19 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
                                        char **out_data, size_t *out_len, size_t *out_alloc_len,
                                        bool *out_missing)
 {
-    int fd;
+    int fd = -1;
     struct stat st;
     char *buf;
     size_t got = 0u;
     size_t alloc_sz;
+    LnvResult r;
 
     *out_data = NULL;
     *out_len = 0u;
     *out_alloc_len = 0u;
     *out_missing = false;
-    fd = open(path_utf8, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno == ENOENT) {
-            *out_missing = true;
-            return LNV_OK;
-        }
-        return LNV_ERR_IO;
-    }
-    if (fstat(fd, &st) != 0 || S_ISDIR(st.st_mode) || st.st_size < 0) {
-        close(fd);
-        return LNV_ERR_IO;
-    }
+    r = st_posix_open_reg_(path_utf8, &fd, &st, out_missing);
+    if (r != LNV_OK || *out_missing) return r;
     if ((uint64_t)st.st_size > (uint64_t)LNV_SETTINGS_MAX_JSON_BYTES) {
         close(fd);
         return LNV_ERR_LIMIT_EXCEEDED;

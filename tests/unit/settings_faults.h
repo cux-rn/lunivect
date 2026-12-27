@@ -18,7 +18,11 @@ typedef struct SettingsFaults {
     int no_opens;                       /* Windows: so many times a file that is opened to be read is said not to be there, ... */
     uint32_t no_open_error;             /* ... with this */
     int good_opens;                     /* Windows: so many work before that */
-    int opens;                          /* Windows: how often that was tried */
+    int opens;                          /* how often opening a file was tried */
+#if !defined(_WIN32)
+    void (*before_open)(const char *path, int call);    /* POSIX: called before open() in settings.c */
+    int open_missing_flags;             /* POSIX: open() calls missing O_NONBLOCK or O_NOCTTY */
+#endif
 } SettingsFaults;
 
 extern SettingsFaults settings_faults;

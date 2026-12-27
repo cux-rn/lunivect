@@ -40,6 +40,9 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <unistd.h>
 #endif
 
 SettingsFaults settings_faults;
@@ -88,6 +91,19 @@ static int faulty_move_(const char *from, const char *to)
     return settings_faults.no_moves ? EIO : lnv_os_rename_new_(from, to);
 }
 #  define lnv_os_rename_new_ faulty_move_
+
+static int faulty_open_posix_(const char *path, int flags)
+{
+    ++settings_faults.opens;
+    if ((flags & (O_NONBLOCK | O_NOCTTY)) != (O_NONBLOCK | O_NOCTTY)) {
+        ++settings_faults.open_missing_flags;
+    }
+    if (settings_faults.before_open != NULL) {
+        settings_faults.before_open(path, settings_faults.opens);
+    }
+    return open(path, flags);
+}
+#  define open(path, flags) faulty_open_posix_(path, flags)
 #endif
 
 #define time(out) faulty_time_(out)
