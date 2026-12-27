@@ -49,25 +49,32 @@ static void r2d_fade_fit(float *a, float *b, float size)
     *b = size - *a;
 }
 
-void lnv_canvas_push_edge_fade(LnvCanvas *c, LnvRect rect, LnvInsets w)
+static void r2d_push_edge_fade(LnvCanvas *c, LnvRect rect, LnvInsets w)
 {
     LnvCanvasLayer layer = lnv_canvas_layer_default();
     LnvR2dStackEntry_ *e;
-    if (!lnv_r2d_canvas_usable_(c)) return;
     if (!isfinite(w.left) || !isfinite(w.top) || !isfinite(w.right) || !isfinite(w.bottom) || w.left < 0.0f || w.top < 0.0f ||
         w.right < 0.0f || w.bottom < 0.0f) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: a width that is negative or not finite", r2d_fade_fn);
         return;
     }
     lnv_canvas_push_clip_rect(c, rect);
-    if (c->error != LNV_OK || rect.w <= 0.0f || rect.h <= 0.0f || (w.left <= 0.0f && w.top <= 0.0f && w.right <= 0.0f && w.bottom <= 0.0f)) return;
+    if (!lnv_r2d_canvas_usable_(c) || rect.w <= 0.0f || rect.h <= 0.0f || (w.left <= 0.0f && w.top <= 0.0f && w.right <= 0.0f && w.bottom <= 0.0f)) return;
     r2d_fade_fit(&w.left, &w.right, rect.w);
     r2d_fade_fit(&w.top, &w.bottom, rect.h);
     layer.bounds = rect;
     lnv_canvas_push_layer(c, &layer);
-    if (c->error != LNV_OK) return;
+    if (!lnv_r2d_canvas_usable_(c)) return;
     e = &c->stack[c->stack_depth - 1u];
     e->u.layer.pop = r2d_fade_pop;
     e->u.layer.fade = w;
     e->u.layer.fade_rect = rect;
+}
+
+void lnv_canvas_push_edge_fade(LnvCanvas *c, LnvRect rect, LnvInsets widths)
+{
+    LnvR2dPushMark_ mark;
+    if (!lnv_r2d_push_begin_(c, &mark)) return;
+    r2d_push_edge_fade(c, rect, widths);
+    lnv_r2d_push_end_(c, mark);
 }

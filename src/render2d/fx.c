@@ -94,6 +94,18 @@ LnvR2dShaderRec_ *lnv_r2d_fx_shader_(LnvCanvas *c, LnvR2dFxShader_ which, bool f
     return rec;
 }
 
+bool lnv_r2d_fx_vertex_shader_(LnvCanvas *c, LnvR2dShaderRec_ *rec, bool found, const LnvGpuShaderDesc *sd, const char *fn)
+{
+    if (rec->vs.id == 0u) {
+        LnvResult res = found ? lnv_gpu_shader_create(c->r2d->device, sd, &rec->vs) : LNV_ERR_UNSUPPORTED;
+        if (res != LNV_OK) {
+            lnv_r2d_canvas_fail_(c, res, "%s: no shader for this device", fn);
+            return false;
+        }
+    }
+    return true;
+}
+
 /* ---- Shapes and paints ----------------------------------------------------------------------- */
 
 bool lnv_r2d_check_shape_(LnvCanvas *c, const LnvCanvasShape *shape, const char *fn)
@@ -393,5 +405,5 @@ void lnv_r2d_fx_push_(LnvCanvas *c, LnvR2dDrawItem_ *item, const char *fn)
     item->mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
     if (c->has_mask_clip) c->mask_used = true;
     res = lnv_r2d_push_item_(c->r2d, item);
-    if (res != LNV_OK) lnv_r2d_canvas_fail_(c, res, "%s: out of memory recording display list", fn);
+    if (res != LNV_OK) lnv_r2d_canvas_fail_(c, res, "%s: no memory to record it, or a corner that is infinitely far away in pixels", fn);
 }

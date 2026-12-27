@@ -9,6 +9,10 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Render2D: a command that cannot be drawn (a number that is not finite, a path that is too large, an image that has been destroyed) is left out, and the rest of the canvas is drawn; `lnv_render2d_end` returns `LNV_OK` then. Until now nothing was drawn, and a window lost the whole frame. `lnv_canvas_error`, before `lnv_render2d_end`, returns the first error as before, and it is in the log, once and not in every frame. Without memory or a device, and when pushes and pops do not fit, the canvas is still lost. When a push fails, nothing is drawn until its pop (KI-2201, RFC-0029 §5.6).
+- Render2D: `lnv_canvas_stroke_path`, and `lnv_canvas_stroke_polyline` with `MITER` or `BEVEL` joins, draw lines as wide as they are asked for. They were one pixel of the display too wide, so icons of an application that are strokes (`LNV_ICON_FLAG_STROKE`) are thinner now; the built-in icons do not change (KI-2190).
+- Render2D: more gradients in a frame than `gradient_cache_size` are no longer an error; what does not fit keeps the first and the last colour. Gradients with two colours at 0 and 1 are not counted any more, and `LnvRender2DStats.gradients` is without them.
+- `lnv_ui_draw` still returns the first error of the canvas, but the window is drawn; `Lunivect::App` does not give up the frame any more. A widget that pushes and pops wrongly no longer costs the window; the log has the name of its class.
 - Layouts: a widget that is not known is `LNVL3001` with a hint what to do if it is one of the application; its events are no longer reported as well (`LNVL3008`). `lnv_layout_instantiate` and `lnv_layout_apply_patch` say in `lnv_context_last_error` which widget is not registered in the UI; the result is `LNV_ERR_NOT_FOUND` as before.
 - Removed: `lnv_audio_bpm_detect` with `LnvAudioBpmResult`, and `lnv_ext_register_all` with `lunivect/ext/ext.h`, the target `Lunivect::Ext` and the option `LNV_ENABLE_EXT`, which contained no widgets. All were experimental. `Lunivect::Ext::ModelImport` stays.
 - `Absolute`: text between two edges that are given, such as `left` and `right`, is as high as all of its lines; it had the height for the whole width of the container. An `Absolute` without a size of its own has room for `right` and `bottom`, too: what is in it was outside of it, or could not be seen (KI-2100).
@@ -101,12 +105,15 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Render2D (RFC-0029 §5, `T6-FX-06`: `in progress`)
 
-- `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width; `lnv_canvas_stroke_path` still draws them about one pixel wider (KI-2190). Flat ellipses are right, too; `lnv_canvas_stroke_ellipse` still leaves holes in them (KI-2221).
+- `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width. Flat ellipses are right, too; `lnv_canvas_stroke_ellipse` still leaves holes in them (KI-2221).
 - `lnv_canvas_fill_shape`: patterns (an image that repeats), diamond gradients, and a transform of its own for every paint. Gradients of the new functions are dithered. `lnv_canvas_draw_mesh_gradient`: a mesh of 2 x 2 to 8 x 8 colours.
 - `lnv_canvas_draw_border`: a width and a colour for each side.
 - `lnv_canvas_push_blend_layer`: 36 blend modes, with the same result on every backend. `lnv_canvas_push_layer` still has four.
 - `lnv_canvas_push_edge_fade`: content that goes on beyond an edge fades out there.
+- `lnv_canvas_stroke_curves`: up to 65 536 cubic curves in one call, each with two colours and a width, for the wires of a node graph or a chart. 10 000 of them take about 2 ms on a desktop GPU.
 - A program that calls none of these does not contain their shaders.
+- `lnv_canvas_stroke_path` is four times as fast for solid lines: 1000 curves take 10 ms on the software device and 3 ms on a desktop GPU, and need 1.5 MB of memory for the frame instead of 30. A path with up to 65 536 points can be stroked, as documented; 20 000 failed (KI-2202).
+- `lnv_canvas_push_guard` and `lnv_canvas_pop_guard` keep the pushes and pops of code of somebody else apart from one's own. `LnvRender2DStats` has `dropped_commands` and `approximated_gradients`.
 
 ### Desktop platform integration (`T5-PLAT-01`: `done (CI)`)
 

@@ -668,8 +668,7 @@ static void run_fill_many(LnvGpuBackend backend)
             lnv_tracking_allocator_fail_after(&f.tracker, i);
             r = sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_many, &m);
             lnv_tracking_allocator_fail_after(&f.tracker, -1);
-            /* LIMIT_EXCEEDED: paths, KI-2191. */
-            if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY && r != LNV_ERR_LIMIT_EXCEEDED) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d %s", i, (int)r, lnv_context_last_error(f.ctx));
+            if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d %s", i, (int)r, lnv_context_last_error(f.ctx));
             LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_many, &m));
             sf_read(&f);
             sf_expect_same(&f, want, "after allocation");
