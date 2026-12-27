@@ -1078,6 +1078,8 @@ typedef struct LnvModelVtbl {
     /* LNV_ERR_NOT_FOUND: there is no such value. LNV_ERR_OUT_OF_MEMORY: there is no telling now; a `when` or `Repeat` of a
      * layout stays as it is and asks again in the next update, and a layout that is being made is not made. */
     LnvResult (*get)(LnvModel *model, const char *path, LnvValue *out_value);
+    /* Afterwards `get` has the new value, or what the model has made of it. `fn` can be called later, but a model that also stores it later
+     * loses text that is dragged from one control to another one with the same value. */
     LnvResult (*set)(LnvModel *model, const char *path, const LnvValue *value);
     LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvModel *model, uint64_t token);
@@ -4532,6 +4534,8 @@ A control that lists types in `dropTypes` is a target and gets onDragOver, onDra
 handler of onDragPrepare calls lnv_ui_start_drag is a source and gets onDragFinish. The target only adds the content,
 and the source only deletes the original, when `remove_source` says so; then the same handlers work between two
 controls, two windows and two programs.
+TextField and TextArea do both by themselves: the user drags selected text out of them and drops text into them, unless
+their property textDrag is false. The handlers of the application still come first.
 Nothing of this happens before lnv_ui_enable_drag_drop or lnv_app_enable_drag_drop.
 @stability experimental
 
@@ -4646,6 +4650,8 @@ Windows of this program may do all that `allowed` has. Other programs may only c
 somebody has dragged it to the desktop: `remove_source` is false for them. LNV_UI_DRAG_MOVE_OUT lets them move it, too. Set it where
 users expect that, for selected text in an editor or the files in a file manager; then Explorer moves files that are dropped into a
 folder of the same drive, and a text editor takes text away. If `allowed` is only MOVE, other programs get nothing without the flag.
+The same holds for a TextField or TextArea of this program that inserts `text` itself: that is a name of what is dragged, and what is
+dragged stays where it is.
 @thread owner-thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if `source` is just being destroyed),
         LNV_ERR_PRECONDITION (not enabled, no pointer is down, the UI can only be read now, or it is being destroyed),
@@ -4688,7 +4694,8 @@ follow. A control that uses the movement itself sets `handled`; then no containe
 typedef struct LnvDragFinishEventArgs {
     uint32_t size;
     LnvDragAction action;                  /* what the target did; NONE: nobody took it, or it was cancelled */
-    bool remove_source;                    /* the content is in its new place now: delete the original */
+    bool remove_source;                    /* the content is in its new place now: delete the original. False for text that the
+                                            * user has dragged out of a TextField or TextArea: that has deleted it already */
     bool cancelled;                        /* by the user, the program, or because the pointer was lost. X11, Wayland and macOS
                                             * do not tell if nobody wanted it outside of this program: that is true, too */
     bool external;                         /* another program took it */
@@ -6745,6 +6752,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SHOW_ALPHA 179u /* Bool · ColorPicker, ColorWell */
 #define LNV_PROP_FAMILY 180u /* String · FontPicker */
 #define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
+#define LNV_PROP_TEXT_DRAG 182u /* Bool · TextArea, TextField */
 ```
 
 ### Built-in enum property values

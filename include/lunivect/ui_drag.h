@@ -6,6 +6,8 @@
  * handler of onDragPrepare calls lnv_ui_start_drag is a source and gets onDragFinish. The target only adds the content,
  * and the source only deletes the original, when `remove_source` says so; then the same handlers work between two
  * controls, two windows and two programs.
+ * TextField and TextArea do both by themselves: the user drags selected text out of them and drops text into them, unless
+ * their property textDrag is false. The handlers of the application still come first.
  * Nothing of this happens before lnv_ui_enable_drag_drop or lnv_app_enable_drag_drop.
  * @stability experimental
  */
@@ -109,6 +111,8 @@ LNV_INLINE LnvUiDragDesc lnv_ui_drag_desc_default(void)
  * somebody has dragged it to the desktop: `remove_source` is false for them. LNV_UI_DRAG_MOVE_OUT lets them move it, too. Set it where
  * users expect that, for selected text in an editor or the files in a file manager; then Explorer moves files that are dropped into a
  * folder of the same drive, and a text editor takes text away. If `allowed` is only MOVE, other programs get nothing without the flag.
+ * The same holds for a TextField or TextArea of this program that inserts `text` itself: that is a name of what is dragged, and what is
+ * dragged stays where it is.
  * @thread owner-thread
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if `source` is just being destroyed),
  *         LNV_ERR_PRECONDITION (not enabled, no pointer is down, the UI can only be read now, or it is being destroyed),
@@ -145,7 +149,8 @@ typedef struct LnvDragPrepareEventArgs {
 typedef struct LnvDragFinishEventArgs {
     uint32_t size;
     LnvDragAction action;                  /* what the target did; NONE: nobody took it, or it was cancelled */
-    bool remove_source;                    /* the content is in its new place now: delete the original */
+    bool remove_source;                    /* the content is in its new place now: delete the original. False for text that the
+                                            * user has dragged out of a TextField or TextArea: that has deleted it already */
     bool cancelled;                        /* by the user, the program, or because the pointer was lost. X11, Wayland and macOS
                                             * do not tell if nobody wanted it outside of this program: that is true, too */
     bool external;                         /* another program took it */

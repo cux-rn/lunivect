@@ -138,6 +138,7 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
     p->file_count = desc->file_count;
     p->local = desc->local;
     p->allowed = desc->allowed;
+    p->others = (desc->flags & LNV_UI_DRAG_MOVE_OUT) != 0u ? desc->allowed : desc->allowed & ~LNV_DRAG_ACTION_MOVE;
     p->items = *items;
     p->shown = desc->count > 0u ? desc->count : items->count;
     lnv_vec_init(&p->keys, ui->alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
@@ -273,6 +274,11 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     if (!p->by_key) d->pressed_list.id = 0u;
     if (p->follows) lnv_ui_mark_node_dirty_handle_(ui, p->source, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     d->head.lift_row = LNV_LIST_NO_INDEX;
+    if (p->by_text && a.remove_source) {
+        a.remove_source = false; /* nothing is left to do for the application */
+        if (!lnv_uidrag_text_gone_(ui, p)) a.action = LNV_DRAG_ACTION_COPY;
+        n = lnv_ui_get_node_(ui, p->source);
+    }
     if (n != NULL && !p->by_key) {
         lnv_uiev_set_managed_state_(ui, lnv_ui_get_node_(ui, p->source), LNV_STATE_DRAGGED, false);
         (void)lnv_uiev_dispatch_internal_(ui, p->source, LNV_UI_EVENT_DRAG_FINISH, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
@@ -284,6 +290,7 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
         lnv_uidrag_source_ended_(p->over);
         ui->callback_depth--;
     }
+    if (p->put_ui != NULL) lnv_uidrag_untake_(lnv_uidrag_get_(p->put_ui));
     lnv_uidrag_give_back_(p, &items);
     lnv_uidrag_payload_release_(p);
 }
@@ -378,9 +385,11 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
     e = lnv_uidrag_ask_of_(d, target);
     if (e != NULL && lnv_uidrag_is_reorder_(ui, p, lnv_ui_get_node_(ui, target))) {
         stays = lnv_uidrag_stays_(ui, lnv_ui_get_node_(ui, target), p, &e->place);
+    } else if (e != NULL) {
+        stays = lnv_uidrag_text_stays_(ui, p, e);
     }
     if (stays) {
-        /* Nothing changes: the list gets onDragLeave. */
+        /* Nothing changes: the control gets onDragLeave. */
     } else if (target.id != 0u) {
         d->stage = LNV_UIDRAG_DROPPING_;
         d->end = a; /* if a handler destroys the source, it hears that nothing was done: then it deletes nothing */
@@ -559,6 +568,7 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     LnvUiPointerTrack_ was = *tr;
     LnvNode node = tr->pressed_node.id != 0u ? tr->pressed_node : tr->capture_node;
+    const LnvNode text = lnv_uidrag_held_text_(ui, tr);
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvDragPrepareEventArgs a;
     LnvDragItems items;
@@ -566,7 +576,7 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     LnvNode list;
     uint32_t serial = d->serial;
     bool handled, pressed;
-    if (d->own != NULL || n == NULL || tr->long_handled || lnv_uidrag_is_busy_(ui, tr)) return false;
+    if (d->own != NULL || n == NULL || tr->long_handled || (text.id == 0u && lnv_uidrag_is_busy_(ui, tr))) return false;
     if (tr->button != LNV_BUTTON_LEFT && tr->button != LNV_BUTTON_NONE) return false;
     lnv_uidrag_take_in_(ui, NULL);
     lnv_ui_flush_deferred_destroys_(ui); /* calls the application, too: not between looking up the rows and the handler */
@@ -574,8 +584,9 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     if (d->own != NULL || d->serial != serial || !lnv_uidrag_is_pressed_(ui, tr, &was)) return true;
     if (n == NULL) return false;
     lnv_vec_init(&buf, ui->alloc, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
-    (void)lnv_uidrag_find_items_(ui, node, node, tr->down_pos, true, &buf, &items, NULL);
-    list = lnv_uidrag_reorder_list_(ui, node, tr->down_pos); /* it takes the drag if nobody inside of it does */
+    (void)lnv_uidrag_find_items_(ui, node, node, tr->down_pos, text.id == 0u, &buf, &items, NULL);
+    /* It takes the drag if nobody inside of it does; so does selected text, whatever is around it. */
+    list = text.id != 0u ? text : lnv_uidrag_reorder_list_(ui, node, tr->down_pos);
     memset(&a, 0, sizeof(a));
     a.size = (uint32_t)sizeof(a);
     a.pointer = tr->pointer_type;
@@ -585,7 +596,9 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
                                        lnv_uidrag_point_(ui, n, tr->down_pos), NULL, &a);
     lnv_vec_destroy(&buf);
     pressed = lnv_uidrag_is_pressed_(ui, tr, &was); /* a handler may have destroyed it */
-    if (list.id != 0u && !handled && pressed && lnv_uidrag_reorder_list_(ui, node, tr->down_pos).id == list.id) {
+    if (text.id != 0u) {
+        if (!handled && pressed && lnv_uidrag_held_text_(ui, tr).id == text.id) lnv_uidrag_start_text_(ui, d, text);
+    } else if (list.id != 0u && !handled && pressed && lnv_uidrag_reorder_list_(ui, node, tr->down_pos).id == list.id) {
         LnvUiDragDesc desc = lnv_ui_drag_desc_default();
         desc.allowed = LNV_DRAG_ACTION_MOVE;
         desc.flags = LNV_UI_DRAG_STAY_INSIDE;
@@ -631,9 +644,9 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     LnvUiDragPayload_ *p = d->own;
     uint32_t serial = d->serial;
     LnvDataOffer offer = lnv_data_offer_default();
-    /* Without the flag no other program moves anything away. If moving is all there is, others get nothing, but the drag still has to be able
-     * to go to our other windows: they ask the content itself what is allowed. */
-    const LnvDragAction others = (d->flags & LNV_UI_DRAG_MOVE_OUT) != 0u ? p->allowed : p->allowed & ~LNV_DRAG_ACTION_MOVE;
+    /* If moving is all there is and other programs must not, they get nothing, but the drag still has to be able to go to our other windows:
+     * they ask the content itself what is allowed. */
+    const LnvDragAction others = p->others;
     const bool shows = others != LNV_DRAG_ACTION_NONE && p->type_count > 0u;
     LnvResult r;
     d->stage = LNV_UIDRAG_OUTSIDE_;
@@ -685,7 +698,8 @@ static void lnv_uidrag_after_update_(LnvUi *ui, LnvUiDrag_ *d)
 static void lnv_uidrag_updated_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    if (d->own == NULL && !d->over) return;
+    if (d->own == NULL && !d->over && d->owed == NULL) return;
+    if (d->owed != NULL) lnv_uidrag_text_back_(ui, d);
     lnv_uidrag_after_update_(ui, d);
     lnv_ui_flush_deferred_destroys_(ui); /* what delegates and handlers have destroyed in there */
 }
@@ -694,7 +708,7 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     size_t i;
-    if (d->own != NULL && d->rows_lost) return true;
+    if ((d->own != NULL && d->rows_lost) || d->owed != NULL) return true;
     if (d->out_again_ns != 0 && d->out_again_ns < *io_deadline_ns) *io_deadline_ns = d->out_again_ns;
     if (!d->over) return false;
     if (d->look_again || d->scrolling || lnv_uidrag_is_gone_(ui, d)) return true;
@@ -730,6 +744,8 @@ static void lnv_uidrag_destroy_(LnvUi *ui)
     d->closing = true;
     lnv_uidrag_cancel_(ui, d, false);
     lnv_uidrag_leave_(ui, d);
+    lnv_uidrag_untake_(d);
+    if (d->owed != NULL) lnv_uidrag_payload_release_(d->owed);
     lnv_vec_destroy(&d->parts);
     lnv_w_text_cache_fini_(ui, &d->count_text);
     lnv_vec_destroy(&d->asks);
@@ -743,7 +759,7 @@ static const LnvUiDragHooks_ lnv_uidrag_hooks_ = {
     lnv_uidrag_event_,       lnv_uidrag_hook_pressed_, lnv_uidrag_prepare_, lnv_uidrag_step_, lnv_uidrag_updated_,
     lnv_uidrag_needs_frame_, lnv_uidrag_node_leaving_, lnv_uidrag_draw_,    lnv_uidrag_destroy_, lnv_uidrag_hook_has_row_,
     lnv_uidrag_hook_changed_, lnv_uidrag_hook_nodes_, lnv_uidrag_hook_unmake_, lnv_uidrag_hook_move_, lnv_uidrag_hook_key_,
-    lnv_uidrag_hook_shift_
+    lnv_uidrag_hook_shift_, lnv_uidrag_hook_text_event_
 };
 
 /* ==== Public functions ======================================================================= */
@@ -834,7 +850,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     LnvDragItems items;
     LnvVec buf;
     uint32_t row;
-    bool by_list, told = true;
+    bool by_list, by_text, told = true;
     LnvResult r;
     if (desc->size < sizeof(LnvUiDragDesc) || desc->allowed == 0u ||
         (desc->allowed & ~(LNV_DRAG_ACTION_COPY | LNV_DRAG_ACTION_MOVE | LNV_DRAG_ACTION_LINK)) != 0u ||
@@ -847,7 +863,8 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: call lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop first", fn);
     }
     by_list = d->by_list;
-    d->by_list = false; /* a handler that runs in here can begin a drag of its own */
+    by_text = d->by_text;
+    d->by_list = d->by_text = false; /* a handler that runs in here can begin a drag of its own */
     r = lnv_uidrag_can_start_(ui, d, source, desc, &tr);
     if (r == LNV_OK) {
         lnv_uidrag_leave_(ui, d); /* one of the system that has not said good-bye: its handlers can do anything */
@@ -874,6 +891,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     /* From here on it cannot fail, and no handler has run since the last check. */
     n = lnv_ui_get_node_(ui, source);
     d->own = p;
+    p->by_text = by_text;
     d->flags = desc->flags;
     d->viewport = was.viewport;
     d->pointer_id = was.pointer_id;
@@ -916,7 +934,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
         (void)lnv_uidrag_moved_(ui, d); /* it can be outside already */
     }
     d->head.source_opacity = lnv_w_theme_float_(ui, n, "drag.sourceOpacity", 0.5f);
-    if (p->items.count == 0u) lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DRAGGED, true);
+    if (p->items.count == 0u && !by_text) lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DRAGGED, true);
 
     /* The controls let go of the pointer. */
     lnv_uiev_clear_pointer_(ui, tr);

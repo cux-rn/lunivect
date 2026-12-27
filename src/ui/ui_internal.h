@@ -285,6 +285,9 @@ typedef struct LnvUiClassHooks_ {
      * focused widget and up from there like any other, and the widget that has said so deals with it in its `event`. */
     bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
     const LnvUiAreaHooks_ *area; /* NULL: not a ScrollArea */
+    /* What text_pending asks about is final now, as if the user had left the widget. `over`: a drag has taken something out of it or put
+     * it back; else one starts there. Runs handlers. */
+    void (*text_commit)(LnvUi *ui, LnvNode node, bool over);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -368,6 +371,39 @@ typedef struct LnvUiRowsHooks_ {
 
 extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_view_, lnv_uidrag_rows_tree_view_,
     lnv_uidrag_rows_tab_view_;
+
+/* Text for a text control, in one step of undo. */
+typedef struct LnvUiEditPut_ {
+    size_t lo, hi;               /* what it replaces, in bytes */
+    const char *text;
+    size_t len;
+    bool moves;                  /* the control had these characters already, in another order: maxLength does not count */
+    bool back;                   /* it had them until the last step, which was to take them out, and has them again now: as if neither of
+                                  * the two had been. Also into a control that is read-only by now. lo == hi */
+    size_t sel, sel_len;         /* moves: what of it is selected afterwards; else it is all of it */
+} LnvUiEditPut_;
+
+typedef bool (*LnvUiEventCb_)(const LnvWidgetSelf *self, LnvUiEvent *ev); /* LnvWidgetCallbacks.event */
+
+/* What a text control tells ui_drag_text.c, for dragging selected text and dropping text into it (RFC-0040 §8.4). Offsets are
+ * bytes. As with LnvUiRowsHooks_, only that file refers to the two tables. */
+typedef struct LnvUiEditHooks_ {
+    /* The length of the selection, and where it begins; 0: there is none, or an input method is composing in it. */
+    size_t (*selected)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t *out_lo);
+    /* The highlight of these bytes that is in view, in the window. */
+    LnvResult (*rects)(const LnvWidgetSelf *self, uint32_t sub, uint32_t lo, uint32_t hi, LnvRect *out, uint32_t max, uint32_t *out_total);
+    /* The place between two characters that is nearest to `at`, and the caret there; no height: it is not to be seen. */
+    size_t (*place)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvRect *out_caret);
+    /* Copies up to `len` bytes from `lo` on; how many there were. `out` NULL: only that. */
+    size_t (*read)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t lo, char *out, size_t len);
+    /* As pasting does. Not LNV_OK: nothing has changed; with LnvUiEditPut_.back, only LNV_ERR_OUT_OF_MEMORY can be another one the next
+     * time. Runs handlers. */
+    LnvResult (*put)(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in);
+    const LnvUiClassHooks_ *scroll; /* what scrolls at its edges while text is over it; NULL: as at any other time */
+    bool single_line;            /* line breaks are left out */
+} LnvUiEditHooks_;
+
+extern const LnvUiEditHooks_ lnv_uidrag_edit_field_, lnv_uidrag_edit_area_;
 
 /* widget_list_view.c: rows as ascending LnvUiListRange_ that do not touch. Puts them into that order. */
 void lnv_w_list_ranges_sort_(LnvVec *ranges);
@@ -673,6 +709,10 @@ typedef struct LnvUiDragHooks_ {
     LnvResult (*move_rows)(LnvUi *ui, LnvNode list, uint32_t row, int32_t steps, bool lines);
     bool (*key)(LnvUi *ui, const struct LnvUiNode_ *n, LnvKey key); /* Alt and this arrow; false: it is not for these rows */
     LnvVec2 (*tab_shift)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row); /* how far from its place a tab is drawn */
+    /* `self` is about to get `ev` with its callback `event`; true: it does not get it. A press on the selection of a text control may
+     * become a drag of that: the control does not hear of it before it is clear that nobody drags. Then `event` is called with the
+     * press, as if it came only now. */
+    bool (*text_event)(const LnvWidgetSelf *self, LnvUiEventCb_ event, LnvUiEvent *ev);
 } LnvUiDragHooks_;
 
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */
@@ -980,6 +1020,7 @@ struct LnvUi {
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
+    bool bind_flushing;          /* lnv_uibind_flush_ runs, which must not begin again in a handler */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
 
@@ -1730,12 +1771,17 @@ bool lnv_ui_keymap_is_pure_modifier_(LnvKey key, uint32_t scancode);
 /* ui_binding.c */
 LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
-LnvResult lnv_uibind_flush_(LnvUi *ui); /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next */
+/* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next. The caller sets `bind_flushing` meanwhile. */
+LnvResult lnv_uibind_flush_(LnvUi *ui);
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
+/* Asks the model of the binding of LNV_PROP_TEXT of `n`, or else of the ComboBox that `n` is the field of, how long its text is now, whether it
+ * has told the UI of a change or not. If that is not `*io_len`, what it was the last time (SIZE_MAX: there was none), the property gets
+ * the text. false: it could not. Runs code of the application. */
+bool lnv_uibind_follow_text_(LnvUi *ui, const LnvUiNode_ *n, size_t *io_len);
 void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 
 /* ui_popup.c */
