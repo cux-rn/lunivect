@@ -151,7 +151,7 @@ typedef struct ZmRig_ {
     float w, h, scale;
     LnvWidgetClassId cls, quiet;
     LnvNode node;
-    ZmSays_ says;
+    ZmSays_ says, *other;      /* what a second one says, while it is made */
     LnvSystemCursor cursor;
     uint32_t buttons;          /* that are down */
     LnvPointerType kind;       /* 0: a mouse */
@@ -272,7 +272,7 @@ static void zm_place_(ZmRig_ *g, LnvNode n, float w, float h)
 static LnvNode zm_make_(ZmRig_ *g, LnvNode parent, LnvWidgetClassId cls, float w, float h)
 {
     LnvNode n = {0u};
-    g_zm_says = &g->says;
+    g_zm_says = g->other != NULL ? g->other : &g->says;
     LNV_CHECK_OK(lnv_node_create(g->ui, cls, &n));
     zm_place_(g, n, w, h);
     if (lnv_ui_kind_(g->ui, lnv_ui_get_node_(g->ui, n)) == LNV_WIDGET_SCROLL_AREA) {
@@ -1828,6 +1828,7 @@ static void test_zoom_other_content(void)
         default: LNV_CHECK(z.zoom_x == 3.0 && zm_off_(&g, part, 200.0f, 150.0f) <= 0.5); break;
         }
         if (i != 4 && i != 6 && i != 9) LNV_CHECK(g.says.heard[LNV_UI_EVENT_SCROLL] <= 2u && g.says.heard[LNV_UI_EVENT_SCROLL] >= 1u);
+        g.says.c.width *= 1.5;
         lnv_node_invalidate_layout(g.ui, g.node);
         zm_frame_(&g, ZM_FRAME);
         LNV_CHECK(zm_state_(&g).x == z.x && zm_state_(&g).zoom_x == z.zoom_x); /* and only once */
@@ -1955,6 +1956,43 @@ static void test_zoom_before_the_bars(void)
     zm_close_(&g);
 }
 
+/* One in the other: with Space the one is moved that has the focus, with the middle button the one that the pointer is over. */
+static void test_zoom_nested_space(void)
+{
+    static ZmRig_ g;
+    static ZmSays_ says;
+    LnvNode inner, outer;
+    int way;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+    zm_window_(&g, true);
+    says = g.says;
+    g.other = &says;
+    outer = g.node;
+    inner = zm_make_(&g, outer, g.cls, 100.0f, 100.0f);
+    g.says.child = inner;
+    g.says.child_rect = lnv_rect(100.0f, 100.0f, 200.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    for (way = 0; way < 3; ++way) {
+        const LnvPointerButton button = way == 2 ? LNV_BUTTON_MIDDLE : LNV_BUTTON_LEFT;
+        const LnvNode moved = way == 0 ? outer : inner;
+        LnvZoomState z = lnv_zoom_state_init();
+        LNV_CHECK_OK(lnv_node_focus(g.ui, way == 1 ? inner : outer, LNV_FOCUS_PROGRAM));
+        zm_move_(&g, 150.0f, 150.0f);
+        if (way != 2) zm_key_(&g, LNV_EVENT_KEY_DOWN, LNV_KEY_SPACE);
+        zm_frame_(&g, ZM_FRAME);
+        zm_down_(&g, button, 150.0f, 150.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_state(g.ui, moved, &z));
+        LNV_CHECK(z.panning);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_state(g.ui, moved.id == inner.id ? outer : inner, &z));
+        LNV_CHECK(!z.panning);
+        zm_up_(&g, button, 150.0f, 150.0f);
+        if (way != 2) zm_key_(&g, LNV_EVENT_KEY_UP, LNV_KEY_SPACE);
+        zm_frame_(&g, ZM_FRAME);
+    }
+    zm_close_(&g);
+}
+
 /* On a scroll bar that lies over the content the button has nothing to hold. */
 static void test_zoom_not_on_the_bar(void)
 {
@@ -2008,7 +2046,9 @@ static void test_zoom_smoothly_to_other_content(void)
     /* The same at once, with a layout between them. */
     LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 1.0, 1.0, false));
     (void)zm_settle_(&g);
+    zm_frame_(&g, 500 * ZM_MS); /* two in a row would end with a motion */
     LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, NAN, NAN, NAN, false));
+    LNV_CHECK(!zm_state_(&g).moving);
     (void)zm_settle_(&g);
     ZM_NEAR(zm_state_(&g).zoom_x, 352.0 / 2000.0, 1e-9);
     g.says.c.width = 4000.0;
@@ -2678,6 +2718,7 @@ LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.let_go_elsewhere", test_zoom_let_go_elsewhere},
     {"ui.zoom.other_limits", test_zoom_other_limits},
     {"ui.zoom.before_the_bars", test_zoom_before_the_bars},
+    {"ui.zoom.nested_space", test_zoom_nested_space},
     {"ui.zoom.not_on_the_bar", test_zoom_not_on_the_bar},
     {"ui.zoom.smoothly_to_other_content", test_zoom_smoothly_to_other_content},
     {"ui.zoom.evenly", test_zoom_evenly},
