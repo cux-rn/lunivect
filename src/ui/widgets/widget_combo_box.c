@@ -1573,53 +1573,91 @@ static void lnv_wcb_commit_selection_and_text_(LnvUi *ui, LnvNode node, LnvUiCom
     LnvStrBuf sb;
     size_t item_len = 0u;
     const char *item_txt = "";
+    LnvWcbValue_ next_val = {NULL, 0u, 0u, 0, 0, false};
+    LnvResult ir = LNV_OK;
 
     if (next_idx < -1) next_idx = -1;
     if (next_idx >= (int32_t)total) next_idx = (total > 0u) ? (int32_t)(total - 1u) : -1;
     sel_changed = (next_idx != st->selected_index);
-    st->selected_index = next_idx;
-    st->highlighted_index = next_idx;
 
     lnv_strbuf_init(&sb, ui->alloc);
     if (next_idx >= 0) {
-        item_txt = lnv_wcb_item_text_(st, (uint32_t)next_idx, &sb, &item_len);
-        if (st->model != NULL) {
-            (void)lnv_wcb_store_buf_(ui->alloc, &st->sem_value_buf, NULL, &st->sem_value_cap,
-                                     item_txt, item_len);
+        item_txt = lnv_wcb_item_text_or_(st, (uint32_t)next_idx, &sb, &item_len, &ir);
+        if (ir == LNV_ERR_OUT_OF_MEMORY) {
+            lnv_strbuf_destroy(&sb);
+            return;
         }
-    } else if (st->sem_value_buf != NULL) {
-        st->sem_value_buf[0] = '\0';
     }
 
     if (editable) {
         text_changed = !lnv_wcb_str_eq_(st->editable_text != NULL ? st->editable_text : "",
                                         st->editable_text_len, item_txt, item_len);
-        (void)lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len,
-                                 &st->editable_text_cap, item_txt, item_len);
-    }
-
-    if (clear_filter) {
-        lnv_wcb_clear_filter_(ui, st);
-    }
-
-    {
-        uint32_t epoch = st->value_epoch;
-        (void)lnv_wcb_own_set_int_(ui, node, st, LNV_PROP_SELECTED_INDEX, next_idx);
-        if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK) {
-            lnv_strbuf_destroy(&sb);
-            return;
-        }
-        if (editable && st->value_epoch == epoch && lnv_wcb_is_editable_(ui, cn)) {
-            lnv_strbuf_clear(&sb); /* a copy: see lnv_wcb_take_index_ */
-            if (lnv_strbuf_append(&sb, lnv_str_make(st->editable_text, st->editable_text_len)) == LNV_OK) {
-                (void)lnv_wcb_own_set_string_(ui, node, st, LNV_PROP_TEXT,
-                                              st->editable_text_len > 0u ? lnv_strbuf_cstr(&sb) : "");
+        /* Prepare both the stable copy and the editable_text buffer before mutating selected_index (KI-1307). */
+        if (item_len > 0u) {
+            if (st->model == NULL) {
+                if (lnv_strbuf_append(&sb, lnv_str_make(item_txt, item_len)) != LNV_OK) {
+                    lnv_strbuf_destroy(&sb);
+                    return;
+                }
+                item_txt = lnv_strbuf_cstr(&sb);
             }
-            if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
+            if (!lnv_wcb_store_buf_(ui->alloc, &next_val.text, &next_val.len, &next_val.cap,
+                                    item_txt, item_len)) {
                 lnv_strbuf_destroy(&sb);
                 return;
             }
         }
+        next_val.index = next_idx;
+        next_val.highlight = next_idx;
+        next_val.edited = false;
+        lnv_wcb_swap_value_(st, &next_val);
+    } else {
+        st->selected_index = next_idx;
+        st->highlighted_index = next_idx;
+    }
+
+    if (next_idx >= 0 && st->model != NULL) {
+        (void)lnv_wcb_store_buf_(ui->alloc, &st->sem_value_buf, NULL, &st->sem_value_cap,
+                                 item_txt, item_len);
+    } else if (next_idx < 0 && st->sem_value_buf != NULL) {
+        st->sem_value_buf[0] = '\0';
+    }
+
+    {
+        uint32_t epoch = st->value_epoch;
+        LnvResult pr = lnv_wcb_own_set_int_(ui, node, st, LNV_PROP_SELECTED_INDEX, next_idx);
+        if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK) {
+            if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+            lnv_strbuf_destroy(&sb);
+            return;
+        }
+        if (editable && pr == LNV_ERR_OUT_OF_MEMORY && st->value_epoch == epoch && next_idx >= 0) {
+            lnv_wcb_swap_value_(st, &next_val);
+            if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+            lnv_strbuf_destroy(&sb);
+            return;
+        }
+        if (editable && st->value_epoch == epoch && lnv_wcb_is_editable_(ui, cn)) {
+            LnvResult tr = lnv_wcb_own_set_string_(ui, node, st, LNV_PROP_TEXT,
+                                                   item_len > 0u ? item_txt : "");
+            if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
+                if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+                lnv_strbuf_destroy(&sb);
+                return;
+            }
+            if (tr == LNV_ERR_OUT_OF_MEMORY && st->value_epoch == epoch && next_idx >= 0) {
+                lnv_wcb_swap_value_(st, &next_val);
+                (void)lnv_wcb_own_set_int_(ui, node, st, LNV_PROP_SELECTED_INDEX, st->selected_index);
+                if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+                lnv_strbuf_destroy(&sb);
+                return;
+            }
+        }
+        if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+    }
+
+    if (clear_filter) {
+        lnv_wcb_clear_filter_(ui, st);
     }
 
     lnv_strbuf_destroy(&sb);

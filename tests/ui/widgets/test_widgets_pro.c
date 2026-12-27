@@ -20486,6 +20486,87 @@ static void test_pro_combo_box_row_ctxs_reuse_dead_slots(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-1307: OOM while selecting an item in an editable ComboBox must keep selectedIndex and text atomic. */
+static void test_pro_combo_box_editable_select_oom_atomic(void)
+{
+    char long_item[257];
+    const char *items[2];
+    int64_t step;
+    uint32_t saw_rollback = 0u, saw_success = 0u;
+
+    memset(long_item, 'B', 256u);
+    long_item[256] = '\0';
+    items[0] = "a";
+    items[1] = long_item;
+
+    for (step = 0; step < 20; ++step) {
+        ProFx_ f;
+        LnvNode cb = {0u}, tf;
+        LnvEvent ev;
+        LnvValue tv;
+        int32_t idx;
+        const char *txt;
+        int64_t ts = 1000000LL;
+
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, 2u));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_EDITABLE, true));
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_SELECTED_INDEX, 0));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, ts);
+        tf = lnv_node_first_child(f.ui, cb);
+        LNV_REQUIRE(tf.id != 0u);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, ts += LNV_NS_PER_MS);
+
+        /* Highlight item 1 before injecting OOM so Return triggers lnv_wcb_commit_selection_and_text_. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.u.key.key = LNV_KEY_DOWN;
+        ev.timestamp_ns = ts += LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, ts += LNV_NS_PER_MS);
+
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.u.key.key = LNV_KEY_RETURN;
+        ev.timestamp_ns = ts += LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+
+        f.stats.fail_after = step;
+        {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            fi.width = 300.0f;
+            fi.height = 200.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = ts += LNV_NS_PER_MS;
+            (void)lnv_ui_begin_frame(f.ui, &fi);
+            (void)lnv_ui_update(f.ui);
+        }
+        f.stats.fail_after = -1;
+
+        idx = lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX);
+        memset(&tv, 0, sizeof(tv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_TEXT, &tv));
+        txt = (tv.type == LNV_VALUE_STRING && tv.u.str.ptr != NULL) ? tv.u.str.ptr : "";
+        if (idx == 0) {
+            LNV_CHECK(strcmp(txt, "a") == 0);
+            saw_rollback++;
+        } else {
+            LNV_CHECK_EQ_INT(idx, 1);
+            LNV_CHECK(strcmp(txt, long_item) == 0);
+            saw_success++;
+        }
+
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+    LNV_CHECK(saw_rollback > 0u);
+    LNV_CHECK(saw_success > 0u);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -20654,5 +20735,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_open_denied_by_model", test_pro_combo_box_open_denied_by_model},
     {"ui.pro.combo_box_open_prop_refused_on_failure", test_pro_combo_box_open_prop_refused_on_failure},
     {"ui.pro.combo_box_row_ctxs_reuse_dead_slots", test_pro_combo_box_row_ctxs_reuse_dead_slots},
+    {"ui.pro.combo_box_editable_select_oom_atomic", test_pro_combo_box_editable_select_oom_atomic},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
