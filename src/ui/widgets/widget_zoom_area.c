@@ -761,7 +761,7 @@ static bool lnv_uizoom_wheel_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st, LnvU
     }
     if (!ctrl && event->target.id != node.id && lnv_uiev_try_wheel_scroll_(ui, event->target, node, event->input)) return true;
     if (precise && pe->wheel_unit_dip > 0.0f) notches *= (double)(fminf(pe->wheel_unit_dip, LNV_UIZOOM_NOTCH_DIP_) / LNV_UIZOOM_NOTCH_DIP_);
-    by[0] = by[1] = pow(LNV_UIZOOM_STEP_, lnv_uizoom_clamp_(notches, -50.0, 50.0));
+    by[0] = by[1] = pow(LNV_UIZOOM_STEP_, notches); /* infinite or 0: at the limit */
     if ((flags & LNV_ZOOM_X) == 0u) by[0] = 1.0;
     if ((flags & LNV_ZOOM_Y) == 0u) by[1] = 1.0;
     lnv_uizoom_by_(ui, node, st, event->position, by, !precise);
@@ -1160,7 +1160,6 @@ static LnvResult lnv_uizoom_command_(LnvUi *ui, LnvNode node, const char *fn, ui
     }
     p = lnv_uizoom_now_(st);
     lnv_uizoom_goal_(st, kind, what, &p);
-    z->wants = 0u;
     z->fits = false;
     lnv_uizoom_go_(ui, node, st, p, animate);
     st = lnv_uizoom_state_(ui, lnv_ui_get_node_(ui, node));

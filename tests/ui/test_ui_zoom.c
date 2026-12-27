@@ -154,6 +154,7 @@ typedef struct ZmRig_ {
     ZmSays_ says;
     LnvSystemCursor cursor;
     uint32_t buttons;          /* that are down */
+    LnvPointerType kind;       /* 0: a mouse */
     uint32_t keys, moves, presses, cancels, clicks; /* what the root hears, if nobody has handled it */
     double px;                 /* a pixel, DIP */
 } ZmRig_;
@@ -333,6 +334,7 @@ static void zm_button_(ZmRig_ *g, LnvEventType type, LnvPointerButton button, fl
     if (type == LNV_EVENT_POINTER_UP) g->buttons &= ~LNV_BUTTON_MASK(button);
     ev.type = type;
     ev.timestamp_ns = g->t;
+    ev.u.pointer.pointer_type = g->kind;
     ev.u.pointer.button = button;
     ev.u.pointer.buttons = g->buttons;
     ev.u.pointer.clicks = button != LNV_BUTTON_NONE ? 1u : 0u;
@@ -882,6 +884,22 @@ static void test_zoom_bar(void)
     LNV_CHECK(zm_scroll_(&g).pos_x == zm_scroll_(&g).max_x);
     zm_bar_(&g, 0, &part, &at);
     LNV_CHECK(at == 1.0);
+    { /* so a press on its first pixel is not one beside it, which would scroll */
+        const float w = zm_state_(&g).view.w, x = w * (float)(1.0 - part) + 1.0f;
+        const double pos = zm_scroll_(&g).pos_x;
+        zm_move_(&g, x, 295.0f);
+        zm_down_(&g, LNV_BUTTON_LEFT, x, 295.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK(zm_scroll_(&g).pos_x == pos);
+        zm_up_(&g, LNV_BUTTON_LEFT, x, 295.0f);
+        (void)zm_settle_(&g);
+        LNV_CHECK(zm_scroll_(&g).pos_x == pos);
+        zm_move_(&g, x - 4.0f, 295.0f);
+        zm_down_(&g, LNV_BUTTON_LEFT, x - 4.0f, 295.0f);
+        zm_up_(&g, LNV_BUTTON_LEFT, x - 4.0f, 295.0f);
+        (void)zm_settle_(&g);
+        LNV_CHECK(zm_scroll_(&g).pos_x < pos);
+    }
     LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 500.0, NAN, false));
     zm_bar_(&g, 0, &now, &at);
     ZM_NEAR(now, part, 1e-12);
@@ -1128,6 +1146,13 @@ static void test_zoom_space(void)
     zm_move_(&g, 100.0f, 100.0f);
     zm_frame_(&g, ZM_FRAME);
     LNV_CHECK(g.cursor == LNV_CURSOR_GRAB);
+    zm_finger_(&g, LNV_EVENT_POINTER_DOWN, 7u, 150.0f, 100.0f); /* a finger is no button: it scrolls or taps as ever */
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning);
+    zm_finger_(&g, LNV_EVENT_POINTER_UP, 7u, 150.0f, 100.0f);
+    zm_move_(&g, 100.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    g.says.heard[LNV_UI_EVENT_POINTER_DOWN] = g.says.heard[LNV_UI_EVENT_POINTER_UP] = 0u;
     zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
     zm_frame_(&g, ZM_FRAME);
     LNV_CHECK(g.cursor == LNV_CURSOR_GRABBING && g.says.heard[LNV_UI_EVENT_POINTER_DOWN] == 0u);
@@ -1249,6 +1274,41 @@ static void test_zoom_left_drag(void)
     zm_frame_(&g, ZM_FRAME);
     LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 20.0);
     zm_up_(&g, LNV_BUTTON_RIGHT, 50.0f, 100.0f);
+    zm_up_(&g, LNV_BUTTON_LEFT, 50.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    /* Beside the view, where the class has a ruler: that does not hold the content. */
+    g.says.left = 60.0f;
+    lnv_node_invalidate_layout(g.ui, g.node);
+    zm_frame_(&g, ZM_FRAME);
+    zm_down_(&g, LNV_BUTTON_LEFT, 30.0f, 100.0f);
+    zm_move_(&g, 10.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 20.0);
+    zm_up_(&g, LNV_BUTTON_LEFT, 10.0f, 100.0f);
+    g.says.left = 0.0f;
+    lnv_node_invalidate_layout(g.ui, g.node);
+    zm_frame_(&g, ZM_FRAME);
+    /* It was a long press, and somebody has opened a menu for that. */
+    g.says.handles = LNV_UI_EVENT_LONG_PRESS;
+    g.kind = LNV_POINTER_PEN;
+    zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    zm_frame_(&g, 1000 * ZM_MS);
+    LNV_CHECK_EQ_U64(g.says.heard[LNV_UI_EVENT_LONG_PRESS], 1u);
+    zm_move_(&g, 50.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 20.0);
+    zm_up_(&g, LNV_BUTTON_LEFT, 50.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    g.says.handles = 0u;
+    g.kind = LNV_POINTER_MOUSE;
+    /* The application has given the pointer to another node. */
+    zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_node_capture_pointer(g.ui, lnv_ui_root(g.ui), 0u));
+    zm_move_(&g, 50.0f, 100.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 20.0);
     zm_up_(&g, LNV_BUTTON_LEFT, 50.0f, 100.0f);
     zm_frame_(&g, ZM_FRAME);
     /* A handler that hears of the end of the press destroys it. */
@@ -1671,6 +1731,15 @@ static void test_zoom_is_heard(void)
     LNV_CHECK_EQ_U64(g.ui->bar_fades.count, 1u);
     (void)zm_settle_(&g);
     LNV_CHECK_EQ_U64(told.structure, 1u);
+    zm_down_(&g, LNV_BUTTON_MIDDLE, 200.0f, 150.0f);
+    for (i = 1; i < 5; ++i) {
+        zm_move_(&g, 200.0f + 10.0f * (float)i, 150.0f);
+        zm_frame_(&g, ZM_FRAME);
+    }
+    LNV_CHECK_EQ_U64(told.structure, 1u);
+    zm_up_(&g, LNV_BUTTON_MIDDLE, 240.0f, 150.0f);
+    (void)zm_settle_(&g);
+    LNV_CHECK_EQ_U64(told.structure, 2u);
     LNV_CHECK_OK(lnv_ui_set_semantic_observer(g.ui, NULL, NULL));
     zm_close_(&g);
 }
@@ -1681,27 +1750,30 @@ static void test_zoom_straight(void)
     static ZmRig_ g;
     LnvZoomState z;
     double from, goal;
-    int i, seen = 0;
-    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_HARD));
-    zm_frame_(&g, ZM_FRAME);
-    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 1000.0, 700.0, 1.0, 1.0, false));
-    zm_frame_(&g, 500 * ZM_MS);
-    from = zm_scroll_(&g).pos_x;
-    goal = 2000.0 * 3.0 - 400.0;
-    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 2000.0, 700.0, 3.0, 3.0, true));
-    for (i = 0; i < 60; ++i) {
-        double part;
-        zm_frame_(&g, 8 * ZM_MS);
-        z = zm_state_(&g);
-        part = (z.zoom_x - 1.0) / 2.0;
-        if (part <= 0.02 || part >= 0.98) continue;
-        ZM_NEAR(zm_scroll_(&g).pos_x, from + (goal - from) * part, 1e-6);
-        seen++;
+    int i, waits, seen;
+    for (waits = 0; waits < 2; ++waits) {
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_HARD));
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 1000.0, 700.0, 1.0, 1.0, false));
+        zm_frame_(&g, 500 * ZM_MS);
+        from = zm_scroll_(&g).pos_x;
+        goal = 2000.0 * 3.0 - 400.0;
+        if (waits != 0) lnv_node_invalidate_layout(g.ui, g.node); /* the next layout begins it */
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 2000.0, 700.0, 3.0, 3.0, true));
+        for (i = 0, seen = 0; i < 60; ++i) {
+            double part;
+            zm_frame_(&g, 8 * ZM_MS);
+            z = zm_state_(&g);
+            part = (z.zoom_x - 1.0) / 2.0;
+            if (part <= 0.02 || part >= 0.98) continue;
+            ZM_NEAR(zm_scroll_(&g).pos_x, from + (goal - from) * part, 1e-6);
+            seen++;
+        }
+        LNV_CHECK(seen > 5);
+        (void)zm_settle_(&g);
+        ZM_NEAR(zm_scroll_(&g).pos_x, goal, 1e-9);
+        zm_close_(&g);
     }
-    LNV_CHECK(seen > 5);
-    (void)zm_settle_(&g);
-    ZM_NEAR(zm_scroll_(&g).pos_x, goal, 1e-9);
-    zm_close_(&g);
 }
 
 /* The application has another document, and wants to see all of it, or a part, before the class has said what there is now. */
@@ -1740,6 +1812,7 @@ static void test_zoom_other_content(void)
         z = zm_state_(&g);
         LNV_CHECK_EQ_INT(z.moving, i == 4 || i == 9); /* smoothly, if that was asked for */
         if (i == 4) LNV_CHECK(z.zoom_x != fit);
+        if (i == 9) LNV_CHECK(z.zoom_x >= before);
         (void)zm_settle_(&g);
         z = zm_state_(&g);
         switch (i) {
@@ -1779,9 +1852,170 @@ static void test_zoom_elsewhere_while_held(void)
     zm_move_(&g, 230.0f, 160.0f);
     zm_frame_(&g, ZM_FRAME);
     LNV_CHECK(zm_off_(&g, p, 230.0f, 160.0f) <= 1.0);
-    zm_up_(&g, LNV_BUTTON_MIDDLE, 230.0f, 160.0f);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, zm_scroll_(&g).pos_x + 300.0, NAN, false)); /* the same if somebody scrolls */
+    zm_frame_(&g, ZM_FRAME);
+    p = zm_under_(&g, 230.0f, 160.0f);
+    zm_move_(&g, 250.0f, 170.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_off_(&g, p, 250.0f, 170.0f) <= 1.0);
+    zm_up_(&g, LNV_BUTTON_MIDDLE, 250.0f, 170.0f);
     (void)zm_settle_(&g);
-    LNV_CHECK(zm_off_(&g, p, 230.0f, 160.0f) <= 1.0);
+    LNV_CHECK(zm_off_(&g, p, 250.0f, 170.0f) <= 1.0);
+    /* What scrolls by itself stands still as soon as the button holds it. */
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, zm_scroll_(&g).pos_x + 900.0, NAN, true));
+    zm_frame_(&g, ZM_FRAME);
+    zm_frame_(&g, ZM_FRAME);
+    zm_down_(&g, LNV_BUTTON_MIDDLE, 200.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    p = zm_under_(&g, 200.0f, 150.0f);
+    zm_frame_(&g, 100 * ZM_MS);
+    LNV_CHECK(zm_off_(&g, p, 200.0f, 150.0f) <= 0.001);
+    zm_up_(&g, LNV_BUTTON_MIDDLE, 200.0f, 150.0f);
+    zm_close_(&g);
+}
+
+/* Escape ends it, and what is left of the press goes to nobody. If its end is lost, the next move finds that out. */
+static void test_zoom_release_is_lost(void)
+{
+    static ZmRig_ g;
+    uint32_t moves;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    zm_down_(&g, LNV_BUTTON_MIDDLE, 200.0f, 150.0f);
+    zm_move_(&g, 220.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    zm_key_(&g, LNV_EVENT_KEY_DOWN, LNV_KEY_ESCAPE);
+    zm_key_(&g, LNV_EVENT_KEY_UP, LNV_KEY_ESCAPE);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning);
+    moves = g.moves;
+    zm_move_(&g, 230.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_EQ_U64(g.moves, moves);
+    g.buttons = 0u;
+    zm_move_(&g, 240.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_EQ_U64(g.moves, moves + 1u);
+    zm_close_(&g);
+}
+
+/* It is let go further on than the last move has said, and beside the widget: the content goes there, too, and what is there is hovered. */
+static void test_zoom_let_go_elsewhere(void)
+{
+    static ZmRig_ g;
+    ZmPoint_ p;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    zm_move_(&g, 200.0f, 150.0f);
+    zm_down_(&g, LNV_BUTTON_MIDDLE, 200.0f, 150.0f);
+    zm_move_(&g, 220.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(g.ui->hovered_node.id == g.node.id);
+    p = zm_under_(&g, 220.0f, 150.0f);
+    zm_up_(&g, LNV_BUTTON_MIDDLE, 450.0f, 170.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_off_(&g, p, 450.0f, 170.0f) <= 1.0);
+    LNV_CHECK(g.ui->hovered_node.id != g.node.id);
+    zm_close_(&g);
+}
+
+/* The class says less while a zoom goes further than that: it stops there, and does not come back to it. */
+static void test_zoom_other_limits(void)
+{
+    static ZmRig_ g;
+    int i;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 8.0, 8.0, true));
+    for (i = 0; i < 30 && zm_state_(&g).zoom_x < 3.0; ++i) zm_frame_(&g, 8 * ZM_MS);
+    LNV_CHECK(zm_state_(&g).moving);
+    g.says.c.max_zoom = 2.0;
+    lnv_node_invalidate_layout(g.ui, g.node);
+    zm_frame_(&g, 8 * ZM_MS);
+    LNV_CHECK(!zm_state_(&g).moving && zm_state_(&g).zoom_x == 2.0);
+    zm_frame_(&g, 8 * ZM_MS);
+    LNV_CHECK(zm_state_(&g).zoom_x == 2.0);
+    zm_close_(&g);
+}
+
+/* A command before the first layout, and bars that come only with that zoom: the middle is that of the view between them. */
+static void test_zoom_before_the_bars(void)
+{
+    static ZmRig_ g;
+    LnvZoomState z;
+    ZmPoint_ p = {100.0, 90.0};
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 200.0, 180.0, LNV_ZOOM_ENDS_HARD));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, p.x, p.y, 6.0, 6.0, false));
+    zm_frame_(&g, ZM_FRAME);
+    z = zm_state_(&g);
+    LNV_CHECK(z.zoom_x == 6.0 && z.view.w < 400.0f && z.view.h < 300.0f);
+    LNV_CHECK(zm_off_(&g, p, z.view.x + z.view.w * 0.5f, z.view.y + z.view.h * 0.5f) <= 0.51);
+    zm_close_(&g);
+}
+
+/* On a scroll bar that lies over the content the button has nothing to hold. */
+static void test_zoom_not_on_the_bar(void)
+{
+    static ZmRig_ g;
+    int bar;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_ALWAYS));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    zm_frame_(&g, ZM_FRAME);
+    for (bar = 0; bar < 2; ++bar) {
+        const float x = bar == 0 ? 200.0f : 397.0f;
+        LNV_CHECK(lnv_rect_contains(zm_state_(&g).view, lnv_vec2(x, 150.0f)));
+        zm_move_(&g, x, 150.0f);
+        zm_frame_(&g, ZM_FRAME);
+        zm_down_(&g, LNV_BUTTON_MIDDLE, x, 150.0f);
+        zm_move_(&g, x - 10.0f, 150.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_EQ_INT(zm_state_(&g).panning, bar == 0);
+        zm_up_(&g, LNV_BUTTON_MIDDLE, x - 10.0f, 150.0f);
+        zm_frame_(&g, ZM_FRAME);
+    }
+    zm_close_(&g);
+}
+
+/* Other content, and all of that smoothly into view: what scrolled before is over, and LNV_ZOOM_STICK_FIT begins at the end. */
+static void test_zoom_smoothly_to_other_content(void)
+{
+    static ZmRig_ g;
+    LnvZoomState z;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 500.0, LNV_ZOOM_ENDS_FREE));
+    g.says.c.flags |= LNV_ZOOM_STICK_FIT;
+    zm_frame_(&g, ZM_FRAME);
+    (void)zm_settle_(&g);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, 300.0, NAN, true)); /* does not fit any more, and is on its way */
+    zm_frame_(&g, ZM_FRAME);
+    g.says.c.width = 3000.0;
+    lnv_node_invalidate_layout(g.ui, g.node);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, NAN, NAN, NAN, true));
+    zm_frame_(&g, 8 * ZM_MS);
+    LNV_CHECK(zm_state_(&g).moving);
+    lnv_node_invalidate_layout(g.ui, g.node);
+    zm_frame_(&g, 8 * ZM_MS);
+    z = zm_state_(&g);
+    LNV_CHECK(z.moving && fabs(z.zoom_x - 352.0 / 3000.0) > 0.01);
+    (void)zm_settle_(&g);
+    ZM_NEAR(zm_state_(&g).zoom_x, 352.0 / 3000.0, 1e-9);
+    g.says.c.width = 2000.0;
+    lnv_node_invalidate_layout(g.ui, g.node);
+    (void)zm_settle_(&g);
+    ZM_NEAR(zm_state_(&g).zoom_x, 352.0 / 2000.0, 1e-9);
+    /* The same at once, with a layout between them. */
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 1.0, 1.0, false));
+    (void)zm_settle_(&g);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, NAN, NAN, NAN, false));
+    (void)zm_settle_(&g);
+    ZM_NEAR(zm_state_(&g).zoom_x, 352.0 / 2000.0, 1e-9);
+    g.says.c.width = 4000.0;
+    g.says.c.min_zoom = 0.01;
+    lnv_node_invalidate_layout(g.ui, g.node);
+    (void)zm_settle_(&g);
+    ZM_NEAR(zm_state_(&g).zoom_x, 352.0 / 4000.0, 1e-9);
     zm_close_(&g);
 }
 
@@ -2103,6 +2337,7 @@ static void test_zoom_timeline(void)
         info = lnv_semantic_info_init();
         LNV_CHECK_OK(lnv_ui_semantic_info(g.ui, lnv_semantic_id_node(g.node), &info));
         LNV_CHECK(info.scroll_h_percent == 100.0f);
+        ZM_NEAR((double)info.scroll_h_view_percent, 400.0 / (2000.0 + 400.0 - 96.0 + 400.0) * 100.0, 0.01); /* of what it can be moved over */
         v.u.vec2.x = 0.0f;
         LNV_CHECK_OK(lnv_ui_semantic_action_ex(g.ui, lnv_semantic_id_node(g.node), LNV_SEM_ACTION_SCROLL, &v));
         LNV_CHECK(zm_scroll_(&g).pos_x == -352.0);
@@ -2439,6 +2674,12 @@ LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.other_content", test_zoom_other_content},
     {"ui.zoom.elsewhere_while_held", test_zoom_elsewhere_while_held},
     {"ui.zoom.goes_on", test_zoom_goes_on},
+    {"ui.zoom.release_is_lost", test_zoom_release_is_lost},
+    {"ui.zoom.let_go_elsewhere", test_zoom_let_go_elsewhere},
+    {"ui.zoom.other_limits", test_zoom_other_limits},
+    {"ui.zoom.before_the_bars", test_zoom_before_the_bars},
+    {"ui.zoom.not_on_the_bar", test_zoom_not_on_the_bar},
+    {"ui.zoom.smoothly_to_other_content", test_zoom_smoothly_to_other_content},
     {"ui.zoom.evenly", test_zoom_evenly},
     {"ui.zoom.turns_around", test_zoom_turns_around},
     {"ui.zoom.in_a_glide", test_zoom_in_a_glide},
