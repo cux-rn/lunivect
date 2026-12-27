@@ -3093,6 +3093,8 @@ static void test_linux_deep_move_delete_unwatches(void)
         LNV_CHECK_OK(lnv_fs_watch_add(e.w, e.r[0].root, LNV_FS_WATCH_RECURSIVE, &e.r[0].id));
         LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s1", ""));
         LNV_CHECK(tfsw_wait_for_(&e, 0, "C s1"));
+        /* While the application still lists the folder, a move is reported as a removal and a new directory. */
+        LNV_CHECK(tfsw_settle_(&e));
         watched_before = lnv_fsw_lin_watched_count_for_test_(e.w, e.r[0].id);
         LNV_CHECK_EQ_U64(watched_before, 25u); /* root + 13 in a + 11 in b */
 

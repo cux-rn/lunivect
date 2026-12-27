@@ -1,7 +1,7 @@
 # 2026-12-27 · Neon — 第 8 批审查问题修复（文件监视与菜单，`KI-1280`–`KI-1294`）
 
 - 分支：`neon/scan-fixes-5`（基于 `origin/main` `8cb58242a`）
-- 状态：13 项 `done (CI)`（Windows Debug + WSL Clang ASan/UBSan/LSan + WSL GCC Release），1 项 `implemented (untested on macOS)`（`KI-1283`），1 项 `blocked`（`KI-1284`，与既有测试 `conformance.app.menu.native_scope` 冲突，决定见下，下一批修）。
+- 状态：14 项 `done (CI)`，1 项 `blocked`（`KI-1284`，与既有测试 `conformance.app.menu.native_scope` 冲突，决定见下，下一批修）。
 
 ## 修复明细
 
@@ -37,6 +37,7 @@
 - `KI-1291`：没有内存登记监听器时，原来要等焦点换了才会再试，这之前菜单是空的或者不更新。现在每次轮询只补登记，登记上以后重做一次菜单。
 - `KI-1288`：扩展记录也只要求 4 字节对齐（Windows 只保证这么多），先拷出固定部分再读，不会把正常的记录当成坏的。
 - `KI-1283`：有多个硬链接的文件，系统可能答另一个名字的路径，不能因此报“删除了”；路径太长、没法比的时候也不报。用例 `platform.fswatch.macos_hard_link`。
+- `platform.fswatch.linux_deep_move_delete_unwatches` 约 1% 会失败（CI 上碰到）：应用自己列目录期间，移动会报成“删除 + 新建”，用例没有等它结束。现在先 `tfsw_settle_`，重复 1900 次 0 失败。新用例要移动目录时都要先等。
 - `lnv_ui_destroy` 的注释写明：还开着的弹出层不发 `LNV_UI_EVENT_POPUP_CLOSED`。
 
 ## 验证记录
@@ -45,4 +46,4 @@
 - Linux Clang ASan+UBSan+LSan：全部 33 个非 `ui.drag.` 的 `ui.*` 组 1342 / 0；`LNV_TEST_DERIVED=1 ui.widgets.` 166 / 0；`app.menu.` 5 / 0；`conformance.app.menu.` 15 / 0；`platform.fswatch.` 45 / 0。
 - Linux GCC Release：全部 33 个非 `ui.drag.` 的 `ui.*` 组 1342 / 0；`LNV_TEST_DERIVED=1 ui.widgets.` 166 / 0；`app.menu.` 5 / 0；`conformance.app.menu.` 15 / 0；`platform.fswatch.` 45 / 0。
 - 静态与单文件构建：`gccsyn.sh`（全部修改 `.c`）`rc=0`，`clangcl-tests.sh` `all clean`，`gccamal.sh` `rc=0`，`clangamal.sh` 4/4 `rc=0`（C/C++17 render2d & full），`check_abi.py --check` PASS，`known_issues.py check --no-table` PASS（630 entries），`check_registered_tests.py` PASS，`check_repo.py` PASS。
-- 未在 macOS 上测试：`KI-1283` 与 `platform.fswatch.macos_case_rename` 需在 macOS 实机编译运行。
+- macOS CI（Debug、Release）全部通过，包括 `macos_case_rename` 和 `macos_hard_link`。没有在真的 Cocoa 菜单上试过。
