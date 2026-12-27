@@ -80,6 +80,7 @@ static const GalGoldenCase g_gal_golden_cases[] = {
     {"gallery_overlays_dialog_dark_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f,
      false, 2u, false, 0u},
     /* T5-UI-08 Part 3: IDE Pro Widgets across Light/Dark, 150% DPI, and RTL with long-name ellipsis + footer. */
+    {"gallery_workbench_100", LNV_GAL_PAGE_WORKBENCH, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_pro_light_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
      false, 1u},
     {"gallery_pro_dark_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u,
