@@ -48,19 +48,19 @@
 - **CTest 条目**：每个后端拆成 `render2d_strokes`、`_fills`、`_blends`、`_random`、`_together` 五条。合成一条时，`win-msvc-asan` 的 Vulkan 超过 600 秒。Debug 和 sanitizer 构建里，随机程序从 160 个减到 40 个，`style_together` 从 12 轮减到 3 轮；36 种混合模式轮流用，测试自己检查每种模式、每种画法都用过。Vulkan 上“每次内存分配失败一遍”只试其中一部分（`sf_failure_step`），因为每次都要重新编译全部着色器；其他后端仍然每次都试。
 - 故意改坏 42 处（着色器 17 处，C 代码 25 处），在 D3D12 上跑 `style_*`。有 10 处起初没被发现：9 处补了测试，1 处是多余的代码，删掉了；现在 42 处都会被发现。审查者另外改坏 38 处，发现 6 个缺口；审查之后新写的代码又改坏 20 处，发现 3 个缺口。都补了测试。
 
-本机跑过的（合并 `main` 之后）：
+本机跑过的（审查的修改之后，已合并 `main`（#518））：
 
 | 哪里 | 什么 | 结果 |
 |---|---|---|
-| Windows Debug、Release | 不带目标的完整构建；`render2d.*`：D3D11、D3D12（WARP）、Vulkan（NVIDIA）、GLES3（桌面 GL 3.3） | 109 + 109 + 109 + 88 |
-| Windows Debug、Release | `ui.*`，不含 `ui.drag`（按规定不在这台机器上跑） | 1155 |
-| Windows Debug | D3D11、D3D12 的全部参考图 | 212 |
-| Windows Debug | D3D11、D3D12 用真的显卡，Vulkan 开验证层 | 各 109，没有报告 |
-| Windows Debug，`LNV_RENDER2D_FILTERS=OFF` | `render2d.*` | D3D11、D3D12、Vulkan 各 52，GLES3 31。这种构建里从 `OVERLAY` 起的混合模式返回 `LNV_ERR_UNSUPPORTED` |
-| Windows ASan | `render2d.*`、`ui.*` | 109 + 109 + 109 + 88；1155。没有报告 |
-| Linux GCC（lavapipe、llvmpipe） | `r2d_*` 参考图；`render2d.vulkan.style_*` 和 `render2d.gles3.*` | 38；121 |
-| Linux Clang，ASan + UBSan + Vulkan 验证 | `render2d.vulkan.*`、`render2d.gles3.*` | 109、88，没有报告 |
-| 手机，Adreno 750，Android 16 | `render2d.*.style_*`：Vulkan、GLES3 | 33 + 33 |
+| Windows Debug、Release | 不带目标的完整构建；`render2d.*`：D3D11、D3D12（WARP）、Vulkan（NVIDIA）、GLES3（桌面 GL 3.3） | 112 + 112 + 112 + 91 |
+| Windows Debug、Release | `ui.*`，不含 `ui.drag`（按规定不在这台机器上跑） | 1233 |
+| Windows Debug | D3D11、D3D12 的全部参考图 | 216 |
+| Windows Debug | D3D11、D3D12 用真的显卡，Vulkan 开验证层 | 各 112，没有报告 |
+| Windows Debug，`LNV_RENDER2D_FILTERS=OFF` | `render2d.*` | D3D11、D3D12、Vulkan 各 55，GLES3 34。这种构建里从 `OVERLAY` 起的混合模式返回 `LNV_ERR_UNSUPPORTED` |
+| Windows ASan | `render2d.*`、`ui.*` | 112 + 112 + 112 + 91；1233。没有报告 |
+| Linux GCC（lavapipe、llvmpipe） | `r2d_*` 参考图；`render2d.vulkan.style_*` 和 `render2d.gles3.*` | 38；127 |
+| Linux Clang，ASan + UBSan + Vulkan 验证 | `render2d.vulkan.*`、`render2d.gles3.*` | 112、91，没有报告 |
+| 手机，Adreno 750，Android 16 | `render2d.*.style_*`：Vulkan、GLES3 | 33 + 33，审查之前的代码。审查之后没有在手机和平板上跑过 |
 
 还有：单文件版（GCC，Clang，按 C 和按 C++）、clang-cl、NDK clang、指南的例子（C 和 C++）、`check_repo`、`check_abi`、生成的文件。
 
