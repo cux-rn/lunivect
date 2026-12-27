@@ -130,10 +130,10 @@ static void fl_local_name_(const LnvFontFace *face, const char *lang, char *out,
             char name[LNV_TEXT_FAMILY_NAME_CAP];
             int score;
             if (fl_u16_(rec) != 3u || (encoding != 1u && encoding != 10u) || (name_id != 1u && name_id != 16u)) continue;
-            if (at + bytes > len) continue;
+            if (bytes == 0u || at + bytes > len) continue;
             score = lnv_text_lang_score_(fl_language_of_(fl_u16_(rec + 4u)), lang);
             if (score > 0 && name_id == 16u) score += 4;
-            if (score <= best || !lnv_text_utf16be_to_utf8_(tbl + at, bytes, name, sizeof(name))) continue;
+            if (score <= best || !lnv_text_utf16be_to_utf8_(tbl + at, bytes, name, sizeof(name)) || name[0] == '\0') continue;
             best = score;
             memcpy(out, name, cap < sizeof(name) ? cap : sizeof(name));
         }

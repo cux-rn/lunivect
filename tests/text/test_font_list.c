@@ -913,6 +913,40 @@ static void test_font_list_threads(void)
     free(data);
 }
 
+/* KI-1304: an empty typographic family name (name_id=16) must not shadow a non-empty name_id=1. */
+static void test_font_list_empty_local_name(void)
+{
+    static const LnvTestFontName empty16[] = {
+        {1u, FL_EN, "EmptySixteen"},
+        {1u, FL_ZH_CN, FL_ZH_HEI},
+        {16u, FL_ZH_CN, ""},
+    };
+    FlEngine f;
+    LnvFontSource src;
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvFontCollection *col = NULL;
+    LnvFontFamilyList *list = NULL;
+    uint8_t *data;
+
+    memset(&src, 0, sizeof(src));
+    data = fl_font(empty16, 3u, 0u, &src.data_size);
+    LNV_REQUIRE(data != NULL);
+    src.data = data;
+
+    fl_open(&f);
+    cd.sources = &src;
+    cd.source_count = 1u;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(f.engine, &cd, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_font_family_list_create(col, "zh-CN", &list) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_font_family_list_count(list), 1u);
+    fl_expect(list, 0u, "EmptySixteen", FL_ZH_HEI, LNV_FONT_FAMILY_APP);
+    lnv_font_family_list_destroy(list);
+    lnv_font_collection_release(col);
+    fl_close(&f);
+    free(data);
+}
+
 LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.app_fonts", test_font_list_app_fonts},
     {"text.font_list.names_outside", test_font_list_names_outside},
@@ -927,5 +961,6 @@ LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.own_system_fonts", test_font_list_own_system_fonts},
     {"text.font_list.release_elsewhere", test_font_list_release_elsewhere},
     {"text.font_list.threads", test_font_list_threads},
+    {"text.font_list.empty_local_name", test_font_list_empty_local_name},
 };
 LNV_TEST_SUITE_COUNT(text_font_list);
