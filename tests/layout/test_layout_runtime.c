@@ -5840,6 +5840,88 @@ static void test_ki1320_theme_tokens_earlier_ref(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-1321: per-instance local_theme resolves component params (including Color->Brush and deferred Enum). */
+static void test_ki1321_inline_style_param(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvNode root, c1, c2, t1, t2;
+    LnvValue v;
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Card\";\n"
+        "    params = {\n"
+        "      bg = { type = \"Color\", default = \"#112233\" },\n"
+        "      align = { type = \"Enum\", default = \"center\" },\n"
+        "    };\n"
+        "    { Panel; style = style { background = param \"bg\"; };\n"
+        "      { Text; text = \"x\"; style = style { textAlign = param \"align\"; }; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://card.lnvl\" };\n"
+        "  { Card; bg = \"#aa1122\"; align = \"start\"; };\n"
+        "  { Card; bg = \"#22bb33\"; align = \"end\"; };\n"
+        "}\n";
+    files[0].path = "card.lnvl";
+    files[0].data = k_lib;
+    files[0].len = strlen(k_lib);
+    mctx.files = files;
+    mctx.count = 1u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), &ld, &doc, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, NULL, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 0u);
+    root = lnv_layout_instance_root(inst);
+    c1 = lnv_node_first_child(ui, root);
+    c2 = lnv_node_next_sibling(ui, c1);
+    t1 = lnv_node_first_child(ui, c1);
+    t2 = lnv_node_first_child(ui, c2);
+    LNV_REQUIRE(c1.id != 0u && c2.id != 0u && t1.id != 0u && t2.id != 0u);
+
+    LNV_CHECK_OK(lnv_node_get(ui, c1, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_BRUSH);
+    LNV_CHECK(v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.r == 0xAAu && v.u.brush.color.g == 0x11u && v.u.brush.color.b == 0x22u);
+
+    LNV_CHECK_OK(lnv_node_get(ui, c2, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_BRUSH);
+    LNV_CHECK(v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.r == 0x22u && v.u.brush.color.g == 0xBBu && v.u.brush.color.b == 0x33u);
+
+    LNV_CHECK_OK(lnv_node_get(ui, t1, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_ENUM);
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_START);
+
+    LNV_CHECK_OK(lnv_node_get(ui, t2, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_ENUM);
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_END);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -5895,5 +5977,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.effects_oom", test_effects_oom },
     { "layout.runtime.ki1104_concat_scratch_and_single_tr_call", test_ki1104_concat_scratch_and_single_tr_call },
     { "layout.runtime.ki1320_theme_tokens_earlier_ref", test_ki1320_theme_tokens_earlier_ref },
+    { "layout.runtime.ki1321_inline_style_param", test_ki1321_inline_style_param },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

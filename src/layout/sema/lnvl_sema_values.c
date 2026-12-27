@@ -1589,6 +1589,13 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
             size_t key_len = 0u;
             uint32_t key_idx = 0u, arg_start, i;
             LnvlSemaTrArg tmp_args[16];
+            bool prev_in_tr;
+            if (S->in_tr) {
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
+                           "nested tr(...) is not supported inside tr(...) arguments",
+                           "pass plain values, param, or bind expressions as tr() arguments instead of another tr()");
+                return false;
+            }
             if (expected_vtype != LNVL_VTYPE_STRING && expected_vtype != LNVL_VTYPE_NONE) {
                 sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
                            "tr(...) produces String, incompatible with target property type", NULL);
@@ -1606,17 +1613,21 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
                 return false;
             }
             lnv_free(S->alloc, key_s, key_len + 1u, 1u);
+            prev_in_tr = S->in_tr;
+            S->in_tr = true;
             for (i = 1u; i < argc; i++) {
                 LnvlValueView av = lnvl_intrinsic_arg(iv, i);
                 bool ais_bind = false;
                 uint32_t aidx = 0u;
-                /* tr() args accept static literals OR bind expressions (RFC-0015 §2.4). */
-                if (!sema_parse_typed_value_(S, av, LNVL_VTYPE_NONE, NULL, scope, true, &ais_bind, &aidx)) {
+                /* tr() args respect outer allow_bind and forbid nested tr() (KI-1321). */
+                if (!sema_parse_typed_value_(S, av, LNVL_VTYPE_NONE, NULL, scope, allow_bind, &ais_bind, &aidx)) {
+                    S->in_tr = prev_in_tr;
                     return false;
                 }
                 tmp_args[i - 1u].is_bind = ais_bind ? 1u : 0u;
                 tmp_args[i - 1u].index = aidx;
             }
+            S->in_tr = prev_in_tr;
             arg_start = S->doc->tr_arg_count;
             for (i = 0u; i + 1u < argc; i++) {
                 if (!sema_push_tr_arg_(S->doc, &tmp_args[i])) { S->oom = true; return false; }
@@ -2342,10 +2353,15 @@ static bool sema_parse_rule_body_(SemaCtx_ *S, LnvlTableView body, int32_t widge
                 }
             } else if (!sema_refuse_c_only_(S, &S->schema->props[pidx], lnvl_field_range(fv))) {
                 const LnvlSchemaProp *pm = &S->schema->props[pidx];
+                LnvlValueView fval = lnvl_field_value(fv);
                 bool is_bind = false;
                 uint32_t vidx = 0u;
                 uint32_t psym = 0u;
-                if (sema_parse_typed_value_(S, lnvl_field_value(fv), pm->value_type, pm, scope,
+                if (lnvl_value_kind(fval) == LNVL_VAL_NIL) {
+                    sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
+                               "style rule setter cannot be nil",
+                               "omit the property from the style rule, or set it to nil directly on the widget");
+                } else if (sema_parse_typed_value_(S, fval, pm->value_type, pm, scope,
                                             false, &is_bind, &vidx)) {
                     if (!sema_intern_sym_(S, LNVL_SYM_PROP, pm->name, strlen(pm->name),
                                           pm->value_type, (pm->flags & LNVL_PROP_FLAG_ATTACHED) != 0u, &psym)) {

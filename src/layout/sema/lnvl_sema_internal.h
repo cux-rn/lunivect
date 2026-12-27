@@ -77,6 +77,7 @@ typedef struct SemaCtx_ {
     uint32_t               theme_tok_start;
     LnvlTableView          theme_tokens_tbl;
     uint32_t               theme_tok_cur_idx;
+    bool                   in_tr;
 
     bool                   oom;
 } SemaCtx_;

@@ -2300,6 +2300,52 @@ static void test_theme_tokens_rules(void)
     }
 }
 
+/* KI-1321: tr() inherits allow_bind and forbids nesting; style rules reject nil; inline style accepts param. */
+static void test_tr_and_inline_style_rules(void)
+{
+    static const struct {
+        const char *src;
+        const char *code;
+    } bad_cases[] = {
+        { "--! lnvl 1\n{ Text; style = style { text = tr(\"k\", bind \"x\"); }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ StyleSheet; rules = { Text = { text = tr(\"k\", bind \"x\"); }; }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; rules = { Text = { text = tr(\"k\", bind \"x\"); }; }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Text; text = bind { \"a\", fallback = tr(\"k\", bind \"x\") }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Library; { Component; name = \"C\"; params = { s = { type = \"String\", default = tr(\"k\", bind \"x\") } }; { Text; text = param \"s\"; }; }; }\n", "LNVL4001" },
+        { "--! lnvl 1\n{ Text; text = tr(\"outer\", tr(\"inner\")); }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Text; text = tr(\"outer\", tr(\"inner\", bind \"x\")); }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Panel; style = style { background = nil; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ StyleSheet; rules = { Panel = { background = nil; }; }; }\n", "LNVL3003" },
+        { "--! lnvl 1\n{ Theme; name = \"T\"; rules = { Panel = { background = nil; }; }; }\n", "LNVL3003" },
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Text; text = tr(\"k\", bind \"x\"); }\n",
+        "--! lnvl 1\n{ Text; style = style { text = tr(\"k\", 42); }; }\n",
+        "--! lnvl 1\n{ Library; { Component; name = \"Card\"; params = { bg = { type = \"Color\", default = \"#112233\" } }; { Panel; style = style { background = param \"bg\"; }; }; }; }\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(bad_cases[i].src, NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, bad_cases[i].code)) {
+            lnv_test_failf(__FILE__, __LINE__, "bad case %u failed: r=%d want=%s", (unsigned)i, (int)r, bad_cases[i].code);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(ok_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK) {
+            lnv_test_failf(__FILE__, __LINE__, "ok case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2316,6 +2362,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.float_overflow", test_float_overflow },
     { "layout.sema.brush_and_tracks_validation", test_brush_and_tracks_validation },
     { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },
+    { "layout.sema.tr_and_inline_style_rules", test_tr_and_inline_style_rules },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },

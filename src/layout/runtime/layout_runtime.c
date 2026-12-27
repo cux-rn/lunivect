@@ -1705,7 +1705,9 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                                                   : lnv_node_parent(inst->ui, in->ui_node);
         LnvTheme *base_th = lnv_ui_effective_theme_(inst->ui, eff_parent);
         r = lnv_layout_build_theme_from_block_(inst->ctx, inst->alloc, doc->sema, inst->ui,
-                                               &doc->sema->styles[sn->inline_style_idx], base_th, &new_th);
+                                               &doc->sema->styles[sn->inline_style_idx], base_th,
+                                               scope->param_vals, scope->param_raw_doc, scope->param_raw_val_idxs,
+                                               scope->param_count, &new_th);
         if (r != LNV_OK) goto prep_fail;
         replace_theme = true;
     } else if (in->local_theme != NULL) {
