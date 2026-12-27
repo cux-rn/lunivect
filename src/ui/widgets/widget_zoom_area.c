@@ -879,28 +879,27 @@ static bool lnv_uizoom_is_zoom_(double v)
     return isfinite(v) && v > 0.0;
 }
 
-static LnvResult lnv_uizoom_read_(const LnvUi *ui, const LnvZoomContent *content, LnvZoomContent *out)
+/* `c`: the defaults, for what an older caller does not know of. */
+static LnvResult lnv_uizoom_read_(const LnvUi *ui, const LnvZoomContent *content, LnvZoomContent *c)
 {
     static const char fn[] = "lnv_scroll_area_set_zoom_content";
-    LnvZoomContent c = lnv_zoom_content_default();
     if (content->size < LNV_SIZE_THROUGH(LnvZoomContent, fit_room)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: size is not set; use lnv_zoom_content_default", fn);
     }
-    memcpy(&c, content, content->size < sizeof(c) ? content->size : sizeof(c));
-    if (c.min_zoom_y == 0.0) c.min_zoom_y = c.min_zoom;
-    if (c.max_zoom_y == 0.0) c.max_zoom_y = c.max_zoom;
-    if (!lnv_uizoom_is_zoom_(c.min_zoom) || !lnv_uizoom_is_zoom_(c.max_zoom) || !lnv_uizoom_is_zoom_(c.min_zoom_y) ||
-        !lnv_uizoom_is_zoom_(c.max_zoom_y) || c.min_zoom > c.max_zoom || c.min_zoom_y > c.max_zoom_y || !lnv_uizoom_is_zoom_(c.fit_zoom)) {
+    memcpy(c, content, content->size < sizeof(*c) ? content->size : sizeof(*c));
+    if (c->min_zoom_y == 0.0) c->min_zoom_y = c->min_zoom;
+    if (c->max_zoom_y == 0.0) c->max_zoom_y = c->max_zoom;
+    if (!lnv_uizoom_is_zoom_(c->min_zoom) || !lnv_uizoom_is_zoom_(c->max_zoom) || !lnv_uizoom_is_zoom_(c->min_zoom_y) ||
+        !lnv_uizoom_is_zoom_(c->max_zoom_y) || c->min_zoom > c->max_zoom || c->min_zoom_y > c->max_zoom_y || !lnv_uizoom_is_zoom_(c->fit_zoom)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: a zoom is not above 0, or min_zoom is above max_zoom", fn);
     }
-    if (!lnv_uiarea_area_ok_(c.area) || !(c.width >= 0.0) || !(c.height >= 0.0) || !isfinite(c.fit_room) || c.fit_room < 0.0f ||
-        !lnv_uiarea_extent_ok_(c.x * c.max_zoom, c.width * c.max_zoom) || !lnv_uiarea_extent_ok_(c.y * c.max_zoom_y, c.height * c.max_zoom_y)) {
+    if (!lnv_uiarea_area_ok_(c->area) || !(c->width >= 0.0) || !(c->height >= 0.0) || !isfinite(c->fit_room) || c->fit_room < 0.0f ||
+        !lnv_uiarea_extent_ok_(c->x * c->max_zoom, c->width * c->max_zoom) || !lnv_uiarea_extent_ok_(c->y * c->max_zoom_y, c->height * c->max_zoom_y)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: a number is not finite, a size is negative, or the content is beyond 1e30", fn);
     }
-    if ((c.flags & ~LNV_UIZOOM_KNOWN_FLAGS_) != 0u || c.ends_x > LNV_ZOOM_ENDS_NONE || c.ends_y > LNV_ZOOM_ENDS_NONE) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: unknown bits in flags, which is 0x%x, or unknown ends", fn, (unsigned)c.flags);
+    if ((c->flags & ~LNV_UIZOOM_KNOWN_FLAGS_) != 0u || c->ends_x > LNV_ZOOM_ENDS_NONE || c->ends_y > LNV_ZOOM_ENDS_NONE) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: unknown bits in flags, which is 0x%x, or unknown ends", fn, (unsigned)c->flags);
     }
-    *out = c;
     return LNV_OK;
 }
 
@@ -936,7 +935,7 @@ static void lnv_uizoom_lay_(LnvUi *ui, LnvNode node, LnvUiNode_ *n, LnvUiAreaSta
 LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoomContent *content, LnvRect *out_view)
 {
     static const double all[4] = {NAN, NAN, NAN, NAN};
-    LnvZoomContent c;
+    LnvZoomContent c = lnv_zoom_content_default();
     LnvUiNode_ *n;
     LnvUiAreaState_ *st;
     LnvUiZoomArea_ *z;
