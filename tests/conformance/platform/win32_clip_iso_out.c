@@ -87,9 +87,14 @@ static int32_t iso_out_drag_(void *data, void *source, uint32_t allowed, uint32_
 /* The desktop of this station: nothing lies on it but our two windows, and the mouse is where the test says. */
 static POINT g_iso_mouse_;
 static bool g_iso_no_mouse_;
+static uint32_t g_iso_window_at_calls_;
+static int32_t g_iso_window_at_x_, g_iso_window_at_y_;
 static void *iso_out_window_at_(int32_t x, int32_t y)
 {
     int i;
+    g_iso_window_at_calls_++;
+    g_iso_window_at_x_ = x;
+    g_iso_window_at_y_ = y;
     for (i = 1; i >= 0; --i) {
         const HWND hwnd = g_iso_out_->w[i] != NULL ? (HWND)g_iso_out_->w[i]->surface.window : NULL;
         RECT r;
@@ -903,6 +908,27 @@ static int iso_out_where_(IsoOut *o)
     g_iso_no_mouse_ = false;
     o->script = NULL;                                           /* cancelled */
     ISO_CHECK(iso_out_start_(o, &desc, LNV_OK) == 0 && iso_out_ended_(o, &end) && !end.dropped && !end.outside);
+    /* KI-1222: non-finite and out-of-LONG-range coordinates must not trigger float-cast-overflow UB. */
+    {
+        bool ours = true;
+        g_iso_window_at_calls_ = 0u;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(NAN, 0.0f), &ours) && !ours);
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(0.0f, INFINITY), &ours) && !ours);
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(-INFINITY, NAN), &ours) && !ours);
+        ISO_CHECK(g_iso_window_at_calls_ == 0u);
+        ISO_CHECK(lnv_platform_window_set_position(o->w[0], -100, -100) == LNV_OK);
+        g_iso_window_at_calls_ = 0u;
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(1e20f, 1e20f), &ours) && !ours);
+        ISO_CHECK(g_iso_window_at_calls_ == 1u && g_iso_window_at_x_ > 0 && g_iso_window_at_y_ > 0);
+        ISO_CHECK(lnv_platform_window_set_position(o->w[0], 50, 60) == LNV_OK);
+        g_iso_window_at_calls_ = 0u;
+        ours = true;
+        ISO_CHECK(!lnv_win32_window_covered_(o->w[0], lnv_vec2(-1e20f, -1e20f), &ours) && !ours);
+        ISO_CHECK(g_iso_window_at_calls_ == 1u && g_iso_window_at_x_ < 0 && g_iso_window_at_y_ < 0);
+    }
     return 0;
 }
 
