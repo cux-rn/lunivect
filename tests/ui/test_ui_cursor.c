@@ -339,6 +339,99 @@ static void test_nothing_has_moved(void)
     cu_close_(&g);
 }
 
+/* What changes the shape or the place of a node and needs no layout. */
+static void test_moved_without_layout(void)
+{
+    CuRig_ g;
+    LnvNode outer, inner;
+    LnvValue v;
+    LNV_REQUIRE(cu_open_(&g));
+    outer = cu_node_(&g, g.board, LNV_WIDGET_ABSOLUTE, 0.0f, 0.0f, 100.0f, 100.0f);
+    inner = cu_with_(&g, cu_node_(&g, outer, LNV_WIDGET_STACK, 0.0f, 0.0f, 200.0f, 50.0f), LNV_CURSOR_MOVE);
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 150.0f, 20.0f), LNV_CURSOR_MOVE); /* it sticks out */
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, outer, LNV_PROP_CLIP, true));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    LNV_CHECK_OK(lnv_node_clear(g.ui, outer, LNV_PROP_CLIP));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_MOVE);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_TRANSFORM;
+    v.u.transform = lnv_mat3_scale(0.5f, 1.0f); /* around its middle: from 50 to 150 */
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 140.0f, 20.0f), LNV_CURSOR_MOVE);
+    LNV_CHECK_OK(lnv_node_set(g.ui, inner, LNV_PROP_TRANSFORM, &v));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_MOVE);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT; /* around its left edge: from 0 to 100 */
+    LNV_CHECK_OK(lnv_node_set(g.ui, inner, LNV_PROP_TRANSFORM_ORIGIN, &v));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    LNV_CHECK_OK(lnv_node_clear(g.ui, inner, LNV_PROP_TRANSFORM));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_MOVE);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, inner, LNV_PROP_HIT_TEST_VISIBLE, false));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    cu_close_(&g);
+}
+
+/* A bar that floats over the content is in the way of it only while it is seen. */
+static void test_bar_fades(void)
+{
+    CuRig_ g;
+    LnvNode view;
+    int i;
+    LNV_REQUIRE(cu_open_(&g));
+    view = cu_node_(&g, g.board, LNV_WIDGET_SCROLL_VIEW, 0.0f, 0.0f, 100.0f, 100.0f);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, view, LNV_PROP_SMOOTH_SCROLL, false));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    (void)cu_with_(&g, cu_node_(&g, view, LNV_WIDGET_PANEL, 0.0f, 0.0f, 100.0f, 400.0f), LNV_CURSOR_TEXT);
+    cu_frame_(&g);
+    (void)cu_send_(&g, LNV_EVENT_POINTER_MOVE, 95.0f, 50.0f);
+    for (i = 0; i < 400; ++i) cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_TEXT);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, view, lnv_vec2(0.0f, 10.0f), false));
+    for (i = 0; i < 20; ++i) cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    for (i = 0; i < 400; ++i) cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_TEXT);
+    cu_close_(&g);
+}
+
+/* The same point of another window is another place. */
+static void test_other_window(void)
+{
+    CuRig_ g;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId other = 0u;
+    LnvNode panel;
+    LnvEvent ev;
+    LNV_REQUIRE(cu_open_(&g));
+    (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 0.0f, 100.0f, 100.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &panel));
+    (void)cu_with_(&g, panel, LNV_CURSOR_WAIT);
+    m.width = 200.0f;
+    m.height = 150.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(g.ui, panel, "Two", lnv_rect(0.0f, 0.0f, 200.0f, 150.0f), &m, &other) == LNV_OK);
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 10.0f, 10.0f), LNV_CURSOR_TEXT);
+    cu_frame_(&g);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.timestamp_ns = g.t;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.x = ev.u.pointer.y = 10.0f;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(g.ui, other, &ev));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_WAIT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 10.0f, 10.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(g.ui, other, false));
+    cu_close_(&g);
+}
+
 static uint32_t cu_random_(uint32_t *io)
 {
     *io ^= *io << 13;
@@ -657,6 +750,9 @@ LNV_TEST_SUITE(ui_cursor) = {
     {"ui.cursor.pointer_rests", test_pointer_rests},
     {"ui.cursor.content_goes_by", test_content_goes_by},
     {"ui.cursor.nothing_has_moved", test_nothing_has_moved},
+    {"ui.cursor.moved_without_layout", test_moved_without_layout},
+    {"ui.cursor.bar_fades", test_bar_fades},
+    {"ui.cursor.other_window", test_other_window},
     {"ui.cursor.anything_moves", test_anything_moves},
     {"ui.cursor.held_and_gone", test_held_and_gone},
     {"ui.cursor.bar_is_dragged", test_bar_is_dragged},
