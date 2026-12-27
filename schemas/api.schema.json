@@ -15666,6 +15666,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_canvas_push_guard",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_push_guard(LnvCanvas *canvas, const char *who);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_pop_guard",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_pop_guard(LnvCanvas *canvas);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_push_transform",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_transform(LnvCanvas *canvas, const LnvMat3 *transform);",
@@ -15918,6 +15930,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_canvas_stroke_curves",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *curves, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_draw_mesh_gradient",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);",
@@ -16145,6 +16163,11 @@
         },
         {
           "name": "LnvCanvasBorder",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasCurve",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },
@@ -16777,6 +16800,12 @@
           "header": "lunivect/render2d.h",
           "value": "8u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_CURVES",
+          "header": "lunivect/render2d.h",
+          "value": "65536u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_RENDER2D_STATS_SIZE_1_0",

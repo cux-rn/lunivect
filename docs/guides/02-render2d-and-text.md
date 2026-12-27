@@ -122,7 +122,34 @@ lnv_canvas_push_edge_fade(canvas, lnv_rect(420.0f, 20.0f, 200.0f, view_height), 
 lnv_canvas_pop(canvas);
 ```
 
+**很多条曲线**：节点图的连线、时间线、图表用 `lnv_canvas_stroke_curves`，一次最多 65 536 条，每条有两端的颜色和粗细。10 000 条在台式机的显卡上约 2 毫秒，视野外的几乎不花时间。端点是直切的；要圆头、虚线或修剪，用 `lnv_canvas_stroke_shape`。
+
+```c
+LnvCanvasCurve wires[2];
+for (int i = 0; i < 2; ++i) {
+    float y = 400.0f + 40.0f * (float)i;
+    wires[i].p[0] = lnv_vec2(20.0f, y);
+    wires[i].p[1] = lnv_vec2(100.0f, y);            /* 两个控制点让它水平地离开和到达 */
+    wires[i].p[2] = lnv_vec2(120.0f, y + 60.0f);
+    wires[i].p[3] = lnv_vec2(200.0f, y + 60.0f);
+    wires[i].from = lnv_color8(88, 101, 242, 255);
+    wires[i].to = lnv_color8(250, 82, 130, 255);
+    wires[i].width = 2.0f;
+}
+lnv_canvas_stroke_curves(canvas, wires, 2u);
+```
+
 这些功能都按需付体积：没有调用的程序不含它们的着色器。
+
+**画不了的时候**：一个命令出错（数字是 NaN、路径太大、图像已经销毁），只少它自己，其余照画，`lnv_render2d_end` 返回 `LNV_OK`。开发时在结束之前查一次，就不会漏掉：
+
+```c
+if (lnv_canvas_error(canvas) != LNV_OK) {
+    printf("canvas: %s\n", lnv_context_last_error(ctx));   /* 第一个错误；日志里也有，每种只记一次 */
+}
+```
+
+没有内存、设备丢失、push 和 pop 对不上时，整张画布不画，`lnv_render2d_end` 返回错误。画布交给别人写的代码（插件、脚本）去画时，用 `lnv_canvas_push_guard` 和 `lnv_canvas_pop_guard` 包起来：里面少写或多写了 pop，外面不受影响。界面已经这样包着每个控件。
 
 ## 2.3 系统字体、应用字体与多脚本回退
 

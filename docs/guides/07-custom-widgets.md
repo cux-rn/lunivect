@@ -222,7 +222,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 - **整像素**：节点的左上角总在整像素上，`ScrollArea` 的视口（`LnvScrollState.view`）的左上角和它的每一行也是。别的不是：1 DIP 的边框在 1.25、1.5、1.75 倍时不是整数个像素，所以 `arrange` 拿到的内容框会带小数。细线和格子要清楚，自己把位置取整：`roundf(x * scale) / scale`，`scale` 来自 `lnv_node_content_scale`。窗口移到另一个显示器时它会变，那时会重新 `measure`。
 - `float` 到 16 777 216 以后就分不清相邻的整数了。大的位置用 `double` 算，减掉滚动位置以后再变成 `float`（7.9）。
 
-画图的函数在 `lunivect/render2d.h`：`lnv_canvas_fill_rect`、`_fill_rounded_rect`、`_stroke_rect`、`_stroke_line`、`_stroke_polyline`（很多点的折线，一次画完）、`_fill_path`、`_stroke_path`（贝塞尔曲线）、`_draw_image`；`_push_clip_rect`、`_push_transform` 和 `_pop` 成对用。描边的 `LnvStroke` 清零再填 `width`，框线画在里面写 `align = LNV_STROKE_INSIDE`。更多见 [Render2D 与 Text 绘制](02-render2d-and-text.md)。
+画图的函数在 `lunivect/render2d.h`：`lnv_canvas_fill_rect`、`_fill_rounded_rect`、`_stroke_rect`、`_stroke_line`、`_stroke_polyline`（很多点的折线，一次画完）、`_fill_path`、`_stroke_path`（贝塞尔曲线）、`_draw_image`；`_push_clip_rect`、`_push_transform` 和 `_pop` 成对用。描边的 `LnvStroke` 清零再填 `width`，框线画在里面写 `align = LNV_STROKE_INSIDE`。参数错了（例如 NaN）只少那一笔，少写或多写了 `_pop` 也不影响别的控件；日志里有一条，前面是这个类的名字。更多见 [Render2D 与 Text 绘制](02-render2d-and-text.md)。
 
 ## 7.5 属性和事件
 
@@ -1313,6 +1313,7 @@ static float curve_distance(const LnvVec2 c[4], LnvVec2 p)
 ```
 
 - **找看得见的、点中的**：从头到尾查一遍就行，一万个约 10 微秒（和 7.6 同一台机器）。几十万个才值得用 `lunivect/game2d.h` 的 `LnvG2dSpatialGrid`（模块 `Lunivect::Game2D`，还在试验阶段）。
+- 连线用 `lnv_canvas_stroke_curves` 画在节点之前：一次给出全部，看不见的不用自己筛。例子在 [Render2D 指南](02-render2d-and-text.md) 2.2 节。
 - 点连线的容差按屏幕算：`curve_distance(…) * scale < 6.0f`。先用四个控制点的外框筛掉离得远的。
 - 每换一次比例，看得见的字形都要按新的大小重新生成。五十来个节点、每个一行字，一直不停地缩放时每帧约 0.4 毫秒，停着时 0.1 毫秒（同一台机器，独立显卡）。
 - 一开始停在内容的 (0, 0)，不是最左上角；要停在别处，第一次 `set_content` 时用 `at_x`、`at_y` 说。

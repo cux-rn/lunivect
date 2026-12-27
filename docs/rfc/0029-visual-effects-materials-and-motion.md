@@ -1425,7 +1425,7 @@ LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCa
     uint32_t approximated_gradients; /* commands with only the first and the last colour of their gradient: gradient_cache_size was used up */
 ```
 
-5. **日志**：每种错误（函数加原因）第一次出现时记一条 `ERROR`；连续每帧都有时不再记，隔 600 帧没有出现过才重新记。
+5. **日志**：每种错误（函数加原因）第一次出现时记一条 `ERROR`；连续每帧都有时不再记，隔 600 帧没有出现过才重新记。 不记日志的那些帧里，`lnv_context_last_error` 照样是这个错误的文字；为此 Core 有一个内部函数 `lnv_context_note_error_`（`src/core/context_internal.h`），只给 Render2D 用。
 6. **文字写明超出了哪个上限和现在的值**，例如 `lnv_canvas_stroke_path: 5000 separate parts, at most 4096`，不再是 `tessellation failed`。头文件的上限与真的一致：点数不超过 `LNV_CANVAS_MAX_PATH_POINTS` 的路径都能描边，曲线切细以后也算在内；做不到的写明。
 
 7. **角在无穷远的图形**算 `LIMIT_EXCEEDED`，只丢它自己。数字在 DIP 里有限，乘上缩放以后可能不是；软件设备（WARP）遇到这样的三角形永远画不完，程序停在等 GPU 的地方。以前一有错误就整张不画，很少碰到。
