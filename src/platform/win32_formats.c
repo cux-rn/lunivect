@@ -366,9 +366,11 @@ static LnvResult lnv_w32_decode_utf8_(const LnvClipConv_ *conv, bool page, const
     if (page) {
         r = conv->html_decode(data, size, &sb);
     } else {
-        const uint8_t *nul = (const uint8_t *)memchr(data, 0, size);
-        const size_t len = nul != NULL ? (size_t)(nul - data) : size;
-        r = len > LNV_TRANSFER_MAX_BYTES ? LNV_ERR_LIMIT_EXCEEDED : len == 0u ? LNV_OK : lnv_utf8_sanitize((const char *)data, len, &sb);
+        const size_t scan = size > LNV_TRANSFER_MAX_BYTES ? LNV_TRANSFER_MAX_BYTES + 1u : size;
+        const uint8_t *nul = (const uint8_t *)memchr(data, 0, scan);
+        const size_t len = nul != NULL ? (size_t)(nul - data) : scan;
+        if (!lnv_transfer_utf8_sanitized_fits_(data, len, LNV_TRANSFER_MAX_BYTES, NULL)) r = LNV_ERR_LIMIT_EXCEEDED;
+        else r = len == 0u ? LNV_OK : lnv_utf8_sanitize((const char *)data, len, &sb);
         if (r == LNV_OK && sb.len > LNV_TRANSFER_MAX_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
     }
     if (r == LNV_OK) r = lnv_w32_bytes_(alloc, out, sb.len);

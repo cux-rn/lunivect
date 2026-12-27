@@ -46,6 +46,9 @@ bool lnv_transfer_is_windows_name_(const char *path, size_t n);
  * optional ";[ ]key=value" parameters with key lowercased and single space after ';' stripped). */
 bool lnv_transfer_mime_canonicalize_(const char *mime, char out[LNV_TRANSFER_MAX_TYPE_LEN + 1u], size_t *out_len);
 
+/* Whether sanitizing `len` bytes of `s` with lnv_utf8_sanitize fits within `max_bytes` (zero allocations). */
+bool lnv_transfer_utf8_sanitized_fits_(const uint8_t *s, size_t len, size_t max_bytes, size_t *out_len);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_CORE_TRANSFER_INTERNAL_H */

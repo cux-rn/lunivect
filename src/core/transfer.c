@@ -297,3 +297,29 @@ bool lnv_transfer_mime_canonicalize_(const char *mime, char out[LNV_TRANSFER_MAX
     if (out_len != NULL) *out_len = w;
     return true;
 }
+
+bool lnv_transfer_utf8_sanitized_fits_(const uint8_t *s, size_t len, size_t max_bytes, size_t *out_len)
+{
+    size_t i = 0u, out = 0u;
+    if (len > max_bytes) return false;
+    while (i < len) {
+        size_t start = i, add;
+        uint32_t cp;
+        if (s[i] < 0x80u) {
+            ++i;
+            add = 1u;
+        } else {
+            cp = lnv_utf8_decode((const char *)s, len, &i);
+            if (cp == LNV_REPLACEMENT_CHAR &&
+                !(i - start == 3u && s[start] == 0xEFu && s[start + 1u] == 0xBFu && s[start + 2u] == 0xBDu)) {
+                add = 3u;
+            } else {
+                add = i - start;
+            }
+        }
+        if (add > max_bytes - out) return false;
+        out += add;
+    }
+    if (out_len != NULL) *out_len = out;
+    return true;
+}

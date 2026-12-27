@@ -6,6 +6,17 @@
 #include "clip_formats.h"
 #include "lnv_test.h"
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include "win32_formats.h"
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -344,21 +355,62 @@ static void test_clip_formats_without_memory(void)
 
 static void test_clip_html_limits(void)
 {
-    /* 22 MiB of bytes that each become three. */
+    /* 22.5 MiB of bytes that each become three, and a 3-part HTML document whose raw parts exceed 64 MiB together.
+     * Both must return LNV_ERR_LIMIT_EXCEEDED before any allocation in `out` (KI-1228). */
     const size_t n = 22u * 1024u * 1024u + 512u * 1024u;
-    char head[64];
+    const size_t part = 25u * 1024u * 1024u;
+    const size_t open_len = 20u, close_len = 18u;
+    const size_t three_body = 3u * part + open_len + close_len;
+    char head[128];
     char *block = (char *)malloc(n + 64u);
+    char *three;
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
     LnvStrBuf sb;
     int len = snprintf(head, sizeof(head), "Version:1\nStartFragment:%08u\nEndFragment:%08u\n", 54u, (unsigned)(54u + n));
     LNV_REQUIRE(block != NULL);
-    lnv_strbuf_init(&sb, NULL);
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    lnv_strbuf_init(&sb, &tr.iface);
     LNV_CHECK_EQ_INT(len, 54);
     memcpy(block, head, 54u);
     memset(block + 54u, 0xFF, n);
     LNV_CHECK_EQ_INT(lnv_clip_html_decode_((const uint8_t *)block, 54u + n, &sb), LNV_ERR_LIMIT_EXCEEDED);
     LNV_CHECK_EQ_INT(sb.len, 0);
-    lnv_strbuf_destroy(&sb);
     free(block);
+
+    three = (char *)malloc(128u + three_body);
+    LNV_REQUIRE(three != NULL);
+    len = snprintf(head, sizeof(head),
+                   "Version:0.9\r\nStartHTML:%010u\r\nEndHTML:%010u\r\nStartFragment:%010u\r\nEndFragment:%010u\r\n",
+                   105u, (unsigned)(105u + three_body), (unsigned)(105u + part + open_len),
+                   (unsigned)(105u + 2u * part + open_len));
+    LNV_CHECK_EQ_INT(len, 105);
+    memcpy(three, head, 105u);
+    memset(three + 105u, 'a', part);
+    memcpy(three + 105u + part, "<!--StartFragment-->", open_len);
+    memset(three + 105u + part + open_len, 'b', part);
+    memcpy(three + 105u + 2u * part + open_len, "<!--EndFragment-->", close_len);
+    memset(three + 105u + 2u * part + open_len + close_len, 'c', part);
+    LNV_CHECK_EQ_INT(lnv_clip_html_decode_((const uint8_t *)three, 105u + three_body, &sb), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_INT(sb.len, 0);
+#if defined(_WIN32)
+    {
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, n);
+        LnvW32Bytes_ out;
+        LNV_REQUIRE(hg != NULL);
+        memset(GlobalLock(hg), 0xFF, n);
+        GlobalUnlock(hg);
+        LNV_CHECK_EQ_INT(lnv_w32_decode_(lnv_clip_conv_(), LNV_W32_UTF8_, &tr.iface, hg, SIZE_MAX, &out, NULL, NULL), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(out.data == NULL && out.size == 0u);
+        GlobalFree(hg);
+    }
+#endif
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.total_count, 0u);
+    free(three);
+    lnv_strbuf_destroy(&sb);
+    lnv_tracking_allocator_destroy(&tr);
 }
 
 /* ==== Files ======================================================================================================= */
