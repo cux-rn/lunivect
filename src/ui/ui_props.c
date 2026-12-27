@@ -286,7 +286,7 @@ static const LnvUiStoredVal_ *lnv_uiprop_find_class_default_(const LnvUi *ui, co
 {
     uint32_t cslot = n->class_slot;
     uint32_t guard = 0u;
-    while (cslot != UINT32_MAX && guard++ < 64u) {
+    while (cslot != UINT32_MAX && guard++ < LNV_UI_MAX_CLASS_LEVELS) {
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, cslot);
         uint32_t k;
         if (cls == NULL) break;
@@ -302,7 +302,7 @@ static bool lnv_uiprop_class_has_any_default_(const LnvUi *ui, const LnvUiNode_ 
 {
     uint32_t cslot = n->class_slot;
     uint32_t guard = 0u;
-    while (cslot != UINT32_MAX && guard++ < 64u) {
+    while (cslot != UINT32_MAX && guard++ < LNV_UI_MAX_CLASS_LEVELS) {
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, cslot);
         if (cls == NULL) break;
         if (cls->prop_default_count > 0u) return true;

@@ -431,7 +431,7 @@ typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId kind;       /* the built-in class that it is for the code of built-in ones: its own id, or that of the base that it
                                   * extends, directly or not, whose state is the first one in the node. See lnv_ui_kind_ */
     bool extends;                /* goes on where its base ends: LNV_WIDGET_CLASS_EXTENDS_BASE */
-    uint8_t levels;              /* it and what it extends */
+    uint8_t levels;              /* total inheritance depth including this class and Node */
     uint32_t own_cb;             /* LNV_UI_CB_(...) of the callbacks that it has filled in itself */
     LnvWidgetContent content;
     bool abstract_class;
@@ -1466,7 +1466,7 @@ typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are 
     uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_point);
 } LnvUiCallbacksSem_;
 
-#define LNV_UI_MAX_CLASS_LEVELS 64u /* classes that extend each other */
+#define LNV_UI_MAX_CLASS_LEVELS 64u /* max inheritance depth including Node; matches base-class walk guards */
 
 /* What a callback counts in LnvUi.callback_depth if it may only say how things are. */
 #define LNV_UI_ASKING_ 0x10000u
