@@ -340,11 +340,215 @@ static void test_app_menu_macos_edit_items(void)
     lnv_context_destroy(ctx);
 }
 
+static const LnvAppMenuItem *amb_find_in_level_(const LnvAppMenuItem *items, uint32_t count, const char *label)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        const LnvAppMenuItem *hit;
+        if (items[i].label_utf8 != NULL && strcmp(items[i].label_utf8, label) == 0) return &items[i];
+        hit = amb_find_in_level_(items[i].submenu_items, items[i].submenu_count, label);
+        if (hit != NULL) return hit;
+    }
+    return NULL;
+}
+
+/* KI-1284 case 1: inner-scope command wins shortcut over earlier global command in the menu. */
+static void test_app_menu_ki1284_shortcut_inner_scope_wins(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode editor = {0u};
+    LnvCommand c_global = {0u}, c_editor = {0u};
+    LnvCommandDesc cd;
+    LnvMenuModel *model = NULL;
+    LnvMenuModelItem items[2], top;
+    LnvAppMenuPlan_ plan;
+    const LnvAppMenuItem *it_global, *it_editor;
+
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_CHECK_OK(lnv_ui_create(ctx, NULL, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &editor));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, editor, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), editor));
+    LNV_CHECK_OK(lnv_node_focus(ui, editor, LNV_FOCUS_PROGRAM));
+
+    cd = lnv_command_desc_default();
+    cd.execute = amb_noop_;
+    cd.name = "global.dup"; cd.label = "Global Dup";
+    cd.shortcut.key = (LnvKey)'d'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_global));
+
+    cd = lnv_command_desc_default();
+    cd.execute = amb_noop_;
+    cd.name = "editor.dup"; cd.label = "Editor Dup";
+    cd.scope = editor;
+    cd.shortcut.key = (LnvKey)'d'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_editor));
+
+    memset(items, 0, sizeof(items));
+    items[0].kind = LNV_MENU_MODEL_COMMAND; items[0].command_name = "global.dup";
+    items[1].kind = LNV_MENU_MODEL_COMMAND; items[1].command_name = "editor.dup";
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_MENU_MODEL_SUBMENU; top.label_utf8 = "Edit"; top.children = items; top.child_count = 2u;
+    LNV_CHECK_OK(lnv_menu_model_create(ctx, &top, 1u, &model));
+
+    LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+    it_global = amb_find_in_level_(plan.top_menus, plan.top_count, "Global Dup");
+    it_editor = amb_find_in_level_(plan.top_menus, plan.top_count, "Editor Dup");
+    LNV_REQUIRE(it_global != NULL && it_editor != NULL);
+    LNV_CHECK(it_global->enabled && it_editor->enabled);
+    LNV_CHECK_EQ_U64(it_global->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    LNV_CHECK_EQ_U64(it_editor->shortcut.key, (uint64_t)'d');
+
+    lnv_app_menu_plan_destroy_(&plan);
+    lnv_menu_model_destroy(model);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+/* KI-1284 case 2: disabled/out-of-scope item never steals shortcut from active item;
+ * when no command owns the key, the first disabled/out-of-scope item keeps it grayed out. */
+static void test_app_menu_ki1284_shortcut_disabled_does_not_steal(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode pa = {0u}, pb = {0u}, other = {0u};
+    LnvCommand ca = {0u}, coff = {0u}, cb = {0u};
+    LnvCommandDesc cd;
+    LnvMenuModel *model = NULL;
+    LnvMenuModelItem items[3], top;
+    LnvAppMenuPlan_ plan;
+    const LnvAppMenuItem *ia, *ioff, *ib;
+
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_CHECK_OK(lnv_ui_create(ctx, NULL, &ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &pa));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &pb));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &other));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pa, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pb, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, other, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), pa));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), pb));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), other));
+
+    cd = lnv_command_desc_default(); cd.execute = amb_noop_;
+    cd.name = "pa.dup"; cd.label = "Panel A Dup"; cd.scope = pa;
+    cd.shortcut.key = (LnvKey)'d'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &ca));
+
+    cd = lnv_command_desc_default(); cd.execute = amb_noop_;
+    cd.name = "global.off"; cd.label = "Global Off";
+    cd.shortcut.key = (LnvKey)'d'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &coff));
+    lnv_ui_command_set_enabled(ui, coff, false);
+
+    cd = lnv_command_desc_default(); cd.execute = amb_noop_;
+    cd.name = "pb.dup"; cd.label = "Panel B Dup"; cd.scope = pb;
+    cd.shortcut.key = (LnvKey)'d'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &cb));
+
+    memset(items, 0, sizeof(items));
+    items[0].kind = LNV_MENU_MODEL_COMMAND; items[0].command_name = "pa.dup";
+    items[1].kind = LNV_MENU_MODEL_COMMAND; items[1].command_name = "global.off";
+    items[2].kind = LNV_MENU_MODEL_COMMAND; items[2].command_name = "pb.dup";
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_MENU_MODEL_SUBMENU; top.label_utf8 = "Edit"; top.children = items; top.child_count = 3u;
+    LNV_CHECK_OK(lnv_menu_model_create(ctx, &top, 1u, &model));
+
+    /* Focus on pb: pb.dup is active -> gets 'd'; earlier disabled/out-of-scope items must NOT steal it. */
+    LNV_CHECK_OK(lnv_node_focus(ui, pb, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+    ia = amb_find_in_level_(plan.top_menus, plan.top_count, "Panel A Dup");
+    ioff = amb_find_in_level_(plan.top_menus, plan.top_count, "Global Off");
+    ib = amb_find_in_level_(plan.top_menus, plan.top_count, "Panel B Dup");
+    LNV_REQUIRE(ia != NULL && ioff != NULL && ib != NULL);
+    LNV_CHECK(!ia->enabled && !ioff->enabled && ib->enabled);
+    LNV_CHECK_EQ_U64(ia->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    LNV_CHECK_EQ_U64(ioff->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    LNV_CHECK_EQ_U64(ib->shortcut.key, (uint64_t)'d');
+    lnv_app_menu_plan_destroy_(&plan);
+
+    /* Focus on other: no enabled command owns 'd' -> first inactive item (Panel A Dup) keeps gray 'd'. */
+    LNV_CHECK_OK(lnv_node_focus(ui, other, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+    ia = amb_find_in_level_(plan.top_menus, plan.top_count, "Panel A Dup");
+    ioff = amb_find_in_level_(plan.top_menus, plan.top_count, "Global Off");
+    ib = amb_find_in_level_(plan.top_menus, plan.top_count, "Panel B Dup");
+    LNV_REQUIRE(ia != NULL && ioff != NULL && ib != NULL);
+    LNV_CHECK(!ia->enabled && !ioff->enabled && !ib->enabled);
+    LNV_CHECK_EQ_U64(ia->shortcut.key, (uint64_t)'d');
+    LNV_CHECK_EQ_U64(ioff->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    LNV_CHECK_EQ_U64(ib->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    lnv_app_menu_plan_destroy_(&plan);
+
+    lnv_menu_model_destroy(model);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+/* KI-1284 case 3: two-chord prefix blocks single-stroke shortcut on native menu item. */
+static void test_app_menu_ki1284_shortcut_chord_prefix_blocks_single(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvCommand c_single = {0u}, c_chord = {0u};
+    LnvCommandDesc cd;
+    LnvMenuModel *model = NULL;
+    LnvMenuModelItem item, top;
+    LnvAppMenuPlan_ plan;
+    const LnvAppMenuItem *it;
+
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_CHECK_OK(lnv_ui_create(ctx, NULL, &ui));
+
+    cd = lnv_command_desc_default(); cd.execute = amb_noop_;
+    cd.name = "edit.single_k"; cd.label = "Single K";
+    cd.shortcut.key = (LnvKey)'k'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_single));
+
+    cd = lnv_command_desc_default(); cd.execute = amb_noop_;
+    cd.name = "edit.chord_kc"; cd.label = "Chord KC";
+    cd.shortcut.key = (LnvKey)'k'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    cd.shortcut_second.key = (LnvKey)'c'; cd.shortcut_second.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c_chord));
+
+    memset(&item, 0, sizeof(item));
+    item.kind = LNV_MENU_MODEL_COMMAND; item.command_name = "edit.single_k";
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_MENU_MODEL_SUBMENU; top.label_utf8 = "Edit"; top.children = &item; top.child_count = 1u;
+    LNV_CHECK_OK(lnv_menu_model_create(ctx, &top, 1u, &model));
+
+    LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+    it = amb_find_in_level_(plan.top_menus, plan.top_count, "Single K");
+    LNV_REQUIRE(it != NULL);
+    LNV_CHECK(it->enabled);
+    LNV_CHECK_EQ_U64(it->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    lnv_app_menu_plan_destroy_(&plan);
+
+    /* Disabling the chord command restores Single K's shortcut. */
+    lnv_ui_command_set_enabled(ui, c_chord, false);
+    LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+    it = amb_find_in_level_(plan.top_menus, plan.top_count, "Single K");
+    LNV_REQUIRE(it != NULL);
+    LNV_CHECK_EQ_U64(it->shortcut.key, (uint64_t)'k');
+    lnv_app_menu_plan_destroy_(&plan);
+
+    lnv_menu_model_destroy(model);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app_menu) = {
     {"app.menu.role_alignment", test_app_menu_role_alignment},
     {"app.menu.macos_auto_relocation_and_shortcuts", test_app_menu_macos_auto_relocation_and_shortcuts},
     {"app.menu.macos_custom_app_menu_preserved", test_app_menu_macos_custom_app_menu_preserved},
     {"app.menu.macos_app_name", test_app_menu_macos_app_name},
     {"app.menu.macos_edit_items", test_app_menu_macos_edit_items},
+    {"app.menu.ki1284_shortcut_inner_scope_wins", test_app_menu_ki1284_shortcut_inner_scope_wins},
+    {"app.menu.ki1284_shortcut_disabled_does_not_steal", test_app_menu_ki1284_shortcut_disabled_does_not_steal},
+    {"app.menu.ki1284_shortcut_chord_prefix_blocks_single", test_app_menu_ki1284_shortcut_chord_prefix_blocks_single},
 };
 LNV_TEST_SUITE_COUNT(app_menu);

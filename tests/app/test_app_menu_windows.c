@@ -1099,6 +1099,82 @@ static void test_amw_native_edit_roles(void)
     amw_fini_(&f);
 }
 
+/* KI-1284 case 4 + keymap mutation refresh: focus switch moves shortcut to the active panel's
+ * menu item, and editing the keymap on an out-of-menu chord command refreshes the native menu. */
+static void test_amw_ki1284_shortcut_focus_and_keymap_refresh(void)
+{
+    AmwFx_ f;
+    LnvNode col, pb = {0u};
+    AmwRuns_ ra, rb, rh;
+    LnvCommand ch = {0u};
+    LnvCommandDesc cd;
+    LnvMenuModelItem items[2], top;
+    LnvKeyChord chord;
+
+    memset(&ra, 0, sizeof(ra));
+    memset(&rb, 0, sizeof(rb));
+    memset(&rh, 0, sizeof(rh));
+    if (!amw_init_(&f, true)) return;
+    amw_two_windows_(&f);
+
+    col = lnv_node_parent(f.u1, f.panel);
+    pb = amw_add_(f.u1, col, LNV_WIDGET_PANEL);
+    LNV_CHECK_OK(lnv_node_set_bool(f.u1, pb, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_node_set_length(f.u1, pb, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+
+    (void)amw_command_(f.u1, "pa.dup", "Panel A Dup", &ra, f.panel, 'd');
+    (void)amw_command_(f.u1, "pb.dup", "Panel B Dup", &rb, pb, 'd');
+    /* Out-of-menu command that will later receive a chord override on Primary+D, Primary+X. */
+    cd = lnv_command_desc_default();
+    cd.name = "hidden.chord";
+    cd.label = "Hidden Chord";
+    cd.execute = amw_run_;
+    cd.user = &rh;
+    LNV_CHECK_OK(lnv_ui_command_create(f.u1, &cd, &ch));
+
+    items[0] = amw_cmd_("pa.dup", LNV_APP_MENU_ROLE_NONE, NULL);
+    items[1] = amw_cmd_("pb.dup", LNV_APP_MENU_ROLE_NONE, NULL);
+    top = amw_sub_("&Edit", items, 2u);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &f.m));
+
+    /* Focus panel A -> Panel A Dup gets 'd', Panel B Dup gets none. */
+    LNV_CHECK_OK(lnv_node_focus(f.u1, f.panel, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK(amw_item_("Panel A Dup")->enabled);
+    LNV_CHECK(!amw_item_("Panel B Dup")->enabled);
+    LNV_CHECK_EQ_U64(amw_item_("Panel A Dup")->shortcut.key, (uint64_t)'d');
+    LNV_CHECK_EQ_U64(amw_item_("Panel B Dup")->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+
+    /* Switch focus to panel B -> shortcut moves to Panel B Dup! */
+    LNV_CHECK_OK(lnv_node_focus(f.u1, pb, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 1);
+    LNV_CHECK(!amw_item_("Panel A Dup")->enabled);
+    LNV_CHECK(amw_item_("Panel B Dup")->enabled);
+    LNV_CHECK_EQ_U64(amw_item_("Panel A Dup")->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    LNV_CHECK_EQ_U64(amw_item_("Panel B Dup")->shortcut.key, (uint64_t)'d');
+
+    /* Bind out-of-menu command to two-chord Primary+D, Primary+X in pb's scope -> menu refreshes & clears 'd'! */
+    memset(&chord, 0, sizeof(chord));
+    chord.first.key = (LnvKey)'d';
+    chord.first.mods = LNV_MOD_PRIMARY;
+    chord.second.key = (LnvKey)'x';
+    chord.second.mods = LNV_MOD_PRIMARY;
+    /* Scope-matched chord: move hidden.chord to pb scope so it conflicts at the same scope level. */
+    lnv_ui_command_destroy(f.u1, ch);
+    cd.scope = pb;
+    LNV_CHECK_OK(lnv_ui_command_create(f.u1, &cd, &ch));
+    LNV_CHECK_OK(lnv_ui_keymap_set_user(f.u1, "hidden.chord", &chord, 1u));
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(amw_item_("Panel B Dup")->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+
+    /* Reset keymap override -> menu refreshes & restores 'd' on Panel B Dup! */
+    LNV_CHECK_OK(lnv_ui_keymap_reset_user(f.u1, "hidden.chord"));
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(amw_item_("Panel B Dup")->shortcut.key, (uint64_t)'d');
+
+    amw_fini_(&f);
+}
+
 LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.late_bars", test_amw_late_bars},
     {"conformance.app.menu.own_model", test_amw_own_model},
@@ -1112,5 +1188,6 @@ LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.native_refused", test_amw_native_refused},
     {"conformance.app.menu.native_command_roles", test_amw_native_command_roles},
     {"conformance.app.menu.native_edit_roles", test_amw_native_edit_roles},
+    {"conformance.app.menu.ki1284_shortcut_focus_and_keymap_refresh", test_amw_ki1284_shortcut_focus_and_keymap_refresh},
 };
 LNV_TEST_SUITE_COUNT(app_menu_windows);

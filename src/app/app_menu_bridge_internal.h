@@ -35,6 +35,13 @@ bool lnv_menu_bar_next_(const LnvUi *ui, uint32_t *cursor, LnvNode *out_bar);
 const LnvMenuModel *lnv_menu_bar_model_(const LnvUi *ui, LnvNode menu_bar);
 /* A command called `name` whatever its scope is (src/ui/ui_events.c). */
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
+/* Keymap first-stroke resolution shared with key-down dispatch (src/ui/ui_keymap.c). */
+#define LNV_KEYMAP_RESOLVE_NONE    0u
+#define LNV_KEYMAP_RESOLVE_COMMAND 1u
+#define LNV_KEYMAP_RESOLVE_PREFIX  2u
+uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
+                                             LnvCommand *out_command);
+uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
 /* Who gets Copy, Paste and the like while `node` has the focus (src/ui/widgets/widget_menu_bar.c). */
 #define LNV_UI_EDIT_COMMAND 0u /* only the command of the item */
 #define LNV_UI_EDIT_TEXT    1u /* a text control: it, whatever state the command is in */
