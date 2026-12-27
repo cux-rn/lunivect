@@ -135,7 +135,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - A value that a property refuses is named in the error, with what is allowed.
 - Content that can be moved and zoomed: canvases, graphs, maps, pictures, timelines (`T5-UI-15`, RFC-0043 §18, `@stability experimental`).
   - A widget based on `ScrollArea` calls `lnv_scroll_area_set_zoom_content` where it called `lnv_scroll_area_set_content`, and has the wheel, two fingers, the middle button and Space with the left one, scroll bars, animation and four kinds of ends, without code for events. What is under the pointer stays there. With `LNV_ZOOM_LEFT_DRAG` the left button moves it as well, unless `onDragPrepare` or `onDragStart` of something inside wants the drag: a pin on a map. `lnv_scroll_area_zoom_state` says how to draw, exact also at 1e9 at 64 times; `lnv_scroll_area_zoom_by`, `_zoom_to` and `_zoom_to_show` are for keys and buttons.
-  - It takes 24 KB, only in programs that call it. Every program with a UI has become 3.0 to 3.4 KB larger by all of `T5-UI-15`, one with a `ScrollArea` 5.4 KB.
+  - It takes 24 KB, only in programs that call it. Every program with a UI has become 3.0 to 3.3 KB larger by all of `T5-UI-15`, one with a `ScrollArea` 5.3 KB.
   - `lnv_text_field_set_selection` and `lnv_text_field_get_selection`; `UINT32_MAX` is the end of the text, in a `TextArea` too.
   - The token `theme.highContrast` says whether the theme is one of high contrast.
   - `ui.h` says of every event which way it goes.
