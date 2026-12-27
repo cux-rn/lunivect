@@ -2542,6 +2542,26 @@ static uint32_t inst_node_depth_(const LnvLayoutInstNode_ *in)
 
 /* ==== `when` Reactive Sync =================================================================== */
 
+static bool eval_static_when_val_(const LnvlSemaDoc *sd, uint32_t val_idx,
+                                  const LnvValue *param_vals, const uint32_t *param_raw_val_idxs,
+                                  uint32_t param_count)
+{
+    const LnvlSemaVal *sv;
+    if (val_idx >= sd->val_count) return true;
+    sv = &sd->vals[val_idx];
+    if (sv->kind == LNVL_VALP_PARAM) {
+        if (param_vals != NULL && sv->u.param_slot < param_count) {
+            const LnvValue *pv = &param_vals[sv->u.param_slot];
+            if (pv->type == LNV_VALUE_NONE) {
+                return param_raw_val_idxs != NULL && param_raw_val_idxs[sv->u.param_slot] != UINT32_MAX;
+            }
+            return (pv->type == LNV_VALUE_BOOL) ? pv->u.b : true;
+        }
+        return false;
+    }
+    return (sv->kind == LNVL_VALP_BOOL) ? sv->u.b : (sv->kind != LNVL_VALP_NONE);
+}
+
 static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
 {
     const LnvlSemaNode *sn = &wh->source_doc->sema->nodes[wh->sema_node_idx];
@@ -2564,9 +2584,14 @@ static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
         if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
         if (er == LNV_ERR_OUT_OF_MEMORY) return er; /* not an answer: what is there stays */
         want_active = (er == LNV_OK) && lnv_layout_bval_truthy_(&bv);
-    } else if (sn->when_val_or_bcod < wh->source_doc->sema->val_count) {
-        const LnvlSemaVal *sv = &wh->source_doc->sema->vals[sn->when_val_or_bcod];
-        want_active = (sv->kind == LNVL_VALP_BOOL) ? sv->u.b : (sv->kind != LNVL_VALP_NONE);
+    } else {
+        const LnvValue *pvals = NULL;
+        const LnvlSemaDoc *praw_doc = NULL;
+        const uint32_t *praw_idxs = NULL;
+        uint32_t pcnt = 0u;
+        inst_find_params_ex_(wh, &pvals, &praw_doc, &praw_idxs, &pcnt);
+        (void)praw_doc;
+        want_active = eval_static_when_val_(wh->source_doc->sema, sn->when_val_or_bcod, pvals, praw_idxs, pcnt);
     }
 
     if (want_active == wh->when_active) return LNV_OK;
@@ -2885,11 +2910,8 @@ static LnvResult eval_when_initial_(LnvLayoutInstance *inst, const LnvLayoutDoc 
         *out = r == LNV_OK && lnv_layout_bval_truthy_(&bv);
         return r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_OK; /* any other error: no */
     }
-    *out = true;
-    if (sn->when_val_or_bcod < doc->sema->val_count) {
-        const LnvlSemaVal *sv = &doc->sema->vals[sn->when_val_or_bcod];
-        *out = (sv->kind == LNVL_VALP_BOOL) ? sv->u.b : (sv->kind != LNVL_VALP_NONE);
-    }
+    *out = eval_static_when_val_(doc->sema, sn->when_val_or_bcod, scope->param_vals,
+                                 scope->param_raw_val_idxs, scope->param_count);
     return LNV_OK;
 }
 
