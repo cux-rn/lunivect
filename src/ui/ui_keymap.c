@@ -35,6 +35,7 @@ typedef struct LnvUiKeymapState_ {
     LnvVec index_entries; /* LnvKmIndexEntry_ */
     LnvKmBucket_ *buckets;
     uint32_t bucket_cap;
+    uint64_t keymap_gen;  /* incremented on any keymap/command-binding invalidation */
     bool index_dirty;
 } LnvUiKeymapState_;
 
@@ -164,13 +165,22 @@ void lnv_ui_keymap_destroy_(LnvUi *ui)
 void lnv_ui_keymap_mark_dirty_(LnvUi *ui)
 {
     LnvUiKeymapState_ *st = (LnvUiKeymapState_ *)ui->keymap_state;
-    if (st != NULL) st->index_dirty = true;
+    if (st != NULL) {
+        st->index_dirty = true;
+        st->keymap_gen++;
+    }
 }
 
 bool lnv_ui_keymap_is_dirty_(const LnvUi *ui)
 {
     const LnvUiKeymapState_ *st = (const LnvUiKeymapState_ *)ui->keymap_state;
     return st != NULL && st->index_dirty;
+}
+
+uint64_t lnv_ui_keymap_gen_(const LnvUi *ui)
+{
+    const LnvUiKeymapState_ *st = (ui != NULL) ? (const LnvUiKeymapState_ *)ui->keymap_state : NULL;
+    return st != NULL ? st->keymap_gen : 0u;
 }
 
 static LnvKmOverride_ *km_find_override_(const LnvUiKeymapState_ *st, const char *name, size_t len, size_t *out_idx)
@@ -434,6 +444,64 @@ void lnv_ui_keymap_on_key_up_(LnvUi *ui, LnvKey key)
     }
 }
 
+static uint32_t km_build_scope_chain_(const LnvUi *ui, LnvNode focus,
+                                      LnvNode scope_chain[LNV_UI_MAX_DEPTH + 3u])
+{
+    uint32_t slen = 0u;
+    LnvNode cur_h = (focus.id != 0u) ? focus : lnv_ui_viewport_root_(ui, ui->active_viewport);
+    while (cur_h.id != 0u && slen < LNV_UI_MAX_DEPTH + 2u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
+        if (cn == NULL) break;
+        scope_chain[slen++] = cur_h;
+        cur_h = cn->parent;
+    }
+    scope_chain[slen++].id = 0u;
+    return slen;
+}
+
+/* Single source of truth shared by key-down dispatch and native menu shortcut resolution. */
+uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
+                                             LnvCommand *out_command)
+{
+    LnvUiKeymapState_ *st;
+    LnvKeyMods norm_mods;
+    LnvNode scope_chain[LNV_UI_MAX_DEPTH + 3u];
+    uint32_t slen, s, bi;
+    const LnvKmBucket_ *bk;
+
+    if (out_command != NULL) out_command->id = 0u;
+    if (ui == NULL || ui->keymap_state == NULL || key == LNV_KEY_UNKNOWN) {
+        return LNV_KEYMAP_RESOLVE_NONE;
+    }
+    st = (LnvUiKeymapState_ *)ui->keymap_state;
+    if (st->index_dirty) km_rebuild_index_(ui, st);
+
+    norm_mods = lnv_uiev_normalize_mods_(mods);
+    bk = km_lookup_bucket_(st, key, norm_mods);
+    if (bk == NULL) return LNV_KEYMAP_RESOLVE_NONE;
+
+    slen = km_build_scope_chain_(ui, focus, scope_chain);
+    for (s = 0u; s < slen; ++s) {
+        bool has_prefix = false;
+        LnvCommand single_cmd = {0u};
+        for (bi = 0u; bi < bk->count; ++bi) {
+            const LnvKmIndexEntry_ *ie = LNV_VEC_AT(&st->index_entries, LnvKmIndexEntry_, bk->start + bi);
+            if (ie->scope.id != scope_chain[s].id || !lnv_ui_command_is_enabled(ui, ie->cmd)) continue;
+            if (ie->chord.second.key != LNV_KEY_UNKNOWN) {
+                has_prefix = true;
+            } else if (single_cmd.id == 0u) {
+                single_cmd = ie->cmd;
+            }
+        }
+        if (has_prefix) return LNV_KEYMAP_RESOLVE_PREFIX;
+        if (single_cmd.id != 0u) {
+            if (out_command != NULL) *out_command = single_cmd;
+            return LNV_KEYMAP_RESOLVE_COMMAND;
+        }
+    }
+    return LNV_KEYMAP_RESOLVE_NONE;
+}
+
 bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produces_text)
 {
     LnvUiKeymapState_ *st = (LnvUiKeymapState_ *)ui->keymap_state;
@@ -441,7 +509,6 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
     LnvKeyMods norm_mods = lnv_uiev_normalize_mods_(ev->u.key.mods);
     LnvNode scope_chain[LNV_UI_MAX_DEPTH + 3u];
     uint32_t slen = 0u, s, bi;
-    LnvNode cur_h;
     const LnvKmBucket_ *bk;
 
     if (st == NULL || key == LNV_KEY_UNKNOWN) return false;
@@ -495,17 +562,6 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
         return false;
     }
 
-    if (st->index_dirty) km_rebuild_index_(ui, st);
-
-    cur_h = (ui->focused_node.id != 0u) ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
-    while (cur_h.id != 0u && slen < LNV_UI_MAX_DEPTH + 2u) {
-        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
-        if (cn == NULL) break;
-        scope_chain[slen++] = cur_h;
-        cur_h = cn->parent;
-    }
-    scope_chain[slen++].id = 0u;
-
     if (ui->chord_pending) {
         if (key == LNV_KEY_ESCAPE && norm_mods == 0u) {
             ui->suppress_repeat_key_active = true;
@@ -513,6 +569,8 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
             lnv_ui_keymap_cancel_pending_(ui, LNV_KEY_CHORD_CANCEL_ESCAPE);
             return true;
         }
+        if (st->index_dirty) km_rebuild_index_(ui, st);
+        slen = km_build_scope_chain_(ui, ui->focused_node, scope_chain);
         bk = km_lookup_bucket_(st, ui->chord_first.key, ui->chord_first.mods);
         if (bk != NULL) {
             for (s = 0u; s < slen; ++s) {
@@ -546,22 +604,10 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
         return true;
     }
 
-    bk = km_lookup_bucket_(st, key, norm_mods);
-    if (bk == NULL) return false;
-
-    for (s = 0u; s < slen; ++s) {
-        bool has_prefix = false;
-        LnvCommand single_cmd = {0u};
-        for (bi = 0u; bi < bk->count; ++bi) {
-            const LnvKmIndexEntry_ *ie = LNV_VEC_AT(&st->index_entries, LnvKmIndexEntry_, bk->start + bi);
-            if (ie->scope.id != scope_chain[s].id || !lnv_ui_command_is_enabled(ui, ie->cmd)) continue;
-            if (ie->chord.second.key != LNV_KEY_UNKNOWN) {
-                has_prefix = true;
-            } else if (single_cmd.id == 0u) {
-                single_cmd = ie->cmd;
-            }
-        }
-        if (has_prefix) {
+    {
+        LnvCommand hit = {0u};
+        uint32_t res = lnv_ui_keymap_resolve_first_stroke_(ui, ui->focused_node, key, norm_mods, &hit);
+        if (res == LNV_KEYMAP_RESOLVE_PREFIX) {
             int64_t now_ns = (ev->timestamp_ns > 0) ? ev->timestamp_ns
                              : (ui->has_frame ? ui->frame.time_ns : lnv_time_now_ns());
             int64_t dur_ns = (int64_t)ui->chord_timeout_ms * LNV_NS_PER_MS;
@@ -572,8 +618,8 @@ bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produc
             km_emit_chord_event_(ui, LNV_UI_EVENT_KEY_CHORD_PENDING, ui->chord_first, LNV_KEY_CHORD_CANCEL_NONE);
             return true;
         }
-        if (single_cmd.id != 0u) {
-            (void)lnv_ui_command_execute(ui, single_cmd);
+        if (res == LNV_KEYMAP_RESOLVE_COMMAND && hit.id != 0u) {
+            (void)lnv_ui_command_execute(ui, hit);
             return true;
         }
     }
@@ -752,6 +798,7 @@ LnvResult lnv_ui_keymap_set_user(LnvUi *ui, const char *command_name,
         }
     }
     st->index_dirty = true;
+    st->keymap_gen++;
     km_notify_all_named_(ui, command_name);
     return LNV_OK;
 }
@@ -767,6 +814,7 @@ LnvResult lnv_ui_keymap_reset_user(LnvUi *ui, const char *command_name)
     if (command_name == NULL) {
         km_free_overrides_(ui, &st->overrides);
         st->index_dirty = true;
+        st->keymap_gen++;
         km_notify_all_named_(ui, NULL);
         return LNV_OK;
     }
@@ -785,6 +833,7 @@ LnvResult lnv_ui_keymap_reset_user(LnvUi *ui, const char *command_name)
             }
             st->overrides.count--;
             st->index_dirty = true;
+            st->keymap_gen++;
             km_notify_all_named_(ui, command_name);
         }
     }
@@ -1350,6 +1399,7 @@ LnvResult lnv_ui_keymap_load_json(LnvUi *ui, const char *json, size_t len)
         LnvVec old_ovs = st->overrides;
         st->overrides = next_overrides;
         st->index_dirty = true;
+        st->keymap_gen++;
         lnv_json_doc_destroy(doc);
         km_notify_changed_overrides_(ui, &old_ovs, &st->overrides);
         km_free_overrides_(ui, &old_ovs);

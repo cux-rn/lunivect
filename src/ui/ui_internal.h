@@ -1832,10 +1832,19 @@ void lnv_ui_icons_prepare_render_(LnvUi *ui);
 void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect box, LnvColor8 color);
 
 /* ui_keymap.c (RFC-0028 §4) */
+#define LNV_KEYMAP_RESOLVE_NONE    0u
+#define LNV_KEYMAP_RESOLVE_COMMAND 1u
+#define LNV_KEYMAP_RESOLVE_PREFIX  2u
+
 LnvResult lnv_ui_keymap_init_(LnvUi *ui);
 void lnv_ui_keymap_destroy_(LnvUi *ui);
 void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
 bool lnv_ui_keymap_is_dirty_(const LnvUi *ui);
+LNV_EXTERN_C_BEGIN
+uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
+uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
+                                             LnvCommand *out_command);
+LNV_EXTERN_C_END
 bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produces_text);
 void lnv_ui_keymap_on_key_up_(LnvUi *ui, LnvKey key);
 void lnv_ui_keymap_cancel_pending_(LnvUi *ui, uint32_t reason);
