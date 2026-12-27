@@ -19520,6 +19520,74 @@ static void test_pro_destroy_while_typing_no_events(void)
 
         if (!via_parent) lnv_node_destroy(f.ui, host);
         lnv_node_destroy(f.ui, other);
+
+        /* 4. PropertyGrid with active inline TextField editor: destroying must not commit or emit onChange. */
+        {
+            LnvNode pg_host = {0u}, pg = {0u}, target = {0u};
+            LnvPropertySource *src = NULL;
+            DestroyTypingSpy_ spy_pg;
+            LnvRect pb;
+            LnvEvent pe;
+            uint32_t vis = 0u, ri, text_row = UINT32_MAX, ed_prop = 0u, ed_row = 0u;
+            memset(&spy_pg, 0, sizeof(spy_pg));
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &pg_host) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &target) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_string(f.ui, target, LNV_PROP_TEXT, "orig"));
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+            LNV_CHECK_OK(lnv_property_source_from_ui_node(f.ui, target, &src));
+            LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, src));
+            LNV_CHECK_OK(lnv_node_set_string(f.ui, pg, LNV_PROP_FILTER_TEXT, "text"));
+            LNV_CHECK_OK(lnv_node_on(f.ui, pg, LNV_UI_EVENT_CHANGE, 0u, dt_on_change_, &spy_pg, NULL));
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.root, target));
+            LNV_CHECK_OK(lnv_node_append(f.ui, pg_host, pg));
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.root, pg_host));
+            pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+
+            LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+            for (ri = 0u; ri < vis; ++ri) {
+                LnvPropertyEntry ent;
+                bool is_grp = false;
+                if (lnv_property_grid_get_visible_entry(f.ui, pg, ri, &ent, &is_grp) == LNV_OK &&
+                    !is_grp && ent.id == LNV_PROP_TEXT) {
+                    text_row = ri;
+                    break;
+                }
+            }
+            LNV_REQUIRE(text_row != UINT32_MAX);
+            pb = lnv_node_window_bounds(f.ui, pg);
+            memset(&pe, 0, sizeof(pe));
+            pe.type = LNV_EVENT_POINTER_DOWN;
+            pe.timestamp_ns = ts += 1000000LL;
+            pe.u.pointer.pointer_id = 1u;
+            pe.u.pointer.button = LNV_BUTTON_LEFT;
+            pe.u.pointer.clicks = 1u;
+            pe.u.pointer.x = pb.x + pb.w * 0.72f;
+            pe.u.pointer.y = pb.y + ((float)text_row + 0.5f) * 28.0f;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+            pe.type = LNV_EVENT_POINTER_UP;
+            pe.timestamp_ns = ts += 100000LL;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &pe));
+            pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+            LNV_REQUIRE(lnv_wpg_active_editor_for_test_(f.ui, pg, &ed_prop, &ed_row));
+            LNV_CHECK_EQ_U64(ed_prop, LNV_PROP_TEXT);
+
+            memset(&tev, 0, sizeof(tev));
+            tev.type = LNV_EVENT_TEXT_INPUT;
+            tev.u.text.text = "X";
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &tev));
+            pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 1000000LL);
+            LNV_CHECK(strcmp(lnv_node_get_string(f.ui, target, LNV_PROP_TEXT, NULL), "orig") == 0);
+            spy_pg.changes = 0u;
+
+            lnv_node_destroy(f.ui, via_parent ? pg_host : pg);
+            LNV_CHECK_EQ_U64(spy_pg.changes, 0u);
+            LNV_CHECK(strcmp(lnv_node_get_string(f.ui, target, LNV_PROP_TEXT, NULL), "orig") == 0);
+            if (!via_parent) lnv_node_destroy(f.ui, pg_host);
+            lnv_node_destroy(f.ui, target);
+            lnv_property_source_destroy(src);
+        }
     }
 
     /* Sanity check: normal blur (not destroy) still commits for both SpinBox and ComboBox. */

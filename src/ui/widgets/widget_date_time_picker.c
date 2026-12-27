@@ -1248,7 +1248,7 @@ static bool lnv_wdtp_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         lnv_widget_set_text_input(self, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
         st->wheel_rest = 0.0f;
         st->repeating = 0u;
-        lnv_wdtp_finish_(ui, node, st, true);
+        if ((n->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u) lnv_wdtp_finish_(ui, node, st, true);
         return false;
     }
     if ((n->states & LNV_STATE_DISABLED) != 0u) {

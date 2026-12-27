@@ -1821,6 +1821,63 @@ static void cw_count_log_errors_(void *user, const LnvLogRecord *rec)
     if (rec != NULL && rec->level >= LNV_LOG_ERROR) (*(uint32_t *)user)++;
 }
 
+typedef struct CwPinchSpy_ {
+    uint32_t count;
+    LnvGesturePhase last_phase;
+    float last_total;
+} CwPinchSpy_;
+
+static void cw_on_pinch_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    CwPinchSpy_ *spy = (CwPinchSpy_ *)user;
+    const LnvPinchEventArgs *pa = (const LnvPinchEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    if (pa == NULL) return;
+    spy->count++;
+    spy->last_phase = pa->phase;
+    spy->last_total = pa->total_scale;
+}
+
+static void cw_touch_(PkUi *f, LnvEventType type, uint64_t pid, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.u.pointer.pointer_id = pid;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    pk_push(f, &ev);
+    pk_step(f);
+}
+
+/* Two fingers on ColorPicker inside a pinchable container still start and finish a pinch gesture (KI-1201). */
+static void test_color_second_finger_pinch(void)
+{
+    PkUi f;
+    LnvNode area = {0u};
+    CwPinchSpy_ spy;
+    LnvVec2 p1, p2;
+    int i;
+    memset(&spy, 0, sizeof(spy));
+    if (!cw_open_ex(&f, LNV_WIDGET_COLOR_PICKER, 0x804040u, false, false, &area)) return;
+    LNV_CHECK_OK(lnv_node_on(f.ui, area, LNV_UI_EVENT_PINCH, 0u, cw_on_pinch_, &spy, NULL));
+    p1 = cw_at(&f, f.node, LNV_WCLR_SATURATION_, 0.25f, 0.5f);
+    p2 = cw_at(&f, f.node, LNV_WCLR_SATURATION_, 0.65f, 0.5f);
+    cw_touch_(&f, LNV_EVENT_POINTER_DOWN, 1u, p1.x, p1.y);
+    cw_touch_(&f, LNV_EVENT_POINTER_DOWN, 2u, p2.x, p2.y);
+    for (i = 1; i <= 5; ++i) {
+        cw_touch_(&f, LNV_EVENT_POINTER_MOVE, 2u, p2.x + 8.0f * (float)i, p2.y);
+    }
+    cw_touch_(&f, LNV_EVENT_POINTER_UP, 1u, p1.x, p1.y);
+    cw_touch_(&f, LNV_EVENT_POINTER_UP, 2u, p2.x + 40.0f, p2.y);
+    LNV_CHECK(spy.count >= 4u);
+    LNV_CHECK_EQ_INT(spy.last_phase, LNV_GESTURE_END);
+    LNV_CHECK(spy.last_total > 1.1f);
+    pk_close(&f);
+}
+
 /* Registering ColorWell before LNV_WIDGETS_BASIC does not log ALREADY_EXISTS errors (KI-2124). */
 static void test_color_register_before_basic(void)
 {
@@ -1852,6 +1909,7 @@ static void test_color_register_before_basic(void)
 LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.text_rtl", test_color_text_rtl},
     {"ui.widgets.color.register_before_basic", test_color_register_before_basic},
+    {"ui.widgets.color.second_finger_pinch", test_color_second_finger_pinch},
     {"ui.widgets.color.convert", test_color_convert},
     {"ui.widgets.color.keys", test_color_keys},
     {"ui.widgets.color.tab_order", test_color_tab_order},

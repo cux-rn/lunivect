@@ -3054,6 +3054,66 @@ static void test_picker_popup_time_name(void)
     dw_close(&f);
 }
 
+/* Destroying DateTimePicker mid-edit or while owing a commit does not emit events or write bound models (KI-1200). */
+static void test_picker_destroyed_while_typing(void)
+{
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        const bool via_parent = (i & 1u) != 0u;
+        const bool stepped = (i & 2u) != 0u;
+        DwUi f;
+        LnvStore *store = NULL;
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        LnvValue v;
+        if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+        LNV_REQUIRE(lnv_store_create(f.ctx, NULL, &store) == LNV_OK);
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_STRING;
+        v.u.str.ptr = "2026-12-25";
+        v.u.str.len = 10u;
+        LNV_CHECK_OK(lnv_store_set(store, "dt", &v));
+        bd.model = lnv_store_model(store);
+        bd.path = "dt";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_DATE_TIME, &bd, NULL));
+        dw_step(&f, LNV_NS_PER_MS);
+        f.changes = f.commits = 0u;
+        if (stepped) {
+            dw_type(&f, "03"); /* completes the day segment -> changes=1, owes commit on blur */
+            LNV_CHECK_EQ_INT(f.changes, 1u);
+            LNV_CHECK_EQ_INT(f.commits, 0u);
+            f.changes = f.commits = 0u;
+        } else {
+            dw_type(&f, "3");
+            LNV_CHECK_EQ_INT(f.changes, 0u);
+            LNV_CHECK_EQ_INT(f.commits, 0u);
+        }
+        lnv_node_destroy(f.ui, via_parent ? lnv_node_parent(f.ui, f.node) : f.node);
+        LNV_CHECK_EQ_INT(f.changes, 0u);
+        LNV_CHECK_EQ_INT(f.commits, 0u);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_store_get(store, "dt", &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && strcmp(v.u.str.ptr, stepped ? "2026-12-03" : "2026-12-25") == 0);
+        dw_step(&f, LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(f.changes, 0u);
+        LNV_CHECK_EQ_INT(f.commits, 0u);
+        lnv_store_destroy(store);
+        dw_close(&f);
+    }
+    /* Sanity: normal blur still commits typed digits. */
+    {
+        DwUi f;
+        if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+        f.changes = f.commits = 0u;
+        dw_type(&f, "3");
+        LNV_CHECK_OK(lnv_node_focus(f.ui, (LnvNode){0u}, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_EQ_INT(f.changes, 1u);
+        LNV_CHECK_EQ_INT(f.commits, 1u);
+        LNV_CHECK(strcmp(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2026-12-03") == 0);
+        dw_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3105,5 +3165,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.calendar_names_and_limits", test_calendar_names_and_limits},
     {"ui.widgets.date.picker_unicode_typing", test_picker_unicode_typing},
     {"ui.widgets.date.picker_popup_time_name", test_picker_popup_time_name},
+    {"ui.widgets.date.picker_destroyed_while_typing", test_picker_destroyed_while_typing},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);
