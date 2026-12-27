@@ -98,9 +98,9 @@ LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_s
     const LnvUiNode_ *n;
     LnvUiTextExtView_ ext;
     LnvResult r;
+    if (out_style != NULL) memset(out_style, 0, sizeof(*out_style));
     if (out_key != NULL) *out_key = 0u;
     LNV_VERIFY_ARG(ui != NULL && out_style != NULL);
-    memset(out_style, 0, sizeof(*out_style));
     r = lnv_ui_enter_(ui, "lnv_node_text_style");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);

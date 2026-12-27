@@ -291,8 +291,20 @@ static void test_kit_nothing_there(void)
     memset(&st, 0xFF, sizeof(st));
     LNV_CHECK_EQ_INT(lnv_node_text_style(f.ui, gone, &st, &key), LNV_ERR_STALE_HANDLE);
     LNV_CHECK(st.size == 0.0f && st.font.family == NULL && st.features == NULL && key == 0u);
+    key = 9u;
     LNV_CHECK_EQ_INT(lnv_node_text_style(f.ui, lnv_ui_root(f.ui), NULL, &key), LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK_EQ_INT(lnv_node_text_style(NULL, gone, &st, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(key, 0u);
+    {
+        LnvTextStyle zero_st;
+        LnvTextLayout *lay = (LnvTextLayout *)&f;
+        memset(&zero_st, 0, sizeof(zero_st));
+        memset(&st, 0xAA, sizeof(st));
+        key = 7u;
+        LNV_CHECK_EQ_INT(lnv_node_text_style(NULL, gone, &st, &key), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(memcmp(&st, &zero_st, sizeof(st)) == 0 && key == 0u);
+        LNV_CHECK_EQ_INT(lnv_widget_make_text(NULL, "a", 1u, 0.0f, 0.0f, &lay), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(lay == NULL);
+    }
     LNV_CHECK_OK(lnv_node_text_style(f.ui, lnv_ui_root(f.ui), &st, NULL));
 
     memset(&v, 0xFF, sizeof(v));
@@ -304,7 +316,9 @@ static void test_kit_nothing_there(void)
     LNV_CHECK_EQ_INT(lnv_node_theme_token(f.ui, lnv_ui_root(f.ui), "", &v), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_node_theme_token(f.ui, lnv_ui_root(f.ui), NULL, &v), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_node_theme_token(f.ui, lnv_ui_root(f.ui), "color.accent", NULL), LNV_ERR_INVALID_ARGUMENT);
+    memset(&v, 0xAA, sizeof(v));
     LNV_CHECK_EQ_INT(lnv_node_theme_token(NULL, gone, "color.accent", &v), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(v.type, LNV_VALUE_NONE);
     lnv_strbuf_destroy(&sb);
     pk_close(&f);
 }
