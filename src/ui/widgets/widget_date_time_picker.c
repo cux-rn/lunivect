@@ -1421,6 +1421,7 @@ static void lnv_wdtp_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     LnvUiDateTimePickerState_ *st = (LnvUiDateTimePickerState_ *)self->state;
     out->role = LNV_ROLE_TEXT_FIELD;
     if (st == NULL) return;
+    if (st->told != NULL) out->name = lnv_ui_get_builtin_str_(self->ui, LNV_UI_STR_TIME);
     lnv_wdtp_build_(self->ui, st);
     out->value_text = st->text;
     if (st->parts == LNV_PROP_PARTS_TIME) return;

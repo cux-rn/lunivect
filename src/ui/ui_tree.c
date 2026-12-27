@@ -1874,6 +1874,7 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Hue",                 /* LNV_UI_STR_HUE */
     "Opacity",             /* LNV_UI_STR_OPACITY */
     "Hex color",           /* LNV_UI_STR_HEX_COLOR */
+    "Time",                /* LNV_UI_STR_TIME */
 };
 
 typedef char lnv_builtin_str_count_check_[

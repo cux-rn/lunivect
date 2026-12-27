@@ -3022,6 +3022,38 @@ static void test_picker_unicode_typing(void)
     dw_run_cases(cases, sizeof(cases) / sizeof(cases[0]));
 }
 
+/* The time box inside a DateTimePicker popup has a built-in accessible name ("Time") that follows string overrides (KI-2119). */
+static void test_picker_popup_time_name(void)
+{
+    DwUi f;
+    LnvNode time;
+    LnvSemanticInfo si = lnv_semantic_info_init();
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    /* Outer picker without accessibleName keeps an empty name. */
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(f.node), &si));
+    LNV_CHECK(si.base.name == NULL || si.base.name[0] == '\0');
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true));
+    dw_step(&f, LNV_NS_PER_MS);
+    time = dw_in_popup(&f, LNV_WIDGET_DATE_TIME_PICKER);
+    LNV_REQUIRE(time.id != 0u);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(time), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Time") == 0);
+    {
+        const LnvUiStringEntry ov = {LNV_UI_STR_TIME, "Uhrzeit"};
+        LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, &ov, 1u));
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(time), &si));
+        LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Uhrzeit") == 0);
+        LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, NULL, 0u));
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(time), &si));
+        LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Time") == 0);
+    }
+    dw_close(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3072,5 +3104,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_last_second", test_picker_last_second},
     {"ui.widgets.date.calendar_names_and_limits", test_calendar_names_and_limits},
     {"ui.widgets.date.picker_unicode_typing", test_picker_unicode_typing},
+    {"ui.widgets.date.picker_popup_time_name", test_picker_popup_time_name},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);
