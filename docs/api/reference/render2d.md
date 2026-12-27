@@ -15,9 +15,13 @@ Conventions:
  - Colors are sRGB-encoded straight-alpha LnvColor8; Render2D premultiplies internally and
    blends/interpolates in sRGB-encoded space (converting to linear for _SRGB / RGBA16_FLOAT
    targets).
- - Recording functions return void and use sticky-error semantics: the first invalid call
-   records an error on the canvas (and details in lnv_context_last_error), subsequent calls are
-   ignored, and lnv_render2d_end returns that error without drawing.
+ - Recording functions return void. A command that cannot be drawn (a value that is not finite, a limit that is exceeded, a
+   handle that is stale, a feature that is not built in) is left out, and the rest of the canvas is drawn. The error is in the
+   log, once and not in every frame; before lnv_render2d_end, lnv_canvas_error returns the first one, and
+   lnv_context_last_error its text.
+   If a push fails, nothing is drawn until the lnv_canvas_pop that belongs to it.
+ - Only without memory (LNV_ERR_OUT_OF_MEMORY), without a device (LNV_ERR_DEVICE_LOST) or when pushes and pops do not fit
+   (LNV_ERR_PRECONDITION) the whole canvas is not drawn: later calls are ignored, and lnv_render2d_end returns the error.
  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
 
 @stability stable (except lnv_canvas_draw_yuv: @stability experimental)
@@ -53,7 +57,8 @@ typedef struct LnvRender2DDesc {
                                     * When Lunivect::Text is enabled, user images may occupy at most
                                     * (total_pages - 1) layers per format so >= 1 layer stays reserved for glyphs. */
     uint32_t atlas_max_arrays;     /* texture arrays per atlas format (A8, RGBA8); 0 = 2; 1..2 */
-    uint32_t gradient_cache_size;  /* distinct gradients per frame; 0 = 256 */
+    uint32_t gradient_cache_size;  /* distinct gradients per frame, without those of two colours at 0 and 1; 0 = 256.
+                                    * What does not fit keeps only the first and the last colour of its gradient */
     uint32_t flags;                /* none yet; must be 0 */
 } LnvRender2DDesc;
 ```
@@ -128,10 +133,10 @@ LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, Lnv
 
 Finish recording: batch the canvas and record it as one render pass on the target. With `cmd`
 NULL, Render2D acquires a command buffer and submits it; otherwise it records into `cmd`
-(outside a render pass), and the caller submits. A canvas that recorded an error draws nothing.
-@return LNV_OK; the canvas's recording error (see lnv_canvas_error); LNV_ERR_PRECONDITION (not
-        this Render2D's open canvas, or pushes left on the state stack); LNV_ERR_OUT_OF_MEMORY;
-        LNV_ERR_LIMIT_EXCEEDED (gradient cache full); LNV_ERR_DEVICE_LOST.
+(outside a render pass), and the caller submits. LNV_OK means that the canvas is drawn. Single commands may be missing: see
+lnv_canvas_error (before this call) and LnvRender2DStats::dropped_commands (after it).
+@return LNV_OK; LNV_ERR_PRECONDITION (not this Render2D's open canvas, or pushes left on the state stack);
+        LNV_ERR_OUT_OF_MEMORY; LNV_ERR_DEVICE_LOST. Then nothing is drawn.
 @ownership Ends the borrowed lifetime of `canvas`.
 @thread owner thread
 @stability stable
@@ -166,8 +171,8 @@ Content scale (physical pixels per DIP) of the canvas. Returns 0 for NULL.
 LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
 ```
 
-First recording error of the canvas, or LNV_OK. Later calls after an error are ignored.
-@return LNV_OK or the first recorded LnvResult error.
+The first error of the canvas, or LNV_OK; if there is one that keeps all of it from being drawn, that one.
+@return LNV_OK or an error; see the conventions at the top of this file for what each of them means for the picture.
 @ownership Value return.
 @thread owner thread
 @stability stable
@@ -180,6 +185,37 @@ First recording error of the canvas, or LNV_OK. Later calls after an error are i
 
 One stack for all state. Every push_* adds one entry; lnv_canvas_pop removes the latest,
 whatever its kind. At most LNV_CANVAS_MAX_STACK_DEPTH entries; the stack must be empty at end.
+What is pushed beyond that is not drawn, but its pops still fit.
+
+#### `lnv_canvas_push_guard`
+
+```c
+LNV_API void lnv_canvas_push_guard(LnvCanvas *canvas, const char *who);
+```
+
+Before code of somebody else draws on the canvas: a widget, a plugin, a script. Until lnv_canvas_pop_guard, lnv_canvas_pop cannot
+remove what was pushed before: one too many is recorded as LNV_ERR_PRECONDITION, but the canvas is drawn. All errors in between
+have `who` in front. Guards can be nested, and take none of the LNV_CANVAS_MAX_STACK_DEPTH places. Lunivect::UI has one around
+each widget.
+@param who For the log, such as the name of a class; borrowed until the guard is popped. May be NULL.
+@return void (errors recorded on canvas).
+@ownership Borrows `who` until lnv_canvas_pop_guard.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_pop_guard`
+
+```c
+LNV_API void lnv_canvas_pop_guard(LnvCanvas *canvas);
+```
+
+After that code: pops what it has pushed and not popped, which is recorded as LNV_ERR_PRECONDITION, but the canvas is drawn;
+then the guard itself. See lnv_canvas_error for whether there was a mistake. Without a guard the canvas is lost, as with a
+lnv_canvas_pop too many.
+@return void (errors recorded on canvas).
+@ownership Ends the borrowing of `who`.
+@thread owner thread
+@stability experimental
 
 #### `LnvCanvasBlend`
 
@@ -808,6 +844,10 @@ Return clear glass with a rim of 12 DIP lit from the top left and a soft shadow,
 ```c
 #define LNV_CANVAS_MAX_PATH_POINTS 65536u
 ```
+
+Of one path. Every path with so many can be filled and stroked, also after its curves have been cut into straight pieces and with
+any number of separate parts; if that would take more than 2 million triangles, it is drawn with less precision, and only if that
+does not help (tens of thousands of sharp corners with round joins on a very wide line) it is left out.
 
 #### `lnv_canvas_push_clip_path`
 
@@ -1678,8 +1718,8 @@ LNV_API void lnv_canvas_stroke_shape(LnvCanvas *canvas, const LnvCanvasShape *sh
 
 Stroke a shape: dashed, trimmed, and with every LnvCanvasPaint. A solid stroke in one colour, or with a gradient that is not
 dithered or transformed, draws the same pixels as the lnv_canvas_stroke_* functions, except for polylines, paths and ellipses
-that are no circles. Those functions draw a path, and a polyline with MITER or BEVEL joins, one physical pixel too wide, a
-polyline with ROUND joins always with round ends, and flat ellipses with holes (KI-2221).
+that are no circles: there, single pixels at the edges differ, lnv_canvas_stroke_polyline with ROUND joins always has round ends,
+and lnv_canvas_stroke_ellipse leaves holes in flat ellipses (KI-2221).
 The number of dashes costs nothing, and lines with the same stroke and paint are drawn together.
 @return void (errors recorded on canvas).
 @ownership Borrows its arguments for the call.
@@ -1825,6 +1865,41 @@ put lnv_canvas_push_layer around it, so that nothing jumps when the fade ends.
 #define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */
 ```
 
+```c
+#define LNV_CANVAS_MAX_CURVES 65536u
+```
+
+Curves in one call of lnv_canvas_stroke_curves. @stability experimental
+
+#### `LnvCanvasCurve`
+
+```c
+typedef struct LnvCanvasCurve {
+    LnvVec2 p[4];                    /* DIP: start, two control points, end */
+    LnvColor8 from, to;              /* sRGB, straight alpha: at p[0] and at p[3]; in between by the parameter of the curve */
+    float width;                     /* DIP; 0 or less: not drawn */
+} LnvCanvasCurve;
+```
+
+A cubic Bezier curve for lnv_canvas_stroke_curves. @stability experimental
+
+#### `lnv_canvas_stroke_curves`
+
+```c
+LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *curves, uint32_t count);
+```
+
+Stroke many cubic Bezier curves: the wires of a node graph, a timeline, a chart. For thousands of them this costs a fraction of
+lnv_canvas_stroke_path. They are drawn in the order of the array, their ends are cut straight, and those outside of the clip
+cost next to nothing. The number of colours is not limited.
+A curve with a number that is not finite, or more than 1e9 pixels away, is left out, and the canvas records
+LNV_ERR_INVALID_ARGUMENT; the others are drawn.
+@param curves Borrowed for the call; `count` at most LNV_CANVAS_MAX_CURVES (else LNV_ERR_LIMIT_EXCEEDED, and nothing is drawn).
+@return void (errors recorded on canvas).
+@ownership Borrows `curves` for the call.
+@thread owner thread
+@stability experimental
+
 #### `LnvCanvasMeshGradient`
 
 ```c
@@ -1877,13 +1952,15 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t texture_binds;          /* bind group changes */
     uint32_t layers;                 /* incl. mask layers */
     uint32_t path_triangles;
-    uint32_t gradients;
+    uint32_t gradients;              /* in the table; those of two colours do not need it */
     uint64_t upload_bytes;           /* atlas + ramps + instances */
     uint32_t atlas_layers_used[2];   /* [0] A8, [1] RGBA8 */
     uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
     uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
     uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
+    uint32_t dropped_commands;       /* commands that could not be drawn; the rest of the canvas is there */
+    uint32_t approximated_gradients; /* commands with only the first and the last colour of their gradient: gradient_cache_size was used up */
 } LnvRender2DStats;
 ```
 
