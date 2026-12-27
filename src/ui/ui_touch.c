@@ -813,9 +813,9 @@ static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_finish_(LnvUi *ui, LnvUiPinch_ *g,
         if (!g->begun[i]) continue;
         g->begun[i] = false;
         if (!g->begun[0] && !g->begun[1]) {
-        g->target.id = 0u;
-        g->refused[0] = g->refused[1] = false;
-    }
+            g->target.id = 0u;
+            g->refused[0] = g->refused[1] = false;
+        }
         (void)lnv_uitouch_send_(ui, &now, i, phase, i == 0 ? 1.0f : 0.0f, time_ns, ev);
     }
     if (!g->begun[0] && !g->begun[1]) {
