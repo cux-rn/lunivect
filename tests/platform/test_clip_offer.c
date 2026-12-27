@@ -119,7 +119,7 @@ static LnvResult offer_host_get_text(void *user, LnvStrBuf *out)
     return r;
 }
 
-typedef enum OfferClip { OFFER_ALL, OFFER_ONLY_TEXT, OFFER_NO_CLIPBOARD } OfferClip;
+typedef enum OfferClip { OFFER_ALL, OFFER_ONLY_TEXT, OFFER_NO_CLIPBOARD, OFFER_DATA_NO_HAS } OfferClip;
 
 typedef struct OfferFx {
     LnvTrackingAllocator tr;
@@ -140,14 +140,14 @@ static bool offer_fx_begin(OfferFx *f, OfferClip clip)
     cd.allocator = &f->tr.iface;
     cd.flags |= LNV_CONTEXT_CHECK_THREAD;                      /* also in Release */
     hs.user = &f->host;
-    if (clip == OFFER_ALL) {
+    if (clip == OFFER_ALL || clip == OFFER_DATA_NO_HAS) {
         hs.set_clipboard_data = offer_host_set;
         hs.get_clipboard_data = offer_host_get;
-        hs.has_clipboard_format = offer_host_has;
+        if (clip == OFFER_ALL) hs.has_clipboard_format = offer_host_has;
         hs.list_clipboard_formats = offer_host_list;
         hs.clear_clipboard = offer_host_clear;
     }
-    if (clip != OFFER_NO_CLIPBOARD) {
+    if (clip == OFFER_ALL || clip == OFFER_ONLY_TEXT) {
         hs.set_clipboard_text = offer_host_set_text;
         hs.get_clipboard_text = offer_host_get_text;
     }
@@ -478,8 +478,17 @@ static void test_offer_other_hosts(void)
     LNV_REQUIRE(offer_fx_begin(&f, OFFER_NO_CLIPBOARD));
     memset(&o, 0, sizeof(o));
     o.f = &f;
+    o.fail = "text/plain";
+    o.fail_result = LNV_ERR_IO;
+    {
+        static const char *const with_files[2] = { "text/plain", "text/uri-list" };
+        LnvDataOffer d2 = offerer_offer(&o, with_files, 2u);
+        d2.make_files = offerer_make_files;
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d2), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(o.asked[0] == '\0' && o.releases == 0u);
+    }
     LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_offer(f.p, &d), LNV_ERR_UNSUPPORTED);
-    LNV_CHECK_EQ_INT(o.releases, 0);
+    LNV_CHECK(o.asked[0] == '\0' && o.releases == 0u);
     offer_fx_end(&f);
 }
 
@@ -751,6 +760,25 @@ static void test_read_async_other_hosts(void)
         LNV_CHECK_EQ_INT(rd.runs, r == LNV_OK ? 1 : 0);        /* it was told about, whatever went wrong */
     }
     LNV_CHECK_EQ_INT(n, 3);
+    offer_fx_end(&f);
+
+    /* KI-1227: real HOST backend without any clipboard callbacks must fail read_async synchronously. */
+    LNV_REQUIRE(offer_fx_begin(&f, OFFER_NO_CLIPBOARD));
+    reader_begin(&rd, &f, 0u);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_read_async(f.p, "text/plain", reader_fn, &rd, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_read_async(f.p, "text/html", reader_fn, &rd, NULL), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev) && rd.runs == 0u);
+    offer_fx_end(&f);
+
+    /* KI-1227: real HOST backend with get_clipboard_data but has_clipboard_format == NULL must call get_data directly. */
+    LNV_REQUIRE(offer_fx_begin(&f, OFFER_DATA_NO_HAS));
+    offer_host_fill(&f.host);
+    reader_begin(&rd, &f, 0u);
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "text/html", reader_fn, &rd, NULL));
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "text/plain;charset=utf-8", reader_fn, &rd, NULL));
+    LNV_CHECK_OK(lnv_platform_clipboard_read_async(f.p, "text/rtf", reader_fn, &rd, NULL));
+    LNV_CHECK(!lnv_platform_poll_event(f.p, &ev));
+    LNV_CHECK(strcmp(rd.log, "text/html:0:<b>;text/plain;charset=utf-8:0:plain;text/rtf:-3:;") == 0);
     offer_fx_end(&f);
 }
 
