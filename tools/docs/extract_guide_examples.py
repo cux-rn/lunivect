@@ -157,6 +157,7 @@ def build_tu(snippets, is_cpp):
         # Avoid shadowing local declarations (e.g. `LnvTextEngine *te = NULL;` or `LnvUi *ui = ...`)
         decl_te = bool(re.search(r"\bLnvTextEngine\s*\*\s*te\b", body))
         decl_ui = bool(re.search(r"\bLnvUi\s*\*\s*ui\b", body))
+        decl_r2d = bool(re.search(r"\bLnvRender2D\s*\*\s*r2d\b", body))
         params = [
             "LnvContext *ctx",
             "LnvGpuDevice *gpu_device",
@@ -171,6 +172,9 @@ def build_tu(snippets, is_cpp):
         if not decl_ui:
             params.append("LnvUi *ui")
             unused.append("ui")
+        if not decl_r2d:
+            params.append("LnvRender2D *r2d")
+            unused.append("r2d")
 
         # C99 designated initializer blocks require C99/C17 or C++20 (MSVC /std:c++17 rejects them with C7555).
         uses_designator = bool(re.search(r"\{\s*\.[A-Za-z_]", body))

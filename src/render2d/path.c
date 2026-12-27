@@ -37,6 +37,7 @@ typedef struct R2dPtBuf_ {
     R2dPt_ *data;
     uint32_t count;
     uint32_t cap;
+    double tol_px;       /* of curves */
 } R2dPtBuf_;
 
 typedef struct R2dSubBuf_ {
@@ -233,7 +234,7 @@ static bool r2d_flatten_quad(R2dPtBuf_ *pb, uint32_t sp_first, R2dPt_ p0, R2dPt_
     double ddx = p0.px - 2.0 * p1.px + p2.px;
     double ddy = p0.py - 2.0 * p1.py + p2.py;
     double d = hypot(ddx, ddy);
-    double n_f = ceil(sqrt(d / (8.0 * R2D_FLAT_TOL_PX)));
+    double n_f = ceil(sqrt(d / (8.0 * pb->tol_px)));
     uint32_t n = 1u, k;
     if (isfinite(n_f) && n_f > 1.0) {
         n = n_f >= (double)R2D_MAX_CURVE_SEGS ? R2D_MAX_CURVE_SEGS : (uint32_t)n_f;
@@ -261,7 +262,7 @@ static bool r2d_flatten_cubic(R2dPtBuf_ *pb, uint32_t sp_first, R2dPt_ p0, R2dPt
     double d1 = hypot(p0.px - 2.0 * p1.px + p2.px, p0.py - 2.0 * p1.py + p2.py);
     double d2 = hypot(p1.px - 2.0 * p2.px + p3.px, p1.py - 2.0 * p2.py + p3.py);
     double d = d1 > d2 ? d1 : d2;
-    double n_f = ceil(sqrt((0.75 * d) / R2D_FLAT_TOL_PX));
+    double n_f = ceil(sqrt((0.75 * d) / pb->tol_px));
     uint32_t n = 1u, k;
     if (isfinite(n_f) && n_f > 1.0) {
         n = n_f >= (double)R2D_MAX_CURVE_SEGS ? R2D_MAX_CURVE_SEGS : (uint32_t)n_f;
@@ -285,7 +286,7 @@ static bool r2d_flatten_cubic(R2dPtBuf_ *pb, uint32_t sp_first, R2dPt_ p0, R2dPt
     return true;
 }
 
-static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, const LnvMat3 *mp,
+static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, const LnvMat3 *mp, double tol_px,
                                   R2dPtBuf_ *pb, R2dSubBuf_ *sb)
 {
     uint32_t vi, pi = 0u;
@@ -297,6 +298,7 @@ static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, cons
     memset(pb, 0, sizeof(*pb));
     memset(sb, 0, sizeof(*sb));
     pb->arena = arena;
+    pb->tol_px = tol_px;
     sb->arena = arena;
     memset(&cur_pt, 0, sizeof(cur_pt));
     memset(&start_pt, 0, sizeof(start_pt));
@@ -389,6 +391,33 @@ static LnvResult r2d_flatten_path(LnvArena *arena, const LnvPathData *path, cons
         sp.closed = false;
         if (!r2d_subbuf_push(sb, sp)) return LNV_ERR_LIMIT_EXCEEDED;
     }
+    return LNV_OK;
+}
+
+LnvResult lnv_r2d_path_flatten_(LnvArena *arena, const LnvPathData *path, const LnvMat3 *phys_from_dip, double tol_px,
+                                LnvR2dFlatPath_ *out)
+{
+    R2dPtBuf_ pb;
+    R2dSubBuf_ sb;
+    uint32_t i;
+    LnvResult res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
+    memset(out, 0, sizeof(*out));
+    if (res != LNV_OK || sb.count == 0u) return res;
+    out->points = (double (*)[2])lnv_arena_alloc(arena, (size_t)pb.count * sizeof(*out->points), LNV_R2D_ALIGNOF(double));
+    out->contours = (LnvR2dFlatContour_ *)lnv_arena_alloc(arena, (size_t)sb.count * sizeof(LnvR2dFlatContour_),
+                                                          LNV_R2D_ALIGNOF(LnvR2dFlatContour_));
+    if (out->points == NULL || out->contours == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    for (i = 0u; i < pb.count; ++i) {
+        out->points[i][0] = pb.data[i].dx;
+        out->points[i][1] = pb.data[i].dy;
+    }
+    for (i = 0u; i < sb.count; ++i) {
+        out->contours[i].first = sb.data[i].first;
+        out->contours[i].count = sb.data[i].count;
+        out->contours[i].closed = sb.data[i].closed;
+    }
+    out->point_count = pb.count;
+    out->contour_count = sb.count;
     return LNV_OK;
 }
 
@@ -1169,7 +1198,7 @@ LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path
         return LNV_OK;
     }
 
-    res = r2d_flatten_path(arena, path, phys_from_dip, &pb, &sb);
+    res = r2d_flatten_path(arena, path, phys_from_dip, R2D_FLAT_TOL_PX, &pb, &sb);
     if (res != LNV_OK) return res;
     if (sb.count == 0u) return LNV_OK;
 
@@ -1597,7 +1626,7 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
     hw = (double)stroke->width * 0.5;
     miter_lim = (stroke->miter_limit == 0.0f) ? 4.0 : (double)stroke->miter_limit;
 
-    res = r2d_flatten_path(arena, path, phys_from_dip, &pb, &sb);
+    res = r2d_flatten_path(arena, path, phys_from_dip, R2D_FLAT_TOL_PX, &pb, &sb);
     if (res != LNV_OK) return res;
     if (sb.count == 0u) return LNV_OK;
 

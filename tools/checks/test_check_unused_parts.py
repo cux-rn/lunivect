@@ -71,6 +71,7 @@ GNU_USED = GNU_UNUSED + """\
 APPLE_UNUSED = """\
 # Symbols:
 0x100003F20\t0x00000008\t[  2] _lnv_version
+0x100007A10\t0x00000035\t[  2] literal string: %s: too long for lnv_json_parse and lnv_fs_copy_file\n
 
 # Dead Stripped Symbols:
 <<dead>>\t0x000005D0\t[  3] _lnv_json_parse
@@ -108,6 +109,15 @@ class TestCheckUnusedParts(unittest.TestCase):
             errors = guard.check(unused, unused)
             self.assertEqual(len(errors), len(guard.PARTS), errors)
             self.assertTrue(all("cannot see it" in e for e in errors), errors)
+
+    def test_parts_of_render2d(self) -> None:
+        parts = guard.ALL_PARTS["render2d"]
+        used = MSVC_UNUSED + "".join(f" 0001:0000{i:04x}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(
+            ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fill_shape", "lnv_canvas_draw_mesh_gradient",
+             "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade")))
+        self.assertEqual(guard.check(MSVC_UNUSED, used, parts), [])
+        self.assertEqual(len(guard.check(used, used, parts)), len(parts))
+        self.assertEqual(len(guard.check(MSVC_UNUSED, MSVC_UNUSED, parts)), len(parts))
 
     def test_wrong_file(self) -> None:
         self.assertTrue(any("right file" in e for e in guard.check("", MSVC_USED)))

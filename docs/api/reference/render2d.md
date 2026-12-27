@@ -1435,6 +1435,436 @@ SDF clip, R8 path clip masks, layers, opacity, and blend mode automatically.
 @thread owner thread
 @stability experimental
 
+### Shapes with every paint: dashes, trimming, patterns (RFC-0029 §5.2, §5.3)
+
+#### `LnvCanvasShapeKind`
+
+```c
+typedef uint32_t LnvCanvasShapeKind;
+```
+
+```c
+#define LNV_CANVAS_SHAPE_RECT 0u
+#define LNV_CANVAS_SHAPE_ROUNDED_RECT 1u
+#define LNV_CANVAS_SHAPE_ELLIPSE 2u
+#define LNV_CANVAS_SHAPE_ARC 3u            /* stroke only */
+#define LNV_CANVAS_SHAPE_LINE 4u           /* stroke only */
+#define LNV_CANVAS_SHAPE_POLYLINE 5u       /* stroke only */
+#define LNV_CANVAS_SHAPE_PATH 6u
+```
+
+#### `LnvCanvasShape`
+
+```c
+typedef struct LnvCanvasShape {
+    uint32_t size;                   /* = sizeof(LnvCanvasShape) */
+    LnvCanvasShapeKind kind;
+    LnvRect rect;                    /* RECT, ROUNDED_RECT; ELLIPSE: its bounds */
+    LnvCornerRadii radii;            /* ROUNDED_RECT */
+    LnvVec2 p0, p1;                  /* LINE: from, to; ARC: p0 = center */
+    float radius;                    /* ARC */
+    float start_angle, sweep_angle;  /* ARC, as in lnv_canvas_stroke_arc */
+    const LnvVec2 *points;           /* POLYLINE; borrowed for the call */
+    uint32_t point_count;            /* 0..LNV_CANVAS_MAX_POLYLINE_POINTS */
+    bool closed;                     /* POLYLINE: joined from the last point to the first */
+    const LnvPathData *path;         /* PATH; borrowed for the call */
+    LnvFillRule fill_rule;           /* PATH, when it is filled */
+} LnvCanvasShape;
+```
+
+What to draw, in DIP in the current transform. Only the fields that belong to `kind` are read.
+@stability experimental
+
+#### `lnv_canvas_shape_rect`
+
+```c
+LNV_INLINE LnvCanvasShape lnv_canvas_shape_rect(LnvRect rect)
+;
+```
+
+A rectangle. @return Value. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_canvas_shape_rounded_rect`
+
+```c
+LNV_INLINE LnvCanvasShape lnv_canvas_shape_rounded_rect(LnvRect rect, LnvCornerRadii radii)
+;
+```
+
+A rectangle with round corners. @return Value. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_canvas_shape_ellipse`
+
+```c
+LNV_INLINE LnvCanvasShape lnv_canvas_shape_ellipse(LnvRect bounds)
+;
+```
+
+The ellipse in `bounds`. @return Value. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_canvas_shape_arc`
+
+```c
+LNV_INLINE LnvCanvasShape lnv_canvas_shape_arc(LnvVec2 center, float radius, float start_angle, float sweep_angle)
+;
+```
+
+An arc of a circle, as in lnv_canvas_stroke_arc. @return Value. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_canvas_shape_line`
+
+```c
+LNV_INLINE LnvCanvasShape lnv_canvas_shape_line(LnvVec2 from, LnvVec2 to)
+;
+```
+
+A straight line. @return Value. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_canvas_shape_polyline`
+
+```c
+LNV_INLINE LnvCanvasShape lnv_canvas_shape_polyline(const LnvVec2 *points, uint32_t count, bool closed)
+;
+```
+
+Straight lines from point to point. @return Value. @ownership Borrows `points` until it is drawn. @thread any-thread
+@stability experimental
+
+#### `lnv_canvas_shape_path`
+
+```c
+LNV_INLINE LnvCanvasShape lnv_canvas_shape_path(const LnvPathData *path)
+;
+```
+
+A path; filled with LNV_FILL_NONZERO. @return Value. @ownership Borrows `path` until it is drawn. @thread any-thread
+@stability experimental
+
+```c
+#define LNV_PAINT_DIAMOND_GRADIENT 4u      /* |x| + |y| = radius around p0; `angle` turns it */
+#define LNV_PAINT_PATTERN 5u               /* an image that repeats */
+```
+
+More values of LnvPaintKind, for LnvCanvasPaint only.
+
+```c
+#define LNV_CANVAS_PAINT_NO_DITHER 0x1u    /* gradients: leave the steps between two colours as they are */
+```
+
+#### `LnvCanvasPaint`
+
+```c
+typedef struct LnvCanvasPaint {
+    uint32_t size;                   /* = sizeof(LnvCanvasPaint) */
+    uint32_t flags;                  /* LNV_CANVAS_PAINT_* */
+    LnvPaint paint;                  /* PATTERN: `color` multiplies the image, white = as it is */
+    LnvMat3 transform;               /* affine: from the space of the paint to that of the shape. If it cannot be inverted,
+                                      * nothing is drawn */
+    LnvRender2DImage image;          /* PATTERN */
+    LnvRect tile;                    /* PATTERN: where one copy lies, in the space of the paint; w or h 0 = one DIP for each
+                                      * pixel of the image. No mipmaps: at less than half its size an image gets jagged */
+    LnvFilterTileMode tile_x, tile_y; /* PATTERN; DECAL = nothing beside the one copy */
+    LnvCanvasSampling sampling;      /* PATTERN */
+} LnvCanvasPaint;
+```
+
+LnvPaint with more kinds and a transform. Gradients are dithered on targets with 8 bits, so that they have no visible steps; the
+functions that take an LnvPaint never do that.
+@stability experimental
+
+#### `lnv_canvas_paint_from`
+
+```c
+LNV_INLINE LnvCanvasPaint lnv_canvas_paint_from(LnvPaint paint)
+;
+```
+
+The same colours as `paint`, without a transform. @return Value. @ownership Borrows the stops until it is drawn.
+@thread any-thread @stability experimental
+
+#### `lnv_canvas_paint_solid`
+
+```c
+LNV_INLINE LnvCanvasPaint lnv_canvas_paint_solid(LnvColor8 color)
+;
+```
+
+One colour. @return Value. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_canvas_paint_pattern`
+
+```c
+LNV_INLINE LnvCanvasPaint lnv_canvas_paint_pattern(LnvRender2DImage image)
+;
+```
+
+An image that repeats in both directions from (0, 0), one DIP for each of its pixels. @return Value.
+@ownership Does not keep the image alive. @thread any-thread @stability experimental
+
+#### `lnv_canvas_paint_diamond`
+
+```c
+LNV_INLINE LnvCanvasPaint lnv_canvas_paint_diamond(LnvVec2 center, float radius, const LnvGradientStop *stops,
+                                                   uint32_t stop_count)
+;
+```
+
+A gradient with square lines of equal colour that stand on a corner. @return Value.
+@ownership Borrows the stops until it is drawn. @thread any-thread @stability experimental
+
+```c
+#define LNV_CANVAS_MAX_DASHES 64u          /* = LNV_PATH_OPS_MAX_DASHES */
+#define LNV_CANVAS_MAX_STROKE_SEGMENTS 65536u /* straight pieces of one path that lnv_canvas_stroke_shape draws */
+```
+
+```c
+#define LNV_CANVAS_STROKE_FIT_DASHES 0x1u  /* closed shapes: scale the dashes a little, so that they come out even */
+```
+
+#### `LnvCanvasStroke`
+
+```c
+typedef struct LnvCanvasStroke {
+    uint32_t size;                   /* = sizeof(LnvCanvasStroke) */
+    uint32_t flags;                  /* LNV_CANVAS_STROKE_* */
+    LnvStroke stroke;                /* width (0 = nothing), align, cap, join, miter_limit. INSIDE and OUTSIDE only for RECT,
+                                      * ROUNDED_RECT and ELLIPSE, LNV_ERR_UNSUPPORTED for the others: for them fill what
+                                      * lnv_path_stroke_to_outline (path_ops.h) makes. The corners of a RECT stay sharp.
+                                      * INSIDE never comes out of the shape: of an ellipse that is flatter than the line is wide
+                                      * the edge is drawn twice as wide and clipped. Dashes are measured along the edge then, and
+                                      * ROUND and SQUARE caps reach out by the width instead of half of it */
+    const float *dashes;             /* DIP, >= 0, more than 1e7 counts as that: on, off, on, ...; an odd count is used twice;
+                                      * all 0 = solid. Borrowed for the call */
+    uint32_t dash_count;             /* 0..LNV_CANVAS_MAX_DASHES; 0 = solid */
+    float dash_offset;               /* DIP: where in the pattern the shape begins; grows = the dashes move back */
+    float trim_start, trim_end;      /* 0..1, clamped: the part of the length that is drawn; start >= end = nothing; 0 and 1 =
+                                      * the same pixels as without trimming */
+    float trim_offset;               /* moves that part along the shape; 1 = once around */
+} LnvCanvasStroke;
+```
+
+LnvStroke with dashes, and of which only a part is drawn. For marching ants change `dash_offset` in each frame, for a line that
+draws itself `trim_end`: neither makes new geometry.
+
+Dashes begin at the upper left corner of a rectangle (behind the round corner), at the right end of an ellipse, both clockwise,
+at the start of an arc, and at the beginning of each contour of a path. Trimming counts the length of the whole path, contour
+after contour, and does not move the dashes. Every end gets the cap. Where a closed contour is drawn before and behind its
+beginning, that is one dash with a join and not two ends as in lnv_path_stroke_to_outline.
+
+On curves of a path dashes are not exact. Where the radius of the curve is at least twice the width of the line, the pixels at the
+ends of BUTT and ROUND dashes are off by up to about a third of their coverage; SQUARE caps follow the curve. A polyline that
+turns by less than 20 degrees is taken for a curve there. Where a line crosses itself, and in turns with a radius below half its
+width (below all of it for INSIDE), a translucent paint is drawn twice. Beside corners sharper than about 30 degrees, and where
+the pieces are shorter than twice the width, a dashed or trimmed polyline can miss a few pixels, and so can a dashed or trimmed
+line INSIDE of an ellipse that it nearly covers (KI-2220).
+@stability experimental
+
+#### `lnv_canvas_stroke_default`
+
+```c
+LNV_INLINE LnvCanvasStroke lnv_canvas_stroke_default(float width)
+;
+```
+
+Centered, with butt ends and miter joins, solid, all of its length. @return Value. @ownership Value return.
+@thread any-thread @stability experimental
+
+#### `lnv_canvas_stroke_shape`
+
+```c
+LNV_API void lnv_canvas_stroke_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke,
+                                     const LnvCanvasPaint *paint);
+```
+
+Stroke a shape: dashed, trimmed, and with every LnvCanvasPaint. A solid stroke in one colour, or with a gradient that is not
+dithered or transformed, draws the same pixels as the lnv_canvas_stroke_* functions, except for polylines, paths and ellipses
+that are no circles. Those functions draw a path, and a polyline with MITER or BEVEL joins, one physical pixel too wide, a
+polyline with ROUND joins always with round ends, and flat ellipses with holes (KI-2221).
+The number of dashes costs nothing, and lines with the same stroke and paint are drawn together.
+@return void (errors recorded on canvas).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_fill_shape`
+
+```c
+LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasPaint *paint);
+```
+
+Fill a RECT, ROUNDED_RECT, ELLIPSE or PATH with every LnvCanvasPaint. One colour, or a gradient that is not dithered or
+transformed, gives the same pixels as the lnv_canvas_fill_* functions.
+@return void (errors recorded on canvas).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
+```c
+#define LNV_CANVAS_BLEND_OVERLAY 4u
+#define LNV_CANVAS_BLEND_DARKEN 5u
+#define LNV_CANVAS_BLEND_LIGHTEN 6u
+#define LNV_CANVAS_BLEND_COLOR_DODGE 7u
+#define LNV_CANVAS_BLEND_COLOR_BURN 8u
+#define LNV_CANVAS_BLEND_HARD_LIGHT 9u
+#define LNV_CANVAS_BLEND_SOFT_LIGHT 10u
+#define LNV_CANVAS_BLEND_DIFFERENCE 11u
+#define LNV_CANVAS_BLEND_EXCLUSION 12u
+#define LNV_CANVAS_BLEND_HUE 13u
+#define LNV_CANVAS_BLEND_SATURATION 14u
+#define LNV_CANVAS_BLEND_COLOR 15u
+#define LNV_CANVAS_BLEND_LUMINOSITY 16u
+#define LNV_CANVAS_BLEND_SUBTRACT 17u      /* max(Cb - Cs, 0) */
+#define LNV_CANVAS_BLEND_DIVIDE 18u        /* min(Cb / Cs, 1); 0 / 0 = 0 */
+#define LNV_CANVAS_BLEND_LINEAR_BURN 19u   /* max(Cb + Cs - 1, 0) */
+#define LNV_CANVAS_BLEND_LINEAR_LIGHT 20u  /* Cb + 2 Cs - 1, clamped */
+#define LNV_CANVAS_BLEND_VIVID_LIGHT 21u   /* Cs <= 0.5: burn with 2 Cs, else dodge with 2 Cs - 1 */
+#define LNV_CANVAS_BLEND_PIN_LIGHT 22u     /* Cs <= 0.5: min(Cb, 2 Cs), else max(Cb, 2 Cs - 1) */
+#define LNV_CANVAS_BLEND_HARD_MIX 23u      /* Cb + Cs >= 1 ? 1 : 0 */
+#define LNV_CANVAS_BLEND_DARKER_COLOR 24u  /* the whole colour with the smaller luminosity; equal: Cb */
+#define LNV_CANVAS_BLEND_LIGHTER_COLOR 25u
+```
+
+More values of LnvCanvasBlend, for lnv_canvas_push_blend_layer only. Cb, Cs: the colours of what is behind and of the layer,
+unpremultiplied, 0..1. The first thirteen are those of CSS and of the W3C (Compositing and Blending Level 1).
+
+```c
+#define LNV_CANVAS_BLEND_SRC 26u
+#define LNV_CANVAS_BLEND_DST 27u           /* the layer is not seen */
+#define LNV_CANVAS_BLEND_DST_OVER 28u
+#define LNV_CANVAS_BLEND_SRC_IN 29u
+#define LNV_CANVAS_BLEND_DST_IN 30u        /* the layer is a mask for what is behind it */
+#define LNV_CANVAS_BLEND_SRC_OUT 31u
+#define LNV_CANVAS_BLEND_DST_OUT 32u       /* the layer is an eraser */
+#define LNV_CANVAS_BLEND_SRC_ATOP 33u
+#define LNV_CANVAS_BLEND_DST_ATOP 34u
+#define LNV_CANVAS_BLEND_XOR 35u
+#define LNV_CANVAS_BLEND_SRC_OVER LNV_CANVAS_BLEND_NORMAL
+#define LNV_CANVAS_BLEND_PLUS LNV_CANVAS_BLEND_ADD
+```
+
+Porter-Duff: with NORMAL (SRC_OVER) and ADD (PLUS) the twelve operators.
+
+#### `lnv_canvas_push_blend_layer`
+
+```c
+LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);
+```
+
+lnv_canvas_push_layer with every LnvCanvasBlend in `layer->blend`. What is behind the layer is drawn a second time, where the
+layer is, for all modes but NORMAL, ADD, SCREEN, SRC, DST, DST_IN and DST_OUT. The colours are mixed as the target stores them.
+
+The modes up to LIGHTER_COLOR see through plain groups (opacity 1, NORMAL, no filters) to what is behind those. The operators
+from SRC on change only the layer that this one lies in, and there also where this layer is transparent: SRC, SRC_IN, SRC_OUT,
+DST_IN and DST_ATOP clear everything within `bounds` and the clip that it does not cover. To cut something out, put it and its
+mask into a layer of their own.
+
+What was on a target that is opened with LNV_GPU_LOAD_LOAD counts as transparent. Built without layer filters
+(LNV_RENDER2D_FILTERS=OFF): LNV_ERR_UNSUPPORTED for all modes from OVERLAY on, and MULTIPLY is that of lnv_canvas_push_layer.
+@return void (errors recorded on canvas).
+@ownership Copies `layer` and its filters.
+@thread owner thread
+@stability experimental
+
+#### `LnvCanvasBorder`
+
+```c
+typedef struct LnvCanvasBorder {
+    uint32_t size;                   /* = sizeof(LnvCanvasBorder) */
+    LnvRect rect;                    /* the outer edge */
+    LnvCornerRadii radii;            /* of the outer edge; the inner ones are smaller by the widths */
+    LnvInsets widths;                /* DIP, >= 0. On whole pixels, but at least one, if snapping is on */
+    LnvColor8 left, top, right, bottom;
+} LnvCanvasBorder;
+```
+
+A border with a width and a colour for each side, as in CSS. @stability experimental
+
+#### `lnv_canvas_border_default`
+
+```c
+LNV_INLINE LnvCanvasBorder lnv_canvas_border_default(LnvRect rect, LnvInsets widths, LnvColor8 color)
+;
+```
+
+All sides in one colour, square corners. @return Value. @ownership Value return. @thread any-thread
+@stability experimental
+
+#### `lnv_canvas_draw_border`
+
+```c
+LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *border);
+```
+
+Draw a border inside of `border->rect`. Two sides meet along the line from the outer to the inner corner, without a seam if
+they have the same colour. Two opposite widths that are more than the rectangle are made smaller in proportion.
+@return void (errors recorded on canvas).
+@ownership Borrows `border` for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_canvas_push_edge_fade`
+
+```c
+LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);
+```
+
+Begin a layer whose edges fade out, for content that goes on beyond them. Nothing is drawn outside `rect`. `widths` says how far
+from each edge the content reaches its full opacity, in DIP; 0 = that edge does not fade. The fade is linear; in the corners both
+directions are multiplied. Two opposite widths that are more than the rectangle are made smaller in proportion. Ends with
+lnv_canvas_pop.
+
+If all widths are 0 this is only a clip and not a layer, which costs nothing. That can be seen if the content has translucent
+parts that cover each other under lnv_canvas_push_opacity, or a blend mode that clears what is behind (DST_IN, SRC and so on):
+put lnv_canvas_push_layer around it, so that nothing jumps when the fade ends.
+@return void (errors recorded on canvas).
+@ownership Value arguments.
+@thread owner thread
+@stability experimental
+
+```c
+#define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */
+```
+
+#### `LnvCanvasMeshGradient`
+
+```c
+typedef struct LnvCanvasMeshGradient {
+    uint32_t size;                   /* = sizeof(LnvCanvasMeshGradient) */
+    uint32_t flags;                  /* LNV_CANVAS_PAINT_NO_DITHER */
+    LnvRect rect;                    /* where the points lie if `points` is NULL: evenly, with the corners at its corners */
+    uint32_t columns, rows;          /* 2..LNV_CANVAS_MAX_MESH_SIZE points */
+    const LnvVec2 *points;           /* columns * rows, DIP, row by row; or NULL. Copied */
+    const LnvColor8 *colors;         /* columns * rows. Copied */
+} LnvCanvasMeshGradient;
+```
+
+A grid of coloured points for lnv_canvas_draw_mesh_gradient. @stability experimental
+
+#### `lnv_canvas_mesh_gradient_default`
+
+```c
+LNV_INLINE LnvCanvasMeshGradient lnv_canvas_mesh_gradient_default(LnvRect rect, uint32_t columns, uint32_t rows,
+                                                                  const LnvColor8 *colors)
+;
+```
+
+An even grid over `rect`. @return Value. @ownership Borrows `colors` until it is drawn. @thread any-thread
+@stability experimental
+
+#### `lnv_canvas_draw_mesh_gradient`
+
+```c
+LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);
+```
+
+Draw a smooth surface through coloured points: a background whose colours flow into each other, and that moves if the points
+do. The colour at a point is exactly that of the point, and between two points there is no other colour than between theirs.
+Where the mesh is folded, the later cell lies above. For another outline push a clip.
+@return void (errors recorded on canvas).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
 ### Statistics
 
 #### `LnvRender2DStats`

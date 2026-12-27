@@ -44,6 +44,36 @@
       "outputs": ["src/render2d/shaders/generated/render2d_glass.h"]
     },
     {
+      "name": "Render2D stroke shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_stroke.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_stroke.h"]
+    },
+    {
+      "name": "Render2D fill shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_fill.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_fill.h"]
+    },
+    {
+      "name": "Render2D mesh shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_mesh.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_mesh.h"]
+    },
+    {
+      "name": "Render2D border shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_border.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_border.h"]
+    },
+    {
+      "name": "Render2D blend shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_blend.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_blend.h"]
+    },
+    {
       "name": "Render2D custom test shader (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "tests/render2d/shaders/r2d_test_custom.shader.json", "--out", "{out}/tests/render2d/shaders/generated"],

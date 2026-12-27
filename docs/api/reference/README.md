@@ -7,7 +7,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 |---|---|---|
 | [core](core.md) | `config.h`, `core.h`, `core/alloc.h`, `core/atomic.h`, `core/base.h`, `core/color_ops.h`, `core/containers.h`, `core/context.h`, `core/date.h`, `core/diag.h`, `core/event.h`, `core/file_path.h`, `core/files.h`, `core/fs.h`, `core/job.h`, `core/json.h`, `core/log.h`, `core/math.h`, `core/memory.h`, `core/mime.h`, `core/native.h`, `core/overflow.h`, `core/pak.h`, `core/path.h`, `core/path_ops.h`, `core/settings.h`, `core/shape_params.h`, `core/text.h`, `core/thread.h`, `core/time.h`, `core/transfer.h`, `core/undo.h`, `core/url.h` | 376 |
 | [gpu](gpu.md) | `backend/gpu.h`, `gpu.h`, `gpu_d3d11.h`, `gpu_d3d12.h`, `gpu_gles3.h`, `gpu_metal.h`, `gpu_vulkan.h` | 109 |
-| [render2d](render2d.md) | `render2d.h`, `render2d_text.h` | 47 |
+| [render2d](render2d.md) | `render2d.h`, `render2d_text.h` | 53 |
 | [render3d](render3d.md) | `render3d.h` | 30 |
 | [scene3d](scene3d.md) | `scene3d.h` | 32 |
 | [ext_model_import](ext_model_import.md) | `ext/model_import.h` | 5 |
