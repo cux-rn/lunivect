@@ -709,12 +709,16 @@ static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h, bool held)
     LnvSystemCursor desired = LNV_CURSOR_DEFAULT;
     const LnvUiPropEntry_ *pc = lnv_uireg_prop_by_id_(ui, LNV_PROP_CURSOR);
     LnvNode cur_h = hit_h;
+    const LnvUiNode_ *hit = lnv_ui_get_node_(ui, hit_h);
     uint32_t guard = 0u;
     if (ui->zoom != NULL) {
         desired = ui->zoom->hooks->cursor(ui, hit_h, held);
         if (desired != LNV_CURSOR_DEFAULT) pc = NULL;
     }
-    if (lnv_uisb_hovers_(ui, hit_h) || (hit_h.id != 0u && ui->bar_drag.node.id == hit_h.id)) {
+    if (held ? lnv_uisb_hovers_(ui, hit_h) : (hit != NULL && lnv_uisb_hit_(ui, hit, lnv_uiev_vp_to_local_(ui, hit, ui->last_pointer_pos)))) {
+        cur_h.id = 0u; /* the bar may have come to the pointer, and not the pointer to the bar */
+    }
+    if (hit_h.id != 0u && ui->bar_drag.node.id == hit_h.id) {
         cur_h.id = 0u; /* not the cursor for the text below the bar */
     }
     while (pc != NULL && cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
@@ -901,9 +905,11 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
     }
 }
 
-void lnv_uiev_pointer_at_(LnvUi *ui, LnvVec2 pt)
+void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEventData *pe)
 {
-    ui->last_pointer_pos = pt;
+    ui->last_pointer_pos = lnv_vec2(pe->x, pe->y);
+    ui->last_pointer_viewport = viewport;
+    ui->pointer_inside = pe->pointer_type != LNV_POINTER_TOUCH;
     ui->has_last_pointer_pos = ui->cursor_stale = true;
 }
 
@@ -921,8 +927,8 @@ void lnv_uiev_refresh_cursor_(LnvUi *ui)
     }
     /* The content may have moved below a pointer that rests. To look for what is there takes 0.3 ms with ten thousand nodes, so not
      * in each frame of an animation somewhere else. */
-    if (at.id != 0u && ui->has_last_pointer_pos) {
-        if (ui->cursor_stale) ui->cursor_at = lnv_uiev_hit_test_viewport_(ui, lnv_ui_node_viewport_(ui, at), ui->last_pointer_pos);
+    if ((at.id != 0u || ui->pointer_inside) && ui->has_last_pointer_pos) {
+        if (ui->cursor_stale) ui->cursor_at = lnv_uiev_hit_test_viewport_(ui, ui->last_pointer_viewport, ui->last_pointer_pos);
         ui->cursor_stale = false;
         at = ui->cursor_at;
     }
@@ -1028,6 +1034,7 @@ void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui)
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
 {
     if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
+    if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
     lnv_uiev_clear_pointers_for_viewport_(ui, viewport);
     if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
         lnv_uiev_clear_hover_after_viewport_detach_(ui);
@@ -1612,6 +1619,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         bool vp_ime_active = false;
+        if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
         lnv_w_menu_bar_window_blurred_(ui, viewport);   /* first: the focus may go back to a text control */
         ui->ime_session_gen++;
         ui->focus_edit_version++;
@@ -1683,6 +1691,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         break;
     }
     case LNV_EVENT_WINDOW_POINTER_LEAVE:
+        if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
         ui->tooltip_suppressed_node.id = 0u;
         ui->tooltip_suppressed_sub = 0u;
         if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
@@ -1694,7 +1703,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
         LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
         LnvNode target = {0u};
-        lnv_uiev_pointer_at_(ui, pt);
+        lnv_uiev_pointer_at_(ui, viewport, &ev->u.pointer);
         if (finger && tr != NULL) {
             aimed = *ev;
             aimed.u.pointer.x = pt.x += tr->touch.shift.x;
@@ -1714,10 +1723,13 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 float thresh = lnv_uiev_drag_threshold_(ui, tr->pointer_type);
                 if (!tr->dragging && dist > thresh) {
                     LnvDragEventArgs da;
+                    LnvNode last = {0u};
+                    bool kept;
                     if (ui->drag != NULL && tr->pointer_type != LNV_POINTER_TOUCH) { /* a finger rests first (RFC-0040 §8.1) */
                         if (ui->drag->hooks->prepare(ui, tr, ev->timestamp_ns)) break;
                         target = tr->capture_node;
                     }
+                    if (ui->zoom != NULL) last = ui->zoom->hooks->waits(ui, tr);
                     tr->dragging = true;
                     tr->long_press_deadline_ns = INT64_MAX;
                     da.start = tr->down_pos;
@@ -1725,8 +1737,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     da.delta = lnv_vec2(dx, dy);
                     da.pointer_type = tr->pointer_type;
                     da.pointer_id = tr->pointer_id;
-                    (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE,
-                                                      ev->timestamp_ns, true, pt, ev, &da);
+                    kept = lnv_uiev_dispatch_up_to_(ui, target, last, LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE,
+                                                    ev->timestamp_ns, true, pt, ev, &da);
+                    if (last.id != 0u && ui->zoom->hooks->take_over(ui, kept, ev, &da)) break;
                 } else if (tr->dragging) {
                     LnvDragEventArgs da;
                     da.start = tr->down_pos;
@@ -1760,7 +1773,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
             LnvNode hit, held = {0u};
             uint32_t waits = LNV_UITOUCH_TOLD_;
-            lnv_uiev_pointer_at_(ui, pt);
+            lnv_uiev_pointer_at_(ui, viewport, &ev->u.pointer);
             ui->popup_dismiss_anchor.id = 0u;
             lnv_uiev_hide_tooltip_(ui);
             if (lnv_uipop_on_pointer_down_(ui, viewport, pt)) {

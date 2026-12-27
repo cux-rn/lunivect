@@ -9,6 +9,7 @@
 #include "lunivect/ui_custom.h"
 
 #define LNV_UIAREA_MOST_ 1e30          /* DIP: beyond it a motion can be too small to ever arrive, and sums are not finite */
+#define LNV_UIAREA_END_ 0.5            /* DIP: so close to the end is at the end */
 
 typedef struct LnvUiAreaState_ {
     double origin[2], extent[2];       /* of the content */
@@ -76,6 +77,8 @@ double lnv_uiarea_x_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_
 void lnv_uiarea_place_(LnvUi *ui, LnvNode node, const double *to);
 /* lnv_scroll_area_set_content after all has been looked at: it cannot fail. `said_y`: c->y before it went to a whole pixel. */
 void lnv_uiarea_take_(LnvUi *ui, LnvNode node, LnvUiNode_ *n, LnvUiAreaState_ *st, const LnvScrollContent *c, double said_y);
+/* Which bars there are, and what they leave of the area. `again`: those that are there stay. */
+void lnv_uiarea_lay_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState_ *st, bool again);
 bool lnv_uiarea_extent_ok_(double from, double size);
 bool lnv_uiarea_area_ok_(LnvRect area);
 

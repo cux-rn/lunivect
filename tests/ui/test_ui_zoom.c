@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_custom.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_widgets.h"
 #include "ui_internal.h"
 
@@ -1253,7 +1254,7 @@ static void test_zoom_left_drag(void)
     z = zm_state_(&g);
     LNV_CHECK(z.panning && z.x == 20.0 && z.y == -30.0 && g.cursor == LNV_CURSOR_GRABBING);
     LNV_CHECK_EQ_U64(g.cancels, 1u); /* who has heard of the press hears that it was none */
-    LNV_CHECK_EQ_U64(g.says.heard[LNV_UI_EVENT_DRAG_START], 0u);
+    LNV_CHECK(g.says.heard[LNV_UI_EVENT_DRAG_START] == 1u && g.says.heard[LNV_UI_EVENT_DRAG_END] == 1u); /* it was asked first */
     zm_up_(&g, LNV_BUTTON_LEFT, 80.0f, 130.0f);
     zm_frame_(&g, ZM_FRAME);
     LNV_CHECK(g.clicks == 1u && g.cursor == LNV_CURSOR_GRAB && !zm_state_(&g).panning);
@@ -1263,7 +1264,7 @@ static void test_zoom_left_drag(void)
     zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
     zm_move_(&g, 50.0f, 100.0f);
     zm_frame_(&g, ZM_FRAME);
-    LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 20.0 && g.says.heard[LNV_UI_EVENT_DRAG_START] == 1u);
+    LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 20.0 && g.says.heard[LNV_UI_EVENT_DRAG_START] == 2u);
     zm_up_(&g, LNV_BUTTON_LEFT, 50.0f, 100.0f);
     zm_frame_(&g, ZM_FRAME);
     g.says.holds = false;
@@ -2693,7 +2694,602 @@ static void test_zoom_destroyed(void)
     }
 }
 
+/* The window where the content is moved is closed while the button is down: the left button works in the others all the same. */
+static void test_zoom_window_goes(void)
+{
+    static ZmRig_ g;
+    int how;
+    for (how = 0; how < 3; ++how) {
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        LnvViewportId other = 0u;
+        LnvNode panel, away;
+        LnvEvent ev;
+        double x;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+        g.says.c.flags |= LNV_ZOOM_LEFT_DRAG;
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &panel));
+        m.width = 400.0f;
+        m.height = 300.0f;
+        LNV_REQUIRE(lnv_ui_viewport_create_(g.ui, panel, "Two", lnv_rect(0.0f, 0.0f, 400.0f, 300.0f), &m, &other) == LNV_OK);
+        away = zm_make_(&g, panel, g.cls, 400.0f, 300.0f);
+        zm_frame_(&g, ZM_FRAME);
+        zm_frame_(&g, ZM_FRAME);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.timestamp_ns = g.t;
+        ev.u.pointer.button = how == 0 ? LNV_BUTTON_MIDDLE : LNV_BUTTON_LEFT;
+        ev.u.pointer.buttons = LNV_BUTTON_MASK(ev.u.pointer.button);
+        ev.u.pointer.clicks = 1u;
+        ev.u.pointer.x = ev.u.pointer.y = 100.0f;
+        LNV_CHECK_OK(lnv_ui_push_event_viewport(g.ui, other, &ev));
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.button = LNV_BUTTON_NONE;
+        ev.u.pointer.x = 60.0f;
+        if (how < 2) LNV_CHECK_OK(lnv_ui_push_event_viewport(g.ui, other, &ev));
+        zm_frame_(&g, ZM_FRAME);
+        if (how == 2) LNV_CHECK_OK(lnv_node_detach(g.ui, away)); /* it is pressed still, and nothing has moved yet */
+        LNV_CHECK_OK(lnv_ui_viewport_destroy_(g.ui, other, false));
+        lnv_node_destroy(g.ui, panel);
+        zm_frame_(&g, ZM_FRAME);
+        x = zm_state_(&g).x;
+        zm_down_(&g, LNV_BUTTON_LEFT, 200.0f, 100.0f);
+        zm_move_(&g, 150.0f, 100.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK(zm_state_(&g).x == x + 50.0);
+        zm_up_(&g, LNV_BUTTON_LEFT, 150.0f, 100.0f);
+        if (how == 2) lnv_node_destroy(g.ui, away);
+        zm_close_(&g);
+    }
+}
+
+/* lnv_ui_dispatch can be called with anything. */
+static void test_zoom_odd_pinch(void)
+{
+    static ZmRig_ g;
+    static const float scales[] = {NAN, 0.0f, -1.0f, INFINITY};
+    LnvPinchEventArgs a;
+    uint32_t i;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_ui_dispatch(g.ui, g.node, LNV_UI_EVENT_PINCH, NULL));
+    memset(&a, 0, sizeof(a));
+    a.phase = LNV_GESTURE_UPDATE;
+    a.center = lnv_vec2(100.0f, 100.0f);
+    for (i = 0u; i < LNV_ARRAY_COUNT(scales); ++i) {
+        a.scale = scales[i];
+        LNV_CHECK_OK(lnv_ui_dispatch(g.ui, g.node, LNV_UI_EVENT_PINCH, &a));
+        LNV_CHECK(zm_state_(&g).zoom_x == 1.0 && zm_state_(&g).x == 0.0);
+    }
+    a.scale = 1.5f;
+    a.center.x = NAN;
+    LNV_CHECK_OK(lnv_ui_dispatch(g.ui, g.node, LNV_UI_EVENT_PINCH, &a));
+    LNV_CHECK(zm_state_(&g).zoom_x == 1.0);
+    zm_close_(&g);
+}
+
+/* The class does not want two fingers any more while they are down: it comes to rest on whole pixels all the same. */
+static void test_zoom_pinch_is_switched_off(void)
+{
+    static ZmRig_ g;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    zm_pinch_(&g, LNV_GESTURE_BEGIN, 100.0f, 100.0f, 1.0f);
+    zm_pinch_(&g, LNV_GESTURE_UPDATE, 100.0f, 100.0f, 1.37f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_state_(&g).moving);
+    g.says.c.flags &= ~LNV_ZOOM_PINCH;
+    lnv_node_invalidate_layout(g.ui, g.node);
+    zm_frame_(&g, ZM_FRAME);
+    zm_pinch_(&g, LNV_GESTURE_END, 100.0f, 100.0f, 1.0f);
+    (void)zm_settle_(&g);
+    LNV_CHECK(!zm_state_(&g).moving);
+    zm_close_(&g);
+}
+
+/* So far in one go that the zooms in between are lost in the sum. */
+static void test_zoom_very_far(void)
+{
+    static ZmRig_ g;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_HARD));
+    g.says.c.min_zoom = 1e-9;
+    g.says.c.max_zoom = 1e9;
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 0.0, 0.0, 1e-9, 1e-9, false));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 500.0, 300.0, 1e9, 1e9, true));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(isfinite(zm_state_(&g).x) && isfinite(zm_state_(&g).y));
+    (void)zm_settle_(&g);
+    LNV_CHECK(zm_state_(&g).zoom_x == 1e9 && fabs(zm_state_(&g).x - 500.0) < 1.0);
+    zm_close_(&g);
+}
+
+/* A part of the content is a node, and is pulled outwards: the content does not become smaller under the pointer. */
+static void test_zoom_child_is_pulled(void)
+{
+    static ZmRig_ g;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+    g.says.c.flags |= LNV_ZOOM_STICK_FIT;
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_BUTTON, &g.says.child));
+    LNV_CHECK_OK(lnv_node_append(g.ui, g.node, g.says.child));
+    g.says.child_rect = lnv_rect(0.0f, 0.0f, 400.0f, 300.0f);
+    zm_frame_(&g, ZM_FRAME);
+    zm_frame_(&g, ZM_FRAME);
+    (void)zm_settle_(&g);
+    {
+        const double zoom = zm_state_(&g).zoom_x;
+        LNV_CHECK(zoom < 1.0);
+        zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
+        zm_frame_(&g, ZM_FRAME);
+        g.says.c.width = 2000.0;
+        lnv_node_invalidate_layout(g.ui, g.node);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK(zm_state_(&g).zoom_x == zoom);
+        zm_up_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
+    }
+    zm_close_(&g);
+}
+
+/* ==== Dragging with the left button asks first =============================================== */
+
+typedef struct ZmAsks_ {
+    LnvNode child, other;     /* `other`: what a handler destroys */
+    int how;
+    uint32_t prepares, starts, moves, ends, cancels, outside;
+} ZmAsks_;
+
+static void zm_asks_(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    ZmAsks_ *a = (ZmAsks_ *)user;
+    if (e->type == LNV_UI_EVENT_DRAG_PREPARE) a->prepares++;
+    if (e->type == LNV_UI_EVENT_DRAG_START) a->starts++;
+    if (e->type == LNV_UI_EVENT_DRAG_MOVE) a->moves++;
+    if (e->type == LNV_UI_EVENT_DRAG_END) a->ends++;
+    if (e->type == LNV_UI_EVENT_POINTER_CANCEL) a->cancels++;
+    if ((e->type == LNV_UI_EVENT_DRAG_PREPARE && a->how == 0) || (e->type == LNV_UI_EVENT_DRAG_START && a->how == 1)) {
+        LnvUiDragDesc d = lnv_ui_drag_desc_default();
+        d.allowed = LNV_DRAG_ACTION_MOVE;
+        d.flags = LNV_UI_DRAG_STAY_INSIDE;
+        LNV_CHECK_OK(lnv_ui_start_drag(ui, e->current, &d));
+    }
+    if (e->type == LNV_UI_EVENT_DRAG_START && a->how == 2) e->handled = true;
+    if (e->type == LNV_UI_EVENT_DRAG_START && a->how == 3) LNV_CHECK_OK(lnv_node_capture_pointer(ui, e->current, 0u));
+    if (e->type == LNV_UI_EVENT_DRAG_START && a->how == 5) lnv_node_destroy(ui, a->other);
+    if (e->type == LNV_UI_EVENT_POINTER_CANCEL && a->how == 6) lnv_node_destroy(ui, a->other);
+}
+
+static void zm_outside_(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(e);
+    ((ZmAsks_ *)user)->outside++;
+}
+
+/* A pin on a map: who wants to drag what is under the pointer has it, and the map moves if nobody does. */
+static void test_zoom_left_drag_asks(void)
+{
+    static const LnvUiEventType types[] = {LNV_UI_EVENT_DRAG_PREPARE, LNV_UI_EVENT_DRAG_START, LNV_UI_EVENT_DRAG_MOVE,
+                                           LNV_UI_EVENT_DRAG_END, LNV_UI_EVENT_POINTER_CANCEL};
+    static ZmRig_ g;
+    int how; /* 0: starts a drag when it is asked; 1: in onDragStart; 2: handles that; 3: captures; 4: nothing; 5, 6: the map goes */
+    for (how = 0; how < 7; ++how) {
+        ZmAsks_ a;
+        uint32_t i;
+        memset(&a, 0, sizeof(a));
+        a.how = how;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_NONE));
+        g.says.c.flags |= LNV_ZOOM_LEFT_DRAG;
+        if (how != 2) LNV_CHECK_OK(lnv_ui_enable_drag_drop(g.ui, NULL));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &a.child));
+        LNV_CHECK_OK(lnv_node_append(g.ui, g.node, a.child));
+        a.other = g.node;
+        g.says.child = a.child;
+        g.says.child_rect = lnv_rect(50.0f, 50.0f, 100.0f, 100.0f);
+        for (i = 0u; i < LNV_ARRAY_COUNT(types); ++i) LNV_CHECK_OK(lnv_node_on(g.ui, a.child, types[i], 0u, zm_asks_, &a, NULL));
+        LNV_CHECK_OK(lnv_node_on(g.ui, lnv_ui_root(g.ui), LNV_UI_EVENT_DRAG_START, 0u, zm_outside_, &a, NULL));
+        zm_frame_(&g, ZM_FRAME);
+        zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
+        zm_move_(&g, 80.0f, 130.0f);
+        zm_frame_(&g, ZM_FRAME);
+        zm_move_(&g, 70.0f, 140.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_EQ_U64(a.starts, how == 0 ? 0u : 1u);
+        if (how != 2) LNV_CHECK_EQ_U64(a.prepares, 1u);
+        if (how >= 5) {
+            LNV_CHECK(!lnv_node_is_valid(g.ui, g.node));
+            zm_up_(&g, LNV_BUTTON_LEFT, 70.0f, 140.0f);
+            zm_frame_(&g, ZM_FRAME);
+            zm_close_(&g);
+            continue;
+        }
+        if (how == 4) {
+            LNV_CHECK(zm_state_(&g).panning && zm_state_(&g).x == 30.0 && zm_state_(&g).y == -40.0);
+            LNV_CHECK(a.cancels == 1u && a.ends == 1u && a.moves == 0u); /* it was no click, and it is not dragged */
+        } else {
+            LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 0.0 && zm_state_(&g).y == 0.0);
+        }
+        if (how == 0 || how == 1) LNV_CHECK(g.ui->drag->has_pointer);
+        if (how == 2) LNV_CHECK(a.moves == 1u && a.cancels == 0u);
+        LNV_CHECK_EQ_U64(a.outside, 0u); /* the map has it, or the pin: nobody further out */
+        zm_up_(&g, LNV_BUTTON_LEFT, 70.0f, 140.0f);
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        if (how == 2) LNV_CHECK_EQ_U64(a.ends, 1u);
+        LNV_CHECK(!zm_state_(&g).panning);
+        /* And beside it the map can be moved. */
+        a.how = 4;
+        zm_down_(&g, LNV_BUTTON_LEFT, 300.0f, 250.0f);
+        zm_move_(&g, 280.0f, 250.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK(zm_state_(&g).panning && zm_state_(&g).x == (how == 4 ? 50.0 : 20.0));
+        zm_up_(&g, LNV_BUTTON_LEFT, 280.0f, 250.0f);
+        zm_frame_(&g, ZM_FRAME);
+        zm_close_(&g);
+    }
+}
+
+/* A finger that comes down on it does not wait for anything: that would keep the mouse from moving it from then on. */
+static void test_zoom_finger_then_mouse(void)
+{
+    static ZmRig_ g;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_NONE));
+    g.says.c.flags |= LNV_ZOOM_LEFT_DRAG;
+    zm_frame_(&g, ZM_FRAME);
+    zm_finger_(&g, LNV_EVENT_POINTER_DOWN, 7u, 200.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    zm_finger_(&g, LNV_EVENT_POINTER_UP, 7u, 200.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    zm_down_(&g, LNV_BUTTON_LEFT, 200.0f, 150.0f);
+    zm_move_(&g, 160.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_state_(&g).panning && zm_state_(&g).x == 40.0);
+    zm_up_(&g, LNV_BUTTON_LEFT, 160.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    zm_close_(&g);
+}
+
+/* Another window loses the focus: nothing has happened to the button that is held here. */
+static void test_zoom_other_window_blurs(void)
+{
+    static ZmRig_ g;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId other = 0u;
+    LnvNode panel;
+    LnvEvent ev;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &panel));
+    m.width = 400.0f;
+    m.height = 300.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(g.ui, panel, "Two", lnv_rect(0.0f, 0.0f, 400.0f, 300.0f), &m, &other) == LNV_OK);
+    zm_frame_(&g, ZM_FRAME);
+    zm_down_(&g, LNV_BUTTON_MIDDLE, 200.0f, 150.0f);
+    zm_move_(&g, 190.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+    ev.timestamp_ns = g.t;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(g.ui, other, &ev));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_state_(&g).panning);
+    zm_move_(&g, 170.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_state_(&g).x == 30.0);
+    zm_window_(&g, false); /* and this one */
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning);
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(g.ui, other, false));
+    lnv_node_destroy(g.ui, panel);
+    zm_close_(&g);
+}
+
+/* ==== The wheel ============================================================================== */
+
+/* The end of a list in it: who scrolls on there does not want to zoom, nor to move the canvas away from under the pointer. */
+static void test_zoom_list_at_its_end(void)
+{
+    static ZmRig_ g;
+    LnvNode page, list, inner;
+    LnvValue v;
+    LnvZoomState z;
+    int what; /* 0: a list; 1: there is nothing to scroll in it; 2: only to the side, and the wheel does not do that; 3 to 5: areas */
+    for (what = 0; what < 6; ++what) {
+        static ZmSays_ other;
+        const bool zooms = what == 1 || what == 2 || what == 5;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+        g.says.c.flags |= LNV_ZOOM_WHEEL;
+        page = zm_make_(&g, lnv_ui_root(g.ui), LNV_WIDGET_SCROLL_VIEW, 500.0f, 200.0f);
+        LNV_CHECK_OK(lnv_node_detach(g.ui, g.node));
+        LNV_CHECK_OK(lnv_node_append(g.ui, page, g.node)); /* 300 high, in 200 */
+        if (what < 3) {
+            list = zm_make_(&g, g.node, LNV_WIDGET_SCROLL_VIEW, 100.0f, 100.0f);
+            inner = zm_make_(&g, list, LNV_WIDGET_STACK, what == 2 ? 400.0f : 90.0f, what == 0 ? 130.0f : 90.0f);
+            LNV_UNUSED(inner);
+        } else { /* 3: to the side, where a wheel turns by itself; 4: it always goes to the side; 5: it does, but there is only up and down */
+            memset(&other, 0, sizeof(other));
+            other.c = lnv_zoom_content_default();
+            other.c.flags = what == 3 ? 0u : LNV_SCROLL_WHEEL_SIDEWAYS;
+            other.c.ends_x = other.c.ends_y = LNV_ZOOM_ENDS_HARD;
+            other.c.width = what == 5 ? 100.0 : 130.0;
+            other.c.height = what == 3 ? 100.0 : 130.0;
+            g.other = &other;
+            list = zm_make_(&g, g.node, g.cls, 100.0f, 100.0f);
+        }
+        g.says.child = list;
+        g.says.child_rect = lnv_rect(200.0f, 20.0f, 100.0f, 100.0f);
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        if (!zooms) {
+            zm_wheel_(&g, 250.0f, 70.0f, 0.0f, -1.0f, 0u, 0u); /* to the end */
+            (void)zm_settle_(&g);
+            LNV_CHECK_OK(lnv_node_get(g.ui, page, LNV_PROP_SCROLL_OFFSET, &v));
+            LNV_CHECK(zm_state_(&g).zoom_x == 1.0 && v.u.vec2.y == 0.0f);
+        }
+        zm_wheel_(&g, 250.0f, 70.0f, 0.0f, -1.0f, 0u, 0u); /* and on */
+        (void)zm_settle_(&g);
+        z = zm_state_(&g);
+        LNV_CHECK_OK(lnv_node_get(g.ui, page, LNV_PROP_SCROLL_OFFSET, &v));
+        if (zooms) {
+            ZM_NEAR(z.zoom_x, 1.0 / ZM_STEP, 1e-12);
+            LNV_CHECK(v.u.vec2.y == 0.0f);
+        } else {
+            LNV_CHECK(z.zoom_x == 1.0 && z.x == 0.0 && z.y == 0.0);
+            LNV_CHECK(v.u.vec2.y == 48.0f); /* what is around it all goes on */
+            v.u.vec2.y = 0.0f;
+            LNV_CHECK_OK(lnv_node_set(g.ui, page, LNV_PROP_SCROLL_OFFSET, &v));
+            (void)zm_settle_(&g);
+            zm_wheel_(&g, 250.0f, 70.0f, 0.0f, -1.0f, 0u, LNV_MOD_CTRL); /* with Ctrl it zooms everywhere */
+            (void)zm_settle_(&g);
+            ZM_NEAR(zm_state_(&g).zoom_x, 1.0 / ZM_STEP, 1e-12);
+        }
+        zm_close_(&g);
+    }
+}
+
+/* A touchpad that says "120 DIP": that is not more than a notch. */
+static void test_zoom_large_unit(void)
+{
+    static const float units[] = {24.0f, 48.0f, 120.0f};
+    static ZmRig_ g;
+    uint32_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(units); ++i) {
+        LnvEvent ev;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+        zm_frame_(&g, ZM_FRAME);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_WHEEL;
+        ev.timestamp_ns = g.t;
+        ev.u.pointer.x = ev.u.pointer.y = 100.0f;
+        ev.u.pointer.wheel_y = 1.0f;
+        ev.u.pointer.wheel_flags = LNV_WHEEL_PRECISE;
+        ev.u.pointer.wheel_unit_dip = units[i];
+        ev.u.pointer.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+        (void)zm_settle_(&g);
+        ZM_NEAR(zm_state_(&g).zoom_x, i == 0u ? sqrt(ZM_STEP) : ZM_STEP, 1e-12);
+        zm_close_(&g);
+    }
+}
+
+/* ==== Numbers ================================================================================ */
+
+/* Both axes by the same: they stop together, whichever is at its limit first. */
+static void test_zoom_limit_of_either(void)
+{
+    static ZmRig_ g;
+    int i;
+    for (i = 0; i < 2; ++i) {
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+        if (i == 0) {
+            g.says.c.min_zoom_y = 0.5;
+            g.says.c.max_zoom_y = 2.0;
+        } else {
+            g.says.c.min_zoom = 0.5;
+            g.says.c.max_zoom = 2.0;
+        }
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(100.0f, 100.0f), 4.0, 4.0, false));
+        LNV_CHECK(zm_state_(&g).zoom_x == 2.0 && zm_state_(&g).zoom_y == 2.0);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(100.0f, 100.0f), 0.125, 0.125, false));
+        LNV_CHECK(zm_state_(&g).zoom_x == 0.5 && zm_state_(&g).zoom_y == 0.5);
+        zm_close_(&g);
+    }
+}
+
+/* A timeline is zoomed only along its length: in equal times by equal factors, as anything else. */
+static void test_zoom_one_axis_evenly(void)
+{
+    static ZmRig_ g;
+    double in[60];
+    int axis, way, i;
+    for (axis = 0; axis < 2; ++axis) {
+        for (way = 0; way < 2; ++way) {
+            LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+            g.says.c.flags &= ~(axis == 0 ? LNV_ZOOM_Y : LNV_ZOOM_X);
+            g.says.c.max_zoom = g.says.c.max_zoom_y = 100.0;
+            zm_frame_(&g, ZM_FRAME);
+            LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, axis == 0 && way != 0 ? 16.0 : NAN, axis != 0 && way != 0 ? 16.0 : NAN, false));
+            (void)zm_settle_(&g);
+            LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(NAN, NAN), axis != 0 ? 1.0 : way == 0 ? 16.0 : 1.0 / 16.0,
+                                                 axis == 0 ? 1.0 : way == 0 ? 16.0 : 1.0 / 16.0, true));
+            for (i = 0; i < 60; ++i) {
+                double now;
+                zm_frame_(&g, 8 * ZM_MS);
+                now = axis == 0 ? zm_state_(&g).zoom_x : zm_state_(&g).zoom_y;
+                if (way == 0) in[i] = now;
+                else ZM_NEAR(in[i] * now, 16.0, 0.05);
+            }
+            zm_close_(&g);
+        }
+    }
+}
+
+/* Numbers that no content has are refused, and nothing changes; those that are just allowed do no harm. */
+static void test_zoom_beyond_numbers(void)
+{
+    static const double bad[] = {1.1e30, -1.1e30, 1e300, -1e300, INFINITY, -INFINITY};
+    static ZmRig_ g;
+    uint32_t i;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_NONE));
+    zm_frame_(&g, ZM_FRAME);
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad); ++i) {
+        const double b = bad[i];
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to(g.ui, g.node, b, 0.0, 1.0, 1.0, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to(g.ui, g.node, 0.0, b, 1.0, 1.0, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to(g.ui, g.node, 0.0, 0.0, b, 1.0, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to(g.ui, g.node, 0.0, 0.0, 1.0, b, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to_show(g.ui, g.node, b, 0.0, 10.0, 10.0, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to_show(g.ui, g.node, 0.0, b, 10.0, 10.0, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to_show(g.ui, g.node, 0.0, 0.0, b, 10.0, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to_show(g.ui, g.node, 0.0, 0.0, 10.0, b, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(0.0f, 0.0f), b, 1.0, false), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(0.0f, 0.0f), 1.0, b, false), LNV_ERR_INVALID_ARGUMENT);
+        if (fabs(b) < 1e38 || isinf(b)) {
+            LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2((float)b, 0.0f), 2.0, 2.0, false), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(0.0f, (float)b), 2.0, 2.0, false), LNV_ERR_INVALID_ARGUMENT);
+        }
+        LNV_CHECK(zm_state_(&g).zoom_x == 1.0 && zm_state_(&g).x == 0.0 && zm_state_(&g).y == 0.0);
+    }
+    LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_to(g.ui, g.node, 0.0, 0.0, 1e-31, 1.0, false), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(0.0f, 0.0f), 1e-31, 1.0, false), LNV_ERR_INVALID_ARGUMENT);
+    for (i = 0u; i < 5u; ++i) { /* the limits of the content, too */
+        const LnvZoomContent good = g.says.c;
+        if (i == 0u) g.says.c.max_zoom = 1.1e30;
+        if (i == 1u) g.says.c.max_zoom_y = INFINITY;
+        if (i == 2u) g.says.c.min_zoom = 1e-31;
+        if (i == 3u) g.says.c.min_zoom_y = 1e-31;
+        if (i == 4u) g.says.c.fit_zoom = 1.1e30;
+        lnv_node_invalidate_layout(g.ui, g.node);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_EQ_INT(g.says.set, LNV_ERR_INVALID_ARGUMENT);
+        g.says.c = good;
+    }
+    g.says.c.min_zoom = g.says.c.min_zoom_y = 1e-30;
+    g.says.c.max_zoom = g.says.c.max_zoom_y = 1e30;
+    g.says.c.width = g.says.c.height = 1.0; /* the content at its largest is not beyond 1e30 either */
+    lnv_node_invalidate_layout(g.ui, g.node);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(g.says.set);
+    for (i = 0u; i < 4u; ++i) {
+        const double zoom = (i & 1u) != 0u ? 1e30 : 1e-30, at = (i & 2u) != 0u ? 1e30 : -1e30;
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, at, at, zoom, zoom, false));
+        LNV_CHECK(isfinite(zm_state_(&g).x) && isfinite(zm_state_(&g).y) && zm_state_(&g).zoom_x == zoom);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, at, at, 1e30, 1e30, true));
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(1e30f * 0.99f, 0.0f), 1e30, 1e30, true));
+        (void)zm_settle_(&g);
+        LNV_CHECK(isfinite(zm_state_(&g).x) && isfinite(zm_state_(&g).y));
+    }
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 200.0, 150.0, 1.0, 1.0, false));
+    LNV_CHECK(zm_state_(&g).zoom_x == 1.0 && zm_state_(&g).x == 0.0);
+    zm_close_(&g);
+}
+
+/* ==== Bars that come and go with a zoom ====================================================== */
+
+/* A part is shown as large as there is room for once the bars are those of that zoom, and it is in the middle of that room. */
+static void test_zoom_show_and_bars(void)
+{
+    static ZmRig_ g;
+    int i;
+    for (i = 0; i < 12; ++i) {
+        const bool animate = (i & 1) != 0, waits = i >= 6;
+        const int what = (i / 2) % 3; /* all of it: the bars go; a part of it, a place: they come */
+        const ZmPoint_ middle = {300.0, 200.0}, all = {500.0, 300.0};
+        LnvZoomState z;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_HARD));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        zm_frame_(&g, ZM_FRAME);
+        if (what != 0) LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 0.25, 0.25, false));
+        (void)zm_settle_(&g);
+        LNV_CHECK(what == 0 ? zm_state_(&g).view.w < 400.0f : zm_state_(&g).view.w == 400.0f);
+        if (waits) lnv_node_invalidate_layout(g.ui, g.node); /* it is kept for the layout */
+        if (what == 0) LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, NAN, NAN, NAN, animate));
+        if (what == 1) LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, 100.0, 100.0, 400.0, 200.0, animate));
+        if (what == 2) LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 300.0, 200.0, 2.0, 2.0, animate));
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        z = zm_state_(&g);
+        LNV_CHECK(what == 0 ? z.view.w == 400.0f && z.view.h == 300.0f : z.view.w < 400.0f && z.view.h < 300.0f);
+        if (what == 0) ZM_NEAR(z.zoom_x, 352.0 / 1000.0, 1e-12);
+        if (what == 1) ZM_NEAR(z.zoom_x, ((double)z.view.w - 48.0) / 400.0, 1e-12);
+        LNV_CHECK(zm_off_(&g, what == 0 ? all : middle, z.view.x + z.view.w * 0.5f, z.view.y + z.view.h * 0.5f) <= (what == 0 ? 100.0 : 0.5));
+        zm_close_(&g);
+    }
+}
+
+/* ==== Two fingers whose end does not come ==================================================== */
+
+/* The widget is put somewhere else, or disabled, while two fingers zoom it: it comes to rest, on whole pixels. */
+static void test_zoom_moved_in_a_pinch(void)
+{
+    static ZmRig_ g;
+    int how; /* 0, 1: another parent; 2, 3: detached for a while; 4, 5: disabled. Odd: a touchpad */
+    for (how = 0; how < 6; ++how) {
+        LnvNode a, b;
+        const bool pad = (how & 1) != 0;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_FREE));
+        LNV_CHECK_OK(lnv_node_detach(g.ui, g.node));
+        a = zm_make_(&g, lnv_ui_root(g.ui), LNV_WIDGET_STACK, 500.0f, 350.0f);
+        b = zm_make_(&g, lnv_ui_root(g.ui), LNV_WIDGET_STACK, 500.0f, 350.0f);
+        LNV_CHECK_OK(lnv_node_append(g.ui, a, g.node));
+        LNV_CHECK_OK(lnv_node_set_bool(g.ui, b, LNV_PROP_HIT_TEST_VISIBLE, false));
+        zm_frame_(&g, ZM_FRAME);
+        if (pad) {
+            zm_pinch_(&g, LNV_GESTURE_BEGIN, 100.0f, 100.0f, 1.0f);
+            zm_pinch_(&g, LNV_GESTURE_UPDATE, 100.0f, 100.0f, 1.37f);
+        } else {
+            zm_finger_(&g, LNV_EVENT_POINTER_DOWN, 7u, 100.0f, 100.0f);
+            zm_finger_(&g, LNV_EVENT_POINTER_DOWN, 8u, 200.0f, 100.0f);
+            zm_frame_(&g, ZM_FRAME);
+            zm_finger_(&g, LNV_EVENT_POINTER_MOVE, 8u, 220.0f, 100.0f); /* now it is a gesture */
+            zm_frame_(&g, ZM_FRAME);
+            zm_finger_(&g, LNV_EVENT_POINTER_MOVE, 8u, 287.0f, 100.0f);
+        }
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK(zm_state_(&g).moving && zm_state_(&g).zoom_x > 1.2);
+        if (how < 2) LNV_CHECK_OK(lnv_node_append(g.ui, b, g.node));
+        else if (how < 4) LNV_CHECK_OK(lnv_node_detach(g.ui, g.node));
+        else LNV_CHECK_OK(lnv_node_set_bool(g.ui, g.node, LNV_PROP_ENABLED, false));
+        zm_frame_(&g, ZM_FRAME);
+        if (how == 2 || how == 3) {
+            LNV_CHECK_OK(lnv_node_append(g.ui, b, g.node));
+            zm_frame_(&g, ZM_FRAME);
+        }
+        if (pad) {
+            zm_pinch_(&g, LNV_GESTURE_END, 100.0f, 100.0f, 1.0f);
+        } else {
+            zm_finger_(&g, LNV_EVENT_POINTER_UP, 7u, 100.0f, 100.0f);
+            zm_finger_(&g, LNV_EVENT_POINTER_UP, 8u, 287.0f, 100.0f);
+        }
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        LNV_CHECK(!zm_state_(&g).moving && !lnv_ui_needs_frame(g.ui, NULL));
+        {
+            const LnvZoomState z = zm_state_(&g);
+            const double at = (double)z.view.x + (0.0 - z.x) * z.zoom_x;
+            ZM_NEAR(at, floor(at + 0.5), 1e-6);
+        }
+        zm_close_(&g);
+    }
+}
+
 LNV_TEST_SUITE(ui_zoom) = {
+    {"ui.zoom.left_drag_asks", test_zoom_left_drag_asks},
+    {"ui.zoom.finger_then_mouse", test_zoom_finger_then_mouse},
+    {"ui.zoom.other_window_blurs", test_zoom_other_window_blurs},
+    {"ui.zoom.list_at_its_end", test_zoom_list_at_its_end},
+    {"ui.zoom.large_unit", test_zoom_large_unit},
+    {"ui.zoom.limit_of_either", test_zoom_limit_of_either},
+    {"ui.zoom.one_axis_evenly", test_zoom_one_axis_evenly},
+    {"ui.zoom.beyond_numbers", test_zoom_beyond_numbers},
+    {"ui.zoom.show_and_bars", test_zoom_show_and_bars},
+    {"ui.zoom.moved_in_a_pinch", test_zoom_moved_in_a_pinch},
+    {"ui.zoom.window_goes", test_zoom_window_goes},
+    {"ui.zoom.odd_pinch", test_zoom_odd_pinch},
+    {"ui.zoom.pinch_is_switched_off", test_zoom_pinch_is_switched_off},
+    {"ui.zoom.very_far", test_zoom_very_far},
+    {"ui.zoom.child_is_pulled", test_zoom_child_is_pulled},
     {"ui.zoom.wheel", test_zoom_wheel},
     {"ui.zoom.anything", test_zoom_anything},
     {"ui.zoom.far_away", test_zoom_far_away},

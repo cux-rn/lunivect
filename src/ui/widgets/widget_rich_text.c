@@ -401,18 +401,21 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     return st->layout;
 }
 
+static uint32_t lnv_wrt_pos_at_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st, LnvVec2 local_pt);
+
 static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
                                            LnvVec2 local_pt)
 {
     LnvRect cr;
     LnvTextLayout *layout;
     LnvVec2 rel;
-    uint32_t i;
+    uint32_t i, at;
     if (st->link_count == 0u || st->plain_len == 0u) return 0u;
     cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
     if (layout == NULL) return 0u;
     rel = lnv_vec2(local_pt.x - cr.x, local_pt.y - cr.y);
+    at = lnv_wrt_pos_at_point_(ui, n, st, local_pt); /* beside the character that is there: only a link that has it can be it */
 
     for (i = 0u; i < st->span_count; ++i) {
         const LnvWrtSpan_ *sp = &st->spans[i];
@@ -420,7 +423,7 @@ static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n,
         LnvRect *rects;
         bool is_heap = false;
         uint32_t rc = 0u, ri;
-        if (sp->link_id == 0u || sp->text_len == 0u) continue;
+        if (sp->link_id == 0u || sp->text_len == 0u || at < sp->byte_start || at > sp->byte_end) continue;
         rects = lnv_wrt_query_sel_rects_(ui->alloc, layout, sp->byte_start, sp->byte_end,
                                          srects, 16u, &rc, &is_heap);
         for (ri = 0u; ri < rc; ++ri) {

@@ -726,13 +726,18 @@ typedef struct LnvUiZoomHooks_ {
     bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
     /* A button has been pressed over `hit`. true: to move the content, and nobody else hears of it. */
     bool (*press)(LnvUi *ui, LnvViewportId viewport, LnvNode hit, const LnvEvent *ev);
+    /* `tr` has gone too far for a click. What moves with it if nobody up to there wants to drag something (LNV_ZOOM_LEFT_DRAG); id 0:
+     * nothing. They have been asked with LNV_UI_EVENT_DRAG_START and `da`, `kept`: one of them does. true: it moves now. */
+    LnvNode (*waits)(const LnvUi *ui, const struct LnvUiPointerTrack_ *tr);
+    bool (*take_over)(LnvUi *ui, bool kept, const LnvEvent *ev, const LnvDragEventArgs *da);
     void (*step)(LnvUi *ui);                             /* after the motions of ui_scroll.c; runs handlers */
     void (*check)(LnvUi *ui);                            /* the styles are done: what is moved may be disabled by now */
     bool (*needs_frame)(const LnvUi *ui);
     LnvSystemCursor (*cursor)(const LnvUi *ui, LnvNode at, bool held); /* LNV_CURSOR_DEFAULT: that of `at` */
     bool (*pinches)(const LnvUi *ui, const struct LnvUiNode_ *n);      /* two fingers zoom it */
     /* For widget_scroll_area.c, of a node that has LnvUiAreaState_.zoom: */
-    bool (*area_event)(LnvUi *ui, LnvNode node, LnvUiEvent *event);    /* what the class has not handled */
+    /* What the class has not handled. true: this is all that is done about it here, and event->handled says if others get it. */
+    bool (*area_event)(LnvUi *ui, LnvNode node, LnvUiEvent *event);
     /* `io` is how far the content could go along axis `a` if it had the ends of a text: this makes other ones of them. `all`, `view`:
      * how large the content and the view are. */
     void (*ends)(const struct LnvUiAreaState_ *st, int a, double all, double view, struct LnvUiAreaSpan_ *io);
@@ -1045,6 +1050,9 @@ struct LnvUi {
     LnvNode cursor_at;           /* what was found */
     LnvVec2 last_pointer_pos;
     bool has_last_pointer_pos;
+    LnvViewportId last_pointer_viewport;
+    bool pointer_inside;         /* a mouse or a pen is in that window, even if hovered_node is none: a popup that was there has been closed,
+                                  * or there was nothing. Not after the window has lost the focus, or a drag was cancelled */
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
     LnvUiPinch_ pinch[2];        /* of the touch screen, of a touchpad */
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
@@ -1694,7 +1702,7 @@ void lnv_uiev_destroy_(LnvUi *ui);
 void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
-void lnv_uiev_pointer_at_(LnvUi *ui, LnvVec2 pt); /* it has moved there, or gone down */
+void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEventData *pe); /* it has moved there, or gone down */
 void lnv_uiev_refresh_cursor_(LnvUi *ui);
 bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id);
 void lnv_uiev_process_queue_(LnvUi *ui);

@@ -801,7 +801,61 @@ static void test_built_in(void)
     }
 }
 
+/* A menu is closed with Escape, or by choosing something: the pointer has not moved, and is over something else. */
+static void test_popup_goes(void)
+{
+    int how;
+    for (how = 0; how < 4; ++how) { /* 3: a modal one, and the pointer is beside it */
+        CuRig_ g;
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        LnvNode menu;
+        LNV_REQUIRE(cu_open_(&g));
+        (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 0.0f, CU_W, CU_H), LNV_CURSOR_TEXT);
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &menu));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, menu, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(g.ui, menu, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        (void)cu_with_(&g, menu, LNV_CURSOR_POINTER);
+        pd.content = menu;
+        pd.placement = LNV_POPUP_CENTER;
+        if (how == 3) pd.flags |= LNV_POPUP_MODAL;
+        cu_frame_(&g);
+        LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, CU_W / 2.0f, CU_H / 2.0f), LNV_CURSOR_TEXT);
+        LNV_CHECK_OK(lnv_ui_open_popup(g.ui, &pd));
+        cu_frame_(&g);
+        LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_POINTER);
+        if (how == 1 || how == 2) LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, CU_W / 2.0f + 1.0f, CU_H / 2.0f), LNV_CURSOR_POINTER);
+        if (how == 3) LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 5.0f, 5.0f), LNV_CURSOR_DEFAULT);
+        lnv_ui_close_popup(g.ui, menu);
+        if (how == 2) lnv_node_destroy(g.ui, menu);
+        cu_frame_(&g);
+        LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_TEXT);
+        LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_WINDOW_POINTER_LEAVE, 0.0f, 0.0f), LNV_CURSOR_DEFAULT);
+        if (how != 2) lnv_node_destroy(g.ui, menu);
+        cu_close_(&g);
+    }
+}
+
+/* A bar comes to a pointer that rests, over a view that has a cursor itself. */
+static void test_bar_comes(void)
+{
+    CuRig_ g;
+    LnvNode view;
+    int i;
+    LNV_REQUIRE(cu_open_(&g));
+    view = cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_SCROLL_VIEW, 0.0f, 0.0f, 100.0f, 100.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, view, LNV_PROP_SMOOTH_SCROLL, false));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, view, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    (void)cu_node_(&g, view, LNV_WIDGET_PANEL, 0.0f, 0.0f, 100.0f, 400.0f);
+    cu_frame_(&g);
+    (void)cu_send_(&g, LNV_EVENT_POINTER_MOVE, 95.0f, 50.0f);
+    for (i = 0; i < 20; ++i) cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    cu_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_cursor) = {
+    {"ui.cursor.popup_goes", test_popup_goes},
+    {"ui.cursor.bar_comes", test_bar_comes},
     {"ui.cursor.same_move", test_same_move},
     {"ui.cursor.while_held", test_while_held},
     {"ui.cursor.pointer_rests", test_pointer_rests},

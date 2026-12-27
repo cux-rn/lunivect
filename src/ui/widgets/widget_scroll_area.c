@@ -15,7 +15,6 @@
 #include <math.h>
 #include <string.h>
 
-#define LNV_UIAREA_END_ 0.5            /* DIP: so close to the end is at the end */
 #define LNV_UIAREA_SNAP_ 0.01          /* pixels: so close to a whole one, or to an end, is there */
 /* How fast the content goes after a pointer beside the view, DIP per second. */
 #define LNV_UIAREA_FOLLOW_MIN_ 60.0
@@ -555,10 +554,7 @@ static bool lnv_uiarea_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvRect in;
     LnvVec2 wheel;
     bool shift, turn, only_x;
-    if (st != NULL && st->zooms && ui->zoom->hooks->area_event(ui, self->node, event)) {
-        event->handled = true;
-        return true;
-    }
+    if (st != NULL && st->zooms && ui->zoom->hooks->area_event(ui, self->node, event)) return event->handled;
     if (st == NULL || !st->has_content || event->type != LNV_UI_EVENT_POINTER_WHEEL || event->input == NULL) return false;
     if (event->target.id != self->node.id && lnv_uiev_try_wheel_scroll_(ui, event->target, self->node, event->input)) {
         event->handled = true; /* a ScrollView in here, which has no `event` */
@@ -588,7 +584,7 @@ static bool lnv_uiarea_spills_(const LnvUiAreaState_ *st, int a, double all, dou
 }
 
 /* Which bars there are, and what they leave of the area. */
-static void lnv_uiarea_lay_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState_ *st, bool again)
+void lnv_uiarea_lay_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState_ *st, bool again)
 {
     LnvRect r = st->area;
     LnvThickness ins = lnv_uiscroll_insets_(ui, n);
