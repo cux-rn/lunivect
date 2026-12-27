@@ -1067,7 +1067,11 @@ static void test_text_area(void)
     if (!ef_open(&r, true, true)) return;
 
     for (i = 0; i < 24; ++i) {
-        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "Line %02d MMMMMMMMMMMMMMMMMMMMMMMM\n", i);
+        char line[40];
+        const int n = snprintf(line, sizeof(line), "Line %02d MMMMMMMMMMMMMMMMMMMMMMMM\n", i);
+        LNV_REQUIRE(n > 0 && (size_t)n < sizeof(line) && pos + (size_t)n <= sizeof(buf));
+        memcpy(buf + pos, line, (size_t)n);
+        pos += (size_t)n;
     }
     LNV_CHECK_OK(lnv_node_create(r.ui, LNV_WIDGET_TEXT_AREA, &ta));
     LNV_CHECK_OK(lnv_node_append(r.ui, r.page, ta));
