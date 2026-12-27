@@ -225,8 +225,9 @@ LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, doub
 /**
  * lnv_scroll_area_reveal for a row, where the content is rows: "go to line n", and after each move of a caret. Nobody has to know
  * where the row is. While there are no rows yet, because there has been no layout, no font or nothing to show, this is kept, and
- * done without a motion and without onScroll as soon as there are some, whatever `at_*` say in lnv_scroll_area_set_content. The last
- * call counts, and so does a later one of lnv_scroll_area_scroll_to or lnv_scroll_area_reveal.
+ * done without a motion and without onScroll as soon as there are some, whatever `at_*` say in lnv_scroll_area_set_content that one
+ * time; after that they count again. The last call counts, and so does a later one of lnv_scroll_area_scroll_to or
+ * lnv_scroll_area_reveal.
  * @param row    beyond the last one: the last one, so UINT64_MAX is the end. As with lnv_scroll_area_reveal, when there are more rows
  *               now, call lnv_scroll_area_set_content first.
  * @param x      with `width`: what of the row has to be seen, such as the column of the caret. NaN: do not scroll sideways.

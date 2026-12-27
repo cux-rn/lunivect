@@ -132,20 +132,24 @@ static void lnv_uiarea_rows_(const LnvUiAreaState_ *st, LnvScrollState *io_state
     const double scale = st->scale;
     const double px = floor(st->row * scale + 0.5), high = floor((double)st->view.h * scale + 0.5);
     const double top = floor((io_state->y - st->origin[1]) * scale + 0.5); /* pixels below the first row */
-    double first, end;
-    uint64_t last;
+    double first, below, seen;
+    uint64_t last, left;
     if (!(st->row > 0.0)) return;
     last = st->rows > 0u ? st->rows - 1u : 0u;
-    first = top > 0.0 ? floor(top / px) : 0.0;
-    end = ceil((top + high) / px);
-    if (end > (double)st->rows) end = (double)st->rows;
-    if (first > (double)last) first = (double)last; /* none is in view: the nearest */
+    below = top > 0.0 ? -fmod(top, px) : -top; /* so far below the corner the first row begins. Exact, however far away that is */
+    first = top > 0.0 ? floor((top + below) / px + 0.5) : 0.0;
+    if (first > (double)last) { /* none is in view: the nearest */
+        first = (double)last;
+        below = first * px - top;
+    }
     io_state->row_height = st->row;
     io_state->row_count = st->rows;
     io_state->first_row = first < (double)last ? (uint64_t)first : last; /* (double)last can be 2^64 */
-    io_state->first_row_y = io_state->view.y + (float)((first * px - top) / scale);
-    /* Not more than there are numbers for parts. */
-    if (high > 0.0 && end > first && first * px + px > top) io_state->rows_in_view = (uint32_t)fmin(end - first, 2147483647.0);
+    io_state->first_row_y = io_state->view.y + (float)(below / scale);
+    if (!(high > 0.0) || !(below + px > 0.0) || !(below < high) || st->rows == 0u) return;
+    seen = fmin(ceil((high - below) / px), 2147483647.0); /* not more than there are numbers for parts */
+    left = st->rows - io_state->first_row;
+    io_state->rows_in_view = (uint64_t)seen < left ? (uint32_t)seen : (uint32_t)left;
 }
 
 /* ==== Following a pointer ==================================================================== */

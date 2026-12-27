@@ -400,18 +400,18 @@ int main(int argc, char **argv)
     host_picture_free(&picture);
 
     printf("== line breaks in a line\n");
-    app.odd = "one         two";
+    app.odd = "one            two";
     host_check(h, log_view_set_source(ui, log, &source), "log_view_set_source");
     press(h, LNV_KEY_HOME, 0u);
     host_settle(h);
     picture = host_picture(h);
-    app.odd = "one\r\n\v\f\xC2\x85\xE2\x80\xA9two";
+    app.odd = "one\r\n\v\f\x1C\x1D\x1E\xC2\x85\xE2\x80\xA9two";
     host_check(h, log_view_set_source(ui, log, &source), "log_view_set_source");
     press(h, LNV_KEY_HOME, 0u);
     host_settle(h);
     check(differ(h, &picture) == 0u, "are spaces, and the lines below stay where they are");
     host_check(h, lnv_ui_semantic_info(ui, lnv_ui_semantic_hit_test(ui, lnv_vec2(x, y + 1.5f * row)), &info), "a line");
-    check(strcmp(info.base.name, "one         two") == 0, "also for a screen reader");
+    check(strcmp(info.base.name, "one            two") == 0, "also for a screen reader");
     host_picture_free(&picture);
 
     printf("== the application destroys it in its own event\n");
