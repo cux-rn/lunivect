@@ -698,8 +698,13 @@ static int iso_drops_formats_(IsoDrops *o)
     d.deaf = true;
     ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && d.performed == ISO_SILENT);
     d.deaf = false;
-    o->want = "text/plain";                                     /* neither if it takes only the text: that can be a name */
-    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_COPY && d.performed == DROPEFFECT_NONE && d.logical == DROPEFFECT_MOVE);
+    /* KI-1218: optimized move applies only when text/uri-list is actually taken, not when another offered format is moved. */
+    d.performed = d.logical = ISO_SILENT;
+    o->want = "text/plain";
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_MOVE && d.performed == DROPEFFECT_MOVE && d.logical == ISO_SILENT);
+    d.performed = d.logical = ISO_SILENT;
+    o->want = "text/html";
+    ISO_CHECK(iso_drag_(o, &d, 7u) == DROPEFFECT_MOVE && d.performed == DROPEFFECT_MOVE && d.logical == ISO_SILENT);
     o->want = "text/uri-list";
     ISO_CHECK(iso_drag_(o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE);
     d.performed = d.logical = ISO_SILENT;
