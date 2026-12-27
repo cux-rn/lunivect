@@ -1290,7 +1290,7 @@ LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *bo
 - 顶点着色器和实例格式用现有的（`vs_main`，128 字节），只新增像素着色器 `render2d_stroke.hlsl`、`render2d_border.hlsl`。一条线、一个矩形、圆角矩形、圆或圆弧都是一个实例；折线和展平后的路径每段直线一个；CPU 不拆虚线。没有旋转的大矩形画成四条边带，内部不画：手机上内部的像素差不多和线上的一样贵，全屏的选框要十几毫秒。边带在像素之间切开，每个像素只属于一条。
 - 像素着色器算出沿线的位置，用虚线长度的前缀和直接求覆盖率，循环次数只取决于数组长度，与段数无关。圆头只看像素前后各最近的一个，在循环之后算。相邻两段按到两段的距离划分像素，每个像素只属于一段，半透明时没有重叠。
 - 虚线、修剪和画笔的参数放在 16 KB 的样式表（uniform）里，实例只存编号；同一张表里的线、矩形和圆弧合成一次绘制，样式不同也行。折线和路径的几何可能留到以后的帧，存不了编号，所以绑定的表从它自己的样式开始，每个形状各画一次。
-- 不用新功能（实线、不修剪、没有抖动和变换的画笔）的矩形、圆角矩形、椭圆、圆弧和直线转给已有的函数，像素相同。折线和路径不转，像素与已有的函数不同：已有的函数把路径和 `MITER`、`BEVEL` 接头的折线画宽 1 个物理像素（KI-2190），`ROUND` 接头的折线两端总是圆头；而且转过去的话，修剪动画的最后一帧会突然变粗。
+- 不用新功能（实线、不修剪、没有抖动和变换的画笔）的矩形、圆角矩形、椭圆、圆弧和直线转给已有的函数，像素相同。折线和路径不转：边缘上有些像素与已有的函数不同，`ROUND` 接头的折线用已有的函数画，两端总是圆头；转过去的话，修剪动画的最后一帧会跳一下。
 - 不少于 256 段的折线和路径，把实例缓存到 GPU 缓冲区，键是点、变换和线型。只有偏移、修剪、颜色变化时，只更新样式表。缓存最多 8 MB，8 帧不用就释放；放不下时照常每帧写入。
 
 ### 5.3 填充：精确 C API（#13, #52，2026-12-27 审定）
@@ -1401,6 +1401,78 @@ LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCa
 - **独立装饰线、跑马灯与逐字形排版（#60，Rev 2 补充）**：`LnvTextLayout` 新增只读查询接口返回字形/字簇/词/行边界矩形，支持逐字形绘制回调（局部 `LnvMat3`、`opacity`、`blur_sigma`、`color_override` 或裁剪进度）与卡拉 OK 扫色。`Text` 控件溢出模式新增**无缝跑马灯**（文字超长时复制一份循环平移 + 裁切，供音乐播放器超长标题使用，遵守 WCAG 2.2.2 暂停开关）。
 
 ---
+
+### 5.6 画布的错误、渐变的名额和大量曲线（KI-2190、2191、2201、2202，2026-12-27 提议，待审定）
+
+起因：一个没有看过源码的 AI 只用 SDK 写节点图编辑器。画 1000 条连线要 35 毫秒；用到第 257 种渐变，或者临时内存超过 256 MiB 时，整个窗口这一帧都不见了。
+
+#### 5.6.1 一个命令画不了，只少这一个（修订 RFC-0007 的错误模型）
+
+现在画布记下第一个错误，之后的调用全部忽略，`lnv_render2d_end` 返回这个错误，什么也不画。改成按错误的种类分：
+
+| 错误 | 例子 | 结果 |
+|---|---|---|
+| 只与一个命令有关：`LIMIT_EXCEEDED`、`INVALID_ARGUMENT`、`STALE_HANDLE`、`UNSUPPORTED` | 路径太大、NaN、图像已经销毁、混合模式没有编进来 | 丢掉这个命令，其余照画。`lnv_render2d_end` 返回 `LNV_OK` |
+| 与整帧有关：`OUT_OF_MEMORY`、`DEVICE_LOST`、`PRECONDITION` | 没有内存、设备丢失、push 没有配对的 pop | 和现在一样：什么也不画，`lnv_render2d_end` 返回错误 |
+
+1. **`lnv_render2d_end` 返回 `LNV_OK` 表示画好了。** 宿主看到错误通常就不要这一帧了；画好了还返回错误，窗口照样会空一帧。
+2. **push 失败**：到它的 pop 为止，里面的内容都不画，pop 照常配对。裁剪没有生效还照画，会盖住别的控件。状态栈满了（64 层）以后的 push 也这样处理。
+3. **一次临时内存太大**：`lnv_gpu_frame_alloc` 的 256 MiB 是一次分配的上限，这时丢掉要求它的那个命令。整帧的实例数据超过它时分几次分配，不失败。
+4. **查得到**：`lnv_canvas_error` 返回第一个错误，两类都算；`lnv_context_last_error` 是它的文字。`LnvRender2DStats` 末尾加两个字段：
+
+```c
+    uint32_t dropped_commands;       /* commands that could not be drawn; the rest of the frame is there */
+    uint32_t mean_color_gradients;   /* draws in the mean colour of their gradient, because gradient_cache_size was used up */
+```
+
+5. **日志**：每种错误（函数加原因）第一次出现时记一条 `ERROR`；连续每帧都有时不再记，隔 600 帧没有出现过才重新记。
+6. **文字写明超出了哪个上限和现在的值**，例如 `lnv_canvas_stroke_path: 5000 separate parts, at most 4096`，不再是 `tessellation failed`。头文件的上限与真的一致：点数不超过 `LNV_CANVAS_MAX_PATH_POINTS` 的路径都能描边，曲线切细以后也算在内；做不到的写明。
+
+`lnv_ui_draw` 照样返回 `lnv_canvas_error`，但是 `Lunivect::App` 不再因为第一类错误放弃一帧。
+
+#### 5.6.2 双色渐变不占名额
+
+- 只有两个颜色、位置是 0 和 1 的线性、径向、圆锥渐变（绝大多数）：颜色直接放进实例，由着色器插值，不进渐变表，一帧里多少种都行。与原来的像素最多差 1 级，因为渐变表本身是 8 位的。
+- 其他渐变还用渐变表（`gradient_cache_size`，默认 256 行）。用满以后，新的渐变画成各颜色按位置加权的平均色，记一条日志，计入 `mean_color_gradients`；不算丢掉，也不影响别的命令。
+
+#### 5.6.3 `lnv_canvas_stroke_path` 的代价（KI-2202、KI-2190）
+
+实线的路径按当前缩放切成直线段，每段一个 128 字节的实例，与折线走同一条路，不再展开成三角形（现在一条曲线约 30 KB）。相邻两段沿角平分线分开像素，每个像素只属于一段，所以半透明的线没有重叠的接头，宽度也正确。`MITER`、`BEVEL` 和很急的弯如果做不到相同的结果，仍然用三角形，宽度一并改正。目标：1000 条与 `lnv_canvas_stroke_polyline` 相当（软件设备 2 毫秒以内）。
+
+#### 5.6.4 一次画许多条曲线
+
+```c
+#define LNV_CANVAS_MAX_CURVES 65536u /* in one call */
+
+typedef struct LnvCanvasCurve {      /* a cubic Bezier curve */
+    LnvVec2 p[4];                    /* DIP: start, two control points, end */
+    LnvColor8 from, to;              /* sRGB, straight alpha: at p[0] and at p[3]; in between by the parameter of the curve */
+    float width;                     /* DIP; 0 or less: not drawn */
+} LnvCanvasCurve;
+
+/**
+ * Stroke many cubic Bezier curves: the wires of a node graph, a timeline, a chart. For thousands of them this costs a fraction of
+ * lnv_canvas_stroke_path. They are drawn in the order of the array, their ends are cut straight, and those outside of the clip
+ * cost next to nothing. The number of colours is not limited.
+ * A curve with a number that is not finite is left out, and the canvas records LNV_ERR_INVALID_ARGUMENT; the others are drawn.
+ * @param curves Borrowed for the call; `count` at most LNV_CANVAS_MAX_CURVES (else LNV_ERR_LIMIT_EXCEEDED, and nothing is drawn).
+ * @return void (errors recorded on canvas).
+ * @ownership Borrows `curves` for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *curves, uint32_t count);
+```
+
+1. **实现**：每条曲线一个 64 字节的实例；它自己的顶点着色器把曲线展成一条带子，CPU 只做检查和裁剪。带子按段数分成几组（4、8、16、32、64 段），段数由当前缩放算出，误差不超过 0.1 像素，所以放大了也光滑。同一组连续的曲线合成一次绘制；为了保持数组的次序，段数不同的不能跨过去合并，相差不大时统一用多的那种。
+2. **按需付体积**：着色器放在单独的文件里，不调用的程序不带，加进链接检查。
+3. **粗细**与已有的线相同：细于一个像素时变淡，不消失。
+4. 端点只有直切一种。节点图的端点在接口圆点下面看不见；切线连续的几条首尾相接时没有缝。要圆头、虚线、修剪、图案的用 `lnv_canvas_stroke_shape`。
+5. 半透明的曲线与自己相交处会叠两次；弯曲半径小于半个线宽时，拐弯内侧也会。
+6. 图层、裁剪、变换、透明度、`push_blend` 与其他命令相同。
+7. **目标**：视野里 10 000 条 60×30 像素的曲线，软件设备 10 毫秒以内；视野外的 10 000 条 0.5 毫秒以内。达不到时把实测数字写在这里。
+
+**没有采用的**：`lnv_canvas_gradients_left`（控件之间仍然要互相猜）；曲线带任意画笔（一条一支画笔就不能合成一次绘制）；返回丢掉了哪几个命令的列表（日志和计数够用）。
 
 ## 6. 2D/3D 变换、粒子与 UI 集成
 

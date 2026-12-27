@@ -147,6 +147,7 @@ typedef struct SkCase {
     LnvMat3 transform;
     float scale;
     bool snapping;
+    bool old;                  /* lnv_canvas_stroke_path and so on instead of stroke_shape */
     bool dots;                 /* small discs: smoothed by distance, they have 2.5 % more */
     LnvColor8 color;
 } SkCase;
@@ -163,10 +164,34 @@ static SkCase sk_case(LnvCanvasShape shape, float width)
     return k;
 }
 
+/* The same with the functions from before `stroke_shape`. */
+static void sk_draw_old(LnvCanvas *c, void *user)
+{
+    const SkCase *k = (const SkCase *)user;
+    const LnvCanvasShape *s = &k->shape;
+    const LnvStroke *st = &k->stroke.stroke;
+    LnvPaint ink = lnv_paint_solid(k->color);
+    lnv_canvas_push_snapping(c, k->snapping);
+    lnv_canvas_push_transform(c, &k->transform);
+    if (s->kind == LNV_CANVAS_SHAPE_RECT) lnv_canvas_stroke_rect(c, s->rect, st, &ink);
+    else if (s->kind == LNV_CANVAS_SHAPE_ROUNDED_RECT) lnv_canvas_stroke_rounded_rect(c, s->rect, s->radii, st, &ink);
+    else if (s->kind == LNV_CANVAS_SHAPE_ELLIPSE) lnv_canvas_stroke_ellipse(c, s->rect, st, &ink);
+    else if (s->kind == LNV_CANVAS_SHAPE_ARC) lnv_canvas_stroke_arc(c, s->p0, s->radius, s->start_angle, s->sweep_angle, st, &ink);
+    else if (s->kind == LNV_CANVAS_SHAPE_LINE) lnv_canvas_stroke_line(c, s->p0, s->p1, st, &ink);
+    else if (s->kind == LNV_CANVAS_SHAPE_POLYLINE) lnv_canvas_stroke_polyline(c, s->points, s->point_count, st, &ink);
+    else lnv_canvas_stroke_path(c, s->path, st, &ink);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
 static void sk_draw(LnvCanvas *c, void *user)
 {
     const SkCase *k = (const SkCase *)user;
     LnvCanvasPaint ink = lnv_canvas_paint_solid(k->color);
+    if (k->old) {
+        sk_draw_old(c, user);
+        return;
+    }
     lnv_canvas_push_snapping(c, k->snapping);
     lnv_canvas_push_transform(c, &k->transform);
     lnv_canvas_stroke_shape(c, &k->shape, &k->stroke, &ink);
@@ -710,25 +735,6 @@ static void run_stroke_trim(LnvGpuBackend backend)
 
 /* ---- Solid strokes, transforms, translucent paint ------------------------------------------------ */
 
-static void sk_draw_old(LnvCanvas *c, void *user)
-{
-    const SkCase *k = (const SkCase *)user;
-    const LnvCanvasShape *s = &k->shape;
-    const LnvStroke *st = &k->stroke.stroke;
-    LnvPaint ink = lnv_paint_solid(k->color);
-    lnv_canvas_push_snapping(c, k->snapping);
-    lnv_canvas_push_transform(c, &k->transform);
-    if (s->kind == LNV_CANVAS_SHAPE_RECT) lnv_canvas_stroke_rect(c, s->rect, st, &ink);
-    else if (s->kind == LNV_CANVAS_SHAPE_ROUNDED_RECT) lnv_canvas_stroke_rounded_rect(c, s->rect, s->radii, st, &ink);
-    else if (s->kind == LNV_CANVAS_SHAPE_ELLIPSE) lnv_canvas_stroke_ellipse(c, s->rect, st, &ink);
-    else if (s->kind == LNV_CANVAS_SHAPE_ARC) lnv_canvas_stroke_arc(c, s->p0, s->radius, s->start_angle, s->sweep_angle, st, &ink);
-    else if (s->kind == LNV_CANVAS_SHAPE_LINE) lnv_canvas_stroke_line(c, s->p0, s->p1, st, &ink);
-    else if (s->kind == LNV_CANVAS_SHAPE_POLYLINE) lnv_canvas_stroke_polyline(c, s->points, s->point_count, st, &ink);
-    else lnv_canvas_stroke_path(c, s->path, st, &ink);
-    lnv_canvas_pop(c);
-    lnv_canvas_pop(c);
-}
-
 /* A shape of each kind, to try something on all of them. */
 static LnvCanvasShape sk_shape(int i)
 {
@@ -761,7 +767,7 @@ static void run_stroke_plain(LnvGpuBackend backend)
     int i, n;
     LNV_REQUIRE(before != NULL);
     if (sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
-        for (i = 0; i < 5; ++i) {   /* paths and polylines are another matter: KI-2190 */
+        for (i = 0; i < 5; ++i) {   /* paths and polylines are triangles there, and only nearly the same: style_stroke_triangles */
             for (n = 0; n < 2; ++n) {
                 SkCase k = sk_case(sk_shape(i), 5.0f);
                 k.snapping = true;
@@ -785,6 +791,111 @@ static void run_stroke_plain(LnvGpuBackend backend)
         sf_destroy(&f);
     }
     free(before);
+}
+
+static void sk_path_of(LnvPathData *path, const SkPoly *p)
+{
+    memset(path, 0, sizeof(*path));
+    path->verbs = p->verbs;
+    path->verb_count = p->verb_count;
+    path->points = p->pts;
+    path->point_count = p->count;
+}
+
+/* KI-2190: lnv_canvas_stroke_path, and polylines with MITER or BEVEL joins, are as wide as they should be, in every scale. */
+static void run_stroke_triangles(LnvGpuBackend backend)
+{
+    static const float widths[6] = {0.5f, 1.0f, 1.7f, 2.0f, 5.0f, 10.0f};
+    static const LnvVec2 lines[4][2] = {{{12.0f, 60.0f}, {148.0f, 60.0f}}, {{12.0f, 40.5f}, {148.0f, 40.5f}}, {{70.3f, 110.0f}, {70.3f, 9.0f}}, {{20.3f, 15.7f}, {131.2f, 104.9f}}};
+    static const LnvVec2 zig[5] = {{14.0f, 20.0f}, {70.0f, 95.0f}, {84.0f, 22.0f}, {146.0f, 88.0f}, {146.0f, 14.0f}};
+    static const LnvVec2 ring[4] = {{20.0f, 15.0f}, {140.0f, 30.0f}, {110.0f, 105.0f}, {35.0f, 85.0f}};
+    static const LnvVec2 curve[7] = {{12.0f, 60.0f}, {40.0f, -10.0f}, {60.0f, 150.0f}, {90.0f, 60.0f}, {105.0f, 15.0f}, {140.0f, 30.0f}, {146.0f, 104.0f}};
+    static const LnvPathVerb curve_verbs[3] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CUBIC_TO};
+    SfFx f;
+    LnvPathData path;
+    int i, w, cap, join, m;
+    char what[96];
+    SkPoly *p = (SkPoly *)malloc(sizeof(SkPoly));
+    if (p == NULL || !sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) { free(p); return; }
+    for (i = 0; i < 4; ++i) {
+        for (w = 0; w < 6; ++w) {
+            for (cap = 0; cap < 3; ++cap) {
+                SkCase k = sk_case(lnv_canvas_shape_polyline(lines[i], 2u, false), widths[w]);
+                p->count = p->verb_count = 0u;
+                sk_move(p, lines[i][0].x, lines[i][0].y);
+                sk_line(p, lines[i][1].x, lines[i][1].y);
+                sk_path_of(&path, p);
+                k.shape = lnv_canvas_shape_path(&path);
+                k.old = true;
+                k.stroke.stroke.cap = (LnvStrokeCap)cap;
+                snprintf(what, sizeof(what), "path, line %d, width %.1f, %s", i, (double)widths[w], sk_caps[cap]);
+                sk_check(&f, &k, p, what, 0.25f, 14);
+                k.scale = 1.5f;
+                k.transform = lnv_mat3_scale(0.6f, 0.6f);
+                sk_check(&f, &k, p, what, 0.25f, 14);
+            }
+        }
+    }
+    for (i = 0; i < 2; ++i) {
+        const LnvVec2 *pts = i ? ring : zig;
+        uint32_t count = i ? 4u : 5u, n;
+        p->count = p->verb_count = 0u;
+        for (n = 0u; n < count; ++n) (n == 0u ? sk_move : sk_line)(p, pts[n].x, pts[n].y);
+        if (i) sk_close(p);
+        sk_path_of(&path, p);
+        for (cap = 0; cap < 3; ++cap) {
+            for (join = 0; join < 3; ++join) {
+                for (w = 1; w < 6; ++w) {
+                    SkCase k = sk_case(lnv_canvas_shape_path(&path), widths[w]);
+                    k.old = true;
+                    k.stroke.stroke.cap = (LnvStrokeCap)cap;
+                    k.stroke.stroke.join = (LnvStrokeJoin)join;
+                    snprintf(what, sizeof(what), "path, %s, %s, %s, width %.1f", i ? "ring" : "zigzag", sk_caps[cap], sk_joins[join], (double)widths[w]);
+                    sk_check(&f, &k, p, what, 0.42f, 12);
+                    if (join == 0 || i == 1) continue;   /* with ROUND joins another function draws it */
+                    k.shape = lnv_canvas_shape_polyline(pts, count, false);
+                    sk_check(&f, &k, p, what + 6, 0.42f, 12);
+                }
+            }
+        }
+        for (m = 0; m < 4; ++m) {   /* a pixel is not as wide as it is high in the units of the path */
+            LnvMat3 t = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_mul(m == 0 ? lnv_mat3_rotate(0.5f) : m == 1 ? lnv_mat3_scale(1.05f, 0.4f) :
+                                     m == 2 ? lnv_mat3_mul(lnv_mat3_rotate(-0.4f), lnv_mat3_scale(-1.0f, 0.8f)) : lnv_mat3_mul(lnv_mat3_scale(1.0f, 0.5f), lnv_mat3_rotate(0.7f)),
+                                     lnv_mat3_translate(-80.0f, -60.0f)));
+            for (join = 0; join < 3; ++join) {
+                SkCase k = sk_case(lnv_canvas_shape_path(&path), 6.0f);
+                k.old = true;
+                k.transform = t;
+                k.stroke.stroke.cap = (LnvStrokeCap)join;
+                k.stroke.stroke.join = (LnvStrokeJoin)join;
+                snprintf(what, sizeof(what), "path, %s, matrix %d, %s", i ? "ring" : "zigzag", m, sk_joins[join]);
+                sk_check(&f, &k, p, what, 0.42f, 22);
+            }
+        }
+    }
+    memset(&path, 0, sizeof(path));
+    path.verbs = curve_verbs;
+    path.verb_count = 3u;
+    path.points = curve;
+    path.point_count = 7u;
+    p->count = p->verb_count = 0u;
+    for (i = 0; i <= 800; ++i) {
+        const LnvVec2 *q = curve + (i <= 400 ? 0 : 3);
+        double t = (i <= 400 ? i : i - 400) / 400.0, u = 1.0 - t;
+        double b0 = u * u * u, b1 = 3.0 * u * u * t, b2 = 3.0 * u * t * t, b3 = t * t * t;
+        (i == 0 ? sk_move : sk_line)(p, b0 * q[0].x + b1 * q[1].x + b2 * q[2].x + b3 * q[3].x, b0 * q[0].y + b1 * q[1].y + b2 * q[2].y + b3 * q[3].y);
+    }
+    for (join = 0; join < 3; ++join) {
+        for (w = 1; w < 6; ++w) {
+            SkCase k = sk_case(lnv_canvas_shape_path(&path), widths[w]);
+            k.old = true;
+            k.stroke.stroke.join = (LnvStrokeJoin)join;
+            snprintf(what, sizeof(what), "path, curve, %s, width %.1f", sk_joins[join], (double)widths[w]);
+            sk_check(&f, &k, p, what, 0.42f, 40);
+        }
+    }
+    sf_destroy(&f);
+    free(p);
 }
 
 static void run_stroke_transform(LnvGpuBackend backend)
@@ -1408,6 +1519,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
     static void sk_##name##_dots(void) { run_stroke_dots(backend_enum); }                            \
     static void sk_##name##_trim(void) { run_stroke_trim(backend_enum); }                            \
     static void sk_##name##_plain(void) { run_stroke_plain(backend_enum); }                          \
+    static void sk_##name##_triangles(void) { run_stroke_triangles(backend_enum); }                  \
     static void sk_##name##_transform(void) { run_stroke_transform(backend_enum); }                  \
     static void sk_##name##_translucent(void) { run_stroke_translucent(backend_enum); }              \
     static void sk_##name##_styles(void) { run_stroke_styles(backend_enum); }  \
@@ -1423,6 +1535,7 @@ static void run_stroke_memory(LnvGpuBackend backend)
         {"render2d." #name ".style_stroke_dots", sk_##name##_dots},                                  \
         {"render2d." #name ".style_stroke_trim", sk_##name##_trim},                                  \
         {"render2d." #name ".style_stroke_plain", sk_##name##_plain},                                \
+        {"render2d." #name ".style_stroke_triangles", sk_##name##_triangles},                        \
         {"render2d." #name ".style_stroke_transform", sk_##name##_transform},                        \
         {"render2d." #name ".style_stroke_translucent", sk_##name##_translucent},                    \
         {"render2d." #name ".style_stroke_styles", sk_##name##_styles},                              \

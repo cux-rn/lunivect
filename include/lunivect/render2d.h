@@ -1446,9 +1446,8 @@ LNV_INLINE LnvCanvasStroke lnv_canvas_stroke_default(float width)
 
 /**
  * Stroke a shape: dashed, trimmed, and with every LnvCanvasPaint. A solid stroke in one colour, or with a gradient that is not
- * dithered or transformed, draws the same pixels as the lnv_canvas_stroke_* functions, except for polylines and paths. Those
- * functions draw a path, and a polyline with MITER or BEVEL joins, one physical pixel too wide, and a polyline with ROUND joins
- * always with round ends.
+ * dithered or transformed, draws the same pixels as the lnv_canvas_stroke_* functions, except for polylines and paths: there,
+ * single pixels at the edges differ, and lnv_canvas_stroke_polyline with ROUND joins always has round ends.
  * The number of dashes costs nothing, and lines with the same stroke and paint are drawn together.
  * @return void (errors recorded on canvas).
  * @ownership Borrows its arguments for the call.

@@ -855,8 +855,8 @@ static void r2d_stk_ellipse(R2dStk_ *k, LnvRect b)
 
 /* ---- The function ----------------------------------------------------------------------------- */
 
-/* What the functions with LnvPaint can draw, they draw; but not polylines and paths: they are one pixel too wide there (KI-2190), and
- * a line that draws itself would jump at its end. */
+/* What the functions with LnvPaint can draw, they draw; but not polylines and paths: the edges are not the same pixels there, and a
+ * line that draws itself would jump at its end. */
 static void r2d_stk_plain(LnvCanvas *c, const LnvCanvasShape *shape, const LnvStroke *s, const LnvPaint *paint)
 {
     switch (shape->kind) {
