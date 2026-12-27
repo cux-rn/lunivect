@@ -1082,7 +1082,8 @@
         "scrollBarVisibility",
         "scrollBarStyle",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "textDrag"
       ],
       "events": [
         "onChange",
@@ -1110,7 +1111,8 @@
         "placeholder",
         "readOnly",
         "password",
-        "maxLength"
+        "maxLength",
+        "textDrag"
       ],
       "events": [
         "onChange",

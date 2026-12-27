@@ -31,6 +31,12 @@ class TestCheckDragZeroLink(unittest.TestCase):
             self.assertEqual(guard.check(text, False), [])
             self.assertEqual(len(guard.check(text, True)), len(guard.PARTS))
 
+    def test_text_of_a_string(self):
+        for name in ("lnv_platform_start_drag", "lnv_uidrag_step_"):
+            text = APPLE_GONE.replace("\n# Dead", f"0x100002000\t0x00000040\t[  3] literal string: {name}: the host provides none\n\n# Dead")
+            self.assertEqual(guard.check(text, False), [])
+            self.assertEqual(len(guard.check(text.replace("literal string: ", "_"), False)), 1)
+
     def test_present(self):
         gnu = GNU_GONE + " .text.lnv_uidrag_step_\n                0x0000000000402000      0x1f2 libui.a(ui_drag.c.o)\n"
         apple = APPLE_GONE.replace("\n# Dead", "0x100002000\t0x00000100\t[  9] _lnv_uidrag_step_\n\n# Dead")

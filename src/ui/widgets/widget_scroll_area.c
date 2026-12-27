@@ -987,7 +987,7 @@ static const LnvUiAreaHooks_ lnv_uiarea_more_ = {
 
 static const LnvUiClassHooks_ lnv_uiarea_hooks_ = {
     true, lnv_uiarea_child_area_, NULL, NULL, lnv_uiarea_range_, lnv_uiarea_by_, NULL, lnv_uiarea_bars_, NULL, NULL, NULL, NULL,
-    &lnv_uiarea_more_,
+    &lnv_uiarea_more_, NULL,
 };
 
 static void lnv_uiarea_fini_(const LnvWidgetSelf *self)

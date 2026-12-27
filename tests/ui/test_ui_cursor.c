@@ -7,6 +7,7 @@
 #include "test_synth_font.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_custom.h"
+#include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
 #include "ui_internal.h"
@@ -432,6 +433,62 @@ static void test_other_window(void)
     cu_close_(&g);
 }
 
+static size_t cu_text_len_(const CuRig_ *g, LnvNode n)
+{
+    size_t len = 0u;
+    return lnv_node_get_string(g->ui, n, LNV_PROP_TEXT, &len) != NULL ? len : 0u;
+}
+
+/* Selected text that is dragged (RFC-0040 §8.4): the drag says which cursor, wherever the pointer goes; before and after it that of what
+ * is there counts, in the same update and without another move. */
+static void test_text_is_dragged(void)
+{
+    static const LnvTextRange all = {0u, UINT32_MAX};
+    CuRig_ g;
+    LnvNode field, area;
+    LnvEvent ev;
+    int i;
+    LNV_REQUIRE(cu_open_(&g));
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(g.ui, NULL));
+    field = cu_node_(&g, g.board, LNV_WIDGET_TEXT_FIELD, 0.0f, 0.0f, 200.0f, 30.0f);
+    area = cu_node_(&g, g.board, LNV_WIDGET_TEXT_AREA, 0.0f, 100.0f, 200.0f, 100.0f);
+    (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 250.0f, 0.0f, 100.0f, 100.0f), LNV_CURSOR_WAIT);
+    LNV_CHECK_OK(lnv_node_set_string(g.ui, field, LNV_PROP_TEXT, "aaaaaaaaaaaa"));
+    LNV_CHECK_OK(lnv_text_field_set_selection(g.ui, field, all));
+    cu_frame_(&g);
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 20.0f, 15.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_DOWN, 20.0f, 15.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 21.0f, 15.0f), LNV_CURSOR_TEXT); /* not a drag yet */
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 60.0f, 60.0f), LNV_CURSOR_DEFAULT);
+    LNV_CHECK_EQ_U64(cu_text_len_(&g, field), 12u);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 300.0f, 50.0f), LNV_CURSOR_DEFAULT); /* not that of the panel */
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 60.0f, 120.0f), LNV_CURSOR_DEFAULT);
+    for (i = 0; i < 5; ++i) cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_UP, 60.0f, 120.0f), LNV_CURSOR_TEXT); /* over the area, which has the text now */
+    LNV_CHECK_EQ_U64(cu_text_len_(&g, area), 12u);
+    LNV_CHECK_EQ_U64(cu_text_len_(&g, field), 0u);
+    /* Out of the area, and Escape over the panel. */
+    LNV_CHECK_OK(lnv_text_area_set_selection(g.ui, area, all));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 20.0f, 110.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_DOWN, 20.0f, 110.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 80.0f, 80.0f), LNV_CURSOR_DEFAULT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 300.0f, 50.0f), LNV_CURSOR_DEFAULT);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = g.t;
+    ev.u.key.key = LNV_KEY_ESCAPE;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT); /* the rest of this press goes to nobody */
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_UP, 300.0f, 50.0f), LNV_CURSOR_WAIT);
+    LNV_CHECK_EQ_U64(cu_text_len_(&g, area), 12u);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 60.0f, 15.0f), LNV_CURSOR_TEXT);
+    cu_close_(&g);
+}
+
 static uint32_t cu_random_(uint32_t *io)
 {
     *io ^= *io << 13;
@@ -753,6 +810,7 @@ LNV_TEST_SUITE(ui_cursor) = {
     {"ui.cursor.moved_without_layout", test_moved_without_layout},
     {"ui.cursor.bar_fades", test_bar_fades},
     {"ui.cursor.other_window", test_other_window},
+    {"ui.cursor.text_is_dragged", test_text_is_dragged},
     {"ui.cursor.anything_moves", test_anything_moves},
     {"ui.cursor.held_and_gone", test_held_and_gone},
     {"ui.cursor.bar_is_dragged", test_bar_is_dragged},

@@ -479,7 +479,8 @@ bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev)
             cls->resolved_cb.event != NULL && (!cls->extends || (cls->own_cb & LNV_UI_CB_(event)) != 0u)) {
             LnvWidgetSelf self;
             lnv_ui_self_(ui, n, cls, LNV_UI_CB_(event), &self);
-            handled = cls->resolved_cb.event(&self, ev) || ev->handled;
+            handled = (ui->drag != NULL && ui->drag->hooks->text_event(&self, cls->resolved_cb.event, ev)) ||
+                      cls->resolved_cb.event(&self, ev) || ev->handled;
             n = lnv_ui_get_node_(ui, node);
         }
         cls = cls->extends && !handled && n != NULL ? lnv_ui_extended_(ui, cls) : NULL;

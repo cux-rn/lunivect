@@ -1534,7 +1534,7 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
     size_t i;
     if (n == NULL || n->widget_state == NULL) return;
     st = (LnvUiListViewState_ *)n->widget_state;
-    if (!st->pending_reset && st->pending_count == 0u && !st->pending_work && !st->pending_sel_event) return;
+    if (st->in_sync_or_flush || (!st->pending_reset && st->pending_count == 0u && !st->pending_work && !st->pending_sel_event)) return;
 
     st->in_sync_or_flush = st->taking_in = true;
     st->delegate_depth++;
@@ -2735,7 +2735,7 @@ static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
-                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
+                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {

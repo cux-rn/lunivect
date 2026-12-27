@@ -24831,6 +24831,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_TEXT_DRAG",
+          "header": "lunivect/ui_widgets.h",
+          "value": "182u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",

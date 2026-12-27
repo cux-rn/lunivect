@@ -43,12 +43,13 @@ UI = re.compile(r"(?<![A-Za-z0-9_])_?lnv_ui_create(?![A-Za-z0-9_])")
 
 
 def linked_part(text):
-    """The map without what the linker has thrown away: GNU ld and Apple's ld list that too."""
+    """The map without what the linker has thrown away: GNU ld and Apple's ld list that too. Apple's also shows the text of strings, such
+    as an error message of the backends that names the function."""
     at = text.find("Linker script and memory map")
     if at >= 0:
         text = text[at:]
     at = text.find("# Dead Stripped Symbols:")
-    return text[:at] if at >= 0 else text
+    return re.sub(r"\bliteral string: .*", "", text[:at] if at >= 0 else text)
 
 
 def check(text, expect_present, reads_layouts=False):

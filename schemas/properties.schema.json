@@ -166,6 +166,7 @@
     "tabSize",
     "text",
     "textAlign",
+    "textDrag",
     "textOverflow",
     "textWrap",
     "tileAspect",
@@ -2642,6 +2643,17 @@
         "center",
         "justify"
       ]
+    },
+    "textDrag": {
+      "id": 182,
+      "owner": "TextArea",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
     },
     "textOverflow": {
       "id": 72,

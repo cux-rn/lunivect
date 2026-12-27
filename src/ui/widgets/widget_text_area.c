@@ -1910,6 +1910,30 @@ static void lnv_wta_word_bounds_at_(const LnvUi *ui, const LnvUiTextAreaState_ *
     }
 }
 
+/* `text`, which is pasted or dropped, in place of what is in [lo, hi). `select`: it is selected then. false: nothing has changed. */
+static bool lnv_wta_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st, size_t lo, size_t hi, const char *text, size_t len,
+                         bool select)
+{
+    const LnvNode node = n->self_handle;
+    bool full = false, changed = false;
+    uint32_t max_cps = lnv_wta_remaining_cps_(ui, n, st, (uint32_t)lo, (uint32_t)hi, &full);
+    char *clean = NULL;
+    size_t clean_len = 0u;
+    LnvResult sr = LNV_OK;
+    if (!full) sr = lnv_te_sanitize_utf8_alloc_(ui->alloc, text, len, max_cps, LNV_TEXT_AREA_MAX_BYTES, false, &clean, &clean_len);
+    if (sr == LNV_OK && !(lo == hi && clean_len == 0u)) {
+        uint32_t nc = (uint32_t)lo + (uint32_t)clean_len;
+        if (lnv_wta_apply_splice_(ui, st, lo, hi, clean != NULL ? clean : "", clean_len, nc, select ? (uint32_t)lo : nc, true,
+                                  LNV_TE_EDIT_OTHER) == LNV_OK) {
+            lnv_wta_ensure_caret_visible_(ui, n, st);
+            lnv_wta_sync_events_(ui, node, true, true);
+            changed = true;
+        }
+    }
+    if (clean != NULL) lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
+    return changed;
+}
+
 static void lnv_wta_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ action)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, owner);
@@ -1952,26 +1976,7 @@ static void lnv_wta_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ acti
     } else if (action == LNV_TE_MENU_PASTE && !ro) {
         LnvStrBuf sb;
         lnv_strbuf_init(&sb, ui->alloc);
-        if (lnv_te_clipboard_paste_(ui, &sb)) {
-            bool full = false;
-            uint32_t max_cps = lnv_wta_remaining_cps_(ui, n, st, (uint32_t)lo, (uint32_t)hi, &full);
-            char *clean = NULL;
-            size_t clean_len = 0u;
-            LnvResult sr = LNV_OK;
-            if (!full) {
-                sr = lnv_te_sanitize_utf8_alloc_(ui->alloc, sb.data, sb.len, max_cps,
-                                                 LNV_TEXT_AREA_MAX_BYTES, false, &clean, &clean_len);
-            }
-            if (sr == LNV_OK && !(lo == hi && clean_len == 0u)) {
-                uint32_t nc = (uint32_t)lo + (uint32_t)clean_len;
-                if (lnv_wta_apply_splice_(ui, st, lo, hi, clean != NULL ? clean : "", clean_len, nc, nc, true,
-                                          LNV_TE_EDIT_OTHER) == LNV_OK) {
-                    lnv_wta_ensure_caret_visible_(ui, n, st);
-                    lnv_wta_sync_events_(ui, owner, true, true);
-                }
-            }
-            if (clean != NULL) lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
-        }
+        if (lnv_te_clipboard_paste_(ui, &sb)) (void)lnv_wta_put_(ui, n, st, lo, hi, sb.data, sb.len, false);
         lnv_strbuf_destroy(&sb);
     }
 }
@@ -3472,7 +3477,97 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
                                                        lnv_wta_scroll_range_, lnv_wta_scroll_by_,
-                                                       NULL, lnv_wta_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
+                                                       NULL, lnv_wta_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
+
+/* ==== Dragging text (RFC-0040 §8.4) ========================================================== */
+
+static size_t lnv_wta_drag_selected_(const LnvUi *ui, const LnvUiNode_ *n, size_t *out_lo)
+{
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+    size_t hi;
+    LNV_UNUSED(ui);
+    lnv_te_selection_bounds_(st->caret, st->anchor, out_lo, &hi);
+    return st->preedit.len > 0u ? 0u : hi - *out_lo;
+}
+
+/* Where the caret would be after a click there. While an input method composes, the caret has a place of its own. */
+static size_t lnv_wta_drag_place_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvRect *out_caret)
+{
+    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)n->widget_state;
+    const LnvRect cr = lnv_wta_text_rect_(ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    const uint32_t caret = st->caret;
+    const LnvTextAffinity affinity = st->affinity;
+    LnvTextAffinity there = LNV_TEXT_AFFINITY_DOWNSTREAM;
+    const uint32_t off = lnv_wta_hit_test_local_(ui, n, st, cr, at, &there);
+    LnvWidgetSelf self;
+    *out_caret = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    if (st->preedit.len > 0u) return off;
+    self.ui = ui;
+    self.node = n->self_handle;
+    self.state = st;
+    st->caret = off;
+    st->affinity = there;
+    *out_caret = lnv_wta_compute_caret_rect_(&self, n, st);
+    st->caret = caret;
+    st->affinity = affinity;
+    return off;
+}
+
+static size_t lnv_wta_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo, char *out, size_t len)
+{
+    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+    LNV_UNUSED(ui);
+    if (lo > st->len) return 0u;
+    if (len > st->len - lo) len = st->len - lo;
+    if (out != NULL) lnv_wta_copy_range_(st, lo, len, out);
+    return len;
+}
+
+static LnvResult lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiTextAreaState_ *st = n != NULL ? (LnvUiTextAreaState_ *)n->widget_state : NULL;
+    LnvWidgetSelf self;
+    if (st == NULL) return LNV_ERR_STALE_HANDLE;
+    if (st->preedit.len > 0u) {
+        lnv_te_preedit_clear_(&st->preedit);
+        st->doc_ver++;
+        lnv_wta_invalidate_vis_cache_(st);
+        lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+    }
+    if (!in->moves && !in->back) {
+        if (!lnv_wta_put_(ui, n, st, in->lo, in->hi, in->text, in->len, true)) return LNV_ERR_PRECONDITION; /* or no memory: it is all the same */
+    } else { /* it has or had all of it already: neither maxLength nor the encoding has to be looked at */
+        const uint32_t sel = (uint32_t)(in->lo + in->sel);
+        const LnvResult r = lnv_wta_apply_splice_(ui, st, in->lo, in->hi, in->text, in->len,
+                                                  sel + (uint32_t)(in->back ? in->len : in->sel_len), sel, !in->back, LNV_TE_EDIT_OTHER);
+        if (r != LNV_OK) return r;
+        if (in->back) { /* the step that has taken it out goes; if something else has come since, the older ones do not fit any more */
+            const LnvWtaUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
+            const bool last = e != NULL && e->pos == in->lo && e->old_len == in->len && e->new_len == 0u && st->undo_pos == st->undo_count;
+            st->undo_pos = last ? st->undo_pos - 1u : 0u;
+            while (st->undo_count > st->undo_pos) {
+                LnvWtaUndoEntry_ *gone = &st->undo[--st->undo_count];
+                st->undo_bytes -= gone->old_len + gone->new_len + 2u;
+                lnv_wta_free_undo_entry_(ui->alloc, gone);
+            }
+            st->undo_break = true;
+        }
+        lnv_wta_ensure_caret_visible_(ui, n, st);
+        lnv_wta_sync_events_(ui, node, true, true);
+    }
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || n->widget_state == NULL) return LNV_OK;
+    self.ui = ui;
+    self.node = node;
+    self.state = n->widget_state;
+    lnv_wta_update_ime_rect_(&self);
+    return LNV_OK;
+}
+
+const LnvUiEditHooks_ lnv_uidrag_edit_area_ = {
+    lnv_wta_drag_selected_, lnv_wta_sem_rects_, lnv_wta_drag_place_, lnv_wta_drag_read_, lnv_wta_drag_put_, NULL, false
+};
 
 LnvResult lnv_ui_register_widget_text_area(LnvUi *ui)
 {

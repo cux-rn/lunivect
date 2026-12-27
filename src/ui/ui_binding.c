@@ -1288,6 +1288,28 @@ LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding)
     return r;
 }
 
+bool lnv_uibind_follow_text_(LnvUi *ui, const LnvUiNode_ *n, size_t *io_len)
+{
+    const size_t was = *io_len;
+    const LnvUiBindEntry_ *be;
+    LnvSubscription h = n->first_bind;
+    LnvValue v;
+    while ((be = lnv_uibind_get_(ui, h)) == NULL || be->prop_id != LNV_PROP_TEXT) {
+        if (be != NULL) {
+            h = be->next_node_bind;
+        } else { /* what is around the field of a ComboBox shows the same */
+            n = lnv_ui_get_node_(ui, n->parent);
+            if (lnv_ui_kind_(ui, n) != LNV_WIDGET_COMBO_BOX) return true;
+            h = n->first_bind;
+        }
+    }
+    v.type = LNV_VALUE_NONE;
+    ui->callback_depth++;
+    *io_len = be->model->vtbl->get(be->model, be->path, &v) == LNV_OK && v.type == LNV_VALUE_STRING ? v.u.str.len : 0u;
+    ui->callback_depth--;
+    return *io_len == was || was == SIZE_MAX || lnv_ui_binding_refresh_(ui, h) == LNV_OK;
+}
+
 /* The user is in the middle of something that a new text would throw away: an input method is composing in `node` or in the
  * field of a ComboBox, or that field has a text that has not been taken over yet. */
 bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node)

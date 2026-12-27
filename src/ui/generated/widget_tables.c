@@ -1091,13 +1091,14 @@ static const LnvPropertyDesc lnv_meta_text_area_props_[] = {
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_area_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "textDrag", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_text_area_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "TextArea",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_text_area_props_, 14u,
+    lnv_meta_text_area_props_, 15u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_INVALID,
     LNV_ROLE_TEXT_AREA,
@@ -1111,13 +1112,14 @@ static const LnvPropertyDesc lnv_meta_text_field_props_[] = {
     { "readOnly", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "password", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "maxLength", LNV_VALUE_INT32, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(65536), NULL, 0u, 0.0f, INFINITY },
+    { "textDrag", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_text_field_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "TextField",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_text_field_props_, 5u,
+    lnv_meta_text_field_props_, 6u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_INVALID,
     LNV_ROLE_TEXT_FIELD,
