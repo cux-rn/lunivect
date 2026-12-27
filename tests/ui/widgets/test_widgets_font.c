@@ -1380,12 +1380,27 @@ static void test_font_oom_retry(void)
             if (strcmp(fp_text(&f), FP_ZH_HEI) == 0 && strstr(fp_items(&f), FP_ZH_HEI) != NULL) {
                 done = true;
             } else {
+                int64_t dl = INT64_MAX;
                 oom_hits++;
-                LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+                /* Persistent OOM must back off (not spin every frame): needs_frame is false with a ~0.5s deadline. */
+                LNV_CHECK(!lnv_ui_needs_frame(ui, &dl));
+                LNV_CHECK(dl > f.ui.t && dl <= f.ui.t + 600 * LNV_NS_PER_MS);
+                /* A short frame before the backoff deadline does not spin or retry early. */
+                f.ui.t += 16 * LNV_NS_PER_MS;
+                pk_step(&f.ui);
+                LNV_CHECK(strcmp(fp_text(&f), "New Hei") == 0);
+                dl = INT64_MAX;
+                LNV_CHECK(!lnv_ui_needs_frame(ui, &dl));
+                LNV_CHECK(dl > f.ui.t && dl <= f.ui.t + 600 * LNV_NS_PER_MS);
+                /* Once 0.5 s elapses and memory is available, the retry runs and completes. */
+                f.ui.t += 500 * LNV_NS_PER_MS;
                 pk_step(&f.ui);
                 FP_CHECK("New Hei", FP_ZH_HEI, true, 0u);
                 LNV_CHECK(strstr(fp_items(&f), FP_ZH_HEI) != NULL);
                 LNV_CHECK(strstr(fp_items(&f), "New Hei|") == NULL);
+                dl = INT64_MAX;
+                LNV_CHECK(!lnv_ui_needs_frame(ui, &dl));
+                LNV_CHECK(dl == INT64_MAX);
             }
         }
         LNV_CHECK(done && oom_hits > 0u);

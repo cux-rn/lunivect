@@ -20,6 +20,7 @@
 #define LNV_WFONT_NONE_      UINT32_MAX
 #define LNV_WFONT_SET_       24u
 #define LNV_WFONT_BUDGET_NS_ (4 * LNV_NS_PER_MS)   /* of a frame, where there are no threads */
+#define LNV_WFONT_RETRY_NS_  (500 * LNV_NS_PER_MS) /* backoff on persistent OOM so an idle app can sleep */
 #define LNV_WFONT_NAME_CAP_  128u                  /* longer names are not listed */
 #define LNV_WFONT_ROW_PAD_   3.0f                  /* above and below the node in a row */
 #define LNV_WFONT_ROW_H_     26.0f
@@ -344,7 +345,13 @@ static void lnv_wfont_late_(void *user)
         more = !st->running && lnv_wfont_make_next_(st);
     } while (more && lnv_time_now_ns() < end);
     lnv_mutex_unlock(&st->mu);
-    if (more || retry) lnv_ui_late_(st->ui, &st->late);
+    if (more) {
+        lnv_ui_late_(st->ui, &st->late);
+    } else if (retry) {
+        /* Back off on persistent OOM so lnv_ui_needs_frame lets the main loop sleep between retries. */
+        const int64_t base = st->ui->has_frame ? st->ui->frame.time_ns : 0;
+        lnv_ui_late_at_(st->ui, &st->late, lnv_ui_deadline_add_(base, LNV_WFONT_RETRY_NS_));
+    }
     lnv_wfont_show_ready_(st->ui, st);
 }
 
