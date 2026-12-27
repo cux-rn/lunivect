@@ -2120,10 +2120,30 @@ static void test_tabs_ki2136_close_button_across_insert_remove(void)
     }
 }
 
+/* KI-2137: selectedIndex is the requested page; disabling it shows nearest enabled without event and re-enabling restores it. */
+static void test_tabs_ki2137_disable_viewed_page(void)
+{
+    TbUi f;
+    if (!tb_open(&f, "AbC", false)) return;
+    f.len = 0u;
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[1], LNV_PROP_TAB_VIEW_DISABLED, true));
+    tb_step(&f, 16);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX), 1);
+    LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+    TB_EXPECT(&f, "");
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[1], LNV_PROP_TAB_VIEW_DISABLED, false));
+    tb_step(&f, 16);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX), 1);
+    LNV_CHECK_EQ_INT(tb_seen(&f), 'B');
+    TB_EXPECT(&f, "");
+    tb_close(&f);
+}
+
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.ki2130_insert_before_viewed", test_tabs_ki2130_insert_before_viewed },
     { "ui.tabs.ki2131_destroy_viewed_same_index", test_tabs_ki2131_destroy_viewed_same_index },
     { "ui.tabs.ki2136_close_button_across_insert_remove", test_tabs_ki2136_close_button_across_insert_remove },
+    { "ui.tabs.ki2137_disable_viewed_page", test_tabs_ki2137_disable_viewed_page },
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
     { "ui.tabs.move_before_the_first_layout", test_tabs_move_before_the_first_layout },

@@ -3786,7 +3786,10 @@ typedef struct LnvTabChangeEventArgs {
 
 args of onTabChange: emitted when the viewed page or its index changes, including when pages
  move/insert/remove around the same page or when removing the viewed page brings the next page
- into the same index (`old_index == new_index`).
+ into the same index (`old_index == new_index`). Note: `LNV_PROP_SELECTED_INDEX` on TabView is
+ the application's requested index; when that page is disabled (`LNV_PROP_TAB_VIEW_DISABLED`),
+ the nearest enabled page is displayed without changing `selectedIndex` or emitting onTabChange,
+ and re-enabling that page brings it back into view.
 
 #### `LnvTabCloseEventArgs`
 

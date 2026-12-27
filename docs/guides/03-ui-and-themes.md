@@ -348,6 +348,7 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 - **树的键盘**：Alt+↑、Alt+↓ 在同一个上级里移动，Alt+→ 放进上一项，Alt+← 放到上级后面。**标签页**用 Alt+←、Alt+→，竖的标签条用 Alt+↑、Alt+↓。
 - 树默认 `dropPlaces = "both"`，可以放进一项。只换次序、不许改层级时，在 `onDragOver` 里比较 `place.parent`，不合适就 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)`。
 - 拖着东西停在收起的节点或另一个标签上 0.7 秒，节点会展开，标签会切过去。
+- `TabView` 的 `selectedIndex` 是应用要的那一页；如果那一页被设成 `TabView.disabled = true`，界面会临时显示最近的能用的页，`selectedIndex` 不变也不发 `onTabChange`，重新启用后自然回到那一页。
 
 ### 拖文字
 

@@ -419,6 +419,8 @@
       "bindable": true,
       "animatable": false,
       "affects": [
+        "measure",
+        "arrange",
         "render",
         "semantics"
       ]
