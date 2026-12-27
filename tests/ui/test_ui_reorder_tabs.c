@@ -1833,6 +1833,70 @@ static void test_tabs_at_random(void)
     LNV_CHECK(dropped > 400u);
 }
 
+static void tb_stuck_detach_b(TbUi *f)
+{
+    if (lnv_node_parent(f->ui, f->page[1]).id == f->tabs.id) {
+        LNV_CHECK_OK(lnv_node_detach(f->ui, f->page[1]));
+    }
+}
+
+typedef struct TbStuckCtx {
+    TbUi *f;
+    bool armed;
+    uint32_t enters;
+    uint32_t finishes;
+} TbStuckCtx;
+
+static void tb_stuck_enter(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TbStuckCtx *c = (TbStuckCtx *)user;
+    LNV_UNUSED(ev);
+    if (!c->armed) return;
+    c->armed = false;
+    c->enters++;
+    if (lnv_node_parent(ui, c->f->page[1]).id == 0u) {
+        LNV_CHECK_OK(lnv_node_append(ui, c->f->tabs, c->f->page[1]));
+    }
+}
+
+static void tb_stuck_finish(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((TbStuckCtx *)user)->finishes++;
+}
+
+/* KI-1216 (TabView): detaching the dragged tab during POINTER_UP's onDragOver sets rows_lost=true, then re-attaching it in
+ * onPointerEnter clears rows_lost=false before lnv_uidrag_step_. The drag must still cancel instead of staying stuck. */
+static void test_tabs_stuck_on_release(void)
+{
+    TbUi f;
+    TbStuckCtx c;
+    if (!tb_open_drag(&f, "aBCD")) return;
+    memset(&c, 0, sizeof(c));
+    c.f = &f;
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.tabs, LNV_UI_EVENT_POINTER_ENTER, 0u, tb_stuck_enter, &c, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.tabs, LNV_UI_EVENT_DRAG_FINISH, 0u, tb_stuck_finish, &c, NULL));
+    tb_lift(&f, 'B', 1u);
+    tb_to(&f, 140.0f, 16.0f);
+    LNV_REQUIRE(tb_dragging(&f));
+    f.hook[TB_IN_OVER] = tb_stuck_detach_b;
+    c.armed = true;
+    tb_up(&f, 150.0f, 16.0f);
+    tb_step(&f, 16);
+    LNV_CHECK_EQ_U64(c.enters, 1u);
+    LNV_CHECK(!tb_dragging(&f));
+    LNV_CHECK_EQ_U64(c.finishes, 1u);
+    /* Must be able to start and finish a fresh drag right afterwards. */
+    tb_lift(&f, 'C', 1u);
+    LNV_CHECK(tb_dragging(&f));
+    tb_up(&f, 10.0f, 16.0f);
+    tb_step(&f, 16);
+    LNV_CHECK(!tb_dragging(&f));
+    LNV_CHECK_EQ_U64(c.finishes, 2u);
+    tb_close(&f);
+}
+
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
@@ -1864,5 +1928,6 @@ LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.reorder.tabs_in_pages", test_tabs_in_pages },
     { "ui.reorder.tabs_out_of_memory", test_tabs_out_of_memory },
     { "ui.reorder.tabs_at_random", test_tabs_at_random },
+    { "ui.reorder.tabs_stuck_on_release", test_tabs_stuck_on_release },
 };
 LNV_TEST_SUITE_COUNT(ui_reorder_tabs);

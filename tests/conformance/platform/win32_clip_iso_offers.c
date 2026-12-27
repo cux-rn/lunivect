@@ -602,9 +602,30 @@ static int iso_offers_files_(LnvPlatform *p, const wchar_t *desktop)
     return 0;
 }
 
+static const wchar_t *g_iso_steal_desktop_;
+
+/* Another process takes the clipboard without pumping our thread's messages, leaving WM_DESTROYCLIPBOARD queued. */
+static bool iso_peer_steals_no_pump_(const wchar_t *desktop)
+{
+    HANDLE peer = iso_start_(desktop, "copy stolen");
+    DWORD code = 1u;
+    if (peer == NULL) return false;
+    if (WaitForSingleObject(peer, 10000u) == WAIT_OBJECT_0) (void)GetExitCodeProcess(peer, &code);
+    else (void)TerminateProcess(peer, 98u);
+    CloseHandle(peer);
+    return code == 0u;
+}
+
+static void iso_peer_steals_during_(IsoOffer *o)
+{
+    LNV_UNUSED(o);
+    ISO_NOTE(iso_peer_steals_no_pump_(g_iso_steal_desktop_));
+}
+
 static int iso_offers_in_the_middle_(LnvPlatform *p, const wchar_t *desktop)
 {
     static const char *const types[2] = { "text/plain", "x-iso/bytes" };
+    static const char *const file_types[2] = { "text/uri-list", "text/plain" };
     LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
     LnvEvent ev;
     IsoOffer o;
@@ -628,6 +649,34 @@ static int iso_offers_in_the_middle_(LnvPlatform *p, const wchar_t *desktop)
     ISO_CHECK(lnv_platform_clipboard_flush(p) == LNV_OK);
     ISO_CHECK(o.provides == 1u && o.releases == 1u && CountClipboardFormats() == 0);
     ISO_CHECK(iso_offer_(&o, p, types, 2u) == LNV_OK && lnv_platform_clipboard_clear(p) == LNV_OK && o.releases == 2u);
+
+    /* KI-1229: another process stole the clipboard before flush (WM_DESTROYCLIPBOARD not yet pumped):
+     * flush must not call provide/make_files and must release the offer immediately. */
+    memset(&o, 0, sizeof(o));
+    o.late = true;
+    o.list = "file:///C:/a%20b\r\n";
+    o.plain = "p";
+    ISO_CHECK(iso_offer_(&o, p, file_types, 2u) == LNV_OK);
+    ISO_CHECK(iso_peer_steals_no_pump_(desktop));
+    ISO_CHECK(lnv_platform_clipboard_flush(p) == LNV_OK);
+    ISO_CHECK(o.provides == 0u && o.asked[0] == '\0' && o.releases == 1u);
+    while (lnv_platform_poll_event(p, &ev)) {}
+    ISO_CHECK(o.releases == 1u);
+
+    /* KI-1229: another process steals the clipboard during provide inside flush:
+     * skip make_files and later formats, and release immediately. */
+    g_iso_steal_desktop_ = desktop;
+    memset(&o, 0, sizeof(o));
+    o.late = true;
+    o.list = "file:///C:/a%20b\r\n";
+    o.plain = "p";
+    o.during = iso_peer_steals_during_;
+    ISO_CHECK(iso_offer_(&o, p, file_types, 2u) == LNV_OK);
+    ISO_CHECK(lnv_platform_clipboard_flush(p) == LNV_OK);
+    ISO_CHECK(g_iso_bad_ == 0 && strcmp(o.asked, "text/uri-list;") == 0 && o.provides == 1u && o.releases == 1u);
+    while (lnv_platform_poll_event(p, &ev)) {}
+    ISO_CHECK(o.releases == 1u);
+    g_iso_steal_desktop_ = NULL;
 
     memset(&o, 0, sizeof(o));
     o.bytes = "b";

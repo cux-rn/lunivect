@@ -187,16 +187,36 @@ static size_t lnv_uidrag_text_clamp_(const LnvUi *ui, const LnvUiNode_ *n, const
     return at;
 }
 
-/* A hash of all of the text of `n`, by eight bytes. */
-static uint64_t lnv_uidrag_text_sum_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiEditHooks_ *hooks)
+/* A hash of all of the text of `n` (skipping [skip_lo, skip_hi) when skip_hi > skip_lo), by eight bytes. */
+static uint64_t lnv_uidrag_text_sum_skip_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiEditHooks_ *hooks,
+                                          size_t skip_lo, size_t skip_hi)
 {
     uint64_t h = 14695981039346656037ull, some;
-    size_t at;
-    for (at = 0u, some = 0u; hooks->read(ui, n, at, (char *)&some, sizeof(some)) > 0u; at += sizeof(some), some = 0u) {
+    size_t at = 0u;
+    for (;;) {
+        char *dst = (char *)&some;
+        size_t need = sizeof(some), got = 0u;
+        some = 0u;
+        while (need > 0u) {
+            size_t chunk, r;
+            if (at >= skip_lo && at < skip_hi) at = skip_hi;
+            chunk = at < skip_lo && skip_lo - at < need ? skip_lo - at : need;
+            r = hooks->read(ui, n, at, dst + got, chunk);
+            if (r == 0u) break;
+            at += r;
+            got += r;
+            need -= r;
+        }
+        if (got == 0u) break;
         h = (h ^ some) * 1099511628211ull;
         h ^= h >> 32;
     }
     return h;
+}
+
+static uint64_t lnv_uidrag_text_sum_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiEditHooks_ *hooks)
+{
+    return lnv_uidrag_text_sum_skip_(ui, n, hooks, 0u, 0u);
 }
 
 /* `text` in place of [lo, hi) of `node`; `back`: LnvUiEditPut_.back. See LnvUiEditHooks_.put. */
@@ -304,14 +324,24 @@ bool lnv_uidrag_text_gone_(LnvUi *ui, LnvUiDragPayload_ *p)
         inside = p->put_at > p->put_from && p->put_at < p->put_from + p->text_len;
         lo = inside ? p->put_at : p->put_at <= p->put_from ? p->put_from + p->put_len : p->put_from;
         if (!lnv_uidrag_has_text_(ui, n, lo, p->text, p->text_len, &len)) return false;
+        /* Only remove the inserted copy if doing so actually restores the original document text. */
+        if (inside && lnv_uidrag_text_sum_skip_(ui, n, hooks, lo, lo + p->put_len) != p->put_sum) return false;
     } else if ((ours && !grown && lnv_uidrag_text_sum_(ui, n, hooks) != p->put_sum) ||
                !lnv_uidrag_text_is_there_(ui, n, p, &lo)) {
         return false; /* somebody has changed it, or it does not show all of the document */
     }
-    if (lnv_uidrag_put_(ui, p->source, lo, lo + p->text_len, "", 0u, false) != LNV_OK) return false;
+    if (lnv_uidrag_put_(ui, p->source, lo, lo + (inside ? p->put_len : p->text_len), "", 0u, false) != LNV_OK) return false;
     lnv_uidrag_text_commit_(ui, p->source, true);
     /* Whatever the target shows, and however that is bound: only now is it known whether the text is still there. */
-    if (!ours || inside || lnv_uidrag_text_stayed_(ui, p, &has)) return true;
+    if (!ours) return true;
+    if (inside) {
+        /* When a single-line control stripped line breaks, removing put_len must restore the exact original text. */
+        n = lnv_ui_get_node_(ui, p->source);
+        hooks = lnv_uidrag_edit_(ui, n);
+        return hooks != NULL && hooks->read(ui, n, 0u, NULL, SIZE_MAX) == p->put_size &&
+               lnv_uidrag_text_sum_(ui, n, hooks) == p->put_sum;
+    }
+    if (lnv_uidrag_text_stayed_(ui, p, &has)) return true;
     p->put_from = lo;
     p->refs++;
     d->owed = p;

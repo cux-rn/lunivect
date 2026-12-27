@@ -286,8 +286,10 @@ LNV_API LnvResult lnv_settings_load_file(LnvSettings *s, LnvSettingsLayer layer,
  * disappears because of `unset`.
  * - To the bound path: writes the keys changed since the last load or save, so several running
  *   instances can share one file. After `clear_layer` or `load_json` the layer replaces the file.
- * - To any other path (an export): writes every key of the layer and removes the unset ones. The
- *   bound path and the recorded changes stay, so a later save to the bound path is still complete.
+ * - To any other path (an export): always merges into the file even after `clear_layer` or
+ *   `load_json`, keeping its other keys and higher `schema_version`, writing every key of the
+ *   layer, and removing the unset ones. The bound path and the recorded changes stay, so a later
+ *   save to the bound path is still complete.
  * The bound path is the string last passed to `lnv_settings_load_file`, or to the first successful
  * save if nothing was loaded; paths are compared as strings. An application that moves its settings
  * to a new file calls `lnv_settings_load_file` once for the new path after saving there.

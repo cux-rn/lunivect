@@ -40,8 +40,8 @@ static const uint8_t lnv_macos_hotkeys_codes_[108] = {
 
 static uint32_t lnv_macos_hotkeys_code_(void *state, LnvKey key)
 {
-    /* SDL knows on which key the layout of now has a character. */
-    const uint32_t scancode = (key & LNV_KEY_SCANCODE_MASK) != 0u ? key & ~LNV_KEY_SCANCODE_MASK : (uint32_t)SDL_GetScancodeFromKey((SDL_Keycode)key, NULL);
+    /* SDL knows on which key the layout of now has a character; verify it exists in the current layout. */
+    const uint32_t scancode = (key & LNV_KEY_SCANCODE_MASK) != 0u ? key & ~LNV_KEY_SCANCODE_MASK : lnv_hotkeys_sdl_scancode_(key);
     uint32_t code = scancode >= 4u && scancode < 4u + LNV_ARRAY_COUNT(lnv_macos_hotkeys_codes_) ? lnv_macos_hotkeys_codes_[scancode - 4u] : 0u;
     LNV_UNUSED(state);
     /* Keyboards with the ISO layout report these two the other way round (as SDL_cocoakeyboard.m has it). */
@@ -107,8 +107,13 @@ LnvResult lnv_macos_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_s
 {
     static const LnvHotkeySystem_ system = {lnv_macos_hotkeys_code_, lnv_macos_hotkeys_add_, lnv_macos_hotkeys_remove_, NULL, lnv_macos_hotkeys_close_};
     static const EventTypeSpec pressed = {kEventClassKeyboard, kEventHotKeyPressed};
-    LnvMacosHotkeys_ *const h = (LnvMacosHotkeys_ *)lnv_alloc(p->allocator, sizeof(*h), sizeof(void *));
+    const char *const driver = SDL_GetCurrentVideoDriver();
+    LnvMacosHotkeys_ *h;
     OSStatus status;
+    if (driver == NULL || strcmp(driver, "cocoa") != 0) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_hotkeys_set: SDL has no Cocoa display (driver \"%s\")", driver != NULL ? driver : "");
+    }
+    h = (LnvMacosHotkeys_ *)lnv_alloc(p->allocator, sizeof(*h), sizeof(void *));
     if (h == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_hotkeys_set: out of memory");
     memset(h, 0, sizeof(*h));
     h->p = p;
