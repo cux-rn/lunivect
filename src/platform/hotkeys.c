@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(LNV_PLATFORM_LINUX) && defined(LNV_PLATFORM_HAS_SDL3)
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_MACOS)) && defined(LNV_PLATFORM_HAS_SDL3)
 #  include <SDL3/SDL.h>
 #endif
 
@@ -261,6 +261,20 @@ static void lnv_hotkeys_close_(LnvPlatform *p)
     lnv_free(p->allocator, h, sizeof(*h), sizeof(void *));
     p->hotkeys = NULL;
 }
+
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_MACOS)) && defined(LNV_PLATFORM_HAS_SDL3)
+/* The scancode of the key that LnvKeyEventData calls `key` with the layout of now, else of one that types it with Shift; 0: none. */
+uint32_t lnv_hotkeys_sdl_scancode_(LnvKey key)
+{
+    SDL_Keymod mods = SDL_KMOD_NONE;
+    uint32_t sc;
+    for (sc = LNV_SCANCODE_A; sc <= 100u; ++sc) {
+        if (SDL_GetKeyFromScancode((SDL_Scancode)sc, SDL_KMOD_NONE, true) == (SDL_Keycode)key) return sc;
+    }
+    sc = (uint32_t)SDL_GetScancodeFromKey((SDL_Keycode)key, &mods);   /* for a character that is not there, its place on a US keyboard */
+    return SDL_GetKeyFromScancode((SDL_Scancode)sc, mods, false) == (SDL_Keycode)key ? sc : 0u;
+}
+#endif
 
 /* In a Wayland session the desktop would have to be asked, through its portal. SDL may run on XWayland there, but keys that
  * are grabbed there never come while a Wayland window has the focus, so that is no way out. */

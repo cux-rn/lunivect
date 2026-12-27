@@ -101,18 +101,6 @@ static unsigned long lnv_x11_hotkeys_keysym_(LnvKey key)
     return key <= 0xFFu ? key : 0x01000000ul + key;        /* Latin-1, else Unicode */
 }
 
-/* The scancode of the key that LnvKeyEventData calls `key` with the layout of now, else of one that types it with Shift; 0: none. */
-static uint32_t lnv_x11_hotkeys_scancode_(LnvKey key)
-{
-    SDL_Keymod mods = SDL_KMOD_NONE;
-    uint32_t sc;
-    for (sc = LNV_SCANCODE_A; sc <= 100u; ++sc) {
-        if (SDL_GetKeyFromScancode((SDL_Scancode)sc, SDL_KMOD_NONE, true) == (SDL_Keycode)key) return sc;
-    }
-    sc = (uint32_t)SDL_GetScancodeFromKey((SDL_Keycode)key, &mods);   /* for a character that is not there, its place on a US keyboard */
-    return SDL_GetKeyFromScancode((SDL_Scancode)sc, mods, false) == (SDL_Keycode)key ? sc : 0u;
-}
-
 /* 0 is AnyKey for XGrabKey: a key that is not there must never get to it. */
 static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
 {
@@ -126,7 +114,7 @@ static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
     /* A character: SDL knows on which key the layout of now has it. XKeysymToKeycode takes the first layout that the user has set
      * up, also while another one is in use, and knows many letters only by older numbers than Unicode. */
     if ((key & LNV_KEY_SCANCODE_MASK) == 0u && h->api.keysym_to_keycode(h->dpy, 0xFF0Dul) == 36 && h->api.keysym_to_keycode(h->dpy, ' ') == 65) {
-        const uint32_t scancode = lnv_x11_hotkeys_scancode_(key);
+        const uint32_t scancode = lnv_hotkeys_sdl_scancode_(key);
         if (scancode >= LNV_SCANCODE_A && scancode < LNV_SCANCODE_A + LNV_ARRAY_COUNT(main_block)) return main_block[scancode - LNV_SCANCODE_A];
         if (scancode == 100u) return 94u;                  /* next to the left Shift */
     }
