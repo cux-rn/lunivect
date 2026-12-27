@@ -228,6 +228,31 @@ static void lnv_uianim_call_user_(LnvUi *ui, const LnvAnimCallbackInfo *info, Ln
     lnv_ui_flush_deferred_destroys_(ui);
 }
 
+/* Reclaim the UI slot (and any unowned driver record when seek/finish skipped AUTO_DESTROY) after an
+ * AUTO_DESTROY callback returns without restarting the animation (KI-1260). */
+static void lnv_uianim_finish_recycled_(LnvUi *ui, LnvAnim anim, bool allow_hold)
+{
+    LnvUiAnimSlot_ *slot = lnv_uianim_find_slot_by_anim_(ui, anim);
+    LnvAnimState st;
+    if (slot == NULL) return;
+    st = lnv_anim_state(ui->anim_driver, anim);
+    if (st == LNV_ANIM_STATE_RUNNING || st == LNV_ANIM_STATE_DELAYED ||
+        st == LNV_ANIM_STATE_PAUSED || st == LNV_ANIM_STATE_IDLE) {
+        return;
+    }
+    if (!allow_hold || slot->over || st != LNV_ANIM_STATE_FINISHED) {
+        lnv_uianim_drop_val_(ui, slot, true);
+    } else {
+        /* What the slot still holds stays without the handle, until another animation takes its place. */
+        lnv_uifx_anim_free_(ui, slot->lists);
+        slot->lists = NULL;
+        slot->active = false;
+        slot->anim.id = 0u;
+        if (ui->active_anim_count > 0u) ui->active_anim_count--;
+    }
+    if (st != LNV_ANIM_STATE_INVALID) lnv_anim_destroy(ui->anim_driver, anim);
+}
+
 static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
 {
     LnvUi *ui = (LnvUi *)user;
@@ -258,17 +283,7 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
         if (notify) (void)lnv_uiprop_notify_change_(ui, n, pe);
     }
     lnv_uianim_call_user_(ui, info, user_cb, user_data);
-    if (!recycled) return;
-    /* What the slot still holds stays without the handle, until another animation takes its place. */
-    slot = lnv_uianim_find_slot_by_anim_(ui, info->anim);
-    if (slot == NULL || lnv_anim_state(ui->anim_driver, info->anim) != LNV_ANIM_STATE_FINISHED) return;
-    if (slot->over) {
-        lnv_uianim_drop_val_(ui, slot, true);
-        return;
-    }
-    slot->active = false;
-    slot->anim.id = 0u;
-    if (ui->active_anim_count > 0u) ui->active_anim_count--;
+    if (recycled) lnv_uianim_finish_recycled_(ui, info->anim, true);
 }
 
 static void lnv_uianim_on_cancel_(const LnvAnimCallbackInfo *info, void *user)
@@ -285,9 +300,7 @@ static void lnv_uianim_on_cancel_(const LnvAnimCallbackInfo *info, void *user)
     lnv_uianim_set_over_(ui, slot, true);
     lnv_uianim_drop_val_(ui, slot, false);
     lnv_uianim_call_user_(ui, info, user_cb, user_data);
-    if (!recycled) return;
-    slot = lnv_uianim_find_slot_by_anim_(ui, info->anim);
-    if (slot != NULL && slot->over) lnv_uianim_drop_val_(ui, slot, true);
+    if (recycled) lnv_uianim_finish_recycled_(ui, info->anim, false);
 }
 
 /* NULL: the application's own, which moves no property. */

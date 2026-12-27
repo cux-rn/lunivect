@@ -1461,6 +1461,77 @@ static void test_animate_to_without_motion(void)
     }
 }
 
+typedef struct UatReentryLeak_ {
+    LnvAnimDriver *driver;
+    int mode;
+    LnvAnim last_anim;
+} UatReentryLeak_;
+
+static void uat_reentry_leak_complete_(const LnvAnimCallbackInfo *info, void *user)
+{
+    UatReentryLeak_ *ctx = (UatReentryLeak_ *)user;
+    ctx->last_anim = info->anim;
+    if (ctx->mode == 0) {
+        LNV_CHECK_OK(lnv_anim_cancel(ctx->driver, info->anim));
+    } else if (ctx->mode == 1 || ctx->mode == 3) {
+        LNV_CHECK_OK(lnv_anim_seek(ctx->driver, info->anim, 100 * LNV_NS_PER_MS));
+    } else {
+        LNV_CHECK_OK(lnv_anim_finish(ctx->driver, info->anim));
+    }
+}
+
+/* KI-1260: Cancelling, seeking to end, or finishing an AUTO_DESTROY animation inside on_complete
+ * must neither leak the UI slot nor leave an unowned AnimRec_ alive in LnvAnimDriver. */
+static void test_recycled_callback_reentry_no_leak(void)
+{
+    int mode;
+    for (mode = 0; mode < 4; ++mode) {
+        AnimUi f;
+        UatReentryLeak_ ctx;
+        LnvAnimDesc d;
+        LnvAllocStats warm, end_st;
+        size_t warm_slots = 0u;
+        int i;
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.driver = f.driver;
+        ctx.mode = mode;
+
+        for (i = 0; i < 80; ++i) {
+            d = lnv_anim_desc_default();
+            d.from = lnv_anim_value_f32(0.8f);
+            d.to = lnv_anim_value_f32(0.2f);
+            d.duration_ns = 100 * LNV_NS_PER_MS;
+            d.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+            d.fill_mode = mode == 3 ? LNV_ANIM_FILL_FORWARDS : LNV_ANIM_FILL_NONE;
+            d.flags = LNV_ANIM_AUTO_DESTROY;
+            d.on_complete = uat_reentry_leak_complete_;
+            d.user = &ctx;
+            ctx.last_anim.id = 0u;
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+            uat_step(&f, 0);
+            uat_step(&f, 100);
+            LNV_CHECK(ctx.last_anim.id != 0u);
+            LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, ctx.last_anim), LNV_ANIM_STATE_INVALID);
+            if (mode == 3) {
+                LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.2f, 1e-4f);
+            } else {
+                LNV_CHECK_EQ_U64(lnv_ui_get_node_(f.ui, f.node)->first_anim_slot, LNV_UI_ANIM_SLOT_NONE);
+            }
+            if (i == 4) {
+                warm_slots = f.ui->anim_slots.count;
+                lnv_tracking_allocator_stats(&f.tracker, &warm);
+            }
+        }
+        lnv_tracking_allocator_stats(&f.tracker, &end_st);
+        LNV_CHECK_EQ_U64(f.ui->anim_slots.count, warm_slots);
+        LNV_CHECK_EQ_U64(end_st.live_bytes, warm.live_bytes);
+        uat_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.destroy", test_destroy},
     {"ui.anim.destroy_other_values", test_destroy_other_values},
@@ -1486,5 +1557,6 @@ LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.told_of_the_start", test_told_of_the_start},
     {"ui.anim.told_of_the_start_of_lists", test_told_of_the_start_of_lists},
     {"ui.anim.events_of_values_in_between", test_events_of_values_in_between},
+    {"ui.anim.recycled_callback_reentry_no_leak", test_recycled_callback_reentry_no_leak},
 };
 LNV_TEST_SUITE_COUNT(ui_anim);
