@@ -2410,7 +2410,7 @@ static LnvResult rt_build_inline_style_(LnvLayoutInstance *inst, const LnvLayout
 static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in,
                                           const LnvLayoutDoc *doc, const LnvlSemaNode *sn,
                                           const InstScope_ *scope, bool is_patch,
-                                          LnvLayoutPatchStats *stats)
+                                          LnvLayoutPatchStats *stats, bool *out_committed)
 {
     const char *new_id = NULL;
     uint32_t i, j;
@@ -2875,6 +2875,11 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
     /* Install new UI bindings before clearing removed or writing static props so even an internal
      * OOM inside lnv_node_bind leaves static properties untouched and retryable. */
     committed_props = true;
+    if (out_committed != NULL) *out_committed = true;
+    if (is_patch) {
+        in->scope_frame = scope->frame;
+        in->id_override = scope->id_override;
+    }
     {
         uint32_t np_idx = 0u;
         inst_node_clear_bindings_(inst, in);
@@ -3104,6 +3109,15 @@ cleanup:
     return r;
 }
 
+static void frame_list_free_(const LnvAllocator *alloc, LnvLayoutParamFrame_ *head)
+{
+    while (head != NULL) {
+        LnvLayoutParamFrame_ *nxt = head->next;
+        frame_free_(alloc, head);
+        head = nxt;
+    }
+}
+
 /* ==== Node Destruction ======================================================================= */
 
 static void inst_node_destroy_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, bool destroy_ui_nodes)
@@ -3154,15 +3168,8 @@ static void inst_node_destroy_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, 
         for (i = 0u; i < in->applied_class_count; ++i) rt_strfree_(inst->alloc, in->applied_classes[i]);
         lnv_free(inst->alloc, in->applied_classes, (size_t)in->applied_class_count * sizeof(char *), LNV_ALIGNOF(char *));
     }
-    {
-        LnvLayoutParamFrame_ *pf = in->param_frames;
-        while (pf != NULL) {
-            LnvLayoutParamFrame_ *next_pf = pf->next;
-            frame_free_(inst->alloc, pf);
-            pf = next_pf;
-        }
-        in->param_frames = NULL;
-    }
+    frame_list_free_(inst->alloc, in->param_frames);
+    in->param_frames = NULL;
     rt_strfree_(inst->alloc, in->stable_key);
     rt_strfree_(inst->alloc, in->owned_repeat_prefix);
     if (inst->live_node_count > 0u) inst->live_node_count--;
@@ -3779,53 +3786,71 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
     return LNV_OK;
 }
 
-static LnvResult frame_build_initial_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t sema_idx,
-                                      LnvNode parent_ui, const InstScope_ *scope,
-                                      LnvLayoutParamFrame_ **out_frame)
+/* Iteratively unwind a chain of non-`when` COMPONENT_REF nodes onto the heap (innermost at *out_frames)
+ * so deep component nesting uses O(1) call stack during both build and hot reload (RFC-0044 §7 #18). */
+static LnvResult inst_unwind_comp_refs_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t sema_idx,
+                                        LnvNode ui_at, const InstScope_ *scope,
+                                        uint32_t *out_sema_idx, InstScope_ *out_scope,
+                                        LnvLayoutParamFrame_ **out_frames)
 {
-    const LnvlSemaNode *sn = &doc->sema->nodes[sema_idx];
-    const LnvlSemaComp *comp;
-    LnvLayoutParamFrame_ *frame;
-    uint32_t i;
-    LnvResult r;
+    const LnvlSemaDoc *sd = doc->sema;
+    LnvLayoutParamFrame_ *head = NULL;
+    InstScope_ cur_scope = *scope;
+    uint32_t cur_idx = sema_idx;
+    LnvResult r = LNV_OK;
 
-    if (sn->sym_widget >= doc->sema->comp_count) return LNV_ERR_INVALID_DATA;
-    comp = &doc->sema->comps[sn->sym_widget];
-    if (comp->template_root_node >= doc->sema->node_count) return LNV_ERR_INVALID_DATA;
+    *out_frames = NULL;
+    while (cur_idx < sd->node_count) {
+        const LnvlSemaNode *sn = &sd->nodes[cur_idx];
+        const LnvlSemaComp *comp;
+        LnvLayoutParamFrame_ *frame;
+        uint32_t i;
+        if (sn->kind != LNVL_SNODE_COMPONENT_REF) break;
+        if (cur_idx != sema_idx && sn->has_when) break;
+        if (cur_scope.depth >= LNVL_MAX_NESTING_DEPTH) { r = LNV_ERR_LIMIT_EXCEEDED; goto fail; }
+        if (sn->sym_widget >= sd->comp_count) { r = LNV_ERR_INVALID_DATA; goto fail; }
+        comp = &sd->comps[sn->sym_widget];
+        if (comp->template_root_node >= sd->node_count) { r = LNV_ERR_INVALID_DATA; goto fail; }
 
-    frame = frame_alloc_(inst->alloc, comp->param_count);
-    if (frame == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    frame->doc = doc;
-    frame->comp_node = sema_idx;
-    frame->target_comp = sn->sym_widget;
-    frame->outer = scope->frame;
-    frame->repeat_prefix = scope->repeat_prefix;
-    frame->repeat_index = scope->repeat_index;
-    frame_compute_masks_(frame);
+        frame = frame_alloc_(inst->alloc, comp->param_count);
+        if (frame == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        frame->doc = doc;
+        frame->comp_node = cur_idx;
+        frame->target_comp = sn->sym_widget;
+        frame->outer = cur_scope.frame;
+        frame->repeat_prefix = cur_scope.repeat_prefix;
+        frame->repeat_index = cur_scope.repeat_index;
+        frame->next = head;
+        head = frame;
+        frame_compute_masks_(frame);
 
-    /* Evaluate constant & onetime params now; dynamic params are evaluated on demand via frame_refresh_
-     * by each consumer with the consumer's exact ui_node and prop_id. */
-    for (i = 0u; i < comp->param_count; ++i) {
-        uint32_t steps = 0u;
-        if (i < 64u && ((frame->dynamic >> i) & 1u) != 0u) continue;
-        if (frame->outer != NULL && frame->outer->dynamic != 0ull) {
-            uint64_t om = frame_slot_outer_mask_(frame, i);
-            if (om != 0ull) {
-                r = frame_refresh_(inst, frame->outer, om, parent_ui, 0u, NULL, &steps, true, 0u, NULL);
-                if (r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_PRECONDITION) {
-                    frame_free_(inst->alloc, frame);
-                    return r;
+        /* Evaluate constant & onetime params now; dynamic params evaluate on demand via frame_refresh_. */
+        for (i = 0u; i < comp->param_count; ++i) {
+            uint32_t steps = 0u;
+            if (i < 64u && ((frame->dynamic >> i) & 1u) != 0u) continue;
+            if (frame->outer != NULL && frame->outer->dynamic != 0ull) {
+                uint64_t om = frame_slot_outer_mask_(frame, i);
+                if (om != 0ull) {
+                    r = frame_refresh_(inst, frame->outer, om, ui_at, 0u, NULL, &steps, true, 0u, NULL);
+                    if (r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_PRECONDITION) goto fail;
                 }
             }
+            r = frame_eval_param_(inst, frame, i, ui_at, 0u, NULL, &steps, true, false, NULL);
+            if (r != LNV_OK) goto fail;
         }
-        r = frame_eval_param_(inst, frame, i, parent_ui, 0u, NULL, &steps, true, false, NULL);
-        if (r != LNV_OK) {
-            frame_free_(inst->alloc, frame);
-            return r;
-        }
+        if (sn->id_str != 0u) cur_scope.id_override = rt_doc_str_(doc, sn->id_str);
+        cur_scope.frame = frame;
+        cur_scope.depth++;
+        cur_idx = comp->template_root_node;
     }
-    *out_frame = frame;
+    *out_sema_idx = cur_idx;
+    *out_scope = cur_scope;
+    *out_frames = head;
     return LNV_OK;
+
+fail:
+    frame_list_free_(inst->alloc, head);
+    return r;
 }
 
 static LnvResult inst_build_comp_ref_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t sema_idx,
@@ -3833,32 +3858,24 @@ static LnvResult inst_build_comp_ref_node_(LnvLayoutInstance *inst, const LnvLay
                                            const char *stable_key_override,
                                            LnvLayoutInstNode_ **out_node, LnvLayoutPatchStats *stats)
 {
-    const LnvlSemaNode *sn = &doc->sema->nodes[sema_idx];
-    const LnvlSemaComp *comp;
-    LnvLayoutParamFrame_ *frame = NULL;
-    LnvLayoutInstNode_ *in = NULL;
+    uint32_t target_idx = sema_idx;
     InstScope_ csc;
-    LnvResult r;
-
-    r = frame_build_initial_(inst, doc, sema_idx, parent_ui, scope, &frame);
+    LnvLayoutParamFrame_ *frames = NULL;
+    LnvLayoutInstNode_ *in = NULL;
+    LnvResult r = inst_unwind_comp_refs_(inst, doc, sema_idx, parent_ui, scope, &target_idx, &csc, &frames);
     if (r != LNV_OK) return r;
-    comp = &doc->sema->comps[sn->sym_widget];
 
-    inst_scope_from_outer_(&csc, scope, 1u);
-    csc.frame = frame;
-    csc.id_override = (sn->id_str != 0u) ? rt_doc_str_(doc, sn->id_str) : scope->id_override;
-    r = inst_build_node_(inst, doc, comp->template_root_node, parent_ui, before_ui, &csc,
+    r = inst_build_node_(inst, doc, target_idx, parent_ui, before_ui, &csc,
                          stable_key_override, false, &in, stats);
     if (r != LNV_OK) {
-        frame_free_(inst->alloc, frame);
+        frame_list_free_(inst->alloc, frames);
         return r;
     }
-    /* Append param frame to tail so nested component roots preserve innermost frame at head
-       while keeping outer frames alive for slot children and leak-free teardown. */
+    /* Append param frames to tail so nested roots keep innermost at head and outlive all descendants/Slots. */
     {
         LnvLayoutParamFrame_ **tail = &in->param_frames;
         while (*tail != NULL) tail = &(*tail)->next;
-        *tail = frame;
+        *tail = frames;
     }
     *out_node = in;
     return LNV_OK;
@@ -3887,10 +3904,32 @@ static bool inst_comp_has_named_slot_rec_(const LnvlSemaDoc *sd, uint32_t node_i
     return false;
 }
 
-/* Expand a Component Slot (default or named), recursively forwarding outer Slots while preserving caller scopes (KI-1310). */
-static LnvResult inst_expand_slot_children_(LnvLayoutInstance *inst, LnvNode parent_ui, LnvLayoutInstNode_ *parent_in,
-                                            LnvLayoutParamFrame_ *caller, const char *slot_name,
-                                            uint32_t depth, LnvLayoutPatchStats *stats)
+typedef LnvResult (*InstChildFn_)(void *user, const LnvLayoutDoc *doc, uint32_t sema_idx,
+                                  const InstScope_ *scope, const char *stable_key);
+
+static LnvResult inst_emit_child_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t parent_idx,
+                                  uint32_t child_idx, const InstScope_ *scope, InstChildFn_ cb, void *user)
+{
+    uint32_t nth;
+    char *ckey;
+    LnvResult r;
+    if (cb == NULL) {
+        (*(uint32_t *)user)++;
+        return LNV_OK;
+    }
+    nth = count_prior_same_kind_(doc->sema, parent_idx, child_idx);
+    ckey = compute_child_stable_key_(inst->alloc, doc, child_idx, nth);
+    if (ckey == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    r = cb(user, doc, child_idx, scope, ckey);
+    rt_strfree_(inst->alloc, ckey);
+    return r;
+}
+
+/* Walk a Component Slot (default or named), recursively forwarding outer Slots while preserving caller
+ * scopes (KI-1310). Shared by build and hot reload; cb == NULL counts children in *(uint32_t *)user. */
+static LnvResult inst_walk_slot_children_(LnvLayoutInstance *inst, LnvLayoutParamFrame_ *caller,
+                                          const char *slot_name, uint32_t depth,
+                                          InstChildFn_ cb, void *user)
 {
     const LnvlSemaNode *cn;
     InstScope_ sub_scope;
@@ -3921,7 +3960,7 @@ static LnvResult inst_expand_slot_children_(LnvLayoutInstance *inst, LnvNode par
                 match = !inst_comp_has_named_slot_rec_(caller->doc->sema, troot, sc_slot, 0u);
             }
             if (match) {
-                r = inst_expand_slot_children_(inst, parent_ui, parent_in, caller->outer, sc_slot, depth + 1u, stats);
+                r = inst_walk_slot_children_(inst, caller->outer, sc_slot, depth + 1u, cb, user);
                 if (r != LNV_OK) return r;
             }
             continue;
@@ -3931,19 +3970,51 @@ static LnvResult inst_expand_slot_children_(LnvLayoutInstance *inst, LnvNode par
         } else {
             if (sc_slot != NULL) continue;
         }
-        {
-            uint32_t nth = count_prior_same_kind_(caller->doc->sema, caller->comp_node, sc_idx);
-            char *ckey = compute_child_stable_key_(inst->alloc, caller->doc, sc_idx, nth);
-            LnvLayoutInstNode_ *cinst = NULL;
-            if (ckey == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            r = inst_build_node_(inst, caller->doc, sc_idx, parent_ui, rt_null_node_(), &sub_scope,
-                                 ckey, false, &cinst, stats);
-            rt_strfree_(inst->alloc, ckey);
-            if (r != LNV_OK) return r;
-            inst_link_child_(parent_in, cinst, NULL);
-        }
+        r = inst_emit_child_(inst, caller->doc, caller->comp_node, sc_idx, &sub_scope, cb, user);
+        if (r != LNV_OK) return r;
     }
     return LNV_OK;
+}
+
+static LnvResult inst_walk_widget_children_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc,
+                                            uint32_t sema_idx, const InstScope_ *scope,
+                                            InstChildFn_ cb, void *user)
+{
+    const LnvlSemaNode *sn = &doc->sema->nodes[sema_idx];
+    uint32_t cidx;
+    InstScope_ sub_scope;
+    inst_scope_from_outer_(&sub_scope, scope, 1u);
+
+    for (cidx = sn->first_child_idx; cidx != UINT32_MAX; cidx = doc->sema->nodes[cidx].next_sibling_idx) {
+        const LnvlSemaNode *csn = &doc->sema->nodes[cidx];
+        LnvResult r;
+        if (csn->kind == LNVL_SNODE_SLOT) {
+            const char *sname = (csn->slot_name_str != 0u) ? rt_doc_str_(doc, csn->slot_name_str) : NULL;
+            r = inst_walk_slot_children_(inst, scope->frame, sname, scope->depth + 1u, cb, user);
+        } else {
+            r = inst_emit_child_(inst, doc, sema_idx, cidx, &sub_scope, cb, user);
+        }
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+
+typedef struct InstBuildChildCtx_ {
+    LnvLayoutInstance   *inst;
+    LnvNode              parent_ui;
+    LnvLayoutInstNode_  *parent_in;
+    LnvLayoutPatchStats *stats;
+} InstBuildChildCtx_;
+
+static LnvResult inst_build_child_cb_(void *user, const LnvLayoutDoc *doc, uint32_t sema_idx,
+                                      const InstScope_ *scope, const char *stable_key)
+{
+    InstBuildChildCtx_ *ctx = (InstBuildChildCtx_ *)user;
+    LnvLayoutInstNode_ *cinst = NULL;
+    LnvResult r = inst_build_node_(ctx->inst, doc, sema_idx, ctx->parent_ui, rt_null_node_(),
+                                   scope, stable_key, false, &cinst, ctx->stats);
+    if (r == LNV_OK) inst_link_child_(ctx->parent_in, cinst, NULL);
+    return r;
 }
 
 static LnvResult inst_build_widget_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t sema_idx,
@@ -3956,8 +4027,7 @@ static LnvResult inst_build_widget_node_(LnvLayoutInstance *inst, const LnvLayou
     LnvWidgetClassId wcls = 0u;
     LnvNode uin = {0u};
     LnvLayoutInstNode_ *in = NULL;
-    uint32_t cidx;
-    InstScope_ sub_scope;
+    InstBuildChildCtx_ bctx;
     LnvResult r;
 
     r = inst_find_widget_(inst, wname, &wcls);
@@ -3991,33 +4061,21 @@ static LnvResult inst_build_widget_node_(LnvLayoutInstance *inst, const LnvLayou
         if (in->stable_key == NULL) { inst_node_destroy_(inst, in, true); return LNV_ERR_OUT_OF_MEMORY; }
     }
 
-    r = inst_apply_widget_attrs_(inst, in, doc, sn, scope, false, NULL);
+    r = inst_apply_widget_attrs_(inst, in, doc, sn, scope, false, NULL, NULL);
     if (r != LNV_OK) {
         inst_node_destroy_(inst, in, true);
         return r;
     }
     if (stats != NULL) stats->nodes_created++;
 
-    /* Instantiate children (expanding any Slot from component caller). */
-    for (cidx = sn->first_child_idx; cidx != UINT32_MAX; cidx = doc->sema->nodes[cidx].next_sibling_idx) {
-        const LnvlSemaNode *csn = &doc->sema->nodes[cidx];
-        if (csn->kind == LNVL_SNODE_SLOT) {
-            const char *sname = (csn->slot_name_str != 0u) ? rt_doc_str_(doc, csn->slot_name_str) : NULL;
-            r = inst_expand_slot_children_(inst, uin, in, scope->frame, sname, scope->depth + 1u, stats);
-            if (r != LNV_OK) { inst_node_destroy_(inst, in, true); return r; }
-            continue;
-        }
-        {
-            uint32_t nth = count_prior_same_kind_(doc->sema, sema_idx, cidx);
-            char *ckey = compute_child_stable_key_(inst->alloc, doc, cidx, nth);
-            LnvLayoutInstNode_ *cinst = NULL;
-            if (ckey == NULL) { inst_node_destroy_(inst, in, true); return LNV_ERR_OUT_OF_MEMORY; }
-            inst_scope_from_outer_(&sub_scope, scope, 1u);
-            r = inst_build_node_(inst, doc, cidx, uin, rt_null_node_(), &sub_scope, ckey, false, &cinst, stats);
-            rt_strfree_(inst->alloc, ckey);
-            if (r != LNV_OK) { inst_node_destroy_(inst, in, true); return r; }
-            inst_link_child_(in, cinst, NULL);
-        }
+    bctx.inst = inst;
+    bctx.parent_ui = uin;
+    bctx.parent_in = in;
+    bctx.stats = stats;
+    r = inst_walk_widget_children_(inst, doc, sema_idx, scope, inst_build_child_cb_, &bctx);
+    if (r != LNV_OK) {
+        inst_node_destroy_(inst, in, true);
+        return r;
     }
 
     *out_node = in;
@@ -4080,7 +4138,101 @@ static void inst_restore_child_order_(LnvLayoutInstance *inst, LnvLayoutInstNode
     }
 }
 
-/* ==== Differential Hot Reload Patching (RFC-0015 §6.3) ======================================= */
+/* ==== Differential Hot Reload Patching (RFC-0015 §6.3, RFC-0044 §5) ========================== */
+
+static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **slot_ptr,
+                                  const LnvLayoutDoc *new_doc, uint32_t new_sema_idx,
+                                  LnvNode parent_ui, LnvNode before_ui, const InstScope_ *scope,
+                                  const char *stable_key, LnvLayoutPatchStats *stats);
+
+/* Peek through non-`when` COMPONENT_REF chain to check if terminal node is a plain WIDGET of matching class. */
+static bool inst_can_preserve_widget_(LnvLayoutInstance *inst, const LnvLayoutDoc *doc, uint32_t sema_idx,
+                                      uint32_t depth, LnvWidgetClassId old_wcls, LnvResult *out_err)
+{
+    const LnvlSemaDoc *sd = doc->sema;
+    uint32_t cur = sema_idx;
+    *out_err = LNV_OK;
+    while (cur < sd->node_count) {
+        const LnvlSemaNode *sn = &sd->nodes[cur];
+        if (sn->has_when) return false;
+        if (sn->kind == LNVL_SNODE_WIDGET) {
+            const char *wn = rt_doc_str_(doc, sd->syms[sn->sym_widget].name_str);
+            LnvWidgetClassId wcls = 0u;
+            LnvResult r = inst_find_widget_(inst, wn, &wcls);
+            if (r != LNV_OK) { *out_err = r; return false; }
+            return wcls == old_wcls;
+        }
+        if (sn->kind != LNVL_SNODE_COMPONENT_REF || sn->sym_widget >= sd->comp_count) return false;
+        if (depth >= LNVL_MAX_NESTING_DEPTH) { *out_err = LNV_ERR_LIMIT_EXCEEDED; return false; }
+        depth++;
+        cur = sd->comps[sn->sym_widget].template_root_node;
+    }
+    return false;
+}
+
+typedef struct InstPatchChildCtx_ {
+    LnvLayoutInstance   *inst;
+    LnvLayoutInstNode_  *parent_in;
+    LnvLayoutInstNode_ **old_order;
+    LnvLayoutInstNode_ **new_order;
+    uint32_t             old_cnt;
+    uint32_t             child_cnt;
+    uint32_t             k;
+    bool                 container_is_single;
+    bool                 detached_for_single;
+    LnvLayoutPatchStats *stats;
+} InstPatchChildCtx_;
+
+static LnvResult inst_patch_child_cb_(void *user, const LnvLayoutDoc *doc, uint32_t sema_idx,
+                                      const InstScope_ *scope, const char *stable_key)
+{
+    InstPatchChildCtx_ *pctx = (InstPatchChildCtx_ *)user;
+    LnvLayoutInstNode_ *parent = pctx->parent_in;
+    LnvLayoutInstNode_ *match = NULL;
+    LnvLayoutInstNode_ *c;
+    LnvResult r;
+
+    if (pctx->k >= pctx->child_cnt) return LNV_ERR_LIMIT_EXCEEDED;
+    for (c = parent->first_child; c != NULL; c = c->next_sibling) {
+        if (c->stable_key != NULL && strcmp(c->stable_key, stable_key) == 0) {
+            match = c;
+            break;
+        }
+    }
+    if (match != NULL) {
+        LnvLayoutInstNode_ *orig_match = match;
+        inst_unlink_child_(match);
+        r = inst_patch_node_(pctx->inst, &match, doc, sema_idx, parent->ui_node, rt_null_node_(),
+                             scope, stable_key, pctx->stats);
+        if (r != LNV_OK) return r;
+        if (match != orig_match && pctx->old_order != NULL) {
+            uint32_t oi;
+            for (oi = 0u; oi < pctx->old_cnt; ++oi) {
+                if (pctx->old_order[oi] == orig_match) {
+                    pctx->old_order[oi] = match;
+                    break;
+                }
+            }
+        }
+        pctx->new_order[pctx->k++] = match;
+    } else {
+        LnvLayoutInstNode_ *created = NULL;
+        if (pctx->container_is_single && pctx->child_cnt == 1u && parent->first_child != NULL) {
+            /* Single-child container (e.g. ScrollView{Text} -> ScrollView{Column}): detach
+             * old UI child BEFORE building so no failed trial build or error log fires (44-E). */
+            LnvLayoutInstNode_ *oc;
+            for (oc = parent->first_child; oc != NULL; oc = oc->next_sibling) {
+                inst_detach_ui_nodes_(pctx->inst->ui, oc, parent->ui_node);
+            }
+            pctx->detached_for_single = true;
+        }
+        r = inst_build_node_(pctx->inst, doc, sema_idx, parent->ui_node, rt_null_node_(),
+                             scope, stable_key, false, &created, pctx->stats);
+        if (r != LNV_OK) return r;
+        pctx->new_order[pctx->k++] = created;
+    }
+    return LNV_OK;
+}
 
 static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **slot_ptr,
                                   const LnvLayoutDoc *new_doc, uint32_t new_sema_idx,
@@ -4089,148 +4241,82 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
 {
     LnvLayoutInstNode_ *old_in = *slot_ptr;
     const LnvlSemaNode *new_sn = &new_doc->sema->nodes[new_sema_idx];
-    LnvResult r;
+    LnvResult r = LNV_OK;
 
     if (scope->depth >= LNVL_MAX_NESTING_DEPTH) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
 
-    /* Can we preserve in place? Only when both are plain WIDGETs with matching class ID, no `when`,
-       and `old_in` does not own component parameter frames (44-T). */
-    if (old_in != NULL && old_in->kind == LNV_LAYOUT_INST_KIND_WIDGET &&
-        old_in->param_frames == NULL &&
-        new_sn->kind == LNVL_SNODE_WIDGET && !new_sn->has_when) {
-        const char *new_wname = rt_doc_str_(new_doc, new_doc->sema->syms[new_sn->sym_widget].name_str);
-        LnvWidgetClassId new_wcls = 0u;
-        r = inst_find_widget_(inst, new_wname, &new_wcls);
-        if (r != LNV_OK) return r;
-
-        if (new_wcls == old_in->widget_class) {
-            uint32_t child_cnt = new_sn->child_count;
-            uint32_t old_cnt = 0u;
-            LnvLayoutInstNode_ **new_order = NULL;
+    /* Preserve WIDGET or COMPONENT_REF in place when terminal node is a plain WIDGET of matching class. */
+    if (old_in != NULL && old_in->kind == LNV_LAYOUT_INST_KIND_WIDGET && !new_sn->has_when &&
+        (new_sn->kind == LNVL_SNODE_WIDGET || new_sn->kind == LNVL_SNODE_COMPONENT_REF)) {
+        LnvResult peek_err = LNV_OK;
+        bool can_preserve = inst_can_preserve_widget_(inst, new_doc, new_sema_idx, scope->depth,
+                                                      old_in->widget_class, &peek_err);
+        if (peek_err != LNV_OK) return peek_err;
+        if (can_preserve) {
+            uint32_t target_idx = new_sema_idx;
+            InstScope_ eff_scope = *scope;
+            LnvLayoutParamFrame_ *new_frames = NULL;
+            uint32_t child_cnt = 0u, old_cnt = 0u;
             LnvLayoutInstNode_ **old_order = NULL;
+            LnvLayoutInstNode_ **new_order = NULL;
             LnvLayoutInstNode_ *oc_it;
             bool container_is_single = inst_widget_is_single_child_(inst, old_in->widget_class);
-            uint32_t cidx, k = 0u;
-            size_t ord_bytes = 0u;
-            InstScope_ child_scope;
+            bool attrs_committed = false;
+            InstPatchChildCtx_ pctx;
 
+            /* Phase 0: build new frames, count expanded children (incl. Slots), and allocate order
+             * snapshots BEFORE mutating old_in so early failures leave old_in 100% untouched. */
+            if (new_sn->kind == LNVL_SNODE_COMPONENT_REF) {
+                r = inst_unwind_comp_refs_(inst, new_doc, new_sema_idx, parent_ui, scope,
+                                           &target_idx, &eff_scope, &new_frames);
+                if (r != LNV_OK) return r;
+            }
+            r = inst_walk_widget_children_(inst, new_doc, target_idx, &eff_scope, NULL, &child_cnt);
+            if (r != LNV_OK) goto patch_fail;
             if (container_is_single && child_cnt > 1u) {
-                /* Reject >1 children on a single-child container before mutating attrs or detaching UI (PR #373 #8). */
-                return LNV_ERR_INVALID_ARGUMENT;
+                r = LNV_ERR_INVALID_ARGUMENT;
+                goto patch_fail;
             }
-            r = inst_apply_widget_attrs_(inst, old_in, new_doc, new_sn, scope, true, stats);
-            if (r != LNV_OK) return r;
-            old_in->source_doc = new_doc;
-            old_in->sema_node_idx = new_sema_idx;
-            if (stats != NULL) stats->nodes_preserved++;
-
-            /* Snapshot original instance child order so any child failure restores exact parity (44-E). */
-            for (oc_it = old_in->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) {
-                old_cnt++;
-            }
+            for (oc_it = old_in->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) old_cnt++;
             if (old_cnt > 0u) {
                 uint32_t oi = 0u;
-                if (lnv_mul_overflow_size((size_t)old_cnt, sizeof(*old_order), &ord_bytes)) {
-                    return LNV_ERR_LIMIT_EXCEEDED;
-                }
-                old_order = (LnvLayoutInstNode_ **)lnv_alloc(inst->alloc, ord_bytes,
-                                                             LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                if (old_order == NULL) return LNV_ERR_OUT_OF_MEMORY;
-                for (oc_it = old_in->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) {
-                    old_order[oi++] = oc_it;
-                }
+                old_order = (LnvLayoutInstNode_ **)lnv_alloc_array(inst->alloc, old_cnt, sizeof(*old_order),
+                                                                   LNV_ALIGNOF(LnvLayoutInstNode_ *));
+                if (old_order == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto patch_fail; }
+                for (oc_it = old_in->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) old_order[oi++] = oc_it;
             }
             if (child_cnt > 0u) {
-                if (lnv_mul_overflow_size((size_t)child_cnt, sizeof(*new_order), &ord_bytes)) {
-                    if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                                    LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                    return LNV_ERR_LIMIT_EXCEEDED;
-                }
-                new_order = (LnvLayoutInstNode_ **)lnv_alloc(inst->alloc, ord_bytes,
-                                                             LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                if (new_order == NULL) {
-                    if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                                    LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                    return LNV_ERR_OUT_OF_MEMORY;
-                }
-                memset(new_order, 0, ord_bytes);
+                new_order = (LnvLayoutInstNode_ **)lnv_alloc_array(inst->alloc, child_cnt, sizeof(*new_order),
+                                                                   LNV_ALIGNOF(LnvLayoutInstNode_ *));
+                if (new_order == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto patch_fail; }
+                memset(new_order, 0, (size_t)child_cnt * sizeof(*new_order));
             }
 
-            inst_scope_from_outer_(&child_scope, scope, 1u);
-            for (cidx = new_sn->first_child_idx; cidx != UINT32_MAX; cidx = new_doc->sema->nodes[cidx].next_sibling_idx) {
-                uint32_t nth;
-                char *ckey;
-                LnvLayoutInstNode_ *match = NULL;
-                LnvLayoutInstNode_ *c;
-                if (new_doc->sema->nodes[cidx].kind == LNVL_SNODE_SLOT) continue; /* 44-T */
-                nth = count_prior_same_kind_(new_doc->sema, new_sema_idx, cidx);
-                ckey = compute_child_stable_key_(inst->alloc, new_doc, cidx, nth);
-                if (ckey == NULL) {
-                    inst_restore_child_order_(inst, old_in, old_order, old_cnt, new_order, k, false);
-                    if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                                    LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                    if (new_order != NULL) lnv_free(inst->alloc, new_order, (size_t)child_cnt * sizeof(*new_order),
-                                                    LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                    return LNV_ERR_OUT_OF_MEMORY;
-                }
-                for (c = old_in->first_child; c != NULL; c = c->next_sibling) {
-                    if (c->stable_key != NULL && strcmp(c->stable_key, ckey) == 0) {
-                        match = c;
-                        break;
-                    }
-                }
-                if (match != NULL) {
-                    LnvLayoutInstNode_ *orig_match = match;
-                    inst_unlink_child_(match);
-                    r = inst_patch_node_(inst, &match, new_doc, cidx, old_in->ui_node, rt_null_node_(),
-                                         &child_scope, ckey, stats);
-                    rt_strfree_(inst->alloc, ckey);
-                    if (r != LNV_OK) {
-                        inst_restore_child_order_(inst, old_in, old_order, old_cnt, new_order, k, false);
-                        if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                                        LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                        if (new_order != NULL) lnv_free(inst->alloc, new_order, (size_t)child_cnt * sizeof(*new_order),
-                                                        LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                        return r;
-                    }
-                    if (match != orig_match && old_order != NULL) {
-                        uint32_t oi;
-                        for (oi = 0u; oi < old_cnt; ++oi) {
-                            if (old_order[oi] == orig_match) {
-                                old_order[oi] = match;
-                                break;
-                            }
-                        }
-                    }
-                    new_order[k++] = match;
-                } else {
-                    LnvLayoutInstNode_ *created = NULL;
-                    bool detached_for_single = false;
-                    if (container_is_single && child_cnt == 1u && old_in->first_child != NULL) {
-                        /* Single-child container (e.g. ScrollView{Text} -> ScrollView{Column}): detach
-                         * old UI child BEFORE building so no failed trial build or error log fires (44-E). */
-                        LnvLayoutInstNode_ *oc;
-                        for (oc = old_in->first_child; oc != NULL; oc = oc->next_sibling) {
-                            inst_detach_ui_nodes_(inst->ui, oc, old_in->ui_node);
-                        }
-                        detached_for_single = true;
-                    }
-                    r = inst_build_node_(inst, new_doc, cidx, old_in->ui_node, rt_null_node_(), &child_scope,
-                                         ckey, false, &created, stats);
-                    rt_strfree_(inst->alloc, ckey);
-                    if (r != LNV_OK) {
-                        inst_restore_child_order_(inst, old_in, old_order, old_cnt, new_order, k,
-                                                  detached_for_single);
-                        if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                                        LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                        if (new_order != NULL) lnv_free(inst->alloc, new_order, (size_t)child_cnt * sizeof(*new_order),
-                                                        LNV_ALIGNOF(LnvLayoutInstNode_ *));
-                        return r;
-                    }
-                    new_order[k++] = created;
-                }
+            r = inst_apply_widget_attrs_(inst, old_in, new_doc, &new_doc->sema->nodes[target_idx],
+                                         &eff_scope, true, stats, &attrs_committed);
+            if (attrs_committed) {
+                old_in->source_doc = new_doc;
+                old_in->sema_node_idx = target_idx;
+            }
+            if (r != LNV_OK) goto patch_fail;
+            if (stats != NULL) stats->nodes_preserved++;
+
+            memset(&pctx, 0, sizeof(pctx));
+            pctx.inst = inst;
+            pctx.parent_in = old_in;
+            pctx.old_order = old_order;
+            pctx.new_order = new_order;
+            pctx.old_cnt = old_cnt;
+            pctx.child_cnt = child_cnt;
+            pctx.container_is_single = container_is_single;
+            pctx.stats = stats;
+            r = inst_walk_widget_children_(inst, new_doc, target_idx, &eff_scope, inst_patch_child_cb_, &pctx);
+            if (r != LNV_OK) {
+                inst_restore_child_order_(inst, old_in, old_order, old_cnt, new_order, pctx.k,
+                                          pctx.detached_for_single);
+                goto patch_fail;
             }
 
             /* Destroy unmatched old children. */
@@ -4244,11 +4330,33 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
             /* Re-link matched/created children in exact new order and sync ALL UI sibling nodes (44-D). */
             {
                 uint32_t j;
-                for (j = 0u; j < k; ++j) {
+                for (j = 0u; j < pctx.k; ++j) {
                     inst_link_child_(old_in, new_order[j], NULL);
                     inst_move_all_live_ui_nodes_(inst->ui, new_order[j], old_in->ui_node, rt_null_node_());
                 }
             }
+            /* Every node in the subtree now uses new_frames; free all previous frames. */
+            if (old_in->param_frames != NULL || new_frames != NULL) {
+                LnvLayoutParamFrame_ *old_frames = old_in->param_frames;
+                old_in->param_frames = new_frames;
+                frame_list_free_(inst->alloc, old_frames);
+            }
+            r = LNV_OK;
+            goto patch_done;
+
+        patch_fail:
+            if (!attrs_committed) {
+                /* Nothing on old_in or its children changed: free new_frames completely. */
+                frame_list_free_(inst->alloc, new_frames);
+            } else if (new_frames != NULL) {
+                /* Keep both new_frames (for old_in & already-patched children) and old_frames
+                 * (for unpatched restored children); each node uses its own scope_frame. */
+                LnvLayoutParamFrame_ **tail = &new_frames;
+                while (*tail != NULL) tail = &(*tail)->next;
+                *tail = old_in->param_frames;
+                old_in->param_frames = new_frames;
+            }
+        patch_done:
             if (old_order != NULL) {
                 lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
                          LNV_ALIGNOF(LnvLayoutInstNode_ *));
@@ -4257,7 +4365,7 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
                 lnv_free(inst->alloc, new_order, (size_t)child_cnt * sizeof(*new_order),
                          LNV_ALIGNOF(LnvLayoutInstNode_ *));
             }
-            return LNV_OK;
+            return r;
         }
     }
 

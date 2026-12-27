@@ -986,6 +986,39 @@ static void test_pb_inside_slot(void)
 
 /* ==== 8. Shared limits: exponential nesting hits step/stack/string cap; >256 deps fails ====== */
 
+typedef struct PbCountModel_ {
+    LnvModel  base;
+    LnvModel *inner;
+    uint32_t  get_seed_calls;
+} PbCountModel_;
+
+static LnvResult pb_cm_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    PbCountModel_ *cm = (PbCountModel_ *)m;
+    if (strcmp(path, "nseed") == 0) cm->get_seed_calls++;
+    return cm->inner->vtbl->get(cm->inner, path, out);
+}
+
+static LnvResult pb_cm_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    PbCountModel_ *cm = (PbCountModel_ *)m;
+    return cm->inner->vtbl->subscribe(cm->inner, path, fn, user, out_tok);
+}
+
+static void pb_cm_unsub_(LnvModel *m, uint64_t tok)
+{
+    PbCountModel_ *cm = (PbCountModel_ *)m;
+    cm->inner->vtbl->unsubscribe(cm->inner, tok);
+}
+
+static const LnvModelVtbl k_pb_cm_vtbl_ = {
+    (uint32_t)sizeof(LnvModelVtbl),
+    pb_cm_get_,
+    NULL,
+    pb_cm_sub_,
+    pb_cm_unsub_
+};
+
 static void test_pb_limits(void)
 {
     LnvContext *ctx = NULL;
@@ -1071,6 +1104,53 @@ static void test_pb_limits(void)
     lnv_layout_doc_release(doc);
     lnv_strbuf_destroy(&lib);
     lnv_strbuf_destroy(&ui_s);
+
+    /* Part C: RFC-0044 §7 #8 — 20-level `b = param.b + param.b` yields 2^20 * seed and queries model ONCE! */
+    {
+        PbCountModel_ cm;
+        LnvLayoutDoc *cdoc = NULL;
+        LnvLayoutInstance *cinst = NULL;
+        LnvLayoutInstantiateDesc cdesc = lnv_layout_instantiate_desc_default();
+        LnvNode root;
+
+        memset(&cm, 0, sizeof(cm));
+        cm.base.vtbl = &k_pb_cm_vtbl_;
+        cm.inner = lnv_store_model(st);
+        v = pb_i32_(1); LNV_REQUIRE(lnv_store_set(st, "nseed", &v) == LNV_OK);
+
+        lnv_strbuf_init(&lib, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib, "--! lnvl 1\n{ Library;\n") == LNV_OK);
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib,
+            "  { Component; name = \"N0\"; params = { b = \"Int32\" }; { Text; id = \"t\"; text = bind \"fmt('{0}', param.b + param.b)\"; }; };\n") == LNV_OK);
+        for (i = 1; i < 20; ++i) {
+            LNV_REQUIRE(lnv_strbuf_appendf(&lib,
+                "  { Component; name = \"N%d\"; params = { b = \"Int32\" }; { N%d; b = bind \"param.b + param.b\"; }; };\n",
+                i, i - 1) == LNV_OK);
+        }
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib, "}\n") == LNV_OK);
+        lnv_strbuf_init(&ui_s, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&ui_s,
+            "--! lnvl 1\n{ Column; uses = { \"res://dbl.lnvl\" }; { N19; id = \"n\"; b = bind \"nseed\"; }; }\n") == LNV_OK);
+
+        LNV_REQUIRE(pb_load_doc_(ctx, "dbl.lnvl", lnv_strbuf_cstr(&lib), lnv_strbuf_cstr(&ui_s), &cdoc) == LNV_OK);
+        cdesc.model = &cm.base;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, cdoc, &cdesc, &cinst) == LNV_OK);
+        pb_step_(ui, 32 * LNV_NS_PER_MS);
+        root = lnv_layout_instance_root(cinst);
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "n"), "1048576"));
+        LNV_CHECK_EQ_U64(cm.get_seed_calls, 1u);
+
+        cm.get_seed_calls = 0u;
+        v = pb_i32_(3); LNV_REQUIRE(lnv_store_set(st, "nseed", &v) == LNV_OK);
+        pb_step_(ui, 48 * LNV_NS_PER_MS);
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "n"), "3145728"));
+        LNV_CHECK_EQ_U64(cm.get_seed_calls, 1u);
+
+        lnv_layout_instance_destroy(cinst);
+        lnv_layout_doc_release(cdoc);
+        lnv_strbuf_destroy(&lib);
+        lnv_strbuf_destroy(&ui_s);
+    }
 
     lnv_store_destroy(st);
     lnv_ui_destroy(ui);
@@ -2724,6 +2804,389 @@ static void test_pb_keyed_row_subscribe_retry(void)
     }
 }
 
+/* ==== 18. RFC-0044 §7 #18 (Bug #2): deep component nesting stays well under 1 MB stack ======= */
+
+static void test_pb_deep_nesting_stack(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    const char *lang = "en";
+    LnvValue v;
+    int i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    v = pb_str_("deep0"); LNV_REQUIRE(lnv_store_set(st, "m.t", &v) == LNV_OK);
+    hooks.resolve_tr = pb_tr_cb_;
+    hooks.user = &lang;
+    idesc.model = lnv_store_model(st);
+    idesc.hooks = &hooks;
+
+    /* Part A: 240-level direct COMPONENT_REF chain (near LNVL_MAX_NESTING_DEPTH=256):
+     * build, model update, hot reload (preserved in place), and retranslate. */
+    {
+        LnvStrBuf lib, ui1, ui2;
+        LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvNode leaf_before, leaf_after;
+
+        lnv_strbuf_init(&lib, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib, "--! lnvl 1\n{ Library;\n") == LNV_OK);
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib,
+            "  { Component; name = \"D0\"; params = { t = \"String\" }; { Text; id = \"leaf\"; text = param \"t\"; }; };\n") == LNV_OK);
+        for (i = 1; i <= 240; ++i) {
+            LNV_REQUIRE(lnv_strbuf_appendf(&lib,
+                "  { Component; name = \"D%d\"; params = { t = \"String\" }; { D%d; t = param \"t\"; }; };\n",
+                i, i - 1) == LNV_OK);
+        }
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib, "}\n") == LNV_OK);
+
+        lnv_strbuf_init(&ui1, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&ui1,
+            "--! lnvl 1\n{ Column; uses = { \"res://deep.lnvl\" };\n"
+            "  { D240; id = \"top\"; t = bind { \"m.t\", fallback = tr(\"deep.fb1\") }; };\n}\n") == LNV_OK);
+        lnv_strbuf_init(&ui2, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&ui2,
+            "--! lnvl 1\n{ Column; uses = { \"res://deep.lnvl\" };\n"
+            "  { D240; id = \"top\"; t = bind { \"m.missing\", fallback = tr(\"deep.fb2\") }; };\n}\n") == LNV_OK);
+
+        LNV_REQUIRE(pb_load_doc_(ctx, "deep.lnvl", lnv_strbuf_cstr(&lib), lnv_strbuf_cstr(&ui1), &d1) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "deep.lnvl", lnv_strbuf_cstr(&lib), lnv_strbuf_cstr(&ui2), &d2) == LNV_OK);
+
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+        pb_step_(ui, 16 * LNV_NS_PER_MS);
+        leaf_before = lnv_ui_find(ui, lnv_layout_instance_root(inst), "top");
+        LNV_REQUIRE(!lnv_node_is_null(leaf_before));
+        LNV_CHECK(pb_text_eq_(ui, leaf_before, "deep0"));
+
+        v = pb_str_("deep1"); LNV_REQUIRE(lnv_store_set(st, "m.t", &v) == LNV_OK);
+        pb_step_(ui, 32 * LNV_NS_PER_MS);
+        LNV_CHECK(pb_text_eq_(ui, leaf_before, "deep1"));
+
+        /* Hot reload preserves widget across all 240 component frames! */
+        LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+        pb_step_(ui, 48 * LNV_NS_PER_MS);
+        leaf_after = lnv_ui_find(ui, lnv_layout_instance_root(inst), "top");
+        LNV_CHECK_EQ_U64(leaf_after.id, leaf_before.id);
+        LNV_CHECK(pb_text_eq_(ui, leaf_after, "en:deep.fb2"));
+
+        /* Retranslate across all 240 component frames! */
+        lang = "ja";
+        LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+        LNV_CHECK(pb_text_eq_(ui, leaf_after, "ja:deep.fb2"));
+
+        /* Patch back to d1 and verify tracking resumes! */
+        LNV_CHECK_OK(lnv_layout_apply_patch(inst, d1, NULL));
+        pb_step_(ui, 64 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_ui_find(ui, lnv_layout_instance_root(inst), "top").id, leaf_before.id);
+        LNV_CHECK(pb_text_eq_(ui, leaf_before, "deep1"));
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d2);
+        lnv_layout_doc_release(d1);
+        lnv_strbuf_destroy(&ui2);
+        lnv_strbuf_destroy(&ui1);
+        lnv_strbuf_destroy(&lib);
+    }
+
+    /* Part B: 100-level widget-wrapping-component tree (depth ~202 inside recursive build/patch/retranslate). */
+    {
+        LnvStrBuf lib, ui1, ui2;
+        LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvNode leaf_before, leaf_after;
+
+        lang = "en";
+        lnv_strbuf_init(&lib, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib, "--! lnvl 1\n{ Library;\n") == LNV_OK);
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib,
+            "  { Component; name = \"W0\"; params = { t = \"String\" }; { Text; id = \"wleaf\"; text = param \"t\"; }; };\n") == LNV_OK);
+        for (i = 1; i <= 100; ++i) {
+            LNV_REQUIRE(lnv_strbuf_appendf(&lib,
+                "  { Component; name = \"W%d\"; params = { t = \"String\" }; { Column; { W%d; t = param \"t\"; }; }; };\n",
+                i, i - 1) == LNV_OK);
+        }
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&lib, "}\n") == LNV_OK);
+
+        lnv_strbuf_init(&ui1, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&ui1,
+            "--! lnvl 1\n{ Column; uses = { \"res://wdeep.lnvl\" };\n"
+            "  { W100; id = \"wtop\"; t = bind { \"m.t\", fallback = tr(\"w.fb1\") }; };\n}\n") == LNV_OK);
+        lnv_strbuf_init(&ui2, lnv_default_allocator());
+        LNV_REQUIRE(lnv_strbuf_append_cstr(&ui2,
+            "--! lnvl 1\n{ Column; uses = { \"res://wdeep.lnvl\" };\n"
+            "  { W100; id = \"wtop\"; t = bind { \"m.missing\", fallback = tr(\"w.fb2\") }; };\n}\n") == LNV_OK);
+
+        LNV_REQUIRE(pb_load_doc_(ctx, "wdeep.lnvl", lnv_strbuf_cstr(&lib), lnv_strbuf_cstr(&ui1), &d1) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "wdeep.lnvl", lnv_strbuf_cstr(&lib), lnv_strbuf_cstr(&ui2), &d2) == LNV_OK);
+
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+        pb_step_(ui, 80 * LNV_NS_PER_MS);
+        leaf_before = lnv_ui_find(ui, lnv_layout_instance_root(inst), "wleaf");
+        LNV_REQUIRE(!lnv_node_is_null(leaf_before));
+        LNV_CHECK(pb_text_eq_(ui, leaf_before, "deep1"));
+
+        LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+        pb_step_(ui, 96 * LNV_NS_PER_MS);
+        leaf_after = lnv_ui_find(ui, lnv_layout_instance_root(inst), "wleaf");
+        LNV_CHECK_EQ_U64(leaf_after.id, leaf_before.id);
+        LNV_CHECK(pb_text_eq_(ui, leaf_after, "en:w.fb2"));
+
+        lang = "de";
+        LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+        LNV_CHECK(pb_text_eq_(ui, leaf_after, "de:w.fb2"));
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d2);
+        lnv_layout_doc_release(d1);
+        lnv_strbuf_destroy(&ui2);
+        lnv_strbuf_destroy(&ui1);
+        lnv_strbuf_destroy(&lib);
+    }
+
+    lnv_store_destroy(st);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 19. Bug #5 + §7 #11: failed component hot reload keeps retranslate/set_model consistent == */
+
+static void test_pb_patch_fail_frame_consistency(void)
+{
+    static const char k_lib[] =
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"Card\";\n"
+        "    params = { a = { type = \"String\", default = tr(\"def.a\") }, b = \"String\", bg = { type = \"Color\", default = \"#112233\" } };\n"
+        "    { Column;\n"
+        "      style = style { background = param \"bg\"; };\n"
+        "      { Slot; };\n"
+        "      { Text; id = \"ta\"; text = param \"a\"; };\n"
+        "      { Text; id = \"tb\"; text = bind \"param.b .. '!'\"; };\n"
+        "    };\n"
+        "  };\n"
+        "  { Component; name = \"SingleWrap\"; params = { a = \"String\" };\n"
+        "    { ScrollView; { Slot; }; };\n"
+        "  };\n"
+        "}\n";
+    static const char k_ui_v1[] =
+        "--! lnvl 1\n{ Column; uses = { \"res://lib.lnvl\" };\n"
+        "  { Card; id = \"c\"; a = bind { \"m.miss\", fallback = tr(\"fb.v1\") }; b = bind \"m.b1\"; bg = bind \"m.bg1\";\n"
+        "    { Text; id = \"sl\"; text = tr(\"sl.v1\"); };\n"
+        "  };\n"
+        "  { SingleWrap; id = \"sw\"; a = bind \"m.b1\"; { Text; id = \"st\"; text = tr(\"st.v1\"); }; };\n"
+        "}\n";
+    static const char k_ui_bad_child[] =
+        "--! lnvl 1\n{ Column; uses = { \"res://lib.lnvl\" };\n"
+        "  { Card; id = \"c\"; a = bind { \"m.miss\", fallback = tr(\"fb.v2\") }; b = bind \"m.b2\"; bg = bind \"m.bg2\";\n"
+        "    { Text; id = \"sl\"; text = tr(\"sl.v2\"); };\n"
+        "    { Calendar; id = \"bad\"; };\n"
+        "  };\n"
+        "  { SingleWrap; id = \"sw\"; a = bind \"m.b2\"; { Text; id = \"st\"; text = tr(\"st.v2\"); }; };\n"
+        "}\n";
+    static const char k_ui_bad_single[] =
+        "--! lnvl 1\n{ Column; uses = { \"res://lib.lnvl\" };\n"
+        "  { Card; id = \"c\"; a = bind { \"m.miss\", fallback = tr(\"fb.v1\") }; b = bind \"m.b1\"; bg = bind \"m.bg1\";\n"
+        "    { Text; id = \"sl\"; text = tr(\"sl.v1\"); };\n"
+        "  };\n"
+        "  { SingleWrap; id = \"sw\"; a = bind \"m.b2\";\n"
+        "    { Text; id = \"st\"; text = tr(\"st.v2\"); };\n"
+        "    { Text; id = \"st2\"; text = \"extra\"; };\n"
+        "  };\n"
+        "}\n";
+    static const char k_ui_v2[] =
+        "--! lnvl 1\n{ Column; uses = { \"res://lib.lnvl\" };\n"
+        "  { Card; id = \"c\"; a = bind { \"m.miss\", fallback = tr(\"fb.v2\") }; b = bind \"m.b2\"; bg = bind \"m.bg2\";\n"
+        "    { Text; id = \"sl\"; text = tr(\"sl.v2\"); };\n"
+        "  };\n"
+        "  { SingleWrap; id = \"sw\"; a = bind \"m.b2\"; { Text; id = \"st\"; text = tr(\"st.v2\"); }; };\n"
+        "}\n";
+
+    /* Part A: deterministic child failures (unknown widget in Slot & single-child overflow). */
+    {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *s1 = NULL, *s2 = NULL;
+        LnvLayoutDoc *d1 = NULL, *dbad = NULL, *dsingle = NULL, *d2 = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        PbErrLog_ elog;
+        const char *lang = "en";
+        LnvNode root;
+        LnvValue v;
+
+        memset(&elog, 0, sizeof(elog));
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &s1) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &s2) == LNV_OK);
+        v = pb_str_("B1"); LNV_REQUIRE(lnv_store_set(s1, "m.b1", &v) == LNV_OK);
+        v = pb_str_("B2"); LNV_REQUIRE(lnv_store_set(s1, "m.b2", &v) == LNV_OK);
+        v = pb_color_(0x10u, 0x20u, 0x30u, 0xFFu); LNV_REQUIRE(lnv_store_set(s1, "m.bg1", &v) == LNV_OK);
+        v = pb_color_(0x40u, 0x50u, 0x60u, 0xFFu); LNV_REQUIRE(lnv_store_set(s1, "m.bg2", &v) == LNV_OK);
+        v = pb_str_("S2B1"); LNV_REQUIRE(lnv_store_set(s2, "m.b1", &v) == LNV_OK);
+        v = pb_str_("S2B2"); LNV_REQUIRE(lnv_store_set(s2, "m.b2", &v) == LNV_OK);
+        v = pb_color_(0x70u, 0x80u, 0x90u, 0xFFu); LNV_REQUIRE(lnv_store_set(s2, "m.bg1", &v) == LNV_OK);
+        v = pb_color_(0xA0u, 0xB0u, 0xC0u, 0xFFu); LNV_REQUIRE(lnv_store_set(s2, "m.bg2", &v) == LNV_OK);
+
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui_v1, &d1) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui_bad_child, &dbad) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui_bad_single, &dsingle) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui_v2, &d2) == LNV_OK);
+
+        hooks.resolve_tr = pb_tr_cb_;
+        hooks.user = &lang;
+        idesc.model = lnv_store_model(s1);
+        idesc.hooks = &hooks;
+        idesc.on_eval_error = pb_err_cb_;
+        idesc.user = &elog;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+        pb_step_(ui, 16 * LNV_NS_PER_MS);
+        root = lnv_layout_instance_root(inst);
+
+        /* Single-child Slot overflow rejected in Phase 0: sw stays completely untouched on v1! */
+        LNV_CHECK_EQ_INT(lnv_layout_apply_patch(inst, dsingle, NULL), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "sw/st"), "en:st.v1"));
+
+        /* Mid-child failure inside Card's Slot BEFORE ta/tb are patched (Bug #5 scenario):
+         * Card root & sl are on v2/new_frames while ta/tb/sw are still on v1/old_frames! */
+        LNV_CHECK_EQ_INT(lnv_layout_apply_patch(inst, dbad, NULL), LNV_ERR_NOT_FOUND);
+        lang = "fr";
+        LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+        LNV_CHECK_EQ_U64(elog.count, 0u);
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/sl"), "fr:sl.v2"));
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/ta"), "fr:fb.v1"));
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "sw/st"), "fr:st.v1"));
+
+        LNV_CHECK_OK(lnv_layout_instance_set_model(inst, lnv_store_model(s2)));
+        pb_step_(ui, 32 * LNV_NS_PER_MS);
+        /* Card root uses new_frames (m.bg2), unpatched tb uses old_frames (m.b1) — zero wrong frames! */
+        LNV_CHECK(pb_bg_rgb_(ui, lnv_ui_find(ui, root, "c"), 0xA0u, 0xB0u, 0xC0u));
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/tb"), "S2B1!"));
+
+        /* Retry with valid v2 converges completely and frees all old frames! */
+        LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+        pb_step_(ui, 48 * LNV_NS_PER_MS);
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/ta"), "fr:fb.v2"));
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/tb"), "S2B2!"));
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/sl"), "fr:sl.v2"));
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "sw/st"), "fr:st.v2"));
+        LNV_CHECK_EQ_U64(elog.count, 0u);
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d2);
+        lnv_layout_doc_release(dsingle);
+        lnv_layout_doc_release(dbad);
+        lnv_layout_doc_release(d1);
+        lnv_store_destroy(s2);
+        lnv_store_destroy(s1);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Part B: OOM sweep across EVERY allocation point in lnv_layout_apply_patch on component trees! */
+    {
+        int64_t at;
+        uint32_t saw_fail = 0u;
+        for (at = 0; at < 160; ++at) {
+            PbAllocCtx_ ta;
+            LnvAllocator al;
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvContext *ctx = NULL, *sctx = NULL;
+            LnvUi *ui = NULL;
+            LnvStore *s1 = NULL, *s2 = NULL;
+            LnvLayoutDoc *d1 = NULL, *d2 = NULL, *eph = NULL;
+            LnvLayoutInstance *inst = NULL;
+            LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+            LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+            PbErrLog_ elog;
+            const char *lang = "en";
+            LnvNode root;
+            LnvValue v;
+            LnvResult pr;
+
+            memset(&elog, 0, sizeof(elog));
+            pb_alloc_init_(&ta, &al);
+            LNV_REQUIRE(lnv_context_create(&cd, &sctx) == LNV_OK);
+            cd.allocator = &al;
+            LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+            LNV_REQUIRE(lnv_store_create(sctx, NULL, &s1) == LNV_OK);
+            LNV_REQUIRE(lnv_store_create(sctx, NULL, &s2) == LNV_OK);
+            v = pb_str_("B1"); LNV_REQUIRE(lnv_store_set(s1, "m.b1", &v) == LNV_OK);
+            v = pb_str_("B2"); LNV_REQUIRE(lnv_store_set(s1, "m.b2", &v) == LNV_OK);
+            v = pb_color_(0x10u, 0x20u, 0x30u, 0xFFu); LNV_REQUIRE(lnv_store_set(s1, "m.bg1", &v) == LNV_OK);
+            v = pb_color_(0x40u, 0x50u, 0x60u, 0xFFu); LNV_REQUIRE(lnv_store_set(s1, "m.bg2", &v) == LNV_OK);
+            v = pb_str_("S2B1"); LNV_REQUIRE(lnv_store_set(s2, "m.b1", &v) == LNV_OK);
+            v = pb_str_("S2B2"); LNV_REQUIRE(lnv_store_set(s2, "m.b2", &v) == LNV_OK);
+            v = pb_color_(0x70u, 0x80u, 0x90u, 0xFFu); LNV_REQUIRE(lnv_store_set(s2, "m.bg1", &v) == LNV_OK);
+            v = pb_color_(0xA0u, 0xB0u, 0xC0u, 0xFFu); LNV_REQUIRE(lnv_store_set(s2, "m.bg2", &v) == LNV_OK);
+
+            LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui_v1, &d1) == LNV_OK);
+            LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui_v2, &d2) == LNV_OK);
+            LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui_v2, &eph) == LNV_OK);
+            hooks.resolve_tr = pb_tr_cb_;
+            hooks.user = &lang;
+            idesc.model = lnv_store_model(s1);
+            idesc.hooks = &hooks;
+            idesc.on_eval_error = pb_err_cb_;
+            idesc.user = &elog;
+            LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+            pb_step_(ui, 16 * LNV_NS_PER_MS);
+
+            ta.fail_after = at;
+            ta.failed = false;
+            pr = lnv_layout_apply_patch(inst, eph, NULL);
+            ta.fail_after = -1;
+            lnv_layout_doc_release(eph);
+
+            if (pr != LNV_OK) {
+                saw_fail++;
+                LNV_CHECK_EQ_INT(pr, LNV_ERR_OUT_OF_MEMORY);
+                lang = "de";
+                LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+                LNV_CHECK_EQ_U64(elog.count, 0u);
+                LNV_CHECK_OK(lnv_layout_instance_set_model(inst, lnv_store_model(s2)));
+                pb_step_(ui, 32 * LNV_NS_PER_MS);
+                LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+            } else {
+                lang = "de";
+                LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+                LNV_CHECK_OK(lnv_layout_instance_set_model(inst, lnv_store_model(s2)));
+            }
+            pb_step_(ui, 48 * LNV_NS_PER_MS);
+            root = lnv_layout_instance_root(inst);
+            LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/ta"), "de:fb.v2"));
+            LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/tb"), "S2B2!"));
+            LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "c/sl"), "de:sl.v2"));
+            LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "sw/st"), "de:st.v2"));
+            LNV_CHECK_EQ_U64(elog.count, 0u);
+
+            lnv_layout_instance_destroy(inst);
+            lnv_layout_doc_release(d2);
+            lnv_layout_doc_release(d1);
+            lnv_ui_destroy(ui);
+            LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+            lnv_context_destroy(ctx);
+            lnv_store_destroy(s2);
+            lnv_store_destroy(s1);
+            LNV_CHECK_EQ_U64(lnv_context_live_objects(sctx), 0u);
+            lnv_context_destroy(sctx);
+            if (pr == LNV_OK && !ta.failed) break;
+        }
+        LNV_CHECK(saw_fail > 5u && at < 160);
+    }
+}
+
 LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.param_bind.sources_and_errors", test_pb_sources_and_errors },
     { "layout.runtime.param_bind.all_usages_three_levels", test_pb_all_usages_three_levels },
@@ -2742,5 +3205,7 @@ LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.ki1325_repeat_keyed_reorder", test_ki1325_repeat_keyed_reorder },
     { "layout.runtime.param_bind.tr_param_in_concat", test_pb_tr_param_in_concat },
     { "layout.runtime.param_bind.keyed_row_subscribe_retry", test_pb_keyed_row_subscribe_retry },
+    { "layout.runtime.param_bind.deep_nesting_stack", test_pb_deep_nesting_stack },
+    { "layout.runtime.param_bind.patch_fail_frame_consistency", test_pb_patch_fail_frame_consistency },
 };
 LNV_TEST_SUITE_COUNT(layout_param_binding);
