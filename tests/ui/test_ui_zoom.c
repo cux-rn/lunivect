@@ -3356,6 +3356,46 @@ static void test_zoom_show_and_bars(void)
     }
 }
 
+/* What a command leaves as it is, is where it is now, with the bars that there are now. */
+static void test_zoom_bars_and_the_rest(void)
+{
+    static ZmRig_ g;
+    LnvZoomState z;
+    int animate;
+    for (animate = 0; animate < 2; ++animate) {
+        ZmPoint_ middle;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 800.0, LNV_ZOOM_ENDS_HARD));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 0.0, 0.0, 0.3, 0.3, false));
+        (void)zm_settle_(&g);
+        LNV_CHECK(zm_state_(&g).view.w == 400.0f);
+        middle = zm_under_(&g, 200.0f, 150.0f);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 2.0, 2.0, animate != 0)); /* the bars come */
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        z = zm_state_(&g);
+        LNV_CHECK(z.view.w < 400.0f && z.view.h < 300.0f);
+        LNV_CHECK(zm_off_(&g, middle, z.view.w * 0.5f, z.view.h * 0.5f) <= 0.5);
+        zm_close_(&g);
+
+        /* A timeline whose bar at the bottom goes with this: the track is in view without scrolling, so it does not scroll. */
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 320.0, LNV_ZOOM_ENDS_HARD));
+        g.says.c.flags &= ~LNV_ZOOM_Y;
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK(zm_state_(&g).view.h < 300.0f);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, 290.0, NAN, 10.0, animate != 0));
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        z = zm_state_(&g);
+        LNV_CHECK(z.view.h == 300.0f && z.y == 0.0);
+        zm_close_(&g);
+    }
+}
+
 /* ==== Two fingers whose end does not come ==================================================== */
 
 /* The widget is put somewhere else, or disabled, while two fingers zoom it: it comes to rest, on whole pixels. */
@@ -3423,6 +3463,7 @@ LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.beyond_numbers", test_zoom_beyond_numbers},
     {"ui.zoom.before_the_change", test_zoom_before_the_change},
     {"ui.zoom.show_and_bars", test_zoom_show_and_bars},
+    {"ui.zoom.bars_and_the_rest", test_zoom_bars_and_the_rest},
     {"ui.zoom.moved_in_a_pinch", test_zoom_moved_in_a_pinch},
     {"ui.zoom.window_goes", test_zoom_window_goes},
     {"ui.zoom.odd_pinch", test_zoom_odd_pinch},

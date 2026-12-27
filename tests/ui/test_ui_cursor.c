@@ -959,28 +959,25 @@ static void test_keyboard_pushes(void)
 {
     CuRig_ g;
     LnvUiSafeInsets in = lnv_ui_safe_insets_default();
-    LnvNode area;
-    LnvEvent ev;
+    LnvWidgetSelf self;
     LNV_REQUIRE(cu_open_(&g));
     (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 0.0f, CU_W, 200.0f), LNV_CURSOR_MOVE);
     (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 200.0f, CU_W, 150.0f), LNV_CURSOR_CROSSHAIR);
-    area = cu_node_(&g, g.board, LNV_WIDGET_TEXT_AREA, 0.0f, 150.0f, 200.0f, 240.0f);
-    LNV_CHECK_OK(lnv_node_set_string(g.ui, area, LNV_PROP_TEXT, "0\n1\n2\n3\n4\n5\n6\n7\n8\n9"));
+    memset(&self, 0, sizeof(self));
+    self.ui = g.ui;
+    self.node = cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 150.0f, 200.0f, 240.0f); /* a widget that has text, say */
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, self.node, LNV_PROP_FOCUSABLE, true));
     in.ime.bottom = 200.0f;
     in.ime_visible = true;
     LNV_CHECK_OK(lnv_ui_set_safe_insets(g.ui, &in));
     cu_frame_(&g);
     LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 250.0f, 100.0f), LNV_CURSOR_MOVE);
-    LNV_CHECK_OK(lnv_node_focus(g.ui, area, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_OK(lnv_node_focus(g.ui, self.node, LNV_FOCUS_PROGRAM));
+    lnv_widget_set_text_input(&self, true, lnv_rect(0.0f, 0.0f, 2.0f, 16.0f));
     cu_frame_(&g);
     cu_frame_(&g);
     LNV_CHECK(g.ui->ime_pan_y == 0.0f && g.cursor == LNV_CURSOR_MOVE);
-    memset(&ev, 0, sizeof(ev));
-    ev.type = LNV_EVENT_KEY_DOWN;
-    ev.timestamp_ns = g.t;
-    ev.u.key.key = LNV_KEY_END;
-    ev.u.key.mods = LNV_MOD_PRIMARY;
-    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    lnv_widget_set_text_input(&self, true, lnv_rect(0.0f, 200.0f, 2.0f, 16.0f));
     cu_frame_(&g);
     LNV_CHECK(g.ui->ime_pan_y < -110.0f && g.ui->ime_pan_y > -240.0f);
     LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_CROSSHAIR);

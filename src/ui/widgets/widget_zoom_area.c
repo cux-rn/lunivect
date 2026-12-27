@@ -206,9 +206,8 @@ static void lnv_uizoom_center_(const LnvUiAreaState_ *st, const double *to, LnvU
     int a;
     lnv_uizoom_in_view_(st, lnv_vec2(NAN, NAN), half);
     for (a = 0; a < 2; ++a) {
-        const double x = isnan(to[a]) ? (io->pos[a] + half[a]) / io->zoom[a] : to[a];
         if (!isnan(to[a + 2])) io->zoom[a] = lnv_uizoom_clamp_(to[a + 2], st->zoom->least[a], st->zoom->most[a]);
-        io->pos[a] = x * io->zoom[a] - half[a];
+        io->pos[a] = to[a] * io->zoom[a] - half[a];
     }
 }
 
@@ -219,11 +218,17 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_goal_(const LnvUi *ui, const LnvUiNo
 {
     const LnvUiZoomPlace_ from = *io;
     LnvUiAreaState_ then = *st;
+    double half[2], to[4];
     int a, i;
+    memcpy(to, what, sizeof(to));
+    lnv_uizoom_in_view_(st, lnv_vec2(NAN, NAN), half);
+    for (a = 0; a < 2 && kind == LNV_UIZOOM_TO_; ++a) {
+        if (isnan(to[a])) to[a] = (from.pos[a] + half[a]) / from.zoom[a]; /* what is in the middle now, beside the bars of now */
+    }
     for (i = 0; i < 2; ++i) {
         *io = from;
-        if (kind == LNV_UIZOOM_TO_) lnv_uizoom_center_(&then, what, io);
-        else lnv_uizoom_fit_(&then, what, io);
+        if (kind == LNV_UIZOOM_TO_) lnv_uizoom_center_(&then, to, io);
+        else lnv_uizoom_fit_(&then, to, io);
         for (a = 0; a < 2; ++a) {
             then.origin[a] = st->zoom->begin[a] * io->zoom[a];
             then.extent[a] = st->zoom->size[a] * io->zoom[a];
