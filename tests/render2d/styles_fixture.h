@@ -16,6 +16,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Rounds of a test with random drawings: fewer in a Debug build and with a sanitizer, where a device in software takes minutes. */
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define SF_SLOW 1
+#  endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || !defined(NDEBUG)
+#  undef SF_SLOW
+#  define SF_SLOW 1
+#endif
+#if defined(SF_SLOW)
+#  define SF_ROUNDS(all, few) (few)
+#else
+#  define SF_ROUNDS(all, few) (all)
+#endif
+
 #if !defined(SF_W)
 #  define SF_W 160
 #  define SF_H 120
@@ -182,8 +198,9 @@ static void sf_read(SfFx *f)
     LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, f->rb, 0u, f->px, (uint64_t)SF_PITCH * SF_H));
 }
 
-/* The last read-back is the same picture as `want`, up to `tolerance` in each component. The bytes between the rows do not count. */
-static inline void sf_expect_near(const SfFx *f, const unsigned char *want, const char *what, int tolerance)
+/* The last read-back is the same picture as `want`, up to `tolerance` in each component. The bytes between the rows do not count.
+ * True if it is. */
+static inline bool sf_expect_near(const SfFx *f, const unsigned char *want, const char *what, int tolerance)
 {
     int x, y, n = 0, max = 0, at_x = 0, at_y = 0, shown = 0;
     for (y = 0; y < SF_H; ++y) {
@@ -217,9 +234,19 @@ static inline void sf_expect_near(const SfFx *f, const unsigned char *want, cons
     }
 #endif
     if (n != 0) lnv_test_failf(__FILE__, __LINE__, "%s: %d components differ, up to %d at (%d, %d)", what, n, max, at_x, at_y);
+    return n == 0;
 }
 
-static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { sf_expect_near(f, want, what, 0); }
+/* The step of a loop that lets every allocation of memory fail once. It takes a new Render2D each time, for which a Vulkan device in
+ * software compiles all shaders again: up to ten seconds in a Debug build or with a sanitizer, and then only every `few`th is tried.
+ * The other backends try each allocation. */
+static inline int sf_failure_step(LnvGpuBackend backend, int few)
+{
+    LNV_UNUSED(few);
+    return backend == LNV_GPU_BACKEND_VULKAN ? SF_ROUNDS(1, few) : 1;
+}
+
+static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { (void)sf_expect_near(f, want, what, 0); }
 
 static inline const unsigned char *sf_at(const SfFx *f, int x, int y) { return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u; }
 

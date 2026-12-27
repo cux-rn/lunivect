@@ -74,6 +74,19 @@ lnv_apply_defaults(lnv_numfmt_exit_test)
 add_test(NAME core.numfmt_exit COMMAND lnv_numfmt_exit_test)
 set_tests_properties(core.numfmt_exit PROPERTIES TIMEOUT 60 LABELS "unit")
 
+# The options of the test programs themselves.
+if(NOT ANDROID AND NOT IOS)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(lnv_runner_probe unit/runner_probe_main.c unit/lnv_test_runner.c)
+        target_include_directories(lnv_runner_probe PRIVATE $<TARGET_PROPERTY:Lunivect::Core,INTERFACE_INCLUDE_DIRECTORIES>)
+        lnv_apply_defaults(lnv_runner_probe)
+        add_test(NAME tests.runner_options
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/unit/test_runner_options.py" $<TARGET_FILE:lnv_runner_probe>)
+        set_tests_properties(tests.runner_options PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # What a program does not use of Core is not linked into it (RFC-0039 section 10).
 if(NOT ANDROID AND NOT IOS)
     find_package(Python3 COMPONENTS Interpreter)
@@ -441,13 +454,19 @@ if(TARGET Lunivect::GPU)
 endif()
 
 # ---- Render2D (T2-R2D-01, RFC-0007) --------------------------------------------------------
-# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes up to 240 s on
-# the CI machines.
+# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes about 200 s on the
+# CI machines.
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
-    set(_entries ${name}_filters.${suite} ${name}_styles.${suite})
+    set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
+        ${name}_together.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
-    add_test(NAME ${name}_styles.${suite} COMMAND ${target} ${_prefix}.style)   # RFC-0029 section 5
+    # RFC-0029 section 5
+    add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke ${_prefix}.style_curves)
+    add_test(NAME ${name}_fills.${suite} COMMAND ${target} ${_prefix}.style_fill ${_prefix}.style_mesh)
+    add_test(NAME ${name}_blends.${suite} COMMAND ${target} ${_prefix}.style_blend ${_prefix}.style_edge)
+    add_test(NAME ${name}_random.${suite} COMMAND ${target} ${_prefix}.style_random)
+    add_test(NAME ${name}_together.${suite} COMMAND ${target} ${_prefix}.style_together)
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
@@ -1110,6 +1129,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_reorder.c
         ui/test_ui_reorder_tabs.c
         ui/test_ui_reorder_tree.c
+        ui/test_ui_drag_text.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
@@ -1216,7 +1236,8 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
     add_test(NAME ui.reorder COMMAND lnv_ui_tests ui.reorder.)
     add_test(NAME ui.tabs COMMAND lnv_ui_tests ui.tabs.)
-    set_tests_properties(ui.drag ui.reorder ui.tabs PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.text_drag COMMAND lnv_ui_tests ui.text_drag.)
+    set_tests_properties(ui.drag ui.reorder ui.tabs ui.text_drag PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
     set_tests_properties(ui.text PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()

@@ -59,7 +59,8 @@ typedef struct LnvTestSuiteRef {
     const size_t *count;
 } LnvTestSuiteRef;
 
-/* Runner (lnv_test_runner.c). Usage: <exe> [--list] [prefix ...]: runs tests whose name starts with any prefix. */
+/* Runner (lnv_test_runner.c). Usage: <exe> [--list] [[--filter] prefix ...] [--skip=prefix ...]: runs tests whose name starts with any
+ * prefix. An option that it does not know runs nothing. */
 int lnv_test_run(const LnvTestSuiteRef *suites, size_t suite_count, int argc, char **argv);
 
 #endif

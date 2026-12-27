@@ -35,6 +35,14 @@ class TestCheckRegisteredTests(unittest.TestCase):
         self.assertEqual(guard.check(tests, lambda exe: ["ui.a", "ui.slow.b"]),
                          ["lnv_ui_tests: no CTest entry runs ui.slow.b"])
 
+    def test_filter(self):
+        tests = listing(["/b/lnv_ui_tests", "--filter", "ui.a"], ["/b/lnv_ui_tests", "--filter=ui.b"])
+        self.assertEqual(guard.check(tests, lambda exe: ["ui.a", "ui.b", "ui.c"]), ["lnv_ui_tests: no CTest entry runs ui.c"])
+
+    def test_options_that_run_nothing(self):
+        tests = listing(["/b/lnv_ui_tests", "--list", "ui."], ["/b/lnv_ui_tests", "--help"], ["/b/lnv_ui_tests", "ui.a"])
+        self.assertEqual(guard.check(tests, lambda exe: ["ui.a", "ui.b"]), ["lnv_ui_tests: no CTest entry runs ui.b"])
+
     def test_other_programs_are_not_started(self):
         tests = listing(["/b/lnv_ui_tests", "ui."], ["/b/lnv_deps_text_tests"], ["/b/lnv_fuzz_url_replay", "/corpus/url"],
                         ["/b/lunivect-gallery", "--windows", "2"])

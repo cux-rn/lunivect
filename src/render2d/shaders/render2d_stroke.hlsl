@@ -27,6 +27,9 @@ static const int END_OPEN = 0;       // the contour ends here
 static const int END_SMOOTH = 1;     // the next piece goes on in nearly the same direction
 static const int END_CORNER = 2;
 
+static const int FAR_ROUND = 1;      // beyond the piece on the other side of a corner there is a round join or cap
+static const int FAR_SQUARE = 2;     // a square cap
+
 static const int JOIN_MITER = 0;
 static const int JOIN_ROUND = 1;
 static const int JOIN_BEVEL = 2;
@@ -498,7 +501,8 @@ void look_at_rrect(float4 outer)
         }
     }
     float px_v = px_along(g);
-    if (v < g_hw + px_v && v > -2.0 * g_hw - px_v)
+    // The tip of a square corner is further away than half the width.
+    if (v < (wedge ? 1.4143 : 1.0) * g_hw + px_v && v > -2.0 * g_hw - px_v)
     {
         // Where the line goes on around a corner; a round one is no end.
         float4 before = float4(g_total, w0, s1 + h0, s2 + w1);
@@ -563,7 +567,9 @@ void look_at_arc(bool closed)
     {
         bool seam = closed && both_sides(g_total, 0.0);
         look(0, s, v, px, px_v, 0.0, g_total, seam ? STOP_ON : STOP_CAP, seam ? STOP_ON : STOP_CAP);
-        if (closed && !seam && g_cap != 0) look(1, (s < 0.5 * g_total) ? (s + g_total) : (s - g_total), v, px, px_v, 0.0, g_total, STOP_CAP, STOP_CAP);
+        // Caps reach over the beginning, and over the middle of a gap that is smaller than they are.
+        float turn = 2.0 * LNV_PI * r;
+        if (!seam && g_cap != 0 && turn - g_total < 2.0 * g_hw + 2.0 * px) look(1, (s < 0.5 * g_total) ? (s + turn) : (s - turn), v, px, px_v, 0.0, g_total, STOP_CAP, STOP_CAP);
     }
 }
 
@@ -576,9 +582,30 @@ float dist2_to_line(float2 p, float2 e)   // squared distance to the line from 0
     return dot(d, d);
 }
 
+// Coverage by a piece from 0 to `e`, for a pixel that is beyond one of the two pieces of a corner. What is drawn beyond `e` is known
+// only if it is round or a square cap.
+float beyond_cov(float2 p, float2 e, int far_end)
+{
+    float len = length(e);
+    float2 d = direction(e);
+    float2 n = float2(-d.y, d.x);
+    float px = px_along(d);
+    float at = dot(p, d);
+    float res = saturate(0.5 - (abs(dot(p, n)) - g_hw) / px_along(n)) * saturate(0.5 + at / px)
+              * saturate(0.5 + (len + ((far_end == FAR_SQUARE) ? g_hw : 0.0) - at) / px);
+    if (far_end == FAR_ROUND && at > len)
+    {
+        float2 q = p - e;
+        float dist = length(q);
+        res = saturate(0.5 - (dist - g_hw) / px_along((dist > 1e-6) ? (q / dist) : d));
+    }
+    return res;
+}
+
 // Whether the pixel belongs to this piece and not to the one behind a corner at 0. The line in the pass that divides the two has the
-// same numbers in both instances, so that no pixel is drawn twice or never.
-bool owns(float2 p, float len, float2 other, float3 divide, float2 pixel, bool at_start)
+// same numbers in both instances, so that no pixel is drawn twice or never. Beyond the end of one of them the line says nothing: there
+// a piece leaves the pixel to the other only if that covers all of it (the nearer one may end before the pixel).
+bool owns(float2 p, float len, float2 other, float3 divide, float2 pixel, bool at_start, int far_mine, int far_other)
 {
     float len_other = length(other);
     bool res;
@@ -588,11 +615,23 @@ bool owns(float2 p, float len, float2 other, float3 divide, float2 pixel, bool a
         float d = floor((dot(divide.xy, pixel) - divide.z) * 1024.0 + 0.5);
         res = at_start ? (d > 0.0) : (d <= 0.0);
     }
+    else if (p.x < 0.0)
+    {
+        res = false;                 // beyond the other one, and this one goes the other way
+    }
     else
     {
-        float mine = dist2_to_line(p, float2(len, 0.0));
-        float its = dist2_to_line(p, other);
-        res = at_start ? (mine < its) : (mine <= its);
+        float mine = beyond_cov(p, float2(len, 0.0), far_mine);
+        float its = beyond_cov(p, other, far_other);
+        // At the edge of the other one both draw: that is right for an opaque line, and nearly for others.
+        res = its < 0.998;
+        if (!res && mine >= 0.998)
+        {
+            // Both cover it: the nearer one. A contour of two points has the same line twice; then the other corner decides.
+            float d_mine = dist2_to_line(p, float2(len, 0.0));
+            float d_its = dist2_to_line(p, other);
+            res = d_mine <= d_its + 1e-4 * (d_its + 1e-3 * g_hw * g_hw);
+        }
     }
     return res;
 }
@@ -605,13 +644,17 @@ bool look_at_piece(float s0, int flags, float3 div0, float3 div1, float2 pixel)
     int join1 = (flags >> 6) & 3;
     bool seam0 = (flags & 0x100) != 0;
     bool seam1 = (flags & 0x200) != 0;
+    bool closed = (flags & 0x400) != 0;
     float len = g_size.x;
     float2 p = g_p;
     float2 far_p = float2(len - p.x, -p.y);              // seen from the other end, turned by 180 degrees
     float2 next = float2(len, 0.0) - g_next;
     bool mine = true;
-    if (start != END_OPEN) mine = owns(p, len, g_prev, div0, pixel, true);
-    if (mine && end != END_OPEN) mine = owns(far_p, len, next, div1, pixel, false);
+    int cap_far = (g_cap == CAP_ROUND) ? FAR_ROUND : ((g_cap == CAP_SQUARE) ? FAR_SQUARE : 0);
+    int far0 = (start == END_OPEN) ? cap_far : ((start == END_CORNER && join0 == JOIN_ROUND) ? FAR_ROUND : 0);
+    int far1 = (end == END_OPEN) ? cap_far : ((end == END_CORNER && join1 == JOIN_ROUND) ? FAR_ROUND : 0);
+    if (start != END_OPEN) mine = owns(p, len, g_prev, div0, pixel, true, far1, (flags >> 11) & 3);
+    if (mine && end != END_OPEN) mine = owns(far_p, len, next, div1, pixel, false, far0, (flags >> 13) & 3);
     if (mine)
     {
         float2 d0 = -direction(g_prev);
@@ -645,8 +688,21 @@ bool look_at_piece(float s0, int flags, float3 div0, float3 div1, float2 pixel)
         }
         if (!join_here)
         {
-            look(0, s, p.y, px, px_v, (on0 && !check0) ? -FAR : s0, (on1 && !check1) ? FAR : (s0 + len), on0 ? STOP_ON : STOP_CAP,
-                 on1 ? STOP_ON : STOP_CAP);
+            // Along a curve to its neighbours, but not over the ends of the contour: there the pattern says nothing any more.
+            bool runs0 = on0 && !check0;
+            bool runs1 = on1 && !check1;
+            float reach = 2.0 * g_hw + 2.0 * px;
+            bool near_seam = closed && ((start == END_SMOOTH && s < reach) || (end == END_SMOOTH && s > g_total - reach));
+            bool seam = near_seam && both_sides(g_total, 0.0);
+            look(0, s, p.y, px, px_v, runs0 ? 0.0 : s0, runs1 ? g_total : (s0 + len), (runs0 ? seam : on0) ? STOP_ON : STOP_CAP,
+                 (runs1 ? seam : on1) ? STOP_ON : STOP_CAP);
+            if (near_seam && !seam && g_cap != 0)
+            {
+                // Caps reach over the beginning.
+                float over = (s < 0.5 * g_total) ? g_total : -g_total;
+                look(3, s + over, p.y, px, px_v, 0.0, g_total, STOP_CAP, STOP_CAP);
+                look_side_s[3] = float2(s0 + over, 0.0);
+            }
         }
         // What is drawn on the pieces beside this one reaches over here: caps, and the inner side of a corner.
         if (check0) look_beside(1, float2(0.0, 0.0), d0, s_prev, s_prev - length(g_prev), s_prev, STOP_CUT, on0 ? STOP_CUT : STOP_CAP);

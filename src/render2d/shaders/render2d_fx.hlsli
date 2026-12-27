@@ -34,7 +34,8 @@ static const int FX_KIND_CONIC = 3;
 static const int FX_KIND_DIAMOND = 4;
 static const int FX_KIND_PATTERN = 5;
 
-// The pixel of the image that is at `i` when the image is repeated; -1: none.
+// The pixel of the image that is at `i` when the image is repeated; -1: none. `i` is a whole number; it is divided from the middle of the
+// pixel, because GPUs do not divide exactly: 148 / 148 may be 0.99999994 (seen on an NVIDIA RTX 4070).
 float fx_wrap(float i, float n, int mode)
 {
     float r = i;
@@ -42,10 +43,10 @@ float fx_wrap(float i, float n, int mode)
     else if (mode == 1) r = clamp(i, 0.0, n - 1.0);               // CLAMP
     else if (mode == 2)                                           // MIRROR
     {
-        r = i - 2.0 * n * floor(i / (2.0 * n));
+        r = i - 2.0 * n * floor((i + 0.5) / (2.0 * n));
         r = (r < n) ? r : (2.0 * n - 1.0 - r);
     }
-    else r = i - n * floor(i / n);                                // REPEAT
+    else r = i - n * floor((i + 0.5) / n);                        // REPEAT
     return r;
 }
 

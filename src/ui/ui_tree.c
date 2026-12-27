@@ -959,7 +959,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
     lnv_uiev_fire_timers_(ui);
 
     /* 1c. Flush batched data-binding updates from models before input dispatch (RFC-0011 §2, §9). */
+    ui->bind_flushing = true;
     bound = lnv_uibind_flush_(ui);
+    ui->bind_flushing = false;
 
     /* The boxes whose rows have changed. They write their selection to the model, so what the application has set there
        since then comes first, or it would be lost. */

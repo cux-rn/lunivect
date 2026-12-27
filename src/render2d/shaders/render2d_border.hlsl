@@ -44,8 +44,9 @@ float border_hole_cov(float2 p, float2 hs, float4 radii, float4 w, float axis_al
                 }
             }
         }
-        if (in_corner) cov = saturate(0.5 - d / local_px_width(g, jx, jy));
-        else cov = box_fill_cov(p, hs, axis_aligned, scale_xy, jx, jy);
+        // A corner may reach over the opposite side: a quarter of a circle.
+        cov = box_fill_cov(p, hs, axis_aligned, scale_xy, jx, jy);
+        if (in_corner) cov = min(cov, saturate(0.5 - d / local_px_width(g, jx, jy)));
     }
     return cov;
 }

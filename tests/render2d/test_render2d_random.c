@@ -15,8 +15,15 @@
 #  define RP_BLENDS 36u
 #endif
 
+typedef struct RpSeen {
+    uint64_t kinds, blends;    /* one bit for each that has been drawn */
+    uint32_t turns;            /* blend modes in the last program */
+} RpSeen;
+
 typedef struct RpCase {
     uint32_t seed;
+    uint32_t blend;            /* the first mode: they take turns, so that few rounds have all of them */
+    RpSeen *seen;
     bool wild;                 /* also numbers that make no sense */
     LnvRender2DImage image[2];
 } RpCase;
@@ -165,6 +172,7 @@ static void rp_draw_what(LnvCanvas *c, RpState *s, const RpCase *k, uint32_t wha
 {
     LnvCanvasPaint paint = rp_paint(s, k);
     uint32_t i;
+    k->seen->kinds |= 1ull << what;
     if (what < 5u) {
         LnvCanvasShape shape = rp_shape(s);
         LnvCanvasStroke stroke = rp_stroke(s, &shape);
@@ -245,6 +253,7 @@ static void rp_draw(LnvCanvas *c, void *user)
     LnvFilterOp ops[2];
     RpState *s = (RpState *)calloc(1u, sizeof(RpState));
     int depth = 0, layers = 0, kinds[64], n;
+    uint32_t turns = 0u;
     if (s == NULL) return;
     s->seed = k->seed;
     s->wild = k->wild;
@@ -301,7 +310,8 @@ static void rp_draw(LnvCanvas *c, void *user)
             layer = 2;
             break;
         default:
-            l.blend = rp_next(s, RP_BLENDS);
+            l.blend = (k->blend + turns++) % RP_BLENDS;
+            k->seen->blends |= 1ull << l.blend;
             lnv_canvas_push_blend_layer(c, &l);
             layer = 1;
             break;
@@ -310,6 +320,7 @@ static void rp_draw(LnvCanvas *c, void *user)
         layers += layer;
     }
     while (depth-- > 0) lnv_canvas_pop(c);
+    k->seen->turns = turns;
     free(s);
 }
 
@@ -353,16 +364,20 @@ static void rp_draw_cells(LnvCanvas *c, void *user)
         if (k->only >= 0 && k->only != i) continue;
         s->seed = k->k.seed * 12u + (uint32_t)i;
         with = (uint32_t)(i + (int)k->k.seed) % 3u;   /* a blend mode, a fading edge, nothing */
-        l.blend = rp_next(s, RP_BLENDS);
         l.opacity = 0.8f;
         lnv_canvas_push_clip_rect(c, lnv_rect(40.0f * (float)(i % 4), 40.0f * (float)(i / 4), 40.0f, 40.0f));
         lnv_canvas_push_transform(c, &m);
         for (n = 0; n < 3; ++n) {
-            if (n == 1 && with == 1u) lnv_canvas_push_blend_layer(c, &l);
+            if (with == 1u) {   /* four cells of a frame, three modes in each */
+                l.blend = (k->k.blend + (uint32_t)(i / 3 * 3 + n)) % RP_BLENDS;
+                k->k.seen->blends |= 1ull << l.blend;
+                lnv_canvas_push_blend_layer(c, &l);
+            }
             if (n == 1 && with == 2u) lnv_canvas_push_edge_fade(c, lnv_rect(2.0f, 2.0f, 36.0f, 36.0f), w);
             rp_draw_what(c, s, &k->k, rp_kind(i * 3 + n));
+            if (with == 1u) lnv_canvas_pop(c);
         }
-        if (with == 1u || with == 2u) lnv_canvas_pop(c);
+        if (with == 2u) lnv_canvas_pop(c);
         lnv_canvas_pop(c);
         lnv_canvas_pop(c);
     }
@@ -370,11 +385,11 @@ static void rp_draw_cells(LnvCanvas *c, void *user)
 }
 
 /* Together and apart are not the same: with which drawing does it begin, and what are the numbers there? Only for the log. */
-static void rp_find_first(SfFx *f, RpCells *k)
+static void rp_find_first(SfFx *f, RpCells *k, int tolerance)
 {
     static unsigned char apart[(size_t)SF_PITCH * SF_H], before[(size_t)SF_PITCH * SF_H];
     const LnvColor8 white = lnv_color8(255, 255, 255, 255);
-    int x, y;
+    int x, y, n;
     memset(before, 255, sizeof(before));
     for (k->count = 1; k->count <= 40; ++k->count) {
         for (k->only = 0; k->only < k->count; ++k->only) {
@@ -390,7 +405,8 @@ static void rp_find_first(SfFx *f, RpCells *k)
         for (y = 0; y < SF_H; ++y) {
             for (x = 0; x < SF_W; ++x) {
                 const unsigned char *a = apart + (size_t)y * SF_PITCH + (size_t)x * 4u, *b = before + (size_t)y * SF_PITCH + (size_t)x * 4u, *t = sf_at(f, x, y);
-                if (memcmp(a, t, 4u) == 0) continue;
+                for (n = 0; n < 4 && abs((int)a[n] - (int)t[n]) <= tolerance; ++n) { }
+                if (n == 4) continue;
                 printf("  first with drawing %d (kind %u of rp_draw_what, seed %u), at (%d, %d): apart %d %d %d %d, together %d %d %d %d, before it %d %d %d %d\n",
                        k->count - 1, (unsigned)rp_kind(k->count - 1), (unsigned)(k->k.seed * 40u + (uint32_t)k->count - 1u), x, y, a[0], a[1], a[2], a[3], t[0],
                        t[1], t[2], t[3], b[0], b[1], b[2], b[3]);
@@ -410,9 +426,13 @@ static void run_cells(LnvGpuBackend backend)
     static unsigned char apart[(size_t)SF_PITCH * SF_H];
     uint32_t pixels[7 * 5], i;
     RpCells k;
+    RpSeen seen = {0u, 0u, 0u};
     SfFx f;
-    int round, b;
+    /* A GPU of Apple can round once more or less when it blends into what the same pass has drawn: seen in 1 component of 12 rounds,
+     * and never above, where nothing is covered. */
+    int rounds = backend == LNV_GPU_BACKEND_METAL ? 1 : 0, round, b;
     memset(&k, 0, sizeof(k));
+    k.k.seen = &seen;
     k.count = 40;
     for (i = 0u; i < 35u; ++i) pixels[i] = 0x80408020u * (i + 1u) | (i % 3u == 0u ? 0xFF000000u : 0u);
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
@@ -424,10 +444,11 @@ static void run_cells(LnvGpuBackend backend)
         d.flags = i == 0u ? 0u : LNV_RENDER2D_IMAGE_DEDICATED;
         LNV_CHECK_OK(lnv_render2d_image_create(f.r2d, &d, &k.k.image[i]));
     }
-    for (round = 0; round < 12; ++round) {
+    for (round = 0; round < SF_ROUNDS(12, 3); ++round) {
         char what[40];
         memset(apart, 0, sizeof(apart));
         k.k.seed = 31u * (uint32_t)round + 5u;
+        k.k.blend = 12u * (uint32_t)round;
         for (k.only = 0; k.only < 12; ++k.only) {
             LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), rp_draw_cells, &k));
             sf_read(&f);
@@ -450,13 +471,10 @@ static void run_cells(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), rp_draw_stack, &k));
         sf_read(&f);
         snprintf(what, sizeof(what), "round %d, one over the other", round);
-        sf_expect_same(&f, apart, what);
-        for (b = 0; b < SF_H; ++b) {
-            if (memcmp(sf_at(&f, 0, b), apart + (size_t)b * SF_PITCH, (size_t)SF_W * 4u) == 0) continue;
-            rp_find_first(&f, &k);
-            break;
-        }
+        if (!sf_expect_near(&f, apart, what, rounds)) rp_find_first(&f, &k, rounds);
     }
+    LNV_CHECK_EQ_U64(seen.blends, (1ull << RP_BLENDS) - 1ull);
+    LNV_CHECK_EQ_U64(seen.kinds, 0x3767ull);   /* those of rp_kind */
     sf_destroy(&f);
 }
 
@@ -468,11 +486,14 @@ static void run_random(LnvGpuBackend backend)
     RpCase k;
     SfFx f;
     uint32_t i, fmt, fine = 0u;
+    const uint32_t programs = SF_ROUNDS(160u, 40u);
     if (first == NULL) return;
     for (i = 0u; i < 35u; ++i) pixels[i] = 0x80408020u * (i + 1u) | (i % 3u == 0u ? 0xFF000000u : 0u);
     for (fmt = 0u; fmt < 2u; ++fmt) {
+        RpSeen seen = {0u, 0u, 0u};
         if (!sf_init(&f, backend, formats[fmt])) break;
         memset(&k, 0, sizeof(k));
+        k.seen = &seen;
         for (i = 0u; i < 2u; ++i) {
             LnvRender2DImageDesc d = lnv_render2d_image_desc_default();
             d.width = 7u;
@@ -481,12 +502,13 @@ static void run_random(LnvGpuBackend backend)
             d.flags = i == 0u ? 0u : LNV_RENDER2D_IMAGE_DEDICATED;
             LNV_CHECK_OK(lnv_render2d_image_create(f.r2d, &d, &k.image[i]));
         }
-        for (i = 0u; i < 160u; ++i) {
+        for (i = 0u; i < programs; ++i) {
             float scale = i % 3u == 1u ? 1.5f : 1.0f;
             LnvColor8 clear = i % 2u == 0u ? lnv_color8(255, 255, 255, 255) : lnv_color8(0, 0, 0, 0);
             LnvResult r;
             k.seed = 7919u * (i + 1u) + 104729u * fmt;
             k.wild = i % 4u == 3u;
+            k.blend += seen.turns;
             r = sf_render(&f, scale, clear, rp_draw, &k);
             if (r != LNV_OK && !(k.wild && (r == LNV_ERR_INVALID_ARGUMENT || r == LNV_ERR_PRECONDITION)) && r != LNV_ERR_LIMIT_EXCEEDED) {
                 lnv_test_failf(__FILE__, __LINE__, "program %u/%u: %d %s", (unsigned)fmt, (unsigned)i, (int)r, lnv_context_last_error(f.ctx));
@@ -499,9 +521,11 @@ static void run_random(LnvGpuBackend backend)
             sf_read(&f);
             sf_expect_same(&f, first, "the same program again");
         }
+        LNV_CHECK_EQ_U64(seen.blends, (1ull << RP_BLENDS) - 1ull);
+        LNV_CHECK_EQ_U64(seen.kinds, 0x3FFFull);
         sf_destroy(&f);
     }
-    if (fmt == 2u) LNV_CHECK(fine > 220u);
+    if (fmt == 2u) LNV_CHECK(fine * 320u > 220u * 2u * programs);
     free(first);
 }
 

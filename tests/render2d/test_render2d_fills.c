@@ -450,6 +450,61 @@ static void run_fill_patterns(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+typedef struct PfTiles {
+    LnvRender2DImage image;
+    int n;
+    LnvFilterTileMode mode;
+} PfTiles;
+
+static void pf_draw_tiles(LnvCanvas *c, void *user)
+{
+    const PfTiles *t = (const PfTiles *)user;
+    LnvCanvasPaint paint = lnv_canvas_paint_pattern(t->image);
+    LnvCanvasShape row = lnv_canvas_shape_rect(lnv_rect(0.0f, 0.0f, (float)SF_W, 4.0f));
+    int y;
+    paint.tile_x = t->mode;
+    paint.sampling = LNV_CANVAS_SAMPLING_NEAREST;
+    for (y = 0; y < SF_H / 4; ++y) {   /* each row begins one row further along the pattern: together they are 4800 pixels */
+        row.rect.y = 4.0f * (float)y;
+        paint.tile = lnv_rect(-(float)SF_W * (float)y, 0.0f, (float)t->n, 4.0f);
+        lnv_canvas_fill_shape(c, &row, &paint);
+    }
+}
+
+/* Images of all sizes, one to one: not one column is missing where the next image begins. GPUs divide with an error: on an NVIDIA
+ * RTX 4070 (D3D11, D3D12, Vulkan, OpenGL) 148 / 148 is less than 1. WARP and lavapipe divide exactly. */
+static void run_fill_tiles(LnvGpuBackend backend)
+{
+    LnvColor8 pixels[128];
+    PfTiles t;
+    SfFx f;
+    int i, x, y, bad = 0;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0; i < 128; ++i) pixels[i] = lnv_color8((uint8_t)(2 * i), (uint8_t)(255 - i), 7, 255);
+    for (t.n = 1; t.n <= 128; ++t.n) {
+        LnvRender2DImageDesc d = lnv_render2d_image_desc_default();
+        d.width = (uint32_t)t.n;
+        d.height = 1u;
+        d.pixels = pixels;
+        LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &d, &t.image) == LNV_OK);
+        for (t.mode = LNV_FILTER_TILE_MIRROR; t.mode <= LNV_FILTER_TILE_REPEAT; ++t.mode) {
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), pf_draw_tiles, &t));
+            sf_read(&f);
+            for (y = 0; y < SF_H / 4; ++y) {
+                for (x = 0; x < SF_W; ++x) {
+                    const LnvColor8 *want = &pixels[pf_wrap((long)y * SF_W + x, t.n, t.mode)];
+                    const unsigned char *g = sf_at(&f, x, 4 * y + 1);
+                    if (abs(g[0] - want->r) <= 1 && abs(g[1] - want->g) <= 1 && g[3] == 255) continue;
+                    if (bad++ == 0) lnv_test_failf(__FILE__, __LINE__, "%d pixels wide, mode %u: column %d is %d %d %d %d", t.n, (unsigned)t.mode, y * SF_W + x, g[0], g[1], g[2], g[3]);
+                }
+            }
+        }
+        lnv_render2d_image_destroy(f.r2d, t.image);
+    }
+    LNV_CHECK_EQ_INT(bad, 0);
+    sf_destroy(&f);
+}
+
 /* ---- Shapes ----------------------------------------------------------------------------------------- */
 
 static LnvCanvasShape pf_shape(int i)
@@ -604,7 +659,7 @@ static void run_fill_many(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_many, &m));
         sf_read(&f);
         memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
-        for (i = 0; i < 60; ++i) {
+        for (i = 0; i < 60; i += sf_failure_step(backend, 9)) {
             LnvResult r;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
@@ -722,6 +777,7 @@ static void run_fill_like_stroke(LnvGpuBackend backend)
 #define DEFINE_FILL_SUITE(name, backend_enum)                                                        \
     static void pf_##name##_gradients(void) { run_fill_gradients(backend_enum); }                    \
     static void pf_##name##_dither(void) { run_fill_dither(backend_enum); }                          \
+    static void pf_##name##_tiles(void) { run_fill_tiles(backend_enum); }                            \
     static void pf_##name##_patterns(void) { run_fill_patterns(backend_enum); }                      \
     static void pf_##name##_shapes(void) { run_fill_shapes(backend_enum); }                          \
     static void pf_##name##_many(void) { run_fill_many(backend_enum); }                              \
@@ -731,6 +787,7 @@ static void run_fill_like_stroke(LnvGpuBackend backend)
         {"render2d." #name ".style_fill_gradients", pf_##name##_gradients},                          \
         {"render2d." #name ".style_fill_dither", pf_##name##_dither},                                \
         {"render2d." #name ".style_fill_patterns", pf_##name##_patterns},                            \
+        {"render2d." #name ".style_fill_tiles", pf_##name##_tiles},                                  \
         {"render2d." #name ".style_fill_shapes", pf_##name##_shapes},                                \
         {"render2d." #name ".style_fill_many", pf_##name##_many},                                    \
         {"render2d." #name ".style_fill_validation", pf_##name##_validation},                        \

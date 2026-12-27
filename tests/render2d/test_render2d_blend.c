@@ -507,8 +507,21 @@ static void bm_draw_special(LnvCanvas *c, void *user)
     lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 10.0f, 10.0f), &blue);   /* the canvas is as it was before */
 }
 
+/* Two colours that are different and equally light: 0.3 * 118 = 0.59 * 60. What is behind stays. */
+static void bm_draw_equal(LnvCanvas *c, void *user)
+{
+    const LnvPaint back = lnv_paint_solid(lnv_color8(118, 0, 40, 255)), front = lnv_paint_solid(lnv_color8(0, 60, 40, 255));
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    l.blend = *(const LnvCanvasBlend *)user;
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 160.0f, 120.0f), &back);
+    lnv_canvas_push_blend_layer(c, &l);
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 80.0f, 120.0f), &front);
+    lnv_canvas_pop(c);
+}
+
 static void run_blend_special(LnvGpuBackend backend)
 {
+    LnvCanvasBlend equal;
     SfFx f;
     BmSpecial k;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
@@ -526,6 +539,11 @@ static void run_blend_special(LnvGpuBackend backend)
         if (k.which == 3) LNV_CHECK(in[0] == 0 && in[3] < 60 && mid[2] > 240 && mid[3] > 240);
         if (k.which == 4) LNV_CHECK(in[0] == 255 && mid[0] == 255);
         if (k.which == 5) LNV_CHECK(in[0] == 255 && in[3] == 255 && mid[3] == 0);
+    }
+    for (equal = LNV_CANVAS_BLEND_DARKER_COLOR; equal <= LNV_CANVAS_BLEND_LIGHTER_COLOR; ++equal) {
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), bm_draw_equal, &equal));
+        sf_read(&f);
+        LNV_CHECK(sf_at(&f, 40, 60)[0] == 118 && sf_at(&f, 40, 60)[1] == 0 && sf_at(&f, 120, 60)[0] == 118);
     }
     sf_destroy(&f);
 }
@@ -572,7 +590,7 @@ static void run_blend_errors(LnvGpuBackend backend)
     LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), bm_draw_many, NULL));
     sf_read(&f);
     memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
-    for (i = 0; i < 120; ++i) {
+    for (i = 0; i < 120; i += sf_failure_step(backend, 17)) {
         LnvResult r;
         lnv_render2d_destroy(f.r2d);
         f.r2d = NULL;

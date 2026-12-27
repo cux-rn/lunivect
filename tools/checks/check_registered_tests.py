@@ -24,7 +24,9 @@ PROGRAM = re.compile(r"lnv_\w+_tests(\.exe)?", re.ASCII)
 def is_run(case: str, commands: list[list[str]]) -> bool:
     """The rule of tests/unit/lnv_test_runner.c."""
     for args in commands:
-        prefixes = [a for a in args if not a.startswith("-")]
+        if any(a.startswith("-") and a != "--filter" and not a.startswith(("--skip=", "--filter=")) for a in args):
+            continue   # --list, --help, or something that it does not know
+        prefixes = [a[len("--filter="):] if a.startswith("--filter=") else a for a in args if not a.startswith("-") or a.startswith("--filter=")]
         skipped = [a[len("--skip="):] for a in args if a.startswith("--skip=")]
         if any(case.startswith(s) for s in skipped):
             continue
