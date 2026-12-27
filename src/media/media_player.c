@@ -1676,10 +1676,12 @@ static void mp_other_service_owner_(LnvMediaPlayer *p)
         }
     }
     if (o->feed == NULL && o->stream.id != 0u) {
+        o->placed = false; /* abandoned stream must not be re-played by mp_audio_service_owner_ (KI-1250) */
         if (!o->leaving && (a.state == LNV_AUDIO_STREAM_PLAYING || a.state == LNV_AUDIO_STREAM_DRAINING)) {
             if (lnv_audio_stream_stop(p->audio_output, o->stream) == LNV_OK) {
                 o->leaving = true;
                 o->leaving_ns = a.host_time_ns;
+                o->cmd = LNV_AUDIO_STREAM_STOPPED;
             }
         } else if (!o->leaving || a.host_time_ns - o->leaving_ns >= LNV_MP_LEAVE_NS) {
             mp_other_destroy_locked_(p);

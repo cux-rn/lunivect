@@ -9251,6 +9251,102 @@ static void test_queue_max_overlap_at_fractional_rate(void)
     }
 }
 
+/* Once p->other enters `leaving` fade-out (after its feed is cleared while PLAYING), completing
+ * audio_restart must NOT send PLAY to the stopped stream again or trigger spurious underruns (KI-1250). */
+static void test_leaving_other_stream_not_replayed(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+    LnvMediaPlayerItemDesc id = lnv_media_player_item_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutput *out = NULL;
+    LnvMediaSource *sa = NULL, *sb = NULL;
+    LnvMediaPlayer *player = NULL;
+    uint8_t *wa = NULL, *wb = NULL;
+    size_t sa_sz = 0u, sb_sz = 0u;
+    uint32_t underruns = 0u;
+    LnvAudioStream other_stream = {0u};
+    LnvAudioPosition ap;
+    LnvMediaPosition pos;
+    float block[480u * 2u];
+    uint32_t k;
+    int i;
+
+    wa = tp_make_wav_(48000u, 48000u, 2u, &sa_sz); /* 1.0 s */
+    wb = tp_make_wav_(48000u, 48000u, 2u, &sb_sz); /* 1.0 s */
+    LNV_REQUIRE(wa != NULL && wb != NULL);
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ed.flags |= LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_REQUIRE(lnv_audio_engine_create(ctx, &ed, &eng) == LNV_OK);
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    od.spec.format = LNV_AUDIO_FMT_F32;
+    od.spec.channels = 2u;
+    od.spec.sample_rate = 48000u;
+    od.on_event = tp_count_underruns_;
+    od.user = &underruns;
+    LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+    /* 150 ms output latency keeps o->stream's content_ns at 0 while it has already entered PLAYING. */
+    lnv_audio_offline_set_sim_latency_ns_(out, TP_MS(150));
+
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wa, sa_sz, NULL, &sa) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wb, sb_sz, NULL, &sb) == LNV_OK);
+
+    pd.audio_output = out;
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_open(player, sa));
+    id.item_id = 1u;
+    id.overlap_ns = TP_MS(400);
+    id.curve = LNV_AUDIO_FADE_LINEAR;
+    LNV_CHECK_OK(lnv_media_player_queue_next(player, sb, &id));
+    LNV_CHECK_OK(lnv_media_player_play(player));
+
+    /* Advance past seam (600 ms) so p->other enters PLAYING while item 0 is still the heard item. */
+    for (i = 0; i < 62; ++i) {
+        LNV_CHECK_OK(lnv_media_player_step_manual(player, 0u, 960u));
+        LNV_CHECK_OK(lnv_audio_output_render_offline(out, block, 480u));
+        (void)lnv_audio_output_poll(out);
+    }
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    LNV_CHECK_EQ_U64(pos.item_id, 0u);
+    for (k = 0u; k < LNV_AUDIO_MAX_STREAMS; ++k) {
+        if (out->streams[k].occupied) {
+            const LnvAudioStreamRt_ *rt =
+                (const LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&out->streams[k].rt_ptr, LNV_ORDER_RELAXED);
+            if (rt != NULL && rt->handle_id != 0u && k > 0u) other_stream.id = rt->handle_id;
+        }
+    }
+    LNV_REQUIRE(other_stream.id != 0u);
+    memset(&ap, 0, sizeof(ap));
+    LNV_CHECK_OK(lnv_audio_stream_position(out, other_stream, &ap));
+    LNV_CHECK_EQ_INT(ap.state, LNV_AUDIO_STREAM_PLAYING);
+
+    /* Setting a loop range ahead of heard_ns unfeds p->other (o->leaving = true) and schedules audio_restart. */
+    LNV_CHECK_OK(lnv_media_player_set_loop_range(player, TP_MS(100), TP_MS(550)));
+    /* Execute audio_restart and render 40 ms while o->stream is still in its 50 ms leaving window. */
+    for (i = 0; i < 4; ++i) {
+        LNV_CHECK_OK(lnv_media_player_step_manual(player, 0u, UINT32_MAX));
+        LNV_CHECK_OK(lnv_audio_output_render_offline(out, block, 480u));
+        (void)lnv_audio_output_poll(out);
+        if (lnv_audio_stream_position(out, other_stream, &ap) == LNV_OK) {
+            LNV_CHECK(ap.state != LNV_AUDIO_STREAM_PLAYING);
+        }
+    }
+    LNV_CHECK_EQ_INT(underruns, 0u);
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(sb);
+    lnv_media_source_destroy(sa);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(wb);
+    free(wa);
+}
+
 #endif
 
 LNV_TEST_SUITE(media_player_transport) = {
@@ -9429,6 +9525,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.short_item_that_cannot_loop", test_short_item_that_cannot_loop},
     {"media.player.queue_next_error_with_dsp_flushes", test_queue_next_error_with_dsp_flushes},
     {"media.player.queue_max_overlap_at_fractional_rate", test_queue_max_overlap_at_fractional_rate},
+    {"media.player.leaving_other_stream_not_replayed", test_leaving_other_stream_not_replayed},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
