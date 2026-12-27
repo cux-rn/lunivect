@@ -645,7 +645,8 @@ bool lnv_uiarea_extent_ok_(double from, double size)
 
 bool lnv_uiarea_area_ok_(LnvRect area)
 {
-    return isfinite(area.x) && isfinite(area.y) && lnv_uiarea_size_ok_((double)area.w) && lnv_uiarea_size_ok_((double)area.h);
+    return lnv_uiarea_extent_ok_((double)area.x, (double)area.w) &&
+           lnv_uiarea_extent_ok_((double)area.y, (double)area.h);
 }
 
 /* To the next whole pixel; from the middle of one inwards. A border of 1.5 pixels is drawn with 2, which would be painted over (KI-2178). */

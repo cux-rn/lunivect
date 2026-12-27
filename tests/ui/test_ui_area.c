@@ -3021,6 +3021,44 @@ static void test_area_anything(void)
     }
 }
 
+/* KI-1273: area components beyond 1e30 (and oversized row_height even when row_count == 0) must
+ * be rejected with LNV_ERR_INVALID_ARGUMENT rather than flowing into float overflow / NaN. */
+static void test_area_area_and_empty_row_limits(void)
+{
+    static ArRig_ g;
+    LnvScrollContent c;
+    LnvRect view;
+    int i;
+
+    LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+    ar_area_(&g, g.area, 200.0f, 200.0f, 100.0, 1000.0);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 40.0, false));
+
+    for (i = 0; i < 6; ++i) {
+        view = lnv_rect(1.0f, 1.0f, 1.0f, 1.0f);
+        c = lnv_scroll_content_default();
+        c.area = lnv_rect(0.0f, 0.0f, 100.0f, 100.0f);
+        c.width = c.height = 100.0;
+        switch (i) {
+        case 0: c.area.x = 2e38f; break;
+        case 1: c.area.y = -1.01e30f; break;
+        case 2: c.area.w = 2e38f; break;
+        case 3: c.area.h = 2e38f; break;
+        case 4: c.area = lnv_rect(0.0f, 2e38f, 100.0f, 2e38f); break;
+        default:
+            c.row_height = 1e40;
+            c.row_count = 0u;
+            break;
+        }
+        LNV_CHECK_EQ_INT(lnv_scroll_area_set_content(g.ui, g.node, &c, &view), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(view.x == 0.0f && view.y == 0.0f && view.w == 0.0f && view.h == 0.0f);
+        LNV_CHECK(ar_state_(&g).pos_y == 40.0);
+    }
+
+    ar_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_area) = {
     {"ui.area.wheel_like_a_list", test_area_wheel_like_a_list},
     {"ui.area.bar_like_a_list", test_area_bar_like_a_list},
@@ -3061,5 +3099,6 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.out_of_memory", test_area_out_of_memory},
     {"ui.area.said_out_of_layout", test_area_said_out_of_layout},
     {"ui.area.anything", test_area_anything},
+    {"ui.area.area_and_empty_row_limits", test_area_area_and_empty_row_limits},
 };
 LNV_TEST_SUITE_COUNT(ui_area);
