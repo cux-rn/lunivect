@@ -601,6 +601,46 @@ static void test_kit_text_style_out_of_memory(void)
         pk_close(&f);
     }
     LNV_CHECK(done && lost > 0);
+
+    /* Whitespace-only fontFeatures has no features to lose when text_ext falls back to LOST (KI-1278). */
+    {
+        PkUi f;
+        LnvTextStyle st;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvNode sib = {0u};
+        uint64_t key = 0u;
+        uint32_t k;
+        if (!pk_open(&f, false)) return;
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &f.node) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), f.node));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_LETTER_SPACING, 1.0f));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_FONT_FEATURES, "   "));
+        /* Keep f.node's initial entry refcounted and fill the initial text_exts capacity so growing hits OOM. */
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &sib) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), sib));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, sib, LNV_PROP_LETTER_SPACING, 1.0f));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, sib, LNV_PROP_FONT_FEATURES, "   "));
+        pk_step(&f);
+        for (k = 0u; f.ui->text_exts.count < f.ui->text_exts.cap && k < 16u; ++k) {
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &sib) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), sib));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, sib, LNV_PROP_LETTER_SPACING, 10.0f + (float)k));
+            pk_step(&f);
+        }
+        LNV_CHECK_EQ_U64(f.ui->text_exts.count, f.ui->text_exts.cap);
+        f.t += LNV_NS_PER_MS;
+        fi.time_ns = f.t;
+        LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+        lnv_tracking_allocator_fail_after(&f.tr, 0);
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_LETTER_SPACING, 2.0f));
+        (void)lnv_ui_update(f.ui);
+        lnv_tracking_allocator_fail_after(&f.tr, -1);
+        LNV_CHECK_EQ_U64(lnv_ui_get_node_(f.ui, f.node)->layout_cache.text_ext, LNV_UI_TEXT_EXT_LOST);
+        LNV_CHECK_EQ_INT(lnv_node_text_style(f.ui, f.node, &st, &key), LNV_OK);
+        LNV_CHECK(st.features == NULL && st.feature_count == 0u && st.letter_spacing == 2.0f && key != 0u);
+        pk_close(&f);
+    }
 }
 
 /* The theme of the node, of the nearest above it, of the UI. In a popup it is that of what the popup belongs to. */
