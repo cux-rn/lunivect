@@ -485,18 +485,24 @@ static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd
     }
 }
 
-static bool lnv_fsw_win_is_link_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len)
+typedef enum LnvFswWinLinkState_ {
+    LNV_FSW_WIN_LINK_NO_ = 0,
+    LNV_FSW_WIN_LINK_YES_,
+    LNV_FSW_WIN_LINK_UNKNOWN_
+} LnvFswWinLinkState_;
+
+static LnvFswWinLinkState_ lnv_fsw_win_is_link_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len)
 {
     WIN32_FIND_DATAW fd;
     size_t alloc = 0u;
     HANDLE h;
     WCHAR *full = lnv_fsw_win_full_path_(r, rel, rel_len, false, &alloc);
-    if (full == NULL) return true;
+    if (full == NULL) return LNV_FSW_WIN_LINK_UNKNOWN_;
     h = FindFirstFileW(full, &fd);
     lnv_free(r->w->alloc, full, alloc, LNV_ALIGNOF(WCHAR));
-    if (h == INVALID_HANDLE_VALUE) return true;
+    if (h == INVALID_HANDLE_VALUE) return LNV_FSW_WIN_LINK_UNKNOWN_;
     FindClose(h);
-    return lnv_fsw_win_is_link_entry_(&fd);
+    return lnv_fsw_win_is_link_entry_(&fd) ? LNV_FSW_WIN_LINK_YES_ : LNV_FSW_WIN_LINK_NO_;
 }
 
 /* Lists the first directory that was not listed yet. Gives up the lock while it waits for the disk (or the network);
@@ -511,7 +517,8 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     HANDLE h = INVALID_HANDLE_VALUE;
     LnvFswWinFound_ found;
     DWORD attrs;
-    bool more = false, opened = false, is_dir, list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
+    bool more = false, opened = false, is_dir, link_unknown = false;
+    bool list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
 
     memmove(&r->todo[index + 1u], &r->todo[index], (size_t)(next - index) * sizeof(t));
     r->todo[index] = t;
@@ -525,9 +532,13 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     attrs = lnv_fsw_win_attributes_(r, path, t.len);
     is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
     if (!is_dir) list = false;
-    if (list && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && lnv_fsw_win_is_link_(r, path, t.len)) list = false;
+    if (list && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+        const LnvFswWinLinkState_ ls = lnv_fsw_win_is_link_(r, path, t.len);
+        if (ls == LNV_FSW_WIN_LINK_YES_) list = false;
+        else if (ls == LNV_FSW_WIN_LINK_UNKNOWN_) link_unknown = true;
+    }
     if (w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
-    if (list) {
+    if (list && !link_unknown) {
         size_t alloc = 0u;
         WCHAR *full = lnv_fsw_win_full_path_(r, path, t.len, true, &alloc);
         if (full != NULL) {
@@ -550,21 +561,28 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
         r->todo[index].tries++;
         r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_RETRY_NS_;
         t = r->todo[index];
-        if (is_dir && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
-            const uint32_t slower = t.tries - LNV_FSW_WIN_MAX_TRIES_;
-            r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_SLOW_RETRY_NS_ * (1ll << slower);
-            if (slower == LNV_FSW_WIN_MAX_SLOWER_) r->todo[index].tries--;
-            t = r->todo[index];
-        }
-        if (!is_dir && t.tries > LNV_FSW_WIN_MAX_TRIES_) { /* it was there last time */
-            r->todo[index].tries = 1u;
-            t.tries = 1u;
-        }
-        if (!is_dir && t.tries == LNV_FSW_WIN_MAX_TRIES_) {
-            lnv_fsw_win_todo_drop_(r, index);
+        if (link_unknown && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
+            /* Cannot tell whether this reparse-point directory is a link after retries: report OVERFLOW instead of
+             * either following a link or silently skipping a real directory's contents. */
+            lnv_fsw_mark_overflow_locked_(w, r->id);
+            lnv_fsw_win_todo_clear_(r, r->todo_count);
         } else {
-            memmove(&r->todo[index], &r->todo[index + 1u], (size_t)(r->todo_count - index - 1u) * sizeof(t));
-            r->todo[r->todo_count - 1u] = t;
+            if (is_dir && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
+                const uint32_t slower = t.tries - LNV_FSW_WIN_MAX_TRIES_;
+                r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_SLOW_RETRY_NS_ * (1ll << slower);
+                if (slower == LNV_FSW_WIN_MAX_SLOWER_) r->todo[index].tries--;
+                t = r->todo[index];
+            }
+            if (!is_dir && t.tries > LNV_FSW_WIN_MAX_TRIES_) { /* it was there last time */
+                r->todo[index].tries = 1u;
+                t.tries = 1u;
+            }
+            if (!is_dir && t.tries == LNV_FSW_WIN_MAX_TRIES_) {
+                lnv_fsw_win_todo_drop_(r, index);
+            } else {
+                memmove(&r->todo[index], &r->todo[index + 1u], (size_t)(r->todo_count - index - 1u) * sizeof(t));
+                r->todo[r->todo_count - 1u] = t;
+            }
         }
     } else if (!is_dir || t.changed) {
         lnv_fsw_win_todo_drop_(r, index);

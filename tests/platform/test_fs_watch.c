@@ -3380,6 +3380,119 @@ static void test_win32_old_api_random_ops(void)
     tfsw_random_case_(0u, 1, true);
     tfsw_random_case_(10u, 0, true);
 }
+
+typedef struct TfswLinkOom_ {
+    TfswEnv_ *e;
+    LnvAtomicU32 phase;
+    LnvAtomicU32 attempts;
+    uint32_t fail_attempts;
+} TfswLinkOom_;
+
+static void tfsw_link_oom_on_list_(void *user)
+{
+    TfswLinkOom_ *o = (TfswLinkOom_ *)user;
+    uint32_t p = lnv_atomic_fetch_add_u32(&o->phase, 1u, LNV_ORDER_RELAXED) % 3u;
+    if (p == 0u) {
+        uint32_t a = lnv_atomic_fetch_add_u32(&o->attempts, 1u, LNV_ORDER_RELAXED);
+        if (a < o->fail_attempts) {
+            /* Allow 1 alloc for lnv_fsw_win_attributes_, then fail lnv_fsw_win_is_link_'s path alloc. */
+            lnv_tracking_allocator_fail_after(&o->e->tr, 1);
+        }
+    } else if (p == 1u) {
+        lnv_tracking_allocator_fail_after(&o->e->tr, -1);
+    }
+}
+
+/* When lnv_fsw_win_is_link_ cannot determine whether a reparse-point directory is a link (OOM / FindFirstFileW
+ * failure), it must retry and report OVERFLOW if retries exhaust instead of silently marking it listed (KI-1293). */
+static void test_win32_is_link_unknown(void)
+{
+    /* Sub-test 1: transient failure -> retries until resolved, no OVERFLOW, junction target never traversed. */
+    {
+        TfswEnv_ e;
+        TfswLinkOom_ o;
+        char link[TFSW_PATH_], target[TFSW_PATH_];
+        int64_t end;
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:target", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:target/secret", ""));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:target", target));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:j", link));
+        LNV_CHECK(tfsw_link_(link, target, 1));
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        tfsw_clear_(&e.r[0]);
+
+        memset(&o, 0, sizeof(o));
+        o.e = &e;
+        o.fail_attempts = 1u;
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = tfsw_link_oom_on_list_;
+        e.w->test.on_list_user = &o;
+        lnv_mutex_unlock(&e.w->mu);
+
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:j", "j"));
+        end = lnv_time_now_ns() + 2 * LNV_NS_PER_SEC;
+        while (lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) < 2u && lnv_time_now_ns() < end) {
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = NULL;
+        e.w->test.on_list_user = NULL;
+        lnv_mutex_unlock(&e.w->mu);
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "sentinel", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C sentinel"));
+        LNV_CHECK(lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) >= 2u);
+        LNV_CHECK_EQ_INT(e.r[0].app.overflows, 0);
+        LNV_CHECK(!tfsw_saw_(&e.r[0], "C j/secret"));
+        tfsw_close_(&e);
+    }
+
+    /* Sub-test 2: persistent failure -> retries exhaust and report LNV_FS_WATCH_OVERFLOW. */
+    {
+        TfswEnv_ e;
+        TfswLinkOom_ o;
+        char link[TFSW_PATH_], target[TFSW_PATH_];
+        int64_t end;
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:target", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:target/secret", ""));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:target", target));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:j", link));
+        LNV_CHECK(tfsw_link_(link, target, 1));
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        tfsw_clear_(&e.r[0]);
+
+        memset(&o, 0, sizeof(o));
+        o.e = &e;
+        o.fail_attempts = UINT32_MAX;
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = tfsw_link_oom_on_list_;
+        e.w->test.on_list_user = &o;
+        lnv_mutex_unlock(&e.w->mu);
+
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:j", "j"));
+        end = lnv_time_now_ns() + 3 * LNV_NS_PER_SEC;
+        while (lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) < 20u && lnv_time_now_ns() < end) {
+            lnv_sleep_ns(20 * LNV_NS_PER_MS);
+        }
+        /* Wait briefly for the 20th attempt to finish marking overflow before flushing. */
+        lnv_sleep_ns(100 * LNV_NS_PER_MS);
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = NULL;
+        e.w->test.on_list_user = NULL;
+        lnv_mutex_unlock(&e.w->mu);
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+        LNV_CHECK(lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) >= 20u);
+        LNV_CHECK(!tfsw_saw_(&e.r[0], "C j/secret"));
+        tfsw_close_(&e);
+    }
+}
 #endif
 
 LNV_TEST_SUITE(platform_fswatch) = {
@@ -3446,6 +3559,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_long_path", test_win32_long_path},
     {"platform.fswatch.win32_old_api", test_win32_old_api},
     {"platform.fswatch.win32_old_api_random_ops", test_win32_old_api_random_ops},
+    {"platform.fswatch.win32_is_link_unknown", test_win32_is_link_unknown},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_fswatch);
