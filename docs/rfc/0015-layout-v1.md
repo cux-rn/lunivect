@@ -542,9 +542,9 @@ LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *
   5. 新增/删除节点：仅增删变化子树；删除节点含焦点时，按 `RFC-0011` §7.3 由 UI 将焦点安全移至最近可聚焦祖先或清空；
   6. 仅样式/主题变更：重建实例局部 `LnvTheme` 并调用 `lnv_node_set_theme`，触发最小范围重新协调；
   7. **补丁失败后的契约（如中途 OOM，须在 `T3-LAY-03` 配 OOM 注入测试验证）**：
-     - 失败后返回 `LNV_ERR_OUT_OF_MEMORY`（或对应错误码）并记错误日志，**`inst` 仍然有效**（可继续渲染、交互、再次打补丁或正常销毁）；
-     - 树上每个节点要么完整保持旧状态，要么完整处于新状态，绝不遗留半初始化节点或悬空订阅；
-     - 实例内部映射表、绑定记录与实际 UI 节点树保持严格一致；
+     - 失败后返回 `LNV_ERR_OUT_OF_MEMORY`（或对应错误码）并记错误日志，不要求将已生效的节点或属性完全退回旧状态，但 **`inst` 仍然有效**（可继续渲染、交互、换语言、再次打补丁或正常销毁）；
+     - 绝不遗留半初始化绑定槽位（绑定失败、`ui_bind_sub` 为 0 的槽位绝不挂入节点链表）或悬空模型/事件订阅；
+     - 节点查找名称与内容保持一致（类与局部主题准备失败时不会提前改名），且此后调用 `lnv_layout_instance_retranslate` 不会产生虚假错误；
      - 再次调用 `lnv_layout_apply_patch`（无论传入同一份 `new_doc` 还是更新的文档）都能可靠收敛到目标状态；
      - **文档引用保活防 UAF**：实例持有的 `LnvLayoutDoc` 引用集合必须覆盖树上仍在使用的全部字节码与字符串（部分应用失败时同时保留对旧文档与新文档的 `retain` 引用，直至下一次成功的 `apply_patch` 替换全部引用或 `lnv_layout_instance_destroy` 统一释放），确保调用方在 `apply_patch` 返回后立刻 `release(new_doc)` 绝不触发 UAF。
 

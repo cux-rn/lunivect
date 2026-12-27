@@ -2110,20 +2110,15 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         }
     }
 
-    /* Phase 2 (Commit): all validation, layout allocations, and model subscriptions succeeded. */
-    {
-        const char *cur_id = lnv_node_name(inst->ui, in->ui_node);
-        bool same = (cur_id == NULL && new_id == NULL) ||
-                    (cur_id != NULL && new_id != NULL && strcmp(cur_id, new_id) == 0);
-        if (!same) {
-            r = lnv_node_set_name(inst->ui, in->ui_node, new_id);
-            if (r != LNV_OK) goto prep_fail;
-        }
-    }
-
-    /* Add only newly introduced classes and roll them back if add_class or set_theme fails. */
+    /* Phase 2 (Commit): all validation, layout allocations, and model subscriptions succeeded.
+     * Add newly introduced classes, swap theme, and update node name BEFORE mutating props/bindings,
+     * rolling back added classes and theme on any failure so name and content stay consistent. */
     {
         uint32_t classes_attempted = 0u;
+        bool theme_swapped = false;
+        const char *cur_id = lnv_node_name(inst->ui, in->ui_node);
+        bool same_id = (cur_id == NULL && new_id == NULL) ||
+                       (cur_id != NULL && new_id != NULL && strcmp(cur_id, new_id) == 0);
         for (i = 0u; i < sn->class_count; ++i) {
             bool had = false;
             for (j = 0u; j < in->applied_class_count; ++j) {
@@ -2157,6 +2152,26 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                 }
                 goto prep_fail;
             }
+            theme_swapped = true;
+        }
+        if (!same_id) {
+            r = lnv_node_set_name(inst->ui, in->ui_node, new_id);
+            if (r != LNV_OK) {
+                uint32_t k;
+                if (theme_swapped) {
+                    (void)lnv_node_set_theme(inst->ui, in->ui_node, in->local_theme);
+                }
+                for (k = 0u; k < classes_attempted; ++k) {
+                    bool was = false;
+                    for (j = 0u; j < in->applied_class_count; ++j) {
+                        if (strcmp(in->applied_classes[j], new_classes[k]) == 0) { was = true; break; }
+                    }
+                    if (!was) (void)lnv_node_remove_class(inst->ui, in->ui_node, new_classes[k]);
+                }
+                goto prep_fail;
+            }
+        }
+        if (theme_swapped) {
             if (in->local_theme != NULL) lnv_theme_release(in->local_theme);
             in->local_theme = new_th;
             new_th = NULL;
@@ -2192,8 +2207,6 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                 LnvBindingDesc bd = lnv_binding_desc_default();
                 prep[i].slot = NULL;
                 slot->owner = in;
-                slot->next_owner = in->first_bind;
-                in->first_bind = slot;
                 if (slot->kind == LNV_LAYOUT_BIND_KIND_TWOWAY) {
                     const LnvlSemaBcod *bc = &doc->sema->bcods[prep[i].val_or_bcod];
                     if (inst->model != NULL) {
@@ -2230,7 +2243,14 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                     bd.mode = LNV_BINDING_ONE_WAY;
                     r = lnv_node_bind(inst->ui, in->ui_node, pid, &bd, &slot->ui_bind_sub);
                 }
-                if (r != LNV_OK) goto commit_fail;
+                if (r != LNV_OK) {
+                    /* Never link a half-initialized slot (ui_bind_sub == 0) into in->first_bind. */
+                    slot->owner = NULL;
+                    bind_slot_destroy_(inst, slot);
+                    goto commit_fail;
+                }
+                slot->next_owner = in->first_bind;
+                in->first_bind = slot;
                 new_props[np_idx].prop_id = pid;
                 new_props[np_idx].val_doc = doc;
                 new_props[np_idx].val_idx = prep[i].val_or_bcod;
@@ -2323,7 +2343,10 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         for (i = 0u; i < sn->event_count; ++i) {
             LnvLayoutEventSub_ *es = in->event_subs[i];
             r = lnv_node_on(inst->ui, in->ui_node, new_ev_types[i], 0u, layout_event_forwarder_, es, &es->ui_sub);
-            if (r != LNV_OK) goto commit_fail;
+            if (r != LNV_OK) {
+                inst_node_clear_events_(inst, in);
+                goto commit_fail;
+            }
         }
     }
 

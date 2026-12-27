@@ -6384,6 +6384,224 @@ static void test_ki1316_instantiate_read_only_precondition(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct Ki1311CountModel_ {
+    LnvModel     base;
+    LnvModelVtbl vtbl;
+    LnvModel    *inner;
+    uint32_t     subs_x;
+    uint32_t     subs_y;
+    uint64_t     tok_paths[64]; /* 1 = x, 2 = y */
+} Ki1311CountModel_;
+
+static LnvResult ki1311_cm_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    Ki1311CountModel_ *cm = (Ki1311CountModel_ *)m;
+    return cm->inner->vtbl->get(cm->inner, path, out);
+}
+
+static LnvResult ki1311_cm_sub_(LnvModel *m, const char *path, LnvModelChangedFn cb, void *user, uint64_t *tok)
+{
+    Ki1311CountModel_ *cm = (Ki1311CountModel_ *)m;
+    LnvResult r = cm->inner->vtbl->subscribe(cm->inner, path, cb, user, tok);
+    if (r == LNV_OK && tok != NULL) {
+        uint64_t id = *tok;
+        if (id < 64u) {
+            if (strcmp(path, "x") == 0) { cm->tok_paths[id] = 1u; cm->subs_x++; }
+            else if (strcmp(path, "y") == 0) { cm->tok_paths[id] = 2u; cm->subs_y++; }
+        }
+    }
+    return r;
+}
+
+static void ki1311_cm_unsub_(LnvModel *m, uint64_t tok)
+{
+    Ki1311CountModel_ *cm = (Ki1311CountModel_ *)m;
+    if (tok < 64u) {
+        if (cm->tok_paths[tok] == 1u && cm->subs_x > 0u) cm->subs_x--;
+        else if (cm->tok_paths[tok] == 2u && cm->subs_y > 0u) cm->subs_y--;
+        cm->tok_paths[tok] = 0u;
+    }
+    cm->inner->vtbl->unsubscribe(cm->inner, tok);
+}
+
+typedef struct Ki1311DiagCtx_ {
+    uint32_t count;
+} Ki1311DiagCtx_;
+
+static void ki1311_eval_err_(void *user, LnvNode node, LnvPropId prop, LnvResult err, const char *msg)
+{
+    Ki1311DiagCtx_ *dc = (Ki1311DiagCtx_ *)user;
+    (void)node;
+    (void)prop;
+    (void)err;
+    (void)msg;
+    dc->count++;
+}
+
+static LnvResult ki1311_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count, LnvStrBuf *out)
+{
+    const char *prefix = (const char *)user;
+    LnvResult r = lnv_strbuf_append_cstr(out, prefix);
+    if (r != LNV_OK) return r;
+    r = lnv_strbuf_append_cstr(out, key);
+    if (r != LNV_OK) return r;
+    if (arg_count > 0u && args[0].type == LNV_VALUE_STRING && args[0].u.str.ptr != NULL) {
+        r = lnv_strbuf_append_cstr(out, ":");
+        if (r != LNV_OK) return r;
+        r = lnv_strbuf_append(out, lnv_str_make(args[0].u.str.ptr, args[0].u.str.len));
+    }
+    return r;
+}
+
+/* KI-1311: mid-patch failure keeps node name consistent with content, leaves no ui_bind_sub==0 slot
+ * in in->first_bind, keeps subsequent retranslate error-free, and allows retrying the same patch. */
+static void test_ki1311_apply_patch_failure_hygiene_and_retry(void)
+{
+    static const char k_name_old[] =
+        "--! lnvl 1\n{ Panel; id = \"oldName\"; opacity = 0.5; }\n";
+    static const char k_name_new[] =
+        "--! lnvl 1\n{ Panel; id = \"newName\"; class = { \"c1\", \"c2\", \"c3\" }; opacity = 0.8; }\n";
+    static const char k_bind_old[] =
+        "--! lnvl 1\n{ Text; id = \"t\"; text = tr(\"k1\"); }\n";
+    static const char k_bind_new[] =
+        "--! lnvl 1\n{ Text; id = \"t\"; text = tr(\"k1\", bind \"x\"); accessibleName = tr(\"k2\", bind \"y\"); }\n";
+    int64_t at;
+    uint32_t saw_name_fail = 0u;
+    uint32_t saw_bind_fail = 0u;
+
+    /* Part 1: sweep OOM points across add_class/set_name/set_prop; name must match content and retry must succeed. */
+    for (at = 0; at < 60; ++at) {
+        TestAllocCtx_ ta;
+        LnvAllocator al;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvNode root;
+        LnvValue v;
+        LnvResult r;
+
+        ta_init_(&ta, &al);
+        cd.allocator = &al;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_name_old, strlen(k_name_old), NULL, &d1, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_name_new, strlen(k_name_new), NULL, &d2, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d1, NULL, &inst) == LNV_OK);
+        root = lnv_layout_instance_root(inst);
+
+        ta.fail_after = at;
+        ta.only_once = false;
+        r = lnv_layout_apply_patch(inst, d2, NULL);
+        ta.fail_after = -1;
+
+        if (r != LNV_OK) {
+            const char *nm = lnv_node_name(ui, root);
+            saw_name_fail++;
+            LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_OPACITY, &v));
+            /* If content is still old (0.5), node name must NOT have prematurely switched to "newName". */
+            if (v.type == LNV_VALUE_FLOAT && v.u.f < 0.6f) {
+                LNV_CHECK(nm != NULL && strcmp(nm, "oldName") == 0);
+            }
+            LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+        }
+        LNV_CHECK(lnv_node_name(ui, root) != NULL && strcmp(lnv_node_name(ui, root), "newName") == 0);
+        LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_OPACITY, &v));
+        LNV_CHECK(v.type == LNV_VALUE_FLOAT && v.u.f > 0.7f);
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d2);
+        lnv_layout_doc_release(d1);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        if (r == LNV_OK && !ta.failed_once) break;
+    }
+    LNV_CHECK(saw_name_fail > 0u);
+
+    /* Part 2: sweep OOM points across lnv_node_bind; retranslate after failure must emit 0 errors and retry succeeds. */
+    for (at = 0; at < 100; ++at) {
+        TestAllocCtx_ ta;
+        LnvAllocator al;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *store = NULL;
+        LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        Ki1311CountModel_ cm;
+        Ki1311DiagCtx_ dc = { 0u };
+        LnvNode root;
+        LnvValue v;
+        LnvResult r;
+
+        ta_init_(&ta, &al);
+        cd.allocator = &al;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+        v = lnv_value_string("vx", 2u); LNV_REQUIRE(lnv_store_set(store, "x", &v) == LNV_OK);
+        v = lnv_value_string("vy", 2u); LNV_REQUIRE(lnv_store_set(store, "y", &v) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_bind_old, strlen(k_bind_old), NULL, &d1, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_bind_new, strlen(k_bind_new), NULL, &d2, NULL) == LNV_OK);
+
+        memset(&cm, 0, sizeof(cm));
+        cm.vtbl.size = (uint32_t)sizeof(cm.vtbl);
+        cm.vtbl.get = ki1311_cm_get_;
+        cm.vtbl.subscribe = ki1311_cm_sub_;
+        cm.vtbl.unsubscribe = ki1311_cm_unsub_;
+        cm.base.vtbl = &cm.vtbl;
+        cm.inner = lnv_store_model(store);
+
+        hooks.resolve_tr = ki1311_tr_;
+        hooks.user = (void *)"en:";
+        idesc.model = &cm.base;
+        idesc.hooks = &hooks;
+        idesc.on_eval_error = ki1311_eval_err_;
+        idesc.user = &dc;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+        root = lnv_layout_instance_root(inst);
+
+        ta.fail_after = at;
+        ta.only_once = false;
+        r = lnv_layout_apply_patch(inst, d2, NULL);
+        ta.fail_after = -1;
+
+        if (r != LNV_OK) {
+            bool text_bound = (lnv_node_value_source(ui, root, LNV_PROP_TEXT) == LNV_SOURCE_BINDING);
+            bool acc_bound = (lnv_node_value_source(ui, root, LNV_PROP_ACCESSIBLE_NAME) == LNV_SOURCE_BINDING);
+            saw_bind_fail++;
+            /* No half-initialized slot (ui_bind_sub == 0) may remain subscribed to the model. */
+            LNV_CHECK_EQ_U64(cm.subs_x, text_bound ? 1u : 0u);
+            LNV_CHECK_EQ_U64(cm.subs_y, acc_bound ? 1u : 0u);
+            /* Subsequent retranslate must succeed cleanly with zero eval errors. */
+            LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+            LNV_CHECK_EQ_U64(dc.count, 0u);
+            /* Retrying the exact same patch must converge cleanly. */
+            LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+        }
+        LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 8u && memcmp(v.u.str.ptr, "en:k1:vx", 8u) == 0);
+        LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_ACCESSIBLE_NAME, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 8u && memcmp(v.u.str.ptr, "en:k2:vy", 8u) == 0);
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d2);
+        lnv_layout_doc_release(d1);
+        lnv_store_destroy(store);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        if (r == LNV_OK && !ta.failed_once) break;
+    }
+    LNV_CHECK(saw_bind_fail > 0u);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -6445,5 +6663,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1314_hot_reload_theme_token", test_ki1314_hot_reload_theme_token },
     { "layout.runtime.ki1315_comp_eval_params_error_and_destroy", test_ki1315_comp_eval_params_error_and_destroy },
     { "layout.runtime.ki1316_instantiate_read_only_precondition", test_ki1316_instantiate_read_only_precondition },
+    { "layout.runtime.ki1311_apply_patch_failure_hygiene_and_retry", test_ki1311_apply_patch_failure_hygiene_and_retry },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

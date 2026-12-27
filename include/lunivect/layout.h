@@ -374,8 +374,12 @@ LNV_API LnvResult lnv_layout_instance_retranslate(LnvLayoutInstance *inst);
  * Differentially hot-reload `inst` to `new_doc`, preserving matched `LnvNode` instances (focus,
  * scroll offset, TextField content/cursor/undo, active animations) while updating only changed
  * properties, bindings, and subtrees (RFC-0015 §6.3).
- * On partial failure (e.g. OOM), `inst` remains valid, consistent, convergent on retry, and retains
- * all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases `new_doc`.
+ * On partial failure (e.g. OOM), already-applied mutations are not rolled back, but `inst` returns
+ * the error, leaves no half-initialized binding slots (`ui_bind_sub == 0`) or dangling
+ * subscriptions, keeps node names consistent with their content, keeps subsequent
+ * `lnv_layout_instance_retranslate` error-free, converges when retrying the same `new_doc`, and
+ * retains all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases
+ * `new_doc`.
  * Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
  * deferred destruction is pending fails with `LNV_ERR_PRECONDITION`, and so does calling it
  * during layout and draw and in a function that formats an item.
