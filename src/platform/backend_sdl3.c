@@ -1950,6 +1950,15 @@ static LnvResult lnv_sdl_clipboard_get(LnvPlatform *p, LnvStrBuf *out)
     return LNV_OK;
 }
 
+static bool lnv_sdl_mime_matches_(const char *advertised, const char *mime_type, const char *canon)
+{
+    char mcanon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    if (strcmp(advertised, mime_type) == 0 || (canon != NULL && strcmp(advertised, canon) == 0)) return true;
+    if (canon == NULL || !lnv_platform_mime_canonicalize_(advertised, mcanon, NULL)) return false;
+    if (strcmp(mcanon, canon) == 0) return true;
+    return lnv_platform_mime_is_plain_utf8_(canon) && lnv_platform_mime_is_plain_utf8_(mcanon);
+}
+
 #if !defined(__APPLE__)
 
 typedef struct LnvSdlClipItem_ {
@@ -2001,8 +2010,7 @@ static const LnvSdlClipItem_ *lnv_sdl_snap_find_item_(const LnvSdlClipSnapshot_ 
     uint32_t i;
     if (snap == NULL || snap->invalidated || mime_type == NULL) return NULL;
     for (i = 0u; i < snap->count; ++i) {
-        if (strcmp(snap->items[i].mime, mime_type) == 0 ||
-            (canon != NULL && strcmp(snap->items[i].mime, canon) == 0)) {
+        if (lnv_sdl_mime_matches_(snap->items[i].mime, mime_type, canon)) {
             return &snap->items[i];
         }
     }
@@ -2016,14 +2024,7 @@ static bool lnv_sdl_clip_mime_advertised_(const char *mime_type, const char *can
     bool found = false;
     if (mimes == NULL) return false;
     for (i = 0u; i < num_mimes && mimes[i] != NULL; ++i) {
-        char mcanon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-        if (strcmp(mimes[i], mime_type) == 0 ||
-            (canon != NULL && strcmp(mimes[i], canon) == 0)) {
-            found = true;
-            break;
-        }
-        if (canon != NULL && lnv_platform_mime_canonicalize_(mimes[i], mcanon, NULL) &&
-            strcmp(mcanon, canon) == 0) {
+        if (lnv_sdl_mime_matches_(mimes[i], mime_type, canon)) {
             found = true;
             break;
         }
@@ -2154,16 +2155,34 @@ static LnvResult lnv_sdl_clipboard_set_data(LnvPlatform *p, const LnvClipboardIt
 
 #endif /* !__APPLE__ */
 
-static const char *lnv_sdl_clipboard_resolve_mime_(const char *mime_type, char canon_buf[LNV_CLIPBOARD_MAX_MIME_LEN + 1u])
+static const char *lnv_sdl_clipboard_resolve_mime_(const char *mime_type, const char *canon,
+                                                   char resolved_buf[LNV_CLIPBOARD_MAX_MIME_LEN + 1u])
 {
     if (SDL_HasClipboardData(mime_type)) return mime_type;
-    if (lnv_platform_mime_canonicalize_(mime_type, canon_buf, NULL)) {
-        if (strcmp(canon_buf, mime_type) != 0 && SDL_HasClipboardData(canon_buf)) {
-            return canon_buf;
+    if (canon != NULL) {
+        size_t num_mimes = 0u, i;
+        char **mimes;
+        if (strcmp(canon, mime_type) != 0 && SDL_HasClipboardData(canon)) {
+            return canon;
         }
-        if (lnv_platform_mime_is_plain_utf8_(canon_buf)) {
+        if (lnv_platform_mime_is_plain_utf8_(canon)) {
             if (SDL_HasClipboardData("text/plain;charset=utf-8")) return "text/plain;charset=utf-8";
             if (SDL_HasClipboardData("text/plain")) return "text/plain";
+        }
+        /* Match external non-canonical spellings using the same canonicalizer as list_formats. */
+        mimes = SDL_GetClipboardMimeTypes(&num_mimes);
+        if (mimes != NULL) {
+            for (i = 0u; i < num_mimes && mimes[i] != NULL; ++i) {
+                const size_t mlen = strlen(mimes[i]);
+                if (mlen <= LNV_CLIPBOARD_MAX_MIME_LEN &&
+                    lnv_sdl_mime_matches_(mimes[i], mime_type, canon) &&
+                    SDL_HasClipboardData(mimes[i])) {
+                    memcpy(resolved_buf, mimes[i], mlen + 1u);
+                    SDL_free(mimes);
+                    return resolved_buf;
+                }
+            }
+            SDL_free(mimes);
         }
     }
     return NULL;
@@ -2181,10 +2200,9 @@ static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_typ
     LnvSdl_ *s = lnv_sdl_(p);
 #endif
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-#if !defined(__APPLE__)
+    char resolved[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     const char *canon_ptr = lnv_platform_mime_canonicalize_(mime_type, canon, NULL) ? canon : NULL;
-#endif
-    const char *query_mime = lnv_sdl_clipboard_resolve_mime_(mime_type, canon);
+    const char *query_mime = lnv_sdl_clipboard_resolve_mime_(mime_type, canon_ptr, resolved);
     size_t sdl_size = 0u;
     void *raw;
     uint8_t *buf;
@@ -2248,13 +2266,14 @@ static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_typ
 static bool lnv_sdl_clipboard_has_format(LnvPlatform *p, const char *mime_type)
 {
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    char resolved[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+    const char *canon_ptr = lnv_platform_mime_canonicalize_(mime_type, canon, NULL) ? canon : NULL;
 #if defined(__APPLE__)
     if (lnv_cocoa_clipboard_has_format_(p, mime_type)) return true;
 #else
     LnvSdl_ *s = lnv_sdl_(p);
-    const char *canon_ptr = lnv_platform_mime_canonicalize_(mime_type, canon, NULL) ? canon : NULL;
 #endif
-    if (lnv_sdl_clipboard_resolve_mime_(mime_type, canon) != NULL) return true;
+    if (lnv_sdl_clipboard_resolve_mime_(mime_type, canon_ptr, resolved) != NULL) return true;
 #if !defined(__APPLE__)
     {
         const LnvSdlClipItem_ *own = lnv_sdl_snap_find_item_(s->active_clip_snap, mime_type, canon_ptr);
