@@ -3922,6 +3922,137 @@ static void test_touch_drag_read_only(void)
     tt_close_();
 }
 
+/* KI-1271: Refusing one of PINCH/ROTATE on an unsubscribed custom widget must not kill the other;
+ * give up only once both are refused or fingers leave, and let an outer container still receive it. */
+typedef struct TtTwoState_ {
+    bool want_pinch;
+    bool want_rotate;
+    uint32_t pinches;
+    uint32_t rotates;
+} TtTwoState_;
+
+static bool tt_two_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    TtTwoState_ *s = (TtTwoState_ *)self->state;
+    if (ev->type == LNV_UI_EVENT_PINCH) {
+        s->pinches++;
+        return s->want_pinch;
+    }
+    if (ev->type == LNV_UI_EVENT_ROTATE) {
+        s->rotates++;
+        return s->want_rotate;
+    }
+    return false;
+}
+
+static void test_touch_pinch_rotate_refuse_one_keeps_other(void)
+{
+    LnvWidgetClassDesc desc = lnv_widget_class_desc_default();
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassId cid = 0u;
+    void *st = NULL, *ost = NULL;
+
+    /* 1. Widget wants only PINCH: rotate past 0.05 rad first, then spread fingers -> must still pinch. */
+    LNV_REQUIRE(tt_open_(500.0f, 500.0f));
+    cb.event = tt_two_event_;
+    desc.name = "TwoGest";
+    desc.content = LNV_CONTENT_MULTIPLE;
+    desc.callbacks = &cb;
+    desc.state_size = sizeof(TtTwoState_);
+    desc.state_align = LNV_ALIGNOF(TtTwoState_);
+    LNV_REQUIRE(lnv_ui_register_widget(tt_.ui, &desc, &cid) == LNV_OK);
+    {
+        LnvNode w = tt_node_(cid, lnv_ui_root(tt_.ui), 400.0f, 400.0f);
+        TtTwoState_ *s;
+        tt_frame_(0);
+        LNV_REQUIRE(lnv_node_widget_state(tt_.ui, w, cid, &st) == LNV_OK);
+        s = (TtTwoState_ *)st;
+        s->want_pinch = true;
+        s->want_rotate = false;
+        tt_do_(TT_DOWN, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_DOWN, 2u, 250.0f, 200.0f, 10 * TT_MS);
+        /* Pure rotation (~0.1 rad, dist ~100.5 DIP <= 4 DIP change). */
+        tt_do_(TT_MOVE, 2u, 249.5f, 190.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(s->rotates, 1u);
+        LNV_CHECK_EQ_U64(s->pinches, 0u);
+        /* Now spread fingers by 60 DIP -> PINCH BEGIN + UPDATE + END. */
+        tt_do_(TT_MOVE, 2u, 310.0f, 190.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 2u, 340.0f, 190.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 2u, 340.0f, 190.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(s->pinches, 3u);
+        LNV_CHECK_EQ_U64(s->rotates, 1u); /* refused ROTATE not re-sent */
+    }
+    tt_close_();
+
+    /* 2. Widget wants only ROTATE: spread fingers first (refuses PINCH), then rotate -> must still rotate. */
+    LNV_REQUIRE(tt_open_(500.0f, 500.0f));
+    LNV_REQUIRE(lnv_ui_register_widget(tt_.ui, &desc, &cid) == LNV_OK);
+    {
+        LnvNode w = tt_node_(cid, lnv_ui_root(tt_.ui), 400.0f, 400.0f);
+        TtTwoState_ *s;
+        tt_frame_(0);
+        LNV_REQUIRE(lnv_node_widget_state(tt_.ui, w, cid, &st) == LNV_OK);
+        s = (TtTwoState_ *)st;
+        s->want_pinch = false;
+        s->want_rotate = true;
+        tt_do_(TT_DOWN, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_DOWN, 2u, 250.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 2u, 310.0f, 200.0f, 10 * TT_MS); /* refuses PINCH */
+        LNV_CHECK_EQ_U64(s->pinches, 1u);
+        LNV_CHECK_EQ_U64(s->rotates, 0u);
+        tt_do_(TT_MOVE, 2u, 305.0f, 160.0f, 10 * TT_MS); /* rotates -> BEGIN */
+        tt_do_(TT_MOVE, 2u, 295.0f, 130.0f, 10 * TT_MS); /* UPDATE */
+        tt_do_(TT_UP, 2u, 295.0f, 130.0f, 10 * TT_MS);   /* END */
+        tt_do_(TT_UP, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(s->rotates, 3u);
+        LNV_CHECK_EQ_U64(s->pinches, 1u);
+    }
+    tt_close_();
+
+    /* 3. Inner widget refuses both; outer custom container wants PINCH -> outer still receives PINCH
+     * after ROTATE is refused first; and if outer also refuses both, target is dropped after both refuse. */
+    LNV_REQUIRE(tt_open_(500.0f, 500.0f));
+    LNV_REQUIRE(lnv_ui_register_widget(tt_.ui, &desc, &cid) == LNV_OK);
+    {
+        LnvNode outer = tt_node_(cid, lnv_ui_root(tt_.ui), 400.0f, 400.0f);
+        LnvNode inner = tt_node_(cid, outer, 400.0f, 400.0f);
+        TtTwoState_ *os, *is;
+        tt_frame_(0);
+        LNV_REQUIRE(lnv_node_widget_state(tt_.ui, outer, cid, &ost) == LNV_OK);
+        LNV_REQUIRE(lnv_node_widget_state(tt_.ui, inner, cid, &st) == LNV_OK);
+        os = (TtTwoState_ *)ost;
+        is = (TtTwoState_ *)st;
+        os->want_pinch = true;
+        os->want_rotate = false;
+        is->want_pinch = false;
+        is->want_rotate = false;
+        tt_do_(TT_DOWN, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_DOWN, 2u, 250.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 2u, 249.5f, 190.0f, 10 * TT_MS); /* ROTATE refused by both */
+        tt_do_(TT_MOVE, 2u, 310.0f, 190.0f, 10 * TT_MS); /* PINCH bubbles to outer */
+        tt_do_(TT_UP, 2u, 310.0f, 190.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(os->pinches, 2u); /* BEGIN + END */
+        LNV_CHECK_EQ_U64(is->pinches, 2u);
+
+        /* Both refuse both -> dropped once both refused; later movement sends no more events. */
+        os->want_pinch = false;
+        os->pinches = os->rotates = is->pinches = is->rotates = 0u;
+        tt_do_(TT_DOWN, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_DOWN, 2u, 250.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 2u, 249.5f, 190.0f, 10 * TT_MS); /* ROTATE refused */
+        tt_do_(TT_MOVE, 2u, 310.0f, 190.0f, 10 * TT_MS); /* PINCH refused -> dropped */
+        LNV_CHECK_EQ_U64(tt_.ui->pinch[0].target.id, 0u);
+        tt_do_(TT_MOVE, 2u, 350.0f, 160.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 2u, 350.0f, 160.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(os->pinches, 1u);
+        LNV_CHECK_EQ_U64(os->rotates, 1u);
+    }
+    tt_close_();
+}
+
 LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.drag_scrolls", test_touch_drag_scrolls},
     {"ui.touch.tap_is_a_click", test_touch_tap_is_a_click},
@@ -3982,5 +4113,6 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.no_swipe_no_click", test_touch_no_swipe_no_click},
     {"ui.touch.event_names", test_touch_event_names},
     {"ui.touch.touch_drag_read_only", test_touch_drag_read_only},
+    {"ui.touch.pinch_rotate_refuse_one_keeps_other", test_touch_pinch_rotate_refuse_one_keeps_other},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);

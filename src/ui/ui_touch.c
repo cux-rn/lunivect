@@ -435,6 +435,7 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
     g->sure = asked;
     g->fingers = 2u;
     g->begun[0] = g->begun[1] = false;
+    g->refused[0] = g->refused[1] = false;
     g->dist = 0.0f; /* the first look says, and where the centre is */
     lnv_uitouch_pinch_(ui, tr->down_time_ns);
     if (asked && other->touch.mode == LNV_UITOUCH_PANS_) lnv_uitouch_drop_(ui, &other->touch);
@@ -811,10 +812,16 @@ static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_finish_(LnvUi *ui, LnvUiPinch_ *g,
         const LnvUiPinch_ now = *g;
         if (!g->begun[i]) continue;
         g->begun[i] = false;
-        if (!g->begun[0] && !g->begun[1]) g->target.id = 0u;
+        if (!g->begun[0] && !g->begun[1]) {
+        g->target.id = 0u;
+        g->refused[0] = g->refused[1] = false;
+    }
         (void)lnv_uitouch_send_(ui, &now, i, phase, i == 0 ? 1.0f : 0.0f, time_ns, ev);
     }
-    if (!g->begun[0] && !g->begun[1]) g->target.id = 0u;
+    if (!g->begun[0] && !g->begun[1]) {
+        g->target.id = 0u;
+        g->refused[0] = g->refused[1] = false;
+    }
 }
 
 /* The fingers do nothing but the gesture. */
@@ -870,6 +877,7 @@ LNV_UITOUCH_NOINLINE_ void lnv_uitouch_pinch_(LnvUi *ui, int64_t time_ns)
         LnvGesturePhase phase = LNV_GESTURE_UPDATE;
         float now = by[i];
         bool handled;
+        if (g->refused[i]) continue;
         if (!g->begun[i]) {
             if (i == 0 ? !(fabsf(dist - g->dist) > LNV_UITOUCH_PINCH_DIP_ || fabsf(now - 1.0f) > LNV_UITOUCH_PINCH_SCALE_)
                        : !(fabsf(now) > LNV_UITOUCH_ROTATE_RAD_)) {
@@ -898,7 +906,8 @@ LNV_UITOUCH_NOINLINE_ void lnv_uitouch_pinch_(LnvUi *ui, int64_t time_ns)
         if (phase == LNV_GESTURE_BEGIN && !g->sure) { /* only a widget of the application might have wanted it */
             if (!handled) {
                 g->begun[i] = false;
-                if (!g->begun[1 - i]) g->target.id = 0u;
+                g->refused[i] = true;
+                if (!g->begun[1 - i] && g->refused[1 - i]) g->target.id = 0u;
             } else if (g->target.id != 0u) {
                 g->sure = true;
                 lnv_uitouch_yield_(ui, time_ns);
