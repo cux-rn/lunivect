@@ -1275,7 +1275,7 @@ static void test_tabs_take_other_things(void)
     f.len = 0u;
     f.hook[TB_IN_OVER] = tb_do_add;
     tb_up(&f, 90.0f, 150.0f);
-    TB_EXPECT(&f, "over(all) drop(all) finish(move remove)");
+    TB_EXPECT(&f, "over(all) 0>1 FaBC drop(all) finish(move remove)");
     tb_close(&f);
 }
 
@@ -1897,7 +1897,129 @@ static void test_tabs_stuck_on_release(void)
     tb_close(&f);
 }
 
+/* KI-2130: inserting a page before the viewed page keeps it in view and shifts selectedIndex;
+ * inserting during onFocusLost never leaves two pages visible or ends on the wrong page;
+ * inserting before any page has been viewed (layout setup) leaves selectedIndex untouched. */
+static uint32_t tb_visible_count_(const TbUi *f)
+{
+    uint32_t vis = 0u;
+    LnvNode p = lnv_node_first_child(f->ui, f->tabs);
+    for (; p.id != 0u; p = lnv_node_next_sibling(f->ui, p)) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(f->ui, p);
+        if (pn != NULL && (pn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) vis++;
+    }
+    return vis;
+}
+
+typedef struct Ki2130InsertCtx_ {
+    TbUi   *f;
+    char    before_letter; /* 0 = append */
+    uint32_t max_visible_in_change;
+    uint32_t changes;
+} Ki2130InsertCtx_;
+
+static void ki2130_on_lost_insert_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    Ki2130InsertCtx_ *c = (Ki2130InsertCtx_ *)user;
+    LnvNode at = { 0u };
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (c->before_letter != 0) at = c->f->page[c->before_letter - 'A'];
+    LNV_CHECK_OK(lnv_node_insert_before(c->f->ui, c->f->tabs, tb_make_page(c->f, 'D'), at));
+}
+
+static void ki2130_on_tab_change_check_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    Ki2130InsertCtx_ *c = (Ki2130InsertCtx_ *)user;
+    uint32_t vis = tb_visible_count_(c->f);
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (vis > c->max_visible_in_change) c->max_visible_in_change = vis;
+    c->changes++;
+}
+
+static void test_tabs_ki2130_insert_before_viewed(void)
+{
+    /* 1. Inserting before viewed page B keeps B in view + focus intact, shifts selectedIndex 1->2, emits once. */
+    {
+        TbUi f;
+        if (!tb_open(&f, "AbC", false)) return;
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.field[1], LNV_FOCUS_PROGRAM));
+        f.len = 0u;
+        LNV_CHECK_OK(lnv_node_insert_before(f.ui, f.tabs, tb_make_page(&f, 'D'), f.page[0]));
+        TB_EXPECT(&f, "1>2 DAbC");
+        TB_IS(&f, "DAbC");
+        LNV_CHECK_EQ_INT(tb_seen(&f), 'B');
+        LNV_CHECK_EQ_U64(tb_visible_count_(&f), 1u);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, f.field[1].id);
+
+        /* Inserting after viewed page keeps selectedIndex=2, emits nothing, and hides the new page. */
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.tabs, tb_make_page(&f, 'E')));
+        TB_EXPECT(&f, "");
+        TB_IS(&f, "DAbCE");
+        LNV_CHECK_EQ_INT(tb_seen(&f), 'B');
+        LNV_CHECK_EQ_U64(tb_visible_count_(&f), 1u);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, f.field[1].id);
+        tb_close(&f);
+    }
+
+    /* 2. Before any page has been viewed (e.g. layout sets selectedIndex=1 then adds pages): index stays 1. */
+    {
+        TbUi f;
+        LnvNode tabs, p0, p1, p2;
+        if (!tb_open(&f, "a", false)) return;
+        tabs = tb_child(&f, f.board, LNV_WIDGET_TAB_VIEW, 200.0f, 100.0f);
+        LNV_CHECK_OK(lnv_node_on(f.ui, tabs, LNV_UI_EVENT_TAB_CHANGE, 0u, tb_count_change, &f, NULL));
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX, 1));
+        f.len = 0u;
+        p0 = tb_child(&f, tabs, LNV_WIDGET_PANEL, 50.0f, 50.0f);
+        p1 = tb_child(&f, tabs, LNV_WIDGET_PANEL, 50.0f, 50.0f);
+        p2 = tb_child(&f, tabs, LNV_WIDGET_PANEL, 50.0f, 50.0f);
+        LNV_UNUSED(p0); LNV_UNUSED(p1); LNV_UNUSED(p2);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX), 1);
+        tb_step(&f, 16);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX), 1);
+        LNV_CHECK((lnv_ui_get_node_(f.ui, p1)->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u);
+        LNV_CHECK((lnv_ui_get_node_(f.ui, p0)->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u);
+        TB_EXPECT(&f, "");
+        tb_close(&f);
+    }
+
+    /* 3. Re-entrant insert inside onFocusLost during switch 0->2: exactly 1 page visible on onTabChange, target C wins. */
+    {
+        static const char k_befores[4] = { 'A', 'B', 'C', 0 };
+        static const int32_t k_expect_idx[4] = { 3, 3, 3, 2 };
+        size_t i;
+        int way;
+        for (way = 0; way < 2; ++way) {
+            for (i = 0u; i < 4u; ++i) {
+                TbUi f;
+                Ki2130InsertCtx_ ic;
+                if (!tb_open(&f, "aBC", false)) return;
+                memset(&ic, 0, sizeof(ic));
+                ic.f = &f;
+                ic.before_letter = k_befores[i];
+                LNV_CHECK_OK(lnv_node_on(f.ui, f.field[0], LNV_UI_EVENT_FOCUS_LOST, 0u, ki2130_on_lost_insert_, &ic, NULL));
+                LNV_CHECK_OK(lnv_node_on(f.ui, f.tabs, LNV_UI_EVENT_TAB_CHANGE, 0u, ki2130_on_tab_change_check_, &ic, NULL));
+                LNV_CHECK_OK(lnv_node_focus(f.ui, f.field[0], LNV_FOCUS_PROGRAM));
+                f.len = 0u;
+                if (way == 0) (void)lnv_node_set_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX, 2);
+                else (void)lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_virtual(f.tabs, 3u), LNV_SEM_ACTION_SELECT, NULL);
+                LNV_CHECK(ic.changes >= 1u);
+                LNV_CHECK_EQ_U64(ic.max_visible_in_change, 1u);
+                LNV_CHECK_EQ_U64(tb_visible_count_(&f), 1u);
+                LNV_CHECK((lnv_ui_get_node_(f.ui, f.page[2])->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u);
+                LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, f.tabs, LNV_PROP_SELECTED_INDEX), k_expect_idx[i]);
+                tb_step(&f, 16);
+                LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+                tb_close(&f);
+            }
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder_tabs) = {
+    { "ui.tabs.ki2130_insert_before_viewed", test_tabs_ki2130_insert_before_viewed },
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
     { "ui.tabs.move_before_the_first_layout", test_tabs_move_before_the_first_layout },

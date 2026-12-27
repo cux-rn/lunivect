@@ -1550,6 +1550,11 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, parent);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    if (lnv_ui_kind_(ui, pn) == LNV_WIDGET_TAB_VIEW && (pn->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) {
+        ui->callback_depth++;
+        lnv_w_tab_view_on_child_inserted_(ui, parent, child);
+        ui->callback_depth--;
+    }
     lnv_uisem_notify_structure_(ui, parent);
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;

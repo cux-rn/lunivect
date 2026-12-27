@@ -199,7 +199,12 @@ static void lnv_wtab_sync_child_visibility_(LnvUi *ui, LnvNode tab_h, int32_t ac
             lnv_ui_mark_node_dirty_handle_(ui, ch, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, ch, ui->focused_node)) {
                 (void)lnv_node_focus(ui, tab_h, LNV_FOCUS_PROGRAM);
-                if (lnv_ui_get_node_(ui, tab_h) == NULL || st->in_view.id != seen.id) return; /* or another one is in view now */
+                n = lnv_ui_get_node_(ui, tab_h);
+                if (n == NULL) return;
+                st = (LnvUiTabViewState_ *)n->widget_state;
+                if (st == NULL || st->in_view.id != seen.id) return; /* or another one is in view now */
+                ch = n->first_child; /* focus-lost callbacks may have inserted/moved siblings */
+                continue;
             }
         }
         ch = next;
@@ -320,6 +325,25 @@ static int32_t lnv_wtab_index_of_(const LnvUi *ui, const LnvUiNode_ *n, LnvNode 
         i++;
     }
     return ch.id != 0u ? i : -1;
+}
+
+void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
+    LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+    LnvUiTabViewState_ *st;
+    int32_t now;
+    if (n == NULL || n->widget_state == NULL) return;
+    st = (LnvUiTabViewState_ *)n->widget_state;
+    if (st->in_view.id == 0u) return; /* nobody has viewed a page yet (initial tree / layout setup) */
+    if (cn != NULL && child.id != st->in_view.id) {
+        cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+    }
+    st->hovered_tab = st->hovered_close = -1;
+    now = lnv_wtab_index_of_(ui, n, st->in_view);
+    if (now >= 0 && now != st->last_selected) {
+        lnv_wtab_select_index_(ui, tab_view, now, true);
+    }
 }
 
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index)
