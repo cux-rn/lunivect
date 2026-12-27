@@ -218,7 +218,7 @@ static void run_errors_command(LnvGpuBackend backend)
     ErFrame e;
     uint32_t i;
     for (i = 0u; i < LNV_CANVAS_MAX_PATH_POINTS + 2u; ++i) {
-        er_verbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+        er_verbs[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
         er_points[i] = lnv_vec2((float)(i % 160u), (float)(i % 119u));
     }
     if (!er_init(&f, &log, backend)) return;
@@ -703,7 +703,7 @@ static void run_errors_long(LnvGpuBackend backend)
     for (e.which = 0; e.which < 4; ++e.which) {   /* separate lines; a zigzag with bevels, with round joins; curves */
         for (i = 0u; i < LNV_CANVAS_MAX_PATH_POINTS; ++i) {
             bool start = e.which == 0 ? i % 2u == 0u : i == 0u;
-            er_verbs[i] = start ? LNV_PATH_MOVE_TO : e.which == 3 ? LNV_PATH_CUBIC_TO : LNV_PATH_LINE_TO;
+            er_verbs[i] = (LnvPathVerb)(start ? LNV_PATH_MOVE_TO : e.which == 3 ? LNV_PATH_CUBIC_TO : LNV_PATH_LINE_TO);
             er_points[i] = lnv_vec2((float)(i % 150u) + 0.01f * (float)(i / 150u) + 200.0f, 5.0f + (float)(i % 2u) * 7.0f + 0.2f * (float)(i / 150u));
         }
         er_frame(&f, &e);
