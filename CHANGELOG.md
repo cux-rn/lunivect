@@ -94,7 +94,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Render2D (RFC-0029 §5, `T6-FX-06`: `in progress`)
 
-- `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width; `lnv_canvas_stroke_path` still draws them about one pixel wider (KI-2190).
+- `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width; `lnv_canvas_stroke_path` still draws them about one pixel wider (KI-2190). Flat ellipses are right, too; `lnv_canvas_stroke_ellipse` still leaves holes in them (KI-2221).
 - `lnv_canvas_fill_shape`: patterns (an image that repeats), diamond gradients, and a transform of its own for every paint. Gradients of the new functions are dithered. `lnv_canvas_draw_mesh_gradient`: a mesh of 2 x 2 to 8 x 8 colours.
 - `lnv_canvas_draw_border`: a width and a colour for each side.
 - `lnv_canvas_push_blend_layer`: 36 blend modes, with the same result on every backend. `lnv_canvas_push_layer` still has four.
