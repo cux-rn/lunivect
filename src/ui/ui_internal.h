@@ -37,6 +37,7 @@
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
 #define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
 #define LNV_UI_NODE_FLAG_PART 0x2000u         /* of the widget that is its parent, and no content of it: lnv_widget_append_internal */
+#define LNV_UI_NODE_FLAG_NO_TAB 0x4000u       /* Tab does not stop on this node; unlike FRAME, a screen reader still sees it */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -1070,7 +1071,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 20u
+#define LNV_UI_BUILTIN_STR_COUNT_ 21u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1773,6 +1774,7 @@ LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
 /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next. The caller sets `bind_flushing` meanwhile. */
 LnvResult lnv_uibind_flush_(LnvUi *ui);
+bool lnv_uibind_is_dirty_(const LnvUi *ui, LnvNode node, LnvPropId prop_id);
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);

@@ -1445,8 +1445,9 @@ LNV_INLINE LnvCanvasPaint lnv_canvas_paint_diamond(LnvVec2 center, float radius,
  * On curves of a path dashes are not exact. Where the radius of the curve is at least twice the width of the line, the pixels at the
  * ends of BUTT and ROUND dashes are off by up to about a third of their coverage; SQUARE caps follow the curve. A polyline that
  * turns by less than 20 degrees is taken for a curve there. Where a line crosses itself, and in turns with a radius below half its
- * width, a translucent paint is drawn twice. Beside corners sharper than about 30 degrees, and where the pieces are shorter than
- * twice the width, a dashed or trimmed polyline can miss a few pixels (KI-2220).
+ * width (below all of it for INSIDE), a translucent paint is drawn twice. Beside corners sharper than about 30 degrees, and where
+ * the pieces are shorter than twice the width, a dashed or trimmed polyline can miss a few pixels, and so can a dashed or trimmed
+ * line INSIDE of an ellipse that it nearly covers (KI-2220).
  * @stability experimental
  */
 typedef struct LnvCanvasStroke {
@@ -1456,7 +1457,8 @@ typedef struct LnvCanvasStroke {
                                       * ROUNDED_RECT and ELLIPSE, LNV_ERR_UNSUPPORTED for the others: for them fill what
                                       * lnv_path_stroke_to_outline (path_ops.h) makes. The corners of a RECT stay sharp.
                                       * INSIDE never comes out of the shape: of an ellipse that is flatter than the line is wide
-                                      * the edge is drawn twice as wide and clipped, and dashes are measured along the edge */
+                                      * the edge is drawn twice as wide and clipped. Dashes are measured along the edge then, and
+                                      * ROUND and SQUARE caps reach out by the width instead of half of it */
     const float *dashes;             /* DIP, >= 0, more than 1e7 counts as that: on, off, on, ...; an odd count is used twice;
                                       * all 0 = solid. Borrowed for the call */
     uint32_t dash_count;             /* 0..LNV_CANVAS_MAX_DASHES; 0 = solid */

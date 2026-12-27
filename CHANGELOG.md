@@ -152,6 +152,14 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - `Calendar` and `DateTimePicker` for a day, a time or both, written and typed as in the user's region if the program calls `lnv_app_set_date_language`; a program can mark days of a `Calendar` or switch them off (`lnv_calendar_set_day_flags`) (#494).
   - `ColorPicker`, a panel with saturation and brightness, hue, opacity, the hexadecimal text and a row of colours of the program (`lnv_color_picker_set_swatches`); `ColorWell`, a button that opens it (#495).
   - `FontPicker`, the fonts of the computer and of the application, each in its own letters, found by typing a part of the name (#495).
+- Fixed (`ComboBox`, `SpinBox`, `Slider`, `PropertyGrid`, `DateTimePicker`, `ColorPicker`, `FontPicker`):
+  - `SpinBox` requests `LNV_TEXT_INPUT_DECIMAL` text input when focused and turns it off on blur, disable, or destroy so typed digits reach the control on hosts that gate text input (KI-2114).
+  - Destroying `SpinBox`, an editable/filterable `ComboBox`, `DateTimePicker`, or `PropertyGrid` mid-edit no longer commits pending values or emits `onChange`/`onValueCommitted`; a second pointer pressing a dragging `Slider` or `ColorPicker` commits the first drag without dropping the first finger from two-finger gestures (KI-2125 items 1–2, KI-1200, KI-1201).
+  - Editable/filterable `ComboBox` keeps the application's `tabIndex` intact, skips the outer node during Tab traversal (`LNV_UI_NODE_FLAG_NO_TAB`), and forwards `tabIndex` (including `-1`) to its internal text field; `FontPicker` forwards `tabIndex` through its `ComboBox` (KI-2122).
+  - `ComboBox` dropdown width now tracks the box width when opened before first layout or resized while open (KI-2123).
+  - Changing `editable` or `text` inside a `ComboBox` `selectedIndex` change callback (or two-way model `set`) is no longer ignored or clobbered (KI-2001); switching a read-only `ComboBox` with a selected item to `editable = true` syncs that item's text to `text` and any bound model unless `text` was changed after `selectedIndex` (or a `text` binding is pending), in which case `text` wins and `selectedIndex` becomes `-1` if unmatched (KI-2003).
+  - `DateTimePicker` accepts Unicode decimal digits (`Nd`) and case-folded AM/PM initials (KI-2117), and names its popup time field via the new built-in string `LNV_UI_STR_TIME` (`"Time"`, KI-2119 item 1).
+  - `FontPicker` retries failed row `accessibleName` writes and failed language/font relists after out-of-memory, backing off by 0.5 s on persistent OOM so an idle main loop can sleep (KI-2124 item 1).
 
 ### Core
 

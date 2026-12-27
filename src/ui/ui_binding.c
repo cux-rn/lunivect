@@ -1090,6 +1090,21 @@ bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pro
     return false;
 }
 
+bool lnv_uibind_is_dirty_(const LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvSubscription cur;
+    if (n == NULL) return false;
+    cur = n->first_bind;
+    while (cur.id != 0u) {
+        const LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
+        if (be == NULL) break;
+        if (be->prop_id == prop_id && be->dirty) return true;
+        cur = be->next_node_bind;
+    }
+    return false;
+}
+
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val)
 {
     LnvUiNode_ *n;

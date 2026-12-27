@@ -1,7 +1,7 @@
 # AGENTS.md — 给参与开发 Lunivect 的 AI（及人类）的强制规范
 
-> 适用于：Claude（首席架构师，2026-12-23 起唯一的开发者）、负责人请来的审查者（其他 AI 或人），及任何新加入的 AI。
-> Neon（Gemini 模型）的开发到 2026-12-23 结束，它留下的分支由 Claude 接手（`docs/decisions/2026-12-23-claude-solo-development.md`）。
+> 适用于：Claude（首席架构师）、Neon（Gemini 模型，2026-12-27 起重新参与）、负责人请来的审查者（其他 AI 或人），及任何新加入的 AI。
+> 分工：Neon 写的由 Claude 审，Claude 写的由没有参与编写的子代理或 Neon 审（`docs/decisions/2026-12-27-neon-returns.md`）。
 > 本文件是**开发 Lunivect 本身**的规范。使用 Lunivect 开发应用的 AI 请看 `SKILL.md`（Phase 2 起提供）。
 > 不要依赖任何聊天记忆。仓库中的文档是唯一事实来源。
 
@@ -17,7 +17,7 @@
 
 1. **伪实现**：空函数返回成功、用 mock/stub/硬编码结果冒充功能、`TODO` 代替实现。未完成就返回 `LNV_ERR_NOT_IMPLEMENTED` 并登记到 `docs/status/feature-matrix.md`。
 2. **伪造或粘贴测试结果、性能数据**。测试与基准结果只能来自 CI 或基准工具生成的文件。
-3. **隐藏已知错误**。发现的问题必须登记到 `docs/known-issues/KI-<NNN>.md`（即使不是你造成的；不要直接修改根目录的 `KNOWN_ISSUES.md` 快照）。编号分段：Claude `300–399`（已用完）与 `2000–2999`，其他参与者 `400–999`；`120–299` 与 `1000–1999` 是 Neon 用过的，不再新增（`DECISIONS.md` 2026-12-15、2026-12-21，`docs/decisions/2026-12-24-claude-issue-numbers.md`）。已有编号的 KI 不得改写成别的问题，新问题一律用新编号。
+3. **隐藏已知错误**。发现的问题必须登记到 `docs/known-issues/KI-<NNN>.md`（即使不是你造成的；不要直接修改根目录的 `KNOWN_ISSUES.md` 快照）。编号分段：Claude `300–399`（已用完）与 `2000–2999`，Neon `1200–1999`，其他参与者 `400–999`；`120–299` 与 `1000–1199` 是 Neon 以前用过的，不再新增（`DECISIONS.md` 2026-12-15、2026-12-21，`docs/decisions/2026-12-24-claude-issue-numbers.md`）。已有编号的 KI 不得改写成别的问题，新问题一律用新编号。
 4. **覆盖他人未提交的修改**、在他人领取的任务范围内改代码。发现冲突时停下来，在 `HANDOFF.md` 留言。
 5. **无理由大规模重构**、顺手改格式、改无关文件。
 6. **擅自改变架构决策**：与 ADR 冲突的实现必须先写新 ADR/RFC。
@@ -35,12 +35,12 @@
 4. 提交信息：`<task-id>: <祈使句摘要>`，正文写"为什么"。一个提交做一件事。
 5. 合并前：CI 全绿 + 至少一位**非作者**审查者批准。公共头文件变更需引用已通过的 RFC。
    - macOS 不在 PR 的检查里：每周跑一次，大进度之后和发布前手动跑，查出的问题先修再做新功能（`docs/decisions/2026-12-23-macos-not-on-pull-requests.md`）。
-   - 审查者：负责人请来的 AI 或人；负责人本人；Claude 写的代码在他们到位之前由没有参与编写的子代理审查。审查意见逐条核实后再改，误报写明理由。
+   - 审查者：负责人请来的 AI 或人；负责人本人；Claude 写的代码由没有参与编写的子代理或 Neon 审查，Neon 写的由 Claude 审查。审查意见逐条核实后再改，误报写明理由。
    - 本机的 `gh` 登录的是负责人的账户；用同一账户开的 PR，GitHub 的"Approve"不可用（不能批准自己的 PR），所以审查结论一律写成 PR 评论：第一行是 `审查（<审查者>）：通过` 或 `审查（<审查者>）：需要修改`，后面逐条列出问题（`文件:行`）。
    - 审查通过后由**审查者**给 PR 打 `merge-on-green` 标签，`.github/workflows/merge-on-green.yml` 在全部检查通过后合并（DECISIONS.md 2026-12-03）。标签代表负责人同意：**作者不给自己的 PR 打标签**。例外：Claude 自己的 PR，负责人豁免了非作者审查（DECISIONS.md 2026-12-02、2026-12-03）。
    - 打标签后作者又推送了提交：工作流只核对 CI，不核对审查，所以审查者要看过新提交；来不及看就先去掉标签。
    - 仓库是公开的：来自 fork 的 PR 工作流不会自动合并（fork 的作者不需要写权限就能再推送），由审查者看过最终提交后手动合并（DECISIONS.md 2026-12-04）。
-6. 完成后：更新 `TASKS.md`（状态行 / done + PR 链接）、新增独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（各 PR **不再修改 `HANDOFF.md`**，避免并发 PR 在 `HANDOFF.md` 顶部互相冲突；`HANDOFF.md` 顶部的"当前状态"每轮结束时由一个单独的小 PR 汇总更新，标题如 `handoff: YYYY-MM-DD 汇总`），如需记录新决定则新增 `docs/decisions/<YYYY-MM-DD>-<task-id>-<short-name>.md`（自 2026-12-23 起**不再向根目录 `DECISIONS.md` 追加条目**，首行格式 `<YYYY-MM-DD> · <谁>：<决定>`），必要时增改 `docs/known-issues/KI-<NNN>.md`（不直接改根目录 `KNOWN_ISSUES.md`，由每轮 `handoff: YYYY-MM-DD 汇总` PR 运行 `python tools/known_issues.py render` 重新生成总表快照；编号分段：Neon `120–299`（已用完）与 `1000–1999`、Claude `300–399`（已用完）与 `2000–2999`、其他参与者 `400–999`）、更新 `TECH_DEBT.md`/`feature-matrix.md`。
+6. 完成后：更新 `TASKS.md`（状态行 / done + PR 链接）、新增独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`（各 PR **不再修改 `HANDOFF.md`**，避免并发 PR 在 `HANDOFF.md` 顶部互相冲突；`HANDOFF.md` 顶部的"当前状态"每轮结束时由一个单独的小 PR 汇总更新，标题如 `handoff: YYYY-MM-DD 汇总`），如需记录新决定则新增 `docs/decisions/<YYYY-MM-DD>-<task-id>-<short-name>.md`（自 2026-12-23 起**不再向根目录 `DECISIONS.md` 追加条目**，首行格式 `<YYYY-MM-DD> · <谁>：<决定>`），必要时增改 `docs/known-issues/KI-<NNN>.md`（不直接改根目录 `KNOWN_ISSUES.md`，由每轮 `handoff: YYYY-MM-DD 汇总` PR 运行 `python tools/known_issues.py render` 重新生成总表快照；编号分段：Neon `1200–1999`（`120–299`、`1000–1199` 不再新增）、Claude `300–399`（已用完）与 `2000–2999`、其他参与者 `400–999`）、更新 `TECH_DEBT.md`/`feature-matrix.md`。
 7. 持续工作（负责人决定，DECISIONS.md 2026-12-06）：
    - 提交 PR 后不等审查，按 `TASKS.md` 的"任务队列"接着做下一项。
    - 下一项依赖还没合并的 PR 时，从那个 PR 的分支开新分支，PR 的目标分支也设成它；前一个合并后，合并脚本会把目标改回 main。

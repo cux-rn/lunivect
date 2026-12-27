@@ -962,13 +962,20 @@ static bool r2d_stk_comes_out(const LnvCanvasShape *shape, const LnvStroke *s)
            0.5 * (double)s->width * (a > b ? a : b) > (a < b ? a * a : b * b);
 }
 
+/* A line INSIDE of an ellipse that covers all of it. Drawn along the edge, its two sides would lie on each other. */
+static bool r2d_stk_covers(const LnvCanvasShape *shape, const LnvStroke *s)
+{
+    const float half = 0.5f * lnv_minf(shape->rect.w, shape->rect.h);
+    return shape->kind == LNV_CANVAS_SHAPE_ELLIPSE && s->align == LNV_STROKE_INSIDE && half > 0.0f && s->width >= half;
+}
+
 static void r2d_stk_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke, const LnvCanvasPaint *paint)
 {
     R2dStk_ k;
     const LnvPaint *plain;
     LnvGpuShaderDesc sd;
     double from, to, turns;
-    bool draw;
+    bool draw, covers;
     uint32_t i;
 
     memset(&k, 0, sizeof(k));
@@ -997,19 +1004,35 @@ static void r2d_stk_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCa
         r2d_stk_plain(c, shape, &stroke->stroke, plain);
         return;
     }
-    if (r2d_stk_comes_out(shape, &stroke->stroke)) {   /* twice as wide along the edge, in a clip to the ellipse: a circle that is squeezed */
+    covers = k.period <= 0.0 && k.whole && r2d_stk_covers(shape, &stroke->stroke);
+    if (covers || r2d_stk_comes_out(shape, &stroke->stroke)) {   /* in a clip to the ellipse: a circle that is squeezed */
         const LnvMat3 now = c->transform;
         const LnvRect b = shape->rect;
+        const bool snapping = c->snapping;
         LnvCanvasStroke wide = *stroke;
+        bool exact;
         wide.stroke.align = LNV_STROKE_CENTER;
         wide.stroke.width = 2.0f * lnv_minf(wide.stroke.width, lnv_maxf(b.w, b.h));
         c->transform = lnv_mat3_mul(now, lnv_mat3_mul(lnv_mat3_translate(b.x + 0.5f * b.w, b.y + 0.5f * b.h),
                                                       lnv_mat3_scale(0.5f * b.w, 0.5f * b.h)));
-        (void)lnv_r2d_canvas_push_clip_or_box_(c, lnv_rect(-1.0f, -1.0f, 2.0f, 2.0f), lnv_corner_radii(1.0f));
+        c->snapping = false;   /* a clip that is put on whole pixels has round corners, but no elliptic ones */
+        exact = lnv_r2d_canvas_push_clip_or_box_(c, lnv_rect(-1.0f, -1.0f, 2.0f, 2.0f), lnv_corner_radii(1.0f));
+        c->snapping = snapping;
         c->transform = now;
-        if (lnv_r2d_canvas_usable_(c)) r2d_stk_shape(c, shape, &wide, paint);
+        if (!lnv_r2d_canvas_usable_(c)) {   /* there is no place for the clip */
+            lnv_canvas_pop(c);
+            return;
+        }
+        if (exact && covers) {
+            const LnvCanvasShape bar = lnv_canvas_shape_line(lnv_vec2(b.x - b.w, b.y + 0.5f * b.h), lnv_vec2(b.x + 2.0f * b.w, b.y + 0.5f * b.h));
+            wide.stroke.width = 2.0f * b.h;
+            wide.stroke.cap = LNV_STROKE_CAP_BUTT;
+            r2d_stk_shape(c, &bar, &wide, paint);
+        } else if (exact) {   /* twice as wide along the edge */
+            r2d_stk_shape(c, shape, &wide, paint);
+        }
         lnv_canvas_pop(c);
-        return;
+        if (exact) return;   /* else no layer is left, and the clip is a box: a line that comes out at the ends is nearer to it */
     }
 
     k.phys = lnv_r2d_canvas_phys_transform_(c);

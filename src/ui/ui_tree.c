@@ -840,12 +840,21 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
     return LNV_OK;
 }
 
-void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
+void lnv_ui_late_at_(LnvUi *ui, LnvUiLate_ *late, int64_t at_ns)
 {
-    if (late->waits) return;
+    if (late->waits) {
+        if (at_ns <= 0 || (late->at_ns > 0 && at_ns < late->at_ns)) late->at_ns = at_ns;
+        return;
+    }
     late->waits = true;
+    late->at_ns = at_ns;
     late->next = ui->late;
     ui->late = late;
+}
+
+void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
+{
+    lnv_ui_late_at_(ui, late, 0);
 }
 
 bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late)
@@ -866,19 +875,22 @@ void lnv_ui_late_forget_(LnvUi *ui, LnvUiLate_ *late)
     }
     if (*at == late) *at = late->next;
     late->waits = false;
+    late->at_ns = 0;
 }
 
 /* What comes while this runs is for the next time: a model can tell of a change whenever it is asked for a text. */
 static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings)
 {
     LnvUiLate_ **at = &ui->late;
+    const int64_t now = ui->has_frame ? ui->frame.time_ns : 0;
     while (*at != NULL) {
         LnvUiLate_ *l = *at;
-        if (l->after_bindings != after_bindings) {
+        if (l->after_bindings != after_bindings || (l->at_ns > 0 && (!ui->has_frame || l->at_ns > now))) {
             at = &l->next;
             continue;
         }
         *at = l->next;
+        l->at_ns = 0;
         l->next = ui->late_now;
         ui->late_now = l;
     }
@@ -1084,9 +1096,16 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || ui->late != NULL || lnv_uibind_needs_frame_(ui) ||
+    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) ||
         lnv_w_list_view_needs_frame_(ui) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
+    }
+    {
+        const LnvUiLate_ *l;
+        for (l = ui->late; l != NULL; l = l->next) {
+            if (l->at_ns <= 0 || (ui->has_frame && l->at_ns <= ui->frame.time_ns)) return true;
+            if (l->at_ns < deadline) deadline = l->at_ns;
+        }
     }
     if (ui->viewport_count > 0u) {
         uint32_t vi;
@@ -1872,6 +1891,7 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Hue",                 /* LNV_UI_STR_HUE */
     "Opacity",             /* LNV_UI_STR_OPACITY */
     "Hex color",           /* LNV_UI_STR_HEX_COLOR */
+    "Time",                /* LNV_UI_STR_TIME */
 };
 
 typedef char lnv_builtin_str_count_check_[

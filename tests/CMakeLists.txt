@@ -468,7 +468,9 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_random.${suite} COMMAND ${target} ${_prefix}.style_random)
     add_test(NAME ${name}_together.${suite} COMMAND ${target} ${_prefix}.style_together)
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
-             --skip=${_prefix}.style --skip=${_prefix}.far_corners)
+             --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
+             --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
+             --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)

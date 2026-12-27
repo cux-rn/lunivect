@@ -976,6 +976,20 @@ static bool lnv_wc_sl_apply_value_(const LnvWidgetSelf *self, float target_val, 
     return true;
 }
 
+static void lnv_wc_sl_release_(const LnvWidgetSelf *self, LnvUiSliderState_ *st, bool release_capture)
+{
+    bool changed = st->changed_in_drag;
+    uint64_t pid = st->drag_pointer_id;
+    st->dragging = false;
+    st->changed_in_drag = false;
+    /* Only drop the pointer track on UP/CANCEL; calling lnv_ui_release_pointer on a still-active
+     * first finger during second-finger takeover removes that finger from two-finger gestures (pinch). */
+    if (release_capture) (void)lnv_ui_release_pointer(self->ui, pid);
+    if (changed) {
+        (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+    }
+}
+
 static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiSliderState_ *st = (LnvUiSliderState_ *)self->state;
@@ -986,32 +1000,43 @@ static bool lnv_wc_sl_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
+        uint64_t pid = event->input->u.pointer.pointer_id;
         float nv;
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
-        (void)lnv_node_capture_pointer(self->ui, self->node, event->input->u.pointer.pointer_id);
+        n = lnv_ui_get_node_(self->ui, self->node);
+        st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, n, LNV_WIDGET_SLIDER);
+        if (st == NULL || lnv_wc_is_disabled_(n)) return true;
+        if (st->dragging) {
+            /* Commit the first pointer's drag before another pointer takes over. */
+            lnv_wc_sl_release_(self, st, false);
+            n = lnv_ui_get_node_(self->ui, self->node);
+            st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, n, LNV_WIDGET_SLIDER);
+            if (st == NULL || lnv_wc_is_disabled_(n)) return true;
+        }
+        (void)lnv_node_capture_pointer(self->ui, self->node, pid);
         st->dragging = true;
         st->changed_in_drag = false;
-        st->drag_pointer_id = event->input->u.pointer.pointer_id;
+        st->drag_pointer_id = pid;
         nv = lnv_wc_sl_value_from_point_(self->ui, n, event->position);
-        if (lnv_wc_sl_apply_value_(self, nv, false)) st->changed_in_drag = true;
+        if (lnv_wc_sl_apply_value_(self, nv, false)) {
+            st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, lnv_ui_get_node_(self->ui, self->node), LNV_WIDGET_SLIDER);
+            if (st != NULL) st->changed_in_drag = true;
+        }
         return true;
     }
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging) {
         if (event->input == NULL || event->input->u.pointer.pointer_id == st->drag_pointer_id) {
             float nv = lnv_wc_sl_value_from_point_(self->ui, n, event->position);
-            if (lnv_wc_sl_apply_value_(self, nv, false)) st->changed_in_drag = true;
+            if (lnv_wc_sl_apply_value_(self, nv, false)) {
+                st = (LnvUiSliderState_ *)lnv_ui_builtin_state_(self->ui, lnv_ui_get_node_(self->ui, self->node), LNV_WIDGET_SLIDER);
+                if (st != NULL) st->changed_in_drag = true;
+            }
             return true;
         }
     }
     if ((event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) && st->dragging) {
         if (event->input == NULL || event->input->u.pointer.pointer_id == st->drag_pointer_id) {
-            bool changed = st->changed_in_drag;
-            st->dragging = false;
-            st->changed_in_drag = false;
-            (void)lnv_ui_release_pointer(self->ui, st->drag_pointer_id);
-            if (changed) {
-                (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
-            }
+            lnv_wc_sl_release_(self, st, true);
             return true;
         }
     }

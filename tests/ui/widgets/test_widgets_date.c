@@ -2980,6 +2980,140 @@ static void test_picker_cost(void)
     dw_close(&f);
 }
 
+/* Unicode decimal digits (Arabic-Indic, Extended Arabic-Indic/Persian, Fullwidth, 4-byte) and case-folded AM/PM initials. */
+static void test_picker_unicode_typing(void)
+{
+    static const DwStyle dw_vi_upper = {"dd/MM/yyyy", "h:mm tt", "h:mm:ss tt", "SA", "CH"};
+    static const DwStyle dw_vi_lower = {"dd/MM/yyyy", "h:mm tt", "h:mm:ss tt", "sa", "ch"};
+    static const DwStyle dw_empty_ap = {"dd/MM/yyyy", "h:mm tt", "h:mm:ss tt", "", ""};
+    static const DwCase cases[] = {
+        /* Arabic-Indic digits: "03" + "12" + "2027" */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xD9\xA0\xD9\xA3\xD9\xA1\xD9\xA2\xD9\xA2\xD9\xA0\xD9\xA2\xD9\xA7",
+         "03.12.[2027]", "2027-12-03", 2u, 0u},
+        /* Extended Arabic-Indic (Persian) digits: "15" + "07" + "2030" */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xDB\xB1\xDB\xB5\xDB\xB0\xDB\xB7\xDB\xB2\xDB\xB0\xDB\xB3\xDB\xB0",
+         "15.07.[2030]", "2030-07-15", 3u, 0u},
+        /* Fullwidth digits: "04" + "09" + "2028" */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xEF\xBC\x90\xEF\xBC\x94\xEF\xBC\x90\xEF\xBC\x99\xEF\xBC\x92\xEF\xBC\x90\xEF\xBC\x92\xEF\xBC\x98",
+         "04.09.[2028]", "2028-09-04", 3u, 0u},
+        /* Non-BMP 4-byte Mathematical Bold digits: "05" (U+1D7CE + 0,5) */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xF0\x9D\x9F\x8E\xF0\x9D\x9F\x93",
+         "05.[12].2026", "2026-12-05", 1u, 0u},
+        /* Adjacent non-digits (U+065F, U+066A, U+FF1A) must be ignored */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xD9\x9F\xD9\xAA\xEF\xBC\x9A",
+         "[25].12.2026", "2026-12-25", 0u, 0u},
+        /* Vietnamese SA/CH: lowercase "s" and "c" match uppercase style */
+        {&dw_vi_upper, DW_T, "14:30", "s", "[2]:30 SA", "02:30", 1u, 0u},
+        {&dw_vi_upper, DW_T, "02:30", "c", "[2]:30 CH", "14:30", 1u, 0u},
+        {&dw_vi_upper, DW_T, "14:30", "S", "[2]:30 SA", "02:30", 1u, 0u},
+        {&dw_vi_upper, DW_T, "02:30", "C", "[2]:30 CH", "14:30", 1u, 0u},
+        /* Lowercase style matched by uppercase "S" and "C" */
+        {&dw_vi_lower, DW_T, "14:30", "S", "[2]:30 sa", "02:30", 1u, 0u},
+        {&dw_vi_lower, DW_T, "02:30", "C", "[2]:30 ch", "14:30", 1u, 0u},
+        /* Empty am/pm strings do not falsely match arbitrary letters, while a/p fallback still works */
+        {&dw_empty_ap, DW_T, "14:30", "x", "[2]:30 ", "14:30", 0u, 0u},
+        {&dw_empty_ap, DW_T, "14:30", "a", "[2]:30 ", "02:30", 1u, 0u},
+    };
+    dw_run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/* The time box inside a DateTimePicker popup has a built-in accessible name ("Time") that follows string overrides (KI-2119). */
+static void test_picker_popup_time_name(void)
+{
+    DwUi f;
+    LnvNode time;
+    LnvSemanticInfo si = lnv_semantic_info_init();
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    /* Outer picker without accessibleName keeps an empty name. */
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(f.node), &si));
+    LNV_CHECK(si.base.name == NULL || si.base.name[0] == '\0');
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_OPEN, true));
+    dw_step(&f, LNV_NS_PER_MS);
+    time = dw_in_popup(&f, LNV_WIDGET_DATE_TIME_PICKER);
+    LNV_REQUIRE(time.id != 0u);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(time), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Time") == 0);
+    {
+        const LnvUiStringEntry ov = {LNV_UI_STR_TIME, "Uhrzeit"};
+        LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, &ov, 1u));
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(time), &si));
+        LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Uhrzeit") == 0);
+        LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, NULL, 0u));
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(time), &si));
+        LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Time") == 0);
+    }
+    dw_close(&f);
+}
+
+/* Destroying DateTimePicker mid-edit or while owing a commit does not emit events or write bound models (KI-1200). */
+static void test_picker_destroyed_while_typing(void)
+{
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        const bool via_parent = (i & 1u) != 0u;
+        const bool stepped = (i & 2u) != 0u;
+        DwUi f;
+        LnvStore *store = NULL;
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        LnvValue v;
+        if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+        LNV_REQUIRE(lnv_store_create(f.ctx, NULL, &store) == LNV_OK);
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_STRING;
+        v.u.str.ptr = "2026-12-25";
+        v.u.str.len = 10u;
+        LNV_CHECK_OK(lnv_store_set(store, "dt", &v));
+        bd.model = lnv_store_model(store);
+        bd.path = "dt";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_DATE_TIME, &bd, NULL));
+        dw_step(&f, LNV_NS_PER_MS);
+        f.changes = f.commits = 0u;
+        if (stepped) {
+            dw_type(&f, "03"); /* completes the day segment -> changes=1, owes commit on blur */
+            LNV_CHECK_EQ_INT(f.changes, 1u);
+            LNV_CHECK_EQ_INT(f.commits, 0u);
+            f.changes = f.commits = 0u;
+        } else {
+            dw_type(&f, "3");
+            LNV_CHECK_EQ_INT(f.changes, 0u);
+            LNV_CHECK_EQ_INT(f.commits, 0u);
+        }
+        lnv_node_destroy(f.ui, via_parent ? lnv_node_parent(f.ui, f.node) : f.node);
+        LNV_CHECK_EQ_INT(f.changes, 0u);
+        LNV_CHECK_EQ_INT(f.commits, 0u);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_store_get(store, "dt", &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && strcmp(v.u.str.ptr, stepped ? "2026-12-03" : "2026-12-25") == 0);
+        dw_step(&f, LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(f.changes, 0u);
+        LNV_CHECK_EQ_INT(f.commits, 0u);
+        lnv_store_destroy(store);
+        dw_close(&f);
+    }
+    /* Sanity: normal blur still commits typed digits. */
+    {
+        DwUi f;
+        if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+        f.changes = f.commits = 0u;
+        dw_type(&f, "3");
+        LNV_CHECK_OK(lnv_node_focus(f.ui, (LnvNode){0u}, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_EQ_INT(f.changes, 1u);
+        LNV_CHECK_EQ_INT(f.commits, 1u);
+        LNV_CHECK(strcmp(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2026-12-03") == 0);
+        dw_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3029,5 +3163,8 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_is_heard", test_picker_is_heard},
     {"ui.widgets.date.picker_last_second", test_picker_last_second},
     {"ui.widgets.date.calendar_names_and_limits", test_calendar_names_and_limits},
+    {"ui.widgets.date.picker_unicode_typing", test_picker_unicode_typing},
+    {"ui.widgets.date.picker_popup_time_name", test_picker_popup_time_name},
+    {"ui.widgets.date.picker_destroyed_while_typing", test_picker_destroyed_while_typing},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);
