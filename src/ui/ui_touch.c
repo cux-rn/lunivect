@@ -412,7 +412,7 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, both);
         if (n == NULL) break;
         asked = lnv_uiev_hears_(ui, n, LNV_UITOUCH_TWO_, true);
-        may = may || lnv_uitouch_is_custom_(ui, n, true);
+        may = may || lnv_uitouch_is_custom_(ui, n, true) || (ui->zoom != NULL && ui->zoom->hooks->pinches(ui, n));
         both = n->parent;
     }
     if (!asked && !may) {
@@ -502,7 +502,7 @@ static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_take_(LnvUi *ui, LnvUiPointerTrack
 
 typedef struct LnvUiTouchOwner_ {
     LnvNode pan;     /* what scrolls; id 0: nothing does */
-    int axis;        /* 0 x, 1 y, in `pan` */
+    int axis;        /* 0 x, 1 y, in `pan`; 2: both */
     uint32_t by;     /* LNV_UITOUCH_BY_*: who else has it */
 } LnvUiTouchOwner_;
 
@@ -559,7 +559,7 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
             if (range.back[axis] + range.forward[axis] > LNV_UITOUCH_ROOM_) {
                 LnvUiTouchOwner_ this_one = none;
                 this_one.pan = n->self_handle;
-                this_one.axis = axis;
+                this_one.axis = range.slants ? 2 : axis;
                 if ((by > 0.0 ? range.forward[axis] : range.back[axis]) > LNV_UITOUCH_ROOM_ ||
                     (axis == 0 ? over.x : over.y) != 0.0f) {
                     return this_one;
@@ -572,17 +572,24 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
     return fits.pan.id != 0u ? fits : none;
 }
 
+/* The same for the axes that `t` moves. */
+static LnvVec2 lnv_uitouch_way_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTouchTrack_ *t, LnvVec2 from, LnvVec2 to)
+{
+    int x = 0, y = 1;
+    return lnv_vec2(t->axis != 1u ? (float)lnv_uitouch_along_(ui, n, from, to, &x) : 0.0f,
+                    t->axis != 0u ? (float)lnv_uitouch_along_(ui, n, from, to, &y) : 0.0f);
+}
+
 static void lnv_uitouch_pan_(LnvUi *ui, LnvUiTouchTrack_ *t, LnvVec2 from, LnvVec2 to)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, t->pan);
-    int axis = (int)t->axis;
-    float by;
+    LnvVec2 by;
     if (n == NULL) {
         lnv_uitouch_drop_(ui, t);
         return;
     }
-    by = (float)lnv_uitouch_along_(ui, n, from, to, &axis);
-    if (by != 0.0f) (void)lnv_uiscroll_hold_(ui, t->pan, axis == 0 ? lnv_vec2(by, 0.0f) : lnv_vec2(0.0f, by));
+    by = lnv_uitouch_way_(ui, n, t, from, to);
+    if (by.x != 0.0f || by.y != 0.0f) (void)lnv_uiscroll_hold_(ui, t->pan, by);
 }
 
 /* The finger has left the place where it came down. */
@@ -736,13 +743,12 @@ bool lnv_uitouch_up_(LnvUi *ui, LnvViewportId viewport, LnvEvent *ev, LnvSwipeEv
     if (t->mode == LNV_UITOUCH_PANS_) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, t->pan);
         const LnvNode pan = t->pan;
-        int axis = (int)t->axis;
         if (n != NULL) {
-            const LnvVec2 v = lnv_uitouch_speed_(t);
-            float by = (float)lnv_uitouch_along_(ui, n, lnv_vec2(0.0f, 0.0f), v, &axis);
-            by = fminf(fmaxf(by, -LNV_UITOUCH_SPEED_MAX_), LNV_UITOUCH_SPEED_MAX_);
+            LnvVec2 by = lnv_uitouch_way_(ui, n, t, lnv_vec2(0.0f, 0.0f), lnv_uitouch_speed_(t));
+            by.x = fminf(fmaxf(by.x, -LNV_UITOUCH_SPEED_MAX_), LNV_UITOUCH_SPEED_MAX_);
+            by.y = fminf(fmaxf(by.y, -LNV_UITOUCH_SPEED_MAX_), LNV_UITOUCH_SPEED_MAX_);
             t->pan.id = 0u;
-            lnv_uiscroll_let_go_(ui, pan, axis == 0 ? lnv_vec2(by, 0.0f) : lnv_vec2(0.0f, by));
+            lnv_uiscroll_let_go_(ui, pan, by);
         }
     }
     if (t->mode == LNV_UITOUCH_PANS_ || t->mode == LNV_UITOUCH_SPENT_ || (t->caught && !tr->dragging)) {

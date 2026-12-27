@@ -202,6 +202,7 @@ typedef struct LnvUiScrollBars_ {
     double  view[2];            /* how much of the content is visible, DIP */
     bool    shown[2];
     bool    from_end[2];        /* the thumb is at the far end while nothing is scrolled (right to left) */
+    double  beyond[2];          /* the position is so far before the first one that the bar shows (< 0), or after the last one */
     bool    overlay;            /* over the content, only while it is used; else in room that the widget leaves */
     bool    always[2];          /* an overlay bar that does not go away */
     LnvCornerRadii outline;     /* of the widget: a track that reaches a corner is as round as that */
@@ -225,6 +226,7 @@ typedef struct LnvUiScrollRange_ {
     double start[2];            /* the start; a motion stops where start + back is a whole pixel. 0 but for a ScrollArea */
     bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
+    bool   slants;              /* out: a finger moves it along both axes at the same time */
     double goal[2];
 } LnvUiScrollRange_;
 
@@ -675,6 +677,30 @@ typedef struct LnvUiDragHooks_ {
     LnvVec2 (*tab_shift)(const LnvUi *ui, const struct LnvUiNode_ *n, uint32_t row); /* how far from its place a tab is drawn */
 } LnvUiDragHooks_;
 
+/* What the rest of the UI asks of widget_zoom_area.c. LnvUi has it only after lnv_scroll_area_set_zoom_content, as with
+ * LnvUiDragHooks_: a program without content that can be zoomed is linked without all of that (RFC-0043 §18.1). */
+struct LnvUiAreaState_;
+typedef struct LnvUiZoomHooks_ {
+    /* true: the event is one of those that move the content; the controls do not get it. */
+    bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
+    /* A button has been pressed over `hit`. true: to move the content, and nobody else hears of it. */
+    bool (*press)(LnvUi *ui, LnvViewportId viewport, LnvNode hit, const LnvEvent *ev);
+    void (*step)(LnvUi *ui);                             /* after the motions of ui_scroll.c; runs handlers */
+    void (*check)(LnvUi *ui);                            /* the styles are done: what is moved may be disabled by now */
+    bool (*needs_frame)(const LnvUi *ui);
+    LnvSystemCursor (*cursor)(const LnvUi *ui, LnvNode at, bool held); /* LNV_CURSOR_DEFAULT: that of `at` */
+    bool (*pinches)(const LnvUi *ui, const struct LnvUiNode_ *n);      /* two fingers zoom it */
+    /* For widget_scroll_area.c, of a node that has LnvUiAreaState_.zoom: */
+    bool (*area_event)(LnvUi *ui, LnvNode node, LnvUiEvent *event);    /* what the class has not handled */
+    void (*stop)(LnvUi *ui, LnvNode node);               /* a command scrolls: it stays as large as it is now */
+    void (*fini)(LnvUi *ui, struct LnvUiAreaState_ *st);
+    void (*destroy)(LnvUi *ui);
+} LnvUiZoomHooks_;
+
+typedef struct LnvUiZoomHead_ {
+    const LnvUiZoomHooks_ *hooks;
+} LnvUiZoomHead_;
+
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */
     const LnvUiDragHooks_ *hooks;
     bool has_pointer;                                    /* a drag has taken the pointer away from the controls */
@@ -975,6 +1001,7 @@ struct LnvUi {
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
     LnvUiPinch_ pinch[2];        /* of the touch screen, of a touchpad */
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
+    LnvUiZoomHead_ *zoom;        /* NULL: lnv_scroll_area_set_zoom_content has not been called */
 
     /* Data bindings (RFC-0011 §9) */
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
@@ -1645,6 +1672,7 @@ const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *paren
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
+bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n); /* in the tree, visible, not disabled */
 /* The class of `node` and those that it extends hear of an event, up to the one that handles it. */
 bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);

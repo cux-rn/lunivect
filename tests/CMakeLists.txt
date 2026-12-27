@@ -1083,6 +1083,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_cursor.c
         ui/test_ui_custom.c
         ui/test_ui_area.c
+        ui/test_ui_zoom.c
         ui/test_ui_rows.c
         ui/test_ui_grid.c
         ui/test_ui_kit.c

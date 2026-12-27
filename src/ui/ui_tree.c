@@ -711,6 +711,7 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_uitree_reclaim_rec_(ui, n->self_handle);
     }
 
+    if (ui->zoom != NULL) ui->zoom->hooks->destroy(ui); /* its nodes are gone */
     lnv_uisem_destroy_(ui);
     lnv_uipop_destroy_(ui);
     lnv_uibind_destroy_(ui);
@@ -982,6 +983,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if (r == LNV_OK) {
         lnv_uisb_step_(ui); /* may start a motion */
         lnv_uiscroll_step_(ui);
+        if (ui->zoom != NULL) ui->zoom->hooks->step(ui);
     }
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
@@ -1096,6 +1098,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
         }
     }
     if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
+    if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;

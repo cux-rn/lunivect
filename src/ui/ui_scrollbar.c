@@ -101,8 +101,8 @@ static bool lnv_uisb_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiCla
     if (!bars->shown[a] || !(area.w > LNV_W_SCROLLBAR_THICKNESS) || !(area.h > LNV_W_SCROLLBAR_THICKNESS)) return false;
     memset(&range, 0, sizeof(range));
     hooks->scroll_range(ui, n, &range);
-    out->max = range.back[a] + range.forward[a];
-    out->pos = bars->from_end[a] ? range.forward[a] : range.back[a];
+    out->max = range.back[a] + range.forward[a] - fabs(bars->beyond[a]);
+    out->pos = bars->from_end[a] ? range.forward[a] : fmin(range.back[a], out->max);
     out->view = bars->view[a];
     total = out->max + out->view;
 
@@ -231,6 +231,7 @@ static void lnv_uisb_move_(LnvUi *ui, LnvNode node, const LnvUiClassHooks_ *hook
 {
     double d[2] = {0.0, 0.0};
     d[a] = bars->from_end[a] ? -thumb_delta : thumb_delta;
+    d[a] -= bars->beyond[a]; /* back to where the thumb is */
     if (thumb_delta != 0.0) hooks->scroll_by(ui, node, d);
 }
 

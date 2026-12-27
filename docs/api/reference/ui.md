@@ -3996,11 +3996,12 @@ typedef struct LnvScrollState {
     uint32_t reserved;                /* 0 */
     LnvRect view;                     /* local to the node: where the content is seen. Clip to it, and draw what is at
                                        * (cx, cy) of the content at (view.x + (float)(cx - x), view.y + (float)(cy - y)) */
-    double x, y;                      /* the content at the top left corner of `view`; on a whole pixel. Before the
-                                       * beginning or beyond the end while a finger pulls it there, or below contentInsets */
+    double x, y;                      /* the content at the top left corner of `view`; on a whole pixel, unless a zoom is under way.
+                                       * Before the beginning or beyond the end while a finger pulls it there, or below contentInsets */
     double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
     double min_x, min_y;              /* where the content begins: LnvScrollContent.x and y */
-    double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
+    double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll. Infinite with
+                                       * LNV_ZOOM_ENDS_NONE */
     /* 0 if the content is not rows: */
     double row_height;                /* whole pixels. Row `r` begins at min_y + (double)r * row_height; a float, such as
                                        * LnvGlyphCell.height, is not exact enough for that */
@@ -4184,6 +4185,218 @@ How much of LnvScrollContent.area a classic scrollbar takes when there is one. F
 there will be one: a widget that wants all of its columns to be seen asks for this much more.
 @return DIP; 0 if the bars float over the content, are never shown, or `node` is not based on ScrollArea.
 @ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `LnvZoomEnds`
+
+```c
+typedef uint32_t LnvZoomEnds;
+```
+
+How far the content can be moved along one axis. @stability experimental
+
+```c
+#define LNV_ZOOM_ENDS_HARD   0u /* as with a text: nothing is seen beyond the ends. Content that is smaller than the view is at its beginning */
+#define LNV_ZOOM_ENDS_CENTER 1u /* the same, but content that is smaller is in the middle: a picture */
+#define LNV_ZOOM_ENDS_FREE   2u /* until only a little of it is in view, 48 DIP: a graph, a canvas */
+#define LNV_ZOOM_ENDS_NONE   3u /* there are none, and no scroll bar: a map */
+```
+
+```c
+#define LNV_ZOOM_X           0x00000100u /* what the user zooms: both, or for a timeline only X */
+#define LNV_ZOOM_Y           0x00000200u
+#define LNV_ZOOM_STICK_FIT   0x00000400u /* begins with all of the content in view, and keeps it so when the size or the content changes,
+```
+
+LnvZoomContent.flags, together with LNV_SCROLL_STICK_* and LNV_SCROLL_WHEEL_SIDEWAYS.
+
+```c
+#define LNV_ZOOM_WHEEL       0x00001000u /* the wheel zooms; with Shift it scrolls sideways. Without this, and always on a touchpad, it
+```
+
+```c
+#define LNV_ZOOM_CTRL_WHEEL  0x00002000u /* the wheel with Ctrl, or Command, zooms. So does a pinch on a touchpad in Windows */
+#define LNV_ZOOM_PINCH       0x00004000u /* two fingers zoom and move, on the screen and on a touchpad */
+#define LNV_ZOOM_MIDDLE_DRAG 0x00008000u /* the middle button moves the content */
+#define LNV_ZOOM_SPACE_DRAG  0x00010000u /* so does the left one while Space is held, if the widget itself has the focus */
+#define LNV_ZOOM_LEFT_DRAG   0x00020000u /* and the left one alone, where the class does not want the press: a map, a picture. It is still a
+```
+
+#### `LnvZoomContent`
+
+```c
+typedef struct LnvZoomContent {
+    uint32_t size;
+    uint32_t flags;                     /* LNV_ZOOM_*, LNV_SCROLL_* */
+    LnvRect area;                       /* as in LnvScrollContent: local to the node. A ruler or a header is outside of it */
+    double x, y, width, height;         /* all of the content in its own units, which are DIP at zoom 1. It may begin below 0. With
+                                         * LNV_ZOOM_ENDS_NONE only lnv_scroll_area_zoom_to_show wants to know it */
+    LnvZoomEnds ends_x, ends_y;
+    double min_zoom, max_zoom;          /* > 0 */
+    double min_zoom_y, max_zoom_y;      /* if they are others for Y; 0: the same */
+    double fit_zoom;                    /* > 0: showing all of something does not make it larger than that */
+    float fit_room;                     /* and leaves so much around it, DIP */
+} LnvZoomContent;
+```
+
+What a widget based on ScrollArea has to show at any size. Begin with lnv_zoom_content_default.
+@stability experimental
+
+#### `lnv_zoom_content_default`
+
+```c
+LNV_INLINE LnvZoomContent lnv_zoom_content_default(void)
+;
+```
+
+@return flags X, Y, CTRL_WHEEL, PINCH, MIDDLE_DRAG and SPACE_DRAG, ends HARD, zoom 0.1 to 10, fit_zoom 1, fit_room 24, the rest 0.
+@ownership Value return. @thread any-thread @stability experimental
+
+#### `LnvZoomState`
+
+```c
+typedef struct LnvZoomState {
+    uint32_t size;
+    bool moving;                        /* a zoom is under way: an animation, or two fingers */
+    bool panning;                       /* the user moves the content with a button; none of that comes to the class */
+    LnvRect view;                       /* LnvScrollState.view: clip to it */
+    double x, y;                        /* what is at the top left corner of `view`, in the units of the content */
+    double zoom_x, zoom_y;              /* DIP for one unit */
+    /* For drawing: subtract the origin from everything, as doubles, and draw the rest as floats with `to_view`. That is exact however
+     * far away it is. The origin is near the view and stays the same for a while: what has been worked out with it is good until it is
+     * another one. */
+    double origin_x, origin_y;
+    LnvMat3 to_view;
+} LnvZoomState;
+```
+
+Where the content is now, and how large.
+@stability experimental
+
+#### `lnv_zoom_state_init`
+
+```c
+LNV_INLINE LnvZoomState lnv_zoom_state_init(void)
+;
+```
+
+@return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_zoom_to_view`
+
+```c
+LNV_INLINE LnvVec2 lnv_zoom_to_view(const LnvZoomState *state, double x, double y)
+;
+```
+
+Where a point of the content is. @return Local to the node. @ownership Pure function. @thread any-thread @stability experimental
+
+#### `lnv_zoom_from_view`
+
+```c
+LNV_INLINE void lnv_zoom_from_view(const LnvZoomState *state, LnvVec2 local, double *out_x, double *out_y)
+;
+```
+
+What of the content is at a point that is local to the node, such as LnvUiEvent.position. `state` is one that
+lnv_scroll_area_zoom_state has filled in. @ownership Writes `*out_x` and `*out_y`. @thread any-thread @stability experimental
+
+#### `lnv_zoom_rect`
+
+```c
+LNV_INLINE LnvRect lnv_zoom_rect(const LnvZoomState *state, double x, double y, double width, double height)
+;
+```
+
+Where a part of the content is: for lnv_widget_arrange_child, for `bounds_dip`. @return Local to the node. @ownership Pure
+function. @thread any-thread @stability experimental
+
+#### `lnv_zoom_in_view`
+
+```c
+LNV_INLINE bool lnv_zoom_in_view(const LnvZoomState *state, double x, double y, double width, double height)
+;
+```
+
+Whether something of a part of the content is in view, or touches it. @return true if it is. @ownership Pure function.
+@thread any-thread @stability experimental
+
+#### `lnv_scroll_area_set_zoom_content`
+
+```c
+LNV_API LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoomContent *content, LnvRect *out_view);
+```
+
+Say what `node`, whose class is based on ScrollArea, has to show at any size: in place of lnv_scroll_area_set_content, in
+`arrange`, each time. The place and the zoom stay as they are if that is still possible.
+@param out_view  receives LnvZoomState.view; may be NULL.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, or beyond 1e30 DIP at the largest
+        zoom; a negative size; a zoom that is not above 0, or a `min_zoom` above `max_zoom`; unknown flags or ends),
+        LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+        `*out_view` is zero then, and nothing has changed.
+@ownership Copies `content`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_state`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_state(const LnvUi *ui, LnvNode node, LnvZoomState *io_state);
+```
+
+Where the content is now, and how large. Can be called everywhere, also in `draw`. For a node that has never called
+lnv_scroll_area_set_zoom_content the zoom is 1.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Writes to `*io_state`, as much as its `size` says.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_by`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_by(LnvUi *ui, LnvNode node, LnvVec2 at, double factor_x, double factor_y, bool animate);
+```
+
+Zoom around a point, which stays where it is unless an end of the content is in the way (LNV_ZOOM_ENDS_HARD, _CENTER). While a zoom
+is under way this is about where that one goes. Before the first layout it changes the zoom that the content begins with.
+@param at        local to the node; NAN: the middle of the view.
+@param factor_x  1.2 is a step closer, 1.0 leaves that axis alone. If both are the same, both axes stop when one is at its limit.
+@param animate   go there smoothly; at once with reduced motion.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: a factor that is not above 0, or not finite), LNV_ERR_STALE_HANDLE (also if an
+        onScroll handler has destroyed `node`), LNV_ERR_PRECONDITION (layout, draw, semantics), LNV_ERR_WRONG_THREAD,
+        LNV_ERR_OUT_OF_MEMORY.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_to`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_to(LnvUi *ui, LnvNode node, double x, double y, double zoom_x, double zoom_y, bool animate);
+```
+
+Bring a point of the content to the middle of the view. Before the first layout this is kept, and done with it.
+@param x, y            in the units of the content; NAN: what is there now.
+@param zoom_x, zoom_y  limited to what LnvZoomContent says; NAN: as it is.
+@return As lnv_scroll_area_zoom_by.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_to_show`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_to_show(LnvUi *ui, LnvNode node, double x, double y, double width, double height, bool animate);
+```
+
+Show a part of the content in the middle of the view, as large as there is room for: LnvZoomContent.fit_zoom, fit_room. Only
+what the user can zoom is zoomed (LNV_ZOOM_X, _Y): a timeline shows these seconds, and scrolls to these tracks. Before the
+first layout this is kept, and done with it.
+@param x, width   in the units of the content; NAN, one of them: all of it from left to right.
+@param y, height  the same from top to bottom; where Y is not zoomed, NAN leaves it where it is.
+@return As lnv_scroll_area_zoom_by; LNV_ERR_INVALID_ARGUMENT also for a negative size.
+@ownership Borrows `ui`.
 @thread owner-thread
 @stability experimental
 

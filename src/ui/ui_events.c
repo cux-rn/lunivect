@@ -231,7 +231,7 @@ static bool lnv_uiev_node_attached_to_root_(const LnvUi *ui, const LnvUiNode_ *n
     return false;
 }
 
-static bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n)
+bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiNode_ *cur = n;
     uint32_t guard = 0u;
@@ -709,6 +709,10 @@ static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h, bool held)
     const LnvUiPropEntry_ *pc = lnv_uireg_prop_by_id_(ui, LNV_PROP_CURSOR);
     LnvNode cur_h = hit_h;
     uint32_t guard = 0u;
+    if (ui->zoom != NULL) {
+        desired = ui->zoom->hooks->cursor(ui, hit_h, held);
+        if (desired != LNV_CURSOR_DEFAULT) pc = NULL;
+    }
     if (lnv_uisb_hovers_(ui, hit_h) || (hit_h.id != 0u && ui->bar_drag.node.id == hit_h.id)) {
         cur_h.id = 0u; /* not the cursor for the text below the bar */
     }
@@ -1526,7 +1530,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         if (tr != NULL) lnv_uiev_rest_(ui, tr, ev->timestamp_ns);
     }
 
-    switch (ui->drag != NULL && ui->drag->hooks->event(ui, viewport, ev) ? LNV_EVENT_NONE : ev->type) {
+    switch ((ui->drag != NULL && ui->drag->hooks->event(ui, viewport, ev)) || (ui->zoom != NULL && ui->zoom->hooks->event(ui, viewport, ev))
+                ? LNV_EVENT_NONE : ev->type) {
     case LNV_EVENT_WINDOW_FOCUS_GAINED: {
         bool vp_focused = false;
         bool vp_ime_active = false;
@@ -1753,6 +1758,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 break;
             }
             hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
+            if (ui->zoom != NULL && !finger && ui->zoom->hooks->press(ui, viewport, hit, ev)) break;
             if (finger) {
                 waits = lnv_uitouch_land_(ui, viewport, ev->u.pointer.pointer_id, &hit, &pt, &held);
                 aimed = *ev;
@@ -2587,6 +2593,7 @@ void lnv_uiev_process_queue_(LnvUi *ui)
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui)
 {
     uint32_t i;
+    if (ui->zoom != NULL) ui->zoom->hooks->check(ui);
     if (ui->focused_node.id != 0u) {
         const LnvUiNode_ *fn = lnv_ui_get_node_(ui, ui->focused_node);
         if (fn == NULL || !lnv_uiev_node_is_focusable_(ui, fn)) {
