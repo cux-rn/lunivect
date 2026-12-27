@@ -190,6 +190,10 @@ uint64_t lnv_fsw_worker_wake_count_for_test_(const LnvFsWatch *w);
 /* Hands records of ReadDirectoryChanges(Ex)W to the parser as if the system had delivered them for the root `id`. */
 void lnv_fsw_win_parse_for_test_(LnvFsWatch *w, LnvFsWatchId id, const void *records, size_t bytes, bool extended);
 #endif
+#if defined(LNV_PLATFORM_LINUX)
+/* Returns the number of active inotify watches currently tracked for root `id`. */
+uint32_t lnv_fsw_lin_watched_count_for_test_(LnvFsWatch *w, LnvFsWatchId id);
+#endif
 
 /* Platform backend hooks implemented by fs_watch_win32.c / fs_watch_linux.c / fs_watch_macos.c / fs_watch_stub.c. */
 bool lnv_fsw_be_supported_(void);

@@ -2953,6 +2953,95 @@ static void test_linux_deep_directories(void)
     LNV_CHECK(tfsw_alive_(&e, 0));
     tfsw_close_(&e);
 }
+
+/* Creates `levels` nested subdirectories below `base_fd` using `seg` as each component name.
+ * Returns an open fd for the deepest directory (and optionally its parent in `*out_parent_fd`). */
+static int tfsw_lin_mkchain_(int base_fd, const char *first_name, const char *seg, int levels, int *out_parent_fd)
+{
+    int cur = dup(base_fd), prev = -1, i;
+    if (out_parent_fd != NULL) *out_parent_fd = -1;
+    if (cur < 0) return -1;
+    for (i = 0; i < levels; ++i) {
+        const char *name = (i == 0 && first_name != NULL) ? first_name : seg;
+        int next;
+        if (mkdirat(cur, name, 0755) != 0) {
+            close(cur);
+            if (prev >= 0) close(prev);
+            return -1;
+        }
+        next = openat(cur, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (next < 0) {
+            close(cur);
+            if (prev >= 0) close(prev);
+            return -1;
+        }
+        if (prev >= 0) close(prev);
+        prev = cur;
+        cur = next;
+    }
+    if (out_parent_fd != NULL) *out_parent_fd = prev;
+    else if (prev >= 0) close(prev);
+    return cur;
+}
+
+/* Deleting a watched directory whose relative path grew past 4096 bytes after a subtree move must
+ * still drop its node and inotify wd and emit OVERFLOW (KI-1294). */
+static void test_linux_deep_move_delete_unwatches(void)
+{
+    TfswEnv_ e;
+    char seg_a[201], seg_b[201];
+    int root_fd = -1, leaf_fd = -1, leaf_parent_fd = -1, dest_fd = -1;
+    uint32_t watched_before, watched_after;
+    int64_t end;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    memset(seg_a, 'a', 200u);
+    seg_a[200] = '\0';
+    memset(seg_b, 'b', 200u);
+    seg_b[200] = '\0';
+
+    root_fd = open(e.r[0].root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    LNV_CHECK(root_fd >= 0);
+    if (root_fd >= 0) {
+        /* Subtree "a/.../leaf" (~2500 B relative path) and "b/.../dest" (~2000 B relative path). */
+        leaf_fd = tfsw_lin_mkchain_(root_fd, "a", seg_a, 13, &leaf_parent_fd);
+        dest_fd = tfsw_lin_mkchain_(root_fd, "b", seg_b, 11, NULL);
+        LNV_CHECK(leaf_fd >= 0 && leaf_parent_fd >= 0 && dest_fd >= 0);
+    }
+    if (root_fd >= 0 && leaf_fd >= 0 && leaf_parent_fd >= 0 && dest_fd >= 0) {
+        LNV_CHECK_OK(lnv_fs_watch_add(e.w, e.r[0].root, LNV_FS_WATCH_RECURSIVE, &e.r[0].id));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s1", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C s1"));
+        watched_before = lnv_fsw_lin_watched_count_for_test_(e.w, e.r[0].id);
+        LNV_CHECK_EQ_U64(watched_before, 25u); /* root + 13 in a + 11 in b */
+
+        /* Move a into b/.../dest/a so leaf's relative path exceeds LNV_FSW_MAX_PATH_BYTES_ (4096 B). */
+        LNV_CHECK_EQ_INT(renameat(root_fd, "a", dest_fd, "a"), 0);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s2", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C s2"));
+        tfsw_clear_(&e.r[0]);
+
+        /* Delete leaf via its open parent dirfd; kernel delivers IN_DELETE_SELF + IN_IGNORED. */
+        close(leaf_fd);
+        leaf_fd = -1;
+        LNV_CHECK_EQ_INT(unlinkat(leaf_parent_fd, seg_a, AT_REMOVEDIR), 0);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s3", ""));
+        end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+        while (!tfsw_saw_(&e.r[0], "O") && !tfsw_saw_(&e.r[0], "C s3") && lnv_time_now_ns() < end) {
+            if (tfsw_pump_(&e, 256u)) lnv_sleep_ns(LNV_NS_PER_MS);
+        }
+
+        watched_after = lnv_fsw_lin_watched_count_for_test_(e.w, e.r[0].id);
+        LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+        LNV_CHECK_EQ_U64(watched_after, watched_before - 1u);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s4", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C s4"));
+    }
+    if (leaf_fd >= 0) close(leaf_fd);
+    if (leaf_parent_fd >= 0) close(leaf_parent_fd);
+    if (dest_fd >= 0) close(dest_fd);
+    if (root_fd >= 0) close(root_fd);
+    tfsw_close_(&e);
+}
 #endif
 
 #if defined(_WIN32)
@@ -3542,6 +3631,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.linux_changes_while_rebuilding", test_linux_changes_while_rebuilding},
     {"platform.fswatch.linux_handles_returned", test_linux_handles_returned},
     {"platform.fswatch.linux_deep_directories", test_linux_deep_directories},
+    {"platform.fswatch.linux_deep_move_delete_unwatches", test_linux_deep_move_delete_unwatches},
     {"platform.fswatch.linux_exchange", test_linux_exchange},
     {"platform.fswatch.linux_permissions", test_linux_permissions},
     {"platform.fswatch.linux_broken_directory", test_linux_broken_directory},
