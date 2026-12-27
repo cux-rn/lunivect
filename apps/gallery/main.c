@@ -6,7 +6,7 @@
  *   --software                         Use software GPU adapter (WARP / lavapipe)
  *   --frames N                         Render N iterations and exit cleanly
  *   --windows N                        Open N initial Gallery windows (1..16)
- *   --page <slug>                      Initial page (overview|buttons|selection|range|input|media|text|dpi_theme)
+ *   --page <slug>                      Initial page (overview|buttons|selection|range|input|media|text|dpi_theme|extended|overlays|pro_widgets|workbench)
  *   --theme <light|dark|hc>            Initial theme
  *   --density <compact|regular|comfy>  Initial density
  */

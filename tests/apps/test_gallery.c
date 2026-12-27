@@ -1329,6 +1329,66 @@ static void test_gallery_header_nav_and_accent_polish(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_gallery_workbench_page(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions go;
+    LnvGalleryState gal;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvGalleryPageId parsed = LNV_GAL_PAGE_OVERVIEW;
+    uint32_t cnt = 0u;
+    bool pinned = false, dirty = false;
+    char act[64];
+    size_t act_len = 0u;
+
+    LNV_CHECK(lnv_gallery_parse_page("workbench", &parsed) && parsed == LNV_GAL_PAGE_WORKBENCH);
+    LNV_CHECK(strcmp(lnv_gallery_page_slug(LNV_GAL_PAGE_WORKBENCH), "workbench") == 0);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+
+    memset(&go, 0, sizeof(go));
+    go.initial_page = LNV_GAL_PAGE_WORKBENCH;
+    go.initial_theme = LNV_BUILTIN_THEME_LIGHT;
+    go.initial_density = LNV_DENSITY_REGULAR;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &go, &gal) == LNV_OK);
+
+    fi.width = 960.0f;
+    fi.height = 640.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    LNV_REQUIRE(gal.wb_menu_model != NULL);
+    LNV_REQUIRE(gal.wb_menu_bar.id != 0u && gal.wb_tool_bar.id != 0u &&
+                gal.wb_dock.id != 0u && gal.wb_status_bar.id != 0u);
+    LNV_CHECK_OK(lnv_dock_space_panel_count(ui, gal.wb_dock, &cnt));
+    LNV_CHECK_EQ_INT((int)cnt, 5);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(ui, gal.wb_dock, act, sizeof(act), &act_len));
+    LNV_CHECK(strcmp(act, "main_c") == 0);
+    LNV_CHECK_OK(lnv_dock_space_is_panel_pinned(ui, gal.wb_dock, "main_c", &pinned));
+    LNV_CHECK_OK(lnv_dock_space_is_panel_dirty(ui, gal.wb_dock, "main_c", &dirty));
+    LNV_CHECK(pinned && dirty);
+
+    /* Switch away and back: cleans up MenuModel & commands without leaks. */
+    LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_OVERVIEW));
+    LNV_CHECK(gal.wb_menu_model == NULL && gal.wb_dock.id == 0u);
+    LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_WORKBENCH));
+    LNV_CHECK(gal.wb_menu_model != NULL && gal.wb_dock.id != 0u);
+
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 #if defined(LNV_GOLDEN_D3D11)
 static void test_gallery_golden_d3d11(void) { gal_run_golden_suite(LNV_GPU_BACKEND_D3D11); }
 #endif
@@ -1354,6 +1414,7 @@ LNV_TEST_SUITE(gallery_all) = {
     {"app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction",
      test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction},
     {"app.gallery.header_nav_and_accent_polish", test_gallery_header_nav_and_accent_polish},
+    {"app.gallery.workbench_page", test_gallery_workbench_page},
 #if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
     {"app.gallery.pro_widgets_rtl_text_alignment", test_gallery_pro_widgets_rtl_text_alignment},
 #endif
