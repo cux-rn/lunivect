@@ -19548,6 +19548,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_scroll_area_push_view",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCanvas *canvas);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_scroll_area_scroll_to",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvResult lnv_scroll_area_scroll_to(LnvUi *ui, LnvNode node, double x, double y, bool animate);",
@@ -25223,6 +25229,12 @@
           "name": "LNV_PROP_TEXT_DRAG",
           "header": "lunivect/ui_widgets.h",
           "value": "182u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_EDGE_FADE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "183u",
           "stability": "stable"
         },
         {

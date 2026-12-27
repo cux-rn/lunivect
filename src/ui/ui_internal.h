@@ -236,6 +236,9 @@ typedef struct LnvUiScrollRange_ {
     bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
     bool   slants;              /* out: a finger moves it along both axes at the same time */
+    bool   from_end[2];         /* out: offset 0 is at the far edge (right/bottom), e.g. RTL TableView */
+    bool   has_fade_area;       /* out: fade_area is set (excludes borders/headers/classic bars, ignores contentInsets) */
+    LnvRect fade_area;
     double goal[2];
 } LnvUiScrollRange_;
 
@@ -299,6 +302,8 @@ typedef struct LnvUiClassHooks_ {
     /* What text_pending asks about is final now, as if the user had left the widget. `over`: a drag has taken something out of it or put
      * it back; else one starts there. Runs handlers. */
     void (*text_commit)(LnvUi *ui, LnvNode node, bool over);
+    /* Drawn inside the same clip/edge-fade layer as children (before them) so row chrome and child widgets share one layer. */
+    void (*content_draw)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -1429,6 +1434,8 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
  * these, or a deep tree would lose the whole frame (KI-2012). */
 void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
+/* Push edgeFade if active on `n`, otherwise clip to `rect`; always ends with lnv_canvas_pop. */
+void lnv_uidraw_push_edge_fade_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect);
 /* `n` with everything in it, at the place that its parent gives it. */
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n);
 
@@ -1644,6 +1651,10 @@ double lnv_uiscroll_max_(double content, double insets, double view);
 double lnv_uiscroll_nearest_(double pos, double top, double bottom, double avail);
 /* The size that a notch of the wheel must not go beyond. */
 LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n);
+/* Linear fade widths for the four edges of a scrolling widget (RFC-0029 §5.4). All 0 when inactive.
+ * When `out_area`/`out_has_area` are non-NULL and the widget sets `range.has_fade_area`, returns its fade rect too. */
+LnvInsets lnv_uiscroll_edge_fade_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area, bool *out_has_area);
+LnvInsets lnv_uiscroll_edge_fade_(const LnvUi *ui, const LnvUiNode_ *n);
 
 /* ui_text_ext.c (RFC-0038 §2.1, §2.2) */
 /* `out` has room for LNV_UI_MAX_FONT_FEATURES. False: not a valid value, and `out` is undefined. */

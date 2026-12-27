@@ -580,7 +580,8 @@
         "contentInsets",
         "smoothScroll",
         "canReorder",
-        "dropPlaces"
+        "dropPlaces",
+        "edgeFade"
       ],
       "events": [
         "onSelectionChange",
@@ -810,7 +811,8 @@
         "scrollBarStyle",
         "scrollBarVisibility",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "edgeFade"
       ],
       "events": [
         "onScroll"
@@ -831,7 +833,8 @@
         "scrollOffset",
         "scrollBarStyle",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "edgeFade"
       ],
       "events": [
         "onScroll"
@@ -1022,7 +1025,8 @@
         "contentInsets",
         "smoothScroll",
         "canReorder",
-        "dropPlaces"
+        "dropPlaces",
+        "edgeFade"
       ],
       "events": [
         "onSelectionChange",
@@ -1083,7 +1087,8 @@
         "scrollBarStyle",
         "contentInsets",
         "smoothScroll",
-        "textDrag"
+        "textDrag",
+        "edgeFade"
       ],
       "events": [
         "onChange",
@@ -1203,7 +1208,8 @@
         "contentInsets",
         "smoothScroll",
         "canReorder",
-        "dropPlaces"
+        "dropPlaces",
+        "edgeFade"
       ],
       "events": [
         "onSelectionChange",

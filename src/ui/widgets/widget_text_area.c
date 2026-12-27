@@ -2119,7 +2119,7 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     lnv_wta_clamp_scroll_(self->ui, n, st);
     est_lh = lnv_wta_line_height_px_(self->ui, n);
-    lnv_uidraw_push_clip_rect_(self->ui, canvas, view);
+    lnv_uidraw_push_edge_fade_(self->ui, canvas, n, view);
 
     if (st->len == 0u && st->preedit.len == 0u) {
         size_t ph_len = 0u;
@@ -3477,7 +3477,8 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
                                                        lnv_wta_scroll_range_, lnv_wta_scroll_by_,
-                                                       NULL, lnv_wta_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                       NULL, lnv_wta_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
+                                                       NULL};
 
 /* ==== Dragging text (RFC-0040 §8.4) ========================================================== */
 

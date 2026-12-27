@@ -23,6 +23,7 @@ typedef struct LnvUiScrollViewState_ {
     LnvThickness insets;         /* contentInsets, and the room of a bar that is inside of one */
     LnvRect inner;               /* node-local: the viewport and the room for the bars; for overlay bars, the box
                                   * inside the border, as they belong into the padding */
+    LnvRect fade_area;           /* node-local: inside borders and beside classic bars, ignoring contentInsets */
     bool bars[2];                /* x, y */
     bool overlay;
 } LnvUiScrollViewState_;
@@ -1670,10 +1671,12 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
     sv->inner = r;
     sv->overlay = lnv_uisb_overlay_(ui, n, true);
-    if (sv->overlay) {
+    {
         LnvThickness border = lnv_scroll_border_(ui, n);
-        sv->inner = lnv_rect(border.left, border.top, fmaxf(0.0f, n->layout.bounds.w - border.left - border.right),
-                             fmaxf(0.0f, n->layout.bounds.h - border.top - border.bottom));
+        LnvRect box = lnv_rect(border.left, border.top, fmaxf(0.0f, n->layout.bounds.w - border.left - border.right),
+                               fmaxf(0.0f, n->layout.bounds.h - border.top - border.bottom));
+        if (sv->overlay) sv->inner = box;
+        sv->fade_area = box;
     }
     ins = lnv_uiscroll_insets_(ui, n);
     space = sv->overlay ? 0.0f : LNV_W_SCROLLBAR_THICKNESS;
@@ -1695,6 +1698,10 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     }
     sv->insets = ins;
     sv->viewport_size = lnv_vec2(r.w, r.h);
+    if (!sv->overlay) {
+        if (sv->bars[1]) sv->fade_area.w = fmaxf(0.0f, sv->inner.x + r.w - sv->fade_area.x);
+        if (sv->bars[0]) sv->fade_area.h = fmaxf(0.0f, sv->inner.y + r.h - sv->fade_area.y);
+    }
     if (cn == NULL) return;
     avail = lnv_vec2(fmaxf(0.0f, r.w - ins.left - ins.right), fmaxf(0.0f, r.h - ins.top - ins.bottom));
     if (space > 0.0f && ((sv->bars[1] && sx == 0u) || (sv->bars[0] && sy == 0u))) {
@@ -1770,6 +1777,7 @@ static LnvVec2 lnv_scroll_max_(const LnvUi *ui, const LnvUiNode_ *n)
 
 static void lnv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
 {
+    const LnvUiScrollViewState_ *sv = (const LnvUiScrollViewState_ *)n->widget_state;
     LnvVec2 max = lnv_scroll_max_(ui, n);
     LnvVec2 off = lnv_scroll_get_offset_(ui, n);
     off.x = lnv_lay_clamp_(off.x, 0.0f, max.x);
@@ -1778,6 +1786,10 @@ static void lnv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollR
     io_range->back[1] = (double)off.y;
     io_range->forward[0] = (double)(max.x - off.x);
     io_range->forward[1] = (double)(max.y - off.y);
+    if (sv != NULL) {
+        io_range->fade_area = sv->fade_area;
+        io_range->has_fade_area = true;
+    }
 }
 
 static LnvResult lnv_scroll_place_(LnvUi *ui, LnvNode scroll_view, LnvVec2 from, LnvVec2 to)
@@ -1950,7 +1962,8 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
 static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, lnv_scroll_child_area_, NULL, NULL,
-                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
+                                                        NULL};
 
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {

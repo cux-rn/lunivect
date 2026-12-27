@@ -856,6 +856,22 @@ LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *i
     return LNV_OK;
 }
 
+LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCanvas *canvas)
+{
+    const LnvUiNode_ *n;
+    const LnvUiAreaState_ *st;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && canvas != NULL);
+    r = lnv_ui_enter_(ui, "lnv_scroll_area_push_view");
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    st = lnv_uiarea_state_(ui, n);
+    if (st == NULL) return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_push_view: the class of the node is not based on ScrollArea");
+    lnv_uidraw_push_edge_fade_(ui->self_mut, canvas, n, st->view);
+    return LNV_OK;
+}
+
 static LnvResult lnv_uiarea_check_(const LnvUi *ui, const char *fn, const double *at, const double *len, LnvListScrollAlign align)
 {
     if (align <= LNV_LIST_SCROLL_END && (isnan(at[0]) || lnv_uiarea_size_ok_(len[0])) && (isnan(at[1]) || lnv_uiarea_size_ok_(len[1]))) {
@@ -998,7 +1014,7 @@ static const LnvUiAreaHooks_ lnv_uiarea_more_ = {
 
 static const LnvUiClassHooks_ lnv_uiarea_hooks_ = {
     true, lnv_uiarea_child_area_, NULL, NULL, lnv_uiarea_range_, lnv_uiarea_by_, NULL, lnv_uiarea_bars_, NULL, NULL, NULL, NULL,
-    &lnv_uiarea_more_, NULL,
+    &lnv_uiarea_more_, NULL, NULL,
 };
 
 static void lnv_uiarea_fini_(const LnvWidgetSelf *self)

@@ -92,6 +92,51 @@ LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n)
     return lnv_vec2(in.w > 0.0f ? in.w : box.w, in.h > 0.0f ? in.h : box.h);
 }
 
+LnvInsets lnv_uiscroll_edge_fade_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out_area, bool *out_has_area)
+{
+    LnvInsets out = {0.0f, 0.0f, 0.0f, 0.0f};
+    const LnvUiClassHooks_ *hooks;
+    const LnvUiPropEntry_ *pe;
+    LnvValue v;
+    LnvUiScrollRange_ range;
+    LnvVec2 over;
+    double fade, bx, fx, by, fy, lx, rx;
+    if (out_has_area != NULL) *out_has_area = false;
+    if (n == NULL) return out;
+    if (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL) return out;
+    hooks = lnv_uiscroll_hooks_(ui, n);
+    if (hooks == NULL) return out;
+    pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_EDGE_FADE);
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return out;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    if (v.type != LNV_VALUE_FLOAT || !isfinite(v.u.f) || !(v.u.f > 0.0f)) return out;
+    fade = (double)v.u.f;
+    memset(&range, 0, sizeof(range));
+    hooks->scroll_range(ui, n, &range);
+    if (out_has_area != NULL && range.has_fade_area) {
+        *out_has_area = true;
+        if (out_area != NULL) *out_area = range.fade_area;
+    }
+    over = lnv_uiscroll_over_(ui, n->self_handle);
+    /* Overscrolled side never fades; RTL swaps horizontal start/end to geometric left/right (RFC-0029 §5.4). */
+    bx = over.x < 0.0f || !(range.back[0] > 0.0) ? 0.0 : range.back[0];
+    fx = over.x > 0.0f || !(range.forward[0] > 0.0) ? 0.0 : range.forward[0];
+    by = over.y < 0.0f || !(range.back[1] > 0.0) ? 0.0 : range.back[1];
+    fy = over.y > 0.0f || !(range.forward[1] > 0.0) ? 0.0 : range.forward[1];
+    lx = range.from_end[0] ? fx : bx;
+    rx = range.from_end[0] ? bx : fx;
+    out.left = (float)fmin(fade, lx);
+    out.right = (float)fmin(fade, rx);
+    out.top = (float)fmin(fade, by);
+    out.bottom = (float)fmin(fade, fy);
+    return out;
+}
+
+LnvInsets lnv_uiscroll_edge_fade_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    return lnv_uiscroll_edge_fade_area_(ui, n, NULL, NULL);
+}
+
 static LnvUiScrollMotion_ *lnv_uiscroll_find_(LnvUi *ui, LnvNode node)
 {
     size_t i;

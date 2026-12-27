@@ -21,7 +21,7 @@
 | 等宽的格子：终端、十六进制、代码 | `lnv_glyph_grid_update`、`lnv_glyph_grid_draw`、`lnv_text_cell_width` | 7.6 |
 | 颜色跟着主题 | `default_rules`、`lnv_node_theme_token` | 7.7 |
 | 拖动、选择、键盘、打字、手指 | `event`、`lnv_node_capture_pointer`、`lnv_key_mods_normalize`、`lnv_widget_set_text_input` | 7.8 |
-| 滚动，任意大的内容 | 基类 `ScrollArea`、`lnv_scroll_area_*` | 7.9 |
+| 滚动，任意大的内容 | 基类 `ScrollArea`、`lnv_scroll_area_*`（含 `lnv_scroll_area_push_view`） | 7.9 |
 | 许多一样高的行 | `LnvScrollContent.row_height`、`lnv_scroll_row_rect`、`lnv_scroll_row_at` | 7.9 |
 | 露出光标那一行，转到第 n 行 | `lnv_scroll_area_reveal_row` | 7.9 |
 | 每行项数变了、折行变了以后停在同一处 | `LnvScrollContent.at_row`、`at_x`、`at_y` | 7.9 |
@@ -156,7 +156,7 @@ int main(void)
 
 | 函数 | 平时 | `measure` | `arrange` | `draw`、读屏的回调 |
 |---|---|---|---|---|
-| 读：`lnv_node_get*`、`lnv_scroll_area_state`、`lnv_scroll_area_zoom_state`、`lnv_scroll_area_bar_width`、`lnv_ui_text_engine`、`lnv_ui_fonts`、`lnv_node_text_style`、`lnv_node_content_scale`、`lnv_ui_time_ns`、`lnv_node_theme_token` | 能 | 能 | 能 | 能 |
+| 读：`lnv_node_get*`、`lnv_scroll_area_state`、`lnv_scroll_area_zoom_state`、`lnv_scroll_area_bar_width`、`lnv_scroll_area_push_view`（有画布时）、`lnv_ui_text_engine`、`lnv_ui_fonts`、`lnv_node_text_style`、`lnv_node_content_scale`、`lnv_ui_time_ns`、`lnv_node_theme_token` | 能 | 能 | 能 | 能 |
 | 排字：`lnv_widget_make_text`、`lnv_text_layout_create`、`lnv_glyph_grid_update` | 能 | 能 | 能 | 能，但 `draw` 每帧都来：只在变了时才排 |
 | `lnv_widget_set_timer`、`lnv_widget_cancel_timer`、`lnv_ui_post` | 能 | 能 | 能 | 能 |
 | `lnv_node_invalidate_render` | 能 | 能 | 能 | 不要：每一帧都要求下一帧，界面停不下来 |
@@ -691,7 +691,7 @@ static void rows_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect boun
     uint32_t i;
     LNV_UNUSED(bounds);
     if (lnv_scroll_area_state(self->ui, self->node, &scroll) != LNV_OK) return;
-    lnv_canvas_push_clip_rect(canvas, scroll.view);
+    if (lnv_scroll_area_push_view(self->ui, self->node, canvas) != LNV_OK) return;
     for (i = 0u; i < scroll.rows_in_view; ++i) { /* only what is in view */
         const uint64_t row = scroll.first_row + i;
         if (row % 2u == 1u) lnv_canvas_fill_rect(canvas, lnv_scroll_row_rect(&scroll, row), &paint);
@@ -717,6 +717,7 @@ static void rows_reveal(const LnvWidgetSelf *self, uint64_t row, double x, doubl
 }
 ```
 
+- **边缘渐隐**：用 `lnv_scroll_area_push_view` 代替 `lnv_canvas_push_clip_rect(canvas, scroll.view)`，就能自动响应 `ScrollArea` 的 `edgeFade` 属性——有还能滚的距离的边线性淡出，为 0 或滚到头时只做裁剪、不多加图层。失败时不会压入任何状态，返回后再对成功路径调用 `lnv_canvas_pop`。
 - **行高由界面取成整数个像素**，至少一个。取整以后的在 `LnvScrollState.row_height` 里，排文字、算位置都用它，不用自己的那个。每一行都从整像素开始，1.5 倍时也一样高。
 - **自己算位置只用 `row_height`，它是 `double`，不用 `float` 的格高。** 第 r 行在内容里的 `min_y + (double)r * row_height`。`LnvGlyphCell.height` 是 `float`，1.5 倍时的 17.33 存不准，乘上几百亿行就差几千行。能用 `lnv_scroll_row_rect`、`lnv_scroll_row_at`、`lnv_scroll_area_reveal_row` 的地方都用它们，就不用自己算。7.14 有一条查这个的测试。
 - **换字号、换缩放时，原来最上面的一行还在最上面**，什么也不用写。只有行数变了，位置也不动。
