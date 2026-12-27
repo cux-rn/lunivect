@@ -2872,6 +2872,95 @@ static void test_settings_path_too_long(void)
     lnv_context_destroy(ctx);
 }
 
+/* [KI-1205] Streaming future-version probe caps scanned bytes at LNV_SETTINGS_MAX_JSON_BYTES,
+ * treats undecided-at-cap files as unclear (LNV_ERR_IO, untouched), and never wraps depth. */
+static void test_settings_probe_bounded_and_depth_guard(void)
+{
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep = lnv_settings_load_report_default();
+    FilesFolder f;
+    const char *p_sparse, *p_late_v2, *p_v1_big, *p_v2_big;
+    const int64_t sparse_sz = (int64_t)(8u * 1024u * 1024u);
+    const size_t over_sz = (size_t)LNV_SETTINGS_MAX_JSON_BYTES + 256u;
+    char *big = NULL;
+
+    LNV_CHECK(faulty_settings_vp_depth_clamped());
+
+    LNV_REQUIRE(files_folder_begin(&f, "probelim"));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(faulty_settings_create(ctx, NULL, &s) == LNV_OK);
+    p_sparse = files_in(&f, "sparse.json");
+    p_late_v2 = files_in(&f, "late_v2.json");
+    p_v1_big = files_in(&f, "v1_big.json");
+    p_v2_big = files_in(&f, "v2_big.json");
+
+    /* 1. 8 MiB sparse file starting with {"a":" must stop at 1 MiB and be treated as unclear (LNV_ERR_IO, untouched). */
+    LNV_REQUIRE(files_write(p_sparse, "{\"a\":\"", 6u) && files_set_size(p_sparse, sparse_sz));
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    rep = lnv_settings_load_report_default();
+    LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, p_sparse, &rep), LNV_ERR_IO);
+    LNV_CHECK(!rep.corrupt && !rep.newer_version && rep.backup_path[0] == '\0');
+    LNV_CHECK_EQ_U64((uint64_t)settings_faults.bytes_read, (uint64_t)LNV_SETTINGS_MAX_JSON_BYTES);
+    LNV_CHECK(files_exists(p_sparse) && files_count(f.path) == 1);
+
+    LNV_CHECK_OK(faulty_settings_set_i64(s, U, "k", 1));
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, p_sparse), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64((uint64_t)settings_faults.bytes_read, (uint64_t)LNV_SETTINGS_MAX_JSON_BYTES);
+    LNV_CHECK(files_exists(p_sparse) && files_count(f.path) == 1);
+    LNV_CHECK(files_remove(p_sparse));
+
+    /* 2. File with "version":2 placed past 1 MiB must be treated as unclear (LNV_ERR_IO, not renamed/overwritten). */
+    big = (char *)malloc(over_sz);
+    LNV_REQUIRE(big != NULL);
+    memset(big, 'a', over_sz);
+    memcpy(big, "{\"a\":\"", 6u);
+    memcpy(big + over_sz - 15u, "\",\"version\":2}", 15u);
+    LNV_REQUIRE(files_write(p_late_v2, big, over_sz - 1u));
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    rep = lnv_settings_load_report_default();
+    LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, p_late_v2, &rep), LNV_ERR_IO);
+    LNV_CHECK(!rep.corrupt && !rep.newer_version && rep.backup_path[0] == '\0');
+    LNV_CHECK_EQ_U64((uint64_t)settings_faults.bytes_read, (uint64_t)LNV_SETTINGS_MAX_JSON_BYTES);
+    LNV_CHECK(files_exists(p_late_v2) && files_count(f.path) == 1);
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    LNV_CHECK_EQ_INT(faulty_settings_save_file(s, U, p_late_v2), LNV_ERR_IO);
+    LNV_CHECK_EQ_U64((uint64_t)settings_faults.bytes_read, (uint64_t)LNV_SETTINGS_MAX_JSON_BYTES);
+    LNV_CHECK(files_exists(p_late_v2) && files_count(f.path) == 1);
+    LNV_CHECK(files_remove(p_late_v2));
+
+    /* 3. >1 MiB file with "version":2 at front is still recognized quickly as newer_version. */
+    memset(big, 'a', over_sz);
+    memcpy(big, "{\"version\":2,\"pad\":\"", 20u);
+    memcpy(big + over_sz - 2u, "\"}", 2u);
+    LNV_REQUIRE(files_write(p_v2_big, big, over_sz));
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    rep = lnv_settings_load_report_default();
+    LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, p_v2_big, &rep), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(rep.newer_version && !rep.corrupt && rep.backup_path[0] == '\0');
+    LNV_CHECK(settings_faults.bytes_read <= 4096u);
+    LNV_CHECK(files_remove(p_v2_big));
+
+    /* 4. >1 MiB file with "version":1 at front stops quickly and is treated as corrupt (>1 MiB v1). */
+    memset(big, 'a', over_sz);
+    memcpy(big, "{\"version\":1,\"pad\":\"", 20u);
+    memcpy(big + over_sz - 2u, "\"}", 2u);
+    LNV_REQUIRE(files_write(p_v1_big, big, over_sz));
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    rep = lnv_settings_load_report_default();
+    LNV_CHECK_EQ_INT(faulty_settings_load_file(s, U, p_v1_big, &rep), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(rep.corrupt && !rep.newer_version && rep.backup_path[0] != '\0');
+    LNV_CHECK(settings_faults.bytes_read <= 4096u);
+
+    free(big);
+    memset(&settings_faults, 0, sizeof(settings_faults));
+    faulty_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    files_folder_end(&f);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
@@ -2886,6 +2975,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.text_of_before", test_settings_text_of_before},
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
     {"settings.path_too_long", test_settings_path_too_long},
+    {"settings.probe_bounded_and_depth_guard", test_settings_probe_bounded_and_depth_guard},
     {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},
     {"settings.corrupt_file_comes_back", test_settings_corrupt_file_comes_back},
 #if defined(_WIN32)

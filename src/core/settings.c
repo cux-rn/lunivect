@@ -748,6 +748,7 @@ typedef struct StVerProbe_ {
     bool ver_frac_nonzero;
     uint64_t ver_int;
     bool is_future;
+    bool unclear;
     uint32_t future_ver;
 } StVerProbe_;
 
@@ -772,11 +773,10 @@ static void st_vp_finish_ver_(StVerProbe_ *vp)
             vp->future_ver = (vp->ver_overflow || vp->ver_int > (uint64_t)UINT32_MAX)
                                  ? UINT32_MAX
                                  : (uint32_t)vp->ver_int;
-            vp->st = ST_VP_DONE_;
-            return;
         }
     }
-    vp->st = (vp->depth == 1u) ? ST_VP_OBJ_EXPECT_KEY_ : ST_VP_SKIP_VAL_;
+    /* Top-level "version" has been read; valid settings JSON only carries one. */
+    vp->st = ST_VP_DONE_;
 }
 
 static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
@@ -875,6 +875,11 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 vp->esc = false;
                 vp->st = ST_VP_SKIP_STR_;
             } else if (c == '{' || c == '[') {
+                if (vp->depth == UINT32_MAX) {
+                    vp->unclear = true;
+                    vp->st = ST_VP_STOP_;
+                    return;
+                }
                 vp->depth++;
                 vp->st = ST_VP_SKIP_VAL_;
             } else if (c == ',' || c == '}') {
@@ -931,6 +936,11 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 vp->esc = false;
                 vp->st = ST_VP_SKIP_STR_;
             } else if (c == '{' || c == '[') {
+                if (vp->depth == UINT32_MAX) {
+                    vp->unclear = true;
+                    vp->st = ST_VP_STOP_;
+                    return;
+                }
                 vp->depth++;
             } else if (c == '}' || c == ']') {
                 if (vp->depth <= 1u) {
@@ -963,6 +973,24 @@ static bool st_probe_future_version_(const char *json, size_t len, uint32_t *out
         return true;
     }
     return false;
+}
+
+/* Finalizes a bounded streaming file probe. Reaching the scan cap or depth limit without deciding
+ * returns LNV_ERR_IO ("version unclear") so the caller neither renames nor overwrites the file. */
+static LnvResult st_vp_finish_file_(StVerProbe_ *vp, bool eof, bool *out_future, uint32_t *out_ver)
+{
+    if (vp->unclear) return LNV_ERR_IO;
+    if (eof && (vp->st == ST_VP_VER_NUM_ || vp->st == ST_VP_VER_FRAC_)) {
+        st_vp_finish_ver_(vp);
+    }
+    if (!eof && vp->st != ST_VP_DONE_ && vp->st != ST_VP_STOP_) {
+        return LNV_ERR_IO;
+    }
+    if (vp->is_future) {
+        if (out_ver != NULL) *out_ver = vp->future_ver;
+        *out_future = true;
+    }
+    return LNV_OK;
 }
 
 /* The text cannot be used; `why` goes into the report. */
@@ -1296,7 +1324,8 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDL
     return r;
 }
 
-/* Whether a file that is too large to be read is of a newer version. After an error nobody knows, so it must not be touched. */
+/* Whether a file that is too large to be read is of a newer version. Scans at most
+ * LNV_SETTINGS_MAX_JSON_BYTES; after an error or unclear cap nobody knows, so it must not be touched. */
 static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
                                                bool *out_future, uint32_t *out_ver)
 {
@@ -1304,26 +1333,30 @@ static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const 
     DWORD err;
     char buf[4096];
     StVerProbe_ vp;
+    size_t scanned = 0u;
+    bool eof = false;
     LnvResult r = st_win_open_(alloc, path_utf8, &h, &err);
     *out_future = false;
     if (r != LNV_OK) return r;
     st_vp_init_(&vp);
-    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
+    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_ && scanned < LNV_SETTINGS_MAX_JSON_BYTES) {
+        size_t want = (size_t)LNV_SETTINGS_MAX_JSON_BYTES - scanned;
         DWORD rd = 0u;
-        if (!ReadFile(h, buf, (DWORD)sizeof(buf), &rd, NULL)) r = LNV_ERR_IO;
-        if (r != LNV_OK || rd == 0u) break;
+        if (want > sizeof(buf)) want = sizeof(buf);
+        if (!ReadFile(h, buf, (DWORD)want, &rd, NULL)) {
+            r = LNV_ERR_IO;
+            break;
+        }
+        if (rd == 0u) {
+            eof = true;
+            break;
+        }
+        scanned += (size_t)rd;
         st_vp_feed_(&vp, buf, (size_t)rd);
     }
     CloseHandle(h);
     if (r != LNV_OK) return r;
-    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
-        st_vp_finish_ver_(&vp);
-    }
-    if (vp.is_future) {
-        if (out_ver != NULL) *out_ver = vp.future_ver;
-        *out_future = true;
-    }
-    return LNV_OK;
+    return st_vp_finish_file_(&vp, eof, out_future, out_ver);
 }
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
@@ -1412,7 +1445,8 @@ static LnvResult st_posix_open_reg_(const char *path_utf8, int *out_fd, struct s
     return LNV_OK;
 }
 
-/* Whether a file that is too large to be read is of a newer version. After an error nobody knows, so it must not be touched. */
+/* Whether a file that is too large to be read is of a newer version. Scans at most
+ * LNV_SETTINGS_MAX_JSON_BYTES; after an error or unclear cap nobody knows, so it must not be touched. */
 static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
                                                bool *out_future, uint32_t *out_ver)
 {
@@ -1420,31 +1454,33 @@ static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const 
     int fd = -1;
     char buf[4096];
     StVerProbe_ vp;
+    size_t scanned = 0u;
+    bool eof = false;
     LNV_UNUSED(alloc);
     *out_future = false;
     r = st_posix_open_reg_(path_utf8, &fd, NULL, NULL);
     if (r != LNV_OK) return r;
     st_vp_init_(&vp);
-    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
-        ssize_t rd = read(fd, buf, sizeof(buf));
+    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_ && scanned < LNV_SETTINGS_MAX_JSON_BYTES) {
+        size_t want = (size_t)LNV_SETTINGS_MAX_JSON_BYTES - scanned;
+        ssize_t rd;
+        if (want > sizeof(buf)) want = sizeof(buf);
+        rd = read(fd, buf, want);
         if (rd < 0) {
             if (errno == EINTR) continue;
             r = LNV_ERR_IO;
             break;
         }
-        if (rd == 0) break;
+        if (rd == 0) {
+            eof = true;
+            break;
+        }
+        scanned += (size_t)rd;
         st_vp_feed_(&vp, buf, (size_t)rd);
     }
     close(fd);
     if (r != LNV_OK) return r;
-    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
-        st_vp_finish_ver_(&vp);
-    }
-    if (vp.is_future) {
-        if (out_ver != NULL) *out_ver = vp.future_ver;
-        *out_future = true;
-    }
-    return LNV_OK;
+    return st_vp_finish_file_(&vp, eof, out_future, out_ver);
 }
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
