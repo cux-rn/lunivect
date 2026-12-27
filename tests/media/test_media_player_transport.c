@@ -4997,8 +4997,15 @@ static void test_queue_with_errors(void)
             LnvMediaPlayerEvent ev;
             uint64_t about = 99u;
             int i;
-            if (q.g.manual) tq_run_(&q, 50);
-            else lnv_sleep_ns(50000000ULL);
+            if (q.g.manual) {
+                tq_run_(&q, 50);
+            } else {
+                /* Wait until mp_prepare_ has opened the file and pre-decoded its first chunk (KI-1255). */
+                for (i = 0; i < 5000 && lnv_atomic_load_u32(&q.mem[1].reached, LNV_ORDER_ACQUIRE) < 44u + 2048u * 4u; ++i) {
+                    lnv_sleep_ns(1000000ULL);
+                }
+                LNV_CHECK(lnv_atomic_load_u32(&q.mem[1].reached, LNV_ORDER_ACQUIRE) >= 44u + 2048u * 4u);
+            }
             (void)tp_pos_(&q.g);
             q.mem[1].fail_in = 2u;
             q.last = 48000u; /* the next item has begun there, and it is broken */
