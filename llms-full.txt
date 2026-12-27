@@ -81,7 +81,7 @@ Source: `include/lunivect/core/base.h`
   - `focusable` (`LNV_PROP_FOCUSABLE`): `Bool` default=`false` [flags=bindable] — Whether this node can receive keyboard focus.
   - `tabIndex` (`LNV_PROP_TAB_INDEX`): `Int32` default=`0` [flags=bindable] — Tab navigation order within the enclosing focus scope.
   - `focusScope` (`LNV_PROP_FOCUS_SCOPE`): `Bool` default=`false` [flags=bindable] — Whether this node traps or scopes keyboard focus navigation.
-  - `cursor` (`LNV_PROP_CURSOR`): `Enum` default=`"default"` [values=default/text/wait/crosshair/progress/resizeNwse/resizeNesw/resizeEw/resizeNs/move/notAllowed/pointer/hidden; flags=bindable] — System cursor shown while the pointer hovers this node.
+  - `cursor` (`LNV_PROP_CURSOR`): `Enum` default=`"default"` [values=default/text/wait/crosshair/progress/resizeNwse/resizeNesw/resizeEw/resizeNs/move/notAllowed/pointer/hidden/grab/grabbing; flags=bindable] — System cursor shown while the pointer hovers this node.
   - `toolTip` (`LNV_PROP_TOOL_TIP`): `String` default=`""` [flags=bindable] — Tooltip text shown on hover when non-empty.
   - `windowChrome` (`LNV_PROP_WINDOW_CHROME`): `Enum` default=`"none"` [values=none/caption/minimize/maximize/close; flags=bindable] — Custom title-bar hit-test role (RFC-0011 §15.2).
   - `accessibleName` (`LNV_PROP_ACCESSIBLE_NAME`): `String` default=`""` [flags=bindable] — Explicit accessible name overriding the widget's nameFrom property.

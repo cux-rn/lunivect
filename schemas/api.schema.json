@@ -6961,9 +6961,21 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_CURSOR_COUNT",
+          "name": "LNV_CURSOR_GRAB",
           "header": "lunivect/core/event.h",
           "value": "13u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CURSOR_GRABBING",
+          "header": "lunivect/core/event.h",
+          "value": "14u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CURSOR_COUNT",
+          "header": "lunivect/core/event.h",
+          "value": "15u",
           "stability": "stable"
         },
         {

@@ -3315,7 +3315,7 @@
     },
     "LNV_CURSOR_COUNT": {
       "header": "lunivect/core/event.h",
-      "value": "13u"
+      "value": "15u"
     },
     "LNV_CURSOR_CROSSHAIR": {
       "header": "lunivect/core/event.h",
@@ -3324,6 +3324,14 @@
     "LNV_CURSOR_DEFAULT": {
       "header": "lunivect/core/event.h",
       "value": "0u"
+    },
+    "LNV_CURSOR_GRAB": {
+      "header": "lunivect/core/event.h",
+      "value": "13u"
+    },
+    "LNV_CURSOR_GRABBING": {
+      "header": "lunivect/core/event.h",
+      "value": "14u"
     },
     "LNV_CURSOR_HIDDEN": {
       "header": "lunivect/core/event.h",
