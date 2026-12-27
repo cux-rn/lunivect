@@ -441,6 +441,26 @@ static void test_other_volume(void)
     tr_leave();
 }
 
+/* All is open to everybody, also the top of the volume, so the trash protects nothing less than the files did where they were. */
+static void test_volume_without_modes(void)
+{
+    LNV_REQUIRE(tr_enter("modes"));
+    LNV_CHECK(files_make_dir(tr_in(TR_VOLUME)));
+    tr_volume();
+    trash_faults.no_modes = true;
+    tr_check_volume(tr_own[0], 0);
+    tr_check_volume(tr_own[0], 2);
+    trash_faults.no_modes = false;
+    /* Open to everybody in a folder that is not: refused. */
+    LNV_CHECK(files_set_mode(tr_in(tr_own[0]), 0777u) && files_put(tr_in(TR_VOLUME "/a"), "a"));
+    LNV_CHECK_EQ_INT(faulty_trash(tr_in(TR_VOLUME "/a")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(files_set_mode(tr_in(TR_VOLUME), 01777u));       /* the sticky bit: nobody else can put another one there */
+    LNV_CHECK_EQ_INT(faulty_trash(tr_in(TR_VOLUME "/a")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(files_set_mode(tr_in(TR_VOLUME), 0777u));
+    LNV_CHECK_OK(faulty_trash(tr_in(TR_VOLUME "/a")));
+    tr_leave();
+}
+
 /* The trash in the home cannot be used, and the file is on the same volume: no other one is made for it, least of all in "/". The
  * guard would end the process. */
 static void test_home_unusable(void)
@@ -1288,6 +1308,7 @@ LNV_TEST_SUITE(platform_trash) = {
     {"platform.trash.refused", test_refused},
     {"platform.trash.boxed", test_boxed},
     {"platform.trash.other_volume", test_other_volume},
+    {"platform.trash.volume_without_modes", test_volume_without_modes},
     {"platform.trash.home_unusable", test_home_unusable},
     {"platform.trash.no_trash", test_no_trash},
     {"platform.trash.faults", test_faults},

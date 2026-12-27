@@ -148,8 +148,18 @@ static int trash_write_(int fd, const char *text, size_t size)
     return error;
 }
 
-/* Into the trash at t->place, with this text. `allow_links`: true only for the user's own home trash. */
-static LnvResult trash_move_(Trash_ *t, LnvStr text, bool allow_links)
+/* Can others write to a folder although they cannot put another one in its place? Some volumes have no permissions (NTFS and exFAT as
+ * they are often mounted): all is open there, also the folder that the trash is in, and to refuse it would protect nothing. */
+static bool trash_is_open_(const struct stat *st, const struct stat *parent)
+{
+    mode_t others = st->st_mode & 0022u;
+    if ((parent->st_mode & S_ISVTX) == 0u) others &= ~(parent->st_mode & (parent->st_gid == st->st_gid ? 0022u : 0002u));
+    return others != 0u;
+}
+
+/* Into the trash at t->place, with this text. `own`: that folder, on a volume; NULL: the trash in the home of the user, who can
+ * have made links in there. */
+static LnvResult trash_move_(Trash_ *t, LnvStr text, const struct stat *own)
 {
     static const char *const folders[] = {"info", "files"};     /* on another volume: checked before writing info */
     char name[TRASH_NAME_MAX_ + 1u];
@@ -159,9 +169,9 @@ static LnvResult trash_move_(Trash_ *t, LnvStr text, bool allow_links)
     for (i = 0u; i < 2u; ++i) {
         const char *const folder = trash_in_(t, folders[i], "", 0u, "");
         if (mkdir(folder, 0700) != 0 && errno != EEXIST) return trash_unusable_(errno);
-        if ((allow_links ? stat(folder, &st) : lstat(folder, &st)) != 0) return trash_unusable_(errno);
+        if ((own == NULL ? stat(folder, &st) : lstat(folder, &st)) != 0) return trash_unusable_(errno);
         if (!S_ISDIR(st.st_mode)) return LNV_ERR_UNSUPPORTED;
-        if (!allow_links && (st.st_uid != getuid() || (st.st_mode & 0022u) != 0u)) return LNV_ERR_UNSUPPORTED;
+        if (own != NULL && (st.st_uid != getuid() || trash_is_open_(&st, own))) return LNV_ERR_UNSUPPORTED;
         if (i == 1u && st.st_dev != t->volume) return LNV_ERR_UNSUPPORTED;
     }
     for (i = 1u; i <= TRASH_TRIES_; ++i) {
@@ -194,7 +204,7 @@ static LnvResult trash_move_(Trash_ *t, LnvStr text, bool allow_links)
 }
 
 /* `was`: where it is, as the text says it. LNV_ERR_UNSUPPORTED: another trash may be able to take it. */
-static LnvResult trash_put_(Trash_ *t, const char *was, bool allow_links)
+static LnvResult trash_put_(Trash_ *t, const char *was, const struct stat *own)
 {
     const time_t now = time(NULL);
     char date[40];
@@ -206,7 +216,7 @@ static LnvResult trash_put_(Trash_ *t, const char *was, bool allow_links)
     r = lnv_strbuf_append_cstr(&text, "[Trash Info]\nPath=");
     if (r == LNV_OK) r = lnv_url_append_encoded(&text, lnv_str_from_cstr(was), LNV_URL_KEEP_SLASH);
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(&text, date);
-    if (r == LNV_OK) r = trash_move_(t, lnv_strbuf_view(&text), allow_links);
+    if (r == LNV_OK) r = trash_move_(t, lnv_strbuf_view(&text), own);
     lnv_strbuf_destroy(&text);
     return r;
 }
@@ -243,19 +253,25 @@ static LnvResult trash_in_home_(Trash_ *t, bool *far)
         if (*far) return LNV_ERR_UNSUPPORTED;
         r = lnv_fs_make_dir(t->place, LNV_FS_PARENTS | LNV_FS_PRIVATE);
     }
-    if (r == LNV_OK) return trash_put_(t, t->item, true);
+    if (r == LNV_OK) return trash_put_(t, t->item, NULL);
     return r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_NO_SPACE ? r : LNV_ERR_UNSUPPORTED;
 }
 
 /* The folder t->place, which is made if it is not there. Others can write to the folder that it is in: it must be ours, no link,
- * and not group/other writable. */
+ * and not open to others. */
 static LnvResult trash_in_own_(Trash_ *t, size_t top)
 {
-    struct stat st;
+    struct stat st, parent;
+    char *const slash = strrchr(t->place, '/');
+    int error;
     if (mkdir(t->place, 0700) != 0 && errno != EEXIST) return trash_unusable_(errno);
     if (lstat(t->place, &st) != 0) return trash_unusable_(errno);
-    return S_ISDIR(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 0022u) == 0u ? trash_put_(t, t->item + top + 1u, false)
-                                                                                      : LNV_ERR_UNSUPPORTED;
+    *slash = '\0';
+    error = stat(slash != t->place ? t->place : "/", &parent) == 0 ? 0 : errno;
+    *slash = '/';
+    if (error != 0) return trash_unusable_(error);
+    return S_ISDIR(st.st_mode) && st.st_uid == getuid() && !trash_is_open_(&st, &parent) ? trash_put_(t, t->item + top + 1u, &st)
+                                                                                         : LNV_ERR_UNSUPPORTED;
 }
 
 static LnvResult trash_in_volume_(Trash_ *t)

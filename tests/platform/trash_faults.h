@@ -28,6 +28,7 @@ typedef struct TrashFaults {
     bool others;            /* the folders of the trash belong to somebody else */
     bool shared_other;      /* only the shared /.Trash folder belongs to another non-root user */
     bool shared_root;       /* the shared /.Trash folder belongs to root (uid 0) */
+    bool no_modes;          /* everybody can write everywhere on `volume`, as on NTFS that is mounted without permissions */
     bool rename_moved;      /* rename moves the file anyway, then returns EIO (NFS-style failure) */
     bool in_jail;           /* the root is the folder of the test */
     /* Windows */

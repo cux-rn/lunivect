@@ -135,7 +135,10 @@ static int faulty_look_(const char *path, struct stat *st, bool follows)
     if (trash_faults.volume != NULL) {
         char resolved[4400];
         const char *const target = follows && realpath(path, resolved) != NULL ? resolved : path;
-        if (faulty_is_below_(target, trash_faults.volume)) st->st_dev += 1000u;
+        if (faulty_is_below_(target, trash_faults.volume)) {
+            st->st_dev += 1000u;
+            if (trash_faults.no_modes) st->st_mode |= 0777u;
+        }
     }
     if (trash_faults.others && strstr(path, "/.Trash") != NULL) st->st_uid += 1u;
     if (trash_faults.shared_other && is_shared) st->st_uid = getuid() == 0u ? 1u : getuid() + 1u;
