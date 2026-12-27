@@ -632,5 +632,5 @@ static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch 
 ### 自己处理手指
 
 - **要留住一次拖动**，在 `onDragStart` 里设 `event->handled = true`，外面就不滚动，后面照常收到 `onDragMove` 和 `onDragEnd`。
-- **画布一类从按下就开始画的控件**：写了 `onPointerDown` 的节点和自定义控件类不用等，按下马上收到。手指移动后外面要滚动时，它会收到 `onPointerCancel`；不想被打断就在按下时调用 `lnv_node_capture_pointer`。
+- **画布一类从按下就开始画的控件**：写了 `onPointerDown` 的节点和自定义控件类不用等，按下马上收到。以 `ScrollArea` 为基类的除外：它自己就能滚动，手指按下先压着不发，要一按就能拖的地方用 `touch_drag` 说（[怎么自己做控件](07-custom-widgets.md) 7.8）。手指移动后外面要滚动时，它会收到 `onPointerCancel`；不想被打断就在按下时调用 `lnv_node_capture_pointer`。
 - **自定义控件类**在 `event` 里收到 `LNV_UI_EVENT_PINCH` 或 `LNV_UI_EVENT_ROTATE` 的 `BEGIN` 时返回 `true`，就接管这两根手指，不用另外订阅。

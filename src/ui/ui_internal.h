@@ -1000,6 +1000,10 @@ struct LnvUi {
     LnvNode hovered_node;
     LnvSystemCursor active_cursor;
     bool has_active_cursor;
+    /* What was under the pointer when the cursor was decided last, and what that is good for: this place of the pointer. */
+    bool cursor_stale;           /* something can have moved since: to be looked for again */
+    LnvVec2 cursor_pos;
+    LnvNode cursor_over, cursor_at; /* `hovered_node` then, and what was found */
     LnvVec2 last_pointer_pos;
     bool has_last_pointer_pos;
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];

@@ -9,7 +9,9 @@
 #include "lunivect/ui_custom.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "ui_internal.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -269,6 +271,180 @@ static void test_content_goes_by(void)
 }
 
 /* What is held goes away, or cannot be used any more. */
+/* A widget that is a circle of `r` around its middle, and counts how often somebody asks for that. */
+typedef struct CuRound_ {
+    float r;
+} CuRound_;
+
+static uint32_t g_cu_asked;
+
+static bool cu_round_hit_(const LnvWidgetSelf *self, LnvVec2 at)
+{
+    const LnvRect box = lnv_node_window_bounds(self->ui, self->node);
+    const float dx = at.x - box.w * 0.5f, dy = at.y - box.h * 0.5f, r = ((const CuRound_ *)self->state)->r;
+    g_cu_asked++;
+    return dx * dx + dy * dy <= r * r;
+}
+
+static LnvWidgetClassId cu_round_class_(CuRig_ *g)
+{
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId cls = 0u;
+    cb.hit_test = cu_round_hit_;
+    d.name = "CuRound";
+    d.base = "Control";
+    d.callbacks = &cb;
+    d.state_size = sizeof(CuRound_);
+    LNV_CHECK_OK(lnv_ui_register_widget(g->ui, &d, &cls));
+    return cls;
+}
+
+static void cu_round_to_(CuRig_ *g, LnvNode n, float r)
+{
+    void *state = NULL;
+    LNV_CHECK_OK(lnv_node_widget_state(g->ui, n, lnv_node_widget(g->ui, n), &state));
+    if (state != NULL) ((CuRound_ *)state)->r = r;
+    lnv_node_invalidate_render(g->ui, n);
+}
+
+/* With thousands of nodes it takes a while to find what is under the pointer, so nobody looks for it because something else is
+ * animated. */
+static void test_nothing_has_moved(void)
+{
+    CuRig_ g;
+    LnvNode round, other;
+    int i;
+    LNV_REQUIRE(cu_open_(&g));
+    round = cu_with_(&g, cu_node_(&g, g.board, cu_round_class_(&g), 0.0f, 0.0f, 100.0f, 100.0f), LNV_CURSOR_MOVE);
+    other = cu_node_(&g, g.board, LNV_WIDGET_PANEL, 200.0f, 0.0f, 100.0f, 100.0f);
+    cu_round_to_(&g, round, 50.0f);
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 50.0f, 20.0f), LNV_CURSOR_MOVE);
+    cu_frame_(&g);
+    g_cu_asked = 0u;
+    for (i = 0; i < 20; ++i) {
+        LNV_CHECK_OK(lnv_node_set_float(g.ui, other, LNV_PROP_OPACITY, 0.3f + 0.02f * (float)i));
+        lnv_node_invalidate_render(g.ui, other);
+        cu_frame_(&g);
+    }
+    LNV_CHECK_EQ_U64(g_cu_asked, 0u);
+    (void)cu_with_(&g, round, LNV_CURSOR_WAIT); /* it is another cursor all the same */
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_WAIT);
+    cu_round_to_(&g, round, 10.0f); /* the pointer is beside it now */
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_DEFAULT);
+    LNV_CHECK(g_cu_asked > 0u);
+    cu_close_(&g);
+}
+
+static uint32_t cu_random_(uint32_t *io)
+{
+    *io ^= *io << 13;
+    *io ^= *io >> 17;
+    *io ^= *io << 5;
+    return *io;
+}
+
+/* Whatever changes: after each update it is that of what the pointer would hit now. */
+static void test_anything_moves(void)
+{
+    static const LnvWidgetClassId kinds[] = {LNV_WIDGET_ABSOLUTE, LNV_WIDGET_STACK};
+    uint32_t seed;
+    for (seed = 1u; seed <= 12u; ++seed) {
+        CuRig_ g;
+        LnvNode n[12], round, popup = {0u}, away = {0u};
+        uint32_t rnd = seed * 2654435761u, i;
+        int step, seen = 0;
+        LNV_REQUIRE(cu_open_(&g));
+        for (i = 0u; i < LNV_ARRAY_COUNT(n); ++i) {
+            const LnvNode parent = i == 3u ? n[2] : (i > 3u && cu_random_(&rnd) % 2u == 0u ? n[i % 2u] : g.board); /* 3 is what 2 scrolls */
+            const LnvWidgetClassId cls = i == 2u ? LNV_WIDGET_SCROLL_VIEW : kinds[i % 2u];
+            n[i] = cu_node_(&g, parent, cls, (float)(cu_random_(&rnd) % 200u), (float)(cu_random_(&rnd) % 150u), 200.0f, i >= 3u ? 260.0f : 160.0f);
+        }
+        round = cu_node_(&g, g.board, cu_round_class_(&g), 60.0f, 60.0f, 100.0f, 100.0f);
+        cu_round_to_(&g, round, 30.0f);
+        cu_frame_(&g);
+        (void)cu_send_(&g, LNV_EVENT_POINTER_MOVE, 110.0f, 110.0f);
+        for (step = 0; step < 400; ++step) {
+            const LnvNode at = n[cu_random_(&rnd) % LNV_ARRAY_COUNT(n)];
+            const uint32_t what = cu_random_(&rnd) % 22u, k = cu_random_(&rnd) % 2u;
+            const float a = (float)(cu_random_(&rnd) % 200u), b = (float)(cu_random_(&rnd) % 200u);
+            LnvValue v;
+            memset(&v, 0, sizeof(v));
+            switch (what) {
+            case 0u:
+                v.type = LNV_VALUE_TRANSFORM;
+                v.u.transform = lnv_mat3_translate(a - 100.0f, b - 100.0f);
+                LNV_CHECK_OK(lnv_node_set(g.ui, at, LNV_PROP_TRANSFORM, &v));
+                break;
+            case 1u: LNV_CHECK_OK(lnv_node_clear(g.ui, at, LNV_PROP_TRANSFORM)); break;
+            case 2u: LNV_CHECK_OK(lnv_node_set_bool(g.ui, at, LNV_PROP_CLIP, k != 0u)); break;
+            case 3u: LNV_CHECK_OK(lnv_node_set_int(g.ui, at, LNV_PROP_Z_INDEX, (int32_t)(a / 40.0f))); break;
+            case 4u: LNV_CHECK_OK(lnv_node_set_bool(g.ui, at, LNV_PROP_HIT_TEST_VISIBLE, k != 0u)); break;
+            case 5u: LNV_CHECK_OK(lnv_node_set_enum(g.ui, at, LNV_PROP_VISIBILITY, k != 0u ? LNV_PROP_VISIBILITY_VISIBLE : LNV_PROP_VISIBILITY_HIDDEN)); break;
+            case 6u: LNV_CHECK_OK(lnv_node_set_bool(g.ui, at, LNV_PROP_ENABLED, k != 0u)); break;
+            case 7u: LNV_CHECK_OK(lnv_node_set_length(g.ui, at, LNV_PROP_WIDTH, lnv_length_dp(a + 10.0f))); break;
+            case 8u: LNV_CHECK_OK(lnv_node_set_length(g.ui, at, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(a))); break;
+            case 9u: cu_round_to_(&g, round, a * 0.4f); break;
+            case 10u: LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, n[2], lnv_vec2(0.0f, b), k != 0u)); break;
+            case 11u:
+                if (lnv_ui_get_node_(g.ui, popup) == NULL) {
+                    LnvPopupDesc d = lnv_popup_desc_default();
+                    LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &popup));
+                    LNV_CHECK_OK(lnv_node_set_length(g.ui, popup, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+                    LNV_CHECK_OK(lnv_node_set_length(g.ui, popup, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+                    d.content = popup;
+                    d.anchor = n[0];
+                    d.offset = lnv_vec2(a - 100.0f, b - 200.0f);
+                    d.flags |= LNV_POPUP_NO_FOCUS;
+                    LNV_CHECK_OK(lnv_ui_open_popup(g.ui, &d));
+                } else {
+                    lnv_ui_close_popup(g.ui, popup);
+                    if (k != 0u) cu_frame_(&g);
+                    lnv_node_destroy(g.ui, popup);
+                    popup.id = 0u;
+                }
+                break;
+            case 12u:
+                if (away.id == 0u && lnv_node_eq(lnv_node_parent(g.ui, n[11]), g.board)) {
+                    away = n[11];
+                    lnv_node_detach(g.ui, away);
+                } else if (away.id != 0u) {
+                    LNV_CHECK_OK(lnv_node_append(g.ui, g.board, away));
+                    away.id = 0u;
+                }
+                break;
+            case 13u: (void)cu_send_(&g, LNV_EVENT_POINTER_MOVE, a, b); break;
+            case 14u: LNV_CHECK_OK(lnv_node_set_float(g.ui, at, LNV_PROP_OPACITY, a / 200.0f)); break;
+            case 15u: g.t += (int64_t)(a * 1e7f); break; /* the bars go away */
+            case 16u:
+                v.type = LNV_VALUE_POINT;
+                v.u.vec2 = lnv_vec2(a / 200.0f, b / 200.0f);
+                LNV_CHECK_OK(lnv_node_set(g.ui, at, LNV_PROP_TRANSFORM_ORIGIN, &v));
+                break;
+            case 17u:
+                v.type = LNV_VALUE_TRANSFORM;
+                v.u.transform = lnv_mat3_scale(0.3f + a / 100.0f, 0.3f + b / 100.0f);
+                LNV_CHECK_OK(lnv_node_set(g.ui, at, LNV_PROP_TRANSFORM, &v));
+                break;
+            default: break; /* time goes by */
+            }
+            cu_frame_(&g);
+            if (g.ui->hovered_node.id != 0u) {
+                const LnvNode is = lnv_ui_hit_test(g.ui, g.ui->last_pointer_pos);
+                seen++;
+                LNV_CHECK_EQ_U64(g.ui->cursor_at.id, is.id);
+            }
+        }
+        LNV_CHECK(seen > 200);
+        if (away.id != 0u) lnv_node_destroy(g.ui, away);
+        if (popup.id != 0u) lnv_node_destroy(g.ui, popup);
+        cu_close_(&g);
+    }
+}
+
 static void test_held_and_gone(void)
 {
     CuRig_ g;
@@ -480,6 +656,8 @@ LNV_TEST_SUITE(ui_cursor) = {
     {"ui.cursor.while_held", test_while_held},
     {"ui.cursor.pointer_rests", test_pointer_rests},
     {"ui.cursor.content_goes_by", test_content_goes_by},
+    {"ui.cursor.nothing_has_moved", test_nothing_has_moved},
+    {"ui.cursor.anything_moves", test_anything_moves},
     {"ui.cursor.held_and_gone", test_held_and_gone},
     {"ui.cursor.bar_is_dragged", test_bar_is_dragged},
     {"ui.cursor.held_past_a_splitter", test_held_past_a_splitter},

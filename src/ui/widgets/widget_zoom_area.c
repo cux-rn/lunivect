@@ -69,7 +69,7 @@ typedef struct LnvUiZoomArea_ {
     int64_t time_ns;           /* followed up to here; INT64_MIN: not yet begun */
     int64_t last_ns;           /* when it was last zoomed at once; INT64_MIN: never */
     double left, speed;        /* 1: at `from`, 0: at `to`; and how fast that goes, 1 / s */
-    double far;                /* ln(from / to) of the zoom, on the axis where it is further */
+    double apart;              /* ln(from / to) of the zoom, on the axis where it is further */
     LnvUiZoomPlace_ from, to;
     double from_shift[2];
     double at[2];              /* the position after the last step: what is different now was scrolled in the meantime */
@@ -317,20 +317,20 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_stop_scrolling_(LnvUi *ui, LnvNode n
 static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_spring_(LnvUiAreaState_ *st, const LnvUiZoomPlace_ *to, const double *shift)
 {
     LnvUiZoomArea_ *z = st->zoom;
-    const double was = z->mode == LNV_UIZOOM_SPRING_ ? z->far * z->speed : 0.0; /* how fast the zoom went, ln / s */
+    const double was = z->mode == LNV_UIZOOM_SPRING_ ? z->apart * z->speed : 0.0; /* how fast the zoom went, ln / s */
     int a;
     if (z->mode != LNV_UIZOOM_SPRING_) z->time_ns = INT64_MIN;
     memcpy(z->from_shift, shift, sizeof(z->from_shift));
     memcpy(st->shift, shift, sizeof(st->shift));
     z->from = lnv_uizoom_now_(st);
     z->to = *to;
-    z->far = 0.0;
+    z->apart = 0.0;
     for (a = 0; a < 2; ++a) {
-        const double far = log(z->from.zoom[a] / z->to.zoom[a]);
-        if (fabs(far) > fabs(z->far)) z->far = far;
+        const double apart = log(z->from.zoom[a] / z->to.zoom[a]);
+        if (fabs(apart) > fabs(z->apart)) z->apart = apart;
     }
     z->left = 1.0;
-    z->speed = z->far != 0.0 ? lnv_uizoom_clamp_(was / z->far, 0.0, LNV_UIZOOM_OMEGA_) : 0.0; /* the other way it begins anew */
+    z->speed = z->apart != 0.0 ? lnv_uizoom_clamp_(was / z->apart, 0.0, LNV_UIZOOM_OMEGA_) : 0.0; /* the other way it begins anew */
     lnv_uizoom_mode_(st, LNV_UIZOOM_SPRING_);
 }
 
@@ -348,7 +348,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_go_(LnvUi *ui, LnvNode node, LnvUiAr
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiZoomArea_ *z = st->zoom;
-    const int64_t now = ui->frame.time_ns, since = now - z->last_ns;
+    const int64_t now = ui->frame.time_ns, was = z->last_ns;
     double shift[2];
     lnv_uizoom_stop_scrolling_(ui, node);
     lnv_uizoom_shift_(st, st->pos, shift);
@@ -361,7 +361,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_go_(LnvUi *ui, LnvNode node, LnvUiAr
     lnv_uizoom_put_(ui, n, st, to);
     /* Somebody zooms with a slider or a touchpad, a little in each frame: whole pixels would make the content tremble. So what is
      * between the pixels goes to its place smoothly, after the last one. */
-    if (ui->has_frame && z->last_ns != 0 && since > 0 && since < LNV_UIZOOM_ROW_NS_) {
+    if (ui->has_frame && was != INT64_MIN && now > was && now - was < LNV_UIZOOM_ROW_NS_) {
         to = lnv_uizoom_now_(st);
         lnv_uizoom_spring_(st, &to, shift);
     }
@@ -430,7 +430,7 @@ static void lnv_uizoom_move_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st)
     z->speed = (z->speed + LNV_UIZOOM_OMEGA_ * b * dt) * e;
     z->left = left > 0.0 ? left : 0.0; /* faster than the spring wants it */
     /* The zoom grows by the same factor in the same time, and the position goes along the line. */
-    part = fabs(z->far) > 1e-6 ? expm1(z->far * z->left) / expm1(z->far) : z->left;
+    part = fabs(z->apart) > 1e-6 ? expm1(z->apart * z->left) / expm1(z->apart) : z->left;
     for (a = 0; a < 2; ++a) {
         const double by = st->pos[a] - z->at[a]; /* scrolled since the last step */
         z->from.pos[a] += by;

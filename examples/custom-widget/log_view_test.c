@@ -86,7 +86,7 @@ static void test_widgets_json(Host *h, LnvLayoutSchema *schema, const LnvFileSys
     } else {
         host_check(h, lnv_fs_read_all(files, "widgets.json", allocator, 1u << 20, &file, &size), "read widgets.json");
         check(size == json.len && memcmp(file, json.data, size) == 0, "widgets.json is up to date (else run with --write)");
-        lnv_free(allocator, file, size + 1u, 1u);
+        lnv_free(allocator, file, size + 1u, LNV_ALIGNOF(char));
     }
     lnv_strbuf_destroy(&json);
 }

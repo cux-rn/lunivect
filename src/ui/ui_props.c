@@ -27,6 +27,18 @@ static uint32_t lnv_uiprop_dirty_from_flags_(LnvPropFlags flags)
     return d;
 }
 
+/* What has to be done again when this property is another one. */
+static uint32_t lnv_uiprop_marks_(LnvUi *ui, const LnvUiPropEntry_ *prop)
+{
+    const LnvPropId id = prop->id;
+    /* These change what is under the pointer, and nothing is laid out for them. */
+    if (id == LNV_PROP_TRANSFORM || id == LNV_PROP_TRANSFORM_ORIGIN || id == LNV_PROP_CLIP || id == LNV_PROP_Z_INDEX ||
+        id == LNV_PROP_HIT_TEST_VISIBLE) {
+        ui->cursor_stale = true;
+    }
+    return lnv_uiprop_dirty_from_flags_(prop->flags) | (id == LNV_PROP_ENABLED ? LNV_UI_DIRTY_STYLE : 0u);
+}
+
 static LnvUiOwnPropSlot_ *lnv_uiprop_find_own_(const LnvUiNode_ *n, LnvPropId prop_id)
 {
     uint32_t lo = 0u, hi = (uint32_t)n->own_prop_count;
@@ -689,16 +701,14 @@ static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_i
 
 void lnv_uiprop_mark_changed_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
 {
-    lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_dirty_from_flags_(prop->flags));
+    lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_marks_(ui, prop));
 }
 
 static bool lnv_uiprop_notify_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, uint32_t done, LnvResult *out_refused)
 {
     LnvNode node_h = n->self_handle;
     LnvPropId prop_id = prop->id;
-    uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags) & ~done;
-    if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
-    lnv_ui_mark_node_dirty_(ui, n, d);
+    lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_marks_(ui, prop) & ~done);
     if (!lnv_uiprop_notify_widget_(ui, n, prop_id, out_refused)) return false;
     lnv_uisem_on_prop_changed_(ui, node_h, prop_id, false, 0u);
     return lnv_ui_get_node_(ui, node_h) != NULL;
@@ -840,11 +850,7 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     slot->write_seq = write_seq = ++ui->write_seq;
     lnv_uiprop_refresh_hot_prop_(ui, n, prop);
 
-    {
-        uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
-        if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
-        lnv_ui_mark_node_dirty_(ui, n, d);
-    }
+    lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_marks_(ui, prop));
     /* property_changed and semantics callbacks may destroy the node or grow tables: look `n` up by handle. */
     if (notify_widget) {
         if (!lnv_uiprop_notify_widget_(ui, n, prop_id, &r)) {
@@ -890,7 +896,6 @@ LnvResult lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ 
     LnvNode node_h = n->self_handle;
     LnvPropId prop_id = prop->id;
     uint32_t lo = 0u, hi = (uint32_t)n->own_prop_count;
-    uint32_t d;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;
         LnvPropId mid_id = n->own_props[mid].prop_id;
@@ -932,9 +937,7 @@ LnvResult lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ 
             }
             n->own_prop_count--;
             lnv_uiprop_refresh_hot_prop_(ui, n, prop);
-            d = lnv_uiprop_dirty_from_flags_(prop->flags);
-            if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
-            lnv_ui_mark_node_dirty_(ui, n, d);
+            lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_marks_(ui, prop));
             if (notify_widget && lnv_uiprop_notify_widget_(ui, n, prop_id, &r) && r != LNV_OK) {
                 lnv_uiprop_put_back_(ui, node_h, prop_id, &removed);
                 return r;

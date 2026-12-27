@@ -986,6 +986,8 @@ LnvResult lnv_ui_update(LnvUi *ui)
         if (ui->zoom != NULL) ui->zoom->hooks->step(ui);
     }
 
+    if ((ui->tree_dirty & ~(LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS)) != 0u) ui->cursor_stale = true;
+
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
     if (r == LNV_OK) r = lnv_ui_update_styles_(ui);
 
@@ -1009,6 +1011,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             }
         }
         if (need_layout) {
+            ui->cursor_stale = true;
             r = lnv_uilay_run_(ui);
             if (r == LNV_OK) {
                 lnv_ui_apply_ime_avoidance_(ui);
@@ -1018,6 +1021,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             float prev_pan_y = ui->ime_pan_y;
             lnv_ui_apply_ime_avoidance_(ui);
             if (ui->ime_pan_y != prev_pan_y) {
+                ui->cursor_stale = true;
                 lnv_uiev_resync_active_ime_rect_(ui);
             }
         }
@@ -1129,11 +1133,14 @@ void lnv_ui_invalidate(LnvUi *ui)
 
 void lnv_node_invalidate_render(LnvUi *ui, LnvNode node)
 {
+    const LnvUiClassEntry_ *cls;
     LnvUiNode_ *n;
     if (ui == NULL || node.id == 0u) return;
     if (lnv_ui_enter_(ui, "lnv_node_invalidate_render") != LNV_OK) return;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (cls != NULL && cls->resolved_cb.hit_test != NULL) ui->cursor_stale = true; /* it can have another shape now */
     n->dirty |= (uint16_t)LNV_UI_DIRTY_RENDER;
     ui->tree_dirty |= LNV_UI_DIRTY_RENDER;
 }

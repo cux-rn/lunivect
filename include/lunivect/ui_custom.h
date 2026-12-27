@@ -274,7 +274,7 @@ LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);
  *     static void graph_arrange(const LnvWidgetSelf *self, LnvRect box)
  *     {
  *         LnvZoomContent c = lnv_zoom_content_default();
- *         c.flags |= LNV_ZOOM_WHEEL | LNV_ZOOM_STICK_FIT;
+ *         c.flags |= LNV_ZOOM_WHEEL;
  *         c.area = box;
  *         c.x = left; c.y = top; c.width = right - left; c.height = bottom - top;
  *         c.ends_x = c.ends_y = LNV_ZOOM_ENDS_FREE;

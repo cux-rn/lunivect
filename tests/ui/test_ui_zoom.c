@@ -1634,6 +1634,31 @@ static void test_zoom_at_once(void)
     }
 }
 
+/* The first zoom of all is not one of several in a row, whatever the clock says; the next one is, and one much later is not. */
+static void test_zoom_first_at_once(void)
+{
+    static const int64_t clocks[] = {0, 1000 * ZM_MS, INT64_MAX / 2, -1000 * ZM_MS};
+    static ZmRig_ g;
+    uint32_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(clocks); ++i) {
+        const LnvVec2 at = {123.4f, 77.7f};
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+        g.t = clocks[i] - ZM_FRAME;
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, at, 1.3, 1.3, false));
+        LNV_CHECK(!zm_state_(&g).moving);
+        zm_frame_(&g, 100 * ZM_MS);
+        LNV_CHECK(!zm_state_(&g).moving);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, at, 1.3, 1.3, false));
+        LNV_CHECK(zm_state_(&g).moving && zm_state_(&g).zoom_x == 1.3 * 1.3);
+        (void)zm_settle_(&g);
+        zm_frame_(&g, 151 * ZM_MS);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, at, 1.3, 1.3, false));
+        LNV_CHECK(!zm_state_(&g).moving);
+        zm_close_(&g);
+    }
+}
+
 /* What scrolls goes on in DIP, and a command to scroll ends a zoom where it is. */
 static void test_zoom_and_scrolling(void)
 {
@@ -2113,6 +2138,7 @@ LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.says_so", test_zoom_says_so},
     {"ui.zoom.comes_to_rest", test_zoom_comes_to_rest},
     {"ui.zoom.at_once", test_zoom_at_once},
+    {"ui.zoom.first_at_once", test_zoom_first_at_once},
     {"ui.zoom.and_scrolling", test_zoom_and_scrolling},
     {"ui.zoom.timeline", test_zoom_timeline},
     {"ui.zoom.origin", test_zoom_origin},

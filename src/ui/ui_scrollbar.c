@@ -491,7 +491,10 @@ void lnv_uisb_step_(LnvUi *ui)
             if (lnv_uisb_approach_(&f->wide[a], to, dt, LNV_UISB_FADE_IN_S_, at_once)) changed = true;
             if (f->wide[a] != to) f->settled = false;
         }
-        if (changed) lnv_ui_mark_node_dirty_handle_(ui, f->node, LNV_UI_DIRTY_RENDER);
+        if (changed) {
+            lnv_ui_mark_node_dirty_handle_(ui, f->node, LNV_UI_DIRTY_RENDER);
+            ui->cursor_stale = true; /* a bar that is seen is in the way of what is below it */
+        }
         if (!stay && f->settled) continue; /* gone */
         if (kept != i) *LNV_VEC_AT(&ui->bar_fades, LnvUiBarFade_, kept) = *f;
         kept++;

@@ -912,9 +912,17 @@ void lnv_uiev_refresh_cursor_(LnvUi *ui)
             return;
         }
     }
-    /* The content may have moved below a pointer that rests. */
+    /* The content may have moved below a pointer that rests. To look for what is there takes 0.3 ms with ten thousand nodes, so not
+     * in each frame of an animation somewhere else. */
     if (at.id != 0u && ui->has_last_pointer_pos) {
-        at = lnv_uiev_hit_test_viewport_(ui, lnv_ui_node_viewport_(ui, at), ui->last_pointer_pos);
+        const LnvVec2 pos = ui->last_pointer_pos;
+        if (ui->cursor_stale || ui->cursor_over.id != at.id || ui->cursor_pos.x != pos.x || ui->cursor_pos.y != pos.y) {
+            ui->cursor_over = at;
+            ui->cursor_pos = pos;
+            ui->cursor_at = lnv_uiev_hit_test_viewport_(ui, lnv_ui_node_viewport_(ui, at), pos);
+            ui->cursor_stale = false;
+        }
+        at = ui->cursor_at;
     }
     if (at.id != 0u || ui->has_active_cursor) lnv_uiev_sync_cursor_(ui, at, false);
 }
