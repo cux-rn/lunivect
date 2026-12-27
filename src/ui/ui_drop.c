@@ -546,9 +546,19 @@ LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type)
         } else if (type[0] == '\0' && d->offered == LNV_UIDRAG_NO_TYPE_) {
             d->answer_type = d->offered;
         } else {
+            char canon[LNV_TRANSFER_MAX_TYPE_LEN + 1u];
+            const bool is_mime = lnv_transfer_mime_canonicalize_(type, canon, NULL);
+            const char *want = is_mime ? canon : type;
             uint32_t i;
             for (i = 0u; i < d->type_count && found == UINT32_MAX; ++i) {
-                if (strcmp(d->types[i], type) == 0) found = i;
+                if (strcmp(d->types[i], want) == 0) {
+                    found = i;
+                } else if (is_mime) {
+                    char offered[LNV_TRANSFER_MAX_TYPE_LEN + 1u];
+                    if (lnv_transfer_mime_canonicalize_(d->types[i], offered, NULL) && strcmp(offered, canon) == 0) {
+                        found = i;
+                    }
+                }
             }
             if (found == UINT32_MAX || (d->only != UINT32_MAX && d->only != found)) {
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_drop_accept: '%s' is not on offer", type);

@@ -33,7 +33,8 @@ typedef struct LnvUiDragPayload_ {
     LnvUi *over;                 /* the UI that it is over, which has a reference as well; NULL: none */
     LnvNode source;
     LnvDataOffer offer;          /* the application's; its `types` are not used */
-    const char *const *types;    /* of the files, the offer and the text, in this order and each only once */
+    const char *const *types;    /* canonical names of the files, the offer and the text, in this order and each only once */
+    const char *const *offer_types; /* original spelling for offer.provide when any differs from canonical; NULL otherwise */
     uint32_t type_count;
     bool has_files;              /* types[0] is for `files` */
     bool has_text;               /* the last one is for `text` */
