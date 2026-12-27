@@ -23,3 +23,10 @@
 - Linux GCC Release：`lnv_ui_tests`（201/201，`LNV_TEST_DERIVED=1` 283/283）；`lnv_app_tests`（2/2）。
 - 静态与仓库检查：`gccsyn.sh`（16 个改动 `.c` 文件）、`clangcl-tests.sh`（all clean）、`gccamal.sh`（`rc=0`）、`clangamal.sh`（`render2d`/`full` C17 & C++17 均 `rc=0`）、`check_registered_tests.py`、`check_abi.py --check`、`known_issues.py check --no-table`、`check_repo.py` 全部通过。
 - 未在 macOS / Android / iOS 上测试。
+
+## 审查以后的改动（Claude，2026-12-27）
+
+- **KI-1263**：离开时第一个回调就换掉了目标的话，旧链上剩下的节点只清了状态，没有收到 `POINTER_LEAVE`，靠它收起的东西会一直留着。现在每个都收到。这是任务书写得不准（“变了就停”），不是 Neon 理解错。
+- **KI-1258**：应用替一个马上要销毁的节点播报的话（“已删除这一行”）会被丢掉。现在由它所在窗口的根节点播报，桥接仍然见不到已销毁的节点。任务书原来写的是“`LIVE_REGION` 也算”。
+- 两条旧用例写死了旧做法，已跟着改：`ui.kit.timers`（同时到期的两个计时器谁先谁后，没有承诺过）、`ui.area.extends_without_a_flag`（`levels` 现在把内置的类也算进去）。第 10 批的报告里没有跑 `ui.kit.` 和 `ui.area.` 这两组。
+- 另登记 KI-2231（测试在真显卡的 GLES3 上差 1 像素，不是这一批引起的）。
