@@ -126,7 +126,7 @@ static bool lnv_wtab_is_page_pinned_(const LnvUi *ui, const LnvUiNode_ *cn)
 }
 
 /* Single source of truth for visual tab bar order: pinned tabs first, then unpinned, each in child-index order. */
-uint32_t lnv_w_tab_view_pinned_count_(const LnvUi *ui, const LnvUiNode_ *n)
+LNV_UI_NOINLINE_ uint32_t lnv_w_tab_view_pinned_count_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     uint32_t count = 0u;
     LnvNode ch;
@@ -140,7 +140,7 @@ uint32_t lnv_w_tab_view_pinned_count_(const LnvUi *ui, const LnvUiNode_ *n)
     return count;
 }
 
-uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx)
+LNV_UI_NOINLINE_ uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx)
 {
     uint32_t pass, seen = 0u;
     if (n == NULL || vis_idx >= n->child_count) return n != NULL ? n->child_count : 0u;
@@ -162,7 +162,7 @@ uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, ui
     return n->child_count;
 }
 
-uint32_t lnv_w_tab_view_page_to_visual_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t page_idx)
+LNV_UI_NOINLINE_ uint32_t lnv_w_tab_view_page_to_visual_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t page_idx)
 {
     uint32_t total_pinned = 0u, pin_before = 0u, unpin_before = 0u, idx = 0u;
     bool target_pinned = false;

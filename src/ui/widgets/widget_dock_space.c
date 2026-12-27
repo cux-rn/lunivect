@@ -432,7 +432,7 @@ static bool lnv_wds_panel_is_pinned_(const LnvUiDockSpaceState_ *st, uint32_t sl
 }
 
 /* Single source of truth for visual tab order in a TABS group: pinned first, then unpinned, each by panel_slots index. */
-static uint32_t lnv_wds_vis_to_tab_(const LnvUiDockSpaceState_ *st, const LnvDockTreeNode_ *tn, uint32_t vis_idx)
+static LNV_UI_NOINLINE_ uint32_t lnv_wds_vis_to_tab_(const LnvUiDockSpaceState_ *st, const LnvDockTreeNode_ *tn, uint32_t vis_idx)
 {
     uint32_t pass, i, seen = 0u;
     if (tn == NULL || vis_idx >= tn->panel_count) return tn != NULL ? tn->panel_count : 0u;
@@ -448,7 +448,7 @@ static uint32_t lnv_wds_vis_to_tab_(const LnvUiDockSpaceState_ *st, const LnvDoc
     return tn->panel_count;
 }
 
-static uint32_t lnv_wds_tab_to_vis_(const LnvUiDockSpaceState_ *st, const LnvDockTreeNode_ *tn, uint32_t tab_idx)
+static LNV_UI_NOINLINE_ uint32_t lnv_wds_tab_to_vis_(const LnvUiDockSpaceState_ *st, const LnvDockTreeNode_ *tn, uint32_t tab_idx)
 {
     uint32_t total_pinned = 0u, pin_before = 0u, unpin_before = 0u, i;
     bool target_pinned = false;
@@ -1372,33 +1372,20 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         LnvVec2 pt = event->position;
         if (!isfinite(pt.x) || !isfinite(pt.y)) return false;
 
-        if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input->u.pointer.button == LNV_BUTTON_MIDDLE) {
-            int32_t hit_slot = -1;
-            bool on_close = false;
-            if (lnv_wds_hit_tab_rec_(st, st->root_node, 0u, pt, allow_close, &hit_slot, &on_close) &&
-                hit_slot >= 0 && (uint32_t)hit_slot < st->panels_cap && st->panels[hit_slot].occupied) {
-                const LnvDockPanel_ *hp = &st->panels[hit_slot];
-                if (allow_close && hp->closable && !hp->pinned) {
-                    char id_copy[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
-                    size_t id_len = hp->panel_id_len;
-                    memcpy(id_copy, hp->panel_id, id_len + 1u);
-                    lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_PANEL_CLOSE, id_copy, id_len);
+        if (event->type == LNV_UI_EVENT_POINTER_DOWN &&
+            (event->input->u.pointer.button == LNV_BUTTON_LEFT || event->input->u.pointer.button == LNV_BUTTON_MIDDLE)) {
+            const bool is_mid = (event->input->u.pointer.button == LNV_BUTTON_MIDDLE);
+            if (!is_mid) {
+                int32_t sp_idx = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, pt);
+                if (sp_idx >= 0) {
+                    if (lnv_node_capture_pointer(ui, self->node, event->input->u.pointer.pointer_id) == LNV_OK) {
+                        st->dragging_splitter_node = sp_idx;
+                        st->focused_splitter_node = sp_idx;
+                        st->drag_ratio_changed = false;
+                        (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                    }
                     return true;
                 }
-            }
-            return false;
-        }
-
-        if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input->u.pointer.button == LNV_BUTTON_LEFT) {
-            int32_t sp_idx = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, pt);
-            if (sp_idx >= 0) {
-                if (lnv_node_capture_pointer(ui, self->node, event->input->u.pointer.pointer_id) == LNV_OK) {
-                    st->dragging_splitter_node = sp_idx;
-                    st->focused_splitter_node = sp_idx;
-                    st->drag_ratio_changed = false;
-                    (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
-                }
-                return true;
             }
             {
                 int32_t hit_slot = -1;
@@ -1410,7 +1397,13 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     size_t id_len = st->panels[hit_slot].panel_id_len;
                     uint64_t orig_gen = st->state_gen;
                     memcpy(id_copy, st->panels[hit_slot].panel_id, id_len + 1u);
-
+                    if (is_mid) {
+                        if (allow_close && st->panels[hit_slot].closable && !st->panels[hit_slot].pinned) {
+                            lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_PANEL_CLOSE, id_copy, id_len);
+                            return true;
+                        }
+                        return false;
+                    }
                     (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
                     if (lnv_wds_resolve_(ui, self->node, &st, &n) != LNV_OK ||
                         st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u ||
@@ -2563,8 +2556,8 @@ LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_i
     return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_dock_panel_(ui, dock, panel_id, anchor_panel_id, zone, split_ratio)) : r;
 }
 
-static LnvResult lnv_wds_set_panel_flag_(LnvUi *ui, LnvNode dock, const char *panel_id,
-                                         bool value, bool is_pinned, const char *fn)
+static LNV_UI_NOINLINE_ LnvResult lnv_wds_set_panel_flag_(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                           bool value, bool is_pinned, const char *fn)
 {
     LnvUiDockSpaceState_ *st = NULL;
     LnvResult r = lnv_wds_resolve_mutable_(ui, dock, fn, &st, NULL);
@@ -2586,8 +2579,8 @@ static LnvResult lnv_wds_set_panel_flag_(LnvUi *ui, LnvNode dock, const char *pa
     return LNV_OK;
 }
 
-static LnvResult lnv_wds_get_panel_flag_(const LnvUi *ui, LnvNode dock, const char *panel_id,
-                                         bool *out_val, bool is_pinned)
+static LNV_UI_NOINLINE_ LnvResult lnv_wds_get_panel_flag_(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                           bool *out_val, bool is_pinned)
 {
     LnvUiDockSpaceState_ *st = NULL;
     LnvResult r;
@@ -2694,6 +2687,28 @@ static void lnv_wds_save_coord_(LnvJsonWriter *w, const char *key, float v)
     else (void)lnv_json_write_f64(w, (double)v);
 }
 
+static LNV_UI_NOINLINE_ void lnv_wds_save_pinned_array_(const LnvUiDockSpaceState_ *st,
+                                                        const uint32_t *slots, uint32_t count, LnvJsonWriter *w)
+{
+    uint32_t i;
+    bool any = false;
+    for (i = 0u; i < count; ++i) {
+        if (slots[i] < st->panels_cap && st->panels[slots[i]].occupied && st->panels[slots[i]].pinned) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return;
+    (void)lnv_json_write_key(w, "pinned");
+    (void)lnv_json_begin_array(w);
+    for (i = 0u; i < count; ++i) {
+        if (slots[i] < st->panels_cap && st->panels[slots[i]].occupied && st->panels[slots[i]].pinned) {
+            lnv_wds_save_panel_id_(w, &st->panels[slots[i]]);
+        }
+    }
+    (void)lnv_json_end_array(w);
+}
+
 static LnvResult lnv_wds_save_node_rec_(const LnvUiDockSpaceState_ *st, int32_t idx,
                                         uint32_t depth, LnvJsonWriter *w)
 {
@@ -2735,6 +2750,7 @@ static LnvResult lnv_wds_save_node_rec_(const LnvUiDockSpaceState_ *st, int32_t 
         (void)lnv_json_end_array(w);
         (void)lnv_json_write_key(w, "active");
         (void)lnv_json_write_u64(w, tn->active_tab);
+        lnv_wds_save_pinned_array_(st, tn->panel_slots, tn->panel_count, w);
         return lnv_json_end_object(w);
     }
 
@@ -2803,6 +2819,7 @@ LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *o
         (void)lnv_json_end_array(&w);
         (void)lnv_json_write_key(&w, "active");
         (void)lnv_json_write_u64(&w, 0u);
+        lnv_wds_save_pinned_array_(st, &i, 1u, &w);
         (void)lnv_json_end_object(&w);
         (void)lnv_json_end_object(&w);
     }
@@ -2825,6 +2842,7 @@ LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *o
 typedef struct LnvDockLoadFloatItem_ {
     uint32_t panel_slot;
     LnvRect req_rect;
+    bool pinned;
     bool reuse_existing;
     LnvViewportId reuse_vp;
     uint32_t staged_idx;
@@ -2839,6 +2857,7 @@ typedef struct LnvDockLoadBuilder_ {
     uint32_t json_node_count;
     int32_t *panel_group;
     bool *panel_placed;
+    bool *panel_pinned;
     uint32_t panels_cap;
     LnvStr seen_ids[LNV_DOCK_MAX_PANELS];
     uint32_t seen_count;
@@ -2868,6 +2887,10 @@ static void lnv_wds_builder_destroy_(LnvDockLoadBuilder_ *b)
     if (b->panel_placed != NULL) {
         lnv_free(b->alloc, b->panel_placed, (size_t)b->panels_cap * sizeof(bool), LNV_ALIGNOF(bool));
         b->panel_placed = NULL;
+    }
+    if (b->panel_pinned != NULL) {
+        lnv_free(b->alloc, b->panel_pinned, (size_t)b->panels_cap * sizeof(bool), LNV_ALIGNOF(bool));
+        b->panel_pinned = NULL;
     }
     b->nodes_cap = 0u;
     b->node_count = 0u;
@@ -2992,12 +3015,53 @@ static LnvResult lnv_wds_builder_record_panel_id_(LnvDockLoadBuilder_ *b, LnvStr
     return LNV_OK;
 }
 
+static LNV_UI_NOINLINE_ LnvResult lnv_wds_load_pinned_(LnvDockLoadBuilder_ *b, const LnvJsonValue *v_panels,
+                                                       const LnvJsonValue *v_pinned, uint32_t panel_count,
+                                                       bool validate_only, int32_t float_slot, bool *io_float_pinned)
+{
+    uint32_t pin_count, j, k;
+    if (v_pinned == NULL) return LNV_OK;
+    if (lnv_json_type(v_pinned) != LNV_JSON_ARRAY) return LNV_ERR_INVALID_DATA;
+    pin_count = lnv_json_count(v_pinned);
+    if (pin_count > LNV_DOCK_MAX_PANELS) return LNV_ERR_LIMIT_EXCEEDED;
+    for (j = 0u; j < pin_count; ++j) {
+        LnvStr pid;
+        bool in_group = false;
+        LnvResult r = lnv_wds_json_get_panel_id_(lnv_json_at(v_pinned, j), &pid);
+        if (r != LNV_OK) return r;
+        for (k = 0u; k < j; ++k) {
+            LnvStr prev;
+            (void)lnv_json_get_string(lnv_json_at(v_pinned, k), &prev);
+            if (lnv_str_eq(prev, pid)) return LNV_ERR_INVALID_DATA;
+        }
+        for (k = 0u; k < panel_count; ++k) {
+            LnvStr cand;
+            (void)lnv_json_get_string(lnv_json_at(v_panels, k), &cand);
+            if (lnv_str_eq(cand, pid)) {
+                in_group = true;
+                break;
+            }
+        }
+        if (in_group) {
+            int32_t p_slot = lnv_wds_find_panel_(b->st, pid.ptr, pid.len);
+            if (p_slot >= 0) {
+                if (validate_only) {
+                    if (io_float_pinned != NULL && float_slot == p_slot) *io_float_pinned = true;
+                } else if (b->panel_pinned != NULL) {
+                    b->panel_pinned[p_slot] = true;
+                }
+            }
+        }
+    }
+    return LNV_OK;
+}
+
 static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonValue *val,
                                         uint32_t tree_depth, bool validate_only, int32_t *out_idx,
-                                        int32_t *io_float_slot, uint32_t *io_float_hits)
+                                        int32_t *io_float_slot, uint32_t *io_float_hits, bool *io_float_pinned)
 {
     static const char *const split_keys[] = {"type", "vertical", "ratio", "first", "second"};
-    static const char *const tabs_keys[] = {"type", "panels", "active"};
+    static const char *const tabs_keys[] = {"type", "panels", "active", "pinned"};
     LnvStr type;
     LnvResult r;
 
@@ -3023,10 +3087,10 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
         }
 
         r = lnv_wds_load_node_rec_(b, lnv_json_find(val, "first"), tree_depth + 1u, validate_only, &idx_a,
-                                   io_float_slot, io_float_hits);
+                                   io_float_slot, io_float_hits, io_float_pinned);
         if (r != LNV_OK) return r;
         r = lnv_wds_load_node_rec_(b, lnv_json_find(val, "second"), tree_depth + 1u, validate_only, &idx_b,
-                                   io_float_slot, io_float_hits);
+                                   io_float_slot, io_float_hits, io_float_pinned);
         if (r != LNV_OK) return r;
 
         if (validate_only) return LNV_OK;
@@ -3088,10 +3152,15 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
                         if (*io_float_hits == 1u && io_float_slot != NULL) *io_float_slot = found_slot;
                     }
                 } else {
+                    if (b->panel_pinned != NULL) b->panel_pinned[found_slot] = false;
                     matched_count++;
                 }
             }
         }
+
+        r = lnv_wds_load_pinned_(b, v_panels, lnv_json_find(val, "pinned"), panel_count, validate_only,
+                                 io_float_slot != NULL ? *io_float_slot : -1, io_float_pinned);
+        if (r != LNV_OK) return r;
 
         if (validate_only || matched_count == 0u) return LNV_OK;
 
@@ -3218,18 +3287,20 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
         }
         b.panel_group = (int32_t *)lnv_alloc(ui->alloc, pg_bytes, LNV_ALIGNOF(int32_t));
         b.panel_placed = (bool *)lnv_alloc(ui->alloc, pp_bytes, LNV_ALIGNOF(bool));
-        if (b.panel_group == NULL || b.panel_placed == NULL) {
+        b.panel_pinned = (bool *)lnv_alloc(ui->alloc, pp_bytes, LNV_ALIGNOF(bool));
+        if (b.panel_group == NULL || b.panel_placed == NULL || b.panel_pinned == NULL) {
             r = LNV_ERR_OUT_OF_MEMORY;
             goto fail;
         }
         for (i = 0u; i < b.panels_cap; ++i) {
             b.panel_group[i] = -1;
             b.panel_placed[i] = false;
+            b.panel_pinned[i] = st->panels[i].occupied ? st->panels[i].pinned : false;
         }
     }
 
     if (lnv_json_type(v_root) == LNV_JSON_OBJECT) {
-        r = lnv_wds_load_node_rec_(&b, v_root, 1u, false, &cand_root, NULL, NULL);
+        r = lnv_wds_load_node_rec_(&b, v_root, 1u, false, &cand_root, NULL, NULL, NULL);
         if (r != LNV_OK) goto fail;
     }
 
@@ -3246,6 +3317,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
             int32_t dummy_idx = -1;
             int32_t float_slot = -1;
             uint32_t float_hits = 0u;
+            bool float_pinned = false;
 
             r = lnv_wds_json_check_obj_(fi, float_keys, LNV_ARRAY_COUNT(float_keys));
             if (r != LNV_OK) goto fail;
@@ -3264,7 +3336,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
-            r = lnv_wds_load_node_rec_(&b, f_root, 1u, true, &dummy_idx, &float_slot, &float_hits);
+            r = lnv_wds_load_node_rec_(&b, f_root, 1u, true, &dummy_idx, &float_slot, &float_hits, &float_pinned);
             if (r != LNV_OK) goto fail;
             if (float_hits > 1u) {
                 r = LNV_ERR_UNSUPPORTED;
@@ -3279,9 +3351,11 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
                 item = &b.float_items[b.float_item_count++];
                 memset(item, 0, sizeof(*item));
                 item->panel_slot = (uint32_t)float_slot;
+                item->pinned = float_pinned;
                 item->req_rect = lnv_wds_normalize_float_rect_(
                     &st->panels[float_slot], lnv_rect((float)fx, (float)fy, (float)fw, (float)fh));
                 if (b.panel_placed != NULL) b.panel_placed[float_slot] = true;
+                if (b.panel_pinned != NULL) b.panel_pinned[float_slot] = float_pinned;
             }
         }
     }
@@ -3642,6 +3716,7 @@ static LnvResult lnv_wds_load_layout_(LnvUi *ui, LnvNode dock, const char *json,
                     st->panels[i].floating = false;
                     st->panels[i].viewport_id = LNV_VIEWPORT_MAIN;
                     st->panels[i].tab_group_idx = b.panel_group[i];
+                    if (b.panel_pinned != NULL) st->panels[i].pinned = b.panel_pinned[i];
                 } else {
                     st->panels[i].floating = false;
                     st->panels[i].viewport_id = LNV_VIEWPORT_MAIN;
