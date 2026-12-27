@@ -650,11 +650,12 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
     { "shadow.3", LNVL_VTYPE_SHADOWS },
     { "shadow.4", LNVL_VTYPE_SHADOWS },
     { "shadow.5", LNVL_VTYPE_SHADOWS },
+    { "theme.highContrast", LNVL_VTYPE_BOOL },
     { "window.background", LNVL_VTYPE_COLOR },
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x31B695E95E040FD8ULL,
+    0xA3341BFA4C12130EULL,
     lnvl_schema_widgets_,
     51u,
     lnvl_schema_props_,
@@ -664,7 +665,7 @@ static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
     lnvl_schema_states_,
     147u,
     lnvl_schema_tokens_,
-    45u,
+    46u,
 };
 
 const LnvlSchemaTable *lnvl_builtin_schema(void)

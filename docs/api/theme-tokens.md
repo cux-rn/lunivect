@@ -39,6 +39,7 @@ Lengths are in DIP; four numbers are left, top, right, bottom. — is an empty l
 | `color.tab.inactive` | Color | Background of the strip with the tabs. | `#ECEFF5` | `#13171D` | `#121212` |
 | `font.size` | Float | Size of text, DIP. Inherited: a control has it in `fontSize`. | `14.0` | `14.0` | `14.0` |
 | `font.mono` | String | Font family in which all characters are equally wide: code, numbers in columns, hex dumps. | `monospace` | `monospace` | `monospace` |
+| `theme.highContrast` | Bool | Whether this is a theme for those who need strong contrast: a widget that draws something itself leaves out faint lines, shadows and half transparent colors, and says with a line or a shape what else is only a color. A theme of the application that is for them sets it as well. | `false` | `false` | `true` |
 | `focus.ringWidth` | Float | Width of the focus ring, DIP. | `1.5` | `1.5` | `2.5` |
 | `radius.sm` | CornerRadii | Corners of controls: buttons, fields, lists. | `5` | `5` | `2` |
 | `radius.md` | CornerRadii | Corners of panels, menus and dialogs. | `8` | `8` | `2` |

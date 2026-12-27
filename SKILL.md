@@ -1032,9 +1032,9 @@ python tools/checks/check_repo.py
 
 | Theme | Enum | Tokens | Rules |
 |---|---|---|---|
-| Default Dark | `LNV_BUILTIN_THEME_DARK` | 45 | 45 |
-| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 45 | 44 |
-| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 45 | 45 |
+| Default Dark | `LNV_BUILTIN_THEME_DARK` | 46 | 45 |
+| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 46 | 44 |
+| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 46 | 45 |
 
 Tokens: `lnv_node_theme_token(ui, node, "color.accent", &value)` in `draw`, `LnvStyleSetter.token` in a style rule, `theme "color.accent"` in a layout. A theme can have more of them; one that does not have the token gives `LNV_ERR_NOT_FOUND`, so have a value of your own ready.
 
@@ -1071,6 +1071,7 @@ Tokens: `lnv_node_theme_token(ui, node, "color.accent", &value)` in `draw`, `Lnv
 | `color.tab.inactive` | Color | Background of the strip with the tabs. | `#ECEFF5` | `#13171D` | `#121212` |
 | `font.size` | Float | Size of text, DIP. Inherited: a control has it in `fontSize`. | `14.0` | `14.0` | `14.0` |
 | `font.mono` | String | Font family in which all characters are equally wide: code, numbers in columns, hex dumps. | `monospace` | `monospace` | `monospace` |
+| `theme.highContrast` | Bool | Whether this is a theme for those who need strong contrast: a widget that draws something itself leaves out faint lines, shadows and half transparent colors, and says with a line or a shape what else is only a color. A theme of the application that is for them sets it as well. | `false` | `false` | `true` |
 | `focus.ringWidth` | Float | Width of the focus ring, DIP. | `1.5` | `1.5` | `2.5` |
 | `radius.sm` | CornerRadii | Corners of controls: buttons, fields, lists. | `5` | `5` | `2` |
 | `radius.md` | CornerRadii | Corners of panels, menus and dialogs. | `8` | `8` | `2` |

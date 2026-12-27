@@ -2658,6 +2658,8 @@ def token_value_text(vtype, value):
                          for item in value)
     if isinstance(value, list):
         return " ".join(str(v) for v in value)
+    if vtype == "Bool":
+        return "true" if value else "false"
     return str(value)
 
 

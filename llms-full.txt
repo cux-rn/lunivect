@@ -725,6 +725,7 @@ Source: `include/lunivect/core/base.h`
 - `color.tab.inactive` (`Color`): `"#13171DFF"` — Background of the strip with the tabs.
 - `font.size` (`Float`): `14.0` — Size of text, DIP. Inherited: a control has it in `fontSize`.
 - `font.mono` (`String`): `"monospace"` — Font family in which all characters are equally wide: code, numbers in columns, hex dumps.
+- `theme.highContrast` (`Bool`): `false` — Whether this is a theme for those who need strong contrast: a widget that draws something itself leaves out faint lines, shadows and half transparent colors, and says with a line or a shape what else is only a color. A theme of the application that is for them sets it as well.
 - `focus.ringWidth` (`Float`): `1.5` — Width of the focus ring, DIP.
 - `radius.sm` (`CornerRadii`): `5` — Corners of controls: buttons, fields, lists.
 - `radius.md` (`CornerRadii`): `8` — Corners of panels, menus and dialogs.
@@ -772,6 +773,7 @@ Source: `include/lunivect/core/base.h`
 - `color.tab.inactive` (`Color`): `"#121212FF"` — Background of the strip with the tabs.
 - `font.size` (`Float`): `14.0` — Size of text, DIP. Inherited: a control has it in `fontSize`.
 - `font.mono` (`String`): `"monospace"` — Font family in which all characters are equally wide: code, numbers in columns, hex dumps.
+- `theme.highContrast` (`Bool`): `true` — Whether this is a theme for those who need strong contrast: a widget that draws something itself leaves out faint lines, shadows and half transparent colors, and says with a line or a shape what else is only a color. A theme of the application that is for them sets it as well.
 - `focus.ringWidth` (`Float`): `2.5` — Width of the focus ring, DIP.
 - `radius.sm` (`CornerRadii`): `2` — Corners of controls: buttons, fields, lists.
 - `radius.md` (`CornerRadii`): `2` — Corners of panels, menus and dialogs.
@@ -819,6 +821,7 @@ Source: `include/lunivect/core/base.h`
 - `color.tab.inactive` (`Color`): `"#ECEFF5FF"` — Background of the strip with the tabs.
 - `font.size` (`Float`): `14.0` — Size of text, DIP. Inherited: a control has it in `fontSize`.
 - `font.mono` (`String`): `"monospace"` — Font family in which all characters are equally wide: code, numbers in columns, hex dumps.
+- `theme.highContrast` (`Bool`): `false` — Whether this is a theme for those who need strong contrast: a widget that draws something itself leaves out faint lines, shadows and half transparent colors, and says with a line or a shape what else is only a color. A theme of the application that is for them sets it as well.
 - `focus.ringWidth` (`Float`): `1.5` — Width of the focus ring, DIP.
 - `radius.sm` (`CornerRadii`): `5` — Corners of controls: buttons, fields, lists.
 - `radius.md` (`CornerRadii`): `8` — Corners of panels, menus and dialogs.

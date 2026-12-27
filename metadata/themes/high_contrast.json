@@ -34,6 +34,7 @@
     { "name": "color.tab.inactive", "type": "Color", "value": "#121212FF" },
     { "name": "font.size", "type": "Float", "value": 14.0 },
     { "name": "font.mono", "type": "String", "value": "monospace" },
+    { "name": "theme.highContrast", "type": "Bool", "value": true },
     { "name": "focus.ringWidth", "type": "Float", "value": 2.5 },
     { "name": "radius.sm", "type": "CornerRadii", "value": 2 },
     { "name": "radius.md", "type": "CornerRadii", "value": 2 },
