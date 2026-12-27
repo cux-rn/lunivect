@@ -2497,6 +2497,8 @@ typedef uint32_t LnvUiStringId;
 /* Document tabs (RFC-0028 §8.1): appended to accessible description */
 #define LNV_UI_STR_TAB_MODIFIED  21u /* "modified"   — dirty / unsaved tab state */
 #define LNV_UI_STR_TAB_PINNED    22u /* "pinned"     — pinned tab state */
+/* Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4) */
+#define LNV_UI_STR_TAB_POSITION  23u /* "{0} of {1}" — its place in the list, how many there are */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

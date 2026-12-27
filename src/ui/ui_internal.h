@@ -1127,7 +1127,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 23u
+#define LNV_UI_BUILTIN_STR_COUNT_ 24u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1933,7 +1933,6 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
 void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool had_old_states,
                                 uint32_t old_states);
 
-/* widgets/widget_tab_view.c (RFC-0014 §7) */
 /* ui_tab_switch.c (T5-WB-06, RFC-0028 §8.3–8.4): shared MRU Ctrl+Tab switcher */
 typedef struct LnvUiTabSwitchItem_ {
     uint64_t    key;
@@ -1974,6 +1973,7 @@ typedef struct LnvUiTabSwitchTestState_ {
 } LnvUiTabSwitchTestState_;
 bool lnv_uitsw_state_for_test_(const LnvUi *ui, LnvUiTabSwitchTestState_ *out);
 
+/* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page);
 void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child);
 uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx);
@@ -2026,6 +2026,8 @@ void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewpo
 
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+/* Append that text to `out`, with `a` for {0} and `b` for {1}. */
+LnvResult lnv_ui_append_builtin_str_(const LnvUi *ui, LnvUiStringId id, uint32_t a, uint32_t b, LnvStrBuf *out);
 
 /* Around a function of the application that only gives something to read, such as the text of a row. The caller is in the
  * middle of its work, so nothing in the UI may change until the function returns: as during layout and draw, whatever would

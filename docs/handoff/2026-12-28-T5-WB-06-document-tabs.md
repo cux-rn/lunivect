@@ -19,12 +19,12 @@
 ### 1.2 文档标签（RFC-0028 §8.1–8.4）
 - **单一视觉次序来源**：`TabView`、`DockSpace` 与 `ui_reorder.c` 统一走视觉次序映射函数（固定标签在前、其余在后，各自保持原有顺序；拖动排序限制在各自组内）。
 - **属性与公开接口**：
-  - `TabView` 附加属性 `TabView.dirty`（184）、`TabView.pinned`（185），以及通用枚举属性 `tabSwitchMode`（186：`order` / `mru`），同步更新 `metadata/widgets/{TabView,DockSpace}.json`、`ui_registry.c` 与生成表。
+  - `TabView` 附加属性 `TabView.dirty`（184）、`TabView.pinned`（185），以及通用枚举属性 `tabSwitchMode`（186：`linear` / `mru`），同步更新 `metadata/widgets/{TabView,DockSpace}.json`、`ui_registry.c` 与生成表。
   - `LnvDockPanelDesc` 尾部新增 `pinned`、`dirty`（通过 `LNV_DESC_HAS` 向后兼容旧 `size`，缺省取自 `lnv_dock_panel_desc_default()`）；新增 `lnv_dock_space_set_panel_pinned`、`lnv_dock_space_is_panel_pinned`、`lnv_dock_space_set_panel_dirty`、`lnv_dock_space_is_panel_dirty`。
   - 固定标签不显示关闭钮、不响应关闭热键或中键（且不吞按键，交由上层处理）。
 - **视觉与无障碍**：新增 `"pin"` 矢量图标；未保存圆点预留固定宽度，悬浮/聚焦/按下时切换为 `×`；高对比度主题配对配色；新增两条内置字符串 `LNV_UI_STR_TAB_MODIFIED`（21）、`LNV_UI_STR_TAB_PINNED`（22）与共用 `lnv_w_tab_sem_desc_`。
 - **布局 JSON 与 Fuzz**：`DockSpace` JSON 新增可选 `"pinned"` 面板 ID 数组，严格校验类型与重复项，失败原子回滚；`tests/fuzz/corpus/dock_layout/` 新增 3 个种子（`14_pinned_tabs.json`、`15_pinned_bad_dup.json`、`16_pinned_wrong_type.json`）。
-- **共用 MRU `Ctrl+Tab` 切换器**：实现于 `src/ui/ui_tab_switch.c`，`TabView`（默认 `order`）与 `DockSpace`（默认 `mru`）各提供回调表；`ui_events.c` 无会话时仅多一次指针判断；处理悬浮面板跨窗口切换、`Ctrl` 释放丢失、失焦取消及会话中删页/隐藏/重入/销毁 `LnvUi`。
+- **共用 MRU `Ctrl+Tab` 切换器**：实现于 `src/ui/ui_tab_switch.c`，`TabView`（默认 `linear`）与 `DockSpace`（默认 `mru`）各提供回调表；`ui_events.c` 无会话时仅多一次指针判断；处理悬浮面板跨窗口切换、`Ctrl` 释放丢失、失焦取消及会话中删页/隐藏/重入/销毁 `LnvUi`。
 - **Gallery `"Workbench"` 页**：仅用公开接口搭建（`MenuBar` + `LnvMenuModel`、`ToolBar`、含固定/未保存/分栏的 `DockSpace`、`StatusBar`），并更新 26 张 D3D11 与 26 张 Vulkan Gallery 参考图。
 - **文档与参考图**：新增 `ui_doc_tabs` 参考图（五后端测试入口，已生成并目视复核 D3D11、D3D12、Vulkan、GLES3；Metal 待 macOS 取回）；更新 API 参考、控件指南、功能矩阵、Qt 对照表、`TASKS.md` 与 `CHANGELOG.md`。
 
@@ -60,3 +60,14 @@
 - 未在 macOS、Android、iOS 上测试。
 - Metal 参考图（`tests/golden/ref/metal/ui_doc_tabs.png` 与因侧边栏新增 `"Workbench"` 项影响的 `tests/golden/ref/metal/gallery_*.png`）需在 macOS 刷新。
 - 未跑 `ui.drag`（会触发系统拖放）。
+
+## 5. 审查时改的（Claude，2026-12-28）
+
+审查读了全部源码的改动，另写了一个随机程序去弄坏它：`TabView` 和 `DockSpace` 放在一起，随机增删、移动、固定、禁用、切换、点击、存取布局，应用的回调里再随机做同样的事（最多套 3 层），一部分分配随机失败。最后的代码上，Windows Release 6 000 轮、ASan 5 000 轮，没有出错。查出并改了：
+
+1. **标签多了以后每帧都慢**：排版和画每个标签都要把所有页的 `pinned` 重新问一遍，时间随标签数的平方涨。1 000 个标签排一次版 34 ms，现在 0.18 ms；100 个从 0.4 ms 到 0.03 ms。排版时把看到的次序记进各个标签，`MEASURE` 干净时直接用；次序变了就一定要重新排版，这时照旧现算。随机程序每一步都拿它和现算的比。
+2. **读屏提示写死了英文**：`Ctrl+Tab` 念的 “2 of 4” 不能翻译。新增内置文字 `LNV_UI_STR_TAB_POSITION`（23，`"{0} of {1}"`），和拖动换位置的提示用同一段代码填数字。
+3. **长标题时不念**：标题在第 300 个字节处截断，正好落在一个汉字中间时整句都被拒绝。现在截在两个字之间。没有标题的页只念位置。用例 `ui.doc_tabs.switcher_announcement`。
+4. `lnv_node_destroy` 里新加的一行缩进错了，还占了上一行的注释；`ui_internal.h` 里一条注释留在了别的段落上。
+
+登记了 KI-2240（读屏的说明用一块公用的缓冲，以前 `ComboBox`、`PropertyGrid` 也这样）。

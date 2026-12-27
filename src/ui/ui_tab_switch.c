@@ -20,6 +20,7 @@
 #define LNV_UITSW_PIN_SZ_       12.0f
 #define LNV_UITSW_DOT_SZ_       6.0f
 #define LNV_UITSW_SCROLLBAR_W_  6.0f
+#define LNV_UITSW_MAX_SAID_     300u /* bytes of a title that a screen reader is given */
 
 typedef struct LnvUiTabSwitch_ {
     LnvNode                   widget;
@@ -124,18 +125,6 @@ static bool lnv_uitsw_is_mod_key_(const LnvKeyEventData *ke, uint32_t sc_l, uint
            ke->key == LNV_KEY_FROM_SCANCODE(sc_l) || ke->key == LNV_KEY_FROM_SCANCODE(sc_r);
 }
 
-static char *lnv_uitsw_put_u32_(char *p, uint32_t v)
-{
-    char tmp[12];
-    size_t n = 0u;
-    do {
-        tmp[n++] = (char)('0' + (v % 10u));
-        v /= 10u;
-    } while (v != 0u);
-    while (n > 0u) *p++ = tmp[--n];
-    return p;
-}
-
 static LNV_UI_NOINLINE_ void lnv_uitsw_mark_dirty_(LnvUi *ui, LnvViewportId viewport)
 {
     if (viewport == LNV_VIEWPORT_MAIN) {
@@ -233,28 +222,30 @@ static LNV_UI_NOINLINE_ void lnv_uitsw_announce_(LnvUi *ui, const LnvUiTabSwitch
 {
     const LnvUiNode_ *n;
     LnvUiTabSwitchItem_ item;
-    char buf[352];
-    char *p = buf;
-    const char *title;
-    size_t tlen;
+    LnvStrBuf out;
+    LnvStr title;
+    LnvResult r = LNV_OK;
     if (ts == NULL || ts->selected >= (uint32_t)ts->keys.count) return;
     n = lnv_ui_get_node_(ui, ts->widget);
     if (n == NULL) return;
     memset(&item, 0, sizeof(item));
     if (!ts->ops->describe(ui, n, ((const uint64_t *)ts->keys.data)[ts->selected], &item)) return;
-    title = (item.title != NULL && item.title_len > 0u) ? item.title : "Tab";
-    tlen = (item.title != NULL && item.title_len > 0u) ? item.title_len : 3u;
-    if (tlen > 300u) tlen = 300u;
-    memcpy(p, title, tlen);
-    p += tlen;
-    *p++ = ',';
-    *p++ = ' ';
-    p = lnv_uitsw_put_u32_(p, ts->selected + 1u);
-    memcpy(p, " of ", 4u);
-    p += 4u;
-    p = lnv_uitsw_put_u32_(p, (uint32_t)ts->keys.count);
-    *p = '\0';
-    (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(ts->widget), LNV_LIVE_POLITE, buf);
+    title.ptr = item.title;
+    title.len = item.title != NULL ? item.title_len : 0u;
+    if (title.len > LNV_UITSW_MAX_SAID_) { /* and no half character */
+        title.len = LNV_UITSW_MAX_SAID_;
+        while (title.len > 0u && ((unsigned char)title.ptr[title.len] & 0xC0u) == 0x80u) title.len--;
+    }
+    lnv_strbuf_init(&out, ui->alloc);
+    if (title.len > 0u) {
+        r = lnv_strbuf_append(&out, title);
+        if (r == LNV_OK) r = lnv_strbuf_append(&out, LNV_STR(", "));
+    }
+    if (r == LNV_OK) r = lnv_ui_append_builtin_str_(ui, LNV_UI_STR_TAB_POSITION, ts->selected + 1u, (uint32_t)ts->keys.count, &out);
+    if (r == LNV_OK && out.len <= LNV_UI_MAX_ANNOUNCE_BYTES) {
+        (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(ts->widget), LNV_LIVE_POLITE, lnv_strbuf_cstr(&out));
+    }
+    lnv_strbuf_destroy(&out);
 }
 
 /* Prune any keys that disappeared or became disabled; cancel if widget became invalid/hidden/empty. */

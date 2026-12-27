@@ -3384,6 +3384,12 @@ DateTimePicker (RFC-0041): only for screen readers
 Document tabs (RFC-0028 §8.1): appended to accessible description
 
 ```c
+#define LNV_UI_STR_TAB_POSITION  23u /* "{0} of {1}" — its place in the list, how many there are */
+```
+
+Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4)
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u

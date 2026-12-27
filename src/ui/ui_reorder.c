@@ -1323,20 +1323,10 @@ void lnv_uidrag_make_parts_(LnvUi *ui, LnvUiDrag_ *d)
 
 void lnv_uidrag_say_(LnvUi *ui, LnvNode node, uint32_t text, uint32_t a, uint32_t b)
 {
-    const char *from = lnv_ui_get_builtin_str_(ui, text);
     LnvStrBuf out;
-    LnvResult r = LNV_OK;
     if (lnv_uidrag_get_(ui)->closing || lnv_ui_get_node_(ui, node) == NULL) return;
     lnv_strbuf_init(&out, ui->alloc);
-    while (r == LNV_OK && *from != '\0') {
-        if (from[0] == '{' && (from[1] == '0' || from[1] == '1') && from[2] == '}') {
-            r = lnv_strbuf_appendf(&out, "%u", (unsigned)(from[1] == '0' ? a : b));
-            from += 3;
-        } else {
-            r = lnv_strbuf_append_char(&out, *from++);
-        }
-    }
-    if (r == LNV_OK && out.len <= LNV_UI_MAX_ANNOUNCE_BYTES) {
+    if (lnv_ui_append_builtin_str_(ui, text, a, b, &out) == LNV_OK && out.len <= LNV_UI_MAX_ANNOUNCE_BYTES) {
         (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(node), LNV_LIVE_POLITE, lnv_strbuf_cstr(&out));
     }
     lnv_strbuf_destroy(&out);

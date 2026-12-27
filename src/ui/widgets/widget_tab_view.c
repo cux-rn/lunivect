@@ -23,6 +23,8 @@ typedef struct LnvUiTabSlot_ {
     LnvRect icon_rect;
     LnvRect close_rect;
     float natural_extent;
+    uint32_t page; /* the page that is shown as tab number `i`, and what number page `i` has */
+    uint32_t vis;
     bool has_icon;
     bool closable;
     bool disabled;
@@ -34,6 +36,8 @@ typedef struct LnvUiTabViewState_ {
     LnvVec slots; /* LnvUiTabSlot_, monotonic growth (0 steady-state allocs on tab switch) */
     LnvVec mru;   /* uint64_t page handles in MRU order; empty/unallocated in LINEAR mode */
     LnvStrBuf sem_desc; /* scratch for composed accessible descriptions ("pinned, modified") */
+    uint32_t order_count; /* so many slots know `page` and `vis`; 0: the last layout has failed */
+    uint32_t pinned_count;
     int32_t last_selected;
     LnvNode in_view;      /* the page that is not hidden; id 0: none */
     int32_t hovered_tab;
@@ -132,8 +136,17 @@ static LNV_UI_NOINLINE_ uint32_t lnv_wtab_order_query_(const LnvUi *ui, const Ln
 {
     uint32_t total_pinned = 0u, pin_before = 0u, unpin_before = 0u, idx = 0u;
     bool target_pinned = false;
+    const LnvUiTabViewState_ *st;
     LnvNode ch;
     if (n == NULL) return 0u;
+    st = (const LnvUiTabViewState_ *)n->widget_state;
+    /* Whatever changes the order asks for a layout, which has written it down: with many tabs a frame asks for each of them. */
+    if (st != NULL && st->order_count > 0u && st->order_count == n->child_count && (n->dirty & LNV_UI_DIRTY_MEASURE) == 0u &&
+        n->layout_cache.visibility != 2u) { /* a collapsed one is not measured */
+        if (op == 0u) return st->pinned_count;
+        if (arg >= n->child_count) return n->child_count;
+        return op == 1u ? LNV_VEC_AT(&st->slots, LnvUiTabSlot_, arg)->page : LNV_VEC_AT(&st->slots, LnvUiTabSlot_, arg)->vis;
+    }
     if (op == 1u) {
         uint32_t pass, seen = 0u;
         if (arg >= n->child_count) return n->child_count;
@@ -396,6 +409,23 @@ static LnvResult lnv_wtab_ensure_slots_(LnvUi *ui, LnvUiTabViewState_ *st, uint3
     return LNV_OK;
 }
 
+/* What lnv_wtab_order_query_ says, for all tabs; the slots know which ones are pinned. */
+static void lnv_wtab_write_order_(LnvUiTabViewState_ *st, uint32_t count)
+{
+    uint32_t pass, i, at = 0u;
+    for (pass = 0u; pass < 2u; ++pass) {
+        for (i = 0u; i < count; ++i) {
+            LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
+            if (sl->pinned != (pass == 0u)) continue;
+            sl->vis = at;
+            LNV_VEC_AT(&st->slots, LnvUiTabSlot_, at)->page = i;
+            at++;
+        }
+        if (pass == 0u) st->pinned_count = at;
+    }
+    st->order_count = count;
+}
+
 static uint32_t lnv_wtab_resolved_placement_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     uint32_t p = lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_PLACEMENT, 0u);
@@ -615,6 +645,7 @@ static LnvMeasureResult lnv_wtab_measure_(const LnvWidgetSelf *self, LnvConstrai
         }
     }
 
+    st->order_count = 0u;
     if (lnv_wtab_ensure_slots_(ui, st, n->child_count) != LNV_OK) {
         ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
         return res;
@@ -660,6 +691,7 @@ static LnvMeasureResult lnv_wtab_measure_(const LnvWidgetSelf *self, LnvConstrai
         sum_tab_w += sl->natural_extent;
         ch = cn->next_sibling;
     }
+    lnv_wtab_write_order_(st, i);
 
     if (vert) {
         bar_w = LNV_WTAB_SIDE_BAR_W;
@@ -1538,13 +1570,19 @@ static float lnv_wtab_target_scroll_for_row_(const LnvUi *ui, const LnvUiNode_ *
 {
     const LnvUiTabViewState_ *st = (const LnvUiTabViewState_ *)n->widget_state;
     const LnvUiTabSlot_ *slot = lnv_wtab_slot_(n, row);
-    uint32_t vis, v;
+    const bool pinned = lnv_wtab_is_page_pinned_(ui, lnv_wtab_child_at_(ui, n, row));
+    uint32_t i = 0u;
+    LnvNode ch;
     float from = 0.0f, to;
     if (slot == NULL) return st->bar_scroll;
-    vis = lnv_w_tab_view_page_to_visual_(ui, n, row);
-    for (v = 0u; v < vis; ++v) {
-        const LnvUiTabSlot_ *ahead = lnv_wtab_slot_(n, lnv_w_tab_view_visual_to_page_(ui, n, v));
-        if (ahead != NULL) from += ahead->natural_extent;
+    for (ch = n->first_child; ch.id != 0u; ++i) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        const LnvUiTabSlot_ *other = lnv_wtab_slot_(n, i);
+        bool other_pinned;
+        if (cn == NULL || other == NULL) break;
+        other_pinned = lnv_wtab_is_page_pinned_(ui, cn);
+        if (other_pinned == pinned ? i < row : other_pinned) from += other->natural_extent; /* that one is ahead */
+        ch = cn->next_sibling;
     }
     if (!st->vertical_bar && n->layout_cache.direction == 2u) {
         from = st->bar_content_extent - from - slot->natural_extent;

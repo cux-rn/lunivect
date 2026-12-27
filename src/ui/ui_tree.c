@@ -1286,8 +1286,8 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
-        if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
-    if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, node); /* a handler has begun one in it */
+        if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node); /* a handler has begun one in it */
+        if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, node);
         n = lnv_ui_get_node_(ui, node);
         if (n == NULL) {
             lnv_ui_flush_deferred_destroys_(ui);
@@ -1954,6 +1954,7 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Time",                /* LNV_UI_STR_TIME */
     "modified",            /* LNV_UI_STR_TAB_MODIFIED */
     "pinned",              /* LNV_UI_STR_TAB_PINNED */
+    "{0} of {1}",          /* LNV_UI_STR_TAB_POSITION */
 };
 
 typedef char lnv_builtin_str_count_check_[
@@ -1966,6 +1967,21 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id)
         return k_lnv_builtin_strs_[id];
     }
     return "";
+}
+
+LnvResult lnv_ui_append_builtin_str_(const LnvUi *ui, LnvUiStringId id, uint32_t a, uint32_t b, LnvStrBuf *out)
+{
+    const char *from = lnv_ui_get_builtin_str_(ui, id);
+    LnvResult r = LNV_OK;
+    while (r == LNV_OK && *from != '\0') {
+        if (from[0] == '{' && (from[1] == '0' || from[1] == '1') && from[2] == '}') {
+            r = lnv_strbuf_appendf(out, "%u", (unsigned)(from[1] == '0' ? a : b));
+            from += 3;
+        } else {
+            r = lnv_strbuf_append_char(out, *from++);
+        }
+    }
+    return r;
 }
 
 LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries, uint32_t count)

@@ -22,7 +22,7 @@ typedef struct DtFx_ {
     LnvUi *ui;
     LnvTheme *theme;
     int64_t now_ns;
-    char last_announce[256];
+    char last_announce[512];
     uint32_t announce_count;
 } DtFx_;
 
@@ -716,7 +716,6 @@ static void test_doc_tabs_tab_view_mru_switcher_core_and_edges(void)
     LnvUiTabSwitchTestState_ sw;
     int32_t sel = -1;
     uint32_t i;
-    uint64_t allocs_before;
 
     LNV_REQUIRE(dt_fx_init_ex_(&f, LNV_BUILTIN_THEME_LIGHT, false));
     memset(&rec, 0, sizeof(rec));
@@ -749,7 +748,6 @@ static void test_doc_tabs_tab_view_mru_switcher_core_and_edges(void)
         lnv_tracking_allocator_stats(&f.tracker, &st_after);
         LNV_CHECK_EQ_U64(st_after.total_count, st_before.total_count);
     }
-    (void)allocs_before;
 
     /* Runtime switch LINEAR -> MRU seeds from currently active page (0). Visit 2 -> MRU is [2, 0]. */
     LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_TAB_SWITCH_MODE, LNV_PROP_TAB_SWITCH_MODE_MRU));
@@ -1699,7 +1697,46 @@ static void test_doc_tabs_tab_view_randomized_oracle(void)
     dt_fx_fini_(&f);
 }
 
-/* ==== 10. OOM Sweep Across Pin, Dirty, JSON "pinned" & MRU Switcher ========================== */
+/* ==== 10. What the Switcher Says ============================================================= */
+
+/* The place in the list is said in the language of the application, a title without end is cut between two characters, and a page without
+ * a title has no name of ours. */
+static void test_doc_tabs_switcher_announcement(void)
+{
+    static const LnvUiStringEntry k_zh = {LNV_UI_STR_TAB_POSITION, "\xE7\xAC\xAC {0} \xE4\xB8\xAA\xEF\xBC\x8C\xE5\x85\xB1 {1} \xE4\xB8\xAA"};
+    DtFx_ f;
+    LnvNode tv = {0u};
+    char title[1u + 150u * 3u + 1u], want[512];
+    uint32_t i;
+
+    LNV_REQUIRE(dt_fx_init_ex_(&f, LNV_BUILTIN_THEME_LIGHT, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TAB_VIEW, &tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_TAB_SWITCH_MODE, LNV_PROP_TAB_SWITCH_MODE_MRU));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), tv));
+    title[0] = 'a';
+    for (i = 0u; i < 150u; ++i) memcpy(&title[1u + i * 3u], "\xE6\x98\xAF", 3u);
+    title[sizeof(title) - 1u] = '\0';
+    (void)dt_add_tab_(f.ui, tv, "One", true, false, false);
+    (void)dt_add_tab_(f.ui, tv, title, true, false, false);
+    (void)dt_add_tab_(f.ui, tv, "", true, false, false);
+    LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, &k_zh, 1u));
+    dt_step_(&f, 600.0f, 300.0f, 16);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tv, LNV_FOCUS_PROGRAM));
+
+    dt_key_down_(&f, LNV_KEY_TAB, LNV_MOD_CTRL);
+    dt_step_(&f, 600.0f, 300.0f, 16);
+    memcpy(want, title, 298u); /* 300 would be in the middle of one */
+    (void)snprintf(want + 298u, sizeof(want) - 298u, ", %s", "\xE7\xAC\xAC 2 \xE4\xB8\xAA\xEF\xBC\x8C\xE5\x85\xB1 3 \xE4\xB8\xAA");
+    LNV_CHECK(strcmp(f.last_announce, want) == 0);
+
+    dt_key_down_(&f, LNV_KEY_TAB, LNV_MOD_CTRL);
+    dt_step_(&f, 600.0f, 300.0f, 16);
+    LNV_CHECK(strcmp(f.last_announce, "\xE7\xAC\xAC 3 \xE4\xB8\xAA\xEF\xBC\x8C\xE5\x85\xB1 3 \xE4\xB8\xAA") == 0);
+    dt_key_down_(&f, LNV_KEY_ESCAPE, 0u);
+    dt_fx_fini_(&f);
+}
+
+/* ==== 11. OOM Sweep Across Pin, Dirty, JSON "pinned" & MRU Switcher ========================== */
 
 static void test_doc_tabs_oom_sweep(void)
 {
@@ -1812,6 +1849,7 @@ LNV_TEST_SUITE(ui_doc_tabs) = {
     {"ui.doc_tabs.dock_space_mru_default_and_floating", test_doc_tabs_dock_space_mru_default_and_floating},
     {"ui.doc_tabs.tab_view_two_way_bindings", test_doc_tabs_tab_view_two_way_bindings},
     {"ui.doc_tabs.tab_view_randomized_oracle", test_doc_tabs_tab_view_randomized_oracle},
+    {"ui.doc_tabs.switcher_announcement", test_doc_tabs_switcher_announcement},
     {"ui.doc_tabs.oom_sweep", test_doc_tabs_oom_sweep},
 };
 LNV_TEST_SUITE_COUNT(ui_doc_tabs);
