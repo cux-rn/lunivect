@@ -15,7 +15,7 @@ struct LnvAppMenuBridge_ {
     const LnvMenuModel *model;
     LnvMenuModelObsId_ model_obs_id;
     LnvUi *observed_ui;          /* whose commands the native menu shows */
-    LnvCommandListenerId cmd_listener;
+    uint64_t cmd_listener;
     LnvNode scope;               /* the focused node of observed_ui when the native menu was made */
     LnvAppMenuPlan_ plan;        /* the native menu, as the platform has it */
     uint64_t menu_epoch;         /* of `plan` */
@@ -910,13 +910,13 @@ static bool lnv_amb_model_uses_(const LnvMenuModelNode_ *items, uint32_t count, 
 
 /* Only takes note. A command that is being destroyed can still be found here, and a new menu for every change
  * would drop the choices that wait behind this event. */
-static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags changed, void *user)
+static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user)
 {
     LnvAppMenuBridge_ *b = (LnvAppMenuBridge_ *)user;
     LnvCommandInfo info = lnv_command_info_default();
     const LnvMenuModelNode_ *tops;
     uint32_t count = 0u;
-    if (b->dirty || b->model == NULL || changed == LNV_COMMAND_CHANGE_ICON) return;
+    if (b->dirty || b->model == NULL || cmd.id == 0u || changed == LNV_COMMAND_CHANGE_ICON) return;
     tops = lnv_menu_model_top_menus_(b->model, &count);
     if (lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK && info.name != NULL &&
         !lnv_amb_model_uses_(tops, count, info.name)) {
@@ -928,14 +928,15 @@ static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFla
 static void lnv_amb_observe_ui_(LnvAppMenuBridge_ *b, LnvUi *ui)
 {
     if (b->observed_ui != ui) {
-        if (b->cmd_listener != 0u) lnv_ui_command_remove_listener(b->observed_ui, b->cmd_listener);
+        if (b->cmd_listener != 0u) lnv_uiev_remove_internal_cmd_listener_(b->observed_ui, b->cmd_listener);
         b->cmd_listener = 0u;
         b->observed_ui = ui;
     }
     if (ui != NULL && b->cmd_listener == 0u &&
-        lnv_ui_command_add_listener(ui, lnv_amb_cmd_listener_, b, &b->cmd_listener) != LNV_OK) {
+        lnv_uiev_add_internal_cmd_listener_(ui, lnv_amb_cmd_listener_, b, &b->cmd_listener) != LNV_OK) {
+        /* Leave dirty untouched so idle polls do not rebuild the whole menu every frame under OOM;
+         * the next sync will retry attaching the internal listener. */
         b->cmd_listener = 0u;
-        b->dirty = true;   /* try again: without it the menu would miss changes */
     }
 }
 

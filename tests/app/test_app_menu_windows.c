@@ -1261,6 +1261,102 @@ static void test_amw_native_checked_revert(void)
     amw_fini_(&f);
 }
 
+static void amw_noop_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags changed, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(changed);
+    LNV_UNUSED(user);
+}
+
+/* Native menu bridge uses an internal command listener so it never consumes the 64 public
+ * listener slots, and an attach failure retries on the next sync instead of rebuilding every frame (KI-1291). */
+static void test_amw_native_internal_listener_quota(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u}, btn3;
+    LnvWindow *w3 = NULL;
+    LnvUi *u3;
+    AmwRuns_ save;
+    LnvCommand c_save, c_save3;
+    LnvCommandListenerId ids[LNV_UI_MAX_COMMAND_LISTENERS];
+    LnvCommandListenerId extra = 0u;
+    LnvAllocStats st0, st1;
+    uint32_t i;
+    memset(&save, 0, sizeof(save));
+    memset(ids, 0, sizeof(ids));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    c_save = amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+
+    /* All 64 public listener slots remain available to the application. */
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        LNV_CHECK_OK(lnv_ui_command_add_listener(f.u1, amw_noop_cmd_listener_, NULL, &ids[i]));
+        LNV_CHECK(ids[i] != 0u);
+    }
+    LNV_CHECK_EQ_INT(lnv_ui_command_add_listener(f.u1, amw_noop_cmd_listener_, NULL, &extra),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save All"));
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save All")->enabled);
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        lnv_ui_command_remove_listener(f.u1, ids[i]);
+    }
+
+    /* Pre-filling all 64 public slots on another window before focusing it must still observe
+     * command changes without per-frame menu rebuilds or limit errors. */
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        LNV_CHECK_OK(lnv_ui_command_add_listener(f.u2, amw_noop_cmd_listener_, NULL, &ids[i]));
+    }
+    amw_focus_window_(&f, f.id2);
+    amw_poll_(&f, 1);
+    lnv_tracking_allocator_stats(&f.tr, &st0);
+    amw_poll_(&f, 4);
+    lnv_tracking_allocator_stats(&f.tr, &st1);
+    LNV_CHECK_EQ_U64(st1.total_count - st0.total_count, 0u);
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        lnv_ui_command_remove_listener(f.u2, ids[i]);
+    }
+
+    /* OOM when attaching the internal listener must not leave dirty=true to spin on idle polls;
+     * the next sync retries attaching the listener. */
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, NULL));
+    w3 = amw_window_(&f, "w3", 0u, NULL);
+    u3 = lnv_window_ui(w3);
+    btn3 = amw_add_(u3, lnv_node_first_child(u3, lnv_ui_root(u3)), LNV_WIDGET_BUTTON);
+    LNV_CHECK_OK(lnv_node_set_bool(u3, btn3, LNV_PROP_FOCUSABLE, true));
+    c_save3 = amw_command_(u3, "file.save", "Save 3", &save, none, 's');
+    amw_settle_(&f);
+    amw_focus_window_(&f, f.id1);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    amw_poll_(&f, 1);
+    /* Queue focus switch to w3 (never observed before), then fail allocations during the flush. */
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_LOST, f.id1);
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_GAINED, lnv_window_id(w3));
+    lnv_tracking_allocator_fail_after(&f.tr, 0);
+    amw_poll_(&f, 1);
+    lnv_tracking_allocator_fail_after(&f.tr, -1);
+    amw_poll_(&f, 1); /* settle w3's focus repaint; bridge must still not rebuild the menu */
+    LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
+    lnv_tracking_allocator_stats(&f.tr, &st0);
+    amw_poll_(&f, 3);
+    lnv_tracking_allocator_stats(&f.tr, &st1);
+    LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
+    LNV_CHECK_EQ_U64(st1.total_count - st0.total_count, 0u);
+    /* Focus change triggers the next sync: menu builds and internal listener attaches. */
+    LNV_CHECK_OK(lnv_node_focus(u3, btn3, LNV_FOCUS_PROGRAM));
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save 3")->enabled);
+    LNV_CHECK_OK(lnv_ui_command_set_label(u3, c_save3, "Save 3 Now"));
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save 3 Now")->enabled);
+
+    lnv_window_destroy(w3);
+    amw_fini_(&f);
+}
+
 LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.late_bars", test_amw_late_bars},
     {"conformance.app.menu.own_model", test_amw_own_model},
@@ -1276,5 +1372,6 @@ LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.native_edit_roles", test_amw_native_edit_roles},
     {"conformance.app.menu.native_command_swap_bumps_epoch", test_amw_native_command_swap_bumps_epoch},
     {"conformance.app.menu.native_checked_revert", test_amw_native_checked_revert},
+    {"conformance.app.menu.native_internal_listener_quota", test_amw_native_internal_listener_quota},
 };
 LNV_TEST_SUITE_COUNT(app_menu_windows);
