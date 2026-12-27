@@ -913,6 +913,65 @@ static void test_font_list_threads(void)
     free(data);
 }
 
+/* KI-1304: an empty typographic family name (name_id=16) must not shadow a non-empty name_id=1. */
+static void test_font_list_empty_local_name(void)
+{
+    static const LnvTestFontName empty16[] = {
+        {1u, FL_EN, "EmptySixteen"},
+        {1u, FL_ZH_CN, FL_ZH_HEI},
+        {16u, FL_ZH_CN, ""},
+    };
+    FlEngine f;
+    LnvFontSource src;
+    LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
+    LnvFontCollection *col = NULL;
+    LnvFontFamilyList *list = NULL;
+    uint8_t *data;
+
+    memset(&src, 0, sizeof(src));
+    data = fl_font(empty16, 3u, 0u, &src.data_size);
+    LNV_REQUIRE(data != NULL);
+    src.data = data;
+
+    fl_open(&f);
+    cd.sources = &src;
+    cd.source_count = 1u;
+    cd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(f.engine, &cd, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_font_family_list_create(col, "zh-CN", &list) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_font_family_list_count(list), 1u);
+    fl_expect(list, 0u, "EmptySixteen", FL_ZH_HEI, LNV_FONT_FAMILY_APP);
+    lnv_font_family_list_destroy(list);
+    lnv_font_collection_release(col);
+    fl_close(&f);
+    free(data);
+}
+
+/* KI-1305: BCP-47 singleton extensions (-u-, -x-, -t-) must terminate script/region scanning. */
+static void test_font_list_lang_extension_subtags(void)
+{
+    int s_us = 0, s_ca = 0;
+
+    /* fl_region_ via lnv_text_lang_score_ */
+    LNV_CHECK(lnv_text_lang_score_("zh-CN", "zh-x-tw") > 0);
+    LNV_CHECK(lnv_text_lang_score_("zh-TW", "zh-x-tw") == 0);
+    LNV_CHECK(lnv_text_lang_score_("zh-CN", "zh-u-ca-hant") > 0);
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("en-US", "en-u-ca-gregory"),
+                     lnv_text_lang_score_("en-CA", "en-u-ca-gregory"));
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("en", "en-u-ca-gregory"), 3);
+    /* Real region before extension still applies. */
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("zh-TW", "zh-TW-u-ca-gregory"), 3);
+    LNV_CHECK_EQ_INT(lnv_text_lang_score_("zh-CN", "zh-TW-u-ca-gregory"), 0);
+
+    /* Same rule in Android fonts.xml BCP-47 parser (and_parse_bcp47_). */
+    LNV_CHECK(lnv_and_fonts_lang_matches_("zh-Hans", "zh-x-tw", &s_us));
+    LNV_CHECK(s_us > 0);
+    s_us = s_ca = 0;
+    LNV_CHECK(lnv_and_fonts_lang_matches_("en-US", "en-u-ca-gregory", &s_us));
+    LNV_CHECK(lnv_and_fonts_lang_matches_("en-CA", "en-u-ca-gregory", &s_ca));
+    LNV_CHECK_EQ_INT(s_us, s_ca);
+}
+
 LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.app_fonts", test_font_list_app_fonts},
     {"text.font_list.names_outside", test_font_list_names_outside},
@@ -927,5 +986,7 @@ LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.own_system_fonts", test_font_list_own_system_fonts},
     {"text.font_list.release_elsewhere", test_font_list_release_elsewhere},
     {"text.font_list.threads", test_font_list_threads},
+    {"text.font_list.empty_local_name", test_font_list_empty_local_name},
+    {"text.font_list.lang_extension_subtags", test_font_list_lang_extension_subtags},
 };
 LNV_TEST_SUITE_COUNT(text_font_list);

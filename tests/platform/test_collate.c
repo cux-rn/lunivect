@@ -672,6 +672,66 @@ static void test_collate_many(void)
     free(items);
     free(text);
 }
+
+#if !defined(LNV_PLATFORM_WINDOWS) && !defined(LNV_PLATFORM_APPLE) && !defined(__ANDROID__)
+static uint32_t g_test_strxfrm_calls = 0u;
+static bool g_test_strxfrm_fail_second = false;
+
+static size_t test_strxfrm_fail_(char *dst, const char *src, size_t n, void *locale)
+{
+    LNV_UNUSED(dst);
+    LNV_UNUSED(src);
+    LNV_UNUSED(n);
+    LNV_UNUSED(locale);
+    g_test_strxfrm_calls++;
+    if (g_test_strxfrm_fail_second && g_test_strxfrm_calls == 1u) return 1024u;
+    return (size_t)-1;
+}
+
+/* KI-1308: POSIX strxfrm_l returning (size_t)-1 must return LNV_ERR_IO in sort and fall back cleanly in compare. */
+static void test_collate_strxfrm_error(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvCollatorDesc d = lnv_collator_desc_default();
+    LnvCollator *c = NULL;
+    LnvStr items[2];
+    uint32_t order[2] = {99u, 98u}, rank[2] = {77u, 76u};
+    void *saved_loc;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    d.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_collator_create(&d, &c) == LNV_OK);
+    LNV_REQUIRE(c != NULL);
+    saved_loc = c->locale;
+    if (saved_loc == NULL) c->locale = (void *)(uintptr_t)1u;
+
+    items[0] = LNV_STR("a10");
+    items[1] = LNV_STR("a2");
+
+    /* 1. Immediate (size_t)-1 error: sort returns LNV_ERR_IO without touching outputs; compare falls back to natural. */
+    g_test_strxfrm_calls = 0u;
+    g_test_strxfrm_fail_second = false;
+    lnv_collate_set_strxfrm_for_test_(test_strxfrm_fail_);
+    LNV_CHECK_EQ_INT(lnv_collator_sort(c, items, 2u, order, rank), LNV_ERR_IO);
+    LNV_CHECK(order[0] == 99u && order[1] == 98u && rank[0] == 77u && rank[1] == 76u);
+    LNV_CHECK(lnv_collator_compare(c, items[0], items[1]) > 0);
+    LNV_CHECK(lnv_collator_compare(c, items[1], items[0]) < 0);
+
+    /* 2. Error on the retry after buffer growth: still returns LNV_ERR_IO with outputs untouched. */
+    g_test_strxfrm_calls = 0u;
+    g_test_strxfrm_fail_second = true;
+    LNV_CHECK_EQ_INT(lnv_collator_sort(c, items, 2u, order, rank), LNV_ERR_IO);
+    LNV_CHECK(order[0] == 99u && order[1] == 98u && rank[0] == 77u && rank[1] == 76u);
+
+    lnv_collate_set_strxfrm_for_test_(NULL);
+    c->locale = saved_loc;
+    lnv_collator_destroy(c);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_INT(st.live_count, 0);
+    lnv_tracking_allocator_destroy(&tr);
+}
+#endif
 #else
 static void test_collate_without_java(void)
 {
@@ -705,6 +765,9 @@ LNV_TEST_SUITE(platform_collate) = {
     {"platform.collate.of_the_user", test_collate_of_the_user},
 #if defined(LNV_PLATFORM_LINUX)
     {"platform.collate.without_language", test_collate_without_language},
+#endif
+#if !defined(LNV_PLATFORM_WINDOWS) && !defined(LNV_PLATFORM_APPLE) && !defined(__ANDROID__)
+    {"platform.collate.strxfrm_error", test_collate_strxfrm_error},
 #endif
     {"platform.collate.any_strings", test_collate_any_strings},
     {"platform.collate.long", test_collate_long},

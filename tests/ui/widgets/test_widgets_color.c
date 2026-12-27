@@ -1906,6 +1906,56 @@ static void test_color_register_before_basic(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct CwExpSpy_ {
+    uint32_t expanded_added;
+    bool last_expanded;
+} CwExpSpy_;
+
+static void cw_watch_expanded_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    CwExpSpy_ *s = (CwExpSpy_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind != LNV_SEM_EVENT_STATE_CHANGED) continue;
+        if ((events[i].new_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->expanded_added++;
+            s->last_expanded = true;
+        } else if ((events[i].old_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->last_expanded = false;
+        }
+    }
+}
+
+/* KI-1299: model denying open=true must not notify EXPANDED or try to focus closed popup. */
+static void test_well_open_denied_by_model(void)
+{
+    PkUi f;
+    PkAnswer open;
+    CwExpSpy_ spy;
+    LnvValue no = lnv_value_bool(false);
+    memset(&spy, 0, sizeof(spy));
+    if (!cw_open(&f, LNV_WIDGET_COLOR_WELL, 0xFF0000u)) return;
+    pk_bind_answer(&f, &open, LNV_PROP_OPEN);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, false));
+    pk_step(&f);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, cw_watch_expanded_, &spy));
+    lnv_context_clear_error(f.ctx);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    open.answer = &no;
+    cw_do(&f, "s");
+    CW_CHECK_WELL("#FF0000", false, 0u, 0u);
+    LNV_CHECK_EQ_INT(f.ui->popups.count, 0u);
+    LNV_CHECK_EQ_U64(f.ui->focused_node.id, f.node.id);
+    LNV_CHECK_EQ_INT(spy.expanded_added, 0u);
+    LNV_CHECK(!spy.last_expanded);
+    LNV_CHECK_EQ_INT(lnv_context_last_error(f.ctx)[0], '\0');
+
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
+    pk_close(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.text_rtl", test_color_text_rtl},
     {"ui.widgets.color.register_before_basic", test_color_register_before_basic},
@@ -1938,5 +1988,6 @@ LNV_TEST_SUITE(ui_widgets_color) = {
     {"ui.widgets.color.well_semantics", test_well_semantics},
     {"ui.widgets.color.out_of_memory", test_color_out_of_memory},
     {"ui.widgets.color.destroyed_in_a_handler", test_color_destroyed_in_a_handler},
+    {"ui.widgets.color.well_open_denied_by_model", test_well_open_denied_by_model},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_color);

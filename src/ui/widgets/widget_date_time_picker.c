@@ -76,6 +76,7 @@ typedef struct LnvUiDateTimePickerState_ {
     bool writing;            /* onChange for it is still to come ... */
     bool commit_waits;       /* ... and onValueCommitted, which something in between has asked for, after it */
     bool is_open;
+    bool closing_open;       /* writing LNV_PROP_OPEN=false in on_closed_: re-opening keeps the editing session */
     bool finger_on_button;   /* the last press: the on-screen keyboard need not come for it, nor when the popup closes */
     bool focused_by_press;   /* it has just come for the focus, before the press itself */
     uint8_t hovered;
@@ -543,16 +544,20 @@ static bool lnv_wdtp_take_typed_(LnvUi *ui, LnvUiDateTimePickerState_ *st)
     uint32_t v = 0u, i;
     for (i = 0u; i < len; ++i) v = v * 10u + (uint32_t)(st->typed[i] - '0');
     st->typed_len = 0u;
-    if (len == 0u || (v == 0u && (bit & LNV_WDTP_DATE_BITS_) != 0u)) return false;
+    if (len == 0u || (v == 0u && st->part != LNV_DATE_TOKEN_YEAR_ && (bit & LNV_WDTP_DATE_BITS_) != 0u)) return false;
     switch (st->part) {
-    case LNV_DATE_TOKEN_YEAR_:
-        if (len <= 2u) {   /* "26": the one that is at most 20 years ahead */
+    case LNV_DATE_TOKEN_YEAR_: {
+        int32_t y = (int32_t)v;
+        if (len <= 2u) {   /* "26": the nearest year that is at most 20 years ahead */
             const int32_t now = lnv_wdtp_now_(ui, st).date.year;
-            v += (uint32_t)(now - now % 100);
-            if ((int32_t)v > now + 20 && v > 100u) v -= 100u;
+            y += now - now % 100;
+            if (y > now + 20 && y - 100 >= LNV_DATE_MIN_YEAR) y -= 100;
+            else if (y + 100 <= now + 20 && y + 100 <= LNV_DATE_MAX_YEAR) y += 100;
         }
-        st->draft.date.year = (int32_t)v;
+        if (y < LNV_DATE_MIN_YEAR || y > LNV_DATE_MAX_YEAR) return false;
+        st->draft.date.year = y;
         break;
+    }
     case LNV_DATE_TOKEN_MONTH_: st->draft.date.month = (uint8_t)v; break;
     case LNV_DATE_TOKEN_DAY_: st->draft.date.day = (uint8_t)v; break;
     case LNV_DATE_TOKEN_HOUR_:
@@ -800,13 +805,33 @@ static void lnv_wdtp_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     const LnvNode node = *(const LnvNode *)user;
     const LnvPopupClosedEventArgs *args = (const LnvPopupClosedEventArgs *)ev->args;
     LnvUiDateTimePickerState_ *st = lnv_wdtp_state_(ui, node);
+    bool base_has, had, changed, replaced;
+    LnvDateTime base, value;
     if (st == NULL || !st->is_open) return;
+    base_has = st->base_has;
+    base = st->base;
+    had = st->has;
+    value = st->value;
+    changed = st->user_changed;
+    replaced = st->replaced;
     st->is_open = false;
+    st->closing_open = true;
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), LNV_SEM_STATE_EXPANDED, 0u);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     (void)lnv_wdtp_write_open_(ui, node, st, false);
     st = lnv_wdtp_state_(ui, node);
     if (st == NULL) return;
+    st->closing_open = false;
+    if (st->is_open) {   /* the program has opened it again at once: the choosing goes on, and is not committed yet */
+        const bool same = lnv_wdtp_is_(st->has, st->value, had, value);
+        if (same) {
+            st->base_has = base_has;
+            st->base = base;
+        }
+        st->replaced = replaced || (changed && !same);
+        st->user_changed = changed;
+        return;
+    }
     if (args != NULL && args->reason == LNV_POPUP_CLOSE_ESCAPE) {
         lnv_wdtp_put_(ui, node, st, st->base_has, st->base, false);   /* as it was, also beyond the limits */
         st = lnv_wdtp_state_(ui, node);
@@ -953,7 +978,7 @@ static LnvResult lnv_wdtp_open_(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     LnvResult r;
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     if (st->is_open || st->parts == LNV_PROP_PARTS_TIME) return LNV_OK;
-    if (lnv_wdtp_is_pending_(st) || lnv_wdtp_owes_commit_(st)) {   /* Escape in the popup does not take back what came before it */
+    if (!st->closing_open && (lnv_wdtp_is_pending_(st) || lnv_wdtp_owes_commit_(st))) {   /* Escape in the popup does not take back what came before it */
         lnv_wdtp_finish_(ui, node, st, true);
         st = lnv_wdtp_state_(ui, node);
         if (st == NULL) return LNV_ERR_STALE_HANDLE;
@@ -979,6 +1004,7 @@ static LnvResult lnv_wdtp_open_(LnvUi *ui, LnvNode node, LnvFocusReason reason)
         lnv_ui_close_popup(ui, st->popup);
         return r;
     }
+    if (!st->is_open) return LNV_OK; /* a bound model closed the popup immediately */
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), 0u, LNV_SEM_STATE_EXPANDED);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     (void)lnv_node_focus(ui, st->calendar, reason);
@@ -1528,7 +1554,7 @@ LnvResult lnv_date_time_picker_set_value(LnvUi *ui, LnvNode node, const LnvDateT
     if (value != NULL) {
         parts = (st->parts != LNV_PROP_PARTS_TIME ? LNV_DATE_PARTS_DATE : 0u) | (st->parts != LNV_PROP_PARTS_DATE ? LNV_DATE_PARTS_TIME : 0u);
         if (st->seconds && (parts & LNV_DATE_PARTS_TIME) != 0u) parts |= LNV_DATE_PARTS_SECONDS;
-        v = *value;
+        v = lnv_wdtp_only_shown_(st, *value);
         r = lnv_date_time_to_iso(v, parts, buf, sizeof(buf), &len);
         if (r != LNV_OK) return lnv_ui_fail_(ui, r, "lnv_date_time_picker_set_value: not a valid date or time");
     }

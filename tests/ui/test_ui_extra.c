@@ -2503,6 +2503,225 @@ static void test_draw_zorder_oom_fallback(void)
     lnv_context_destroy(ctx);
 }
 
+static void p5_count_ev_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    (*(uint32_t *)user)++;
+}
+
+static void p5_push_key_(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t ts)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+/* Disabling a control (or an ancestor) while its popup is open must close the popup immediately
+ * just like an outside click: previewed values commit once, ComboBox does not pick highlighted
+ * rows, and later Escape / outside clicks emit no further events (KI-1296). */
+static void test_popup_disable_closes_open_popups(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) { /* 0: disable control itself, 1: disable ancestor container */
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvNode wrap = {0u};
+        int64_t ts = 10 * LNV_NS_PER_MS;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_date_time_picker(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_color_well(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_font_picker(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &wrap) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), wrap));
+
+        /* 1. DateTimePicker (parts=dateTime): preview a change, disable -> closes & commits once, Escape does nothing. */
+        {
+            LnvNode dtp = {0u};
+            uint32_t changes = 0u, commits = 0u;
+            LnvValue v;
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DATE_TIME_PICKER, &dtp) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(ui, wrap, dtp));
+            LNV_CHECK_OK(lnv_node_set_enum(ui, dtp, LNV_PROP_PARTS, LNV_PROP_PARTS_DATE_TIME));
+            LNV_CHECK_OK(lnv_node_set_string(ui, dtp, LNV_PROP_DATE_TIME, "2026-06-15T10:00"));
+            LNV_CHECK_OK(lnv_node_on(ui, dtp, LNV_UI_EVENT_CHANGE, 0u, p5_count_ev_, &changes, NULL));
+            LNV_CHECK_OK(lnv_node_on(ui, dtp, LNV_UI_EVENT_VALUE_COMMITTED, 0u, p5_count_ev_, &commits, NULL));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, dtp, LNV_PROP_OPEN, true));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            p5_push_key_(ui, LNV_KEY_RIGHT, 0u, ts += 16 * LNV_NS_PER_MS);
+            p5_push_key_(ui, LNV_KEY_RETURN, 0u, ts += 16 * LNV_NS_PER_MS);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_U64(changes, 1u);
+            LNV_CHECK_EQ_U64(commits, 0u);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, mode == 0 ? dtp : wrap, LNV_PROP_ENABLED, false));
+            LNV_CHECK_OK(lnv_node_get(ui, dtp, LNV_PROP_OPEN, &v));
+            LNV_CHECK(!v.u.b);
+            LNV_CHECK_EQ_U64(commits, 1u);
+
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            p5_push_key_(ui, LNV_KEY_ESCAPE, 0u, ts += 16 * LNV_NS_PER_MS);
+            {
+                LnvEvent pev = p5_ptr_ev(LNV_EVENT_POINTER_DOWN, 1u, 780.0f, 580.0f, ts += 16 * LNV_NS_PER_MS);
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &pev));
+            }
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_node_get(ui, dtp, LNV_PROP_DATE_TIME, &v));
+            LNV_CHECK(v.type == LNV_VALUE_STRING && strcmp(v.u.str.ptr, "2026-06-16T10:00") == 0);
+            LNV_CHECK_EQ_U64(changes, 1u);
+            LNV_CHECK_EQ_U64(commits, 1u);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, wrap, LNV_PROP_ENABLED, true));
+            lnv_node_destroy(ui, dtp);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 2. ColorWell: preview a color change, disable -> closes & commits once, Escape does not revert. */
+        {
+            LnvNode well = {0u};
+            uint32_t changes = 0u, commits = 0u;
+            LnvValue v, previewed;
+            LnvColor8 red = lnv_color8(255u, 0u, 0u, 255u);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLOR_WELL, &well) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(ui, wrap, well));
+            v = lnv_value_color(red);
+            LNV_CHECK_OK(lnv_node_set(ui, well, LNV_PROP_COLOR, &v));
+            LNV_CHECK_OK(lnv_node_on(ui, well, LNV_UI_EVENT_CHANGE, 0u, p5_count_ev_, &changes, NULL));
+            LNV_CHECK_OK(lnv_node_on(ui, well, LNV_UI_EVENT_VALUE_COMMITTED, 0u, p5_count_ev_, &commits, NULL));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, well, LNV_PROP_OPEN, true));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            p5_push_key_(ui, LNV_KEY_LEFT, 0u, ts += 16 * LNV_NS_PER_MS);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_U64(changes, 1u);
+            LNV_CHECK_EQ_U64(commits, 0u);
+            LNV_CHECK_OK(lnv_node_get(ui, well, LNV_PROP_COLOR, &previewed));
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, mode == 0 ? well : wrap, LNV_PROP_ENABLED, false));
+            LNV_CHECK_OK(lnv_node_get(ui, well, LNV_PROP_OPEN, &v));
+            LNV_CHECK(!v.u.b);
+            LNV_CHECK_EQ_U64(commits, 1u);
+
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            p5_push_key_(ui, LNV_KEY_ESCAPE, 0u, ts += 16 * LNV_NS_PER_MS);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_node_get(ui, well, LNV_PROP_COLOR, &v));
+            LNV_CHECK_EQ_U64(v.u.color.r, previewed.u.color.r);
+            LNV_CHECK_EQ_U64(v.u.color.g, previewed.u.color.g);
+            LNV_CHECK_EQ_U64(v.u.color.b, previewed.u.color.b);
+            LNV_CHECK_EQ_U64(changes, 1u);
+            LNV_CHECK_EQ_U64(commits, 1u);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, wrap, LNV_PROP_ENABLED, true));
+            lnv_node_destroy(ui, well);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 3. Read-only ComboBox: open, highlight next row, disable -> closes without selecting highlighted item. */
+        {
+            static const char *const items[3] = {"One", "Two", "Three"};
+            LnvNode cb = {0u};
+            uint32_t changes = 0u, sel_changes = 0u;
+            LnvValue v;
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(ui, wrap, cb));
+            LNV_CHECK_OK(lnv_combo_box_set_items(ui, cb, items, 3u));
+            LNV_CHECK_OK(lnv_node_set_int(ui, cb, LNV_PROP_SELECTED_INDEX, 0));
+            LNV_CHECK_OK(lnv_node_on(ui, cb, LNV_UI_EVENT_CHANGE, 0u, p5_count_ev_, &changes, NULL));
+            LNV_CHECK_OK(lnv_node_on(ui, cb, LNV_UI_EVENT_SELECTION_CHANGE, 0u, p5_count_ev_, &sel_changes, NULL));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+
+            LNV_CHECK_OK(lnv_node_focus(ui, cb, LNV_FOCUS_TAB));
+            LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, true));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            p5_push_key_(ui, LNV_KEY_DOWN, 0u, ts += 16 * LNV_NS_PER_MS);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, mode == 0 ? cb : wrap, LNV_PROP_ENABLED, false));
+            LNV_CHECK_OK(lnv_node_get(ui, cb, LNV_PROP_OPEN, &v));
+            LNV_CHECK(!v.u.b);
+            LNV_CHECK_OK(lnv_node_get(ui, cb, LNV_PROP_SELECTED_INDEX, &v));
+            LNV_CHECK_EQ_INT((int)v.u.i, 0);
+
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            p5_push_key_(ui, LNV_KEY_ESCAPE, 0u, ts += 16 * LNV_NS_PER_MS);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_node_get(ui, cb, LNV_PROP_SELECTED_INDEX, &v));
+            LNV_CHECK_EQ_INT((int)v.u.i, 0);
+            LNV_CHECK_EQ_U64(changes, 0u);
+            LNV_CHECK_EQ_U64(sel_changes, 0u);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, wrap, LNV_PROP_ENABLED, true));
+            lnv_node_destroy(ui, cb);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 4. FontPicker: disable self or ancestor -> closes its internal ComboBox popup immediately. */
+        {
+            LnvNode fp = {0u};
+            LnvValue v;
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_FONT_PICKER, &fp) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(ui, wrap, fp));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, fp, LNV_PROP_OPEN, true));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_node_get(ui, fp, LNV_PROP_OPEN, &v));
+            LNV_CHECK(v.u.b);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, mode == 0 ? fp : wrap, LNV_PROP_ENABLED, false));
+            LNV_CHECK_OK(lnv_node_get(ui, fp, LNV_PROP_OPEN, &v));
+            LNV_CHECK(!v.u.b);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, wrap, LNV_PROP_ENABLED, true));
+            lnv_node_destroy(ui, fp);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 5. Menu button: disable button or ancestor -> closes menu anchored to it immediately. */
+        {
+            LnvNode btn = {0u}, menu = {0u}, mi = {0u};
+            uint32_t closed = 0u;
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(ui, wrap, btn));
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU, &menu) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_string(ui, mi, LNV_PROP_TEXT, "Action"));
+            LNV_CHECK_OK(lnv_node_append(ui, menu, mi));
+            LNV_CHECK_OK(lnv_node_on(ui, menu, LNV_UI_EVENT_POPUP_CLOSED, 0u, p5_count_ev_, &closed, NULL));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+
+            LNV_CHECK_OK(lnv_menu_open(ui, menu, btn, LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f)));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_U64(closed, 0u);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, mode == 0 ? btn : wrap, LNV_PROP_ENABLED, false));
+            LNV_CHECK_EQ_U64(closed, 1u);
+
+            LNV_CHECK_OK(lnv_node_set_bool(ui, wrap, LNV_PROP_ENABLED, true));
+            lnv_node_destroy(ui, menu);
+            lnv_node_destroy(ui, btn);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -2521,6 +2740,7 @@ LNV_TEST_SUITE(ui_popup) = {
     {"ui.popup.placement_flip_clamp_modal_and_dismiss", test_popup_placement_flip_clamp_modal_and_dismiss},
     {"ui.popup.inheritance_theme_rtl_and_dynamic_update", test_popup_inheritance_theme_rtl_and_dynamic_update},
     {"ui.popup.below_above_begin_at_the_leading_edge", test_popup_below_above_begin_at_the_leading_edge},
+    {"ui.popup.disable_closes_open_popups", test_popup_disable_closes_open_popups},
     {"ui.popup.destroy_ui_while_open", test_popup_destroy_ui_while_open},
 };
 LNV_TEST_SUITE_COUNT(ui_popup);

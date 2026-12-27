@@ -550,16 +550,20 @@ static void lnv_date_cf_pattern_(LnvDateRaw_ *raw, uint32_t index, CFStringRef p
 static bool lnv_date_cf_has_(CFLocaleRef locale)
 {
     CFTypeRef code = CFLocaleGetValue(locale, kCFLocaleLanguageCode);
-    CFArrayRef all = CFLocaleCopyAvailableLocaleIdentifiers();   /* "de", "de_DE", "zh_Hans_CN" */
-    const CFIndex count = all != NULL ? CFArrayGetCount(all) : 0;
-    bool has = all == NULL || code == NULL;
-    CFIndex i, n;
+    CFArrayRef all;
+    CFIndex count, i, n;
+    bool has = false;
+    if (code == NULL || CFGetTypeID(code) != CFStringGetTypeID()) return false;
+    n = CFStringGetLength((CFStringRef)code);
+    if (n <= 0) return false;
+    all = CFLocaleCopyAvailableLocaleIdentifiers();   /* "de", "de_DE", "zh_Hans_CN" */
+    if (all == NULL) return true;
+    count = CFArrayGetCount(all);
     for (i = 0; i < count && !has; ++i) {
         CFStringRef id = (CFStringRef)CFArrayGetValueAtIndex(all, i);
-        n = CFStringGetLength((CFStringRef)code);
         has = CFStringHasPrefix(id, (CFStringRef)code) && (CFStringGetLength(id) == n || CFStringGetCharacterAtIndex(id, n) == (UniChar)'_');
     }
-    if (all != NULL) CFRelease(all);
+    CFRelease(all);
     return has;
 }
 
@@ -692,18 +696,6 @@ static LnvResult lnv_date_ask_(LnvPlatform *platform, const char *language, LnvD
 
 /* ==== API =============================================================================== */
 
-/* Letters, digits and '-', as BCP 47 has them. */
-static bool lnv_date_language_ok_(const char *language)
-{
-    size_t n = 0u;
-    for (; language[n] != '\0'; ++n) {
-        const char c = language[n];
-        if (n + 1u >= (size_t)LNV_LOCALE_TAG_MAX_LEN) return false;
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) return false;
-    }
-    return n > 0u && language[0] != '-';
-}
-
 LnvResult lnv_platform_date_style(LnvPlatform *platform, const char *language, LnvDateStyle *out_style, LnvStrBuf *out_text)
 {
     static const char fn[] = "lnv_platform_date_style";
@@ -712,7 +704,7 @@ LnvResult lnv_platform_date_style(LnvPlatform *platform, const char *language, L
     LNV_VERIFY_ARG(platform != NULL && out_style != NULL && out_text != NULL);
     r = lnv_platform_enter_pub_(platform, fn);
     if (r != LNV_OK) return r;
-    if (!LNV_DESC_HAS(out_style, LnvDateStyle, time_seconds) || (language != NULL && !lnv_date_language_ok_(language))) {
+    if (!LNV_DESC_HAS(out_style, LnvDateStyle, time_seconds) || (language != NULL && !lnv_locale_tag_ok_(language))) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: %s", fn,
                                   LNV_DESC_HAS(out_style, LnvDateStyle, time_seconds) ? "language is not a BCP 47 tag" : "out_style->size is not set");
     }
