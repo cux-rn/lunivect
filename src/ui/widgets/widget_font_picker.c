@@ -1018,6 +1018,9 @@ LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui)
     LnvResult r = LNV_OK;
     size_t i;
     LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_font_picker");
+    if (r != LNV_OK) return r;
+    if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_FONT_PICKER) != NULL) return LNV_ERR_ALREADY_EXISTS;
     for (i = 0u; i < sizeof(needs) / sizeof(needs[0]) && r == LNV_OK; ++i) {
         if (lnv_uireg_class_by_id_(ui, needs[i].widget) == NULL) r = needs[i].add(ui);
     }

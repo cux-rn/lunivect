@@ -77,26 +77,27 @@ LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid)
 
 /* ==== The characters ========================================================================= */
 
-/* Lay out `text` in the style of the widget, but for LNV_GLYPH_*, and from left to right. */
-static LnvResult lnv_uigrid_lay_out_(const LnvUi *ui, LnvNode node, const char *text, size_t len, uint32_t style, LnvTextLayout **out_layout)
+/* Lay out `text` in the style of the widget, but for LNV_GLYPH_*, and from left to right.
+ * Always use g->fonts so cached LnvFontFace* pointers stay backed by the collection `g` retains. */
+static LnvResult lnv_uigrid_lay_out_(const LnvGlyphGrid *g, const char *text, size_t len, uint32_t style, LnvTextLayout **out_layout)
 {
     LnvTextLayoutDesc d = lnv_text_layout_desc_default();
     LnvTextStyle st;
-    const LnvResult r = lnv_node_text_style(ui, node, &st, NULL);
+    const LnvResult r = lnv_node_text_style(g->ui, g->node, &st, NULL);
     if (r != LNV_OK) return r;
     if ((style & LNV_GLYPH_BOLD) != 0u) {
         const uint32_t weight = (st.font.weight != 0u ? st.font.weight : 400u) + 300u;
         st.font.weight = (uint16_t)(weight < 700u ? 700u : weight > 900u ? 900u : weight);
     }
     if ((style & LNV_GLYPH_ITALIC) != 0u) st.font.style = LNV_FONT_STYLE_ITALIC;
-    d.fonts = lnv_ui_fonts(ui);
+    d.fonts = g->fonts;
     d.text = text;
     d.text_len = len;
     d.styles = &st;
     d.style_count = 1u;
     d.wrap = LNV_TEXT_WRAP_NONE;
     d.direction = LNV_TEXT_DIRECTION_LTR;
-    return lnv_text_layout_create(lnv_ui_text_engine(ui), &d, out_layout);
+    return lnv_text_layout_create(lnv_ui_text_engine(g->ui), &d, out_layout);
 }
 
 /* The index of the font of `run`; false: no memory. */
@@ -135,7 +136,7 @@ static bool lnv_uigrid_add_(LnvGlyphGrid *g, const char *text, size_t len, uint3
     c.columns = lnv_text_cell_width(text, len);
     c.style = style;
     if (c.columns > 0u) {
-        if (lnv_uigrid_lay_out_(g->ui, g->node, text, len, style, &layout) != LNV_OK) return false;
+        if (lnv_uigrid_lay_out_(g, text, len, style, &layout) != LNV_OK) return false;
         if (lnv_text_layout_line(layout, 0u, &line)) {
             /* In the middle, if it comes from a font with other widths; that of the cells is as wide as they are, but for rounding. */
             room = (double)c.columns * g->cell - (double)line.width;
@@ -207,7 +208,7 @@ static LnvResult lnv_uigrid_measure_(LnvGlyphGrid *g)
         text[2u * i] = (char)(c == LNV_UIGRID_ASCII_FIRST_ ? '0' : c == '0' ? ' ' : (char)c);
         text[2u * i + 1u] = '\n';
     }
-    r = lnv_uigrid_lay_out_(g->ui, g->node, text, sizeof(text), 0u, &layout);
+    r = lnv_uigrid_lay_out_(g, text, sizeof(text), 0u, &layout);
     if (r != LNV_OK) return r;
     lnv_text_layout_metrics(layout, &all);
     memset(&line, 0, sizeof(line));

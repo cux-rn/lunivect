@@ -662,6 +662,7 @@ typedef struct LnvUiPinch_ {
     uint64_t ids[2];            /* the fingers */
     bool sure;                  /* somebody has asked for it: the fingers do nothing else */
     bool begun[2];              /* PINCH, ROTATE */
+    bool refused[2];            /* PINCH, ROTATE already declined at BEGIN */
     uint32_t fingers;
     LnvVec2 center;
     float dist, angle;          /* between the fingers, when they were looked at last */

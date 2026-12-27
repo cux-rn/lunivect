@@ -1084,6 +1084,9 @@ LnvResult lnv_ui_register_widget_color_picker(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
     LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_color_picker");
+    if (r != LNV_OK) return r;
+    if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_COLOR_PICKER) != NULL) return LNV_ERR_ALREADY_EXISTS;
     if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_TEXT_FIELD) == NULL) r = lnv_ui_register_widget_text_field(ui);
     if (r == LNV_OK) {
         r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_color_picker_, &lnv_cb_color_picker_,

@@ -321,7 +321,8 @@ void lnv_uitext_ext_view_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextExtView
         if (pe == NULL) return;
         (void)lnv_uiprop_eval_(ui, n, pe, &v);
         if (v.type == LNV_VALUE_STRING && v.u.str.len > 0u &&
-            lnv_uitext_parse_features_(v.u.str.ptr, v.u.str.len, out->own, &out->feature_count)) {
+            lnv_uitext_parse_features_(v.u.str.ptr, v.u.str.len, out->own, &out->feature_count) &&
+            out->feature_count > 0u) {
             out->features = out->own;
         }
     }
