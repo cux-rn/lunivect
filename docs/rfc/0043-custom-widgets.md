@@ -1830,6 +1830,7 @@ static void graph_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bou
 - **什么时候定**：每次 `lnv_ui_update` 的最后，只此一处。事件本来就只在它里面派发，所以每个指针事件之后也都是对的；鼠标不动时改 `cursor` 也生效，内容在鼠标下面滚过去也对。
 - **按谁的**：有节点捕获着指针（按着键）时，从那个节点开始往上找，外面的控件自己的部分（分隔条）这时不算；否则从指针下面的节点。滚动条上是箭头，拖着滑块时也是。拖放进行中仍归拖放（`ui_drag.c:625`）。
 - 每次都比较，没有变就不调用 `set_cursor`，和现在一样。
+- **指针停着时，它下面是谁只在有东西可能动过时才重新找**：排过版、换过样式，改了 `transform`、`transformOrigin`、`clip`、`zIndex`、`hitTestVisible`，关了弹出层，滚动条淡入淡出，带 `hit_test` 的控件说过要重画。找一次要看过所有的节点，一万个节点时 0.25～0.5 毫秒（Windows Release，2026-12-27，Core i7-14650HX），别处有动画时不该每帧都付。
 - 现有的程序会看到：按着键拖动时，光标停在被拖的那个控件的样子上，不会随着经过别的控件变。内置控件逐个量过（`ui.cursor.built_in`），以前没有的一起补上：`TextArea`、能选中的 `RichText` 是文字光标，`RichText` 的链接是手，`TableView` 的列边、`DockSpace` 的分隔条、`PropertyGrid` 两列之间的线是左右（上下）箭头。
 
 加两个形状，`.lnvl` 里写 `grab`、`grabbing`：

@@ -24,7 +24,8 @@
 | 滚动，任意大的内容 | 基类 `ScrollArea`、`lnv_scroll_area_*` | 7.9 |
 | 许多一样高的行 | `LnvScrollContent.row_height`、`lnv_scroll_row_rect`、`lnv_scroll_row_at` | 7.9 |
 | 露出光标那一行，转到第 n 行 | `lnv_scroll_area_reveal_row` | 7.9 |
-| 每行项数变了、折行变了以后停在同一处，缩放 | `LnvScrollContent.at_row`、`at_x`、`at_y` | 7.9 |
+| 每行项数变了、折行变了以后停在同一处 | `LnvScrollContent.at_row`、`at_x`、`at_y` | 7.9 |
+| 平移和缩放：画布、图片、地图、时间轴 | `lnv_scroll_area_set_zoom_content`、`lnv_scroll_area_zoom_state` | 7.9 |
 | 拖到边缘外接着滚 | `lnv_scroll_area_follow_pointer` | 7.9 |
 | 复制、粘贴、右键菜单 | `lnv_ui_set_clipboard_text`、`lnv_menu_open_context` | 7.10 |
 | 读屏软件 | `semantic_row`、`semantic_info`、`lnv_node_semantics_changed` | 7.11 |
@@ -33,6 +34,7 @@
 | 写在布局文件里 | `lnv_layout_schema_create`、`lnv_layout_schema_write_json` | 7.13 |
 | 测试 | `host_open`、`host_frame`、`host_picture_diff` | 7.14 |
 | 写一个终端、节点图、时间轴 | 上面这些怎么合在一起 | 7.15 |
+| 画几千样东西会不会慢，上限是多少 | 代价表 | 7.16 |
 
 ## 7.1 先选做法
 
@@ -1704,7 +1706,7 @@ static bool timeline_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 **没有现成的接口，要自己写的**：点到曲线的距离（上面那段）、对齐和吸附、自动排布、连线绕开节点、终端的控制序列解析、画线字符拼严、折行的长文字编辑。
 
-## 7.16 检查清单
+## 7.17 检查清单
 
 - [ ] 浅色、深色、高对比度三套主题各存一张图，字都看得清
 - [ ] 100%、150%、200% 各一张，细线不发虚，格子不参差
@@ -1715,6 +1717,8 @@ static bool timeline_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 - [ ] 只用键盘能做完所有的事；Tab 能进来，也能出去
 - [ ] Shift、Ctrl（Command）加方向键；到头以后不再动，也不再发事件
 - [ ] 拖到控件外面接着选；在外面松手；拖的时候按 Esc 或切换窗口
+- [ ] 能缩放的：滚轮、Ctrl+滚轮、触控板、两指、键盘；指针下面的点不动；拖着东西时滚一格；离原点 1e9 的地方放到最大
+- [ ] 光标：悬停、拖动中、松开以后
 - [ ] 手指：滚动、滑行、轻点、长按以后拖动
 - [ ] `host_print_semantics` 打印出来的，闭着眼睛也听得懂；移动光标会念出新的位置
 - [ ] 没有数据、一行、半屏、极大（最后一行的底边贴着视口的底边，点它是它）

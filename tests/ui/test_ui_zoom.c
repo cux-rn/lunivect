@@ -1612,6 +1612,200 @@ static void test_zoom_comes_to_rest(void)
     zm_close_(&g);
 }
 
+/* What the rest of the UI hears of a zoom: the bars are seen, and a screen reader is told once that others are in view, at the end. */
+typedef struct ZmTold_ {
+    LnvNode node;
+    uint32_t structure;
+} ZmTold_;
+
+static void zm_observe_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    ZmTold_ *t = (ZmTold_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].id.node.id == t->node.id && events[i].kind == LNV_SEM_EVENT_STRUCTURE_CHANGED) t->structure++;
+    }
+}
+
+static uint32_t zm_parts_(const LnvWidgetSelf *self, uint32_t *out_ids, uint32_t max)
+{
+    LNV_UNUSED(self);
+    if (max > 0u) out_ids[0] = 1u;
+    return 1u;
+}
+
+static void test_zoom_is_heard(void)
+{
+    static ZmRig_ g;
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId parts = 0u;
+    ZmTold_ told;
+    int i;
+    LNV_REQUIRE(zm_open_(&g));
+    g.says.c.width = 2000.0;
+    g.says.c.height = 1500.0;
+    g.says.c.ends_x = g.says.c.ends_y = LNV_ZOOM_ENDS_FREE;
+    cb.semantic_virtual_children = zm_parts_;
+    d.name = "ZmParts";
+    d.base = "ZmArea";
+    d.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(g.ui, &d, &parts));
+    g.node = zm_make_(&g, lnv_ui_root(g.ui), parts, 400.0f, 300.0f);
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO));
+    LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    zm_frame_(&g, ZM_FRAME);
+    zm_frame_(&g, 3000 * ZM_MS); /* and the bars go away */
+    (void)zm_settle_(&g);
+    LNV_CHECK_EQ_U64(g.ui->bar_fades.count, 0u);
+    memset(&told, 0, sizeof(told));
+    told.node = g.node;
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(g.ui, zm_observe_, &told));
+    zm_frame_(&g, ZM_FRAME);
+    told.structure = 0u;
+    zm_wheel_(&g, 200.0f, 150.0f, 0.0f, 1.0f, 0u, LNV_MOD_CTRL);
+    for (i = 0; i < 5; ++i) zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_state_(&g).moving);
+    LNV_CHECK_EQ_U64(told.structure, 0u);
+    LNV_CHECK_EQ_U64(g.ui->bar_fades.count, 1u);
+    (void)zm_settle_(&g);
+    LNV_CHECK_EQ_U64(told.structure, 1u);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(g.ui, NULL, NULL));
+    zm_close_(&g);
+}
+
+/* Position and zoom go along one straight line to where it ends, also if an end of the content is in the way of what was asked for. */
+static void test_zoom_straight(void)
+{
+    static ZmRig_ g;
+    LnvZoomState z;
+    double from, goal;
+    int i, seen = 0;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_HARD));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 1000.0, 700.0, 1.0, 1.0, false));
+    zm_frame_(&g, 500 * ZM_MS);
+    from = zm_scroll_(&g).pos_x;
+    goal = 2000.0 * 3.0 - 400.0;
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 2000.0, 700.0, 3.0, 3.0, true));
+    for (i = 0; i < 60; ++i) {
+        double part;
+        zm_frame_(&g, 8 * ZM_MS);
+        z = zm_state_(&g);
+        part = (z.zoom_x - 1.0) / 2.0;
+        if (part <= 0.02 || part >= 0.98) continue;
+        ZM_NEAR(zm_scroll_(&g).pos_x, from + (goal - from) * part, 1e-6);
+        seen++;
+    }
+    LNV_CHECK(seen > 5);
+    (void)zm_settle_(&g);
+    ZM_NEAR(zm_scroll_(&g).pos_x, goal, 1e-9);
+    zm_close_(&g);
+}
+
+/* The zoom grows by the same factor in the same time, so closer and away again look alike. */
+static void test_zoom_evenly(void)
+{
+    static ZmRig_ g;
+    double in[60];
+    int way, i;
+    for (way = 0; way < 2; ++way) {
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+        g.says.c.max_zoom = 100.0;
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 900.0, 700.0, way == 0 ? 1.0 : 16.0, way == 0 ? 1.0 : 16.0, false));
+        zm_frame_(&g, 500 * ZM_MS);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 900.0, 700.0, way == 0 ? 16.0 : 1.0, way == 0 ? 16.0 : 1.0, true));
+        for (i = 0; i < 60; ++i) {
+            zm_frame_(&g, 8 * ZM_MS);
+            if (way == 0) in[i] = zm_state_(&g).zoom_x;
+            else ZM_NEAR(in[i] * zm_state_(&g).zoom_x, 16.0, 0.05);
+        }
+        zm_close_(&g);
+    }
+}
+
+/* Another one the other way: it turns around smoothly, however small the way back is. */
+static void test_zoom_turns_around(void)
+{
+    static ZmRig_ g;
+    double from, to, first;
+    int i;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 1500.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, 8.0, 8.0, true));
+    for (i = 0; i < 5; ++i) zm_frame_(&g, 8 * ZM_MS);
+    from = zm_state_(&g).zoom_x;
+    LNV_CHECK(from > 1.5 && from < 7.0);
+    to = from * 0.98;
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, NAN, NAN, to, to, true));
+    zm_frame_(&g, 8 * ZM_MS);
+    first = zm_state_(&g).zoom_x;
+    LNV_CHECK(first < from && first > from + (to - from) * 0.5);
+    (void)zm_settle_(&g);
+    ZM_NEAR(zm_state_(&g).zoom_x, to, 1e-12);
+    zm_close_(&g);
+}
+
+/* A finger has let the content glide: a zoom ends that, and what was under the point stays there. */
+static void test_zoom_in_a_glide(void)
+{
+    static ZmRig_ g;
+    ZmPoint_ p;
+    int i;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 4000.0, 4000.0, LNV_ZOOM_ENDS_FREE));
+    zm_frame_(&g, ZM_FRAME);
+    zm_finger_(&g, LNV_EVENT_POINTER_DOWN, 7u, 300.0f, 250.0f);
+    for (i = 1; i <= 6; ++i) {
+        zm_frame_(&g, 8 * ZM_MS);
+        zm_finger_(&g, LNV_EVENT_POINTER_MOVE, 7u, 300.0f - 25.0f * (float)i, 250.0f);
+    }
+    zm_finger_(&g, LNV_EVENT_POINTER_UP, 7u, 150.0f, 250.0f);
+    zm_frame_(&g, ZM_FRAME);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(lnv_uiscroll_glides_(g.ui, g.node));
+    p = zm_under_(&g, 200.0f, 150.0f);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(200.0f, 150.0f), 2.0, 2.0, false));
+    (void)zm_settle_(&g);
+    LNV_CHECK(zm_off_(&g, p, 200.0f, 150.0f) <= 1.0);
+    zm_close_(&g);
+}
+
+/* All of it is in view until somebody zooms, also about the corner, where the position stays the same. */
+static void test_zoom_fit_and_corner(void)
+{
+    static ZmRig_ g;
+    double before;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 2000.0, 100.0, LNV_ZOOM_ENDS_HARD));
+    g.says.c.flags |= LNV_ZOOM_STICK_FIT;
+    g.says.c.fit_room = 0.0f;
+    zm_frame_(&g, ZM_FRAME);
+    (void)zm_settle_(&g);
+    before = zm_state_(&g).zoom_x;
+    ZM_NEAR(before, 0.2, 1e-12);
+    LNV_CHECK(zm_scroll_(&g).pos_x == 0.0 && zm_scroll_(&g).pos_y == 0.0);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_by(g.ui, g.node, lnv_vec2(0.0f, 0.0f), 2.0, 2.0, false));
+    lnv_node_invalidate_layout(g.ui, g.node);
+    (void)zm_settle_(&g);
+    ZM_NEAR(zm_state_(&g).zoom_x, 0.4, 1e-12);
+    LNV_CHECK(zm_scroll_(&g).pos_x == 0.0);
+    zm_close_(&g);
+}
+
+/* In a view that is not much larger than the room around a part, that room is less. */
+static void test_zoom_small_view(void)
+{
+    static ZmRig_ g;
+    LNV_REQUIRE(zm_open_(&g));
+    g.says.c.width = g.says.c.height = 100.0;
+    g.node = zm_make_(&g, lnv_ui_root(g.ui), g.cls, 60.0f, 60.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, NAN, NAN, NAN, false));
+    ZM_NEAR(zm_state_(&g).zoom_x, 0.3, 1e-12); /* half of the view, and not 12 of 60 */
+    zm_close_(&g);
+}
+
 /* Without smooth scrolling, and with reduced motion, it is there at once. */
 static void test_zoom_at_once(void)
 {
@@ -1780,6 +1974,8 @@ static void test_zoom_timeline(void)
     LNV_CHECK(zm_state_(&g).y == 430.0 - 280.0);
     LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, 200.0, NAN, 30.0, false)); /* it is in view */
     LNV_CHECK(zm_state_(&g).y == 430.0 - 280.0 && zm_state_(&g).x == 0.0);
+    LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, NAN, NAN, NAN, NAN, false)); /* of the tracks nothing is said */
+    LNV_CHECK(zm_state_(&g).y == 430.0 - 280.0);
     ZM_NEAR(zm_state_(&g).zoom_x, 252.0 / 600.0 > 0.5 ? 252.0 / 600.0 : 0.5, 1e-12);
     /* A screen reader hears how far it is. */
     (void)zm_settle_(&g);
@@ -2137,6 +2333,13 @@ LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.stick_fit", test_zoom_stick_fit},
     {"ui.zoom.says_so", test_zoom_says_so},
     {"ui.zoom.comes_to_rest", test_zoom_comes_to_rest},
+    {"ui.zoom.is_heard", test_zoom_is_heard},
+    {"ui.zoom.straight", test_zoom_straight},
+    {"ui.zoom.evenly", test_zoom_evenly},
+    {"ui.zoom.turns_around", test_zoom_turns_around},
+    {"ui.zoom.in_a_glide", test_zoom_in_a_glide},
+    {"ui.zoom.fit_and_corner", test_zoom_fit_and_corner},
+    {"ui.zoom.small_view", test_zoom_small_view},
     {"ui.zoom.at_once", test_zoom_at_once},
     {"ui.zoom.first_at_once", test_zoom_first_at_once},
     {"ui.zoom.and_scrolling", test_zoom_and_scrolling},

@@ -302,7 +302,6 @@ static void lnv_uizoom_stop_(LnvUi *ui, LnvNode node)
     LnvUiAreaState_ *st = lnv_uizoom_state_(ui, lnv_ui_get_node_(ui, node));
     if (st == NULL || !st->drifts) return;
     lnv_uizoom_mode_(st, LNV_UIZOOM_RESTS_);
-    st->zoom->fits_then = false;
     lnv_uizoom_rests_(ui, node);
 }
 
