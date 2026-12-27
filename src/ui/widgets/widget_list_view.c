@@ -91,7 +91,6 @@ typedef struct LnvUiListViewState_ {
     LnvListScrollAlign goal_align;
     uint32_t goal_tries;            /* > 0: look again after measuring whether it is where it should be */
     LnvRect last_content;
-    LnvRect fade_area;
     float last_viewport_main;
     float last_viewport_cross;
     bool sb_visible;
@@ -900,16 +899,11 @@ static double lnv_wlv_pos_for_item_(const LnvUi *ui, const LnvUiNode_ *n, const 
 static void lnv_wlv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
 {
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
-    int axis;
-    double max_s, pos;
-    if (st == NULL) return;
-    axis = lnv_wlv_is_horizontal_(ui, n) ? 0 : 1;
-    max_s = lnv_wlv_max_scroll_(ui, n, st);
-    pos = fmin(st->scroll_pos_d, max_s);
+    int axis = lnv_wlv_is_horizontal_(ui, n) ? 0 : 1;
+    double max_s = lnv_wlv_max_scroll_(ui, n, st);
+    double pos = fmin(st->scroll_pos_d, max_s);
     io_range->back[axis] = pos;
     io_range->forward[axis] = max_s - pos;
-    io_range->fade_area = st->fade_area;
-    io_range->has_fade_area = true;
     if (io_range->wants_goal && st->goal_index < st->cached_count) {
         /* The rows on the way there are measured only now, so the row is not where it was thought to be. */
         io_range->has_goal = true;
@@ -1704,7 +1698,6 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     size_t i;
 
     st->last_content = content_rect;
-    st->fade_area = content_rect;
     st->last_viewport_main = (float)vp_main;
     st->last_viewport_cross = (float)vp_cross;
     st->over = (double)(horiz ? lnv_uiscroll_over_(ui, n->self_handle).x : lnv_uiscroll_over_(ui, n->self_handle).y);
@@ -1729,13 +1722,6 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         st->sb_visible = lnv_uisb_wanted_(ui, n, st->sb_visible);
     }
     g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, st->sb_visible && !st->sb_overlay));
-    if (st->sb_visible && !st->sb_overlay) {
-        if (horiz) {
-            if (ins.bottom <= 0.0f) st->fade_area.h = fmaxf(0.0f, content_rect.h - LNV_W_SCROLLBAR_THICKNESS);
-        } else {
-            if (ins.right <= 0.0f) st->fade_area.w = fmaxf(0.0f, content_rect.w - LNV_W_SCROLLBAR_THICKNESS);
-        }
-    }
 
     moved = lnv_wlv_loses_place_(st, &g, &share);
     if (st->fenwick_delta != NULL && (st->fenwick_old || st->fenwick_cols != g.cols)) lnv_wlv_fenwick_free_(ui, st);
@@ -2087,7 +2073,6 @@ static void lnv_wlv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 {
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
     int a = lnv_wlv_is_horizontal_(ui, n) ? 0 : 1;
-    if (st == NULL) return;
     out->area[a] = lnv_uiscroll_inside_(lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w,
                                                                         n->layout.bounds.h)),
                                         lnv_uiscroll_insets_(ui, n));
@@ -2096,14 +2081,16 @@ static void lnv_wlv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     out->overlay = st->sb_overlay;
 }
 
-static void lnv_wlv_content_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
+static void lnv_wlv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over)
 {
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
     LnvColor8 c_sel;
     size_t i;
-    LNV_UNUSED(bounds);
 
-    if (n == NULL || st == NULL) return;
+    if (over) {
+        if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) lnv_w_draw_focus_ring_(ui, n, canvas, bounds, lnv_w_node_radii_(ui, n));
+        return;
+    }
 
     /* Draw subtle selection highlight behind selected realized rows. */
     c_sel = lnv_w_theme_color_(ui, n, "color.list.selected", lnv_color8(219u, 234u, 254u, 255u));
@@ -2136,13 +2123,6 @@ static void lnv_wlv_content_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanva
                 break;
             }
         }
-    }
-}
-
-static void lnv_wlv_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
-{
-    if (n != NULL && (n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
-        lnv_w_draw_focus_ring_(ui, n, canvas, bounds, lnv_w_node_radii_(ui, n));
     }
 }
 
@@ -2752,9 +2732,9 @@ static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {
     NULL
 };
 
-static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, lnv_wlv_post_draw_, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
+static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
                                                        lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       lnv_wlv_content_draw_};
+                                                       lnv_wlv_draw_more_};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {

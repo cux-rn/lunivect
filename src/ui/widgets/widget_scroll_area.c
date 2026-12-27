@@ -868,7 +868,7 @@ LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCanvas *ca
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     st = lnv_uiarea_state_(ui, n);
     if (st == NULL) return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_scroll_area_push_view: the class of the node is not based on ScrollArea");
-    lnv_uidraw_push_edge_fade_(ui->self_mut, canvas, n, st->view);
+    lnv_uidraw_push_view_(ui->self_mut, canvas, n, st->view);
     return LNV_OK;
 }
 

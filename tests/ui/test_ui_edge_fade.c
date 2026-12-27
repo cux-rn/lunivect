@@ -900,10 +900,11 @@ static void test_tree_view(void)
     LNV_CHECK_EQ_U64(r.st.layers, 1u);
     LNV_CHECK_EQ_INT(lnv_wtv_last_focus_ring_mode_for_test_(r.ui, tv), 2u);
 
-    /* Row panel interior at x=60: center (60, 66) full, top (60, 27) dist=10.5/20, bottom (60, 105) dist=9.5/20. */
+    /* From the edges of the box, y=16 and y=116; the border is drawn over the rows. Center (60, 66) full, top (60, 27) 11.5/20,
+     * bottom (60, 105) 10.5/20. */
     ef_check_ratio(r.px, plain, tv_bg, 60, 66, 1.0, 2, "tv mid center");
-    ef_check_ratio(r.px, plain, tv_bg, 60, 27, 10.5 / 20.0, 5, "tv mid top");
-    ef_check_ratio(r.px, plain, tv_bg, 60, 105, 9.5 / 20.0, 5, "tv mid bottom");
+    ef_check_ratio(r.px, plain, tv_bg, 60, 27, 11.5 / 20.0, 5, "tv mid top");
+    ef_check_ratio(r.px, plain, tv_bg, 60, 105, 10.5 / 20.0, 5, "tv mid bottom");
     /* 1px border, outer focus ring, and classic scrollbar untouched! */
     ef_check_same_px(r.px, plain, 16, 66, "tv left border");
     ef_check_same_px(r.px, plain, 60, 16, "tv top border");
@@ -917,7 +918,7 @@ static void test_tree_view(void)
     LNV_CHECK_OK(lnv_node_set_float(r.ui, tv, LNV_PROP_EDGE_FADE, 20.0f));
     ef_render(&r);
     ef_check_ratio(r.px, plain, tv_bg, 60, 22, 1.0, 2, "tv start top unfaded");
-    ef_check_ratio(r.px, plain, tv_bg, 60, 105, 9.5 / 20.0, 5, "tv start bottom faded");
+    ef_check_ratio(r.px, plain, tv_bg, 60, 105, 10.5 / 20.0, 5, "tv start bottom faded");
 
     /* RTL vertical still fades top/bottom cleanly. */
     LNV_CHECK_OK(lnv_node_set_enum(r.ui, tv, LNV_PROP_DIRECTION, 2u));
@@ -1519,6 +1520,196 @@ static void test_hit_and_a11y(void)
     ef_close(&r);
 }
 
+/* ==== 11. Padding, a `draw` of one's own, and the border ====================================== */
+
+enum { EF_LIST = 0, EF_TREE, EF_TABLE, EF_ROWS };
+
+static const LnvColor8 EF_THIN = {60u, 200u, 120u, 90u};
+
+static void ef_own_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LnvPaint p = lnv_paint_solid(EF_BDR);
+    LNV_UNUSED(self);
+    lnv_canvas_fill_rect(canvas, bounds, &p);
+}
+
+static LnvWidgetClassId ef_register_own_draw(LnvUi *ui, const char *base)
+{
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    cb.draw = ef_own_draw;
+    d.name = "EfOwnDraw";
+    d.base = base;
+    d.focusable = true;
+    d.semantic_role = LNV_ROLE_LIST;
+    d.callbacks = &cb;
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &id));
+    return id;
+}
+
+static void ef_rows_tree_bind(LnvUi *ui, LnvNode item, const LnvTreeModel *m, uint64_t nid, uint32_t depth, bool exp, bool has_c, void *u)
+{
+    ef_tv_bind(ui, item, m, nid, depth, exp, has_c, u);
+    ef_set_bg(ui, item, *(const LnvColor8 *)u);
+}
+
+static void ef_rows_cell_bind(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row, uint32_t col_id, void *u)
+{
+    ef_tb_bind(ui, cell, m, row, col_id, u);
+    ef_set_bg(ui, cell, *(const LnvColor8 *)u);
+}
+
+/* 40 rows of 20 DIP, each full of `color`, in a box of 140 x 120 at (20, 12), with row 4 selected. */
+static LnvNode ef_rows_make(EfRig *r, int kind, LnvWidgetClassId cls, const LnvColor8 *color)
+{
+    static EfListModel lm;
+    static EfTreeModel tm;
+    const uint32_t row = 4u;
+    LnvNode n = {0u};
+    lm.base.vtbl = &g_ef_lm_vtbl;
+    lm.count = 40u;
+    tm.base.vtbl = &g_ef_tm_vtbl;
+    tm.count = 40u;
+    LNV_CHECK_OK(lnv_node_create(r->ui, cls, &n));
+    LNV_CHECK_OK(lnv_node_append(r->ui, r->page, n));
+    ef_place(r->ui, n, 20.0f, 12.0f, 140.0f, 120.0f);
+    LNV_CHECK_OK(lnv_node_set_float(r->ui, n, kind == EF_TABLE ? LNV_PROP_ROW_HEIGHT : LNV_PROP_ITEM_EXTENT, 20.0f));
+    if (kind == EF_LIST) {
+        LnvListViewDelegate d = lnv_list_view_delegate_default();
+        d.create_item = ef_lv_create;
+        d.bind_item = ef_lv_bind;
+        d.user = (void *)(uintptr_t)color;
+        LNV_CHECK_OK(lnv_list_view_set_delegate(r->ui, n, &d));
+        LNV_CHECK_OK(lnv_list_view_set_model(r->ui, n, &lm.base));
+        LNV_CHECK_OK(lnv_list_view_set_selection(r->ui, n, &row, 1u));
+    } else if (kind == EF_TREE) {
+        LnvTreeViewDelegate d = lnv_tree_view_delegate_default();
+        d.create_item = ef_lv_create;
+        d.bind_item = ef_rows_tree_bind;
+        d.user = (void *)(uintptr_t)color;
+        LNV_CHECK_OK(lnv_tree_view_set_delegate(r->ui, n, &d));
+        LNV_CHECK_OK(lnv_tree_view_set_model(r->ui, n, &tm.base));
+        LNV_CHECK_OK(lnv_tree_view_select_node(r->ui, n, (uint64_t)row + 1u, true));
+    } else {
+        LnvTableCellDelegate d = lnv_table_cell_delegate_default();
+        LnvTableColumnDesc col = lnv_table_column_desc_default();
+        col.column_id = 1u;
+        col.title_utf8 = "A";
+        col.width_dip = 400.0f;
+        d.create_cell = ef_tb_create;
+        d.bind_cell = ef_rows_cell_bind;
+        d.user = (void *)(uintptr_t)color;
+        LNV_CHECK_OK(lnv_node_set_float(r->ui, n, LNV_PROP_HEADER_HEIGHT, 20.0f));
+        LNV_CHECK_OK(lnv_table_view_set_columns(r->ui, n, &col, 1u));
+        LNV_CHECK_OK(lnv_table_view_set_delegate(r->ui, n, &d));
+        LNV_CHECK_OK(lnv_table_view_set_model(r->ui, n, &lm.base));
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(r->ui, n, row, true));
+    }
+    return n;
+}
+
+static void ef_rows_drop(EfRig *r, int kind, LnvNode n)
+{
+    if (kind == EF_LIST) LNV_CHECK_OK(lnv_list_view_set_model(r->ui, n, NULL));
+    else if (kind == EF_TREE) LNV_CHECK_OK(lnv_tree_view_set_model(r->ui, n, NULL));
+    else LNV_CHECK_OK(lnv_table_view_set_model(r->ui, n, NULL));
+}
+
+static const char *const g_ef_rows_name[EF_ROWS] = {"ListView", "TreeView", "TableView"};
+static const LnvWidgetClassId g_ef_rows_class[EF_ROWS] = {LNV_WIDGET_LIST_VIEW, LNV_WIDGET_TREE_VIEW, LNV_WIDGET_TABLE_VIEW};
+
+/* The rows run through the padding up to the border, and fade there: not where the padding begins. */
+static void test_padding(void)
+{
+    static EfRig r;
+    static unsigned char plain[EF_W * EF_H * 4u];
+    int kind;
+    for (kind = 0; kind < EF_TABLE; ++kind) {
+        const LnvColor8 bg = kind == EF_LIST ? EF_BG : lnv_color8(0xFAu, 0xFBu, 0xFCu, 255u);
+        LnvValue pad = lnv_value_thickness(lnv_thickness_all(14.0f));
+        const int border = kind == EF_LIST ? 1 : 0;   /* that of a TreeView is only drawn, above the rows */
+        LnvNode n;
+        int y;
+        if (!ef_open(&r, true, false)) return;
+        n = ef_rows_make(&r, kind, g_ef_rows_class[kind], &EF_FG);
+        if (kind == EF_LIST) ef_set_bg(r.ui, n, EF_BG);
+        LNV_CHECK_OK(lnv_node_set(r.ui, n, LNV_PROP_PADDING, &pad));
+        ef_step(&r, EF_FRAME_NS);
+        ef_set_scroll(r.ui, n, 0.0f, 250.0f);
+        ef_render(&r);
+        memcpy(plain, r.px, sizeof(plain));
+        LNV_CHECK_OK(lnv_node_set_float(r.ui, n, LNV_PROP_EDGE_FADE, 20.0f));
+        ef_render(&r);
+        for (y = 2; y < 30; ++y) {
+            const unsigned char *p = ef_at(plain, 90, 12 + y);
+            if (p[0] != EF_FG.r || p[1] != EF_FG.g || p[2] != EF_FG.b) continue;   /* the line between two rows */
+            ef_check_ratio(r.px, plain, bg, 90, 12 + y, fmin(1.0, ((double)(y - border) + 0.5) / 20.0), 4, g_ef_rows_name[kind]);
+        }
+        LNV_CHECK_EQ_INT(ef_at(plain, 90, 12 + 6)[0], EF_FG.r);   /* there is a row in the padding */
+        ef_rows_drop(&r, kind, n);
+        ef_close(&r);
+    }
+}
+
+/* A class with its own `draw` has nothing of what its base class draws: no selection, stripes, border or focus. */
+static void test_own_draw(void)
+{
+    static EfRig r;
+    int kind, fade, x;
+    for (kind = 0; kind < EF_ROWS; ++kind) {
+        for (fade = 0; fade < 2; ++fade) {
+            const int first = kind == EF_TABLE ? 12 + 20 : 12;   /* of the rows */
+            const unsigned char *a;
+            LnvNode n;
+            int row;
+            if (!ef_open(&r, true, true)) return;
+            n = ef_rows_make(&r, kind, ef_register_own_draw(r.ui, g_ef_rows_name[kind]), &EF_THIN);
+            LNV_CHECK_OK(lnv_node_focus(r.ui, n, LNV_FOCUS_TAB));
+            if (fade) LNV_CHECK_OK(lnv_node_set_float(r.ui, n, LNV_PROP_EDGE_FADE, 6.0f));
+            ef_set_scroll(r.ui, n, 0.0f, 40.0f);   /* row 4 is the third that is seen */
+            ef_render(&r);
+            /* Through what is on them the rows look alike, the selected one as well. */
+            a = ef_at(r.px, 90, first + 20 + 7);
+            for (row = 2; row < 4; ++row) LNV_CHECK_EQ_INT(memcmp(ef_at(r.px, 90, first + row * 20 + 7), a, 4u), 0);
+            LNV_CHECK(abs((int)a[0] - (60 * 90 + (int)EF_BDR.r * 165) / 255) <= 2);
+            /* The header is that of the class too. */
+            for (x = 21; kind == EF_TABLE && x < 159; ++x) LNV_CHECK_EQ_INT(ef_at(r.px, x, 12)[0], EF_BDR.r);
+            ef_rows_drop(&r, kind, n);
+            ef_close(&r);
+        }
+    }
+}
+
+/* The border of TreeView and TableView is above the rows, with and without a fade. */
+static void test_border_over_rows(void)
+{
+    static EfRig r;
+    int kind, fade;
+    for (kind = EF_TREE; kind < EF_ROWS; ++kind) {
+        for (fade = 0; fade < 2; ++fade) {
+            LnvNode n;
+            LnvColor8 border;
+            LnvValue v;
+            int y;
+            if (!ef_open(&r, true, true)) return;
+            n = ef_rows_make(&r, kind, g_ef_rows_class[kind], &EF_FG);
+            if (fade) LNV_CHECK_OK(lnv_node_set_float(r.ui, n, LNV_PROP_EDGE_FADE, 20.0f));
+            ef_set_scroll(r.ui, n, 30.0f, 250.0f);
+            ef_render(&r);
+            LNV_CHECK_OK(lnv_node_theme_token(r.ui, n, "color.border", &v));
+            border = v.type == LNV_VALUE_COLOR ? v.u.color : v.u.brush.color;
+            for (y = 40; y < 120; ++y) {
+                const unsigned char *p = ef_at(r.px, 20, y);
+                LNV_CHECK(abs((int)p[0] - (int)border.r) <= 1 && abs((int)p[1] - (int)border.g) <= 1 && abs((int)p[2] - (int)border.b) <= 1);
+            }
+            ef_rows_drop(&r, kind, n);
+            ef_close(&r);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_edge_fade) = {
     {"ui.edge_fade.property_and_errors", test_property_and_errors},
     {"ui.edge_fade.scroll_view", test_scroll_view},
@@ -1530,5 +1721,8 @@ LNV_TEST_SUITE(ui_edge_fade) = {
     {"ui.edge_fade.zero_width_identical", test_zero_width_identical},
     {"ui.edge_fade.partial_redraw", test_partial_redraw},
     {"ui.edge_fade.hit_and_a11y", test_hit_and_a11y},
+    {"ui.edge_fade.padding", test_padding},
+    {"ui.edge_fade.own_draw", test_own_draw},
+    {"ui.edge_fade.border_over_rows", test_border_over_rows},
 };
 LNV_TEST_SUITE_COUNT(ui_edge_fade);

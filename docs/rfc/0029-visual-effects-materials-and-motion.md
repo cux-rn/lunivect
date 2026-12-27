@@ -1386,7 +1386,7 @@ LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCa
 1. **渐隐**是线性的，和 `LNV_FILTER_FADE` 相同；角上是两个方向相乘。相对两边的宽度之和超过矩形时按比例缩小。
 2. **属性 `edgeFade`**：Float，DIP，默认 0，可绑定、可动画；`ScrollView`、`ListView`、`TreeView`、`TableView`、`TextArea`、`ScrollArea` 都有。
 3. 某一边的宽度是 `min(edgeFade, 朝那一边还能滚动的距离)`：滚到头时是 0，离开时随滚动距离连续变宽，不需要单独的动画，所以减少动画时也一样。左右按几何方向，从右到左时跟着内容走。被手指拉过头时那一边不渐隐。
-4. 只有内容渐隐，背景、边框、焦点框、滚动条和 `TableView` 的表头不变。渐隐在内容被裁掉的地方，不在 `contentInsets` 处。
+4. 只有内容渐隐，背景、边框、焦点框、滚动条和 `TableView` 的表头不变。渐隐从内容被裁掉的地方开始，也就是边框的内侧，不在 `padding` 和 `contentInsets` 处：滚动的内容会经过它们。自己写了 `draw` 的派生类，基类的行、表头和边框都不画，内容照样渐隐。
 5. 不渐隐时没有多余的图层。渐隐时多一个视口大小的图层。
 6. **宽度全是 0 时只是裁剪**，不是图层。外面有不透明度、里面有互相重叠的半透明内容，或者里面用了会清掉背景的混合模式（`DST_IN`、`SRC` 等）时，这两者看起来不同，渐隐开始和结束时会跳一下。需要时应用自己在外面加一个 `lnv_canvas_push_layer`。默认不加，因为滚到头的列表是常态，那时不该多付一个图层。
 

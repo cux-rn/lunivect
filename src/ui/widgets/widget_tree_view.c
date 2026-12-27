@@ -59,7 +59,6 @@ typedef struct LnvUiTreeViewState_ {
     uint64_t struct_version;
     int32_t hovered_row;
     float last_viewport_h;
-    LnvRect fade_area;
     bool tree_dirty;
     bool needs_rebind_all;
     bool bound_rtl; /* the direction the rows were bound for */
@@ -154,16 +153,11 @@ static void lnv_wtv_set_scroll_y_(LnvUi *ui, LnvNode tree_view, const LnvUiNode_
 
 static void lnv_wtv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
 {
-    const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
     double max_y = lnv_wtv_max_scroll_(ui, n);
     double cur_y = (double)lnv_wtv_scroll_y_(ui, n);
     if (cur_y > max_y) cur_y = max_y;
     io_range->back[1] = cur_y;
     io_range->forward[1] = max_y - cur_y;
-    if (st != NULL) {
-        io_range->fade_area = st->fade_area;
-        io_range->has_fade_area = true;
-    }
 }
 
 static void lnv_wtv_scroll_by_(LnvUi *ui, LnvNode tree_view, const double *delta)
@@ -811,9 +805,6 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
     indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
     st->last_viewport_h = content_rect.h;
-    st->fade_area = (content_rect.w > 2.0f && content_rect.h > 2.0f)
-                        ? lnv_rect(content_rect.x + 1.0f, content_rect.y + 1.0f, content_rect.w - 2.0f, content_rect.h - 2.0f)
-                        : content_rect;
     scroll_y = lnv_wtv_scroll_y_(self->ui, n);
     if ((double)scroll_y > lnv_wtv_max_scroll_(self->ui, n)) { /* there is less to show than before */
         scroll_y = (float)lnv_wtv_max_scroll_(self->ui, n);
@@ -990,7 +981,7 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     lnv_canvas_fill_rounded_rect(canvas, bounds, lnv_w_theme_radii_(self->ui, n, "radius.sm", 5.0f), &bp);
 }
 
-static void lnv_wtv_content_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
+static void lnv_wtv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over)
 {
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)n->widget_state;
     LnvColor8 border_c, accent_c, sel_bg, hover_bg, guide_c;
@@ -998,7 +989,11 @@ static void lnv_wtv_content_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanva
     float item_ext, scroll_y = 0.0f;
     uint32_t first_row, last_row, i;
     bool focused;
-    if (st == NULL || n == NULL) return;
+    if (st == NULL) return;
+    if (over) {
+        lnv_w_draw_border_and_focus_(ui, n, canvas, bounds, &st->last_focus_ring_mode);
+        return;
+    }
     border_c = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(0xD8u, 0xDEu, 0xE8u, 0xFFu));
     accent_c = lnv_w_theme_color_(ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
     sel_bg = lnv_w_theme_color_(ui, n, "color.list.selected",
@@ -1073,18 +1068,10 @@ static void lnv_wtv_content_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanva
     }
 }
 
-static void lnv_wtv_post_draw_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds)
-{
-    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)n->widget_state;
-    if (st != NULL) lnv_w_draw_border_and_focus_(ui, n, canvas, bounds, &st->last_focus_ring_mode);
-}
-
 static void lnv_wtv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
 {
     const LnvUiTreeViewState_ *st = (const LnvUiTreeViewState_ *)n->widget_state;
-    LnvRect cr;
-    if (st == NULL) return;
-    cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     if (cr.w > 2.0f && cr.h > 2.0f) cr = lnv_rect(cr.x + 1.0f, cr.y + 1.0f, cr.w - 2.0f, cr.h - 2.0f); /* the border */
     out->area[1] = lnv_uiscroll_inside_(cr, lnv_uiscroll_insets_(ui, n));
     out->view[1] = (double)out->area[1].h;
@@ -2097,10 +2084,10 @@ static const LnvUiCallbacksSem_ lnv_cb_tree_view_ = {
     lnv_wtv_sem_focused_sub_, lnv_wtv_sem_hit_test_sub_
 };
 
-static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, lnv_wtv_post_draw_, NULL,
+static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, NULL, NULL,
                                                        lnv_wtv_scroll_range_, lnv_wtv_scroll_by_,
                                                        NULL, lnv_wtv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       lnv_wtv_content_draw_};
+                                                       lnv_wtv_draw_more_};
 
 LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui)
 {

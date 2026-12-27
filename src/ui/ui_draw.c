@@ -65,36 +65,36 @@ void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect)
     lnv_uidraw_push_clip_(ui, canvas, rect, lnv_corner_radii(0.0f));
 }
 
-static bool lnv_uidraw_push_clip_or_fade_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n,
-                                          const LnvUiClassHooks_ *hooks, LnvRect rect, bool always_clip)
+static bool lnv_uidraw_fades_(LnvInsets fade)
 {
-    LnvRect area = rect;
-    bool has_area = false;
-    if (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count != 0u || n->style_set != NULL) {
-        LnvInsets fade = lnv_uiscroll_edge_fade_area_(ui, n, &area, &has_area);
-        if (fade.left > 0.0f || fade.top > 0.0f || fade.right > 0.0f || fade.bottom > 0.0f) {
-            if (!has_area) {
-                area = rect;
-                if (hooks != NULL && hooks->child_area != NULL) (void)hooks->child_area(ui, n, &area);
-            }
-            lnv_canvas_push_edge_fade(canvas, area, fade);
-            return true;
-        }
-    }
-    if (always_clip) {
-        lnv_uidraw_push_clip_rect_(ui, canvas, rect);
-        return true;
-    }
-    if (hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, n, &area)) {
-        lnv_uidraw_push_clip_rect_(ui, canvas, area);
-        return true;
-    }
-    return false;
+    return fade.left > 0.0f || fade.top > 0.0f || fade.right > 0.0f || fade.bottom > 0.0f;
 }
 
-void lnv_uidraw_push_edge_fade_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect)
+void lnv_uidraw_push_view_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect)
 {
-    (void)lnv_uidraw_push_clip_or_fade_(ui, canvas, n, NULL, rect, true);
+    LnvInsets fade = lnv_uiscroll_edge_fade_(ui, n);
+    if (lnv_uidraw_fades_(fade)) lnv_canvas_push_edge_fade(canvas, rect, fade);
+    else lnv_uidraw_push_clip_rect_(ui, canvas, rect);
+}
+
+/* What the children are drawn in. False: the clip of the node will do, and nothing has been pushed. */
+static bool lnv_uidraw_push_child_area_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const LnvUiClassHooks_ *hooks, LnvRect box)
+{
+    LnvRect area = box;
+    LnvInsets fade;
+    bool clips;
+    if (hooks == NULL) return false;
+    clips = hooks->child_area != NULL && hooks->child_area(ui, n, &area);
+    fade = lnv_uiscroll_edge_fade_(ui, n);
+    if (lnv_uidraw_fades_(fade)) {
+        /* From where the content is cut off, the inner side of the border: not from the padding, which it moves through. */
+        LnvThickness b = lnv_uilay_border_(ui, n);
+        lnv_canvas_push_edge_fade(canvas, lnv_rect_intersect(area, lnv_rect(box.x + b.left, box.y + b.top, fmaxf(0.0f, box.w - b.left - b.right),
+                                                                            fmaxf(0.0f, box.h - b.top - b.bottom))), fade);
+        return true;
+    }
+    if (clips) lnv_uidraw_push_clip_rect_(ui, canvas, area);
+    return clips;
 }
 
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
@@ -129,6 +129,7 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
     uint32_t pushes = 0u;
+    bool more;
     float opacity = 1.0f;
     LnvRect local_r;
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
@@ -251,72 +252,69 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         lnv_canvas_pop_guard(canvas);
     }
 
-    /* 5. Content draw + children in ascending (z_index, doc_order) with zero steady-state allocations. */
-    {
-        const bool has_content_draw = hooks != NULL && hooks->content_draw != NULL;
-        if (has_content_draw || n->child_count > 0u) {
-            bool pushed_child_clip = lnv_uidraw_push_clip_or_fade_(ui, canvas, n, hooks, local_r, false);
-            if (has_content_draw) hooks->content_draw(ui, n, canvas, local_r);
-            if (n->child_count > 0u) {
-                if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
-                    LnvNode ch = n->first_child;
-                    while (ch.id != 0u) {
-                        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-                        if (cn == NULL) break;
-                        lnv_uidraw_node_rec_(ui, canvas, cn);
-                        ch = cn->next_sibling;
-                    }
-                } else {
-                    LnvVec *zvec = &ui->ev_zorder_scratch;
-                    size_t mark = zvec->count;
-                    size_t next_cnt = 0u;
-                    if (!lnv_add_overflow_size(mark, (size_t)n->child_count, &next_cnt) &&
-                        lnv_vec_reserve(zvec, next_cnt) == LNV_OK) {
-                        uint32_t cnt = 0u, i;
-                        LnvNode ch = n->first_child;
-                        zvec->count = next_cnt;
-                        while (ch.id != 0u && cnt < n->child_count) {
-                            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-                            LnvUiZChild_ *item;
-                            if (cn == NULL) break;
-                            item = LNV_VEC_AT(zvec, LnvUiZChild_, mark + cnt);
-                            item->node = ch;
-                            item->z_index = cn->layout_cache.z_index;
-                            item->doc_order = cnt;
-                            cnt++;
-                            ch = cn->next_sibling;
-                        }
-                        zvec->count = mark + cnt;
-                        if (cnt > 1u) {
-                            qsort(LNV_VEC_AT(zvec, LnvUiZChild_, mark), cnt, sizeof(LnvUiZChild_), lnv_uidraw_zchild_asc_cmp_);
-                        }
-                        for (i = 0u; i < cnt; ++i) {
-                            LnvNode c_h = LNV_VEC_AT(zvec, LnvUiZChild_, mark + i)->node;
-                            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c_h);
-                            lnv_uidraw_node_rec_(ui, canvas, cn);
-                        }
-                        zvec->count = mark;
-                    } else {
-                        /* OOM fallback: zero-allocation scan in ascending (z_index, doc_order) (finding 19). */
-                        bool has_prev = false;
-                        int32_t prev_z = 0, cur_z = 0;
-                        uint32_t prev_doc = 0u, cur_doc = 0u;
-                        const LnvUiNode_ *cn;
-                        while ((cn = lnv_uiev_next_zchild_(ui, n, false, has_prev, prev_z, prev_doc, &cur_z, &cur_doc)) != NULL) {
-                            has_prev = true;
-                            prev_z = cur_z;
-                            prev_doc = cur_doc;
-                            lnv_uidraw_node_rec_(ui, canvas, cn);
-                        }
-                    }
+    /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
+    more = hooks != NULL && hooks->draw_more != NULL && lnv_ui_level_(ui, cls, LNV_UI_CB_(draw))->id < LNV_UI_CUSTOM_ID_FIRST;
+    if (n->child_count > 0u || more) {
+        bool pushed_child_clip = lnv_uidraw_push_child_area_(ui, canvas, n, hooks, local_r);
+        if (more) hooks->draw_more(ui, n, canvas, local_r, false);
+        if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
+            LnvNode ch = n->first_child;
+            while (ch.id != 0u) {
+                const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+                if (cn == NULL) break;
+                lnv_uidraw_node_rec_(ui, canvas, cn);
+                ch = cn->next_sibling;
+            }
+        } else {
+            LnvVec *zvec = &ui->ev_zorder_scratch;
+            size_t mark = zvec->count;
+            size_t next_cnt = 0u;
+            if (!lnv_add_overflow_size(mark, (size_t)n->child_count, &next_cnt) &&
+                lnv_vec_reserve(zvec, next_cnt) == LNV_OK) {
+                uint32_t cnt = 0u, i;
+                LnvNode ch = n->first_child;
+                zvec->count = next_cnt;
+                while (ch.id != 0u && cnt < n->child_count) {
+                    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+                    LnvUiZChild_ *item;
+                    if (cn == NULL) break;
+                    item = LNV_VEC_AT(zvec, LnvUiZChild_, mark + cnt);
+                    item->node = ch;
+                    item->z_index = cn->layout_cache.z_index;
+                    item->doc_order = cnt;
+                    cnt++;
+                    ch = cn->next_sibling;
+                }
+                zvec->count = mark + cnt;
+                if (cnt > 1u) {
+                    qsort(LNV_VEC_AT(zvec, LnvUiZChild_, mark), cnt, sizeof(LnvUiZChild_), lnv_uidraw_zchild_asc_cmp_);
+                }
+                for (i = 0u; i < cnt; ++i) {
+                    LnvNode c_h = LNV_VEC_AT(zvec, LnvUiZChild_, mark + i)->node;
+                    const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c_h);
+                    lnv_uidraw_node_rec_(ui, canvas, cn);
+                }
+                zvec->count = mark;
+            } else {
+                /* OOM fallback: zero-allocation scan in ascending (z_index, doc_order) (finding 19). */
+                bool has_prev = false;
+                int32_t prev_z = 0, cur_z = 0;
+                uint32_t prev_doc = 0u, cur_doc = 0u;
+                const LnvUiNode_ *cn;
+                while ((cn = lnv_uiev_next_zchild_(ui, n, false, has_prev, prev_z, prev_doc, &cur_z, &cur_doc)) != NULL) {
+                    has_prev = true;
+                    prev_z = cur_z;
+                    prev_doc = cur_doc;
+                    lnv_uidraw_node_rec_(ui, canvas, cn);
                 }
             }
-            if (pushed_child_clip) {
-                lnv_canvas_pop(canvas);
-            }
+        }
+        if (pushed_child_clip) {
+            lnv_canvas_pop(canvas);
         }
     }
 
+    if (more) hooks->draw_more(ui, n, canvas, local_r, true);
     if (hooks != NULL && hooks->post_draw != NULL) hooks->post_draw(ui, n, canvas, local_r);
     if (hooks != NULL && hooks->scroll_bars != NULL) lnv_uisb_draw_(ui, n, canvas);
 
