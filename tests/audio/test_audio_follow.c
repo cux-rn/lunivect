@@ -2174,6 +2174,61 @@ static void test_follow_while_rendering(void)
     fw_close_(&w);
 }
 
+typedef struct FwEosInject_ {
+    LnvAudioStream target;
+    bool           fired;
+} FwEosInject_;
+
+static void fw_inject_eos_after_follow_at_(LnvAudioOutput *output, uint64_t stream_id, void *user)
+{
+    FwEosInject_ *inj = (FwEosInject_ *)user;
+    if (!inj->fired && stream_id == inj->target.id) {
+        inj->fired = true;
+        (void)lnv_audio_stream_mark_eos(output, inj->target);
+    }
+}
+
+/* [KI-1246] Injecting mark_eos between lnv_rt_follow_at_ and lnv_rt_pull_stream_dev_rate_ must not
+ * produce a torn view where follow_at missed EOS while pull saw EOS and ended prev without underrun
+ * (inserting a silent gap before next). */
+static void test_follow_eos_snapshot_consistent(void)
+{
+    Fw_ w;
+    LnvAudioStream prev, next;
+    FwEosInject_ inj;
+    LNV_REQUIRE(fw_open_(&w, 48000u, LNV_AUDIO_MODE_STANDARD));
+    prev = fw_stream_(&w, 48000u, 2u);
+    next = fw_stream_(&w, 48000u, 2u);
+    fw_write_codes_(&w, prev, 1u, 2u, 0u, 100u);
+    fw_write_codes_(&w, next, 2u, 2u, 0u, 600u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, next), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, prev), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_follow(w.out, next, prev, NULL), LNV_OK);
+
+    memset(&inj, 0, sizeof(inj));
+    inj.target = prev;
+    w.out->offline_after_follow_at_hook = fw_inject_eos_after_follow_at_;
+    w.out->offline_hook_user = &inj;
+
+    /* Block 0 (512 frames): mark_eos fires mid-block after follow_at. Because EOS had not arrived
+     * at the start of Block 0, prev must observe a consistent non-EOS view for the whole block
+     * (reporting underrun and staying PLAYING, NOT falsely ending with 0 underruns and a 412-frame gap). */
+    fw_render_(&w, 512u, 1u);
+    LNV_CHECK(inj.fired);
+    LNV_CHECK_EQ_INT(fw_state_(&w, prev), LNV_AUDIO_STREAM_PLAYING);
+    LNV_CHECK_EQ_INT(w.ended_n, 0u);
+    LNV_CHECK_EQ_INT(w.underruns, 1u);
+
+    /* Block 1+: prev now observes EOS at block start, ends immediately, and next plays cleanly from frame 512. */
+    w.out->offline_after_follow_at_hook = NULL;
+    fw_render_(&w, 512u, 2u);
+    LNV_CHECK_EQ_INT(fw_state_(&w, prev), LNV_AUDIO_STREAM_ENDED);
+    LNV_CHECK_EQ_INT(fw_state_(&w, next), LNV_AUDIO_STREAM_ENDED);
+    LNV_CHECK_NEAR(w.heard[512u * 2u], fw_code_(2u, 0u, 0u), 1e-6f);
+    LNV_CHECK_NEAR(w.heard[(512u + 599u) * 2u], fw_code_(2u, 599u, 0u), 1e-6f);
+    fw_close_(&w);
+}
+
 LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.seam_every_frame", test_follow_seam_every_frame },
     { "audio.follow.other_formats", test_follow_other_formats },
@@ -2209,5 +2264,6 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.random", test_follow_random },
     { "audio.follow.random_dsps", test_follow_random_dsps },
     { "audio.follow.while_rendering", test_follow_while_rendering },
+    { "audio.follow.eos_snapshot_consistent", test_follow_eos_snapshot_consistent },
 };
 LNV_TEST_SUITE_COUNT(audio_follow);
