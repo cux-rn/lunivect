@@ -1357,6 +1357,14 @@ static bool lnv_uitree_node_in_secondary_viewport_(const LnvUi *ui, LnvNode node
 
 /* Validates moving `child` under `parent` before `before` (RFC-0011 §3). Sets `*out_noop` when `before` is
    `child` itself. Used before the move and again after the callbacks that unlinking `child` can run. */
+/* A node that can still go somewhere. One that is being destroyed, or is in such a one, still answers while the handlers hear of
+ * that; but it is gone after them, so nobody may keep it, and it stays where it is (KI-2204). */
+static LnvUiNode_ *lnv_uitree_movable_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    return n != NULL && (n->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u ? n : NULL;
+}
+
 static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn,
                                           LnvUiNode_ **out_pn, LnvUiNode_ **out_cn, LnvUiNode_ **out_bn, bool *out_noop)
 {
@@ -1367,7 +1375,7 @@ static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode chi
 
     *out_noop = false;
     pn = lnv_ui_get_node_(ui, parent);
-    cn = lnv_ui_get_node_(ui, child);
+    cn = lnv_uitree_movable_(ui, child);
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if ((cn->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: root node cannot be moved", fn);
@@ -1501,7 +1509,7 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
 {
     LnvUiNode_ *pn = lnv_ui_get_node_(ui, parent);
-    LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+    LnvUiNode_ *cn = lnv_uitree_movable_(ui, child);
     uint32_t pdepth, cheight;
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if (cn->parent.id == parent.id) return LNV_OK;
@@ -1532,7 +1540,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
         lnv_uisem_notify_structure_(ui, old_parent);
         ui->callback_depth--;
         pn = lnv_ui_get_node_(ui, parent);
-        cn = lnv_ui_get_node_(ui, child);
+        cn = lnv_uitree_movable_(ui, child);
         if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
         if (cn->parent.id != 0u) return LNV_ERR_PRECONDITION;
         if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) return LNV_ERR_PRECONDITION;
@@ -1648,7 +1656,7 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_node_detach");
     if (r != LNV_OK) return r;
-    n = lnv_ui_get_node_(ui, node);
+    n = lnv_uitree_movable_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_detach: root node cannot be detached");

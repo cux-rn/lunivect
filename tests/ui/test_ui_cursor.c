@@ -853,7 +853,57 @@ static void test_bar_comes(void)
     cu_close_(&g);
 }
 
+/* A finger holds something, and the mouse moves elsewhere: the cursor is that of what is under the mouse. */
+static void test_finger_holds(void)
+{
+    CuRig_ g;
+    LnvEvent ev;
+    LNV_REQUIRE(cu_open_(&g));
+    (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 0.0f, 100.0f, 100.0f), LNV_CURSOR_MOVE);
+    (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 200.0f, 0.0f, 100.0f, 100.0f), LNV_CURSOR_TEXT);
+    cu_frame_(&g);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = g.t;
+    ev.u.pointer.pointer_id = 9u;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = ev.u.pointer.y = 50.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 250.0f, 50.0f), LNV_CURSOR_TEXT);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 350.0f, 50.0f), LNV_CURSOR_DEFAULT);
+    cu_close_(&g);
+}
+
+/* The keyboard on the screen is there, and the focus goes to a field below it: everything moves up under a mouse that rests. */
+static void test_keyboard_pushes(void)
+{
+    CuRig_ g;
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    LnvNode field;
+    LNV_REQUIRE(cu_open_(&g));
+    (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 0.0f, CU_W, 200.0f), LNV_CURSOR_MOVE);
+    (void)cu_with_(&g, cu_node_(&g, g.board, LNV_WIDGET_PANEL, 0.0f, 200.0f, CU_W, 150.0f), LNV_CURSOR_CROSSHAIR);
+    field = cu_node_(&g, g.board, LNV_WIDGET_TEXT_FIELD, 0.0f, 350.0f, 200.0f, 40.0f);
+    in.ime.bottom = 200.0f;
+    in.ime_visible = true;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(g.ui, &in));
+    cu_frame_(&g);
+    LNV_CHECK_EQ_INT(cu_send_(&g, LNV_EVENT_POINTER_MOVE, 250.0f, 100.0f), LNV_CURSOR_MOVE);
+    cu_frame_(&g);
+    LNV_CHECK_OK(lnv_node_focus(g.ui, field, LNV_FOCUS_PROGRAM));
+    cu_frame_(&g);
+    LNV_CHECK(g.ui->ime_pan_y < -110.0f && g.ui->ime_pan_y > -240.0f);
+    LNV_CHECK_EQ_INT(g.cursor, LNV_CURSOR_CROSSHAIR);
+    cu_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_cursor) = {
+    {"ui.cursor.finger_holds", test_finger_holds},
+    {"ui.cursor.keyboard_pushes", test_keyboard_pushes},
     {"ui.cursor.popup_goes", test_popup_goes},
     {"ui.cursor.bar_comes", test_bar_comes},
     {"ui.cursor.same_move", test_same_move},

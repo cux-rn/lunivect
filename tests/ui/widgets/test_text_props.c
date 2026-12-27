@@ -2261,6 +2261,50 @@ static void tp_types_(TpEnv_ *e, LnvEventType type, const char *text)
 
 static const char *tp_text_(const TpEnv_ *e, LnvNode n) { return lnv_node_get_string(e->ui, n, LNV_PROP_TEXT, NULL); }
 
+static uint32_t g_tp_selections; /* that a screen reader has heard of */
+
+static void tp_reader_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_TEXT_SEL_CHANGED && events[i].id.node.id == ((const LnvNode *)user)->id) g_tp_selections++;
+    }
+}
+
+/* What is around a TextField has to know of a selection from code: a screen reader, and the input method, which shows what it has beside
+ * the caret. An unfinished composition is gone from the text at once, and so is the room that it had there. */
+static void test_tp_selection_is_told(void)
+{
+    TpEnv_ e;
+    LnvNode field;
+    float at;
+    LNV_REQUIRE(tp_init_(&e, true));
+    field = tp_add_(&e, LNV_WIDGET_TEXT_FIELD, LNV_PROP_TEXT, "abcdef");
+    tp_size_(&e, field, 300.0f, 30.0f);
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(e.ui, tp_reader_, &field));
+    g_tp_selections = 0u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(6u, 6u)));
+    tp_pump_(&e);
+    LNV_CHECK_EQ_U64(g_tp_selections, 1u);
+    at = e.ime.x;
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(2u, 2u)));
+    tp_pump_(&e);
+    LNV_CHECK(e.ime.x < at - 5.0f);
+    LNV_CHECK_EQ_U64(g_tp_selections, 2u);
+    tp_types_(&e, LNV_EVENT_TEXT_EDITING, "\xC3\xA9\xC3\xA9"); /* two letters, four bytes, before the caret that comes */
+    LNV_CHECK(lnv_uitf_is_composing_(e.ui, field));
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(6u, 6u)));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(6u, 6u))); /* the text has been measured again in between */
+    LNV_CHECK(fabsf(e.ime.x - at) < 0.01f);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(e.ui, NULL, NULL));
+    tp_done_(&e);
+}
+
 static void test_tp_select_from_code(void)
 {
     static const char text[] = "h\xC3\xA9llo world";     /* 12 bytes */
@@ -2506,6 +2550,7 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.fit_semantics", test_tp_fit_semantics},
     {"ui.text.fit_out_of_memory", test_tp_fit_out_of_memory},
     {"ui.text.select_from_code", test_tp_select_from_code},
+    {"ui.text.selection_is_told", test_tp_selection_is_told},
     {"ui.text.focus_after_enabling", test_tp_focus_after_enabling},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);
