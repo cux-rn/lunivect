@@ -83,7 +83,7 @@ struct LnvMediaAudioFeeder {
     int64_t               flush_since_ns; /* for lnv_media_wait_for_flush_ (protected by mutex) */
     uint32_t              end_margin_frames;
 
-    /* Written under mutex; atomic for the non-blocking lnv_media_audio_feeder_stats (RFC-0013 §3.7). */
+    /* Written under mutex; stats briefly locks mutex to update heard progress before reading these. */
     LnvAtomicU64          total_frames_pushed;
     LnvAtomicU64          current_track_frame;
     LnvAtomicU32          queued_next_count;
