@@ -849,6 +849,10 @@ static LnvResult mp4_parse_stsd_(const LnvAllocator *alloc, LnvMediaReader_ *r,
 static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, int64_t start, int64_t end,
                                  Mp4TrackBuild_ *tb, uint32_t *box_count)
 {
+    const bool is_video = tb->handler_fourcc == MP4_FCC('v','i','d','e');
+    const bool is_sub = tb->handler_fourcc == MP4_FCC('s','b','t','l') ||
+                        tb->handler_fourcc == MP4_FCC('t','e','x','t') ||
+                        tb->handler_fourcc == MP4_FCC('s','u','b','t');
     int64_t pos = start;
     while (pos + 8 <= end && *box_count < LNV_MEDIA_MAX_BOX_SCAN) {
         uint32_t fcc = 0u;
@@ -857,8 +861,10 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
         if (!mp4_read_box_hdr_(r, pos, end, &fcc, &pay, &next)) break;
 
         if (fcc == MP4_FCC('s','t','s','d')) {
-            LnvResult sr = mp4_parse_stsd_(alloc, r, pay, next, tb);
-            if (sr != LNV_OK) return sr;
+            if (is_video || is_sub) {
+                LnvResult sr = mp4_parse_stsd_(alloc, r, pay, next, tb);
+                if (sr != LNV_OK) return sr;
+            }
         } else if (fcc == MP4_FCC('s','t','t','s') && next - pay >= 8 && tb->stts == NULL) {
             uint8_t h[8];
             uint32_t n, i;
@@ -876,6 +882,8 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
                     }
                 }
             }
+        } else if (!is_video) {
+            /* Non-video tracks only need stts (and stsd for subtitle codecs), not video sample tables. */
         } else if (fcc == MP4_FCC('c','t','t','s') && next - pay >= 8 && tb->ctts == NULL) {
             uint8_t h[8];
             uint32_t n, i;
