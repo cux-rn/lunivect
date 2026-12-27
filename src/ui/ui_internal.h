@@ -236,6 +236,7 @@ typedef struct LnvUiScrollRange_ {
     bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
     bool   slants;              /* out: a finger moves it along both axes at the same time */
+    bool   no_bounce;           /* out: stop at the ends with no overscroll rubber-banding */
     double goal[2];
 } LnvUiScrollRange_;
 

@@ -518,7 +518,7 @@ void lnv_uiscroll_step_(LnvUi *ui)
             bool calm = !lnv_uiscroll_may_move_(ui);
             double decay = LNV_UISCROLL_DECAY_ * (calm ? LNV_UISCROLL_DECAY_SHORT_ : 1.0);
             for (a = 0; a < 2; ++a) {
-                double room = calm ? 0.0 : fmax(0.0, (double)(a == 0 ? n->layout.bounds.w : n->layout.bounds.h));
+                double room = (calm || range.no_bounce) ? 0.0 : fmax(0.0, (double)(a == 0 ? n->layout.bounds.w : n->layout.bounds.h));
                 move[a] = lnv_uiscroll_finger_axis_(m, a, &range, dt, px, room, decay, first, &over[a]);
             }
             lnv_uiscroll_show_over_(ui, m, (float)(floor(m->over[0] / px + 0.5) * px), (float)(floor(m->over[1] / px + 0.5) * px));

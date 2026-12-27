@@ -812,11 +812,13 @@ static bool lnv_uizoom_pinches_(const LnvUi *ui, const LnvUiNode_ *n)
 static LNV_UI_NOINLINE_ bool lnv_uizoom_scrolls_inside_(const LnvUi *ui, LnvNode from, LnvNode node)
 {
     const LnvUiNode_ *n;
+    const LnvNode start = from;
     for (; from.id != node.id && (n = lnv_ui_get_node_(ui, from)) != NULL; from = n->parent) {
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
         const LnvUiAreaState_ *st = lnv_uiarea_state_(ui, n);
         LnvUiScrollRange_ range;
         if (cls == NULL || cls->hooks == NULL || cls->hooks->scroll_range == NULL) continue;
+        if (lnv_ui_kind_(ui, n) == LNV_WIDGET_TAB_VIEW && from.id != start.id) continue;
         memset(&range, 0, sizeof(range));
         cls->hooks->scroll_range(ui, n, &range);
         if ((st == NULL || (st->flags & LNV_SCROLL_WHEEL_SIDEWAYS) == 0u) && range.back[1] + range.forward[1] > LNV_UIAREA_END_) return true;

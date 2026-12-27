@@ -222,6 +222,7 @@ static bool lnv_wtab_bring_into_view_(LnvUi *ui, LnvNode tab_h, int32_t index)
 }
 
 static float lnv_wtab_target_scroll_for_row_(const LnvUiNode_ *n, uint32_t row);
+static bool lnv_wtab_drag_scroll_to_(LnvUi *ui, LnvUiNode_ *n, float to);
 
 static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bool emit_event)
 {
@@ -644,7 +645,11 @@ static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     if (st->scroll_to_selected && cnt > 0u) {
         st->scroll_to_selected = false;
         if (overflow == 0u && active_idx >= 0 && (uint32_t)active_idx < cnt) {
-            st->bar_scroll = lnv_wtab_target_scroll_for_row_(n, (uint32_t)active_idx);
+            float target = lnv_wtab_target_scroll_for_row_(n, (uint32_t)active_idx);
+            if (target != st->bar_scroll) {
+                st->bar_scroll = target;
+                lnv_uiscroll_stop_(ui, self->node);
+            }
         }
     }
 
@@ -914,15 +919,12 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         const LnvPointerEventData *pe = &event->input->u.pointer;
         LnvVec2 pt = event->position;
         if (pe->button == LNV_BUTTON_LEFT && st->has_arrows) {
-            float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
             if (lnv_wtab_pt_in_(pt, st->arrow_prev_rect)) {
-                st->bar_scroll = fmaxf(0.0f, st->bar_scroll - LNV_WTAB_ARROW_STEP);
-                lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                (void)lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll - LNV_WTAB_ARROW_STEP);
                 return true;
             }
             if (lnv_wtab_pt_in_(pt, st->arrow_next_rect)) {
-                st->bar_scroll = fminf(max_s, st->bar_scroll + LNV_WTAB_ARROW_STEP);
-                lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                (void)lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + LNV_WTAB_ARROW_STEP);
                 return true;
             }
         }
@@ -981,18 +983,10 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL && event->target.id == self->node.id) {
         if (lnv_wtab_pt_in_(event->position, st->bar_rect) &&
             lnv_wtab_enum_prop_(ui, n, LNV_PROP_TAB_OVERFLOW, 0u) == 0u) {
-            float max_s = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent);
-            if (max_s > 0.0f) {
+            if (st->bar_content_extent > st->bar_viewport_extent) {
                 LnvVec2 wheel = lnv_uiev_wheel_delta_(event->input, lnv_vec2(st->bar_viewport_extent,
                                                                              st->bar_viewport_extent));
-                float ns = st->bar_scroll + (fabsf(wheel.x) > fabsf(wheel.y) ? wheel.x : wheel.y);
-                if (ns < 0.0f) ns = 0.0f;
-                if (ns > max_s) ns = max_s;
-                if (ns != st->bar_scroll) {
-                    st->bar_scroll = ns;
-                    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-                    return true;
-                }
+                return lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (fabsf(wheel.x) > fabsf(wheel.y) ? wheel.x : wheel.y));
             }
         }
         return false;
@@ -1272,13 +1266,15 @@ static LnvRect lnv_wtab_drag_rect_(const LnvUi *ui, const LnvUiNode_ *n, uint32_
     return slot != NULL ? slot->rect : lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
 }
 
-static void lnv_wtab_drag_scroll_to_(LnvUi *ui, LnvUiNode_ *n, float to)
+static bool lnv_wtab_drag_scroll_to_(LnvUi *ui, LnvUiNode_ *n, float to)
 {
     LnvUiTabViewState_ *st = (LnvUiTabViewState_ *)n->widget_state;
     to = fmaxf(0.0f, fminf(to, st->bar_content_extent - st->bar_viewport_extent));
-    if (to == st->bar_scroll) return; /* also when all tabs have room: both are 0 */
+    if (to == st->bar_scroll) return false; /* also when all tabs have room: both are 0 */
     st->bar_scroll = to;
+    lnv_uiscroll_moved_(ui, n->self_handle);
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    return true;
 }
 
 static float lnv_wtab_target_scroll_for_row_(const LnvUiNode_ *n, uint32_t row)
@@ -1391,6 +1387,7 @@ static void lnv_wtab_drag_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     if (!st->has_arrows) return;
     io_range->back[axis] = st->bar_scroll;
     io_range->forward[axis] = fmaxf(0.0f, st->bar_content_extent - st->bar_viewport_extent - st->bar_scroll);
+    io_range->no_bounce = true;
 }
 
 static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, const double *delta)
@@ -1398,8 +1395,13 @@ static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, const double *delta)
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiTabViewState_ *st = n != NULL ? (const LnvUiTabViewState_ *)n->widget_state : NULL;
     if (st == NULL) return;
-    lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (float)delta[st->vertical_bar ? 1 : 0]);
+    (void)lnv_wtab_drag_scroll_to_(ui, n, st->bar_scroll + (float)delta[st->vertical_bar ? 1 : 0]);
 }
+
+/* Touch pan hook on the class itself: no child_area/clips_children so page bodies are unaffected. */
+static const LnvUiClassHooks_ lnv_hooks_tab_view_ = {
+    false, NULL, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+};
 
 static const LnvUiClassHooks_ lnv_wtab_drag_scroll_ = {
     false, lnv_wtab_drag_area_, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
@@ -1442,7 +1444,10 @@ LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tab_view_, &lnv_cb_tab_view_,
                                                     sizeof(LnvUiTabViewState_), LNV_ALIGNOF(LnvUiTabViewState_));
-    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TAB_VIEW, lnv_wtab_touch_part_);
+    if (r == LNV_OK) {
+        lnv_uireg_set_hooks_(ui, LNV_WIDGET_TAB_VIEW, &lnv_hooks_tab_view_);
+        lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TAB_VIEW, lnv_wtab_touch_part_);
+    }
     return r;
 }
 
