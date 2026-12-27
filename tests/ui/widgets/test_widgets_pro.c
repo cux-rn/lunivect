@@ -19646,6 +19646,54 @@ static void test_pro_combo_box_tab_index(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void test_pro_combo_box_popup_width_follows(void)
+{
+    static const char *const k_items[] = {"Alpha", "Beta", "Gamma"};
+    ProFx_ f;
+    LnvNode cb = {0u}, pop, list;
+    int64_t ts = 1000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_items, 3u));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+
+    /* Opened before the first layout: width is unknown at open time, then follows after layout. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_OPEN, true));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+    LNV_REQUIRE(f.ui->popups.count == 1u);
+    pop = LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, 0u)->content;
+    list = lnv_node_first_child(f.ui, pop);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, pop).w, 260.0f, 0.5f);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, list).w, 254.0f, 0.5f);
+
+    /* Growing width while open widens the popup and its list. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_WIDTH, lnv_length_dp(340.0f)));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, pop).w, 340.0f, 0.5f);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, list).w, 334.0f, 0.5f);
+
+    /* Shrinking width while open narrows the popup, and below 120dp falls back to 180dp. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_WIDTH, lnv_length_dp(150.0f)));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, pop).w, 150.0f, 0.5f);
+
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_WIDTH, lnv_length_dp(90.0f)));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+    LNV_CHECK_NEAR(lnv_node_window_bounds(f.ui, pop).w, 180.0f, 0.5f);
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_OPEN, false));
+    pro_step_frame_(f.ui, 600.0f, 400.0f, ts += 1000000LL);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -19807,5 +19855,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.spin_box_text_input", test_pro_spin_box_text_input},
     {"ui.pro.destroy_while_typing_no_events", test_pro_destroy_while_typing_no_events},
     {"ui.pro.combo_box_tab_index", test_pro_combo_box_tab_index},
+    {"ui.pro.combo_box_popup_width_follows", test_pro_combo_box_popup_width_follows},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
