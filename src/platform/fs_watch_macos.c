@@ -33,8 +33,10 @@
 #ifndef PATH_MAX
 #  define PATH_MAX 4096
 #endif
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/attr.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -48,6 +50,9 @@ typedef struct LnvFswMacRoot_ {
     char *root_path;
     size_t root_len;
     size_t root_alloc;
+    char *full_path;            /* ATTR_CMN_FULLPATH recorded at add(), for whole-path spelling checks */
+    size_t full_len;
+    size_t full_alloc;
     dev_t dev;                  /* of the root, to tell whether it is still the same directory */
     ino_t ino;
     FSEventStreamRef stream;
@@ -294,31 +299,64 @@ static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
     if (pending != NULL) lnv_free(a, pending, cap, 1u);
 }
 
-/* Most volumes find "a" when asked for "A". After a rename from one to the other only the new name exists. */
-static bool lnv_fsw_mac_is_spelled_(const char *full, const char *name)
+typedef struct LnvFswMacFullPathBuf_ {
+    uint32_t length;
+    attribute_set_t returned;
+    attrreference_t fullpath;
+    char text[LNV_FSW_MAX_PATH_BYTES_ + 1u + 64u];
+} LNV_FSW_MAC_PACKED_ LnvFswMacFullPathBuf_;
+
+/* Queries the canonical spelling of `path` via ATTR_CMN_FULLPATH with full buffer bounds checks.
+ * Returns 1 on success, 0 if the path does not exist (ENOENT/ENOTDIR), or -1 if unavailable. */
+static int lnv_fsw_mac_get_fullpath_(const char *path, char *out_buf, size_t out_cap, size_t *out_len)
 {
-    struct {
-        uint32_t length;
-        attribute_set_t returned;
-        attrreference_t name;
-        uint32_t mount_status;               /* directories only; the text of the name follows */
-        char text[3u * 255u + 1u + 8u];
-    } LNV_FSW_MAC_PACKED_ out;
+    LnvFswMacFullPathBuf_ out;
     struct attrlist wanted;
+    const size_t ref_off = offsetof(LnvFswMacFullPathBuf_, fullpath);
+    size_t data_off, data_len, slen;
+    const char *p;
+    const void *nul;
+
     memset(&wanted, 0, sizeof(wanted));
     memset(&out, 0, sizeof(out));
     wanted.bitmapcount = ATTR_BIT_MAP_COUNT;
-    wanted.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME;
-    wanted.dirattr = ATTR_DIR_MOUNTSTATUS;
-    if (getattrlist(full, &wanted, &out, sizeof(out), FSOPT_NOFOLLOW) != 0 ||
-        (out.returned.commonattr & ATTR_CMN_NAME) == 0u) {
-        return true; /* cannot tell */
+    wanted.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_FULLPATH;
+    if (getattrlist(path, &wanted, &out, sizeof(out), FSOPT_NOFOLLOW) != 0) {
+        return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
     }
-    /* What is mounted on "/" or "/Volumes/a" has the name of the volume, which may be any. */
-    if ((out.returned.dirattr & ATTR_DIR_MOUNTSTATUS) != 0u && (out.mount_status & DIR_MNTSTATUS_MNTPOINT) != 0u) {
-        return true;
+    if ((size_t)out.length < ref_off + sizeof(out.fullpath) || (size_t)out.length > sizeof(out)) {
+        return -1;
     }
-    return strcmp((const char *)&out.name + out.name.attr_dataoffset, name) == 0;
+    if ((out.returned.commonattr & ATTR_CMN_FULLPATH) == 0u) return -1;
+    if (out.fullpath.attr_dataoffset < 0) return -1;
+    data_off = (size_t)out.fullpath.attr_dataoffset;
+    data_len = (size_t)out.fullpath.attr_length;
+    if (data_off > (size_t)out.length - ref_off) return -1;
+    if (data_len == 0u || data_len > (size_t)out.length - ref_off - data_off) return -1;
+    p = (const char *)&out + ref_off + data_off;
+    nul = memchr(p, '\0', data_len);
+    if (nul == NULL) return -1;
+    slen = (size_t)((const char *)nul - p);
+    while (slen > 1u && p[slen - 1u] == '/') --slen;
+    if (slen >= out_cap) return -1;
+    memcpy(out_buf, p, slen);
+    out_buf[slen] = '\0';
+    if (out_len != NULL) *out_len = slen;
+    return 1;
+}
+
+/* Most volumes find "a" when asked for "A". After a rename from one to the other only the new spelling exists.
+ * Compare the whole ATTR_CMN_FULLPATH so ancestor and intermediate directory case renames are caught too.
+ * A file with several hard links may answer with the path of another one: then only a change of case is certain. */
+static bool lnv_fsw_mac_is_spelled_(const char *path, const char *expected_full, size_t expected_len, bool hard_links)
+{
+    char actual[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    size_t actual_len = 0u;
+    int got = lnv_fsw_mac_get_fullpath_(path, actual, sizeof(actual), &actual_len);
+    if (got < 0) return true; /* cannot tell */
+    if (got == 0) return false;
+    if (actual_len == expected_len && memcmp(actual, expected_full, actual_len) == 0) return true;
+    return hard_links && strcasecmp(actual, expected_full) != 0;
 }
 
 static void lnv_fsw_mac_look_(LnvFswMacRoot_ *mr, const char *path, FSEventStreamEventFlags fl)
@@ -329,7 +367,9 @@ static void lnv_fsw_mac_look_(LnvFswMacRoot_ *mr, const char *path, FSEventStrea
     const bool was_dir = (fl & kFSEventStreamEventFlagItemIsDir) != 0u;
     const bool was_file = (fl & (kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemIsSymlink)) != 0u;
     char full[LNV_FSW_MAX_PATH_BYTES_ + 1u];
-    size_t full_len = strlen(path), len;
+    char expected[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    const char *expected_ptr = full;
+    size_t full_len = strlen(path), len, expected_len;
     const char *rel;
     struct stat sb;
 
@@ -349,7 +389,25 @@ static void lnv_fsw_mac_look_(LnvFswMacRoot_ *mr, const char *path, FSEventStrea
     if ((mr->flags & LNV_FS_WATCH_RECURSIVE) == 0u && memchr(rel, '/', len) != NULL) return;
     if ((mr->flags & LNV_FS_WATCH_IGNORE_HIDDEN) != 0u && lnv_fsw_path_has_dot_segment_(rel, len)) return;
 
-    if (lstat(full, &sb) != 0 || ((fl & moved) != 0u && !lnv_fsw_mac_is_spelled_(full, strrchr(full, '/') + 1))) {
+    expected_len = full_len;
+    if (mr->full_path != NULL &&
+        (mr->full_len != mr->root_len || memcmp(mr->full_path, mr->root_path, mr->root_len) != 0)) {
+        const bool need_sep = mr->full_len == 0u || mr->full_path[mr->full_len - 1u] != '/';
+        const size_t sep_len = need_sep ? 1u : 0u;
+        if (mr->full_len + sep_len + len <= LNV_FSW_MAX_PATH_BYTES_) {
+            memcpy(expected, mr->full_path, mr->full_len);
+            if (need_sep) expected[mr->full_len] = '/';
+            memcpy(expected + mr->full_len + sep_len, rel, len + 1u);
+            expected_ptr = expected;
+            expected_len = mr->full_len + sep_len + len;
+        } else {
+            expected_ptr = NULL; /* too long to compare */
+        }
+    }
+
+    if (lstat(full, &sb) != 0 ||
+        (expected_ptr != NULL && !lnv_fsw_mac_is_spelled_(full, expected_ptr, expected_len,
+                                                          !S_ISDIR(sb.st_mode) && sb.st_nlink > 1))) {
         const uint32_t is_dir = was_dir == was_file ? LNV_FSW_DIR_UNKNOWN_ : was_dir ? 1u : 0u;
         (void)lnv_fsw_mac_push_(mr, LNV_FS_WATCH_REMOVED, is_dir, rel, len);
         return;
@@ -402,7 +460,7 @@ static void lnv_fsw_mac_fsevents_cb_(ConstFSEventStreamRef stream_ref,
             /* Something on the way to the root, or below it, changed: is it still there? */
             struct stat sb;
             if (lstat(mr->root_path, &sb) != 0 || sb.st_dev != mr->dev || sb.st_ino != mr->ino ||
-                !lnv_fsw_mac_is_spelled_(mr->root_path, strrchr(mr->root_path, '/') + 1)) {
+                !lnv_fsw_mac_is_spelled_(mr->root_path, mr->full_path, mr->full_len, false)) {
                 mr->gone = true;
                 lnv_mutex_lock(&w->mu);
                 lnv_fsw_mark_root_gone_locked_(w, mr->id);
@@ -550,6 +608,14 @@ LnvResult lnv_fsw_be_canonicalize_dir_(LnvFsWatch *w, const char *path_utf8,
     return LNV_OK;
 }
 
+static void lnv_fsw_mac_free_root_(const LnvAllocator *a, LnvFswMacRoot_ *mr)
+{
+    if (mr == NULL) return;
+    if (mr->full_path != NULL) lnv_free(a, mr->full_path, mr->full_alloc, 1u);
+    if (mr->root_path != NULL) lnv_free(a, mr->root_path, mr->root_alloc, 1u);
+    lnv_free(a, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+}
+
 LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
 {
     LnvFswMacState_ *st = (LnvFswMacState_ *)w->be;
@@ -559,7 +625,9 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     FSEventStreamContext ctx;
     FSEventStreamRef stream = NULL;
     CFAbsoluteTime latency;
-    size_t rlen, ralloc;
+    char full_buf[LNV_FSW_MAX_PATH_BYTES_ + 1u];
+    const char *src_full;
+    size_t rlen, ralloc, flen = 0u, falloc;
     struct stat sb;
     LnvResult res;
 
@@ -583,13 +651,32 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     memset(mr, 0, sizeof(*mr));
     mr->root_path = (char *)lnv_alloc(w->alloc, ralloc, 1u);
     if (mr->root_path == NULL) {
-        lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+        lnv_fsw_mac_free_root_(w->alloc, mr);
         return LNV_ERR_OUT_OF_MEMORY;
     }
     memcpy(mr->root_path, root->canon_path, rlen);
     mr->root_path[rlen] = '\0';
     mr->root_len = rlen;
     mr->root_alloc = ralloc;
+    if (lnv_fsw_mac_get_fullpath_(mr->root_path, full_buf, sizeof(full_buf), &flen) == 1) {
+        src_full = full_buf;
+    } else {
+        src_full = mr->root_path;
+        flen = rlen;
+    }
+    if (lnv_add_overflow_size(flen, 1u, &falloc)) {
+        lnv_fsw_mac_free_root_(w->alloc, mr);
+        return LNV_ERR_OVERFLOW;
+    }
+    mr->full_path = (char *)lnv_alloc(w->alloc, falloc, 1u);
+    if (mr->full_path == NULL) {
+        lnv_fsw_mac_free_root_(w->alloc, mr);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    memcpy(mr->full_path, src_full, flen);
+    mr->full_path[flen] = '\0';
+    mr->full_len = flen;
+    mr->full_alloc = falloc;
     mr->w = w;
     mr->id = root->id;
     mr->flags = root->flags;
@@ -598,15 +685,13 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
 
     cf_path = CFStringCreateWithCString(kCFAllocatorDefault, mr->root_path, kCFStringEncodingUTF8);
     if (cf_path == NULL) {
-        lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
-        lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+        lnv_fsw_mac_free_root_(w->alloc, mr);
         return LNV_ERR_OUT_OF_MEMORY;
     }
     cf_paths = CFArrayCreate(kCFAllocatorDefault, (const void **)&cf_path, 1, &kCFTypeArrayCallBacks);
     CFRelease(cf_path);
     if (cf_paths == NULL) {
-        lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
-        lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+        lnv_fsw_mac_free_root_(w->alloc, mr);
         return LNV_ERR_OUT_OF_MEMORY;
     }
 
@@ -626,8 +711,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
                                  kFSEventStreamCreateFlagNoDefer);
     CFRelease(cf_paths);
     if (stream == NULL) {
-        lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
-        lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+        lnv_fsw_mac_free_root_(w->alloc, mr);
         return LNV_ERR_IO;
     }
 
@@ -636,8 +720,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     if (st->cmd_source == NULL || st->runloop == NULL) {
         lnv_mutex_unlock(&w->mu);
         FSEventStreamRelease(stream);
-        lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
-        lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+        lnv_fsw_mac_free_root_(w->alloc, mr);
         return LNV_ERR_OUT_OF_MEMORY;
     }
     root->be_root = mr;
@@ -657,8 +740,7 @@ LnvResult lnv_fsw_be_add_(LnvFsWatch *w, LnvFswRoot_ *root)
     lnv_mutex_unlock(&w->mu);
 
     if (res != LNV_OK) {
-        lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
-        lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+        lnv_fsw_mac_free_root_(w->alloc, mr);
         return res;
     }
     return LNV_OK;
@@ -690,8 +772,7 @@ void lnv_fsw_be_remove_(LnvFsWatch *w, LnvFswRoot_ *root)
         root->be_root = NULL;
         lnv_mutex_unlock(&w->mu);
     }
-    if (mr->root_path != NULL) lnv_free(w->alloc, mr->root_path, mr->root_alloc, 1u);
-    lnv_free(w->alloc, mr, sizeof(LnvFswMacRoot_), LNV_ALIGNOF(LnvFswMacRoot_));
+    lnv_fsw_mac_free_root_(w->alloc, mr);
 }
 
 void lnv_fsw_be_kick_(LnvFsWatch *w)

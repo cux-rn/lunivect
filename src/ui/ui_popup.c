@@ -308,13 +308,13 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
         cn = lnv_ui_get_node_(ui, pe.content);
         if (cn != NULL) {
             cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
-            lnv_uiev_on_node_detach_(ui, cn, none);
+            if (!ui->ui_destroying) lnv_uiev_on_node_detach_(ui, cn, none);
         }
         ui->callback_depth--;
         lnv_ui_flush_deferred_destroys_(ui);
     }
 
-    if (focus_was_inside && (pe.flags & LNV_POPUP_NO_FOCUS) == 0u && pe.prev_focus.id != 0u &&
+    if (!ui->ui_destroying && focus_was_inside && (pe.flags & LNV_POPUP_NO_FOCUS) == 0u && pe.prev_focus.id != 0u &&
         lnv_ui_get_node_(ui, pe.prev_focus) != NULL) {
         (void)lnv_node_focus(ui, pe.prev_focus, LNV_FOCUS_PROGRAM);
     }
@@ -322,7 +322,7 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     ui->tree_dirty |= LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS;
     ui->cursor_stale = true;
     args.reason = reason;
-    if (lnv_ui_get_node_(ui, pe.content) != NULL) {
+    if (!ui->ui_destroying && lnv_ui_get_node_(ui, pe.content) != NULL) {
         (void)lnv_uiev_dispatch_ext_(ui, pe.content, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT, &args);
     }
 }

@@ -6,6 +6,11 @@
 #include "lnv_test.h"
 
 #include <lunivect/ui.h>
+#include <lunivect/ui_pickers.h>
+#include <lunivect/ui_pro.h>
+#include <lunivect/ui_widgets.h>
+#include <lunivect/ui_workbench.h>
+#include "ui_internal.h"
 
 #include <math.h>
 #include <string.h>
@@ -1216,6 +1221,340 @@ static void test_popup_below_above_begin_at_the_leading_edge(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct P5DestroyRec_ {
+    uint32_t focus_gained;
+    uint32_t ime_enable_calls;
+    bool ime_enabled;
+} P5DestroyRec_;
+
+static LnvResult p5_host_ime_(void *user, bool enabled, LnvRect caret_dip)
+{
+    P5DestroyRec_ *r = (P5DestroyRec_ *)user;
+    LNV_UNUSED(caret_dip);
+    r->ime_enabled = enabled;
+    if (enabled) r->ime_enable_calls++;
+    return LNV_OK;
+}
+
+static void p5_focus_gained_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ((P5DestroyRec_ *)user)->focus_gained++;
+}
+
+static void p5_noop_cmd_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(user);
+}
+
+static void p5_click_xy_(LnvUi *ui, float x, float y, LnvPointerButton button, int64_t *ts)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = ++(*ts);
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = button;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(button);
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = ++(*ts);
+    ev.u.pointer.buttons = 0u;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+static void p5_key_(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t *ts)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ++(*ts);
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_KEY_UP;
+    ev.timestamp_ns = ++(*ts);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+/* KI-1282: destroying LnvUi while any popup-opening control has a popup open must not restore focus,
+ * dispatch FOCUS_GAINED, or re-enable OS IME. */
+static void test_popup_destroy_ui_while_open(void)
+{
+    int kind;
+    for (kind = 0; kind < 13; ++kind) {
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUiHostServices host;
+        LnvUi *ui = NULL;
+        LnvMenuModel *mm = NULL;
+        P5DestroyRec_ rec;
+        LnvNode col = {0u}, tf = {0u}, w = {0u}, pop = {0u};
+        int64_t ts = 10 * LNV_NS_PER_MS;
+        uint32_t fg_before, ime_before;
+
+        memset(&rec, 0, sizeof(rec));
+        memset(&host, 0, sizeof(host));
+        host.size = (uint32_t)sizeof(host);
+        host.set_text_input = p5_host_ime_;
+        host.user = &rec;
+        ud.host = &host;
+
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_date_time_picker(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_color_well(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_font_picker(ui) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+        LNV_CHECK_OK(lnv_node_on(ui, tf, LNV_UI_EVENT_FOCUS_GAINED, 0u, p5_focus_gained_cb_, &rec, NULL));
+
+        /* Place target widget BEFORE TextField in Column so its fini runs while TextField is still alive. */
+        switch (kind) {
+        case 0: /* Raw lnv_ui_open_popup */
+            LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &pop) == LNV_OK);
+            break;
+        case 1: /* MenuBar */
+            {
+                LnvCommandDesc cdesc = lnv_command_desc_default();
+                LnvCommand cmd = {0u};
+                LnvMenuModelItem mi, top;
+                cdesc.name = "app.act";
+                cdesc.label = "Act";
+                cdesc.execute = p5_noop_cmd_;
+                LNV_REQUIRE(lnv_ui_command_create(ui, &cdesc, &cmd) == LNV_OK);
+                memset(&mi, 0, sizeof(mi));
+                mi.kind = LNV_MENU_MODEL_COMMAND;
+                mi.command_name = "app.act";
+                memset(&top, 0, sizeof(top));
+                top.kind = LNV_MENU_MODEL_SUBMENU;
+                top.label_utf8 = "&File";
+                top.children = &mi;
+                top.child_count = 1u;
+                LNV_REQUIRE(lnv_menu_model_create(ctx, &top, 1u, &mm) == LNV_OK);
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_BAR, &w) == LNV_OK);
+                LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+                LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+                LNV_CHECK_OK(lnv_menu_bar_set_model(ui, w, mm));
+            }
+            break;
+        case 2: /* Standalone Menu */
+            {
+                LnvNode mi = {0u};
+                LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU, &pop) == LNV_OK);
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_set_string(ui, mi, LNV_PROP_TEXT, "Item"));
+                LNV_REQUIRE(lnv_node_append(ui, pop, mi) == LNV_OK);
+            }
+            break;
+        case 3: /* ComboBox */
+            {
+                static const char *const items[2] = {"One", "Two"};
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &w) == LNV_OK);
+                LNV_CHECK_OK(lnv_combo_box_set_items(ui, w, items, 2u));
+                LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+                LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            }
+            break;
+        case 4: /* DateTimePicker */
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DATE_TIME_PICKER, &w) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+            LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            break;
+        case 5: /* ColorWell */
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLOR_WELL, &w) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+            LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            break;
+        case 6: /* FontPicker */
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_FONT_PICKER, &w) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+            LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            break;
+        case 7: /* ToolBar overflow menu */
+            {
+                static const char *const names[4] = {"tb.a", "tb.b", "tb.c", "tb.d"};
+                LnvToolBarItemDesc tbi[4];
+                uint32_t j;
+                memset(tbi, 0, sizeof(tbi));
+                for (j = 0u; j < 4u; ++j) {
+                    LnvCommandDesc cdesc = lnv_command_desc_default();
+                    LnvCommand cmd = {0u};
+                    cdesc.name = names[j];
+                    cdesc.label = "Action";
+                    cdesc.execute = p5_noop_cmd_;
+                    LNV_REQUIRE(lnv_ui_command_create(ui, &cdesc, &cmd) == LNV_OK);
+                    tbi[j].kind = LNV_TOOLBAR_ITEM_COMMAND;
+                    tbi[j].command_name = names[j];
+                }
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &w) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+                LNV_CHECK_OK(lnv_node_set_enum(ui, w, LNV_PROP_DISPLAY_MODE, LNV_TOOLBAR_DISPLAY_TEXT_ONLY));
+                LNV_CHECK_OK(lnv_tool_bar_set_items(ui, w, tbi, 4u));
+                LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+                LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            }
+            break;
+        case 8: /* CommandPalette */
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMMAND_PALETTE, &pop) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            break;
+        case 9: /* Dialog */
+            {
+                LnvNode btn = {0u};
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DIALOG, &pop) == LNV_OK);
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+                LNV_REQUIRE(lnv_node_append(ui, pop, btn) == LNV_OK);
+                LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            }
+            break;
+        case 10: /* TableView column visibility menu */
+            {
+                LnvTableColumnDesc cols[2];
+                cols[0] = lnv_table_column_desc_default();
+                cols[0].column_id = 1u;
+                cols[0].title_utf8 = "ColA";
+                cols[0].width_dip = 100.0f;
+                cols[1] = lnv_table_column_desc_default();
+                cols[1].column_id = 2u;
+                cols[1].title_utf8 = "ColB";
+                cols[1].width_dip = 100.0f;
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &w) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+                LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+                LNV_CHECK_OK(lnv_table_view_set_columns(ui, w, cols, 2u));
+                LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+                LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            }
+            break;
+        case 11: /* TextField context menu */
+            LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            break;
+        default: /* Tooltip */
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &w) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, w, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+            LNV_CHECK_OK(lnv_node_set_string(ui, w, LNV_PROP_TOOL_TIP, "Tip"));
+            LNV_REQUIRE(lnv_node_append(ui, col, w) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+            break;
+        }
+
+        p5_step(ui, 800.0f, 600.0f, ts);
+        LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+        ts += 16 * LNV_NS_PER_MS;
+        p5_step(ui, 800.0f, 600.0f, ts);
+        LNV_CHECK(rec.ime_enabled);
+
+        /* Open the popup for this control. */
+        switch (kind) {
+        case 0:
+            {
+                LnvPopupDesc pd = lnv_popup_desc_default();
+                pd.content = pop;
+                pd.anchor = tf;
+                LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+                LNV_CHECK_OK(lnv_node_focus(ui, pop, LNV_FOCUS_PROGRAM));
+            }
+            break;
+        case 1:
+            p5_key_(ui, (LnvKey)'f', LNV_MOD_ALT, &ts);
+            break;
+        case 2:
+            LNV_CHECK_OK(lnv_menu_open(ui, pop, tf, LNV_POPUP_BELOW, lnv_vec2(0.0f, 0.0f)));
+            break;
+        case 3:
+            LNV_CHECK_OK(lnv_combo_box_set_open(ui, w, true));
+            break;
+        case 4:
+            {
+                LnvRect b = lnv_node_window_bounds(ui, w);
+                p5_click_xy_(ui, b.x + b.w - 8.0f, b.y + b.h * 0.5f, LNV_BUTTON_LEFT, &ts);
+            }
+            break;
+        case 5:
+            {
+                LnvRect b = lnv_node_window_bounds(ui, w);
+                p5_click_xy_(ui, b.x + b.w * 0.5f, b.y + b.h * 0.5f, LNV_BUTTON_LEFT, &ts);
+            }
+            break;
+        case 6:
+            {
+                LnvNode cb = lnv_node_first_child(ui, w);
+                LNV_CHECK_OK(lnv_combo_box_set_open(ui, cb, true));
+            }
+            break;
+        case 7:
+            {
+                LnvRect b = lnv_node_window_bounds(ui, w);
+                p5_click_xy_(ui, b.x + b.w - 8.0f, b.y + b.h * 0.5f, LNV_BUTTON_LEFT, &ts);
+            }
+            break;
+        case 8:
+            LNV_CHECK_OK(lnv_command_palette_open(ui, pop, LNV_VIEWPORT_MAIN, NULL));
+            break;
+        case 9:
+            LNV_CHECK_OK(lnv_dialog_open(ui, pop, tf));
+            break;
+        case 10:
+            {
+                LnvRect b = lnv_node_window_bounds(ui, w);
+                p5_click_xy_(ui, b.x + 20.0f, b.y + 10.0f, LNV_BUTTON_RIGHT, &ts);
+            }
+            break;
+        case 11:
+            {
+                LnvRect b = lnv_node_window_bounds(ui, tf);
+                p5_click_xy_(ui, b.x + 20.0f, b.y + 10.0f, LNV_BUTTON_RIGHT, &ts);
+            }
+            break;
+        default:
+            {
+                LnvRect b = lnv_node_window_bounds(ui, w);
+                LnvEvent ev = p5_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, b.x + 10.0f, b.y + 10.0f, ++ts);
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                p5_step(ui, 800.0f, 600.0f, ts);
+                ts += 1200 * LNV_NS_PER_MS;
+            }
+            break;
+        }
+        ts += 16 * LNV_NS_PER_MS;
+        p5_step(ui, 800.0f, 600.0f, ts);
+        LNV_CHECK(ui->popups.count > 0u);
+
+        fg_before = rec.focus_gained;
+        ime_before = rec.ime_enable_calls;
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(rec.focus_gained, fg_before);
+        LNV_CHECK_EQ_U64(rec.ime_enable_calls, ime_before);
+        LNV_CHECK(!rec.ime_enabled);
+
+        if (mm != NULL) lnv_menu_model_destroy(mm);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 /* ==== Suite 3: Derived Semantics Tree & Actions (RFC-0011 §11) =============================== */
 
 static void sem_cmd_cb(LnvUi *ui, LnvCommand cmd, void *user)
@@ -2182,6 +2521,7 @@ LNV_TEST_SUITE(ui_popup) = {
     {"ui.popup.placement_flip_clamp_modal_and_dismiss", test_popup_placement_flip_clamp_modal_and_dismiss},
     {"ui.popup.inheritance_theme_rtl_and_dynamic_update", test_popup_inheritance_theme_rtl_and_dynamic_update},
     {"ui.popup.below_above_begin_at_the_leading_edge", test_popup_below_above_begin_at_the_leading_edge},
+    {"ui.popup.destroy_ui_while_open", test_popup_destroy_ui_while_open},
 };
 LNV_TEST_SUITE_COUNT(ui_popup);
 

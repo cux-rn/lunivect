@@ -943,7 +943,13 @@ static bool lnv_fsw_lin_process_event_(LnvFsWatch *w, LnvFswRoot_ *root, const s
     if ((mask & (IN_DELETE_SELF | IN_UNMOUNT | IN_IGNORED)) != 0u) {
         /* The object is gone, but the name may be in use: another directory took its place, or a volume mounted
          * there was unmounted. */
-        if (!lnv_fsw_lin_rel_path_(dir, rel, &rel_len)) return true;
+        if (!lnv_fsw_lin_rel_path_(dir, rel, &rel_len)) {
+            /* A moved subtree grew past LNV_FSW_MAX_PATH_BYTES_: we cannot emit a path event or re-watch it,
+             * so still drop/unwatch the dead subtree to prevent leaking nodes/wds and report OVERFLOW. */
+            lnv_fsw_lin_drop_(w, lr, dir, true);
+            lnv_fsw_mark_overflow_locked_(w, lr->id);
+            return true;
+        }
         (void)lnv_fsw_push_event_locked_(w, lr->id, LNV_FS_WATCH_REMOVED, 1u, false, rel, rel_len, NULL, 0u, now_ns);
         lnv_fsw_lin_drop_(w, lr, dir, false);
         lnv_fsw_lin_unwatch_(lr, dir);
@@ -1312,6 +1318,19 @@ void lnv_fsw_be_kick_(LnvFsWatch *w)
 {
     const LnvFswLinState_ *st = (const LnvFswLinState_ *)w->be;
     if (st->thread_started) lnv_fsw_lin_signal_efd_(st->wake_efd);
+}
+
+uint32_t lnv_fsw_lin_watched_count_for_test_(LnvFsWatch *w, LnvFsWatchId id)
+{
+    LnvFswRoot_ *root;
+    uint32_t count = 0u;
+    lnv_mutex_lock(&w->mu);
+    root = lnv_fsw_find_root_locked_(w, id);
+    if (root != NULL && root->be_root != NULL) {
+        count = ((const LnvFswLinRoot_ *)root->be_root)->watched;
+    }
+    lnv_mutex_unlock(&w->mu);
+    return count;
 }
 
 #endif /* LNV_PLATFORM_LINUX */
