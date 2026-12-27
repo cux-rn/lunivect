@@ -2674,6 +2674,62 @@ static void test_macos_mounted_volumes(void)
     if (lnv_test_current_failed() && e.r[1].log != NULL) printf("--\n%s", e.r[1].log);
     tfsw_close_(&e);
 }
+
+/* Case-only rename of an ancestor must report ROOT_GONE, and case-only rename of a subdirectory after
+ * modifying a file inside it must not leave a ghost entry under the old spelling (KI-1283). */
+static void test_macos_case_rename(void)
+{
+    /* 1. Ancestor directory case-only rename -> ROOT_GONE. */
+    {
+        TfswEnv_ e;
+        char parent_old[TFSW_PATH_], parent_new[TFSW_PATH_], sub[TFSW_PATH_], probe[TFSW_PATH_];
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_join_(parent_old, sizeof(parent_old), e.base, "parent"));
+        LNV_CHECK(tfsw_join_(parent_new, sizeof(parent_new), e.base, "PARENT"));
+        LNV_CHECK(tfsw_join_(sub, sizeof(sub), parent_old, "root"));
+        LNV_CHECK(tfsw_mkdir_(parent_old));
+        LNV_CHECK(tfsw_mkdir_(sub));
+        (void)snprintf(e.r[0].root, sizeof(e.r[0].root), "%s", sub);
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        tfsw_clear_(&e.r[0]);
+
+        LNV_CHECK(tfsw_rename_(parent_old, parent_new));
+        LNV_CHECK(tfsw_join_(probe, sizeof(probe), parent_new, "root/after.txt") && tfsw_write_(probe, "1"));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
+        if (lnv_test_current_failed() && e.r[0].log != NULL) printf("%s", e.r[0].log);
+        tfsw_close_(&e);
+    }
+
+    /* 2. Subdirectory case-only rename right after modifying a file inside it -> no ghost old path. */
+    {
+        TfswEnv_ e;
+        int i;
+        if (!tfsw_open_(&e, 20u, 1)) return;
+        for (i = 0; i < 5; ++i) {
+            char dir_l[32], file_l[48];
+            (void)snprintf(dir_l, sizeof(dir_l), "dir%d", i);
+            (void)snprintf(file_l, sizeof(file_l), "dir%d/a.txt", i);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", dir_l, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", file_l, ""));
+        }
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+
+        for (i = 0; i < 5; ++i) {
+            char dir_l[32], dir_u[32], file_l[48];
+            (void)snprintf(dir_l, sizeof(dir_l), "dir%d", i);
+            (void)snprintf(dir_u, sizeof(dir_u), "DIR%d", i);
+            (void)snprintf(file_l, sizeof(file_l), "dir%d/a.txt", i);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", file_l, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", dir_l, dir_u));
+        }
+        LNV_CHECK(tfsw_sync_(&e, 0));
+        LNV_CHECK(tfsw_alive_(&e, 0));
+        if (lnv_test_current_failed() && e.r[0].log != NULL) printf("%s", e.r[0].log);
+        tfsw_close_(&e);
+    }
+}
 #endif
 
 #if defined(LNV_PLATFORM_LINUX)
@@ -3606,6 +3662,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.many_files_d500", test_many_files_d500},
 #if defined(LNV_PLATFORM_MACOS)
     {"platform.fswatch.macos_mounted_volumes", test_macos_mounted_volumes},
+    {"platform.fswatch.macos_case_rename", test_macos_case_rename},
 #endif
     {"platform.fswatch.random_ops", test_random_ops},
     {"platform.fswatch.random_ops_while_listing", test_random_ops_while_listing},
