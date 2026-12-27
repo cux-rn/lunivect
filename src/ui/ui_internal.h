@@ -277,6 +277,9 @@ typedef struct LnvUiClassHooks_ {
      * focused widget and up from there like any other, and the widget that has said so deals with it in its `event`. */
     bool (*wants_escape)(const LnvUi *ui, const struct LnvUiNode_ *n);
     const LnvUiAreaHooks_ *area; /* NULL: not a ScrollArea */
+    /* What text_pending asks about is final now, as if the user had left the widget. `over`: a drag has taken something out of it or put
+     * it back; else one starts there. Runs handlers. */
+    void (*text_commit)(LnvUi *ui, LnvNode node, bool over);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */

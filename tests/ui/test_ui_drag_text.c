@@ -3468,7 +3468,8 @@ static LnvNode td_combo(TdUi *f, TdNode *field)
 }
 
 /* The field of a ComboBox writes to the model of the box, and later: when it is left. Of the same document, or of the same under another
- * name (`alias`), it has something new that is not there yet: the change that the source makes throws that away, and the text goes back. */
+ * name (`alias`), it has something new that is not there yet: the change that the source makes throws that away, and the text goes back.
+ * What is dragged out of the field is stored at once: the user has left it long ago. */
 static void test_same_document_in_combo_box(void)
 {
     size_t i;
@@ -3507,12 +3508,7 @@ static void test_same_document_in_combo_box(void)
             td_text_is(&f.a, "one two three", __LINE__);
             td_text_is(&field, "one two three", __LINE__);
             LNV_CHECK(td_told(&f, &f.a, "copy"));
-        } else { /* the source is the one that writes later */
-            td_text_is(&field, moved, __LINE__);
-            td_doc_is(&d, twice, __LINE__);
-            td_focus(&field);
-            td_focus(&f.b);
-            td_step(&f, 16);
+        } else {
             td_doc_is(&d, moved, __LINE__);
             td_text_is(&f.a, moved, __LINE__);
             td_text_is(&field, moved, __LINE__);
@@ -3520,6 +3516,188 @@ static void test_same_document_in_combo_box(void)
         td_close(&f);
         td_doc_close(&d);
         td_doc_close(&d2);
+    }
+}
+
+static void td_type(TdUi *f, const char *text)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = f->now;
+    ev.u.text.text = text;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    td_step(f, 16);
+}
+
+/* Out of the field of a ComboBox, in this window or in another one, perhaps after something has been typed there: the model has all of it at
+ * once, and a target that only shows the same document takes nothing away with it when the box is left later. */
+static void test_out_of_a_combo_box(void)
+{
+    size_t i;
+    for (i = 0u; i < 16u; ++i) {
+        const bool typed = (i & 1u) != 0u, away = (i & 2u) != 0u, shows = (i & 4u) != 0u, other = (i & 8u) != 0u;
+        const char *stays = typed ? "one threeNEW" : "one three";
+        const char *whole = typed ? "one two threeNEW" : "one two three";
+        const char *moved = typed ? "two one threeNEW" : "two one three";
+        TdUi f, g;
+        TdHost h;
+        TdDoc d, d2;
+        TdNode field, *to;
+        LnvNode combo;
+        LnvUiDragHost host = td_host(&h);
+        if (!td_open_with(&f, TD_FONT, &host) || !td_open(&g, TD_FONT)) return;
+        h.ui = f.ui;
+        to = away ? &g.b : &f.b;
+        td_doc_open(&d, "one two three", NULL);
+        td_doc_open(&d2, "xy", NULL);
+        combo = td_combo(&f, &field);
+        td_doc_bind(&d, &f, combo);
+        (void)td_doc_bind_as(to->f, to->node, lnv_store_model(other ? d2.store : d.store), NULL, shows ? LNV_BINDING_ONE_WAY : LNV_BINDING_TWO_WAY);
+        td_step(&f, 16);
+        td_step(&g, 16);
+        if (typed) {
+            td_focus(&field);
+            td_key(&f, LNV_KEY_END, 0u);
+            td_type(&f, "NEW");
+        }
+        td_select(&field, 4u, 8u);
+        if (away) {
+            td_carry(&field, 5u, lnv_vec2(500.0f, 20.0f));
+            td_step(&g, 16);
+            (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(to, 0u));
+            (void)td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(to, 0u));
+            td_finished(&f, &h, LNV_DRAG_ACTION_COPY);
+        } else {
+            td_drag(&field, 5u, to, 0u);
+        }
+        td_step(&f, 16);
+        td_step(&g, 16);
+        td_doc_is(&d, other ? stays : shows ? whole : moved, __LINE__); /* and not only when the box is left again */
+        LNV_CHECK_OK(lnv_node_focus(f.ui, field.node, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.area.node, LNV_FOCUS_PROGRAM));
+        td_step(&f, 16);
+        td_step(&g, 16);
+        td_doc_is(&d, other ? stays : shows ? whole : moved, __LINE__);
+        td_text_is(&field, other ? stays : shows ? whole : moved, __LINE__);
+        td_text_is(to, other ? "two xy" : shows ? whole : moved, __LINE__);
+        td_close(&f);
+        td_close(&g);
+        td_doc_close(&d);
+        td_doc_close(&d2);
+    }
+}
+
+/* The same with items: the list does not stay open where nobody is, an item that has been moved to does not take the place of the text, and
+ * a box that cannot be edited goes on showing the item that is selected. */
+static void test_out_of_a_combo_box_with_items(void)
+{
+    static const char *const items[] = { "one", "one three", "one two three" };
+    size_t i;
+    for (i = 0u; i < 6u; ++i) {
+        const bool edits = i < 4u, typed = (i & 1u) != 0u && edits, down = i >= 2u && edits;
+        const char *stays = !edits ? "one two three" : typed ? "one threeN" : "one three";
+        TdUi f;
+        TdDoc d;
+        TdNode field;
+        LnvNode combo;
+        LnvValue v;
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&d, "one two three", NULL);
+        combo = td_combo(&f, &field);
+        LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, combo, items, 3u));
+        if (edits) {
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, combo, LNV_PROP_FILTERABLE, i == 2u));
+            td_doc_bind(&d, &f, combo);
+        } else {
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, combo, LNV_PROP_FILTERABLE, true));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, combo, LNV_PROP_EDITABLE, false));
+            LNV_CHECK_OK(lnv_node_set_int(f.ui, combo, LNV_PROP_SELECTED_INDEX, 2));
+        }
+        td_step(&f, 16);
+        field.node = lnv_node_first_child(f.ui, combo);
+        while (field.node.id != 0u && lnv_ui_get_node_(f.ui, field.node)->widget_id != LNV_WIDGET_TEXT_FIELD) {
+            field.node = lnv_node_next_sibling(f.ui, field.node);
+        }
+        td_focus(&field);
+        if (typed) {
+            td_key(&f, LNV_KEY_END, 0u);
+            td_type(&f, "N");
+        }
+        if (typed && down) td_key(&f, LNV_KEY_DOWN, 0u);
+        td_select(&field, 4u, 8u);
+        td_drag(&field, 5u, &f.b, 0u);
+        td_step(&f, 16);
+        td_text_is(&f.b, "two ", __LINE__);
+        td_text_is(&field, stays, __LINE__);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(combo), &info));
+        LNV_CHECK((info.base.states & LNV_SEM_STATE_EXPANDED) == 0u);
+        if (edits) {
+            td_doc_is(&d, stays, __LINE__);
+            td_undo(&field);
+            td_text_is(&field, typed ? "one two threeN" : "one two three", __LINE__);
+        } else {
+            LNV_CHECK_OK(lnv_node_get(f.ui, combo, LNV_PROP_SELECTED_INDEX, &v));
+            LNV_CHECK_EQ_U64((uint64_t)v.u.i, 2u);
+        }
+        td_close(&f);
+        td_doc_close(&d);
+    }
+}
+
+static TdDoc *td_kept_in;
+
+static void td_keep(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvValue v;
+    LNV_UNUSED(ev);
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(ui, ((TdNode *)user)->node, LNV_PROP_TEXT, &v));
+    LNV_CHECK_OK(lnv_store_set(td_kept_in->store, "doc", &v));
+}
+
+/* The model of the target has something new that the target does not have yet when the text is dropped: the application has just stored what
+ * has been typed into the source (0), or it has changed the model itself, and the text comes from another program (1). */
+static void test_target_is_behind(void)
+{
+    size_t i;
+    for (i = 0u; i < 4u; ++i) {
+        const bool foreign = (i & 1u) != 0u;
+        TdUi f;
+        TdDoc d;
+        TdNode *to;
+        if (!td_open(&f, TD_FONT)) return;
+        to = i < 2u ? &f.b : &f.area;
+        td_doc_open(&d, "one two three", NULL);
+        td_doc_bind(&d, &f, to->node);
+        td_kept_in = &d;
+        if (foreign) {
+            LnvValue v;
+            td_step(&f, 16);
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_STRING;
+            v.u.str.ptr = "one two threeNEW";
+            v.u.str.len = 16u;
+            LNV_CHECK_OK(lnv_store_set(d.store, "doc", &v));
+            (void)td_foreign(&f, td_at(to, 0u), "zz", LNV_DRAG_ACTION_COPY);
+            td_step(&f, 16);
+            td_doc_is(&d, "zzone two threeNEW", __LINE__);
+        } else {
+            (void)td_doc_bind_as(&f, f.a.node, lnv_store_model(d.store), NULL, LNV_BINDING_ONE_WAY);
+            LNV_CHECK_OK(lnv_node_on(f.ui, f.a.node, LNV_UI_EVENT_FOCUS_LOST, 0u, td_keep, &f.a, NULL));
+            td_step(&f, 16);
+            td_focus(&f.a);
+            td_key(&f, LNV_KEY_END, 0u);
+            td_type(&f, "NEW");
+            td_select(&f.a, 4u, 8u);
+            td_drag(&f.a, 5u, to, 0u);
+            td_step(&f, 16);
+            td_doc_is(&d, "two one two threeNEW", __LINE__); /* the application stores what is left of the source when that is left again */
+            td_text_is(&f.a, "two one threeNEW", __LINE__);
+        }
+        td_close(&f);
+        td_doc_close(&d);
     }
 }
 
@@ -4362,6 +4540,88 @@ static void test_in_a_row(void)
     }
 }
 
+static LnvUi *td_kept;
+static uint32_t td_kept_calls;
+
+static LnvResult td_convert_kept(void *user, const LnvValue *in, LnvValue *out, bool to_model)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(to_model);
+    if (td_kept != NULL) {
+        td_kept_calls++;
+        LNV_CHECK(td_kept->callback_depth > 0u); /* else this could destroy it */
+    }
+    *out = *in;
+    return LNV_OK;
+}
+
+static void td_empty_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    self->hook = NULL;
+    LNV_CHECK_OK(lnv_node_set_string(self->f->ui, self->node, LNV_PROP_TEXT, ""));
+}
+
+/* What the target runs while it is looked at cannot destroy the window of the source. A handler of the source that leaves nothing of it does
+ * not make the text go back behind its end. And the window of the source can go while the text waits for memory. */
+static void test_goes_back_and_the_source_changes(void)
+{
+    static char text[9001];
+    size_t i;
+    for (i = 0u; i < 3u; ++i) {
+        TdUi f, g;
+        TdHost h;
+        TdDoc d;
+        TdFail fail;
+        TdNode *from;
+        LnvUiDragHost host = td_host(&h);
+        memset(text, 'a', sizeof(text) - 1u);
+        text[sizeof(text) - 1u] = '\0';
+        memset(&fail, 0, sizeof(fail));
+        fail.iface = *lnv_default_allocator();
+        fail.iface.user = &fail;
+        fail.iface.alloc = td_fail_alloc;
+        fail.iface.realloc = td_fail_realloc;
+        fail.iface.free = td_fail_free;
+        if (!td_open_with(&f, TD_FONT, &host) || !td_open(&g, TD_FONT)) return;
+        h.ui = f.ui;
+        f.tracker.parent = &fail.iface;
+        from = i == 1u ? &f.area : &f.a;
+        td_doc_open(&d, i == 2u ? text : "one two three", NULL);
+        td_doc_bind(&d, &f, from->node);
+        (void)td_doc_bind_as(&g, g.b.node, lnv_store_model(d.store), td_convert_kept, LNV_BINDING_ONE_WAY);
+        td_step(&f, 16);
+        td_step(&g, 16);
+        if (i == 2u) {
+            td_focus(from);
+            td_key(&f, (LnvKey)'a', LNV_MOD_PRIMARY);
+        } else {
+            td_select(from, 4u, 8u);
+        }
+        td_carry(from, 5u, lnv_vec2(500.0f, 20.0f));
+        (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(&g.b, 0u));
+        (void)td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(&g.b, 0u));
+        td_low = &fail;
+        from->hook = i == 0u ? NULL : i == 1u ? td_empty_hook : td_low_hook;
+        from->hook_in = LNV_UI_EVENT_CHANGE;
+        td_kept = f.ui;
+        td_kept_calls = 0u;
+        td_finished(&f, &h, LNV_DRAG_ACTION_COPY);
+        td_kept = NULL;
+        LNV_CHECK(td_kept_calls > 0u && td_told(&f, from, "copy"));
+        if (i == 2u) {
+            LNV_CHECK(lnv_uidrag_get_(f.ui)->owed != NULL);
+        } else {
+            LNV_CHECK(lnv_uidrag_get_(f.ui)->owed == NULL);
+            TD_IS(from, i == 0u ? "one [two ]three" : "[two ]");
+        }
+        f.tracker.parent = lnv_default_allocator();
+        td_close(&f); /* all of its memory has to be back */
+        td_close(&g);
+        td_doc_close(&d);
+    }
+}
+
 static struct {
     char text[64];
     LnvListModelChangedFn fn;
@@ -4514,6 +4774,9 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.same_document_in_combo_box", test_same_document_in_combo_box},
     {"ui.text_drag.same_document_without_memory", test_same_document_without_memory},
     {"ui.text_drag.source_is_behind", test_source_is_behind},
+    {"ui.text_drag.out_of_a_combo_box", test_out_of_a_combo_box},
+    {"ui.text_drag.out_of_a_combo_box_with_items", test_out_of_a_combo_box_with_items},
+    {"ui.text_drag.target_is_behind", test_target_is_behind},
     {"ui.text_drag.other_documents", test_other_documents},
     {"ui.text_drag.converters_that_destroy", test_converters_that_destroy},
     {"ui.text_drag.target_binds_one_way", test_target_binds_one_way},
@@ -4528,6 +4791,7 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.goes_back_without_memory", test_goes_back_without_memory},
     {"ui.text_drag.windows_that_go", test_windows_that_go},
     {"ui.text_drag.source_goes_while_it_is_put_in", test_source_goes_while_it_is_put_in},
+    {"ui.text_drag.goes_back_and_the_source_changes", test_goes_back_and_the_source_changes},
     {"ui.text_drag.dropped_twice", test_dropped_twice},
     {"ui.text_drag.selected_elsewhere_when_it_is_over", test_selected_elsewhere_when_it_is_over},
     {"ui.text_drag.over_in_an_update", test_over_in_an_update},

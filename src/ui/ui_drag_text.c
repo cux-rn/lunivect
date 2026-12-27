@@ -119,13 +119,27 @@ bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEventCb_ event,
     return false;
 }
 
+/* The field of a ComboBox: the ComboBox keeps a new text for itself until the user leaves it, and that can have been before the drag is
+ * over. Then nobody would hear of it, or much later, when nobody looks after the text of the drag any more. Runs handlers. */
+static void lnv_uidrag_text_commit_(LnvUi *ui, LnvNode field, bool over)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, field);
+    const LnvUiClassEntry_ *cls;
+    n = n != NULL ? lnv_ui_get_node_(ui, n->parent) : NULL;
+    cls = n != NULL ? lnv_uireg_class_by_id_(ui, n->widget_id) : NULL;
+    if (cls != NULL && cls->hooks != NULL && cls->hooks->text_commit != NULL) cls->hooks->text_commit(ui, n->self_handle, over);
+}
+
 void lnv_uidrag_start_text_(LnvUi *ui, LnvUiDrag_ *d, LnvNode node)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
+    const LnvUiNode_ *n;
+    const LnvUiEditHooks_ *hooks;
     LnvUiDragDesc desc = lnv_ui_drag_desc_default();
     size_t lo, len;
     char *text;
+    lnv_uidrag_text_commit_(ui, node, false); /* whoever shows the same has to have what has been typed when the text is dropped there */
+    n = lnv_ui_get_node_(ui, node);
+    hooks = lnv_uidrag_edit_(ui, n);
     if (hooks == NULL) return;
     len = hooks->selected(ui, n, &lo);
     text = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
@@ -252,6 +266,7 @@ void lnv_uidrag_text_back_(LnvUi *ui, LnvUiDrag_ *d)
     if (hooks != NULL) { /* else there is no source any more */
         const size_t at = lnv_uidrag_text_clamp_(ui, n, hooks, p->put_from);
         if (!lnv_uidrag_put_(ui, p->source, at, at, p->text, p->text_len, true)) return; /* no memory: the next update tries it again */
+        lnv_uidrag_text_commit_(ui, p->source, true);
     }
     d->owed = NULL;
     lnv_uidrag_payload_release_(p);
@@ -294,6 +309,7 @@ bool lnv_uidrag_text_gone_(LnvUi *ui, LnvUiDragPayload_ *p)
         return false; /* somebody has changed it, or it does not show all of the document */
     }
     if (!lnv_uidrag_put_(ui, p->source, lo, lo + p->text_len, "", 0u, false)) return false;
+    lnv_uidrag_text_commit_(ui, p->source, true);
     /* Whatever the target shows, and however that is bound: only now is it known whether the text is still there. */
     if (!ours || inside || lnv_uidrag_text_stayed_(ui, p, &has)) return true;
     p->put_from = lo;
@@ -379,6 +395,9 @@ LnvDragAction lnv_uidrag_text_drop_(LnvUi *ui, LnvUiDragPayload_ *p, const LnvUi
     size_t lo = 0u, len = 0u, before, at;
     bool known = false;
     (void)lnv_node_focus(ui, e->node, LNV_FOCUS_POINTER);
+    /* The control that has lost the focus can have stored just now what the user has typed there. If this one shows the same document, it
+     * writes back all of it with the text in it: that has to be the new one. */
+    (void)lnv_uidrag_catch_up_(ui);
     n = lnv_ui_get_node_(ui, e->node); /* handlers have run: also those of the drop */
     hooks = lnv_uidrag_edit_(ui, n);
     action = hooks != NULL ? lnv_uidrag_text_may_(ui, n, p, action) : LNV_DRAG_ACTION_NONE;
