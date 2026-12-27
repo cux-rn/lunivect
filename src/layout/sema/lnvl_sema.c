@@ -1541,6 +1541,73 @@ static bool sema_inc_try_hit_(SemaCtx_ *S, const LnvlRedNode *rnode, LnvlRange n
     return true;
 }
 
+static bool sema_comp_param_is_twoway_writable_(const SemaCtx_ *S, uint32_t comp_idx, uint32_t param_slot, uint32_t depth);
+
+static bool sema_comp_param_writable_walk_(const SemaCtx_ *S, uint32_t node_idx, uint32_t param_slot, uint32_t depth)
+{
+    const LnvlSemaDoc *doc = S->doc;
+    const LnvlSemaNode *n;
+    uint32_t i, ch;
+    if (node_idx >= doc->node_count || depth >= LNVL_MAX_NESTING_DEPTH) return false;
+    n = &doc->nodes[node_idx];
+    if (n->kind == LNVL_SNODE_WIDGET && n->sym_widget < doc->sym_count) {
+        uint32_t ws = doc->syms[n->sym_widget].name_str;
+        int32_t widx = sema_find_widget_(S->schema, doc->strings[ws], doc->string_lens[ws]);
+        for (i = 0u; i < n->prop_count; ++i) {
+            const LnvlSemaPropAssign *pa = &doc->prop_assigns[n->prop_start + i];
+            if (pa->is_bind != 0u || pa->val_or_bcod >= doc->val_count) continue;
+            if (doc->vals[pa->val_or_bcod].kind == LNVL_VALP_PARAM &&
+                doc->vals[pa->val_or_bcod].u.param_slot == param_slot &&
+                pa->sym_prop < doc->sym_count) {
+                const LnvlSemaSym *psym = &doc->syms[pa->sym_prop];
+                const char *pn = doc->strings[psym->name_str];
+                size_t pl = doc->string_lens[psym->name_str];
+                int32_t pidx = psym->is_attached ? sema_find_attached_prop_(S->schema, pn, pl)
+                                                 : (widx >= 0 ? sema_find_prop_for_widget_(S->schema, widx, pn, pl) : -1);
+                if (pidx >= 0) {
+                    const LnvlSchemaProp *pm = &S->schema->props[pidx];
+                    if ((pm->flags & LNVL_PROP_FLAG_BINDABLE) != 0u &&
+                        pm->value_type != LNVL_VTYPE_NODE &&
+                        pm->value_type != LNVL_VTYPE_SHADOWS &&
+                        pm->value_type != LNVL_VTYPE_FILTERS) {
+                        return true;
+                    }
+                }
+            }
+        }
+    } else if (n->kind == LNVL_SNODE_COMPONENT_REF && n->sym_widget < doc->comp_count) {
+        const LnvlSemaComp *icomp = &doc->comps[n->sym_widget];
+        for (i = 0u; i < n->prop_count; ++i) {
+            const LnvlSemaPropAssign *pa = &doc->prop_assigns[n->prop_start + i];
+            if (pa->is_bind != 0u || pa->val_or_bcod >= doc->val_count) continue;
+            if (doc->vals[pa->val_or_bcod].kind == LNVL_VALP_PARAM &&
+                doc->vals[pa->val_or_bcod].u.param_slot == param_slot &&
+                pa->sym_prop < doc->sym_count) {
+                uint32_t pname_s = doc->syms[pa->sym_prop].name_str;
+                uint32_t ip;
+                for (ip = 0u; ip < icomp->param_count; ++ip) {
+                    const LnvlSemaCompParam *icp = &doc->comp_params[icomp->param_start + ip];
+                    if (doc->string_lens[icp->name_str] == doc->string_lens[pname_s] &&
+                        memcmp(doc->strings[icp->name_str], doc->strings[pname_s], doc->string_lens[pname_s]) == 0) {
+                        if (sema_comp_param_is_twoway_writable_(S, n->sym_widget, ip, depth + 1u)) return true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for (ch = n->first_child_idx; ch != UINT32_MAX; ch = doc->nodes[ch].next_sibling_idx) {
+        if (sema_comp_param_writable_walk_(S, ch, param_slot, depth + 1u)) return true;
+    }
+    return false;
+}
+
+static bool sema_comp_param_is_twoway_writable_(const SemaCtx_ *S, uint32_t comp_idx, uint32_t param_slot, uint32_t depth)
+{
+    if (comp_idx >= S->doc->comp_count || depth >= LNVL_MAX_NESTING_DEPTH) return false;
+    return sema_comp_param_writable_walk_(S, S->doc->comps[comp_idx].template_root_node, param_slot, depth);
+}
+
 bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                            SemaScope_ *scope, uint32_t *out_node_idx)
 {
@@ -1968,6 +2035,19 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                     uint32_t vidx = 0u, psym = 0u;
                     if (sema_parse_typed_value_(S, fval, cp->vtype, NULL, scope, true, &is_b, &vidx)
                         && sema_intern_sym_(S, LNVL_SYM_PROP, raw_key.data, raw_key.len, cp->vtype, false, &psym)) {
+                        if (is_b && vidx < S->doc->bcod_count
+                            && S->doc->bcods[vidx].mode == LNVL_BIND_MODE_TWOWAY
+                            && (S->opts == NULL || !S->opts->disable_lint)
+                            && !sema_comp_param_is_twoway_writable_(S, (uint32_t)cidx, p, 0u)) {
+                            char msg[224], hint[224];
+                            snprintf(msg, sizeof(msg),
+                                     "twoway parameter '%.*s' of '%.*s' is read-only (never assigned directly to a writable property)",
+                                     (int)raw_key.len, raw_key.data, (int)tname.len, tname.data);
+                            snprintf(hint, sizeof(hint),
+                                     "assign param \"%.*s\" directly to a bindable property in '%.*s', or use mode = \"oneway\"",
+                                     (int)raw_key.len, raw_key.data, (int)tname.len, tname.data);
+                            sema_diag_(S, "LNVL6007", LNVL_SEMA_DIAG_WARNING, frange, msg, hint);
+                        }
                         local_props[local_prop_cnt].sym_prop = psym;
                         local_props[local_prop_cnt].is_bind = is_b ? 1u : 0u;
                         local_props[local_prop_cnt].val_or_bcod = vidx;

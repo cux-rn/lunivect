@@ -1357,6 +1357,15 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                     res = vres;
                     goto fail;
                 }
+                if (b.mode == LNVL_BIND_MODE_TWOWAY) {
+                    const uint8_t *bc_bytes = doc->bcod_bytes + b.code_start;
+                    if (b.is_pure_path != 1u || b.dep_count != 1u || b.code_len != 4u ||
+                        bc_bytes[0] != LNVL_OP_LOAD_PATH || bc_bytes[1] != 0u ||
+                        bc_bytes[2] != 0u || bc_bytes[3] != LNVL_OP_RET) {
+                        set_err_(out_err_buf, err_cap, "lnvlb: twoway BCOD must be a pure static path");
+                        goto fail;
+                    }
+                }
                 b.param_mask = lnvl_bind_param_mask(doc->bcod_bytes + b.code_start, b.code_len);
                 doc->bcods[doc->bcod_count++] = b;
             }
@@ -1550,6 +1559,8 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                     memset(&pa, 0, sizeof(pa));
                     if (!br_u32_(&nr, &pa.sym_prop) || !br_u8_(&nr, &pa.is_bind) || !br_u32_(&nr, &pa.val_or_bcod)) goto fail;
                     if (pa.sym_prop >= doc->sym_count || pa.is_bind > 1u) goto fail;
+                    if (n.kind == LNVL_SNODE_COMPONENT_REF &&
+                        (doc->syms[pa.sym_prop].kind != LNVL_SYM_PROP || doc->syms[pa.sym_prop].name_str == 0u)) goto fail;
                     if (pa.is_bind ? (pa.val_or_bcod >= doc->bcod_count) : (pa.val_or_bcod >= doc->val_count)) goto fail;
                     if (doc->prop_assign_count == doc->prop_assign_cap) {
                         uint32_t nc = doc->prop_assign_cap == 0u ? 32u : doc->prop_assign_cap * 2u;
