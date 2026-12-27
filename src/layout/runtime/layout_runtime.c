@@ -2591,6 +2591,55 @@ static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
 
 /* ==== `Repeat` Reactive Sync (Keyed Diff, Max 4096 Items) ==================================== */
 
+static bool inst_widget_is_single_child_(const LnvLayoutInstance *inst, LnvWidgetClassId wcls)
+{
+    return lnv_ui_class_content_(inst->ui, wcls) == LNV_CONTENT_SINGLE;
+}
+
+static uint32_t inst_count_live_ui_nodes_(const LnvLayoutInstNode_ *in)
+{
+    const LnvLayoutInstNode_ *c;
+    uint32_t n = 0u;
+    if (in == NULL) return 0u;
+    if (in->kind == LNV_LAYOUT_INST_KIND_WIDGET) return (in->ui_node.id != 0u) ? 1u : 0u;
+    for (c = in->first_child; c != NULL; c = c->next_sibling) {
+        n += inst_count_live_ui_nodes_(c);
+    }
+    return n;
+}
+
+static LnvResult repeat_fetch_item_key_(LnvLayoutInstance *inst, const char *item_prefix,
+                                        const char *key_field, uint32_t idx, char key_buf[160])
+{
+    key_buf[0] = '\0';
+    if (key_field != NULL && key_field[0] != '\0' && inst->model != NULL && inst->model->vtbl->get != NULL) {
+        char kpath[LNVL_BIND_MAX_PATH_BYTES + 32u];
+        LnvValue kv;
+        LnvResult r;
+        int sn_kp = snprintf(kpath, sizeof(kpath), "%s.%s", item_prefix, key_field);
+        if (sn_kp < 0 || (size_t)sn_kp > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_kp >= sizeof(kpath)) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        memset(&kv, 0, sizeof(kv));
+        r = inst->model->vtbl->get(inst->model, kpath, &kv);
+        if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+        if (r == LNV_ERR_OUT_OF_MEMORY) return r;
+        if (r == LNV_OK) {
+            if (kv.type == LNV_VALUE_STRING) {
+                const char *ks = (kv.u.str.ptr != NULL) ? kv.u.str.ptr : "";
+                int kl = (kv.u.str.ptr == NULL) ? 0 : ((kv.u.str.len > 120u) ? 120 : (int)kv.u.str.len);
+                snprintf(key_buf, 160u, "key:%.*s", kl, ks);
+            } else if (kv.type == LNV_VALUE_INT32) {
+                snprintf(key_buf, 160u, "key:%d", (int)kv.u.i);
+            }
+        }
+    }
+    if (key_buf[0] == '\0') {
+        snprintf(key_buf, 160u, "idx:%u", (unsigned)idx);
+    }
+    return LNV_OK;
+}
+
 static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
 {
     const LnvlSemaNode *sn = &rep->source_doc->sema->nodes[rep->sema_node_idx];
@@ -2601,6 +2650,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
     uint32_t i;
     LnvNode parent_ui = inst_enclosing_ui_parent_(inst, rep);
     LnvNode end_before_ui = inst_find_before_ui_node_(rep);
+    bool parent_is_single = (parent_ui.id != 0u &&
+                             inst_widget_is_single_child_(inst, lnv_node_widget(inst->ui, parent_ui)));
     LnvLayoutInstNode_ **desired = NULL;
     LnvLayoutInstNode_ **old_order = NULL;
     uint32_t old_cnt = 0u;
@@ -2689,30 +2740,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             r = LNV_ERR_LIMIT_EXCEEDED;
             goto undo;
         }
-        key_buf[0] = '\0';
-        if (key_field != NULL && key_field[0] != '\0' && inst->model != NULL && inst->model->vtbl->get != NULL) {
-            char kpath[LNVL_BIND_MAX_PATH_BYTES + 32u];
-            LnvValue kv;
-            int sn_kp = snprintf(kpath, sizeof(kpath), "%s.%s", item_prefix, key_field);
-            if (sn_kp < 0 || (size_t)sn_kp > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_kp >= sizeof(kpath)) {
-                r = LNV_ERR_LIMIT_EXCEEDED;
-                goto undo;
-            }
-            memset(&kv, 0, sizeof(kv));
-            r = inst->model->vtbl->get(inst->model, kpath, &kv);
-            if (r == LNV_ERR_OUT_OF_MEMORY) goto undo; /* with another key it would be another row */
-            if (r == LNV_OK) {
-                if (kv.type == LNV_VALUE_STRING) {
-                    int kl = (kv.u.str.len > 120u) ? 120 : (int)kv.u.str.len;
-                    snprintf(key_buf, sizeof(key_buf), "key:%.*s", kl, kv.u.str.ptr);
-                } else if (kv.type == LNV_VALUE_INT32) {
-                    snprintf(key_buf, sizeof(key_buf), "key:%d", (int)kv.u.i);
-                }
-            }
-        }
-        if (key_buf[0] == '\0') {
-            snprintf(key_buf, sizeof(key_buf), "idx:%u", (unsigned)i);
-        }
+        r = repeat_fetch_item_key_(inst, item_prefix, key_field, i, key_buf);
+        if (r != LNV_OK) goto undo;
 
         /* Try to reuse an existing item with matching stable key and same index. */
         for (c = rep->first_child; c != NULL; c = c->next_sibling) {
@@ -2727,13 +2756,27 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             is_reused[i] = 1u;
         } else {
             InstScope_ sc;
+            LnvNode build_parent = parent_is_single ? rt_null_node_() : parent_ui;
+            LnvNode build_before = parent_is_single ? rt_null_node_() : end_before_ui;
             inst_scope_from_node_(&sc, rep, 1u);
             sc.repeat_prefix = item_prefix;
             sc.repeat_index = (int32_t)i;
             sc.id_override = NULL;
-            r = inst_build_node_(inst, rep->source_doc, sn->first_child_idx, parent_ui, end_before_ui,
+            r = inst_build_node_(inst, rep->source_doc, sn->first_child_idx, build_parent, build_before,
                                  &sc, key_buf, false, &desired[i], NULL);
             if (r != LNV_OK) goto undo;
+        }
+    }
+
+    if (parent_is_single) {
+        uint32_t live_ui = 0u, old_ui = 0u, j;
+        bool has_other_child;
+        for (j = 0u; j < count; ++j) live_ui += inst_count_live_ui_nodes_(desired[j]);
+        for (j = 0u; j < old_cnt; ++j) old_ui += inst_count_live_ui_nodes_(old_order[j]);
+        has_other_child = (lnv_node_first_child(inst->ui, parent_ui).id != 0u && old_ui == 0u);
+        if (live_ui > 1u || (has_other_child && live_ui > 0u)) {
+            r = LNV_ERR_INVALID_ARGUMENT;
+            goto undo;
         }
     }
 
@@ -3018,28 +3061,8 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
                 inst_node_destroy_(inst, in, true);
                 return LNV_ERR_LIMIT_EXCEEDED;
             }
-            key_buf[0] = '\0';
-            if (key_field != NULL && key_field[0] != '\0' && inst->model != NULL && inst->model->vtbl->get != NULL) {
-                char kpath[LNVL_BIND_MAX_PATH_BYTES + 32u];
-                LnvValue kv;
-                int sn_kp = snprintf(kpath, sizeof(kpath), "%s.%s", item_prefix, key_field);
-                if (sn_kp < 0 || (size_t)sn_kp > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_kp >= sizeof(kpath)) {
-                    inst_node_destroy_(inst, in, true);
-                    return LNV_ERR_LIMIT_EXCEEDED;
-                }
-                memset(&kv, 0, sizeof(kv));
-                r = inst->model->vtbl->get(inst->model, kpath, &kv);
-                if (r == LNV_ERR_OUT_OF_MEMORY) { inst_node_destroy_(inst, in, true); return r; }
-                if (r == LNV_OK) {
-                    if (kv.type == LNV_VALUE_STRING) {
-                        int kl = (kv.u.str.len > 120u) ? 120 : (int)kv.u.str.len;
-                        snprintf(key_buf, sizeof(key_buf), "key:%.*s", kl, kv.u.str.ptr);
-                    } else if (kv.type == LNV_VALUE_INT32) {
-                        snprintf(key_buf, sizeof(key_buf), "key:%d", (int)kv.u.i);
-                    }
-                }
-            }
-            if (key_buf[0] == '\0') snprintf(key_buf, sizeof(key_buf), "idx:%u", (unsigned)i);
+            r = repeat_fetch_item_key_(inst, item_prefix, key_field, i, key_buf);
+            if (r != LNV_OK) { inst_node_destroy_(inst, in, true); return r; }
             inst_scope_from_outer_(&isc, scope, 1u);
             isc.repeat_prefix = item_prefix;
             isc.repeat_index = (int32_t)i;
@@ -3470,11 +3493,6 @@ static LnvResult inst_build_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *d
                                        stable_key_override, out_node, stats);
     }
     return LNV_ERR_INVALID_DATA;
-}
-
-static bool inst_widget_is_single_child_(const LnvLayoutInstance *inst, LnvWidgetClassId wcls)
-{
-    return lnv_ui_class_content_(inst->ui, wcls) == LNV_CONTENT_SINGLE;
 }
 
 static void inst_restore_child_order_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *parent,

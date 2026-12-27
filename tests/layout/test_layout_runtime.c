@@ -6763,6 +6763,190 @@ static void test_ki1312_set_model_full_traversal_and_null_twoway_fallback(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct Ki1317KeyModel_ {
+    LnvModel           base;
+    LnvModelVtbl       vtbl;
+    LnvModel          *inner;
+    LnvLayoutInstance *destroy_inst;
+    bool               return_null_str_key;
+    uint32_t           key_gets;
+} Ki1317KeyModel_;
+
+static LnvResult ki1317_km_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    Ki1317KeyModel_ *km = (Ki1317KeyModel_ *)m;
+    if (strstr(path, ".id") != NULL) {
+        km->key_gets++;
+        if (km->destroy_inst != NULL) {
+            lnv_layout_instance_destroy(km->destroy_inst);
+            km->destroy_inst = NULL;
+        }
+        if (km->return_null_str_key) {
+            memset(out, 0, sizeof(*out));
+            out->type = LNV_VALUE_STRING;
+            out->u.str.ptr = NULL;
+            out->u.str.len = 0u;
+            return LNV_OK;
+        }
+    }
+    return km->inner->vtbl->get(km->inner, path, out);
+}
+
+static LnvResult ki1317_km_sub_(LnvModel *m, const char *path, LnvModelChangedFn cb, void *user, uint64_t *tok)
+{
+    Ki1317KeyModel_ *km = (Ki1317KeyModel_ *)m;
+    return km->inner->vtbl->subscribe(km->inner, path, cb, user, tok);
+}
+
+static void ki1317_km_unsub_(LnvModel *m, uint64_t tok)
+{
+    Ki1317KeyModel_ *km = (Ki1317KeyModel_ *)m;
+    km->inner->vtbl->unsubscribe(km->inner, tok);
+}
+
+/* KI-1317: Repeat checks instance destroy after get(kpath), treats NULL string key as "",
+ * and replaces a single-child container's sole item by building detached first. */
+static void test_ki1317_repeat_key_destroy_null_and_single_child(void)
+{
+    static const char k_single[] =
+        "--! lnvl 1\n"
+        "{ Panel; id = \"p\";\n"
+        "  { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "    { Text; text = bind \"item.id\"; };\n"
+        "  };\n"
+        "}\n";
+    static const char k_list[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"c\";\n"
+        "  { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "    { Text; text = bind \"item.val\"; };\n"
+        "  };\n"
+        "}\n";
+
+    /* Part 1: single-child Panel + Repeat key change ("a" -> "b"), plus OOM leaving old child intact. */
+    {
+        TestAllocCtx_ ta;
+        LnvAllocator al;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL, *sctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *store = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvNode p, child;
+        LnvValue v;
+        int64_t at;
+
+        ta_init_(&ta, &al);
+        LNV_REQUIRE(lnv_context_create(&cd, &sctx) == LNV_OK);
+        cd.allocator = &al;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(sctx, NULL, &store) == LNV_OK);
+        v = mk_i32_(1); LNV_REQUIRE(lnv_store_set(store, "items.count", &v) == LNV_OK);
+        v = mk_str_("a"); LNV_REQUIRE(lnv_store_set(store, "items[0].id", &v) == LNV_OK);
+
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_single, strlen(k_single), NULL, &doc, NULL) == LNV_OK);
+        idesc.model = lnv_store_model(store);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        p = lnv_layout_instance_root(inst);
+        child = lnv_node_first_child(ui, p);
+        LNV_REQUIRE(child.id != 0u);
+        LNV_CHECK_OK(lnv_node_get(ui, child, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 1u && v.u.str.ptr[0] == 'a');
+
+        /* Change the sole item's key from "a" to "b": Panel must replace its child with a new Text "b". */
+        {
+            LnvNode old_child = child;
+            v = mk_str_("b"); LNV_REQUIRE(lnv_store_set(store, "items[0].id", &v) == LNV_OK);
+            step_ui_(ui, 200.0f, 100.0f, 16 * LNV_NS_PER_MS);
+            child = lnv_node_first_child(ui, p);
+            LNV_REQUIRE(child.id != 0u);
+            LNV_CHECK(child.id != old_child.id);
+            LNV_CHECK(lnv_node_next_sibling(ui, child).id == 0u);
+            LNV_CHECK_OK(lnv_node_get(ui, child, LNV_PROP_TEXT, &v));
+            LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 1u && v.u.str.ptr[0] == 'b');
+        }
+
+        /* Sweep OOM inside repeat_sync_ while trying to replace "b" with "c": old child "b" stays intact. */
+        for (at = 0; at < 15; ++at) {
+            char key_s[8];
+            snprintf(key_s, sizeof(key_s), "c%d", (int)at);
+            ta.fail_after = at;
+            ta.only_once = false;
+            ta.failed_once = false;
+            v = mk_str_(key_s); LNV_REQUIRE(lnv_store_set(store, "items[0].id", &v) == LNV_OK);
+            ta.fail_after = -1;
+            if (ta.failed_once) {
+                LNV_CHECK_EQ_U64(lnv_node_first_child(ui, p).id, child.id);
+            } else {
+                child = lnv_node_first_child(ui, p);
+                break;
+            }
+        }
+        LNV_CHECK(lnv_node_first_child(ui, p).id != 0u);
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_store_destroy(store);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(sctx), 0u);
+        lnv_context_destroy(sctx);
+    }
+
+    /* Part 2: NULL string pointer key -> treated as "" without UB; destroy in get(kpath) stops immediately. */
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *store = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        Ki1317KeyModel_ km;
+        LnvValue v;
+
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+        v = mk_i32_(1); LNV_REQUIRE(lnv_store_set(store, "items.count", &v) == LNV_OK);
+        v = mk_str_("v0"); LNV_REQUIRE(lnv_store_set(store, "items[0].val", &v) == LNV_OK);
+        v = mk_str_("v1"); LNV_REQUIRE(lnv_store_set(store, "items[1].val", &v) == LNV_OK);
+        v = mk_str_("v2"); LNV_REQUIRE(lnv_store_set(store, "items[2].val", &v) == LNV_OK);
+
+        memset(&km, 0, sizeof(km));
+        km.vtbl.size = (uint32_t)sizeof(km.vtbl);
+        km.vtbl.get = ki1317_km_get_;
+        km.vtbl.subscribe = ki1317_km_sub_;
+        km.vtbl.unsubscribe = ki1317_km_unsub_;
+        km.base.vtbl = &km.vtbl;
+        km.inner = lnv_store_model(store);
+        km.return_null_str_key = true;
+
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_list, strlen(k_list), NULL, &doc, NULL) == LNV_OK);
+        idesc.model = &km.base;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        LNV_CHECK_EQ_U64(km.key_gets, 1u);
+
+        /* Trigger repeat_sync_ with 3 items where get("items[0].id") destroys inst -> must stop at 1 get. */
+        km.key_gets = 0u;
+        km.destroy_inst = inst;
+        v = mk_i32_(3); LNV_REQUIRE(lnv_store_set(store, "items.count", &v) == LNV_OK);
+        LNV_CHECK_EQ_U64(km.key_gets, 1u);
+
+        lnv_layout_doc_release(doc);
+        lnv_store_destroy(store);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -6826,5 +7010,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1316_instantiate_read_only_precondition", test_ki1316_instantiate_read_only_precondition },
     { "layout.runtime.ki1311_apply_patch_failure_hygiene_and_retry", test_ki1311_apply_patch_failure_hygiene_and_retry },
     { "layout.runtime.ki1312_set_model_full_traversal_and_null_twoway_fallback", test_ki1312_set_model_full_traversal_and_null_twoway_fallback },
+    { "layout.runtime.ki1317_repeat_key_destroy_null_and_single_child", test_ki1317_repeat_key_destroy_null_and_single_child },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
