@@ -21,6 +21,7 @@ typedef struct PbAllocCtx_ {
     const LnvAllocator *inner;
     uint64_t            allocs;
     int64_t             fail_after;
+    bool                fail_once;
     bool                failed;
 } PbAllocCtx_;
 
@@ -30,6 +31,7 @@ static void *pb_alloc_(void *u, size_t sz, size_t al)
     if (c->fail_after >= 0) {
         if (c->fail_after == 0) {
             c->failed = true;
+            if (c->fail_once) c->fail_after = -1;
             return NULL;
         }
         c->fail_after--;
@@ -44,6 +46,7 @@ static void *pb_realloc_(void *u, void *p, size_t osz, size_t nsz, size_t al)
     if (c->fail_after >= 0) {
         if (c->fail_after == 0) {
             c->failed = true;
+            if (c->fail_once) c->fail_after = -1;
             return NULL;
         }
         c->fail_after--;
@@ -1919,6 +1922,646 @@ static void test_pb_destroy_reentry_and_owner_node(void)
     }
 }
 
+/* ==== 15. KI-1325: Keyed Repeat reorder reuse (250-round fuzz, focus/draft, all 7 kinds, OOM) */
+
+typedef struct Ki1325Row_ {
+    char     id[16];
+    char     name[32];
+    char     note[32];
+    char     draft[32];
+    char     slot_txt[32];
+    char     opt_txt[32];
+    char     bg[16];
+    char     hbg[16];
+    bool     show;
+    bool     show_opt;
+    int32_t  sub_count;
+    struct {
+        char sid[16];
+        char val[24];
+    } subs[3];
+} Ki1325Row_;
+
+typedef struct Ki1325Model_ {
+    LnvModel   base;
+    Ki1325Row_ rows[8];
+    int32_t    count;
+    PbRowSub_  subs[256];
+    uint64_t   next_tok;
+} Ki1325Model_;
+
+static LnvResult ki1325_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    Ki1325Model_ *km = (Ki1325Model_ *)m;
+    int idx = -1, sidx = -1;
+    char field[32], sfield[32];
+    memset(out, 0, sizeof(*out));
+    if (strcmp(path, "rows.count") == 0) { *out = pb_i32_(km->count); return LNV_OK; }
+    if (sscanf(path, "rows[%d].subs[%d].%31s", &idx, &sidx, sfield) == 3 &&
+        idx >= 0 && idx < km->count && sidx >= 0 && sidx < km->rows[idx].sub_count) {
+        if (strcmp(sfield, "sid") == 0) { *out = pb_str_(km->rows[idx].subs[sidx].sid); return LNV_OK; }
+        if (strcmp(sfield, "val") == 0) { *out = pb_str_(km->rows[idx].subs[sidx].val); return LNV_OK; }
+    }
+    if (sscanf(path, "rows[%d].subs.%31s", &idx, sfield) == 2 && idx >= 0 && idx < km->count) {
+        if (strcmp(sfield, "count") == 0) { *out = pb_i32_(km->rows[idx].sub_count); return LNV_OK; }
+    }
+    if (sscanf(path, "rows[%d].%31s", &idx, field) == 2 && idx >= 0 && idx < km->count) {
+        if (strcmp(field, "id") == 0) { *out = pb_str_(km->rows[idx].id); return LNV_OK; }
+        if (strcmp(field, "name") == 0) { *out = pb_str_(km->rows[idx].name); return LNV_OK; }
+        if (strcmp(field, "note") == 0) { *out = pb_str_(km->rows[idx].note); return LNV_OK; }
+        if (strcmp(field, "draft") == 0) { *out = pb_str_(km->rows[idx].draft); return LNV_OK; }
+        if (strcmp(field, "slot_txt") == 0) { *out = pb_str_(km->rows[idx].slot_txt); return LNV_OK; }
+        if (strcmp(field, "opt_txt") == 0) { *out = pb_str_(km->rows[idx].opt_txt); return LNV_OK; }
+        if (strcmp(field, "bg") == 0) { *out = pb_str_(km->rows[idx].bg); return LNV_OK; }
+        if (strcmp(field, "hbg") == 0) { *out = pb_str_(km->rows[idx].hbg); return LNV_OK; }
+        if (strcmp(field, "show") == 0) { *out = pb_bool_(km->rows[idx].show); return LNV_OK; }
+        if (strcmp(field, "show_opt") == 0) { *out = pb_bool_(km->rows[idx].show_opt); return LNV_OK; }
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static LnvResult ki1325_set_(LnvModel *m, const char *path, const LnvValue *val)
+{
+    Ki1325Model_ *km = (Ki1325Model_ *)m;
+    int idx = -1;
+    char field[32];
+    if (val == NULL || val->type != LNV_VALUE_STRING) return LNV_ERR_INVALID_ARGUMENT;
+    if (sscanf(path, "rows[%d].%31s", &idx, field) == 2 && idx >= 0 && idx < km->count) {
+        size_t len = val->u.str.len;
+        const char *ptr = val->u.str.ptr != NULL ? val->u.str.ptr : "";
+        if (strcmp(field, "note") == 0) {
+            if (len >= sizeof(km->rows[idx].note)) len = sizeof(km->rows[idx].note) - 1u;
+            memcpy(km->rows[idx].note, ptr, len);
+            km->rows[idx].note[len] = '\0';
+            return LNV_OK;
+        }
+        if (strcmp(field, "draft") == 0) {
+            if (len >= sizeof(km->rows[idx].draft)) len = sizeof(km->rows[idx].draft) - 1u;
+            memcpy(km->rows[idx].draft, ptr, len);
+            km->rows[idx].draft[len] = '\0';
+            return LNV_OK;
+        }
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static LnvResult ki1325_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    Ki1325Model_ *km = (Ki1325Model_ *)m;
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(km->subs); ++i) {
+        if (!km->subs[i].active) {
+            km->subs[i].active = true;
+            snprintf(km->subs[i].path, sizeof(km->subs[i].path), "%s", path);
+            km->subs[i].fn = fn;
+            km->subs[i].user = user;
+            km->subs[i].tok = ++km->next_tok;
+            if (out_tok != NULL) *out_tok = km->subs[i].tok;
+            return LNV_OK;
+        }
+    }
+    return LNV_ERR_LIMIT_EXCEEDED;
+}
+
+static void ki1325_unsub_(LnvModel *m, uint64_t tok)
+{
+    Ki1325Model_ *km = (Ki1325Model_ *)m;
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(km->subs); ++i) {
+        if (km->subs[i].active && km->subs[i].tok == tok) { km->subs[i].active = false; return; }
+    }
+}
+
+static void ki1325_notify_(Ki1325Model_ *km, const char *path)
+{
+    PbRowSub_ snap[256];
+    size_t i;
+    memcpy(snap, km->subs, sizeof(snap));
+    for (i = 0u; i < LNV_ARRAY_COUNT(snap); ++i) {
+        if (snap[i].active && strcmp(snap[i].path, path) == 0 && snap[i].fn != NULL) {
+            snap[i].fn(snap[i].user, path);
+        }
+    }
+}
+
+static const LnvModelVtbl k_ki1325_vtbl_ = {
+    (uint32_t)sizeof(LnvModelVtbl),
+    ki1325_get_,
+    ki1325_set_,
+    ki1325_sub_,
+    ki1325_unsub_
+};
+
+static uint32_t ki1325_rng_(uint32_t *state)
+{
+    uint32_t x = *state;
+    x ^= x << 13u;
+    x ^= x >> 17u;
+    x ^= x << 5u;
+    *state = x;
+    return x;
+}
+
+static void ki1325_init_row_(Ki1325Row_ *r, uint32_t id_num, uint32_t seed)
+{
+    static const char *const k_cols[6] = { "#112233", "#224466", "#336699", "#663322", "#446622", "#552266" };
+    static const char *const k_hcols[6] = { "#aa1122", "#22aa44", "#2244aa", "#aa6611", "#66aa22", "#aa22aa" };
+    memset(r, 0, sizeof(*r));
+    snprintf(r->id, sizeof(r->id), "k%u", (unsigned)id_num);
+    snprintf(r->name, sizeof(r->name), "N%u_%u", (unsigned)id_num, (unsigned)(seed % 97u));
+    snprintf(r->note, sizeof(r->note), "nt%u", (unsigned)id_num);
+    snprintf(r->draft, sizeof(r->draft), "dr%u", (unsigned)id_num);
+    snprintf(r->slot_txt, sizeof(r->slot_txt), "sl%u", (unsigned)id_num);
+    snprintf(r->opt_txt, sizeof(r->opt_txt), "op%u", (unsigned)id_num);
+    snprintf(r->bg, sizeof(r->bg), "%s", k_cols[seed % 6u]);
+    snprintf(r->hbg, sizeof(r->hbg), "%s", k_hcols[(seed / 6u) % 6u]);
+    r->show = ((seed & 1u) != 0u);
+    r->show_opt = ((seed & 2u) != 0u);
+    r->sub_count = 1 + (int32_t)(seed % 2u);
+    snprintf(r->subs[0].sid, sizeof(r->subs[0].sid), "s0");
+    snprintf(r->subs[0].val, sizeof(r->subs[0].val), "v%u_0", (unsigned)id_num);
+    snprintf(r->subs[1].sid, sizeof(r->subs[1].sid), "s1");
+    snprintf(r->subs[1].val, sizeof(r->subs[1].val), "v%u_1", (unsigned)id_num);
+}
+
+static bool ki1325_trees_eq_(LnvUi *ui_a, LnvNode a, LnvUi *ui_b, LnvNode b)
+{
+    LnvNode ca, cb;
+    LnvValue va, vb;
+    if (lnv_node_is_null(a) != lnv_node_is_null(b)) return false;
+    if (lnv_node_is_null(a)) return true;
+    if (lnv_node_widget(ui_a, a) != lnv_node_widget(ui_b, b)) return false;
+    if (lnv_node_child_count(ui_a, a) != lnv_node_child_count(ui_b, b)) return false;
+
+    if ((lnv_node_widget(ui_a, a) == LNV_WIDGET_TEXT || lnv_node_widget(ui_a, a) == LNV_WIDGET_TEXT_FIELD) &&
+        lnv_node_get(ui_a, a, LNV_PROP_TEXT, &va) == LNV_OK &&
+        lnv_node_get(ui_b, b, LNV_PROP_TEXT, &vb) == LNV_OK) {
+        if (va.type != vb.type) return false;
+        if (va.type == LNV_VALUE_STRING) {
+            if (va.u.str.len != vb.u.str.len) return false;
+            if (va.u.str.len > 0u && memcmp(va.u.str.ptr, vb.u.str.ptr, va.u.str.len) != 0) return false;
+        }
+    }
+    if (lnv_node_get(ui_a, a, LNV_PROP_BACKGROUND, &va) == LNV_OK &&
+        lnv_node_get(ui_b, b, LNV_PROP_BACKGROUND, &vb) == LNV_OK) {
+        if (va.type != vb.type) return false;
+        if (va.type == LNV_VALUE_BRUSH) {
+            if (va.u.brush.color.r != vb.u.brush.color.r ||
+                va.u.brush.color.g != vb.u.brush.color.g ||
+                va.u.brush.color.b != vb.u.brush.color.b ||
+                va.u.brush.color.a != vb.u.brush.color.a) return false;
+        }
+    }
+
+    ca = lnv_node_first_child(ui_a, a);
+    cb = lnv_node_first_child(ui_b, b);
+    while (!lnv_node_is_null(ca) && !lnv_node_is_null(cb)) {
+        if (!ki1325_trees_eq_(ui_a, ca, ui_b, cb)) return false;
+        ca = lnv_node_next_sibling(ui_a, ca);
+        cb = lnv_node_next_sibling(ui_b, cb);
+    }
+    return lnv_node_is_null(ca) && lnv_node_is_null(cb);
+}
+
+static void test_ki1325_repeat_keyed_reorder(void)
+{
+    static const char k_lib[] =
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"RowComp\";\n"
+        "    params = { name = \"String\", idx = \"Int32\", draft = \"String\", bg = \"Color\", hbg = \"Color\", show_opt = \"Bool\" };\n"
+        "    { Column;\n"
+        "      { Panel; id = \"sw\"; width = 20; height = 10;\n"
+        "        style = style { background = param \"bg\"; [\":hover\"] = { background = param \"hbg\"; }; };\n"
+        "      };\n"
+        "      { Text; id = \"hdr\"; text = bind \"fmt('{0}:{1}', param.idx, param.name)\"; };\n"
+        "      { Text; id = \"tr_lbl\"; text = tr(\"row.tr\", param \"name\"); };\n"
+        "      { TextField; id = \"tf_par\"; text = param \"draft\"; };\n"
+        "      { Slot; };\n"
+        "      { Column; id = \"opt_box\"; when = param \"show_opt\"; { Slot; name = \"opt\"; }; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_ui[] =
+        "--! lnvl 1\n{ Column; id = \"root\"; uses = { \"res://lib.lnvl\" };\n"
+        "  { Repeat; items = bind \"rows\"; key = \"id\";\n"
+        "    { RowComp;\n"
+        "      name = bind \"item.name\";\n"
+        "      idx = bind \"index\";\n"
+        "      draft = bind { \"item.draft\", mode = \"twoway\" };\n"
+        "      bg = bind \"item.bg\";\n"
+        "      hbg = bind \"item.hbg\";\n"
+        "      show_opt = bind \"item.show_opt\";\n"
+        "      { Text; id = \"vis\"; when = bind \"item.show\"; text = bind \"'V:' .. item.name\"; };\n"
+        "      { TextField; id = \"tf_dir\"; text = bind { \"item.note\", mode = \"twoway\" }; };\n"
+        "      { Text; id = \"sl_txt\"; text = bind \"item.slot_txt .. '@' .. index\"; };\n"
+        "      { Repeat; items = bind \"item.subs\"; key = \"sid\";\n"
+        "        { Text; text = bind \"item.val .. '/' .. index\"; };\n"
+        "      };\n"
+        "      { Text; slot = \"opt\"; id = \"opt_txt\"; text = bind \"item.opt_txt .. '#' .. index\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+
+    /* Part A: Focus + half-typed draft text + node identity + twoway write-back to new index! */
+    {
+        static const char k_focus_ui[] =
+            "--! lnvl 1\n{ Column; id = \"root\"; uses = { \"res://lib.lnvl\" };\n"
+            "  { Repeat; items = bind \"rows\"; key = \"id\";\n"
+            "    { RowComp; name = bind \"item.name\"; idx = bind \"index\";\n"
+            "      draft = bind { \"item.draft\", mode = \"twoway\" }; bg = bind \"item.bg\"; hbg = bind \"item.hbg\"; show_opt = false;\n"
+            "      { TextField; id = \"local_tf\"; };\n"
+            "      { TextField; id = \"dir_tf\"; text = bind { \"item.note\", mode = \"twoway\" }; };\n"
+            "    };\n"
+            "  };\n"
+            "}\n";
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        Ki1325Model_ km;
+        const char *lang = "en";
+        LnvNode root, r0, r1, saved_r0, local_tf, par_tf, dir_tf;
+        LnvValue v;
+
+        memset(&km, 0, sizeof(km));
+        km.base.vtbl = &k_ki1325_vtbl_;
+        km.count = 2;
+        ki1325_init_row_(&km.rows[0], 1u, 11u);
+        ki1325_init_row_(&km.rows[1], 2u, 22u);
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_focus_ui, &doc) == LNV_OK);
+        hooks.resolve_tr = pb_tr_cb_;
+        hooks.user = &lang;
+        idesc.model = &km.base;
+        idesc.hooks = &hooks;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        pb_step_(ui, 16 * LNV_NS_PER_MS);
+        root = lnv_layout_instance_root(inst);
+
+        r0 = lnv_node_first_child(ui, root);
+        saved_r0 = r0;
+        par_tf = lnv_ui_find(ui, r0, "tf_par");
+        local_tf = lnv_ui_find(ui, r0, "local_tf");
+        dir_tf = lnv_ui_find(ui, r0, "dir_tf");
+        LNV_REQUIRE(!lnv_node_is_null(local_tf) && !lnv_node_is_null(par_tf) && !lnv_node_is_null(dir_tf));
+
+        /* Focus local_tf and enter half-typed draft text not stored in model. */
+        LNV_CHECK_OK(lnv_node_focus(ui, local_tf, LNV_FOCUS_PROGRAM));
+        v = pb_str_("half typed...");
+        LNV_CHECK_OK(lnv_node_set(ui, local_tf, LNV_PROP_TEXT, &v));
+        pb_step_(ui, 32 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, local_tf.id);
+
+        /* Prepend a new row k3 at index 0 -> k1 moves from index 0 to index 1! */
+        km.rows[2] = km.rows[1];
+        km.rows[1] = km.rows[0];
+        ki1325_init_row_(&km.rows[0], 3u, 33u);
+        km.count = 3;
+        ki1325_notify_(&km, "rows");
+        pb_step_(ui, 48 * LNV_NS_PER_MS);
+
+        r1 = lnv_node_next_sibling(ui, lnv_node_first_child(ui, root));
+        LNV_CHECK_EQ_U64(r1.id, saved_r0.id);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, local_tf.id);
+        LNV_CHECK(pb_text_eq_(ui, local_tf, "half typed..."));
+        LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, r1, "hdr"), "1:N1_11"));
+
+        /* Edit BOTH param-direct TWOWAY and direct TWOWAY on moved row -> writes to rows[1], NOT rows[0]! */
+        v = pb_str_("edited_par"); LNV_CHECK_OK(lnv_node_set(ui, par_tf, LNV_PROP_TEXT, &v));
+        v = pb_str_("edited_dir"); LNV_CHECK_OK(lnv_node_set(ui, dir_tf, LNV_PROP_TEXT, &v));
+        pb_step_(ui, 64 * LNV_NS_PER_MS);
+        LNV_CHECK(strcmp(km.rows[1].draft, "edited_par") == 0);
+        LNV_CHECK(strcmp(km.rows[1].note, "edited_dir") == 0);
+        LNV_CHECK(strcmp(km.rows[0].draft, "dr3") == 0);
+        LNV_CHECK(strcmp(km.rows[0].note, "nt3") == 0);
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Part B: 250 randomized insert/delete/reorder/edit rounds comparing every node & property against fresh build! */
+    {
+        LnvContext *ctx = NULL;
+        LnvUi *ui_live = NULL, *ui_fresh = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        Ki1325Model_ km;
+        const char *lang = "en";
+        uint32_t rng = 0x1325cafeu;
+        uint32_t next_id = 10u;
+        int round;
+
+        memset(&km, 0, sizeof(km));
+        km.base.vtbl = &k_ki1325_vtbl_;
+        km.count = 4;
+        for (round = 0; round < 4; ++round) {
+            ki1325_init_row_(&km.rows[round], (uint32_t)(round + 1), ki1325_rng_(&rng));
+        }
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui_live) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui_fresh) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui_live, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui_fresh, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui, &doc) == LNV_OK);
+        hooks.resolve_tr = pb_tr_cb_;
+        hooks.user = &lang;
+        idesc.model = &km.base;
+        idesc.hooks = &hooks;
+        LNV_REQUIRE(lnv_layout_instantiate(ui_live, doc, &idesc, &inst) == LNV_OK);
+        pb_step_(ui_live, 16 * LNV_NS_PER_MS);
+
+        for (round = 0; round < 250; ++round) {
+            char prev_ids[8][16];
+            uint64_t prev_nodes[8];
+            int32_t prev_cnt = km.count;
+            int32_t i;
+            LnvNode n = lnv_node_first_child(ui_live, lnv_layout_instance_root(inst));
+            uint32_t op = ki1325_rng_(&rng) % 6u;
+            for (i = 0; i < prev_cnt; ++i) {
+                snprintf(prev_ids[i], sizeof(prev_ids[i]), "%s", km.rows[i].id);
+                prev_nodes[i] = n.id;
+                n = lnv_node_next_sibling(ui_live, n);
+            }
+
+            if (op == 0u && km.count < 7) {
+                /* Insert at random position (often 0). */
+                int32_t pos = (ki1325_rng_(&rng) & 1u) ? 0 : (int32_t)(ki1325_rng_(&rng) % (uint32_t)(km.count + 1));
+                for (i = km.count; i > pos; --i) km.rows[i] = km.rows[i - 1];
+                ki1325_init_row_(&km.rows[pos], next_id++, ki1325_rng_(&rng));
+                km.count++;
+                ki1325_notify_(&km, "rows");
+            } else if (op == 1u && km.count > 1) {
+                /* Delete at random position. */
+                int32_t pos = (int32_t)(ki1325_rng_(&rng) % (uint32_t)km.count);
+                for (i = pos; i + 1 < km.count; ++i) km.rows[i] = km.rows[i + 1];
+                km.count--;
+                ki1325_notify_(&km, "rows");
+            } else if (op == 2u && km.count >= 2) {
+                /* Swap two distinct rows. */
+                int32_t a = (int32_t)(ki1325_rng_(&rng) % (uint32_t)km.count);
+                int32_t b = (int32_t)(ki1325_rng_(&rng) % (uint32_t)km.count);
+                Ki1325Row_ tmp = km.rows[a];
+                km.rows[a] = km.rows[b];
+                km.rows[b] = tmp;
+                ki1325_notify_(&km, "rows");
+            } else if (op == 3u && km.count >= 2) {
+                /* Reverse entire array. */
+                for (i = 0; i < km.count / 2; ++i) {
+                    Ki1325Row_ tmp = km.rows[i];
+                    km.rows[i] = km.rows[km.count - 1 - i];
+                    km.rows[km.count - 1 - i] = tmp;
+                }
+                ki1325_notify_(&km, "rows");
+            } else if (op == 4u && km.count >= 1) {
+                /* Targeted field mutation on ONE moved row (without notifying "rows")! */
+                int32_t pos = (int32_t)(ki1325_rng_(&rng) % (uint32_t)km.count);
+                uint32_t which = ki1325_rng_(&rng) % 6u;
+                char pbuf[64];
+                if (which == 0u) {
+                    snprintf(km.rows[pos].name, sizeof(km.rows[pos].name), "E%d_%u", round, (unsigned)(ki1325_rng_(&rng) % 99u));
+                    snprintf(pbuf, sizeof(pbuf), "rows[%d].name", pos);
+                } else if (which == 1u) {
+                    km.rows[pos].show = !km.rows[pos].show;
+                    snprintf(pbuf, sizeof(pbuf), "rows[%d].show", pos);
+                } else if (which == 2u) {
+                    km.rows[pos].show_opt = !km.rows[pos].show_opt;
+                    snprintf(pbuf, sizeof(pbuf), "rows[%d].show_opt", pos);
+                } else if (which == 3u) {
+                    snprintf(km.rows[pos].bg, sizeof(km.rows[pos].bg), "#%02x%02x%02x",
+                             (unsigned)(32u + (round * 13u) % 180u), (unsigned)(40u + (pos * 29u) % 180u), 0x88u);
+                    snprintf(pbuf, sizeof(pbuf), "rows[%d].bg", pos);
+                } else if (which == 4u) {
+                    snprintf(km.rows[pos].slot_txt, sizeof(km.rows[pos].slot_txt), "S%d", round);
+                    snprintf(pbuf, sizeof(pbuf), "rows[%d].slot_txt", pos);
+                } else {
+                    snprintf(km.rows[pos].subs[0].val, sizeof(km.rows[pos].subs[0].val), "sub%d", round);
+                    snprintf(pbuf, sizeof(pbuf), "rows[%d].subs[0].val", pos);
+                }
+                ki1325_notify_(&km, pbuf);
+            } else if (km.count >= 2) {
+                /* Rotate left by 1 + toggle show_opt on moved row 0. */
+                Ki1325Row_ first = km.rows[0];
+                for (i = 0; i + 1 < km.count; ++i) km.rows[i] = km.rows[i + 1];
+                km.rows[km.count - 1] = first;
+                km.rows[0].show_opt = !km.rows[0].show_opt;
+                ki1325_notify_(&km, "rows");
+            }
+
+            pb_step_(ui_live, (int64_t)(round + 2) * 16 * LNV_NS_PER_MS);
+
+            /* Verify surviving keys kept exact same root LnvNode handle! */
+            n = lnv_node_first_child(ui_live, lnv_layout_instance_root(inst));
+            for (i = 0; i < km.count; ++i) {
+                int32_t j;
+                for (j = 0; j < prev_cnt; ++j) {
+                    if (strcmp(km.rows[i].id, prev_ids[j]) == 0) {
+                        LNV_CHECK_EQ_U64(n.id, prev_nodes[j]);
+                        break;
+                    }
+                }
+                n = lnv_node_next_sibling(ui_live, n);
+            }
+
+            /* Compare ENTIRE live UI tree against a fresh instance! */
+            {
+                LnvLayoutInstance *fresh = NULL;
+                LNV_REQUIRE(lnv_layout_instantiate(ui_fresh, doc, &idesc, &fresh) == LNV_OK);
+                pb_step_(ui_fresh, (int64_t)(round + 2) * 16 * LNV_NS_PER_MS);
+                LNV_CHECK(ki1325_trees_eq_(ui_live, lnv_layout_instance_root(inst),
+                                           ui_fresh, lnv_layout_instance_root(fresh)));
+                lnv_layout_instance_destroy(fresh);
+            }
+        }
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui_fresh);
+        lnv_ui_destroy(ui_live);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Part C: OOM during keyed reorder falls back to rebuild or rolls back cleanly like b4_l! */
+    {
+        PbAllocCtx_ ta;
+        LnvAllocator al;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        Ki1325Model_ km;
+        const char *lang = "en";
+        int64_t at;
+        LnvNode root;
+
+        pb_alloc_init_(&ta, &al);
+        cd.allocator = &al;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui, &doc) == LNV_OK);
+
+        memset(&km, 0, sizeof(km));
+        km.base.vtbl = &k_ki1325_vtbl_;
+        km.count = 3;
+        ki1325_init_row_(&km.rows[0], 1u, 1u);
+        ki1325_init_row_(&km.rows[1], 2u, 2u);
+        ki1325_init_row_(&km.rows[2], 3u, 3u);
+        hooks.resolve_tr = pb_tr_cb_;
+        hooks.user = &lang;
+        idesc.model = &km.base;
+        idesc.hooks = &hooks;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        pb_step_(ui, 16 * LNV_NS_PER_MS);
+        root = lnv_layout_instance_root(inst);
+
+        /* C1: Persistent OOM during reorder -> full-list rollback keeps old tree valid; retry succeeds after OOM! */
+        {
+            uint32_t saw_outer_rollback = 0u;
+            for (at = 0; at < 400; ++at) {
+                LnvNode old0 = lnv_node_first_child(ui, root);
+                LnvNode old1 = lnv_node_next_sibling(ui, old0);
+                LnvNode old2 = lnv_node_next_sibling(ui, old1);
+                Ki1325Row_ tmp = km.rows[0];
+                km.rows[0] = km.rows[2];
+                km.rows[2] = km.rows[1];
+                km.rows[1] = tmp;
+
+                ta.fail_once = false;
+                ta.fail_after = at;
+                ta.failed = false;
+                ki1325_notify_(&km, "rows");
+                ta.fail_after = -1;
+                if (ta.failed) {
+                    uint64_t cur0 = lnv_node_first_child(ui, root).id;
+                    /* Either outer Repeat rolled back cleanly (cur0 == old0), or outer committed & inner sync deferred (cur0 == old2). */
+                    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 3u);
+                    LNV_CHECK(cur0 == old0.id || cur0 == old2.id);
+                    if (cur0 == old0.id) saw_outer_rollback++;
+                }
+                /* After lifting OOM, deferred retry must converge cleanly to exact new order! */
+                pb_step_(ui, (int64_t)(at * 2 + 2) * 16 * LNV_NS_PER_MS);
+                pb_step_(ui, (int64_t)(at * 2 + 3) * 16 * LNV_NS_PER_MS);
+                LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 3u);
+                {
+                    LnvNode r0 = lnv_node_first_child(ui, root);
+                    char expect[64];
+                    snprintf(expect, sizeof(expect), "0:%s", km.rows[0].name);
+                    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, r0, "hdr"), expect));
+                }
+                if (!ta.failed) break;
+            }
+            LNV_CHECK(at > 5 && at < 400);
+            LNV_CHECK(saw_outer_rollback > 10u);
+        }
+
+        /* C2: Single-alloc transient OOM during retarget -> per-row rebuild fallback completes reorder immediately! */
+        {
+            uint32_t saw_fallback_rebuild = 0u;
+            for (at = 0; at < 400; ++at) {
+                LnvNode old0 = lnv_node_first_child(ui, root);
+                LnvNode old1 = lnv_node_next_sibling(ui, old0);
+                LnvNode old2 = lnv_node_next_sibling(ui, old1);
+                uint64_t old_ids[3] = { old0.id, old1.id, old2.id };
+                Ki1325Row_ tmp = km.rows[0];
+                km.rows[0] = km.rows[1];
+                km.rows[1] = km.rows[2];
+                km.rows[2] = tmp;
+
+                ta.fail_once = true;
+                ta.fail_after = at;
+                ta.failed = false;
+                ki1325_notify_(&km, "rows");
+                ta.fail_after = -1;
+                ta.fail_once = false;
+                pb_step_(ui, (int64_t)(500 + at * 2) * 16 * LNV_NS_PER_MS);
+                pb_step_(ui, (int64_t)(501 + at * 2) * 16 * LNV_NS_PER_MS);
+                LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 3u);
+                {
+                    LnvNode r0 = lnv_node_first_child(ui, root);
+                    LnvNode r1 = lnv_node_next_sibling(ui, r0);
+                    LnvNode r2 = lnv_node_next_sibling(ui, r1);
+                    char expect[64];
+                    if (r0.id != old_ids[1] || r1.id != old_ids[2] || r2.id != old_ids[0]) {
+                        saw_fallback_rebuild++;
+                    }
+                    snprintf(expect, sizeof(expect), "0:%s", km.rows[0].name);
+                    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, r0, "hdr"), expect));
+                }
+                if (!ta.failed) break;
+            }
+            LNV_CHECK(at > 5 && at < 400);
+            LNV_CHECK(saw_fallback_rebuild >= 1u);
+        }
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Part D: Unkeyed Repeat (idx:) behavior stays unchanged (reuses by index, never swaps nodes). */
+    {
+        static const char k_unkeyed[] =
+            "--! lnvl 1\n{ Column; { Repeat; items = bind \"rows\"; { Text; text = bind \"item.name\"; }; }; }\n";
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        Ki1325Model_ km;
+        LnvNode root, r0_before, r1_before;
+
+        memset(&km, 0, sizeof(km));
+        km.base.vtbl = &k_ki1325_vtbl_;
+        km.count = 2;
+        ki1325_init_row_(&km.rows[0], 1u, 1u);
+        ki1325_init_row_(&km.rows[1], 2u, 2u);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_unkeyed, strlen(k_unkeyed), NULL, &doc, NULL) == LNV_OK);
+        idesc.model = &km.base;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        pb_step_(ui, 16 * LNV_NS_PER_MS);
+        root = lnv_layout_instance_root(inst);
+        r0_before = lnv_node_first_child(ui, root);
+        r1_before = lnv_node_next_sibling(ui, r0_before);
+
+        {
+            Ki1325Row_ tmp = km.rows[0];
+            km.rows[0] = km.rows[1];
+            km.rows[1] = tmp;
+        }
+        ki1325_notify_(&km, "rows");
+        pb_step_(ui, 32 * LNV_NS_PER_MS);
+        /* Unkeyed rows match by idx:0 / idx:1, so index 0 keeps r0_before and index 1 keeps r1_before. */
+        LNV_CHECK_EQ_U64(lnv_node_first_child(ui, root).id, r0_before.id);
+        LNV_CHECK_EQ_U64(lnv_node_next_sibling(ui, lnv_node_first_child(ui, root)).id, r1_before.id);
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.param_bind.sources_and_errors", test_pb_sources_and_errors },
     { "layout.runtime.param_bind.all_usages_three_levels", test_pb_all_usages_three_levels },
@@ -1934,5 +2577,6 @@ LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.param_bind.binary_lnvlb_equivalence", test_pb_binary_lnvlb_equivalence },
     { "layout.runtime.param_bind.inline_style_reactive", test_pb_inline_style_reactive },
     { "layout.runtime.param_bind.destroy_reentry_and_owner_node", test_pb_destroy_reentry_and_owner_node },
+    { "layout.runtime.ki1325_repeat_keyed_reorder", test_ki1325_repeat_keyed_reorder },
 };
 LNV_TEST_SUITE_COUNT(layout_param_binding);

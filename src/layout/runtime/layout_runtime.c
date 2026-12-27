@@ -3775,11 +3775,436 @@ static LnvResult repeat_fetch_item_key_(LnvLayoutInstance *inst, const char *ite
     return LNV_OK;
 }
 
+/* ==== Keyed Repeat In-Place Retargeting (KI-1325, RFC-0044 §3) =============================== */
+
+typedef enum RetargetField_ {
+    RT_NODE_PREFIX_   = 0,
+    RT_CALLER_PREFIX_ = 1,
+    RT_REPEAT_ITEMS_  = 2
+} RetargetField_;
+
+typedef struct RetargetNodeRec_ {
+    RetargetField_ kind;
+    void          *target;
+    char          *old_str;
+    char          *new_str;
+    int32_t        old_index;
+} RetargetNodeRec_;
+
+typedef struct RetargetSlotRec_ {
+    LnvLayoutBindSlot_ *slot;
+    LnvLayoutInstNode_ *owner;
+    char              **new_paths;
+    uint64_t           *new_tokens;
+    uint32_t            new_count;
+    char               *new_twoway;
+    bool                deps_changed;
+    bool                twoway_changed;
+} RetargetSlotRec_;
+
+typedef struct RetargetPlan_ {
+    RetargetNodeRec_ *nodes;
+    uint32_t          node_count;
+    uint32_t          node_cap;
+    RetargetSlotRec_ *slots;
+    uint32_t          slot_count;
+    uint32_t          slot_cap;
+} RetargetPlan_;
+
+static LnvResult retarget_push_node_(const LnvAllocator *alloc, RetargetPlan_ *plan,
+                                     RetargetField_ kind, void *target,
+                                     char *old_str, char *new_str, int32_t old_index)
+{
+    if (plan->node_count == plan->node_cap) {
+        uint32_t nc = (plan->node_cap == 0u) ? 16u : plan->node_cap * 2u;
+        RetargetNodeRec_ *na = (RetargetNodeRec_ *)lnv_alloc_array(alloc, nc, sizeof(*na), LNV_ALIGNOF(RetargetNodeRec_));
+        if (na == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        if (plan->node_count > 0u) memcpy(na, plan->nodes, (size_t)plan->node_count * sizeof(*na));
+        if (plan->nodes != NULL) {
+            lnv_free(alloc, plan->nodes, (size_t)plan->node_cap * sizeof(*na), LNV_ALIGNOF(RetargetNodeRec_));
+        }
+        plan->nodes = na;
+        plan->node_cap = nc;
+    }
+    plan->nodes[plan->node_count].kind = kind;
+    plan->nodes[plan->node_count].target = target;
+    plan->nodes[plan->node_count].old_str = old_str;
+    plan->nodes[plan->node_count].new_str = new_str;
+    plan->nodes[plan->node_count].old_index = old_index;
+    plan->node_count++;
+    return LNV_OK;
+}
+
+static LnvResult retarget_push_slot_(const LnvAllocator *alloc, RetargetPlan_ *plan, const RetargetSlotRec_ *rec)
+{
+    if (plan->slot_count == plan->slot_cap) {
+        uint32_t nc = (plan->slot_cap == 0u) ? 16u : plan->slot_cap * 2u;
+        RetargetSlotRec_ *na = (RetargetSlotRec_ *)lnv_alloc_array(alloc, nc, sizeof(*na), LNV_ALIGNOF(RetargetSlotRec_));
+        if (na == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        if (plan->slot_count > 0u) memcpy(na, plan->slots, (size_t)plan->slot_count * sizeof(*na));
+        if (plan->slots != NULL) {
+            lnv_free(alloc, plan->slots, (size_t)plan->slot_cap * sizeof(*na), LNV_ALIGNOF(RetargetSlotRec_));
+        }
+        plan->slots = na;
+        plan->slot_cap = nc;
+    }
+    plan->slots[plan->slot_count++] = *rec;
+    return LNV_OK;
+}
+
+static void retarget_free_slot_rec_(const LnvAllocator *alloc, RetargetSlotRec_ *rec)
+{
+    uint32_t i;
+    if (rec->new_paths != NULL) {
+        for (i = 0u; i < rec->new_count; ++i) rt_strfree_(alloc, rec->new_paths[i]);
+        lnv_free(alloc, rec->new_paths, (size_t)rec->new_count * sizeof(char *), LNV_ALIGNOF(char *));
+        rec->new_paths = NULL;
+    }
+    if (rec->new_tokens != NULL) {
+        lnv_free(alloc, rec->new_tokens, (size_t)rec->new_count * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+        rec->new_tokens = NULL;
+    }
+    rt_strfree_(alloc, rec->new_twoway);
+    rec->new_twoway = NULL;
+    rec->new_count = 0u;
+}
+
+/* Zero-allocation rollback of prepared prefix/slot changes back to [node_mark, slot_mark]. */
+static void retarget_plan_rollback_(const LnvAllocator *alloc, RetargetPlan_ *plan,
+                                    uint32_t node_mark, uint32_t slot_mark)
+{
+    uint32_t i;
+    for (i = plan->slot_count; i-- > slot_mark;) {
+        retarget_free_slot_rec_(alloc, &plan->slots[i]);
+    }
+    plan->slot_count = slot_mark;
+    for (i = plan->node_count; i-- > node_mark;) {
+        RetargetNodeRec_ *rec = &plan->nodes[i];
+        if (rec->kind == RT_NODE_PREFIX_) {
+            LnvLayoutInstNode_ *n = (LnvLayoutInstNode_ *)rec->target;
+            n->repeat_prefix = rec->old_str;
+            n->repeat_index = rec->old_index;
+        } else if (rec->kind == RT_CALLER_PREFIX_) {
+            LnvLayoutCallerFrame_ *cf = (LnvLayoutCallerFrame_ *)rec->target;
+            cf->owned_repeat_prefix = rec->old_str;
+            cf->repeat_prefix = rec->old_str;
+            cf->repeat_index = rec->old_index;
+        } else if (rec->kind == RT_REPEAT_ITEMS_) {
+            LnvLayoutInstNode_ *n = (LnvLayoutInstNode_ *)rec->target;
+            n->repeat_items_path = rec->old_str;
+        }
+        rt_strfree_(alloc, rec->new_str);
+    }
+    plan->node_count = node_mark;
+}
+
+static void retarget_plan_free_arrays_(const LnvAllocator *alloc, RetargetPlan_ *plan)
+{
+    if (plan->nodes != NULL) {
+        lnv_free(alloc, plan->nodes, (size_t)plan->node_cap * sizeof(RetargetNodeRec_), LNV_ALIGNOF(RetargetNodeRec_));
+        plan->nodes = NULL;
+    }
+    if (plan->slots != NULL) {
+        lnv_free(alloc, plan->slots, (size_t)plan->slot_cap * sizeof(RetargetSlotRec_), LNV_ALIGNOF(RetargetSlotRec_));
+        plan->slots = NULL;
+    }
+    plan->node_count = plan->node_cap = 0u;
+    plan->slot_count = plan->slot_cap = 0u;
+}
+
+static LnvResult retarget_prep_prefix_rec_(const LnvAllocator *alloc, RetargetPlan_ *plan,
+                                           LnvLayoutInstNode_ *node, const char *old_prefix,
+                                           const char *new_prefix, int32_t new_index, bool update_self)
+{
+    LnvLayoutInstNode_ *c;
+    bool child_update = update_self;
+    LnvResult r;
+    if (node == NULL) return LNV_OK;
+
+    if (update_self) {
+        char *np = rt_strdup_(alloc, new_prefix, strlen(new_prefix));
+        if (np == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        r = retarget_push_node_(alloc, plan, RT_NODE_PREFIX_, node, node->repeat_prefix, np, node->repeat_index);
+        if (r != LNV_OK) { rt_strfree_(alloc, np); return r; }
+        node->repeat_prefix = np;
+        node->repeat_index = new_index;
+
+        if (node->kind == LNV_LAYOUT_INST_KIND_REPEAT) {
+            const LnvlSemaNode *sn = &node->source_doc->sema->nodes[node->sema_node_idx];
+            if (sn->repeat_items_bcod < node->source_doc->sema->bcod_count) {
+                const LnvlSemaBcod *ibc = &node->source_doc->sema->bcods[sn->repeat_items_bcod];
+                if (ibc->dep_count > 0u) {
+                    const char *raw_items = rt_doc_str_(node->source_doc, node->source_doc->sema->u32_pool[ibc->dep_start]);
+                    char *nip = NULL;
+                    r = rt_resolve_dep_path_(alloc, raw_items, new_prefix, &nip);
+                    if (r != LNV_OK) return r;
+                    if (node->repeat_items_path == NULL || strcmp(node->repeat_items_path, nip) != 0) {
+                        r = retarget_push_node_(alloc, plan, RT_REPEAT_ITEMS_, node, node->repeat_items_path, nip, 0);
+                        if (r != LNV_OK) { rt_strfree_(alloc, nip); return r; }
+                        node->repeat_items_path = nip;
+                    } else {
+                        rt_strfree_(alloc, nip);
+                    }
+                }
+            }
+            /* Children of an inner Repeat belong to the inner Repeat's own prefix/index. */
+            child_update = false;
+        }
+    }
+
+    /* Slot caller chains may capture an outer Repeat prefix even across inner Repeats; update unconditionally. */
+    if (node->owned_caller != NULL && old_prefix != NULL) {
+        LnvLayoutCallerFrame_ *cf;
+        for (cf = node->owned_caller; cf != NULL; cf = cf->owned_next) {
+            if (cf->owned_repeat_prefix != NULL && strcmp(cf->owned_repeat_prefix, old_prefix) == 0) {
+                char *cp = rt_strdup_(alloc, new_prefix, strlen(new_prefix));
+                if (cp == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                r = retarget_push_node_(alloc, plan, RT_CALLER_PREFIX_, cf, cf->owned_repeat_prefix, cp, cf->repeat_index);
+                if (r != LNV_OK) { rt_strfree_(alloc, cp); return r; }
+                cf->owned_repeat_prefix = cp;
+                cf->repeat_prefix = cp;
+                cf->repeat_index = new_index;
+            }
+        }
+    }
+
+    for (c = node->first_child; c != NULL; c = c->next_sibling) {
+        r = retarget_prep_prefix_rec_(alloc, plan, c, old_prefix, new_prefix, new_index, child_update);
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+
+static LnvResult retarget_prep_slots_rec_(LnvLayoutInstance *inst, RetargetPlan_ *plan, LnvLayoutInstNode_ *node)
+{
+    LnvLayoutBindSlot_ *s;
+    LnvLayoutInstNode_ *c;
+    const LnvLayoutParamFrame_ *pf = inst_find_param_frame_(node);
+    LnvResult r;
+    if (node == NULL) return LNV_OK;
+
+    for (s = node->first_bind; s != NULL; s = s->next_owner) {
+        RetargetSlotRec_ rec;
+        LnvLayoutDepCollector_ col;
+        uint32_t i;
+        bool same;
+        memset(&rec, 0, sizeof(rec));
+        memset(&col, 0, sizeof(col));
+        rec.slot = s;
+        rec.owner = node;
+
+        if (s->kind == LNV_LAYOUT_BIND_KIND_TWOWAY && !s->is_param_direct) {
+            const LnvlSemaBcod *bc = &s->doc->sema->bcods[s->bcod_or_val_idx];
+            if (bc->dep_count > 0u) {
+                const char *raw = rt_doc_str_(s->doc, s->doc->sema->u32_pool[bc->dep_start]);
+                char *np = NULL;
+                r = rt_resolve_dep_path_(inst->alloc, raw, node->repeat_prefix, &np);
+                if (r != LNV_OK) return r;
+                if (s->twoway_path == NULL || strcmp(s->twoway_path, np) != 0) {
+                    rec.new_twoway = np;
+                    rec.twoway_changed = true;
+                    r = retarget_push_slot_(inst->alloc, plan, &rec);
+                    if (r != LNV_OK) { rt_strfree_(inst->alloc, np); return r; }
+                } else {
+                    rt_strfree_(inst->alloc, np);
+                }
+            }
+            continue;
+        }
+
+        if (s->kind == LNV_LAYOUT_BIND_KIND_TWOWAY && s->is_param_direct && s->twoway_pf != NULL) {
+            const LnvlSemaDoc *tsd = s->twoway_pf->doc->sema;
+            const LnvlSemaBcod *tbc = &tsd->bcods[s->twoway_pf->binds[s->twoway_slot].bcod_or_val];
+            const char *raw = rt_doc_str_(s->twoway_pf->doc, tsd->u32_pool[tbc->dep_start]);
+            char *np = NULL;
+            r = rt_resolve_dep_path_(inst->alloc, raw, frame_repeat_prefix_(s->twoway_pf), &np);
+            if (r != LNV_OK) return r;
+            if (s->twoway_path == NULL || strcmp(s->twoway_path, np) != 0) {
+                rec.new_twoway = np;
+                rec.twoway_changed = true;
+            } else {
+                rt_strfree_(inst->alloc, np);
+            }
+        }
+
+        if (s->kind == LNV_LAYOUT_BIND_KIND_REPEAT) {
+            if (node->repeat_items_path != NULL) {
+                char cpath[LNVL_BIND_MAX_PATH_BYTES + 8u];
+                int sn_cp = snprintf(cpath, sizeof(cpath), "%s.count", node->repeat_items_path);
+                if (sn_cp < 0 || (size_t)sn_cp > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_cp >= sizeof(cpath)) {
+                    rt_strfree_(inst->alloc, rec.new_twoway);
+                    return LNV_ERR_LIMIT_EXCEEDED;
+                }
+                r = dep_col_add_path_(inst, &col, node->repeat_items_path, NULL);
+                if (r == LNV_OK) r = dep_col_add_path_(inst, &col, cpath, NULL);
+            } else {
+                r = LNV_OK;
+            }
+        } else if (s->kind == LNV_LAYOUT_BIND_KIND_STYLE) {
+            r = dep_col_style_block_(inst, &col, s->doc, &s->doc->sema->styles[s->bcod_or_val_idx], pf);
+        } else if (s->is_param_direct) {
+            r = dep_col_param_(inst, &col, pf, s->param_slot);
+        } else if (s->kind == LNV_LAYOUT_BIND_KIND_TR) {
+            r = dep_col_sema_val_(inst, &col, s->doc, s->bcod_or_val_idx, node->repeat_prefix, pf);
+        } else {
+            r = dep_col_bcod_(inst, &col, s->doc, &s->doc->sema->bcods[s->bcod_or_val_idx], node->repeat_prefix, pf);
+        }
+        if (r != LNV_OK) {
+            dep_col_free_(inst->alloc, &col);
+            rt_strfree_(inst->alloc, rec.new_twoway);
+            return r;
+        }
+
+        same = (col.count == s->dep_count);
+        for (i = 0u; same && i < col.count; ++i) {
+            if (strcmp(s->dep_paths[i], col.paths[i]) != 0) same = false;
+        }
+        if (!same) {
+            rec.deps_changed = true;
+            rec.new_count = col.count;
+            if (col.count > 0u) {
+                rec.new_paths = (char **)lnv_alloc_array(inst->alloc, col.count, sizeof(char *), LNV_ALIGNOF(char *));
+                rec.new_tokens = (uint64_t *)lnv_alloc_array(inst->alloc, col.count, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+                if (rec.new_paths == NULL || rec.new_tokens == NULL) {
+                    if (rec.new_paths != NULL) {
+                        lnv_free(inst->alloc, rec.new_paths, (size_t)col.count * sizeof(char *), LNV_ALIGNOF(char *));
+                    }
+                    if (rec.new_tokens != NULL) {
+                        lnv_free(inst->alloc, rec.new_tokens, (size_t)col.count * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+                    }
+                    dep_col_free_(inst->alloc, &col);
+                    rt_strfree_(inst->alloc, rec.new_twoway);
+                    return LNV_ERR_OUT_OF_MEMORY;
+                }
+                memcpy(rec.new_paths, col.paths, (size_t)col.count * sizeof(char *));
+                memset(rec.new_tokens, 0, (size_t)col.count * sizeof(uint64_t));
+                col.count = 0u;
+            }
+        }
+        dep_col_free_(inst->alloc, &col);
+
+        r = retarget_push_slot_(inst->alloc, plan, &rec);
+        if (r != LNV_OK) {
+            retarget_free_slot_rec_(inst->alloc, &rec);
+            return r;
+        }
+    }
+
+    for (c = node->first_child; c != NULL; c = c->next_sibling) {
+        r = retarget_prep_slots_rec_(inst, plan, c);
+        if (r != LNV_OK) return r;
+    }
+    return LNV_OK;
+}
+
+static LnvResult retarget_prepare_item_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *item,
+                                        const char *new_prefix, int32_t new_index, RetargetPlan_ *plan)
+{
+    char old_prefix_buf[LNVL_BIND_MAX_PATH_BYTES + 32u];
+    const char *old_prefix = NULL;
+    LnvResult r;
+    if (item->repeat_prefix != NULL) {
+        size_t n = strlen(item->repeat_prefix);
+        if (n < sizeof(old_prefix_buf)) {
+            memcpy(old_prefix_buf, item->repeat_prefix, n + 1u);
+            old_prefix = old_prefix_buf;
+        }
+    }
+    r = retarget_prep_prefix_rec_(inst->alloc, plan, item, old_prefix, new_prefix, new_index, true);
+    if (r != LNV_OK) return r;
+    return retarget_prep_slots_rec_(inst, plan, item);
+}
+
+static LnvResult retarget_plan_commit_subs_(LnvLayoutInstance *inst, RetargetPlan_ *plan)
+{
+    uint32_t i, j;
+    LnvResult first_err = LNV_OK;
+    for (i = 0u; i < plan->node_count; ++i) {
+        rt_strfree_(inst->alloc, plan->nodes[i].old_str);
+    }
+    plan->node_count = 0u;
+
+    for (i = 0u; i < plan->slot_count; ++i) {
+        RetargetSlotRec_ *rec = &plan->slots[i];
+        LnvLayoutBindSlot_ *s = rec->slot;
+        LnvResult r = LNV_OK;
+        if (s->kind == LNV_LAYOUT_BIND_KIND_TWOWAY && !s->is_param_direct) {
+            if (rec->twoway_changed) {
+                rt_strfree_(inst->alloc, s->twoway_path);
+                s->twoway_path = rec->new_twoway;
+                rec->new_twoway = NULL;
+                if (s->ui_bind_sub.id != 0u) {
+                    lnv_ui_unsubscribe(inst->ui, s->ui_bind_sub);
+                    s->ui_bind_sub.id = 0u;
+                }
+                if (inst->model != NULL) {
+                    LnvBindingDesc bd = lnv_binding_desc_default();
+                    bd.model = inst->model;
+                    bd.path = s->twoway_path;
+                    bd.mode = LNV_BINDING_TWO_WAY;
+                    bd.convert = twoway_convert_cb_;
+                    bd.user = s;
+                    r = lnv_node_bind(inst->ui, s->ui_node, s->prop_id, &bd, &s->ui_bind_sub);
+                }
+            }
+        } else {
+            if (rec->twoway_changed) {
+                rt_strfree_(inst->alloc, s->twoway_path);
+                s->twoway_path = rec->new_twoway;
+                rec->new_twoway = NULL;
+            }
+            if (rec->deps_changed) {
+                bind_slot_unsub_model_(inst, s);
+                if (s->dep_paths != NULL) {
+                    for (j = 0u; j < s->dep_count; ++j) rt_strfree_(inst->alloc, s->dep_paths[j]);
+                    lnv_free(inst->alloc, s->dep_paths, (size_t)s->dep_count * sizeof(char *), LNV_ALIGNOF(char *));
+                }
+                if (s->dep_tokens != NULL) {
+                    lnv_free(inst->alloc, s->dep_tokens, (size_t)s->dep_count * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+                }
+                s->dep_paths = rec->new_paths;
+                s->dep_tokens = rec->new_tokens;
+                s->dep_count = rec->new_count;
+                rec->new_paths = NULL;
+                rec->new_tokens = NULL;
+                rec->new_count = 0u;
+                r = bind_slot_sub_model_(inst, s);
+            }
+        }
+        if (r != LNV_OK && first_err == LNV_OK) first_err = r;
+        if (inst->destroying || inst->destroy_pending) {
+            for (j = i + 1u; j < plan->slot_count; ++j) retarget_free_slot_rec_(inst->alloc, &plan->slots[j]);
+            plan->slot_count = 0u;
+            return LNV_ERR_PRECONDITION;
+        }
+    }
+    return first_err;
+}
+
+static void retarget_plan_notify_(LnvLayoutInstance *inst, RetargetPlan_ *plan)
+{
+    uint32_t i;
+    for (i = 0u; i < plan->slot_count; ++i) {
+        LnvLayoutBindSlot_ *s = plan->slots[i].slot;
+        LnvLayoutInstNode_ *owner = plan->slots[i].owner;
+        if (inst->destroying || inst->destroy_pending) break;
+        if (s->kind == LNV_LAYOUT_BIND_KIND_TWOWAY && !s->is_param_direct) continue;
+        if (s->kind == LNV_LAYOUT_BIND_KIND_REPEAT || s->kind == LNV_LAYOUT_BIND_KIND_WHEN ||
+            s->kind == LNV_LAYOUT_BIND_KIND_STYLE) {
+            sync_queue_push_(inst, owner);
+        } else if (s->ui_cb != NULL) {
+            if (inst->eval_depth > 0u) prop_sync_push_(inst, s);
+            else s->ui_cb(s->ui_cb_user, s->proxy_path);
+        }
+    }
+}
+
 static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
 {
     const LnvlSemaNode *sn = &rep->source_doc->sema->nodes[rep->sema_node_idx];
     const char *items_path = rep->repeat_items_path;
     const char *key_field = (sn->repeat_key_str != 0u) ? rt_doc_str_(rep->source_doc, sn->repeat_key_str) : NULL;
+    bool has_key = (key_field != NULL && key_field[0] != '\0');
     char count_path[LNVL_BIND_MAX_PATH_BYTES + 8u];
     uint32_t count = 0u;
     uint32_t i;
@@ -3793,8 +4218,10 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
     uint32_t old_cnt = 0u;
     LnvLayoutInstNode_ *oc_it = NULL;
     uint8_t *is_reused = NULL;
+    RetargetPlan_ plan;
     LnvResult r = LNV_OK;
 
+    memset(&plan, 0, sizeof(plan));
     if (items_path == NULL || sn->first_child_idx == UINT32_MAX) return LNV_OK;
     if (inst->model != NULL && inst->model->vtbl != NULL && inst->model->vtbl->get != NULL) {
         LnvValue cv;
@@ -3879,10 +4306,11 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
         r = repeat_fetch_item_key_(inst, item_prefix, key_field, i, key_buf);
         if (r != LNV_OK) goto undo;
 
-        /* Reuse existing item only when both stable key AND array index match so subscriptions stay aligned. */
+        /* Keyed rows reuse across index changes (KI-1325); unkeyed rows require matching index and prefix. */
         for (c = rep->first_child; c != NULL; c = c->next_sibling) {
             if (c->stable_key != NULL && strcmp(c->stable_key, key_buf) == 0 &&
-                c->repeat_index == (int32_t)i) {
+                (has_key || (c->repeat_index == (int32_t)i && c->repeat_prefix != NULL &&
+                             strcmp(c->repeat_prefix, item_prefix) == 0))) {
                 found = c;
                 break;
             }
@@ -3920,6 +4348,55 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
         }
     }
 
+    /* Prepare retargeting for moved keyed rows; on OOM fall back to rebuilding that row, else roll back whole list. */
+    for (i = 0u; i < count; ++i) {
+        char item_prefix[LNVL_BIND_MAX_PATH_BYTES + 16u];
+        int sn_pref;
+        if (!is_reused[i]) continue;
+        sn_pref = snprintf(item_prefix, sizeof(item_prefix), "%s[%u]", items_path, (unsigned)i);
+        if (sn_pref < 0 || (size_t)sn_pref > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_pref >= sizeof(item_prefix)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            i = count;
+            goto undo;
+        }
+        if (desired[i]->repeat_index == (int32_t)i && desired[i]->repeat_prefix != NULL &&
+            strcmp(desired[i]->repeat_prefix, item_prefix) == 0) {
+            continue;
+        }
+        {
+            uint32_t nmark = plan.node_count;
+            uint32_t smark = plan.slot_count;
+            r = retarget_prepare_item_(inst, desired[i], item_prefix, (int32_t)i, &plan);
+            if (r != LNV_OK) {
+                LnvLayoutInstNode_ *stale = desired[i];
+                LnvLayoutInstNode_ *rebuilt = NULL;
+                InstScope_ sc;
+                retarget_plan_rollback_(inst->alloc, &plan, nmark, smark);
+                if (parent_is_single && !old_detached) {
+                    uint32_t j;
+                    for (j = 0u; j < old_cnt; ++j) inst_detach_ui_nodes_(inst->ui, old_order[j], parent_ui);
+                    old_detached = true;
+                }
+                inst_scope_from_node_(&sc, rep, 1u);
+                sc.repeat_prefix = item_prefix;
+                sc.repeat_index = (int32_t)i;
+                sc.id_override = NULL;
+                r = inst_build_node_(inst, rep->source_doc, sn->first_child_idx, parent_ui, end_before_ui,
+                                     &sc, stale->stable_key, false, &rebuilt, NULL);
+                if (r != LNV_OK) {
+                    i = count;
+                    goto undo;
+                }
+                /* Put the untouched old row back on rep so commit destroys it (or undo restores old_order). */
+                inst_link_child_(rep, stale, NULL);
+                desired[i] = rebuilt;
+                is_reused[i] = 0u;
+            }
+        }
+    }
+
+    r = retarget_plan_commit_subs_(inst, &plan);
+
     /* Destroy any leftover unmatched old items. */
     while (rep->first_child != NULL) {
         LnvLayoutInstNode_ *c = rep->first_child;
@@ -3938,8 +4415,13 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
     }
     lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
     lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
-    return LNV_OK;
+
+    retarget_plan_notify_(inst, &plan);
+    retarget_plan_free_arrays_(inst->alloc, &plan);
+    return r;
 undo:
+    retarget_plan_rollback_(inst->alloc, &plan, 0u, 0u);
+    retarget_plan_free_arrays_(inst->alloc, &plan);
     /* Restore exact original instance child order; destroy only newly built items (44-L). */
     while (i-- > 0u) {
         if (desired[i] != NULL && !is_reused[i]) inst_node_destroy_(inst, desired[i], true);
