@@ -301,7 +301,8 @@ typedef struct LnvLayoutPatchStats {
  * Instantiate a `LNV_LAYOUT_DOC_UI` document into `ui` under `desc->parent` (or `lnv_ui_root(ui)`).
  * On failure (including OOM, or if a callback invoked during instantiation destroys the instance),
  * atomically rolls back all created nodes and model subscriptions (returning `LNV_ERR_PRECONDITION`
- * on callback-triggered destruction).
+ * on callback-triggered destruction). Calling during layout and draw or in a function that formats
+ * an item fails with `LNV_ERR_PRECONDITION` without modifying `ui` or subscribing to `desc->model`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
  *         LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.

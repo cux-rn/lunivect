@@ -3991,6 +3991,8 @@ LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
     ctx = lnv_ui_context(ui);
     r = lnv_context_check_thread(ctx);
     if (r != LNV_OK) return r;
+    r = lnv_ui_mutable_(ui, "lnv_layout_instantiate");
+    if (r != LNV_OK) return r;
     if (doc->sema->doc_kind != LNVL_DOC_UI || doc->sema->root_node_idx >= doc->sema->node_count) {
         return LNV_ERR_INVALID_ARGUMENT;
     }

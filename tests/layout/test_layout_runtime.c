@@ -6295,6 +6295,95 @@ static void test_ki1315_comp_eval_params_error_and_destroy(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct Ki1316ProbeCtx_ {
+    LnvContext       *ctx;
+    LnvLayoutDoc     *doc_when_false;
+    LnvLayoutDoc     *doc_panel;
+    bool              ran;
+    LnvResult         r_when;
+    LnvResult         r_panel;
+    LnvLayoutInstance *inst_when;
+    LnvLayoutInstance *inst_panel;
+    uint64_t          live_before;
+    uint64_t          live_after;
+} Ki1316ProbeCtx_;
+
+static Ki1316ProbeCtx_ *g_ki1316_probe_ = NULL;
+
+static LnvMeasureResult ki1316_probe_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
+{
+    LnvMeasureResult m;
+    (void)constraints;
+    memset(&m, 0, sizeof(m));
+    if (g_ki1316_probe_ != NULL && !g_ki1316_probe_->ran) {
+        g_ki1316_probe_->ran = true;
+        g_ki1316_probe_->r_when = lnv_layout_instantiate(self->ui, g_ki1316_probe_->doc_when_false, NULL,
+                                                         &g_ki1316_probe_->inst_when);
+        g_ki1316_probe_->live_before = lnv_context_live_objects(g_ki1316_probe_->ctx);
+        g_ki1316_probe_->r_panel = lnv_layout_instantiate(self->ui, g_ki1316_probe_->doc_panel, NULL,
+                                                          &g_ki1316_probe_->inst_panel);
+        g_ki1316_probe_->live_after = lnv_context_live_objects(g_ki1316_probe_->ctx);
+    }
+    return m;
+}
+
+/* KI-1316: lnv_layout_instantiate rejects read-only UI phase at entry without registering or deferring anything. */
+static void test_ki1316_instantiate_read_only_precondition(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc_when = NULL, *doc_panel = NULL;
+    LnvWidgetClassDesc wcd;
+    LnvWidgetCallbacks wcb;
+    LnvWidgetClassId wcls = 0u;
+    LnvNode probe = {0u};
+    Ki1316ProbeCtx_ pc;
+    static const char k_when_false[] = "--! lnvl 1\n{ Panel; when = false; }\n";
+    static const char k_panel[] = "--! lnvl 1\n{ Panel; }\n";
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_when_false, strlen(k_when_false), NULL, &doc_when, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_panel, strlen(k_panel), NULL, &doc_panel, NULL) == LNV_OK);
+
+    memset(&wcd, 0, sizeof(wcd));
+    memset(&wcb, 0, sizeof(wcb));
+    wcb.size = (uint32_t)sizeof(wcb);
+    wcb.measure = ki1316_probe_measure_;
+    wcd.size = (uint32_t)sizeof(wcd);
+    wcd.name = "Ki1316Probe";
+    wcd.callbacks = &wcb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wcd, &wcls) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, wcls, &probe) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), probe) == LNV_OK);
+
+    memset(&pc, 0, sizeof(pc));
+    pc.ctx = ctx;
+    pc.doc_when_false = doc_when;
+    pc.doc_panel = doc_panel;
+    g_ki1316_probe_ = &pc;
+    step_ui_(ui, 200.0f, 100.0f, 0u);
+    g_ki1316_probe_ = NULL;
+
+    LNV_CHECK(pc.ran);
+    LNV_CHECK_EQ_INT(pc.r_when, LNV_ERR_PRECONDITION);
+    LNV_CHECK(pc.inst_when == NULL);
+    LNV_CHECK_EQ_INT(pc.r_panel, LNV_ERR_PRECONDITION);
+    LNV_CHECK(pc.inst_panel == NULL);
+    /* Must NOT have created/deferred an instance into ui->late or retained doc_panel. */
+    LNV_CHECK_EQ_U64(pc.live_after, pc.live_before);
+
+    if (pc.inst_when != NULL) lnv_layout_instance_destroy(pc.inst_when);
+    if (pc.inst_panel != NULL) lnv_layout_instance_destroy(pc.inst_panel);
+    lnv_layout_doc_release(doc_panel);
+    lnv_layout_doc_release(doc_when);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -6355,5 +6444,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1310_forwarded_slots_and_named_slots", test_ki1310_forwarded_slots_and_named_slots },
     { "layout.runtime.ki1314_hot_reload_theme_token", test_ki1314_hot_reload_theme_token },
     { "layout.runtime.ki1315_comp_eval_params_error_and_destroy", test_ki1315_comp_eval_params_error_and_destroy },
+    { "layout.runtime.ki1316_instantiate_read_only_precondition", test_ki1316_instantiate_read_only_precondition },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
