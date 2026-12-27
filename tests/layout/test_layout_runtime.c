@@ -7108,7 +7108,8 @@ static void test_rfc0044_const_param_alloc_count(void)
     r_diff = ta.realloc_calls - r0;
     printf("  [alloc] const-param component instantiate: alloc=%llu realloc=%llu\n",
            (unsigned long long)a_diff, (unsigned long long)r_diff);
-    LNV_CHECK_EQ_U64(a_diff, 40u);
+    /* Single-block param frame allocation saves 5 allocations vs the 40-alloc pre-RFC-0044 baseline. */
+    LNV_CHECK_EQ_U64(a_diff, 35u);
     LNV_CHECK_EQ_U64(r_diff, 0u);
 
     lnv_layout_instance_destroy(inst);
