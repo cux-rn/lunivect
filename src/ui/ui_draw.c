@@ -367,6 +367,7 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
         lnv_uidraw_node_rec_(ui, canvas, pn);
     }
     if (ui->drag != NULL) ui->drag->hooks->draw(ui, viewport, canvas);
+    if (ui->tab_switch != NULL) lnv_uitsw_draw_(ui, viewport, canvas);
 
     ui->in_draw = false;
     ui->draw_active_viewport = LNV_VIEWPORT_MAIN;

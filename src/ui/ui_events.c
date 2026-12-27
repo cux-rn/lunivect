@@ -1045,6 +1045,7 @@ void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui)
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
 {
     if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
+    if (ui->tab_switch != NULL) lnv_uitsw_check_(ui);
     lnv_uiev_clear_pointers_for_viewport_(ui, viewport);
     if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
         lnv_uiev_clear_hover_after_viewport_detach_(ui);
@@ -1558,7 +1559,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         if (tr != NULL) lnv_uiev_rest_(ui, tr, ev->timestamp_ns);
     }
 
-    switch ((ui->drag != NULL && ui->drag->hooks->event(ui, viewport, ev)) || (ui->zoom != NULL && ui->zoom->hooks->event(ui, viewport, ev))
+    switch ((ui->tab_switch != NULL && lnv_uitsw_event_(ui, viewport, ev)) ||
+            (ui->drag != NULL && ui->drag->hooks->event(ui, viewport, ev)) ||
+            (ui->zoom != NULL && ui->zoom->hooks->event(ui, viewport, ev))
                 ? LNV_EVENT_NONE : ev->type) {
     case LNV_EVENT_WINDOW_FOCUS_GAINED: {
         bool vp_focused = false;
@@ -2323,6 +2326,7 @@ void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
 {
     uint32_t i;
     bool old_parent_attached = false;
+    if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, n->self_handle);
     if (old_parent.id != 0u) {
         const LnvUiNode_ *opn = lnv_ui_get_node_(ui, old_parent);
         if (opn != NULL && lnv_uiev_node_attached_to_root_(ui, opn)) old_parent_attached = true;
@@ -2625,12 +2629,14 @@ void lnv_uiev_process_queue_(LnvUi *ui)
         lnv_uitouch_pinch_(ui, ui->frame.time_ns);
     }
     if (ui->drag != NULL) ui->drag->hooks->step(ui);
+    if (ui->tab_switch != NULL) lnv_uitsw_step_(ui);
 }
 
 void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui)
 {
     uint32_t i;
     if (ui->zoom != NULL) ui->zoom->hooks->check(ui);
+    if (ui->tab_switch != NULL) lnv_uitsw_check_(ui);
     if (ui->focused_node.id != 0u) {
         const LnvUiNode_ *fn = lnv_ui_get_node_(ui, ui->focused_node);
         if (fn == NULL || !lnv_uiev_node_is_focusable_(ui, fn)) {

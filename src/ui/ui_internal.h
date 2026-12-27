@@ -1166,6 +1166,7 @@ struct LnvUi {
     uint32_t internal_cmd_listener_dispatch_depth;
     void *icon_registry;         /* opaque LnvUiIconRegistry_ owned by ui_icons.c */
     void *keymap_state;          /* opaque LnvUiKeymapState_ owned by ui_keymap.c */
+    struct LnvUiTabSwitch_ *tab_switch; /* NULL unless Ctrl+Tab MRU switcher is active */
     uint32_t chord_timeout_ms;   /* [200, 10000], default 1500 */
     bool chord_pending;
     LnvShortcut chord_first;     /* active first stroke when chord_pending == true */
@@ -1933,6 +1934,46 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
                                 uint32_t old_states);
 
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
+/* ui_tab_switch.c (T5-WB-06, RFC-0028 §8.3–8.4): shared MRU Ctrl+Tab switcher */
+typedef struct LnvUiTabSwitchItem_ {
+    uint64_t    key;
+    const char *title;
+    size_t      title_len;
+    const char *icon_name;
+    bool        pinned;
+    bool        dirty;
+} LnvUiTabSwitchItem_;
+
+typedef struct LnvUiTabSwitchOps_ {
+    LnvResult (*collect)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec *out_keys, uint64_t *out_active_key);
+    bool      (*describe)(const LnvUi *ui, const LnvUiNode_ *n, uint64_t key, LnvUiTabSwitchItem_ *out);
+    void      (*activate)(LnvUi *ui, LnvNode widget, uint64_t key);
+    LnvVec   *(*mru_vec)(const LnvUi *ui, LnvUiNode_ *n, bool *out_is_mru);
+} LnvUiTabSwitchOps_;
+
+void lnv_uitsw_mru_touch_(const LnvUi *ui, LnvUiNode_ *n, const LnvUiTabSwitchOps_ *ops, uint64_t key);
+void lnv_uitsw_mru_remove_(LnvVec *mru, uint64_t key);
+void lnv_uitsw_mru_reset_mode_(LnvUi *ui, LnvNode widget, LnvVec *mru, bool to_mru, uint64_t active_key);
+bool lnv_uitsw_begin_(LnvUi *ui, LnvNode widget, const LnvUiTabSwitchOps_ *ops, int step, int64_t event_ts_ns);
+bool lnv_uitsw_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
+void lnv_uitsw_step_(LnvUi *ui);
+void lnv_uitsw_check_(LnvUi *ui);
+void lnv_uitsw_cancel_(LnvUi *ui);
+void lnv_uitsw_node_leaving_(LnvUi *ui, LnvNode node);
+void lnv_uitsw_item_removed_(LnvUi *ui, LnvNode widget, uint64_t key);
+bool lnv_uitsw_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns);
+void lnv_uitsw_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+
+typedef struct LnvUiTabSwitchTestState_ {
+    bool active;
+    bool shown;
+    uint32_t count;
+    uint32_t selected;
+    uint32_t scroll_top;
+    LnvRect popup_rect;
+} LnvUiTabSwitchTestState_;
+bool lnv_uitsw_state_for_test_(const LnvUi *ui, LnvUiTabSwitchTestState_ *out);
+
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page);
 void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child);
 uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx);

@@ -717,6 +717,7 @@ void lnv_ui_destroy(LnvUi *ui)
     }
 
     /* Destroy animation driver first so no callbacks fire during node teardown. */
+    lnv_uitsw_cancel_(ui);
     lnv_uisb_destroy_(ui);
     lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
@@ -1151,6 +1152,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
         }
     }
     if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
+    if (ui->tab_switch != NULL && lnv_uitsw_needs_frame_(ui, &deadline)) return true;
     if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
@@ -1271,6 +1273,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if (ui == NULL || node.id == 0u) return;
     if (lnv_ui_check_mutable_(ui, "lnv_node_destroy") != LNV_OK) return;
     if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
+    if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, node);
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) {
         lnv_ui_flush_deferred_destroys_(ui); /* a handler in there has destroyed it: it is gone when this returns */
@@ -1283,7 +1286,8 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
-        if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node); /* a handler has begun one in it */
+        if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
+    if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, node); /* a handler has begun one in it */
         n = lnv_ui_get_node_(ui, node);
         if (n == NULL) {
             lnv_ui_flush_deferred_destroys_(ui);
