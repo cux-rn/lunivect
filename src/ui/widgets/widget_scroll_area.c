@@ -979,7 +979,7 @@ static const LnvUiAreaHooks_ lnv_uiarea_more_ = {
 
 static const LnvUiClassHooks_ lnv_uiarea_hooks_ = {
     true, lnv_uiarea_child_area_, NULL, NULL, lnv_uiarea_range_, lnv_uiarea_by_, NULL, lnv_uiarea_bars_, NULL, NULL, NULL, NULL,
-    &lnv_uiarea_more_,
+    &lnv_uiarea_more_, NULL,
 };
 
 static const LnvUiCallbacksShort_ lnv_uiarea_cb_ = {(uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, NULL, NULL, NULL,

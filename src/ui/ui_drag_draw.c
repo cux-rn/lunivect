@@ -12,13 +12,19 @@
 #define LNV_UIDRAG_OVERHANG_ 6.0f          /* of the two beyond the corners of the preview */
 #define LNV_UIDRAG_FINGER_ 24.0f           /* between a finger and the preview above it */
 #define LNV_UIDRAG_STACK_ 4.0f             /* what is seen of a card below another one */
+#define LNV_UIDRAG_TEXT_X_ 8.0f            /* from the pointer to the card of dragged text: the line that it would go into is seen */
+#define LNV_UIDRAG_TEXT_Y_ 20.0f
+#define LNV_UIDRAG_TEXT_W_ 240.0f          /* of that text at the most */
+#define LNV_UIDRAG_TEXT_LINES_ 3
+#define LNV_UIDRAG_TEXT_BYTES_ 512u        /* fills these lines */
+#define LNV_UIDRAG_TEXT_PAD_ 6.0f
 
 typedef struct LnvUiDragPicture_ {
     const LnvUiNode_ *node;      /* NULL: rows of a list, which are LnvUiDrag_.parts */
     uint32_t below;              /* cards that peep out below the row */
     float scale;
     LnvVec2 size;                /* of the preview, scaled */
-    LnvVec2 hotspot;             /* in it */
+    LnvVec2 hotspot;             /* in it; negative: beside it */
     float over;                  /* room above it and to the right, for the number */
 } LnvUiDragPicture_;
 
@@ -29,7 +35,7 @@ static bool lnv_uidrag_picture_(const LnvUi *ui, const LnvUiDrag_ *d, LnvUiDragP
     if (d->own == NULL || (d->flags & LNV_UI_DRAG_NO_PREVIEW) != 0u) return false;
     out->node = NULL;
     out->below = 0u;
-    if (d->preview.id == 0u && d->own->follows) {
+    if (d->preview.id == 0u && (d->own->follows || d->own->by_text)) {
         if (d->parts.count == 0u) return false;
         w = d->parts_size.x;
         h = d->parts_size.y;
@@ -50,6 +56,7 @@ static bool lnv_uidrag_picture_(const LnvUi *ui, const LnvUiDrag_ *d, LnvUiDragP
     out->scale = fminf(1.0f, fminf(room / w, room / h));
     out->size = lnv_vec2(w * out->scale, h * out->scale);
     out->hotspot = lnv_vec2(fmaxf(0.0f, fminf(d->hotspot.x, w)) * out->scale, fmaxf(0.0f, fminf(d->hotspot.y, h)) * out->scale);
+    if (d->own->by_text) out->hotspot = lnv_vec2(-LNV_UIDRAG_TEXT_X_, -LNV_UIDRAG_TEXT_Y_);
     return true;
 }
 
@@ -98,13 +105,55 @@ static void lnv_uidrag_layout_node_(LnvUi *ui, const LnvUiDrag_ *d, LnvNode node
     ui->layout_error = error;
 }
 
+/* The beginning of the selected text, in the font of its control. */
+static void lnv_uidrag_make_text_(LnvUi *ui, LnvUiDrag_ *d)
+{
+    const LnvUiNode_ *source = lnv_ui_get_node_(ui, d->own->source), *n;
+    const char *text = d->own->text;
+    size_t len = d->own->text_len;
+    uint32_t serial = d->serial;
+    LnvUiRowPart_ part;
+    LnvResult r;
+    lnv_uidrag_unmake_parts_(ui, d);
+    d->parts_made = true;
+    if (source == NULL || text == NULL) return;
+    for (; len > 0u && (unsigned char)*text <= ' '; ++text) len--; /* empty lines in front of it say nothing */
+    if (len > LNV_UIDRAG_TEXT_BYTES_) {
+        for (len = LNV_UIDRAG_TEXT_BYTES_; len > 0u && ((unsigned char)text[len] & 0xC0u) == 0x80u; --len) {}
+    }
+    memset(&part, 0, sizeof(part));
+    ui->callback_depth++;
+    r = lnv_node_create(ui, LNV_WIDGET_TEXT, &part.node);
+    if (r == LNV_OK) {
+        r = lnv_node_set_string_n(ui, part.node, LNV_PROP_TEXT, text, len);
+        (void)lnv_node_set_int(ui, part.node, LNV_PROP_MAX_LINES, LNV_UIDRAG_TEXT_LINES_);
+        (void)lnv_node_set_enum(ui, part.node, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
+        (void)lnv_node_set_length(ui, part.node, LNV_PROP_MAX_WIDTH, lnv_length_dp(LNV_UIDRAG_TEXT_W_));
+        /* On a card of its own: the control can have another ground, and a colour for that. */
+        (void)lnv_node_set_color(ui, part.node, LNV_PROP_FOREGROUND, lnv_w_theme_color_(ui, source, "color.text", lnv_color8(26u, 29u, 33u, 255u)));
+        if (r == LNV_OK) r = lnv_vec_push(&d->parts, &part);
+        if (r != LNV_OK) (void)lnv_node_destroy(ui, part.node);
+    }
+    ui->callback_depth--;
+    if (r != LNV_OK) return;
+    d->parts_of = d->own->source;
+    d->parts_size = lnv_vec2(0.0f, 0.0f);
+    lnv_uidrag_layout_node_(ui, d, part.node, NULL, false);
+    n = d->serial == serial ? lnv_ui_get_node_(ui, part.node) : NULL;
+    if (n == NULL || d->parts.count == 0u) return;
+    part.rect = lnv_rect(LNV_UIDRAG_TEXT_PAD_, LNV_UIDRAG_TEXT_PAD_, n->layout.bounds.w, n->layout.bounds.h);
+    *LNV_VEC_AT(&d->parts, LnvUiRowPart_, 0u) = part;
+    d->parts_size = lnv_vec2(part.rect.w + LNV_UIDRAG_TEXT_PAD_ * 2.0f, part.rect.h + LNV_UIDRAG_TEXT_PAD_ * 2.0f);
+}
+
 void lnv_uidrag_layout_preview_(LnvUi *ui, LnvUiDrag_ *d)
 {
     const LnvUiNode_ *n;
     uint32_t serial = d->serial;
     size_t i;
-    if (d->preview.id == 0u && d->own->follows && !d->parts_made) {
-        lnv_uidrag_make_parts_(ui, d);
+    if (d->preview.id == 0u && (d->own->follows || d->own->by_text) && !d->parts_made) {
+        if (d->own->by_text) lnv_uidrag_make_text_(ui, d);
+        else lnv_uidrag_make_parts_(ui, d);
         if (d->serial != serial) return;
     }
     ui->callback_depth++; /* the nodes stay where they are */
@@ -341,13 +390,13 @@ static void lnv_uidrag_draw_mark_(LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDro
     LnvRect r = e->mark;
     uint32_t pushes;
     LNV_UNUSED(d);
-    if (n == NULL) return;
+    if (n == NULL || (e->text && e->mark.h <= 0.0f)) return; /* out of view, or in the text that is dragged */
     width = lnv_w_theme_float_(ui, n, "drag.lineWidth", fmaxf(2.0f, lnv_w_theme_float_(ui, n, "focus.ringWidth", 0.0f)));
     line = lnv_uidrag_paint_(ui, n, "drag.lineColor", lnv_w_theme_color_(ui, n, "color.accent", lnv_color8(37u, 99u, 235u, 255u)),
                              1.0f);
     if (!(width > 0.0f) || line.color.a == 0u) return;
     pushes = lnv_uidrag_push_to_(ui, n, canvas);
-    if (e->place.where == LNV_DROP_BEFORE) {
+    if (e->text || e->place.where == LNV_DROP_BEFORE) {
         r = lnv_uidrag_line_(r, lnv_vec2(n->layout.bounds.w, n->layout.bounds.h), width, scale);
         lnv_canvas_fill_rounded_rect(canvas, r, lnv_corner_radii(width * 0.5f), &line);
     } else {
@@ -375,11 +424,11 @@ void lnv_uidrag_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas)
             if (a->node.id == d->target.id) e = a;
         }
     }
-    if (e != NULL && e->place.where != LNV_DROP_BEFORE) lnv_uidrag_draw_mark_(ui, d, e, canvas);
+    if (e != NULL && !e->text && e->place.where != LNV_DROP_BEFORE) lnv_uidrag_draw_mark_(ui, d, e, canvas);
     if (d->own != NULL && d->head.has_pointer && d->viewport == viewport) {
         lnv_uidrag_draw_preview_(ui, d, canvas, e != NULL ? e->action : LNV_DRAG_ACTION_NONE);
     }
-    if (e != NULL && e->place.where == LNV_DROP_BEFORE && (e->mark.w <= 0.0f || e->mark.h <= 0.0f)) {
+    if (e != NULL && (e->text || (e->place.where == LNV_DROP_BEFORE && (e->mark.w <= 0.0f || e->mark.h <= 0.0f)))) {
         lnv_uidrag_draw_mark_(ui, d, e, canvas); /* not below the preview */
     }
 }
@@ -395,7 +444,7 @@ LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size
     d = lnv_uidrag_get_(ui);
     if (d == NULL || !lnv_uidrag_picture_(ui, d, &pic)) return LNV_ERR_NOT_FOUND;
     if (out_size != NULL) *out_size = lnv_vec2(pic.size.x + pic.over, pic.size.y + pic.over);
-    if (out_hotspot != NULL) *out_hotspot = lnv_vec2(pic.hotspot.x, pic.hotspot.y + pic.over);
+    if (out_hotspot != NULL) *out_hotspot = lnv_vec2(fmaxf(0.0f, pic.hotspot.x), fmaxf(0.0f, pic.hotspot.y + pic.over)); /* systems want it in there */
     if (canvas != NULL) {
         LnvMat3 xf = lnv_mat3_translate(0.0f, pic.over);
         LnvViewportId viewport = ui->draw_active_viewport;

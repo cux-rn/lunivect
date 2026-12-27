@@ -1094,6 +1094,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_reorder.c
         ui/test_ui_reorder_tabs.c
         ui/test_ui_reorder_tree.c
+        ui/test_ui_drag_text.c
         ui/test_ui_extra.c
         ui/test_ui_semantics_ex.c
         ui/test_ui_viewports.c
@@ -1200,7 +1201,8 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
     add_test(NAME ui.reorder COMMAND lnv_ui_tests ui.reorder.)
     add_test(NAME ui.tabs COMMAND lnv_ui_tests ui.tabs.)
-    set_tests_properties(ui.drag ui.reorder ui.tabs PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.text_drag COMMAND lnv_ui_tests ui.text_drag.)
+    set_tests_properties(ui.drag ui.reorder ui.tabs ui.text_drag PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
     set_tests_properties(ui.text PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
