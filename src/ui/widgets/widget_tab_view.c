@@ -226,11 +226,14 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
     LnvUiTabViewState_ *st;
     int32_t old_idx;
+    LnvNode old_view;
+    bool changed;
     if (n == NULL) return;
     st = (LnvUiTabViewState_ *)n->widget_state;
     if (st == NULL) return;
 
     old_idx = st->last_selected;
+    old_view = st->in_view;
     if (new_idx >= 0 && (uint32_t)new_idx < n->child_count) {
         if (lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)new_idx))) return;
     }
@@ -248,12 +251,14 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     st->last_selected = new_idx;
     if (!lnv_wtab_bring_into_view_(ui, tab_h, new_idx)) return;
     n = lnv_ui_get_node_(ui, tab_h);
+    st = (LnvUiTabViewState_ *)n->widget_state;
     lnv_ui_mark_node_dirty_handle_(ui, tab_h,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
                                        LNV_UI_DIRTY_SEMANTICS);
 
-    if (new_idx != old_idx) {
-        if (old_idx >= 0) {
+    changed = (new_idx != old_idx) || (old_view.id != 0u && st->in_view.id != old_view.id);
+    if (changed) {
+        if (old_idx >= 0 && old_idx != new_idx) {
             lnv_uisem_notify_state_(ui, lnv_semantic_id_virtual(tab_h, (uint32_t)old_idx + 1u),
                                     LNV_SEM_STATE_SELECTED, 0u);
         }
@@ -265,7 +270,7 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
         if ((n->states & LNV_STATE_FOCUSED) != 0u) lnv_uisem_notify_focus_(ui);
     }
 
-    if (emit_event && new_idx != old_idx) {
+    if (emit_event && changed) {
         LnvTabChangeEventArgs args;
         args.old_index = old_idx;
         args.new_index = new_idx;
@@ -346,16 +351,23 @@ void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode chil
     }
 }
 
-void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index)
+void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page)
 {
     LnvUiTabViewState_ *st;
     int32_t cur_sel, next_sel;
+    bool removed_was_viewed;
     if (tab_node == NULL || tab_node->widget_state == NULL) return;
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, tab_node->self_handle);
     st = (LnvUiTabViewState_ *)tab_node->widget_state;
     cur_sel = st->last_selected;
+    removed_was_viewed = (st->in_view.id != 0u && st->in_view.id == removed_page.id);
     if (tab_node->child_count == 0u) {
         next_sel = -1;
+    } else if (removed_was_viewed) {
+        next_sel = lnv_wtab_find_nearest_enabled_(ui, tab_node, (int32_t)removed_index, +1);
+    } else if (st->in_view.id != 0u) {
+        next_sel = lnv_wtab_index_of_(ui, tab_node, st->in_view);
+        if (next_sel < 0) next_sel = lnv_wtab_find_nearest_enabled_(ui, tab_node, (int32_t)removed_index, +1);
     } else if ((int32_t)removed_index < cur_sel) {
         next_sel = cur_sel - 1;
     } else if ((int32_t)removed_index == cur_sel) {
@@ -363,7 +375,11 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
     } else {
         next_sel = cur_sel;
     }
-    if (next_sel != cur_sel) {
+    if (st->suppressing_change && !removed_was_viewed &&
+        next_sel == lnv_wtab_int_prop_(ui, tab_node, LNV_PROP_SELECTED_INDEX, 0)) {
+        return;
+    }
+    if (removed_was_viewed || next_sel != cur_sel) {
         lnv_wtab_select_index_(ui, tab_node->self_handle, next_sel, true);
     } else {
         lnv_wtab_sync_child_visibility_(ui, tab_node->self_handle, next_sel);

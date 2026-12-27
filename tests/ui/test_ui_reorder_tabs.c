@@ -2018,8 +2018,52 @@ static void test_tabs_ki2130_insert_before_viewed(void)
     }
 }
 
+/* KI-2131: destroying the viewed page emits onTabChange even when the replacement page takes the same index. */
+static void test_tabs_ki2131_destroy_viewed_same_index(void)
+{
+    /* Middle page B destroyed -> C takes index 1, old_index == new_index == 1. */
+    {
+        TbUi f;
+        if (!tb_open(&f, "AbC", false)) return;
+        f.len = 0u;
+        lnv_node_destroy(f.ui, f.page[1]);
+        TB_EXPECT(&f, "1>1 Ac");
+        tb_step(&f, 16);
+        LNV_CHECK_EQ_INT(tb_seen(&f), 'C');
+        tb_close(&f);
+    }
+    /* First page A destroyed -> B takes index 0, old_index == new_index == 0. */
+    {
+        TbUi f;
+        if (!tb_open(&f, "aBC", false)) return;
+        f.len = 0u;
+        lnv_node_destroy(f.ui, f.page[0]);
+        TB_EXPECT(&f, "0>0 bC");
+        tb_step(&f, 16);
+        LNV_CHECK_EQ_INT(tb_seen(&f), 'B');
+        /* Destroying non-viewed page C emits nothing. */
+        lnv_node_destroy(f.ui, f.page[2]);
+        TB_EXPECT(&f, "");
+        tb_close(&f);
+    }
+    /* Last page C destroyed -> B at index 1, old_index=2 new_index=1; sole page -> -1. */
+    {
+        TbUi f;
+        if (!tb_open(&f, "ABc", false)) return;
+        f.len = 0u;
+        lnv_node_destroy(f.ui, f.page[2]);
+        TB_EXPECT(&f, "2>1 Ab");
+        lnv_node_destroy(f.ui, f.page[1]);
+        TB_EXPECT(&f, "1>0 a");
+        lnv_node_destroy(f.ui, f.page[0]);
+        TB_EXPECT(&f, "0>-1 ");
+        tb_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.ki2130_insert_before_viewed", test_tabs_ki2130_insert_before_viewed },
+    { "ui.tabs.ki2131_destroy_viewed_same_index", test_tabs_ki2131_destroy_viewed_same_index },
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
     { "ui.tabs.move_before_the_first_layout", test_tabs_move_before_the_first_layout },

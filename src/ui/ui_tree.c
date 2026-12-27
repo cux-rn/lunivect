@@ -157,7 +157,7 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
     n->next_sibling.id = 0u;
     n->flags &= (uint16_t)(0xFFFFu ^ (LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT | LNV_UI_NODE_FLAG_PART));
     if (notify_tab_view && p != NULL) {
-        lnv_w_tab_view_on_child_removed_(ui, p, removed_idx);
+        lnv_w_tab_view_on_child_removed_(ui, p, removed_idx, n->self_handle);
     }
 }
 

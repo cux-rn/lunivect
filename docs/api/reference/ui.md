@@ -3784,7 +3784,9 @@ typedef struct LnvTabChangeEventArgs {
 } LnvTabChangeEventArgs;
 ```
 
-args of onTabChange: also when the page in view is the same, but has another number, because pages have moved.
+args of onTabChange: emitted when the viewed page or its index changes, including when pages
+ move/insert/remove around the same page or when removing the viewed page brings the next page
+ into the same index (`old_index == new_index`).
 
 #### `LnvTabCloseEventArgs`
 
