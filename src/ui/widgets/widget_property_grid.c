@@ -1623,9 +1623,17 @@ static void lnv_wpg_ed_blur_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvWpgEditorCtx_ *ctx = (LnvWpgEditorCtx_ *)user;
     LnvUiPropertyGridState_ *st = NULL;
+    const LnvUiNode_ *pg_n = NULL;
+    const LnvUiNode_ *ed_n;
     LNV_UNUSED(ui); LNV_UNUSED(ev);
     if (ctx == NULL) return;
-    if (lnv_wpg_resolve_(ctx->ui, ctx->pg_node, &st, NULL) != LNV_OK) return;
+    if (lnv_wpg_resolve_(ctx->ui, ctx->pg_node, &st, &pg_n) != LNV_OK) return;
+    ed_n = lnv_ui_get_node_(ctx->ui, st->editor_node);
+    /* Destroying the PropertyGrid (or an ancestor) clears focus before teardown; do not commit mid-edit. */
+    if ((pg_n->flags & LNV_UI_NODE_FLAG_TEARDOWN) != 0u ||
+        (ed_n != NULL && (ed_n->flags & LNV_UI_NODE_FLAG_TEARDOWN) != 0u)) {
+        return;
+    }
     if (!st->editor_active || st->editor_syncing) return;
     lnv_wpg_commit_editor_(ctx->ui, ctx->pg_node, true, false);
 }

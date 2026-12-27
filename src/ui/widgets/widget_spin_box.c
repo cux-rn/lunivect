@@ -281,6 +281,30 @@ static LnvWsbGeom_ lnv_wsb_compute_geom_(const LnvUiNode_ *n, LnvRect box)
     return g;
 }
 
+static LnvRect lnv_wsb_text_rect_(const LnvUiNode_ *n, LnvRect box, const LnvWsbGeom_ *g)
+{
+    LnvRect cr = lnv_w_content_rect_(n, box);
+    float reserved = g->has_steppers ? g->btn_w : 0.0f;
+    float tx = (g->is_rtl && g->has_steppers) ? (cr.x + reserved + 6.0f) : (cr.x + 8.0f);
+    return lnv_rect(tx, cr.y + 4.0f, fmaxf(4.0f, cr.w - reserved - 14.0f), fmaxf(4.0f, cr.h - 8.0f));
+}
+
+static void lnv_wsb_text_input_(const LnvWidgetSelf *self)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvRect local;
+    LnvWsbGeom_ g;
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    if (n == NULL || (n->states & LNV_STATE_FOCUSED) == 0u || (n->states & LNV_STATE_DISABLED) != 0u) return;
+    local = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+    g = lnv_wsb_compute_geom_(n, local);
+    cfg.enabled = true;
+    cfg.autocorrect = false;
+    cfg.kind = LNV_TEXT_INPUT_DECIMAL;
+    cfg.caret_dip = lnv_wsb_text_rect_(n, local, &g);
+    lnv_widget_set_text_input_ex(self, &cfg);
+}
+
 static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
@@ -352,8 +376,7 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
             if (tlen > 0u && cr.w > reserved + 6.0f) {
                 LnvUiTextParams_ tp;
-                float tx = (g.is_rtl && g.has_steppers) ? (cr.x + reserved + 6.0f) : (cr.x + 8.0f);
-                LnvRect tr = lnv_rect(tx, cr.y + 4.0f, fmaxf(4.0f, cr.w - reserved - 14.0f), fmaxf(4.0f, cr.h - 8.0f));
+                LnvRect tr = lnv_wsb_text_rect_(n, bounds, &g);
                 memset(&tp, 0, sizeof(tp));
                 tp.text = txt;
                 tp.text_len = tlen;
@@ -382,7 +405,28 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st == NULL || n == NULL || event == NULL) return false;
+
+    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        /* Runs also when the box has just been disabled so text input turns off cleanly. */
+        lnv_widget_set_text_input(self, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        n = lnv_ui_get_node_(self->ui, self->node);
+        st = (n != NULL && n->widget_id == LNV_WIDGET_SPIN_BOX) ? (LnvUiSpinBoxState_ *)n->widget_state : NULL;
+        if (st != NULL) {
+            st->wheel_rest = 0.0f;
+            if ((n->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u) {
+                lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
+            }
+        }
+        return false;
+    }
+
+    if ((n->states & LNV_STATE_DISABLED) != 0u) return false;
+
+    if (event->type == LNV_UI_EVENT_FOCUS_GAINED) {
+        lnv_wsb_text_input_(self);
+        return false;
+    }
 
     if (event->type == LNV_UI_EVENT_POINTER_LEAVE) {
         if (st->hovered_part != 0u) {
@@ -409,6 +453,7 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
         LnvWsbGeom_ g = lnv_wsb_compute_geom_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+        bool had_focus = (n->states & LNV_STATE_FOCUSED) != 0u;
         bool hit_inc = g.has_steppers && lnv_wsb_pt_in_(event->position, g.inc_rect);
         bool hit_dec = g.has_steppers && lnv_wsb_pt_in_(event->position, g.dec_rect);
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
@@ -425,14 +470,10 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                                     lnv_wsb_step_target_(st_cur->value, delta, st_cur->min_val, st_cur->max_val,
                                                          st_cur->decimals));
             }
+        } else if (had_focus) {
+            lnv_wsb_text_input_(self);
         }
         return true;
-    }
-
-    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
-        st->wheel_rest = 0.0f;
-        lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
-        return false;
     }
 
     if (event->type == LNV_UI_EVENT_TEXT_INPUT && event->input != NULL && event->input->u.text.text != NULL) {
