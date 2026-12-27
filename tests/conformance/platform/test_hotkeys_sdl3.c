@@ -146,6 +146,8 @@ static void test_no_display(void)
         if (had_s) memcpy(before_s, old_s, strlen(old_s) + 1u);
         (void)setenv("WAYLAND_DISPLAY", "wayland-0", 1);
         (void)setenv("XDG_SESSION_TYPE", "wayland", 1);
+        /* SDL_Quit inside the first hx_close clears hints; re-apply dummy before reopening. */
+        (void)SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
         if (hx_open(&f)) {
             LnvHotkeyState s = lnv_hotkey_state_default();
             LNV_CHECK_EQ_INT(lnv_platform_hotkeys_set(f.p, &h, 1u), LNV_ERR_UNSUPPORTED);
