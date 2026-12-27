@@ -142,20 +142,31 @@ static float r2d_curves_angle(LnvVec2 a, LnvVec2 b)
     return cosine < 1.0f ? sqrtf(2.0f - 2.0f * cosine) : 0.0f;
 }
 
+/* How fast the curve turns at `t`, in radians for the whole of it; `a`, `b`, `d`: the sides of its control polygon. */
+static float r2d_curves_rate(LnvVec2 a, LnvVec2 b, LnvVec2 d, float t)
+{
+    float u = 1.0f - t;
+    LnvVec2 v = lnv_vec2(u * u * a.x + 2.0f * u * t * b.x + t * t * d.x, u * u * a.y + 2.0f * u * t * b.y + t * t * d.y);
+    LnvVec2 e = lnv_vec2(2.0f * (u * (b.x - a.x) + t * (d.x - b.x)), 2.0f * (u * (b.y - a.y) + t * (d.y - b.y)));
+    return fabsf(v.x * e.y - v.y * e.x) / fmaxf(r2d_curves_dot(v, v), 1e-9f);
+}
+
 /* How far the curve turns, in radians: if all of it turned as fast as its sharpest bend does. */
 static float r2d_curves_turn(const LnvVec2 p[4])
 {
     LnvVec2 a = lnv_vec2(p[1].x - p[0].x, p[1].y - p[0].y), b = lnv_vec2(p[2].x - p[1].x, p[2].y - p[1].y), d = lnv_vec2(p[3].x - p[2].x, p[3].y - p[2].y);
-    float corners = r2d_curves_angle(a, b) + r2d_curves_angle(b, d), most = 0.0f;
+    float corners = r2d_curves_angle(a, b) + r2d_curves_angle(b, d), most = 0.0f, at = 0.0f, step;
     uint32_t i;
     if (r2d_curves_dot(a, b) >= 0.0f && r2d_curves_dot(b, d) >= 0.0f && r2d_curves_dot(a, d) >= 0.0f) return corners;
     for (i = 0u; i <= 32u; ++i) {   /* it goes back at some place, and there is a bend */
-        float t = (float)i / 32.0f, u = 1.0f - t, turn, speed;
-        LnvVec2 v = lnv_vec2(u * u * a.x + 2.0f * u * t * b.x + t * t * d.x, u * u * a.y + 2.0f * u * t * b.y + t * t * d.y);
-        LnvVec2 e = lnv_vec2(2.0f * (u * (b.x - a.x) + t * (d.x - b.x)), 2.0f * (u * (b.y - a.y) + t * (d.y - b.y)));
-        turn = fabsf(v.x * e.y - v.y * e.x);
-        speed = r2d_curves_dot(v, v);
-        if (turn > most * speed) most = turn / fmaxf(speed, 1e-9f);
+        float t = (float)i / 32.0f, rate = r2d_curves_rate(a, b, d, t);
+        if (rate > most) { most = rate; at = t; }
+    }
+    for (step = 1.0f / 64.0f; step > 1e-3f; step *= 0.5f) {   /* a sharp one can lie between two of these places */
+        float before = r2d_curves_rate(a, b, d, fmaxf(at - step, 0.0f)), after = r2d_curves_rate(a, b, d, fminf(at + step, 1.0f));
+        if (fmaxf(before, after) <= most) continue;
+        most = fmaxf(before, after);
+        at = before > after ? fmaxf(at - step, 0.0f) : fminf(at + step, 1.0f);
     }
     return fmaxf(corners, most);
 }
@@ -236,7 +247,7 @@ void lnv_canvas_stroke_curves(LnvCanvas *c, const LnvCanvasCurve *curves, uint32
         out.range[1] = 1.0f;
         bend = fmaxf(hypotf(out.p[0].x - 2.0f * out.p[1].x + out.p[2].x, out.p[0].y - 2.0f * out.p[1].y + out.p[2].y),
                      hypotf(out.p[1].x - 2.0f * out.p[2].x + out.p[3].x, out.p[1].y - 2.0f * out.p[2].y + out.p[3].y));
-        steps = fmaxf(sqrtf(0.75f * bend / R2D_CURVES_TOL_PX), fminf(r2d_curves_turn(out.p) / R2D_CURVES_TURN, (float)R2D_CURVES_LONG));
+        steps = fmaxf(sqrtf(0.75f * bend / R2D_CURVES_TOL_PX), fminf(r2d_curves_turn(out.p) / R2D_CURVES_TURN, 4.0f * (float)R2D_CURVES_LONG));
         parts = 1u;
         if (steps > (float)R2D_CURVES_LONG) {
             steps = fminf(ceilf(steps / (float)R2D_CURVES_LONG), (float)R2D_CURVES_PARTS);

@@ -2038,7 +2038,7 @@ static void sk_expect_once(SfFx *f, SkCase *k, LnvCanvasCurve *q, const char *wh
             at_y = y;
         }
     }
-    if (n > bends) lnv_test_failf(__FILE__, __LINE__, "%s, translucent: %d pixels off, up to %d at (%d, %d)", what, n, max, at_x, at_y);
+    if (n > bends || max > 115) lnv_test_failf(__FILE__, __LINE__, "%s, translucent: %d pixels off, up to %d at (%d, %d)", what, n, max, at_x, at_y);
     free(want);
 }
 
@@ -2084,7 +2084,7 @@ static void run_curves_shape(LnvGpuBackend backend)
                 snprintf(what, sizeof(what), "curve %d, width %.1f, matrix %d", i, (double)widths[w], m);
                 /* Curve 3 turns by 180 degrees within two pixels. */
                 sk_check(&f, &k, p, what, i == 3 ? 0.55f : i == 7 && w == 4 ? 0.5f : w == 4 ? 0.45f : 0.3f, 20);
-                /* On the inner side of bends that are sharper than the line is wide, a few pixels are drawn twice. */
+                /* On the inner side of bends that are sharper than the line is wide, a few pixels are drawn twice, and none three times. */
                 sk_expect_once(&f, &k, &q, what, i != 3 && (i != 2 || (m != 2 && m != 4)) && (i != 7 || w != 4) ? 0 : (int)(15.0f * widths[w]));
             }
         }
@@ -2181,22 +2181,26 @@ static void sk_expect_long_curves(SfFx *f, unsigned char *before)
     static const LnvPathVerb verbs[2] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO};
     uint32_t seed = 11u;
     int i, n, x, y, seen = 0, wrong = 0;
-    for (i = 0; i < 120; ++i) {
-        float p[8];
+    for (i = 0; i < 300; ++i) {
+        float p[8], at[2], t, u;
         LnvCanvasCurve q;
         LnvPathData path;
         SkCase k;
         for (n = 0; n < 8; ++n) {
             seed = seed * 1664525u + 1013904223u;
-            p[n] = ((float)(seed >> 16) / 65536.0f - 0.5f) * (i % 2 ? 4000.0f : 900.0f) + 70.0f;
+            p[n] = ((float)(seed >> 16) / 65536.0f - 0.5f) * (i % 2 ? 6000.0f : 900.0f);
         }
-        q = sk_curve(p, 7.0f);
+        t = (float)(seed >> 8 & 0xFFu) / 256.0f;   /* this place of the curve is in the middle of the canvas */
+        u = 1.0f - t;
+        for (n = 0; n < 2; ++n) at[n] = u * u * u * p[n] + 3.0f * u * u * t * p[2 + n] + 3.0f * u * t * t * p[4 + n] + t * t * t * p[6 + n];
+        for (n = 0; n < 8; ++n) p[n] += (n % 2 ? 60.0f : 80.0f) - at[n % 2];
+        q = sk_curve(p, i % 3 ? 7.0f : 2.0f);
         memset(&path, 0, sizeof(path));
         path.verbs = verbs;
         path.verb_count = 2u;
         path.points = q.p;
         path.point_count = 4u;
-        k = sk_case(lnv_canvas_shape_path(&path), 7.0f);
+        k = sk_case(lnv_canvas_shape_path(&path), q.width);
         k.old = true;
         LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
         sf_read(f);
