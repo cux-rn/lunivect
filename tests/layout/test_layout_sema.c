@@ -2569,15 +2569,27 @@ static void test_rfc0044_param_binding_and_binary(void)
         lnvl_sema_doc_destroy(dec);
         lnv_free(al, buf, len, 1u);
 
-        /* Forge mode=TWOWAY on the non-pure-path "a + 1" BCOD: decode must reject it. */
+        /* Forge mode=TWOWAY on the COMPONENT_REF's non-pure-path "a + 1" param BCOD: decode must reject it. */
         buf = NULL; len = 0u; dec = NULL;
-        for (bi = 0u; bi < doc->bcod_count; ++bi) {
-            if (!doc->bcods[bi].is_pure_path) {
-                doc->bcods[bi].mode = LNVL_BIND_MODE_TWOWAY;
-                break;
+        {
+            uint32_t ni, pi;
+            bool found = false;
+            for (ni = 0u; ni < doc->node_count && !found; ++ni) {
+                const LnvlSemaNode *cn = &doc->nodes[ni];
+                if (cn->kind != LNVL_SNODE_COMPONENT_REF) continue;
+                for (pi = 0u; pi < cn->prop_count; ++pi) {
+                    const LnvlSemaPropAssign *pa = &doc->prop_assigns[cn->prop_start + pi];
+                    if (pa->is_bind && pa->val_or_bcod < doc->bcod_count &&
+                        !doc->bcods[pa->val_or_bcod].is_pure_path) {
+                        doc->bcods[pa->val_or_bcod].mode = LNVL_BIND_MODE_TWOWAY;
+                        found = true;
+                        break;
+                    }
+                }
             }
+            LNV_REQUIRE(found);
         }
-        LNV_REQUIRE(bi < doc->bcod_count);
+        (void)bi;
         LNV_REQUIRE(lnvl_binary_encode(doc, false, al, &buf, &len) == LNV_OK);
         LNV_CHECK(lnvl_binary_decode(buf, len, al, &dec, err, sizeof(err)) != LNV_OK);
         lnvl_sema_doc_destroy(dec);
