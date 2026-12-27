@@ -247,7 +247,7 @@ static LnvDropReply lnv_w32i_tell_(LnvPlatform *p, const LnvDropInput *in)
 static LnvPlatform *lnv_w32i_begin_(LnvW32DropTarget_ *t)
 {
     LnvPlatform *p = t->w != NULL ? t->w->platform : NULL;
-    if (p == NULL || p->drop_in == NULL || p->drop_in->busy || t->w->deferred_destroy) return NULL;
+    if (p == NULL || p->drop_in == NULL || p->drop_in->fn == NULL || p->drop_in->busy || t->w->deferred_destroy) return NULL;
     (void)InterlockedIncrement(&t->refs);
     p->drop_in->busy = true;
     lnv_platform_call_out_(p, true);
@@ -588,6 +588,9 @@ LnvResult lnv_win32_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, 
         p->drop_in = (struct LnvDropIn_ *)lnv_alloc(p->allocator, sizeof(struct LnvDropIn_), LNV_ALIGNOF(struct LnvDropIn_));
         if (p->drop_in == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", name);
         memset(p->drop_in, 0, sizeof(struct LnvDropIn_));
+        /* Install fn/user before RegisterDragDrop and CoCreateInstance in case the STA pumps callbacks re-entrantly. */
+        p->drop_in->fn = fn;
+        p->drop_in->user = user;
         p->clip_conv = lnv_clip_conv_();
         p->drop_window = lnv_w32i_drop_window_;
         lnv_sdl_win32_accept_drops_(false);                /* before ours: a window has room for one */
@@ -615,6 +618,11 @@ void lnv_win32_drop_picture_for_test_(LnvPlatform *p, void *helper)
 void *lnv_win32_drop_target_for_test_(const LnvPlatformWindow *w)
 {
     return w->drop_target != NULL ? &w->drop_target->iface : NULL;
+}
+
+void lnv_win32_drop_clear_fn_for_test_(LnvPlatform *p)
+{
+    if (p != NULL && p->drop_in != NULL) p->drop_in->fn = NULL;
 }
 
 #endif /* _WIN32 && LNV_PLATFORM_HAS_SDL3 */

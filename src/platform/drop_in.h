@@ -15,6 +15,8 @@ LnvResult lnv_win32_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, 
 void *lnv_win32_drop_target_for_test_(const LnvPlatformWindow *w);
 /* `helper` (IDropTargetHelper, or NULL) instead of the one of Windows; takes over a reference. */
 void lnv_win32_drop_picture_for_test_(LnvPlatform *p, void *helper);
+/* Clears drop_in->fn without revoking drop targets to test re-entrant callbacks with NULL fn. */
+void lnv_win32_drop_clear_fn_for_test_(LnvPlatform *p);
 /* backend_sdl3.c */
 float lnv_sdl_win32_pixels_per_dip_(const LnvPlatformWindow *w);
 void lnv_sdl_win32_accept_drops_(bool on);

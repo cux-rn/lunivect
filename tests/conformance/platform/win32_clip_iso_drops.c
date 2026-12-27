@@ -991,6 +991,21 @@ static int iso_drops_on_and_off_(LnvPlatform *p)
     ISO_CHECK(lnv_platform_set_drop_handler(p, iso_on_drop_, &other) == LNV_OK && lnv_win32_drop_target_for_test_(w) == (void *)o.t[0]);
     ISO_CHECK(iso_drag_(&o, &d, DROPEFFECT_COPY) == DROPEFFECT_COPY && o.drops == 1u && other.drops == 1u);
 
+    /* KI-1225: NULL fn while a drop target is registered must be treated as refuse without crashing. */
+    lnv_win32_drop_clear_fn_for_test_(p);
+    ISO_CHECK(iso_drag_(&o, &d, DROPEFFECT_COPY) == DROPEFFECT_NONE && o.drops == 1u && other.drops == 1u);
+    {
+        DWORD eff = DROPEFFECT_COPY;
+        POINTL pt = iso_at_(&o, 10, 10);
+        ISO_CHECK(IDropTarget_DragEnter(o.t[0], &d.iface, MK_LBUTTON, pt, &eff) == S_OK && eff == DROPEFFECT_NONE);
+        eff = DROPEFFECT_COPY;
+        ISO_CHECK(IDropTarget_DragOver(o.t[0], MK_LBUTTON, pt, &eff) == S_OK && eff == DROPEFFECT_NONE);
+        eff = DROPEFFECT_COPY;
+        ISO_CHECK(IDropTarget_Drop(o.t[0], &d.iface, 0u, pt, &eff) == S_OK && eff == DROPEFFECT_NONE);
+        ISO_CHECK(IDropTarget_DragLeave(o.t[0]) == S_OK);
+    }
+    ISO_CHECK(lnv_platform_set_drop_handler(p, iso_on_drop_, &other) == LNV_OK);
+
     /* A child goes with its parent. */
     wd.flags |= LNV_PLATFORM_WINDOW_HIDDEN;
     wd.parent = w;
